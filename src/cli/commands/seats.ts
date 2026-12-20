@@ -37,7 +37,7 @@ import { HerdrCoreError } from '../../effects/terminal/herdr-core';
 import { mailboxExecutionSlotReader } from '../../effects/board/execution-slots';
 import { mailboxClientRequest } from '../../effects/board/mailbox-client';
 import { seatMailboxKey } from '../../effects/seat-mailbox-key';
-import { SeatResetAckError, SeatResetError, ackSeatReset, readSeatSession, readTranscriptBytes, runSeatReset, seatResetRequestState, writeSeatHandoff, writeSeatResetRequest, type SeatRelaunch, type SeatResetNotify, type SeatResetTarget } from '../../effects/board/seats-dispatch/seat-reset';
+import { SeatResetAckError, SeatResetError, ackSeatReset, readSeatSession, readTranscriptBytes, runSeatReset, seatResetRequestState, writeSeatHandoff, writeSeatResetRequest, type SeatRelaunch, type SeatResetNotify, type SeatResetTarget, type SeatSessionRecord } from '../../effects/board/seats-dispatch/seat-reset';
 import { handoffIdentity, isResetSeat, orchestratorHandoffWritten, seatHandoffPath, seatResetIdentity, seatResetSteps, type SeatResetIdentity } from '../../core/board/seats-dispatch/seat-reset';
 import { recordLifecycleEvents } from '../../effects/board/board-snapshot/lifecycle-index';
 import { COUNCIL_MEMBERS, parseCouncilMembers } from '../../core/board/seats-dispatch/planner-consult';
@@ -48,6 +48,7 @@ import { SeatsCommandError, consultIssueNumber, labelInput, labelOwnTerminal, se
 import { runGhText } from '../../effects/board/collect-gh';
 import { withSeatLine } from '../../core/board/seats-dispatch/seat-line';
 import { configuredSeats, probeClaudeResetStartup, quotaCheckedSeat, resolveCouncilMemberSeat } from './seats-runtime';
+import { registerSeatsInputCommand } from './seats-input';
 import { effectiveSeatLaunch, openSeatTab, seatTabLaunch, writeLaunchError, type SeatLaunchPreflight, type SeatLaunchResult } from './seats-launch';
 
 export type { SeatLabelInput } from './seats-labels';
@@ -110,8 +111,9 @@ export async function seatResetLaunch(identity: SeatResetIdentity, env: NodeJS.P
 }
 
 /**
- * `seats handoff` records a request for the current session at any transcript size.
- * Only the advisor asks its peer to carry out a reset.
+ * `seats handoff`: an on-demand handoff. It records a reset request for the current session at any transcript size and
+ * returns the steps of the seat. The orchestrator carries out the advisor's reset; only the Supervisor restarts the
+ * orchestrator, at its own size thresholds.
  */
 export function seatHandoff(env: NodeJS.ProcessEnv = process.env, now = new Date(), markdown?: Buffer): string {
   const identity = seatResetIdentity(env);
@@ -449,6 +451,13 @@ function resetHandoffTarget(target: string, sha256: string | undefined, { reset,
 
 type ResetCommandOptions = { reset: boolean; requestedAt?: string };
 
+/** Index one finished reset. `ending` is the session record from before the reset. */
+export function recordSeatReset(identity: SeatResetIdentity, ending: SeatSessionRecord | null, terminal: string, env: NodeJS.ProcessEnv): void {
+  recordLifecycleEvents(() => Number(identity.repository), [{ kind: 'seat.lifecycle', phase: 'reset', seat: identity.seat, terminal: terminal || null,
+    issues: [], pr: null, model: ending?.model ?? null, duration_ms: ending === null ? null : Date.now() - Date.parse(ending.startedAt),
+    transcript_path: ending?.transcriptPath ?? null }], env);
+}
+
 async function runResetCommand(seatOrHandoff: string, sha256: string | undefined, options: ResetCommandOptions, command: Command, loadNotify?: () => Promise<SeatResetNotify>): Promise<void> {
   const { reset, requestedAt } = options;
   const handoff = resetHandoffTarget(seatOrHandoff, sha256, options, command);
@@ -470,11 +479,7 @@ async function runResetCommand(seatOrHandoff: string, sha256: string | undefined
       relaunch: (identity, checkout, crossRuntime) => seatResetLaunch(identity, process.env, checkout, crossRuntime),
     });
     process.stdout.write(`${JSON.stringify({ ok: true, ...result, ...(!reset ? { released: true } : {}) })}\n`);
-    if (identity !== null) {
-      recordLifecycleEvents(() => Number(identity.repository), [{ kind: 'seat.lifecycle', phase: 'reset', seat: identity.seat, terminal: result.requester || null,
-        issues: [], pr: null, model: ending?.model ?? null, duration_ms: ending === null ? null : Date.now() - Date.parse(ending.startedAt),
-        transcript_path: ending?.transcriptPath ?? null }], process.env);
-    }
+    if (identity !== null) recordSeatReset(identity, ending, result.requester, process.env);
   } catch (error) {
     if (!(error instanceof SeatResetError)) throw error;
     process.stderr.write(`${JSON.stringify({ ok: false, error: error.code, outcome: error.outcome, message: error.message, logErrors: error.logErrors })}\n`);
@@ -812,6 +817,7 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
     .option('--requested-at <time>', 'Only release the request with this requested_at value')
     .action((target: string, sha256: string | undefined, options: ResetCommandOptions, command: Command) =>
       runResetCommand(target, sha256, options, command, loadNotify));
+  registerSeatsInputCommand(seats);
   seats
     .command('ack-reset')
     .description('Acknowledge a completed seat reset from the new session segment')

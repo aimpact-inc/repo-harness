@@ -43,6 +43,8 @@ const MIB = 1024 * 1024;
  */
 const SEAT_RESET_TRANSCRIPT_BYTES: Readonly<Record<InteractiveResetHost, number>> = { claude: 32 * MIB, pi: 32 * MIB, antigravity: 4 * MIB };
 export const seatResetTranscriptBytes = (host: InteractiveResetHost): number => SEAT_RESET_TRANSCRIPT_BYTES[host];
+/** The Supervisor may restart an idle orchestrator from 62.5 percent of the bound: 20 MiB for Claude and Pi, 2.5 MiB for Antigravity. */
+export const seatSoftRestartBytes = (host: InteractiveResetHost): number => seatResetTranscriptBytes(host) * 5 / 8;
 
 /** The one action that the Stop hook records in the request and `seats reset` carries out. */
 export type SeatResetAction = 'reset';
@@ -162,7 +164,7 @@ export const HANDOFF_SECTIONS = [
   'Board pointers', 'Open blockers', 'Resume checklist',
 ] as const;
 
-const RESUME_CHECKLIST = [
+export const RESUME_CHECKLIST = [
   'Board state: `rh board read --parent <n> --json` (or `rh board parents --json`).',
   'Seats: `hc ls --label repo-harness.repository=<repository-id>` and `herdr-app ls`.',
   'Quota: `rh quota`.',
@@ -209,13 +211,16 @@ const handoffWriteStep = (): string => [
   `\`\`\`sh\n${SEAT_HANDOFF_WRITE_COMMAND} <<'RH_HANDOFF'\n${seatHandoffTemplate()}RH_HANDOFF\n\`\`\``,
 ].join('\n');
 
+/** The orchestrator has no peer reset: the Supervisor alone decides, and a manual request lowers no size threshold. */
 function orchestratorHandoffSteps(identity: SeatResetIdentity, host: InteractiveResetHost): string {
   return [
     `Recorded a reset request for this session in ${seatResetRequestPath(identity)}. No key was typed and no message was sent.`,
     FINISH_STEP,
     handoffWriteStep(),
     '2. The command prints HANDOFF-WRITTEN with the path and the SHA-256. Send it to no seat. Do not ask the advisor for a reset.',
-    `3. The handoff is saved. No automatic restart is available yet. Continue with the host's context management for now. ${hostContextNotice(host)}`,
+    '3. Read your own pane. As the last command of this turn, run `rh seats input-checked <sequence>` with the newest input sequence. Add `--pending-input none --open-interaction none` only when the pane shows no unsent owner text and no open question or dialog. Then end your turn.',
+    `The Supervisor alone decides the restart. This request lowers no threshold: a restart needs a transcript of at least ${seatSoftRestartBytes(host)} bytes (early) or ${seatResetTranscriptBytes(host)} bytes (hard). Unprocessed mail, also after its ACK, and each missing or unknown fact hold it.`,
+    `When no restart follows, continue on the next prompt or wake: ${hostContextNotice(host)}`,
   ].join('\n');
 }
 
@@ -224,7 +229,11 @@ export function orchestratorHandoffWritten(identity: SeatResetIdentity, sha256: 
   return `HANDOFF-WRITTEN ${seatHandoffPath(identity)} ${sha256}`;
 }
 
-/** Only the advisor asks the orchestrator for a reset after it writes its handoff. */
+/**
+ * The handoff steps. The advisor finishes the work in hand, writes the handoff, then asks the orchestrator for the reset:
+ * its Stop hook and `seats handoff` print these steps. The orchestrator gets its own steps from `seats handoff` only.
+ * Step 0 is the joint decision of #2625 (owner word 2026-11-12): no hard stop, but no new work after the bound.
+ */
 export function seatResetSteps(identity: SeatResetIdentity, host: InteractiveResetHost = 'claude'): string {
   if (identity.seat === 'orchestrator') return orchestratorHandoffSteps(identity, host);
   const path = seatHandoffPath(identity);

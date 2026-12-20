@@ -8,7 +8,7 @@ import {
   seatResetSessionStartedPath, seatSessionPath,
   type InteractiveResetHost, type ResetSeat, type SeatLaunchModel, type SeatResetAction, type SeatResetIdentity, type SeatSessionHost, type SeatSessionSource,
 } from '../../../core/board/seats-dispatch/seat-reset';
-import { createFileExclusiveDurably, publishFileByRename, syncDirectoryDurably } from '../../atomic-append';
+import { appendLineDurably, createFileExclusiveDurably, publishFileByRename, syncDirectoryDurably } from '../../atomic-append';
 import { exclusiveDirectoryLockOwnerLiveness, readExclusiveDirectoryLockOwner } from '../../locking/exclusive-directory-lock';
 
 /** Byte size of a readable regular transcript file. */
@@ -94,6 +94,22 @@ function seatResetEvents(identity: SeatResetIdentity, requestedAt: string): Reco
 
 export function seatResetEventCount(identity: SeatResetIdentity, requestedAt: string, kind: string): number {
   return seatResetEvents(identity, requestedAt).filter(entry => entry.kind === kind).length;
+}
+
+/** The single Supervisor serializes checks per repository. The log keeps the hold across daemon restarts. */
+export function recordOrchestratorRestartHold(identity: SeatResetIdentity, requestedAt: string, sessionId: string, turn: number): void {
+  const path = seatResetLogPath(identity);
+  if (!isSafeSeatResetDirectory(dirname(path)) || lstatSync(path, { throwIfNoEntry: false })?.isFile() === false) {
+    throw new Error('Unsafe seat reset log path.');
+  }
+  const requested_at = new Date(requestedAt).toISOString();
+  const session = sha256Hex(sessionId);
+  const kind = 'restart_held';
+  if (seatResetEvents(identity, requested_at).some(event => event.kind === kind && event.session_hash === session && event.turn === turn)) return;
+  appendLineDurably(path, JSON.stringify({
+    at: new Date().toISOString(), requested_at, kind, notice: 'none', session_hash: session, turn,
+    reason: 'turn_not_idle', detail: 'Handoff ready. Check the orchestrator pane. hc reports done. Automatic restart waits for idle on this turn.',
+  }));
 }
 
 type SeatResetRequestState = { readonly state: 'open' } | { readonly state: 'released' }
@@ -245,6 +261,14 @@ export function handoffProblem(path: string, sha256: string, request: SeatReques
   if (actual !== sha256.toLowerCase()) return { code: 'handoff_sha256_mismatch', message: `${path} has sha256 ${actual}, not ${sha256}.` };
   const missing = missingHandoffSections(text.toString('utf8'));
   return missing.length === 0 ? null : { code: 'handoff_sections_missing', message: `${path} has no section ${missing.map(section => `"## ${section}"`).join(', ')}.` };
+}
+
+/** The bytes of the seat's handoff when it passes every check for this request, else null. */
+export function readValidHandoff(identity: SeatResetIdentity, request: SeatRequest): Buffer | null {
+  const path = seatHandoffPath(identity);
+  let bytes: Buffer;
+  try { bytes = readFileSync(path); } catch { return null; }
+  return handoffProblem(path, sha256Hex(bytes), request) === null ? bytes : null;
 }
 
 export const SEAT_RESET_PROTOCOL = 1 as const;

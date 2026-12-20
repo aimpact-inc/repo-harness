@@ -8,6 +8,7 @@ layer: effects
 summary: Seat configuration, launch and lifecycle operations.
 responsibilities:
   - Read seat configuration and coordinate worker launches, resets and quota observations.
+  - Record the input sequence and pane check of the orchestrator, without prompt text, and run a permitted orchestrator restart through the shared seat reset.
 source:
   include:
     - src/effects/board/seats-dispatch/**

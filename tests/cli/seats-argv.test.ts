@@ -3732,10 +3732,11 @@ describe("rh seats handoff (#2175)", () => {
       writeFileSync(transcript, `${JSON.stringify({ type: "user", message: { role: "user", content: "hi" } })}\n`);
       const identity = { seat: "orchestrator", repository } as const;
       expect(handoff(seat)).toEqual({ status: 0, stdout: `${seatResetSteps(identity)}\n`, error: null });
+      // The Supervisor alone restarts the orchestrator, so its steps name the recorded request and ask no peer.
       const own = seatResetSteps(identity);
       expect(own).toContain(join(dir, "request.json"));
+      expect(own).toContain("rh seats input-checked <sequence>");
       expect(own).toContain("HANDOFF-WRITTEN");
-      expect(own).toContain("No automatic restart is available yet.");
       for (const denied of ["RESET-REQUEST", "hc send", "rh seats reset", "/clear", "/compact"]) expect(own).not.toContain(denied);
       const advisor = { seat: "advisor", repository } as const;
       expect(seatResetSteps(advisor)).toContain("types /clear in this session.");

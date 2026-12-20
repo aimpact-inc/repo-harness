@@ -479,9 +479,12 @@ export function hcSendOwned(
   }
 }
 
-/** `hc send` to a target the caller already checked for ownership and idle state, without blocking the event loop. */
-export async function hcSendToVerifiedAsync(target: string, text: string, options: HerdrCoreOptions = {}): Promise<HcSendResult> {
-  return parseSendResult(await invokeAsync('hc', ['send', '--json', '--', target, text], options));
+/**
+ * `hc send` to a target the caller already checked for ownership and idle state, without blocking the event loop.
+ * With `onlyIdle`, hc refuses any other status word (`status_mismatch`).
+ */
+export async function hcSendToVerifiedAsync(target: string, text: string, options: HerdrCoreOptions = {}, onlyIdle = false): Promise<HcSendResult> {
+  return parseSendResult(await invokeAsync('hc', ['send', '--json', ...(onlyIdle ? ['--if', 'idle'] : []), '--', target, text], options));
 }
 
 /**

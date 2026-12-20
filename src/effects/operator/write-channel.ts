@@ -112,39 +112,54 @@ function tooLarge(): OperatorWriteReply {
   return refuse(413, 'body_too_large', `The request body is larger than ${OPERATOR_WRITE_BODY_MAX_BYTES} bytes.`, 'Send a smaller request.', true);
 }
 
-export interface OperatorWriteAdmission {
+export interface OperatorBodyAdmission {
   readonly request: IncomingMessage;
-  readonly route: OperatorWriteRoute;
-  readonly params: readonly string[];
   readonly token: string;
-  readonly env?: NodeJS.ProcessEnv;
   readonly body_deadline_ms?: number;
 }
 
-/** Steps 5 to 8 of the write order; any failure stops the request there. */
-export async function handleOperatorWrite(input: OperatorWriteAdmission): Promise<OperatorWriteReply> {
+export interface OperatorWriteAdmission extends OperatorBodyAdmission {
+  readonly route: OperatorWriteRoute;
+  readonly params: readonly string[];
+  readonly env?: NodeJS.ProcessEnv;
+}
+
+export type OperatorBodyResult =
+  | { readonly ok: true; readonly fields: Readonly<Record<string, unknown>> }
+  | { readonly ok: false; readonly reply: OperatorWriteReply };
+
+/** The one check of the native channel: media type, body bound, write token and JSON object, in this order. */
+export async function admitOperatorBody(input: OperatorBodyAdmission): Promise<OperatorBodyResult> {
   const { request } = input;
+  const refused = (reply: OperatorWriteReply): OperatorBodyResult => ({ ok: false, reply });
   if (!isJsonContentType(request.headers['content-type'])) {
-    return refuse(415, 'unsupported_media_type', 'A write request must use Content-Type application/json.', 'Send the body as application/json.', true);
+    return refused(refuse(415, 'unsupported_media_type', 'A write request must use Content-Type application/json.', 'Send the body as application/json.', true));
   }
   const body = await readBody(request, input.body_deadline_ms ?? OPERATOR_WRITE_BODY_DEADLINE_MS);
-  if (!body.ok) return body.reply;
+  if (!body.ok) return body;
 
   const presented = presentedWriteToken(request);
   if (presented === null || !tokenMatches(presented, input.token)) {
-    return refuse(403, 'write_token_invalid', 'The write token is missing or not valid.', 'Restart the operator server or reopen the desktop app, then retry.');
+    return refused(refuse(403, 'write_token_invalid', 'The write token is missing or not valid.', 'Restart the operator server or reopen the desktop app, then retry.'));
   }
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(body.bytes.toString('utf-8'));
   } catch {
-    return refuse(400, 'invalid_json', 'The request body is not valid JSON.', 'Send a JSON object.');
+    return refused(refuse(400, 'invalid_json', 'The request body is not valid JSON.', 'Send a JSON object.'));
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return refuse(400, 'invalid_body', 'The request body must be a JSON object.', 'Send a JSON object.');
+    return refused(refuse(400, 'invalid_body', 'The request body must be a JSON object.', 'Send a JSON object.'));
   }
-  const { request_id: rawRequestId, ...fields } = parsed as Record<string, unknown>;
+  return { ok: true, fields: parsed as Record<string, unknown> };
+}
+
+/** Steps 5 to 8 of the write order; any failure stops the request there. */
+export async function handleOperatorWrite(input: OperatorWriteAdmission): Promise<OperatorWriteReply> {
+  const admission = await admitOperatorBody(input);
+  if (!admission.ok) return admission.reply;
+  const { request_id: rawRequestId, ...fields } = admission.fields;
   const requestId = parseOperatorRequestId(rawRequestId);
   if (requestId === null) {
     return refuse(400, 'invalid_request_id', 'request_id must be a lower-case UUID.', 'Send a new lower-case UUID as request_id.');

@@ -1,14 +1,24 @@
 import { expect, test } from 'bun:test';
-import { readFileSync, rmSync, watch, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, watch, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { supervisorComposition } from '../../src/cli/commands/board/supervisor';
+import { ASK_QUESTION_STORE_KIND, ASK_QUESTION_STORE_PROTOCOL, createAskQuestion } from '../../src/core/board/attention-inbox/ask-question';
+import type { BbsContextV1 } from '../../src/core/board/bbs';
 import type { BoardHostPortsV1 } from '../../src/core/board/board-contract';
 import { BoardSourceError } from '../../src/core/board/source';
+import { askQuestionStorePath } from '../../src/effects/board/attention-inbox/ask-question';
 import { conditionalBoardReads } from '../../src/effects/board/board-read-cache';
 import { readPullRequestsWithRunner } from '../../src/effects/board/board-snapshot/collect-pull-requests';
 import { createKeyedSources, KEYED_SOURCE_MAX_AGE_MS } from '../../src/effects/board/board-snapshot/keyed-sources';
-import { collectBoardThroughAsync } from '../../src/effects/board/collect';
+import { collectBoardObservationAsync, collectBoardThroughAsync, type BoardCollectAsyncInput } from '../../src/effects/board/collect';
 import { BoardCollectError, readGhJsonWith, type GhCallResult } from '../../src/effects/board/collect-gh';
-import { boardRestPullFixture } from '../helpers/board-rest-fixture';
+import { startSupervisor } from '../../src/effects/board/mailbox-daemon';
+import { supervisorObservationCollector, type SupervisorParentObservation } from '../../src/effects/board/supervisor';
+import { gitExecFileSync } from '../../src/effects/git/runner';
+import { registerRepoHarnessRepo } from '../../src/effects/repo-registry';
+import { attentionHostPorts } from '../../src/effects/terminal/herdr-board-ports';
+import type { PullRequestReadinessV2 } from '../../src/core/publication/merge-readiness';
+import { boardGraphqlFixture, boardGraphqlPullFixture, boardRestFixture, boardRestPullFixture, profileEnv } from '../helpers/board-rest-fixture';
 import { compileNativeTestExecutable } from '../helpers/native-executable';
 import { tmpWorkspace } from '../helpers/repo-fixture';
 
@@ -17,17 +27,16 @@ const api = ['api', '--hostname', 'github.com'];
 const account = (id = 7, scopes = 'repo') => ({ status: 0, stdout: `HTTP/2.0 200 OK\r\nX-Oauth-Scopes: ${scopes}\r\n\r\n${id}\n` });
 const ok = (body: string, tag: string) => ({ status: 0, stdout: `HTTP/2.0 200 OK\nEtag: ${tag}\n\n${body}` });
 const unchanged = { status: 1, stdout: 'HTTP/2.0 304 Not Modified\r\n\r\n', stderr: 'gh: HTTP 304' };
+
 const unavailable = () => ({ status: 'unavailable', reason: 'fixture' } as const);
 const host: BoardHostPortsV1 = {
   seatTerminals: unavailable, closeoutTerminals: unavailable, hcVersion: unavailable, seatRead: unavailable,
   advisorSend: unavailable, childProcessCounts: unavailable, closeTerminal: unavailable,
 };
 
-test('resident board reads revalidate each parent independently and observe GraphQL and the clock again', async () => {
-  const root = tmpWorkspace('board-read-cache');
+function residentGh(root: string) {
   const script = join(root, 'gh.js');
-  try {
-    writeFileSync(script, `#!${process.execPath}
+  writeFileSync(script, `#!${process.execPath}
 const args = process.argv.slice(2);
 const parent = Number(process.env.PARENT);
 const endpoint = args[3];
@@ -36,7 +45,10 @@ const send = ({ status, stdout, stderr }) => {
   if (stderr) process.stderr.write(stderr);
   process.exitCode = status;
 };
-if (args[1] === 'graphql' && !args.includes('--include')) {
+if (endpoint === 'repos/{owner}/{repo}') {
+  require('node:fs').appendFileSync('admissions', 'id\\n');
+  console.log('{"id":4}');
+} else if (args[1] === 'graphql' && !args.includes('--include')) {
   const empty = { nodes: [], pageInfo: { hasNextPage: false, hasPreviousPage: false } };
   const issue = { number: parent, title: process.env.TITLE, state: 'OPEN', url: 'https://github.com/o/r/issues/' + parent,
     labels: empty, milestone: null, comments: empty, subIssues: empty };
@@ -54,7 +66,13 @@ else if (endpoint.includes('/contents/')) {
   send(validator ? ${JSON.stringify(unchanged)} : (${ok.toString()})(body, tag));
 } else throw new Error('unexpected command');
 `, { mode: 0o755 });
-    const gh = process.platform === 'win32' ? compileNativeTestExecutable(root, 'gh', script) : script;
+  return process.platform === 'win32' ? compileNativeTestExecutable(root, 'gh', script) : script;
+}
+
+test('resident board reads revalidate each parent independently and observe GraphQL and the clock again', async () => {
+  const root = tmpWorkspace('board-read-cache');
+  try {
+    const gh = residentGh(root);
     const sources = createKeyedSources();
     const read = (parent: number, at: number) => collectBoardThroughAsync({
       repo_root: root, gh_bin: gh, env: { HOME: root, PARENT: String(parent), TITLE: 'read-' + at },
@@ -68,6 +86,73 @@ else if (endpoint.includes('/contents/')) {
     expect(readFileSync(join(root, 'calls'), 'utf8').trim().split('\n').map(line => JSON.parse(line)))
       .toEqual([[11, null], [12, null], [11, 'If-None-Match: W/"11"']]);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Supervisor composition publishes scoped questions and service counts, then restores only a verified checkout', async () => {
+  const root = realpathSync(mkdtempSync('/tmp/rh-bbs-watch-'));
+  const repo = join(root, 'repo');
+  const mask = process.umask();
+  let supervisor: Awaited<ReturnType<typeof startSupervisor>> | undefined;
+  try {
+    const env = {
+      HOME: root, REPO_HARNESS_HOME: join(root, 'rh'), PATH: `${root}:/bin:/usr/bin`,
+      REPO_HARNESS_GH_BIN: residentGh(root), PARENT: '11', TITLE: 'private title',
+    };
+    writeFileSync(join(root, 'hc'), '#!/bin/sh\n[ "$1" = events ] || exit 1\n', { mode: 0o755 });
+    gitExecFileSync(['init', '-q', repo], { env });
+    const remote = (name: string) => gitExecFileSync(['-C', repo, 'remote', 'set-url', 'origin', `https://github.com/o/${name}.git`], { env });
+    gitExecFileSync(['-C', repo, 'remote', 'add', 'origin', 'https://github.com/o/r.git'], { env });
+    expect(registerRepoHarnessRepo(repo, 'manual', { env, requireAdopted: false }).registered).toBe(true);
+    const path = askQuestionStorePath(env);
+    mkdirSync(dirname(path), { recursive: true });
+    const questions = ['4', '5'].map(repository_id => createAskQuestion({
+      repository_id, question_id: `q-${repository_id}`, issue: Number(repository_id), thread_id: `issue:${repository_id}`,
+      boundary: 'ordinary', question: 'private choice', choices: [], created_at: new Date().toISOString(),
+    }));
+    writeFileSync(path, JSON.stringify({ protocol: ASK_QUESTION_STORE_PROTOCOL, kind: ASK_QUESTION_STORE_KIND, questions }));
+    const compose = supervisorComposition({ ...host, liveChildParents: unavailable }, attentionHostPorts({ env }));
+    const checks: number[] = [];
+    const closes: string[] = [];
+    let context!: (repositoryId: string, since?: string) => BbsContextV1;
+    compose.createRestart = async ({ service, readContext }) => {
+      context = readContext;
+      return {
+        async check(id) { checks.push(id); return { status: 'held', reason: 'binding_unknown' }; },
+        async close() { closes.push(service.readExecutionSlots('4').status); },
+      };
+    };
+    const initial = { parent: 11, repo_root: repo, deliver: false, review: false };
+    supervisor = await startSupervisor(env, {}, { compose, initial });
+    const file = join(supervisor.paths.directory, 'bbs.json');
+    const limit = Date.now() + 5_000;
+    while (!existsSync(file) && Date.now() < limit) await Bun.sleep(10);
+    expect(supervisor.latest(4, 11)?.parent.title).toBe('private title');
+    const first = context('4');
+    expect(first.freshness).toBe('fresh');
+    const rows = first.records.map(line => JSON.parse(line).row);
+    expect(rows.filter(row => row.kind === 'wait')).toMatchObject([{ target_kind: 'question', target_number: 4 }]);
+    expect(rows).toContainEqual({ kind: 'local', repository_id: '4', parent: null,
+      unread: 0, active_assignments: 0, held_slots: 0, questions_observed: true });
+    expect(rows.find(row => row.kind === 'watch')).toMatchObject({ parent: 11, next_check_at: null });
+    expect(readFileSync(file, 'utf8')).not.toContain('private');
+    expect(() => context('5')).toThrow('bbs_identity_unverified');
+    await Promise.all([supervisor.close(), supervisor.close()]);
+    expect(closes).toEqual(['observed']);
+    expect(checks).toEqual([]);
+    expect(() => context('4')).toThrow('bbs_identity_unverified');
+    supervisor = await startSupervisor(env, {}, { compose });
+    expect(context('4', first.cursor)).toMatchObject({ freshness: 'stale', cursor: first.cursor, records: [] });
+    await supervisor.close();
+    remote('replaced');
+    supervisor = await startSupervisor(env, {}, { compose });
+    expect(() => context('4')).toThrow('bbs_identity_unverified');
+    expect(readFileSync(join(repo, 'admissions'), 'utf8')).toBe('id\n');
+    expect(readFileSync(join(repo, 'calls'), 'utf8').trim().split('\n')).toHaveLength(1);
+  } finally {
+    await supervisor?.close();
+    process.umask(mask);
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('a cold resident readiness read leaves the event loop available and reuses the pinned verdict', async () => {
@@ -238,4 +323,100 @@ test('the PR head fence still sees an update after the file read', async () => {
   await expect(readPullRequestsWithRunner(read, 'Ancienttwo', 'repo-harness', [1491], { profile: 'cloud' }))
     .rejects.toBeInstanceOf(BoardSourceError);
   expect(rechecked).toBe(true);
+});
+
+test('a Supervisor observation adds tags and owner waits to the same board read and publishes only its own parent', async () => {
+  const root = tmpWorkspace('board-observation');
+  try {
+    const load = (name: string) => JSON.parse(readFileSync(join(import.meta.dir, '../fixtures/board', name), 'utf8'));
+    const parent = load('parent-1474.graphql.json');
+    const pulls = load('pull-requests-1474.graphql.json').data.repository;
+    const resolved = load('archctx-resolve-1474.json');
+    const { issue } = parent.data.repository;
+    const child = (number: number) => issue.subIssues.nodes.find((node: { number: number }) => node.number === number);
+    child(1475).body = 'raw issue text\ntags: Mail, BOARD mail';
+    child(1476).state = 'CLOSED';
+    child(1477).body = 'x'.repeat(65_537);
+    const waitUrl = 'https://github.com/Ancienttwo/repo-harness/issues/1477#issuecomment-99';
+    child(1477).comments.nodes.push({
+      url: waitUrl, createdAt: '2026-11-02T23:00:00Z', authorAssociation: 'OWNER',
+      body: 'repo-harness release set go\nReason: raw comment text\nRecommendation: raw advice',
+    });
+    const calls: string[] = [];
+    const json = (value: unknown) => ({ status: 0, stdout: JSON.stringify(value) });
+    const gh_runner = (args: readonly string[]): GhCallResult => {
+      calls.push(args.join(' '));
+      const endpoint = args[3] ?? '';
+      // An older comment page of one PR that GitHub refuses leaves its thread truncated.
+      if (args.includes('before=older')) return { status: 1, stdout: '', stderr: 'gh: HTTP 502' };
+      const reply = boardGraphqlFixture(args, [parent], [], pulls) ?? boardGraphqlPullFixture(args, pulls)
+        ?? boardRestFixture(args, [parent], [], pulls) ?? boardRestPullFixture(args, pulls);
+      if (reply) return reply;
+      if (endpoint.includes('/actions/workflows/')) return json({ workflow_runs: [] });
+      if (endpoint.endsWith('/protection')) return json({ required_status_checks: { contexts: ['Required / CI'] } });
+      if (endpoint.includes('/contents/')) return { status: 1, stdout: '{"message":"Not Found","status":"404"}', stderr: 'gh: Not Found (HTTP 404)' };
+      const base = /\/compare\/([0-9a-f]{40})\.\.\./u.exec(endpoint)?.[1];
+      if (base) return json({ merge_base_commit: { sha: base }, status: 'ahead', behind_by: 0, files: [] });
+      const number = /\/issues\/(\d+)$/u.exec(endpoint)?.[1];
+      if (number) return json({ number: Number(number), body: '', labels: [] });
+      throw new Error(`unexpected gh call: ${args.join(' ')}`);
+    };
+    const input: BoardCollectAsyncInput = {
+      repo_root: root, parent: 1474, host, gh_runner, env: profileEnv(root, 'local'), now: () => new Date('2026-11-02T23:30:00Z'),
+      readiness: pr => ({ ...pr, protocol: 2, kind: 'repo-harness-pull-request-readiness', ready: false, blockers: [] }) as unknown as PullRequestReadinessV2,
+      archctx: {
+        run: (_binary, args) => {
+          const paths = readFileSync(args[2]!, 'utf8').trim().split('\n');
+          const results = paths.map(path => resolved.data.results.find((entry: { path: string }) => entry.path === path));
+          return { status: results.some(entry => entry.ambiguous) ? 2 : 0, signal: null, stdout: JSON.stringify({ ...resolved, data: { results } }), stderr: '' };
+        },
+      },
+    };
+    const observe = () => collectBoardObservationAsync(input);
+
+    // The historical parent has a malformed plan. Check that source of uncertainty separately from PR pagination.
+    const invalidPlan = await observe();
+    expect(invalidPlan.board.plan.status).toBe('unavailable');
+    expect(invalidPlan.facts?.waits_complete).toBe(false);
+    issue.comments.nodes = [];
+    calls.length = 0;
+    const board = await collectBoardThroughAsync(input);
+    const boardCalls = calls.splice(0).sort();
+    const observed = await observe();
+    expect(observed.board).toEqual(board);
+    expect(calls.splice(0).sort()).toEqual(boardCalls);
+    expect(observed.repository_id).toBe(1186405141);
+    expect(observed.facts).toMatchObject({ waits_complete: true, issues_complete: true, merges_complete: true });
+    expect(observed.facts!.issues).toEqual(
+      [1475, 1477, 1478, 1479, 1480, 1481, 1482, 1483].map(number => ({
+        issue: number, tags: number === 1475 ? ['board', 'mail'] : number === 1477 ? null : [],
+      })),
+    );
+    expect(observed.facts!.owner_waits).toContainEqual({
+      parent: 1474, target_kind: 'issue', target_number: 1477, category: 'release_set_go', url: waitUrl,
+    });
+    expect(JSON.stringify(observed.facts)).not.toContain('raw ');
+
+    pulls.pr1491.comments.pageInfo = { hasPreviousPage: true, startCursor: 'older' };
+    expect((await observe()).facts).toMatchObject({ waits_complete: false, issues_complete: true, merges_complete: true });
+
+    const published: SupervisorParentObservation[] = [];
+    const publish = (entry: SupervisorParentObservation) => { published.push(entry); };
+    const scope = { repositoryId: 1186405141, parent: 1474 };
+    const watch = new AbortController();
+    const read = async () => observed;
+    expect(await supervisorObservationCollector(scope, watch.signal, read, publish)()).toBe(observed.board);
+    await expect(supervisorObservationCollector({ ...scope, parent: 1475 }, watch.signal, read, publish)()).rejects.toThrow('parent mismatch');
+    await expect(supervisorObservationCollector({ ...scope, repositoryId: 4 }, watch.signal, read, publish)()).rejects.toThrow('repository mismatch');
+    expect(published).toEqual([
+      { status: 'observed', repository_id: '1186405141', parent: 1474, board: observed.board, facts: observed.facts! },
+      { status: 'unavailable', repository_id: '1186405141', parent: 1475 },
+      { status: 'unavailable', repository_id: '4', parent: 1474 },
+    ]);
+    // A failed publication does not reach the schedule, and a detached watch publishes nothing.
+    expect(await supervisorObservationCollector(scope, watch.signal, read, () => { throw new Error('closed store'); })()).toBe(observed.board);
+    watch.abort();
+    await supervisorObservationCollector(scope, watch.signal, read, publish)();
+    expect(published).toHaveLength(3);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

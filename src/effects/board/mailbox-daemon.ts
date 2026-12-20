@@ -1,8 +1,12 @@
 import { observeMailboxQuestions } from './attention-inbox/ask-recovery';
 import type { ExecutionSlotReader } from '../../core/board/seats-dispatch/execution-slots';
+import { BbsCacheError, openBbsCache, type BbsCache } from './bbs-cache';
+import { activeScope } from './mailbox-bbs-access';
 import { startMailboxService, type MailboxServiceOptions, type StartedMailboxService } from './mailbox-service';
 import type { MailboxWakeDispatcherOptions } from './mailbox-wake-dispatcher';
-import { createBoardSupervisor, type SupervisorWatch, type SupervisorWindow } from './supervisor';
+import {
+  createBoardSupervisor, type SupervisorParentObservation, type SupervisorRestart, type SupervisorWatch, type SupervisorWindow,
+} from './supervisor';
 import { assertSupervisorLauncher } from './supervisor-start';
 import { admitAttentionWatch, selectSupervisorWatch, supervisorEnvironment, type WatchSelection } from './supervisor-watch';
 
@@ -11,7 +15,7 @@ const WAKE_DELAYS: ReadonlySet<string> = new Set<WakeDelay>([
   'mailDebounceMs', 'heldBackupMs', 'submittedBackupMs', 'streamReconnectBaseMs', 'streamReconnectCapMs',
 ]);
 
-function daemonOptions(argv: readonly string[]): MailboxServiceOptions {
+function daemonOptions(argv: readonly string[]): MailboxServiceOptions<BbsCache> {
   const index = argv.indexOf('--wake-options');
   if (index < 0) return {};
   const raw = argv[index + 1];
@@ -31,52 +35,97 @@ function daemonOptions(argv: readonly string[]): MailboxServiceOptions {
 
 export interface SupervisorBoardOptions {
   readonly initial?: WatchSelection;
-  readonly compose: (watch: SupervisorWatch, service: StartedMailboxService, env: NodeJS.ProcessEnv,
-    signal: AbortSignal, slots: ExecutionSlotReader) => SupervisorWindow;
+  readonly compose: {
+    (watch: SupervisorWatch, service: StartedMailboxService, env: NodeJS.ProcessEnv, signal: AbortSignal,
+      slots: ExecutionSlotReader, observe: (entry: SupervisorParentObservation) => void, checkRestart: () => void): SupervisorWindow;
+    createRestart?(input: {
+      env: NodeJS.ProcessEnv; service: StartedMailboxService; readContext: BbsCache['context'];
+      verifyContext: (repositoryId: string) => Promise<boolean>;
+    }): Promise<SupervisorRestart>;
+  };
 }
 
 /** The mailbox owns admission. Stop all windows before closing their delivery service. */
-export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxServiceOptions, board?: SupervisorBoardOptions) {
+export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxServiceOptions<BbsCache>, board?: SupervisorBoardOptions) {
   assertSupervisorLauncher(env);
   const local = supervisorEnvironment(env);
   const shutdown = new AbortController();
   const initial = board?.initial === undefined ? undefined : await selectSupervisorWatch(board.initial, local, shutdown.signal);
-  const scheduler = board === undefined ? undefined : createBoardSupervisor(
-    (scope, signal, slots) => board.compose(scope, service, { ...local }, signal, slots),
-  );
-  const service: StartedMailboxService = await startMailboxService(env, {
+  let scheduler: ReturnType<typeof createBoardSupervisor> | undefined;
+  let refreshing: Promise<void> | undefined;
+  function refresh() {
+    if (shutdown.signal.aborted || !service.bbsCache) return;
+    return refreshing ??= service.bbsCache.refresh(shutdown.signal).catch(() => {
+      if (!shutdown.signal.aborted) process.stderr.write('supervisor_bbs_refresh_failed\n');
+    }).finally(() => { refreshing = undefined; });
+  }
+  const service: StartedMailboxService<BbsCache> = await startMailboxService(env, {
     ...options,
-    reconcileDelivery: (delivery, supersede) => observeMailboxQuestions(env, delivery, supersede),
-    watchAttention: scheduler === undefined ? undefined : async (request: Readonly<Record<string, unknown>>, client: AbortSignal, slots: ExecutionSlotReader) => {
+    openBbsCache: options.bbs === undefined ? options.openBbsCache ?? openBbsCache : undefined,
+    reconcileDelivery: (delivery, supersede) => {
+      void refresh();
+      observeMailboxQuestions(env, delivery, supersede);
+      scheduler?.checkRestarts();
+    },
+    watchAttention: board === undefined ? undefined : async (request, client, slots) => {
       const signal = AbortSignal.any([shutdown.signal, client]);
       const scope = await admitAttentionWatch(request, local, signal);
+      await ready;
+      if (!scheduler) throw new Error('supervisor_unavailable');
       await scheduler.watch(scope, signal, slots);
     },
   });
-  try {
-    if (initial !== undefined && scheduler !== undefined) {
+  async function initialize() {
+    if (!service.bbsCache && options.bbs === undefined) process.stderr.write('supervisor_bbs_unavailable\n');
+    await refresh();
+    if (!board) return;
+    const cache = service.bbsCache;
+    const restart = await board.compose.createRestart?.({
+      env: local, service,
+      verifyContext: repositoryId => service.verifyBbsContext(repositoryId, shutdown.signal),
+      readContext(repositoryId, since) {
+        if (shutdown.signal.aborted || !cache || !activeScope(cache.readScope([repositoryId])).repositories.has(repositoryId)) {
+          throw new BbsCacheError('bbs_identity_unverified');
+        }
+        return cache.context(repositoryId, since);
+      },
+    });
+    scheduler = createBoardSupervisor(
+      (scope, signal, slots, observe, check) => board.compose(scope, service, { ...local }, signal, slots, observe, check),
+      { env: local, cache, readBbsCounts: id => service.readBbsCounts(id), restart },
+    );
+    if (initial !== undefined) {
       void scheduler.watch(initial, shutdown.signal, service.readExecutionSlots).catch(error => {
         process.stderr.write(`${JSON.stringify({ ok: false, error: 'attention_watch_failed', parent: initial.parent,
           message: error instanceof Error ? error.message : String(error) })}\n`);
       });
     }
+  }
+  async function stop() {
+    shutdown.abort();
+    try {
+      await Promise.all([scheduler?.close(), refreshing]);
+    } finally {
+      await service.close();
+    }
+  }
+  let closing: Promise<void> | undefined;
+  const ready = initialize();
+  try {
+    await ready;
   } catch (error) {
-    await service.close();
+    await stop();
     throw error;
   }
   return {
     paths: service.paths,
     latest: (repositoryId: number, parent: number) => scheduler?.latest(repositoryId, parent) ?? null,
-    async close() {
-      shutdown.abort();
-      await scheduler?.close();
-      await service.close();
-    },
+    close: () => closing ??= stop(),
   };
 }
 
 /** Run the one Supervisor of this home in the foreground until SIGINT or SIGTERM. */
-export async function runMailboxDaemon(env: NodeJS.ProcessEnv, options: MailboxServiceOptions = {}, board?: SupervisorBoardOptions): Promise<void> {
+export async function runMailboxDaemon(env: NodeJS.ProcessEnv, options: MailboxServiceOptions<BbsCache> = {}, board?: SupervisorBoardOptions): Promise<void> {
   try {
     const service = await startSupervisor(env, options, board);
     let stopping = false;

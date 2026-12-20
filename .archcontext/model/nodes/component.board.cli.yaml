@@ -9,6 +9,8 @@ summary: "Exposes board reads, seat commands and typed protocol comment posts."
 responsibilities:
   - "Expose board, attention, autopilot, seats, quota and mailbox commands."
   - "Post plan, hold, release, disposition and question comments only after field validation and a round trip through the existing parser; dry-run writes nothing."
+  - "Read one bounded BBS cursor page with board context and suggest issues from exact tags with mail match; both use the seat binding, and a suggestion sends no mail."
+  - "Record with seats input-checked that the orchestrator checked its own pane for the newest input sequence."
 source:
   include:
     - "src/cli/commands/autopilot.ts"
@@ -16,6 +18,7 @@ source:
     - "src/cli/commands/board/**"
     - "src/cli/commands/capacity.ts"
     - "src/cli/commands/quota.ts"
+    - "src/cli/commands/seats-input.ts"
     - "src/cli/commands/seats-labels.ts"
     - "src/cli/commands/seats-launch.ts"
     - "src/cli/commands/seats-runtime.ts"

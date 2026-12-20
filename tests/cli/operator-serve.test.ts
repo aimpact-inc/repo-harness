@@ -1,6 +1,6 @@
 import { version as PACKAGE_VERSION } from '../../package.json';
 import { installStateFixturePath, pluginSelectionEnv, recordPluginSelection } from '../helpers/install-ownership';
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, setSystemTime, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -52,6 +52,14 @@ import { startArchitectureMapCollector, type ArchitectureMapRepositoryCache } fr
 import { OPERATOR_RECONCILE_ACTION, operatorWriteBinding, runOperatorWrite } from '../../src/effects/operator/write-run';
 import { advisorBossCommandWriteRoute } from '../../src/effects/operator/advisor-seat-route';
 import { fakeHc } from '../helpers/fake-hc';
+import { createServer as createSocketServer, type Socket } from 'node:net';
+import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
+import { SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV } from '../../src/core/security/seat-sandbox';
+import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
+import { OPERATOR_HOME_BBS_PATH } from '../../src/effects/operator/bbs-home';
+import { OPERATOR_WRITE_TOKEN_HEADER } from '../../src/effects/operator/write-channel';
+import { operatorAuditPath } from '../../src/effects/operator/write-audit';
+import { takeSeatMailboxKey } from '../../src/effects/seat-mailbox-key';
 
 const TASK_ID = 'a'.repeat(64);
 /** Board GETs read only memory; this cache answers pending to every board read. */
@@ -272,8 +280,8 @@ describe('operator serve command and HTTP boundary', () => {
     }
   });
 
-  test('serves 43 routes with 13 writes, including the environment chat send, abort and view', async () => {
-    expect(OPERATOR_ROUTES).toHaveLength(43);
+  test('serves 44 routes with 13 writes, including the environment chat send, abort and view', async () => {
+    expect(OPERATOR_ROUTES).toHaveLength(44);
     expect(OPERATOR_ROUTES.some(route => route.id === 'tests')).toBe(false);
     expect(OPERATOR_ROUTES.filter(route => route.write)).toHaveLength(13);
     expect(OPERATOR_ROUTES.filter(route => route.id.startsWith('environment_chat')).map(route => [route.id, route.method, route.write])).toEqual([
@@ -1602,4 +1610,200 @@ test('operator diagram aborts an in-flight render on SIGTERM, waits for its clea
     process.exitCode = previousExit ?? 0;
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+describe('home board route', () => {
+  const SUPERVISOR_KEY = 's'.repeat(43);
+  const HOME = { status: '0 repositories, 0 owner waits', repositories: [], owner_waits: [], recent_merges: [], next_check_at: null };
+  type Reply = { readonly ok: true; readonly result: unknown } | { readonly ok: false; readonly error: string };
+  type Call = { readonly key: string; readonly op: string };
+  const cleanups: (() => Promise<void> | void)[] = [];
+  const seatNames = [SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV, SEAT_ENV, SEAT_MAILBOX_KEY_ENV];
+
+  afterEach(async () => {
+    setSystemTime();
+    for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  });
+
+  /** A stub mailbox service on the real socket protocol, with a fixture key in a disposable home. */
+  async function fixture(options: { readonly listen?: boolean; readonly key?: boolean; readonly seat?: NodeJS.ProcessEnv } = {}) {
+    // The runner can itself be a seat. The Operator under test is not one unless the case says so.
+    const held = seatNames.map(name => [name, process.env[name]] as const);
+    for (const name of seatNames) delete process.env[name];
+    takeSeatMailboxKey({});
+    cleanups.push(() => { for (const [name, value] of held) if (value !== undefined) process.env[name] = value; });
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'rh-home-')));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    const env = { HOME: home, REPO_HARNESS_HOME: home, ...options.seat };
+    const paths = mailboxServicePaths(env);
+    mkdirSync(paths.directory, { mode: 0o700 });
+    if (options.key !== false) writeFileSync(paths.supervisorKeyPath, `${SUPERVISOR_KEY}\n`, { mode: 0o600 });
+    const calls: Call[] = [];
+    let grants = 0;
+    const service = {
+      reply: async ({ op }: Call): Promise<Reply> => {
+        if (op === 'grant_bbs_home') return { ok: true, result: { key: String(++grants).padStart(43, 'g'), expires_at: Date.now() + 300_000 } };
+        return { ok: true, result: op === 'bbs_home' ? HOME : null };
+      },
+    };
+    if (options.listen !== false) {
+      const sockets = new Set<Socket>();
+      const stub = createSocketServer(socket => {
+        sockets.add(socket);
+        socket.on('close', () => sockets.delete(socket));
+        socket.on('error', () => {});
+        let key: string | null = null;
+        createInterface({ input: socket }).on('line', line => {
+          const message = JSON.parse(line) as { op: string; key: string };
+          if (key === null) { key = message.key; socket.write('{"ok":true}\n'); return; }
+          const call = { key, op: message.op };
+          calls.push(call);
+          void service.reply(call).then(reply => { socket.write(`${JSON.stringify(reply)}\n`); });
+        });
+      });
+      await new Promise<void>(ready => { stub.listen(paths.socketPath, ready); });
+      cleanups.push(() => new Promise<void>(done => { for (const socket of sockets) socket.destroy(); stub.close(() => done()); }));
+    }
+    const server = await startOperatorServer({ port: 0, env, board_cache: PENDING_BOARD_CACHE });
+    cleanups.push(() => server.close());
+    const post = async (init: { readonly body?: string; readonly headers?: Record<string, string>; readonly query?: string } = {}) => {
+      const response = await fetch(`${server.url}${OPERATOR_HOME_BBS_PATH}${init.query ?? ''}`, {
+        method: 'POST', body: init.body ?? '{}',
+        headers: { 'Content-Type': 'application/json', [OPERATOR_WRITE_TOKEN_HEADER]: server.write_token, ...init.headers },
+      });
+      const text = await response.text();
+      return { status: response.status, text, code: (JSON.parse(text) as { error?: { code: string } }).error?.code, headers: response.headers };
+    };
+    return { env, home, paths, calls, service, server, post, ops: () => calls.map(call => call.op) };
+  }
+
+  test('one grant serves concurrent and later requests; each request reads the board; close revokes the grant once', async () => {
+    const { calls, post, server, env } = await fixture();
+    const first = await Promise.all([post(), post(), post()]);
+    for (const reply of [...first, await post()]) {
+      expect([reply.status, JSON.parse(reply.text), reply.headers.get('cache-control')]).toEqual([200, HOME, 'no-store']);
+    }
+    const grant = '1'.padStart(43, 'g');
+    expect(calls).toEqual([{ key: SUPERVISOR_KEY, op: 'grant_bbs_home' }, ...Array.from({ length: 4 }, () => ({ key: grant, op: 'bbs_home' }))]);
+    expect(existsSync(operatorAuditPath(env))).toBe(false);
+    await Promise.all([server.close(), server.close()]);
+    expect(calls.slice(5)).toEqual([{ key: grant, op: 'revoke_bbs_home' }]);
+  });
+
+  test('refuses an untrusted origin, a wrong token and every client input before any credential access', async () => {
+    const { calls, post, server, paths } = await fixture();
+    // An unreadable key changes the code of any request that reaches it.
+    rmSync(paths.supervisorKeyPath);
+    mkdirSync(paths.supervisorKeyPath);
+    for (const [init, status, code] of [
+      [{ headers: { Origin: 'http://attacker.example' } }, 403, 'origin_not_allowed'],
+      [{ headers: { Origin: server.url } }, 403, 'origin_not_allowed'],
+      [{ headers: { 'Sec-Fetch-Site': 'same-origin' } }, 403, 'origin_not_allowed'],
+      [{ query: '?repository=1' }, 400, 'invalid_request'],
+      [{ headers: { 'Content-Type': 'text/plain' } }, 415, 'unsupported_media_type'],
+      [{ headers: { [OPERATOR_WRITE_TOKEN_HEADER]: 'wrong' } }, 403, 'write_token_invalid'],
+      [{ body: '' }, 400, 'invalid_json'],
+      [{ body: '[]' }, 400, 'invalid_body'],
+      [{ body: '{"repository_id":"1"}' }, 400, 'invalid_body'],
+      [{ body: '{"__proto__":{}}' }, 400, 'invalid_body'],
+    ] as const) {
+      const reply = await post(init);
+      expect([init, reply.status, reply.code]).toEqual([init, status, code]);
+    }
+    for (const method of ['GET', 'HEAD']) {
+      const reply = await fetch(server.url + OPERATOR_HOME_BBS_PATH, { method });
+      expect([reply.status, reply.headers.get('allow')]).toEqual([405, 'POST']);
+    }
+    expect((await post()).code).toBe('supervisor_key_unreadable');
+    expect(calls).toEqual([]);
+  });
+
+  test('a seat context is refused without a key read', async () => {
+    for (const name of seatNames) {
+      const { calls, post } = await fixture({ seat: { [name]: 'fixture' } });
+      expect([name, (await post()).code]).toEqual([name, 'home_caller_forbidden']);
+      expect(calls).toEqual([]);
+    }
+  });
+
+  test('a revoked grant ends the request without a retry; only a new request asks the Supervisor again', async () => {
+    const { calls, service, post, ops } = await fixture();
+    expect((await post()).status).toBe(200);
+    const serve = service.reply;
+    service.reply = async call => call.op === 'bbs_home' ? { ok: false, error: 'mail_scope_denied' } : serve(call);
+    expect(await post()).toMatchObject({ status: 403, code: 'home_access_ended' });
+    expect(ops()).toEqual(['grant_bbs_home', 'bbs_home', 'bbs_home', 'revoke_bbs_home']);
+    service.reply = async () => ({ ok: false, error: 'mail_scope_denied' });
+    expect(await post()).toMatchObject({ status: 403, code: 'home_access_denied' });
+    expect(calls.slice(4)).toEqual([{ key: SUPERVISOR_KEY, op: 'grant_bbs_home' }]);
+  });
+
+  test('an expired grant is not used again, and a board that arrives after expiry is not served', async () => {
+    const { calls, service, post } = await fixture();
+    const start = Date.now();
+    setSystemTime(start);
+    expect((await post()).status).toBe(200);
+    setSystemTime(start + 300_000);
+    expect((await post()).status).toBe(200);
+    expect(calls.map(call => [call.op, call.key.at(-1)])).toEqual([
+      ['grant_bbs_home', 's'], ['bbs_home', '1'], ['grant_bbs_home', 's'], ['bbs_home', '2'],
+    ]);
+    const serve = service.reply;
+    service.reply = async call => { setSystemTime(start + 600_000); return serve(call); };
+    expect(await post()).toMatchObject({ status: 403, code: 'home_access_ended' });
+    expect(calls).toHaveLength(5);
+  });
+
+  test('a failed service step refuses with fixed text: no key, service error or path in the reply or the log', async () => {
+    const { calls, service, post, home } = await fixture();
+    const serve = service.reply;
+    const key = 'k'.repeat(43);
+    const secret = `leak ${key} ${home}`;
+    const log = spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const texts: string[] = [];
+    try {
+      for (const [op, reply, status, code] of [
+        ['grant_bbs_home', { ok: false, error: 'mail_caller_unbound' }, 503, 'supervisor_key_rejected'],
+        ['grant_bbs_home', { ok: false, error: secret }, 502, 'home_unavailable'],
+        ['grant_bbs_home', { ok: true, result: { key: 'short', expires_at: Date.now() + 60_000 } }, 502, 'home_unavailable'],
+        ['grant_bbs_home', { ok: true, result: { key, expires_at: Date.now() + 3_600_000 } }, 502, 'home_unavailable'],
+        ['bbs_home', { ok: false, error: secret }, 502, 'home_unavailable'],
+        ['bbs_home', { ok: true, result: { ...HOME, secret } }, 502, 'home_unavailable'],
+      ] as const) {
+        service.reply = async call => call.op === op ? reply : serve(call);
+        const refused = await post();
+        expect([refused.status, refused.code]).toEqual([status, code]);
+        texts.push(refused.text);
+      }
+      texts.push(...log.mock.calls.map(call => String(call[0])));
+    } finally { log.mockRestore(); }
+    for (const hidden of [SUPERVISOR_KEY, key, '1'.padStart(43, 'g'), home]) expect(texts.join('\n')).not.toContain(hidden);
+    // A grant that lives too long is given back at once.
+    expect(calls.filter(call => call.op === 'revoke_bbs_home')).toEqual([{ key, op: 'revoke_bbs_home' }]);
+  });
+
+  test('reads are capped and share one pending grant; a grant that arrives during close is revoked and serves nothing', async () => {
+    const { service, server, post, ops } = await fixture();
+    const serve = service.reply;
+    let release = () => {};
+    const held = new Promise<void>(resolve => { release = resolve; });
+    service.reply = async call => { if (call.op === 'grant_bbs_home') await held; return serve(call); };
+    const requests = Array.from({ length: 5 }, () => post());
+    // The default cap is four, so the refusal proves that the other four wait for the grant.
+    expect(await Promise.race(requests)).toMatchObject({ status: 503, code: 'busy' });
+    await waitFor(() => ops().length === 1, 'the grant request did not arrive');
+    const closing = server.close();
+    release();
+    expect((await Promise.all(requests)).map(reply => reply.code).sort()).toEqual(['busy', ...Array.from({ length: 4 }, () => 'server_closing')]);
+    await closing;
+    expect(ops()).toEqual(['grant_bbs_home', 'revoke_bbs_home']);
+  });
+
+  test('an absent service is reported and never started', async () => {
+    for (const options of [{ listen: false }, { listen: false, key: false }]) {
+      const { post, paths } = await fixture(options);
+      expect(await post()).toMatchObject({ status: 503, code: 'supervisor_not_running' });
+      expect(readdirSync(paths.directory)).toEqual(options.key === false ? [] : ['supervisor.key']);
+    }
+  });
 });

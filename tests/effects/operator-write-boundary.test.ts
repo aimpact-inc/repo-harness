@@ -24,6 +24,7 @@ import {
   OPERATOR_ROUTES,
   type OperatorRouteV1,
 } from '../../src/effects/operator/server';
+import { OPERATOR_HOME_BBS_PATH } from '../../src/effects/operator/bbs-home';
 import { OPERATOR_SETTINGS_AGENTS_PATH, OPERATOR_SETTINGS_AGENTS_ROUTE } from '../../src/effects/operator/agents-settings-route';
 import {
   OPERATOR_SETTINGS_SEATS_PATH,
@@ -60,13 +61,16 @@ describe('operator structural write boundary', () => {
       'settings_seat_overrides_write', 'settings_seat_overrides_revoke',
       'architecture_repairs',
     ];
-    expect(writeRouteIds(OPERATOR_ROUTES)).toEqual(admittedWrites);
+    // The home board is the one read on POST: it carries the native token and changes nothing.
+    const postRoutes = ['home_bbs', ...admittedWrites];
+    expect(writeRouteIds(OPERATOR_ROUTES)).toEqual(postRoutes);
+    expect(OPERATOR_ROUTES.filter(route => route.write).map(route => route.id)).toEqual(admittedWrites);
     expect(admittedWrites).toHaveLength(13);
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
       const mutation: OperatorRouteV1 = { id: 'fake_write', method, pattern: '/api/v1/fleet/tasks/anything', write: false };
-      expect(writeRouteIds([...OPERATOR_ROUTES, mutation])).toEqual([...admittedWrites, 'fake_write']);
+      expect(writeRouteIds([...OPERATOR_ROUTES, mutation])).toEqual([...postRoutes, 'fake_write']);
     }
-    expect(writeRouteIds([...OPERATOR_ROUTES, { id: 'get_write', method: 'GET', pattern: '/api/write', write: true }])).toEqual([...admittedWrites, 'get_write']);
+    expect(writeRouteIds([...OPERATOR_ROUTES, { id: 'get_write', method: 'GET', pattern: '/api/write', write: true }])).toEqual([...postRoutes, 'get_write']);
   });
 
   test('the dispatcher admits only GET, HEAD and, for a write route, POST', async () => {
@@ -76,7 +80,9 @@ describe('operator structural write boundary', () => {
     const methods = [...source.matchAll(/\bmethod\s*(?:!==|===|!=|==)\s*['"]([A-Z]+)['"]/gu)].map(match => match[1]);
     expect(methods.length).toBeGreaterThan(0);
     expect([...new Set(methods)].sort()).toEqual(['GET', 'HEAD', 'POST']);
-    // POST has one branch, and it reaches only a matched write route.
+    // POST reaches the home board at its exact path, or one branch that admits only a matched write route.
+    expect(source.match(/bbsHome\.handle\(/gu)).toHaveLength(1);
+    expect(source).toMatch(/if \(pathname === OPERATOR_HOME_BBS_PATH\) \{\n\s+if \(write\) await bbsHome\.handle\(/u);
     expect(source.match(/handleOperatorWrite\(/gu)).toHaveLength(1);
     expect(source).toMatch(/if \(write\) \{\n\s+if \(writeMatch === null\) \{/u);
   });
@@ -89,6 +95,7 @@ describe('operator structural write boundary', () => {
       'runtime_status',
       'dev_activity',
       'repositories',
+      'home_bbs',
       'setup',
       'environment_chat_messages',
       'environment_chat_abort',
@@ -135,6 +142,7 @@ describe('operator structural write boundary', () => {
     expect(OPERATOR_ROUTES.find(route => route.id === 'dev_activity')).toEqual({ id: 'dev_activity', method: 'GET', pattern: '/api/v1/dev-activity', write: false });
     expect(patterns.get('repositories')).toBe(OPERATOR_REPOSITORIES_PATH);
     expect(OPERATOR_ROUTES.find(route => route.id === 'repositories')).toEqual({ id: 'repositories', method: 'GET', pattern: '/api/v1/repositories', write: false });
+    expect(OPERATOR_ROUTES.find(route => route.id === 'home_bbs')).toEqual({ id: 'home_bbs', method: 'POST', pattern: OPERATOR_HOME_BBS_PATH, write: false });
     expect(patterns.get('setup')).toBe(OPERATOR_SETUP_PATH);
     expect(OPERATOR_ROUTES.find(route => route.id === 'setup')).toEqual({ id: 'setup', method: 'GET', pattern: '/api/v1/setup', write: false });
     expect(OPERATOR_ROUTES.find(route => route.id === 'environment_chat_messages')).toEqual({ id: 'environment_chat_messages', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE.source, write: true });

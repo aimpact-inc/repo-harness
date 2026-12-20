@@ -4,6 +4,7 @@ import { linkedPullRequests, planFromComments, projectBoard } from '../../core/b
 import { bodyLinks, isParentLink, type BoardDailyRunInputV1, type BoardHostPortsV1, type BoardIssueBodyStateV1, type BoardPathOwnerV1, type BoardPathOwnersV1, type BoardRequiredContextsV1, type BoardSeatTerminalInputV1, type BoardSeatTerminalReadV1, type BoardV1 } from '../../core/board/board-contract';
 import { linksTouchCredentials } from '../../core/board/board-snapshot/board-projection';
 import { isAutopilotEnabled, type AutopilotMergeGateV1 } from '../../core/board/autopilot';
+import type { BbsParentFactsV1 } from '../../core/board/bbs';
 import { acceptance, carriedPassContext, dualReview, effectiveTier, parseReviewComments, requiredCheck, reviewForRule, reviewedFixHop, reviewRule, round3DualFixCheckContext, type FixDeltaInputV1 } from '../../core/board/acceptance-gate/review-rules';
 import { type BoardPullRequestTierEvidenceV1, type BoardReadinessV1, type BoardReviewEvidenceV1 } from '../../core/board/board-contract';
 import { tierOf } from '../../core/board/tier';
@@ -57,6 +58,7 @@ import { execution, seatBranch, tooling } from './board-snapshot/collect-seat-ob
 import { createKeyedSources, readinessKey, type KeyedSources } from './board-snapshot/keyed-sources';
 import type { ReadinessJob, ReadinessReply, ReadinessWorkerData } from './board-snapshot/readiness-worker';
 import { conditionalBoardReads } from './board-read-cache';
+import { projectParentFacts } from './parent-facts';
 
 export interface BoardCollectInput extends GhInput {
   /** Explicit owner/name for reads whose repository is already known. */
@@ -386,6 +388,26 @@ export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSour
 
 /** Async counterpart of `collectBoardThrough`: runs independent `gh` reads with bounded concurrency and reuses stored closed/merged PRs. */
 export async function collectBoardThroughAsync(input: BoardCollectAsyncInput, resident?: KeyedSources): Promise<BoardV1> {
+  return (await readBoardAsync(input, resident)).board;
+}
+
+export interface BoardObservationV1 {
+  readonly repository_id: number;
+  readonly board: BoardV1;
+  /** Null when the parent is outside the board repository. */
+  readonly facts: BbsParentFactsV1 | null;
+}
+
+/** One `collectBoardThroughAsync` read with the facts of its parent. It runs no other `gh` call. */
+export async function collectBoardObservationAsync(
+  input: BoardCollectAsyncInput,
+  resident?: KeyedSources,
+): Promise<BoardObservationV1> {
+  const read = await readBoardAsync(input, resident);
+  return { repository_id: read.parent.repository.database_id, board: read.board, facts: projectParentFacts(read) };
+}
+
+async function readBoardAsync(input: BoardCollectAsyncInput, resident: KeyedSources | undefined) {
   const sources = resident ?? createKeyedSources();
   const profile = readRecordedInstallProfile(input.env);
   const autopilot = readAutopilotStateIfGitRepo(input.repo_root)?.state ?? null;
@@ -394,7 +416,7 @@ export async function collectBoardThroughAsync(input: BoardCollectAsyncInput, re
   const run: LeafGhAsync = args => limiter(() => runGhAsync(input, args));
   // Injected runners supply decoded command output. Only the resident gh transport speaks HTTP.
   const gh = resident && !input.gh_runner ? conditionalBoardReads(input, resident, run) : run;
-  const { parent, observed_at: observedAt, candidate_meta: candidateMeta, repository_rest_seed: repositoryRestSeed } = await readParentWithRunner({ ...input, profile }, gh);
+  const { parent, bodies, observed_at: observedAt, candidate_meta: candidateMeta, repository_rest_seed: repositoryRestSeed } = await readParentWithRunner({ ...input, profile }, gh);
   const repository = parent.repository.name_with_owner;
   const [owner, name] = repository.split('/') as [string, string];
   const candidates = [...new Set(parent.sub_issues.flatMap(issue => issue.pull_request_candidates))].sort((left, right) => left - right);
@@ -458,8 +480,9 @@ export async function collectBoardThroughAsync(input: BoardCollectAsyncInput, re
   const readiness = resident && jobs.length > 0 && !input.gh_runner && !input.readiness
     ? await limitReadinessWorkers(() => collectResidentReadiness(input, sources, jobs, repositoryRestSeed))
     : collectOpenReadiness(input, syncGh, sources, jobs, repositoryRestSeed);
-  return finalizeBoard({
+  const board = finalizeBoard({
     input, observedAt, parent, policy, autopilot, externalBlockers, reviewEvidence, scopeLineLimit, i3, generatedPaths,
     issueBodies, pullRequests: reads, linked, readiness, requiredContextsMap, evidence, daily,
   });
+  return { board, parent, bodies, pull_requests: reads };
 }

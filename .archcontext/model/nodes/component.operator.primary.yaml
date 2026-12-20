@@ -7,7 +7,8 @@ parent: capability.runtime-harness.operator
 layer: effects
 summary: Returns public JSON observations and typed failures; its write routes change settings, send advisor seat messages and send or abort environment chat turns.
 responsibilities:
-  - Accept GET and HEAD from a loopback Host and same-origin callers; accept POST only with this service's Origin and Sec-Fetch-Site same-origin, and only on a declared write route; refuse every other method with 405.
+  - Require the loopback Host and refuse another Origin; accept GET and HEAD on read routes, and accept POST only on a declared write route or the home board read, each with the write token; refuse every other method with 405.
+  - Serve POST /api/v1/home/bbs as a read for the native channel only, with the body {}. Refuse browser headers and a seat context before key access, hold one temporary mailbox read grant in memory, and read the mailbox service again for each request.
   - Dispatch admitted reads to Home, Progress, Architecture, Docs and Environment handlers after the shared request checks.
   - Route each path through the frozen OPERATOR_ROUTES list; each production write route, for example settings_agents_write, which changes only the agents section of ~/.repo-harness/config.json, is an inventory entry with method POST and write true; the server refuses to start unless each write handler and each inventory entry with method POST and write true match.
   - Own the green worktree cleanup effect of rh worktrees clean: refuse the whole selection when a row is unknown, in use, not green or its selection digest changed; then remove each row through the sweep's green path, which checks the row again inside the topology barrier. The CLI runs the effect in its own process through the shared write run. Remote branches are never touched.

@@ -47,6 +47,25 @@ describe('mailbox caller binding', () => {
     expect(authorizeMailboxOperation(seatAuthority(orchestrator), { kind: 'acknowledge', recipient: worker })).toBe('mail_scope_denied');
   });
 
+  test('lets only the current orchestrator complete mail of its own assignment', () => {
+    const complete = { kind: 'process_own_message', recipient: orchestrator } as const;
+    expect(authorizeMailboxOperation(seatAuthority(orchestrator), complete)).toBeNull();
+    for (const recipient of [null, worker, { ...orchestrator, assignment_id: 'dispatch-0' }, { ...orchestrator, repository_id: '101' }]) {
+      expect(authorizeMailboxOperation(seatAuthority(orchestrator), { ...complete, recipient })).toBe('mail_scope_denied');
+    }
+    for (const seat of [worker, gatekeeper]) {
+      expect(authorizeMailboxOperation(seatAuthority(seat), { ...complete, recipient: seat })).toBe('mail_scope_denied');
+    }
+    for (const binding of [{ kind: 'supervisor' }, { kind: 'desktop', repository_ids: ['100'] }] as const) {
+      expect(authorizeMailboxOperation({ binding }, complete)).toBe('mail_scope_denied');
+    }
+    for (const change of [{ assignment_id: 'dispatch-4' }, { session_id: 'next' }]) {
+      expect(authorizeMailboxOperation({
+        ...seatAuthority(orchestrator), currentCallerAssignment: { ...orchestrator, ...change },
+      }, { ...complete, recipient: null })).toBe('mail_caller_unbound');
+    }
+  });
+
   test('restricts a worker report and a gatekeeper result to their orchestrator', () => {
     expect(authorizeMailboxOperation({ ...seatAuthority(worker), currentRecipientAssignment: orchestrator }, {
       kind: 'send', purpose: 'report', recipient: orchestrator,
@@ -70,13 +89,27 @@ describe('mailbox caller binding', () => {
       .toBe('mail_scope_denied');
   });
 
-  test('limits desktop projection reads and feedback to its repository grant', () => {
+  test('limits a Desktop grant to its projections and refuses all message rights, including feedback', () => {
     const authority: MailboxAuthority = { binding: { kind: 'desktop', repository_ids: ['100'] }, currentRecipientAssignment: orchestrator };
     expect(authorizeMailboxOperation(authority, { kind: 'read_projection', repository_id: '100' })).toBeNull();
     expect(authorizeMailboxOperation(authority, { kind: 'read_projection', repository_id: '101' })).toBe('mail_scope_denied');
     expect(authorizeMailboxOperation(authority, { kind: 'read', recipient: orchestrator })).toBe('mail_scope_denied');
-    expect(authorizeMailboxOperation(authority, { kind: 'send', purpose: 'feedback', recipient: orchestrator })).toBeNull();
+    expect(authorizeMailboxOperation(authority, { kind: 'send', purpose: 'feedback', recipient: orchestrator })).toBe('mail_scope_denied');
     expect(authorizeMailboxOperation(authority, { kind: 'send', purpose: 'coordinate', recipient: orchestrator })).toBe('mail_scope_denied');
+    expect(authorizeMailboxOperation(authority, { kind: 'grant_bbs_home' })).toBe('mail_scope_denied');
+  });
+
+  test.each(['bbs_context', 'bbs_match'] as const)('%s requires the current orchestrator of that repository', kind => {
+    const read = { kind, repository_id: '100' };
+    expect(authorizeMailboxOperation(seatAuthority(orchestrator), read)).toBeNull();
+    expect(authorizeMailboxOperation(seatAuthority(orchestrator), { ...read, repository_id: '101' })).toBe('mail_scope_denied');
+    expect(authorizeMailboxOperation({
+      ...seatAuthority(orchestrator), currentCallerAssignment: { ...orchestrator, session_id: 'next' },
+    }, read)).toBe('mail_caller_unbound');
+    expect(authorizeMailboxOperation(seatAuthority(worker), read)).toBe('mail_scope_denied');
+    expect(authorizeMailboxOperation(seatAuthority(gatekeeper), read)).toBe('mail_scope_denied');
+    expect(authorizeMailboxOperation({ binding: { kind: 'supervisor' } }, read)).toBe('mail_scope_denied');
+    expect(authorizeMailboxOperation({ binding: { kind: 'desktop', repository_ids: ['100'] } }, read)).toBe('mail_scope_denied');
   });
 
   test('allows a sender seat or the Supervisor to supersede and inspect that message', () => {
@@ -119,6 +152,8 @@ describe('mailbox caller binding', () => {
     const authority: MailboxAuthority = { binding: { kind: 'supervisor' } };
     expect(authorizeMailboxOperation(authority, { kind: 'manage_assignments' })).toBeNull();
     expect(authorizeMailboxOperation(authority, { kind: 'manage_delivery' })).toBeNull();
+    expect(authorizeMailboxOperation(authority, { kind: 'grant_bbs_home' })).toBeNull();
+    expect(authorizeMailboxOperation(seatAuthority(orchestrator), { kind: 'grant_bbs_home' })).toBe('mail_scope_denied');
     expect(authorizeMailboxOperation(seatAuthority(orchestrator), { kind: 'manage_assignments' })).toBe('mail_scope_denied');
   });
 });

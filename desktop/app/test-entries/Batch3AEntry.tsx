@@ -1,5 +1,5 @@
 import "../theme/fonts";
-import { mount, signal, Text, View } from "nsh";
+import { mount, setColorScheme, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import type { DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
 import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
@@ -12,6 +12,11 @@ import {
 import { Button } from "../ui";
 import type { ArchitectureMapRead } from "../features/architecture/architecture-api";
 import { HomePage } from "../features/home/HomePage";
+import { fetchBbsHome } from "../api/client";
+import { workspaceHash } from "../api/location";
+import { setOperatorLocale } from "../i18n";
+import { decodeBbsHome } from "@rh/core/board/bbs";
+import { HOME_BOARD } from "./home-board.fixture";
 import { NewProjectDialog } from "../shell/NewProjectDialog";
 import { RepositorySwitcher } from "../shell/RepositorySwitcher";
 import { RuntimeBadges } from "../shell/RuntimeBadges";
@@ -322,8 +327,8 @@ const SAMPLE_RUNTIME: RuntimeOverlay = {
   native_sources: [],
 };
 
-type Tab = "home" | "home-live" | "switcher" | "switcher-cold" | "runtime";
-const TABS: readonly Tab[] = ["home", "home-live", "switcher", "switcher-cold", "runtime"];
+type Tab = "home" | "home-live" | "home-bridge" | "switcher" | "switcher-cold" | "runtime";
+const TABS: readonly Tab[] = ["home", "home-live", "switcher", "switcher-cold", "runtime", "home-bridge"];
 
 function Batch3ATestRoot() {
   const tab = signal<Tab>("home");
@@ -335,7 +340,10 @@ function Batch3ATestRoot() {
   const selectedRepo = signal<string | null>(REPO_ID);
   const newProjectOpen = signal(false);
   const coldSwitcher = signal<ColdSwitcherState>("loading");
-  // Every read that the Home page sends, in order: the page has no other read port.
+  const tick = signal(1);
+  const registry = signal<readonly OperatorRepositoryV1[] | null>(SAMPLE_REPOS);
+  const route = signal("");
+  const preview = signal(false);
   const homeReads = signal<readonly string[]>([]);
   const record = async (read: string) => {
     await Promise.resolve();
@@ -350,50 +358,86 @@ function Batch3ATestRoot() {
     await record(`architecture_map:${repositoryId}`);
     return { state: "ok", map: HOME_MAP };
   };
+  const readBbsHome = async () => {
+    await record("bbs");
+    return decodeBbsHome(HOME_BOARD);
+  };
+  // A pending native-module stand-in blocks the NSH test driver. Hold the decoded reply inside the app.
+  let delayNext = false;
+  let release: (() => void) | undefined;
+  const readBridge = async () => {
+    const hold = delayNext;
+    delayNext = false;
+    const reply = await fetchBbsHome();
+    if (hold) await new Promise<void>(resolve => { release = resolve; });
+    return reply;
+  };
 
   return (
     <Window id="main" title="Batch 3A Test Harness" titleBar={{ style: "hidden" }}>
       <View class="flex-1 flex-col bg-background">
-        <View class="flex-row flex-wrap gap-2 p-3 border-b border-border bg-recessed">
-          {TABS.map((k) => (
+        <If when={!preview()}>
+          <View class="flex-row flex-wrap gap-2 p-3 border-b border-border bg-recessed">
+            {TABS.map((k) => (
+              <Button
+                testID={`switch-${k}`}
+                size="sm"
+                variant={tab() === k ? "default" : "outline"}
+                onPress={() => tab.set(k)}
+              >
+                {k}
+              </Button>
+            ))}
             <Button
-              testID={`switch-${k}`}
+              testID="toggle-home-state"
               size="sm"
-              variant={tab() === k ? "default" : "outline"}
-              onPress={() => tab.set(k)}
+              variant="ghost"
+              onPress={() => homeErrorFirst.set(!homeErrorFirst())}
             >
-              {k}
+              toggle-home
             </Button>
-          ))}
-          <Button
-            testID="toggle-home-state"
-            size="sm"
-            variant="ghost"
-            onPress={() => homeErrorFirst.set(!homeErrorFirst())}
-          >
-            toggle-home
-          </Button>
-          <Button
-            testID="toggle-setup-timeout"
-            size="sm"
-            variant="ghost"
-            onPress={() => setupTimedOut.set(!setupTimedOut())}
-          >
-            toggle-setup
-          </Button>
-          <Button
-            testID="toggle-map-pending"
-            size="sm"
-            variant="ghost"
-            onPress={() => { mapPendingOnce = true; }}
-          >
-            map-pending
-          </Button>
-        </View>
+            <Button
+              testID="toggle-setup-timeout"
+              size="sm"
+              variant="ghost"
+              onPress={() => setupTimedOut.set(!setupTimedOut())}
+            >
+              toggle-setup
+            </Button>
+            <Button
+              testID="toggle-map-pending"
+              size="sm"
+              variant="ghost"
+              onPress={() => { mapPendingOnce = true; }}
+            >
+              map-pending
+            </Button>
+            <Button size="sm" testID="many-repos" onPress={() => registry.set(Array.from({ length: 7 }, (_, n) => ({
+              repository_id: `repo_000000000000000${n}`, display_name: `project-${n}`, access_mode: "read_only" as const,
+            })))}>
+              many
+            </Button>
+            <If when={tab() === "home-live"}>
+              <Button size="sm" testID="preview-zh" onPress={() => { setOperatorLocale("zh"); preview.set(true); }}>
+                中文
+              </Button>
+              <Button size="sm" testID="preview-dark" onPress={() => setColorScheme("dark")}>dark</Button>
+              <Button size="sm" testID="preview-light" onPress={() => setColorScheme("light")}>light</Button>
+            </If>
+            <If when={tab() === "home-bridge"}>
+              <Button size="sm" testID="delay-bbs" onPress={() => { delayNext = true; tick.update(n => n + 1); }}>delay</Button>
+              <Button size="sm" testID="release-bbs" onPress={() => release?.()}>release</Button>
+              <Button size="sm" testID="refresh-bbs" onPress={() => tick.update(n => n + 1)}>refresh</Button>
+              <Button size="sm" testID="remove-repo" onPress={() => registry.set(SAMPLE_REPOS.slice(1))}>remove</Button>
+              <Button size="sm" testID="registry-error" onPress={() => registry.set(null)}>error</Button>
+            </If>
+          </View>
+        </If>
 
         <View class="flex-1">
           <If when={tab() === "home"}>
             <HomePage
+              repositories={SAMPLE_REPOS}
               devActivity={homeErrorFirst() ? null : SAMPLE_DEV_ACTIVITY}
               devActivityError={homeErrorFirst() ? "network_error" : null}
               setup={null}
@@ -406,23 +450,28 @@ function Batch3ATestRoot() {
             />
           </If>
 
-          <If when={tab() === "home-live"}>
+          <If when={tab() === "home-live" || tab() === "home-bridge"}>
             <View class="flex-1">
-              <View testID="home-reads" class="flex-row gap-2 px-3">
-                <Each of={homeReads()} key={(read) => read}>
-                  {(read) => <Text testID={`home-read-${read().split(":")[0]}`}>{`read ${read()}`}</Text>}
-                </Each>
-              </View>
+              <If when={route()}><Text>{route()}</Text></If>
+              <If when={!preview()}>
+                <View testID="home-reads" class="flex-row gap-2 px-3">
+                  <Each of={homeReads()} key={(read) => read}>
+                    {(read) => <Text testID={`home-read-${read().split(":")[0]}`}>{`read ${read()}`}</Text>}
+                  </Each>
+                </View>
+              </If>
               <HomePage
-                devActivity={HOME_DEV_ACTIVITY}
-                devActivityError={null}
+                repositories={registry()}
+                devActivity={tab() === "home-live" ? HOME_DEV_ACTIVITY : null}
+                devActivityError={tab() === "home-live" ? null : "network_error"}
                 setup={setupTimedOut() ? SETUP_TIMEOUT : SAMPLE_SETUP}
                 setupLoading={false}
                 setupFailedReason={setupTimedOut() ? "setup_check_timeout" : null}
-                repositoryId={REPO_ID}
+                repositoryId={tab() === "home-live" ? REPO_ID : null}
                 origin="http://127.0.0.1:43123"
-                refreshTick={0}
-                onNavigate={() => {}}
+                refreshTick={tick()}
+                onNavigate={(next) => route.set(workspaceHash(next))}
+                readBbsHome={tab() === "home-live" ? readBbsHome : readBridge}
                 readArchitectureMap={readArchitectureMap}
               />
             </View>

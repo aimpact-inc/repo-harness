@@ -53,6 +53,7 @@ export { OPERATOR_DOCS_TREE_ROUTE, OPERATOR_DOCS_FILE_ROUTE };
 import { createPageRead, OPERATOR_PAGES_ROUTE, OPERATOR_PAGE_VERSION_ROUTE } from './page-reads';
 export { OPERATOR_PAGES_ROUTE, OPERATOR_PAGE_VERSION_ROUTE };
 import { createOperatorQuestions } from './question-cards';
+import { createOperatorBbsHome, OPERATOR_HOME_BBS_PATH } from './bbs-home';
 import { OPERATOR_QUESTION_ANSWERS_ROUTE, OPERATOR_QUESTIONS_ROUTE } from '../../core/operator/questions';
 export { OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
 export { architectureStatus, OperatorServerError, OPERATOR_SERVICE_NAME } from './http-helpers';
@@ -78,6 +79,8 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'runtime_status', method: 'GET', pattern: OPERATOR_RUNTIME_STATUS_PATH, write: false }),
   Object.freeze({ id: 'dev_activity', method: 'GET', pattern: OPERATOR_DEV_ACTIVITY_PATH, write: false }),
   Object.freeze({ id: 'repositories', method: 'GET', pattern: OPERATOR_REPOSITORIES_PATH, write: false }),
+  // A read on POST: the native write token proves the caller, and the body is exactly {}.
+  Object.freeze({ id: 'home_bbs', method: 'POST', pattern: OPERATOR_HOME_BBS_PATH, write: false }),
   Object.freeze({ id: 'setup', method: 'GET', pattern: OPERATOR_SETUP_PATH, write: false }),
   // The environment chat (G40): one OAR session that repairs the local agent environment with the served rh tools only.
   Object.freeze({ id: 'environment_chat_messages', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE.source, write: true }),
@@ -245,7 +248,7 @@ export interface OperatorErrorResponseV1 {
   };
 }
 
-/** The methods a read resource implements; a write route implements POST only. */
+/** The methods a read resource implements; a write route and the home board implement POST only. */
 const OPERATOR_ALLOWED_METHODS = 'GET, HEAD' as const;
 const OPERATOR_WRITE_ALLOWED_METHODS = 'POST' as const;
 
@@ -284,6 +287,7 @@ export async function startOperatorServer(
   };
 
   const writeToken = createOperatorWriteToken();
+  const bbsHome = createOperatorBbsHome({ env: options.env, token: writeToken, max_concurrency: maxConcurrency });
   const readAgentRuntimes = (): AgentRuntimesCacheV1 =>
     (options.read_agent_runtimes ?? setup?.read_agent_runtimes ?? (() => ({ status: 'unavailable', reason: 'collection_pending' } as const)))();
   // An injected route (tests only; the serve CLI strips write_routes) replaces
@@ -414,6 +418,13 @@ export async function startOperatorServer(
       return;
     }
     const pathname = url.pathname;
+    if (pathname === OPERATOR_HOME_BBS_PATH) {
+      if (write) await bbsHome.handle({ request, response, url, headOnly });
+      else sendRefusal(request, response, 405, errorBody('method_not_allowed', 'Only POST is supported.'), headOnly, {
+        Allow: OPERATOR_WRITE_ALLOWED_METHODS,
+      });
+      return;
+    }
     const writeMatch = matchWriteRoute(pathname);
     if (write) {
       if (writeMatch === null) {
@@ -588,8 +599,9 @@ export async function startOperatorServer(
     stewardReads.abort();
     questions.close();
     runtimeService?.close();
+    const bbsHomeClosed = bbsHome.close();
     closeCompletion = Promise.resolve().then(async () => {
-      await Promise.all([boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), architectureSteward?.close()])]);
+      await Promise.all([bbsHomeClosed, boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), architectureSteward?.close()])]);
       // Close admission and cancel every owner before waiting for any one of
       // them: a retiring read must not leave other queues launching work.
       for (const cancel of activeTaskReadCancellers) cancel();

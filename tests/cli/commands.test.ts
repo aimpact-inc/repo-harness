@@ -1,6 +1,15 @@
-import { describe, expect, test } from "bun:test";
-import { Command } from "commander";
+import { describe, expect, spyOn, test } from "bun:test";
+import { Command, CommanderError } from "commander";
 import { buildProgram } from "../../src/cli/index";
+import { bbsContext, bbsMatch, createBbsJournal, formatBbsContext, projectBbsTags, type BbsJournalV1 } from "../../src/core/board/bbs";
+import { MAX_RECORDS, MAX_SUGGESTIONS, MAX_TAGS } from "../../src/core/board/bbs/contract";
+import { tagHashes } from "../../src/core/board/bbs/journal";
+import { MAX_TAG_LENGTH } from "../../src/core/board/bbs/tags";
+import { SEAT_MAILBOX_KEY_ENV } from "../../src/core/board/seats-dispatch/seat-reset";
+import { collectCommandManifest } from "../../src/cli/commands/commands";
+import { registerSeatsInputCommand } from "../../src/cli/commands/seats-input";
+import * as mailbox from "../../src/effects/board/mailbox-client";
+import { takeSeatMailboxKey } from "../../src/effects/seat-mailbox-key";
 import {
   assertCommandRunsInEnvironment,
   assertCommandTreeEnvironmentsDeclared,
@@ -13,9 +22,20 @@ import {
   UndeclaredCommandEnvironmentError,
   type CommandEnvironment,
 } from "../../src/cli/installer/command-environment";
-import { checkCommandEnvironments, checkSpan } from "../../scripts/check-cli-manifest";
+import { checkBbsCommands, checkCommandEnvironments, checkSpan } from "../../scripts/check-cli-manifest";
 
-type Manifest = { kind: string; protocol: number; commands: { path: string[]; plugin: string; environment: CommandEnvironment; options: { flags: string }[] }[] };
+type ManifestOutput = {
+  fields: string[];
+  max_text_lines: number;
+  items: { field: string; max_count: number; fields?: string[] };
+};
+type Manifest = {
+  kind: string; protocol: number;
+  commands: {
+    path: string[]; plugin: string; environment: CommandEnvironment; arguments: string[]; passthrough: boolean;
+    options: { flags: string; required: boolean; description: string }[]; output?: ManifestOutput;
+  }[];
+};
 
 function executablePaths(command: Command, prefix: string[] = []): string[] {
   return command.commands.flatMap(child => {
@@ -41,6 +61,225 @@ async function manifest(): Promise<Manifest> {
   return JSON.parse((await output(["commands", "--json"])).join("\n")) as Manifest;
 }
 
+type FixtureReply = (request: Readonly<Record<string, unknown>>) => mailbox.MailboxClientResponse;
+
+async function mailboxCli(argv: string[], response: mailbox.MailboxClientResponse | Error | FixtureReply, bound = true) {
+  const calls: { key: string; request: Readonly<Record<string, unknown>> }[] = [];
+  const reply: typeof mailbox.mailboxClientRequest = (_env, key, request) => {
+    calls.push({ key, request });
+    if (response instanceof Error) throw response;
+    return typeof response === "function" ? response(request) : response;
+  };
+  const sync = spyOn(mailbox, "mailboxClientRequest").mockImplementation(reply);
+  const client = spyOn(mailbox, "mailboxClientRequestAsync").mockImplementation(async (...args) => reply(...args));
+  let stdout = "", stderr = "";
+  const out = spyOn(process.stdout, "write").mockImplementation(chunk => { stdout += String(chunk); return true; });
+  const err = spyOn(process.stderr, "write").mockImplementation(chunk => { stderr += String(chunk); return true; });
+  const previous = process.exitCode;
+  takeSeatMailboxKey(bound ? { [SEAT_MAILBOX_KEY_ENV]: "fixture-key" } : {});
+  process.exitCode = 0;
+  try {
+    await buildProgram().parseAsync(argv, { from: "user" }).catch(error => {
+      if (!(error instanceof CommanderError)) throw error;
+      process.exitCode = error.exitCode;
+    });
+    return { stdout, stderr, code: process.exitCode, calls };
+  } finally {
+    sync.mockRestore();
+    client.mockRestore();
+    out.mockRestore();
+    err.mockRestore();
+    takeSeatMailboxKey({});
+    process.exitCode = previous ?? 0;
+  }
+}
+
+describe("rh mail processed", () => {
+  test("registers one local message ID and only the JSON switch", () => {
+    const root = buildProgram();
+    const entry = collectCommandManifest(root).find(command => command.path.join(" ") === "mail processed");
+    expect(entry).toMatchObject({
+      environment: "local", passthrough: false, arguments: ["<message-id>"],
+      options: [{ flags: "--json", required: false }],
+    });
+    expect(checkSpan(root, "rh mail processed <message-id> [--json]")).toEqual([]);
+  });
+
+  test("ACK sends no processing request until the orchestrator explicitly confirms handling", async () => {
+    const message_id = "worker-report";
+    const ack = await mailboxCli(["mail", "ack", message_id, "--json"], {
+      ok: true, result: { message_id, state: "acknowledged", body: "done" },
+    });
+    expect(ack.code).toBe(0);
+    expect(ack.calls).toEqual([{ key: "fixture-key", request: { op: "acknowledge", message_id } }]);
+    const result = { message_id, state: "processed" };
+    const processed = await mailboxCli(["mail", "processed", message_id, "--json"], { ok: true, result });
+    expect(processed.calls).toEqual([{ key: "fixture-key", request: { op: "process_message", message_id } }]);
+    expect(processed).toMatchObject({ code: 0, stderr: "" });
+    expect(JSON.parse(processed.stdout)).toEqual({ ok: true, result });
+  });
+
+  test("displays only the matching processing receipt in either output mode", async () => {
+    const receipt = { message_id: "notice:123", state: "processed" };
+    const response = { ok: true, result: { ...receipt, body: "private", session_id: "private" } } as const;
+    const argv = ["mail", "processed", receipt.message_id];
+    const text = await mailboxCli(argv, response);
+    expect(text).toMatchObject({ code: 0, stderr: "", stdout: "notice:123 processed\n" });
+    const json = await mailboxCli([...argv, "--json"], response);
+    expect(json).toMatchObject({ code: 0, stderr: "" });
+    expect(JSON.parse(json.stdout)).toEqual({ ok: true, result: receipt });
+  });
+
+  test("rejects missing bindings and caller overrides without sending or echoing them", async () => {
+    const refused = { ok: false, error: "unexpected" } as const;
+    const argv = ["mail", "processed"];
+    expect(await mailboxCli([...argv, "id"], refused, false)).toEqual({
+      calls: [], code: 1, stdout: "", stderr: "mail_caller_unbound\n",
+    });
+    for (const args of [
+      [], [""], ["x".repeat(129)], ["/private/path"], ["private body"], ["id", "private"],
+      ...["role", "repository-id", "assignment-id", "session-id", "socket", "body", "key", "provider"]
+        .map(flag => ["id", `--${flag}=private`]),
+    ]) {
+      const invalid = await mailboxCli([...argv, ...args], refused);
+      expect(invalid).toMatchObject({ calls: [], code: 1, stdout: "" });
+      expect(invalid.stderr).not.toBe("");
+      expect(invalid.stderr).not.toContain("private");
+    }
+  });
+
+  test("fails without disclosing service data, retrying or reading on an uncertain outcome", async () => {
+    const argv = ["mail", "processed", "report", "--json"];
+    for (const error of ["mail_scope_denied", "mail_state_transition_refused", "mailbox_client_timeout", "private fixture-key"]) {
+      const response = { ok: false, error, result: { body: "private" } } as const;
+      const refused = await mailboxCli(argv, response);
+      expect(refused.calls).toEqual([{ key: "fixture-key", request: { op: "process_message", message_id: "report" } }]);
+      expect(refused).toMatchObject({ code: 1, stdout: "", stderr: error.includes("private") ? "mailbox_client_failed\n" : error + "\n" });
+    }
+    for (const response of [
+      new Error("private fixture-key"),
+      { ok: true, result: { message_id: "private", state: "processed" } },
+      { ok: true, result: { message_id: "report", state: "acknowledged" } },
+    ] as const) {
+      const invalid = await mailboxCli(argv, response);
+      expect(invalid).toMatchObject({ code: 1, stdout: "", stderr: "mailbox_client_failed\n" });
+      expect(invalid.calls).toHaveLength(1);
+    }
+  });
+});
+
+describe("BBS CLI", () => {
+  test("board context returns the pinned page, its continuation and the next delta with one bound read each", async () => {
+    const base = Array.from({ length: MAX_RECORDS + 1 }, (_, i) => ({
+      kind: "issue" as const, repository_id: "7", parent: 100, issue: i + 1, tag_hashes: null,
+    }));
+    const journal = { ...createBbsJournal("7", "fixture"), base, floor: base.length };
+    const page = bbsContext(journal);
+    const cold = await mailboxCli(["board", "context"], { ok: true, result: page });
+    expect(cold.calls).toEqual([{ key: "fixture-key", request: { op: "bbs_context" } }]);
+    expect(cold.stdout.trimEnd().split("\n")).toHaveLength(MAX_RECORDS + 1);
+    expect(cold.stdout).toBe(formatBbsContext(page) + "\n");
+    const changed = { ...journal, events: [{ seq: 21, key: "7:100:issue:1", row: null }] };
+    let since = page.cursor;
+    for (const more of [true, false]) {
+      const result = bbsContext(changed, since);
+      const next = await mailboxCli(["board", "context", "--since", since, "--json"], { ok: true, result });
+      expect(next.calls).toEqual([{ key: "fixture-key", request: { op: "bbs_context", since } }]);
+      expect(next.stdout.trimEnd().split("\n")).toHaveLength(1);
+      expect(JSON.parse(next.stdout)).toEqual({ ...result, more });
+      since = result.cursor;
+    }
+    const maxCursor = "c".repeat(128);
+    const boundary = await mailboxCli(["board", "context", "--since", maxCursor], { ok: false, error: "bbs_cursor_invalid" });
+    expect(boundary.calls).toEqual([{ key: "fixture-key", request: { op: "bbs_context", since: maxCursor } }]);
+    expect(boundary.stderr).toBe("bbs_cursor_invalid\n");
+  });
+
+  test("mail match preserves explicit repeated tags and returns only suggestions for judgment", async () => {
+    const journal: BbsJournalV1 = {
+      ...createBbsJournal("7", "fixture"), floor: 1,
+      parents: [{ parent: 1, freshness: "fresh", observed_at: "2026-12-20T01:00:00.000Z" }],
+      base: [{ kind: "issue", repository_id: "7", parent: 1, issue: 2, tag_hashes: tagHashes(projectBbsTags("tags: mail, 報告._+-9")) }],
+    };
+    const matchRequest: FixtureReply = request => ({ ok: true, result: bbsMatch(journal, request.tags as string[]) });
+    const result = { repository_id: "7", freshness: "fresh", judgment_required: true, suggestions: [{ parent: 1, issue: 2, matches: 2 }] };
+    const tags = ["Mail", "x".repeat(64), "𐐀".repeat(64), "報告._+-９", ...Array(MAX_TAGS - 4).fill("other")];
+    const argv = ["mail", "match", ...tags.flatMap(tag => ["--tag", tag])];
+    const match = await mailboxCli([...argv, "--json"], matchRequest);
+    expect(match.calls).toEqual([{ key: "fixture-key", request: { op: "bbs_match", tags } }]);
+    expect(match).toMatchObject({ code: 0, stderr: "" });
+    expect(JSON.parse(match.stdout)).toEqual(result);
+    const text = await mailboxCli(argv, matchRequest);
+    expect(text.stdout).toContain("judgment_required=true");
+    expect(text.stdout).toContain("issue=#2");
+    expect(text.stdout).not.toContain("fixture-key");
+  });
+
+  test("mail match rejects invalid tags before the RPC without echoing input", async () => {
+    for (const tag of [
+      "", "private text", " private", "private\t", "reports/cli", ".private",
+      "x".repeat(65), "x".repeat(128), "x".repeat(129), "𐐀".repeat(65), "x".repeat(63) + "ﬀ",
+    ]) {
+      const refused = await mailboxCli(["mail", "match", "--tag", tag], { ok: false, error: "unexpected" });
+      expect(refused).toMatchObject({ calls: [], code: 1, stdout: "" });
+      expect(refused.stderr).toMatch(/^mail_request_invalid\n/);
+      expect(refused.stderr).not.toMatch(/private|fixture-key/);
+      if (tag) expect(refused.stderr).not.toContain(tag);
+    }
+  });
+
+  test("rejects scope overrides, free text and invalid counts before the RPC without echoing input", async () => {
+    for (const argv of [
+      ["board", "--parent", "private/repo#1", "context"], ["board", "context", "--parent", "1"],
+      ["board", "context", "--since", "private", "--since", "other"],
+      ["mail", "match", "--tag", "blue", "--repository-id=private"], ["mail", "match", "--tag", "blue", "private"],
+      ["mail", "match", "--tag", "blue", "--tag=private/path"],
+      ["board", "context", "--since", "x".repeat(129)],
+      ["mail", "match"], ["mail", "match", ...Array(MAX_TAGS + 1).fill("--tag=x")],
+    ]) {
+      const refused = await mailboxCli(argv, { ok: false, error: "unexpected" });
+      expect(refused.calls).toEqual([]);
+      expect(refused.code).not.toBe(0);
+      expect(refused.stdout).toBe("");
+      expect(refused.stderr).not.toMatch(/private|fixture-key/);
+    }
+  });
+
+  test("fails on missing binding, scope or cursor errors without retrying or resetting", async () => {
+    const argv = ["board", "--json", "context", "--since", "private"];
+    const unbound = await mailboxCli(argv, { ok: false, error: "unexpected" }, false);
+    expect(unbound).toEqual({ calls: [], code: 1, stdout: "", stderr: "mail_caller_unbound\n" });
+    for (const error of ["mail_scope_denied", "bbs_not_ready", "bbs_cursor_expired", "bbs_cursor_invalid", "bbs_invalid", "bbs_limit", "private fixture-key"]) {
+      const refused = await mailboxCli(argv, { ok: false, error });
+      expect(refused.calls).toEqual([{ key: "fixture-key", request: { op: "bbs_context", since: "private" } }]);
+      expect(refused.code).toBe(1);
+      expect(refused.stdout).toBe("");
+      expect(refused.stderr.trim()).toBe(error.includes("private") ? "mailbox_client_failed" : error);
+    }
+    const invented = await mailboxCli(argv, { ok: false, error: "bbs_scope_missing" });
+    expect(invented.calls).toEqual([{ key: "fixture-key", request: { op: "bbs_context", since: "private" } }]);
+    expect(invented).toMatchObject({ code: 1, stdout: "", stderr: "mailbox_client_failed\n" });
+    const thrown = await mailboxCli(argv, new Error("private fixture-key"));
+    expect(thrown.calls).toEqual([{ key: "fixture-key", request: { op: "bbs_context", since: "private" } }]);
+    expect(thrown).toMatchObject({ code: 1, stdout: "", stderr: "mailbox_client_failed\n" });
+  });
+
+  test("refuses extra service fields before either output mode and verifies the live manifest", async () => {
+    for (const [args, page] of [
+      [["board", "context"], bbsContext(createBbsJournal("7", "fixture"))],
+      [["mail", "match", "--tag", "blue", "--json"], { repository_id: "7", freshness: "fresh", judgment_required: true, suggestions: [] }],
+    ] as const) {
+      const refused = await mailboxCli([...args], { ok: true, result: { ...page, body: "private" } });
+      expect(refused).toMatchObject({ code: 1, stdout: "", stderr: "bbs_invalid\n" });
+    }
+    const root = buildProgram();
+    expect(checkBbsCommands(root)).toEqual([]);
+    expect(checkSpan(root, "rh board context --parent 1")).toContain('unknown option "--parent" for "rh board context"');
+    expect(checkSpan(root, "rh board context --since opaque --json")).toEqual([]);
+    expect(checkSpan(root, "rh mail match --tag blue --tag mail --json")).toEqual([]);
+  });
+});
+
 describe("rh commands", () => {
   test("--json lists every leaf and action-bearing parent, hidden included", async () => {
     const document = await manifest();
@@ -57,6 +296,51 @@ describe("rh commands", () => {
     expect(plugins.get("review publish")).toBe("core");
     expect(plugins.get("mcp serve")).toBe("mcp");
     expect(plugins.get("mcp access set")).toBe("core");
+  });
+
+  test("BBS read-only commands register their environment, options and core output limits", async () => {
+    const { commands } = await manifest();
+    expect(commands.find(entry => entry.path.join(" ") === "board context")).toMatchObject({
+      environment: "local", passthrough: false, arguments: [],
+      options: [
+        { flags: "--since <opaque-cursor>", required: false },
+        { flags: "--json", required: false },
+      ],
+      output: { fields: ["repository_id", "freshness", "cursor", "more", "records"], max_text_lines: MAX_RECORDS + 1,
+        items: { field: "records", max_count: MAX_RECORDS } },
+    });
+    const match = commands.find(entry => entry.path.join(" ") === "mail match");
+    expect(match).toMatchObject({
+      environment: "local", passthrough: false, arguments: [],
+      options: [
+        { flags: "--tag <slug>", required: true },
+        { flags: "--json", required: false },
+      ],
+      output: { fields: ["repository_id", "freshness", "judgment_required", "suggestions"], max_text_lines: MAX_SUGGESTIONS + 1,
+        items: { field: "suggestions", max_count: MAX_SUGGESTIONS, fields: ["parent", "issue", "matches"] } },
+    });
+    expect(match?.options[0]?.description).toContain(`${MAX_TAGS} tags`);
+    expect(match?.options[0]?.description).toContain(`1–${MAX_TAG_LENGTH} Unicode code points`);
+  });
+
+  test("seats input-checked is a declared local command with its documented options", () => {
+    const root = buildProgram();
+    const seats = root.commands.find(command => command.name() === "seats")!;
+    if (!seats.commands.some(command => command.name() === "input-checked")) registerSeatsInputCommand(seats);
+    const entry = collectCommandManifest(root).find(command => command.path.join(" ") === "seats input-checked");
+    expect(entry).toMatchObject({
+      environment: "local",
+      arguments: ["<sequence>"],
+      options: [
+        { flags: "--pending-input <state>", required: false },
+        { flags: "--open-interaction <state>", required: false },
+        { flags: "--json", required: false },
+      ],
+    });
+    for (const span of [
+      "rh seats input-checked 3",
+      "rh seats input-checked 3 --pending-input none --open-interaction present --json",
+    ]) expect(checkSpan(root, span)).toEqual([]);
   });
 
   test("a leaf lists the options of its ancestors", async () => {
@@ -147,6 +431,7 @@ describe("rh commands", () => {
       "board advisor-timer",
       "board attention",
       "board closeout",
+      "board context",
       "board dispatch",
       "board reap",
       "board review",

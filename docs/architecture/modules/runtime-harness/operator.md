@@ -412,6 +412,11 @@ with an instruction to use the shared setting. Existing paths remain readable.
 7. **不泄露 secret 和本机路径。** 本机文本经过 `publicAgentConfigText`（`src/core/operator/agent-config.ts#publicAgentConfigText`）或 `publicDevActivityText` 过滤。architecture 读取在返回前用 `publicValue` 把 secret、仓库根路径和本机路径换成 `[redacted]`（`src/core/operator/architecture-public-value.ts`）。文档会话只显示仓库内的相对路径。环境页的 MCP 与通知区块只读 `/api/v1/bot-access`，客户端使用 `decodeBotAccessSnapshot` 校验快照；快照多出字段或值不合语法时，整份快照被拒绝，区块不显示其中任何值（`src/core/operator/bot-access.ts`）。
 8. **开发活动不推断 Agent 任务身份。** 它只投影 Git、GitHub 事实和 runtime 源健康。没有 task binding 时，不输出任务级 Agent 状态。
 9. **Protocol 4 纯 API 服务（无静态 Web bundle）。** `rh operator serve` 通过 stdout 输出 Protocol 4 JSON 握手（`{ protocol: 4, url, write_token }`），仅提供 `/api/*` 与 `/healthz`；已退役静态浏览器 bundle 打包与静态资源托管，UI 完全运行在独立的 NSH 原生桌面壳（`repo-harness-desktop`）内。
+10. **The home board is an authenticated read on POST.** `POST /api/v1/home/bbs` (`home_bbs`) has `write: false` in `OPERATOR_ROUTES`. It changes no repository, mailbox message or setting, and it does not enter the write run or its audit. POST carries the Protocol 4 token; no new handshake field or protocol version exists.
+    - **Admission.** The route refuses a request with `Origin` or `Sec-Fetch-Site`, then a query. `src/effects/operator/write-channel.ts#admitOperatorBody` then checks the media type, body size, token and JSON, as it does for writes. The body must be `{}`. All these checks, the concurrency limit and the seat-context refusal come before key access.
+    - **Access.** `src/effects/operator/bbs-home.ts#createOperatorBbsHome` uses the Supervisor key to get one read grant of at most five minutes. It keeps the grant in memory and revokes it at close. The reply never contains a key, a path or a service error text.
+    - **Freshness.** This route is an exception to item 3, which covers GET. Each request reads the mailbox service again, so the service checks the current scope each time. The route starts no Supervisor, collector or GitHub read. An absent service returns 503 `supervisor_not_running`.
+    - **Owner.** Board owns the projection, the grant and `decodeBbsHome`. The Operator owns only HTTP admission and transport.
 
 ### 3.2 关键权衡
 

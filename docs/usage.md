@@ -593,8 +593,9 @@ Seat processes read, send and acknowledge Supervisor mailbox messages through
 ```bash
 rh mail read --state queued --json
 rh mail send --repository-id <id> --thread-id <thread> --role worker --purpose coordinate --body "Update" --message-id <id>
-rh mail send --repository-id <id> --role orchestrator --purpose report --body '<report>'
+rh mail send --repository-id <id> --role orchestrator --purpose report --body '<report>' --message-id <id>
 rh mail ack <message-id>
+rh mail processed <message-id> [--json]
 rh mail mcp
 ```
 
@@ -614,15 +615,64 @@ A worker sends its report to the orchestrator with `--purpose report` and omits
 command and opens no PR. It writes one local result under `.repo-harness/` with
 the commit subject and body, the PR title and body, the explicit file list and
 the check results. It sends only the relative path and SHA-256 digest in the
-report body. The orchestrator receives the report, verifies the assignment and
-digest, commits only the named files with explicit paths, pushes the branch and
-opens the PR. It acknowledges the report message with `rh mail ack <message-id>`
-before any cleanup of the result or worktree.
+report body. The orchestrator verifies the assigned recipient and digest,
+acknowledges receipt with `rh mail ack <message-id>`, commits only the named
+files against authoritative GitHub state, pushes the branch and opens the PR,
+and only then explicitly runs `rh mail processed <message-id>`. It does not mark
+a message processed automatically to force a restart. Retain the local result
+until cleanup after handling.
+
+`rh mail processed <message-id> [--json]` records that the current bound
+orchestrator of the message's recipient assignment handled one received message.
+It requires an `acknowledged` message and the same current assignment. Workers,
+gatekeepers, another repository or assignment, and unknown IDs fail closed with
+`mail_scope_denied`. An absent or revoked key, including an old assignment,
+returns `mail_caller_unbound`. A `queued`, already `processed` or `superseded`
+message returns `mail_state_transition_refused`. With `--json`, the success
+envelope is `{ok:true,result:{message_id,state:"processed"}}`, with only those
+two fields in `result`. The command is not an approval, an acceptance, an
+action replay or a slot release. An ACK alone still holds the restart as queued
+mail. Neither ACK nor processed releases the execution slot or exercises release
+authority. The Supervisor releases a slot only after a confirmed turn end for a
+delivered wake. The current execution-slot lease outlives both ACK and
+`processed`. `rh mail read <message-id>` serves only the bound recipient
+assignment; a sender cannot query a sent message with it, even with the ID.
+After an uncertain ACK or `processed` outcome, the bound recipient orchestrator
+can run `rh mail read <message-id>` to inspect the state before any retry, and
+must not repeat the underlying work. Never replay an uncertain action. An ACK
+or a slot release is not a substitute for `processed`.
 
 Mail binding is per assignment generation. After a redispatch, the replaced
 assignment and its key are revoked and its queued mail becomes `superseded`. An
 old session's send, read or acknowledge returns `mail_caller_unbound`. Do not
 retry the old report through a pane. Use the new launch's assignment.
+
+Choose the `--message-id` before the first send and keep it. Without the flag,
+each send gets a fresh UUID, and a refused send does not print it. The error of
+a send decides the retry:
+
+- `mail_recipient_relaunching`: the Supervisor reserved the relaunch of the
+  recipient, and the service refused the message before it stored any content.
+  Keep the error as evidence. After the relaunched seat registers, retry this
+  proved non-admission with the same message and explicit `--message-id`. The
+  service resolves the recipient again and binds the message to the new
+  assignment. Do not replay an uncertain action.
+- `mailbox_daemon_unavailable`: the client did not reach the service, so nothing
+  is stored. Send the same message with the same ID after the service runs.
+- `mailbox_client_timeout` or `mailbox_client_failed`: the outcome is unknown.
+  The message can be stored. Keep the explicit message ID and error evidence.
+  Do not send it again, and do not send it under a new ID. Report the unknown
+  outcome for reconciliation and do not replay the uncertain action. The sender
+  cannot query a sent message with `rh mail read`, even with the ID, because
+  read is recipient only. The bound recipient orchestrator can use
+  `rh mail read <message-id>` to verify uncertain ACK or `processed` and must
+  not repeat the underlying work.
+- `mail_caller_unbound`: the key of the sender is absent or revoked. A retry with
+  that key cannot succeed.
+
+A resend of an ID that is already stored returns the stored message, also while
+the recipient relaunches. The same ID with other content returns
+`mail_message_conflict`.
 
 Only worker reports switch to the mailbox. Program control to a verified
 advisor and the advisor's own peer handoff recovery continue until the resident
@@ -634,9 +684,9 @@ The Supervisor and the current orchestrator of a repository can request
 `list_execution_slots` for that repository. The service refuses workers and
 requests for another repository. The result carries lease metadata only, with
 no message body or key, and no caller can release a seat slot through it. A
-seat slot stays busy until the Supervisor confirms the matching turn ended. A
-stale lease from an earlier session or assignment keeps its terminal busy until
-release. Closeout and reap keep a seat with a held or unknown slot. Seat reset
+seat slot stays busy until the Supervisor confirms the matching turn ended for
+a delivered wake. A stale lease from an earlier session or assignment keeps its
+terminal busy until release. Closeout and reap keep a seat with a held or unknown slot. Seat reset
 refuses that requester when its slot is held or unknown. If the lease read
 fails, the board marks the slot `unknown` and keeps the seat. Unknown is not
 free.
@@ -647,31 +697,152 @@ receipt; `processed` records confirmed handling. Wake submission, an MCP ping
 and an inbox hook invocation provide wake or host evidence only. An ACK of a
 report proves receipt, not acceptance. Acceptance keeps its review receipt.
 
-### Seat handoff and reset
+### Board context and tag match
 
-On Claude, Pi and Antigravity, the orchestrator Stop hook records a nonblocking
-open reset request once at the transcript cap. The cap is 32 MiB for Claude and
-Pi and 4 MiB for Antigravity. At half the bound (16 MiB, 2 MiB), Stop gives one
-non-blocking `[ContextMeter]` advisory per session segment and records no
-request. The orchestrator continues in its session under native context
-management. No automatic restart follows.
+The current orchestrator reads its repository projection through the bound seat
+key:
+
+```bash
+rh board context [--since <opaque-cursor>] [--json]
+rh mail match --tag <slug> [--tag <slug> ...] [--json]
+```
+
+`rh board context` returns one page of at most 19 rows plus a footer with
+`cursor`, `more` and `freshness`. A cold start reads without `--since`. Resume
+after the last delivered row of the consumed page. While `more=true`, run the
+next `--since <cursor>` page immediately. Retain a cursor in the handoff only
+after you consume its page. A cursor that expired, names another repository or
+names another epoch fails with `bbs_cursor_expired` or `bbs_cursor_invalid`;
+read a fresh page without `--since`. When the journal reaches its parent or
+row limit, it retires the oldest detached parents first. Retirement expires
+the old cursor. Only fresh schedules supply the next check time.
+
+`rh mail match` takes 1–32 explicit tags. Do not include whitespace.
+After NFKC normalization and conversion to lowercase, each tag must contain
+1–64 Unicode code points. Start with a letter or number. The remaining
+characters can be letters, numbers, `.`, `_`, `+` or `-`. The CLI rejects
+invalid tags with `mail_request_invalid` before it contacts the service.
+
+`rh mail match` returns up to five issue suggestions with `judgment_required=true` and sends
+no mail. A suggestion identifies an issue only. Never infer authority, scope,
+owner approval or a mailbox destination from a match or tag. Both reads require
+the current bound orchestrator of the repository; a worker, another repository
+or a missing binding fails closed with `mail_caller_unbound` or
+`mail_scope_denied`.
+
+### Desktop home board
+
+The native Desktop app reads the cross-repository summary only through
+`POST /api/v1/home/bbs` on the existing native authenticated Operator
+transport. The request has no query and an empty JSON object body. A request
+with `Origin` or `Sec-Fetch-Site` is refused with `origin_not_allowed`.
+
+The Operator obtains one local, temporary, summary-only grant from the mailbox
+service over the Supervisor key. The grant is read-only and lasts at most five
+minutes. It covers the registered repositories that currently have an observed
+BBS journal. The server keeps the grant in its process; no key reaches
+JavaScript or a seat. Each read rechecks the registered and observed scope and
+reads the board again. Expiry, revocation, a registration or observation
+change, or Operator close ends the grant.
+
+The route returns the summary only: status line, repository cards, owner waits,
+recent merges and next check time. It returns no cached summary, message body,
+key, path or service error. Missing or unusable Supervisor access, an ended
+grant or an invalid summary gives a fixed refusal with a truthful unavailable
+state: `supervisor_not_running`, `supervisor_key_unreadable`,
+`supervisor_key_rejected`, `home_access_ended`, `home_access_denied` or
+`home_unavailable`. A seat gets `home_caller_forbidden`.
+
+### Orchestrator input check and restart
+
+The `UserPromptSubmit.inbox` hook records only the session id and a monotone
+input sequence for the orchestrator on Claude, Pi and Antigravity. It stores no
+prompt text. The context line asks the orchestrator to check its own pane and,
+as the last command of that active working turn, run `rh seats input-checked
+<sequence>`. Add `--pending-input none --open-interaction none` only after the
+pane shows no unsent owner text and no open question or dialog. Pass `present`
+for an observed fact, or omit the flag to record `unknown`. Confirm at most once
+per turn from the live working orchestrator terminal. Never ask the owner to run
+it. The sequence is not owner authorization, approval or scope.
+
+The orchestrator Stop hook records only a reset request at the transcript cap:
+32 MiB for Claude and Pi, 4 MiB for Antigravity. At half the bound (16 MiB, 2
+MiB), Stop gives one non-blocking `[ContextMeter]` advisory per session segment
+and records no request. The Supervisor may restart an idle orchestrator from
+62.5 percent of the bound (20 MiB, 2.5 MiB) as an early restart or from the cap
+as a hard restart. The hard level applies only with an open Stop request; at the
+cap without that request the early conditions apply.
+
+A restart requires the current bound orchestrator terminal on Claude, Pi or
+Antigravity, a turn that ended (after an open Stop request when one exists), a
+free execution slot (not `held` or `unknown`), no queued mail, the current input
+confirmation for the newest sequence whose checked working turn is the ended
+turn, pending owner input `none` and open interaction `none`. An early restart
+also requires no open `rh ask` question. Missing, stale or unknown evidence
+holds the restart. The Supervisor writes `handoff.md` when no valid handoff
+exists, types no keys when a fact is held, and rechecks the same facts
+immediately before the first key. An orchestrator on Codex gets no automatic
+restart. After a restart, read the handoff, run `rh seats ack-reset
+<request-id>`, check git and gh, and continue.
+
+If the new session does not start or acknowledge the handoff, the Supervisor
+reports an uncertain result and stops. Check the seat before taking action.
+The Supervisor never repeats that request against the replacement session.
+
+These limits hold a restart:
+
+- **Turn.** The turn must rest on `idle`. The Supervisor sends the first reset
+  or exit command with `hc send --if idle`, and hc 0.1.23 refuses each other
+  status word. A seat that stays on `done` holds as `turn_not_idle`.
+  For an otherwise eligible, confirmed request at the cap, the Supervisor can
+  prepare the handoff during this hold. It writes one line with
+  `kind=restart_held` and `reason=turn_not_idle` to the local
+  `reset-log.jsonl` for each request, session and turn, and it sends no key and
+  no message. When the same turn reports `idle`, the restart can continue after
+  the ordinary rechecks. A bare `done` or a stale input confirmation starts no
+  automatic action.
+- **Prompt.** The Supervisor types no reset command while the seat is `working`
+  or `blocked`, or while its prompt is not verified. The input confirmation must
+  state both pane facts as `none`: pending owner input and open interaction.
+- **Mail.** `rh mail ack` proves receipt only. An acknowledged message that is
+  not `processed` still holds the restart as queued mail. The bound orchestrator
+  verifies the recipient and evidence, acknowledges receipt, finishes handling
+  against authoritative state, and only then explicitly runs `rh mail processed
+  <message-id>`. It never auto-marks a message to force a restart. ACK-only
+  remains held, and the current execution-slot lease outlives both ACK and
+  `processed`. Neither ACK nor processed releases the execution slot or
+  exercises release authority. The Supervisor releases a slot only after a
+  confirmed turn end for a delivered wake.
+
+A relaunch registers a new mailbox assignment, which gets none of the old mail.
+In the same step as the exit command, the Supervisor reserves the relaunch. From
+then on, the service refuses new messages to the exiting assignment with
+`mail_recipient_relaunching` and stores nothing. The reservation ends when the
+new assignment registers, or when hc proves that it did not type the exit
+command. An unknown outcome keeps the reservation, also after a Supervisor
+restart. An in-process `/clear` or `/new` keeps the assignment and reserves
+nothing. See [the retry rules](#seat-mailbox).
+
+#### On-demand handoff
 
 `rh seats handoff` records a reset request for the current session and prints the
 steps of the calling seat. `rh seats handoff --write` reads the Markdown from
 stdin, checks the required sections and replaces `handoff.md`.
 
-- **Orchestrator.** The printed steps instruct it to save its handoff. `--write`
-  prints `HANDOFF-WRITTEN <path> <sha256>`. Send this line to no peer. The request
-  lowers no size threshold. No automatic restart follows. Continue on the next
-  prompt or wake.
+- **Orchestrator.** `--write` prints `HANDOFF-WRITTEN <path> <sha256>`. Send this
+  line to no seat. The request lowers no threshold: below 62.5 percent of the
+  bound, no restart follows. At the cap, it counts as the Stop request. The
+  Supervisor uses a valid handoff of the seat and writes one only when none is
+  valid. Write the handoff again when the board state changes. A new
+  `rh seats handoff` request makes the earlier handoff stale. When no restart
+  follows, continue on the next prompt or wake.
 - **Advisor.** `--write` prints `RESET-REQUEST <path> <sha256>`. The advisor sends
   it to the orchestrator, which runs `rh seats reset`.
 
 The orchestrator uses no peer reset or `RESET-REQUEST`. The advisor keeps its
-own peer handoff self-recovery, and its own handoff to the orchestrator still
-works. After a mailbox ran in this home, an unbound advisor cannot check slots:
-`rh seats reset` from the advisor refuses to reset the orchestrator or release
-its request, with `requester_held` and `nothing_sent` before any side effect.
+own peer handoff self-recovery. After a mailbox ran in this home, `rh seats reset`
+from the advisor refuses to reset the orchestrator or release its request. The
+refusal is `requester_held` with `nothing_sent`.
 
 ## Reviewing work
 
