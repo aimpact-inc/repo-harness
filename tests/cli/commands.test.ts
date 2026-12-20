@@ -1,6 +1,10 @@
-import { describe, expect, test } from "bun:test";
-import { Command } from "commander";
+import { describe, expect, spyOn, test } from "bun:test";
+import { Command, CommanderError } from "commander";
 import { buildProgram } from "../../src/cli/index";
+import { bbsContext, createBbsJournal, formatBbsContext } from "../../src/core/board/bbs";
+import { SEAT_MAILBOX_KEY_ENV } from "../../src/core/board/seats-dispatch/seat-reset";
+import * as mailbox from "../../src/effects/board/mailbox-client";
+import { takeSeatMailboxKey } from "../../src/effects/seat-mailbox-key";
 import {
   assertCommandRunsInEnvironment,
   assertCommandTreeEnvironmentsDeclared,
@@ -13,7 +17,7 @@ import {
   UndeclaredCommandEnvironmentError,
   type CommandEnvironment,
 } from "../../src/cli/installer/command-environment";
-import { checkCommandEnvironments, checkSpan } from "../../scripts/check-cli-manifest";
+import { checkBbsCommands, checkCommandEnvironments, checkSpan } from "../../scripts/check-cli-manifest";
 
 type Manifest = { kind: string; protocol: number; commands: { path: string[]; plugin: string; environment: CommandEnvironment; options: { flags: string }[] }[] };
 
@@ -40,6 +44,109 @@ async function output(argv: string[]): Promise<string[]> {
 async function manifest(): Promise<Manifest> {
   return JSON.parse((await output(["commands", "--json"])).join("\n")) as Manifest;
 }
+
+async function bbsCli(argv: string[], response: mailbox.MailboxClientResponse, bound = true) {
+  const client = spyOn(mailbox, "mailboxClientRequestAsync").mockResolvedValue(response);
+  let stdout = "", stderr = "";
+  const out = spyOn(process.stdout, "write").mockImplementation(chunk => { stdout += String(chunk); return true; });
+  const err = spyOn(process.stderr, "write").mockImplementation(chunk => { stderr += String(chunk); return true; });
+  const previous = process.exitCode;
+  takeSeatMailboxKey(bound ? { [SEAT_MAILBOX_KEY_ENV]: "fixture-key" } : {});
+  process.exitCode = 0;
+  try {
+    await buildProgram().parseAsync(argv, { from: "user" }).catch(error => {
+      if (!(error instanceof CommanderError)) throw error;
+      process.exitCode = error.exitCode;
+    });
+    return { stdout, stderr, code: process.exitCode, calls: client.mock.calls.map(([, key, request]) => ({ key, request })) };
+  } finally {
+    client.mockRestore();
+    out.mockRestore();
+    err.mockRestore();
+    takeSeatMailboxKey({});
+    process.exitCode = previous ?? 0;
+  }
+}
+
+describe("BBS CLI", () => {
+  test("board context returns the pinned page, its continuation and the next delta with one bound read each", async () => {
+    const base = Array.from({ length: 20 }, (_, i) => ({
+      kind: "issue" as const, repository_id: "7", parent: 100, issue: i + 1, tag_hashes: null,
+    }));
+    const journal = { ...createBbsJournal("7", "fixture"), base, floor: base.length };
+    const page = bbsContext(journal);
+    const cold = await bbsCli(["board", "context"], { ok: true, result: page });
+    expect(cold.calls).toEqual([{ key: "fixture-key", request: { op: "bbs_context" } }]);
+    expect(cold.stdout.trimEnd().split("\n")).toHaveLength(20);
+    expect(cold.stdout).toBe(formatBbsContext(page) + "\n");
+    const changed = { ...journal, events: [{ seq: 21, key: "7:100:issue:1", row: null }] };
+    let since = page.cursor;
+    for (const more of [true, false]) {
+      const result = bbsContext(changed, since);
+      const next = await bbsCli(["board", "context", "--since", since, "--json"], { ok: true, result });
+      expect(next.calls).toEqual([{ key: "fixture-key", request: { op: "bbs_context", since } }]);
+      expect(next.stdout.trimEnd().split("\n")).toHaveLength(1);
+      expect(JSON.parse(next.stdout)).toEqual({ ...result, more });
+      since = result.cursor;
+    }
+  });
+
+  test("mail match preserves explicit repeated tags and returns only suggestions for judgment", async () => {
+    const result = { repository_id: "7", freshness: "fresh", judgment_required: true, suggestions: [{ parent: 1, issue: 2, matches: 2 }] };
+    const tags = ["Mail", "x".repeat(128), ...Array(30).fill("other")];
+    const argv = ["mail", "match", ...tags.flatMap(tag => ["--tag", tag])];
+    const match = await bbsCli([...argv, "--json"], { ok: true, result });
+    expect(match.calls).toEqual([{ key: "fixture-key", request: { op: "bbs_match", tags } }]);
+    expect(JSON.parse(match.stdout)).toEqual(result);
+    const text = await bbsCli(argv, { ok: true, result });
+    expect(text.stdout).toContain("judgment_required=true");
+    expect(text.stdout).toContain("issue=#2");
+    expect(text.stdout).not.toContain("fixture-key");
+  });
+
+  test("rejects scope overrides, free text and invalid tag lists before the RPC without echoing input", async () => {
+    for (const argv of [
+      ["board", "--parent", "private/repo#1", "context"], ["board", "context", "--parent", "1"],
+      ["board", "context", "--since", "private", "--since", "other"],
+      ["mail", "match", "--tag", "blue", "--repository-id=private"], ["mail", "match", "--tag", "blue", "private"],
+      ["mail", "match"], ["mail", "match", "--tag", ""], ["mail", "match", "--tag", "private text"],
+      ["mail", "match", "--tag", "x".repeat(129)], ["mail", "match", ...Array(33).fill("--tag=x")],
+    ]) {
+      const refused = await bbsCli(argv, { ok: false, error: "unexpected" });
+      expect(refused.calls).toEqual([]);
+      expect(refused.code).not.toBe(0);
+      expect(refused.stdout).toBe("");
+      expect(refused.stderr).not.toMatch(/private|fixture-key/);
+    }
+  });
+
+  test("fails on missing binding, scope or cursor errors without retrying or resetting", async () => {
+    const argv = ["board", "--json", "context", "--since", "private"];
+    const unbound = await bbsCli(argv, { ok: false, error: "unexpected" }, false);
+    expect(unbound).toEqual({ calls: [], code: 1, stdout: "", stderr: "mail_caller_unbound\n" });
+    for (const error of ["mail_scope_denied", "bbs_scope_missing", "bbs_cursor_expired", "bbs_cursor_invalid", "private fixture-key"]) {
+      const refused = await bbsCli(argv, { ok: false, error });
+      expect(refused.calls).toEqual([{ key: "fixture-key", request: { op: "bbs_context", since: "private" } }]);
+      expect(refused.code).toBe(1);
+      expect(refused.stdout).toBe("");
+      expect(refused.stderr.trim()).toBe(error.includes("private") ? "mailbox_client_failed" : error);
+    }
+  });
+
+  test("refuses extra service fields before either output mode and verifies the live manifest", async () => {
+    for (const [args, page] of [
+      [["board", "context"], bbsContext(createBbsJournal("7", "fixture"))],
+      [["mail", "match", "--tag", "blue", "--json"], { repository_id: "7", freshness: "fresh", judgment_required: true, suggestions: [] }],
+    ] as const) {
+      const refused = await bbsCli([...args], { ok: true, result: { ...page, body: "private" } });
+      expect(refused).toMatchObject({ code: 1, stdout: "", stderr: "bbs_invalid\n" });
+    }
+    const root = buildProgram();
+    expect(checkBbsCommands(root)).toEqual([]);
+    expect(checkSpan(root, "rh board context --parent 1")).toContain('unknown option "--parent" for "rh board context"');
+    expect(checkSpan(root, "rh mail match --tag blue --tag mail --json")).toEqual([]);
+  });
+});
 
 describe("rh commands", () => {
   test("--json lists every leaf and action-bearing parent, hidden included", async () => {
@@ -147,6 +254,7 @@ describe("rh commands", () => {
       "board advisor-timer",
       "board attention",
       "board closeout",
+      "board context",
       "board dispatch",
       "board reap",
       "board review",
