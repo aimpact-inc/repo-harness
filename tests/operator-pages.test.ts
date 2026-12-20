@@ -425,8 +425,11 @@ describe('rh page command and publish', () => {
       streamJson(assistant, user, assistant, user),
       streamJson(assistant, update.assistant, user, update.user),
       streamJson(assistant, user, mixed.assistant, mixed.user),
+      streamJson(assistant, user, ...fileToolFrames('Edit', 'page.html'), mixed.assistant, mixed.user),
       streamJson(assistant, output({ version: 'stable' }), update.assistant, update.user),
       streamJson(...fileToolFrames('Write', 'page.html')),
+      streamJson(assistant, user, ...fileToolFrames('Write', 'page.html')),
+      streamJson(assistant, user, call({ id: 'edit', name: 'Edit', input: {} }), answer({ tool_use_id: 'edit' })),
       streamJson(assistant, user, fileToolFrames('Edit', 'page.html')[0]),
       streamJson(assistant, { ...user, message: { content: [reply, reply] } }),
       streamJson({ ...assistant, session_id: 'one' }, { ...user, session_id: 'two' }),
@@ -441,6 +444,34 @@ describe('rh page command and publish', () => {
     for (const input of invalid) {
       expect(() => parseClaudeArtifactFrames(input, path => path === 'page.html'), input).toThrow(PageError);
     }
+    const unrelated = streamJson(assistant, user, ...fileToolFrames('Edit', 'other.html'));
+    expect(parseClaudeArtifactFrames(unrelated, path => path === 'page.html')).toEqual({ url: SOURCE_URL, title: 'Page' });
+  });
+
+  test('an edit after publication requires a confirmed update before the CLI saves the first version', () => {
+    const root = repo('page-artifact-edit');
+    const { env } = registeredReposFixture(root);
+    const file = join(root, 'page.html');
+    writeFileSync(file, '<p>edited draft</p>');
+    const first = artifactFrames('page.html', { version: 1 });
+    const update = artifactFrames(file, { version: 2 }, 'tool-2');
+    const edited = [
+      ...fileToolFrames('Write', file), first.assistant, first.user, ...fileToolFrames('Edit', './page.html'),
+    ];
+    const save = (...frames: unknown[]) => artifactSave(root, env,
+      streamJson(...edited, ...frames, { type: 'result', subtype: 'success', is_error: false }), 'demo', '--file', 'page.html');
+    const stale = save();
+    expect(stale.status).toBe(1);
+    expect(stale.stderr).toContain('page_artifact_invalid');
+    expect(stale.stderr).not.toContain('private');
+    expect(existsSync(join(root, PAGE_STORE_DIR))).toBe(false);
+
+    const saved = save(update.assistant, update.user);
+    expect(saved.status, saved.stderr).toBe(0);
+    const { page, html } = readPageVersion(root, 'demo', 1);
+    expect(page.claude_artifact).toEqual({ url: SOURCE_URL, title: 'Page', version: 2 });
+    expect(html).toContain('<p>edited draft</p>');
+    expect(html).not.toContain('private');
   });
 
   test('the CLI rejects missing or non-HTML files and never echoes private input', () => {

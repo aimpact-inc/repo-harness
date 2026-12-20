@@ -149,12 +149,13 @@ function checkRevision(source: ClaudeArtifactSourceV1, revisions: Map<string, Cl
 /** The selected file represents only the last completed publish in a single native stream. */
 export function parseClaudeArtifactFrames(input: string, matchesFile: (path: string) => boolean): ClaudeArtifactSourceV1 {
   const invalid = () => new PageError('page_artifact_invalid', 'expected a successful Claude Artifact stream for one URL and the selected HTML file');
-  const pending = new Set<string>();
-  const completed = new Set<string>();
+  const seen = new Set<string>();
+  const pendingFileChanges = new Map<string, boolean>();
   const revisions = new Map<string, ClaudeArtifactSourceV1>();
   let artifactId: string | undefined;
   let session: string | undefined;
   let source: ClaudeArtifactSourceV1 | undefined;
+  let changedSincePublish = false;
   let finished = false;
   for (const line of input.split('\n')) {
     if (!line.trim()) continue;
@@ -179,20 +180,28 @@ export function parseClaudeArtifactFrames(input: string, matchesFile: (path: str
       for (const block of blocks) {
         if (!isRecord(block)) throw invalid();
         if (block.type === 'text' || block.type === 'thinking') continue;
-        if (block.type !== 'tool_use' || !boundedText(block.id) || pending.has(block.id) || completed.has(block.id)) throw invalid();
+        if (block.type !== 'tool_use' || !boundedText(block.id) || seen.has(block.id)) throw invalid();
+        seen.add(block.id);
         if (block.name === 'Artifact') {
           if (artifactId || !singleArtifactFile(block.input, 'file_path', matchesFile)) throw invalid();
           artifactId = block.id;
-        } else if (block.name !== 'Write' && block.name !== 'Edit') throw invalid();
-        pending.add(block.id);
+        } else if (block.name === 'Write' || block.name === 'Edit') {
+          if (!isRecord(block.input) || typeof block.input.file_path !== 'string' || !block.input.file_path.trim()) throw invalid();
+          pendingFileChanges.set(block.id, matchesFile(block.input.file_path));
+        } else throw invalid();
       }
     } else {
       const results = blocks.filter(block => !isRecord(block) || block.type !== 'text');
       const [block] = results;
       if (results.length !== 1 || !isRecord(block) || block.type !== 'tool_result' || block.is_error !== false
-        || !('content' in block) || typeof block.tool_use_id !== 'string' || !pending.delete(block.tool_use_id)) throw invalid();
-      completed.add(block.tool_use_id);
-      if (block.tool_use_id !== artifactId) continue;
+        || !('content' in block) || typeof block.tool_use_id !== 'string') throw invalid();
+      if (block.tool_use_id !== artifactId) {
+        const selected = pendingFileChanges.get(block.tool_use_id);
+        if (selected === undefined) throw invalid();
+        pendingFileChanges.delete(block.tool_use_id);
+        if (selected) changedSincePublish = true;
+        continue;
+      }
       artifactId = undefined;
       const result = frame.tool_use_result;
       if (!singleArtifactFile(result, 'path', matchesFile)) throw invalid();
@@ -201,9 +210,13 @@ export function parseClaudeArtifactFrames(input: string, matchesFile: (path: str
       if (source && source.url !== next.url) throw invalid();
       checkRevision(next, revisions);
       source = next;
+      changedSincePublish = false;
     }
   }
-  if (!source || pending.size) throw invalid();
+  if (!source || artifactId || pendingFileChanges.size) throw invalid();
+  if (changedSincePublish) {
+    throw new PageError('page_artifact_invalid', 'the selected HTML file changed after the last confirmed Claude Artifact publish');
+  }
   return source;
 }
 

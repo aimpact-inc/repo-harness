@@ -305,8 +305,10 @@ To record an existing Claude Code Artifact offline, pass its native
 `Artifact` call needs a successful user `tool_result` with the same ID
 and a top-level `tool_use_result`. Both `file_path` and the result `path`
 must resolve to the regular `.html` file you select with `--file`.
-Relative paths use the directory where you run `rh`. Save ignores the
-payloads of paired, successful `Write` and `Edit` calls.
+Relative paths use the directory where you run `rh`. Save reads HTML only
+from `--file`. It checks the `file_path` of each `Write` and `Edit` call.
+After a successful change to the selected file, the stream must confirm
+an `Artifact` publish for that file. Changes to other files have no effect.
 
 One invocation saves the current file once with the last confirmed result.
 Sequential updates must use the same file and Artifact URL. Repeated
