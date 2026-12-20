@@ -19,6 +19,10 @@ function matchesQuestion(delivery: MailboxDeliveryReader, message: MailboxMessag
   return message.body === body;
 }
 
+function submissionUnknown(wake: MailboxWakeRecord): boolean {
+  return wake.submission === 'unknown' || wake.submission === 'submitting';
+}
+
 function coversMessage(
   findMessage: MailboxDeliveryReader['findMessage'],
   wake: MailboxWakeRecord,
@@ -27,11 +31,13 @@ function coversMessage(
 ): boolean {
   if (wake.seat.assignment_id !== message.recipient.assignment_id || wake.seq < message.seq) return false;
   if (wake.message_id === message.message_id) return true;
-  // The dispatcher records the first queued ID and the highest sequence for that assignment.
+  // Pi can extend the batch at claim time, before the question store sees its wake ID.
+  // After redispatch, an uncertain batch blocks replacement throughout that assignment's range.
   const first = findMessage(wake.message_id);
   return first !== null && first.recipient.assignment_id === message.recipient.assignment_id
     && first.seq < message.seq
-    && (message.state === 'queued' || message.seq === wake.seq || wake.wake_id === observedWakeId);
+    && (message.state === 'queued' || message.seq === wake.seq || wake.wake_id === observedWakeId
+      || (message.state === 'superseded' && submissionUnknown(wake)));
 }
 
 /** Read one dispatcher pass in the Supervisor. Only the dispatcher submits or retries a wake. */
@@ -51,14 +57,18 @@ export function observeMailboxQuestions(env: NodeJS.ProcessEnv, delivery: Mailbo
     for (const wake of wakes) {
       if (!coversMessage(findMessage, wake, message, wake_id)) continue;
       // Turn-end evidence can release the slot while the submission result is still unknown.
-      if (wake.submission === 'unknown' || wake.submission === 'submitting') {
+      if (submissionUnknown(wake)) {
         const state = wake.state === 'closed' ? question.layers.wake.state : wake.state;
         return { status: 'observed', state, wake_id: wake.wake_id, submission_unknown: true };
       }
+      if (result.status === 'observed' && result.state === 'sent') continue;
       if (wake.state === 'sent' || wake.submission === 'submitted') {
-        return { status: 'observed', state: 'sent', wake_id: wake.wake_id };
+        result = { status: 'observed', state: 'sent', wake_id: wake.wake_id };
+        // A later unconfirmed batch still blocks a replacement of a superseded report.
+        if (message.state !== 'superseded') return result;
+      } else if (wake.state !== 'closed') {
+        result = { status: 'observed', state: wake.state, wake_id: wake.wake_id };
       }
-      if (wake.state !== 'closed') result = { status: 'observed', state: wake.state, wake_id: wake.wake_id };
     }
     return result;
   };

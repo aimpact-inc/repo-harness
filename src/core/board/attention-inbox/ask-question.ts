@@ -56,9 +56,16 @@ export interface AskQuestionActionV1 {
   readonly state: MailboxActionState;
 }
 
+export const ASK_DELIVERY_PENDING_REASONS = ['pending_report_match', 'pending_supervisor_check', 'pending_wake_confirmation'] as const;
+type AskDeliveryPendingReason = typeof ASK_DELIVERY_PENDING_REASONS[number];
+
 /** The three mailbox state layers that a question owns: message, wake and business action. */
 export interface AskQuestionLayersV1 {
-  readonly message: { readonly message_id: string; readonly state: MailboxMessageState };
+  readonly message: {
+    readonly message_id: string;
+    readonly state: MailboxMessageState;
+    readonly recovery?: 'replacement_ready' | AskDeliveryPendingReason;
+  };
   readonly wake: { readonly wake_id: string; readonly state: MailboxWakeState; readonly submission_unknown?: true };
   readonly actions: readonly AskQuestionActionV1[];
 }
@@ -298,7 +305,7 @@ export interface AskQuestionActionEvidenceV1 {
 export type AskQuestionMessageObservationV1 =
   | { readonly status: 'observed'; readonly state: MailboxMessageState }
   | { readonly status: 'absent' }
-  | { readonly status: 'unknown' };
+  | { readonly status: 'unknown'; readonly reason?: AskDeliveryPendingReason };
 
 export type AskQuestionWakeObservationV1 =
   | { readonly status: 'observed'; readonly state: MailboxWakeState; readonly wake_id?: string; readonly submission_unknown?: true }
@@ -349,13 +356,30 @@ export function observeAskQuestionDelivery(
   message: AskQuestionMessageObservationV1,
   wake: AskQuestionWakeObservationV1,
 ): AskQuestionV1 {
-  if (message.status !== 'observed') return question;
   const layers = question.layers;
+  if (message.status !== 'observed') {
+    if (message.status !== 'unknown' || !message.reason || question.state !== 'open') return question;
+    return Object.freeze({
+      ...question,
+      layers: Object.freeze({
+        ...layers,
+        message: Object.freeze({ ...layers.message, recovery: message.reason }),
+      }),
+    });
+  }
+  const nextWake = observeAskQuestionWake(layers.wake, wake);
+  let recovery: AskQuestionLayersV1['message']['recovery'];
+  if (question.state === 'open' && message.state === 'superseded') {
+    // Only a matched report and a check of its wake records can authorize a successor.
+    if (nextWake.submission_unknown) recovery = 'pending_wake_confirmation';
+    else if (wake.status !== 'unknown' || layers.message.recovery === 'replacement_ready') recovery = 'replacement_ready';
+    else recovery = 'pending_supervisor_check';
+  }
   return Object.freeze({
     ...question,
     layers: Object.freeze({
-      message: Object.freeze({ ...layers.message, state: message.state }),
-      wake: observeAskQuestionWake(layers.wake, wake),
+      message: Object.freeze({ message_id: layers.message.message_id, state: message.state, ...(recovery && { recovery }) }),
+      wake: nextWake,
       actions: Object.freeze(layers.actions.map(action =>
         mailboxActionResult(action.kind, message) === 'completed'
           ? Object.freeze({ ...action, state: 'completed' as const })
@@ -408,10 +432,10 @@ export function planAskQuestionRecovery(
   let { message, wake } = observed.layers;
 
   const send = findAction('send_question');
-  if (!answered && send !== undefined && !wake.submission_unknown) {
-    const superseded = knownObserved && message.state === 'superseded';
-    if (send.state !== 'outcome_unknown' && (knownAbsent || superseded)) {
-      if (superseded) {
+  const replace = knownObserved && message.state === 'superseded' && message.recovery === 'replacement_ready';
+  if (!answered && send !== undefined && !wake.submission_unknown && (message.state !== 'superseded' || replace)) {
+    if (send.state !== 'outcome_unknown' && (knownAbsent || replace)) {
+      if (replace) {
         // The mailbox retains the old ID. Each terminal delivery has one deterministic successor.
         const successor = sha256Hex(message.message_id);
         message = Object.freeze({ message_id: `ask-retry:${successor}`, state: 'queued' });
