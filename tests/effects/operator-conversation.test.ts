@@ -1,7 +1,7 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +13,7 @@ import type { MailboxClientResponse } from '../../src/effects/board/mailbox-clie
 import { createConversationReader } from '../../src/effects/board/mailbox-conversation';
 import { MailboxStore, type MailboxAssignmentTarget } from '../../src/effects/board/mailbox-store';
 import type { ConversationPorts } from '../../src/effects/operator/conversation';
+import { CONVERSATION_SESSION_READS } from '../../src/effects/operator/conversation-session';
 import { createOperatorConversationRoute } from '../../src/effects/operator/conversation-route';
 import { operatorAuditPath, readOperatorAuditRecords } from '../../src/effects/operator/write-audit';
 import { OPERATOR_WRITE_BODY_MAX_BYTES, OPERATOR_WRITE_TOKEN_HEADER } from '../../src/effects/operator/write-channel';
@@ -53,9 +54,10 @@ afterEach(async () => {
 });
 
 function fixture(maxConcurrency = 2, timeoutMs = 3000) {
-  const home = mkdtempSync(join(tmpdir(), 'd1-operator-'));
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'd1-operator-')));
   const env: NodeJS.ProcessEnv = { HOME: home, REPO_HARNESS_HOME: join(home, 'rh') };
   const root = join(home, 'private-checkout');
+  mkdirSync(join(root, '.git'), { recursive: true });
   const state = {
     registration: { root, generation: 'one' } as ReturnType<ConversationPorts['registration']>,
     targets: [target], keyReads: 0, sessions: 0, terminalReads: 0, grantTtlMs: 60_000,
@@ -184,18 +186,65 @@ test('the authenticated read projects only the pinned log and visible pane and h
   expect(calls('revoke_conversation')).toEqual([{ key, request: { op: 'revoke_conversation' } }]);
 });
 
-test('a repository without a running seat opens empty and shows the first seat that starts', async () => {
-  const { post, state, calls } = fixture();
+test('a repository without a running seat opens empty, and a seat that starts ends the view until a new open', async () => {
+  const { post, state, ports, calls } = fixture();
   state.targets = [];
   const empty = await post('read', openRead);
   expect(empty.status).toBe(200);
   expect(decodeOperatorConversation(empty.data)).toMatchObject({ orchestrator: null, workers: [] });
+  // The service revokes every conversation grant of a repository when one of its seats registers or binds.
+  const original = ports.request;
+  let revoked = true;
+  const request: ConversationPorts['request'] = async (...args) => {
+    if (args[2].op === 'grant_conversation') revoked = false;
+    if (args[2].op === 'conversation_roster' && revoked) return { ok: false, error: 'mail_caller_unbound' };
+    return original(...args);
+  };
+  Object.assign(ports, { request });
   state.targets = [target];
-  expect((await post('read', refreshRead)).data.orchestrator.availability).toEqual({ state: 'available', source: 'log' });
-  state.targets = [];
   expect((await post('read', refreshRead)).status).toBe(403);
-  expect(calls('grant_conversation')).toHaveLength(1);
-  expect(calls('revoke_conversation')).toHaveLength(1);
+  expect((await post('read', refreshRead)).status).toBe(403);
+  expect((await post('read', openRead)).data.orchestrator.availability).toEqual({ state: 'available', source: 'log' });
+  expect(calls('grant_conversation')).toHaveLength(2);
+});
+
+test('a wide view never asks for more session reads at once than the reader serves', async () => {
+  const { state, post, ports } = fixture(16);
+  state.targets = [target, ...Array.from({ length: 20 }, (_, i) => ({ ...worker, hc_address: 't' + (i + 10), native_session_id: 'native-' + i,
+    seat: { ...worker.seat, thread_id: 'issue:' + (i + 1), assignment_id: 'w' + i, session_id: 's' + i } }))];
+  const read = ports.readSession;
+  let active = 0;
+  let peak = 0;
+  const readSession: ConversationPorts['readSession'] = async input => {
+    peak = Math.max(peak, ++active);
+    await Bun.sleep(5);
+    try { return await read(input); } finally { active--; }
+  };
+  Object.assign(ports, { readSession });
+  const reply = await post('read', openRead);
+  expect(reply.status).toBe(200);
+  expect(reply.data.workers).toHaveLength(20);
+  expect(peak).toBe(CONVERSATION_SESSION_READS);
+});
+
+test('an orchestrator seat that runs in another checkout is not shown and takes no feedback or focus', async () => {
+  const { env, ports, display, post, state, calls } = fixture();
+  const binding = await display();
+  const elsewhere = join(env.HOME!, 'elsewhere');
+  mkdirSync(join(elsewhere, '.git'), { recursive: true });
+  const original = ports.terminal;
+  const terminal: ConversationPorts['terminal'] = async (...args) => {
+    const pane = await original(...args);
+    return { ...pane, foreground: { ...pane.foreground!, cwd: elsewhere } };
+  };
+  Object.assign(ports, { terminal });
+  expect((await post('feedback', { ...selected, binding, request_id: randomUUID(), body: 'note' })).status).toBe(403);
+  expect((await post('focus', { ...selected, binding, request_id: randomUUID() })).status).toBe(403);
+  expect(calls('conversation_feedback')).toEqual([]);
+  expect(state.focus).toEqual([]);
+  const reply = await post('read', openRead);
+  expect(reply.status).toBe(200);
+  expect(decodeOperatorConversation(reply.data).orchestrator).toBeNull();
 });
 
 test('four parallel sessions share a live proof and get a separate post-read proof on each refresh', async () => {
@@ -220,6 +269,7 @@ test('four parallel sessions share a live proof and get a separate post-read pro
     } };
   });
   const readTargets = createConversationReader(store, { ...env, PATH: env.HOME });
+  for (const seat of seats) await readTargets.bound(seat);
   state.roster = () => readTargets(target.seat.repository_id, false, new AbortController().signal);
   for (let refresh = 1; refresh <= 2; refresh++) {
     const reply = await post('read', refresh === 1 ? openRead : refreshRead);
@@ -256,7 +306,18 @@ test('only a pane that runs its bound host is in the roster, can take feedback o
     const bound = { ...target, host, seat: { ...target.seat, assignment_id: 'assigned-' + host } };
     bind(bound);
     pane = { ...pane, status: { state: 'done', app }, foreground: { pid: 23, name: 'node', argv: ['/opt/bin/' + program], cwd: '/' } };
+    expect(await roster()).toEqual([[], []]);
+    await readTargets.bound(bound);
     expect(await roster()).toEqual([[bound], [bound]]);
+    // The user starts the same host by hand in the login shell that the exited host left. It never bound a session.
+    const host23 = pane;
+    pane = { ...pane, foreground: { ...pane.foreground!, pid: 54 } };
+    expect(await roster()).toEqual([[], []]);
+    // A resumed or cleared session binds again from its own process.
+    await readTargets.bound(bound);
+    expect(await roster()).toEqual([[bound], [bound]]);
+    pane = host23;
+    await readTargets.bound(bound);
     const other = running[host === 'pi' ? 'codex' : 'pi'];
     for (const stale of [exited(pane), { ...pane, status: null }, { ...pane, foreground: null },
       { ...pane, status: { state: 'done', app: other[1] } }, { ...pane, foreground: { ...pane.foreground!, argv: [other[0]] } }]) {
@@ -303,6 +364,7 @@ test('an orchestrator launched with an issue or PR label takes feedback and focu
       repository_id: seat.repository_id, role: seat.role, thread_id: seat.thread_id,
     });
     pane = { ...unlabeled, labels: seatLabels('orchestrator', launch)! };
+    await readTargets.bound(target);
     // The service admits feedback through the feedback-only roster.
     expect(await readTargets(seat.repository_id, true, signal)).toEqual([target]);
     expect((await post('feedback', { ...await request(), body: 'note' })).data).toEqual({ status: 'sent' });
@@ -470,7 +532,8 @@ test('feedback uses the displayed recipient once and focus uses only its verifie
     expected_session_id: target.seat.session_id, message_id: expect.any(String),
   } }]);
   expect(calls('conversation_feedback')[0]!.request.message_id).not.toBe(request.request_id);
-  expect(state.terminalReads).toBe(0);
+  // The read proves the displayed orchestrator's checkout, and the one submission proves it again.
+  expect(state.terminalReads).toBe(2);
   expect((await post('focus', { ...selected, binding, request_id: randomUUID() })).data).toEqual({ status: 'focused' });
   expect(state.focus).toEqual([['do', 'pane.focus', JSON.stringify({ terminal: 't7k' })]]);
   const operation = route.writeRoutes[0]!.decode({ ...selected, binding, body }, []);
@@ -549,6 +612,7 @@ test('focus refuses a relabeled terminal and a binding from a closed view', asyn
   });
   Object.assign(ports, { terminal });
   expect((await post('focus', { ...selected, binding, request_id: randomUUID() })).status).toBe(403);
-  expect(state.terminalReads).toBe(1);
+  // Each of the two reads proves its orchestrator once. The refused focus reads the relabeled terminal once.
+  expect(state.terminalReads).toBe(3);
   expect(state.focus).toEqual([]);
 });

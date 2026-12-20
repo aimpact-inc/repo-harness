@@ -396,13 +396,31 @@ function fit<T extends ConversationProjectionV1>(thread: T, maxBytes: number): T
   return { ...thread, messages: kept.reverse(), omitted_messages: thread.omitted_messages + thread.messages.length - kept.length };
 }
 
+/** User text without its host reminders, or null when the host wrote the input. */
+function shownText(entry: ConversationLogMessage, text: string): string | null {
+  if (entry.role !== 'user') return text;
+  const shown = text.replace(REMINDER, '').trimStart();
+  return HOST_INPUT.test(shown) ? null : shown;
+}
+
+/** Whether `messageParts` can return a part, decided without the text filter so an older message stays cheap. */
+function hasMessageParts(entry: ConversationLogMessage): boolean {
+  return entry.parts.some(part => {
+    switch (part.kind) {
+      case 'text': return shownText(entry, part.text)?.trim() ? true : false;
+      case 'code_change': return part.patch === null || patchChanges(part.patch).length > 0;
+      case 'unknown': return false;
+      default: return true;
+    }
+  });
+}
+
 function messageParts(entry: ConversationLogMessage, literals: readonly string[]): ConversationPartV1[] {
   const parts = entry.parts.flatMap((part): readonly (ConversationPartV1 | null)[] => {
     switch (part.kind) {
       case 'text': {
-        if (entry.role !== 'user') return [textPart(part.text, literals)];
-        const text = part.text.replace(REMINDER, '').trimStart();
-        return HOST_INPUT.test(text) ? [] : [textPart(text, literals)];
+        const text = shownText(entry, part.text);
+        return text === null ? [] : [textPart(text, literals)];
       }
       case 'thinking': return [{ kind: 'thinking', status: 'recorded' }];
       case 'tool_call': return [{ kind: 'tool_call', ...toolOf(part.name, literals) }];
@@ -458,7 +476,7 @@ export function projectConversationMessages(
     if (activity.length < CONVERSATION_MAX_ACTIVITY) activity.unshift(...messageActivity(entry, id, literals));
     if (plan === undefined) plan = entry.parts.map(part => planOf(part, id, literals)).filter(found => found !== undefined).at(-1);
     if (messages.length === CONVERSATION_MAX_MESSAGES || bytes > maxBytes) {
-      omitted += 1;
+      if (hasMessageParts(entry)) omitted += 1;
       continue;
     }
     const parts = messageParts(entry, literals);

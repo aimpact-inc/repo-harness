@@ -39,6 +39,8 @@ const UNAVAILABLE = { source: 'unavailable' } as const;
 const WINDOW = 256 * 1024;
 const HC_TIMEOUT_MS = 1500;
 const active = new Set<string>();
+/** Session reads that may run at once. A caller batches its targets by this limit. */
+export const CONVERSATION_SESSION_READS = 12;
 
 interface Job {
   kind: 'conversation-session';
@@ -120,22 +122,39 @@ function smallFile(path: string, stat = entry(path)): string {
   return regular(path, stat, fd => bytes(fd, 0, stat.size).toString('utf8').trimEnd());
 }
 
+/** `work` can be a subdirectory. Its nearest `.git` must be the registered checkout or one of its linked worktrees. */
 function checkout(root: string, work: string): string {
   const common = join(root, '.git');
   const primary = entry(common);
   const directory = entry(work);
   check(primary && primary.isDirectory() && directory && directory.isDirectory());
-  if (work !== root) {
+  let top = work;
+  while (top !== root && !lstatSync(join(top, '.git'), { throwIfNoEntry: false })) {
+    check(dirname(top) !== top);
+    top = dirname(top);
+  }
+  if (top !== root) {
     // Require Git's reciprocal registration. A .git file in an unrelated checkout is not proof.
-    const pointer = join(work, '.git');
+    const pointer = join(top, '.git');
     const link = smallFile(pointer);
     check(link.startsWith('gitdir: '));
-    const admin = resolve(work, link.slice('gitdir: '.length));
+    const admin = resolve(top, link.slice('gitdir: '.length));
     check(dirname(admin) === join(common, 'worktrees') && entry(admin)?.isDirectory());
     check(resolve(admin, smallFile(join(admin, 'commondir'))) === common);
     check(resolve(admin, smallFile(join(admin, 'gitdir'))) === pointer);
   }
   return JSON.stringify([work, identity(directory), identity(primary)]);
+}
+
+/** The bound host runs in this terminal and in a checkout of the registered repository. A log read can still fail later. */
+export function isConversationCheckout(target: MailboxAssignmentTarget, terminal: HcTerminal, root: string): boolean {
+  try {
+    check(isConversationTerminal(target, terminal) && terminal.foreground && isAbsolute(terminal.foreground.cwd));
+    checkout(root, realpathSync(terminal.foreground.cwd));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function terminalProof(job: Job, terminal: HcTerminal): { cwd: string; proof: string } {
@@ -441,7 +460,7 @@ if (!isMainThread && parentPort && workerData?.kind === 'conversation-session') 
 export async function readConversationSession(input: ConversationSessionInput): Promise<ConversationSession> {
   let job: Job;
   try { job = jobFor(input); } catch { return UNAVAILABLE; }
-  if (input.signal?.aborted || active.has(job.address) || active.size >= 12) return UNAVAILABLE;
+  if (input.signal?.aborted || active.has(job.address) || active.size >= CONVERSATION_SESSION_READS) return UNAVAILABLE;
   active.add(job.address);
   return new Promise<ConversationSession>(resolveRead => {
     let worker: Worker | undefined;

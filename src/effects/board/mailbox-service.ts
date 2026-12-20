@@ -375,7 +375,9 @@ function registerAssignment(store: MailboxStore, access: MailboxBbsAccess, bindi
   return { assignment, key: bindingKey.key };
 }
 
-function bindSession(store: MailboxStore, access: MailboxBbsAccess, binding: MailboxCallerBinding, request: Record<string, unknown>) {
+async function bindSession(
+  store: MailboxStore, access: MailboxBbsAccess, binding: MailboxCallerBinding, request: Record<string, unknown>, readTargets: ConversationReader,
+) {
   const sessionId = stringField(request, 'session_id');
   const source = typeof request.source === 'string' ? request.source : '';
   const bindingSeat = requireCallerSeat(store, binding);
@@ -390,12 +392,16 @@ function bindSession(store: MailboxStore, access: MailboxBbsAccess, binding: Mai
   };
   const sameSession = current.session_id === sessionId;
   if (sameSession && (host === null || host === bound.host) && (hcAddress === null || hcAddress === bound.hc_address)) {
+    // A resumed session can run in a new host process.
+    await readTargets.bound(bound);
     return { assignment: current };
   }
   if (!sameSession && !current.session_id.startsWith('launch:') && source !== 'clear') return { assignment: current };
   const assignment = sameSession
     ? store.updateBindingTarget(current.assignment_id, target)
     : store.bindSession(current.assignment_id, sessionId, target);
+  const rebound = store.findActiveTarget(assignment.assignment_id, assignment.session_id);
+  if (rebound) await readTargets.bound(rebound);
   if (current.role !== 'gatekeeper') access.revokeConversations(current.repository_id);
   return { assignment };
 }
@@ -952,7 +958,7 @@ function executeRequest(
     case 'register_assignment':
       return registerAssignment(store, access, binding, request);
     case 'bind_session':
-      return bindSession(store, access, binding, request);
+      return bindSession(store, access, binding, request, readTargets);
     case 'caller_assignment':
       return callerAssignment(store, binding);
     case 'send':

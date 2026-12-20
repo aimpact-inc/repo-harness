@@ -20,9 +20,14 @@ const HOST_APP: Readonly<Record<MailboxHost, string>> = {
  * The bound host runs in the seat terminal now. The seat launcher leaves a login shell in the pane after the host
  * exits, and the labels, the last status and the mailbox assignment all outlive it. Only the foreground shows the exit.
  */
-export function isConversationTerminal({ seat, host, hc_address }: MailboxAssignmentTarget, terminal: HcTerminal): boolean {
+export function isConversationTerminal(target: MailboxAssignmentTarget, terminal: HcTerminal): boolean {
+  return target.host !== null && terminal.status?.app === HOST_APP[target.host] && runsSeatHost(target, terminal);
+}
+
+/** The labelled seat pane runs a host executable of the bound runtime in the foreground. */
+function runsSeatHost({ seat, host, hc_address }: MailboxAssignmentTarget, terminal: HcTerminal): boolean {
   if (host === null || hc_address === null) return false;
-  const { labels, foreground, status } = terminal;
+  const { labels, foreground } = terminal;
   const { live, matched } = observeTerminal(seat, hc_address, terminal);
   if (!live || !matched || labels[RH_LABEL.role] || labels[RH_LABEL.service]) return false;
   // The launcher binds a worker that has both an issue and a PR to the issue thread. An orchestrator keeps its one
@@ -30,12 +35,47 @@ export function isConversationTerminal({ seat, host, hc_address }: MailboxAssign
   const seated = seat.role === 'orchestrator' || (seat.role === 'worker' && isWorkerSeat(labels[RH_LABEL.seat]!)
     && (seat.thread_id.startsWith('issue:') || !labels[RH_LABEL.issue]));
   const runtime = basename(foreground?.argv[0] ?? '');
-  return seated && status?.app === HOST_APP[host] && SEAT_RUNTIMES.some(id => id === runtime && seatHostId(id) === host);
+  return seated && SEAT_RUNTIMES.some(id => id === runtime && seatHostId(id) === host);
+}
+
+const pinKey = ({ seat, host, native_session_id, hc_address }: MailboxAssignmentTarget) =>
+  JSON.stringify([seat.assignment_id, seat.session_id, host, native_session_id, hc_address]);
+
+/**
+ * A pane outlives its host, and the user can start an unrelated host in the leftover login shell. That host has no
+ * binding key and cannot bind. So the foreground process that a seat had when it bound its session is the only host
+ * of that binding. The pins live in this process: after a Supervisor restart a seat shows no conversation until it
+ * binds again.
+ */
+function createHostPins(env: NodeJS.ProcessEnv) {
+  const pins = new Map<string, { readonly key: string; readonly pid: number | null }>();
+  return {
+    async record(target: MailboxAssignmentTarget): Promise<void> {
+      const pin = { key: pinKey(target), pid: null as number | null };
+      // A later bind replaces this entry, so a slow read for an earlier bind cannot overwrite it.
+      pins.set(target.seat.assignment_id, pin);
+      if (target.hc_address === null) return;
+      try {
+        // The hook waits for this read, so a stalled hc costs a bind at most this long.
+        const terminal = await hcGetAsync(target.hc_address, { env, timeoutMs: 1500 });
+        if (pins.get(target.seat.assignment_id) === pin && runsSeatHost(target, terminal) && terminal.foreground) {
+          pins.set(target.seat.assignment_id, { ...pin, pid: terminal.foreground.pid });
+        }
+      } catch {
+        // No pin: the binding shows no conversation.
+      }
+    },
+    matches(target: MailboxAssignmentTarget, terminal: HcTerminal): boolean {
+      const pin = pins.get(target.seat.assignment_id);
+      return pin !== undefined && pin.pid !== null && pin.key === pinKey(target) && pin.pid === terminal.foreground?.pid;
+    },
+  };
 }
 
 export function createConversationReader(store: MailboxStore, env: NodeJS.ProcessEnv) {
   const probe = createConcurrencyLimiter(4);
-  return async (repositoryId: string, feedbackOnly: boolean, signal: AbortSignal): Promise<MailboxAssignmentTarget[]> => {
+  const pins = createHostPins(env);
+  const read = async (repositoryId: string, feedbackOnly: boolean, signal: AbortSignal): Promise<MailboxAssignmentTarget[]> => {
     // Active rows survive a pane exit. Start with the live terminals of this repository, never all historical rows.
     const terminals = await hcListAsync({
       [RH_LABEL.repository]: repositoryId,
@@ -51,7 +91,8 @@ export function createConversationReader(store: MailboxStore, env: NodeJS.Proces
         || (target.seat.role !== 'orchestrator' && (feedbackOnly || target.seat.role !== 'worker'))
         || !target.host || !target.native_session_id || !SESSION_ID.test(target.native_session_id)
         || !SESSION_ID.test(target.seat.session_id)) return null;
-      return isConversationTerminal(target, await hcGetAsync(address, { env, signal })) ? target : null;
+      const terminal = await hcGetAsync(address, { env, signal });
+      return isConversationTerminal(target, terminal) && pins.matches(target, terminal) ? target : null;
     })));
     signal.throwIfAborted();
     // A pane can acquire a second assignment, or a clear can replace the session under the same assignment.
@@ -66,6 +107,9 @@ export function createConversationReader(store: MailboxStore, env: NodeJS.Proces
       return feedbackOnly || !store.isRelaunchReserved(current.seat.assignment_id) ? [current] : [];
     });
   };
+  /** Call after a seat binds or rebinds its session, while its host is in the foreground. */
+  const bound = (target: MailboxAssignmentTarget): Promise<void> => pins.record(target);
+  return Object.assign(read, { bound });
 }
 
 export type ConversationReader = ReturnType<typeof createConversationReader>;

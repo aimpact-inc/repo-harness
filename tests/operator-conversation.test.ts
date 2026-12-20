@@ -347,6 +347,13 @@ describe('conversation page', () => {
     expect([built.orchestrator!, ...built.workers].every(row => row.messages.at(-1)?.id === 'm399')).toBe(true);
     const short = project('claude', Array.from({ length: 250 }, () => ({ type: 'assistant', message: { role: 'assistant', content: 'ok' } })));
     expect([short.messages.length, short.omitted_messages]).toEqual([CONVERSATION_MAX_MESSAGES, 50]);
+    // Rows that the page never shows are not omitted messages.
+    const hidden = [{ type: 'assistant', message: { role: 'assistant', content: '  ' } },
+      { type: 'user', message: { role: 'user', content: '<system-reminder>HIDDEN_REMINDER</system-reminder>' } }];
+    const mixed = project('claude', [...Array.from({ length: 30 }, (_, i) => hidden[i % 2]), ...short.messages.map(() => ({
+      type: 'assistant', message: { role: 'assistant', content: 'ok' } })), ...Array.from({ length: 50 }, () => ({
+      type: 'assistant', message: { role: 'assistant', content: 'ok' } }))]);
+    expect([mixed.messages.length, mixed.omitted_messages]).toEqual([CONVERSATION_MAX_MESSAGES, 50]);
   });
 
   test('the decoder refuses other fields, identities, sources and unfiltered text without quoting them', () => {

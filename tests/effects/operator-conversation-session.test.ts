@@ -8,7 +8,8 @@ import { buildSeatLaunch } from '../../src/core/board/seats-dispatch/seat-launch
 import * as reset from '../../src/core/board/seats-dispatch/seat-reset';
 import type { MailboxHost } from '../../src/core/board/mailbox-wake';
 import { projectConversationMessages } from '../../src/core/operator/conversation';
-import { readConversationSession, type ConversationSessionInput } from '../../src/effects/operator/conversation-session';
+import { isConversationCheckout, readConversationSession, type ConversationSessionInput } from '../../src/effects/operator/conversation-session';
+import type { HcTerminal } from '../../src/effects/terminal/herdr-core';
 import { RH_LABEL } from '../../src/effects/terminal/herdr-labels';
 
 const homes: string[] = [];
@@ -356,6 +357,17 @@ test('refuses client paths, other grants, roles, placeholders and remote address
     { target: { ...target, seat: { ...target.seat, session_id: 'launch:pending' } } },
   ]) expect(await readConversationSession({ ...f.input, ...patch })).toEqual(unavailable);
   expect(f.calls()).toBe('');
+});
+
+test('an action target runs in the registered checkout, one of its linked worktrees or a directory below one', () => {
+  const f = fixture('claude', 'orchestrator', true);
+  const other = join(f.home, 'other');
+  mkdirSync(join(other, '.git'), { recursive: true });
+  mkdirSync(join(f.cwd, 'src', 'deep'), { recursive: true });
+  const at = (cwd: string) => isConversationCheckout(f.input.target,
+    { ...f.terminal, reason: null, foreground: { ...f.terminal.foreground, cwd } } as HcTerminal, f.input.repoRoot);
+  expect([f.input.repoRoot, f.cwd, join(f.cwd, 'src', 'deep')].map(at)).toEqual([true, true, true]);
+  expect([other, join(other, '.git'), f.home, 'primary'].map(at)).toEqual([false, false, false, false]);
 });
 
 test('the bound pane must match the repository, issue qualifier, live host and reciprocal worktree link', async () => {

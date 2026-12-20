@@ -9,14 +9,13 @@ import {
   conversationThreadId, projectConversationMessages, type ConversationThreadV1, type OperatorConversationV1,
 } from '../../core/operator/conversation';
 import { mailboxClientRequestAsync } from '../board/mailbox-client';
-import { isConversationTerminal } from '../board/mailbox-conversation';
 import type { MailboxAssignmentTarget } from '../board/mailbox-store';
 import { isSeatContext, readSupervisorKey } from '../board/supervisor-start';
 import { requireHome } from '../repo-harness-home';
 import { readRepoHarnessRegistryStrictSnapshot, registeredRootReadable } from '../repo-registry';
 import { hcGetAsync, invokeHerdrApp } from '../terminal/herdr-core';
 import { isHcAddress } from '../terminal/herdr-labels';
-import { readConversationSession } from './conversation-session';
+import { CONVERSATION_SESSION_READS, isConversationCheckout, readConversationSession } from './conversation-session';
 import { OperatorWriteRefusal } from './write-run';
 
 const MAX_GRANT_MS = 5 * 60_000;
@@ -169,6 +168,20 @@ export function createOperatorConversation(options: {
     return work;
   }
 
+  function herdr(view: View) {
+    return { env: {
+      HOME: env.HOME, USERPROFILE: env.USERPROFILE, PATH: env.PATH, HC_SESSION: env.HC_SESSION,
+      HC_SOCKET: env.HC_SOCKET, TMPDIR: env.TMPDIR,
+    }, timeoutMs: Math.min(options.timeout_ms, 3000), signal: view.controller.signal };
+  }
+
+  /** A seat of another checkout, or a pane without its bound host, is never an action target. */
+  async function provenTerminal(view: View, target: Target): Promise<boolean> {
+    if (!target.hc_address) return false;
+    try { return isConversationCheckout(target, await ports.terminal(target.hc_address, herdr(view)), view.registration.root); }
+    catch { return false; }
+  }
+
   function revoke(key: string): Promise<void> {
     return track(Promise.resolve().then(() => ports.request(env, key, { op: 'revoke_conversation' })).then(() => {}, () => {}));
   }
@@ -224,7 +237,8 @@ export function createOperatorConversation(options: {
     if (!response.ok) throw noAccess();
     const fresh = decodeRoster(response.result, grant.repository_id);
     // A pane can disappear between polls while its assignment still exists in the Supervisor.
-    // An empty roster showed no session, so the first seats that start can still join this view.
+    // A view that opened on an empty roster pins the first non-empty one. Today a seat that registers or binds also
+    // revokes the grant, so that view ends and a new open shows the seat.
     const pinned = view.targets;
     if (!pinned?.length) view.targets = fresh;
     else if (fresh.length !== pinned.length || fresh.some((t, i) => !sameTarget(t, pinned[i]!))) throw noAccess();
@@ -275,12 +289,14 @@ export function createOperatorConversation(options: {
       return { ...identity, availability: { state: 'available', source: session.source },
         ...projectConversationMessages(session, privateValues, conversationThreadBytes(seat.role, workers)) };
     };
-    for (let i = 0; i < targets.length; i += options.max_concurrency) {
-      threads.push(...await readConversationBatch(targets.slice(i, i + options.max_concurrency), signal, verify, readTarget));
+    const batch = Math.min(options.max_concurrency, CONVERSATION_SESSION_READS);
+    for (let i = 0; i < targets.length; i += batch) {
+      threads.push(...await readConversationBatch(targets.slice(i, i + batch), signal, verify, readTarget));
     }
     const recipient = targets[index];
+    const proven = recipient !== undefined && bound(recipient) && await provenTerminal(view, recipient);
     const result = buildOperatorConversation({
-      repository_id: view.id, orchestrator: recipient && bound(recipient) ? threads[index]! : null,
+      repository_id: view.id, orchestrator: proven ? threads[index]! : null,
       workers: threads.filter((_, i) => i !== index),
     });
     check(view);
@@ -338,20 +354,14 @@ export function createOperatorConversation(options: {
     const { target, binding } = displayed;
     const address = target.hc_address;
     if (!address) throw noAccess();
-    const herdr = body === undefined ? { env: {
-      HOME: env.HOME, USERPROFILE: env.USERPROFILE, PATH: env.PATH, HC_SESSION: env.HC_SESSION,
-      HC_SOCKET: env.HC_SOCKET, TMPDIR: env.TMPDIR,
-    }, timeoutMs: Math.min(options.timeout_ms, 3000), signal: view.controller.signal } : undefined;
     const verify = async () => {
       await roster(view, grant);
       if (view.displayed?.binding !== binding) throw noAccess();
     };
     try {
       await verify();
-      if (herdr) {
-        if (!isConversationTerminal(target, await ports.terminal(address, herdr))) throw noAccess();
-        await verify();
-      }
+      if (!await provenTerminal(view, target)) throw noAccess();
+      await verify();
       check(view);
     } catch {
       void retire(view);
@@ -359,7 +369,7 @@ export function createOperatorConversation(options: {
     }
     // After submission a transport error is an unknown outcome. Leave the audit intent open.
     if (body === undefined) {
-      const result = ports.app(['do', 'pane.focus', JSON.stringify({ terminal: address })], herdr);
+      const result = ports.app(['do', 'pane.focus', JSON.stringify({ terminal: address })], herdr(view));
       if ('error' in result || result.ok === false || ('terminal' in result && result.terminal !== address)) {
         throw new Error('focus_unconfirmed');
       }
