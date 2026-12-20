@@ -5,7 +5,7 @@
   "layoutVersion": "archcontext.docs-layout/v1",
   "generatedFrom": {"codeFactsProvider":"builtin","codeFactsVersion":"builtin-v4"},
   "semanticBaseline": {
-    "modelDigest": "sha256:69f5271bb249e8810653a6d2e9b94a97cbb6c0e34e16bd97ebcbf370cba010ef",
+    "modelDigest": "sha256:7c281f4f3e0dfef2cc8050a2d14555cebe4e1ad012e3c732c9d97221c08dedf2",
     "capabilities": [
       {
         "capabilityId": "capability.organization.board",
@@ -332,7 +332,7 @@
           "component.hook-adapters.session-lifecycle",
           "component.hook-adapters.session-lifecycle-effects"
         ],
-        "semanticFingerprint": "sha256:2609181e56729329b6023481fbaba2a3023e91f302679897d908f41f1dbfbcec",
+        "semanticFingerprint": "sha256:a08e6d80bc7b5fc717095cc3818f1b1c2dda6273b4cf6cce41268ce03ff95343",
         "flowProofFingerprint": "sha256:fb92607a7ce0410873a0e7b283c4696ff00c3df7b8e88dfb1d98bf27df1b1964",
         "proofStatus": {
           "p1": "proven",
@@ -347,7 +347,7 @@
           "ownership": "sha256:6b6d8d1e63169363a99f66286a81be56f7f45122164cc402f224cf447f9e7cc3",
           "placement": "sha256:400d0bf2114c2d472edba3fd57a79f6599ddba4bcd32b82ec114c8f00842ea6b",
           "relations": "sha256:4e38db796eca63c973872852203b61d0323dea4663b6c029a390613c582e11cf",
-          "responsibilities": "sha256:27d886ec09abbc01a5aee50bbf2af8dc93d79abcf614d8795b1f6464cf4d35cc",
+          "responsibilities": "sha256:29f4f92475f1536a667948dcbaaafd24c2a2f1cd6aa689e16756db3eb56fa398",
           "riskBoundaries": "sha256:7840e05c1bd80b9502cba17b3aab676e2702454eec5a1508ec649c9f2b3bb311"
         },
         "selectorEvidenceDigest": "sha256:679ab5fa35d2615a0f580505a905d70c692de5f845ccef230d0b0c47137f9ce7"
@@ -740,7 +740,7 @@
     "projection_target.diagram.runtime-topology":
       {"type":"diagram-runtime-topology","scope":{"kind":"diagram","id":"runtime-topology"},"path":"docs/architecture/diagrams/runtime-topology.mmd","ownership":"generated","format":"mermaid","outputDigest":"sha256:cac90561f135d34a32dc18ac4e6bbc069bec503f7cca309026a63ad071c852e9"},
     "projection_target.entity.capability-organization-board":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.organization.board","entityKind":"capability"},"path":"docs/architecture/modules/organization/board.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:ae90101d39f65f4d7df28c7c71a8a30439e90ce51383458d6a7042f1c5063582"},
+      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.organization.board","entityKind":"capability"},"path":"docs/architecture/modules/organization/board.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:ad5ff5645904e920b55c91aa7f8bcc5442567f13d5eddc0c437503ca6f163ee4"},
     "projection_target.entity.capability-organization-publication":
       {"type":"entity-summary","scope":{"kind":"entity","id":"capability.organization.publication","entityKind":"capability"},"path":"docs/architecture/modules/organization/publication.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:021f688c1a86f42e053369b81c64e1f084fe9ff9b909b49afcc08316434f14df"},
     "projection_target.entity.capability-organization-task-fleet":
