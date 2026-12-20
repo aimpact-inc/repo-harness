@@ -5,7 +5,7 @@
   "layoutVersion": "archcontext.docs-layout/v1",
   "generatedFrom": {"codeFactsProvider":"builtin","codeFactsVersion":"builtin-v4"},
   "semanticBaseline": {
-    "modelDigest": "sha256:e1793a157aa94bb20f215e9c24c9a78918b22a325f43a152ecd0403e25a726f6",
+    "modelDigest": "sha256:69f5271bb249e8810653a6d2e9b94a97cbb6c0e34e16bd97ebcbf370cba010ef",
     "capabilities": [
       {
         "capabilityId": "capability.organization.board",
@@ -24,7 +24,7 @@
           "component.board.seats-dispatch-core",
           "component.board.seats-dispatch-effects"
         ],
-        "semanticFingerprint": "sha256:c14c0cc3e491583f6d130a134b6a2544769186da616aa6da79a57c193e66bdf1",
+        "semanticFingerprint": "sha256:810c7975a88741786d0909821e25732b1a39f23648f5ff8e9fbd2d92fafcad72",
         "flowProofFingerprint": "sha256:28c6b27a9f195e627f0bbc84cba3ce46eb98d73dc1bca803a8cb694563b34fb5",
         "proofStatus": {
           "p1": "proven",
@@ -38,7 +38,7 @@
           "names": "sha256:97069c6728f6f3d1de38e03a14a61ebe755988d4d61b4d0aba4fbd94fecaa104",
           "ownership": "sha256:f57f69716b842d65b5e926f0dd598a7dfe1193a2df09696f043a382d8ab14564",
           "placement": "sha256:67125791c41212da0f34fc9476a67f37129ea96a2d87ece5b4cf62cd96da2cf5",
-          "relations": "sha256:d38f9d2e543eedfaaf9a84293315105e92b174cf62d52d9d5f4ccf76ee0f97cd",
+          "relations": "sha256:b006d14e1eed337626b4a3ef1c9136d87feceec84f4c162e74cd391d1093bd62",
           "responsibilities": "sha256:1efba8e7569369e6b2f89137ad850b7427f45b6da0cae5923b0f90547b4f0d3f",
           "riskBoundaries": "sha256:50edf3fb2663f61a901cd978cff13b3e1abb56292e155adf642c3327fa221e17"
         },
@@ -362,7 +362,7 @@
           "component.mcp-sidecar.tool-result",
           "component.mcp-sidecar.transport-auth"
         ],
-        "semanticFingerprint": "sha256:c8b23c8bb0eb66e3c60ab16303f094f264103062c246a7bd63c81e4bc46d7ec5",
+        "semanticFingerprint": "sha256:e18d0e0dc90b49bfc854325dd9d6f27668dfafb1f3f9b1255a488dd80ecd7f39",
         "flowProofFingerprint": "sha256:40627dec9619d91bcc818b7d8de78db67ea7e1c22e4c4a859d4585105a887e26",
         "proofStatus": {
           "p1": "proven",
@@ -376,7 +376,7 @@
           "names": "sha256:c87cde07c8d1ed4dbbdd73a3a15e695ee93f66e36b84691ea9139383dceb69be",
           "ownership": "sha256:8cb5c7dd847916585729fc15633c97021f928843eaf952247b01b0fca0657e91",
           "placement": "sha256:11543f46a97852a78e1fd5c6e3b9934ce4a7e65f70df5a7ac0a3388eacb59c55",
-          "relations": "sha256:24572b6c0b6b9d60c77a5ec9d46f8df9625497cfa628029e1faf2a9cbca2dc48",
+          "relations": "sha256:a9412780d869b5957aecc0a37e22b8f41fe1e03ec7d123a93f3d45b856ef8c1e",
           "responsibilities": "sha256:f8354c14fedf8969868a9749bdae999294b17b492ba97e81075bda58c9c24c50",
           "riskBoundaries": "sha256:420d4323710fa3b6847d12a5175fc08200bab4f91c9bf81e6a737dea46557173"
         },
@@ -736,11 +736,11 @@
     "projection_target.agent-context.claude.capability-workflow-engine-inspection-migration":
       {"type":"agent-context","scope":{"kind":"entity","id":"capability.workflow-engine.inspection-migration","entityKind":"capability"},"path":"scripts/CLAUDE.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:95b04dad6fbd53ec488e56d39defcbfff0203183f82f4d467d874023a666ec14"},
     "projection_target.architecture.history":
-      {"type":"architecture-history","scope":{"kind":"repository"},"path":"docs/architecture/history.md","ownership":"generated","format":"markdown","outputDigest":"sha256:376abefe2e2184dd313d23f616cefe7e0547c49dd92966fe2ba09e9369733999"},
+      {"type":"architecture-history","scope":{"kind":"repository"},"path":"docs/architecture/history.md","ownership":"generated","format":"markdown","outputDigest":"sha256:6b48923b02102bd88a26299a9c464a24ad8b89a69f06338fcee1043ca0c74625"},
     "projection_target.diagram.runtime-topology":
       {"type":"diagram-runtime-topology","scope":{"kind":"diagram","id":"runtime-topology"},"path":"docs/architecture/diagrams/runtime-topology.mmd","ownership":"generated","format":"mermaid","outputDigest":"sha256:cac90561f135d34a32dc18ac4e6bbc069bec503f7cca309026a63ad071c852e9"},
     "projection_target.entity.capability-organization-board":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.organization.board","entityKind":"capability"},"path":"docs/architecture/modules/organization/board.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:62b419acddcefda56d79cf55c6a011e0cdbd21ae5e82bfd48e2c8478c6a41dd8"},
+      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.organization.board","entityKind":"capability"},"path":"docs/architecture/modules/organization/board.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:ae90101d39f65f4d7df28c7c71a8a30439e90ce51383458d6a7042f1c5063582"},
     "projection_target.entity.capability-organization-publication":
       {"type":"entity-summary","scope":{"kind":"entity","id":"capability.organization.publication","entityKind":"capability"},"path":"docs/architecture/modules/organization/publication.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:021f688c1a86f42e053369b81c64e1f084fe9ff9b909b49afcc08316434f14df"},
     "projection_target.entity.capability-organization-task-fleet":
@@ -762,7 +762,7 @@
     "projection_target.entity.capability-runtime-harness-hook-adapters":
       {"type":"entity-summary","scope":{"kind":"entity","id":"capability.runtime-harness.hook-adapters","entityKind":"capability"},"path":"docs/architecture/modules/runtime-harness/hook-adapters.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:7ef0ac5fca5c8c48a99636dac4d348f8610449971790e5623337739e9bb6210a"},
     "projection_target.entity.capability-runtime-harness-mcp-sidecar":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.runtime-harness.mcp-sidecar","entityKind":"capability"},"path":"docs/architecture/modules/runtime-harness/mcp-sidecar.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:00dba233285cb1ec817caa320c5f6a48d75bdbefa1e9390821e783161d4f3ff6"},
+      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.runtime-harness.mcp-sidecar","entityKind":"capability"},"path":"docs/architecture/modules/runtime-harness/mcp-sidecar.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:19c98b2337c6f4fddaf7baede00888c6134d4373a54f39c0a41ceb17d8e3d795"},
     "projection_target.entity.capability-runtime-harness-operator":
       {"type":"entity-summary","scope":{"kind":"entity","id":"capability.runtime-harness.operator","entityKind":"capability"},"path":"docs/architecture/modules/runtime-harness/operator.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:35a6d39b8156362d4c114547461f538239ed050e3e9830493c37e1b05a435845"},
     "projection_target.entity.capability-runtime-harness-refactor-program":

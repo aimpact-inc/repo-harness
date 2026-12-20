@@ -1,5 +1,5 @@
 # runtime-harness/mcp-sidecar 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-mcp-sidecar" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:00dba233285cb1ec817caa320c5f6a48d75bdbefa1e9390821e783161d4f3ff6" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-mcp-sidecar" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:19c98b2337c6f4fddaf7baede00888c6134d4373a54f39c0a41ceb17d8e3d795" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.mcp-sidecar`(kind `capability`)
 > **Matched Prefixes**:`src/cli/mcp/**`
@@ -80,6 +80,7 @@ flowchart LR
   - `calls` → `component.mcp-sidecar.transport-auth` — Start the stdio transport for mcp serve
 - `component.mcp-sidecar.primary`:
   - `reads` → `capability.verification.acceptance-review` — Read the check records and the change assessment record
+  - `calls` → `capability.organization.board` — Validate seat mailbox tool arguments against the mailbox contract and send each request through the mailbox client
   - `calls` → `capability.workflow-engine.execution-primitives` — Read the registered repository roots for the server scope
   - `calls` → `capability.runtime-mcp.general-repo-access` — Dispatch the general repository reader and writer tools
   - `calls` → `capability.organization.publication` — Read pull request merge readiness
