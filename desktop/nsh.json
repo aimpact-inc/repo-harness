@@ -58,8 +58,8 @@
     "repo-harness-native": {
       "path": "ext/repo-harness-native"
     },
-    "dev-ui": "^0.6.0",
-    "nsh-design": "^0.4.0"
+    "dev-ui": "^0.7.0",
+    "nsh-design": "^0.5.1"
   },
   "tailwind": {
     "fontFamily": {
@@ -75,9 +75,9 @@
         "radius-md": "8px",
         "radius-lg": "12px",
         "radius-xl": "18px",
-        "font-sans": "\"IBM Plex Sans\", \"PingFang SC\", \"Hiragino Sans GB\", sans-serif",
-        "font-mono": "\"JetBrains Mono\", ui-monospace, Menlo, monospace",
-        "font-display": "\"Space Grotesk\", \"PingFang SC\", sans-serif"
+        "font-sans": "\"IBM Plex Sans\", \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", system-ui, sans-serif",
+        "font-mono": "\"JetBrains Mono\", ui-monospace, \"SF Mono\", Menlo, monospace",
+        "font-display": "\"Space Grotesk\", \"PingFang SC\", \"Microsoft YaHei\", system-ui, sans-serif"
       },
       "light": {
         "background": "#FBF7EF",

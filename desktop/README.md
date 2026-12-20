@@ -1,6 +1,6 @@
 # repo-harness desktop
 
-Native desktop app for the repo-harness Operator console, built with NSH v0.9.0 (`app/`, `nsh.json`) and a Rust host module (`ext/repo-harness-native`).
+Native desktop app for the repo-harness Operator console, built with NSH v0.10.1 (`app/`, `nsh.json`) and a Rust host module (`ext/repo-harness-native`).
 
 ## How it starts
 
@@ -13,7 +13,7 @@ Native desktop app for the repo-harness Operator console, built with NSH v0.9.0 
 
 ## Develop
 
-Requires `nsh` v0.9.0, Rust (`edition = "2024"`, Rust >= 1.85), `bun`, and a Protocol 4 `rh` CLI on `PATH`:
+Requires `nsh` v0.10.1, Rust (`edition = "2024"`, Rust >= 1.97), `bun`, and a Protocol 4 `rh` CLI on `PATH`:
 
 ```bash
 bun install
@@ -34,7 +34,7 @@ Run the package command on the target OS. Packages go to `.nsh/out/` by default.
 To package for Apple silicon in a custom output folder, run this command.
 
 ```bash
-nsh package --target macos --arch arm64 -o /tmp/rh-nsh-pkg
+nsh package --target macos --sign - --arch arm64 -o /tmp/rh-nsh-pkg
 ```
 
 ## Host acceptance checks (coordinator)
