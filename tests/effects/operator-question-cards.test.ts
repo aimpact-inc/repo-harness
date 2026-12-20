@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { QuestionBoundaryV1 } from '../../src/core/board/attention-inbox/ask-question';
 import { decodeOperatorQuestionAnswer, decodeOperatorQuestions, questionAnswersRoutePath, questionsRoutePath } from '../../src/core/operator/questions';
@@ -20,6 +20,8 @@ import { git, registeredReposFixture, writeRegistry } from '../helpers/registere
 import { tmpWorkspace, writeShellExecutableFixture } from '../helpers/repo-fixture';
 
 const GITHUB_ID = '42';
+const ORIGIN = 'https://github.com/example/repo.git';
+const OTHER_ORIGIN = 'https://github.com/example/other.git';
 const PENDING = () => ({ state: 'pending' }) as const;
 const cleanup: (() => Promise<void> | void)[] = [];
 afterEach(async () => { for (const step of cleanup.splice(0).reverse()) await step(); });
@@ -37,16 +39,25 @@ function seatMailbox(repositoryId: string): AskQuestionMailboxPortV1 & { readonl
   };
 }
 
-async function harness() {
+async function harness(origin = ORIGIN) {
   const root = tmpWorkspace('operator-questions');
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   const fixture = registeredReposFixture(root);
   const repoPath = join(root, 'repo');
   mkdirSync(repoPath);
   git(fixture, repoPath, 'init', '-q', '-b', 'main');
-  git(fixture, repoPath, 'remote', 'add', 'origin', 'https://github.com/example/repo.git');
+  git(fixture, repoPath, 'remote', 'add', 'origin', origin);
   writeRegistry(fixture, [repoPath]);
-  writeShellExecutableFixture(root, join(root, 'gh'), `#!/bin/sh\nprintf '{"id":${GITHUB_ID}}'\n`);
+  writeShellExecutableFixture(root, join(root, 'gh'), `#!/bin/sh
+echo lookup >> gh.log
+case "$(git remote get-url origin)" in
+  '${ORIGIN}') cat repo.json ;;
+  '${OTHER_ORIGIN}') printf '{"id":43}' ;;
+  *) exit 1 ;;
+esac
+`);
+  const setGithubId = (id: number) => writeFileSync(join(repoPath, 'repo.json'), JSON.stringify({ id }));
+  setGithubId(Number(GITHUB_ID));
   const env = { ...fixture.env, REPO_HARNESS_GH_BIN: join(root, 'gh') };
   const server = await startOperatorServer({ port: 0, env, board_cache: { seats: PENDING, board: PENDING, parents: PENDING } });
   cleanup.push(() => server.close());
@@ -60,7 +71,13 @@ async function harness() {
     return mailbox;
   };
   const stored = (questionId: string) => readAskQuestionStore(env).store.questions.find(question => question.question_id === questionId)!;
-  return { env, server, id, ask, stored };
+  const setOrigin = (url: string) => git(fixture, repoPath, 'remote', 'set-url', 'origin', url);
+  const listed = async () => {
+    const response = await fetch(`${server.url}${questionsRoutePath(id)}`);
+    return decodeOperatorQuestions(await response.json()).questions.map(card => card.question_id);
+  };
+  const lookups = () => readFileSync(join(repoPath, 'gh.log'), 'utf8').trim().split('\n').length;
+  return { env, server, id, ask, stored, setOrigin, setGithubId, listed, lookups };
 }
 
 async function post(server: OperatorServerHandle, repositoryId: string, fields: object, token = server.write_token) {
@@ -73,6 +90,64 @@ async function post(server: OperatorServerHandle, repositoryId: string, fields: 
 }
 
 describe('operator question cards', () => {
+  test('repointing a registered checkout rejects the old card before the next poll', async () => {
+    const { server, id, ask, stored, setOrigin, listed } = await harness();
+    ask('q-old');
+    ask('q-new', 'ordinary', '43');
+    expect(await listed()).toEqual(['q-old']);
+
+    setOrigin(OTHER_ORIGIN);
+    const stale = await post(server, id, { question_id: 'q-old', choice_id: 'left' });
+    expect([stale.status, stale.body.error?.code]).toEqual([404, 'ask_question_not_found']);
+    expect(stored('q-old')).toMatchObject({ state: 'open', answer: null });
+    expect(await listed()).toEqual(['q-new']);
+    expect((await post(server, id, { question_id: 'q-new', choice_id: 'right' })).status).toBe(200);
+  });
+
+  test('polls follow a new or changed GitHub remote and reuse the id for unchanged remotes', async () => {
+    const { ask, setOrigin, listed, lookups } = await harness('https://example.invalid/repo.git');
+    ask('q-first');
+    ask('q-second', 'ordinary', '43');
+    expect(await listed()).toEqual([]);
+    setOrigin(ORIGIN);
+    expect(await listed()).toEqual(['q-first']);
+    expect(await listed()).toEqual(['q-first']);
+    expect(lookups()).toBe(1);
+    setOrigin(OTHER_ORIGIN);
+    expect(await listed()).toEqual(['q-second']);
+  });
+
+  test('submission checks the current numeric id even if the remote URL is unchanged', async () => {
+    const { server, id, ask, stored, listed, setGithubId } = await harness();
+    ask('q-old');
+    ask('q-current', 'ordinary', '43');
+    expect(await listed()).toEqual(['q-old']);
+    setGithubId(43);
+    const stale = await post(server, id, { question_id: 'q-old', choice_id: 'left' });
+    expect([stale.status, stale.body.error?.code]).toEqual([404, 'ask_question_not_found']);
+    expect(stored('q-old')).toMatchObject({ state: 'open', answer: null });
+    expect(await listed()).toEqual(['q-current']);
+
+    setGithubId(0);
+    const unavailable = await post(server, id, { question_id: 'q-current', choice_id: 'left' });
+    expect([unavailable.status, unavailable.body.error?.code]).toEqual([503, 'github_unavailable']);
+    expect(stored('q-current')).toMatchObject({ state: 'open', answer: null });
+    setGithubId(43);
+    expect(await listed()).toEqual(['q-current']);
+  });
+
+  test('polling refreshes the id when GitHub reuses a repository name', async () => {
+    const { ask, listed, setGithubId } = await harness();
+    ask('q-old');
+    ask('q-current', 'ordinary', '43');
+    expect(await listed()).toEqual(['q-old']);
+    setGithubId(43);
+    const later = Date.now() + 5 * 60_000;
+    const clock = spyOn(Date, 'now').mockReturnValue(later);
+    try { expect(await listed()).toEqual(['q-current']); }
+    finally { clock.mockRestore(); }
+  });
+
   test('a card choice is the first answer, and the seat that asked closes the mailbox request', async () => {
     const { env, server, id, ask, stored } = await harness();
     const mailbox = ask('q-card');

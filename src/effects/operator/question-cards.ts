@@ -12,11 +12,14 @@ import {
   type OperatorQuestionsV1,
 } from '../../core/operator/questions';
 import { answerAskQuestionFromCard, readAskQuestionStore } from '../board/attention-inbox/ask-question';
-import { readLocalRepositoryIdAsync } from '../board/github-reads';
+import { selectLocalGitHubRepository } from '../board/github-reads';
 import { errorBody, rejectQuery, sendJson, sendRefusal, type OperatorRead } from './http-helpers';
 import { registeredRepositoryPath } from './repository-policy';
 import type { OperatorWriteRoute } from './write-channel';
 import { OperatorWriteRefusal } from './write-run';
+
+const DISPLAY_ID_TTL_MS = 5 * 60_000;
+type QuestionQuery = { kind: 'list' } | { kind: 'answer'; questionId: string };
 
 export interface OperatorQuestionsOptions {
   /** The state home of the server: the registry and the question store. */
@@ -28,16 +31,24 @@ export interface OperatorQuestionsOptions {
 export function createOperatorQuestions(options: OperatorQuestionsOptions) {
   const env = options.env ?? process.env;
   const lifecycle = new AbortController();
-  // A question records the GitHub numeric id of its seat; the registry id is a hash of the checkout path.
-  const githubIds = new Map<string, Promise<number | null>>();
+  const displayIds = new Map<string, { remotesDigest: string; expiresAt: number; id: Promise<number> }>();
 
-  const githubId = (path: string): Promise<number | null> => {
-    const known = githubIds.get(path);
-    if (known !== undefined) return known;
-    const read = readLocalRepositoryIdAsync({ repo_root: path, env: options.child_env, signal: lifecycle.signal }, url => githubRemoteRepository(url) !== null);
-    githubIds.set(path, read);
-    read.catch(() => githubIds.delete(path));
-    return read;
+  const githubId = async (path: string, purpose: QuestionQuery['kind']): Promise<number | null> => {
+    const repository = await selectLocalGitHubRepository(
+      { repo_root: path, env: options.child_env, signal: lifecycle.signal }, url => githubRemoteRepository(url) !== null,
+    );
+    if (repository === null) {
+      displayIds.delete(path);
+      return null;
+    }
+    // GitHub can reuse a repository name. Limit display reuse and always resolve an answer against GitHub.
+    const known = displayIds.get(path);
+    const now = Date.now();
+    if (purpose === 'list' && known?.remotesDigest === repository.remotesDigest && now < known.expiresAt) return known.id;
+    const id = repository.readId();
+    displayIds.set(path, { remotesDigest: repository.remotesDigest, expiresAt: now + DISPLAY_ID_TTL_MS, id });
+    id.catch(() => { if (displayIds.get(path)?.id === id) displayIds.delete(path); });
+    return id;
   };
 
   const storedQuestions = (): readonly AskQuestionV1[] => {
@@ -48,14 +59,13 @@ export function createOperatorQuestions(options: OperatorQuestionsOptions) {
     }
   };
 
-  const repositoryQuestions = async (
-    repositoryId: string, select: (question: AskQuestionV1) => boolean,
-  ): Promise<readonly AskQuestionV1[]> => {
+  const repositoryQuestions = async (repositoryId: string, query: QuestionQuery): Promise<readonly AskQuestionV1[]> => {
     const path = registeredRepositoryPath(repositoryId, options.env);
-    const selected = storedQuestions().filter(select);
+    const selected = storedQuestions().filter(question =>
+      query.kind === 'list' ? question.state === 'open' : question.question_id === query.questionId);
     if (selected.length === 0) return [];
     let id: number | null;
-    try { id = await githubId(path); }
+    try { id = await githubId(path, query.kind); }
     catch { throw new OperatorWriteRefusal(503, 'github_unavailable', 'GitHub did not return the numeric id of this repository.', 'Check `gh auth status` in the repository, then retry.'); }
     return id === null ? [] : selected.filter(question => question.repository_id === String(id));
   };
@@ -66,7 +76,7 @@ export function createOperatorQuestions(options: OperatorQuestionsOptions) {
     if (rejectQuery(input, 'The questions route accepts no query parameters.')) return true;
     const repositoryId = route[1]!;
     try {
-      const open = await repositoryQuestions(repositoryId, question => question.state === 'open');
+      const open = await repositoryQuestions(repositoryId, { kind: 'list' });
       const body: OperatorQuestionsV1 = {
         protocol: OPERATOR_QUESTIONS_PROTOCOL, kind: OPERATOR_QUESTIONS_KIND, repository_id: repositoryId, questions: open.map(questionCard),
       };
@@ -79,7 +89,7 @@ export function createOperatorQuestions(options: OperatorQuestionsOptions) {
   };
 
   const answer = async (repositoryId: string, questionId: string, choiceId: string): Promise<OperatorQuestionAnswerV1> => {
-    const [question] = await repositoryQuestions(repositoryId, candidate => candidate.question_id === questionId);
+    const [question] = await repositoryQuestions(repositoryId, { kind: 'answer', questionId });
     if (question === undefined) throw new OperatorWriteRefusal(404, 'ask_question_not_found', 'This repository has no question with this id.', 'Refresh the questions.');
     try {
       // The Operator has no mailbox binding and never borrows the key of a seat that started it.
