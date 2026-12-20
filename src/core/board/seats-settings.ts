@@ -125,6 +125,8 @@ export interface SeatConfigV1 {
 
 /** A Pi seat on this model prefix runs a Codex-range GPT model through magpie: it draws on the same ChatGPT account as a Codex seat. */
 export const PI_CODEX_MODEL_PREFIX = 'magpie/codex/';
+export const ASTRA_MODEL = 'gpt-6.3-astra';
+export const PI_ASTRA_MODEL = `${PI_CODEX_MODEL_PREFIX}${ASTRA_MODEL}`;
 
 const RETIRED_CODEX_MODEL = 'gpt-6.1-terra';
 /** Saved and historical IDs retain their original routes. */
@@ -284,7 +286,7 @@ export type PiSubAgentModels = Readonly<Partial<Record<SeatScaffoldSubAgent, str
 
 const WORKER_LIGHT_MODEL = 'zai/glm-5.3-flash';
 export const PI_SUB_AGENT_DEFAULTS = Object.freeze({
-  'deep-reasoner': Object.freeze({ model: `${PI_CODEX_MODEL_PREFIX}gpt-6.2-sol`, thinking: 'high' }),
+  'deep-reasoner': Object.freeze({ model: PI_ASTRA_MODEL, thinking: 'high' }),
   explorer: Object.freeze({ model: WORKER_LIGHT_MODEL, thinking: 'high' }),
 }) satisfies Readonly<Record<SeatScaffoldSubAgent, { model: string; thinking: string }>>;
 
@@ -341,9 +343,6 @@ export function seatRequiresEnabledHost(id: SeatId, seat: SeatConfigV1): boolean
 
 export const COUNCIL_TOOLS: readonly SeatTool[] = Object.freeze(['net', 'read', 'shell'] as const);
 
-export const ASTRA_MODEL = 'gpt-6.3-astra';
-export const PI_ASTRA_MODEL = `${PI_CODEX_MODEL_PREFIX}${ASTRA_MODEL}`;
-
 const COUNCIL_MODEL_ENTRIES = Object.freeze([
   Object.freeze({ runtime: 'claude' as const, model: 'fable' }),
   Object.freeze({ runtime: 'pi' as const, model: PI_GOOGLE_AI_ULTRA_MODELS.carbon }),
@@ -359,7 +358,7 @@ const isAstraModelEntry = (runtime: SeatRuntime, model: string | null): boolean 
   (runtime === 'pi' && model === PI_ASTRA_MODEL) || (runtime === 'codex' && model === ASTRA_MODEL);
 
 export const isAstraModelPermittedOnSeat = (id: SeatId, runtime: SeatRuntime): boolean =>
-  isCouncilSeat(id) || id === 'gatekeeper' || id === 'worker' || (runtime === 'codex' && (id === 'worker-deep' || isCustomWorkerSeatId(id)));
+  isCouncilSeat(id) || isReviewSeat(id) || id === 'worker' || (runtime === 'codex' && (id === 'worker-deep' || isCustomWorkerSeatId(id)));
 
 const DEFAULT_ROUTING: SeatRoutingV1 = Object.freeze({
   claude_saving_below_remaining: 20,

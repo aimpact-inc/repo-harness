@@ -10,7 +10,7 @@ import { PiHookBridge, type PiHookRequest } from './hook-bridge';
 import type { BridgeHookOutput } from '../cli/hook/hook-protocol';
 import { writeThroughPath } from '../cli/hook/shell-words';
 import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV } from '../core/board/seats-dispatch/seat-reset';
-import { MAILBOX_WAKE_MESSAGE } from '../core/board/mailbox-wake';
+import { MAILBOX_WAKE_MESSAGE, wakeRetryDelayMs } from '../core/board/mailbox-wake';
 import { mailboxClientRequestAsync } from '../effects/board/mailbox-client';
 import { isReviewSeat } from '../core/board/seats-settings';
 import { gitExecFileSync, withoutRepositorySelectingGitEnv } from '../effects/git/runner';
@@ -18,6 +18,8 @@ import { isPathInside } from '../effects/path-containment';
 
 const REPO_PROBE_FAILED = 'PI_HOST_REPO_PROBE_FAILED' as const;
 const PI_MAILBOX_POLL_MS = 250;
+/** The service answered and refused, so a repeat gets the same answer. `mailbox_*` codes mean that no answer arrived. */
+const mailboxRefused = (error: string): boolean => error.startsWith('mail_') && error !== 'mail_service_error';
 
 /** Keep the newest 12 messages verbatim to preserve active reasoning and recent tool pairs. */
 export const PI_PRUNE_PROTECTED_TAIL_MESSAGES = 12;
@@ -57,6 +59,9 @@ type Session = {
     timer: ReturnType<typeof setTimeout> | null;
     stopped: boolean;
     activeWakeId: string | null;
+    /** Pi observed the end of the active wake's turn, and the service has not acknowledged the report. */
+    turnEnded: boolean;
+    observeTurnEnd(): void;
   } | null;
 };
 
@@ -709,52 +714,84 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
   const stopMailboxWake = (state: Session | undefined) => {
     if (!state?.mailbox) return;
     state.mailbox.stopped = true;
-    if (state.mailbox.timer !== null) clearTimeout(state.mailbox.timer);
+    // An observed turn end stays true after the session stops, so its report continues. A turn without an observed end
+    // has no such proof.
+    if (state.mailbox.timer !== null && !state.mailbox.turnEnded) clearTimeout(state.mailbox.timer);
     state.mailbox = null;
   };
   const startMailboxWake = (state: Session, ctx: ExtensionContext, isActive: (state: Session, ctx: ExtensionContext) => boolean) => {
     const key = process.env[SEAT_MAILBOX_KEY_ENV];
     if (typeof key !== 'string' || key.length === 0) return;
-    const mailbox: NonNullable<Session['mailbox']> = { timer: null, stopped: false, activeWakeId: null };
+    const mailbox: NonNullable<Session['mailbox']> = {
+      timer: null, stopped: false, activeWakeId: null, turnEnded: false,
+      observeTurnEnd() {
+        if (mailbox.activeWakeId === null || mailbox.turnEnded) return;
+        mailbox.turnEnded = true;
+        // With no timer a poll is in flight, and it schedules the next one. A second poll would race its claim.
+        if (mailbox.timer === null) return;
+        clearTimeout(mailbox.timer);
+        void poll();
+      },
+    };
     state.mailbox = mailbox;
     const pollMs = options.mailboxPollMs ?? PI_MAILBOX_POLL_MS;
+    let turnEndFailures = 0;
     const schedule = (delay: number) => {
-      if (mailbox.stopped || state.mailbox !== mailbox) return;
+      if (mailbox.stopped && !mailbox.turnEnded) return;
       mailbox.timer = setTimeout(() => { void poll(); }, delay);
       mailbox.timer.unref?.();
     };
     const poll = async () => {
+      mailbox.timer = null;
+      if (mailbox.turnEnded) {
+        // The wake holds the execution slot until the service acknowledges this report, so a claim before that is useless.
+        const response = await mailboxClientRequestAsync(process.env, key, {
+          op: 'report_wake_turn_end', wake_id: mailbox.activeWakeId,
+        });
+        if (!response.ok && !mailboxRefused(response.error)) {
+          turnEndFailures += 1;
+          schedule(wakeRetryDelayMs(turnEndFailures));
+          return;
+        }
+        turnEndFailures = 0;
+        mailbox.activeWakeId = null;
+        mailbox.turnEnded = false;
+      }
       if (mailbox.stopped || state.mailbox !== mailbox || !isActive(state, ctx)) return;
       if (state.agentRunning) {
         schedule(pollMs);
         return;
       }
       const response = await mailboxClientRequestAsync(process.env, key, { op: 'claim_wake' });
-      if (mailbox.stopped || state.mailbox !== mailbox || !isActive(state, ctx)) return;
+      const live = !mailbox.stopped && state.mailbox === mailbox && isActive(state, ctx);
       if (response.ok && response.result !== null && typeof response.result === 'object' && !Array.isArray(response.result)) {
         const record = response.result as Record<string, unknown>;
         const wakeId = typeof record.wake_id === 'string' && record.wake_id.length > 0 ? record.wake_id : null;
-        if (wakeId !== null && !state.agentRunning) {
-          let outcome: 'submitted' | 'failed' = 'submitted';
-          try {
-            if (typeof pi.sendMessage !== 'function') throw new Error('send_message_unavailable');
-            state.agentRunning = true;
-            mailbox.activeWakeId = wakeId;
-            pi.sendMessage(
-              { customType: 'repo-harness', content: MAILBOX_WAKE_MESSAGE, display: false },
-              { triggerTurn: true, deliverAs: 'followUp' },
-            );
-          } catch {
-            outcome = 'failed';
-            state.agentRunning = false;
-            mailbox.activeWakeId = null;
+        if (wakeId !== null) {
+          // A user turn can start, or this session can stop, while the claim is in flight. The claim already marked
+          // the wake submitting and holds its slot, so report the unused wake as failed. The Supervisor then offers it again.
+          let outcome: 'submitted' | 'failed' = 'failed';
+          if (live && !state.agentRunning) {
+            try {
+              if (typeof pi.sendMessage !== 'function') throw new Error('send_message_unavailable');
+              state.agentRunning = true;
+              mailbox.activeWakeId = wakeId;
+              pi.sendMessage(
+                { customType: 'repo-harness', content: MAILBOX_WAKE_MESSAGE, display: false },
+                { triggerTurn: true, deliverAs: 'followUp' },
+              );
+              outcome = 'submitted';
+            } catch {
+              state.agentRunning = false;
+              mailbox.activeWakeId = null;
+            }
           }
           await mailboxClientRequestAsync(process.env, key, {
             op: 'report_wake_submission', wake_id: wakeId, outcome,
           });
         }
       }
-      schedule(pollMs);
+      if (live) schedule(mailbox.turnEnded ? 0 : pollMs);
     };
     schedule(0);
   };
@@ -795,9 +832,11 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
 
   pi.on('before_agent_start', async (event, ctx) => {
     const state = current;
-    if (!state || !active(state, ctx) || state.capability.state === 'inactive') return;
-    state.runId = randomUUID();
+    if (!state || !active(state, ctx)) return;
+    // Mailbox polling runs without repository opt-in, so every user turn must hold off a wake.
     state.agentRunning = true;
+    if (state.capability.state === 'inactive') return;
+    state.runId = randomUUID();
     state.stopBlocked = false;
     state.stopSettled = false;
     const runId = state.runId;
@@ -895,14 +934,7 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
     const state = current;
     if (!state || !active(state, ctx)) return;
     state.agentRunning = false;
-    const wakeId = state.mailbox?.activeWakeId ?? null;
-    if (wakeId !== null && state.mailbox !== null) {
-      state.mailbox.activeWakeId = null;
-      const key = process.env[SEAT_MAILBOX_KEY_ENV];
-      if (typeof key === 'string' && key.length > 0) {
-        void mailboxClientRequestAsync(process.env, key, { op: 'report_wake_turn_end', wake_id: wakeId }).catch(() => {});
-      }
-    }
+    state.mailbox?.observeTurnEnd();
     if (state.capability.state !== 'ready') return;
     if (state.stopSettled && !event.aborted) {
       state.stopSettled = false;

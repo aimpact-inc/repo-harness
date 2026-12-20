@@ -6,8 +6,8 @@ ORIGINAL_PATH="${PATH:-}"
 PACKAGE_NAME="repo-harness"
 PACKAGE_VERSION="${REPO_HARNESS_VERSION:-latest}"
 MIN_BUN_VERSION="1.4.0"
-# The Bun installer version whose writes were measured (#2853): a fresh Bun gets a bootstrap record only at this version.
-BUN_BOOTSTRAP_VERSION="1.4.4"
+# The Bun installer version whose writes were measured: a fresh Bun gets a bootstrap record only at this version.
+BUN_BOOTSTRAP_VERSION="1.5.0"
 
 log() {
   printf '%s\n' "$*"

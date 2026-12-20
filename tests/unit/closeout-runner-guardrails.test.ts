@@ -754,7 +754,7 @@ describe('closeout runner guardrails', () => {
       'installProducerSignalCleanup();',
       `await withHarnessBenchmarkExecutionLock(true, ${JSON.stringify(root)}, async () => {`,
       `  writeFileSync(${JSON.stringify(started)}, 'started\\n');`,
-      '  await new Promise(() => {});',
+      '  await Bun.sleep(60_000);',
       '});',
       '',
     ].join('\n'));

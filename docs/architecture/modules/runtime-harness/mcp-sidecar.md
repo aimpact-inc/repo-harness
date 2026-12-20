@@ -1,5 +1,5 @@
 # runtime-harness/mcp-sidecar 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-mcp-sidecar" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:8f10e402abb1c384ea83a4f5bfe8774bc60046de66fb65cee75726771c2b9239" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-mcp-sidecar" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:19c98b2337c6f4fddaf7baede00888c6134d4373a54f39c0a41ceb17d8e3d795" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.mcp-sidecar`(kind `capability`)
 > **Matched Prefixes**:`src/cli/mcp/**`
@@ -80,6 +80,7 @@ flowchart LR
   - `calls` → `component.mcp-sidecar.transport-auth` — Start the stdio transport for mcp serve
 - `component.mcp-sidecar.primary`:
   - `reads` → `capability.verification.acceptance-review` — Read the check records and the change assessment record
+  - `calls` → `capability.organization.board` — Validate seat mailbox tool arguments against the mailbox contract and send each request through the mailbox client
   - `calls` → `capability.workflow-engine.execution-primitives` — Read the registered repository roots for the server scope
   - `calls` → `capability.runtime-mcp.general-repo-access` — Dispatch the general repository reader and writer tools
   - `calls` → `capability.organization.publication` — Read pull request merge readiness
@@ -101,7 +102,7 @@ flowchart LR
 | `component.mcp-sidecar.primary` | Server and Tool Dispatch | `5–10` 個文件 / `1000–2000` 行 | `entrypoint.mcp-sidecar.tool-dispatch`、`entrypoint.mcp-sidecar.tool-context` |
 | `component.mcp-sidecar.repo-policy-registry` | Config Policy and Repository Registry | `10–20` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.mcp-sidecar.tool-result` | Tool Result and Version | `2–5` 個文件 / `20–50` 行 | 未宣告 |
-| `component.mcp-sidecar.transport-auth` | Stdio Transport | `1–2` 個文件 / `5–10` 行 | `entrypoint.mcp-sidecar.stdio-transport` |
+| `component.mcp-sidecar.transport-auth` | Stdio Transport | `2–5` 個文件 / `10–20` 行 | `entrypoint.mcp-sidecar.stdio-transport` |
 
 ## 2. P2:端到端數據流
 

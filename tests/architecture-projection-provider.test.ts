@@ -133,11 +133,39 @@ function runFixtureScript(f: { repoRoot: string }, script: string, timeoutMs: nu
   return exit;
 }
 
+/**
+ * Remove a fixture root that another process can still hold open on Windows. The retry is
+ * explicit because Bun 1.4.4 accepts `maxRetries` and `retryDelay` in `rmSync` and `fs.promises.rm`
+ * but ignores both: it throws the first EBUSY. The codes and the linear delay are those of
+ * Node `fs.rm` with `maxRetries: 5, retryDelay: 100`; the last error still fails the test.
+ * Remove this function when the pinned Bun passes the held-root test below with those options.
+ */
+async function removeFixtureRoot(root: string): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try { return rmSync(root, { recursive: true, force: true }); } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      if (attempt > 5 || !['EBUSY', 'EMFILE', 'ENFILE', 'ENOTEMPTY', 'EPERM'].includes(code)) throw error;
+      await Bun.sleep(attempt * 100);
+    }
+  }
+}
+
 afterEach(async () => {
   // The fixture root is the working directory of the spawned tree: remove it only after
   // the tree released its stdio pipes, then let the bounded retry absorb the handle teardown.
   await Promise.all(scriptExits.splice(0));
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  for (const root of roots.splice(0)) await removeFixtureRoot(root);
+});
+
+// Windows refuses to remove the working directory of a live process; POSIX removes it at once.
+test('fixture cleanup waits for a process that still holds the root', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'repo-harness-archctx-held-root-'));
+  const holder = spawn(process.execPath, ['-e', "console.log('held'); setTimeout(() => {}, 400)"], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] });
+  const exited = new Promise<void>((resolve) => holder.once('close', () => resolve()));
+  await new Promise<void>((resolve) => holder.stdout!.once('data', () => resolve()));
+  await removeFixtureRoot(root);
+  expect(existsSync(root)).toBe(false);
+  await exited;
 });
 
 function fixture({ git = true } = {}) {
@@ -224,7 +252,7 @@ const NODE_STUB_SOURCE = [
 const stubRoots: string[] = [];
 let compiledNodeStub: string | null = null;
 
-afterAll(() => { for (const root of stubRoots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+afterAll(async () => { for (const root of stubRoots.splice(0)) await removeFixtureRoot(root); });
 
 function windowsNodeStubBinary(): string {
   if (compiledNodeStub !== null) return compiledNodeStub;

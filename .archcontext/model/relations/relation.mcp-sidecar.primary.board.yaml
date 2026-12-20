@@ -1,0 +1,6 @@
+schemaVersion: archcontext.relation/v1
+id: relation.mcp-sidecar.primary.board
+kind: calls
+source: component.mcp-sidecar.primary
+target: capability.organization.board
+intent: "Validate seat mailbox tool arguments against the mailbox contract and send each request through the mailbox client"

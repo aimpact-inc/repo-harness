@@ -2,7 +2,7 @@ import { hasUnredactedSecret, replaceSecrets } from '../security/secret-patterns
 import { restrictedClaudeLaunchArgs } from './restricted-claude-launch';
 
 /**
- * The environment chat (G40): one OAR session on the Environment page that
+ * The environment chat (G40): one Claude session on the Environment page that
  * repairs the local agent environment through rh's own tools. This module holds
  * the pure rules: the request and view contracts, the runtime allowlist, the
  * doc write whitelist, the repair command rule and the text redaction. The

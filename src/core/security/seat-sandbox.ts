@@ -30,6 +30,11 @@ export const PI_SEAT_BEARER_FILE = 'token.json';
 export interface PiSeatCredentialPaths {
   readonly bearerDirectory: string;
   readonly nativeAuthFiles: readonly string[];
+  /**
+   * Linux only: the canonical native extensions directory, already one of `extraReadOnlyPaths`. `bwrap` cannot
+   * mount on a symlink, so it binds this directory on the empty `<hostConfigDir>/extensions` directory.
+   */
+  readonly nativeExtensionsDirectory?: string;
 }
 
 export type SeatSandboxErrorCode =
@@ -119,6 +124,8 @@ export interface SeatSandboxProfileV1 {
   /** The other 3 hosts' runtime auth files denied for `file-read-data`. */
   readonly deniedAuthFiles: readonly string[];
   readonly piCredentials?: PiSeatCredentialPaths;
+  /** The one read-only `bwrap` bind whose source and target differ. */
+  readonly piExtensionsMount?: { readonly source: string; readonly target: string };
   /** Repo-harness notify secret env files denied for `file-read-data` / masked on Linux. */
   readonly deniedNotifyEnvFiles: readonly string[];
   /** Supervisor mailbox directory: only the bound socket is reachable, never its key or database. */
@@ -403,6 +410,20 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
     : assertCanonicalPosixPath(piCredentials.bearerDirectory, 'piCredentials.bearerDirectory', { forbidRoot: true });
   const nativeAuthFiles = (piCredentials?.nativeAuthFiles ?? []).map(file =>
     assertCanonicalPosixPath(file, 'piCredentials.nativeAuthFiles', { forbidRoot: true }));
+  const piExtensionsMount = piCredentials?.nativeExtensionsDirectory === undefined ? undefined : {
+    source: assertCanonicalPosixPath(piCredentials.nativeExtensionsDirectory, 'piCredentials.nativeExtensionsDirectory', { forbidRoot: true }),
+    target: `${hostConfigDir!}/extensions`,
+  };
+  if (piExtensionsMount !== undefined) {
+    const { source } = piExtensionsMount;
+    if (!extraReadOnlyPaths.includes(source)) {
+      throw new SeatSandboxError('seat_sandbox_invalid_path', 'The native Pi extensions directory must already be a read-only grant.');
+    }
+    if (isUnderOrEqual(source, hostConfigDir!)
+      || [hostConfigDir!, bearerDirectory!, ...nativeAuthFiles].some(path => isUnderOrEqual(path, source))) {
+      throw new SeatSandboxError('seat_sandbox_invalid_path', 'The native Pi extensions directory overlaps private seat state or the native auth store.');
+    }
+  }
   if (hostConfigDir !== null && hostConfigDir === homeDir) {
     throw new SeatSandboxError('seat_sandbox_invalid_path', 'hostConfigDir cannot be equal to homeDir.');
   }
@@ -503,6 +524,7 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
     ...(input.editScope !== 'workspace' && repoRoot !== null ? [repoRoot] : []),
     ...extraProtectedWriteDirs,
     ...(bearerDirectory === undefined ? [] : [bearerDirectory]),
+    ...(piExtensionsMount === undefined ? [] : [piExtensionsMount.source]),
   ]);
   const protectedWriteFiles = dedupe([
     ...PROTECTED_WRITE_FILES_RELATIVE.map(rel => joinHome(homeDir, rel)),
@@ -525,7 +547,11 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
 
   const deniedNotifyEnvFiles = Object.freeze([`${repoHarnessHomeDir}/herdr/notify.env`]);
   const mailboxDirectory = `${repoHarnessHomeDir}/mailbox`;
-  const maskedReadFiles = dedupe(discoveredMaskedFiles.filter(path => !allowedAuthSet.has(path)));
+  // A bind does not carry the masks of its source, so each mask under the source also applies under the target.
+  const stagedMaskedFiles = piExtensionsMount === undefined ? [] : discoveredMaskedFiles
+    .filter(path => isStrictlyUnder(path, piExtensionsMount.source))
+    .map(path => `${piExtensionsMount.target}${path.slice(piExtensionsMount.source.length)}`);
+  const maskedReadFiles = dedupe([...discoveredMaskedFiles, ...stagedMaskedFiles].filter(path => !allowedAuthSet.has(path)));
   const sshDir = joinHome(homeDir, '.ssh');
   const sshPublicKeys = dedupe(discoveredSshPublicKeys.filter(path => isUnderOrEqual(path, sshDir)));
 
@@ -552,6 +578,7 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
     allowedAuthFiles,
     deniedAuthFiles,
     ...(bearerDirectory === undefined ? {} : { piCredentials: { bearerDirectory, nativeAuthFiles } }),
+    ...(piExtensionsMount === undefined ? {} : { piExtensionsMount }),
     deniedNotifyEnvFiles,
     mailboxDirectory,
     deniedKeychainDirs: Object.freeze([]),
@@ -727,7 +754,9 @@ export function buildBwrapArgv(
   for (const authFile of profile.allowedAuthFiles) {
     args.push('--ro-bind-try', authFile, authFile);
   }
+  const extensions = profile.piExtensionsMount;
   for (const roPath of profile.hostReadOnlyPaths) {
+    if (roPath === extensions?.target) continue;
     args.push('--ro-bind-try', roPath, roPath);
   }
   for (const roPath of profile.extraReadOnlyPaths) {
@@ -761,9 +790,14 @@ export function buildBwrapArgv(
 
   // Re-bind protected config/auth/repo paths inside writable roots as read-only (e.g. ~/.codex/config.toml or read-only repo under /tmp).
   for (const dir of profile.protectedWriteDirs) {
+    if (dir === extensions?.source || dir === extensions?.target) continue;
     if (topWritableDirs.some(writable => isUnderOrEqual(dir, writable))) {
       args.push('--ro-bind-try', dir, dir);
     }
+  }
+  if (extensions !== undefined) {
+    // After the writable roots, which include the agent directory, so that both paths stay read-only. Strict: a missing source stops the launch.
+    args.push('--ro-bind', extensions.source, extensions.source, '--ro-bind', extensions.source, extensions.target);
   }
   if (profile.repoRoot !== null && topWritableDirs.some(writable => isUnderOrEqual(profile.repoRoot!, writable))) {
     for (const dir of reallowedProtectedSubdirs(profile)) {

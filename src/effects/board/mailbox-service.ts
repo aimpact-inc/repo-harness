@@ -58,6 +58,7 @@ import {
 } from '../../core/board/mailbox-wake';
 import {
   startMailboxWakeDispatcher,
+  type MailboxDeliveryReader,
   type MailboxWakeDispatcher,
   type MailboxWakeDispatcherOptions,
 } from './mailbox-wake-dispatcher';
@@ -791,8 +792,12 @@ function attachConnection(
   });
 }
 
+export type SupersedeMailboxMessage = (messageId: string) => MailboxMessageRecord;
+
 export interface MailboxServiceOptions {
-  readonly wake?: MailboxWakeDispatcherOptions;
+  readonly wake?: Omit<MailboxWakeDispatcherOptions, 'observeDelivery'>;
+  /** Runs after each dispatcher check. `supersede` acts with the Supervisor binding. */
+  readonly reconcileDelivery?: (delivery: MailboxDeliveryReader, supersede: SupersedeMailboxMessage) => void;
 }
 
 export async function startMailboxService(
@@ -852,6 +857,11 @@ export async function startMailboxService(
     dispatcher = startMailboxWakeDispatcher(activeStore, {
       ...(options.wake ?? {}),
       env: options.wake?.env ?? env,
+      observeDelivery: delivery => options.reconcileDelivery?.(delivery, messageId => {
+        const message = supersedeMessage(activeStore, { kind: 'supervisor' }, { message_id: messageId });
+        dispatcher?.notify();
+        return message;
+      }),
     });
   } catch (error) {
     if (server !== null) {
