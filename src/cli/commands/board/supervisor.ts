@@ -3,7 +3,7 @@ import { buildMergeOutcomeUnknownNotifyEvent } from '../../../core/board/attenti
 import { isAutopilotEnabled } from '../../../core/board/autopilot';
 import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardV1 } from '../../../core/board/board-contract';
 import { ADVISOR_SEAT } from '../../../core/board/seats-dispatch/advisor-seat';
-import { runBoardMerge } from '../../../effects/board/acceptance-gate/merge';
+import { runBoardMergeOffThread } from '../../../effects/board/acceptance-gate/merge';
 import { agyReviewSource } from '../../../effects/board/agy-review-session';
 import { createSupervisorAttentionEngine, type AttentionEnginePortsV1 } from '../../../effects/board/attention-inbox/attention-engine';
 import {
@@ -15,14 +15,14 @@ import { runBoardReap } from '../../../effects/board/attention-inbox/reap';
 import { createKeyedSources } from '../../../effects/board/board-snapshot/keyed-sources';
 import { recordLifecycleEvents } from '../../../effects/board/board-snapshot/lifecycle-index';
 import { collectBoardObservationAsync } from '../../../effects/board/collect';
-import { runGhText } from '../../../effects/board/collect-gh';
+import { runGhTextAsync } from '../../../effects/board/collect-gh';
 import { withExecutionSlots } from '../../../effects/board/execution-slots';
 import type { SupervisorBoardOptions } from '../../../effects/board/mailbox-daemon';
 import type { StartedMailboxService } from '../../../effects/board/mailbox-service';
 import { readAutopilotStateIfGitRepo } from '../../../effects/board/seats-dispatch/autopilot-store';
 import type { SeatResetNotify } from '../../../effects/board/seats-dispatch/seat-reset';
 import { supervisorObservationCollector } from '../../../effects/board/supervisor';
-import { publishSeatReceipt, readSeatReceipt } from '../../../effects/review/review-collect';
+import { publishSeatReceiptAsync, readSeatReceipt } from '../../../effects/review/review-collect';
 import { ReviewPublishError } from '../../../effects/review/review-publish';
 import { hcEvents } from '../../../effects/terminal/herdr-core';
 import { closeoutPullRequest } from './acceptance-gate';
@@ -96,7 +96,7 @@ export function supervisorComposition(
     const review = scope.review ? reviewRunner(scope, parent, host, { repo_root: repoRoot, env }) : undefined;
     const reviewCollect = review === undefined ? undefined : attentionReviewCollector(repositoryId, parent, host, {
       read: (seat, prNumber) => readSeatReceipt({ repoRoot, seat, prNumber, env }, agyReviewSource, repositoryId),
-      publish: (seat, prNumber, read) => publishSeatReceipt({ repoRoot, seat, prNumber, env }, read, host.closeTerminal),
+      publish: (_seat, prNumber, read) => publishSeatReceiptAsync({ repoRoot, prNumber, env }, read, host.closeTerminal, signal),
       errorCode: error => error instanceof ReviewPublishError ? error.code : null,
     });
     const enginePorts: AttentionEnginePortsV1 = {
@@ -105,11 +105,9 @@ export function supervisorComposition(
         return !signal.aborted && state !== undefined && isAutopilotEnabled(state);
       },
       sendToWorker: notices.sendToWorker,
-      mergePr: (board, pr) => runBoardMerge({
-        repo_root: repoRoot, parent, host, pr, dry_run: false, board, repository_id: repositoryId, env,
-      }),
+      mergePr: (board, pr) => runBoardMergeOffThread({ repo_root: repoRoot, pr, board, repository_id: repositoryId }),
       postIntegrationStatus: (pr, repository, body) =>
-        runGhText({ repo_root: repoRoot }, ['issue', 'comment', String(pr), '--repo', repository, '--body-file', '-'], body),
+        runGhTextAsync({ repo_root: repoRoot }, ['issue', 'comment', String(pr), '--repo', repository, '--body-file', '-'], body),
       closeoutPr: async pr => {
         const result = await closeoutPullRequest({ repo_root: repoRoot, pr, host, fail_closed_on_ignored: true });
         recordLifecycleEvents(() => repositoryId, closeoutEvents(result), env);

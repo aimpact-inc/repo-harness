@@ -1,3 +1,4 @@
+import { Worker } from 'node:worker_threads';
 import type { BoardPullRequestV1, BoardV1 } from '../../../core/board/board-contract';
 import { boardMergeDecisions, type BoardMergeDecisionV1 } from '../../../core/board/acceptance-gate/merge';
 import { BoardSourceError } from '../../../core/board/source';
@@ -133,6 +134,29 @@ function refreshPullRequestPins(input: BoardMergeInput, board: BoardV1, pr: Boar
   return { ok: true, head_sha: refreshed.head_sha, base_sha: refreshed.base_sha };
 }
 
+type PublicationMergeRequest = Pick<Parameters<typeof executePublicationMerge>[0],
+  'repo_root' | 'repository' | 'provider_repository_id' | 'pr_number' | 'expected_head_sha' | 'expected_base_sha' | 'gh_bin'>;
+
+function mergeRequest(
+  input: Pick<BoardMergeInput, 'repo_root' | 'gh_bin'>,
+  board: BoardV1,
+  pr: Pick<BoardPullRequestV1, 'number' | 'head_sha' | 'base_sha'>,
+  providerRepositoryId: string,
+): PublicationMergeRequest {
+  return {
+    repo_root: input.repo_root, repository: board.repository, provider_repository_id: providerRepositoryId,
+    pr_number: pr.number, expected_head_sha: pr.head_sha, expected_base_sha: pr.base_sha, gh_bin: input.gh_bin,
+  };
+}
+
+/** The eligible pull request that one merge takes: the requested one, or the first in plan merge order for null. */
+function selectBoardMerge(board: BoardV1, requested: number | null) {
+  const decisions = boardMergeDecisions(board);
+  const chosen = requested === null ? decisions.find(decision => decision.eligible) : decisions.find(decision => decision.pr === requested);
+  const pr = chosen?.eligible === true ? board.pull_requests.find(entry => entry.number === chosen.pr)! : null;
+  return { decisions, pr };
+}
+
 function runBoardMergeAll(input: BoardMergeInput, board: BoardV1): BoardMergeResultV1 {
   const { decisions, targets } = planBoardMergeAll(board);
   if (targets.length === 0) {
@@ -162,10 +186,7 @@ function runBoardMergeAll(input: BoardMergeInput, board: BoardV1): BoardMergeRes
       headSha = refreshed.head_sha;
       baseSha = refreshed.base_sha;
     }
-    const result = merge({
-      repo_root: input.repo_root, repository: board.repository, provider_repository_id: providerRepositoryId,
-      pr_number: pr.number, expected_head_sha: headSha, expected_base_sha: baseSha, gh_bin: input.gh_bin,
-    });
+    const result = merge(mergeRequest(input, board, { number: pr.number, head_sha: headSha, base_sha: baseSha }, providerRepositoryId));
     if (result.exit_code !== 0) return stop(pr.number, result.document, result.exit_code, index);
     merged.push({ pr: pr.number, merge: result.document });
   }
@@ -183,14 +204,42 @@ export function runBoardMerge(input: BoardMergeInput): BoardMergeResultV1 {
   if (input.all === true && input.pr !== null) throw new BoardCollectError('--all cannot be combined with --pr');
   const board = input.board ?? collectBoard(input);
   if (input.all === true) return runBoardMergeAll(input, board);
-  const decisions = boardMergeDecisions(board);
-  const chosen = input.pr === null ? decisions.find(decision => decision.eligible) : decisions.find(decision => decision.pr === input.pr);
-  if (chosen === undefined || !chosen.eligible) return { repository: board.repository, decisions, target: null, merge: null, exit_code: 4 };
-  if (input.dry_run) return { repository: board.repository, decisions, target: chosen.pr, merge: null, exit_code: 0 };
-  const pr = board.pull_requests.find(entry => entry.number === chosen.pr)!;
-  const result = (input.merge ?? executePublicationMerge)({
-    repo_root: input.repo_root, repository: board.repository, provider_repository_id: String(input.repository_id ?? readRepositoryId(input)),
-    pr_number: pr.number, expected_head_sha: pr.head_sha, expected_base_sha: pr.base_sha, gh_bin: input.gh_bin,
+  const { decisions, pr } = selectBoardMerge(board, input.pr);
+  if (pr === null) return { repository: board.repository, decisions, target: null, merge: null, exit_code: 4 };
+  if (input.dry_run) return { repository: board.repository, decisions, target: pr.number, merge: null, exit_code: 0 };
+  const result = (input.merge ?? executePublicationMerge)(mergeRequest(input, board, pr, String(input.repository_id ?? readRepositoryId(input))));
+  return { repository: board.repository, decisions, target: pr.number, merge: result.document, exit_code: result.exit_code };
+}
+
+/**
+ * The executor waits on gh and git synchronously, so a caller with a shared event loop runs it in a worker thread.
+ * A thread that ends without a result proves nothing about the merge request: the outcome is unknown, never a
+ * refusal that a caller may retry.
+ */
+function executeMergeOffThread(request: PublicationMergeRequest): Promise<PublicationMergeResult> {
+  return new Promise((resolve) => {
+    const unknown = () => resolve({
+      exit_code: 5,
+      document: { ok: false, exit_code: 5, error: 'merge_outcome_unknown', message: 'the merge worker ended without a result; check the PR on GitHub' },
+    });
+    try {
+      const worker = new Worker(new URL('./merge-thread.ts', import.meta.url), { workerData: request });
+      worker.once('message', resolve);
+      worker.once('error', unknown);
+      worker.once('exit', unknown);
+    } catch {
+      unknown();
+    }
   });
+}
+
+/** `runBoardMerge` of one pull request on a board that the caller already read, with the executor off the caller's event loop. */
+export async function runBoardMergeOffThread(
+  input: Pick<BoardMergeInput, 'repo_root' | 'gh_bin'> & { readonly board: BoardV1; readonly repository_id: number; readonly pr: number },
+): Promise<BoardMergeResultV1> {
+  const { board } = input;
+  const { decisions, pr } = selectBoardMerge(board, input.pr);
+  if (pr === null) return { repository: board.repository, decisions, target: null, merge: null, exit_code: 4 };
+  const result = await executeMergeOffThread(mergeRequest(input, board, pr, String(input.repository_id)));
   return { repository: board.repository, decisions, target: pr.number, merge: result.document, exit_code: result.exit_code };
 }

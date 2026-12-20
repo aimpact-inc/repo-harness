@@ -3288,7 +3288,6 @@ if (cmd === 'tab.new') {
             env: { ...base, ...registryEnv(home), BUN_INSTALL: join(home, ".bun"), PATH: `${bin}${delimiter}${piBin}${delimiter}${join(home, ".quota-bin")}${delimiter}${dirname(process.execPath)}${delimiter}/bin${delimiter}/usr/bin`, ...env } });
           return { status: result.status, stdout: result.stdout, error: result.status === 0 ? null : JSON.parse(result.stderr).error, calls: readFileSync(log, "utf8").split("\n").filter(Boolean) };
         };
-        const argvLaunch = JSON.parse(seats({}, ["argv", ...labels, "--json"], worktree).stdout);
         const launchArgs = [...labels, "--cwd", worktree, "--task", "Task: issue #1473"];
 
         // The space comes from the seat folder's repository, never from its name or the caller's own space (#4067).
@@ -3304,6 +3303,7 @@ if (cmd === 'tab.new') {
         expect([opened.status, JSON.parse(opened.stdout).placement, JSON.parse(opened.stdout).space]).toEqual([0, { tab: "tb1", terminal: "t9" }, "sp-same"]);
         expect(opened.calls.map(line => line.split(" ").slice(0, 3).join(" "))).toEqual(["herdr-app ls", "herdr-app do tab.new", "hc get --json"]);
         expect(opened.calls[2]).toBe("hc get --json -- t9");
+        const argvLaunch = JSON.parse(seats({}, ["argv", ...labels, "--json"], worktree).stdout);
         const tabPayload = JSON.parse(opened.calls[1]!.slice("herdr-app do tab.new ".length)) as {
           name: string; space: string; folder: string; argv: string[]; task: string; focus: boolean;
         };

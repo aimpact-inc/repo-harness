@@ -27,6 +27,17 @@ interface Entry<T> {
   readonly at_ms: number;
 }
 
+export type ReadinessContents = Map<string, Entry<Pick<GhAnswer, 'status' | 'stdout'>>>;
+
+export interface ReadinessObservation {
+  readonly readiness: PullRequestReadinessV2;
+  readonly contents: ReadinessContents;
+}
+
+function expired(entry: Entry<unknown>, nowMs: number): boolean {
+  return nowMs - entry.at_ms >= KEYED_SOURCE_MAX_AGE_MS;
+}
+
 /**
  * The readiness answers of a board, each under the digest of its inputs, and
  * the content-addressed provider answers under their SHA. One store serves one
@@ -36,6 +47,8 @@ interface Entry<T> {
 export interface KeyedSources {
   /** The stored answer of `key` when it is younger than the maximum age; otherwise `read` runs. A null key always reads. */
   readiness(key: string | null, now: Date, read: () => PullRequestReadinessV2): BoardReadinessV1;
+  /** Only stable, content-addressed answers seed a worker. It returns newly observed entries with their original ages. */
+  readinessAsync(key: string | null, now: Date, read: (contents: ReadinessContents) => Promise<ReadinessObservation>): Promise<BoardReadinessV1>;
   /** `next` with the content-addressed reads of one pull request at `head_sha` on `base_sha` answered from the store. */
   transport(selection: { readonly head_sha: string; readonly base_sha: string }, now: Date, next: GhRunner): GhRunner;
   /** The stored closed/merged pull request read for `key` when younger than the maximum age; undefined on a miss or null key. */
@@ -44,33 +57,47 @@ export interface KeyedSources {
   setPullRequest(repository: string, read: BoardPullRequestReadV1, now: Date): void;
 }
 
-export function createKeyedSources(): KeyedSources {
+export function createKeyedSources(contents: ReadinessContents = new Map(), updates?: ReadinessContents): KeyedSources {
   const answers = new Map<string, Entry<BoardReadinessV1>>();
-  const contents = new Map<string, Entry<GhAnswer>>();
   const pullRequests = new Map<string, Entry<BoardPullRequestReadV1>>();
   // A key that no read asks for again stays in the map, so each lookup removes every aged entry: the watcher store stays bounded.
   const sweep = (nowMs: number): void => {
     for (const map of [answers, contents, pullRequests] as Map<string, Entry<unknown>>[]) {
-      for (const [key, entry] of map) if (nowMs - entry.at_ms >= KEYED_SOURCE_MAX_AGE_MS) map.delete(key);
+      for (const [key, entry] of map) if (expired(entry, nowMs)) map.delete(key);
     }
+  };
+  const getReadiness = (key: string | null, now: Date) => {
+    sweep(now.getTime());
+    return key === null ? undefined : answers.get(key)?.value;
+  };
+  const remember = (key: string | null, now: Date, readiness: PullRequestReadinessV2) => {
+    const answer = Object.freeze({ readiness, observed_at: now.toISOString() });
+    if (key !== null && !readiness.blockers.some(blocker => UNSTABLE_BLOCKERS.has(blocker.code))) answers.set(key, { value: answer, at_ms: now.getTime() });
+    return answer;
   };
   return {
     readiness(key, now, read) {
-      sweep(now.getTime());
-      const stored = key === null ? undefined : answers.get(key)?.value;
+      return getReadiness(key, now) ?? remember(key, now, read());
+    },
+    async readinessAsync(key, now, read) {
+      const stored = getReadiness(key, now);
       if (stored !== undefined) return stored;
-      const readiness = read();
-      const answer = Object.freeze({ readiness, observed_at: now.toISOString() });
-      if (key !== null && !readiness.blockers.some(blocker => UNSTABLE_BLOCKERS.has(blocker.code))) answers.set(key, { value: answer, at_ms: now.getTime() });
-      return answer;
+      const result = await read(contents);
+      for (const [path, entry] of result.contents) contents.set(path, entry);
+      return remember(key, now, result.readiness);
     },
     transport(selection, now, next) {
       return (args) => {
         const key = contentKey(args, selection);
-        const stored = key === null ? undefined : contents.get(key)?.value;
-        if (stored !== undefined) return stored;
+        const stored = key === null ? undefined : contents.get(key);
+        if (stored !== undefined && !expired(stored, now.getTime())) return stored.value;
         const answer = next(args);
-        if (key !== null && stableContent(args[1]!, answer)) contents.set(key, { value: answer, at_ms: now.getTime() });
+        if (key !== null && stableContent(args[1]!, answer)) {
+          const { status, stdout } = answer;
+          const entry = { value: { status, stdout }, at_ms: now.getTime() };
+          contents.set(key, entry);
+          updates?.set(key, entry);
+        }
         return answer;
       };
     },

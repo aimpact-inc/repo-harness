@@ -35,9 +35,9 @@ export interface AttentionEnginePortsV1 {
   /** Submit a relay notice for the worker seat of `terminal`; `sent` means the transport accepted it. */
   readonly sendToWorker: (terminal: string, text: string) => { readonly status: 'sent' } | AttentionHostFailureV1;
   /** Execute single-PR `rh board merge` through the same merge bar and executor. */
-  readonly mergePr: (board: BoardV1, pr: number) => BoardMergeResultV1;
+  readonly mergePr: (board: BoardV1, pr: number) => BoardMergeResultV1 | Promise<BoardMergeResultV1>;
   /** Post `repo-harness integration status` on the PR and return its comment URL. */
-  readonly postIntegrationStatus: (pr: number, repository: string, body: string) => string;
+  readonly postIntegrationStatus: (pr: number, repository: string, body: string) => string | Promise<string>;
   /** Execute `rh board closeout --pr <pr>`. */
   readonly closeoutPr: (pr: number) => Promise<BoardCloseoutV1>;
   /** Execute `rh board reap --apply`. */
@@ -182,13 +182,13 @@ function integrationStatusInput(
 }
 
 /** Post the merge result on the PR. A failed post is reported and does not undo the act. */
-function postStatus(ports: AttentionEnginePortsV1, repository: string, input: EngineMergeIntegrationInputV1): {
+async function postStatus(ports: AttentionEnginePortsV1, repository: string, input: EngineMergeIntegrationInputV1): Promise<{
   readonly commentUrl: string | null;
   readonly commentError: string | null;
   readonly commentSuffix: string;
-} {
+}> {
   try {
-    const commentUrl = ports.postIntegrationStatus(input.pr, repository, renderEngineMergeIntegrationStatus(input));
+    const commentUrl = await ports.postIntegrationStatus(input.pr, repository, renderEngineMergeIntegrationStatus(input));
     return { commentUrl, commentError: null, commentSuffix: ` ${commentUrl}` };
   } catch (error) {
     if (!isHandledEngineError(error)) throw error;
@@ -254,7 +254,7 @@ export function createAttentionEngineRunner(
 
     /** Report an unproven merge, then block its head for good. The GitHub comment comes first: a stop between the two repeats the report, not the merge. */
     const settleUnknownMerge = async (target: { readonly pr: number; readonly url: string }, key: string, repository: string, message: string): Promise<void> => {
-      const { commentUrl, commentSuffix } = postStatus(ports, board.repository, { exit_code: 5, pr: target.pr, url: target.url, error: 'merge_outcome_unknown', message });
+      const { commentUrl, commentSuffix } = await postStatus(ports, board.repository, { exit_code: 5, pr: target.pr, url: target.url, error: 'merge_outcome_unknown', message });
       mergeAttempts.set(key, 'outcome_unknown');
       store.save(state);
       if (ports.notifyUnknownMerge !== undefined) {
@@ -371,7 +371,7 @@ export function createAttentionEngineRunner(
         mergeAttempts.set(key, 'running');
         store.save(state);
         try {
-          const result = ports.mergePr(board, target.pr);
+          const result = await ports.mergePr(board, target.pr);
           const statusInput = integrationStatusInput(target.pr, target.url, result);
           if (result.target === null || statusInput === null) {
             const detail = result.decisions.find(decision => decision.pr === target.pr && !decision.eligible);
@@ -398,7 +398,7 @@ export function createAttentionEngineRunner(
             completedCloseoutTerminals.delete(target.pr);
             if (!pendingCloseouts.has(target.pr)) pendingCloseouts.set(target.pr, { last_notice: null });
             store.save(state);
-            const { commentUrl, commentError, commentSuffix } = postStatus(ports, board.repository, statusInput);
+            const { commentUrl, commentError, commentSuffix } = await postStatus(ports, board.repository, statusInput);
             suppressRuleForPr(attention, 'A11', target.pr, suppressed);
             acts.push(Object.freeze({
               action: 'merge',
@@ -420,7 +420,7 @@ export function createAttentionEngineRunner(
             coolDown(signature);
             const { commentUrl, commentSuffix } = repeated
               ? { commentUrl: null, commentSuffix: '' }
-              : postStatus(ports, board.repository, statusInput);
+              : await postStatus(ports, board.repository, statusInput);
             suppressRuleForPr(attention, 'A11', target.pr, suppressed);
             acts.push(Object.freeze({
               action: 'merge',

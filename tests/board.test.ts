@@ -5530,6 +5530,22 @@ test('sleepUntilHcEventOrDeadline returns wake reason and seat events skip defer
   })).toBe('check');
   expect(closedCount).toBe(closedBeforeCheck + 1);
 
+  // A seat event can arrive during a receipt POST. Keep its result attached to this window through shutdown.
+  const shutdown = new AbortController();
+  const order: string[] = [];
+  const draining = sleepUntilHcEventOrDeadline({
+    repositoryId: 1186405141, end: Date.now() + 60_000, now: () => new Date(),
+    reviewIntervalMs: 1, subscribeEvents, signal: shutdown.signal,
+    tick: async () => {
+      emit({ type: 'missed', seq: 14, terminals: [] });
+      shutdown.abort();
+      await Bun.sleep(1);
+      order.push('published');
+    },
+  });
+  order.push(await draining);
+  expect(order).toEqual(['published', 'aborted']);
+
   // 4. An unrelated worker status event wakes runAttentionWindow early WITHOUT flushing a queued window_end advisor delivery
   // or running the deadline check on a blocked orchestrator; the deadline path flushes only when the deadline expires.
   const baseBoard = replay();
@@ -6256,7 +6272,7 @@ test('Supervisor notices keep their planned recipient: a role, the exact worker 
   }
 });
 
-test('the Supervisor collects review receipts only for its parent and retains the completion once', () => {
+test('the Supervisor collects review receipts only for its parent and retains the completion once', async () => {
   const base = replayInput({});
   const observed = base.host.seatTerminals('1186405141');
   if (observed.status !== 'observed') throw new Error('missing fixture terminals');
@@ -6269,11 +6285,16 @@ test('the Supervisor collects review receipts only for its parent and retains th
     ...base.host, seatTerminals: () => ({ status: 'observed', terminals }),
   }, {
     read: () => ({ receipt: { verdict: 'PASS' as const, findings: [] } }),
-    publish: (_seat, pr) => { published.push(pr); return { record_url: 'https://example.test/review' }; },
+    publish: async (_seat, pr) => { published.push(pr); return { record_url: 'https://example.test/review' }; },
     errorCode: () => null,
   });
-  expect([...collect().lines]).toHaveLength(1);
-  expect([...collect().lines]).toHaveLength(0);
+  const collectLines = async () => {
+    const lines = [];
+    for await (const line of collect().lines) lines.push(line);
+    return lines;
+  };
+  expect(await collectLines()).toHaveLength(1);
+  expect(await collectLines()).toHaveLength(0);
   expect(published).toEqual([1475]);
 });
 
@@ -7154,7 +7175,8 @@ test('watch window --review publishes PASS and sends each result on its completi
         ? { verdict: 'FAIL', findings: [{ severity: 'P1' }, { severity: 'P2' }] }
         : { verdict: 'PASS', findings: [] } };
     },
-    publish: (address, pr) => {
+    publish: async (address, pr) => {
+      await Bun.sleep(1);
       published.push(address);
       if (pr === 9) {
         expect(sent[0]?.[1]).toContain('PR #7 reviewer PASS published');
@@ -7165,7 +7187,11 @@ test('watch window --review publishes PASS and sends each result on its completi
     },
   };
   const input = {
-    parent: 1474, deliver: true, log_path: attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: hc.root }), collect: () => board,
+    parent: 1474, deliver: true, log_path: attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: hc.root }),
+    collect: () => {
+      if (clock === start) expect(published).toEqual(['t7', 't9', 't10']);
+      return board;
+    },
     review_collect: (observed?: Pick<BoardV1, 'pull_requests'> | null) => ({ orchestrators: ['t3'], lines: collectFinishedReviews(ports, handled, observed) }),
     host: { ...hc.host, send: (address: string, text: string, route: 'orchestrator' | 'advisor') => {
       if (text.startsWith('[rh-attention] #1474 P1 review:')) sent.push([clock - start, text]);
@@ -7185,6 +7211,27 @@ test('watch window --review publishes PASS and sends each result on its completi
     [REVIEW_COLLECT_TICK_MS, '[rh-attention] #1474 P1 review: PR #8 gatekeeper FAIL held on t8: 1 blocking; challenge once or run rh review collect'],
     [REVIEW_COLLECT_TICK_MS, '[rh-attention] #1474 P1 review: PR #12 gatekeeper PASS published; run rh board merge'],
   ]);
+
+  const stop = new AbortController();
+  const beforeClose = { reads: reads.length, sent: sent.length };
+  const closing = runAttentionWindow({
+    ...input, signal: stop.signal,
+    review_collect: () => ({
+      orchestrators: ['t3'],
+      lines: collectFinishedReviews({
+        ...ports,
+        publish: async () => {
+          stop.abort();
+          throw new ReviewPublishError('review_publish_partial', 'watch stopped after claim', 5);
+        },
+      }, new Set()),
+    }),
+  });
+  await expect(closing).rejects.toBe(stop.signal.reason);
+  expect(reads.slice(beforeClose.reads)).toEqual(['t7']);
+  expect(sent).toHaveLength(beforeClose.sent);
+  const logged = readFileSync(input.log_path, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  expect(logged.at(-1)).toMatchObject({ kind: 'review_collect', line: { kind: 'refused', pr: 7, error: 'review_publish_partial' } });
 });
 
 test('watch window --review: the message to a blocked orchestrator waits for it and is sent once after it stops being blocked', async () => {

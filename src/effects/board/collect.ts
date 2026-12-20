@@ -1,3 +1,4 @@
+import { Worker } from 'node:worker_threads';
 import { architecturePort, isArchitectureUnavailable, type ArchctxProviderOptions } from '../../core/architecture/contracts';
 import { linkedPullRequests, planFromComments, projectBoard } from '../../core/board/board-snapshot/board';
 import { bodyLinks, isParentLink, type BoardDailyRunInputV1, type BoardHostPortsV1, type BoardIssueBodyStateV1, type BoardPathOwnerV1, type BoardPathOwnersV1, type BoardRequiredContextsV1, type BoardSeatTerminalInputV1, type BoardSeatTerminalReadV1, type BoardV1 } from '../../core/board/board-contract';
@@ -5,7 +6,7 @@ import { linksTouchCredentials } from '../../core/board/board-snapshot/board-pro
 import { isAutopilotEnabled, type AutopilotMergeGateV1 } from '../../core/board/autopilot';
 import type { BbsParentFactsV1 } from '../../core/board/bbs';
 import { acceptance, carriedPassContext, dualReview, effectiveTier, parseReviewComments, requiredCheck, reviewForRule, reviewedFixHop, reviewRule, round3DualFixCheckContext, type FixDeltaInputV1 } from '../../core/board/acceptance-gate/review-rules';
-import { type BoardPullRequestTierEvidenceV1, type BoardReviewEvidenceV1 } from '../../core/board/board-contract';
+import { type BoardPullRequestTierEvidenceV1, type BoardReadinessV1, type BoardReviewEvidenceV1 } from '../../core/board/board-contract';
 import { tierOf } from '../../core/board/tier';
 import {
   decodeRestIssue,
@@ -55,6 +56,7 @@ import {
 } from './acceptance-gate/collect-review-evidence';
 import { execution, seatBranch, tooling } from './board-snapshot/collect-seat-observations';
 import { createKeyedSources, readinessKey, type KeyedSources } from './board-snapshot/keyed-sources';
+import type { ReadinessJob, ReadinessReply, ReadinessWorkerData } from './board-snapshot/readiness-worker';
 import { conditionalBoardReads } from './board-read-cache';
 import { projectParentFacts } from './parent-facts';
 
@@ -188,32 +190,98 @@ function freezeIssueBodies(entries: readonly (readonly [number, BoardIssueBodySt
   return Object.freeze(issueBodies);
 }
 
-function collectOpenReadiness(
-  input: Pick<BoardCollectInput, 'repo_root' | 'gh_bin' | 'env' | 'readiness' | 'now'>,
-  syncGh: (args: readonly string[]) => GhCallResult,
-  sources: KeyedSources,
+function openReadinessJobs(
   parent: BoardParentReadV1,
   open: readonly BoardPullRequestReadV1[],
   reads: readonly BoardPullRequestReadV1[],
   baseProtections: ReadonlyMap<string, BaseProtectionReadV1>,
-  repositoryRestSeed?: string,
 ) {
   const repository = parent.repository.name_with_owner;
-  const readinessTransport = boardReadinessTransport(syncGh, repository, repositoryRestSeed);
   return open.map((read) => {
     const selection: PullRequestSelectionV2 = {
       provider_repository_id: String(parent.repository.database_id), repository, pr_number: read.number,
       expected_head_sha: read.head_sha, expected_base_sha: read.base_sha,
     };
     const key = readinessKey({ repository_id: parent.repository.database_id, default_branch: parent.repository.default_branch, read, reads });
-    const now = input.now?.() ?? new Date();
-    const requiredStatusChecksAtBase = baseProtections.get(read.base_ref)?.required_status_checks;
-    return sources.readiness(key, now, () => input.readiness?.(selection) ?? collectPullRequestMergeReadiness({
-      ...selection, repo_root: input.repo_root, gh_bin: input.gh_bin, env: input.env, gh_runner: sources.transport(read, now, readinessTransport),
-      ...(requiredStatusChecksAtBase === undefined ? {} : { required_status_checks_at_base: requiredStatusChecksAtBase }),
-      fatal_read_error: error => error instanceof GhOutputLimitError,
-    }));
+    return { key, selection, required_status_checks_at_base: baseProtections.get(read.base_ref)?.required_status_checks };
   });
+}
+
+export function readinessProvider(
+  input: Pick<GhInput, 'repo_root' | 'gh_bin' | 'env'>,
+  syncGh: (args: readonly string[]) => GhCallResult,
+  sources: KeyedSources,
+  repository: string,
+  repositoryRestSeed?: string,
+) {
+  const transport = boardReadinessTransport(syncGh, repository, repositoryRestSeed);
+  return ({ selection, required_status_checks_at_base, now }: ReadinessJob) => {
+    const pins = { head_sha: selection.expected_head_sha, base_sha: selection.expected_base_sha };
+    return collectPullRequestMergeReadiness({
+      ...selection, repo_root: input.repo_root, gh_bin: input.gh_bin, env: input.env, gh_runner: sources.transport(pins, now, transport),
+      required_status_checks_at_base,
+      fatal_read_error: error => error instanceof GhOutputLimitError,
+    });
+  };
+}
+
+function collectOpenReadiness(
+  input: Pick<BoardCollectInput, 'repo_root' | 'gh_bin' | 'env' | 'readiness' | 'now'>,
+  syncGh: (args: readonly string[]) => GhCallResult,
+  sources: KeyedSources,
+  jobs: ReturnType<typeof openReadinessJobs>,
+  repositoryRestSeed?: string,
+) {
+  if (jobs.length === 0) return [];
+  const read = readinessProvider(input, syncGh, sources, jobs[0]!.selection.repository, repositoryRestSeed);
+  return jobs.map(({ key, ...job }) => {
+    const now = input.now?.() ?? new Date();
+    return sources.readiness(key, now, () => input.readiness?.(job.selection) ?? read({ ...job, now }));
+  });
+}
+
+const limitReadinessWorkers = createConcurrencyLimiter(BOARD_GH_CONCURRENCY);
+
+function readInWorker(thread: Worker, job: ReadinessJob): Promise<ReadinessReply> {
+  return new Promise((resolve, reject) => {
+    const failed = () => reject(new BoardCollectError('Board readiness worker stopped before reporting'));
+    thread.once('error', failed);
+    thread.once('exit', failed);
+    thread.once('message', result => {
+      thread.off('error', failed);
+      thread.off('exit', failed);
+      resolve(result);
+    });
+    thread.postMessage(job);
+  });
+}
+
+/** One worker per cold board, with the same per-board transport and serial PR order as the CLI. */
+async function collectResidentReadiness(
+  input: BoardCollectAsyncInput, sources: KeyedSources, jobs: ReturnType<typeof openReadinessJobs>, repositoryRestSeed?: string,
+): Promise<BoardReadinessV1[]> {
+  const results: BoardReadinessV1[] = [];
+  let worker: Worker | undefined;
+  try {
+    for (const { key, ...job } of jobs) {
+      const now = input.now?.() ?? new Date();
+      results.push(await sources.readinessAsync(key, now, async contents => {
+        worker ??= new Worker(new URL('./board-snapshot/readiness-worker.ts', import.meta.url), {
+          env: input.env,
+          workerData: {
+            repo_root: input.repo_root, gh_bin: input.gh_bin, timeout_ms: input.timeout_ms,
+            repository: job.selection.repository, repositoryRestSeed, contents,
+          } satisfies ReadinessWorkerData,
+        });
+        const reply = await readInWorker(worker, { ...job, now });
+        if ('limit' in reply) throw new GhOutputLimitError(reply.limit);
+        return reply;
+      }));
+    }
+    return results;
+  } finally {
+    await worker?.terminate();
+  }
 }
 
 function finalizeBoard(args: {
@@ -287,7 +355,7 @@ export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSour
   const gh = (args: readonly string[]) => runGh(input, args);
   const baseProtections = new Map([...new Set(linked.map(read => read.base_ref))].map(base => [base, readBaseProtection(input, repository, base)] as const));
   const requiredContextsMap = new Map([...baseProtections].map(([base, entry]) => [base, entry.contexts] as const));
-  const readiness = collectOpenReadiness(input, gh, sources, parent, open, reads, baseProtections, repositoryRestSeed);
+  const readiness = collectOpenReadiness(input, gh, sources, openReadinessJobs(parent, open, reads, baseProtections), repositoryRestSeed);
   const policy = defaultBranchPolicy(gh, repository, parent.repository.default_branch);
   const i3 = i3Paths(policy);
   const scopeLineLimit = reviewScopeLineLimit(policy);
@@ -398,7 +466,6 @@ async function readBoardAsync(input: BoardCollectAsyncInput, resident: KeyedSour
   const issueBodyEntries = await mapConcurrent(neededIssueNumbers, BOARD_GH_CONCURRENCY, async issueNumber =>
     [issueNumber, await readIssueBodyAsync(gh, repository, issueNumber)] as const);
   const issueBodies = freezeIssueBodies(issueBodyEntries);
-  // Run synchronous readiness after every async gh batch settles so spawnSync never blocks in-flight async children.
   const syncGh = (args: readonly string[]): GhCallResult => {
     if (input.gh_runner === undefined) return runGh({ repo_root: input.repo_root, gh_bin: input.gh_bin, timeout_ms: input.timeout_ms, env: input.env }, args);
     const result = input.gh_runner(args);
@@ -409,7 +476,10 @@ async function readBoardAsync(input: BoardCollectAsyncInput, resident: KeyedSour
     if (isBufferLimitError(syncResult.error)) throw bufferLimitError(args);
     return syncResult;
   };
-  const readiness = collectOpenReadiness(input, syncGh, sources, parent, open, reads, baseProtections, repositoryRestSeed);
+  const jobs = openReadinessJobs(parent, open, reads, baseProtections);
+  const readiness = resident && jobs.length > 0 && !input.gh_runner && !input.readiness
+    ? await limitReadinessWorkers(() => collectResidentReadiness(input, sources, jobs, repositoryRestSeed))
+    : collectOpenReadiness(input, syncGh, sources, jobs, repositoryRestSeed);
   const board = finalizeBoard({
     input, observedAt, parent, policy, autopilot, externalBlockers, reviewEvidence, scopeLineLimit, i3, generatedPaths,
     issueBodies, pullRequests: reads, linked, readiness, requiredContextsMap, evidence, daily,

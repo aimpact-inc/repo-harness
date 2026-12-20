@@ -135,17 +135,17 @@ export function bufferLimitError(args: readonly string[]): GhOutputLimitError {
 }
 
 /** A gh call killed at `GH_MAX_BUFFER_BYTES` is a `BoardCollectError` that names the limit: its signal is no short availability. */
-export function runGh(input: GhInput, args: readonly string[]): GhCallResult {
+export function runGh(input: GhInput, args: readonly string[], stdin?: string): GhCallResult {
   const env = input.env ?? process.env;
   const result = input.gh_runner?.(args) ?? spawnSync(input.gh_bin ?? env.REPO_HARNESS_GH_BIN ?? 'gh', [...args], {
-    cwd: input.repo_root, env: { ...env, GH_HOST: 'github.com' }, encoding: 'utf-8', timeout: input.timeout_ms ?? GH_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: GH_MAX_BUFFER_BYTES,
+    cwd: input.repo_root, env: { ...env, GH_HOST: 'github.com' }, encoding: 'utf-8', input: stdin, timeout: input.timeout_ms ?? GH_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: GH_MAX_BUFFER_BYTES,
   });
   if (isBufferLimitError(result.error)) throw bufferLimitError(args);
   return result;
 }
 
 /** Async counterpart of `runGh`: uses `execFile` with the same timeout, SIGKILL, `GH_MAX_BUFFER_BYTES` and `gh_runner` seam. */
-export async function runGhAsync(input: GhAsyncInput, args: readonly string[]): Promise<GhCallResult> {
+export async function runGhAsync(input: GhAsyncInput, args: readonly string[], stdin?: string): Promise<GhCallResult> {
   if (input.gh_runner !== undefined) {
     const result = await input.gh_runner(args);
     if (isBufferLimitError(result.error)) throw bufferLimitError(args);
@@ -153,7 +153,7 @@ export async function runGhAsync(input: GhAsyncInput, args: readonly string[]): 
   }
   const env = input.env ?? process.env;
   const result = await new Promise<GhCallResult>((resolve) => {
-    execFile(input.gh_bin ?? env.REPO_HARNESS_GH_BIN ?? 'gh', [...args], {
+    const child = execFile(input.gh_bin ?? env.REPO_HARNESS_GH_BIN ?? 'gh', [...args], {
       cwd: input.repo_root,
       env: { ...env, GH_HOST: 'github.com' },
       encoding: 'utf-8',
@@ -171,6 +171,11 @@ export async function runGhAsync(input: GhAsyncInput, args: readonly string[]): 
       }
       resolve({ status: null, stdout, stderr, signal: error.signal ?? null, error });
     });
+    if (stdin !== undefined) {
+      // A gh that exits before it reads its input breaks the pipe. Without a listener that error ends the process; the exit status reports the failure.
+      child.stdin?.on('error', () => {});
+      child.stdin?.end(stdin);
+    }
   });
   if (isBufferLimitError(result.error)) throw bufferLimitError(args);
   return result;
@@ -209,14 +214,19 @@ export async function readGhJsonAsync(input: GhAsyncInput, args: readonly string
   return ghJson(args, await runGhAsync(input, args));
 }
 
-/** One gh call that prints text; the board review and the board dispatch post their comments with it. A failed call is a `BoardCollectError`. */
-export function runGhText(input: { readonly repo_root: string }, args: readonly string[], stdin?: string): string {
-  const run = spawnSync(process.env.REPO_HARNESS_GH_BIN ?? 'gh', [...args], {
-    cwd: input.repo_root, env: { ...process.env, GH_HOST: 'github.com' }, encoding: 'utf-8', input: stdin, timeout: GH_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: GH_MAX_BUFFER_BYTES,
-  });
-  if ((run.error as NodeJS.ErrnoException | undefined)?.code === 'ENOBUFS') throw bufferLimitError(args);
+function ghText(args: readonly string[], run: GhCallResult): string {
   if (run.error !== undefined || run.status !== 0) throw new BoardCollectError(`gh ${args.slice(0, 2).join(' ')} failed: ${(run.stderr || run.error?.message || '').trim().slice(0, 300)}`);
   return run.stdout.trim();
+}
+
+/** One gh call that prints text; the board review and the board dispatch post their comments with it. A failed call is a `BoardCollectError`. */
+export function runGhText(input: { readonly repo_root: string }, args: readonly string[], stdin?: string): string {
+  return ghText(args, runGh({ repo_root: input.repo_root }, args, stdin));
+}
+
+/** Async counterpart of `runGhText` for a process that also serves other callers. */
+export async function runGhTextAsync(input: { readonly repo_root: string }, args: readonly string[], stdin?: string): Promise<string> {
+  return ghText(args, await runGhAsync({ repo_root: input.repo_root }, args, stdin));
 }
 
 function decodeRestListPages(pages: unknown, path: string, pageLimit?: number): unknown[] {
