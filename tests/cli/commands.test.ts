@@ -59,9 +59,15 @@ async function manifest(): Promise<Manifest> {
   return JSON.parse((await output(["commands", "--json"])).join("\n")) as Manifest;
 }
 
-async function bbsCli(argv: string[], response: mailbox.MailboxClientResponse | Error, bound = true) {
-  const client = spyOn(mailbox, "mailboxClientRequestAsync").mockImplementation(() =>
-    response instanceof Error ? Promise.reject(response) : Promise.resolve(response));
+async function mailboxCli(argv: string[], response: mailbox.MailboxClientResponse | Error, bound = true) {
+  const calls: { key: string; request: Readonly<Record<string, unknown>> }[] = [];
+  const reply: typeof mailbox.mailboxClientRequest = (_env, key, request) => {
+    calls.push({ key, request });
+    if (response instanceof Error) throw response;
+    return response;
+  };
+  const sync = spyOn(mailbox, "mailboxClientRequest").mockImplementation(reply);
+  const client = spyOn(mailbox, "mailboxClientRequestAsync").mockImplementation(async (...args) => reply(...args));
   let stdout = "", stderr = "";
   const out = spyOn(process.stdout, "write").mockImplementation(chunk => { stdout += String(chunk); return true; });
   const err = spyOn(process.stderr, "write").mockImplementation(chunk => { stderr += String(chunk); return true; });
@@ -73,8 +79,9 @@ async function bbsCli(argv: string[], response: mailbox.MailboxClientResponse | 
       if (!(error instanceof CommanderError)) throw error;
       process.exitCode = error.exitCode;
     });
-    return { stdout, stderr, code: process.exitCode, calls: client.mock.calls.map(([, key, request]) => ({ key, request })) };
+    return { stdout, stderr, code: process.exitCode, calls };
   } finally {
+    sync.mockRestore();
     client.mockRestore();
     out.mockRestore();
     err.mockRestore();
@@ -83,6 +90,80 @@ async function bbsCli(argv: string[], response: mailbox.MailboxClientResponse | 
   }
 }
 
+describe("rh mail processed", () => {
+  test("registers one local message ID and only the JSON switch", () => {
+    const root = buildProgram();
+    const entry = collectCommandManifest(root).find(command => command.path.join(" ") === "mail processed");
+    expect(entry).toMatchObject({
+      environment: "local", passthrough: false, arguments: ["<message-id>"],
+      options: [{ flags: "--json", required: false }],
+    });
+    expect(checkSpan(root, "rh mail processed <message-id> [--json]")).toEqual([]);
+  });
+
+  test("ACK sends no processing request until the orchestrator explicitly confirms handling", async () => {
+    const message_id = "worker-report";
+    const ack = await mailboxCli(["mail", "ack", message_id, "--json"], {
+      ok: true, result: { message_id, state: "acknowledged", body: "done" },
+    });
+    expect(ack.code).toBe(0);
+    expect(ack.calls).toEqual([{ key: "fixture-key", request: { op: "acknowledge", message_id } }]);
+    const result = { message_id, state: "processed" };
+    const processed = await mailboxCli(["mail", "processed", message_id, "--json"], { ok: true, result });
+    expect(processed.calls).toEqual([{ key: "fixture-key", request: { op: "process_message", message_id } }]);
+    expect(processed).toMatchObject({ code: 0, stderr: "" });
+    expect(JSON.parse(processed.stdout)).toEqual({ ok: true, result });
+  });
+
+  test("displays only the matching processing receipt in either output mode", async () => {
+    const receipt = { message_id: "notice:123", state: "processed" };
+    const response = { ok: true, result: { ...receipt, body: "private", session_id: "private" } } as const;
+    const argv = ["mail", "processed", receipt.message_id];
+    const text = await mailboxCli(argv, response);
+    expect(text).toMatchObject({ code: 0, stderr: "", stdout: "notice:123 processed\n" });
+    const json = await mailboxCli([...argv, "--json"], response);
+    expect(json).toMatchObject({ code: 0, stderr: "" });
+    expect(JSON.parse(json.stdout)).toEqual({ ok: true, result: receipt });
+  });
+
+  test("rejects missing bindings and caller overrides without sending or echoing them", async () => {
+    const refused = { ok: false, error: "unexpected" } as const;
+    const argv = ["mail", "processed"];
+    expect(await mailboxCli([...argv, "id"], refused, false)).toEqual({
+      calls: [], code: 1, stdout: "", stderr: "mail_caller_unbound\n",
+    });
+    for (const args of [
+      [], [""], ["x".repeat(129)], ["/private/path"], ["private body"], ["id", "private"],
+      ...["role", "repository-id", "assignment-id", "session-id", "socket", "body", "key", "provider"]
+        .map(flag => ["id", `--${flag}=private`]),
+    ]) {
+      const invalid = await mailboxCli([...argv, ...args], refused);
+      expect(invalid).toMatchObject({ calls: [], code: 1, stdout: "" });
+      expect(invalid.stderr).not.toBe("");
+      expect(invalid.stderr).not.toContain("private");
+    }
+  });
+
+  test("fails without disclosing service data, retrying or reading on an uncertain outcome", async () => {
+    const argv = ["mail", "processed", "report", "--json"];
+    for (const error of ["mail_scope_denied", "mail_state_transition_refused", "mailbox_client_timeout", "private fixture-key"]) {
+      const response = { ok: false, error, result: { body: "private" } } as const;
+      const refused = await mailboxCli(argv, response);
+      expect(refused.calls).toEqual([{ key: "fixture-key", request: { op: "process_message", message_id: "report" } }]);
+      expect(refused).toMatchObject({ code: 1, stdout: "", stderr: error.includes("private") ? "mailbox_client_failed\n" : error + "\n" });
+    }
+    for (const response of [
+      new Error("private fixture-key"),
+      { ok: true, result: { message_id: "private", state: "processed" } },
+      { ok: true, result: { message_id: "report", state: "acknowledged" } },
+    ] as const) {
+      const invalid = await mailboxCli(argv, response);
+      expect(invalid).toMatchObject({ code: 1, stdout: "", stderr: "mailbox_client_failed\n" });
+      expect(invalid.calls).toHaveLength(1);
+    }
+  });
+});
+
 describe("BBS CLI", () => {
   test("board context returns the pinned page, its continuation and the next delta with one bound read each", async () => {
     const base = Array.from({ length: MAX_RECORDS + 1 }, (_, i) => ({
@@ -90,7 +171,7 @@ describe("BBS CLI", () => {
     }));
     const journal = { ...createBbsJournal("7", "fixture"), base, floor: base.length };
     const page = bbsContext(journal);
-    const cold = await bbsCli(["board", "context"], { ok: true, result: page });
+    const cold = await mailboxCli(["board", "context"], { ok: true, result: page });
     expect(cold.calls).toEqual([{ key: "fixture-key", request: { op: "bbs_context" } }]);
     expect(cold.stdout.trimEnd().split("\n")).toHaveLength(MAX_RECORDS + 1);
     expect(cold.stdout).toBe(formatBbsContext(page) + "\n");
@@ -98,14 +179,14 @@ describe("BBS CLI", () => {
     let since = page.cursor;
     for (const more of [true, false]) {
       const result = bbsContext(changed, since);
-      const next = await bbsCli(["board", "context", "--since", since, "--json"], { ok: true, result });
+      const next = await mailboxCli(["board", "context", "--since", since, "--json"], { ok: true, result });
       expect(next.calls).toEqual([{ key: "fixture-key", request: { op: "bbs_context", since } }]);
       expect(next.stdout.trimEnd().split("\n")).toHaveLength(1);
       expect(JSON.parse(next.stdout)).toEqual({ ...result, more });
       since = result.cursor;
     }
     const maxCursor = "c".repeat(128);
-    const boundary = await bbsCli(["board", "context", "--since", maxCursor], { ok: false, error: "bbs_cursor_invalid" });
+    const boundary = await mailboxCli(["board", "context", "--since", maxCursor], { ok: false, error: "bbs_cursor_invalid" });
     expect(boundary.calls).toEqual([{ key: "fixture-key", request: { op: "bbs_context", since: maxCursor } }]);
     expect(boundary.stderr).toBe("bbs_cursor_invalid\n");
   });
@@ -114,10 +195,10 @@ describe("BBS CLI", () => {
     const result = { repository_id: "7", freshness: "fresh", judgment_required: true, suggestions: [{ parent: 1, issue: 2, matches: 2 }] };
     const tags = ["Mail", "x".repeat(128), ...Array(MAX_TAGS - 2).fill("other")];
     const argv = ["mail", "match", ...tags.flatMap(tag => ["--tag", tag])];
-    const match = await bbsCli([...argv, "--json"], { ok: true, result });
+    const match = await mailboxCli([...argv, "--json"], { ok: true, result });
     expect(match.calls).toEqual([{ key: "fixture-key", request: { op: "bbs_match", tags } }]);
     expect(JSON.parse(match.stdout)).toEqual(result);
-    const text = await bbsCli(argv, { ok: true, result });
+    const text = await mailboxCli(argv, { ok: true, result });
     expect(text.stdout).toContain("judgment_required=true");
     expect(text.stdout).toContain("issue=#2");
     expect(text.stdout).not.toContain("fixture-key");
@@ -132,7 +213,7 @@ describe("BBS CLI", () => {
       ["mail", "match"], ["mail", "match", "--tag", ""], ["mail", "match", "--tag", "private text"],
       ["mail", "match", "--tag", "x".repeat(129)], ["mail", "match", ...Array(MAX_TAGS + 1).fill("--tag=x")],
     ]) {
-      const refused = await bbsCli(argv, { ok: false, error: "unexpected" });
+      const refused = await mailboxCli(argv, { ok: false, error: "unexpected" });
       expect(refused.calls).toEqual([]);
       expect(refused.code).not.toBe(0);
       expect(refused.stdout).toBe("");
@@ -142,19 +223,19 @@ describe("BBS CLI", () => {
 
   test("fails on missing binding, scope or cursor errors without retrying or resetting", async () => {
     const argv = ["board", "--json", "context", "--since", "private"];
-    const unbound = await bbsCli(argv, { ok: false, error: "unexpected" }, false);
+    const unbound = await mailboxCli(argv, { ok: false, error: "unexpected" }, false);
     expect(unbound).toEqual({ calls: [], code: 1, stdout: "", stderr: "mail_caller_unbound\n" });
     for (const error of ["mail_scope_denied", "bbs_not_ready", "bbs_cursor_expired", "bbs_cursor_invalid", "bbs_invalid", "bbs_limit", "private fixture-key"]) {
-      const refused = await bbsCli(argv, { ok: false, error });
+      const refused = await mailboxCli(argv, { ok: false, error });
       expect(refused.calls).toEqual([{ key: "fixture-key", request: { op: "bbs_context", since: "private" } }]);
       expect(refused.code).toBe(1);
       expect(refused.stdout).toBe("");
       expect(refused.stderr.trim()).toBe(error.includes("private") ? "mailbox_client_failed" : error);
     }
-    const invented = await bbsCli(argv, { ok: false, error: "bbs_scope_missing" });
+    const invented = await mailboxCli(argv, { ok: false, error: "bbs_scope_missing" });
     expect(invented.calls).toEqual([{ key: "fixture-key", request: { op: "bbs_context", since: "private" } }]);
     expect(invented).toMatchObject({ code: 1, stdout: "", stderr: "mailbox_client_failed\n" });
-    const thrown = await bbsCli(argv, new Error("private fixture-key"));
+    const thrown = await mailboxCli(argv, new Error("private fixture-key"));
     expect(thrown.calls).toEqual([{ key: "fixture-key", request: { op: "bbs_context", since: "private" } }]);
     expect(thrown).toMatchObject({ code: 1, stdout: "", stderr: "mailbox_client_failed\n" });
   });
@@ -164,7 +245,7 @@ describe("BBS CLI", () => {
       [["board", "context"], bbsContext(createBbsJournal("7", "fixture"))],
       [["mail", "match", "--tag", "blue", "--json"], { repository_id: "7", freshness: "fresh", judgment_required: true, suggestions: [] }],
     ] as const) {
-      const refused = await bbsCli([...args], { ok: true, result: { ...page, body: "private" } });
+      const refused = await mailboxCli([...args], { ok: true, result: { ...page, body: "private" } });
       expect(refused).toMatchObject({ code: 1, stdout: "", stderr: "bbs_invalid\n" });
     }
     const root = buildProgram();
