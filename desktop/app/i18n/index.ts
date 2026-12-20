@@ -16,6 +16,7 @@ import * as settings from "./settings";
 import * as bots from "./bots";
 import * as environmentChat from "./environment-chat";
 import * as pages from "./pages";
+import * as questions from "./questions";
 
 export type OperatorLocale = "en" | "zh";
 
@@ -39,6 +40,7 @@ const en = {
   ...bots.en,
   ...environmentChat.en,
   ...pages.en,
+  ...questions.en,
 };
 
 export type OperatorMessageKey = keyof typeof en;
@@ -62,6 +64,7 @@ const zh: Readonly<Record<OperatorMessageKey, string>> = {
   ...bots.zh,
   ...environmentChat.zh,
   ...pages.zh,
+  ...questions.zh,
 };
 
 const dictionaries: Readonly<Record<OperatorLocale, Readonly<Record<OperatorMessageKey, string>>>> = {

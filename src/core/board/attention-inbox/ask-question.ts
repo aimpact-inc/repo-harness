@@ -47,6 +47,8 @@ export interface AskQuestionAnswerV1 {
   readonly source: AskQuestionAnswerSource;
   readonly value: string;
   readonly answered_at: string;
+  /** A card answer remains available to the asking thread until its inbox claims it. */
+  readonly inbox_claimed?: true;
 }
 
 export type AskQuestionActionKindV1 = 'send_question' | 'void_request';
@@ -136,9 +138,13 @@ export const askQuestionVoidActionId = (questionId: string): string => `ask-void
 
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 
+export function isQuestionIdentifier(value: unknown): value is string {
+  return typeof value === 'string' && IDENTIFIER.test(value);
+}
+
 function requireIdentifier(value: string, field: string): string {
   const trimmed = value.trim();
-  if (!IDENTIFIER.test(trimmed)) throw new AskQuestionError('ask_question_invalid', `${field} is not a valid identifier`);
+  if (!isQuestionIdentifier(trimmed)) throw new AskQuestionError('ask_question_invalid', `${field} is not a valid identifier`);
   return trimmed;
 }
 
@@ -247,6 +253,11 @@ function answeredQuestion(
 /** Only an ordinary question settles in a worker pane; owner-only boundaries use the orchestrator pane. */
 export function workerPaneMayAnswer(question: AskQuestionV1): boolean {
   return question.boundary === 'ordinary';
+}
+
+export function pendingCardAnswer(question: AskQuestionV1): AskQuestionAnswerV1 | null {
+  const answer = question.answer;
+  return answer?.source === 'card' && !answer.inbox_claimed ? answer : null;
 }
 
 /** The owner's line in the answering pane records the first answer. */
