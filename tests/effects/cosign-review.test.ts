@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { resolveCosignProposal, serializeCosignProposal } from '../../src/core/board/acceptance-gate/cosign-proposal';
@@ -13,7 +13,7 @@ import { createCosignRequest, type CosignRequestV1 } from '../../src/core/review
 import { cosignInputRelativePath, renderCosignInput, renderCosignTask } from '../../src/core/review/cosign-packet';
 import { planCosignSeat } from '../../src/effects/board/acceptance-gate/cosign-route';
 import {
-  jsonlReviewLaunchArgv, runReview, withReviewLock, type CombinedReviewCosign, type ReviewInput,
+  jsonlReviewLaunchArgv, readReviewSeatPool, runReview, withReviewLock, type CombinedReviewCosign, type ReviewInput,
 } from '../../src/effects/board/acceptance-gate/review';
 import * as claudeTrust from '../../src/effects/board/claude-repository-trust';
 import * as quota from '../../src/effects/board/quota';
@@ -34,7 +34,7 @@ const comment = (id: number, body: string) => ({
 const proposal = comment(1, serializeCosignProposal({
   head_sha, kind: 'scope_growth', decision: 'Include closeout.', scope: [scope], evidence: [url(2)],
 }));
-const proof = comment(2, 'Closeout checks passed.');
+const proof = comment(2, 'Joint decision (orchestrator + advisor)\nCloseout shares the changed lock path, and its checks passed.');
 const live = resolveCosignProposal({
   repository: 'o/r', repository_id, pr, head_sha, decision_url: url(1),
   page: { truncated: false, comments: decodeIssueComments([proposal, proof], 'test') },
@@ -66,7 +66,7 @@ function fixture(pi = false) {
   const config = globalConfigurationPath(env);
   mkdirSync(dirname(config));
   writeFileSync(config, JSON.stringify({ seats, agents: { enabled: ['claude', 'codex', 'pi'], uses: { review: [] } } }));
-  const markers: string[] = [], prompts: string[] = [], pages: string[] = [], launches: string[] = [];
+  const markers: string[] = [], prompts: string[] = [], pages: string[] = [], launches: string[] = [], cosigners: string[] = [];
   const thread: ReturnType<typeof comment>[] = [];
   const pull = {
     number: pr, state: 'open', is_draft: false, head_sha, head_ref: 'topic', base_ref: 'main', base_sha: 'b'.repeat(40),
@@ -93,8 +93,9 @@ function fixture(pi = false) {
       const size = Number(params.get('per_page')), offset = (Number(params.get('page')) - 1) * size;
       return { status: 0, stdout: JSON.stringify(thread.slice(offset, offset + size)) };
     },
-    launch: async (_seat, _labels, _cwd, route) => {
+    launch: async (seat, labels, _cwd, route) => {
       if (route.id === null) return unused();
+      if (labels.combinedCosign) cosigners.push(seat);
       launches.push(route.seat.runtime);
       return { argv: [route.seat.runtime], tab: 'review', runtime: route.seat.runtime };
     },
@@ -120,7 +121,7 @@ function fixture(pi = false) {
   };
   const run = async (overrides: Partial<ReviewInput> = {}, snapshot = board) => (await withReviewLock(repository_id, lock =>
     runReview({ ...input, ...overrides, locked_board: { board: snapshot, lock } }), env))!;
-  return { board, pull, thread, env, worktreePath, markers, prompts, pages, launches, input, run };
+  return { board, pull, thread, env, worktreePath, markers, prompts, pages, launches, cosigners, input, run };
 }
 
 test('a verified scope receipt survives ordinary seat fallback with one full REST read and one session replay', async () => {
@@ -159,7 +160,7 @@ test('a verified scope receipt survives ordinary seat fallback with one full RES
   const otherParent = { ...board, parent: { ...board.parent, number: parent + 1 } };
   expect((await run({ parent: parent + 1 }, otherParent)).decisions[0]).toMatchObject(refusal);
   expect((await run({ ports: { ...input.ports, worktree: () => ({ refusal: 'head moved' }) } })).decisions[0]).toMatchObject(refusal);
-  thread[thread.length - 1] = comment(2, 'Evidence changed.');
+  thread[thread.length - 1] = comment(2, 'Joint decision (orchestrator + advisor)\nCloseout is in scope for another reason.');
   expect(await plan()).toMatchObject(refusal);
   expect(evidence).toHaveBeenCalledTimes(1);
   thread[thread.length - 1] = proof;
@@ -168,11 +169,14 @@ test('a verified scope receipt survives ordinary seat fallback with one full RES
   expect(markers).toHaveLength(4);
 });
 
-function combination(f: ReturnType<typeof fixture>, actor: CosignRequestV1['initiator'] = initiator) {
+async function combination(f: ReturnType<typeof fixture>, actor: CosignRequestV1['initiator'] = initiator) {
   let request: CosignRequestV1;
-  const reservations: string[] = [];
+  const reservations: string[] = [], startups: string[] = [];
+  const pool = await readReviewSeatPool(f.env, f.input.ports!.probeSeatPool);
   const combinedCosign: CombinedReviewCosign = {
-    plan: ({ decision, routes, review, ...pool }) => {
+    pool,
+    assertCurrent: path => expect(path).toBe(f.worktreePath),
+    plan: ({ decision, routes, review }) => {
       for (const row of decision.seats) {
         const chosen = planCosignSeat({ ...pool, review, initiator: actor, candidate: routes[row.seat] });
         if (chosen.status !== 'planned' || chosen.review.mode !== 'combined') continue;
@@ -192,18 +196,20 @@ function combination(f: ReturnType<typeof fixture>, actor: CosignRequestV1['init
       reservations.push(launch);
       return { argv };
     },
+    observeStartup: status => { startups.push(status); },
   };
-  return { combinedCosign, reservations };
+  return { combinedCosign, reservations, startups };
 }
 
 test('one selected High row takes the exact combined launch and the other keeps its independent review packet', async () => {
   const f = fixture();
-  const { combinedCosign, reservations } = combination(f);
+  const { combinedCosign, reservations } = await combination(f);
   const result = await f.run({ combinedCosign });
   expect(result.decisions[0]).toMatchObject({ seats: [{ seat: 'gatekeeper' }, { seat: 'reviewer' }] });
   expect(result.started.map(row => row.seat)).toEqual(['reviewer', 'gatekeeper']);
   expect(f.prompts.map(prompt => parseReviewPacket(prompt)?.seat)).toEqual(['reviewer', 'gatekeeper']);
   expect(f.prompts[1]).not.toContain('COSIGN-JSON');
+  expect(f.cosigners).toEqual(['reviewer']);
   expect(reservations).toEqual([f.prompts[0]!]);
   expect(reservations[0]!.split(REVIEW_LAUNCH_LINE)).toHaveLength(2);
   expect(f.markers).toHaveLength(2);
@@ -214,7 +220,7 @@ test('combined Claude trust is read-only on either row and a refused signer leav
   const { claudeRepositoryRefusal: _override, ...ports } = f.input.ports!;
   const trust = spyOn(claudeTrust, 'claudeRepositoryRefusal').mockReturnValue('untrusted');
   try {
-    const reviewer = combination(f);
+    const reviewer = await combination(f);
     const refused = await f.run({ ports, combinedCosign: reviewer.combinedCosign });
     expect(trust).toHaveBeenCalledExactlyOnceWith(f.worktreePath, f.env, 'read_only');
     expect(refused.refused).toEqual([{ pr, reason: 'untrusted' }]);
@@ -224,7 +230,7 @@ test('combined Claude trust is read-only on either row and a refused signer leav
     expect(f.prompts).toEqual([]);
 
     trust.mockClear();
-    const gatekeeper = combination(f, { ...initiator, harness: 'claude', actual_model: 'opus' });
+    const gatekeeper = await combination(f, { ...initiator, harness: 'claude', actual_model: 'opus' });
     const partial = await f.run({ ports, combinedCosign: gatekeeper.combinedCosign });
     expect(trust).toHaveBeenCalledExactlyOnceWith(f.worktreePath, f.env, 'read_only');
     expect(partial.started.map(row => row.seat)).toEqual(['gatekeeper']);
@@ -239,9 +245,22 @@ test('combined Claude trust is read-only on either row and a refused signer leav
   } finally { trust.mockRestore(); }
 });
 
+test('a revoked combined start cannot write the review input or preflight either row', async () => {
+  const f = fixture();
+  const { combinedCosign } = await combination(f);
+  const writeReviewInputFile = mock(unused);
+  const assertCurrent = () => { throw new Error('revoked'); };
+  await expect(f.run({ ports: { ...f.input.ports, writeReviewInputFile }, combinedCosign: { ...combinedCosign, assertCurrent } }))
+    .rejects.toThrow('revoked');
+  expect(writeReviewInputFile).not.toHaveBeenCalled();
+  expect(f.launches).toEqual([]);
+  expect(f.markers).toEqual([]);
+  expect(f.prompts).toEqual([]);
+});
+
 test('a combined reviewer reservation failure stops before either marker or submission', async () => {
   const f = fixture();
-  const { combinedCosign } = combination(f);
+  const { combinedCosign } = await combination(f);
   const prepare = () => { throw new Error('already reserved'); };
   await expect(f.run({ combinedCosign: { ...combinedCosign, prepare } })).rejects.toThrow('already reserved');
   expect(f.markers).toEqual([]);
@@ -250,17 +269,19 @@ test('a combined reviewer reservation failure stops before either marker or subm
 
 test('a reserved Pi exit never retries on the available Codex route and the independent High row still starts', async () => {
   const f = fixture(true);
-  const { combinedCosign, reservations } = combination(f, { ...initiator, harness: 'claude', actual_model: 'opus' });
+  const { combinedCosign, reservations, startups } = await combination(f, { ...initiator, harness: 'claude', actual_model: 'opus' });
   const result = await f.run({ combinedCosign });
   expect(f.launches).toEqual(['pi', 'claude']);
   expect(reservations).toEqual([f.prompts[0]!]);
+  expect(startups).toEqual(['exited']);
   expect(result.refused).toHaveLength(1);
   expect(result.started.map(row => row.seat)).toEqual(['reviewer']);
 });
 
 test('an explicit combination cannot clear its own scope gate, start a later review or replace a declined row', async () => {
   const f = fixture();
-  const blocked = { plan: unused, prepare: unused };
+  const blocked = { pool: await readReviewSeatPool(f.env, f.input.ports!.probeSeatPool), assertCurrent: unused,
+    plan: unused, prepare: unused, observeStartup: unused };
   f.pull.files.push(scope);
   f.thread.push(proposal, proof);
   expect((await f.run({ combinedCosign: blocked })).decisions[0]).toMatchObject({ action: 'skip', reason: 'scope_growth' });
@@ -282,4 +303,5 @@ test('an explicit combination cannot clear its own scope gate, start a later rev
   const ordinary = await f.run();
   expect(ordinary.started.map(row => row.seat)).toEqual(['gatekeeper', 'reviewer']);
   expect(f.prompts.every(prompt => !prompt.includes('COSIGN-JSON'))).toBe(true);
+  expect(f.cosigners).toEqual([]);
 });

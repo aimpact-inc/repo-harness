@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Command, CommanderError } from 'commander';
 import { checkBoardCosignCommand } from '../../scripts/check-cli-manifest';
-import { registerBoardCosign, renderBoardCosign } from '../../src/cli/commands/board/cosign';
+import { registerBoardCosign, renderBoardCosign, runHostCosign, type BoardCosignErrorCode, type HostCosignInput } from '../../src/cli/commands/board/cosign';
 import * as runner from '../../src/cli/commands/board/cosign-run';
 import { seatLabels } from '../../src/cli/commands/seats-labels';
 import { buildProgram } from '../../src/cli/index';
@@ -14,7 +14,7 @@ import type { ExecutionSlotsRead } from '../../src/core/board/seats-dispatch/exe
 import { buildQuotaReport } from '../../src/core/board/seats-dispatch/quota';
 import { emptySeatPoolProbe } from '../../src/core/board/seats-dispatch/seat-pool';
 import { DEFAULT_SEATS_CONFIG } from '../../src/core/board/seats-settings';
-import { createCosignRequest, type CosignAnswerV1 } from '../../src/core/review/cosign';
+import { createCosignRequest, type CosignAnswerV1, type CosignKind } from '../../src/core/review/cosign';
 import { cosignInputRelativePath } from '../../src/core/review/cosign-packet';
 import { receiptSkeleton } from '../../src/core/review/review-publish';
 import * as cosignLive from '../../src/effects/board/acceptance-gate/cosign-live';
@@ -50,6 +50,8 @@ let previous: (string | undefined)[];
 let live: ReturnType<typeof spyOn<typeof cosignLive, 'readLiveCosignProposal'>>;
 let hc: ReturnType<typeof spyOn<typeof herdrCore, 'hcGet'>>;
 let caller: ReturnType<typeof spyOn<typeof mailbox, 'mailboxClientRequest'>>;
+let service: ReturnType<typeof spyOn<typeof mailbox, 'mailboxClientRequestAsync'>>;
+let supervisor: ReturnType<typeof spyOn<typeof native, 'readSupervisorCosignInitiator'>>;
 
 beforeEach(() => {
   home = tmpWorkspace('board-cosign');
@@ -66,6 +68,8 @@ beforeEach(() => {
   spyOn(binding, 'seatMailboxKey').mockReturnValue('fixture-binding');
   caller = spyOn(mailbox, 'mailboxClientRequest').mockReturnValue(assignment(REPOSITORY_ID));
   spyOn(native, 'readCosignInitiator').mockReturnValue(initiator);
+  service = spyOn(mailbox, 'mailboxClientRequestAsync').mockImplementation(() => { throw new Error('unexpected service request'); });
+  supervisor = spyOn(native, 'readSupervisorCosignInitiator').mockReturnValue(initiator);
 });
 afterEach(() => {
   mock.restore();
@@ -92,24 +96,35 @@ async function cli(root: Command, argv: readonly string[]) {
   }
 }
 
-/** The registered command below the real board options, with a slot-aware host. */
+/** The registered command below the real board options. Its service runs the trusted operation here, with a slot-aware host. */
 function command() {
   const closed: string[] = [];
-  const state: { slots: ExecutionSlotsRead } = { slots: { status: 'observed', slots: [] } };
+  const state: { slots: ExecutionSlotsRead; assertCurrent: () => void } = { slots: { status: 'observed', slots: [] }, assertCurrent: () => {} };
   const host = withExecutionSlots({
     seatTerminals: () => ({ status: 'observed', terminals: [{ address: 't9' }] }),
     closeTerminal: (address: string) => { closed.push(address); return { status: 'closed' }; },
   } as unknown as BoardReapHostPortsV1, () => state.slots);
+  const operate = (request: HostCosignInput['request'], repository_id = REPOSITORY_ID) => runHostCosign({
+    request, repo_root: worktree, env: process.env, host, assertCurrent: () => state.assertCurrent(),
+    caller: { repository_id, assignment_id: 'assignment', session_id: 'orch', host: 'codex', hc_address: 't1' },
+  });
+  service.mockImplementation(async (_env, _key, { op, ...request }) => {
+    expect(op).toBe('board_cosign');
+    const result = await operate(request as unknown as HostCosignInput['request']);
+    return JSON.parse(JSON.stringify({ ok: true, result }));
+  });
   const run = (...args: string[]) => {
     const root = new Command('rh');
     registerBoardCosign(root.command('board').option('--parent <number>').option('--json'), host);
     return cli(root, [...target, ...args]);
   };
-  return { closed, state, run };
+  return { closed, state, run, operate };
 }
 
 /** One live proposal with its reserved launch and the finished native session of the signer. */
-function fixture({ verdict = 'COSIGNED', combined = false }: { verdict?: CosignAnswerV1['verdict']; combined?: boolean } = {}) {
+function fixture({ verdict = 'COSIGNED', combined = false, kind = 'scope_growth' }: {
+  verdict?: CosignAnswerV1['verdict']; combined?: boolean; kind?: CosignKind;
+} = {}) {
   fixtureGit(worktree, ['init', '-q', '-b', 'topic']);
   writeFileSync(join(worktree, '.gitignore'), '.repo-harness/\n');
   const head_sha = fixtureCommit(worktree);
@@ -117,12 +132,12 @@ function fixture({ verdict = 'COSIGNED', combined = false }: { verdict?: CosignA
     url: url.slice(0, -1) + id, body, created_at: '2026-12-20T00:00:00Z', author_association: 'MEMBER', performed_via_github_app: null,
   });
   const pull = { repository: REPOSITORY, repository_id: REPOSITORY_ID, pr: PR, head_sha };
-  const proposal = resolveCosignProposal({ ...pull, decision_url: url, page: { truncated: false, comments: [
-    comment(1, serializeCosignProposal({ head_sha, kind: 'scope_growth', decision: 'Private decision.', scope: ['src/a.ts'], evidence: [comment(2, '').url] })),
-    comment(2, 'Private evidence.'),
-  ] } });
+  const proof = comment(2, 'Joint decision (orchestrator + advisor): Private evidence.');
+  const decision = comment(1, serializeCosignProposal({ head_sha, kind, decision: 'Private decision.', scope: ['src/a.ts'], evidence: [proof.url] }));
+  const resolve = () => resolveCosignProposal({ ...pull, decision_url: url, page: { truncated: false, comments: [decision, proof] } });
+  const proposal = resolve();
   const current = { ...pull, parent, head_ref: 'topic', proposal };
-  live.mockReturnValue(current);
+  live.mockImplementation(() => ({ ...current, proposal: resolve() }));
 
   const request = createCosignRequest({ request_id: crypto.randomUUID(), subject: proposal.subject, initiator,
     review: combined ? { mode: 'combined', review_started: false, writer_model: 'gemini-4' } : { mode: 'standalone' } });
@@ -160,7 +175,8 @@ function fixture({ verdict = 'COSIGNED', combined = false }: { verdict?: CosignA
     pr: PR, mode: combined ? 'combined' : 'standalone', seat: 'gatekeeper', terminal: null, request_id: request.request_id,
     subject_sha256: request.subject_sha256, review: null, seat_close: null, ...value,
   });
-  return { head_sha, current, request, finish, reserve, answered };
+  const pinned = { parent, pr: PR, decision_url: url, head_sha, subject_sha256: request.subject_sha256 };
+  return { head_sha, current, request, pinned, finish, reserve, answered, proof };
 }
 
 test('the registered surface matches its manifest and refuses other selectors before any read, without echoing them', async () => {
@@ -191,11 +207,12 @@ test('the registered surface matches its manifest and refuses other selectors be
 });
 
 test('a start runs once, prints the terminal, and never reports an uncertain launch as success', async () => {
-  const launched = { mode: 'standalone', seat: 'gatekeeper', request_id: 'r', subject_sha256: 's' } as const;
+  const { request: { request_id, subject_sha256 } } = fixture();
+  const launched = { mode: 'standalone', seat: 'gatekeeper', request_id, subject_sha256 } as const;
   for (const [status, terminal, code] of [['submitted', 't7', 0], ['exited', 't7', 1], ['not_submitted', null, 1], ['launch_unknown', null, 5]] as const) {
     const calls: unknown[] = [];
-    const start = spyOn(runner, 'runBoardCosign').mockImplementation(async ({ env: _env, host: _host, ...input }) => {
-      calls.push(input);
+    const start = spyOn(runner, 'runBoardCosign').mockImplementation(async ({ env: _env, host: _host, verifyCaller, ...input }) => {
+      calls.push({ ...input, caller: verifyCaller() });
       return { ...launched, status, terminal };
     });
     const result = await command().run();
@@ -203,7 +220,8 @@ test('a start runs once, prints the terminal, and never reports an uncertain lau
     expect(result).toMatchObject({ code, stderr: '' });
     expect(JSON.parse(result.stdout)).toEqual({ pr: PR, ...launched, status, terminal, review: null, seat_close: null });
     if (code === 5) expect(renderBoardCosign(JSON.parse(result.stdout), false)).toContain('inspect');
-    expect(calls).toEqual([{ repo_root: worktree, parent, pr: PR, decision_url: url }]);
+    expect(calls).toEqual([{ repo_root: worktree, parent, pr: PR, decision_url: url, expectedSubject: subject_sha256,
+      caller: { repository_id: REPOSITORY_ID, initiator } }]);
   }
   for (const [error, code] of [
     [new Error('private /Users/x model'), 'cosign_start_refused'], [new cosignLive.CosignLiveError('pull_request_draft'), 'pull_request_draft'],
@@ -215,6 +233,88 @@ test('a start runs once, prints the terminal, and never reports an uncertain lau
     expect(JSON.parse(refused.stderr)).toMatchObject({ ok: false, error: code });
     expect(refused.stderr).not.toContain('private');
   }
+});
+
+test('a seat sends only the pinned request and refuses every unusable reply without a local fallback', async () => {
+  const f = fixture();
+  f.reserve();
+  const { run } = command();
+  const start = spyOn(runner, 'runBoardCosign');
+  const collected = f.answered({ status: 'COSIGNED', terminal: 't9', seat_close: 'closed' });
+  const refuses = async (reply: mailbox.MailboxClientResponse, args: string[], error: string) => {
+    service.mockResolvedValue(reply);
+    const refused = await run(...args);
+    expect(refused, JSON.stringify({ reply, args })).toMatchObject({ stdout: '', code: 1 });
+    expect(JSON.parse(refused.stderr)).toEqual({ ok: false, error, message: expect.any(String) });
+    expect(refused.stderr).not.toContain('private');
+  };
+  for (const [args, action] of [
+    [[], { action: 'start' }], [['--status'], { action: 'status' }], [['--collect', 't9'], { action: 'collect', terminal: 't9' }],
+  ] as const) {
+    service.mockClear();
+    await refuses({ ok: false, error: 'mailbox_daemon_unavailable' }, [...args], 'mailbox_daemon_unavailable');
+    expect(service).toHaveBeenCalledExactlyOnceWith(process.env, 'fixture-binding', { op: 'board_cosign', ...f.pinned, ...action }, { timeoutMs: 900_000 });
+    await refuses({ ok: false, error: 'mailbox_client_timeout' }, [...args], 'mailbox_client_timeout');
+    await refuses({ ok: false, error: `private ${home}` }, [...args], 'mailbox_client_failed');
+  }
+  for (const result of [
+    null, { kind: 'scope', subject_sha256: f.request.subject_sha256 }, { kind: 'refused', code: 'private' },
+    { kind: 'refused', code: 'constructor' },
+    { kind: 'refused', code: 'cosign_unverified', path: 'private' }, { kind: 'answer', answer: collected, exit: 3 },
+    { kind: 'answer', answer: collected, exit: 4 }, { kind: 'answer', answer: { ...collected, path: 'private' }, exit: 0 },
+    { kind: 'answer', answer: { ...collected, terminal: 't8' }, exit: 0 },
+    { kind: 'answer', answer: { ...collected, review: 'review_publish_failed' }, exit: 1 },
+    { kind: 'answer', answer: { ...collected, status: 'submitted' }, exit: 0 }, { kind: 'answer', answer: { ...collected, pr: PR + 1 }, exit: 0 },
+    { kind: 'answer', answer: { ...collected, subject_sha256: `sha256:${'0'.repeat(64)}` }, exit: 0 },
+    { kind: 'answer', answer: { ...collected, review: 'private' }, exit: 1 },
+  ]) await refuses({ ok: true, result }, ['--collect', 't9'], 'mailbox_client_failed');
+  await refuses({ ok: true, result: { kind: 'answer', answer: { ...collected, seat_close: null }, exit: 0 } },
+    ['--status'], 'mailbox_client_failed');
+  expect(start).not.toHaveBeenCalled();
+  expect(hc).not.toHaveBeenCalled();
+  expect(supervisor).not.toHaveBeenCalled();
+});
+
+test('the service binds each effect to the pinned proposal and the same current caller', async () => {
+  const f = fixture();
+  f.reserve();
+  const { run, closed, state, operate } = command();
+  const collect = { ...f.pinned, action: 'collect', terminal: 't9' } as const;
+  const refused = (code: BoardCosignErrorCode) => ({ kind: 'refused', code }) as const;
+  expect(await operate(collect, '1002')).toEqual(refused('repository_mismatch'));
+  expect(live).toHaveBeenLastCalledWith(expect.objectContaining({ repo_root: worktree, parent, pr: PR, decision_url: url, env: process.env }));
+  expect(await operate({ ...collect, head_sha: 'c'.repeat(40) })).toEqual(refused('pull_request_changed'));
+  expect(await operate({ ...collect, subject_sha256: `sha256:${'0'.repeat(64)}` })).toEqual(refused('pull_request_changed'));
+  live.mockClear();
+  state.assertCurrent = () => { throw new Error(`private ${home}`); };
+  for (const action of ['start', 'status', 'scope'] as const) expect(await operate({ ...f.pinned, action })).toEqual(refused('caller_unverified'));
+  expect(await operate(collect)).toEqual(refused('caller_unverified'));
+  expect(live).not.toHaveBeenCalled();
+  state.assertCurrent = () => {};
+  const other = { ...initiator, session_id: 'other' };
+  supervisor.mockReturnValueOnce(initiator).mockReturnValueOnce(other);
+  expect(await operate(collect)).toEqual(refused('caller_unverified'));
+  expect(hc).not.toHaveBeenCalled();
+  expect(JSON.parse((await run('--status')).stdout)).toEqual(f.answered({ status: 'in_progress' }));
+  supervisor.mockReturnValueOnce(initiator).mockReturnValueOnce(initiator).mockReturnValueOnce(other);
+  const kept = await run('--collect', 't9');
+  expect(kept).toMatchObject({ code: 0, stderr: '' });
+  expect(JSON.parse(kept.stdout)).toEqual(f.answered({ status: 'COSIGNED', terminal: 't9', seat_close: 'kept' }));
+  expect(closed).toEqual([]);
+});
+
+test.each([
+  ['a standalone COSIGNED scope growth', {}, true], ['a rejection', { verdict: 'REJECTED' }, false],
+  ['another decision kind', { kind: 'review_row_skip' }, false], ['a combined cosign', { combined: true }, false],
+] as const)('a scope read under the review lock gives only the digest of a collected standalone scope growth (%s)', async (_name, input, covered) => {
+  const f = fixture(input);
+  f.reserve();
+  const { run, operate } = command();
+  const scope = () => withReviewLock(REPOSITORY_ID, () => operate({ ...f.pinned, action: 'scope' }));
+  const uncovered = { kind: 'refused', code: 'cosign_unverified' } as const;
+  expect(await scope()).toEqual(uncovered);
+  await run('--collect', 't9');
+  expect(await scope()).toEqual(covered ? { kind: 'scope', subject_sha256: f.request.subject_sha256 } : uncovered);
 });
 
 test.each([false, true])('only a bound working turn is in progress and can finish later (combined %s)', async combined => {
@@ -256,6 +356,28 @@ test('a standalone rejection is recorded once, read back from live evidence and 
   expect(await read('--status')).toEqual(f.answered({ status: 'REJECTED' }));
   expect(await read('--collect', 't9')).toEqual(f.answered({ status: 'REJECTED', terminal: 't9', seat_close: 'kept' }));
   expect(closed).toEqual(['t9']);
+});
+
+test('collection and replay check the current joint decision before using the seat or reporting a verdict', async () => {
+  const { proof, reserve } = fixture();
+  const original = proof.body;
+  reserve();
+  const { run, closed } = command();
+  proof.body += '\napi_key=TEST_PLACEHOLDER';
+  const refused = await run('--collect', 't9');
+  expect(refused).toMatchObject({ code: 1, stdout: '' });
+  expect(JSON.parse(refused.stderr).error).toBe('proposal_private');
+  expect(refused.stderr).not.toContain('TEST_PLACEHOLDER');
+  expect(hc).not.toHaveBeenCalled();
+  expect(closed).toEqual([]);
+  proof.body = original;
+  expect(JSON.parse((await run('--collect', 't9')).stdout).status).toBe('COSIGNED');
+  proof.body = original + ' More tests passed.';
+  expect(JSON.parse((await run('--status')).stdout).status).toBe('missing');
+  proof.body = 'More tests passed.';
+  const replay = await run('--status');
+  expect(replay).toMatchObject({ code: 1, stdout: '' });
+  expect(JSON.parse(replay.stderr).error).toBe('joint_decision_required');
 });
 
 test('a collected seat stays open while its slot is held or its terminal changed, and a later collection can close it', async () => {
@@ -349,9 +471,17 @@ test('a combined collection reports the cosign and the publication separately an
     expect(renderBoardCosign(JSON.parse(unknown.stdout), false)).toContain('inspect');
   }
   expect(closed).toEqual([]);
+  const publish = spyOn(reviewCollect, 'collectCombinedReview');
+  supervisor.mockReturnValueOnce(initiator).mockReturnValueOnce(initiator).mockReturnValueOnce({ ...initiator, session_id: 'other' });
+  expect(JSON.parse((await run('--collect', 't9')).stderr).error).toBe('caller_unverified');
+  expect(publish).not.toHaveBeenCalled();
+  publish.mockRestore();
 
   const gh = installFakeGh(home, passingScenario({ head: f.head_sha, changedFiles: [{ filename: 'src/a.ts' }] }));
   process.env.REPO_HARNESS_GH_BIN = gh.bin;
+  supervisor.mockReturnValueOnce(initiator).mockReturnValueOnce(initiator).mockReturnValueOnce(initiator).mockReturnValueOnce({ ...initiator, session_id: 'other' });
+  expect(JSON.parse((await run('--collect', 't9')).stdout)).toEqual(f.answered({ status: 'REJECTED', terminal: 't9', review: 'published', seat_close: 'kept' }));
+  expect(closed).toEqual([]);
   const published = await run('--collect', 't9');
   expect(published).toMatchObject({ code: 4, stderr: '' });
   expect(JSON.parse(published.stdout)).toEqual(f.answered({ status: 'REJECTED', terminal: 't9', review: 'published', seat_close: 'closed' }));

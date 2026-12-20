@@ -1,18 +1,27 @@
+import { isDeepStrictEqual } from 'node:util';
 import { InvalidArgumentError, Option, type Command } from 'commander';
 import { CosignProposalError } from '../../../core/board/acceptance-gate/cosign-proposal';
 import type { BoardHostPortsV1 } from '../../../core/board/board-contract';
 import { parseIssueRef } from '../../../core/board/github-repository';
 import { commentId } from '../../../core/board/protocol-comments';
 import { isBusyWorkerStatus } from '../../../core/board/seats-dispatch/desk';
-import type { CosignReceiptV1 } from '../../../core/review/cosign';
-import { CosignLiveError, readLiveCosignProposal } from '../../../effects/board/acceptance-gate/cosign-live';
+import { cosignSubjectDigest, type CosignActorV1, type CosignReceiptV1 } from '../../../core/review/cosign';
+import { CosignLiveError, readLiveCosignProposal, type LiveCosignProposalV1 } from '../../../effects/board/acceptance-gate/cosign-live';
 import { withReviewLock, worktreeAt } from '../../../effects/board/acceptance-gate/review';
 import { agyReviewSource } from '../../../effects/board/agy-review-session';
+import { mailboxClientRequestAsync } from '../../../effects/board/mailbox-client';
+import {
+  COSIGN_READ_EXIT, COSIGN_START_EXIT, decodeMailboxCosignReply,
+  type BoardCosignAnswerV1, type BoardCosignErrorCode, type HostCosignResultV1, type MailboxCosignCaller, type MailboxCosignRequest,
+} from '../../../effects/board/mailbox-cosign';
 import { collectCosign, CosignSeatWorkingError, replayCosign, type CosignReplayInput } from '../../../effects/review/cosign-collect';
+import { readSupervisorCosignInitiator } from '../../../effects/review/cosign-initiator';
 import { CosignPrepareError, verifyCosignInput } from '../../../effects/review/cosign-prepare';
-import { CosignStoreError, readCosignLaunch, type CosignLaunchV1 } from '../../../effects/review/cosign-store';
+import { replayScopeCosign } from '../../../effects/review/cosign-scope';
+import { CosignStoreError, readCosignLaunch, type CosignLaunchV1, type CosignResultState } from '../../../effects/review/cosign-store';
 import { collectCombinedReview } from '../../../effects/review/review-collect';
 import { ReviewPublishError, type ReviewPublishErrorCode } from '../../../effects/review/review-publish';
+import { seatMailboxKey } from '../../../effects/seat-mailbox-key';
 import { HerdrCoreError, hcGet, type HcTerminal, type HerdrCoreErrorReason } from '../../../effects/terminal/herdr-core';
 import { isHcAddress, RH_LABEL } from '../../../effects/terminal/herdr-labels';
 import { declareCommandEnvironment } from '../../installer/command-environment';
@@ -21,25 +30,26 @@ import { registerCommandOutput } from './command-output';
 import { BoardCosignError, runBoardCosign, verifyBoardCosignInitiator, type BoardCosignResultV1 } from './cosign-run';
 import { CosignStartError } from './cosign-start';
 
+export type { BoardCosignAnswerV1, BoardCosignErrorCode, HostCosignResultV1 } from '../../../effects/board/mailbox-cosign';
+
 export const BOARD_COSIGN_OUTPUT = {
   fields: ['pr', 'status', 'mode', 'seat', 'terminal', 'request_id', 'subject_sha256', 'review', 'seat_close'],
   max_text_lines: 1, max_bytes: 1024,
 } as const;
-const USAGE = 'Usage: rh board cosign --parent <n> --pr <n> --decision <same-pr-comment-url> [--collect <terminal> | --status] [--json]\n';
 
-/** Every value is a closed code, an identifier of this repository or a short terminal address. */
-export interface BoardCosignAnswerV1 {
-  readonly pr: number;
-  readonly status: BoardCosignResultV1['status'] | 'missing' | 'in_progress' | CosignReceiptV1['answer']['verdict'];
-  readonly mode: BoardCosignResultV1['mode'] | null;
-  readonly seat: CosignLaunchV1['seat'] | null;
-  readonly terminal: string | null;
-  readonly request_id: string | null;
-  readonly subject_sha256: string | null;
-  /** Combined collection reports publication separately from the cosign verdict. */
-  readonly review: 'published' | ReviewPublishErrorCode | `hc_${HerdrCoreErrorReason}` | null;
-  readonly seat_close: 'closed' | 'kept' | null;
-}
+// Check both directions here. The board transport cannot import the review or CLI producers.
+type Difference<A, B> = Exclude<A, B> | Exclude<B, A>;
+type AssertNever<T extends never> = T;
+type CosignCodeDrift = AssertNever<
+  | Difference<(typeof BOARD_COSIGN_OUTPUT.fields)[number], keyof BoardCosignAnswerV1>
+  | Difference<BoardCosignErrorCode, ReturnType<typeof errorCode>>
+  | Difference<keyof typeof COSIGN_START_EXIT, BoardCosignResultV1['status']>
+  | Difference<keyof typeof COSIGN_READ_EXIT, CosignReceiptV1['answer']['verdict'] | Exclude<CosignResultState['status'], 'completed'>>
+  | Difference<BoardCosignAnswerV1['seat'], CosignLaunchV1['seat'] | null>
+  | Difference<BoardCosignAnswerV1['review'], 'published' | ReviewPublishErrorCode | `hc_${HerdrCoreErrorReason}` | null>
+>;
+
+const USAGE = 'Usage: rh board cosign --parent <n> --pr <n> --decision <same-pr-comment-url> [--collect <terminal> | --status] [--json]\n';
 
 interface Target {
   readonly repo_root: string;
@@ -48,9 +58,27 @@ interface Target {
   readonly decision_url: string;
 }
 
-interface Answer {
-  readonly answer: BoardCosignAnswerV1;
-  readonly exit: number;
+type Answer = Omit<Extract<HostCosignResultV1, { kind: 'answer' }>, 'kind'>;
+
+export interface HostCosignInput {
+  readonly request: MailboxCosignRequest;
+  /** The mailbox assignment that authenticated the request. No request field can name a caller. */
+  readonly caller: MailboxCosignCaller;
+  /** The registered checkout of the caller's repository. */
+  readonly repo_root: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly host: BoardHostPortsV1;
+  /** Throws after the caller's assignment is revoked or its connection ends. */
+  readonly assertCurrent: () => void;
+}
+
+/** One authenticated read or collection in the Supervisor. */
+interface Operation extends Target {
+  readonly repository_id: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly host: BoardHostPortsV1;
+  /** Read the live proposal and the caller again. Throws unless both still match the request. */
+  readonly current: () => LiveCosignProposalV1;
 }
 
 export function renderBoardCosign(result: BoardCosignAnswerV1, json: boolean): string {
@@ -71,11 +99,11 @@ function refuse(error: string, message: string): void {
 }
 
 /** These classes carry closed codes. The message of any error can hold a path, a model name or comment text. */
-function errorCode(error: unknown, fallback: string): string {
-  if (error instanceof HerdrCoreError) return `hc_${error.reason}`;
-  return error instanceof BoardCosignError || error instanceof CosignLiveError || error instanceof CosignProposalError
-    || error instanceof CosignPrepareError || error instanceof CosignStoreError || error instanceof CosignStartError
-    ? error.code : fallback;
+function errorCode(error: unknown, starts: boolean) {
+  if (error instanceof HerdrCoreError) return `hc_${error.reason}` as const;
+  if (error instanceof BoardCosignError || error instanceof CosignLiveError || error instanceof CosignProposalError
+    || error instanceof CosignPrepareError || error instanceof CosignStoreError || error instanceof CosignStartError) return error.code;
+  return starts ? 'cosign_start_refused' : 'cosign_unverified';
 }
 
 function answered(pr: number, launch: CosignLaunchV1 | null, status: BoardCosignAnswerV1['status'],
@@ -87,35 +115,41 @@ function answered(pr: number, launch: CosignLaunchV1 | null, status: BoardCosign
   };
 }
 
-const verdictExit = (status: BoardCosignAnswerV1['status']) => status === 'COSIGNED' ? 0 : 4;
-
-/** Resolve the proposal on the live head, then its reservation. Null when this exact proposal has no launch. */
-function readReserved(target: Target, repositoryId: string, env: NodeJS.ProcessEnv): { readonly launch: CosignLaunchV1; readonly replay: CosignReplayInput } | null {
-  const live = readLiveCosignProposal(target);
-  if (live.repository_id !== repositoryId) throw new BoardCosignError('repository_mismatch');
-  const launch = readCosignLaunch(env, live.proposal.subject);
+/** Resolve the pinned proposal on the live head, then its reservation. Null when this exact proposal has no launch. */
+function readReserved(operation: Operation): { readonly launch: CosignLaunchV1; readonly replay: CosignReplayInput } | null {
+  const { env, parent } = operation;
+  const { proposal, head_ref, head_sha } = operation.current();
+  const launch = readCosignLaunch(env, proposal.subject);
   if (launch === null) return null;
-  if (launch.parent !== target.parent) throw new BoardCosignError('parent_mismatch');
-  const worktree = worktreeAt(target, live.head_ref, live.head_sha);
+  if (launch.parent !== parent) throw new BoardCosignError('parent_mismatch');
+  const worktree = worktreeAt(operation, head_ref, head_sha);
   if ('refusal' in worktree) throw new BoardCosignError('worktree_unverified');
-  return { launch, replay: { env, parent: target.parent, worktree: worktree.path, proposal: live.proposal } };
+  return { launch, replay: { env, parent, worktree: worktree.path, proposal } };
 }
 
-function readStatus(target: Target, repositoryId: string, env: NodeJS.ProcessEnv): Answer {
-  const reserved = readReserved(target, repositoryId, env);
+function readStatus(operation: Operation): Answer {
+  const reserved = readReserved(operation);
   const result = reserved === null ? { status: 'missing' } as const : replayCosign(reserved.replay);
   // Replay checks the private input only when it has a receipt to verify.
   if (reserved && result.status === 'in_progress') verifyCosignInput(reserved.replay.worktree, reserved.launch.request, reserved.replay.proposal);
   const status = result.status === 'completed' ? result.receipt.answer.verdict : result.status;
-  return { answer: answered(target.pr, reserved?.launch ?? null, status), exit: verdictExit(status) };
+  return { answer: answered(operation.pr, reserved?.launch ?? null, status), exit: COSIGN_READ_EXIT[status] };
+}
+
+/** A review start asks this while it holds the review lock, so this read takes no lock. */
+function readScope(operation: Operation): HostCosignResultV1 {
+  const reserved = readReserved(operation);
+  const subject_sha256 = reserved && replayScopeCosign(reserved.replay);
+  return subject_sha256 ? { kind: 'scope', subject_sha256 } : { kind: 'refused', code: 'cosign_unverified' };
 }
 
 /**
  * Close the collected standalone seat through the slot-aware port. A combined seat closes after its review publishes.
  * The verdict is already recorded, so a failure here only keeps the seat. A later explicit collection can close it.
  */
-function closeStandaloneSeat(host: BoardHostPortsV1, env: NodeJS.ProcessEnv, address: string, { request, launch }: CosignLaunchV1, collected: HcTerminal | null): 'closed' | 'kept' {
+function closeStandaloneSeat({ host, env, current }: Operation, address: string, { request, launch }: CosignLaunchV1, collected: HcTerminal | null): 'closed' | 'kept' {
   try {
+    current();
     // The port closes only an address that this listing bound to the repository.
     if (host.seatTerminals(request.subject.repository_id).status !== 'observed') return 'kept';
     const now = hcGet(address, { env });
@@ -138,10 +172,11 @@ function canResumeReview(address: string, env: NodeJS.ProcessEnv): boolean {
   }
 }
 
-async function collect(target: Target, repositoryId: string, address: string, host: BoardHostPortsV1, env: NodeJS.ProcessEnv): Promise<Answer> {
-  const result = await withReviewLock(repositoryId, async (lock): Promise<Answer> => {
-    const reserved = readReserved(target, repositoryId, env);
-    if (reserved === null) return { answer: answered(target.pr, null, 'missing'), exit: 4 };
+async function collect(operation: Operation, address: string): Promise<Answer> {
+  const { repo_root, repository_id, pr, env, host, current } = operation;
+  const result = await withReviewLock(repository_id, async (lock): Promise<Answer> => {
+    const reserved = readReserved(operation);
+    if (reserved === null) return { answer: answered(pr, null, 'missing'), exit: COSIGN_READ_EXIT.missing };
     const { launch, replay } = reserved;
     const recorded = replayCosign(replay);
     lock.assertOwned();
@@ -154,24 +189,31 @@ async function collect(target: Target, repositoryId: string, address: string, ho
         receipt = collectCosign({ ...replay, terminalAddress: address, terminal: collected });
       } catch (error) {
         if (recorded.status !== 'in_progress' || !(error instanceof CosignSeatWorkingError)) throw error;
-        return { answer: answered(target.pr, launch, 'in_progress', { terminal: address }), exit: 4 };
+        return { answer: answered(pr, launch, 'in_progress', { terminal: address }), exit: COSIGN_READ_EXIT.in_progress };
       }
     }
     const { verdict } = receipt.answer;
     if (launch.request.review.mode === 'standalone') {
-      const seat_close = closeStandaloneSeat(host, env, address, launch, collected);
-      return { answer: answered(target.pr, launch, verdict, { terminal: address, seat_close }), exit: verdictExit(verdict) };
+      const seat_close = closeStandaloneSeat(operation, address, launch, collected);
+      return { answer: answered(pr, launch, verdict, { terminal: address, seat_close }), exit: COSIGN_READ_EXIT[verdict] };
     }
     // The cosign is recorded. A failed publication must not hide its verdict, and the verdict must not hide the failure.
     if (recorded.status === 'completed' && !canResumeReview(address, env)) {
-      return { answer: answered(target.pr, launch, verdict, { terminal: address, review: 'review_publish_unknown' }), exit: 5 };
+      return { answer: answered(pr, launch, verdict, { terminal: address, review: 'review_publish_unknown' }), exit: 5 };
     }
+    // A changed proposal or caller refuses here, before anything posts. The recorded cosign stays readable.
+    current();
+    // The review is public when its seat closes, so a later change only keeps the seat.
+    const closing: BoardHostPortsV1 = { ...host, closeTerminal(terminal) {
+      try { current(); } catch { return { status: 'unavailable', reason: 'caller_unverified' }; }
+      return host.closeTerminal(terminal);
+    } };
     try {
       lock.assertOwned();
-      const { review } = collectCombinedReview({ repoRoot: target.repo_root, prNumber: target.pr, seat: address, env }, replay, agyReviewSource, host);
+      const { review } = collectCombinedReview({ repoRoot: repo_root, prNumber: pr, seat: address, env }, replay, agyReviewSource, closing);
       return {
-        answer: answered(target.pr, launch, verdict, { terminal: address, review: 'published', seat_close: review.seat_close.outcome }),
-        exit: verdictExit(verdict),
+        answer: answered(pr, launch, verdict, { terminal: address, review: 'published', seat_close: review.seat_close.outcome }),
+        exit: COSIGN_READ_EXIT[verdict],
       };
     } catch (error) {
       let review: BoardCosignAnswerV1['review'] = 'review_publish_unknown';
@@ -185,19 +227,90 @@ async function collect(target: Target, repositoryId: string, address: string, ho
         review = `hc_${error.reason}`;
         exit = 1;
       }
-      return { answer: answered(target.pr, launch, verdict, { terminal: address, review, seat_close: 'kept' }), exit };
+      return { answer: answered(pr, launch, verdict, { terminal: address, review, seat_close: 'kept' }), exit };
     }
   }, env);
   if (result === null) throw new BoardCosignError('review_lock_held');
   return result;
 }
 
-async function start(target: Target, host: BoardHostPortsV1, env: NodeJS.ProcessEnv): Promise<Answer> {
-  const { mode, seat, terminal, request_id, subject_sha256, status } = await runBoardCosign({ ...target, env, host });
-  return {
-    answer: { pr: target.pr, status, mode, seat, terminal, request_id, subject_sha256, review: null, seat_close: null },
-    exit: status === 'submitted' ? 0 : status === 'launch_unknown' ? 5 : 1,
+/**
+ * The one implementation of every cosign action. It runs in the Supervisor for a caller that the mailbox authenticated,
+ * and it returns only closed codes: no error text, path, native session or receipt leaves it.
+ */
+export async function runHostCosign({ request, caller, repo_root, env, host, assertCurrent }: HostCosignInput): Promise<HostCosignResultV1> {
+  const { parent, pr, decision_url, head_sha, subject_sha256 } = request;
+  const { repository_id } = caller;
+  const target: Target = { repo_root, parent, pr, decision_url };
+  const verifyCaller = (): { readonly repository_id: string; readonly initiator: CosignActorV1 } => {
+    try {
+      assertCurrent();
+      const initiator = readSupervisorCosignInitiator(caller, repo_root, env);
+      // The native read takes time, and a revocation during it must stop the next effect.
+      assertCurrent();
+      return { repository_id, initiator };
+    } catch {
+      throw new BoardCosignError('caller_unverified');
+    }
   };
+  try {
+    if (request.action === 'start') {
+      // The runner checks the pinned subject and the caller again inside its lock. The digest covers the head.
+      const { mode, seat, terminal, request_id, subject_sha256: subject, status } = await runBoardCosign({
+        ...target, env, host, verifyCaller, expectedSubject: subject_sha256,
+      });
+      return {
+        kind: 'answer', exit: COSIGN_START_EXIT[status],
+        answer: { pr, status, mode, seat, terminal, request_id, subject_sha256: subject, review: null, seat_close: null },
+      };
+    }
+    const verified = verifyCaller();
+    const operation: Operation = {
+      ...target, repository_id, env, host,
+      current() {
+        // The GitHub reads use the service environment of the operation.
+        const live = readLiveCosignProposal(operation);
+        if (live.repository_id !== repository_id) throw new BoardCosignError('repository_mismatch');
+        if (live.head_sha !== head_sha || cosignSubjectDigest(live.proposal.subject) !== subject_sha256) {
+          throw new CosignLiveError('pull_request_changed');
+        }
+        if (!isDeepStrictEqual(verifyCaller(), verified)) throw new BoardCosignError('caller_unverified');
+        return live;
+      },
+    };
+    if (request.action === 'scope') return readScope(operation);
+    return { kind: 'answer', ...(request.action === 'collect' ? await collect(operation, request.terminal) : readStatus(operation)) };
+  } catch (error) {
+    return { kind: 'refused', code: errorCode(error, request.action === 'start') };
+  }
+}
+
+/** A start can open two seats and a collection can publish a review, so the mailbox default of 3 seconds is too short. */
+const SERVICE_TIMEOUT_MS = 15 * 60_000;
+const SERVICE_ERRORS = [
+  'mailbox_daemon_unavailable', 'mailbox_client_timeout', 'mailbox_client_failed',
+  'mail_caller_unbound', 'mail_scope_denied', 'mail_request_invalid', 'mail_service_error',
+] as const;
+
+/** The Supervisor gave no usable answer. Only an unreachable service or an invalid request proves that nothing ran. */
+class CosignServiceError extends Error {
+  constructor(readonly code: (typeof SERVICE_ERRORS)[number]) {
+    super(code);
+  }
+  get uncertain(): boolean {
+    return this.code !== 'mailbox_daemon_unavailable' && this.code !== 'mail_request_invalid';
+  }
+}
+
+/** The only path of a seat to a cosign action. It has no local fallback. */
+async function requestHostCosign(env: NodeJS.ProcessEnv, request: MailboxCosignRequest) {
+  const key = seatMailboxKey();
+  if (!key) throw new BoardCosignError('caller_unverified');
+  const response = await mailboxClientRequestAsync(env, key, { op: 'board_cosign', ...request }, { timeoutMs: SERVICE_TIMEOUT_MS });
+  if (!response.ok) throw new CosignServiceError(SERVICE_ERRORS.find(code => code === response.error) ?? 'mailbox_client_failed');
+  const reply = decodeMailboxCosignReply(request, response.result);
+  if (!reply || reply.kind === 'scope') throw new CosignServiceError('mailbox_client_failed');
+  return reply;
 }
 
 interface CosignOptions extends BoardOptions {
@@ -207,7 +320,7 @@ interface CosignOptions extends BoardOptions {
   readonly status?: boolean;
 }
 
-async function run(command: Command, host: BoardHostPortsV1): Promise<void> {
+async function run(command: Command): Promise<void> {
   const { pr, decision, collect: address, status, json, ...board } = command.optsWithGlobals<CosignOptions>();
   let parent: number;
   try { parent = parentNumber(board); }
@@ -217,22 +330,28 @@ async function run(command: Command, host: BoardHostPortsV1): Promise<void> {
   }
   const env = process.env;
   const starts = address === undefined && status !== true;
-  try {
-    const target: Target = { repo_root: process.cwd(), parent, pr, decision_url: decision };
-    let result: Answer;
-    if (starts) result = await start(target, host, env);
-    else {
-      const { repository_id: repositoryId } = verifyBoardCosignInitiator({ env });
-      result = address === undefined ? readStatus(target, repositoryId, env) : await collect(target, repositoryId, address, host, env);
-    }
-    process.stdout.write(renderBoardCosign(result.answer, json === true));
-    process.exitCode = result.exit;
-  } catch (error) {
-    if (starts) refuse(errorCode(error, 'cosign_start_refused'),
-      'The cosign start was refused. Review markers or seats can exist. Read --status and inspect the pull request before any other action.');
-    else refuse(errorCode(error, 'cosign_unverified'), address === undefined
-      ? 'Could not verify this cosign. No verdict is reported.'
+  const refused = (code: BoardCosignErrorCode | CosignServiceError['code']) => refuse(code, starts
+    ? 'The cosign start was refused. Review markers or seats can exist. Read --status and inspect the pull request before any other action.'
+    : address === undefined ? 'Could not verify this cosign. No verdict is reported.'
       : 'Could not complete this collection. Read --status and inspect the pull request before any other action.');
+  try {
+    const { repository_id } = verifyBoardCosignInitiator({ env });
+    const live = readLiveCosignProposal({ repo_root: process.cwd(), parent, pr, decision_url: decision });
+    if (live.repository_id !== repository_id) throw new BoardCosignError('repository_mismatch');
+    const pinned = {
+      parent, pr, decision_url: decision, head_sha: live.head_sha, subject_sha256: cosignSubjectDigest(live.proposal.subject),
+    };
+    const reply = await requestHostCosign(env, address === undefined
+      ? { ...pinned, action: starts ? 'start' : 'status' } : { ...pinned, action: 'collect', terminal: address });
+    if (reply.kind === 'refused') return refused(reply.code);
+    process.stdout.write(renderBoardCosign(reply.answer, json === true));
+    process.exitCode = reply.exit;
+  } catch (error) {
+    const unanswered = error instanceof CosignServiceError;
+    if (unanswered && error.uncertain && status !== true) {
+      return refuse(error.code, 'The outcome of this request is unknown. Do not repeat it. Read --status and inspect the pull request before any other action.');
+    }
+    refused(unanswered ? error.code : errorCode(error, starts));
   }
 }
 
@@ -245,7 +364,8 @@ function once<T>(parse: (value: string) => T | null): (value: string, previous?:
   };
 }
 
-export function registerBoardCosign(board: Command, host: BoardHostPortsV1): void {
+/** The Supervisor supplies the host ports of every action, so this registration does not use its own. */
+export function registerBoardCosign(board: Command, _host: BoardHostPortsV1): void {
   declareCommandEnvironment(registerCommandOutput(board.command('cosign'), BOARD_COSIGN_OUTPUT), 'local')
     .description('Start one cosign of a proposed decision, or collect or read it (takes --parent and --json). Only the live orchestrator can run it. Exit 0 if submitted or COSIGNED, 4 if REJECTED or not finished, 5 if the outcome is unknown.')
     .requiredOption('--pr <number>', 'The open pull request of the decision', once((value) => {
@@ -256,5 +376,5 @@ export function registerBoardCosign(board: Command, host: BoardHostPortsV1): voi
     .option('--collect <terminal>', 'Record the answer of the finished seat in this hc terminal', once(value => isHcAddress(value) ? value : null))
     .addOption(new Option('--status', 'Verify and print the current state. Change nothing').conflicts('collect'))
     .exitOverride().configureOutput({ outputError: (_error, write) => write(USAGE) })
-    .action((_options, command: Command) => run(command, host));
+    .action((_options, command: Command) => run(command));
 }

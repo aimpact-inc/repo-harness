@@ -767,9 +767,15 @@ on one pull request. A review seat from another model family gives it. Only the
 live orchestrator on a local host can run these commands. A cosign grants no
 owner authority and replaces no required review, CI check or merge rule.
 
-The `Joint decision (orchestrator + advisor)` comment is still required. Post it
-first, with the reason, and cite it as evidence in the proposal. That comment
-clears no gate.
+For each decision kind, post the joint decision on the same pull request first.
+Start the comment with `Joint decision (orchestrator + advisor)`. Give the
+reason after the marker or on the next line. Cite that comment in `evidence`.
+For example, comment 1001 below could contain this text.
+
+> Joint decision (orchestrator + advisor): Include the parser because the new input requires it.
+
+Test results alone do not satisfy this requirement. The record grants no
+authority. A change to its text invalidates the previous answer.
 
 Write the proposal fields to a JSON file. The values in this example are
 synthetic.
@@ -785,6 +791,12 @@ synthetic.
 | `decision` | The exact decision to sign, at most 4096 characters. |
 | `scope` | 1 to 64 repository paths. For `scope_growth`, list every path that the review refusal names. A glob does not match. |
 | `evidence` | The URLs of 1 to 16 existing comments on the same pull request. A local author with write access must have written each one. |
+
+The post and its dry run check the decision, paths and cited comments. If the
+review detector finds a secret, rh refuses the proposal. It never edits the
+signed text. The complete signer document must fit in 64 KiB of UTF-8 after
+JSON and Markdown escaping. The post reserves space for a 20-digit comment ID.
+Start, collection and status check the current evidence again.
 
 The pull request must be open and ready. Its body must link an issue of the
 parent. A local worktree must hold its branch at the same head.
@@ -803,9 +815,14 @@ seat ends its turn, then run `--collect` with the same terminal. `--status`
 changes nothing. Add `--json` to a `cosign` command for the request ID and the
 subject digest.
 
+**Supervisor.** The local Supervisor runs each `cosign` command for the bound
+orchestrator. It uses the registered checkout of the bound repository and checks
+the caller and the live evidence again. If the Supervisor is absent or refuses,
+the command fails. No other path exists.
+
 **Identity.** Each `cosign` command checks the mailbox assignment and the current
-session of the caller. The start also compares the assignment with the GitHub
-repository of `origin`. The orchestrator must run on Claude, Codex or Pi with one
+session of the caller. The assignment must match the GitHub repository of
+`origin`. The orchestrator must run on Claude, Codex or Pi with one
 known model. Antigravity, an unknown model family and a session without a valid
 startup record are refused. The signer must use another session and another model
 family.
@@ -841,7 +858,9 @@ high-risk path. The review cannot start yet, so the cosign is standalone. A
 verified `COSIGNED` receipt clears that refusal only for the signed head and the
 listed paths. It cannot replace a missing file list or an unreadable issue. Then
 run `rh board review --parent <n> --pr <pr>`, which still starts every required
-High review. A receipt for another `kind` records the answer and changes no gate.
+High review. In a seat, that command asks the Supervisor to verify the receipt
+again. If the Supervisor cannot confirm the same decision, the refusal stays. A
+receipt for another `kind` records the answer and changes no gate.
 
 **Rejection.** `REJECTED` refuses the decision. It is not a code review `FAIL`,
 adds no finding and uses no review round.

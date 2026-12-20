@@ -6,6 +6,7 @@ import { isNonNullGitOid } from '../evidence/git-oid';
 import { isRecord } from '../evidence/is-record';
 import { sha256Prefixed } from '../evidence/sha256';
 import { SHA256_PREFIXED_PATTERN } from '../evidence/sha256-pattern';
+import type { CosignReviewV1 } from './cosign-mode';
 import { modelFamily } from './model-family';
 import { SESSION_LOG_HOSTS, type SessionLogHost } from './session-log';
 
@@ -32,10 +33,6 @@ export interface CosignActorV1 {
   readonly harness: SessionLogHost;
   readonly actual_model: string;
 }
-
-export type CosignReviewV1 =
-  | { readonly mode: 'standalone' }
-  | { readonly mode: 'combined'; readonly review_started: boolean; readonly writer_model: string };
 
 export interface CosignRequestV1 {
   readonly protocol: 1;

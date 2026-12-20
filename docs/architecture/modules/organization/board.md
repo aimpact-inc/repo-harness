@@ -267,9 +267,18 @@ Do not repeat the work. See [ADR-0008](../../../adr/ADR-0008-seat-mailbox-superv
 
 `rh board post cosign-proposal` checks the target PR and its evidence before
 posting a proposal. The comment starts no seat. Only a live local orchestrator
-can start, collect or inspect a decision with `rh board cosign`. The CLI checks
-the Supervisor assignment and the current native turn. It takes the repository
-review lock for start and collection.
+can start, collect or inspect a decision with `rh board cosign`.
+
+The local Supervisor runs the command. The seat sends one `board_cosign` request
+over its mailbox connection. `src/effects/board/mailbox-cosign.ts` defines the
+request and the port. The mailbox service accepts it only from the current
+orchestrator binding of the bound repository. A trusted worker finds the
+registered checkout, authenticates the native caller and calls
+`src/cli/commands/board/cosign.ts#runHostCosign`. That function checks the caller
+and the subject digest before any effect. It takes the repository review lock for
+start and collection. The reply is a bounded answer, a subject digest or a closed
+refusal code. See
+[ADR-0008](../../../adr/ADR-0008-seat-mailbox-supervisor.md#cosign-requests).
 
 `src/effects/board/acceptance-gate/cosign-live.ts#readLiveCosignProposal`
 checks the checkout origin against the GitHub repository name and numeric ID.
@@ -292,6 +301,8 @@ Manual and supervised review both use
 `src/effects/review/cosign-scope.ts#readScopeCosign`. Only a verified
 standalone `COSIGNED` result for `scope_growth` can cover unlisted high-risk
 paths. The scope must name every such path, including rename sources.
+In a seat, the reader asks the Supervisor to replay the decision and requires the
+exact subject digest. Any other reply keeps the refusal.
 Missing file, policy or linked issue evidence still blocks the review.
 A decision cannot waive a review row, change merge policy or grant owner authority.
 

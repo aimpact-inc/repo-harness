@@ -4,21 +4,27 @@ import { pathHighHits, pathHighTierHits } from './hazards';
 import { planRefusal, prHasCommentHold, requiredCheckDetail } from './merge';
 import { boardPullRequestReviewRule } from './review-rules';
 import { protectedPathMatches } from '../../publication/required-check-coverage';
-import type { CosignReceiptV1 } from '../../review/cosign';
+import type { CosignReceiptV1, CosignSubjectV1 } from '../../review/cosign';
 import { commentId } from '../protocol-comments';
 
 export type ReviewSkipReason = 'not_open' | 'draft' | 'ci_not_green' | 'accepted' | 'acceptance_unknown' | 'scope_growth' | 'started' | 'launch_circuit_broken' | 'writer_family_unknown' | 'review_family_unavailable' | 'plan_hold' | 'plan_unavailable' | 'merge_hold' | 'review_round_cap';
 
 type ScopeViolation = { readonly path: string; readonly signals: readonly string[] };
 
+/** The effects reader verifies the live subject and standalone receipt before it supplies these fields. */
+export type VerifiedScopeCosign = {
+  readonly request: { readonly subject: CosignSubjectV1 };
+  readonly answer: { readonly verdict: CosignReceiptV1['answer']['verdict'] };
+};
+
 function scopeCosignCovers(
   board: BoardV1,
   pr: BoardPullRequestV1,
-  receipt: CosignReceiptV1 | undefined,
+  cosign: VerifiedScopeCosign | undefined,
   violations: readonly ScopeViolation[],
 ): boolean {
-  if (receipt?.answer.verdict !== 'COSIGNED') return false;
-  const { subject } = receipt.request;
+  if (cosign?.answer.verdict !== 'COSIGNED') return false;
+  const { subject } = cosign.request;
   if (subject.kind !== 'scope_growth' || subject.pr !== pr.number || subject.head_sha !== pr.head_sha) return false;
 
   // The board names the repository. The attested proposal binds that name in its canonical PR URL.
@@ -32,7 +38,7 @@ function scopeCosignCovers(
 export function checkScopeGrowth(
   board: BoardV1,
   pr: BoardPullRequestV1,
-  receipt?: CosignReceiptV1,
+  cosign?: VerifiedScopeCosign,
 ): { readonly reason: ReviewSkipReason; readonly detail: string } | null {
   if (pr.files === null) {
     return { reason: 'scope_growth', detail: 'PR file list is incomplete, so high-risk path boundaries cannot be verified' };
@@ -79,7 +85,7 @@ export function checkScopeGrowth(
     }
   }
 
-  if (violations.length === 0 || scopeCosignCovers(board, pr, receipt, violations)) return null;
+  if (violations.length === 0 || scopeCosignCovers(board, pr, cosign, violations)) return null;
 
   const summary = violations
     .map(v => `unlisted high-risk path ${v.path} (${v.signals.join(', ')})`)

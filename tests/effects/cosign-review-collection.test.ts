@@ -40,12 +40,14 @@ const parent = 10;
 const model = 'claude-opus-4-6';
 const start = { seat: 'gatekeeper', reviewer_family: 'anthropic', delta_from: null } as const;
 
+const citedEvidence = (proof: string) => `Joint decision (orchestrator + advisor): Include the requested scope.\n${proof}`;
+
 function live(head_sha: string, proof = 'Tests passed.') {
   const comment = (id: number, body: string) => ({
     url: `https://github.com/${REPOSITORY}/pull/${PR}#issuecomment-${id}`, body,
     created_at: '2026-12-20T00:00:00Z', author_association: 'MEMBER', performed_via_github_app: null,
   });
-  const evidence = comment(2, proof);
+  const evidence = comment(2, citedEvidence(proof));
   const decision = comment(1, serializeCosignProposal({
     head_sha, kind: 'scope_growth', decision: 'Include the parser.', scope: ['src/parser.ts'], evidence: [evidence.url],
   }));

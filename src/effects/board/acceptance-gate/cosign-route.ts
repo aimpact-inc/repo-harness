@@ -7,7 +7,8 @@ import {
   effectiveGatekeeper, reviewSeatRoute, seatSubstitution, type SeatAccountQuotas, type SeatRouteV1,
 } from '../../../core/board/seats-dispatch/seat-routing';
 import { isReviewSeat, SEAT_IDS, seatHostId, unavailablePiSeat, type SeatConfigV1 } from '../../../core/board/seats-settings';
-import { cosignFamilyBlock, type CosignActorV1, type CosignReviewV1 } from '../../../core/review/cosign';
+import { cosignFamilyBlock, type CosignActorV1 } from '../../../core/review/cosign';
+import type { CosignReviewV1 } from '../../../core/review/cosign-mode';
 import { isReviewRuntimeId } from '../../../core/review/review-runtimes';
 import type { SeatsConfiguration } from '../seats-dispatch/seats-configuration';
 

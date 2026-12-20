@@ -12,7 +12,7 @@ import { canonicalize } from '../../src/core/evidence/canonical-json';
 import { redactMcpText } from '../../src/cli/mcp/redaction';
 import { reviewPacket } from '../../src/core/board/acceptance-gate/review';
 import { extractIssueReviewSections, renderReviewInputDocument, reviewInputRelativePath } from '../../src/core/board/acceptance-gate/review-input';
-import { redactReviewInputText } from '../../src/core/board/redaction';
+import { redactReviewInputText } from '../../src/core/security/review-input-redaction';
 import { containsSecret, replaceSecrets } from '../../src/core/security/secret-patterns';
 import { applyRedactionSpans } from '../../src/core/security/secret-text-utils';
 import { MODULE_DOC, MODULE_FLOW, MODULE_ID, MODULE_NODE, fixtureCommit, fixtureGit, fixtureWrite, fixtureYaml, moduleRepository, projectionCheckResult } from '../helpers/module-repository';

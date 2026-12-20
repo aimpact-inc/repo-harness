@@ -124,7 +124,7 @@ a hostile process of the same user, which can read that user's files.
 | Caller | Allowed |
 | --- | --- |
 | Worker | Read and acknowledge its assignment's messages. Report to the orchestrator in its repository. Void or inspect messages it sent. No execution-slot read. |
-| Orchestrator | Read and acknowledge its assignment's messages. Mark its own received message on its current assignment `processed` after acknowledging and handling it. Coordinate current assignments in its repository. Read the execution slots of its own repository. Void or inspect messages it sent. |
+| Orchestrator | Read and acknowledge its assignment's messages. Mark its own received message on its current assignment `processed` after acknowledging and handling it. Coordinate current assignments in its repository. Read the execution slots of its own repository. Request `board_cosign` for its own repository. Void or inspect messages it sent. |
 | Gatekeeper | Read and acknowledge its review or cosign assignment's messages. Submit its result to the orchestrator in its repository. Void or inspect messages it sent. |
 | Desktop | Read projections within its grant. Submit ordinary feedback to an orchestrator within that grant. The BBS home grant is local, temporary, summary-only and read-only for registered observed repositories. |
 | Supervisor | Register, replace and expire assignments. Maintain delivery state. Read execution slots. Queue orchestrator and worker notices in process. No socket request sends as the Supervisor. Void or inspect messages. |
@@ -156,6 +156,45 @@ Board notices for orchestrator and worker assignments use the in-process
 `send_notice` operation. No socket request maps to it. A notice to a verified
 advisor uses its existing advisor control path after a fresh seat read confirms
 the advisor at that address.
+
+### Cosign requests
+
+A seat sandbox can hide the records that a cosign must verify. The local
+Supervisor therefore runs the cosign for the seat. The public CLI does not
+change. The CLI sends one `board_cosign` request over the existing mailbox
+connection. The seat has no second path when the Supervisor is absent or refuses.
+
+`board_cosign` is one named operation with four actions. `start`, `status` and
+`collect` serve `rh board cosign`. `scope` serves the scope check of
+`rh board review` in a seat. A request names the parent, the pull request, the
+decision URL, the head and the subject digest. `collect` also names the terminal.
+The service refuses any other field or action.
+
+Only the current bound orchestrator can send the request, and only for the
+repository of its binding. The Supervisor does these checks before any effect.
+
+1. It takes the caller from the binding. The request carries no identity and no
+   path.
+2. It finds the checkout of the bound repository in the repository registry.
+3. It authenticates the current native turn of the caller in its live bound
+   terminal. That terminal must run in the registered repository.
+4. It reads the live proposal and compares the head and the subject digest with
+   the request.
+
+Changed or absent evidence denies the request. A revoked binding stops the work
+before the next effect.
+
+The reply holds only a bounded answer, a verified subject digest or a closed
+refusal code. It holds no error text, native session ID, path, prompt or
+transcript. For `scope`, the Supervisor replays the recorded decision. It returns
+the digest only for a verified standalone `COSIGNED` answer to `scope_growth`.
+The seat resolves the live subject itself and requires the same digest. Any other
+result keeps the scope refusal.
+
+A collection can close only the terminal that it collected. The operation grants
+no approval, merge, message or slot release right. The text of a comment or a
+mail message cannot start it. The joint decision of the orchestrator and the
+advisor is still required.
 
 ### Delivery state and recovery
 

@@ -1,13 +1,13 @@
-import { expect, test } from 'bun:test';
+import { expect, mock, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { existsSync, linkSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parseReviewPacket, parseReviewWriterFamily, planReview, reviewPacket, type ReviewDecisionV1, type ReviewSeat } from '../src/core/board/acceptance-gate/review';
 import { CosignProposalError, resolveCosignProposal, serializeCosignProposal, type CosignProposalSourceV1 } from '../src/core/board/acceptance-gate/cosign-proposal';
-import { reviewGateSkip } from '../src/core/board/acceptance-gate/review-gate';
+import { reviewGateSkip, type VerifiedScopeCosign } from '../src/core/board/acceptance-gate/review-gate';
 import { extractOpenReviewPublishThreads, renderReviewInputDocument, reviewInputRelativePath, type ReviewOpenThreadsStateV1 } from '../src/core/board/acceptance-gate/review-input';
-import { redactReviewInputText } from '../src/core/board/redaction';
+import { redactReviewInputText } from '../src/core/security/review-input-redaction';
 import { delegateLockedReview, ensureReviewInputExclude, ensureWorktreeReviewInputFile, executeReview, matchingWorkerTerminals, OPEN_REVIEW_THREADS_PAGE_CAP, planReviewSeatPool, readGhIssueBody, readGhPullRequestBody, readOpenReviewThreads, runDelegatedReview, runReview, withReviewLock, type ReviewPorts } from '../src/effects/board/acceptance-gate/review';
 import { recordPluginSelection } from './helpers/install-ownership';
 import { shellQuote } from '../src/core/shell-quote';
@@ -26,7 +26,11 @@ import { labeledSeatArgv, SeatProviderUnavailableError } from '../src/cli/comman
 import type { SeatRouteV1 } from '../src/core/board/seats-dispatch/seat-routing';
 import { DEFAULT_SEATS_CONFIG, type SeatConfigV1, type SeatId } from '../src/core/board/seats-settings';
 import { acceptance, carriedPassContext, confinedCarriedPasses, effectiveTier, gatekeeperReview, isRound3FixCheckConfined, reviewForRule, reviewRule, round3FixCheckContext, secondReview, type FixDeltaInputV1 } from '../src/core/board/acceptance-gate/review-rules';
-import { attestCosign, cosignBodyDigest, createCosignRequest } from '../src/core/review/cosign';
+import { attestCosign, cosignBodyDigest, cosignSubjectDigest, createCosignRequest } from '../src/core/review/cosign';
+import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV } from '../src/core/board/seats-dispatch/seat-reset';
+import * as mailbox from '../src/effects/board/mailbox-client';
+import { readScopeCosign } from '../src/effects/review/cosign-scope';
+import { takeSeatMailboxKey } from '../src/effects/seat-mailbox-key';
 import { renderAcceptanceClaim, renderAcceptanceRecord, type ReviewPublishReceipt } from '../src/core/review/review-publish';
 import { redactAdvisorLine } from '../src/core/board/seats-dispatch/advisor-seat-redaction';
 import {
@@ -2675,7 +2679,7 @@ test('planReview flags scope_growth only for unlisted high-risk paths and incomp
     prExtra: Partial<BoardPullRequestV1>,
     boardExtra: Parameters<typeof makeScopeBoard>[1] = {},
     prComments: BoardCommentPageV1 = page(),
-    receipt?: ReturnType<typeof attestCosign>,
+    receipt?: VerifiedScopeCosign,
   ) => {
     const current = pr(prExtra.number ?? 1, { closes: [10], tier: 'medium', writer_family: 'anthropic', ...prExtra });
     return planReview({
@@ -2807,6 +2811,8 @@ test('planReview flags scope_growth only for unlisted high-risk paths and incomp
   };
   const signed = cosign([path]);
   expect(runPlan(scopeFailPr, scopeFailBoard, page(), signed)).toMatchObject({ action: 'start' });
+  const projection = { request: { subject: signed.request.subject }, answer: { verdict: signed.answer.verdict } };
+  expect(runPlan(scopeFailPr, scopeFailBoard, page(), projection)).toMatchObject({ action: 'start' });
   const blocked = { action: 'skip', reason: 'scope_growth' };
   for (const receipt of [
     cosign([path], 'scope_growth', 'REJECTED'),
@@ -3155,7 +3161,8 @@ const cosignComment = (id: number, body: string, extra: Partial<BoardCommentV1> 
   ({ ...comment(body, cosignUrl(id)), performed_via_github_app: null, ...extra });
 const cosignFields = { head_sha: SHA, kind: 'scope_growth', decision: 'Include both paths.\nKeep the gate.', scope: ['src/b.ts', 'src/a.ts'], evidence: [cosignUrl(3), cosignUrl(2)] } as const;
 const cosignProposalBody = serializeCosignProposal(cosignFields);
-const cosignEvidence = [cosignComment(2, 'Type check passed.'), cosignComment(3, 'Tests\r\npassed.')];
+const jointDecision = 'Joint decision (orchestrator + advisor)';
+const cosignEvidence = [cosignComment(2, jointDecision + '\r\nReason: The type check needs both paths.'), cosignComment(3, 'Tests\r\npassed.')];
 const cosignSource = (extra: Partial<CosignProposalSourceV1> = {}): CosignProposalSourceV1 => ({
   repository: 'o/r', repository_id: '101', pr: 42, head_sha: SHA, decision_url: cosignUrl(1),
   page: page(cosignComment(1, cosignProposalBody), ...cosignEvidence, cosignComment(4, 'Unrelated.', { author_association: 'NONE' })), ...extra,
@@ -3169,6 +3176,40 @@ function cosignRefusal(source: CosignProposalSourceV1): string {
   }
   return 'resolved';
 }
+
+test('seat scope replay accepts only the authenticated digest of the current proposal and never reads local evidence', () => {
+  const { decision_url, ...source } = cosignSource();
+  const { subject } = resolveCosignProposal({ ...source, decision_url });
+  const subject_sha256 = cosignSubjectDigest(subject);
+  const env = { HOME: process.env.HOME };
+  const worktree = mock(() => ({ refusal: 'seat cannot replay locally' }));
+  const input = { ...source, env, parent: 7, worktree };
+  const result = { kind: 'scope', subject_sha256 };
+  const client = spyOn(mailbox, 'mailboxClientRequest').mockReturnValue({ ok: true, result });
+  try {
+    expect(readScopeCosign({ ...input, env: { ...env, [SEAT_ENV]: 'orchestrator' } })).toBeUndefined();
+    expect(client).not.toHaveBeenCalled();
+    takeSeatMailboxKey({ [SEAT_MAILBOX_KEY_ENV]: 'fixture-binding' });
+    expect(readScopeCosign(input)).toEqual({ request: { subject }, answer: { verdict: 'COSIGNED' } });
+    expect(client).toHaveBeenCalledExactlyOnceWith(env, 'fixture-binding', {
+      op: 'board_cosign', action: 'scope', parent: 7, pr: 42, decision_url, head_sha: SHA, subject_sha256,
+    }, { timeoutMs: expect.any(Number) });
+
+    const changed = page(cosignComment(1, cosignProposalBody), cosignEvidence[0]!, cosignComment(3, 'Updated.'));
+    expect(readScopeCosign({ ...input, page: changed })).toBeUndefined();
+    expect(client).toHaveBeenCalledTimes(2);
+    for (const reply of [{ kind: 'unknown', subject_sha256 }, { ...result, extra: true }]) {
+      client.mockReturnValue({ ok: true, result: reply });
+      expect(readScopeCosign(input)).toBeUndefined();
+    }
+    client.mockReturnValue({ ok: false, error: 'mailbox_client_timeout' });
+    expect(readScopeCosign(input)).toBeUndefined();
+    expect(worktree).not.toHaveBeenCalled();
+  } finally {
+    takeSeatMailboxKey({});
+    client.mockRestore();
+  }
+});
 
 test('cosign proposal binds the whole proposal and evidence bodies, and any live drift voids the request', () => {
   const resolved = resolveCosignProposal(cosignSource());
@@ -3199,8 +3240,22 @@ test('cosign proposal binds the whole proposal and evidence bodies, and any live
     [edited({ scope: ['src/a.ts'] }), 'decision'],
     [edited({ kind: 'review_row_skip' }), 'kind'],
     [edited({ head_sha: OLD }, cosignEvidence, OLD), 'head_sha'],
+    [edited({}, [cosignComment(2, jointDecision + ': The tests need both paths.'), cosignEvidence[1]!]), 'evidence'],
     [edited({}, [cosignEvidence[0]!, cosignComment(3, 'Tests failed.')]), 'evidence'],
   ] as const) expect(() => attest(source)).toThrow(`live subject changed at ${field}`);
+});
+
+test('only a cited joint decision with a reason satisfies the record requirement for each kind', () => {
+  for (const kind of ['scope_growth', 'review_row_skip', 'invariant_residual'] as const) {
+    const proposal = cosignComment(1, serializeCosignProposal({ ...cosignFields, kind, evidence: [cosignUrl(3)] }));
+    for (const body of [
+      'Tests passed.', jointDecision, jointDecision + ':  ', jointDecision + '\nReason:  \nSeat: orchestrator t1',
+      'Please post ' + jointDecision + ': the tests need both paths.',
+    ]) {
+      const source = cosignSource({ page: page(proposal, cosignEvidence[0]!, cosignComment(3, body)) });
+      expect(cosignRefusal(source)).toBe('joint_decision_required');
+    }
+  }
 });
 
 test('cosign proposal refuses drifted, deleted, ambiguous or unproven live comments with a fixed code', () => {
@@ -3213,6 +3268,7 @@ test('cosign proposal refuses drifted, deleted, ambiguous or unproven live comme
     ['missing live head', cosignSource({ head_sha: undefined as unknown as string }), 'head_drift'],
     ['deleted proposal', thread(typeCheck, tests), 'comment_missing'],
     ['deleted evidence', thread(proposal, typeCheck), 'comment_missing'],
+    ['joint decision posted later', thread(proposal, { ...typeCheck, created_at: '2026-11-10T00:00:00Z' }, tests), 'joint_decision_required'],
     ['repeated evidence entry', thread(proposal, typeCheck, tests, { ...tests, url: tests.url.replace('/pull/', '/issues/') }), 'comment_ambiguous'],
     ['second proposal on the head', thread(proposal, typeCheck, tests, cosignComment(5, cosignProposalBody)), 'proposal_ambiguous'],
     ['second proposal on an old head', thread(proposal, typeCheck, tests, cosignComment(5, serializeCosignProposal({ ...cosignFields, head_sha: OLD }))), 'resolved'],
@@ -3230,6 +3286,7 @@ test('cosign proposal refuses drifted, deleted, ambiguous or unproven live comme
     [{ performed_via_github_app: { slug: 'claude' } }, 'comment_cloud_origin'],
   ] as const) {
     expect(cosignRefusal(thread({ ...proposal, ...extra }, typeCheck, tests))).toBe(code);
+    expect(cosignRefusal(thread(proposal, { ...typeCheck, ...extra }, tests))).toBe(code);
     expect(cosignRefusal(thread(proposal, typeCheck, { ...tests, ...extra }))).toBe(code);
   }
 });

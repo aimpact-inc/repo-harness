@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { resolveCosignProposal, serializeCosignProposal } from '../src/core/board/acceptance-gate/cosign-proposal';
+import { createCosignRequest } from '../src/core/review/cosign';
+import { renderCosignInput } from '../src/core/review/cosign-packet';
 import {
   BoardPostFieldsError, BoardPostRoundtripError, BoardPostSupersedesError, advisorPlanCommentUrls, checkPlanAdopts, checkPlanSupersedes, checkPostBody, decodePostFields, renderPostBody, BOARD_POST_KINDS,
 } from '../src/core/board/attention-inbox/post';
@@ -46,7 +48,7 @@ const COSIGN_FIELDS = {
 } as const;
 const evidence = {
   url: RECORD, created_at: '2026-12-20T00:00:00Z', author_association: 'MEMBER',
-  performed_via_github_app: null, body: 'The change needs both files.',
+  performed_via_github_app: null, body: 'Joint decision (orchestrator + advisor): The change needs both files.',
 };
 const cosignTarget = {
   repository: 'o/r', repository_id: '101', pr: 9, head_sha: SHA, page: { truncated: false, comments: [evidence] },
@@ -519,6 +521,43 @@ describe('runBoardPost posts through the port, and a dry run writes nothing', ()
     }
     expect(() => runBoardPost(input, run.base, {})).toThrow(BoardCollectError);
     expect(() => runBoardPost({ ...input, target: 10 }, base, {})).toThrow(BoardCollectError);
+    expect(run.calls).toEqual([]);
+  });
+
+  test('a post and a dry run refuse private or missing joint evidence without returning its text', () => {
+    const run = ports();
+    for (const [body, reason] of [
+      ['Checks passed.', 'joint_decision_required'],
+      [evidence.body + '\n\n{"demo_secret_token":"TEST_PLACEHOLDER"}', 'proposal contains private text'],
+    ] as const) {
+      const cosign_target = () => ({ ...cosignTarget, page: { truncated: false, comments: [{ ...evidence, body }] } });
+      for (const dry_run of [false, true]) {
+        const input = { kind: 'cosign-proposal', target: 9, fields: COSIGN_FIELDS, dry_run };
+        expect(() => runBoardPost(input, { ...run.base, cosign_target }, {})).toThrow(new BoardPostFieldsError(input.kind, reason));
+      }
+    }
+    expect(run.calls).toEqual([]);
+  });
+
+  test('preflight budgets the escaped signer document with the longest future comment id', () => {
+    const run = ports();
+    const input = { kind: 'cosign-proposal', target: 9, fields: COSIGN_FIELDS, dry_run: false };
+    const target = (body: string) => ({ ...cosignTarget, page: { truncated: false, comments: [{ ...evidence, body }] } });
+    const render = (body: string) => {
+      const decision = { ...evidence, url: RECORD + '0'.repeat(19), body: serializeCosignProposal(COSIGN_FIELDS) };
+      const proposal = resolveCosignProposal({ ...cosignTarget, decision_url: decision.url,
+        page: { truncated: false, comments: [decision, ...target(body).page.comments] } });
+      return renderCosignInput(createCosignRequest({
+        request_id: 'fixture', subject: proposal.subject, review: { mode: 'standalone' },
+        initiator: { session_id: 'orch', harness: 'codex', actual_model: 'gpt-6' },
+      }), proposal);
+    };
+    const sample = evidence.body + '\n' + '證\u2028`'.repeat(4000);
+    const exact = sample + 'x'.repeat(64 * 1024 - Buffer.byteLength(render(sample)));
+    expect(Buffer.byteLength(render(exact))).toBe(64 * 1024);
+    const post = (body: string, dry_run: boolean) => runBoardPost({ ...input, dry_run }, { ...run.base, cosign_target: () => target(body) }, {});
+    expect(post(exact, true).body).toBe(serializeCosignProposal(COSIGN_FIELDS));
+    for (const dry of [true, false]) expect(() => post(exact + 'x', dry)).toThrow(BoardPostFieldsError);
     expect(run.calls).toEqual([]);
   });
 

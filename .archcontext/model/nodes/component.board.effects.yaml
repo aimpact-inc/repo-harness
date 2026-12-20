@@ -11,6 +11,7 @@ responsibilities:
   - Run the mailbox service and the attention schedule of each repository in one Supervisor process.
   - Keep the BBS journals in one file that is written only under the daemon lock, and serve them only for checkouts verified against the strict registry.
   - Limit BBS reads to the current orchestrator of the repository and to temporary Desktop read grants that end with their scope.
+  - Accept a board_cosign request only from the current orchestrator binding of its own repository. Pass it to the port that the Supervisor supplies.
 source:
   include:
     - "src/effects/board/*.ts"

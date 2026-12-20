@@ -1,4 +1,4 @@
-import { redactSecretAssignments, replaceSecrets } from '../security/secret-patterns';
+import { redactSecretAssignments, replaceSecrets } from './secret-patterns';
 
 const NETRC_KEYWORDS = new Set(['machine', 'default', 'login', 'user', 'account', 'macdef', 'password']);
 const NETRC_DEFAULT_FOLLOWERS = new Set(['login', 'user', 'password', 'account', 'machine', 'macdef']);

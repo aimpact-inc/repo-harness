@@ -4,7 +4,7 @@ import { ACCEPTANCE_RECORD_HEADER, type BoardRequiredCheckV1 } from '../board-co
 import { sha256Hex } from '../../evidence/sha256';
 import { acceptanceReviewRound, isReviewThreadId } from '../../review/review-publish';
 import type { InstallProfile } from '../../skill-surface/plugin-manifest';
-import { redactReviewInputText } from '../redaction';
+import { redactReviewInputText } from '../../security/review-input-redaction';
 import {
   ACCEPTANCE_DISPOSITION_HEADER,
   parseAcceptanceDisposition,

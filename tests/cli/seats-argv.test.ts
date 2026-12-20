@@ -1696,6 +1696,29 @@ describe("rh seats argv", () => {
     }));
   });
 
+  test.each(["claude", "codex", "pi"] as const)("a %s review seat states only the reply that its cosign collector accepts", runtime => {
+    const config = { runtime, model: runtime === "pi" ? "magpie/codex/gpt-6.2-sol" : null, advisor_model: null, effort: null, tools: ["net", "read", "shell"], fleet: [] } as const;
+    const options = { repositoryId: "1", ...(runtime === "pi" ? { piHookExtension: "/tmp/ext.ts" } : {}) };
+    const ordinary = buildSeatLaunch("gatekeeper", config, "seats", [], options);
+    const standalone = buildSeatLaunch("gatekeeper", config, "seats", [], { ...options, cosign: "standalone" });
+    const combined = buildSeatLaunch("gatekeeper", config, "seats", [], { ...options, cosign: "combined" });
+    for (const launch of [standalone, combined]) {
+      // Only the instruction text may differ: the tools, sandbox and limits stay those of an ordinary review.
+      const carrier = (text: string) => runtime === "codex" ? `developer_instructions=${JSON.stringify(text)}` : text;
+      expect(launch.argv).toEqual(ordinary.argv.map(arg => arg === carrier(ordinary.brief) ? carrier(launch.brief) : arg));
+      expect(launch.argv).toContain(carrier(launch.brief));
+      expect(launch.limits).toEqual(ordinary.limits);
+      expect(launch.brief).not.toContain("Report the verdict first");
+      expect(launch.brief).not.toContain("as your last line");
+      expect(launch.brief).toContain("Do not edit files, commit, push, or write to GitHub.");
+      expect(launch.brief.split("\n\n").slice(1)).toEqual(ordinary.brief.split("\n\n").slice(1));
+    }
+    expect(standalone.brief).toContain("Your final reply is only the COSIGN-JSON block");
+    expect(standalone.brief).not.toContain("RECEIPT-JSON");
+    expect(combined.brief).toMatch(/only two blocks: first the COSIGN-JSON block .* then the original RECEIPT-JSON block/u);
+    expect(ordinary.brief).not.toContain("COSIGN-JSON");
+  });
+
   test("Pi review seats exclude edit and write tools and report the shell path as common_commands", () => {
     for (const seat of ["gatekeeper", "reviewer"] as const) {
       withHome({ ...DEFAULT_SEATS_CONFIG, [seat]: { ...DEFAULT_SEATS_CONFIG[seat], runtime: "pi", model: null, effort: null } }, home => {

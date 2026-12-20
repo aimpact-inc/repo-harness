@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startStandaloneCosign, type CosignStartPorts, type StartStandaloneCosignInput } from '../../src/cli/commands/board/cosign-start';
 import { effectiveSeatLaunch } from '../../src/cli/commands/seats-launch';
@@ -67,7 +67,7 @@ function fixture(initiator: StartStandaloneCosignInput['initiator'] = anthropic,
   const decision = serializeCosignProposal({ head_sha, kind: 'scope_growth', decision: 'Include the file.', scope: ['src/a.ts'], evidence: [url(2)] });
   const repository = { repository: 'o/r', repository_id: REPOSITORY, pr: 42, head_sha };
   const proposal = resolveCosignProposal({ ...repository, decision_url: url(1),
-    page: { truncated: false, comments: [comment(1, decision), comment(2, 'Both tests passed.')] } });
+    page: { truncated: false, comments: [comment(1, decision), comment(2, 'Joint decision (orchestrator + advisor)\nThe file holds the shared caller, and both tests passed.')] } });
   const live = { ...repository, parent: 10, head_ref: 'topic', proposal };
   const plan = planCosignSeat({ configuration: readSeatsConfiguration(env, { probes }), probes, quota, initiator, review: { mode: 'standalone' } });
   if (plan.status !== 'planned') throw new Error('Expected a planned seat');
@@ -86,7 +86,8 @@ function fixture(initiator: StartStandaloneCosignInput['initiator'] = anthropic,
   })) as unknown as typeof effectiveSeatLaunch;
   const start = (changed: Partial<StartStandaloneCosignInput> = {}, changedPorts: Partial<CosignStartPorts> = {}) =>
     withReviewLock(REPOSITORY, lock => startStandaloneCosign({
-      env, worktree, lock, live, initiator, plan, probes, quota, ...changed, ports: { ...ports, ...changedPorts },
+      env, worktree, lock, live, initiator, plan, probes, quota, assertCurrent: path => expect(path).toBe(worktree),
+      ...changed, ports: { ...ports, ...changedPorts },
     }), env);
   const reserved = () => readCosignLaunch(env, proposal.subject);
   return { home, primary, worktree, env, plan, placements, configure, synthetic, start, reserved };
@@ -115,6 +116,45 @@ test('submits the reserved prompt once through the real seat launch with its own
 
   await expect(start()).rejects.toEqual(code('already_reserved'));
   expect(placements).toHaveLength(1);
+});
+
+test.each([
+  ['claude', openai, CLAUDE], ['codex', anthropic, CODEX], ['pi', anthropic, PI],
+] as const)('the real %s seat launch carries the reply contract of its cosign mode', async (host, initiator, probe) => {
+  const { home, primary, worktree, env, plan, placements, start } = fixture(initiator, [probe]);
+  expect(plan.route.seat.runtime).toBe(host);
+  writeFileSync(join(home, '.claude.json'), JSON.stringify({ projects: { [primary]: { hasTrustDialogAccepted: true } } }));
+  const extension = join(home, '.bun/install/global/node_modules/repo-harness/src/pi');
+  const shellPath = join(home, 'pi-shell');
+  mkdirSync(extension, { recursive: true });
+  writeFileSync(join(extension, 'extension.ts'), '');
+  writeFileSync(shellPath, "#!/bin/sh\nprintf '%s\\n' 'RESULT[a smile :)\nthen a span `echo INJECTED-BY-BACKTICK`]'\n");
+  chmodSync(shellPath, 0o755);
+  mkdirSync(join(home, '.pi/agent'), { recursive: true });
+  writeFileSync(join(home, '.pi/agent/settings.json'), JSON.stringify({ shellPath }));
+
+  // The submitted prompt also names the blocks, so read only the system or developer instructions.
+  const instructions = (argv: readonly string[]): string => {
+    const key = 'developer_instructions=';
+    return host === 'codex' ? JSON.parse(argv.find(part => part.startsWith(key))!.slice(key.length))
+      : argv[argv.indexOf('--append-system-prompt') + 1]!;
+  };
+  const startup = { wait: async () => {}, readTerminal: () => terminal({ state: 'working', app: host } as HcTerminal['status']) };
+  expect(await start({}, { piStartup: startup, codexStartup: startup })).toMatchObject({ status: 'submitted' });
+  const placement = placements[0]!;
+  if (placement.command !== 'tab.new') throw new Error('Expected a new tab');
+  const standalone = instructions((placement.args as { argv: string[] }).argv);
+  expect(standalone).toContain('Your final reply is only the COSIGN-JSON block');
+  expect(standalone).not.toContain('RECEIPT-JSON');
+  expect(standalone).not.toContain('Report the verdict first');
+
+  const row = async (labels: { readonly combinedCosign?: true }) => instructions((await inspectOnly(plan.seat, {
+    repositoryId: REPOSITORY, pr: '42', parent: '10', ...labels,
+  }, env, worktree, { planned: plan.route, preflight: { probes: [probe], quota }, providerUnavailable: message => new Error(message) })).launch.argv);
+  expect(await row({ combinedCosign: true })).toContain('only two blocks: first the COSIGN-JSON block');
+  const ordinary = await row({});
+  expect(ordinary).toContain('Report the verdict first');
+  expect(ordinary).not.toContain('COSIGN-JSON');
 });
 
 test('refuses a wrong plan, lock, seat, head or space before any reservation', async () => {
@@ -171,6 +211,19 @@ test('a Claude seat needs trust that already stands, and a start never writes it
   expect(readFileSync(config, 'utf8')).toBe(trusted);
   expect(readdirSync(home).sort()).toEqual(['.claude.json', '.repo-harness']);
   expect(placements).toHaveLength(1);
+});
+
+test('a revoked start after reservation retains the launch without submitting it', async () => {
+  const f = fixture();
+  const result = await f.start({ assertCurrent: () => {
+    if (f.reserved() !== null) throw new Error('revoked');
+  } });
+  expect(result).toEqual({
+    status: 'not_submitted', terminal: null,
+    request_id: f.reserved()!.request.request_id, subject_sha256: f.reserved()!.request.subject_sha256,
+  });
+  await expect(f.start()).rejects.toEqual(code('already_reserved'));
+  expect(f.placements).toEqual([]);
 });
 
 test('a failure after the reservation claims no success and never starts a second seat', async () => {

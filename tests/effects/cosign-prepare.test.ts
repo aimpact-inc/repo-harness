@@ -4,7 +4,8 @@ import { dirname, join } from 'node:path';
 import { resolveCosignProposal, serializeCosignProposal } from '../../src/core/board/acceptance-gate/cosign-proposal';
 import * as boardReview from '../../src/core/board/acceptance-gate/review';
 import { sha256Prefixed } from '../../src/core/evidence/sha256';
-import { createCosignRequest, type CosignReviewV1 } from '../../src/core/review/cosign';
+import { createCosignRequest } from '../../src/core/review/cosign';
+import type { CosignReviewV1 } from '../../src/core/review/cosign-mode';
 import { cosignInputRelativePath, isCosignLaunch, renderCosignInput } from '../../src/core/review/cosign-packet';
 import { prepareCosignLaunch, verifyCosignInput, type PrepareCosignLaunchInput } from '../../src/effects/review/cosign-prepare';
 import { readCosignLaunch } from '../../src/effects/review/cosign-store';
@@ -19,6 +20,7 @@ const code = (value: string) => expect.objectContaining({ code: value });
 const seatArgv = ['claude', '--model', 'opus'];
 const DECISION = 'Include the private follow-up file.';
 const EVIDENCE = 'Both focused tests passed.';
+const citedEvidence = (proof: string) => `Joint decision (orchestrator + advisor): Include the requested scope.\n${proof}`;
 
 function resolve(head_sha: string, evidence = EVIDENCE) {
   const live = (id: number, body: string) => ({
@@ -27,7 +29,7 @@ function resolve(head_sha: string, evidence = EVIDENCE) {
   const body = serializeCosignProposal({ head_sha, kind: 'scope_growth', decision: DECISION, scope: ['src/a.ts'], evidence: [url(2)] });
   return resolveCosignProposal({
     repository: 'o/r', repository_id: '101', pr: 42, head_sha, decision_url: url(1),
-    page: { truncated: false, comments: [live(1, body), live(2, evidence)] },
+    page: { truncated: false, comments: [live(1, body), live(2, citedEvidence(evidence))] },
   });
 }
 

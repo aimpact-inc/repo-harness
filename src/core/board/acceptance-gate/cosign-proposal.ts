@@ -1,6 +1,7 @@
 import { decodeReaders } from '../../evidence/decode-readers';
 import { cosignBodyDigest, validateCosignSubject, type CosignKind, type CosignSubjectV1 } from '../../review/cosign';
-import { commentId, isCloudOrigin, WRITE_ACCESS, type BoardCommentPageV1, type BoardCommentV1 } from '../protocol-comments';
+import { cosignInputRefusal, type CosignInputV1 } from '../../review/cosign-packet';
+import { commentId, isCloudOrigin, JOINT_DECISION_MARKER, WRITE_ACCESS, type BoardCommentPageV1, type BoardCommentV1 } from '../protocol-comments';
 
 const HEADER = 'repo-harness cosign proposal\n';
 const FIELDS = ['head_sha', 'kind', 'decision', 'scope', 'evidence'] as const;
@@ -9,7 +10,8 @@ const DECISION = /^(?:[^\p{Cc}\p{Cs}]|[\n\t]){1,4096}$/u;
 export type CosignProposalErrorCode =
   | 'page_truncated' | 'comment_reference_invalid' | 'comment_missing' | 'comment_ambiguous'
   | 'comment_write_access' | 'comment_provenance_unobserved' | 'comment_cloud_origin'
-  | 'proposal_malformed' | 'proposal_ambiguous' | 'head_drift' | 'subject_invalid';
+  | 'proposal_malformed' | 'proposal_ambiguous' | 'head_drift' | 'subject_invalid'
+  | 'joint_decision_required' | 'proposal_private' | 'input_too_large';
 
 /** Comment text and parser messages stay out of the error: callers may log it. */
 export class CosignProposalError extends Error {
@@ -39,11 +41,7 @@ export interface CosignProposalSourceV1 {
 
 export type CosignProposalTargetV1 = Omit<CosignProposalSourceV1, 'decision_url'>;
 
-export interface ResolvedCosignProposalV1 {
-  readonly subject: CosignSubjectV1;
-  readonly decision_text: string;
-  readonly evidence_text: readonly { readonly url: string; readonly body: string }[];
-}
+export type ResolvedCosignProposalV1 = CosignInputV1;
 
 function refuse(code: CosignProposalErrorCode): never {
   throw new CosignProposalError(code);
@@ -112,36 +110,61 @@ export function findCosignDecisionUrl(source: Omit<CosignProposalSourceV1, 'repo
   return liveComment(source, proposal.url).url;
 }
 
+/** A mention in discussion or the optional seat footer alone cannot supply the record and reason. */
+function hasJointDecision(body: string): boolean {
+  const text = body.trimStart();
+  const marker = JOINT_DECISION_MARKER.exec(text);
+  if (marker?.index !== 0) return false;
+  const tail = text.slice(marker[0].length);
+  if (!/^[:\s]/u.test(tail)) return false;
+  const reason = tail.trim().replace(/^:\s*/u, '').replace(/^Reason:\s*/iu, '');
+  return !/^Seat:/iu.test(reason) && /[\p{L}\p{N}]/u.test(reason);
+}
+
 function checkProposal(
-  source: CosignProposalTargetV1, proposal: ReturnType<typeof proposalFields>, selected: Pick<BoardCommentV1, 'url' | 'body'>,
+  source: CosignProposalTargetV1, proposal: ReturnType<typeof proposalFields>,
+  selected: Pick<BoardCommentV1, 'url' | 'body'> & Partial<Pick<BoardCommentV1, 'created_at'>>,
 ) {
   if (proposal.head_sha !== source.head_sha) refuse('head_drift');
   if (source.page.comments.some(comment => comment !== selected && isCurrentProposal(comment, source.head_sha))) refuse('proposal_ambiguous');
   const cited = proposal.evidence.map(url => liveComment(source, url));
   const reference = ({ url, body }: Pick<BoardCommentV1, 'url' | 'body'>) => ({ url, body_sha256: cosignBodyDigest(body) });
+  let subject: CosignSubjectV1;
   try {
-    const subject = validateCosignSubject({
+    subject = validateCosignSubject({
       repository_id: source.repository_id, pr: source.pr, head_sha: source.head_sha,
       kind: proposal.kind, decision: reference(selected), scope: proposal.scope, evidence: cited.map(reference),
     });
-    return { subject, cited };
   } catch { refuse('subject_invalid'); }
+
+  const bodies = new Map(cited.map(({ url, body }) => [url, body]));
+  const resolved = Object.freeze({
+    subject, decision_text: proposal.decision,
+    evidence_text: Object.freeze(subject.evidence.map(({ url }) => Object.freeze({ url, body: bodies.get(url)! }))),
+  });
+  const failure = cosignInputRefusal(resolved);
+  if (failure) refuse(failure);
+  if (!cited.some(comment => hasJointDecision(comment.body)
+    && (selected.created_at === undefined || Date.parse(comment.created_at) <= Date.parse(selected.created_at)))) {
+    refuse('joint_decision_required');
+  }
+  return resolved;
 }
 
 /** Validate a fields file against the target before writing. Preserve array order in the comment that the signer will hash. */
 export function decodeCosignProposalFields(value: unknown, source: CosignProposalTargetV1): CosignProposalV1 {
   if (source.page.truncated !== false) refuse('page_truncated');
   const proposal = proposalFields(value);
-  // GitHub assigns the id at write time. Use an unused id for validation only. No draft reference leaves this function.
+  // Budget the full 20 digits accepted by the subject validator. GitHub assigns the actual id after the post.
   const used = new Set(source.page.comments.map(comment => commentId(comment.url)));
-  let id = 1;
+  let id = 10n ** 19n;
   while (used.has(String(id))) id++;
-  const { subject, cited } = checkProposal(source, proposal, {
+  const { subject } = checkProposal(source, proposal, {
     url: `https://github.com/${source.repository}/pull/${source.pr}#issuecomment-${id}`, body: proposal.decision,
   });
   return Object.freeze({
     head_sha: subject.head_sha, kind: subject.kind, decision: proposal.decision,
-    scope: Object.freeze([...(proposal.scope as string[])]), evidence: Object.freeze(cited.map(comment => comment.url)),
+    scope: Object.freeze([...(proposal.scope as string[])]), evidence: Object.freeze([...(proposal.evidence as string[])]),
   });
 }
 
@@ -150,10 +173,5 @@ export function resolveCosignProposal(source: CosignProposalSourceV1): ResolvedC
   if (source.page.truncated !== false) refuse('page_truncated');
   const selected = liveComment(source, source.decision_url);
   const proposal = parseCosignProposal(selected.body);
-  const { subject, cited } = checkProposal(source, proposal, selected);
-  const bodies = new Map(cited.map(({ url, body }) => [url, body]));
-  return Object.freeze({
-    subject, decision_text: proposal.decision,
-    evidence_text: Object.freeze(subject.evidence.map(({ url }) => Object.freeze({ url, body: bodies.get(url)! }))),
-  });
+  return checkProposal(source, proposal, selected);
 }

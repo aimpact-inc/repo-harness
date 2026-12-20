@@ -2,32 +2,30 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { ReviewSeat } from '../../../core/board/acceptance-gate/review';
 import type { BoardHostPortsV1 } from '../../../core/board/board-contract';
+import { CODEX_TRUST_DIALOG_RECORD_ID, isCodexTrustDialogRecord } from '../../../core/board/seats-dispatch/codex-seat-startup';
 import { placedTerminalAddress } from '../../../core/board/seats-dispatch/pi-seat-startup';
-import { seatAccountQuotas } from '../../../core/board/seats-dispatch/seat-routing';
 import { isRecord } from '../../../core/evidence/is-record';
-import { createCosignRequest, type CosignActorV1, type CosignRequestV1 } from '../../../core/review/cosign';
+import { cosignSubjectDigest, createCosignRequest, type CosignActorV1, type CosignRequestV1 } from '../../../core/review/cosign';
 import { CosignLiveError, readLiveCosignProposal } from '../../../effects/board/acceptance-gate/cosign-live';
-import { planCosignSeat, type CosignSeatInput, type CosignSeatPlan } from '../../../effects/board/acceptance-gate/cosign-route';
+import { planCosignSeat, type CosignSeatPlan } from '../../../effects/board/acceptance-gate/cosign-route';
 import {
-  runReview, withReviewLock, worktreeAt,
-  type CombinedReviewCosign, type ReviewInput, type ReviewResultV1,
+  readReviewSeatPool, runReview, withReviewLock, worktreeAt,
+  type CombinedReviewCosign, type ReviewInput, type ReviewResultV1, type ReviewSeatStartupResult,
 } from '../../../effects/board/acceptance-gate/review';
 import { collectBoard } from '../../../effects/board/collect';
 import { BoardCollectError } from '../../../effects/board/collect-gh';
 import { readRepositoryId } from '../../../effects/board/github-reads';
 import { mailboxClientRequest } from '../../../effects/board/mailbox-client';
-import { readQuotaReport } from '../../../effects/board/quota';
-import { readSeatsConfigurationWithProbes } from '../../../effects/board/seats-dispatch/seats-configuration';
 import { readRecordedInstallProfile } from '../../../effects/host-config/install-state';
 import { readCosignInitiator } from '../../../effects/review/cosign-initiator';
 import { CosignPrepareError, prepareCosignLaunch } from '../../../effects/review/cosign-prepare';
-import { readScopeCosign } from '../../../effects/review/cosign-scope';
 import { readCosignLaunch, type CosignLaunchV1 } from '../../../effects/review/cosign-store';
 import { seatMailboxKey } from '../../../effects/seat-mailbox-key';
 import { executeHerdrSeatPlacement } from '../../../effects/terminal/herdr-app';
+import { hcGet } from '../../../effects/terminal/herdr-core';
 import { RemoteOnlyCommandError } from '../../installer/command-environment';
 import { seatLaunch } from '../seats';
-import { startStandaloneCosign, type CosignStartPorts, type CosignStartResultV1 } from './cosign-start';
+import { cosignStartupStatus, startStandaloneCosign, type CosignStartPorts, type CosignStartResultV1 } from './cosign-start';
 
 export interface BoardCosignInput {
   readonly repo_root: string;
@@ -36,6 +34,8 @@ export interface BoardCosignInput {
   readonly parent: number;
   readonly pr: number;
   readonly decision_url: string;
+  readonly expectedSubject: string;
+  readonly verifyCaller: () => { readonly repository_id: string; readonly initiator: CosignActorV1 };
 }
 
 export interface BoardCosignResultV1 extends CosignStartResultV1 {
@@ -60,11 +60,13 @@ export interface BoardCosignPorts {
   readonly standalonePorts?: Partial<CosignStartPorts>;
 }
 
-/** The authenticated assignment supplies the repository. The native turn supplies the actor. */
-export function verifyBoardCosignInitiator({ env }: Pick<BoardCosignInput, 'env'>): {
-  readonly repository_id: string; readonly initiator: CosignActorV1;
-} {
+function requireLocal(env: NodeJS.ProcessEnv): void {
   if (readRecordedInstallProfile(env) === 'cloud') throw new RemoteOnlyCommandError('board cosign');
+}
+
+/** Seat-side preflight only. The Supervisor verifies its own binding and native turn at start. */
+export function verifyBoardCosignInitiator({ env }: Pick<BoardCosignInput, 'env'>): ReturnType<BoardCosignInput['verifyCaller']> {
+  requireLocal(env);
   const key = seatMailboxKey();
   if (!key) throw new BoardCosignError('caller_unverified', 'mail_caller_unbound');
   try {
@@ -81,53 +83,69 @@ export function verifyBoardCosignInitiator({ env }: Pick<BoardCosignInput, 'env'
   throw new BoardCosignError('caller_unverified');
 }
 
-type Pool = Pick<CosignSeatInput, 'configuration' | 'probes' | 'quota'>;
-
-async function standalonePool(env: NodeJS.ProcessEnv, ports: BoardCosignPorts): Promise<Pool> {
-  const { configuration, probes } = readSeatsConfigurationWithProbes(env, { collectProbes: ports.reviewPorts?.probeSeatPool });
-  const { routing } = configuration.seats;
-  const report = await readQuotaReport(env, routing.exhausted_at_or_above_used, { seatsConfiguration: configuration });
-  return { configuration, probes, quota: seatAccountQuotas(report.accounts, routing) };
-}
-
 /** Only an explicit local request reaches this path. A proposal on the board cannot trigger a start. */
 export async function runBoardCosign(input: BoardCosignInput, ports: BoardCosignPorts = {}): Promise<BoardCosignResultV1> {
-  const { repo_root, env, host, parent, pr, decision_url } = input;
-  const caller = verifyBoardCosignInitiator({ env });
-  const { repository_id, initiator } = caller;
+  const { repo_root, env, host, parent, pr, decision_url, expectedSubject, verifyCaller } = input;
+  requireLocal(env);
+  const { repository_id, initiator: actor } = verifyCaller();
+  const initiator = { ...actor };
+  const confirmCaller = () => {
+    if (!isDeepStrictEqual(verifyCaller(), { repository_id, initiator })) throw new BoardCosignError('caller_unverified');
+  };
   if (!Number.isSafeInteger(parent) || parent < 1 || !Number.isSafeInteger(pr) || pr < 1 || !decision_url) {
     throw new BoardCollectError('cosign needs a local parent, pull request and decision URL');
   }
   const gh = { repo_root, env, gh_runner: ports.gh_runner };
   if (String(readRepositoryId(gh)) !== repository_id) throw new CosignLiveError('repository_unverified');
   const result = await withReviewLock(repository_id, async (lock): Promise<BoardCosignResultV1> => {
+    confirmCaller();
     const board = (ports.collectBoard ?? collectBoard)({ ...gh, host, parent });
-    const live = readLiveCosignProposal({ ...gh, parent, pr, decision_url });
-    if (live.repository_id !== repository_id || live.repository !== board.repository) throw new CosignLiveError('repository_unverified');
     const pull = board.pull_requests.find(row => row.number === pr);
     if (board.parent.number !== parent || board.parent.repository !== undefined || board.parent.state !== 'open' || !pull) {
       throw new CosignLiveError('board_unbound');
     }
-    if (pull.state !== 'open' || pull.is_draft || pull.head_ref !== live.head_ref || pull.head_sha !== live.head_sha) {
-      throw new CosignLiveError('pull_request_changed');
-    }
-    const worktree = worktreeAt({ repo_root }, live.head_ref, live.head_sha);
-    if ('refusal' in worktree) throw new CosignPrepareError('worktree_unverified');
+    const { head_ref, head_sha } = pull;
+    const readTarget = () => {
+      const live = readLiveCosignProposal({ ...gh, parent, pr, decision_url });
+      if (live.repository_id !== repository_id || live.repository !== board.repository) throw new CosignLiveError('repository_unverified');
+      if (pull.state !== 'open' || pull.is_draft || head_ref !== live.head_ref || head_sha !== live.head_sha
+        || cosignSubjectDigest(live.proposal.subject) !== expectedSubject) throw new CosignLiveError('pull_request_changed');
+      const worktree = worktreeAt({ repo_root }, head_ref, head_sha);
+      if ('refusal' in worktree) throw new CosignPrepareError('worktree_unverified');
+      return { live, worktree: worktree.path };
+    };
+    const { live, worktree } = readTarget();
     const { proposal } = live;
     if (readCosignLaunch(env, proposal.subject) !== null) throw new CosignPrepareError('already_reserved');
-    const confirmCaller = () => {
-      if (!isDeepStrictEqual(verifyBoardCosignInitiator({ env }), caller)) {
-        throw new BoardCosignError('caller_unverified');
-      }
+    const assertCurrent = (path: string) => {
+      confirmCaller();
+      if (path !== worktree || readTarget().worktree !== worktree) throw new CosignPrepareError('worktree_unverified');
+      // A live read can outlast the lock or the initiating assignment.
+      lock.assertOwned();
+      confirmCaller();
     };
+    // Restricted startup can send a key. Give its classifier a fresh observation after the live check.
+    const codexStartup = (options: CosignStartPorts['codexStartup'] = {}): CosignStartPorts['codexStartup'] => ({
+      env, ...options,
+      readTerminal(address, settings) {
+        const read = options.readTerminal ?? hcGet;
+        const terminal = read(address, settings);
+        if (!isCodexTrustDialogRecord(terminal.records?.[CODEX_TRUST_DIALOG_RECORD_ID])) return terminal;
+        assertCurrent(worktree);
+        return read(address, settings);
+      },
+    });
 
-    let pool: Pool | undefined;
+    confirmCaller();
+    const pool = await readReviewSeatPool(env, ports.reviewPorts?.probeSeatPool);
+    confirmCaller();
     let selected: { seat: ReviewSeat; request: CosignRequestV1 } | undefined;
     let reservation: CosignLaunchV1 | undefined;
     let terminal: string | null = null;
+    let startup: ReviewSeatStartupResult | null = null;
     const combinedCosign: CombinedReviewCosign = {
-      plan({ decision, routes, configuration, probes, quota, review }) {
-        pool = { configuration, probes, quota };
+      pool, assertCurrent,
+      plan({ decision, routes, review }) {
         for (const { seat } of decision.seats) {
           const plan = planCosignSeat({ ...pool, initiator, review, candidate: routes[seat] });
           if (plan.status !== 'planned' || plan.review.mode !== 'combined' || plan.seat !== seat) continue;
@@ -139,22 +157,23 @@ export async function runBoardCosign(input: BoardCosignInput, ports: BoardCosign
       },
       prepare({ start, runtime, worktreePath, seatArgv, reviewPacket }) {
         if (selected?.seat !== start.seat) throw new CosignPrepareError('seat_mismatch');
-        if (worktreePath !== worktree.path) throw new CosignPrepareError('worktree_unverified');
-        confirmCaller();
         const prepared = prepareCosignLaunch({
           env, request: selected.request, parent, proposal, seat: start.seat, host: runtime, worktreePath, seatArgv, reviewPacket,
         });
         reservation = prepared.reservation;
         return { argv: prepared.argv };
       },
+      observeStartup(status) { startup = status; },
     };
     let review: ReviewResultV1 | undefined;
     try {
+      // This unique live proposal has no reservation. It cannot supply its own scope receipt.
       review = await runReview({
-        ...gh, host, parent, pr, locked_board: { board, lock }, dry_run: false, readScopeCosign, combinedCosign,
-        launch: ports.reviewLaunch ?? ((seat, labels, cwd, route, probes) => seatLaunch(seat, labels, env, cwd, route, { probes })),
+        ...gh, host, parent, pr, locked_board: { board, lock }, dry_run: false, combinedCosign,
+        launch: ports.reviewLaunch ?? ((seat, labels, cwd, route) => seatLaunch(seat, labels, env, cwd, route, pool)),
         ports: {
           ...ports.reviewPorts,
+          codexStartup: codexStartup(ports.reviewPorts?.codexStartup),
           placePane(placement) {
             const placed = ports.reviewPorts?.placePane === undefined
               ? executeHerdrSeatPlacement(placement, { env }) : ports.reviewPorts.placePane(placement);
@@ -171,19 +190,20 @@ export async function runBoardCosign(input: BoardCosignInput, ports: BoardCosign
     }
     if (selected && reservation) {
       const { seat, request: { request_id, subject_sha256 } } = selected;
-      const submitted = terminal !== null && review?.refused.length === 0 && review.started.some(row => row.seat === seat);
-      return { mode: 'combined', seat, request_id, subject_sha256, terminal, status: submitted ? 'submitted' : 'launch_unknown' };
+      const observed = cosignStartupStatus(reservation.host, startup);
+      const completed = review?.refused.length === 0 && review.started.some(row => row.seat === seat);
+      const status = terminal === null || (observed === 'submitted' && !completed) ? 'launch_unknown' : observed;
+      return { mode: 'combined', seat, request_id, subject_sha256, terminal, status };
     }
     if (selected || !review || review.refused.length || review.started.length) {
       throw new BoardCosignError('combined_start_refused');
     }
 
-    pool ??= await standalonePool(env, ports);
     const plan = planCosignSeat({ ...pool, initiator, review: { mode: 'standalone' } });
     if (plan.status === 'refused') throw new BoardCosignError(plan.reason);
-    confirmCaller();
     const { status, request_id, subject_sha256, terminal: address } = await startStandaloneCosign({
-      env, worktree: worktree.path, lock, live, initiator, plan, probes: pool.probes, quota: pool.quota, ports: ports.standalonePorts,
+      env, worktree, lock, live, initiator, plan, probes: pool.probes, quota: pool.quota, assertCurrent,
+      ports: { ...ports.standalonePorts, codexStartup: codexStartup(ports.standalonePorts?.codexStartup) },
     });
     return { mode: 'standalone', seat: plan.seat, status, request_id, subject_sha256, terminal: address };
   }, env);

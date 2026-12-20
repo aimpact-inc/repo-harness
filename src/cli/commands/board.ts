@@ -359,7 +359,10 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
       };
       const { runMailboxDaemon } = await import('../../effects/board/mailbox-daemon');
       const { supervisorComposition } = await import('./board/supervisor');
-      await runMailboxDaemon(process.env, {}, { initial, compose: supervisorComposition(supervisorHost, attentionHost, notify) });
+      const { supervisorCosign } = await import('./board/cosign-host');
+      await runMailboxDaemon(process.env, { cosign: supervisorCosign(process.env) }, {
+        initial, compose: supervisorComposition(supervisorHost, attentionHost, notify),
+      });
     })(command.optsWithGlobals<AttentionOptions>()));
   registerAdvisorSeat(board, host);
   declareCommandEnvironment(board.command('post <kind>'), 'both')

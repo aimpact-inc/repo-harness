@@ -1,7 +1,6 @@
 import type { BoardV1 } from '../board-contract';
 import type { SeatRouteV1 } from '../seats-dispatch/seat-routing';
 import { DEFAULT_SEATS_CONFIG, isReviewSeat, SEAT_IDS, type SeatConfigV1, type SeatId } from '../seats-settings';
-import type { CosignReceiptV1 } from '../../review/cosign';
 import { REVIEW_SEVERITY_BAR } from '../../review/finding-severity';
 import { modelFamily } from '../../review/model-family';
 import { receiptSkeleton, type SeatReviewHarness } from '../../review/review-publish';
@@ -11,7 +10,7 @@ import {
   claimedRows,
   resolvedFail,
 } from './review-acceptance-predicates';
-import { checkScopeGrowth, reviewGateSkip, type ReviewSkipReason } from './review-gate';
+import { checkScopeGrowth, reviewGateSkip, type ReviewSkipReason, type VerifiedScopeCosign } from './review-gate';
 import { reviewInputRelativePath, type ReviewOpenThreadsStateV1 } from './review-input';
 import {
   acceptanceRowSeat,
@@ -84,8 +83,8 @@ export interface ReviewInputV1 {
   readonly board: BoardV1;
   /** The comments of each open pull request of the board. */
   readonly comments: ReadonlyMap<number, BoardCommentPageV1>;
-  /** Receipts verified against the live proposal and original host session for this read. */
-  readonly scope_cosigns?: ReadonlyMap<number, CosignReceiptV1>;
+  /** Scope decisions verified against the live proposal and original host session for this read. */
+  readonly scope_cosigns?: ReadonlyMap<number, VerifiedScopeCosign>;
   /** `effectiveGatekeeper`: the seat that `seats argv gatekeeper` launches now, and its route line. */
   readonly gatekeeper: SeatRouteV1;
   /** Configured `reviewer` seat; defaults to `DEFAULT_SEATS_CONFIG.reviewer`. */

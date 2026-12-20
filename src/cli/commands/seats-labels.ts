@@ -4,6 +4,7 @@ import { fileURLToPath } from 'url';
 import { SeatPaneNameError, isPaneQualifier } from '../../core/board/seats-dispatch/seat-pane-name';
 import { LAUNCH_SEAT_IDS, isCouncilSeat, isLaunchSeatId, isReviewSeat, isWorkerSeat, type LaunchSeatId } from '../../core/board/seats-settings';
 import { ORCHESTRATOR_THREAD_ID, type MailboxSeatRole } from '../../core/board/mailbox';
+import type { CosignReviewV1 } from '../../core/review/cosign-mode';
 import { shellQuote } from '../../core/shell-quote';
 import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_REPOSITORY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { githubRemoteRepository } from '../../core/board/source';
@@ -52,6 +53,8 @@ export interface SeatLabelInput {
   readonly agyReview?: AgyReviewBinding;
   /** Internal input of a standalone cosign launch: a lowercase UUID that gives the seat its own mailbox thread. */
   readonly cosignRequestId?: string;
+  /** Internal input of the one board review row that also cosigns. It keeps its ordinary review labels and thread. */
+  readonly combinedCosign?: true;
 }
 
 const POSITIVE = /^[1-9][0-9]*$/u;
@@ -92,19 +95,25 @@ export function checkOwnerException(url: string, cwd: string, env: NodeJS.Proces
 
 /** The cosign request id of a complete standalone cosign launch, or undefined for every other launch. */
 function checkedCosignRequestId(seat: LaunchSeatId, input: SeatLabelInput): string | undefined {
-  const { cosignRequestId, repositoryId, pr, parent } = input;
+  const { cosignRequestId, repositoryId, pr, parent, combinedCosign } = input;
   if (cosignRequestId === undefined) return undefined;
   const refuse = (reason: string) => new SeatsCommandError('label_value_invalid', `A standalone cosign ${reason}.`);
   if (!isReviewSeat(seat)) throw refuse('needs a gatekeeper, gatekeeper-light or reviewer seat');
   if (!isAgyReviewLaunchId(cosignRequestId)) throw refuse('request id must be a lowercase UUID');
   if (repositoryId === undefined || !POSITIVE.test(repositoryId) || pr === undefined || !POSITIVE.test(pr)) throw refuse('needs a repository id and a PR');
-  if (parent !== undefined) throw refuse('takes no parent; a review that also cosigns keeps its review labels');
+  if (parent !== undefined || combinedCosign !== undefined) throw refuse('takes no parent; a review that also cosigns keeps its review labels');
   return cosignRequestId;
+}
+
+/** What this launch asks the seat to cosign, or undefined for an ordinary launch. The seat brief states the reply from it. */
+export function seatCosignMode(seat: LaunchSeatId, input: SeatLabelInput): CosignReviewV1['mode'] | undefined {
+  if (checkedCosignRequestId(seat, input) !== undefined) return 'standalone';
+  return input.combinedCosign ? 'combined' : undefined;
 }
 
 export function seatLabels(seat: LaunchSeatId, input: SeatLabelInput): HcLabels | undefined {
   const cosign = checkedCosignRequestId(seat, input);
-  const { repositoryId, release, qualifier, ownerException, agyReview: _agyReview, cosignRequestId: _cosign, ...dispatch } = input;
+  const { repositoryId, release, qualifier, ownerException, agyReview: _agyReview, cosignRequestId: _cosign, combinedCosign: _combined, ...dispatch } = input;
   if (ownerException !== undefined) {
     ownerDecisionRepository(ownerException);
     if (repositoryId === undefined) throw new SeatsCommandError('repository_id_required', '--owner-exception needs --repository-id, so the seat label records it.');

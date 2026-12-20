@@ -48,7 +48,8 @@ function resolvePacket(evidence = proof, decision = decisionText) {
   return resolveCosignProposal({
     repository: 'o/r', repository_id, pr, head_sha, decision_url,
     page: { truncated: false, comments: [
-      live(decision_url, body), live(subject.evidence[0].url, 'Type check passed.'), live(subject.evidence[1].url, evidence),
+      live(decision_url, body), live(subject.evidence[0].url, 'Joint decision (orchestrator + advisor): The type check needs both paths.'),
+      live(subject.evidence[1].url, evidence),
     ] },
   });
 }
@@ -59,6 +60,11 @@ describe('private cosign packet', () => {
   const standalone = createCosignRequest(base);
   const review = { mode: 'combined', review_started: false, writer_model: 'gemini-4' } as const;
   const combined = createCosignRequest({ ...base, review });
+  const withProof = (body: string) => ({
+    ...proposal,
+    subject: { ...proposal.subject, evidence: [proposal.subject.evidence[0], comment(3, body)] },
+    evidence_text: [proposal.evidence_text[0], { url: proposal.subject.evidence[1].url, body }],
+  });
   const start = { seat: 'gatekeeper', reviewer_family: 'anthropic', delta_from: null } as const;
   const packet = boardReview.reviewPacket({
     action: 'start', pr: subject.pr, head_ref: 'topic', head_sha: subject.head_sha, round: 1, tier: 'high',
@@ -115,8 +121,23 @@ describe('private cosign packet', () => {
       { ...proposal, evidence_text: [first, { ...second, url: first.url }] },
       { ...proposal, evidence_text: [first, { ...second, body: 'Other evidence' }] },
     ]) expect(() => renderCosignInput(standalone, changed)).toThrow();
-    const large = resolvePacket('證'.repeat(22_000));
+    const oversized = '證'.repeat(22_000);
+    expect(() => resolvePacket(oversized)).toThrow(expect.objectContaining({ code: 'input_too_large' }));
+    const large = withProof(oversized);
     expect(() => renderCosignInput(createCosignRequest({ ...base, subject: large.subject }), large)).toThrow(/64 KiB/u);
+  });
+
+  test('even a matching request cannot render a pasted secret for either launch mode', () => {
+    for (const changed of [
+      { ...proposal, decision_text: 'password=TEST_PLACEHOLDER' },
+      { ...proposal, subject: { ...proposal.subject, scope: ['token=TEST_PLACEHOLDER'] } },
+      withProof('Checks passed.\nAuthorization: Bearer TEST_PLACEHOLDER'),
+    ]) {
+      for (const mode of [standalone.review, combined.review]) {
+        const request = createCosignRequest({ ...base, subject: changed.subject, review: mode });
+        expect(() => renderCosignInput(request, changed)).toThrow(/^cosign packet refused: proposal contains private text$/u);
+      }
+    }
   });
 
   test('preserves the trusted review and matches the whole prompt with exactly one host launch suffix', () => {

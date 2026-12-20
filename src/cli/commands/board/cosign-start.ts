@@ -8,7 +8,7 @@ import { createCosignRequest, type CosignActorV1 } from '../../../core/review/co
 import { isReviewRuntimeId, type ReviewRuntimeId } from '../../../core/review/review-runtimes';
 import type { LiveCosignProposalV1 } from '../../../effects/board/acceptance-gate/cosign-live';
 import { planCosignSeat, type CosignSeatPlan } from '../../../effects/board/acceptance-gate/cosign-route';
-import type { ReviewLockHold } from '../../../effects/board/acceptance-gate/review';
+import type { ReviewLockHold, ReviewSeatStartupResult } from '../../../effects/board/acceptance-gate/review';
 import { claudeRepositoryRefusal } from '../../../effects/board/claude-repository-trust';
 import { confirmCodexRestrictedFolderStartup, type CodexSeatStartupOptions } from '../../../effects/board/seats-dispatch/codex-seat-startup';
 import { waitForPiSeatStartup, type PiSeatStartupOptions } from '../../../effects/board/seats-dispatch/pi-seat-startup';
@@ -45,6 +45,7 @@ export interface StartStandaloneCosignInput {
   /** The root of the worktree that the caller verified at the pull request head. */
   readonly worktree: string;
   readonly lock: ReviewLockHold;
+  readonly assertCurrent: (worktreePath: string) => void;
   /** Read inside the lock. */
   readonly live: LiveCosignProposalV1;
   readonly initiator: CosignActorV1;
@@ -78,18 +79,23 @@ function canonicalWorktree(path: string): string {
   try { return realpathSync.native(path); } catch { throw new CosignPrepareError('worktree_unverified'); }
 }
 
+/** The one startup mapping of both cosign modes. Claude has no startup check. Null: no check of another host finished. */
+export function cosignStartupStatus(host: ReviewRuntimeId, observed: ReviewSeatStartupResult | null): CosignStartStatus {
+  if (host === 'claude' || observed === 'started' || observed === 'ready' || observed === 'confirmed') return 'submitted';
+  return observed === 'exited' ? 'exited' : 'launch_unknown';
+}
+
 async function startupStatus(
   host: ReviewRuntimeId,
   input: Parameters<typeof confirmCodexRestrictedFolderStartup>[0],
   env: NodeJS.ProcessEnv,
   ports: Partial<CosignStartPorts>,
 ): Promise<CosignStartStatus> {
-  if (host === 'claude') return 'submitted';
+  if (host === 'claude') return cosignStartupStatus(host, null);
   const { status } = host === 'pi'
     ? await waitForPiSeatStartup(input, { env, ...ports.piStartup })
     : await confirmCodexRestrictedFolderStartup(input, { env, ...ports.codexStartup });
-  if (status === 'started' || status === 'ready' || status === 'confirmed') return 'submitted';
-  return status === 'exited' ? 'exited' : 'launch_unknown';
+  return cosignStartupStatus(host, status);
 }
 
 /**
@@ -112,6 +118,7 @@ export async function startStandaloneCosign(input: StartStandaloneCosignInput): 
   const worktree = canonicalWorktree(input.worktree);
   const request = createCosignRequest({ request_id: randomUUID(), subject, initiator, review });
   const labels = { repositoryId: subject.repository_id, pr: String(subject.pr), cosignRequestId: request.request_id };
+  input.assertCurrent(worktree);
   const { launch, effective, effectiveId } = await (ports.launch ?? effectiveSeatLaunch)(plan.seat, labels, env, worktree, {
     planned: plan.route, preflight: { probes, quota }, checkAvailability: true,
     providerUnavailable: message => new SeatProviderUnavailableError(message),
@@ -123,6 +130,7 @@ export async function startStandaloneCosign(input: StartStandaloneCosignInput): 
   if (host === 'claude' && claudeRepositoryRefusal(worktree, env, 'read_only') !== null) refuse('claude_not_trusted');
   // Nothing releases a reservation, so a missing space must fail before it.
   const space = (ports.resolveSpace ?? resolveRepositorySpace)(worktree, { env, repositoryId: subject.repository_id });
+  input.assertCurrent(worktree);
   lock.assertOwned();
   const { argv, input: { worktree: folder } } = prepareCosignLaunch({
     env, worktreePath: worktree, proposal: live.proposal, seatArgv: launch.argv, request, seat: plan.seat, host, parent: live.parent,
@@ -130,6 +138,12 @@ export async function startStandaloneCosign(input: StartStandaloneCosignInput): 
 
   const result = (status: CosignStartStatus, terminal: string | null): CosignStartResultV1 =>
     Object.freeze({ request_id: request.request_id, subject_sha256: request.subject_sha256, status, terminal });
+  try {
+    input.assertCurrent(folder);
+    lock.assertOwned();
+  } catch {
+    return result('not_submitted', null);
+  }
   let placement: Record<string, unknown>;
   try {
     placement = (ports.placePane ?? executeHerdrSeatPlacement)(

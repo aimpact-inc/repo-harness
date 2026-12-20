@@ -153,6 +153,16 @@ private input and reads the recorded session again, even after the seat closes.
 `src/core/review/cosign.ts#verifyCosignReceipt` compares the stored result
 with a fresh attestation against the live subject.
 
+A seat sandbox can hide the session records. The Supervisor therefore reads them.
+`src/effects/review/cosign-initiator.ts#readSupervisorCosignInitiator` takes the
+bound session and terminal from the caller assignment. It requires a live working
+turn in the registered repository and one known model. It selects the transcript
+by the bound session ID and opens no other transcript. The service environment
+never identifies the caller.
+`src/effects/review/cosign-scope.ts#readScopeCosign` sends the digest of the live
+subject from a seat. It accepts only the same digest in the reply. A missing key,
+a refusal or a different digest keeps the scope refusal.
+
 The signer uses existing evidence for the decision. A combined turn returns
 `COSIGN-JSON` and `RECEIPT-JSON` separately. Ordinary review collection
 refuses that launch. Explicit cosign collection records the local decision

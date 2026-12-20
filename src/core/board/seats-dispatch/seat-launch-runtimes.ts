@@ -2,6 +2,7 @@ import { isCouncilSeat, isReviewSeat, isWorkerSeat, seatTakesFleet, type LaunchS
 import { SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, SEAT_STARTED_AT_ENV, isResetSeat } from './seat-reset';
 import { brief, type RoleName } from './seat-launch-brief';
 import { SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV, SEAT_SANDBOX_SCRUB_ENV_KEYS } from '../../security/seat-sandbox';
+import type { CosignReviewV1 } from '../../review/cosign-mode';
 import type { SeatLaunchV1, SeatLimitLevel, SeatLimitV1 } from './seat-launch';
 
 type SeatGroup = Exclude<SeatTool, 'read'>;
@@ -172,6 +173,7 @@ export function claudeLaunch(
   startedAtMs?: number,
   unsetMailboxKey = true,
   mailboxCliArgv?: readonly string[],
+  cosign?: CosignReviewV1['mode'],
 ): RuntimeLaunch {
   const on = (group: SeatTool) => config.tools.includes(group);
   // `--tools` cannot name agent types (`Agent(<type>)` there removes the Agent tool), so a fleet keeps the Agent
@@ -194,7 +196,7 @@ export function claudeLaunch(
     })),
     { subject: 'fleet', level: config.fleet.length === 0 ? 'enforced' : 'named_types_only' },
   ];
-  const text = brief(seat, config, config.fleet, limits, undefined, repositoryId);
+  const text = brief(seat, config, config.fleet, limits, undefined, repositoryId, undefined, cosign);
   // The Stop hook resets only a session whose env names its seat and repository (#1972). The launch model lets a
   // tier-2 reset see a mode change (#2633).
   const env = [
@@ -237,7 +239,7 @@ export function codexLaunch(
   seat: LaunchSeatId,
   config: SeatConfigV1,
   piExtraAgentDirsEnv: string,
-  options: { readonly outerSeatbelt?: boolean; readonly sandboxEnv?: readonly string[]; readonly reviewCwd?: string; readonly unsetMailboxKey?: boolean; readonly repositoryId?: string } = {},
+  options: { readonly outerSeatbelt?: boolean; readonly sandboxEnv?: readonly string[]; readonly reviewCwd?: string; readonly unsetMailboxKey?: boolean; readonly repositoryId?: string; readonly cosign?: CosignReviewV1['mode'] } = {},
 ): RuntimeLaunch {
   const off = OFF_GROUPS(config);
   const writable = config.tools.includes('edit');
@@ -255,7 +257,7 @@ export function codexLaunch(
     ...off.map(group => ({ subject: group, level: pathLevel(group, direct(group), true) })),
     { subject: 'fleet', level: 'instructions_only' },
   ];
-  const text = brief(seat, config, config.fleet, limits, undefined, options.repositoryId);
+  const text = brief(seat, config, config.fleet, limits, undefined, options.repositoryId, undefined, options.cosign);
   return {
     argv: [
       ...seatEnv([...seatEditScopeEnv(seat), ...advisorGuardEnv(seat, config), ...reviewSeatEnv(seat), ...(options.sandboxEnv ?? [])], piExtraAgentDirsEnv, [], options.unsetMailboxKey !== false),
@@ -296,6 +298,7 @@ export function piLaunch(
   sandboxEnv?: readonly string[],
   startedAtMs?: number,
   unsetMailboxKey = true,
+  cosign?: CosignReviewV1['mode'],
 ): RuntimeLaunch {
   const review = isReviewSeat(seat);
   const explicitExtensions = usesExplicitPiExtensions(seat);
@@ -315,7 +318,7 @@ export function piLaunch(
     ...(seatTakesFleet(config) ? [{ subject: 'fleet' as const, level: 'instructions_only' as const }] : []),
     ...(explicitExtensions && hookExtension !== undefined ? [{ subject: 'hook' as const, level: 'enforced' as const }] : []),
   ];
-  const text = brief(seat, config, config.fleet, limits, roleName, repositoryId);
+  const text = brief(seat, config, config.fleet, limits, roleName, repositoryId, undefined, cosign);
   const slash = config.model?.indexOf('/') ?? -1;
   const env = [
     ...seatEditScopeEnv(seat),

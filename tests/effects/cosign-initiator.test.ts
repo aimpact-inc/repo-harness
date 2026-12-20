@@ -1,10 +1,11 @@
 import { afterEach, expect, test } from 'bun:test';
-import { linkSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, linkSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { SEAT_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
 import type { ReviewRuntimeId } from '../../src/core/review/review-runtimes';
 import type { SeatSessionRecord } from '../../src/effects/board/seats-dispatch/seat-reset-store';
-import { readCosignInitiator, type CosignInitiatorInput } from '../../src/effects/review/cosign-initiator';
+import { readCosignInitiator, readSupervisorCosignInitiator, type CosignInitiatorInput } from '../../src/effects/review/cosign-initiator';
 import type { HcTerminal } from '../../src/effects/terminal/herdr-core';
 import { RH_LABEL } from '../../src/effects/terminal/herdr-labels';
 import { tmpWorkspace } from '../helpers/repo-fixture';
@@ -68,6 +69,30 @@ test('only the active Claude turn supplies the actor, regardless of the launch m
   for (const next of [user, { ...call, message: { ...call.message, model: 'claude-sonnet-4' } },
     { type: 'system', subtype: 'turn_duration' }, { type: 'session_end' }, { type: 'system', sessionId: 'other' }]) {
     write(user, call, next);
+    expect(read).toThrow();
+  }
+});
+
+test('Claude permits an earlier turn in a subdirectory but requires the checkout throughout the active turn', () => {
+  const { cwd, user, call, write, read } = fixture();
+  const subdir = join(cwd, 'src');
+  mkdirSync(subdir);
+  const prior = { ...user, cwd: subdir };
+  const end = { ...call, cwd: subdir, message: { role: 'assistant', model: 'claude-sonnet-4', stop_reason: 'end_turn',
+    content: [{ type: 'text', text: 'Done' }] } };
+  const tool = { ...call, message: { ...call.message, content: [{ ...call.message.content[0], id: 'toolu_1' }] } };
+  const result = { ...user, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'ok' }] } };
+  write(prior, end, user, tool, result, call);
+  expect(read()).toEqual({ session_id: id, harness: 'claude', actual_model: model });
+
+  for (const rows of [
+    [{ ...prior, sessionId: 'other' }, end, user, call],
+    [{ ...prior, sessionId: undefined }, end, user, call],
+    [prior, end, { ...user, cwd: subdir }, call],
+    [user, { ...tool, cwd: subdir }, result, call],
+    [user, tool, { ...result, cwd: subdir }, call],
+  ]) {
+    write(...rows);
     expect(read).toThrow();
   }
 });
@@ -176,4 +201,90 @@ test('refuses a redirected or linked transcript even when the contents match', (
   rmSync(path);
   linkSync(outside, path);
   expect(read).toThrow();
+});
+
+/** The seat runs in a linked worktree of the registered checkout. `env` belongs to the service and names another seat. */
+function supervised(host: ReviewRuntimeId = 'claude') {
+  const base = fixture(host);
+  const { home, cwd, path, terminal, user, call } = base;
+  const repoRoot = join(home, 'registered');
+  const gitEnv = { HOME: home, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+  const git = (...args: string[]) => execFileSync('git', args, { env: gitEnv, stdio: 'pipe' });
+  git('init', '-q', repoRoot);
+  git('-C', repoRoot, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'x');
+  git('-C', repoRoot, 'worktree', 'add', '-q', '--detach', cwd);
+  const row = (type: string, payload: object) => ({ type, timestamp, payload });
+  const rows = {
+    claude: [user, call],
+    pi: [{ type: 'session', id, version: 3, cwd, timestamp }, { type: 'message', timestamp, message: { role: 'user', content: privateText } },
+      { type: 'message', timestamp, message: { role: 'assistant', model, stopReason: 'toolUse', content: [{ type: 'toolCall', name: 'bash', arguments: {} }] } }],
+    codex: [row('session_meta', { id, cwd, source: 'cli' }), row('event_msg', { type: 'task_started', turn_id: 'current' }),
+      row('turn_context', { turn_id: 'current', model }), row('response_item', { type: 'message', role: 'user', content: [] }),
+      row('response_item', { type: 'function_call', name: 'exec_command', arguments: privateText })],
+  }[host];
+  base.write(...rows);
+  const bound = { repository_id: '42', assignment_id: 'a1', session_id: id, host, hc_address: 't5' };
+  const env = { ...gitEnv, HC_TERMINAL_ID: 't9', CODEX_THREAD_ID: 'other', [SEAT_ENV]: 'advisor', [SEAT_REPOSITORY_ENV]: '43' };
+  const read = (change: { caller?: object; terminal?: object; repoRoot?: string } = {}) => readSupervisorCosignInitiator(
+    { ...bound, ...change.caller }, change.repoRoot ?? repoRoot, env,
+    { osAccountHome: () => home, hcGet: () => ({ ...terminal, ...change.terminal }) });
+  return { home, cwd, path, terminal, git, rows, write: base.write, read };
+}
+
+test.each(['claude', 'pi', 'codex'] as const)('the Supervisor reads the bound %s session by name, whatever seat its own environment names', host => {
+  const { path, read } = supervised(host);
+  writeFileSync(path.replace(id, 'another-session'), privateText);
+  expect(read()).toEqual({ session_id: id, harness: host, actual_model: model });
+  rmSync(path);
+  expect(() => read()).toThrow();
+});
+
+test('the Supervisor refuses a binding, terminal or checkout that does not name the current orchestrator turn', () => {
+  const { home, cwd, terminal, git, rows, write, read } = supervised();
+  const other = join(home, 'other');
+  git('init', '-q', other);
+  const foreground = terminal.foreground!;
+  for (const change of [
+    ...[{ session_id: 'launch:' + id }, { session_id: 'other' }, { host: 'antigravity' }, { host: 'codex' }, { hc_address: 'remote/t5' },
+      { hc_address: 't6' }, { repository_id: '43' }].map(caller => ({ caller })),
+    ...[{ state: 'finished' }, { status: { state: 'idle', app: 'claude-code' } }, { status: { state: 'working', app: 'codex' } },
+      { labels: { ...terminal.labels, [RH_LABEL.seat]: 'worker' } }, { foreground: null }, { foreground: { ...foreground, name: 'codex' } },
+      { foreground: { ...foreground, argv: ['/bin/sh'] } }, { foreground: { ...foreground, cwd: home } }, { status_ms: null }, { status_ms: Date.parse(timestamp) + 1 }].map(terminal => ({ terminal })),
+    { repoRoot: other }, { repoRoot: home },
+  ]) {
+    expect(() => read(change)).toThrow('cosign refused: cannot verify the current orchestrator turn');
+  }
+  write(...rows, { type: 'assistant', sessionId: id, cwd, timestamp, message: { role: 'assistant', model, stop_reason: 'end_turn', content: [] } });
+  expect(() => read()).toThrow();
+});
+
+test('the Supervisor refuses a bound session ID that leaves the transcript directory', () => {
+  const { home, rows, read } = supervised();
+  const session_id = '../../planted';
+  writeFileSync(join(home, '.claude', 'planted.jsonl'), rows.map(row => JSON.stringify({ ...row, sessionId: session_id })).join('\n'));
+  expect(() => read({ caller: { session_id } })).toThrow();
+});
+
+test('the Supervisor refuses a second transcript of the bound session and a linked one', () => {
+  const pi = supervised('pi');
+  writeFileSync(join(dirname(pi.path), '2026-01-02T00-00-00-000Z_' + id + '.jsonl'), '');
+  expect(() => pi.read()).toThrow();
+
+  const codex = supervised('codex');
+  const nextDay = join(codex.home, '.codex/sessions/2026/01/02');
+  mkdirSync(nextDay);
+  copyFileSync(codex.path, join(nextDay, 'rollout-2026-01-02T00-00-00-' + id + '.jsonl'));
+  expect(() => codex.read()).toThrow();
+
+  for (const link of [symlinkSync, linkSync]) {
+    const { home, path, read } = supervised();
+    const outside = join(home, basename(path));
+    renameSync(path, outside);
+    link(outside, path);
+    expect(() => read()).toThrow();
+  }
+  const { home, path, read } = supervised();
+  renameSync(dirname(path), join(home, 'outside'));
+  symlinkSync(join(home, 'outside'), dirname(path));
+  expect(() => read()).toThrow();
 });

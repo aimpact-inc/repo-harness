@@ -8,7 +8,8 @@ import { parseReviewComments } from '../../../core/board/acceptance-gate/review-
 import { collectBoard, type BoardCollectInput } from '../collect';
 import { BoardCollectError, runGh, runGhText } from '../collect-gh';
 import { readIssueComments, readRepositoryId } from '../github-reads';
-import { piSeatStartupFailedMessage } from '../../../core/board/seats-dispatch/pi-seat-startup';
+import type { CodexRestrictedStartupResult } from '../../../core/board/seats-dispatch/codex-seat-startup';
+import { piSeatStartupFailedMessage, type PiSeatStartupResult } from '../../../core/board/seats-dispatch/pi-seat-startup';
 import {
   planReview,
   reviewPacket,
@@ -21,7 +22,7 @@ import {
   type ReviewSeat,
   type ReviewSeatStartV1,
 } from '../../../core/board/acceptance-gate/review';
-import { checkScopeGrowth, reviewGateSkip } from '../../../core/board/acceptance-gate/review-gate';
+import { checkScopeGrowth, reviewGateSkip, type VerifiedScopeCosign } from '../../../core/board/acceptance-gate/review-gate';
 import {
   extractOpenReviewPublishThreads,
   type ReviewPublishThreadSourceV1,
@@ -41,7 +42,6 @@ import { readRecordedInstallProfile } from '../../host-config/install-state';
 import { isWorkerSeat, seatHostId, unavailablePiSeat, type SeatConfigV1, type SeatId } from '../../../core/board/seats-settings';
 import { seatModelBlock, seatPoolRoutes, unavailableDefaultSeatReason, type SeatPoolProbe } from '../../../core/board/seats-dispatch/seat-pool';
 import { modelFamily } from '../../../core/review/model-family';
-import type { CosignReceiptV1 } from '../../../core/review/cosign';
 import { isReviewRuntimeId, type ReviewRuntimeId } from '../../../core/review/review-runtimes';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../../git/runner';
 import {
@@ -69,15 +69,24 @@ export type ReviewScopeCosignReader = (input: Omit<CosignProposalSourceV1, 'deci
   readonly env: NodeJS.ProcessEnv;
   readonly parent: number;
   readonly worktree: () => ReturnType<ReviewPorts['worktree']>;
-}) => CosignReceiptV1 | undefined;
+}) => VerifiedScopeCosign | undefined;
+
+/** The startup result that Herdr observed for a placed Pi or Codex review seat. Claude has no startup check. */
+export type ReviewSeatStartupResult = PiSeatStartupResult | CodexRestrictedStartupResult;
+
+interface ReviewSeatPool {
+  readonly configuration: SeatsConfiguration;
+  readonly probes: readonly SeatPoolProbe[];
+  readonly quota: SeatAccountQuotas;
+}
 
 export interface CombinedReviewCosign {
+  /** The explicit start uses the same availability and quota for either launch mode. */
+  readonly pool: ReviewSeatPool;
+  readonly assertCurrent: (worktreePath: string) => void;
   readonly plan: (input: {
     readonly decision: StartDecision;
     readonly routes: ReviewRoutes;
-    readonly configuration: SeatsConfiguration;
-    readonly probes: readonly SeatPoolProbe[];
-    readonly quota: SeatAccountQuotas;
     readonly review: { readonly mode: 'combined'; readonly review_started: false; readonly writer_model: string };
   }) => ReviewSeat | null;
   /** Reserve the selected launch and return its complete argv, including the unique prompt. */
@@ -90,6 +99,8 @@ export interface CombinedReviewCosign {
     readonly reviewPacket: string;
     readonly seatArgv: readonly string[];
   }) => { readonly argv: readonly string[] };
+  /** Receive the startup result of the reserved seat. A `started` row does not show it. */
+  readonly observeStartup: (status: ReviewSeatStartupResult) => void;
 }
 
 /** Keep the unique initial prompt in hc's launch argv for both new tabs and splits. */
@@ -101,7 +112,7 @@ export function jsonlReviewLaunchArgv(argv: readonly string[], task: string): re
  * What `seatLaunch` (the `seats argv` command) answers for one review seat; the command layer owns it, so the caller passes it in.
  * `gatekeeper` is the effective gatekeeper that the plan checked: the launch starts that seat and reads quota no second time.
  */
-export type ReviewLaunch = (seat: ReviewSeatStartV1['seat'], labels: { readonly repositoryId: string; readonly pr: string; readonly parent: string; readonly agyReview?: AgyReviewBinding }, cwd: string, gatekeeper: SeatRouteV1, probes?: readonly SeatPoolProbe[]) =>
+export type ReviewLaunch = (seat: ReviewSeatStartV1['seat'], labels: { readonly repositoryId: string; readonly pr: string; readonly parent: string; readonly agyReview?: AgyReviewBinding; readonly combinedCosign?: true }, cwd: string, gatekeeper: SeatRouteV1, probes?: readonly SeatPoolProbe[]) =>
   Promise<{ readonly argv: readonly string[]; readonly tab: string | null; readonly runtime: SeatConfigV1['runtime'] }>;
 
 const REVIEW_LOCK_BRAND = Symbol('review-start-lock');
@@ -550,11 +561,10 @@ function agyBinding(header: string, ports: ReviewPorts): AgyReviewBinding & { re
   return { launchId, startup: prepareAgyReviewStartup(launchId, agy.env), label: `${launchId} ${header}` };
 }
 
-interface CombinedRow {
+interface CombinedRow extends Pick<CombinedReviewCosign, 'assertCurrent' | 'prepare' | 'observeStartup'> {
   readonly decision: StartDecision;
   readonly seat: ReviewSeat;
   readonly lock: ReviewLockHold;
-  readonly prepare: CombinedReviewCosign['prepare'];
 }
 
 /**
@@ -608,6 +618,8 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       open_threads: openThreads,
       required_check: prBoard?.required_check,
     });
+    const assertCurrent = () => combined?.assertCurrent(worktree.path);
+    assertCurrent();
     try {
       (ports.writeReviewInputFile ?? ensureWorktreeReviewInputFile)(worktree.path, decision.pr, decision.round, reviewInputDoc);
     } catch (error) {
@@ -623,21 +635,28 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       reviewer: { id: 'reviewer', seat: context.reviewer, line: '' } } satisfies ReviewRoutes;
     const labels = { repositoryId: context.repositoryId, pr: String(decision.pr), parent: String(context.parent) };
     const prepare = async (start: ReviewSeatStartV1, routes: ReviewRoutes) => {
+      assertCurrent();
       const route = routes[start.seat];
       const configured = route.id === null ? null : route.seat;
       const native = configured?.runtime === 'agy' ? agyBinding(`${reviewPacketHeader(decisionWithBase, start)} ${reviewWriterFamilyText(decisionWithBase)}`, ports) : undefined;
-      const launchLabels = native === undefined ? labels : { ...labels, agyReview: native };
+      const cosigner = combined?.seat === start.seat ? combined : undefined;
+      const launchLabels = {
+        ...labels,
+        ...(native === undefined ? {} : { agyReview: native }),
+        ...(cosigner === undefined ? {} : { combinedCosign: true as const }),
+      };
       const { runtime, argv, tab } = await ports.launch(start.seat, launchLabels, worktree.path,
         context.routes === undefined ? context.gatekeeper : route, context.probes);
       const packet = reviewPacket(decisionWithBase, start, runtime, openThreads, context.profile);
-      if (combined?.seat === start.seat) {
+      if (cosigner !== undefined) {
         if (route.id === null || runtime !== route.seat.runtime || !isReviewRuntimeId(runtime)) {
           throw new BoardCollectError('The cosign runtime does not match the selected review route.');
         }
         // Reserve only after all launch preflights, trust and space checks for this row.
         const reserve = () => {
-          combined.lock.assertOwned();
-          return combined.prepare({
+          assertCurrent();
+          cosigner.lock.assertOwned();
+          return cosigner.prepare({
             decision: decisionWithBase, start, route, runtime, worktreePath: worktree.path, reviewPacket: packet, seatArgv: argv,
           }).argv;
         };
@@ -711,9 +730,15 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       const tabs = withPendingTabPlacements(space.tabs, pendingByTab);
       const argv = launch.reserve === undefined ? launch.argv : launch.reserve();
       const marker = markerBody(decision, start);
+      assertCurrent();
       const markerUrl = ports.comment(decision.pr, substitution === undefined ? marker : `${marker}\n${formatSeatSubstitution(substitution)}`);
-      const release = () => ports.comment(decision.pr, `${REVIEW_START_STATUS_HEADER}\nClaim: ${markerUrl}\nStatus: released`);
+      const release = () => {
+        assertCurrent();
+        ports.comment(decision.pr, `${REVIEW_START_STATUS_HEADER}\nClaim: ${markerUrl}\nStatus: released`);
+      };
       let placed: Record<string, unknown> | void;
+      // A revoked caller cannot submit or release a marker, even on the independent High row.
+      assertCurrent();
       try {
         const placement = buildHerdrSeatPlacement({
           space: space.id,
@@ -737,6 +762,7 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
           placement: placed,
           expected: { repository: context.repositoryId, seat: start.seat, pr: String(decision.pr) },
         }, ports.piStartup);
+        if (launch.reserve !== undefined) combined?.observeStartup(piStartup.status);
         if (piStartup.status === 'exited') {
           const modelSeat = route.id ?? start.seat;
           release();
@@ -756,11 +782,12 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
         }
       }
       if (runtime === 'codex') {
-        await confirmCodexRestrictedFolderStartup({
+        const { status } = await confirmCodexRestrictedFolderStartup({
           placement: placed,
           argv,
           expected: { repository: context.repositoryId, seat: start.seat, pr: String(decision.pr) },
         }, ports.codexStartup);
+        if (launch.reserve !== undefined) combined?.observeStartup(status);
       }
       if (startup !== undefined) {
         const binding = await waitForAgyReviewBinding(startup);
@@ -857,7 +884,7 @@ export function planReviewSeatPool(
   probes: readonly SeatPoolProbe[],
   quota: SeatAccountQuotas,
   light: boolean,
-  scope_cosigns?: ReadonlyMap<number, CosignReceiptV1>,
+  scope_cosigns?: ReadonlyMap<number, VerifiedScopeCosign>,
 ) {
   const { seats, overrides, enabled_runtimes, unavailable_defaults } = configuration;
   const gatekeeperId = light ? 'gatekeeper-light' : 'gatekeeper';
@@ -911,6 +938,13 @@ function unstartedReview(pr: BoardPullRequestV1, page: BoardCommentPageV1): bool
   return parseReviewComments(page).records.every(({ rows }) => rows !== null && rows.every(row => row.subject_sha !== pr.head_sha));
 }
 
+export async function readReviewSeatPool(env: NodeJS.ProcessEnv, collectProbes?: typeof collectSeatPoolProbes): Promise<ReviewSeatPool> {
+  const { configuration, probes } = readSeatsConfigurationWithProbes(env, { collectProbes });
+  const { routing } = configuration.seats;
+  const report = await readQuotaReport(env, routing.exhausted_at_or_above_used, { seatsConfiguration: configuration });
+  return { configuration, probes, quota: seatAccountQuotas(report.accounts, routing) };
+}
+
 async function runReviewLocked(
   input: ReviewInput,
   repositoryId: string,
@@ -930,11 +964,10 @@ async function runReviewLocked(
   }
   if (open.length === 0) return { decisions: skipped, started: [], refused: [] };
   const comments = new Map(open.map(pr => [pr.number, readIssueComments(input, '{owner}/{repo}', pr.number)]));
-  const { configuration, probes } = readSeatsConfigurationWithProbes(env, { collectProbes: input.ports?.probeSeatPool });
+  const { configuration, probes, quota } = input.combinedCosign?.pool ?? await readReviewSeatPool(env, input.ports?.probeSeatPool);
   const { seats } = configuration;
-  const quota = seatAccountQuotas((await readQuotaReport(env, seats.routing.exhausted_at_or_above_used, { seatsConfiguration: configuration })).accounts, seats.routing);
   const worktree: ReviewPorts['worktree'] = input.ports?.worktree ?? ((ref, sha) => worktreeAt(input, ref, sha));
-  const scopeCosigns = new Map<number, CosignReceiptV1>();
+  const scopeCosigns = new Map<number, VerifiedScopeCosign>();
   // A standalone launch names a parent in the PR repository. A foreign parent can have the same number.
   const localParent = board.parent.state === 'open' && board.parent.repository === undefined && board.parent.number === input.parent;
   if (input.readScopeCosign && localParent) {
@@ -963,13 +996,14 @@ async function runReviewLocked(
     const { lock } = input.locked_board;
     lock.assertOwned();
     const seat = input.combinedCosign.plan({
-      decision, routes, configuration, probes, quota, review: { mode: 'combined', review_started: false, writer_model },
+      decision, routes, review: { mode: 'combined', review_started: false, writer_model },
     });
     const row = decision.seats.find(start => start.seat === seat);
     if (!row || row.reviewer_family === null || row.reviewer_family === decision.writer_family) return declined;
     const route = routes[row.seat];
     if (route.id === null || !isReviewRuntimeId(route.seat.runtime)) return declined;
-    combined = { decision, seat: row.seat, lock, prepare: input.combinedCosign.prepare };
+    const { assertCurrent, prepare, observeStartup } = input.combinedCosign;
+    combined = { decision, seat: row.seat, lock, assertCurrent, prepare, observeStartup };
   }
   const terminalsRead = input.host.seatTerminals(repositoryId);
   const seatTerminals = terminalsRead.status === 'observed' ? terminalsRead.terminals : [];

@@ -14,6 +14,7 @@ const api = 'https://api.github.com/repos/';
 const url = (id: number) => `https://github.com/Owner/Repo/pull/42#issuecomment-${id}`;
 const fields = { head_sha: HEAD, kind: 'scope_growth', decision: 'Include both paths.', scope: ['src/a.ts'], evidence: [url(2)] } as const;
 const body = serializeCosignProposal(fields);
+const joint = 'Joint decision (orchestrator + advisor): Both paths are needed for the type check.';
 
 const isolated = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM };
 let root: string;
@@ -51,7 +52,7 @@ function fixture() {
   const live = {
     repository: { ...repo, default_branch: 'main' }, pull, pullAfter: undefined as object | undefined,
     parent: issue(7, { parent_issue_url: null, sub_issues_summary: { total: 1 } }),
-    items: [issue(8)], comments: [comment(1, body), comment(2, 'Type check passed.')], failing: '',
+    items: [issue(8)], comments: [comment(1, body), comment(2, joint)], failing: '',
   };
   let pullReads = 0;
   // The reader turns a thrown error into a code, so an unexpected call is recorded for each test to check.
@@ -86,7 +87,7 @@ function refusal(task: () => unknown): string {
 
 test('a live proposal binds the GitHub repository, the open head and the cited evidence across comment pages', () => {
   const { live, unexpected, resolve, find } = fixture();
-  live.comments = [comment(1, body), ...Array.from({ length: 20 }, (_, at) => comment(100 + at, 'Note.')), comment(2, 'Type check passed.')];
+  live.comments = [comment(1, body), ...Array.from({ length: 20 }, (_, at) => comment(100 + at, 'Note.')), comment(2, joint)];
   live.pull.comments = live.comments.length;
   const selected = { repository: 'Owner/Repo', repository_id: '101', parent: 7, pr: 42, head_sha: HEAD, head_ref: 'codex/item' };
   expect(resolve()).toEqual({
@@ -94,12 +95,25 @@ test('a live proposal binds the GitHub repository, the open head and the cited e
     proposal: {
       subject: { repository_id: '101', pr: 42, head_sha: HEAD, kind: 'scope_growth', scope: ['src/a.ts'],
         decision: { url: url(1), body_sha256: cosignBodyDigest(body) },
-        evidence: [{ url: url(2), body_sha256: cosignBodyDigest('Type check passed.') }] },
+        evidence: [{ url: url(2), body_sha256: cosignBodyDigest(joint) }] },
       decision_text: fields.decision,
-      evidence_text: [{ url: url(2), body: 'Type check passed.' }],
+      evidence_text: [{ url: url(2), body: joint }],
     },
   });
   expect(find()).toEqual({ ...selected, decision_url: url(1) });
+  expect(unexpected).toEqual([]);
+});
+
+test('a fresh live read refuses private data edited into any signed text', () => {
+  const { live, resolve, unexpected } = fixture();
+  expect(resolve().proposal.decision_text).toBe(fields.decision);
+  for (const change of [{ decision: 'Check logs.\napi_key=TEST_PLACEHOLDER' }, { scope: ['src/password=TEST_PLACEHOLDER'] }]) {
+    live.comments[0] = comment(1, serializeCosignProposal({ ...fields, ...change }));
+    expect(refusal(resolve)).toBe('proposal_private');
+  }
+  live.comments[0] = comment(1, body);
+  live.comments[1] = comment(2, joint + '\r\nmachine example.invalid login test password TEST_PLACEHOLDER');
+  expect(refusal(resolve)).toBe('proposal_private');
   expect(unexpected).toEqual([]);
 });
 

@@ -56,7 +56,7 @@ export type MailboxOperation =
   | { readonly kind: 'send_notice'; readonly repository_id: string; readonly recipient: MailboxAssignmentRef }
   /** `sender` is null for a Supervisor notice. */
   | { readonly kind: 'supersede_message' | 'inspect_message'; readonly sender: MailboxAssignmentRef | null }
-  | { readonly kind: 'read_projection' | 'read_execution_slots' | 'bbs_context' | 'bbs_match'; readonly repository_id: string }
+  | { readonly kind: 'read_projection' | 'read_execution_slots' | 'bbs_context' | 'bbs_match' | 'board_cosign'; readonly repository_id: string }
   | { readonly kind: 'manage_assignments' | 'manage_delivery' | 'grant_bbs_home' };
 
 export type MailboxAuthorizationError = 'mail_caller_unbound' | 'mail_scope_denied';
@@ -108,6 +108,7 @@ export function authorizeMailboxOperation(authority: MailboxAuthority, operation
         ? null : 'mail_scope_denied';
     case 'bbs_context':
     case 'bbs_match':
+    case 'board_cosign':
       return binding.kind === 'seat' && binding.seat.role === 'orchestrator'
         && binding.seat.thread_id === ORCHESTRATOR_THREAD_ID && binding.seat.repository_id === operation.repository_id
         ? null : 'mail_scope_denied';

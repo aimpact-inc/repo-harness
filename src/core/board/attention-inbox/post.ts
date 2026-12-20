@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
 import { GIT_OID_PREFIX_SOURCE, isGitOid } from '../../evidence/git-oid';
-import { isPublicDevActivityText, isPublicRepoPath } from '../../public-projections/public-text';
 import {
   CosignProposalError, decodeCosignProposalFields, parseCosignProposal, serializeCosignProposal,
   type CosignProposalTargetV1, type CosignProposalV1,
@@ -8,7 +7,6 @@ import {
 import { AUTOPILOT_PARK_CATEGORIES, isAutopilotParkCategory, type AutopilotParkCategory } from '../autopilot';
 import { planFromComments } from '../board-snapshot/board';
 import { formatIssueRef, parseIssueRef, type IssueRefV1 } from '../github-repository';
-import { redactReviewInputText } from '../redaction';
 import { decodePlanBlock, decodePlanBlockValue, PLAN_COMMENT_HEADER, renderPlanComment, type PlanBlockV3, type PlanCommentFieldsV1 } from '../plan-block';
 import { holdIssueKey, isAutopilotParkReleased, isOwnerQuestionDefaultAction, MERGE_HOLD_HEADER, MERGE_HOLD_RELEASED_HEADER, OWNER_QUESTION_DEFAULT_ACTIONS, parseHoldDurationMs, parseMergeHoldRelease, readMergeHold, renderMergeHoldComment, renderMergeHoldReleaseComment, type BoardMergeHoldV1, type MergeHoldCommentFieldsV1, type MergeHoldReleaseCommentFieldsV1 } from '../merge-hold';
 import {
@@ -282,14 +280,11 @@ export function decodePostFields(kindName: string, value: unknown, target?: Cosi
   if (kind === 'cosign-proposal') {
     if (!target) throw new BoardPostFieldsError(kind, 'requires a live pull request');
     try {
-      const fields = decodeCosignProposalFields(value, target);
-      if (!isPublicDevActivityText(fields.decision) || !fields.scope.every(isPublicRepoPath)
-        || [fields.decision, ...fields.scope, ...fields.evidence].some(text => redactReviewInputText(text) !== text)) {
-        throw new BoardPostFieldsError(kind, 'proposal contains private text');
-      }
-      return { kind, fields };
+      return { kind, fields: decodeCosignProposalFields(value, target) };
     } catch (error) {
-      if (error instanceof CosignProposalError) throw new BoardPostFieldsError(kind, error.code);
+      if (error instanceof CosignProposalError) {
+        throw new BoardPostFieldsError(kind, error.code === 'proposal_private' ? 'proposal contains private text' : error.code);
+      }
       throw error;
     }
   }
