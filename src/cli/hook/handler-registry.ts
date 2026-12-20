@@ -12,12 +12,14 @@ import type { HookHandlerContext, HookHandlerResult, HookPermission, TypedHookHa
 import type { SessionContextSection } from './session-context-budget';
 import { collectArchitectureNotice } from './hook-protocol';
 import { payloadString, payloadValue } from './hook-input';
-import { isSeatSessionSource, SEAT_ENV, seatLaunchModel, seatResetIdentity, type SeatSessionHost } from '../../core/board/seats-dispatch/seat-reset';
+import { isRecord } from '../../core/evidence/is-record';
+import { ORCHESTRATOR_THREAD_ID } from '../../core/board/mailbox';
+import { isSeatSessionSource, SEAT_ENV, SEAT_REPOSITORY_ENV, seatLaunchModel, seatResetIdentity, type SeatSessionHost } from '../../core/board/seats-dispatch/seat-reset';
 import { agySeatBrief } from '../../core/board/seats-dispatch/seat-launch';
 import { SEAT_TOOLS, isLaunchSeatId, isWorkerSeat, type SeatTool } from '../../core/board/seats-settings';
 import { recordSeatResetSessionStarted, recordSeatSession } from '../../effects/board/seats-dispatch/seat-reset';
 import { AGY_REVIEW_LAUNCH_ENV, recordAgyReviewSession } from '../../effects/board/agy-review-session';
-import { mailboxClientRequest } from '../../effects/board/mailbox-client';
+import { mailboxClientRequest, type MailboxClientResponse } from '../../effects/board/mailbox-client';
 import { seatMailboxKey } from '../../effects/seat-mailbox-key';
 
 /**
@@ -38,28 +40,22 @@ function textResult(value: { readonly exitCode: number; readonly stdout: string;
   };
 }
 
-/**
- * A new session segment of a reset seat (startup, clear or compact; #1972, #2625) records the new-session
- * signal of its reset and closes its open reset request. A failed write gives one
- * diagnostic and leaves the context unchanged. Sessions without the seat env write nothing.
- */
-function seatMailboxDiagnostic(context: HookHandlerContext): string {
+function bindSeatSession(context: HookHandlerContext): MailboxClientResponse | null {
   const key = seatMailboxKey();
   const sessionId = context.identity.sessionId;
-  if (key === null || key.length === 0 || sessionId === null) return '';
+  if (key === null || key.length === 0 || sessionId === null) return null;
   const hcAddress = context.env.HC_TERMINAL_ID;
-  const result = mailboxClientRequest(context.env, key, {
+  return mailboxClientRequest(context.env, key, {
     op: 'bind_session',
     session_id: sessionId,
     source: payloadString(context.payload, 'source'),
     host: context.identity.host,
     ...(hcAddress === undefined || hcAddress.length === 0 ? {} : { hc_address: hcAddress }),
   });
-  return result.ok ? '' : `repo-harness: mailbox session not recorded: ${result.error}\n`;
 }
 
-function seatSessionDiagnostic(context: HookHandlerContext): string {
-  const mailboxDiagnostic = seatMailboxDiagnostic(context);
+function seatSessionDiagnostic(context: HookHandlerContext, binding: MailboxClientResponse | null): string {
+  const mailboxDiagnostic = binding?.ok === false ? `repo-harness: mailbox session not recorded: ${binding.error}\n` : '';
   if (!HOST_ADAPTERS[context.identity.host].capabilities.sessionRecord) return mailboxDiagnostic;
   const transcriptPath = payloadString(context.payload, 'transcript_path');
   const reviewLaunch = context.env[AGY_REVIEW_LAUNCH_ENV];
@@ -120,8 +116,20 @@ function runAntigravitySeatTools({ env, payload }: HookHandlerContext): HookHand
   };
 }
 
-/** True for a labelled orchestrator seat with a bound repository. An Antigravity child conversation inherits the label only. */
-function isOrchestratorSession(context: HookHandlerContext): boolean {
+function isOrchestratorSession(context: HookHandlerContext, binding: MailboxClientResponse | null): boolean {
+  // Codex clears the launch labels. A nested startup can bind successfully but receive the parent's session id.
+  if (context.identity.host === 'codex') {
+    if (!binding?.ok || !isRecord(binding.result)) return false;
+    const { assignment } = binding.result;
+    const seat = context.env[SEAT_ENV];
+    const repository = context.env[SEAT_REPOSITORY_ENV];
+    return isRecord(assignment)
+      && assignment.role === 'orchestrator' && assignment.thread_id === ORCHESTRATOR_THREAD_ID
+      && assignment.session_id === context.identity.sessionId
+      && typeof assignment.repository_id === 'string' && /^[1-9][0-9]*$/u.test(assignment.repository_id)
+      && (seat === undefined || seat === assignment.role)
+      && (repository === undefined || repository === assignment.repository_id);
+  }
   return seatResetIdentity(context.env)?.seat === 'orchestrator'
     && !(context.identity.host === 'antigravity' && isAntigravityChildConversation(context.payload));
 }
@@ -143,10 +151,11 @@ function antigravitySeatBrief(context: HookHandlerContext, withCard: boolean): S
 }
 
 function runSessionContext(context: HookHandlerContext): HookHandlerResult {
-  const seatDiagnostic = seatSessionDiagnostic(context);
+  const binding = bindSeatSession(context);
+  const seatDiagnostic = seatSessionDiagnostic(context, binding);
   const resolution = context.collector.getEffectiveState();
   const sections: SessionContextSection[] = [...buildSessionStartSections(resolution), EDIT_GUARD_SCOPE_SECTION];
-  const withCard = isOrchestratorSession(context);
+  const withCard = isOrchestratorSession(context, binding);
   if (withCard) sections.push(orchestratorCardSection(context.identity.host));
   const seatBrief = antigravitySeatBrief(context, withCard);
   if (seatBrief) sections.push(seatBrief);

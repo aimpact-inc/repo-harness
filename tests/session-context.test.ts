@@ -9,6 +9,11 @@ import { buildSessionStartSections } from "../src/cli/hook/session-context";
 import { budgetSessionContext, SESSION_CONTEXT_TOKEN_BUDGET } from "../src/cli/hook/session-context-budget";
 import { ORCHESTRATOR_CARD, ORCHESTRATOR_MERGE_RULE } from "../src/core/board/orchestrator-card";
 import { agySeatBrief, buildSeatLaunch } from "../src/core/board/seats-dispatch/seat-launch";
+import { SEAT_MAILBOX_KEY_ENV } from "../src/core/board/seats-dispatch/seat-reset";
+import { launchMailboxAddress } from "../src/cli/commands/seats-labels";
+import * as mailbox from "../src/effects/board/mailbox-client";
+import * as seatKey from "../src/effects/seat-mailbox-key";
+import { MailboxDaemon } from "./helpers/mailbox-service-fixture";
 import type { EffectiveState } from "../src/core/state/types";
 import type { EffectiveStateResolution } from "../src/effects/loop/state-input-collector";
 import { fixtureTaskId } from "./helpers/sprint-fixture";
@@ -347,6 +352,8 @@ describe("orchestrator card", () => {
   const agyConfig = { runtime: "agy", model: null, effort: null, advisor_model: null, tools: AGY_TOOLS, fleet: [] } as const;
   const repository = String(9_500_000_000 + process.pid);
   const label = { REPO_HARNESS_SEAT: "orchestrator", REPO_HARNESS_SEAT_REPOSITORY: repository };
+  const address = launchMailboxAddress("orchestrator", { repositoryId: repository })!;
+  const assignment = { ...address, assignment_id: "a1", session_id: "card" };
   const bytes = (text: string) => Buffer.byteLength(text, "utf-8");
   const noticeSection = (length: number) => ({ id: "architecture-debt", priority: 2, mandatory: true, content: "n".repeat(length), source: "rh arch debt --json" });
 
@@ -366,6 +373,41 @@ describe("orchestrator card", () => {
     }).sessionContexts!;
   }
 
+  /** Use the launcher's registration and env prefix with the hook in place of the model. */
+  function codexHook(f: Fixture, daemon: MailboxDaemon) {
+    const registered = mailbox.mailboxClientRequest(daemon.env, daemon.supervisorKey(), {
+      op: "register_assignment", ...address, hc_address: "t1",
+    });
+    if (!registered.ok) throw new Error(registered.error);
+    const { key } = registered.result as { key: string };
+    const { argv } = buildSeatLaunch("orchestrator", { ...agyConfig, runtime: "codex" }, "seats", [], {
+      repositoryId: repository, unsetMailboxKey: false,
+    });
+    const codex = argv.indexOf("codex");
+    expect(codex).toBeGreaterThan(0);
+    return (session_id: string, source: string) => spawnSync(argv[0]!, [
+      ...argv.slice(1, codex), process.execPath, HOOK_ENTRY, "SessionStart", "--route", "default",
+    ], {
+      cwd: f.root, encoding: "utf8", input: JSON.stringify({ session_id, source, cwd: f.root, transcript_path: null }),
+      env: { ...daemon.env, HC_TERMINAL_ID: "t1", HOOK_REPO_ROOT: f.root, HOOK_HOST: "codex", [SEAT_MAILBOX_KEY_ENV]: key },
+    });
+  }
+
+  function codexSections(f: Fixture, seat: NodeJS.ProcessEnv, response: mailbox.MailboxClientResponse, guidance?: string) {
+    const key = spyOn(seatKey, "seatMailboxKey").mockReturnValue("fixture");
+    const bind = spyOn(mailbox, "mailboxClientRequest").mockReturnValue(response);
+    try {
+      const found = sections(f, "codex", seat, { source: "resume" }, guidance);
+      expect(key).toHaveBeenCalledTimes(1);
+      expect(bind).toHaveBeenCalledTimes(1);
+      expect(bind.mock.calls[0]![2]).toMatchObject({ op: "bind_session", session_id: "card", host: "codex" });
+      return found;
+    } finally {
+      bind.mockRestore();
+      key.mockRestore();
+    }
+  }
+
   const RAW_MERGE = /gh api|gh pr merge|merge_method|does not gate/u;
 
   test("the card is 3072 to 3500 bytes, and every orchestrator brief states its merge rule with no raw merge", () => {
@@ -381,12 +423,15 @@ describe("orchestrator card", () => {
     }
   });
 
-  test("a labelled orchestrator reads the same card after the state and the edit guard on every host", () => {
-    const f = fixture("session-orchestrator-card");
+  test("a labelled orchestrator reads the same card after the state and the edit guard on every host", async () => {
+    const f = fixture("session-card");
+    const daemon = new MailboxDaemon(f.home);
     try {
+      await daemon.start();
+      const runCodex = codexHook(f, daemon);
       for (const host of HOSTS) {
         const agy = host === "antigravity";
-        const result = spawnSync(process.execPath, [HOOK_ENTRY, "SessionStart", "--route", "default"], {
+        const result = host === "codex" ? runCodex("card", "startup") : spawnSync(process.execPath, [HOOK_ENTRY, "SessionStart", "--route", "default"], {
           cwd: f.root, encoding: "utf8",
           input: JSON.stringify(agy ? { cwd: f.root, conversationId: "card" } : { session_id: "card", source: "resume" }),
           env: seatEnv(f.home, { ...label, HOOK_REPO_ROOT: f.root, HOOK_HOST: host, ...(agy ? { REPO_HARNESS_SEAT_TOOLS: AGY_TOOLS.join(",") } : {}) }),
@@ -400,7 +445,12 @@ describe("orchestrator card", () => {
         const rest = agy ? `\n${agySeatBrief("orchestrator", agyConfig, undefined, true)}` : "";
         expect(context, host).toBe(`${state}\n${EDIT_GUARD_SCOPE}\n${ORCHESTRATOR_CARD}${rest}`);
       }
+      const nested = runCodex("child", "startup");
+      expect(nested.status, nested.stderr).toBe(0);
+      expect(sessionStartContextOf(nested).split("\n").slice(1)).toEqual([EDIT_GUARD_SCOPE]);
+      expect(sessionStartContextOf(runCodex("card", "resume"))).toContain(ORCHESTRATOR_CARD);
     } finally {
+      await daemon.stop();
       rmSync(join("/tmp/repo-harness-seats", repository), { recursive: true, force: true });
       f.cleanup();
     }
@@ -449,11 +499,33 @@ describe("orchestrator card", () => {
     } finally { f.cleanup(); }
   });
 
+  test("Codex labels cannot replace a missing, failed or mismatched session binding", () => {
+    const f = fixture("session-card-binding");
+    try {
+      const expected = ["effective-state", "edit-guard-scope"];
+      expect(sections(f, "codex", label).map(({ id }) => id)).toEqual(expected);
+      const ids = (seat: NodeJS.ProcessEnv, response: mailbox.MailboxClientResponse) =>
+        codexSections(f, seat, response).map(({ id }) => id);
+      expect(ids(label, { ok: false, error: "mail_caller_unbound" })).toEqual(expected);
+      expect(ids(label, { ok: true, result: null })).toEqual(expected);
+      for (const fields of [{ role: "worker" }, { thread_id: "issue:45" }, { repository_id: "0" }, { session_id: "parent" }]) {
+        expect(ids({}, { ok: true, result: { assignment: { ...assignment, ...fields } } })).toEqual(expected);
+      }
+      for (const conflict of [{ REPO_HARNESS_SEAT: "worker" }, { REPO_HARNESS_SEAT_REPOSITORY: "123" }]) {
+        expect(ids({ ...label, ...conflict }, { ok: true, result: { assignment } })).toEqual(expected);
+      }
+    } finally { f.cleanup(); }
+  });
+
   test("an oversized state keeps every notice, and only a host with the full launch brief reduces the card to a pointer", () => {
     const f = fixture("session-orchestrator-oversized");
     try {
       for (const host of HOSTS) {
-        const found = [...sections(f, host, label, {}, "x".repeat(7_000)), noticeSection(100)];
+        const guidance = "x".repeat(7_000);
+        const session = host === "codex"
+          ? codexSections(f, label, { ok: true, result: { assignment } }, guidance)
+          : sections(f, host, label, {}, guidance);
+        const found = [...session, noticeSection(100)];
         const context = budgetSessionContext(found);
         for (const { mandatory, content } of found) if (mandatory) expect(context, host).toContain(content);
         expect(context.includes(ORCHESTRATOR_CARD), host).toBe(host === "antigravity");

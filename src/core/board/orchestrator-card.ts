@@ -35,4 +35,4 @@ Review and merge
 - Growing the scope of an open PR, skipping a required review or accepting a remaining high risk needs a joint decision under the local rules. Post it with the reason first. It never replaces a decision that the owner keeps or a required High review.
 
 Before the turn ends
-- Read your pane again and handle the newest owner input. Then run \`rh seats input-checked <sequence>\`. A restart needs this check for the newest input and this turn.`;
+- Read your pane and handle the latest owner input. If rh issued an input sequence this turn, run \`rh seats input-checked <sequence>\` as your last command. Codex has no automatic restart.`;
