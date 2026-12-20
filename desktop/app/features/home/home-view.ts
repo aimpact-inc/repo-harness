@@ -139,8 +139,9 @@ export function homeViewFromBbs(
       progress: card.parents.length ? `parent #${card.parents[0]!.parent}` : null,
     };
   });
-  // A total is known only when every repository on the page measured its own count and is fresh.
+  // A total is known only when the page has an observed card and every card is fresh and measured its own count.
   const total = (read: (card: typeof cards[number]) => number | null): number | null => {
+    if (!cards.length) return null;
     let sum = 0;
     for (const card of cards) {
       const value = read(card);

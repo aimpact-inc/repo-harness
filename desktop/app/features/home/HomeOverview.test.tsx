@@ -21,4 +21,15 @@ describe("Home overview (V3, sample data)", () => {
     expect(app.texts().join("\n")).toContain("Answered “共享 server”");
     expect(app.texts().join("\n")).toContain("answer:q-21:shared");
   });
+
+  test("an empty queue says nothing waits only when the count is known zero", async () => {
+    const app = await open("./HomeOverview.fixture.tsx", OPEN);
+    await app.press("id:home-fixture-unknown");
+    expect(app.texts()).toContain("Not every repository has reported what waits for you.");
+    expect(app.texts()).not.toContain("Nothing waits for you.");
+    await app.press("id:home-fixture-zero");
+    expect(app.texts()).toContain("Nothing waits for you.");
+    expect(app.texts()).not.toContain("Not every repository has reported what waits for you.");
+    expect(app.texts()).toContain("0 waiting for you, 0 workers running");
+  });
 });

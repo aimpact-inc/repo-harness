@@ -50,6 +50,13 @@ describe("homeViewFromBbs keeps unknown counts unknown", () => {
     expect(view.running).toBe(0);
   });
 
+  test("a page without an observed card has null totals and no repository rows", () => {
+    const view = homeViewFromBbs({ ...HOME_BOARD, repositories: [], owner_waits: [], recent_merges: [] }, REGISTRY, FORMAT);
+    expect(view.waiting).toBe(null);
+    expect(view.running).toBe(null);
+    expect(view.repositories).toEqual([]);
+  });
+
   test("a mixed page never presents a partial sum as the total", () => {
     const view = homeViewFromBbs(HOME_BOARD, REGISTRY, FORMAT);
     expect(view.waiting).toBe(null);

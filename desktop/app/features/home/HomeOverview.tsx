@@ -176,7 +176,11 @@ export function HomeOverview(props: { readonly view: HomeView } & HomeOverviewAc
       <View class="flex-row flex-wrap gap-4 items-start">
         <Card size="sm" class="flex-1 min-w-96 gap-2" testID="home-waits">
           <CardTitle>{t("console.waits.title")}</CardTitle>
-          <If when={view().waits.length} else={<Text class="text-sm text-muted-foreground">{t("console.waits.empty")}</Text>}>
+          <If when={view().waits.length} else={
+            <Text class="text-sm text-muted-foreground">
+              {t(view().waiting === 0 ? "console.waits.empty" : "console.waits.unknown")}
+            </Text>
+          }>
             <Each of={view().waits} key={wait => wait.id}>
               {wait => <WaitRow wait={wait()} actions={props} />}
             </Each>
