@@ -14,19 +14,25 @@ import type { PublicationMergeFailure } from '../../publication/merge-executor';
 import { isBlockedByIgnoredWorktreeReason, type BoardCloseoutV1 } from '../closeout';
 import { BoardCollectError, GhOutputLimitError } from '../collect-gh';
 import type { BoardMergeResultV1 } from '../acceptance-gate/merge';
+import {
+  durableAttentionEngineState,
+  memoryAttentionEngineState,
+  type AttentionEngineScope,
+  type AttentionEngineStateStore,
+} from './attention-engine-state';
 
 /**
  * Effects runner for deterministic auto-pilot acts inside the attention watcher (#3901).
  *
  * Re-checks local auto-pilot state before every mutating act so `rh autopilot stop`
  * stops execution immediately, deduplicates repeated relays/merge/closeout
- * attempts across wakes, logs each act, and returns pointer notices for the
- * orchestrator seat.
+ * attempts across wakes (and across restarts with a durable state store), logs
+ * each act, and returns pointer notices for the orchestrator seat.
  */
 export interface AttentionEnginePortsV1 {
   /** Live check of local auto-pilot state (`<git-common-dir>/repo-harness/autopilot.json`). */
   readonly isAutopilotActive: () => boolean;
-  /** Send a worker relay notice via `hc send`. */
+  /** Submit a relay notice for the worker seat of `terminal`; `sent` means the transport accepted it. */
   readonly sendToWorker: (terminal: string, text: string) => { readonly status: 'sent' } | AttentionHostFailureV1;
   /** Execute single-PR `rh board merge` through the same merge bar and executor. */
   readonly mergePr: (board: BoardV1, pr: number) => BoardMergeResultV1;
@@ -131,13 +137,6 @@ function suppressA9Terminals(
   }
 }
 
-function pruneClosedPrKeys(keys: Set<string>, openPrs: ReadonlySet<number>, prIndex: number): void {
-  for (const key of keys) {
-    const rawPr = key.split(':')[prIndex];
-    if (rawPr !== undefined && !openPrs.has(Number(rawPr))) keys.delete(key);
-  }
-}
-
 function formatCloseoutSummary(result: BoardCloseoutV1): { readonly allClean: boolean; readonly detail: string } {
   const closedPanes = result.panes.filter(pane => pane.outcome === 'closed').length;
   const keptPanes = result.panes.filter(pane => pane.outcome === 'kept');
@@ -182,16 +181,39 @@ function integrationStatusInput(
   return null;
 }
 
+/** Post the merge result on the PR. A failed post is reported and does not undo the act. */
+function postStatus(ports: AttentionEnginePortsV1, repository: string, input: EngineMergeIntegrationInputV1): {
+  readonly commentUrl: string | null;
+  readonly commentError: string | null;
+  readonly commentSuffix: string;
+} {
+  try {
+    const commentUrl = ports.postIntegrationStatus(input.pr, repository, renderEngineMergeIntegrationStatus(input));
+    return { commentUrl, commentError: null, commentSuffix: ` ${commentUrl}` };
+  } catch (error) {
+    if (!isHandledEngineError(error)) throw error;
+    const commentError = errorSummary(error);
+    return { commentUrl: null, commentError, commentSuffix: ` (log post failed: ${commentError})` };
+  }
+}
+
+/**
+ * The engine of one parent in the Supervisor. Its no-retry records, retry deadlines and open closeouts survive a
+ * restart. Create one runner per repository and parent; a tick rejects when the stored state is invalid.
+ */
+export function createSupervisorAttentionEngine(ports: AttentionEnginePortsV1, scope: AttentionEngineScope): AttentionEngineRunner {
+  return createAttentionEngineRunner(ports, durableAttentionEngineState(scope));
+}
+
 /** Stateful runner retained across watcher windows so relays, merges and closeouts never repeat on unchanged state. */
-export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): AttentionEngineRunner {
-  const relayedKeys = new Set<string>();
-  /** Permanently settled PR+head keys (exit 0 merged or exit 5 merge_outcome_unknown); never auto-replayed. */
-  const permanentMergeKeys = new Set<string>();
-  /** Retryable PR+head merge refusals (exits 3, 4, 6, skipped, or transient errors) with cooldown deadlines. */
-  const retryableMergeCooldowns = new Map<string, { readonly retry_at_ms: number; readonly last_signature: string | null }>();
-  /** Incomplete closeouts retained across wakes (even after panes close and A9 disappears) until worktree removal is confirmed. */
-  const pendingCloseouts = new Map<number, { readonly last_notice: string | null }>();
-  /** Completed A9 closeouts keyed by PR -> closed terminal addresses so stale board reads suppress only closed seats (#4043). */
+export function createAttentionEngineRunner(
+  ports: AttentionEnginePortsV1,
+  store: AttentionEngineStateStore = memoryAttentionEngineState(),
+): AttentionEngineRunner {
+  /**
+   * Completed A9 closeouts keyed by PR -> closed terminal addresses so stale board reads suppress only closed seats (#4043).
+   * Not stored: the terminal host can give an address to a new seat after a restart, and a closeout is safe to repeat.
+   */
   const completedCloseoutTerminals = new Map<number, ReadonlySet<string>>();
   const reportedReapErrors = new Set<string>();
 
@@ -211,8 +233,11 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
     const nowMs = (now ?? ports.now?.() ?? new Date()).getTime();
     const openPrs = new Set(board.pull_requests.filter(pr => pr.state === 'open').map(pr => pr.number));
     const openPrHeadKeys = new Set(board.pull_requests.filter(pr => pr.state === 'open').map(pr => `${pr.number}:${pr.head_sha}`));
-    pruneClosedPrKeys(relayedKeys, openPrs, 1);
-    pruneClosedPrKeys(permanentMergeKeys, openPrs, 0);
+    const state = store.load();
+    const { relayed: relayedKeys, merges: mergeAttempts, merge_cooldowns: retryableMergeCooldowns, pending_closeouts: pendingCloseouts } = state;
+    for (const key of relayedKeys) {
+      if (!openPrs.has(Number(key.split(':')[1]))) relayedKeys.delete(key);
+    }
     for (const key of retryableMergeCooldowns.keys()) {
       if (!openPrHeadKeys.has(key)) retryableMergeCooldowns.delete(key);
     }
@@ -227,6 +252,59 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
       }
     };
 
+    /** Report an unproven merge, then block its head for good. The GitHub comment comes first: a stop between the two repeats the report, not the merge. */
+    const settleUnknownMerge = async (target: { readonly pr: number; readonly url: string }, key: string, repository: string, message: string): Promise<void> => {
+      const { commentUrl, commentSuffix } = postStatus(ports, board.repository, { exit_code: 5, pr: target.pr, url: target.url, error: 'merge_outcome_unknown', message });
+      mergeAttempts.set(key, 'outcome_unknown');
+      store.save(state);
+      if (ports.notifyUnknownMerge !== undefined) {
+        try {
+          await ports.notifyUnknownMerge({ repository, pr: target.pr, parent: board.parent.number, message });
+        } catch {
+          // Immediate human notify is best-effort and never aborts the watcher loop.
+        }
+      }
+      acts.push(Object.freeze({
+        action: 'merge',
+        pr: target.pr,
+        outcome: 'unknown',
+        exit_code: 5,
+        merge_commit_sha: null,
+        comment_url: commentUrl,
+        detail: message,
+      }));
+      notices.push(Object.freeze({
+        priority: 'P0',
+        text: `PR #${target.pr} merge_outcome_unknown (exit 5): ${message}${commentSuffix}`,
+      }));
+    };
+
+    // Settle merges of an earlier process from this board read. A PR that the board does not show proves nothing, so its record stays.
+    for (const [key, status] of mergeAttempts) {
+      const pr = board.pull_requests.find(entry => entry.number === Number(key.split(':')[0]));
+      if (pr === undefined) continue;
+      const sameHead = key === `${pr.number}:${pr.head_sha}`;
+      if (status === 'running' && sameHead && pr.state === 'open') {
+        await settleUnknownMerge({ pr: pr.number, url: pr.url }, key, board.repository, 'the process stopped before it recorded the merge result');
+      } else if (pr.state !== 'open') {
+        if (status === 'running' && sameHead && pr.state === 'merged') {
+          pendingCloseouts.set(pr.number, { last_notice: null });
+          acts.push(Object.freeze({
+            action: 'merge',
+            pr: pr.number,
+            outcome: 'merged',
+            exit_code: null,
+            merge_commit_sha: null,
+            comment_url: null,
+            detail: 'the board shows the merge of an earlier process',
+          }));
+          notices.push(Object.freeze({ priority: 'P3', text: `PR #${pr.number} merged before a restart` }));
+        }
+        mergeAttempts.delete(key);
+      }
+    }
+    store.save(state);
+
     // Relay unresolved FAIL records and red Required / CI to ready worker terminals.
     for (const relay of plan.relays) {
       const key = `${relay.kind}:${relay.pr}:${relay.head_sha}:${relay.event_key}:${relay.terminal}`;
@@ -236,6 +314,7 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
       const sent = ports.sendToWorker(relay.terminal, relay.message);
       if (sent.status === 'sent') {
         relayedKeys.add(key);
+        store.save(state);
         acts.push(Object.freeze({ action, pr: relay.pr, terminal: relay.terminal, outcome: 'sent', detail: relay.event_key }));
         notices.push(Object.freeze({
           priority: 'P3',
@@ -249,14 +328,13 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
     // Merge at most one eligible PR outside any refusal retry interval through `rh board merge` (`--all` is deferred).
     // Prefer unattempted eligible heads first, then the oldest due retry (tie-breaking by board order) so a persistent
     // refusal never starves other eligible PRs on deadline-only wakes (#4039).
-    let mergedPr: number | null = null;
     if (plan.merges.length > 0 && isActive()) {
       let unattempted: EngineMergeV1 | null = null;
       let oldestDueRetry: { readonly candidate: EngineMergeV1; readonly retry_at_ms: number } | null = null;
       let dueRetryCount = 0;
       for (const candidate of plan.merges) {
         const key = `${candidate.pr}:${candidate.head_sha}`;
-        if (permanentMergeKeys.has(key)) {
+        if (mergeAttempts.has(key)) {
           suppressRuleForPr(attention, 'A11', candidate.pr, suppressed);
           continue;
         }
@@ -281,15 +359,24 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
         const target = selected;
         const key = `${target.pr}:${target.head_sha}`;
         const priorCooldown = retryableMergeCooldowns.get(key);
+        /** No merge happened: release the attempt and retry after the interval. */
+        const coolDown = (signature: string): void => {
+          const retryAt = nowMs + ENGINE_MERGE_REFUSAL_RETRY_MS;
+          mergeAttempts.delete(key);
+          retryableMergeCooldowns.set(key, { retry_at_ms: retryAt, last_signature: signature });
+          store.save(state);
+          trackWake(retryAt);
+        };
+        // Stored before the request: an error that escapes below leaves the record, so the next tick reports it and never repeats the request.
+        mergeAttempts.set(key, 'running');
+        store.save(state);
         try {
           const result = ports.mergePr(board, target.pr);
           const statusInput = integrationStatusInput(target.pr, target.url, result);
           if (result.target === null || statusInput === null) {
             const detail = result.decisions.find(decision => decision.pr === target.pr && !decision.eligible);
             const detailText = detail === undefined || detail.eligible ? 'not eligible' : `${detail.reason}: ${detail.detail}`;
-            const retryAt = nowMs + ENGINE_MERGE_REFUSAL_RETRY_MS;
-            retryableMergeCooldowns.set(key, { retry_at_ms: retryAt, last_signature: `skipped:${detailText}` });
-            trackWake(retryAt);
+            coolDown(`skipped:${detailText}`);
             suppressRuleForPr(attention, 'A11', target.pr, suppressed);
             acts.push(Object.freeze({
               action: 'merge',
@@ -300,79 +387,40 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
               comment_url: null,
               detail: detailText,
             }));
-          } else if (statusInput.exit_code === 0 || statusInput.exit_code === 5) {
+          } else if (statusInput.exit_code === 5) {
             retryableMergeCooldowns.delete(key);
-            permanentMergeKeys.add(key);
-            let commentUrl: string | null = null;
-            let commentError: string | null = null;
-            try {
-              commentUrl = ports.postIntegrationStatus(target.pr, board.repository, renderEngineMergeIntegrationStatus(statusInput));
-            } catch (error) {
-              if (!isHandledEngineError(error)) throw error;
-              commentError = errorSummary(error);
-            }
-            const commentSuffix = commentUrl !== null ? ` ${commentUrl}` : commentError !== null ? ` (log post failed: ${commentError})` : '';
             suppressRuleForPr(attention, 'A11', target.pr, suppressed);
-            if (statusInput.exit_code === 0) {
-              mergedPr = target.pr;
-              acts.push(Object.freeze({
-                action: 'merge',
-                pr: target.pr,
-                outcome: 'merged',
-                exit_code: 0,
-                merge_commit_sha: statusInput.merge_commit_sha,
-                comment_url: commentUrl,
-                detail: commentError,
-              }));
-              notices.push(Object.freeze({
-                priority: 'P3',
-                text: `PR #${target.pr} merged (${statusInput.merge_commit_sha.slice(0, 9)})${commentSuffix}`,
-              }));
-            } else {
-              if (ports.notifyUnknownMerge !== undefined) {
-                try {
-                  await ports.notifyUnknownMerge({
-                    repository: result.repository ?? board.repository,
-                    pr: target.pr,
-                    parent: board.parent.number,
-                    message: statusInput.message,
-                  });
-                } catch {
-                  // Immediate human notify is best-effort and never aborts the watcher loop.
-                }
-              }
-              acts.push(Object.freeze({
-                action: 'merge',
-                pr: target.pr,
-                outcome: 'unknown',
-                exit_code: 5,
-                merge_commit_sha: null,
-                comment_url: commentUrl,
-                detail: statusInput.message,
-              }));
-              notices.push(Object.freeze({
-                priority: 'P0',
-                text: `PR #${target.pr} merge_outcome_unknown (exit 5): ${statusInput.message}${commentSuffix}`,
-              }));
-            }
+            await settleUnknownMerge(target, key, result.repository ?? board.repository, statusInput.message);
+          } else if (statusInput.exit_code === 0) {
+            // One write settles the merge and opens its closeout, so a restart cannot lose the follow-up.
+            retryableMergeCooldowns.delete(key);
+            mergeAttempts.set(key, 'completed');
+            completedCloseoutTerminals.delete(target.pr);
+            if (!pendingCloseouts.has(target.pr)) pendingCloseouts.set(target.pr, { last_notice: null });
+            store.save(state);
+            const { commentUrl, commentError, commentSuffix } = postStatus(ports, board.repository, statusInput);
+            suppressRuleForPr(attention, 'A11', target.pr, suppressed);
+            acts.push(Object.freeze({
+              action: 'merge',
+              pr: target.pr,
+              outcome: 'merged',
+              exit_code: 0,
+              merge_commit_sha: statusInput.merge_commit_sha,
+              comment_url: commentUrl,
+              detail: commentError,
+            }));
+            notices.push(Object.freeze({
+              priority: 'P3',
+              text: `PR #${target.pr} merged (${statusInput.merge_commit_sha.slice(0, 9)})${commentSuffix}`,
+            }));
           } else {
             // Exits 3, 4, and 6 did not merge: cool down so later eligible PRs advance, then retry after the interval.
             const signature = `${statusInput.exit_code}:${statusInput.error}:${statusInput.message}`;
             const repeated = priorCooldown?.last_signature === signature;
-            const retryAt = nowMs + ENGINE_MERGE_REFUSAL_RETRY_MS;
-            retryableMergeCooldowns.set(key, { retry_at_ms: retryAt, last_signature: signature });
-            trackWake(retryAt);
-            let commentUrl: string | null = null;
-            let commentError: string | null = null;
-            if (!repeated) {
-              try {
-                commentUrl = ports.postIntegrationStatus(target.pr, board.repository, renderEngineMergeIntegrationStatus(statusInput));
-              } catch (error) {
-                if (!isHandledEngineError(error)) throw error;
-                commentError = errorSummary(error);
-              }
-            }
-            const commentSuffix = commentUrl !== null ? ` ${commentUrl}` : commentError !== null ? ` (log post failed: ${commentError})` : '';
+            coolDown(signature);
+            const { commentUrl, commentSuffix } = repeated
+              ? { commentUrl: null, commentSuffix: '' }
+              : postStatus(ports, board.repository, statusInput);
             suppressRuleForPr(attention, 'A11', target.pr, suppressed);
             acts.push(Object.freeze({
               action: 'merge',
@@ -395,9 +443,7 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
           const detail = errorSummary(error);
           const signature = `failed:${detail}`;
           const repeated = priorCooldown?.last_signature === signature;
-          const retryAt = nowMs + ENGINE_MERGE_REFUSAL_RETRY_MS;
-          retryableMergeCooldowns.set(key, { retry_at_ms: retryAt, last_signature: signature });
-          trackWake(retryAt);
+          coolDown(signature);
           acts.push(Object.freeze({
             action: 'merge',
             pr: target.pr,
@@ -423,10 +469,6 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
     for (const pr of completedCloseoutTerminals.keys()) {
       if (!a9ByPr.has(pr)) completedCloseoutTerminals.delete(pr);
     }
-    if (mergedPr !== null) {
-      completedCloseoutTerminals.delete(mergedPr);
-      if (!pendingCloseouts.has(mergedPr)) pendingCloseouts.set(mergedPr, { last_notice: null });
-    }
     for (const [pr, terminals] of a9ByPr) {
       const closedSet = completedCloseoutTerminals.get(pr);
       if (closedSet !== undefined) {
@@ -438,6 +480,7 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
       }
       if (!pendingCloseouts.has(pr)) pendingCloseouts.set(pr, { last_notice: null });
     }
+    store.save(state);
     const closeoutPrs = [...pendingCloseouts.keys()].sort((left, right) => left - right);
     for (const pr of closeoutPrs) {
       if (!isActive()) break;
@@ -490,6 +533,7 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
           notices.push(Object.freeze({ priority: 'P3', text: `PR #${pr} closeout kept: ${detail}` }));
         }
       }
+      store.save(state);
     }
 
     // Reap finished worker and review seats whose managed worktree is gone.
