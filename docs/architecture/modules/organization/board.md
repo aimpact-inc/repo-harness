@@ -1,6 +1,6 @@
 # organization/board 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-board" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:ad5ff5645904e920b55c91aa7f8bcc5442567f13d5eddc0c437503ca6f163ee4" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-board" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:81998e5e24e4f389dd3c19184aa4b5216efc43da2a581b4b63c7bc350454a962" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.organization.board`(kind `capability`)
 > **Matched Prefixes**:`src/core/board/**`、`src/effects/board/**`、`src/cli/commands/autopilot.ts`、`src/cli/commands/board.ts`、`src/cli/commands/board/**`、`src/cli/commands/capacity.ts`、`src/cli/commands/quota.ts`、`src/cli/commands/seats-labels.ts`、`src/cli/commands/seats-launch.ts`、`src/cli/commands/seats-runtime.ts`、`src/cli/commands/seats.ts`
@@ -126,12 +126,12 @@ flowchart LR
 | `component.board.acceptance-gate-effects` | Review and Merge (effects) | `2–5` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.board.assets-layer` | Board (assets) | `2–5` 個文件 / `50–100` 行 | 未宣告 |
 | `component.board.attention-inbox-core` | Attention and Inbox (core) | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
-| `component.board.attention-inbox-effects` | Attention and Inbox (effects) | `10–20` 個文件 / `5000–10000` 行 | 未宣告 |
+| `component.board.attention-inbox-effects` | Attention and Inbox (effects) | `20–50` 個文件 / `5000–10000` 行 | 未宣告 |
 | `component.board.board-snapshot-core` | Board Snapshot (core) | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
-| `component.board.board-snapshot-effects` | Board Snapshot (effects) | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
+| `component.board.board-snapshot-effects` | Board Snapshot (effects) | `10–20` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.board.cli` | Board (cli) | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.board.core` | Shared Board Contracts | `20–50` 個文件 / `5000–10000` 行 | 未宣告 |
-| `component.board.effects` | Shared Board Operations | `10–20` 個文件 / `5000–10000` 行 | 未宣告 |
+| `component.board.effects` | Shared Board Operations | `20–50` 個文件 / `5000–10000` 行 | 未宣告 |
 | `component.board.seats-dispatch-core` | Seat Dispatch (core) | `20–50` 個文件 / `5000–10000` 行 | 未宣告 |
 | `component.board.seats-dispatch-effects` | Seat Dispatch (effects) | `20–50` 個文件 / `5000–10000` 行 | 未宣告 |
 
