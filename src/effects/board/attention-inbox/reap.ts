@@ -325,6 +325,8 @@ const SEAT_LEVEL_KEEP_REASONS: ReadonlySet<BoardReapKeepReason> = new Set([
   'pr_label_invalid',
   'not_live',
   'status_not_reapable',
+  'execution_slot_held',
+  'execution_slot_unknown',
   'status_time_unknown',
   'idle_too_recent',
   'foreground_cwd_unknown',

@@ -20,6 +20,7 @@ import {
   type CapacitySnapshotV1,
 } from '../../../core/board/seats-dispatch/capacity';
 import { GITHUB_REPOSITORY } from '../../../core/board/github-repository';
+import { executionSlotState, type ExecutionSlotReader, type ExecutionSlotsRead } from '../../../core/board/seats-dispatch/execution-slots';
 import type { QuotaReport } from '../../../core/board/seats-dispatch/quota';
 import type { SeatPoolProbe } from '../../../core/board/seats-dispatch/seat-pool';
 import { seatHostId, type SeatsConfigV1 } from '../../../core/board/seats-settings';
@@ -65,6 +66,8 @@ export interface CapacityCollectPorts {
   };
   readonly collect_runtime_probes?: (env: NodeJS.ProcessEnv, includeAgy: boolean) => readonly SeatPoolProbe[];
   readonly read_herdr?: (env: NodeJS.ProcessEnv, allowedMachineAliases: readonly string[]) => CapacityHerdrObservationInput | null;
+  /** The mailbox leases of one repository; a local worker that they cannot place leaves `free_slots` unknown. */
+  readonly read_execution_slots?: ExecutionSlotReader;
   readonly worker_slot_limit?: number;
 }
 
@@ -252,6 +255,32 @@ export async function readCapacitySnapshot(options: ReadCapacitySnapshotOptions 
   return classifyCapacitySnapshot(snapshot, repository, issue, nowMs);
 }
 
+function withWorkerSlots(
+  observation: CapacityHerdrObservationInput | null,
+  readSlots: ExecutionSlotReader | undefined,
+): CapacityHerdrObservationInput | null {
+  if (observation === null || readSlots === undefined) return observation;
+  const reads = new Map<string, ExecutionSlotsRead>();
+  const slotsOf = (repositoryId: string): ExecutionSlotsRead => {
+    const read = reads.get(repositoryId) ?? readSlots(repositoryId);
+    reads.set(repositoryId, read);
+    return read;
+  };
+  return {
+    ...observation,
+    workers: observation.workers.map((worker) => {
+      if (worker.machine !== null) return worker;
+      const { address, repository_id } = worker;
+      return {
+        ...worker,
+        execution_slot: address === undefined || repository_id === undefined
+          ? 'unknown'
+          : executionSlotState(slotsOf(repository_id), repository_id, address),
+      };
+    }),
+  };
+}
+
 /**
  * Collect local capacity using ONLY the shared quota TTL cache (`readQuotaReport` from PR #3980),
  * existing seat pool runtime probes, and read-only Herdr machine/worker metadata.
@@ -299,7 +328,7 @@ export async function collectLocalCapacitySnapshot(
     probes,
     seats,
     config,
-    herdr,
+    herdr: withWorkerSlots(herdr, ports.read_execution_slots),
     worker_slot_limit: ports.worker_slot_limit,
   });
 }

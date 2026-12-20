@@ -9,7 +9,7 @@
 import { isRecord } from '../../evidence/is-record';
 import { sha256Prefixed } from '../../evidence/sha256';
 import { modelFamily } from '../../review/model-family';
-import { hcStatusClass, isBusyWorkerStatus, ISSUE_FLOW_WORKER_LIMIT, type HcStatusClass } from './desk';
+import { hcStatusClass, isBusySeat, ISSUE_FLOW_WORKER_LIMIT, type HcStatusClass, type SeatBusyInput } from './desk';
 import { GITHUB_REPOSITORY } from '../github-repository';
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../google-ai-ultra-models';
 import type { ModelVendorFamily } from '../model-catalog';
@@ -167,8 +167,11 @@ export interface CapacityHerdrMachineInput {
   readonly online: boolean;
 }
 
-export interface CapacityHerdrWorkerInput {
+export interface CapacityHerdrWorkerInput extends SeatBusyInput {
   readonly machine: string | null;
+  /** The terminal and repository that find the execution slot of a local worker; neither enters the snapshot. */
+  readonly address?: string;
+  readonly repository_id?: string;
   readonly space_id: string | null;
   readonly space_name: string | null;
   readonly issue: string | null;
@@ -428,7 +431,9 @@ export function buildCapacitySnapshot(input: BuildCapacitySnapshotInput): Capaci
   );
 
   const rawWorkers = input.herdr?.workers ?? [];
-  const localBusyWorkers = rawWorkers.filter(worker => worker.machine === null && isBusyWorkerStatus(worker.status)).length;
+  const localWorkers = rawWorkers.filter(worker => worker.machine === null);
+  const localBusyWorkers = localWorkers.filter(isBusySeat).length;
+  const localSlotsKnown = input.herdr?.local_inventory_complete === true && localWorkers.every(worker => worker.execution_slot !== 'unknown');
   const slotLimit = Math.max(0, input.worker_slot_limit ?? ISSUE_FLOW_WORKER_LIMIT);
 
   const remoteMachines: CapacityMachineV1[] = [];
@@ -450,7 +455,7 @@ export function buildCapacitySnapshot(input: BuildCapacitySnapshotInput): Capaci
       alias: localAlias,
       online: true,
       runtimes: Object.freeze(installedRuntimes),
-      free_slots: input.herdr?.local_inventory_complete === true ? Math.max(0, slotLimit - localBusyWorkers) : null,
+      free_slots: localSlotsKnown ? Math.max(0, slotLimit - localBusyWorkers) : null,
     }),
     ...remoteMachines,
   ];

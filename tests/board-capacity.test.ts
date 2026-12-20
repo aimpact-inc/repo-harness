@@ -303,6 +303,29 @@ describe('capacity snapshot (#3976)', () => {
     expect(decodeCapacitySnapshotBody(body).active_workers[0]?.space).toBeNull();
   });
 
+  test.each([
+    ['the execution slot of an idle worker', { status: 'observed', held: 't1' }, 1],
+    ['a free slot', { status: 'observed', held: 't9' }, 2],
+    ['an unavailable mailbox', { status: 'unavailable', held: null }, null],
+  ] as const)('reads free slots with %s', async (_scenario, { status, held }, freeSlots) => {
+    const observedAt = '2026-12-05T10:00:00.000Z';
+    const worker = (address: string, workerStatus: string) => ({
+      machine: null, space_name: null, space_id: null, issue: '3976', status: workerStatus, status_ms: null, address, repository_id: '42',
+    });
+    const snapshot = await collectLocalCapacitySnapshot(decodeCapacityConfig(undefined), {
+      env: scratchHome({}).env,
+      now: () => Date.parse(observedAt),
+      read_quota: async () => sampleQuotaReport(observedAt),
+      collect_runtime_probes: sampleProbes,
+      worker_slot_limit: 3,
+      read_herdr: () => ({ local_inventory_complete: true, machines: [], workers: [worker('t1', 'idle'), worker('t2', 'working')] }),
+      read_execution_slots: repository_id => status === 'unavailable'
+        ? { status, reason: 'mailbox_daemon_unavailable' }
+        : { status, slots: [{ repository_id, thread_id: 'issue:3976', role: 'worker', assignment_id: 'a', session_id: 's', wake_id: 'w', hc_address: held }] },
+    });
+    expect(snapshot.machines[0]?.free_slots).toBe(freeSlots);
+  });
+
   test('force publish leaves a non-snapshot issue body intact', async () => {
     const { env } = scratchHome({ capacity: { repository: 'aimpact-inc/rh-control', issue: 1 } });
     const body = 'Ordinary issue description';
