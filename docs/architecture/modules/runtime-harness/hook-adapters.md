@@ -303,7 +303,7 @@ sequenceDiagram
 | `component.hook-adapters.primary`（Hook Route Runtime） | `hook/{runtime,handler-registry,event-telemetry}.ts` | 选择 route、绑定 handler、检查 opt-in、编排 host 输出和遥测 |
 | `component.hook-adapters.contracts`（Hook Contracts） | `hook/{route-registry,handler-contract,hook-input,hook-protocol,session-context-budget,guard-denial,mutation-protected-dirs}.ts` | 定义 route、payload、identity、handler、host 输出、上下文预算、拒绝结构和受保护目录 |
 | `component.hook-adapters.edit-guards`（Edit Guard Handlers） | `hook/{mutation-guard,mutation-bash,safety-hook,shell-words}.ts` | 检查 edit 和 Bash 路径及凭据访问 |
-| `component.hook-adapters.session-lifecycle`（Session Lifecycle Handlers） | `hook/{session-context,stop-handler,return-channel,subagent-context,state-snapshot}.ts` | SessionStart、Stop 恢复视图、subagent route、Task Inbox |
+| `component.hook-adapters.session-lifecycle`（Session Lifecycle Handlers） | `hook/{session-context,stop-handler,return-channel,subagent-context,state-snapshot}.ts` | SessionStart、Stop 恢复视图、subagent route |
 | `component.hook-adapters.host-installer`（Host Adapter Installer） | `src/cli/installer/**`、`src/pi/**`、`commands/{install,status,security}.ts` | 构建 managed entries，选择插件，注册 Pi，检查安装与安全状态 |
 
 组件之间的关系：
@@ -662,34 +662,9 @@ The event route registry remains the host adapter authority. Ordinary edits and 
 - `install-profile.ts` 有 1,576 行，是本 capability 最大的文件。它同时承担插件选择计划、事务、ownership 记录和 install state 读写（`planInstallSelection`、`beginInstallHostTransaction`、`recordVerifiedAgentFleetOwnership`）。拆分顺序需要改动频率证据，目前没有。
 - host-installer 与 edit-guards → acceptance-review 没有声明。`relation.acceptance-review.hook-adapters` 已经声明反向（review 命令声明其执行环境与本地或双端作用域）。本方向有 5 条边，反向有 2 条。集成不新增反向关系。是否翻转方向是开放问题。
 
-### Controlled native-session inbox delivery
+### Controlled native-session inbox delivery (retired)
 
-Controlled review starts persist the native Claude session ID or Codex thread ID
-reported by pinned OAR, bound to the immutable admitted task-session binding and
-actual host process. A native SessionStart can precede that ready record: hooks
-must not wait for readiness and cannot deliver task messages at that point.
-
-Before a controlled request is published, the owner observes current provider
-admission and reserves bounded inbox events without marking them delivered. An immutable
-companion binds the request, native session, session-binding digest, protected
-approval, and a 60-second expiry. Retry retains the same intent and expiry; it
-never acquires a new approval or reuses another request's receipt. The OAR host
-checks the digest, native identity, current local grant and session closure
-before rendering the messages with the existing untrusted-message wrapper.
-Only OAR's input-scoped accepted control observation permits the owned host to
-write an exact consumption receipt. Transport ACK, reservation and rendering
-alone do not mark delivery. The owner verifies that receipt against the published
-request, started provider proof and OAR observation, then commits the existing
-inbox ledger's `controlled_request` delivery with the exact request reference.
-Unknown sends remain frozen and pending; recovery reconciles the same receipt
-without replaying the prompt or allocating another round. A host crash before
-positive proof cannot fabricate delivery, even if the actual send is uncertain.
-The reviewer consumes context only; no inbox lock/receipt writes or additional
-sandbox permissions are granted to it.
-
-New controlled review sessions use the full existing campaign key as their task
-label. Historical `review-*` sessions retain their identity and round budget and
-report inbox delivery as unsupported until a new admitted session is created.
-This path restores controlled pre-prompt delivery. It does not bind independent
-native sessions, deliver during the first SessionStart, or establish a callback
-for arbitrary mid-turn hook events. Ordinary hook notices remain independent.
+The controlled pre-prompt Task Inbox companion and delivery path were removed
+with `rh review round` and the Task Inbox (#4359). No writer or reader remains.
+The installed `UserPromptSubmit.inbox` hook route stays a no-op and renders
+nothing. Ordinary hook notices remain independent.

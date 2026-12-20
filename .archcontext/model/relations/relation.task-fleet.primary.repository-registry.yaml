@@ -1,0 +1,6 @@
+schemaVersion: archcontext.relation/v1
+id: relation.task-fleet.primary.repository-registry
+kind: calls
+source: component.task-fleet.primary
+target: component.execution-primitives.repository-registry
+intent: "Register explicit primary checkouts and prune or remove named repository registry rows"

@@ -52,7 +52,6 @@ import { hcList } from '../../effects/terminal/herdr-core';
 import { readNotifyInstallRecord, relayIsLive } from '../../effects/terminal/notify-read';
 import { NOTIFY_INSTALL_COMMAND, NOTIFY_START_COMMAND } from '../../core/decision/notify-relay-record';
 import { CLI_NAME, RETIRED_CLI_NAME } from '../../core/skill-surface/cli-name';
-import { readRecordedSelection, recordedPlugins } from '../installer/architecture-selection';
 import { decodeEffectiveSeats, describeEffectiveSeatsFailure } from '../../core/board/seats-dispatch/seat-overrides';
 import { configuredSeatsUseMagpie, SeatsConfigurationError } from '../../effects/board/seats-dispatch/seats-configuration';
 import { MAGPIE_BASE_URL, MAGPIE_PORT, MAGPIE_PROVIDER } from '../../effects/review/magpie-endpoint';
@@ -756,10 +755,8 @@ export function checkMagpie(port = MAGPIE_PORT, env: NodeJS.ProcessEnv = process
 
   try {
     const seatUsesMagpie = configuredSeatsUseMagpie(`${MAGPIE_PROVIDER}/`, env);
-    // With peer-runtime selected, generic review can route Codex and Pi through magpie.
-    const reviewUsesMagpie = recordedPlugins(readRecordedSelection(env)).includes('peer-runtime');
-    if (!seatUsesMagpie && !reviewUsesMagpie) {
-      return { ...result, status: 'na', detail: 'No configured seat or review route uses magpie.' };
+    if (!seatUsesMagpie) {
+      return { ...result, status: 'na', detail: 'No configured seat uses magpie.' };
     }
   } catch (error) {
     const cause = error instanceof SeatsConfigurationError ? error.cause : error;
@@ -772,7 +769,7 @@ export function checkMagpie(port = MAGPIE_PORT, env: NodeJS.ProcessEnv = process
         detail: `Seats configuration failed to decode (${seatsFailure.code}${location}); see the seats check. See ${guide}.`,
       };
     }
-    return { ...result, status: 'warn', detail: `Cannot determine magpie use from the seat or review configuration. See ${guide}.` };
+    return { ...result, status: 'warn', detail: `Cannot determine magpie use from the seat configuration. See ${guide}.` };
   }
 
   const detail = binary ? `Start the magpie gateway at ${url.href}` : 'Add the magpie CLI to PATH';
