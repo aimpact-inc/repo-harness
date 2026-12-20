@@ -1,6 +1,6 @@
 # runtime-harness/operator 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-operator" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:40b6854031074f3b0c4283f6e8b04afd199a85d5cd09e234c03b9a0fc05fa422" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-operator" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:35a6d39b8156362d4c114547461f538239ed050e3e9830493c37e1b05a435845" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.operator`(kind `capability`)
 > **Matched Prefixes**:`docs/kanban-runtime-status.md`、`docs/design/operator-console/design-system/**`、`src/effects/operator/**`、`src/effects/setup/**`、`src/effects/dev-activity/**`
@@ -33,7 +33,7 @@ flowchart LR
   p1_component_operator_view_projections_ca31e3bc["Operator View Projections"]:::component
   p1_component_operator_activity_feeds_00325b96 -->|"Reuse public agent-config text filtering and runtime source freshness rules"| p1_component_operator_view_projections_ca31e3bc
   p1_component_operator_board_observer_af875547 -->|"Take a terminal snapshot scoped to the repository to refresh the observed seats."| p1_component_operator_herdr_runtime_transport_98c44267
-  p1_component_operator_console_collectors_1f8d9a20 -->|"Read the GitHub name and default branch of each repository from the Dev Activity cache for the docs ref and the daily CI run#44; read the open pull requests' heads and changed files for the architecture map's PR impact layer#44; and run the execution-state child through the setup collector's supervised process runner."| p1_component_operator_activity_feeds_00325b96
+  p1_component_operator_console_collectors_1f8d9a20 -->|"Read the GitHub name and default branch of each repository from the Dev Activity cache for the docs ref and the daily CI run#44; read the open pull requests' heads and changed files for the architecture map's PR impact layer."| p1_component_operator_activity_feeds_00325b96
   p1_component_operator_console_collectors_1f8d9a20 -->|"Check the core version against the pin and read the task-session terminal snapshot for Bot access."| p1_component_operator_herdr_runtime_transport_98c44267
   p1_component_operator_console_collectors_1f8d9a20 -->|"Build cache values with the strict Bot access#44; docs and tests decoders and the JUnit and projection parsers. Redact public architecture map values."| p1_component_operator_view_projections_ca31e3bc
   p1_component_operator_primary_d8da79ba -->|"Start the bounded background collectors once and serve only their cached#44; re-decoded snapshots"| p1_component_operator_activity_feeds_00325b96
@@ -49,7 +49,7 @@ flowchart LR
   classDef external fill:#7c2d12,color:#ffffff,stroke:#fed7aa,stroke-width:2px
 ```
 
-- Proof: `proven` (`sha256:58577ddd3db2d14912142f43ffe2acd9d6386c2a45c42d04aac9996974b8c107`).
+- Proof: `proven` (`sha256:a779066ceb42c5d10bd6bb1100e5076ce1d4a4143ef74eca0b7fb3e72149f67d`).
 - Semantic nodes: `16`; declared relations: `12`.
 
 ### 1.2 模組職責表
@@ -62,7 +62,7 @@ flowchart LR
 
 | 組件 | 宣告入口 | 錨點 | 職責 |
 | --- | --- | --- | --- |
-| `component.operator.primary` | `entrypoint.operator.http-server` | `src/effects/operator/server.ts#startOperatorServer` | `sink.operator.dev-activity-collector` → `src/effects/dev-activity/collector.ts#startDevActivityCollector`、`sink.operator.notify-collector` → `src/effects/operator/notify-collector.ts#startNotifyCollector`、`sink.operator.bot-access-collector` → `src/effects/operator/bot-access.ts#startBotAccessCollector`、`sink.operator.docs-collector` → `src/effects/operator/docs-collector.ts#startDocsCollector`、`sink.operator.tests-collector` → `src/effects/operator/tests-collector.ts#startTestsCollector`、`sink.operator.execution-collector` → `src/effects/operator/execution-collector.ts#startExecutionCollector`、`sink.operator.architecture-map-collector` → `src/effects/operator/architecture-map-collector.ts#startArchitectureMapCollector` |
+| `component.operator.primary` | `entrypoint.operator.http-server` | `src/effects/operator/server.ts#startOperatorServer` | `sink.operator.dev-activity-collector` → `src/effects/dev-activity/collector.ts#startDevActivityCollector`、`sink.operator.notify-collector` → `src/effects/operator/notify-collector.ts#startNotifyCollector`、`sink.operator.bot-access-collector` → `src/effects/operator/bot-access.ts#startBotAccessCollector`、`sink.operator.docs-collector` → `src/effects/operator/docs-collector.ts#startDocsCollector`、`sink.operator.tests-collector` → `src/effects/operator/tests-collector.ts#startTestsCollector`、`sink.operator.architecture-map-collector` → `src/effects/operator/architecture-map-collector.ts#startArchitectureMapCollector` |
 | `component.operator.primary` | `entrypoint.operator.home-reads` | `src/effects/operator/home-reads.ts#handleHomeRead` | `sink.operator.dev-activity-decode` → `src/core/dev-activity/decode.ts#decodeDevActivitySnapshot`、`sink.operator.dev-activity-unavailable` → `src/core/dev-activity/decode.ts#unavailableDevActivitySnapshot` |
 | `component.operator.primary` | `entrypoint.operator.architecture-reads` | `src/effects/operator/architecture-reads.ts#handleArchitectureRead` | `sink.operator.architecture-request` → `src/core/operator/architecture.ts#parseArchitectureRequest` |
 | `component.operator.primary` | `entrypoint.operator.architecture-read` | `src/effects/operator/architecture.ts#readArchitecture` | `sink.operator.architecture-read-decode` → `src/core/operator/architecture.ts#decodeArchitectureModuleIndex` |
@@ -88,7 +88,7 @@ flowchart LR
 - `depends-on` → `capability.organization.board` — Serve and show the board of one parent issue: decode the board and parent documents that the board observer worker reads, and evaluate the attention rules in the browser. Read the seat, quota and agent settings contracts, read quota through the core readers, and save seats through the core writer.
 - `depends-on` → `component.evals-checks.ci-report-core` — Read the test result types, the test projection parser and the run command for the tests board and its snapshot decoder.
 - `depends-on` → `capability.runtime-harness.evidence-ledger` — Plugin → core: canonicalize digests and use the JSON value types for worktree cleanup and the operator write audit
-- `depends-on` → `capability.workflow-engine.execution-primitives` — Read Git topology for task diffs and development activity. Read the task session records, the native session record and the process proof for task execution state. Use the hc client for hc server status, hc ls, hc events, the terminal labels, the herdr-app command and its error type. Read the notify install record, the notify config and the relay delivery record through the notify read contract, and use its relay channel names and record types in the notify status and the MCP and notifications block of the environment page.
+- `depends-on` → `capability.workflow-engine.execution-primitives` — Read Git topology for development activity and worktree cleanup. Use the hc client for hc server status, hc ls, hc events, the terminal labels and its error type. Read the notify install record, the notify config and the relay delivery record through the notify read contract, and use its relay channel names and record types in the notify status and the MCP and notifications block of the environment page.
 - `depends-on` → `component.contract-assets.tool-catalog` — List the skill entries of the tool catalog in the skills and hooks block of the environment page.
 - `depends-on` → `capability.workflow-engine.workflow-state` — Read state types and artifacts for Operator projections.
 - `calls` → `component.operator.primary` — Return a read-only HTTP observation.
@@ -121,7 +121,7 @@ flowchart LR
 - `component.operator.cli-layer`:
   - 無。
 - `component.operator.console-collectors`:
-  - `reads` → `component.operator.activity-feeds` — Read the GitHub name and default branch of each repository from the Dev Activity cache for the docs ref and the daily CI run, read the open pull requests' heads and changed files for the architecture map's PR impact layer, and run the execution-state child through the setup collector's supervised process runner.
+  - `reads` → `component.operator.activity-feeds` — Read the GitHub name and default branch of each repository from the Dev Activity cache for the docs ref and the daily CI run, read the open pull requests' heads and changed files for the architecture map's PR impact layer.
   - `reads` → `external.archctx` — Read the committed model and decisions with archctx export native, file ownership with archctx resolve, capability import counts with archctx deps, ref impact with archctx impact --base/--head, PR path impact with archctx impact --paths-from, architecture debt, doc anchors and flow proofs with flows check --no-sync. Flow-step facts use the existing worktree CodeGraph index and must match the requested commit.
   - `reads` → `component.execution-primitives.bot-registry` — Read the Bot registry for Bot access
   - `reads` → `external.git` — Read remote URLs from local config, docs blobs through a resident cat-file worker on local refs only, line counts of a commit for the architecture map, and worktree topology and status. Worktree merge proof uses the shared sweep authority.
@@ -150,14 +150,12 @@ flowchart LR
   - `reads` → `component.execution-primitives.primary` — Read the managed worktree root and its naming rule for the worktree cleanup.
   - `reads` → `external.herdr-core` — Follow the task-session hc events stream for runtime capture.
   - `calls` → `component.operator.herdr-runtime-transport` — Read the Herdr core identity and terminal snapshot for the live runtime adapter.
-  - `reads` → `component.task-fleet.task-inbox-effects` — Read the stored task inbox of one verified task for the Task drawer, read-only, in the supervised read process
 - `component.operator.primary-cli`:
   - 無。
 - `component.operator.view-projections`:
   - `depends-on` → `component.architecture.module-view` — Decode the module index and module detail shapes that the module view contract declares
   - `reads` → `component.execution-primitives.notify-read-core` — Key the notify status and the Bot access notify channels by the relay channel names, and project the relay delivery record into the public delivery status.
   - `reads` → `component.execution-primitives.secret-patterns` — Read the shared secret token rules that refuse a secret in the agents section and cleanup plans, and type the notify channel secret key names.
-  - `reads` → `component.task-fleet.task-inbox` — Project stored task message events and delivery receipts into the public task messages view
 
 ### 1.5 組件結構
 
@@ -176,11 +174,11 @@ flowchart LR
 | `component.operator.herdr-runtime-transport` | Herdr Runtime Transport | `1–2` 個文件 / `20–50` 行 | 未宣告 |
 | `component.operator.primary` | Operator HTTP Reader | `20–50` 個文件 / `5000–10000` 行 | `entrypoint.operator.http-server`、`entrypoint.operator.home-reads`、`entrypoint.operator.architecture-reads`、`entrypoint.operator.architecture-read`、`entrypoint.operator.diagram-readback`、`entrypoint.operator.worktree-cleanup`、`entrypoint.operator.write-run` |
 | `component.operator.primary-cli` | Operator HTTP Reader (cli) | `2–5` 個文件 / `200–500` 行 | 未宣告 |
-| `component.operator.view-projections` | Operator View Projections | `20–50` 個文件 / `2000–5000` 行 | 未宣告 |
+| `component.operator.view-projections` | Operator View Projections | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
 
 ## 2. P2:端到端數據流
 
-> **Proof**: `proven` (`sha256:58577ddd3db2d14912142f43ffe2acd9d6386c2a45c42d04aac9996974b8c107`); selectors `6/6`.
+> **Proof**: `proven` (`sha256:a779066ceb42c5d10bd6bb1100e5076ce1d4a4143ef74eca0b7fb3e72149f67d`); selectors `6/6`.
 
 ```mermaid
 %%{init: {"theme":"base","themeVariables":{"background":"#0d1117","actorBkg":"#312e81","actorBorder":"#c4b5fd","actorTextColor":"#ffffff","signalColor":"#e5e7eb","signalTextColor":"#e5e7eb","labelBoxBkgColor":"#4c1d95","labelBoxBorderColor":"#c4b5fd","labelTextColor":"#ffffff","noteBkgColor":"#78350f","noteBorderColor":"#fcd34d","noteTextColor":"#ffffff","sequenceNumberColor":"#ffffff"}}}%%
