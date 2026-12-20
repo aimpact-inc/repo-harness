@@ -28,6 +28,16 @@ On 2026-12-20 at 07:16:55 UTC, the coordinator collected [run 50595493263, job 1
 
 The agy plan was a dry-run, Pi used the DeepSeek test route, and no Magpie extension, real host CLI, actual credential, profile grant or real mailbox protocol ran. This is a proposed launcher profile measurement, not live hosts or shipping main.
 
+## Socket replacement comparison
+
+Launch the Supervisor before Linux seats and relaunch affected seats after socket replacement. The GitHub-hosted `ubuntu-26.04` job [run 50600136144, job 156132970495](https://github.com/aimpact-inc/repo-harness/actions/runs/50600136144/job/156132970495) at head `078f7f8fc1dd18337e78ec4bb23733e8b3b6c72b` measured a local Unix socket through each unchanged production launcher wrapper from #4382 (now #4402, same `d7e47cee4`) for the Claude, Codex, Pi and agy profiles. A disposable Python fixture process made the connections. No live CLI or authenticated request ran.
+
+The same process made a fresh connection before and after a synthetic listener closed, unlinked its socket and listened again at the same path. The unwrapped control connected before replacement, after replacement and as a fresh client. All four wrapped profiles connected before replacement at inode `8562011`. A fresh connection in that process kept inode `8562011` after the listener changed to inode `8562069`, and all four returned `ECONNREFUSED`. A freshly launched client with each identical wrapper argv reached inode `8562069`.
+
+The reconnect measurement passed with 15 rows. The overall manual job remained red with 5 pass and 1 fail from the original unbound baseline. The job waived no assertion.
+
+This measurement does not show recovery of messages, login, a production session or live wake.
+
 ## Colima VM runner
 
 On 2026-12-20 the coordinator ran on a Colima VM with Ubuntu 24.04, Linux `6.8.0-117-generic`, arm64, as UID 501. The coordinator extracted Node `v24.22.1` and Ubuntu package `bubblewrap 0.9.0-1ubuntu0.3` into disposable directories without installing them. Host settings were unchanged.
