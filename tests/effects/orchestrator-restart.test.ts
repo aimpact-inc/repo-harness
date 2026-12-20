@@ -305,15 +305,37 @@ describe('orchestrator restart runner', () => {
       fixture.input.workingTurn = turn - 1;
       fixture.state({ turn, refusal });
       const result = await restart.check(fixture.repositoryId);
-      return [result.status === 'failed' ? result.outcome : result.status, store.isRelaunchReserved(bound.assignment_id)];
+      return [result.status === 'failed' ? result.outcome : result.status, store.findAction(`relaunch:${bound.assignment_id}`)?.state, store.isRelaunchReserved(bound.assignment_id)];
     };
     const refused = { kind: 'status_mismatch', message: 'status is working' };
     const asked = Date.now() - 60_000;
-    expect(await attempt(3, refused, asked)).toEqual(['nothing_sent', false]);
-    expect(await attempt(4, { kind: 'cancelled', message: 'cancelled' }, asked)).toEqual(['uncertain', true]);
+    expect(await attempt(3, refused, asked)).toEqual(['nothing_sent', 'pending', false]);
+    expect(await attempt(4, { kind: 'cancelled', message: 'cancelled' }, asked)).toEqual(['uncertain', 'outcome_unknown', true]);
     // The seat survived the unknown exit, and its next Stop asked again.
-    expect(await attempt(5, refused, asked + 1_000)).toEqual(['nothing_sent', true]);
+    expect(await attempt(5, refused, asked + 1_000)).toEqual(['nothing_sent', 'outcome_unknown', true]);
     expect(fixture.keys()).toEqual([]);
+  });
+
+  test('a typed exit without a relaunch stays unknown until the successor registers, and no late callback changes either state', async () => {
+    const fixture = seat('antigravity', 4 * MIB);
+    const { store, bound } = fixture;
+    const action = () => store.findAction(`relaunch:${bound.assignment_id}`)?.state;
+    fixture.stopRequest(own);
+    fixture.state({ signal: false });
+    const late = store.reserveRelaunch(bound.assignment_id);
+    if (late.status !== 'reserved') throw new Error(late.reason);
+    expect(action()).toBe('running');
+    expect(await createOrchestratorRestart(fixture.ports).check(fixture.repositoryId)).toMatchObject({ status: 'failed', outcome: 'uncertain' });
+    expect(fixture.keys()).toEqual(['idle /exit']);
+    expect(action()).toBe('outcome_unknown');
+    late.cancel();
+    expect(action()).toBe('outcome_unknown');
+    store.registerAssignment({ ...bound, assignment_id: randomUUID(), session_id: 's2', host: 'antigravity', native_session_id: null, hc_address: 't5',
+      created_at: new Date().toISOString() }, 'digest-successor');
+    expect(action()).toBe('completed');
+    late.unconfirmed();
+    late.cancel();
+    expect(action()).toBe('completed');
   });
 
   test('an early restart records its own request and the composed handoff, and waits for an open rh ask question', async () => {

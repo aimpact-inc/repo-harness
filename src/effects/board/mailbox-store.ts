@@ -96,11 +96,12 @@ export interface MailboxActionRecord {
 
 /**
  * The relaunch of one assignment as a business action. An active record refuses new mail for the assignment, because the
- * registration of its successor would supersede that mail. `cancel` needs proof that the exit command was not typed. It
- * keeps a reservation of an earlier attempt, whose outcome stays unknown.
+ * registration of its successor would supersede that mail. `unconfirmed` records a relaunch that ended without proof of its
+ * result. `cancel` needs proof that the exit command was not typed. It keeps a reservation of an earlier attempt and an
+ * unknown outcome.
  */
 export type MailboxRelaunchReservation =
-  | { readonly status: 'reserved'; readonly cancel: () => void }
+  | { readonly status: 'reserved'; readonly unconfirmed: () => void; readonly cancel: () => void }
   | { readonly status: 'refused'; readonly reason: string };
 
 const relaunchActionId = (assignmentId: string): string => `relaunch:${assignmentId}`;
@@ -447,10 +448,16 @@ export class MailboxStore {
   reserveRelaunch(assignmentId: string): MailboxRelaunchReservation {
     if (this.findActiveSeatByAssignmentId(assignmentId) === null) return { status: 'refused', reason: 'mail_assignment_not_current' };
     if (this.hasUnprocessedMail(assignmentId)) return { status: 'refused', reason: 'mail_queued' };
-    if (this.isRelaunchReserved(assignmentId)) return { status: 'reserved', cancel: () => {} };
-    if (!this.advanceRelaunch(assignmentId, ['start'])) return { status: 'refused', reason: 'mail_state_transition_refused' };
+    const earlier = this.isRelaunchReserved(assignmentId);
+    if (!earlier && !this.advanceRelaunch(assignmentId, ['start'])) return { status: 'refused', reason: 'mail_state_transition_refused' };
     // A redispatch can register the successor while the exit command waits. No event moves that completed relaunch.
-    return { status: 'reserved', cancel: () => { this.advanceRelaunch(assignmentId, ['unconfirmed', 'verified_not_run']); } };
+    const unconfirmed = () => this.advanceRelaunch(assignmentId, ['unconfirmed']);
+    return {
+      status: 'reserved',
+      unconfirmed: () => { unconfirmed(); },
+      // Only a relaunch that still runs can be proven not run here. An outcome that is already unknown can belong to another attempt.
+      cancel: () => { if (!earlier && unconfirmed()) this.advanceRelaunch(assignmentId, ['verified_not_run']); },
+    };
   }
 
   /** Applies each event that the current state accepts, and reports whether the state changed. */
