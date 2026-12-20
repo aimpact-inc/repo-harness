@@ -6,7 +6,9 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "os";
 import { delimiter, dirname, join } from "path";
 import { buildSessionStartSections } from "../src/cli/hook/session-context";
-import { budgetSessionContext } from "../src/cli/hook/session-context-budget";
+import { budgetSessionContext, SESSION_CONTEXT_TOKEN_BUDGET } from "../src/cli/hook/session-context-budget";
+import { ORCHESTRATOR_CARD, ORCHESTRATOR_MERGE_RULE } from "../src/core/board/orchestrator-card";
+import { agySeatBrief, buildSeatLaunch } from "../src/core/board/seats-dispatch/seat-launch";
 import type { EffectiveState } from "../src/core/state/types";
 import type { EffectiveStateResolution } from "../src/effects/loop/state-input-collector";
 import { fixtureTaskId } from "./helpers/sprint-fixture";
@@ -337,6 +339,128 @@ describe("SessionStart host envelope", () => {
       expect(existsSync(join(f.root, "docs/architecture/requests"))).toBe(false);
     } finally { f.cleanup(); }
   }, 30_000);
+});
+
+describe("orchestrator card", () => {
+  const HOSTS = ["claude", "codex", "pi", "antigravity"] as const;
+  const AGY_TOOLS = ["gh", "mcp", "net", "read", "shell", "tasks"] as const;
+  const agyConfig = { runtime: "agy", model: null, effort: null, advisor_model: null, tools: AGY_TOOLS, fleet: [] } as const;
+  const repository = String(9_500_000_000 + process.pid);
+  const label = { REPO_HARNESS_SEAT: "orchestrator", REPO_HARNESS_SEAT_REPOSITORY: repository };
+  const bytes = (text: string) => Buffer.byteLength(text, "utf-8");
+  const noticeSection = (length: number) => ({ id: "architecture-debt", priority: 2, mandatory: true, content: "n".repeat(length), source: "rh arch debt --json" });
+
+  /** The environment of one seat session, without the seat of the test runner. */
+  function seatEnv(home: string, seat: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("REPO_HARNESS_SEAT")));
+    return { ...env, HOME: home, REPO_HARNESS_HOME: join(home, "rh-home"), ...seat };
+  }
+
+  function sections(f: Fixture, host: typeof HOSTS[number], seat: NodeJS.ProcessEnv, payload: Record<string, unknown> = {}, guidance?: string) {
+    const resolved = resolveEffectiveState(f.root);
+    const state = guidance === undefined ? resolved : { ...resolved, guidance };
+    return getHandlerForRoute(getRoute("SessionStart", "default")!).run({
+      event: "SessionStart", repoRoot: f.root, payload: { session_id: "card", ...payload }, identity: hookIdentity({ host, sessionId: "card" }),
+      env: seatEnv(f.home, { REPO_HARNESS_SEAT_TOOLS: AGY_TOOLS.join(","), ...seat }), now: new Date(),
+      collector: createStateInputCollector({ repoRoot: f.root, resolveEffectiveState: () => ({ ok: true, state }) }),
+    }).sessionContexts!;
+  }
+
+  const RAW_MERGE = /gh api|gh pr merge|merge_method|does not gate/u;
+
+  test("the card is 3072 to 3500 bytes, and every orchestrator brief states its merge rule with no raw merge", () => {
+    expect(bytes(ORCHESTRATOR_CARD)).toBeGreaterThanOrEqual(3_072);
+    expect(bytes(ORCHESTRATOR_CARD)).toBeLessThanOrEqual(3_500);
+    expect(ORCHESTRATOR_CARD).not.toMatch(/#\d|\d{4}-\d{2}/u);
+    const briefs = (["claude", "codex", "pi", "agy"] as const).map(runtime => buildSeatLaunch(
+      "orchestrator", { ...agyConfig, runtime, model: "opus" }, "seats", [], { agy: { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" } },
+    ).brief);
+    for (const text of [ORCHESTRATOR_CARD, ...briefs]) {
+      expect(text.split(ORCHESTRATOR_MERGE_RULE)).toHaveLength(2);
+      expect(text).not.toMatch(RAW_MERGE);
+    }
+  });
+
+  test("a labelled orchestrator reads the same card after the state and the edit guard on every host", () => {
+    const f = fixture("session-orchestrator-card");
+    try {
+      for (const host of HOSTS) {
+        const agy = host === "antigravity";
+        const result = spawnSync(process.execPath, [HOOK_ENTRY, "SessionStart", "--route", "default"], {
+          cwd: f.root, encoding: "utf8",
+          input: JSON.stringify(agy ? { cwd: f.root, conversationId: "card" } : { session_id: "card", source: "resume" }),
+          env: seatEnv(f.home, { ...label, HOOK_REPO_ROOT: f.root, HOOK_HOST: host, ...(agy ? { REPO_HARNESS_SEAT_TOOLS: AGY_TOOLS.join(",") } : {}) }),
+        });
+        expect(result.status, result.stderr).toBe(0);
+        const envelope = JSON.parse(result.stdout);
+        const context: string = agy ? envelope.injectSteps[0].systemMessage.systemMessage
+          : host === "pi" ? envelope.additional_context : envelope.hookSpecificOutput.additionalContext;
+        const state = context.split("\n")[0]!;
+        expect(state, host).toStartWith("[HarnessState] ");
+        const rest = agy ? `\n${agySeatBrief("orchestrator", agyConfig, undefined, true)}` : "";
+        expect(context, host).toBe(`${state}\n${EDIT_GUARD_SCOPE}\n${ORCHESTRATOR_CARD}${rest}`);
+      }
+    } finally {
+      rmSync(join("/tmp/repo-harness-seats", repository), { recursive: true, force: true });
+      f.cleanup();
+    }
+  }, 30_000);
+
+  test("Antigravity keeps its host limits beside the card and fits the budget with the largest notice", () => {
+    const f = fixture("session-orchestrator-agy");
+    try {
+      const context = budgetSessionContext([...sections(f, "antigravity", label), noticeSection(800)]);
+      expect(Math.ceil(bytes(context) / 4)).toBeLessThanOrEqual(SESSION_CONTEXT_TOKEN_BUDGET);
+      for (const kept of [
+        "You do not dispatch sub-agents", "Load the `herdr` skill", "resolve an explicit `--pane <id>`",
+        "Do not call a blocking question tool", "triage queue in your own scratch files under /tmp", "Do not schedule recurring jobs.",
+        "Never read auth or credential files.", "Never edit repository files.",
+      ]) expect(context).toContain(kept);
+      expect(context).not.toMatch(RAW_MERGE);
+      expect(context).not.toContain("You are the orchestrator seat.");
+    } finally { f.cleanup(); }
+  });
+
+  test("every other session keeps its context and gets no card", () => {
+    const f = fixture("session-no-orchestrator-card");
+    try {
+      const others: NodeJS.ProcessEnv[] = [
+        {}, { REPO_HARNESS_SEAT_REPOSITORY: repository },
+        ...["advisor", "worker", "council", "gatekeeper", "reviewer"].map(seat => ({ ...label, REPO_HARNESS_SEAT: seat })),
+        ...[undefined, "", "0", "abc"].map(id => ({ ...label, REPO_HARNESS_SEAT_REPOSITORY: id })),
+      ];
+      for (const host of HOSTS) {
+        for (const seat of others) {
+          const found = sections(f, host, seat);
+          expect(found.map(({ id }) => id), `${host} ${JSON.stringify(seat)}`).not.toContain("orchestrator-card");
+          if (host !== "antigravity") expect(found).toHaveLength(2);
+        }
+      }
+      const full = agySeatBrief("orchestrator", agyConfig);
+      for (const [seat, payload] of [
+        [{ ...label, REPO_HARNESS_SEAT_REPOSITORY: undefined }, {}],
+        [label, { parent_conversation_id: "parent" }],
+        [label, { root_conversation_id: "root" }],
+      ] as const) {
+        const found = sections(f, "antigravity", seat, payload);
+        expect(found.map(({ id }) => id)).toEqual(["effective-state", "edit-guard-scope", "agy-seat-brief"]);
+        expect(found[2]!.content).toBe(full);
+      }
+    } finally { f.cleanup(); }
+  });
+
+  test("an oversized state keeps every notice, and only a host with the full launch brief reduces the card to a pointer", () => {
+    const f = fixture("session-orchestrator-oversized");
+    try {
+      for (const host of HOSTS) {
+        const found = [...sections(f, host, label, {}, "x".repeat(7_000)), noticeSection(100)];
+        const context = budgetSessionContext(found);
+        for (const { mandatory, content } of found) if (mandatory) expect(context, host).toContain(content);
+        expect(context.includes(ORCHESTRATOR_CARD), host).toBe(host === "antigravity");
+        expect(context.includes("[ContextRef:orchestrator-card] repo-harness-issue-flow references/orchestrator.md"), host).toBe(host !== "antigravity");
+      }
+    } finally { f.cleanup(); }
+  });
 });
 
 describe("buildSessionStartSections", () => {

@@ -1,8 +1,8 @@
-import { buildSessionStartSections, EDIT_GUARD_SCOPE_SECTION } from './session-context';
+import { buildSessionStartSections, EDIT_GUARD_SCOPE_SECTION, orchestratorCardSection } from './session-context';
 import { runMutationGuard } from './mutation-guard';
 import { runBashMutationGuard } from './mutation-bash';
 import { runMailboxInbox } from './mailbox-inbox';
-import { runStopHandler } from './stop-handler';
+import { isAntigravityChildConversation, runStopHandler } from './stop-handler';
 import { HOST_ADAPTERS } from './host-adapter';
 import { runReturnChannel } from './return-channel';
 import { runQuestionGuard } from './question-guard';
@@ -120,7 +120,13 @@ function runAntigravitySeatTools({ env, payload }: HookHandlerContext): HookHand
   };
 }
 
-function antigravitySeatBrief(context: HookHandlerContext): SessionContextSection | null {
+/** True for a labelled orchestrator seat with a bound repository. An Antigravity child conversation inherits the label only. */
+function isOrchestratorSession(context: HookHandlerContext): boolean {
+  return seatResetIdentity(context.env)?.seat === 'orchestrator'
+    && !(context.identity.host === 'antigravity' && isAntigravityChildConversation(context.payload));
+}
+
+function antigravitySeatBrief(context: HookHandlerContext, withCard: boolean): SessionContextSection | null {
   const seatValue = context.env[SEAT_ENV];
   const toolList = context.env.REPO_HARNESS_SEAT_TOOLS;
   if (context.identity.host !== 'antigravity' || seatValue === undefined || toolList === undefined) return null;
@@ -133,14 +139,16 @@ function antigravitySeatBrief(context: HookHandlerContext): SessionContextSectio
   }
   return { ...section, content: agySeatBrief(seat, {
     runtime: 'agy', advisor_model: null, ...seatLaunchModel(context.env), tools, fleet: [],
-  }) };
+  }, undefined, withCard) };
 }
 
 function runSessionContext(context: HookHandlerContext): HookHandlerResult {
   const seatDiagnostic = seatSessionDiagnostic(context);
   const resolution = context.collector.getEffectiveState();
   const sections: SessionContextSection[] = [...buildSessionStartSections(resolution), EDIT_GUARD_SCOPE_SECTION];
-  const seatBrief = antigravitySeatBrief(context);
+  const withCard = isOrchestratorSession(context);
+  if (withCard) sections.push(orchestratorCardSection(context.identity.host));
+  const seatBrief = antigravitySeatBrief(context, withCard);
   if (seatBrief) sections.push(seatBrief);
   const notice = resolution.ok ? collectArchitectureNotice(context.repoRoot, () => resolution.state.capability_ownership, { env: context.env }, 'session-start') : {};
   if (notice.content) sections.push({ id: 'architecture-debt', priority: 2, mandatory: true, content: notice.content, source: 'rh arch debt --json', systemMessage: notice.systemMessage });
