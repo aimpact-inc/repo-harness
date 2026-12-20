@@ -11,7 +11,7 @@ import type { HookHandlerContext, HookHandlerResult } from './handler-contract';
 import { payloadString, payloadValue, type HookIdentity, type HookPayload } from './hook-input';
 import { A12_NO_PR_MS } from '../../core/board/attention-constants';
 import {
-  seatResetDirectory, seatResetIdentity, seatResetReason, workerMeterDirectory, workerMeterIdentity,
+  isSeatResetRequestExpired, seatResetDirectory, seatResetIdentity, seatResetReason, workerMeterDirectory, workerMeterIdentity,
   seatResetTranscriptBytes, type InteractiveResetHost, type ResetSeat, type SeatResetIdentity, type WorkerMeterIdentity,
 } from '../../core/board/seats-dispatch/seat-reset';
 import type { WorkerSeatId } from '../../core/board/seats-settings';
@@ -19,6 +19,7 @@ import {
   readSeatSession, readTranscriptBytes, seatResetRequestState, writeSeatResetRequest,
   type SeatSessionRecord,
 } from '../../effects/board/seats-dispatch/seat-reset';
+import { hasLiveSeatResetClaimLock, readRequest } from '../../effects/board/seats-dispatch/seat-reset-store';
 
 const MIB = 1024 * 1024;
 
@@ -54,6 +55,12 @@ export interface StopHandlerResult {
   readonly systemMessage?: string;
 }
 
+/** True for an Antigravity subagent: its conversation has a parent or another root. */
+export function isAntigravityChildConversation(payload: HookPayload, sessionId = payloadString(payload, 'session_id')): boolean {
+  const root = payloadString(payload, 'root_conversation_id');
+  return payloadString(payload, 'parent_conversation_id') !== '' || (root !== '' && root !== sessionId);
+}
+
 /**
  * Stop publishes the evidence checkpoint, then reports changes under _ops/ and
  * _ref/. A failed publish must not block
@@ -68,14 +75,7 @@ export function runStopHandler(opts: StopHandlerInput): StopHandlerResult {
     if (payloadValue(opts.payload, 'termination_reason') === 'ERROR') {
       return { exitCode: 0, stdout: '', stderr: '' };
     }
-    const parentConversationId = payloadString(opts.payload, 'parent_conversation_id');
-    const rootConversationId = payloadString(opts.payload, 'root_conversation_id');
-    if (
-      parentConversationId !== ''
-      || (rootConversationId !== '' && rootConversationId !== payloadString(opts.payload, 'session_id'))
-    ) {
-      return { exitCode: 0, stdout: '', stderr: '' };
-    }
+    if (isAntigravityChildConversation(opts.payload)) return { exitCode: 0, stdout: '', stderr: '' };
   }
   const repoRoot = opts.collector.getRepoRoot();
   const dependencies = opts.dependencies ?? {};
@@ -333,14 +333,7 @@ export function consumeAntigravitySoftWarnAdvisory(
 ): HookHandlerResult {
   if (context.identity.host !== 'antigravity') return { exitCode: 0 };
   const sessionId = payloadString(context.payload, 'session_id') || context.identity.sessionId || null;
-  const parentConversationId = payloadString(context.payload, 'parent_conversation_id');
-  const rootConversationId = payloadString(context.payload, 'root_conversation_id');
-  if (
-    parentConversationId !== ''
-    || (rootConversationId !== '' && rootConversationId !== (sessionId ?? ''))
-  ) {
-    return { exitCode: 0 };
-  }
+  if (isAntigravityChildConversation(context.payload, sessionId ?? '')) return { exitCode: 0 };
   try {
     const transcript = payloadString(context.payload, 'transcript_path');
     const resetIdentity = seatResetIdentity(context.env);
@@ -477,8 +470,16 @@ function workerMeter(
   }
 }
 
+/** True when the open request is past its lifetime and no live run holds it. A held restart can outlive its request. */
+function isOpenRequestExpired(identity: SeatResetIdentity, now: Date): boolean {
+  const request = readRequest(identity);
+  return request !== null && isSeatResetRequestExpired(Date.parse(request.requestedAt), now.getTime())
+    && !hasLiveSeatResetClaimLock(identity, request.requestedAt);
+}
+
 /**
- * A reset seat whose transcript reaches the host size bound records a request and asks for a handoff.
+ * At the host size bound, the orchestrator only records a restart request and its turn ends; a program outside the
+ * hook restarts it. The advisor records a request and gets the peer handoff steps.
  * From half the bound up to the bound, it emits one non-blocking ContextMeter advisory per session segment without
  * writing request.json. Claude and Pi deliver at Stop; Antigravity queues a pending advisory at Stop and
  * delivers it on the next foreground PreInvocation. Antigravity repeats an open hard-reset request once
@@ -498,14 +499,17 @@ function seatReset(
     const transcript = payloadString(payload, 'transcript_path');
     if (identity === null || transcript === '') return { notices: [] };
     const { state } = seatResetRequestState(identity, transcript);
-    if (state === 'released' || (state === 'open' && !relaunch)) return { notices: [] };
+    const recordOnly = identity.seat === 'orchestrator';
+    const repeat = recordOnly ? state === 'open' && isOpenRequestExpired(identity, now) : relaunch;
+    if (state === 'released' || (state === 'open' && !repeat)) return { notices: [] };
     const sessionId = payloadString(payload, 'session_id') || identitySessionId || null;
     const bytes = relaunch
       ? readAntigravityTranscriptBytes(sessionId ?? '', transcript, env)
       : readTranscriptBytes(transcript);
     if (bytes === null) return { notices: [] };
     if (bytes >= seatResetTranscriptBytes(resetHost)) {
-      if (state === 'closed') writeSeatResetRequest(identity, now, { transcriptPath: transcript, transcriptBytes: bytes, action: 'reset', host: resetHost });
+      if (state === 'closed' || recordOnly) writeSeatResetRequest(identity, now, { transcriptPath: transcript, transcriptBytes: bytes, action: 'reset', host: resetHost });
+      if (recordOnly) return { notices: [] };
       const message = seatResetReason(identity, bytes, resetHost);
       return { block: { exitCode: 2, stdout: '', stderr: `${message}\n` } };
     }

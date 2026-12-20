@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { chmodSync, closeSync, existsSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync, mkdirSync } from 'fs';
 import { spawnSync } from 'child_process';
 import { randomUUID } from 'node:crypto';
@@ -17,8 +17,11 @@ import {
   workerMeterDirectory, workerMeterIdentity,
 } from '../src/core/board/seats-dispatch/seat-reset';
 import { HOST_ADAPTERS, renderAntigravityHookCommand } from '../src/cli/hook/host-adapter';
-import { HookPayloadError } from '../src/cli/hook/hook-input';
-import { readSeatSession } from '../src/effects/board/seats-dispatch/seat-reset';
+import { HookPayloadError, type HookIdentity } from '../src/cli/hook/hook-input';
+import { runMailboxInbox } from '../src/cli/hook/mailbox-inbox';
+import { readSeatSession, recordSeatSession } from '../src/effects/board/seats-dispatch/seat-reset';
+import { confirmOrchestratorInput, orchestratorInputPath, readOwner, type OwnerFact, type OwnerInputRead } from '../src/effects/board/seats-dispatch/orchestrator-input';
+import type { HcTerminal } from '../src/effects/terminal/herdr-core';
 import { resolveCheckpointMarkerPath, resolveLastPublishedCheckpoint } from '../src/effects/evidence/checkpoint-store';
 import { LEDGER_EPOCH_START_SHA } from '../src/effects/evidence/epoch';
 import { appendGenesisRecord } from '../src/effects/evidence/event-log';
@@ -136,7 +139,7 @@ describe('Stop seat reset (#1972)', () => {
   const repository = String(9_100_000_000 + process.pid);
   // The product fixes the seat directory with its own string, so the expected message text and the filesystem path
   // both come from it. A node:path join of the same parts gives the other separator form on Windows.
-  const identity = { seat: 'orchestrator', repository } as const;
+  const identity = { seat: 'advisor', repository } as const;
   const dir = seatResetDirectory(identity);
   const bound = 32 * 1024 * 1024;
   const assistant = (input: number, cacheRead = 370_000, cacheCreate = 2_000) =>
@@ -149,7 +152,7 @@ describe('Stop seat reset (#1972)', () => {
     return runStopHandler({
       collector: collector(cwd), identity: hookIdentity({ host }),
       payload: { stop_hook_active: active, transcript_path: transcript }, dependencies: { now: () => now },
-      env: { REPO_HARNESS_SEAT: 'orchestrator', REPO_HARNESS_SEAT_REPOSITORY: repository },
+      env: { REPO_HARNESS_SEAT: 'advisor', REPO_HARNESS_SEAT_REPOSITORY: repository },
     });
   }
   afterEach(() => {
@@ -167,7 +170,7 @@ describe('Stop seat reset (#1972)', () => {
     expect(statSync(transcript).size).toBe(bound - 1);
     expect(seatStop(cwd, transcript)).toEqual({
       exitCode: 0,
-      stdout: '[ContextMeter] seat=orchestrator transcript_mib=31.9 hard_reset_mib=32.0 — consider a clean handoff reset at the next wave boundary before prefix cache expires.',
+      stdout: '[ContextMeter] seat=advisor transcript_mib=31.9 hard_reset_mib=32.0 — consider a clean handoff reset at the next wave boundary before prefix cache expires.',
       stderr: '',
     });
     expect(seatStop(cwd, transcript)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
@@ -180,7 +183,7 @@ describe('Stop seat reset (#1972)', () => {
     writeSparseTranscript(below, `${piAssistant(200_000, 300_000)}\n`, bound - 1);
     expect(seatStop(cwd, below, false, 'pi')).toEqual({
       exitCode: 0,
-      stdout: '[ContextMeter] seat=orchestrator transcript_mib=31.9 hard_reset_mib=32.0 — consider a clean handoff reset at the next wave boundary before prefix cache expires.',
+      stdout: '[ContextMeter] seat=advisor transcript_mib=31.9 hard_reset_mib=32.0 — consider a clean handoff reset at the next wave boundary before prefix cache expires.',
       stderr: '',
     });
     expect(seatStop(cwd, below, false, 'pi')).toEqual({ exitCode: 0, stdout: '', stderr: '' });
@@ -190,8 +193,8 @@ describe('Stop seat reset (#1972)', () => {
     writeSparseTranscript(smallContext, `${piAssistant(100, 0)}\n`, bound);
     const blocked = seatStop(cwd, smallContext, false, 'pi');
     expect([blocked.exitCode, blocked.stdout]).toEqual([2, '']);
-    expect(blocked.stderr).toContain(`the orchestrator seat transcript is ${bound} bytes, at or above ${bound}. The reset types /new.`);
-    expect(blocked.stderr).toContain('When the advisor seat is missing or does not answer, continue without a reset: Pi handles its context.');
+    expect(blocked.stderr).toContain(`the advisor seat transcript is ${bound} bytes, at or above ${bound}. The reset types /new.`);
+    expect(blocked.stderr).toContain('When the orchestrator seat is missing or does not answer, continue without a reset: Pi handles its context.');
     expect(blocked.stderr).not.toContain('/compact');
     expect(JSON.parse(readFileSync(join(dir, 'request.json'), 'utf8'))).toEqual({
       requested_at: now.toISOString(), transcript_path: smallContext, action: 'reset', transcript_bytes: bound, host: 'pi',
@@ -214,10 +217,10 @@ describe('Stop seat reset (#1972)', () => {
     writeSparseTranscript(transcript, `${assistant(100, 0, 0)}\n`, bound);
     const blocked = stop(false);
     expect([blocked.exitCode, blocked.stdout]).toEqual([2, '']);
-    expect(blocked.stderr).toContain(`the orchestrator seat transcript is ${bound} bytes, at or above ${bound}. The reset types /clear.`);
-    expect(blocked.stderr).toContain(`Send \`RESET-REQUEST ${seatHandoffPath(identity)} <sha256>\` to the advisor seat`);
+    expect(blocked.stderr).toContain(`the advisor seat transcript is ${bound} bytes, at or above ${bound}. The reset types /clear.`);
+    expect(blocked.stderr).toContain(`Send \`RESET-REQUEST ${seatHandoffPath(identity)} <sha256>\` to the orchestrator seat`);
     expect(blocked.stderr).toContain('0. Finish the planning and the dispatch that you have in hand. Start nothing new. Then write the handoff.');
-    expect(blocked.stderr).toContain('When the advisor seat is missing or does not answer, continue without a reset: Claude Code handles its context.');
+    expect(blocked.stderr).toContain('When the orchestrator seat is missing or does not answer, continue without a reset: Claude Code handles its context.');
     expect(blocked.stderr).not.toContain('/compact');
     expect(JSON.parse(readFileSync(join(dir, 'request.json'), 'utf8'))).toEqual({
       requested_at: now.toISOString(), transcript_path: transcript, action: 'reset', transcript_bytes: bound, host: 'claude',
@@ -272,7 +275,7 @@ describe('Stop seat reset (#1972)', () => {
     const first = seatStop(cwd, transcript);
     expect(first).toEqual({
       exitCode: 0,
-      stdout: '[ContextMeter] seat=orchestrator transcript_mib=18.0 hard_reset_mib=32.0 — consider a clean handoff reset at the next wave boundary before prefix cache expires.',
+      stdout: '[ContextMeter] seat=advisor transcript_mib=18.0 hard_reset_mib=32.0 — consider a clean handoff reset at the next wave boundary before prefix cache expires.',
       stderr: '',
     });
     expect(existsSync(seatResetRequestPath(identity))).toBe(false);
@@ -292,7 +295,7 @@ describe('Stop seat reset (#1972)', () => {
     }));
     expect(seatStop(cwd, transcript)).toEqual({
       exitCode: 0,
-      stdout: '[ContextMeter] seat=orchestrator transcript_mib=20.0 hard_reset_mib=32.0 — consider a clean handoff reset at the next wave boundary before prefix cache expires.',
+      stdout: '[ContextMeter] seat=advisor transcript_mib=20.0 hard_reset_mib=32.0 — consider a clean handoff reset at the next wave boundary before prefix cache expires.',
       stderr: '',
     });
     expect(seatStop(cwd, transcript)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
@@ -338,7 +341,7 @@ describe('Stop seat reset (#1972)', () => {
       identity: hookIdentity({ host: 'claude', sessionId }),
       payload: { stop_hook_active: false, session_id: sessionId, transcript_path: transcriptPath },
       dependencies: { now: () => at },
-      env: { REPO_HARNESS_SEAT: 'orchestrator', REPO_HARNESS_SEAT_REPOSITORY: repository },
+      env: { REPO_HARNESS_SEAT: 'advisor', REPO_HARNESS_SEAT_REPOSITORY: repository },
     });
 
     mkdirSync(dir, { recursive: true });
@@ -347,7 +350,7 @@ describe('Stop seat reset (#1972)', () => {
     }));
     expect(stopFor('orch-a', transcriptA, new Date(now.getTime() + 1_000)).stdout).toContain('transcript_mib=18.0');
 
-    // A second orchestrator session launches and replaces session.json with its own session and transcript.
+    // A second advisor session launches and replaces session.json with its own session and transcript.
     writeFileSync(join(dir, 'session.json'), JSON.stringify({
       session_id: 'orch-b', transcript_path: transcriptB, source: 'startup', started_at: new Date(now.getTime() + 2_000).toISOString(),
     }));
@@ -357,6 +360,160 @@ describe('Stop seat reset (#1972)', () => {
     expect(stopFor('orch-b', transcriptB, new Date(now.getTime() + 4_000)).stdout).toContain('transcript_mib=19.0');
     expect(stopFor('orch-a', transcriptA, new Date(now.getTime() + 5_000))).toEqual({ exitCode: 0, stdout: '', stderr: '' });
     expect(stopFor('orch-b', transcriptB, new Date(now.getTime() + 6_000))).toEqual({ exitCode: 0, stdout: '', stderr: '' });
+  });
+});
+
+// The restart program reads this evidence outside the hook (#4355).
+describe.skipIf(process.platform === 'win32')('orchestrator input evidence and restart request (#4355)', () => {
+  const repository = String(9_110_000_000 + process.pid);
+  const identity = { seat: 'orchestrator', repository } as const;
+  const dir = seatResetDirectory(identity);
+  const address = 't7';
+  const now = new Date('2026-12-20T08:00:00.000Z');
+  let root: string;
+  let env: NodeJS.ProcessEnv;
+
+  beforeEach(() => {
+    root = fixture();
+    const bin = join(root, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'hc'), `#!/bin/sh\n[ "$1" = get ] && exec /bin/cat '${join(root, 'terminal.json')}'\nexit 1\n`, { mode: 0o755 });
+    env = {
+      HOME: join(root, 'home'), TMPDIR: root, PATH: bin, HC_TERMINAL_ID: address,
+      REPO_HARNESS_SEAT: 'orchestrator', REPO_HARNESS_SEAT_REPOSITORY: repository,
+    };
+    startSession('s1');
+  });
+  afterEach(() => { rmSync(dirname(dir), { recursive: true, force: true }); });
+
+  const startSession = (sessionId: string) => recordSeatSession(identity,
+    { sessionId, transcriptPath: join(root, `${sessionId}.jsonl`), source: 'startup', model: null, effort: null }, now);
+  const terminal = (turn: number, state: string, labels: Record<string, string> = {}): HcTerminal => ({
+    address, name: null, state: 'live', turn, status: { state }, pid: 1, foreground: null, reason: null,
+    labels: { 'repo-harness.seat': 'orchestrator', 'repo-harness.repository': repository, ...labels },
+  });
+  const setTerminal = (value: HcTerminal) => writeFileSync(join(root, 'terminal.json'), JSON.stringify(value));
+  function submit(sessionId = 's1', host: HookIdentity['host'] = 'claude', extra: NodeJS.ProcessEnv = {}, payload: Record<string, unknown> = {}) {
+    return runMailboxInbox({
+      event: 'UserPromptSubmit', repoRoot: root, payload: { prompt: 'SECRET-OWNER-LINE', session_id: sessionId, ...payload },
+      identity: hookIdentity({ host, sessionId }), env: { ...env, ...extra }, now, collector: {} as never,
+    }).additionalContext;
+  }
+  const confirm = (sequence: number, checks = {}) => confirmOrchestratorInput({ sequence, ...checks }, env);
+  const clean = { pendingOwnerInput: 'none', openInteraction: 'none' } as const;
+  const read = (sessionId = 's1', hcAddress = address) => readOwner({ repository_id: repository, session_id: sessionId, hc_address: hcAddress });
+  const facts = (sequence: number, checks: readonly [OwnerFact, OwnerFact] | null = null, sessionId = 's1', hcAddress = address): OwnerInputRead => ({
+    status: 'observed',
+    evidence: {
+      hc_address: hcAddress, session_id: sessionId, latest_input_sequence: sequence,
+      check: checks === null ? null : { input_sequence: sequence, working_turn: 4, pending_owner_input: checks[0], open_interaction: checks[1] },
+    },
+  });
+
+  test('a check names the newest submission, its terminal and the raw working turn, and each submission clears it', () => {
+    setTerminal(terminal(4, 'working'));
+    expect(submit()).toContain('rh seats input-checked 1`');
+    expect(submit('s1', 'pi')).toContain('rh seats input-checked 2`');
+    expect(read()).toEqual(facts(2));
+    // The late check of the first submission does not cover the second.
+    expect(() => confirm(1, clean)).toThrow('Sequence 1 is not the newest submission');
+    expect(read()).toEqual(facts(2));
+
+    confirm(2);
+    expect(read()).toEqual(facts(2, ['unknown', 'unknown']));
+    confirm(2, clean);
+    expect(read()).toEqual(facts(2, ['none', 'none']));
+    // A redispatch of the same session to another terminal has no check of its own.
+    expect(read('s1', 't8')).toEqual(facts(2, null, 's1', 't8'));
+
+    submit();
+    expect(read()).toEqual(facts(3));
+    expect(readFileSync(orchestratorInputPath(identity), 'utf8')).not.toContain('SECRET-OWNER-LINE');
+  });
+
+  test('a replaced session holds the restart and keeps the sequence', () => {
+    setTerminal(terminal(4, 'working'));
+    submit();
+    confirm(1, clean);
+    startSession('s2');
+    expect(read()).toEqual({ status: 'unavailable', reason: 'seat_session_mismatch' });
+    expect(read('s2')).toEqual({ status: 'unavailable', reason: 'seat_session_mismatch' });
+    expect(() => confirm(1, clean)).toThrow('belongs to another session');
+    expect(submit('s2')).toContain('rh seats input-checked 2`');
+    expect(() => confirm(1, clean)).toThrow('Sequence 1 is not the newest submission');
+    confirm(2, clean);
+    expect(read('s2')).toEqual(facts(2, ['none', 'none'], 's2'));
+  });
+
+  test('a submission or a check that cannot be recorded invalidates the earlier check', () => {
+    setTerminal(terminal(4, 'working'));
+    submit();
+    confirm(1, clean);
+    // hc gives no terminal for the newer check, so the earlier answer does not stand.
+    rmSync(join(root, 'terminal.json'));
+    expect(() => confirm(1, { pendingOwnerInput: 'present' })).toThrow('hc could not read t7');
+    expect(read()).toEqual(facts(1));
+
+    setTerminal(terminal(4, 'working'));
+    confirm(1, clean);
+    // A file at the lock path makes the submission fail before it can write the record.
+    writeFileSync(join(dir, 'owner-input.lock'), '');
+    expect(submit()).toContain('input sequence not recorded, so an automatic restart of this seat waits');
+    expect(read()).toEqual({ status: 'unavailable', reason: 'input_record_failed' });
+    rmSync(join(dir, 'owner-input.lock'));
+    expect(() => confirm(1, clean)).toThrow('was not recorded');
+    expect(submit()).toContain('rh seats input-checked 2`');
+    expect(read()).toEqual(facts(2));
+  });
+
+  test('only the orchestrator in its own working pane confirms', () => {
+    submit();
+    expect(() => confirmOrchestratorInput({ sequence: 1 }, { ...env, REPO_HARNESS_SEAT: 'advisor' })).toThrow('Only the orchestrator seat');
+    setTerminal(terminal(4, 'idle'));
+    expect(() => confirm(1)).toThrow('reports no working turn');
+    setTerminal(terminal(4, 'working', { 'repo-harness.seat': 'advisor' }));
+    expect(() => confirm(1)).toThrow('is not the live orchestrator terminal');
+    expect(read()).toEqual(facts(1));
+  });
+
+  test('other seats, a Codex orchestrator and an Antigravity subagent record nothing', () => {
+    for (const seat of ['advisor', 'worker', 'gatekeeper']) expect(submit('s1', 'claude', { REPO_HARNESS_SEAT: seat })).toBeUndefined();
+    expect(submit('s1', 'codex')).toBeUndefined();
+    expect(submit('child', 'antigravity', {}, { parent_conversation_id: 's1' })).toBeUndefined();
+    expect(read()).toEqual({ status: 'unavailable', reason: 'input_record_missing' });
+    expect(submit('s1', 'antigravity')).toContain('rh seats input-checked 1`');
+  });
+
+  test('a damaged record does not block the prompt and holds the restart', () => {
+    writeFileSync(orchestratorInputPath(identity), '{}');
+    expect(submit()).toContain('input sequence not recorded, so an automatic restart of this seat waits: input_record_invalid');
+    expect(read()).toEqual({ status: 'unavailable', reason: 'input_record_invalid' });
+  });
+
+  test('Stop at the bound records the restart request, ends the turn and prints no peer command, also without a SessionStart record', () => {
+    rmSync(seatSessionPath(identity));
+    const stop = (host: 'claude' | 'pi' | 'antigravity', transcript: string, at = now) => runStopHandler({
+      collector: collector(root), identity: hookIdentity({ host, sessionId: 's1' }), env,
+      payload: { session_id: 's1', transcript_path: transcript }, dependencies: { now: () => at },
+    });
+    const request = () => JSON.parse(readFileSync(seatResetRequestPath(identity), 'utf8'));
+    const silent = { exitCode: 0, stdout: '', stderr: '' };
+    const logs = join(root, 'home/.gemini/antigravity-cli/brain/s1/.system_generated/logs');
+    mkdirSync(logs, { recursive: true });
+    for (const [host, path, size] of [
+      ['pi', join(root, 'pi.jsonl'), 32], ['antigravity', join(logs, 'transcript_full.jsonl'), 4], ['claude', join(root, 'claude.jsonl'), 32],
+    ] as const) {
+      writeSparseTranscript(path, '{}\n', size * 1024 * 1024);
+      expect(stop(host, path)).toEqual(silent);
+      expect(request()).toMatchObject({ requested_at: now.toISOString(), transcript_path: path, action: 'reset', host });
+    }
+    // An open request keeps its time until its lifetime ends, then the next Stop records a current one.
+    const transcript = join(root, 'claude.jsonl');
+    const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
+    expect(stop('claude', transcript, at(29))).toEqual(silent);
+    expect(request().requested_at).toBe(now.toISOString());
+    expect(stop('claude', transcript, at(31))).toEqual(silent);
+    expect(request().requested_at).toBe(at(31).toISOString());
   });
 });
 
