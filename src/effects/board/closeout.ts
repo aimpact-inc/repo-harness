@@ -212,8 +212,21 @@ type HeadFetchResult = 'fetched' | 'failed';
 export interface MergedPrHeadProof {
   readonly pr: number;
   readonly head_oid: string;
-  /** Closeout defers a missing head until it can repeat the whole plan. Reap checks it inline. */
+  /** Only preparation can request a fetch. A completed attempt never retries. */
   readonly headFetch?: ((request: HeadFetch) => void) | HeadFetchResult;
+}
+
+/** Share one fetch per merged PR. After a wait the caller must repeat its local observations. */
+export function prepareMergedPrHead(pr: number, headOid: string) {
+  let fetch: Promise<void> | HeadFetchResult | undefined;
+  return function check<T>(inspect: (proof: MergedPrHeadProof) => T): { readonly value: T } | { readonly wait: Promise<void> } {
+    if (fetch instanceof Promise) return { wait: fetch };
+    let missing: HeadFetch | undefined;
+    const value = inspect({ pr, head_oid: headOid, headFetch: fetch ?? (request => { missing = request; }) });
+    if (missing === undefined) return { value };
+    fetch = fetchGit(missing.cwd, missing.args).then(ok => { fetch = ok ? 'fetched' : 'failed'; });
+    return { wait: fetch };
+  };
 }
 
 /** True when `HEAD` equals or is an ancestor of the proved merged head. */
@@ -221,13 +234,10 @@ function isReachableFromMergedHead(cwd: string, mergedPr: MergedPrHeadProof): bo
   if (!Number.isSafeInteger(mergedPr.pr) || mergedPr.pr < 1 || !OID.test(mergedPr.head_oid)) return false;
   if (mergedPr.headFetch === 'failed') return false;
   if (!git(cwd, ['cat-file', '-e', `${mergedPr.head_oid}^{commit}`]).ok) {
-    const args = ['fetch', '--quiet', '--no-write-fetch-head', 'origin', `refs/pull/${mergedPr.pr}/head`];
-    if (mergedPr.headFetch !== undefined) {
-      if (typeof mergedPr.headFetch === 'function') mergedPr.headFetch({ cwd, args });
-      return false;
+    if (typeof mergedPr.headFetch === 'function') {
+      mergedPr.headFetch({ cwd, args: ['fetch', '--quiet', '--no-write-fetch-head', 'origin', `refs/pull/${mergedPr.pr}/head`] });
     }
-    if (!git(cwd, args).ok) return false;
-    if (!git(cwd, ['cat-file', '-e', `${mergedPr.head_oid}^{commit}`]).ok) return false;
+    return false;
   }
   return git(cwd, ['merge-base', '--is-ancestor', 'HEAD', mergedPr.head_oid]).ok;
 }
@@ -396,8 +406,8 @@ function staleTerminal(terminal: BoardSeatTerminalReadV1, removed: ReturnType<Bo
 }
 
 function closePanes(
-  input: BoardCloseoutInput, pr: MergedPullRequest, proof: CloseoutProof, repositoryId: string, headFetch?: HeadFetchResult,
-): Pick<BoardCloseoutV1, 'panes' | 'stale_terminals'> | { readonly fetch: HeadFetch } {
+  input: BoardCloseoutInput, pr: MergedPullRequest, proof: CloseoutProof, repositoryId: string, checkHead: ReturnType<typeof prepareMergedPrHead>,
+): Pick<BoardCloseoutV1, 'panes' | 'stale_terminals'> | { readonly wait: Promise<void> } {
   const read = input.host.closeoutTerminals(repositoryId);
   if (read.status === 'unavailable') throw new BoardCollectError(`the seat terminals are unavailable: ${read.reason}`);
   type PlannedTerminal =
@@ -409,10 +419,6 @@ function closePanes(
         readonly keep: string | null;
       };
   const planned: PlannedTerminal[] = [];
-  let missingHead: HeadFetch | undefined;
-  const mergedPr: MergedPrHeadProof = {
-    pr: pr.number, head_oid: pr.head_oid, headFetch: headFetch ?? (request => { missingHead = request; }),
-  };
   const terminals: readonly (BoardSeatTerminalReadV1 & SeatBusyInput)[] = read.terminals;
   for (const terminal of terminals) {
     const binding = paneBinding(terminal, pr, proof);
@@ -426,12 +432,15 @@ function closePanes(
       continue;
     }
     const pane = { address: terminal.address, seat: terminal.labels.seat ?? null };
-    const keep = binding === 'conflict' ? `conflicting_binding pr ${terminal.labels.pr}`
+    let keep = binding === 'conflict' ? `conflicting_binding pr ${terminal.labels.pr}`
       : terminal.address === input.caller_terminal ? 'caller_terminal'
       : terminal.state === 'live' && isBusyWorkerStatus(terminal.status) ? `seat_not_done (${hcStatusClass(terminal.status)})`
-      : executionSlotKeepReason(terminal.execution_slot)
-        ?? boundPaneKeepReason(terminal, proof.common, mergedPr);
-    if (missingHead !== undefined) return { fetch: missingHead };
+      : executionSlotKeepReason(terminal.execution_slot);
+    if (keep === null) {
+      const checkout = checkHead(head => boundPaneKeepReason(terminal, proof.common, head));
+      if ('wait' in checkout) return checkout;
+      keep = checkout.value;
+    }
     planned.push({ kind: 'bound', terminal, pane, keep });
   }
   const liveCandidates = planned
@@ -547,13 +556,14 @@ export async function runBoardCloseout(input: BoardCloseoutInput): Promise<Board
   if (!await fetchGit(checkout.main, ['fetch', '--quiet', 'origin', 'main'])) stopCloseout(pr, 'git fetch origin main failed');
   const repositoryId = String(await readRepositoryIdAsync(input));
   let proof = proveCloseout(input, pr, checkout);
-  let result = closePanes(input, pr, proof, repositoryId);
-  if ('fetch' in result) {
+  const checkHead = prepareMergedPrHead(pr.number, pr.head_oid);
+  let result = closePanes(input, pr, proof, repositoryId, checkHead);
+  if ('wait' in result) {
     // No pane has closed. Discard the plan and recheck the checkout, terminals and slots after the fetch.
-    const fetched = await fetchGit(result.fetch.cwd, result.fetch.args);
+    await result.wait;
     proof = proveCloseout(input, pr, checkout);
-    result = closePanes(input, pr, proof, repositoryId, fetched ? 'fetched' : 'failed');
-    if ('fetch' in result) stopCloseout(pr, 'the merged head is still unavailable');
+    result = closePanes(input, pr, proof, repositoryId, checkHead);
+    if ('wait' in result) stopCloseout(pr, 'the merged head is still unavailable');
   }
   const { panes, stale_terminals } = result;
   // The hook log lives in the worktree, so it is read before the removal.
