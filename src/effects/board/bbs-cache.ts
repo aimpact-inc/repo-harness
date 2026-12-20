@@ -14,6 +14,7 @@ import type { ExclusiveDirectoryLockHandle } from '../locking/exclusive-director
 import {
   readRepoHarnessRegistryStrictSnapshot, type RepoHarnessRegisteredRepo, type RepoHarnessRegistryStrictSnapshot,
 } from '../repo-registry';
+import { createConcurrencyLimiter } from './collect-gh';
 import { selectLocalGitHubRepository } from './github-reads';
 import { mailboxServicePaths } from './mailbox-paths';
 import type { SupervisorWatch } from './supervisor';
@@ -138,6 +139,8 @@ function loadRows(path: string): Map<string, Row> {
 export function openBbsCache(input: {
   readonly env: NodeJS.ProcessEnv;
   readonly lock: Pick<ExclusiveDirectoryLockHandle, 'assertOwned'>;
+  /** Background verification can revoke and later restore an admission between two Desktop reads. */
+  readonly onRevoke?: (repositoryId: string) => void;
 }) {
   const { env, lock } = input;
   const path = join(mailboxServicePaths(env).directory, 'bbs.json');
@@ -146,6 +149,7 @@ export function openBbsCache(input: {
   /** Identities that this process verified. One registration names one GitHub repository. */
   const admitted = new Map<string, Identity>();
   const snapshot = () => readRepoHarnessRegistryStrictSnapshot({ env });
+  const probe = createConcurrencyLimiter(4);
 
   function setStale(identity: Identity, parent: number): void {
     const row = rows.get(identity.repository_id);
@@ -155,7 +159,9 @@ export function openBbsCache(input: {
   }
 
   function revoke(identity: Identity): void {
-    if (admitted.get(identity.repository_id)?.checkout === identity.checkout) admitted.delete(identity.repository_id);
+    if (admitted.get(identity.repository_id)?.checkout !== identity.checkout) return;
+    admitted.delete(identity.repository_id);
+    input.onRevoke?.(identity.repository_id);
   }
 
   function holder(identity: Identity): Identity | undefined {
@@ -163,9 +169,26 @@ export function openBbsCache(input: {
       || other.operator_repository_id === identity.operator_repository_id);
   }
 
-  async function verify(identity: Identity, signal: AbortSignal): Promise<boolean> {
-    const entry = currentEntry(snapshot(), identity);
+  async function verify(identity: Identity, signal: AbortSignal, registry = snapshot()): Promise<boolean> {
+    const entry = currentEntry(registry, identity);
     return entry !== null && await checkoutDigest(identity, entry.path, env, signal) === identity.checkout;
+  }
+
+  /** Reads can revoke an admission. Only watch admission and refresh can establish one. */
+  async function verifyCheckouts(repositoryIds: readonly string[], signal: AbortSignal): Promise<readonly string[]> {
+    signal.throwIfAborted();
+    const registry = snapshot();
+    const verified = await Promise.all(repositoryIds.map(id => probe(async () => {
+      signal.throwIfAborted();
+      const identity = admitted.get(id);
+      if (!identity || rows.get(id)?.checkout !== identity.checkout) return null;
+      if (await verify(identity, signal, registry)) return identity;
+      revoke(identity);
+      return null;
+    })));
+    signal.throwIfAborted();
+    return verified.flatMap(identity => identity && admitted.get(identity.repository_id)?.checkout === identity.checkout
+      ? [identity.repository_id] : []);
   }
 
   /** Check the remotes of each known checkout again, without a GitHub call. A mismatch stops access to that repository only. */
@@ -216,7 +239,10 @@ export function openBbsCache(input: {
     if (checkout === null) throw new BbsCacheError('bbs_identity_unverified');
     const identity: Identity = { ...ids, operator_repository_id: entry.id, checkout };
     // The checkout now proves this GitHub repository, so an earlier one loses this registration.
-    for (const [id, other] of admitted) if (other.operator_repository_id === entry.id) admitted.delete(id);
+    for (const other of admitted.values()) {
+      if ((other.operator_repository_id === entry.id || other.repository_id === identity.repository_id)
+        && other.checkout !== checkout) revoke(other);
+    }
     admitted.set(identity.repository_id, identity);
     let detached = false;
 
@@ -261,15 +287,18 @@ export function openBbsCache(input: {
      * `registered` holds the verified identities whose registration is current at this call. `observed` holds the
      * identities of the accepted rows. Access needs the same pair of ids in both.
      */
-    readScope() {
+    readScope(repositoryIds?: readonly string[]) {
       const registry = snapshot();
       const ids = ({ repository_id, registration_id }: Identity) => ({ repository_id, registration_id });
+      const selected = (entries: ReadonlyMap<string, Identity>) => repositoryIds
+        ? repositoryIds.flatMap(id => entries.get(id) ?? []) : [...entries.values()];
       return {
         authorizationRevision: registry.authorizationRevision,
-        registered: [...admitted.values()].filter(identity => currentEntry(registry, identity) !== null).map(ids),
-        observed: [...rows.values()].map(ids),
+        registered: selected(admitted).filter(identity => currentEntry(registry, identity) !== null).map(ids),
+        observed: selected(rows).map(ids),
       };
     },
+    verifyCheckouts,
     home: (repositoryIds: readonly string[]) => bbsHome(repositoryIds.map(journalOf)),
     context: (repositoryId: string, since?: string) => bbsContext(journalOf(repositoryId), since),
     match: (repositoryId: string, tags: readonly string[]) => bbsMatch(journalOf(repositoryId), tags),
