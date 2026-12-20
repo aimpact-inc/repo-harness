@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { A12_NO_PR_MS } from '../src/core/board/attention-constants';
-import { DispatchError, bundleRouteClass, isAdvisorPlanActiveForPlan, planDispatch, selectActiveAdvisorPlan, type DispatchPlanV1 } from '../src/core/board/seats-dispatch/dispatch';
+import { DispatchError, bundleRouteClass, isAdvisorPlanActiveForPlan, nextDispatchUnit, planDispatch, selectActiveAdvisorPlan, type DispatchPlanV1 } from '../src/core/board/seats-dispatch/dispatch';
 import {
   DEEP_EXECUTION_MODE_LINE,
   DISPATCH_INPUT_VERSION_MARKER,
@@ -25,7 +25,7 @@ import { ADVISOR_PLAN_HEADER, decodeIssueComments } from '../src/core/board/sour
 import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
 import { ISSUE_FLOW_LIVE_WORKER_LIMIT, ISSUE_FLOW_WORKER_LIMIT } from '../src/core/board/seats-dispatch/desk';
 import { BoardCollectError } from '../src/effects/board/collect-gh';
-import { WORKER_AUTHORITY, executeDispatch, runDispatch, type DispatchPorts } from '../src/effects/board/seats-dispatch/dispatch';
+import { WORKER_AUTHORITY, executeDispatch, readNextDispatch, runDispatch, type DispatchPorts } from '../src/effects/board/seats-dispatch/dispatch';
 import { claudeRepositoryRefusal } from '../src/effects/board/claude-repository-trust';
 import { withoutRepositorySelectingGitEnv } from '../src/effects/git/runner';
 import { seatLaunch } from '../src/cli/commands/seats';
@@ -507,6 +507,7 @@ test('plan-free dispatch runs unblocked sub-issues in blocked-by order, supports
   });
   expect(reasons(plan)).toEqual(['10:dispatch', '11:closed', '12:blocked']);
   expect(plan.units).toEqual([[10]]);
+  expect(nextDispatchUnit(100, plan)).toEqual({ parent: 100, unit: null, reason: 'plan_absent' });
 
   // Singleton --issues succeeds without a plan; multi-issue bundle still refuses as not a plan unit.
   const single = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], bundle: [10], parent: planFree });
@@ -685,6 +686,18 @@ process.stdout.write(reply.stdout);
     });
     expect(splitBundle.status).toBe(1);
     expect(splitBundle.stderr).toContain('not a plan unit; post the plan again with rh board post plan');
+
+    fixtureGraphql.data.repository.issue.comments.nodes[0]!.authorAssociation = 'NONE';
+    writeFileSync(fixtureFile, JSON.stringify(fixtureGraphql));
+    const next = run(process.execPath, [cli, 'board', 'next', '--parent', '1474', '--json'], cwd, {
+      REPO_HARNESS_GH_BIN: fakeGh, PATH: binDir,
+    });
+    expect(next.status, next.stderr).toBe(4);
+    expect(JSON.parse(next.stdout)).toEqual({ parent: 1474, unit: null, reason: 'plan_absent' });
+    const override = run(process.execPath, [cli, 'board', 'next', '--parent', '1474', '--issues', '1499', '--early-start'], cwd, {
+      REPO_HARNESS_GH_BIN: fakeGh, PATH: binDir,
+    });
+    expect([override.status, override.stdout]).toEqual([1, '']);
   });
 });
 
@@ -741,6 +754,7 @@ test('planDispatch honors advisor-plan ready_to_dispatch ordering only when adop
   const adoptedPlan = ghComment(202, planWithHeaders(2, [[101, 102], 103, 104], [`Adopts: ${newerUnadoptedAdvisor.url}`]), '2026-11-09T10:06:00Z');
   const prioritized = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: makeParent([newerUnadoptedAdvisor, adoptedPlan]) });
   expect(prioritized.units).toEqual([[104], [103]]);
+  expect(nextDispatchUnit(100, prioritized)).toEqual({ parent: 100, unit: [104] });
   expect(reasons(prioritized)).toEqual(['104:dispatch', '103:dispatch', '101:over_limit', '102:over_limit']);
 
   // Matches open-member subset when bundle [101, 102] has #102 closed and adopted advisor-plan lists "#101".
@@ -1014,6 +1028,7 @@ test('dispatch refuses before any writes without an active coordinator claim', a
   const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: { ...parent, parent: { ...parent.parent, comments: { truncated: false, comments: [...parent.parent.comments.comments, status] } } } });
   const run = ports();
   await expect(executeDispatch(plan, context, run.base)).rejects.toThrow(/no active coordinator claim/);
+  expect(nextDispatchUnit(100, plan)).toEqual({ parent: 100, unit: null, reason: 'no_coordinator' });
   expect(run.calls).toEqual([]);
 });
 
@@ -1272,6 +1287,12 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-he
     const agents = { enabled: ['antigravity', 'claude', 'codex'], uses: { review: [] } };
     const configPath = join(home, '.repo-harness', 'config.json');
     writeFileSync(configPath, JSON.stringify({ agents, seats: nativeOnly }));
+    const wave = { ...baseInput, gh_runner: routeDispatchGh(Array(4).fill('route:simple_deep'), planBody(1, [2, [4, 3], 1])) };
+    const next = await readNextDispatch(wave);
+    expect(next).toEqual({ parent: 100, unit: [4, 3] });
+    expect(next.unit).toEqual((await runDispatch(wave)).plan.units[0]);
+    expect(await readNextDispatch({ ...baseInput, gh_runner: routeDispatchGh(['route:simple_deep'], 'Next #1') }))
+      .toEqual({ parent: 100, unit: null, reason: 'plan_absent' });
     const writable = await runDispatch(baseInput);
     expect(writable.plan.decisions[0]).toMatchObject({ action: 'dispatch', issue: 1, seat: 'worker-neon', route_class: 'simple_deep' });
 
@@ -1287,6 +1308,18 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-he
     const workingHost = {
       seatTerminals: () => ({ status: 'observed' as const, terminals: ['50', '51', '52', '53'].map(n => terminalWithStatus(n, 'working')) }),
     } as unknown as Parameters<typeof runDispatch>[0]['host'];
+    const leaseDecisions = [];
+    for (const execution_slot of ['held', 'unknown'] as const) {
+      const leased = { ...host, seatTerminals: () => ({ status: 'observed' as const,
+        terminals: [{ ...terminalWithStatus('50', 'idle'), execution_slot }] }) };
+      const input = { ...baseInput, host: leased, gh_runner: routeDispatchGh(['route:simple_deep'], planBody(1, [1])) };
+      expect(await readNextDispatch(input)).toEqual({ parent: 100, unit: null, reason: 'over_limit' });
+      leaseDecisions.push({ execution_slot, decisions: reasons((await runDispatch(input)).plan) });
+    }
+    expect(leaseDecisions).toEqual([
+      { execution_slot: 'held', decisions: ['1:over_limit'] },
+      { execution_slot: 'unknown', decisions: ['1:over_limit'] },
+    ]);
     expect((await runDispatch({ ...baseInput, host: doneHost })).plan.decisions[0]).toMatchObject({ action: 'dispatch', issue: 1 });
     expect((await runDispatch({ ...baseInput, host: workingHost })).plan.decisions[0]).toMatchObject({
       action: 'skip', issue: 1, reason: 'over_limit', detail: '4 of 4 busy worker seats run (plan limit)',

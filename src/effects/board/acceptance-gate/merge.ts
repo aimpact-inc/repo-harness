@@ -154,7 +154,12 @@ function selectBoardMerge(board: BoardV1, requested: number | null) {
   const decisions = boardMergeDecisions(board);
   const chosen = requested === null ? decisions.find(decision => decision.eligible) : decisions.find(decision => decision.pr === requested);
   const pr = chosen?.eligible === true ? board.pull_requests.find(entry => entry.number === chosen.pr)! : null;
-  return { decisions, pr };
+  return { decisions, chosen, pr };
+}
+
+/** Query the current board once. Sequential merge planning would project changes to earlier units. */
+export function readBoardMergeDecision(input: BoardCollectInput, pr: number): BoardMergeDecisionV1 | undefined {
+  return selectBoardMerge(collectBoard(input), pr).chosen;
 }
 
 function runBoardMergeAll(input: BoardMergeInput, board: BoardV1): BoardMergeResultV1 {
