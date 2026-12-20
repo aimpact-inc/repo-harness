@@ -115,9 +115,10 @@ key returns `mail_caller_unbound`. A change of the binding revokes its key.
 
 The launcher proves its right to manage assignments with a Supervisor key. The
 daemon makes this key at each start and keeps it in a file with mode 0600 in
-the private runtime directory. Both keys prevent a wrong or stale binding. They
-do not stop a hostile process of the same user, which can read that user's
-files.
+the private runtime directory. The labelled attention client uses the same key
+for watcher registration. The key is not a separate credential and keeps its
+Supervisor rights. Both keys prevent a wrong or stale binding. They do not stop
+a hostile process of the same user, which can read that user's files.
 
 | Caller | Allowed |
 | --- | --- |
@@ -125,15 +126,17 @@ files.
 | Orchestrator | Read and acknowledge its assignment's messages. Coordinate current assignments in its repository. Read the execution slots of its own repository. Void or inspect messages it sent. |
 | Gatekeeper | Read and acknowledge its review or cosign assignment's messages. Submit its result to the orchestrator in its repository. Void or inspect messages it sent. |
 | Desktop | Read projections within its grant. Submit ordinary feedback to an orchestrator within that grant. |
-| Supervisor | Register, replace and expire assignments. Maintain delivery state. Read execution slots. Queue program-only notices inside the daemon; no socket request sends as the Supervisor. Void or inspect messages. |
-| Attention client | A local trusted labelled non-seat client presents the existing Supervisor credential only for validated registered-repository and parent watcher admission. It is not a seat and has no other caller right. |
+| Supervisor | Register, replace and expire assignments. Maintain delivery state. Read execution slots. Queue orchestrator and worker notices in process. No socket request sends as the Supervisor. Void or inspect messages. |
+| Attention client | A local trusted labelled non-seat client uses the existing Supervisor key only for validated registered-repository and parent watcher registration. It is not a seat and has no seat binding. |
 
 `list_execution_slots` is limited to the Supervisor and the current orchestrator
 of its own repository. The service refuses a worker and a request for another
 repository. The response carries lease metadata only, with no message body or
 key, and cannot release a slot. Release requires confirmed turn-end evidence.
-Program-only Board notices use the in-process `send_notice` operation; no
-socket request maps to it.
+Board notices for orchestrator and worker assignments use the in-process
+`send_notice` operation. No socket request maps to it. A notice to a verified
+advisor uses its existing advisor control path after a fresh seat read confirms
+the advisor at that address.
 
 ### Delivery state and recovery
 
@@ -162,12 +165,22 @@ check results and PR draft, and reports only its relative path and SHA-256
 digest. The orchestrator verifies the assignment and digest before committing
 only the named files, and acknowledges the report before any cleanup.
 
+Only worker reports switch to the mailbox. Program control to a verified
+advisor and host-specific reset interaction continue until the resident advisor
+is removed. Neither falls back to a worker report. The resident advisor timer and
+its `rh doctor` warning for repeated `advisor_in_reset`, `advisor_busy` and
+`advisor_status_unknown` skips also continue until then.
+
 Acquire and persist an execution-slot lease before sending a wake. Tie it to
 the wake, assignment and session. Each seat session holds at most one slot, and
 two seat sessions hold their slots independently. ACK stops redelivery of the
-message. The slot stays busy until the Supervisor confirms the matching turn ended. A
-redispatch, an in-place session change or a restart leaves that lease in place until
-it is resolved. On restart, recover open messages and recheck every unreleased
+message. The slot stays busy until the Supervisor confirms the matching turn ended.
+A stale lease from an earlier session or assignment keeps its terminal busy
+until release. Closeout and reap keep a seat with a held or unknown slot. Seat
+reset refuses that requester when its slot is held or unknown. If the lease read
+fails, the slot is `unknown`, and unknown is not free. A redispatch, an
+in-place session change or a restart leaves that lease in place until it is
+resolved. On restart, recover open messages and recheck every unreleased
 slot from SQLite. Use a timer only to trigger inspection. After confirmed
 submission, wait for the host's turn evidence. Retry an explicitly failed
 submission and inspect session and turn state first when the submission
@@ -180,14 +193,15 @@ no proof.
 ## Consequences
 
 - The Board production report path uses assignment-bound mailbox messages
-  through `rh mail send`. `hc send` remains only the `[rh-wake]` fallback and
-  pane control.
+  through `rh mail send` for worker reports only. `hc send` remains for the
+  `[rh-wake]` fallback, verified advisor notices and pane control.
 - Task-inbox v2 is retired (#4359). This seat mailbox is the only local
   message store.
 - The pure Board contract defines identity, caller rights, state transitions
   and lease release. The service supplies trusted bindings, persists state and
   reconciles host observations. The Supervisor composes the existing attention
-  and review scheduling per parent; it does not replace owner authority, advisor
-  control or review receipts. Wake adapters and question cards are downstream
-  work.
+  and review scheduling per parent. It does not replace owner authority,
+  program control to a verified advisor or review receipts. The labelled
+  attention client outside seats uses the existing Supervisor key only for
+  watcher registration. Wake adapters and question cards are downstream work.
 - Rollback uses `git revert` of this decision and its pure contract together.

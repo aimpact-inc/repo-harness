@@ -525,8 +525,8 @@ The seat mailbox service is one local Supervisor process for each
 per-home service before a bound seat launch and starts it if absent. Seat
 context cannot start the service or read its key. `rh seats argv` and dry runs
 start no service. If a participating seat cannot bind, the launch stops. After
-the service replaces the socket on Linux, a running seat loses its connection;
-relaunch the affected seat.
+the service replaces the socket on Linux, a running seat loses its connection.
+Relaunch the affected seat.
 
 An operator can also start the service in the foreground outside a seat:
 
@@ -539,12 +539,14 @@ The command prints the socket path when the service is ready. Ctrl+C or
 same home exits 1 with `mailbox_daemon_running`. The daemon runs the existing
 attention watcher and review composition per parent repository in one process.
 It keeps the review lock and each part's conditions. Stopping one repository
-loop leaves shared host resources available to other loops. Program-only Board
-notices stay inside the daemon; no socket request can send as the Supervisor.
-A local trusted labelled non-seat attention client presents the existing
-Supervisor credential only for validated registered-repository and parent
-watcher admission. It has no other Supervisor right. Owner authority, advisor
-control and review acceptance keep their current owners.
+loop leaves shared host resources available to other loops. Supervisor notices
+for orchestrator and worker assignments stay in process. No socket request can
+send as the Supervisor. A notice to a verified advisor uses the existing advisor
+control path. A local trusted attention client runs outside seats and uses the
+existing local Supervisor key only for validated labelled watcher registration.
+The key is the Supervisor credential, not a separate key. The key keeps its
+Supervisor rights. Owner authority and review acceptance keep their current
+owners.
 
 The service also wakes a bound seat that has queued mail. It runs `hc` and
 `codex` from its own `PATH`. It records the wake mode, and a reason for each
@@ -593,17 +595,26 @@ opens the PR. It acknowledges the report message with `rh mail ack <message-id>`
 before any cleanup of the result or worktree.
 
 Mail binding is per assignment generation. After a redispatch, the replaced
-assignment and its key are revoked and its queued mail becomes `superseded`; an
+assignment and its key are revoked and its queued mail becomes `superseded`. An
 old session's send, read or acknowledge returns `mail_caller_unbound`. Do not
-retry the old report through a pane; use the new launch's assignment.
+retry the old report through a pane. Use the new launch's assignment.
+
+Only worker reports switch to the mailbox. Program control to a verified
+advisor and host-specific reset interaction continue until the resident advisor
+is removed. Neither falls back to a worker report. The resident advisor timer
+and its `rh doctor` warning for repeated `advisor_in_reset`, `advisor_busy` and
+`advisor_status_unknown` skips also continue until then.
 
 The Supervisor and the current orchestrator of a repository can request
 `list_execution_slots` for that repository. The service refuses workers and
 requests for another repository. The result carries lease metadata only, with
 no message body or key, and no caller can release a seat slot through it. A
-seat slot stays busy until the Supervisor confirms the matching turn ended. If
-the lease read fails, the board marks the slot `unknown` and keeps the seat;
-unknown is not free.
+seat slot stays busy until the Supervisor confirms the matching turn ended. A
+stale lease from an earlier session or assignment keeps its terminal busy until
+release. Closeout and reap keep a seat with a held or unknown slot. Seat reset
+refuses that requester when its slot is held or unknown. If the lease read
+fails, the board marks the slot `unknown` and keeps the seat. Unknown is not
+free.
 
 Evidence stays layered. A stored message proves creation; a body served to an
 authorized session proves delivery for its assignment; an explicit ACK proves
