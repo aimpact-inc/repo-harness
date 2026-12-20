@@ -33,10 +33,12 @@ function serviceEnv(home: string): NodeJS.ProcessEnv {
 /** A real mailbox service that the test process owns, without the Board scheduler. */
 export class MailboxDaemon {
   readonly env: NodeJS.ProcessEnv;
+  private readonly argv: readonly string[];
   private child: ChildProcess | null = null;
   output = '';
 
-  constructor(readonly home: string) {
+  constructor(readonly home: string, argv?: readonly string[]) {
+    this.argv = argv ?? [DAEMON_SCRIPT];
     this.env = serviceEnv(home);
   }
 
@@ -49,7 +51,7 @@ export class MailboxDaemon {
   }
 
   async start(): Promise<void> {
-    const child = spawn(process.execPath, [DAEMON_SCRIPT], { cwd: this.home, env: this.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, this.argv, { cwd: this.home, env: this.env, stdio: ['ignore', 'pipe', 'pipe'] });
     this.child = child;
     const ready = Promise.withResolvers<void>();
     const timer = setTimeout(() => ready.reject(new Error(`mailbox daemon did not start: ${this.output}`)), READY_TIMEOUT_MS);
