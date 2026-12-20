@@ -37,7 +37,7 @@ import { applySeatOverrides, type SeatOverridesV1 } from '../../src/core/board/s
 import { effectiveSeatConfig, formatSeatModes, formatSeatRoutes, rankWorkerPoolFallback, seatAccount, seatAccountQuotas, seatState, selectSeatRoute, workerQuotaEligible, type SeatAccountQuotas } from '../../src/core/board/seats-dispatch/seat-routing';
 import { modelFamily } from '../../src/core/review/model-family';
 import { AGY_HELIUM_VARIANTS, LOGICAL_MODEL_IDS, MODEL_CATALOG, catalogEntry, catalogModelIds, isCatalogModelPermittedOnSeat, resolveCatalogRoute } from '../../src/core/board/model-catalog';
-import { SHIPPED_MODEL_IDS } from '../../src/core/board/recommended-models';
+import { SEAT_RECOMMENDED_MODELS, SHIPPED_MODEL_IDS } from '../../src/core/board/recommended-models';
 import { SEAT_POOL_REASONS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe, seatRuntimeBlock, type SeatPoolProbe } from '../../src/core/board/seats-dispatch/seat-pool';
 import { isSeatSandboxSupportedPlatform } from '../../src/core/security/seat-sandbox';
 import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET, decodeSeatsConfig, defaultSeatsConfig, seatModelShapeValid, type CodexCreditMode, type SeatConfigV1 } from '../../src/core/board/seats-settings';
@@ -281,15 +281,16 @@ describe('seat quota routing', () => {
     for (const noMagpie of ['opus', 'agy-opus', 'fable', 'haiku', 'carbon', 'neon', 'helium'] as const) {
       expect(resolveCatalogRoute(noMagpie, 'magpie')).toBeNull();
     }
-    expect(catalogEntry('sol', 'magpie')).toEqual({ runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol' });
-    expect(isCatalogModelPermittedOnSeat('worker', catalogEntry('sol', 'native'))).toBe(false);
-    expect(isCatalogModelPermittedOnSeat('worker-deep', catalogEntry('sol', 'native'))).toBe(false);
-    expect(isCatalogModelPermittedOnSeat('worker-deep', catalogEntry('sol', 'magpie'))).toBe(false);
+    expect(LOGICAL_MODEL_IDS).not.toContain('sol');
+    expect(resolveCatalogRoute('astra', 'native')).toEqual({ runtime: 'codex', model: 'gpt-6.3-astra', effort: 'high' });
+    expect(resolveCatalogRoute('astra', 'magpie')).toEqual({ runtime: 'pi', model: 'magpie/codex/gpt-6.3-astra', effort: 'high' });
     expect(DEFAULT_SEATS_CONFIG.worker).toMatchObject({ runtime: 'codex', model: 'gpt-6.3-astra', effort: 'medium' });
     expect(NATIVE_SEATS_PRESET.worker).toMatchObject({ runtime: 'codex', model: 'gpt-6.3-astra', effort: 'medium' });
-    for (const retired of ['gpt-6.1-terra', 'magpie/codex/gpt-6.1-terra']) {
-      expect(catalogModelIds().has(retired)).toBe(false);
-      expect(SHIPPED_MODEL_IDS.has(retired)).toBe(true);
+    const recommended = Object.values(SEAT_RECOMMENDED_MODELS).flat().map(entry => entry.model);
+    for (const historical of ['gpt-6.1-terra', 'magpie/codex/gpt-6.1-terra', 'gpt-6.2-sol', 'magpie/codex/gpt-6.2-sol']) {
+      expect(catalogModelIds().has(historical)).toBe(false);
+      expect(recommended).not.toContain(historical);
+      expect(SHIPPED_MODEL_IDS.has(historical)).toBe(true);
     }
     expect(seatAccount({ runtime: 'agy', model: 'gemini-helium-xhigh' })).toBe('agy_gemini');
     expect(seatAccount({ runtime: 'agy', model: 'claude-opus-5-5-high' })).toBe('agy_other');
@@ -301,8 +302,11 @@ describe('seat quota routing', () => {
     expect(isCatalogModelPermittedOnSeat('worker', catalogEntry('astra', 'native'))).toBe(true);
     expect(isCatalogModelPermittedOnSeat('worker-deep', catalogEntry('astra', 'native'))).toBe(true);
     expect(isCatalogModelPermittedOnSeat('worker', catalogEntry('astra', 'magpie'))).toBe(true);
-    expect(isCatalogModelPermittedOnSeat('gatekeeper', catalogEntry('astra', 'magpie'))).toBe(true);
-    expect(isCatalogModelPermittedOnSeat('gatekeeper', catalogEntry('sol', 'native'))).toBe(false);
+    expect(isCatalogModelPermittedOnSeat('worker-deep', catalogEntry('astra', 'magpie'))).toBe(false);
+    for (const id of ['gatekeeper', 'gatekeeper-fallback', 'gatekeeper-light', 'reviewer'] as const) {
+      expect(isCatalogModelPermittedOnSeat(id, catalogEntry('astra', 'native'))).toBe(true);
+      expect(isCatalogModelPermittedOnSeat(id, catalogEntry('astra', 'magpie'))).toBe(true);
+    }
     expect(isCatalogModelPermittedOnSeat('worker-astra', catalogEntry('astra', 'magpie'))).toBe(false);
     expect(isCatalogModelPermittedOnSeat('worker-astra', catalogEntry('astra', 'native'))).toBe(true);
     expect(isCatalogModelPermittedOnSeat('worker-light', catalogEntry('astra', 'native'))).toBe(false);
@@ -315,7 +319,7 @@ describe('seat quota routing', () => {
     expect(resolveCatalogRoute('deepseek-v4.1-flash', 'magpie')?.effort).toBe('high');
     expect(isCatalogModelPermittedOnSeat('worker-neon-deep', catalogEntry('neon', 'google-ai-ultra'))).toBe(true);
     expect(isCatalogModelPermittedOnSeat('reviewer', catalogEntry('glm-5.4', 'magpie'))).toBe(true);
-    expect(MODEL_CATALOG.astra.planes).toEqual(['council']);
+    expect(MODEL_CATALOG.astra.planes).toEqual(['council', 'deep-reasoner', 'harness-evaluator']);
     expect(MODEL_CATALOG.opus.magpie).toBeNull();
     expect(MODEL_CATALOG.opus.native).toEqual({ runtime: 'claude', model: 'opus', effort: 'high' });
     // Native-route Pi model validation (#3970).
@@ -1261,9 +1265,9 @@ process.exit(1);
       ['gpt-6.3-astra', 'not_listed'],
       ['magpie/codex/gpt-6.3-astra', 'not_installed'],
     ]);
-    expect(report.seats.find(entry => entry.seat === 'reviewer')!.pool.map(entry => [entry.runtime, entry.model, entry.account])).toEqual([
-      ['codex', 'gpt-6.2-sol', 'chatgpt'], ['claude', 'opus', 'claude'],
-    ]);
+    const reviewer = report.seats.find(entry => entry.seat === 'reviewer')!;
+    expect(reviewer.pool.map(entry => [entry.runtime, entry.model, entry.account])).toEqual([['claude', 'opus', 'claude']]);
+    expect(reviewer.excluded).toContainEqual(expect.objectContaining({ model: 'gpt-6.3-astra', status: 'not_listed' }));
     expect(row.configured).toEqual({ field: 'seats.worker.model', table_entry: false, in_pool: false, reason: 'outside_recommendations' });
     const calls = readFileSync(f.env.SEAT_POOL_LOG, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     expect(calls.map(({ id, call }) => `${id} ${call.startsWith('-p ') ? '-p' : call}`)).toEqual([

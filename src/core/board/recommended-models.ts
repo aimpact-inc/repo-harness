@@ -21,8 +21,6 @@ const FABLE = catalogEntry('fable', 'native');
 const NEON = catalogEntry('neon', 'google-ai-ultra');
 const CARBON = catalogEntry('carbon', 'google-ai-ultra');
 const PI_HELIUM = catalogEntry('helium', 'google-ai-ultra');
-const PI_SOL = catalogEntry('sol', 'magpie');
-const SOL = catalogEntry('sol', 'native');
 const ASTRA = catalogEntry('astra', 'native');
 const PI_ASTRA = catalogEntry('astra', 'magpie');
 export const AGY_ADVISOR_STARTER = AGY_NEON_XHIGH_ENTRY;
@@ -54,14 +52,15 @@ const NATIVE_ASTRA_WORKER = Object.freeze({ ...ASTRA, effort: 'medium' });
 const BACKEND_WORKER = Object.freeze([...WORKER, NATIVE_ASTRA_WORKER, Object.freeze({ ...PI_ASTRA, effort: 'medium' })]);
 const PI_NEON_DEEP = Object.freeze({ ...NEON, effort: 'xhigh' });
 const DEEP_WORKER = Object.freeze([OPUS, AGY_NEON_XHIGH_ENTRY, PI_NEON_DEEP, ASTRA]);
-const GATEKEEPER_REVIEW = Object.freeze([
+const REVIEW = Object.freeze([
+  ASTRA,
+  PI_ASTRA,
   OPUS,
   GLM_FLASH,
   DEEPSEEK_FLASH,
   ...AGY_HELIUM_VARIANTS,
   PI_HELIUM,
 ]);
-const REVIEW = Object.freeze([SOL, PI_SOL, ...GATEKEEPER_REVIEW]);
 
 const LIGHT_WORKER = Object.freeze([...WORKER, GLM_5_4]);
 export const CUSTOM_WORKER_RECOMMENDED_MODELS: readonly SeatModelEntryV1[] = Object.freeze([...LIGHT_WORKER, NATIVE_ASTRA_WORKER]);
@@ -81,7 +80,7 @@ export const SEAT_RECOMMENDED_MODELS: Readonly<Record<BuiltinSeatId, readonly Se
   'worker-neon': WORKER,
   'worker-neon-deep': WORKER,
   'worker-light': LIGHT_WORKER,
-  gatekeeper: Object.freeze([ASTRA, PI_ASTRA, ...GATEKEEPER_REVIEW, AGY_COUNCIL_STARTER]),
+  gatekeeper: Object.freeze([...REVIEW, AGY_COUNCIL_STARTER]),
   'gatekeeper-fallback': REVIEW,
   'gatekeeper-light': REVIEW,
   reviewer: Object.freeze([...REVIEW, GLM_5_4]),
@@ -94,13 +93,17 @@ export function recommendedModelsForSeat(id: SeatId): readonly SeatModelEntryV1[
 const recommended = Object.values(SEAT_RECOMMENDED_MODELS).flat();
 const defaults = [...SEAT_IDS.map(id => DEFAULT_SEATS_CONFIG[id]?.model), DEFAULT_SEATS_CONFIG.routing.low_quota_explorer.model]
   .filter((model): model is string => typeof model === 'string');
+// Claims can show both former Sol routes. Explicit user choices still follow the custom model rules.
+const HISTORICAL_SOL_MODEL = 'gpt-6.2-sol';
 
 /**
  * The model ids that may appear outside the launch argv (#3250): every catalog id, every recommended id,
- * every default id, each recommended Codex id on the Pi Codex route, and retired IDs kept in saved seats and claims.
+ * every default id, each recommended Codex id on the Pi Codex route, and historical IDs kept in saved seats and claims.
  */
 export const SHIPPED_MODEL_IDS: ReadonlySet<string> = new Set([
   ...catalogModelIds(),
+  HISTORICAL_SOL_MODEL,
+  `${PI_CODEX_MODEL_PREFIX}${HISTORICAL_SOL_MODEL}`,
   ...RETIRED_SEAT_MODELS.map(item => item.model),
   ...recommended.map(item => item.model),
   ...defaults,

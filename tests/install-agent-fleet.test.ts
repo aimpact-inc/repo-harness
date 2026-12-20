@@ -37,16 +37,16 @@ const CODEX_EXPECTATIONS: Record<
     sandboxMode: "read-only",
   },
   "deep-reasoner": {
-    model: "gpt-6.2-sol",
+    model: "gpt-6.3-astra",
     effort: "high",
-    descriptionLabel: "GPT-6.2 Sol at high reasoning",
+    descriptionLabel: "GPT-6.3 Astra at high reasoning",
     sourceDescription: "Opus at xhigh effort",
     sandboxMode: "read-only",
   },
   "harness-evaluator": {
-    model: "gpt-6.2-sol",
+    model: "gpt-6.3-astra",
     effort: "medium",
-    descriptionLabel: "GPT-6.2 Sol at medium reasoning",
+    descriptionLabel: "GPT-6.3 Astra at medium reasoning",
     sourceDescription: "Opus at high effort",
     sandboxMode: "workspace-write",
   },
@@ -1007,7 +1007,7 @@ describe("install-agent-fleet", () => {
     }
   }, 30_000);
 
-  test("unrecorded 0.39.2 renders refresh changed explorer files as replaced records backed up in the vault, restore original bytes on revert, and leave unchanged up-to-date targets unrecorded", () => {
+  test("unrecorded 0.39.2 renders back up changed roles in the vault, restore original bytes on revert, and leave unchanged targets unrecorded", () => {
     const { root, home } = setupFakeHome("install-agent-fleet-unrecorded-released");
     try {
       const claudeDir = join(home, ".claude/agents");
@@ -1035,16 +1035,13 @@ describe("install-agent-fleet", () => {
       const res = runInstaller(home, FLEET_SOURCE_DIR);
       expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
       expect(res.stdout).toContain("[fleet] claude/explorer.md: installed");
-      expect(res.stdout).toContain("[fleet] codex/explorer.toml: installed");
+      for (const agent of AGENTS) expect(res.stdout).toContain(`[fleet] codex/${agent}.toml: installed`);
       expect(res.stdout).toContain("[fleet] claude/deep-reasoner.md: up-to-date");
-      expect(res.stdout).toContain("[fleet] codex/deep-reasoner.toml: up-to-date");
       expect(res.stdout).toContain("[fleet] claude/harness-evaluator.md: up-to-date");
-      expect(res.stdout).toContain("[fleet] codex/harness-evaluator.toml: up-to-date");
 
-      // Only the 2 changed explorer targets (v0.39.2 -> current) are replaced through the vault;
-      // the 4 unchanged up-to-date targets stay unrecorded (#3266).
+      const changedTargets = [join(claudeDir, "explorer.md"), ...AGENTS.map(agent => join(codexDir, `${agent}.toml`))];
       const records = readPathRecords({ HOME: home });
-      expect(Object.keys(records)).toHaveLength(2);
+      expect(Object.keys(records)).toHaveLength(changedTargets.length);
       const vault = hostConfigPaths({ HOME: home }).vault;
       for (const agent of AGENTS) {
         const claudeTarget = join(claudeDir, `${agent}.md`);
@@ -1053,7 +1050,7 @@ describe("install-agent-fleet", () => {
         expect(readFileSync(codexTarget, "utf-8")).toBe(readFileSync(join(GOLDEN_CODEX_DIR, `${agent}.toml`), "utf-8"));
         for (const target of [claudeTarget, codexTarget]) {
           const key = pathRecordKey({ HOME: home }, target);
-          if (agent === "explorer") {
+          if (changedTargets.includes(target)) {
             const expectedHash = sha256Prefixed(original0392.get(target)!);
             const record = records[key];
             expect(record).toMatchObject({
@@ -1077,13 +1074,11 @@ describe("install-agent-fleet", () => {
         expect(rerun.stdout).toContain(`[fleet] claude/${agent}.md: up-to-date`);
         expect(rerun.stdout).toContain(`[fleet] codex/${agent}.toml: up-to-date`);
       }
-      expect(Object.keys(readPathRecords({ HOME: home }))).toHaveLength(2);
+      expect(Object.keys(readPathRecords({ HOME: home }))).toHaveLength(changedTargets.length);
 
-      // Restoring/uninstalling reverts both replaced explorer files back to the exact original 0.39.2 bytes.
-      const explorerTargets = [join(claudeDir, "explorer.md"), join(codexDir, "explorer.toml")];
-      const reverted = openHostConfigGate({ env: { HOME: home } }).revertPaths(explorerTargets);
-      expect(reverted.map((entry) => entry.action)).toEqual(["restored", "restored"]);
-      for (const target of explorerTargets) {
+      const reverted = openHostConfigGate({ env: { HOME: home } }).revertPaths(changedTargets);
+      expect(reverted.map((entry) => entry.action)).toEqual(changedTargets.map(() => "restored"));
+      for (const target of changedTargets) {
         const restoredBytes = readFileSync(target);
         expect(restoredBytes).toEqual(original0392.get(target)!);
         expect(sha256Prefixed(restoredBytes)).toBe(sha256Prefixed(original0392.get(target)!));
@@ -1094,8 +1089,8 @@ describe("install-agent-fleet", () => {
       const forced = runInstaller(home, FLEET_SOURCE_DIR, ["--force"]);
       expect(forced.status, `${forced.stdout}\n${forced.stderr}`).toBe(0);
       expect(forced.stdout).toContain("[fleet] claude/explorer.md: replaced (backup:");
-      expect(forced.stdout).toContain("[fleet] codex/explorer.toml: replaced (backup:");
-      for (const target of explorerTargets) {
+      for (const agent of AGENTS) expect(forced.stdout).toContain(`[fleet] codex/${agent}.toml: replaced (backup:`);
+      for (const target of changedTargets) {
         const expectedHash = sha256Prefixed(original0392.get(target)!);
         expect(readPathRecords({ HOME: home })[pathRecordKey({ HOME: home }, target)]).toMatchObject({
           owner: "core",
