@@ -1,6 +1,6 @@
 # runtime-harness/operator 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-operator" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:35a6d39b8156362d4c114547461f538239ed050e3e9830493c37e1b05a435845" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-operator" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:3428339e8dd3e66d9ec3d067240ea1f159e7f2685ab49837c218f76936240832" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.operator`(kind `capability`)
 > **Matched Prefixes**:`docs/kanban-runtime-status.md`、`docs/design/operator-console/design-system/**`、`src/effects/operator/**`、`src/effects/setup/**`、`src/effects/dev-activity/**`
@@ -168,13 +168,13 @@ flowchart LR
 | `component.operator.architecture-thread-root` | Operator Architecture Read Thread Root | `1–2` 個文件 / `20–50` 行 | 未宣告 |
 | `component.operator.assets-layer` | Operator Board (assets) | `0` 個文件 / `0` 行 | 未宣告 |
 | `component.operator.board-observer` | Board Observer | `2–5` 個文件 / `500–1000` 行 | 未宣告 |
-| `component.operator.cli-layer` | Operator Board (cli) | `1–2` 個文件 / `20–50` 行 | 未宣告 |
+| `component.operator.cli-layer` | Operator Board (cli) | `2–5` 個文件 / `200–500` 行 | 未宣告 |
 | `component.operator.console-collectors` | Console Collectors | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.operator.core-layer` | Operator Board (core) | `0` 個文件 / `0` 行 | 未宣告 |
 | `component.operator.herdr-runtime-transport` | Herdr Runtime Transport | `1–2` 個文件 / `20–50` 行 | 未宣告 |
 | `component.operator.primary` | Operator HTTP Reader | `20–50` 個文件 / `5000–10000` 行 | `entrypoint.operator.http-server`、`entrypoint.operator.home-reads`、`entrypoint.operator.architecture-reads`、`entrypoint.operator.architecture-read`、`entrypoint.operator.diagram-readback`、`entrypoint.operator.worktree-cleanup`、`entrypoint.operator.write-run` |
 | `component.operator.primary-cli` | Operator HTTP Reader (cli) | `2–5` 個文件 / `200–500` 行 | 未宣告 |
-| `component.operator.view-projections` | Operator View Projections | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
+| `component.operator.view-projections` | Operator View Projections | `20–50` 個文件 / `2000–5000` 行 | 未宣告 |
 
 ## 2. P2:端到端數據流
 
