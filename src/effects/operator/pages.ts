@@ -20,6 +20,8 @@ import { isPathInside } from '../path-containment';
 import { ensureSelfIgnoringDirectory } from '../self-ignoring-directory';
 import { resolveGitCommonDirectory } from '../git/common-directory';
 import { gitExecFileSync } from '../git/runner';
+import { runGhText } from '../board/collect-gh';
+import { githubRemoteRepository } from '../../core/board/source';
 import type { ArtifactCardV1 } from '../../core/board/cards';
 import {
   PAGE_GENERATOR_META,
@@ -69,6 +71,8 @@ export interface PublishedPageV1 {
   readonly branch: string;
   readonly commit: string;
   readonly base_commit: string;
+  readonly base_branch: string;
+  readonly pr_url: string;
   readonly path: string;
   readonly ownership: { readonly node_path: string; readonly owner_id: string } | null;
 }
@@ -155,14 +159,11 @@ function ensureStoreRoot(repoRoot: string): StoreLocation {
     catch (error) { throw writeFailure(error, 'cannot create .repo-harness in the primary checkout'); }
   } else requireDirectory(harness, '.repo-harness');
   const artifacts = join(harness, 'artifacts');
-  const artifactsStat = lstatOrNull(artifacts);
-  if (artifactsStat !== null) requireDirectory(artifacts, '.repo-harness/artifacts');
-  else {
-    try {
-      ensureSelfIgnoringDirectory(artifacts);
-    } catch (error) {
-      throw writeFailure(error, 'cannot create .repo-harness/artifacts in the primary checkout');
-    }
+  requireDirectory(artifacts, '.repo-harness/artifacts');
+  try {
+    ensureSelfIgnoringDirectory(artifacts);
+  } catch (error) {
+    throw writeFailure(error, 'cannot guard .repo-harness/artifacts in the primary checkout');
   }
   requireDirectory(artifacts, '.repo-harness/artifacts');
   const real = realpathSync(artifacts);
@@ -390,27 +391,19 @@ export function listPages(repoRoot: string): readonly PageSummaryV1[] {
 }
 
 function gitText(repoRoot: string, args: readonly string[], env?: NodeJS.ProcessEnv): string {
-  try {
-    const output = gitExecFileSync(['-C', repoRoot, ...args], {
-      encoding: 'utf8',
-      ...(env === undefined ? {} : { env }),
-    });
-    return output.trim();
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    throw new PageError('page_publish_failed', `git ${args[0] ?? ''} failed: ${detail}`);
-  }
+  return gitOutput(repoRoot, args, env).trim();
 }
 
-function gitBlobText(repoRoot: string, args: readonly string[], env?: NodeJS.ProcessEnv): string {
+function gitOutput(repoRoot: string, args: readonly string[], env?: NodeJS.ProcessEnv): string {
   try {
     return gitExecFileSync(['-C', repoRoot, ...args], {
       encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
       ...(env === undefined ? {} : { env }),
     });
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    throw new PageError('page_publish_failed', `git ${args[0] ?? ''} failed: ${detail}`);
+  } catch {
+    // Git diagnostics can include the remote URL. Report only the failed operation.
+    throw new PageError('page_publish_failed', `git ${args[0]} failed`);
   }
 }
 
@@ -525,7 +518,7 @@ function planOwnershipUpdate(repoRoot: string, base: string, ownerInput?: string
   if (nodePaths.length === 0) return null;
   const nodes = nodePaths.sort().map(path => parseOwnershipNode(
     path,
-    gitBlobText(repoRoot, ['cat-file', 'blob', `${base}:${path}`]),
+    gitOutput(repoRoot, ['cat-file', 'blob', `${base}:${path}`]),
   ));
   const existing = nodes.find(node => node.include.includes('docs/artifacts/**'));
   if (existing !== undefined) {
@@ -544,19 +537,20 @@ function planOwnershipUpdate(repoRoot: string, base: string, ownerInput?: string
 }
 
 function validateBranchName(repoRoot: string, branch: string): void {
-  if (branch.trim() === '' || branch.startsWith('-')) throw new PageError('page_publish_invalid', 'branch name is invalid');
+  if (branch === 'main') throw new PageError('page_publish_invalid', 'cannot publish directly to main');
+  if (!branch || branch.startsWith('-')) throw new PageError('page_publish_invalid', 'branch name is invalid');
   try {
-    gitExecFileSync(['-C', repoRoot, 'check-ref-format', '--branch', branch], { encoding: 'utf8' });
-  } catch {
-    throw new PageError('page_publish_invalid', `branch name ${branch} is not valid`);
-  }
+    // Git expands checkout shorthand such as @{-1}. Only accept a literal name.
+    if (gitText(repoRoot, ['check-ref-format', '--branch', branch]) === branch) return;
+  } catch { /* Report invalid names without git diagnostics. */ }
+  throw new PageError('page_publish_invalid', 'branch name is invalid');
 }
 
 function tryResolveCommit(repoRoot: string, ref: string): string | null {
   try {
     const output = gitExecFileSync(
       ['-C', repoRoot, 'rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`],
-      { encoding: 'utf8' },
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
     );
     const sha = output.trim();
     return /^[a-f0-9]{40,64}$/u.test(sha) ? sha : null;
@@ -580,6 +574,66 @@ function resolvePublishBase(repoRoot: string, baseInput?: string): string {
   return remoteHead;
 }
 
+interface PublishTarget {
+  readonly repository: string;
+  readonly baseBranch: string;
+}
+
+function publishTarget(repoRoot: string, branch: string, base: string, baseInput?: string): PublishTarget {
+  // Pin gh to the same repository that Git reads and writes, including push URL rewrites.
+  const repository = githubRemoteRepository(gitText(repoRoot, ['remote', 'get-url', 'origin']));
+  const pushUrls = gitText(repoRoot, ['remote', 'get-url', '--push', '--all', 'origin']).split(/\r?\n/u);
+  if (repository === null || pushUrls.length !== 1 || githubRemoteRepository(pushUrls[0]!) !== repository) {
+    throw new PageError('page_publish_invalid', 'origin must fetch from and push to one GitHub repository');
+  }
+
+  const ref = baseInput === undefined ? '' : gitText(repoRoot, [
+    'rev-parse', '--symbolic-full-name', '--verify', '--end-of-options', baseInput.trim(),
+  ]);
+  const namedBase = /^(?:refs\/heads\/|refs\/remotes\/origin\/)(.+)$/u.exec(ref)?.[1];
+  if (ref !== '' && !namedBase) {
+    throw new PageError('page_publish_base_missing', 'use an origin branch or the default branch commit as the PR base');
+  }
+  const refs = gitText(repoRoot, [
+    'ls-remote', '--symref', 'origin', 'HEAD', `refs/heads/${branch}`, ...(namedBase ? [`refs/heads/${namedBase}`] : []),
+  ]);
+  const defaultBranch = /^ref: refs\/heads\/(.+)\tHEAD$/mu.exec(refs)?.[1];
+  if (!defaultBranch) throw new PageError('page_publish_base_missing', 'cannot determine the default branch on origin');
+  const baseBranch = namedBase ?? defaultBranch;
+  const lines = refs.split(/\r?\n/u);
+  if (branch === defaultBranch || branch === baseBranch || lines.some(line => line.endsWith(`\trefs/heads/${branch}`))) {
+    throw new PageError('page_publish_branch_exists', `branch ${branch} already exists on origin. Pass --branch with a new name`);
+  }
+  if (!lines.includes(`${base}\t${namedBase ? `refs/heads/${namedBase}` : 'HEAD'}`)) {
+    throw new PageError('page_publish_base_missing', `base commit must match the current tip of origin/${baseBranch}. Refresh the local ref and retry`);
+  }
+  return { repository, baseBranch };
+}
+
+function openPagePullRequest(
+  repoRoot: string, target: PublishTarget, branch: string, commit: string, title: string, path: string,
+): string {
+  const { repository, baseBranch } = target;
+  try {
+    gitText(repoRoot, ['push', '--no-follow-tags', '--recurse-submodules=no', 'origin', `${commit}:refs/heads/${branch}`]);
+  } catch {
+    throw new PageError('page_publish_push_failed',
+      `Push unconfirmed. Local branch ${branch} holds ${commit}. Check ${repository} for that branch before retrying with --branch <new-name>.`);
+  }
+  try {
+    const url = runGhText({ repo_root: repoRoot }, [
+      'pr', 'create', '--repo', repository, '--head', branch, '--base', baseBranch, '--title', title,
+      '--body', `Publish \`${path}\` from the stored page version.\n\nRollback: revert the merged commit.`,
+    ]);
+    const match = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/[1-9]\d*$/u.exec(url);
+    if (match?.[1]?.toLowerCase() === repository) return url;
+  } catch {
+    // Never echo provider output. A timed-out create can still have opened a PR.
+  }
+  throw new PageError('page_publish_pr_failed',
+    `Pushed ${branch} at ${commit} to ${repository}. Check for a pull request from ${branch} into ${baseBranch} before opening one manually.`);
+}
+
 export function publishPage(repoRoot: string, input: PublishPageInputV1): PublishedPageV1 {
   const name = parsePageName(input.name);
   const stored = readPageVersion(repoRoot, name, input.version);
@@ -587,23 +641,23 @@ export function publishPage(repoRoot: string, input: PublishPageInputV1): Publis
   const targetPath = pagePublishedPath(name);
   const branch = input.branch ?? `artifacts/${name}-v${stored.page.version}`;
   validateBranchName(repoRoot, branch);
-  let existingRef: string | null = null;
-  try { existingRef = gitText(repoRoot, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]); }
-  catch { existingRef = null; }
-  if (existingRef !== null && existingRef !== '') {
+  if (tryResolveCommit(repoRoot, `refs/heads/${branch}`) !== null) {
     throw new PageError('page_publish_branch_exists', `branch ${branch} already exists; pass --branch with a new name`);
   }
   const existingTreeEntry = gitText(repoRoot, ['ls-tree', '--name-only', base, '--', targetPath]);
   if (existingTreeEntry !== '') {
-    const existing = gitBlobText(repoRoot, ['cat-file', 'blob', `${base}:${targetPath}`]);
+    const existing = gitOutput(repoRoot, ['cat-file', 'blob', `${base}:${targetPath}`]);
     if (!existing.includes(PAGE_GENERATOR_META)) {
       throw new PageError('page_publish_foreign', `${targetPath} exists and was not written by rh page`);
     }
   }
   const ownership = planOwnershipUpdate(repoRoot, base, input.owner);
+  const target = publishTarget(repoRoot, branch, base, input.base);
+  const title = `docs(artifacts): publish ${name} v${stored.page.version}`;
   const tempDir = mkdtempSync(join(tmpdir(), 'rh-page-publish-'));
   const indexFile = join(tempDir, 'index');
   const gitEnv = { ...process.env, GIT_INDEX_FILE: indexFile };
+  let commit: string;
   try {
     gitText(repoRoot, ['read-tree', base], gitEnv);
     const pageBlob = gitBlobSync(repoRoot, stored.html);
@@ -613,18 +667,24 @@ export function publishPage(repoRoot: string, input: PublishPageInputV1): Publis
       gitText(repoRoot, ['update-index', '--add', '--cacheinfo', `100644,${modelBlob},${ownership.nodePath}`], gitEnv);
     }
     const tree = gitText(repoRoot, ['write-tree'], gitEnv);
-    const commit = gitText(repoRoot, ['commit-tree', tree, '-p', base, '-m', `docs(artifacts): publish ${name} v${stored.page.version}`], gitEnv);
-    gitText(repoRoot, ['update-ref', `refs/heads/${branch}`, commit, ''], gitEnv);
-    return {
-      page: stored.page,
-      card: stored.card,
-      branch,
-      commit,
-      base_commit: base,
-      path: targetPath,
-      ownership: ownership === null ? null : { node_path: ownership.nodePath, owner_id: ownership.ownerId },
-    };
+    if (tree === gitText(repoRoot, ['rev-parse', `${base}^{tree}`])) {
+      throw new PageError('page_publish_invalid', `${targetPath} already matches the stored page on ${target.baseBranch}`);
+    }
+    commit = gitText(repoRoot, ['commit-tree', tree, '-p', base, '-m', title], gitEnv);
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
+  gitText(repoRoot, ['update-ref', '--no-deref', `refs/heads/${branch}`, commit, '']);
+  const prUrl = openPagePullRequest(repoRoot, target, branch, commit, title, targetPath);
+  return {
+    page: stored.page,
+    card: stored.card,
+    branch,
+    commit,
+    base_commit: base,
+    base_branch: target.baseBranch,
+    pr_url: prUrl,
+    path: targetPath,
+    ownership: ownership === null ? null : { node_path: ownership.nodePath, owner_id: ownership.ownerId },
+  };
 }

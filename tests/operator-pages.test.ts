@@ -8,6 +8,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   CARD_COMPONENTS,
   CARD_KINDS,
@@ -28,9 +29,9 @@ import {
 import { createAskQuestion, questionCard } from '../src/core/board/attention-inbox/ask-question';
 import {
   listPages,
-  publishPage,
   readPageVersion,
   savePage,
+  type PublishedPageV1,
 } from '../src/effects/operator/pages';
 import { buildPageCommand } from '../src/cli/commands/page';
 import { buildProgram } from '../src/cli/index';
@@ -38,7 +39,7 @@ import { decodeOperatorPageVersion, decodeOperatorPages } from '../src/core/oper
 import { startOperatorServer } from '../src/effects/operator/server';
 import { repoHarnessRepoIdFor } from '../src/effects/repo-registry';
 import { registeredReposFixture, writeRegistry } from './helpers/registered-repos';
-import { commitAll, initGitRepo, run, tmpWorkspace } from './helpers/repo-fixture';
+import { commitAll, initGitRepo, run, tmpWorkspace, writeShellExecutableFixture } from './helpers/repo-fixture';
 
 const roots: string[] = [];
 
@@ -59,9 +60,53 @@ function git(cwd: string, args: readonly string[]): string {
   return result.stdout.trim();
 }
 
-function setOriginHead(root: string, commit: string): void {
-  git(root, ['update-ref', 'refs/remotes/origin/main', commit]);
-  git(root, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main']);
+const CLI = fileURLToPath(new URL('../src/cli/index.ts', import.meta.url));
+const PR_URL = 'https://github.com/fixture/pages/pull/7';
+
+function publicationFixture(root: string, trackingHead?: string) {
+  const dir = tmpWorkspace('page-publication');
+  roots.push(dir);
+  const bare = join(dir, 'pages.git');
+  git(root, ['clone', '--bare', '--local', root, bare]);
+  git(root, ['remote', 'add', 'origin', 'git@github.com:fixture/pages.git']);
+  if (trackingHead !== undefined) {
+    git(root, ['update-ref', 'refs/remotes/origin/main', trackingHead]);
+    git(root, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main']);
+  }
+  const ssh = join(dir, 'ssh');
+  const gh = join(dir, 'gh');
+  const log = join(dir, 'gh.log');
+  // Only the two local Git transports can run. No command or path comes from the SSH arguments.
+  writeShellExecutableFixture(dir, ssh, `#!/bin/sh
+case "$*" in
+  *git-upload-pack*) exec git upload-pack "$PAGE_REMOTE" ;;
+  *git-receive-pack*)
+    if [ -f "$PAGE_REMOTE/reject" ]; then echo transport-diagnostic >&2; exit 1; fi
+    exec git receive-pack "$PAGE_REMOTE" ;;
+  *) exit 1 ;;
+esac
+`);
+  writeShellExecutableFixture(dir, gh, `#!/bin/sh
+printf '%s\\n' "$@" >> "$PAGE_LOG"
+[ "$1 $2" = "pr create" ] || exit 1
+case "$*" in
+  *"--head fail-pr "*) echo provider-diagnostic >&2; exit 1 ;;
+  *"--head wrong-url "*) echo https://github.com/fixture/other/pull/1 ;;
+  *) echo ${PR_URL} ;;
+esac
+`);
+  const env = {
+    ...registeredReposFixture(dir).env,
+    GIT_ALLOW_PROTOCOL: 'ssh', GIT_SSH_COMMAND: `"${ssh}"`, GIT_SSH_VARIANT: 'ssh', PAGE_REMOTE: bare,
+    REPO_HARNESS_GH_BIN: gh, PAGE_LOG: log, GH_REPO: 'fixture/elsewhere',
+  };
+  const cli = (...args: string[]) => run(process.execPath, [CLI, 'page', ...args], root, env);
+  const publish = (...args: string[]): PublishedPageV1 => {
+    const result = cli('publish', ...args, '--json');
+    expect(result.status, result.stderr).toBe(0);
+    return JSON.parse(result.stdout);
+  };
+  return { bare, log, cli, publish };
 }
 
 const MODEL_ID = 'capability.runtime-harness.operator';
@@ -283,6 +328,18 @@ describe('page store', () => {
     const saved = savePage(root, { name: 'demo', html: '<p>rh page</p>' });
     expect(saved.page.version).toBe(2);
     expect(readFileSync(foreign, 'utf8')).toBe('user content');
+    const paths = [saved.page.path, `${PAGE_STORE_DIR}/demo/v0002.json`];
+    expect(git(root, ['check-ignore', ...paths]).split('\n')).toEqual(paths);
+  });
+
+  test('save refuses a user-owned ignore file in an existing artifact directory', () => {
+    const root = repo('page-store-ignore');
+    mkdirSync(join(root, PAGE_STORE_DIR), { recursive: true });
+    const guard = join(root, PAGE_STORE_DIR, '.gitignore');
+    writeFileSync(guard, 'user-rule\n');
+    expect(() => savePage(root, { name: 'demo', html: '<p>rh</p>' })).toThrow(PageError);
+    expect(readFileSync(guard, 'utf8')).toBe('user-rule\n');
+    expect(existsSync(join(root, PAGE_STORE_DIR, 'demo'))).toBe(false);
   });
 
   test('a symlinked page folder is refused', () => {
@@ -303,16 +360,34 @@ describe('page store', () => {
 });
 
 describe('rh page command and publish', () => {
-  test('publish prepares a branch commit in docs/artifacts and registers path ownership without touching HEAD', () => {
+  test('only publish pushes the stored page and its ownership in one PR without touching the checkout or main', () => {
     const root = repo('page-publish');
     writeModelNode(root);
     commitAll(root, 'base');
     const base = git(root, ['rev-parse', 'HEAD']);
-    setOriginHead(root, base);
-    const saved = savePage(root, { name: 'demo', title: 'Demo Page', html: '<h1>Demo</h1>' });
-    const published = publishPage(root, { name: 'demo' });
+    const { bare, cli, publish, log } = publicationFixture(root, base);
+    writeFileSync(join(root, 'draft.html'), '<h1>Demo 頁面</h1>\r\n');
+    git(root, ['add', 'draft.html']);
+    const saved = cli('save', 'demo', '--file', 'draft.html', '--title', 'Demo Page', '--json');
+    expect(saved.status, saved.stderr).toBe(0);
+    const bytes = readFileSync(join(root, JSON.parse(saved.stdout).page.path));
+    const shown = cli('show', 'demo');
+    expect(shown.status, shown.stderr).toBe(0);
+    expect(Buffer.from(shown.stdout)).toEqual(bytes);
+    expect(cli('list').status).toBe(0);
+    expect(existsSync(log)).toBe(false);
+    expect(git(bare, ['for-each-ref', '--format=%(refname)', 'refs/heads'])).toBe('refs/heads/main');
+    const published = publish('demo');
     expect(published.branch).toBe('artifacts/demo-v1');
     expect(published.base_commit).toBe(base);
+    expect(published.base_branch).toBe('main');
+    expect(published.pr_url).toBe(PR_URL);
+    expect(readFileSync(log, 'utf8').split('\n').slice(0, 8)).toEqual([
+      'pr', 'create', '--repo', 'fixture/pages', '--head', published.branch, '--base', 'main',
+    ]);
+    expect(git(bare, ['rev-parse', 'main'])).toBe(base);
+    expect(git(bare, ['rev-parse', published.branch])).toBe(published.commit);
+    expect(git(bare, ['diff', '--name-only', base, published.commit]).split('\n')).toEqual([MODEL_NODE, published.path]);
     expect(published.path).toBe('docs/artifacts/demo.html');
     expect(published.ownership).toEqual({
       node_path: MODEL_NODE,
@@ -322,12 +397,13 @@ describe('rh page command and publish', () => {
     expect(git(root, ['rev-list', '--count', `${base}..${published.branch}`])).toBe('1');
     expect(existsSync(join(root, 'docs', 'artifacts', 'demo.html'))).toBe(false);
     const html = run('git', ['show', `${published.branch}:docs/artifacts/demo.html`], root).stdout;
-    expect(html).toBe(readFileSync(join(root, saved.page.path), 'utf8'));
+    expect(html).toBe(bytes.toString('utf8'));
     const model = run('git', ['show', `${published.branch}:${MODEL_NODE}`], root).stdout;
     expect(model).toContain('    - docs/artifacts/**\n');
     expect(model.endsWith('\n')).toBe(true);
     expect(git(root, ['diff', '--numstat', `${base}..${published.branch}`, '--', MODEL_NODE])).toBe(`1\t0\t${MODEL_NODE}`);
     expect(git(root, ['branch', '--show-current'])).toBe('main');
+    expect(git(root, ['diff', '--cached', '--name-only'])).toBe('draft.html');
   });
 
   test('publish from a feature branch puts exactly one commit above the remote default branch and uses its model', () => {
@@ -335,13 +411,13 @@ describe('rh page command and publish', () => {
     writeModelNode(root);
     commitAll(root, 'base');
     const base = git(root, ['rev-parse', 'HEAD']);
-    setOriginHead(root, base);
+    const { bare, cli, publish, log } = publicationFixture(root, base);
     expect(run('git', ['checkout', '-b', 'feature'], root).status).toBe(0);
     writeFileSync(join(root, 'feature.txt'), 'feature only\n');
     writeFileSync(join(root, MODEL_NODE), readFileSync(join(root, MODEL_NODE), 'utf8') + 'feature_only: true\n');
     commitAll(root, 'feature');
     savePage(root, { name: 'demo', html: '<p>feature branch</p>' });
-    const published = publishPage(root, { name: 'demo' });
+    const published = publish('demo');
     expect(published.base_commit).toBe(base);
     expect(git(root, ['rev-parse', `${published.branch}^`])).toBe(base);
     expect(git(root, ['rev-list', '--count', `${base}..${published.branch}`])).toBe('1');
@@ -351,9 +427,15 @@ describe('rh page command and publish', () => {
     expect(model).toContain('    - docs/artifacts/**\n');
     expect(git(root, ['diff', '--numstat', `${base}..${published.branch}`, '--', MODEL_NODE])).toBe(`1\t0\t${MODEL_NODE}`);
     savePage(root, { name: 'explicit', html: '<p>explicit base</p>' });
-    const explicit = publishPage(root, { name: 'explicit', base: 'main' });
+    const explicit = publish('explicit', '--base', 'main');
     expect(explicit.base_commit).toBe(base);
     expect(git(root, ['rev-list', '--count', `${base}..${explicit.branch}`])).toBe('1');
+    git(bare, ['branch', 'release', base]);
+    git(root, ['branch', 'release', base]);
+    const release = cli('publish', 'explicit', '--base', 'release', '--branch', 'docs/release');
+    expect(release.status, release.stderr).toBe(0);
+    expect(release.stdout).toContain(PR_URL);
+    expect(readFileSync(log, 'utf8')).toContain('--head\ndocs/release\n--base\nrelease\n');
   });
 
   test('publish returns an existing owner and refuses a missing base, an existing branch and a foreign file', () => {
@@ -361,11 +443,10 @@ describe('rh page command and publish', () => {
     writeFileSync(join(noBase, 'README.md'), 'base\n');
     commitAll(noBase, 'base');
     savePage(noBase, { name: 'demo', html: '<p>rh</p>' });
-    let missingBaseCode: string | null = null;
-    try { publishPage(noBase, { name: 'demo' }); } catch (error) { missingBaseCode = error instanceof PageError ? error.code : null; }
-    expect(missingBaseCode).toBe('page_publish_base_missing');
+    const withoutTracking = publicationFixture(noBase);
+    expect(withoutTracking.cli('publish', 'demo').stderr).toContain('page_publish_base_missing');
     const noBaseHead = git(noBase, ['rev-parse', 'HEAD']);
-    const publishedWithBase = publishPage(noBase, { name: 'demo', base: noBaseHead });
+    const publishedWithBase = withoutTracking.publish('demo', '--base', noBaseHead);
     expect(publishedWithBase.base_commit).toBe(noBaseHead);
 
     const root = repo('page-publish-refusals');
@@ -384,21 +465,65 @@ describe('rh page command and publish', () => {
     ].join('\n'));
     commitAll(root, 'base');
     const base = git(root, ['rev-parse', 'HEAD']);
-    setOriginHead(root, base);
+    const { cli, publish } = publicationFixture(root, base);
     savePage(root, { name: 'foreign', html: '<p>rh</p>' });
-    let code: string | null = null;
-    try { publishPage(root, { name: 'foreign' }); } catch (error) { code = error instanceof PageError ? error.code : null; }
-    expect(code).toBe('page_publish_foreign');
+    expect(cli('publish', 'foreign').stderr).toContain('page_publish_foreign');
     savePage(root, { name: 'demo', html: '<p>rh</p>' });
-    const existingOwner = publishPage(root, { name: 'demo' });
+    const existingOwner = publish('demo');
     expect(existingOwner.ownership).toEqual({
       node_path: '.archcontext/model/nodes/capability.other.yaml',
       owner_id: 'capability.other',
     });
     expect(git(root, ['diff', '--name-only', `${base}..${existingOwner.branch}`])).toBe('docs/artifacts/demo.html');
-    let branchCode: string | null = null;
-    try { publishPage(root, { name: 'demo', version: 1, branch: 'artifacts/demo-v1' }); } catch (error) { branchCode = error instanceof PageError ? error.code : null; }
-    expect(branchCode).toBe('page_publish_branch_exists');
+    expect(cli('publish', 'demo', '--version', '1', '--branch', 'artifacts/demo-v1').stderr).toContain('page_publish_branch_exists');
+  });
+
+  test('refuses existing remote heads, a stale base and a different push repository before creating a branch', () => {
+    const root = repo('page-publish-target');
+    writeModelNode(root);
+    commitAll(root, 'base');
+    const base = git(root, ['rev-parse', 'HEAD']);
+    const { bare, log, cli } = publicationFixture(root, base);
+    savePage(root, { name: 'demo', html: '<p>rh</p>' });
+    git(bare, ['branch', 'trunk', base]);
+    git(bare, ['symbolic-ref', 'HEAD', 'refs/heads/trunk']);
+    git(bare, ['branch', 'existing', base]);
+    for (const branch of ['main', 'trunk', 'existing']) {
+      const result = cli('publish', 'demo', '--branch', branch);
+      expect(result.status).toBe(1);
+      expect(git(bare, ['rev-parse', branch])).toBe(base);
+    }
+    writeFileSync(join(root, 'local.txt'), 'local only\n');
+    commitAll(root, 'local');
+    expect(cli('publish', 'demo', '--base', 'main').stderr).toContain('page_publish_base_missing');
+    git(root, ['remote', 'set-url', '--push', 'origin', 'git@github.com:fixture/other.git']);
+    expect(cli('publish', 'demo').stderr).toContain('page_publish_invalid');
+    expect(git(root, ['for-each-ref', '--format=%(refname)', 'refs/heads'])).toBe('refs/heads/main');
+    expect(existsSync(log)).toBe(false);
+  });
+
+  test('partial publication reports the retained commit without exposing Git or gh diagnostics', () => {
+    const root = repo('page-publish-recovery');
+    writeModelNode(root);
+    commitAll(root, 'base');
+    const base = git(root, ['rev-parse', 'HEAD']);
+    const { bare, log, cli } = publicationFixture(root, base);
+    savePage(root, { name: 'demo', html: '<p>rh</p>' });
+    for (const branch of ['fail-pr', 'wrong-url', 'fail-push']) {
+      const pushFailed = branch === 'fail-push';
+      if (pushFailed) writeFileSync(join(bare, 'reject'), '');
+      const result = cli('publish', 'demo', '--branch', branch, '--json');
+      const commit = git(root, ['rev-parse', `refs/heads/${branch}`]);
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toContain(pushFailed ? 'page_publish_push_failed' : 'page_publish_pr_failed');
+      expect(result.stderr).toContain(branch);
+      expect(result.stderr).toContain(commit);
+      expect(result.stderr).not.toContain('-diagnostic');
+      expect(git(bare, ['for-each-ref', '--format=%(objectname)', `refs/heads/${branch}`])).toBe(pushFailed ? '' : commit);
+    }
+    expect(readFileSync(log, 'utf8')).not.toContain('fail-push');
+    expect(git(bare, ['rev-parse', 'main'])).toBe(base);
   });
 
   test('rh page CLI saves and renders the ArtifactCard as text', async () => {

@@ -111,17 +111,29 @@ function renderPublish(result: PublishedPageV1): string {
     `Commit: ${result.commit}`,
     `Path: ${result.path}`,
     `Path ownership: ${ownership}`,
-    'Next: push the branch and open a pull request.',
+    `Pull request: ${result.pr_url}`,
   ].join('\n');
 }
 
 export function buildPageCommand(deps: PageCommandDeps = {}): Command {
   const cwd = deps.cwd ?? process.cwd();
   const stdout = deps.stdout ?? ((line: string) => console.log(line));
+  const writeHtml = deps.stdout ?? ((html: string) => process.stdout.write(html));
   const stderr = deps.stderr ?? ((line: string) => console.error(line));
   const readFile = deps.readFile ?? defaultReadFile;
   const page = declareCommandEnvironment(new Command('page'), 'local')
-    .description('Store HTML pages locally with a CSP shell and prepare published page commits');
+    .description('Store HTML pages locally with a CSP shell and publish them through pull requests');
+
+  async function run(subcommand: string, action: (runtime: Awaited<ReturnType<typeof loadRuntime>>, repoRoot: string) => void): Promise<void> {
+    const runtime = await loadRuntime();
+    try {
+      action(runtime, resolveRepoRoot(cwd, runtime.git.gitToplevel));
+    } catch (error) {
+      if (!(error instanceof runtime.core.PageError)) throw error;
+      stderr(`rh page ${subcommand}: ${error.code}: ${error.message}`);
+      process.exitCode = 1;
+    }
+  }
 
   page
     .command('save')
@@ -130,52 +142,24 @@ export function buildPageCommand(deps: PageCommandDeps = {}): Command {
     .option('--file <path>', 'HTML file to store, or - for stdin', '-')
     .option('--title <title>', 'page title (defaults to the page name)')
     .option('--json', 'Print the page version and ArtifactCard as JSON')
-    .action(async (name: string, options: SaveOptions) => {
-      const runtime = await loadRuntime();
+    .action((name: string, options: SaveOptions) => run('save', (runtime, repoRoot) => {
       const save = deps.save ?? runtime.pageEffects.savePage;
-      const fail = (subcommand: string, error: unknown): void => {
-        if (error instanceof runtime.core.PageError) {
-          stderr(`rh page ${subcommand}: ${error.code}: ${error.message}`);
-          process.exitCode = 1;
-          return;
-        }
-        throw error;
-      };
-      try {
-        const repoRoot = resolveRepoRoot(cwd, runtime.git.gitToplevel);
-        const html = readHtmlFile(options.file, cwd, readFile, runtime.core.PageError);
-        const result = save(repoRoot, { name, html, ...(options.title === undefined ? {} : { title: options.title }) });
-        if (options.json === true) writeJson(stdout, { page: result.page, card: result.card });
-        else stdout(runtime.cards.renderCardText(result.card));
-      } catch (error) {
-        fail('save', error);
-      }
-    });
+      const html = readHtmlFile(options.file, cwd, readFile, runtime.core.PageError);
+      const result = save(repoRoot, { name, html, ...(options.title === undefined ? {} : { title: options.title }) });
+      if (options.json === true) writeJson(stdout, { page: result.page, card: result.card });
+      else stdout(runtime.cards.renderCardText(result.card));
+    }));
 
   page
     .command('list')
     .description('List stored pages and their versions')
     .option('--json', 'Print pages and versions as JSON')
-    .action(async (options: ListOptions) => {
-      const runtime = await loadRuntime();
+    .action((options: ListOptions) => run('list', (runtime, repoRoot) => {
       const list = deps.list ?? runtime.pageEffects.listPages;
-      const fail = (subcommand: string, error: unknown): void => {
-        if (error instanceof runtime.core.PageError) {
-          stderr(`rh page ${subcommand}: ${error.code}: ${error.message}`);
-          process.exitCode = 1;
-          return;
-        }
-        throw error;
-      };
-      try {
-        const repoRoot = resolveRepoRoot(cwd, runtime.git.gitToplevel);
-        const pages = list(repoRoot);
-        if (options.json === true) writeJson(stdout, { pages });
-        else stdout(renderPageList(pages, runtime.core.artifactCardForPage, runtime.cards.renderCardText));
-      } catch (error) {
-        fail('list', error);
-      }
-    });
+      const pages = list(repoRoot);
+      if (options.json === true) writeJson(stdout, { pages });
+      else stdout(renderPageList(pages, runtime.core.artifactCardForPage, runtime.cards.renderCardText));
+    }));
 
   page
     .command('show')
@@ -183,62 +167,34 @@ export function buildPageCommand(deps: PageCommandDeps = {}): Command {
     .argument('<name>', 'page name')
     .option('--version <number>', 'page version (defaults to the latest)', parseVersion)
     .option('--json', 'Print the page version and ArtifactCard as JSON')
-    .action(async (name: string, options: { version?: number; json?: boolean }) => {
-      const runtime = await loadRuntime();
+    .action((name: string, options: { version?: number; json?: boolean }) => run('show', (runtime, repoRoot) => {
       const read = deps.read ?? runtime.pageEffects.readPageVersion;
-      const fail = (subcommand: string, error: unknown): void => {
-        if (error instanceof runtime.core.PageError) {
-          stderr(`rh page ${subcommand}: ${error.code}: ${error.message}`);
-          process.exitCode = 1;
-          return;
-        }
-        throw error;
-      };
-      try {
-        const repoRoot = resolveRepoRoot(cwd, runtime.git.gitToplevel);
-        const stored = read(repoRoot, name, options.version);
-        if (options.json === true) writeJson(stdout, { page: stored.page, card: stored.card });
-        else stdout(stored.html);
-      } catch (error) {
-        fail('show', error);
-      }
-    });
+      const stored = read(repoRoot, name, options.version);
+      if (options.json === true) writeJson(stdout, { page: stored.page, card: stored.card });
+      else writeHtml(stored.html);
+    }));
 
   page
     .command('publish')
-    .description('Prepare a local branch and commit for docs/artifacts/ with path ownership; never pushes or opens a PR')
+    .description('Push a new branch to origin and open a GitHub pull request for docs/artifacts/ with path ownership')
     .argument('<name>', 'page name')
     .option('--version <number>', 'page version (defaults to the latest)', parseVersion)
-    .option('--branch <branch>', 'new local branch name (defaults to artifacts/<name>-v<version>)')
-    .option('--base <ref>', 'base commit (defaults to refs/remotes/origin/HEAD)')
+    .option('--branch <branch>', 'new branch name (defaults to artifacts/<name>-v<version>)')
+    .option('--base <ref>', 'PR base at its current origin tip (defaults to refs/remotes/origin/HEAD)')
     .option('--owner <node-id>', 'architecture node that owns docs/artifacts/**')
-    .option('--json', 'Print the published commit as JSON')
-    .action(async (name: string, options: PublishOptions) => {
-      const runtime = await loadRuntime();
+    .option('--json', 'Print the published commit and pull request URL as JSON')
+    .action((name: string, options: PublishOptions) => run('publish', (runtime, repoRoot) => {
       const publish = deps.publish ?? runtime.pageEffects.publishPage;
-      const fail = (subcommand: string, error: unknown): void => {
-        if (error instanceof runtime.core.PageError) {
-          stderr(`rh page ${subcommand}: ${error.code}: ${error.message}`);
-          process.exitCode = 1;
-          return;
-        }
-        throw error;
-      };
-      try {
-        const repoRoot = resolveRepoRoot(cwd, runtime.git.gitToplevel);
-        const result = publish(repoRoot, {
-          name,
-          ...(options.version === undefined ? {} : { version: options.version }),
-          ...(options.branch === undefined ? {} : { branch: options.branch }),
-          ...(options.base === undefined ? {} : { base: options.base }),
-          ...(options.owner === undefined ? {} : { owner: options.owner }),
-        });
-        if (options.json === true) writeJson(stdout, result);
-        else stdout(renderPublish(result));
-      } catch (error) {
-        fail('publish', error);
-      }
-    });
+      const result = publish(repoRoot, {
+        name,
+        ...(options.version === undefined ? {} : { version: options.version }),
+        ...(options.branch === undefined ? {} : { branch: options.branch }),
+        ...(options.base === undefined ? {} : { base: options.base }),
+        ...(options.owner === undefined ? {} : { owner: options.owner }),
+      });
+      if (options.json === true) writeJson(stdout, result);
+      else stdout(renderPublish(result));
+    }));
 
   return page;
 }

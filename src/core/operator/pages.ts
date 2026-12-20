@@ -34,6 +34,8 @@ export type PageErrorCode =
   | 'page_publish_branch_exists'
   | 'page_publish_owner_missing'
   | 'page_publish_failed'
+  | 'page_publish_push_failed'
+  | 'page_publish_pr_failed'
   | 'page_publish_base_missing'
   | 'page_repo_missing';
 
