@@ -164,7 +164,7 @@ export const HANDOFF_SECTIONS = [
   'Board pointers', 'Open blockers', 'Resume checklist',
 ] as const;
 
-const RESUME_CHECKLIST = [
+export const RESUME_CHECKLIST = [
   'Board state: `rh board read --parent <n> --json` (or `rh board parents --json`).',
   'Seats: `hc ls --label repo-harness.repository=<repository-id>` and `herdr-app ls`.',
   'Quota: `rh quota`.',

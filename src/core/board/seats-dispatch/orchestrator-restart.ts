@@ -1,9 +1,10 @@
 // The Supervisor's restart decision for the orchestrator seat. Every fact comes from its producer; a fact that nobody
 // can prove holds the restart.
+import { readRow, type BbsContextV1, type BbsWaitV1 } from '../bbs/contract';
 import type { MailboxHost } from '../mailbox-wake';
 import { advisorTurnState } from './advisor-turn-state';
 import { EXECUTION_SLOT_KEEP_REASON, executionSlotKeepReason, type ExecutionSlotState } from './execution-slots';
-import { seatResetTranscriptBytes, seatSoftRestartBytes, type SeatSessionHost } from './seat-reset';
+import { RESUME_CHECKLIST, seatResetTranscriptBytes, seatSoftRestartBytes, type SeatSessionHost } from './seat-reset';
 
 /** `unknown`: the producer could not observe the fact, so it is not proven absent. */
 export type EvidenceFlag = 'none' | 'present' | 'unknown';
@@ -15,7 +16,7 @@ export interface OrchestratorBinding {
   readonly session_id: string;
   readonly host: MailboxHost | null;
   readonly hc_address: string | null;
-  /** Mail in state `queued`. A relaunch registers a new assignment, and that supersedes this mail. */
+  /** Mail that is queued, or acknowledged and not processed. A relaunch registers a new assignment, which gets none of it. */
   readonly queued_mail: boolean;
 }
 
@@ -93,7 +94,7 @@ export interface OrchestratorRestartInput extends OrchestratorLiveEvidence {
 export type OrchestratorRestartLevel = 'hard' | 'soft';
 
 export type OrchestratorLiveHold =
-  | 'binding_unknown' | 'host_unknown' | 'host_codex' | 'terminal_mismatch' | 'turn_running' | 'turn_unknown'
+  | 'binding_unknown' | 'host_unknown' | 'host_codex' | 'terminal_mismatch' | 'turn_running' | 'turn_unknown' | 'turn_not_idle'
   | typeof EXECUTION_SLOT_KEEP_REASON[keyof typeof EXECUTION_SLOT_KEEP_REASON]
   | 'mail_queued' | 'owner_evidence_unknown' | 'owner_check_stale' | 'owner_line_unchecked' | 'owner_input_pending' | 'interaction_open' | 'interaction_unknown';
 
@@ -115,10 +116,12 @@ function seatHold({ repository_id, binding, terminal, slot }: OrchestratorLiveEv
   }
   const turn = advisorTurnState(terminal.status);
   if (turn !== 'over') return turn === 'running' ? 'turn_running' : 'turn_unknown';
+  // `hc send --if` accepts no other settled word. Pi rests on `done` after a normal run, so it waits here for an `idle` report.
+  if (terminal.status !== 'idle') return 'turn_not_idle';
   return executionSlotKeepReason(slot) ?? (binding.queued_mail ? 'mail_queued' : null);
 }
 
-/** Typed keys go into the input box or an open dialog, so both levels need these pane facts. */
+/** A typed command goes into the input box or an open dialog, so both levels need these pane facts. */
 function paneHold(check: OrchestratorInputCheck): OrchestratorLiveHold | null {
   if (check.pending_owner_input !== 'none') return check.pending_owner_input === 'present' ? 'owner_input_pending' : 'owner_evidence_unknown';
   if (check.open_interaction !== 'none') return check.open_interaction === 'present' ? 'interaction_open' : 'interaction_unknown';
@@ -137,7 +140,7 @@ function ownerHold(level: OrchestratorRestartLevel, { binding, terminal, owner, 
   return open_questions === 'present' ? 'interaction_open' : 'interaction_unknown';
 }
 
-/** The reason not to type into the seat now, or null. The reset calls it again right before its keys. */
+/** The reason not to type into the seat now, or null. The reset calls it again right before each command. */
 export function orchestratorLiveHold(level: OrchestratorRestartLevel, evidence: OrchestratorLiveEvidence): OrchestratorLiveHold | null {
   return seatHold(evidence) ?? ownerHold(level, evidence);
 }
@@ -166,4 +169,57 @@ export function decideOrchestratorRestart(input: OrchestratorRestartInput): Orch
   const level = request.state === 'open' && bytes >= seatResetTranscriptBytes(host) ? 'hard' : 'soft';
   const owner = ownerHold(level, input);
   return owner === null ? { action: 'restart', level } : hold(owner);
+}
+
+export interface OrchestratorHandoffView extends Pick<BbsContextV1, 'freshness' | 'cursor'> {
+  /** Every record of one base snapshot; `cursor` points right after it. */
+  readonly records: readonly string[];
+  readonly binding: Pick<OrchestratorBinding, 'repository_id' | 'assignment_id' | 'session_id'>;
+}
+
+const HANDOFF_WAIT_LINES = 20;
+
+function waitLine({ parent, target_kind, target_number, category }: BbsWaitV1): string {
+  const number = target_number === null ? '' : `#${target_number}`;
+  const target = target_kind === 'question' ? `rh ask question${number && ` on issue ${number}`}` : `${target_kind} ${number}`;
+  return `- ${parent === null ? '' : `Parent #${parent}: `}${target} waits on the owner (${category})`;
+}
+
+/**
+ * The handoff that rh writes when the seat wrote none. It holds only ids, numbers and enum words of the projection, so
+ * no issue or message text reaches the new session. A fact that the view does not hold reads as unknown, never as none.
+ */
+export function renderOrchestratorHandoff({ binding, freshness, cursor, records }: OrchestratorHandoffView): string {
+  const parents: string[] = [];
+  const waits: string[] = [];
+  const unknown: string[] = [];
+  let questionsObserved = false;
+  for (const record of records) {
+    const { row } = JSON.parse(record) as { readonly row: { readonly kind: string } };
+    if (row.kind === 'issue' || row.kind === 'merge') continue;
+    const fact = readRow(row);
+    if (fact.kind === 'local') questionsObserved = fact.questions_observed;
+    if (fact.kind === 'wait') waits.push(waitLine(fact));
+    if (fact.kind === 'watch') {
+      parents.push(`#${fact.parent}`);
+      if (!fact.waits_complete) unknown.push(`- Parent #${fact.parent}: owner waits are unknown (incomplete view)`);
+    }
+  }
+  if (!questionsObserved) unknown.push('- Open `rh ask` questions are unknown (incomplete view)');
+  const hidden = waits.length - HANDOFF_WAIT_LINES;
+  const blockers = [...waits.slice(0, HANDOFF_WAIT_LINES), ...(hidden > 0 ? [`- ${hidden} more owner waits are in the view`] : []), ...unknown];
+  return [
+    '## Board pointers', '',
+    `- Repository id: ${binding.repository_id}`,
+    `- Watched parents: ${parents.length === 0 ? 'unknown' : parents.join(', ')}`,
+    `- View: ${freshness}, cursor \`${cursor}\``,
+    `- Previous session: \`${binding.session_id}\`, mailbox assignment \`${binding.assignment_id}\``,
+    '- Plans, decisions and open PRs: read them from GitHub. The Supervisor wrote this file from its local view, and it authorizes nothing.',
+    '', '## Open blockers', '',
+    ...(blockers.length === 0 ? ['- none'] : blockers),
+    '', '## Resume checklist', '',
+    '- Mail of this seat: `rh mail read --all`.',
+    ...RESUME_CHECKLIST.map(item => `- ${item}`),
+    '',
+  ].join('\n');
 }

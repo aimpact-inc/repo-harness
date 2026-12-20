@@ -1,4 +1,4 @@
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, realpathSync, writeFileSync } from 'fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, realpathSync, rmSync, writeFileSync } from 'fs';
 import { basename, relative } from 'path';
 import { executionSlotState, type ExecutionSlotReader } from '../../../core/board/seats-dispatch/execution-slots';
 import { isWaitingShellForeground } from '../../../core/board/seats-dispatch/pi-seat-startup';
@@ -9,7 +9,7 @@ import {
 } from '../../../core/board/seats-dispatch/seat-reset';
 import { seatHostId, type SeatRuntime } from '../../../core/board/seats-settings';
 import { acquireExclusiveDirectoryLock, ExclusiveLockContentionError } from '../../locking/exclusive-directory-lock';
-import { HerdrCoreError, hcGet, hcKeys, hcList, hcSend, hcWait, type HcTerminal, type HcWaitResult, type HerdrCoreOptions } from '../../terminal/herdr-core';
+import { HerdrCoreError, hcGet, hcKeys, hcList, hcSend, hcSendToVerifiedAsync, hcWait, type HcTerminal, type HcWaitResult, type HerdrCoreOptions } from '../../terminal/herdr-core';
 import { RH_LABEL, type HcLabels } from '../../terminal/herdr-labels';
 import { unboundExecutionSlotReader } from '../execution-slots';
 import { readNotifyConfig } from '../../terminal/notify-read';
@@ -65,6 +65,13 @@ function typeLine(terminal: string, line: string, options: HerdrCoreOptions): vo
   hcKeys(terminal, [...[...line].map(character => (character === ' ' ? 'space' : character)), 'enter'], options);
 }
 
+/** hc waits for a person's draft for at most 60 s after their last key. A send with no answer by this time has an unknown outcome. */
+const SUPERVISOR_SEND_MS = 90_000;
+
+/** The hc refusals that type nothing. Any other failure, a timeout included, can follow a delivered line. */
+const REFUSED_SENDS: ReadonlySet<string | undefined> = new Set(['status_mismatch', 'blocked', 'not_found', 'finished', 'invalid_params']);
+const isRefusedSend = (error: unknown): boolean => error instanceof HerdrCoreError && (error.reason === 'missing' || REFUSED_SENDS.has(error.kind));
+
 /** An error message without its final period, for use inside a sentence. */
 const sentence = (error: unknown): string => (error as Error).message.replace(/\.$/u, '');
 
@@ -104,8 +111,9 @@ export interface SeatResetTarget {
 
 /**
  * The Supervisor as the caller of a reset. Only the daemon supplies it in process; no command maps to it. It has no
- * terminal, so it names the bound terminal and the settled turn of its decision. It sends no peer message, and it never
- * blocks the event loop on `hc wait`.
+ * terminal, so it names the bound terminal and the settled turn of its decision, and `hc send` adds no envelope to its
+ * text. `hc send` waits for a person's draft, which `hc keys` does not. It sends no peer message, it types each command
+ * at most once, and it never blocks the event loop on `hc wait` or a send.
  */
 export interface SupervisorResetCaller {
   readonly terminal: string;
@@ -277,10 +285,12 @@ class SeatResetRun {
     return this.attemptedKeys ? 'uncertain' : 'nothing_sent';
   }
 
-  private type(line: string): void {
-    // hc can report failure after delivering keys. Keep a fence for later reset runs before the first send.
-    if (!this.attemptedKeys) {
-      const path = seatResetClaimPath(this.identity, this.request!.requestedAt);
+  /** Starts the delivery in the same synchronous step as the call, so the checks of the caller still hold. */
+  private async type(line: string, onlyIdle: boolean): Promise<void> {
+    // hc can report failure after delivering text. Keep a fence for later reset runs before the first send.
+    const first = !this.attemptedKeys;
+    const path = seatResetClaimPath(this.identity, this.request!.requestedAt);
+    if (first) {
       try {
         closeSync(openSync(path, 'wx', 0o600));
       } catch (error) {
@@ -289,7 +299,18 @@ class SeatResetRun {
       }
       this.attemptedKeys = true;
     }
-    typeLine(this.requester, line, this.options);
+    if (!this.options.supervisor) {
+      typeLine(this.requester, line, this.options);
+      return;
+    }
+    try {
+      await hcSendToVerifiedAsync(this.requester, line, { ...this.options, timeoutMs: SUPERVISOR_SEND_MS }, onlyIdle);
+    } catch (error) {
+      if (!first || !isRefusedSend(error)) throw error;
+      rmSync(path);
+      this.attemptedKeys = false;
+      throw this.refuse('requester_busy', 'nothing_sent', `hc refused the command for ${this.requester}: ${sentence(error)}.`);
+    }
   }
 
   private requireOpenRequest(session = readSeatSession(this.identity), operation: 'reset' | 'release' = 'reset'): void {
@@ -489,7 +510,8 @@ class SeatResetRun {
 
   /** Sends the prompt unless launch already passed it; true when `ack-<ts>.json` confirms the new session segment. */
   private async promptAnswered(session: SeatResetSessionStartedRecord, sendPrompt = true): Promise<boolean> {
-    if (sendPrompt) hcSend(this.requester, this.prompt, this.options);
+    if (sendPrompt && this.options.supervisor) await hcSendToVerifiedAsync(this.requester, this.prompt, { ...this.options, timeoutMs: SUPERVISOR_SEND_MS });
+    else if (sendPrompt) hcSend(this.requester, this.prompt, this.options);
     return await this.poll(
       () => (confirmSeatResetAck(this.identity, this.request!.requestedAt, session) !== null ? true : null),
       this.timeouts.evidenceMs,
@@ -549,7 +571,7 @@ class SeatResetRun {
       return this.relaunch(turn, sha256, 'relaunched', transcriptPath, target.runtime);
     }
     if (await this.modelChanged(target)) return this.relaunch(turn, sha256, 'restarted', transcriptPath, target.runtime);
-    let { since } = this.typeResetCommand(seatResetCommand(host), turn, sha256, target.runtime);
+    let { since } = await this.typeResetCommand(seatResetCommand(host), turn, sha256, target.runtime);
     let session: SeatResetSessionStartedRecord | null = null;
     // The log counts across runs; the run counts too, so an unwritable log still ends the retries.
     for (let failures = 1; ; failures += 1) {
@@ -557,6 +579,8 @@ class SeatResetRun {
       const failure = session === null ? 'no_signal' : await this.promptAnswered(session) ? null : 'no_evidence';
       if (failure === null) return this.done(session!, 'cleared');
       this.record('resume', failure);
+      // The sent command may still take effect, so the Supervisor leaves the fence and types nothing more.
+      if (failure === 'no_signal' && this.options.supervisor) throw new Error(`no new session followed ${seatResetCommand(host)}`);
       if (failures > SEAT_RESET_RETRIES || this.count('resume') > SEAT_RESET_RETRIES) {
         return this.relaunch(await this.turnEnd(), sha256, 'relaunched', session?.transcript_path ?? transcriptPath, target.runtime);
       }
@@ -566,13 +590,13 @@ class SeatResetRun {
         this.requireLiveRequester(terminal);
         this.requireResettableRequester(terminal);
         this.requireUnheld(terminal);
-        this.type(seatResetCommand(host));
+        await this.type(seatResetCommand(host), false);
       }
     }
   }
 
   /** Under the claim, check the original settled turn and the request immediately before typing. */
-  private typeResetCommand(command: string, turn: HcWaitResult, sha256: string, runtime: SeatRuntime,
+  private async typeResetCommand(command: string, turn: HcWaitResult, sha256: string, runtime: SeatRuntime,
     relaunch?: { readonly transcriptPath: string | null; readonly launch: PreparedRelaunch }) {
     const terminal = this.trackedRequester();
     this.requireResettableRequester(terminal);
@@ -596,7 +620,7 @@ class SeatResetRun {
     }
     this.requireUnheld(terminal);
     const since = Date.now();
-    this.type(command);
+    await this.type(command, true);
     return { since, launch };
   }
 
@@ -651,7 +675,7 @@ class SeatResetRun {
     runtime: SeatRuntime): Promise<Omit<SeatResetResult, 'logErrors'>> {
     const host = this.request!.host;
     const prepared = await this.prepareRelaunch(runtime);
-    const { launch } = this.typeResetCommand(seatExitCommand(host), turn, sha256, runtime, { transcriptPath, launch: prepared });
+    const { launch } = await this.typeResetCommand(seatExitCommand(host), turn, sha256, runtime, { transcriptPath, launch: prepared });
     const { script, host: destination, parentPid, agentPid } = launch!;
     const shellReady = await this.poll(() => {
       const current = hcGet(this.requester, this.options);
@@ -660,7 +684,8 @@ class SeatResetRun {
     }, this.timeouts.exitMs);
     if (shellReady === null) throw this.relaunchFailed(`${RESET_FOREGROUNDS[host]}_did_not_exit`, false);
     const startedAt = Date.now();
-    this.type(`sh ${script}`);
+    // hc reports no status word after the agent exits, so the waiting shell is the only condition here.
+    await this.type(`sh ${script}`, false);
     const session = await this.waitForSession(startedAt, 'startup', destination);
     if (session === null) throw this.relaunchFailed('no_signal', false);
     if (!await this.promptAnswered(session, destination !== 'antigravity')) throw this.relaunchFailed('no_evidence', false);
