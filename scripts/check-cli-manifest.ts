@@ -14,6 +14,7 @@ import { formatBbsMatch } from "../src/cli/commands/board/bbs";
 import { undeclaredCommandPaths } from "../src/cli/installer/command-environment";
 import { archctxRefusal } from "../src/core/architecture/projection";
 import { bbsContext, createBbsJournal, decodeBbsContext, decodeBbsMatch, formatBbsContext } from "../src/core/board/bbs";
+import { MAX_RECORDS, MAX_SUGGESTIONS, MAX_TAGS } from "../src/core/board/bbs/contract";
 import { buildProgram } from "../src/cli/index";
 
 const SCANNED = [
@@ -279,32 +280,37 @@ export function checkCommandEnvironments(root: Command): string[] {
 /** Exercise the public decoders and formatters at the advertised page limits. */
 export function checkBbsCommands(root: Command): string[] {
   const commands = collectCommandManifest(root);
-  const base = Array.from({ length: 20 }, (_, i) => ({
+  const base = Array.from({ length: MAX_RECORDS + 1 }, (_, i) => ({
     kind: "issue" as const, repository_id: "1", parent: 100, issue: i + 1, tag_hashes: null,
   }));
   const context = decodeBbsContext(bbsContext({ ...createBbsJournal("1", "manifest"), base, floor: base.length }));
   const match = decodeBbsMatch({
     repository_id: "1", freshness: "fresh", judgment_required: true,
-    suggestions: Array.from({ length: 5 }, (_, i) => ({ parent: 100, issue: i + 1, matches: 1 })),
+    suggestions: Array.from({ length: MAX_SUGGESTIONS }, (_, i) => ({ parent: 100, issue: i + 1, matches: 1 })),
   });
   const checks = [
     { path: "board context", flag: "--since <opaque-cursor>", required: false, fields: Object.keys(context),
-      lines: formatBbsContext(context).split("\n").length, items: { field: "records", max_count: context.records.length } },
+      lines: formatBbsContext(context).split("\n").length, maxLines: MAX_RECORDS + 1,
+      items: { field: "records", max_count: context.records.length } },
     { path: "mail match", flag: "--tag <slug>", required: true, fields: Object.keys(match),
-      lines: formatBbsMatch(match).split("\n").length,
+      lines: formatBbsMatch(match).split("\n").length, maxLines: MAX_SUGGESTIONS + 1,
       items: { field: "suggestions", max_count: match.suggestions.length, fields: Object.keys(match.suggestions[0]!) } },
   ];
   const findings: string[] = [];
-  if (!context.more || context.records.length !== 19) findings.push('invalid page limit for "rh board context"');
-  for (const { path, flag, required, fields, lines, items } of checks) {
+  if (!context.more || context.records.length !== MAX_RECORDS) findings.push('invalid page limit for "rh board context"');
+  for (const { path, flag, required, fields, lines, maxLines, items } of checks) {
     const entry = commands.find(command => command.path.join(" ") === path);
     if (entry?.environment !== "local" || entry.passthrough || entry.arguments.length
       || !isDeepStrictEqual(entry.options.map(option => [option.flags, option.required]), [[flag, required], ["--json", false]])) {
       findings.push(`invalid command surface for "rh ${path}"`);
     }
-    if (lines > 20 || !isDeepStrictEqual(entry?.output, { fields, max_text_lines: lines, items })) {
+    if (lines > maxLines || !isDeepStrictEqual(entry?.output, { fields, max_text_lines: lines, items })) {
       findings.push(`invalid output fields or size limits for "rh ${path}"`);
     }
+  }
+  const matchEntry = commands.find(command => command.path.join(" ") === "mail match");
+  if (!matchEntry?.options.find(option => option.flags === "--tag <slug>")?.description.includes(`up to ${MAX_TAGS} tags`)) {
+    findings.push('invalid tag limit for "rh mail match"');
   }
   return findings;
 }
