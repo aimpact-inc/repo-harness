@@ -1,0 +1,50 @@
+import { Canvas } from "nsh";
+import { OFFICE_ART, OFFICE_ART_PALETTE, type OfficeArtName } from "../../theme/office-art";
+
+const decoded = new Map<OfficeArtName, Uint16Array>();
+
+/** Unpacks a picture's rectangles once: x, y, width, height and palette index per rectangle. */
+function rectsOf(name: OfficeArtName): Uint16Array {
+  const hit = decoded.get(name);
+  if (hit) return hit;
+  const packed = OFFICE_ART[name].rects;
+  const out = new Uint16Array(packed.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(packed.slice(i * 2, i * 2 + 2), 36);
+  decoded.set(name, out);
+  return out;
+}
+
+export function pixelArtSize(name: OfficeArtName, scale = 1): { readonly width: number; readonly height: number } {
+  return { width: OFFICE_ART[name].width * scale, height: OFFICE_ART[name].height * scale };
+}
+
+/**
+ * Draws one office picture with solid rectangles at an integer scale, so no pixel is smoothed.
+ * A flipped picture faces the other way.
+ */
+export function PixelArt(props: {
+  readonly name: OfficeArtName;
+  readonly scale?: number;
+  readonly flip?: boolean;
+  readonly testID?: string;
+}) {
+  const scale = () => Math.max(1, Math.round(props.scale ?? 1));
+  const size = () => pixelArtSize(props.name, scale());
+  return (
+    <Canvas
+      testID={props.testID}
+      style={{ width: size().width, height: size().height }}
+      draw={(cx, canvas) => {
+        const picture = OFFICE_ART[props.name];
+        const rects = rectsOf(props.name);
+        const k = canvas.width / picture.width;
+        cx.clearRect(0, 0, canvas.width, canvas.height);
+        for (let i = 0; i < rects.length; i += 5) {
+          const x = props.flip ? picture.width - rects[i]! - rects[i + 2]! : rects[i]!;
+          cx.fillStyle = OFFICE_ART_PALETTE[rects[i + 4]!]!;
+          cx.fillRect(x * k, rects[i + 1]! * k, rects[i + 2]! * k, rects[i + 3]! * k);
+        }
+      }}
+    />
+  );
+}

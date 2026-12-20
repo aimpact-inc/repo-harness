@@ -1,446 +1,250 @@
-# Design Brief: operator 控制台 UI/UX 改版
+# Design brief: operator console UI/UX (V3)
 
 > **Slug**: operator-console-uiux
 > **Owner**: Ancienttwo
-> **Date**: 2026-10-27
-> **Updated**: 2026-12-10（按[桌面端减法方案](https://claude.ai/artifact/7XrqepB1P4TpgouDZDCfxE)和 PRD 的减法改动同步到 5 页，加环境 chat）
-> **Issue**: [#1003](https://github.com/Ancienttwo/repo-harness/issues/1003)（第〇期 [#997](https://github.com/Ancienttwo/repo-harness/issues/997)，切片 0.1）
+> **Date**: 2026-10-27 (first version), 2026-12-21 (V3 rewrite)
+> **Issues**: parent [#4348](https://github.com/aimpact-inc/repo-harness/issues/4348); conversation [#4358](https://github.com/aimpact-inc/repo-harness/issues/4358); cards and pages [#4360](https://github.com/aimpact-inc/repo-harness/issues/4360); home board [#4355](https://github.com/aimpact-inc/repo-harness/issues/4355)
 >
-> 用户 2026-10-27 确认本稿。控制台的 UX 以本稿为准，取代 [DESIGN-local-human-control-board-v1.md](https://github.com/Ancienttwo/repo-harness/blob/1072bbfb91fac8a9f26bdd4feb09fd933a4e1437/docs/prds/DESIGN-local-human-control-board-v1.md)；旧稿的标注由切片 0.2（#1004）另开 PR。前端切片（1.1 起）引用本稿和下面的场景 id。
->
-> **2026-12-10 同步**：owner 定稿减法方案后，侧栏从 16 页收成 5 页（首页、进度、架构、文档、环境），Worktree、CLI、工具、规则、测试页删除，系统页拆散；「让 agent 修」做成环境页的 agent chat，基于 OAR（D13–D18）。本稿按这些决定改写页面清单、UX Feature Guard 和场景；删掉的页面的场景收进「已撤销的场景」。实施顺序见 PRD「减法实施顺序」PR1–PR8。
+> This brief replaces the 2026-12-10 version. That version described the OAR environment chat, the resident advisor dialog and a five-item sidebar. The seat mailbox PRD and the V3 design canvas replace those parts. The old text stays in git history at `6bc1aa6:docs/prds/DESIGN-operator-console-uiux.md`.
 
-## 输入与权威
+## 1. Inputs and authority
 
-权威链按 `docs/reference-configs/ux-feature-guard.md`「Authority Chain」：用户决定和 PRD 在上，本稿只把它们写具体，不改写。本稿与 PRD、画布、代码不一致的地方，按代码事实和已批决定写，并列进「文档问题」。
+The PRD and the owner's decisions are above this brief. This brief makes them concrete for the Desktop screens. Where this brief and the code disagree, the code facts and the approved decisions win, and §12 lists the difference.
 
-| 输入 | 版本 | 用法 |
+| Input | Version | Use |
 | --- | --- | --- |
-| PRD | [`docs/prds/20261026-2310-operator-console-uiux.prd.md`](../../docs/prds/20261026-2310-operator-console-uiux.prd.md)，rev 269（#996；rev 269 加 G38），2026-12-10 减法版（#4239）和同日的环境 chat（G40），对应 Claude 文档 rev 386 | 产品意图的唯一权威。#980 里的英文副本 `20261026-2100` 已删除 |
-| 用户决定 | [#997 评论](https://github.com/Ancienttwo/repo-harness/issues/997#issuecomment-6420993596)，2026-10-27 | 10 项待决问题全部按建议批准，见「已批准的决定」 |
-| 减法方案 | https://claude.ai/artifact/7XrqepB1P4TpgouDZDCfxE ，2026-12-10 | 16 页收成 5 页的逐页去留、牵连的路由和后端、PR1–PR8 顺序。决定见 D13–D18 |
-| 设计画布 | https://claude.ai/artifact/JVJiUztNTXwx1wvmFwdcyw ，读到的版本 `1793028533-d1e8`，21 张画板 | 页面布局、文案、示例数据。PRD 写的是 Version 38；画布接口只给版本 id，两者对不上号，以本稿记录的版本 id 为准 |
-| Design system | https://claude.ai/artifact/JyoYEw29VBRwmBRnnKf3TT ，版本 `1793028749-cefd` | token、组件、像素角色。repo 副本在 [`operator-console/design-system/`](../design/operator-console/design-system/README.md) |
-| 代码基线 | `main@4700cbbe0`（v0.24.3 之后）；减法基线 `main@800eadb`（0.42.0 发布准备） | Authority & Reuse Map 的 file:line（前者）；2026-12-10 新增的行（后者，控制台已迁到 `desktop/app/`） |
-
-## Purpose & Audience
-
-- Page/surface: 桌面端 `desktop/app`，连接 `rh operator serve` 的本机服务（127.0.0.1:4318）。2026-12-10 起是 5 个页面（首页、进度、架构、文档、环境），加任务抽屉、文档会话和环境 chat 抽屉。
-- Primary audience: 一个人或小团队。他在一台机器上管几个 adopted 仓库和几个 coding agent（Claude Code、Codex，其余经 OAR 接入）。
-- Job to be done: 一个窗口服务两个核心：一是本机 agent 环境哪里漂移，能不能交给 agent 修好并复查；二是项目架构和开发今天变了什么、卡在哪、什么在等我处理。写文档交给 agent，改动以 Draft PR 交回；环境 chat 里的 agent 只做配置和整理。写代码仍在用户自己的 harness 里。
-
-## 已批准的决定
-
-D1–D10 是用户 2026-10-27 批准的 10 项（原文见 #997 评论）。D11 是用户 2026-11-04 批准的一项（PRD rev 269，G38）。D12 是用户 2026-11-04 批准的一项（#1721 决定 M69），它改了 PRD 的 G25 和「写入 API」表里 `POST /api/v1/sessions` 的会话类型。DW 和 DT 是 PRD 里已经勾选的两项。D13–D18 是用户 2026-12-10 在减法方案线程里定的（PRD「待决问题与里程碑」的 2026-12-10 一组）。下文用这些编号引用。
-
-| # | 缺口 | 决定 | 影响的页面与场景 |
-| --- | --- | --- | --- |
-| D1 | G1 | 批准三种有界写入，撤销 #482 起的只读约束。默认仍只读，按本机配置（第三期）、文档会话（第四期）、worktree 清理（第五期）的顺序开放。2026-12-10：worktree 清理撤销（D16），新增环境 chat（D18） | 设置、文档、文档会话、首页、Worktree；`UX-operator-console-uiux-P1` |
-| D2 | G3 | 文档会话显示消息正文、工具类别、相对路径和执行状态。原始工具参数、完整命令、终端输出和环境变量不显示，用结构化操作摘要代替。落盘前脱敏 | 文档会话、清理会话；`4-DSES-N1`、`5-WTC-N1` |
-| D3 | G5 | 文档会话接受 OAR 免确认启动，条件是 OS 边界同时收窄写入、敏感文件读取、环境变量、网络出口（含回环）和子进程。GitHub 凭据只在服务端。隔离没验证的 runtime 不启用。边界建不起来不退回无隔离运行 | 文档会话、设置；`4-DSES-F3`、`3-SET-N1` |
-| D4 | G5 | 可写范围第一版只开 `docs/` 里人写的文档。`plans/` 和 `.archcontext/model/` 不开放 | 文档会话；`4-DSES-F1` |
-| D5 | — | 文档会话的 Draft PR 由控制台在用户看过完整 diff 后直接开 | 文档会话；`4-DSES-P1` |
-| D6 | G5 | 文档会话第一版只支持 macOS。只读控制台各平台都能用 | 首页、文档、文档会话；`4-HOME-F1` |
-| D7 | G7、G11 | 批准新依赖 `@xyflow/react`、`@dagrejs/dagre`、`react-markdown`、`remark-gfm`、`mermaid`，只用在架构画布和文档阅读。实施时核实确切版本和许可证。继续 React + Kumo | 架构、文档 |
-| D8 | G20、G21 | 测试只做清单、结果和命令 | 测试、任务抽屉；`1-TESTS-N1` |
-| D9 | G30 | Bot 不回 MCP 派活，只走 CLI → herdr | Bots、任务抽屉；`1-BOTS-N1` |
-| D10 | G31 | repo-harness 不读 Slack | Bots、系统；`3-BOTS-N1` |
-| D11 | G38 | 控制台只和顾问席对话：发纯文字，读回脱敏后的顾问席终端输出，不能停止它。编排席和执行席不开对话。这是「不向编码会话发消息」和 N4 的唯一例外 | 看板（办公室视图）；PRD 切片 3.7 |
-| D12 | G25 | （2026-12-10 随 Worktree 页撤销，见 D16）清理调查不开会话：`POST /api/v1/sessions` 不加 `worktree_cleanup` 类型，文档会话的宿主也不复用。调查跑在评审宿主里，runtime 只用 codex：评审的 OS 边界不变，只多一条规则，禁止读目标 worktree 和它们的 Git 目录；agent 只写自己的输出目录。服务端把选中项已有的观察写成清单放进输出目录，agent 只按清单判断，结论作为新的计划版本经 `createCleanupPlan`，不预授权任何一项。启动和状态走 `/api/v1/worktrees/cleanup/investigation`；chatgpt 额度是 `exhausted` 或 `unknown` 时拒绝启动（M60）；一次调查最多 8 项，更大的计划要拆分。TCP 出口保持开放（只走代理的边界在 docs host 实测中失败，#1149） | Worktree、清理计划审阅页 |
-| DW | G24、G25 | （2026-12-10 撤销，见 D16）绿色项一键清理；非绿色项由用户发起清理会话，agent 给删留建议和归档计划，用户逐项授权后先归档进 `docs/archive/` 再删 | Worktree、清理会话 |
-| DT | G13 | Paper（亮）与 Ink（暗）两套主题并存，亮色 Paper 为默认 | 全部；默认值按 U1：跟随系统，系统是亮色时就是 Paper |
-| D13 | — | 「环境」指本机的 agent 工作环境：宿主 hooks、skills、MCP、运行时、席位与模型路由、通知和健康检查。不是部署或线上环境 | 环境 |
-| D14 | — | 侧栏 16 页收成 5 页：首页、进度、架构、文档、环境。判断去留只看页面是否直接服务两个核心之一。仓库切换和运行时徽章进顶栏 | 全部；`6-SHELL` |
-| D15 | G38 | 像素办公室、顾问对话和四条老板指令保留在进度页，`rh board advisor` 不动；看板的座位 tab 移到环境页 | 进度、环境；`6-PROG` |
-| D16 | G23–G26 | 删除 Worktree 页和清理会话，非绿分支的 agent 调查和归档流程一起删；清理改用 `rh worktrees clean`；环境页只留一行可回收空间和这条命令 | 环境；`6-ENV-P2` |
-| D17 | G14、G18 | 删除 CLI、工具、规则、测试页；系统页拆散（报告语言进环境，运行时徽章进顶栏，通知状态卡删除）；Bots 的 Dot reviews 和 Slack 评审收集删除；架构页 7 个视图收成地图和历史，拓扑和评审提示词面板删除。测试数据留作架构地图的测试覆盖图层和首页摘要 | 架构、环境、首页；`6-ARCH` |
-| D18 | G40 | 「让 agent 修」做成环境页右侧的 agent chat 抽屉，基于 OAR 会话，不加导航页；按钮预填一条消息（问题、期望状态、建议命令），用户确认后才发；只开放 rh 的配置检查与白名单内修复（修复动作、白名单配置文件写入）和文档写入，本机配置文件按白名单改，不写代码仓库；新增发消息和中止两条写入；修完重跑对应检查。进度页的顾问对话继续走座位终端，不迁 | 环境；`6-CHAT` |
-
-## 页面清单与上线期
-
-2026-12-10 起侧栏只有 5 项，不分组：首页、进度、架构、文档、环境（D14）。仓库切换和运行时徽章在顶栏。任务抽屉从进度和首页打开，文档会话从文档页和首页打开，环境 chat 是环境页右侧的抽屉；三者都不是侧栏条目。删掉的页面不留入口、不放占位页（PRD 切片 1.1）。下表「上线期」里的 6 指减法（第六期，PR1–PR8）。
-
-| 页面 | 画板 | 合进来的旧页面 | 上线期（切片） | 写入 | 场景前缀 |
-| --- | --- | --- | --- | --- | --- |
-| 外框（侧栏、顶栏仓库切换、运行时徽章） | 所有画板 | 仓库页的切换（PR7）、系统页的运行时卡（PR2） | 1（1.1）；5 项侧栏 6 | 无 | `1-SHELL`、`6-SHELL` |
-| 首页 | `Home` | — | 1（1.1、1.2）；发起文档会话 4（4.2）；两个核心的摘要 6（PR7） | 发起文档会话 | `1-HOME`、`4-HOME`、`6-HOME` |
-| 进度 | `Main` | 看板列表、像素办公室、顾问对话（PR3） | 1（1.1、1.2）；顾问对话 3（3.7）；改名 6（PR3） | 顾问席消息、老板指令（D11、D15） | `1-BOARD`、`6-PROG` |
-| 任务抽屉 | `Task` | — | 1（1.3；测试列表 1.6） | 无 | `1-TASK` |
-| 架构 | `ArchModules`、`ArchLayers` | 地图、分层、模块列表、时序、重构、历史（PR6） | 现有模块页 1（1.1，U2）；底图与图层 2（2.1–2.4）；两个视图 6（PR6） | 无 | `1-ARCH`、`2-ARCH`、`6-ARCH` |
-| 文档 | `Docs` | — | 阅读 1（1.5）；引用与发起 4（4.2） | 发起文档会话 | `1-DOCS`、`4-DOCS` |
-| 文档会话 | `DocsSession` | — | 4（4.1–4.4） | 会话内写 `docs/`、提交、Draft PR、丢弃 | `4-DSES` |
-| 环境 | `Agents`、`Settings`、`Skills`、`Hooks`、`Bots`（画布没有合并后的画板，见 C21） | Agents、Settings、Antigravity ACP、Skills、Hooks、座位 tab、Bots 的 MCP 与通知与 hc 健康、系统页的报告语言、仓库页的文档语言（PR4、PR5、PR7） | 各区块沿用原页面的期；合并 6（PR4） | 本机配置（agents、席位、座位覆盖、两个语言设置）、Antigravity ACP 四个写入 | `1-AGENTS`、`1-SKILLS`、`1-HOOKS`、`1-BOTS`、`3-BOTS`、`3-SET`、`6-ENV` |
-| 环境 chat | 无画板 | — | 6（PR8） | 发消息、中止（D18） | `6-CHAT` |
-
-环境页从上到下六个区块：运行时（安装、登录、权限是运行时卡片上的通用动作，含 Antigravity ACP）、席位与座位覆盖、技能与 hooks、MCP 与通知与 hc 健康、仓库设置（报告语言、文档语言）、一行可回收空间和 `rh worktrees clean`。每条 `needs_agent` 问题旁有「让 agent 修」。
-
-已删除（D16、D17）：Worktree 页和清理会话、CLI、工具、规则、测试、系统页的通知状态卡、Bots 的 Dot reviews 与 Slack 评审收集、架构的拓扑视图和评审提示词面板。命令行替代是 `rh worktrees list|clean|path`、`rh --help`、`rh rules`。
-
-## UX Feature Guard
-
-- Requested outcome: 控制台只服务两个核心：agent 自动化配置本机 agent 环境（看出漂移、交给 agent 修、修完复查）；项目架构与开发的可视化跟踪（架构图、架构演进、任务进度、文档阅读）（PRD「背景与目标」，D13、D14）。写入只有本机配置、文档会话、顾问席对话和环境 chat 四类有界入口，每次写入都有审计。
-- Frozen behavior / rules that must not change:
-  - column、attention、merge readiness、检查和评审只来自 Dev Activity 投影与 GitHub（`src/core/dev-activity/projection.ts:170-178`），UI 不重算。
-  - Agent 身份只来自已验证的会话绑定（G2），不从分支名或 PR 作者推断（`operator.md` §3.1 第 8 条）。没有已验证绑定时写「agent 未知」。
-  - 请求先查身份再进路由：Host 精确匹配回 421，Origin 不符回 403，`/api/` 的 `Sec-Fetch-Site` 只收 `same-origin` 和 `none`（`src/effects/operator/server.ts:1428-1461`）。
-  - GET 不启动工作，只读后台 collector 的缓存（`operator.md` §3.1 第 3 条；`src/effects/dev-activity/collector.ts:384-387`）。
-  - 浏览器拿不到 secret 和本机绝对路径（`operator.md` §3.1 第 7 条；`src/core/operator/agent-config.ts:36`、`src/core/dev-activity/decode.ts:34`、`src/core/security/secret-patterns.ts:17`）。
-  - 派活只走 Bot → CLI → herdr（`operator.md` §3.1 第 6 条；D9）。控制台不向用户 harness 里的编码会话发消息、steer、停止或注入内容。
-  - 删除、凭据与权限、main 发布、发布与生产仍是硬边界（`CLAUDE.md` Workflow）。
-  - 现有主题切换和语言切换保留（`src/operator-web/App.tsx:334-339`、`src/operator-web/theme.ts:8-20`、`src/operator-web/i18n.ts:10-14`）。画布没有画这两个控件，这是画布遗漏，不是要删。
-- Requested action: 按期开放下面的写入，其余都是只读视图、外链或可复制命令。
-  1. 第三期：启用或关闭 agent，设用途和默认文档 agent，写 `~/.repo-harness/config.json`。
-  2. 第四期：文档会话在新 linked worktree 里改 `docs/` 里人写的文档（D4），用户看过完整 diff 后由服务端提交、推送并开 Draft PR（D5），或丢弃。
-  3. ~~第五期：一键清理绿色 worktree；非绿色项经清理会话逐项授权，先归档再删（DW）。~~ 2026-12-10 撤销（D16）。
-  4. 第三期：进度页像素办公室里给当前 parent 的顾问席发纯文字和四条老板指令，读回脱敏后的输出（D11、D15）。
-  5. 第六期（PR8）：环境 chat 发消息和中止本轮（D18）。「让 agent 修」只预填消息，用户按发送才是写入。
-- Exact payload acted on: 请求体以 PRD「写入 API」为准，本稿不另列字段。指令和载荷分开：
-  - 设置：载荷是 `changes[{runtime, enabled, uses}]` 和 `default_docs_runtime`，带 `expected_revision`。按钮文字不是载荷。
-  - 文档会话：指令是用户输入的说明文字；载荷是 `citations[]`（`{path, start_line, end_line, range_sha256, file_sha256, commit}`）和 `repository_id`。说明文字原样交给 agent，服务端不改写。
-  - 提交：载荷是 `expected_head`、`expected_diff_sha256` 和提交说明；用户看到的 diff 就是被提交的 diff。
-  - ~~清理：载荷是服务端发的稳定 id 和 `expected_digest`；非绿色项另带 `approvals[{id, loss_sha256, plan_sha256}]`。浏览器从不传路径。~~（D16 撤销）
-  - 环境 chat：指令是用户确认或输入的消息正文，原样交给 agent；载荷是 `session_id`（续接时）、`runtime`（新会话）、`source: typed | repair_prefill` 和 `action_id`（预填时）。预填的正文由前端从这条 `needs_agent` 动作生成，用户可以改，服务端不改写。
-- Forbidden extras / non-goals:
-  - 在控制台里写代码；向编码会话发消息、steer、停止或注入内容。
-  - 从浏览器执行宿主投影（install、update、profile 切换）、registry 清理、卸载 CLI、改 MCP 接入、收回 OAuth 客户端。这些只给命令。
-  - 手机版专门设计（窄屏按 U4：760px 以下侧栏变抽屉）；拖拽改列或派工；自动派工。
-  - 保存或显示凭据；改宿主的 `~/.claude`、`~/.codex`。
-  - 在 UI 里跑测试、设红灯门槛、开写测试的会话（D8）。
-  - 经 MCP 派活（D9）；读 Slack（D10）。
-  - 文档会话写 `plans/`、`.archcontext/model/`、生成目标、生成区、指令文件或源码（D4）。
-  - 显示 OAR 以外的内部实现名；OAR 只出现在环境页（运行时区块和环境 chat）。
-  - 环境 chat 写代码仓库、改白名单以外的本机文件、碰凭据、登录、权限和删除；预填消息不经用户按发送就发出；用环境 chat 替代进度页的顾问对话（D18）。
-  - 已删除页面（D16、D17）的入口、占位页或灰掉的侧栏项。
-  - 按 worktree 放了多久给删除建议。
-
-### Role-aware User-visible Concept Boundary
-
-- Audience / role for this surface: 本机的人类 operator。没有角色区分。
-- Allowed visible concepts: 仓库 id 与健康度；任务标题、阶段、owner agent（已验证时）；PR 编号、检查、评审；分支名和短 SHA；worktree 目录名和稳定 id；hook 路由与 profile；skill 名；CLI 名、版本、来源、账号名；OAR runtime 名（只在环境页）；环境 chat 的消息正文、工具名、操作类别和改到的文件（仓库内相对路径或 `~` 开头的模板路径）；`docs/` 下的相对路径和行范围；文档会话的消息正文、工具类别、相对路径、执行状态和 diff；测试文件、通道、结果；架构节点与边；Bot 名、MCP profile、授权仓库、读写模式、token 剩余天数；herdr 期望版本与实际版本。
-- Required outcome/recovery concepts that must stay visible: 哪个来源不可用、在哪个仓库、数据停在多久以前；漂移和对应的那一条修复命令；「需要登录」「未安装」和命令；Draft PR 链接，或停在哪一步与重试入口；task inbox 的投递回执；写入失败的错误码、原因和下一步（`next_action`）；「待核对」状态；清理时每一项的结果或跳过原因。
-- Backstage-only concepts that must never appear as user-visible: 本机绝对路径（`~` 开头的模板路径和 `{common}`、系统临时目录这类模板路径除外，见 PRD「CLI 清单」隐私一条；仓库外的绝对路径换成 `[private path]`）；stderr 和子进程原始输出；环境变量的值（安装说明里可以写变量名）；token、passphrase、webhook URL、cookie 里的写 token；CLI 返回的邮箱；编码会话的终端文字、prompt 和工具参数；文档会话、清理会话和环境 chat 的原始工具参数、完整命令、终端输出和推理过程（D2）；凭据类文件的内容；registry 内部结构。
-- Role-gated exceptions, or `none`: none。
-- Authority for each exception, or `N/A`: N/A。
-
-`UX-operator-console-uiux-N1` 来自上面的非目标和后台概念：任何页面都没有向编码会话写入的控件，会话记录里也没有原始工具参数和完整命令。
-
-### Authority & Reuse Map
-
-下表的 file:line 是 2026-10-27 的基线（`src/operator-web/`）。控制台已迁到 `desktop/app/`，2026-12-10 减法用到的权威列在表末尾的新行，路径以 `main@800eadb` 为准。
-
-| Responsibility / datum | Existing authority or reuse target | Decision | New-surface justification |
-| --- | --- | --- | --- |
-| 侧栏、路由、仓库切换 | `src/operator-web/App.tsx:176-236`（导航）、`src/operator-web/workspace-location.ts:7-60`（8 个 workspace 与 hash 路由）、`src/operator-web/RepositoryWorkspace.tsx:125`（`RepositorySwitch`） | extend | 新增页面的路由进同一张 `WORKSPACES` 表；不另立路由 |
-| 主题与语言 | `src/operator-web/theme.ts:8-50`（`<html data-mode>`）、`src/operator-web/i18n.ts:10-14`、`:891-902`（zh 按 en 的键做类型检查） | reuse | — |
-| 视觉 token | `operator-console/design-system/tokens.json`（design system 的逐字节副本） | new | 现有 `src/operator-web/app.css` 只有 Kumo 默认值；G13 已定两套主题 |
-| 看板列、attention、阶段 | `src/core/dev-activity/projection.ts:129`、`:170-178`；`src/core/dev-activity/types.ts:8`、`:91`；`src/effects/dev-activity/collector.ts:35`（60 s 一轮） | extend | attention 只有 `ready_to_merge` 一种（`types.ts:91`），G19 要加三类 |
-| 看板页 | `src/operator-web/Board.tsx:317`（`Board`），部分可用和不可用状态在 `:383-389` | extend | — |
-| 任务抽屉 | `src/operator-web/ItemDrawer.tsx:120`、`src/operator-web/Drawer.tsx`、`TaskEvidence.tsx`、`TaskDiff.tsx` | extend | 加「跟进」命令块（G15）、执行状态（G2）和「这次改到的测试」（1.6） |
-| 给 owner 发消息 | `rh fleet message send`（`src/cli/commands/fleet.ts:412`） | reuse via Bot | 控制台只读显示 inbox 和回执（`RepositoryWorkspace.tsx:253-295`），不发 |
-| 仓库页与失效登记 | `src/operator-web/RepositoriesPage.tsx:12`、`:61-71`（`fleet prune` 命令、unreachable 状态） | reuse | — |
-| Agents、Skills、Hooks | `src/operator-web/SetupPages.tsx:298`、`:328`、`:416`；`src/core/setup/types.ts:138`（`SetupSnapshotV2`）；`src/cli/hook/route-registry.ts:69`（`ROUTES`） | extend | Hooks 的次数和拒绝要读 hook 事件（G16）；profile 路由数从 registry 读（G17） |
-| 系统页 | `src/operator-web/SystemPage.tsx:67`；notify 状态 `src/effects/operator/notify-status.ts:126-131` | extend | 读插件状态时补 `--session`（PRD「Bot 接入管理」） |
-| 工具页 | `src/operator-web/ToolsPage.tsx:118`；`assets/tool-catalog.v1.json`（7 项） | extend | catalog 加作者、标签、是否随 profile 安装（G14） |
-| 架构模块页 | `src/operator-web/ArchitectureWorkspace.tsx:239`、`src/operator-web/ModuleGraph.tsx:73`；`.archcontext/model/` | extend | 模块（按层分带，即分层视图）、时序、拓扑三张底图和五个图层（G11、G22、G27、#1145），布局依赖见 D7 |
-| HTTP 路由与写入门 | `src/effects/operator/server.ts:106-125`（17 条 GET 路由，全部 `write:false`）、`:1440-1444`（非 GET 回 405）、`:320-326`（`errorBody`） | extend | 第三期起按 PRD「写入 API」加 POST 白名单；第一期只加 GET |
-| 错误体 | `server.ts:320-326` 已是 `{error:{code,message,next_action}}`；`server.ts:1460` 仍回裸 `{code}` | reuse | 新路由只用 `errorBody` |
-| 锁与 worktree 删除 | `src/effects/locking/exclusive-directory-lock.ts`；`src/effects/state/coordination-worktree-topology.ts:234`（`cleanupExactWorktree`） | reuse / extend | 清理会话要一个带授权的删除模式（G25） |
-| Worktree 绿色判定 | `contract-worktree sweep` 的谓词（`coordination-worktree-topology.ts`） | reuse | 不另写判定；看板的 `cleanup_pending`（`projection.ts:162`）退役 |
-| 文档阅读 | 无（#609 删文档页，#925 删 docs graph） | new | G7：realpath 后再判允许与拒绝列表；MCP 的 `paths.ts` 只查逻辑路径，不能直接复用 |
-| 文档会话与清理会话 | 无（coding host 在 #932 删除） | new | G5：docs host 加 OS 边界；评审宿主的隔离只禁写 |
-| CLI 清单 | 无 | new | G18：只读 collector |
-| Bots | 无 | new view | G29–G32：只读 collector；改接入只给命令 |
-| 测试页 | `scripts/select-ci-coverage.ts`、`scripts/test-file-durations.json`、`.ai/harness/runs/` | new view | D8：只读投影，带 drift 检查 |
-| 设置 | `~/.repo-harness/config.json`（四个键） | new | G9：加 `agents` 段 |
-| 5 项侧栏（2026-12-10） | `desktop/app/shell/NavRail.tsx`、`desktop/app/api/location.ts` 的 `WORKSPACES` | extend | 删掉 11 个 workspace，侧栏不再分组（D14） |
-| 进度页（2026-12-10） | `desktop/app/features/board/BoardPage.tsx`、`BoardOffice.tsx`、`OfficeAdvisorDialog.tsx` | reuse | 只改名，移出 `SeatsPage.tsx`（D15） |
-| 环境页（2026-12-10） | `desktop/app/features/setup/SetupPages.tsx`、`settings/`、`antigravity-acp/`、`bots/`、`board/SeatsPage.tsx` | extend | 合成一页六个区块；写入沿用现有路由（D13、D14） |
-| 可回收空间（2026-12-10） | `rh worktrees list`（worktree 拓扑） | reuse | 只读一行加命令，不留清理后端（D16） |
-| 环境 chat（2026-12-10） | `@botiverse/oar` 0.147.0 的 `session`、`promptAndWait`、`deliver`、`abort`、`resume`、`serveMcpTools`、`@botiverse/oar/observe`；现有写入令牌与 Rust 宿主通道 | new | G40：控制台没有修复出口；工具只开放 rh 的配置检查与白名单内修复和文档写入（D18） |
-
-### Observable & Copy Contract
-
-- Happy/loading/empty states that can actually occur: 有分组的看板；某一列为空；没有等你处理的事；没有文档会话；全部测试通过；CLI 已登录；没有可回收的 worktree。首次加载显示 Kumo `Loader`（现有，`Board.tsx:2`）。空状态用一行字和至多一个像素角色。
-- Invalid/unavailable state: 来源横幅写来源、仓库和数据时间，例如「GitHub 在 Ancienttwo/repo-harness-page 超时，这个仓库的 PR 状态停在 6 分钟前」，链接顶栏运行时徽章的来源详情（系统页已拆散，D17）。服务没起来时显示 unreachable 状态和 `rh operator serve`（`RepositoriesPage.tsx:71`）。agent 状态没有已验证来源时显示空心点和「未知」。写入失败显示错误码对应的原因和 `next_action`。结果审计写失败时显示「待核对」，不报失败，也不自动重放。
-- Machine-readable output contract: 新路由的错误一律 `{error:{code,message,next_action}}`（`server.ts:320-326`）。写入响应字段与错误码以 PRD「写入 API」为准。响应里不出现绝对路径、stderr、环境变量、token、webhook URL；测试同时断言必需字段存在和这些内容不存在。
-- Canonical copy source / sync sites: 中文文案以本稿和画布为准，进 `src/operator-web/i18n.ts` 的 zh 词条；en 词条按同一组键补齐（`i18n.ts:891-902` 的类型检查）。写法规则见 design system README「Writing UI copy」。本稿「画布修正」一节覆盖画布上的错误文案。
-- Fail-loud rule: 来源失败时标「过期」或「不可用」，写来源和时间，不换成空列表或 0。写入失败显示原因，不假装成功。权威值缺失时显示「未知」，不用本地规则补值。
-
-### 画布修正
-
-下列画布内容与代码事实或已批决定冲突。实现按本表，不按画布。
-
-| # | 画板 | 画布内容 | 改为 | 依据 |
-| --- | --- | --- | --- | --- |
-| C1 | `Task` | 「阶段来源」有一行「ledger · rev 7 verifying」 | 只写「Git + GitHub」；仓库详情另有 Fleet 阶段 | ledger 在 #785 删除；`src/core/dev-activity/` 不读 ledger |
-| ~~C2~~ | `System` | 数据来源里有「Pipeline ledger · 3 张卡补充阶段」；边界说明写「Agent 身份只来自 ledger 或已验证的 runtime 绑定」 | 删掉 ledger 一行；身份一句写「只来自已验证的会话绑定」 | 同 C1；G2。2026-12-10 撤销（系统页拆散，D17） |
-| ~~C3~~ | `System` | 边界说明写「写入只有有限几种：发给任务 owner 的消息、文档会话…、开 Draft PR」 | 只列当前一期已开放的写入（第一、二期写「这个控制台不写入」）；发消息写成「交给 Bot」；顾问席对话是唯一例外（D11） | D1、D11；PRD「写入与权限边界」第一条。2026-12-10 撤销（系统页拆散，D17） |
-| ~~C4~~ | `System` | 「采集间隔 30s」 | 分开写两个值：后台采集 60 s，浏览器刷新 30 s，都从运行时取 | `collector.ts:35`、`useObservationRefresh.ts:3`。2026-12-10 撤销（系统页拆散，D17） |
-| ~~C5~~ | `WorktreeCleanup` | 会话事件行显示完整命令，如 `git status --porcelain=v2 --branch` | 显示操作类别和摘要，如「读取 worktree 状态 · 11 项」 | D2（清理会话与文档会话共用事件与可见范围）。2026-12-10 撤销（清理会话删除，D16） |
-| C6 | `Home`、`Agents`、`Hooks`、`Tests`、`Tools` | 一屏同时出现两个像素角色：首页 `buddy-happy` 与 `buddy-party`；Agents `donkey-bags` 与 `buddy-wrench`；Hooks `hook-cap` 与 `buddy-alert`；测试 `bug` 与 `buddy-sleep`；工具 `hook-carrot` 与 `donkey-bags` | 一屏至多一个。状态角色（alert、wrench、bug、cloud-off）优先于页头装饰。侧栏的像素胡萝卜是标识，不算角色 | design system README「Pixel characters」 |
-| C7 | 所有画板 | 没有主题和语言切换 | 保留现有切换，放在侧栏底部 operator 状态旁 | `App.tsx:334-339` |
-| ~~C8~~ | `Worktrees` | 「复制命令」「查看命令」没有命令文字 | 绿色和黄色项都给 `rh worktrees clean --ids <id> --expected-digest <digest>`；黄色项在终端会要求逐项确认（非交互环境拒绝）。红色项的「查看占用」只显示占用原因 | PRD「Worktree 管理」CLI 对等。2026-12-10 撤销（Worktree 页删除，D16） |
-| C9 | `Home` | 第一期就有发起文档会话的输入框 | 第一、二、三期不显示输入框和「新会话」；第四期起显示 | D1；PRD 切片 1.1「不放占位页」 |
-| C10 | 侧栏 | 第一期就有「设置」和「最近」 | 设置随第三期出现；「最近」随第四期出现 | 同 C9 |
-| C11 | `Hooks` | 「最近拒绝」显示仓库外的绝对路径 `/tmp/other-repo/README.md` | 仓库外的路径显示 `[private path]`；仓库内只显示相对路径 | `operator.md` §3.1 第 7 条；G16 |
-| C12 | `Agents` | 修复命令是 `rh install --profile full`，没有宿主 | 带上宿主：`rh install --target claude\|codex\|both --profile minimal\|full`；投影一致时给 `rh update` | `src/cli/commands/install.ts:3`；PRD「开发环境管理」修复命令 |
-| C13 | `Bots` | 命令缺参数，如 `rh mcp access set --repo --mode read_only` | 写出参数：`--repo <仓库> --mode read_only\|read_write`、`rh mcp clients revoke <client-id>` | PRD「Bot 接入管理」 |
-| C14 | `Bots` | 第一期就按已登记的 Bot 列表（「3 个已登记 · 1 个未登记」），并给 `rh bots register`、`mcp clients revoke` 命令 | 第一期按三条路分节：MCP 客户端、通知渠道、herdr pane；Bot 列表、登记和 revoke 命令随第三期（3.3）出现，那时这些命令才存在 | G30 在第三期；PRD 切片 1.8、3.3 |
-| C15 | `Settings` | Pi Durable 列在主列表，写「随 OAR 内置」 | Pi Durable 与 Cursor、Mister Morph 一起放在「需要额外安装」 | PRD「开发环境管理」runtime 清单：OAR 0.62.1 默认注册表只有 7 个 |
-| C16 | `Settings` | 开关改了就生效，没有保存按钮；没有选默认文档 agent 的控件 | 一个「保存」按钮把本次全部改动作为一个 `changes[]` 提交，带 `expected_revision`；加默认文档 agent 的单选，只列已启用文档用途的 runtime | PRD「写入 API」`POST /api/v1/settings/agents` |
-| C17 | `Settings` | 「通过 Console Runtime API 接入」；子导航有「通用、文档会话、外观与语言、关于」 | 不写 Console Runtime API；子导航只有「Agent 接入」，其余不做，不放占位 | PRD「背景与目标」非目标：不显示 OAR 以外的内部实现名；C9 |
-| C18 | `Docs` | agent 选择列出未安装的 runtime（置灰） | 只列已启用文档用途的 runtime；其余去设置页启用（链接「管理 ›」） | PRD「写入 API」422 `runtime_not_enabled` |
-| C19 | `DocsSession` | 会话状态写「等你回复」；没有提交说明；运行中没有「停止」 | 状态写「等你审阅」（与首页一致）；提交按钮上方加一行可改的提交说明，默认取会话标题；运行中在发送旁显示「停止」 | PRD「文档会话」状态图；`POST …/commit` 的 `message`；`POST …/stop` |
-| C20 | `ArchLayers` | 单独一张分层底图 | 保留单独的分层视图；模块底图按域分组：每个域一个框，框里放它的能力卡片，有 import 的每对有向域之间一条带箭头的线，线粗按 import 次数；视图切换为「模块 · 分层 · 时序 · 拓扑 · 模块列表 · 历史」。2026-12-10 起视图只有「地图 · 历史」，地图里切换模块和分层，模块列表与时序进模块抽屉（D17） | #1145、#1700、#1701、#2153；`architecture-modules-layout.ts` 的域框和域线 |
-| C21 | 全部画板 | 画布没有环境页和环境 chat 的画板 | 环境页按「页面清单与上线期」的六个区块，从上到下拼 `Agents`、`Settings`、`Skills`、`Hooks`、`Bots` 画板里对应的区块；环境 chat 用 `DocsSession` 的会话记录样式，放在环境页右侧的抽屉里 | D14、D18；PRD「页面需求」环境一行 |
-| C22 | 侧栏 | 侧栏分工作、接入、观测三组，共 16 项 | 5 项，不分组：首页、进度、架构、文档、环境；仓库切换在顶栏 | D14 |
-
-### BDD Acceptance Scenarios
-
-场景 id 的格式是 `UX-operator-console-uiux-<期>-<页面>-<类><序号>`。类：`P` 正向，`N` 非目标，`F` 权威失败。期是场景能被测试的那一期。三条不带期和页面的场景是跨页面的锚点，模板和确认清单引用它们。contract、测试名和评审证据原样引用这些 id。
-
-#### 跨页面锚点
-
-- `UX-operator-console-uiux-P1`：Given 第三期已上线且写入通道已开放，When 用户在设置页启用 Codex 的文档用途并保存，Then 服务端先写意图审计再改 `config.json`，返回新的 `config_revision`，页面显示已保存；其余页面仍没有写入控件。
-- `UX-operator-console-uiux-N1`：Given 任意一期、任意页面，When 用户查看页面上的全部控件，Then 没有任何输入或按钮向用户 harness 里的编码会话发消息、steer、停止或注入内容；会话记录里没有原始工具参数和完整命令。
-- `UX-operator-console-uiux-F1`：Given 任意一个来源不可用或过期，When 依赖它的页面加载，Then 页面写出哪个来源、哪个仓库、数据停在多久以前和下一步；不把它显示成空列表、0 或「成功」。
-
-#### 外框
-
-- `1-SHELL-P1`（2026-12-10 起分组和页面名按 `6-SHELL-P1`）：Given 第一期上线，When 用户打开任意页面，Then 侧栏显示工作、接入、观测三组里本期已上线的条目；仓库切换在标识下方；跨仓库页（首页、看板、仓库、接入各页、系统、工具）显示「全部仓库」，单仓库页（任务抽屉、文档、架构、测试）显示当前仓库，格式是 `owner · 分支 · 短 SHA`。
-- `1-SHELL-P2`：Given 用户打开架构页，When 页面加载，Then 侧栏收起成 64px 图标栏；其余页面默认展开；用户的收起选择只存在本浏览器。
-- `1-SHELL-N1`：Given 第一期上线，When 用户查看侧栏和路由，Then 没有设置、文档会话和「最近」的条目，也没有它们的占位页；页头没有第二个仓库切换。
-- `1-SHELL-F1`：Given `operator serve` 没在运行，When 页面刷新，Then 显示 unreachable 状态和可复制的 `rh operator serve`，不显示空看板。
-- `6-SHELL-P1`：Given 减法的 PR7 已合并，When 用户打开任意页面，Then 侧栏正好 5 项：首页、进度、架构、文档、环境，不分组；仓库切换在顶栏，是唯一的仓库切换；运行时徽章在顶栏。
-- `6-SHELL-N1`：Given 减法已完成，When 用户查看侧栏、顶栏和路由，Then 没有 Worktree、CLI、工具、规则、测试、系统、仓库、Agents、Skills、Hooks、Bots、设置的条目、占位页或灰掉的入口；文档会话和环境 chat 也不是侧栏条目。
-
-#### 首页
-
-- `1-HOME-P1`：Given Dev Activity 有 3 项 attention，When 用户打开首页，Then 问候句写「有 3 件事等你处理」，「等你处理」按等待时长排序，每行有原因、仓库、PR 和 agent（未验证时写「agent 未知」）。
-- `1-HOME-P2`（2026-12-10 由 `6-HOME-P1` 取代）：Given 今天有已合并的 PR、失败的检查和打开的 `[CI repair]` issue，When 用户打开首页，Then「今天」一节有五行：合并数、等得最久的 3 项、检查失败、CI 修复、可回收空间；每行链接到拥有这项数据的页面。
-- `1-HOME-N1`：Given 第一期上线，When 用户打开首页，Then 没有发起文档会话的输入框、agent 选择和「开始会话」按钮；「继续」只列任务。
-- `1-HOME-F1`：Given 已合并 PR 的查询超出上限（G28），When 首页加载，Then 只有「合并」一行标不可用并写原因，其余四行照常显示；不显示 0。
-- `4-HOME-P1`：Given 第四期上线且至少一个 runtime 已启用文档用途，When 用户在首页输入说明、引用一段 `docs/` 并点「开始会话」，Then 服务端回 201 和 `session_id`，页面打开这个文档会话。
-- `4-HOME-F1`：Given 控制台运行在 Linux 或 Windows，When 用户点「开始会话」，Then 页面显示 `platform_unsupported` 的原因和下一步，不建 worktree，不退回无隔离运行。
-- `6-HOME-P1`：Given 减法的 PR7 已合并，When 用户打开首页，Then 摘要按两个核心给三行：环境有几项待修（链接环境页）、架构今天变了什么（链接架构地图的今日变更图层）、进度卡在哪（链接进度页）；「等你处理」和「继续」照常显示。
-- `6-HOME-N1`：Given 首页已加载，When 检查页面和它发出的请求，Then 没有可回收空间和 CI 修复两行，也不请求 worktree 和 CI 修复数据。
-- `6-HOME-F1`：Given setup 快照不可用，When 首页加载，Then 只有环境一行标不可用并写原因和数据时间，其余两行照常显示；不显示「0 项待修」。
-
-#### 进度（原看板）
-
-`1-BOARD` 场景照旧适用于进度页的列表视图。
-
-- `1-BOARD-P1`：Given 一组 PR 分别处于可合并、评审要求修改、与 main 冲突、检查失败，When 用户打开看板，Then「等你处理」列出四类原因，按等待时长排序（G19）；「进行中」默认显示 4 条，其余折叠成「显示其余 N 个」；「今天已发布」默认折叠。
-- `1-BOARD-N1`：Given 看板已加载，When 用户查看卡片和行，Then 没有拖拽、改列或派工控件；阶段和原因只来自 Dev Activity 投影；全部检查通过但投影不是 `ready_to_merge` 的行不显示「可合并」。
-- `1-BOARD-F1`：Given GitHub 在一个仓库超时，When 看板加载，Then 横幅写出这个仓库和 PR 状态的数据时间并链接顶栏运行时徽章的来源详情；这个仓库的行标过期；其他仓库照常显示。
-- `6-PROG-P1`：Given 减法的 PR3 已合并，When 用户打开进度页，Then 页头是「进度」，可以在列表视图和像素办公室视图之间切换，两种视图用同一份数据；在办公室视图里可以和当前 parent 的顾问席对话、发四条老板指令（D11、D15）。
-- `6-PROG-N1`：Given 进度页已加载，When 用户查看 tab 和控件，Then 没有座位 tab（座位在环境页）；顾问对话仍走座位终端，不出现 OAR runtime 选择。
-
-#### 任务抽屉
-
-- `1-TASK-P1`：Given 任务的会话绑定全部核对通过（binding 哈希、`native-session.json`、进程身份、没有 `closed.json`），When 用户打开任务抽屉，Then owner 一行显示 agent 和状态并标「只读观测」；「跟进」给三条可复制命令：Herdr pane 位置、`claude --resume <id>` 或 `codex resume <id>`、交给 Bot 的 `rh fleet message send …`。
-- `1-TASK-P2`：Given 任务的 diff 改到测试文件且 verification plan 有 base 失败、head 通过两条结果，When 用户查看「这次改到的测试」，Then 该检查标「红→绿」；只有一条结果的检查不标「红→绿」，没有结果的标「无结果」。
-- `1-TASK-N1`：Given owner 是运行中的 Claude Code 会话，When 用户打开任务抽屉，Then 抽屉里没有向这个会话发消息、steer 或停止的输入和按钮；task inbox 只读，显示消息和投递回执。
-- `1-TASK-F1`：Given binding 哈希不符、provider 进程已退出或存在 `closed.json`，When 用户打开任务抽屉，Then owner 一行写「没有已验证的会话」，不显示 agent 名，不从分支名或 PR 作者推断。
-
-#### 仓库
-
-2026-12-10 仓库页删除：切换进顶栏下拉（`6-SHELL-P1`），文档语言进环境页的仓库设置（`6-ENV-P1`）。失效登记仍只给 `rh fleet prune` 两条命令（原 `1-REPO-N1` 的规则不变）。`1-REPO-P1`、`1-REPO-F1` 撤销。
-
-#### 文档
-
-- `1-DOCS-P1`：Given 仓库的 `docs/` 有 markdown 文件，When 用户打开文档页并选一个文件，Then 左侧是目录树，中间是渲染后的正文，显示 HEAD commit；工作区有未提交改动的文件标「引用以提交为准」。
-- `1-DOCS-N1`：Given 文档里有原始 HTML、`javascript:` 链接和 Mermaid 图，When 页面渲染，Then 原始 HTML 不渲染，链接只放行 http、https 和仓库内相对路径，Mermaid 以 strict 安全级别生成图片显示；第一期页面上没有引用和发起会话的控件。
-- `1-DOCS-F1`：Given 请求的路径是 `.env`、`.git/` 下的文件或指向仓库外的软链，When 浏览器请求正文，Then 服务端拒绝并给出原因，页面显示原因，不显示内容。
-- `4-DOCS-P1`：Given 第四期上线，When 用户选中一段正文并点引用，Then 引用以 `path:L起–L止` 的编号标签出现在输入区；agent 选择只列已启用文档用途的 runtime；点「开始会话」后进入文档会话页。
-- `4-DOCS-F1`：Given 被引用的行在会话起点提交上内容变了，When 用户发起会话，Then 原文在文件别处唯一出现时改用新行号并在 UI 标出；否则回 409 `citation_stale`，页面要求重新引用。
-
-#### 文档会话
-
-- `4-DSES-P1`：Given 文档会话本轮结束、状态是「等你审阅」，When 用户在 diff 视图看完全部改动、确认提交说明并点「提交并开 Draft PR」，Then 服务端核对 `expected_diff_sha256`、提交、推送并开 Draft PR，页面显示 PR 链接；agent 没有推送权限。
-- `4-DSES-P2`：Given 会话运行中，When 用户发一条后续说明并选「本轮结束后」或「插入本轮」，Then 回执显示 `prompted`、`queued` 或 `steered`；runtime 不支持插入本轮时该选项置灰并写原因（G6），不自动改成排队。
-- `4-DSES-N1`：Given 会话运行中，When 用户查看会话记录，Then 只显示消息正文、工具类别、仓库内相对路径和执行状态；没有原始工具参数、完整命令、终端输出、环境变量、推理过程和绝对路径；密钥样例不出现在任何响应里。
-- `4-DSES-F1`：Given 工作区里有 `docs/` 以外或生成区里的改动，When 用户点提交，Then 服务端回 422 `path_outside_scope` 或 `generated_region` 并列出文件，不提交。
-- `4-DSES-F2`：Given 推送成功但开 PR 失败，When 用户看页面，Then 页面写出停在「开 Draft PR」这一步；点重试从这一步继续，不重复提交，不重复开 PR。
-- `4-DSES-F3`：Given 所选 runtime 的 OS 边界没有通过零模型的拒写、拒读、拒连测试，When 用户发起会话，Then 会话不启动，页面写出原因，不退回无隔离运行。
-- `4-DSES-F4`：Given 用户点「丢弃」后会丢的内容变了，When 用户确认，Then 服务端回 409 `loss_changed`，不删；已推送的分支只给命令。
-
-#### 架构
-
-- `1-ARCH-P1`（U2）：Given 第一期上线，When 用户打开架构页，Then 现有模块列表和一跳依赖图在新外框里照常工作，没有新图层。
-- `2-ARCH-P1`：Given 第二期上线，When 用户打开架构页，Then 默认是模块底图并打开「今日变更」图层；节点和边来自 `archctx export native`，能力卡片按域分组，卡片显示行数，域之间的线有方向（箭头指向被 import 的域），线粗按 import 次数；侧栏收起。
-- `2-ARCH-P2`（2026-12-10 起拓扑底图删除，时序进模块抽屉，见 `6-ARCH-P1`）：Given 用户在模块底图（按域分组）、分层、时序或拓扑底图上，When 选中一个元素，Then 右侧面板显示代码量、依赖边、相关 PR 或违规项和可复制的命令。模块底图上选中一张卡片，它的入向和出向邻居高亮，其余卡片变淡，画布不加线；右侧面板逐条列出它的关系：方向（入或出）、另一端、关系类型和 import 次数。命令是 collector 运行的那条 archctx 读取，archctx 的回答给出修复办法。时序底图一条 flow 一张图，每个 OS 进程一个框，按 `deployed-on` 关系找进程，找不到写「进程未知」和原因。
-- `2-ARCH-N1`：Given archctx 还没有导出 ADR 的 `appliesTo`（arch-context#407），When 用户查看图层开关，Then「决策」图层不可用并写原因；页面上没有手写数字，也没有改模型的控件。
-- `2-ARCH-F1`：Given CodeGraph 索引缺失或过期，When 违规图层加载，Then 依赖和 flow 证明写「未知」；collector 不建索引。
-- `6-ARCH-P1`：Given 减法的 PR6 已合并，When 用户打开架构页，Then 只有地图和历史两个视图；地图里可以在模块和分层之间切换，五个图层（今日变更、违规与漂移、PR 影响面、测试覆盖、决策）照常可用；选中模块后，模块抽屉里有原模块列表的信息和它的时序图；重构建议在决策图层里。
-- `6-ARCH-N1`：Given 架构页已加载，When 用户查看视图切换和面板，Then 没有拓扑视图和评审提示词面板，也没有它们的占位。
-- `6-ARCH-F1`：Given 测试投影不可用，When 用户打开测试覆盖图层，Then 图层标不可用并写原因和数据时间，不把模块画成没有覆盖。
-
-#### 环境（原 Agents、Skills、Hooks、Bots、设置）
-
-下面 `1-AGENTS` 到 `3-SET` 的场景照旧适用于环境页对应的区块；场景里的「Agents 页」「Skills 页」「Hooks 页」「Bots 页」「设置页」读作环境页的运行时、技能与 hooks、MCP 与通知、运行时（启用与用途）区块。
-
-##### Agents
-
-- `1-AGENTS-P1`：Given Claude Code 的 hook 路由与期望不一致，When 用户打开 Agents 页，Then 这个宿主标漂移，列出缺失条目，并给出对应的一条修复命令（如 `rh install --target claude --profile full`）。
-- `1-AGENTS-N1`：Given 宿主有漂移，When 用户查看页面，Then 修复只以可复制命令出现，没有安装、更新或切换 profile 的按钮。
-- `1-AGENTS-F1`：Given setup 快照的来源状态是失败或过期，When 页面加载，Then 写「过期」或「不可用」和最近成功时间，不显示「一致」。
-
-##### Skills
-
-- `1-SKILLS-P1`：Given setup 快照里有 23 个 skill 包，When 用户打开 Skills 页，Then 每个宿主一列，写已装、缺失或漂移，缺失的给安装命令。
-- `1-SKILLS-N1`：Given catalog 没有「推荐」字段（G12 未补），When 页面渲染，Then 不显示「推荐」标签，也不按名字猜。
-- `1-SKILLS-F1`：Given setup 快照不可用，When 页面加载，Then 来源横幅写原因和时间，不显示空列表。
-
-##### Hooks
-
-- `1-HOOKS-P1`：Given hook 事件日志可读，When 用户打开 Hooks 页，Then 每个宿主列出 5 个事件的路由、24 小时调用次数和最近拒绝；各 profile 的路由数从 `ROUTES` 读（G17）；拒绝记录里的路径已脱敏。
-- `1-HOOKS-N1`：Given collector 还没有读到 hook 事件，When 页面渲染，Then 次数和拒绝不显示示例数字；拒绝记录里仓库外的路径显示 `[private path]`，不显示绝对路径；页面没有改路由或切 profile 的按钮。
-- `1-HOOKS-F1`：Given hook 事件日志读不到，When 页面加载，Then 次数写「未知」并写原因，路由表照常显示。
-
-##### Bots
-
-- `1-BOTS-P1`：Given 有两个 MCP OAuth 客户端和一个 notify 插件，When 用户打开 Bots 页，Then 三条路（MCP、Slack 等通知渠道、herdr）各一节；MCP 一节每个客户端写名字、profile、授权仓库、读写模式、token 剩余天数、最近一次调用；改接入只给现有命令（`rh mcp access set --repo <仓库> --mode …`）；第一期没有按 Bot 的列表（C14）。
-- `1-BOTS-N1`：Given Bots 页已加载，When 检查响应和页面，Then 没有 token、passphrase、webhook URL 和绝对路径；collector 不带 `--live`；页面没有派活或发消息的控件，也没有经 MCP 派活的入口。
-- `1-BOTS-F1`：Given 本机 herdr 低于观测 pin 0.9.5，When 页面加载，Then herdr 一节写「期望 0.9.5（schema 2ecf19a9），实际 0.9.3」，执行状态标不可用，不写「没连上」。
-- `3-BOTS-P1`：Given 第三期上线且 Bot 已用 `rh bots register` 登记，When 用户查看 MCP 审计、任务消息和派活记录，Then 每条都对到 Bot 名；对不上的写「未登记」。
-- `3-BOTS-N1`：Given Slack 渠道已配置，When 用户查看 Slack 一节，Then 只显示是否配置、每个渠道最近一次投递的时间和结果、频道名和跳转链接；没有 Bot 之间对话的内容。
-
-##### 设置（环境页运行时区块的启用与用途）
-
-- `3-SET-P1`：Given 第三期上线，When 用户启用 Codex、勾选文档用途、把它选为默认文档 agent 后点「保存」，Then 这三项改动在一个请求里提交，服务端返回新的 `config_revision` 和实际改动的键，页面显示已保存。
-- `3-SET-N1`：Given 设置页已加载，When 用户查看表单，Then 没有凭据输入；评审用途只能选 claude 或 codex，选别的回 422 `use_not_supported`；隔离没验证的 runtime 的文档用途不可选并写原因；页面不改 `~/.claude` 和 `~/.codex`。
-- `3-SET-F1`：Given 另一个窗口先保存过，When 用户用旧的修订号保存，Then 服务端回 409 `revision_conflict`，页面要求重新加载，没有写入。
-- `3-SET-F2`：Given 意图审计写不进去，When 用户保存，Then 服务端不执行写入，页面显示原因。
-
-##### 环境页整体
-
-- `6-ENV-P1`：Given 减法的 PR4 已合并，When 用户打开环境页，Then 从上到下是六个区块：运行时、席位与座位覆盖、技能与 hooks、MCP 与通知与 hc 健康、仓库设置、可回收空间；原来的 agents、席位、座位覆盖、报告语言、文档语言和 Antigravity ACP 四个写入都能在这一页完成，请求体和错误码不变。
-- `6-ENV-P2`：Given 这台机器有可回收的 worktree，When 用户看可回收空间一行，Then 写出大小和可复制的 `rh worktrees clean`；这一行没有勾选框和清理按钮。
-- `6-ENV-N1`：Given 环境页已加载，When 检查页面，Then 没有 Dot reviews 和 Slack 评审收集；凭据、登录、权限和删除只以可复制命令出现；Antigravity ACP 的登录只打开终端。
-- `6-ENV-F1`：Given setup 快照、Bot 接入 collector 或 worktree 拓扑之一不可用，When 环境页加载，Then 只有依赖它的区块标不可用并写原因和数据时间，其余区块照常显示。
-
-#### 环境 chat
-
-- `6-CHAT-P1`：Given 减法的 PR8 已合并、至少一个 runtime 已启用，When 用户在一条 `needs_agent` 问题旁点「让 agent 修」，Then 环境页右侧打开 chat 抽屉，输入区预填这条问题、期望状态和建议命令，还没有发出；用户可以改，按「发送」后请求带 `source: repair_prefill` 和这条动作的 `action_id`，服务端回 202 和 `session_id`。
-- `6-CHAT-P2`：Given 一轮在运行，When 用户看对话视图，Then 每一步显示消息正文、工具名或操作类别和改到的文件；本轮结束后服务端重跑相关检查，结果回写到环境页对应的问题上；用户可以点「中止」结束本轮，会话保留，之后可以续接。
-- `6-CHAT-P3`：Given 减法的 PR8 已合并、测试 HOME 里一份白名单内的设定档有一处无害漂移，setup check 报 `needs_agent`，When 用户按「让 agent 修」、确认后发送，agent 用白名单内修复改这份设定，Then 磁盘上的设定真的改好，服务端重跑原检查通过，对话视图才显示修好；agent 只检查不修时，设定不变，复查是 `still_failing`，不显示成功。只能接单、不能修的 chat 不算通过验收。
-- `6-CHAT-N1`：Given 环境 chat 已打开，When 检查抽屉和 agent 能用的工具，Then 只有 rh 的配置检查与白名单内修复（修复动作、白名单配置文件写入）和文档写入；没有写代码仓库的工具；预填消息不会在用户按发送之前发出；进度页的顾问对话仍走座位终端，不在这里出现；对话视图里没有原始工具参数、完整命令、终端输出和绝对路径。
-- `6-CHAT-F1`：Given agent 要改白名单以外的文件或代码仓库里的文件，When 工具执行，Then 工具拒绝，对话视图显示被拒的操作类别和原因，没有任何文件被改。
-- `6-CHAT-F2`：Given 本轮结束后重跑的检查仍不通过，When 环境页刷新，Then 这条问题标「仍未修好」，不显示成功。
-- `6-CHAT-F3`：Given 用户选的 runtime 没有启用，或本会话已有一轮在运行，When 用户按发送，Then 服务端分别回 422 `runtime_not_enabled` 或 409 `turn_active`，页面写原因和下一步，消息留在输入区，不重复发送。
-
-#### 已撤销的场景
-
-下面这些场景所在的页面已在 2026-12-10 删除（D16、D17），不再是验收依据，原文留在 git 历史里（本文件 `main@800eadb` 版本）：
-
-- Worktree：`1-WT-P1`、`1-WT-N1`、`1-WT-F1`、`5-WT-P1`、`5-WT-N1`、`5-WT-F1`。
-- Worktree 清理会话：`5-WTC-P1`、`5-WTC-N1`、`5-WTC-F1`、`5-WTC-F2`。
-- 仓库：`1-REPO-P1`、`1-REPO-F1`（`1-REPO-N1` 的命令规则并入环境页和顶栏）。
-- CLI：`1-CLI-P1`、`1-CLI-N1`、`1-CLI-F1`。
-- 测试：`1-TESTS-P1`、`1-TESTS-N1`、`1-TESTS-F1`（测试数据改由 `6-ARCH-F1` 和任务抽屉的 `1-TASK-P2` 覆盖）。
-- 系统：`1-SYS-P1`、`1-SYS-N1`、`1-SYS-F1`。
-- 工具：`1-TOOLS-P1`、`1-TOOLS-N1`、`1-TOOLS-F1`。
-- 首页：`1-HOME-P2`（由 `6-HOME-P1` 取代）。
-
-## 已确认的待定项（U1–U5）
-
-用户 2026-10-27 在编排会话里确认，每项都按建议定：「#980 的设计稿 U1–U5 已确认，开始派前端 0.2 和 route wiring。」0.2 和 1.1 按下表写。
-
-| # | 问题 | 代码事实 | 决定（2026-10-27） |
-| --- | --- | --- | --- |
-| U1 | 默认主题：PRD 已定「亮色 Paper 为默认」，代码默认跟随系统 | `theme.ts:14-20`：没存选择时返回 `system` | 主题跟随系统；系统是亮色时就是 Paper。不改成固定亮色 |
-| U2 | 第一期架构页：PRD 第一期清单没有架构，但「页面需求」说现有页面全部保留 | 现有模块页 `ArchitectureWorkspace.tsx:239`、`ModuleGraph.tsx:73` | 第一期把现有模块页原样搬进新外框；第二期换成底图和图层 |
-| U3 | 任务抽屉的形态：画布画的是两栏详情页（左列任务列表），PRD 和代码都叫抽屉 | `ItemDrawer.tsx:120` 用 `DrawerFrame`（`Drawer.tsx`） | 任务视图保留抽屉，内容按画布的分节排；不新增详情页路由 |
-| U4 | 窄屏：PRD 不做手机版，现有代码有窄屏底部导航，NavRail 规范写 760px 以下侧栏变抽屉 | `App.tsx:179` | 760px 以下侧栏变抽屉；不为手机单独设计页面 |
-| U5 | 默认语言：画布和 design system 写简体中文，代码默认英文，按浏览器语言选择 | `i18n.ts:13`、`:1793` | 保持现有语言解析；中文用户自动看到中文 |
-
-## 文档问题
-
-PRD、画布和 design system 里与代码事实或彼此不一致的地方。本稿已按右列写；源文档的修改由编排会话记到 GitHub issue。画布本身的错文案见「画布修正」。
-
-| # | 位置与原文 | 问题 | 证据 | 建议改法 |
-| --- | --- | --- | --- | --- |
-| I1 | PRD「背景与目标」：「设计稿在 设计画布 上」 | 链接是 `claude.ai/code/artifact/8d9f19a4…`，与页头的画布链接不同 | PRD 页头 Design 一行是 `JVJiUztNTXwx1wvmFwdcyw` | 两处都用页头的链接 |
-| I2 | PRD「页面需求」架构一行：「ArchLayers、ArchSequence、ArchTopology」「三张底图新增」 | 漏了画布的默认画板 `ArchModules`；与「架构」一节「四张底图」不一致 | `project/canvas.json`：`ArchModules.dc.html` 标题「架构 · 模块（默认）」 | 设计稿列加 `ArchModules`；写成「模块底图改造，另三张新增」 |
-| I3 | PRD「待决问题与里程碑」第一期：「先做首页待办、文档阅读」 | 第一期清单没有架构页；「页面需求」又说现有 8 页全部保留 | `workspace-location.ts:7` 有 `architecture` | 写明第一期把现有模块页搬进新外框（U2） |
-| I4 | PRD「待决问题」：「你确认后再勾选」；Quick-Read：「10 项待用户确认」 | 10 项已在 2026-10-27 批准，勾选框和 Unknowns 都没更新 | #997 评论 6420993596 | 勾选并链接该评论；Unknowns 改为无（U1–U5 已在 2026-10-27 确认） |
-| I5 | PRD「待决问题」：「亮色 Paper 为默认」 | 代码没存选择时跟随系统 | `theme.ts:14-20` | 按 U1 改成「跟随系统，系统是亮色时就是 Paper」 |
-| I6 | PRD「信息架构」图：「侧栏分组 · 首页加 4 组」 | 图里任务抽屉和文档会话是侧栏条目；画布侧栏没有这两项（抽屉从看板打开，会话在「最近」） | 画布各画板的侧栏 | 重画图，去掉这两个条目 |
-| I7 | PRD「开发环境管理」：「Pi Durable、Cursor、Mister Morph 不在默认表里」 | 画布设置页把 Pi Durable 列在主列表，写「随 OAR 内置」 | `Settings.dc.html` runtime 列表 | 改画布（C15） |
-| I8 | PRD 页头：「Version 38」 | 画布接口只给版本 id，无法核对 Version 38 | 画布版本 `1793028533-d1e8` | 页头同时记版本 id |
-| I9 | PRD「写入 API」：「`operator-write-boundary.test.ts`」「`operator-serve.test.ts`」 | 没写目录 | 实际是 `tests/effects/operator-write-boundary.test.ts`、`tests/cli/operator-serve.test.ts` | 写全路径 |
-| I10 | 画布 `Task`、`System`：「ledger · rev 7」「Pipeline ledger」 | ledger 已在 #785 删除 | `src/core/dev-activity/` 不读 ledger | 改画布（C1、C2） |
-| I11 | 画布 `System`：「写入只有有限几种：发给任务 owner 的消息」 | 控制台不发消息，交给 Bot；顾问席对话是唯一例外（D11） | PRD「写入与权限边界」第一条；D1、D11 | 改画布（C3） |
-| I12 | design system README「像素角色」表 | Agents 写 `donkey`、设置写 `donkey-happy`，画布用的是 `donkey-bags`；画布有 5 页一屏两个角色，违反「一屏最多一个」 | 画布各画板引用的 `px/*.svg` | 角色表按画布改；画布按 C6 改 |
-| I13 | 画布内嵌的 design system 副本 | 版本 `1793015921-3114`，比 design system 现版旧，缺 `rh-diagram-bg`、`rh-diagram-dot`、`rh-diagram-line` | 画布 `project/ds/rhconsole/tokens.json` 与 design system `project/tokens.json` 的差异 | 画布重新引入现版 design system |
-| I14 | design system 组件说明 Conversation、DiagramCanvas | 前者写 G3「没定」，后者写用 ELK 布局；与 D2、D7 和 PRD「elkjs 排除」冲突 | #980 初版的英文副本 | repo 副本已改；design system 原件也要改 |
-| I15 | PRD「架构」一节：「分层、时序、拓扑、模块四张底图够用」；PRD「页面需求」架构一行；design system DiagramCanvas：「Layered, sequence and topology diagrams share it」 | 实际是模块（按域分组，域之间有向的线，线粗按 import 次数）、分层、时序、拓扑四张底图；分层是单独的视图 | #1145、#1700、#1701、#2153 | 写成「模块（按域分组）、分层、时序、拓扑四张底图」；选中卡片的关系列在右侧面板 |
-
-## Reference Sources
-
-| Source | Learn | Avoid |
+| Seat mailbox PRD | [`20261219-2200-seat-mailbox-supervisor.prd.md`](20261219-2200-seat-mailbox-supervisor.prd.md), merged in #4349 | Product intent: home board, two-pane conversation, cards, pages, environment chat on a restricted `claude` subprocess |
+| Design canvas | https://claude.ai/artifact/JVJiUztNTXwx1wvmFwdcyw, version `1797751256-47dd` | Layout, copy and sample data. Pages `V3 控制台` and `进度 · 像素办公室` are final. Page `旧稿` is history only |
+| Desktop subtraction plan | https://claude.ai/artifact/7XrqepB1P4TpgouDZDCfxE, 2026-12-10 | Page cuts (D13–D18 in §3) |
+| rh-app PRD | https://claude.ai/artifact/6nK8dssBnBGMEB74CnvZHa | Focus: local agent environment configuration and architecture tracking |
+| Operator console PRD | [`20261026-2310-operator-console-uiux.prd.md`](20261026-2310-operator-console-uiux.prd.md) | Write API, privacy rules, architecture and docs pages |
+| Design system | [`docs/design/operator-console/design-system/`](../design/operator-console/design-system/README.md); Desktop roles in [`desktop/DESIGN.md`](../../desktop/DESIGN.md) | Tokens, type, radii, Paper and Ink themes |
+| Pixel art sources | Canvas files `project/ds/rhconsole/px/*.svg`; Desktop pictures in `desktop/assets/office/*.png`, packed into `desktop/app/theme/office-art.ts` by `desktop/scripts/build-office-art.py` | Office building, room and cast |
+| Code baseline | `main@6bc1aa6` | B1 #4354 and B2 #4355 are merged. Home reads `BbsHomeV1`. Cards render through `desktop/app/features/cards/CardView.tsx` |
+
+## 2. Purpose and audience
+
+- **Surface.** The native Desktop app in `desktop/app`. It connects to the local `rh operator serve` service.
+- **Audience.** One person who runs several repositories and several coding agents on one machine. This person is a product owner first. The person does not want to read process logs.
+- **Jobs.**
+  1. See across all repositories what waits on me, what runs and what is stuck. Answer ordinary questions in place.
+  2. Talk to the orchestrator of one repository and follow each worker thread.
+  3. See the local agent environment, find drift and give the fix to an agent.
+  4. Follow architecture and documents.
+
+## 3. Rules that hold on every screen
+
+These rules come from the owner. They hold before any other rule in this brief.
+
+| # | Rule | Source |
 | --- | --- | --- |
-| magpie 桌面应用外框（开源） | 按功能分组的侧栏；细线分隔的行列表配「显示其余 N 个」；marketplace 卡片网格 | 以对话为主的首页 |
-| Claude 桌面应用 | 问候式首页；居中阅读列；贴底输入区 | 把对话记录当主界面 |
-| `repo-harness-page@ffe3ff1`（repo-harness.com） | 纸、墨、胡萝卜三族颜色；三种字体；像素胡萝卜标识与角色 | 对比度不够的地方（design system README 已列出） |
-| GitHub Actions 运行图 | 分组任务的文件夹卡片（测试页用） | — |
-| Kumo 2.14.0（`@cloudflare/kumo`） | 组件层与语义 token 名 | `dark:` 前缀 |
+| R1 | The product is for people, not for developers. The UI speaks for itself. Do not add explanatory labels, legends or captions that explain how the screen works. | Owner, 2026-12-20: 「我们设计的产品人给人用，不是应付开发者。记住UI会自己说话」 |
+| R2 | No implementation words in the UI. Do not show Supervisor, BBS, assignment, lease, projection, cursor, ACK, OAR, MCP Channel, sandbox, seat binding or model-free. Say what happens to the person's work. | Owner, 2026-12-20 |
+| R3 | Show 100% of what the owner cares about, not the whole process. Each worker thread shows "最近在做" and its plan at the top. | PRD «Desktop App» |
+| R4 | Cut attention demand and mental load. One action per row. The oldest wait comes first. | Owner, 2026-12-19 |
+| R5 | Refresh per message (about 1 s). No per-token streaming. | PRD «Desktop App» |
+| R6 | Pixel art is real pixel art: one-pixel outlines, a small fixed palette, no anti-aliasing, integer scale only. | Owner, 2026-12-20: 「画得有点差」 |
+| R7 | The owner's own words for merge, I1, I2, wider scope, release and deployment are typed in the orchestrator Herdr pane. A card or the Desktop input never counts as those words. The UI shows the way to the pane, never an approve button. | PRD «Question cards», `CLAUDE.md` Workflow |
+| R8 | Status never rests on color alone. A dot or icon sits beside its words. | `desktop/DESIGN.md` §4 |
 
-主参考已定：magpie 的外框加本仓库 design system。
+### Earlier decisions still in force
 
-## Color
+| # | Decision | Status in V3 |
+| --- | --- | --- |
+| D2 | A session view shows message text, tool category, relative paths and state. It never shows raw tool arguments, full terminal output or environment values. | In force for the conversation and the environment chat |
+| D9 | Work dispatch goes through the CLI and Herdr only. | In force. The Desktop never dispatches a seat |
+| D11 | The console talks only to the advisor seat. | Replaced. The resident advisor is removed (#4357). The Desktop input sends ordinary messages to the orchestrator mailbox |
+| D13 | "Environment" means the local agent work environment. | In force |
+| D14 | A short sidebar. | Changed to six items, see §4 |
+| D15 | The pixel office stays on Progress. | In force. Building and room are redrawn (§7). Boss commands go to the orchestrator through the mailbox |
+| D16, D17 | Worktree, CLI, tools, rules and tests pages are deleted. | In force |
+| D18 | "Ask agent to fix" opens an environment chat drawer. | In force. The chat runs on a restricted `claude` subprocess, not OAR |
 
-- Palette: Paper（亮）与 Ink（暗）两族中性色，胡萝卜橙是唯一品牌色。完整 token 在 [`tokens.json`](../design/operator-console/design-system/tokens.json)，它是 design system 版本 `1793028749-cefd` 的逐字节副本。画布内嵌的 token 副本较旧（`1793015921-3114`），缺 `rh-diagram-bg`、`rh-diagram-dot`、`rh-diagram-line` 三个；实现以 repo 副本为准。
-- Usage rules: 主按钮用 `color-kumo-brand`（carrot-700，白字 6.1:1）；`rh-accent` 只标「等你处理」；Codex 蓝和 Claude 赤陶只标身份，不表示状态；运行中用 `color-kumo-info`；漂移和要求修改用 `color-kumo-warning`；冲突和不可用用 `color-kumo-danger`；未知用空心点。架构画布在亮色主题下用纯白的 `rh-diagram-bg`。文字在两套主题下都不低于 4.5:1。状态在明度上也不同，不靠红绿区分。
+## 4. Shell
 
-## Typography
+- **Sidebar.** Six items in this order, no groups: 首页, 对话, 进度, 架构, 文档, 环境. 对话 shows a badge with the number of threads that wait on the owner.
+- **Repository list.** Under the items, one row for each registered repository: its name and one short state (「1 等你」, 「2 在跑」, 「空闲」, 「卡住 1」). A press opens that repository. This list replaces the title bar repository switch on V3 screens.
+- **Footer.** One status line in words (「一切正常」 or the first problem), then the language and theme controls.
+- **Title bar.** The page name and, for a repository page, the repository name. Page actions sit at the right end.
+- **Pages.** The current Pages workspace moves into the conversation's right pane as the 「作品」 list when #4358 lands. Until then it stays.
 
-- Typeface(s): Space Grotesk（标题、按钮）、IBM Plex Sans（正文与界面）、JetBrains Mono（命令、路径、计数、英文小标题）。
-- Scale / weights: display 28px/600，title 18px/600，heading 15px/600，阅读 16px/1.65，界面正文 14px，small 13px，caption 12px，code 12.5px。
-- Language-specific notes: 中文回落苹方、冬青黑体、微软雅黑。大写等宽小标题只用于英文或协议词；中文分组名用 caption。
+## 5. Home: all repositories
 
-## Layout
+Data: `BbsHomeV1` from `rh board context` through the Operator home read (B2). Fields that the BBS does not give yet are listed in §10.
 
-- Grid / breakpoints: 侧栏 248–272px，可收起成 64px 图标栏；架构页默认收起，其余页默认展开。主区最宽 1152px；对话和文档正文的阅读列 672px；右侧面板 300–360px。只设计桌面宽度；760px 以下侧栏变抽屉（U4）。
-- Spacing scale: 4、8、12、16、24、32、40、48px。
-- Key components and hierarchy: NavRail（标识下方是醒目的仓库切换）、ListGroup、SegmentedTabs、StatusBadge、SourceBanner、CommandCopy、MarketCard、FolderCard、DiagramCanvas、Conversation、AgentRow、HookRouteTable。每个组件的说明在 [`design-system/components/`](../design/operator-console/design-system/components/)。
+From top to bottom:
 
-## Motion
+1. **Header.** 「首页」, 「全部仓库」 and the time of the last read (「12 秒前更新」). One status sentence: 「3 件事等你，6 个 worker 在跑」. 「打开对话」 at the right.
+2. **Numbers.** At most four: 等你, 在忙 (running workers), 今天合并, 卡住. A source that counts active seats, the orchestrator included, shows 在线席位 instead of 在忙. Each has one short line under it (the oldest wait, how many repositories, the stuck item). A press opens the matching list. Rendered with dev-ui `StatCards`.
+3. **等你.** The owner's queue, oldest first, one action per row (dev-ui `ApprovalQueue` style). The BBS gives no wait age today, so the live queue keeps the BBS order (repository, parent, subject) until it carries creation times:
+   - 问题卡: the question and its choices in place. A choice sends the answer. The row says 「已答「<choice>」」 only after the service accepts it; a refused answer leaves the question open.
+   - 授权: the item, its state and the words to type, for example 「在总控窗口里说「合并 #4349」」. The one action is 「打开总控窗口」. There is no approve button (R7).
+   - 审阅: the plan and how it differs from the last version. The action opens the plan card.
+4. **下次巡查.** The time, the interval and what the next check will do (「会派 #4351，收 #4350 的结果」). When the registry hides a repository from the page, the aggregate time is hidden too, because it can belong to the hidden repository.
+5. **最近合并.** PR number, title, time. Four rows.
+6. **仓库.** One card per repository: name (with the registry id when two roots share a name), state badge, what it does now in one line, one small tile per active worker (letter and family color, a green ring while it runs) and the parent progress (「parent #4348 · 3/8」). Idle repositories say what happened last (「上一批 11:02 合并完」).
 
-- Trigger -> effect pairs: 按下 → 下沉 1px；可点卡片悬停 → 上浮 2px；仓库切换打开 → 橙色边框加 3px 浅色光圈；侧栏收起 → 图标栏与全宽直接切换，没有动画；复制 → 原位显示「已复制」约 2 秒。
-- Duration / easing: 120 / 180 / 280ms，`cubic-bezier(0.22, 0.61, 0.36, 1)`，不回弹。
-- What must stay static: 状态点、计数和数据行（数字不做滚动动画）；`prefers-reduced-motion` 下接近零。
+Empty and failure states keep the B2 behavior: a stale read says 「过期」 and its time, an unobserved one 「还没观察到」; a refused read says why. A failed read never shows zero. A wait from a stale or unobserved repository carries the same mark.
 
-## Anti-patterns
+## 6. Conversation: two panes (#4358)
 
-- 一个按钮看起来能执行控制台执行不了的命令。改用 CommandCopy。
-- 用灰色实心点表示未知状态。未知用空心点和「未知」。
-- 来源失败时显示空列表或 0。
-- 任何向编码会话写入的输入或按钮。
-- 会话记录里出现完整命令、原始工具参数或终端输出。
-- 工具和 CLI 用第三方品牌 logo。改用首字母方块。
-- 一屏多于一个像素角色；角色承载文字里没有的信息。
-- 页头出现第二个仓库切换。
-- 还没上线的页面放占位页或灰掉的入口。
-- ~~按 worktree 放了多久给删除建议。~~（Worktree 页已删除，D16）
-- 侧栏或顶栏出现已删除页面的入口。
-- 环境 chat 的预填消息没等用户按发送就发出；chat 里出现写代码仓库的工具。
+Data: host session logs through per-host adapters (PRD «Rendering»). The input sends to the orchestrator mailbox. This section is the design target for D1. The static views in this change do not build the data path.
 
-## Confirmation Checklist
+- **Left pane: the orchestrator.** Header: repository, 「总控」, its state, 「打开总控窗口」. Messages:
+  - The owner's message, right side, with 「总控已读」 under it after the orchestrator reads it.
+  - Orchestrator text.
+  - Tool calls folded into one line (「3 次工具调用」) with the commands in the summary form of D2. A press opens them.
+  - A page card (ArtifactCard), a question card (DecisionPrompt), an authorization card (PermissionGate, points to the pane).
+  - A worker report quotes its thread (「#4352 收发信和叫醒」). A press on the quote opens that thread in the right pane.
+- **Hover toolbar on a message.** Time, pin, quote reply, copy, more. Copy shows 「已复制」 for about 1.5 s.
+- **Quote reply.** A bar over the input: 「回复 <who>：<first 40 characters>…」 and a close button.
+- **Input.** Placeholder 「发给总控」. Under it, one line: 「要它合并或动权限，到总控窗口里说」.
+- **Right pane, list mode.** 「线程」 and the count, a search field, 「作品」 (pages, newest first), then threads grouped 等你, 在跑, 空闲. A thread row: worker tile, issue and title, age, one line of 「最近在做」, and the PR state if there is a PR.
+- **Right pane, thread mode.** Back arrow, worker tile, title, family, state. 「最近在做：」 and its age. The plan as a checklist (✓ done, ● now, ○ later). Then the worker's messages, folded tool calls with a short count (「14 次工具调用 · 读 6 个文件 · 改 3 个文件」), inline diffs and answered questions. Input placeholder 「发给这个 worker」.
 
-- [x] Value proposition is clear
-- [x] Primary reference is decided
-- [x] Color is accurate to the reference
-- [x] Anti-pattern / don't list is explicit
-- [x] Motion spec is explicit
-- [x] Product rules/non-goals are frozen; instruction and payload are separate
-- [x] Existing component/domain authorities have exact reuse paths; every new surface is justified
-- [x] Positive, negative, and authority-failure Given/When/Then scenarios are explicit and fail loudly
-- [x] Role-aware visible/backstage-only concept boundary is explicit; `UX-operator-console-uiux-N1` matches a backstage-only or non-goal concept
+## 7. Progress: the pixel office
 
-勾选记录的是用户在编排会话里的确认（2026-10-27）：「#980 的设计稿 U1–U5 已确认，开始派前端 0.2 和 route wiring。」2026-12-10 的同步只把用户在减法方案线程里定的 D13–D18 写进来，没有新的设计取舍。
+The office shows the same facts as Home as a place. It never shows a fact that is not also in words somewhere (R8).
 
-## Preview Attachment
+### 7.1 Building (all repositories)
 
-- Preview path/link: 设计画布 https://claude.ai/artifact/JVJiUztNTXwx1wvmFwdcyw （21 张画板，亮暗两套主题，版本 `1793028533-d1e8`），画板清单见 [`operator-console/README.md`](../design/operator-console/README.md)。画布没有画减法后的环境页和环境 chat，布局按 C21。链接是私有的，要 owner 分享后才能打开。
+- One building is this machine. One floor is one repository. One room is one parent. A floor with ad hoc issues has a 「零散 issue」 room. A repository with nothing running has a dark floor.
+- A lit room has a worker at work. A red lamp means something waits on the owner. The lobby has the mailbox and the postman.
+- The right column lists 「等你」 with one row per item, the same rows as Home.
+- The header shows 「等你 3」, 「在忙 6」, 「卡住 1」 and the read time.
+- Each room shows its name; the first room of a floor also shows the repository. A press on a room opens it when the room has a view.
+
+### 7.2 Room (one parent)
+
+- Room scene 576×360 px, drawn at integer scale. Characters are about 26×30 px.
+- **Desks.** One desk per assignment, each with a visible name tag («Codex #4350»). The worker at the desk shows its state:
+  - working: types, the monitor is lit;
+  - waits on the owner: holds up a 「?」 sign;
+  - stuck: smoke over the desk and the bug sprite;
+  - just woken: a yellow lamp.
+- **Orchestrator.** Its own desk with a headset. When it replies, a letter goes to the mailbox and the postman carries it to the worker.
+- **Gatekeeper.** Comes in only to sign a new plan, stamps it, and leaves.
+- **Red phone.** An authorization waits. Its inspector says where to type the owner's words.
+- **Acceptance bench and batch.** The donkey carries the accepted batch («这一批已验收 2 个，还能驮 4 个»).
+- **Door.** The boss (the owner) stands at the door with the count of waits.
+- **Boss commands.** 「大棒」, 「萝卜」, 「排雷」, 「收放」 send an ordinary message to the orchestrator through the mailbox.
+- **Inspector.** A press on any desk or object opens a side panel: title, what it does now, the plan checklist (for a worker), facts as label and value rows, and one action (「打开对话」 or 「打开总控窗口」). A question shows its choices in place.
+
+### 7.3 Cast
+
+Characters are original drawings. They do not copy any vendor logo or mascot.
+
+| Family | Look |
+| --- | --- |
+| Claude | A brown potato with spud spots, big eyes with a highlight, pink blush, stubby hands. The orchestrator wears a headset |
+| Codex | A robot with a screen head that shows `>_` |
+| Pi | Stacked colour blocks: salmon head, blue and yellow body |
+| Antigravity (agy) | A cream tabby cat with big eyes and pink blush, seated at a desk; standing with the stamp as gatekeeper |
+| Owner | The carrot-head boss in a suit |
+| Postman | `buddy-reading` |
+
+Each worker also has a letter tile in its family colour for lists (C, Cx, Pi, ag).
+
+### 7.4 Motion
+
+Frames step on a fixed clock (250 ms in a room, 400 ms in the building). Reduced motion pins every scene to frame 0 and shows end states.
+
+## 8. Cards
+
+Cards come from rh data; the agent gives data only (PRD «Cards»). The card data format is `src/core/board/cards`.
+
+| Component | Where | What the owner sees |
+| --- | --- | --- |
+| `DecisionPrompt` | Home 等你, conversation, room inspector | The question and its choices. An answer pauses nothing else. For I1, I2, wider scope, release or deployment the service refuses a card answer and the card points to the orchestrator pane |
+| `PermissionGate` | Home 等你, conversation | The item and its state. One action opens the orchestrator pane. No approve button |
+| `PlanReview` | Home 等你, conversation | Only the difference from the last version: 加, 挪, 放. The gatekeeper receipt state |
+| `InlineTextDiff` | Conversation, worker thread | The changed lines only. The full diff opens on the PR |
+| `ArtifactCard` | Conversation, 作品 list | Title, version, 「打开」, 「经 PR 发布」 |
+| `StatCards` | Home numbers | Four numbers at most |
+| `ApprovalQueue` pattern | Home 等你 | Oldest first, one action per row |
+| `ParallelAgents` pattern | Home repository card, thread list | One row per worker: state and 「最近在做」 |
+| `Thinking`, `ToolCall`, `StatusPill` | Conversation | Thinking and tool calls folded by default |
+
+## 9. Environment
+
+Data: the setup snapshot (`SetupSnapshotV2`), runtime detection, seats and the worktree topology. The page is one column of sections with the environment chat drawer at the right.
+
+1. **Header.** 「本机 agent 工作环境」, the time of the last check, 「重新检查」, and the drawer toggle (「环境对话」 / 「收起对话」). One sentence: 「3 项要修，1 项已经交给 agent」.
+2. **要修的.** One row per problem: what is wrong and what it means to the owner, in plain words. The one action is 「让 agent 修」. It opens the drawer with the message filled in. A fixed row shows 「已修好」 and when.
+3. **运行时.** One card per host CLI (Claude CLI, Codex CLI, Pi, Antigravity): state badge, sign-in state and version on separate lines, how it wakes and how fast, how it reads mail, MCP state in words. Two actions (for example 「重新登录」, 「打开配置」).
+4. **席位与模型.** Orchestrator, workers, gatekeeper, each in one line. A note that a change applies to new seats only.
+5. **技能、hooks 和通知.** One row each with a status dot.
+6. **可回收.** One line: the size, what it is, and a command to copy. A clean needs the selected ids and their digest (`rh worktrees clean --ids … --expected-digest …`), so the page offers `rh worktrees list` until the model carries that complete command.
+
+### Environment chat drawer
+
+- A right-side drawer, sticky, with its own scrolling message list and the input fixed at the bottom.
+- Title 「环境对话」 and 「只整理本机配置，不写代码」.
+- The chat runs a restricted `claude` subprocess with zero built-in tools and only the rh configuration tools (PRD «OAR replacement»).
+- A prefilled message shows 「帮你填好了，看一眼再发」. Nothing is sent until the owner presses 「发送」. A draft that the owner edited stays when they ask about another problem.
+- A reply shows folded tool calls (tool name and the `~` path it changed), the reply, and the recheck badge (「复查通过」 or 「还没修好」).
+
+## 10. Data interfaces for the static views
+
+The static views in this change render from small view models. Each live source maps into one model later. The views never read the network.
+
+| View model | File | Live source | Fields the live source does not give yet |
+| --- | --- | --- | --- |
+| `HomeView` | `desktop/app/features/home/home-view.ts` | `BbsHomeV1` (B2) | Per-repository "doing" line, worker tiles, running-worker count (the BBS counts active seats), stuck count, merged-today count, question choices, wait ages |
+| `OfficeView` | `desktop/app/features/board/office-view.ts` | `BbsHomeV1` and the parent board | Per-desk worker family and plan, mailbox lines |
+| `EnvironmentView` | `desktop/app/features/environment/environment-view.ts` | `SetupSnapshotV2`, runtime detection, seats | Wake method and latency per host (from the A0 host matrix) |
+| Conversation | #4358 | Host session logs and mailbox | All; not in this change |
+
+`homeViewFromBbs` maps what the BBS gives today and leaves the rest empty. An empty field is not drawn. It is never filled with a guess. A total is known only when every repository on the page is fresh and measured its own count; otherwise the total is unknown and the status sentence says so. A repository is idle only when its waits and its work are both measured as zero; unmeasured counts show 「还没报上来」.
+
+The building picture in this change is drawn for the sample (six floors). A live building needs floors drawn from data; until then the room scene and the queue carry the live facts.
+
+## 11. Visual system
+
+- **Color, type, radii, spacing.** `desktop/DESIGN.md` §1–§3 (Paper and Ink). Carrot (`rh-accent`) marks only what waits on the owner. Family colors mark identity, never state.
+- **Worker tiles.** Until the design system adds family tokens, the tiles take the status tints: Claude `warning-tint`, Codex `info-tint`, Pi `danger-tint`, agy `secondary`. They mark identity only.
+- **Motion.** `desktop/DESIGN.md` §5. Numbers do not animate.
+
+### Anti-patterns
+
+- A label or legend that explains the screen (R1).
+- Implementation words in the UI (R2).
+- An approve, merge or deploy button anywhere (R7).
+- A process log where a result is enough (R3).
+- Zero or an empty list when a read failed.
+- A blurred or scaled pixel sprite (R6).
+- A vendor logo or mascot as a worker.
+
+## 12. Differences between the canvas and the code
+
+| # | Canvas | Code today | Plan |
+| --- | --- | --- | --- |
+| V1 | Sidebar has 对话 and no 作品 page | `WORKSPACES` has `pages` and no `chat` (`desktop/app/api/location.ts`) | #4358 adds `chat` and moves pages into its right pane |
+| V2 | Repository list in the sidebar | Repository switch in the title bar (`RepositorySwitcher.tsx`) | Move with #4358, so the shell changes once |
+| V3 | Home repository card shows worker tiles and a doing line | `BbsHomeV1` has counts only | Extend the BBS projection; until then the card shows counts |
+| V4 | Office room shows per-desk plans | Parent board has no plan per assignment | Read from the worker thread (#4358) |
+| V5 | Environment runtime card shows wake method and latency | Setup snapshot has no wake data | Take from the A0 host matrix (#4350) |
+| V6 | Advisor dialog and boss confirm on the old office boards | Advisor is removed in #4357 | Boss commands become ordinary mailbox messages |
+
+## 13. Acceptance scenarios
+
+Scenario id format: `UX-console-v3-<page>-<P|N|F><n>`. P is positive, N is a non-goal, F is an authority failure.
+
+- **UX-console-v3-HOME-P1.** Given a BBS read with two waits, when Home opens, then the waits show oldest first and each row has exactly one action.
+- **UX-console-v3-HOME-P2.** Given an open ordinary question, when the owner presses a choice, then the row says 「已答「<choice>」」 and no other row changes.
+- **UX-console-v3-HOME-N1.** Given an authorization wait, then the row has 「打开总控窗口」 and no approve or merge button.
+- **UX-console-v3-HOME-F1.** Given a failed or stale BBS read, then Home says 「过期」 or why the read failed and shows no zero counts.
+- **UX-console-v3-OFFICE-P1.** Given three repositories with one active parent each, when Progress opens, then the building has three lit rooms on three floors and one red lamp per waiting room.
+- **UX-console-v3-OFFICE-P2.** Given a worker that waits on a question, when the owner presses its desk, then the inspector shows the question with its choices and the plan checklist.
+- **UX-console-v3-OFFICE-N1.** The office shows no fact that the inspector or Home does not also say in words.
+- **UX-console-v3-ENV-P1.** Given a setup problem, when the owner presses 「让 agent 修」, then the drawer opens with the message filled in and nothing is sent.
+- **UX-console-v3-ENV-N1.** The environment chat has no tool that writes a code repository.
+- **UX-console-v3-CHAT-P1.** Given a worker report that quotes thread #N, when the owner presses the quote, then the right pane opens thread #N with 「最近在做」 and the plan at the top.
+- **UX-console-v3-CHAT-N1.** The conversation input never counts as the owner's own words for merge, I1, I2, wider scope, release or deployment.
+- **UX-console-v3-ALL-N1.** No screen shows the words in R2.
+
+## 14. Open items
+
+1. The family colour tokens for Pi and agy (§11).
+2. Whether the BBS projection or the Operator read adds the per-repository "doing" line and worker tiles (V3).
+3. The order of shell changes V1 and V2 inside #4358.
