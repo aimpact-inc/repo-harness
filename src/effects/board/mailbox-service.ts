@@ -406,13 +406,11 @@ function listMessages(store: MailboxStore, binding: MailboxCallerBinding, reques
 function messageSenderRef(store: MailboxStore, message: MailboxMessageRecord) {
   const sender = store.findSeatByAssignmentId(message.sender_assignment_id);
   if (sender === null) throw new MailboxServiceError('mail_service_error');
-  // A restarted sender has a new assignment at the same logical seat address.
-  const current = store.findActiveAssignment(sender.repository_id, sender.thread_id, sender.role);
   return {
     repository_id: sender.repository_id,
     thread_id: sender.thread_id,
     role: sender.role,
-    assignment_id: current === null ? sender.assignment_id : current.assignment_id,
+    assignment_id: sender.assignment_id,
   };
 }
 

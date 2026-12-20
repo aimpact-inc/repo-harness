@@ -59,7 +59,7 @@ export interface AskQuestionActionV1 {
 /** The three mailbox state layers that a question owns: message, wake and business action. */
 export interface AskQuestionLayersV1 {
   readonly message: { readonly message_id: string; readonly state: MailboxMessageState };
-  readonly wake: { readonly wake_id: string; readonly state: MailboxWakeState };
+  readonly wake: { readonly wake_id: string; readonly state: MailboxWakeState; readonly submission_unknown?: true };
   readonly actions: readonly AskQuestionActionV1[];
 }
 
@@ -301,7 +301,7 @@ export type AskQuestionMessageObservationV1 =
   | { readonly status: 'unknown' };
 
 export type AskQuestionWakeObservationV1 =
-  | { readonly status: 'observed'; readonly state: MailboxWakeState }
+  | { readonly status: 'observed'; readonly state: MailboxWakeState; readonly wake_id?: string; readonly submission_unknown?: true }
   | { readonly status: 'absent' }
   | { readonly status: 'unknown' };
 
@@ -321,13 +321,47 @@ export interface AskQuestionRecoveryPlanV1 {
   readonly effects: readonly AskQuestionRecoveryEffectV1[];
 }
 
-function observedMessageState(observation: AskQuestionMessageObservationV1): MailboxMessageState | null {
-  return observation.status === 'observed' ? observation.state : null;
+export function observeAskQuestionWake(
+  current: AskQuestionLayersV1['wake'],
+  wake: AskQuestionWakeObservationV1,
+): AskQuestionLayersV1['wake'] {
+  if (wake.status !== 'observed') return current;
+  return Object.freeze({
+    wake_id: wake.wake_id ?? current.wake_id,
+    state: wake.state,
+    ...(wake.submission_unknown ? { submission_unknown: true as const } : {}),
+  });
 }
 
-function evidenceCompleted(evidence: AskQuestionActionEvidenceV1 | undefined): MailboxActionState | null {
-  if (evidence === undefined || evidence.result === 'unknown') return null;
-  return evidence.result === 'completed' ? 'completed' : 'pending';
+function mailboxActionResult(
+  kind: AskQuestionActionKindV1,
+  message: AskQuestionMessageObservationV1,
+): AskQuestionEvidenceResultV1 {
+  if (message.status === 'unknown') return 'unknown';
+  if (message.status === 'absent') return kind === 'send_question' ? 'not_run' : 'unknown';
+  if (kind === 'send_question') return 'completed';
+  return message.state === 'superseded' || message.state === 'processed' ? 'completed' : 'not_run';
+}
+
+/** Project confirmed delivery without issuing work or moving to a successor message. */
+export function observeAskQuestionDelivery(
+  question: AskQuestionV1,
+  message: AskQuestionMessageObservationV1,
+  wake: AskQuestionWakeObservationV1,
+): AskQuestionV1 {
+  if (message.status !== 'observed') return question;
+  const layers = question.layers;
+  return Object.freeze({
+    ...question,
+    layers: Object.freeze({
+      message: Object.freeze({ ...layers.message, state: message.state }),
+      wake: observeAskQuestionWake(layers.wake, wake),
+      actions: Object.freeze(layers.actions.map(action =>
+        mailboxActionResult(action.kind, message) === 'completed'
+          ? Object.freeze({ ...action, state: 'completed' as const })
+          : action)),
+    }),
+  });
 }
 
 /**
@@ -344,7 +378,8 @@ export function planAskQuestionRecovery(
     kind: AskQuestionActionKindV1;
     state: MailboxActionState;
   }
-  const actions: MutableAction[] = question.layers.actions
+  const observed = observeAskQuestionDelivery(question, observation.message, observation.wake);
+  const actions: MutableAction[] = observed.layers.actions
     .filter(action => question.void_refusal === null || action.kind !== 'void_request')
     .map(action => ({
       action_id: action.action_id,
@@ -356,50 +391,33 @@ export function planAskQuestionRecovery(
   }
 
   for (const action of actions) {
+    const result = observation.action_evidence[action.action_id]?.result ?? mailboxActionResult(action.kind, observation.message);
     if (action.state === 'running') {
       action.state = nextMailboxActionState(action.state, 'unconfirmed') ?? 'outcome_unknown';
     }
-    if (action.state === 'pending' && observation.message.status === 'unknown'
-      && observation.action_evidence[action.action_id]?.result === 'completed') {
-      action.state = 'completed';
-    }
-    if (action.state === 'outcome_unknown') {
-      const next = evidenceCompleted(observation.action_evidence[action.action_id]);
-      if (next !== null) action.state = next;
-    }
+    if (result === 'completed') action.state = 'completed';
+    else if (action.state === 'outcome_unknown' && result === 'not_run') action.state = 'pending';
   }
 
   const findAction = (kind: AskQuestionActionKindV1): MutableAction | undefined => actions.find(action => action.kind === kind);
-  const setAction = (action: MutableAction, state: MailboxActionState): void => {
-    action.state = state;
-  };
   const effects: AskQuestionRecoveryEffectV1[] = [];
   const messageStatus = observation.message.status;
-  const messageState = observedMessageState(observation.message);
   const knownAbsent = messageStatus === 'absent';
   const knownObserved = messageStatus === 'observed';
   const answered = question.state === 'answered';
-  let message = messageState === null
-    ? question.layers.message
-    : Object.freeze({ ...question.layers.message, state: messageState });
-  let wake = observation.wake.status === 'observed'
-    ? Object.freeze({ ...question.layers.wake, state: observation.wake.state })
-    : question.layers.wake;
+  let { message, wake } = observed.layers;
 
   const send = findAction('send_question');
-  if (send !== undefined) {
-    if (answered) {
-      setAction(send, 'completed');
-    } else if (send.state !== 'outcome_unknown' && (knownAbsent || messageState === 'superseded')) {
-      if (messageState === 'superseded') {
+  if (!answered && send !== undefined && !wake.submission_unknown) {
+    const superseded = knownObserved && message.state === 'superseded';
+    if (send.state !== 'outcome_unknown' && (knownAbsent || superseded)) {
+      if (superseded) {
         // The mailbox retains the old ID. Each terminal delivery has one deterministic successor.
         const successor = sha256Hex(message.message_id);
         message = Object.freeze({ message_id: `ask-retry:${successor}`, state: 'queued' });
         wake = Object.freeze({ wake_id: `ask-wake-retry:${successor}`, state: 'pending' });
       }
-      setAction(send, 'pending');
-    } else if (knownObserved && send.state !== 'outcome_unknown') {
-      setAction(send, 'completed');
+      send.state = 'pending';
     }
     if (send.state === 'pending'
       && (messageStatus !== 'unknown' || observation.action_evidence[send.action_id]?.result === 'not_run')) {
@@ -414,9 +432,7 @@ export function planAskQuestionRecovery(
 
   const voidAction = findAction('void_request');
   if (voidAction !== undefined && answered && question.void_refusal === null) {
-    if (knownAbsent || (knownObserved && (messageState === 'superseded' || messageState === 'processed'))) {
-      setAction(voidAction, 'completed');
-    } else if (voidAction.state === 'pending'
+    if (voidAction.state === 'pending'
       && (knownObserved || observation.action_evidence[voidAction.action_id]?.result === 'not_run')) {
       effects.push(Object.freeze({
         kind: 'void_request',
@@ -433,11 +449,12 @@ export function planAskQuestionRecovery(
     && observation.message.state === 'queued'
     && observation.wake.status === 'observed'
     && observation.wake.state !== 'sent'
+    && !wake.submission_unknown
   ) {
     effects.push(Object.freeze({
       kind: 'recheck_wake',
       question_id: question.question_id,
-      wake_id: question.layers.wake.wake_id,
+      wake_id: wake.wake_id,
     }));
   }
 

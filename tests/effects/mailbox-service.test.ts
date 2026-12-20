@@ -15,7 +15,7 @@ import { MAILBOX_BUSY_TIMEOUT_MS, MAILBOX_SCHEMA_VERSION } from '../../src/effec
 
 const ROOT = resolve(import.meta.dir, '../..');
 const DAEMON_SCRIPT = join(ROOT, 'src/effects/board/mailbox-daemon.ts');
-const SERVE_ARGV: readonly string[] = [join(ROOT, 'src/cli/index.ts'), 'mail', 'serve'];
+const SUPERVISOR_ARGV: readonly string[] = [join(ROOT, 'src/cli/index.ts'), 'board', 'supervisor'];
 
 interface WireResponse {
   readonly ok: boolean;
@@ -287,12 +287,14 @@ describe('mailbox Supervisor daemon', () => {
     await rpcOk<DeliverySnapshot>(paths.socketPath, daemon.supervisorKey(), { op: 'read_delivery' });
   });
 
-  test('rh mail serve owns the home alone, refuses a second one, and stops cleanly', async () => {
-    const daemon = makeDaemon(SERVE_ARGV);
+  test('rh board supervisor owns the home alone, refuses a second one, and stops cleanly', async () => {
+    const daemon = makeDaemon(SUPERVISOR_ARGV);
     await daemon.start();
     const paths = mailboxServicePaths(daemon.env);
     const firstKey = daemon.supervisorKey();
-    const second = await runSecondDaemon(daemon.env, SERVE_ARGV);
+    const override = await runSecondDaemon(daemon.env, [...SUPERVISOR_ARGV, '--wake-options', '{}']);
+    expect(override).toEqual({ code: 1, output: "error: unknown option '--wake-options'\n" });
+    const second = await runSecondDaemon(daemon.env, SUPERVISOR_ARGV);
     expect(second).toEqual({ code: 1, output: 'mailbox_daemon_running\n' });
     await rpcOk(paths.socketPath, firstKey, {
       op: 'register_assignment', repository_id: 'repo', thread_id: 'thread', role: 'worker', session_id: 'session',
@@ -1833,35 +1835,44 @@ describe('mailbox Supervisor wake dispatcher', () => {
     expect(countHc(fakes.hcLog, 'send')).toBe(1);
   }, 12_000);
 
-  test('accepts a restarted sender at the same logical seat address for supersede and inspect', async () => {
+  test('a sender keeps inspect and supersede across an in-place session change, and a redispatch of its seat gets neither', async () => {
     const daemon = makeDaemon();
     await daemon.start();
     const paths = mailboxServicePaths(daemon.env);
     const supervisor = daemon.supervisorKey();
-    const oldWorker = await register(paths.socketPath, supervisor, {
+    const worker = await register(paths.socketPath, supervisor, {
       repository_id: 'repo', thread_id: 'issue:45', role: 'worker', session_id: 'worker-session-1',
     });
-    const orchestrator = await register(paths.socketPath, supervisor, {
+    await register(paths.socketPath, supervisor, {
       repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orch-session',
     });
-    const sent = await rpc(paths.socketPath, oldWorker.key, {
-      op: 'send', message_id: 'sender-restarted-mail',
-      recipient: { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' },
-      purpose: 'report', body: 'before restart',
+    for (const messageId of ['sender-voided', 'sender-kept']) {
+      await rpcOk<MessageRecord>(paths.socketPath, worker.key, {
+        op: 'send', message_id: messageId,
+        recipient: { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' },
+        purpose: 'report', body: messageId,
+      });
+    }
+
+    const rebound = await rpcOk<Pick<Registered, 'assignment'>>(paths.socketPath, worker.key, {
+      op: 'bind_session', session_id: 'worker-session-2', source: 'clear',
     });
-    expect(sent.ok).toBe(true);
-    const newWorker = await register(paths.socketPath, supervisor, {
-      repository_id: 'repo', thread_id: 'issue:45', role: 'worker', session_id: 'worker-session-2',
+    expect(rebound.assignment).toMatchObject({ assignment_id: worker.assignment.assignment_id, session_id: 'worker-session-2' });
+    expect(await rpcOk<unknown>(paths.socketPath, worker.key, { op: 'inspect_message', message_id: 'sender-voided' }))
+      .toEqual({ exists: true, state: 'queued' });
+    expect((await rpcOk<MessageRecord>(paths.socketPath, worker.key, { op: 'supersede_message', message_id: 'sender-voided' })).state)
+      .toBe('superseded');
+
+    const redispatched = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: 'issue:45', role: 'worker', session_id: 'worker-session-3',
     });
-    expect(newWorker.assignment.assignment_id).not.toBe(oldWorker.assignment.assignment_id);
-    const inspected = await rpcOk<{ exists: boolean; state: string | null }>(paths.socketPath, newWorker.key, {
-      op: 'inspect_message', message_id: 'sender-restarted-mail',
-    });
-    expect(inspected).toEqual({ exists: true, state: 'queued' });
-    const superseded = await rpcOk<{ message_id: string; state: string }>(paths.socketPath, newWorker.key, {
-      op: 'supersede_message', message_id: 'sender-restarted-mail',
-    });
-    expect(superseded.state).toBe('superseded');
+    expect(redispatched.assignment.assignment_id).not.toBe(worker.assignment.assignment_id);
+    for (const op of ['inspect_message', 'supersede_message']) {
+      expect(await rpc(paths.socketPath, redispatched.key, { op, message_id: 'sender-kept' }))
+        .toMatchObject({ ok: false, error: 'mail_scope_denied' });
+    }
+    expect(await rpcOk<unknown>(paths.socketPath, supervisor, { op: 'inspect_message', message_id: 'sender-kept' }))
+      .toEqual({ exists: true, state: 'queued' });
   });
 });
 
