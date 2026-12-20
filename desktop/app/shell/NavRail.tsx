@@ -33,6 +33,7 @@ const WORKSPACE_LABEL_KEY: Readonly<Record<Workspace, OperatorMessageKey>> = {
   home: "nav.home",
   board: "nav.board",
   docs: "nav.docs",
+  pages: "nav.pages",
   environment: "nav.environment",
   architecture: "nav.architecture",
 };
@@ -41,6 +42,7 @@ const WORKSPACE_ICON: Readonly<Record<Workspace, IconName>> = {
   home: "house",
   board: "square-kanban",
   docs: "book-open",
+  pages: "file-text",
   environment: "wrench",
   architecture: "network",
 };

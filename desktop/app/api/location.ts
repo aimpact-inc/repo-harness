@@ -1,11 +1,12 @@
 export const CAPABILITY_ID = /^capability\.[a-z0-9-]+(\.[a-z0-9-]+)+$/u;
 
-/** The sidebar's five pages, in sidebar order, without groups. */
+/** The sidebar's six pages, in sidebar order, without groups. */
 export const WORKSPACES = [
   { id: "home" },
   { id: "board" },
   { id: "architecture" },
   { id: "docs" },
+  { id: "pages" },
   { id: "environment" },
 ] as const;
 
@@ -129,6 +130,12 @@ export function parseWorkspaceLocation(fragment: string): WorkspaceLocation {
       ? DEFAULT_LOCATION
       : { workspace: "docs", module: null, item: segments.join("/") };
   }
+  if (name === "pages") {
+    if (parameter === undefined) return { workspace: "pages", module: null, item: null };
+    if (rest.length > 0) return DEFAULT_LOCATION;
+    const item = decodeItem(parameter);
+    return item === null ? DEFAULT_LOCATION : { workspace: "pages", module: null, item };
+  }
   if (name === "board") {
     if (parameter === undefined) return boardHomeLocation("list");
     if (parameter === OFFICE_SEGMENT && rest.length === 0) return boardHomeLocation("office");
@@ -157,6 +164,7 @@ export function workspaceFragment({ workspace, module, item }: WorkspaceLocation
   if (workspace === "docs" && item !== null) {
     return `docs/${item.split("/").map(encodeURIComponent).join("/")}`;
   }
+  if (workspace === "pages" && item !== null) return `pages/${encodeURIComponent(item)}`;
   return workspace;
 }
 

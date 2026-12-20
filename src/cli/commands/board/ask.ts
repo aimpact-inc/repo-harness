@@ -15,6 +15,7 @@ import {
   type OpenAskQuestionInputV1,
 } from '../../../effects/board/attention-inbox/ask-question';
 import { declareCommandEnvironment } from '../../installer/command-environment';
+import { renderCardText } from '../../../core/board/cards';
 
 export interface AskCommandDeps {
   readonly env?: NodeJS.ProcessEnv;
@@ -56,21 +57,6 @@ function parseBoundary(value: string): QuestionBoundaryV1 {
   return value;
 }
 
-function renderQuestionText(question: ReturnType<typeof openAskQuestion>): string {
-  const card = questionCard(question);
-  const choices = card.choices.length === 0
-    ? '(no card choices)'
-    : card.choices.map(choice => `${choice.id}=${choice.label}`).join(', ');
-  return [
-    `Question ID: ${question.question_id}`,
-    `Question: ${question.question}`,
-    `Boundary: ${question.boundary}`,
-    `Choices: ${choices}`,
-    `Answer line: ${question.question_id} <answer>`,
-    'The orchestrator has the question. End this turn and wait for the owner answer.',
-  ].join('\n');
-}
-
 export function buildAskCommand(deps: AskCommandDeps = {}): Command {
   const env = deps.env ?? process.env;
   const stdout = deps.stdout ?? ((line: string) => console.log(line));
@@ -105,7 +91,7 @@ export function buildAskCommand(deps: AskCommandDeps = {}): Command {
         });
         stdout(options.json === true
           ? JSON.stringify({ question, card: questionCard(question) })
-          : renderQuestionText(question));
+          : `${renderCardText(questionCard(question))}\nThe orchestrator has the question. End this turn and wait for the owner answer.`);
       } catch (error) {
         if (error instanceof AskQuestionError) {
           stderr(`rh ask: ${error.code}: ${error.message}`);
