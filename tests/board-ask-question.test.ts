@@ -215,7 +215,7 @@ function fakeMailbox(): FakeMailbox {
       return { status: 'ok', message_state: 'acknowledged' };
     },
     callerThread() {
-      return { status: 'ok', repository_id: '42', thread_id: 'issue:9' };
+      return { status: 'ok', repository_id: '42', thread_id: 'issue:9', role: 'worker' };
     },
     inspect() {
       return state.message;
@@ -756,13 +756,14 @@ describe('ask question crash recovery', () => {
       env, mailbox, repository_id: '42', question_id: 'q-late', boundary: 'ordinary', question: 'Which path?',
     });
     mailbox.message = { status: 'observed', state: 'superseded' };
+    const wake = fakeWake();
     const outcome = recoverAskQuestions({
-      env, mailbox: {
+      env, wake, mailbox: {
         ...mailbox,
         send(input) {
           mailbox.send(input);
           // The recipient changes again before the first replacement's reply arrives.
-          recoverAskQuestions({ env, mailbox });
+          recoverAskQuestions({ env, mailbox, wake });
           return { status: 'ok', message_state: 'superseded' };
         },
       },
@@ -1053,7 +1054,7 @@ describe('production mailbox port', () => {
     const { socketPath, supervisorKeyPath } = mailboxServicePaths(env);
     const supervisor = readFileSync(supervisorKeyPath, 'utf8').trim();
     const recipient = { repository_id: 'repo', role: 'orchestrator', thread_id: ORCHESTRATOR_THREAD_ID };
-    await rpcOk(socketPath, supervisor, { op: 'register_assignment', ...recipient, host: 'codex' });
+    const orchestrator = await rpcOk(socketPath, supervisor, { op: 'register_assignment', ...recipient, host: 'codex' });
     const worker = await rpcOk(socketPath, supervisor, {
       op: 'register_assignment', repository_id: 'repo', role: 'worker', thread_id: 'issue:9', session_id: 'worker',
     });
@@ -1067,18 +1068,39 @@ describe('production mailbox port', () => {
     });
     expect(() => ask('conflict')).toThrow(AskQuestionError);
     ask('actual');
+    expect(() => openAskQuestion({
+      env, question_id: 'lost', question: 'Which path?', repository_id: 'repo', boundary: 'ordinary',
+      mailbox: { ...mailbox, send: () => ({ status: 'unknown', error: 'mailbox_client_timeout' }) },
+    })).toThrow(AskQuestionError);
+    await rpcOk(socketPath, String(worker.key), {
+      op: 'send', message_id: 'ask:lost', recipient, purpose: 'report', body: 'Another report',
+    });
     const [conflict] = await waitForQuestions(env, questions => questions[1]?.layers.wake.state === 'unavailable');
     expect(conflict?.layers.actions[0]?.state).toBe('pending');
     expect(conflict?.layers.wake.state).toBe('pending');
+    const recovered = recoverAskQuestions({ env, mailbox, question_ids: ['conflict', 'lost'] });
+    expect(recovered.map(item => item.applied)).toEqual([[], []]);
+    expect(recovered.map(item => item.question.layers.actions[0]?.state)).toEqual(['pending', 'outcome_unknown']);
+    expect(recovered.every(item => item.question.layers.message.recovery === 'pending_report_match')).toBe(true);
+    expect(recovered.every(item => item.question.layers.wake.state === 'pending')).toBe(true);
+    const answer = { env, thread_id: 'issue:9', answer: 'yes' };
+    const workerAnswer = answerAskQuestionInPane({ ...answer, mailbox, question_id: 'lost', seat_role: 'worker' });
+    expect(workerAnswer.voided).toBe(false);
+    takeSeatMailboxKey({ [SEAT_MAILBOX_KEY_ENV]: String(orchestrator.key) });
+    const ownerAnswer = answerAskQuestionInPane({
+      ...answer, mailbox: mailboxClientAskQuestionPort(env), question_id: 'conflict', seat_role: 'orchestrator',
+    });
+    expect(ownerAnswer.voided).toBe(false);
+    expect((await rpcOk(socketPath, String(orchestrator.key), { op: 'list_inbox' })).messages).toHaveLength(3);
   });
 
   test('an unknown wake survives redispatch and restart without a second submission or a replacement report', async () => {
     const daemon = makeDaemon();
-    await daemon.start();
+    await daemon.start(60_000);
     const { env } = daemon;
     const { socketPath, supervisorKeyPath } = mailboxServicePaths(env);
     const supervisor = readFileSync(supervisorKeyPath, 'utf8').trim();
-    const register = (session_id: string) => rpcOk(socketPath, supervisor, {
+    const register = (session_id: string) => rpcOk(socketPath, readFileSync(supervisorKeyPath, 'utf8').trim(), {
       op: 'register_assignment', repository_id: 'repo', role: 'orchestrator', thread_id: ORCHESTRATOR_THREAD_ID,
       session_id, host: 'pi',
     });
@@ -1091,21 +1113,88 @@ describe('production mailbox port', () => {
     const question = openAskQuestion({
       env, mailbox, repository_id: 'repo', question_id: 'uncertain', question: 'Which path?', boundary: 'ordinary',
     });
+    await daemon.stop();
+    await daemon.start(60_000);
     const [pending] = await waitForQuestions(env, questions => questions[0]?.layers.wake.wake_id !== question.layers.wake.wake_id);
     const wake_id = pending!.layers.wake.wake_id;
+    // Claim extends the existing wake before the dispatcher's next projection.
+    for (const question_id of ['middle', 'last']) {
+      openAskQuestion({ env, mailbox, repository_id: 'repo', question_id, question: 'Which path?', boundary: 'ordinary' });
+    }
+    expect(readAskQuestionStore(env).store.questions.map(q => q.layers.wake.wake_id === wake_id)).toEqual([true, false, false]);
     expect(await rpcOk(socketPath, String(original.key), { op: 'claim_wake' })).toMatchObject({ wake_id });
     await rpcOk(socketPath, String(original.key), { op: 'report_wake_submission', wake_id, outcome: 'unknown' });
     const replacement = await register('replacement');
+    const beforeProjection = recoverAskQuestions({ env, mailbox });
+    expect(beforeProjection.every(item => item.question.layers.message.recovery === 'pending_supervisor_check')).toBe(true);
+    expect(beforeProjection.flatMap(item => item.applied)).toEqual([]);
     await daemon.stop();
     await daemon.start();
-    const [stored] = await waitForQuestions(env, questions => questions[0]?.layers.message.state === 'superseded');
+    const batch = await waitForQuestions(env, questions => questions.every(item => item.layers.wake.submission_unknown));
+    const [stored] = batch;
+    expect(batch.every(item => item.layers.message.state === 'superseded')).toBe(true);
+    expect(batch.map(item => item.layers.wake.wake_id)).toEqual([wake_id, wake_id, wake_id]);
     expect(stored?.layers.wake).toEqual({ wake_id, state: 'pending', submission_unknown: true });
     expect(stored?.layers.message.message_id).toBe(question.layers.message.message_id);
     expect(recoverAskQuestions({ env, mailbox })[0]?.applied).toEqual([]);
+    expect(readAskQuestionStore(env).store.questions.every(item => item.layers.message.recovery === 'pending_wake_confirmation')).toBe(true);
     const delivery = await rpcOk(socketPath, readFileSync(supervisorKeyPath, 'utf8').trim(), { op: 'read_delivery' });
     expect(delivery.wakes).toEqual([expect.objectContaining({ wake_id, submission: 'unknown', attempts: 1 })]);
     expect(delivery.slots).toEqual([expect.objectContaining({ wake_id })]);
     expect((await rpcOk(socketPath, String(replacement.key), { op: 'list_inbox' })).messages).toEqual([]);
+  });
+
+  test.each(['worker', 'orchestrator'])('both seats change, %s first, and only the new worker sends the successor', async first => {
+    const daemon = makeDaemon();
+    await daemon.start(60_000);
+    const { env } = daemon;
+    const { socketPath, supervisorKeyPath } = mailboxServicePaths(env);
+    const supervisor = readFileSync(supervisorKeyPath, 'utf8').trim();
+    const register = (role: string, session_id: string, thread_id = role === 'worker' ? 'issue:9' : ORCHESTRATOR_THREAD_ID) =>
+      rpcOk(socketPath, supervisor, { op: 'register_assignment', repository_id: 'repo', thread_id, role, session_id });
+    const bind = (seat: Record<string, unknown>) => {
+      takeSeatMailboxKey({ [SEAT_MAILBOX_KEY_ENV]: String(seat.key) });
+      return mailboxClientAskQuestionPort(env);
+    };
+    const original = await register('orchestrator', 'o1');
+    const worker = await register('worker', 'w1');
+    const question = openAskQuestion({
+      env, mailbox: bind(worker), repository_id: 'repo', question: 'Which path?', boundary: 'ordinary', choices: CHOICES,
+    });
+    const { question_id } = question;
+    const { message_id } = question.layers.message;
+    const report = await rpcOk(socketPath, String(original.key), { op: 'read', message_id });
+    const other = bind(await register('worker', 'other', 'issue:10'));
+    const nextWorker = first === 'worker' ? await register('worker', 'w2') : null;
+    const recipient = await register('orchestrator', 'o2');
+    const sender = nextWorker ?? await register('worker', 'w2');
+    const mailbox = bind(sender);
+    const inbox = async () => (await rpcOk(socketPath, String(recipient.key), { op: 'list_inbox' })).messages;
+    for (const op of ['inspect_message', 'supersede_message']) {
+      expect(await rpc(socketPath, String(sender.key), { op, message_id })).toMatchObject({ ok: false, error: 'mail_scope_denied' });
+    }
+    const [unproven] = recoverAskQuestions({ env, mailbox });
+    expect(unproven?.applied).toEqual([]);
+    expect(unproven?.question.layers.message.recovery).toBe('pending_supervisor_check');
+    await daemon.stop();
+    await daemon.start();
+    await waitForQuestions(env, questions => questions[0]?.layers.message.recovery === 'replacement_ready');
+    expect(recoverAskQuestions({ env, mailbox: other })[0]?.applied).toEqual([]);
+    expect(await inbox()).toEqual([]);
+    const [recovered] = recoverAskQuestions({ env, mailbox });
+    expect(recovered?.applied).toEqual(['send_question']);
+    const successor = recovered!.question.layers.message.message_id;
+    expect(successor).not.toBe(message_id);
+    expect(recoverAskQuestions({ env, mailbox })[0]?.applied).toEqual([]);
+    await daemon.stop();
+    await daemon.start();
+    expect(await inbox()).toEqual([expect.objectContaining({ message_id: successor })]);
+    const delivered = await rpcOk(socketPath, String(recipient.key), { op: 'read', message_id: successor });
+    expect(delivered).toMatchObject({ sender_session_id: 'w2', body: report.body });
+    expect(answerAskQuestionFromCard({ env, mailbox, question_id, choice_id: 'yes' }).voided).toBe(true);
+    const late = answerAskQuestionInPane({ env, mailbox, question_id, seat_role: 'worker', thread_id: 'issue:9', answer: 'no' });
+    expect(late.question.answer?.value).toBe('yes');
+    expect(await inbox()).toEqual([]);
   });
 
   test('a replacement orchestrator receives the same open question once after redispatch', async () => {

@@ -3,6 +3,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'no
 import { dirname, join } from 'node:path';
 import { isRecord } from '../../../core/evidence/is-record';
 import {
+  ASK_DELIVERY_PENDING_REASONS,
   ASK_QUESTION_KIND,
   ASK_QUESTION_PROTOCOL,
   ASK_QUESTION_STORE_KIND,
@@ -53,7 +54,7 @@ export type AskMailboxCallResultV1 =
   | { readonly status: 'unknown'; readonly error: string };
 
 export type AskCallerThreadResultV1 =
-  | { readonly status: 'ok'; readonly repository_id: string; readonly thread_id: string }
+  | { readonly status: 'ok'; readonly repository_id: string; readonly thread_id: string; readonly role?: string }
   | { readonly status: 'explicit_failure'; readonly error: string }
   | { readonly status: 'unknown'; readonly error: string };
 
@@ -127,15 +128,23 @@ function decodeLayers(value: unknown): AskQuestionLayersV1 {
     throw new AskQuestionError('ask_store_invalid', 'question store holds invalid state layers');
   }
   const { message, wake, actions } = value;
+  const recovery = message.recovery;
   if (typeof message.message_id !== 'string'
     || !MESSAGE_STATES.includes(message.state as MailboxMessageState)
+    || (recovery === 'replacement_ready'
+      ? message.state !== 'superseded' || wake.submission_unknown
+      : recovery !== undefined && !ASK_DELIVERY_PENDING_REASONS.some(reason => reason === recovery))
     || typeof wake.wake_id !== 'string'
     || (wake.submission_unknown !== undefined && wake.submission_unknown !== true)
     || !WAKE_STATES.includes(wake.state as MailboxWakeState)) {
     throw new AskQuestionError('ask_store_invalid', 'question store holds invalid message or wake state');
   }
   return Object.freeze({
-    message: Object.freeze({ message_id: message.message_id, state: message.state as MailboxMessageState }),
+    message: Object.freeze({
+      message_id: message.message_id,
+      state: message.state as MailboxMessageState,
+      ...(recovery !== undefined && { recovery: recovery as AskQuestionLayersV1['message']['recovery'] }),
+    }),
     wake: Object.freeze({
       wake_id: wake.wake_id,
       state: wake.state as MailboxWakeState,
@@ -312,7 +321,7 @@ function setMessageState(question: AskQuestionV1, state: MailboxMessageState): A
     ...question,
     layers: Object.freeze({
       ...question.layers,
-      message: Object.freeze({ ...question.layers.message, state }),
+      message: Object.freeze({ message_id: question.layers.message.message_id, state }),
     }),
   });
 }
@@ -337,11 +346,21 @@ function safeMailboxCall(call: () => AskMailboxCallResultV1): AskMailboxCallResu
   }
 }
 
-function safeMailboxInspect(
+function observeForRecovery(
   mailbox: AskQuestionMailboxPortV1,
   question: AskQuestionV1,
 ): AskQuestionMessageObservationV1 {
   try {
+    const message = question.layers.message;
+    if (question.state === 'open' && message.recovery === 'replacement_ready') {
+      // The Supervisor checked the terminal report. A new sender can only act on its own thread.
+      const caller = mailbox.callerThread();
+      if (caller.status !== 'ok' || caller.role !== 'worker'
+        || caller.repository_id !== question.repository_id || caller.thread_id !== question.thread_id) {
+        return { status: 'unknown' };
+      }
+      return { status: 'observed', state: message.state };
+    }
     return mailbox.inspect({ question, message_id: question.layers.message.message_id });
   } catch {
     return { status: 'unknown' };
@@ -641,6 +660,7 @@ function sameQuestionRevision(left: AskQuestionV1, right: AskQuestionV1): boolea
     && left.void_refusal === right.void_refusal
     && left.layers.message.message_id === right.layers.message.message_id
     && left.layers.message.state === right.layers.message.state
+    && left.layers.message.recovery === right.layers.message.recovery
     && left.layers.wake.wake_id === right.layers.wake.wake_id
     && left.layers.wake.state === right.layers.wake.state
     && left.layers.wake.submission_unknown === right.layers.wake.submission_unknown
@@ -658,7 +678,7 @@ function readQuestion(env: NodeJS.ProcessEnv, questionId: string): AskQuestionV1
   return findQuestion(readAskQuestionStore(env).store, questionId);
 }
 
-/** Only the bound sender can advance a superseded delivery to a new report. */
+/** Project delivery proof without sending as a worker or moving to a successor. */
 export function reconcileAskQuestionDeliveries(
   env: NodeJS.ProcessEnv,
   mailbox: Pick<AskQuestionMailboxPortV1, 'inspect'>,
@@ -698,7 +718,7 @@ export function recoverAskQuestions(input: RecoverAskQuestionsInputV1): readonly
     let committed = false;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const latest = readQuestion(env, stored.question_id);
-      const message = safeMailboxInspect(input.mailbox, latest);
+      const message = observeForRecovery(input.mailbox, latest);
       const wake: AskQuestionWakeObservationV1 = input.wake === undefined
         ? { status: 'unknown' }
         : safeWakeInspect(input.wake, latest);
@@ -760,6 +780,12 @@ function isMessageState(value: unknown): value is MailboxMessageState {
   return typeof value === 'string' && MESSAGE_STATES.includes(value as MailboxMessageState);
 }
 
+// An ID-only receipt cannot link an unrelated report to a question. The send or Supervisor must confirm it.
+function confirmedReport(question: AskQuestionV1, messageId: string): boolean {
+  return question.layers.message.message_id === messageId
+    && question.layers.actions.some(action => action.kind === 'send_question' && action.state === 'completed');
+}
+
 /** The bound worker reports to the repository's orchestrator. */
 export function mailboxClientAskQuestionPort(env: NodeJS.ProcessEnv = process.env, options: { readonly timeoutMs?: number } = {}): AskQuestionMailboxPortV1 {
   const key = seatMailboxKey() ?? '';
@@ -794,10 +820,12 @@ export function mailboxClientAskQuestionPort(env: NodeJS.ProcessEnv = process.en
         body,
       });
     },
-    voidRequest({ message_id }) {
+    voidRequest({ question, message_id }) {
+      if (!confirmedReport(question, message_id)) return { status: 'explicit_failure', error: 'pending_report_match' };
       return call({ op: 'supersede_message', message_id });
     },
-    acknowledgeRequest({ message_id }) {
+    acknowledgeRequest({ question, message_id }) {
+      if (!confirmedReport(question, message_id)) return { status: 'explicit_failure', error: 'pending_report_match' };
       const read = call({ op: 'read', message_id });
       return read.status === 'ok' && read.message_state === 'queued' ? call({ op: 'acknowledge', message_id }) : read;
     },
@@ -810,18 +838,25 @@ export function mailboxClientAskQuestionPort(env: NodeJS.ProcessEnv = process.en
           : { status: 'explicit_failure', error: response.error };
       }
       const result = isRecord(response.result) ? response.result : null;
-      if (result === null || typeof result.repository_id !== 'string' || typeof result.thread_id !== 'string') {
+      if (result === null || typeof result.repository_id !== 'string' || typeof result.thread_id !== 'string'
+        || typeof result.role !== 'string') {
         return { status: 'unknown', error: 'mail_response_invalid' };
       }
-      return { status: 'ok', repository_id: result.repository_id, thread_id: result.thread_id };
+      return { status: 'ok', repository_id: result.repository_id, thread_id: result.thread_id, role: result.role };
     },
-    inspect({ message_id }) {
+    inspect({ question, message_id }) {
       if (key === '') return { status: 'unknown' };
       const response = mailboxClientRequest(env, key, { op: 'inspect_message', message_id }, requestOptions);
-      if (!response.ok) return { status: 'unknown' };
+      if (!response.ok) {
+        if (response.error === 'mail_scope_denied' && question.state === 'open' && !question.layers.wake.submission_unknown) {
+          return { status: 'unknown', reason: 'pending_supervisor_check' };
+        }
+        return { status: 'unknown' };
+      }
       const result = isRecord(response.result) ? response.result : {};
       if (result.exists === false) return { status: 'absent' };
       if (result.exists !== true) return { status: 'unknown' };
+      if (!confirmedReport(question, message_id)) return { status: 'unknown', reason: 'pending_report_match' };
       return isMessageState(result.state) ? { status: 'observed', state: result.state } : { status: 'unknown' };
     },
   };
