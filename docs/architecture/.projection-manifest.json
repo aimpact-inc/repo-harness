@@ -5,7 +5,7 @@
   "layoutVersion": "archcontext.docs-layout/v1",
   "generatedFrom": {"codeFactsProvider":"builtin","codeFactsVersion":"builtin-v4"},
   "semanticBaseline": {
-    "modelDigest": "sha256:10f47b4a2ccab362c09866b2c0b9febe330d8cf2c01b2c4664ee567d978e2952",
+    "modelDigest": "sha256:4841bd5a99b13c6a03246a6bfcf5a14de20c346d886cd0526537511909e8a2ea",
     "capabilities": [
       {
         "capabilityId": "capability.organization.board",
@@ -24,7 +24,7 @@
           "component.board.seats-dispatch-core",
           "component.board.seats-dispatch-effects"
         ],
-        "semanticFingerprint": "sha256:426fb7dec1cfa731655756325fa117133ed39c6b316303d7422bd8df8c112188",
+        "semanticFingerprint": "sha256:810c7975a88741786d0909821e25732b1a39f23648f5ff8e9fbd2d92fafcad72",
         "flowProofFingerprint": "sha256:28c6b27a9f195e627f0bbc84cba3ce46eb98d73dc1bca803a8cb694563b34fb5",
         "proofStatus": {
           "p1": "proven",
@@ -38,8 +38,8 @@
           "names": "sha256:97069c6728f6f3d1de38e03a14a61ebe755988d4d61b4d0aba4fbd94fecaa104",
           "ownership": "sha256:f57f69716b842d65b5e926f0dd598a7dfe1193a2df09696f043a382d8ab14564",
           "placement": "sha256:67125791c41212da0f34fc9476a67f37129ea96a2d87ece5b4cf62cd96da2cf5",
-          "relations": "sha256:d38f9d2e543eedfaaf9a84293315105e92b174cf62d52d9d5f4ccf76ee0f97cd",
-          "responsibilities": "sha256:d812098643ae2bd4b46a587e67203cbed57c8a7809e63a2ddd94bdfbb848ae54",
+          "relations": "sha256:b006d14e1eed337626b4a3ef1c9136d87feceec84f4c162e74cd391d1093bd62",
+          "responsibilities": "sha256:1efba8e7569369e6b2f89137ad850b7427f45b6da0cae5923b0f90547b4f0d3f",
           "riskBoundaries": "sha256:50edf3fb2663f61a901cd978cff13b3e1abb56292e155adf642c3327fa221e17"
         },
         "selectorEvidenceDigest": "sha256:05bc31b2dea75530c95548d8ef59e94307ed7b973c3adffc5c0685849dfc264f"
@@ -332,7 +332,7 @@
           "component.hook-adapters.session-lifecycle",
           "component.hook-adapters.session-lifecycle-effects"
         ],
-        "semanticFingerprint": "sha256:b58e45a36fb603331b838a126bfcdab66b18f81f8b69c2103371b574655dd1ab",
+        "semanticFingerprint": "sha256:a08e6d80bc7b5fc717095cc3818f1b1c2dda6273b4cf6cce41268ce03ff95343",
         "flowProofFingerprint": "sha256:fb92607a7ce0410873a0e7b283c4696ff00c3df7b8e88dfb1d98bf27df1b1964",
         "proofStatus": {
           "p1": "proven",
@@ -344,10 +344,10 @@
           "interfaces": "sha256:24263ba1bdc24e554b7b8a4a4d4501104d58fc0b0c36c5aa46e2f8bc2c8d1919",
           "lifecycle": "sha256:3e025a5ef8169e58a6b29695b7715687b621b7d110521c2f2e5dbebe242105d8",
           "names": "sha256:74c1a5743eb99b34735e4c38e1452e684bb081e8a2ae09bc16e5be86425f4c1d",
-          "ownership": "sha256:0601354799ecb77d426693a4a1efbb507349a2df11ffb120de2241e11acf291f",
+          "ownership": "sha256:6b6d8d1e63169363a99f66286a81be56f7f45122164cc402f224cf447f9e7cc3",
           "placement": "sha256:400d0bf2114c2d472edba3fd57a79f6599ddba4bcd32b82ec114c8f00842ea6b",
           "relations": "sha256:4e38db796eca63c973872852203b61d0323dea4663b6c029a390613c582e11cf",
-          "responsibilities": "sha256:c190f76faec9db5753c37af62459f4a30aafe283fd9ca8e162bb55af429471e7",
+          "responsibilities": "sha256:29f4f92475f1536a667948dcbaaafd24c2a2f1cd6aa689e16756db3eb56fa398",
           "riskBoundaries": "sha256:7840e05c1bd80b9502cba17b3aab676e2702454eec5a1508ec649c9f2b3bb311"
         },
         "selectorEvidenceDigest": "sha256:679ab5fa35d2615a0f580505a905d70c692de5f845ccef230d0b0c47137f9ce7"
@@ -362,7 +362,7 @@
           "component.mcp-sidecar.tool-result",
           "component.mcp-sidecar.transport-auth"
         ],
-        "semanticFingerprint": "sha256:c24e0aeba620a861b780e3294e254cada0539799e088fa764980be1a858ef477",
+        "semanticFingerprint": "sha256:e18d0e0dc90b49bfc854325dd9d6f27668dfafb1f3f9b1255a488dd80ecd7f39",
         "flowProofFingerprint": "sha256:40627dec9619d91bcc818b7d8de78db67ea7e1c22e4c4a859d4585105a887e26",
         "proofStatus": {
           "p1": "proven",
@@ -374,10 +374,10 @@
           "interfaces": "sha256:0194c928cb47e27f9fd196d92574debab0ee79f85be153a37814e43b36d89690",
           "lifecycle": "sha256:84d15242965f12a253d745eeb076939029f5fd9f5fccb8f3f299e1e13611532b",
           "names": "sha256:c87cde07c8d1ed4dbbdd73a3a15e695ee93f66e36b84691ea9139383dceb69be",
-          "ownership": "sha256:f38c6bc1366ab464e83c47f38ff749886fff0ac2071d52da6b45d1539b06b1f9",
+          "ownership": "sha256:8cb5c7dd847916585729fc15633c97021f928843eaf952247b01b0fca0657e91",
           "placement": "sha256:11543f46a97852a78e1fd5c6e3b9934ce4a7e65f70df5a7ac0a3388eacb59c55",
-          "relations": "sha256:24572b6c0b6b9d60c77a5ec9d46f8df9625497cfa628029e1faf2a9cbca2dc48",
-          "responsibilities": "sha256:0fd45dfa011b101459b54171482b96ae890def29b5a6c585696c576cd7d1516a",
+          "relations": "sha256:a9412780d869b5957aecc0a37e22b8f41fe1e03ec7d123a93f3d45b856ef8c1e",
+          "responsibilities": "sha256:f8354c14fedf8969868a9749bdae999294b17b492ba97e81075bda58c9c24c50",
           "riskBoundaries": "sha256:420d4323710fa3b6847d12a5175fc08200bab4f91c9bf81e6a737dea46557173"
         },
         "selectorEvidenceDigest": "sha256:f3554db2b71bd9662a2ed2673edc91229d2a5430e9576c6acff2569940f2a5a3"
@@ -401,7 +401,7 @@
           "component.operator.primary-cli",
           "component.operator.view-projections"
         ],
-        "semanticFingerprint": "sha256:8bf2373cdb27efbf2f082ecc4b7925b768e9a304c5bc6974a544109d6a73d6e1",
+        "semanticFingerprint": "sha256:895855e718944ebd03a1fa319cb8fd7097a0172e459f763a158bceb18148a84c",
         "flowProofFingerprint": "sha256:acbbbc2a78884fb724c4ea9535c6730bd4c15a7b83279b7e3dfe00a79810edc2",
         "proofStatus": {
           "p1": "proven",
@@ -413,10 +413,10 @@
           "interfaces": "sha256:af63c0d9bf13d4fcad60f1ca34d1e9015d37a150c59b2d7c7008f1f09379972a",
           "lifecycle": "sha256:15b1282634b70a615d7cec41067ceae67cfab13a1a2167432ab435eb3cf8fece",
           "names": "sha256:7cb15fa19ab39c8941531db4b5bfc037222c7f19f2fa66bdc8379c3742a20629",
-          "ownership": "sha256:a9e66480ab607cfb62648cede7394c318a726da4051da9c81b477a6b0105b3c1",
+          "ownership": "sha256:e3486f92eb707d185c93ec0c0af6a4574e354079724e8e2d8432bba3c45ba15f",
           "placement": "sha256:45fa73de885d216e0293dc90a26658f3a5d4278575d183add720ad4fab55728a",
           "relations": "sha256:7164364d61b088fa07c49347b498bb6f9d9610d50356e3c11f03a3bfbed25867",
-          "responsibilities": "sha256:9701287ff2e15407c88cf5bf864a2639925b984b05a33d95aa9b7d1d465e27cb",
+          "responsibilities": "sha256:4d37e8c83b6c330d4c53047b9128cf71bf46fb9f790b51a1bb6e3b2981bfc4d0",
           "riskBoundaries": "sha256:c89e8c8db1c91c2107f3227e2ca4f7fbdf78e1a41b490ce162b70da5734f69a2"
         },
         "selectorEvidenceDigest": "sha256:c633c27a10132ce02d95b264ee3c300c911eb2512c337b723294543b31aa5388"
@@ -549,7 +549,7 @@
           "component.evals-checks.verify-cli",
           "component.evals-checks.workflow-gates"
         ],
-        "semanticFingerprint": "sha256:f927f1e73c1f387ee970feb4b59ea964077b9cfdce694e1b05d2f1c82f5becc8",
+        "semanticFingerprint": "sha256:736fb189d58608a368e9b891874bb0d2604dfbf1f0f8aae1663b912ebf4ad6f5",
         "flowProofFingerprint": "sha256:bdda4f2c1499da09c2f113d030725319247283d4f9001eece116d5edb0417285",
         "proofStatus": {
           "p1": "proven",
@@ -561,7 +561,7 @@
           "interfaces": "sha256:450c2df8341ce3060d5895b61a6dcdb2ce935fab4e9c4b7fe85159dfcad98a31",
           "lifecycle": "sha256:aafd2211c368208bcb7717946e5b3ae8afb731518e93d9b07235bad138c218cc",
           "names": "sha256:1441e6da94e393af9f2ce1001815fdcfad37464a589cd65b46d8d58506684eb3",
-          "ownership": "sha256:4b689a7462eb4f54552ee88302397f38f4b64f150c045aadfb7faa1663f97c9d",
+          "ownership": "sha256:2e65ae8f401a7e7af08d4a27a77dac3f9d1ed1a82441e6a77787fb59a425ce43",
           "placement": "sha256:1b6b04859eb1d8f8d39ce91466456711d23718b8da8e89c68c60fc2962326683",
           "relations": "sha256:9e117730689574aea40824a12e3888f30e9e01a7669d05a4a9a1b69168dfc22f",
           "responsibilities": "sha256:e2b07d649a49a99a5e8e352b2a7d81a71281a00f329d8564aab0365569f137f8",
@@ -643,7 +643,7 @@
           "component.execution-primitives.task-session-record",
           "component.execution-primitives.terminal-core"
         ],
-        "semanticFingerprint": "sha256:9b1059df8757b0f2e930ef8c04cffe604c9fdbf8b289ac0b8dd700707266fef4",
+        "semanticFingerprint": "sha256:8078b566755dc62b11ce092a5e4c76a96201c129a67ac0812df48498cfb866bb",
         "flowProofFingerprint": "sha256:976b920dada21fc8f4bd357d72d3f202ab7a7126369fba82f653d5747fee629c",
         "proofStatus": {
           "p1": "proven",
@@ -655,7 +655,7 @@
           "interfaces": "sha256:8dcb7b1f963a2616625fc7090dc0767f9973652f815bb81002f3ebc6fafcac05",
           "lifecycle": "sha256:e4ab439d43fdd07ca7673e0c4567ff75c27c59849ed2db17ad46140a44aa615f",
           "names": "sha256:16450c243cf9e81c12eb9c861c728073a5b7350fd60ce843baa425bb237c2e95",
-          "ownership": "sha256:768a32d4d30b93276b0269059b1997906428b27f0488ca3a02e7b53fe0c390c9",
+          "ownership": "sha256:15d6ee1c663e7f42990cb8c0495a1982362473c743933e5af50aab84146388c2",
           "placement": "sha256:e1a78bd098400b2a13805ddd5dc4bd3e840a249e4b65a6ed78ad6ec61138c03c",
           "relations": "sha256:fc5f5a3ba1023b55f9b2377a05263df30aee29076aa4fd7c850b4d61d2a0b77b",
           "responsibilities": "sha256:c5152e2312ffd91ae9e0dae9e51052255994f3f0e88417d6ad814a3456971cd9",
@@ -736,11 +736,11 @@
     "projection_target.agent-context.claude.capability-workflow-engine-inspection-migration":
       {"type":"agent-context","scope":{"kind":"entity","id":"capability.workflow-engine.inspection-migration","entityKind":"capability"},"path":"scripts/CLAUDE.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:95b04dad6fbd53ec488e56d39defcbfff0203183f82f4d467d874023a666ec14"},
     "projection_target.architecture.history":
-      {"type":"architecture-history","scope":{"kind":"repository"},"path":"docs/architecture/history.md","ownership":"generated","format":"markdown","outputDigest":"sha256:376abefe2e2184dd313d23f616cefe7e0547c49dd92966fe2ba09e9369733999"},
+      {"type":"architecture-history","scope":{"kind":"repository"},"path":"docs/architecture/history.md","ownership":"generated","format":"markdown","outputDigest":"sha256:6b48923b02102bd88a26299a9c464a24ad8b89a69f06338fcee1043ca0c74625"},
     "projection_target.diagram.runtime-topology":
       {"type":"diagram-runtime-topology","scope":{"kind":"diagram","id":"runtime-topology"},"path":"docs/architecture/diagrams/runtime-topology.mmd","ownership":"generated","format":"mermaid","outputDigest":"sha256:cac90561f135d34a32dc18ac4e6bbc069bec503f7cca309026a63ad071c852e9"},
     "projection_target.entity.capability-organization-board":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.organization.board","entityKind":"capability"},"path":"docs/architecture/modules/organization/board.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:62b419acddcefda56d79cf55c6a011e0cdbd21ae5e82bfd48e2c8478c6a41dd8"},
+      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.organization.board","entityKind":"capability"},"path":"docs/architecture/modules/organization/board.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:ad5ff5645904e920b55c91aa7f8bcc5442567f13d5eddc0c437503ca6f163ee4"},
     "projection_target.entity.capability-organization-publication":
       {"type":"entity-summary","scope":{"kind":"entity","id":"capability.organization.publication","entityKind":"capability"},"path":"docs/architecture/modules/organization/publication.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:021f688c1a86f42e053369b81c64e1f084fe9ff9b909b49afcc08316434f14df"},
     "projection_target.entity.capability-organization-task-fleet":
@@ -762,9 +762,9 @@
     "projection_target.entity.capability-runtime-harness-hook-adapters":
       {"type":"entity-summary","scope":{"kind":"entity","id":"capability.runtime-harness.hook-adapters","entityKind":"capability"},"path":"docs/architecture/modules/runtime-harness/hook-adapters.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:7ef0ac5fca5c8c48a99636dac4d348f8610449971790e5623337739e9bb6210a"},
     "projection_target.entity.capability-runtime-harness-mcp-sidecar":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.runtime-harness.mcp-sidecar","entityKind":"capability"},"path":"docs/architecture/modules/runtime-harness/mcp-sidecar.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:8f10e402abb1c384ea83a4f5bfe8774bc60046de66fb65cee75726771c2b9239"},
+      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.runtime-harness.mcp-sidecar","entityKind":"capability"},"path":"docs/architecture/modules/runtime-harness/mcp-sidecar.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:19c98b2337c6f4fddaf7baede00888c6134d4373a54f39c0a41ceb17d8e3d795"},
     "projection_target.entity.capability-runtime-harness-operator":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.runtime-harness.operator","entityKind":"capability"},"path":"docs/architecture/modules/runtime-harness/operator.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:35a6d39b8156362d4c114547461f538239ed050e3e9830493c37e1b05a435845"},
+      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.runtime-harness.operator","entityKind":"capability"},"path":"docs/architecture/modules/runtime-harness/operator.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:3428339e8dd3e66d9ec3d067240ea1f159e7f2685ab49837c218f76936240832"},
     "projection_target.entity.capability-runtime-harness-refactor-program":
       {"type":"entity-summary","scope":{"kind":"entity","id":"capability.runtime-harness.refactor-program","entityKind":"capability"},"path":"docs/architecture/modules/runtime-harness/refactor-program.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:454b194fc61d3cf23d3ced2019d308d7f3785597811365cf62e1f504670f88d6"},
     "projection_target.entity.capability-runtime-harness-task-agent-host":
@@ -774,7 +774,7 @@
     "projection_target.entity.capability-verification-acceptance-review":
       {"type":"entity-summary","scope":{"kind":"entity","id":"capability.verification.acceptance-review","entityKind":"capability"},"path":"docs/architecture/modules/verification/acceptance-review.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:5b88424cd3b48f3b3809ac6e37b96196403fbd50750290f31e4321c11f198d07"},
     "projection_target.entity.capability-verification-evals-checks":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.verification.evals-checks","entityKind":"capability"},"path":"docs/architecture/modules/verification/evals-checks.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:121bd5d413dd4f6afcab031ec627d5fc66f3e49e851233ccec4589fe0804c96d"},
+      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.verification.evals-checks","entityKind":"capability"},"path":"docs/architecture/modules/verification/evals-checks.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:a58cbbe0a167034a2bd95501efa755d9aa1533f278677b9f50d129976ba34556"},
     "projection_target.entity.capability-workflow-engine-contract-assets":
       {"type":"entity-summary","scope":{"kind":"entity","id":"capability.workflow-engine.contract-assets","entityKind":"capability"},"path":"docs/architecture/modules/workflow-engine/contract-assets.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:946f4514540068b7c87e2bc56887503687164b1f757b695f758be894e42e2080"},
     "projection_target.entity.capability-workflow-engine-execution-primitives":

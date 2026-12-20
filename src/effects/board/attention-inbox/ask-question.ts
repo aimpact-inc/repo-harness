@@ -11,10 +11,13 @@ import {
   AskQuestionError,
   answerQuestionFromCard,
   answerQuestionInPane,
+  answeredReportNeedsClose,
   createAskQuestion,
   isQuestionBoundary,
+  isQuestionIdentifier,
   observeAskQuestionDelivery,
   observeAskQuestionWake,
+  pendingCardAnswer,
   planAskQuestionRecovery,
   renderAskQuestionMailBody,
   workerPaneMayAnswer,
@@ -103,7 +106,7 @@ const ACTION_KINDS: readonly AskQuestionActionKindV1[] = ['send_question', 'void
 const ANSWER_SOURCES: readonly AskQuestionAnswerSource[] = ['pane', 'card'];
 
 function decodeChoice(value: unknown): QuestionChoiceV1 {
-  if (!isRecord(value) || typeof value.id !== 'string' || typeof value.label !== 'string') {
+  if (!isRecord(value) || !isQuestionIdentifier(value.id) || typeof value.label !== 'string') {
     throw new AskQuestionError('ask_store_invalid', 'question store holds an invalid choice');
   }
   return Object.freeze({ id: value.id, label: value.label });
@@ -158,7 +161,7 @@ function decodeQuestion(value: unknown): AskQuestionV1 {
   if (!isRecord(value)
     || value.protocol !== ASK_QUESTION_PROTOCOL
     || value.kind !== ASK_QUESTION_KIND
-    || typeof value.question_id !== 'string'
+    || !isQuestionIdentifier(value.question_id)
     || typeof value.repository_id !== 'string'
     || typeof value.thread_id !== 'string'
     || (value.issue !== null && !Number.isSafeInteger(value.issue))
@@ -170,18 +173,25 @@ function decodeQuestion(value: unknown): AskQuestionV1 {
     || (value.void_refusal !== null && typeof value.void_refusal !== 'string')) {
     throw new AskQuestionError('ask_store_invalid', 'question store holds an invalid question');
   }
+  const choices = Object.freeze(value.choices.map(decodeChoice));
   let answer: AskQuestionV1['answer'] = null;
   if (value.answer !== null) {
     if (!isRecord(value.answer)
       || !ANSWER_SOURCES.includes(value.answer.source as AskQuestionAnswerSource)
       || typeof value.answer.value !== 'string'
-      || typeof value.answer.answered_at !== 'string') {
+      || typeof value.answer.answered_at !== 'string'
+      || (value.answer.inbox_claimed !== undefined && (value.answer.source !== 'card' || value.answer.inbox_claimed !== true))) {
       throw new AskQuestionError('ask_store_invalid', 'question store holds an invalid answer');
+    }
+    const choiceId = value.answer.value;
+    if (value.answer.source === 'card' && (value.boundary !== 'ordinary' || !choices.some(choice => choice.id === choiceId))) {
+      throw new AskQuestionError('ask_store_invalid', 'question store holds an invalid card choice');
     }
     answer = Object.freeze({
       source: value.answer.source as AskQuestionAnswerSource,
       value: value.answer.value,
       answered_at: value.answer.answered_at,
+      ...(value.answer.inbox_claimed && { inbox_claimed: true as const }),
     });
   }
   if ((value.state === 'answered') !== (answer !== null)) {
@@ -196,7 +206,7 @@ function decodeQuestion(value: unknown): AskQuestionV1 {
     issue: value.issue as number | null,
     question: value.question,
     boundary: value.boundary as QuestionBoundaryV1,
-    choices: Object.freeze(value.choices.map(decodeChoice)),
+    choices,
     state: value.state,
     created_at: value.created_at,
     answer,
@@ -283,6 +293,25 @@ function withQuestionStore<T>(
   } finally {
     lock.release();
   }
+}
+
+/** Claim the entire thread's pending choices under the same lock as first-answer settlement. */
+export function claimWorkerCardAnswers(
+  env: NodeJS.ProcessEnv,
+  caller: Extract<AskCallerThreadResultV1, { status: 'ok' }>,
+): readonly { readonly question_id: string; readonly choice_id: string }[] {
+  if (caller.role !== 'worker') return [];
+  return withQuestionStore(env, store => {
+    const answers: { question_id: string; choice_id: string }[] = [];
+    const questions = store.questions.map(question => {
+      if (question.repository_id !== caller.repository_id || question.thread_id !== caller.thread_id) return question;
+      const answer = pendingCardAnswer(question);
+      if (answer === null) return question;
+      answers.push({ question_id: question.question_id, choice_id: answer.value });
+      return { ...question, answer: { ...answer, inbox_claimed: true as const } };
+    });
+    return { store: answers.length ? { ...store, questions } : store, value: answers };
+  });
 }
 
 function replaceQuestion(store: AskQuestionStoreV1, question: AskQuestionV1): AskQuestionStoreV1 {
@@ -667,6 +696,7 @@ function sameQuestionRevision(left: AskQuestionV1, right: AskQuestionV1): boolea
     && left.answer?.source === right.answer?.source
     && left.answer?.value === right.answer?.value
     && left.answer?.answered_at === right.answer?.answered_at
+    && left.answer?.inbox_claimed === right.answer?.inbox_claimed
     && left.layers.actions.length === right.layers.actions.length
     && left.layers.actions.every((action, index) => {
       const other = right.layers.actions[index];
@@ -678,10 +708,15 @@ function readQuestion(env: NodeJS.ProcessEnv, questionId: string): AskQuestionV1
   return findQuestion(readAskQuestionStore(env).store, questionId);
 }
 
-/** Project delivery proof without sending as a worker or moving to a successor. */
+export interface AskQuestionSupervisorMailboxV1 extends Pick<AskQuestionMailboxPortV1, 'inspect'> {
+  /** Supersede a matched report whose sender was replaced. A current sender closes its own report. */
+  closeReplacedSender(input: { readonly question: AskQuestionV1; readonly message_id: string }): AskQuestionMessageObservationV1;
+}
+
+/** Project delivery proof and close orphaned reports, without sending as a worker or moving to a successor. */
 export function reconcileAskQuestionDeliveries(
   env: NodeJS.ProcessEnv,
-  mailbox: Pick<AskQuestionMailboxPortV1, 'inspect'>,
+  mailbox: AskQuestionSupervisorMailboxV1,
   wake: AskQuestionWakePortV1,
 ): void {
   if (!existsSync(askQuestionStorePath(env))) return;
@@ -689,8 +724,11 @@ export function reconcileAskQuestionDeliveries(
   withQuestionStore(env, store => {
     let changed = false;
     const questions = store.questions.map(question => {
-      if (question.void_refusal !== null) return question;
-      const message = mailbox.inspect({ question, message_id: question.layers.message.message_id });
+      const request = { question, message_id: question.layers.message.message_id };
+      let message = mailbox.inspect(request);
+      if (message.status === 'observed' && answeredReportNeedsClose(question, message.state)) {
+        message = mailbox.closeReplacedSender(request);
+      }
       if (message.status !== 'observed') return question;
       const observation = wake.inspect({ question, wake_id: question.layers.wake.wake_id });
       const next = observeAskQuestionDelivery(question, message, observation);

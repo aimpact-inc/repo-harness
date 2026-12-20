@@ -1,5 +1,6 @@
 import { sha256Hex } from '../../evidence/sha256';
 import {
+  canTransitionMailboxMessage,
   nextMailboxActionState,
   type MailboxActionState,
   type MailboxMessageState,
@@ -46,6 +47,8 @@ export interface AskQuestionAnswerV1 {
   readonly source: AskQuestionAnswerSource;
   readonly value: string;
   readonly answered_at: string;
+  /** A card answer remains available to the asking thread until its inbox claims it. */
+  readonly inbox_claimed?: true;
 }
 
 export type AskQuestionActionKindV1 = 'send_question' | 'void_request';
@@ -135,9 +138,13 @@ export const askQuestionVoidActionId = (questionId: string): string => `ask-void
 
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 
+export function isQuestionIdentifier(value: unknown): value is string {
+  return typeof value === 'string' && IDENTIFIER.test(value);
+}
+
 function requireIdentifier(value: string, field: string): string {
   const trimmed = value.trim();
-  if (!IDENTIFIER.test(trimmed)) throw new AskQuestionError('ask_question_invalid', `${field} is not a valid identifier`);
+  if (!isQuestionIdentifier(trimmed)) throw new AskQuestionError('ask_question_invalid', `${field} is not a valid identifier`);
   return trimmed;
 }
 
@@ -248,6 +255,11 @@ export function workerPaneMayAnswer(question: AskQuestionV1): boolean {
   return question.boundary === 'ordinary';
 }
 
+export function pendingCardAnswer(question: AskQuestionV1): AskQuestionAnswerV1 | null {
+  const answer = question.answer;
+  return answer?.source === 'card' && !answer.inbox_claimed ? answer : null;
+}
+
 /** The owner's line in the answering pane records the first answer. */
 export function answerQuestionInPane(
   question: AskQuestionV1,
@@ -348,6 +360,13 @@ function mailboxActionResult(
   if (message.status === 'absent') return kind === 'send_question' ? 'not_run' : 'unknown';
   if (kind === 'send_question') return 'completed';
   return message.state === 'superseded' || message.state === 'processed' ? 'completed' : 'not_run';
+}
+
+/** The answer settled, but its report can still be acted on. A running or unconfirmed close stays with its caller. */
+export function answeredReportNeedsClose(question: AskQuestionV1, state: MailboxMessageState): boolean {
+  if (question.state !== 'answered' || !canTransitionMailboxMessage(state, 'superseded')) return false;
+  const close = question.layers.actions.find(action => action.kind === 'void_request');
+  return close === undefined ? question.void_refusal !== null : close.state === 'pending';
 }
 
 /** Project confirmed delivery without issuing work or moving to a successor message. */

@@ -80,6 +80,12 @@ const AGENTS: AgentsSettingsV2 = {
         installation: { kind: "available", via: "executable", version: "0.95.0" },
         review_supported: true,
       },
+      {
+        id: "antigravity",
+        group: "default",
+        installation: { kind: "available", via: "executable", version: "1.0.0" },
+        review_supported: true,
+      },
     ],
   },
 };

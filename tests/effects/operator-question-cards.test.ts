@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -11,10 +12,12 @@ import {
   recoverAskQuestions,
   type AskQuestionMailboxPortV1,
 } from '../../src/effects/board/attention-inbox/ask-question';
+import { mailboxClientRequest } from '../../src/effects/board/mailbox-client';
+import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
 import { startOperatorServer, type OperatorServerHandle } from '../../src/effects/operator/server';
 import { OPERATOR_WRITE_TOKEN_HEADER } from '../../src/effects/operator/write-channel';
 import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
-import { SEAT_MAILBOX_KEY_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
+import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_REPOSITORY_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
 import { takeSeatMailboxKey } from '../../src/effects/seat-mailbox-key';
 import { git, registeredReposFixture, writeRegistry } from '../helpers/registered-repos';
 import { tmpWorkspace, writeShellExecutableFixture } from '../helpers/repo-fixture';
@@ -77,7 +80,43 @@ esac
     return decodeOperatorQuestions(await response.json()).questions.map(card => card.question_id);
   };
   const lookups = () => readFileSync(join(repoPath, 'gh.log'), 'utf8').trim().split('\n').length;
-  return { env, server, id, ask, stored, setOrigin, setGithubId, listed, lookups };
+  return { env, repoPath, server, id, ask, stored, setOrigin, setGithubId, listed, lookups };
+}
+
+async function workerInbox(env: NodeJS.ProcessEnv, repoPath: string) {
+  mkdirSync(join(repoPath, '.ai/harness'), { recursive: true });
+  writeFileSync(join(repoPath, '.ai/harness/workflow-contract.json'), '{}');
+  const src = join(import.meta.dir, '../../src');
+  const daemon = Bun.spawn([process.execPath, join(src, 'effects/board/mailbox-daemon.ts')], { env, stdout: 'pipe' });
+  cleanup.push(async () => { daemon.kill(); await daemon.exited; });
+  if ((await daemon.stdout.getReader().read()).done) throw new Error('mailbox daemon exited before startup');
+  const supervisor = readFileSync(mailboxServicePaths(env).supervisorKeyPath, 'utf8').trim();
+  const register = (thread_id: string, repository_id = GITHUB_ID, role = 'worker') => {
+    const response = mailboxClientRequest(env, supervisor, {
+      op: 'register_assignment', repository_id, thread_id, role, session_id: randomUUID(),
+    });
+    if (!response.ok) throw new Error(response.error);
+    return (response.result as { key: string }).key;
+  };
+  const run = (key: string, args: string[], host = 'codex', prompt = 'continue') => {
+    const result = spawnSync(process.execPath, args, {
+      cwd: repoPath, encoding: 'utf8', input: JSON.stringify({ session_id: randomUUID(), prompt }),
+      env: { ...env, HOOK_HOST: host, [SEAT_ENV]: 'worker', [SEAT_REPOSITORY_ENV]: GITHUB_ID, [SEAT_MAILBOX_KEY_ENV]: key },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    return result.stdout;
+  };
+  const inbox = (key: string, host: 'codex' | 'pi' = 'codex', prompt?: string): string | null => {
+    const stdout = run(key, [join(src, 'cli/hook-entry.ts'), 'UserPromptSubmit', '--route', 'inbox'], host, prompt);
+    if (!stdout) return null;
+    const output = JSON.parse(stdout);
+    return host === 'pi' ? output.additional_context : output.hookSpecificOutput.additionalContext;
+  };
+  const ask = (key: string) => JSON.parse(run(key, [
+    join(src, 'cli/index.ts'), 'ask', 'Which path?', '--boundary', 'ordinary', '--choice', 'left=Left path',
+    '--choice', 'right=Right path', '--json',
+  ])).question.question_id as string;
+  return { register, inbox, ask };
 }
 
 async function post(server: OperatorServerHandle, repositoryId: string, fields: object, token = server.write_token) {
@@ -149,7 +188,7 @@ describe('operator question cards', () => {
   });
 
   test('a card choice is the first answer, and the seat that asked closes the mailbox request', async () => {
-    const { env, server, id, ask, stored } = await harness();
+    const { env, repoPath, server, id, ask, stored } = await harness();
     const mailbox = ask('q-card');
     ask('q-elsewhere', 'ordinary', '43');
     const list = await fetch(`${server.url}${questionsRoutePath(id)}`);
@@ -176,6 +215,46 @@ describe('operator question cards', () => {
     recoverAskQuestions({ env, mailbox, question_ids: ['q-card'] });
     expect(mailbox.voids).toEqual(['ask:q-card']);
     expect(stored('q-card').layers.actions.every(action => action.state === 'completed')).toBe(true);
+
+    const worker = await workerInbox(env, repoPath);
+    expect(worker.inbox(worker.register('issue:10'))).toBeNull();
+    expect(worker.inbox(worker.register('issue:9', '43'))).toBeNull();
+    expect(worker.inbox(worker.register('issue:9', GITHUB_ID, 'gatekeeper'))).toBeNull();
+    const key = worker.register('issue:9');
+    const decision = worker.inbox(key);
+    expect(decision).toContain('q-card');
+    expect(decision).toContain('left');
+    expect(decision).not.toContain('right');
+    expect(worker.inbox(worker.register('issue:9'), 'pi')).toBeNull();
+  });
+
+  test('the asking worker receives the choice alongside open questions while closing the request', async () => {
+    const { env, repoPath, server, id, stored } = await harness();
+    const worker = await workerInbox(env, repoPath);
+    worker.register('orchestrator', GITHUB_ID, 'orchestrator');
+    const key = worker.register('issue:9');
+    const question_id = worker.ask(key);
+    const open = worker.ask(key);
+    expect((await post(server, id, { question_id, choice_id: 'left' })).status).toBe(200);
+    const decision = worker.inbox(key, 'pi', `${question_id} right`);
+    expect(decision).toContain(question_id);
+    expect(decision).toContain('left');
+    expect(decision).not.toContain('right');
+    expect(decision).toContain(open);
+    expect(stored(question_id).layers.message.state).toBe('superseded');
+    expect(stored(open).state).toBe('open');
+    const next = worker.inbox(key);
+    expect(next).toContain(open);
+    expect(next).not.toContain(question_id);
+    expect(next).not.toContain('left');
+
+    expect((await post(server, id, { question_id: open, choice_id: 'right' })).status).toBe(200);
+    const relaunched = worker.register('issue:9');
+    const later = worker.inbox(relaunched);
+    expect(later).toContain(open);
+    expect(later).toContain('right');
+    expect(later).not.toContain(question_id);
+    expect(worker.inbox(relaunched)).toBeNull();
   });
 
   test('a pane answer stays first, and its text does not leave the question store', async () => {

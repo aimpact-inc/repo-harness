@@ -289,6 +289,35 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
     expect(agyProfile.protectedWriteDirs).toContain('/home/dev/.gemini/config');
   });
 
+  test('binds an authorized native Pi extensions directory read-only at both paths after the writable roots (#4403)', () => {
+    const agent = '/home/dev/.repo-harness/pi-seats/rh-pi-seat-1-abcdef/agent';
+    const source = '/work/repo/pi-extensions';
+    const input = {
+      host: 'pi', editScope: 'workspace', homeDir: '/home/dev', tmpDir: '/tmp/seat-tmp', repoRoot: '/work/repo',
+      hostConfigDir: agent, extraReadOnlyPaths: [source], discoveredMaskedFiles: [`${source}/demo/.env`, `${source}-other/.env`],
+    } as const;
+    const piCredentials = { bearerDirectory: `${agent.slice(0, -'agent'.length)}bearer`, nativeAuthFiles: ['/home/dev/.pi/agent/auth.json'] };
+    const profile = buildSeatSandboxProfile({ ...input, piCredentials: { ...piCredentials, nativeExtensionsDirectory: source } });
+    const argv = buildBwrapArgv(profile, ['/usr/bin/pi']);
+    const mounts = argv.flatMap((arg, index) => /^--(?:ro-)?bind/u.test(arg) ? [argv.slice(index, index + 3).join(' ')] : []);
+    const lastWritableRoot = Math.max(mounts.indexOf('--bind /work/repo /work/repo'), mounts.indexOf(`--bind ${agent} ${agent}`));
+    expect(lastWritableRoot).toBeGreaterThan(-1);
+    for (const path of [source, `${agent}/extensions`]) {
+      const toPath = mounts.filter(mount => mount.endsWith(` ${path}`));
+      expect(toPath.at(-1)).toBe(`--ro-bind ${source} ${path}`);
+      expect(mounts.lastIndexOf(toPath.at(-1)!)).toBeGreaterThan(lastWritableRoot);
+      expect(mounts.indexOf(`--ro-bind /dev/null ${path}/demo/.env`)).toBeGreaterThan(mounts.lastIndexOf(toPath.at(-1)!));
+    }
+    expect(profile.maskedReadFiles).not.toContain(`${agent}/extensions-other/.env`);
+    expect(buildLandlockRuleset(profile).protectedWritePaths).toEqual(expect.arrayContaining([source, `${agent}/extensions`]));
+
+    for (const invalid of [
+      { ...input, extraReadOnlyPaths: [], piCredentials: { ...piCredentials, nativeExtensionsDirectory: source } },
+      { ...input, extraReadOnlyPaths: ['/home/dev/.pi'], piCredentials: { ...piCredentials, nativeExtensionsDirectory: '/home/dev/.pi' } },
+      { ...input, host: 'codex' as const, piCredentials: { ...piCredentials, nativeExtensionsDirectory: source } },
+    ]) expectSandboxError(() => buildSeatSandboxProfile(invalid), 'seat_sandbox_invalid_path');
+  });
+
   test('Claude Seatbelt profile allows ~/.claude.json and atomic .tmp.* siblings without widening $HOME writes (#4238)', () => {
     const home = '/home/dev.user+1';
     const claudeWorkspace = buildSeatSandboxProfile({

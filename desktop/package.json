@@ -11,12 +11,12 @@
     "test": "nsh test",
     "check:ui": "bun scripts/check-ui.mjs",
     "start": "nsh dev",
-    "package:macos": "nsh package --target macos",
+    "package:macos": "nsh package --target macos --sign -",
     "package:windows": "nsh package --target windows",
     "package:linux": "nsh package --target linux"
   },
   "devDependencies": {
-    "@types/bun": "1.4.4",
+    "@types/bun": "1.5.0",
     "@types/mdast": "4.0.4",
     "@types/node": "24.19.2",
     "typescript": "7.0.2"

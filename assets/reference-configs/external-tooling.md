@@ -642,12 +642,10 @@ boundary for untrusted repositories.
 network fetch. The managed list is `explorer`, `deep-reasoner` and
 `harness-evaluator`.
 
-In-process sub-agent work serves cost control and read-only concurrency only,
-such as an `explorer` fan-out. Each harness maps it to its own lightweight
-family model: `claude` uses `haiku`/`sonnet`, `codex` uses
-`gpt-6-luna`/`gpt-6.2-sol`, `agy`/Gemini uses
-`gemini-4-carbon`/`gemini-4-neon`, and `pi` uses its configured setting. Code
-writes, cross-family planning and formal acceptance reviews run in Herdr seats.
+Use `explorer` for concurrent read-only work. Claude uses `haiku` or
+`sonnet`, and `agy` uses `gemini-4-carbon` or `gemini-4-neon`. Pi uses
+the configured role model. Code writes, cross-family planning and formal
+acceptance reviews run in Herdr seats.
 
 ### Two targets, one source
 
@@ -661,43 +659,32 @@ writes, cross-family planning and formal acceptance reviews run in Herdr seats.
 
 ### `.md` -> `.toml` mapping
 
-The generator is fail-closed: it asserts `name`, `description`, `model`, and
-`effort` are present in the packaged frontmatter, and only recognizes the
-family/effort pairs below. Any other combination is an error, not a guessed
-mapping.
+The generator validates `name`, `description`, `model` and `effort` in the
+packaged frontmatter. It then selects the explicit Codex target for each role
+from `src/core/board/model-catalog.ts`. An unknown model or effort, a missing
+description label or a missing role target stops generation. The generator
+replaces the source model and effort label in the description with the Codex
+model and reasoning level.
 
-| Source `model` | Codex `model` | Source `effort` | Codex `model_reasoning_effort` |
+| Role | Source model and effort | Codex `model` | Codex `model_reasoning_effort` |
 |---|---|---|---|
-| `opus` | `gpt-6.3-astra` | `low`, `medium`, `high`, `xhigh`, `max` | same string, unchanged |
-| `sonnet`, `haiku` | `gpt-6-luna` | `low`, `medium`, `high`, `xhigh`, `max` | same string, unchanged |
-| `fable` | `gpt-6.2-sol` | `low`, `medium`, `high`, `xhigh`, `max` | same string, unchanged |
+| `explorer` | `haiku` / `high` | `gpt-6-luna` | `high` |
+| `deep-reasoner` | `opus` / `xhigh` | `gpt-6.3-astra` | `high` |
+| `harness-evaluator` | `opus` / `high` | `gpt-6.3-astra` | `medium` |
 
-Three per-agent target overrides are applied after tuple validation, on top of
-the family row above, and are the only model/effort remaps in the generator:
-`explorer` (`sonnet`/`medium`) targets `gpt-6-luna` at `high` reasoning;
-`deep-reasoner` (`opus`/`xhigh`) targets `gpt-6.3-astra` at `high` reasoning;
-`harness-evaluator` (`opus`/`high`) targets `gpt-6.3-astra` at `medium` reasoning.
-`orchestrator` has no Codex target.
+Pi seats with `deep-reasoner` use `magpie/codex/gpt-6.3-astra` with `high`
+thinking by default. A saved `seats.pi_sub_agent_models` entry selects the
+model for that Pi role.
 
 `harness-evaluator` receives `sandbox_mode = "workspace-write"`; every other role receives
-`sandbox_mode = "read-only"`. Current assignments are explorer
-(`sonnet/medium`), deep-reasoner (`opus/xhigh`) and harness-evaluator
-(`opus/high`). Harness-evaluator runs existing skill/adoption surfaces only when both repo and
+`sandbox_mode = "read-only"`. Harness-evaluator runs existing skill/adoption surfaces only when both repo and
 HOME pass the runner's disposable boundary: skills uses `--require-disposable`,
 while adoption uses one `--run-adoption-profile` invocation that injects the
 validated repo/HOME into inspector and init dry-run. Guarded skills overrides
 the ordinary sibling workspace default with a repo-internal workspace, and both
 profiles scrub inherited repo-harness source/helper overrides. The guard rejects source
 checkout and real HOME in either argument position; the role returns BLOCKED
-when the guard fails and must fail closed on requests for the retired `evals/bdd2/**` corpus. The opus
-family projects to Terra by default with effort carried through unchanged; the only effort
-remaps are the three explicit per-agent overrides above, and any unmapped model/effort
-combination remains a hard error.
-
-The Codex generator also rewrites the exact upstream provider label in the
-description (for example, `Opus at max effort` or `Sonnet at high effort`) to the
-mapped GPT-5.6 model and reasoning level. A missing label fails closed so the
-installed metadata cannot claim a different model from the TOML settings.
+when the guard fails and must fail closed on requests for the retired `evals/bdd2/**` corpus.
 
 These files define the desired installed role configuration for Codex native
 MultiAgent `agent_type` selection. On Codex CLI 0.147, the supported repository

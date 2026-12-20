@@ -3,8 +3,8 @@ $ErrorActionPreference = "Stop"
 $PackageName = "repo-harness"
 $PackageVersion = if ($env:REPO_HARNESS_VERSION) { $env:REPO_HARNESS_VERSION } else { "latest" }
 $MinimumBunVersion = [Version]"1.4.0"
-# The Bun installer version whose writes were measured on Windows (#2853): a fresh Bun gets a bootstrap record only at this version.
-$BunBootstrapVersion = "1.4.4"
+# The Bun installer version whose writes were measured on Windows: a fresh Bun gets a bootstrap record only at this version.
+$BunBootstrapVersion = "1.5.0"
 $BunUninstallKey = "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Bun"
 $BunInstall = if ($env:BUN_INSTALL) { $env:BUN_INSTALL } else { Join-Path $HOME ".bun" }
 $BunBin = Join-Path $BunInstall "bin"

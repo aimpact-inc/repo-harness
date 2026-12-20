@@ -1,10 +1,12 @@
 import {
   renderAskQuestionMailBody,
+  type AskQuestionMessageObservationV1,
   type AskQuestionV1,
   type AskQuestionWakeObservationV1,
 } from '../../../core/board/attention-inbox/ask-question';
 import { ORCHESTRATOR_THREAD_ID } from '../../../core/board/mailbox';
 import type { MailboxMessageRecord, MailboxWakeRecord } from '../mailbox-store';
+import type { SupersedeMailboxMessage } from '../mailbox-service';
 import type { MailboxDeliveryReader } from '../mailbox-wake-dispatcher';
 import { reconcileAskQuestionDeliveries, type AskQuestionWakePortV1 } from './ask-question';
 
@@ -40,8 +42,12 @@ function coversMessage(
       || (message.state === 'superseded' && submissionUnknown(wake)));
 }
 
-/** Read one dispatcher pass in the Supervisor. Only the dispatcher submits or retries a wake. */
-export function observeMailboxQuestions(env: NodeJS.ProcessEnv, delivery: MailboxDeliveryReader): void {
+/** Reconcile one dispatcher pass in the Supervisor. Only the dispatcher submits or retries a wake. */
+export function observeMailboxQuestions(
+  env: NodeJS.ProcessEnv,
+  delivery: MailboxDeliveryReader,
+  supersede: SupersedeMailboxMessage,
+): void {
   const messages = new Map<string, MailboxMessageRecord | null>();
   const findMessage = (id: string) => {
     if (!messages.has(id)) messages.set(id, delivery.findMessage(id));
@@ -72,11 +78,20 @@ export function observeMailboxQuestions(env: NodeJS.ProcessEnv, delivery: Mailbo
     }
     return result;
   };
+  const findReport = (question: AskQuestionV1, messageId: string): MailboxMessageRecord | null => {
+    const report = findMessage(messageId);
+    return report !== null && matchesQuestion(delivery, report, question) ? report : null;
+  };
+  const observed = (report: MailboxMessageRecord | null): AskQuestionMessageObservationV1 =>
+    report === null ? { status: 'unknown' } : { status: 'observed', state: report.state };
   reconcileAskQuestionDeliveries(env, {
-    inspect({ question, message_id }) {
-      const report = findMessage(message_id);
-      if (report === null || !matchesQuestion(delivery, report, question)) return { status: 'unknown' };
-      return { status: 'observed', state: report.state };
+    inspect: ({ question, message_id }) => observed(findReport(question, message_id)),
+    closeReplacedSender({ question, message_id }) {
+      const report = findReport(question, message_id);
+      if (report === null || delivery.findActiveSeatByAssignmentId(report.sender_assignment_id) !== null) return observed(report);
+      const closed = supersede(message_id);
+      messages.set(message_id, closed);
+      return observed(closed);
     },
   }, { inspect, recheck: inspect });
 }
