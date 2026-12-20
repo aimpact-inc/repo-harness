@@ -9,12 +9,13 @@ import { readFileSync } from "fs";
 import { resolve } from "path";
 import { isDeepStrictEqual } from "node:util";
 import type { Command, Option } from "commander";
-import { allowsUnknownOptions, collectCommandManifest, effectiveOptions, implicitHelpCommand } from "../src/cli/commands/commands";
+import { allowsUnknownOptions, collectCommandManifest, effectiveOptions, implicitHelpCommand, type ManifestCommand } from "../src/cli/commands/commands";
 import { formatBbsMatch } from "../src/cli/commands/board/bbs";
 import { undeclaredCommandPaths } from "../src/cli/installer/command-environment";
 import { archctxRefusal } from "../src/core/architecture/projection";
 import { bbsContext, createBbsJournal, decodeBbsContext, decodeBbsMatch, formatBbsContext } from "../src/core/board/bbs";
 import { MAX_RECORDS, MAX_SUGGESTIONS, MAX_TAGS } from "../src/core/board/bbs/contract";
+import { isRecord } from "../src/core/evidence/is-record";
 import { buildProgram } from "../src/cli/index";
 
 const SCANNED = [
@@ -277,6 +278,49 @@ export function checkCommandEnvironments(root: Command): string[] {
   return undeclaredCommandPaths(root).map(path => `undeclared command environment for "rh ${path}"`);
 }
 
+interface ReadSurface {
+  readonly path: string;
+  readonly environment: ManifestCommand["environment"];
+  readonly arguments: readonly string[];
+  readonly options: readonly (readonly [flags: string, required: boolean])[];
+}
+
+function checkReadSurface(entry: ManifestCommand | undefined, expected: ReadSurface): string[] {
+  if (entry?.environment !== expected.environment || entry.passthrough
+    || !isDeepStrictEqual(entry.arguments, expected.arguments)
+    || !isDeepStrictEqual(entry.options.map(option => [option.flags, option.required]), expected.options)) {
+    return [`invalid command surface for "rh ${expected.path}"`];
+  }
+  return [];
+}
+
+export interface BoundedCommandSample extends ReadSurface {
+  readonly json: string;
+  readonly text: string;
+  readonly max_text_lines: number;
+  readonly max_bytes: number;
+}
+
+/** Use the two public renderings of a local fixture, including any final line feed. */
+export function checkBoundedCommandOutput(root: Command, sample: BoundedCommandSample): string[] {
+  const { path, json, text, max_text_lines, max_bytes } = sample;
+  const entry = collectCommandManifest(root).find(command => command.path.join(" ") === path);
+  const findings = checkReadSurface(entry, sample);
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    return [...findings, `invalid JSON output for "rh ${path}"`];
+  }
+  const lines = text.split("\n").length - Number(text.endsWith("\n"));
+  if (!isRecord(value) || !isDeepStrictEqual(entry?.output, { fields: Object.keys(value), max_text_lines, max_bytes })
+    || ![max_text_lines, max_bytes].every(limit => Number.isSafeInteger(limit) && limit > 0)
+    || lines > max_text_lines || Buffer.byteLength(text) > max_bytes || Buffer.byteLength(json) > max_bytes) {
+    findings.push(`invalid output fields or size limits for "rh ${path}"`);
+  }
+  return findings;
+}
+
 /** Exercise the public decoders and formatters at the advertised page limits. */
 export function checkBbsCommands(root: Command): string[] {
   const commands = collectCommandManifest(root);
@@ -300,10 +344,9 @@ export function checkBbsCommands(root: Command): string[] {
   if (!context.more || context.records.length !== MAX_RECORDS) findings.push('invalid page limit for "rh board context"');
   for (const { path, flag, required, fields, lines, maxLines, items } of checks) {
     const entry = commands.find(command => command.path.join(" ") === path);
-    if (entry?.environment !== "local" || entry.passthrough || entry.arguments.length
-      || !isDeepStrictEqual(entry.options.map(option => [option.flags, option.required]), [[flag, required], ["--json", false]])) {
-      findings.push(`invalid command surface for "rh ${path}"`);
-    }
+    findings.push(...checkReadSurface(entry, {
+      path, environment: "local", arguments: [], options: [[flag, required], ["--json", false]],
+    }));
     if (lines > maxLines || !isDeepStrictEqual(entry?.output, { fields, max_text_lines: lines, items })) {
       findings.push(`invalid output fields or size limits for "rh ${path}"`);
     }
