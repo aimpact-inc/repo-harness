@@ -1,11 +1,11 @@
 import { expect, test } from 'bun:test';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BoardHostPortsV1 } from '../../src/core/board/board-contract';
 import { BoardSourceError } from '../../src/core/board/source';
 import { conditionalBoardReads } from '../../src/effects/board/board-read-cache';
 import { readPullRequestsWithRunner } from '../../src/effects/board/board-snapshot/collect-pull-requests';
-import { createKeyedSources } from '../../src/effects/board/board-snapshot/keyed-sources';
+import { createKeyedSources, KEYED_SOURCE_MAX_AGE_MS } from '../../src/effects/board/board-snapshot/keyed-sources';
 import { collectBoardThroughAsync } from '../../src/effects/board/collect';
 import { BoardCollectError, readGhJsonWith, type GhCallResult } from '../../src/effects/board/collect-gh';
 import { boardRestPullFixture } from '../helpers/board-rest-fixture';
@@ -17,15 +17,15 @@ const api = ['api', '--hostname', 'github.com'];
 const account = (id = 7, scopes = 'repo') => ({ status: 0, stdout: `HTTP/2.0 200 OK\r\nX-Oauth-Scopes: ${scopes}\r\n\r\n${id}\n` });
 const ok = (body: string, tag: string) => ({ status: 0, stdout: `HTTP/2.0 200 OK\nEtag: ${tag}\n\n${body}` });
 const unchanged = { status: 1, stdout: 'HTTP/2.0 304 Not Modified\r\n\r\n', stderr: 'gh: HTTP 304' };
+const unavailable = () => ({ status: 'unavailable', reason: 'fixture' } as const);
+const host: BoardHostPortsV1 = {
+  seatTerminals: unavailable, closeoutTerminals: unavailable, hcVersion: unavailable, seatRead: unavailable,
+  advisorSend: unavailable, childProcessCounts: unavailable, closeTerminal: unavailable,
+};
 
 test('resident board reads revalidate each parent independently and observe GraphQL and the clock again', async () => {
   const root = tmpWorkspace('board-read-cache');
   const script = join(root, 'gh.js');
-  const unavailable = () => ({ status: 'unavailable', reason: 'fixture' } as const);
-  const host: BoardHostPortsV1 = {
-    seatTerminals: unavailable, closeoutTerminals: unavailable, hcVersion: unavailable, seatRead: unavailable,
-    advisorSend: unavailable, childProcessCounts: unavailable, closeTerminal: unavailable,
-  };
   try {
     writeFileSync(script, `#!${process.execPath}
 const args = process.argv.slice(2);
@@ -68,6 +68,85 @@ else if (endpoint.includes('/contents/')) {
     expect(readFileSync(join(root, 'calls'), 'utf8').trim().split('\n').map(line => JSON.parse(line)))
       .toEqual([[11, null], [12, null], [11, 'If-None-Match: W/"11"']]);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a cold resident readiness read leaves the event loop available and reuses the pinned verdict', async () => {
+  const root = tmpWorkspace('board-readiness');
+  const script = join(root, 'gh.js');
+  const marker = join(root, 'provider');
+  writeFileSync(marker, '');
+  let responsive = false;
+  const watcher = watch(marker, () => {
+    if (readFileSync(marker, 'utf8') === 'pending') responsive = true;
+  });
+  try {
+    writeFileSync(script, `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const path = args[1] === '--hostname' ? args[3] : args[1];
+const empty = { nodes: [], pageInfo: { hasNextPage: false, hasPreviousPage: false } };
+const issue = number => ({ number, title: 'issue', state: 'OPEN', url: 'https://github.com/o/r/issues/' + number,
+  labels: empty, milestone: null, comments: empty });
+const head = 'a'.repeat(40), base = 'b'.repeat(40), at = '2026-12-20T00:00:00Z';
+const repo = { id: 4, node_id: 'R_4', full_name: 'o/r' };
+const pr = { number: 13, url: 'https://github.com/o/r/pull/13', body: 'Closes #12', headRefOid: head, baseRefOid: base };
+const send = value => console.log((args.includes('--include') ? 'HTTP/2.0 200 OK\\n\\n' : '') + JSON.stringify(value));
+if (path === 'user') process.stdout.write(${JSON.stringify(account().stdout)});
+else if (path === 'graphql' && args[2] === '--hostname') {
+  const child = { ...issue(12), repository: { nameWithOwner: 'o/r' }, blockedBy: empty,
+    timelineItems: { ...empty, nodes: [{ source: { number: 13, repository: { nameWithOwner: 'o/r' } } }] } };
+  const repository = args[5].includes('pr13:') ? { pr13: { ...pr, state: 'OPEN', isDraft: false, isCrossRepository: false,
+    updatedAt: process.env.UPDATED, headRefName: 'fix', baseRefName: 'main', mergeable: 'MERGEABLE', changedFiles: 0,
+    files: { ...empty, totalCount: 0 }, comments: empty, reviewThreads: empty,
+    commits: { nodes: [{ commit: { oid: head, committedDate: at, statusCheckRollup: null } }] } } }
+    : { nameWithOwner: 'o/r', id: repo.node_id, databaseId: 4, defaultBranchRef: { name: 'main' },
+      issue: { ...issue(11), subIssues: { ...empty, nodes: [child] } } };
+  send({ data: { repository, repairs: { issueCount: 0, nodes: [] } } });
+} else if (path === 'graphql') send({ data: { node: { id: repo.node_id, pullRequest: { ...pr, reviewThreads: empty } } } });
+else if (args.includes('--include') && path.endsWith('/protection')) send({ required_status_checks: { contexts: ['CI'] } });
+else if (path.includes('/actions/workflows/')) send({ workflow_runs: [] });
+else if (path.endsWith('/issues/12')) send({ body: '' });
+else if (path.includes('/contents/')) {
+  if (path.endsWith(base)) fs.appendFileSync('contents', '.');
+  send({ status: '404' });
+  process.exitCode = 1;
+} else if (path === 'repos/o/r/pulls/13') {
+  if (fs.realpathSync(process.env.HOME) !== fs.realpathSync('.')) throw new Error('unexpected provider home');
+  if (!fs.statSync('provider').size) {
+    fs.writeFileSync('provider', 'pending');
+    Bun.sleepSync(400);
+  }
+  fs.appendFileSync('provider', '.');
+  send({ number: 13, html_url: pr.url, body: pr.body, state: 'open', draft: false, merged: false, mergeable: true,
+    changed_files: 0, head: { sha: head, ref: 'fix', repo }, base: { sha: base, ref: 'main', repo } });
+} else if (path.includes('/check-runs?')) send([{ total_count: 0, check_runs: [] }]);
+else if (path.includes('/status?')) send([{ total_count: 1, statuses: [{ context: 'CI', state: 'success' }] }]);
+else if (path.includes('/rules/branches/') || path.includes('/reviews?')) send([[]]);
+else throw new Error('unexpected command');
+`, { mode: 0o755 });
+    const gh = process.platform === 'win32' ? compileNativeTestExecutable(root, 'gh', script) : script;
+    const sources = createKeyedSources();
+    const read = (at: number, updated = 1) => collectBoardThroughAsync({
+      repo_root: root, gh_bin: gh, env: { HOME: root, UPDATED: new Date(updated).toISOString() },
+      parent: 11, host, timeout_ms: 3_000, now: () => new Date(at),
+    }, sources);
+    const first = (await read(1)).pull_requests[0]!;
+    expect(first.merge_readiness).toMatchObject({
+      ready: true, provider_repository_id: '4', repository: 'o/r', pr_number: 13,
+      expected_head_sha: 'a'.repeat(40), expected_base_sha: 'b'.repeat(40),
+    });
+    expect(responsive).toBe(true);
+    expect((await read(2)).pull_requests[0]!.merge_readiness_observed_at).toBe(new Date(1).toISOString());
+    expect(readFileSync(marker, 'utf8')).toBe('pending..');
+    expect((await read(3, 3)).pull_requests[0]!.merge_readiness_observed_at).toBe(new Date(3).toISOString());
+    expect(readFileSync(marker, 'utf8')).toBe('pending....');
+    expect(readFileSync(join(root, 'contents'), 'utf8')).toBe('..');
+    expect((await read(3 + KEYED_SOURCE_MAX_AGE_MS, 3)).pull_requests[0]!.merge_readiness?.ready).toBe(true);
+    expect(readFileSync(join(root, 'contents'), 'utf8')).toBe('....');
+  } finally {
+    watcher.close();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('one GET validator belongs to one account, OAuth scope, repository and page', async () => {
