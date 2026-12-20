@@ -14,7 +14,9 @@ import {
 import { missingHandoffSections, seatHandoffPath, seatHandoffTemplate, seatResetLogPath, seatResetRequestPath, seatResetTranscriptBytes, type InteractiveResetHost } from '../../src/core/board/seats-dispatch/seat-reset';
 import { DEFAULT_SEATS_CONFIG } from '../../src/core/board/seats-settings';
 import { openAskQuestion } from '../../src/effects/board/attention-inbox/ask-question';
+import { mailboxClientRequestAsync } from '../../src/effects/board/mailbox-client';
 import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
+import { startMailboxService } from '../../src/effects/board/mailbox-service';
 import { MailboxStore } from '../../src/effects/board/mailbox-store';
 import { confirmOrchestratorInput, recordOrchestratorSubmit } from '../../src/effects/board/seats-dispatch/orchestrator-input';
 import { createOrchestratorRestart, type OrchestratorRestartPorts } from '../../src/effects/board/seats-dispatch/orchestrator-restart';
@@ -160,10 +162,17 @@ else if (cmd === 'send') {
   const line = rest.at(-1);
   if (st.refusal) { console.error(JSON.stringify({ error: st.refusal })); process.exit(9); }
   const command = line.startsWith('You are ') ? 'prompt' : line;
+  const mail = async (call, file) => {
+    const { mailboxClientRequestAsync } = await import(${JSON.stringify(join(SOURCE, 'effects/board/mailbox-client.ts'))});
+    fs.writeFileSync(file, JSON.stringify(await mailboxClientRequestAsync(process.env, call.key, call.request)));
+  };
   fs.appendFileSync(${JSON.stringify(keysPath)}, (rest[0] === '--if' ? rest[1] + ' ' : '') + command + '\\n');
   if (line === '/clear' || line === '/new') await start('clear');
-  else if (line === '/exit' || line === '/quit') { if (st.signal) st.agent = null; }
-  else {
+  else if (line === '/exit' || line === '/quit') {
+    if (st.signal) st.agent = null;
+    if (st.mailAfterExit) await mail(st.mailAfterExit, ${JSON.stringify(join(home, 'after-exit.json'))});
+  } else {
+    if (line.startsWith('sh ') && st.register) await mail(st.register, ${JSON.stringify(join(home, 'registered.json'))});
     if (line.startsWith('sh ')) { st.agent = ${JSON.stringify(FOREGROUND[host])}; await start('startup'); }
     await ack();
   }
@@ -191,7 +200,7 @@ else if (cmd === 'send') {
   const runtime = host === 'antigravity' ? 'agy' : host;
   const composed = `${seatHandoffTemplate()}\ncomposed by rh\n`;
   const ports: OrchestratorRestartPorts = {
-    env, executionSlots,
+    env, executionSlots, reserveRelaunch: assignmentId => store.reserveRelaunch(assignmentId),
     readBinding: id => {
       const active = store.findActiveAssignment(id, ORCHESTRATOR_THREAD_ID, 'orchestrator');
       if (active === null) return { status: 'observed', binding: null };
@@ -214,6 +223,7 @@ else if (cmd === 'send') {
       writeSeatResetRequest(identity, new Date(at), { transcriptPath: transcript, transcriptBytes, action: 'reset', host });
       writeSeatHandoff(identity, Buffer.from(text));
     },
+    mailed: (file: 'after-exit' | 'registered') => JSON.parse(readFileSync(join(home, `${file}.json`), 'utf8')),
     claims: () => readdirSync(dirname(handoff)).filter(name => name.startsWith('claim-')),
   };
 }
@@ -230,6 +240,8 @@ describe('orchestrator restart runner', () => {
     expect(second).toEqual({ status: 'held', reason: 'restart_running' });
     expect(fixture.keys()).toEqual([...keys]);
     expect(readFileSync(fixture.handoff, 'utf8')).toBe(own);
+    // The same assignment goes on, so no successor would end a reservation.
+    expect(fixture.store.isRelaunchReserved(fixture.bound.assignment_id)).toBe(false);
     fixture.store.bindSession(fixture.bound.assignment_id, 's2');
     expect(await restart.check(fixture.repositoryId)).toEqual({ status: 'held', reason: 'below_watermark' });
   });
@@ -239,6 +251,57 @@ describe('orchestrator restart runner', () => {
     fixture.stopRequest(own);
     expect(await createOrchestratorRestart(fixture.ports).check(fixture.repositoryId)).toMatchObject({ status: 'restarted', level: 'hard', terminal: 't5', relaunched: true });
     expect(fixture.keys()).toEqual(['idle /exit', expect.stringMatching(/^sh \/tmp\/repo-harness-seats\//u)]);
+  });
+
+  test('a worker report between the exit and the new registration is refused, and its retry reaches the successor', async () => {
+    const fixture = seat('antigravity', 4 * MIB);
+    fixture.stopRequest(own);
+    const umask = process.umask();
+    const service = await startMailboxService(fixture.env, { wake: { mailDebounceMs: 60_000 } });
+    try {
+      const supervisor = readFileSync(service.paths.supervisorKeyPath, 'utf8').trim();
+      const call = async (key: string, request: Record<string, unknown>) => {
+        const response = await mailboxClientRequestAsync(fixture.env, key, request);
+        if (!response.ok) throw new Error(response.error);
+        return response.result as { readonly key: string; readonly assignment: { readonly assignment_id: string }; readonly state: string; readonly recipient: { readonly assignment_id: string } };
+      };
+      const address = { repository_id: fixture.identity.repository, thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' };
+      const register = { op: 'register_assignment', ...address, host: 'antigravity', hc_address: 't5' };
+      await call(supervisor, { ...register, session_id: 's1' });
+      const worker = await call(supervisor, { op: 'register_assignment', repository_id: address.repository_id, thread_id: 'issue:7', role: 'worker' });
+      const report = { op: 'send', message_id: 'report-1', recipient: address, purpose: 'report', body: 'done' };
+      fixture.state({ mailAfterExit: { key: worker.key, request: report }, register: { key: supervisor, request: register } });
+      const restart = createOrchestratorRestart({ ...fixture.ports, readBinding: service.readOrchestratorBinding, executionSlots: service.readExecutionSlots,
+        reserveRelaunch: service.reserveOrchestratorRelaunch });
+      expect(await restart.check(fixture.repositoryId)).toMatchObject({ status: 'restarted', relaunched: true });
+      // Without the fence this send succeeds for the old assignment, and the registration supersedes it.
+      expect(fixture.mailed('after-exit')).toEqual({ ok: false, error: 'mail_recipient_relaunching' });
+      const successor = fixture.mailed('registered').result.assignment.assignment_id;
+      expect(await call(worker.key, report)).toMatchObject({ state: 'queued', recipient: { assignment_id: successor } });
+    } finally {
+      await service.close();
+      process.umask(umask);
+    }
+  });
+
+  test('only a refused exit cancels the mail reservation, and a retry does not end the reservation of an unknown exit', async () => {
+    const fixture = seat('antigravity', 4 * MIB);
+    const { store, bound } = fixture;
+    const restart = createOrchestratorRestart(fixture.ports);
+    const attempt = async (turn: number, refusal: object | null, requestedAt: number) => {
+      fixture.stopRequest(own, requestedAt);
+      fixture.input.workingTurn = turn - 1;
+      fixture.state({ turn, refusal });
+      const result = await restart.check(fixture.repositoryId);
+      return [result.status === 'failed' ? result.outcome : result.status, store.isRelaunchReserved(bound.assignment_id)];
+    };
+    const refused = { kind: 'status_mismatch', message: 'status is working' };
+    const asked = Date.now() - 60_000;
+    expect(await attempt(3, refused, asked)).toEqual(['nothing_sent', false]);
+    expect(await attempt(4, { kind: 'cancelled', message: 'cancelled' }, asked)).toEqual(['uncertain', true]);
+    // The seat survived the unknown exit, and its next Stop asked again.
+    expect(await attempt(5, refused, asked + 1_000)).toEqual(['nothing_sent', true]);
+    expect(fixture.keys()).toEqual([]);
   });
 
   test('an early restart records its own request and the composed handoff, and waits for an open rh ask question', async () => {
@@ -398,7 +461,7 @@ describe('orchestrator restart of the Supervisor', () => {
     writeFileSync(join(env.REPO_HARNESS_HOME, 'config.json'), JSON.stringify({ seats: DEFAULT_SEATS_CONFIG }));
     const view = journal([{ ...local, repository_id: identity.repository } as BbsRowV1, { ...watch(10), repository_id: identity.repository } as BbsRowV1], { repository_id: identity.repository });
     const restart = createSupervisorRestart({
-      env, service: { readOrchestratorBinding: ports.readBinding, readExecutionSlots: ports.executionSlots },
+      env, service: { readOrchestratorBinding: ports.readBinding, readExecutionSlots: ports.executionSlots, reserveOrchestratorRelaunch: ports.reserveRelaunch },
       readContext: (_id, since) => bbsContext(view, since),
     });
     expect(await restart.check(repositoryId)).toEqual({ status: 'held', reason: 'owner_evidence_unknown' });

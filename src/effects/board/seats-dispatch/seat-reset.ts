@@ -12,6 +12,7 @@ import { acquireExclusiveDirectoryLock, ExclusiveLockContentionError } from '../
 import { HerdrCoreError, hcGet, hcKeys, hcList, hcSend, hcSendToVerifiedAsync, hcWait, type HcTerminal, type HcWaitResult, type HerdrCoreOptions } from '../../terminal/herdr-core';
 import { RH_LABEL, type HcLabels } from '../../terminal/herdr-labels';
 import { unboundExecutionSlotReader } from '../execution-slots';
+import type { MailboxRelaunchReservation } from '../mailbox-store';
 import { readNotifyConfig } from '../../terminal/notify-read';
 import {
   confirmSeatResetAck, handoffProblem, newResetSession, readRequest, readSeatSession, seatResetEventCount, seatResetRequestState,
@@ -120,6 +121,8 @@ export interface SupervisorResetCaller {
   readonly turn: number;
   /** The reason not to type now, read again in the same synchronous step as each reset command, or null. */
   readonly hold: (terminal: HcTerminal) => string | null;
+  /** Reserve the relaunch in the same synchronous step as the exit command, so the mailbox admits no mail that the new seat would not get. */
+  readonly reserveRelaunch: () => MailboxRelaunchReservation;
 }
 
 export interface SeatResetOptions extends HerdrCoreOptions {
@@ -286,7 +289,7 @@ class SeatResetRun {
   }
 
   /** Starts the delivery in the same synchronous step as the call, so the checks of the caller still hold. */
-  private async type(line: string, onlyIdle: boolean): Promise<void> {
+  private async type(line: string, onlyIdle: boolean, exits = false): Promise<void> {
     // hc can report failure after delivering text. Keep a fence for later reset runs before the first send.
     const first = !this.attemptedKeys;
     const path = seatResetClaimPath(this.identity, this.request!.requestedAt);
@@ -299,16 +302,28 @@ class SeatResetRun {
       }
       this.attemptedKeys = true;
     }
-    if (!this.options.supervisor) {
+    const { supervisor } = this.options;
+    if (!supervisor) {
       typeLine(this.requester, line, this.options);
       return;
+    }
+    const unclaim = () => {
+      if (!first) return;
+      rmSync(path);
+      this.attemptedKeys = false;
+    };
+    const reservation = exits ? supervisor.reserveRelaunch() : null;
+    if (reservation?.status === 'refused') {
+      unclaim();
+      throw this.refuse('requester_held', this.keyOutcome, `The mailbox did not reserve the relaunch of ${this.requester}: ${reservation.reason}.`);
     }
     try {
       await hcSendToVerifiedAsync(this.requester, line, { ...this.options, timeoutMs: SUPERVISOR_SEND_MS }, onlyIdle);
     } catch (error) {
-      if (!first || !isRefusedSend(error)) throw error;
-      rmSync(path);
-      this.attemptedKeys = false;
+      if (!isRefusedSend(error)) throw error;
+      reservation?.cancel();
+      if (!first) throw error;
+      unclaim();
       throw this.refuse('requester_busy', 'nothing_sent', `hc refused the command for ${this.requester}: ${sentence(error)}.`);
     }
   }
@@ -620,7 +635,7 @@ class SeatResetRun {
     }
     this.requireUnheld(terminal);
     const since = Date.now();
-    await this.type(command, true);
+    await this.type(command, true, relaunch !== undefined);
     return { since, launch };
   }
 
