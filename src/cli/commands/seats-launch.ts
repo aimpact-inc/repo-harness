@@ -28,6 +28,7 @@ import { resolveGitCommonDirectory } from '../../effects/git/common-directory';
 import { NATIVE_PI_AGENT_DIR_ENV, nativePiAgentEnv, piAgentDir } from '../../effects/pi-agent-dir';
 import { hasInheritedZaiKey, runPiAsync } from '../../effects/pi-host-probe';
 import { mailboxServicePaths } from '../../effects/board/mailbox-paths';
+import { SupervisorStartError, ensureSupervisor } from '../../effects/board/supervisor-start';
 import { repoHarnessHome } from '../../effects/repo-harness-home';
 import { RepoHarnessRegistryStrictError, repoCheckoutProbeEnv } from '../../effects/repo-registry';
 import {
@@ -60,7 +61,7 @@ import { waitForPiSeatStartup, type PiSeatStartupOptions } from '../../effects/b
 import { type AgyProbe } from '../../effects/board/seats-catalog';
 import { collectSeatPoolSnapshot, enabledRuntimesOf, SeatsConfigurationError } from '../../effects/board/seats-dispatch/seats-configuration';
 import { AntigravityHooksPathError } from '../../effects/host-config/gate';
-import { SeatsCommandError, checkOwnerException, panePrefix, seatCliArgv, seatId, seatLabels, selfLabelingArgv, type SeatLabelInput } from './seats-labels';
+import { SeatsCommandError, checkOwnerException, launchMailboxAddress, panePrefix, seatCliArgv, seatId, seatLabels, selfLabelingArgv, type SeatLabelInput } from './seats-labels';
 import { checkAgyLaunchTarget, checkAgySeatConfig, checkedAgyRuntime, configuredSeats, installedPiExtension, installedPiProviderExtension, plannedGatekeeper, quotaCheckedSeat } from './seats-runtime';
 import { confirmCodexRestrictedFolderStartup, type CodexSeatStartupOptions } from '../../effects/board/seats-dispatch/codex-seat-startup';
 
@@ -74,6 +75,15 @@ export function discoverMailboxSocketPath(env: NodeJS.ProcessEnv): string | null
     return join(realpathSync(dirname(socketPath)), basename(socketPath));
   } catch {
     return null;
+  }
+}
+
+async function requireLaunchSupervisor(env: NodeJS.ProcessEnv): Promise<void> {
+  try {
+    await ensureSupervisor(env, { cliArgv: seatCliArgv() });
+  } catch (error) {
+    if (!(error instanceof SupervisorStartError)) throw error;
+    throw new SeatsCommandError('seat_mailbox_unavailable', `${error.code}: ${error.message} No seat started.`);
   }
 }
 
@@ -248,6 +258,11 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   let outerSeatbelt = false;
   let sandboxEnv: readonly string[] | undefined;
   let sandboxRepoRoot: string | null = null;
+  // Only a live launch may start the service. `seats argv` and dry runs inspect.
+  const liveLaunch = checkAvailability && prepareFleet;
+  const needsMailbox = launchMailboxAddress(id, labels) !== null;
+  let mailboxSocketMissing = false;
+  if (liveLaunch && needsMailbox) await requireLaunchSupervisor(env);
   if (isSeatSandboxSupportedPlatform(platform)) {
     const host = sandboxHostForRuntime(effective.runtime);
     const editScope = sandboxEditScopeForSeat(id, effective);
@@ -283,6 +298,10 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     const linuxGhConfigDir = platform === 'linux' ? discoverLinuxGhConfigReadOnlyPath(canonicalHome, env) : null;
     const linuxHerdrSocket = platform === 'linux' ? discoverLinuxHerdrSocketPath(canonicalHome, env) : null;
     const mailboxSocket = platform === 'linux' ? discoverMailboxSocketPath(env) : null;
+    mailboxSocketMissing = platform === 'linux' && needsMailbox && mailboxSocket === null;
+    if (liveLaunch && mailboxSocketMissing) {
+      throw new SeatsCommandError('seat_mailbox_unavailable', 'The seat sandbox cannot mount the mailbox socket: its path is not a regular UNIX socket. No seat started.');
+    }
     const runtimeSocketPaths = [...new Set([linuxHerdrSocket, mailboxSocket].filter((path): path is string => path !== null))];
     const linuxPiRolePaths = platform === 'linux' && piRoleDirectory !== undefined ? [piRoleDirectory] : [];
     const protectedDirs = [
@@ -351,7 +370,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     argv[argv.indexOf(effective.runtime)] = executable;
   }
   const sandboxedArgv = [...sandboxWrap(argv)];
-  const labeledArgv = labelSet === undefined ? sandboxedArgv : selfLabelingArgv(id, labels, sandboxedArgv, env);
+  const labeledArgv = labelSet === undefined ? sandboxedArgv : selfLabelingArgv(id, labels, sandboxedArgv, env, mailboxSocketMissing);
   const activeOverride = configuredOverride === undefined ? launchOverrides?.[effectiveId] : undefined;
   const ownerOverride: SeatLaunchOverrideV1 | undefined = activeOverride === undefined ? undefined : {
     seat: effectiveId,

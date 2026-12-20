@@ -1,5 +1,4 @@
 import { Command } from 'commander';
-import { readFileSync } from 'fs';
 import { delimiter, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { SeatPaneNameError, isPaneQualifier } from '../../core/board/seats-dispatch/seat-pane-name';
@@ -13,7 +12,7 @@ import { gitExecFileSync } from '../../effects/git/runner';
 import { AGY_REVIEW_BINDING_ENV, AGY_REVIEW_LAUNCH_ENV, type AgyReviewBinding } from '../../effects/board/agy-review-session';
 import { canonicalRepoPath, readRepoHarnessRegistryStrictSnapshot, repoCheckoutProbeEnv } from '../../effects/repo-registry';
 import { mailboxClientRequest } from '../../effects/board/mailbox-client';
-import { mailboxServicePaths } from '../../effects/board/mailbox-paths';
+import { SupervisorStartError, readSupervisorKey } from '../../effects/board/supervisor-start';
 import { hcLabel } from '../../effects/terminal/herdr-core';
 import { RH_LABEL, type HcLabels } from '../../effects/terminal/herdr-labels';
 
@@ -27,7 +26,8 @@ export function seatCliArgv(): readonly string[] {
 export class SeatsCommandError extends Error {
   constructor(readonly code: 'seat_unknown' | 'seat_not_configured' | 'seat_quota_exhausted' | 'seat_quota_reserved' | 'seat_provider_unavailable' | 'owner_exception_invalid' | 'config_invalid' | 'label_value_invalid' | 'repository_id_required' | 'terminal_unknown' | 'seat_identity_missing' | 'seat_session_unknown' | 'seat_context_unknown' | 'pi_extension_missing' | 'seat_space_missing' | 'seat_tab_failed' | 'seat_tab_unknown' | 'seat_startup_failed'
     | 'seat_runtime_missing' | 'seat_runtime_unsupported' | 'seat_runtime_signed_out' | 'seat_runtime_unknown' | 'seat_model_unavailable'
-    | 'seat_checkout_not_opted_in' | 'antigravity_guard_unready' | 'seat_handoff_request_unavailable' | 'seat_handoff_write_failed', message: string) {
+    | 'seat_checkout_not_opted_in' | 'antigravity_guard_unready' | 'seat_handoff_request_unavailable' | 'seat_handoff_write_failed'
+    | 'seat_mailbox_unavailable' | 'seat_mailbox_binding_failed', message: string) {
     super(message);
   }
 }
@@ -128,11 +128,15 @@ export function seatId(seat: string): LaunchSeatId {
   return seat;
 }
 
+const SOCKET_MISSING_REFUSAL = JSON.stringify({ ok: false, error: 'seat_mailbox_unavailable',
+  message: 'The seat did not start: the mailbox service was not running when this argv was printed, so its sandbox mounts no mailbox socket. Start rh board supervisor and print the argv again, or use rh seats launch.' });
+
 /**
  * Label the terminal before starting the agent. Keep the login shell's PATH order and append caller bun, rh,
  * and hc directories in caller PATH order before the launcher's Bun directory fallback for smaller-PATH panes.
+ * `mailboxSocketMissing`: the printed sandbox argv mounts no mailbox socket, so a later run could bind a seat that cannot report.
  */
-export function selfLabelingArgv(seat: LaunchSeatId, input: SeatLabelInput, agent: readonly string[], env: NodeJS.ProcessEnv): string[] {
+export function selfLabelingArgv(seat: LaunchSeatId, input: SeatLabelInput, agent: readonly string[], env: NodeJS.ProcessEnv, mailboxSocketMissing = false): string[] {
   if (input.qualifier !== undefined && !isPaneQualifier(input.qualifier)) {
     throw new SeatPaneNameError(`Pane name: qualifier ${JSON.stringify(input.qualifier)} must match /^[a-z][a-z0-9]*$/u.`);
   }
@@ -161,9 +165,10 @@ export function selfLabelingArgv(seat: LaunchSeatId, input: SeatLabelInput, agen
     return ['/bin/sh', '-c', `${pathSetup}; ${unsetKey}; ${bind}; /bin/mkdir "$4/bound" || exit $?; ${exportKey}; shift 4 && exec "$@"`, ...args, binding, startup, ...agent];
   }
   // The owner exception URL is positional, so only checked seat and dispatch values enter the script.
+  const refuse = mailboxSocketMissing ? `printf '%s\\n' ${shellQuote(SOCKET_MISSING_REFUSAL)} >&2; exit 1; ` : '';
   const command = input.ownerException === undefined
-    ? `${pathSetup}; ${unsetKey}; _RH_KEY=$(${label('')}) || exit $?; ${exportKey}; shift 2 && exec "$@"`
-    : `${pathSetup}; ${unsetKey}; _RH_KEY=$(${label('--owner-exception "$3"')}) || exit $?; ${exportKey}; shift 3 && exec "$@"`;
+    ? `${refuse}${pathSetup}; ${unsetKey}; _RH_KEY=$(${label('')}) || exit $?; ${exportKey}; shift 2 && exec "$@"`
+    : `${refuse}${pathSetup}; ${unsetKey}; _RH_KEY=$(${label('--owner-exception "$3"')}) || exit $?; ${exportKey}; shift 3 && exec "$@"`;
   return ['/bin/sh', '-c', command, ...args, ...(input.ownerException === undefined ? [] : [input.ownerException]), ...agent];
 }
 
@@ -189,42 +194,37 @@ function launchMailboxThread(seat: LaunchSeatId, input: SeatLabelInput): string 
   return null;
 }
 
-function registerLaunchMailboxBinding(seat: LaunchSeatId, input: SeatLabelInput, env: NodeJS.ProcessEnv): SeatLabelResult {
+/** The mailbox address that this launch must hold, or null for a launch that takes no seat mail. */
+export function launchMailboxAddress(seat: LaunchSeatId, input: SeatLabelInput): { readonly repository_id: string; readonly thread_id: string; readonly role: MailboxSeatRole } | null {
   const role = launchMailboxRole(seat);
   const threadId = launchMailboxThread(seat, input);
-  if (input.repositoryId === undefined || threadId === null || role === null) return { mailboxKey: null, notices: [] };
-  let supervisorKey: string;
+  return input.repositoryId === undefined || threadId === null || role === null ? null
+    : { repository_id: input.repositoryId, thread_id: threadId, role };
+}
+
+/** The wrapper runs this in the pane, outside the seat sandbox, so it requires the service and never starts it. */
+function registerLaunchMailboxBinding(seat: LaunchSeatId, input: SeatLabelInput, env: NodeJS.ProcessEnv): string | null {
+  const address = launchMailboxAddress(seat, input);
+  if (address === null) return null;
+  const refuse = (reason: string) => new SeatsCommandError('seat_mailbox_binding_failed', `mailbox registration failed: ${reason}. The seat needs its mailbox to report. Check rh board supervisor, then launch again.`);
+  let supervisorKey: string | null;
   try {
-    supervisorKey = readFileSync(mailboxServicePaths(env).supervisorKeyPath, 'utf8').trim();
+    supervisorKey = readSupervisorKey(env);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { mailboxKey: null, notices: [] };
-    return { mailboxKey: null, notices: ['repo-harness: mailbox registration failed: supervisor_key_unreadable; the seat starts without a mailbox binding.\n'] };
+    if (error instanceof SupervisorStartError) throw refuse(error.code);
+    throw error;
   }
-  if (supervisorKey === '') {
-    return { mailboxKey: null, notices: ['repo-harness: mailbox registration failed: supervisor_key_empty; the seat starts without a mailbox binding.\n'] };
-  }
+  if (supervisorKey === null) throw refuse('supervisor_not_running');
   const hcAddress = env.HC_TERMINAL_ID;
   const response = mailboxClientRequest(env, supervisorKey, {
     op: 'register_assignment',
-    repository_id: input.repositoryId,
-    thread_id: threadId,
-    role,
+    ...address,
     ...(hcAddress === undefined || hcAddress.length === 0 ? {} : { hc_address: hcAddress }),
   });
-  if (!response.ok) {
-    return response.error === 'mailbox_daemon_unavailable'
-      ? { mailboxKey: null, notices: ['repo-harness: mailbox service is not running; the seat starts without a mailbox binding.\n'] }
-      : { mailboxKey: null, notices: [`repo-harness: mailbox registration failed: ${response.error}; the seat starts without a mailbox binding.\n`] };
-  }
-  const result = response.result;
-  if (result === null || typeof result !== 'object' || Array.isArray(result)) {
-    return { mailboxKey: null, notices: ['repo-harness: mailbox registration failed: mailbox_client_failed; the seat starts without a mailbox binding.\n'] };
-  }
-  const key = (result as Record<string, unknown>).key;
-  if (typeof key !== 'string' || key.length === 0) {
-    return { mailboxKey: null, notices: ['repo-harness: mailbox registration failed: mailbox_client_failed; the seat starts without a mailbox binding.\n'] };
-  }
-  return { mailboxKey: key, notices: [] };
+  if (!response.ok) throw refuse(response.error);
+  const key = (response.result as { readonly key?: unknown } | null)?.key;
+  if (typeof key !== 'string' || key.length === 0) throw refuse('mailbox_client_failed');
+  return key;
 }
 
 /** `seats label`: set the seat labels on the calling hc terminal. The seat argv runs it before the agent starts. */
@@ -237,7 +237,7 @@ export function labelOwnTerminal(seat: string, input: SeatLabelInput, env: NodeJ
   const { [AGY_REVIEW_BINDING_ENV]: binding, [AGY_REVIEW_LAUNCH_ENV]: _launchId, ...hcEnv } = env;
   const boundLabels = isReviewSeat(id) && binding !== undefined ? { ...labels, [RH_LABEL.agyReview]: binding } : labels;
   hcLabel(terminal, boundLabels, { env: hcEnv });
-  return mailboxBinding ? registerLaunchMailboxBinding(id, input, env) : { mailboxKey: null, notices: [] };
+  return { mailboxKey: mailboxBinding ? registerLaunchMailboxBinding(id, input, env) : null, notices: [] };
 }
 
 /** The registry entry of the primary checkout of `cwd` holds the pane prefix; a linked worktree resolves to its primary root. */
