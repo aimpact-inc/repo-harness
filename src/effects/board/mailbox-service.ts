@@ -51,7 +51,9 @@ import {
   type MailboxActionRecord,
   type MailboxDeliverySnapshot,
   type MailboxMessageRecord,
+  type MailboxReadMessageRecord,
   type MailboxWakeRecord,
+  type MailboxWorkerThread,
 } from './mailbox-store';
 import {
   MAILBOX_WAKE_MESSAGE,
@@ -102,13 +104,22 @@ function serviceErrorCode(error: unknown): MailboxServiceErrorCode {
 
 export type BoardNoticeResult = ReturnType<AttentionHostPortsV1['send']>;
 
+export interface BoardNoticeIntent {
+  readonly role: 'worker' | 'orchestrator';
+  readonly thread_id?: string;
+}
+
 export interface StartedMailboxService {
   readonly paths: MailboxServicePaths;
   /**
    * Queue a Board program notice for the one current orchestrator or worker assignment at this pane address.
    * `sent` proves the stored message, not its receipt; the dispatcher owns the wake and the receiver owns the ACK.
    */
-  sendBoardNotice(repositoryId: string, terminal: string, text: string): BoardNoticeResult;
+  sendBoardNotice(repositoryId: string, terminal: string, text: string, intent: BoardNoticeIntent): BoardNoticeResult;
+  /** Keep every worker at a pane so Board can reject ambiguity before it plans a route. */
+  readWorkerThreads(repositoryId: string):
+    | { readonly status: 'observed'; readonly threads: readonly MailboxWorkerThread[] }
+    | { readonly status: 'unavailable'; readonly reason: string };
   /** The unreleased execution slots of one repository. A synchronous store read, so the Supervisor never calls its own socket. */
   readonly readExecutionSlots: ExecutionSlotReader;
   close(): Promise<void>;
@@ -379,19 +390,31 @@ function refusedNotice(reason: string, detail: string): BoardNoticeResult {
   return { status: 'failed', reason, detail };
 }
 
-function queueBoardNotice(store: MailboxStore, repositoryId: string, terminal: string, text: string): BoardNoticeResult {
+function queueBoardNotice(
+  store: MailboxStore, repositoryId: string, terminal: string, text: string, intent: BoardNoticeIntent,
+): BoardNoticeResult {
   if (repositoryId.length === 0 || terminal.length === 0 || text.length === 0) {
     return refusedNotice('mail_request_invalid', 'a notice needs a repository, a terminal and a text');
   }
-  const assignments = store.listActiveAssignmentsAtAddress(repositoryId, terminal);
+  if (intent?.role !== 'worker' && intent?.role !== 'orchestrator') {
+    return refusedNotice('mail_request_invalid', 'a notice needs a worker or orchestrator target');
+  }
+  const threadId = intent.role === 'orchestrator' && intent.thread_id === undefined ? ORCHESTRATOR_THREAD_ID : intent.thread_id;
+  if (!threadId) return refusedNotice('mail_request_invalid', 'a worker notice needs its assigned thread');
+  assertRoleThread(threadId, intent.role);
+  // A pane can survive a change of repository or seat. Reject an ambiguous pane before matching the intended address.
+  const assignments = store.listActiveAssignmentsAtAddress(terminal);
+  if (assignments.length > 1) {
+    return refusedNotice('mail_recipient_ambiguous', `terminal ${terminal} has multiple current mailbox assignments`);
+  }
   const recipient = assignments[0];
-  if (recipient === undefined) {
+  if (recipient === undefined || recipient.repository_id !== repositoryId) {
     return refusedNotice('mail_recipient_unbound', `terminal ${terminal} has no current mailbox assignment in repository ${repositoryId}`);
   }
-  if (assignments.length > 1) {
-    return refusedNotice('mail_recipient_ambiguous', `terminal ${terminal} has ${assignments.length} current mailbox assignments in repository ${repositoryId}`);
-  }
-  authorize(store, { kind: 'supervisor' }, { kind: 'send_notice', repository_id: repositoryId, recipient }, recipient);
+  authorize(store, { kind: 'supervisor' }, {
+    kind: 'send_notice', repository_id: repositoryId,
+    recipient: { repository_id: repositoryId, role: intent.role, thread_id: threadId, assignment_id: recipient.assignment_id },
+  }, recipient);
   // The same text that still waits for its first wake is one delivery. After a submitted wake, a repeat is a new reminder.
   const waiting = store.listMessages(recipient.assignment_id, store.lastSubmittedWakeSeq(recipient.assignment_id) ?? 0, 'queued');
   if (waiting.some(message => message.sender_assignment_id === MAILBOX_SUPERVISOR_SENDER && message.body === text)) return { status: 'sent' };
@@ -407,9 +430,9 @@ function queueBoardNotice(store: MailboxStore, repositoryId: string, terminal: s
   return { status: 'sent' };
 }
 
-function readMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): MailboxMessageRecord {
+function readMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): MailboxReadMessageRecord {
   const messageId = stringField(request, 'message_id');
-  const message = store.findMessage(messageId);
+  const message = store.findRecipientMessage(messageId);
   if (message === null) throw new MailboxServiceError('mail_message_not_found');
   authorize(store, binding, { kind: 'read', recipient: message.recipient });
   return message;
@@ -433,15 +456,8 @@ function listInbox(store: MailboxStore, binding: MailboxCallerBinding, request: 
     throw new MailboxServiceError('mail_request_invalid');
   }
   const limit = rawLimit === undefined ? INBOX_DEFAULT_LIMIT : rawLimit;
-  if (binding.kind !== 'seat') {
-    authorize(store, binding, {
-      kind: 'read',
-      recipient: { repository_id: '', thread_id: '', role: 'worker', assignment_id: '' },
-    });
-    throw new MailboxServiceError('mail_scope_denied');
-  }
-  authorize(store, binding, { kind: 'read', recipient: binding.seat });
-  return store.listInboxMessages(binding.seat.assignment_id, cursor, limit);
+  const seat = requireCallerSeat(store, binding);
+  return store.listInboxMessages(seat.assignment_id, cursor, limit);
 }
 
 function listMessages(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
@@ -980,14 +996,22 @@ export async function startMailboxService(
   const openStore = store;
   return {
     paths,
-    sendBoardNotice(repositoryId, terminal, text) {
+    sendBoardNotice(repositoryId, terminal, text, intent) {
       if (closed) return refusedNotice('mail_service_closed', 'the mailbox service is closed');
       try {
-        const result = queueBoardNotice(openStore, repositoryId, terminal, text);
+        const result = queueBoardNotice(openStore, repositoryId, terminal, text, intent);
         if (result.status === 'sent') dispatcher?.notify();
         return result;
       } catch (error) {
         return refusedNotice(serviceErrorCode(error), `the mailbox did not store the notice for terminal ${terminal}`);
+      }
+    },
+    readWorkerThreads(repositoryId) {
+      if (closed) return { status: 'unavailable', reason: 'mail_service_closed' };
+      try {
+        return { status: 'observed', threads: openStore.listWorkerThreads(repositoryId) };
+      } catch (error) {
+        return { status: 'unavailable', reason: serviceErrorCode(error) };
       }
     },
     readExecutionSlots,
