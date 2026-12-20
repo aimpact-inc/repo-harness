@@ -278,7 +278,7 @@ const noticeSenderUnbound: AttentionHostPortsV1['send'] = () => ({
 
 /**
  * The attention watcher host port (#1509): watcher terminals by the service label, and state and wait on seat terminals.
- * The Supervisor passes `send`, bound to its mailbox service. Without it a notice fails; no notice text enters a pane.
+ * The Supervisor replaces `send` with its notice routes. Without them a notice fails; no notice text enters a pane.
  */
 export function attentionHostPorts(options: HerdrCoreOptions = {}, send: AttentionHostPortsV1['send'] = noticeSenderUnbound): AttentionHostPortsV1 {
   const failed = (error: unknown): AttentionHostFailureV1 => {

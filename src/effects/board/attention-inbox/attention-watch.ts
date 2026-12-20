@@ -483,7 +483,7 @@ async function handleRecoverableCollectError(
       const sendRecords: { readonly route: 'orchestrator' | 'advisor'; readonly terminal: string; readonly outcome: 'sent' | 'send_failed'; readonly detail: string | null }[] = [];
       let deliveredRoute: 'orchestrator' | 'advisor' | null = null;
       for (const terminal of targets.orchestrators) {
-        const result = input.host.send(terminal, notice);
+        const result = input.host.send(terminal, notice, 'orchestrator');
         sendRecords.push({
           route: 'orchestrator',
           terminal,
@@ -497,7 +497,7 @@ async function handleRecoverableCollectError(
       }
       if (!notified) {
         for (const terminal of targets.advisors) {
-          const result = input.host.send(terminal, notice);
+          const result = input.host.send(terminal, notice, 'advisor');
           sendRecords.push({
             route: 'advisor',
             terminal,
