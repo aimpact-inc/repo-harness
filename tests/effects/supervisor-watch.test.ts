@@ -2,8 +2,8 @@ import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { labelOwnTerminal, selfLabelingArgv } from '../../src/cli/commands/seats-labels';
-import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
-import { SEAT_SANDBOX_ENV } from '../../src/core/security/seat-sandbox';
+import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_REPOSITORY_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
+import { SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV } from '../../src/core/security/seat-sandbox';
 import { AttentionWatchError } from '../../src/effects/board/attention-inbox/attention-watch';
 import { mailboxClientRequestAsync } from '../../src/effects/board/mailbox-client';
 import { startSupervisor } from '../../src/effects/board/mailbox-daemon';
@@ -68,7 +68,7 @@ test('Supervisor guards the file, daemon and watcher before host access even whe
     await expect(attachAttentionWatch(target, cli, seat, new AbortController().signal)).rejects.toMatchObject({ code: 'supervisor_seat_forbidden' });
     await expect(ensureSupervisor(seat, { cliArgv: [process.execPath, cli] })).rejects.toMatchObject({ code: 'supervisor_not_running' });
   };
-  for (const name of [SEAT_ENV, SEAT_SANDBOX_ENV, SEAT_MAILBOX_KEY_ENV]) {
+  for (const name of [SEAT_ENV, SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV, SEAT_MAILBOX_KEY_ENV]) {
     const seat = { ...env, [name]: 'fixture' };
     await refused(seat);
     await expect(assertAttentionCaller(seat, 123)).rejects.toThrow('mail_caller_unbound');
@@ -156,10 +156,25 @@ test "$ANTHROPIC_AUTH_TOKEN" = fixture-token
 test "$SSH_AUTH_SOCK" = fixture-agent\n`);
     const argv = selfLabelingArgv('worker', labels, ['/bin/sh', agent], env);
     expect(argv.join(' ')).not.toContain('fixture-token');
-    const child = Bun.spawn(argv, { cwd: repo, env, stdout: 'pipe', stderr: 'pipe' });
-    expect(await child.exited).toBe(0);
-    expect(await new Response(child.stdout).text()).toBe('');
-    expect(await new Response(child.stderr).text()).toBe('');
+    const inherited = { ...env, [SEAT_ENV]: 'orchestrator', [SEAT_REPOSITORY_ENV]: '123' };
+    const launch = (env: NodeJS.ProcessEnv) => Bun.spawn(argv, { cwd: repo, env, stdout: 'pipe', stderr: 'pipe' });
+    for (const marker of [
+      { [SEAT_SANDBOX_ENV]: 'darwin' }, { [SEAT_SANDBOX_POLICY_ENV]: '' }, { [SEAT_MAILBOX_KEY_ENV]: key! },
+      { [SEAT_ENV]: 'worker' }, { [SEAT_REPOSITORY_ENV]: '124' },
+    ]) {
+      const child = launch({ ...inherited, ...marker });
+      expect(await child.exited).toBe(1);
+      expect(await new Response(child.stdout).text()).toBe('');
+      expect(JSON.parse(await new Response(child.stderr).text())).toMatchObject({ error: 'seat_mailbox_binding_failed' });
+    }
+    expect((await mailboxClientRequestAsync(env, key!, { op: 'caller_assignment' })).ok).toBe(true);
+    for (const launchEnv of [env, inherited]) {
+      const child = launch(launchEnv);
+      const stderr = await new Response(child.stderr).text();
+      expect(await child.exited, stderr).toBe(0);
+      expect(await new Response(child.stdout).text()).toBe('');
+      expect(stderr).toBe('');
+    }
     expect([...argv, readFileSync(join(home, 'calls'), 'utf8')].join(' ')).not.toContain(readSupervisorKey(env)!);
   } finally {
     await supervisor.close();
