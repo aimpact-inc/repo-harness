@@ -54,6 +54,7 @@ import {
 } from './acceptance-gate/collect-review-evidence';
 import { execution, seatBranch, tooling } from './board-snapshot/collect-seat-observations';
 import { createKeyedSources, readinessKey, type KeyedSources } from './board-snapshot/keyed-sources';
+import { conditionalBoardReads } from './board-read-cache';
 
 export interface BoardCollectInput extends GhInput {
   /** Explicit owner/name for reads whose repository is already known. */
@@ -123,7 +124,7 @@ export function collectBoard(input: BoardCollectInput): BoardV1 {
 
 /** Async board read through a fresh keyed source store with bounded concurrent `gh` calls. */
 export async function collectBoardAsync(input: BoardCollectAsyncInput): Promise<BoardV1> {
-  return collectBoardThroughAsync(input, createKeyedSources());
+  return collectBoardThroughAsync(input);
 }
 
 /** The carry hops, the round-3 hops and the hop since the newest reviewed head (`reviewedFixHop`, read whatever the carry), once each. */
@@ -316,12 +317,15 @@ export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSour
 }
 
 /** Async counterpart of `collectBoardThrough`: runs independent `gh` reads with bounded concurrency and reuses stored closed/merged PRs. */
-export async function collectBoardThroughAsync(input: BoardCollectAsyncInput, sources: KeyedSources): Promise<BoardV1> {
+export async function collectBoardThroughAsync(input: BoardCollectAsyncInput, resident?: KeyedSources): Promise<BoardV1> {
+  const sources = resident ?? createKeyedSources();
   const profile = readRecordedInstallProfile(input.env);
   const autopilot = readAutopilotStateIfGitRepo(input.repo_root)?.state ?? null;
   const autopilotEnabled = autopilot !== null && isAutopilotEnabled(autopilot);
   const limiter = createConcurrencyLimiter(BOARD_GH_CONCURRENCY);
-  const gh: LeafGhAsync = args => limiter(() => runGhAsync(input, args));
+  const run: LeafGhAsync = args => limiter(() => runGhAsync(input, args));
+  // Injected runners supply decoded command output. Only the resident gh transport speaks HTTP.
+  const gh = resident && !input.gh_runner ? conditionalBoardReads(input, resident, run) : run;
   const { parent, observed_at: observedAt, candidate_meta: candidateMeta, repository_rest_seed: repositoryRestSeed } = await readParentWithRunner({ ...input, profile }, gh);
   const repository = parent.repository.name_with_owner;
   const [owner, name] = repository.split('/') as [string, string];
