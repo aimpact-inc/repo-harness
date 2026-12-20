@@ -503,9 +503,10 @@ rh worktrees path --repository <repo-id> --worktree <id>  # JSON line with the a
 Each console write passes an origin check, a write token and a
 precondition check, and is audited before it runs. Host projection (install,
 update, profile switch), registry cleanup and CLI uninstall stay commands that
-you run in a terminal. The console does not send messages to coding sessions,
-stop them or dispatch work; dispatch stays Bot → CLI → herdr. Browser payloads
-do not contain secrets or absolute paths. Product scope:
+you run in a terminal. The console does not stop coding sessions or dispatch
+work. Dispatch stays Bot → CLI → herdr. The native Desktop app can send ordinary
+feedback through the [Desktop conversation](#desktop-conversation). Browser
+payloads do not contain secrets or absolute paths. Product scope:
 [`docs/prds/20261026-2310-operator-console-uiux.prd.md`](prds/20261026-2310-operator-console-uiux.prd.md);
 UX: [`docs/prds/DESIGN-operator-console-uiux.md`](prds/DESIGN-operator-console-uiux.md).
 
@@ -603,8 +604,9 @@ A worker's mailbox thread is `issue:<issue>` or, when the worker launched with
 `--qualifier <word>`, `issue:<issue>:<qualifier>`. The orchestrator learns that
 address from the issue and qualifier it dispatched and passes it as `--thread-id`
 with `--role worker` to `rh mail send`. Message IDs must match
-`/^[A-Za-z0-9._:-]{1,128}$/`. Inbox entries are injected as data from other
-seats, not instructions, with full bodies left for `rh mail read`.
+`/^[A-Za-z0-9._:-]{1,128}$/`. Inbox entries are injected as data from seats,
+the Supervisor or the Desktop, not instructions, with full bodies left for
+`rh mail read`.
 
 `rh mail send` and the `mail_send` MCP tool use the single orchestrator thread
 when the recipient role is `orchestrator`; they refuse a supplied thread for
@@ -782,6 +784,138 @@ grant or an invalid summary gives a fixed refusal with a truthful unavailable
 state: `supervisor_not_running`, `supervisor_key_unreadable`,
 `supervisor_key_rejected`, `home_access_ended`, `home_access_denied` or
 `home_unavailable`. A seat gets `home_caller_forbidden`.
+
+### Desktop conversation
+
+In the native Desktop app, the sidebar label is `Conversation` in English and
+`对话` in Chinese. The `#chat` route is only for this view, and it replaces the
+`Pages` entry. A deliberate click on `Conversation` opens the conversation of
+the selected registered repository. A room in the board can open the
+conversation for that room's registered repository. The `Open Pages` button in
+`Conversation` opens the existing `#pages` route. Existing `#pages/<name>` links
+remain valid.
+
+The left pane shows the current orchestrator of one registered repository. The
+right pane lists its current workers and shows the one that you select. The
+bound host must be in the foreground for a terminal to appear in the list. A
+leftover interactive shell cannot receive feedback or take focus. A worker does
+not need a generated hc name. When you choose another repository in the title
+bar, the conversation changes to it. The app clears the earlier messages and
+ignores late answers for them. If a selection changes implicitly when a
+repository is deregistered, the old conversation closes and no different
+repository opens automatically.
+
+Each worker row shows the issue, the host and the last recorded tool use. Above
+the messages, `Recent` names up to three recent tool uses. Open it to see up to
+eight with their tool names. Tool uses that follow each other in the messages
+share one line with counts. Open the line to see the tool names. These lines
+show that the host recorded a call, not its result.
+
+A plan line appears only when the part of the log that the service reads has a
+valid plan record. The line starts closed and shows the step in progress. Open
+it to see the steps.
+
+The app refreshes one second after each answer. It shows whole messages and does
+not stream tokens. When a read takes more than five seconds, the app shows
+a notice and blocks sending until the answer arrives.
+
+#### Access
+
+The conversation needs a running Supervisor. The one current registered checkout,
+its verified remote and an active bound native foreground are sufficient. A home
+board observation is not required, and the conversation does not add one. The
+Operator uses the existing local Supervisor key to get a separate grant for the
+selected repository. The grant lasts at most five minutes. It covers the
+visible messages of the current orchestrator and workers, and ordinary feedback
+to that orchestrator. The home board grant stays read-only. When you leave the
+conversation, the app asks the Operator to end the grant.
+
+Only your action asks for a grant. That action is a deliberate click on
+`Conversation`, opening the conversation from a board room, choosing another
+repository or the connect action. A restored or typed `#chat` location by
+itself does not obtain a grant. The `Conversation` view offers a connect action
+where needed. The periodic refresh uses the live grant and cannot get a new
+one. An open conversation therefore stops after at most five minutes until you
+connect again.
+
+| Event | Result |
+| --- | --- |
+| The grant expires | Access ends |
+| An orchestrator or worker gets a new assignment or session | Access ends |
+| The repository registration changes or goes away | Access ends |
+| The Operator restarts | Access ends |
+| Another read failure | The messages disappear. The refresh continues only if the grant is still live |
+
+When access ends, the app removes the messages and stops reading. Choose the
+connect action to ask for a new grant.
+
+#### Feedback and authority
+
+The input sends ordinary feedback of at most 4096 bytes to the mailbox of the
+orchestrator session on the screen. You cannot choose another recipient. The
+service refuses the message if that session is no longer current. `Sent to the
+orchestrator mailbox` confirms storage, not that the orchestrator read it.
+
+- **Draft.** A draft belongs to the connection in which you started it. After a
+  new session or a new grant, check the recipient and choose `Use this draft` or
+  `Discard`.
+- **Refused before execution.** A `busy` or `audit_unavailable` answer arrives
+  before the service runs the action. The app keeps the draft as unsent, and you
+  can press send again later. The app does not retry for you.
+- **Restart.** While the orchestrator restarts, the service refuses the message
+  and the app keeps the draft. The app does not send it again for you.
+- **Unknown result.** A missing or changed answer and `reconcile_required` leave
+  the outcome uncertain. The app locks the text and does not send it again.
+  Check the orchestrator before you write a new message.
+- **Stored mail.** A replaced assignment marks its queued feedback `superseded`.
+  After a clear under the same assignment, the new session can still read
+  feedback that the mailbox stored before the clear.
+
+Feedback carries no authority. It cannot approve, answer an owner decision,
+dispatch work or merge. The mailbox labels it `Desktop feedback`, and its inbox
+hint states that it cannot grant owner authority, confirm, approve or dispatch.
+The hint contains no message body. Give decisions and approvals yourself in the
+orchestrator's Herdr pane. `Open Herdr pane` only moves the focus to that pane.
+A `busy` or `audit_unavailable` refusal happens before focus and lets you try
+again later. A missing focus confirmation is an unknown result.
+
+#### Sources and limits
+
+The service reads up to the last 256 KiB of the log of each current session. It
+shows user and assistant text. Thinking appears as a marker without its text.
+Tool input and tool results do not appear, except recorded code changes and
+plans. For Codex, an optional reset record that belongs to another session is
+ignored. The service locates the rollout from the creation time in the current
+native session id and accepts it only when the session header names the current
+native id and checkout directory and is not a fork. A reset record for the
+current session must agree with the located rollout.
+
+| Host | Code changes | Images | Plan |
+| --- | --- | --- | --- |
+| Claude Code | Diff for `Edit` and `Write`, file name only for `MultiEdit` and `NotebookEdit` | Inline PNG | `TodoWrite` |
+| Codex | Diff for each file in `apply_patch` | Inline PNG | `update_plan` |
+| Pi | Diff for `write` and for `edit` with one replacement, file name only for more | Inline PNG | None |
+| Antigravity | File name only for `write_file` and `edit_file` | None | None |
+
+Other images show a placeholder, and the app never loads a remote image. A page
+holds at most 200 messages for each thread and 32 workers. Size limits can cut
+long text, and the app marks it. `omitted_messages` is the exact count of
+messages omitted from the page. `source_truncated` is a boolean that is true
+when earlier log bytes were not read. It is not a message count. The app shows
+the two markers separately and does not show an empty-thread marker when
+`source_truncated` is true.
+
+If the session log is missing or empty, the service reads the visible text of
+the matching Herdr pane. The app labels this text and shows no speaker, recent
+tool use or plan. If the log exists but fails a safety or identity check, the
+thread is unavailable and the service does not read the pane. If any part of the
+pane text looks sensitive, the service withholds the complete screen.
+
+The service masks or withholds text that matches its rules for credentials,
+private paths, links, accounts, native ids and encoded data. It filters both
+sides of a code change and withholds a change that moves or names a credential
+file. It does not send the raw log to the app. The rules work on patterns, so
+they can miss a secret or hide harmless text. Do not put secrets in a session.
 
 ### Orchestrator input check and restart
 

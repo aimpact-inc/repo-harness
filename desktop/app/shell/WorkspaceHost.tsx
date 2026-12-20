@@ -1,9 +1,10 @@
-import { computed, effect, View, type Signal } from "nsh";
+import { cleanup, computed, effect, View, type Signal } from "nsh";
 import type { OperatorStore } from "../api/client";
 import { createSnapshotLoader } from "../api/observation";
 import { registeredLabel } from "../api/reads";
 import { ArchitectureWorkspace } from "../features/architecture/ArchitectureWorkspace";
 import { BoardPage } from "../features/board/BoardPage";
+import { ConversationPage } from "../features/conversation/ConversationPage";
 import { DocsPage } from "../features/docs/DocsPage";
 import { EnvironmentPage } from "../features/environment/EnvironmentPage";
 import { HomePage } from "../features/home/HomePage";
@@ -20,7 +21,7 @@ export interface WorkspaceHostProps {
 
 /**
  * Primary workspace router inside the native NSH shell.
- * Routes the six operator workspaces to native NSH components. Home and
+ * Routes the operator workspaces to native NSH components. Home and
  * Environment share one setup snapshot read.
  */
 export function WorkspaceHost(props: WorkspaceHostProps) {
@@ -40,6 +41,9 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
       void setupLoader.load(`${o}:${tick}`);
     }
   });
+
+  // The store outlives this shell. A console that comes back after a host restart must not open a grant by itself.
+  cleanup(props.store.closeConversation);
 
   const setupFailedReason = computed(() => {
     const d = setupLoader.data();
@@ -96,6 +100,16 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
           origin={props.origin}
           refreshTick={props.store.refreshTick()}
           onOpen={props.store.navigate}
+          onOpenConversation={props.store.openConversation}
+        />
+      </If>
+
+      <If when={workspace() === "chat"}>
+        <ConversationPage
+          openedRepositoryId={props.store.conversationRepoId()}
+          selection={selectedRepository()}
+          onConnect={props.store.openConversation}
+          onOpenPages={() => props.store.navigate({ workspace: "pages", module: null, item: null })}
         />
       </If>
 

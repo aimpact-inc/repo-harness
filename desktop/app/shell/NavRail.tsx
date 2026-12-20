@@ -1,7 +1,9 @@
 import { computed, signal, Storage, Text, View } from "nsh";
 import {
   DEFAULT_LOCATION,
+  sidebarWorkspace,
   WORKSPACES,
+  type SidebarWorkspace,
   type Workspace,
   type WorkspaceLocation,
 } from "../api/location";
@@ -29,20 +31,20 @@ import {
 
 export const OPERATOR_RAIL_STORAGE_KEY = "repo-harness:operator-rail";
 
-const WORKSPACE_LABEL_KEY: Readonly<Record<Workspace, OperatorMessageKey>> = {
+const WORKSPACE_LABEL_KEY: Readonly<Record<SidebarWorkspace, OperatorMessageKey>> = {
   home: "nav.home",
+  chat: "nav.chat",
   board: "nav.board",
   docs: "nav.docs",
-  pages: "nav.pages",
   environment: "nav.environment",
   architecture: "nav.architecture",
 };
 
-const WORKSPACE_ICON: Readonly<Record<Workspace, IconName>> = {
+const WORKSPACE_ICON: Readonly<Record<SidebarWorkspace, IconName>> = {
   home: "house",
+  chat: "messages-square",
   board: "square-kanban",
   docs: "book-open",
-  pages: "file-text",
   environment: "wrench",
   architecture: "network",
 };
@@ -116,7 +118,11 @@ export function NavRail(props: NavRailProps) {
 
   const attentionCount = computed(() => props.store.devActivity()?.attention.length ?? 0);
 
-  const selectWorkspace = (ws: Workspace) => {
+  const selectWorkspace = (ws: SidebarWorkspace) => {
+    if (ws === "chat") {
+      props.store.openConversation(props.store.selectedRepoId());
+      return;
+    }
     const loc: WorkspaceLocation =
       ws === "board" ? DEFAULT_LOCATION : { workspace: ws, module: null, item: null };
     props.store.navigate(loc);
@@ -124,7 +130,7 @@ export function NavRail(props: NavRailProps) {
 
   const renderItem = (entry: (typeof WORKSPACES)[number]) => {
     const label = () => t(WORKSPACE_LABEL_KEY[entry.id]);
-    const isActive = () => props.store.location().workspace === entry.id;
+    const isActive = () => sidebarWorkspace(props.store.location().workspace) === entry.id;
     const badge = () => (entry.id === "board" ? attentionCount() : 0);
     const button = () => (
       <SidebarMenuButton

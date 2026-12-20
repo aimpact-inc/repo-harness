@@ -1,0 +1,85 @@
+import { Text, View } from "nsh";
+import { t } from "../../i18n";
+import {
+  Button,
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+  Icon,
+} from "../../ui";
+import { createConversation } from "./conversation-state";
+import { ConversationView } from "./ConversationView";
+
+export interface ConversationPageProps {
+  /** The repository that the user opened. Null: the page reads nothing. */
+  readonly openedRepositoryId: string | null;
+  /** The registered repository in the title bar. */
+  readonly selection: { readonly id: string; readonly label: string } | null;
+  readonly onConnect: (repositoryId: string) => void;
+  readonly onOpenPages: () => void;
+}
+
+/** Its mount opens the lease and its unmount closes it, so it exists only while the user's request holds. */
+function OpenConversation(props: ConversationPageProps) {
+  const chat = createConversation(() => props.openedRepositoryId);
+  return (
+    <ConversationView
+      conversation={chat.conversation()}
+      problem={chat.problem()}
+      stale={chat.stale()}
+      workerId={chat.workerId()}
+      composer={chat.composer()}
+      draftMoved={chat.draftMoved()}
+      canSend={chat.canSend()}
+      focus={chat.focus()}
+      canFocus={chat.canFocus()}
+      onPickWorker={chat.pickWorker}
+      onReconnect={chat.reconnect}
+      onDraft={chat.setDraft}
+      onAdoptDraft={chat.adoptDraft}
+      onClearDraft={chat.clearDraft}
+      onSend={chat.send}
+      onOpenPane={chat.openPane}
+      onOpenPages={props.onOpenPages}
+    />
+  );
+}
+
+/** The conversation of one registered repository. Without a user's request it offers one and asks for no grant. */
+export function ConversationPage(props: ConversationPageProps) {
+  return (
+    <View testID="conversation-page" class="min-h-0 flex-1 bg-background px-8 pt-6 pb-4">
+      <If when={props.openedRepositoryId !== null}>
+        <OpenConversation {...props} />
+      </If>
+      <If when={props.openedRepositoryId === null && props.selection === null}>
+        <View testID="conversation-no-repository" class="flex-1 items-center justify-center">
+          <Text class="text-sm text-muted-foreground">{t("conversation.noRepository")}</Text>
+        </View>
+      </If>
+      <If when={props.openedRepositoryId === null ? props.selection : null}>
+        {(selection) => (
+          <Empty testID="conversation-connect-panel" class="flex-1">
+            <EmptyHeader>
+              <EmptyTitle>{t("conversation.connect.title", { repository: selection().label })}</EmptyTitle>
+              <EmptyDescription>{t("conversation.connect.body")}</EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent>
+              <View class="flex-row flex-wrap justify-center gap-2">
+                <Button testID="conversation-connect" size="sm" onPress={() => props.onConnect(selection().id)}>
+                  {t("conversation.connect")}
+                </Button>
+                <Button testID="conversation-open-pages" size="sm" variant="outline" onPress={props.onOpenPages}>
+                  <Icon name="file-text" />
+                  {t("conversation.pages")}
+                </Button>
+              </View>
+            </EmptyContent>
+          </Empty>
+        )}
+      </If>
+    </View>
+  );
+}

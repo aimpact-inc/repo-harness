@@ -750,25 +750,8 @@ function Batch3CTestRoot() {
           room={sampleRoom}
           reading={false}
           place={null}
-          origin="http://127.0.0.1:43123"
           onOpen={() => {}}
           writeBoss={async () => ({ state: "sent" })}
-          initialAdvisorTranscript={{
-            state: "ok",
-            transcript: {
-              protocol: 1,
-              kind: "repo-harness.advisor-seat-transcript",
-              github_repository_id: 123456,
-              parent: 500,
-              terminal: "advisor",
-              lines: ["Ready for review."],
-              complete: true,
-              status: "waiting",
-              status_kind: "waiting",
-              why: null,
-              turn: 1,
-            },
-          }}
         />
       </If>
 

@@ -13,6 +13,7 @@ import { RuntimeBadges } from "./RuntimeBadges";
 
 const WORKSPACE_TITLE_KEY: Readonly<Record<Workspace, OperatorMessageKey>> = {
   home: "nav.home",
+  chat: "nav.chat",
   board: "nav.board",
   docs: "nav.docs",
   pages: "nav.pages",

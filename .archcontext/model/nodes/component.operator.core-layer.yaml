@@ -29,6 +29,8 @@ source:
     - src/core/operator/architecture.ts
     - src/core/operator/board-read.ts
     - src/core/operator/bot-access.ts
+    - src/core/operator/conversation-text.ts
+    - src/core/operator/conversation.ts
     - src/core/operator/docs.ts
     - src/core/operator/environment-chat.ts
     - src/core/operator/notify-status.ts

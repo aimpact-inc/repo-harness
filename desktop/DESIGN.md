@@ -53,7 +53,9 @@ Sizes are the design system's `type.groups` (`app/theme/tokens.ts` `TYPE`):
 
 - Base spacing step: `4pt` (Tailwind scale `p-1` = 4pt, `p-2` = 8pt, `p-3` = 12pt, `p-4` = 16pt, `p-6` = 24pt).
 - Window minimum size: `920 x 620` pt; default size: `1440 x 900` pt with macOS hidden title bar (`TitleBar` 44pt height clearing traffic lights).
-- Left Navigation Rail: the kit's `Sidebar` under the title bar, `256pt` expanded / `64pt` collapsed (Architecture starts collapsed; each scope's choice is kept on the device): carrot mark + `repo-harness` wordmark (Space Grotesk 700), 32pt `SidebarMenuButton` rows with 16pt Lucide icons and a `Tooltip` while collapsed, the waiting count on Progress as a `SidebarMenuBadge`, and a footer with the operator status (icon and words), language and theme; switches between six pages without groups: `Home`, `Progress`, `Architecture`, `Docs`, `Pages` and `Environment`.
+- Left Navigation Rail: the kit's `Sidebar` under the title bar, `256pt` expanded / `64pt` collapsed (Architecture starts collapsed; each scope's choice is kept on the device): carrot mark + `repo-harness` wordmark (Space Grotesk 700), 32pt `SidebarMenuButton` rows with 16pt Lucide icons and a `Tooltip` while collapsed, the waiting count on Progress as a `SidebarMenuBadge`, and a footer with the operator status (icon and words), language and theme; switches between six pages without groups: `Home`, `Progress`, `Architecture`, `Docs`, `Conversation` and `Environment`.
+- `Conversation` page. The sidebar label is `Conversation` in English and `对话` in Chinese. The `#chat` route is only for this view, and it replaces the `Pages` entry in the rail. A deliberate click on `Conversation` opens the conversation of the selected registered repository. A board room can open the conversation for its registered repository. A restored or typed `#chat` location by itself does not obtain a grant. The view offers a connect action where needed. When deregistration changes the selection implicitly, the old view closes and no different repository opens automatically.
+- `Open Pages` button. The `Open Pages` button in `Conversation` opens the existing `#pages` route. Existing `#pages/<name>` links remain valid.
 - Title bar: one full-width row (`TitleBar`, `52pt`) above the rail and the page. The window is opened with `titleBar: { style: "hidden", height: 52 }`, so the system centers the traffic lights in it; the sidebar toggle (ghost icon button, `panel-left`) sits right after them on the same center line, then the breadcrumb (aligned with the page's left edge while the rail is expanded): the repository switch, a chevron and the page name. The runtime status and the page actions sit at the right. The runtime status is one ghost button (status mark and `Runtime`); its `Popover` holds the observation details and, for an hc core below the floor, the repair commands.
 - Repository switch: the console's one repository switch (`app/shell/RepositorySwitcher.tsx`). A ghost button (folder icon, the current repository's name, a chevron) opens a `Popover` with one `Item` row per registered repository: its name, its GitHub remote, a `read only` badge where it applies, each Dev Activity source with its status mark, and the age of the oldest source read. A press on a row selects the repository and closes the popover. With no registered repository, the popover shows `rh init --dry-run`.
 - Radii: `3px` (`xs`, micro tags), `5px` (`sm`, buttons/inputs), `8px` (`md`, nav rows/banners), `12px` (`lg`, cards/dialogs), `18px` (`xl`, hero containers), `full` (status dots/pills).
@@ -87,14 +89,14 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Refresh | `Button` `loading`: a `Spinner` replaces the icon while the reads run | The spinner stops turning |
 | Language and theme switch | Instant re-render of the copy and tokens | Identical |
 
-### Progress motion inventory (`app/features/board/`: `BoardPage`, `BoardOffice`, `TaskDrawer`, `OfficeAdvisorDialog`, `OfficeSetupChecklist`)
+### Progress motion inventory (`app/features/board/`: `BoardPage`, `BoardOffice`, `TaskDrawer`, `OfficeSetupChecklist`)
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
 | Office / List switch, board stage tabs | `TabsList` (`default`): the `nsh/base` indicator slides to the chosen tab; labels `motion.color` | The indicator snaps; `motion-reduce:transition-none` |
 | Parent, finding and in-flight row hover and press | `Item` `onPress`: `motion.color` wash (`hover:bg-accent/30`, `active:bg-accent/50`; dark `accent/50`, `accent`) | `motion-reduce:transition-none` |
 | Show more in flight, shipped today disclosure | Instant re-render of the rows; the chevron swaps `chevron-right` / `chevron-down` | Identical |
-| Reads in flight (parents, board, advisor transcript, sending) | `Spinner` (`animate-spin` on `loader-circle`) | The spinner stops turning |
+| Reads in flight (parents, board) | `Spinner` (`animate-spin` on `loader-circle`) | The spinner stops turning |
 | Task drawer open and close | `Sheet` on `ModalLayer`: the layer fades (`dialogAnimation()`) | No fade (`animation="none"`) |
 | Prev / Next in the drawer | Instant swap of the drawer content | Identical |
 | Copy (branch, SHA, command) | `Button` `motion.press`; the label swaps to `Copied` / `Copy failed` for 1.8 s | Scale clamps to `1`, no transition; the label swap stays |
@@ -103,10 +105,29 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Loading repository card | `Skeleton` pulses (`animate-pulse` on `bg-accent`) until the overview reads | Still block, no pulse |
 | Repository card hover and press | `Item` (`outline`, `warning` while it waits on the user) `motion.color` | `motion-reduce:transition-none` |
 | Scene hit area hover, focus and pick | `Button` `overlay`: `motion.color` on the ring (hover: a `foreground` border in a `card` halo; `primary` selected); no fill, no press scale | `motion-reduce:transition-none` |
-| Boss command buttons, legend, chat, crumb | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
-| Legend, boss confirmation and advisor chat dialogs | `Dialog` on `ModalLayer`: the layer fades | No fade |
-| Boss and advisor notices, sent receipt | `Alert` appears in place, no motion | Identical |
+| Boss command buttons, legend, `Open the conversation`, crumb | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Legend and boss confirmation dialogs | `Dialog` on `ModalLayer`: the layer fades | No fade |
+| Boss notices | `Alert` appears in place, no motion | Identical |
 | Seat meter | `Progress`: instant value change | Identical |
+
+### Conversation motion inventory (`app/features/conversation/`: `ConversationPage`, `ConversationView`, `ConversationThread`)
+
+The conversation is the `Conversation` page (`#chat`), with the orchestrator at the left and the workers at the right. Each pane keeps at least `280pt`. The worker list is at most `152pt` high, or `256pt` from a window height of `760pt`.
+
+| State change | Tool and tokens | Reduced motion |
+|---|---|---|
+| Conversation open, explicit repository change, access end, implicit close on deregistration, `Open Pages` button | Instant swap of the page content | Identical |
+| First read | `Spinner` (`animate-spin` on `loader-circle`) | The spinner stops turning |
+| Next answer (messages, recent activity, plan) | Instant re-render of whole messages. No token stream and no typing effect | Identical |
+| New message at the end | `List` follows the end while the view is within `48pt` of it. Otherwise the scroll position stays | Identical |
+| Pane width | `ResizablePanelGroup` handle. The app adds no transition | Identical |
+| Worker row hover, press and selection | `motion.color` wash on `Item` with `onPress` and `selected`. The `primary` bar at the left of the selected row appears at once | `motion-reduce:transition-none` |
+| Recent, plan, tool step and diff lines, open and close | `Collapsible` height reveal. The chevron swaps `chevron-right` / `chevron-down` | No reveal. The chevron swaps |
+| First state of these lines | Recent and plan start closed. Tool steps start closed unless the row has withheld content or an image placeholder. A diff starts open up to 12 lines | Identical |
+| Hover and press on these lines | `motion.color` wash on `Item` with `onPress` and `expanded` | `motion-reduce:transition-none` |
+| Send, Open Herdr pane, connect action, draft choices | `Button` `motion.press` and `motion.color`. Send and Open Herdr pane use `loading` while they run | Scale clamps to `1`, no transition. The spinner stops turning |
+| Sent, refused, unknown and moved-draft notes | `Alert` appears in place, no motion | Identical |
+| Slow-read and pane-focus notes | Text appears in place, no motion | Identical |
 
 ### Environment and startup motion inventory (`app/features/environment/EnvironmentPage.tsx`, `app/features/environment/EnvironmentChat.tsx`, `app/features/setup/SetupSections.tsx`, `app/desktop/StartupErrorView.tsx`, #4110 batch b4, G40)
 
