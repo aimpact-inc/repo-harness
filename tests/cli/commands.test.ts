@@ -1,8 +1,10 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { Command, CommanderError } from "commander";
 import { buildProgram } from "../../src/cli/index";
-import { bbsContext, createBbsJournal, formatBbsContext } from "../../src/core/board/bbs";
+import { bbsContext, bbsMatch, createBbsJournal, formatBbsContext, projectBbsTags, type BbsJournalV1 } from "../../src/core/board/bbs";
 import { MAX_RECORDS, MAX_SUGGESTIONS, MAX_TAGS } from "../../src/core/board/bbs/contract";
+import { tagHashes } from "../../src/core/board/bbs/journal";
+import { MAX_TAG_LENGTH } from "../../src/core/board/bbs/tags";
 import { SEAT_MAILBOX_KEY_ENV } from "../../src/core/board/seats-dispatch/seat-reset";
 import { collectCommandManifest } from "../../src/cli/commands/commands";
 import { registerSeatsInputCommand } from "../../src/cli/commands/seats-input";
@@ -59,12 +61,14 @@ async function manifest(): Promise<Manifest> {
   return JSON.parse((await output(["commands", "--json"])).join("\n")) as Manifest;
 }
 
-async function mailboxCli(argv: string[], response: mailbox.MailboxClientResponse | Error, bound = true) {
+type FixtureReply = (request: Readonly<Record<string, unknown>>) => mailbox.MailboxClientResponse;
+
+async function mailboxCli(argv: string[], response: mailbox.MailboxClientResponse | Error | FixtureReply, bound = true) {
   const calls: { key: string; request: Readonly<Record<string, unknown>> }[] = [];
   const reply: typeof mailbox.mailboxClientRequest = (_env, key, request) => {
     calls.push({ key, request });
     if (response instanceof Error) throw response;
-    return response;
+    return typeof response === "function" ? response(request) : response;
   };
   const sync = spyOn(mailbox, "mailboxClientRequest").mockImplementation(reply);
   const client = spyOn(mailbox, "mailboxClientRequestAsync").mockImplementation(async (...args) => reply(...args));
@@ -192,26 +196,46 @@ describe("BBS CLI", () => {
   });
 
   test("mail match preserves explicit repeated tags and returns only suggestions for judgment", async () => {
+    const journal: BbsJournalV1 = {
+      ...createBbsJournal("7", "fixture"), floor: 1,
+      parents: [{ parent: 1, freshness: "fresh", observed_at: "2026-12-20T01:00:00.000Z" }],
+      base: [{ kind: "issue", repository_id: "7", parent: 1, issue: 2, tag_hashes: tagHashes(projectBbsTags("tags: mail, 報告._+-9")) }],
+    };
+    const matchRequest: FixtureReply = request => ({ ok: true, result: bbsMatch(journal, request.tags as string[]) });
     const result = { repository_id: "7", freshness: "fresh", judgment_required: true, suggestions: [{ parent: 1, issue: 2, matches: 2 }] };
-    const tags = ["Mail", "x".repeat(128), ...Array(MAX_TAGS - 2).fill("other")];
+    const tags = ["Mail", "x".repeat(64), "𐐀".repeat(64), "報告._+-９", ...Array(MAX_TAGS - 4).fill("other")];
     const argv = ["mail", "match", ...tags.flatMap(tag => ["--tag", tag])];
-    const match = await mailboxCli([...argv, "--json"], { ok: true, result });
+    const match = await mailboxCli([...argv, "--json"], matchRequest);
     expect(match.calls).toEqual([{ key: "fixture-key", request: { op: "bbs_match", tags } }]);
+    expect(match).toMatchObject({ code: 0, stderr: "" });
     expect(JSON.parse(match.stdout)).toEqual(result);
-    const text = await mailboxCli(argv, { ok: true, result });
+    const text = await mailboxCli(argv, matchRequest);
     expect(text.stdout).toContain("judgment_required=true");
     expect(text.stdout).toContain("issue=#2");
     expect(text.stdout).not.toContain("fixture-key");
   });
 
-  test("rejects scope overrides, free text and invalid tag lists before the RPC without echoing input", async () => {
+  test("mail match rejects invalid tags before the RPC without echoing input", async () => {
+    for (const tag of [
+      "", "private text", " private", "private\t", "reports/cli", ".private",
+      "x".repeat(65), "x".repeat(128), "x".repeat(129), "𐐀".repeat(65), "x".repeat(63) + "ﬀ",
+    ]) {
+      const refused = await mailboxCli(["mail", "match", "--tag", tag], { ok: false, error: "unexpected" });
+      expect(refused).toMatchObject({ calls: [], code: 1, stdout: "" });
+      expect(refused.stderr).toMatch(/^mail_request_invalid\n/);
+      expect(refused.stderr).not.toMatch(/private|fixture-key/);
+      if (tag) expect(refused.stderr).not.toContain(tag);
+    }
+  });
+
+  test("rejects scope overrides, free text and invalid counts before the RPC without echoing input", async () => {
     for (const argv of [
       ["board", "--parent", "private/repo#1", "context"], ["board", "context", "--parent", "1"],
       ["board", "context", "--since", "private", "--since", "other"],
       ["mail", "match", "--tag", "blue", "--repository-id=private"], ["mail", "match", "--tag", "blue", "private"],
+      ["mail", "match", "--tag", "blue", "--tag=private/path"],
       ["board", "context", "--since", "x".repeat(129)],
-      ["mail", "match"], ["mail", "match", "--tag", ""], ["mail", "match", "--tag", "private text"],
-      ["mail", "match", "--tag", "x".repeat(129)], ["mail", "match", ...Array(MAX_TAGS + 1).fill("--tag=x")],
+      ["mail", "match"], ["mail", "match", ...Array(MAX_TAGS + 1).fill("--tag=x")],
     ]) {
       const refused = await mailboxCli(argv, { ok: false, error: "unexpected" });
       expect(refused.calls).toEqual([]);
@@ -296,6 +320,7 @@ describe("rh commands", () => {
         items: { field: "suggestions", max_count: MAX_SUGGESTIONS, fields: ["parent", "issue", "matches"] } },
     });
     expect(match?.options[0]?.description).toContain(`${MAX_TAGS} tags`);
+    expect(match?.options[0]?.description).toContain(`1–${MAX_TAG_LENGTH} Unicode code points`);
   });
 
   test("seats input-checked is a declared local command with its documented options", () => {

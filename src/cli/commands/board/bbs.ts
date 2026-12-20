@@ -1,6 +1,7 @@
 import { InvalidArgumentError, type Command } from 'commander';
 import { BbsError, decodeBbsContext, decodeBbsMatch, formatBbsContext, type BbsMatchV1 } from '../../../core/board/bbs';
 import { MAX_RECORDS, MAX_SUGGESTIONS, MAX_TAGS } from '../../../core/board/bbs/contract';
+import { isMatchTag, MAX_TAG_LENGTH } from '../../../core/board/bbs/tags';
 import { mailboxClientRequestAsync } from '../../../effects/board/mailbox-client';
 import { seatMailboxKey } from '../../../effects/seat-mailbox-key';
 import { declareCommandEnvironment } from '../../installer/command-environment';
@@ -13,9 +14,7 @@ export interface BbsCommandOutput {
 
 const OUTPUTS = new WeakMap<Command, BbsCommandOutput>();
 const GLOBALS: readonly string[] = ['json'];
-// Bounds from the BBS core projection decoder and tag hash contract.
 const MAX_CURSOR_LENGTH = 128;
-const MAX_TAG_LENGTH = 128;
 
 export function bbsCommandManifest(command: Command) {
   const output = OUTPUTS.get(command);
@@ -58,18 +57,18 @@ async function read<T>(command: Command, request: Request, decode: (value: unkno
   }
 }
 
-function scopedRead(command: Command, output: BbsCommandOutput, usage: string): Command {
+function scopedRead(command: Command, output: BbsCommandOutput, diagnostic: string): Command {
   OUTPUTS.set(command, output);
-  // Commander includes rejected arguments in diagnostics. Print only the fixed command reference.
+  // Commander includes rejected arguments in diagnostics. Print only fixed text.
   return declareCommandEnvironment(command, 'local').exitOverride()
-    .configureOutput({ outputError: (_error, write) => write(`Usage: rh ${usage}\n`) });
+    .configureOutput({ outputError: (_error, write) => write(`${diagnostic}\n`) });
 }
 
 export function registerBoardContext(board: Command): void {
   scopedRead(board.command('context'), {
     fields: ['repository_id', 'freshness', 'cursor', 'more', 'records'],
     max_text_lines: MAX_RECORDS + 1, items: { field: 'records', max_count: MAX_RECORDS },
-  }, 'board context [--since <opaque-cursor>] [--json]')
+  }, 'Usage: rh board context [--since <opaque-cursor>] [--json]')
     .description('Read the current orchestrator’s repository snapshot or next page of changes (takes --json)')
     .option('--since <opaque-cursor>', `Resume from the cursor returned with the previous page (at most ${MAX_CURSOR_LENGTH} characters)`, (value: string, previous?: string) => {
       if (!value || value.length > MAX_CURSOR_LENGTH || previous !== undefined) throw new InvalidArgumentError('provide one cursor');
@@ -88,15 +87,18 @@ export function formatBbsMatch(result: BbsMatchV1): string {
 }
 
 export function registerMailMatch(mail: Command): void {
+  const tagHelp = `Repeat for up to ${MAX_TAGS} tags without whitespace. `
+    + `Use 1–${MAX_TAG_LENGTH} Unicode code points after NFKC normalization and lowercasing. `
+    + 'Start with a letter or number. Then use letters, numbers or . _ + -';
   scopedRead(mail.command('match'), {
     fields: ['repository_id', 'freshness', 'judgment_required', 'suggestions'],
     max_text_lines: MAX_SUGGESTIONS + 1,
     items: { field: 'suggestions', max_count: MAX_SUGGESTIONS, fields: ['parent', 'issue', 'matches'] },
-  }, 'mail match --tag <slug> [--tag <slug> ...] [--json]')
+  }, `mail_request_invalid\nUsage: rh mail match --tag <slug> [--tag <slug> ...] [--json]\n${tagHelp}`)
     .description('Suggest issues in the current orchestrator’s repository from explicit tags. Sends no mail.')
-    .requiredOption('--tag <slug>', `Repeat for up to ${MAX_TAGS} tags of 1–${MAX_TAG_LENGTH} non-whitespace characters`,
+    .requiredOption('--tag <slug>', tagHelp,
       (value: string, previous: string[] = []) => {
-        if (previous.length >= MAX_TAGS || !value || value.length > MAX_TAG_LENGTH || /\s/u.test(value)) {
+        if (previous.length >= MAX_TAGS || !isMatchTag(value)) {
           throw new InvalidArgumentError('invalid tag list');
         }
         return [...previous, value];

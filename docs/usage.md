@@ -715,8 +715,13 @@ after you consume its page. A cursor that expired, names another repository or
 names another epoch fails with `bbs_cursor_expired` or `bbs_cursor_invalid`;
 read a fresh page without `--since`.
 
-`rh mail match` takes up to 32 explicit tags of 1–128 non-whitespace characters.
-It returns up to five issue suggestions with `judgment_required=true` and sends
+`rh mail match` takes 1–32 explicit tags. Do not include whitespace.
+After NFKC normalization and conversion to lowercase, each tag must contain
+1–64 Unicode code points. Start with a letter or number. The remaining
+characters can be letters, numbers, `.`, `_`, `+` or `-`. The CLI rejects
+invalid tags with `mail_request_invalid` before it contacts the service.
+
+`rh mail match` returns up to five issue suggestions with `judgment_required=true` and sends
 no mail. A suggestion identifies an issue only. Never infer authority, scope,
 owner approval or a mailbox destination from a match or tag. Both reads require
 the current bound orchestrator of the repository; a worker, another repository
