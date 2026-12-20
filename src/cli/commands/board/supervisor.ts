@@ -20,7 +20,7 @@ import { withExecutionSlots } from '../../../effects/board/execution-slots';
 import type { SupervisorBoardOptions } from '../../../effects/board/mailbox-daemon';
 import type { StartedMailboxService } from '../../../effects/board/mailbox-service';
 import { readAutopilotStateIfGitRepo } from '../../../effects/board/seats-dispatch/autopilot-store';
-import { publishSeatReceipt, readSeatReceipt } from '../../../effects/review/review-collect';
+import { publishSeatReceiptAsync, readSeatReceipt } from '../../../effects/review/review-collect';
 import { ReviewPublishError } from '../../../effects/review/review-publish';
 import { hcEvents } from '../../../effects/terminal/herdr-core';
 import { closeoutPullRequest } from './acceptance-gate';
@@ -94,7 +94,7 @@ export function supervisorComposition(
     const review = scope.review ? reviewRunner(scope, parent, host, { repo_root: repoRoot, env }) : undefined;
     const reviewCollect = review === undefined ? undefined : attentionReviewCollector(repositoryId, parent, host, {
       read: (seat, prNumber) => readSeatReceipt({ repoRoot, seat, prNumber, env }, agyReviewSource, repositoryId),
-      publish: (seat, prNumber, read) => publishSeatReceipt({ repoRoot, seat, prNumber, env }, read, host.closeTerminal),
+      publish: (_seat, prNumber, read) => publishSeatReceiptAsync({ repoRoot, prNumber, env }, read, host.closeTerminal, signal),
       errorCode: error => error instanceof ReviewPublishError ? error.code : null,
     });
     const enginePorts: AttentionEnginePortsV1 = {
