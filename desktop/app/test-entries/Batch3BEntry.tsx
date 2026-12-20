@@ -7,7 +7,7 @@ import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
 import type { SetupSnapshotV2 } from "@rh/core/setup/types";
 import type { AgentsSettingsV2 } from "@rh/core/board/seats-dispatch/agents-settings";
-import { DEFAULT_SEATS_CONFIG, SEAT_IDS, type SeatsSettingsV1 } from "@rh/core/board/seats-settings";
+import { DEFAULT_SEATS_CONFIG, NATIVE_OPUS, SEAT_IDS, type SeatsSettingsV1 } from "@rh/core/board/seats-settings";
 import type { SeatOverridesResponseV1 } from "@rh/core/board/seats-dispatch/seat-overrides";
 import type { QuotaReport } from "@rh/core/board/seats-dispatch/quota";
 import { BOARD_PROTOCOL, type BoardV1 } from "@rh/core/board/board-contract";
@@ -222,7 +222,7 @@ const SAMPLE_SEATS_SETTINGS: SeatsSettingsV1 = {
       { id: "pi", enabled: false, effort: false, fleet: true },
       { id: "agy", enabled: false, effort: false, fleet: false },
     ],
-    efforts: ["low", "medium", "high"],
+    efforts: ["low", "medium", "high", "xhigh"],
     agy_models: null,
     roles: [{ name: "explorer", writable: false }],
     seats: ALL_SEAT_RANGES,
@@ -242,7 +242,7 @@ const SAMPLE_OVERRIDES: SeatOverridesResponseV1 = {
     advisor: {
       runtime: "claude",
       model: "opus",
-      effort: "high",
+      effort: NATIVE_OPUS.effort,
       authorized_at: "2026-12-04T09:00:00.000Z",
       instruction: "Use Opus for advice this week",
     },
