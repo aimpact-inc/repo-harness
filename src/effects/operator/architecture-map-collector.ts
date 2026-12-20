@@ -32,7 +32,7 @@ import {
 import { readRepoHarnessRegistryStrictSnapshot } from '../repo-registry';
 import { PROCESS_GROUP_CALL_TIMEOUT_OVERHEAD_MS } from '../process-runner';
 import { runSetupProcess, type SetupProcessRunner } from '../setup/collector';
-import { executionChildEnvironment } from './supervised-read-process';
+import { executionChildEnvironment } from '../git/execution-child-environment';
 import { keepObservation, readRepository, startObservationLoop, type RepositoryObservation } from '../observation-loop';
 import { ARCHITECTURE_MAP_PR_BUDGET_MS } from './architecture-map-worker';
 

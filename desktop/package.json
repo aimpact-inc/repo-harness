@@ -16,7 +16,6 @@
     "package:linux": "nsh package --target linux"
   },
   "devDependencies": {
-    "@botiverse/oar": "0.153.0",
     "@types/bun": "1.4.4",
     "@types/mdast": "4.0.4",
     "@types/node": "24.19.2",

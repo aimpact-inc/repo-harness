@@ -1,6 +1,7 @@
 import { batch, signal, type Accessor, type Signal } from "nsh";
 import { OperatorHost } from "repo-harness-native";
-import { runtimeBrands } from "@botiverse/oar/brands";
+import { SEAT_RUNTIMES, type SeatRuntime } from "@rh/core/board/seats-settings";
+import { t } from "../../i18n";
 import { getJson } from "../../api/client";
 import type { BadgeVariant } from "../../ui";
 import {
@@ -113,9 +114,11 @@ export function environmentChatRuntimes(form: AgentsSettingsForm): readonly Envi
   ];
 }
 
-/** OAR's own name of a runtime; a community runtime has no brand and keeps its id. */
+/** The display name of a seat runtime; an unknown id keeps its id. */
 export function runtimeName(id: string): string {
-  return Object.hasOwn(runtimeBrands, id) ? runtimeBrands[id as keyof typeof runtimeBrands].name : id;
+  return (SEAT_RUNTIMES as readonly string[]).includes(id)
+    ? t(`seats.runtime.${id as SeatRuntime}`)
+    : id;
 }
 
 /** The text that Send posts: one line break form, no outer blank space. */

@@ -9,7 +9,6 @@
       "@rh/core/*": ["../../src/core/*"],
       "@rh/assets/*": ["../../assets/*"],
       "@rh/design-tokens": ["../../docs/design/operator-console/design-system/tokens.json"],
-      "@botiverse/oar": ["../node_modules/@botiverse/oar/dist/index.d.ts"],
       "archctx-contracts": ["./contracts/archctx-browser.ts"],
       "archctx-contracts/schemas/*": ["../node_modules/archctx-contracts/schemas/*"],
       "archctx-contracts-upstream/*": ["../node_modules/archctx-contracts/src/*"],

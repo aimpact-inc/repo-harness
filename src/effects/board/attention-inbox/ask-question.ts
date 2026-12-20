@@ -1,6 +1,6 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { isRecord } from '../../../core/evidence/is-record';
 import {
   ASK_QUESTION_KIND,
@@ -391,22 +391,40 @@ function settleActionAfterCall(
   return setActionState(question, actionId, nextMailboxActionState('running', 'unconfirmed') ?? 'outcome_unknown');
 }
 
-function executeSendEffect(
+function executeMailboxAction(
   env: NodeJS.ProcessEnv,
-  questionId: string,
-  actionId: string,
+  effect: Exclude<AskQuestionRecoveryEffectV1, { kind: 'recheck_wake' }>,
   mailbox: AskQuestionMailboxPortV1,
-): AskQuestionV1 {
-  const running = updateQuestionById(env, questionId, question => (
-    question.state === 'answered' ? question : setActionState(question, actionId, 'running')
-  ));
-  if (running.state === 'answered') return running;
-  const result = safeMailboxCall(() => mailbox.send({
-    question: running,
-    message_id: running.layers.message.message_id,
-    body: renderAskQuestionMailBody(running),
-  }));
-  return updateQuestionById(env, questionId, question => settleActionAfterCall(question, actionId, result, 'queued'));
+  closeAs: 'sender' | 'recipient' = 'sender',
+): AskQuestionV1 | null {
+  const { question_id: questionId, action_id: actionId, message_id: messageId, kind } = effect;
+  const running = withQuestionStore(env, store => {
+    const question = findQuestion(store, questionId);
+    const action = question.layers.actions.find(candidate => candidate.action_id === actionId);
+    if (question.layers.message.message_id !== messageId || action?.state !== 'pending' || action.kind !== kind
+      || question.state !== (kind === 'send_question' ? 'open' : 'answered')) {
+      return { store, value: null };
+    }
+    const next = setActionState(question, actionId, 'running');
+    return { store: replaceQuestion(store, next), value: next };
+  });
+  if (running === null) return null;
+  const request = { question: running, message_id: messageId };
+  const result = safeMailboxCall(() => {
+    if (kind === 'send_question') return mailbox.send({ ...request, body: renderAskQuestionMailBody(running) });
+    return closeAs === 'recipient' ? mailbox.acknowledgeRequest(request) : mailbox.voidRequest(request);
+  });
+  return updateQuestionById(env, questionId, question => {
+    // Another recovery can settle this delivery or advance to its successor during the call.
+    if (question.layers.message.message_id !== messageId
+      || !question.layers.actions.some(action => action.action_id === actionId && action.state === 'running')) return question;
+    if (question.state !== running.state) return setActionState(question, actionId, 'completed');
+    if (kind === 'void_request' && result.status === 'explicit_failure' && result.error === 'mail_scope_denied') {
+      return refuseVoid(question, result.error);
+    }
+    const settledState = kind === 'send_question' ? 'queued' : closeAs === 'recipient' ? 'acknowledged' : 'superseded';
+    return settleActionAfterCall(question, actionId, result, settledState);
+  });
 }
 
 function refuseVoid(question: AskQuestionV1, error: string): AskQuestionV1 {
@@ -421,56 +439,20 @@ function refuseVoid(question: AskQuestionV1, error: string): AskQuestionV1 {
   });
 }
 
-function executeCloseEffect(
-  env: NodeJS.ProcessEnv,
-  questionId: string,
-  actionId: string,
-  close: (question: AskQuestionV1) => AskMailboxCallResultV1,
-  settledState: MailboxMessageState,
-): AskQuestionV1 {
-  const running = updateQuestionById(env, questionId, question => (
-    question.state === 'answered' ? setActionState(question, actionId, 'running') : question
-  ));
-  if (running.state !== 'answered') return running;
-  const result = safeMailboxCall(() => close(running));
-  return updateQuestionById(env, questionId, question => {
-    if (result.status === 'explicit_failure' && result.error === 'mail_scope_denied') {
-      return refuseVoid(question, result.error);
-    }
-    return settleActionAfterCall(question, actionId, result, settledState);
-  });
-}
-
-function executeVoidEffect(env: NodeJS.ProcessEnv, questionId: string, actionId: string, mailbox: AskQuestionMailboxPortV1): AskQuestionV1 {
-  return executeCloseEffect(env, questionId, actionId, question => mailbox.voidRequest({
-    question,
-    message_id: question.layers.message.message_id,
-  }), 'superseded');
-}
-
-function voidAnsweredQuestion(
-  env: NodeJS.ProcessEnv,
-  question: AskQuestionV1,
-  mailbox: AskQuestionMailboxPortV1,
-): AskQuestionV1 {
-  if (question.state !== 'answered') return question;
-  const action = question.layers.actions.find(candidate => candidate.kind === 'void_request');
-  if (action === undefined || action.state === 'completed') return question;
-  return executeVoidEffect(env, question.question_id, action.action_id, mailbox);
-}
-
 function closeAnsweredQuestion(
   env: NodeJS.ProcessEnv,
   question: AskQuestionV1,
   mailbox: AskQuestionMailboxPortV1,
+  closeAs: 'sender' | 'recipient',
 ): AskQuestionV1 {
-  if (question.state !== 'answered') return question;
   const action = question.layers.actions.find(candidate => candidate.kind === 'void_request');
-  if (action === undefined || action.state === 'completed') return question;
-  return executeCloseEffect(env, question.question_id, action.action_id, running => mailbox.acknowledgeRequest({
-    question: running,
-    message_id: running.layers.message.message_id,
-  }), 'acknowledged');
+  if (action?.state !== 'pending') return question;
+  return executeMailboxAction(env, {
+    kind: 'void_request',
+    question_id: question.question_id,
+    message_id: question.layers.message.message_id,
+    action_id: action.action_id,
+  }, mailbox, closeAs) ?? readQuestion(env, question.question_id);
 }
 
 export interface AskQuestionAnswerOutcomeV1 {
@@ -511,6 +493,9 @@ export function openAskQuestion(input: OpenAskQuestionInputV1): AskQuestionV1 {
   if (caller.status !== 'ok') {
     throw new AskQuestionError('ask_mailbox_failed', `question thread unavailable: ${caller.error}`);
   }
+  if (caller.repository_id !== input.repository_id) {
+    throw new AskQuestionError('ask_question_invalid', `repository ${input.repository_id} does not match the caller assignment`);
+  }
   const question = withQuestionStore(env, (store) => {
     let questionId = input.question_id;
     if (questionId === undefined) {
@@ -535,7 +520,12 @@ export function openAskQuestion(input: OpenAskQuestionInputV1): AskQuestionV1 {
   });
   const sendAction = question.layers.actions.find(action => action.kind === 'send_question');
   if (sendAction === undefined) throw new AskQuestionError('ask_question_invalid', 'question has no send action');
-  const sent = executeSendEffect(env, question.question_id, sendAction.action_id, input.mailbox);
+  const sent = executeMailboxAction(env, {
+    kind: 'send_question',
+    question_id: question.question_id,
+    message_id: question.layers.message.message_id,
+    action_id: sendAction.action_id,
+  }, input.mailbox) ?? readQuestion(env, question.question_id);
   const finalSend = sent.layers.actions.find(action => action.action_id === sendAction.action_id);
   if (finalSend?.state !== 'completed') {
     throw new AskQuestionError(
@@ -582,9 +572,9 @@ export function answerAskQuestionInPane(input: AnswerAskQuestionInPaneInputV1): 
     }
     return { store: replaceQuestion(store, answered.question), value: answered };
   });
-  const afterClose = input.seat_role === 'orchestrator'
-    ? closeAnsweredQuestion(env, transition.question, input.mailbox)
-    : voidAnsweredQuestion(env, transition.question, input.mailbox);
+  const afterClose = transition.outcome !== 'answered'
+    ? transition.question
+    : closeAnsweredQuestion(env, transition.question, input.mailbox, input.seat_role === 'orchestrator' ? 'recipient' : 'sender');
   const voidAction = afterClose.layers.actions.find(candidate => candidate.kind === 'void_request');
   return Object.freeze({
     outcome: transition.outcome,
@@ -616,7 +606,9 @@ export function answerAskQuestionFromCard(input: AnswerAskQuestionFromCardInputV
     }
     return { store: replaceQuestion(store, answered.question), value: answered };
   });
-  const afterVoid = voidAnsweredQuestion(env, transition.question, input.mailbox);
+  const afterVoid = transition.outcome !== 'answered'
+    ? transition.question
+    : closeAnsweredQuestion(env, transition.question, input.mailbox, 'sender');
   const voidAction = afterVoid.layers.actions.find(candidate => candidate.kind === 'void_request');
   return Object.freeze({
     outcome: transition.outcome,
@@ -645,7 +637,11 @@ export interface AskQuestionRecoveryOutcomeV1 {
 
 function sameQuestionRevision(left: AskQuestionV1, right: AskQuestionV1): boolean {
   return left.state === right.state
+    && left.thread_id === right.thread_id
+    && left.void_refusal === right.void_refusal
+    && left.layers.message.message_id === right.layers.message.message_id
     && left.layers.message.state === right.layers.message.state
+    && left.layers.wake.wake_id === right.layers.wake.wake_id
     && left.layers.wake.state === right.layers.wake.state
     && left.answer?.source === right.answer?.source
     && left.answer?.value === right.answer?.value
@@ -653,7 +649,7 @@ function sameQuestionRevision(left: AskQuestionV1, right: AskQuestionV1): boolea
     && left.layers.actions.length === right.layers.actions.length
     && left.layers.actions.every((action, index) => {
       const other = right.layers.actions[index];
-      return action.action_id === other?.action_id && action.state === other?.state;
+      return action.action_id === other?.action_id && action.kind === other?.kind && action.state === other?.state;
     });
 }
 
@@ -692,6 +688,7 @@ export function recoverAskQuestions(input: RecoverAskQuestionsInputV1): readonly
   for (const stored of selected) {
     let current = stored;
     let effects: readonly AskQuestionRecoveryEffectV1[] = [];
+    let committed = false;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const latest = readQuestion(env, stored.question_id);
       const message = safeMailboxInspect(input.mailbox, latest);
@@ -704,25 +701,40 @@ export function recoverAskQuestions(input: RecoverAskQuestionsInputV1): readonly
         evidence[action.action_id] = checked ?? defaultActionEvidence(latest, action, message);
       }
       const plan = planAskQuestionRecovery(latest, { message, wake, action_evidence: evidence });
-      const committed = withQuestionStore(env, (store) => {
+      committed = withQuestionStore(env, (store) => {
         const now = findQuestion(store, latest.question_id);
         if (!sameQuestionRevision(now, latest)) return { store, value: false };
         return { store: replaceQuestion(store, plan.question), value: true };
       });
-      current = plan.question;
-      effects = plan.effects;
-      if (committed) break;
+      if (committed) {
+        current = plan.question;
+        effects = plan.effects;
+        break;
+      }
+    }
+    if (!committed) {
+      outcomes.push(Object.freeze({
+        question_id: stored.question_id,
+        applied: Object.freeze([]),
+        question: readQuestion(env, stored.question_id),
+      }));
+      continue;
     }
     const applied: AskQuestionRecoveryEffectV1['kind'][] = [];
     for (const effect of effects) {
-      if (effect.kind === 'send_question') {
-        current = executeSendEffect(env, stored.question_id, effect.action_id, input.mailbox);
-      } else if (effect.kind === 'void_request') {
-        current = executeVoidEffect(env, stored.question_id, effect.action_id, input.mailbox);
+      if (effect.kind !== 'recheck_wake') {
+        const settled = executeMailboxAction(env, effect, input.mailbox);
+        if (settled === null) {
+          current = readQuestion(env, stored.question_id);
+          continue;
+        }
+        current = settled;
       } else if (input.wake !== undefined) {
         const rechecked = safeWakeRecheck(input.wake, current);
         if (rechecked.status === 'observed') {
-          current = updateQuestionById(env, stored.question_id, question => setWakeState(question, rechecked.state));
+          current = updateQuestionById(env, stored.question_id, question => (
+            question.layers.wake.wake_id === effect.wake_id ? setWakeState(question, rechecked.state) : question
+          ));
         }
       }
       applied.push(effect.kind);
@@ -823,4 +835,3 @@ export function mailboxClientAskQuestionPort(env: NodeJS.ProcessEnv = process.en
     },
   };
 }
-

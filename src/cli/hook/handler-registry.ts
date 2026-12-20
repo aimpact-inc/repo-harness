@@ -46,9 +46,14 @@ function textResult(value: { readonly exitCode: number; readonly stdout: string;
 function seatMailboxDiagnostic(context: HookHandlerContext): string {
   const key = seatMailboxKey();
   const sessionId = context.identity.sessionId;
-  if (key === null || sessionId === null) return '';
+  if (key === null || key.length === 0 || sessionId === null) return '';
+  const hcAddress = context.env.HC_TERMINAL_ID;
   const result = mailboxClientRequest(context.env, key, {
-    op: 'bind_session', session_id: sessionId, source: payloadString(context.payload, 'source'),
+    op: 'bind_session',
+    session_id: sessionId,
+    source: payloadString(context.payload, 'source'),
+    host: context.identity.host,
+    ...(hcAddress === undefined || hcAddress.length === 0 ? {} : { hc_address: hcAddress }),
   });
   return result.ok ? '' : `repo-harness: mailbox session not recorded: ${result.error}\n`;
 }

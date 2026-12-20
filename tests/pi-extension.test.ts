@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
+import { createServer } from 'node:net';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import {
@@ -858,6 +859,113 @@ describe('Pi context batch pruning (#4186)', () => {
   });
 });
 
+describe('Pi mailbox wake', () => {
+  test('sends only a dispatcher-admitted wake, reports submission and turn end, and starts no turn on its own', async () => {
+    const workspace = tmpWorkspace('pi-mailbox-wake');
+    const home = join(workspace, '.repo-harness');
+    const repo = join(workspace, 'repo');
+    mkdirSync(join(repo, '.ai/harness'), { recursive: true });
+    mkdirSync(join(home, 'mailbox'), { recursive: true });
+    writeFileSync(join(repo, '.ai/harness/workflow-contract.json'), '{}\n');
+    expect(spawnSync('git', ['init', '-q'], { cwd: repo }).status).toBe(0);
+    const socketPath = join(home, 'mailbox', 'm.sock');
+    let admitted = false;
+    const ops: string[] = [];
+    const submissions: Array<Record<string, unknown>> = [];
+    const turnEnds: string[] = [];
+    const server = createServer((socket) => {
+      socket.setEncoding('utf8');
+      let buffer = '';
+      socket.on('data', (chunk: string) => {
+        buffer += chunk;
+        for (;;) {
+          const newline = buffer.indexOf('\n');
+          if (newline < 0) return;
+          const line = buffer.slice(0, newline);
+          buffer = buffer.slice(newline + 1);
+          const request = JSON.parse(line) as Record<string, unknown>;
+          if (request.op === 'authenticate') {
+            socket.write(`${JSON.stringify({ ok: true })}\n`);
+            continue;
+          }
+          const op = typeof request.op === 'string' ? request.op : '';
+          ops.push(op);
+          let result: unknown = {};
+          if (op === 'claim_wake') {
+            if (admitted) {
+              admitted = false;
+              result = { wake_id: 'wake-pi-1', message_id: 'm1', text: '[rh-wake]', mode: 'native', reason: null };
+            } else {
+              result = null;
+            }
+          } else if (op === 'report_wake_submission') {
+            submissions.push(request);
+          } else if (op === 'report_wake_turn_end') {
+            if (typeof request.wake_id === 'string') turnEnds.push(request.wake_id);
+            result = { released: true };
+          }
+          socket.write(`${JSON.stringify({ id: request.id, ok: true, result })}\n`);
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    const previousHome = process.env.REPO_HARNESS_HOME;
+    const previousKey = process.env[SEAT_MAILBOX_KEY_ENV];
+    process.env.REPO_HARNESS_HOME = home;
+    process.env[SEAT_MAILBOX_KEY_ENV] = 'test-pi-mailbox-key';
+    const handlers = new Map<string, (...args: unknown[]) => Promise<unknown> | unknown>();
+    const sent: Array<{ message: unknown; options: unknown }> = [];
+    const pi = {
+      on(event: string, handler: (...args: unknown[]) => Promise<unknown> | unknown) { handlers.set(event, handler); },
+      sendMessage(message: unknown, options: unknown) { sent.push({ message, options }); },
+    } as unknown as ExtensionAPI;
+    const waitFor = async (predicate: () => boolean): Promise<void> => {
+      const deadline = Date.now() + 3_000;
+      while (!predicate()) {
+        if (Date.now() > deadline) throw new Error('timed out waiting for Pi mailbox request');
+        await Bun.sleep(10);
+      }
+    };
+    const ctx = {
+      cwd: repo,
+      sessionManager: { getSessionId: () => 'pi-session-1', getSessionFile: () => undefined },
+    };
+    try {
+      registerPiHooks(pi, {
+        probe: async () => ({ state: 'ready' as const, resolveToCwd: (filePath: string) => filePath }),
+        bridge: () => ({ call: async () => ({ exit_code: 0 }), close() {} }) as unknown as PiHookBridge,
+        mailboxPollMs: 10,
+      });
+      await handlers.get('session_start')!({ reason: 'startup' }, ctx);
+      await Bun.sleep(60);
+      expect(ops).toContain('claim_wake');
+      expect(sent).toHaveLength(0);
+
+      admitted = true;
+      await waitFor(() => sent.length > 0);
+      expect(sent[0]).toEqual({
+        message: { customType: 'repo-harness', content: '[rh-wake]', display: false },
+        options: { triggerTurn: true, deliverAs: 'followUp' },
+      });
+      await waitFor(() => submissions.length > 0);
+      expect(submissions[0]).toMatchObject({ op: 'report_wake_submission', wake_id: 'wake-pi-1', outcome: 'submitted' });
+
+      await handlers.get('agent_settled')!({ aborted: false }, ctx);
+      await waitFor(() => turnEnds.includes('wake-pi-1'));
+      await handlers.get('session_shutdown')!({}, ctx);
+      expect(sent).toHaveLength(1);
+    } finally {
+      await handlers.get('session_shutdown')?.({}, ctx);
+      server.close();
+      if (previousHome === undefined) delete process.env.REPO_HARNESS_HOME;
+      else process.env.REPO_HARNESS_HOME = previousHome;
+      if (previousKey === undefined) delete process.env[SEAT_MAILBOX_KEY_ENV];
+      else process.env[SEAT_MAILBOX_KEY_ENV] = previousKey;
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('Pi extension with the real Pi CLI', () => {
   // The CLI, tools and hook child are real; only the model is a fixture.
   const root = join(import.meta.dir, '..');
@@ -1092,9 +1200,11 @@ describe('Pi hook child boundary', () => {
       REPO_HARNESS_SOURCE_ROOT: '/stale-source', REPO_HARNESS_HELPER_SOURCE_PATH: '/stale-helper',
       REPO_HARNESS_TARGET_REPO_ROOT: '/stale-target', REPO_HARNESS_HOME: '/tmp/fixture-registry',
       REPO_HARNESS_GIT_BIN: '/tmp/fixture-git', REPO_HARNESS_BUN_BIN: '/tmp/fixture-bun',
-      REPO_HARNESS_PROTECTED_TMPDIR: '/tmp/fixture-protected', HOME: '/tmp/fixture-home' });
+      REPO_HARNESS_PROTECTED_TMPDIR: '/tmp/fixture-protected', [SEAT_MAILBOX_KEY_ENV]: 'seat-mailbox-key',
+      HOME: '/tmp/fixture-home' });
     expect(env).toEqual({ PATH: '/bin', HOME: '/tmp/fixture-home', HOOK_HOST: 'pi', GIT_CONFIG_GLOBAL: '/tmp/fixture-gitconfig',
       REPO_HARNESS_HOME: '/tmp/fixture-registry', REPO_HARNESS_GIT_BIN: '/tmp/fixture-git',
+      [SEAT_MAILBOX_KEY_ENV]: 'seat-mailbox-key',
       REPO_HARNESS_BUN_BIN: '/tmp/fixture-bun', REPO_HARNESS_PROTECTED_TMPDIR: '/tmp/fixture-protected' });
     const entry = childScript(`process.stdin.resume(); process.stdin.on('end', () => console.log(JSON.stringify(${JSON.stringify(wire)})));`);
     const bridge = new PiHookBridge({ entry });

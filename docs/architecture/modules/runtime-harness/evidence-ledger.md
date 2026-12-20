@@ -1,6 +1,6 @@
 # runtime-harness/evidence-ledger 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-evidence-ledger" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:0747f9a5602b9491d3df37cf99bf4ec9a2d740e8ac8b6ebdab4454f47a97da08" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-evidence-ledger" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:ed38e42702e1e77123cb2f5b976d5a6ce4b4192bd4c151d8229a26fab543f38a" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.evidence-ledger`(kind `capability`)
 > **Matched Prefixes**:`src/core/evidence/**`、`src/effects/evidence/**`
@@ -68,7 +68,7 @@ flowchart LR
 - `depends-on` ← `capability.organization.board` — Use shared evidence decoders and hashes for board records.
 - `depends-on` ← `capability.workflow-engine.contract-assets` — Decode shared tool catalog records.
 - `calls` ← `component.evals-checks.primary` — Validate and execute verification plans through the evidence verification modules
-- `depends-on` ← `component.execution-primitives.task-message-claim` — Canonicalize task message claim digests with the shared canonical JSON
+- `depends-on` ← `capability.workflow-engine.execution-primitives` — Use shared canonical JSON and SHA-256 digests for Git, task-session, registry and host records.
 - `depends-on` ← `capability.runtime-mcp.general-repo-access` — Decode and hash repository access authority and tool records.
 - `depends-on` ← `capability.runtime-harness.global-runtime-reconciliation` — Hash runtime candidates and reconciliation evidence.
 - `calls` ← `component.hook-adapters.session-lifecycle` — Publish the evidence checkpoint and render handoff and resume from it
@@ -78,7 +78,6 @@ flowchart LR
 - `calls` ← `component.refactor-program.archctx-provider` — Canonicalize refactor provider records
 - `depends-on` ← `capability.public-surface.strategy-reflection` — Hash strategy context evidence.
 - `calls` ← `capability.runtime-harness.task-agent-host` — Hash secret and redaction values with the shared evidence sha256 helper
-- `calls` ← `capability.organization.task-fleet` — Reuse canonical JSON and durable atomic append for task message records
 - `depends-on` ← `capability.workflow-engine.workflow-state` — Hash workflow state inputs and projections.
 
 組件出向關係:

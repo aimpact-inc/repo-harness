@@ -332,6 +332,14 @@ setInterval(() => {}, 1000);
     const checkout = join(fixture, 'linked-closeout');
     run('git', ['worktree', 'add', '-qb', 'codex/linked-closeout', checkout], fixture, env);
     const linked = await startAgent('linked-role', checkout);
+    // A retired engineer binding stops closeout until the operator removes or archives it.
+    const linkedBindingBytes = readFileSync(join(linked.dir, 'binding.json'), 'utf8');
+    api.writeSessionArtifact(join(linked.dir, 'binding.json'), {
+      ...linked.binding,
+      task_admission: { identity: { engineer_profile: 'legacy' } },
+    }, false);
+    await expect(api.cleanupTaskWorktree(fixture, checkout)).rejects.toThrow('task_agent_engineer_profile_retired');
+    writeFileSync(join(linked.dir, 'binding.json'), linkedBindingBytes);
     expect(await api.cleanupTaskWorktree(fixture, checkout, true)).toEqual({ status: 'cleanup_pending', reason: 'active_roles', pids: [linked.pid] });
     expect(live(linked.pid)).toBe(true);
     const linkedOutbox = api.requestOutbox(linked.binding, linked.dir);

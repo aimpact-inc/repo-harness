@@ -89,7 +89,10 @@ checks the caller's binding and assignment generation against current state
 before reading or writing. An absent or revoked binding returns
 `mail_caller_unbound`. A bound caller asking for another assignment's messages
 returns `mail_scope_denied`. For a receipt on one message, check the stored
-recipient assignment.
+recipient assignment. For `supersede_message` and `inspect_message`, accept a
+seat whose logical address (`repository_id`, `thread_id`, role) is the address
+of the sender, including an older message sent before a restart gave that seat
+a new `assignment_id`.
 
 A connection proves its binding with a binding key. The Supervisor makes one
 random 256-bit key for each seat binding or Desktop grant, returns it one time

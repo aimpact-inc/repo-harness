@@ -1,3 +1,4 @@
+import { sha256Hex } from '../../evidence/sha256';
 import {
   nextMailboxActionState,
   type MailboxActionState,
@@ -115,8 +116,13 @@ export function isQuestionBoundary(value: unknown): value is QuestionBoundaryV1 
   return typeof value === 'string' && (QUESTION_BOUNDARIES as readonly string[]).includes(value);
 }
 
-export const askQuestionMessageId = (questionId: string): string => `ask:${questionId}`;
-export const askQuestionWakeId = (questionId: string): string => `ask-wake:${questionId}`;
+function deliveryId(prefix: string, questionId: string): string {
+  const id = `${prefix}:${questionId}`;
+  return id.length <= 128 ? id : `${prefix}-long:${sha256Hex(questionId)}`;
+}
+
+export const askQuestionMessageId = (questionId: string): string => deliveryId('ask', questionId);
+export const askQuestionWakeId = (questionId: string): string => deliveryId('ask-wake', questionId);
 export const askQuestionSendActionId = (questionId: string): string => `ask-send:${questionId}`;
 export const askQuestionVoidActionId = (questionId: string): string => `ask-void:${questionId}`;
 
@@ -263,7 +269,7 @@ export function answerQuestionFromCard(
   if (question.boundary !== 'ordinary') {
     throw new AskQuestionError(
       'ask_card_out_of_scope',
-      `question ${question.question_id} requires the owner answer in the worker pane (${question.boundary})`,
+      `question ${question.question_id} requires the owner answer in the orchestrator pane (${question.boundary})`,
     );
   }
   if (question.state === 'answered') return Object.freeze({ outcome: 'already_answered', question });
@@ -338,11 +344,13 @@ export function planAskQuestionRecovery(
     kind: AskQuestionActionKindV1;
     state: MailboxActionState;
   }
-  const actions: MutableAction[] = question.layers.actions.map(action => ({
-    action_id: action.action_id,
-    kind: action.kind,
-    state: action.state,
-  }));
+  const actions: MutableAction[] = question.layers.actions
+    .filter(action => question.void_refusal === null || action.kind !== 'void_request')
+    .map(action => ({
+      action_id: action.action_id,
+      kind: action.kind,
+      state: action.state,
+    }));
   if (question.state === 'answered' && question.void_refusal === null && !actions.some(action => action.kind === 'void_request')) {
     actions.push({ action_id: askQuestionVoidActionId(question.question_id), kind: 'void_request', state: 'pending' });
   }
@@ -350,6 +358,10 @@ export function planAskQuestionRecovery(
   for (const action of actions) {
     if (action.state === 'running') {
       action.state = nextMailboxActionState(action.state, 'unconfirmed') ?? 'outcome_unknown';
+    }
+    if (action.state === 'pending' && observation.message.status === 'unknown'
+      && observation.action_evidence[action.action_id]?.result === 'completed') {
+      action.state = 'completed';
     }
     if (action.state === 'outcome_unknown') {
       const next = evidenceCompleted(observation.action_evidence[action.action_id]);
@@ -367,33 +379,35 @@ export function planAskQuestionRecovery(
   const knownAbsent = messageStatus === 'absent';
   const knownObserved = messageStatus === 'observed';
   const answered = question.state === 'answered';
+  let message = messageState === null
+    ? question.layers.message
+    : Object.freeze({ ...question.layers.message, state: messageState });
+  let wake = observation.wake.status === 'observed'
+    ? Object.freeze({ ...question.layers.wake, state: observation.wake.state })
+    : question.layers.wake;
 
   const send = findAction('send_question');
   if (send !== undefined) {
     if (answered) {
       setAction(send, 'completed');
-    } else if (knownAbsent || (knownObserved && messageState === 'superseded')) {
-      if (send.state === 'completed') setAction(send, 'pending');
-      if (send.state === 'pending') {
-        effects.push(Object.freeze({
-          kind: 'send_question',
-          question_id: question.question_id,
-          action_id: send.action_id,
-          message_id: question.layers.message.message_id,
-        }));
+    } else if (send.state !== 'outcome_unknown' && (knownAbsent || messageState === 'superseded')) {
+      if (messageState === 'superseded') {
+        // The mailbox retains the old ID. Each terminal delivery has one deterministic successor.
+        const successor = sha256Hex(message.message_id);
+        message = Object.freeze({ message_id: `ask-retry:${successor}`, state: 'queued' });
+        wake = Object.freeze({ wake_id: `ask-wake-retry:${successor}`, state: 'pending' });
       }
-    } else if (knownObserved && messageState !== null && send.state !== 'completed' && send.state !== 'outcome_unknown') {
+      setAction(send, 'pending');
+    } else if (knownObserved && send.state !== 'outcome_unknown') {
       setAction(send, 'completed');
-    } else if (knownObserved && messageState !== null && send.state === 'outcome_unknown') {
-      const evidence = observation.action_evidence[send.action_id];
-      if (evidence?.result === 'completed') setAction(send, 'completed');
-    } else if (messageStatus === 'unknown' && send.state === 'pending'
-      && observation.action_evidence[send.action_id]?.result === 'not_run') {
+    }
+    if (send.state === 'pending'
+      && (messageStatus !== 'unknown' || observation.action_evidence[send.action_id]?.result === 'not_run')) {
       effects.push(Object.freeze({
         kind: 'send_question',
         question_id: question.question_id,
         action_id: send.action_id,
-        message_id: question.layers.message.message_id,
+        message_id: message.message_id,
       }));
     }
   }
@@ -402,16 +416,14 @@ export function planAskQuestionRecovery(
   if (voidAction !== undefined && answered && question.void_refusal === null) {
     if (knownAbsent || (knownObserved && (messageState === 'superseded' || messageState === 'processed'))) {
       setAction(voidAction, 'completed');
-    } else if (knownObserved || (messageStatus === 'unknown' && observation.action_evidence[voidAction.action_id]?.result === 'not_run')) {
-      if (voidAction.state === 'completed') setAction(voidAction, 'pending');
-      if (voidAction.state === 'pending') {
-        effects.push(Object.freeze({
-          kind: 'void_request',
-          question_id: question.question_id,
-          action_id: voidAction.action_id,
-          message_id: question.layers.message.message_id,
-        }));
-      }
+    } else if (voidAction.state === 'pending'
+      && (knownObserved || observation.action_evidence[voidAction.action_id]?.result === 'not_run')) {
+      effects.push(Object.freeze({
+        kind: 'void_request',
+        question_id: question.question_id,
+        action_id: voidAction.action_id,
+        message_id: message.message_id,
+      }));
     }
   }
 
@@ -429,18 +441,6 @@ export function planAskQuestionRecovery(
     }));
   }
 
-  let message = question.layers.message;
-  if (observation.message.status === 'observed') {
-    message = Object.freeze({ ...message, state: observation.message.state });
-    if (observation.message.state === 'superseded') {
-      for (const action of actions) {
-        if (action.kind === 'void_request') setAction(action, 'completed');
-      }
-    }
-  }
-  const wake = observation.wake.status === 'observed'
-    ? Object.freeze({ ...question.layers.wake, state: observation.wake.state })
-    : question.layers.wake;
   return Object.freeze({
     question: Object.freeze({
       ...question,

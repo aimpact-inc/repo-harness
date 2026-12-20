@@ -84,7 +84,13 @@ function makeHome(): string {
 }
 
 function makeDaemon(): MailboxDaemon {
-  const daemon = new MailboxDaemon(makeHome());
+  const home = makeHome();
+  const daemon = new MailboxDaemon(home);
+  const bin = join(home, 'daemon-bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'codex'), `#!${process.execPath}\nprocess.exit(0);\n`, { mode: 0o755 });
+  chmodSync(join(bin, 'codex'), 0o755);
+  daemon.env.PATH = `${bin}:${process.env.PATH ?? ''}`;
   daemons.push(daemon);
   return daemon;
 }
