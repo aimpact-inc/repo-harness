@@ -42,6 +42,7 @@ import { openHostConfigGate } from "../../src/effects/host-config/gate";
 import { observeEntryIdentity } from "../../src/effects/host-config/whole-path";
 import { seedGlobalPackageFixture } from "../helpers/install-ownership";
 import { agyCatalogScript, type AgyCatalogFixture } from "../helpers/agy-cli-fixture";
+import { removeLaunchHomes, startLaunchedMailboxService } from "../helpers/mailbox-service-fixture";
 
 const CLI = join(import.meta.dir, "..", "..", "src/cli/index.ts");
 const HOOK_ENTRY = join(import.meta.dir, "..", "..", "src/cli/hook-entry.ts");
@@ -106,7 +107,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     chmodSync(join(home, '.quota-bin', 'codex'), 0o755);
     fn(home);
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    removeLaunchHomes([home]);
   }
 }
 
@@ -2485,7 +2486,8 @@ process.stdout.write(${JSON.stringify(list)});
       const accepted = JSON.parse(reviewer("--owner-exception", url).stdout);
       expect([accepted.ownerException, accepted.labels.at(-1), accepted.argv.slice(7, 11)]).toEqual([url, `repo-harness.owner-exception=${url}`,
         [process.execPath, CLI, expect.any(String), url]]);
-      expect(accepted.argv[6]).toContain('_RH_KEY=$("$0" "$1" seats label reviewer --repository-id 1 --pr 2769 --owner-exception "$3" --mailbox-binding)');
+      // The label child holds the Supervisor key, so it starts without inherited loader variables, .env files or a bunfig.
+      expect(accepted.argv[6]).toMatch(/_RH_KEY=\$\(\/usr\/bin\/env(?: -u '?[A-Za-z_][A-Za-z0-9_]*'?)+ "\$0" '--no-env-file' '--config=\/dev\/null' "\$1" seats label reviewer --repository-id 1 --pr 2769 --owner-exception "\$3" --mailbox-binding\)/u);
       expect(accepted.argv[6]).toContain('shift 3 && exec "$@"');
       expect(accepted.argv[6]).not.toContain(url);
       for (const bad of ["https://github.com/other/repo/issues/1", "https://github.com/aimpact-inc/repo-harness/issues/1 ; true", "http://github.com/aimpact-inc/repo-harness/pull/1"]) {
@@ -2904,6 +2906,7 @@ process.stdout.write(${JSON.stringify(list)});
   test("with --repository-id the argv labels its own terminal before the agent starts; a label failure starts no agent", () => {
     withHome(defaultSeatsConfig("magpie"), (home) => {
       withRepository(home, "rh", (repo) => {
+        startLaunchedMailboxService(home);
         const worker = JSON.parse(run(registryEnv(home), ["worker", "--repository-id", "1186405141", "--parent", "1000", "--issue", "1473", "--json"], repo).stdout);
         // A fake hc and a fake agent on an explicit PATH: no real terminal is labelled or started.
         const bin = join(home, "bin"), log = join(home, "calls.log");
@@ -2943,6 +2946,7 @@ process.stdout.write(${JSON.stringify(list)});
 
   test("registered Pi argv gives a direct pane launch bun, rh and hc on PATH", () => {
     withHome(defaultSeatsConfig("magpie"), home => withRepository(home, "rh", repo => {
+      startLaunchedMailboxService(home);
       const launchBin = join(home, "launch-bin"), bunBin = join(home, "bun-bin"), paneBin = join(home, "pane-bin");
       mkdirSync(launchBin);
       mkdirSync(bunBin);

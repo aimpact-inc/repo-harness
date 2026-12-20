@@ -42,6 +42,7 @@ import { SEAT_POOL_REASONS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe, s
 import { isSeatSandboxSupportedPlatform } from '../../src/core/security/seat-sandbox';
 import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET, decodeSeatsConfig, defaultSeatsConfig, seatModelShapeValid, type CodexCreditMode, type SeatConfigV1 } from '../../src/core/board/seats-settings';
 import { agyCatalogScript, type AgyCatalogFixture } from '../helpers/agy-cli-fixture';
+import { removeLaunchHomes } from '../helpers/mailbox-service-fixture';
 
 const ROOT = join(import.meta.dir, '../..');
 const CLI = join(ROOT, 'src/cli/index.ts');
@@ -51,7 +52,7 @@ const HOUR = 3_600_000;
 const fixtures: string[] = [];
 
 afterEach(() => {
-  for (const root of fixtures.splice(0)) rmSync(root, { recursive: true, force: true });
+  removeLaunchHomes(fixtures.splice(0), root => join(root, 'home', '.repo-harness'));
 });
 
 /** A seven_day window `resetsInHours` before its reset with `used` percent used: elapsed = 100 × (1 − h/168). */

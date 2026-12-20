@@ -43,6 +43,7 @@ import type { BoardCommentV1, BoardParentReadV1, BoardSubIssueReadV1 } from '../
 import parentFixture from './fixtures/board/parent-1474.graphql.json';
 import { agyCatalogScript } from './helpers/agy-cli-fixture';
 import { boardGraphqlFixture, boardRestFixture, profileEnv } from './helpers/board-rest-fixture';
+import { removeLaunchHomes } from './helpers/mailbox-service-fixture';
 import { initGitRepo, run, tmpWorkspace, withTempRepo } from './helpers/repo-fixture';
 
 const NORMAL: SeatAccountQuotas = {
@@ -1737,8 +1738,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     expect(calls.filter(entry => entry.id === 'codex' && entry.call === 'model/list')).toHaveLength(1);
     expect(calls.filter(entry => entry.id === 'codex' && entry.call === 'account/rateLimits/read')).toHaveLength(1);
   } finally {
-    rmSync(home, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
+    removeLaunchHomes([home]);
   }
 });
 
