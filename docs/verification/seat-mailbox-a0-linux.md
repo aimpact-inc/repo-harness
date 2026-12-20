@@ -1,8 +1,22 @@
 # A0 Linux mailbox reach
 
-The [A0 matrix](seat-mailbox-a0.md) Linux row remains open for Claude, Codex, Pi and agy. Both unwrapped control runs passed on Ubuntu 24.04. The host refused to start an unprivileged `bwrap` sandbox before any socket test ran inside it.
+The [A0 matrix](seat-mailbox-a0.md) records Linux `bwrap` results for Claude, Codex, Pi and agy. The GitHub-hosted Ubuntu 26.04 runner started all four sandbox profiles; the Colima Ubuntu 24.04 VM failed unprivileged `bwrap` setup before sandbox startup. Unwrapped controls passed all four endpoints with `read_once` in both environments. Both environments use synthetic policy-builder profiles and disposable fixtures, not live seats. The explicit service socket comparison in #4382 is pending.
 
-## Host
+## GitHub-hosted Ubuntu runner
+
+On 2026-12-20 at 07:02 UTC, the coordinator collected [run 50594210761, job 156114523085](https://github.com/aimpact-inc/repo-harness/actions/runs/50594210761/job/156114523085). The run checked out revision `a5c3bd21ca6e6c1dca4f3f049d38e3cde5d9d5f1`, with unchanged scripts and Linux profiles from `d2776e349`, plus a disposable test harness. The runner image was `ubuntu-26.04`, version `20261214.36.1`. The runner had Python 3.14.4, Node v24.24.0, Bun 1.4.4 and `bwrap` 0.11.1 preinstalled.
+
+The control-only and full runs each passed the four unwrapped controls with `read_once`. All four sandbox profiles started. Each reported `read_once` for `unix_runtime` under `/var/tmp` and loopback TCP. Each returned `socket_error` with `ENOENT` for `unix_mailbox` and `unix_tmp`. The full probe exited `1` because it requires every endpoint to succeed.
+
+| Scope | `unix_mailbox` | `unix_runtime` (`/var/tmp`) | `unix_tmp` (`/tmp` overlay) | `tcp` (`127.0.0.1`) |
+| --- | --- | --- | --- | --- |
+| Control | `read_once` | `read_once` | `read_once` | `read_once` |
+| `bwrap_claude` | `socket_error` `ENOENT` | `read_once` | `socket_error` `ENOENT` | `read_once` |
+| `bwrap_codex` | `socket_error` `ENOENT` | `read_once` | `socket_error` `ENOENT` | `read_once` |
+| `bwrap_pi` | `socket_error` `ENOENT` | `read_once` | `socket_error` `ENOENT` | `read_once` |
+| `bwrap_agy` | `socket_error` `ENOENT` | `read_once` | `socket_error` `ENOENT` | `read_once` |
+
+## Colima VM runner
 
 On 2026-12-20 the coordinator ran on a Colima VM with Ubuntu 24.04, Linux `6.8.0-117-generic`, arm64, as UID 501. The coordinator extracted Node `v24.22.1` and Ubuntu package `bubblewrap 0.9.0-1ubuntu0.3` into disposable directories without installing them. Host settings were unchanged.
 
@@ -22,7 +36,7 @@ At `2026-12-20 06:31:56 UTC`, with the extracted Node and `bwrap` on `PATH`, the
 python3 -I seat-mailbox-a0-linux.py
 ```
 
-At `2026-12-20 06:31:57 UTC`, `bwrap_claude`, `bwrap_codex`, `bwrap_pi` and `bwrap_agy` each reported exit `1`, result `bwrap_unavailable`, and detail `bwrap: setting up uid map: Permission denied`. The script exited `2`. No socket attempt occurred inside the sandbox, so those matrix cells stay open for a machine that permits unprivileged bubblewrap.
+At `2026-12-20 06:31:57 UTC`, `bwrap_claude`, `bwrap_codex`, `bwrap_pi` and `bwrap_agy` each reported exit `1`, result `bwrap_unavailable`, and detail `bwrap: setting up uid map: Permission denied`. The script exited `2`. No socket attempt occurred inside the sandbox on that host.
 
 ## Reproduce
 
