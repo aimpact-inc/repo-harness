@@ -241,8 +241,44 @@ interaction must be `none`. An early restart from 62.5 percent of the bound
 restart only with an open Stop request; without it the early conditions apply.
 Missing, stale or unknown evidence holds the restart. Codex receives no
 automatic restart. The Supervisor types keys only after rechecking the same
-facts immediately before the first key. The advisor keeps its peer handoff
-self-recovery; the orchestrator requests no peer reset.
+facts immediately before the first key. It types no reset command into a
+`working`, `blocked` or unverified prompt. The first reset or exit command uses
+`hc send --if idle`. hc 0.1.23 refuses each other status word, so a seat that
+stays on `done` holds as `turn_not_idle`.
+
+For an otherwise eligible, confirmed hard-cap request, the Supervisor can prepare
+the handoff while the status stays `done`. It records one `restart_held` entry
+with reason `turn_not_idle` in the seat reset log for each request, session and
+turn. It sends no key and no message. A confirmed `idle` on the same turn lets
+the restart continue after the ordinary rechecks. A bare `done` or a stale input
+confirmation starts no automatic action.
+
+Queued mail includes each `acknowledged` message that is not `processed`,
+because the successor assignment gets none of it. An ACK does not release the
+restart.
+
+A relaunch replaces the mailbox assignment. The Supervisor reserves it as the
+business action `relaunch:<assignment_id>` in the same synchronous step as the
+exit command. While the action is `running` or `outcome_unknown`, admission
+refuses new mail and notices for that assignment with
+`mail_recipient_relaunching` before the insert. Registration of the successor
+completes the action. Only proof that hc did not type the exit command cancels
+it. An unknown outcome keeps the reservation across a service restart. A
+`/clear` or `/new` in the same process keeps the assignment and reserves nothing.
+
+The sender retries only a proved non-admission. It sends the same logical message
+with the same message ID after the successor registers, and the service resolves
+the recipient to the current assignment. A client timeout or an
+unconfirmed failure is an unknown outcome, so the sender does not send the
+message again.
+
+The advisor keeps its peer handoff self-recovery; the orchestrator requests no
+peer reset. `rh seats handoff` on the orchestrator records a request, writes the
+handoff and sends nothing. The request lowers no size threshold. `rh seats reset`
+from the advisor refuses a reset or a release of the orchestrator with
+`requester_held` after a mailbox ran in that home. The refusal comes from the
+execution-slot read, which serves only the Supervisor and the current
+orchestrator of the repository.
 
 ## Consequences
 

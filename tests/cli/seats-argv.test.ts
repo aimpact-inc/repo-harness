@@ -561,7 +561,8 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
       const write = runHandoff(command);
       expect(write.status, write.stderr).toBe(0);
       expect(readFileSync(handoff, "utf8")).toBe(body);
-      expect(write.stdout).toBe(`RESET-REQUEST ${handoff} ${createHash("sha256").update(body).digest("hex")}\n`);
+      const receipt = seat === "advisor" ? "RESET-REQUEST" : "HANDOFF-WRITTEN";
+      expect(write.stdout).toBe(`${receipt} ${handoff} ${createHash("sha256").update(body).digest("hex")}\n`);
       expect(readFileSync(request, "utf8")).toBe(recorded);
     } finally {
       rmSync(dirname(dirname(handoff)), { recursive: true, force: true });
@@ -3730,10 +3731,16 @@ describe("rh seats handoff (#2175)", () => {
       writeFileSync(transcript, `${JSON.stringify({ type: "user", message: { role: "user", content: "hi" } })}\n`);
       const identity = { seat: "orchestrator", repository } as const;
       expect(handoff(seat)).toEqual({ status: 0, stdout: `${seatResetSteps(identity)}\n`, error: null });
-      expect(seatResetSteps(identity)).toContain("types /clear in this session.");
-      expect(seatResetSteps(identity)).not.toContain("/compact");
+      // The Supervisor alone restarts the orchestrator, so its steps name the recorded request and ask no peer.
+      const own = seatResetSteps(identity);
+      expect(own).toContain(join(dir, "request.json"));
+      expect(own).toContain("rh seats input-checked <sequence>");
+      for (const denied of ["RESET-REQUEST", "hc send", "rh seats reset", "/clear", "/compact"]) expect(own).not.toContain(denied);
+      const advisor = { seat: "advisor", repository } as const;
+      expect(seatResetSteps(advisor)).toContain("types /clear in this session.");
+      expect(seatResetSteps(advisor)).not.toContain("/compact");
       // The Stop hook prints the same steps after its size line.
-      expect(seatResetReason(identity, 1).split("\n").slice(1).join("\n")).toBe(seatResetSteps(identity));
+      expect(seatResetReason(advisor, 1).split("\n").slice(1).join("\n")).toBe(seatResetSteps(advisor));
       const request = JSON.parse(readFileSync(join(dir, "request.json"), "utf8"));
       expect([request.transcript_path, Number.isFinite(Date.parse(request.requested_at)), request.action, request.transcript_bytes, "context_tokens" in request])
         .toEqual([transcript, true, "reset", statSync(transcript).size, false]);
