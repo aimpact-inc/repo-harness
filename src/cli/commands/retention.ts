@@ -30,8 +30,6 @@ export interface RetentionRoot {
 export interface RetentionPorts {
   /** Repo-relative segmented logs that their writer rotates, after the hook telemetry log. */
   readonly rotatingLogs: readonly string[];
-  /** Git common directory paths that have no reclamation rule, before the publication feedback root. */
-  readonly commonProtocolRoots: readonly string[];
 }
 
 const MIB = 1024 * 1024;
@@ -53,7 +51,6 @@ export function retentionRoots(config: RetentionConfig, ports: RetentionPorts): 
     { path: '~/.repo-harness/upgrade-cleanup.log.jsonl', rule: 'rotate', detail: `upgrade keeps the newest ${UPGRADE_AUDIT_MAX_RECORDS} records` },
     { path: TASK_SESSIONS_PATH, rule: 'keep', detail: 'kept: a closed.json tombstone blocks a session restart' },
     { path: '.ai/harness/runs/task-workspaces', rule: 'keep', detail: 'kept: a closed.json tombstone blocks a workspace restart' },
-    ...ports.commonProtocolRoots.map((path): RetentionRoot => ({ path: `{common}/${path}`, rule: 'keep', detail: noRule })),
     { path: '{common}/repo-harness/feedback/v1', rule: 'keep', detail: noRule },
     { path: '{common}/repo-harness/integration/v1', rule: 'keep', detail: 'Historical integration evidence; no active authority reader.' },
     { path: '{common}/repo-harness/integration/v2', rule: 'keep', detail: 'Historical integration evidence; no active authority reader.' },

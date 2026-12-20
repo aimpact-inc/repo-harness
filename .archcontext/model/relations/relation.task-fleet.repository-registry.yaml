@@ -1,6 +1,6 @@
 schemaVersion: archcontext.relation/v1
 id: relation.task-fleet.repository-registry
-kind: reads
+kind: calls
 source: capability.organization.task-fleet
 target: component.execution-primitives.repository-registry
-intent: "Read the strict repository registry snapshot for offer and board authorization"
+intent: "Register, inspect and prune repository registry rows through the registry effects"

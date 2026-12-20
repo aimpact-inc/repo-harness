@@ -5,9 +5,8 @@ name: "Fleet Commands"
 status: "active"
 parent: "capability.organization.task-fleet"
 layer: "cli"
-summary: "Owns the fleet command group: task messages, inbox and repository registration."
+summary: "Owns the fleet command group for registration, pruning and removal of repository registry rows."
 responsibilities:
-  - "Parse the admitted inbox context of each fleet command and refuse unknown fields before any store read."
   - "Register and prune repository registry rows only through the registry effects; no command scans directories."
 source:
   include:

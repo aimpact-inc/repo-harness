@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { sha256Hex } from '../../core/evidence/sha256';
+import { withoutRepositorySelectingGitEnv } from '../git/runner';
 import { spawnRegisteredProcessGroup } from '../process-group-registry';
 import { terminateProcessGroup, type ProcessGroupTermination } from '../process-group-termination';
 import { jsonHeaders, sendJson } from './http-helpers';
@@ -13,6 +14,11 @@ const OPERATOR_JOB_CONTROLLER_ACK_TIMEOUT_MS = 5_000;
 // Observation children are read-only. Git must not fetch promised objects,
 // take optional locks or prompt. Apply these last so caller values cannot reopen them.
 export const OPERATOR_READ_ONLY_GIT_ENVIRONMENT = { GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' } as const;
+
+/** Each registered repository must resolve from its own path, whatever git variables the server has. */
+export function executionChildEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return withoutRepositorySelectingGitEnv({ ...env, ...OPERATOR_READ_ONLY_GIT_ENVIRONMENT });
+}
 
 export function repositoryWorkerEnvironment(env: NodeJS.ProcessEnv | undefined): Record<string, string> | undefined {
   if (env === undefined) return undefined;
@@ -342,7 +348,7 @@ function readSupervisedOperatorProcess<T>(input: {
  */
 export function readOperatorTaskProcess<TRequest extends object, TSnapshot>(input: {
   readonly env: NodeJS.ProcessEnv | undefined;
-  readonly kind: 'architecture' | 'task_messages';
+  readonly kind: 'architecture';
   readonly request: TRequest;
   readonly decode: (value: unknown, request: TRequest) => TSnapshot;
   readonly failures: readonly string[];
@@ -380,7 +386,7 @@ export function createBoundedTaskReadHandler(
   const handleBoundedTaskRead = <TRequest extends object, TSnapshot>(
     response: ServerResponse, headOnly: boolean, input: TRequest,
     decode: (value: unknown, request: TRequest) => TSnapshot,
-    failures: readonly string[], kind: 'architecture' | 'task_messages',
+    failures: readonly string[], kind: 'architecture',
     /** Returns the raw value that the read process would answer; `decode` still checks it. */
     injected?: (request: TRequest & { readonly signal: AbortSignal }) => Promise<unknown>,
     failureStatus: (failure: string) => number = failure => failure === 'history_unavailable' || failure === 'task_not_found' ? 404 : failure === 'stale' ? 409 : failure === 'too_large' ? 413 : 503,

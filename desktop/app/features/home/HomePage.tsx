@@ -10,11 +10,7 @@ import {
   ageWords,
   attentionItem,
   failedSources,
-  fetchExecution,
-  itemOwner,
-  ownerAgents,
   repositoryLabel,
-  type ExecutionRead,
 } from "../../api/reads";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY } from "../../theme/fonts";
@@ -57,12 +53,6 @@ const MOVING_COLUMNS: ReadonlySet<DevActivityItem["column"]> = new Set([
   "verifying",
   "ready_to_merge",
 ]);
-
-export type ExecutionReader = (
-  origin: string,
-  repositoryId: string,
-  signal: AbortSignal,
-) => Promise<ExecutionRead>;
 
 function greetingKey(now: number): "home.greeting.morning" | "home.greeting.afternoon" | "home.greeting.evening" {
   const hour = new Date(now).getHours();
@@ -320,7 +310,6 @@ export interface HomePageProps {
   readonly origin: string | null;
   readonly refreshTick: number;
   readonly onNavigate: (next: WorkspaceLocation) => void;
-  readonly readExecution?: ExecutionReader;
   readonly readArchitectureMap?: ArchitectureMapReader;
 }
 
@@ -331,30 +320,13 @@ export interface HomePageProps {
  * The summary has three lines: the environment (setup checks to repair), the
  * architecture (today's changes of the current repository) and the progress
  * (where work stays). The page reads Dev Activity, the setup snapshot, the
- * architecture map cache and the execution state, and no other data.
+ * architecture map cache and no other data.
  */
 export function HomePage(props: HomePageProps) {
   const waitingExpanded = signal(false);
   const continueExpanded = signal(false);
-  const executions = signal<readonly ExecutionRead[] | null>(null);
   const mapRead = signal<ArchitectureMapRead | null>(null);
-  const readExecution = props.readExecution ?? fetchExecution;
   const readArchitectureMap = props.readArchitectureMap ?? fetchArchitectureMap;
-
-  effect(() => {
-    const snap = props.devActivity;
-    const o = props.origin;
-    const _tick = props.refreshTick;
-    if (!o || !snap) return;
-
-    const ctrl = new AbortController();
-    void Promise.all(snap.repositories.map((r) => readExecution(o, r.repository_id, ctrl.signal)))
-      .then((rows) => {
-        if (!ctrl.signal.aborted) executions.set(rows);
-      })
-      .catch(() => {});
-    return () => ctrl.abort();
-  });
 
   effect(() => {
     const o = props.origin;
@@ -511,8 +483,6 @@ export function HomePage(props: HomePageProps) {
                     >
                       {(row) => {
                         const linked = () => attentionItem(ready(), row());
-                        const owner = () =>
-                          linked() ? itemOwner(executions(), linked()!) : null;
                         return (
                           <View class="py-2.5 flex-row flex-wrap items-center justify-between gap-3">
                             <View class="flex-row items-start gap-2.5 flex-1 min-w-60">
@@ -533,11 +503,6 @@ export function HomePage(props: HomePageProps) {
                               </View>
                             </View>
                             <View class="flex-row items-center gap-3 shrink-0">
-                              <Text class="text-xs text-muted-foreground">
-                                {owner()?.state === "verified"
-                                  ? ownerAgents((owner() as Extract<ReturnType<typeof itemOwner>, { state: "verified" }>).tasks)
-                                  : t("home.agentUnknown")}
-                              </Text>
                               <Text class="font-mono text-xs text-muted-foreground">
                                 {ageWords(row().waiting_since, now())}
                               </Text>

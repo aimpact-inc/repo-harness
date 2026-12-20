@@ -537,7 +537,7 @@ describe('magpie readiness', () => {
   test.each([
     { status: 'ok', httpStatus: 200, gatewayName: 'magpie' },
     { status: 'na', httpStatus: 200, gatewayName: 'other-service' },
-    { status: 'warn', httpStatus: 302, gatewayName: 'magpie' },
+    { status: 'na', httpStatus: 302, gatewayName: 'magpie' },
   ])('reports $status for $gatewayName with HTTP $httpStatus', async ({ status, httpStatus, gatewayName }) => {
     const { root, home, fakeBin } = setupFakeEnvironment('repo-harness-doctor-magpie');
     const requests: unknown[] = [];
@@ -575,11 +575,9 @@ describe('magpie readiness', () => {
         fs.mkdirSync(configDir);
         fs.writeFileSync(path.join(configDir, 'config.json'), JSON.stringify({ seats }));
       }
-      if (status === 'warn') recordPluginSelection({ HOME: home }, ['peer-runtime']);
 
       const { stdout, stderr } = await runMagpieCheck({ root, home, fakeBin }, server.port!);
       expect(JSON.parse(stdout)).toMatchObject({ id: 'magpie', status });
-      if (status === 'warn') expect(stdout).toContain('https://usemagpie.ai');
       expect(requests).toEqual([{ method: 'GET', url: `http://127.0.0.1:${server.port}/`, body: '', authorization: null, key: null }]);
       expect(stdout + stderr).not.toContain(privateBody);
       expect(fs.existsSync(invocation)).toBe(false);
@@ -599,7 +597,7 @@ describe('magpie readiness', () => {
       expect(JSON.parse(stdout)).toMatchObject({
         id: 'magpie',
         status: 'na',
-        detail: 'No configured seat or review route uses magpie.',
+        detail: 'No configured seat uses magpie.',
       });
     } finally {
       fs.rmSync(fixture.root, { recursive: true, force: true });
@@ -667,7 +665,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       expect(JSON.parse(nativeFirst.stdout)).toMatchObject({
         id: 'magpie',
         status: 'na',
-        detail: 'No configured seat or review route uses magpie.',
+        detail: 'No configured seat uses magpie.',
       });
 
       // Without Z.ai auth, default worker-light falls through to Pi+Magpie even when native Codex is present.

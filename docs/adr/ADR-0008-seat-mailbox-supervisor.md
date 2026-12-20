@@ -151,8 +151,8 @@ no proof.
 
 - Batch A keeps the Board production report path through `hc send`. The
   cutover is a later batch.
-- Task-inbox v2 keeps its admitted review message and controlled-delivery
-  contract from [ADR-0005](ADR-0005-operator-task-message-binding.md).
+- Task-inbox v2 is retired (#4359). This seat mailbox is the only local
+  message store.
 - The pure Board contract defines identity, caller rights, state transitions
   and lease release. The service supplies trusted bindings, persists state and
   reconciles host observations. Repository scheduling, wake adapters and
