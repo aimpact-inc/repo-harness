@@ -10,6 +10,7 @@ import {
   type BoardRollupContextV1,
 } from '../../core/board/source';
 import { decodeRestCheckRun, decodeRestStatus } from '../../core/board/source-pull-request';
+import { sha256Hex } from '../../core/evidence/sha256';
 import { gitExecFile, gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import {
   GH_MAX_BUFFER_BYTES,
@@ -60,14 +61,26 @@ export function readLocalRepositoryId(input: GhInput, isGitHubRemote: (url: stri
   return hasGitHubRemote(remotes.stdout, isGitHubRemote) ? readRepositoryId(input) : null;
 }
 
-/** The same local admission, query and decoders, with cancellable children for resident observers. */
-export async function readLocalRepositoryIdAsync(input: {
+interface LocalRepositoryInput {
   readonly repo_root: string; readonly gh_bin?: string; readonly env: NodeJS.ProcessEnv; readonly signal: AbortSignal;
-}, isGitHubRemote: (url: string) => boolean): Promise<number | null> {
+}
+
+/** The same local admission, query and decoders, with cancellable children for resident observers. */
+export async function readLocalRepositoryIdAsync(input: LocalRepositoryInput, isGitHubRemote: (url: string) => boolean): Promise<number | null> {
+  const repository = await selectLocalGitHubRepository(input, isGitHubRemote);
+  return repository === null ? null : repository.readId();
+}
+
+/** Pollers can compare effective remotes without retaining their URLs. Only gh selects the numeric id. */
+export async function selectLocalGitHubRepository(input: LocalRepositoryInput, isGitHubRemote: (url: string) => boolean) {
   const env = withoutRepositorySelectingGitEnv(input.env);
   delete env.GH_REPO;
   const remotes = await gitExecFile(REMOTE_FETCH_ARGS, { cwd: input.repo_root, env, signal: input.signal });
   if (!hasGitHubRemote(remotes, isGitHubRemote)) return null;
+  return { remotesDigest: sha256Hex(remotes), readId: () => readRepositoryIdAsync(input, env) };
+}
+
+async function readRepositoryIdAsync(input: LocalRepositoryInput, env: NodeJS.ProcessEnv): Promise<number> {
   if (input.signal.aborted) throw new DOMException('repository read aborted', 'AbortError');
   const result = await new Promise<{ readonly status: number | null; readonly stdout: string; readonly stderr: string }>((resolve, reject) => {
     let output: { readonly error: ExecFileException | null; readonly stdout: string; readonly stderr: string };

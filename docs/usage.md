@@ -255,13 +255,32 @@ worker pane does not touch it. A worker pane settles only an `ordinary`
 question; `i1`, `i2`, `wider_scope`, `release` and `deployment` questions stay
 open there and point to the orchestrator pane. In the orchestrator pane the
 same id form settles any open question of that repository, and the context line
-gives the answer and the worker thread to mail it to. A card answer accepts only
-an `ordinary` choice and refuses other questions with `ask_card_out_of_scope`.
-The same route recovers the asking seat's unfinished questions after a restart
-without adding work for a prompt with no unfinished question. An Antigravity pane
-cannot answer because its `PreInvocation` hook payload has no prompt text; the
-owner answers in the orchestrator pane on Claude, Codex or Pi, or on an ordinary
-card.
+gives the answer and the worker thread to mail it to. The same route recovers
+the asking seat's unfinished questions after a restart without adding work for
+a prompt with no unfinished question.
+
+The Desktop app shows the open questions of the selected repository on its
+repository board while the operator server runs. An `ordinary` question with
+choices takes one offered choice on its card. Other questions offer no card
+choice and name the pane command that can answer them. The board polls the
+operator server, shows the stored answer after a card answer, and shows an
+unavailable warning when it cannot read the question store or the repository's
+GitHub id.
+
+The first stored answer stays. A later card answer returns the recorded answer
+without replacing it, and the board shows that answer with a note that the
+first answer stays. A pane answer value stays in the question store and the
+public card says that a pane answered it. The card holds no authorization: the
+operator requires its write token, accepts only an offered choice on an
+`ordinary` question, and refuses every other boundary with
+`ask_card_out_of_scope`. A card answer stores the choice and a pending
+`void_request` without using a seat mailbox key. Recovery in the asking seat
+closes the mailbox request.
+
+An Antigravity pane cannot answer because its `PreInvocation` hook payload has
+no prompt text; the owner answers in the orchestrator pane on Claude, Codex or
+Pi, or on an ordinary card. Host tool permission prompts stay with the host and
+do not use `rh ask`.
 
 ### Pages
 

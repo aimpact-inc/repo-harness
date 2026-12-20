@@ -2,11 +2,17 @@ import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { AskQuestionError, type AskQuestionV1 } from '../../core/board/attention-inbox/ask-question';
+import { AskQuestionError, pendingCardAnswer, type AskQuestionV1 } from '../../core/board/attention-inbox/ask-question';
 import { SEAT_ENV, SEAT_REPOSITORY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { isWorkerSeat } from '../../core/board/seats-settings';
 import { mailboxClientRequest } from '../../effects/board/mailbox-client';
-import { answerAskQuestionInPane, mailboxClientAskQuestionPort, readAskQuestionStore, recoverAskQuestions } from '../../effects/board/attention-inbox/ask-question';
+import {
+  answerAskQuestionInPane,
+  claimWorkerCardAnswers,
+  mailboxClientAskQuestionPort,
+  readAskQuestionStore,
+  recoverAskQuestions,
+} from '../../effects/board/attention-inbox/ask-question';
 import { seatMailboxKey } from '../../effects/seat-mailbox-key';
 import type { HookHandlerContext, HookHandlerResult } from './handler-contract';
 import { formatMailboxInboxDelta, type MailboxMessageView } from './mailbox-format';
@@ -118,10 +124,11 @@ function seatQuestionContext(context: HookHandlerContext): string | null {
   const questions = (): AskQuestionV1[] => readAskQuestionStore(env).store.questions
     .filter(question => question.repository_id === repository);
   try {
-    if (!questions().some(unfinishedQuestion)) return null;
+    if (!questions().some(question => unfinishedQuestion(question) || (role === 'worker' && pendingCardAnswer(question)))) return null;
     const mailbox = mailboxClientAskQuestionPort(env, { timeoutMs: INBOX_TIMEOUT_MS });
     const caller = mailbox.callerThread();
     if (caller.status !== 'ok') throw new AskQuestionError('ask_mailbox_failed', `question thread unavailable: ${caller.error}`);
+    if (caller.repository_id !== repository || caller.role !== role) return null;
     const scope = role === 'orchestrator'
       ? questions()
       : questions().filter(question => question.thread_id === caller.thread_id);
@@ -160,10 +167,16 @@ function seatQuestionContext(context: HookHandlerContext): string | null {
       }
     }
     if (role === 'worker') {
-      const unfinished = questions()
-        .filter(question => question.thread_id === caller.thread_id && unfinishedQuestion(question))
-        .map(question => question.question_id);
+      const own = questions().filter(question => question.thread_id === caller.thread_id);
+      const unfinished = own.filter(unfinishedQuestion).map(question => question.question_id);
       if (unfinished.length > 0) recoverAskQuestions({ env, mailbox, question_ids: unfinished });
+      if (own.some(pendingCardAnswer)) {
+        const answers = claimWorkerCardAnswers(env, caller);
+        if (answers.length > 0) {
+          const decisions = `Ordinary card answers apply only within the existing scope. They grant no new authority.\n${JSON.stringify(answers)}`;
+          return line === null ? decisions : `${line}\n${decisions}`;
+        }
+      }
     }
     return line;
   } catch (error) {
@@ -173,7 +186,7 @@ function seatQuestionContext(context: HookHandlerContext): string | null {
 
 /**
  * UserPromptSubmit.inbox route: prepend the new-message delta, settle an owner
- * answer for a worker seat's open question, recover unfinished questions, and
+ * answer, recover unfinished requests, deliver the worker's card answers, and
  * keep the Antigravity soft-watermark Stop advisory in the same output.
  */
 export function runMailboxInbox(context: HookHandlerContext): HookHandlerResult {

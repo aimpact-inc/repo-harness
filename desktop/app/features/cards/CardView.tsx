@@ -25,29 +25,60 @@ export interface ArtifactCardViewState {
 }
 
 export type CardViewProps =
-  | { readonly card: Exclude<CardV1, ArtifactCardV1> }
+  | { readonly card: Exclude<CardV1, ArtifactCardV1 | DecisionPromptCardV1> }
+  | { readonly card: DecisionPromptCardV1; readonly onAnswer?: (choiceId: string) => void }
   | { readonly card: ArtifactCardV1; readonly artifact: ArtifactCardViewState };
 
-function DecisionCard(props: { readonly card: DecisionPromptCardV1 }) {
-  const choices: Option[] = props.card.choices.map((choice) => ({
+function DecisionCard(props: {
+  readonly card: DecisionPromptCardV1;
+  readonly onAnswer?: (choiceId: string) => void;
+}) {
+  const { card, onAnswer } = props;
+  if (card.status === "answered") {
+    const selected = card.choices.find((choice) => choice.id === card.selected_choice_id);
+    return (
+      <View testID={`card-decision-${card.question_id}`} class="gap-1">
+        <Text class="text-sm font-semibold text-foreground">{card.question}</Text>
+        <Text testID={`card-decision-status-${card.question_id}`} class="text-sm text-muted-foreground">
+          {selected ? t("questions.answer", { answer: selected.label }) : t("questions.answeredInPane")}
+        </Text>
+      </View>
+    );
+  }
+  // The service owns the boundary rule; the card only shows whether a choice can answer.
+  const live = card.answerable_by_card && onAnswer !== undefined;
+  const choices: Option[] = card.choices.map((choice) => ({
     id: choice.id,
     label: choice.label,
-    disabled: true,
+    disabled: !live,
   }));
   return (
-    <View testID={`card-decision-${props.card.question_id}`} class="gap-2">
+    <View testID={`card-decision-${card.question_id}`} class="gap-2">
       <DecisionPrompt
         questions={[{
-          id: props.card.question_id,
-          label: props.card.question,
+          id: card.question_id,
+          label: card.question,
           choices,
         }]}
-        submit={t("pages.card.readOnly")}
-        onSubmit={() => {}}
+        submit={t(live ? "questions.submit" : "pages.card.readOnly")}
+        doneLabel={t("questions.sending")}
+        onSubmit={(answers) => {
+          const choiceId = answers[card.question_id];
+          if (live && choiceId) onAnswer(choiceId);
+        }}
       />
-      <Text testID={`card-decision-status-${props.card.question_id}`} class="text-xs text-muted-foreground">
-        {t("pages.card.status", { status: props.card.status })}
+      <Text testID={`card-decision-status-${card.question_id}`} class="text-xs text-muted-foreground">
+        {[card.issue === null ? null : `#${card.issue}`, t("pages.card.status", { status: card.status })]
+          .filter(Boolean)
+          .join(" · ")}
       </Text>
+      <If when={!card.answerable_by_card}>
+        <Text class="text-sm text-muted-foreground">
+          {t(card.boundary === "ordinary" ? "questions.answerInPane" : "questions.answerInOrchestratorPane", {
+            id: card.question_id,
+          })}
+        </Text>
+      </If>
     </View>
   );
 }
@@ -154,14 +185,15 @@ function ArtifactBranch(props: { readonly card: ArtifactCardV1; readonly artifac
 
 /**
  * Render one rh card data record with nsh-dev-ui. The Desktop supplies data only:
- * DecisionPrompt choices and InlineTextDiff edits are read-only, PermissionGate
- * has no decision controls, and page HTML stays in the CSP shell.
+ * a DecisionPrompt takes a choice only for an open question that a card can answer,
+ * InlineTextDiff edits are read-only, PermissionGate has no decision controls, and
+ * page HTML stays in the CSP shell.
  */
 export function CardView(props: CardViewProps): JSX.Element {
   const card = props.card;
   switch (card.component) {
     case "DecisionPrompt":
-      return <DecisionCard card={card} />;
+      return <DecisionCard card={card} onAnswer={(props as { readonly onAnswer?: (choiceId: string) => void }).onAnswer} />;
     case "PermissionGate":
       return <PermissionCard card={card} />;
     case "PlanReview":
