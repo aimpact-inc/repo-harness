@@ -121,19 +121,21 @@ type ReadReceipt = {
   readonly receipt: { readonly verdict: 'PASS' | 'FAIL'; readonly findings: readonly { readonly severity: ReviewSeverity }[] };
 };
 
+type PublishedReceipt = { readonly record_url: string };
+
 export interface ReviewCollectPorts<T extends ReadReceipt = ReadReceipt> {
   readonly terminals: () => readonly { readonly address: string; readonly seat: string; readonly pr: number | null; readonly status: string | null; readonly status_ms: number | null }[];
   readonly read: (terminal: string, pr: number) => T;
-  readonly publish: (terminal: string, pr: number, read: T) => { readonly record_url: string };
+  readonly publish: (terminal: string, pr: number, read: T) => PublishedReceipt | Promise<PublishedReceipt>;
   readonly errorCode: (error: unknown) => string | null;
 }
 
 /** Handle each completion or error/blocked transition once. A new status timestamp can carry a new receipt or error after recovery. */
-export function* collectFinishedReviews<T extends ReadReceipt>(
+export async function* collectFinishedReviews<T extends ReadReceipt>(
   ports: ReviewCollectPorts<T>,
   handled: Set<string>,
   board?: Pick<BoardV1, 'pull_requests'> | null,
-): IterableIterator<ReviewCollectLine> {
+): AsyncIterableIterator<ReviewCollectLine> {
   for (const { address, seat, pr, status, status_ms } of ports.terminals()) {
     if (pr === null) continue;
     const word = hcStatusClass(status);
@@ -156,7 +158,7 @@ export function* collectFinishedReviews<T extends ReadReceipt>(
         const blocking = read.receipt.findings.filter(finding => isBlockingSeverity(finding.severity)).length;
         yield { kind: 'fail_held', pr, seat, terminal: address, blocking };
       } else {
-        const published = ports.publish(address, pr, read);
+        const published = await ports.publish(address, pr, read);
         yield { kind: 'published', pr, seat, record_url: published.record_url };
       }
     } catch (error) {
@@ -170,7 +172,7 @@ export function* collectFinishedReviews<T extends ReadReceipt>(
 }
 
 interface AttentionReviewTick {
-  readonly lines: Iterable<ReviewCollectLine>;
+  readonly lines: AsyncIterable<ReviewCollectLine>;
   readonly orchestrators: readonly string[];
 }
 
@@ -455,7 +457,7 @@ async function handleRecoverableCollectError(
   now: () => Date,
   sleep: (ms: number) => Promise<void>,
   log: (record: Record<string, unknown>) => void,
-  reviewTick: (() => void) | undefined,
+  reviewTick: (() => Promise<void>) | undefined,
 ): Promise<AttentionSentV1> {
   if (!isRecoverableCollectError(error)) throw error;
   const message = error.message.slice(0, 300);
@@ -661,10 +663,12 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
   const log = (record: Record<string, unknown>) => appendAttentionLog(input.log_path, { at: now().toISOString(), window, parent: input.parent, ...record } as AttentionLogRecordV1);
   const readReviews = input.review_collect;
   let observedBoard: Pick<BoardV1, 'pull_requests'> | null = input.previous ?? null;
-  const reviewTick = readReviews === undefined ? undefined : () => notifyReviewReceipts(input, readReviews(observedBoard), log);
-  const run = () => {
+  const reviewTick = readReviews === undefined ? undefined : async () => {
+    if (!input.signal?.aborted) await notifyReviewReceipts(input, readReviews(observedBoard), log);
+  };
+  const run = async () => {
+    await reviewTick?.();
     input.signal?.throwIfAborted();
-    reviewTick?.();
     return runAttentionTick(input, repositoryId, started, prior, log);
   };
   const tick = await (input.schedule === undefined ? run() : input.schedule(run));
@@ -675,10 +679,11 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
   const { board, attention, deliverableAttention, plan, checkTick, quotaWakeAtMs, review_notices: newReviewNotices, engine } = tick;
   const hadBoard = observedBoard !== null;
   observedBoard = board;
-  if (!hadBoard) reviewTick?.();
-  const windowTick: AttentionWindowTick | undefined = checkTick === undefined ? reviewTick : () => {
-    reviewTick?.();
-    return checkTick();
+  if (!hadBoard) await reviewTick?.();
+  if (input.signal?.aborted) return prior;
+  const windowTick: AttentionWindowTick | undefined = checkTick === undefined ? reviewTick : async () => {
+    await reviewTick?.();
+    if (!input.signal?.aborted) return checkTick();
   };
   const open = new Set(deliverableAttention.findings.map(attentionFindingKey));
   // A slot that keeps no open key leaves the map: a watcher that runs for days keeps no empty slot for each terminal.
