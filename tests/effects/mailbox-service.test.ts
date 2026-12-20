@@ -773,6 +773,8 @@ describe('mailbox Supervisor daemon', () => {
       op: 'transition_wake', wake_id: 'wake-ack-slot', state: 'closed',
     });
     expect(closedAfterAck.state).toBe('closed');
+    const afterClose = await rpcOk<DeliverySnapshot>(paths.socketPath, supervisorAfter, { op: 'read_delivery' });
+    expect(afterClose.slots.some(slot => slot.assignment_id === worker.assignment.assignment_id)).toBe(false);
 
     await rpcOk<MessageRecord>(paths.socketPath, orchestrator.key, {
       op: 'send', message_id: 'message-ack-before',
@@ -1131,18 +1133,19 @@ async function registerWakeSeats(
   daemon: MailboxDaemon,
   worker: Record<string, unknown>,
   messageId: string,
+  threadId = 'issue:45',
 ): Promise<{ readonly paths: ReturnType<typeof mailboxServicePaths>; readonly worker: Registered; readonly orchestrator: Registered }> {
   const paths = mailboxServicePaths(daemon.env);
   const supervisor = daemon.supervisorKey();
   const registeredWorker = await rpcOk<Registered>(paths.socketPath, supervisor, {
-    op: 'register_assignment', repository_id: 'repo', thread_id: 'issue:45', role: 'worker', ...worker,
+    op: 'register_assignment', repository_id: 'repo', thread_id: threadId, role: 'worker', ...worker,
   });
   const orchestrator = await register(paths.socketPath, supervisor, {
     repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orch-session',
   });
   const sent = await rpc(paths.socketPath, orchestrator.key, {
     op: 'send', message_id: messageId,
-    recipient: { repository_id: 'repo', thread_id: 'issue:45', role: 'worker' },
+    recipient: { repository_id: 'repo', thread_id: threadId, role: 'worker' },
     purpose: 'coordinate', body: 'wake this seat',
   });
   expect(sent.ok).toBe(true);
@@ -1316,6 +1319,17 @@ describe('mailbox Supervisor wake dispatcher', () => {
     expect(wakeSnapshot(daemon).wakes[0]).toMatchObject({ state: 'pending', submission: 'unknown' });
     expect(wakeSnapshot(daemon).slots).toHaveLength(1);
 
+    const rebound = await rpc(paths.socketPath, worker.key, {
+      op: 'bind_session', session_id: 'codex-session-2', source: 'clear', host: 'codex',
+    });
+    expect(rebound.ok).toBe(true);
+    await Bun.sleep(300);
+    const afterSession = wakeSnapshot(daemon);
+    expect(afterSession.wakes).toHaveLength(1);
+    expect(afterSession.slots).toHaveLength(1);
+    expect(afterSession.slots[0]!.session_id).toBe('codex-session-1');
+    expect(readLogLines(fakes.codexLog)).toHaveLength(1);
+
     const acked = await rpc(paths.socketPath, worker.key, { op: 'acknowledge', message_id: 'recover-unknown' });
     expect(acked.ok).toBe(true);
     await Bun.sleep(250);
@@ -1326,16 +1340,6 @@ describe('mailbox Supervisor wake dispatcher', () => {
     await daemon.start();
     await Bun.sleep(300);
     expect(wakeSnapshot(daemon).slots).toHaveLength(1);
-    expect(readLogLines(fakes.codexLog)).toHaveLength(1);
-
-    const rebound = await rpc(paths.socketPath, worker.key, {
-      op: 'bind_session', session_id: 'codex-session-2', source: 'clear', host: 'codex',
-    });
-    expect(rebound.ok).toBe(true);
-    await Bun.sleep(300);
-    const afterSession = wakeSnapshot(daemon);
-    expect(afterSession.slots).toHaveLength(1);
-    expect(afterSession.slots[0]!.session_id).toBe('codex-session-1');
     expect(readLogLines(fakes.codexLog)).toHaveLength(1);
   });
 
@@ -1688,7 +1692,7 @@ describe('mailbox Supervisor wake dispatcher', () => {
     const daemon = makeDaemon();
     const fakes = installWakeFakes(daemon);
     writeHcConfig(fakes.hcConfig, { terminal: terminalConfig(0, 'idle') });
-    configureWake(daemon, { mailDebounceMs: 40, heldBackupMs: 80, submittedBackupMs: 120 });
+    configureWake(daemon, { mailDebounceMs: 40, heldBackupMs: 80, submittedBackupMs: 60_000 });
     await daemon.start();
     const claude = { session_id: 'claude-h2a', host: 'claude', hc_address: 't1' };
     const { paths, worker } = await registerWakeSeats(daemon, claude, 'h2-mail');
@@ -1701,7 +1705,11 @@ describe('mailbox Supervisor wake dispatcher', () => {
     await Bun.sleep(220);
     expect(wakeSnapshot(daemon).slots).toHaveLength(1);
     expect(wakeSnapshot(daemon).wakes.find(wake => wake.state === 'sent')).toBeDefined();
-    writeHcConfig(fakes.hcConfig, { terminal: { ...terminalConfig(1, 'working'), state: 'finished' } });
+    const eventsBefore = countHc(fakes.hcLog, 'events');
+    await daemon.restart();
+    await waitForValue(() => countHc(fakes.hcLog, 'events') > eventsBefore, 3_000);
+    await Bun.sleep(80);
+    writeHcConfig(fakes.hcConfig, { terminal: { ...terminalConfig(1, 'done'), state: 'exited' } });
     await waitForValue(() => wakeSnapshot(daemon).slots.length === 0, 3_000);
     expect(countHc(fakes.hcLog, 'send')).toBe(1);
   }, 12_000);
@@ -1765,6 +1773,61 @@ describe('mailbox Supervisor wake dispatcher', () => {
     }, 3_000);
     expect(countHc(fakes.hcLog, 'send')).toBe(0);
   }, 10_000);
+
+  test('matches a qualified worker seat address before a Herdr fallback wake', async () => {
+    const daemon = makeDaemon();
+    const fakes = installWakeFakes(daemon);
+    writeHcConfig(fakes.hcConfig, { terminal: terminalConfig(0, 'idle') });
+    await daemon.start();
+    const claude = { session_id: 'claude-q', host: 'claude', hc_address: 't1' };
+    await registerWakeSeats(daemon, claude, 'q-mail', 'issue:45:docs');
+    const sent = await waitForValue(() => wakeSnapshot(daemon).wakes.find(wake => wake.state === 'sent'));
+    expect(sent).toMatchObject({ mode: 'herdr_fallback', reason: 'native_wake_open', submission: 'submitted' });
+    expect(countHc(fakes.hcLog, 'send')).toBe(1);
+    expect(wakeSnapshot(daemon).slots).toHaveLength(1);
+  }, 12_000);
+
+  test('records an unreachable Herdr target as unavailable before submission and recovers after hc returns', async () => {
+    const daemon = makeDaemon();
+    const fakes = installWakeFakes(daemon);
+    writeHcConfig(fakes.hcConfig, { terminal: terminalConfig(0, 'idle'), getExit: 1 });
+    configureWake(daemon, { mailDebounceMs: 50, heldBackupMs: 40, submittedBackupMs: 150 });
+    await daemon.start();
+    const claude = { session_id: 'claude-u2', host: 'claude', hc_address: 't1' };
+    const { paths } = await registerWakeSeats(daemon, claude, 'u2-mail');
+    await waitForValue(() => wakeSnapshot(daemon).wakes.find(wake => wake.state === 'unavailable'));
+    const initial = await rpcOk<{ readonly wakes: readonly WakeSnapshotRow[] }>(
+      paths.socketPath, daemon.supervisorKey(), { op: 'read_delivery' },
+    );
+    expect(initial.wakes[0]).toMatchObject({
+      mode: 'unavailable', reason: 'wake_mode_unavailable', state: 'unavailable', submission: 'not_attempted',
+    });
+    expect(countHc(fakes.hcLog, 'send')).toBe(0);
+    expect(wakeSnapshot(daemon).slots).toHaveLength(0);
+    writeHcConfig(fakes.hcConfig, { terminal: terminalConfig(0, 'idle') });
+    const sent = await waitForValue(() => wakeSnapshot(daemon).wakes.find(wake => wake.state === 'sent'), 3_000);
+    expect(sent).toMatchObject({ mode: 'herdr_fallback', reason: 'native_wake_open', submission: 'submitted' });
+    expect(countHc(fakes.hcLog, 'send')).toBe(1);
+  }, 12_000);
+
+  test('does not create a second wake for unacknowledged mail across an in-place session change', async () => {
+    const daemon = makeDaemon();
+    const fakes = installWakeFakes(daemon);
+    writeHcConfig(fakes.hcConfig, { terminal: terminalConfig(0, 'idle') });
+    configureWake(daemon, { mailDebounceMs: 40, heldBackupMs: 80, submittedBackupMs: 100 });
+    await daemon.start();
+    const claude = { session_id: 'claude-s1', host: 'claude', hc_address: 't1' };
+    const { paths, worker } = await registerWakeSeats(daemon, claude, 's-mail');
+    await waitForValue(() => wakeSnapshot(daemon).wakes.find(wake => wake.state === 'sent'));
+    const bound = await rpc(paths.socketPath, worker.key, { op: 'bind_session', session_id: 'claude-s2', source: 'clear' });
+    expect(bound.ok).toBe(true);
+    await Bun.sleep(300);
+    expect(countHc(fakes.hcLog, 'send')).toBe(1);
+    expect(wakeSnapshot(daemon).wakes.filter(wake => wake.state === 'sent')).toHaveLength(1);
+    writeHcConfig(fakes.hcConfig, { terminal: terminalConfig(1, 'done') });
+    await waitForValue(() => wakeSnapshot(daemon).slots.length === 0, 3_000);
+    expect(countHc(fakes.hcLog, 'send')).toBe(1);
+  }, 12_000);
 
   test('accepts a restarted sender at the same logical seat address for supersede and inspect', async () => {
     const daemon = makeDaemon();

@@ -37,7 +37,10 @@ function seatLabelsMatch(seat: MailboxSeatBinding, labels: HcLabels): boolean {
   if (seat.role === 'orchestrator') return seatLabel === 'orchestrator';
   if (seat.role === 'worker') {
     if (!(seatLabel === 'worker' || seatLabel.startsWith('worker-'))) return false;
-    if (seat.thread_id.startsWith('issue:')) return labels[RH_LABEL.issue] === seat.thread_id.slice('issue:'.length);
+    if (seat.thread_id.startsWith('issue:')) {
+      const issue = seat.thread_id.slice('issue:'.length).split(':')[0];
+      return issue !== undefined && labels[RH_LABEL.issue] === issue;
+    }
     if (seat.thread_id.startsWith('pr:')) return labels[RH_LABEL.pr] === seat.thread_id.slice('pr:'.length);
     return false;
   }
@@ -49,10 +52,8 @@ function seatLabelsMatch(seat: MailboxSeatBinding, labels: HcLabels): boolean {
 
 function herdrFailure(error: unknown): WakeTargetInspection {
   if (!(error instanceof HerdrCoreError)) return { ok: false, kind: 'unavailable' };
-  if (error.reason === 'missing') return { ok: false, kind: 'unavailable' };
-  if (error.reason === 'failed' && error.kind === 'not_found') return { ok: false, kind: 'unavailable' };
-  if (error.reason === 'unowned' || error.reason === 'invalid_response') return { ok: false, kind: 'mismatch' };
-  return { ok: false, kind: 'busy' };
+  if (error.reason === 'unowned') return { ok: false, kind: 'mismatch' };
+  return { ok: false, kind: 'unavailable' };
 }
 
 function inspectTerminal(seat: MailboxSeatBinding, address: string, terminal: HcTerminal): WakeTargetInspection {

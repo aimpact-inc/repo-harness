@@ -487,7 +487,15 @@ function transitionWake(store: MailboxStore, binding: MailboxCallerBinding, requ
   const state = enumField(request, 'state', WAKE_STATES);
   const wake = store.findWake(wakeId);
   if (wake === null) throw new MailboxServiceError('mail_wake_not_found');
-  if (state === 'closed') return wake.state === 'closed' ? wake : store.setWakeState(wakeId, 'closed');
+  if (state === 'closed') {
+    if (wake.state === 'closed') return wake;
+    if (wake.submission === 'not_attempted' || wake.submission === 'failed') {
+      const slot = store.findSlotByWake(wake.wake_id);
+      if (slot !== null) store.deleteSlot(slot.assignment_id, slot.session_id);
+    }
+    if (wake.retry_at !== null) store.setWakeRetry(wake.wake_id, wake.attempts, null);
+    return store.setWakeState(wakeId, 'closed');
+  }
   if (wake.state === 'closed' || !canTransitionMailboxWake(wake.state, state)) {
     throw new MailboxServiceError('mail_state_transition_refused');
   }

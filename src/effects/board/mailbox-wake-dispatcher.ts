@@ -171,6 +171,15 @@ export function startMailboxWakeDispatcher(
     return { kind: 'ready', baselineTurn: null };
   };
 
+  const storedObserveTarget = (wake: MailboxWakeRecord): MailboxAssignmentTarget | null => {
+    const active = store.findActiveTarget(wake.seat.assignment_id, wake.seat.session_id);
+    if (active !== null) return active;
+    if (wake.state === 'sent' || wake.submission === 'submitted' || wake.submission === 'submitting' || wake.submission === 'unknown') {
+      return store.findTargetByAssignmentId(wake.seat.assignment_id);
+    }
+    return null;
+  };
+
   const dispatcherErrorCode = (error: unknown): string => {
     if (error !== null && typeof error === 'object') {
       const code = (error as { code?: unknown }).code;
@@ -365,7 +374,7 @@ export function startMailboxWakeDispatcher(
     let needsCheck = false;
     for (const wake of store.listWakes()) {
       if (wake.state === 'closed') continue;
-      const target = store.findActiveTarget(wake.seat.assignment_id, wake.seat.session_id);
+      const target = storedObserveTarget(wake);
       if (target === null || target.hc_address === null) continue;
       const terminal = terminals.find(row => row.address === target.hc_address);
       if (terminal === undefined) continue;
@@ -390,11 +399,8 @@ export function startMailboxWakeDispatcher(
       applySnapshot(item.terminals);
       return;
     }
-    const target = store.listWakes().some(wake => {
-      if (wake.state === 'closed') return false;
-      const active = store.findActiveTarget(wake.seat.assignment_id, wake.seat.session_id);
-      return active?.hc_address === item.terminal;
-    });
+    const target = store.listWakes().some(wake =>
+      wake.state !== 'closed' && storedObserveTarget(wake)?.hc_address === item.terminal);
     if (!target) return;
     if (item.event === 'status' || item.event === 'turn') {
       const status = stateFromEvent(item.event, item.data);
@@ -437,7 +443,7 @@ export function startMailboxWakeDispatcher(
   const syncStreams = (wakes: readonly MailboxWakeRecord[]): void => {
     for (const wake of wakes) {
       if (wake.state === 'closed' || wake.state === 'unavailable') continue;
-      const target = store.findActiveTarget(wake.seat.assignment_id, wake.seat.session_id);
+      const target = storedObserveTarget(wake);
       if (target === null || target.hc_address === null) continue;
       if (streams.has(wake.seat.repository_id)) continue;
       const slot: StreamSlot = { stream: null, reconnectTimer: null, delay: streamReconnectBaseMs };
@@ -495,10 +501,9 @@ export function startMailboxWakeDispatcher(
         if (closed) return;
         if (queued.host === null) continue;
         const seatWakes = store.listWakes().filter(wake =>
-          wake.seat.assignment_id === queued.seat.assignment_id
-          && wake.seat.session_id === queued.seat.session_id);
+          wake.seat.assignment_id === queued.seat.assignment_id);
         if (seatWakes.some(wake => wake.state === 'pending' || wake.state === 'held' || wake.state === 'unavailable')) continue;
-        const lastSubmitted = store.lastSubmittedWakeSeq(queued.seat.assignment_id, queued.seat.session_id);
+        const lastSubmitted = store.lastSubmittedWakeSeq(queued.seat.assignment_id);
         if (lastSubmitted !== null && queued.max_seq <= lastSubmitted) continue;
         const route = resolveMailboxWakeRoute({
           host: queued.host,

@@ -540,11 +540,11 @@ export class MailboxStore {
     return { message_id: row.message_id, max_seq: row.max_seq };
   }
 
-  lastSubmittedWakeSeq(assignmentId: string, sessionId: string): number | null {
-    const row = this.db.query<{ readonly seq: number | null }, [string, string]>(
+  lastSubmittedWakeSeq(assignmentId: string): number | null {
+    const row = this.db.query<{ readonly seq: number | null }, [string]>(
       `SELECT MAX(seq) AS seq FROM wakes
-       WHERE assignment_id = ? AND session_id = ? AND state = 'sent'`,
-    ).get(assignmentId, sessionId);
+       WHERE assignment_id = ? AND (state = 'sent' OR (state = 'closed' AND submission = 'submitted'))`,
+    ).get(assignmentId);
     return row?.seq ?? null;
   }
 
