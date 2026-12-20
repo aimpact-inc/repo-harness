@@ -17,6 +17,8 @@ import {
   OPERATOR_BOT_ACCESS_PATH,
   OPERATOR_DOCS_TREE_ROUTE,
   OPERATOR_DOCS_FILE_ROUTE,
+  OPERATOR_PAGES_ROUTE,
+  OPERATOR_PAGE_VERSION_ROUTE,
   OPERATOR_HEALTH_PATH,
   OPERATOR_RUNTIME_STATUS_PATH,
   OPERATOR_ROUTES,
@@ -100,6 +102,8 @@ describe('operator structural write boundary', () => {
       'advisor_seat_transcript',
       'docs_tree',
       'docs_file',
+      'pages_list',
+      'page_version',
       'settings_agents',
       'settings_report_language',
       'settings_report_language_write',
@@ -144,6 +148,9 @@ describe('operator structural write boundary', () => {
     expect(OPERATOR_ROUTES.find(route => route.id === 'advisor_seat_transcript')).toEqual({ id: 'advisor_seat_transcript', method: 'GET', pattern: OPERATOR_ADVISOR_TRANSCRIPT_PATH, write: false });
     expect(patterns.get('docs_tree')).toBe(OPERATOR_DOCS_TREE_ROUTE.source);
     expect(patterns.get('docs_file')).toBe(OPERATOR_DOCS_FILE_ROUTE.source);
+    expect(patterns.get('pages_list')).toBe(OPERATOR_PAGES_ROUTE.source);
+    expect(patterns.get('page_version')).toBe(OPERATOR_PAGE_VERSION_ROUTE.source);
+    expect(OPERATOR_ROUTES.filter(route => route.id === 'pages_list' || route.id === 'page_version').every(route => route.method === 'GET' && !route.write)).toBe(true);
     expect(OPERATOR_ROUTES.filter(route => route.id.startsWith('docs_')).every(route => route.method === 'GET' && !route.write)).toBe(true);
     expect(OPERATOR_ROUTES.find(route => route.id === 'settings_agents')).toEqual({ id: 'settings_agents', method: 'GET', pattern: OPERATOR_SETTINGS_AGENTS_PATH, write: false });
     expect(OPERATOR_ROUTES.find(route => route.id === 'settings_agents_write')).toEqual({ id: 'settings_agents_write', method: 'POST', pattern: OPERATOR_SETTINGS_AGENTS_ROUTE.source, write: true });

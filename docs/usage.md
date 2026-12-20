@@ -263,6 +263,40 @@ cannot answer because its `PreInvocation` hook payload has no prompt text; the
 owner answers in the orchestrator pane on Claude, Codex or Pi, or on an ordinary
 card.
 
+### Pages
+
+```bash
+rh page save <name> --file <path> [--title <title>] [--json]
+rh page list [--json]
+rh page show <name> [--version <number>] [--json]
+rh page publish <name> [--version <number>] [--branch <name>] [--base <ref>] [--owner <node-id>] [--json]
+```
+
+`rh page save` stores each version in `.repo-harness/artifacts/` in the primary
+checkout. Removing a linked worktree keeps the page. Git ignores the store.
+If the store has a different `.gitignore`, save stops and keeps that file.
+Each version is one HTML file in a CSP shell with `script-src 'none'`.
+The limits are 512 KiB per version and 50 versions per page. Save refuses
+another version at the limit. `rh page show` writes the exact HTML bytes.
+Use `--json` to read the metadata and card instead.
+
+Only `rh page publish` sends a page to GitHub. It pushes a new branch to
+`origin` and opens a pull request for `docs/artifacts/<name>.html`. It prints
+the PR URL (`pr_url` in JSON). It never force-pushes or merges. The checkout
+and staged changes stay in place.
+
+The default branch name for the page is `artifacts/<name>-v<version>`.
+The base defaults to `refs/remotes/origin/HEAD` and must match the current
+default branch tip on GitHub. Use `--base` to select a branch at its current
+origin tip or to specify the default branch commit. In an ArchContext model,
+publish keeps the existing owner of `docs/artifacts/**` or adds that path
+to `capability.runtime-harness.operator`. Use `--owner` to select another
+node when the path has no owner.
+
+If the push fails, check the reported branch and commit on GitHub before
+retrying with a new branch name. If PR creation fails after the push, check
+for an open PR from that branch. Open it manually only if it is missing.
+
 Use [repo-harness](../SKILL.md) for scope and worker ownership,
 [repo-harness-product](../assets/skills/repo-harness-product/SKILL.md) for requested
 PRD or Goal work, [repo-harness-issue-flow](../assets/skills/repo-harness-issue-flow/SKILL.md)

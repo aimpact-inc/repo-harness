@@ -49,6 +49,7 @@ export const en = {
   'nav.home': 'Home',
   'nav.board': 'Progress',
   'nav.docs': 'Docs',
+  'nav.pages': 'Pages',
 
   'nav.environment': 'Environment',
   'environment.runtime': 'Runtime',
@@ -169,6 +170,7 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'nav.home': '首页',
   'nav.board': '进度',
   'nav.docs': '文档',
+  'nav.pages': '页面',
 
   'nav.environment': '环境',
   'environment.runtime': '运行时',

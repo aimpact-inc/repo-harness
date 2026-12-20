@@ -11,6 +11,7 @@ responsibilities:
 source:
   include:
     - src/cli/commands/catch-up-actions.ts
+    - src/cli/commands/page.ts
     - src/cli/commands/setup-snapshot.ts
     - src/cli/commands/setup-check-child.ts
   exclude:
