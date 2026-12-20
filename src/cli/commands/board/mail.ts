@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { Command, InvalidArgumentError } from 'commander';
 import { MESSAGE_STATES, ORCHESTRATOR_THREAD_ID, PURPOSES, ROLES } from '../../../core/board/mailbox';
 import { mailboxClientRequest, type MailboxClientResponse } from '../../../effects/board/mailbox-client';
+import type { MailboxMessageRecord, MailboxReadMessageRecord } from '../../../effects/board/mailbox-store';
 import { declareCommandEnvironment } from '../../installer/command-environment';
-import { formatMailboxMessage, type MailboxMessageView } from '../../hook/mailbox-format';
+import { formatMailboxMessage, type MailboxReadView } from '../../hook/mailbox-format';
 import { seatMailboxKey } from '../../../effects/seat-mailbox-key';
 
 function parseNonNegativeInteger(value: string): number {
@@ -25,36 +26,50 @@ function fail(error: string): void {
   process.exitCode = 1;
 }
 
-function respond(response: MailboxClientResponse, json: boolean | undefined, format: (result: unknown) => string): void {
-  if (!response.ok) return fail(response.error);
+function printResult<T>(result: T, json: boolean | undefined, format: (result: T) => string): void {
   if (json === true) {
-    process.stdout.write(`${JSON.stringify({ ok: true, result: response.result })}\n`);
+    process.stdout.write(`${JSON.stringify({ ok: true, result })}\n`);
     return;
   }
-  process.stdout.write(`${format(response.result)}\n`);
+  process.stdout.write(`${format(result)}\n`);
+}
+
+function respond(response: MailboxClientResponse, json: boolean | undefined, format: (result: unknown) => string): void {
+  if (!response.ok) return fail(response.error);
+  printResult(response.result, json, format);
 }
 
 function request(env: NodeJS.ProcessEnv, payload: Readonly<Record<string, unknown>>): MailboxClientResponse {
   return mailboxClientRequest(env, seatMailboxKey() ?? '', payload);
 }
 
-function messageList(value: unknown): { messages: readonly MailboxMessageView[]; cursor: number } | null {
+function messageOne(value: unknown): MailboxReadMessageRecord | MailboxMessageRecord | null {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
-  if (!Array.isArray(record.messages)) return null;
-  const messages = record.messages.filter((entry): entry is MailboxMessageView =>
-    entry !== null && typeof entry === 'object' && !Array.isArray(entry)
-    && typeof (entry as MailboxMessageView).message_id === 'string');
-  return {
-    messages,
-    cursor: typeof record.cursor === 'number' ? record.cursor : 0,
-  };
+  return typeof record.message_id === 'string' && typeof record.body === 'string'
+    ? value as MailboxReadMessageRecord | MailboxMessageRecord
+    : null;
 }
 
-function messageOne(value: unknown): MailboxMessageView | null {
+// Full service records retain session evidence for recovery. Both CLI output modes use the recipient fields only.
+function readView(value: unknown): MailboxReadView | null {
+  const message = messageOne(value);
+  if (message === null || !('sender_role' in message) || !('sender_thread_id' in message)) return null;
+  const { seq, message_id, sender_assignment_id, sender_role, sender_thread_id, recipient, purpose, body, state, created_at } = message;
+  return { seq, message_id, sender_assignment_id, sender_role, sender_thread_id, recipient, purpose, body, state, created_at };
+}
+
+function messageList(value: unknown): { messages: readonly MailboxReadView[]; cursor: number } | null {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
-  return typeof record.message_id === 'string' && typeof record.body === 'string' ? record as unknown as MailboxMessageView : null;
+  if (!Array.isArray(record.messages) || typeof record.cursor !== 'number') return null;
+  const messages: MailboxReadView[] = [];
+  for (const entry of record.messages) {
+    const message = readView(entry);
+    if (message === null) return null;
+    messages.push(message);
+  }
+  return { messages, cursor: record.cursor };
 }
 
 export function buildMailCommand(): Command {
@@ -70,22 +85,22 @@ export function buildMailCommand(): Command {
     .option('--json', 'Print the service result as one JSON line')
     .action((messageId: string | undefined, options: { cursor?: number; state?: string; all?: boolean; json?: boolean }) => {
       if (messageId !== undefined) {
-        respond(request(process.env, { op: 'read', message_id: messageId }), options.json, value => {
-          const message = messageOne(value);
-          return message === null ? JSON.stringify(value) : formatMailboxMessage(message);
-        });
-        return;
+        const response = request(process.env, { op: 'read', message_id: messageId });
+        if (!response.ok) return fail(response.error);
+        const message = readView(response.result);
+        if (message === null) return fail('mailbox_client_failed');
+        return printResult(message, options.json, formatMailboxMessage);
       }
       const payload: Record<string, unknown> = { op: 'list_messages' };
       if (options.cursor !== undefined) payload.cursor = options.cursor;
       if (options.all !== true) payload.state = options.state ?? 'queued';
       else if (options.state !== undefined) payload.state = options.state;
-      respond(request(process.env, payload), options.json, value => {
-        const list = messageList(value);
-        if (list === null) return JSON.stringify(value);
-        if (list.messages.length === 0) return 'No new messages';
-        return list.messages.map(formatMailboxMessage).join('\n');
-      });
+      const response = request(process.env, payload);
+      if (!response.ok) return fail(response.error);
+      const list = messageList(response.result);
+      if (list === null) return fail('mailbox_client_failed');
+      printResult(list, options.json, ({ messages }) =>
+        messages.length === 0 ? 'No new messages' : messages.map(formatMailboxMessage).join('\n'));
     });
 
   declareCommandEnvironment(mail.command('send'), 'local')
