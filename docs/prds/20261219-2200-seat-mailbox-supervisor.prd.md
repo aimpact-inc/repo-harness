@@ -75,7 +75,7 @@ Each kind of data has one source.
 | Caller | Allowed |
 |---|---|
 | Worker | Read and acknowledge messages of its own assignment; report to the orchestrator in its repository; void or inspect messages it sent |
-| Orchestrator | Read and acknowledge its assignment's messages; coordinate the valid assignments of its repository; read its repository's execution slots; void or inspect messages it sent |
+| Orchestrator | Read and acknowledge its assignment's messages. Mark its own acknowledged received message on its current assignment `processed` after handling. Coordinate the valid assignments of its repository. Read its repository's execution slots. Void or inspect messages it sent |
 | Gatekeeper | Read and acknowledge messages of its review or cosign assignment; submit its result to the orchestrator in its repository; void or inspect messages it sent |
 | Desktop | Read projections within its grant; submit ordinary feedback to an orchestrator within that grant |
 | Supervisor | Register, replace and expire assignments; keep delivery state; read execution slots; queue program-only notices inside the daemon; void or inspect messages |

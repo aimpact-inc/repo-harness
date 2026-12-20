@@ -444,7 +444,7 @@
         "herdr"
       ],
       "mutatesRepoByDefault": false,
-      "summary": "Explicit-invoke on-demand reset of the current orchestrator or advisor seat: runs rh seats handoff and follows the Stop-hook handoff steps it prints.",
+      "summary": "Explicit-invoke on-demand handoff of the current orchestrator or advisor seat: runs rh seats handoff. The Supervisor restarts the orchestrator after checks, and the advisor uses peer self-recovery.",
       "retirementCandidate": null,
       "audience": "bot"
     },
