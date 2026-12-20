@@ -92,7 +92,7 @@ export function maskPrivateLiterals(text: string, literals: readonly string[]): 
 }
 
 /** Cut at the last line end, then at the last space. A cut never splits a token. Null: no safe cut exists. */
-function cut(text: string, max: number): string | null {
+export function cut(text: string, max: number): string | null {
   if (text.length <= max) return text;
   const head = text.slice(0, max + 1);
   const line = head.lastIndexOf('\n');

@@ -267,6 +267,13 @@ describe('conversation text filter', () => {
       omitted, omitted, omitted,
       { kind: 'code_change', tool: 'Edit', file: 'values.yaml', diff: ' db:\n-[withheld]\n+  color: green', additions: 1, deletions: 1, truncated: false },
     ]);
+    expect(changes('claude', [{ type: 'assistant', message: { role: 'assistant', content: [
+      tool('Edit', { file_path: 'model.py', old_string: 'class Row:', new_string: '@dataclass\nclass Row:' }),
+      tool('Write', { file_path: 'print.css', content: '@media print {\n  a { color: red }\n}' }),
+    ] } }])).toEqual([
+      { kind: 'code_change', tool: 'Edit', file: 'model.py', diff: '+@dataclass\n class Row:', additions: 1, deletions: 0, truncated: false },
+      { kind: 'code_change', tool: 'Write', file: 'print.css', diff: '+@media print {\n+  a { color: red }\n+}', additions: 3, deletions: 0, truncated: false },
+    ]);
     expect(changes('pi', [{ type: 'message', message: { role: 'assistant', content: [
       { type: 'toolCall', name: 'write', arguments: { path: 'values.yaml', content: block } },
       { type: 'toolCall', name: 'edit', arguments: { path: 'values.yaml', edits: [{ oldText: block, newText: block.replace('FUCHSIA', 'green') }] } },
@@ -287,7 +294,7 @@ describe('conversation text filter', () => {
     ];
     const update = patch([
       ...unsafe,
-      '*** Update File: a.txt', '*** Move to: b.txt', '@@ colors', '-blue', '+green',
+      '*** Update File: a.txt', '*** Move to: b.txt', '@@ colors', '-blue', '', '+green',
     ].join('\n'));
     const add = patch('*** Add File: values.yaml\n+db:\n+  password: |\n+    FUCHSIA');
     expect(changes('codex', [
@@ -295,7 +302,7 @@ describe('conversation text filter', () => {
       { type: 'response_item', payload: { type: 'function_call', name: 'apply_patch', arguments: add } },
     ])).toEqual([
       ...unsafe.map(() => omitted),
-      { kind: 'code_change', tool: 'apply_patch', file: 'b.txt', diff: '@@ colors\n-blue\n+green', additions: 1, deletions: 1, truncated: false },
+      { kind: 'code_change', tool: 'apply_patch', file: 'b.txt', diff: '@@ colors\n-blue\n \n+green', additions: 1, deletions: 1, truncated: false },
       omitted,
     ]);
   });

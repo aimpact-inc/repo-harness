@@ -216,6 +216,13 @@ export function openBbsCache(input: {
     }
   }
 
+  /** An id that GitHub gave earlier holds while this registration keeps the same effective remotes. */
+  function knownRepositoryId(operatorId: string, registration_id: string, remotesDigest: string): string | null {
+    return [...admitted.values(), ...rows.values()].find(identity => identity.operator_repository_id === operatorId
+      && identity.registration_id === registration_id && identity.checkout === checkoutProof(identity, remotesDigest))
+      ?.repository_id ?? null;
+  }
+
   /** Bind the GitHub id between two checks of the same effective remotes. This never admits a BBS observer. */
   async function resolveConversation(operatorId: string, signal: AbortSignal): Promise<ConversationRegistration | null> {
     signal.throwIfAborted();
@@ -231,7 +238,9 @@ export function openBbsCache(input: {
       signal.throwIfAborted();
       const local = await localRepository(entry.path, env, signal);
       if (!local || !currentRegistration(selected)) return null;
-      const ids = { ...selected, repository_id: repository(String(await local.readId())) };
+      const repository_id = knownRepositoryId(entry.id, registration_id, local.remotesDigest)
+        ?? repository(String(await local.readId()));
+      const ids = { ...selected, repository_id };
       const registration = { ...ids, checkout: checkoutProof(ids, local.remotesDigest) };
       return await verifyConversation(registration, signal) ? registration : null;
     } catch {

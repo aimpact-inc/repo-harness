@@ -10,7 +10,7 @@ import { isRecord } from '../evidence/is-record';
 import { sha256Hex } from '../evidence/sha256';
 import { SESSION_LOG_HOSTS, type SessionLogHost, type SessionLogMessage, type SessionLogPart } from '../review/session-log';
 import {
-  isPublicConversationText, maskPrivateLiterals, privateLiterals, publicConversationField, withholdWrappedLines,
+  cut, isPublicConversationText, maskPrivateLiterals, privateLiterals, publicConversationField, withholdWrappedLines,
   type PublicFieldResult,
 } from './conversation-text';
 
@@ -293,7 +293,9 @@ function replacementLines(before: string | null, after: string | null): string[]
 function filterDiffSides(lines: readonly string[], literals: readonly string[]): PublicFieldResult {
   const unsafe = { ok: false, reason: 'sensitive' } as const;
   const rows: { mark: string; text: string; shown?: string }[] = [];
-  for (const line of lines) {
+  for (const raw of lines) {
+    // `apply_patch` accepts an empty context line without its space.
+    const line = raw === '' ? ' ' : raw;
     const mark = /^(?:[-+ ]|@@(?: |$))/u.exec(line)?.[0];
     if (!mark) return unsafe;
     rows.push({ mark, text: line.slice(mark.length) });
@@ -338,13 +340,13 @@ function codeParts(part: Extract<SessionLogPart, { kind: 'code_change' }>, liter
     if (change.lines === null) return { ...base, diff: null, additions: null, deletions: null, truncated: false };
     const sides = filterDiffSides(change.lines, literals);
     if (!sides.ok) return { kind: 'omitted', reason: sides.reason };
-    const field = publicConversationField(sides.text, CONVERSATION_MAX_TEXT_CHARS, literals);
-    if (!field.ok) return { kind: 'omitted', reason: field.reason };
-    if (!sides.text.startsWith(field.text) || (field.truncated && !isPublicDiff(field.text))) {
-      return { kind: 'omitted', reason: 'sensitive' };
-    }
+    // The filter already read each side. Read with its mark, a line such as `+@media` looks like an account.
+    const diff = cut(sides.text, CONVERSATION_MAX_TEXT_CHARS);
+    if (diff === null) return { kind: 'omitted', reason: 'too_large' };
+    const truncated = diff.length < sides.text.length;
+    if (truncated && !isPublicDiff(diff)) return { kind: 'omitted', reason: 'sensitive' };
     const count = (mark: string) => change.lines!.filter(line => line.startsWith(mark)).length;
-    return { ...base, diff: field.text, additions: count('+'), deletions: count('-'), truncated: field.truncated };
+    return { ...base, diff, additions: count('+'), deletions: count('-'), truncated };
   });
 }
 
@@ -535,9 +537,11 @@ function checkPart(value: unknown): void {
       toolName(part.tool);
       if (isCredentialFile(fileName(part.file))) invalid();
       const counts = [part.additions, part.deletions];
-      if (part.diff === null ? counts.some(count => count !== null) : typeof part.diff !== 'string') invalid();
-      if (part.diff !== null) {
-        if (part.diff !== '' && !isPublicDiff(publicText(part.diff, CONVERSATION_MAX_TEXT_CHARS))) invalid();
+      if (part.diff === null) {
+        if (counts.some(count => count !== null)) invalid();
+      } else {
+        if (typeof part.diff !== 'string' || part.diff.length > CONVERSATION_MAX_TEXT_CHARS) invalid();
+        if (part.diff !== '' && !isPublicDiff(part.diff)) invalid();
         counts.forEach(count => d.count(count, 'count'));
       }
       d.bool(part.truncated, 'truncated');

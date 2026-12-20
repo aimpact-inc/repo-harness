@@ -184,6 +184,20 @@ test('the authenticated read projects only the pinned log and visible pane and h
   expect(calls('revoke_conversation')).toEqual([{ key, request: { op: 'revoke_conversation' } }]);
 });
 
+test('a repository without a running seat opens empty and shows the first seat that starts', async () => {
+  const { post, state, calls } = fixture();
+  state.targets = [];
+  const empty = await post('read', openRead);
+  expect(empty.status).toBe(200);
+  expect(decodeOperatorConversation(empty.data)).toMatchObject({ orchestrator: null, workers: [] });
+  state.targets = [target];
+  expect((await post('read', refreshRead)).data.orchestrator.availability).toEqual({ state: 'available', source: 'log' });
+  state.targets = [];
+  expect((await post('read', refreshRead)).status).toBe(403);
+  expect(calls('grant_conversation')).toHaveLength(1);
+  expect(calls('revoke_conversation')).toHaveLength(1);
+});
+
 test('four parallel sessions share a live proof and get a separate post-read proof on each refresh', async () => {
   const { env, state, post, calls, ports } = fixture(4, 1000);
   const store = new MailboxStore(':memory:');

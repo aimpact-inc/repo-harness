@@ -869,7 +869,7 @@ async function conversationRequest(
   const targets = await readTargets(repository_id, feedback !== null, signal);
   signal.throwIfAborted();
   if (!await access.verifiedGrantScope(digest, signal)) throw new MailboxServiceError(UNBOUND_CODE);
-  if (!targets.length) {
+  if (feedback && !targets.length) {
     access.revoke(digest);
     throw new MailboxServiceError('mail_assignment_not_current');
   }

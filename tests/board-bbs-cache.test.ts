@@ -120,6 +120,23 @@ console.log(JSON.stringify({ id: 101 }));
   expect(await cache.resolveConversation(entry!.id, signal)).toBeNull();
 });
 
+test('conversation resolution uses a stored id offline only while its checkout proof matches', async () => {
+  const f = fixture();
+  const path = f.checkout('one');
+  const { repos: [entry] } = readRepoHarnessRegistryStrictSnapshot({ env: f.env });
+  f.env.REPO_HARNESS_GH_BIN = join(f.env.HOME!, 'gh');
+  writeFileSync(f.env.REPO_HARNESS_GH_BIN, `#!${process.execPath}\nprocess.exit(1);\n`, { mode: 0o755 });
+  const before = f.open();
+  expect(await before.resolveConversation(entry!.id, signal)).toBeNull();
+  const observer = await admit(before, path);
+  await observer.publish(observation(observer, 1));
+  const restarted = f.open();
+  expect(await restarted.resolveConversation(entry!.id, signal)).toMatchObject({ repository_id: '101' });
+  expect(restarted.readScope().registered).toEqual([]);
+  gitExecFileSync(['-C', path, 'remote', 'set-url', 'origin', 'https://github.com/example/two.git'], { env: f.env });
+  expect(await restarted.resolveConversation(entry!.id, signal)).toBeNull();
+});
+
 test.each(['bbs_context', 'bbs_match', 'bbs_home', 'grant_bbs_home', 'handoff', 'refresh'])(
   '%s rechecks a detached checkout without a delivery', async op => {
     const f = fixture();

@@ -224,8 +224,9 @@ export function createOperatorConversation(options: {
     if (!response.ok) throw noAccess();
     const fresh = decodeRoster(response.result, grant.repository_id);
     // A pane can disappear between polls while its assignment still exists in the Supervisor.
+    // An empty roster showed no session, so the first seats that start can still join this view.
     const pinned = view.targets;
-    if (!pinned) view.targets = fresh;
+    if (!pinned?.length) view.targets = fresh;
     else if (fresh.length !== pinned.length || fresh.some((t, i) => !sameTarget(t, pinned[i]!))) throw noAccess();
     return fresh;
   }
