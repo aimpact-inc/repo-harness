@@ -3,6 +3,7 @@ import { linkedPullRequests, planFromComments, projectBoard } from '../../core/b
 import { bodyLinks, isParentLink, type BoardDailyRunInputV1, type BoardHostPortsV1, type BoardIssueBodyStateV1, type BoardPathOwnerV1, type BoardPathOwnersV1, type BoardRequiredContextsV1, type BoardSeatTerminalInputV1, type BoardSeatTerminalReadV1, type BoardV1 } from '../../core/board/board-contract';
 import { linksTouchCredentials } from '../../core/board/board-snapshot/board-projection';
 import { isAutopilotEnabled, type AutopilotMergeGateV1 } from '../../core/board/autopilot';
+import type { BbsParentFactsV1 } from '../../core/board/bbs';
 import { acceptance, carriedPassContext, dualReview, effectiveTier, parseReviewComments, requiredCheck, reviewForRule, reviewedFixHop, reviewRule, round3DualFixCheckContext, type FixDeltaInputV1 } from '../../core/board/acceptance-gate/review-rules';
 import { type BoardPullRequestTierEvidenceV1, type BoardReviewEvidenceV1 } from '../../core/board/board-contract';
 import { tierOf } from '../../core/board/tier';
@@ -55,7 +56,7 @@ import {
 import { execution, seatBranch, tooling } from './board-snapshot/collect-seat-observations';
 import { createKeyedSources, readinessKey, type KeyedSources } from './board-snapshot/keyed-sources';
 import { conditionalBoardReads } from './board-read-cache';
-import { projectParentFacts, type BbsParentFactsV1, type ProjectBbsTags } from './parent-facts';
+import { projectParentFacts } from './parent-facts';
 
 export interface BoardCollectInput extends GhInput {
   /** Explicit owner/name for reads whose repository is already known. */
@@ -332,11 +333,10 @@ export interface BoardObservationV1 {
 /** One `collectBoardThroughAsync` read with the facts of its parent. It runs no other `gh` call. */
 export async function collectBoardObservationAsync(
   input: BoardCollectAsyncInput,
-  resident: KeyedSources | undefined,
-  projectTags: ProjectBbsTags,
+  resident?: KeyedSources,
 ): Promise<BoardObservationV1> {
   const read = await readBoardAsync(input, resident);
-  return { repository_id: read.parent.repository.database_id, board: read.board, facts: projectParentFacts(read, projectTags) };
+  return { repository_id: read.parent.repository.database_id, board: read.board, facts: projectParentFacts(read) };
 }
 
 async function readBoardAsync(input: BoardCollectAsyncInput, resident: KeyedSources | undefined) {

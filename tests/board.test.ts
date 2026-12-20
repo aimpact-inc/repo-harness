@@ -19,7 +19,10 @@ import { startSupervisor } from '../src/effects/board/mailbox-daemon';
 import { mailboxClientRequestAsync } from '../src/effects/board/mailbox-client';
 import { startMailboxService } from '../src/effects/board/mailbox-service';
 import { supervisorNoticeRoutes } from '../src/cli/commands/board/supervisor';
-import { createBoardSupervisor } from '../src/effects/board/supervisor';
+import { createBoardSupervisor, supervisorObservationCollector } from '../src/effects/board/supervisor';
+import { openBbsCache } from '../src/effects/board/bbs-cache';
+import { askQuestionStorePath } from '../src/effects/board/attention-inbox/ask-question';
+import { acquireExclusiveDirectoryLock } from '../src/effects/locking/exclusive-directory-lock';
 import { admitAttentionWatch } from '../src/effects/board/supervisor-watch';
 import { registerRepoHarnessRepo } from '../src/effects/repo-registry';
 import { childPidsDigest } from '../src/effects/board/board-snapshot/collect-seat-observations';
@@ -6012,12 +6015,61 @@ test('review notices carry per destination terminal across event wakes and suppr
   ]);
 });
 
+test('Supervisor reports the actual auto-pilot deadline and retains stale rows on a failed read', async () => {
+  const hc = watchHc();
+  const repoRoot = realpathSync(hc.root);
+  const env = { HOME: repoRoot, REPO_HARNESS_HOME: join(repoRoot, 'rh'), PATH: '/bin:/usr/bin' };
+  const repositoryId = 1186405141;
+  const id = String(repositoryId);
+  const board = { ...replay({ autopilot: { low_tier_skip: true } }), execution: { status: 'observed', terminals: [] } as const };
+  const due = REPLAY_NOW.getTime() + 1234;
+  expect(run('git', ['init', '-q'], repoRoot).status).toBe(0);
+  expect(run('git', ['remote', 'add', 'origin', 'https://github.com/Ancienttwo/repo-harness.git'], repoRoot).status).toBe(0);
+  expect(registerRepoHarnessRepo(repoRoot, 'manual', { env, requireAdopted: false }).registered).toBe(true);
+  mkdirSync(join(env.REPO_HARNESS_HOME, 'board'), { recursive: true });
+  writeFileSync(askQuestionStorePath(env), 'invalid');
+  const lock = acquireExclusiveDirectoryLock(env.REPO_HARNESS_HOME, 'mailbox/daemon.lock', { waitTimeoutMs: 250 });
+  try {
+    const cache = openBbsCache({ env, lock });
+    for (const deliver of [true, false]) {
+      const client = new AbortController();
+      let reads = 0;
+      const scheduler = createBoardSupervisor((scope, signal, _slots, publish) => ({
+        host: hc.host, env, now: () => REPLAY_NOW, log_path: attentionLogPath(repositoryId, 1474, env),
+        collect: supervisorObservationCollector(scope, signal, async () => {
+          if (++reads > 1) throw new BoardCollectError('fixture outage', 503);
+          return { repository_id: repositoryId, board, facts: {
+            issues: [], owner_waits: [], issues_complete: true, merges_complete: true, waits_complete: true,
+          } };
+        }, publish),
+        run_engine: async () => ({ acts: [], notices: [], suppressed_finding_keys: new Set(), next_wake_at_ms: due }),
+        sleep: async ms => {
+          const card = cache.home([id]).repositories[0]!;
+          expect(card).toMatchObject({
+            freshness: reads === 1 ? 'fresh' : 'stale', open_issues: board.items.filter(item => item.state === 'open').length,
+            next_check_at: deliver ? new Date(due).toISOString() : null, unread: null, owner_waits: null,
+          });
+          if (reads === 1 && deliver) expect(ms).toBe(1234);
+          if (reads > 1) client.abort();
+        },
+      }), { env, cache, readBbsCounts: () => null });
+      try {
+        await scheduler.watch({ repositoryId, repoRoot, parent: 1474, deliver, review: false }, client.signal,
+          () => ({ status: 'observed', slots: [] }));
+        expect(reads).toBe(2);
+      } finally { await scheduler.close(); }
+    }
+  } finally { lock.release(); }
+});
+
 test('Supervisor schedules active parents independently and refuses a board from another parent before review or delivery', async () => {
   const base = replay({ autopilot: { low_tier_skip: true } });
   const hc = watchHc();
   const env = { REPO_HARNESS_HOME: hc.root };
   const calls: string[] = [];
   const wakes = new Map<string, (item: HcStreamItem) => void>();
+  const checks: number[] = [];
+  const stopping = Promise.withResolvers<void>();
   const supervisor = createBoardSupervisor(({ repositoryId, parent, review }) => {
     const key = `${repositoryId}/${parent}`;
     const log_path = attentionLogPath(repositoryId, parent, env);
@@ -6045,6 +6097,16 @@ test('Supervisor schedules active parents independently and refuses a board from
         return { close: () => { wakes.delete(key); finish(); }, done };
       },
     };
+  }, {
+    env, cache: null, readBbsCounts: () => null,
+    restart: {
+      async check(id) {
+        checks.push(id);
+        await stopping.promise;
+        return { status: 'held', reason: 'supervisor_stopping' };
+      },
+      async close() { stopping.resolve(); },
+    },
   });
   const first = new AbortController();
   const other = new AbortController();
@@ -6067,8 +6129,15 @@ test('Supervisor schedules active parents independently and refuses a board from
     expect(supervisor.latest(10, 1)).toBeNull();
     expect(supervisor.latest(10, 2)?.parent.number).toBe(2);
     expect([...wakes.keys()].sort()).toEqual(['10/2', '20/1']);
+    expect(checks.length).toBeGreaterThan(0);
+    expect(new Set(checks)).toEqual(new Set([10]));
+    const before = checks.length;
+    supervisor.checkRestarts();
+    expect(checks.slice(before)).toEqual([10]);
     await supervisor.close();
     await Promise.all([b, c]);
+    supervisor.checkRestarts();
+    expect(checks).toHaveLength(before + 1);
     expect(wakes.size).toBe(0);
   } finally { await supervisor.close(); }
 });

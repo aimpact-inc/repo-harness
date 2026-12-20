@@ -14,12 +14,14 @@ import { createOwnerQuestionDefaultRunner, gitHubOwnerQuestionDefaultPorts } fro
 import { runBoardReap } from '../../../effects/board/attention-inbox/reap';
 import { createKeyedSources } from '../../../effects/board/board-snapshot/keyed-sources';
 import { recordLifecycleEvents } from '../../../effects/board/board-snapshot/lifecycle-index';
-import { collectBoardThroughAsync } from '../../../effects/board/collect';
+import { collectBoardObservationAsync } from '../../../effects/board/collect';
 import { runGhText } from '../../../effects/board/collect-gh';
 import { withExecutionSlots } from '../../../effects/board/execution-slots';
 import type { SupervisorBoardOptions } from '../../../effects/board/mailbox-daemon';
 import type { StartedMailboxService } from '../../../effects/board/mailbox-service';
 import { readAutopilotStateIfGitRepo } from '../../../effects/board/seats-dispatch/autopilot-store';
+import type { SeatResetNotify } from '../../../effects/board/seats-dispatch/seat-reset';
+import { supervisorObservationCollector } from '../../../effects/board/supervisor';
 import { publishSeatReceipt, readSeatReceipt } from '../../../effects/review/review-collect';
 import { ReviewPublishError } from '../../../effects/review/review-publish';
 import { hcEvents } from '../../../effects/terminal/herdr-core';
@@ -77,7 +79,7 @@ export function supervisorComposition(
   attention: AttentionHostPortsV1,
   notify?: OwnerDigestNotify,
 ): SupervisorBoardOptions['compose'] {
-  return (scope, service, env, signal, slots) => {
+  const compose: SupervisorBoardOptions['compose'] = (scope, service, env, signal, slots, observe, checkRestart) => {
     const { parent, repositoryId, repoRoot, deliver } = scope;
     const id = String(repositoryId);
     const scoped = (read: BoardReapHostPortsV1['seatTerminals']) => (repository: string) => {
@@ -121,6 +123,8 @@ export function supervisorComposition(
       }),
     };
     const sources = createKeyedSources();
+    const read = supervisorObservationCollector(scope, signal,
+      () => collectBoardObservationAsync({ repo_root: repoRoot, parent, host, env }, sources), observe);
     return {
       review,
       review_collect: reviewCollect,
@@ -128,11 +132,24 @@ export function supervisorComposition(
       run_owner_question_defaults: deliver ? createOwnerQuestionDefaultRunner(gitHubOwnerQuestionDefaultPorts(repoRoot)) : undefined,
       run_engine: deliver ? createSupervisorAttentionEngine(enginePorts, { env, repositoryId: id, parent }) : undefined,
       observe_quota: attentionQuotaWatcher(liveAttentionQuotaPorts(env)),
-      collect: () => notices.collect(() => collectBoardThroughAsync({ repo_root: repoRoot, parent, host, env }, sources)),
-      subscribe_events: (labels, onItem) => hcEvents(labels, onItem, { env }),
+      collect: () => notices.collect(read),
+      subscribe_events: (labels, onItem) => hcEvents(labels, item => {
+        // A turn transition only prompts a check. The runner reads the bound terminal and verifies turn end.
+        if (deliver && !signal.aborted && item.type === 'event' && (item.event === 'status' || item.event === 'turn')) {
+          const current = service.readOrchestratorBinding(id);
+          if (current.status === 'observed' && current.binding?.hc_address === item.terminal) checkRestart();
+        }
+        onItem(item);
+      }, { env, signal }),
       host: attentionHost,
       notify,
       env,
     };
   };
+  compose.createRestart = async input => {
+    const { createSupervisorRestart } = await import('./orchestrator-restart');
+    const resetNotify: SeatResetNotify | undefined = notify && (async (env, event) => (await notify(env, event)).status);
+    return createSupervisorRestart({ ...input, notify: resetNotify });
+  };
+  return compose;
 }
