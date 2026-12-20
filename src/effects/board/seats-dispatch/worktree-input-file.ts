@@ -18,14 +18,18 @@ import { dirname, join } from 'node:path';
 import { isRecord } from '../../../core/evidence/is-record';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../../git/runner';
 import { isPathInside } from '../../path-containment';
+import { readPrivateFile } from '../../terminal/notify-read';
 import { BoardCollectError } from '../collect-gh';
 
 export type WorktreeInputSubdirectory = 'review-input' | 'dispatch-input';
 
-export interface WorktreeInputFileOptions {
+export interface WorktreeInputFileLocation {
   readonly worktreePath: string;
   readonly subdirectory: WorktreeInputSubdirectory;
   readonly filename: string;
+}
+
+export interface WorktreeInputFileOptions extends WorktreeInputFileLocation {
   readonly content: string;
   /** Integrity-bound ownership verifier run before overwriting an existing file. */
   readonly harnessMarker: (existingContent: string) => boolean;
@@ -150,12 +154,8 @@ export function ensureWorktreeInputExclude(
   return { excludeModified, excludePath };
 }
 
-/**
- * Write `<worktree>/.repo-harness/<subdirectory>/<filename>`, verifying worktree symlink containment,
- * `.git/info/exclude` cleanliness, and harness-marker ownership before overwriting an existing file.
- */
-export function ensureWorktreeInputFile(options: WorktreeInputFileOptions): string {
-  const { worktreePath, subdirectory, filename, content, harnessMarker } = options;
+/** Refuse a linked or non-directory ancestor before any read or write. Creates nothing. */
+function locateWorktreeInputFile({ worktreePath, subdirectory, filename }: WorktreeInputFileLocation) {
   if (!isSafeWorktreeInputFilename(filename)) {
     throw new BoardCollectError(`invalid ${subdirectory} filename: ${filename}`);
   }
@@ -174,6 +174,31 @@ export function ensureWorktreeInputFile(options: WorktreeInputFileOptions): stri
       throw new BoardCollectError(`unsafe ${subdirectory} path: ${label} must be a regular directory inside the worktree`);
     }
   }
+  return { realRoot, subdirLabel, relativePath, dotHarnessDir, inputDir };
+}
+
+/** Read one private input back. Never creates, repairs or replaces it: a missing or altered file must stay a refusal. */
+export function readWorktreeInputFile(location: WorktreeInputFileLocation, maxBytes: number): string {
+  const { inputDir, relativePath } = locateWorktreeInputFile(location);
+  const filePath = join(inputDir, location.filename);
+  const stat = lstatSync(filePath, { throwIfNoEntry: false });
+  // Windows reports no POSIX permission bits.
+  if (stat === undefined || !stat.isFile() || stat.nlink !== 1 || stat.size > maxBytes
+    || (process.platform !== 'win32' && (stat.mode & 0o777) !== 0o600)) {
+    throw new BoardCollectError(`missing or unsafe ${location.subdirectory} file: ${relativePath} must be a private regular file of the expected size`);
+  }
+  const content = readPrivateFile(filePath, maxBytes);
+  if (content === null) throw new BoardCollectError(`missing ${location.subdirectory} file: ${relativePath}`);
+  return content;
+}
+
+/**
+ * Write `<worktree>/.repo-harness/<subdirectory>/<filename>`, verifying worktree symlink containment,
+ * `.git/info/exclude` cleanliness, and harness-marker ownership before overwriting an existing file.
+ */
+export function ensureWorktreeInputFile(options: WorktreeInputFileOptions): string {
+  const { subdirectory, filename, content, harnessMarker } = options;
+  const { realRoot, subdirLabel, relativePath, dotHarnessDir, inputDir } = locateWorktreeInputFile(options);
   ensureWorktreeInputExclude(realRoot, subdirectory, relativePath);
   assertSafeWorktreeDirectory(realRoot, dotHarnessDir, '.repo-harness', subdirectory);
   const realInputDir = assertSafeWorktreeDirectory(realRoot, inputDir, subdirLabel, subdirectory);

@@ -8,6 +8,8 @@ layer: effects
 summary: Review and merge execution through the registered provider.
 responsibilities:
   - Collect review evidence and execute approved review and merge actions.
+  - Verify the checkout origin, repository ID, open parent, linked PR and stable head around the comment read.
+  - Plan a signer under the review lock. Combine only with an eligible row of an unstarted first review.
 source:
   include:
     - src/effects/board/acceptance-gate/**

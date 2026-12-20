@@ -8,6 +8,7 @@ layer: core
 summary: Deterministic attention and notification decisions.
 responsibilities:
   - Plan attention notices, owner decisions and watcher actions from observed state.
+  - Check public proposal fields and parse the rendered cosign comment again before posting.
 source:
   include:
     - src/core/board/attention-inbox/**

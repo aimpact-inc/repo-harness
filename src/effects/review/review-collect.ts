@@ -1,12 +1,11 @@
-import { closeSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from 'fs';
+import { readFileSync, realpathSync } from 'fs';
 import { Worker } from 'node:worker_threads';
-import { basename, join, resolve } from 'path';
+import { basename } from 'path';
 import type { BoardHostPortsV1 } from '../../core/board/board-contract';
 import { hcGet, HerdrCoreError, type HcTerminal } from '../terminal/herdr-core';
 import { RH_LABEL } from '../terminal/herdr-labels';
 import { hcStatusClass } from '../../core/board/seats-dispatch/desk';
 import { isReviewSeat, type SeatId } from '../../core/board/seats-settings';
-import { piAgentDir } from '../pi-agent-dir';
 import { repoHarnessHome } from '../repo-harness-home';
 import { agyEnvironment } from '../board/seats-catalog';
 import { osAccountHome } from '../runtime/os-account-home';
@@ -15,14 +14,19 @@ import { errorMessage } from '../../core/evidence/error-message';
 import type { ModelRelation } from '../../core/review/acceptance-receipt';
 import { modelFamily } from '../../core/review/model-family';
 import { parseSessionLog, type SessionLog, type SessionLogHost, type SessionLogTurn } from '../../core/review/session-log';
+import type { CosignReceiptV1 } from '../../core/review/cosign';
+import { hasCosignRequest } from '../../core/review/cosign-packet';
 import type { ReviewPublishReceipt, ReviewRecordSeat } from '../../core/review/review-publish';
 import type { InstallProfile } from '../../core/skill-surface/plugin-manifest';
 import { readRecordedInstallProfile } from '../host-config/install-state';
+import { replayCosign, type CosignReplayInput } from './cosign-collect';
+import { readCosignLaunch } from './cosign-store';
 import {
   parseReceipt, publishReceipt, readPrHeadSha, ReviewPublishError, type ReviewPublishInput, type ReviewPublishResult,
 } from './review-publish';
 import { createGhRunner, ghJson, prHead } from './review-publish-gh';
 import type { ReceiptJob, ReceiptReply } from './review-collect-thread';
+import { seatSessionFiles } from './seat-session-evidence';
 
 const MARKER = 'RECEIPT-JSON';
 const RECEIPT_KIND = 'repo-harness-review-publish-receipt';
@@ -83,6 +87,15 @@ export interface SeatReceipt {
   readonly reviewer_model: ReviewerModelEvidence;
 }
 
+/** The caller rebuilds these values from live state. A stored or supplied cosign receipt is not an input. */
+export type CombinedCosignInput = Omit<CosignReplayInput, 'env'>;
+
+/** Two independent results of one session. A `REJECTED` cosign changes no review verdict. */
+export interface CombinedReviewCollectResult {
+  readonly cosign: CosignReceiptV1;
+  readonly review: ReviewCollectResult;
+}
+
 interface CollectPacket extends ReviewPacketBinding {
   readonly writer_family: string | null;
 }
@@ -109,61 +122,7 @@ function closeReviewSeat(terminal: HcTerminal, seat: string, pr: number, head: s
 }
 
 const invalid = (message: string) => new ReviewPublishError('review_receipt_invalid', message, 2);
-
-/** The directory pi-coding-agent's `getDefaultSessionDirPath` names: agent dir, `sessions`, then the cwd without its leading separator, `/`, `\` and `:` as `-`, wrapped in `--`. */
-function piSessionDirectory(agentDir: string, cwd: string): string {
-  return join(agentDir, 'sessions', '--' + resolve(cwd).replace(/^[/\\]/, '').replace(/[/\\:]/g, '-') + '--');
-}
-
-/** Claude Code keeps a project's sessions under `projects/<cwd with every non-alphanumeric as '-'>`. */
-function claudeSessionDirectory(configDir: string, cwd: string): string {
-  return join(configDir, 'projects', resolve(cwd).replace(/[^A-Za-z0-9]/g, '-'));
-}
-
-const envDirectory = (name: string, fallback: string): string => {
-  const configured = process.env[name];
-  return configured === undefined || configured === '' ? fallback : configured;
-};
-
-function jsonlIn(directory: string): string[] {
-  try {
-    return readdirSync(directory).filter((name) => name.endsWith('.jsonl')).map((name) => join(directory, name));
-  } catch {
-    return [];
-  }
-}
-
-/** The first line of a file, read in chunks: a Codex `session_meta` line carries the whole base instructions. */
-function firstLine(path: string): string {
-  const fd = openSync(path, 'r');
-  try {
-    const chunk = Buffer.alloc(65536);
-    let text = '';
-    for (let read = readSync(fd, chunk, 0, chunk.length, null); read > 0 && !text.includes('\n'); read = readSync(fd, chunk, 0, chunk.length, null)) text += chunk.toString('utf8', 0, read);
-    return text.split('\n')[0]!;
-  } finally { closeSync(fd); }
-}
-
-/** Codex writes `sessions/YYYY/MM/DD/rollout-*.jsonl` for every working directory; the `session_meta` line names the one of each. */
-function codexSessionFiles(codexHome: string, cwd: string): string[] {
-  const found: string[] = [];
-  const walk = (directory: string): void => {
-    let entries;
-    try { entries = readdirSync(directory, { withFileTypes: true }); } catch { return; }
-    for (const entry of entries) {
-      const path = join(directory, entry.name);
-      if (entry.isDirectory()) walk(path);
-      else if (entry.name.endsWith('.jsonl')) {
-        try {
-          const meta = JSON.parse(firstLine(path));
-          if (meta?.type === 'session_meta' && typeof meta.payload?.cwd === 'string' && realpathSync(meta.payload.cwd) === cwd) found.push(path);
-        } catch { /* a file that is no rollout of this working directory */ }
-      }
-    }
-  };
-  walk(join(codexHome, 'sessions'));
-  return found;
-}
+const cosignFirst = (message: string) => new ReviewPublishError('review_publish_conflict', message + '; nothing was posted', 2);
 
 interface AssistantSegment {
   readonly text: string;
@@ -370,6 +329,14 @@ function watcherSeatTerminal(address: string, pr: number, repositoryId: number):
  */
 export function readSeatReceipt(input: ReviewCollectInput, agy: AgyReviewSource, watcherRepositoryId?: number): SeatReceipt {
   const terminal = watcherRepositoryId === undefined ? hcGet(input.seat) : watcherSeatTerminal(input.seat, input.prNumber, watcherRepositoryId);
+  if (terminal.labels[RH_LABEL.cosign] === undefined && hasCosignRequest(terminal.argv?.at(-1) ?? '')) {
+    throw cosignFirst(`terminal ${input.seat} also decides a cosign; run its explicit cosign collection, which records the cosign before the review publishes`);
+  }
+  return readTerminalReceipt(input, terminal, agy, watcherRepositoryId);
+}
+
+function readTerminalReceipt(input: ReviewCollectInput, terminal: HcTerminal, agy: AgyReviewSource, watcherRepositoryId?: number): SeatReceipt {
+  if (terminal.labels[RH_LABEL.cosign] !== undefined) throw invalid('terminal ' + input.seat + ' holds a standalone cosign, not a review');
   const cwd = terminal.cwd;
   if (cwd == null) throw invalid('terminal ' + input.seat + ' reports no working directory');
   const seat = terminal.labels[RH_LABEL.seat];
@@ -399,13 +366,7 @@ function jsonlReceipt(terminal: HcTerminal, pr: number, seat: string, realCwd: s
   const liveHead = readHead?.();
   const launchPacket = packetFor(launch, pr, seat);
   if (launchPacket !== null) requirePacketHead(launchPacket, liveHead);
-  const piDirectory = piSessionDirectory(piAgentDir(home), realCwd);
-  const claudeDirectory = claudeSessionDirectory(envDirectory('CLAUDE_CONFIG_DIR', join(home, '.claude')), realCwd);
-  const files: readonly { readonly host: SessionLogHost; readonly path: string }[] = [
-    ...jsonlIn(piDirectory).map(path => ({ host: 'pi' as const, path })),
-    ...jsonlIn(claudeDirectory).map(path => ({ host: 'claude' as const, path })),
-    ...codexSessionFiles(envDirectory('CODEX_HOME', join(home, '.codex')), realCwd).map(path => ({ host: 'codex' as const, path })),
-  ];
+  const { files, piDirectory, claudeDirectory } = seatSessionFiles(home, realCwd);
   const bound = files.flatMap(({ host, path }) => {
     const session = readSession(host, path, launch, pr, seat);
     return session === null ? [] : [session];
@@ -478,8 +439,7 @@ export async function publishSeatReceiptAsync(
   }
 }
 
-export function collectReview(input: ReviewCollectInput, agy: AgyReviewSource, host: BoardHostPortsV1): ReviewCollectResult {
-  const read = readSeatReceipt(input, agy);
+function publishManually(input: ReviewCollectInput, read: SeatReceipt, host: BoardHostPortsV1): ReviewCollectResult {
   return publishSeatReceipt(input, read, address => {
     // Manual collection starts from a terminal address. Bind it to the same
     // repository listing the slot-aware close port uses before killing.
@@ -487,4 +447,46 @@ export function collectReview(input: ReviewCollectInput, agy: AgyReviewSource, h
     if (repository !== undefined) host.seatTerminals(repository);
     return host.closeTerminal(address);
   });
+}
+
+export function collectReview(input: ReviewCollectInput, agy: AgyReviewSource, host: BoardHostPortsV1): ReviewCollectResult {
+  return publishManually(input, readSeatReceipt(input, agy), host);
+}
+
+/** Replay the recorded cosign from the store and the native session. Return it with the launch that it signed. */
+function recordedCombinedCosign(replay: CosignReplayInput) {
+  let refusal: string;
+  try {
+    const result = replayCosign(replay);
+    const reservation = readCosignLaunch(replay.env, replay.proposal.subject);
+    if (result.status === 'completed' && reservation?.request.review.mode === 'combined') return { cosign: result.receipt, reservation };
+    refusal = result.status === 'completed' ? 'the recorded cosign is standalone' : 'the cosign is ' + result.status;
+  } catch (error) {
+    refusal = errorMessage(error);
+  }
+  throw cosignFirst('the combined cosign is not verified: ' + refusal);
+}
+
+/**
+ * Publish the review of a session that also decided a cosign, after that cosign is recorded.
+ * Only this function reads such a terminal, and only a fresh replay admits it. The ordinary collector still
+ * checks the seat, the packet, the live head and the review receipt.
+ */
+export function collectCombinedReview(
+  input: ReviewCollectInput, cosignInput: CombinedCosignInput, agy: AgyReviewSource, host: BoardHostPortsV1,
+): CombinedReviewCollectResult {
+  const { cosign, reservation } = recordedCombinedCosign({ ...cosignInput, env: input.env ?? process.env });
+  const terminal = hcGet(input.seat);
+  const { labels, cwd } = terminal;
+  if (terminal.argv?.at(-1) !== reservation.launch
+    || labels[RH_LABEL.repository] !== reservation.request.subject.repository_id || labels[RH_LABEL.parent] !== String(reservation.parent)
+    || cwd == null || realpathSync(cwd) !== realpathSync(cosignInput.worktree)) {
+    throw invalid('terminal ' + input.seat + ' is not the recorded combined launch');
+  }
+  const read = readTerminalReceipt(input, terminal, agy);
+  const { harness, actual_model } = read.receipt.reviewer;
+  if (harness !== cosign.signer.harness || actual_model !== cosign.signer.actual_model) {
+    throw invalid('the review receipt does not name the observed cosign signer');
+  }
+  return { cosign, review: publishManually(input, read, host) };
 }

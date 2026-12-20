@@ -11,6 +11,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Command, Option } from "commander";
 import { allowsUnknownOptions, collectCommandManifest, effectiveOptions, implicitHelpCommand, type ManifestCommand } from "../src/cli/commands/commands";
 import { formatBbsMatch } from "../src/cli/commands/board/bbs";
+import { renderBoardCosign, type BoardCosignAnswerV1 } from "../src/cli/commands/board/cosign";
 import { renderBoardJudgment } from "../src/cli/commands/board/judgment";
 import { undeclaredCommandPaths } from "../src/cli/installer/command-environment";
 import { archctxRefusal } from "../src/core/architecture/projection";
@@ -363,6 +364,25 @@ export function checkBoardJudgmentCommands(root: Command): string[] {
   ];
 }
 
+export function checkBoardCosignCommand(root: Command): string[] {
+  const collected: BoardCosignAnswerV1 = {
+    pr: Number.MAX_SAFE_INTEGER, status: "REJECTED", mode: "combined", seat: "gatekeeper-light", terminal: "t1bcdfgh",
+    request_id: "0".repeat(36), subject_sha256: `sha256:${"0".repeat(64)}`, review: "review_publish_provider_unavailable", seat_close: "closed",
+  };
+  const missing: BoardCosignAnswerV1 = { pr: 42, status: "missing", mode: null, seat: null, terminal: null,
+    request_id: null, subject_sha256: null, review: null, seat_close: null };
+  const unknown: BoardCosignAnswerV1 = { ...collected, status: "launch_unknown", review: null, seat_close: null };
+  return checkBoundedCommandOutput(root, {
+    path: "board cosign", environment: "local", arguments: [], max_text_lines: 1, max_bytes: 1024,
+    options: [["--pr <number>", true], ["--decision <url>", true], ["--collect <terminal>", false], ["--status", false],
+      ["--parent <number>", false], ["--json", false]],
+    answers: [collected, unknown, missing].map(result => ({
+      json: renderBoardCosign(result, true), text: renderBoardCosign(result, false),
+      matches: (value: Record<string, unknown>) => isDeepStrictEqual(value, result),
+    })),
+  });
+}
+
 /** Exercise the public decoders and formatters at the advertised page limits. */
 export function checkBbsCommands(root: Command): string[] {
   const commands = collectCommandManifest(root);
@@ -411,6 +431,7 @@ function main(): void {
     ...checkCommandEnvironments(root).map(finding => `src/cli/index.ts: ${finding}`),
     ...checkBbsCommands(root).map(finding => `src/cli/commands/board/bbs.ts: ${finding}`),
     ...checkBoardJudgmentCommands(root).map(finding => `src/cli/commands/board/judgment.ts: ${finding}`),
+    ...checkBoardCosignCommand(root).map(finding => `src/cli/commands/board/cosign.ts: ${finding}`),
     ...tracked
       .filter(file => SCANNED.some(pattern => pattern.test(file)))
       .flatMap(file => checkDocument(root, file, readFileSync(resolve(repo, file), "utf8"))),

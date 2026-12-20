@@ -7,6 +7,7 @@ import { BoardSourceError } from '../../../core/board/source';
 import { BoardCollectError } from '../../../effects/board/collect-gh';
 import { readRepositoryId } from '../../../effects/board/github-reads';
 import { runReview, type ReviewResultV1 } from '../../../effects/board/acceptance-gate/review';
+import { readScopeCosign } from '../../../effects/review/cosign-scope';
 import { runBoardMerge, type BoardMergeResultV1 } from '../../../effects/board/acceptance-gate/merge';
 import { buildMergeOutcomeUnknownNotifyEvent } from '../../../core/board/attention-inbox/owner-inbox';
 import type { OwnerDigestNotify } from '../../../effects/board/attention-inbox/owner-inbox';
@@ -80,6 +81,7 @@ export function registerReviewAndMerge(board: Command, host: BoardReapHostPortsV
         if (options.pr !== undefined && !/^[1-9][0-9]*$/u.test(options.pr)) throw new BoardCollectError('--pr must be a pull request number');
         const parent = parentRef(command.optsWithGlobals<BoardOptions>());
         const result = await runReview({
+          readScopeCosign,
           repo_root: process.cwd(), parent: parent.number, ...(parent.repository === null ? {} : { parent_repository: parent.repository }),
           host, dry_run: options.dryRun === true,
           ...(options.pr === undefined ? {} : { pr: Number(options.pr) }), gatekeeper_light: options.gatekeeperLight === true,

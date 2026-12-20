@@ -11,7 +11,7 @@ import {
   HerdrCoreError,
   type HcTerminal,
 } from '../terminal/herdr-core';
-import { RH_LABEL, type HcLabels } from '../terminal/herdr-labels';
+import { RH_LABEL, cosignMailboxThread, type HcLabels } from '../terminal/herdr-labels';
 
 export interface WakeAdapterOptions {
   readonly env?: NodeJS.ProcessEnv;
@@ -45,6 +45,11 @@ function seatLabelsMatch(seat: MailboxSeatBinding, labels: HcLabels): boolean {
     return false;
   }
   if (!(seatLabel === 'gatekeeper' || seatLabel === 'gatekeeper-light' || seatLabel === 'reviewer')) return false;
+  const cosign = labels[RH_LABEL.cosign];
+  if (cosign !== undefined) {
+    const pr = labels[RH_LABEL.pr];
+    return pr !== undefined && labels[RH_LABEL.parent] === undefined && seat.thread_id === cosignMailboxThread(pr, seatLabel, cosign);
+  }
   const match = /^pr:(\d+):(.+)$/.exec(seat.thread_id);
   if (match === null) return false;
   return labels[RH_LABEL.pr] === match[1] && seatLabel === match[2];

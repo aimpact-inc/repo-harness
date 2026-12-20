@@ -10,13 +10,15 @@ import { githubRemoteRepository } from '../../core/board/source';
 import { SECRET_DENYLIST_ENV_KEYS } from '../../core/evidence/redaction';
 import { resolveGitCommonDirectory } from '../../effects/git/common-directory';
 import { gitExecFileSync } from '../../effects/git/runner';
-import { AGY_REVIEW_BINDING_ENV, AGY_REVIEW_LAUNCH_ENV, type AgyReviewBinding } from '../../effects/board/agy-review-session';
+import { AGY_REVIEW_BINDING_ENV, AGY_REVIEW_LAUNCH_ENV, isAgyReviewLaunchId, type AgyReviewBinding } from '../../effects/board/agy-review-session';
 import { canonicalRepoPath, readRepoHarnessRegistryStrictSnapshot, repoCheckoutProbeEnv } from '../../effects/repo-registry';
 import { mailboxClientRequestAsync } from '../../effects/board/mailbox-client';
 import { SEAT_BINDING_ENV, SUPERVISOR_BUN_FLAGS, SupervisorStartError, readSupervisorKey } from '../../effects/board/supervisor-start';
 import { hcLabel } from '../../effects/terminal/herdr-core';
-import { RH_LABEL, type HcLabels } from '../../effects/terminal/herdr-labels';
+import { RH_LABEL, cosignMailboxThread, type HcLabels } from '../../effects/terminal/herdr-labels';
 
+/** Set only by the launch wrapper, on the label child alone: the cosign request id has no `seats` flag. */
+const COSIGN_REQUEST_ENV = 'REPO_HARNESS_COSIGN_REQUEST';
 const CLI_ENTRY = fileURLToPath(new URL('../index.ts', import.meta.url));
 const LABEL_HELPER_SECRETS = [...SECRET_DENYLIST_ENV_KEYS, 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN',
   'ANTHROPIC_AUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'SSH_AGENT_PID'];
@@ -48,6 +50,8 @@ export interface SeatLabelInput {
   readonly ownerException?: string;
   /** Internal input from the native board review launch. */
   readonly agyReview?: AgyReviewBinding;
+  /** Internal input of a standalone cosign launch: a lowercase UUID that gives the seat its own mailbox thread. */
+  readonly cosignRequestId?: string;
 }
 
 const POSITIVE = /^[1-9][0-9]*$/u;
@@ -86,8 +90,21 @@ export function checkOwnerException(url: string, cwd: string, env: NodeJS.Proces
   }
 }
 
+/** The cosign request id of a complete standalone cosign launch, or undefined for every other launch. */
+function checkedCosignRequestId(seat: LaunchSeatId, input: SeatLabelInput): string | undefined {
+  const { cosignRequestId, repositoryId, pr, parent } = input;
+  if (cosignRequestId === undefined) return undefined;
+  const refuse = (reason: string) => new SeatsCommandError('label_value_invalid', `A standalone cosign ${reason}.`);
+  if (!isReviewSeat(seat)) throw refuse('needs a gatekeeper, gatekeeper-light or reviewer seat');
+  if (!isAgyReviewLaunchId(cosignRequestId)) throw refuse('request id must be a lowercase UUID');
+  if (repositoryId === undefined || !POSITIVE.test(repositoryId) || pr === undefined || !POSITIVE.test(pr)) throw refuse('needs a repository id and a PR');
+  if (parent !== undefined) throw refuse('takes no parent; a review that also cosigns keeps its review labels');
+  return cosignRequestId;
+}
+
 export function seatLabels(seat: LaunchSeatId, input: SeatLabelInput): HcLabels | undefined {
-  const { repositoryId, release, qualifier, ownerException, agyReview: _agyReview, ...dispatch } = input;
+  const cosign = checkedCosignRequestId(seat, input);
+  const { repositoryId, release, qualifier, ownerException, agyReview: _agyReview, cosignRequestId: _cosign, ...dispatch } = input;
   if (ownerException !== undefined) {
     ownerDecisionRepository(ownerException);
     if (repositoryId === undefined) throw new SeatsCommandError('repository_id_required', '--owner-exception needs --repository-id, so the seat label records it.');
@@ -118,6 +135,7 @@ export function seatLabels(seat: LaunchSeatId, input: SeatLabelInput): HcLabels 
     ...(dispatch.issue === undefined ? {} : { [RH_LABEL.issue]: dispatch.issue }),
     ...(dispatch.pr === undefined ? {} : { [RH_LABEL.pr]: dispatch.pr }),
     ...(dispatch.parent === undefined ? {} : { [RH_LABEL.parent]: dispatch.parent }),
+    ...(cosign === undefined ? {} : { [RH_LABEL.cosign]: cosign }),
     ...(isBoardBound ? { [RH_LABEL.notify]: 'on' } : {}),
     ...(ownerException === undefined ? {} : { [RH_LABEL.ownerException]: ownerException }),
   };
@@ -143,6 +161,7 @@ export function selfLabelingArgv(seat: LaunchSeatId, input: SeatLabelInput, agen
   if (input.qualifier !== undefined && !isPaneQualifier(input.qualifier)) {
     throw new SeatPaneNameError(`Pane name: qualifier ${JSON.stringify(input.qualifier)} must match /^[a-z][a-z0-9]*$/u.`);
   }
+  const cosign = checkedCosignRequestId(seat, input);
   const flags = ([['--repository-id', input.repositoryId], ['--issue', input.issue], ['--pr', input.pr], ['--parent', input.parent],
     ['--qualifier', input.qualifier === undefined ? undefined : shellQuote(input.qualifier)]] as const)
     .flatMap(([flag, value]) => value === undefined ? [] : [flag, value]);
@@ -159,7 +178,9 @@ export function selfLabelingArgv(seat: LaunchSeatId, input: SeatLabelInput, agen
   );
   const pathSetup = 'export PATH="${PATH:+$PATH:}${2:+$2:}${0%/*}"';
   // Only the label subprocess drops host authentication. The final agent keeps its login environment.
-  const helper = `/usr/bin/env ${LABEL_HELPER_SECRETS.map(name => `-u ${name}`).join(' ')} "$0" ${SUPERVISOR_BUN_FLAGS.map(shellQuote).join(' ')} "$1"`;
+  // An inherited cosign id never reaches the label child of another launch.
+  const cosignEnv = cosign === undefined ? `-u ${COSIGN_REQUEST_ENV}` : `${COSIGN_REQUEST_ENV}=${shellQuote(cosign)}`;
+  const helper = `/usr/bin/env ${LABEL_HELPER_SECRETS.map(name => `-u ${name}`).join(' ')} ${cosignEnv} "$0" ${SUPERVISOR_BUN_FLAGS.map(shellQuote).join(' ')} "$1"`;
   const label = (extra: string) => `${helper} seats label ${[seat, ...flags, ...(extra === '' ? [] : [extra]), '--mailbox-binding'].join(' ')}`;
   const args = [...seatCliArgv(), toolDirs.join(delimiter)];
   // A fresh terminal can inherit the previous orchestrator's identity. Check the terminal's
@@ -193,7 +214,9 @@ function launchMailboxRole(seat: LaunchSeatId): MailboxSeatRole | null {
 
 function launchMailboxThread(seat: LaunchSeatId, input: SeatLabelInput): string | null {
   if (isReviewSeat(seat)) {
-    return input.pr === undefined ? null : `pr:${input.pr}:${seat}`;
+    if (input.pr === undefined) return null;
+    const cosign = checkedCosignRequestId(seat, input);
+    return cosign === undefined ? `pr:${input.pr}:${seat}` : cosignMailboxThread(input.pr, seat, cosign);
   }
   if (seat === 'orchestrator') return ORCHESTRATOR_THREAD_ID;
   if (input.issue !== undefined) return input.qualifier === undefined ? `issue:${input.issue}` : `issue:${input.issue}:${input.qualifier}`;
@@ -235,13 +258,15 @@ async function registerLaunchMailboxBinding(seat: LaunchSeatId, input: SeatLabel
 }
 
 /** `seats label`: set the seat labels on the calling hc terminal. The seat argv runs it before the agent starts. */
-export async function labelOwnTerminal(seat: string, input: SeatLabelInput, env: NodeJS.ProcessEnv = process.env, mailboxBinding = false): Promise<string | null> {
+export async function labelOwnTerminal(seat: string, options: SeatLabelInput, env: NodeJS.ProcessEnv = process.env, mailboxBinding = false): Promise<string | null> {
   const id = seatId(seat);
+  const { [COSIGN_REQUEST_ENV]: cosignRequestId, ...launchEnv } = env;
+  const input: SeatLabelInput = mailboxBinding && cosignRequestId !== undefined ? { ...options, cosignRequestId } : options;
   const labels = seatLabels(id, input);
   if (labels === undefined) throw new SeatsCommandError('repository_id_required', 'seats label needs --repository-id.');
   const terminal = env.HC_TERMINAL_ID;
   if (!terminal) throw new SeatsCommandError('terminal_unknown', 'HC_TERMINAL_ID is not set: start the seat argv with herdr-app do tab.new or pane.split.');
-  const { [AGY_REVIEW_BINDING_ENV]: binding, [AGY_REVIEW_LAUNCH_ENV]: _launchId, ...hcEnv } = env;
+  const { [AGY_REVIEW_BINDING_ENV]: binding, [AGY_REVIEW_LAUNCH_ENV]: _launchId, ...hcEnv } = launchEnv;
   delete hcEnv[SEAT_MAILBOX_KEY_ENV];
   if (mailboxBinding) for (const name of LABEL_HELPER_SECRETS) delete hcEnv[name];
   const boundLabels = isReviewSeat(id) && binding !== undefined ? { ...labels, [RH_LABEL.agyReview]: binding } : labels;

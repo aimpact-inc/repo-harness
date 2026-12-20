@@ -3,4 +3,4 @@ id: relation.global-runtime-reconciliation.cli-root.board
 kind: calls
 source: component.global-runtime-reconciliation.cli-root
 target: capability.organization.board
-intent: "Register the board, seats and quota commands, and read the declared output bounds of the BBS commands for the command manifest"
+intent: "Register the board, seats and quota commands. Check the declared output bounds of the BBS, judgment and cosign commands against their renderers."

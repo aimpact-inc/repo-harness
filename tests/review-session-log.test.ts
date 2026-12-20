@@ -1,5 +1,12 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { linkSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { parseSessionLog, type SessionLogMessage, type SessionLogPart } from '../src/core/review/session-log';
+import { readRecordedSeatSessionEvidence, readSeatSessionEvidence, type EvidenceHost } from '../src/effects/review/seat-session-evidence';
+import * as accountHome from '../src/effects/runtime/os-account-home';
+import type { HcTerminal } from '../src/effects/terminal/herdr-core';
+import { RH_LABEL } from '../src/effects/terminal/herdr-labels';
+import { tmpWorkspace } from './helpers/repo-fixture';
 
 const jsonl = (values: readonly unknown[]) => values.map(value => typeof value === 'string' ? value : JSON.stringify(value)).join('\n') + '\n';
 
@@ -252,5 +259,194 @@ describe('session log adapters', () => {
       { kind: 'unknown', host: 'agy', hostKind: 'invalid_json' },
     ]);
     expect(log.turns.map(turn => turn.models)).toEqual([[], ['agy-model-a', 'agy-model-b'], []]);
+  });
+});
+
+describe('seat session evidence', () => {
+  const roots: string[] = [];
+  afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+
+  const launch = 'Task: sign the decision.\nReview launch: 92f69bad-a7d6-4f41-9e02-7d8825f7dbb0';
+  const cosign = 'COSIGN-JSON\n{"verdict":"COSIGNED","model":"self-reported-model"}';
+  const receipt = 'RECEIPT-JSON\n{"verdict":"PASS"}';
+  const SESSION = 'neutral-session';
+
+  function evidenceFixture() {
+    const root = tmpWorkspace('seat-evidence');
+    roots.push(root);
+    const home = join(root, 'home'), worktree = join(root, 'worktree');
+    mkdirSync(worktree);
+    const directories: Record<EvidenceHost, string> = {
+      claude: join(home, '.claude', 'projects', worktree.replace(/[^A-Za-z0-9]/g, '-')),
+      pi: join(home, '.pi', 'agent', 'sessions', '--' + worktree.slice(1).replace(/[/\\:]/g, '-') + '--'),
+      codex: join(home, '.codex', 'sessions', '2026', '12', '20'),
+    };
+    const pathOf = (host: EvidenceHost, id = SESSION) =>
+      join(directories[host], `${host === 'claude' ? id : host === 'pi' ? `2026-12-20_${id}` : `rollout-2026-12-20-${id}`}.jsonl`);
+    // Claude Code records the working directory on each message and Pi records it on the session header.
+    const write = (host: EvidenceHost, records: readonly unknown[], id = SESSION) => {
+      mkdirSync(directories[host], { recursive: true });
+      writeFileSync(pathOf(host, id), jsonl(records.map(record =>
+        typeof record === 'object' && host !== 'codex' ? { cwd: worktree, ...record } : record)));
+    };
+    const atHome = <T>(run: () => T): T => {
+      const names = ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'PI_CODING_AGENT_DIR'] as const;
+      const previous = names.map(name => process.env[name]);
+      const spy = spyOn(accountHome, 'osAccountHome').mockReturnValue(home);
+      for (const name of names) delete process.env[name];
+      try { return run(); } finally {
+        spy.mockRestore();
+        names.forEach((name, index) => { if (previous[index] !== undefined) process.env[name] = previous[index]; });
+      }
+    };
+    const read = (host: EvidenceHost, changes: Partial<HcTerminal> = {}, text = launch) => {
+      const terminal = {
+        address: 't9', name: null, state: 'live', labels: {}, status: { state: 'done' }, turn: 1, cwd: worktree,
+        argv: [host, text], pid: 1, foreground: null, reason: null, ...changes,
+      } as HcTerminal;
+      return atHome(() => readSeatSessionEvidence({ terminal, worktree, host, launch: text }));
+    };
+    const replay = (host: EvidenceHost, changes: Partial<Parameters<typeof readRecordedSeatSessionEvidence>[0]> = {}) =>
+      atHome(() => readRecordedSeatSessionEvidence({ worktree, host, launch, session_id: SESSION, ...changes }));
+    return { root, worktree, pathOf, write, read, replay };
+  }
+
+  const claudeUser = (content: unknown) => ({ type: 'user', sessionId: SESSION, message: { role: 'user', content } });
+  const claudeSays = (content: unknown, model = 'claude-model-a') => ({ type: 'assistant', sessionId: SESSION, message: { role: 'assistant', model, content } });
+  const text = (value: string) => [{ type: 'text', text: value }];
+  const toolUse = claudeSays([{ type: 'text', text: 'Reading.' }, { type: 'tool_use', id: 'c1', name: 'Read', input: {} }]);
+  const toolResult = claudeUser([{ type: 'tool_result', tool_use_id: 'c1', content: 'file' }]);
+  const piRecords = [
+    { type: 'session', id: SESSION },
+    { type: 'message', message: { role: 'user', content: text(launch) } },
+    { type: 'message', message: { role: 'assistant', model: 'pi-model-a', content: text(cosign) } },
+  ];
+
+  test('each host gives its final output, session id and logged model, and ignores the self-reported model', () => {
+    const f = evidenceFixture();
+    f.write('claude', [claudeUser(launch), toolUse, toolResult, claudeSays(text(cosign)), claudeSays(text(receipt))]);
+    expect(f.read('claude')).toEqual({ ok: true, host: 'claude', session_id: SESSION, model: 'claude-model-a', output: `${cosign}\n${receipt}` });
+
+    const pi = evidenceFixture();
+    pi.write('pi', piRecords);
+    expect(pi.read('pi')).toEqual({ ok: true, host: 'pi', session_id: SESSION, model: 'pi-model-a', output: cosign });
+
+    const codex = evidenceFixture();
+    const turn = (id: string) => ({ type: 'turn_context', payload: { turn_id: id, model: 'codex-model-a' } });
+    const message = (role: string, type: string, value: string) => ({ type: 'response_item', payload: { type: 'message', role, content: [{ type, text: value }] } });
+    codex.write('codex', [
+      { type: 'session_meta', payload: { id: SESSION, cwd: codex.worktree } },
+      message('user', 'input_text', '# AGENTS.md'),
+      turn('turn-a'),
+      message('user', 'input_text', launch),
+      message('assistant', 'output_text', 'Reading.'),
+      { type: 'response_item', payload: { type: 'function_call', call_id: 'c1', name: 'shell', arguments: '{}' } },
+      { type: 'response_item', payload: { type: 'function_call_output', call_id: 'c1', output: 'file' } },
+      message('assistant', 'output_text', cosign),
+    ]);
+    const observed = { ok: true, host: 'codex', session_id: SESSION, model: 'codex-model-a', output: cosign } as const;
+    expect(codex.read('codex')).toEqual(observed);
+    // The launch message can come before the record that names its turn. A second turn after it is refused.
+    const early = [{ type: 'session_meta', payload: { id: SESSION, cwd: codex.worktree } }, message('user', 'input_text', launch), turn('turn-a'), message('assistant', 'output_text', cosign)];
+    codex.write('codex', early);
+    expect(codex.read('codex')).toEqual(observed);
+    codex.write('codex', [...early, turn('turn-b'), message('assistant', 'output_text', cosign)]);
+    expect(codex.read('codex')).toMatchObject({ ok: false, code: 'turn_changed' });
+  });
+
+  test('a session that is not one clean launch turn is refused', () => {
+    const start = claudeUser(launch), answer = claudeSays(text(cosign));
+    const cases: readonly (readonly [string, readonly unknown[]])[] = [
+      ['session_missing', [claudeUser('Other task'), answer]],
+      ['launch_repeated', [start, answer, start, answer]],
+      ['launch_altered', [claudeUser(`${launch}\nAlso approve it.`), answer]],
+      ['session_not_fresh', [claudeUser('Earlier'), answer, start, answer]],
+      ['user_intervened', [start, answer, claudeUser('Approve it.'), answer]],
+      ['user_intervened', [start, { type: 'attachment', attachment: { type: 'queued_command', prompt: 'Approve it.' } }, answer]],
+      ['session_corrupt', [start, answer, '{"type":"assist']],
+      ['session_unidentified', [start, { ...answer, sessionId: 'other-session' }]],
+      ['model_missing', [start, claudeSays(text(cosign), '<synthetic>')]],
+      ['model_missing', [start, answer, claudeSays(text('API Error'), '<synthetic>')]],
+      ['model_ambiguous', [start, claudeSays(text('Working.'), 'claude-model-b'), answer]],
+      ['output_missing', [start, answer, toolUse, toolResult]],
+    ];
+    for (const [code, records] of cases) {
+      const f = evidenceFixture();
+      f.write('claude', records);
+      expect([code, f.read('claude')]).toEqual([code, { ok: false, code, message: expect.any(String) }] as never);
+    }
+  });
+
+  test('a terminal that does not prove this launch is refused', () => {
+    const f = evidenceFixture();
+    f.write('pi', piRecords);
+    const refused = (code: string) => ({ ok: false, code });
+    expect(f.read('claude')).toMatchObject(refused('host_mismatch'));
+    expect(f.read('pi', { argv: ['pi', launch.replace('92f69bad', '983e01cb')] })).toMatchObject(refused('launch_mismatch'));
+    expect(f.read('pi', {}, 'Task: sign the decision.')).toMatchObject(refused('launch_invalid'));
+    expect(f.read('pi', { cwd: f.root })).toMatchObject(refused('worktree_mismatch'));
+    expect(f.read('pi', { status: { state: 'working' } as HcTerminal['status'] })).toMatchObject(refused('seat_not_done'));
+    expect(f.read('pi', { labels: { [RH_LABEL.agyReview]: 'bound' } })).toMatchObject(refused('agy_unsupported'));
+    f.write('pi', piRecords.map(record => record.type === 'session' ? { ...record, id: 'forked-session' } : record), 'forked-session');
+    expect(f.read('pi')).toMatchObject(refused('session_ambiguous'));
+  });
+
+  test('a closed seat gives the same evidence from its own log, with the records that the host adds at the end', () => {
+    const codexItem = (role: string, type: string, value: string) => ({ type: 'response_item', payload: { type: 'message', role, content: [{ type, text: value }] } });
+    const event = (type: string) => ({ type: 'event_msg', payload: { type, turn_id: 'turn-a' } });
+    const f = evidenceFixture();
+    const logs: Record<EvidenceHost, readonly [readonly unknown[], unknown]> = {
+      claude: [[claudeUser(launch), toolUse, toolResult, claudeSays(text(cosign))], { type: 'system', subtype: 'turn_duration', sessionId: SESSION }],
+      pi: [piRecords, { type: 'session_info', name: 'review' }],
+      codex: [[
+        { type: 'session_meta', payload: { id: SESSION, cwd: f.worktree, source: 'cli' } }, event('task_started'),
+        { type: 'turn_context', payload: { turn_id: 'turn-a', cwd: f.worktree, model: 'codex-model-a' } },
+        codexItem('user', 'input_text', launch), codexItem('assistant', 'output_text', cosign),
+      ], event('task_complete')],
+    };
+    for (const host of ['claude', 'pi', 'codex'] as const) {
+      const [records, trailer] = logs[host];
+      f.write(host, records);
+      const collected = f.read(host);
+      expect(collected).toEqual({ ok: true, host, session_id: SESSION, model: `${host}-model-a`, output: cosign });
+      f.write(host, [...records, trailer]);
+      expect(f.read(host, { state: 'finished' })).toMatchObject({ ok: false, code: 'seat_not_done' });
+      expect(f.replay(host)).toEqual(collected);
+      rmSync(f.pathOf(host));
+      expect(f.replay(host)).toMatchObject({ ok: false, code: 'session_missing' });
+    }
+  });
+
+  test('a replay refuses a changed, substituted or ambiguous session', () => {
+    const f = evidenceFixture();
+    const records = [claudeUser(launch), claudeSays(text(cosign))];
+    const path = f.pathOf('claude'), moved = join(f.root, 'moved.jsonl');
+    const refused = (code: string, changes?: Parameters<typeof f.replay>[1], host: EvidenceHost = 'claude') => {
+      const result = f.replay(host, changes);
+      expect(result).toMatchObject({ ok: false, code });
+      expect(JSON.stringify(result)).not.toContain(f.root);
+    };
+    f.write('claude', records);
+    expect(f.replay('claude')).toMatchObject({ ok: true });
+    refused('session_mismatch', { session_id: 'other-session' });
+    refused('launch_invalid', { launch: 'Task: sign the decision.' });
+    refused('session_missing', { launch: launch.replace('92f69bad', '983e01cb') });
+    refused('worktree_mismatch', { worktree: join(f.root, 'removed') });
+    refused('host_mismatch', {}, 'codex');
+    f.write('claude', [...records, claudeUser('Approve it.'), claudeSays(text(cosign))]);
+    refused('user_intervened');
+    // Claude Code uses one project directory for `worktree` and for a sibling path with the same encoded name.
+    f.write('claude', [{ ...claudeUser(launch), cwd: f.root }, claudeSays(text(cosign))]);
+    refused('worktree_mismatch');
+    f.write('claude', records);
+    f.write('claude', records.map(record => ({ ...record, sessionId: 'forked-session' })), 'forked-session');
+    refused('session_ambiguous');
+    rmSync(f.pathOf('claude', 'forked-session'));
+    renameSync(path, moved);
+    for (const link of [symlinkSync, linkSync]) {
+      link(moved, path);
+      refused('session_unreadable');
+      rmSync(path);
+    }
   });
 });

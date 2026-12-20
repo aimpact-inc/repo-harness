@@ -8,6 +8,8 @@ layer: core
 summary: Head-bound review and merge rules.
 responsibilities:
   - Decide review eligibility, acceptance and merge order from head-bound evidence.
+  - Resolve one proposal for the current head. Check the PR, write association and GitHub App origin of the proposal and every cited comment.
+  - Apply verified scope growth only to the named high-risk paths. Preserve evidence checks and the required reviewer count.
 source:
   include:
     - src/core/board/acceptance-gate/**

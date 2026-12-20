@@ -9,6 +9,7 @@ import type {
 } from '../../core/board/attention-inbox/attention-delivery';
 import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board-contract';
 import type { CapacityHerdrObservationInput } from '../../core/board/seats-dispatch/capacity';
+import { isReviewSeat } from '../../core/board/seats-settings';
 import { parseWindowsFiletime, readSessionProcessIdentity } from './task-session-io';
 import {
   HERDR_APP_LABEL,
@@ -55,6 +56,17 @@ function isShellAtPrompt(terminal: HcTerminal): boolean {
   return SHELL_NAMES.has(base);
 }
 
+/**
+ * The board seat of a terminal. A standalone cosign runs on a review seat but reviews nothing, so the board reads it as
+ * `cosign`: no review rule, receipt collection or reap selects it. The row and its PR stay, so a merged-PR closeout still
+ * sees the pane, honors its lease and keeps the worktree while it works.
+ */
+function boardSeat(labels: HcLabels): string | undefined {
+  const seat = labels[RH_LABEL.seat];
+  return seat !== undefined && isReviewSeat(seat) && labels[RH_LABEL.cosign] !== undefined && labels[RH_LABEL.parent] === undefined
+    ? 'cosign' : seat;
+}
+
 /** The single seat-terminal mapping for board reads, closeout selection and the observer. */
 export function boardSeatTerminals(terminals: readonly (HcTerminal & { readonly agent: string | null })[]): BoardSeatTerminalReadV1[] {
   return terminals.filter(terminal => terminal.labels[RH_LABEL.service] === undefined).map(terminal => ({
@@ -63,7 +75,7 @@ export function boardSeatTerminals(terminals: readonly (HcTerminal & { readonly 
     turn: terminal.turn, cwd: terminal.cwd ?? null, foreground_cwd: terminal.foreground?.cwd ?? null, foreground_is_shell: isShellAtPrompt(terminal),
     where: terminal.labels[HERDR_APP_LABEL.where] ?? null,
     agent_pid: terminal.foreground?.pid ?? terminal.pid,
-    labels: { seat: terminal.labels[RH_LABEL.seat], issue: terminal.labels[RH_LABEL.issue], pr: terminal.labels[RH_LABEL.pr], parent: terminal.labels[RH_LABEL.parent] },
+    labels: { seat: boardSeat(terminal.labels), issue: terminal.labels[RH_LABEL.issue], pr: terminal.labels[RH_LABEL.pr], parent: terminal.labels[RH_LABEL.parent] },
   }));
 }
 

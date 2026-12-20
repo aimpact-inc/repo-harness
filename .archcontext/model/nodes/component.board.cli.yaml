@@ -11,6 +11,8 @@ responsibilities:
   - "Post plan, hold, release, disposition and question comments only after field validation and a round trip through the existing parser; dry-run writes nothing."
   - "Read one bounded BBS cursor page with board context and suggest issues from exact tags with mail match; both use the seat binding, and a suggestion sends no mail."
   - "Record with seats input-checked that the orchestrator checked its own pane for the newest input sequence."
+  - "Check the local orchestrator before starting, collecting or reading a cosign. Report the decision separately from review publication."
+  - "Give a standalone signer a request-specific mailbox thread. Keep the review assignment for a combined launch."
 source:
   include:
     - "src/cli/commands/autopilot.ts"

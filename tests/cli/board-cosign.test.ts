@@ -1,0 +1,426 @@
+import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Command, CommanderError } from 'commander';
+import { checkBoardCosignCommand } from '../../scripts/check-cli-manifest';
+import { registerBoardCosign, renderBoardCosign } from '../../src/cli/commands/board/cosign';
+import * as runner from '../../src/cli/commands/board/cosign-run';
+import { seatLabels } from '../../src/cli/commands/seats-labels';
+import { buildProgram } from '../../src/cli/index';
+import { resolveCosignProposal, serializeCosignProposal } from '../../src/core/board/acceptance-gate/cosign-proposal';
+import { reviewPacket } from '../../src/core/board/acceptance-gate/review';
+import type { BoardReapHostPortsV1, BoardV1 } from '../../src/core/board/board-contract';
+import type { ExecutionSlotsRead } from '../../src/core/board/seats-dispatch/execution-slots';
+import { buildQuotaReport } from '../../src/core/board/seats-dispatch/quota';
+import { emptySeatPoolProbe } from '../../src/core/board/seats-dispatch/seat-pool';
+import { DEFAULT_SEATS_CONFIG } from '../../src/core/board/seats-settings';
+import { createCosignRequest, type CosignAnswerV1 } from '../../src/core/review/cosign';
+import { cosignInputRelativePath } from '../../src/core/review/cosign-packet';
+import { receiptSkeleton } from '../../src/core/review/review-publish';
+import * as cosignLive from '../../src/effects/board/acceptance-gate/cosign-live';
+import { withReviewLock } from '../../src/effects/board/acceptance-gate/review';
+import { withExecutionSlots } from '../../src/effects/board/execution-slots';
+import * as mailbox from '../../src/effects/board/mailbox-client';
+import * as quota from '../../src/effects/board/quota';
+import * as native from '../../src/effects/review/cosign-initiator';
+import { prepareCosignLaunch } from '../../src/effects/review/cosign-prepare';
+import * as reviewCollect from '../../src/effects/review/review-collect';
+import { ReviewPublishError } from '../../src/effects/review/review-publish';
+import * as binding from '../../src/effects/seat-mailbox-key';
+import * as account from '../../src/effects/runtime/os-account-home';
+import type { HerdrSeatPlacement } from '../../src/effects/terminal/herdr-app';
+import * as herdrCore from '../../src/effects/terminal/herdr-core';
+import { RH_LABEL } from '../../src/effects/terminal/herdr-labels';
+import { fixtureCommit, fixtureGit } from '../helpers/module-repository';
+import { installFakeGh, passingScenario, PR, REPOSITORY, REPOSITORY_ID } from '../helpers/publication-merge-fake-gh';
+import { tmpWorkspace } from '../helpers/repo-fixture';
+
+const ENV = ['HOME', 'REPO_HARNESS_HOME', 'REPO_HARNESS_GH_BIN', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'PI_CODING_AGENT_DIR'];
+const parent = 10;
+const model = 'claude-opus-4-6';
+const url = `https://github.com/${REPOSITORY}/pull/${PR}#issuecomment-1`;
+const initiator = { harness: 'codex', session_id: 'orch', actual_model: 'gpt-6' } as const;
+const target = ['board', 'cosign', '--parent', String(parent), '--pr', String(PR), '--decision', url, '--json'];
+
+const assignment = (repository_id: string) => ({ ok: true, result: { repository_id, role: 'orchestrator', thread_id: 'orchestrator' } }) as const;
+
+let home: string;
+let worktree: string;
+let previous: (string | undefined)[];
+let live: ReturnType<typeof spyOn<typeof cosignLive, 'readLiveCosignProposal'>>;
+let hc: ReturnType<typeof spyOn<typeof herdrCore, 'hcGet'>>;
+let caller: ReturnType<typeof spyOn<typeof mailbox, 'mailboxClientRequest'>>;
+
+beforeEach(() => {
+  home = tmpWorkspace('board-cosign');
+  worktree = join(home, 'worktree');
+  mkdirSync(worktree);
+  previous = ENV.map(key => process.env[key]);
+  for (const key of ENV) delete process.env[key];
+  Object.assign(process.env, { HOME: home, REPO_HARNESS_HOME: join(home, '.repo-harness'), REPO_HARNESS_GH_BIN: join(home, 'absent-gh') });
+  live = spyOn(cosignLive, 'readLiveCosignProposal').mockImplementation(() => { throw new Error('unexpected live read'); });
+  hc = spyOn(herdrCore, 'hcGet').mockImplementation(() => { throw new Error('unexpected hc read'); });
+  spyOn(account, 'osAccountHome').mockReturnValue(home);
+  spyOn(process, 'cwd').mockReturnValue(worktree);
+  // Synthetic transport and native turn. The real caller helper runs above both.
+  spyOn(binding, 'seatMailboxKey').mockReturnValue('fixture-binding');
+  caller = spyOn(mailbox, 'mailboxClientRequest').mockReturnValue(assignment(REPOSITORY_ID));
+  spyOn(native, 'readCosignInitiator').mockReturnValue(initiator);
+});
+afterEach(() => {
+  mock.restore();
+  ENV.forEach((key, i) => { if (previous[i] === undefined) delete process.env[key]; else process.env[key] = previous[i]; });
+  rmSync(home, { recursive: true, force: true });
+});
+
+async function cli(root: Command, argv: readonly string[]) {
+  let stdout = '', stderr = '';
+  const out = spyOn(process.stdout, 'write').mockImplementation(chunk => { stdout += String(chunk); return true; });
+  const err = spyOn(process.stderr, 'write').mockImplementation(chunk => { stderr += String(chunk); return true; });
+  const code = process.exitCode;
+  process.exitCode = 0;
+  try {
+    await root.parseAsync([...argv], { from: 'user' }).catch((error) => {
+      if (!(error instanceof CommanderError)) throw error;
+      process.exitCode = error.exitCode;
+    });
+    return { stdout, stderr, code: process.exitCode };
+  } finally {
+    out.mockRestore();
+    err.mockRestore();
+    process.exitCode = code ?? 0;
+  }
+}
+
+/** The registered command below the real board options, with a slot-aware host. */
+function command() {
+  const closed: string[] = [];
+  const state: { slots: ExecutionSlotsRead } = { slots: { status: 'observed', slots: [] } };
+  const host = withExecutionSlots({
+    seatTerminals: () => ({ status: 'observed', terminals: [{ address: 't9' }] }),
+    closeTerminal: (address: string) => { closed.push(address); return { status: 'closed' }; },
+  } as unknown as BoardReapHostPortsV1, () => state.slots);
+  const run = (...args: string[]) => {
+    const root = new Command('rh');
+    registerBoardCosign(root.command('board').option('--parent <number>').option('--json'), host);
+    return cli(root, [...target, ...args]);
+  };
+  return { closed, state, run };
+}
+
+/** One live proposal with its reserved launch and the finished native session of the signer. */
+function fixture({ verdict = 'COSIGNED', combined = false }: { verdict?: CosignAnswerV1['verdict']; combined?: boolean } = {}) {
+  fixtureGit(worktree, ['init', '-q', '-b', 'topic']);
+  writeFileSync(join(worktree, '.gitignore'), '.repo-harness/\n');
+  const head_sha = fixtureCommit(worktree);
+  const comment = (id: number, body: string) => ({
+    url: url.slice(0, -1) + id, body, created_at: '2026-12-20T00:00:00Z', author_association: 'MEMBER', performed_via_github_app: null,
+  });
+  const pull = { repository: REPOSITORY, repository_id: REPOSITORY_ID, pr: PR, head_sha };
+  const proposal = resolveCosignProposal({ ...pull, decision_url: url, page: { truncated: false, comments: [
+    comment(1, serializeCosignProposal({ head_sha, kind: 'scope_growth', decision: 'Private decision.', scope: ['src/a.ts'], evidence: [comment(2, '').url] })),
+    comment(2, 'Private evidence.'),
+  ] } });
+  const current = { ...pull, parent, head_ref: 'topic', proposal };
+  live.mockReturnValue(current);
+
+  const request = createCosignRequest({ request_id: crypto.randomUUID(), subject: proposal.subject, initiator,
+    review: combined ? { mode: 'combined', review_started: false, writer_model: 'gemini-4' } : { mode: 'standalone' } });
+  const start = { seat: 'gatekeeper', reviewer_family: 'anthropic', delta_from: null } as const;
+  const task = reviewPacket({ action: 'start', pr: PR, head_ref: 'topic', head_sha, round: 1, tier: 'high',
+    seats: [start], writer_models: ['gemini-4'], writer_family: 'google' }, start, 'claude');
+  const answer: CosignAnswerV1 = { protocol: 1, kind: 'repo-harness-cosign-answer', request_id: request.request_id,
+    subject_sha256: request.subject_sha256, verdict, reason: 'Private reason.' };
+  const review = {
+    ...JSON.parse(receiptSkeleton({ round: 1, subject_sha: head_sha, risk_tier: 'high', harness: 'claude' })),
+    reviewer: { harness: 'claude', actual_model: model }, verdict: 'PASS', model_relation: 'different-family',
+    summary: 'No blocking finding.', findings: [], confirmed_fixed: [],
+  };
+  /** The finished seat of one launch: its terminal and its native session. */
+  const finish = (argv: readonly string[], bound = request) => {
+    const launch = argv.at(-1)!;
+    const text = ['COSIGN-JSON', JSON.stringify({ ...answer, request_id: bound.request_id }), ...(combined ? ['RECEIPT-JSON', JSON.stringify(review)] : [])].join('\n');
+    const directory = join(home, '.claude', 'projects', worktree.replace(/[^A-Za-z0-9]/gu, '-'));
+    mkdirSync(directory, { recursive: true });
+    const messages = [{ role: 'user', content: launch }, { role: 'assistant', model, content: [{ type: 'text', text }] }];
+    writeFileSync(join(directory, 'gate.jsonl'), messages.map(message =>
+      JSON.stringify({ type: message.role, cwd: worktree, sessionId: 'gate', message }) + '\n').join(''));
+    const terminal: herdrCore.HcTerminal = {
+      address: 't9', state: 'live', name: null, turn: 1, status: { state: 'done', app: 'claude-code' }, cwd: worktree, argv, pid: 1, reason: null,
+      labels: seatLabels('gatekeeper', { repositoryId: REPOSITORY_ID, pr: String(PR),
+        ...(combined ? { parent: String(parent) } : { cosignRequestId: bound.request_id }) })!,
+      foreground: { pid: 2, name: 'claude', argv: ['claude', '--', launch], cwd: worktree },
+    };
+    hc.mockReturnValue(terminal);
+    return terminal;
+  };
+  const reserve = () => finish(prepareCosignLaunch({ env: process.env, worktreePath: worktree, proposal, request, parent, seat: 'gatekeeper',
+    host: 'claude', seatArgv: ['claude'], reviewPacket: combined ? task : undefined }).argv);
+  const answered = (value: Record<string, unknown>) => ({
+    pr: PR, mode: combined ? 'combined' : 'standalone', seat: 'gatekeeper', terminal: null, request_id: request.request_id,
+    subject_sha256: request.subject_sha256, review: null, seat_close: null, ...value,
+  });
+  return { head_sha, current, request, finish, reserve, answered };
+}
+
+test('the registered surface matches its manifest and refuses other selectors before any read, without echoing them', async () => {
+  expect(checkBoardCosignCommand(buildProgram())).toEqual([]);
+  const cosign = ['board', 'cosign'];
+  const pr = ['--pr', '42'];
+  const decision = ['--decision', url];
+  const valid = [...cosign, '--parent', '10', ...pr, ...decision];
+  for (const argv of [
+    [...cosign, ...pr, ...decision], [...cosign, '--parent', 'private/repo#10', ...pr, ...decision],
+    [...cosign, '--parent', '10', ...decision], [...cosign, '--parent', '10', ...pr],
+    [...cosign, '--parent', '10', '--pr', 'private/repo#42', ...decision], [...cosign, '--parent', '10', '--pr', '0', ...decision],
+    [...cosign, '--parent', '10', ...pr, '--decision', '/private/decision.md'],
+    [...cosign, '--parent', '10', ...pr, '--decision', url.replace('/pull/42', '/pull/43')],
+    [...cosign, '--parent', '10', ...pr, '--decision', url.replace('/pull/', '/issues/')],
+    [...valid, ...pr], [...valid, ...decision], [...valid, 'private'],
+    [...valid, '--collect', 't7', '--status'], [...valid, '--collect', 't7', '--collect', 't8'],
+    ...['private/t7', '/private/t7', 'latest'].map(address => [...valid, '--collect', address]),
+    ...['model', 'reviewer', 'receipt', 'verdict', 'repo', 'worktree', 'owner-record'].map(flag => [...valid, `--${flag}=private`]),
+  ]) {
+    const refused = await cli(buildProgram(), argv);
+    expect(refused, argv.join(' ')).toMatchObject({ stdout: '', code: 1 });
+    expect(refused.stderr).toMatch(/^(?:Usage: rh board cosign |\{"ok":false,"error":"invalid_(?:parent|decision)")/u);
+    expect(refused.stderr).not.toContain('private');
+  }
+  expect(live).not.toHaveBeenCalled();
+  expect(hc).not.toHaveBeenCalled();
+});
+
+test('a start runs once, prints the terminal, and never reports an uncertain launch as success', async () => {
+  const launched = { mode: 'standalone', seat: 'gatekeeper', request_id: 'r', subject_sha256: 's' } as const;
+  for (const [status, terminal, code] of [['submitted', 't7', 0], ['exited', 't7', 1], ['not_submitted', null, 1], ['launch_unknown', null, 5]] as const) {
+    const calls: unknown[] = [];
+    const start = spyOn(runner, 'runBoardCosign').mockImplementation(async ({ env: _env, host: _host, ...input }) => {
+      calls.push(input);
+      return { ...launched, status, terminal };
+    });
+    const result = await command().run();
+    start.mockRestore();
+    expect(result).toMatchObject({ code, stderr: '' });
+    expect(JSON.parse(result.stdout)).toEqual({ pr: PR, ...launched, status, terminal, review: null, seat_close: null });
+    if (code === 5) expect(renderBoardCosign(JSON.parse(result.stdout), false)).toContain('inspect');
+    expect(calls).toEqual([{ repo_root: worktree, parent, pr: PR, decision_url: url }]);
+  }
+  for (const [error, code] of [
+    [new Error('private /Users/x model'), 'cosign_start_refused'], [new cosignLive.CosignLiveError('pull_request_draft'), 'pull_request_draft'],
+  ] as const) {
+    const start = spyOn(runner, 'runBoardCosign').mockRejectedValue(error);
+    const refused = await command().run();
+    start.mockRestore();
+    expect(refused).toMatchObject({ code: 1, stdout: '' });
+    expect(JSON.parse(refused.stderr)).toMatchObject({ ok: false, error: code });
+    expect(refused.stderr).not.toContain('private');
+  }
+});
+
+test.each([false, true])('only a bound working turn is in progress and can finish later (combined %s)', async combined => {
+  const f = fixture({ combined });
+  const terminal = f.reserve();
+  const { run, closed } = command();
+  hc.mockReturnValue({ ...terminal, status: { ...terminal.status, state: 'working' } });
+  const waiting = await run('--collect', 't9');
+  expect(waiting).toMatchObject({ code: 4, stderr: '' });
+  expect(JSON.parse(waiting.stdout)).toEqual(f.answered({ status: 'in_progress', terminal: 't9' }));
+  expect(closed).toEqual([]);
+  hc.mockReturnValue(terminal);
+  const finished = await run('--collect', 't9');
+  expect(finished).toMatchObject({ code: combined ? 1 : 0, stderr: '' });
+  expect(JSON.parse(finished.stdout)).toEqual(f.answered({
+    status: 'COSIGNED', terminal: 't9', seat_close: combined ? 'kept' : 'closed',
+    review: combined ? 'review_publish_provider_unavailable' : null,
+  }));
+});
+
+test('a standalone rejection is recorded once, read back from live evidence and closes only its seat', async () => {
+  const f = fixture({ verdict: 'REJECTED' });
+  const { run, closed } = command();
+  const read = async (...args: string[]) => {
+    const { stdout, stderr, code } = await run(...args);
+    expect({ stderr, code }).toEqual({ stderr: '', code: 4 });
+    expect(stdout).not.toMatch(/Private|claude-opus|FAIL|worktree/u);
+    return JSON.parse(stdout);
+  };
+  const missing = f.answered({ status: 'missing', mode: null, seat: null, request_id: null, subject_sha256: null });
+  expect(await read('--status')).toEqual(missing);
+  expect(await read('--collect', 't9')).toEqual(missing);
+  f.reserve();
+  expect(await read('--status')).toEqual(f.answered({ status: 'in_progress' }));
+  expect(closed).toEqual([]);
+  expect(await read('--collect', 't9')).toEqual(f.answered({ status: 'REJECTED', terminal: 't9', seat_close: 'closed' }));
+  expect(closed).toEqual(['t9']);
+  hc.mockImplementation(() => { throw new herdrCore.HerdrCoreError('hc', 'failed', 1, 'not_found'); });
+  expect(await read('--status')).toEqual(f.answered({ status: 'REJECTED' }));
+  expect(await read('--collect', 't9')).toEqual(f.answered({ status: 'REJECTED', terminal: 't9', seat_close: 'kept' }));
+  expect(closed).toEqual(['t9']);
+});
+
+test('a collected seat stays open while its slot is held or its terminal changed, and a later collection can close it', async () => {
+  const f = fixture();
+  const terminal = f.reserve();
+  const { run, closed, state } = command();
+  const collected = async (seat_close: string) => {
+    const result = await run('--collect', 't9');
+    expect(result).toMatchObject({ code: 0, stderr: '' });
+    expect(JSON.parse(result.stdout)).toEqual(f.answered({ status: 'COSIGNED', terminal: 't9', seat_close }));
+  };
+  hc.mockReturnValueOnce(terminal).mockReturnValueOnce({ ...terminal, turn: 2 });
+  await collected('kept');
+  state.slots = { status: 'unavailable', reason: 'mailbox_client_timeout' };
+  await collected('kept');
+  state.slots = { status: 'observed', slots: [] };
+  hc.mockReturnValue({ ...terminal, labels: { ...terminal.labels, [RH_LABEL.cosign]: crypto.randomUUID() } });
+  await collected('kept');
+  expect(closed).toEqual([]);
+  hc.mockReturnValue(terminal);
+  await collected('closed');
+  expect(closed).toEqual(['t9']);
+});
+
+test('a wrong actor, repository, parent, head or terminal and a held lock record nothing', async () => {
+  const f = fixture();
+  const terminal = f.reserve();
+  const refuses = async (error: string, modes = [['--status'], ['--collect', 't9']]) => {
+    for (const mode of modes) {
+      const { run, closed } = command();
+      const refused = await run(...mode);
+      expect(refused).toMatchObject({ code: 1, stdout: '' });
+      expect(JSON.parse(refused.stderr)).toEqual({ ok: false, error, message: expect.any(String) });
+      expect(refused.stderr).not.toContain(home);
+      expect(closed).toEqual([]);
+    }
+  };
+  caller.mockReturnValue({ ok: false, error: 'mail_scope_denied' });
+  await refuses('caller_unverified', [[], ['--status'], ['--collect', 't9']]);
+  expect(live).not.toHaveBeenCalled();
+  caller.mockReturnValue(assignment('1002'));
+  await refuses('repository_mismatch');
+  caller.mockReturnValue(assignment(REPOSITORY_ID));
+  const collect = [['--collect', 't9']];
+  await withReviewLock(REPOSITORY_ID, () => refuses('review_lock_held', collect));
+  const working = { ...terminal, status: { state: 'working', app: 'claude-code' } };
+  for (const changed of [
+    { ...terminal, labels: { ...terminal.labels, [RH_LABEL.pr]: '43' } },
+    { ...working, labels: { ...terminal.labels, [RH_LABEL.cosign]: crypto.randomUUID() } },
+    { ...working, argv: ['claude', 'other launch'] }, { ...working, cwd: home },
+    { ...working, state: 'finished' }, { ...working, status: { state: 'blocked', app: 'claude-code' } },
+  ] as herdrCore.HcTerminal[]) {
+    hc.mockReturnValue(changed);
+    await refuses('cosign_unverified', collect);
+  }
+  fixtureGit(worktree, ['checkout', '-q', '-b', 'other']);
+  await refuses('worktree_unverified');
+  fixtureGit(worktree, ['checkout', '-q', 'topic']);
+  live.mockImplementation(() => { throw new cosignLive.CosignLiveError('pull_request_changed'); });
+  await refuses('pull_request_changed');
+  live.mockImplementation(() => { throw new Error(`private ${home}`); });
+  await refuses('cosign_unverified');
+  live.mockReturnValue(f.current);
+  expect(JSON.parse((await command().run('--status')).stdout)).toEqual(f.answered({ status: 'in_progress' }));
+  hc.mockReturnValue(working);
+  writeFileSync(join(worktree, cosignInputRelativePath(f.request)), 'changed');
+  await refuses('input_changed');
+});
+
+test('a combined collection reports the cosign and the publication separately and can finish a failed publication', async () => {
+  const f = fixture({ verdict: 'REJECTED', combined: true });
+  const terminal = f.reserve();
+  const { run, closed } = command();
+  const failed = await run('--collect', 't9');
+  expect(failed).toMatchObject({ code: 1, stderr: '' });
+  expect(JSON.parse(failed.stdout)).toEqual(f.answered({
+    status: 'REJECTED', terminal: 't9', review: 'review_publish_provider_unavailable', seat_close: 'kept',
+  }));
+  for (const [error, review] of [
+    [new ReviewPublishError('review_publish_unknown', `private ${home}`, 5, [`https://github.com/private/${PR}`]), 'review_publish_unknown'],
+    [new ReviewPublishError('review_publish_partial', `private ${home}`, 5, [`https://github.com/private/${PR}`]), 'review_publish_partial'],
+    [new ReviewPublishError('review_publish_provider_unavailable', `private ${home}`, 1, [`https://github.com/private/${PR}`]), 'review_publish_provider_unavailable'],
+    [new Error(`private ${home}`), 'review_publish_unknown'],
+  ] as const) {
+    const publish = spyOn(reviewCollect, 'collectCombinedReview').mockImplementation(() => { throw error; });
+    const unknown = await run('--collect', 't9');
+    expect(publish).toHaveBeenCalledTimes(1);
+    publish.mockRestore();
+    expect(unknown).toMatchObject({ code: 5, stderr: '' });
+    expect(JSON.parse(unknown.stdout)).toEqual(f.answered({ status: 'REJECTED', terminal: 't9', review, seat_close: 'kept' }));
+    expect(renderBoardCosign(JSON.parse(unknown.stdout), false)).toContain('inspect');
+  }
+  expect(closed).toEqual([]);
+
+  const gh = installFakeGh(home, passingScenario({ head: f.head_sha, changedFiles: [{ filename: 'src/a.ts' }] }));
+  process.env.REPO_HARNESS_GH_BIN = gh.bin;
+  const published = await run('--collect', 't9');
+  expect(published).toMatchObject({ code: 4, stderr: '' });
+  expect(JSON.parse(published.stdout)).toEqual(f.answered({ status: 'REJECTED', terminal: 't9', review: 'published', seat_close: 'closed' }));
+  expect(closed).toEqual(['t9']);
+  const posted = gh.inputs().map(({ input }) => input).join('\n');
+  expect(posted).toContain('PASS');
+  expect(posted).not.toMatch(/REJECTED|Private/u);
+
+  const calls = gh.calls();
+  hc.mockImplementationOnce(() => { throw new herdrCore.HerdrCoreError('hc', 'failed', 1, 'not_found', home); })
+    .mockReturnValue({ ...terminal, state: 'finished', foreground: null });
+  for (const state of ['missing', 'finished']) {
+    const retry = await run('--collect', 't9');
+    expect(retry, state).toMatchObject({ code: 5, stderr: '' });
+    expect(JSON.parse(retry.stdout)).toEqual(f.answered({ status: 'REJECTED', terminal: 't9', review: 'review_publish_unknown' }));
+    expect(gh.calls()).toEqual(calls);
+    expect(closed).toEqual(['t9']);
+  }
+});
+
+test('the real runner reserves one seat that the same command then reads and collects', async () => {
+  const f = fixture();
+  writeFileSync(join(home, '.claude.json'), JSON.stringify({ projects: { [worktree]: { hasTrustDialogAccepted: true } } }));
+  mkdirSync(join(home, '.repo-harness'), { recursive: true });
+  writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
+    seats: DEFAULT_SEATS_CONFIG, agents: { enabled: ['claude', 'codex', 'pi'], uses: { review: [] } },
+  }));
+  spyOn(quota, 'readQuotaReport').mockResolvedValue(buildQuotaReport([], 0));
+  const probes = [{ ...emptySeatPoolProbe('claude', 'available'), sign_in: 'logged_in' as const, models: 'ok' as const, listed: [{ id: 'opus', disabled: false }] }];
+  const board = {
+    repository: REPOSITORY, parent: { number: parent, state: 'open' }, items: [], plan: { status: 'absent' }, merge_hold: { status: 'none' }, issue_bodies: {},
+    pull_requests: [{ number: PR, state: 'open', is_draft: false, head_sha: f.head_sha, head_ref: 'topic', files: [], closes: [], refs: [],
+      merge_hold: { status: 'none' }, required_check: { status: 'pending', contexts: [] }, acceptance: { status: 'not_accepted' },
+      writer_models: ['gemini-4'], writer_family: 'google', review_records: { status: 'observed', head: {} } }],
+  } as unknown as BoardV1;
+  const launched: string[][] = [];
+  const real = runner.runBoardCosign;
+  spyOn(runner, 'runBoardCosign').mockImplementation(input => real(input, {
+    collectBoard: () => board,
+    gh_runner: () => ({ status: 0, stdout: JSON.stringify({ id: Number(REPOSITORY_ID), full_name: REPOSITORY, default_branch: 'main' }) }),
+    reviewPorts: { probeSeatPool: () => probes },
+    standalonePorts: {
+      launch: (async (_seat: string, _labels: unknown, _env: unknown, _cwd: string, { planned }: { planned: { id: string; seat: unknown } }) => ({
+        launch: { argv: ['claude'], seat: 'gatekeeper', runtime: 'claude', tab: 'cosign' }, effective: planned.seat, effectiveId: planned.id,
+      })) as never,
+      resolveSpace: () => ({ id: 'space', tabs: [] }) as never,
+      placePane: (placement) => { launched.push((placement as Extract<HerdrSeatPlacement, { command: 'tab.new' }>).args.argv as string[]); return { terminal: 't9' }; },
+    },
+  }));
+  const { run, closed } = command();
+  await withReviewLock(REPOSITORY_ID, async () => {
+    const refused = await run();
+    expect(refused).toMatchObject({ code: 1, stdout: '' });
+    expect(JSON.parse(refused.stderr).error).toBe('review_lock_held');
+  });
+  const started = await run();
+  expect(started).toMatchObject({ code: 0, stderr: '' });
+  const start = JSON.parse(started.stdout);
+  const request_id: string = start.request_id;
+  expect(start).toEqual(f.answered({ status: 'submitted', terminal: 't9', request_id }));
+  const duplicate = await run();
+  expect(duplicate).toMatchObject({ code: 1, stdout: '' });
+  expect(JSON.parse(duplicate.stderr).error).toBe('already_reserved');
+  expect(launched).toHaveLength(1);
+
+  f.finish(launched[0]!, { ...f.request, request_id });
+  expect(JSON.parse((await run('--status')).stdout)).toEqual(f.answered({ status: 'in_progress', request_id }));
+  const collected = await run('--collect', start.terminal);
+  expect(collected).toMatchObject({ code: 0, stderr: '' });
+  expect(JSON.parse(collected.stdout)).toEqual(f.answered({ status: 'COSIGNED', request_id, terminal: 't9', seat_close: 'closed' }));
+  expect(closed).toEqual(['t9']);
+});

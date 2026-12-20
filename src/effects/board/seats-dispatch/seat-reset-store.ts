@@ -1,4 +1,5 @@
 import { sha256Hex } from '../../../core/evidence/sha256';
+import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'fs';
 import { dirname, join, relative } from 'path';
 import { isAdvisorResetActive } from '../../../core/board/seats-dispatch/advisor-turn-state';
@@ -10,6 +11,7 @@ import {
 } from '../../../core/board/seats-dispatch/seat-reset';
 import { appendLineDurably, createFileExclusiveDurably, publishFileByRename, syncDirectoryDurably } from '../../atomic-append';
 import { exclusiveDirectoryLockOwnerLiveness, readExclusiveDirectoryLockOwner } from '../../locking/exclusive-directory-lock';
+import { ensureSessionDirectory } from '../../terminal/task-session-io';
 
 /** Byte size of a readable regular transcript file. */
 export function readTranscriptBytes(path: string): number {
@@ -135,16 +137,20 @@ export function seatResetRequestState(identity: SeatResetIdentity, expected: str
   return { state: released ? 'released' : 'open' };
 }
 
-/**
- * The SessionStart hook records each new session segment of a reset seat (`source` startup, clear or compact): the
- * reset command sends the resume prompt only after a new transcript signal, and any newer segment closes an open
- * request. The launch model of the session lets a reset see a mode change (#2633).
- */
+/** A new segment signals a reset seat. Codex uses the same private record only to check the cosign actor. */
 export function recordSeatSession(identity: SeatResetIdentity, session: SeatLaunchModel & { readonly sessionId: string | null; readonly transcriptPath: string; readonly source: SeatSessionSource; readonly host?: SeatSessionHost }, now: Date): void {
   const path = seatSessionPath(identity);
+  const record = `${JSON.stringify({ session_id: session.sessionId, transcript_path: session.transcriptPath, source: session.source, started_at: now.toISOString(),
+    model: session.model, effort: session.effort, host: session.host ?? 'claude' })}\n`;
+  if (session.host === 'codex') {
+    ensureSessionDirectory('/tmp', dirname(path));
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    if (entry && (!entry.isFile() || entry.nlink !== 1)) throw new Error('Unsafe seat session path.');
+    publishFileByRename(path, Buffer.from(record), `${path}.${randomUUID()}.tmp`);
+    return;
+  }
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  writeFileSync(path, `${JSON.stringify({ session_id: session.sessionId, transcript_path: session.transcriptPath, source: session.source, started_at: now.toISOString(),
-    model: session.model, effort: session.effort, host: session.host ?? 'claude' })}\n`);
+  writeFileSync(path, record);
 }
 
 export interface SeatSessionRecord extends SeatLaunchModel {
