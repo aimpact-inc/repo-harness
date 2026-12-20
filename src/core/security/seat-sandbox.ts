@@ -623,6 +623,7 @@ export function renderSeatbeltProfile(profile: SeatSandboxProfileV1): string {
   const denyWritePredicates: string[] = [
     ...profile.protectedWriteDirs.map(dir => `(subpath ${sbplString(dir)})`),
     ...profile.protectedWriteFiles.map(file => `(literal ${sbplString(file)})`),
+    `(subpath ${sbplString(profile.mailboxDirectory)})`,
   ];
 
   const allHostAuthLiterals = dedupe([...profile.allowedAuthFiles, ...profile.deniedAuthFiles]);
