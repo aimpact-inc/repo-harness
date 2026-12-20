@@ -219,17 +219,46 @@ starter supplies. It refuses BBS reads when no port is supplied.
 
 ### 3.2 Orchestrator input and external restart
 
-The UserPromptSubmit inbox route records a sequence and a session for each
-orchestrator prompt. It does not store the prompt text. The orchestrator reads its
-own pane, then confirms the newest sequence with `rh seats input-checked`. The
-command needs the live, working orchestrator terminal. A new prompt clears the
-earlier check.
+For orchestrators on Claude, Pi and Antigravity (agy), `UserPromptSubmit.inbox`
+records the session ID and a monotone input sequence without the prompt text.
+Each submission clears the previous check. The orchestrator reads its own pane
+and runs `rh seats input-checked <sequence>` for the newest submission during
+the live `working` turn. Restart requires `--pending-input none` and
+`--open-interaction none` for that turn.
 
 `src/core/board/seats-dispatch/orchestrator-restart.ts#decideOrchestratorRestart`
-is the only restart rule. Session size starts a restart; idle time does not. An
-unknown fact, a running turn, a held execution slot, queued mail or an unchecked
-input holds it. A Codex orchestrator always holds. The effect uses the shared seat
-reset and checks the live facts again before it types.
+is the sole restart rule. A restart requires the session to reach its size
+threshold. Idle time alone never triggers a restart. Codex never restarts
+automatically. A running turn, missing or stale evidence, unchecked input or a
+held execution slot blocks restart.
+At the hard cap with a confirmed Stop request, an otherwise eligible `done`
+turn permits handoff preparation only. The Supervisor records `turn_not_idle`
+and sends nothing. Once the same turn is `idle`, the shared seat reset rechecks
+the live facts and uses `hc send --if idle` for the first command.
+
+The `queued_mail` flag blocks restart while the current assignment has any
+`queued` or `acknowledged` message.
+`rh mail ack <message-id>` confirms receipt. After handling the message, only the
+bound orchestrator that received it on that same assignment can run
+`rh mail processed <message-id> [--json]` to move it from `acknowledged` to
+`processed`. See `src/cli/commands/board/mail.ts#buildMailCommand` and
+`src/core/board/mailbox.ts#authorizeMailboxOperation`. Neither receipt releases
+the execution slot. For a delivered wake, the Supervisor releases the slot only
+after it confirms the matching turn ended.
+
+The Supervisor reserves one `relaunch:<assignment_id>` in the same step as the
+exit command. An unknown exit outcome keeps the reservation across Supervisor
+restarts. Successor registration completes it. The Supervisor cancels it only
+if hc confirms it did not type the exit command. In-place `/clear` and `/new`
+keep the assignment and need no reservation.
+
+During a reservation, the service refuses new mail and notices with
+`mail_recipient_relaunching` before storage. After the successor registers,
+the sender can retry that refused message with the same explicit `--message-id`.
+If the send outcome is unknown, keep the ID and error for reconciliation.
+Do not resend under any ID. Only the bound recipient can use
+`rh mail read <message-id>` to verify an uncertain ACK or `processed` result.
+Do not repeat the work. See [ADR-0008](../../../adr/ADR-0008-seat-mailbox-supervisor.md#orchestrator-input-evidence-and-restart-authority).
 
 ## 4. 歷史決策記錄(append-only)
 
