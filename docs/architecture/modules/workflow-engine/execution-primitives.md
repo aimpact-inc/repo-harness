@@ -1,6 +1,6 @@
 # workflow-engine/execution-primitives 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-execution-primitives" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:be2a60fd54775a5e6336de2bbcc5a7e667da1a2cdac817f77d634b850541ca15" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-execution-primitives" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:fcc3c253110ac05d6d8f11df51dc0eaefc74705f28e029a9b19098810db206bb" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.workflow-engine.execution-primitives`(kind `capability`)
 > **Matched Prefixes**:`src/effects/process-runner.ts`、`src/effects/process-supervisor.ts`、`src/effects/process-group-launcher.ts`、`src/effects/process-group-termination.ts`、`src/effects/process-group-registry.ts`、`src/effects/expensive-run-lock.ts`、`src/effects/readonly-observation.ts`、`src/effects/atomic-append.ts`、`src/effects/locking/**`、`src/effects/git/**`
@@ -76,6 +76,7 @@ flowchart LR
 
 - `deployed-on` → `process.process-supervisor` — Execution primitives own the supervisor protocol.
 - `calls` → `external.git` — Run git for refs, worktrees and the common directory.
+- `depends-on` → `capability.runtime-harness.evidence-ledger` — Use shared canonical JSON and SHA-256 digests for Git, task-session, registry and host records.
 - `calls` → `component.execution-primitives.primary` — Run a bounded child process
 
 入向關係:
