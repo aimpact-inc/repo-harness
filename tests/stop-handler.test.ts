@@ -136,7 +136,7 @@ describe('Stop seat reset (#1972)', () => {
   const repository = String(9_100_000_000 + process.pid);
   // The product fixes the seat directory with its own string, so the expected message text and the filesystem path
   // both come from it. A node:path join of the same parts gives the other separator form on Windows.
-  const identity = { seat: 'orchestrator', repository } as const;
+  const identity = { seat: 'advisor', repository } as const;
   const dir = seatResetDirectory(identity);
   const bound = 32 * 1024 * 1024;
   const assistant = (input: number, cacheRead = 370_000, cacheCreate = 2_000) =>
@@ -149,7 +149,7 @@ describe('Stop seat reset (#1972)', () => {
     return runStopHandler({
       collector: collector(cwd), identity: hookIdentity({ host }),
       payload: { stop_hook_active: active, transcript_path: transcript }, dependencies: { now: () => now },
-      env: { REPO_HARNESS_SEAT: 'orchestrator', REPO_HARNESS_SEAT_REPOSITORY: repository },
+      env: { REPO_HARNESS_SEAT: 'advisor', REPO_HARNESS_SEAT_REPOSITORY: repository },
     });
   }
   afterEach(() => {
@@ -167,7 +167,7 @@ describe('Stop seat reset (#1972)', () => {
     expect(statSync(transcript).size).toBe(bound - 1);
     expect(seatStop(cwd, transcript)).toEqual({
       exitCode: 0,
-      stdout: '[ContextMeter] seat=orchestrator transcript_mib=31.9 hard_reset_mib=32.0 — consider a clean handoff reset at the next wave boundary before prefix cache expires.',
+      stdout: '[ContextMeter] seat=advisor transcript_mib=31.9 hard_reset_mib=32.0 — consider a clean handoff reset at the next wave boundary before prefix cache expires.',
       stderr: '',
     });
     expect(seatStop(cwd, transcript)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
@@ -180,7 +180,7 @@ describe('Stop seat reset (#1972)', () => {
     writeSparseTranscript(below, `${piAssistant(200_000, 300_000)}\n`, bound - 1);
     expect(seatStop(cwd, below, false, 'pi')).toEqual({
       exitCode: 0,
-      stdout: '[ContextMeter] seat=orchestrator transcript_mib=31.9 hard_reset_mib=32.0 — consider a clean handoff reset at the next wave boundary before prefix cache expires.',
+      stdout: '[ContextMeter] seat=advisor transcript_mib=31.9 hard_reset_mib=32.0 — consider a clean handoff reset at the next wave boundary before prefix cache expires.',
       stderr: '',
     });
     expect(seatStop(cwd, below, false, 'pi')).toEqual({ exitCode: 0, stdout: '', stderr: '' });
@@ -190,8 +190,8 @@ describe('Stop seat reset (#1972)', () => {
     writeSparseTranscript(smallContext, `${piAssistant(100, 0)}\n`, bound);
     const blocked = seatStop(cwd, smallContext, false, 'pi');
     expect([blocked.exitCode, blocked.stdout]).toEqual([2, '']);
-    expect(blocked.stderr).toContain(`the orchestrator seat transcript is ${bound} bytes, at or above ${bound}. The reset types /new.`);
-    expect(blocked.stderr).toContain('When the advisor seat is missing or does not answer, continue without a reset: Pi handles its context.');
+    expect(blocked.stderr).toContain(`the advisor seat transcript is ${bound} bytes, at or above ${bound}. The reset types /new.`);
+    expect(blocked.stderr).toContain('When the orchestrator seat is missing or does not answer, continue without a reset: Pi handles its context.');
     expect(blocked.stderr).not.toContain('/compact');
     expect(JSON.parse(readFileSync(join(dir, 'request.json'), 'utf8'))).toEqual({
       requested_at: now.toISOString(), transcript_path: smallContext, action: 'reset', transcript_bytes: bound, host: 'pi',
@@ -214,10 +214,10 @@ describe('Stop seat reset (#1972)', () => {
     writeSparseTranscript(transcript, `${assistant(100, 0, 0)}\n`, bound);
     const blocked = stop(false);
     expect([blocked.exitCode, blocked.stdout]).toEqual([2, '']);
-    expect(blocked.stderr).toContain(`the orchestrator seat transcript is ${bound} bytes, at or above ${bound}. The reset types /clear.`);
-    expect(blocked.stderr).toContain(`Send \`RESET-REQUEST ${seatHandoffPath(identity)} <sha256>\` to the advisor seat`);
+    expect(blocked.stderr).toContain(`the advisor seat transcript is ${bound} bytes, at or above ${bound}. The reset types /clear.`);
+    expect(blocked.stderr).toContain(`Send \`RESET-REQUEST ${seatHandoffPath(identity)} <sha256>\` to the orchestrator seat`);
     expect(blocked.stderr).toContain('0. Finish the planning and the dispatch that you have in hand. Start nothing new. Then write the handoff.');
-    expect(blocked.stderr).toContain('When the advisor seat is missing or does not answer, continue without a reset: Claude Code handles its context.');
+    expect(blocked.stderr).toContain('When the orchestrator seat is missing or does not answer, continue without a reset: Claude Code handles its context.');
     expect(blocked.stderr).not.toContain('/compact');
     expect(JSON.parse(readFileSync(join(dir, 'request.json'), 'utf8'))).toEqual({
       requested_at: now.toISOString(), transcript_path: transcript, action: 'reset', transcript_bytes: bound, host: 'claude',
@@ -272,7 +272,7 @@ describe('Stop seat reset (#1972)', () => {
     const first = seatStop(cwd, transcript);
     expect(first).toEqual({
       exitCode: 0,
-      stdout: '[ContextMeter] seat=orchestrator transcript_mib=18.0 hard_reset_mib=32.0 — consider a clean handoff reset at the next wave boundary before prefix cache expires.',
+      stdout: '[ContextMeter] seat=advisor transcript_mib=18.0 hard_reset_mib=32.0 — consider a clean handoff reset at the next wave boundary before prefix cache expires.',
       stderr: '',
     });
     expect(existsSync(seatResetRequestPath(identity))).toBe(false);
@@ -292,7 +292,7 @@ describe('Stop seat reset (#1972)', () => {
     }));
     expect(seatStop(cwd, transcript)).toEqual({
       exitCode: 0,
-      stdout: '[ContextMeter] seat=orchestrator transcript_mib=20.0 hard_reset_mib=32.0 — consider a clean handoff reset at the next wave boundary before prefix cache expires.',
+      stdout: '[ContextMeter] seat=advisor transcript_mib=20.0 hard_reset_mib=32.0 — consider a clean handoff reset at the next wave boundary before prefix cache expires.',
       stderr: '',
     });
     expect(seatStop(cwd, transcript)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
@@ -338,7 +338,7 @@ describe('Stop seat reset (#1972)', () => {
       identity: hookIdentity({ host: 'claude', sessionId }),
       payload: { stop_hook_active: false, session_id: sessionId, transcript_path: transcriptPath },
       dependencies: { now: () => at },
-      env: { REPO_HARNESS_SEAT: 'orchestrator', REPO_HARNESS_SEAT_REPOSITORY: repository },
+      env: { REPO_HARNESS_SEAT: 'advisor', REPO_HARNESS_SEAT_REPOSITORY: repository },
     });
 
     mkdirSync(dir, { recursive: true });
@@ -347,7 +347,7 @@ describe('Stop seat reset (#1972)', () => {
     }));
     expect(stopFor('orch-a', transcriptA, new Date(now.getTime() + 1_000)).stdout).toContain('transcript_mib=18.0');
 
-    // A second orchestrator session launches and replaces session.json with its own session and transcript.
+    // A second advisor session launches and replaces session.json with its own session and transcript.
     writeFileSync(join(dir, 'session.json'), JSON.stringify({
       session_id: 'orch-b', transcript_path: transcriptB, source: 'startup', started_at: new Date(now.getTime() + 2_000).toISOString(),
     }));
@@ -357,6 +357,73 @@ describe('Stop seat reset (#1972)', () => {
     expect(stopFor('orch-b', transcriptB, new Date(now.getTime() + 4_000)).stdout).toContain('transcript_mib=19.0');
     expect(stopFor('orch-a', transcriptA, new Date(now.getTime() + 5_000))).toEqual({ exitCode: 0, stdout: '', stderr: '' });
     expect(stopFor('orch-b', transcriptB, new Date(now.getTime() + 6_000))).toEqual({ exitCode: 0, stdout: '', stderr: '' });
+  });
+});
+
+describe('orchestrator Stop records a restart request (#4354)', () => {
+  const repository = String(9_110_000_000 + process.pid);
+  const identity = { seat: 'orchestrator', repository } as const;
+  const dir = seatResetDirectory(identity);
+  const mib = 1024 * 1024;
+  const now = new Date('2026-12-20T08:00:00.000Z');
+  const silent = { exitCode: 0, stdout: '', stderr: '' };
+  const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
+  const request = () => JSON.parse(readFileSync(seatResetRequestPath(identity), 'utf8'));
+  const stop = (cwd: string, host: 'claude' | 'pi' | 'antigravity' | 'codex', transcript: string, time = now, extra: Record<string, unknown> = {}) => runStopHandler({
+    collector: collector(cwd), identity: hookIdentity({ host, sessionId: 's1' }), dependencies: { now: () => time },
+    payload: { session_id: 's1', transcript_path: transcript, ...extra },
+    env: { REPO_HARNESS_SEAT: 'orchestrator', REPO_HARNESS_SEAT_REPOSITORY: repository },
+  });
+  function transcriptFor(cwd: string, host: 'claude' | 'pi' | 'antigravity' | 'codex', size: number): string {
+    const directory = host === 'antigravity'
+      ? join(cwd, '.ai/harness/test-home/.gemini/antigravity-cli/brain/s1/.system_generated/logs') : cwd;
+    mkdirSync(directory, { recursive: true });
+    const path = join(directory, host === 'antigravity' ? 'transcript_full.jsonl' : `${host}.jsonl`);
+    writeSparseTranscript(path, '{}\n', size);
+    return path;
+  }
+  afterEach(() => { rmSync(dirname(dir), { recursive: true, force: true }); });
+
+  for (const [host, bound, soft] of [['claude', 32 * mib, 18], ['pi', 32 * mib, 18], ['antigravity', 4 * mib, 3]] as const) {
+    test.skipIf(host === 'antigravity' && process.platform === 'win32')(`${host} keeps the soft advisory, then records one request per segment and ends the turn`, () => {
+      const cwd = fixture();
+      const transcript = transcriptFor(cwd, host, soft * mib);
+      expect(stop(cwd, host, transcript).stdout).toContain(`[ContextMeter] seat=orchestrator transcript_mib=${soft}.0`);
+      expect(stop(cwd, host, transcript)).toEqual(silent);
+      expect(existsSync(seatResetRequestPath(identity))).toBe(false);
+
+      writeSparseTranscript(transcript, '{}\n', bound);
+      expect(stop(cwd, host, transcript)).toEqual(silent);
+      const first = { requested_at: now.toISOString(), transcript_path: transcript, action: 'reset', transcript_bytes: bound, host };
+      expect(request()).toEqual(first);
+      // A later turn of the segment keeps the first request.
+      writeSparseTranscript(transcript, '{}\n', bound + mib);
+      expect(stop(cwd, host, transcript, at(1))).toEqual(silent);
+      expect(request()).toEqual(first);
+
+      // A new segment of the same transcript records its own request.
+      writeFileSync(seatSessionPath(identity), JSON.stringify({
+        session_id: 's1', transcript_path: transcript, source: 'clear', started_at: at(40).toISOString(), host,
+      }));
+      expect(stop(cwd, host, transcript, at(41))).toEqual(silent);
+      expect(request()).toEqual({ ...first, requested_at: at(41).toISOString(), transcript_bytes: bound + mib });
+
+      // A released request stays released.
+      const released = request();
+      writeFileSync(seatResetLogPath(identity), `${JSON.stringify({ requested_at: released.requested_at, kind: 'no_reset', detail: 'declined' })}\n`);
+      expect(stop(cwd, host, transcript, at(42))).toEqual(silent);
+      expect(request()).toEqual(released);
+    });
+  }
+
+  test('a Codex orchestrator, an Antigravity subagent and a failed read record nothing', () => {
+    const cwd = fixture();
+    expect(stop(cwd, 'codex', transcriptFor(cwd, 'codex', 32 * mib))).toEqual(silent);
+    const child = transcriptFor(cwd, 'antigravity', 4 * mib);
+    expect(stop(cwd, 'antigravity', child, now, { parent_conversation_id: 'root' })).toEqual(silent);
+    const missing = join(cwd, 'missing.jsonl');
+    expect(stop(cwd, 'claude', missing)).toMatchObject({ exitCode: 0, systemMessage: expect.stringContaining('seat reset skipped: ENOENT') });
+    expect(existsSync(dir)).toBe(false);
   });
 });
 

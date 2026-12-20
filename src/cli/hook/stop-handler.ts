@@ -478,10 +478,11 @@ function workerMeter(
 }
 
 /**
- * A reset seat whose transcript reaches the host size bound records a request and asks for a handoff.
+ * At the host size bound, the orchestrator only records one restart request per session segment and its turn ends.
+ * The advisor records a request and gets the peer handoff steps.
  * From half the bound up to the bound, it emits one non-blocking ContextMeter advisory per session segment without
  * writing request.json. Claude and Pi deliver at Stop; Antigravity queues a pending advisory at Stop and
- * delivers it on the next foreground PreInvocation. Antigravity repeats an open hard-reset request once
+ * delivers it on the next foreground PreInvocation. An Antigravity advisor repeats an open hard-reset request once
  * per user turn until the peer releases it or the seat starts a new segment.
  */
 function seatReset(
@@ -498,7 +499,8 @@ function seatReset(
     const transcript = payloadString(payload, 'transcript_path');
     if (identity === null || transcript === '') return { notices: [] };
     const { state } = seatResetRequestState(identity, transcript);
-    if (state === 'released' || (state === 'open' && !relaunch)) return { notices: [] };
+    const recordOnly = identity.seat === 'orchestrator';
+    if (state === 'released' || (state === 'open' && (recordOnly || !relaunch))) return { notices: [] };
     const sessionId = payloadString(payload, 'session_id') || identitySessionId || null;
     const bytes = relaunch
       ? readAntigravityTranscriptBytes(sessionId ?? '', transcript, env)
@@ -506,6 +508,7 @@ function seatReset(
     if (bytes === null) return { notices: [] };
     if (bytes >= seatResetTranscriptBytes(resetHost)) {
       if (state === 'closed') writeSeatResetRequest(identity, now, { transcriptPath: transcript, transcriptBytes: bytes, action: 'reset', host: resetHost });
+      if (recordOnly) return { notices: [] };
       const message = seatResetReason(identity, bytes, resetHost);
       return { block: { exitCode: 2, stdout: '', stderr: `${message}\n` } };
     }
