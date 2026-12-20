@@ -3,7 +3,7 @@ import { buildMergeOutcomeUnknownNotifyEvent } from '../../../core/board/attenti
 import { isAutopilotEnabled } from '../../../core/board/autopilot';
 import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardV1 } from '../../../core/board/board-contract';
 import { ADVISOR_SEAT } from '../../../core/board/seats-dispatch/advisor-seat';
-import { runBoardMerge } from '../../../effects/board/acceptance-gate/merge';
+import { runBoardMergeOffThread } from '../../../effects/board/acceptance-gate/merge';
 import { agyReviewSource } from '../../../effects/board/agy-review-session';
 import { createSupervisorAttentionEngine, type AttentionEnginePortsV1 } from '../../../effects/board/attention-inbox/attention-engine';
 import {
@@ -15,7 +15,7 @@ import { runBoardReap } from '../../../effects/board/attention-inbox/reap';
 import { createKeyedSources } from '../../../effects/board/board-snapshot/keyed-sources';
 import { recordLifecycleEvents } from '../../../effects/board/board-snapshot/lifecycle-index';
 import { collectBoardThroughAsync } from '../../../effects/board/collect';
-import { runGhText } from '../../../effects/board/collect-gh';
+import { runGhTextAsync } from '../../../effects/board/collect-gh';
 import { withExecutionSlots } from '../../../effects/board/execution-slots';
 import type { SupervisorBoardOptions } from '../../../effects/board/mailbox-daemon';
 import type { StartedMailboxService } from '../../../effects/board/mailbox-service';
@@ -103,11 +103,9 @@ export function supervisorComposition(
         return !signal.aborted && state !== undefined && isAutopilotEnabled(state);
       },
       sendToWorker: notices.sendToWorker,
-      mergePr: (board, pr) => runBoardMerge({
-        repo_root: repoRoot, parent, host, pr, dry_run: false, board, repository_id: repositoryId, env,
-      }),
+      mergePr: (board, pr) => runBoardMergeOffThread({ repo_root: repoRoot, pr, board, repository_id: repositoryId }),
       postIntegrationStatus: (pr, repository, body) =>
-        runGhText({ repo_root: repoRoot }, ['issue', 'comment', String(pr), '--repo', repository, '--body-file', '-'], body),
+        runGhTextAsync({ repo_root: repoRoot }, ['issue', 'comment', String(pr), '--repo', repository, '--body-file', '-'], body),
       closeoutPr: async pr => {
         const result = await closeoutPullRequest({ repo_root: repoRoot, pr, host, fail_closed_on_ignored: true });
         recordLifecycleEvents(() => repositoryId, closeoutEvents(result), env);

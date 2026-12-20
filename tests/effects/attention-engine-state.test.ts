@@ -1,12 +1,13 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Worker } from 'node:worker_threads';
 import { BOARD_ATTENTION_KIND, BOARD_ATTENTION_PROTOCOL, type BoardAttentionV1 } from '../../src/core/board/attention';
 import { attentionFindingKey } from '../../src/core/board/attention-inbox/attention-delivery';
 import { BOARD_REAP_KIND } from '../../src/core/board/attention-inbox/reap';
 import type { BoardItemV1, BoardPullRequestV1, BoardTerminalV1, BoardV1 } from '../../src/core/board/board-contract';
-import type { BoardMergeResultV1 } from '../../src/effects/board/acceptance-gate/merge';
+import { runBoardMergeOffThread, type BoardMergeResultV1 } from '../../src/effects/board/acceptance-gate/merge';
 import type { BoardCloseoutV1 } from '../../src/effects/board/closeout';
 import { attentionEngineStatePath, AttentionEngineStateError } from '../../src/effects/board/attention-inbox/attention-engine-state';
 import {
@@ -14,7 +15,17 @@ import {
   ENGINE_MERGE_REFUSAL_RETRY_MS,
   type AttentionEnginePortsV1,
 } from '../../src/effects/board/attention-inbox/attention-engine';
+import { attentionLogPath } from '../../src/effects/board/attention-inbox/attention-watch';
+import { mailboxClientRequestAsync } from '../../src/effects/board/mailbox-client';
+import { startAutopilot } from '../../src/effects/board/seats-dispatch/autopilot-store';
+import { registerRepoHarnessRepo } from '../../src/effects/repo-registry';
+import { MailboxDaemon } from '../helpers/mailbox-service-fixture';
+import {
+  BASE, HEAD as MERGE_HEAD, PR, REPOSITORY, REPOSITORY_ID as MERGE_REPOSITORY_ID, installFakeGh, isMergeMutation, passingScenario,
+} from '../helpers/publication-merge-fake-gh';
+import { initGitRepo, run } from '../helpers/repo-fixture';
 
+const SRC = realpathSync(join(import.meta.dir, '../../src'));
 const REPOSITORY_ID = '1186405141';
 const HEAD = 'a'.repeat(40);
 const T0 = Date.parse('2026-12-20T00:00:00Z');
@@ -48,7 +59,7 @@ function pullRequest(number: number, edit: Partial<BoardPullRequestV1> = {}): Bo
 function board(parent: number, pulls: readonly BoardPullRequestV1[], terminals: readonly BoardTerminalV1[] = []): BoardV1 {
   const items = pulls.map((pr): BoardItemV1 => ({
     number: pr.number + 1000, title: 'item', url: `https://github.com/o/r/issues/${pr.number + 1000}`, state: 'open', labels: [],
-    tier: 'medium', milestone: null, blocked_by: [], claim: { status: 'none' }, claim_status: null, writer_completion: null,
+    tier: 'medium', milestone: null, blocked_by: [], claim: { status: 'none' }, claim_status: { status_kind: 'none' }, writer_completion: null,
     open_questions: { status: 'observed', questions: [] }, pull_requests: [pr.number], merge_hold: { status: 'none' },
   } as unknown as BoardItemV1));
   return {
@@ -56,6 +67,8 @@ function board(parent: number, pulls: readonly BoardPullRequestV1[], terminals: 
     parent: { number: parent, title: 'parent', url: `https://github.com/o/r/issues/${parent}`, state: 'open', labels: [], milestone: null },
     plan: { status: 'absent', truncated: false }, merge_hold: { status: 'none' }, items, pull_requests: pulls,
     execution: { status: 'observed', terminals }, autopilot: { low_tier_skip: true },
+    seat_liveness: { status: 'unavailable', reason: 'unused' }, daily_run: { status: 'unavailable', reason: 'unused' },
+    path_owners: { status: 'unavailable', reason: 'unused' }, tooling: { hc: { status: 'unavailable', reason: 'unused' } },
   } as unknown as BoardV1;
 }
 
@@ -84,7 +97,7 @@ const closeout = (pr: number, outcome: 'removed' | 'kept'): BoardCloseoutV1 => (
 });
 
 /** One call log for every engine that a test creates; a new engine on the same scope is a restarted Supervisor. */
-function harness(mergePr: (pr: number) => BoardMergeResultV1, edit: Partial<AttentionEnginePortsV1> = {}) {
+function harness(mergePr: (pr: number) => BoardMergeResultV1 | Promise<BoardMergeResultV1>, edit: Partial<AttentionEnginePortsV1> = {}) {
   const calls = { merges: [] as number[], posts: [] as string[], unknown: [] as number[], relays: [] as string[], closeouts: [] as number[] };
   const ports: AttentionEnginePortsV1 = {
     isAutopilotActive: () => true,
@@ -185,4 +198,137 @@ test('an invalid state file stops the engine before any act', async () => {
   writeFileSync(attentionEngineStatePath({ env, repositoryId: REPOSITORY_ID, parent: 1 }), '{"protocol":1}');
   await expect(start(env, 1)(board(1, [pullRequest(7)]), attention(), new Date(T0))).rejects.toBeInstanceOf(AttentionEngineStateError);
   expect(calls.merges).toEqual([7]);
+});
+
+async function waitFor(ready: () => boolean, label: string): Promise<void> {
+  const deadline = Date.now() + 15_000;
+  while (!ready()) {
+    if (Date.now() >= deadline) throw new Error(`timed out waiting for ${label}`);
+    await Bun.sleep(10);
+  }
+}
+
+/** Shell function `hold <name>`: report the arrival, then wait at most 20 s for the test to release the call. */
+const holdFunction = (dir: string) => `hold() { : > '${dir}/'$1.arrived; n=0; while [ ! -e '${dir}/'$1.release ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done; }`;
+
+test('the Supervisor answers another repository while the merge provider and the merge comment block', async () => {
+  const home = realpathSync(mkdtempSync('/tmp/rh-merge-io-'));
+  homes.push(home);
+  const repo = join(home, 'repo');
+  mkdirSync(repo);
+  initGitRepo(repo);
+  expect(run('git', ['remote', 'add', 'origin', 'https://github.com/o/r.git'], repo).status).toBe(0);
+  const gh = join(home, 'gh');
+  writeFileSync(gh, `#!/bin/sh
+printf '%s\\n' "$*" >> '${home}/calls'
+${holdFunction(home)}
+case "$*" in
+  *'{owner}/{repo}'*) echo '{"id":${REPOSITORY_ID}}' ;;
+  'api repos/o/r/pulls/7 '*) hold merge; echo 'gh: Bad Gateway (HTTP 502)' >&2; exit 1 ;;
+  'issue comment 7 '*) cat > '${home}/comment-body'; hold comment; echo 'https://github.com/o/r/pull/7#issuecomment-9' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+  writeFileSync(join(home, 'board.json'), JSON.stringify(board(1, [pullRequest(7)])));
+  // The real daemon, scheduler and composition. Only the board read and the terminal host are stubs.
+  const daemon = new MailboxDaemon(home, ['-e', `
+import { readFileSync } from 'node:fs';
+const { runMailboxDaemon } = await import(${JSON.stringify(join(SRC, 'effects/board/mailbox-daemon.ts'))});
+const { supervisorComposition } = await import(${JSON.stringify(join(SRC, 'cli/commands/board/supervisor.ts'))});
+const none = () => ({ status: 'observed', terminals: [] });
+const compose = supervisorComposition({ seatTerminals: none, closeoutTerminals: none }, {});
+await runMailboxDaemon(process.env, {}, {
+  initial: { parent: 1, repo_root: ${JSON.stringify(repo)}, deliver: true, review: false },
+  compose: (...scope) => ({
+    ...compose(...scope),
+    collect: async () => JSON.parse(readFileSync(${JSON.stringify(join(home, 'board.json'))}, 'utf8')),
+    subscribe_events: () => ({ close() {}, done: Promise.resolve() }),
+  }),
+});
+`]);
+  daemon.env.REPO_HARNESS_GH_BIN = gh;
+  registerRepoHarnessRepo(repo, 'manual', { env: daemon.env, requireAdopted: false });
+  startAutopilot({ repo_root: repo, source: 'owner_local' });
+  const request = async (key: string, payload: Record<string, unknown>) => {
+    const response = await mailboxClientRequestAsync(daemon.env, key, payload);
+    if (!response.ok) throw new Error(response.error);
+    return response.result as Record<string, unknown>;
+  };
+  const worker = { repository_id: '42', thread_id: 'issue:5', role: 'worker' };
+  const log = attentionLogPath(Number(REPOSITORY_ID), 1, daemon.env);
+  const mergeActs = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : [])
+    .map(line => JSON.parse(line)).filter(record => record.kind === 'engine' && record.act.action === 'merge').map(record => record.act);
+  try {
+    await daemon.start();
+    await waitFor(() => existsSync(join(home, 'merge.arrived')), `the merge provider call: ${daemon.output}`);
+    const register = async (seat: Record<string, unknown>) =>
+      (await request(daemon.supervisorKey(), { op: 'register_assignment', ...seat })).key as string;
+    const orchestrator = await register({ repository_id: '42', thread_id: 'orchestrator', role: 'orchestrator' });
+    const seat = await register(worker);
+    await request(orchestrator, { op: 'send', message_id: 'm1', recipient: worker, purpose: 'coordinate', body: 'work' });
+    expect(await request(seat, { op: 'acknowledge', message_id: 'm1' })).toMatchObject({ state: 'acknowledged' });
+
+    writeFileSync(join(home, 'merge.release'), '');
+    await waitFor(() => existsSync(join(home, 'comment.arrived')), 'the merge comment');
+    expect((await request(seat, { op: 'list_messages' })).messages).toHaveLength(1);
+    expect(mergeActs()).toEqual([]);
+
+    writeFileSync(join(home, 'comment.release'), '');
+    await waitFor(() => mergeActs().length > 0, `the merge act: ${daemon.output}`);
+  } finally {
+    for (const name of ['merge', 'comment']) writeFileSync(join(home, `${name}.release`), '');
+    await daemon.stop();
+  }
+  expect(mergeActs()).toMatchObject([{ pr: 7, outcome: 'refused', exit_code: 4, comment_url: 'https://github.com/o/r/pull/7#issuecomment-9' }]);
+  expect(readFileSync(join(home, 'comment-body'), 'utf8')).toContain('Merge: exit 4 provider_unavailable');
+  const calls = readFileSync(join(home, 'calls'), 'utf8').trim().split('\n');
+  expect(calls.filter(call => call.startsWith('api repos/o/r/pulls/7'))).toHaveLength(1);
+  expect(calls.filter(call => call.startsWith('issue comment'))).toEqual(['issue comment 7 --repo o/r --body-file -']);
+});
+
+test('a merge worker returns the executor result, and a worker lost after the request leaves an unknown outcome that is not sent again', async () => {
+  const read: BoardV1 = { ...board(1, [pullRequest(PR, { head_sha: MERGE_HEAD, base_sha: BASE })]), repository: REPOSITORY };
+  const runMerge = async (whilePutBlocks: () => void) => {
+    const env = newHome();
+    const dir = env.REPO_HARNESS_HOME!;
+    const fake = installFakeGh(dir, passingScenario());
+    const gh = join(dir, 'gh');
+    writeFileSync(gh, `#!/bin/sh\n${holdFunction(dir)}\ncase "$*" in *'/pulls/${PR}/merge '*) '${fake.bin}' "$@"; hold put ;; *) exec '${fake.bin}' "$@" ;; esac\n`, { mode: 0o755 });
+    const { calls, start } = harness(pr => runBoardMergeOffThread({ repo_root: dir, gh_bin: gh, board: read, repository_id: Number(MERGE_REPOSITORY_ID), pr }));
+    const tick = start(env, 1)(read, attention(), new Date(T0));
+    try {
+      await waitFor(() => existsSync(join(dir, 'put.arrived')), 'the merge request');
+      whilePutBlocks();
+    } finally {
+      writeFileSync(join(dir, 'put.release'), '');
+    }
+    const acts = (await tick).acts.filter(act => act.action === 'merge');
+    await start(env, 1)(read, attention(), new Date(T0 + 10 * ENGINE_MERGE_REFUSAL_RETRY_MS));
+    expect(calls.merges).toEqual([PR]);
+    expect(fake.calls().filter(isMergeMutation)).toHaveLength(1);
+    return { acts, calls };
+  };
+
+  expect((await runMerge(() => {})).acts).toMatchObject([{ outcome: 'merged', exit_code: 0, merge_commit_sha: 'c'.repeat(40) }]);
+
+  const workers: Worker[] = [];
+  const observe = (worker: Worker) => { workers.push(worker); };
+  process.on('worker', observe);
+  try {
+    const lost = await runMerge(() => { void workers[0]!.terminate(); });
+    expect(lost.acts).toMatchObject([{ outcome: 'unknown', exit_code: 5 }]);
+    expect(lost.calls.unknown).toEqual([PR]);
+  } finally {
+    process.off('worker', observe);
+  }
+});
+
+test('the merge worker entry does nothing when it is run as a program', () => {
+  const home = newHome().REPO_HARNESS_HOME!;
+  const gh = join(home, 'gh');
+  writeFileSync(gh, `#!/bin/sh\n: > '${home}/called'\nexit 1\n`, { mode: 0o755 });
+  const direct = Bun.spawnSync([process.execPath, join(SRC, 'effects/board/acceptance-gate/merge-thread.ts')], {
+    cwd: home, env: { PATH: '/usr/bin:/bin', HOME: home, REPO_HARNESS_HOME: home, REPO_HARNESS_GH_BIN: gh },
+  });
+  expect([direct.exitCode, direct.stdout.toString(), existsSync(join(home, 'called'))]).toEqual([0, '', false]);
 });
