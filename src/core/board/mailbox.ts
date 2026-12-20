@@ -5,6 +5,12 @@ export const ROLES: readonly MailboxSeatRole[] = ['worker', 'orchestrator', 'gat
 /** The only mailbox thread id of the orchestrator role. */
 export const ORCHESTRATOR_THREAD_ID = 'orchestrator';
 
+/**
+ * The sender id and sender session of a Supervisor notice. Assignment ids are random UUIDs, so no seat has this id
+ * and a notice never reads as mail from a seat or from the owner.
+ */
+export const MAILBOX_SUPERVISOR_SENDER = 'supervisor';
+
 export interface MailboxAddress {
   readonly repository_id: string;
   readonly thread_id: string;
@@ -35,8 +41,11 @@ export const PURPOSES: readonly MailboxPurpose[] = ['report', 'coordinate', 'rev
 export type MailboxOperation =
   | { readonly kind: 'read' | 'acknowledge'; readonly recipient: MailboxAssignmentRef }
   | { readonly kind: 'send'; readonly recipient: MailboxAssignmentRef; readonly purpose: MailboxPurpose }
-  | { readonly kind: 'supersede_message' | 'inspect_message'; readonly sender: MailboxAssignmentRef }
-  | { readonly kind: 'read_projection'; readonly repository_id: string }
+  /** An observation of the Supervisor program itself. The service offers it in process only; no socket request maps to it. */
+  | { readonly kind: 'send_notice'; readonly repository_id: string; readonly recipient: MailboxAssignmentRef }
+  /** `sender` is null for a Supervisor notice. */
+  | { readonly kind: 'supersede_message' | 'inspect_message'; readonly sender: MailboxAssignmentRef | null }
+  | { readonly kind: 'read_projection' | 'read_execution_slots'; readonly repository_id: string }
   | { readonly kind: 'manage_assignments' | 'manage_delivery' };
 
 export type MailboxAuthorizationError = 'mail_caller_unbound' | 'mail_scope_denied';
@@ -80,6 +89,16 @@ export function authorizeMailboxOperation(authority: MailboxAuthority, operation
         ? null : 'mail_scope_denied';
     case 'read_projection':
       return binding.kind === 'desktop' && binding.repository_ids.includes(operation.repository_id)
+        ? null : 'mail_scope_denied';
+    case 'read_execution_slots':
+      return binding.kind === 'supervisor'
+        || (binding.kind === 'seat' && binding.seat.role === 'orchestrator' && binding.seat.repository_id === operation.repository_id)
+        ? null : 'mail_scope_denied';
+    case 'send_notice':
+      return binding.kind === 'supervisor'
+        && operation.recipient.repository_id === operation.repository_id
+        && (operation.recipient.role === 'orchestrator' || operation.recipient.role === 'worker')
+        && sameAssignment(operation.recipient, currentRecipientAssignment)
         ? null : 'mail_scope_denied';
     case 'send':
       return sameAssignment(operation.recipient, currentRecipientAssignment) && canSendMailboxMessage(binding, operation)

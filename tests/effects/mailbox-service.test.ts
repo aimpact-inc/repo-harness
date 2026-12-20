@@ -11,6 +11,7 @@ import { createInterface } from 'node:readline';
 import { ORCHESTRATOR_THREAD_ID } from '../../src/core/board/mailbox';
 import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
 import { mailboxClientRequest } from '../../src/effects/board/mailbox-client';
+import { MailboxServiceError, startMailboxService, type MailboxServiceOptions, type StartedMailboxService } from '../../src/effects/board/mailbox-service';
 import { MAILBOX_BUSY_TIMEOUT_MS, MAILBOX_SCHEMA_VERSION } from '../../src/effects/board/mailbox-store';
 
 const ROOT = resolve(import.meta.dir, '../..');
@@ -1989,6 +1990,148 @@ describe('mailbox Supervisor wake dispatcher', () => {
     }
     expect(await rpcOk<unknown>(paths.socketPath, supervisor, { op: 'inspect_message', message_id: 'sender-kept' }))
       .toEqual({ exists: true, state: 'queued' });
+  });
+});
+
+/** Runs the service in this process, as the Supervisor does; the caller closes it through `run`. */
+async function withService(
+  daemon: MailboxDaemon,
+  options: MailboxServiceOptions,
+  run: (service: StartedMailboxService) => Promise<void>,
+): Promise<void> {
+  const umask = process.umask();
+  const service = await startMailboxService(daemon.env, options);
+  try {
+    await run(service);
+  } finally {
+    await service.close();
+    process.umask(umask);
+  }
+}
+
+describe('mailbox Supervisor in-process ports', () => {
+  test('a Board notice reaches only the one current seat at its address, with no seat author, and wakes it once', async () => {
+    const daemon = makeDaemon();
+    const fakes = installWakeFakes(daemon);
+    const { paths } = daemon;
+    const options = { wake: { mailDebounceMs: 30 } };
+    const seat = { op: 'register_assignment', repository_id: 'repo', thread_id: 'issue:45', role: 'worker', host: 'claude', hc_address: 't1' };
+    writeHcConfig(fakes.hcConfig, { terminal: terminalConfig(0, 'working') });
+    const text = 'CI red on PR #7';
+    let closed: StartedMailboxService | null = null;
+
+    await withService(daemon, options, async (service) => {
+      closed = service;
+      const supervisor = daemon.supervisorKey();
+      expect(service.sendBoardNotice('repo', 't1', text)).toMatchObject({ status: 'failed', reason: 'mail_recipient_unbound' });
+      const replaced = await rpcOk<Registered>(paths.socketPath, supervisor, { ...seat, session_id: 'old' });
+      const worker = await rpcOk<Registered>(paths.socketPath, supervisor, { ...seat, session_id: 'current' });
+      expect(service.sendBoardNotice('other', 't1', text)).toMatchObject({ status: 'failed', reason: 'mail_recipient_unbound' });
+
+      expect(service.sendBoardNotice('repo', 't1', text)).toEqual({ status: 'sent' });
+      // The busy seat has had no wake yet, so a repeat is the same delivery.
+      expect(service.sendBoardNotice('repo', 't1', text)).toEqual({ status: 'sent' });
+      expect(await rpc(paths.socketPath, replaced.key, { op: 'list_messages' })).toMatchObject({ ok: false, error: 'mail_caller_unbound' });
+      const { messages } = await rpcOk<MessageList>(paths.socketPath, worker.key, { op: 'list_messages' });
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toMatchObject({
+        sender_assignment_id: 'supervisor', purpose: 'report', body: text, state: 'queued',
+        recipient: { assignment_id: worker.assignment.assignment_id },
+      });
+      const message_id = messages[0]!.message_id;
+      for (const op of ['inspect_message', 'supersede_message']) {
+        expect(await rpc(paths.socketPath, worker.key, { op, message_id })).toMatchObject({ ok: false, error: 'mail_scope_denied' });
+      }
+      expect(await rpc(paths.socketPath, supervisor, {
+        op: 'send', message_id: 'forged', recipient: { repository_id: 'repo', thread_id: 'issue:45', role: 'worker' }, purpose: 'report', body: text,
+      })).toMatchObject({ ok: false, error: 'mail_scope_denied' });
+      expect(countHc(fakes.hcLog, 'send')).toBe(0);
+    });
+    expect(closed!.sendBoardNotice('repo', 't1', text)).toMatchObject({ status: 'failed', reason: 'mail_service_closed' });
+    expect(closed!.readExecutionSlots('repo')).toEqual({ status: 'unavailable', reason: 'mail_service_closed' });
+
+    writeHcConfig(fakes.hcConfig, { terminal: terminalConfig(0, 'idle') });
+    await withService(daemon, options, async (service) => {
+      await waitForValue(() => wakeSnapshot(daemon).wakes.some(wake => wake.state === 'sent'));
+      const sends = readLogLines(fakes.hcLog).map(line => JSON.parse(line) as string[]).filter(args => args[0] === 'send');
+      expect(sends.map(args => args.slice(-2))).toEqual([['t1', '[rh-wake]']]);
+      const leased = { status: 'observed', slots: [{ ...wakeSnapshot(daemon).slots[0]!, hc_address: 't1' }] };
+      expect<unknown>(service.readExecutionSlots('repo')).toEqual(leased);
+      expect(service.readExecutionSlots('other')).toEqual({ status: 'observed', slots: [] });
+
+      // The notice had its wake, so a repeat is a new reminder.
+      expect(service.sendBoardNotice('repo', 't1', text)).toEqual({ status: 'sent' });
+      expect(wakeSnapshot(daemon).messages).toHaveLength(2);
+
+      const supervisor = daemon.supervisorKey();
+      const next = await rpcOk<Registered>(paths.socketPath, supervisor, { ...seat, session_id: 'next', hc_address: 't2' });
+      expect<unknown>(service.readExecutionSlots('repo')).toEqual(leased);
+      const list = { op: 'list_execution_slots', repository_id: 'repo' };
+      const orchestratorSeat = { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' } as const;
+      const retired = await register(paths.socketPath, supervisor, { ...orchestratorSeat, session_id: 'retired' });
+      const orchestrator = await register(paths.socketPath, supervisor, { ...orchestratorSeat, session_id: 'bound' });
+      for (const key of [supervisor, orchestrator.key]) {
+        expect(await rpc(paths.socketPath, key, list)).toEqual({ id: 1, ok: true, result: { slots: leased.slots } });
+      }
+      expect(await rpc(paths.socketPath, orchestrator.key, { ...list, repository_id: 'other' })).toMatchObject({ ok: false, error: 'mail_scope_denied' });
+      expect(await rpc(paths.socketPath, next.key, list)).toMatchObject({ ok: false, error: 'mail_scope_denied' });
+      expect(await rpc(paths.socketPath, retired.key, list)).toMatchObject({ ok: false, error: 'mail_caller_unbound' });
+      await rpcOk(paths.socketPath, supervisor, { ...seat, thread_id: 'issue:46', session_id: 'second', hc_address: 't2' });
+      expect(service.sendBoardNotice('repo', 't2', text)).toMatchObject({ status: 'failed', reason: 'mail_recipient_ambiguous' });
+    });
+  });
+
+  test('watch_attention runs once for a Supervisor connection and ends with that connection', async () => {
+    const daemon = makeDaemon();
+    const { paths } = daemon;
+    const signals: AbortSignal[] = [];
+    const request = { id: 3, op: 'watch_attention', repository_id: '100', parent: 9, mode: 'hold' };
+    const watchAttention: NonNullable<MailboxServiceOptions['watchAttention']> = async (received, signal, readExecutionSlots) => {
+      if (received.mode === 'finish') return;
+      if (received.mode === 'refuse') throw new MailboxServiceError('mail_scope_denied');
+      if (received.mode === 'crash') throw new Error('private detail');
+      expect(received).toEqual(request);
+      expect(readExecutionSlots('100')).toEqual({ status: 'observed', slots: [] });
+      signals.push(signal);
+      // The second watch ignores its signal.
+      if (signals.length === 2) await new Promise<never>(() => {});
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+    };
+    const open = async () => {
+      const connection = await openConnection(paths.socketPath);
+      connection.socket.write(`${JSON.stringify({ op: 'authenticate', key: daemon.supervisorKey() })}\n`);
+      expect(await readResponse(connection.lines)).toEqual({ ok: true });
+      connection.socket.write(`${JSON.stringify(request)}\n`);
+      return connection;
+    };
+    await withService(daemon, { watchAttention }, async (service) => {
+      const worker = await register(paths.socketPath, daemon.supervisorKey(), {
+        repository_id: '100', thread_id: 'issue:45', role: 'worker', session_id: 'worker',
+      });
+      expect(await rpc(paths.socketPath, worker.key, request)).toEqual({ id: 3, ok: false, error: 'mail_scope_denied' });
+      const call = (mode: string) => rpc(paths.socketPath, daemon.supervisorKey(), { op: 'watch_attention', mode });
+      expect(await call('finish')).toEqual({ id: 1, ok: true, result: null });
+      expect(await call('refuse')).toEqual({ id: 1, ok: false, error: 'mail_scope_denied' });
+      expect(await call('crash')).toEqual({ id: 1, ok: false, error: 'mail_service_error' });
+
+      const first = await open();
+      first.socket.write(`${JSON.stringify({ ...request, id: 4 })}\n`);
+      expect(await readResponse(first.lines)).toEqual({ id: 4, ok: false, error: 'mail_request_invalid' });
+      expect(signals.map(signal => signal.aborted)).toEqual([false]);
+      first.close();
+      await waitForValue(() => signals[0]!.aborted);
+
+      const second = await open();
+      await waitForValue(() => signals.length === 2);
+      const closing = service.close();
+      expect(signals[1]!.aborted).toBe(true);
+      second.close();
+      await closing;
+      expect(signals[1]!.aborted).toBe(true);
+    });
+    await withService(daemon, {}, async () => {
+      expect(await rpc(paths.socketPath, daemon.supervisorKey(), request)).toMatchObject({ ok: false, error: 'mail_request_invalid' });
+    });
   });
 });
 
