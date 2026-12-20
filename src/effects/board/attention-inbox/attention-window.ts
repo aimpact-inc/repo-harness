@@ -29,7 +29,18 @@ function reviewCollectMessage(line: ReviewCollectLine): string {
   }
 }
 
-export const sleepFor = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, Math.max(0, ms)));
+export function sleepFor(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise(resolve => {
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, Math.max(0, ms));
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
 
 const SEAT_WAKE_EVENTS: ReadonlySet<string> = new Set(['status', 'turn', 'exited', 'finished', 'removed']);
 
@@ -75,13 +86,17 @@ export function sleepUntilHcEventOrDeadline(options: SleepUntilHcEventOptions): 
     let stream: HcEventStream | null = null;
     let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
     let tickTimer: ReturnType<typeof setTimeout> | null = null;
+    let activeTick: Promise<'check' | void> | undefined;
     let snapshotSeq = -1;
     const seatTerminals = new Set<string>();
 
     const finish = (reason: AttentionWaitWakeReason): void => {
       if (settled) return;
       cleanup();
-      resolve(reason);
+      // A wake can race a locked publication. Drain it before another window starts or the slot owner closes.
+      // The wake already settled this window, so a late tick rejection keeps its reason.
+      const drained = (): AttentionWaitWakeReason => signal?.aborted ? 'aborted' : reason;
+      resolve(activeTick === undefined ? reason : activeTick.then(drained, drained));
     };
 
     const onAbort = (): void => finish('aborted');
@@ -111,7 +126,9 @@ export function sleepUntilHcEventOrDeadline(options: SleepUntilHcEventOptions): 
         tickTimer = null;
         if (settled || now().getTime() >= end) return;
         try {
-          const wake = await tick();
+          activeTick = Promise.resolve().then(tick);
+          const wake = await activeTick;
+          activeTick = undefined;
           if (wake === 'check') finish(wake);
           else scheduleTick();
         } catch (error) {
@@ -187,6 +204,7 @@ export async function sleepThroughWindow(
   sleep: (ms: number) => Promise<void>,
   reviewIntervalMs: number,
   tick?: AttentionWindowTick,
+  signal?: AbortSignal,
 ): Promise<'check' | 'deadline'> {
   if (tick === undefined) {
     await sleep(Math.max(0, end - now().getTime()));
@@ -194,6 +212,7 @@ export async function sleepThroughWindow(
   }
   for (let current = now().getTime(); current < end; current = now().getTime()) {
     await sleep(Math.min(reviewIntervalMs, end - current));
+    if (signal?.aborted) break;
     const after = now().getTime();
     if (after <= current) break;
     if (after < end && await tick() === 'check') return 'check';
@@ -223,16 +242,17 @@ export function waitForAttentionWindow(input: {
       signal: input.signal,
     });
   }
-  return sleepThroughWindow(input.end, input.now, input.sleep ?? sleepFor, input.reviewIntervalMs, input.tick)
+  return sleepThroughWindow(input.end, input.now, input.sleep ?? sleepFor, input.reviewIntervalMs, input.tick, input.signal)
     .then(wake => (input.signal?.aborted ? 'aborted' : wake));
 }
 
-export function notifyReviewReceipts(input: AttentionWindowInput, tick: ReturnType<NonNullable<AttentionWindowInput['review_collect']>>, log: (record: Record<string, unknown>) => void): void {
-  for (const line of tick.lines) {
+export async function notifyReviewReceipts(input: AttentionWindowInput, tick: ReturnType<NonNullable<AttentionWindowInput['review_collect']>>, log: (record: Record<string, unknown>) => void): Promise<void> {
+  for await (const line of tick.lines) {
     log({ kind: 'review_collect', line });
+    if (input.signal?.aborted) return;
     const text = `[rh-attention] #${input.parent} P1 review: PR #${line.pr} ${line.seat} ${reviewCollectMessage(line)}`;
     for (const terminal of tick.orchestrators) {
-      const result = input.host.send(terminal, text);
+      const result = input.host.send(terminal, text, 'orchestrator');
       log({ kind: 'send', route: 'orchestrator', terminal, rules: ['review'],
         outcome: result.status === 'sent' ? 'sent' : 'send_failed', detail: result.status === 'sent' ? null : result.detail });
     }
@@ -287,7 +307,7 @@ export async function deliverAttentionWindow(input: {
   readonly host: AttentionWindowInput['host'];
   readonly board: BoardV1;
   readonly plan: ReturnType<typeof planAttentionDeliveries>;
-  readonly next: Map<string, Map<string, AttentionSentEntryV1>>;
+  readonly next: Map<string, ReadonlyMap<string, AttentionSentEntryV1>>;
   readonly now: () => Date;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly subscribeEvents?: AttentionEventSubscriber;
@@ -313,7 +333,7 @@ export async function deliverAttentionWindow(input: {
   };
   const send = (delivery: AttentionDeliveryV1) => {
     markAttempted(delivery);
-    const sent = input.host.send(delivery.terminal, delivery.text);
+    const sent = input.host.send(delivery.terminal, delivery.text, delivery.route);
     if (sent.status === 'sent') {
       record(delivery, 'sent');
       const enginePriority = engineDeliveryPriority.get(delivery);
@@ -331,7 +351,7 @@ export async function deliverAttentionWindow(input: {
       }
     } else record(delivery, 'send_failed', sent.detail);
   };
-  // The review message takes the delivery path of a finding: a blocked orchestrator gets `hc wait`, a working one the window end.
+  // Review messages use the same blocked and working seat timing as findings.
   // A review start or refusal is housekeeping: the entry carries P3, the priority of the A8 and A9 rules.
   // The message is one entry whatever the number of starts: its lines join with ` · `, not the `; ` of a finding entry.
   const reviewDeliveries: AttentionDeliveryV1[] = [];
@@ -370,7 +390,9 @@ export async function deliverAttentionWindow(input: {
   const stillBlocked: AttentionDeliveryV1[] = [];
   for (const delivery of deliveries.filter(entry => entry.timing === 'after_wait')) {
     const seconds = Math.floor((end - now().getTime()) / 1000);
-    if (seconds < 1) {
+    // The Supervisor subscribes to seat transitions. A synchronous hc wait here
+    // would block mailbox requests and all other parents until the deadline.
+    if (subscribeEvents !== undefined || seconds < 1) {
       stillBlocked.push(delivery);
       continue;
     }

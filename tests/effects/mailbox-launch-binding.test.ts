@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -11,10 +11,15 @@ import { SEAT_MAILBOX_KEY_ENV } from '../../src/core/board/seats-dispatch/seat-r
 import { selfLabelingArgv } from '../../src/cli/commands/seats-labels';
 import { mailboxClientRequest } from '../../src/effects/board/mailbox-client';
 import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
+import { effectiveSeatLaunch } from '../../src/cli/commands/seats-launch';
+import { SEAT_SANDBOX_ENV } from '../../src/core/security/seat-sandbox';
+import { ensureSupervisor } from '../../src/effects/board/supervisor-start';
+import { processExists } from '../../src/effects/process-group-termination';
+import { exclusiveDirectoryLockOwnerLiveness } from '../../src/effects/locking/exclusive-directory-lock';
 import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
+import { MailboxDaemon, mailboxFixtureEnv, mailboxServiceOwner, removeLaunchHomes } from '../helpers/mailbox-service-fixture';
 
 const ROOT = realpathSync(join(import.meta.dir, '../..'));
-const DAEMON_SCRIPT = join(ROOT, 'src/effects/board/mailbox-daemon.ts');
 // The real daemon, service and store without the automatic wake dispatcher, so the Supervisor client is the only wake writer.
 const MANUAL_WAKE_DAEMON = `
 import { mock } from 'bun:test';
@@ -22,70 +27,12 @@ let isolated = false;
 mock.module(${JSON.stringify(join(ROOT, 'src/effects/board/mailbox-wake-dispatcher.ts'))}, () => ({
   startMailboxWakeDispatcher() { isolated = true; return { notify() {}, close() {} }; },
 }));
-const { runMailboxDaemon } = await import(${JSON.stringify(DAEMON_SCRIPT)});
+const { runMailboxDaemon } = await import(${JSON.stringify(join(ROOT, 'src/effects/board/mailbox-daemon.ts'))});
 await runMailboxDaemon(process.env);
 if (!isolated) throw new Error('automatic wake dispatcher is not isolated');
 `;
 const CLI = join(ROOT, 'src/cli/index.ts');
 const HOOK_ENTRY = join(ROOT, 'src/cli/hook-entry.ts');
-
-function baseEnv(home: string): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, REPO_HARNESS_HOME: join(home, '.repo-harness') };
-  delete env[SEAT_MAILBOX_KEY_ENV];
-  return env;
-}
-
-class MailboxDaemon {
-  readonly home: string;
-  readonly env: NodeJS.ProcessEnv;
-  private readonly argv: readonly string[];
-  private child: ChildProcess | null = null;
-  output = '';
-
-  constructor(home: string, argv: readonly string[]) {
-    this.home = home;
-    this.argv = argv;
-    this.env = baseEnv(home);
-  }
-
-  get paths() {
-    return mailboxServicePaths(this.env);
-  }
-
-  supervisorKey(): string {
-    return readFileSync(this.paths.supervisorKeyPath, 'utf8').trim();
-  }
-
-  async start(): Promise<void> {
-    const child = spawn(process.execPath, this.argv, { env: this.env, stdio: ['ignore', 'pipe', 'pipe'] });
-    this.child = child;
-    child.stdout?.setEncoding('utf8');
-    child.stderr?.setEncoding('utf8');
-    child.stdout?.on('data', (chunk: string) => { this.output += chunk; });
-    child.stderr?.on('data', (chunk: string) => { this.output += chunk; });
-    const deadline = Date.now() + 5_000;
-    while (Date.now() < deadline) {
-      if (child.exitCode !== null) throw new Error(`mailbox daemon exited with ${child.exitCode}: ${this.output}`);
-      if (existsSync(this.paths.socketPath)) {
-        const probe = spawnSync(process.execPath, ['-e', `require('node:net').connect(${JSON.stringify(this.paths.socketPath)}).on('connect', function () { process.exit(0); }).on('error', function () { process.exit(1); })`]);
-        if (probe.status === 0) return;
-      }
-      await Bun.sleep(20);
-    }
-    throw new Error('mailbox daemon did not start');
-  }
-
-  async stop(): Promise<void> {
-    const child = this.child;
-    this.child = null;
-    if (child === null || child.exitCode !== null) return;
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(() => child.kill('SIGKILL'), 3_000);
-      child.once('close', () => { clearTimeout(timer); resolve(); });
-      child.kill('SIGTERM');
-    });
-  }
-}
 
 const temporary: string[] = [];
 const daemons: MailboxDaemon[] = [];
@@ -96,21 +43,15 @@ function makeHome(): string {
   return home;
 }
 
-function makeDaemon(argv: readonly string[] = [DAEMON_SCRIPT]): MailboxDaemon {
-  const home = makeHome();
-  const daemon = new MailboxDaemon(home, argv);
-  const bin = join(home, 'daemon-bin');
-  mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, 'codex'), `#!${process.execPath}\nprocess.exit(0);\n`, { mode: 0o755 });
-  chmodSync(join(bin, 'codex'), 0o755);
-  daemon.env.PATH = `${bin}:${process.env.PATH ?? ''}`;
+function makeDaemon(argv?: readonly string[]): MailboxDaemon {
+  const daemon = new MailboxDaemon(makeHome(), argv);
   daemons.push(daemon);
   return daemon;
 }
 
 afterEach(async () => {
   for (const daemon of daemons.splice(0)) await daemon.stop();
-  for (const path of temporary.splice(0)) rmSync(path, { recursive: true, force: true });
+  removeLaunchHomes(temporary.splice(0));
 });
 
 function installFakeHc(home: string): { readonly bin: string; readonly log: string } {
@@ -133,7 +74,7 @@ fs.writeSync(1, JSON.stringify({ address, state: 'live', turn: 0, labels }) + '\
 
 function wrapperEnv(home: string, bin: string, keyOut: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   return {
-    ...baseEnv(home),
+    ...mailboxFixtureEnv(home),
     HOME: home,
     REPO_HARNESS_HOME: join(home, '.repo-harness'),
     HC_TERMINAL_ID: 't1',
@@ -173,7 +114,7 @@ function prepareRepoLaunchEnv(home: string, bin: string): { readonly repo: strin
   return {
     repo,
     env: {
-      ...baseEnv(home),
+      ...mailboxFixtureEnv(home),
       HOME: home,
       REPO_HARNESS_HOME: join(home, '.repo-harness'),
       PATH: `${bin}:${process.env.PATH ?? ''}`,
@@ -198,7 +139,7 @@ function prepareHookRepo(home: string): string {
 
 function hookEnvironment(home: string, repo: string, repository: string, key: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   return {
-    ...baseEnv(home),
+    ...mailboxFixtureEnv(home),
     HOME: home,
     REPO_HARNESS_HOME: join(home, '.repo-harness'),
     HOOK_REPO_ROOT: repo,
@@ -312,35 +253,106 @@ describe('seat launch mailbox binding', () => {
     }
   });
 
-  test('without a key file a launch is silent; a stale key file reports once that the mailbox does not answer', async () => {
+  test('without a running service the wrapper refuses the seat and starts no service', () => {
     const home = makeHome();
     const { bin } = installFakeHc(home);
     const keyOut = join(home, 'key.out');
     const inherited = 'inherited-key-from-another-seat';
     const env = wrapperEnv(home, bin, keyOut, { [SEAT_MAILBOX_KEY_ENV]: inherited });
-    const first = launchWrapper('worker', { repositoryId: '123', issue: '45' }, env, agentArgs());
-    expect(first.status, first.stderr).toBe(0);
-    expect(first.stdout).toBe('agent-ran\n');
-    expect(readFileSync(keyOut, 'utf8')).toBe('');
-    expect(first.stderr).toBe('');
-    expect(first.stderr).not.toContain(inherited);
+    const refused = (seat: 'worker' | 'orchestrator', issue?: string) => {
+      const result = launchWrapper(seat, { repositoryId: '123', issue }, env, agentArgs());
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe('');
+      expect(existsSync(keyOut)).toBe(false);
+      expect(JSON.parse(result.stderr)).toMatchObject({ ok: false, error: 'seat_mailbox_binding_failed' });
+      expect(result.stderr).not.toContain(inherited);
+      return result.stderr;
+    };
+    refused('worker', '45');
+    refused('orchestrator');
+    expect(existsSync(join(home, '.repo-harness', 'mailbox'))).toBe(false);
 
     mkdirSync(join(home, '.repo-harness', 'mailbox'), { recursive: true });
     writeFileSync(join(home, '.repo-harness', 'mailbox', 'supervisor.key'), 'stale-key\n', { mode: 0o600 });
-    const stale = launchWrapper('worker', { repositoryId: '123', issue: '45' }, env, agentArgs());
-    expect(stale.status, stale.stderr).toBe(0);
-    expect(stale.stdout).toBe('agent-ran\n');
+    const stale = refused('worker', '45');
+    expect(stale).toContain('mailbox_daemon_unavailable');
+    expect(stale).not.toContain('stale-key');
+    expect(mailboxServiceOwner(join(home, '.repo-harness'))).toBeNull();
+
+    // A worker without an issue or PR has no mailbox address, so it still starts without a binding.
+    const unaddressed = launchWrapper('worker', { repositoryId: '123' }, env, agentArgs());
+    expect(unaddressed.status, unaddressed.stderr).toBe(0);
     expect(readFileSync(keyOut, 'utf8')).toBe('');
-    expect((stale.stderr.match(/mailbox service is not running/g) ?? []).length).toBe(1);
-    expect(stale.stderr).not.toContain('stale-key');
-    expect(stale.stderr).not.toContain(inherited);
+  });
+
+  test('a live launch from an unbound shell starts one service and mounts its socket; argv and seat contexts start none', async () => {
+    const home = makeHome();
+    const { bin } = installFakeHc(home);
+    const { repo, env } = prepareRepoLaunchEnv(home, bin);
+    const socket = join(home, '.repo-harness', 'mailbox', 'm.sock');
+    const launch = (issue: string, from: NodeJS.ProcessEnv, checkAvailability: boolean) =>
+      effectiveSeatLaunch('worker', { repositoryId: '123', issue }, from, repo, {
+        platform: 'linux', checkAvailability, terminal: 'existing', providerUnavailable: message => new Error(message),
+        preflight: {
+          probes: [{ id: 'claude', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'opus', disabled: false }] }],
+          quota: {
+            claude: { state: 'normal', remaining: 80, mode: 'normal' }, chatgpt: { state: 'normal', remaining: 80, mode: 'normal', credits: 'off' },
+            agy_gemini: { state: 'unknown', remaining: null }, agy_other: { state: 'unknown', remaining: null },
+            google_ai_ultra: { state: 'unknown', remaining: null }, gemini_app: { state: 'unknown', remaining: null },
+          },
+        },
+      });
+    writeFileSync(join(bin, 'claude'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    const printed = await launch('45', env, false);
+    expect(printed.launch.argv).not.toContain(socket);
+    const printedRun = spawnSync(printed.launch.argv[0]!, printed.launch.argv.slice(1), { env: env, cwd: repo, encoding: 'utf8' });
+    expect([printedRun.status, JSON.parse(printedRun.stderr).error]).toEqual([1, 'seat_mailbox_unavailable']);
+    for (const bound of [{ [SEAT_SANDBOX_ENV]: 'linux' }, { REPO_HARNESS_SEAT: 'orchestrator' }]) {
+      await expect(launch('45', { ...env, ...bound }, true)).rejects.toMatchObject({ code: 'seat_mailbox_unavailable' });
+    }
+    expect(mailboxServiceOwner(join(home, '.repo-harness'))).toBeNull();
+
+    const { launch: { argv } } = await launch('45', env, true);
+    const owner = mailboxServiceOwner(join(home, '.repo-harness'))!;
+    expect(exclusiveDirectoryLockOwnerLiveness(owner)).toBe('live');
+    const mount = argv.indexOf(socket);
+    expect(argv.slice(mount - 1, mount + 2)).toEqual(['--bind', socket, socket]);
+    expect(argv.join(' ')).not.toContain(readFileSync(mailboxServicePaths(env).supervisorKeyPath, 'utf8').trim());
+
+    // A seat reuses the running service, and the wrapper then binds against it.
+    await launch('47', { ...env, REPO_HARNESS_SEAT: 'orchestrator' }, true);
+    expect(mailboxServiceOwner(join(home, '.repo-harness'))?.pid).toBe(owner.pid);
+    const keyOut = join(home, 'key.out');
+    const bound = launchWrapper('worker', { repositoryId: '123', issue: '45' }, wrapperEnv(home, bin, keyOut), agentArgs());
+    expect(bound.status, bound.stderr).toBe(0);
+    expect(mailboxClientRequest(env, readFileSync(keyOut, 'utf8'), { op: 'caller_assignment' }))
+      .toEqual({ ok: true, result: { repository_id: '123', thread_id: 'issue:45', role: 'worker' } });
+  });
+
+  test('a service that never becomes ready is stopped, and it gets no launcher secret or seat identity', async () => {
+    const home = makeHome();
+    const record = join(home, 'service.json');
+    const script = join(home, 'service.ts');
+    writeFileSync(script, `require('node:fs').writeFileSync(${JSON.stringify(record)}, JSON.stringify({ pid: process.pid, cwd: process.cwd(), args: process.argv.slice(2), env: process.env }));
+setInterval(() => {}, 1000);
+`);
+    const env = { ...mailboxFixtureEnv(home), GH_TOKEN: 'launcher-secret', HTTPS_PROXY: 'http://user:launcher-secret@proxy.invalid', HC_TERMINAL_ID: 't1', CODEX_HOME: join(home, 'codex') };
+    await expect(ensureSupervisor(env, { cliArgv: [process.execPath, script], timeoutMs: 2_000 })).rejects.toMatchObject({ code: 'supervisor_start_failed' });
+    const service = JSON.parse(readFileSync(record, 'utf8')) as { pid: number; cwd: string; args: string[]; env: Record<string, string> };
+    expect(service).toMatchObject({ cwd: join(home, '.repo-harness'), args: ['board', 'supervisor'], env: { REPO_HARNESS_HOME: join(home, '.repo-harness'), CODEX_HOME: env.CODEX_HOME } });
+    expect(JSON.stringify(service.env)).not.toContain('launcher-secret');
+    expect(service.env.HC_TERMINAL_ID).toBeUndefined();
+    const deadline = Date.now() + 5_000;
+    while (processExists(service.pid) && Date.now() < deadline) await Bun.sleep(20);
+    expect(processExists(service.pid)).toBe(false);
   });
 
   test('an in-place clear keeps the binding key and queued mail under the new session id', async () => {
     const daemon = makeDaemon(['-e', MANUAL_WAKE_DAEMON]);
     await daemon.start();
     const home = daemon.home;
-    const env = baseEnv(home);
+    const env = mailboxFixtureEnv(home);
     const repository = String(9_460_000_000 + process.pid);
     const worker = registerWorkerForHook(env, daemon.supervisorKey(), repository);
     const orchestrator = mailboxClientRequest(env, daemon.supervisorKey(), {
@@ -375,7 +387,7 @@ describe('seat launch mailbox binding', () => {
     const daemon = makeDaemon();
     await daemon.start();
     const home = daemon.home;
-    const env = baseEnv(home);
+    const env = mailboxFixtureEnv(home);
     const repository = String(9_465_000_000 + process.pid);
     const worker = registerWorkerForHook(env, daemon.supervisorKey(), repository);
     const repo = prepareHookRepo(home);
@@ -401,7 +413,7 @@ describe('seat launch mailbox binding', () => {
     await daemon.start();
     const home = daemon.home;
     const { bin } = installFakeHc(home);
-    const env = baseEnv(home);
+    const env = mailboxFixtureEnv(home);
     const seats = ['gatekeeper', 'gatekeeper-light', 'reviewer'] as const;
     const keys: string[] = [];
     for (const seat of seats) {
@@ -436,7 +448,7 @@ describe('seat launch mailbox binding', () => {
     await daemon.start();
     const home = daemon.home;
     const { bin } = installFakeHc(home);
-    const env = baseEnv(home);
+    const env = mailboxFixtureEnv(home);
     const launch = (qualifier: string, keyOut: string) =>
       launchWrapper('worker', { repositoryId: '123', issue: '45', qualifier }, wrapperEnv(home, bin, keyOut), agentArgs());
     const docsKeyOut = join(home, 'key-docs-1.out');
@@ -515,7 +527,7 @@ describe('seat launch mailbox binding', () => {
     }
   });
 
-  test('another registration error is visible and does not stop the seat either', async () => {
+  test('another registration error is visible and starts no seat', async () => {
     const daemon = makeDaemon();
     await daemon.start();
     const home = daemon.home;
@@ -525,10 +537,10 @@ describe('seat launch mailbox binding', () => {
     const keyOut = join(home, 'key.out');
     const env = wrapperEnv(home, bin, keyOut);
     const result = launchWrapper('worker', { repositoryId: '123', issue: '45' }, env, agentArgs());
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toBe('agent-ran\n');
-    expect(readFileSync(keyOut, 'utf8')).toBe('');
-    expect(result.stderr).toContain('mailbox registration failed: mail_caller_unbound');
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(existsSync(keyOut)).toBe(false);
+    expect(result.stderr).toContain('mail_caller_unbound');
     expect(result.stderr).not.toContain(wrongKey);
   });
 
@@ -536,7 +548,7 @@ describe('seat launch mailbox binding', () => {
     const daemon = makeDaemon();
     await daemon.start();
     const home = daemon.home;
-    const env = baseEnv(home);
+    const env = mailboxFixtureEnv(home);
     const repository = String(9_450_000_000 + process.pid);
     const registered = mailboxClientRequest(env, daemon.supervisorKey(), {
       op: 'register_assignment', repository_id: repository, thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator',

@@ -1,6 +1,6 @@
 import { ADVISOR_SEAT } from '../../../core/board/seats-dispatch/advisor-seat';
 import { STALLED_WORKING_MS } from '../../../core/board/attention-constants';
-import { isA22ObservedSeat } from '../../../core/board/seats-dispatch/desk';
+import { isA22ObservedSeat, type SeatBusyInput } from '../../../core/board/seats-dispatch/desk';
 import { seatTerminal } from '../../../core/board/board-snapshot/board';
 import { type BoardExecutionV1, type BoardHostPortsV1, type BoardSeatLivenessV1, type BoardSeatTerminalInputV1, type BoardSeatTerminalReadV1, type BoardToolingV1 } from '../../../core/board/board-contract';
 import { isResetSeat } from '../../../core/board/seats-dispatch/seat-reset';
@@ -92,17 +92,20 @@ export function execution(
 
 /** The screen lines that a liveness probe reads. */
 const SEAT_SCREEN_LINES = 40;
-/** Probe working seats past the bound and monitored seats (including orchestrator and advisor) with no reported status. Read the process table once. */
+/**
+ * Probe working seats past the bound and monitored seats (including orchestrator and advisor) with no reported status or
+ * with a held execution slot behind a `done` or `idle` status. Read the process table once.
+ */
 function seatLiveness(
   host: BoardHostPortsV1,
   repositoryId: number,
-  terminals: readonly BoardSeatTerminalReadV1[],
+  terminals: readonly (BoardSeatTerminalReadV1 & SeatBusyInput)[],
   now: number,
   seatScreenHash: (text: string) => string,
 ): BoardSeatLivenessV1 {
-  const candidates = terminals.filter(({ state, status, status_ms, labels }) => {
+  const candidates = terminals.filter(({ state, status, status_ms, execution_slot, labels }) => {
     if (state !== 'live' || labels.seat === undefined) return false;
-    if (status === null) return isA22ObservedSeat(labels.seat);
+    if (status === null || (execution_slot === 'held' && (status === 'done' || status === 'idle'))) return isA22ObservedSeat(labels.seat);
     return status === 'working' && status_ms !== null && now - status_ms > STALLED_WORKING_MS;
   });
   if (candidates.length === 0) return { status: 'observed', probes: [] };
@@ -124,7 +127,8 @@ function seatLiveness(
         : readStageSeatTranscriptBytes(repositoryId, terminal.labels.seat);
       return [Object.freeze({
         address: terminal.address,
-        status_ms: terminal.status === null ? null : terminal.status_ms,
+        // `status_ms` of a lease holder is the end of its last turn, so A22 measures from its first probe.
+        status_ms: terminal.status === 'working' ? terminal.status_ms : null,
         turn: terminal.turn,
         children,
         screen_hash: usable ? seatScreenHash(screen.text) : null,

@@ -215,7 +215,7 @@ Why: <reason and evidence>
 Applies to: #<a>, #<b>
 ```
 
-For a trigger challenge (`orchestrator.md` §8), post the decision on the PR first, then send via `hc send`:
+For a trigger challenge (`orchestrator.md` §8), post the decision on the PR first, then send the challenge text with `rh mail send --repository-id <repository_id> --thread-id pr:<pr>:<seat> --role gatekeeper --purpose coordinate --body '<text>'` (`<seat>` is `gatekeeper` or `reviewer`):
 
 ```text
 Challenge for <ids>: <sentence>. Write the trigger again for a default environment, or rate the finding by the bar. Reply with the full receipt after RECEIPT-JSON.
@@ -429,7 +429,7 @@ Rounds: review rounds follow acceptor.md §2.2 (up to 3, round 3 is a focused fi
 Stop: <unlisted I1/I2/high-risk path, another worker's active files, genuine contract ambiguity, release>
 Worktree: /tmp/<repo>-wt-<issue>-<slug> on <type>/<issue>-<slug> from origin/main
 Model: <model>
-Report: DONE <PR> <head> or BLOCKED <one question> to <coordinator channel>
+Report: rh mail send --repository-id <repository_id> --role orchestrator --purpose report --body 'DONE <PR> <head>' (omit --thread-id); questions: rh ask "<question>" --boundary <kind> --issue <n> (owner-only boundaries stay with the owner in the orchestrator pane)
 Authority: implement, push the PR branch as soon as checks pass, open the PR, run your own fix rounds. No merge, no deletion outside the issue, no credentials.
 ```
 

@@ -13,6 +13,7 @@ import { AGY_READONLY_COMMAND_PREFIXES, AGY_WORKER_COMMAND_PREFIXES, agySeatComm
 import { seatPaneName, seatTabName } from "../../src/core/board/seats-dispatch/seat-pane-name";
 import { migrateSeatsConfiguration } from "../../src/effects/board/seats-dispatch/seats-migration";
 import { effectiveSeatLaunch } from "../../src/cli/commands/seats-launch";
+import { mailboxServicePaths } from "../../src/effects/board/mailbox-paths";
 import { takeSeatMailboxKey } from "../../src/effects/seat-mailbox-key";
 import { recordWorktree } from "../../src/effects/git/worktree-record";
 import { SEAT_SANDBOX_SBPL_HEADER } from "../../src/effects/runtime/seat-sandbox";
@@ -42,6 +43,7 @@ import { openHostConfigGate } from "../../src/effects/host-config/gate";
 import { observeEntryIdentity } from "../../src/effects/host-config/whole-path";
 import { seedGlobalPackageFixture } from "../helpers/install-ownership";
 import { agyCatalogScript, type AgyCatalogFixture } from "../helpers/agy-cli-fixture";
+import { removeLaunchHomes, startLaunchedMailboxService } from "../helpers/mailbox-service-fixture";
 
 const CLI = join(import.meta.dir, "..", "..", "src/cli/index.ts");
 const HOOK_ENTRY = join(import.meta.dir, "..", "..", "src/cli/hook-entry.ts");
@@ -106,7 +108,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     chmodSync(join(home, '.quota-bin', 'codex'), 0o755);
     fn(home);
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    removeLaunchHomes([home]);
   }
 }
 
@@ -560,7 +562,8 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
       const write = runHandoff(command);
       expect(write.status, write.stderr).toBe(0);
       expect(readFileSync(handoff, "utf8")).toBe(body);
-      expect(write.stdout).toBe(`RESET-REQUEST ${handoff} ${createHash("sha256").update(body).digest("hex")}\n`);
+      const receipt = seat === "advisor" ? "RESET-REQUEST" : "HANDOFF-WRITTEN";
+      expect(write.stdout).toBe(`${receipt} ${handoff} ${createHash("sha256").update(body).digest("hex")}\n`);
       expect(readFileSync(request, "utf8")).toBe(recorded);
     } finally {
       rmSync(dirname(dirname(handoff)), { recursive: true, force: true });
@@ -773,7 +776,9 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     expect(worker.brief).not.toContain("Do not edit files.");
     expect(worker.brief).not.toContain("Do not write to GitHub.");
     expect(worker.brief).toContain("Never read auth or credential files.");
-    expect(worker.brief).toContain("Report completion or a blocker to the orchestrator with shell `hc send` (find the orchestrator terminal with `hc ls` if needed). Do not call the native `send_message` tool; run `hc send` through `run_command`.");
+    expect(worker.brief).toContain("Report completion or a blocker to the orchestrator with shell `rh mail send --repository-id '1186405141' --role orchestrator --purpose report --body '<message>'`. Use `--role orchestrator` with no thread argument. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command. If the send fails, keep its error output and the report evidence visible; do not fall back to a pane message. Do not call the native `send_message` tool; run `rh mail send` through `run_command`.");
+    expect(worker.brief).not.toContain("hc send");
+    expect(worker.brief).not.toContain("--thread-id");
     expect(worker.brief).toContain("Before push or handoff, run the required local checks once in your own worktree: for code without declared checks, use the project typecheck, build, and affected tests where available; for prose only, check the changed documents. Leave full suites and repository-declared host-sensitive checks to CI unless required locally. Report actual commands, outcomes, and gaps.");
     expect(worker.brief).not.toContain("When Stop requests a handoff");
     const parsedSettings = JSON.parse(worker.argv[worker.argv.indexOf("--settings") + 1]);
@@ -1647,7 +1652,9 @@ describe("rh seats argv", () => {
           expect(value.argv.slice(modelArgs, modelArgs + 6)).toEqual(['--provider', 'google-ai-ultra', '--model', 'gemini-4-neon', '--thinking', 'xhigh']);
         }
         expect(value.brief).toContain("You are a worker seat.");
-        expect(value.brief).toContain("Report completion or a blocker to the orchestrator with shell `hc send` (find the orchestrator terminal with `hc ls` if needed).");
+        expect(value.brief).toContain("Report completion or a blocker to the orchestrator with shell `rh mail send --repository-id '1' --role orchestrator --purpose report --body '<message>'`. Use `--role orchestrator` with no thread argument.");
+        expect(value.brief).not.toContain("hc send");
+        expect(value.brief).not.toContain("--thread-id");
         expect(value.brief).toContain("project typecheck, build, and affected tests where available; for prose only, check the changed documents.");
         expect(value.brief).not.toContain("Do not call the native `send_message` tool");
         expect(value.labels).toContain(`repo-harness.seat=${seat}`);
@@ -1669,6 +1676,9 @@ describe("rh seats argv", () => {
         const value = JSON.parse(result.stdout);
         expect([value.name, value.tab]).toEqual([`rh-${role}-1925`, "PR#1925"]);
         expect(value.brief).toContain("Do not edit files, commit, push, or write to GitHub. Report the verdict first");
+        expect(value.brief).toContain("Keep the review read-only and end with the original RECEIPT-JSON from the review packet as your last line. You may send a short pointer to the orchestrator with shell `rh mail send --repository-id '1' --role orchestrator --purpose review_result --body '<message>'`");
+        expect(value.brief).not.toContain("hc send");
+        expect(value.brief).not.toContain("--thread-id");
         expect(value.brief).toContain("Stay strictly inside the PR worktree");
         expect(value.brief).toContain("never rerun passing CI checks");
         expect(value.brief).not.toContain("project typecheck, build, and affected tests");
@@ -2478,7 +2488,8 @@ process.stdout.write(${JSON.stringify(list)});
       const accepted = JSON.parse(reviewer("--owner-exception", url).stdout);
       expect([accepted.ownerException, accepted.labels.at(-1), accepted.argv.slice(7, 11)]).toEqual([url, `repo-harness.owner-exception=${url}`,
         [process.execPath, CLI, expect.any(String), url]]);
-      expect(accepted.argv[6]).toContain('_RH_KEY=$("$0" "$1" seats label reviewer --repository-id 1 --pr 2769 --owner-exception "$3" --mailbox-binding)');
+      // The label child holds the Supervisor key, so it starts without inherited loader variables, .env files or a bunfig.
+      expect(accepted.argv[6]).toMatch(/_RH_KEY=\$\(\/usr\/bin\/env(?: -u '?[A-Za-z_][A-Za-z0-9_]*'?)+ "\$0" '--no-env-file' '--config=\/dev\/null' "\$1" seats label reviewer --repository-id 1 --pr 2769 --owner-exception "\$3" --mailbox-binding\)/u);
       expect(accepted.argv[6]).toContain('shift 3 && exec "$@"');
       expect(accepted.argv[6]).not.toContain(url);
       for (const bad of ["https://github.com/other/repo/issues/1", "https://github.com/aimpact-inc/repo-harness/issues/1 ; true", "http://github.com/aimpact-inc/repo-harness/pull/1"]) {
@@ -2666,7 +2677,7 @@ process.stdout.write(${JSON.stringify(list)});
 
   test("the Codex argv holds only flags that Codex applies; the fleet goes into the launch instructions only", () => {
     const seats = { ...DEFAULT_SEATS_CONFIG, worker: { ...DEFAULT_SEATS_CONFIG.worker, runtime: "codex" as const, model: "gpt-6.1-terra", tools: ["edit", "read", "shell"] } };
-    const handoff = "As a Codex worker seat in a linked contract worktree, edit files and run checks only. Do not run `git fetch`, `git commit` or `git push`. In your last message, give the commit subject and body, the PR title and body, and the check results. The orchestrator commits your worktree diff with that message and explicit paths only, pushes the branch and opens the PR. It is the head owner of record and pushes each fix round; no other agent pushes to that PR. You remain the content author and answer review threads through the orchestrator.";
+    const handoff = "As a native Codex worker seat in a linked contract worktree, edit files and run checks only. Do not run `git fetch`, `git commit` or `git push`, and do not open a PR. Write the result under `.repo-harness/` in this worktree as one local file, bound to this assignment and a file digest. The file holds the commit subject and body draft, the PR title and body draft, the explicit file list, and the check evidence. Report only the relative path and SHA-256 digest through the authenticated assignment-bound report `rh mail send --repository-id \"$REPO_HARNESS_SEAT_REPOSITORY\" --role orchestrator --purpose report --body '<message>'`. The orchestrator verifies the digest and assignment before using the explicit paths, commits the worktree diff with that message and explicit paths only, pushes the branch and opens the PR. It is the head owner of record and pushes each fix round; no other agent pushes to that PR. You remain the content author and answer review threads through the orchestrator. Retain the local result until the orchestrator confirms receipt. Keep this no-git and no-PR boundary with no extra tool or authority.";
     withHome(seats, home => withRepository(home, "rh", (repo, worktree) => {
       recordWorktree(repo, worktree, { creator: "contract", purpose: "worker task", task_id: "1925" });
       const result = run(registryEnv(home), ["worker"], worktree);
@@ -2897,6 +2908,7 @@ process.stdout.write(${JSON.stringify(list)});
   test("with --repository-id the argv labels its own terminal before the agent starts; a label failure starts no agent", () => {
     withHome(defaultSeatsConfig("magpie"), (home) => {
       withRepository(home, "rh", (repo) => {
+        startLaunchedMailboxService(home);
         const worker = JSON.parse(run(registryEnv(home), ["worker", "--repository-id", "1186405141", "--parent", "1000", "--issue", "1473", "--json"], repo).stdout);
         // A fake hc and a fake agent on an explicit PATH: no real terminal is labelled or started.
         const bin = join(home, "bin"), log = join(home, "calls.log");
@@ -2936,6 +2948,7 @@ process.stdout.write(${JSON.stringify(list)});
 
   test("registered Pi argv gives a direct pane launch bun, rh and hc on PATH", () => {
     withHome(defaultSeatsConfig("magpie"), home => withRepository(home, "rh", repo => {
+      startLaunchedMailboxService(home);
       const launchBin = join(home, "launch-bin"), bunBin = join(home, "bun-bin"), paneBin = join(home, "pane-bin");
       mkdirSync(launchBin);
       mkdirSync(bunBin);
@@ -3276,7 +3289,6 @@ if (cmd === 'tab.new') {
             env: { ...base, ...registryEnv(home), BUN_INSTALL: join(home, ".bun"), PATH: `${bin}${delimiter}${piBin}${delimiter}${join(home, ".quota-bin")}${delimiter}${dirname(process.execPath)}${delimiter}/bin${delimiter}/usr/bin`, ...env } });
           return { status: result.status, stdout: result.stdout, error: result.status === 0 ? null : JSON.parse(result.stderr).error, calls: readFileSync(log, "utf8").split("\n").filter(Boolean) };
         };
-        const argvLaunch = JSON.parse(seats({}, ["argv", ...labels, "--json"], worktree).stdout);
         const launchArgs = [...labels, "--cwd", worktree, "--task", "Task: issue #1473"];
 
         // The space comes from the seat folder's repository, never from its name or the caller's own space (#4067).
@@ -3292,6 +3304,7 @@ if (cmd === 'tab.new') {
         expect([opened.status, JSON.parse(opened.stdout).placement, JSON.parse(opened.stdout).space]).toEqual([0, { tab: "tb1", terminal: "t9" }, "sp-same"]);
         expect(opened.calls.map(line => line.split(" ").slice(0, 3).join(" "))).toEqual(["herdr-app ls", "herdr-app do tab.new", "hc get --json"]);
         expect(opened.calls[2]).toBe("hc get --json -- t9");
+        const argvLaunch = JSON.parse(seats({}, ["argv", ...labels, "--json"], worktree).stdout);
         const tabPayload = JSON.parse(opened.calls[1]!.slice("herdr-app do tab.new ".length)) as {
           name: string; space: string; folder: string; argv: string[]; task: string; focus: boolean;
         };
@@ -3680,7 +3693,7 @@ if (cmd === 'tab.new') {
 });
 
 describe("rh seats handoff (#2175)", () => {
-  test("it fails closed without a seat identity, a session record or a readable transcript, else records a reset request and prints the hook steps", () => {
+  test("it fails closed without a seat identity, a session record or a readable transcript, else records a request and prints the seat's handoff steps", () => {
     const home = mkdtempSync(join(tmpdir(), "seats-handoff-"));
     // The seat directory is fixed under /tmp; a repository id per run keeps the runs apart.
     const repository = String(8_000_000_000 + process.pid);
@@ -3719,10 +3732,16 @@ describe("rh seats handoff (#2175)", () => {
       writeFileSync(transcript, `${JSON.stringify({ type: "user", message: { role: "user", content: "hi" } })}\n`);
       const identity = { seat: "orchestrator", repository } as const;
       expect(handoff(seat)).toEqual({ status: 0, stdout: `${seatResetSteps(identity)}\n`, error: null });
-      expect(seatResetSteps(identity)).toContain("types /clear in this session.");
-      expect(seatResetSteps(identity)).not.toContain("/compact");
+      const own = seatResetSteps(identity);
+      expect(own).toContain(join(dir, "request.json"));
+      expect(own).toContain("HANDOFF-WRITTEN");
+      expect(own).toContain("No automatic restart is available yet.");
+      for (const denied of ["RESET-REQUEST", "hc send", "rh seats reset", "/clear", "/compact"]) expect(own).not.toContain(denied);
+      const advisor = { seat: "advisor", repository } as const;
+      expect(seatResetSteps(advisor)).toContain("types /clear in this session.");
+      expect(seatResetSteps(advisor)).not.toContain("/compact");
       // The Stop hook prints the same steps after its size line.
-      expect(seatResetReason(identity, 1).split("\n").slice(1).join("\n")).toBe(seatResetSteps(identity));
+      expect(seatResetReason(advisor, 1).split("\n").slice(1).join("\n")).toBe(seatResetSteps(advisor));
       const request = JSON.parse(readFileSync(join(dir, "request.json"), "utf8"));
       expect([request.transcript_path, Number.isFinite(Date.parse(request.requested_at)), request.action, request.transcript_bytes, "context_tokens" in request])
         .toEqual([transcript, true, "reset", statSync(transcript).size, false]);
@@ -3884,6 +3903,7 @@ describe("rh seats reset (#1972)", () => {
    */
   function withReset(fn: (f: { handoff: string; body: string; sha: (text: string) => string; state: (patch: Record<string, unknown>) => void;
     reset: (input?: ResetInput) => Promise<unknown>;
+    resetCli: (args: string[], caller?: string) => SpawnSyncReturns<string>;
     noReset: (caller?: string, requestedAt?: string) => SpawnSyncReturns<string>;
     home: string; requestedAt: () => string; relaunchPath: () => string; sends: () => string[]; peerSends: () => string[]; calls: () => string[]; log: () => { kind: string; detail: string; notice: string; requested_at: string }[] }) => Promise<void>, seat: "advisor" | "orchestrator" = "advisor") {
     return async () => {
@@ -4095,10 +4115,12 @@ fs.writeFileSync("${home}/state.json", JSON.stringify(st));
         const { HERDR_ENV: _nested, ...base } = process.env;
         const seatEnv = (caller: string) => ({ ...base, ...registryEnv(home), HC_TERMINAL_ID: caller, REPO_HARNESS_SEAT: caller === "t5" ? seat : callerLabels["repo-harness.seat"],
           REPO_HARNESS_SEAT_REPOSITORY: repository, PATH: `${join(home, "bin")}:/bin:/usr/bin` });
+        const resetCli = (args: string[], caller = "t2") =>
+          spawnSync(process.execPath, [CLI, "seats", "reset", ...args], { env: seatEnv(caller), encoding: "utf8" });
         const noReset = (caller = "t2", expectedRequestedAt?: string) => {
-          const args = [CLI, "seats", "reset", seat, "--no-reset"];
+          const args = [seat, "--no-reset"];
           if (expectedRequestedAt !== undefined) args.push("--requested-at", expectedRequestedAt);
-          return spawnSync(process.execPath, args, { env: seatEnv(caller), encoding: "utf8" });
+          return resetCli(args, caller);
         };
         let requestedAt = Date.now() - 60_000;
         const reset = async (input: ResetInput = {}) => {
@@ -4140,7 +4162,7 @@ fs.writeFileSync("${home}/state.json", JSON.stringify(st));
           ? readFileSync(join(dir, "reset-log.jsonl"), "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
         const currentRequestedAt = () => new Date(requestedAt).toISOString();
         const relaunchPath = () => seatResetRelaunchPath({ seat, repository }, currentRequestedAt());
-        await fn({ home, handoff, body, sha, state, reset, noReset, sends, peerSends, calls, log, relaunchPath, requestedAt: currentRequestedAt });
+        await fn({ home, handoff, body, sha, state, reset, resetCli, noReset, sends, peerSends, calls, log, relaunchPath, requestedAt: currentRequestedAt });
       } finally {
         chmodSync(dir, 0o700);
         rmSync(join("/tmp/repo-harness-seats", repository), { recursive: true, force: true });
@@ -4632,9 +4654,35 @@ if (res.status !== 0) throw new Error(res.stderr || res.stdout);
     for (const label of required) expect(log().map(({ detail }) => detail)).toEqual(Array(2).fill(expect.stringContaining(label)));
   }, seat)());
 
-  test("an advisor peer can reset the orchestrator in the same repository", withReset(async ({ reset, sends }) => {
+  test("without a mailbox an advisor peer can reset the orchestrator in the same repository", withReset(async ({ reset, sends }) => {
     expect(await reset()).toEqual({ requester: "t5", seat: "orchestrator", relaunched: false, logErrors: [] });
     expect(sends()).toEqual(["/clear", expect.stringContaining("You are orchestrator.")]);
+  }, "orchestrator"));
+
+  function mailboxOutage(home: string): void {
+    const { directory, databasePath } = mailboxServicePaths(registryEnv(home));
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(databasePath, "");
+  }
+
+  test("a mailbox peer cannot reset, request a rewrite or release the orchestrator", withReset(async ({ home, handoff, body, sha, state, resetCli, noReset, log, requestedAt }) => {
+    mailboxOutage(home);
+    const identity = handoffIdentity(handoff)!;
+    const transcriptPath = join(home, "old.jsonl");
+    recordSeatSession(identity, { sessionId: "current", transcriptPath, source: "startup", model: null, effort: null }, new Date(0));
+    writeSeatResetRequest(identity, new Date(requestedAt()), { transcriptPath, transcriptBytes: 1, action: "reset" });
+    writeFileSync(handoff, body);
+    const request = readFileSync(seatResetRequestPath(identity), "utf8");
+    state({ wait: { ...ended, ended: false, reason: "timeout" } });
+    for (const result of [resetCli([handoff, sha(body)]), resetCli([handoff, sha("wrong")]), noReset("t2", requestedAt())]) {
+      expect(result.status, result.stdout).toBe(1);
+      expect(JSON.parse(result.stderr)).toMatchObject({ ok: false, error: "requester_held", outcome: "nothing_sent" });
+    }
+    expect(readFileSync(join(home, "calls.log"), "utf8")).toBe("");
+    expect(log()).toEqual([]);
+    expect(readdirSync(dirname(handoff)).some(name => name.startsWith("claim-"))).toBe(false);
+    expect(readFileSync(seatResetRequestPath(identity), "utf8")).toBe(request);
+    expect(seatResetRequestState(identity, transcriptPath).state).toBe("open");
   }, "orchestrator"));
 
   test("after three rewrites and NO-RESET, a delayed corrected handoff sends no keys or messages", withReset(async ({ handoff, reset, sha, body, state, sends, log }) => {
@@ -4666,8 +4714,9 @@ if (res.status !== 0) throw new Error(res.stderr || res.stdout);
 
   test.each([
     { who: "the peer", caller: "t2", error: null },
+    { who: "the advisor peer without a mailbox", caller: "t2", error: null, seat: "orchestrator" as const },
     { who: "the requesting seat", caller: "t5", error: "caller_unknown" },
-  ])("--no-reset from $who records only a permitted release (#3779)", ({ caller, error }) => withReset(async ({ home, handoff, calls, log, noReset }) => {
+  ])("--no-reset from $who records only a permitted release (#3779)", ({ caller, error, seat }) => withReset(async ({ home, handoff, calls, log, noReset }) => {
     const identity = handoffIdentity(handoff)!;
     const transcriptPath = join(home, "old.jsonl");
     const requestedAt = new Date(1_000);
@@ -4698,9 +4747,9 @@ if (res.status !== 0) throw new Error(res.stderr || res.stdout);
       .toEqual(error === null ? [requestedAt.toISOString()] : []);
     expect(readFileSync(requestPath, "utf8")).toBe(request);
     expect(calls()).toEqual([]);
-  })());
+  }, seat)());
 
-  test("a peer can release a failed reset after a key attempt and unblock the advisor timer (#3779)", withReset(async ({ handoff, state, reset, noReset, sends, log }) => {
+  test.each([false, true])("a peer can release a failed reset after a key attempt and unblock the advisor timer (mailbox outage: %s)", outage => withReset(async ({ home, handoff, state, reset, noReset, sends, log }) => {
     const identity = handoffIdentity(handoff)!;
     const repo = Number(identity.repository);
     const plan = () => planAdvisorSeatDelivery({ state: defaultAutopilotState(), repository_id: repo, repository: "test/repo", parents: [],
@@ -4712,12 +4761,13 @@ if (res.status !== 0) throw new Error(res.stderr || res.stdout);
     expect(await reset({ host: "antigravity" })).toEqual({ error: "resume_not_sent", outcome: "uncertain" });
     expect(plan()).toMatchObject({ action: "skip", reason: "advisor_in_reset" });
     expect(await reset({ host: "antigravity" })).toEqual({ error: "already_claimed", outcome: "nothing_sent" });
+    if (outage) mailboxOutage(home);
     const declined = noReset();
     expect(JSON.parse(declined.stdout || declined.stderr)).toMatchObject({ ok: true, released: true });
     expect(plan()).toMatchObject({ action: "send", terminal: "t5" });
     expect(log().filter(event => event.kind === "no_reset")).toHaveLength(1);
     expect(sends()).toEqual(["/exit"]);
-  }));
+  })());
 
   test("a release recorded during agy launch preparation stops the first key", withReset(async ({ handoff, reset, state, sends }) => {
     state({ foreground: "agy", host: "antigravity", status: agyStatus });

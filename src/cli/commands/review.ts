@@ -7,6 +7,7 @@ import { readFileSync } from 'fs';
 import { publishReview, ReviewPublishError } from '../../effects/review/review-publish';
 import { collectReview } from '../../effects/review/review-collect';
 import { agyReviewSource } from '../../effects/board/agy-review-session';
+import type { BoardHostPortsV1 } from '../../core/board/board-contract';
 
 /** Both control operations accept only a closed JSON object from the trusted Bot. */
 function readControlRequest(file: string, fields: readonly string[]): Record<string, any> {
@@ -18,7 +19,7 @@ function readControlRequest(file: string, fields: readonly string[]): Record<str
   return request;
 }
 
-export function buildReviewCommand(): Command {
+export function buildReviewCommand(host: BoardHostPortsV1): Command {
   const command = new Command('review').description('Publish, collect, admit and revoke acceptance review receipts');
   declareCommandEnvironment(command.command('admit'), 'both').description('Apply an already-authorized upstream Bot request (trusted integration only)')
     .requiredOption('--request <file>', 'JSON {admission, approval, expectedRevision}; approval requires upstream authorization_ref and bound scope')
@@ -81,6 +82,6 @@ export function buildReviewCommand(): Command {
     .requiredOption('--pr <number>', 'Pull request number')
     .option('--owner-record <url>', 'Owner decision comment URL on the PR or an issue it closes; required for a round above 5')
     .option('--repo <path>', 'Owner repository worktree', process.cwd()).option('--json', 'Print compact JSON')
-    .action(publishAction('collect', opts => collectReview({ repoRoot: opts.repo, prNumber: Number(opts.pr), seat: opts.seat, ownerRecord: opts.ownerRecord }, agyReviewSource)));
+    .action(publishAction('collect', opts => collectReview({ repoRoot: opts.repo, prNumber: Number(opts.pr), seat: opts.seat, ownerRecord: opts.ownerRecord }, agyReviewSource, host)));
   return command;
 }

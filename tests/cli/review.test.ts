@@ -10,7 +10,8 @@ import { renderAcceptanceClaim, renderAcceptanceRecord, validateReviewPublishRec
 import { claimedRows, mediumRuleMet } from '../../src/core/board/acceptance-gate/review-acceptance-predicates';
 import { acceptance, reviewForRule, reviewRecords, secondReview } from '../../src/core/board/acceptance-gate/review-rules';
 import { parseAcceptanceRecord, type BoardCommentV1, type BoardPullRequestReadV1 } from '../../src/core/board/source';
-import { parseReceipt, publishReview } from '../../src/effects/review/review-publish';
+import { parseReceipt, publishReview, ReviewPublishError } from '../../src/effects/review/review-publish';
+import { withExecutionSlots } from '../../src/effects/board/execution-slots';
 import { AGY_REVIEW_LAUNCH_LINE, AGY_REVIEW_PROMPT_OPTION, agyReviewSource, recordAgyReviewSession } from '../../src/effects/board/agy-review-session';
 import { readAntigravityTranscriptBytes, withAntigravityTranscript } from '../../src/effects/board/antigravity-transcript';
 import { createReviewAdmission, reviewCampaignKey, type ReviewAdmissionInput } from '../../src/core/review/authority-context';
@@ -20,9 +21,10 @@ import * as accountHome from '../../src/effects/runtime/os-account-home';
 import * as herdrBoardPorts from '../../src/effects/terminal/herdr-board-ports';
 import * as herdrCore from '../../src/effects/terminal/herdr-core';
 import { RH_ATTENTION_SERVICE_LABELS, RH_LABEL } from '../../src/effects/terminal/herdr-labels';
-import { publishSeatReceipt, readSeatReceipt } from '../../src/effects/review/review-collect';
+import { publishSeatReceipt, publishSeatReceiptAsync, readSeatReceipt } from '../../src/effects/review/review-collect';
 import { hashVerificationPlan } from '../../src/core/evidence/verification-plan';
 import { controlApprovalFixture } from '../helpers/control-approval-fixture';
+import { compileNativeTestExecutable } from '../helpers/native-executable';
 import { initGitRepo, tmpWorkspace } from '../helpers/repo-fixture';
 import { recordPluginSelection } from '../helpers/install-ownership';
 import { hardDependencyPluginIds, type InstallProfile, type PluginId, type PluginSelection } from '../../src/core/skill-surface/plugin-manifest';
@@ -114,7 +116,7 @@ async function runReview(home: string, args: readonly string[]) {
   const err = spyOn(console, 'error').mockImplementation((value: unknown) => { stderr += `${String(value)}\n`; });
   try {
     process.exitCode = 0;
-    await buildReviewCommand().parseAsync([...args], { from: 'user' });
+    await buildReviewCommand(herdrBoardPorts.boardHostPorts()).parseAsync([...args], { from: 'user' });
     return { status: Number(process.exitCode ?? 0), stdout, stderr };
   } finally {
     homeSpy.mockRestore(); out.mockRestore(); err.mockRestore(); process.exitCode = exitCode;
@@ -773,7 +775,10 @@ async function runCollect(fixture: ReturnType<typeof seatFixture>, agentDir?: st
     foreground: terminal.foregroundArgv === undefined ? null : { pid: 1, name: terminal.name ?? 'pi', argv: terminal.foregroundArgv, cwd: fixture.cwd },
     labels: { 'repo-harness.seat': seat, 'repo-harness.repository': terminal.repository, 'repo-harness.pr': terminal.pr,
       [RH_LABEL.agyReview]: terminal.agyBinding } } as never);
-  const ports = spyOn(herdrBoardPorts, 'boardHostPorts').mockReturnValue({ closeTerminal: (address: string) => { terminal.closed?.push(address); return { status: 'closed' }; } } as never);
+  const ports = spyOn(herdrBoardPorts, 'boardHostPorts').mockReturnValue({
+    seatTerminals: () => ({ status: 'observed', terminals: [] }),
+    closeTerminal: (address: string) => { terminal.closed?.push(address); return { status: 'closed' }; },
+  } as never);
   const previous = process.env.REPO_HARNESS_GH_BIN;
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
   process.env.REPO_HARNESS_GH_BIN = fixture.gh.bin;
@@ -981,10 +986,90 @@ test('watcher receipt reading uses the local launch head and publication still r
     const read = readSeatReceipt(input, agyReviewSource, repositoryId);
     expect(read.receipt.subject_sha).toBe(launchHead);
     expect(fixture.gh.calls()).toEqual([]);
-    expect(() => publishSeatReceipt(input, read)).toThrow(/is not the PR head/);
+    expect(() => publishSeatReceipt(input, read, () => { throw new Error('stale review cannot close a terminal'); })).toThrow(/is not the PR head/);
     expect(fixture.gh.calls().some(args => args.includes('POST'))).toBe(false);
 
     expect(() => readSeatReceipt(input, agyReviewSource, repositoryId)).toThrow('the terminal has no launch prompt for this review seat and PR');
+  } finally {
+    hc.mockRestore();
+    home.mockRestore();
+  }
+});
+
+// The Windows fake uses environment paths. Bind them to its executable, as the POSIX fixture does, outside the worker.
+function receiptProvider(fixture: ReturnType<typeof seatFixture>): string {
+  if (process.platform !== 'win32') return fixture.gh.bin;
+  const script = join(fixture.root, 'receipt-provider.ts');
+  const paths = Object.fromEntries(['FAKE_GH_SCENARIO', 'FAKE_GH_LOG', 'FAKE_GH_INPUT_LOG', 'FAKE_GH_READBACKS', 'FAKE_GH_PR_VIEWS']
+    .map(name => [name, process.env[name]]));
+  writeFileSync(script, `
+    import { spawnSync } from 'node:child_process';
+    const child = spawnSync(${JSON.stringify(fixture.gh.bin)}, process.argv.slice(2), {
+      env: { ...process.env, ...${JSON.stringify(paths)} }, stdio: 'inherit',
+    });
+    process.exit(child.status ?? 1);
+  `);
+  return compileNativeTestExecutable(fixture.root, 'receipt-provider', script);
+}
+
+test.each(['slot acquired', 'stop during review', 'stop during record', 'unknown POST'] as const)('Supervisor PASS yields under the publication lock (%s)', async scenario => {
+  const fixture = seatFixture([receiptBlock(publishReceipt({ verdict: 'PASS', findings: [] }))]);
+  const arrivedFile = join(fixture.root, 'arrived');
+  const releaseFile = join(fixture.root, 'release');
+  const finalPost = scenario === 'stop during record';
+  fixture.gh.setScenario(publishScenario({
+    postBarrier: { stage: finalPost ? 'record' : 'review', arrivedFile, releaseFile },
+    unknownPost: scenario === 'unknown POST' ? 'review' : undefined,
+  }));
+  const env = { HOME: fixture.home, REPO_HARNESS_HOME: join(fixture.home, 'harness'), REPO_HARNESS_GH_BIN: receiptProvider(fixture) };
+  const stop = new AbortController();
+  let held = false;
+  const host = withExecutionSlots({
+    ...herdrBoardPorts.boardHostPorts({ env }),
+    seatTerminals: () => ({ status: 'observed', terminals: [{
+      address: 't9', state: 'live', name: null, agent: null, agent_pid: null, turn: 1, cwd: fixture.cwd, where: null,
+      status: 'done', status_kind: null, status_msg: null, status_ms: 1, labels: { seat: 'gatekeeper', pr: String(PUBLISH_PR) },
+    }] }),
+    closeTerminal: () => { throw new Error('must not close a held or unpublished seat'); },
+  }, repository_id => ({ status: 'observed', slots: held ? [{
+    repository_id, hc_address: 't9', thread_id: 'review', role: 'gatekeeper', wake_id: 'wake', assignment_id: 'assignment', session_id: 'session',
+  }] : [] }));
+  host.seatTerminals(PUBLISH_REPOSITORY);
+  const home = spyOn(accountHome, 'osAccountHome').mockReturnValue(fixture.home);
+  const hc = spyOn(herdrCore, 'hcGet').mockReturnValue({
+    address: 't9', name: null, state: 'live', turn: 1, pid: 1, cwd: fixture.cwd, status: { state: 'done' }, reason: null,
+    argv: piLaunchArgv(), foreground: { pid: 1, name: 'pi', argv: PI_FOREGROUND_ARGV, cwd: fixture.cwd },
+    labels: { [RH_LABEL.seat]: 'gatekeeper', [RH_LABEL.pr]: String(PUBLISH_PR), [RH_LABEL.repository]: PUBLISH_REPOSITORY },
+  });
+  const input = { seat: 't9', prNumber: PUBLISH_PR, repoRoot: fixture.root, env };
+  try {
+    const read = readSeatReceipt(input, agyReviewSource, Number(PUBLISH_REPOSITORY));
+    const publication = publishSeatReceiptAsync(input, read, address => {
+      expect(address).toBe('t9');
+      return host.closeTerminal(address);
+    }, stop.signal);
+    try {
+      await waitForSignal(() => existsSync(arrivedFile), 'locked provider POST');
+      expect(fs.readdirSync(join(env.REPO_HARNESS_HOME, 'review-publish'))).toHaveLength(1);
+      expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: finalPost ? 1 : 0 });
+      if (scenario === 'stop during review' || finalPost) stop.abort();
+      held = scenario === 'slot acquired';
+    } finally {
+      writeFileSync(releaseFile, 'go');
+    }
+    const published = scenario === 'slot acquired' || finalPost;
+    if (published) {
+      expect(await publication).toMatchObject({ ok: true, reviewer_model: read.reviewer_model,
+        seat_close: { outcome: 'kept', reason: finalPost ? 'watch_stopped' : 'execution_slot_held' } });
+    } else {
+      const failure = await publication.catch(error => error);
+      expect(failure).toBeInstanceOf(ReviewPublishError);
+      expect(failure).toMatchObject(scenario === 'stop during review'
+        ? { code: 'review_publish_partial', exitCode: 5, posted: [expect.any(String), expect.any(String)] }
+        : { code: 'review_publish_unknown', exitCode: 5, posted: [expect.any(String)], details: { inspect_required: true } });
+    }
+    expect(fs.readdirSync(join(env.REPO_HARNESS_HOME, 'review-publish'))).toEqual([]);
+    expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: published ? 1 : 0 });
   } finally {
     hc.mockRestore();
     home.mockRestore();
@@ -1778,7 +1863,8 @@ test('two publishers meeting the same receipt concurrently serialize and leave o
   writeFileSync(fixture.receipt, JSON.stringify(receipt));
   fixture.gh.setScenario(publishScenario({ stateful: true, postBarrier: { stage: 'review', arrivedFile, releaseFile } }));
 
-  const env = { ...process.env, REPO_HARNESS_HOME: lockHome, REPO_HARNESS_GH_BIN: fixture.gh.bin };
+  // Manual publication probes for a live collector. Keep this lock fixture off the host's hc.
+  const env = { ...process.env, PATH: fixture.root, REPO_HARNESS_HOME: lockHome, REPO_HARNESS_GH_BIN: fixture.gh.bin };
   const collectModule = join(import.meta.dir, '../../src/effects/review/review-collect.ts');
   const publishModule = join(import.meta.dir, '../../src/effects/review/review-publish.ts');
   const spawnEntry = (script: string) => Bun.spawn([process.execPath, '-e', script], {
@@ -1791,7 +1877,7 @@ test('two publishers meeting the same receipt concurrently serialize and leave o
     import { publishSeatReceipt } from ${JSON.stringify(collectModule)};
     const receipt = JSON.parse(readFileSync(${JSON.stringify(fixture.receipt)}, 'utf8'));
     const terminal = { address: 't9', name: null, state: 'live', turn: 1, pid: 1, status: { state: 'working' }, foreground: null, reason: null, labels: { 'repo-harness.seat': 'gatekeeper' } };
-    console.log(JSON.stringify(publishSeatReceipt({ repoRoot: ${JSON.stringify(fixture.root)}, seat: 't9', prNumber: ${PUBLISH_PR}, ghBin: ${JSON.stringify(fixture.gh.bin)} }, { terminal, seat: 'gatekeeper', reviewSeat: 'gatekeeper', receipt })));
+    console.log(JSON.stringify(publishSeatReceipt({ repoRoot: ${JSON.stringify(fixture.root)}, seat: 't9', prNumber: ${PUBLISH_PR}, ghBin: ${JSON.stringify(fixture.gh.bin)} }, { terminal, seat: 'gatekeeper', reviewSeat: 'gatekeeper', receipt }, () => { throw new Error('working seat'); })));
   `);
   let entryB: ReturnType<typeof spawnEntry> | undefined;
   try {
@@ -1799,6 +1885,7 @@ test('two publishers meeting the same receipt concurrently serialize and leave o
 
     // A short-timeout contender fails closed without posting while the lock is held.
     const previousHome = process.env.REPO_HARNESS_HOME;
+    const list = spyOn(herdrCore, 'hcList').mockReturnValue([]);
     process.env.REPO_HARNESS_HOME = lockHome;
     try {
       expect(() => publishReview({
@@ -1806,6 +1893,7 @@ test('two publishers meeting the same receipt concurrently serialize and leave o
         ghBin: fixture.gh.bin, lockWaitTimeoutMs: 50,
       })).toThrow(/holds the publish lock/);
     } finally {
+      list.mockRestore();
       if (previousHome === undefined) delete process.env.REPO_HARNESS_HOME;
       else process.env.REPO_HARNESS_HOME = previousHome;
     }

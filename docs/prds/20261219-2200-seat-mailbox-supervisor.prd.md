@@ -74,11 +74,14 @@ Each kind of data has one source.
 
 | Caller | Allowed |
 |---|---|
-| Worker | Read messages of its own assignment; report to the orchestrator |
-| Orchestrator | Coordinate the valid assignments of its repository |
-| Gatekeeper | Read this review or cosign request; submit its result |
-| Desktop | Read projections within its grant; submit ordinary feedback |
-| Supervisor | Register, replace and expire assignments; keep delivery state |
+| Worker | Read and acknowledge messages of its own assignment; report to the orchestrator in its repository; void or inspect messages it sent |
+| Orchestrator | Read and acknowledge its assignment's messages; coordinate the valid assignments of its repository; read its repository's execution slots; void or inspect messages it sent |
+| Gatekeeper | Read and acknowledge messages of its review or cosign assignment; submit its result to the orchestrator in its repository; void or inspect messages it sent |
+| Desktop | Read projections within its grant; submit ordinary feedback to an orchestrator within that grant |
+| Supervisor | Register, replace and expire assignments; keep delivery state; read execution slots; queue program-only notices inside the daemon; void or inspect messages |
+| Attention client | A local trusted labelled non-seat client presents the existing Supervisor credential only for validated registered-repository and parent watcher admission; no other right |
+
+`list_execution_slots` is limited to the Supervisor and the current orchestrator of its own repository. Workers and requests for another repository are refused. It returns lease metadata only, with no message body or key, and releases no slot. No socket request sends as the Supervisor. The [ADR-0008](../adr/ADR-0008-seat-mailbox-supervisor.md) holds the full caller rights, delivery state and launch contract.
 
 - **ADR-0005.** Its answer 3 (a replaced seat gets no message) and answer 4 (create, deliver and read are three proofs) are solved by these ids. A1 writes the ADR-0005 revision.
 
@@ -179,7 +182,8 @@ The Supervisor is a plain program with no model. It comes from the existing watc
 ## Orchestrator
 
 - **Shape.** One CLI session in Herdr; state lives outside it. Cold start reads `rh board context`. A wake reads only the delta (`--since`, at most 20 lines, with a cursor).
-- **Restart.** The Stop hook writes a request only. An external watcher runs it after it confirms the turn ended. It waits while an unchecked owner line exists. At the hard session-log cap (Claude and Pi 32 MiB, agy 4 MiB) it restarts when the turn ends. Past a soft watermark (50–75% of the cap), idle and with no open interaction, it may restart early. Idle alone does not restart it; otherwise every answer to the owner restarts it. rh writes `handoff.md`. rh has no Codex handoff yet, so an orchestrator on Codex gets no automatic restart.
+- **Batch B1 handoff.** On Claude, Pi and Antigravity, the Stop hook records a nonblocking open reset request once at the transcript cap (32 MiB for Claude and Pi, 4 MiB for Antigravity) and prints no peer steps. At half the bound (16 MiB, 2 MiB), Stop gives one non-blocking `[ContextMeter]` advisory per session segment and records no request. `rh seats handoff` records a reset request and prints the steps to save `handoff.md`. `rh seats handoff --write` writes the handoff and prints `HANDOFF-WRITTEN <path> <sha256>`, which goes to no peer. The orchestrator continues in its session under native context management and starts no automatic restart. The orchestrator uses no peer reset or `RESET-REQUEST`. The advisor keeps its own peer handoff self-recovery, and its own handoff to the orchestrator still works. After a mailbox ran in this home, `rh seats reset` from the advisor refuses an orchestrator reset or release with `requester_held` and `nothing_sent` before any side effect.
+- **Restart (batch B2, planned).** Batch B2 adds input sequencing, request expiry and checked Supervisor restarts. The Stop hook writes a request only. An external watcher runs it after it confirms the turn ended. It waits while an unchecked owner line exists. At the hard session-log cap (Claude and Pi 32 MiB, agy 4 MiB) it restarts when the turn ends. Past a soft watermark (50–75% of the cap), idle and with no open interaction, it may restart early. Idle alone does not restart it; otherwise every answer to the owner restarts it. rh writes `handoff.md`. rh has no Codex handoff yet, so an orchestrator on Codex gets no automatic restart.
 - **Judgment only.** A 3–4 KB judgment card through SessionStart; about 10 tools with side effects; rh does every step a rule can compute.
 - **Deterministic tools.** "Can this merge" projects the full verdict of `src/core/board/acceptance-gate/merge.ts` (acceptance, holds, plan order, park, publication policy, merge readiness). It adds no rule of its own. "Who is next" follows the approved plan order. The Supervisor does handoff and restart.
 - **Progressive disclosure.** The resident layer is at most 1,500 tokens. A delta is at most 20 lines. On-demand tool output is short. Only events push. Each tool answers only its call. Fields and size caps live in the CLI manifest and `bun run check:cli-manifest` checks them.

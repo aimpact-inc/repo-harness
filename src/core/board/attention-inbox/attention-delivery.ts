@@ -77,6 +77,29 @@ export function liveSeatTerminals(board: BoardV1, seat: string) {
   return board.execution.terminals.filter(terminal => terminal.seat_status === 'observed' && terminal.seat === seat && terminal.state === 'live');
 }
 
+/** One active worker assignment with a pane address, as the mailbox service reads it. */
+export interface WorkerThreadRowV1 {
+  readonly hc_address: string;
+  readonly thread_id: string;
+}
+
+/**
+ * The mailbox thread of the worker that `board` shows at `address`, or null without proof of one. `rows` must be older
+ * than the board: a pane that another thread took over in between then disagrees at the send. The labels hold no
+ * qualifier, so they check the issue or the pull request of the row and never supply the thread.
+ */
+export function observedWorkerThread(board: BoardV1, rows: readonly WorkerThreadRowV1[], address: string): string | null {
+  if (board.execution.status !== 'observed') return null;
+  const seat = board.execution.terminals.find(terminal => terminal.address === address && terminal.state === 'live');
+  const [row, ...others] = rows.filter(entry => entry.hc_address === address);
+  if (seat?.seat_status !== 'observed' || !isWorkerSeat(seat.seat) || row === undefined || others.length > 0) return null;
+  const { thread_id } = row;
+  const agrees = seat.issue !== null
+    ? thread_id === `issue:${seat.issue}` || thread_id.startsWith(`issue:${seat.issue}:`)
+    : seat.pr !== null && thread_id === `pr:${seat.pr}`;
+  return agrees ? thread_id : null;
+}
+
 export function attentionWindowMs(board: BoardV1): number {
   const live = board.execution.status === 'observed'
     && board.execution.terminals.some(terminal =>
@@ -312,7 +335,8 @@ export interface AttentionHostPortsV1 {
   /** Start argv in a new watcher terminal of one repository id and parent that outlives the caller. */
   readonly startWatcher: (scope: { readonly repository: number; readonly parent: number }, cwd: string, argv: readonly [string, ...string[]]) =>
     { readonly status: 'started'; readonly address: string } | AttentionHostFailureV1;
-  readonly send: (terminal: string, text: string) => { readonly status: 'sent' } | AttentionHostFailureV1;
+  /** `route` is the route that the notice was planned for. The port checks it against the seat at `terminal`; it never derives it from that seat. */
+  readonly send: (terminal: string, text: string, route: BoardAttentionRoute) => { readonly status: 'sent' } | AttentionHostFailureV1;
   /** A seat terminal now. `ended`: its program ended. `state`: its status word; null when it never reported one. */
   readonly state: (terminal: string) => { readonly status: 'observed'; readonly ended: boolean; readonly state: string | null } | AttentionHostFailureV1;
   /** Wait at most `seconds` until the terminal stops working. `ended`: its program ended. `state`: its status word when the wait ended. */

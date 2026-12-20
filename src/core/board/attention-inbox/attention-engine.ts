@@ -1,6 +1,6 @@
 import type { BoardAttentionV1 } from '../attention';
 import { isParentLink, type BoardPullRequestV1, type BoardV1 } from '../board-contract';
-import { isBusyWorkerStatus, liveSeats, seatItem, seatPullRequest } from '../seats-dispatch/desk';
+import { isBusySeat, liveSeats, seatItem, seatPullRequest } from '../seats-dispatch/desk';
 import { boardMergeDecisions } from '../acceptance-gate/merge';
 import { commentHoldRefusal } from '../acceptance-gate/merge-order';
 import { isWorkerSeat, type SeatId } from '../seats-settings';
@@ -84,7 +84,7 @@ export function planAttentionEngineTick(board: BoardV1, attention: BoardAttentio
 
   const readyWorkers = board.execution.status === 'observed'
     ? liveSeats(board.execution.terminals).filter(terminal =>
-      isWorkerSeat(terminal.seat as SeatId) && !isBusyWorkerStatus(terminal.status))
+      isWorkerSeat(terminal.seat as SeatId) && !isBusySeat(terminal))
     : [];
 
   const relays: EngineWorkerRelayV1[] = [];

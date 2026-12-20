@@ -9,8 +9,19 @@ import { A12_NO_PR_MS, STALLED_WORKING_MS } from '../src/core/board/attention-co
 import { ADVISOR_WAKES_PER_DAY, MAX_SENDS_PER_FINDING, RENUDGE_INTERVAL_MS, WINDOW_WITH_WORKERS_MS, WINDOW_WITHOUT_WORKERS_MS, attentionEscalationKey, attentionFindingKey, planAttentionDeliveries, type AttentionHostPortsV1, type AttentionSentV1 } from '../src/core/board/attention-inbox/attention-delivery';
 import { planAttentionEngineTick, renderEngineMergeIntegrationStatus } from '../src/core/board/attention-inbox/attention-engine';
 import { ENGINE_DUE_MERGE_RETRY_WAKE_MS, ENGINE_MERGE_REFUSAL_RETRY_MS, createAttentionEngineRunner, type AttentionEnginePortsV1 } from '../src/effects/board/attention-inbox/attention-engine';
-import { REVIEW_COLLECT_TICK_MS, WATCHER_COLLECT_BACKOFF_MS, attentionLogPath, attentionQuotaWatcher, attentionWatchDoctorCheck, collectFinishedReviews, runAttentionWindow, serviceTerminalRepository, startAttentionWatch, type ReviewCollectPorts } from '../src/effects/board/attention-inbox/attention-watch';
+import {
+  REVIEW_COLLECT_TICK_MS, WATCHER_COLLECT_BACKOFF_MS, AttentionWatchError, AttentionWindowSlots, attentionLogPath,
+  attentionQuotaWatcher, attentionReviewCollector, attentionWatchDoctorCheck, collectFinishedReviews,
+  runAttentionWindow, serviceTerminalRepository, startAttentionWatch, type ReviewCollectPorts,
+} from '../src/effects/board/attention-inbox/attention-watch';
 import { sleepUntilHcEventOrDeadline } from '../src/effects/board/attention-inbox/attention-window';
+import { startSupervisor } from '../src/effects/board/mailbox-daemon';
+import { mailboxClientRequestAsync } from '../src/effects/board/mailbox-client';
+import { startMailboxService } from '../src/effects/board/mailbox-service';
+import { supervisorNoticeRoutes } from '../src/cli/commands/board/supervisor';
+import { createBoardSupervisor } from '../src/effects/board/supervisor';
+import { admitAttentionWatch } from '../src/effects/board/supervisor-watch';
+import { registerRepoHarnessRepo } from '../src/effects/repo-registry';
 import { childPidsDigest } from '../src/effects/board/board-snapshot/collect-seat-observations';
 import { recordSeatSession } from '../src/effects/board/seats-dispatch/seat-reset-store';
 import { advisorTimerDoctorCheck } from '../src/effects/board/attention-inbox/advisor-timer';
@@ -58,7 +69,7 @@ import { githubRemoteRepository, parseDecisionComment, parseRecordFindingEntries
 import { renderDependencyMigrationPlan } from '../src/core/board/board-snapshot/dependency-migration';
 import { applyDependencyMigration, planDependencyMigration, runDependencyMigration } from '../src/effects/board/board-snapshot/dependency-migration';
 import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../src/effects/terminal/herdr-board-ports';
-import { HerdrCoreError, type HcEventStream, type HcStreamItem } from '../src/effects/terminal/herdr-core';
+import { HerdrCoreError, hcSend, type HcEventStream, type HcStreamItem } from '../src/effects/terminal/herdr-core';
 import type { HcLabels } from '../src/effects/terminal/herdr-labels';
 import { ADVISOR_TRANSCRIPT_LINE_WITHHELD, AdvisorSeatError, advisorSeatSendFailure, advisorTranscriptLines, decodeAdvisorSeatTranscript, readAdvisorSeat, seatStatusMessage, SEAT_STATUS_MESSAGE_MAX_CHARS, sendToAdvisorSeat } from '../src/core/board/seats-dispatch/advisor-seat';
 import { advisorTurnState } from '../src/core/board/seats-dispatch/advisor-turn-state';
@@ -4763,7 +4774,14 @@ function watchHc(env: Json = {}) {
   writeFileSync(log, '');
   const options = { env: { PATH: `${join(root, 'bin')}:/bin:/usr/bin`, HC_LOG: log, FAKE_TERMINALS: '{}', FAKE_WAITS: '{}', FAKE_LS: '[]',
     ...Object.fromEntries(Object.entries(env).map(([key, value]) => [key, typeof value === 'string' ? value : JSON.stringify(value)])) } };
-  return { root, options, host: attentionHostPorts(options), calls: () => readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as string[]) };
+  // The fake hc log records each notice, as the transport that the Supervisor binds would receive it.
+  const send: AttentionHostPortsV1['send'] = (terminal, text) => {
+    try { hcSend(terminal, text, options); return { status: 'sent' }; } catch (error) {
+      if (!(error instanceof HerdrCoreError)) throw error;
+      return { status: 'failed', reason: `hc_${error.reason}`, detail: error.message };
+    }
+  };
+  return { root, options, host: attentionHostPorts(options, send), calls: () => readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as string[]) };
 }
 
 test('watch window: idle sends at once, blocked waits, working sends at window end, and the advisor cap reads all repository logs', async () => {
@@ -4860,8 +4878,8 @@ test('watch window sends a finding once to each seat terminal until its subject 
   const hc = watchHc({ FAKE_TERMINALS: { t3: {}, t4: {}, t9: {} } });
   const logPath = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: hc.root });
   let failT4 = true;
-  const host = { ...hc.host, send: (terminal: string, text: string) =>
-    failT4 && terminal === 't4' ? { status: 'failed' as const, reason: 'send_failed', detail: 'blocked' } : hc.host.send(terminal, text) };
+  const host: AttentionHostPortsV1 = { ...hc.host, send: (terminal, text, route) =>
+    failT4 && terminal === 't4' ? { status: 'failed', reason: 'send_failed', detail: 'blocked' } : hc.host.send(terminal, text, route) };
   let sent: AttentionSentV1 = new Map();
   const window = async (collected: BoardV1) => {
     sent = await runAttentionWindow({ parent: 1474, deliver: true, log_path: logPath, sent, collect: () => collected, host, now: () => REPLAY_NOW, sleep: async () => {} });
@@ -5147,8 +5165,8 @@ test('watch window: failed/blocked/ended re-reminders and collect failures keep 
   let failSend = false;
   const host = {
     ...hc.host,
-    send: (terminal: string, text: string) =>
-      failSend && terminal === 't3' ? { status: 'failed' as const, reason: 'send_failed', detail: 'transient error' } : hc.host.send(terminal, text),
+    send: (terminal: string, text: string, route: 'orchestrator' | 'advisor') =>
+      failSend && terminal === 't3' ? { status: 'failed' as const, reason: 'send_failed', detail: 'transient error' } : hc.host.send(terminal, text, route),
   };
 
   let clock = start;
@@ -5228,7 +5246,7 @@ test('watch window backs off 1m -> 5m -> 15m on recoverable collect/source error
     },
   };
   const input = {
-    parent: 1474, deliver: true, log_path: logPath, host: hc.host, previous: previousWithOrch, now: () => REPLAY_NOW,
+    parent: 1474, deliver: true, log_path: logPath, host: hc.host, previous: previousWithOrch, sent: new AttentionWindowSlots(), now: () => REPLAY_NOW,
     sleep: async (ms: number) => { delays.push(ms); },
     collect: () => {
       if (reads++ === 0) readGhJson({ repo_root: hc.root, gh_runner: () => ({ status: 1, stdout: '', stderr: longMessage }) }, ['api', 'graphql']);
@@ -5341,32 +5359,35 @@ test('collect-error alert resolves live stage seats before previous board, falls
     // 1. Stale previous has orchestrator t1; live seats closed t1 and kept advisor t9 -> alerts live t9, never closed t1.
     const sent1: string[] = [];
     const log1 = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: join(root, 'case1') });
+    const slots1 = new AttentionWindowSlots();
     const prevBoth: BoardV1 = { ...baseBoard, execution: { status: 'observed', terminals: [makeBoardSeat('t1', 'orchestrator'), makeBoardSeat('t9', 'advisor')] } };
     const host1 = makeMockHost(
       (terminal) => { sent1.push(terminal); return { status: 'sent' }; },
       () => ({ status: 'observed', terminals: [makeLiveSeat('t9', 'advisor')] }),
     );
     for (let i = 0; i < 4; i++) {
-      await runAttentionWindow({ parent: 1474, deliver: true, log_path: log1, previous: prevBoth, host: host1, collect: failSource, now: () => REPLAY_NOW, sleep: async () => {} });
+      await runAttentionWindow({ parent: 1474, deliver: true, log_path: log1, sent: slots1, previous: prevBoth, host: host1, collect: failSource, now: () => REPLAY_NOW, sleep: async () => {} });
     }
     expect(sent1).toEqual(['t9']);
 
     // 2. Stale previous has t1 (orchestrator) or only t9 (advisor), while live seats have restarted orchestrator t2 -> sends to live t2, not stale t1/t9.
     const sent2: string[] = [];
     const log2 = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: join(root, 'case2') });
+    const slots2 = new AttentionWindowSlots();
     const prevAdvisorOnly: BoardV1 = { ...baseBoard, execution: { status: 'observed', terminals: [makeBoardSeat('t9', 'advisor')] } };
     const host2 = makeMockHost(
       (terminal) => { sent2.push(terminal); return { status: 'sent' }; },
       () => ({ status: 'observed', terminals: [makeLiveSeat('t2', 'orchestrator'), makeLiveSeat('t9', 'advisor')] }),
     );
     for (let i = 0; i < 4; i++) {
-      await runAttentionWindow({ parent: 1474, deliver: true, log_path: log2, previous: prevAdvisorOnly, host: host2, collect: failSource, now: () => REPLAY_NOW, sleep: async () => {} });
+      await runAttentionWindow({ parent: 1474, deliver: true, log_path: log2, sent: slots2, previous: prevAdvisorOnly, host: host2, collect: failSource, now: () => REPLAY_NOW, sleep: async () => {} });
     }
     expect(sent2).toEqual(['t2']);
 
     // 3. Live orchestrator t1 refuses send (blocked) while live advisor t9 accepts -> tries t1 then falls back to t9 and stops spamming.
     const attempts3: string[] = [];
     const log3 = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: join(root, 'case3') });
+    const slots3 = new AttentionWindowSlots();
     const host3 = makeMockHost(
       (terminal) => {
         attempts3.push(terminal);
@@ -5377,7 +5398,7 @@ test('collect-error alert resolves live stage seats before previous board, falls
       () => ({ status: 'observed', terminals: [makeLiveSeat('t1', 'orchestrator'), makeLiveSeat('t9', 'advisor')] }),
     );
     for (let i = 0; i < 4; i++) {
-      await runAttentionWindow({ parent: 1474, deliver: true, log_path: log3, previous: prevBoth, host: host3, collect: failSource, now: () => REPLAY_NOW, sleep: async () => {} });
+      await runAttentionWindow({ parent: 1474, deliver: true, log_path: log3, sent: slots3, previous: prevBoth, host: host3, collect: failSource, now: () => REPLAY_NOW, sleep: async () => {} });
     }
     expect(attempts3).toEqual(['t1', 't9']);
     const log3Records = readFileSync(log3, 'utf8').trim().split('\n').map(line => JSON.parse(line));
@@ -5386,6 +5407,7 @@ test('collect-error alert resolves live stage seats before previous board, falls
     // 4. Attempt 3 has no live target, attempt 4 send fails on t2, attempt 5 succeeds on t2 -> retries until one send succeeds, attempt 6 stays silent, recovery re-arms.
     const attempts4: string[] = [];
     const log4 = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: join(root, 'case4') });
+    const slots4 = new AttentionWindowSlots();
     let liveSeats4: BoardSeatTerminalReadV1[] = [];
     let allowSend4 = false;
     const host4 = makeMockHost(
@@ -5396,7 +5418,7 @@ test('collect-error alert resolves live stage seats before previous board, falls
       () => ({ status: 'observed', terminals: liveSeats4 }),
     );
     const run4 = (collect: () => BoardV1) => runAttentionWindow({
-      parent: 1474, deliver: true, log_path: log4, previous: prevBoth, host: host4, collect, now: () => REPLAY_NOW, sleep: async () => {},
+      parent: 1474, deliver: true, log_path: log4, sent: slots4, previous: prevBoth, host: host4, collect, now: () => REPLAY_NOW, sleep: async () => {},
     });
     await run4(failSource); // 1
     await run4(failSource); // 2
@@ -5419,12 +5441,13 @@ test('collect-error alert resolves live stage seats before previous board, falls
     // 5. When live lookup is unavailable, falls back to previous board stage seats.
     const attempts5: string[] = [];
     const log5 = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: join(root, 'case5') });
+    const slots5 = new AttentionWindowSlots();
     const host5 = makeMockHost(
       (terminal) => { attempts5.push(terminal); return { status: 'sent' }; },
       () => ({ status: 'unavailable', reason: 'hc_unavailable' }),
     );
     for (let i = 0; i < 3; i++) {
-      await runAttentionWindow({ parent: 1474, deliver: true, log_path: log5, previous: prevBoth, host: host5, collect: failSource, now: () => REPLAY_NOW, sleep: async () => {} });
+      await runAttentionWindow({ parent: 1474, deliver: true, log_path: log5, sent: slots5, previous: prevBoth, host: host5, collect: failSource, now: () => REPLAY_NOW, sleep: async () => {} });
     }
     expect(attempts5).toEqual(['t1']);
   } finally { stderr.mockRestore(); }
@@ -5503,6 +5526,77 @@ test('sleepUntilHcEventOrDeadline returns wake reason and seat events skip defer
     subscribeEvents,
   })).toBe('check');
   expect(closedCount).toBe(closedBeforeCheck + 1);
+
+  // A seat event can arrive during a receipt POST. Keep its result attached to this window through shutdown.
+  const shutdown = new AbortController();
+  const order: string[] = [];
+  const draining = sleepUntilHcEventOrDeadline({
+    repositoryId: 1186405141, end: Date.now() + 60_000, now: () => new Date(),
+    reviewIntervalMs: 1, subscribeEvents, signal: shutdown.signal,
+    tick: async () => {
+      emit({ type: 'missed', seq: 14, terminals: [] });
+      shutdown.abort();
+      await Bun.sleep(1);
+      order.push('published');
+    },
+  });
+  order.push(await draining);
+  expect(order).toEqual(['published', 'aborted']);
+
+  // A tick that rejects after the wake keeps the settled reason, and the window still waits for it. Abort wins during the drain.
+  // A tick that rejects before any wake fails the window.
+  const tickFailure = new Error('receipt publication failed');
+  const unhandled: unknown[] = [];
+  const onUnhandled = (error: unknown): void => { unhandled.push(error); };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const rejectTickAfter = async (wake: 'event' | 'deadline' | 'abort' | 'event then abort' | 'none') => {
+      const stop = new AbortController();
+      let started!: () => void;
+      const ticking = new Promise<void>(resolve => { started = resolve; });
+      let fail!: (error: Error) => void;
+      const publication = new Promise<void>((_, reject) => { fail = reject; });
+      const closedBefore = closedCount;
+      let closed!: () => void;
+      const woken = new Promise<void>(resolve => { closed = resolve; });
+      const steps: string[] = [];
+      const outcome = sleepUntilHcEventOrDeadline({
+        // A fixed clock lets the tick start even when a loaded host delays its timer past the deadline.
+        repositoryId: 1186405141, end: REPLAY_NOW.getTime() + (wake === 'deadline' ? 100 : 60_000), now: () => REPLAY_NOW,
+        reviewIntervalMs: 1, signal: stop.signal,
+        subscribeEvents: (labels, onItem) => {
+          const stream = subscribeEvents(labels, onItem);
+          return { close: () => { stream.close(); closed(); }, done: stream.done };
+        },
+        tick: async () => { started(); await publication; },
+      }).then(reason => { steps.push(reason); }, error => { steps.push(error === tickFailure ? 'failed' : String(error)); });
+      await ticking;
+      if (wake.startsWith('event')) emit({ type: 'missed', seq: 15, terminals: [] });
+      if (wake.endsWith('abort')) stop.abort();
+      if (wake !== 'none') await woken;
+      await Bun.sleep(0);
+      steps.push('tick rejects');
+      fail(tickFailure);
+      await outcome;
+      expect(closedCount).toBe(closedBefore + 1);
+      return steps;
+    };
+    expect({
+      event: await rejectTickAfter('event'),
+      deadline: await rejectTickAfter('deadline'),
+      abort: await rejectTickAfter('abort'),
+      eventThenAbort: await rejectTickAfter('event then abort'),
+      none: await rejectTickAfter('none'),
+    }).toEqual({
+      event: ['tick rejects', 'event'],
+      deadline: ['tick rejects', 'deadline'],
+      abort: ['tick rejects', 'aborted'],
+      eventThenAbort: ['tick rejects', 'aborted'],
+      none: ['tick rejects', 'failed'],
+    });
+    await Bun.sleep(0);
+    expect(unhandled).toEqual([]);
+  } finally { process.off('unhandledRejection', onUnhandled); }
 
   // 4. An unrelated worker status event wakes runAttentionWindow early WITHOUT flushing a queued window_end advisor delivery
   // or running the deadline check on a blocked orchestrator; the deadline path flushes only when the deadline expires.
@@ -5987,6 +6081,207 @@ test('review notices carry per destination terminal across event wakes and suppr
     [4, '[rh-attention] #1474 P3 review: PR #1495 started on gatekeeper: https://github.com/aimpact-inc/repo-harness/pull/1495#issuecomment-2'],
     [16, '[rh-attention] #1474 P3 review: PR #1494 refused: no local worktree'],
   ]);
+});
+
+test('Supervisor schedules active parents independently and refuses a board from another parent before review or delivery', async () => {
+  const base = replay({ autopilot: { low_tier_skip: true } });
+  const hc = watchHc();
+  const env = { REPO_HARNESS_HOME: hc.root };
+  const calls: string[] = [];
+  const wakes = new Map<string, (item: HcStreamItem) => void>();
+  const supervisor = createBoardSupervisor(({ repositoryId, parent, review }) => {
+    const key = `${repositoryId}/${parent}`;
+    const log_path = attentionLogPath(repositoryId, parent, env);
+    return {
+      host: { ...hc.host, send: () => ({ status: 'sent' }) }, env, log_path,
+      collect: () => {
+        calls.push(`read ${key}`);
+        return {
+          ...base, repository: `example/r${repositoryId}`, parent: { ...base.parent, number: parent === 3 ? 1 : parent },
+          autopilot: parent === 2 ? undefined : base.autopilot, execution: { status: 'observed', terminals: [] } as const,
+        };
+      },
+      review: review ? async (_observe, locked) => {
+        locked.lock.assertOwned();
+        calls.push(`review ${key} ${locked.board.parent.number}`);
+      } : undefined,
+      run_engine: async () => {
+        calls.push(`engine ${key}`);
+        return { acts: [], notices: [], suppressed_finding_keys: new Set<string>() };
+      },
+      subscribe_events: (_labels, onItem) => {
+        wakes.set(key, onItem);
+        let finish!: () => void;
+        const done = new Promise<void>(resolve => { finish = resolve; });
+        return { close: () => { wakes.delete(key); finish(); }, done };
+      },
+    };
+  });
+  const first = new AbortController();
+  const other = new AbortController();
+  const watch = (repositoryId: number, parent: number, deliver: boolean, review: boolean, client = other) =>
+    supervisor.watch({ repositoryId, repoRoot: `/repo-${repositoryId}`, parent, deliver, review }, client.signal,
+      () => ({ status: 'observed', slots: [] }));
+  try {
+    const a = watch(10, 1, true, true, first);
+    const b = watch(10, 2, true, true);
+    const c = watch(20, 1, false, false);
+    await expect(watch(10, 3, true, true)).rejects.toThrow('parent mismatch');
+    expect(calls.filter(call => call.startsWith('review'))).toEqual(['review 10/1 1', 'review 10/2 2']);
+    expect(calls.filter(call => call.startsWith('engine'))).toEqual(['engine 10/1']);
+    expect(() => watch(10, 1, false, false)).toThrow('already active');
+    expect(supervisor.latest(10, 1)?.repository).toBe('example/r10');
+    expect(supervisor.latest(20, 1)?.repository).toBe('example/r20');
+    expect(supervisor.latest(10, 3)).toBeNull();
+    first.abort();
+    await a;
+    expect(supervisor.latest(10, 1)).toBeNull();
+    expect(supervisor.latest(10, 2)?.parent.number).toBe(2);
+    expect([...wakes.keys()].sort()).toEqual(['10/2', '20/1']);
+    await supervisor.close();
+    await Promise.all([b, c]);
+    expect(wakes.size).toBe(0);
+  } finally { await supervisor.close(); }
+});
+
+test('one foreground Supervisor accepts another labelled client through the private mailbox and releases only that watch on disconnect', async () => {
+  const labels = { 'repo-harness.service': 'attention', 'repo-harness.repository': '1186405141', 'repo-harness.parent': '1503' };
+  const hc = watchHc({ FAKE_TERMINALS: { t20: { labels } } });
+  const root = hc.root;
+  const home = mkdtempSync('/tmp/rh-b1-');
+  roots.push(home);
+  const env = { ...hc.options.env, HOME: home, REPO_HARNESS_HOME: home };
+  initGitRepo(root);
+  expect(run('git', ['remote', 'add', 'origin', 'https://github.com/owner/demo.git'], root).status).toBe(0);
+  writeFileSync(join(root, 'bin/gh'), '#!/bin/sh\necho \'{"id":1186405141}\'\n', { mode: 0o755 });
+  registerRepoHarnessRepo(root, 'manual', { env, requireAdopted: false });
+  const base = replay();
+  const first = { repo_root: root, parent: 1474, review: false, deliver: false };
+  const cli = join(import.meta.dir, '../src/cli/index.ts');
+  const start = Bun.spawn([process.execPath, cli, 'board', 'attention', 'start', '--parent', '1503', '--review'], {
+    env, cwd: root, stdout: 'pipe', stderr: 'pipe',
+  });
+  expect(await start.exited, await new Response(start.stderr).text()).toBe(0);
+  const launch = hc.calls().find(call => call[0] === 'run')!;
+  const argv = launch.slice(launch.indexOf('--') + 1);
+  const admitted: number[] = [];
+  const previousMask = process.umask();
+  const supervisor = await startSupervisor(env, {}, {
+    initial: first,
+    compose: ({ parent, deliver, review }) => {
+      if (deliver && review) admitted.push(parent);
+      return {
+        host: { ...hc.host, send: () => ({ status: 'sent' }) }, env, log_path: attentionLogPath(1186405141, parent, env),
+        collect: () => ({ ...base, parent: { ...base.parent, number: parent } }),
+        subscribe_events: () => ({ close() {}, done: Promise.resolve() }),
+      };
+    },
+  });
+  const client = Bun.spawn(argv, { env: { ...env, HC_TERMINAL_ID: 't20' }, cwd: root, stdout: 'pipe', stderr: 'pipe' });
+  try {
+    await expect(admitAttentionWatch({ ...first, parent: 1504, terminal: 't20', repository_id: '1186405141' },
+      env, new AbortController().signal)).rejects.toThrow(AttentionWatchError);
+    const until = async (attached: boolean) => {
+      const deadline = Date.now() + 5000;
+      while ((supervisor.latest(1186405141, 1503) !== null) !== attached) {
+        if (attached && client.exitCode !== null) throw new Error(await new Response(client.stderr).text());
+        if (Date.now() >= deadline) throw new Error('watch registration did not settle');
+        await Bun.sleep(10);
+      }
+    };
+    await until(true);
+    expect(admitted).toEqual([1503]);
+    client.kill('SIGINT');
+    expect(await client.exited).toBe(0);
+    await until(false);
+    expect(supervisor.latest(1186405141, 1474)?.parent.number).toBe(1474);
+  } finally {
+    if (client.exitCode === null) client.kill();
+    await supervisor.close();
+    process.umask(previousMask);
+  }
+});
+
+test('Supervisor notices keep their planned recipient: a role, the exact worker thread of the board read, or a live advisor seat', async () => {
+  const repository = '1186405141';
+  const labels = (seat: string) => ({ labels: { 'repo-harness.seat': seat, 'repo-harness.repository': repository } });
+  const hc = watchHc({ FAKE_LS: ['t3', 't9'].map(address => ({ address, state: 'live' })), FAKE_TERMINALS: { t3: labels('orchestrator'), t9: labels('advisor') } });
+  const home = mkdtempSync('/tmp/rh-b1-');
+  roots.push(home);
+  const env = { HOME: home, REPO_HARNESS_HOME: home, PATH: '/nonexistent' };
+  const seat = (address: string, name: string, issue: number | null) =>
+    ({ address, state: 'live', status: 'idle', seat_status: 'observed', seat: name, issue, pr: null }) as BoardTerminalV1;
+  const board = { ...replay(), execution: { status: 'observed', terminals: [seat('t1', 'worker', 1476), seat('t2', 'worker', 1477), seat('t3', 'orchestrator', null)] } } as BoardV1;
+  const previousMask = process.umask();
+  const service = await startMailboxService(env);
+  try {
+    const supervisorKey = readFileSync(service.paths.supervisorKeyPath, 'utf8').trim();
+    const request = async (key: string, payload: Record<string, unknown>) => {
+      const response = await mailboxClientRequestAsync(env, key, payload);
+      if (!response.ok) throw new Error(response.error);
+      return response.result as Record<string, unknown>;
+    };
+    const register = async (role: string, thread_id: string, hc_address: string) =>
+      (await request(supervisorKey, { op: 'register_assignment', repository_id: repository, thread_id, role, hc_address })).key as string;
+    const bodies = async (key: string) =>
+      ((await request(key, { op: 'list_messages' })).messages as { body: string }[]).map(message => message.body);
+    const notices = supervisorNoticeRoutes(repository, boardHostPorts(hc.options), service);
+    const orchestrator = await register('orchestrator', 'orchestrator', 't3');
+    await register('worker', 'issue:1476:ui', 't1');
+    // The mailbox row of t2 names another issue than its labels.
+    await register('worker', 'issue:1490', 't2');
+
+    expect(notices.sendToWorker('t1', 'before a board read')).toMatchObject({ status: 'failed' });
+    expect(notices.send('t3', 'finding', 'orchestrator')).toEqual({ status: 'sent' });
+    expect(notices.send('t1', 'finding', 'orchestrator')).toMatchObject({ status: 'failed' });
+    expect(await bodies(orchestrator)).toEqual(['finding']);
+
+    await notices.collect(async () => board);
+    expect(notices.sendToWorker('t2', 'relay')).toMatchObject({ status: 'failed' });
+    expect(notices.sendToWorker('t1', 'relay')).toEqual({ status: 'sent' });
+    // Another slice of the same issue takes the pane after the board read.
+    const ui = await register('worker', 'issue:1476:ui', 't4');
+    const api = await register('worker', 'issue:1476:api', 't1');
+    expect(notices.sendToWorker('t1', 'stale relay')).toMatchObject({ status: 'failed' });
+    expect([await bodies(ui), await bodies(api)]).toEqual([[], []]);
+    await notices.collect(async () => board);
+    expect(notices.sendToWorker('t1', 'fresh relay')).toEqual({ status: 'sent' });
+    expect(await bodies(api)).toEqual(['fresh relay']);
+
+    expect(notices.send('t3', 'decision', 'advisor')).toMatchObject({ status: 'failed', reason: 'advisor_seat_absent' });
+    expect(notices.send('t9', 'decision', 'advisor')).toEqual({ status: 'sent' });
+    expect(hc.calls().filter(args => args[0] === 'send')).toEqual([['send', '--json', '--', 't9', 'decision']]);
+    expect(await bodies(orchestrator)).toEqual(['finding']);
+  } finally {
+    await service.close();
+    process.umask(previousMask);
+  }
+});
+
+test('the Supervisor collects review receipts only for its parent and retains the completion once', async () => {
+  const base = replayInput({});
+  const observed = base.host.seatTerminals('1186405141');
+  if (observed.status !== 'observed') throw new Error('missing fixture terminals');
+  const terminals = [1474, 1503].map(parent => ({
+    ...observed.terminals[0]!, address: `t${parent}`, state: 'live' as const, status: 'done',
+    labels: { seat: 'gatekeeper', pr: String(parent + 1), parent: String(parent) },
+  }));
+  const published: number[] = [];
+  const collect = attentionReviewCollector(1186405141, 1474, {
+    ...base.host, seatTerminals: () => ({ status: 'observed', terminals }),
+  }, {
+    read: () => ({ receipt: { verdict: 'PASS' as const, findings: [] } }),
+    publish: async (_seat, pr) => { published.push(pr); return { record_url: 'https://example.test/review' }; },
+    errorCode: () => null,
+  });
+  const collectLines = async () => {
+    const lines = [];
+    for await (const line of collect().lines) lines.push(line);
+    return lines;
+  };
+  expect(await collectLines()).toHaveLength(1);
+  expect(await collectLines()).toHaveLength(0);
+  expect(published).toEqual([1475]);
 });
 
 test('watch service: --watch refuses a terminal without the service labels; start runs one watcher; doctor reads the labels', () => {
@@ -6866,7 +7161,8 @@ test('watch window --review publishes PASS and sends each result on its completi
         ? { verdict: 'FAIL', findings: [{ severity: 'P1' }, { severity: 'P2' }] }
         : { verdict: 'PASS', findings: [] } };
     },
-    publish: (address, pr) => {
+    publish: async (address, pr) => {
+      await Bun.sleep(1);
       published.push(address);
       if (pr === 9) {
         expect(sent[0]?.[1]).toContain('PR #7 reviewer PASS published');
@@ -6877,11 +7173,15 @@ test('watch window --review publishes PASS and sends each result on its completi
     },
   };
   const input = {
-    parent: 1474, deliver: true, log_path: attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: hc.root }), collect: () => board,
+    parent: 1474, deliver: true, log_path: attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: hc.root }),
+    collect: () => {
+      if (clock === start) expect(published).toEqual(['t7', 't9', 't10']);
+      return board;
+    },
     review_collect: (observed?: Pick<BoardV1, 'pull_requests'> | null) => ({ orchestrators: ['t3'], lines: collectFinishedReviews(ports, handled, observed) }),
-    host: { ...hc.host, send: (address: string, text: string) => {
+    host: { ...hc.host, send: (address: string, text: string, route: 'orchestrator' | 'advisor') => {
       if (text.startsWith('[rh-attention] #1474 P1 review:')) sent.push([clock - start, text]);
-      return hc.host.send(address, text);
+      return hc.host.send(address, text, route);
     } }, now: () => new Date(clock), sleep: async (ms: number) => { clock += ms; },
   };
   await runAttentionWindow(input);
@@ -6897,6 +7197,27 @@ test('watch window --review publishes PASS and sends each result on its completi
     [REVIEW_COLLECT_TICK_MS, '[rh-attention] #1474 P1 review: PR #8 gatekeeper FAIL held on t8: 1 blocking; challenge once or run rh review collect'],
     [REVIEW_COLLECT_TICK_MS, '[rh-attention] #1474 P1 review: PR #12 gatekeeper PASS published; run rh board merge'],
   ]);
+
+  const stop = new AbortController();
+  const beforeClose = { reads: reads.length, sent: sent.length };
+  const closing = runAttentionWindow({
+    ...input, signal: stop.signal,
+    review_collect: () => ({
+      orchestrators: ['t3'],
+      lines: collectFinishedReviews({
+        ...ports,
+        publish: async () => {
+          stop.abort();
+          throw new ReviewPublishError('review_publish_partial', 'watch stopped after claim', 5);
+        },
+      }, new Set()),
+    }),
+  });
+  await expect(closing).rejects.toBe(stop.signal.reason);
+  expect(reads.slice(beforeClose.reads)).toEqual(['t7']);
+  expect(sent).toHaveLength(beforeClose.sent);
+  const logged = readFileSync(input.log_path, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  expect(logged.at(-1)).toMatchObject({ kind: 'review_collect', line: { kind: 'refused', pr: 7, error: 'review_publish_partial' } });
 });
 
 test('watch window --review: the message to a blocked orchestrator waits for it and is sent once after it stops being blocked', async () => {

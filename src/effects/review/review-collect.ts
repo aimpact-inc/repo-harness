@@ -1,11 +1,14 @@
 import { closeSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from 'fs';
+import { Worker } from 'node:worker_threads';
 import { basename, join, resolve } from 'path';
-import { boardHostPorts } from '../terminal/herdr-board-ports';
+import type { BoardHostPortsV1 } from '../../core/board/board-contract';
 import { hcGet, HerdrCoreError, type HcTerminal } from '../terminal/herdr-core';
 import { RH_LABEL } from '../terminal/herdr-labels';
 import { hcStatusClass } from '../../core/board/seats-dispatch/desk';
 import { isReviewSeat, type SeatId } from '../../core/board/seats-settings';
 import { piAgentDir } from '../pi-agent-dir';
+import { repoHarnessHome } from '../repo-harness-home';
+import { agyEnvironment } from '../board/seats-catalog';
 import { osAccountHome } from '../runtime/os-account-home';
 import { isJsonlReviewLaunch, parseReviewPacket, parseReviewWriterFamily, type ReviewPacketBinding } from '../../core/board/acceptance-gate/review';
 import { errorMessage } from '../../core/evidence/error-message';
@@ -19,6 +22,7 @@ import {
   parseReceipt, publishReceipt, readPrHeadSha, ReviewPublishError, type ReviewPublishInput, type ReviewPublishResult,
 } from './review-publish';
 import { createGhRunner, ghJson, prHead } from './review-publish-gh';
+import type { ReceiptJob, ReceiptReply } from './review-collect-thread';
 
 const MARKER = 'RECEIPT-JSON';
 const RECEIPT_KIND = 'repo-harness-review-publish-receipt';
@@ -44,7 +48,7 @@ export interface ReviewCollectInput extends Omit<ReviewPublishInput, 'seat'> {
 /** What `collect` did with the review seat after the record published. It never turns a published record into a failure. */
 export type ReviewSeatCloseV1 =
   | { readonly outcome: 'closed' }
-  /** `not_review_seat`, `other_pr`, `caller_terminal`, `seat_not_done`, `launch_unbound`, or the hc reason of a close that failed. */
+  /** `watch_stopped`, `not_review_seat`, `other_pr`, `caller_terminal`, `seat_not_done`, `launch_unbound`, or the hc reason of a close that failed. */
   | { readonly outcome: 'kept'; readonly reason: string };
 
 /** The model named by the seat session log for the collected review turn, and how it relates to the receipt's self-report. */
@@ -93,14 +97,14 @@ function packetFor(text: string, pr: number, seat: string): CollectPacket | null
  * Launches for different heads can share a worktree and labels. The packet in the launch argv
  * must name this seat, this pull request and the head of the published receipt.
  */
-function closeReviewSeat(terminal: HcTerminal, seat: string, pr: number, head: string): ReviewSeatCloseV1 {
+function closeReviewSeat(terminal: HcTerminal, seat: string, pr: number, head: string, closeTerminal: BoardHostPortsV1['closeTerminal']): ReviewSeatCloseV1 {
   if (!isReviewSeat(seat as SeatId)) return { outcome: 'kept', reason: 'not_review_seat' };
   if (terminal.labels[RH_LABEL.pr] !== String(pr)) return { outcome: 'kept', reason: 'other_pr' };
   if (terminal.address === process.env.HC_TERMINAL_ID) return { outcome: 'kept', reason: 'caller_terminal' };
   const status = hcStatusClass(terminal.status?.state ?? null);
   if (status !== 'done' && status !== 'idle') return { outcome: 'kept', reason: 'seat_not_done' };
   if (!terminal.argv?.some(text => packetFor(text, pr, seat)?.head_sha === head)) return { outcome: 'kept', reason: 'launch_unbound' };
-  const closed = boardHostPorts().closeTerminal(terminal.address);
+  const closed = closeTerminal(terminal.address);
   return closed.status === 'closed' ? { outcome: 'closed' } : { outcome: 'kept', reason: closed.reason };
 }
 
@@ -427,13 +431,60 @@ function requirePacketHead(packet: ReviewPacketBinding, liveHead: string | undef
   }
 }
 
-/** Publish a bound receipt and close its seat after publication succeeds. */
-export function publishSeatReceipt(input: ReviewCollectInput, read: SeatReceipt): ReviewCollectResult {
-  const { terminal, seat, reviewSeat, receipt, profile, reviewer_model } = read;
-  const published = publishReceipt({ ...input, seat: reviewSeat }, receipt, profile);
-  return { ...published, seat_close: closeReviewSeat(terminal, seat, input.prNumber, receipt.subject_sha), reviewer_model };
+function finishCollection(published: ReviewPublishResult, read: SeatReceipt, closeTerminal: BoardHostPortsV1['closeTerminal'], signal?: AbortSignal): ReviewCollectResult {
+  const seat_close: ReviewSeatCloseV1 = signal?.aborted
+    ? { outcome: 'kept', reason: 'watch_stopped' }
+    : closeReviewSeat(read.terminal, read.seat, published.pr, read.receipt.subject_sha, closeTerminal);
+  return { ...published, seat_close, reviewer_model: read.reviewer_model };
 }
 
-export function collectReview(input: ReviewCollectInput, agy: AgyReviewSource): ReviewCollectResult {
-  return publishSeatReceipt(input, readSeatReceipt(input, agy));
+/** Publish a bound receipt and close its seat after publication succeeds. */
+export function publishSeatReceipt(input: ReviewCollectInput, read: SeatReceipt, closeTerminal: BoardHostPortsV1['closeTerminal']): ReviewCollectResult {
+  const published = publishReceipt({ ...input, seat: read.reviewSeat }, read.receipt, read.profile);
+  return finishCollection(published, read, closeTerminal);
+}
+
+/** The Supervisor keeps the terminal, session evidence and live slot reader. Only the locked publisher runs off-thread. */
+export async function publishSeatReceiptAsync(
+  { repoRoot, prNumber, env }: { repoRoot: string; prNumber: number; env: NodeJS.ProcessEnv },
+  read: SeatReceipt,
+  closeTerminal: BoardHostPortsV1['closeTerminal'],
+  signal: AbortSignal,
+): Promise<ReviewCollectResult> {
+  signal.throwIfAborted();
+  const cancelled = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  const cancel = () => Atomics.store(cancelled, 0, 1);
+  const workerData: ReceiptJob = {
+    repoRoot, prNumber, ghBin: env.REPO_HARNESS_GH_BIN, seat: read.reviewSeat, receipt: read.receipt, profile: read.profile, cancelled,
+  };
+  // Use the same credential-free routing environment as the detached Supervisor. Workers otherwise inherit process.env.
+  const workerEnv = { ...agyEnvironment(env), REPO_HARNESS_HOME: repoHarnessHome(env),
+    ...(env.GH_CONFIG_DIR === undefined ? {} : { GH_CONFIG_DIR: env.GH_CONFIG_DIR }) };
+  signal.addEventListener('abort', cancel, { once: true });
+  try {
+    const published = await new Promise<ReviewPublishResult>((resolve, reject) => {
+      const worker = new Worker(new URL('./review-collect-thread.ts', import.meta.url), { env: workerEnv, workerData });
+      worker.once('message', (reply: ReceiptReply) => {
+        if (reply.ok) resolve(reply);
+        else reject(new ReviewPublishError(...reply.error));
+      });
+      worker.once('error', reject);
+      worker.once('exit', code => reject(new ReviewPublishError('review_publish_unknown',
+        `review publisher exited without a result (exit ${code}); inspect the PR before retrying`, 5, [], { inspect_required: true })));
+    });
+    return finishCollection(published, read, closeTerminal, signal);
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
+export function collectReview(input: ReviewCollectInput, agy: AgyReviewSource, host: BoardHostPortsV1): ReviewCollectResult {
+  const read = readSeatReceipt(input, agy);
+  return publishSeatReceipt(input, read, address => {
+    // Manual collection starts from a terminal address. Bind it to the same
+    // repository listing the slot-aware close port uses before killing.
+    const repository = read.terminal.labels[RH_LABEL.repository];
+    if (repository !== undefined) host.seatTerminals(repository);
+    return host.closeTerminal(address);
+  });
 }

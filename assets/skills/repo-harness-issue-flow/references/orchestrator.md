@@ -66,10 +66,10 @@ Default worker chains (`seats.routing`):
 
 Follow `coordinator-gh.md` §8. Local Herdr-seat follow-up:
 
-- **Live seats & notices:** Inspect live seats with `rh board seats --json`; wait with `hc wait <t>` or `hc events` (never `sleep` loops). Workers report `DONE <PR> <head>` or `BLOCKED <one question>` via `hc send` (orchestrator pushes for native `codex` sandbox workers).
+- **Live seats & notices:** Inspect live seats with `rh board seats --json`; wait with `hc wait <t>` or `hc events` (never `sleep` loops). Workers report `DONE <PR> <head>` with `rh mail send --repository-id <repository_id> --role orchestrator --purpose report --body 'DONE <PR> <head>'` (omit `--thread-id`) and ask through `rh ask "<question>" --boundary <kind> --issue <n>`; read reports with `rh mail read`. The orchestrator pushes for native `codex` sandbox workers. For a native `codex` report, verify the assignment and SHA-256 digest of the local result under `.repo-harness/` before using its named files, commit only those files, and run `rh mail ack <message-id>` before any cleanup of the result or worktree. The ACK proves receipt, not acceptance. Herdr pane checks remain `hc read` and `hc get`.
 - **Review watcher & collection:** Start `rh board attention start --parent <n> --review` (auto-publishes `PASS` receipts; holds `FAIL` receipts for `rh review collect`). Close PASS review panes immediately; keep FAIL panes only for round-2/3 fix checks. A19 flags uncollected receipts `> 10m`.
-- **Trigger challenge (once per seat per head):** If a `FAIL` P0/P1 trigger falls outside `acceptor.md` §3, post a `decision` citing the bar sentence and send the `templates.md` challenge text via `hc send`. Reviewer's reply is final.
-- **Stalled worker (A12):** Read pane (`hc read`), branch status, and last comment; ask once, then re-route via `handoff` if non-convergent.
+- **Trigger challenge (once per seat per head):** If a `FAIL` P0/P1 trigger falls outside `acceptor.md` §3, post a `decision` citing the bar sentence and send the `templates.md` challenge text to the review seat with `rh mail send --repository-id <repository_id> --thread-id pr:<pr>:<seat> --role gatekeeper --purpose coordinate --body '<challenge text>'` (`<seat>` is `gatekeeper` or `reviewer`). Reviewer's reply is final.
+- **Stalled worker (A12):** Read pane (`hc read`), branch status, and last comment; send one message with `rh mail send --repository-id <repository_id> --thread-id issue:<n> --role worker --purpose coordinate --body '<text>'` (use `issue:<n>:<qualifier>` when launched with a qualifier), then re-route via `handoff` if non-convergent.
 - **No blocking modals:** Never call `AskUserQuestion` / `ask_user_question` / `request_user_input` (blocks `hc` notices). Park only the waiting `I1`/`I2`/deployment task, ask in plain text, finish ready work, and end the turn. Relaunch unlabeled sessions with `rh seats launch orchestrator --repository-id <id> --cwd <repo> --task <prompt>`.
 
 ### 8.1 Triage queue
@@ -80,6 +80,7 @@ the board. It holds no state of its own, so it cannot drift from the board.
 
 - **Classify the source.** A message whose first line starts with
   `[rh-notice]` or `[rh-attention]`, a prompt inside an `<hc ...>` tag, a
+  mailbox message read with `rh mail read`, an unadorned `[rh-wake]` line, a
   `<fb-inbox ...>` block (worker reports that the Flockbook inbox delivered),
   or a `repo-harness.bot-event/v1` event, is a peer message or notice, not the
   owner's words. One `<fb-inbox>` block can hold several reports: queue each
@@ -100,7 +101,29 @@ the board. It holds no state of its own, so it cannot drift from the board.
   | P3 | ready for review, `agent.done`, `done`, `info` |
   | P1 / P3 | `[rh-notice] advisor-plan`: **P1** when `Ready to dispatch` is non-empty and busy workers < target (sign off proposed standalone intake with `rh board post decision` + `rh board triage-apply`, then run `rh board dispatch` for the listed units in that same turn); **P3** otherwise |
 
-- **Rebuild & pushed events:** At session start or after seat reset, run `rh board read --parent <n> --json`, `rh board attention --parent <n>`, and `rh board review --parent <n> --dry-run`. Where the GitHub Events Worker runs (`events.md`), forward issue events to `rh board advisor-timer event` (otherwise read GitHub directly before decisions). Record owner batch answers (`rh owner inbox`) locally on the board.
+- **Rebuild & pushed events:** At session start, run `rh board read --parent <n> --json`, `rh board attention --parent <n>`, and `rh board review --parent <n> --dry-run`. Where the GitHub Events Worker runs (`events.md`), forward issue events to `rh board advisor-timer event` (otherwise read GitHub directly before decisions). Record owner batch answers (`rh owner inbox`) locally on the board.
+
+### 8.2 Seat handoff and reset
+
+- **No peer reset:** The orchestrator continues in its session under native context
+  management. On Claude, Pi and Antigravity, the Stop hook records a nonblocking
+  open request once at the transcript cap (32 MiB for Claude and Pi, 4 MiB for
+  Antigravity) and prints no peer steps. At half the bound (16 MiB, 2 MiB), Stop
+  gives one non-blocking `[ContextMeter]` advisory per session segment and records
+  no request. The orchestrator uses no peer reset or `RESET-REQUEST`. The advisor
+  keeps its own peer handoff self-recovery and its own handoff to the orchestrator
+  still works. Do not ask the advisor for a peer reset or send `RESET-REQUEST` to
+  it.
+- **On-demand handoff:** `rh seats handoff` records a reset request and prints the
+  steps to save `handoff.md`. `rh seats handoff --write` reads the Markdown from
+  stdin, checks the required sections, replaces `handoff.md`, and prints
+  `HANDOFF-WRITTEN <path> <sha256>`. Send that line to no peer. The request lowers
+  no size threshold. No automatic restart follows. Continue on the next prompt or
+  wake.
+- **Advisor reset:** After a mailbox ran in this home, an unbound advisor cannot
+  check execution slots: `rh seats reset` from the advisor toward the orchestrator,
+  including `--no-reset`, is refused with `requester_held` and `nothing_sent`
+  before any side effect.
 
 ## 9. Merge and integrate
 
@@ -118,4 +141,4 @@ Follow `coordinator-gh.md` §9, §9.1–§9.3 (`R9` flags `>= 2` ready file-disj
 
 ## 10. Close out
 
-Follow `coordinator-gh.md` §10, then close merged worker panes and remove clean merged worktrees with `rh board closeout --pr <n>` (and `rh board reap [--apply]` for leftover finished seats).
+Follow `coordinator-gh.md` §10, then close merged worker panes and remove clean merged worktrees with `rh board closeout --pr <n>` (and `rh board reap [--apply]` for leftover finished seats). Closeout and reap keep a seat whose execution-slot lease is `held` or `unknown`; a failed lease read yields `unknown`, and unknown never frees a seat.

@@ -1,10 +1,10 @@
 import { readFileSync } from 'fs';
-import { AutopilotError, isAutopilotEnabled } from '../../../core/board/autopilot';
+import { Worker } from 'node:worker_threads';
+import { AutopilotError } from '../../../core/board/autopilot';
 import {
   autopilotStatePath,
   isAdvisorSeatInReset,
   readAutopilotStateAtPath,
-  readAutopilotStateIfGitRepo,
   recordAutopilotAdvisorTick,
 } from '../../../effects/board/seats-dispatch/autopilot-store';
 import { advisorTimerTerminalRepository, runAdvisorTimerCycle } from '../../../effects/board/attention-inbox/advisor-timer';
@@ -21,33 +21,19 @@ import {
 import { CapacityError } from '../../../core/board/seats-dispatch/capacity';
 import { readQuotaReport } from '../../../effects/board/quota';
 import { readSeatsConfiguration, type SeatsConfiguration } from '../../../effects/board/seats-dispatch/seats-configuration';
-import { createAttentionEngineRunner } from '../../../effects/board/attention-inbox/attention-engine';
-import {
-  AttentionWatchError,
-  attentionLogPath,
-  attentionQuotaWatcher,
-  attentionReviewCollector,
-  runAttentionWindow,
-  serviceTerminalRepository,
-  type AttentionWindowReview,
-} from '../../../effects/board/attention-inbox/attention-watch';
-import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1, AttentionSentV1 } from '../../../core/board/attention-inbox/attention-delivery';
-import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardV1 } from '../../../core/board/board-contract';
+import { AttentionWatchError, serviceTerminalRepository, type AttentionWindowReview } from '../../../effects/board/attention-inbox/attention-watch';
+import { assertSupervisorLauncher } from '../../../effects/board/supervisor-start';
+import { attachAttentionWatch } from '../../../effects/board/supervisor-watch';
+import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1 } from '../../../core/board/attention-inbox/attention-delivery';
+import type { BoardHostPortsV1 } from '../../../core/board/board-contract';
 import { BoardSourceError } from '../../../core/board/source';
-import { collectBoardThroughAsync } from '../../../effects/board/collect';
-import { BoardCollectError, runGhText, type GhCallResult } from '../../../effects/board/collect-gh';
-import { createKeyedSources } from '../../../effects/board/board-snapshot/keyed-sources';
+import { BoardCollectError, type GhCallResult } from '../../../effects/board/collect-gh';
 import { collectBoardParentsWithRepository } from '../../../effects/board/board-snapshot/parents';
-import { createOwnerQuestionDefaultRunner, gitHubOwnerQuestionDefaultPorts } from '../../../effects/board/attention-inbox/owner-question-defaults';
 import { BoardPostFieldsError, BoardPostRoundtripError, BoardPostSupersedesError } from '../../../core/board/attention-inbox/post';
 import { TriageApplyValidationError } from '../../../core/board/attention-inbox/triage-apply';
 import { readDefaultGitHubRepository, readTriageManifestFile, runTriageApply, type TriageApplyPorts, type TriageApplyResultV1 } from '../../../effects/board/attention-inbox/triage-apply';
-import { runReview, type ReviewInput, type ReviewLaunch } from '../../../effects/board/acceptance-gate/review';
-import { publishSeatReceipt, readSeatReceipt } from '../../../effects/review/review-collect';
-import { agyReviewSource } from '../../../effects/board/agy-review-session';
-import { ReviewPublishError } from '../../../effects/review/review-publish';
-import { runBoardMerge } from '../../../effects/board/acceptance-gate/merge';
-import { OwnerInboxError, buildMergeOutcomeUnknownNotifyEvent, resolveConfiguredOwnerDigestTimes } from '../../../core/board/attention-inbox/owner-inbox';
+import { delegateLockedReview, runReview, type ReviewInput, type ReviewLaunch, type ReviewObserver, type ReviewResultV1 } from '../../../effects/board/acceptance-gate/review';
+import { OwnerInboxError, resolveConfiguredOwnerDigestTimes } from '../../../core/board/attention-inbox/owner-inbox';
 import {
   createScheduledOwnerDigestRunner,
   isOwnerNotifyConfigured,
@@ -56,12 +42,10 @@ import {
   type ScheduledOwnerDigestRunnerInput,
 } from '../../../effects/board/attention-inbox/owner-inbox';
 import { seatLaunch } from '../seats';
-import { runBoardReap } from '../../../effects/board/attention-inbox/reap';
-import { recordLifecycleEvents } from '../../../effects/board/board-snapshot/lifecycle-index';
 import { withOsc7577WatchLifecycle } from '../../../effects/terminal/osc7577';
-import { type BoardOptions, parentNumber, closeoutEvents } from './board-snapshot';
+import { type BoardOptions, parentNumber } from './board-snapshot';
+import type { ReviewStartThreadData, ReviewStartThreadMessage } from './review-start-thread';
 import { BoardWriteSeatError, assertBoardWriteSeat, writeBoardWriteSeatRefusal } from './seats-dispatch';
-import { closeoutPullRequest } from './acceptance-gate';
 
 export interface AttentionOptions extends BoardOptions {
   readonly watch?: boolean;
@@ -202,120 +186,65 @@ export function runTriageCommand(
   }
 }
 
-/** Review uses the locked board read from the same watcher window. */
+export function liveReviewLaunch(env: NodeJS.ProcessEnv): ReviewLaunch {
+  return (seat, labels, cwd, route, probes) => seatLaunch(seat, labels, env, cwd, route, { probes });
+}
+
+/** Run one review start in its own thread, with `env` as its whole process environment. The caller keeps the review lock until this settles. */
+function runReviewStartThread(data: ReviewStartThreadData, env: NodeJS.ProcessEnv, observe: ReviewObserver): Promise<ReviewResultV1> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./review-start-thread.ts', import.meta.url), { workerData: data, env });
+    worker.on('message', (message: ReviewStartThreadMessage) => {
+      if (message.kind === 'event') observe(message.event);
+      else if (message.kind === 'finished') resolve(message.result);
+      else reject(Object.assign(new Error(message.message), { name: message.name }));
+    });
+    worker.once('error', reject);
+    // A start can stop between its marker and its tab, so this keeps the marker, as `launch_unknown` does.
+    worker.once('exit', () => reject(new Error('launch_unknown: the review start thread ended without a result. Check the start markers and hc ls before a retry')));
+  });
+}
+
+/**
+ * Review uses the locked board read from the same watcher window. Its provider calls wait synchronously, and the
+ * Supervisor answers every mailbox on this event loop, so a live start runs in a thread that opens its own live host.
+ * Injected functions cannot cross to a thread; a caller that replaces a process boundary runs the same start here.
+ */
 export function reviewRunner(
   options: Pick<AttentionOptions, 'deliver'>,
   parent: number,
   host: BoardHostPortsV1,
-  overrides?: Partial<Pick<ReviewInput, 'repo_root' | 'launch' | 'gh_bin' | 'timeout_ms' | 'gh_runner' | 'readiness' | 'archctx' | 'now' | 'env' | 'ports'>>,
+  overrides: Pick<ReviewInput, 'repo_root'> & Partial<Pick<ReviewInput, 'launch' | 'gh_bin' | 'timeout_ms' | 'gh_runner' | 'readiness' | 'archctx' | 'now' | 'env' | 'ports'>>,
 ): AttentionWindowReview {
   if (options.deliver !== true) throw new AttentionWatchError('--review needs --deliver');
-  const repoRoot = overrides?.repo_root ?? process.cwd();
-  const launch: ReviewLaunch = overrides?.launch ?? ((seat, labels, cwd, route, probes) => seatLaunch(seat, labels, overrides?.env ?? process.env, cwd, route, { probes }));
+  const { repo_root, gh_bin, timeout_ms, env = process.env, launch, gh_runner, ports } = overrides;
+  if (launch === undefined && gh_runner === undefined && ports === undefined) {
+    return async (observe, lockedBoard) => runReviewStartThread({
+      delegated: delegateLockedReview(lockedBoard, parent), parent, repo_root, gh_bin, timeout_ms,
+    }, env, observe);
+  }
   return (observe, lockedBoard) => runReview({
     ...overrides,
-    repo_root: repoRoot,
     parent,
     host,
     dry_run: false,
     observe,
     locked_board: lockedBoard,
-    launch,
+    launch: launch ?? liveReviewLaunch(env),
   });
 }
 
-/** The resident loop. A provider 5xx or a gh call with no exit status skips one window; other board read or hc failures end it with exit 1. */
-export async function watchAttention(
-  options: AttentionOptions,
-  host: BoardReapHostPortsV1,
-  attentionHost: AttentionHostPortsV1,
-  notify?: OwnerDigestNotify,
-): Promise<void> {
-  try {
-    const parent = parentNumber(options);
-    const repositoryId = serviceTerminalRepository(parent, attentionHost);
-    const repoRoot = process.cwd();
-    await withOsc7577WatchLifecycle({ cwd: repoRoot }, async (signal) => {
-      const review = options.review === true ? reviewRunner(options, parent, host, { repo_root: repoRoot }) : undefined;
-      const reviewCollect = review === undefined ? undefined : attentionReviewCollector(repositoryId, host, {
-        read: (seat, prNumber) => readSeatReceipt({ repoRoot, seat, prNumber }, agyReviewSource, repositoryId),
-        publish: (seat, prNumber, read) => publishSeatReceipt({ repoRoot, seat, prNumber }, read),
-        errorCode: error => error instanceof ReviewPublishError ? error.code : null,
-      });
-      const { readSeats, readQuota } = liveAttentionQuotaPorts(process.env);
-      // The watcher keeps one keyed source store for its process lifetime; each window reads the board once (under the review lock when --review is on) and passes that read to review.
-      const sources = createKeyedSources();
-      const runOwnerQuestionDefaults = options.deliver === true
-        ? createOwnerQuestionDefaultRunner(gitHubOwnerQuestionDefaultPorts(repoRoot))
-        : undefined;
-      const runEngine = options.deliver === true
-        ? createAttentionEngineRunner({
-          isAutopilotActive: () => {
-            const state = readAutopilotStateIfGitRepo(repoRoot)?.state;
-            return state !== undefined && isAutopilotEnabled(state);
-          },
-          sendToWorker: (terminal, text) => attentionHost.send(terminal, text),
-          mergePr: (board, pr) => runBoardMerge({
-            repo_root: repoRoot,
-            parent,
-            host,
-            pr,
-            dry_run: false,
-            board,
-            repository_id: repositoryId,
-          }),
-          postIntegrationStatus: (pr, repository, body) =>
-            runGhText({ repo_root: repoRoot }, ['issue', 'comment', String(pr), '--repo', repository, '--body-file', '-'], body),
-          closeoutPr: async (pr) => {
-            const result = await closeoutPullRequest({ repo_root: repoRoot, pr, host, fail_closed_on_ignored: true });
-            recordLifecycleEvents(() => repositoryId, closeoutEvents(result), process.env);
-            return result;
-          },
-          reapSeats: () => runBoardReap({
-            repo_root: repoRoot,
-            repository_id: String(repositoryId),
-            host,
-            apply: true,
-            caller_terminal: process.env.HC_TERMINAL_ID ?? null,
-            env: process.env,
-          }),
-          ...(notify === undefined ? {} : {
-            notifyUnknownMerge: async ({ repository, pr, parent: parentNum, message }) => {
-              await notify(process.env, buildMergeOutcomeUnknownNotifyEvent({
-                repository,
-                pr,
-                parent: parentNum,
-                message,
-              }));
-            },
-          }),
-        })
-        : undefined;
-      const input = {
-        parent, repository_id: repositoryId, deliver: options.deliver === true, review, log_path: attentionLogPath(repositoryId, parent),
-        review_collect: reviewCollect,
-        run_owner_question_defaults: runOwnerQuestionDefaults,
-        run_engine: runEngine,
-        observe_quota: attentionQuotaWatcher({ readQuota, readSeats }),
-        collect: () => collectBoardThroughAsync({ repo_root: repoRoot, parent, host, env: process.env }, sources), host: attentionHost,
-        notify,
-        env: process.env,
-      };
-      // The sent slots live in this process only: a new watcher sends each open finding once.
-      let sent: AttentionSentV1 = new Map();
-      // A22 compares each board read with the one before; a window whose read failed keeps the older board.
-      let previous: BoardV1 | null = null;
-      while (!signal.aborted) {
-        let read: BoardV1 | null = null;
-        sent = await runAttentionWindow({ ...input, collect: async () => (read = await input.collect()), previous, sent, signal });
-        previous = read ?? previous;
-      }
-    });
-  } catch (error) {
-    if (!(error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof AttentionWatchError)) throw error;
-    process.stderr.write(`${JSON.stringify({ ok: false, error: error.name, message: error.message })}\n`);
-    process.exitCode = 1;
-  }
+/** Keep the labelled terminal and its resume registration for doctor and review publication. */
+export async function watchAttention(options: AttentionOptions, attentionHost: AttentionHostPortsV1, cliEntry: string): Promise<void> {
+  assertSupervisorLauncher(process.env);
+  const parent = parentNumber(options);
+  if (options.review && !options.deliver) throw new AttentionWatchError('--review needs --deliver');
+  const repositoryId = serviceTerminalRepository(parent, attentionHost);
+  const repo_root = process.cwd();
+  await withOsc7577WatchLifecycle({ cwd: repo_root }, signal => attachAttentionWatch({
+    parent, repo_root, repository_id: String(repositoryId), terminal: process.env.HC_TERMINAL_ID!,
+    deliver: options.deliver === true, review: options.review === true,
+  }, cliEntry, process.env, signal));
 }
 
 export function buildAdvisorTimerOwnerDigestRunner(input: Omit<ScheduledOwnerDigestRunnerInput, 'times'> & {
@@ -359,7 +288,7 @@ export async function runAdvisorTimerCapacitySnapshotSafely(
   }
 }
 
-function liveAttentionQuotaPorts(env: NodeJS.ProcessEnv = process.env): AttentionQuotaPorts {
+export function liveAttentionQuotaPorts(env: NodeJS.ProcessEnv = process.env): AttentionQuotaPorts {
   let lastRead: SeatsConfiguration | null = null;
   const readSeats = () => {
     lastRead = readSeatsConfiguration(env);

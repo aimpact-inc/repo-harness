@@ -7,10 +7,11 @@ import { parseReviewPacket, parseReviewWriterFamily, planReview, reviewPacket, t
 import { reviewGateSkip } from '../src/core/board/acceptance-gate/review-gate';
 import { extractOpenReviewPublishThreads, renderReviewInputDocument, reviewInputRelativePath, type ReviewOpenThreadsStateV1 } from '../src/core/board/acceptance-gate/review-input';
 import { redactReviewInputText } from '../src/core/board/redaction';
-import { ensureReviewInputExclude, ensureWorktreeReviewInputFile, executeReview, matchingWorkerTerminals, OPEN_REVIEW_THREADS_PAGE_CAP, planReviewSeatPool, readGhIssueBody, readGhPullRequestBody, readOpenReviewThreads, runReview, withReviewLock, type ReviewPorts } from '../src/effects/board/acceptance-gate/review';
+import { delegateLockedReview, ensureReviewInputExclude, ensureWorktreeReviewInputFile, executeReview, matchingWorkerTerminals, OPEN_REVIEW_THREADS_PAGE_CAP, planReviewSeatPool, readGhIssueBody, readGhPullRequestBody, readOpenReviewThreads, runDelegatedReview, runReview, withReviewLock, type ReviewPorts } from '../src/effects/board/acceptance-gate/review';
 import { recordPluginSelection } from './helpers/install-ownership';
 import { shellQuote } from '../src/core/shell-quote';
 import { withoutRepositorySelectingGitEnv } from '../src/effects/git/runner';
+import { registerRepoHarnessRepo, setRepoHarnessPanePrefix } from '../src/effects/repo-registry';
 import { AGY_REVIEW_LAUNCH_ENV, AGY_REVIEW_LAUNCH_LINE, AGY_REVIEW_PROMPT_OPTION } from '../src/effects/board/agy-review-session';
 import { emptySeatPoolProbe, type SeatPoolProbe } from '../src/core/board/seats-dispatch/seat-pool';
 import { effectiveGatekeeper, reviewSeatRoute, seatAccountQuotas } from '../src/core/board/seats-dispatch/seat-routing';
@@ -33,6 +34,7 @@ import {
   hasCodexUntrustedProjectOverride,
 } from '../src/core/board/seats-dispatch/codex-seat-startup';
 import { confirmCodexRestrictedFolderStartup } from '../src/effects/board/seats-dispatch/codex-seat-startup';
+import { MailboxDaemon } from './helpers/mailbox-service-fixture';
 
 const SHA = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
@@ -374,6 +376,7 @@ test.skipIf(process.platform === 'win32').each([
   const agy = join(root, 'agy');
   const labelCalls = join(root, 'labels');
   const env = { HOME: root, ZDOTDIR: root, PATH: `${root}:/usr/bin:/bin`, HC_TERMINAL_ID: 't9' };
+  const mailbox = new MailboxDaemon(root);
   writeFileSync(hc, `#!${process.execPath}
 const { appendFileSync } = require('node:fs');
 const [command, json, separator, address, ...pairs] = process.argv.slice(2);
@@ -391,6 +394,7 @@ console.log(JSON.stringify({ address, state: 'live', turn: 0, labels }));
     return { argv: labeledSeatArgv(seat, labels, [agy, '--agent', 'rh-gatekeeper-fallback'], env, 'new'), tab: 'review', runtime: 'agy' };
   } });
   const decisions = plan([pr(1, { writer_family: 'openai' })], page(), [], gatekeeper);
+  await mailbox.start();
   const run = executeReview(decisions, { ...context, gatekeeper, observe: ({ kind }) => events.push(kind) }, p);
   try {
     const placement = await Promise.race([tab.promise, run.then(() => { throw new Error('the review finished without placing a tab'); })]);
@@ -406,7 +410,7 @@ console.log(JSON.stringify({ address, state: 'live', turn: 0, labels }));
     expect(args).toContain(`${AGY_REVIEW_LAUNCH_ENV}=${launchId}`);
     const expected = { pr: 1, seat: 'gatekeeper', head_sha: SHA, tier: 'high', round: 1 } as const;
     expect(parseReviewPacket(packet)).toEqual(expected);
-    const result = spawnSync(shell, args, { env, cwd: root, encoding: 'utf8' });
+    const result = spawnSync(shell, args, { env, cwd: root, encoding: 'utf8', timeout: 30_000 });
     expect(result.status, result.stderr).toBe(bindExit);
     const calls: string[][] = readFileSync(labelCalls, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     expect(calls).toHaveLength(1);
@@ -430,6 +434,7 @@ console.log(JSON.stringify({ address, state: 'live', turn: 0, labels }));
       expect(plan([pr(1)], page(...comments), [], gatekeeper)[0]).toMatchObject({ action: 'start' });
     }
   } finally {
+    await mailbox.stop();
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -1066,6 +1071,7 @@ test.skipIf(process.platform === 'win32')('agy gatekeeper-fallback tab split tar
   const hc = join(root, 'hc');
   const agy = join(root, 'agy');
   const env = { HOME: root, ZDOTDIR: root, PATH: `${root}:/usr/bin:/bin`, HC_TERMINAL_ID: 't9' };
+  const mailbox = new MailboxDaemon(root);
   writeFileSync(hc, `#!${process.execPath}
 const [,,, address, ...pairs] = process.argv.slice(2);
 const labels = Object.fromEntries(pairs.map(pair => [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)]));
@@ -1090,17 +1096,19 @@ console.log(JSON.stringify({ address, state: 'live', turn: 0, labels }));
       tab: 'PR#1', runtime: 'agy',
     }),
   });
+  await mailbox.start();
   const run = executeReview(plan([pr(1)], page(), [], gatekeeper), { ...context, gatekeeper }, p);
   try {
     const placed = await Promise.race([split.promise, run.then(() => { throw new Error('finished without placing'); })]);
     expect(placed).toMatchObject({ command: 'hc.run', space: 's', tabId: 'tb1', folder: worktree });
     const [shell, ...args] = (placed as Extract<HerdrSeatPlacement, { command: 'hc.run' }>).argv;
     expect(args.join(' ')).not.toContain('cd --');
-    const result = spawnSync(shell, args, { env, cwd: (placed as Extract<HerdrSeatPlacement, { command: 'hc.run' }>).folder, encoding: 'utf8' });
+    const result = spawnSync(shell, args, { env, cwd: (placed as Extract<HerdrSeatPlacement, { command: 'hc.run' }>).folder, encoding: 'utf8', timeout: 30_000 });
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout.trim()).toBe(realpathSync(worktree));
     expect(await run).toMatchObject({ started: [{ pr: 1, seat: 'gatekeeper' }], refused: [] });
   } finally {
+    await mailbox.stop();
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -2043,6 +2051,101 @@ test('review-input writer refuses symlinks escaping worktree and production work
     rmSync(base, { recursive: true, force: true });
   }
 });
+
+test.skipIf(process.platform === 'win32')('a watched review start keeps the Supervisor loop answering, its scoped environment and its lock (#4354)', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'rh-loop-')));
+  const bin = join(root, 'bin');
+  const repo = join(root, 'repo');
+  const blocked = join(root, 'blocked');
+  const leaked = join(root, 'leaked');
+  const env: NodeJS.ProcessEnv = { HOME: root, REPO_HARNESS_HOME: join(root, 'rh'), PATH: `${bin}:/usr/bin:/bin`, TMPDIR: root };
+  for (const directory of [bin, repo]) mkdirSync(directory);
+  // Each provider asks the process that runs the review for an answer first: a synchronous wait there cannot give one.
+  const provider = (name: string, body: string) => writeFileSync(join(bin, name), `#!${process.execPath}
+const args = process.argv.slice(2);
+const print = value => console.log(typeof value === 'string' ? value : JSON.stringify(value));
+if (process.env.GH_REPO !== undefined) require('node:fs').appendFileSync(${JSON.stringify(leaked)}, ${JSON.stringify(name)} + '\\n');
+try {
+  await fetch('http://loop/', { unix: ${JSON.stringify(join(root, 'loop'))}, method: 'POST', body: JSON.stringify([${JSON.stringify(name)}, ...args]), signal: AbortSignal.timeout(3000) });
+} catch {
+  require('node:fs').appendFileSync(${JSON.stringify(blocked)}, [${JSON.stringify(name)}, ...args.slice(0, 4)].join(' ') + '\\n');
+}
+${body}
+`, { mode: 0o755 });
+  provider('gh', `const path = args.find(arg => arg.startsWith('repos/')) ?? '';
+if (path.includes('/comments?')) print([]);
+else if (path.endsWith('/pulls/1')) print({ body: 'Closes #10' });
+else if (path.endsWith('/issues/10')) print({ title: 'Issue 10', body: 'Scope' });
+else if (args[0] === 'pr' && args[1] === 'comment' && (await Bun.stdin.text()).startsWith('repo-harness review start')) print('https://example.test/m1');
+else process.exit(2);`);
+  provider('hc', `if (args[0] === 'ls') print({ terminals: [] });
+else { console.error(JSON.stringify({ error: { kind: 'not_found', message: 'fixture' } })); process.exit(1); }`);
+  provider('herdr-app', `print(args[0] === 'ls' ? { spaces: [{ id: 's1', name: 'fixture', folder: ${JSON.stringify(repo)}, machine: null, active: true, tabs: [] }] }
+  : { space: 's1', tab: 'tb1', terminal: 't9' });`);
+  provider('codex', `if (args.includes('--help')) print('Usage: codex app-server');
+else if (args[0] === '--version') print('codex-cli 1.0.0');
+else if (args[0] === 'app-server') for await (const line of console) {
+  const { id, method } = JSON.parse(line);
+  if (id === undefined) continue;
+  print(method === 'account/rateLimits/read' ? { id, error: { code: -1, message: 'fixture' } }
+    : { id, result: method === 'model/list' ? { data: [{ model: 'gpt-6.3-astra' }], nextCursor: null } : {} });
+}`);
+  try {
+    const git = (...args: string[]) => {
+      const run = spawnSync('git', ['-C', repo, ...args], { env: { ...withoutRepositorySelectingGitEnv(), ...env }, encoding: 'utf8' });
+      expect(run.status, run.stderr).toBe(0);
+      return run.stdout.trim();
+    };
+    git('init', '-b', 'feat/1');
+    writeFileSync(join(repo, '.gitignore'), '.repo-harness/\n');
+    git('add', '.');
+    git('-c', 'user.email=test@example.com', '-c', 'user.name=Test', 'commit', '-m', 'init');
+    const head = git('rev-parse', 'HEAD');
+    registerRepoHarnessRepo(repo, 'manual', { env, requireAdopted: false });
+    setRepoHarnessPanePrefix(repo, 'fx', { env });
+    const ready = board([pr(1, { head_ref: 'feat/1', head_sha: head, base_sha: head, tier: 'medium', dual_review: false, writer_family: 'anthropic', closes: [10] })]);
+    const source = (path: string) => JSON.stringify(join(import.meta.dir, '../src', path));
+    const supervisor = Bun.spawn([process.execPath, '-e', `
+const { reviewRunner } = await import(${source('cli/commands/board/attention-inbox.ts')});
+const { withReviewLock } = await import(${source('effects/board/acceptance-gate/review.ts')});
+const { startMailboxService } = await import(${source('effects/board/mailbox-service.ts')});
+const { supervisorEnvironment } = await import(${source('effects/board/supervisor-watch.ts')});
+const { boardHostPorts } = await import(${source('effects/terminal/herdr-board-ports.ts')});
+const calls = [], events = [];
+const loop = Bun.serve({ unix: ${JSON.stringify(join(root, 'loop'))}, fetch: async request => { calls.push(await request.json()); return new Response(); } });
+const scoped = supervisorEnvironment(process.env);
+const service = await startMailboxService(scoped, {});
+const review = reviewRunner({ deliver: true }, 1, boardHostPorts(), { repo_root: ${JSON.stringify(repo)}, env: scoped });
+const run = value => withReviewLock('4354', lock => review(event => events.push(event), { board: value, lock }), process.env)
+  .then(result => ({ result }), error => ({ error: { name: error.name, message: error.message } }));
+const ready = JSON.parse(process.argv.at(-1));
+const started = await run(ready);
+const mismatched = await run({ ...ready, parent: { number: 2 } });
+await service.close();
+loop.stop(true);
+console.log(JSON.stringify({ started, mismatched, events, calls }));
+process.exit(0);`, JSON.stringify(ready)], { cwd: root, env: { ...env, GH_REPO: 'foreign/leak' }, stdout: 'pipe', stderr: 'pipe' });
+    const [stdout, stderr, status] = await Promise.all([new Response(supervisor.stdout).text(), new Response(supervisor.stderr).text(), supervisor.exited]);
+    expect(status, stderr).toBe(0);
+    const { started, mismatched, events, calls } = JSON.parse(stdout);
+    expect(existsSync(blocked) ? readFileSync(blocked, 'utf8').trim().split('\n') : []).toEqual([]);
+    expect(existsSync(leaked)).toBe(false);
+    const marker = { pr: 1, seat: 'gatekeeper', marker_url: 'https://example.test/m1' };
+    expect(started).toMatchObject({ result: { started: [marker], refused: [] } });
+    expect(events).toEqual([{ kind: 'started', ...marker }]);
+    const called = calls.map((call: string[]) => call.slice(0, 2).join(' ')) as string[];
+    expect(new Set(called.map(call => call.split(' ')[0]))).toEqual(new Set(['gh', 'codex', 'hc', 'herdr-app']));
+    expect(called.filter(call => call === 'gh pr')).toHaveLength(1);
+    expect(called.indexOf('gh pr')).toBeLessThan(called.indexOf('herdr-app do'));
+    expect(mismatched.error).toEqual({ name: 'BoardCollectError', message: 'locked board is for parent #2, expected #1' });
+    const released = await withReviewLock('4354', async lock => delegateLockedReview({ board: ready, lock }, 1), env);
+    const unused = () => { throw new Error('an unlocked start reached its host'); };
+    await expect(runDelegatedReview({ repo_root: repo, parent: 1, dry_run: false, env, gh_runner: unused, launch: unused, host: { seatTerminals: unused, hcVersion: unused } as never }, released!))
+      .rejects.toThrow('the delegated review lock is not held');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 120_000);
 
 test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confined carry, and review_round_cap (#3862)', () => {
   const SHA1 = 'b'.repeat(40);

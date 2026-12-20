@@ -14,8 +14,8 @@ import {
   type AutopilotStateV1,
   type BoardWorkerCapacityV1,
 } from '../../../core/board/autopilot';
-import type { BoardHostPortsV1 } from '../../../core/board/board-contract';
-import { busyRepositoryWorkerCount } from '../../../core/board/seats-dispatch/desk';
+import type { BoardHostPortsV1, BoardSeatTerminalReadV1 } from '../../../core/board/board-contract';
+import { busyRepositoryWorkerCount, type SeatBusyInput } from '../../../core/board/seats-dispatch/desk';
 import { publishFileByRename } from '../../atomic-append';
 import { resolveGitCommonDirectory } from '../../git/common-directory';
 import { configuredGitBinary, withoutRepositorySelectingGitEnv } from '../../git/runner';
@@ -261,7 +261,9 @@ export function readBoardWorkerCapacity(
   if (!isAutopilotEnabled(state)) return undefined;
   const read = readTerminals(repositoryId);
   if (read.status === 'unavailable') return undefined;
-  const busy = busyRepositoryWorkerCount(read.terminals);
+  const terminals: readonly (BoardSeatTerminalReadV1 & SeatBusyInput)[] = read.terminals;
+  if (terminals.some(terminal => terminal.execution_slot === 'unknown')) return undefined;
+  const busy = busyRepositoryWorkerCount(terminals);
   const target = state.target_parallel_workers;
   if (busy >= target) return undefined;
   return { busy, target, free_slots: target - busy };

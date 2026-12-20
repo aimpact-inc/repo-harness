@@ -1,6 +1,8 @@
 import { A13_IDLE_MS } from '../attention';
 import { formatBoardWorkerCapacity, type BoardWorkerCapacityV1 } from '../autopilot';
 import type { BoardSeatTerminalReadV1 } from '../board-contract';
+import type { SeatBusyInput } from '../seats-dispatch/desk';
+import { executionSlotKeepReason } from '../seats-dispatch/execution-slots';
 import { isReviewSeat, isWorkerSeat } from '../seats-settings';
 
 /**
@@ -21,6 +23,7 @@ export type BoardReapKeepReason =
   | 'pr_label_invalid'
   | 'not_live'
   | 'status_not_reapable'
+  | NonNullable<ReturnType<typeof executionSlotKeepReason>>
   | 'status_time_unknown'
   | 'idle_too_recent'
   | 'foreground_cwd_unknown'
@@ -84,7 +87,7 @@ export type ReapMergedPrObservationV1 =
   | { readonly status: 'unavailable'; readonly pr?: number; readonly issue?: number; readonly reason: string };
 
 export interface BoardReapSeatInputV1 {
-  readonly terminal: BoardSeatTerminalReadV1;
+  readonly terminal: BoardSeatTerminalReadV1 & SeatBusyInput;
   readonly now_ms: number;
   readonly caller_terminal: string | null;
   readonly worktrees: ReapWorktreesObservationV1;
@@ -216,6 +219,8 @@ export function evaluateReapSeat(input: BoardReapSeatInputV1): BoardReapSelectio
   if (terminal.state !== 'live') return keep('not_live');
   const shellAtPrompt = isBareShellAtPrompt(terminal, shell_children);
   if (terminal.status !== 'done' && terminal.status !== 'idle' && !shellAtPrompt) return keep('status_not_reapable');
+  const slotReason = executionSlotKeepReason(terminal.execution_slot);
+  if (slotReason !== null) return keep(slotReason);
   if (terminal.status_ms === null || !Number.isSafeInteger(terminal.status_ms) || terminal.status_ms < 0) return keep('status_time_unknown');
   if (now_ms - terminal.status_ms <= A13_IDLE_MS) return keep('idle_too_recent');
   if (foreground.status === 'unknown') return keep('foreground_cwd_unknown');

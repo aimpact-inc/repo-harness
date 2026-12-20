@@ -272,8 +272,15 @@ export function boardHostPorts(options: HerdrCoreOptions = {}, processes: BoardP
   };
 }
 
-/** The attention watcher host port (#1509): watcher terminals by the service label, and send and wait on seat terminals. */
-export function attentionHostPorts(options: HerdrCoreOptions = {}): AttentionHostPortsV1 {
+const noticeSenderUnbound: AttentionHostPortsV1['send'] = () => ({
+  status: 'failed', reason: 'mailbox_service_required', detail: 'Board notices go through the mailbox service of the Supervisor',
+});
+
+/**
+ * The attention watcher host port (#1509): watcher terminals by the service label, and state and wait on seat terminals.
+ * The Supervisor replaces `send` with its notice routes. Without them a notice fails; no notice text enters a pane.
+ */
+export function attentionHostPorts(options: HerdrCoreOptions = {}, send: AttentionHostPortsV1['send'] = noticeSenderUnbound): AttentionHostPortsV1 {
   const failed = (error: unknown): AttentionHostFailureV1 => {
     if (error instanceof HerdrCoreError) return { status: 'failed', reason: `hc_${error.reason}`, detail: error.message };
     throw error;
@@ -314,9 +321,7 @@ export function attentionHostPorts(options: HerdrCoreOptions = {}): AttentionHos
         return { status: 'started', address: hcRun({ argv: [...argv], labels: scoped(scope), cwd, ...run, keep: true }, options).address };
       } catch (error) { return failed(error); }
     },
-    send: (terminal, text) => {
-      try { hcSend(terminal, text, options); return { status: 'sent' }; } catch (error) { return failed(error); }
-    },
+    send,
     state: (terminal) => {
       try {
         const current = hcGet(terminal, options);

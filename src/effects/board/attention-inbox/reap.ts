@@ -23,7 +23,7 @@ import { githubRemoteRepository } from '../../../core/board/source';
 import { isManagedWorktreePath, managedWorktreeRoot } from '../../git/managed-worktree';
 import { withoutRepositorySelectingGitEnv } from '../../git/runner';
 import { entries, protectsCwd } from '../../state/coordination-worktree-topology';
-import { commonDirectory, foregroundKeepReason, type MergedPrHeadProof } from '../closeout';
+import { commonDirectory, foregroundKeepReason, prepareMergedPrHead, type MergedPrHeadProof } from '../closeout';
 import { BoardCollectError, GH_MAX_BUFFER_BYTES, type GhAsyncRunner } from '../collect-gh';
 import { readLocalRepositoryIdAsync } from '../github-reads';
 import { readBoardWorkerCapacity } from '../seats-dispatch/autopilot-store';
@@ -325,6 +325,8 @@ const SEAT_LEVEL_KEEP_REASONS: ReadonlySet<BoardReapKeepReason> = new Set([
   'pr_label_invalid',
   'not_live',
   'status_not_reapable',
+  'execution_slot_held',
+  'execution_slot_unknown',
   'status_time_unknown',
   'idle_too_recent',
   'foreground_cwd_unknown',
@@ -332,14 +334,26 @@ const SEAT_LEVEL_KEEP_REASONS: ReadonlySet<BoardReapKeepReason> = new Set([
 ]);
 
 type PrMergeLookup =
-  | { readonly status: 'merged'; readonly pr: number; readonly head_oid: string }
+  | { readonly status: 'merged'; readonly pr: number; readonly checkHead: ReturnType<typeof prepareMergedPrHead> }
   | { readonly status: 'not_merged' }
   | { readonly status: 'unavailable'; readonly reason: string };
 
+type PrMergeRead = PrMergeLookup | Promise<PrMergeLookup>;
+
 interface ReapGhCaches {
-  readonly pr: Map<number, Promise<PrMergeLookup>>;
-  readonly issue: Map<number, Promise<PrMergeLookup>>;
+  readonly pr: Map<number, PrMergeRead>;
+  readonly issue: Map<number, PrMergeRead>;
   repoGraphqlId: Promise<string | null> | null;
+}
+
+/** Share pending provider reads, then let the final local guard use the result synchronously. */
+function cacheMergeRead(cache: Map<number, PrMergeRead>, key: number, read: Promise<PrMergeLookup>): Promise<PrMergeLookup> {
+  const pending = read.then(result => {
+    cache.set(key, result);
+    return result;
+  });
+  cache.set(key, pending);
+  return pending;
 }
 
 function positiveLabel(raw: string | undefined): number | null {
@@ -410,8 +424,8 @@ function readPrMergeStateAsync(
   input: Pick<BoardReapInput, 'repo_root' | 'gh_bin' | 'gh_runner'>,
   env: NodeJS.ProcessEnv,
   pr: number,
-  cache: Map<number, Promise<PrMergeLookup>>,
-): Promise<PrMergeLookup> {
+  cache: Map<number, PrMergeRead>,
+): PrMergeRead {
   const cached = cache.get(pr);
   if (cached !== undefined) return cached;
   const promise = (async (): Promise<PrMergeLookup> => {
@@ -428,13 +442,12 @@ function readPrMergeStateAsync(
       if (typeof parsed.headRefOid !== 'string' || !OID.test(parsed.headRefOid)) {
         return { status: 'unavailable', reason: 'gh pr view has no valid headRefOid' };
       }
-      return { status: 'merged', pr, head_oid: parsed.headRefOid };
+      return { status: 'merged', pr, checkHead: prepareMergedPrHead(pr, parsed.headRefOid) };
     } catch {
       return { status: 'unavailable', reason: 'invalid gh pr view json' };
     }
   })();
-  cache.set(pr, promise);
-  return promise;
+  return cacheMergeRead(cache, pr, promise);
 }
 
 function readIssueClosingMergedPrAsync(
@@ -442,7 +455,7 @@ function readIssueClosingMergedPrAsync(
   env: NodeJS.ProcessEnv,
   issue: number,
   caches: ReapGhCaches,
-): Promise<PrMergeLookup> {
+): PrMergeRead {
   const cached = caches.issue.get(issue);
   if (cached !== undefined) return cached;
   const promise = (async (): Promise<PrMergeLookup> => {
@@ -476,42 +489,38 @@ function readIssueClosingMergedPrAsync(
     }
     return unavailableReason === null ? { status: 'not_merged' } : { status: 'unavailable', reason: unavailableReason };
   })();
-  caches.issue.set(issue, promise);
-  return promise;
+  return cacheMergeRead(caches.issue, issue, promise);
 }
 
-async function applyMergedPrObservation(
+function applyMergedPrObservation(
   prepared: PreparedSeat,
   input: Pick<BoardReapInput, 'repo_root' | 'gh_bin' | 'gh_runner'>,
   env: NodeJS.ProcessEnv,
   repoCommonDir: string | null,
   lstat: (path: string) => Stats,
   caches: ReapGhCaches,
-): Promise<PreparedSeat> {
+): PreparedSeat | { readonly wait: Promise<unknown> } {
   if (prepared.precheck.selected || prepared.precheck.reason === 'child_terminals_unreadable') return prepared;
   if (SEAT_LEVEL_KEEP_REASONS.has(prepared.precheck.reason)) return prepared;
   const pr = positiveLabel(prepared.input.terminal.labels.pr);
   const issue = pr === null ? positiveLabel(prepared.input.terminal.labels.issue) : null;
   if (pr === null && issue === null) return prepared;
   const lookup = pr !== null
-    ? await readPrMergeStateAsync(input, env, pr, caches.pr)
-    : await readIssueClosingMergedPrAsync(input, env, issue!, caches);
-  const mergedPr: ReapMergedPrObservationV1 = lookup.status === 'merged'
-    ? {
-        status: 'merged',
-        pr: lookup.pr,
-        ...(issue === null ? {} : { issue }),
-        checkout_safe: isMergedPrCheckoutSafe(
-          prepared.input.terminal,
-          prepared.input.shell_children,
-          repoCommonDir,
-          { pr: lookup.pr, head_oid: lookup.head_oid },
-          lstat,
-        ),
-      }
-    : lookup.status === 'not_merged'
+    ? readPrMergeStateAsync(input, env, pr, caches.pr)
+    : readIssueClosingMergedPrAsync(input, env, issue!, caches);
+  if (lookup instanceof Promise) return { wait: lookup };
+  let mergedPr: ReapMergedPrObservationV1;
+  if (lookup.status === 'merged') {
+    const checkout = lookup.checkHead(head => isMergedPrCheckoutSafe(
+      prepared.input.terminal, prepared.input.shell_children, repoCommonDir, head, lstat,
+    ));
+    if ('wait' in checkout) return checkout;
+    mergedPr = { status: 'merged', pr: lookup.pr, ...(issue === null ? {} : { issue }), checkout_safe: checkout.value };
+  } else {
+    mergedPr = lookup.status === 'not_merged'
       ? { status: 'not_merged', ...(pr === null ? {} : { pr }), ...(issue === null ? {} : { issue }) }
       : { status: 'unavailable', ...(pr === null ? {} : { pr }), ...(issue === null ? {} : { issue }), reason: lookup.reason };
+  }
   const nextInput: BoardReapSeatInputV1 = { ...prepared.input, merged_pr: mergedPr };
   return { input: nextInput, precheck: evaluateReapSeat(nextInput) };
 }
@@ -545,15 +554,16 @@ export async function runBoardReap(input: BoardReapInput): Promise<BoardReapResu
     };
   };
   const initialProcessCounts = processCountsReader();
-  const prepared = await Promise.all(initialRead.terminals.map(terminal =>
-    applyMergedPrObservation(
-      prepareSeat(terminal, observedAt.getTime(), input.caller_terminal, initialWorktrees, lstat, initialProcessCounts),
-      input,
-      env,
-      repoCommonDir,
-      lstat,
-      caches,
-    )));
+  const prepared = await Promise.all(initialRead.terminals.map(async terminal => {
+    const seat = prepareSeat(terminal, observedAt.getTime(), input.caller_terminal, initialWorktrees, lstat, initialProcessCounts);
+    const observe = () => applyMergedPrObservation(seat, input, env, repoCommonDir, lstat, caches);
+    let result = observe();
+    while ('wait' in result) {
+      await result.wait;
+      result = observe();
+    }
+    return result;
+  }));
   const candidates = prepared.filter(entry => entry.precheck.reason === 'child_terminals_unreadable');
   const initialChildren = candidates.length === 0
     ? null
@@ -597,44 +607,40 @@ export async function runBoardReap(input: BoardReapInput): Promise<BoardReapResu
       }));
       continue;
     }
-    const reread = input.host.seatTerminals(repositoryId);
-    if (reread.status === 'unavailable') {
-      closeFailures.push(Object.freeze({ address: decision.address, reason: reread.reason }));
+    const rereadSeat = () => {
+      const reread = input.host.seatTerminals(repositoryId);
+      if (reread.status === 'unavailable') {
+        closeFailures.push(Object.freeze({ address: decision.address, reason: reread.reason }));
+        return { reason: reread.reason };
+      }
+      const terminal = reread.terminals.find(row => row.address === decision.address);
+      if (terminal === undefined) return { reason: 'terminal_gone' };
+      const worktrees = readExistingWorktrees(input.repo_root, env, lstat);
+      return applyMergedPrObservation(
+        prepareSeat(terminal, now().getTime(), input.caller_terminal, worktrees, lstat, processCountsReader()),
+        input, env, commonDirectory(input.repo_root), lstat, caches,
+      );
+    };
+    // After provider I/O, discard all terminal, slot, worktree and process observations.
+    let freshPrepared = rereadSeat();
+    while ('wait' in freshPrepared) {
+      await freshPrepared.wait;
+      freshPrepared = rereadSeat();
+    }
+    if ('reason' in freshPrepared) {
       seats.push(Object.freeze({
         address: decision.address,
         seat: decision.seat,
         issue: decision.issue,
         outcome: 'kept',
-        reason: reread.reason,
+        reason: freshPrepared.reason,
         binding: null,
         worktree_root: null,
       }));
       continue;
     }
-    const freshTerminal = reread.terminals.find(row => row.address === decision.address);
-    if (freshTerminal === undefined) {
-      seats.push(Object.freeze({
-        address: decision.address,
-        seat: decision.seat,
-        issue: decision.issue,
-        outcome: 'kept',
-        reason: 'terminal_gone',
-        binding: null,
-        worktree_root: null,
-      }));
-      continue;
-    }
-    const freshWorktrees = readExistingWorktrees(input.repo_root, env, lstat);
-    const freshPrepared = await applyMergedPrObservation(
-      prepareSeat(freshTerminal, now().getTime(), input.caller_terminal, freshWorktrees, lstat, processCountsReader()),
-      input,
-      env,
-      commonDirectory(input.repo_root),
-      lstat,
-      caches,
-    );
     const rechecked = freshPrepared.precheck.reason === 'child_terminals_unreadable'
-      ? resolveWithChildren(freshPrepared, input.host.liveChildParents([freshTerminal.address]))
+      ? resolveWithChildren(freshPrepared, input.host.liveChildParents([decision.address]))
       : freshPrepared.precheck;
     if (!rechecked.selected) {
       seats.push(Object.freeze({

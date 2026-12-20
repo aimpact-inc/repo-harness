@@ -1,5 +1,6 @@
 import { Database } from 'bun:sqlite';
 import {
+  MAILBOX_SUPERVISOR_SENDER,
   type MailboxActionState,
   type MailboxAssignment,
   type MailboxAssignmentRef,
@@ -17,29 +18,34 @@ import type {
   MailboxWakeSubmission,
 } from '../../core/board/mailbox-wake';
 
-export interface MailboxMessageRecord {
+interface MailboxMessageMetadata {
   readonly seq: number;
   readonly message_id: string;
   readonly sender_assignment_id: string;
-  readonly sender_session_id: string;
   readonly recipient: MailboxAssignmentRef;
-  readonly recipient_session_id: string;
   readonly purpose: MailboxPurpose;
-  readonly body: string;
   readonly state: MailboxMessageState;
   readonly created_at: string;
 }
 
+export interface MailboxMessageRecord extends MailboxMessageMetadata {
+  readonly sender_session_id: string;
+  readonly recipient_session_id: string;
+  readonly body: string;
+}
+
 export type MailboxWakeRecordState = MailboxWakeState | 'closed';
 
-export interface MailboxInboxMessageRecord {
-  readonly seq: number;
-  readonly message_id: string;
-  readonly sender_assignment_id: string;
-  readonly recipient: MailboxAssignmentRef;
-  readonly purpose: MailboxPurpose;
-  readonly state: MailboxMessageState;
-  readonly created_at: string;
+export interface MailboxInboxMessageRecord extends MailboxMessageMetadata {
+  readonly sender_role: MailboxSeatRole | null;
+  readonly sender_thread_id: string | null;
+}
+
+export type MailboxReadMessageRecord = MailboxMessageRecord & MailboxInboxMessageRecord;
+
+export interface MailboxWorkerThread {
+  readonly hc_address: string;
+  readonly thread_id: string;
 }
 
 export interface MailboxInboxPage {
@@ -110,34 +116,27 @@ interface AssignmentRow {
   readonly hc_address: string | null;
 }
 
-interface MessageRow {
+interface MessageMetadataRow {
   readonly seq: number;
   readonly message_id: string;
   readonly sender_assignment_id: string;
-  readonly sender_session_id: string;
   readonly recipient_repository_id: string;
   readonly recipient_thread_id: string;
   readonly recipient_role: MailboxSeatRole;
   readonly recipient_assignment_id: string;
-  readonly recipient_session_id: string;
   readonly purpose: MailboxPurpose;
-  readonly body: string;
   readonly state: MailboxMessageState;
   readonly created_at: string;
 }
 
-interface InboxMessageRow {
-  readonly seq: number;
-  readonly message_id: string;
-  readonly sender_assignment_id: string;
-  readonly recipient_repository_id: string;
-  readonly recipient_thread_id: string;
-  readonly recipient_role: MailboxSeatRole;
-  readonly recipient_assignment_id: string;
-  readonly purpose: MailboxPurpose;
-  readonly state: MailboxMessageState;
-  readonly created_at: string;
+interface MessageRow extends MessageMetadataRow {
+  readonly sender_session_id: string;
+  readonly recipient_session_id: string;
+  readonly body: string;
 }
+
+type InboxMessageRow = MessageMetadataRow & Pick<MailboxInboxMessageRecord, 'sender_role' | 'sender_thread_id'>;
+type ReadMessageRow = MessageRow & InboxMessageRow;
 
 interface WakeRow {
   readonly wake_id: string;
@@ -267,41 +266,51 @@ function targetFromRow(row: AssignmentRow): MailboxAssignmentTarget {
   };
 }
 
-function messageFromRow(row: MessageRow): MailboxMessageRecord {
+function messageMetadata(row: MessageMetadataRow): MailboxMessageMetadata {
   return {
     seq: row.seq,
     message_id: row.message_id,
     sender_assignment_id: row.sender_assignment_id,
-    sender_session_id: row.sender_session_id,
     recipient: {
       repository_id: row.recipient_repository_id,
       thread_id: row.recipient_thread_id,
       role: row.recipient_role,
       assignment_id: row.recipient_assignment_id,
     },
-    recipient_session_id: row.recipient_session_id,
     purpose: row.purpose,
-    body: row.body,
     state: row.state,
     created_at: row.created_at,
   };
 }
 
-function inboxMessageFromRow(row: InboxMessageRow): MailboxInboxMessageRecord {
+function messageFromRow(row: MessageRow): MailboxMessageRecord {
   return {
-    seq: row.seq,
-    message_id: row.message_id,
-    sender_assignment_id: row.sender_assignment_id,
-    recipient: {
-      repository_id: row.recipient_repository_id,
-      thread_id: row.recipient_thread_id,
-      role: row.recipient_role,
-      assignment_id: row.recipient_assignment_id,
-    },
-    purpose: row.purpose,
-    state: row.state,
-    created_at: row.created_at,
+    ...messageMetadata(row),
+    sender_session_id: row.sender_session_id,
+    recipient_session_id: row.recipient_session_id,
+    body: row.body,
   };
+}
+
+// Redispatch keeps the original sender row. Only a Supervisor notice has no sender assignment.
+const RECIPIENT_FIELDS = `m.seq, m.message_id, m.sender_assignment_id, s.role AS sender_role, s.thread_id AS sender_thread_id,
+  m.recipient_repository_id, m.recipient_thread_id, m.recipient_role, m.recipient_assignment_id, m.purpose, m.state, m.created_at`;
+const WITH_SENDER = `FROM messages m LEFT JOIN assignments s ON s.assignment_id = m.sender_assignment_id`;
+const READ_MESSAGE = `SELECT ${RECIPIENT_FIELDS}, m.sender_session_id, m.recipient_session_id, m.body ${WITH_SENDER}`;
+
+function senderAddress(row: InboxMessageRow) {
+  if (row.sender_assignment_id !== MAILBOX_SUPERVISOR_SENDER && row.sender_role === null) {
+    throw new Error('mail_sender_assignment_missing');
+  }
+  return { sender_role: row.sender_role, sender_thread_id: row.sender_thread_id };
+}
+
+function inboxMessageFromRow(row: InboxMessageRow): MailboxInboxMessageRecord {
+  return { ...messageMetadata(row), ...senderAddress(row) };
+}
+
+function readMessageFromRow(row: ReadMessageRow): MailboxReadMessageRecord {
+  return { ...messageFromRow(row), ...senderAddress(row) };
 }
 
 function wakeFromRow(row: WakeRow): MailboxWakeRecord {
@@ -454,6 +463,24 @@ export class MailboxStore {
        LIMIT 1`,
     ).get(repositoryId, threadId, role);
     return row ? seatFromAssignment(row) : null;
+  }
+
+  /** Every current assignment at one pane address. No index makes the address unique, so the caller decides on several rows. */
+  listActiveAssignmentsAtAddress(hcAddress: string): readonly MailboxSeatBinding[] {
+    const rows = this.db.query<AssignmentRow, [string]>(
+      `SELECT assignment_id, repository_id, thread_id, role, session_id, status, host, native_session_id, hc_address
+       FROM assignments
+       WHERE hc_address = ? AND status = 'active'`,
+    ).all(hcAddress);
+    return rows.map(seatFromAssignment);
+  }
+
+  listWorkerThreads(repositoryId: string): readonly MailboxWorkerThread[] {
+    return this.db.query<MailboxWorkerThread, [string]>(
+      `SELECT hc_address, thread_id FROM assignments
+       WHERE repository_id = ? AND role = 'worker' AND status = 'active' AND hc_address IS NOT NULL
+       ORDER BY hc_address, thread_id`,
+    ).all(repositoryId);
   }
 
   findSeatByAssignmentId(assignmentId: string): MailboxSeatBinding | null {
@@ -627,25 +654,24 @@ export class MailboxStore {
     return this.findMessage(messageId)!;
   }
 
-  listMessages(assignmentId: string, cursor: number, state: MailboxMessageState | null): readonly MailboxMessageRecord[] {
-    const select = `SELECT seq, message_id, sender_assignment_id, sender_session_id,
-              recipient_repository_id, recipient_thread_id, recipient_role,
-              recipient_assignment_id, recipient_session_id, purpose, body, state, created_at
-       FROM messages WHERE recipient_assignment_id = ? AND seq > ?`;
+  findRecipientMessage(messageId: string): MailboxReadMessageRecord | null {
+    const row = this.db.query<ReadMessageRow, [string]>(`${READ_MESSAGE} WHERE m.message_id = ?`).get(messageId);
+    return row ? readMessageFromRow(row) : null;
+  }
+
+  listMessages(assignmentId: string, cursor: number, state: MailboxMessageState | null): readonly MailboxReadMessageRecord[] {
+    const select = `${READ_MESSAGE} WHERE m.recipient_assignment_id = ? AND m.seq > ?`;
     const rows = state === null
-      ? this.db.query<MessageRow, [string, number]>(`${select} ORDER BY seq ASC`).all(assignmentId, cursor)
-      : this.db.query<MessageRow, [string, number, MailboxMessageState]>(`${select} AND state = ? ORDER BY seq ASC`).all(assignmentId, cursor, state);
-    return rows.map(messageFromRow);
+      ? this.db.query<ReadMessageRow, [string, number]>(`${select} ORDER BY m.seq ASC`).all(assignmentId, cursor)
+      : this.db.query<ReadMessageRow, [string, number, MailboxMessageState]>(`${select} AND m.state = ? ORDER BY m.seq ASC`).all(assignmentId, cursor, state);
+    return rows.map(readMessageFromRow);
   }
 
   listInboxMessages(assignmentId: string, cursor: number, limit: number): MailboxInboxPage {
     const rows = this.db.query<InboxMessageRow, [string, number, number]>(
-      `SELECT seq, message_id, sender_assignment_id,
-              recipient_repository_id, recipient_thread_id, recipient_role, recipient_assignment_id,
-              purpose, state, created_at
-       FROM messages
-       WHERE recipient_assignment_id = ? AND seq > ? AND state = 'queued'
-       ORDER BY seq ASC LIMIT ?`,
+      `SELECT ${RECIPIENT_FIELDS} ${WITH_SENDER}
+       WHERE m.recipient_assignment_id = ? AND m.seq > ? AND m.state = 'queued'
+       ORDER BY m.seq ASC LIMIT ?`,
     ).all(assignmentId, cursor, limit + 1);
     const hasMore = rows.length > limit;
     const delivered = rows.slice(0, limit);

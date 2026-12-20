@@ -13,6 +13,7 @@ import {
 } from '../../../core/board/seats-dispatch/dispatch-input';
 import { tierOf, type BoardTier } from '../../../core/board/tier';
 import { piSeatStartupFailedMessage } from '../../../core/board/seats-dispatch/pi-seat-startup';
+import { seatReportCommand } from '../../../core/board/seats-dispatch/seat-launch-brief';
 import type { BoardHostPortsV1 } from '../../../core/board/board-contract';
 import { disabledAgySeat, effectiveSeatConfig, formatSeatSubstitution, isSeatProviderUnavailable, rankWorkerPoolFallback, seatAccountQuotas, seatSubstitution, selectSeatRoute, shownModel, workerQuotaEligible, type RunningWorkersByAccount, type SeatAccountQuotas, type SeatRouteV1 } from '../../../core/board/seats-dispatch/seat-routing';
 import { type SeatSubstitution } from '../../../core/board/board-contract';
@@ -213,11 +214,12 @@ export function discoverWorktreeModuleAdrPaths(worktreePath: string, modules: re
   return matchModuleAdrPaths(sources, modules);
 }
 
-function packet(unit: readonly DispatchedV1[], worktree: string, claimUrls: readonly string[]): string {
+function packet(unit: readonly DispatchedV1[], worktree: string, claimUrls: readonly string[], repositoryId: string): string {
   const lead = unit[0]!;
   const inputPath = dispatchInputRelativePath(lead.issue);
   const modeLine = dispatchExecutionModeLine(lead.route_class);
-  const authority = `Work as the writer of repo-harness-issue-flow and report to the orchestrator with hc send when done or blocked. Authority: ${WORKER_AUTHORITY}`;
+  const report = seatReportCommand('report', repositoryId);
+  const authority = `Work as the writer of repo-harness-issue-flow and report to the orchestrator with \`${report}\` when done or blocked. Use \`--role orchestrator\` with no thread argument. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command. If the send fails, keep its error output and the report evidence visible; do not fall back to a pane message. Authority: ${WORKER_AUTHORITY}`;
   if (unit.length === 1) {
     return `Task: issue #${lead.issue} (${lead.title}). Worktree: ${worktree}. Claim: ${claimUrls[0]}. Read ${inputPath} first (online fallback: gh issue view ${lead.issue} --comments). ${authority}\n${modeLine}`;
   }
@@ -351,7 +353,7 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
         releaseClaims(ports, claims);
         throw error;
       }
-      const task = packet(unit, worktree.path, claims.map(claim => claim.url));
+      const task = packet(unit, worktree.path, claims.map(claim => claim.url), context.repositoryId);
       let placed: Record<string, unknown> | void;
       try {
         const placement = buildHerdrSeatPlacement({
