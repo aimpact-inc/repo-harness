@@ -331,6 +331,12 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
         process.exitCode = 1;
       }
     });
+  declareCommandEnvironment(board.command('supervisor'), 'local')
+    .description('Run the Supervisor mailbox service in the foreground until SIGINT or SIGTERM')
+    .action(async () => {
+      const { runMailboxDaemon } = await import('../../effects/board/mailbox-daemon');
+      await runMailboxDaemon(process.env);
+    });
   registerAdvisorSeat(board, host);
   declareCommandEnvironment(board.command('post <kind>'), 'both')
     .description(`Write one protocol comment that the board parses (${BOARD_POST_KINDS.join(', ')}), checked with its parser before it is posted`)
