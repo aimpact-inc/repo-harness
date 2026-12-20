@@ -232,7 +232,8 @@ export function discoverSshPublicKeys(sshDir: string): readonly string[] {
  * arbitrary depth and throws `seat_sandbox_linux_scan_incomplete` if any
  * directory cannot be read, a directory symlink escapes the scanned roots, or
  * the entry budget (`maxEntries`) is exceeded — never returning a partially
- * masked sandbox.
+ * masked sandbox. A directory that another process removed during the walk
+ * holds nothing to mask, so the walk skips it.
  */
 export function discoverLinuxMaskedCredentialFiles(
   roots: readonly string[],
