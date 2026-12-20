@@ -66,7 +66,7 @@ Default worker chains (`seats.routing`):
 
 Follow `coordinator-gh.md` §8. Local Herdr-seat follow-up:
 
-- **Live seats & notices:** Inspect live seats with `rh board seats --json`; wait with `hc wait <t>` or `hc events` (never `sleep` loops). Workers report `DONE <PR> <head>` with `rh mail send --repository-id <repository_id> --role orchestrator --purpose report --body 'DONE <PR> <head>'` (omit `--thread-id`) and ask through `rh ask "<question>" --boundary <kind> --issue <n>`; read reports with `rh mail read`. The orchestrator pushes for native `codex` sandbox workers. Herdr pane checks remain `hc read` and `hc get`.
+- **Live seats & notices:** Inspect live seats with `rh board seats --json`; wait with `hc wait <t>` or `hc events` (never `sleep` loops). Workers report `DONE <PR> <head>` with `rh mail send --repository-id <repository_id> --role orchestrator --purpose report --body 'DONE <PR> <head>'` (omit `--thread-id`) and ask through `rh ask "<question>" --boundary <kind> --issue <n>`; read reports with `rh mail read`. The orchestrator pushes for native `codex` sandbox workers. For a native `codex` report, verify the assignment and SHA-256 digest of the local result under `.repo-harness/` before using its named files, commit only those files, and run `rh mail ack <message-id>` before any cleanup of the result or worktree. The ACK proves receipt, not acceptance. Herdr pane checks remain `hc read` and `hc get`.
 - **Review watcher & collection:** Start `rh board attention start --parent <n> --review` (auto-publishes `PASS` receipts; holds `FAIL` receipts for `rh review collect`). Close PASS review panes immediately; keep FAIL panes only for round-2/3 fix checks. A19 flags uncollected receipts `> 10m`.
 - **Trigger challenge (once per seat per head):** If a `FAIL` P0/P1 trigger falls outside `acceptor.md` §3, post a `decision` citing the bar sentence and send the `templates.md` challenge text to the review seat with `rh mail send --repository-id <repository_id> --thread-id pr:<pr>:<seat> --role gatekeeper --purpose coordinate --body '<challenge text>'` (`<seat>` is `gatekeeper` or `reviewer`). Reviewer's reply is final.
 - **Stalled worker (A12):** Read pane (`hc read`), branch status, and last comment; send one message with `rh mail send --repository-id <repository_id> --thread-id issue:<n> --role worker --purpose coordinate --body '<text>'` (use `issue:<n>:<qualifier>` when launched with a qualifier), then re-route via `handoff` if non-convergent.
@@ -80,7 +80,7 @@ the board. It holds no state of its own, so it cannot drift from the board.
 
 - **Classify the source.** A message whose first line starts with
   `[rh-notice]` or `[rh-attention]`, a prompt inside an `<hc ...>` tag, a
-  mailbox message read with `rh mail read`, a `[rh-wake]` line, a
+  mailbox message read with `rh mail read`, an unadorned `[rh-wake]` line, a
   `<fb-inbox ...>` block (worker reports that the Flockbook inbox delivered),
   or a `repo-harness.bot-event/v1` event, is a peer message or notice, not the
   owner's words. One `<fb-inbox>` block can hold several reports: queue each
@@ -119,4 +119,4 @@ Follow `coordinator-gh.md` §9, §9.1–§9.3 (`R9` flags `>= 2` ready file-disj
 
 ## 10. Close out
 
-Follow `coordinator-gh.md` §10, then close merged worker panes and remove clean merged worktrees with `rh board closeout --pr <n>` (and `rh board reap [--apply]` for leftover finished seats).
+Follow `coordinator-gh.md` §10, then close merged worker panes and remove clean merged worktrees with `rh board closeout --pr <n>` (and `rh board reap [--apply]` for leftover finished seats). Closeout and reap keep a seat whose execution-slot lease is `held` or `unknown`; a failed lease read yields `unknown`, and unknown never frees a seat.
