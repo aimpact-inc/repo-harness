@@ -34,6 +34,7 @@ import { formatBoardReapText } from '../../core/board/attention-inbox/reap';
 import { runBoardReap } from '../../effects/board/attention-inbox/reap';
 import { recordLifecycleEvents } from '../../effects/board/board-snapshot/lifecycle-index';
 import { registerBoardContext } from './board/bbs';
+import { registerBoardJudgment } from './board/judgment';
 import { type BoardOptions, parentNumber, migrationText, closeoutEvents, collectRetro, renderBoardText } from './board/board-snapshot';
 import {
   BoardWriteSeatError,
@@ -113,6 +114,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
       process.stdout.write(`${JSON.stringify(await collectBoardAsync({ repo_root: process.cwd(), parent: parentNumber(options), host }))}\n`);
     }));
   registerBoardContext(board);
+  registerBoardJudgment(board, host);
   declareCommandEnvironment(board.command('read'), 'both')
     .description('Read one parent issue board without mutating state (takes --parent and --json)')
     .action((_options: BoardOptions, command: Command) => guarded(async (options: BoardOptions) => {

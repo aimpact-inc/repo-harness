@@ -5,21 +5,10 @@ import { isMatchTag, MAX_TAG_LENGTH } from '../../../core/board/bbs/tags';
 import { mailboxClientRequestAsync } from '../../../effects/board/mailbox-client';
 import { seatMailboxKey } from '../../../effects/seat-mailbox-key';
 import { declareCommandEnvironment } from '../../installer/command-environment';
+import { registerCommandOutput, type CommandOutput } from './command-output';
 
-export interface BbsCommandOutput {
-  readonly fields: readonly string[];
-  readonly max_text_lines: number;
-  readonly items: { readonly field: string; readonly max_count: number; readonly fields?: readonly string[] };
-}
-
-const OUTPUTS = new WeakMap<Command, BbsCommandOutput>();
 const GLOBALS: readonly string[] = ['json'];
 const MAX_CURSOR_LENGTH = 128;
-
-export function bbsCommandManifest(command: Command) {
-  const output = OUTPUTS.get(command);
-  return output && { output, globals: GLOBALS };
-}
 
 const BBS_PUBLIC_ERRORS: Readonly<Record<BbsError['code'], true>> = {
   bbs_invalid: true,
@@ -57,8 +46,8 @@ async function read<T>(command: Command, request: Request, decode: (value: unkno
   }
 }
 
-function scopedRead(command: Command, output: BbsCommandOutput, diagnostic: string): Command {
-  OUTPUTS.set(command, output);
+function scopedRead(command: Command, output: CommandOutput, diagnostic: string): Command {
+  registerCommandOutput(command, output, GLOBALS);
   // Commander includes rejected arguments in diagnostics. Print only fixed text.
   return declareCommandEnvironment(command, 'local').exitOverride()
     .configureOutput({ outputError: (_error, write) => write(`${diagnostic}\n`) });

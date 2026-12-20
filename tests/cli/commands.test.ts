@@ -6,7 +6,9 @@ import { MAX_RECORDS, MAX_SUGGESTIONS, MAX_TAGS } from "../../src/core/board/bbs
 import { tagHashes } from "../../src/core/board/bbs/journal";
 import { MAX_TAG_LENGTH } from "../../src/core/board/bbs/tags";
 import { SEAT_MAILBOX_KEY_ENV } from "../../src/core/board/seats-dispatch/seat-reset";
-import { collectCommandManifest } from "../../src/cli/commands/commands";
+import { registerCommandOutput } from "../../src/cli/commands/board/command-output";
+import { BOARD_JUDGMENT_OUTPUT, renderBoardJudgment } from "../../src/cli/commands/board/judgment";
+import { collectCommandManifest, type ManifestCommand } from "../../src/cli/commands/commands";
 import { registerSeatsInputCommand } from "../../src/cli/commands/seats-input";
 import * as mailbox from "../../src/effects/board/mailbox-client";
 import { takeSeatMailboxKey } from "../../src/effects/seat-mailbox-key";
@@ -20,21 +22,12 @@ import {
   RemoteOnlyCommandError,
   undeclaredCommandPaths,
   UndeclaredCommandEnvironmentError,
-  type CommandEnvironment,
 } from "../../src/cli/installer/command-environment";
-import { checkBbsCommands, checkCommandEnvironments, checkSpan } from "../../scripts/check-cli-manifest";
+import { checkBbsCommands, checkBoardJudgmentCommands, checkBoundedCommandOutput, checkCommandEnvironments, checkSpan } from "../../scripts/check-cli-manifest";
 
-type ManifestOutput = {
-  fields: string[];
-  max_text_lines: number;
-  items: { field: string; max_count: number; fields?: string[] };
-};
 type Manifest = {
   kind: string; protocol: number;
-  commands: {
-    path: string[]; plugin: string; environment: CommandEnvironment; arguments: string[]; passthrough: boolean;
-    options: { flags: string; required: boolean; description: string }[]; output?: ManifestOutput;
-  }[];
+  commands: ManifestCommand[];
 };
 
 function executablePaths(command: Command, prefix: string[] = []): string[] {
@@ -323,6 +316,67 @@ describe("rh commands", () => {
     expect(match?.options[0]?.description).toContain(`1–${MAX_TAG_LENGTH} Unicode code points`);
   });
 
+  test("board judgment leaves publish all answer fields and inherit board options only", async () => {
+    const root = buildProgram();
+    expect(checkBoardJudgmentCommands(root)).toEqual([]);
+    const { commands } = await manifest();
+    for (const [path, output] of Object.entries(BOARD_JUDGMENT_OUTPUT)) {
+      expect(commands.find(entry => entry.path.join(" ") === path)?.output).toEqual(output);
+    }
+    expect(checkSpan(root, "rh board can-merge --parent 40 --pr 42 --json")).toEqual([]);
+    expect(checkSpan(root, "rh board next --parent 40 --json")).toEqual([]);
+    expect(checkSpan(root, "rh board can-merge --all")).toHaveLength(1);
+    expect(checkSpan(root, "rh board next --issues 41")).toHaveLength(1);
+  });
+
+  test("board judgment counts the final LF and shortens only refusal detail", () => {
+    const refused = { pr: 42, eligible: false, reason: "held", detail: "" } as const;
+    const room = 2048 - Buffer.byteLength(JSON.stringify(refused) + "\n");
+    const exact = { ...refused, detail: "x".repeat(room) };
+    expect(renderBoardJudgment(exact, true)).toBe(JSON.stringify(exact) + "\n");
+    const over = renderBoardJudgment({ ...exact, detail: exact.detail + "x" }, true)!;
+    expect(Buffer.byteLength(over)).toBe(2048);
+    expect(JSON.parse(over)).toMatchObject({ pr: 42, eligible: false, reason: "held", detail_truncated: true });
+    const unit = Array.from({ length: 600 }, (_, i) => i + 1);
+    for (const json of [true, false]) expect(renderBoardJudgment({ parent: 40, unit }, json)).toBeNull();
+  });
+
+  test("bounded output checks use the registered leaf, inherited options and rendered UTF-8 bytes", () => {
+    const root = buildProgram();
+    const board = root.commands.find(command => command.name() === "board")!;
+    const read = board.commands.find(command => command.name() === "read")!;
+    const answer = { json: '{"parent":1234}\n', text: "界界界界\n12\n" };
+    const sample = {
+      path: "board read", environment: "both", arguments: [],
+      options: [["--parent <number>", false], ["--json", false]],
+      answers: [answer], max_text_lines: 2, max_bytes: 16,
+    } as const;
+    expect(checkBoundedCommandOutput(root, sample)).toHaveLength(1);
+    const declaration = { fields: ["parent"], max_text_lines: 2, max_bytes: 16 };
+    registerCommandOutput(read, declaration);
+    expect(() => registerCommandOutput(read, declaration)).toThrow();
+    expect(checkBoundedCommandOutput(root, sample)).toEqual([]);
+    for (const drift of [
+      { options: [["--json", false]] },
+      { max_bytes: 17 },
+      { max_text_lines: 3 },
+    ] as const) {
+      expect(checkBoundedCommandOutput(root, { ...sample, ...drift }), JSON.stringify(drift)).toHaveLength(1);
+    }
+    for (const drift of [
+      { json: "{\n" },
+      { json: '{"other":1}\n' },
+      { json: '{"parent":"界"}\n' },
+      { json: '{"parent":1}' },
+      { json: '{\n"parent":1\n}\n' },
+      { text: "界界界界界\n1\n" },
+      { text: "1\n2\n3\n" },
+      { text: null },
+    ] as const) {
+      expect(checkBoundedCommandOutput(root, { ...sample, answers: [answer, { ...answer, ...drift }] }), JSON.stringify(drift)).toHaveLength(1);
+    }
+  });
+
   test("seats input-checked is a declared local command with its documented options", () => {
     const root = buildProgram();
     const seats = root.commands.find(command => command.name() === "seats")!;
@@ -433,6 +487,7 @@ describe("rh commands", () => {
       "board closeout",
       "board context",
       "board dispatch",
+      "board next",
       "board reap",
       "board review",
       "board seats",

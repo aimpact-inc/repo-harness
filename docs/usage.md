@@ -730,6 +730,36 @@ the current bound orchestrator of the repository; a worker, another repository
 or a missing binding fails closed with `mail_caller_unbound` or
 `mail_scope_denied`.
 
+### Board merge and next decisions
+
+```bash
+rh board can-merge --parent <number> --pr <number> [--json]
+rh board next --parent <number> [--json]
+```
+
+`rh board can-merge` answers one open PR with the ordinary full
+`boardMergeDecisions` decision, `{pr,eligible}` or
+`{pr,eligible:false,reason,detail}`. It keeps holds, acceptance, plan order,
+readiness, exact-head and policy decisions and adds no rule. If the encoded
+answer exceeds the byte limit, the command shortens only `detail` and sets
+`detail_truncated` to true in JSON. Otherwise it omits that field.
+
+`rh board next` is local only. It returns `{parent,unit:number[]}` for the first
+whole available unit of the approved plan, or `{parent,unit:null,reason}`. With
+no approved plan it returns no unit. If the whole unit exceeds the byte limit,
+the command exits 1 with `unit_too_large` and prints no partial unit.
+
+Both commands share ordinary observation and evidence collection. Neither
+performs a merge, launches a seat, writes a comment or creates a claim. Each
+prints one line of at most 2048 UTF-8 bytes including the newline. Exit 0
+reports an eligible PR or a unit, exit 4 reports an ordinary ineligible PR or no
+unit, and exit 1 reports invalid or unavailable input.
+
+Ready intake and standalone intake still use one rule. The author and all
+active label setters must have write access. A cloud origin issue needs
+`rh:run-local`. The issue must have no active claim, blocker, pull request or
+hold. An unknown permission excludes the issue.
+
 ### Desktop home board
 
 The native Desktop app reads the cross-repository summary only through

@@ -5,13 +5,13 @@ import { tmpdir } from 'os';
 import { AdvisorSeatError, advisorSeatSendFailure, readAdvisorSeat, sendToAdvisorSeat } from '../../../core/board/seats-dispatch/advisor-seat';
 import { DEFAULT_AUTOPILOT_TARGET_PARALLEL_WORKERS, type AutopilotStateV1 } from '../../../core/board/autopilot';
 import { readAutopilotStateIfGitRepo } from '../../../effects/board/seats-dispatch/autopilot-store';
-import { scanStandaloneIntakeCandidates } from '../../../effects/board/attention-inbox/advisor-timer-intake';
+import { scanStandaloneIntakeCandidates } from '../../../effects/board/seats-dispatch/standalone-intake';
+import { extractTriageManifestPaths } from '../../../core/board/seats-dispatch/autopilot-tick-delivery';
 import {
-  extractTriageManifestPaths,
   filterReadyStandaloneCandidates,
   type StandaloneEvaluatedCandidateV1,
   type StandaloneIntakeScanResultV1,
-} from '../../../core/board/seats-dispatch/autopilot-tick-delivery';
+} from '../../../core/board/seats-dispatch/standalone-intake';
 import { readAutopilotQuotaAuthority } from '../../../effects/board/attention-inbox/attention-autopilot';
 import { readQuotaReport } from '../../../effects/board/quota';
 import type { QuotaReport } from '../../../core/board/seats-dispatch/quota';

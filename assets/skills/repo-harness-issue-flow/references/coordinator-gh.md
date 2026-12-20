@@ -15,11 +15,11 @@ On `cloud`, local-only commands fail closed with `remote_only` (`rh commands --j
 | Optional L2/L3 planning (§3) | `advisor`, `rh seats council` | L1 runs here; hand off optional L2 skeletons / L3 cross-vendor council (`orchestrator.md` §3.1, `advisor.md` §1.1). Never substitute a single-vendor cloud council. |
 | Optional advisor bundling (§4.2) | `advisor`, `hc send`, `rh board cluster`, `rh board triage-apply` | Triage directly with `gh`; hand off optional advisor clustering (`orchestrator.md` §4.2). |
 | Optional gap review (§5) | Local cross-model channel | Hand off large-batch drafts to the local host (`orchestrator.md` §5). |
-| Quota and seat dispatch (§7) | `rh quota`, `rh board dispatch`, `rh seats launch`, `rh seats argv`, `rh mail send` | Post `issue claim` and dispatch packet on GitHub, then hand off launch (`orchestrator.md` §7, §7.1). |
+| Quota and seat dispatch (§7) | `rh quota`, `rh board next`, `rh board dispatch`, `rh seats launch`, `rh seats argv`, `rh mail send` | Post `issue claim` and dispatch packet on GitHub, then hand off launch (`orchestrator.md` §7, §7.1). |
 | Review seats and watchers (§8) | `rh board review`, `rh review collect`, `rh board seats\|attention\|advisor-timer`, `rh events install`, `hc read` | Read published acceptance records directly; hand off launching/collecting review seats and `hc read` checks (`orchestrator.md` §8). |
 | Auto-pilot / closeout / release (§4.1, §9, §10) | `rh autopilot`, `rh board closeout`, `rh board reap`, `scripts/release-owner-steps.sh` | Hand off auto-pilot, pane/worktree closeout, and owner-authorized releases (`orchestrator.md` §4.1, §9.4, §10). |
 
-**Cloud GraphQL limit (until #3880 lands).** Hosted cloud proxies refuse GitHub GraphQL with HTTP 403 while REST succeeds. Until #3880 moves these calls to REST, GraphQL-backed commands (`rh board parents|read|cluster|triage-apply|migrate-dependencies|merge`, `rh board post disposition|advisor-plan`, `rh review publish`, `rh publication merge`, `addSubIssue`, `addBlockedBy`, thread resolution) fail closed in cloud containers. Use REST (`gh api repos/{owner}/{repo}/issues/<n>`, `.../pulls/<p>`, `.../commits/<sha>/check-runs`) for reads, and hand off GraphQL writes/merges to the local host (§9.4); never substitute a raw `gh` pull-request merge command.
+**Cloud GraphQL limit (until #3880 lands).** Hosted cloud proxies refuse GitHub GraphQL with HTTP 403 while REST succeeds. Until #3880 moves these calls to REST, GraphQL-backed commands (`rh board parents|read|cluster|triage-apply|migrate-dependencies|can-merge|merge`, `rh board post disposition|advisor-plan`, `rh review publish`, `rh publication merge`, `addSubIssue`, `addBlockedBy`, thread resolution) fail closed in cloud containers. Use REST (`gh api repos/{owner}/{repo}/issues/<n>`, `.../pulls/<p>`, `.../commits/<sha>/check-runs`) for reads, and hand off GraphQL writes/merges to the local host (§9.4); never substitute a raw `gh` pull-request merge command.
 
 ## 1. Preflight
 
@@ -110,7 +110,7 @@ rh publication merge --repository <owner/name> --repository-id <id> --pr <n> --h
 | Exit | Meaning | Action |
 |---|---|---|
 | 0 | Merged | Post `Merge SHA:`, parent SHA, and `git revert --no-edit <squash-commit>`; post `unblocked` on stacked dependents |
-| 3 | `acceptance_merge_off` | Post `To: owner`: PR ready, owner merges. If the owner already asked for this merge, squash-merge with `gh api` (SKILL.md Hard rules) |
+| 3 | `acceptance_merge_off` | Post `To: owner`: PR ready, owner merges. Do not merge by hand, also when the owner already asked for this merge. The stricter rule of the current repository wins (SKILL.md Hard rules) |
 | 4 | Refused before merge | Diagnose blockers and hand to head owner; escalate to owner only for `publication_policy_invalid` or unresolved `provider_unavailable` |
 | 5 | `merge_outcome_unknown` | Stop immediately. Report to owner. Never retry |
 | 6 | `provider_rejected` | Post GitHub error verbatim; route conflicts/checks to head owner; escalate only owner-only restrictions |
@@ -132,7 +132,7 @@ If a `plan` block exists, follow its `merge_order`; when no `plan` exists, follo
 
 ### 9.3 Board merge and holds
 
-For batch-parent PRs, run `rh board merge --parent <n> [--pr <p>] [--dry-run]`. It merges the first eligible PR via `rh publication merge` (squash only), checking `publication.acceptance_merge`, non-draft status, board membership, active holds/parks, `merge_order` (when a plan is present; an absent plan is valid), acceptance (`tier_low` for Low inside and outside auto-pilot unless `low_tier_skip === false`; required `PASS` rows for Medium/High/Dual), `Required / CI`, and readiness. Answer review-bot comments before running.
+For batch-parent PRs, run `rh board merge --parent <n> [--pr <p>] [--dry-run]`. It merges the first eligible PR via `rh publication merge` (squash only), checking `publication.acceptance_merge`, non-draft status, board membership, active holds/parks, `merge_order` (when a plan is present; an absent plan is valid), acceptance (`tier_low` for Low inside and outside auto-pilot unless `low_tier_skip === false`; required `PASS` rows for Medium/High/Dual), `Required / CI`, and readiness. Answer review-bot comments before running. To read the verdict for one PR without a merge, run `rh board can-merge --parent <n> --pr <p>` (`orchestrator.md` §8.2).
 
 Holds narrow only (`rh board post hold`). Clear parent/issue holds with plain `rh board post release` (`Reason:` only), and clear path-required PR parks with paired `category` + full `subject` (`head_sha`) on the non-truncated PR thread (`orchestrator.md` §9.4).
 

@@ -1,6 +1,6 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { DispatchError, planDispatch, type DispatchDecisionV1, type DispatchPlanV1 } from '../../../core/board/seats-dispatch/dispatch';
+import { DispatchError, dispatchPlanComment, missingDispatchCoordinator, nextDispatchUnit, planDispatch, type DispatchDecisionV1, type DispatchPlanV1, type DispatchTerminalV1, type NextDispatchV1 } from '../../../core/board/seats-dispatch/dispatch';
 import {
   dispatchExecutionModeLine,
   dispatchInputRelativePath,
@@ -19,7 +19,7 @@ import { disabledAgySeat, effectiveSeatConfig, formatSeatSubstitution, isSeatPro
 import { type SeatSubstitution } from '../../../core/board/board-contract';
 import { seatModelBlock, seatPoolRoutes, unavailableDefaultSeatReason, type SeatPoolProbe } from '../../../core/board/seats-dispatch/seat-pool';
 import { withSeatLine } from '../../../core/board/seats-dispatch/seat-line';
-import { renderBundleLine, type BoardCommentPageV1 } from '../../../core/board/source';
+import { renderBundleLine, type BoardCommentPageV1, type BoardParentReadV1 } from '../../../core/board/source';
 import { isRoutingClassSubstitutionEligible, isWorkerSeat, seatConfigField, seatHostId, type SeatConfigV1, type SeatId } from '../../../core/board/seats-settings';
 import { isPathInside } from '../../path-containment';
 import {
@@ -259,7 +259,7 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
   readonly parent_comments?: BoardCommentPageV1 | null;
 }, ports: DispatchPorts): Promise<DispatchResultV1['started']> {
   const started: Array<DispatchResultV1['started'][number]> = [];
-  if (plan.decisions.some(decision => decision.action === 'dispatch') && plan.coordinator === null) throw new DispatchError(`#${context.parent} has no active coordinator claim${plan.parent_comments_truncated ? ' in the comments that were read; older parent comments were not read' : ''}; nothing was started`);
+  if (missingDispatchCoordinator(plan)) throw new DispatchError(`#${context.parent} has no active coordinator claim${plan.parent_comments_truncated ? ' in the comments that were read; older parent comments were not read' : ''}; nothing was started`);
   if (context.dry_run) return started;
   const dispatchUnits = units(plan);
   // Resolve the repository space before creating any worktree so a missing space leaves no unowned worktree (#3973, #4067).
@@ -400,13 +400,17 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
   return started;
 }
 
-/** Plan the dispatch of one parent and, unless `dry_run`, execute it. */
-export async function runDispatch(input: DispatchInput): Promise<DispatchResultV1> {
-  const env = input.env ?? process.env;
-  const { parent, bodies } = readParent(input);
-  const repositoryId = String(readRepositoryId(input));
+type DispatchRead = Pick<DispatchInput, 'repo_root' | 'parent' | 'env' | 'gh_runner' | 'host'>;
+
+function dispatchTerminals(input: DispatchRead, repositoryId: string) {
   const terminals = input.host.seatTerminals(repositoryId);
   if (terminals.status === 'unavailable') throw new BoardCollectError(`hc could not list the seat terminals: ${terminals.reason}`);
+  return terminals.terminals;
+}
+
+async function prepareDispatch(input: DispatchRead & Pick<DispatchInput, 'bundle' | 'earlyStart'>,
+  parent: BoardParentReadV1, terminals: readonly DispatchTerminalV1[]) {
+  const env = input.env ?? process.env;
   const { configuration, probes } = readSeatsConfigurationWithProbes(env);
   const { seats, overrides, enabled_runtimes, unavailable_defaults } = configuration;
   const quota = seatAccountQuotas((await readQuotaReport(env, seats.routing.exhausted_at_or_above_used, { seatsConfiguration: configuration })).accounts, seats.routing);
@@ -419,8 +423,7 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
   const plannedRoutes = new Map<number, SeatRouteV1>();
   const plannedRunning = new Map<number, RunningWorkersByAccount>();
   const fullThreads = new Map<number, BoardCommentPageV1>();
-  const plan = planDispatch({ parent,
-    terminals: terminals.terminals.map(({ state, status, labels }) => ({ state, status, labels })),
+  const plan = planDispatch({ parent, terminals,
     seats, overrides, quota, earlyStart: input.earlyStart,
     readIssueThread: (repository, number) => {
       const page = readIssueComments(input, repository, number);
@@ -442,6 +445,27 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
       return route;
     },
     ...(input.bundle === null ? {} : { bundle: input.bundle }) });
+  return { plan, configuration, probes, quota, plannedRoutes, plannedRunning, fullThreads };
+}
+
+export async function readNextDispatch(input: DispatchRead): Promise<NextDispatchV1> {
+  const { parent } = readParent(input);
+  if (dispatchPlanComment(parent) === null) {
+    return { parent: input.parent, unit: null, reason: parent.parent.comments.truncated ? 'plan_unavailable' : 'plan_absent' };
+  }
+  const terminals = dispatchTerminals(input, String(readRepositoryId(input)));
+  const { plan } = await prepareDispatch({ ...input, bundle: null }, parent, terminals);
+  return nextDispatchUnit(input.parent, plan);
+}
+
+/** Plan the dispatch of one parent and, unless `dry_run`, execute it. */
+export async function runDispatch(input: DispatchInput): Promise<DispatchResultV1> {
+  const env = input.env ?? process.env;
+  const { parent, bodies } = readParent(input);
+  const repositoryId = String(readRepositoryId(input));
+  const terminals = dispatchTerminals(input, repositoryId);
+  const { plan, configuration, probes, quota, plannedRoutes, plannedRunning, fullThreads } = await prepareDispatch(input, parent, terminals);
+  const { seats, overrides } = configuration;
   const subIssuesByNumber = new Map(parent.sub_issues.map(issue => [issue.number, issue] as const));
   const defaultReadIssueDocument = (issueNumber: number): DispatchIssueDocumentV1 => {
     const sub = subIssuesByNumber.get(issueNumber);

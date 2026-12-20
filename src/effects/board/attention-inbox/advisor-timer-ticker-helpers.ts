@@ -48,11 +48,8 @@ import { BoardCollectError } from '../collect-gh';
 import { readIssueComments } from '../github-reads';
 import { readParent } from '../collect-parent';
 import type { BoardParentsReadWithRepositoryV1 } from '../board-snapshot/parents';
-import {
-  readBoardFingerprintSnapshot,
-  scanReadyStandaloneIssues,
-  type BoardFingerprintSnapshotV1,
-} from './advisor-timer-intake';
+import { scanReadyStandaloneIssues } from '../seats-dispatch/standalone-intake';
+import { readBoardFingerprintSnapshot, type BoardFingerprintSnapshotV1 } from './advisor-timer-intake';
 
 const CLI_ENTRY = fileURLToPath(new URL('../../../cli/index.ts', import.meta.url));
 

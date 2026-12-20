@@ -1,7 +1,7 @@
 import { Command, type Option } from 'commander';
 import type { PluginId } from '../../core/skill-surface/plugin-manifest';
 import { declareCommandEnvironment, hasCommandAction, requireCommandEnvironment, type CommandEnvironment } from '../installer/command-environment';
-import { bbsCommandManifest, type BbsCommandOutput } from './board/bbs';
+import { commandOutput, type CommandOutput } from './board/command-output';
 import { CLI_VERSION } from './status';
 
 /** The plugin that owns a command. The registration site records it; a command without a record takes its nearest ancestor's. */
@@ -25,7 +25,7 @@ export interface ManifestCommand {
   readonly passthrough: boolean;
   readonly arguments: readonly string[];
   readonly options: readonly ManifestOption[];
-  readonly output?: BbsCommandOutput;
+  readonly output?: CommandOutput;
 }
 
 /** Commander keeps the unknown-option switch private; this is the only reader. */
@@ -43,7 +43,7 @@ export function implicitHelpCommand(command: Command): Command | undefined {
 export function effectiveOptions(chain: readonly Command[]): Option[] {
   const seen = new Set<string>();
   const options: Option[] = [];
-  const globals = bbsCommandManifest(chain[chain.length - 1])?.globals;
+  const globals = commandOutput(chain[chain.length - 1])?.globals;
   for (let index = chain.length - 1; index >= 0; index -= 1) {
     for (const option of chain[index].options) {
       if (globals && index < chain.length - 1 && !globals.includes(option.attributeName())) continue;
@@ -82,7 +82,7 @@ function collectCommands(root: Command, includeActionParents: boolean): Array<Ma
         walk(childChain, childHidden);
         if (!includeActionParents || !hasCommandAction(child)) continue;
       }
-      const output = bbsCommandManifest(child)?.output;
+      const output = commandOutput(child)?.output;
       entries.push({
         path: childChain.slice(1).map(node => node.name()),
         description: child.description(),
