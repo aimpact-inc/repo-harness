@@ -2177,6 +2177,7 @@ describe('mailbox BBS access', () => {
     const daemon = makeDaemon();
     const { socketPath } = daemon.paths;
     const { bbs, fixture } = bbsFixture();
+    const match = { op: 'bbs_match', tags: ['Board', 'exact-tag', '𐐀'.repeat(64)] };
     await withService(daemon, { bbs }, async () => {
       const supervisor = daemon.supervisorKey();
       const seat = await register(socketPath, supervisor, bbsSeat);
@@ -2190,6 +2191,7 @@ describe('mailbox BBS access', () => {
         { ...context, repository_id: '101' }, { ...context, since: 4 }, { ...context, since: '' },
         { ...context, since: 'a'.repeat(4097) }, { ...match, repository_id: '100' }, { ...match, body: 'message' },
         { ...match, path: '/private' }, { ...match, tags: [] }, { ...match, tags: ['free text'] }, { ...match, tags: [1] },
+        ...['a'.repeat(65), 'a'.repeat(128), 'reports/cli', ' padded'].map(tag => ({ ...match, tags: [tag] })),
       ]) expect(await rpc(socketPath, seat.key, request)).toMatchObject(invalid);
       expect(fixture.scopes).toBe(0);
       expect(fixture.probes).toEqual([]);

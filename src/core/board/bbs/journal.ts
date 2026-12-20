@@ -6,11 +6,7 @@ import {
   operatorId, positive, readParents, readRow, repository, rowKey, timestamp,
   type BbsEventV1, type BbsJournalV1, type BbsObservationV1, type BbsRowV1,
 } from './contract';
-
-function normalizeTag(value: string): string {
-  const tag = value.trim().normalize('NFKC').toLowerCase();
-  return /^[\p{L}\p{N}][\p{L}\p{N}._+-]{0,63}$/u.test(tag) ? tag : '';
-}
+import { normalizeTag } from './tags';
 
 /** Only the issue-body producer reads this field. Missing bodies never enter this function. */
 export function projectBbsTags(body: string): readonly string[] {
@@ -34,7 +30,7 @@ export function projectBbsTags(body: string): readonly string[] {
 
 export function tagHashes(tags: readonly string[]): string[] {
   const normalized = new Set(bounded(tags, MAX_TAGS).map(value => {
-    if (typeof value !== 'string' || value.length > 128) invalid();
+    if (typeof value !== 'string') invalid();
     return normalizeTag(value) || invalid();
   }));
   return [...normalized].map(tag => sha256Hex(tag)).sort();

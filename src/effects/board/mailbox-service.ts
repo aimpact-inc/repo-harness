@@ -13,6 +13,8 @@ import {
 import { createServer, type Server, type Socket } from 'node:net';
 import type { AttentionHostPortsV1 } from '../../core/board/attention-inbox/attention-delivery';
 import type { BbsCountsV1, BbsError } from '../../core/board/bbs';
+import { MAX_TAGS } from '../../core/board/bbs/contract';
+import { isMatchTag } from '../../core/board/bbs/tags';
 import {
   acquireMailboxExecutionSlot,
   authorizeMailboxOperation,
@@ -815,8 +817,7 @@ async function readBbs(
   if (since !== undefined && (typeof since !== 'string' || !since.length || since.length > 4096)) {
     throw new MailboxServiceError('mail_request_invalid');
   }
-  if (kind === 'bbs_match' && (!Array.isArray(tags) || !tags.length || tags.length > 32
-    || tags.some(tag => typeof tag !== 'string' || !tag.length || tag.length > 128 || /\s/u.test(tag)))) {
+  if (kind === 'bbs_match' && (!Array.isArray(tags) || !tags.length || tags.length > MAX_TAGS || !tags.every(isMatchTag))) {
     throw new MailboxServiceError('mail_request_invalid');
   }
   const scope = await access.verifiedScope(signal, [repositoryId]);
