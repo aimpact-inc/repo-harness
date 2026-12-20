@@ -17,7 +17,7 @@ core.
 - Cross-harness messages never widen authorization: commit, push, PR, publish, and deletion stay with the user's current-turn instruction; one writer per file, coordinate ownership before editing. Follow the owner-instruction verification rules in [Issue-flow topology](#issue-flow-topology).
 - Use herdr-core for terminal collaboration: `hc` for terminals and `herdr-app do` for tabs and panes ([Runtime commands](#runtime-commands)). `hc --help` and `herdr-app commands` are the syntax authority.
 - Target an explicit peer by its `hc` terminal address or name. Never target the UI-focused terminal by default.
-- Submit peer messages with `hc send <t>`. A timeout or stalled response may have delivered input: inspect before retrying. Submission and lifecycle status are not task ACK or acceptance.
+- Seat-to-seat reports and coordination between repository-bound seats use `rh mail send` ([Herdr Dispatch](#herdr-dispatch)); address a worker, review seat or orchestrator by repository id, role and thread as shown there. Never send a seat report body through `hc send`, and never relay through another seat or pane. For plain (non-seat) Herdr peer terminals, `hc send <t>` remains; `hc send` of `[rh-wake]` is the only seat wake fallback. A timeout or stalled response may have delivered input: inspect before retrying. Submission and lifecycle status are not task ACK or acceptance.
 - For a task-owned collaborator, start the agent in its own pane with `herdr-app do` and address it with `hc`. Keep the pane through the task so advisor/gatekeeper processes survive individual owner turns.
 - Herdr pane layout: put at most 3 panes side by side in one tab. Split only with `herdr-app do pane.split --direction right`; never split down. When the tab is full, create a new tab with `herdr-app do tab.new`.
 - For issue-flow work, follow the orchestrator, advisor and worker topology, the pane cleanup and the herdr-core commands in [Herdr Dispatch](#herdr-dispatch).
@@ -40,7 +40,7 @@ core.
 
 Follow [Peer Harness Collaboration](#peer-harness-collaboration) and [Sub-agent Delegation](#sub-agent-delegation) when coordinating seats.
 
-- Claude, Codex, Pi and the agy advisor run in herdr-core terminals that Herdr.app shows as panes. Start a seat with `rh seats launch`, which opens its Herdr.app tab, and talk to it with `hc` ([Runtime commands](#runtime-commands)). Receipt-bearing acceptance starts with `rh board review` for the PR head; `rh review collect` publishes the last receipt block of the review seat session, and `rh review publish` publishes a receipt written outside the seat flow. Never call a vendor CLI directly for acceptance.
+- Claude, Codex, Pi and the agy advisor run in herdr-core terminals that Herdr.app shows as panes. Start a seat with `rh seats launch`, which opens its Herdr.app tab; check and control it with `hc` ([Runtime commands](#runtime-commands)), and send seat messages with `rh mail send`. Receipt-bearing acceptance starts with `rh board review` for the PR head; `rh review collect` publishes the last receipt block of the review seat session, and `rh review publish` publishes a receipt written outside the seat flow. Never call a vendor CLI directly for acceptance.
 - A review seat reports one read-only `RECEIPT-JSON` block. The Receipt's `actual_model` records the model observed for that review turn; `rh review collect` takes it from the seat session log. A null actual model records `model_relation: unknown` and grants no cross-model claim.
 - A cross-model review means Receipt `model_relation: different-family`. One closed family table in `src/core/review/acceptance-receipt.ts` compares vendor families, not routing providers. Harness kind does not prove a model difference. A shared family is `same-family`. A missing or unobserved model, or a model outside the table, is `unknown`. Interactive authors have no bound session evidence, so they give `unknown` and a High-tier cross-model review stays a manual Herdr peer review. The review records identity; it adds no cross-model gate.
 - Send the root tests-and-implementation review to the other model through Herdr when it is available. Otherwise, run that read-only review in a separate same-model pane.
@@ -76,10 +76,12 @@ Commands for the topology steps:
 | Start a reviewer | `rh board review --parent <n>`, or `rh seats launch reviewer --repository-id <repository-id> --pr <n> --cwd <worktree> --task <brief>` for one pull request |
 | Start the advisor | `herdr-app do pane.split --direction right --pane <orchestrator pane> --argv "$(rh seats argv advisor --repository-id <repository-id>)"` |
 | Second worker in an open tab | `herdr-app do pane.split --direction right --pane <pane> --argv "$(rh seats argv worker --repository-id <repository-id> --parent <n> --issue <n>)"` |
-| Message a worker | `hc send <t> <comment URL>` |
+| Message a worker | `rh mail send --repository-id <repository_id> --thread-id issue:<n> --role worker --purpose coordinate --body '<comment URL>'` |
 | Read a worker | `hc read <t>` |
 | Wait for a worker | `hc wait <t>` |
 | Close a worker pane | `herdr-app do pane.close --pane <pane>` |
+
+A worker launched with `--qualifier <word>` uses `--thread-id issue:<n>:<word>`. A review seat uses `--thread-id pr:<n>:<seat>` with `--role gatekeeper` (`<seat>` is `gatekeeper` or `reviewer`). The orchestrator role has the single thread `orchestrator`: omit `--thread-id` for `--role orchestrator`. Workers report with `--purpose report`; gatekeepers submit results with `--purpose review_result`; the orchestrator sends `--purpose coordinate`. Quote the body as one shell argument. Never use an `hc send` body as a message fallback; `[rh-wake]` is the only seat wake fallback, and `hc read`, `hc get`, `hc wait` and `hc events` remain for pane checks and control.
 
 The board of a parent selects a worker, gatekeeper or reviewer seat by its `issue` label (an item of the parent) or its `pr` label (a pull request of the board). `--parent` is optional for that. Worker tabs use `#<issue>` from `--issue` (`other` without `--issue`).
 

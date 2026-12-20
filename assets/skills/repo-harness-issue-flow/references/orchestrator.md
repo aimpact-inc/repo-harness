@@ -66,10 +66,10 @@ Default worker chains (`seats.routing`):
 
 Follow `coordinator-gh.md` §8. Local Herdr-seat follow-up:
 
-- **Live seats & notices:** Inspect live seats with `rh board seats --json`; wait with `hc wait <t>` or `hc events` (never `sleep` loops). Workers report `DONE <PR> <head>` or `BLOCKED <one question>` via `hc send` (orchestrator pushes for native `codex` sandbox workers).
+- **Live seats & notices:** Inspect live seats with `rh board seats --json`; wait with `hc wait <t>` or `hc events` (never `sleep` loops). Workers report `DONE <PR> <head>` with `rh mail send --repository-id <repository_id> --role orchestrator --purpose report --body 'DONE <PR> <head>'` (omit `--thread-id`) and ask through `rh ask "<question>" --boundary <kind> --issue <n>`; read reports with `rh mail read`. The orchestrator pushes for native `codex` sandbox workers. Herdr pane checks remain `hc read` and `hc get`.
 - **Review watcher & collection:** Start `rh board attention start --parent <n> --review` (auto-publishes `PASS` receipts; holds `FAIL` receipts for `rh review collect`). Close PASS review panes immediately; keep FAIL panes only for round-2/3 fix checks. A19 flags uncollected receipts `> 10m`.
-- **Trigger challenge (once per seat per head):** If a `FAIL` P0/P1 trigger falls outside `acceptor.md` §3, post a `decision` citing the bar sentence and send the `templates.md` challenge text via `hc send`. Reviewer's reply is final.
-- **Stalled worker (A12):** Read pane (`hc read`), branch status, and last comment; ask once, then re-route via `handoff` if non-convergent.
+- **Trigger challenge (once per seat per head):** If a `FAIL` P0/P1 trigger falls outside `acceptor.md` §3, post a `decision` citing the bar sentence and send the `templates.md` challenge text to the review seat with `rh mail send --repository-id <repository_id> --thread-id pr:<pr>:<seat> --role gatekeeper --purpose coordinate --body '<challenge text>'` (`<seat>` is `gatekeeper` or `reviewer`). Reviewer's reply is final.
+- **Stalled worker (A12):** Read pane (`hc read`), branch status, and last comment; send one message with `rh mail send --repository-id <repository_id> --thread-id issue:<n> --role worker --purpose coordinate --body '<text>'` (use `issue:<n>:<qualifier>` when launched with a qualifier), then re-route via `handoff` if non-convergent.
 - **No blocking modals:** Never call `AskUserQuestion` / `ask_user_question` / `request_user_input` (blocks `hc` notices). Park only the waiting `I1`/`I2`/deployment task, ask in plain text, finish ready work, and end the turn. Relaunch unlabeled sessions with `rh seats launch orchestrator --repository-id <id> --cwd <repo> --task <prompt>`.
 
 ### 8.1 Triage queue
@@ -80,6 +80,7 @@ the board. It holds no state of its own, so it cannot drift from the board.
 
 - **Classify the source.** A message whose first line starts with
   `[rh-notice]` or `[rh-attention]`, a prompt inside an `<hc ...>` tag, a
+  mailbox message read with `rh mail read`, a `[rh-wake]` line, a
   `<fb-inbox ...>` block (worker reports that the Flockbook inbox delivered),
   or a `repo-harness.bot-event/v1` event, is a peer message or notice, not the
   owner's words. One `<fb-inbox>` block can hold several reports: queue each
