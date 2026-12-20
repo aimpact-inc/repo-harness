@@ -1,22 +1,22 @@
 ---
 name: repo-harness-seat-handoff
-description: Reset the current orchestrator or advisor seat on demand (project switch, long break) through the minimal board-pointer handoff. The advisor uses the peer handoff; the orchestrator Stop hook records a request for the checked Supervisor restart (32 MiB on Claude and Pi, 4 MiB on Antigravity, no proactive compact).
+description: Save an orchestrator handoff for a checked Supervisor restart, or request a peer reset for the advisor. Stop records a request at 32 MiB for Claude and Pi or 4 MiB for Antigravity.
 when_to_use: "repo-harness-seat-handoff"
 disable-model-invocation: true
 ---
 
 # repo-harness-seat-handoff
 
-Bot entrypoint. Explicit invoke only, inside the orchestrator or advisor seat that
-resets. `rh seats handoff` owns the steps and the minimal board-pointer
+Bot entrypoint. Explicit invoke only, inside the orchestrator or advisor seat.
+`rh seats handoff` owns the steps and the minimal board-pointer
 `handoff.md` template; this skill copies neither.
 
 1. Run `rh seats handoff`. It reads the seat from `REPO_HARNESS_SEAT` and
-   `REPO_HARNESS_SEAT_REPOSITORY`, records a reset request for the current session
-   (Stop triggers reset strictly at `transcript_bytes >= 32 MiB` with zero
-   proactive `compact`, and `SEAT_SESSION_SOURCES` accepts only `startup` and
-   `clear`), and prints the steps of that seat. The request lowers no size
-   threshold of the Supervisor.
+   `REPO_HARNESS_SEAT_REPOSITORY`, records a request for the current session,
+   and prints the steps for that seat. The request does not lower the restart
+   threshold. Stop records a request at 32 MiB for Claude and Pi or 4 MiB for
+   Antigravity. The host manages compaction. Only `startup` and `clear` start
+   a new session segment.
 2. A non-zero exit resets nothing. Report its `error` and `message` and stop:
    - `seat_identity_missing`: this session was not started by
      `rh seats argv <seat> --repository-id <id>`. Start the seat with
@@ -33,16 +33,18 @@ resets. `rh seats handoff` owns the steps and the minimal board-pointer
    `<= 20` minutes), carries out the action (`/clear` on Claude, `/new` on Pi, or
    `/exit` + relaunch on Antigravity), and sends the resume prompt.
 4. For the orchestrator, pass the Markdown to `rh seats handoff --write`. It
-   prints `HANDOFF-WRITTEN <path> <sha256>`; send this line to no seat. Do not
-   ask the advisor for a peer reset or send `RESET-REQUEST` to it; end your turn
-   and let the Supervisor apply the checked restart. The Supervisor may restart
-   early from 62.5 percent of the bound (20 MiB on Claude and Pi, 2.5 MiB on
-   Antigravity) or hard from the cap only with an open Stop request. It requires
-   the current live terminal, a free execution slot, no queued mail, an ended
-   turn that rests on `idle`, the current `rh seats input-checked` confirmation
-   with pending input `none` and open interaction `none`, and no open `rh ask`
-   question for an early restart. An ACK is not handling: a message that is not
-   `processed` holds the restart. Missing, stale or unknown evidence holds;
-   Codex gets no automatic restart. When no restart follows, continue on the
-   next prompt or wake. After a restart, read `handoff.md`, run `rh seats
-   ack-reset <request-id>`, check git and gh, and continue.
+   prints `HANDOFF-WRITTEN <path> <sha256>`. Send this line to no seat. Do not
+   ask the advisor for a reset or release. Check your pane and confirm the
+   latest input with `rh seats input-checked`. End the turn. Only the Supervisor
+   may restart the orchestrator. It can restart early from 62.5 percent of the
+   bound (20 MiB for Claude and Pi, 2.5 MiB for Antigravity). At the cap it
+   needs an open Stop request. It checks the live binding, an ended turn at
+   `idle`, a free slot, no queued or acknowledged-but-unprocessed mail, and
+   the latest input confirmation with no pending input or open interaction.
+   An open `rh ask` question also blocks an early restart. Missing or stale
+   evidence keeps the seat. Codex has no automatic restart. On restart, read
+   `handoff.md`, run `rh seats ack-reset <request-id>`, then check git and gh.
+
+After a mailbox ran in this home, an unbound advisor cannot read execution slots.
+The reset and release commands for an orchestrator return `requester_held` and
+`nothing_sent` before any side effect. The advisor can still request its own reset.

@@ -675,8 +675,8 @@ the recipient relaunches. The same ID with other content returns
 `mail_message_conflict`.
 
 Only worker reports switch to the mailbox. Program control to a verified
-advisor and host-specific reset interaction continue until the resident advisor
-is removed. Neither falls back to a worker report. The resident advisor timer
+advisor and the advisor's own peer handoff recovery continue until the resident
+advisor is removed. Neither falls back to a worker report. The resident advisor timer
 and its `rh doctor` warning for repeated `advisor_in_reset`, `advisor_busy` and
 `advisor_status_unknown` skips also continue until then.
 

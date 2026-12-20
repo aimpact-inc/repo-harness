@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -15,9 +15,12 @@ import {
   type CapacitySnapshotV1,
 } from '../src/core/board/seats-dispatch/capacity';
 import { CLAUDE_QUOTA_CAPTURE_PATH, QUOTA_PROTOCOL, type QuotaReport } from '../src/core/board/seats-dispatch/quota';
-import { SEAT_ENV } from '../src/core/board/seats-dispatch/seat-reset';
+import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV } from '../src/core/board/seats-dispatch/seat-reset';
 import type { SeatPoolProbe } from '../src/core/board/seats-dispatch/seat-pool';
 import { DEFAULT_SEATS_CONFIG, type SeatsConfigV1 } from '../src/core/board/seats-settings';
+import * as mailboxClient from '../src/effects/board/mailbox-client';
+import { mailboxServicePaths } from '../src/effects/board/mailbox-paths';
+import { takeSeatMailboxKey } from '../src/effects/seat-mailbox-key';
 import {
   assertPrivateCapacityRepository,
   collectLocalCapacitySnapshot,
@@ -324,6 +327,78 @@ describe('capacity snapshot (#3976)', () => {
         : { status, slots: [{ repository_id, thread_id: 'issue:3976', role: 'worker', assignment_id: 'a', session_id: 's', wake_id: 'w', hc_address: held }] },
     });
     expect(snapshot.machines[0]?.free_slots).toBe(freeSlots);
+  });
+
+  test('manual and scheduled publish count idle workers with leases under the current seat binding', async () => {
+    const { root, home, env } = scratchHome({ capacity: { repository: 'owner/control', issue: 1 } });
+    const { directory, databasePath } = mailboxServicePaths(env);
+    mkdirSync(directory);
+    writeFileSync(databasePath, '');
+    const gh = fakePrivateGitHub();
+    const now = new Date('2026-12-05T10:00:00.000Z');
+    const repository = '98563214';
+    const address = 't91234';
+    const key = 'fixture-seat-key';
+    const inventory = (repositoryId?: string) => JSON.stringify({
+      jsonrpc: '2.0', id: 1, result: { terminals: [{
+        address, state: 'live', turn: 3, status: { state: 'idle' },
+        labels: { 'repo-harness.seat': 'worker', 'repo-harness.repository': repositoryId },
+      }] },
+    });
+    writeFileSync(join(root, 'hc'), `#!/bin/sh
+[ "$1" = connect ] && [ -z "$${SEAT_MAILBOX_KEY_ENV}" ] || exit 9
+printf '%s\\n' "$FAKE_INVENTORY"
+`, { mode: 0o755 });
+    env.PATH = root;
+    env.FAKE_INVENTORY = inventory(repository);
+    env[SEAT_MAILBOX_KEY_ENV] = key;
+    takeSeatMailboxKey(env);
+    const ports = {
+      env, gh_runner: gh.runner, now: () => now.getTime(), worker_slot_limit: 2,
+      read_quota: async () => sampleQuotaReport(now.toISOString()), collect_runtime_probes: sampleProbes,
+    };
+    const lease = {
+      repository_id: repository, hc_address: address, role: 'worker', thread_id: 'issue:42',
+      assignment_id: 'assignment', session_id: 'session', wake_id: 'wake',
+    };
+    const request = spyOn(mailboxClient, 'mailboxClientRequest').mockReturnValue({ ok: true, result: { slots: [lease] } });
+    try {
+      const out: string[] = [];
+      await buildCapacityCommand({ ...ports, stdout: text => out.push(text) }).parseAsync(['publish', '--json'], { from: 'user' });
+      expect(JSON.parse(out.join('')).snapshot.machines[0].free_slots).toBe(1);
+      expect(request).toHaveBeenCalledWith(
+        { REPO_HARNESS_HOME: join(home, '.repo-harness') }, key, { op: 'list_execution_slots', repository_id: repository },
+      );
+      const body = gh.getBody()!;
+      expect(decodeCapacitySnapshotBody(body).machines[0]?.free_slots).toBe(1);
+      for (const field of [address, repository, key]) expect(body + out.join('')).not.toContain(field);
+
+      const run = buildAdvisorTimerCapacitySnapshotRunner(ports);
+      const scheduled = (tick: number) => run(new Date(now.getTime() + tick * CAPACITY_PUBLISH_INTERVAL_MS));
+      expect(await scheduled(0)).toMatchObject({ snapshot: { machines: [{ free_slots: 1 }] } });
+      request.mockReturnValue({ ok: true, result: { slots: [] } });
+      expect(await scheduled(1)).toMatchObject({ snapshot: { machines: [{ free_slots: 2 }] } });
+
+      const collect = async () => (await publishCapacitySnapshot(ports)).snapshot.machines[0]?.free_slots;
+      env.FAKE_INVENTORY = inventory();
+      request.mockClear();
+      expect(await collect()).toBeNull();
+      expect(request).not.toHaveBeenCalled();
+      env.FAKE_INVENTORY = inventory('9999');
+      request.mockReturnValue({ ok: false, error: 'mail_scope_denied' });
+      expect(await collect()).toBeNull();
+      expect(request.mock.calls[0]?.[2]).toEqual({ op: 'list_execution_slots', repository_id: '9999' });
+      env.FAKE_INVENTORY = inventory(repository);
+      request.mockReturnValue({ ok: false, error: 'mailbox_daemon_unavailable' });
+      expect(await collect()).toBeNull();
+      takeSeatMailboxKey({});
+      request.mockClear();
+      expect(await scheduled(2)).toMatchObject({ snapshot: { machines: [{ free_slots: null }] } });
+      expect(request).not.toHaveBeenCalled();
+    } finally {
+      request.mockRestore();
+      takeSeatMailboxKey({});
+    }
   });
 
   test('force publish leaves a non-snapshot issue body intact', async () => {

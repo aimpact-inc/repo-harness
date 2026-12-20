@@ -187,8 +187,8 @@ named files, and only then explicitly runs `rh mail processed`. It never
 auto-marks a message to force a restart and does not clean up before handling.
 
 Only worker reports switch to the mailbox. Program control to a verified
-advisor and host-specific reset interaction continue until the resident advisor
-is removed. Neither falls back to a worker report. The resident advisor timer and
+advisor and the advisor's own peer handoff recovery continue until the resident
+advisor is removed. Neither falls back to a worker report. The resident advisor timer and
 its `rh doctor` warning for repeated `advisor_in_reset`, `advisor_busy` and
 `advisor_status_unknown` skips also continue until then.
 

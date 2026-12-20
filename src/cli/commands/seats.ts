@@ -462,15 +462,15 @@ async function runResetCommand(seatOrHandoff: string, sha256: string | undefined
   const { reset, requestedAt } = options;
   const handoff = resetHandoffTarget(seatOrHandoff, sha256, options, command);
   try {
-    // Only a reset ends the session and replaces its SessionStart record.
-    const identity = reset ? handoffIdentity(handoff) : null;
-    const ending = identity === null ? null : readSeatSession(identity);
     const executionSlots = mailboxExecutionSlotReader(process.env, payload => mailboxClientRequest(process.env, seatMailboxKey() ?? '', payload));
-    // Refuse before the claim and before any message: a peer run would hold or release the request of the Supervisor.
+    // A peer without slot access must not claim, request a rewrite or release the orchestrator's request.
     const target = handoffIdentity(handoff);
     if (target?.seat === 'orchestrator' && executionSlots(target.repository).status === 'unavailable') {
-      throw new SeatResetError('requester_held', 'nothing_sent', 'The Supervisor restarts the orchestrator of this mailbox. A peer cannot reset it or release its request.');
+      throw new SeatResetError('requester_held', 'nothing_sent', 'The mailbox did not report execution slots for this repository. A peer cannot reset the orchestrator or release its request.');
     }
+    // Only a reset ends the session and replaces its SessionStart record.
+    const identity = reset ? target : null;
+    const ending = identity === null ? null : readSeatSession(identity);
     const result = await runSeatReset(handoff, sha256 ?? null, {
       ...(reset && loadNotify !== undefined ? { notify: await loadNotify() } : {}),
       expectedRequestedAt: requestedAt,

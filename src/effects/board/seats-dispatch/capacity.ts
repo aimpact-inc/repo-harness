@@ -28,9 +28,12 @@ import { isRecord } from '../../../core/evidence/is-record';
 import { publishFileByRename, retryWindowsSharingRace } from '../../atomic-append';
 import { GlobalConfigurationError, readGlobalConfiguration } from '../../configuration/global-configuration';
 import { acquireExclusiveDirectoryLock } from '../../locking/exclusive-directory-lock';
-import { requireHome } from '../../repo-harness-home';
+import { repoHarnessHome, requireHome } from '../../repo-harness-home';
+import { seatMailboxKey } from '../../seat-mailbox-key';
 import { readCapacityHerdrObservation } from '../../terminal/herdr-board-ports';
 import { GH_MAX_BUFFER_BYTES, type GhCallResult } from '../collect-gh';
+import { mailboxExecutionSlotReader, mailboxNeverRan, unboundExecutionSlotReader } from '../execution-slots';
+import { mailboxClientRequest } from '../mailbox-client';
 import { readQuotaReport } from '../quota';
 import { collectSeatPoolProbes, readSeatsConfigurationWithProbes, type SeatsConfiguration } from './seats-configuration';
 
@@ -255,11 +258,22 @@ export async function readCapacitySnapshot(options: ReadCapacitySnapshotOptions 
   return classifyCapacitySnapshot(snapshot, repository, issue, nowMs);
 }
 
+function capacitySlotReader(env: NodeJS.ProcessEnv): ExecutionSlotReader | undefined {
+  if (mailboxNeverRan(env)) return undefined;
+  const key = seatMailboxKey();
+  if (key === null) return unboundExecutionSlotReader(env);
+  const clientEnv = { REPO_HARNESS_HOME: repoHarnessHome(env) };
+  return mailboxExecutionSlotReader(clientEnv, request => mailboxClientRequest(clientEnv, key, request));
+}
+
 function withWorkerSlots(
   observation: CapacityHerdrObservationInput | null,
-  readSlots: ExecutionSlotReader | undefined,
+  env: NodeJS.ProcessEnv,
+  override?: ExecutionSlotReader,
 ): CapacityHerdrObservationInput | null {
-  if (observation === null || readSlots === undefined) return observation;
+  if (observation === null || !observation.workers.some(worker => worker.machine === null)) return observation;
+  const readSlots = override ?? capacitySlotReader(env);
+  if (readSlots === undefined) return observation;
   const reads = new Map<string, ExecutionSlotsRead>();
   const slotsOf = (repositoryId: string): ExecutionSlotsRead => {
     const read = reads.get(repositoryId) ?? readSlots(repositoryId);
@@ -273,7 +287,7 @@ function withWorkerSlots(
       const { address, repository_id } = worker;
       return {
         ...worker,
-        execution_slot: address === undefined || repository_id === undefined
+        execution_slot: !address || !repository_id
           ? 'unknown'
           : executionSlotState(slotsOf(repository_id), repository_id, address),
       };
@@ -282,8 +296,7 @@ function withWorkerSlots(
 }
 
 /**
- * Collect local capacity using ONLY the shared quota TTL cache (`readQuotaReport` from PR #3980),
- * existing seat pool runtime probes, and read-only Herdr machine/worker metadata.
+ * Collect capacity from the shared quota cache, seat pool probes, Herdr metadata and local execution slots.
  */
 export async function collectLocalCapacitySnapshot(
   config: CapacityConfigV1,
@@ -328,7 +341,7 @@ export async function collectLocalCapacitySnapshot(
     probes,
     seats,
     config,
-    herdr: withWorkerSlots(herdr, ports.read_execution_slots),
+    herdr: withWorkerSlots(herdr, env, ports.read_execution_slots),
     worker_slot_limit: ports.worker_slot_limit,
   });
 }

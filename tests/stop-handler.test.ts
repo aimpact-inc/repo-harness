@@ -489,31 +489,78 @@ describe.skipIf(process.platform === 'win32')('orchestrator input evidence and r
     expect(submit()).toContain('input sequence not recorded, so an automatic restart of this seat waits: input_record_invalid');
     expect(read()).toEqual({ status: 'unavailable', reason: 'input_record_invalid' });
   });
+});
 
-  test('Stop at the bound records the restart request, ends the turn and prints no peer command, also without a SessionStart record', () => {
-    rmSync(seatSessionPath(identity));
-    const stop = (host: 'claude' | 'pi' | 'antigravity', transcript: string, at = now) => runStopHandler({
-      collector: collector(root), identity: hookIdentity({ host, sessionId: 's1' }), env,
-      payload: { session_id: 's1', transcript_path: transcript }, dependencies: { now: () => at },
+describe('orchestrator Stop records a restart request (#4354)', () => {
+  const repository = String(9_112_000_000 + process.pid);
+  const identity = { seat: 'orchestrator', repository } as const;
+  const dir = seatResetDirectory(identity);
+  const mib = 1024 * 1024;
+  const now = new Date('2026-12-20T08:00:00.000Z');
+  const silent = { exitCode: 0, stdout: '', stderr: '' };
+  const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
+  const request = () => JSON.parse(readFileSync(seatResetRequestPath(identity), 'utf8'));
+  const stop = (cwd: string, host: 'claude' | 'pi' | 'antigravity' | 'codex', transcript: string, time = now, extra: Record<string, unknown> = {}) => runStopHandler({
+    collector: collector(cwd), identity: hookIdentity({ host, sessionId: 's1' }), dependencies: { now: () => time },
+    payload: { session_id: 's1', transcript_path: transcript, ...extra },
+    env: { REPO_HARNESS_SEAT: 'orchestrator', REPO_HARNESS_SEAT_REPOSITORY: repository },
+  });
+  function transcriptFor(cwd: string, host: 'claude' | 'pi' | 'antigravity' | 'codex', size: number): string {
+    const directory = host === 'antigravity'
+      ? join(cwd, '.ai/harness/test-home/.gemini/antigravity-cli/brain/s1/.system_generated/logs') : cwd;
+    mkdirSync(directory, { recursive: true });
+    const path = join(directory, host === 'antigravity' ? 'transcript_full.jsonl' : `${host}.jsonl`);
+    writeSparseTranscript(path, '{}\n', size);
+    return path;
+  }
+  afterEach(() => { rmSync(dirname(dir), { recursive: true, force: true }); });
+
+  for (const [host, bound, soft] of [['claude', 32 * mib, 18], ['pi', 32 * mib, 18], ['antigravity', 4 * mib, 3]] as const) {
+    test.skipIf(host === 'antigravity' && process.platform === 'win32')(`${host} keeps the soft advisory, then records one request per segment and ends the turn`, () => {
+      const cwd = fixture();
+      const transcript = transcriptFor(cwd, host, soft * mib);
+      expect(stop(cwd, host, transcript).stdout).toContain(`[ContextMeter] seat=orchestrator transcript_mib=${soft}.0`);
+      expect(stop(cwd, host, transcript)).toEqual(silent);
+      expect(existsSync(seatResetRequestPath(identity))).toBe(false);
+
+      writeSparseTranscript(transcript, '{}\n', bound);
+      expect(stop(cwd, host, transcript)).toEqual(silent);
+      const first = { requested_at: now.toISOString(), transcript_path: transcript, action: 'reset', transcript_bytes: bound, host };
+      expect(request()).toEqual(first);
+      // A later turn of the segment keeps the first request.
+      writeSparseTranscript(transcript, '{}\n', bound + mib);
+      expect(stop(cwd, host, transcript, at(1))).toEqual(silent);
+      expect(request()).toEqual(first);
+
+      // An expired request needs a fresh time before the Supervisor can evaluate the next turn.
+      expect(stop(cwd, host, transcript, at(29))).toEqual(silent);
+      expect(request()).toEqual(first);
+      expect(stop(cwd, host, transcript, at(31))).toEqual(silent);
+      expect(request()).toEqual({ ...first, requested_at: at(31).toISOString(), transcript_bytes: bound + mib });
+
+      // A new segment of the same transcript records its own request.
+      writeFileSync(seatSessionPath(identity), JSON.stringify({
+        session_id: 's1', transcript_path: transcript, source: 'clear', started_at: at(40).toISOString(), host,
+      }));
+      expect(stop(cwd, host, transcript, at(41))).toEqual(silent);
+      expect(request()).toEqual({ ...first, requested_at: at(41).toISOString(), transcript_bytes: bound + mib });
+
+      // A released request stays released.
+      const released = request();
+      writeFileSync(seatResetLogPath(identity), `${JSON.stringify({ requested_at: released.requested_at, kind: 'no_reset', detail: 'declined' })}\n`);
+      expect(stop(cwd, host, transcript, at(42))).toEqual(silent);
+      expect(request()).toEqual(released);
     });
-    const request = () => JSON.parse(readFileSync(seatResetRequestPath(identity), 'utf8'));
-    const silent = { exitCode: 0, stdout: '', stderr: '' };
-    const logs = join(root, 'home/.gemini/antigravity-cli/brain/s1/.system_generated/logs');
-    mkdirSync(logs, { recursive: true });
-    for (const [host, path, size] of [
-      ['pi', join(root, 'pi.jsonl'), 32], ['antigravity', join(logs, 'transcript_full.jsonl'), 4], ['claude', join(root, 'claude.jsonl'), 32],
-    ] as const) {
-      writeSparseTranscript(path, '{}\n', size * 1024 * 1024);
-      expect(stop(host, path)).toEqual(silent);
-      expect(request()).toMatchObject({ requested_at: now.toISOString(), transcript_path: path, action: 'reset', host });
-    }
-    // An open request keeps its time until its lifetime ends, then the next Stop records a current one.
-    const transcript = join(root, 'claude.jsonl');
-    const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000);
-    expect(stop('claude', transcript, at(29))).toEqual(silent);
-    expect(request().requested_at).toBe(now.toISOString());
-    expect(stop('claude', transcript, at(31))).toEqual(silent);
-    expect(request().requested_at).toBe(at(31).toISOString());
+  }
+
+  test('a Codex orchestrator, an Antigravity subagent and a failed read record nothing', () => {
+    const cwd = fixture();
+    expect(stop(cwd, 'codex', transcriptFor(cwd, 'codex', 32 * mib))).toEqual(silent);
+    const child = transcriptFor(cwd, 'antigravity', 4 * mib);
+    expect(stop(cwd, 'antigravity', child, now, { parent_conversation_id: 'root' })).toEqual(silent);
+    const missing = join(cwd, 'missing.jsonl');
+    expect(stop(cwd, 'claude', missing)).toMatchObject({ exitCode: 0, systemMessage: expect.stringContaining('seat reset skipped: ENOENT') });
+    expect(existsSync(dir)).toBe(false);
   });
 });
 

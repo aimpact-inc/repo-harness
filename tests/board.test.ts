@@ -5546,6 +5546,61 @@ test('sleepUntilHcEventOrDeadline returns wake reason and seat events skip defer
   order.push(await draining);
   expect(order).toEqual(['published', 'aborted']);
 
+  // A tick that rejects after the wake keeps the settled reason, and the window still waits for it. Abort wins during the drain.
+  // A tick that rejects before any wake fails the window.
+  const tickFailure = new Error('receipt publication failed');
+  const unhandled: unknown[] = [];
+  const onUnhandled = (error: unknown): void => { unhandled.push(error); };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const rejectTickAfter = async (wake: 'event' | 'deadline' | 'abort' | 'event then abort' | 'none') => {
+      const stop = new AbortController();
+      let started!: () => void;
+      const ticking = new Promise<void>(resolve => { started = resolve; });
+      let fail!: (error: Error) => void;
+      const publication = new Promise<void>((_, reject) => { fail = reject; });
+      const closedBefore = closedCount;
+      let closed!: () => void;
+      const woken = new Promise<void>(resolve => { closed = resolve; });
+      const steps: string[] = [];
+      const outcome = sleepUntilHcEventOrDeadline({
+        // A fixed clock lets the tick start even when a loaded host delays its timer past the deadline.
+        repositoryId: 1186405141, end: REPLAY_NOW.getTime() + (wake === 'deadline' ? 100 : 60_000), now: () => REPLAY_NOW,
+        reviewIntervalMs: 1, signal: stop.signal,
+        subscribeEvents: (labels, onItem) => {
+          const stream = subscribeEvents(labels, onItem);
+          return { close: () => { stream.close(); closed(); }, done: stream.done };
+        },
+        tick: async () => { started(); await publication; },
+      }).then(reason => { steps.push(reason); }, error => { steps.push(error === tickFailure ? 'failed' : String(error)); });
+      await ticking;
+      if (wake.startsWith('event')) emit({ type: 'missed', seq: 15, terminals: [] });
+      if (wake.endsWith('abort')) stop.abort();
+      if (wake !== 'none') await woken;
+      await Bun.sleep(0);
+      steps.push('tick rejects');
+      fail(tickFailure);
+      await outcome;
+      expect(closedCount).toBe(closedBefore + 1);
+      return steps;
+    };
+    expect({
+      event: await rejectTickAfter('event'),
+      deadline: await rejectTickAfter('deadline'),
+      abort: await rejectTickAfter('abort'),
+      eventThenAbort: await rejectTickAfter('event then abort'),
+      none: await rejectTickAfter('none'),
+    }).toEqual({
+      event: ['tick rejects', 'event'],
+      deadline: ['tick rejects', 'deadline'],
+      abort: ['tick rejects', 'aborted'],
+      eventThenAbort: ['tick rejects', 'aborted'],
+      none: ['tick rejects', 'failed'],
+    });
+    await Bun.sleep(0);
+    expect(unhandled).toEqual([]);
+  } finally { process.off('unhandledRejection', onUnhandled); }
+
   // 4. An unrelated worker status event wakes runAttentionWindow early WITHOUT flushing a queued window_end advisor delivery
   // or running the deadline check on a blocked orchestrator; the deadline path flushes only when the deadline expires.
   const baseBoard = replay();

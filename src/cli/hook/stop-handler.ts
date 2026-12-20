@@ -478,11 +478,11 @@ function isOpenRequestExpired(identity: SeatResetIdentity, now: Date): boolean {
 }
 
 /**
- * At the host size bound, the orchestrator only records a restart request and its turn ends; a program outside the
+ * At the host size bound, the orchestrator only records a restart request and its turn ends. A program outside the
  * hook restarts it. The advisor records a request and gets the peer handoff steps.
  * From half the bound up to the bound, it emits one non-blocking ContextMeter advisory per session segment without
  * writing request.json. Claude and Pi deliver at Stop; Antigravity queues a pending advisory at Stop and
- * delivers it on the next foreground PreInvocation. Antigravity repeats an open hard-reset request once
+ * delivers it on the next foreground PreInvocation. An Antigravity advisor repeats an open hard-reset request once
  * per user turn until the peer releases it or the seat starts a new segment.
  */
 function seatReset(

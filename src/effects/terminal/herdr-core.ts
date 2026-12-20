@@ -788,6 +788,7 @@ export function hcReadCapacityObservation(
     const spaceId = detail.labels[HERDR_APP_LABEL.space] ?? null;
     workers.push({
       machine,
+      ...(machine === null ? { address: detail.address, repository_id: detail.labels[RH_LABEL.repository] } : {}),
       space_id: spaceId,
       space_name: spaceId === null ? null : (spaceNamesById.get(`${machine ?? ''}/${spaceId}`) ?? null),
       issue: detail.labels[RH_LABEL.issue] ?? null,
