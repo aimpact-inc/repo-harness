@@ -1,6 +1,6 @@
 import { ISSUE_FLOW_LIVE_WORKER_LIMIT, ISSUE_FLOW_WORKER_LIMIT, isBusySeat, parentWorkerCounts, type SeatBusyInput } from './desk';
 import { readParkedItem } from '../merge-hold';
-import { PLAN_BLOCK_KIND, PLAN_BLOCK_PROTOCOL, PlanBlockError, boardPlanBlock, canonicalSubjectKey, decodePlanBlock, parsePlanEntrySubject, planOrderUnits, type PlanBlockV3 } from '../plan-block';
+import { PLAN_BLOCK_KIND, PLAN_BLOCK_PROTOCOL, PLAN_COMMENT_HEADER, PlanBlockError, boardPlanBlock, canonicalSubjectKey, decodePlanBlock, parsePlanEntrySubject, planOrderUnits, type PlanBlockV3 } from '../plan-block';
 import { activeCloudIssueClaim } from '../protocol-comments';
 import type { QuotaAccount } from './quota';
 import { tierOf, type BoardTier } from '../tier';
@@ -11,7 +11,6 @@ import { ROUTING_CLASSES, isWorkerSeat, type RoutingClass, type SeatId, type Sea
 import { ADVISOR_PLAN_HEADER, closedClaimUrls, commentId, field, issueClaim, newestProtocolComment, parseAdvisorPlanComment, protocolComments, type AdvisorPlanCommentV1, type BoardCommentPageV1, type BoardCommentV1, type BoardParentReadV1, type BoardSubIssueReadV1, type IssueClaimV1 } from '../source';
 
 /** Dispatch (#2004): which sub-issues are ready and which seat each one gets. Planning writes nothing. */
-const PLAN_HEADER = 'repo-harness plan';
 const CLAIM_HEADER = 'repo-harness issue claim';
 
 /** An issue states its task class by one `route:<class>` label. */
@@ -79,8 +78,12 @@ export interface DispatchPlanV1 {
   readonly decisions: readonly DispatchDecisionV1[];
 }
 
+export function dispatchPlanComment(parent: BoardParentReadV1): BoardCommentV1 | null {
+  return newestProtocolComment(parent.parent.comments, PLAN_COMMENT_HEADER);
+}
+
 function planCommentOf(parent: BoardParentReadV1): { readonly comment: BoardCommentV1 | null; readonly plan: PlanBlockV3 } {
-  const comment = newestProtocolComment(parent.parent.comments, PLAN_HEADER);
+  const comment = dispatchPlanComment(parent);
   if (comment === null) {
     if (parent.parent.comments.truncated) {
       throw new DispatchError(`#${parent.parent.number} has no plan comment in the comments that were read`);
@@ -307,6 +310,24 @@ function issueTier(labels: readonly string[]): BoardTier | null {
   } catch {
     return null;
   }
+}
+
+export function missingDispatchCoordinator(plan: DispatchPlanV1): boolean {
+  return plan.coordinator === null && plan.decisions.some(decision => decision.action === 'dispatch');
+}
+
+export type NextDispatchV1 =
+  | { readonly parent: number; readonly unit: readonly number[] }
+  | { readonly parent: number; readonly unit: null; readonly reason: DispatchSkipReason | 'plan_absent' | 'plan_unavailable' | 'no_coordinator' | 'no_eligible_unit' };
+
+/** Only a recorded plan can supply a next unit. Dispatch itself also supports parents without a plan. */
+export function nextDispatchUnit(parent: number, plan: DispatchPlanV1): NextDispatchV1 {
+  if (plan.plan_comment_url == null) return { parent, unit: null, reason: 'plan_absent' };
+  if (missingDispatchCoordinator(plan)) return { parent, unit: null, reason: 'no_coordinator' };
+  const unit = plan.units[0];
+  if (unit !== undefined) return { parent, unit };
+  const skipped = plan.decisions.find(entry => entry.action === 'skip' && entry.reason !== 'closed');
+  return { parent, unit: null, reason: skipped?.action === 'skip' ? skipped.reason : 'no_eligible_unit' };
 }
 
 export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {

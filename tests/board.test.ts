@@ -53,6 +53,7 @@ import { parseIssueRef } from '../src/core/board/github-repository';
 import { closedPullRequestKey, createKeyedSources, KEYED_SOURCE_MAX_AGE_MS, readinessKey } from '../src/effects/board/board-snapshot/keyed-sources';
 import { Command } from 'commander';
 import { buildBoardCommand } from '../src/cli/commands/board';
+import { BOARD_JUDGMENT_OUTPUT } from '../src/cli/commands/board/judgment';
 import { collectCommandManifest } from '../src/cli/commands/commands';
 import { buildProgram } from '../src/cli/index';
 import * as boardMergeModule from '../src/effects/board/acceptance-gate/merge';
@@ -1717,6 +1718,67 @@ test('board merge: an accepted, green, ready PR first in plan order is eligible,
   const dry = runBoardMerge({ ...replayInput(mergeReplay()), pr: 1491, dry_run: true, merge });
   const refused = runBoardMerge({ ...replayInput(mergeReplay()), pr: 1494, dry_run: false, merge });
   expect([dry.target, dry.exit_code, refused.target, refused.exit_code, calls.length]).toEqual([1491, 0, null, 4, 1]);
+});
+
+test('board can-merge reports the regular single-PR verdict including required artifact evidence', async () => {
+  const read = boardMergeModule.readBoardMergeDecision;
+  const readiness = recordedReadinessGh(() => false);
+  const evidence = (options: Replay, generated = false): BoardCollectInput => {
+    const input = replayInput(options);
+    return { ...input, readiness: undefined, gh_runner: args => {
+      if (args[0] !== 'api' || args.some(arg => ['POST', 'DELETE', 'PATCH', 'PUT'].includes(arg) || /query=\s*mutation/u.test(arg))) {
+        throw new Error('unexpected write');
+      }
+      if (args.at(-1) !== 'github.com') return input.gh_runner!(args);
+      if (generated && args[1]?.includes('/contents/.ai/harness/policy.json')) {
+        const policy = { publication: { generated_artifacts: { paths: ['gen.txt'], command: 'sh regen.sh', timeout_ms: 1000 } } };
+        return { status: 0, stdout: JSON.stringify({ type: 'file', path: '.ai/harness/policy.json', encoding: 'base64',
+          content: Buffer.from(JSON.stringify(policy)).toString('base64') }) };
+      }
+      return readiness(args);
+    } };
+  };
+  const accepted = evidence(mergeReplay());
+  expect(read(accepted, 1491)).toEqual({ pr: 1491, eligible: true });
+  expect(read(accepted, 1494)).toEqual(boardMergeDecisions(collectBoard(accepted)).find(entry => entry.pr === 1494));
+  expect(read(evidence(mergeReplay({}, { policy: POLICY_OFF })), 1491)).toMatchObject({ eligible: false, reason: 'acceptance_merge_off' });
+  expect(read(accepted, 1500)).toBeUndefined();
+  // The recorded commits do not exist in the disposable directory. Both reads must report the same artifact blocker.
+  const generated = evidence(mergeReplay(), true);
+  const dry = runBoardMerge({ ...generated, pr: 1491, dry_run: true });
+  const verdict = read(generated, 1491);
+  expect(verdict).toEqual(dry.decisions.find(entry => entry.pr === 1491));
+  expect(verdict).toMatchObject({ eligible: false, reason: 'not_ready', detail: expect.stringContaining('generated_artifacts_unavailable') });
+
+  const held = mergeReplay({ holds: [{ issue: 1475, reason: '界'.repeat(4096) }] });
+  const readSpy = spyOn(boardMergeModule, 'readBoardMergeDecision').mockImplementation(({ parent }, pr) => {
+    expect(parent).toBe(1474);
+    return read(evidence(held), pr);
+  });
+  let stdout = '';
+  let stderr = '';
+  const out = spyOn(process.stdout, 'write').mockImplementation(chunk => { stdout += String(chunk); return true; });
+  const err = spyOn(process.stderr, 'write').mockImplementation(chunk => { stderr += String(chunk); return true; });
+  const previous = process.exitCode;
+  try {
+    const run = (...args: string[]) => buildBoardCommand(boardHostPorts(), attentionHostPorts(), advisorTimerHostPorts())
+      .parseAsync(['can-merge', ...args, '--json'], { from: 'user' });
+    await run('--parent', '1474', '--pr', '1491');
+    expect(process.exitCode).toBe(4);
+    expect(JSON.parse(stdout)).toMatchObject({ pr: 1491, eligible: false, reason: 'plan_hold', detail_truncated: true });
+    expect(Buffer.byteLength(stdout)).toBeLessThanOrEqual(BOARD_JUDGMENT_OUTPUT['board can-merge'].max_bytes);
+    await run('--parent', '1474', '--pr', '9007199254740993');
+    expect(JSON.parse(stderr).error).toBe('invalid_pr');
+    stderr = '';
+    await run('--pr', '1491');
+    expect(JSON.parse(stderr).error).toBe('invalid_parent');
+    expect(readSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    readSpy.mockRestore();
+    out.mockRestore();
+    err.mockRestore();
+    process.exitCode = previous ?? 0;
+  }
 });
 
 function threeDisjointMergeReplay(): Replay {
