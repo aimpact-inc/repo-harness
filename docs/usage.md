@@ -595,6 +595,7 @@ rh mail read --state queued --json
 rh mail send --repository-id <id> --thread-id <thread> --role worker --purpose coordinate --body "Update" --message-id <id>
 rh mail send --repository-id <id> --role orchestrator --purpose report --body '<report>' --message-id <id>
 rh mail ack <message-id>
+rh mail processed <message-id> [--json]
 rh mail mcp
 ```
 
@@ -614,10 +615,28 @@ A worker sends its report to the orchestrator with `--purpose report` and omits
 command and opens no PR. It writes one local result under `.repo-harness/` with
 the commit subject and body, the PR title and body, the explicit file list and
 the check results. It sends only the relative path and SHA-256 digest in the
-report body. The orchestrator receives the report, verifies the assignment and
-digest, commits only the named files with explicit paths, pushes the branch and
-opens the PR. It acknowledges the report message with `rh mail ack <message-id>`
-before any cleanup of the result or worktree.
+report body. The orchestrator verifies the assigned recipient and digest,
+acknowledges receipt with `rh mail ack <message-id>`, commits only the named
+files against authoritative GitHub state, pushes the branch and opens the PR,
+and only then explicitly runs `rh mail processed <message-id>`. It does not mark
+a message processed automatically to force a restart. Retain the local result
+until cleanup after handling.
+
+`rh mail processed <message-id> [--json]` records that the current bound
+orchestrator of the message's recipient assignment handled one received message.
+It requires an `acknowledged` message and the same current assignment. Workers,
+gatekeepers, another repository or assignment, and unknown IDs fail closed with
+`mail_scope_denied`. An absent or revoked key, including an old assignment,
+returns `mail_caller_unbound`. A `queued`, already `processed` or `superseded`
+message returns `mail_state_transition_refused`. With `--json`, the success
+envelope is `{ok:true,result:{message_id,state:"processed"}}`, with only those
+two fields in `result`. The command is not an approval, an acceptance, an
+action replay or a slot release. An ACK alone still holds the restart as queued
+mail. Neither ACK nor processed releases the execution slot. The Supervisor
+releases it only after a confirmed turn end. The current execution-slot lease
+outlives both ACK and `processed`. After an uncertain outcome, run `rh mail read
+<message-id>` to inspect the state before any retry, and never replay an
+uncertain action. An ACK or a slot release is not a substitute for `processed`.
 
 Mail binding is per assignment generation. After a redispatch, the replaced
 assignment and its key are revoked and its queued mail becomes `superseded`. An
@@ -629,14 +648,17 @@ each send gets a fresh UUID, and a refused send does not print it. The error of
 a send decides the retry:
 
 - `mail_recipient_relaunching`: the Supervisor reserved the relaunch of the
-  recipient, and the service refused the message before it stored it. After the
-  relaunched seat registers, send the same message with the same ID. The service
-  resolves the recipient again and binds the message to the new assignment.
+  recipient, and the service refused the message before it stored any content.
+  Keep the error as evidence. After the relaunched seat registers, retry this
+  proved non-admission with the same message and explicit `--message-id`. The
+  service resolves the recipient again and binds the message to the new
+  assignment. Do not replay an uncertain action.
 - `mailbox_daemon_unavailable`: the client did not reach the service, so nothing
   is stored. Send the same message with the same ID after the service runs.
 - `mailbox_client_timeout` or `mailbox_client_failed`: the outcome is unknown.
   The message can be stored. Do not send it again, and do not send it under a
-  new ID. Report the unknown outcome.
+  new ID. Report the unknown outcome. To check handling later, use
+  `rh mail read <message-id>`.
 - `mail_caller_unbound`: the key of the sender is absent or revoked. A retry with
   that key cannot succeed.
 
@@ -764,8 +786,13 @@ These limits hold a restart:
   or `blocked`, or while its prompt is not verified. The input confirmation must
   state both pane facts as `none`: pending owner input and open interaction.
 - **Mail.** `rh mail ack` proves receipt only. An acknowledged message that is
-  not `processed` still counts as queued mail. `rh mail` has no command that
-  marks a message `processed`.
+  not `processed` still holds the restart as queued mail. The bound orchestrator
+  verifies the recipient and evidence, acknowledges receipt, finishes handling
+  against authoritative state, and only then explicitly runs `rh mail processed
+  <message-id>`. It never auto-marks a message to force a restart. ACK-only
+  remains held, and the current execution-slot lease outlives both ACK and
+  `processed`. Neither ACK nor processed releases the execution slot. The
+  Supervisor releases it only after a confirmed turn end.
 
 A relaunch registers a new mailbox assignment, which gets none of the old mail.
 In the same step as the exit command, the Supervisor reserves the relaunch. From
@@ -792,9 +819,10 @@ stdin, checks the required sections and replaces `handoff.md`.
 - **Advisor.** `--write` prints `RESET-REQUEST <path> <sha256>`. The advisor sends
   it to the orchestrator, which runs `rh seats reset`.
 
-The orchestrator does not ask the advisor for a reset. After a mailbox ran in this
-home, `rh seats reset` refuses an advisor that tries to reset the orchestrator or
-release its request. The refusal is `requester_held` with `nothing_sent`.
+The orchestrator uses no peer reset or `RESET-REQUEST`. The advisor keeps its
+own peer handoff self-recovery. After a mailbox ran in this home, `rh seats reset`
+from the advisor refuses to reset the orchestrator or release its request. The
+refusal is `requester_held` with `nothing_sent`.
 
 ## Reviewing work
 

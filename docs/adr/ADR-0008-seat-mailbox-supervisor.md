@@ -123,11 +123,25 @@ a hostile process of the same user, which can read that user's files.
 | Caller | Allowed |
 | --- | --- |
 | Worker | Read and acknowledge its assignment's messages. Report to the orchestrator in its repository. Void or inspect messages it sent. No execution-slot read. |
-| Orchestrator | Read and acknowledge its assignment's messages. Coordinate current assignments in its repository. Read the execution slots of its own repository. Void or inspect messages it sent. |
+| Orchestrator | Read and acknowledge its assignment's messages. Mark its own received message on its current assignment `processed` after acknowledging and handling it. Coordinate current assignments in its repository. Read the execution slots of its own repository. Void or inspect messages it sent. |
 | Gatekeeper | Read and acknowledge its review or cosign assignment's messages. Submit its result to the orchestrator in its repository. Void or inspect messages it sent. |
 | Desktop | Read projections within its grant. Submit ordinary feedback to an orchestrator within that grant. The BBS home grant is local, temporary, summary-only and read-only for registered observed repositories. |
 | Supervisor | Register, replace and expire assignments. Maintain delivery state. Read execution slots. Queue orchestrator and worker notices in process. No socket request sends as the Supervisor. Void or inspect messages. |
 | Attention client | A local trusted labelled non-seat client uses the existing Supervisor key only for validated registered-repository and parent watcher registration. It is not a seat and has no seat binding. |
+
+`rh mail processed <message-id> [--json]` records confirmed handling of one
+message. Only the current bound orchestrator of the message's recipient
+assignment can run it, and only for an `acknowledged` message that assignment
+received. Workers, gatekeepers, another repository or assignment, and unknown
+IDs return `mail_scope_denied`. An absent or revoked key, including an old
+assignment, returns `mail_caller_unbound`. Other states return
+`mail_state_transition_refused`. With `--json`, the success envelope is
+`{ok:true,result:{message_id,state:"processed"}}`, with only those two fields in
+`result`. The operation grants no approval, acceptance, action replay or slot
+release, and gives no other right. ACK alone does not mark a message processed,
+and the Supervisor never marks it automatically. Neither ACK nor processed
+releases the execution slot. The Supervisor releases it only after a confirmed
+turn end.
 
 `list_execution_slots` is limited to the Supervisor and the current orchestrator
 of its own repository. The service refuses a worker and a request for another
@@ -142,7 +156,7 @@ the advisor at that address.
 
 | State layer | States and rules |
 | --- | --- |
-| Message | `queued` after the insert. An explicit receiver ACK moves it to `acknowledged`. Confirmed handling moves it to `processed`. The sender seat or the Supervisor voids a `queued` or `acknowledged` message to `superseded`; `processed` stays final, and a repeated void returns the same result. |
+| Message | `queued` after the insert. An explicit receiver ACK moves it to `acknowledged`. The current bound orchestrator of the recipient assignment explicitly moves an `acknowledged` message to `processed` after handling it. The sender seat or the Supervisor voids a `queued` or `acknowledged` message to `superseded`; `processed` stays final, and a repeated void returns the same result. |
 | Wake | `pending` until admitted, `held` while blocked and `unavailable` when the wake route is unavailable. `sent` records confirmed submission. Recheck held or unavailable work before making it pending again. |
 | Business action | `pending`, `running`, `completed`, `outcome_unknown`. Unconfirmed execution goes to `outcome_unknown`. Check the canonical result in GitHub, the worktree or run state. Complete a proven action and retry only after evidence shows the action did not run. |
 
@@ -162,8 +176,10 @@ another caller gets `mail_scope_denied`.
 Worker reports travel in assignment-bound mailbox messages. A native Codex
 worker writes one local result under `.repo-harness/` with the explicit files,
 check results and PR draft, and reports only its relative path and SHA-256
-digest. The orchestrator verifies the assignment and digest before committing
-only the named files, and acknowledges the report before any cleanup.
+digest. The orchestrator verifies the assigned recipient and digest, acknowledges
+receipt, finishes handling against authoritative state by committing only the
+named files, and only then explicitly runs `rh mail processed`. It never
+auto-marks a message to force a restart and does not clean up before handling.
 
 Only worker reports switch to the mailbox. Program control to a verified
 advisor and host-specific reset interaction continue until the resident advisor
@@ -253,9 +269,10 @@ turn. It sends no key and no message. A confirmed `idle` on the same turn lets
 the restart continue after the ordinary rechecks. A bare `done` or a stale input
 confirmation starts no automatic action.
 
-Queued mail includes each `acknowledged` message that is not `processed`,
-because the successor assignment gets none of it. An ACK does not release the
-restart.
+The restart hold for queued mail includes each `acknowledged` message that is
+not `processed`, because the successor assignment gets none of it. An ACK does
+not release the restart. The current execution-slot lease outlives both ACK and
+`processed`.
 
 A relaunch replaces the mailbox assignment. The Supervisor reserves it as the
 business action `relaunch:<assignment_id>` in the same synchronous step as the
@@ -266,15 +283,18 @@ completes the action. Only proof that hc did not type the exit command cancels
 it. An unknown outcome keeps the reservation across a service restart. A
 `/clear` or `/new` in the same process keeps the assignment and reserves nothing.
 
-The sender retries only a proved non-admission. It sends the same logical message
-with the same message ID after the successor registers, and the service resolves
-the recipient to the current assignment. A client timeout or an
-unconfirmed failure is an unknown outcome, so the sender does not send the
-message again.
+The sender retries only a proved non-admission. It keeps the refusal evidence
+and sends the same logical message with the same explicit message ID after the
+successor registers, and the service resolves the recipient to the current
+assignment. A `mail_recipient_relaunching` refusal stores no content. A client
+timeout or an unconfirmed failure is an unknown outcome, so the sender does not
+send the message again and does not replay an uncertain action. To check a
+message state after an uncertain outcome, use `rh mail read <message-id>`.
 
 The advisor keeps its peer handoff self-recovery; the orchestrator requests no
-peer reset. `rh seats handoff` on the orchestrator records a request, writes the
-handoff and sends nothing. The request lowers no size threshold. `rh seats reset`
+peer reset. `rh seats handoff` on the orchestrator records a request and prints
+steps. `rh seats handoff --write` writes the handoff and sends nothing. The
+request lowers no size threshold. `rh seats reset`
 from the advisor refuses a reset or a release of the orchestrator with
 `requester_held` after a mailbox ran in that home. The refusal comes from the
 execution-slot read, which serves only the Supervisor and the current

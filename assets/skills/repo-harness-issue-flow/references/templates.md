@@ -215,7 +215,7 @@ Why: <reason and evidence>
 Applies to: #<a>, #<b>
 ```
 
-For a trigger challenge (`orchestrator.md` §8), post the decision on the PR first, then send the challenge text with `rh mail send --repository-id <repository_id> --thread-id pr:<pr>:<seat> --role gatekeeper --purpose coordinate --body '<text>'` (`<seat>` is `gatekeeper` or `reviewer`):
+For a trigger challenge (`orchestrator.md` §8), post the decision on the PR first, then send the challenge text with `rh mail send --repository-id <repository_id> --thread-id pr:<pr>:<seat> --role gatekeeper --purpose coordinate --body '<text>' --message-id <id>` (`<seat>` is `gatekeeper` or `reviewer`):
 
 ```text
 Challenge for <ids>: <sentence>. Write the trigger again for a default environment, or rate the finding by the bar. Reply with the full receipt after RECEIPT-JSON.
@@ -429,9 +429,11 @@ Rounds: review rounds follow acceptor.md §2.2 (up to 3, round 3 is a focused fi
 Stop: <unlisted I1/I2/high-risk path, another worker's active files, genuine contract ambiguity, release>
 Worktree: /tmp/<repo>-wt-<issue>-<slug> on <type>/<issue>-<slug> from origin/main
 Model: <model>
-Report: rh mail send --repository-id <repository_id> --role orchestrator --purpose report --body 'DONE <PR> <head>' (omit --thread-id); questions: rh ask "<question>" --boundary <kind> --issue <n> (owner-only boundaries stay with the owner in the orchestrator pane)
+Report: rh mail send --repository-id <repository_id> --role orchestrator --purpose report --body 'DONE <PR> <head>' --message-id <id> (omit --thread-id); questions: rh ask "<question>" --boundary <kind> --issue <n> (owner-only boundaries stay with the owner in the orchestrator pane)
 Authority: implement, push the PR branch as soon as checks pass, open the PR, run your own fix rounds. No merge, no deletion outside the issue, no credentials.
 ```
+
+Choose `Report:` `--message-id <id>` before the first send and keep it. A `mail_recipient_relaunching` refusal stores no content. Keep the error and retry only that proved non-admission with the same ID, never an uncertain action. A timeout or unconfirmed failure can have stored the message. Check `rh mail read`, do not resend it under a new ID, and do not replay the action. A native `codex` worker reports only its local result's relative path and SHA-256 digest.
 
 Optional concise reminder when not in the issue:
 
