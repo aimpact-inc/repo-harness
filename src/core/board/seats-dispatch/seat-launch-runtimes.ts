@@ -194,7 +194,7 @@ export function claudeLaunch(
     })),
     { subject: 'fleet', level: config.fleet.length === 0 ? 'enforced' : 'named_types_only' },
   ];
-  const text = brief(seat, config, config.fleet, limits);
+  const text = brief(seat, config, config.fleet, limits, undefined, repositoryId);
   // The Stop hook resets only a session whose env names its seat and repository (#1972). The launch model lets a
   // tier-2 reset see a mode change (#2633).
   const env = [
@@ -237,7 +237,7 @@ export function codexLaunch(
   seat: LaunchSeatId,
   config: SeatConfigV1,
   piExtraAgentDirsEnv: string,
-  options: { readonly outerSeatbelt?: boolean; readonly sandboxEnv?: readonly string[]; readonly reviewCwd?: string; readonly unsetMailboxKey?: boolean } = {},
+  options: { readonly outerSeatbelt?: boolean; readonly sandboxEnv?: readonly string[]; readonly reviewCwd?: string; readonly unsetMailboxKey?: boolean; readonly repositoryId?: string } = {},
 ): RuntimeLaunch {
   const off = OFF_GROUPS(config);
   const writable = config.tools.includes('edit');
@@ -255,7 +255,7 @@ export function codexLaunch(
     ...off.map(group => ({ subject: group, level: pathLevel(group, direct(group), true) })),
     { subject: 'fleet', level: 'instructions_only' },
   ];
-  const text = brief(seat, config, config.fleet, limits);
+  const text = brief(seat, config, config.fleet, limits, undefined, options.repositoryId);
   return {
     argv: [
       ...seatEnv([...seatEditScopeEnv(seat), ...advisorGuardEnv(seat, config), ...reviewSeatEnv(seat), ...(options.sandboxEnv ?? [])], piExtraAgentDirsEnv, [], options.unsetMailboxKey !== false),
@@ -315,7 +315,7 @@ export function piLaunch(
     ...(seatTakesFleet(config) ? [{ subject: 'fleet' as const, level: 'instructions_only' as const }] : []),
     ...(explicitExtensions && hookExtension !== undefined ? [{ subject: 'hook' as const, level: 'enforced' as const }] : []),
   ];
-  const text = brief(seat, config, config.fleet, limits, roleName);
+  const text = brief(seat, config, config.fleet, limits, roleName, repositoryId);
   const slash = config.model?.indexOf('/') ?? -1;
   const env = [
     ...seatEditScopeEnv(seat),

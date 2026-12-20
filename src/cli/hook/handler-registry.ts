@@ -104,7 +104,7 @@ function isAllowedAntigravityResearchSubagent(seat: string, payload: HookHandler
 }
 
 export const ANTIGRAVITY_SEAT_TOOL_DENIAL = 'rh hook: the native seat tool scope forbids this tool';
-export const ANTIGRAVITY_SEND_MESSAGE_DENIAL = 'rh hook: native send_message is forbidden on managed seats; report via run_command with hc send instead';
+export const ANTIGRAVITY_SEND_MESSAGE_DENIAL = 'rh hook: native send_message is forbidden on managed seats; report via run_command with `rh mail send --repository-id "$REPO_HARNESS_SEAT_REPOSITORY" --role orchestrator --purpose report --body \'<message>\'` (use `--purpose review_result` for a gatekeeper) instead';
 
 function runAntigravitySeatTools({ env, payload }: HookHandlerContext): HookHandlerResult {
   const seat = env[SEAT_ENV];

@@ -342,11 +342,12 @@ describe('host envelopes on the real hook entry (#678)', () => {
       expect(run(seat)).toContain(wanted);
       const workerTools = ['edit', 'gh', 'net', 'read', 'shell'] as const;
       const workerBrief = run({ REPO_HARNESS_SEAT: 'worker-neon', REPO_HARNESS_SEAT_TOOLS: workerTools.join(',') });
-      expect(workerBrief).toContain('Do not call the native `send_message` tool; run `hc send` through `run_command`.');
+      expect(workerBrief).toContain('Do not call the native `send_message` tool; run `rh mail send` through `run_command`.');
+      expect(workerBrief).toContain('Report completion or a blocker to the orchestrator with shell `rh mail send --repository-id "$REPO_HARNESS_SEAT_REPOSITORY" --role orchestrator --purpose report --body \'<message>\'`.');
       expect(workerBrief).toContain('Before push or handoff, run the required local checks once in your own worktree:');
       const noShellBrief = run({ REPO_HARNESS_SEAT: 'worker-neon', REPO_HARNESS_SEAT_TOOLS: 'edit,read' });
       expect(noShellBrief).toContain('Report the checks that need a shell to the orchestrator.');
-      expect(noShellBrief).not.toContain('with shell `hc send`');
+      expect(noShellBrief).not.toContain('with shell `rh mail send`');
       for (const env of [{}, { REPO_HARNESS_SEAT_TOOLS: tools.join(',') }, { REPO_HARNESS_SEAT: 'advisor' }]) {
         const context = run(env);
         expect(context).toContain('[EditGuardScope]');

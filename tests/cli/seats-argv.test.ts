@@ -773,7 +773,9 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     expect(worker.brief).not.toContain("Do not edit files.");
     expect(worker.brief).not.toContain("Do not write to GitHub.");
     expect(worker.brief).toContain("Never read auth or credential files.");
-    expect(worker.brief).toContain("Report completion or a blocker to the orchestrator with shell `hc send` (find the orchestrator terminal with `hc ls` if needed). Do not call the native `send_message` tool; run `hc send` through `run_command`.");
+    expect(worker.brief).toContain("Report completion or a blocker to the orchestrator with shell `rh mail send --repository-id '1186405141' --role orchestrator --purpose report --body '<message>'`. Use `--role orchestrator` with no thread argument. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command. If the send fails, keep its error output and the report evidence visible; do not fall back to a pane message. Do not call the native `send_message` tool; run `rh mail send` through `run_command`.");
+    expect(worker.brief).not.toContain("hc send");
+    expect(worker.brief).not.toContain("--thread-id");
     expect(worker.brief).toContain("Before push or handoff, run the required local checks once in your own worktree: for code without declared checks, use the project typecheck, build, and affected tests where available; for prose only, check the changed documents. Leave full suites and repository-declared host-sensitive checks to CI unless required locally. Report actual commands, outcomes, and gaps.");
     expect(worker.brief).not.toContain("When Stop requests a handoff");
     const parsedSettings = JSON.parse(worker.argv[worker.argv.indexOf("--settings") + 1]);
@@ -1647,7 +1649,9 @@ describe("rh seats argv", () => {
           expect(value.argv.slice(modelArgs, modelArgs + 6)).toEqual(['--provider', 'google-ai-ultra', '--model', 'gemini-4-neon', '--thinking', 'xhigh']);
         }
         expect(value.brief).toContain("You are a worker seat.");
-        expect(value.brief).toContain("Report completion or a blocker to the orchestrator with shell `hc send` (find the orchestrator terminal with `hc ls` if needed).");
+        expect(value.brief).toContain("Report completion or a blocker to the orchestrator with shell `rh mail send --repository-id '1' --role orchestrator --purpose report --body '<message>'`. Use `--role orchestrator` with no thread argument.");
+        expect(value.brief).not.toContain("hc send");
+        expect(value.brief).not.toContain("--thread-id");
         expect(value.brief).toContain("project typecheck, build, and affected tests where available; for prose only, check the changed documents.");
         expect(value.brief).not.toContain("Do not call the native `send_message` tool");
         expect(value.labels).toContain(`repo-harness.seat=${seat}`);
@@ -1669,6 +1673,9 @@ describe("rh seats argv", () => {
         const value = JSON.parse(result.stdout);
         expect([value.name, value.tab]).toEqual([`rh-${role}-1925`, "PR#1925"]);
         expect(value.brief).toContain("Do not edit files, commit, push, or write to GitHub. Report the verdict first");
+        expect(value.brief).toContain("Keep the review read-only and end with the original RECEIPT-JSON from the review packet as your last line. You may send a short pointer to the orchestrator with shell `rh mail send --repository-id '1' --role orchestrator --purpose review_result --body '<message>'`");
+        expect(value.brief).not.toContain("hc send");
+        expect(value.brief).not.toContain("--thread-id");
         expect(value.brief).toContain("Stay strictly inside the PR worktree");
         expect(value.brief).toContain("never rerun passing CI checks");
         expect(value.brief).not.toContain("project typecheck, build, and affected tests");
@@ -2666,7 +2673,7 @@ process.stdout.write(${JSON.stringify(list)});
 
   test("the Codex argv holds only flags that Codex applies; the fleet goes into the launch instructions only", () => {
     const seats = { ...DEFAULT_SEATS_CONFIG, worker: { ...DEFAULT_SEATS_CONFIG.worker, runtime: "codex" as const, model: "gpt-6.1-terra", tools: ["edit", "read", "shell"] } };
-    const handoff = "As a Codex worker seat in a linked contract worktree, edit files and run checks only. Do not run `git fetch`, `git commit` or `git push`. In your last message, give the commit subject and body, the PR title and body, and the check results. The orchestrator commits your worktree diff with that message and explicit paths only, pushes the branch and opens the PR. It is the head owner of record and pushes each fix round; no other agent pushes to that PR. You remain the content author and answer review threads through the orchestrator.";
+    const handoff = "As a native Codex worker seat in a linked contract worktree, edit files and run checks only. Do not run `git fetch`, `git commit` or `git push`, and do not open a PR. Write the result under `.repo-harness/` in this worktree as one local file, bound to this assignment and a file digest. The file holds the commit subject and body draft, the PR title and body draft, the explicit file list, and the check evidence. Report only the relative path and SHA-256 digest through the authenticated assignment-bound report `rh mail send --repository-id \"$REPO_HARNESS_SEAT_REPOSITORY\" --role orchestrator --purpose report --body '<message>'`. The orchestrator verifies the digest and assignment before using the explicit paths, commits the worktree diff with that message and explicit paths only, pushes the branch and opens the PR. It is the head owner of record and pushes each fix round; no other agent pushes to that PR. You remain the content author and answer review threads through the orchestrator. Retain the local result until the orchestrator confirms receipt. Keep this no-git and no-PR boundary with no extra tool or authority.";
     withHome(seats, home => withRepository(home, "rh", (repo, worktree) => {
       recordWorktree(repo, worktree, { creator: "contract", purpose: "worker task", task_id: "1925" });
       const result = run(registryEnv(home), ["worker"], worktree);
