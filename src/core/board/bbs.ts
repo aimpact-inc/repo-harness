@@ -13,6 +13,7 @@ export type {
 } from './bbs/contract';
 export { bbsContext, decodeBbsContext, formatBbsContext } from './bbs/context';
 export { createBbsJournal, decodeBbsJournal, observeBbs, projectBbsTags } from './bbs/journal';
+export type { BbsRetention } from './bbs/journal';
 
 type Suggestion = BbsMatchV1['suggestions'][number];
 const byScore = (a: Suggestion, b: Suggestion) => b.matches - a.matches || a.parent - b.parent || a.issue - b.issue;
@@ -89,6 +90,8 @@ export function bbsHome(journals: readonly BbsJournalV1[]): BbsHomeV1 {
     const rows = [...currentRows(journal).values()];
     const local = rows.find(row => row.kind === 'local');
     const watches = rows.filter(row => row.kind === 'watch');
+    // A stale or unknown parent keeps its rows, but its schedule proves no future check.
+    const fresh = new Set(parents.filter(p => p.freshness === 'fresh').map(p => p.parent));
     const before = waits.length;
     const issues = new Set<number>();
     for (const row of rows) {
@@ -101,7 +104,7 @@ export function bbsHome(journals: readonly BbsJournalV1[]): BbsHomeV1 {
       unread: local?.unread ?? null, active_assignments: local?.active_assignments ?? null, held_slots: local?.held_slots ?? null,
       open_issues: watches.every(w => w.issues_complete) ? issues.size : null,
       owner_waits: local?.questions_observed && watches.every(w => w.waits_complete) ? waits.length - before : null,
-      next_check_at: nextCheck(watches),
+      next_check_at: nextCheck(watches.filter(w => fresh.has(w.parent))),
     };
   });
   return home(cards, waits, merges);
