@@ -72,6 +72,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
     <View testID="workspace-host" class="flex-1 min-w-0 bg-background">
       <If when={workspace() === "home"}>
         <HomePage
+          repositories={props.store.repositoriesError() === null ? props.store.repositories() : null}
           devActivity={props.store.devActivity()}
           devActivityError={props.store.devActivityError()}
           setup={setupLoader.data()}

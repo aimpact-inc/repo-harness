@@ -48,6 +48,7 @@ import {
   resolveActiveDocsPath,
 } from "./features/docs/docs-api";
 import { progressLine, stageCounts, todayCounts } from "./features/home/HomePage";
+import { HOME_BOARD } from "./test-entries/home-board.fixture";
 import { remoteLine } from "./shell/RepositorySwitcher";
 import { initProjectCommand, STACK_PLANS, structureOnly } from "./shell/NewProjectDialog";
 import planMap from "@rh/assets/plan-map.json";
@@ -474,19 +475,134 @@ describe("Batch 3A workspaces headless UI", () => {
     expect(app.texts()).not.toContain(translate("en", "environment.reclaimableSpace"));
   });
 
-  test("HomePage reads only the architecture map, never worktree or CI repair data", async () => {
+  test("HomePage reads only the architecture map and BBS, never worktree or CI repair data", async () => {
     const app = await open("./test-entries/Batch3AEntry.tsx");
     await app.press("id:switch-home-live");
     await app.waitFor("id:home-read-architecture_map");
     const reads = app.texts().filter((text) => text.startsWith("read ")).sort();
     expect(reads).toEqual([
       `read architecture_map:${REPO_ID}`,
+      "read bbs",
     ]);
     for (const read of reads) {
       expect(read).not.toContain("tests");
       expect(read).not.toContain("worktree");
       expect(read).not.toContain("repair");
     }
+  });
+
+  test("HomePage attributes waits and merged PRs in Chinese and opens only the registered Progress route", async () => {
+    const app = await open("./test-entries/Batch3AEntry.tsx", {
+      platform: "macos", width: 664, height: 900, fontScale: 1.15, colorScheme: "dark", reducedMotion: true,
+    });
+    await app.press("id:switch-home-live");
+    await app.waitFor("id:home-bbs");
+    await app.press("id:preview-zh");
+    const text = app.texts().join("\n");
+    expect(text).toContain("2 个仓库 · 已知 2 项待你处理");
+    expect(text).toContain(`PR #125 · ${translate("zh", "board.parent", { number: 120 })} · 部署请求`);
+    expect(text).toContain(translate("zh", "home.bbs.pane"));
+    expect(text).toContain(translate("zh", "home.bbs.questions"));
+    expect(text).toContain("repo-harness-page · PR #217");
+    expect(text).toContain("2027-01-01 08:30:00 UTC");
+    expect(text).toContain("未读消息 未知 · 待你处理 未知");
+    expect(text).toContain(translate("zh", "home.bbs.stale"));
+    expect(text).not.toContain("#board/");
+    const first = app.layout(`id:bbs-repository-${REPO_ID}`)!;
+    const second = app.layout("id:bbs-repository-repo_fedcba9876543210")!;
+    expect(second.y).toBeGreaterThan(first.y);
+    expect(second.x + second.width).toBeLessThanOrEqual(664);
+    expect(app.shows("id:bbs-open-42")).toBe(false);
+    expect(app.shows("role:button[查看 repo-harness-page 的进度]")).toBe(true);
+    const target = `id:bbs-open-${REPO_ID}`;
+    const resting = app.viewStyle(target)!;
+    await app.hover(target);
+    expect(app.viewStyle(target)?.backgroundColor).not.toBe(resting.backgroundColor);
+    await app.keyboard.press("tab");
+    expect(app.viewStyle(target)?.boxShadow?.some(layer => !layer.inset && layer.spread > 0)).toBe(true);
+    await app.keyboard.press("tab");
+    await app.keyboard.press("enter");
+    await app.waitFor("text:#board/office/repo_fedcba9876543210");
+  });
+
+  test("HomePage posts only the private empty read, drops revoked data and ignores a late earlier success", async () => {
+    const calls: string[][] = [];
+    const success = { status: 200, body: JSON.stringify(HOME_BOARD) };
+    const app = await open("./test-entries/Batch3AEntry.tsx", {
+      width: 1120, height: 900, colorScheme: "light",
+      modules: { "repo-harness-native": {
+        "OperatorHost.postWrite": (path: string, body: string) => {
+          calls.push([path, body]);
+          if (calls.length <= 2) return success;
+          return { status: 403, body: JSON.stringify({ error: { message: "private failure detail" } }) };
+        },
+      } },
+    });
+    await app.press("id:switch-home-bridge");
+    await app.waitFor("id:home-bbs");
+    expect(app.shows("id:home-summary-environment")).toBe(true);
+    expect(app.texts()).toContain(translate("en", "board.unavailable.title"));
+    await app.press("id:delay-bbs");
+    await app.waitFor(`text:${translate("en", "home.bbs.loading")}`);
+    expect(app.shows("id:home-bbs")).toBe(false);
+    await app.press("id:refresh-bbs");
+    await app.waitFor(`text:${translate("en", "home.bbs.denied")}`);
+    await app.press("id:release-bbs");
+    await app.press("id:toggle-setup-timeout");
+    await app.waitFor(`text:${translate("en", "setup.failed.title")}`);
+    expect(app.shows("id:home-bbs")).toBe(false);
+    expect(app.texts()).toContain(translate("en", "home.bbs.denied"));
+    expect(app.texts().join("\n")).not.toContain("private failure detail");
+    expect(calls).toEqual(Array(3).fill(["/api/v1/home/bbs", "{}"]));
+  });
+
+  test("HomePage removes unregistered cards, waits, times and merges and clears the board on registry failure", async () => {
+    const app = await open("./test-entries/Batch3AEntry.tsx", {
+      width: 1120, height: 900,
+      modules: { "repo-harness-native": {
+        "OperatorHost.postWrite": () => ({ status: 200, body: JSON.stringify(HOME_BOARD) }),
+      } },
+    });
+    await app.press("id:switch-home-bridge");
+    await app.waitFor(`id:bbs-open-${REPO_ID}`);
+    await app.press("id:remove-repo");
+    await app.waitFor(`text:${translate("en", "home.bbs.changed")}`);
+    expect(app.shows(`id:bbs-open-${REPO_ID}`)).toBe(false);
+    expect(app.shows("id:bbs-open-repo_fedcba9876543210")).toBe(true);
+    for (const hidden of ["PR #125", "PR #123", "2027-01-01"]) expect(app.texts().join("\n")).not.toContain(hidden);
+    await app.press("id:registry-error");
+    await app.waitFor(`text:${translate("en", "board.reason.registry_unavailable")}`);
+    expect(app.shows("id:home-bbs")).toBe(false);
+    expect(app.shows("id:home-summary-environment")).toBe(true);
+  });
+
+  test("HomePage pages through many repositories, distinguishes an empty projection and rejects a wrapped reply", async () => {
+    const cards = Array.from({ length: 7 }, (_, n) => ({
+      ...HOME_BOARD.repositories[0]!,
+      repository_id: String(80 + n), operator_repository_id: `repo_000000000000000${n}`,
+      owner_waits: 0, next_check_at: null,
+    }));
+    const empty = { status: "0 repositories, 0 owner waits", repositories: [], owner_waits: [], recent_merges: [], next_check_at: null };
+    const replies = [{ ...empty, status: "7 repositories, 0 owner waits", repositories: cards }, empty, { data: HOME_BOARD }];
+    const app = await open("./test-entries/Batch3AEntry.tsx", {
+      width: 1120, height: 1000, colorScheme: "light",
+      modules: { "repo-harness-native": {
+        "OperatorHost.postWrite": () => ({ status: 200, body: JSON.stringify(replies.shift()) }),
+      } },
+    });
+    await app.press("id:many-repos");
+    await app.press("id:switch-home-bridge");
+    await app.waitFor("id:bbs-open-repo_0000000000000000");
+    expect(app.shows("id:bbs-open-repo_0000000000000006")).toBe(false);
+    await app.press("role:button[Next page of Repository status]");
+    await app.press("id:bbs-open-repo_0000000000000006");
+    await app.waitFor("text:#board/office/repo_0000000000000006");
+    await app.press("id:refresh-bbs");
+    await app.waitFor(`text:${translate("en", "home.bbs.empty")}`);
+    expect(app.shows("id:bbs-open-repo_0000000000000006")).toBe(false);
+    await app.press("id:refresh-bbs");
+    await app.waitFor(`text:${translate("en", "home.bbs.unavailable")}`);
+    expect(app.shows("id:home-bbs")).toBe(false);
   });
 
   test("HomePage reads a pending architecture map again until the server has collected it", async () => {
