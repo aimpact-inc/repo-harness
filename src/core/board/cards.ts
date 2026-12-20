@@ -98,6 +98,18 @@ export interface InlineTextDiffCardV1 {
   readonly deletions: number;
 }
 
+/** Native result fields with no conversion to local page versions or permissions. */
+type ArtifactValue = string | number | boolean | null;
+
+export interface ClaudeArtifactSourceV1 {
+  readonly url: string;
+  readonly title?: string;
+  readonly version?: ArtifactValue;
+  readonly seq?: ArtifactValue;
+  readonly updated?: ArtifactValue;
+  readonly audience?: ArtifactValue;
+}
+
 export interface ArtifactCardV1 {
   readonly protocol: typeof CARD_PROTOCOL;
   readonly kind: typeof CARD_KINDS.ArtifactCard;
@@ -109,6 +121,7 @@ export interface ArtifactCardV1 {
   readonly size_bytes: number;
   readonly sha256: string;
   readonly path: string;
+  readonly claude_artifact?: ClaudeArtifactSourceV1;
 }
 
 export type CardV1 =

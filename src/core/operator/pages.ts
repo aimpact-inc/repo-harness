@@ -6,7 +6,9 @@ import {
   CARD_KINDS,
   CARD_PROTOCOL,
   type ArtifactCardV1,
+  type ClaudeArtifactSourceV1,
 } from '../board/cards';
+import { isRecord } from '../evidence/is-record';
 
 export const PAGE_STORE_DIR = '.repo-harness/artifacts' as const;
 export const PAGE_PUBLISH_DIR = 'docs/artifacts' as const;
@@ -24,6 +26,7 @@ export type PageErrorCode =
   | 'page_version_limit'
   | 'page_content_too_large'
   | 'page_content_unreadable'
+  | 'page_artifact_invalid'
   | 'page_not_found'
   | 'page_store_invalid'
   | 'page_store_unsafe'
@@ -97,10 +100,111 @@ export interface PageVersionV1 {
   readonly sha256: string;
   readonly path: string;
   readonly created_at: string;
+  readonly claude_artifact?: ClaudeArtifactSourceV1;
 }
 
 function utf8Length(value: string): number {
   return new TextEncoder().encode(value).length;
+}
+
+const SOURCE_KEYS = ['url', 'title', 'version', 'seq', 'updated', 'audience'] as const;
+const ARTIFACT_URL = /^https:\/\/claude\.ai\/artifact\/[A-Za-z0-9_-]{1,256}$/u;
+
+function boundedText(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '' && utf8Length(value) <= 1024 && !/[\u0000-\u001f\u007f]/u.test(value);
+}
+
+function decodeArtifactSource(value: unknown): ClaudeArtifactSourceV1 {
+  if (!isRecord(value) || typeof value.url !== 'string' || !ARTIFACT_URL.test(value.url)
+    || Object.keys(value).some(key => !(SOURCE_KEYS as readonly string[]).includes(key))
+    || ('title' in value && !boundedText(value.title))) {
+    throw new PageError('page_artifact_invalid', 'invalid Claude Artifact URL or source metadata');
+  }
+  for (const field of Object.values(value)) {
+    if (field === null || typeof field === 'boolean' || boundedText(field)) continue;
+    if (typeof field === 'number' && Number.isFinite(field) && Math.abs(field) <= Number.MAX_SAFE_INTEGER) continue;
+    throw new PageError('page_artifact_invalid', 'Claude Artifact metadata must contain bounded scalar values');
+  }
+  return Object.freeze({ ...value, url: value.url });
+}
+
+function singleArtifactFile(value: unknown, key: 'file_path' | 'path', matchesFile: (path: string) => boolean): value is Record<string, unknown> {
+  return isRecord(value) && typeof value[key] === 'string' && matchesFile(value[key])
+    && !['type_url', 'files', 'edits', 'quickstart', 'list', 'artifacts'].some(field => field in value);
+}
+
+/** A repeated native revision must agree on the fields both results supply. */
+function checkRevision(source: ClaudeArtifactSourceV1, revisions: Map<string, ClaudeArtifactSourceV1>): void {
+  for (const key of ['version', 'seq'] as const) {
+    if (source[key] == null) continue;
+    const id = JSON.stringify([key, source[key]]);
+    const previous = revisions.get(id);
+    if (previous && SOURCE_KEYS.some(field => field in source && field in previous && source[field] !== previous[field])) {
+      throw new PageError('page_artifact_invalid', 'conflicting Claude Artifact revision metadata');
+    }
+    revisions.set(id, { ...previous, ...source });
+  }
+}
+
+/** The selected file represents only the last completed publish in a single native stream. */
+export function parseClaudeArtifactFrames(input: string, matchesFile: (path: string) => boolean): ClaudeArtifactSourceV1 {
+  const invalid = () => new PageError('page_artifact_invalid', 'expected a successful Claude Artifact stream for one URL and the selected HTML file');
+  const pending = new Set<string>();
+  const completed = new Set<string>();
+  const revisions = new Map<string, ClaudeArtifactSourceV1>();
+  let artifactId: string | undefined;
+  let session: string | undefined;
+  let source: ClaudeArtifactSourceV1 | undefined;
+  let finished = false;
+  for (const line of input.split('\n')) {
+    if (!line.trim()) continue;
+    let frame: unknown;
+    try { frame = JSON.parse(line); } catch { throw invalid(); }
+    if (finished || !isRecord(frame) || frame.is_error === true || (frame.type !== 'user' && 'tool_use_result' in frame)) throw invalid();
+    if ('session_id' in frame) {
+      if (!boundedText(frame.session_id) || (session !== undefined && frame.session_id !== session)) throw invalid();
+      session = frame.session_id;
+    }
+    if (frame.type === 'system') continue;
+    if (frame.type === 'result') {
+      if (!source || ('subtype' in frame && frame.subtype !== 'success')) throw invalid();
+      finished = true;
+      continue;
+    }
+    if (frame.type !== 'assistant' && frame.type !== 'user') throw invalid();
+    if (!isRecord(frame.message) || !Array.isArray(frame.message.content)
+      || ('role' in frame.message && frame.message.role !== frame.type)) throw invalid();
+    const blocks = frame.message.content;
+    if (frame.type === 'assistant') {
+      for (const block of blocks) {
+        if (!isRecord(block)) throw invalid();
+        if (block.type === 'text' || block.type === 'thinking') continue;
+        if (block.type !== 'tool_use' || !boundedText(block.id) || pending.has(block.id) || completed.has(block.id)) throw invalid();
+        if (block.name === 'Artifact') {
+          if (artifactId || !singleArtifactFile(block.input, 'file_path', matchesFile)) throw invalid();
+          artifactId = block.id;
+        } else if (block.name !== 'Write' && block.name !== 'Edit') throw invalid();
+        pending.add(block.id);
+      }
+    } else {
+      const results = blocks.filter(block => !isRecord(block) || block.type !== 'text');
+      const [block] = results;
+      if (results.length !== 1 || !isRecord(block) || block.type !== 'tool_result' || block.is_error !== false
+        || !('content' in block) || typeof block.tool_use_id !== 'string' || !pending.delete(block.tool_use_id)) throw invalid();
+      completed.add(block.tool_use_id);
+      if (block.tool_use_id !== artifactId) continue;
+      artifactId = undefined;
+      const result = frame.tool_use_result;
+      if (!singleArtifactFile(result, 'path', matchesFile)) throw invalid();
+      const fields = SOURCE_KEYS.filter(key => Object.hasOwn(result, key)).map(key => [key, result[key]]);
+      const next = decodeArtifactSource(Object.fromEntries(fields));
+      if (source && source.url !== next.url) throw invalid();
+      checkRevision(next, revisions);
+      source = next;
+    }
+  }
+  if (!source || pending.size) throw invalid();
+  return source;
 }
 
 /** Wrap page HTML in the CSP shell. The stored version is always the complete shell. */
@@ -139,7 +243,9 @@ export function decodePageVersion(value: unknown): PageVersionV1 {
     throw new PageError('page_store_invalid', 'page metadata must be an object');
   }
   const record = value as Record<string, unknown>;
-  const keys = ['protocol', 'kind', 'name', 'version', 'title', 'size_bytes', 'sha256', 'path', 'created_at'].sort();
+  const keys = ['protocol', 'kind', 'name', 'version', 'title', 'size_bytes', 'sha256', 'path', 'created_at'];
+  if (Object.hasOwn(record, 'claude_artifact')) keys.push('claude_artifact');
+  keys.sort();
   const actual = Object.keys(record).sort();
   if (actual.length !== keys.length || actual.some((key, index) => key !== keys[index])) {
     throw new PageError('page_store_invalid', 'page metadata has an unexpected shape');
@@ -174,6 +280,7 @@ export function decodePageVersion(value: unknown): PageVersionV1 {
     sha256: record.sha256,
     path: record.path,
     created_at: record.created_at,
+    ...('claude_artifact' in record ? { claude_artifact: decodeArtifactSource(record.claude_artifact) } : {}),
   });
 }
 
@@ -189,5 +296,6 @@ export function artifactCardForPage(page: PageVersionV1): ArtifactCardV1 {
     size_bytes: page.size_bytes,
     sha256: page.sha256,
     path: page.path,
+    ...(page.claude_artifact === undefined ? {} : { claude_artifact: page.claude_artifact }),
   });
 }

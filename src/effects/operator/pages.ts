@@ -83,6 +83,7 @@ interface StoreLocation {
 }
 
 const VERSION_ENTRY = /^v(\d{4})\.(html|json)$/u;
+const PAGE_METADATA_MAX_BYTES = 64 * 1024;
 
 function lstatOrNull(path: string): Stats | null {
   try {
@@ -96,19 +97,18 @@ function lstatOrNull(path: string): Stats | null {
 function writeFailure(error: unknown, label: string): PageError {
   if (error instanceof PageError) return error;
   const code = (error as NodeJS.ErrnoException).code;
-  const detail = error instanceof Error ? error.message : String(error);
   if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
-    return new PageError('page_store_write_denied', `${label}: the host refused the write (${detail})`);
+    return new PageError('page_store_write_denied', `${label}: the host refused the write`);
   }
-  return new PageError('page_store_invalid', `${label}: ${detail}`);
+  return new PageError('page_store_invalid', label);
 }
 
 function primaryCheckout(repoRoot: string): string {
   let commonDir: string;
   try {
     commonDir = resolveGitCommonDirectory(repoRoot);
-  } catch (error) {
-    throw new PageError('page_repo_missing', `page store requires a Git worktree: ${error instanceof Error ? error.message : String(error)}`);
+  } catch {
+    throw new PageError('page_repo_missing', 'page store requires a Git worktree');
   }
   if (basename(commonDir) !== '.git') {
     throw new PageError('page_store_not_primary', 'page store requires a primary checkout; bare repositories and separate git directories are refused');
@@ -250,7 +250,7 @@ function readStoredVersion(directory: string, name: string, version: number): Pa
   const htmlPath = join(directory, pageVersionFileName(version));
   const metaPath = join(directory, pageMetaFileName(version));
   if (lstatOrNull(htmlPath) === null || lstatOrNull(metaPath) === null) return null;
-  const metaBytes = readRegularFile(metaPath, 64 * 1024);
+  const metaBytes = readRegularFile(metaPath, PAGE_METADATA_MAX_BYTES);
   const htmlBytes = readRegularFile(htmlPath, PAGE_MAX_BYTES);
   let parsed: unknown;
   try {
@@ -276,7 +276,7 @@ function scanVersions(directory: string, name: string): VersionScan {
     entries = readdirSync(directory);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { versions: [], maxUsed: 0 };
-    throw new PageError('page_store_invalid', error instanceof Error ? error.message : String(error));
+    throw new PageError('page_store_invalid', 'cannot list stored page versions');
   }
   const used = new Set<number>();
   for (const entry of entries) {
@@ -301,6 +301,7 @@ export function savePage(repoRoot: string, input: {
   readonly name: string;
   readonly html: string;
   readonly title?: string;
+  readonly claude_artifact?: PageVersionV1['claude_artifact'];
   readonly now?: () => string;
 }): SavedPageV1 {
   const name = parsePageName(input.name);
@@ -318,7 +319,7 @@ export function savePage(repoRoot: string, input: {
   }
   const version = scan.maxUsed + 1;
   if (version > 9999) throw new PageError('page_store_invalid', 'page version namespace is exhausted');
-  const page: PageVersionV1 = Object.freeze({
+  const page = decodePageVersion({
     protocol: PAGE_PROTOCOL,
     kind: PAGE_KIND,
     name,
@@ -328,8 +329,10 @@ export function savePage(repoRoot: string, input: {
     sha256: sha256Hex(htmlBytes),
     path: pageRelativePath(name, version),
     created_at: (input.now ?? (() => new Date().toISOString()))(),
+    ...(input.claude_artifact === undefined ? {} : { claude_artifact: input.claude_artifact }),
   });
   const meta = Buffer.from(`${JSON.stringify(page, null, 2)}\n`, 'utf8');
+  if (meta.length > PAGE_METADATA_MAX_BYTES) throw new PageError('page_store_invalid', 'page metadata exceeds its size bound');
   writeExclusive(join(directory, pageVersionFileName(version)), htmlBytes);
   try {
     writeExclusive(join(directory, pageMetaFileName(version)), meta);
