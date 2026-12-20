@@ -6,6 +6,7 @@ import type { MailboxMessageRecord, MailboxReadMessageRecord } from '../../../ef
 import { declareCommandEnvironment } from '../../installer/command-environment';
 import { formatMailboxMessage, type MailboxReadView } from '../../hook/mailbox-format';
 import { seatMailboxKey } from '../../../effects/seat-mailbox-key';
+import { registerMailMatch } from './bbs';
 
 function parseNonNegativeInteger(value: string): number {
   if (!/^(0|[1-9][0-9]*)$/u.test(value) || !Number.isSafeInteger(Number(value))) {
@@ -76,6 +77,7 @@ export function buildMailCommand(): Command {
   const mail = declareCommandEnvironment(new Command('mail'), 'local')
     .description('Read, send and acknowledge Supervisor seat mailbox messages');
 
+  registerMailMatch(mail);
   declareCommandEnvironment(mail.command('read'), 'local')
     .description('Read one message or list new queued messages for this seat')
     .argument('[message-id]', 'Read one message by its ID')
