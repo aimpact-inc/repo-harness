@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { AskQuestionError, pendingCardAnswer, type AskQuestionV1 } from '../../core/board/attention-inbox/ask-question';
-import { SEAT_ENV, SEAT_REPOSITORY_ENV } from '../../core/board/seats-dispatch/seat-reset';
+import { SEAT_ENV, SEAT_REPOSITORY_ENV, seatResetIdentity } from '../../core/board/seats-dispatch/seat-reset';
 import { isWorkerSeat } from '../../core/board/seats-settings';
 import { mailboxClientRequest } from '../../effects/board/mailbox-client';
 import {
@@ -13,10 +13,12 @@ import {
   readAskQuestionStore,
   recoverAskQuestions,
 } from '../../effects/board/attention-inbox/ask-question';
+import { recordOrchestratorSubmit } from '../../effects/board/seats-dispatch/orchestrator-input';
 import { seatMailboxKey } from '../../effects/seat-mailbox-key';
 import type { HookHandlerContext, HookHandlerResult } from './handler-contract';
+import { HOST_ADAPTERS } from './host-adapter';
 import { formatMailboxInboxDelta, type MailboxMessageView } from './mailbox-format';
-import { consumeAntigravitySoftWarnAdvisory } from './stop-handler';
+import { consumeAntigravitySoftWarnAdvisory, isAntigravityChildConversation } from './stop-handler';
 
 interface InboxCursorFile { readonly cursor?: unknown }
 
@@ -185,12 +187,30 @@ function seatQuestionContext(context: HookHandlerContext): string | null {
 }
 
 /**
- * UserPromptSubmit.inbox route: prepend the new-message delta, settle an owner
- * answer, recover unfinished requests, deliver the worker's card answers, and
- * keep the Antigravity soft-watermark Stop advisory in the same output.
+ * Every submission of an orchestrator that can restart needs an explicit check. The hook keeps only the session and
+ * the sequence, and it never reads the prompt text. A failed write keeps the restart on hold and does not block the prompt.
+ */
+function orchestratorInputContext(context: HookHandlerContext): string | null {
+  const identity = seatResetIdentity(context.env);
+  if (identity?.seat !== 'orchestrator' || HOST_ADAPTERS[context.identity.host].capabilities.handoff === false) return null;
+  if (context.identity.host === 'antigravity' && isAntigravityChildConversation(context.payload)) return null;
+  try {
+    const sequence = recordOrchestratorSubmit(identity, context.identity.sessionId);
+    return `repo-harness: input sequence ${sequence} is unchecked, so an automatic restart of this seat waits. As the last command of this turn, read your own pane with \`hc read\`, handle every owner line, then run \`rh seats input-checked ${sequence}\`. Add \`--pending-input none --open-interaction none\` only when the pane shows no unsent owner text and no open question or dialog. Confirm at most once per turn.`;
+  } catch (error) {
+    return `repo-harness: input sequence not recorded, so an automatic restart of this seat waits: ${(error as { readonly code?: string }).code ?? (error as Error).message}`;
+  }
+}
+
+/**
+ * UserPromptSubmit.inbox route: record the orchestrator submission, prepend the
+ * new-message delta, settle an owner answer, recover unfinished requests,
+ * deliver the worker's card answers, and keep the Antigravity soft-watermark
+ * Stop advisory in the same output.
  */
 export function runMailboxInbox(context: HookHandlerContext): HookHandlerResult {
   const sections: string[] = [];
+  const input = orchestratorInputContext(context);
   const mailbox = mailboxInboxAdditionalContext(context);
   if (mailbox !== null) sections.push(mailbox);
   const advisory = consumeAntigravitySoftWarnAdvisory(context);
@@ -199,5 +219,6 @@ export function runMailboxInbox(context: HookHandlerContext): HookHandlerResult 
   }
   const question = seatQuestionContext(context);
   if (question !== null) sections.push(question);
+  if (input !== null) sections.push(input);
   return sections.length === 0 ? { exitCode: 0 } : { exitCode: 0, additionalContext: sections.join('\n\n') };
 }
