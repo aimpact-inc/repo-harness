@@ -19,10 +19,12 @@ import {
   bufferLimitError,
   ghJson,
   readGhJson,
+  readGhJsonAsync,
   readGhJsonWith,
   readRestList,
   readRestListAsync,
   readRestObjectList,
+  type GhAsyncInput,
   type GhInput,
   type LeafGhAsync,
 } from './collect-gh';
@@ -41,6 +43,10 @@ function repositoryId(value: unknown): number {
 /** The GitHub numeric id of the local repository: the value of the `repo-harness.repository` label. */
 export function readRepositoryId(input: GhInput): number {
   return repositoryId(readGhJson(input, REPOSITORY_ID_ARGS));
+}
+
+export async function readRepositoryIdAsync(input: GhAsyncInput): Promise<number> {
+  return repositoryId(await readGhJsonAsync(input, REPOSITORY_ID_ARGS));
 }
 
 const REMOTE_FETCH_ARGS = ['remote', '-v'] as const;
@@ -77,10 +83,10 @@ export async function selectLocalGitHubRepository(input: LocalRepositoryInput, i
   delete env.GH_REPO;
   const remotes = await gitExecFile(REMOTE_FETCH_ARGS, { cwd: input.repo_root, env, signal: input.signal });
   if (!hasGitHubRemote(remotes, isGitHubRemote)) return null;
-  return { remotesDigest: sha256Hex(remotes), readId: () => readRepositoryIdAsync(input, env) };
+  return { remotesDigest: sha256Hex(remotes), readId: () => readAbortableRepositoryId(input, env) };
 }
 
-async function readRepositoryIdAsync(input: LocalRepositoryInput, env: NodeJS.ProcessEnv): Promise<number> {
+async function readAbortableRepositoryId(input: LocalRepositoryInput, env: NodeJS.ProcessEnv): Promise<number> {
   if (input.signal.aborted) throw new DOMException('repository read aborted', 'AbortError');
   const result = await new Promise<{ readonly status: number | null; readonly stdout: string; readonly stderr: string }>((resolve, reject) => {
     let output: { readonly error: ExecFileException | null; readonly stdout: string; readonly stderr: string };
