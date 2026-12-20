@@ -214,8 +214,14 @@ export function piProviderAuthStatus(
   }
 }
 
+export interface PiUserPackage {
+  readonly source: string;
+  /** The path where Pi resolved the installed package; null when Pi lists none. */
+  readonly path: string | null;
+}
+
 /** Pi list prints sources at two spaces and installed paths at four. */
-export function piUserPackageSources(output: string): readonly string[] {
+export function piUserPackages(output: string): readonly PiUserPackage[] {
   if (output === 'No packages installed.') return [];
   const lines = output.split(/\r?\n/);
   const start = lines.lastIndexOf('User packages:');
@@ -224,6 +230,14 @@ export function piUserPackageSources(output: string): readonly string[] {
     throw new Error('PI_PACKAGE_LIST_INVALID');
   }
   const nextHeader = lines.findIndex((line, index) => index > start && (line === 'User packages:' || line === 'Project packages:'));
-  return lines.slice(start + 1, nextHeader < 0 ? undefined : nextHeader).flatMap(line =>
-    /^  \S/.test(line) ? [line.slice(2).replace(/ \(filtered\)$/, '')] : []);
+  const packages: { source: string; path: string | null }[] = [];
+  for (const line of lines.slice(start + 1, nextHeader < 0 ? undefined : nextHeader)) {
+    if (/^  \S/.test(line)) packages.push({ source: line.slice(2).replace(/ \(filtered\)$/, ''), path: null });
+    else if (/^    \S/.test(line) && packages.at(-1)?.path === null) packages.at(-1)!.path = line.slice(4);
+  }
+  return packages;
+}
+
+export function piUserPackageSources(output: string): readonly string[] {
+  return piUserPackages(output).map(entry => entry.source);
 }

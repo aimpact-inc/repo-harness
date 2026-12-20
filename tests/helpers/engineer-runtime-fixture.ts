@@ -5,16 +5,13 @@ import * as herdrCore from '../../src/effects/terminal/herdr-core';
 import { RH_LABEL, RH_NOTIFY_LABELS, RH_ROLE } from '../../src/effects/terminal/herdr-labels';
 import { taskSessionKey } from '../../src/effects/git/repository-identity';
 import { randomUUID } from 'node:crypto';
-import { seedReviewAdmissionFixture } from './review-admission-fixture';
 import { readTaskAgent, sameSessionData, taskSessionDirectory, type HerdrTaskAgentSpec, type HerdrTaskBinding, type StartIntent } from '../../src/effects/terminal/task-session-record';
 import { ensureSessionDirectory, processIdentity, readSessionArtifact, writeSessionArtifact } from '../../src/effects/terminal/task-session-io';
 import { observeTaskSessionAdmission } from '../../src/effects/terminal/task-session-admission';
 import { registerTaskWorktree } from '../../src/effects/terminal/runtime-closeout';
 import { recordWorktree } from '../../src/effects/git/worktree-record';
-import type { TaskClaimReference } from '../../src/core/review/runner-port';
 import type { TaskSessionAuthority } from '../../src/effects/admission/admission-source';
 import { taskRepository } from '../../src/effects/git/task-repository';
-import { readActiveReviewAdmission, revokeActiveReviewAdmission } from '../../src/effects/admission/admission-store';
 
 /** A stable hc `t<n>` address for the offline terminal of one role. */
 export function offlineTerminalAddress(role: string): string {
@@ -96,34 +93,3 @@ export async function writeOfflineTaskAgent(root: string, spec: HerdrTaskAgentSp
   return binding;
 }
 
-export interface TaskRuntimeFixtureOptions {
-  authorityHome: string; task?: string; role?: string; claim?: TaskClaimReference;
-  repositoryId?: string; issueId?: string;
-  harness_kind?: 'claude' | 'codex' | 'pi';
-}
-/** Public binding lifecycle with injected offline transport; no live service is claimed. */
-export async function bindTaskRuntimeFixture(root: string, options: TaskRuntimeFixtureOptions) {
-  const task = options.task ?? '1'.repeat(64), role = options.role ?? 'deep-reasoner';
-  const spec = { task, role, harness_kind: options.harness_kind ?? 'codex' };
-  const approved = seedReviewAdmissionFixture(root, options.authorityHome, { repositoryId: options.repositoryId, issueId: options.issueId });
-  const claim = options.claim ?? { reference: 'https://github.com/acme/widgets/issues/903#issuecomment-runtime', revision: `sha256:${'c'.repeat(64)}` };
-  async function bind(role = spec.role) {
-    return writeOfflineTaskAgent(root, { ...spec, role, endpoint: { socket: '/tmp/fixture-hc/hc.sock', home: '/tmp' },
-      args: [], max_requests: 3 },
-    { source: approved.source, claim });
-  }
-  const binding = await bind();
-  const source = { authority: { source: approved.source, claim }, session: { task, role } };
-  const admission = binding.task_admission!;
-  return { source, binding, admission, approved, dir: taskSessionDirectory(root, task, role),
-    async rebind(nextRole: string) {
-      const replacement = await bind(nextRole);
-      return { binding: replacement, source: { ...source, session: { task, role: nextRole } } };
-    },
-    revoke() {
-      const current = readActiveReviewAdmission({ ...approved.source, expectedGoal: approved.admission.goal });
-      revokeActiveReviewAdmission({ repoRoot: root, authorityHome: options.authorityHome,
-        repository_id: approved.admission.repository_id, issue_id: approved.admission.issue_id,
-        campaign_id: approved.admission.campaign_id, expectedRevision: current.revision, expectedGrantSha256: current.grant_sha256 });
-    } };
-}

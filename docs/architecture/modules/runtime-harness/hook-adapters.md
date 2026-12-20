@@ -1,5 +1,5 @@
 # runtime-harness/hook-adapters 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-hook-adapters" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:38431deae69706a1be7cb2ffbe57e06fc256671bc3b76ce131c513aa9ce106b3" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-hook-adapters" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:7ef0ac5fca5c8c48a99636dac4d348f8610449971790e5623337739e9bb6210a" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.hook-adapters`(kind `capability`)
 > **Matched Prefixes**:`src/cli/hook/**`、`src/cli/installer/**`、`src/pi/**`、`src/effects/managed-tree.ts`、`src/cli/hook-entry.ts`、`src/effects/loop/**`、`src/effects/segmented-log.ts`、`src/effects/run-summary-retention.ts`、`src/cli/commands/install.ts`、`src/cli/commands/status.ts`、`src/cli/commands/security.ts`
@@ -173,7 +173,6 @@ flowchart LR
   - `depends-on` → `component.hook-adapters.contracts` — Use shared hook input, context sections and result types
   - `calls` → `capability.runtime-harness.evidence-ledger` — Publish the evidence checkpoint and render handoff and resume from it
   - `calls` → `capability.workflow-engine.execution-primitives` — Hold the native role evidence lock
-  - `calls` → `capability.organization.task-fleet` — Render task inbox messages as untrusted session context
   - `calls` → `capability.workflow-engine.workflow-state` — Read Effective State snapshots and capability ownership for session context
 - `component.hook-adapters.session-lifecycle-effects`:
   - 無。

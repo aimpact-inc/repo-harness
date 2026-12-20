@@ -1,6 +1,6 @@
 # workflow-engine/workflow-state 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-workflow-state" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:6229f2bc5b0d99d15f03a1614b8581f74e361f12a0de552d38799c888c5c2cce" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-workflow-state" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:96de65a5026e1c1a8481b04ed0564667d79c96b302c29535bb3e1783cc00c7c5" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.workflow-engine.workflow-state`(kind `capability`)
 > **Matched Prefixes**:`src/core/state/**`、`src/effects/state/**`、`src/core/workflow/**`、`interfaces/**`、`src/core/worktree-location.mjs`、`src/core/worktree-location.d.mts`、`src/cli/commands/state.ts`、`src/cli/commands/project-profile.ts`
@@ -87,7 +87,6 @@ flowchart LR
 - `depends-on` ← `component.operator.console-collectors` — Reuse inspectWorktree and the sweep merge predicates for the read-only worktree inventory.
 - `depends-on` ← `capability.runtime-harness.operator` — Read state types and artifacts for Operator projections.
 - `reads` ← `component.strategy-reflection.primary` — Resolve effective state read-only for strategy context
-- `reads` ← `component.task-fleet.primary` — Read provider issue and admitted session board observations without Sprint or lease authority
 
 組件出向關係:
 
@@ -152,7 +151,7 @@ Effective State 的决定、冻结不变量与 P2 解析轨迹已并入本章。
 3. **版本 owner 是唯一的持久化输出。** `commitStateVersionAfter` 在 Git common dir 的锁内先重读权威源哈希，再写版本记录。revision 未变时它不写文件（`src/effects/state/git-state-version-store.ts:125-143`）。写入失败不会暴露已消耗的版本号。
 4. **写路径在仓库状态锁内串行。** 生产代码里只有 `rh state resolve` 调用 `resolveEffectiveState`。它先取 `.ai/harness/state/effective.lock`（`src/effects/state/state-lock.ts:3-7`）。锁目录从 canonical repository root 起逐级创建并验证；任何 symlink、非目录或 identity 变化都 fail closed。artifact 路径必须同时按 POSIX 与 Win32 语法保持在仓库内。源在稳定性循环之后又变化时，整轮只重试一次，第二次仍不一致就抛 `StateResolutionUnstableError`（`src/effects/state/resolve-effective-state.ts#resolveStableEffectiveState`）。
 5. **只读路径不写任何东西。** `resolveEffectiveStateReadOnly` 走同一个稳定性循环，但不取锁，也不分配版本。它不取版本锁，直接报告最后发布的 `state_version`（`src/effects/state/resolve-effective-state.ts#resolveEffectiveStateReadOnly`）。每个 hook 事件、MCP `summarize_repo_harness_state` 和 Strategy 都只用这条路径。
-6. **身份来自 GitHub issue/PR。** `task_id` 只是一个符合 `TASK_DIGEST_PATTERN` 的路径片段（`src/core/state/coordination-identity.ts:7`）。Sprint 行解析已删除。
+6. **身份来自 GitHub issue/PR。** `task_id` 只是一个 64 位小写十六进制路径片段。Sprint 行解析已删除。
 7. **任务锁保护保留的写入。** manual inbox 在任务锁中校验历史 owner。lease transition 和 cleanup writer 已删除。
 8. **board 不取锁，也不授予执行权限。** 双采样暴露 torn read。GitHub issue 和 PR 保存当前任务 authority。
 9. **公开 envelope 与版本语义固定。** 公开 envelope 是 `protocol: 2`、`kind: "repo-harness-effective-state"`；protocol 1 以 `effective_state_protocol_unsupported` fail closed。`state_revision` 由有序 source-hash 投影内容派生；`state_version` 持久、单调，revision 不变时稳定。只有 `state resolve` 分配版本；只读调用报告最后发布的版本，该版本可能属于另一个 revision。
@@ -187,7 +186,6 @@ coordination-plane 用文件名通配符声明 footprint（例如 `src/effects/s
 ### 3.4 10x 规模下先垮的点
 
 1. **同步的 Git 与源收集。** 早期设计已记录：第一个 10x 压力点是重复的同步 Git 与源收集，不是纯投影。hook 侧现在走无锁的只读解析，剩余的重试边界记在 `hook-adapters.md` §3.4 第 5 条。
-2. **`coordination-identity.ts` 只保留 task-id 路径形状。** 任务身份由 GitHub issue/PR 提供。旧 Sprint 行解析、`projectCanonicalTasks` 与 `assertUniqueCanonicalTaskIds` 已删除。
 
 锁的已知边界：PID reuse 可让 stale token 看起来仍 live；bounded timeout 与人工清理保持 mutual exclusion，且不引入 host-native 依赖。最终 identity check 之后的 hostile ancestor rename 需要 `openat`/dirfd，超出 portable Bun/Node boundary；静态与中间 symlink redirection 会被拒绝。
 
@@ -209,7 +207,7 @@ coordination-plane 用文件名通配符声明 footprint（例如 `src/effects/s
 
 以下是回边与边界缺口。它们是重构证据，不是声明的关系。
 
-- **coordination-plane 读取 task session 记录。** `src/effects/state/coordination-worktree-topology.ts:14` 从 `src/effects/terminal/task-session-record.ts`（execution-primitives）读取 `taskWorktreeRuntimeClosed`，在 prune 前确认 task runtime 已关闭。#1402 后 workflow-state 不导入 task-agent-host，模型也不再声明 coordination-plane → task-agent-host。coordination-plane 拥有 `src/effects/terminal/task-session-admission.ts`。inbox 调用 `observeCurrentTaskSession`，并传入自己的拒绝函数，所以错误类与消息不变。
+- **coordination-plane 读取 task session 记录。** `src/effects/state/coordination-worktree-topology.ts:14` 从 `src/effects/terminal/task-session-record.ts`（execution-primitives）读取 `taskWorktreeRuntimeClosed`，在 prune 前确认 task runtime 已关闭。#1402 后 workflow-state 不导入 task-agent-host，模型也不再声明 coordination-plane → task-agent-host。coordination-plane 拥有 `src/effects/terminal/task-session-admission.ts`。
 - **`diff-fingerprint.ts` 的归属（after arch-context#296）。** 早期设计把 Git review-subject 观察记为 Effective State 的实现边界，`resolve-effective-state.ts:11` 导入它。现在它归 acceptance-review。exclude 可用后，再决定是否把这一个文件移回本 capability。
 - **primary 的跨 capability 依赖。** `resolve-effective-state.ts:6-7` 导入 `scripts/acceptance-receipt.ts` 与 `src/effects/evidence/verification-execution.ts`。集成按边数决定方向。acceptance-review → workflow-state 有 38 条边（主要是 `readonly-observation.ts`），反向只有 7 条。模型声明 acceptance-review → workflow-state。primary → acceptance-review 是回边，不声明。`verification-execution.ts` 归 evidence-ledger，所以没有 workflow-state → evals-checks 的边。模型声明 primary → evidence-ledger。
 - **workflow-state 不导入 publication（#907）。** `observeProviderBranchMergeCommit` 只被 worktree prune 调用，它在 `src/effects/state/coordination-provider-merge.ts`。模型中没有 `relation.workflow-state.imports.publication`。
