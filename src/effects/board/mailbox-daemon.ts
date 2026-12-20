@@ -29,7 +29,8 @@ function daemonOptions(argv: readonly string[]): MailboxServiceOptions {
 export async function runMailboxDaemon(env: NodeJS.ProcessEnv, options: MailboxServiceOptions = {}): Promise<void> {
   try {
     const service = await startMailboxService(env, {
-      wake: { ...options.wake, observeDelivery: delivery => observeMailboxQuestions(env, delivery) },
+      ...options,
+      reconcileDelivery: (delivery, supersede) => observeMailboxQuestions(env, delivery, supersede),
     });
     let stopping = false;
     const stop = () => {

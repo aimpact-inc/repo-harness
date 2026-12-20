@@ -34,7 +34,8 @@ const STREAM_RECONNECT_BASE_MS = 5_000;
 const STREAM_RECONNECT_CAP_MS = 45_000;
 const MAX_PASSES = 4;
 
-export type MailboxDeliveryReader = Pick<MailboxStore, 'findMessage' | 'findSeatByAssignmentId' | 'listWakes'>;
+export type MailboxDeliveryReader = Pick<MailboxStore,
+  'findMessage' | 'findSeatByAssignmentId' | 'findActiveSeatByAssignmentId' | 'listWakes'>;
 
 export interface MailboxWakeDispatcherOptions {
   readonly env?: NodeJS.ProcessEnv;

@@ -20,10 +20,11 @@ import {
   type QuestionChoiceV1,
 } from '../src/core/board/attention-inbox/ask-question';
 import { ORCHESTRATOR_THREAD_ID, type MailboxMessageState } from '../src/core/board/mailbox';
-import { SEAT_MAILBOX_KEY_ENV } from '../src/core/board/seats-dispatch/seat-reset';
+import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_REPOSITORY_ENV } from '../src/core/board/seats-dispatch/seat-reset';
 import { mailboxServicePaths } from '../src/effects/board/mailbox-paths';
 import { takeSeatMailboxKey } from '../src/effects/seat-mailbox-key';
 import { buildAskCommand } from '../src/cli/commands/board/ask';
+import { runMailboxInbox } from '../src/cli/hook/mailbox-inbox';
 import { buildProgram } from '../src/cli/index';
 import {
   answerAskQuestionFromCard,
@@ -1252,6 +1253,75 @@ describe('production mailbox port', () => {
     expect(recoverAskQuestions({ env, mailbox })[0]?.applied).toEqual([]);
     expect((await inbox()).messages).toEqual([]);
     expect(readAskQuestionStore(env).store.questions).toEqual([card.question]);
+  });
+
+  test('the Supervisor closes an answered report after its worker is replaced and leaves every other report alone', async () => {
+    const daemon = makeDaemon();
+    // Only a start runs a check, so each check sees a settled question store.
+    await daemon.start(60_000);
+    const { env } = daemon;
+    const { socketPath, supervisorKeyPath } = mailboxServicePaths(env);
+    const supervisor = () => readFileSync(supervisorKeyPath, 'utf8').trim();
+    const restart = async () => {
+      await daemon.stop();
+      await daemon.start(60_000);
+    };
+    const recipient = { repository_id: 'repo-1', role: 'orchestrator', thread_id: ORCHESTRATOR_THREAD_ID };
+    const register = async (seat: Readonly<Record<string, unknown>>) =>
+      String((await rpcOk(socketPath, supervisor(), { op: 'register_assignment', ...seat })).key);
+    const orchestrator = await register({ ...recipient, session_id: 'o' });
+    const worker = { repository_id: 'repo-1', role: 'worker', thread_id: 'issue:1' };
+    const original = await register({ ...worker, session_id: 'a' });
+    const inbox = async () => ((await rpcOk(socketPath, orchestrator, { op: 'list_inbox' })).messages as { message_id: string }[])
+      .map(message => message.message_id);
+    const card = (question_id: string) => answerAskQuestionFromCard({ env, mailbox: null, question_id, choice_id: 'yes' });
+    const voidState = (question?: AskQuestionV1) => question?.layers.actions.find(action => action.kind === 'void_request')?.state;
+
+    await rpcOk(socketPath, original, { op: 'send', message_id: 'ask:q-wrong', recipient, purpose: 'report', body: 'A different report' });
+    takeSeatMailboxKey({ [SEAT_MAILBOX_KEY_ENV]: original });
+    const ask = (question_id: string) => openAskQuestion({
+      env, mailbox: mailboxClientAskQuestionPort(env), question_id, question: 'Ship this?', issue: 1,
+      repository_id: 'repo-1', boundary: 'ordinary', choices: CHOICES,
+    });
+    expect(() => ask('q-wrong')).toThrow(AskQuestionError);
+    for (const id of ['q-turn', 'q-acked', 'q-late', 'q-pane']) ask(id);
+    for (const id of ['q-wrong', 'q-turn', 'q-acked']) card(id);
+    await rpcOk(socketPath, orchestrator, { op: 'acknowledge', message_id: 'ask:q-acked' });
+    await restart();
+    // The current asking seat still owns its close.
+    const owned = await waitForQuestions(env, questions => questions[2]?.layers.message.state === 'acknowledged');
+    expect(owned.slice(0, 3).map(voidState)).toEqual(['pending', 'pending', 'pending']);
+
+    const replacement = await register({ ...worker, session_id: 'b' });
+    takeSeatMailboxKey({ [SEAT_MAILBOX_KEY_ENV]: replacement });
+    const prompt = (text: string) => runMailboxInbox({
+      event: 'UserPromptSubmit', repoRoot: daemon.home, payload: { prompt: text },
+      identity: { host: 'codex', sessionId: 'b', runId: null, turnId: null },
+      env: { ...env, TMPDIR: daemon.home, [SEAT_ENV]: 'worker', [SEAT_REPOSITORY_ENV]: 'repo-1' },
+      now: new Date('2026-12-20T00:00:00.000Z'), collector: {} as never,
+    });
+    prompt('continue');
+    card('q-late');
+    prompt('q-pane ship it');
+    for (const op of ['inspect_message', 'supersede_message', 'read']) {
+      expect(await rpc(socketPath, replacement, { op, message_id: 'ask:q-turn' })).toMatchObject({ ok: false, error: 'mail_scope_denied' });
+    }
+    expect(await inbox()).toEqual(['ask:q-wrong', 'ask:q-turn', 'ask:q-late', 'ask:q-pane']);
+
+    await restart();
+    const closed = await waitForQuestions(env, questions => questions[4]?.layers.message.state === 'superseded');
+    expect(closed.map(question => question.answer?.value)).toEqual(['yes', 'yes', 'yes', 'yes', 'ship it']);
+    expect(closed.map(voidState)).toEqual(['pending', 'completed', 'completed', 'completed', undefined]);
+    expect(closed[4]?.void_refusal).toBe('mail_scope_denied');
+
+    await restart();
+    prompt('continue');
+    expect(readAskQuestionStore(env).store.questions).toEqual(closed);
+    const delivery = await rpcOk(socketPath, supervisor(), { op: 'read_delivery' });
+    expect((delivery.messages as { message_id: string; state: string }[]).map(({ message_id, state }) => [message_id, state])).toEqual([
+      ['ask:q-wrong', 'queued'], ['ask:q-turn', 'superseded'], ['ask:q-acked', 'superseded'],
+      ['ask:q-late', 'superseded'], ['ask:q-pane', 'superseded'],
+    ]);
   });
 
   test('a new worker assignment cannot void the old assignment message and settles the question answered', async () => {
