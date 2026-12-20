@@ -5,15 +5,15 @@ import {
   type DevActivitySnapshotV2,
 } from "@rh/core/dev-activity/types";
 import type { SetupSnapshotV2 } from "@rh/core/setup/types";
-import type { WorkspaceLocation } from "../../api/location";
+import { boardRoomLocation, type WorkspaceLocation } from "../../api/location";
 import {
   ageWords,
   attentionItem,
   failedSources,
+  registeredLabel,
   repositoryLabel,
 } from "../../api/reads";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { FONT_DISPLAY } from "../../theme/fonts";
 import {
   Alert,
   AlertDescription,
@@ -34,7 +34,6 @@ import {
 } from "../../ui";
 import { CommandLine } from "../../components/CommandLine";
 import { ExternalLink } from "../../components/ExternalLink";
-import { Mascot } from "../../components/Mascot";
 import { StatusMark, type StatusTone } from "../../components/StatusMark";
 import {
   ARCHITECTURE_MAP_PENDING_RETRY_MS,
@@ -44,6 +43,7 @@ import {
 } from "../architecture/architecture-api";
 import { archctxCode, modulesLayerView } from "../architecture/architecture-map-layers";
 import { readySetup } from "../setup/SetupSections";
+import { HomeBoard, type HomeBoardSource } from "./HomeBoard";
 
 const WAITING_PREVIEW = 5;
 const CONTINUE_PREVIEW = 4;
@@ -53,13 +53,6 @@ const MOVING_COLUMNS: ReadonlySet<DevActivityItem["column"]> = new Set([
   "verifying",
   "ready_to_merge",
 ]);
-
-function greetingKey(now: number): "home.greeting.morning" | "home.greeting.afternoon" | "home.greeting.evening" {
-  const hour = new Date(now).getHours();
-  if (hour >= 5 && hour < 12) return "home.greeting.morning";
-  if (hour >= 12 && hour < 18) return "home.greeting.afternoon";
-  return "home.greeting.evening";
-}
 
 function startOfToday(now: number): number {
   const day = new Date(now);
@@ -299,7 +292,7 @@ function TodayRow(props: { readonly id: string; readonly label: string; readonly
   );
 }
 
-export interface HomePageProps {
+export interface HomePageProps extends HomeBoardSource {
   readonly devActivity: DevActivitySnapshotV2 | null;
   readonly devActivityError: string | null;
   readonly setup: SetupSnapshotV2 | null;
@@ -307,21 +300,10 @@ export interface HomePageProps {
   readonly setupFailedReason: string | null;
   /** The repository of the title bar's switch; the architecture line reads its map. */
   readonly repositoryId: string | null;
-  readonly origin: string | null;
-  readonly refreshTick: number;
   readonly onNavigate: (next: WorkspaceLocation) => void;
   readonly readArchitectureMap?: ArchitectureMapReader;
 }
 
-/**
- * The summary of the console's two cores, then the items that wait on the user
- * (oldest wait first, so the preview starts with the longest waits) and the
- * work that continues, then the stage counts and the Today card at the bottom.
- * The summary has three lines: the environment (setup checks to repair), the
- * architecture (today's changes of the current repository) and the progress
- * (where work stays). The page reads Dev Activity, the setup snapshot, the
- * architecture map cache and no other data.
- */
 export function HomePage(props: HomePageProps) {
   const waitingExpanded = signal(false);
   const continueExpanded = signal(false);
@@ -357,7 +339,10 @@ export function HomePage(props: HomePageProps) {
   });
 
   const now = () => Date.now();
-  const lead = computed(() => t(greetingKey(now())));
+  const registered = (id: string) => props.repositories?.some((repo) => repo.repository_id === id) === true;
+  const openProgress = (id: string) => {
+    if (registered(id)) props.onNavigate(boardRoomLocation(id));
+  };
   const environment = computed(() =>
     environmentLine(props.setup, props.setupLoading, props.setupFailedReason, now()),
   );
@@ -365,8 +350,8 @@ export function HomePage(props: HomePageProps) {
     architectureLine(
       props.repositoryId,
       mapRead(),
-      props.repositoryId !== null && props.devActivity
-        ? repositoryLabel(props.devActivity.repositories, props.repositoryId)
+      props.repositoryId !== null && props.repositories && registered(props.repositoryId)
+        ? registeredLabel(props.repositories, props.repositoryId)
         : null,
       now(),
     ),
@@ -374,27 +359,68 @@ export function HomePage(props: HomePageProps) {
 
   return (
     <Scroll testID="home-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
+      <HomeBoard
+        origin={props.origin}
+        refreshTick={props.refreshTick}
+        repositories={props.repositories}
+        readBbsHome={props.readBbsHome}
+        onOpen={openProgress}
+      />
+      <Card testID="home-summary" size="sm" class="gap-0">
+        <SummaryRow
+          id="environment"
+          line={environment()}
+          page="nav.environment"
+          onOpen={() => props.onNavigate({ workspace: "environment", module: null, item: null })}
+        />
+        <SummaryRow
+          id="architecture"
+          line={architecture()}
+          page="nav.architecture"
+          onOpen={() => props.onNavigate({ workspace: "architecture", module: null, item: null })}
+        />
+        <If when={props.devActivity}>
+          {(activity) => (
+            <SummaryRow
+              id="progress"
+              line={progressLine(activity(), now())}
+              page="nav.board"
+              onOpen={() => props.onNavigate({ workspace: "board", module: null, item: null })}
+            />
+          )}
+        </If>
+      </Card>
+      <Text role="header" class="text-lg font-semibold text-strong">{t("home.activity")}</Text>
       <If
-        when={props.devActivity}
+        when={props.devActivity?.status === "unavailable" ? null : props.devActivity}
         else={
           <If
-            when={props.devActivityError}
+            when={props.devActivityError || props.devActivity?.status === "unavailable"}
             else={<Spinner label={t("board.loading.title")} />}
           >
-            <View class="gap-4">
-              <Empty>
-                <EmptyHeader>
-                  <EmptyMedia variant="icon">
-                    <Icon name="house" class="size-5 text-muted-foreground" />
-                  </EmptyMedia>
-                  <EmptyTitle>{t("board.unreachable.title")}</EmptyTitle>
-                  <EmptyDescription>{t("board.unreachable.body")}</EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-              <View class="w-full max-w-md self-center">
-                <CommandLine command="rh operator serve" />
+            <If when={props.origin} else={
+              <View class="gap-4">
+                <Empty>
+                  <EmptyHeader>
+                    <EmptyMedia variant="icon">
+                      <Icon name="house" class="size-5 text-muted-foreground" />
+                    </EmptyMedia>
+                    <EmptyTitle>{t("board.unreachable.title")}</EmptyTitle>
+                    <EmptyDescription>{t("board.unreachable.body")}</EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
+                <View class="w-full max-w-md self-center">
+                  <CommandLine command="rh operator serve" />
+                </View>
               </View>
-            </View>
+            }>
+              <Alert variant="warning">
+                <AlertTitle>{t("board.unavailable.title")}</AlertTitle>
+                <AlertDescription>
+                  {t(props.devActivityError ? "home.activity.retry" : "board.unavailable.body")}
+                </AlertDescription>
+              </Alert>
+            </If>
           </If>
         }
       >
@@ -416,9 +442,6 @@ export function HomePage(props: HomePageProps) {
               );
           };
 
-          const hasTrouble = () =>
-            Boolean(props.devActivityError) ||
-            ready().repositories.some((r) => failedSources(r).length > 0);
           const today = () => todayCounts(ready(), now());
 
           return (
@@ -432,40 +455,6 @@ export function HomePage(props: HomePageProps) {
                 )}
               </If>
 
-              <View class="flex-row items-center justify-between gap-4">
-                <Text
-                  role="header"
-                  class="text-2xl font-semibold text-strong flex-1 min-w-0"
-                  style={{ fontFamily: FONT_DISPLAY }}
-                >
-                  {waiting().length > 0
-                    ? t("home.waiting", { greeting: lead(), count: waiting().length })
-                    : t("home.clear", { greeting: lead() })}
-                </Text>
-                <Mascot name={hasTrouble() ? "cloud-off" : "buddy-happy"} size={64} />
-              </View>
-
-              <Card testID="home-summary" size="sm" class="gap-0">
-                <SummaryRow
-                  id="environment"
-                  line={environment()}
-                  page="nav.environment"
-                  onOpen={() => props.onNavigate({ workspace: "environment", module: null, item: null })}
-                />
-                <SummaryRow
-                  id="architecture"
-                  line={architecture()}
-                  page="nav.architecture"
-                  onOpen={() => props.onNavigate({ workspace: "architecture", module: null, item: null })}
-                />
-                <SummaryRow
-                  id="progress"
-                  line={progressLine(ready(), now())}
-                  page="nav.board"
-                  onOpen={() => props.onNavigate({ workspace: "board", module: null, item: null })}
-                />
-              </Card>
-
               <Card size="sm" class="gap-3">
                 <CardHeader
                   action={<Badge variant={waiting().length > 0 ? "default" : "secondary"}>{String(waiting().length)}</Badge>}
@@ -474,7 +463,7 @@ export function HomePage(props: HomePageProps) {
                 </CardHeader>
                 <If
                   when={waiting().length > 0}
-                  else={<Text class="text-sm text-muted-foreground">{t("attention.empty")}</Text>}
+                  else={<Text class="text-sm text-muted-foreground">{t("home.activity.empty")}</Text>}
                 >
                   <View class="gap-1">
                     <Each
@@ -509,13 +498,8 @@ export function HomePage(props: HomePageProps) {
                               <Button
                                 size="sm"
                                 variant="ghost"
-                                onPress={() =>
-                                  props.onNavigate({
-                                    workspace: "board",
-                                    module: null,
-                                    item: `office/${row().repository_id}`,
-                                  })
-                                }
+                                disabled={!registered(row().repository_id)}
+                                onPress={() => openProgress(row().repository_id)}
                               >
                                 {t("nav.board")}
                               </Button>
@@ -567,13 +551,8 @@ export function HomePage(props: HomePageProps) {
                             <Button
                               size="sm"
                               variant="ghost"
-                              onPress={() =>
-                                props.onNavigate({
-                                  workspace: "board",
-                                  module: null,
-                                  item: `office/${item().repository_id}`,
-                                })
-                              }
+                              disabled={!registered(item().repository_id)}
+                              onPress={() => openProgress(item().repository_id)}
                             >
                               {t("nav.board")}
                             </Button>

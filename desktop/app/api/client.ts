@@ -1,5 +1,6 @@
 import { batch, signal, Storage, type Accessor } from "nsh";
 import { OperatorHost } from "repo-harness-native";
+import { decodeBbsHome, type BbsHomeV1 } from "@rh/core/board/bbs";
 import { decodeDevActivitySnapshot } from "@rh/core/dev-activity/decode";
 import type { DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
 import {
@@ -131,6 +132,14 @@ export async function getJson<T>(
       nextAction: "Check that rh operator serve is running and retry.",
     };
   }
+}
+
+/** The private projection read accepts exactly an empty object, without a write request ID. */
+export async function fetchBbsHome(): Promise<BbsHomeV1 | "denied" | "unavailable"> {
+  const reply = await OperatorHost.postWrite("/api/v1/home/bbs", "{}");
+  if (reply.status === 401 || reply.status === 403) return "denied";
+  if (reply.status !== 200) return "unavailable";
+  return decodeBbsHome(JSON.parse(reply.body));
 }
 
 /** Sends an authenticated write request over the native Protocol 4 bridge (`X-Repo-Harness-Write-Token` stays in Rust). */
