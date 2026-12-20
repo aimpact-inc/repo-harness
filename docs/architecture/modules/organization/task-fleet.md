@@ -1,13 +1,13 @@
 # organization/task-fleet 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-task-fleet" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:b92d56999f63330624b43002577df4e388b67cbd07e04c3f083bf1b1e1eb5e45" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-task-fleet" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:b7a17e8593ea82732117f71b451687346bd1cc56ddc24a5e8c681071bdcaa033" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.organization.task-fleet`(kind `capability`)
-> **Matched Prefixes**:`src/core/fleet/**`、`src/effects/fleet/**`、`src/cli/commands/fleet.ts`
+> **Matched Prefixes**:`src/cli/commands/fleet.ts`
 > **Local Contracts**:`AGENTS.md`、`CLAUDE.md`
 > **事實優先級**:倉庫當前狀態 > 本文檔機器區 > 本文檔人工區。機器區(引言、§1、§2)由 ArchContext 從架構模型與源碼度量投影生成,手改會在下次投影被覆蓋。本文檔不記錄出處;本次投影所驗證的 commit 見 `docs/architecture/.projection-manifest.json`。
 
-Owns admitted task message storage and registers repositories.
+Registers, lists and prunes explicit repository registry rows.
 
 ## 1. P1:能力架構地圖
 
@@ -16,25 +16,25 @@ Owns admitted task message storage and registers repositories.
 ```mermaid
 flowchart LR
   p1_capability_organization_task_fleet_134b5125["Task Fleet"]:::component
+  p1_component_execution_primitives_repository_registry_49e2fbe9["Repository Registry and Account Home"]:::component
   p1_component_task_fleet_primary_77e10674["Fleet Commands"]:::component
-  p1_component_task_fleet_task_inbox_b42db72f["Task Inbox"]:::component
-  p1_component_task_fleet_task_inbox_effects_52f45cf0["Task Inbox (effects)"]:::component
-  p1_capability_organization_task_fleet_134b5125 -->|"Run the fleet command group for task messages#44; inbox and repository registration"| p1_component_task_fleet_primary_77e10674
-  p1_component_task_fleet_primary_77e10674 -->|"Send deliver and summarize task-addressed messages without lease mutation"| p1_component_task_fleet_task_inbox_b42db72f
+  p1_capability_organization_task_fleet_134b5125 -->|"Run the fleet command group for repository registry registration#44; pruning and removal"| p1_component_task_fleet_primary_77e10674
+  p1_component_task_fleet_primary_77e10674 -->|"Register explicit primary checkouts and prune or remove named repository registry rows"| p1_component_execution_primitives_repository_registry_49e2fbe9
+  p1_capability_organization_task_fleet_134b5125 -->|"Register#44; inspect and prune repository registry rows through the registry effects"| p1_component_execution_primitives_repository_registry_49e2fbe9
   classDef actor fill:#111827,color:#ffffff,stroke:#f9fafb,stroke-width:2px
   classDef component fill:#075985,color:#ffffff,stroke:#bae6fd,stroke-width:2px
   classDef datastore fill:#3f6212,color:#ffffff,stroke:#d9f99d,stroke-width:2px
   classDef external fill:#7c2d12,color:#ffffff,stroke:#fed7aa,stroke-width:2px
 ```
 
-- Proof: `proven` (`sha256:5af3aca8312a668536ec5f495e748f5ccbec1514f20813887d147381bad3d573`).
-- Semantic nodes: `4`; declared relations: `2`.
+- Proof: `proven` (`sha256:df5ea0ba1075dabb78d82ca6402602ca67536179f7a7d918d5626b71bab837bf`).
+- Semantic nodes: `3`; declared relations: `3`.
 
 ### 1.2 模組職責表
 
 | 宣告入口 | 錨點 | 職責 |
 | --- | --- | --- |
-| `entrypoint.task-fleet.command` | `src/cli/commands/fleet.ts#buildFleetCommand` | `sink.task-fleet.send-message` → `src/effects/fleet/task-inbox.ts#sendTaskMessage`、`sink.task-fleet.deliver-message` → `src/effects/fleet/task-inbox.ts#deliverTaskInbox` |
+| `entrypoint.task-fleet.command` | `src/cli/commands/fleet.ts#buildFleetCommand` | `sink.task-fleet.register` → `src/effects/repo-registry.ts#backfillRepoHarnessRegistry`、`sink.task-fleet.prune` → `src/effects/repo-registry.ts#pruneRepoHarnessRegistry` |
 
 組件入口:
 
@@ -42,61 +42,53 @@ flowchart LR
 
 ### 1.3 規模信號
 
-- 規模量級:`10–20` 個文件 / `2000–5000` 行
-- 匹配前綴:`src/core/fleet/**`、`src/effects/fleet/**`、`src/cli/commands/fleet.ts`
+- 規模量級:`1–2` 個文件 / `50–100` 行
+- 匹配前綴:`src/cli/commands/fleet.ts`
 - 推導:掃描 `source.include` 減 `source.exclude`,跳過 `.git/` 與 `node_modules/`,再按 1–2–5 階梯分桶。精確計數不入本文檔:量級足以回答「這個能力有多大」,而逐行計數會讓覆蓋範圍內任何一次源碼改動都改寫本文檔。
 
 ### 1.4 依賴邊界
 
 出向關係:
 
-- `calls` → `capability.verification.acceptance-review` — Read the active review admission and verify the session and claim before sending or acknowledging task messages.
-- `reads` → `component.execution-primitives.bot-registry` — Read the Bot registry to name the sender of a fleet task message
-- `calls` → `capability.runtime-harness.evidence-ledger` — Reuse canonical JSON and durable atomic append for task message records
-- `calls` → `component.task-fleet.primary` — Run the fleet command group for task messages, inbox and repository registration
-- `reads` → `component.execution-primitives.repository-registry` — Read the strict repository registry snapshot for offer and board authorization
+- `calls` → `component.task-fleet.primary` — Run the fleet command group for repository registry registration, pruning and removal
+- `calls` → `component.execution-primitives.repository-registry` — Register, inspect and prune repository registry rows through the registry effects
 
 入向關係:
 
 - `depends-on` ← `capability.verification.evals-checks` — Test Task Fleet behavior through its source modules.
-- `calls` ← `component.global-runtime-reconciliation.cli-root` — Register the fleet command and pass the task inbox root to retention
-- `calls` ← `component.hook-adapters.session-lifecycle` — Render task inbox messages as untrusted session context
+- `calls` ← `component.global-runtime-reconciliation.cli-root` — Register the fleet command
 
 組件出向關係:
 
 - `component.task-fleet.primary`:
-  - `calls` → `component.task-fleet.task-inbox` — Send deliver and summarize task-addressed messages without lease mutation
-  - `reads` → `capability.workflow-engine.workflow-state` — Read provider issue and admitted session board observations without Sprint or lease authority
-- `component.task-fleet.task-inbox`:
-  - `calls` → `capability.workflow-engine.execution-primitives` — Hold exclusive directory locks under the Git common directory for the task inbox, and validate the shared task message claim and message fields
-- `component.task-fleet.task-inbox-effects`:
-  - 無。
+  - `calls` → `component.execution-primitives.repository-registry` — Register explicit primary checkouts and prune or remove named repository registry rows
 
 ### 1.5 組件結構
 
 | 組件 | 名稱 | 規模量級 | 宣告入口 |
 | --- | --- | --- | --- |
-| `component.task-fleet.primary` | Fleet Commands | `1–2` 個文件 / `200–500` 行 | 未宣告 |
-| `component.task-fleet.task-inbox` | Task Inbox | `2–5` 個文件 / `500–1000` 行 | 未宣告 |
-| `component.task-fleet.task-inbox-effects` | Task Inbox (effects) | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
+| `component.task-fleet.primary` | Fleet Commands | `1–2` 個文件 / `50–100` 行 | 未宣告 |
 
 ## 2. P2:端到端數據流
 
-> **Proof**: `proven` (`sha256:5af3aca8312a668536ec5f495e748f5ccbec1514f20813887d147381bad3d573`); selectors `2/2`.
+> **Proof**: `proven` (`sha256:df5ea0ba1075dabb78d82ca6402602ca67536179f7a7d918d5626b71bab837bf`); selectors `2/2`.
 
 ```mermaid
 %%{init: {"theme":"base","themeVariables":{"background":"#0d1117","actorBkg":"#312e81","actorBorder":"#c4b5fd","actorTextColor":"#ffffff","signalColor":"#e5e7eb","signalTextColor":"#e5e7eb","labelBoxBkgColor":"#4c1d95","labelBoxBorderColor":"#c4b5fd","labelTextColor":"#ffffff","noteBkgColor":"#78350f","noteBorderColor":"#fcd34d","noteTextColor":"#ffffff","sequenceNumberColor":"#ffffff"}}}%%
 sequenceDiagram
   autonumber
   participant p2_command_015216f4 as Fleet Commands
-  participant p2_inbox_44cb8de0 as Task Inbox
-  p2_command_015216f4->>p2_inbox_44cb8de0: Write one immutable admitted message under exact current admission and claim fences
-  alt The current recipient receives the message once
-  p2_command_015216f4->>p2_inbox_44cb8de0: Transition the per-recipient delivery receipt and render the body as untrusted context
-    Note over p2_inbox_44cb8de0: Leave provider issue and admitted claim authority unchanged
-  else The selected admission is unavailable or the exact claim scope changed
-  p2_command_015216f4->>p2_inbox_44cb8de0: Refuse the send before any event is written
-    Note over p2_command_015216f4: Return a typed task message error
+  participant p2_registry_06c63899 as Repository Registry and Account Home
+  p2_command_015216f4->>p2_registry_06c63899: Register each explicit primary checkout by its derived repository id
+  alt The registry lists the accepted repository rows and refuses rejected paths
+  p2_command_015216f4->>p2_registry_06c63899: Write accepted repository rows under the registry mutation lock
+    Note over p2_registry_06c63899: Leave rejected paths and repository directories unchanged
+  else An explicit prune or remove request changes the named registry rows only
+  p2_command_015216f4->>p2_registry_06c63899: Apply the previewed prune or remove under its exact expected revision
+    Note over p2_registry_06c63899: Keep registered repository directories and unlisted rows unchanged
+  else A path#44; repository id or expected revision is invalid
+  p2_command_015216f4->>p2_registry_06c63899: Refuse the request before any registry row is written
+    Note over p2_command_015216f4: Return a typed refusal without changing registry rows
   end
 ```
 <!-- END ARCHCONTEXT:generated target="projection_target.entity.capability-organization-task-fleet" -->
