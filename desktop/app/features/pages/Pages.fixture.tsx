@@ -6,9 +6,11 @@ import type {
   OperatorPagesV1,
   OperatorPageVersionV1,
 } from "@rh/core/operator/pages-read";
+import { Button } from "../../ui";
 import { PagesPage } from "./PagesPage";
 
-const repoId = "repo-a";
+const repoA = "repo-a";
+const repoB = "repo-b";
 
 function version(name: string, title: string, number: number, html: string): PageVersionV1 {
   return {
@@ -31,32 +33,73 @@ const first = version("demo", "Demo page", 1, firstHtml);
 const second = version("demo", "Demo page", 2, secondHtml);
 const other = version("other", "Other page", 1, otherHtml);
 
+const repoBFirstHtml = "<!doctype html><html><body>Repo B page one</body></html>";
+const repoBSecondHtml = "<!doctype html><html><body>Repo B page two</body></html>";
+const repoBThirdHtml = "<!doctype html><html><body>Repo B page three</body></html>";
+const bFirst = version("demo", "Repo B demo", 1, repoBFirstHtml);
+const bSecond = version("demo", "Repo B demo", 2, repoBSecondHtml);
+const bThird = version("demo", "Repo B demo", 3, repoBThirdHtml);
+
 const pages: OperatorPagesV1 = {
   protocol: 1,
   kind: "operator_pages",
-  repository_id: repoId,
+  repository_id: repoA,
   pages: [
     { name: "demo", versions: [first, second], card: artifactCardForPage(second) },
     { name: "other", versions: [other], card: artifactCardForPage(other) },
   ],
 };
 
-const htmlByKey: Readonly<Record<string, { readonly page: PageVersionV1; readonly html: string }>> = {
-  "demo:1": { page: first, html: firstHtml },
-  "demo:2": { page: second, html: secondHtml },
-  "other:1": { page: other, html: otherHtml },
+const pagesB: OperatorPagesV1 = {
+  protocol: 1,
+  kind: "operator_pages",
+  repository_id: repoB,
+  pages: [
+    { name: "demo", versions: [bFirst, bSecond, bThird], card: artifactCardForPage(bThird) },
+  ],
 };
 
-const readPages = async () => ({ state: "ok" as const, value: pages });
-const readPageVersion = async (_origin: string, _repo: string, name: string, number: number) => {
-  const found = htmlByKey[`${name}:${number}`];
+const byRepo: Readonly<Record<string, OperatorPagesV1>> = {
+  [repoA]: pages,
+  [repoB]: pagesB,
+};
+
+const htmlByKey: Readonly<Record<string, { readonly page: PageVersionV1; readonly html: string }>> = {
+  [`${repoA}:demo:1`]: { page: first, html: firstHtml },
+  [`${repoA}:demo:2`]: { page: second, html: secondHtml },
+  [`${repoA}:other:1`]: { page: other, html: otherHtml },
+  [`${repoB}:demo:1`]: { page: bFirst, html: repoBFirstHtml },
+  [`${repoB}:demo:2`]: { page: bSecond, html: repoBSecondHtml },
+  [`${repoB}:demo:3`]: { page: bThird, html: repoBThirdHtml },
+};
+
+let releaseRepoB: (() => void) | null = null;
+
+const readPages = async (_origin: string, repositoryId: string) => {
+  if (repositoryId === repoB) {
+    await new Promise<void>((resolve) => {
+      releaseRepoB = resolve;
+    });
+  }
+  const found = byRepo[repositoryId];
+  if (found === undefined) return { state: "unavailable" as const, reason: "page_not_found" };
+  return { state: "ok" as const, value: found };
+};
+
+const readPageVersion = async (
+  _origin: string,
+  repositoryId: string,
+  name: string,
+  number: number,
+) => {
+  const found = htmlByKey[`${repositoryId}:${name}:${number}`];
   if (found === undefined) return { state: "unavailable" as const, reason: "page_not_found" };
   return {
     state: "ok" as const,
     value: {
       protocol: 1,
       kind: "operator_page_version",
-      repository_id: repoId,
+      repository_id: repositoryId,
       page: found.page,
       card: artifactCardForPage(found.page),
       html: found.html,
@@ -64,6 +107,7 @@ const readPageVersion = async (_origin: string, _repo: string, name: string, num
   };
 };
 
+const repository = signal(repoA);
 const item = signal<string | null>(null);
 
 mount(() => (
@@ -71,13 +115,27 @@ mount(() => (
     <View testID="pages-fixture-root" class="flex-1">
       <PagesPage
         origin="http://127.0.0.1:43210"
-        repositoryId={repoId}
+        repositoryId={repository()}
         item={item()}
         refreshTick={0}
         onOpen={(next) => item.set(next.item)}
         readPages={readPages}
         readPageVersion={readPageVersion}
       />
+      <View class="flex-row gap-2 p-2">
+        <Button testID="fixture-switch-repo" onPress={() => repository.set(repoB)}>
+          Switch repo
+        </Button>
+        <Button
+          testID="fixture-release-repo"
+          onPress={() => {
+            releaseRepoB?.();
+            releaseRepoB = null;
+          }}
+        >
+          Release repo
+        </Button>
+      </View>
     </View>
   </Window>
 ));

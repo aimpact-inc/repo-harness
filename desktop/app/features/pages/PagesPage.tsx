@@ -1,6 +1,6 @@
 import {
   computed,
-  effect,
+  resource,
   Scroll,
   signal,
   Text,
@@ -9,7 +9,11 @@ import {
 } from "nsh";
 import { CodeBlock } from "dev-ui";
 import type { ArtifactVersion } from "dev-ui/extended";
-import type { OperatorPagesV1, OperatorPageEntryV1 } from "@rh/core/operator/pages-read";
+import type {
+  OperatorPageEntryV1,
+  OperatorPageVersionV1,
+  OperatorPagesV1,
+} from "@rh/core/operator/pages-read";
 import type { WorkspaceLocation } from "../../api/location";
 import { t } from "../../i18n";
 import {
@@ -44,18 +48,20 @@ export interface PagesPageProps {
   readonly readPageVersion?: PageVersionReader;
 }
 
+function failureReason(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 function PageVersionBody(props: {
-  readonly storageKey: string;
-  readonly content: Accessor<Readonly<Record<string, string>>>;
+  readonly content: Accessor<string | undefined>;
   readonly error: Accessor<string | null>;
   readonly version: number;
 }) {
-  const html = () => props.content()[props.storageKey];
   return (
     <View testID={`page-version-${props.version}`} class="gap-2">
       <Text class="text-xs text-muted-foreground">{t("pages.sourceNote")}</Text>
       <If
-        when={html()}
+        when={props.content()}
         else={
           <If when={props.error()} else={<Spinner />}>
             {(reason) => (
@@ -85,34 +91,52 @@ function PageVersionBody(props: {
  * the one ArtifactCard schema with the installed dev-ui component.
  */
 export function PagesPage(props: PagesPageProps) {
-  const listState = signal<PagesRead<OperatorPagesV1> | null>(null);
-  const listLoading = signal(false);
-  const contentByKey = signal<Readonly<Record<string, string>>>({});
-  const versionError = signal<string | null>(null);
-  const versionChoice = signal<{ readonly name: string; readonly index: number } | null>(null);
+  const versionChoice = signal<{
+    readonly source: string;
+    readonly name: string;
+    readonly version: number;
+  } | null>(null);
+  const versionCache = new Map<string, PagesRead<OperatorPageVersionV1>>();
   const readPages = props.readPages ?? fetchPages;
   const readPageVersion = props.readPageVersion ?? fetchPageVersion;
 
-  effect(() => {
+  const listRequest = computed(() => {
     const origin = props.origin;
     const repositoryId = props.repositoryId;
-    const tick = props.refreshTick;
-    void tick;
-    if (origin === null || repositoryId === null) {
-      listLoading.set(false);
-      listState.set(null);
-      return;
-    }
-    const controller = new AbortController();
-    listLoading.set(true);
-    void readPages(origin, repositoryId, controller.signal).then((result) => {
-      if (controller.signal.aborted) return;
-      listLoading.set(false);
-      listState.set(result);
-    });
-    return () => {
-      controller.abort();
+    const refreshTick = props.refreshTick;
+    if (origin === null || repositoryId === null) return null;
+    return {
+      key: JSON.stringify([origin, repositoryId]),
+      origin,
+      repositoryId,
+      refreshTick,
     };
+  });
+
+  const pagesRead = resource(listRequest, async (request, { signal: abort }) => {
+    try {
+      const read = await readPages(request.origin, request.repositoryId, abort);
+      return { key: request.key, read };
+    } catch (error) {
+      return {
+        key: request.key,
+        read: { state: "unavailable" as const, reason: failureReason(error) },
+      };
+    }
+  });
+
+  const listState = computed<PagesRead<OperatorPagesV1> | null>(() => {
+    const request = listRequest();
+    const loaded = pagesRead();
+    if (request === null || loaded === undefined || loaded.key !== request.key) return null;
+    return loaded.read;
+  });
+
+  const listLoading = computed(() => {
+    if (listRequest() === null) return false;
+    if (listState() === null) return true;
+    const state = pagesRead.state();
+    return state === "pending" || state === "refreshing";
   });
 
   const pageList = computed<readonly OperatorPageEntryV1[]>(() => {
@@ -130,65 +154,84 @@ export function PagesPage(props: PagesPageProps) {
   const versionIndex = computed(() => {
     const entry = selectedEntry();
     if (entry === null) return 0;
+    const source = listRequest()?.key ?? null;
     const choice = versionChoice();
-    if (choice !== null && choice.name === entry.name && choice.index >= 0 && choice.index < entry.versions.length) {
-      return choice.index;
+    if (choice !== null && choice.source === source && choice.name === entry.name) {
+      const chosen = entry.versions.findIndex((version) => version.version === choice.version);
+      if (chosen >= 0) return chosen;
     }
     return entry.versions.length - 1;
   });
 
-  effect(() => {
-    const origin = props.origin;
-    const repositoryId = props.repositoryId;
+  const versionRequest = computed(() => {
+    const request = listRequest();
     const entry = selectedEntry();
-    const index = versionIndex();
-    if (origin === null || repositoryId === null || entry === null) {
-      versionError.set(null);
-      return;
-    }
-    const version = entry.versions[index];
-    if (version === undefined) return;
-    const key = `${repositoryId}:${entry.name}:${version.version}`;
-    if (contentByKey()[key] !== undefined) {
-      versionError.set(null);
-      return;
-    }
-    const controller = new AbortController();
-    versionError.set(null);
-    void readPageVersion(origin, repositoryId, entry.name, version.version, controller.signal).then((result) => {
-      if (controller.signal.aborted) return;
-      if (result.state === "ok") {
-        contentByKey.update((current) => ({ ...current, [key]: result.value.html }));
-      } else {
-        versionError.set(result.reason);
-      }
-    });
-    return () => {
-      controller.abort();
+    if (request === null || entry === null) return null;
+    const version = entry.versions[versionIndex()];
+    if (version === undefined) return null;
+    return {
+      key: JSON.stringify([request.origin, request.repositoryId, entry.name, version.version]),
+      origin: request.origin,
+      repositoryId: request.repositoryId,
+      name: entry.name,
+      version,
     };
+  });
+
+  const versionRead = resource(versionRequest, (request, { signal: abort }) => {
+    const cached = versionCache.get(request.key);
+    if (cached !== undefined) return { key: request.key, read: cached };
+    return readPageVersion(
+      request.origin,
+      request.repositoryId,
+      request.name,
+      request.version.version,
+      abort,
+    ).then(
+      (read) => {
+        if (read.state === "ok") versionCache.set(request.key, read);
+        return { key: request.key, read };
+      },
+      (error: unknown) => ({
+        key: request.key,
+        read: { state: "unavailable" as const, reason: failureReason(error) },
+      }),
+    );
+  });
+
+  const currentVersion = computed<PagesRead<OperatorPageVersionV1> | null>(() => {
+    const request = versionRequest();
+    const loaded = versionRead();
+    if (request === null || loaded === undefined || loaded.key !== request.key) return null;
+    return loaded.read;
+  });
+
+  const versionHtml = computed(() => {
+    const read = currentVersion();
+    return read !== null && read.state === "ok" ? read.value.html : undefined;
+  });
+
+  const versionError = computed(() => {
+    const read = currentVersion();
+    return read !== null && read.state === "unavailable" ? read.reason : null;
   });
 
   const artifactVersions = computed<readonly ArtifactVersion[]>(() => {
     const entry = selectedEntry();
-    const repositoryId = props.repositoryId;
-    if (entry === null || repositoryId === null) return [];
-    return entry.versions.map((version) => {
-      const storageKey = `${repositoryId}:${entry.name}:${version.version}`;
-      return {
-        id: String(version.version),
-        label: t("pages.version", { version: version.version }),
-        detail: t("pages.versionDetail", { size: version.size_bytes }),
-        summary: version.path,
-        content: (
-          <PageVersionBody
-            storageKey={storageKey}
-            content={contentByKey}
-            error={versionError}
-            version={version.version}
-          />
-        ),
-      };
-    });
+    if (entry === null) return [];
+    return entry.versions.map((version) => ({
+      id: String(version.version),
+      label: t("pages.version", { version: version.version }),
+      detail: t("pages.versionDetail", { size: version.size_bytes }),
+      summary: version.path,
+      content: (
+        <PageVersionBody
+          content={versionHtml}
+          error={versionError}
+          version={version.version}
+        />
+      ),
+    }));
   });
 
   const artifactView = computed<ArtifactCardViewState>(() => ({
@@ -196,8 +239,10 @@ export function PagesPage(props: PagesPageProps) {
     index: versionIndex(),
     onChange: (index: number) => {
       const entry = selectedEntry();
-      if (entry !== null && index >= 0 && index < entry.versions.length) {
-        versionChoice.set({ name: entry.name, index });
+      const source = listRequest()?.key ?? null;
+      const version = entry?.versions[index];
+      if (entry !== null && source !== null && version !== undefined) {
+        versionChoice.set({ source, name: entry.name, version: version.version });
       }
     },
   }));
