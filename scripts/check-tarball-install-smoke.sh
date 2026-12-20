@@ -903,7 +903,7 @@ JS_EOF
 
 # peer-runtime owns the action bodies and the terminal bridge paths.
 # Core command shells and runtime closeout stay out.
-PEER_OWNED='[\\/]src[\\/](?:effects[\\/]terminal[\\/](?:herdr-notify-install|notify-relay)\.ts|cli[\\/]commands[\\/](?:herdr|events)-actions\.ts)|[\\/]@botiverse[\\/]oar[\\/]|[\\/]assets[\\/]herdr[\\/]'
+PEER_OWNED='[\\/]src[\\/](?:effects[\\/]terminal[\\/](?:herdr-notify-install|notify-relay)\.ts|cli[\\/]commands[\\/](?:herdr|events)-actions\.ts)|[\\/]assets[\\/]herdr[\\/]'
 PEER_LOAD_PROBE="$TMP_DIR/peer-load-probe.ts"
 cat >"$PEER_LOAD_PROBE" <<JS_EOF
 process.on("exit", () => process.stderr.write(\`peer-modules:\${Object.keys(require.cache).filter((path) => /$PEER_OWNED/.test(path)).length}\n\`));

@@ -873,7 +873,7 @@ export function runDoctor(
   checks.push(checkCodexCliVersion());
   if (target === 'both') checks.push(...checkPiHost(process.env, cwd), checkRetiredPiExtension(), ...checkAgyHost());
   checks.push(cloud ? remoteOnlyCheck('seats', 'Configured seats section in ~/.repo-harness/config.json') : checkSeats());
-  checks.push(cloud ? remoteOnlyCheck('magpie', 'magpie gateway for Codex and Pi review routes') : checkMagpie());
+  checks.push(cloud ? remoteOnlyCheck('magpie', 'magpie gateway for configured seats') : checkMagpie());
   checks.push(checkCliUpdate(target));
   for (const target of ALL_TARGETS) {
     if (target.supportsLocation('global')) {
