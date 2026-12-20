@@ -1,5 +1,6 @@
 import { AutopilotError, type AutopilotParkedItemV1 } from '../../../core/board/autopilot';
-import { validateAdvisorPlan, type StandaloneIntakeCandidateV1 } from '../../../core/board/seats-dispatch/autopilot-tick-delivery';
+import { validateAdvisorPlan } from '../../../core/board/seats-dispatch/autopilot-tick-delivery';
+import type { StandaloneIntakeCandidateV1 } from '../../../core/board/seats-dispatch/standalone-intake';
 import { readParkedItem } from '../../../core/board/merge-hold';
 import { isRecord } from '../../../core/evidence/is-record';
 import {

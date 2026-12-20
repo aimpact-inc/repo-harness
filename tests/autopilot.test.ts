@@ -27,18 +27,20 @@ import {
   AUTOPILOT_STALL_THRESHOLD,
   classifyAdvisorPlanPriority,
   classifyBotIssueEvent,
-  classifyStandaloneCandidateMetadata,
-  classifyStandaloneCandidateStructural,
   diffOpenIssuesSinceTick,
   extractTriageManifestPaths,
   formatCapacityReadyNotice,
-  isStandaloneIssueReadyAfterIntake,
   isTimerSelfPostEcho,
   parsePlanEntrySubject,
   validateAdvisorPlan,
   validateBotEventEnvelope,
   type OpenIssueStampV1,
 } from '../src/core/board/seats-dispatch/autopilot-tick-delivery';
+import {
+  classifyStandaloneCandidateMetadata,
+  classifyStandaloneCandidateStructural,
+  isStandaloneIssueReadyAfterIntake,
+} from '../src/core/board/seats-dispatch/standalone-intake';
 import {
   computeBoardFingerprint,
   normalizeParentHoldDigest,
@@ -73,11 +75,8 @@ import {
   createAdvisorTimerEventSpoolSubscriber,
   ingestAdvisorTimerBotEvent,
 } from '../src/effects/board/attention-inbox/advisor-timer-events';
-import {
-  readBoardFingerprintSnapshot,
-  scanReadyStandaloneIssues,
-  scanStandaloneIntakeCandidates,
-} from '../src/effects/board/attention-inbox/advisor-timer-intake';
+import { readBoardFingerprintSnapshot } from '../src/effects/board/attention-inbox/advisor-timer-intake';
+import { scanReadyStandaloneIssues, scanStandaloneIntakeCandidates } from '../src/effects/board/seats-dispatch/standalone-intake';
 import {
   advisorTimerLogPath,
   appendAdvisorTimerLog,
