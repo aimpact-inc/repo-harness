@@ -958,7 +958,6 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
   const hostConfigDir = input.hostConfigDir == null
     ? null
     : resolveCanonicalSandboxPath(input.hostConfigDir, 'hostConfigDir', { mustExist: false, rejectSymlink: true });
-  const resolvedRhHome = repoHarnessHomeDir ?? join(homeDir, '.repo-harness');
 
   let systemTmpDir = '/tmp';
   if (platform === 'linux') {
@@ -981,7 +980,7 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
     extraProtectedWriteDirs,
     extraReadOnlyPaths,
     runtimeSocketPaths,
-    repoHarnessHomeDir: resolvedRhHome,
+    repoHarnessHomeDir,
     hostConfigDir,
     piCredentials: input.piCredentials,
   };
@@ -1031,8 +1030,9 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
     ...discoverLinuxMaskedCredentialFiles(readOnlyRoots, { maxEntries: input.maxScanEntries, readOnly: true }),
     ...sharedTmpMaskedFiles,
   ]);
-  const notifyEnv = join(resolvedRhHome, 'herdr/notify.env');
-  if (lstatSync(notifyEnv, { throwIfNoEntry: false }) !== undefined) scanned.add(notifyEnv);
+  for (const notifyEnv of profile.deniedNotifyEnvFiles) {
+    if (lstatSync(notifyEnv, { throwIfNoEntry: false }) !== undefined) scanned.add(notifyEnv);
+  }
 
   return buildSeatSandboxProfile({
     ...profileInput,

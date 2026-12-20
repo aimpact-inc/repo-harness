@@ -59,6 +59,8 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
     expect(allowStart).toBeGreaterThan(denyStart);
     expect(sbpl.slice(denyStart, allowStart)).toContain('(subpath "/home/dev/.repo-harness/mailbox")');
     expect(sbpl.slice(sbpl.indexOf('(deny file-write*\n'), denyStart)).toContain('(subpath "/home/dev/.repo-harness/mailbox")');
+    expect(sbpl.slice(0, denyStart)).not.toContain('/home/dev/.repo-harness/herdr/notify.env');
+    expect(sbpl).not.toContain('network-outbound');
     expect(sbpl).not.toContain('/home/dev/.repo-harness/mailbox/m.sock');
     expect(macProfile.hostReadOnlyPaths).not.toContain('/home/dev/.repo-harness/mailbox');
     expect(macProfile.writableDirs).not.toContain('/home/dev/.repo-harness/mailbox');
@@ -69,8 +71,10 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
       homeDir: '/home/dev',
       tmpDir: '/tmp/seat-tmp',
       repoRoot: '/work/repo',
+      repoHarnessHomeDir: '/home/dev/.repo-harness/',
       runtimeSocketPaths: ['/home/dev/.repo-harness/mailbox/m.sock'],
     });
+    expect(linuxProfile).toEqual(macProfile);
     const bwrap = buildBwrapArgv(linuxProfile, ['/bin/true']);
     const mailboxMounts = bwrap.flatMap((arg, index) => arg === '/home/dev/.repo-harness/mailbox' ? [bwrap[index - 1]] : []);
     expect(mailboxMounts).toEqual(['--tmpfs']);
@@ -79,11 +83,12 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
     expect(bwrap.slice(-5)).toEqual(['--bind', '/home/dev/.repo-harness/mailbox/m.sock', '/home/dev/.repo-harness/mailbox/m.sock', '--', '/bin/true']);
     const landlock = buildLandlockRuleset(linuxProfile);
     expect(landlock.deniedReadPaths).toContain('/home/dev/.repo-harness/mailbox');
+    expect(landlock.protectedWritePaths).not.toContain('/home/dev/.repo-harness/herdr/notify.env');
     expect(landlock.readWritePaths).toContain('/home/dev/.repo-harness/mailbox/m.sock');
     expect(landlock.readOnlyPaths).not.toContain('/home/dev/.repo-harness/mailbox');
   });
 
-  test('Linux preparation creates the outside-HOME mailbox mount point before tmpfs hides it', () => {
+  test('Linux preparation creates only the selected mailbox mount point and masks both existing notification files', () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'rh-mailbox-mount-')));
     try {
       const home = join(root, 'home');
@@ -97,30 +102,75 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
       });
       expect(wrapper.platform).toBe('linux');
       expect(existsSync(join(rhHome, 'mailbox'))).toBe(true);
+      expect(existsSync(join(home, '.repo-harness'))).toBe(false);
       const argv = wrapper.wrapArgv(['/bin/true']);
       expect(argv).toEqual(expect.arrayContaining(['--tmpfs', join(rhHome, 'mailbox')]));
+
+      const files = [join(home, '.repo-harness/herdr/notify.env'), join(rhHome, 'herdr/notify.env')];
+      for (const file of files) {
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, 'fixture\n');
+      }
+      const profile = resolveSeatSandboxProfile({
+        host: 'claude', editScope: 'tmp_only', homeDir: home, tmpDir: scratch,
+        repoHarnessHomeDir: rhHome, extraWritableDirs: [rhHome], platform: 'linux',
+      });
+      expect(profile.maskedReadFiles).toEqual([...files].sort());
+      const mounts = buildBwrapArgv(profile, ['/bin/true']);
+      for (const file of files) {
+        const mask = mounts.indexOf(file);
+        expect(mounts.slice(mask - 2, mask + 1)).toEqual(['--ro-bind', '/dev/null', file]);
+        expect(mounts.lastIndexOf(file)).toBe(mask);
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-  test('hides a REPO_HARNESS_HOME mailbox directory inside a writable root after that root is bound', () => {
+  test('protects both runtime homes under a writable root and binds only the selected mailbox socket', () => {
+    const standard = '/work/repo/home/.repo-harness';
+    const active = '/work/repo/rh-home';
+    const inactiveSocket = `${standard}/mailbox/m.sock`;
+    const selectedSocket = `${active}/mailbox/m.sock`;
     const profile = buildSeatSandboxProfile({
       host: 'claude',
       editScope: 'workspace',
-      homeDir: '/home/dev',
+      homeDir: '/work/repo/home',
       tmpDir: '/tmp/seat-tmp',
       repoRoot: '/work/repo',
-      repoHarnessHomeDir: '/work/repo/rh-home',
-      runtimeSocketPaths: ['/work/repo/rh-home/mailbox/m.sock'],
+      repoHarnessHomeDir: active,
+      runtimeSocketPaths: [inactiveSocket, selectedSocket],
     });
+    expect(profile.runtimeSocketPaths).toEqual([selectedSocket]);
+    const sbpl = renderSeatbeltProfile(profile);
+    expect(sbpl.split('\n').filter(line => line.includes('network-'))).toEqual([
+      `(deny network-outbound (subpath "${standard}/mailbox"))`,
+    ]);
+    const denyRead = sbpl.slice(sbpl.indexOf('(deny file-read-data'), sbpl.indexOf('(allow file-read-data'));
+    const denyWrite = sbpl.slice(sbpl.lastIndexOf('(deny file-write*\n'), sbpl.indexOf('(deny network-outbound'));
     const bwrap = buildBwrapArgv(profile, ['/bin/true']);
     const repoBind = bwrap.findIndex((arg, index) => arg === '--bind' && bwrap[index + 1] === '/work/repo');
-    const mailboxTmpfs = bwrap.findIndex((arg, index) => arg === '--tmpfs' && bwrap[index + 1] === '/work/repo/rh-home/mailbox');
-    const socketBind = bwrap.findIndex((arg, index) => arg === '--bind' && bwrap[index + 1] === '/work/repo/rh-home/mailbox/m.sock');
+    const socketBind = bwrap.findIndex((arg, index) => arg === '--bind' && bwrap[index + 1] === selectedSocket);
     expect(repoBind).toBeGreaterThan(0);
-    expect(mailboxTmpfs).toBeGreaterThan(repoBind);
-    expect(socketBind).toBeGreaterThan(mailboxTmpfs);
+    expect(bwrap).not.toContain(inactiveSocket);
+    const landlock = buildLandlockRuleset(profile);
+    expect(landlock.readWritePaths).toContain(selectedSocket);
+    expect(landlock.readWritePaths).not.toContain(inactiveSocket);
+    for (const root of [standard, active]) {
+      const mailbox = `${root}/mailbox`;
+      const notify = `${root}/herdr/notify.env`;
+      expect(denyRead).toContain(`(subpath "${mailbox}")`);
+      expect(denyWrite).toContain(`(subpath "${mailbox}")`);
+      expect(denyRead).toContain(`(literal "${notify}")`);
+      expect(denyWrite).toContain(`(literal "${notify}")`);
+      const mailboxTmpfs = bwrap.findIndex((arg, index) => arg === '--tmpfs' && bwrap[index + 1] === mailbox);
+      expect(mailboxTmpfs).toBeGreaterThan(repoBind);
+      expect(socketBind).toBeGreaterThan(mailboxTmpfs);
+      const mask = bwrap.indexOf(notify);
+      expect(bwrap.slice(mask - 2, mask + 1)).toEqual(['--ro-bind-try', '/dev/null', notify]);
+      expect(landlock.deniedReadPaths).toEqual(expect.arrayContaining([mailbox, notify]));
+      expect(landlock.protectedWritePaths).toEqual(expect.arrayContaining([mailbox, notify]));
+    }
   });
 
   test('validates inputs fail-closed and rejects unsupported platforms', () => {
@@ -260,7 +310,10 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
       '/home/dev/.custom-rh/registered-repos.json',
       '/home/dev/.custom-rh/bots',
     ]));
-    expect(customRhProfile.deniedNotifyEnvFiles).toEqual(['/home/dev/.custom-rh/herdr/notify.env']);
+    expect(customRhProfile.deniedNotifyEnvFiles).toEqual([
+      '/home/dev/.custom-rh/herdr/notify.env',
+      '/home/dev/.repo-harness/herdr/notify.env',
+    ]);
 
     // Host runtime state directories include live-verified macOS/Linux runtime dirs while keeping fleet/hooks/auth/config read-only and write-protected.
     const claudeProfile = buildSeatSandboxProfile({ host: 'claude', editScope: 'tmp_only', homeDir: '/home/dev', tmpDir: '/tmp/seat-tmp' });
