@@ -62,8 +62,9 @@ class MailboxDaemon {
     delete this.env.REPO_HARNESS_HOME;
   }
 
-  async start(): Promise<void> {
-    const child = spawn(process.execPath, [MAILBOX_DAEMON_SCRIPT], { env: this.env, stdio: ['ignore', 'pipe', 'pipe'] });
+  async start(mailDebounceMs = 50): Promise<void> {
+    const child = spawn(process.execPath, [MAILBOX_DAEMON_SCRIPT, '--wake-options', JSON.stringify({ mailDebounceMs })],
+      { env: this.env, stdio: ['ignore', 'pipe', 'pipe'] });
     this.child = child;
     child.stdout?.setEncoding('utf8');
     child.stderr?.setEncoding('utf8');
@@ -109,6 +110,16 @@ function makeDaemon(): MailboxDaemon {
   const daemon = new MailboxDaemon(home);
   activeDaemons.push(daemon);
   return daemon;
+}
+
+async function waitForQuestions(env: NodeJS.ProcessEnv, ready: (questions: readonly AskQuestionV1[]) => boolean) {
+  const deadline = Date.now() + 5_000;
+  for (;;) {
+    const { questions } = readAskQuestionStore(env).store;
+    if (ready(questions)) return questions;
+    if (Date.now() > deadline) throw new Error('timed out waiting for Supervisor question recovery');
+    await Bun.sleep(20);
+  }
 }
 
 interface WireResponse {
@@ -418,6 +429,8 @@ describe('durable ask question store', () => {
     }
     expect(code).toBe('ask_card_out_of_scope');
     expect(message).toContain('orchestrator pane');
+    expect(() => answerAskQuestionFromCard({ question_id: 'q-release', choice_id: 'yes', env, mailbox: null }))
+      .toThrow(AskQuestionError);
     const stored = readAskQuestionStore(env).store.questions[0];
     expect(stored).toEqual(before);
     expect(stored?.state).toBe('open');
@@ -535,6 +548,26 @@ describe('durable ask question store', () => {
 });
 
 describe('ask question crash recovery', () => {
+  test('an answer and missing mail cannot confirm a send or a close that lost its result', () => {
+    const env = tempEnv();
+    const mailbox = fakeMailbox();
+    mailbox.voidResult = { status: 'unknown', error: 'mailbox_client_timeout' };
+    mailbox.send = ({ question }) => {
+      answerAskQuestionInPane({
+        env, mailbox, question_id: question.question_id, seat_role: 'worker', thread_id: question.thread_id, answer: 'yes',
+      });
+      return { status: 'unknown', error: 'mailbox_client_timeout' };
+    };
+    expect(() => openAskQuestion({
+      env, mailbox, repository_id: '42', boundary: 'ordinary', question: 'Ship this?',
+    })).toThrow(AskQuestionError);
+    mailbox.message = { status: 'absent' };
+    const [outcome] = recoverAskQuestions({ env, mailbox });
+    expect(outcome?.applied).toEqual([]);
+    expect(outcome?.question.layers.actions.map(action => action.state)).toEqual(['pending', 'outcome_unknown']);
+    expect(outcome?.question.answer?.value).toBe('yes');
+  });
+
   test('unconfirmed send retries only after run-state evidence shows the message is absent', () => {
     const env = tempEnv();
     const mailbox = fakeMailbox();
@@ -935,6 +968,144 @@ describe('production mailbox port', () => {
     expect(answered.voided).toBe(true);
     expect(port.inspect({ question, message_id: 'ask:q-real' })).toEqual({ status: 'observed', state: 'superseded' });
     expect(port.inspect({ question, message_id: 'ask:unknown' })).toEqual({ status: 'absent' });
+
+    const card = openAskQuestion({
+      env: workerEnv, mailbox: port, repository_id: 'repo', question_id: 'q-operator',
+      boundary: 'ordinary', question: 'Ship this?', choices: CHOICES,
+    });
+    const unbound = { env: daemon.env, mailbox: null, question_id: card.question_id };
+    const answer = answerAskQuestionFromCard({ ...unbound, choice_id: 'yes' });
+    expect(answer).toMatchObject({ outcome: 'answered', voided: false });
+    const saved = readAskQuestionStore(daemon.env).store.questions.find(item => item.question_id === card.question_id);
+    expect(saved).toMatchObject({ state: 'answered', answer: { source: 'card', value: 'yes' }, void_refusal: null });
+    expect(saved?.layers.actions.find(action => action.kind === 'void_request')?.state).toBe('pending');
+    expect(answerAskQuestionFromCard({ ...unbound, choice_id: 'no' }).question).toEqual(saved!);
+    const delivery = { question: card, message_id: card.layers.message.message_id };
+    expect(port.inspect(delivery)).toEqual({ status: 'observed', state: 'queued' });
+    const [closed] = recoverAskQuestions({ env: workerEnv, mailbox: port, question_ids: [card.question_id] });
+    expect(closed?.applied).toEqual(['void_request']);
+    expect(port.inspect(delivery)).toEqual({ status: 'observed', state: 'superseded' });
+  });
+
+  test('Supervisor recovers a lost send reply on startup and observes one Pi wake for the full batch without a prompt', async () => {
+    const daemon = makeDaemon();
+    await daemon.start(60_000);
+    const { env } = daemon;
+    const { socketPath, supervisorKeyPath } = mailboxServicePaths(env);
+    const supervisor = readFileSync(supervisorKeyPath, 'utf8').trim();
+    const orchestrator = await rpcOk(socketPath, supervisor, {
+      op: 'register_assignment', repository_id: 'repo', role: 'orchestrator', thread_id: ORCHESTRATOR_THREAD_ID,
+      session_id: 'pi-session', host: 'pi',
+    });
+    const worker = await rpcOk(socketPath, supervisor, {
+      op: 'register_assignment', repository_id: 'repo', role: 'worker', thread_id: 'issue:9', session_id: 'worker',
+    });
+    takeSeatMailboxKey({ [SEAT_MAILBOX_KEY_ENV]: String(worker.key) });
+    const mailbox = mailboxClientAskQuestionPort(env);
+    const ask = (question_id: string, port = mailbox) => openAskQuestion({
+      env, mailbox: port, question_id, question: 'Which path?', repository_id: 'repo', boundary: 'ordinary',
+    });
+    const first = ask('first');
+    ask('middle');
+    expect(() => ask('last', {
+      ...mailbox,
+      send(input) {
+        mailbox.send(input);
+        return { status: 'unknown', error: 'mailbox_client_timeout' };
+      },
+    })).toThrow(AskQuestionError);
+    expect(readAskQuestionStore(env).store.questions[2]?.layers.actions[0]?.state).toBe('outcome_unknown');
+
+    await daemon.stop();
+    await daemon.start();
+    const recovered = await waitForQuestions(env, questions => questions[2]?.layers.actions[0]?.state === 'completed');
+    const key = String(orchestrator.key);
+    const wake_id = recovered[0]!.layers.wake.wake_id;
+    const claimed = await rpcOk(socketPath, key, { op: 'claim_wake' });
+    expect(claimed).toMatchObject({ wake_id, message_id: first.layers.message.message_id, text: '[rh-wake]' });
+    expect(recovered.map(question => question.layers.wake)).toEqual(Array(3).fill({ wake_id, state: 'pending' }));
+    await rpcOk(socketPath, key, { op: 'report_wake_submission', wake_id, outcome: 'submitted' });
+    ask('later');
+    const updated = await waitForQuestions(env, questions => questions[3]?.layers.wake.state === 'held');
+    expect(updated.slice(0, 3).map(question => question.layers.wake)).toEqual(Array(3).fill({ wake_id, state: 'sent' }));
+    expect(updated[3]?.layers.wake.wake_id).not.toBe(wake_id);
+    expect(updated.every(question => question.layers.message.state === 'queued' && question.state === 'open')).toBe(true);
+    expect((await rpcOk(socketPath, key, { op: 'list_inbox' })).messages).toHaveLength(4);
+    await rpcOk(socketPath, key, { op: 'acknowledge', message_id: 'ask:middle' });
+    const acknowledged = await waitForQuestions(env, questions => questions[1]?.layers.message.state === 'acknowledged');
+    expect(acknowledged[1]?.layers.wake).toEqual({ wake_id, state: 'sent' });
+    expect(acknowledged[1]?.state).toBe('open');
+
+    await rpcOk(socketPath, key, { op: 'report_wake_turn_end', wake_id });
+    await waitForQuestions(env, questions => questions[3]?.layers.wake.state === 'pending');
+    const later = await rpcOk(socketPath, key, { op: 'claim_wake' });
+    await rpcOk(socketPath, key, { op: 'report_wake_submission', wake_id: later.wake_id, outcome: 'unknown' });
+    await rpcOk(socketPath, key, { op: 'report_wake_turn_end', wake_id: later.wake_id });
+    const ended = await waitForQuestions(env, questions => questions[3]?.layers.wake.state === 'sent');
+    expect(ended[3]?.layers.wake.submission_unknown).toBe(true);
+    expect(ended[0]?.layers.wake).toEqual({ wake_id, state: 'sent' });
+  });
+
+  test('a conflicting mailbox ID cannot complete an unsent question or lend it a wake', async () => {
+    const daemon = makeDaemon();
+    await daemon.start();
+    const { env } = daemon;
+    const { socketPath, supervisorKeyPath } = mailboxServicePaths(env);
+    const supervisor = readFileSync(supervisorKeyPath, 'utf8').trim();
+    const recipient = { repository_id: 'repo', role: 'orchestrator', thread_id: ORCHESTRATOR_THREAD_ID };
+    await rpcOk(socketPath, supervisor, { op: 'register_assignment', ...recipient, host: 'codex' });
+    const worker = await rpcOk(socketPath, supervisor, {
+      op: 'register_assignment', repository_id: 'repo', role: 'worker', thread_id: 'issue:9', session_id: 'worker',
+    });
+    await rpcOk(socketPath, String(worker.key), {
+      op: 'send', message_id: 'ask:conflict', recipient, purpose: 'report', body: 'A different report',
+    });
+    takeSeatMailboxKey({ [SEAT_MAILBOX_KEY_ENV]: String(worker.key) });
+    const mailbox = mailboxClientAskQuestionPort(env);
+    const ask = (question_id: string) => openAskQuestion({
+      env, mailbox, question_id, question: 'Which path?', repository_id: 'repo', boundary: 'ordinary',
+    });
+    expect(() => ask('conflict')).toThrow(AskQuestionError);
+    ask('actual');
+    const [conflict] = await waitForQuestions(env, questions => questions[1]?.layers.wake.state === 'unavailable');
+    expect(conflict?.layers.actions[0]?.state).toBe('pending');
+    expect(conflict?.layers.wake.state).toBe('pending');
+  });
+
+  test('an unknown wake survives redispatch and restart without a second submission or a replacement report', async () => {
+    const daemon = makeDaemon();
+    await daemon.start();
+    const { env } = daemon;
+    const { socketPath, supervisorKeyPath } = mailboxServicePaths(env);
+    const supervisor = readFileSync(supervisorKeyPath, 'utf8').trim();
+    const register = (session_id: string) => rpcOk(socketPath, supervisor, {
+      op: 'register_assignment', repository_id: 'repo', role: 'orchestrator', thread_id: ORCHESTRATOR_THREAD_ID,
+      session_id, host: 'pi',
+    });
+    const original = await register('original');
+    const worker = await rpcOk(socketPath, supervisor, {
+      op: 'register_assignment', repository_id: 'repo', role: 'worker', thread_id: 'issue:9', session_id: 'worker',
+    });
+    takeSeatMailboxKey({ [SEAT_MAILBOX_KEY_ENV]: String(worker.key) });
+    const mailbox = mailboxClientAskQuestionPort(env);
+    const question = openAskQuestion({
+      env, mailbox, repository_id: 'repo', question_id: 'uncertain', question: 'Which path?', boundary: 'ordinary',
+    });
+    const [pending] = await waitForQuestions(env, questions => questions[0]?.layers.wake.wake_id !== question.layers.wake.wake_id);
+    const wake_id = pending!.layers.wake.wake_id;
+    expect(await rpcOk(socketPath, String(original.key), { op: 'claim_wake' })).toMatchObject({ wake_id });
+    await rpcOk(socketPath, String(original.key), { op: 'report_wake_submission', wake_id, outcome: 'unknown' });
+    const replacement = await register('replacement');
+    await daemon.stop();
+    await daemon.start();
+    const [stored] = await waitForQuestions(env, questions => questions[0]?.layers.message.state === 'superseded');
+    expect(stored?.layers.wake).toEqual({ wake_id, state: 'pending', submission_unknown: true });
+    expect(stored?.layers.message.message_id).toBe(question.layers.message.message_id);
+    expect(recoverAskQuestions({ env, mailbox })[0]?.applied).toEqual([]);
+    const delivery = await rpcOk(socketPath, readFileSync(supervisorKeyPath, 'utf8').trim(), { op: 'read_delivery' });
+    expect(delivery.wakes).toEqual([expect.objectContaining({ wake_id, submission: 'unknown', attempts: 1 })]);
+    expect(delivery.slots).toEqual([expect.objectContaining({ wake_id })]);
+    expect((await rpcOk(socketPath, String(replacement.key), { op: 'list_inbox' })).messages).toEqual([]);
   });
 
   test('a replacement orchestrator receives the same open question once after redispatch', async () => {
@@ -968,6 +1139,9 @@ describe('production mailbox port', () => {
       .toEqual({ status: 'ok', message_state: 'superseded' });
     expect((await inbox()).messages).toEqual([]);
 
+    const [observed] = await waitForQuestions(env, questions => questions[0]?.layers.message.state === 'superseded');
+    expect(observed?.state).toBe('open');
+    expect(observed?.layers.message.message_id).toBe(message_id);
     const recovered = recoverAskQuestions({ env, mailbox })[0]!;
     expect(recovered.applied).toEqual(['send_question']);
     const current = recovered.question.layers.message;
