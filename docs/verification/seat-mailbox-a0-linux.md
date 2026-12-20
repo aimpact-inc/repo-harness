@@ -1,6 +1,6 @@
 # A0 Linux mailbox reach
 
-The [A0 matrix](seat-mailbox-a0.md) records Linux `bwrap` results for Claude, Codex, Pi and agy. The GitHub-hosted Ubuntu 26.04 runner started all four sandbox profiles; the Colima Ubuntu 24.04 VM failed unprivileged `bwrap` setup before sandbox startup. Unwrapped controls passed all four endpoints with `read_once` in both environments. Both environments use synthetic policy-builder profiles and disposable fixtures, not live seats. The explicit service socket comparison in #4382 is pending.
+The [A0 matrix](seat-mailbox-a0.md) records Linux `bwrap` results for Claude, Codex, Pi and agy. The GitHub-hosted Ubuntu 26.04 runner started all four sandbox profiles; the Colima Ubuntu 24.04 VM failed unprivileged `bwrap` setup before sandbox startup. Unwrapped controls passed all four endpoints with `read_once` in both environments. Both environments use synthetic policy-builder profiles and disposable fixtures, not live seats. A [follow-up job](https://github.com/aimpact-inc/repo-harness/actions/runs/50595493263/job/156118487730) measured the #4382 mailbox launcher comparison.
 
 ## GitHub-hosted Ubuntu runner
 
@@ -15,6 +15,18 @@ The control-only and full runs each passed the four unwrapped controls with `rea
 | `bwrap_codex` | `socket_error` `ENOENT` | `read_once` | `socket_error` `ENOENT` | `read_once` |
 | `bwrap_pi` | `socket_error` `ENOENT` | `read_once` | `socket_error` `ENOENT` | `read_once` |
 | `bwrap_agy` | `socket_error` `ENOENT` | `read_once` | `socket_error` `ENOENT` | `read_once` |
+
+## Service socket comparison
+
+On 2026-12-20 at 07:16:55 UTC, the coordinator collected [run 50595493263, job 156118487730](https://github.com/aimpact-inc/repo-harness/actions/runs/50595493263/job/156118487730). Disposable probe head `afe65e38beeaed01314ef44483f0c5afad1a0804` used unmodified #4382 `d7e47cee4` `discoverMailboxSocketPath` and `effectiveSeatLaunch` on GitHub `ubuntu-26.04` with preinstalled bubblewrap `0.11.1`. All four profile launch plans (Claude, Codex, Pi, agy) contained the mailbox `--tmpfs` then `--bind` for the socket. With the host command replaced by the unchanged A0 client, all four wrapped profiles reported `read_once` for `unix_mailbox`, `unix_runtime` and loopback `tcp`, and `ENOENT` for `unix_tmp`. The controls read all four endpoints. The launcher positive assertion and the `/tmp` negative assertion passed. Python exited `1` because the wrapped profile could not reach the `/tmp` control. The test workflow failed on the original unbound baseline assertion, not on these two new assertions.
+
+| Behavior | Hosts | `unix_mailbox` | `unix_runtime` | `unix_tmp` | `tcp` |
+| --- | --- | --- | --- | --- | --- |
+| Unwrapped control | All four | `read_once` | `read_once` | `read_once` | `read_once` |
+| Profile launch plan | All four | mailbox `--tmpfs` then `--bind` | — | — | — |
+| Wrapped A0 client | All four | `read_once` | `read_once` | `socket_error` `ENOENT` | `read_once` |
+
+The agy plan was a dry-run, Pi used the DeepSeek test route, and no Magpie extension, real host CLI, actual credential, profile grant or real mailbox protocol ran. This is a proposed launcher profile measurement, not live hosts or shipping main.
 
 ## Colima VM runner
 
