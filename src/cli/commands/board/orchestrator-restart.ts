@@ -11,6 +11,7 @@ export interface SupervisorRestartOptions {
   /** The Supervisor environment, never a seat environment. */
   readonly env: NodeJS.ProcessEnv;
   readonly service: Pick<StartedMailboxService, 'readOrchestratorBinding' | 'readExecutionSlots' | 'reserveOrchestratorRelaunch'>;
+  readonly verifyContext: (repositoryId: string) => Promise<boolean>;
   /** In-process read of one registered repository. It throws when the repository is out of scope or not ready. */
   readonly readContext: (repositoryId: string, since?: string) => BbsContextV1;
   readonly notify?: SeatResetNotify;
@@ -42,13 +43,20 @@ export function composeOrchestratorHandoff(binding: OrchestratorBinding, readCon
  * The restart of the orchestrators of one Supervisor. Every service read is an in-process store read: a socket request
  * from here would wait for the event loop that has to answer it.
  */
-export function createSupervisorRestart({ env, service, readContext, notify }: SupervisorRestartOptions): SupervisorRestart {
+export function createSupervisorRestart({ env, service, verifyContext, readContext, notify }: SupervisorRestartOptions): SupervisorRestart {
   const restart = createOrchestratorRestart({
     env, notify, readOwner,
     executionSlots: service.readExecutionSlots,
     readBinding: service.readOrchestratorBinding,
     reserveRelaunch: service.reserveOrchestratorRelaunch,
-    composeHandoff: async binding => composeOrchestratorHandoff(binding, readContext),
+    async composeHandoff(binding) {
+      try {
+        if (!await verifyContext(binding.repository_id)) return null;
+      } catch {
+        return null;
+      }
+      return composeOrchestratorHandoff(binding, readContext);
+    },
     resolveLaunch: identity => seatResetTarget(identity, env),
     relaunch: (identity, checkout, crossRuntime) => seatResetLaunch(identity, env, checkout, crossRuntime),
   });

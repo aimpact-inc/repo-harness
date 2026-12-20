@@ -4,8 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BOARD_KIND, BOARD_PROTOCOL, type BoardItemV1, type BoardV1 } from '../src/core/board/board-contract';
 import type { BbsObservationV1 } from '../src/core/board/bbs';
+import { ORCHESTRATOR_THREAD_ID } from '../src/core/board/mailbox';
 import { openBbsCache, type BbsCache, type BbsObserver } from '../src/effects/board/bbs-cache';
+import { mailboxClientRequestAsync } from '../src/effects/board/mailbox-client';
 import { mailboxServicePaths } from '../src/effects/board/mailbox-paths';
+import { startMailboxService } from '../src/effects/board/mailbox-service';
 import { gitExecFileSync } from '../src/effects/git/runner';
 import { acquireExclusiveDirectoryLock, type ExclusiveDirectoryLockHandle } from '../src/effects/locking/exclusive-directory-lock';
 import { pruneRepoHarnessRegistry, readRepoHarnessRegistryStrictSnapshot, registerRepoHarnessRepo } from '../src/effects/repo-registry';
@@ -83,6 +86,57 @@ function granted(cache: BbsCache): string[] {
 }
 
 const admit = (cache: BbsCache, repoRoot: string, repositoryId = 101) => cache.admit({ repositoryId, repoRoot, parent: PARENT }, signal);
+
+test.each(['bbs_context', 'bbs_match', 'bbs_home', 'grant_bbs_home', 'handoff', 'refresh'])(
+  '%s rechecks a detached checkout without a delivery', async op => {
+    const f = fixture();
+    const path = f.checkout('one');
+    const umask = process.umask();
+    const service = await startMailboxService(f.env, { openBbsCache });
+    try {
+      const cache = service.bbsCache!;
+      const supervisor = readFileSync(service.paths.supervisorKeyPath, 'utf8').trim();
+      const rpc = (key: string, request: Record<string, unknown>) => mailboxClientRequestAsync(f.env, key, request);
+      const getKey = async (request: Record<string, unknown>) => {
+        const response = await rpc(supervisor, request);
+        if (!response.ok) throw new Error(response.error);
+        return (response.result as { key: string }).key;
+      };
+      const seat = await getKey({ op: 'register_assignment', repository_id: '101', thread_id: ORCHESTRATOR_THREAD_ID,
+        role: 'orchestrator', session_id: 'first' });
+      const observer = await admit(cache, path);
+      await observer.publish(observation(observer, 2));
+      observer.detach();
+      const desktop = await getKey({ op: 'grant_bbs_home' });
+      expect(await rpc(seat, { op: 'bbs_context' })).toMatchObject({ ok: true, result: { freshness: 'stale' } });
+      expect(await rpc(desktop, { op: 'bbs_home' })).toMatchObject({
+        ok: true, result: { repositories: [{ repository_id: '101', freshness: 'stale' }] },
+      });
+      const remove = op === 'bbs_match' || op === 'grant_bbs_home';
+      const remote = (...args: string[]) => gitExecFileSync(['-C', path, 'remote', ...args], { env: f.env });
+      if (remove) remote('remove', 'origin');
+      else remote('set-url', 'origin', 'https://github.com/example/changed.git');
+      if (op === 'handoff') {
+        expect(await service.verifyBbsContext('101', signal)).toBe(false);
+      } else if (op === 'refresh') {
+        await cache.refresh(signal);
+      } else {
+        const key = op === 'bbs_home' ? desktop : op === 'grant_bbs_home' ? supervisor : seat;
+        expect(await rpc(key, op === 'bbs_match' ? { op, tags: [privateText] } : { op })).toEqual({
+          ok: false, error: op === 'bbs_home' ? 'mail_caller_unbound' : 'mail_scope_denied',
+        });
+      }
+      expect(granted(cache)).toEqual([]);
+      remote(remove ? 'add' : 'set-url', 'origin', 'https://github.com/example/one.git');
+      await cache.refresh(signal);
+      expect(granted(cache)).toEqual(['101']);
+      expect(await rpc(desktop, { op: 'bbs_home' })).toEqual({ ok: false, error: 'mail_caller_unbound' });
+      expect(await rpc(seat, { op: 'bbs_match', tags: [privateText] })).toMatchObject({ ok: true, result: { freshness: 'stale' } });
+    } finally {
+      await service.close();
+      process.umask(umask);
+    }
+  });
 
 test('a restart keeps the cursor and returns the exact tail after one more event', async () => {
   const f = fixture();

@@ -140,6 +140,7 @@ export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort
   readonly paths: MailboxServicePaths;
   /** The producer handle lives only in the Supervisor process while the service owns the lock. */
   readonly bbsCache: T | null;
+  verifyBbsContext(repositoryId: string, signal: AbortSignal): Promise<boolean>;
   readBbsCounts(repositoryId: string): BbsCountsV1 | null;
   /**
    * Queue a Board program notice for the one current orchestrator or worker assignment at this pane address.
@@ -802,9 +803,9 @@ function callerAssignment(store: MailboxStore, binding: MailboxCallerBinding) {
 
 type SocketBinding = Exclude<MailboxCallerBinding, { kind: 'desktop' }> | { readonly kind: 'desktop'; readonly digest: string };
 
-function readBbs(
+async function readBbs(
   store: MailboxStore, access: MailboxBbsAccess, binding: MailboxCallerBinding,
-  kind: 'bbs_context' | 'bbs_match', request: Record<string, unknown>,
+  kind: 'bbs_context' | 'bbs_match', request: Record<string, unknown>, signal: AbortSignal,
 ) {
   if (binding.kind !== 'seat') throw new MailboxServiceError('mail_scope_denied');
   const repositoryId = binding.seat.repository_id;
@@ -818,20 +819,24 @@ function readBbs(
     || tags.some(tag => typeof tag !== 'string' || !tag.length || tag.length > 128 || /\s/u.test(tag)))) {
     throw new MailboxServiceError('mail_request_invalid');
   }
-  const scope = access.scope();
+  const scope = await access.verifiedScope(signal, [repositoryId]);
+  signal.throwIfAborted();
+  authorize(store, binding, { kind, repository_id: repositoryId });
   const registration = scope.repositories.get(repositoryId);
   if (!registration) throw new MailboxServiceError('mail_scope_denied');
   const result = kind === 'bbs_context'
     ? access.port.context(repositoryId, since)
     : access.port.match(repositoryId, tags as string[]);
-  const current = access.scope();
+  const current = access.scope([repositoryId]);
   if (scope.authorizationRevision !== current.authorizationRevision || current.repositories.get(repositoryId) !== registration) {
     throw new MailboxServiceError('mail_scope_denied');
   }
   return result;
 }
 
-function desktopRequest(store: MailboxStore, access: MailboxBbsAccess, digest: string, request: Record<string, unknown>) {
+async function desktopRequest(
+  store: MailboxStore, access: MailboxBbsAccess, digest: string, request: Record<string, unknown>, signal: AbortSignal,
+) {
   if (!access.has(digest)) throw new MailboxServiceError(UNBOUND_CODE);
   if (request.op !== 'bbs_home' && request.op !== 'revoke_bbs_home') throw new MailboxServiceError('mail_scope_denied');
   assertExactFields(request);
@@ -839,7 +844,7 @@ function desktopRequest(store: MailboxStore, access: MailboxBbsAccess, digest: s
     access.revoke(digest);
     return null;
   }
-  const repository_ids = access.homeScope(digest);
+  const repository_ids = await access.verifiedHomeScope(digest, signal);
   if (!repository_ids) throw new MailboxServiceError(UNBOUND_CODE);
   for (const repository_id of repository_ids) {
     authorize(store, { kind: 'desktop', repository_ids }, { kind: 'read_projection', repository_id });
@@ -849,9 +854,11 @@ function desktopRequest(store: MailboxStore, access: MailboxBbsAccess, digest: s
   return home;
 }
 
-function executeRequest(store: MailboxStore, access: MailboxBbsAccess, binding: SocketBinding, request: Record<string, unknown>): unknown {
+function executeRequest(
+  store: MailboxStore, access: MailboxBbsAccess, binding: SocketBinding, request: Record<string, unknown>, signal: AbortSignal,
+): unknown {
   // Some message handlers locate a record before authorizing its sender. A grant must never reach them.
-  if (binding.kind === 'desktop') return desktopRequest(store, access, binding.digest, request);
+  if (binding.kind === 'desktop') return desktopRequest(store, access, binding.digest, request, signal);
   const op = request.op;
   if (typeof op !== 'string') throw new MailboxServiceError('mail_request_invalid');
   switch (op) {
@@ -859,16 +866,17 @@ function executeRequest(store: MailboxStore, access: MailboxBbsAccess, binding: 
       authorize(store, binding, { kind: 'grant_bbs_home' });
       assertExactFields(request);
       const { key, digest } = createBindingKey();
-      const expires_at = access.issue(digest);
-      if (expires_at === null) throw new MailboxServiceError('mail_scope_denied');
-      return { key, expires_at };
+      return access.issue(digest, signal).then(expires_at => {
+        if (expires_at === null) throw new MailboxServiceError('mail_scope_denied');
+        return { key, expires_at };
+      });
     }
     case 'bbs_home':
     case 'revoke_bbs_home':
       throw new MailboxServiceError('mail_scope_denied');
     case 'bbs_context':
     case 'bbs_match':
-      return readBbs(store, access, binding, op, request);
+      return readBbs(store, access, binding, op, request, signal);
     case 'register_assignment':
       return registerAssignment(store, binding, request);
     case 'bind_session':
@@ -944,10 +952,12 @@ function attachConnection(
   sockets.add(socket);
   socket.setEncoding('utf8');
   socket.on('error', () => {});
-  let watch: AbortController | null = null;
+  const disconnected = new AbortController();
+  const signal = AbortSignal.any([disconnected.signal, serviceClosing]);
+  let watching = false;
   socket.on('close', () => {
     sockets.delete(socket);
-    watch?.abort();
+    disconnected.abort();
   });
 
   let session: SocketBinding | null = null;
@@ -958,9 +968,8 @@ function attachConnection(
   };
   const startWatch = (binding: SocketBinding, request: Readonly<Record<string, unknown>>) => {
     if (binding.kind !== 'supervisor') throw new MailboxServiceError('mail_scope_denied');
-    if (watchAttention === undefined || watch !== null) throw new MailboxServiceError('mail_request_invalid');
-    watch = new AbortController();
-    const signal = AbortSignal.any([watch.signal, serviceClosing]);
+    if (watchAttention === undefined || watching) throw new MailboxServiceError('mail_request_invalid');
+    watching = true;
     void (async () => watchAttention(request, signal, readExecutionSlots))().then(
       () => write({ id: request.id, ok: true, result: null }),
       (error: unknown) => write({ id: request.id, ok: false, error: serviceErrorCode(error) }),
@@ -1015,7 +1024,14 @@ function attachConnection(
           startWatch(session, parsed);
           continue;
         }
-        const result = executeRequest(store, access, session, parsed);
+        const result = executeRequest(store, access, session, parsed, signal);
+        if (result instanceof Promise) {
+          void result.then(
+            value => write({ id, ok: true, result: value }),
+            (error: unknown) => write({ id, ok: false, error: serviceErrorCode(error) }),
+          );
+          continue;
+        }
         notify(typeof parsed.op === 'string' ? parsed.op : '');
         write({ id, ok: true, result });
       } catch (error) {
@@ -1033,6 +1049,7 @@ export interface MailboxServiceOptions<T extends MailboxBbsPort = MailboxBbsPort
   readonly openBbsCache?: (input: {
     env: NodeJS.ProcessEnv;
     lock: Pick<ExclusiveDirectoryLockHandle, 'assertOwned'>;
+    onRevoke: (repositoryId: string) => void;
   }) => T;
   readonly wake?: Omit<MailboxWakeDispatcherOptions, 'observeDelivery'>;
   /** Runs after each dispatcher check. `supersede` acts with the Supervisor binding. */
@@ -1089,7 +1106,9 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
 
     if (!options.bbs && options.openBbsCache) {
       try {
-        bbsCache = options.openBbsCache({ env, lock: { assertOwned: lock.assertOwned } });
+        bbsCache = options.openBbsCache({
+          env, lock: { assertOwned: lock.assertOwned }, onRevoke: id => access.revokeRepository(id),
+        });
       } catch {
         // Keep the journal intact. Projection reads report bbs_not_ready while mail stays available.
         bbsCache = null;
@@ -1148,6 +1167,11 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
   return {
     paths,
     get bbsCache() { return closed ? null : bbsCache; },
+    async verifyBbsContext(repositoryId, signal) {
+      if (closed || !bbsCache) return false;
+      const scope = await access.verifiedScope(signal, [repositoryId]);
+      return !closed && !signal.aborted && scope.repositories.has(repositoryId);
+    },
     readBbsCounts(repositoryId) {
       if (closed) return null;
       try {

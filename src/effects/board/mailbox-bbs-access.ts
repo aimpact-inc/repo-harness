@@ -12,10 +12,10 @@ export interface MailboxBbsScope {
   readonly observed: readonly MailboxBbsRepository[];
 }
 
-/** The Supervisor verifies checkout identity against the strict registry on each scope read.
- * Observations name the registration at capture. Each view projects only its supplied scope. */
+/** A synchronous registry snapshot brackets the asynchronous check of the effective Git remotes. */
 export interface MailboxBbsPort {
-  readScope(): MailboxBbsScope;
+  readScope(repositoryIds?: readonly string[]): MailboxBbsScope;
+  verifyCheckouts(repositoryIds: readonly string[], signal: AbortSignal): Promise<readonly string[]>;
   home(repositoryIds: readonly string[]): BbsHomeV1;
   context(repositoryId: string, since?: string): BbsContextV1;
   match(repositoryId: string, tags: readonly string[]): BbsMatchV1;
@@ -54,9 +54,10 @@ export function activeScope({ authorizationRevision, registered, observed }: Mai
   return { authorizationRevision, repositories };
 }
 
-function stillActive(grant: HomeGrant, current: ActiveScope): boolean {
+function stillActive(grant: HomeGrant, current: ActiveScope, checked?: ReadonlySet<string>): boolean {
   if (grant.authorizationRevision !== current.authorizationRevision || grant.expires_at <= Date.now()) return false;
   for (const [id, registration] of grant.repositories) {
+    if (checked && !checked.has(id)) continue;
     if (current.repositories.get(id) !== registration) return false;
   }
   return true;
@@ -73,17 +74,52 @@ export class MailboxBbsAccess {
     return this.source;
   }
 
-  scope(): ActiveScope {
-    const current = activeScope(this.port.readScope());
-    // Retire every affected grant on observed removal, even when a different caller saw it.
+  scope(ids?: readonly string[]): ActiveScope {
+    let current: ActiveScope;
+    try {
+      current = activeScope(this.port.readScope(ids));
+    } catch (error) {
+      this.grants.clear();
+      throw error;
+    }
+    const checked = ids && new Set(ids);
     for (const [digest, grant] of this.grants) {
-      if (!stillActive(grant, current)) this.grants.delete(digest);
+      if (!stillActive(grant, current, checked)) this.grants.delete(digest);
     }
     return current;
   }
 
-  issue(digest: string): number | null {
-    const scope = this.scope();
+  private async verify(ids: readonly string[], signal: AbortSignal): Promise<ReadonlySet<string>> {
+    try {
+      const verified = await this.port.verifyCheckouts(ids, signal);
+      signal.throwIfAborted();
+      return new Set(verified);
+    } catch (error) {
+      if (!signal.aborted) for (const id of ids) this.revokeRepository(id);
+      throw error;
+    }
+  }
+
+  async verifiedScope(signal: AbortSignal, ids?: readonly string[]): Promise<ActiveScope> {
+    signal.throwIfAborted();
+    const before = this.scope(ids);
+    const candidates = [...before.repositories.keys()];
+    if (!candidates.length) return before;
+    const verified = await this.verify(candidates, signal);
+    const current = this.scope(candidates);
+    // A new registration or observation during the probe has no proof from this request.
+    const repositories = new Map<string, string>();
+    if (current.authorizationRevision === before.authorizationRevision) {
+      for (const [id, registration] of before.repositories) {
+        if (verified.has(id) && current.repositories.get(id) === registration) repositories.set(id, registration);
+      }
+    }
+    return { authorizationRevision: current.authorizationRevision, repositories };
+  }
+
+  async issue(digest: string, signal: AbortSignal): Promise<number | null> {
+    const scope = await this.verifiedScope(signal);
+    signal.throwIfAborted();
     if (!scope.repositories.size) return null;
     const expires_at = Date.now() + HOME_GRANT_MS;
     this.grants.set(digest, { ...scope, expires_at });
@@ -99,10 +135,30 @@ export class MailboxBbsAccess {
   }
 
   homeScope(digest: string): readonly string[] | null {
-    if (!this.has(digest)) return null;
-    this.scope();
     const grant = this.grants.get(digest);
-    return grant ? [...grant.repositories.keys()] : null;
+    if (!grant) return null;
+    const ids = [...grant.repositories.keys()];
+    this.scope(ids);
+    return this.grants.has(digest) ? ids : null;
+  }
+
+  async verifiedHomeScope(digest: string, signal: AbortSignal): Promise<readonly string[] | null> {
+    const ids = this.homeScope(digest);
+    if (!ids) return null;
+    try {
+      const verified = await this.verify(ids, signal);
+      if (ids.some(id => !verified.has(id))) this.revoke(digest);
+      return this.homeScope(digest);
+    } catch (error) {
+      this.revoke(digest);
+      throw error;
+    }
+  }
+
+  revokeRepository(repositoryId: string): void {
+    for (const [digest, grant] of this.grants) {
+      if (grant.repositories.has(repositoryId)) this.revoke(digest);
+    }
   }
 
   revoke(digest: string): void {
