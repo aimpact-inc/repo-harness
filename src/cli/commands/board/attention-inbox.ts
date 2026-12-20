@@ -1,4 +1,5 @@
 import { readFileSync } from 'fs';
+import { Worker } from 'node:worker_threads';
 import { AutopilotError } from '../../../core/board/autopilot';
 import {
   autopilotStatePath,
@@ -31,7 +32,7 @@ import { collectBoardParentsWithRepository } from '../../../effects/board/board-
 import { BoardPostFieldsError, BoardPostRoundtripError, BoardPostSupersedesError } from '../../../core/board/attention-inbox/post';
 import { TriageApplyValidationError } from '../../../core/board/attention-inbox/triage-apply';
 import { readDefaultGitHubRepository, readTriageManifestFile, runTriageApply, type TriageApplyPorts, type TriageApplyResultV1 } from '../../../effects/board/attention-inbox/triage-apply';
-import { runReview, type ReviewInput, type ReviewLaunch } from '../../../effects/board/acceptance-gate/review';
+import { delegateLockedReview, runReview, type ReviewInput, type ReviewLaunch, type ReviewObserver, type ReviewResultV1 } from '../../../effects/board/acceptance-gate/review';
 import { OwnerInboxError, resolveConfiguredOwnerDigestTimes } from '../../../core/board/attention-inbox/owner-inbox';
 import {
   createScheduledOwnerDigestRunner,
@@ -43,6 +44,7 @@ import {
 import { seatLaunch } from '../seats';
 import { withOsc7577WatchLifecycle } from '../../../effects/terminal/osc7577';
 import { type BoardOptions, parentNumber } from './board-snapshot';
+import type { ReviewStartThreadData, ReviewStartThreadMessage } from './review-start-thread';
 import { BoardWriteSeatError, assertBoardWriteSeat, writeBoardWriteSeatRefusal } from './seats-dispatch';
 
 export interface AttentionOptions extends BoardOptions {
@@ -184,7 +186,30 @@ export function runTriageCommand(
   }
 }
 
-/** Review uses the locked board read from the same watcher window. */
+export function liveReviewLaunch(env: NodeJS.ProcessEnv): ReviewLaunch {
+  return (seat, labels, cwd, route, probes) => seatLaunch(seat, labels, env, cwd, route, { probes });
+}
+
+/** Run one review start in its own thread, with `env` as its whole process environment. The caller keeps the review lock until this settles. */
+function runReviewStartThread(data: ReviewStartThreadData, env: NodeJS.ProcessEnv, observe: ReviewObserver): Promise<ReviewResultV1> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./review-start-thread.ts', import.meta.url), { workerData: data, env });
+    worker.on('message', (message: ReviewStartThreadMessage) => {
+      if (message.kind === 'event') observe(message.event);
+      else if (message.kind === 'finished') resolve(message.result);
+      else reject(Object.assign(new Error(message.message), { name: message.name }));
+    });
+    worker.once('error', reject);
+    // A start can stop between its marker and its tab, so this keeps the marker, as `launch_unknown` does.
+    worker.once('exit', () => reject(new Error('launch_unknown: the review start thread ended without a result. Check the start markers and hc ls before a retry')));
+  });
+}
+
+/**
+ * Review uses the locked board read from the same watcher window. Its provider calls wait synchronously, and the
+ * Supervisor answers every mailbox on this event loop, so a live start runs in a thread that opens its own live host.
+ * Injected functions cannot cross to a thread; a caller that replaces a process boundary runs the same start here.
+ */
 export function reviewRunner(
   options: Pick<AttentionOptions, 'deliver'>,
   parent: number,
@@ -192,7 +217,12 @@ export function reviewRunner(
   overrides: Pick<ReviewInput, 'repo_root'> & Partial<Pick<ReviewInput, 'launch' | 'gh_bin' | 'timeout_ms' | 'gh_runner' | 'readiness' | 'archctx' | 'now' | 'env' | 'ports'>>,
 ): AttentionWindowReview {
   if (options.deliver !== true) throw new AttentionWatchError('--review needs --deliver');
-  const launch: ReviewLaunch = overrides.launch ?? ((seat, labels, cwd, route, probes) => seatLaunch(seat, labels, overrides.env ?? process.env, cwd, route, { probes }));
+  const { repo_root, gh_bin, timeout_ms, env = process.env, launch, gh_runner, ports } = overrides;
+  if (launch === undefined && gh_runner === undefined && ports === undefined) {
+    return async (observe, lockedBoard) => runReviewStartThread({
+      delegated: delegateLockedReview(lockedBoard, parent), parent, repo_root, gh_bin, timeout_ms,
+    }, env, observe);
+  }
   return (observe, lockedBoard) => runReview({
     ...overrides,
     parent,
@@ -200,7 +230,7 @@ export function reviewRunner(
     dry_run: false,
     observe,
     locked_board: lockedBoard,
-    launch,
+    launch: launch ?? liveReviewLaunch(env),
   });
 }
 
