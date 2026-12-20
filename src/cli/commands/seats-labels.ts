@@ -157,8 +157,8 @@ export function selfLabelingArgv(seat: LaunchSeatId, input: SeatLabelInput, agen
   const exportKey = `if [ -n "$_RH_KEY" ]; then export ${SEAT_MAILBOX_KEY_ENV}="$_RH_KEY"; fi`;
   if (input.agyReview !== undefined) {
     const { label: binding, startup } = input.agyReview;
-    const bind = `if ! _RH_KEY=$(${AGY_REVIEW_BINDING_ENV}="$3" ${label('')}); then /bin/mkdir "$4/failed"; exit 1; fi; ${exportKey}`;
-    return ['/bin/sh', '-c', `${pathSetup}; ${unsetKey}; ${bind}; /bin/mkdir "$4/bound" && shift 4 && exec "$@"`, ...args, binding, startup, ...agent];
+    const bind = `if ! _RH_KEY=$(${AGY_REVIEW_BINDING_ENV}="$3" ${label('')}); then /bin/mkdir "$4/failed"; exit 1; fi`;
+    return ['/bin/sh', '-c', `${pathSetup}; ${unsetKey}; ${bind}; /bin/mkdir "$4/bound" || exit $?; ${exportKey}; shift 4 && exec "$@"`, ...args, binding, startup, ...agent];
   }
   // The owner exception URL is positional, so only checked seat and dispatch values enter the script.
   const command = input.ownerException === undefined

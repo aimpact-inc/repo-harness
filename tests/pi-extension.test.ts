@@ -1075,10 +1075,16 @@ describe('Pi extension with the real Pi CLI', () => {
     } finally { f.cleanup(); }
   });
 
-  test('inherited Git selectors cannot redirect the opt-in probe or hook child to another repository', () => {
+  test('inherited Git selectors cannot redirect the opt-in probe or hook child, and no Git child gets the mailbox key', () => {
     const f = fixture();
     const foreign = join(f.root, '..', 'foreign-repo');
+    const shim = join(f.root, '..', 'git-shim');
+    const gitKeys = join(shim, 'keys');
     try {
+      mkdirSync(shim);
+      writeFileSync(join(shim, 'git'), `#!/bin/sh\nprintf '%s\\n' "\${${SEAT_MAILBOX_KEY_ENV}-unset}" >> '${gitKeys}'\nexec '${Bun.which('git')}' "$@"\n`, { mode: 0o755 });
+      f.env.PATH = `${shim}${delimiter}${f.env.PATH}`;
+      f.env[SEAT_MAILBOX_KEY_ENV] = 'fake-pi-seat-key';
       mkdirSync(foreign);
       initGitRepo(foreign);
       expect(existsSync(join(foreign, '.ai/harness/workflow-contract.json'))).toBe(false);
@@ -1099,6 +1105,7 @@ describe('Pi extension with the real Pi CLI', () => {
       expect(telemetry(f.root).filter(record => record.blocked)).toHaveLength(4);
       expect(telemetry(f.root).every(record => record.host === 'pi')).toBe(true);
       expect(telemetry(foreign)).toEqual([]);
+      expect(new Set(readFileSync(gitKeys, 'utf8').trim().split('\n'))).toEqual(new Set(['unset']));
     } finally { f.cleanup(); }
   });
 

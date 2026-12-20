@@ -58,6 +58,7 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
     expect(denyStart).toBeGreaterThan(-1);
     expect(allowStart).toBeGreaterThan(denyStart);
     expect(sbpl.slice(denyStart, allowStart)).toContain('(subpath "/home/dev/.repo-harness/mailbox")');
+    expect(sbpl.slice(sbpl.indexOf('(deny file-write*\n'), denyStart)).toContain('(subpath "/home/dev/.repo-harness/mailbox")');
     expect(sbpl).not.toContain('/home/dev/.repo-harness/mailbox/m.sock');
     expect(macProfile.hostReadOnlyPaths).not.toContain('/home/dev/.repo-harness/mailbox');
     expect(macProfile.writableDirs).not.toContain('/home/dev/.repo-harness/mailbox');
