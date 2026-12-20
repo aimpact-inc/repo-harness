@@ -10,7 +10,6 @@ import {
   type RuntimeOverlay,
 } from "@rh/core/operator/runtime-status";
 import { Button } from "../ui";
-import type { ExecutionRead } from "../api/reads";
 import type { ArchitectureMapRead } from "../features/architecture/architecture-api";
 import { HomePage } from "../features/home/HomePage";
 import { NewProjectDialog } from "../shell/NewProjectDialog";
@@ -342,10 +341,6 @@ function Batch3ATestRoot() {
     await Promise.resolve();
     homeReads.update((reads) => [...reads, read]);
   };
-  const readExecution = async (_origin: string, repositoryId: string): Promise<ExecutionRead> => {
-    await record(`execution:${repositoryId}`);
-    return { state: "unavailable", repository_id: repositoryId, reason: "execution_state_pending" };
-  };
   const readArchitectureMap = async (_origin: string, repositoryId: string): Promise<ArchitectureMapRead> => {
     if (mapPendingOnce) {
       mapPendingOnce = false;
@@ -428,7 +423,6 @@ function Batch3ATestRoot() {
                 origin="http://127.0.0.1:43123"
                 refreshTick={0}
                 onNavigate={() => {}}
-                readExecution={readExecution}
                 readArchitectureMap={readArchitectureMap}
               />
             </View>

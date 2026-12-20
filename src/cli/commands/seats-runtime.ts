@@ -34,7 +34,7 @@ import { type QuotaAccount } from '../../core/board/seats-dispatch/quota';
 import { readQuotaReport } from '../../effects/board/quota';
 import { readGlobalConfiguration } from '../../effects/configuration/global-configuration';
 import { bunGlobalPackageRoot } from '../installer/skill-projection';
-import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_REPOSITORY_ENV, withoutSeatMailboxKey } from '../../core/board/seats-dispatch/seat-reset';
+import { SEAT_ENV, SEAT_REPOSITORY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { isRecord } from '../../core/evidence/is-record';
 import { type CouncilMember } from '../../core/board/seats-dispatch/planner-consult';
 import { type AgyProbe } from '../../effects/board/seats-catalog';
@@ -125,15 +125,11 @@ export async function probeClaudeResetStartup(argv: readonly string[], env: Node
     ...names.flatMap(name => ['-u', name]), '-u', 'CLAUDECODE',
     ...names.flatMap(name => env[name] === undefined ? [] : [`${name}=${env[name]}`]),
   ];
-  const probeBinding = [
-    ...names.flatMap(name => ['-u', name]), '-u', 'CLAUDECODE', '-u', SEAT_MAILBOX_KEY_ENV,
-    ...names.flatMap(name => env[name] === undefined ? [] : [`${name}=${env[name]}`]),
-  ];
   const probe = [...argv.filter(arg => !arg.startsWith(`${SEAT_ENV}=`) && !arg.startsWith(`${SEAT_REPOSITORY_ENV}=`)),
     '--print', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-hook-events', '--no-session-persistence'];
   const unavailable = new Error('claude did not confirm the repo-harness SessionStart integration');
-  const execution = runStartupProbe('/usr/bin/env', [...probeBinding, ...probe], {
-    cwd, env: withoutSeatMailboxKey(env), timeout: STARTUP_PROBE_TIMEOUT_MS, maxBuffer: 1024 * 1024, killSignal: 'SIGKILL',
+  const execution = runStartupProbe('/usr/bin/env', [...binding, ...probe], {
+    cwd, env, timeout: STARTUP_PROBE_TIMEOUT_MS, maxBuffer: 1024 * 1024, killSignal: 'SIGKILL',
   });
   execution.child.stdin?.end();
   const { stdout } = await execution.catch(() => { throw unavailable; });

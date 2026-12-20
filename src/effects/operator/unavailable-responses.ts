@@ -1,6 +1,4 @@
 import type { ArchitectureMapUnavailableV1 } from '../../core/operator/architecture-map';
-import type { ExecutionStateUnavailableReason } from '../../core/operator/execution-state';
-import type { TaskMessagesRefusal } from '../../core/operator/task-messages';
 import type { BoardParentsReadFailure, BoardReadFailure } from '../../core/operator/board-read';
 import type { DocsUnavailableReason } from '../../core/operator/docs';
 import { OPERATOR_DIAGNOSTIC_ACTION } from './http-helpers';
@@ -25,18 +23,6 @@ export const ARCHITECTURE_MAP_UNAVAILABLE: Readonly<Record<ArchitectureMapUnavai
   architecture_map_failed: { status: 503, message: 'The map process read the committed model, then failed.', next_action: `${ARCHITECTURE_MAP_RETRY} If the error stays, restart \`rh operator serve\`.` },
   architecture_map_timeout: { status: 503, message: 'The map process passed its time limit.', next_action: `${ARCHITECTURE_MAP_RETRY} If the error stays, check that git and archctx answer in the repository.` },
   architecture_map_process_failed: { status: 503, message: 'The map process did not start or gave no result.', next_action: `${ARCHITECTURE_MAP_RETRY} If the error stays, restart \`rh operator serve\`.` },
-};
-
-export const EXECUTION_UNAVAILABLE: Readonly<Record<ExecutionStateUnavailableReason, { readonly status: number; readonly message: string; readonly next_action: string }>> = {
-  execution_state_pending: { status: 503, message: 'The task execution state is not collected yet.', next_action: 'Retry in a few seconds.' },
-  registry_unavailable: { status: 503, message: 'The repository registry is unreadable.', next_action: OPERATOR_REGISTRY_ACTION },
-  repository_not_found: { status: 404, message: 'No registered repository has this id.', next_action: OPERATOR_ADOPT_ACTION },
-  execution_state_unavailable: { status: 503, message: 'The task session records of this repository could not be read.', next_action: 'Wait for the next collection. If the error stays, restart `rh operator serve`.' },
-};
-
-export const TASK_MESSAGES_REFUSALS: Readonly<Record<TaskMessagesRefusal, { readonly status: number; readonly message: string; readonly next_action: string }>> = {
-  task_not_found: { status: 404, message: 'The execution state of this repository has no task with this id.', next_action: 'Read the task id from the execution route of the same repository.' },
-  task_unverified: { status: 409, message: 'The task has no verified session, so its inbox is not served.', next_action: 'Wait until the execution route shows the task as verified.' },
 };
 
 export const BOARD_UNAVAILABLE: Readonly<Record<BoardReadFailure, { readonly status: number; readonly message: string; readonly next_action: string }>> = {

@@ -1,15 +1,11 @@
-import type { ExecutionRepositoryCache } from './execution-collector';
-import { decodeTaskExecutionView, type TaskExecutionViewV1 } from '../../core/operator/execution-state';
-import { decodeTaskMessagesView, TASK_MESSAGES_FAILURES, type TaskMessagesRefusal } from '../../core/operator/task-messages';
 import type { BoardFactsCache, BoardObserverReads } from './board-observer';
 import { BoardReadError } from './board-read';
 import { ADVISOR_SEAT_REFUSALS, OPERATOR_ADVISOR_TRANSCRIPT_PATH } from './advisor-seat-route';
 import { decodeAdvisorSeatRequest, decodeAdvisorSeatTranscript } from '../../core/board/seats-dispatch/advisor-seat';
 import { sha256Hex } from '../../core/evidence/sha256';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { createBoundedTaskReadHandler } from './supervised-read-process';
 import { type OperatorRead, rejectQuery, errorBody, jsonHeaders, sendJson, sendRefusal } from './http-helpers';
-import { BOARD_PARENTS_UNAVAILABLE, BOARD_UNAVAILABLE, EXECUTION_UNAVAILABLE, TASK_MESSAGES_REFUSALS } from './unavailable-responses';
+import { BOARD_PARENTS_UNAVAILABLE, BOARD_UNAVAILABLE } from './unavailable-responses';
 import type { OperatorServerOptions } from './server';
 
 /** The board of one parent issue in one registered repository; `?parent=<issue number>` is required. */
@@ -17,9 +13,6 @@ export const OPERATOR_BOARD_ROUTE = /^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za
 /** The open parent issues of one registered repository: the entry of the Board page. */
 export const OPERATOR_BOARD_PARENTS_ROUTE = /^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/board\/parents$/u;
 export const OPERATOR_BOARD_SEATS_ROUTE = /^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/board\/seats$/u;
-export const OPERATOR_EXECUTION_STATE_ROUTE = /^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/execution$/u;
-/** The stored task inbox of one task that the execution view of the same repository lists as verified. */
-export const OPERATOR_TASK_MESSAGES_ROUTE = /^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/tasks\/([0-9a-f]{64})\/messages$/u;
 
 /** A facts document from memory with the ETag of its version; a missing document answers its pending code. */
 const sendFactsCache = <F extends string, P extends string>(
@@ -39,8 +32,6 @@ export function createProgressRead(
   boardReads: BoardObserverReads,
   boardEnvironment: NodeJS.ProcessEnv,
   readTranscript: NonNullable<OperatorServerOptions['read_advisor_transcript']>,
-  readExecution: (repositoryId: string) => ExecutionRepositoryCache,
-  handleBoundedTaskRead: ReturnType<typeof createBoundedTaskReadHandler>,
   admitBoardCli: <T>(run: (signal: AbortSignal) => Promise<T>) => { readonly result: Promise<T>; readonly abort: () => void } | null,
 ) {
   /**
@@ -145,46 +136,6 @@ export function createProgressRead(
       return true;
     }
 
-    /** The decoded execution view of one repository; null after it sends the refusal. */
-    const executionView = (repositoryId: string): TaskExecutionViewV1 | null => {
-      const cache = readExecution(repositoryId);
-      if (cache.state !== 'ready') {
-        const refusal = EXECUTION_UNAVAILABLE[cache.reason];
-        sendRefusal(request, response, refusal.status, errorBody(cache.reason, refusal.message, refusal.next_action), headOnly);
-        return null;
-      }
-      try { return decodeTaskExecutionView(cache.view); }
-      catch {
-        sendRefusal(request, response, 503, errorBody('execution_state_invalid', 'The task execution state failed validation.'), headOnly);
-        return null;
-      }
-    };
-
-    const executionRoute = OPERATOR_EXECUTION_STATE_ROUTE.exec(pathname);
-    if (executionRoute !== null) {
-      if (rejectQuery(read, 'Execution state accepts no query parameters.')) return true;
-      const view = executionView(executionRoute[1]!);
-      if (view !== null) sendJson(response, 200, view, headOnly);
-      return true;
-    }
-
-    const messagesRoute = OPERATOR_TASK_MESSAGES_ROUTE.exec(pathname);
-    if (messagesRoute !== null) {
-      if (rejectQuery(read, 'Task messages accept no query parameters.')) return true;
-      const input = { repository_id: messagesRoute[1]!, task_id: messagesRoute[2]! };
-      const view = executionView(input.repository_id);
-      if (view === null) return true;
-      const task = view.tasks.find(entry => entry.task === input.task_id);
-      if (task === undefined || task.state !== 'verified') {
-        const code: TaskMessagesRefusal = task === undefined ? 'task_not_found' : 'task_unverified';
-        const refusal = TASK_MESSAGES_REFUSALS[code];
-        sendRefusal(request, response, refusal.status, errorBody(code, refusal.message, refusal.next_action), headOnly);
-        return true;
-      }
-      handleBoundedTaskRead(response, headOnly, input, decodeTaskMessagesView, TASK_MESSAGES_FAILURES, 'task_messages', undefined,
-        code => code === 'repository_not_found' ? 404 : code === 'timeout' ? 504 : 503);
-      return true;
-    }
     return false;
   };
 }

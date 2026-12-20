@@ -4,5 +4,5 @@
   "kind": "calls",
   "source": "capability.organization.task-fleet",
   "target": "component.task-fleet.primary",
-  "intent": "Run the fleet command group for task messages, inbox and repository registration"
+  "intent": "Run the fleet command group for repository registry registration, pruning and removal"
 }

@@ -467,14 +467,13 @@ describe("Batch 3A workspaces headless UI", () => {
     expect(app.texts()).not.toContain(translate("en", "environment.reclaimableSpace"));
   });
 
-  test("HomePage reads only the execution state and the architecture map, never worktree or CI repair data", async () => {
+  test("HomePage reads only the architecture map, never worktree or CI repair data", async () => {
     const app = await open("./test-entries/Batch3AEntry.tsx");
     await app.press("id:switch-home-live");
     await app.waitFor("id:home-read-architecture_map");
     const reads = app.texts().filter((text) => text.startsWith("read ")).sort();
     expect(reads).toEqual([
       `read architecture_map:${REPO_ID}`,
-      `read execution:${REPO_ID}`,
     ]);
     for (const read of reads) {
       expect(read).not.toContain("tests");

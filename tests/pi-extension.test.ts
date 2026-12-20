@@ -1193,9 +1193,11 @@ describe('Pi hook child boundary', () => {
       REPO_HARNESS_SOURCE_ROOT: '/stale-source', REPO_HARNESS_HELPER_SOURCE_PATH: '/stale-helper',
       REPO_HARNESS_TARGET_REPO_ROOT: '/stale-target', REPO_HARNESS_HOME: '/tmp/fixture-registry',
       REPO_HARNESS_GIT_BIN: '/tmp/fixture-git', REPO_HARNESS_BUN_BIN: '/tmp/fixture-bun',
-      REPO_HARNESS_PROTECTED_TMPDIR: '/tmp/fixture-protected', HOME: '/tmp/fixture-home' });
+      REPO_HARNESS_PROTECTED_TMPDIR: '/tmp/fixture-protected', [SEAT_MAILBOX_KEY_ENV]: 'seat-mailbox-key',
+      HOME: '/tmp/fixture-home' });
     expect(env).toEqual({ PATH: '/bin', HOME: '/tmp/fixture-home', HOOK_HOST: 'pi', GIT_CONFIG_GLOBAL: '/tmp/fixture-gitconfig',
       REPO_HARNESS_HOME: '/tmp/fixture-registry', REPO_HARNESS_GIT_BIN: '/tmp/fixture-git',
+      [SEAT_MAILBOX_KEY_ENV]: 'seat-mailbox-key',
       REPO_HARNESS_BUN_BIN: '/tmp/fixture-bun', REPO_HARNESS_PROTECTED_TMPDIR: '/tmp/fixture-protected' });
     const entry = childScript(`process.stdin.resume(); process.stdin.on('end', () => console.log(JSON.stringify(${JSON.stringify(wire)})));`);
     const bridge = new PiHookBridge({ entry });

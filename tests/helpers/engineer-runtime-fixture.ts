@@ -15,7 +15,6 @@ import type { TaskClaimReference } from '../../src/core/review/runner-port';
 import type { TaskSessionAuthority } from '../../src/effects/admission/admission-source';
 import { taskRepository } from '../../src/effects/git/task-repository';
 import { readActiveReviewAdmission, revokeActiveReviewAdmission } from '../../src/effects/admission/admission-store';
-import type { ExecutionHost } from '../../src/core/operator/execution-state';
 
 /** A stable hc `t<n>` address for the offline terminal of one role. */
 export function offlineTerminalAddress(role: string): string {
@@ -100,7 +99,7 @@ export async function writeOfflineTaskAgent(root: string, spec: HerdrTaskAgentSp
 export interface TaskRuntimeFixtureOptions {
   authorityHome: string; task?: string; role?: string; claim?: TaskClaimReference;
   repositoryId?: string; issueId?: string;
-  harness_kind?: ExecutionHost;
+  harness_kind?: 'claude' | 'codex' | 'pi';
 }
 /** Public binding lifecycle with injected offline transport; no live service is claimed. */
 export async function bindTaskRuntimeFixture(root: string, options: TaskRuntimeFixtureOptions) {

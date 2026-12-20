@@ -3,6 +3,7 @@ export type MailboxClientResponse =
   | { readonly ok: false; readonly error: string };
 
 export interface MailboxClientSocket {
+  setEncoding(encoding: string): unknown;
   setTimeout(ms: number, callback: () => void): unknown;
   on(event: string, listener: (value: never) => void): unknown;
   write(data: string): unknown;
@@ -40,7 +41,7 @@ export function mailboxClientProtocol(args: MailboxClientProtocolInput): Promise
       resolve(value);
     };
     const onData = (chunk: unknown): void => {
-      buffer += String(chunk);
+      buffer += typeof chunk === 'string' ? chunk : String(chunk);
       for (;;) {
         const newline = buffer.indexOf('\n');
         if (newline < 0) return;
@@ -80,6 +81,7 @@ export function mailboxClientProtocol(args: MailboxClientProtocolInput): Promise
       finish({ ok: false, error: 'mailbox_daemon_unavailable' });
       return;
     }
+    socket.setEncoding('utf8');
     socket.setTimeout(timeoutMs, () => finish({ ok: false, error: 'mailbox_client_timeout' }));
     socket.on('error', (error: unknown) => {
       const code = error !== null && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'

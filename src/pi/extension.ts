@@ -617,9 +617,11 @@ function sdkSupportsContextWithSystem(): boolean {
 
 function probeRepoOptIn(cwd: string): { readonly status: 'opted-in'; readonly repoRoot: string } | { readonly status: 'inactive' | 'unknown'; readonly repoRoot: null } {
   try {
+    const gitEnv = withoutRepositorySelectingGitEnv();
+    delete gitEnv[SEAT_MAILBOX_KEY_ENV];
     const root = gitExecFileSync(['-C', cwd, 'rev-parse', '--show-toplevel'], {
       // Exit 128 has both inactive and unknown outcomes, so keep its diagnostics stable.
-      env: { ...withoutRepositorySelectingGitEnv(), LC_ALL: 'C' },
+      env: { ...gitEnv, LC_ALL: 'C' },
       encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3_000,
     }).replace(/\r?\n$/, '');
     if (!isAbsolute(root) || /[\r\n\0]/.test(root)) return { status: 'unknown', repoRoot: null };

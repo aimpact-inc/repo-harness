@@ -10,6 +10,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { ORCHESTRATOR_THREAD_ID } from '../../src/core/board/mailbox';
 import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
+import { mailboxClientRequest } from '../../src/effects/board/mailbox-client';
 import { MAILBOX_BUSY_TIMEOUT_MS, MAILBOX_SCHEMA_VERSION } from '../../src/effects/board/mailbox-store';
 
 const ROOT = resolve(import.meta.dir, '../..');
@@ -468,6 +469,94 @@ describe('mailbox Supervisor daemon', () => {
     for (const key of [supervisor, supervisorAfter, orchestrator.key, oldWorker.key, newWorker.key]) {
       expect(daemon.output).not.toContain(key);
     }
+  });
+
+  test('send refuses an invalid message id and an invalid thread id', async () => {
+    const daemon = makeDaemon();
+    await daemon.start();
+    const paths = mailboxServicePaths(daemon.env);
+    const supervisor = daemon.supervisorKey();
+    const orchestrator = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orchestrator-session',
+    });
+    const worker = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: 'thread', role: 'worker', session_id: 'worker-session',
+    });
+    const invalidId = await rpc(paths.socketPath, orchestrator.key, {
+      op: 'send', message_id: 'bad\nid', recipient: { repository_id: 'repo', thread_id: 'thread', role: 'worker' },
+      purpose: 'coordinate', body: 'body',
+    });
+    expect(invalidId).toMatchObject({ ok: false, error: 'mail_message_id_invalid' });
+    const tooLong = await rpc(paths.socketPath, orchestrator.key, {
+      op: 'send', message_id: 'a'.repeat(129), recipient: { repository_id: 'repo', thread_id: 'thread', role: 'worker' },
+      purpose: 'coordinate', body: 'body',
+    });
+    expect(tooLong).toMatchObject({ ok: false, error: 'mail_message_id_invalid' });
+    const invalidThread = await rpc(paths.socketPath, orchestrator.key, {
+      op: 'send', message_id: 'valid-id_1', recipient: { repository_id: 'repo', thread_id: 'bad\nthread', role: 'worker' },
+      purpose: 'coordinate', body: 'body',
+    });
+    expect(invalidThread).toMatchObject({ ok: false, error: 'mail_thread_id_invalid' });
+    const valid = await rpcOk<MessageRecord>(paths.socketPath, worker.key, {
+      op: 'send', message_id: 'valid-id_1', recipient: { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' },
+      purpose: 'report', body: 'body',
+    });
+    expect(valid.message_id).toBe('valid-id_1');
+  });
+
+  test('list_inbox returns a bounded metadata page without bodies and the cursor of its last delivered row', async () => {
+    const daemon = makeDaemon();
+    await daemon.start();
+    const paths = mailboxServicePaths(daemon.env);
+    const supervisor = daemon.supervisorKey();
+    const orchestrator = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orchestrator-session',
+    });
+    const worker = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: 'thread', role: 'worker', session_id: 'worker-session',
+    });
+    for (const id of ['inbox-a', 'inbox-b', 'inbox-c']) {
+      await rpcOk<MessageRecord>(paths.socketPath, orchestrator.key, {
+        op: 'send', message_id: id, recipient: { repository_id: 'repo', thread_id: 'thread', role: 'worker' },
+        purpose: 'coordinate', body: `body-${id}`,
+      });
+    }
+    const first = await rpcOk<{ messages: Array<{ seq: number; message_id: string } & Record<string, unknown>>; cursor: number; has_more: boolean }>(
+      paths.socketPath, worker.key, { op: 'list_inbox', cursor: 0, limit: 2 },
+    );
+    expect(first.messages.map(message => message.message_id)).toEqual(['inbox-a', 'inbox-b']);
+    expect(first.messages.every(message => !('body' in message))).toBe(true);
+    expect(first.has_more).toBe(true);
+    expect(first.cursor).toBe(first.messages[1]!.seq);
+    const second = await rpcOk<{ messages: Array<{ seq: number; message_id: string } & Record<string, unknown>>; cursor: number; has_more: boolean }>(
+      paths.socketPath, worker.key, { op: 'list_inbox', cursor: first.cursor, limit: 2 },
+    );
+    expect(second.messages.map(message => message.message_id)).toEqual(['inbox-c']);
+    expect(second.has_more).toBe(false);
+    expect(second.cursor).toBe(second.messages[0]!.seq);
+    expect(await rpc(paths.socketPath, worker.key, { op: 'list_inbox', limit: 0 })).toMatchObject({ ok: false, error: 'mail_request_invalid' });
+  });
+
+  test('mailbox client returns a CJK body of about 60 KB unchanged', async () => {
+    const daemon = makeDaemon();
+    await daemon.start();
+    const paths = mailboxServicePaths(daemon.env);
+    const supervisor = daemon.supervisorKey();
+    const orchestrator = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orchestrator-session',
+    });
+    const worker = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: 'thread', role: 'worker', session_id: 'worker-session',
+    });
+    const body = '测试'.repeat(11_000);
+    await rpcOk<MessageRecord>(paths.socketPath, orchestrator.key, {
+      op: 'send', message_id: 'cjk-body', recipient: { repository_id: 'repo', thread_id: 'thread', role: 'worker' },
+      purpose: 'coordinate', body,
+    });
+    const response = mailboxClientRequest(daemon.env, worker.key, { op: 'read', message_id: 'cjk-body' });
+    expect(response.ok).toBe(true);
+    if (!response.ok) throw new Error('read failed');
+    expect((response.result as MessageRecord).body).toBe(body);
   });
 
   test('a repeated message id returns the stored message and another body is refused', async () => {

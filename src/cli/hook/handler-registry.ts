@@ -12,12 +12,13 @@ import type { HookHandlerContext, HookHandlerResult, HookPermission, TypedHookHa
 import type { SessionContextSection } from './session-context-budget';
 import { collectArchitectureNotice } from './hook-protocol';
 import { payloadString, payloadValue } from './hook-input';
-import { isSeatSessionSource, SEAT_ENV, SEAT_MAILBOX_KEY_ENV, seatLaunchModel, seatResetIdentity, type SeatSessionHost } from '../../core/board/seats-dispatch/seat-reset';
+import { isSeatSessionSource, SEAT_ENV, seatLaunchModel, seatResetIdentity, type SeatSessionHost } from '../../core/board/seats-dispatch/seat-reset';
 import { agySeatBrief } from '../../core/board/seats-dispatch/seat-launch';
 import { SEAT_TOOLS, isLaunchSeatId, isWorkerSeat, type SeatTool } from '../../core/board/seats-settings';
 import { recordSeatResetSessionStarted, recordSeatSession } from '../../effects/board/seats-dispatch/seat-reset';
 import { AGY_REVIEW_LAUNCH_ENV, recordAgyReviewSession } from '../../effects/board/agy-review-session';
 import { mailboxClientRequest } from '../../effects/board/mailbox-client';
+import { seatMailboxKey } from '../../effects/seat-mailbox-key';
 
 /**
  * A text handler's result. Successful stdout is the model-facing advisory, so
@@ -43,9 +44,9 @@ function textResult(value: { readonly exitCode: number; readonly stdout: string;
  * diagnostic and leaves the context unchanged. Sessions without the seat env write nothing.
  */
 function seatMailboxDiagnostic(context: HookHandlerContext): string {
-  const key = context.env[SEAT_MAILBOX_KEY_ENV];
+  const key = seatMailboxKey();
   const sessionId = context.identity.sessionId;
-  if (key === undefined || key.length === 0 || sessionId === null) return '';
+  if (key === null || key.length === 0 || sessionId === null) return '';
   const hcAddress = context.env.HC_TERMINAL_ID;
   const result = mailboxClientRequest(context.env, key, {
     op: 'bind_session',

@@ -9,7 +9,6 @@ import { agyProbeEnvOverlay } from '../board/seats-catalog';
 import { readAgyInstallation, runHostProbe } from '../board/host-catalog-reader';
 import { piExecutable } from '../pi-executable';
 import { resolveWindowsPathCommand } from '../process-windows-launcher.mjs';
-import { withoutSeatMailboxKey } from '../../core/board/seats-dispatch/seat-reset';
 
 const PROBE_TIMEOUT_MS = 15_000;
 
@@ -33,7 +32,7 @@ export interface ProbedRuntime {
 }
 
 function sessionEnvironment(overlay?: Readonly<Record<string, string | null | undefined>>): NodeJS.ProcessEnv {
-  const environment: NodeJS.ProcessEnv = { ...withoutSeatMailboxKey(process.env) };
+  const environment: NodeJS.ProcessEnv = { ...process.env };
   for (const [key, value] of Object.entries(overlay ?? {})) {
     if (process.platform === 'win32') {
       for (const name of Object.keys(environment)) {

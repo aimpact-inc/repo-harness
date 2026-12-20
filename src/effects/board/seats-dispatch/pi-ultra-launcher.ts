@@ -5,9 +5,11 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../core/board/google-ai-ultra-models';
 import { SEAT_POOL_REASONS } from '../../../core/board/seats-dispatch/seat-pool';
+import { SEAT_MAILBOX_KEY_ENV } from '../../../core/board/seats-dispatch/seat-reset';
 import { PI_SEAT_BEARER_FILE } from '../../../core/security/seat-sandbox';
 import { shellQuote } from '../../../core/shell-quote';
 import { NATIVE_PI_AGENT_DIR_ENV } from '../../pi-agent-dir';
+import { seatMailboxKey, takeSeatMailboxKey } from '../../seat-mailbox-key';
 import { resolvePiLaunchTarget, resolvePiPathTarget } from '../../pi-executable';
 import { hasInheritedZaiKey, runPiAsync } from '../../pi-host-probe';
 import { repoHarnessHome } from '../../repo-harness-home';
@@ -202,7 +204,8 @@ export async function runPiUltraSeat(plan: PiUltraLaunchPlan, argv: readonly str
     const inner = [...argv.slice(0, piIndex), ...wrapper.sandboxEnv, `PI_CODING_AGENT_DIR=${agent}`,
       `${NATIVE_PI_AGENT_DIR_ENV}=${native}`, pi.command, ...pi.args, ...argv.slice(piIndex + 1)];
     const [command, ...args] = wrapper.wrapArgv(inner);
-    child = startSeat(command!, args, { env: wrapper.env, stdio: 'inherit' });
+    const mailboxKey = seatMailboxKey();
+    child = startSeat(command!, args, { env: mailboxKey === null ? wrapper.env : { ...wrapper.env, [SEAT_MAILBOX_KEY_ENV]: mailboxKey }, stdio: 'inherit' });
     const exit = new Promise<number>((resolve, reject) => {
       child!.once('exit', code => resolve(code ?? 1));
       child!.once('error', () => reject(new Error('pi_ultra_seat_start_failed')));
@@ -243,6 +246,7 @@ export async function runPiUltraSeat(plan: PiUltraLaunchPlan, argv: readonly str
 }
 
 if (import.meta.main) {
+  takeSeatMailboxKey(process.env);
   try {
     process.exitCode = await runPiUltraSeat(JSON.parse(process.argv[2]!) as PiUltraLaunchPlan, process.argv.slice(3));
   } catch (error) {

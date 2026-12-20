@@ -32,6 +32,22 @@ export interface MailboxMessageRecord {
 
 export type MailboxWakeRecordState = MailboxWakeState | 'closed';
 
+export interface MailboxInboxMessageRecord {
+  readonly seq: number;
+  readonly message_id: string;
+  readonly sender_assignment_id: string;
+  readonly recipient: MailboxAssignmentRef;
+  readonly purpose: MailboxPurpose;
+  readonly state: MailboxMessageState;
+  readonly created_at: string;
+}
+
+export interface MailboxInboxPage {
+  readonly messages: readonly MailboxInboxMessageRecord[];
+  readonly cursor: number;
+  readonly has_more: boolean;
+}
+
 export interface MailboxWakeRecord {
   readonly wake_id: string;
   readonly message_id: string;
@@ -106,6 +122,19 @@ interface MessageRow {
   readonly recipient_session_id: string;
   readonly purpose: MailboxPurpose;
   readonly body: string;
+  readonly state: MailboxMessageState;
+  readonly created_at: string;
+}
+
+interface InboxMessageRow {
+  readonly seq: number;
+  readonly message_id: string;
+  readonly sender_assignment_id: string;
+  readonly recipient_repository_id: string;
+  readonly recipient_thread_id: string;
+  readonly recipient_role: MailboxSeatRole;
+  readonly recipient_assignment_id: string;
+  readonly purpose: MailboxPurpose;
   readonly state: MailboxMessageState;
   readonly created_at: string;
 }
@@ -253,6 +282,23 @@ function messageFromRow(row: MessageRow): MailboxMessageRecord {
     recipient_session_id: row.recipient_session_id,
     purpose: row.purpose,
     body: row.body,
+    state: row.state,
+    created_at: row.created_at,
+  };
+}
+
+function inboxMessageFromRow(row: InboxMessageRow): MailboxInboxMessageRecord {
+  return {
+    seq: row.seq,
+    message_id: row.message_id,
+    sender_assignment_id: row.sender_assignment_id,
+    recipient: {
+      repository_id: row.recipient_repository_id,
+      thread_id: row.recipient_thread_id,
+      role: row.recipient_role,
+      assignment_id: row.recipient_assignment_id,
+    },
+    purpose: row.purpose,
     state: row.state,
     created_at: row.created_at,
   };
@@ -590,6 +636,25 @@ export class MailboxStore {
       ? this.db.query<MessageRow, [string, number]>(`${select} ORDER BY seq ASC`).all(assignmentId, cursor)
       : this.db.query<MessageRow, [string, number, MailboxMessageState]>(`${select} AND state = ? ORDER BY seq ASC`).all(assignmentId, cursor, state);
     return rows.map(messageFromRow);
+  }
+
+  listInboxMessages(assignmentId: string, cursor: number, limit: number): MailboxInboxPage {
+    const rows = this.db.query<InboxMessageRow, [string, number, number]>(
+      `SELECT seq, message_id, sender_assignment_id,
+              recipient_repository_id, recipient_thread_id, recipient_role, recipient_assignment_id,
+              purpose, state, created_at
+       FROM messages
+       WHERE recipient_assignment_id = ? AND seq > ? AND state = 'queued'
+       ORDER BY seq ASC LIMIT ?`,
+    ).all(assignmentId, cursor, limit + 1);
+    const hasMore = rows.length > limit;
+    const delivered = rows.slice(0, limit);
+    const last = delivered[delivered.length - 1];
+    return {
+      messages: delivered.map(inboxMessageFromRow),
+      cursor: last === undefined ? cursor : last.seq,
+      has_more: hasMore,
+    };
   }
 
   insertWake(wake: MailboxWakeRecord): MailboxWakeRecord {

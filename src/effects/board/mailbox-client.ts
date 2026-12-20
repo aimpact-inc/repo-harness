@@ -11,7 +11,17 @@ import {
 export type { MailboxClientResponse } from './mailbox-client-protocol';
 
 const CLIENT_TIMEOUT_MS = 3_000;
-const SPAWN_TIMEOUT_MS = 4_000;
+const SPAWN_TIMEOUT_GRACE_MS = 1_000;
+
+export interface MailboxClientOptions {
+  readonly timeoutMs?: number;
+}
+
+export function mailboxClientTimeoutMs(options: MailboxClientOptions = {}): number {
+  const timeoutMs = options.timeoutMs ?? CLIENT_TIMEOUT_MS;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) throw new RangeError('mailbox_client_timeout_invalid');
+  return timeoutMs;
+}
 
 function helperSource(): string {
   return `
@@ -21,10 +31,11 @@ const protocol = (${mailboxClientProtocol.toString()});
 const finish = (value) => { try { fs.writeSync(1, JSON.stringify(value)); } finally { process.exit(0); } };
 let input;
 try { input = JSON.parse(fs.readFileSync(0, 'utf8')); } catch { finish({ ok: false, error: 'mailbox_client_failed' }); }
-if (!input || typeof input.socketPath !== 'string' || typeof input.key !== 'string' || !input.request || typeof input.request !== 'object') {
+if (!input || typeof input.socketPath !== 'string' || typeof input.key !== 'string' || !input.request || typeof input.request !== 'object'
+  || typeof input.timeoutMs !== 'number' || !Number.isSafeInteger(input.timeoutMs) || input.timeoutMs < 1) {
   finish({ ok: false, error: 'mailbox_client_failed' });
 }
-protocol({ socketPath: input.socketPath, key: input.key, request: input.request, timeoutMs: ${CLIENT_TIMEOUT_MS}, net })
+protocol({ socketPath: input.socketPath, key: input.key, request: input.request, timeoutMs: input.timeoutMs, net })
   .then(finish, () => finish({ ok: false, error: 'mailbox_client_failed' }));
 `;
 }
@@ -34,13 +45,13 @@ export function mailboxClientRequestAsync(
   env: NodeJS.ProcessEnv,
   key: string,
   request: Readonly<Record<string, unknown>>,
-  timeoutMs = CLIENT_TIMEOUT_MS,
+  options: MailboxClientOptions = {},
 ): Promise<MailboxClientResponse> {
   return mailboxClientProtocol({
     socketPath: mailboxServicePaths(env).socketPath,
     key,
     request,
-    timeoutMs,
+    timeoutMs: mailboxClientTimeoutMs(options),
     net: net as unknown as MailboxClientTransport,
   });
 }
@@ -50,14 +61,16 @@ export function mailboxClientRequest(
   env: NodeJS.ProcessEnv,
   key: string,
   request: Readonly<Record<string, unknown>>,
+  options: MailboxClientOptions = {},
 ): MailboxClientResponse {
+  const timeoutMs = mailboxClientTimeoutMs(options);
   const childEnv = { ...env };
   delete childEnv[SEAT_MAILBOX_KEY_ENV];
   const result = spawnSync(process.execPath, ['-e', helperSource()], {
     env: childEnv,
-    input: JSON.stringify({ socketPath: mailboxServicePaths(env).socketPath, key, request }),
+    input: JSON.stringify({ socketPath: mailboxServicePaths(env).socketPath, key, request, timeoutMs }),
     encoding: 'utf8',
-    timeout: SPAWN_TIMEOUT_MS,
+    timeout: timeoutMs + SPAWN_TIMEOUT_GRACE_MS,
     maxBuffer: 1024 * 1024,
   });
   if (result.error !== undefined || result.status !== 0) {
