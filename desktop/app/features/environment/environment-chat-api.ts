@@ -1,6 +1,6 @@
 import { batch, signal, type Accessor, type Signal } from "nsh";
 import { OperatorHost } from "repo-harness-native";
-import { SEAT_RUNTIMES, type SeatRuntime } from "@rh/core/board/seats-settings";
+import { SEAT_RUNTIMES, seatHostId } from "@rh/core/board/seats-settings";
 import { t } from "../../i18n";
 import { getJson } from "../../api/client";
 import type { BadgeVariant } from "../../ui";
@@ -97,7 +97,7 @@ export type EnvironmentChatRuntimeChoice =
 
 /**
  * The runtime menu: the runtimes that the chat can restrict to rh tools, then
- * every other runtime that OAR finds on this machine, in OAR's order.
+ * every other runtime that the setup probe finds on this machine, in its order.
  */
 export function environmentChatRuntimes(form: AgentsSettingsForm): readonly EnvironmentChatRuntimeChoice[] {
   const view = form.view();
@@ -114,11 +114,10 @@ export function environmentChatRuntimes(form: AgentsSettingsForm): readonly Envi
   ];
 }
 
-/** The display name of a seat runtime; an unknown id keeps its id. */
+/** The display name of a runtime host id; an unknown id keeps its id. */
 export function runtimeName(id: string): string {
-  return (SEAT_RUNTIMES as readonly string[]).includes(id)
-    ? t(`seats.runtime.${id as SeatRuntime}`)
-    : id;
+  const runtime = SEAT_RUNTIMES.find((seat) => seatHostId(seat) === id);
+  return runtime === undefined ? id : t(`seats.runtime.${runtime}`);
 }
 
 /** The text that Send posts: one line break form, no outer blank space. */

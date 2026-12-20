@@ -1109,6 +1109,7 @@ describe("Environment chat headless UI", () => {
     expect(app.accessibility("id:environment-chat-runtime-claude")?.disabled ?? false).toBe(false);
     expect(app.accessibility("id:environment-chat-runtime-codex")?.disabled).toBe(true);
     expect(app.texts()).toContain(translate("en", "environment.chat.blocked.not_restrictable"));
+    expect(app.texts()).toContain(translate("en", "seats.runtime.agy"));
     await app.press("id:environment-chat-runtime-claude");
     expect(app.shows("id:environment-chat-abort")).toBe(false);
 

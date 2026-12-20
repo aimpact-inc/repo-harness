@@ -11,7 +11,6 @@ export const LOGICAL_MODEL_IDS = [
   'neon',
   'helium',
   'astra',
-  'sol',
   'luna',
   'glm-5.3-flash',
   'glm-5.4',
@@ -135,17 +134,8 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     native: route('codex', ASTRA_MODEL, 'high'),
     'google-ai-ultra': null,
     magpie: route('pi', PI_ASTRA_MODEL, 'high'),
-    // Council is the shared plane. The seat rule also permits Astra on the gatekeeper and worker, and native Astra on the other backend workers.
-    planes: ['council'],
-  }),
-  sol: defineModel({
-    id: 'sol',
-    family: 'openai',
-    account: 'chatgpt',
-    native: route('codex', 'gpt-6.2-sol', 'high'),
-    'google-ai-ultra': null,
-    magpie: route('pi', `${PI_CODEX_MODEL_PREFIX}gpt-6.2-sol`, 'high'),
-    planes: ['deep-reasoner', 'harness-evaluator'],
+    // The seat rule also admits review seats and runtime-specific worker routes.
+    planes: ['council', 'deep-reasoner', 'harness-evaluator'],
   }),
   luna: defineModel({
     id: 'luna',
@@ -217,8 +207,7 @@ export const AGY_HELIUM_VARIANTS: readonly SeatModelEntryV1[] = Object.freeze([
   AGY_HELIUM_ENTRY,
 ]);
 
-const OPENAI_CODEX_TARGET_LABELS: Readonly<Record<'sol' | 'luna' | 'astra', string>> = Object.freeze({
-  sol: 'GPT-6.2 Sol',
+const OPENAI_CODEX_TARGET_LABELS = Object.freeze({
   luna: 'GPT-6 Luna',
   astra: 'GPT-6.3 Astra',
 });
@@ -229,7 +218,7 @@ export interface AgentTargetOverride {
   readonly targetDescription: string;
 }
 
-function codexTargetOverride(id: 'sol' | 'luna', effort: string): AgentTargetOverride {
+function codexTargetOverride(id: keyof typeof OPENAI_CODEX_TARGET_LABELS, effort: string): AgentTargetOverride {
   const native = resolveCatalogRoute(id, 'native');
   if (native === null || native.runtime !== 'codex') throw new Error(`Missing native codex route for ${id}`);
   return Object.freeze({
@@ -244,8 +233,8 @@ function codexTargetOverride(id: 'sol' | 'luna', effort: string): AgentTargetOve
 // the Claude-side family default.
 export const CATALOG_AGENT_TARGET_OVERRIDES: Readonly<Record<string, AgentTargetOverride>> = Object.freeze({
   explorer: codexTargetOverride('luna', 'high'),
-  'deep-reasoner': codexTargetOverride('sol', 'high'),
-  'harness-evaluator': codexTargetOverride('sol', 'medium'),
+  'deep-reasoner': codexTargetOverride('astra', 'high'),
+  'harness-evaluator': codexTargetOverride('astra', 'medium'),
 });
 
 /** Check whether a model ID matches a known logical model entry in the catalog. */
