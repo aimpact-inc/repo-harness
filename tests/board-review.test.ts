@@ -33,6 +33,7 @@ import {
   hasCodexUntrustedProjectOverride,
 } from '../src/core/board/seats-dispatch/codex-seat-startup';
 import { confirmCodexRestrictedFolderStartup } from '../src/effects/board/seats-dispatch/codex-seat-startup';
+import { MailboxDaemon } from './helpers/mailbox-service-fixture';
 
 const SHA = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
@@ -374,6 +375,7 @@ test.skipIf(process.platform === 'win32').each([
   const agy = join(root, 'agy');
   const labelCalls = join(root, 'labels');
   const env = { HOME: root, ZDOTDIR: root, PATH: `${root}:/usr/bin:/bin`, HC_TERMINAL_ID: 't9' };
+  const mailbox = new MailboxDaemon(root);
   writeFileSync(hc, `#!${process.execPath}
 const { appendFileSync } = require('node:fs');
 const [command, json, separator, address, ...pairs] = process.argv.slice(2);
@@ -391,6 +393,7 @@ console.log(JSON.stringify({ address, state: 'live', turn: 0, labels }));
     return { argv: labeledSeatArgv(seat, labels, [agy, '--agent', 'rh-gatekeeper-fallback'], env, 'new'), tab: 'review', runtime: 'agy' };
   } });
   const decisions = plan([pr(1, { writer_family: 'openai' })], page(), [], gatekeeper);
+  await mailbox.start();
   const run = executeReview(decisions, { ...context, gatekeeper, observe: ({ kind }) => events.push(kind) }, p);
   try {
     const placement = await Promise.race([tab.promise, run.then(() => { throw new Error('the review finished without placing a tab'); })]);
@@ -406,7 +409,7 @@ console.log(JSON.stringify({ address, state: 'live', turn: 0, labels }));
     expect(args).toContain(`${AGY_REVIEW_LAUNCH_ENV}=${launchId}`);
     const expected = { pr: 1, seat: 'gatekeeper', head_sha: SHA, tier: 'high', round: 1 } as const;
     expect(parseReviewPacket(packet)).toEqual(expected);
-    const result = spawnSync(shell, args, { env, cwd: root, encoding: 'utf8' });
+    const result = spawnSync(shell, args, { env, cwd: root, encoding: 'utf8', timeout: 30_000 });
     expect(result.status, result.stderr).toBe(bindExit);
     const calls: string[][] = readFileSync(labelCalls, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     expect(calls).toHaveLength(1);
@@ -430,6 +433,7 @@ console.log(JSON.stringify({ address, state: 'live', turn: 0, labels }));
       expect(plan([pr(1)], page(...comments), [], gatekeeper)[0]).toMatchObject({ action: 'start' });
     }
   } finally {
+    await mailbox.stop();
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -1066,6 +1070,7 @@ test.skipIf(process.platform === 'win32')('agy gatekeeper-fallback tab split tar
   const hc = join(root, 'hc');
   const agy = join(root, 'agy');
   const env = { HOME: root, ZDOTDIR: root, PATH: `${root}:/usr/bin:/bin`, HC_TERMINAL_ID: 't9' };
+  const mailbox = new MailboxDaemon(root);
   writeFileSync(hc, `#!${process.execPath}
 const [,,, address, ...pairs] = process.argv.slice(2);
 const labels = Object.fromEntries(pairs.map(pair => [pair.slice(0, pair.indexOf('=')), pair.slice(pair.indexOf('=') + 1)]));
@@ -1090,17 +1095,19 @@ console.log(JSON.stringify({ address, state: 'live', turn: 0, labels }));
       tab: 'PR#1', runtime: 'agy',
     }),
   });
+  await mailbox.start();
   const run = executeReview(plan([pr(1)], page(), [], gatekeeper), { ...context, gatekeeper }, p);
   try {
     const placed = await Promise.race([split.promise, run.then(() => { throw new Error('finished without placing'); })]);
     expect(placed).toMatchObject({ command: 'hc.run', space: 's', tabId: 'tb1', folder: worktree });
     const [shell, ...args] = (placed as Extract<HerdrSeatPlacement, { command: 'hc.run' }>).argv;
     expect(args.join(' ')).not.toContain('cd --');
-    const result = spawnSync(shell, args, { env, cwd: (placed as Extract<HerdrSeatPlacement, { command: 'hc.run' }>).folder, encoding: 'utf8' });
+    const result = spawnSync(shell, args, { env, cwd: (placed as Extract<HerdrSeatPlacement, { command: 'hc.run' }>).folder, encoding: 'utf8', timeout: 30_000 });
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout.trim()).toBe(realpathSync(worktree));
     expect(await run).toMatchObject({ started: [{ pr: 1, seat: 'gatekeeper' }], refused: [] });
   } finally {
+    await mailbox.stop();
     rmSync(root, { recursive: true, force: true });
   }
 });
