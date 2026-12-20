@@ -4,7 +4,7 @@ import { sha256Hex } from '../../evidence/sha256';
 import {
   BbsError, bounded, count, d, epochId, freshness, invalid, list, MAX_EVENTS, MAX_PARENTS, MAX_ROWS, MAX_TAGS,
   operatorId, positive, readParents, readRow, repository, rowKey, timestamp,
-  type BbsEventV1, type BbsJournalV1, type BbsObservationV1, type BbsRowV1,
+  type BbsEventV1, type BbsJournalV1, type BbsObservationV1, type BbsParentV1, type BbsRowV1,
 } from './contract';
 import { normalizeTag } from './tags';
 
@@ -165,21 +165,49 @@ function projectObservation(input: BbsObservationV1, previous: ReadonlyMap<strin
     // An incomplete read cannot close an absent child or offer its old tags as a current candidate.
     projected.set(key, complete && row.parent === parent && row.kind === 'issue' ? { ...row, tag_hashes: null } : row);
   }
-  if (projected.size > MAX_ROWS) throw new BbsError('bbs_limit');
   return projected;
 }
 
-/** One repository journal. The base is the exact state after floor, so any retained cut can be replayed. */
-export function observeBbs(journal: BbsJournalV1, input: BbsObservationV1): BbsJournalV1 {
+export interface BbsRetention {
+  /** Parents with an attached observer in this repository. A stale parent can be active. */
+  readonly activeParents: ReadonlySet<number>;
+  /** An unused epoch. The journal takes it only when a scope retires. */
+  readonly epoch: string;
+}
+
+/** The oldest inactive scopes to remove, or null when the active scopes alone exceed a limit. */
+function retiredScopes(
+  parents: readonly BbsParentV1[], rows: ReadonlyMap<string, BbsRowV1>, protectedParents: ReadonlySet<number>,
+): ReadonlySet<number> | null {
+  const sizes = new Map<number | null, number>();
+  for (const { parent } of rows.values()) sizes.set(parent, (sizes.get(parent) ?? 0) + 1);
+  const retired = new Set<number>();
+  let size = rows.size;
+  const oldest = parents.filter(p => !protectedParents.has(p.parent))
+    .sort((a, b) => compare(a.observed_at ?? '', b.observed_at ?? '') || a.parent - b.parent);
+  for (const { parent } of oldest) {
+    retired.add(parent);
+    size -= sizes.get(parent) ?? 0;
+    if (parents.length - retired.size <= MAX_PARENTS && size <= MAX_ROWS) return retired;
+  }
+  return null;
+}
+
+/**
+ * One repository journal. The base is the exact state after floor, so any retained cut can be replayed.
+ * Without retention, a full journal refuses the observation. With it, a full journal retires inactive scopes.
+ */
+export function observeBbs(journal: BbsJournalV1, input: BbsObservationV1, retention?: BbsRetention): BbsJournalV1 {
   const { board, parent, repository_id } = input;
   if (journal.repository_id !== repository_id || (board === null && input.facts !== null)
     || (board && (board.parent.number !== parent || board.parent.repository !== undefined))) invalid();
   const prior = journal.parents.find(p => p.parent === parent);
   const observed_at = board ? timestamp(board.observed_at) : prior?.observed_at ?? null;
   if (board && (!observed_at || (prior?.observed_at && observed_at < prior.observed_at))) invalid();
-  const parents = bounded([...journal.parents.filter(p => p.parent !== parent), {
+  const parents = [...journal.parents.filter(p => p.parent !== parent), {
     parent: positive(parent), observed_at, freshness: freshness(board ? input.freshness : 'unknown'),
-  }].sort((a, b) => a.parent - b.parent), MAX_PARENTS);
+  }].sort((a, b) => a.parent - b.parent);
+  const operator_repository_id = operatorId(input.operator_repository_id);
   const before = currentRows(journal);
   const after = projectObservation(input, before);
   const changes = [...before.values()].filter(row => !after.has(rowKey(row)));
@@ -189,9 +217,19 @@ export function observeBbs(journal: BbsJournalV1, input: BbsObservationV1): BbsJ
     const key = rowKey(change);
     events.push({ seq: positive(journal.floor + events.length + 1), key, row: after.get(key) ?? null });
   }
-  const floor = journal.floor + Math.max(0, events.length - MAX_EVENTS);
-  const base = floor === journal.floor ? journal.base
-    : [...currentRows({ ...journal, events }, floor).values()].sort(compareRows);
-  return { ...journal, parents, operator_repository_id: operatorId(input.operator_repository_id),
-    floor, base: bounded(base, MAX_ROWS), events: events.slice(floor - journal.floor) };
+  if (parents.length <= MAX_PARENTS && after.size <= MAX_ROWS) {
+    const floor = journal.floor + Math.max(0, events.length - MAX_EVENTS);
+    const base = floor === journal.floor ? journal.base
+      : [...currentRows({ ...journal, events }, floor).values()].sort(compareRows);
+    return { ...journal, parents, operator_repository_id,
+      floor, base: bounded(base, MAX_ROWS), events: events.slice(floor - journal.floor) };
+  }
+  const retired = retention ? retiredScopes(parents, after, new Set([...retention.activeParents, parent])) : null;
+  if (!retention || !retired) throw new BbsError('bbs_limit');
+  const epoch = epochId(retention.epoch);
+  if (epoch === journal.epoch) invalid();
+  // No event can remove a watch, so no earlier cursor can replay a retirement. The new epoch expires them all.
+  return { ...journal, epoch, operator_repository_id, parents: parents.filter(p => !retired.has(p.parent)),
+    floor: journal.floor + events.length, events: [],
+    base: [...after.values()].filter(row => row.parent === null || !retired.has(row.parent)).sort(compareRows) };
 }

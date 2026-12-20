@@ -52,6 +52,12 @@ function sample(issues: readonly number[], overrides: Partial<BbsObservationV1> 
     freshness: 'fresh', counts: null, next_check_at: null, questions: [], facts: complete, ...overrides };
 }
 
+const scope = (parent: number, issues: readonly number[]) => sample(issues, { parent,
+  board: { ...board(issues, parent), observed_at: new Date(Date.parse(now) + parent * 1000).toISOString() } });
+const detach = (journal: BbsJournalV1): BbsJournalV1 => ({ ...journal,
+  parents: journal.parents.map(parent => ({ ...parent, freshness: 'stale' })) });
+const retain = (active: readonly number[]) => ({ activeParents: new Set(active), epoch: 'epoch-2' });
+
 describe('BBS journal and context', () => {
   test('resumes after event 19 across a restart and returns exactly 20 through 26', () => {
     const initial = empty();
@@ -117,6 +123,50 @@ describe('BBS journal and context', () => {
       .toEqual([`${repo}:10000:issue:1`, `${repo}:10000:issue:2`]);
     expect(bbsHome([recovered]).repositories[0]!.open_issues).toBe(1);
   });
+
+  test('retires the oldest inactive parent at the parent limit, never an active stale one', () => {
+    let full = empty();
+    for (const parent of numbers(128)) full = observeBbs(full, scope(parent, [5000 + parent]));
+    full = detach(full);
+    const cursor = bbsContext(full).cursor;
+    const spare = retain(numbers(128));
+    expect(observeBbs(full, scope(128, [5128]), spare)).toEqual(observeBbs(full, scope(128, [5128])));
+    expect(() => observeBbs(full, scope(129, []))).toThrow('bbs_limit');
+    expect(() => observeBbs(full, scope(129, []), spare)).toThrow('bbs_limit');
+    expect(() => observeBbs(full, scope(129, []), { ...retain([]), epoch: full.epoch })).toThrow('bbs_invalid');
+
+    // Parent 1 is the oldest, but its observer is attached. The observed parent needs no entry.
+    const next = observeBbs(full, scope(129, []), retain([1]));
+    expect(restart(next)).toEqual(next);
+    expect(next.parents.map(p => p.parent)).toEqual([1, ...numbers(129).slice(2)]);
+    expect(next.parents[0]!.freshness).toBe('stale');
+    expect(next.base.some(row => row.parent === 2)).toBeFalse();
+    expect(next.base).toContainEqual({ kind: 'issue', repository_id: repo, parent: 3, issue: 5003, tag_hashes: null });
+    expect(() => bbsContext(next, cursor)).toThrow('bbs_cursor_expired');
+
+    const resumed = bbsContext(next).cursor.replace(/\.\d+$/u, '');
+    const again = observeBbs(restart(next), scope(130, []), { ...retain([1]), epoch: 'epoch-3' });
+    expect(again.parents.map(p => p.parent)).toEqual([1, ...numbers(130).slice(3)]);
+    const tail = observeBbs(restart(next), scope(129, [7]), { ...retain([1]), epoch: 'epoch-3' });
+    expect(tail.epoch).toBe('epoch-2');
+    expect(bbsContext(tail, resumed).records.map(record => JSON.parse(record).row.issue)).toEqual([7]);
+  });
+
+  test('retires inactive rows only above the row limit and refuses an observation that cannot fit', () => {
+    const issues = (size: number, first = 10001) => numbers(size).map(number => number + first - 1);
+    const old = detach(observeBbs(empty(), scope(1, issues(4000))));
+    const fits = observeBbs(old, scope(2, issues(4189)), retain([]));
+    expect(bbsContext(fits).cursor).toStartWith(`v1.${repo}.epoch-1.`);
+    expect(fits.parents).toHaveLength(2);
+    expect(() => observeBbs(old, scope(2, issues(4190)))).toThrow('bbs_limit');
+    expect(() => observeBbs(old, scope(2, issues(4190)), retain([1]))).toThrow('bbs_limit');
+    const next = observeBbs(old, scope(2, issues(4190)), retain([]));
+    expect(restart(next)).toEqual(next);
+    expect([next.parents.map(p => p.parent), next.base.length, next.epoch]).toEqual([[2], 4192, 'epoch-2']);
+
+    expect(observeBbs(old, scope(2, issues(8190)), retain([])).base).toHaveLength(8192);
+    expect(() => observeBbs(old, scope(2, issues(8191)), retain([]))).toThrow('bbs_limit');
+  });
 });
 
 describe('BBS views', () => {
@@ -168,6 +218,16 @@ describe('BBS views', () => {
     expect(bbsHome([unavailable]).owner_waits).toHaveLength(2);
     expect(bbsHome([unavailable]).repositories[0]!.owner_waits).toBeNull();
     expect(bbsHome([observeBbs(unavailable, sample([1]))]).owner_waits).toEqual([]);
+  });
+
+  test('takes the next check from fresh parents only and keeps the board data of the others', () => {
+    const old = detach(observeBbs(empty(), sample([1], { next_check_at: now })));
+    expect(bbsHome([old])).toMatchObject({ next_check_at: null, repositories: [{ next_check_at: null, open_issues: 1 }] });
+    const view = bbsHome([observeBbs(old, sample([2], { parent: 12, board: board([2], 12), next_check_at: later }))]);
+    expect(decodeBbsHome(view)).toEqual(view);
+    expect(view).toMatchObject({ next_check_at: later, repositories: [{ next_check_at: later, open_issues: 2, freshness: 'stale' }] });
+    const unknown = observeBbs(old, sample([], { board: null, facts: null, freshness: 'unknown', next_check_at: now }));
+    expect(bbsHome([unknown]).next_check_at).toBeNull();
   });
 
   test('rejects discontinuous, duplicate or cross-scope persistence and undeclared wire fields', () => {
