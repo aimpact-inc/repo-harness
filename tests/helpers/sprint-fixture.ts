@@ -1,14 +1,15 @@
 import { resolveGitCommonDirectory } from '../../src/effects/git/common-directory';
-import { TASK_DIGEST_PATTERN } from '../../src/core/state/coordination-identity';
 import { createHash } from 'crypto';
 import { mkdirSync, existsSync } from 'fs';
 import { join } from 'path';
+
+const FIXTURE_TASK_DIGEST_PATTERN = /^[0-9a-f]{64}$/;
 
 export function coordinationRoot(cwd: string): string {
   return join(resolveGitCommonDirectory(cwd), 'repo-harness/coordination/v1');
 }
 export function leaseDirectory(cwd: string, taskId: string): string {
-  if (!TASK_DIGEST_PATTERN.test(taskId)) throw new Error('invalid fixture task id');
+  if (!FIXTURE_TASK_DIGEST_PATTERN.test(taskId)) throw new Error('invalid fixture task id');
   return join(coordinationRoot(cwd), 'leases', taskId);
 }
 
