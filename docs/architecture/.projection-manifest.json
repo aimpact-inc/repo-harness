@@ -5,7 +5,7 @@
   "layoutVersion": "archcontext.docs-layout/v1",
   "generatedFrom": {"codeFactsProvider":"builtin","codeFactsVersion":"builtin-v4"},
   "semanticBaseline": {
-    "modelDigest": "sha256:7c281f4f3e0dfef2cc8050a2d14555cebe4e1ad012e3c732c9d97221c08dedf2",
+    "modelDigest": "sha256:4841bd5a99b13c6a03246a6bfcf5a14de20c346d886cd0526537511909e8a2ea",
     "capabilities": [
       {
         "capabilityId": "capability.organization.board",
@@ -401,7 +401,7 @@
           "component.operator.primary-cli",
           "component.operator.view-projections"
         ],
-        "semanticFingerprint": "sha256:f912dabf881c4b347bfe78364509d55b080fb711e570254a01cc3e623d31a6c3",
+        "semanticFingerprint": "sha256:895855e718944ebd03a1fa319cb8fd7097a0172e459f763a158bceb18148a84c",
         "flowProofFingerprint": "sha256:acbbbc2a78884fb724c4ea9535c6730bd4c15a7b83279b7e3dfe00a79810edc2",
         "proofStatus": {
           "p1": "proven",
@@ -413,7 +413,7 @@
           "interfaces": "sha256:af63c0d9bf13d4fcad60f1ca34d1e9015d37a150c59b2d7c7008f1f09379972a",
           "lifecycle": "sha256:15b1282634b70a615d7cec41067ceae67cfab13a1a2167432ab435eb3cf8fece",
           "names": "sha256:7cb15fa19ab39c8941531db4b5bfc037222c7f19f2fa66bdc8379c3742a20629",
-          "ownership": "sha256:a9e66480ab607cfb62648cede7394c318a726da4051da9c81b477a6b0105b3c1",
+          "ownership": "sha256:e3486f92eb707d185c93ec0c0af6a4574e354079724e8e2d8432bba3c45ba15f",
           "placement": "sha256:45fa73de885d216e0293dc90a26658f3a5d4278575d183add720ad4fab55728a",
           "relations": "sha256:7164364d61b088fa07c49347b498bb6f9d9610d50356e3c11f03a3bfbed25867",
           "responsibilities": "sha256:4d37e8c83b6c330d4c53047b9128cf71bf46fb9f790b51a1bb6e3b2981bfc4d0",
@@ -764,7 +764,7 @@
     "projection_target.entity.capability-runtime-harness-mcp-sidecar":
       {"type":"entity-summary","scope":{"kind":"entity","id":"capability.runtime-harness.mcp-sidecar","entityKind":"capability"},"path":"docs/architecture/modules/runtime-harness/mcp-sidecar.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:19c98b2337c6f4fddaf7baede00888c6134d4373a54f39c0a41ceb17d8e3d795"},
     "projection_target.entity.capability-runtime-harness-operator":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.runtime-harness.operator","entityKind":"capability"},"path":"docs/architecture/modules/runtime-harness/operator.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:35a6d39b8156362d4c114547461f538239ed050e3e9830493c37e1b05a435845"},
+      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.runtime-harness.operator","entityKind":"capability"},"path":"docs/architecture/modules/runtime-harness/operator.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:3428339e8dd3e66d9ec3d067240ea1f159e7f2685ab49837c218f76936240832"},
     "projection_target.entity.capability-runtime-harness-refactor-program":
       {"type":"entity-summary","scope":{"kind":"entity","id":"capability.runtime-harness.refactor-program","entityKind":"capability"},"path":"docs/architecture/modules/runtime-harness/refactor-program.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:454b194fc61d3cf23d3ced2019d308d7f3785597811365cf62e1f504670f88d6"},
     "projection_target.entity.capability-runtime-harness-task-agent-host":
