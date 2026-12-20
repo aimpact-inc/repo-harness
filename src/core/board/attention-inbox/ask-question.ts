@@ -263,7 +263,7 @@ export function answerQuestionFromCard(
   if (question.boundary !== 'ordinary') {
     throw new AskQuestionError(
       'ask_card_out_of_scope',
-      `question ${question.question_id} requires the owner answer in the worker pane (${question.boundary})`,
+      `question ${question.question_id} requires the owner answer in the orchestrator pane (${question.boundary})`,
     );
   }
   if (question.state === 'answered') return Object.freeze({ outcome: 'already_answered', question });
@@ -338,11 +338,13 @@ export function planAskQuestionRecovery(
     kind: AskQuestionActionKindV1;
     state: MailboxActionState;
   }
-  const actions: MutableAction[] = question.layers.actions.map(action => ({
-    action_id: action.action_id,
-    kind: action.kind,
-    state: action.state,
-  }));
+  const actions: MutableAction[] = question.layers.actions
+    .filter(action => question.void_refusal === null || action.kind !== 'void_request')
+    .map(action => ({
+      action_id: action.action_id,
+      kind: action.kind,
+      state: action.state,
+    }));
   if (question.state === 'answered' && question.void_refusal === null && !actions.some(action => action.kind === 'void_request')) {
     actions.push({ action_id: askQuestionVoidActionId(question.question_id), kind: 'void_request', state: 'pending' });
   }
@@ -350,6 +352,10 @@ export function planAskQuestionRecovery(
   for (const action of actions) {
     if (action.state === 'running') {
       action.state = nextMailboxActionState(action.state, 'unconfirmed') ?? 'outcome_unknown';
+    }
+    if (action.state === 'pending' && observation.message.status === 'unknown'
+      && observation.action_evidence[action.action_id]?.result === 'completed') {
+      action.state = 'completed';
     }
     if (action.state === 'outcome_unknown') {
       const next = evidenceCompleted(observation.action_evidence[action.action_id]);

@@ -511,6 +511,9 @@ export function openAskQuestion(input: OpenAskQuestionInputV1): AskQuestionV1 {
   if (caller.status !== 'ok') {
     throw new AskQuestionError('ask_mailbox_failed', `question thread unavailable: ${caller.error}`);
   }
+  if (caller.repository_id !== input.repository_id) {
+    throw new AskQuestionError('ask_question_invalid', `repository ${input.repository_id} does not match the caller assignment`);
+  }
   const question = withQuestionStore(env, (store) => {
     let questionId = input.question_id;
     if (questionId === undefined) {
@@ -582,9 +585,11 @@ export function answerAskQuestionInPane(input: AnswerAskQuestionInPaneInputV1): 
     }
     return { store: replaceQuestion(store, answered.question), value: answered };
   });
-  const afterClose = input.seat_role === 'orchestrator'
-    ? closeAnsweredQuestion(env, transition.question, input.mailbox)
-    : voidAnsweredQuestion(env, transition.question, input.mailbox);
+  const afterClose = transition.outcome !== 'answered'
+    ? transition.question
+    : input.seat_role === 'orchestrator'
+      ? closeAnsweredQuestion(env, transition.question, input.mailbox)
+      : voidAnsweredQuestion(env, transition.question, input.mailbox);
   const voidAction = afterClose.layers.actions.find(candidate => candidate.kind === 'void_request');
   return Object.freeze({
     outcome: transition.outcome,
@@ -616,7 +621,9 @@ export function answerAskQuestionFromCard(input: AnswerAskQuestionFromCardInputV
     }
     return { store: replaceQuestion(store, answered.question), value: answered };
   });
-  const afterVoid = voidAnsweredQuestion(env, transition.question, input.mailbox);
+  const afterVoid = transition.outcome !== 'answered'
+    ? transition.question
+    : voidAnsweredQuestion(env, transition.question, input.mailbox);
   const voidAction = afterVoid.layers.actions.find(candidate => candidate.kind === 'void_request');
   return Object.freeze({
     outcome: transition.outcome,
@@ -645,6 +652,8 @@ export interface AskQuestionRecoveryOutcomeV1 {
 
 function sameQuestionRevision(left: AskQuestionV1, right: AskQuestionV1): boolean {
   return left.state === right.state
+    && left.thread_id === right.thread_id
+    && left.void_refusal === right.void_refusal
     && left.layers.message.state === right.layers.message.state
     && left.layers.wake.state === right.layers.wake.state
     && left.answer?.source === right.answer?.source
@@ -653,7 +662,7 @@ function sameQuestionRevision(left: AskQuestionV1, right: AskQuestionV1): boolea
     && left.layers.actions.length === right.layers.actions.length
     && left.layers.actions.every((action, index) => {
       const other = right.layers.actions[index];
-      return action.action_id === other?.action_id && action.state === other?.state;
+      return action.action_id === other?.action_id && action.kind === other?.kind && action.state === other?.state;
     });
 }
 
@@ -692,6 +701,7 @@ export function recoverAskQuestions(input: RecoverAskQuestionsInputV1): readonly
   for (const stored of selected) {
     let current = stored;
     let effects: readonly AskQuestionRecoveryEffectV1[] = [];
+    let committed = false;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const latest = readQuestion(env, stored.question_id);
       const message = safeMailboxInspect(input.mailbox, latest);
@@ -704,14 +714,24 @@ export function recoverAskQuestions(input: RecoverAskQuestionsInputV1): readonly
         evidence[action.action_id] = checked ?? defaultActionEvidence(latest, action, message);
       }
       const plan = planAskQuestionRecovery(latest, { message, wake, action_evidence: evidence });
-      const committed = withQuestionStore(env, (store) => {
+      committed = withQuestionStore(env, (store) => {
         const now = findQuestion(store, latest.question_id);
         if (!sameQuestionRevision(now, latest)) return { store, value: false };
         return { store: replaceQuestion(store, plan.question), value: true };
       });
-      current = plan.question;
-      effects = plan.effects;
-      if (committed) break;
+      if (committed) {
+        current = plan.question;
+        effects = plan.effects;
+        break;
+      }
+    }
+    if (!committed) {
+      outcomes.push(Object.freeze({
+        question_id: stored.question_id,
+        applied: Object.freeze([]),
+        question: readQuestion(env, stored.question_id),
+      }));
+      continue;
     }
     const applied: AskQuestionRecoveryEffectV1['kind'][] = [];
     for (const effect of effects) {
