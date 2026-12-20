@@ -29,8 +29,16 @@ function version(name: string, title: string, number: number, html: string): Pag
 const firstHtml = "<!doctype html><html><body>Page source one</body></html>";
 const secondHtml = "<!doctype html><html><body>Page source two</body></html>";
 const otherHtml = "<!doctype html><html><body>Other page source</body></html>";
+const sourceUrl = "https://claude.ai/artifact/SourceTwo_01";
 const first = version("demo", "Demo page", 1, firstHtml);
-const second = version("demo", "Demo page", 2, secondHtml);
+const second: PageVersionV1 = {
+  ...version("demo", "Demo page", 2, secondHtml),
+  claude_artifact: {
+    url: sourceUrl,
+    version: 7,
+    audience: "team",
+  },
+};
 const other = version("other", "Other page", 1, otherHtml);
 
 const repoBFirstHtml = "<!doctype html><html><body>Repo B page one</body></html>";

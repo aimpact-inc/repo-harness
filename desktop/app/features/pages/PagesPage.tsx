@@ -15,6 +15,7 @@ import type {
   OperatorPagesV1,
 } from "@rh/core/operator/pages-read";
 import type { WorkspaceLocation } from "../../api/location";
+import { CopyButton } from "../../components/CommandLine";
 import { t } from "../../i18n";
 import {
   Alert,
@@ -55,11 +56,45 @@ function failureReason(error: unknown): string {
 function PageVersionBody(props: {
   readonly content: Accessor<string | undefined>;
   readonly error: Accessor<string | null>;
+  readonly source: Accessor<OperatorPageVersionV1["page"]["claude_artifact"]>;
   readonly version: number;
 }) {
   return (
     <View testID={`page-version-${props.version}`} class="gap-2">
       <Text class="text-xs text-muted-foreground">{t("pages.sourceNote")}</Text>
+      <If when={props.source()}>
+        {(source) => (
+          <View
+            testID={`page-claude-source-${props.version}`}
+            class="gap-1 rounded-md border border-border bg-muted p-2"
+          >
+            <View class="flex-row flex-wrap items-baseline gap-x-3 gap-y-1">
+              <Text class="text-xs font-medium text-foreground">{t("pages.claudeSource.title")}</Text>
+              <If when={source().version !== undefined}>
+                <Text testID={`page-claude-version-${props.version}`} class="text-xs text-muted-foreground">
+                  {t("pages.claudeSource.version", { version: String(source().version) })}
+                </Text>
+              </If>
+              <If when={source().audience !== undefined}>
+                <Text testID={`page-claude-audience-${props.version}`} class="text-xs text-muted-foreground">
+                  {t("pages.claudeSource.audience", { audience: String(source().audience) })}
+                </Text>
+              </If>
+            </View>
+            <View class="flex-row items-center justify-between gap-2">
+              <View selectable class="min-w-0 flex-1">
+                <Text
+                  testID={`page-claude-url-${props.version}`}
+                  class="font-mono text-xs text-foreground"
+                >
+                  {source().url}
+                </Text>
+              </View>
+              <CopyButton testID={`page-claude-copy-${props.version}`} value={source().url} />
+            </View>
+          </View>
+        )}
+      </If>
       <If
         when={props.content()}
         else={
@@ -216,6 +251,11 @@ export function PagesPage(props: PagesPageProps) {
     return read !== null && read.state === "unavailable" ? read.reason : null;
   });
 
+  const versionSource = computed(() => {
+    const read = currentVersion();
+    return read !== null && read.state === "ok" ? read.value.page.claude_artifact : undefined;
+  });
+
   const artifactVersions = computed<readonly ArtifactVersion[]>(() => {
     const entry = selectedEntry();
     if (entry === null) return [];
@@ -228,6 +268,7 @@ export function PagesPage(props: PagesPageProps) {
         <PageVersionBody
           content={versionHtml}
           error={versionError}
+          source={versionSource}
           version={version.version}
         />
       ),
