@@ -9,6 +9,7 @@ import { startAdvisorTimer } from '../../effects/board/attention-inbox/advisor-t
 import { ingestAdvisorTimerBotEvent } from '../../effects/board/attention-inbox/advisor-timer-events';
 import { ADVISOR_TIMER_START_TIMEOUT_MS, AdvisorTimerError } from '../../effects/board/attention-inbox/advisor-timer-shared';
 import { AttentionWatchError, startAttentionWatch } from '../../effects/board/attention-inbox/attention-watch';
+import { assertAttentionCaller, assertSupervisorLauncher, supervisorEnvironment } from '../../effects/board/supervisor-watch';
 import { evaluateBoardAttention, renderAttentionText } from '../../core/board/attention';
 import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1 } from '../../core/board/attention-inbox/attention-delivery';
 import type { BoardHostPortsV1, BoardReapHostPortsV1 } from '../../core/board/board-contract';
@@ -99,7 +100,8 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
     readonly host: BoardHostPortsV1;
     readonly advisor_plan_fields?: AdvisorPlanCommentFieldsV1;
   }) => Promise<AdvisorPlanPostContextV1> = buildAdvisorPlanPostContext,
-  notify?: OwnerDigestNotify): Command {
+  notify?: OwnerDigestNotify,
+  supervisorHost: BoardReapHostPortsV1 = host): Command {
   const board = declareCommandEnvironment(new Command('board'), 'both', { inherit: false })
     .description('Read a parent issue board, or list the parents and seats of this repository')
     .option('--parent <number>', 'Parent issue number; board review also accepts <owner>/<repo>#<number>')
@@ -116,13 +118,13 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
     })(command.optsWithGlobals<BoardOptions>()));
   const attention = declareCommandEnvironment(board.command('attention'), 'local')
     .description('Run the attention rules on the board of one parent issue (takes the board options --parent and --json)')
-    .option('--watch', 'Stay resident: one board read per window (15 min while a worker seat runs, else 60 min); runs only in the terminal that `attention start` opens')
-    .option('--deliver', 'With --watch: send the findings to the seat terminals with hc send')
+    .option('--watch', 'Attach the labelled terminal opened by attention start to the local Supervisor')
+    .option('--deliver', 'With --watch, deliver findings through the seat mailbox')
     .option('--review', 'With --watch --deliver: start review seats each window and collect finished receipts every 30 seconds')
     .action(async (_options: AttentionOptions, command: Command) => {
       const options = command.optsWithGlobals<AttentionOptions>();
-      if (options.watch === true) return watchAttention(options, host, attentionHost, notify);
       return guarded(async (options: AttentionOptions) => {
+        if (options.watch === true) return watchAttention(options, attentionHost, CLI_ENTRY);
         if (options.deliver === true) throw new AttentionWatchError('--deliver needs --watch');
         if (options.review === true) throw new AttentionWatchError('--review needs --watch');
         const attention = evaluateBoardAttention(await collectBoardAsync({ repo_root: process.cwd(), parent: parentNumber(options), host }));
@@ -130,14 +132,20 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
       })(options);
     });
   attention.command('start')
-    .description('Start the resident watcher (--watch --deliver) of one parent issue in a new hc terminal, unless one is live (takes --parent)')
+    .description('Start the local Supervisor if needed and attach one parent with mailbox delivery in a labelled hc terminal (takes --parent)')
     .option('--review', 'Start the watcher with --review')
-    .action((_options: AttentionOptions, command: Command) => {
+    .action(async (_options: AttentionOptions, command: Command) => {
       try {
         assertBoardWriteSeat(process.env, 'board attention start');
         const options = command.optsWithGlobals<AttentionOptions>();
         const parent = parentNumber(options);
-        const result = startAttentionWatch({ parent, repository_id: readRepositoryId({ repo_root: process.cwd() }), repo_root: process.cwd(), cli: [process.execPath, CLI_ENTRY], host: attentionHost, ...(options.review === true ? { review: true } : {}) });
+        const repo_root = process.cwd();
+        const repository_id = readRepositoryId({ repo_root, env: supervisorEnvironment(process.env) });
+        await assertAttentionCaller(process.env, repository_id);
+        const result = startAttentionWatch({
+          parent, repository_id, repo_root, cli: [process.execPath, '--no-env-file', `--config=${devNull}`, CLI_ENTRY],
+          host: attentionHost, review: options.review,
+        });
         process.stdout.write(`${result.started ? 'Started' : 'Already live:'} the attention watcher of #${parent} in hc terminal ${result.address}.\n`);
       } catch (error) {
         if (error instanceof BoardWriteSeatError) {
@@ -332,11 +340,19 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
       }
     });
   declareCommandEnvironment(board.command('supervisor'), 'local')
-    .description('Run the Supervisor mailbox service in the foreground until SIGINT or SIGTERM')
-    .action(async () => {
+    .description('Run the foreground mailbox Supervisor until SIGINT or SIGTERM. Pass --parent to watch this checkout. Use attention start to attach more parents.')
+    .option('--deliver', 'Deliver findings for --parent through the mailbox and run enabled auto-pilot actions')
+    .option('--review', 'With --parent and --deliver, start reviews and collect finished receipts')
+    .action(async (_options: AttentionOptions, command: Command) => guarded(async (options: AttentionOptions) => {
+      assertSupervisorLauncher(process.env);
+      if (options.parent === undefined && (options.deliver || options.review)) throw new AttentionWatchError('Supervisor watch options need --parent');
+      const initial = options.parent === undefined ? undefined : {
+        parent: parentNumber(options), repo_root: process.cwd(), deliver: options.deliver === true, review: options.review === true,
+      };
       const { runMailboxDaemon } = await import('../../effects/board/mailbox-daemon');
-      await runMailboxDaemon(process.env);
-    });
+      const { supervisorComposition } = await import('./board/supervisor');
+      await runMailboxDaemon(process.env, {}, { initial, compose: supervisorComposition(supervisorHost, attentionHost, notify) });
+    })(command.optsWithGlobals<AttentionOptions>()));
   registerAdvisorSeat(board, host);
   declareCommandEnvironment(board.command('post <kind>'), 'both')
     .description(`Write one protocol comment that the board parses (${BOARD_POST_KINDS.join(', ')}), checked with its parser before it is posted`)

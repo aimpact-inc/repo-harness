@@ -1,6 +1,9 @@
 import { observeMailboxQuestions } from './attention-inbox/ask-recovery';
-import { startMailboxService, type MailboxServiceOptions } from './mailbox-service';
+import type { ExecutionSlotReader } from '../../core/board/seats-dispatch/execution-slots';
+import { startMailboxService, type MailboxServiceOptions, type StartedMailboxService } from './mailbox-service';
 import type { MailboxWakeDispatcherOptions } from './mailbox-wake-dispatcher';
+import { createBoardSupervisor, type SupervisorWatch, type SupervisorWindow } from './supervisor';
+import { admitAttentionWatch, selectSupervisorWatch, supervisorEnvironment, type WatchSelection } from './supervisor-watch';
 
 type WakeDelay = 'mailDebounceMs' | 'heldBackupMs' | 'submittedBackupMs' | 'streamReconnectBaseMs' | 'streamReconnectCapMs';
 const WAKE_DELAYS: ReadonlySet<string> = new Set<WakeDelay>([
@@ -25,13 +28,55 @@ function daemonOptions(argv: readonly string[]): MailboxServiceOptions {
   return { wake: value as Pick<MailboxWakeDispatcherOptions, WakeDelay> };
 }
 
-/** Run the one mailbox service of this home in the foreground until SIGINT or SIGTERM. */
-export async function runMailboxDaemon(env: NodeJS.ProcessEnv, options: MailboxServiceOptions = {}): Promise<void> {
+export interface SupervisorBoardOptions {
+  readonly initial?: WatchSelection;
+  readonly compose: (watch: SupervisorWatch, service: StartedMailboxService, env: NodeJS.ProcessEnv,
+    signal: AbortSignal, slots: ExecutionSlotReader) => SupervisorWindow;
+}
+
+/** The mailbox owns admission. Stop all windows before closing their delivery service. */
+export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxServiceOptions, board?: SupervisorBoardOptions) {
+  const local = supervisorEnvironment(env);
+  const shutdown = new AbortController();
+  const initial = board?.initial === undefined ? undefined : await selectSupervisorWatch(board.initial, local, shutdown.signal);
+  const scheduler = board === undefined ? undefined : createBoardSupervisor(
+    (scope, signal, slots) => board.compose(scope, service, { ...local }, signal, slots),
+  );
+  const service: StartedMailboxService = await startMailboxService(env, {
+    ...options,
+    reconcileDelivery: (delivery, supersede) => observeMailboxQuestions(env, delivery, supersede),
+    watchAttention: scheduler === undefined ? undefined : async (request: Readonly<Record<string, unknown>>, client: AbortSignal, slots: ExecutionSlotReader) => {
+      const signal = AbortSignal.any([shutdown.signal, client]);
+      const scope = await admitAttentionWatch(request, local, signal);
+      await scheduler.watch(scope, signal, slots);
+    },
+  });
   try {
-    const service = await startMailboxService(env, {
-      ...options,
-      reconcileDelivery: (delivery, supersede) => observeMailboxQuestions(env, delivery, supersede),
-    });
+    if (initial !== undefined && scheduler !== undefined) {
+      void scheduler.watch(initial, shutdown.signal, service.readExecutionSlots).catch(error => {
+        process.stderr.write(`${JSON.stringify({ ok: false, error: 'attention_watch_failed', parent: initial.parent,
+          message: error instanceof Error ? error.message : String(error) })}\n`);
+      });
+    }
+  } catch (error) {
+    await service.close();
+    throw error;
+  }
+  return {
+    paths: service.paths,
+    latest: (repositoryId: number, parent: number) => scheduler?.latest(repositoryId, parent) ?? null,
+    async close() {
+      shutdown.abort();
+      await scheduler?.close();
+      await service.close();
+    },
+  };
+}
+
+/** Run the one Supervisor of this home in the foreground until SIGINT or SIGTERM. */
+export async function runMailboxDaemon(env: NodeJS.ProcessEnv, options: MailboxServiceOptions = {}, board?: SupervisorBoardOptions): Promise<void> {
+  try {
+    const service = await startSupervisor(env, options, board);
     let stopping = false;
     const stop = () => {
       if (stopping) return;

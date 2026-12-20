@@ -114,7 +114,7 @@ async function runReview(home: string, args: readonly string[]) {
   const err = spyOn(console, 'error').mockImplementation((value: unknown) => { stderr += `${String(value)}\n`; });
   try {
     process.exitCode = 0;
-    await buildReviewCommand().parseAsync([...args], { from: 'user' });
+    await buildReviewCommand(herdrBoardPorts.boardHostPorts()).parseAsync([...args], { from: 'user' });
     return { status: Number(process.exitCode ?? 0), stdout, stderr };
   } finally {
     homeSpy.mockRestore(); out.mockRestore(); err.mockRestore(); process.exitCode = exitCode;
@@ -773,7 +773,10 @@ async function runCollect(fixture: ReturnType<typeof seatFixture>, agentDir?: st
     foreground: terminal.foregroundArgv === undefined ? null : { pid: 1, name: terminal.name ?? 'pi', argv: terminal.foregroundArgv, cwd: fixture.cwd },
     labels: { 'repo-harness.seat': seat, 'repo-harness.repository': terminal.repository, 'repo-harness.pr': terminal.pr,
       [RH_LABEL.agyReview]: terminal.agyBinding } } as never);
-  const ports = spyOn(herdrBoardPorts, 'boardHostPorts').mockReturnValue({ closeTerminal: (address: string) => { terminal.closed?.push(address); return { status: 'closed' }; } } as never);
+  const ports = spyOn(herdrBoardPorts, 'boardHostPorts').mockReturnValue({
+    seatTerminals: () => ({ status: 'observed', terminals: [] }),
+    closeTerminal: (address: string) => { terminal.closed?.push(address); return { status: 'closed' }; },
+  } as never);
   const previous = process.env.REPO_HARNESS_GH_BIN;
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
   process.env.REPO_HARNESS_GH_BIN = fixture.gh.bin;
@@ -981,10 +984,32 @@ test('watcher receipt reading uses the local launch head and publication still r
     const read = readSeatReceipt(input, agyReviewSource, repositoryId);
     expect(read.receipt.subject_sha).toBe(launchHead);
     expect(fixture.gh.calls()).toEqual([]);
-    expect(() => publishSeatReceipt(input, read)).toThrow(/is not the PR head/);
+    expect(() => publishSeatReceipt(input, read, () => { throw new Error('stale review cannot close a terminal'); })).toThrow(/is not the PR head/);
     expect(fixture.gh.calls().some(args => args.includes('POST'))).toBe(false);
 
     expect(() => readSeatReceipt(input, agyReviewSource, repositoryId)).toThrow('the terminal has no launch prompt for this review seat and PR');
+  } finally {
+    hc.mockRestore();
+    home.mockRestore();
+  }
+});
+
+test('a published PASS keeps its done review seat when the composed close port reports an active slot', () => {
+  const fixture = seatFixture([receiptBlock(publishReceipt({ verdict: 'PASS', findings: [] }))]);
+  const home = spyOn(accountHome, 'osAccountHome').mockReturnValue(fixture.home);
+  const hc = spyOn(herdrCore, 'hcGet').mockReturnValue({
+    address: 't9', name: null, state: 'live', turn: 1, pid: 1, cwd: fixture.cwd, status: { state: 'done' }, reason: null,
+    argv: piLaunchArgv(), foreground: { pid: 1, name: 'pi', argv: PI_FOREGROUND_ARGV, cwd: fixture.cwd },
+    labels: { [RH_LABEL.seat]: 'gatekeeper', [RH_LABEL.pr]: String(PUBLISH_PR), [RH_LABEL.repository]: PUBLISH_REPOSITORY },
+  });
+  const input = { seat: 't9', prNumber: PUBLISH_PR, repoRoot: fixture.root, ghBin: fixture.gh.bin };
+  try {
+    const read = readSeatReceipt(input, agyReviewSource, Number(PUBLISH_REPOSITORY));
+    const result = publishSeatReceipt(input, read, address => {
+      expect(address).toBe('t9');
+      return { status: 'unavailable', reason: 'execution_slot_held' };
+    });
+    expect(result).toMatchObject({ ok: true, seat_close: { outcome: 'kept', reason: 'execution_slot_held' } });
   } finally {
     hc.mockRestore();
     home.mockRestore();
@@ -1778,7 +1803,8 @@ test('two publishers meeting the same receipt concurrently serialize and leave o
   writeFileSync(fixture.receipt, JSON.stringify(receipt));
   fixture.gh.setScenario(publishScenario({ stateful: true, postBarrier: { stage: 'review', arrivedFile, releaseFile } }));
 
-  const env = { ...process.env, REPO_HARNESS_HOME: lockHome, REPO_HARNESS_GH_BIN: fixture.gh.bin };
+  // Manual publication probes for a live collector. Keep this lock fixture off the host's hc.
+  const env = { ...process.env, PATH: fixture.root, REPO_HARNESS_HOME: lockHome, REPO_HARNESS_GH_BIN: fixture.gh.bin };
   const collectModule = join(import.meta.dir, '../../src/effects/review/review-collect.ts');
   const publishModule = join(import.meta.dir, '../../src/effects/review/review-publish.ts');
   const spawnEntry = (script: string) => Bun.spawn([process.execPath, '-e', script], {
@@ -1791,7 +1817,7 @@ test('two publishers meeting the same receipt concurrently serialize and leave o
     import { publishSeatReceipt } from ${JSON.stringify(collectModule)};
     const receipt = JSON.parse(readFileSync(${JSON.stringify(fixture.receipt)}, 'utf8'));
     const terminal = { address: 't9', name: null, state: 'live', turn: 1, pid: 1, status: { state: 'working' }, foreground: null, reason: null, labels: { 'repo-harness.seat': 'gatekeeper' } };
-    console.log(JSON.stringify(publishSeatReceipt({ repoRoot: ${JSON.stringify(fixture.root)}, seat: 't9', prNumber: ${PUBLISH_PR}, ghBin: ${JSON.stringify(fixture.gh.bin)} }, { terminal, seat: 'gatekeeper', reviewSeat: 'gatekeeper', receipt })));
+    console.log(JSON.stringify(publishSeatReceipt({ repoRoot: ${JSON.stringify(fixture.root)}, seat: 't9', prNumber: ${PUBLISH_PR}, ghBin: ${JSON.stringify(fixture.gh.bin)} }, { terminal, seat: 'gatekeeper', reviewSeat: 'gatekeeper', receipt }, () => { throw new Error('working seat'); })));
   `);
   let entryB: ReturnType<typeof spawnEntry> | undefined;
   try {
@@ -1799,6 +1825,7 @@ test('two publishers meeting the same receipt concurrently serialize and leave o
 
     // A short-timeout contender fails closed without posting while the lock is held.
     const previousHome = process.env.REPO_HARNESS_HOME;
+    const list = spyOn(herdrCore, 'hcList').mockReturnValue([]);
     process.env.REPO_HARNESS_HOME = lockHome;
     try {
       expect(() => publishReview({
@@ -1806,6 +1833,7 @@ test('two publishers meeting the same receipt concurrently serialize and leave o
         ghBin: fixture.gh.bin, lockWaitTimeoutMs: 50,
       })).toThrow(/holds the publish lock/);
     } finally {
+      list.mockRestore();
       if (previousHome === undefined) delete process.env.REPO_HARNESS_HOME;
       else process.env.REPO_HARNESS_HOME = previousHome;
     }

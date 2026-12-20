@@ -7,7 +7,8 @@
  */
 
 import { buildStrategyCommand } from './commands/strategy';
-import { takeSeatMailboxKey } from '../effects/seat-mailbox-key';
+import { seatMailboxKey, takeSeatMailboxKey } from '../effects/seat-mailbox-key';
+import { mailboxClientRequest } from '../effects/board/mailbox-client';
 import { CLI_NAME } from '../core/skill-surface/cli-name';
 import { globalRuntimeScope, withRuntimeTransactionLock, type RuntimeTransactionContext } from '../effects/locking/runtime-transaction-lock';
 import { hostConfigPaths } from '../effects/host-config/store';
@@ -502,7 +503,12 @@ export function buildProgram(): Command {
       process.exit(report.summary.fail > 0 ? 1 : 0);
     });
 
-  program.addCommand(buildReviewCommand());
+  const supervisorHost = boardHostPorts();
+  // CLI callers retain their own binding. Only the daemon can use the store directly.
+  const { mailboxExecutionSlotReader, withExecutionSlots } = require('../effects/board/execution-slots') as typeof import('../effects/board/execution-slots');
+  const boardHost = withExecutionSlots(supervisorHost, mailboxExecutionSlotReader(process.env, (request: Readonly<Record<string, unknown>>) =>
+    mailboxClientRequest(process.env, seatMailboxKey() ?? '', request)));
+  program.addCommand(buildReviewCommand(boardHost));
   program.addCommand(buildSetupCommand(CLI_PORTS.doctor));
   program.addCommand(buildUpgradeCommand());
 
@@ -572,18 +578,19 @@ export function buildProgram(): Command {
   }));
   program.addCommand(buildAutopilotCommand());
   program.addCommand(buildOwnerCommand({
-    host: boardHostPorts(),
+    host: boardHost,
     notify: peerRuntimeNotify,
     isNotifyConfigured: peerRuntimeNotify === undefined ? undefined : isOwnerNotifyConfigured,
   }));
   program.addCommand(buildBoardCommand(
-    boardHostPorts(),
+    boardHost,
     attentionHostPorts(),
     advisorTimerHostPorts({ startTimeoutMs: ADVISOR_TIMER_START_TIMEOUT_MS }),
     undefined,
     undefined,
     undefined,
     peerRuntimeNotify,
+    supervisorHost,
   ));
   program.addCommand(buildAskCommand());
   program.addCommand(buildFleetCommand());

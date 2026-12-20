@@ -41,17 +41,15 @@ import {
   type AttentionWindowTick,
   type ReviewWindowNoticeV1,
 } from './attention-window';
-import { BoardCollectError, GhOutputLimitError, runGhAsync, type GhAsyncRunner, type GhCallResult } from '../collect-gh';
+import { BoardCollectError, GhOutputLimitError, runGhAsync, type ConcurrencyLimiter, type GhAsyncRunner, type GhCallResult } from '../collect-gh';
 import { readRestCheckRunRollup } from '../board-snapshot/collect-pull-requests';
 import type { OwnerQuestionDefaultOutcomeV1 } from './owner-question-defaults';
 import type { OwnerDigestNotify } from './owner-inbox';
 import { REVIEW_LOCK_CONTENTION_MESSAGE, withReviewLock, type ReviewLockedBoardInput, type ReviewObserver } from '../acceptance-gate/review';
 
 /**
- * The resident attention watcher (#1509, #3796). It runs in an hc terminal that
- * carries the service label and the repository and parent labels of its
- * board. Each window it reads the board once, runs the attention rules, sends
- * the findings to the seat terminals, waits for a seat transition, check
+ * Each Supervisor window reads the board once, runs the attention rules, sends
+ * the findings to the mailbox, waits for a seat transition, check
  * change or window deadline, and appends findings and send attempts to its log.
  * Recoverable board read errors (`BoardCollectError` except
  * `GhOutputLimitError`, and `BoardSourceError`) back off `1m -> 5m -> 15m`
@@ -177,7 +175,7 @@ interface AttentionReviewTick {
 }
 
 /** Discover seats from hc on every tick. The publisher makes its own live GitHub checks for PASS. */
-export function attentionReviewCollector<T extends ReadReceipt>(repositoryId: number, host: BoardHostPortsV1, receipt: Omit<ReviewCollectPorts<T>, 'terminals'>): (board?: Pick<BoardV1, 'pull_requests'> | null) => AttentionReviewTick {
+export function attentionReviewCollector<T extends ReadReceipt>(repositoryId: number, parent: number, host: BoardHostPortsV1, receipt: Omit<ReviewCollectPorts<T>, 'terminals'>): (board?: Pick<BoardV1, 'pull_requests'> | null) => AttentionReviewTick {
   const handled = new Set<string>();
   return (board) => {
     const observed = host.seatTerminals(String(repositoryId));
@@ -185,8 +183,9 @@ export function attentionReviewCollector<T extends ReadReceipt>(repositoryId: nu
     const orchestrators = live.filter(terminal => terminal.labels.seat === 'orchestrator').map(terminal => terminal.address);
     const lines = collectFinishedReviews({
       ...receipt,
-      terminals: () => live.flatMap(({ address, labels: { seat, pr }, status, status_ms }) =>
+      terminals: () => live.flatMap(({ address, labels: { seat, pr, parent: label }, status, status_ms }) =>
         seat !== undefined && isReviewSeat(seat as SeatId) && pr !== undefined && /^[1-9][0-9]*$/u.test(pr)
+          && label === String(parent)
           ? [{ address, seat, pr: Number(pr), status, status_ms }] : []),
     }, handled, board);
     return { lines, orchestrators };
@@ -261,13 +260,11 @@ interface CollectFailureState {
   readonly notified: boolean;
   readonly finding_logged: boolean;
 }
-const collectFailureStates = new Map<string, CollectFailureState>();
 
 interface A22WindowTracker {
   readonly board: BoardV1;
   readonly probes: ReadonlyMap<string, A22ProbeObservationV1>;
 }
-const a22ProbeTrackers = new Map<string, A22WindowTracker>();
 
 interface DeferredWindowCarry {
   readonly started_ms: number;
@@ -276,7 +273,6 @@ interface DeferredWindowCarry {
   readonly pending_engine_notices: readonly AttentionEngineNoticeV1[];
   readonly suppressed_refusals_by_terminal: ReadonlyMap<string, ReadonlyMap<string, number>>;
 }
-const deferredWindowCarries = new Map<string, DeferredWindowCarry>();
 interface UrgentNotifyDeliveryState {
   readonly complete: boolean;
   readonly sent_channels: readonly NotifyChannel[];
@@ -285,7 +281,21 @@ interface UrgentNotifyDeliveryState {
   readonly channel_targets?: Readonly<Partial<Record<NotifyChannel, string>>>;
   readonly chunk_sequence_sha256?: Readonly<Partial<Record<NotifyChannel, string>>>;
 }
-const notifiedUrgentFindings = new Map<string, Map<string, UrgentNotifyDeliveryState>>();
+
+interface WindowMemory {
+  failure?: CollectFailureState;
+  tracker?: A22WindowTracker;
+  carry?: DeferredWindowCarry;
+  notified?: Map<string, UrgentNotifyDeliveryState>;
+  checks?: ReadonlyMap<string, CheckSample>;
+}
+
+/** A parent carries its observations with its sent slots, including across failed reads. */
+export class AttentionWindowSlots extends Map<string, ReadonlyMap<string, AttentionSentEntryV1>> {
+  constructor(readonly memory: WindowMemory = {}, sent?: AttentionSentV1) {
+    super(sent);
+  }
+}
 
 function repositoryIdFromLogPath(path: string): number | null {
   const match = ATTENTION_LOG_NAME.exec(basename(path));
@@ -340,6 +350,9 @@ export type AttentionWindowReview = (
 
 export interface AttentionWindowInput {
   readonly parent: number;
+  readonly repo_root?: string;
+  /** Serialize the active part of a window in its repository. Never hold the queue during sleep. */
+  readonly schedule?: ConcurrencyLimiter;
   /** Optional numeric GitHub repository id for `hcEvents` subscription; defaults to parsing `log_path`. */
   readonly repository_id?: number;
   readonly deliver: boolean;
@@ -378,22 +391,20 @@ interface CheckSample {
   readonly etag: string | undefined;
   readonly state: string;
 }
-const checkSamples = new WeakMap<BoardV1, ReadonlyMap<string, CheckSample>>();
 
 function requiredCheckTick(
   board: BoardV1,
-  previous: BoardV1 | null | undefined,
+  memory: WindowMemory,
   read: (args: readonly string[]) => Promise<GhCallResult>,
   log: (record: Record<string, unknown>) => void,
 ): AttentionWindowTick | undefined {
   const heads = new Map(board.pull_requests.filter(pr => pr.state === 'open').map(pr => [pr.head_sha, pr.required_check]));
-  if (heads.size === 0) return undefined;
   const samples = new Map<string, CheckSample>();
-  const priorSamples = previous == null ? undefined : checkSamples.get(previous);
-  for (const [head, sample] of priorSamples ?? []) {
+  for (const [head, sample] of memory.checks ?? []) {
     if (heads.has(head)) samples.set(head, sample);
   }
-  checkSamples.set(board, samples);
+  memory.checks = samples;
+  if (heads.size === 0) return undefined;
   return async () => {
     const changed = await Promise.all([...heads].map(async ([head, required]) => {
       const prior = samples.get(head);
@@ -440,7 +451,7 @@ async function handleRecoverableCollectError(
   error: unknown,
   input: AttentionWindowInput,
   repositoryId: number | null,
-  prior: AttentionSentV1,
+  prior: AttentionWindowSlots,
   now: () => Date,
   sleep: (ms: number) => Promise<void>,
   log: (record: Record<string, unknown>) => void,
@@ -448,7 +459,7 @@ async function handleRecoverableCollectError(
 ): Promise<AttentionSentV1> {
   if (!isRecoverableCollectError(error)) throw error;
   const message = error.message.slice(0, 300);
-  const prevFailure = collectFailureStates.get(input.log_path);
+  const prevFailure = prior.memory.failure;
   const failures = (prevFailure?.failures ?? 0) + 1;
   const alreadyNotified = prevFailure?.notified ?? false;
   let findingLogged = prevFailure?.finding_logged ?? false;
@@ -515,8 +526,8 @@ async function handleRecoverableCollectError(
       }
     }
   }
-  collectFailureStates.set(input.log_path, { failures, notified, finding_logged: findingLogged });
-  await sleepThroughWindow(now().getTime() + backoffMs, now, sleep, REVIEW_COLLECT_TICK_MS, reviewTick);
+  prior.memory.failure = { failures, notified, finding_logged: findingLogged };
+  await sleepThroughWindow(now().getTime() + backoffMs, now, sleep, REVIEW_COLLECT_TICK_MS, reviewTick, input.signal);
   return prior;
 }
 
@@ -528,12 +539,14 @@ async function handleRecoverableCollectError(
 async function collectWindowBoardAndReview(
   input: AttentionWindowInput,
   repositoryId: number | null,
+  memory: WindowMemory,
   env: NodeJS.ProcessEnv,
   log: (record: Record<string, unknown>) => void,
 ): Promise<{ readonly board: BoardV1; readonly review_notices: ReviewWindowNoticeV1[] } | { readonly collect_error: unknown }> {
   const collectOnce = async (): Promise<BoardV1> => {
     const collected = await input.collect();
-    collectFailureStates.delete(input.log_path);
+    input.signal?.throwIfAborted();
+    memory.failure = undefined;
     return collected;
   };
   if (input.review === undefined) {
@@ -589,19 +602,21 @@ async function runAttentionTick(
   input: AttentionWindowInput,
   repositoryId: number | null,
   started: Date,
-  prior: AttentionSentV1,
+  prior: AttentionWindowSlots,
   log: (record: Record<string, unknown>) => void,
 ) {
-  const collected = await collectWindowBoardAndReview(input, repositoryId, input.env ?? process.env, log);
+  const { memory } = prior;
+  const collected = await collectWindowBoardAndReview(input, repositoryId, memory, input.env ?? process.env, log);
   if ('collect_error' in collected) return collected;
   const { board } = collected;
   const previous = input.previous ?? null;
   const checkTick = input.check_gh === undefined && input.sleep !== undefined ? undefined : requiredCheckTick(
-    board, previous, args => runGhAsync({ repo_root: process.cwd(), gh_runner: input.check_gh }, args), log,
+    board, memory, args => runGhAsync({ repo_root: input.repo_root ?? process.cwd(), env: input.env, gh_runner: input.check_gh }, args), log,
   );
   const quota = await input.observe_quota?.(board);
+  input.signal?.throwIfAborted();
   const previousObserved = previous !== null && previous.seat_liveness.status === 'observed';
-  const tracker = previousObserved ? a22ProbeTrackers.get(input.log_path) : undefined;
+  const tracker = previousObserved ? memory.tracker : undefined;
   const trackerMatchesPrevious = tracker !== undefined && previous !== null
     && (tracker.board === previous
       || (tracker.board.observed_at === previous.observed_at && tracker.board.seat_liveness === previous.seat_liveness));
@@ -612,7 +627,7 @@ async function runAttentionTick(
     seat_quota_resets_at: quota?.resets,
     a22_probes: priorA22,
   });
-  a22ProbeTrackers.set(input.log_path, { board, probes: advanceA22ProbeObservations(priorA22 ?? new Map(), board) });
+  memory.tracker = { board, probes: advanceA22ProbeObservations(priorA22 ?? new Map(), board) };
   const engine = input.deliver && board.autopilot !== undefined && input.run_engine !== undefined
     ? await input.run_engine(board, attention, started)
     : null;
@@ -624,11 +639,8 @@ async function runAttentionTick(
 }
 
 /**
- * One window. A blocked terminal gets `hc wait` up to the window end. When the
- * wait ends with the terminal still blocked, the watcher reads its status
- * again at the window end: still blocked is `skipped_blocked` (hc refuses to
- * send to it), any other status gets the send then. So the skip never comes
- * before the window end, whatever `hc wait` returns for a blocked terminal.
+ * A seat transition wakes the Supervisor for a fresh board. At the deadline,
+ * recheck each blocked terminal before sending deferred notices.
  *
  * Returns the `sent` slots for the next window: of each slot, the
  * `{ count, last_sent_ms }` entries of this window's open findings that it
@@ -640,17 +652,23 @@ async function runAttentionTick(
  */
 export async function runAttentionWindow(input: AttentionWindowInput): Promise<AttentionSentV1> {
   const now = input.now ?? (() => new Date());
-  const sleep = input.sleep ?? sleepFor;
+  const sleep = input.sleep ?? (ms => sleepFor(ms, input.signal));
   const repositoryId = input.repository_id ?? repositoryIdFromLogPath(input.log_path);
-  const prior = input.sent ?? new Map<string, ReadonlyMap<string, AttentionSentEntryV1>>();
+  const prior = input.sent instanceof AttentionWindowSlots ? input.sent : new AttentionWindowSlots({}, input.sent);
+  const { memory } = prior;
   const started = now();
   const window = started.toISOString();
   const log = (record: Record<string, unknown>) => appendAttentionLog(input.log_path, { at: now().toISOString(), window, parent: input.parent, ...record } as AttentionLogRecordV1);
   const readReviews = input.review_collect;
   let observedBoard: Pick<BoardV1, 'pull_requests'> | null = input.previous ?? null;
   const reviewTick = readReviews === undefined ? undefined : () => notifyReviewReceipts(input, readReviews(observedBoard), log);
-  reviewTick?.();
-  const tick = await runAttentionTick(input, repositoryId, started, prior, log);
+  const run = () => {
+    input.signal?.throwIfAborted();
+    reviewTick?.();
+    return runAttentionTick(input, repositoryId, started, prior, log);
+  };
+  const tick = await (input.schedule === undefined ? run() : input.schedule(run));
+  if (input.signal?.aborted) return prior;
   if ('collect_error' in tick) {
     return handleRecoverableCollectError(tick.collect_error, input, repositoryId, prior, now, sleep, log, reviewTick);
   }
@@ -664,7 +682,7 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
   };
   const open = new Set(deliverableAttention.findings.map(attentionFindingKey));
   // A slot that keeps no open key leaves the map: a watcher that runs for days keeps no empty slot for each terminal.
-  const next = new Map<string, Map<string, AttentionSentEntryV1>>();
+  const next = new AttentionWindowSlots(memory);
   for (const [slot, entries] of prior) {
     const held = [...entries].filter(([key]) => open.has(attentionBaseFindingKey(key)));
     if (held.length > 0) next.set(slot, new Map(held));
@@ -672,7 +690,7 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
   for (const finding of attention.findings) log({ kind: 'finding', rule: finding.rule, route: finding.route, message: finding.message });
   for (const act of engine?.acts ?? []) log({ kind: 'engine', act });
   if (input.deliver && input.notify !== undefined) {
-    const priorNotified = notifiedUrgentFindings.get(input.log_path) ?? new Map<string, UrgentNotifyDeliveryState>();
+    const priorNotified = memory.notified ?? new Map<string, UrgentNotifyDeliveryState>();
     const retainedNotified = new Map<string, UrgentNotifyDeliveryState>();
     for (const [key, state] of priorNotified) {
       if (open.has(key)) retainedNotified.set(key, state);
@@ -735,16 +753,16 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
         // Urgent notify delivery is best-effort and never aborts the attention watcher loop.
       }
     }
-    if (retainedNotified.size > 0) notifiedUrgentFindings.set(input.log_path, retainedNotified);
-    else notifiedUrgentFindings.delete(input.log_path);
+    memory.notified = retainedNotified;
   }
   const nowMs = started.getTime();
+  if (input.signal?.aborted) return prior;
   if (input.deliver && board.autopilot !== undefined && input.run_owner_question_defaults !== undefined) {
     for (const outcome of input.run_owner_question_defaults(board, window)) {
       log({ kind: 'owner_question_default', outcome });
     }
   }
-  const rawCarry = deferredWindowCarries.get(input.log_path);
+  const rawCarry = memory.carry;
   const carry = rawCarry !== undefined && nowMs >= rawCarry.started_ms ? rawCarry : undefined;
   const liveOrchestrators = liveSeatTerminals(board, 'orchestrator');
   const reviewNoticesByTerminal = new Map<string, readonly ReviewWindowNoticeV1[]>();
@@ -800,7 +818,7 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
     ? Math.min(naturalEnd, carry.deadline_ms)
     : naturalEnd;
   if (!input.deliver) {
-    deferredWindowCarries.delete(input.log_path);
+    memory.carry = undefined;
     const wake = await waitForAttentionWindow({
       repositoryId,
       end,
@@ -859,26 +877,26 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
       || deliveryResult.pending_review_by_terminal.size > 0
       || remainingEngineNotices.length > 0
       || nextSuppressed.size > 0) {
-      deferredWindowCarries.set(input.log_path, {
+      memory.carry = {
         started_ms: carry?.started_ms ?? nowMs,
         deadline_ms: deliveryResult.deferred_pending ? end : null,
         pending_review_by_terminal: deliveryResult.pending_review_by_terminal,
         pending_engine_notices: remainingEngineNotices,
         suppressed_refusals_by_terminal: nextSuppressed,
-      });
+      };
     } else {
-      deferredWindowCarries.delete(input.log_path);
+      memory.carry = undefined;
     }
   } else if (remainingEngineNotices.length > 0) {
-    deferredWindowCarries.set(input.log_path, {
+    memory.carry = {
       started_ms: carry?.started_ms ?? nowMs,
       deadline_ms: null,
       pending_review_by_terminal: new Map(),
       pending_engine_notices: remainingEngineNotices,
       suppressed_refusals_by_terminal: new Map(),
-    });
+    };
   } else {
-    deferredWindowCarries.delete(input.log_path);
+    memory.carry = undefined;
   }
   return next;
 }

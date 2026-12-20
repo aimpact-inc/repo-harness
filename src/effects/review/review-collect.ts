@@ -1,6 +1,6 @@
 import { closeSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from 'fs';
 import { basename, join, resolve } from 'path';
-import { boardHostPorts } from '../terminal/herdr-board-ports';
+import type { BoardHostPortsV1 } from '../../core/board/board-contract';
 import { hcGet, HerdrCoreError, type HcTerminal } from '../terminal/herdr-core';
 import { RH_LABEL } from '../terminal/herdr-labels';
 import { hcStatusClass } from '../../core/board/seats-dispatch/desk';
@@ -93,14 +93,14 @@ function packetFor(text: string, pr: number, seat: string): CollectPacket | null
  * Launches for different heads can share a worktree and labels. The packet in the launch argv
  * must name this seat, this pull request and the head of the published receipt.
  */
-function closeReviewSeat(terminal: HcTerminal, seat: string, pr: number, head: string): ReviewSeatCloseV1 {
+function closeReviewSeat(terminal: HcTerminal, seat: string, pr: number, head: string, closeTerminal: BoardHostPortsV1['closeTerminal']): ReviewSeatCloseV1 {
   if (!isReviewSeat(seat as SeatId)) return { outcome: 'kept', reason: 'not_review_seat' };
   if (terminal.labels[RH_LABEL.pr] !== String(pr)) return { outcome: 'kept', reason: 'other_pr' };
   if (terminal.address === process.env.HC_TERMINAL_ID) return { outcome: 'kept', reason: 'caller_terminal' };
   const status = hcStatusClass(terminal.status?.state ?? null);
   if (status !== 'done' && status !== 'idle') return { outcome: 'kept', reason: 'seat_not_done' };
   if (!terminal.argv?.some(text => packetFor(text, pr, seat)?.head_sha === head)) return { outcome: 'kept', reason: 'launch_unbound' };
-  const closed = boardHostPorts().closeTerminal(terminal.address);
+  const closed = closeTerminal(terminal.address);
   return closed.status === 'closed' ? { outcome: 'closed' } : { outcome: 'kept', reason: closed.reason };
 }
 
@@ -428,12 +428,19 @@ function requirePacketHead(packet: ReviewPacketBinding, liveHead: string | undef
 }
 
 /** Publish a bound receipt and close its seat after publication succeeds. */
-export function publishSeatReceipt(input: ReviewCollectInput, read: SeatReceipt): ReviewCollectResult {
+export function publishSeatReceipt(input: ReviewCollectInput, read: SeatReceipt, closeTerminal: BoardHostPortsV1['closeTerminal']): ReviewCollectResult {
   const { terminal, seat, reviewSeat, receipt, profile, reviewer_model } = read;
   const published = publishReceipt({ ...input, seat: reviewSeat }, receipt, profile);
-  return { ...published, seat_close: closeReviewSeat(terminal, seat, input.prNumber, receipt.subject_sha), reviewer_model };
+  return { ...published, seat_close: closeReviewSeat(terminal, seat, input.prNumber, receipt.subject_sha, closeTerminal), reviewer_model };
 }
 
-export function collectReview(input: ReviewCollectInput, agy: AgyReviewSource): ReviewCollectResult {
-  return publishSeatReceipt(input, readSeatReceipt(input, agy));
+export function collectReview(input: ReviewCollectInput, agy: AgyReviewSource, host: BoardHostPortsV1): ReviewCollectResult {
+  const read = readSeatReceipt(input, agy);
+  return publishSeatReceipt(input, read, address => {
+    // Manual collection starts from a terminal address. Bind it to the same
+    // repository listing the slot-aware close port uses before killing.
+    const repository = read.terminal.labels[RH_LABEL.repository];
+    if (repository !== undefined) host.seatTerminals(repository);
+    return host.closeTerminal(address);
+  });
 }

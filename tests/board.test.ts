@@ -9,8 +9,16 @@ import { A12_NO_PR_MS, STALLED_WORKING_MS } from '../src/core/board/attention-co
 import { ADVISOR_WAKES_PER_DAY, MAX_SENDS_PER_FINDING, RENUDGE_INTERVAL_MS, WINDOW_WITH_WORKERS_MS, WINDOW_WITHOUT_WORKERS_MS, attentionEscalationKey, attentionFindingKey, planAttentionDeliveries, type AttentionHostPortsV1, type AttentionSentV1 } from '../src/core/board/attention-inbox/attention-delivery';
 import { planAttentionEngineTick, renderEngineMergeIntegrationStatus } from '../src/core/board/attention-inbox/attention-engine';
 import { ENGINE_DUE_MERGE_RETRY_WAKE_MS, ENGINE_MERGE_REFUSAL_RETRY_MS, createAttentionEngineRunner, type AttentionEnginePortsV1 } from '../src/effects/board/attention-inbox/attention-engine';
-import { REVIEW_COLLECT_TICK_MS, WATCHER_COLLECT_BACKOFF_MS, attentionLogPath, attentionQuotaWatcher, attentionWatchDoctorCheck, collectFinishedReviews, runAttentionWindow, serviceTerminalRepository, startAttentionWatch, type ReviewCollectPorts } from '../src/effects/board/attention-inbox/attention-watch';
+import {
+  REVIEW_COLLECT_TICK_MS, WATCHER_COLLECT_BACKOFF_MS, AttentionWatchError, AttentionWindowSlots, attentionLogPath,
+  attentionQuotaWatcher, attentionReviewCollector, attentionWatchDoctorCheck, collectFinishedReviews,
+  runAttentionWindow, serviceTerminalRepository, startAttentionWatch, type ReviewCollectPorts,
+} from '../src/effects/board/attention-inbox/attention-watch';
 import { sleepUntilHcEventOrDeadline } from '../src/effects/board/attention-inbox/attention-window';
+import { startSupervisor } from '../src/effects/board/mailbox-daemon';
+import { createBoardSupervisor } from '../src/effects/board/supervisor';
+import { admitAttentionWatch } from '../src/effects/board/supervisor-watch';
+import { registerRepoHarnessRepo } from '../src/effects/repo-registry';
 import { childPidsDigest } from '../src/effects/board/board-snapshot/collect-seat-observations';
 import { recordSeatSession } from '../src/effects/board/seats-dispatch/seat-reset-store';
 import { advisorTimerDoctorCheck } from '../src/effects/board/attention-inbox/advisor-timer';
@@ -5228,7 +5236,7 @@ test('watch window backs off 1m -> 5m -> 15m on recoverable collect/source error
     },
   };
   const input = {
-    parent: 1474, deliver: true, log_path: logPath, host: hc.host, previous: previousWithOrch, now: () => REPLAY_NOW,
+    parent: 1474, deliver: true, log_path: logPath, host: hc.host, previous: previousWithOrch, sent: new AttentionWindowSlots(), now: () => REPLAY_NOW,
     sleep: async (ms: number) => { delays.push(ms); },
     collect: () => {
       if (reads++ === 0) readGhJson({ repo_root: hc.root, gh_runner: () => ({ status: 1, stdout: '', stderr: longMessage }) }, ['api', 'graphql']);
@@ -5341,32 +5349,35 @@ test('collect-error alert resolves live stage seats before previous board, falls
     // 1. Stale previous has orchestrator t1; live seats closed t1 and kept advisor t9 -> alerts live t9, never closed t1.
     const sent1: string[] = [];
     const log1 = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: join(root, 'case1') });
+    const slots1 = new AttentionWindowSlots();
     const prevBoth: BoardV1 = { ...baseBoard, execution: { status: 'observed', terminals: [makeBoardSeat('t1', 'orchestrator'), makeBoardSeat('t9', 'advisor')] } };
     const host1 = makeMockHost(
       (terminal) => { sent1.push(terminal); return { status: 'sent' }; },
       () => ({ status: 'observed', terminals: [makeLiveSeat('t9', 'advisor')] }),
     );
     for (let i = 0; i < 4; i++) {
-      await runAttentionWindow({ parent: 1474, deliver: true, log_path: log1, previous: prevBoth, host: host1, collect: failSource, now: () => REPLAY_NOW, sleep: async () => {} });
+      await runAttentionWindow({ parent: 1474, deliver: true, log_path: log1, sent: slots1, previous: prevBoth, host: host1, collect: failSource, now: () => REPLAY_NOW, sleep: async () => {} });
     }
     expect(sent1).toEqual(['t9']);
 
     // 2. Stale previous has t1 (orchestrator) or only t9 (advisor), while live seats have restarted orchestrator t2 -> sends to live t2, not stale t1/t9.
     const sent2: string[] = [];
     const log2 = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: join(root, 'case2') });
+    const slots2 = new AttentionWindowSlots();
     const prevAdvisorOnly: BoardV1 = { ...baseBoard, execution: { status: 'observed', terminals: [makeBoardSeat('t9', 'advisor')] } };
     const host2 = makeMockHost(
       (terminal) => { sent2.push(terminal); return { status: 'sent' }; },
       () => ({ status: 'observed', terminals: [makeLiveSeat('t2', 'orchestrator'), makeLiveSeat('t9', 'advisor')] }),
     );
     for (let i = 0; i < 4; i++) {
-      await runAttentionWindow({ parent: 1474, deliver: true, log_path: log2, previous: prevAdvisorOnly, host: host2, collect: failSource, now: () => REPLAY_NOW, sleep: async () => {} });
+      await runAttentionWindow({ parent: 1474, deliver: true, log_path: log2, sent: slots2, previous: prevAdvisorOnly, host: host2, collect: failSource, now: () => REPLAY_NOW, sleep: async () => {} });
     }
     expect(sent2).toEqual(['t2']);
 
     // 3. Live orchestrator t1 refuses send (blocked) while live advisor t9 accepts -> tries t1 then falls back to t9 and stops spamming.
     const attempts3: string[] = [];
     const log3 = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: join(root, 'case3') });
+    const slots3 = new AttentionWindowSlots();
     const host3 = makeMockHost(
       (terminal) => {
         attempts3.push(terminal);
@@ -5377,7 +5388,7 @@ test('collect-error alert resolves live stage seats before previous board, falls
       () => ({ status: 'observed', terminals: [makeLiveSeat('t1', 'orchestrator'), makeLiveSeat('t9', 'advisor')] }),
     );
     for (let i = 0; i < 4; i++) {
-      await runAttentionWindow({ parent: 1474, deliver: true, log_path: log3, previous: prevBoth, host: host3, collect: failSource, now: () => REPLAY_NOW, sleep: async () => {} });
+      await runAttentionWindow({ parent: 1474, deliver: true, log_path: log3, sent: slots3, previous: prevBoth, host: host3, collect: failSource, now: () => REPLAY_NOW, sleep: async () => {} });
     }
     expect(attempts3).toEqual(['t1', 't9']);
     const log3Records = readFileSync(log3, 'utf8').trim().split('\n').map(line => JSON.parse(line));
@@ -5386,6 +5397,7 @@ test('collect-error alert resolves live stage seats before previous board, falls
     // 4. Attempt 3 has no live target, attempt 4 send fails on t2, attempt 5 succeeds on t2 -> retries until one send succeeds, attempt 6 stays silent, recovery re-arms.
     const attempts4: string[] = [];
     const log4 = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: join(root, 'case4') });
+    const slots4 = new AttentionWindowSlots();
     let liveSeats4: BoardSeatTerminalReadV1[] = [];
     let allowSend4 = false;
     const host4 = makeMockHost(
@@ -5396,7 +5408,7 @@ test('collect-error alert resolves live stage seats before previous board, falls
       () => ({ status: 'observed', terminals: liveSeats4 }),
     );
     const run4 = (collect: () => BoardV1) => runAttentionWindow({
-      parent: 1474, deliver: true, log_path: log4, previous: prevBoth, host: host4, collect, now: () => REPLAY_NOW, sleep: async () => {},
+      parent: 1474, deliver: true, log_path: log4, sent: slots4, previous: prevBoth, host: host4, collect, now: () => REPLAY_NOW, sleep: async () => {},
     });
     await run4(failSource); // 1
     await run4(failSource); // 2
@@ -5419,12 +5431,13 @@ test('collect-error alert resolves live stage seats before previous board, falls
     // 5. When live lookup is unavailable, falls back to previous board stage seats.
     const attempts5: string[] = [];
     const log5 = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: join(root, 'case5') });
+    const slots5 = new AttentionWindowSlots();
     const host5 = makeMockHost(
       (terminal) => { attempts5.push(terminal); return { status: 'sent' }; },
       () => ({ status: 'unavailable', reason: 'hc_unavailable' }),
     );
     for (let i = 0; i < 3; i++) {
-      await runAttentionWindow({ parent: 1474, deliver: true, log_path: log5, previous: prevBoth, host: host5, collect: failSource, now: () => REPLAY_NOW, sleep: async () => {} });
+      await runAttentionWindow({ parent: 1474, deliver: true, log_path: log5, sent: slots5, previous: prevBoth, host: host5, collect: failSource, now: () => REPLAY_NOW, sleep: async () => {} });
     }
     expect(attempts5).toEqual(['t1']);
   } finally { stderr.mockRestore(); }
@@ -5987,6 +6000,146 @@ test('review notices carry per destination terminal across event wakes and suppr
     [4, '[rh-attention] #1474 P3 review: PR #1495 started on gatekeeper: https://github.com/aimpact-inc/repo-harness/pull/1495#issuecomment-2'],
     [16, '[rh-attention] #1474 P3 review: PR #1494 refused: no local worktree'],
   ]);
+});
+
+test('Supervisor schedules active parents independently and refuses a board from another parent before review or delivery', async () => {
+  const base = replay({ autopilot: { low_tier_skip: true } });
+  const hc = watchHc();
+  const env = { REPO_HARNESS_HOME: hc.root };
+  const calls: string[] = [];
+  const wakes = new Map<string, (item: HcStreamItem) => void>();
+  const supervisor = createBoardSupervisor(({ repositoryId, parent, review }) => {
+    const key = `${repositoryId}/${parent}`;
+    const log_path = attentionLogPath(repositoryId, parent, env);
+    return {
+      host: { ...hc.host, send: () => ({ status: 'sent' }) }, env, log_path,
+      collect: () => {
+        calls.push(`read ${key}`);
+        return {
+          ...base, repository: `example/r${repositoryId}`, parent: { ...base.parent, number: parent === 3 ? 1 : parent },
+          autopilot: parent === 2 ? undefined : base.autopilot, execution: { status: 'observed', terminals: [] } as const,
+        };
+      },
+      review: review ? async (_observe, locked) => {
+        locked.lock.assertOwned();
+        calls.push(`review ${key} ${locked.board.parent.number}`);
+      } : undefined,
+      run_engine: async () => {
+        calls.push(`engine ${key}`);
+        return { acts: [], notices: [], suppressed_finding_keys: new Set<string>() };
+      },
+      subscribe_events: (_labels, onItem) => {
+        wakes.set(key, onItem);
+        let finish!: () => void;
+        const done = new Promise<void>(resolve => { finish = resolve; });
+        return { close: () => { wakes.delete(key); finish(); }, done };
+      },
+    };
+  });
+  const first = new AbortController();
+  const other = new AbortController();
+  const watch = (repositoryId: number, parent: number, deliver: boolean, review: boolean, client = other) =>
+    supervisor.watch({ repositoryId, repoRoot: `/repo-${repositoryId}`, parent, deliver, review }, client.signal,
+      () => ({ status: 'observed', slots: [] }));
+  try {
+    const a = watch(10, 1, true, true, first);
+    const b = watch(10, 2, true, true);
+    const c = watch(20, 1, false, false);
+    await expect(watch(10, 3, true, true)).rejects.toThrow('parent mismatch');
+    expect(calls.filter(call => call.startsWith('review'))).toEqual(['review 10/1 1', 'review 10/2 2']);
+    expect(calls.filter(call => call.startsWith('engine'))).toEqual(['engine 10/1']);
+    expect(() => watch(10, 1, false, false)).toThrow('already active');
+    expect(supervisor.latest(10, 1)?.repository).toBe('example/r10');
+    expect(supervisor.latest(20, 1)?.repository).toBe('example/r20');
+    expect(supervisor.latest(10, 3)).toBeNull();
+    first.abort();
+    await a;
+    expect(supervisor.latest(10, 1)).toBeNull();
+    expect(supervisor.latest(10, 2)?.parent.number).toBe(2);
+    expect([...wakes.keys()].sort()).toEqual(['10/2', '20/1']);
+    await supervisor.close();
+    await Promise.all([b, c]);
+    expect(wakes.size).toBe(0);
+  } finally { await supervisor.close(); }
+});
+
+test('one foreground Supervisor accepts another labelled client through the private mailbox and releases only that watch on disconnect', async () => {
+  const labels = { 'repo-harness.service': 'attention', 'repo-harness.repository': '1186405141', 'repo-harness.parent': '1503' };
+  const hc = watchHc({ FAKE_TERMINALS: { t20: { labels } } });
+  const root = hc.root;
+  const home = mkdtempSync('/tmp/rh-b1-');
+  roots.push(home);
+  const env = { ...hc.options.env, HOME: home, REPO_HARNESS_HOME: home };
+  initGitRepo(root);
+  expect(run('git', ['remote', 'add', 'origin', 'https://github.com/owner/demo.git'], root).status).toBe(0);
+  writeFileSync(join(root, 'bin/gh'), '#!/bin/sh\necho \'{"id":1186405141}\'\n', { mode: 0o755 });
+  registerRepoHarnessRepo(root, 'manual', { env, requireAdopted: false });
+  const base = replay();
+  const first = { repo_root: root, parent: 1474, review: false, deliver: false };
+  const cli = join(import.meta.dir, '../src/cli/index.ts');
+  const start = Bun.spawn([process.execPath, cli, 'board', 'attention', 'start', '--parent', '1503', '--review'], {
+    env, cwd: root, stdout: 'pipe', stderr: 'pipe',
+  });
+  expect(await start.exited, await new Response(start.stderr).text()).toBe(0);
+  const launch = hc.calls().find(call => call[0] === 'run')!;
+  const argv = launch.slice(launch.indexOf('--') + 1);
+  const admitted: number[] = [];
+  const previousMask = process.umask();
+  const supervisor = await startSupervisor(env, {}, {
+    initial: first,
+    compose: ({ parent, deliver, review }) => {
+      if (deliver && review) admitted.push(parent);
+      return {
+        host: { ...hc.host, send: () => ({ status: 'sent' }) }, env, log_path: attentionLogPath(1186405141, parent, env),
+        collect: () => ({ ...base, parent: { ...base.parent, number: parent } }),
+        subscribe_events: () => ({ close() {}, done: Promise.resolve() }),
+      };
+    },
+  });
+  const client = Bun.spawn(argv, { env: { ...env, HC_TERMINAL_ID: 't20' }, cwd: root, stdout: 'pipe', stderr: 'pipe' });
+  try {
+    await expect(admitAttentionWatch({ ...first, parent: 1504, terminal: 't20', repository_id: '1186405141' },
+      env, new AbortController().signal)).rejects.toThrow(AttentionWatchError);
+    const until = async (attached: boolean) => {
+      const deadline = Date.now() + 5000;
+      while ((supervisor.latest(1186405141, 1503) !== null) !== attached) {
+        if (attached && client.exitCode !== null) throw new Error(await new Response(client.stderr).text());
+        if (Date.now() >= deadline) throw new Error('watch registration did not settle');
+        await Bun.sleep(10);
+      }
+    };
+    await until(true);
+    expect(admitted).toEqual([1503]);
+    client.kill('SIGINT');
+    expect(await client.exited).toBe(0);
+    await until(false);
+    expect(supervisor.latest(1186405141, 1474)?.parent.number).toBe(1474);
+  } finally {
+    if (client.exitCode === null) client.kill();
+    await supervisor.close();
+    process.umask(previousMask);
+  }
+});
+
+test('the Supervisor collects review receipts only for its parent and retains the completion once', () => {
+  const base = replayInput({});
+  const observed = base.host.seatTerminals('1186405141');
+  if (observed.status !== 'observed') throw new Error('missing fixture terminals');
+  const terminals = [1474, 1503].map(parent => ({
+    ...observed.terminals[0]!, address: `t${parent}`, state: 'live' as const, status: 'done',
+    labels: { seat: 'gatekeeper', pr: String(parent + 1), parent: String(parent) },
+  }));
+  const published: number[] = [];
+  const collect = attentionReviewCollector(1186405141, 1474, {
+    ...base.host, seatTerminals: () => ({ status: 'observed', terminals }),
+  }, {
+    read: () => ({ receipt: { verdict: 'PASS' as const, findings: [] } }),
+    publish: (_seat, pr) => { published.push(pr); return { record_url: 'https://example.test/review' }; },
+    errorCode: () => null,
+  });
+  expect([...collect().lines]).toHaveLength(1);
+  expect([...collect().lines]).toHaveLength(0);
+  expect(published).toEqual([1475]);
 });
 
 test('watch service: --watch refuses a terminal without the service labels; start runs one watcher; doctor reads the labels', () => {

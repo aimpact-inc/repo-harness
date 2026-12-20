@@ -29,7 +29,18 @@ function reviewCollectMessage(line: ReviewCollectLine): string {
   }
 }
 
-export const sleepFor = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, Math.max(0, ms)));
+export function sleepFor(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise(resolve => {
+    if (signal?.aborted) return resolve();
+    const done = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, Math.max(0, ms));
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
 
 const SEAT_WAKE_EVENTS: ReadonlySet<string> = new Set(['status', 'turn', 'exited', 'finished', 'removed']);
 
@@ -187,6 +198,7 @@ export async function sleepThroughWindow(
   sleep: (ms: number) => Promise<void>,
   reviewIntervalMs: number,
   tick?: AttentionWindowTick,
+  signal?: AbortSignal,
 ): Promise<'check' | 'deadline'> {
   if (tick === undefined) {
     await sleep(Math.max(0, end - now().getTime()));
@@ -194,6 +206,7 @@ export async function sleepThroughWindow(
   }
   for (let current = now().getTime(); current < end; current = now().getTime()) {
     await sleep(Math.min(reviewIntervalMs, end - current));
+    if (signal?.aborted) break;
     const after = now().getTime();
     if (after <= current) break;
     if (after < end && await tick() === 'check') return 'check';
@@ -287,7 +300,7 @@ export async function deliverAttentionWindow(input: {
   readonly host: AttentionWindowInput['host'];
   readonly board: BoardV1;
   readonly plan: ReturnType<typeof planAttentionDeliveries>;
-  readonly next: Map<string, Map<string, AttentionSentEntryV1>>;
+  readonly next: Map<string, ReadonlyMap<string, AttentionSentEntryV1>>;
   readonly now: () => Date;
   readonly sleep?: (ms: number) => Promise<void>;
   readonly subscribeEvents?: AttentionEventSubscriber;
@@ -331,7 +344,7 @@ export async function deliverAttentionWindow(input: {
       }
     } else record(delivery, 'send_failed', sent.detail);
   };
-  // The review message takes the delivery path of a finding: a blocked orchestrator gets `hc wait`, a working one the window end.
+  // Review messages use the same blocked and working seat timing as findings.
   // A review start or refusal is housekeeping: the entry carries P3, the priority of the A8 and A9 rules.
   // The message is one entry whatever the number of starts: its lines join with ` · `, not the `; ` of a finding entry.
   const reviewDeliveries: AttentionDeliveryV1[] = [];
@@ -370,7 +383,9 @@ export async function deliverAttentionWindow(input: {
   const stillBlocked: AttentionDeliveryV1[] = [];
   for (const delivery of deliveries.filter(entry => entry.timing === 'after_wait')) {
     const seconds = Math.floor((end - now().getTime()) / 1000);
-    if (seconds < 1) {
+    // The Supervisor subscribes to seat transitions. A synchronous hc wait here
+    // would block mailbox requests and all other parents until the deadline.
+    if (subscribeEvents !== undefined || seconds < 1) {
       stillBlocked.push(delivery);
       continue;
     }
