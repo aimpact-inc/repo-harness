@@ -196,8 +196,6 @@ export function missingHandoffSections(text: string): string[] {
   return HANDOFF_SECTIONS.filter(section => !headings.has(`## ${section}`));
 }
 
-const PEER: Readonly<Record<ResetSeat, ResetSeat>> = { orchestrator: 'advisor', advisor: 'orchestrator' };
-
 const hostContextNotice = (host?: InteractiveResetHost): string => {
   if (host === 'claude') return 'Claude Code handles its context.';
   if (host === 'pi') return 'Pi handles its context.';
@@ -205,22 +203,47 @@ const hostContextNotice = (host?: InteractiveResetHost): string => {
   return 'The host handles its context.';
 };
 
+const FINISH_STEP = '0. Finish the planning and the dispatch that you have in hand. Start nothing new. Then write the handoff.';
+
+const handoffWriteStep = (): string => [
+  `1. Fill in the sections below. Pass the completed Markdown to \`${SEAT_HANDOFF_WRITE_COMMAND}\` using a quoted heredoc.`,
+  '',
+  `\`\`\`sh\n${SEAT_HANDOFF_WRITE_COMMAND} <<'RH_HANDOFF'\n${seatHandoffTemplate()}RH_HANDOFF\n\`\`\``,
+].join('\n');
+
+/** The orchestrator has no peer reset: the Supervisor alone decides, and a manual request lowers no size threshold. */
+function orchestratorHandoffSteps(identity: SeatResetIdentity, host: InteractiveResetHost): string {
+  return [
+    `Recorded a reset request for this session in ${seatResetRequestPath(identity)}. No key was typed and no message was sent.`,
+    FINISH_STEP,
+    handoffWriteStep(),
+    '2. The command prints HANDOFF-WRITTEN with the path and the SHA-256. Send it to no seat. Do not ask the advisor for a reset.',
+    '3. Read your own pane. As the last command of this turn, run `rh seats input-checked <sequence>` with the newest input sequence. Add `--pending-input none --open-interaction none` only when the pane shows no unsent owner text and no open question or dialog. Then end your turn.',
+    `The Supervisor alone decides the restart. This request lowers no threshold: a restart needs a transcript of at least ${seatSoftRestartBytes(host)} bytes (early) or ${seatResetTranscriptBytes(host)} bytes (hard). Unprocessed mail, also after its ACK, and each missing or unknown fact hold it.`,
+    `When no restart follows, continue on the next prompt or wake: ${hostContextNotice(host)}`,
+  ].join('\n');
+}
+
+/** The receipt of `seats handoff --write` for the orchestrator. It is no request to another seat. */
+export function orchestratorHandoffWritten(identity: SeatResetIdentity, sha256: string): string {
+  return `HANDOFF-WRITTEN ${seatHandoffPath(identity)} ${sha256}`;
+}
+
 /**
- * The handoff steps: the model finishes the work in hand, writes the handoff, then asks its peer seat for the reset.
- * The Stop hook and `seats handoff` print them. Step 0 is the joint decision of #2625 (owner word 2026-11-12): no hard
- * stop, but no new work after the bound.
+ * The handoff steps. The advisor finishes the work in hand, writes the handoff, then asks the orchestrator for the reset:
+ * its Stop hook and `seats handoff` print these steps. The orchestrator gets its own steps from `seats handoff` only.
+ * Step 0 is the joint decision of #2625 (owner word 2026-11-12): no hard stop, but no new work after the bound.
  */
 export function seatResetSteps(identity: SeatResetIdentity, host: InteractiveResetHost = 'claude'): string {
+  if (identity.seat === 'orchestrator') return orchestratorHandoffSteps(identity, host);
   const path = seatHandoffPath(identity);
-  const peer = PEER[identity.seat];
+  const peer: ResetSeat = 'orchestrator';
   const reset = host === 'antigravity'
     ? `types ${seatExitCommand(host)} and relaunches this seat in the same pane.`
     : `types ${seatResetCommand(host)} in this session.`;
   const write = host === 'antigravity'
     ? [
-      `1. Fill in the sections below. Pass the completed Markdown to \`${SEAT_HANDOFF_WRITE_COMMAND}\` using a quoted heredoc.`,
-      '',
-      `\`\`\`sh\n${SEAT_HANDOFF_WRITE_COMMAND} <<'RH_HANDOFF'\n${seatHandoffTemplate()}RH_HANDOFF\n\`\`\``,
+      handoffWriteStep(),
       '2. Copy the RESET-REQUEST line printed by the command. It contains the handoff path and SHA-256.',
     ]
     : [
@@ -230,7 +253,7 @@ export function seatResetSteps(identity: SeatResetIdentity, host: InteractiveRes
       `2. Take its sha256 with \`shasum -a 256 ${path}\`.`,
     ];
   return [
-    '0. Finish the planning and the dispatch that you have in hand. Start nothing new. Then write the handoff.',
+    FINISH_STEP,
     ...write,
     `3. Send \`RESET-REQUEST ${path} <sha256>\` to the ${peer} seat (repo-harness.seat=${peer}) with hc send. Include the \`requested_at\` value from \`${seatResetRequestPath(identity)}\` on a separate line, then end your turn. The ${peer} seat ${reset}`,
     `If the peer declines this request, it runs \`rh seats reset ${identity.seat} --no-reset --requested-at <requested_at>\` with that value.`,

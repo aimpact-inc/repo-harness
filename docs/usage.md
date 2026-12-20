@@ -593,7 +593,7 @@ Seat processes read, send and acknowledge Supervisor mailbox messages through
 ```bash
 rh mail read --state queued --json
 rh mail send --repository-id <id> --thread-id <thread> --role worker --purpose coordinate --body "Update" --message-id <id>
-rh mail send --repository-id <id> --role orchestrator --purpose report --body '<report>'
+rh mail send --repository-id <id> --role orchestrator --purpose report --body '<report>' --message-id <id>
 rh mail ack <message-id>
 rh mail mcp
 ```
@@ -623,6 +623,26 @@ Mail binding is per assignment generation. After a redispatch, the replaced
 assignment and its key are revoked and its queued mail becomes `superseded`. An
 old session's send, read or acknowledge returns `mail_caller_unbound`. Do not
 retry the old report through a pane. Use the new launch's assignment.
+
+Choose the `--message-id` before the first send and keep it. Without the flag,
+each send gets a fresh UUID, and a refused send does not print it. The error of
+a send decides the retry:
+
+- `mail_recipient_relaunching`: the Supervisor reserved the relaunch of the
+  recipient, and the service refused the message before it stored it. After the
+  relaunched seat registers, send the same message with the same ID. The service
+  resolves the recipient again and binds the message to the new assignment.
+- `mailbox_daemon_unavailable`: the client did not reach the service, so nothing
+  is stored. Send the same message with the same ID after the service runs.
+- `mailbox_client_timeout` or `mailbox_client_failed`: the outcome is unknown.
+  The message can be stored. Do not send it again, and do not send it under a
+  new ID. Report the unknown outcome.
+- `mail_caller_unbound`: the key of the sender is absent or revoked. A retry with
+  that key cannot succeed.
+
+A resend of an ID that is already stored returns the stored message, also while
+the recipient relaunches. The same ID with other content returns
+`mail_message_conflict`.
 
 Only worker reports switch to the mailbox. Program control to a verified
 advisor and host-specific reset interaction continue until the resident advisor
@@ -728,9 +748,53 @@ immediately before the first key. An orchestrator on Codex gets no automatic
 restart. After a restart, read the handoff, run `rh seats ack-reset
 <request-id>`, check git and gh, and continue.
 
-The advisor keeps its existing handoff self-recovery. The orchestrator does not
-ask the advisor for a peer reset. No reset runs from a bare state or without
-the checks above.
+These limits hold a restart:
+
+- **Turn.** The turn must rest on `idle`. The Supervisor sends the first reset
+  or exit command with `hc send --if idle`, and hc 0.1.23 refuses each other
+  status word. A seat that stays on `done` holds as `turn_not_idle`.
+  For an otherwise eligible, confirmed request at the cap, the Supervisor can
+  prepare the handoff during this hold. It writes one line with
+  `kind=restart_held` and `reason=turn_not_idle` to the local
+  `reset-log.jsonl` for each request, session and turn, and it sends no key and
+  no message. When the same turn reports `idle`, the restart can continue after
+  the ordinary rechecks. A bare `done` or a stale input confirmation starts no
+  automatic action.
+- **Prompt.** The Supervisor types no reset command while the seat is `working`
+  or `blocked`, or while its prompt is not verified. The input confirmation must
+  state both pane facts as `none`: pending owner input and open interaction.
+- **Mail.** `rh mail ack` proves receipt only. An acknowledged message that is
+  not `processed` still counts as queued mail. `rh mail` has no command that
+  marks a message `processed`.
+
+A relaunch registers a new mailbox assignment, which gets none of the old mail.
+In the same step as the exit command, the Supervisor reserves the relaunch. From
+then on, the service refuses new messages to the exiting assignment with
+`mail_recipient_relaunching` and stores nothing. The reservation ends when the
+new assignment registers, or when hc proves that it did not type the exit
+command. An unknown outcome keeps the reservation, also after a Supervisor
+restart. An in-process `/clear` or `/new` keeps the assignment and reserves
+nothing. See [the retry rules](#seat-mailbox).
+
+#### On-demand handoff
+
+`rh seats handoff` records a reset request for the current session and prints the
+steps of the calling seat. `rh seats handoff --write` reads the Markdown from
+stdin, checks the required sections and replaces `handoff.md`.
+
+- **Orchestrator.** `--write` prints `HANDOFF-WRITTEN <path> <sha256>`. Send this
+  line to no seat. The request lowers no threshold: below 62.5 percent of the
+  bound, no restart follows. At the cap, it counts as the Stop request. The
+  Supervisor uses a valid handoff of the seat and writes one only when none is
+  valid. Write the handoff again when the board state changes. A new
+  `rh seats handoff` request makes the earlier handoff stale. When no restart
+  follows, continue on the next prompt or wake.
+- **Advisor.** `--write` prints `RESET-REQUEST <path> <sha256>`. The advisor sends
+  it to the orchestrator, which runs `rh seats reset`.
+
+The orchestrator does not ask the advisor for a reset. After a mailbox ran in this
+home, `rh seats reset` refuses an advisor that tries to reset the orchestrator or
+release its request. The refusal is `requester_held` with `nothing_sent`.
 
 ## Reviewing work
 
