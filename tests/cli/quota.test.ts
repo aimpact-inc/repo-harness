@@ -94,6 +94,43 @@ describe('seat quota routing', () => {
     expect(quota.agy_other.remaining).toBe(22);
     expect(seatState('worker-deep', seat, quota)).toBe(quota.agy_other.state);
   });
+
+  test('agy keeps weekly exhaustion when the other pool reports a full five-hour window with an empty reset', () => {
+    const observedAt = new Date(NOW).toISOString();
+    const usage = [
+      'Gemini Models\tWeekly Limit Remaining\t0%\t2026-11-08T00:00:00Z',
+      'Gemini Models\tFive Hour Limit Remaining\t95%\t2026-11-04T14:00:00Z',
+      'Claude and GPT models\tWeekly Limit Remaining\t60%\t2026-11-08T00:00:00Z',
+      'Claude and GPT models\tFive Hour Limit Remaining\t100%\t',
+    ].join('\n') + '\n';
+    const readings = decodeAgyUsage(usage, observedAt);
+    expect(readings).not.toBeNull();
+    const { accounts } = buildQuotaReport(Object.values(readings!), NOW);
+    expect(accounts).toMatchObject([
+      { account: 'agy_gemini', state: 'exhausted', windows: [
+        { window: 'weekly', state: 'exhausted', used_percent: 100, resets_at: '2026-11-08T00:00:00.000Z' },
+        { window: '5h', used_percent: 5 },
+      ] },
+      { account: 'agy_other', state: 'normal', windows: [
+        { window: 'weekly', used_percent: 40 },
+        { window: '5h', state: 'normal', used_percent: 0, resets_at: null, elapsed_percent: null, pace: null },
+      ] },
+    ]);
+    const quota = seatAccountQuotas(accounts, NATIVE_SEATS_PRESET.routing);
+    expect(workerQuotaEligible('worker-neon', NATIVE_SEATS_PRESET['worker-neon'], quota)).toBe(false);
+  });
+
+  test.each([
+    'Five Hour Limit Remaining\t100%',
+    'Five Hour Limit Remaining\t100%\t\t',
+    'Five Hour Limit Remaining\t99%\t',
+    'Weekly Limit Remaining\t100%\t',
+    'Five Hour Limit Remaining\t100%\t ',
+    'Five Hour Limit Remaining\t100%\t2026-02-30T00:00:00Z',
+  ])('agy rejects a missing or invalid reset in %j', row => {
+    expect(decodeAgyUsage(`Gemini Models\t${row}\n`, new Date(NOW).toISOString())).toBeNull();
+  });
+
   test('an exhausted agy five-hour window keeps its reset when its weekly row is missing', () => {
     const observedAt = new Date(NOW).toISOString();
     const resetsAt = new Date(NOW + 2 * HOUR).toISOString();

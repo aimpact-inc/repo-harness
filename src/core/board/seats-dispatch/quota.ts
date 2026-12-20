@@ -418,12 +418,20 @@ export function decodeAgyUsage(stdout: string, observedAt: string): Record<AgyQu
     if (columns.length !== 4) return null;
     const [pool, label, remaining, reset] = columns;
     const account = AGY_USAGE_POOLS.get(pool), window = AGY_USAGE_WINDOWS.get(label);
-    if (account === undefined || window === undefined || !/^\d+(?:\.\d+)?%$/u.test(remaining) || !ISO_UTC.test(reset)) return null;
-    const percent = Number(remaining.slice(0, -1)), resetMs = Date.parse(reset);
-    if (percent > 100 || !Number.isFinite(resetMs) || resetMs < 0 || new Date(resetMs).toISOString().slice(0, 19) !== reset.slice(0, 19)) return null;
-    if (samples[account].some(sample => sample.window === window.window)) return null;
-    // agy reports the Unix epoch when the window has no scheduled reset.
-    samples[account].push({ ...window, used_percent: 100 - percent, resets_at: resetMs === 0 ? null : resetMs / 1000, absent: false, reason: null });
+    if (account === undefined || window === undefined || !/^\d+(?:\.\d+)?%$/u.test(remaining)) return null;
+    const percent = Number(remaining.slice(0, -1));
+    if (percent > 100 || samples[account].some(sample => sample.window === window.window)) return null;
+    // agy can leave the reset field empty for a full five-hour window or report the Unix epoch for an unscheduled reset.
+    let resetsAt: number | null = null;
+    if (reset === '') {
+      if (window.window_minutes !== FIVE_HOUR_WINDOW_MINUTES || remaining !== '100%') return null;
+    } else {
+      if (!ISO_UTC.test(reset)) return null;
+      const resetMs = Date.parse(reset);
+      if (!Number.isFinite(resetMs) || resetMs < 0 || new Date(resetMs).toISOString().slice(0, 19) !== reset.slice(0, 19)) return null;
+      if (resetMs !== 0) resetsAt = resetMs / 1000;
+    }
+    samples[account].push({ ...window, used_percent: 100 - percent, resets_at: resetsAt, absent: false, reason: null });
   }
   const reading = (account: AgyQuotaAccount): QuotaReading => {
     const windows = samples[account];
