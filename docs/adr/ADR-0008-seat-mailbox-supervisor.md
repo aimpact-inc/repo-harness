@@ -124,7 +124,7 @@ files.
 | Worker | Read and acknowledge its assignment's messages. Report to the orchestrator in its repository. Void or inspect messages it sent. No execution-slot read. |
 | Orchestrator | Read and acknowledge its assignment's messages. Coordinate current assignments in its repository. Read the execution slots of its own repository. Void or inspect messages it sent. |
 | Gatekeeper | Read and acknowledge its review or cosign assignment's messages. Submit its result to the orchestrator in its repository. Void or inspect messages it sent. |
-| Desktop | Read projections within its grant. Submit ordinary feedback to an orchestrator within that grant. |
+| Desktop | Read projections within its grant. Submit ordinary feedback to an orchestrator within that grant. The BBS home grant is local, temporary, summary-only and read-only for registered observed repositories. |
 | Supervisor | Register, replace and expire assignments. Maintain delivery state. Read execution slots. Queue program-only notices inside the daemon; no socket request sends as the Supervisor. Void or inspect messages. |
 | Attention client | A local trusted labelled non-seat client presents the existing Supervisor credential only for validated registered-repository and parent watcher admission. It is not a seat and has no other caller right. |
 
@@ -176,6 +176,60 @@ was not submitted, the Supervisor may submit that wake again under the same
 lease, or settle the lease and queue the mail again in one transaction; while
 the outcome is unknown the lease stays, and ACK, a timeout or a new session is
 no proof.
+
+### BBS projections and Desktop home board
+
+The Supervisor owns one cross-repository BBS cache. A BBS journal holds
+metadata rows and tag hashes; it never holds message bodies, tag text or
+mailbox destinations. One observation projects the repository context delta,
+exact-tag suggestions and the cross-repository home summary. `rh board context`
+returns at most 19 rows plus a cursor, `more` and `freshness`. A base cursor
+pins the cut and offset; a delta cursor advances only past the returned events.
+Compaction or an epoch change expires a cursor with `bbs_cursor_expired`; a
+malformed or other-repository cursor is invalid. `rh mail match` accepts
+explicit tags only, returns issue suggestions and sets `judgment_required:
+true`. A suggestion identifies an issue; it is not a destination or authority.
+Both reads require the current orchestrator binding of the caller's own
+repository; workers and other repositories fail closed.
+
+The native Desktop reads the home summary only over the authenticated local
+Operator endpoint `POST /api/v1/home/bbs`. The Operator exchanges the Supervisor
+key for one local, temporary, read-only summary grant. The grant lasts at most
+five minutes, retains its qualifying registered and currently observed
+repositories and authorization revision, and stores only the key digest. Each
+read rechecks the current registered and observed scope and authorization
+revision. Expiry, revocation, a registration or observation change, and
+Operator close end the grant. The key remains in the Operator process; it never
+enters JavaScript or a seat. The route reads the board again for each request,
+returns no cached summary, and maps missing or unusable Supervisor access to a
+fixed, truthful unavailable refusal with no key, path or service error. Seats
+are refused.
+
+### Orchestrator input evidence and restart authority
+
+The `UserPromptSubmit.inbox` hook records only the orchestrator session id and a
+monotone input sequence for Claude, Pi and Antigravity. Each submission clears
+the earlier check; no prompt text is stored. The orchestrator confirms the
+newest sequence from its live working terminal with `rh seats input-checked
+<sequence>` and records `--pending-input none|present` and
+`--open-interaction none|present`; an omitted flag records `unknown`. The
+confirmation binds the terminal, hc turn and session. The sequence is not owner
+words, authorization or approval.
+
+The orchestrator Stop hook writes only a reset request at the size cap (32 MiB
+for Claude and Pi, 4 MiB for Antigravity). The Supervisor decides a restart from
+externally observed facts: the same session and live bound terminal, a host
+other than Codex, an ended turn (after an open Stop request when one exists), a
+free execution slot, no queued mail, a valid handoff or one composed by the
+Supervisor, and a current input confirmation for the newest sequence whose
+checked working turn is the ended turn. Pending owner input and open
+interaction must be `none`. An early restart from 62.5 percent of the bound
+(20 MiB, 2.5 MiB) also requires no open `rh ask` question. The cap is a hard
+restart only with an open Stop request; without it the early conditions apply.
+Missing, stale or unknown evidence holds the restart. Codex receives no
+automatic restart. The Supervisor types keys only after rechecking the same
+facts immediately before the first key. The advisor keeps its peer handoff
+self-recovery; the orchestrator requests no peer reset.
 
 ## Consequences
 

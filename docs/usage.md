@@ -611,6 +611,91 @@ receipt; `processed` records confirmed handling. Wake submission, an MCP ping
 and an inbox hook invocation provide wake or host evidence only. An ACK of a
 report proves receipt, not acceptance. Acceptance keeps its review receipt.
 
+### Board context and tag match
+
+The current orchestrator reads its repository projection through the bound seat
+key:
+
+```bash
+rh board context [--since <opaque-cursor>] [--json]
+rh mail match --tag <slug> [--tag <slug> ...] [--json]
+```
+
+`rh board context` returns one page of at most 19 rows plus a footer with
+`cursor`, `more` and `freshness`. A cold start reads without `--since`. Resume
+after the last delivered row of the consumed page. While `more=true`, run the
+next `--since <cursor>` page immediately. Retain a cursor in the handoff only
+after you consume its page. A cursor that expired, names another repository or
+names another epoch fails with `bbs_cursor_expired` or `bbs_cursor_invalid`;
+read a fresh page without `--since`.
+
+`rh mail match` takes up to 32 explicit tags of 1–128 non-whitespace characters.
+It returns up to five issue suggestions with `judgment_required=true` and sends
+no mail. A suggestion identifies an issue only. Never infer authority, scope,
+owner approval or a mailbox destination from a match or tag. Both reads require
+the current bound orchestrator of the repository; a worker, another repository
+or a missing binding fails closed with `mail_caller_unbound` or
+`mail_scope_denied`.
+
+### Desktop home board
+
+The native Desktop app reads the cross-repository summary only through
+`POST /api/v1/home/bbs` on the existing native authenticated Operator
+transport. The request has no query and an empty JSON object body. A request
+with `Origin` or `Sec-Fetch-Site` is refused with `origin_not_allowed`.
+
+The Operator obtains one local, temporary, summary-only grant from the mailbox
+service over the Supervisor key. The grant is read-only and lasts at most five
+minutes. It covers the registered repositories that currently have an observed
+BBS journal. The server keeps the grant in its process; no key reaches
+JavaScript or a seat. Each read rechecks the registered and observed scope and
+reads the board again. Expiry, revocation, a registration or observation
+change, or Operator close ends the grant.
+
+The route returns the summary only: status line, repository cards, owner waits,
+recent merges and next check time. It returns no cached summary, message body,
+key, path or service error. Missing or unusable Supervisor access, an ended
+grant or an invalid summary gives a fixed refusal with a truthful unavailable
+state: `supervisor_not_running`, `supervisor_key_unreadable`,
+`supervisor_key_rejected`, `home_access_ended`, `home_access_denied` or
+`home_unavailable`. A seat gets `home_caller_forbidden`.
+
+### Orchestrator input check and restart
+
+The `UserPromptSubmit.inbox` hook records only the session id and a monotone
+input sequence for the orchestrator on Claude, Pi and Antigravity. It stores no
+prompt text. The context line asks the orchestrator to check its own pane and,
+as the last command of that active working turn, run `rh seats input-checked
+<sequence>`. Add `--pending-input none --open-interaction none` only after the
+pane shows no unsent owner text and no open question or dialog. Pass `present`
+for an observed fact, or omit the flag to record `unknown`. Confirm at most once
+per turn from the live working orchestrator terminal. Never ask the owner to run
+it. The sequence is not owner authorization, approval or scope.
+
+The orchestrator Stop hook records only a reset request at the transcript cap:
+32 MiB for Claude and Pi, 4 MiB for Antigravity. At half the bound (16 MiB, 2
+MiB), Stop gives one non-blocking `[ContextMeter]` advisory per session segment
+and records no request. The Supervisor may restart an idle orchestrator from
+62.5 percent of the bound (20 MiB, 2.5 MiB) as an early restart or from the cap
+as a hard restart. The hard level applies only with an open Stop request; at the
+cap without that request the early conditions apply.
+
+A restart requires the current bound orchestrator terminal on Claude, Pi or
+Antigravity, a turn that ended (after an open Stop request when one exists), a
+free execution slot (not `held` or `unknown`), no queued mail, the current input
+confirmation for the newest sequence whose checked working turn is the ended
+turn, pending owner input `none` and open interaction `none`. An early restart
+also requires no open `rh ask` question. Missing, stale or unknown evidence
+holds the restart. The Supervisor writes `handoff.md` when no valid handoff
+exists, types no keys when a fact is held, and rechecks the same facts
+immediately before the first key. An orchestrator on Codex gets no automatic
+restart. After a restart, read the handoff, run `rh seats ack-reset
+<request-id>`, check git and gh, and continue.
+
+The advisor keeps its existing handoff self-recovery. The orchestrator does not
+ask the advisor for a peer reset. No reset runs from a bare state or without
+the checks above.
+
 ## Reviewing work
 
 Execution facts and acceptance are separate authorities: a passing
