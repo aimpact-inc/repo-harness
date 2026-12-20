@@ -73,8 +73,10 @@ export interface SeatSandboxProfileInput {
   readonly extraProtectedWriteDirs?: readonly string[];
   /** Optional canonical read-only paths mounted on Linux (`--ro-bind-try`) so `$HOME`-installed toolchains stay executable under `--tmpfs $HOME`. */
   readonly extraReadOnlyPaths?: readonly string[];
-  /** Optional canonical repo-harness home directory (defaults to `<homeDir>/.repo-harness`); used to deny `<rhHome>/herdr/notify.env`. */
+  /** A custom runtime home selects the active mailbox but does not remove the default home's protections. */
   readonly repoHarnessHomeDir?: string | null;
+  /** Linux only. The resolver confirmed that the inactive mailbox does not exist. */
+  readonly inactiveMailboxMissing?: true;
   /** Optional canonical active host config directory override (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`). */
   readonly hostConfigDir?: string | null;
   readonly piCredentials?: PiSeatCredentialPaths;
@@ -128,8 +130,9 @@ export interface SeatSandboxProfileV1 {
   readonly piExtensionsMount?: { readonly source: string; readonly target: string };
   /** Repo-harness notify secret env files denied for `file-read-data` / masked on Linux. */
   readonly deniedNotifyEnvFiles: readonly string[];
-  /** Supervisor mailbox directory: only the bound socket is reachable, never its key or database. */
+  /** Only the active mailbox needs a host mount point and can supply a socket. */
   readonly mailboxDirectory: string;
+  readonly inactiveMailboxMissing?: true;
   /** Keychain directories/files denied on macOS (empty for user Keychains per A1; System.keychain stays denied). */
   readonly deniedKeychainDirs: readonly string[];
   readonly deniedKeychainFiles: readonly string[];
@@ -350,6 +353,22 @@ function joinHome(homeDir: string, relativePath: string): string {
   return `${homeDir}/${relativePath}`;
 }
 
+function runtimeHomePaths(root: string) {
+  return { root, mailbox: `${root}/mailbox`, notifyEnv: `${root}/herdr/notify.env` };
+}
+
+function defaultRuntimeHome(homeDir: string) {
+  return runtimeHomePaths(joinHome(homeDir, '.repo-harness'));
+}
+
+export function runtimeHomeProtection(profile: SeatSandboxProfileV1) {
+  const standardMailbox = defaultRuntimeHome(profile.homeDir).mailbox;
+  return {
+    mailboxDirs: dedupe([profile.mailboxDirectory, standardMailbox]),
+    inactiveMailbox: standardMailbox === profile.mailboxDirectory ? null : standardMailbox,
+  };
+}
+
 function dedupe(paths: readonly string[]): readonly string[] {
   return Object.freeze([...new Set(paths)]);
 }
@@ -396,9 +415,13 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
   const extraReadOnlyPaths = dedupe((input.extraReadOnlyPaths ?? []).map((dir, index) =>
     assertCanonicalPosixPath(dir, `extraReadOnlyPaths[${index}]`, { forbidRoot: true }),
   ));
-  const repoHarnessHomeDir = input.repoHarnessHomeDir == null
-    ? joinHome(homeDir, '.repo-harness')
-    : assertCanonicalPosixPath(input.repoHarnessHomeDir, 'repoHarnessHomeDir', { forbidRoot: true });
+  const standardHome = defaultRuntimeHome(homeDir);
+  const activeHome = input.repoHarnessHomeDir == null
+    ? standardHome
+    : runtimeHomePaths(assertCanonicalPosixPath(input.repoHarnessHomeDir, 'repoHarnessHomeDir', { forbidRoot: true }));
+  if (isUnderOrEqual(activeHome.root, standardHome.mailbox) || isUnderOrEqual(standardHome.root, activeHome.mailbox)) {
+    throw new SeatSandboxError('seat_sandbox_invalid_path', "Invalid REPO_HARNESS_HOME. Neither runtime home can be at or below the other home's mailbox directory.");
+  }
   const hostConfigDir = input.hostConfigDir == null
     ? null
     : assertCanonicalPosixPath(input.hostConfigDir, 'hostConfigDir', { forbidRoot: true });
@@ -435,7 +458,7 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
   ));
   const runtimeSocketPaths = dedupe((input.runtimeSocketPaths ?? []).map((sock, index) =>
     assertCanonicalPosixPath(sock, `runtimeSocketPaths[${index}]`, { forbidRoot: true }),
-  ));
+  ).filter(sock => activeHome.root === standardHome.root || !isUnderOrEqual(sock, standardHome.mailbox)));
   const sharedHostTmp = managedWorktreeRoot === systemTmpDir || extraWritableDirs.includes(systemTmpDir);
   const discoveredMaskedFiles = (input.discoveredMaskedFiles ?? []).map((file, index) =>
     assertCanonicalPosixPath(file, `discoveredMaskedFiles[${index}]`, { forbidRoot: true }),
@@ -455,11 +478,11 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
   requiredWritable.push(...extraWritableDirs);
 
   const repoHarnessReadOnlyFiles = [
-    joinHome(homeDir, '.repo-harness/config.json'),
-    `${repoHarnessHomeDir}/config.json`,
-    `${repoHarnessHomeDir}/registered-repos.json`,
+    `${standardHome.root}/config.json`,
+    `${activeHome.root}/config.json`,
+    `${activeHome.root}/registered-repos.json`,
   ];
-  const repoHarnessReadOnlyDirs = [`${repoHarnessHomeDir}/bots`];
+  const repoHarnessReadOnlyDirs = [`${activeHome.root}/bots`];
 
   const overrideHostWritableDirs: string[] = [];
   const overrideHostReadOnlyPaths: string[] = [];
@@ -545,8 +568,7 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
       .filter(path => !allowedAuthSet.has(path)),
   );
 
-  const deniedNotifyEnvFiles = Object.freeze([`${repoHarnessHomeDir}/herdr/notify.env`]);
-  const mailboxDirectory = `${repoHarnessHomeDir}/mailbox`;
+  const deniedNotifyEnvFiles = dedupe([activeHome.notifyEnv, standardHome.notifyEnv]);
   // A bind does not carry the masks of its source, so each mask under the source also applies under the target.
   const stagedMaskedFiles = piExtensionsMount === undefined ? [] : discoveredMaskedFiles
     .filter(path => isStrictlyUnder(path, piExtensionsMount.source))
@@ -580,7 +602,8 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
     ...(bearerDirectory === undefined ? {} : { piCredentials: { bearerDirectory, nativeAuthFiles } }),
     ...(piExtensionsMount === undefined ? {} : { piExtensionsMount }),
     deniedNotifyEnvFiles,
-    mailboxDirectory,
+    mailboxDirectory: activeHome.mailbox,
+    ...(input.inactiveMailboxMissing ? { inactiveMailboxMissing: true as const } : {}),
     deniedKeychainDirs: Object.freeze([]),
     deniedKeychainFiles: Object.freeze(['/Library/Keychains/System.keychain']),
     maskedReadFiles,
@@ -652,10 +675,16 @@ export function renderSeatbeltProfile(profile: SeatSandboxProfileV1): string {
     ...seatbeltWritableFilePredicates(profile),
   ];
 
+  const { mailboxDirs, inactiveMailbox } = runtimeHomeProtection(profile);
+  const mailboxPredicates = mailboxDirs.map(dir => `(subpath ${sbplString(dir)})`);
+  const runtimePredicates = [
+    ...profile.deniedNotifyEnvFiles.map(file => `(literal ${sbplString(file)})`),
+    ...mailboxPredicates,
+  ];
   const denyWritePredicates: string[] = [
     ...profile.protectedWriteDirs.map(dir => `(subpath ${sbplString(dir)})`),
     ...profile.protectedWriteFiles.map(file => `(literal ${sbplString(file)})`),
-    `(subpath ${sbplString(profile.mailboxDirectory)})`,
+    ...(inactiveMailbox === null ? mailboxPredicates : []),
   ];
 
   const allHostAuthLiterals = dedupe([...profile.allowedAuthFiles, ...profile.deniedAuthFiles]);
@@ -672,8 +701,7 @@ export function renderSeatbeltProfile(profile: SeatSandboxProfileV1): string {
     '(regex #"/[Tt][Oo][Kk][Ee][Nn]\\.[Jj][Ss][Oo][Nn]$")',
     ...allHostAuthLiterals.map(file => `(literal ${sbplString(file)})`),
     ...(profile.piCredentials?.nativeAuthFiles ?? []).map(file => `(literal ${sbplString(file)})`),
-    ...profile.deniedNotifyEnvFiles.map(file => `(literal ${sbplString(file)})`),
-    `(subpath ${sbplString(profile.mailboxDirectory)})`,
+    ...runtimePredicates,
     ...profile.deniedKeychainDirs.map(dir => `(subpath ${sbplString(dir)})`),
     ...profile.deniedKeychainFiles.map(file => `(literal ${sbplString(file)})`),
   ];
@@ -698,6 +726,11 @@ export function renderSeatbeltProfile(profile: SeatSandboxProfileV1): string {
     ...(reallowedWritableDirs.length > 0
       ? [`(allow file-write*\n  ${reallowedWritableDirs.map(dir => `(subpath ${sbplString(dir)})`).join('\n  ')})`]
       : []),
+    // A custom home can be inside a re-allowed directory. File denials alone do not block UNIX socket connections.
+    ...(inactiveMailbox === null ? [] : [
+      `(deny file-write*\n  ${runtimePredicates.join('\n  ')})`,
+      `(deny network-outbound (subpath ${sbplString(inactiveMailbox)}))`,
+    ]),
     `(deny file-read-data\n  ${denyReadDataPredicates.join('\n  ')})`,
     `(allow file-read-data\n  ${allowReadDataPredicates.join('\n  ')})`,
     '',
@@ -811,7 +844,9 @@ export function buildBwrapArgv(
   }
 
   // After every bind, so that a REPO_HARNESS_HOME inside a writable root does not expose the mailbox key or database.
-  const hiddenDirs = [...profile.hiddenOverlayDirs, profile.mailboxDirectory];
+  // A missing mount point would make bwrap create a directory on the parent bind.
+  const mailboxDirs = profile.inactiveMailboxMissing ? [profile.mailboxDirectory] : runtimeHomeProtection(profile).mailboxDirs;
+  const hiddenDirs = dedupe([...profile.hiddenOverlayDirs, ...mailboxDirs]);
   for (const hiddenDir of hiddenDirs) {
     args.push('--tmpfs', hiddenDir);
   }
@@ -829,7 +864,7 @@ export function buildBwrapArgv(
     }
   }
   for (const notifyEnv of profile.deniedNotifyEnvFiles) {
-    if (topWritableDirs.some(writable => isUnderOrEqual(notifyEnv, writable))) {
+    if (!profile.maskedReadFiles.includes(notifyEnv) && topWritableDirs.some(writable => isUnderOrEqual(notifyEnv, writable))) {
       args.push('--ro-bind-try', '/dev/null', notifyEnv);
     }
   }
@@ -854,6 +889,7 @@ export function buildBwrapArgv(
  * so unmounted `$HOME` credential files remain inaccessible.
  */
 export function buildLandlockRuleset(profile: SeatSandboxProfileV1): SeatLandlockRulesetV1 {
+  const { mailboxDirs, inactiveMailbox } = runtimeHomeProtection(profile);
   return Object.freeze({
     protocol: SEAT_SANDBOX_PROTOCOL,
     minAbi: 3 as const,
@@ -868,7 +904,11 @@ export function buildLandlockRuleset(profile: SeatSandboxProfileV1): SeatLandloc
       ...profile.sshPublicKeys,
     ]),
     readWritePaths: dedupe([...profile.writableDirs, ...profile.writableLiteralFiles, ...profile.runtimeSocketPaths]),
-    protectedWritePaths: dedupe([...profile.protectedWriteDirs, ...profile.protectedWriteFiles]),
+    protectedWritePaths: dedupe([
+      ...profile.protectedWriteDirs,
+      ...profile.protectedWriteFiles,
+      ...(inactiveMailbox === null ? [] : [...mailboxDirs, ...profile.deniedNotifyEnvFiles]),
+    ]),
     deniedReadPaths: dedupe([
       profile.homeDir,
       profile.sshDir,
@@ -876,7 +916,7 @@ export function buildLandlockRuleset(profile: SeatSandboxProfileV1): SeatLandloc
       ...profile.deniedAuthFiles,
       ...(profile.piCredentials?.nativeAuthFiles ?? []),
       ...profile.deniedNotifyEnvFiles,
-      profile.mailboxDirectory,
+      ...mailboxDirs,
       ...profile.maskedReadFiles,
     ]),
     allowedAuthPaths: profile.allowedAuthFiles,

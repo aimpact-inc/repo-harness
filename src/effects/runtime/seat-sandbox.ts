@@ -17,6 +17,7 @@ import {
   buildSeatSandboxProfile,
   isSeatSandboxSupportedPlatform,
   renderSeatbeltProfile,
+  runtimeHomeProtection,
   seatHostAuthFiles,
   type PiSeatCredentialPaths,
   type SeatLandlockRulesetV1,
@@ -387,14 +388,22 @@ function ensureDirectoryChain(anchor: string, targetDir: string): void {
   }
 }
 
-function prepareLinuxMailboxDirectory(dir: string): void {
-  const existing = lstatSync(dir, { throwIfNoEntry: false });
-  if (existing !== undefined) {
-    if (existing.isSymbolicLink() || !existing.isDirectory()) {
-      throw new SeatSandboxError('seat_sandbox_symlink_rejected', `Mailbox directory is not a regular directory: ${dir}`);
-    }
-    return;
+function mailboxDirectoryExists(dir: string): boolean {
+  let existing;
+  try {
+    existing = lstatSync(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw new SeatSandboxError('seat_sandbox_invalid_path', `Cannot inspect mailbox directory: ${dir}`);
   }
+  if (!existing.isDirectory()) {
+    throw new SeatSandboxError('seat_sandbox_symlink_rejected', `Mailbox directory is not a regular directory: ${dir}`);
+  }
+  return true;
+}
+
+function prepareLinuxMailboxDirectory(dir: string): void {
+  if (mailboxDirectoryExists(dir)) return;
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stat = lstatSync(dir);
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
@@ -958,7 +967,6 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
   const hostConfigDir = input.hostConfigDir == null
     ? null
     : resolveCanonicalSandboxPath(input.hostConfigDir, 'hostConfigDir', { mustExist: false, rejectSymlink: true });
-  const resolvedRhHome = repoHarnessHomeDir ?? join(homeDir, '.repo-harness');
 
   let systemTmpDir = '/tmp';
   if (platform === 'linux') {
@@ -981,11 +989,17 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
     extraProtectedWriteDirs,
     extraReadOnlyPaths,
     runtimeSocketPaths,
-    repoHarnessHomeDir: resolvedRhHome,
+    repoHarnessHomeDir,
     hostConfigDir,
     piCredentials: input.piCredentials,
   };
   const profile = buildSeatSandboxProfile(profileInput);
+  const { inactiveMailbox } = runtimeHomeProtection(profile);
+  if (inactiveMailbox !== null) {
+    // Validate the root before looking up children. A symlink would redirect both default denials.
+    resolveCanonicalSandboxPath(dirname(inactiveMailbox), 'Default runtime home', { mustExist: false });
+  }
+  const inactiveMailboxMissing = inactiveMailbox !== null && !mailboxDirectoryExists(inactiveMailbox);
   if (platform !== 'linux') return profile;
 
   const isGitDir = (dir: string): boolean => basename(dir) === '.git';
@@ -1031,11 +1045,13 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
     ...discoverLinuxMaskedCredentialFiles(readOnlyRoots, { maxEntries: input.maxScanEntries, readOnly: true }),
     ...sharedTmpMaskedFiles,
   ]);
-  const notifyEnv = join(resolvedRhHome, 'herdr/notify.env');
-  if (lstatSync(notifyEnv, { throwIfNoEntry: false }) !== undefined) scanned.add(notifyEnv);
+  for (const notifyEnv of profile.deniedNotifyEnvFiles) {
+    if (lstatSync(notifyEnv, { throwIfNoEntry: false }) !== undefined) scanned.add(notifyEnv);
+  }
 
   return buildSeatSandboxProfile({
     ...profileInput,
+    ...(inactiveMailboxMissing ? { inactiveMailboxMissing: true } : {}),
     hiddenOverlayDirs,
     discoveredSshPublicKeys: discoverSshPublicKeys(join(homeDir, '.ssh')),
     discoveredMaskedFiles: [...scanned].sort(),
