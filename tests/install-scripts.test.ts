@@ -7,6 +7,7 @@ import { join } from "path";
 
 const ROOT = join(import.meta.dir, "..");
 const MIN_BUN_VERSION = "1.4.0";
+const BUN_BOOTSTRAP_VERSION = "1.5.0";
 
 function read(relPath: string): string {
   return readFileSync(join(ROOT, relPath), "utf-8");
@@ -40,8 +41,8 @@ describe("install script contracts", () => {
     expect(script).toContain(`$MinimumBunVersion = [Version]"${MIN_BUN_VERSION}"`);
     expect(script).toContain('$BunVersion -lt $MinimumBunVersion');
     expect(script).toContain("& bun add -g $PackageSpec");
-    // The Bun installer runs at the version whose writes win-ci measured (#2853); macOS CI cannot run install.ps1.
-    expect(script).toContain('$BunBootstrapVersion = "1.4.4"');
+    // The Bun installer runs at the version whose writes were measured on Windows; macOS CI cannot run install.ps1.
+    expect(script).toContain(`$BunBootstrapVersion = "${BUN_BOOTSTRAP_VERSION}"`);
     expect(script).toContain("-Version $BunBootstrapVersion");
     expect(script).toContain('$MinimumNodeVersion = [Version]"24.0.0"');
     expect(script).toContain('$MaximumNodeVersion = [Version]"27.0.0"');
@@ -106,9 +107,9 @@ describe("install script contracts", () => {
 // (other calls go to the real Bun, so the record writer runs), adds rh, and appends two lines to an existing ~/.zshrc.
 describe("install.sh Bun bootstrap record", () => {
   test.skipIf(process.platform === "win32").each([
-    { label: "a fresh Bun at the measured version gets a 0600 record", bun: "absent", version: "1.4.4" },
-    { label: "a Bun that was there gets no record and no installer run", bun: "present", version: "1.4.4" },
-    { label: "another installer version stops with a named error and no record", bun: "absent", version: "1.5.0" },
+    { label: "a fresh Bun at the measured version gets a 0600 record", bun: "absent", version: BUN_BOOTSTRAP_VERSION },
+    { label: "a supported Bun that was there gets no record and no installer run", bun: "present", version: "1.4.4" },
+    { label: "another installer version stops with a named error and no record", bun: "absent", version: "1.4.4" },
   ] as const)("%s", ({ bun, version }) => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "install-sh-bun-")));
     const home = join(root, "home"), fakeBin = join(root, "bin"), log = join(root, "installer.log");
@@ -126,17 +127,18 @@ describe("install.sh Bun bootstrap record", () => {
       if (bun === "present") { mkdirSync(join(bunInstall, "bin"), { recursive: true }); writeFileSync(join(bunInstall, "bin", "bun"), fakeBun, { mode: 0o755 }); writeFileSync(join(bunInstall, "bin", "rh"), rh, { mode: 0o755 }); }
       const result = spawnSync("sh", [join(ROOT, "install.sh")], { encoding: "utf-8", env: { HOME: home, PATH: `${bun === "present" ? `${bunInstall}/bin:` : ""}${fakeBin}:/usr/bin:/bin` } });
       const record = join(home, ".repo-harness", "bootstrap", "bun.json");
-      if (version !== "1.4.4") {
+      if (bun === "absent" && version !== BUN_BOOTSTRAP_VERSION) {
+        expect(readFileSync(log, "utf8")).toBe("bun-v1.5.0\n");
         expect(result.status).not.toBe(0);
-        expect(result.stderr).toContain("bun_bootstrap_version_mismatch: the Bun installer gave 1.5.0, and only 1.4.4 was measured; no bootstrap record written");
+        expect(result.stderr).toContain("bun_bootstrap_version_mismatch: the Bun installer gave 1.4.4, and only 1.5.0 was measured; no bootstrap record written");
         expect(existsSync(record)).toBe(false);
         return;
       }
       expect(result.status, result.stderr).toBe(0);
       if (bun === "present") { expect([existsSync(log), existsSync(record)]).toEqual([false, false]); return; }
-      expect(readFileSync(log, "utf8")).toBe("bun-v1.4.4\n");
+      expect(readFileSync(log, "utf8")).toBe("bun-v1.5.0\n");
       expect(statSync(record).mode & 0o777).toBe(0o600);
-      expect(JSON.parse(readFileSync(record, "utf8"))).toEqual({ installed_by: "rh-bootstrap", version: "1.4.4", path: join(bunInstall, "bin", "bun"),
+      expect(JSON.parse(readFileSync(record, "utf8"))).toEqual({ installed_by: "rh-bootstrap", version: "1.5.0", path: join(bunInstall, "bin", "bun"),
         sha256: `sha256:${createHash("sha256").update(readFileSync(join(bunInstall, "bin", "bun"))).digest("hex")}`, directories: [bunInstall],
         profile: { file: join(home, ".zshrc"), inserted: '\n# bun\nexport BUN_INSTALL="$HOME/.bun"\n' } });
     } finally {
