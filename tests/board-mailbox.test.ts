@@ -47,6 +47,25 @@ describe('mailbox caller binding', () => {
     expect(authorizeMailboxOperation(seatAuthority(orchestrator), { kind: 'acknowledge', recipient: worker })).toBe('mail_scope_denied');
   });
 
+  test('lets only the current orchestrator complete mail of its own assignment', () => {
+    const complete = { kind: 'process_own_message', recipient: orchestrator } as const;
+    expect(authorizeMailboxOperation(seatAuthority(orchestrator), complete)).toBeNull();
+    for (const recipient of [null, worker, { ...orchestrator, assignment_id: 'dispatch-0' }, { ...orchestrator, repository_id: '101' }]) {
+      expect(authorizeMailboxOperation(seatAuthority(orchestrator), { ...complete, recipient })).toBe('mail_scope_denied');
+    }
+    for (const seat of [worker, gatekeeper]) {
+      expect(authorizeMailboxOperation(seatAuthority(seat), { ...complete, recipient: seat })).toBe('mail_scope_denied');
+    }
+    for (const binding of [{ kind: 'supervisor' }, { kind: 'desktop', repository_ids: ['100'] }] as const) {
+      expect(authorizeMailboxOperation({ binding }, complete)).toBe('mail_scope_denied');
+    }
+    for (const change of [{ assignment_id: 'dispatch-4' }, { session_id: 'next' }]) {
+      expect(authorizeMailboxOperation({
+        ...seatAuthority(orchestrator), currentCallerAssignment: { ...orchestrator, ...change },
+      }, { ...complete, recipient: null })).toBe('mail_caller_unbound');
+    }
+  });
+
   test('restricts a worker report and a gatekeeper result to their orchestrator', () => {
     expect(authorizeMailboxOperation({ ...seatAuthority(worker), currentRecipientAssignment: orchestrator }, {
       kind: 'send', purpose: 'report', recipient: orchestrator,

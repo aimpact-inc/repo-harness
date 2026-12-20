@@ -19,6 +19,7 @@ import {
   canReleaseMailboxExecutionSlot,
   canTransitionMailboxMessage,
   canTransitionMailboxWake,
+  isMailboxMessageId,
   MAILBOX_SUPERVISOR_SENDER,
   MESSAGE_STATES,
   nextMailboxActionState,
@@ -164,7 +165,6 @@ export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort
 
 const DAEMON_LOCK_WAIT_MS = 250;
 const UNBOUND_CODE: MailboxServiceErrorCode = 'mail_caller_unbound';
-const MESSAGE_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/u;
 const THREAD_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/u;
 const INBOX_DEFAULT_LIMIT = 50;
 const INBOX_MAX_LIMIT = 200;
@@ -195,6 +195,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function stringField(record: Record<string, unknown>, field: string): string {
   const value = record[field];
   if (typeof value !== 'string' || value.length === 0) throw new MailboxServiceError('mail_request_invalid');
+  return value;
+}
+
+function messageIdField(record: Record<string, unknown>): string {
+  const value = stringField(record, 'message_id');
+  if (!isMailboxMessageId(value)) throw new MailboxServiceError('mail_message_id_invalid');
   return value;
 }
 
@@ -254,6 +260,13 @@ function optionalCursor(record: Record<string, unknown>): number {
 function optionalMessageState(record: Record<string, unknown>): MailboxMessageState | null {
   if (record.state === undefined) return null;
   return enumField(record, 'state', MESSAGE_STATES);
+}
+
+function assertExactFields(request: Record<string, unknown>, field?: string): void {
+  if (Object.keys(request).some(key => key !== 'id' && key !== 'op' && key !== field)
+    || (request.id !== undefined && !Number.isSafeInteger(request.id))) {
+    throw new MailboxServiceError('mail_request_invalid');
+  }
 }
 
 function writePrivateFile(path: string, content: Buffer): void {
@@ -396,8 +409,7 @@ function admitMessage(store: MailboxStore, input: InsertMessageInput): MailboxMe
 }
 
 function sendMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): MailboxMessageRecord {
-  const messageId = stringField(request, 'message_id');
-  if (!MESSAGE_ID_PATTERN.test(messageId)) throw new MailboxServiceError('mail_message_id_invalid');
+  const messageId = messageIdField(request);
   const recipient = recipientField(request);
   const purpose = enumField(request, 'purpose', PURPOSES);
   const body = stringField(request, 'body');
@@ -544,15 +556,28 @@ function inspectMessage(store: MailboxStore, binding: MailboxCallerBinding, requ
   return { exists: true, state: message.state };
 }
 
-function processMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): MailboxMessageRecord {
-  authorize(store, binding, { kind: 'manage_delivery' });
-  const messageId = stringField(request, 'message_id');
-  const message = store.findMessage(messageId);
-  if (message === null) throw new MailboxServiceError('mail_message_not_found');
+function completeMessage(store: MailboxStore, message: MailboxMessageRecord): MailboxMessageRecord {
   if (!canTransitionMailboxMessage(message.state, 'processed')) {
     throw new MailboxServiceError('mail_state_transition_refused');
   }
-  return store.setMessageState(messageId, 'processed');
+  return store.setMessageState(message.message_id, 'processed');
+}
+
+function processMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
+  if (binding.kind === 'seat') return processOwnMessage(store, binding, request);
+  authorize(store, binding, { kind: 'manage_delivery' });
+  const message = store.findMessage(stringField(request, 'message_id'));
+  if (message === null) throw new MailboxServiceError('mail_message_not_found');
+  return completeMessage(store, message);
+}
+
+function processOwnMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
+  assertExactFields(request, 'message_id');
+  const message = store.findMessage(messageIdField(request));
+  authorize(store, binding, { kind: 'process_own_message', recipient: message?.recipient ?? null });
+  if (message === null) throw new MailboxServiceError('mail_scope_denied');
+  const { message_id, state } = completeMessage(store, message);
+  return { message_id, state };
 }
 
 function recordWake(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): MailboxWakeRecord {
@@ -777,13 +802,6 @@ function callerAssignment(store: MailboxStore, binding: MailboxCallerBinding) {
 
 type SocketBinding = Exclude<MailboxCallerBinding, { kind: 'desktop' }> | { readonly kind: 'desktop'; readonly digest: string };
 
-function assertBbsFields(request: Record<string, unknown>, field?: string): void {
-  if (Object.keys(request).some(key => key !== 'id' && key !== 'op' && key !== field)
-    || (request.id !== undefined && !Number.isSafeInteger(request.id))) {
-    throw new MailboxServiceError('mail_request_invalid');
-  }
-}
-
 function readBbs(
   store: MailboxStore, access: MailboxBbsAccess, binding: MailboxCallerBinding,
   kind: 'bbs_context' | 'bbs_match', request: Record<string, unknown>,
@@ -791,7 +809,7 @@ function readBbs(
   if (binding.kind !== 'seat') throw new MailboxServiceError('mail_scope_denied');
   const repositoryId = binding.seat.repository_id;
   authorize(store, binding, { kind, repository_id: repositoryId });
-  assertBbsFields(request, kind === 'bbs_context' ? 'since' : 'tags');
+  assertExactFields(request, kind === 'bbs_context' ? 'since' : 'tags');
   const { since, tags } = request;
   if (since !== undefined && (typeof since !== 'string' || !since.length || since.length > 4096)) {
     throw new MailboxServiceError('mail_request_invalid');
@@ -816,7 +834,7 @@ function readBbs(
 function desktopRequest(store: MailboxStore, access: MailboxBbsAccess, digest: string, request: Record<string, unknown>) {
   if (!access.has(digest)) throw new MailboxServiceError(UNBOUND_CODE);
   if (request.op !== 'bbs_home' && request.op !== 'revoke_bbs_home') throw new MailboxServiceError('mail_scope_denied');
-  assertBbsFields(request);
+  assertExactFields(request);
   if (request.op === 'revoke_bbs_home') {
     access.revoke(digest);
     return null;
@@ -839,7 +857,7 @@ function executeRequest(store: MailboxStore, access: MailboxBbsAccess, binding: 
   switch (op) {
     case 'grant_bbs_home': {
       authorize(store, binding, { kind: 'grant_bbs_home' });
-      assertBbsFields(request);
+      assertExactFields(request);
       const { key, digest } = createBindingKey();
       const expires_at = access.issue(digest);
       if (expires_at === null) throw new MailboxServiceError('mail_scope_denied');
