@@ -195,7 +195,7 @@ The static views in this change render from small view models. Each live source 
 | `EnvironmentView` | `desktop/app/features/environment/environment-view.ts` | `SetupSnapshotV2`, runtime detection, seats | Wake method and latency per host (from the A0 host matrix) |
 | Conversation | #4358 | Host session logs and mailbox | All; not in this change |
 
-`homeViewFromBbs` maps what the BBS gives today and leaves the rest empty. An empty field is not drawn. It is never filled with a guess.
+`homeViewFromBbs` maps what the BBS gives today and leaves the rest empty. An empty field is not drawn. It is never filled with a guess. A total is known only when every repository on the page is fresh and measured its own count; otherwise the total is unknown and the status sentence says so. A repository is idle only when its waits and its work are both measured as zero; unmeasured counts show 「还没报上来」.
 
 The building picture in this change is drawn for the sample (six floors). A live building needs floors drawn from data; until then the room scene and the queue carry the live facts.
 

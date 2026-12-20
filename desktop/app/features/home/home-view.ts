@@ -50,7 +50,8 @@ export interface HomeWorker {
   readonly running: boolean;
 }
 
-export type HomeRepositoryState = "waits" | "running" | "stuck" | "idle" | "stale";
+/** `unknown`: the source has not measured this repository's waits or work. `idle` needs both measured as zero. */
+export type HomeRepositoryState = "waits" | "running" | "stuck" | "idle" | "stale" | "unknown";
 
 export interface HomeRepository {
   readonly id: string;
@@ -82,8 +83,9 @@ export interface HomeNextCheck {
 /** Everything Home draws. A live source maps into this model; the view never reads the network. */
 export interface HomeView {
   readonly updated: string | null;
-  readonly waiting: number;
-  readonly running: number;
+  /** Null while any repository's count is unknown: a partial sum is never shown as the total. */
+  readonly waiting: number | null;
+  readonly running: number | null;
   readonly stats: readonly HomeStat[];
   readonly waits: readonly HomeWait[];
   readonly nextCheck: HomeNextCheck | null;
@@ -119,11 +121,14 @@ export function homeViewFromBbs(
     return [{ ...base, kind: "authorization", words: format.paneWords(wait) }];
   });
   const repositories: HomeRepository[] = cards.map(card => {
+    const waits = card.owner_waits;
+    const active = card.active_assignments;
     const state: HomeRepositoryState = card.freshness !== "fresh" ? "stale"
-      : card.owner_waits ? "waits"
-      : card.active_assignments ? "running"
-      : "idle";
-    const count = state === "waits" ? card.owner_waits : state === "running" ? card.active_assignments : null;
+      : waits !== null && waits > 0 ? "waits"
+      : active !== null && active > 0 ? "running"
+      : waits === 0 && active === 0 ? "idle"
+      : "unknown";
+    const count = state === "waits" ? waits : state === "running" ? active : null;
     return {
       id: card.operator_repository_id,
       name: nameOf.get(card.repository_id)!,
@@ -134,14 +139,25 @@ export function homeViewFromBbs(
       progress: card.parents.length ? `parent #${card.parents[0]!.parent}` : null,
     };
   });
-  const running = cards.reduce((sum, card) => sum + (card.active_assignments ?? 0), 0);
+  // A total is known only when every repository on the page measured its own count and is fresh.
+  const total = (read: (card: typeof cards[number]) => number | null): number | null => {
+    let sum = 0;
+    for (const card of cards) {
+      const value = read(card);
+      if (card.freshness !== "fresh" || value === null) return null;
+      sum += value;
+    }
+    return sum;
+  };
+  const waiting = total(card => card.owner_waits);
+  const running = total(card => card.active_assignments);
   const next = home.next_check_at === null ? null : format.time(home.next_check_at);
   return {
     updated: null,
-    waiting: waits.length,
+    waiting,
     running,
     stats: [
-      { id: "waits", value: waits.length, detail: null },
+      { id: "waits", value: waiting, detail: null },
       { id: "busy", value: running, detail: null },
     ],
     waits,

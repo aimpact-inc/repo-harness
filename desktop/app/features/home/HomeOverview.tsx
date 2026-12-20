@@ -42,6 +42,7 @@ const STATE_BADGE: Readonly<Record<HomeRepositoryState, BadgeVariant>> = {
   stuck: "danger",
   idle: "ghost",
   stale: "outline",
+  unknown: "outline",
 };
 
 export function repositoryStateLabel(repo: Pick<HomeRepository, "state" | "count">): string {
@@ -51,6 +52,7 @@ export function repositoryStateLabel(repo: Pick<HomeRepository, "state" | "count
     case "running": return t("console.repo.running", { count });
     case "stuck": return t("console.repo.stuck", { count });
     case "stale": return t("console.repo.stale");
+    case "unknown": return t("console.repo.unknown");
     default: return t("console.repo.idle");
   }
 }
@@ -138,6 +140,14 @@ function RepositoryCard(props: { readonly repo: HomeRepository; readonly onOpen:
   );
 }
 
+/** The status sentence. An unknown count is said as unknown, never as zero. */
+export function homeSummary(view: Pick<HomeView, "waiting" | "running">): string {
+  const { waiting, running } = view;
+  if (waiting === null) return t("console.home.summaryUnknown");
+  if (running === null) return t("console.home.summaryWaitsOnly", { waits: waiting });
+  return t("console.home.summary", { waits: waiting, running });
+}
+
 /** Home across all repositories (V3). It draws only what the model holds. */
 export function HomeOverview(props: { readonly view: HomeView } & HomeOverviewActions) {
   const view = () => props.view;
@@ -157,7 +167,7 @@ export function HomeOverview(props: { readonly view: HomeView } & HomeOverviewAc
               .filter(Boolean).join(" · ")}
           </Text>
           <Text role="header" class="text-2xl font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
-            {t("console.home.summary", { waits: view().waiting, running: view().running })}
+            {homeSummary(view())}
           </Text>
         </View>
         <Button testID="home-open-chat" onPress={() => props.onOpenChat?.()}>{t("console.home.openChat")}</Button>
