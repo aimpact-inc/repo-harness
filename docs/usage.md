@@ -796,11 +796,14 @@ conversation for that room's registered repository. The `Open Pages` button in
 remain valid.
 
 The left pane shows the current orchestrator of one registered repository. The
-right pane lists its current workers and shows the one that you select. When
-you choose another repository in the title bar, the conversation changes to it.
-The app clears the earlier messages and ignores late answers for them. If a
-selection changes implicitly when a repository is deregistered, the old
-conversation closes and no different repository opens automatically.
+right pane lists its current workers and shows the one that you select. The
+bound host must be in the foreground for a terminal to appear in the list. A
+leftover interactive shell cannot receive feedback or take focus. A worker does
+not need a generated hc name. When you choose another repository in the title
+bar, the conversation changes to it. The app clears the earlier messages and
+ignores late answers for them. If a selection changes implicitly when a
+repository is deregistered, the old conversation closes and no different
+repository opens automatically.
 
 Each worker row shows the issue, the host and the last recorded tool use. Above
 the messages, `Recent` names up to three recent tool uses. Open it to see up to
@@ -818,12 +821,14 @@ a notice and blocks sending until the answer arrives.
 
 #### Access
 
-The conversation needs a running Supervisor. The Operator uses the existing
-local Supervisor key to get a separate grant for the selected repository. The
-grant lasts at most five minutes. It covers the visible messages of the current
-orchestrator and workers, and ordinary feedback to that orchestrator. The home
-board grant stays read-only. When you leave the conversation, the app asks the
-Operator to end the grant.
+The conversation needs a running Supervisor. The one current registered checkout,
+its verified remote and an active bound native foreground are sufficient. A home
+board observation is not required, and the conversation does not add one. The
+Operator uses the existing local Supervisor key to get a separate grant for the
+selected repository. The grant lasts at most five minutes. It covers the
+visible messages of the current orchestrator and workers, and ordinary feedback
+to that orchestrator. The home board grant stays read-only. When you leave the
+conversation, the app asks the Operator to end the grant.
 
 Only your action asks for a grant. That action is a deliberate click on
 `Conversation`, opening the conversation from a board room, choosing another
@@ -854,10 +859,14 @@ orchestrator mailbox` confirms storage, not that the orchestrator read it.
 - **Draft.** A draft belongs to the connection in which you started it. After a
   new session or a new grant, check the recipient and choose `Use this draft` or
   `Discard`.
+- **Refused before execution.** A `busy` or `audit_unavailable` answer arrives
+  before the service runs the action. The app keeps the draft as unsent, and you
+  can press send again later. The app does not retry for you.
 - **Restart.** While the orchestrator restarts, the service refuses the message
   and the app keeps the draft. The app does not send it again for you.
-- **Unknown result.** The app locks the text and does not send it again. Check
-  the orchestrator before you write a new message.
+- **Unknown result.** A missing or changed answer and `reconcile_required` leave
+  the outcome uncertain. The app locks the text and does not send it again.
+  Check the orchestrator before you write a new message.
 - **Stored mail.** A replaced assignment marks its queued feedback `superseded`.
   After a clear under the same assignment, the new session can still read
   feedback that the mailbox stored before the clear.
@@ -867,13 +876,19 @@ dispatch work or merge. The mailbox labels it `Desktop feedback`, and its inbox
 hint states that it cannot grant owner authority, confirm, approve or dispatch.
 The hint contains no message body. Give decisions and approvals yourself in the
 orchestrator's Herdr pane. `Open Herdr pane` only moves the focus to that pane.
+A `busy` or `audit_unavailable` refusal happens before focus and lets you try
+again later. A missing focus confirmation is an unknown result.
 
 #### Sources and limits
 
 The service reads up to the last 256 KiB of the log of each current session. It
 shows user and assistant text. Thinking appears as a marker without its text.
 Tool input and tool results do not appear, except recorded code changes and
-plans.
+plans. For Codex, an optional reset record that belongs to another session is
+ignored. The service locates the rollout from the creation time in the current
+native session id and accepts it only when the session header names the current
+native id and checkout directory and is not a fork. A reset record for the
+current session must agree with the located rollout.
 
 | Host | Code changes | Images | Plan |
 | --- | --- | --- | --- |
@@ -883,8 +898,12 @@ plans.
 | Antigravity | File name only for `write_file` and `edit_file` | None | None |
 
 Other images show a placeholder, and the app never loads a remote image. A page
-holds at most 200 messages for each thread and 32 workers. Size limits can
-remove older messages or cut long text, and the app marks both.
+holds at most 200 messages for each thread and 32 workers. Size limits can cut
+long text, and the app marks it. `omitted_messages` is the exact count of
+messages omitted from the page. `source_truncated` is a boolean that is true
+when earlier log bytes were not read. It is not a message count. The app shows
+the two markers separately and does not show an empty-thread marker when
+`source_truncated` is true.
 
 If the session log is missing or empty, the service reads the visible text of
 the matching Herdr pane. The app labels this text and shows no speaker, recent
@@ -893,9 +912,10 @@ thread is unavailable and the service does not read the pane. If any part of the
 pane text looks sensitive, the service withholds the complete screen.
 
 The service masks or withholds text that matches its rules for credentials,
-private paths, links, accounts, native ids and encoded data. It does not send
-the raw log to the app. The rules work on patterns, so they can miss a secret or
-hide harmless text. Do not put secrets in a session.
+private paths, links, accounts, native ids and encoded data. It filters both
+sides of a code change and withholds a change that moves or names a credential
+file. It does not send the raw log to the app. The rules work on patterns, so
+they can miss a secret or hide harmless text. Do not put secrets in a session.
 
 ### Orchestrator input check and restart
 

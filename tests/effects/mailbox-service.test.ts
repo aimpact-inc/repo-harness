@@ -10,6 +10,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { bbsContext, bbsHome, bbsMatch, createBbsJournal } from '../../src/core/board/bbs';
 import { ORCHESTRATOR_THREAD_ID } from '../../src/core/board/mailbox';
+import { openBbsCache } from '../../src/effects/board/bbs-cache';
 import { createConversationReader } from '../../src/effects/board/mailbox-conversation';
 import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
 import { mailboxClientRequest, mailboxClientRequestAsync } from '../../src/effects/board/mailbox-client';
@@ -18,6 +19,8 @@ import {
   type MailboxServiceOptions, type StartedMailboxService,
 } from '../../src/effects/board/mailbox-service';
 import { MAILBOX_BUSY_TIMEOUT_MS, MAILBOX_SCHEMA_VERSION, MailboxStore } from '../../src/effects/board/mailbox-store';
+import { gitExecFileSync } from '../../src/effects/git/runner';
+import { registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessPanePrefix } from '../../src/effects/repo-registry';
 
 const ROOT = resolve(import.meta.dir, '../..');
 const DAEMON_SCRIPT = join(ROOT, 'src/effects/board/mailbox-daemon.ts');
@@ -1122,6 +1125,7 @@ if (args[0] === 'events') {
     }
     const t = cfg.terminals ? cfg.terminals.find(row => row.address === args.at(-1)) : cfg.terminal;
     process.stdout.write(JSON.stringify({
+      name: t.name, cwd: t.cwd, pid: t.pid,
       address: t.address ?? 't1', state: t.state === 'exited' ? 'finished' : (t.state ?? 'live'), turn: t.turn ?? 0,
       labels: t.labels, status: t.status ?? { state: 'idle' }, foreground: t.foreground ?? null,
     }) + '\\n');
@@ -2067,6 +2071,13 @@ function bbsFixture() {
     probes: [],
     reads: [],
   };
+  const mapping = new Map<string, string>();
+  function registration(operatorId: string) {
+    const rows = fixture.scope.registered.filter(row => mapping.get(row.repository_id) === operatorId);
+    return rows.length === 1 ? {
+      ...rows[0]!, operator_repository_id: operatorId, authorizationRevision: fixture.scope.authorizationRevision, checkout: 'checkout',
+    } : null;
+  }
   // The private port supplies opaque projected values. These probes record its exact arguments.
   const bbs: MailboxBbsPort = {
     readScope(ids) {
@@ -2076,6 +2087,16 @@ function bbsFixture() {
       return { authorizationRevision, registered: registered.filter(selected), observed: observed.filter(selected) };
     },
     async verifyCheckouts(ids) { fixture.probes.push([...ids]); return ids; },
+    async resolveConversation(operatorId, signal) {
+      const current = registration(operatorId);
+      return current && await bbs.verifyConversation(current, signal) ? current : null;
+    },
+    async verifyConversation(expected, signal) {
+      const verified = await bbs.verifyCheckouts([expected.repository_id], signal);
+      const current = registration(expected.operator_repository_id);
+      return verified.includes(expected.repository_id) && current?.repository_id === expected.repository_id
+        && current.registration_id === expected.registration_id && current.authorizationRevision === expected.authorizationRevision;
+    },
     context(id, since) {
       fixture.reads.push(['context', id, since]);
       return bbsContext(createBbsJournal(id, 'next'));
@@ -2089,7 +2110,7 @@ function bbsFixture() {
       return bbsHome([]);
     },
   };
-  return { fixture, bbs };
+  return { fixture, bbs, mapping };
 }
 
 async function connectedRpc(socketPath: string, key: string) {
@@ -2111,21 +2132,34 @@ describe('local Operator conversation grants', () => {
   const roster = { op: 'conversation_roster' };
   const revoke = { op: 'revoke_conversation' };
   const pane = { op: 'register_assignment', ...bbsSeat, host: 'pi', hc_address: 't1', native_session_id: 'native-1' };
-  const terminal = { address: 't1', state: 'live', labels: { 'repo-harness.repository': '100', 'repo-harness.seat': 'orchestrator' } };
   const denied = { ok: false, error: 'mail_scope_denied' };
   const invalid = { ok: false, error: 'mail_request_invalid' };
   const unbound = { ok: false, error: 'mail_caller_unbound' };
   type Grant = { key: string; expires_at: number; repository_id: string };
 
+  function foreground(cwd: string, agent: string, pid: number) {
+    return {
+      agent, cwd, pid, status: { state: agent === 'codex' ? 'working' : 'idle', app: agent === 'claude' ? 'claude-code' : agent },
+      foreground: { pid: pid + 1, name: agent === 'pi' ? 'node' : agent, argv: ['/bin/' + agent], cwd },
+    };
+  }
+
   function setup() {
     const daemon = makeDaemon();
     const fakes = installWakeFakes(daemon);
+    const cwd = join(daemon.home, 'fresh');
+    mkdirSync(cwd);
+    const terminal = {
+      address: 't1', name: 'fr-orch', state: 'live', ...foreground(cwd, 'pi', 10),
+      labels: { 'repo-harness.repository': '100', 'repo-harness.seat': 'orchestrator' },
+    };
     writeHcConfig(fakes.hcConfig, { terminals: [terminal] });
-    const { bbs, fixture } = bbsFixture();
+    const { bbs, fixture, mapping } = bbsFixture();
     fixture.scope = { ...fixture.scope, observed: [bbsRepo, bbsOther] };
-    const mapping = new Map([['100', operator], ['101', 'repo_1111111111111111']]);
+    mapping.set('100', operator);
+    mapping.set('101', 'repo_1111111111111111');
     bbs.home = ids => bbsHome(ids.map(id => ({ ...createBbsJournal(id, 'epoch'), operator_repository_id: mapping.get(id)! })));
-    return { daemon, fakes, bbs, fixture, mapping, socketPath: daemon.paths.socketPath };
+    return { daemon, fakes, bbs, fixture, mapping, terminal, socketPath: daemon.paths.socketPath };
   }
 
   function feedback({ assignment }: Registered) {
@@ -2135,8 +2169,58 @@ describe('local Operator conversation grants', () => {
     };
   }
 
+  test('a fresh registration opens without a watch and loses access if the remote changes during feedback', async () => {
+    const { daemon, fakes, socketPath, terminal } = setup();
+    const { env } = daemon;
+    const path = terminal.cwd;
+    const remote = (...args: string[]) => gitExecFileSync(['-C', path, 'remote', ...args], { env });
+    gitExecFileSync(['init', '-q', path], { env });
+    const origin = 'https://github.com/example/fresh.git';
+    remote('add', 'origin', origin);
+    registerRepoHarnessRepo(path, 'manual', { env, requireAdopted: false });
+    setRepoHarnessPanePrefix(path, 'fr', { env });
+    const open = { ...grant, operator_repository_id: repoHarnessRepoIdFor(path) };
+    env.REPO_HARNESS_GH_BIN = join(fakes.bin, 'gh');
+    writeFileSync(env.REPO_HARNESS_GH_BIN, `#!${process.execPath}
+if (process.cwd() !== ${JSON.stringify(path)} || process.env.GH_REPO) process.exit(1);
+console.log(JSON.stringify({ id: 100 }));
+`, { mode: 0o755 });
+    env.GH_REPO = 'example/foreign';
+    await withService(daemon, { openBbsCache }, async service => {
+      const supervisor = daemon.supervisorKey();
+      const orch = await rpcOk<Registered>(socketPath, supervisor, pane);
+      const { key, repository_id } = await rpcOk<Grant>(socketPath, supervisor, open);
+      expect(repository_id).toBe('100');
+      expect(await rpcOk(socketPath, key, roster)).toMatchObject({ targets: [{ seat: orch.assignment }] });
+      expect(await rpc(socketPath, supervisor, { op: 'grant_bbs_home' })).toMatchObject(denied);
+      expect(await rpc(socketPath, orch.key, { op: 'bbs_context' })).toMatchObject(denied);
+      expect(await rpc(socketPath, orch.key, { op: 'bbs_match', tags: ['tag'] })).toMatchObject(denied);
+      expect(await rpcOk(socketPath, key, roster)).toMatchObject({ targets: [{ seat: orch.assignment }] });
+      expect(service.bbsCache!.readScope()).toMatchObject({ registered: [], observed: [] });
+      expect(existsSync(join(daemon.paths.directory, 'bbs.json'))).toBe(false);
+
+      const getGate = join(daemon.home, 'remote-change');
+      writeHcConfig(fakes.hcConfig, { terminals: [terminal], getGate });
+      const pending = rpc(socketPath, key, feedback(orch));
+      try {
+        await waitForValue(() => existsSync(getGate + '.started'));
+        remote('set-url', 'origin', 'https://github.com/example/other.git');
+      } finally { writeFileSync(getGate, ''); }
+      expect(await pending).toMatchObject(unbound);
+      expect(service.readBbsCounts('100')?.unread).toBe(0);
+      remote('set-url', 'origin', origin);
+      expect(await rpc(socketPath, key, roster)).toMatchObject(unbound);
+      const reopened = await rpcOk<Grant>(socketPath, supervisor, open);
+      expect(reopened.key).not.toBe(key);
+      writeHcConfig(fakes.hcConfig, { terminals: [] });
+      expect(await rpc(socketPath, reopened.key, roster)).toMatchObject({ ok: false, error: 'mail_assignment_not_current' });
+      writeHcConfig(fakes.hcConfig, { terminals: [terminal] });
+      expect(await rpc(socketPath, reopened.key, roster)).toMatchObject(unbound);
+    });
+  });
+
   test('maps one navigation id and returns only live, uniquely bound orchestrator and worker targets', async () => {
-    const { daemon, fakes, bbs, fixture, mapping, socketPath } = setup();
+    const { daemon, fakes, bbs, fixture, mapping, socketPath, terminal } = setup();
     await withService(daemon, { bbs }, async () => {
       const supervisor = daemon.supervisorKey();
       const orch = await rpcOk<Registered>(socketPath, supervisor, pane);
@@ -2153,8 +2237,10 @@ describe('local Operator conversation grants', () => {
           host: 'claude', session_id: 'other-' + index, ...change });
       }
       writeHcConfig(fakes.hcConfig, { terminals: [
-        terminal, { address: 't2', state: 'live', labels: workerTerminalLabels('100'), status: { state: 'working' } },
+        terminal, { address: 't2', name: 'fr-w-45', state: 'live', labels: workerTerminalLabels('100'),
+          ...foreground(terminal.cwd, 'codex', 20) },
         ...rejected.map((_, i) => ({ address: 't' + (i + 3), state: i === 3 ? 'finished' : 'live',
+          name: 'fr-w-' + i, ...foreground(terminal.cwd, 'claude', 30 + i * 2),
           labels: { ...workerTerminalLabels(i === 4 ? '101' : '100'), 'repo-harness.issue': String(i) } })),
       ] });
       for (const request of [
@@ -2173,7 +2259,8 @@ describe('local Operator conversation grants', () => {
         { seat: orch.assignment, host: 'pi', native_session_id: 'native-1', hc_address: 't1' },
         { seat: bound.assignment, host: 'codex', native_session_id: 'worker-native', hc_address: 't2' },
       ] } });
-      expect(fixture.probes).toEqual([['100'], ['100']]);
+      expect(fixture.probes).toEqual([['100'], ['100'], ['100']]);
+      expect(fixture.reads).toEqual([]);
       const home = await rpcOk<Grant>(socketPath, supervisor, { op: 'grant_bbs_home' });
       for (const caller of [orch.key, launch.key, home.key, supervisor]) {
         for (const request of [roster, revoke, feedback(orch), ...(caller === supervisor ? [] : [grant])]) {
@@ -2285,7 +2372,7 @@ describe('local Operator conversation grants', () => {
       const changes: Array<() => void | false> = [
         () => { fixture.scope = { ...original, authorizationRevision: 2 }; },
         () => { fixture.scope = { ...original, registered: [] }; },
-        () => { fixture.scope = { ...original, observed: [] }; },
+        () => { mapping.set('101', operator); },
         () => { fixture.scope = { ...original, registered: [replacement], observed: [replacement] }; },
         () => { mapping.set('100', 'repo_2222222222222222'); },
         () => { onRevoke('100'); },
@@ -2297,12 +2384,14 @@ describe('local Operator conversation grants', () => {
         expect(await rpc(socketPath, supervisor, grant)).toMatchObject(denied);
         fixture.scope = original;
         mapping.set('100', operator);
+        mapping.set('101', 'repo_1111111111111111');
         bbs.verifyCheckouts = verify;
         const fresh = await rpcOk<Grant>(socketPath, supervisor, grant);
         bbs.verifyCheckouts = invalidate;
         expect(await rpc(socketPath, fresh.key, feedback(orch))).toMatchObject(unbound);
         fixture.scope = original;
         mapping.set('100', operator);
+        mapping.set('101', 'repo_1111111111111111');
         bbs.verifyCheckouts = verify;
         expect(await rpc(socketPath, fresh.key, roster)).toMatchObject(unbound);
       }
@@ -2311,7 +2400,7 @@ describe('local Operator conversation grants', () => {
   });
 
   test('the reader discards a pre-clear snapshot even without the socket grant revocation guard', async () => {
-    const { daemon, fakes } = setup();
+    const { daemon, fakes, terminal } = setup();
     const store = new MailboxStore(':memory:');
     try {
       const assignment_id = randomUUID();
@@ -2332,7 +2421,7 @@ describe('local Operator conversation grants', () => {
   });
 
   test('a late live-pane check cannot send after session replacement, redispatch or grant loss', async () => {
-    const { daemon, fakes, bbs, socketPath } = setup();
+    const { daemon, fakes, bbs, socketPath, terminal } = setup();
     await withService(daemon, { bbs }, async service => {
       const supervisor = daemon.supervisorKey();
       for (const loss of ['clear', 'redispatch', 'revoke']) {

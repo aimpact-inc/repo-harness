@@ -10,12 +10,15 @@ import { githubRemoteRepository } from '../../core/board/source';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { sha256Hex } from '../../core/evidence/sha256';
 import { publishFileByRename } from '../atomic-append';
+import { resolveGitCommonDirectoryAsync } from '../git/common-directory';
 import type { ExclusiveDirectoryLockHandle } from '../locking/exclusive-directory-lock';
 import {
-  readRepoHarnessRegistryStrictSnapshot, type RepoHarnessRegisteredRepo, type RepoHarnessRegistryStrictSnapshot,
+  readRepoHarnessRegistryStrictSnapshot, registeredRootReadable, repoCheckoutProbeEnv,
+  type RepoHarnessRegisteredRepo, type RepoHarnessRegistryStrictSnapshot,
 } from '../repo-registry';
 import { createConcurrencyLimiter } from './collect-gh';
 import { selectLocalGitHubRepository } from './github-reads';
+import type { ConversationRegistration } from './mailbox-bbs-access';
 import { mailboxServicePaths } from './mailbox-paths';
 import type { SupervisorWatch } from './supervisor';
 
@@ -74,17 +77,27 @@ function registrationId(entry: RepoHarnessRegisteredRepo): string | null {
   }
 }
 
-function currentEntry(snapshot: RepoHarnessRegistryStrictSnapshot, identity: Identity): RepoHarnessRegisteredRepo | null {
+function currentEntry(
+  snapshot: RepoHarnessRegistryStrictSnapshot, identity: Pick<Identity, 'operator_repository_id' | 'registration_id'>,
+): RepoHarnessRegisteredRepo | null {
   const entry = snapshot.repos.find(repo => repo.id === identity.operator_repository_id);
   return entry && registrationId(entry) === identity.registration_id ? entry : null;
+}
+
+function localRepository(repo_root: string, env: NodeJS.ProcessEnv, signal: AbortSignal) {
+  return selectLocalGitHubRepository({ repo_root, env, signal }, url => githubRemoteRepository(url) !== null);
+}
+
+function checkoutProof(ids: Pick<Identity, 'repository_id' | 'registration_id'>, remotesDigest: string): string {
+  return sha256Hex(canonicalize([ids.repository_id, ids.registration_id, remotesDigest]));
 }
 
 async function checkoutDigest(
   ids: Pick<Identity, 'repository_id' | 'registration_id'>, repo_root: string, env: NodeJS.ProcessEnv, signal: AbortSignal,
 ): Promise<string | null> {
   try {
-    const local = await selectLocalGitHubRepository({ repo_root, env, signal }, url => githubRemoteRepository(url) !== null);
-    return local && sha256Hex(canonicalize([ids.repository_id, ids.registration_id, local.remotesDigest]));
+    const local = await localRepository(repo_root, env, signal);
+    return local && checkoutProof(ids, local.remotesDigest);
   } catch {
     signal.throwIfAborted();
     return null;
@@ -183,6 +196,48 @@ export function openBbsCache(input: {
   async function verify(identity: Identity, signal: AbortSignal, registry = snapshot()): Promise<boolean> {
     const entry = currentEntry(registry, identity);
     return entry !== null && await checkoutDigest(identity, entry.path, env, signal) === identity.checkout;
+  }
+
+  function currentRegistration(registration: Pick<ConversationRegistration, 'authorizationRevision' | 'operator_repository_id' | 'registration_id'>) {
+    const registry = snapshot();
+    return registry.authorizationRevision === registration.authorizationRevision && currentEntry(registry, registration) !== null;
+  }
+
+  async function verifyConversation(registration: ConversationRegistration, signal: AbortSignal): Promise<boolean> {
+    signal.throwIfAborted();
+    try {
+      const before = snapshot();
+      if (before.authorizationRevision !== registration.authorizationRevision
+        || !await verify(registration, signal, before)) return false;
+      return currentRegistration(registration);
+    } catch {
+      signal.throwIfAborted();
+      return false;
+    }
+  }
+
+  /** Bind the GitHub id between two checks of the same effective remotes. This never admits a BBS observer. */
+  async function resolveConversation(operatorId: string, signal: AbortSignal): Promise<ConversationRegistration | null> {
+    signal.throwIfAborted();
+    try {
+      const { repos, authorizationRevision } = snapshot();
+      const entry = repos.find(repo => repo.id === operatorId);
+      if (!entry || !Number.isSafeInteger(authorizationRevision) || !registeredRootReadable(entry)) return null;
+      const registration_id = registrationId(entry);
+      if (!registration_id) return null;
+      const selected = { registration_id, operator_repository_id: entry.id, authorizationRevision };
+      const common = await resolveGitCommonDirectoryAsync(entry.path, undefined, undefined, repoCheckoutProbeEnv(env));
+      if (common !== join(entry.path, '.git')) return null;
+      signal.throwIfAborted();
+      const local = await localRepository(entry.path, env, signal);
+      if (!local || !currentRegistration(selected)) return null;
+      const ids = { ...selected, repository_id: repository(String(await local.readId())) };
+      const registration = { ...ids, checkout: checkoutProof(ids, local.remotesDigest) };
+      return await verifyConversation(registration, signal) ? registration : null;
+    } catch {
+      signal.throwIfAborted();
+      return null;
+    }
   }
 
   /** Reads can revoke an admission. Only watch admission and refresh can establish one. */
@@ -310,6 +365,8 @@ export function openBbsCache(input: {
       };
     },
     verifyCheckouts,
+    resolveConversation,
+    verifyConversation,
     home: (repositoryIds: readonly string[]) => bbsHome(repositoryIds.map(journalOf)),
     context: (repositoryId: string, since?: string) => bbsContext(journalOf(repositoryId), since),
     match: (repositoryId: string, tags: readonly string[]) => bbsMatch(journalOf(repositoryId), tags),

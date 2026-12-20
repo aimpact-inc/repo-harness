@@ -67,6 +67,9 @@ function refusalOf(value: unknown): ConversationRefusal | null {
 const NOT_CONNECTED = "server_unavailable";
 const BRIDGE_FAILED = "write_request_failed";
 
+/** The write run answers these 503 codes before `execute` runs, so nothing was submitted. */
+const PRE_EXECUTION_503 = new Set(["busy", "audit_unavailable"]);
+
 const accessEnded = (status: number) => status === 401 || status === 403;
 
 const lanes = new Map<string, Promise<unknown>>();
@@ -116,7 +119,9 @@ async function act(route: "feedback" | "focus", body: object, done: string): Pro
   const refusal = refusalOf(value);
   const nothingRan =
     refusal !== null &&
-    (refusal.code === NOT_CONNECTED || (status >= 400 && status < 500 && refusal.code !== "reconcile_required"));
+    (refusal.code === NOT_CONNECTED ||
+      (status >= 400 && status < 500 && refusal.code !== "reconcile_required") ||
+      (status === 503 && PRE_EXECUTION_503.has(refusal.code)));
   return nothingRan ? { state: "refused", refusal, access_ended: accessEnded(status) } : { state: "unknown" };
 }
 

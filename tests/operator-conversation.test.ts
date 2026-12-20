@@ -3,15 +3,20 @@ import {
   beginConversationRequest, buildOperatorConversation, conversationBinding, conversationThreadId, createConversationView,
   CONVERSATION_MAX_BYTES, CONVERSATION_MAX_MESSAGES, decodeOperatorConversation, projectConversationMessages,
   selectConversationRepository, settleConversationRequest,
-  type ConversationProjectionV1, type ConversationThreadV1, type OperatorConversationV1,
+  type ConversationLogMessage, type ConversationProjectionV1, type ConversationThreadV1, type OperatorConversationV1,
 } from '../src/core/operator/conversation';
 import { publicConversationText } from '../src/core/operator/conversation-text';
 import { parseSessionLog, type SessionLogHost } from '../src/core/review/session-log';
 
 const REPOSITORY = 'repo_0123456789abcdef';
 const jsonl = (values: readonly unknown[]) => values.map(value => JSON.stringify(value)).join('\n');
-const project = (host: SessionLogHost, values: readonly unknown[], privateValues?: readonly string[]) =>
-  projectConversationMessages({ source: 'log', log: parseSessionLog(host, jsonl(values)) }, privateValues);
+const project = (host: SessionLogHost, values: readonly unknown[], privateValues?: readonly string[]) => {
+  const entries = new Map<number, ConversationLogMessage>();
+  for (const [position, entry] of parseSessionLog(host, jsonl(values)).entries.entries()) {
+    if (entry.kind === 'message') entries.set(position, entry);
+  }
+  return projectConversationMessages({ source: 'log', log: { host, entries, source_truncated: false } }, privateValues);
+};
 const said = (text: string) => project('claude', [{ type: 'assistant', message: { role: 'assistant', content: text } }]);
 const partsOf = (projection: ConversationProjectionV1) => projection.messages.flatMap(message => message.parts);
 
@@ -155,7 +160,7 @@ describe('conversation projection', () => {
     }, ['studio-SECRET']);
     expect(out).toEqual({
       messages: [{ id: 'm0', role: 'terminal', parts: [{ kind: 'text', text: 'Tests pass\n[account] repo %\n[withheld]\n[withheld]\n\non [private]', truncated: false }] }],
-      omitted_messages: 0, activity: [], plan: null,
+      source_truncated: false, omitted_messages: 0, activity: [], plan: null,
     });
     expect(page(thread(out, 'orchestrator', 'pane')).orchestrator?.messages).toHaveLength(1);
   });
@@ -239,6 +244,62 @@ describe('conversation text filter', () => {
     page(thread(out));
   });
 
+  const changes = (host: SessionLogHost, rows: readonly unknown[]) => {
+    const worker = { ...thread(project(host, rows), 'issue:4358'), host };
+    expect(JSON.stringify(worker)).not.toContain('FUCHSIA');
+    const decoded = decodeOperatorConversation(JSON.parse(JSON.stringify(page(null, [worker]))));
+    expect(decoded.workers).toEqual([worker]);
+    expect(worker.messages.map(message => message.id)).toEqual(rows.map((_, index) => `m${index}`));
+    return partsOf(worker);
+  };
+  const omitted = { kind: 'omitted', reason: 'sensitive' } as const;
+
+  test('writes and edits filter each full side with its shared prefix and suffix', () => {
+    const block = 'db:\n  password: |\n    FUCHSIA';
+    const plain = 'db:\n  color: |\n    FUCHSIA';
+    const tool = (name: string, input: object) => ({ type: 'tool_use', name, input: { file_path: 'values.yaml', ...input } });
+    expect(changes('claude', [{ type: 'assistant', message: { role: 'assistant', content: [
+      tool('Write', { content: block }),
+      tool('Edit', { old_string: block, new_string: plain }),
+      tool('Edit', { old_string: plain, new_string: block }),
+      tool('Edit', { old_string: 'db:\n  password: FUCHSIA', new_string: 'db:\n  color: green' }),
+    ] } }])).toEqual([
+      omitted, omitted, omitted,
+      { kind: 'code_change', tool: 'Edit', file: 'values.yaml', diff: ' db:\n-[withheld]\n+  color: green', additions: 1, deletions: 1, truncated: false },
+    ]);
+    expect(changes('pi', [{ type: 'message', message: { role: 'assistant', content: [
+      { type: 'toolCall', name: 'write', arguments: { path: 'values.yaml', content: block } },
+      { type: 'toolCall', name: 'edit', arguments: { path: 'values.yaml', edits: [{ oldText: block, newText: block.replace('FUCHSIA', 'green') }] } },
+    ] } }])).toEqual([omitted, omitted]);
+  });
+
+  test('patches filter both sides and omit a move when either path carries credentials', () => {
+    const patch = (body: string) => '*** Begin Patch\n' + body + '\n*** End Patch';
+    const unsafe = [
+      '*** Update File: old.yaml\n@@\n db:\n-  password: |\n+  color: |\n     FUCHSIA',
+      '*** Update File: new.yaml\n@@\n db:\n-  color: |\n+  password: |\n     FUCHSIA',
+      '*** Update File: split.yaml\n@@\n db:\n   password: |\n@@ colors\n-    FUCHSIA\n+    green',
+      '*** Update File: heading.yaml\n@@   password: |\n-    FUCHSIA\n+    green',
+      '*** Update File: .env\n*** Move to: app.txt\n-COLOR=FUCHSIA',
+      '*** Update File: app.txt\n*** Move to: .env\n+COLOR=FUCHSIA',
+      '*** Update File: c.txt\n*** Move to: .env\n*** Move to: d.txt\n+COLOR=FUCHSIA',
+      '*** Delete File: .env',
+    ];
+    const update = patch([
+      ...unsafe,
+      '*** Update File: a.txt', '*** Move to: b.txt', '@@ colors', '-blue', '+green',
+    ].join('\n'));
+    const add = patch('*** Add File: values.yaml\n+db:\n+  password: |\n+    FUCHSIA');
+    expect(changes('codex', [
+      { type: 'response_item', payload: { type: 'custom_tool_call', name: 'apply_patch', input: update } },
+      { type: 'response_item', payload: { type: 'function_call', name: 'apply_patch', arguments: add } },
+    ])).toEqual([
+      ...unsafe.map(() => omitted),
+      { kind: 'code_change', tool: 'apply_patch', file: 'b.txt', diff: '@@ colors\n-blue\n+green', additions: 1, deletions: 1, truncated: false },
+      omitted,
+    ]);
+  });
+
   test('an unbroken run stays out of the quadratic label rule', () => {
     expect(partsOf(said(`Before ${'a-'.repeat(32_000)}`))).toEqual([{ kind: 'text', text: 'Before [data]', truncated: false }]);
   }, 5_000);
@@ -250,9 +311,28 @@ describe('conversation text filter', () => {
 });
 
 describe('conversation page', () => {
+  test('large log positions stay exact and identify the same message in activity and plans', () => {
+    const entries = new Map<number, ConversationLogMessage>([
+      [1_000_000_000, { kind: 'message', role: 'user', parts: [{ kind: 'text', text: 'Check the board' }] }],
+      [1_000_000_100, { kind: 'message', role: 'assistant', parts: [{
+        kind: 'tool_call', name: 'TodoWrite', callId: null, input: { todos: [{ content: 'Read the board', status: 'pending' }] },
+      }] }],
+    ]);
+    const out = projectConversationMessages({ source: 'log', log: { host: 'claude', entries, source_truncated: true } });
+    const main = thread(out);
+    expect(page(main).orchestrator).toMatchObject({ source_truncated: true, omitted_messages: 0 });
+    expect(page(main).orchestrator?.messages.map(message => message.id)).toEqual(['m1000000000', 'm1000000100']);
+    expect(out.activity.map(row => row.message_id)).toEqual(['m1000000100']);
+    expect(out.plan?.message_id).toBe('m1000000100');
+    for (const id of ['m1000000000', 'm999999999', 'm01000000100', 'm9007199254740992']) {
+      expect(() => page({ ...main, messages: [out.messages[0]!, { ...out.messages[1]!, id }] })).toThrow();
+    }
+  });
+
   test('caps messages, text and page bytes, and keeps the newest', () => {
     const long = Array.from({ length: 400 }, (_, index) => ({ type: 'assistant', message: { role: 'assistant', content: `${index}\n${'漢字 '.repeat(5000)}` } }));
     const out = project('claude', long);
+    expect(out.source_truncated).toBe(false);
     expect(out.messages.at(-1)).toMatchObject({ id: 'm399', parts: [{ truncated: true }] });
     expect(out.messages.length + out.omitted_messages).toBe(400);
     const built = page(thread(out), Array.from({ length: 32 }, (_, index) => thread(out, `issue:${index}`)));
@@ -266,12 +346,21 @@ describe('conversation page', () => {
     const valid = page(thread(said('Hello')), [thread(said('Work'), 'issue:4358')]);
     expect(decodeOperatorConversation(JSON.parse(JSON.stringify(valid)))).toEqual(valid);
     const main = valid.orchestrator!;
+    const { source_truncated, ...missingFlag } = main;
+    expect(source_truncated).toBe(false);
     const withText = (text: string) => ({ ...valid, orchestrator: { ...main, messages: [{ id: 'm0', role: 'assistant', parts: [{ kind: 'text', text, truncated: false }] }] } });
+    const withDiff = (file: string, diff: string) => ({ ...valid, orchestrator: { ...main, messages: [{ id: 'm0', role: 'assistant', parts: [
+      { kind: 'code_change', tool: 'Write', file, diff, additions: diff.split('\n').length, deletions: 0, truncated: false },
+    ] }] } });
     const refused: unknown[] = [
+      { ...valid, orchestrator: missingFlag }, { ...valid, orchestrator: { ...main, source_truncated: 'false' } },
+      { ...valid, orchestrator: { ...main, messages: [], source_truncated: true, availability: { state: 'available', source: 'pane' } } },
+      { ...valid, orchestrator: { ...main, messages: [], source_truncated: true, availability: { state: 'unavailable', reason: 'source_unavailable' } } },
       null, { ...valid, repository_id: '123456' }, { ...valid, root: '/Users/synthetic' }, { ...valid, workers: [main] },
       { ...valid, orchestrator: { ...main, session_id: 'native' } }, { ...valid, orchestrator: { ...main, availability: { state: 'available', source: 'pane' } } },
       { ...valid, orchestrator: { ...main, availability: { state: 'unavailable', reason: 'source_unavailable' } } },
       withText('/Users/synthetic/repo'), withText('API_KEY=SYNTHETIC'), withText('\x1b[31mred'),
+      withDiff('values.yaml', '+db:\n[withheld]\n+    FUCHSIA'), withDiff('colors.txt', '+/FUCHSIA'), withDiff('.env', '+COLOR=FUCHSIA'),
       { ...valid, orchestrator: { ...main, messages: [{ id: 'm0', role: 'assistant', parts: [{ kind: 'image', media_type: 'image/png', data: btoa('<svg/>') }] }] } },
     ];
     for (const value of refused) expect(() => decodeOperatorConversation(value)).toThrow(/^operator conversation is invalid$/u);

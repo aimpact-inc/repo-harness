@@ -7,12 +7,13 @@ import { seatPaneName } from '../../core/board/seats-dispatch/seat-pane-name';
 import { isSeatSessionSource, seatSessionPath } from '../../core/board/seats-dispatch/seat-reset';
 import { isWorkerSeat, SEAT_RUNTIMES, seatHostId } from '../../core/board/seats-settings';
 import { isRecord } from '../../core/evidence/is-record';
+import type { ConversationLog, ConversationLogMessage } from '../../core/operator/conversation';
 import { isPublicConversationText } from '../../core/operator/conversation-text';
 import { isPublicDevActivityText } from '../../core/public-projections/public-text';
-import { parseSessionLog, type SessionLog, type SessionLogHost, type SessionLogMessage, type SessionLogPart } from '../../core/review/session-log';
+import { parseSessionLog, type SessionLogHost, type SessionLogPart } from '../../core/review/session-log';
 import { ANTIGRAVITY_BRAIN_ROOTS } from '../board/antigravity-transcript';
+import { isConversationTerminal } from '../board/mailbox-conversation';
 import type { MailboxAssignmentTarget } from '../board/mailbox-store';
-import { observeTerminal } from '../board/mailbox-wake-adapter';
 import { NATIVE_PI_AGENT_DIR_ENV, nativePiAgentEnv, piAgentDir } from '../pi-agent-dir';
 import { requireHome } from '../repo-harness-home';
 import { hcGet, hcRead, type HcTerminal } from '../terminal/herdr-core';
@@ -30,16 +31,13 @@ export interface ConversationSessionInput {
 
 /** Internal to the local service. The display projection must redact text before publication. */
 export type ConversationSession =
-  | { readonly source: 'log'; readonly log: SessionLog }
+  | { readonly source: 'log'; readonly log: ConversationLog }
   | { readonly source: 'pane'; readonly text: string }
   | { readonly source: 'unavailable' };
 
 const UNAVAILABLE = { source: 'unavailable' } as const;
 const WINDOW = 256 * 1024;
 const HC_TIMEOUT_MS = 1500;
-const HC_APP: Readonly<Record<SessionLogHost, string>> = {
-  claude: 'claude-code', codex: 'codex', pi: 'pi', agy: 'antigravity',
-};
 const active = new Set<string>();
 
 interface Job {
@@ -141,20 +139,14 @@ function checkout(root: string, work: string): string {
 }
 
 function terminalProof(job: Job, terminal: HcTerminal): { cwd: string; proof: string } {
-  const { seat } = job.target;
   const { labels, name, foreground, pid } = terminal;
-  const observed = observeTerminal(seat, job.address, terminal);
-  check(observed.live && observed.matched && pid && foreground && !labels[RH_LABEL.role] && !labels[RH_LABEL.service]);
+  check(isConversationTerminal(job.target, terminal) && pid && foreground);
   const label = labels[RH_LABEL.seat]!;
-  if (seat.role === 'worker') {
-    check(isWorkerSeat(label));
-    const [kind, item, qualifier] = seat.thread_id.split(':');
-    if (kind === 'issue') {
-      check(!labels[RH_LABEL.pr] && name && name === seatPaneName({ prefix: name.split('-')[0]!, seat: label, issue: item, qualifier }));
-    } else check(!labels[RH_LABEL.issue]);
-  } else check(!labels[RH_LABEL.issue] && !labels[RH_LABEL.pr]);
-  check(basename(foreground.argv[0] ?? '') === job.runtime);
-  check(terminal.status?.app === HC_APP[job.runtime]);
+  const [kind, issue, qualifier] = job.target.seat.thread_id.split(':');
+  // The seat launcher sets no hc name. A manual hc run can set one, and it must not name another item or qualifier.
+  if (kind === 'issue' && name != null) {
+    check(isWorkerSeat(label) && name === seatPaneName({ prefix: name.split('-')[0]!, seat: label, issue, qualifier }));
+  }
   check(isAbsolute(foreground.cwd));
   const cwd = realpathSync(foreground.cwd);
   check(terminal.cwd == null || (isAbsolute(terminal.cwd) && realpathSync(terminal.cwd) === cwd));
@@ -168,7 +160,12 @@ function sessionRecord(job: Job): { path: string; started: string } | null {
   const stat = entry(path);
   if (!stat) return null;
   const value: unknown = JSON.parse(smallFile(path, stat));
-  check(isRecord(value) && value.host === job.target.host && value.session_id === job.native);
+  check(isRecord(value));
+  const own = value.host === job.target.host && value.session_id === job.native;
+  // The Codex launcher clears the reset identity, so this record can still describe an earlier seat. The mailbox
+  // binding and the rollout header identify a Codex session. A record of this exact session must still agree.
+  if (job.runtime === 'codex' && !own) return null;
+  check(own);
   check(isSeatSessionSource(value.source) && typeof value.started_at === 'string'
     && new Date(value.started_at).toISOString() === value.started_at);
   check(typeof value.transcript_path === 'string' && isAbsolute(value.transcript_path) && resolve(value.transcript_path) === value.transcript_path);
@@ -176,48 +173,49 @@ function sessionRecord(job: Job): { path: string; started: string } | null {
 }
 
 const PI_FILE = /^\d{4}-(?:0[1-9]|1[012])-(?:0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3])-[0-5]\d-[0-5]\d-\d{3}Z_(.+)\.jsonl$/;
-const ROLLOUT = /^rollout-(\d{4})-(\d\d)-(\d\d)T(?:[01]\d|2[0-3])-[0-5]\d-[0-5]\d-(.+)\.jsonl$/;
-const DATE_DIRS = [/^\d{4}$/, /^(?:0[1-9]|1[012])$/, /^(?:0[1-9]|[12]\d|3[01])$/];
+const ROLLOUT = /^rollout-(\d{4})-(0[1-9]|1[012])-(0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3])-[0-5]\d-[0-5]\d-(.+)\.jsonl$/;
+const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+// Codex files a rollout under the local day of its creation, and the UUIDv7 session id holds that time. The days
+// at UTC-12 and UTC+14 enclose every local day, so the lookup never depends on the length of the account history.
+function codexDays(root: string, native: string): string[] {
+  check(UUID_V7.test(native));
+  const created = Number.parseInt(native.slice(0, 8) + native.slice(9, 13), 16);
+  const days = [-12, 0, 14].map(hours => new Date(created + hours * 3_600_000).toISOString().slice(0, 10));
+  return [...new Set(days)].map(day => join(root, ...day.split('-')));
+}
 
 // Workers have no reset record. Inspect names only, never the contents of a different run.
 function locateTimestamped(root: string, native: string, codex: boolean, recorded: string | null): string | null {
   const matches = (path: string) => {
     if (!codex) return dirname(path) === root && PI_FILE.exec(basename(path))?.[1] === native;
     const match = ROLLOUT.exec(basename(path));
-    return match && match[4] === native && DATE_DIRS.every((part, index) => part.test(match[index + 1]!))
-      && dirname(path) === join(root, match[1]!, match[2]!, match[3]!);
+    return match !== null && match[4] === native && dirname(path) === join(root, match[1]!, match[2]!, match[3]!);
   };
   if (recorded !== null) {
     check(matches(recorded));
     return recorded;
   }
   let found: string | null = null;
-  let directories = 256;
   let entries = 8192;
-  function visit(directory: string, depth: number): void {
-    check(--directories >= 0 && entry(directory)?.isDirectory());
-    const date = codex ? DATE_DIRS[depth] : undefined;
+  for (const directory of codex ? codexDays(root, native) : [root]) {
+    const stat = entry(directory);
+    if (!stat) continue;
+    check(stat.isDirectory());
     const dir = opendirSync(directory);
     try {
       for (let item = dir.readSync(); item; item = dir.readSync()) {
         check(--entries >= 0);
-        if (date) {
-          if (!date.test(item.name)) continue;
-          check(item.isDirectory());
-          visit(join(directory, item.name), depth + 1);
-        } else if (item.name.endsWith((codex ? '-' : '_') + native + '.jsonl')) {
-          const path = join(directory, item.name);
-          const parsed = (codex ? ROLLOUT : PI_FILE).exec(item.name);
-          check(parsed);
-          if (parsed.at(-1) !== native) continue;
-          check(matches(path));
-          check(item.isFile() && found === null);
-          found = path;
-        }
+        if (!item.name.endsWith((codex ? '-' : '_') + native + '.jsonl')) continue;
+        const path = join(directory, item.name);
+        const parsed = (codex ? ROLLOUT : PI_FILE).exec(item.name);
+        check(parsed);
+        if (parsed.at(-1) !== native) continue;
+        check(matches(path) && item.isFile() && found === null);
+        found = path;
       }
     } finally { dir.closeSync(); }
   }
-  if (entry(root)) visit(root, 0);
   return found;
 }
 
@@ -333,39 +331,55 @@ function visiblePart(part: SessionLogPart, assistant: boolean): boolean {
   }
 }
 
-function visibleLog(log: SessionLog): SessionLog {
-  const entries: SessionLogMessage[] = [];
-  const turns = new Set<string>();
-  for (const entry of log.entries) {
+// A Claude user row can also emit a tool result. All four hosts emit at most
+// one visible message per row, even when that message contains many parts.
+function visibleMessage(host: SessionLogHost, row: Record<string, unknown>): ConversationLogMessage | null {
+  let message: ConversationLogMessage | null = null;
+  for (const entry of parseSessionLog(host, JSON.stringify(row)).entries) {
     if (entry.kind !== 'message' || (entry.role !== 'assistant' && entry.role !== 'user')) continue;
     const parts = entry.parts.filter(part => visiblePart(part, entry.role === 'assistant'));
     if (!parts.length) continue;
-    entries.push({ ...entry, parts });
-    turns.add(entry.turn);
+    check(message === null);
+    message = { kind: entry.kind, role: entry.role, parts };
   }
-  return { host: log.host, entries, turns: [...turns].map(id => ({ id, models: [] })) };
+  return message;
 }
 
-function readLog(job: Job, cwd: string, fd: number, size: number): SessionLog {
+function readLog(job: Job, cwd: string, fd: number, size: number): ConversationLog {
+  check(Number.isSafeInteger(size));
   const header = job.runtime === 'pi' || job.runtime === 'codex';
+  // One lookbehind byte tells us whether the first byte in the window starts a complete row.
   const start = Math.max(0, size - WINDOW - 1);
   const window = bytes(fd, start, size - start);
+  const entries = new Map<number, ConversationLogMessage>();
+  const log: ConversationLog = { host: job.runtime, entries, source_truncated: size > WINDOW };
   if (header) {
-    const head = start === 0 ? window : bytes(fd, 0, WINDOW);
+    const head = start === 0 ? window.subarray(0, WINDOW) : bytes(fd, 0, WINDOW);
     const end = head.indexOf(10);
-    check(end >= 0 || start === 0);
+    check(end >= 0 || !log.source_truncated);
     verifyHeader(job, cwd, head.toString('utf8', 0, end < 0 ? head.length : end));
   }
-  const skip = start > 0 || header ? window.indexOf(10) : -1;
-  check(start === 0 || skip !== -1);
-  const lines = start === 0 && header && skip === -1 ? [] : window.toString('utf8', skip + 1).split('\n');
-  const visible: string[] = [];
-  for (const line of lines) {
+  let cursor = 0;
+  if (log.source_truncated || header) {
+    const skip = window.indexOf(10);
+    // A tail wholly inside one record has no complete rows to parse.
+    if (skip < 0) return log;
+    cursor = skip + 1;
+  }
+  while (cursor < window.length) {
+    // Number log bytes from one so the first row cannot reuse the empty log's pane key m0.
+    const position = start + cursor + 1;
+    const newline = window.indexOf(10, cursor);
+    const end = newline < 0 ? window.length : newline;
+    const line = window.toString('utf8', cursor, end);
+    cursor = end + 1;
     if (!line.trim()) continue;
     const row = json(line);
-    if (admitRecord(job, cwd, row)) visible.push(JSON.stringify(row));
+    if (!admitRecord(job, cwd, row)) continue;
+    const message = visibleMessage(job.runtime, row);
+    if (message) entries.set(position, message);
   }
-  return visibleLog(parseSessionLog(job.runtime, visible.join('\n')));
+  return log;
 }
 
 function observe(job: Job) {

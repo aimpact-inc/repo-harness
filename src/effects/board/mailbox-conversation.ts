@@ -1,5 +1,8 @@
+import { basename } from 'node:path';
 import { sameMailboxSeatBinding } from '../../core/board/mailbox';
-import { hcGetAsync, hcListAsync } from '../terminal/herdr-core';
+import type { MailboxHost } from '../../core/board/mailbox-wake';
+import { isWorkerSeat, SEAT_RUNTIMES, seatHostId } from '../../core/board/seats-settings';
+import { hcGetAsync, hcListAsync, type HcTerminal } from '../terminal/herdr-core';
 import { RH_LABEL } from '../terminal/herdr-labels';
 import { createConcurrencyLimiter } from './collect-gh';
 import type { MailboxAssignmentTarget, MailboxStore } from './mailbox-store';
@@ -7,6 +10,28 @@ import { observeTerminal } from './mailbox-wake-adapter';
 
 // A binding can still hold its launch placeholder. Session references must be opaque IDs, never paths.
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+
+/** The app id that each host reports to hc. */
+const HOST_APP: Readonly<Record<MailboxHost, string>> = {
+  claude: 'claude-code', codex: 'codex', pi: 'pi', antigravity: 'antigravity',
+};
+
+/**
+ * The bound host runs in the seat terminal now. The seat launcher leaves a login shell in the pane after the host
+ * exits, and the labels, the last status and the mailbox assignment all outlive it. Only the foreground shows the exit.
+ */
+export function isConversationTerminal({ seat, host, hc_address }: MailboxAssignmentTarget, terminal: HcTerminal): boolean {
+  if (host === null || hc_address === null) return false;
+  const { labels, foreground, status } = terminal;
+  const { live, matched } = observeTerminal(seat, hc_address, terminal);
+  if (!live || !matched || labels[RH_LABEL.role] || labels[RH_LABEL.service]) return false;
+  const issue = labels[RH_LABEL.issue];
+  // The launcher binds a worker that has both an issue and a PR to the issue thread.
+  const seated = seat.role === 'worker' ? isWorkerSeat(labels[RH_LABEL.seat]!) && (seat.thread_id.startsWith('issue:') || !issue)
+    : seat.role === 'orchestrator' && !issue && !labels[RH_LABEL.pr];
+  const runtime = basename(foreground?.argv[0] ?? '');
+  return seated && status?.app === HOST_APP[host] && SEAT_RUNTIMES.some(id => id === runtime && seatHostId(id) === host);
+}
 
 export function createConversationReader(store: MailboxStore, env: NodeJS.ProcessEnv) {
   const probe = createConcurrencyLimiter(4);
@@ -26,9 +51,7 @@ export function createConversationReader(store: MailboxStore, env: NodeJS.Proces
         || (target.seat.role !== 'orchestrator' && (feedbackOnly || target.seat.role !== 'worker'))
         || !target.host || !target.native_session_id || !SESSION_ID.test(target.native_session_id)
         || !SESSION_ID.test(target.seat.session_id)) return null;
-      const terminal = await hcGetAsync(address, { env, signal });
-      const observation = observeTerminal(target.seat, address, terminal);
-      return observation.live && observation.matched ? target : null;
+      return isConversationTerminal(target, await hcGetAsync(address, { env, signal })) ? target : null;
     })));
     signal.throwIfAborted();
     // A pane can acquire a second assignment, or a clear can replace the session under the same assignment.

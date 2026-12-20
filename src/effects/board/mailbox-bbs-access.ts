@@ -1,5 +1,4 @@
 import { BbsError, type BbsContextV1, type BbsHomeV1, type BbsMatchV1 } from '../../core/board/bbs';
-import { repository } from '../../core/board/bbs/contract';
 
 export interface MailboxBbsRepository {
   readonly repository_id: string;
@@ -13,10 +12,18 @@ export interface MailboxBbsScope {
   readonly observed: readonly MailboxBbsRepository[];
 }
 
+export interface ConversationRegistration extends MailboxBbsRepository {
+  readonly operator_repository_id: string;
+  readonly authorizationRevision: number;
+  readonly checkout: string;
+}
+
 /** A synchronous registry snapshot brackets the asynchronous check of the effective Git remotes. */
 export interface MailboxBbsPort {
   readScope(repositoryIds?: readonly string[]): MailboxBbsScope;
   verifyCheckouts(repositoryIds: readonly string[], signal: AbortSignal): Promise<readonly string[]>;
+  resolveConversation(operatorId: string, signal: AbortSignal): Promise<ConversationRegistration | null>;
+  verifyConversation(registration: ConversationRegistration, signal: AbortSignal): Promise<boolean>;
   home(repositoryIds: readonly string[]): BbsHomeV1;
   context(repositoryId: string, since?: string): BbsContextV1;
   match(repositoryId: string, tags: readonly string[]): BbsMatchV1;
@@ -27,9 +34,9 @@ interface ActiveScope {
   readonly repositories: ReadonlyMap<string, string>;
 }
 
-type DesktopGrant = ActiveScope & { readonly expires_at: number } & (
-  | { readonly kind: 'home' }
-  | { readonly kind: 'conversation'; readonly repository_id: string; readonly operator_repository_id: string }
+type DesktopGrant = { readonly expires_at: number } & (
+  | ({ readonly kind: 'home' } & ActiveScope)
+  | ({ readonly kind: 'conversation' } & ConversationRegistration)
 );
 
 const GRANT_MS = 5 * 60_000;
@@ -45,7 +52,7 @@ function registrations(rows: readonly MailboxBbsRepository[]): Map<string, strin
   return result;
 }
 
-/** The one rule for a readable repository: its current registration is the registration of its observation. */
+/** A BBS projection needs an observation from the current registration. */
 export function activeScope({ authorizationRevision, registered, observed }: MailboxBbsScope): ActiveScope {
   if (!Number.isSafeInteger(authorizationRevision) || authorizationRevision < 0) throw new Error('bbs_revision_invalid');
   const repositories = registrations(observed);
@@ -58,6 +65,7 @@ export function activeScope({ authorizationRevision, registered, observed }: Mai
 
 function stillActive(grant: DesktopGrant, current: ActiveScope, checked?: ReadonlySet<string>): boolean {
   if (grant.authorizationRevision !== current.authorizationRevision || grant.expires_at <= Date.now()) return false;
+  if (grant.kind === 'conversation') return true;
   for (const [id, registration] of grant.repositories) {
     if (checked && !checked.has(id)) continue;
     if (current.repositories.get(id) !== registration) return false;
@@ -68,6 +76,8 @@ function stillActive(grant: DesktopGrant, current: ActiveScope, checked?: Readon
 /** One instance per mailbox service. A socket retains only its grant digest. */
 export class MailboxBbsAccess {
   private readonly grants = new Map<string, DesktopGrant>();
+  // The numeric repository id is unknown until the lookup returns. Retain revocations only during that lookup.
+  private readonly pending = new Map<string, Set<string>>();
 
   constructor(private readonly source: MailboxBbsPort | null) {}
 
@@ -81,7 +91,7 @@ export class MailboxBbsAccess {
     try {
       current = activeScope(this.port.readScope(ids));
     } catch (error) {
-      this.grants.clear();
+      this.close();
       throw error;
     }
     const checked = ids && new Set(ids);
@@ -128,33 +138,21 @@ export class MailboxBbsAccess {
     return { expires_at };
   }
 
-  private resolveConversation(ids: readonly string[], operatorId: string): string | null {
-    try {
-      const matches = this.port.home(ids).repositories.filter(card => card.operator_repository_id === operatorId);
-      const match = matches[0];
-      return matches.length === 1 && match && ids.includes(match.repository_id) ? repository(match.repository_id) : null;
-    } catch (error) {
-      // The BBS rejects duplicate navigation ids before it returns its cards.
-      if (error instanceof BbsError && error.code === 'bbs_invalid') return null;
-      throw error;
-    }
-  }
-
   async issueConversation(digest: string, operator_repository_id: string, signal: AbortSignal) {
     signal.throwIfAborted();
-    const { authorizationRevision, repositories } = this.scope();
-    const repository_id = this.resolveConversation([...repositories.keys()], operator_repository_id);
-    if (repository_id === null) return null;
-    const registration = repositories.get(repository_id);
-    if (!registration) return null;
     const expires_at = Date.now() + GRANT_MS;
-    // Stage the digest before the probe so a revoke during issuance also invalidates this request.
-    this.grants.set(digest, {
-      kind: 'conversation', repository_id, operator_repository_id, authorizationRevision, expires_at,
-      repositories: new Map([[repository_id, registration]]),
-    });
-    if (!await this.verifiedGrantScope(digest, signal)) return null;
-    return { repository_id, expires_at };
+    const revoked = new Set<string>();
+    this.pending.set(digest, revoked);
+    try {
+      const registration = await this.port.resolveConversation(operator_repository_id, signal);
+      signal.throwIfAborted();
+      if (!registration || registration.operator_repository_id !== operator_repository_id
+        || !this.pending.has(digest) || revoked.has(registration.repository_id) || expires_at <= Date.now()) return null;
+      this.grants.set(digest, { ...registration, kind: 'conversation', expires_at });
+      return { repository_id: registration.repository_id, expires_at };
+    } finally {
+      this.pending.delete(digest);
+    }
   }
 
   grant(digest: string): DesktopGrant | null {
@@ -167,18 +165,23 @@ export class MailboxBbsAccess {
 
   grantScope(digest: string): readonly string[] | null {
     const grant = this.grant(digest);
-    if (!grant) return null;
+    if (grant?.kind !== 'home') return null;
     const ids = [...grant.repositories.keys()];
     this.scope(ids);
-    if (this.grants.has(digest) && grant.kind === 'conversation'
-      && this.resolveConversation(ids, grant.operator_repository_id) !== grant.repository_id) this.revoke(digest);
     return this.grants.has(digest) ? ids : null;
   }
 
   async verifiedGrantScope(digest: string, signal: AbortSignal): Promise<readonly string[] | null> {
-    const ids = this.grantScope(digest);
-    if (!ids) return null;
     try {
+      const grant = this.grant(digest);
+      if (grant?.kind === 'conversation') {
+        const verified = await this.port.verifyConversation(grant, signal);
+        signal.throwIfAborted();
+        if (!verified) this.revoke(digest);
+        return this.grant(digest) === grant ? [grant.repository_id] : null;
+      }
+      const ids = this.grantScope(digest);
+      if (!ids) return null;
       const verified = await this.verify(ids, signal);
       if (ids.some(id => !verified.has(id))) this.revoke(digest);
       return this.grantScope(digest);
@@ -189,22 +192,26 @@ export class MailboxBbsAccess {
   }
 
   revokeConversations(repositoryId: string): void {
+    for (const revoked of this.pending.values()) revoked.add(repositoryId);
     for (const [digest, grant] of this.grants) {
       if (grant.kind === 'conversation' && grant.repository_id === repositoryId) this.revoke(digest);
     }
   }
 
   revokeRepository(repositoryId: string): void {
+    this.revokeConversations(repositoryId);
     for (const [digest, grant] of this.grants) {
-      if (grant.repositories.has(repositoryId)) this.revoke(digest);
+      if (grant.kind === 'home' && grant.repositories.has(repositoryId)) this.revoke(digest);
     }
   }
 
   revoke(digest: string): void {
+    this.pending.delete(digest);
     this.grants.delete(digest);
   }
 
   close(): void {
+    this.pending.clear();
     this.grants.clear();
   }
 }

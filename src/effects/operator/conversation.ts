@@ -9,8 +9,8 @@ import {
   conversationThreadId, projectConversationMessages, type ConversationThreadV1, type OperatorConversationV1,
 } from '../../core/operator/conversation';
 import { mailboxClientRequestAsync } from '../board/mailbox-client';
+import { isConversationTerminal } from '../board/mailbox-conversation';
 import type { MailboxAssignmentTarget } from '../board/mailbox-store';
-import { observeTerminal } from '../board/mailbox-wake-adapter';
 import { isSeatContext, readSupervisorKey } from '../board/supervisor-start';
 import { requireHome } from '../repo-harness-home';
 import { readRepoHarnessRegistryStrictSnapshot, registeredRootReadable } from '../repo-registry';
@@ -266,7 +266,7 @@ export function createOperatorConversation(options: {
       }) : null;
       if (!session || session.source === 'unavailable') return {
         ...identity, availability: { state: 'unavailable', reason: session ? 'source_unavailable' : 'session_unbound' },
-        messages: [], omitted_messages: 0, activity: [], plan: null,
+        messages: [], source_truncated: false, omitted_messages: 0, activity: [], plan: null,
       };
       check(view);
       signal.throwIfAborted();
@@ -348,8 +348,7 @@ export function createOperatorConversation(options: {
     try {
       await verify();
       if (herdr) {
-        const observed = observeTerminal(target.seat, address, await ports.terminal(address, herdr));
-        if (!observed.matched || !observed.live) throw noAccess();
+        if (!isConversationTerminal(target, await ports.terminal(address, herdr))) throw noAccess();
         await verify();
       }
       check(view);

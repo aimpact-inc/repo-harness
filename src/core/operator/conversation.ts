@@ -8,9 +8,10 @@
 import { decodeReaders } from '../evidence/decode-readers';
 import { isRecord } from '../evidence/is-record';
 import { sha256Hex } from '../evidence/sha256';
-import { SESSION_LOG_HOSTS, type SessionLog, type SessionLogHost, type SessionLogMessage, type SessionLogPart } from '../review/session-log';
+import { SESSION_LOG_HOSTS, type SessionLogHost, type SessionLogMessage, type SessionLogPart } from '../review/session-log';
 import {
   isPublicConversationText, maskPrivateLiterals, privateLiterals, publicConversationField, withholdWrappedLines,
+  type PublicFieldResult,
 } from './conversation-text';
 
 export const OPERATOR_CONVERSATION_PROTOCOL = 1 as const;
@@ -27,6 +28,15 @@ export const CONVERSATION_MAX_PLAN_STEPS = 20;
 const MAX_PLAN_STEP_CHARS = 160;
 
 export type ConversationHost = SessionLogHost;
+
+export type ConversationLogMessage = Pick<SessionLogMessage, 'kind' | 'role' | 'parts'>;
+
+export interface ConversationLog {
+  readonly host: SessionLogHost;
+  /** In file order, keyed by the one-based byte position of each retained row. */
+  readonly entries: ReadonlyMap<number, ConversationLogMessage>;
+  readonly source_truncated: boolean;
+}
 
 export const CONVERSATION_UNAVAILABLE_REASONS = ['session_unbound', 'source_unavailable', 'source_too_large'] as const;
 export type ConversationUnavailableReason = typeof CONVERSATION_UNAVAILABLE_REASONS[number];
@@ -64,7 +74,7 @@ export type ConversationPartV1 =
   | { readonly kind: 'omitted'; readonly reason: typeof OMITTED_REASONS[number] };
 
 export interface ConversationMessageV1 {
-  /** `m<ordinal>` of the source entry. It is stable only under one thread binding. */
+  /** `m<number>` identifies the source entry under one thread binding. */
   readonly id: string;
   /** `terminal` is pane text: its speaker is unknown. */
   readonly role: typeof ROLES[number];
@@ -88,7 +98,9 @@ export interface ConversationPlanV1 {
 
 export interface ConversationProjectionV1 {
   readonly messages: readonly ConversationMessageV1[];
-  /** Older user and assistant entries that a cap left out. */
+  /** The log window excluded earlier bytes. The number of messages there is unknown. */
+  readonly source_truncated: boolean;
+  /** Known user and assistant entries that the page limits left out. */
   readonly omitted_messages: number;
   readonly activity: readonly ConversationActivityV1[];
   readonly plan: ConversationPlanV1 | null;
@@ -233,7 +245,11 @@ function imagePart(part: Extract<SessionLogPart, { kind: 'image' }>): Conversati
   return png === null ? placeholder('unsupported') : { kind: 'image', media_type: 'image/png', data: png };
 }
 
-interface FileChange { readonly path: string | null; readonly lines: readonly string[] | null }
+interface FileChange {
+  readonly path: string | null;
+  readonly movedFrom?: string;
+  readonly lines: readonly string[] | null;
+}
 
 const linesOf = (text: string): string[] => {
   const lines = text.replace(/\r\n?/gu, '\n').split('\n');
@@ -243,14 +259,18 @@ const linesOf = (text: string): string[] => {
 
 /** The files of one Codex `apply_patch` text. */
 function patchChanges(patch: string): FileChange[] {
-  const files: { path: string | null; lines: string[] }[] = [];
+  const files: { path: string; movedFrom?: string; lines: string[] }[] = [];
+  let canMove = false;
   for (const line of linesOf(patch)) {
-    const header = /^\*\*\* (?:Add|Update|Delete) File: (.+)$/u.exec(line);
+    const header = /^\*\*\* (Add|Update|Delete) File: (.+)$/u.exec(line);
     const move = /^\*\*\* Move to: (.+)$/u.exec(line);
     const file = files.at(-1);
-    if (header) files.push({ path: header[1]!, lines: [] });
-    else if (move && file) file.path = move[1]!;
-    else if (file && !line.startsWith('*** ')) file.lines.push(line);
+    if (header) files.push({ path: header[2]!.trim(), lines: [] });
+    else if (file && move && canMove) {
+      file.movedFrom = file.path;
+      file.path = move[1]!.trim();
+    } else if (file && line !== '*** End Patch' && line !== '*** End of File') file.lines.push(line);
+    canMove = header?.[1] === 'Update';
   }
   return files.length > 0 ? files : [{ path: null, lines: null }];
 }
@@ -269,15 +289,60 @@ function replacementLines(before: string | null, after: string | null): string[]
   ];
 }
 
+/** Marks change indentation. Filter each complete side and require both readings of a context line to agree. */
+function filterDiffSides(lines: readonly string[], literals: readonly string[]): PublicFieldResult {
+  const unsafe = { ok: false, reason: 'sensitive' } as const;
+  const rows: { mark: string; text: string; shown?: string }[] = [];
+  for (const line of lines) {
+    const mark = /^(?:[-+ ]|@@(?: |$))/u.exec(line)?.[0];
+    if (!mark) return unsafe;
+    rows.push({ mark, text: line.slice(mark.length) });
+  }
+  // A hunk heading can contain source text, but it must not interrupt a multiline value in the body.
+  const sides = ['+', '-'].flatMap(skip => {
+    const side = rows.filter(row => row.mark !== skip && row.mark !== '@@');
+    const body = side.filter(row => row.mark !== '@@ ');
+    return body.length === side.length ? [side] : [body, side];
+  });
+  for (const side of sides) {
+    if (side.length === 0) continue;
+    // Keep the raw field limit. The display limit applies only after we restore the marks.
+    const field = publicConversationField(side.map(row => row.text).join('\n'), Infinity, literals);
+    if (!field.ok) return field;
+    const filtered = field.text.split('\n');
+    if (field.truncated || filtered.length !== side.length) return unsafe;
+    for (const [index, row] of side.entries()) {
+      if (row.shown !== undefined && row.shown !== filtered[index]) return unsafe;
+      row.shown = filtered[index];
+    }
+  }
+  const text = rows.map(row => row.mark === '@@' ? row.mark : row.mark + row.shown).join('\n');
+  return { ok: true, text, truncated: false };
+}
+
+function isPublicDiff(diff: string): boolean {
+  const field = filterDiffSides(diff.split('\n'), []);
+  return field.ok && field.text === diff;
+}
+
 function codeParts(part: Extract<SessionLogPart, { kind: 'code_change' }>, literals: readonly string[]): ConversationPartV1[] {
-  const changes = part.patch === null ? [{ path: part.path, lines: replacementLines(part.before, part.after) }] : patchChanges(part.patch);
+  const changes: FileChange[] = part.patch === null
+    ? [{ path: part.path, lines: replacementLines(part.before, part.after) }] : patchChanges(part.patch);
   const tool = toolOf(part.tool, literals).name;
   return changes.map((change): ConversationPartV1 => {
-    if (isCredentialFile(change.path)) return { kind: 'omitted', reason: 'sensitive' };
+    const paths = change.movedFrom === undefined ? [change.path] : [change.movedFrom, change.path];
+    if (paths.some(path => isCredentialFile(path) || (change.lines !== null && !path?.trim()))) {
+      return { kind: 'omitted', reason: 'sensitive' };
+    }
     const base = { kind: 'code_change', tool, file: fileOf(change.path, literals) } as const;
     if (change.lines === null) return { ...base, diff: null, additions: null, deletions: null, truncated: false };
-    const field = publicConversationField(change.lines.join('\n'), CONVERSATION_MAX_TEXT_CHARS, literals);
+    const sides = filterDiffSides(change.lines, literals);
+    if (!sides.ok) return { kind: 'omitted', reason: sides.reason };
+    const field = publicConversationField(sides.text, CONVERSATION_MAX_TEXT_CHARS, literals);
     if (!field.ok) return { kind: 'omitted', reason: field.reason };
+    if (!sides.text.startsWith(field.text) || (field.truncated && !isPublicDiff(field.text))) {
+      return { kind: 'omitted', reason: 'sensitive' };
+    }
     const count = (mark: string) => change.lines!.filter(line => line.startsWith(mark)).length;
     return { ...base, diff: field.text, additions: count('+'), deletions: count('-'), truncated: field.truncated };
   });
@@ -329,7 +394,7 @@ function fit<T extends ConversationProjectionV1>(thread: T, maxBytes: number): T
   return { ...thread, messages: kept.reverse(), omitted_messages: thread.omitted_messages + thread.messages.length - kept.length };
 }
 
-function messageParts(entry: SessionLogMessage, literals: readonly string[]): ConversationPartV1[] {
+function messageParts(entry: ConversationLogMessage, literals: readonly string[]): ConversationPartV1[] {
   const parts = entry.parts.flatMap((part): readonly (ConversationPartV1 | null)[] => {
     switch (part.kind) {
       case 'text': {
@@ -348,7 +413,7 @@ function messageParts(entry: SessionLogMessage, literals: readonly string[]): Co
     : [...parts.slice(0, CONVERSATION_MAX_PARTS - 1), { kind: 'omitted', reason: 'too_large' }];
 }
 
-function messageActivity(entry: SessionLogMessage, message_id: string, literals: readonly string[]): ConversationActivityV1[] {
+function messageActivity(entry: ConversationLogMessage, message_id: string, literals: readonly string[]): ConversationActivityV1[] {
   return entry.parts.flatMap((part): ConversationActivityV1[] => {
     if (part.kind === 'tool_call') {
       const tool = toolOf(part.name, literals);
@@ -369,7 +434,7 @@ function messageActivity(entry: SessionLogMessage, message_id: string, literals:
  * skip the text filter.
  */
 export function projectConversationMessages(
-  input: { readonly source: 'log'; readonly log: SessionLog } | { readonly source: 'pane'; readonly text: string },
+  input: { readonly source: 'log'; readonly log: ConversationLog } | { readonly source: 'pane'; readonly text: string },
   privateValues: readonly string[] = [],
   maxBytes: number = conversationThreadBytes('orchestrator', 0),
 ): ConversationProjectionV1 {
@@ -379,16 +444,15 @@ export function projectConversationMessages(
     const part = textPart(shown, literals);
     const shownPart = part?.kind === 'text' ? { ...part, text: withholdWrappedLines(part.text) } : part;
     const messages: ConversationMessageV1[] = shownPart === null ? [] : [{ id: 'm0', role: 'terminal', parts: [shownPart] }];
-    return fit({ messages, omitted_messages: 0, activity: [], plan: null }, maxBytes);
+    return fit({ messages, source_truncated: false, omitted_messages: 0, activity: [], plan: null }, maxBytes);
   }
   const messages: ConversationMessageV1[] = [];
   const activity: ConversationActivityV1[] = [];
   let plan: ConversationPlanV1 | null | undefined, omitted = 0, bytes = 0;
   // Newest first: a long log runs the text filter only on the messages that the page can show.
-  for (let ordinal = input.log.entries.length - 1; ordinal >= 0; ordinal -= 1) {
-    const entry = input.log.entries[ordinal]!;
-    if (entry.kind !== 'message' || (entry.role !== 'user' && entry.role !== 'assistant')) continue;
-    const id = `m${ordinal}`;
+  for (const [position, entry] of [...input.log.entries].reverse()) {
+    if (entry.role !== 'user' && entry.role !== 'assistant') continue;
+    const id = `m${position}`;
     if (activity.length < CONVERSATION_MAX_ACTIVITY) activity.unshift(...messageActivity(entry, id, literals));
     if (plan === undefined) plan = entry.parts.map(part => planOf(part, id, literals)).filter(found => found !== undefined).at(-1);
     if (messages.length === CONVERSATION_MAX_MESSAGES || bytes > maxBytes) {
@@ -402,7 +466,8 @@ export function projectConversationMessages(
     bytes += bytesOf(message);
   }
   return fit({
-    messages, omitted_messages: omitted, activity: activity.slice(-CONVERSATION_MAX_ACTIVITY), plan: plan ?? null,
+    messages, source_truncated: input.log.source_truncated, omitted_messages: omitted,
+    activity: activity.slice(-CONVERSATION_MAX_ACTIVITY), plan: plan ?? null,
   }, maxBytes);
 }
 
@@ -423,7 +488,10 @@ export function buildOperatorConversation(
 // Wire decoder
 
 const d = decodeReaders(invalid);
-const messageId = (value: unknown) => d.match(value, /^m(?:0|[1-9][0-9]{0,8})$/u, 'message id');
+const messagePosition = (value: unknown) => {
+  const id = d.match(value, /^m(?:0|[1-9][0-9]{0,15})$/u, 'message id');
+  return d.count(Number(id.slice(1)), 'message id');
+};
 const list = (value: unknown, max: number): readonly unknown[] => {
   const rows = d.array(value, 'list');
   return rows.length <= max ? rows : invalid();
@@ -465,11 +533,11 @@ function checkPart(value: unknown): void {
     case 'code_change': {
       const part = fields('tool', 'file', 'diff', 'additions', 'deletions', 'truncated');
       toolName(part.tool);
-      fileName(part.file);
+      if (isCredentialFile(fileName(part.file))) invalid();
       const counts = [part.additions, part.deletions];
       if (part.diff === null ? counts.some(count => count !== null) : typeof part.diff !== 'string') invalid();
       if (part.diff !== null) {
-        if (part.diff !== '') publicText(part.diff, CONVERSATION_MAX_TEXT_CHARS);
+        if (part.diff !== '' && !isPublicDiff(publicText(part.diff, CONVERSATION_MAX_TEXT_CHARS))) invalid();
         counts.forEach(count => d.count(count, 'count'));
       }
       d.bool(part.truncated, 'truncated');
@@ -485,7 +553,7 @@ function checkPart(value: unknown): void {
 
 function checkThread(value: unknown, worker: boolean): string {
   const thread = d.obj(value, [
-    'thread_id', 'binding', 'issue', 'host', 'availability', 'messages', 'omitted_messages', 'activity', 'plan',
+    'thread_id', 'binding', 'issue', 'host', 'availability', 'messages', 'source_truncated', 'omitted_messages', 'activity', 'plan',
   ], 'thread');
   d.match(thread.binding, /^binding_[0-9a-f]{64}$/u, 'binding');
   if (thread.issue !== null && (!worker || d.count(thread.issue, 'issue') === 0)) invalid();
@@ -502,9 +570,9 @@ function checkThread(value: unknown, worker: boolean): string {
   let previous = -1;
   for (const item of messages) {
     const message = d.obj(item, ['id', 'role', 'parts'], 'message');
-    const ordinal = Number(messageId(message.id).slice(1));
-    if (ordinal <= previous) invalid();
-    previous = ordinal;
+    const position = messagePosition(message.id);
+    if (position <= previous) invalid();
+    previous = position;
     // The source decides the speaker: pane text has none, and a log message always has one.
     if ((d.oneOf(message.role, ROLES, 'role') === 'terminal') !== (availability.source === 'pane')) invalid();
     const parts = list(message.parts, CONVERSATION_MAX_PARTS);
@@ -514,10 +582,11 @@ function checkThread(value: unknown, worker: boolean): string {
   const omitted = d.count(thread.omitted_messages, 'omitted messages');
   if (!available && omitted !== 0) invalid();
 
-  const recorded = availability.source === 'log';
+  const recorded = available && availability.source === 'log';
+  if (d.bool(thread.source_truncated, 'source truncated') && !recorded) invalid();
   for (const item of list(thread.activity, recorded ? CONVERSATION_MAX_ACTIVITY : 0)) {
     const row = d.obj(item, ['message_id', 'tool', 'summary', 'file'], 'activity');
-    messageId(row.message_id);
+    messagePosition(row.message_id);
     toolName(row.tool);
     d.oneOf(row.summary, TOOL_SUMMARIES, 'summary');
     fileName(row.file);
@@ -526,7 +595,7 @@ function checkThread(value: unknown, worker: boolean): string {
     const plan = d.obj(thread.plan, ['message_id', 'steps', 'omitted_steps'], 'plan');
     const steps = list(plan.steps, recorded ? CONVERSATION_MAX_PLAN_STEPS : 0);
     if (steps.length === 0) invalid();
-    messageId(plan.message_id);
+    messagePosition(plan.message_id);
     d.count(plan.omitted_steps, 'omitted steps');
     for (const item of steps) {
       const step = d.obj(item, ['text', 'status'], 'step');

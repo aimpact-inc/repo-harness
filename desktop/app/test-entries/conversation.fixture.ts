@@ -65,6 +65,7 @@ const ORCHESTRATOR: ConversationThreadV1 = {
     },
   ],
   omitted_messages: 18,
+  source_truncated: false,
   activity: [
     { message_id: "m43", tool: "TaskCreate", summary: "plan", file: null },
     { message_id: "m43", tool: "Bash", summary: "run", file: null },
@@ -124,6 +125,7 @@ const CODEX_WORKER: ConversationThreadV1 = {
     },
   ],
   omitted_messages: 0,
+  source_truncated: false,
   activity: [
     { message_id: "m5", tool: "update_plan", summary: "plan", file: null },
     { message_id: "m5", tool: "exec_command", summary: "run", file: null },
@@ -162,6 +164,7 @@ const PI_WORKER: ConversationThreadV1 = {
     },
   ],
   omitted_messages: 0,
+  source_truncated: false,
   activity: [{ message_id: "m4", tool: "read", summary: "read", file: null }],
   plan: null,
 };
@@ -181,6 +184,7 @@ const AGY_WORKER: ConversationThreadV1 = {
     },
   ],
   omitted_messages: 0,
+  source_truncated: false,
   activity: [],
   plan: null,
 };
@@ -193,6 +197,7 @@ const UNBOUND_WORKER: ConversationThreadV1 = {
   availability: { state: "unavailable", reason: "session_unbound" },
   messages: [],
   omitted_messages: 0,
+  source_truncated: false,
   activity: [],
   plan: null,
 };

@@ -351,7 +351,10 @@ function Transcript(props: { readonly thread: ConversationThreadV1 }) {
         </If>
       }
       empty={
-        <Text class="py-6 text-center text-sm text-muted-foreground">{t("conversation.empty")}</Text>
+        // The unread part of the log can hold messages, so only a complete read proves an empty thread.
+        <If when={!props.thread.source_truncated}>
+          <Text class="py-6 text-center text-sm text-muted-foreground">{t("conversation.empty")}</Text>
+        </If>
       }
     >
       {(message) => (
@@ -504,6 +507,9 @@ function ThreadBody(props: { readonly thread: ConversationThreadV1 }) {
           <ThreadSummary thread={props.thread} />
           <If when={fromPane()}>
             <Text class="text-xs text-muted-foreground">{t("conversation.source.pane")}</Text>
+          </If>
+          <If when={props.thread.source_truncated}>
+            <Text class="text-xs text-muted-foreground">{t("conversation.source.truncated")}</Text>
           </If>
           <Transcript thread={props.thread} />
         </View>

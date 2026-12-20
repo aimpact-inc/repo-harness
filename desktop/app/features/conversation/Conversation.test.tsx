@@ -46,6 +46,7 @@ const thread = (digit: string, changes: Partial<ConversationThreadV1> = {}): Con
   availability: { state: "available", source: "log" },
   messages: [],
   omitted_messages: 0,
+  source_truncated: false,
   activity: [],
   plan: null,
   ...changes,
@@ -134,6 +135,7 @@ describe("Repository conversation", () => {
           page(FIRST, {
             orchestrator: thread("a", {
               omitted_messages: 7,
+              source_truncated: true,
               messages: [
                 text("m1", "Ship the panes", "user"),
                 {
@@ -175,6 +177,8 @@ describe("Repository conversation", () => {
                 messages: [text("m0", "pane output", "terminal")],
               }),
               thread("d", { host: "agy", availability: { state: "unavailable", reason: "session_unbound" } }),
+              thread("e", { source_truncated: true }),
+              thread("f"),
             ],
           }),
         ),
@@ -197,6 +201,10 @@ describe("Repository conversation", () => {
       expect(shown).toContain(expected);
     }
 
+    const partial = `text:${en("conversation.source.truncated")}`;
+    expect(app.shows(`id:conversation-orchestrator-thread >> ${partial}`)).toBe(true);
+    expect(app.shows(`id:conversation-worker-thread >> ${partial}`)).toBe(false);
+
     const panes = [app.layout("id:conversation-orchestrator"), app.layout("id:conversation-workers")];
     expect(panes[0]!.x + panes[0]!.width).toBeLessThanOrEqual(panes[1]!.x + 1);
     expect(panes[1]!.x + panes[1]!.width).toBeLessThanOrEqual(920);
@@ -207,6 +215,14 @@ describe("Repository conversation", () => {
     expect(app.texts().join("\n")).not.toContain("First worker reply");
     await app.press(`id:conversation-worker-${threadId("d")}`);
     expect(app.texts()).toContain(en("conversation.unavailable.session_unbound"));
+
+    // No message in the newest part of a log does not prove that the thread is empty.
+    await app.press(`id:conversation-worker-${threadId("e")}`);
+    expect(app.shows(`id:conversation-worker-thread >> ${partial}`)).toBe(true);
+    expect(app.texts()).not.toContain(en("conversation.empty"));
+    await app.press(`id:conversation-worker-${threadId("f")}`);
+    expect(app.shows(`id:conversation-worker-thread >> ${partial}`)).toBe(false);
+    expect(app.texts()).toContain(en("conversation.empty"));
   });
 
   test("sends one message for a double press and clears it only after the mailbox accepts it", async () => {
@@ -264,6 +280,37 @@ describe("Repository conversation", () => {
     await app.press("id:conversation-send-clear");
     expect(app.value("id:conversation-input")).toBe("");
     expect(bodies("feedback")).toHaveLength(2);
+  });
+
+  test("keeps an unsent feedback draft available after a pre-execution 503 refusal", async () => {
+    const answers = [
+      refuse(503, "busy", "Another write to this target is running."),
+      refuse(503, "audit_unavailable", "The operator audit log is unavailable."),
+      refuse(409, "reconcile_required"),
+    ];
+    const { app, clock, bodies } = await openConversation({
+      read: () => ok(page(FIRST)),
+      feedback: () => answers.shift() ?? ok({ status: "sent" }),
+    });
+    await app.waitFor("text:Plan the next wave.");
+    await app.type("id:conversation-input", "Keep this draft for a deliberate retry");
+    for (const message of ["Another write to this target is running.", "The operator audit log is unavailable."]) {
+      await app.press("id:conversation-send");
+      await app.waitFor(`text:${message} Try later.`);
+      expect(app.shows("id:conversation-send-unknown")).toBe(false);
+      expect(app.shows("id:conversation-send-refused")).toBe(true);
+      expect(app.value("id:conversation-input")).toBe("Keep this draft for a deliberate retry");
+      await app.waitFor("text:Plan the next wave.");
+      expect(app.enabled("id:conversation-send")).toBe(true);
+    }
+    expect(bodies("feedback")).toHaveLength(2);
+
+    await app.press("id:conversation-send");
+    await app.waitFor("id:conversation-send-unknown");
+    expect(app.shows("id:conversation-send-refused")).toBe(false);
+    expect(app.enabled("id:conversation-send")).toBe(false);
+    await clock.runFor(5_000);
+    expect(bodies("feedback")).toHaveLength(3);
   });
 
   test("keeps feedback unsent after a relaunch refusal while the view refreshes", async () => {
@@ -479,6 +526,33 @@ describe("Repository conversation", () => {
     await clock.runFor(10_000);
     expect(bodies("read")).toHaveLength(reads);
     expect(bodies("feedback")).toHaveLength(1);
+  });
+
+  test("reports pre-execution 503 focus refusals without marking the pane opening as unknown", async () => {
+    const answers = [
+      refuse(503, "busy", "Another write to this target is running."),
+      refuse(503, "audit_unavailable", "The operator audit log is unavailable."),
+      refuse(409, "reconcile_required"),
+    ];
+    const { app, clock, bodies } = await openConversation({
+      read: () => ok(page(FIRST)),
+      focus: () => answers.shift() ?? ok({ status: "focused" }),
+    });
+    await app.waitFor("text:Plan the next wave.");
+    for (const message of ["Another write to this target is running.", "The operator audit log is unavailable."]) {
+      await app.press("id:conversation-open-pane");
+      await app.waitFor(`text:${en("conversation.pane.refused")}. ${message} Try later.`);
+      expect(app.texts()).not.toContain(en("conversation.pane.unknown"));
+      await app.waitFor("text:Plan the next wave.");
+      expect(app.enabled("id:conversation-open-pane")).toBe(true);
+    }
+    expect(bodies("focus")).toHaveLength(2);
+
+    await app.press("id:conversation-open-pane");
+    await app.waitFor(`text:${en("conversation.pane.unknown")}`);
+    expect(app.texts().join("\n")).not.toContain(en("conversation.pane.refused"));
+    await clock.runFor(5_000);
+    expect(bodies("focus")).toHaveLength(3);
   });
 
   test("a late feedback refusal cannot replace the ended view or restart reads", async () => {

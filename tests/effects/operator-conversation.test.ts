@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { SEAT_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
-import { decodeOperatorConversation } from '../../src/core/operator/conversation';
+import { decodeOperatorConversation, type ConversationLogMessage } from '../../src/core/operator/conversation';
 import type { MailboxClientResponse } from '../../src/effects/board/mailbox-client';
 import { createConversationReader } from '../../src/effects/board/mailbox-conversation';
 import { MailboxStore, type MailboxAssignmentTarget } from '../../src/effects/board/mailbox-store';
@@ -36,6 +36,14 @@ const worker: MailboxAssignmentTarget = {
     assignment_id: 'worker-generation', session_id: 'worker-session' },
   host: 'antigravity', native_session_id: 'worker-native', hc_address: 't5',
 };
+/** The program and the app id that hc reports for each running host. */
+const running = {
+  claude: ['claude', 'claude-code'], codex: ['codex', 'codex'], pi: ['pi', 'pi'], antigravity: ['agy', 'antigravity'],
+} as const;
+/** The pane after the host exits: the labels and the last status stay, and the login shell of the launcher is in front. */
+const exited = (terminal: herdr.HcTerminal): herdr.HcTerminal => ({
+  ...terminal, foreground: { pid: 22, name: 'zsh', argv: ['/bin/zsh', '-li'], cwd: '/' },
+});
 const ok = (result: unknown): MailboxClientResponse => ({ ok: true, result });
 const grant = (ttlMs = 60_000) => ok({ repository_id: '92341', key, expires_at: Date.now() + ttlMs });
 const cleanup: (() => Promise<void>)[] = [];
@@ -75,14 +83,14 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000) {
       // The reader checks before worker startup, before opening the source and before returning its result.
       for (let i = 0; i < 3; i++) if (!await input.isCurrent()) return { source: 'unavailable' };
       if (input.target.seat.role === 'worker') return { source: 'pane', text: 'worker update' };
-      return { source: 'log', log: { host: 'claude', turns: [], entries: [
-        { kind: 'message', role: 'system', host: 'claude', turn: 'turn:1', parts: [{ kind: 'text', text: 'hidden system row' }] },
-        { kind: 'message', role: 'tool', host: 'claude', turn: 'turn:1', parts: [{ kind: 'text', text: 'hidden tool row' }] },
-        { kind: 'message', role: 'assistant', host: 'claude', turn: 'turn:1', parts: [
+      return { source: 'log', log: { host: 'claude', source_truncated: true, entries: new Map<number, ConversationLogMessage>([
+        [300_001, { kind: 'message', role: 'system', parts: [{ kind: 'text', text: 'hidden system row' }] }],
+        [300_101, { kind: 'message', role: 'tool', parts: [{ kind: 'text', text: 'hidden tool row' }] }],
+        [300_201, { kind: 'message', role: 'assistant', parts: [
           { kind: 'text', text: 'visible update' }, { kind: 'thinking', text: 'private reasoning' },
           { kind: 'text', text: root + ' native-session current-session t7k' },
-        ] },
-      ] } };
+        ] }],
+      ]) } };
     },
     terminal: async address => {
       state.terminalReads++;
@@ -148,13 +156,14 @@ test('native admission rejects browser headers, forged scope, malformed actions 
 });
 
 test('the authenticated read projects only the pinned log and visible pane and holds one private grant', async () => {
-  const { post, state, env, calls } = fixture();
+  const { post, state, env, calls, ports } = fixture();
   state.targets = [worker, target];
   const reply = await post('read', openRead);
   const page = decodeOperatorConversation(reply.data);
   expect(page.repository_id).toBe(repo);
   expect(page.orchestrator?.availability).toEqual({ state: 'available', source: 'log' });
-  expect(page.workers[0]).toMatchObject({ issue: 4358, host: 'agy', availability: { state: 'available', source: 'pane' } });
+  expect(page.orchestrator).toMatchObject({ source_truncated: true, omitted_messages: 0 });
+  expect(page.workers[0]).toMatchObject({ issue: 4358, host: 'agy', source_truncated: false, availability: { state: 'available', source: 'pane' } });
   expect(reply.content).toContain('visible update');
   expect(reply.content).toContain('worker update');
   for (const raw of [env.HOME!, 'hidden system row', 'hidden tool row', 'private reasoning', key, supervisor,
@@ -162,6 +171,10 @@ test('the authenticated read projects only the pinned log and visible pane and h
     expect(reply.content).not.toContain(raw);
   }
   expect((await post('read', refreshRead)).data.orchestrator.binding).toBe(page.orchestrator!.binding);
+  Object.assign(ports, { readSession: async () => ({ source: 'unavailable' }) });
+  expect(decodeOperatorConversation((await post('read', refreshRead)).data).orchestrator).toMatchObject({
+    availability: { state: 'unavailable', reason: 'source_unavailable' }, source_truncated: false, omitted_messages: 0, messages: [],
+  });
   expect(calls('grant_conversation')).toEqual([{ key: supervisor, request: { op: 'grant_conversation', operator_repository_id: repo } }]);
   expect(calls('conversation_roster').every(call => call.key === key)).toBe(true);
   expect((await post('close')).data).toEqual({ status: 'closed' });
@@ -184,8 +197,10 @@ test('four parallel sessions share a live proof and get a separate post-read pro
   const live = seats.map(t => ({ address: t.hc_address!, name: null, state: 'live' as const, agent: t.host }));
   using list = spyOn(herdr, 'hcListAsync').mockResolvedValue(live);
   using get = spyOn(herdr, 'hcGetAsync').mockImplementation(async address => {
-    const { seat } = seats.find(t => t.hc_address === address)!;
-    return { ...await ports.terminal(address), labels: {
+    const { seat, host } = seats.find(t => t.hc_address === address)!;
+    const [program, app] = running[host!];
+    const pane = await ports.terminal(address);
+    return { ...pane, status: { state: 'working', app }, foreground: { ...pane.foreground!, argv: [program] }, labels: {
       [RH_LABEL.repository]: seat.repository_id, [RH_LABEL.seat]: seat.role, [RH_LABEL.issue]: seat.thread_id.split(':')[1] ?? '',
     } };
   });
@@ -207,6 +222,48 @@ test('four parallel sessions share a live proof and get a separate post-read pro
   expect(state.sessions).toBe(8);
   expect(calls('revoke_conversation')).toHaveLength(1);
   expect(state.keyReads).toBe(1);
+});
+
+test('only a pane that runs its bound host is in the roster, can take feedback or can get focus', async () => {
+  const { env, state, ports, display, post, calls } = fixture();
+  const store = new MailboxStore(':memory:');
+  cleanup.push(async () => store.close());
+  const signal = new AbortController().signal;
+  const readTargets = createConversationReader(store, { ...env, PATH: env.HOME });
+  let pane = await ports.terminal(target.hc_address!);
+  using list = spyOn(herdr, 'hcListAsync').mockImplementation(async () => [{ address: target.hc_address!, name: null, state: 'live', agent: null }]);
+  using get = spyOn(herdr, 'hcGetAsync').mockImplementation(async () => pane);
+  const bind = ({ seat, ...binding }: MailboxAssignmentTarget) => store.registerAssignment(
+    { ...seat, ...binding, created_at: new Date().toISOString() }, 'digest-' + seat.assignment_id);
+  const roster = async () => [await readTargets(target.seat.repository_id, false, signal), await readTargets(target.seat.repository_id, true, signal)];
+  for (const host of ['antigravity', 'pi', 'codex', 'claude'] as const) {
+    const [program, app] = running[host];
+    const bound = { ...target, host, seat: { ...target.seat, assignment_id: 'assigned-' + host } };
+    bind(bound);
+    pane = { ...pane, status: { state: 'done', app }, foreground: { pid: 23, name: 'node', argv: ['/opt/bin/' + program], cwd: '/' } };
+    expect(await roster()).toEqual([[bound], [bound]]);
+    const other = running[host === 'pi' ? 'codex' : 'pi'];
+    for (const stale of [exited(pane), { ...pane, status: null }, { ...pane, foreground: null },
+      { ...pane, status: { state: 'done', app: other[1] } }, { ...pane, foreground: { ...pane.foreground!, argv: [other[0]] } }]) {
+      const healthy = pane;
+      pane = stale;
+      expect(await roster()).toEqual([[], []]);
+      pane = healthy;
+    }
+  }
+  const live = pane;
+  state.roster = () => readTargets(target.seat.repository_id, false, signal);
+  const request = async () => ({ ...selected, binding: await display(), request_id: randomUUID() });
+  let fields = await request();
+  pane = exited(live);
+  expect((await post('feedback', { ...fields, body: 'note' })).status).toBe(403);
+  pane = live;
+  fields = await request();
+  // The host exits after the roster check. The last observation of the pane must still refuse.
+  Object.assign(ports, { terminal: async () => exited(live) });
+  expect((await post('focus', fields)).status).toBe(403);
+  expect(calls('conversation_feedback')).toEqual([]);
+  expect(state.focus).toEqual([]);
 });
 
 test('expiry between polls stops the view until an explicit reconnect', async () => {

@@ -868,7 +868,11 @@ async function conversationRequest(
   if (!await access.verifiedGrantScope(digest, signal)) throw new MailboxServiceError(UNBOUND_CODE);
   const targets = await readTargets(repository_id, feedback !== null, signal);
   signal.throwIfAborted();
-  if (!access.grantScope(digest)) throw new MailboxServiceError(UNBOUND_CODE);
+  if (!await access.verifiedGrantScope(digest, signal)) throw new MailboxServiceError(UNBOUND_CODE);
+  if (!targets.length) {
+    access.revoke(digest);
+    throw new MailboxServiceError('mail_assignment_not_current');
+  }
   const binding = { kind: 'conversation', repository_id } as const;
   if (!feedback) {
     authorize(store, binding, { kind: 'conversation_roster', repository_id });
