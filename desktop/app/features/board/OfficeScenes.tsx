@@ -85,6 +85,8 @@ function Hit(props: {
 
 export interface OfficeBuildingActions {
   readonly onOpenRoom?: (roomId: string) => void;
+  /** Whether a room has a view to open. A room without one shows its name only. */
+  readonly canOpen?: (roomId: string) => boolean;
   readonly onOpenWait?: (waitId: string) => void;
 }
 
@@ -112,13 +114,17 @@ export function OfficeBuilding(props: { readonly view: OfficeBuildingView } & Of
                 <If when={rect}>{place => (
                   <View class="absolute" style={at(place())}>
                     <View class="pointer-events-none absolute flex-row gap-1" style={{ left: 4, top: -10 }}>
-                      <Badge overPicture variant={room().waiting ? "warning" : "outline"}>{room().repository}</Badge>
+                      <Badge overPicture variant={room().waiting ? "warning" : "outline"}>
+                        {room().room === 0 ? `${room().repository} · ${room().title}` : room().title}
+                      </Badge>
                     </View>
-                    <Button
-                      testID={`office-room-${room().id}`} variant="overlay" size="icon" class="size-full"
-                      accessibilityLabel={`${room().repository} ${room().title}`}
-                      onPress={() => props.onOpenRoom?.(room().id)}
-                    />
+                    <If when={props.onOpenRoom && (props.canOpen?.(room().id) ?? true)}>
+                      <Button
+                        testID={`office-room-${room().id}`} variant="overlay" size="icon" class="size-full"
+                        accessibilityLabel={`${room().repository} ${room().title}`}
+                        onPress={() => props.onOpenRoom?.(room().id)}
+                      />
+                    </If>
                   </View>
                 )}</If>
               );
@@ -165,15 +171,22 @@ export interface OfficeRoomActions {
   readonly onBack?: () => void;
   readonly onOpenChat?: (focus: string) => void;
   readonly onOpenPane?: () => void;
-  readonly onAnswer?: (deskId: string, choiceId: string) => void;
+  /** The inspector says answered only after this resolves `true`. Without it, the choices cannot be pressed. */
+  readonly onAnswer?: (deskId: string, choiceId: string) => boolean | Promise<boolean>;
   /** A boss command goes to the orchestrator as an ordinary mailbox message. */
   readonly onBoss?: (command: string) => void;
 }
 
 type Selection = { readonly desk: OfficeDesk } | { readonly thing: OfficeThing };
 
-function DeskInspector(props: { readonly desk: OfficeDesk; readonly actions: OfficeRoomActions }) {
-  const answered = signal<string | null>(null);
+interface DeskAnswers {
+  readonly confirmed: (questionId: string) => string | null;
+  readonly pending: (questionId: string) => boolean;
+  readonly pick: (deskId: string, questionId: string, choiceId: string, label: string) => void;
+  readonly live: boolean;
+}
+
+function DeskInspector(props: { readonly desk: OfficeDesk; readonly actions: OfficeRoomActions; readonly answers: DeskAnswers }) {
   const desk = props.desk;
   return (
     <View class="gap-3">
@@ -184,27 +197,31 @@ function DeskInspector(props: { readonly desk: OfficeDesk; readonly actions: Off
           <Text class="text-sm text-foreground">{desk.doing}</Text>
         </View>
       </View>
-      <If when={desk.question}>{question => (
-        <Card variant="muted" size="xs" class="gap-2">
-          <Text class="text-sm font-medium text-strong">{question().text}</Text>
-          <If when={answered() === null} else={
-            <Text testID={`office-answer-${desk.id}`} class="text-sm text-success-text">
-              {t("console.office.answered", { choice: answered() ?? "" })}
-            </Text>
-          }>
-            <View class="flex-row flex-wrap gap-2">
-              <Each of={question().choices} key={choice => choice.id}>
-                {choice => (
-                  <Button size="sm" variant="outline" testID={`office-choice-${desk.id}-${choice().id}`}
-                    onPress={() => { answered.set(choice().label); props.actions.onAnswer?.(desk.id, choice().id); }}>
-                    {choice().label}
-                  </Button>
-                )}
-              </Each>
-            </View>
-          </If>
-        </Card>
-      )}</If>
+      <If when={desk.question}>{question => {
+        const answer = () => question().answer ?? props.answers.confirmed(question().id);
+        return (
+          <Card variant="muted" size="xs" class="gap-2">
+            <Text class="text-sm font-medium text-strong">{question().text}</Text>
+            <If when={answer() === null} else={
+              <Text testID={`office-answer-${desk.id}`} class="text-sm text-success-text">
+                {t("console.office.answered", { choice: answer() ?? "" })}
+              </Text>
+            }>
+              <View class="flex-row flex-wrap gap-2">
+                <Each of={question().choices} key={choice => choice.id}>
+                  {choice => (
+                    <Button size="sm" variant="outline" testID={`office-choice-${desk.id}-${choice().id}`}
+                      disabled={!props.answers.live || props.answers.pending(question().id)}
+                      onPress={() => props.answers.pick(desk.id, question().id, choice().id, choice().label)}>
+                      {choice().label}
+                    </Button>
+                  )}
+                </Each>
+              </View>
+            </If>
+          </Card>
+        );
+      }}</If>
       <View class="gap-1">
         <Each of={desk.plan} key={step => step.text}>
           {step => (
@@ -256,6 +273,26 @@ function ThingInspector(props: { readonly thing: OfficeThing; readonly actions: 
 
 export function OfficeRoomScene(props: { readonly view: OfficeRoomView } & OfficeRoomActions) {
   const view = () => props.view;
+  // Accepted answers live with the room, keyed by question, so they survive the inspector being rebuilt.
+  const confirmed = signal<ReadonlyMap<string, string>>(new Map());
+  const pending = signal<ReadonlySet<string>>(new Set());
+  const answers: DeskAnswers = {
+    confirmed: (id) => confirmed().get(id) ?? null,
+    pending: (id) => pending().has(id),
+    live: props.onAnswer !== undefined,
+    pick: (deskId, questionId, choiceId, label) => {
+      const send = props.onAnswer;
+      if (!send || pending().has(questionId)) return;
+      pending.update(set => new Set([...set, questionId]));
+      void Promise.resolve()
+        .then(() => send(deskId, choiceId))
+        .catch(() => false)
+        .then((accepted) => {
+          pending.update(set => new Set([...set].filter(key => key !== questionId)));
+          if (accepted) confirmed.update(map => new Map([...map, [questionId, label]]));
+        });
+    },
+  };
   const desks = computed(() => view().desks.slice(0, ROOM_DESKS.length));
   const things = computed(() => new Map(view().things.map(thing => [thing.id, thing])));
   const picked = signal<string>(desks()[0] ? `desk:${desks()[0]!.id}` : "orchestrator");
@@ -313,6 +350,9 @@ export function OfficeRoomScene(props: { readonly view: OfficeRoomView } & Offic
               return (
                 <View class="pointer-events-none absolute" style={at(slot.worker)}>
                   <PixelArt name={SPRITE[desk().family]} />
+                  <View class="absolute" style={{ left: -18, top: 46 }}>
+                    <Badge overPicture variant="outline">{desk().tag}</Badge>
+                  </View>
                   <If when={badge}>{b => (
                     <View class="absolute" style={{ left: -6, top: -14 }}>
                       <Badge overPicture variant={b().variant}>{t(b().key)}</Badge>
@@ -353,7 +393,7 @@ export function OfficeRoomScene(props: { readonly view: OfficeRoomView } & Offic
             {entry => {
               const s = entry().selection;
               return "desk" in s
-                ? <DeskInspector desk={s.desk} actions={props} />
+                ? <DeskInspector desk={s.desk} actions={props} answers={answers} />
                 : <ThingInspector thing={s.thing} actions={props} />;
             }}
           </Each>

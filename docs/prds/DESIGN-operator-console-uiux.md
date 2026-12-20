@@ -75,16 +75,16 @@ Data: `BbsHomeV1` from `rh board context` through the Operator home read (B2). F
 From top to bottom:
 
 1. **Header.** 「首页」, 「全部仓库」 and the time of the last read (「12 秒前更新」). One status sentence: 「3 件事等你，6 个 worker 在跑」. 「打开对话」 at the right.
-2. **Numbers.** At most four: 等你, 在忙, 今天合并, 卡住. Each has one short line under it (the oldest wait, how many repositories, the stuck item). A press opens the matching list. Rendered with dev-ui `StatCards`.
-3. **等你.** The owner's queue, oldest first, one action per row (dev-ui `ApprovalQueue` style):
-   - 问题卡: the question and its choices in place. A choice answers it. After the answer the row says 「已答「<choice>」」.
+2. **Numbers.** At most four: 等你, 在忙 (running workers), 今天合并, 卡住. A source that counts active seats, the orchestrator included, shows 在线席位 instead of 在忙. Each has one short line under it (the oldest wait, how many repositories, the stuck item). A press opens the matching list. Rendered with dev-ui `StatCards`.
+3. **等你.** The owner's queue, oldest first, one action per row (dev-ui `ApprovalQueue` style). The BBS gives no wait age today, so the live queue keeps the BBS order (repository, parent, subject) until it carries creation times:
+   - 问题卡: the question and its choices in place. A choice sends the answer. The row says 「已答「<choice>」」 only after the service accepts it; a refused answer leaves the question open.
    - 授权: the item, its state and the words to type, for example 「在总控窗口里说「合并 #4349」」. The one action is 「打开总控窗口」. There is no approve button (R7).
    - 审阅: the plan and how it differs from the last version. The action opens the plan card.
-4. **下次巡查.** The time, the interval and what the next check will do (「会派 #4351，收 #4350 的结果」).
+4. **下次巡查.** The time, the interval and what the next check will do (「会派 #4351，收 #4350 的结果」). When the registry hides a repository from the page, the aggregate time is hidden too, because it can belong to the hidden repository.
 5. **最近合并.** PR number, title, time. Four rows.
-6. **仓库.** One card per repository: name, state badge, what it does now in one line, one small tile per active worker (letter and family color, a green ring while it runs) and the parent progress (「parent #4348 · 3/8」). Idle repositories say what happened last (「上一批 11:02 合并完」).
+6. **仓库.** One card per repository: name (with the registry id when two roots share a name), state badge, what it does now in one line, one small tile per active worker (letter and family color, a green ring while it runs) and the parent progress (「parent #4348 · 3/8」). Idle repositories say what happened last (「上一批 11:02 合并完」).
 
-Empty and failure states keep the B2 behavior: a stale read says 「过期」 and its time; a refused read says why. A failed read never shows zero.
+Empty and failure states keep the B2 behavior: a stale read says 「过期」 and its time, an unobserved one 「还没观察到」; a refused read says why. A failed read never shows zero. A wait from a stale or unobserved repository carries the same mark.
 
 ## 6. Conversation: two panes (#4358)
 
@@ -112,12 +112,12 @@ The office shows the same facts as Home as a place. It never shows a fact that i
 - A lit room has a worker at work. A red lamp means something waits on the owner. The lobby has the mailbox and the postman.
 - The right column lists 「等你」 with one row per item, the same rows as Home.
 - The header shows 「等你 3」, 「在忙 6」, 「卡住 1」 and the read time.
-- A press on a room opens it.
+- Each room shows its name; the first room of a floor also shows the repository. A press on a room opens it when the room has a view.
 
 ### 7.2 Room (one parent)
 
 - Room scene 576×360 px, drawn at integer scale. Characters are about 26×30 px.
-- **Desks.** One desk per assignment, each with a name tag («Codex #4350»). The worker at the desk shows its state:
+- **Desks.** One desk per assignment, each with a visible name tag («Codex #4350»). The worker at the desk shows its state:
   - working: types, the monitor is lit;
   - waits on the owner: holds up a 「?」 sign;
   - stuck: smoke over the desk and the bug sprite;
@@ -171,17 +171,17 @@ Data: the setup snapshot (`SetupSnapshotV2`), runtime detection, seats and the w
 
 1. **Header.** 「本机 agent 工作环境」, the time of the last check, 「重新检查」, and the drawer toggle (「环境对话」 / 「收起对话」). One sentence: 「3 项要修，1 项已经交给 agent」.
 2. **要修的.** One row per problem: what is wrong and what it means to the owner, in plain words. The one action is 「让 agent 修」. It opens the drawer with the message filled in. A fixed row shows 「已修好」 and when.
-3. **运行时.** One card per host CLI (Claude CLI, Codex CLI, Pi, Antigravity): state badge, login or version, how it wakes and how fast, how it reads mail, MCP state in words. Two actions (for example 「重新登录」, 「打开配置」).
+3. **运行时.** One card per host CLI (Claude CLI, Codex CLI, Pi, Antigravity): state badge, sign-in state and version on separate lines, how it wakes and how fast, how it reads mail, MCP state in words. Two actions (for example 「重新登录」, 「打开配置」).
 4. **席位与模型.** Orchestrator, workers, gatekeeper, each in one line. A note that a change applies to new seats only.
 5. **技能、hooks 和通知.** One row each with a status dot.
-6. **可回收.** One line: the size, what it is, and the command `rh worktrees clean`.
+6. **可回收.** One line: the size, what it is, and a command to copy. A clean needs the selected ids and their digest (`rh worktrees clean --ids … --expected-digest …`), so the page offers `rh worktrees list` until the model carries that complete command.
 
 ### Environment chat drawer
 
 - A right-side drawer, sticky, with its own scrolling message list and the input fixed at the bottom.
 - Title 「环境对话」 and 「只整理本机配置，不写代码」.
 - The chat runs a restricted `claude` subprocess with zero built-in tools and only the rh configuration tools (PRD «OAR replacement»).
-- A prefilled message shows 「帮你填好了，看一眼再发」. Nothing is sent until the owner presses 「发送」.
+- A prefilled message shows 「帮你填好了，看一眼再发」. Nothing is sent until the owner presses 「发送」. A draft that the owner edited stays when they ask about another problem.
 - A reply shows folded tool calls (tool name and the `~` path it changed), the reply, and the recheck badge (「复查通过」 or 「还没修好」).
 
 ## 10. Data interfaces for the static views
@@ -190,7 +190,7 @@ The static views in this change render from small view models. Each live source 
 
 | View model | File | Live source | Fields the live source does not give yet |
 | --- | --- | --- | --- |
-| `HomeView` | `desktop/app/features/home/home-view.ts` | `BbsHomeV1` (B2) | Per-repository "doing" line, worker tiles, stuck count, merged-today count, question choices |
+| `HomeView` | `desktop/app/features/home/home-view.ts` | `BbsHomeV1` (B2) | Per-repository "doing" line, worker tiles, running-worker count (the BBS counts active seats), stuck count, merged-today count, question choices, wait ages |
 | `OfficeView` | `desktop/app/features/board/office-view.ts` | `BbsHomeV1` and the parent board | Per-desk worker family and plan, mailbox lines |
 | `EnvironmentView` | `desktop/app/features/environment/environment-view.ts` | `SetupSnapshotV2`, runtime detection, seats | Wake method and latency per host (from the A0 host matrix) |
 | Conversation | #4358 | Host session logs and mailbox | All; not in this change |
@@ -202,7 +202,7 @@ The building picture in this change is drawn for the sample (six floors). A live
 ## 11. Visual system
 
 - **Color, type, radii, spacing.** `desktop/DESIGN.md` §1–§3 (Paper and Ink). Carrot (`rh-accent`) marks only what waits on the owner. Family colors mark identity, never state.
-- **Worker tiles.** Claude `agent-claude`, Codex `agent-codex`, Pi and agy take the `info` and `warning` tints until the design system adds family tokens.
+- **Worker tiles.** Until the design system adds family tokens, the tiles take the status tints: Claude `warning-tint`, Codex `info-tint`, Pi `danger-tint`, agy `secondary`. They mark identity only.
 - **Motion.** `desktop/DESIGN.md` §5. Numbers do not animate.
 
 ### Anti-patterns

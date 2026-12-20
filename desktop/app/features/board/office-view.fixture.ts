@@ -33,8 +33,10 @@ export const OFFICE_ROOM_SAMPLE: OfficeRoomView = {
       state: "waiting", since: "40 分钟前",
       plan: [{ mark: "done", text: "测 Claude" }, { mark: "done", text: "测 Codex" }, { mark: "now", text: "测 agy" }, { mark: "later", text: "整理成一张表" }],
       question: {
+        id: "q-21",
         text: "agy 先测共享 server，还是每个席位起私有 server？",
         choices: [{ id: "shared", label: "共享 server" }, { id: "private", label: "每席私有 server" }],
+        answer: null,
       },
     },
     {
@@ -75,4 +77,9 @@ export const OFFICE_ROOM_SAMPLE: OfficeRoomView = {
     { id: "door", title: "2 件事等你", doing: null, action: null,
       facts: [{ label: "问题 #4350", value: "回答一个问题" }, { label: "PR #4349", value: "同意合并" }] },
   ],
+};
+
+/** Rooms with a sample; the other rooms in the building have none, so they do not open. */
+export const OFFICE_ROOM_SAMPLES: Readonly<Record<string, OfficeRoomView>> = {
+  "repo-harness-4348": OFFICE_ROOM_SAMPLE,
 };

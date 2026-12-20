@@ -19,6 +19,8 @@ export interface EnvironmentRuntime {
   readonly name: string;
   readonly tone: EnvironmentTone;
   readonly state: string;
+  /** Sign-in state, for example "已登录". */
+  readonly login: string | null;
   readonly version: string | null;
   readonly wake: string | null;
   readonly mail: string | null;

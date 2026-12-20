@@ -4,13 +4,16 @@ import { WorkerTile } from "../../components/WorkerTile";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY } from "../../theme/fonts";
 import { Badge, Button, Card, CardHeader, CardTitle, Separator, type BadgeVariant } from "../../ui";
-import type { HomeRepository, HomeRepositoryState, HomeStat, HomeView, HomeWait } from "./home-view";
+import type { HomeFreshness, HomeRepository, HomeRepositoryState, HomeStat, HomeView, HomeWait } from "./home-view";
 
 export interface HomeOverviewActions {
   readonly onOpenChat?: () => void;
   readonly onOpenRepository?: (id: string) => void;
-  /** An ordinary question answered on its row. The service still decides whether the card may answer it. */
-  readonly onAnswer?: (waitId: string, choiceId: string) => void;
+  /**
+   * An ordinary question answered on its row. The service still decides whether the card may answer it:
+   * the row says answered only after this resolves `true`. Without it, the choices cannot be pressed.
+   */
+  readonly onAnswer?: (waitId: string, choiceId: string) => boolean | Promise<boolean>;
   /** A question without choices, or a review: open it where it lives. */
   readonly onOpenWait?: (waitId: string) => void;
   /** An authorization: open the orchestrator pane, where the owner types the words. */
@@ -20,6 +23,7 @@ export interface HomeOverviewActions {
 const STAT_LABEL: Readonly<Record<HomeStat["id"], OperatorMessageKey>> = {
   waits: "console.stat.waits",
   busy: "console.stat.busy",
+  seats: "console.stat.seats",
   merged: "console.stat.merged",
   stuck: "console.stat.stuck",
 };
@@ -39,10 +43,17 @@ const WAIT_BADGE: Readonly<Record<HomeWait["kind"], BadgeVariant>> = {
 const STATE_BADGE: Readonly<Record<HomeRepositoryState, BadgeVariant>> = {
   waits: "warning",
   running: "success",
+  active: "secondary",
   stuck: "danger",
   idle: "ghost",
   stale: "outline",
+  unobserved: "outline",
   unknown: "outline",
+};
+
+const FRESHNESS_LABEL: Readonly<Record<Exclude<HomeFreshness, "fresh">, OperatorMessageKey>> = {
+  stale: "console.repo.stale",
+  unobserved: "console.repo.unobserved",
 };
 
 export function repositoryStateLabel(repo: Pick<HomeRepository, "state" | "count">): string {
@@ -50,6 +61,8 @@ export function repositoryStateLabel(repo: Pick<HomeRepository, "state" | "count
   switch (repo.state) {
     case "waits": return t("console.repo.waits", { count });
     case "running": return t("console.repo.running", { count });
+    case "active": return t("console.repo.active", { count });
+    case "unobserved": return t("console.repo.unobserved");
     case "stuck": return t("console.repo.stuck", { count });
     case "stale": return t("console.repo.stale");
     case "unknown": return t("console.repo.unknown");
@@ -57,8 +70,15 @@ export function repositoryStateLabel(repo: Pick<HomeRepository, "state" | "count
   }
 }
 
-function WaitRow(props: { readonly wait: HomeWait; readonly actions: HomeOverviewActions }) {
-  const answered = signal<string | null>(null);
+interface AnswerState {
+  /** The answer the service accepted for this question, if any. */
+  readonly confirmed: (waitId: string) => string | null;
+  readonly pending: (waitId: string) => boolean;
+  readonly pick: (waitId: string, choiceId: string, label: string) => void;
+  readonly live: boolean;
+}
+
+function WaitRow(props: { readonly wait: HomeWait; readonly actions: HomeOverviewActions; readonly answers: AnswerState }) {
   const wait = props.wait;
   const action = () => {
     if (wait.kind === "authorization") {
@@ -75,10 +95,11 @@ function WaitRow(props: { readonly wait: HomeWait; readonly actions: HomeOvervie
         </Button>
       );
     }
+    const answer = () => wait.answer ?? props.answers.confirmed(wait.id);
     return (
-      <If when={answered() === null} else={
+      <If when={answer() === null} else={
         <Text testID={`home-wait-answer-${wait.id}`} class="text-sm text-success-text">
-          {t("console.wait.answered", { choice: answered() ?? "" })}
+          {t("console.wait.answered", { choice: answer() ?? "" })}
         </Text>
       }>
         <View class="flex-row flex-wrap gap-2">
@@ -86,10 +107,8 @@ function WaitRow(props: { readonly wait: HomeWait; readonly actions: HomeOvervie
             {choice => (
               <Button
                 size="sm" variant="outline" testID={`home-wait-choice-${wait.id}-${choice().id}`}
-                onPress={() => {
-                  answered.set(choice().label);
-                  props.actions.onAnswer?.(wait.id, choice().id);
-                }}
+                disabled={!props.answers.live || props.answers.pending(wait.id)}
+                onPress={() => props.answers.pick(wait.id, choice().id, choice().label)}
               >
                 {choice().label}
               </Button>
@@ -104,6 +123,9 @@ function WaitRow(props: { readonly wait: HomeWait; readonly actions: HomeOvervie
       <Separator />
       <View class="flex-row flex-wrap items-center gap-3">
         <Badge variant={WAIT_BADGE[wait.kind]}>{t(WAIT_LABEL[wait.kind])}</Badge>
+        <If when={wait.freshness !== "fresh"}>
+          <Badge variant="outline">{t(FRESHNESS_LABEL[wait.freshness === "stale" ? "stale" : "unobserved"])}</Badge>
+        </If>
         <View class="flex-1 min-w-60 gap-1">
           <Text class="text-sm font-medium text-strong">{wait.title}</Text>
           <Text class="text-xs text-muted-foreground">
@@ -124,6 +146,9 @@ function RepositoryCard(props: { readonly repo: HomeRepository; readonly onOpen:
         <CardTitle>{repo.name}</CardTitle>
       </CardHeader>
       <If when={repo.doing}>{doing => <Text class="text-sm text-foreground">{doing()}</Text>}</If>
+      <If when={repo.observed}>{observed => (
+        <Text class="text-xs text-muted-foreground">{t("console.repo.observed", { time: observed() })}</Text>
+      )}</If>
       <View class="flex-row items-center flex-wrap gap-2">
         <View class="flex-1 flex-row items-center gap-1">
           <Each of={repo.workers} key={worker => worker.id}>
@@ -151,6 +176,26 @@ export function homeSummary(view: Pick<HomeView, "waiting" | "running">): string
 /** Home across all repositories (V3). It draws only what the model holds. */
 export function HomeOverview(props: { readonly view: HomeView } & HomeOverviewActions) {
   const view = () => props.view;
+  // Accepted answers live here, keyed by question, so a row rebuilt from a new model keeps them.
+  const confirmed = signal<ReadonlyMap<string, string>>(new Map());
+  const pending = signal<ReadonlySet<string>>(new Set());
+  const answers: AnswerState = {
+    confirmed: (id) => confirmed().get(id) ?? null,
+    pending: (id) => pending().has(id),
+    live: props.onAnswer !== undefined,
+    pick: (id, choiceId, label) => {
+      const send = props.onAnswer;
+      if (!send || pending().has(id)) return;
+      pending.update(set => new Set([...set, id]));
+      void Promise.resolve()
+        .then(() => send(id, choiceId))
+        .catch(() => false)
+        .then((accepted) => {
+          pending.update(set => new Set([...set].filter(key => key !== id)));
+          if (accepted) confirmed.update(map => new Map([...map, [id, label]]));
+        });
+    },
+  };
   const stats = () => view().stats.map(stat => ({
     id: stat.id,
     label: t(STAT_LABEL[stat.id]),
@@ -182,7 +227,7 @@ export function HomeOverview(props: { readonly view: HomeView } & HomeOverviewAc
             </Text>
           }>
             <Each of={view().waits} key={wait => wait.id}>
-              {wait => <WaitRow wait={wait()} actions={props} />}
+              {wait => <WaitRow wait={wait()} actions={props} answers={answers} />}
             </Each>
           </If>
         </Card>

@@ -25,13 +25,13 @@ export const ENVIRONMENT_VIEW_SAMPLE: EnvironmentView = {
     },
   ],
   runtimes: [
-    { id: "claude", family: "claude", name: "Claude CLI", tone: "ok", state: "正常", version: "已登录",
+    { id: "claude", family: "claude", name: "Claude CLI", tone: "ok", state: "正常", login: "已登录", version: null,
       wake: "Channel · 1–2 秒", mail: "MCP", mcp: "多了几个", actions: ["重新登录", "打开配置"] },
-    { id: "codex", family: "codex", name: "Codex CLI", tone: "attention", state: "要修", version: "已登录",
+    { id: "codex", family: "codex", name: "Codex CLI", tone: "attention", state: "要修", login: "已登录", version: null,
       wake: "codex queue · 约 10 秒", mail: "rh mail CLI", mcp: "20 个，太多", actions: ["重新登录", "打开配置"] },
-    { id: "pi", family: "pi", name: "Pi", tone: "ok", state: "正常", version: "1.9.1",
+    { id: "pi", family: "pi", name: "Pi", tone: "ok", state: "正常", login: null, version: "1.9.1",
       wake: "triggerTurn · 约 3 秒", mail: "受管扩展", mcp: "关闭", actions: ["更新", "打开配置"] },
-    { id: "agy", family: "agy", name: "Antigravity", tone: "pending", state: "待测", version: "1.6.1",
+    { id: "agy", family: "agy", name: "Antigravity", tone: "pending", state: "待测", login: null, version: "1.6.1",
       wake: "共享 server · 约 10 秒", mail: "rh mail CLI", mcp: "已关闭", actions: ["登录", "额度"] },
   ],
   seats: [
@@ -46,7 +46,9 @@ export const ENVIRONMENT_VIEW_SAMPLE: EnvironmentView = {
     { id: "herdr", tone: "ok", label: "Herdr", value: "正常" },
     { id: "language", tone: "neutral", label: "报告语言", value: "中文" },
   ],
-  reclaim: { size: "3.3G", what: "3 个已合并、干净、没在用的 worktree", command: "rh worktrees clean" },
+  // A clean needs the selected ids and their digest (`rh worktrees clean --ids … --expected-digest …`), so the page
+  // offers the listing command until the model carries a complete selection-bound clean command.
+  reclaim: { size: "3.3G", what: "3 个已合并、干净、没在用的 worktree", command: "rh worktrees list" },
   chat: [
     {
       id: "turn-1",

@@ -47,7 +47,43 @@ describe("homeViewFromBbs keeps unknown counts unknown", () => {
     const view = homeViewFromBbs(onlyCard(0, { owner_waits: 0, active_assignments: 0 }), REGISTRY, FORMAT);
     expect(view.repositories[0]!.state).toBe("idle");
     expect(view.waiting).toBe(0);
-    expect(view.running).toBe(0);
+    expect(view.stats).toEqual([{ id: "waits", value: 0, detail: null }, { id: "seats", value: 0, detail: null }]);
+    // The BBS counts active seats, not running workers.
+    expect(view.running).toBe(null);
+  });
+
+  test("an active orchestrator seat is an active seat, not a running worker", () => {
+    const view = homeViewFromBbs(onlyCard(0, { owner_waits: 0, active_assignments: 1, held_slots: 0 }), REGISTRY, FORMAT);
+    expect(view.repositories[0]!.state).toBe("active");
+    expect(view.repositories[0]!.count).toBe(1);
+    expect(view.running).toBe(null);
+    expect(view.stats.find(stat => stat.id === "busy")).toBe(undefined);
+    expect(homeSummary(view)).toBe("0 waiting for you");
+  });
+
+  test("an unknown observation stays apart from a stale one and keeps its time", () => {
+    const parents = [{ parent: 120, observed_at: "2026-12-20T03:15:00.000Z", freshness: "unknown" as const }];
+    const view = homeViewFromBbs(onlyCard(0, { freshness: "unknown", parents }), REGISTRY, FORMAT);
+    expect(view.repositories[0]!.state).toBe("unobserved");
+    expect(view.repositories[0]!.observed).toBe("2026-12-20T03:15:00.000Z");
+    const stale = homeViewFromBbs(HOME_BOARD, REGISTRY, FORMAT);
+    expect(stale.repositories[1]!.state).toBe("stale");
+    expect(stale.waits.map(wait => wait.freshness)).toEqual(["fresh", "stale"]);
+  });
+
+  test("the next check is hidden when the registry removed a repository from the page", () => {
+    const only77 = REGISTRY.filter(repo => repo.repository_id === "repo_fedcba9876543210");
+    expect(homeViewFromBbs(HOME_BOARD, only77, FORMAT).nextCheck).toBe(null);
+    expect(homeViewFromBbs(HOME_BOARD, REGISTRY, FORMAT).nextCheck?.at).toBe(HOME_BOARD.next_check_at);
+  });
+
+  test("two repositories with one basename keep distinct labels", () => {
+    const twins = REGISTRY.map(repo => ({ ...repo, display_name: "same" }));
+    const view = homeViewFromBbs(HOME_BOARD, twins, FORMAT);
+    const names = view.repositories.map(repo => repo.name);
+    expect(new Set(names).size).toBe(2);
+    expect(names[0]).toBe("same · repo_0123456789abcdef");
+    expect(view.waits.map(wait => wait.context)).toEqual(["same · repo_0123456789abcdef", "same · repo_fedcba9876543210"]);
   });
 
   test("a page without an observed card has null totals and no repository rows", () => {

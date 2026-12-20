@@ -7,6 +7,7 @@ import { homeViewFromBbs, type HomeView } from "./home-view";
 import { HOME_VIEW_SAMPLE } from "./home-view.fixture";
 
 const last = signal("");
+const accept = signal(true);
 const shown = signal<HomeView>(HOME_VIEW_SAMPLE);
 
 /** One BBS card with no wait rows, through the real mapper. */
@@ -27,10 +28,16 @@ mount(() => (
           onPress={() => shown.set(emptyQueue({ ...HOME_BOARD.repositories[0]!, owner_waits: 0, active_assignments: 0 }))}>
           Zero queue
         </Button>
+        <Button size="sm" testID="home-fixture-refuse" onPress={() => accept.set(false)}>
+          Refuse answers
+        </Button>
       </View>
       <HomeOverview
         view={shown()}
-        onAnswer={(wait, choice) => last.set(`answer:${wait}:${choice}`)}
+        onAnswer={(wait, choice) => {
+          last.set(`${accept() ? "answer" : "refused"}:${wait}:${choice}`);
+          return accept();
+        }}
         onOpenPane={(wait) => last.set(`pane:${wait}`)}
         onOpenWait={(wait) => last.set(`open:${wait}`)}
         onOpenRepository={(id) => last.set(`repo:${id}`)}

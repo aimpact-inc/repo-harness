@@ -1,11 +1,13 @@
-import type { BbsHomeV1, BbsWaitV1 } from "@rh/core/board/bbs";
+import type { BbsFreshness, BbsHomeV1, BbsWaitV1 } from "@rh/core/board/bbs";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
+import { registeredLabel } from "../../api/reads";
 
 /** The coding agent family of one worker. The office and the worker tiles draw it. */
 export type WorkerFamily = "claude" | "codex" | "pi" | "agy";
 
 export interface HomeStat {
-  readonly id: "waits" | "busy" | "merged" | "stuck";
+  /** `busy` counts running workers; `seats` counts every active seat, the orchestrator included. */
+  readonly id: "waits" | "busy" | "seats" | "merged" | "stuck";
   readonly value: number | null;
   /** One short line under the number: the oldest wait, the repositories, the stuck item. */
   readonly detail: string | null;
@@ -16,17 +18,23 @@ export interface HomeChoice {
   readonly label: string;
 }
 
+export type HomeFreshness = "fresh" | "stale" | "unobserved";
+
 interface WaitBase {
   readonly id: string;
   readonly title: string;
   /** Repository, issue or PR, and age, as one line. */
   readonly context: string;
+  /** Freshness of the observation that reported this wait. */
+  readonly freshness: HomeFreshness;
 }
 
 /** An ordinary question. With choices, the owner answers it here; without, the row opens the question. */
 export interface HomeQuestionWait extends WaitBase {
   readonly kind: "question";
   readonly choices: readonly HomeChoice[];
+  /** The confirmed answer, once the source records one. */
+  readonly answer: string | null;
 }
 
 /** An item that needs the owner's own words in the orchestrator pane. The screen shows the words, never an approve button. */
@@ -64,6 +72,8 @@ export interface HomeRepository {
   readonly workers: readonly HomeWorker[];
   /** Parent progress, for example "parent #4348 · 3/8". */
   readonly progress: string | null;
+  /** When the newest parent observation was made, for a stale or unobserved card. */
+  readonly observed: string | null;
 }
 
 export interface HomeMerge {
@@ -100,9 +110,12 @@ export interface HomeViewFormat {
   readonly paneWords: (wait: BbsWaitV1) => string;
 }
 
+const FRESHNESS: Readonly<Record<BbsFreshness, HomeFreshness>> = { fresh: "fresh", stale: "stale", unknown: "unobserved" };
+
 /**
  * Maps the BBS home read into the Home model. It keeps only what the BBS says.
- * The BBS has no worker tiles, doing line, stuck count or question choices yet, so those stay empty.
+ * The BBS has no worker tiles, doing line, stuck count, running-worker count, question choices or wait ages,
+ * so those stay empty. Waits keep the BBS order (repository, parent, subject), not age.
  * An empty field is not drawn; it is never filled with a guess.
  */
 export function homeViewFromBbs(
@@ -110,33 +123,44 @@ export function homeViewFromBbs(
   registry: readonly OperatorRepositoryV1[],
   format: HomeViewFormat,
 ): HomeView {
-  const names = new Map(registry.map(repo => [repo.repository_id, repo.display_name]));
-  const cards = home.repositories.filter(card => names.has(card.operator_repository_id));
-  const nameOf = new Map(cards.map(card => [card.repository_id, names.get(card.operator_repository_id)!]));
+  const registered = new Set(registry.map(repo => repo.repository_id));
+  const cards = home.repositories.filter(card => registered.has(card.operator_repository_id));
+  // Two roots can share a basename; registeredLabel adds the registry id to keep them apart.
+  const byRepo = new Map(cards.map(card => [card.repository_id, {
+    name: registeredLabel(registry, card.operator_repository_id),
+    freshness: FRESHNESS[card.freshness],
+  }]));
   const waits: HomeWait[] = home.owner_waits.flatMap((wait): HomeWait[] => {
-    const repository = nameOf.get(wait.repository_id);
-    if (!repository) return [];
-    const base = { id: wait.id, title: format.waitTitle(wait), context: format.waitContext(wait, repository) };
-    if (wait.target_kind === "question" && wait.category === "ordinary") return [{ ...base, kind: "question", choices: [] }];
+    const repo = byRepo.get(wait.repository_id);
+    if (!repo) return [];
+    const base = {
+      id: wait.id, title: format.waitTitle(wait), context: format.waitContext(wait, repo.name), freshness: repo.freshness,
+    };
+    if (wait.target_kind === "question" && wait.category === "ordinary") {
+      return [{ ...base, kind: "question", choices: [], answer: null }];
+    }
     return [{ ...base, kind: "authorization", words: format.paneWords(wait) }];
   });
   const repositories: HomeRepository[] = cards.map(card => {
-    const waits = card.owner_waits;
-    const active = card.active_assignments;
-    const state: HomeRepositoryState = card.freshness !== "fresh" ? "stale"
-      : waits !== null && waits > 0 ? "waits"
-      : active !== null && active > 0 ? "running"
-      : waits === 0 && active === 0 ? "idle"
+    const waiting = card.owner_waits;
+    const seats = card.active_assignments;
+    const freshness = FRESHNESS[card.freshness];
+    const state: HomeRepositoryState = freshness !== "fresh" ? freshness
+      : waiting !== null && waiting > 0 ? "waits"
+      : seats !== null && seats > 0 ? "active"
+      : waiting === 0 && seats === 0 ? "idle"
       : "unknown";
-    const count = state === "waits" ? waits : state === "running" ? active : null;
+    const count = state === "waits" ? waiting : state === "active" ? seats : null;
+    const observed = card.parents.map(p => p.observed_at).filter((at): at is string => at !== null).sort().pop() ?? null;
     return {
       id: card.operator_repository_id,
-      name: nameOf.get(card.repository_id)!,
+      name: byRepo.get(card.repository_id)!.name,
       state,
       count,
       doing: null,
       workers: [],
       progress: card.parents.length ? `parent #${card.parents[0]!.parent}` : null,
+      observed: freshness === "fresh" ? null : format.time(observed),
     };
   });
   // A total is known only when the page has an observed card and every card is fresh and measured its own count.
@@ -151,22 +175,24 @@ export function homeViewFromBbs(
     return sum;
   };
   const waiting = total(card => card.owner_waits);
-  const running = total(card => card.active_assignments);
-  const next = home.next_check_at === null ? null : format.time(home.next_check_at);
+  const seats = total(card => card.active_assignments);
+  // The aggregate schedule may belong to a repository that the registry filter removed.
+  const scoped = cards.length === home.repositories.length;
+  const next = scoped && home.next_check_at !== null ? format.time(home.next_check_at) : null;
   return {
     updated: null,
     waiting,
-    running,
+    running: null,
     stats: [
       { id: "waits", value: waiting, detail: null },
-      { id: "busy", value: running, detail: null },
+      { id: "seats", value: seats, detail: null },
     ],
     waits,
     nextCheck: next === null ? null : { at: next, cadence: null, plan: null },
     merges: home.recent_merges.flatMap(row => {
-      const repository = nameOf.get(row.repository_id);
-      return repository
-        ? [{ id: `${row.repository_id}:${row.pr}`, pr: row.pr, title: null, repository, at: format.time(row.merged_at) }]
+      const repo = byRepo.get(row.repository_id);
+      return repo
+        ? [{ id: `${row.repository_id}:${row.pr}`, pr: row.pr, title: null, repository: repo.name, at: format.time(row.merged_at) }]
         : [];
     }),
     repositories,

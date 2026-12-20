@@ -47,7 +47,13 @@ export interface OfficeDesk {
   readonly state: OfficeDeskState;
   readonly plan: readonly { readonly mark: OfficePlanMark; readonly text: string }[];
   readonly since: string | null;
-  readonly question: { readonly text: string; readonly choices: readonly { readonly id: string; readonly label: string }[] } | null;
+  readonly question: {
+    readonly id: string;
+    readonly text: string;
+    readonly choices: readonly { readonly id: string; readonly label: string }[];
+    /** The confirmed answer, once the source records one. */
+    readonly answer: string | null;
+  } | null;
 }
 
 /** The things in a room beside the desks. Each opens the inspector with its facts. */

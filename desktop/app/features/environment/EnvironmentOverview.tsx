@@ -76,6 +76,7 @@ function RuntimeCard(props: {
 }) {
   const rt = props.runtime;
   const facts: readonly (readonly [string, string | null])[] = [
+    [t("console.env.login"), rt.login],
     [t("console.env.version"), rt.version],
     [t("console.env.wake"), rt.wake],
     [t("console.env.mail"), rt.mail],
@@ -219,10 +220,14 @@ export function EnvironmentOverview(props: { readonly view: EnvironmentView; rea
   const drawer = signal(props.drawer ?? false);
   const draft = signal("");
   const prefilled = signal(false);
+  /** The owner typed in the draft; another repair must not overwrite it. */
+  const edited = signal(false);
   const ask = (fix: EnvironmentFix) => {
+    drawer.set(true);
+    if (edited() && draft().trim()) return;
     draft.set(fix.prefill);
     prefilled.set(true);
-    drawer.set(true);
+    edited.set(false);
   };
   return (
     <View testID="environment-overview" class="flex-row gap-4">
@@ -280,12 +285,13 @@ export function EnvironmentOverview(props: { readonly view: EnvironmentView; rea
           turns={view().chat}
           draft={draft}
           prefilled={prefilled}
-          onDraft={(text) => { draft.set(text); prefilled.set(false); }}
+          onDraft={(text) => { draft.set(text); prefilled.set(false); edited.set(text.trim().length > 0); }}
           onClose={() => drawer.set(false)}
           onSend={() => {
             props.onSend?.(draft());
             draft.set("");
             prefilled.set(false);
+            edited.set(false);
           }}
         />
       </If>
