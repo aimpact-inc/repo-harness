@@ -13,6 +13,8 @@ export interface BbsCommandOutput {
 
 const OUTPUTS = new WeakMap<Command, BbsCommandOutput>();
 const GLOBALS: readonly string[] = ['json'];
+// Bounds from the BBS core projection decoder and tag hash contract.
+const MAX_CURSOR_LENGTH = 128;
 const MAX_TAG_LENGTH = 128;
 
 export function bbsCommandManifest(command: Command) {
@@ -20,8 +22,16 @@ export function bbsCommandManifest(command: Command) {
   return output && { output, globals: GLOBALS };
 }
 
-const READ_ERRORS = new Set([
-  'bbs_cursor_invalid', 'bbs_cursor_expired', 'bbs_scope_missing', 'bbs_invalid', 'bbs_limit',
+const BBS_PUBLIC_ERRORS: Readonly<Record<BbsError['code'], true>> = {
+  bbs_invalid: true,
+  bbs_cursor_invalid: true,
+  bbs_cursor_expired: true,
+  bbs_limit: true,
+  bbs_not_ready: true,
+};
+
+const READ_ERRORS = new Set<string>([
+  ...Object.keys(BBS_PUBLIC_ERRORS),
   'mail_caller_unbound', 'mail_scope_denied', 'mail_request_invalid', 'mail_assignment_not_current',
   'mailbox_daemon_unavailable', 'mailbox_client_timeout', 'mail_service_error',
 ]);
@@ -61,10 +71,11 @@ export function registerBoardContext(board: Command): void {
     max_text_lines: MAX_RECORDS + 1, items: { field: 'records', max_count: MAX_RECORDS },
   }, 'board context [--since <opaque-cursor>] [--json]')
     .description('Read the current orchestrator’s repository snapshot or next page of changes (takes --json)')
-    .option('--since <opaque-cursor>', 'Resume from the cursor returned with the previous page', (value: string, previous?: string) => {
-      if (!value || previous !== undefined) throw new InvalidArgumentError('provide one cursor');
+    .option('--since <opaque-cursor>', `Resume from the cursor returned with the previous page (at most ${MAX_CURSOR_LENGTH} characters)`, (value: string, previous?: string) => {
+      if (!value || value.length > MAX_CURSOR_LENGTH || previous !== undefined) throw new InvalidArgumentError('provide one cursor');
       return value;
     })
+    .option('--json', 'Print the page as one JSON line')
     .action(({ since }: { since?: string }, command: Command) =>
       read(command, since === undefined ? { op: 'bbs_context' } : { op: 'bbs_context', since }, decodeBbsContext, formatBbsContext));
 }
