@@ -192,10 +192,11 @@ export function agySeatLimits(_seat: LaunchSeatId, config: SeatConfigV1): readon
   ];
 }
 
-export function agySeatBrief(seat: LaunchSeatId, config: SeatConfigV1, repositoryId?: string): string {
+/** `withCard`: the session also gets `ORCHESTRATOR_CARD`, so the brief omits what the card states. */
+export function agySeatBrief(seat: LaunchSeatId, config: SeatConfigV1, repositoryId?: string, withCard = false): string {
   const limits = agySeatLimits(seat, config);
   return [
-    brief(seat, config, [], limits, undefined, repositoryId),
+    brief(seat, config, [], limits, undefined, repositoryId, withCard),
     'Never read auth or credential files.',
     ...(seat === 'orchestrator' ? [
       'Write only your own scratch files under /tmp and outside every repository and worktree. Never edit repository files.',
