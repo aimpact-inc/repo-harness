@@ -245,6 +245,17 @@ posixTest('boardSeatTerminals and boardHostPorts expose foreground_cwd separatel
     .toEqual([{ address: 't4', cwd: '/Users/dev', foreground_cwd: '/private/tmp/repo-harness-wt-3738-reap' }]);
 });
 
+posixTest('capacity keeps the terminal and repository for local workers only', () => {
+  const labels = { [RH_LABEL.seat]: 'worker', [RH_LABEL.repository]: '42' };
+  const terminals = ['t4', 'mini/t4'].map(address => ({ ...TERMINAL, address, labels }));
+  const { env } = fake('ok', { jsonrpc: '2.0', id: 1, result: { terminals } });
+  const observation = hcReadCapacityObservation({ env }, ['mini'], () => new Map());
+  expect(observation?.workers[0]).toMatchObject({ machine: null, address: 't4', repository_id: '42' });
+  expect(observation?.workers[1]).toMatchObject({ machine: 'mini', status: 'idle' });
+  expect(observation?.workers[1]).not.toHaveProperty('address');
+  expect(observation?.workers[1]).not.toHaveProperty('repository_id');
+});
+
 posixTest('hcListTerminals batches full terminals over hc connect, filters remotes, strips secrets, and fails closed', () => {
   const root = tmpWorkspace('hc-connect-list'); roots.push(root);
   const bin = join(root, 'bin');

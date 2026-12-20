@@ -53,7 +53,7 @@ function decodeLease(value: unknown, repositoryId: string): ExecutionSlotLease |
 }
 
 /** True only when no mailbox ran in this home. A sandbox can hide the database but binds the socket, so check both. */
-function mailboxNeverRan(env: NodeJS.ProcessEnv): boolean {
+export function mailboxNeverRan(env: NodeJS.ProcessEnv): boolean {
   const { databasePath, socketPath } = mailboxServicePaths(env);
   return [databasePath, socketPath].every((path) => {
     try {
