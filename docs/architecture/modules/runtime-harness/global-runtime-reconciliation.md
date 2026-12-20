@@ -1,6 +1,6 @@
 # runtime-harness/global-runtime-reconciliation 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-global-runtime-reconciliation" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:95da1af2297475ade8536752e149049e0b154b0ce5cd61e9b6a8fa735e1a8c6e" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-global-runtime-reconciliation" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:06f3d7c2e76367d59956c3391c3ce96650aec4374cc1233e026aea6fd385d416" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.global-runtime-reconciliation`(kind `capability`)
 > **Matched Prefixes**:`package.json`、`bun.lock`、`scripts/check-managed-runtime.ts`、`scripts/sync-codex-installed-copies.sh`、`assets/reference-configs/external-tooling.md`、`docs/reference-configs/external-tooling.md`、`docs/reference-configs/install-profiles.md`、`src/effects/upgrade/**`、`src/effects/runtime/node-candidates.ts`、`src/effects/runtime/protected-helper-platform.ts`、`src/effects/skill-tree-integrity.ts`、`src/effects/configuration/**`、`src/core/release/**`、`src/effects/release/**`、`scripts/check-npm-release.sh`、`scripts/check-release-published.sh`、`scripts/check-tarball-install-smoke.sh`、`scripts/check-release-upgrade-rehearsal.sh`、`scripts/check-pi-package-smoke.ts`、`scripts/runtime-evidence-receipt.ts`、`install.sh`、`install.ps1`、`tsconfig.json`、`src/effects/runtime/node-runtime.ts`
@@ -122,7 +122,7 @@ flowchart LR
   - `calls` → `capability.public-surface.adoption` — Register the adoption-plan command and run the adoption plan for the setup check
   - `calls` → `component.architecture.archctx-closure` — Register the rh arch projection command
   - `calls` → `component.contract-assets.architecture-contracts` — Register the architecture providers after the contract version check
-  - `calls` → `capability.organization.board` — Register the board, seats and quota commands
+  - `calls` → `capability.organization.board` — Register the board, seats and quota commands, and read the declared output bounds of the BBS commands for the command manifest
   - `calls` → `component.execution-primitives.cli-layer` — Register the bots command
   - `calls` → `component.global-runtime-reconciliation.cli-diagnostics` — Register the doctor and setup check commands and validate the shared CLI options
   - `calls` → `capability.workflow-engine.contract-assets` — Register the init and capability commands
