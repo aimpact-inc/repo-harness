@@ -94,7 +94,9 @@ export function sleepUntilHcEventOrDeadline(options: SleepUntilHcEventOptions): 
       if (settled) return;
       cleanup();
       // A wake can race a locked publication. Drain it before another window starts or the slot owner closes.
-      resolve(activeTick === undefined ? reason : activeTick.then(() => signal?.aborted ? 'aborted' : reason));
+      // The wake already settled this window, so a late tick rejection keeps its reason.
+      const drained = (): AttentionWaitWakeReason => signal?.aborted ? 'aborted' : reason;
+      resolve(activeTick === undefined ? reason : activeTick.then(drained, drained));
     };
 
     const onAbort = (): void => finish('aborted');
