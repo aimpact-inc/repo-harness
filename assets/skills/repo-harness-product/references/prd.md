@@ -14,7 +14,7 @@ also read the PRD template: the repository's own `docs/prds/prd.template.md`
 when present, otherwise the file that `rh docs path prd.template`
 prints. Run a direction pass before
 drafting so the PRD starts from a high-altitude direction judgment. Prefer
-Claude CLI (`claude -p --model opus`) for PRD drafting; use Codex only as a
+Claude CLI (`claude -p --model opus --effort xhigh`) for PRD drafting; use Codex only as a
 fallback when Claude is unavailable, fails, or the user explicitly asks for
 Codex.
 
@@ -26,7 +26,7 @@ Codex.
 4. Apply the prior-art trigger rule before assembling the prompt: triggers are UI/taste decisions, market-convention patterns, library/framework selection, architecture precedent, or any `[UNVERIFIED]` external assumption. On a hit, `## Adjacent Patterns` becomes required for this PRD — name concrete mature components or projects with an adopt/port/wrap-vs-build reason, or cite an existing `docs/researches/<file>` report — and route new research through the existing `sidecar_research` mechanism (policy default true). For each borrowed pattern, state what carries over and where the analogy breaks. Verify every external link or cited behavior directly, and cut any citation that cannot be confirmed. Exempt pure bugfix ideas, pure internal-refactor ideas, and ideas where no trigger condition hits.
 5. Apply the negative-scenario rule for every P0 module: `## Acceptance Scenarios` must carry at least one negative or non-goal scenario per P0 module — a Given/When/Then that asserts what must NOT happen — tied to an entry in `## Non-goals`.
 6. Prepare a Claude prompt that includes the product idea, repo path, relevant `docs/spec.md` excerpt, PRD template path/content, selected tier, output language, evidence rules, non-goals, target filename, the direction framing, and the prior-art/negative-scenario decisions from steps 4-5. Tell Claude to apply that framing and return complete PRD Markdown only, not implementation code.
-7. Prefer Claude for PRD drafting: if `command -v claude` succeeds, run `claude -p --model opus "$(<prompt-file>)"` or an equivalent safely quoted prompt invocation. Capture stdout as the PRD draft. The current agent still owns writing the file, fixing validation failures, and reporting the result.
+7. Prefer Claude for PRD drafting: if `command -v claude` succeeds, run `claude -p --model opus --effort xhigh "$(<prompt-file>)"` or an equivalent safely quoted prompt invocation. Capture stdout as the PRD draft. The current agent still owns writing the file, fixing validation failures, and reporting the result.
 8. Use Codex fallback only when Claude CLI is missing, exits non-zero, returns an unusable PRD, or the user explicitly asks for Codex. Reuse the same direction framing and prompt, and disclose the fallback reason in the final response.
 9. Write a new `docs/prds/<YYYYMMDD>-<HHMM>-<slug>.prd.md`. Bind the document to its baseline commit and parent issue, and omit any prose `Status` field (GitHub issues and PRs own approval and execution state; `docs/spec.md`, `interfaces/`, and `docs/adr/` own durable post-delivery truth). Fill every core section; include optional sections only when tier or user request requires them, or when the prior-art trigger rule (step 4) makes `## Adjacent Patterns` required. Read `.ai/harness/policy.json#documentation.language` before writing prose: section headings, field keys, and technical terms stay English, and body prose follows that language, where `follow-user` means the language the user is currently writing in.
 10. Use evidence rules: do not invent competitor facts, API behavior, platform limits, model capabilities, package sizes, or current market facts. Mark unverifiable details as `[UNKNOWN]` or `[UNVERIFIED]`. Keep a decision ledger: record every reversible engineering judgment the agent adopted on the user's behalf as an `[ASSUMED]` row in `## Known Unknowns` (Item = the adopted default with a one-line why; Resolution Path = confirm or veto during PRD review), so asking fewer questions never degrades into silent deciding.
@@ -39,7 +39,7 @@ Codex.
 - If `docs/prds/` is missing, report the missing catalog and route to `repo-harness-setup` (`init` or `repair` mode).
 - If the idea is a single ambiguous word with no product category, ask for one clarifying sentence before writing.
 - If `$interview` is unavailable, still perform the same compact minimum-effective-interview pass in the current agent through the runtime's structured question tool (Claude `AskUserQuestion`, Codex `request_user_input`) or plain-text numbered questions, and report the missing skill as a fallback condition.
-- If `claude -p --model opus` fails or hangs, retry at most once with a smaller prompt; then fall back to Codex and report the fallback reason.
+- If `claude -p --model opus --effort xhigh` fails or hangs, retry at most once with a smaller prompt; then fall back to Codex and report the fallback reason.
 - If Claude returns prose, implementation steps, or an incomplete PRD instead of PRD Markdown, repair the draft locally or rerun once before falling back.
 - If a matching PRD filename already exists, preserve it and create a new timestamped file.
 

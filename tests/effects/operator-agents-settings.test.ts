@@ -647,7 +647,7 @@ describe('seat settings contract without transport', () => {
     const env = { HOME: home }, before = decodeSeatsSettings(await readSeatsSettings(env)), route = seatsSettingsWriteRoute(env);
     const addedModels = ['magpie/opencode-go/deepseek-v4.1-flash', 'magpie/group/deepseek-v4.1-flash', 'magpie/zcode/GLM-5.3', 'magpie/zcode/GLM-5.3-Flash'];
     // The seat ranges recommend models in the owner's order. Other valid Pi ids still save.
-    const opus = { runtime: 'claude', model: 'opus' } as const;
+    const opus = { runtime: 'claude', model: 'opus', effort: 'xhigh' } as const;
     const neon = { runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon' } as const;
     expect(before.ranges.seats.orchestrator.models).toEqual([opus, neon]);
     expect(before.ranges.seats.advisor.models).toEqual([
@@ -843,7 +843,7 @@ describe('seat settings contract without transport', () => {
     for (const id of ['gatekeeper', 'gatekeeper-fallback', 'gatekeeper-light', 'reviewer'] as const) expect(settings.ranges.seats[id]).toEqual({ tools: ['net', 'read', 'shell'], fleet: [],
       models: [
         { runtime: 'codex', model: 'gpt-6.3-astra' }, { runtime: 'pi', model: 'magpie/codex/gpt-6.3-astra' },
-        { runtime: 'claude', model: 'opus' }, { runtime: 'pi', model: 'zai/glm-5.3-flash' },
+        { runtime: 'claude', model: 'opus', effort: 'xhigh' }, { runtime: 'pi', model: 'zai/glm-5.3-flash' },
         { runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash' },
         ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-helium-${effort}` })),
         { runtime: 'pi', model: 'google-ai-ultra/gemini-helium' },
@@ -1707,7 +1707,7 @@ ${catalog}`, { mode: 0o755 });
   test('GET offers only read-only scaffold roles and matches the seat fleet defaults', async () => {
     const harness = await startHarness({ agents: PANE_AGENTS });
     const value = await seats(harness);
-    expect(value.config.orchestrator).toEqual({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: ['gh', 'mcp', 'net', 'read', 'shell', 'tasks'], fleet: ['explorer'] });
+    expect(value.config.orchestrator).toEqual({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'xhigh', tools: ['gh', 'mcp', 'net', 'read', 'shell', 'tasks'], fleet: ['explorer'] });
     const fleet = ['deep-reasoner', 'explorer'];
     expect(value.config.advisor.runtime).toBe('agy');
     expect(value.config.advisor.fleet).toEqual([]);

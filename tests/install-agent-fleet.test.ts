@@ -47,7 +47,7 @@ const CODEX_EXPECTATIONS: Record<
     model: "gpt-6.3-astra",
     effort: "medium",
     descriptionLabel: "GPT-6.3 Astra at medium reasoning",
-    sourceDescription: "Opus at high effort",
+    sourceDescription: "Opus at xhigh effort",
     sandboxMode: "workspace-write",
   },
 };
@@ -537,7 +537,7 @@ describe("install-agent-fleet", () => {
       for (const agent of AGENTS) {
         cpSync(join(FLEET_SOURCE_DIR, `${agent}.md`), join(badSourceDir, `${agent}.md`));
       }
-      const corrupted = readFileSync(join(badSourceDir, "harness-evaluator.md"), "utf-8").replace("effort: high", "effort: min");
+      const corrupted = readFileSync(join(badSourceDir, "harness-evaluator.md"), "utf-8").replace("effort: xhigh", "effort: min");
       writeFileSync(join(badSourceDir, "harness-evaluator.md"), corrupted);
 
       const res = runInstaller(home, badSourceDir);
@@ -695,7 +695,7 @@ describe("install-agent-fleet", () => {
         cpSync(join(FLEET_SOURCE_DIR, `${agent}.md`), join(badSourceDir, `${agent}.md`));
       }
       const mismatched = readFileSync(join(badSourceDir, "harness-evaluator.md"), "utf-8").replace(
-        "Opus at high effort",
+        "Opus at xhigh effort",
         "an unspecified model",
       );
       writeFileSync(join(badSourceDir, "harness-evaluator.md"), mismatched);
@@ -1037,9 +1037,9 @@ describe("install-agent-fleet", () => {
       expect(res.stdout).toContain("[fleet] claude/explorer.md: installed");
       for (const agent of AGENTS) expect(res.stdout).toContain(`[fleet] codex/${agent}.toml: installed`);
       expect(res.stdout).toContain("[fleet] claude/deep-reasoner.md: up-to-date");
-      expect(res.stdout).toContain("[fleet] claude/harness-evaluator.md: up-to-date");
+      expect(res.stdout).toContain("[fleet] claude/harness-evaluator.md: installed");
 
-      const changedTargets = [join(claudeDir, "explorer.md"), ...AGENTS.map(agent => join(codexDir, `${agent}.toml`))];
+      const changedTargets = [join(claudeDir, "explorer.md"), join(claudeDir, "harness-evaluator.md"), ...AGENTS.map(agent => join(codexDir, `${agent}.toml`))];
       const records = readPathRecords({ HOME: home });
       expect(Object.keys(records)).toHaveLength(changedTargets.length);
       const vault = hostConfigPaths({ HOME: home }).vault;
@@ -1089,6 +1089,7 @@ describe("install-agent-fleet", () => {
       const forced = runInstaller(home, FLEET_SOURCE_DIR, ["--force"]);
       expect(forced.status, `${forced.stdout}\n${forced.stderr}`).toBe(0);
       expect(forced.stdout).toContain("[fleet] claude/explorer.md: replaced (backup:");
+      expect(forced.stdout).toContain("[fleet] claude/harness-evaluator.md: replaced (backup:");
       for (const agent of AGENTS) expect(forced.stdout).toContain(`[fleet] codex/${agent}.toml: replaced (backup:`);
       for (const target of changedTargets) {
         const expectedHash = sha256Prefixed(original0392.get(target)!);

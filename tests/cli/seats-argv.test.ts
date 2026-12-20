@@ -2424,15 +2424,15 @@ process.stdout.write(${JSON.stringify(list)});
       const claudeUsed = (used: number) => writeFileSync(join(home, ".repo-harness", "quota", "claude.json"), JSON.stringify({ observed_at: new Date().toISOString(), rate_limits: {
         seven_day: { used_percentage: used, resets_at: Math.floor(Date.now() / 1000) + 3600 },
       } }));
-      // #2633: the advisor takes its config entry only in Claude hyper (50% or more left); normal gives opus high.
-      for (const [used, model] of [[50, "fable"], [51, "opus"]] as const) {
+      // #2633: the advisor takes its config entry only in Claude hyper (50% or more left); normal gives opus xhigh.
+      for (const [used, model, effort] of [[50, "fable", "high"], [51, "opus", "xhigh"]] as const) {
         claudeUsed(used);
         const expectedPrefix = [
           "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only",
           "REPO_HARNESS_SEAT=advisor",
           `REPO_HARNESS_SEAT_TOOLS=${seats.advisor.tools.join(",")}`,
           ...CLAUDE_TMP_ONLY_TEMP_ARGS,
-          "claude", "--model", model, "--effort", "high",
+          "claude", "--model", model, "--effort", effort,
         ];
         expect(bare(launch(home, "advisor").argv).slice(0, expectedPrefix.length)).toEqual(expectedPrefix);
       }
@@ -2445,7 +2445,7 @@ process.stdout.write(${JSON.stringify(list)});
           } else {
             const value = JSON.parse(result.stdout);
             const start = value.argv.indexOf('claude');
-            expect(value.argv.slice(start, start + 5)).toEqual(['claude', '--model', 'opus', '--effort', 'high']);
+            expect(value.argv.slice(start, start + 5)).toEqual(['claude', '--model', 'opus', '--effort', 'xhigh']);
           }
         }
       }
@@ -2984,7 +2984,7 @@ process.stdout.write(${JSON.stringify(list)});
         const orchestrator = named(repo, "orchestrator");
         expect([orchestrator.name, orchestrator.tab]).toEqual(["rh-orch", "orch"]);
         expect(stripSandboxEnv(agent(orchestrator)).slice(0, UNSET_SEAT_WRAPPED.length + 9)).toEqual([...UNSET_SEAT_WRAPPED, "CLAUDE_CODE_TASK_LIST_ID=repo-harness-orchestrator",
-          "REPO_HARNESS_SEAT_EDIT_SCOPE=none", "REPO_HARNESS_SEAT=orchestrator", "REPO_HARNESS_SEAT_REPOSITORY=1186405141", "REPO_HARNESS_SEAT_MODEL=opus", "REPO_HARNESS_SEAT_EFFORT=high", "claude", "-n", "rh-orch"]);
+          "REPO_HARNESS_SEAT_EDIT_SCOPE=none", "REPO_HARNESS_SEAT=orchestrator", "REPO_HARNESS_SEAT_REPOSITORY=1186405141", "REPO_HARNESS_SEAT_MODEL=opus", "REPO_HARNESS_SEAT_EFFORT=xhigh", "claude", "-n", "rh-orch"]);
         const advisor = named(repo, "advisor", "--parent", "1000");
         expect([advisor.name, advisor.tab]).toEqual(["rh-adv", "orch"]);
         const advisorPrefix = [...UNSET_SEAT_WRAPPED, "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only", "REPO_HARNESS_SEAT=advisor", "REPO_HARNESS_SEAT_TOOLS=mcp,net,read,shell", "REPO_HARNESS_SEAT_REPOSITORY=1186405141",
@@ -4944,7 +4944,7 @@ if (res.status !== 0) throw new Error(res.stderr || res.stdout);
     const { CLAUDE_CONFIG_DIR: _claude, PI_CODING_AGENT_DIR: _pi, ...base } = process.env;
     const bin = join(home, "bin");
     const env = { ...base, ...registryEnv(home), PATH: `${bin}:/bin:/usr/bin` };
-    const advisor = { ...DEFAULT_SEATS_CONFIG.orchestrator, model: "fable", tools: ["gh", "mcp", "net", "read", "shell"], fleet: [] };
+    const advisor = { ...DEFAULT_SEATS_CONFIG.orchestrator, model: "fable", effort: "high", tools: ["gh", "mcp", "net", "read", "shell"], fleet: [] };
     mkdirSync(join(home, ".repo-harness"), { recursive: true });
     writeFileSync(join(home, ".repo-harness", "config.json"), JSON.stringify({ seats: { ...DEFAULT_SEATS_CONFIG, advisor } }));
     const at = "2026-11-03T00:00:00.000Z";
@@ -5671,7 +5671,7 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
 
     // Stored worker-deep configured with gpt-6.2-sol decodes cleanly and is marked outside_recommendations in the seat pool (#4181).
     expect(SEAT_RECOMMENDED_MODELS["worker-deep"]).toEqual([
-      { runtime: "claude", model: "opus" },
+      { runtime: "claude", model: "opus", effort: "xhigh" },
       { runtime: "agy", model: "gemini-4-neon-xhigh" },
       { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", effort: "xhigh" },
       { runtime: "codex", model: "gpt-6.3-astra" },

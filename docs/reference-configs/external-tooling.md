@@ -670,7 +670,7 @@ model and reasoning level.
 |---|---|---|---|
 | `explorer` | `haiku` / `high` | `gpt-6-luna` | `high` |
 | `deep-reasoner` | `opus` / `xhigh` | `gpt-6.3-astra` | `high` |
-| `harness-evaluator` | `opus` / `high` | `gpt-6.3-astra` | `medium` |
+| `harness-evaluator` | `opus` / `xhigh` | `gpt-6.3-astra` | `medium` |
 
 Pi seats with `deep-reasoner` use `magpie/codex/gpt-6.3-astra` with `high`
 thinking by default. A saved `seats.pi_sub_agent_models` entry selects the

@@ -354,7 +354,7 @@ describe("repo-harness action command skills", () => {
     expect(prd).toContain("Run a direction pass in the current agent before PRD drafting");
     expect(prd).toContain("compact direction framing");
     expect(prd).not.toMatch(/geju|hai-stack/);
-    expect(prd).toContain("claude -p --model opus");
+    expect(prd).toContain("claude -p --model opus --effort xhigh");
     expect(prd).toContain("Prefer Claude");
     expect(prd).toContain("Use Codex fallback only");
     expect(prd).toContain("one batched round of at most 3 questions");

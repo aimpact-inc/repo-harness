@@ -9,14 +9,14 @@ import {
   catalogModelIds,
   type AgentTargetOverride,
 } from './model-catalog';
-import { DEFAULT_SEATS_CONFIG, PI_CODEX_MODEL_PREFIX, RETIRED_SEAT_MODELS, SEAT_IDS, isBuiltinSeatId, isReviewSeat, type BuiltinSeatId, type SeatId, type SeatModelEntryV1 } from './seats-settings';
+import { DEFAULT_SEATS_CONFIG, NATIVE_OPUS, PI_CODEX_MODEL_PREFIX, RETIRED_SEAT_MODELS, SEAT_IDS, isBuiltinSeatId, isReviewSeat, type BuiltinSeatId, type SeatId, type SeatModelEntryV1 } from './seats-settings';
 
 // Per-agent Codex target overrides — the only model/effort remaps in the fleet.
 // Every role carries an explicit target so Codex model/effort never drift with
 // the Claude-side family default.
 export const AGENT_TARGET_OVERRIDES: Record<string, AgentTargetOverride> = { ...CATALOG_AGENT_TARGET_OVERRIDES };
 
-const OPUS = catalogEntry('opus', 'native');
+const OPUS = Object.freeze({ ...catalogEntry('opus', 'native'), effort: NATIVE_OPUS.effort });
 const FABLE = catalogEntry('fable', 'native');
 const NEON = catalogEntry('neon', 'google-ai-ultra');
 const CARBON = catalogEntry('carbon', 'google-ai-ultra');

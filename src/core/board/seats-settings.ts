@@ -142,6 +142,9 @@ export function isRetiredSeatModel(model: string | null | undefined): boolean {
 export const isPiCodexSeat = (seat: { readonly runtime: SeatRuntime; readonly model: string | null }): boolean =>
   seat.runtime === 'pi' && seat.model?.startsWith(PI_CODEX_MODEL_PREFIX) === true;
 
+/** The shipped native Opus route for default seats, pool entries and the forced Claude control seats. The alias follows the Claude CLI. */
+export const NATIVE_OPUS = Object.freeze({ model: 'opus', effort: 'xhigh' } as const);
+
 export const AGY_OPUS_HIGH_MODEL = 'claude-opus-5-5-high';
 const AGY_NEON_MODEL = 'gemini-4-neon';
 export const AGY_NEON_XHIGH_MODEL = `${AGY_NEON_MODEL}-xhigh`;
@@ -389,12 +392,12 @@ const NEON_DEEP_STARTERS = Object.freeze({
  */
 export const DEFAULT_SEAT_CANDIDATES: Readonly<Record<BuiltinSeatId, readonly SeatConfigV1[]>> = Object.freeze({
   orchestrator: Object.freeze([
-    Object.freeze({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: ORCHESTRATOR_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
+    Object.freeze({ runtime: 'claude', ...NATIVE_OPUS, advisor_model: null, tools: ORCHESTRATOR_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
     Object.freeze({ runtime: 'pi', model: PI_NEON_MODEL, advisor_model: null, effort: 'high', tools: ORCHESTRATOR_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
   ]),
   advisor: Object.freeze([
     Object.freeze({ runtime: 'agy', model: AGY_NEON_XHIGH_MODEL, advisor_model: null, effort: null, tools: AGY_ADVISOR_SEAT_TOOLS, fleet: EMPTY_FLEET }),
-    Object.freeze({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: NON_AGY_ADVISOR_TOOLS, fleet: SEAT_SCAFFOLD_SUB_AGENTS }),
+    Object.freeze({ runtime: 'claude', ...NATIVE_OPUS, advisor_model: null, tools: NON_AGY_ADVISOR_TOOLS, fleet: SEAT_SCAFFOLD_SUB_AGENTS }),
     Object.freeze({ runtime: 'pi', model: PI_NEON_MODEL, advisor_model: null, effort: 'xhigh', tools: NON_AGY_ADVISOR_TOOLS, fleet: SEAT_SCAFFOLD_SUB_AGENTS }),
   ]),
   council: Object.freeze([]),
@@ -404,7 +407,7 @@ export const DEFAULT_SEAT_CANDIDATES: Readonly<Record<BuiltinSeatId, readonly Se
   ]),
   'worker-deep': Object.freeze([]),
   'worker-opus': Object.freeze([
-    Object.freeze({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
+    Object.freeze({ runtime: 'claude', ...NATIVE_OPUS, advisor_model: null, tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
     Object.freeze({ runtime: 'agy', model: AGY_OPUS_HIGH_MODEL, advisor_model: null, effort: null, tools: AGY_WORKER_SEAT_TOOLS, fleet: EMPTY_FLEET }),
   ]),
   'worker-neon': Object.freeze([
@@ -433,7 +436,7 @@ export const DEFAULT_SEAT_CANDIDATES: Readonly<Record<BuiltinSeatId, readonly Se
     Object.freeze({ runtime: 'pi', model: WORKER_LIGHT_MODEL, advisor_model: null, effort: null, tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
   ]),
   reviewer: Object.freeze([
-    Object.freeze({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
+    Object.freeze({ runtime: 'claude', ...NATIVE_OPUS, advisor_model: null, tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
   ]),
 });
 

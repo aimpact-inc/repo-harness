@@ -1581,7 +1581,7 @@ test('executeDispatch checks Pi worker startup after placement: fails closed on 
 });
 
 test('dispatch retries after a confirmed Pi provider exit and claims the actual replacement', async () => {
-  const configured = { ...DEFAULT_SEATS_CONFIG['worker-opus'], runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-neon' };
+  const configured = { ...DEFAULT_SEATS_CONFIG['worker-opus'], runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-neon', effort: 'high' };
   const used = { ...configured, runtime: 'codex' as const, model: 'gpt-6.2-sol' };
   const route = { id: 'worker-opus', seat: configured, line: 'configured' } as const;
   const comments: string[] = [];
@@ -2336,7 +2336,7 @@ process.exit(1);
 
     // Exact Round-2 P1 trigger: Claude + Codex enabled (no Antigravity/Pi), Codex at surplus, Claude at normal,
     // default seats + active non-Tier-S override (codex gpt-6.2-sol high) on worker-neon-deep must prune
-    // worker-neon-deep from simple_deep and important_deep and select worker-opus (claude opus high) (#4181 R2).
+    // worker-neon-deep from simple_deep and important_deep and select worker-opus (claude opus xhigh) (#4181 R2).
     const claudeCodexHome = mkdtempSync(join(tmpdir(), 'dispatch-deep-override-sol-'));
     try {
       const ccBin = join(claudeCodexHome, 'bin');
@@ -2393,8 +2393,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
         env: ccEnv,
       });
       expect(solOverrideDryRun.plan.decisions).toEqual([
-        expect.objectContaining({ issue: 1, action: 'dispatch', seat: 'worker-opus', route_class: 'simple_deep', route_line: expect.stringContaining('claude opus high') }),
-        expect.objectContaining({ issue: 2, action: 'dispatch', seat: 'worker-opus', route_class: 'important_deep', route_line: expect.stringContaining('claude opus high') }),
+        expect.objectContaining({ issue: 1, action: 'dispatch', seat: 'worker-opus', route_class: 'simple_deep', route_line: expect.stringContaining('claude opus xhigh') }),
+        expect.objectContaining({ issue: 2, action: 'dispatch', seat: 'worker-opus', route_class: 'important_deep', route_line: expect.stringContaining('claude opus xhigh') }),
       ]);
 
       // Replacing with a qualifying Tier-S override (claude opus high) retains worker-neon-deep in simple_deep.

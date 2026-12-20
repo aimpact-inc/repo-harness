@@ -2,7 +2,7 @@ import { accountCoveredByCredits, fiveHourQuotaState, weeklyQuotaPace, weeklyQuo
 import { catalogSeatAccount } from '../model-catalog';
 import { SHIPPED_MODEL_IDS } from '../recommended-models';
 import type { SeatOverridesV1 } from './seat-overrides';
-import { ROUTING_CLASSES, SEAT_RUNTIMES, frontendSeatModelFamily, getSeatConfig, isBuiltinSeatId, isCouncilSeat, isReviewSeat, isRoutingClassSubstitutionEligible, isSeatId, seatConfigField, seatHostId, unavailablePiSeat, type BuiltinSeatId, type CodexCreditMode, type OptionalSeatId, type RoutingClass, type SeatConfigV1, type SeatId, type SeatRoutingV1, type SeatsConfigV1 } from '../seats-settings';
+import { NATIVE_OPUS, ROUTING_CLASSES, SEAT_RUNTIMES, frontendSeatModelFamily, getSeatConfig, isBuiltinSeatId, isCouncilSeat, isReviewSeat, isRoutingClassSubstitutionEligible, isSeatId, seatConfigField, seatHostId, unavailablePiSeat, type BuiltinSeatId, type CodexCreditMode, type OptionalSeatId, type RoutingClass, type SeatConfigV1, type SeatId, type SeatRoutingV1, type SeatsConfigV1 } from '../seats-settings';
 
 /** Built-in seats with no detected host when `config.seats` is absent (#4031). */
 export type UnavailableDefaultSeats = Readonly<Partial<Record<BuiltinSeatId, string>>>;
@@ -86,8 +86,6 @@ export const creditsCover = (id: SeatId | null, quota: SeatAccountQuotas): boole
 
 export const claudeReserved = (quota: SeatAccountQuotas): boolean => quota.claude.mode === 'saving' || quota.claude.state === 'exhausted';
 
-const CLAUDE_CONTROL_MODEL = { model: 'opus', effort: 'high' } as const;
-
 export function seatAccount(seat: Pick<SeatConfigV1, 'runtime' | 'model'>): QuotaAccount | null {
   return catalogSeatAccount(seat);
 }
@@ -124,7 +122,7 @@ export function effectiveSeatConfig(id: SeatId, seats: SeatsConfigV1, quota: Sea
   if (seat.runtime === 'claude') {
     const reserved = claudeReserved(quota);
     if (id === 'orchestrator' ? reserved : id === 'advisor' && (reserved || quota.claude.mode !== 'hyper')) {
-      return { ...seat, ...CLAUDE_CONTROL_MODEL };
+      return { ...seat, ...NATIVE_OPUS };
     }
   }
   return seat;

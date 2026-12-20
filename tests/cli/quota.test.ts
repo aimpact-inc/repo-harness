@@ -167,7 +167,12 @@ describe('seat quota routing', () => {
     expect(lines).toContain(reserved ? `explorer: haiku high (claude ${account.state === 'exhausted' ? 'exhausted' : mode}; pass model haiku when you call the explorer)` : 'explorer: default');
     expect(effectiveSeatConfig('advisor', DEFAULT_SEATS_CONFIG, quota)).toEqual(DEFAULT_SEATS_CONFIG.advisor);
     expect(effectiveSeatConfig('orchestrator', seats, quota)).toEqual(reserved
-      ? { ...seats.orchestrator, model: 'opus', effort: 'high' } : seats.orchestrator);
+      ? { ...seats.orchestrator, model: 'opus', effort: 'xhigh' } : seats.orchestrator);
+    // The forced control route is absolute; outside it a saved Opus effort stays.
+    for (const effort of ['low', 'medium', 'high', 'max', null]) {
+      const opus = { ...seats, orchestrator: { ...seats.orchestrator, model: 'opus', effort } };
+      expect(effectiveSeatConfig('orchestrator', opus, quota)?.effort).toBe(reserved ? 'xhigh' : effort);
+    }
     if (reserved) expect(lines).toContain(`reviewer: none (claude ${account.state}, reserved for advisor and orchestrator)`);
     expect(lines.some(line => line.includes('fallback'))).toBe(false);
   });
@@ -276,8 +281,8 @@ describe('seat quota routing', () => {
   });
 
   test.each([
-    [50, 'hyper', 'claude mode: hyper (50% left >= 50%)', 'fable'],
-    [49, 'normal', 'claude mode: normal (49% left >= 20% and < 50%)', 'opus'],
+    [50, 'hyper', 'claude mode: hyper (50% left >= 50%)', 'fable high'],
+    [49, 'normal', 'claude mode: normal (49% left >= 20% and < 50%)', 'opus xhigh'],
   ] as const)('Claude %s%% left derives %s; only hyper gives a Claude advisor its config entry (#2633)', (left, mode, modeLine, advisor) => {
     const seats = { ...DEFAULT_SEATS_CONFIG,
       advisor: { ...DEFAULT_SEATS_CONFIG.advisor, runtime: 'claude' as const, model: 'fable', effort: 'high', tools: ['mcp', 'net', 'read', 'shell'] as const } };
@@ -285,10 +290,10 @@ describe('seat quota routing', () => {
     expect(quota.claude.mode).toBe(mode);
     expect(formatSeatModes(seats, quota).split('\n')[0]).toBe(modeLine);
     const lines = formatSeatRoutes(seats, quota).split('\n');
-    expect(lines.at(-1)).toBe(`advisor: advisor (claude ${advisor} high)`);
+    expect(lines.at(-1)).toBe(`advisor: advisor (claude ${advisor})`);
     // The orchestrator entry and the worker routes do not change with hyper.
     expect(effectiveSeatConfig('orchestrator', seats, quota)).toEqual(seats.orchestrator);
-    expect(lines.find(line => line.startsWith('route important_deep:'))).toStartWith('route important_deep: worker-opus (claude opus high');
+    expect(lines.find(line => line.startsWith('route important_deep:'))).toStartWith('route important_deep: worker-opus (claude opus xhigh');
   });
 
   test.each([10, 81])('native agy and google-ai-ultra Carbon advisors keep their configured model when agy_gemini is unknown (Claude %s%% used)', (claudeUsed) => {
@@ -359,7 +364,7 @@ describe('seat quota routing', () => {
     expect(isCatalogModelPermittedOnSeat('reviewer', catalogEntry('glm-5.4', 'magpie'))).toBe(true);
     expect(MODEL_CATALOG.astra.planes).toEqual(['council', 'deep-reasoner', 'harness-evaluator']);
     expect(MODEL_CATALOG.opus.magpie).toBeNull();
-    expect(MODEL_CATALOG.opus.native).toEqual({ runtime: 'claude', model: 'opus', effort: 'high' });
+    expect(MODEL_CATALOG.opus.native).toEqual({ runtime: 'claude', model: 'opus', effort: 'xhigh' });
     // Native-route Pi model validation (#3970).
     expect(seatModelShapeValid('pi', 'google-ai-ultra/gemini-4-neon')).toBe(true);
     expect(seatModelShapeValid('pi', 'magpie/codex/gpt-6.2-sol')).toBe(true);
@@ -425,7 +430,7 @@ describe('seat quota routing', () => {
     expect(formatSeatModes(DEFAULT_SEATS_CONFIG, quota)).toBe('claude mode: unknown (weekly quota unavailable)\ncodex mode: unknown (weekly quota unavailable)');
     expect(formatSeatRoutes(DEFAULT_SEATS_CONFIG, quota)).toContain('route frontend: worker-neon (agy gemini-4-neon-high; agy_gemini unknown); skipped worker-opus: claude exhausted, reserved for advisor and orchestrator');
     const missing = seatAccountQuotas([], DEFAULT_SEATS_CONFIG.routing);
-    expect(formatSeatRoutes(DEFAULT_SEATS_CONFIG, missing)).toContain('worker-opus (claude opus high; claude unknown)');
+    expect(formatSeatRoutes(DEFAULT_SEATS_CONFIG, missing)).toContain('worker-opus (claude opus xhigh; claude unknown)');
   });
 
   test('configured thresholds decide modes while other windows keep their exhaustion stop', () => {
@@ -484,11 +489,11 @@ describe('seat quota routing', () => {
       formatSeatRoutes(seats, seatAccountQuotas([account], { ...seats.routing, codex_credit_mode, codex_credit_floor }));
     const writer = 'route important_deep: worker-deep (codex gpt-6.3-astra medium; chatgpt exhausted, on credits, pace +45)';
     const gatekeeper = 'gatekeeper: gatekeeper (codex gpt-6.3-astra high; chatgpt exhausted, on credits)';
-    expect(routes(codex(funded), 'off')).toContain('route important_deep: worker-opus (claude opus high; claude unknown); skipped worker-deep: chatgpt exhausted');
+    expect(routes(codex(funded), 'off')).toContain('route important_deep: worker-opus (claude opus xhigh; claude unknown); skipped worker-deep: chatgpt exhausted');
     expect(routes(codex(funded), 'off')).toContain('gatekeeper: none (chatgpt exhausted)');
     const review = routes(codex(funded), 'review');
     expect(review).toContain(gatekeeper);
-    expect(review).toContain('route important_deep: worker-opus (claude opus high; claude unknown); skipped worker-deep: chatgpt exhausted');
+    expect(review).toContain('route important_deep: worker-opus (claude opus xhigh; claude unknown); skipped worker-deep: chatgpt exhausted');
     expect(review).toContain('route simple_fast: none (chatgpt exhausted)');
     for (const line of [writer, gatekeeper]) expect(routes(codex(funded), 'all'), line).toContain(line);
     expect(routes(codex(funded, 'rate_limit_reached'), 'review')).toContain(gatekeeper);
@@ -2427,14 +2432,14 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     const lines = () => quota([], f.env).stdout.trim().split('\n');
     const selected = (text: string[]) => text.filter(line => line.startsWith('gatekeeper:') || line.startsWith('route important_deep:'));
     expect(selected(lines())).toEqual([
-      'route important_deep: worker-opus (claude opus high; claude unknown); skipped worker-neon-deep: Antigravity is disabled in Hosts',
+      'route important_deep: worker-opus (claude opus xhigh; claude unknown); skipped worker-neon-deep: Antigravity is disabled in Hosts',
       'gatekeeper: none (chatgpt exhausted)',
     ]);
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats: { ...DEFAULT_SEATS_CONFIG,
       routing: { ...DEFAULT_SEATS_CONFIG.routing, codex_credit_mode: 'review', codex_credit_floor: 2000 } } }));
     const granted = lines();
     expect(selected(granted)).toEqual([
-      'route important_deep: worker-opus (claude opus high; claude unknown); skipped worker-neon-deep: Antigravity is disabled in Hosts',
+      'route important_deep: worker-opus (claude opus xhigh; claude unknown); skipped worker-neon-deep: Antigravity is disabled in Hosts',
       'gatekeeper: gatekeeper (codex gpt-6.3-astra high; chatgpt exhausted, on credits)',
     ]);
     expect(granted.find(line => line.startsWith('chatgpt:'))).toStartWith('chatgpt: exhausted');
