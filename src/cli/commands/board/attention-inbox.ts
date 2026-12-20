@@ -21,6 +21,7 @@ import { CapacityError } from '../../../core/board/seats-dispatch/capacity';
 import { readQuotaReport } from '../../../effects/board/quota';
 import { readSeatsConfiguration, type SeatsConfiguration } from '../../../effects/board/seats-dispatch/seats-configuration';
 import { AttentionWatchError, serviceTerminalRepository, type AttentionWindowReview } from '../../../effects/board/attention-inbox/attention-watch';
+import { assertSupervisorLauncher } from '../../../effects/board/supervisor-start';
 import { attachAttentionWatch } from '../../../effects/board/supervisor-watch';
 import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1 } from '../../../core/board/attention-inbox/attention-delivery';
 import type { BoardHostPortsV1 } from '../../../core/board/board-contract';
@@ -205,6 +206,7 @@ export function reviewRunner(
 
 /** Keep the labelled terminal and its resume registration for doctor and review publication. */
 export async function watchAttention(options: AttentionOptions, attentionHost: AttentionHostPortsV1, cliEntry: string): Promise<void> {
+  assertSupervisorLauncher(process.env);
   const parent = parentNumber(options);
   if (options.review && !options.deliver) throw new AttentionWatchError('--review needs --deliver');
   const repositoryId = serviceTerminalRepository(parent, attentionHost);

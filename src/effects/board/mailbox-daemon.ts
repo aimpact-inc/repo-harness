@@ -3,6 +3,7 @@ import type { ExecutionSlotReader } from '../../core/board/seats-dispatch/execut
 import { startMailboxService, type MailboxServiceOptions, type StartedMailboxService } from './mailbox-service';
 import type { MailboxWakeDispatcherOptions } from './mailbox-wake-dispatcher';
 import { createBoardSupervisor, type SupervisorWatch, type SupervisorWindow } from './supervisor';
+import { assertSupervisorLauncher } from './supervisor-start';
 import { admitAttentionWatch, selectSupervisorWatch, supervisorEnvironment, type WatchSelection } from './supervisor-watch';
 
 type WakeDelay = 'mailDebounceMs' | 'heldBackupMs' | 'submittedBackupMs' | 'streamReconnectBaseMs' | 'streamReconnectCapMs';
@@ -36,6 +37,7 @@ export interface SupervisorBoardOptions {
 
 /** The mailbox owns admission. Stop all windows before closing their delivery service. */
 export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxServiceOptions, board?: SupervisorBoardOptions) {
+  assertSupervisorLauncher(env);
   const local = supervisorEnvironment(env);
   const shutdown = new AbortController();
   const initial = board?.initial === undefined ? undefined : await selectSupervisorWatch(board.initial, local, shutdown.signal);
