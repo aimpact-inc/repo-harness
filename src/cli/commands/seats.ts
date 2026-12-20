@@ -2,6 +2,7 @@ import { Command } from 'commander';
 import { declareCommandEnvironment } from '../installer/command-environment';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'path';
+import { sha256Hex } from '../../core/evidence/sha256';
 import { SeatPaneNameError } from '../../core/board/seats-dispatch/seat-pane-name';
 import { SEAT_OVERRIDES_PROTOCOL, seatOverrideIds, type SeatLaunchOverrideV1 } from '../../core/board/seats-dispatch/seat-overrides';
 import {
@@ -37,7 +38,7 @@ import { mailboxExecutionSlotReader } from '../../effects/board/execution-slots'
 import { mailboxClientRequest } from '../../effects/board/mailbox-client';
 import { seatMailboxKey } from '../../effects/seat-mailbox-key';
 import { SeatResetAckError, SeatResetError, ackSeatReset, readSeatSession, readTranscriptBytes, runSeatReset, seatResetRequestState, writeSeatHandoff, writeSeatResetRequest, type SeatRelaunch, type SeatResetNotify, type SeatResetTarget } from '../../effects/board/seats-dispatch/seat-reset';
-import { handoffIdentity, isResetSeat, seatHandoffPath, seatResetIdentity, seatResetSteps, type SeatResetIdentity } from '../../core/board/seats-dispatch/seat-reset';
+import { handoffIdentity, isResetSeat, orchestratorHandoffWritten, seatHandoffPath, seatResetIdentity, seatResetSteps, type SeatResetIdentity } from '../../core/board/seats-dispatch/seat-reset';
 import { recordLifecycleEvents } from '../../effects/board/board-snapshot/lifecycle-index';
 import { COUNCIL_MEMBERS, parseCouncilMembers } from '../../core/board/seats-dispatch/planner-consult';
 import { runCouncilConsult } from '../../effects/board/seats-dispatch/planner-consult';
@@ -109,8 +110,8 @@ export async function seatResetLaunch(identity: SeatResetIdentity, env: NodeJS.P
 }
 
 /**
- * `seats handoff`: an on-demand reset. It records a reset request for the current session at any transcript size,
- * so the peer's `seats reset` accepts the handoff, and returns the steps that the hook prints.
+ * `seats handoff` records a request for the current session at any transcript size.
+ * Only the advisor asks its peer to carry out a reset.
  */
 export function seatHandoff(env: NodeJS.ProcessEnv = process.env, now = new Date(), markdown?: Buffer): string {
   const identity = seatResetIdentity(env);
@@ -127,7 +128,10 @@ export function seatHandoff(env: NodeJS.ProcessEnv = process.env, now = new Date
     if (seatResetRequestState(identity, transcript, session).state !== 'open') {
       throw new SeatsCommandError('seat_handoff_request_unavailable', 'This session has no open reset request. Run rh seats handoff to record a request.');
     }
-    try { return writeSeatHandoff(identity, markdown); } catch (error) {
+    try {
+      const resetRequest = writeSeatHandoff(identity, markdown);
+      return identity.seat === 'orchestrator' ? orchestratorHandoffWritten(identity, sha256Hex(markdown)) : resetRequest;
+    } catch (error) {
       throw new SeatsCommandError('seat_handoff_write_failed', (error as Error).message);
     }
   }
@@ -445,17 +449,23 @@ function resetHandoffTarget(target: string, sha256: string | undefined, { reset,
 
 type ResetCommandOptions = { reset: boolean; requestedAt?: string };
 
-async function runResetCommand(target: string, sha256: string | undefined, options: ResetCommandOptions, command: Command, loadNotify?: () => Promise<SeatResetNotify>): Promise<void> {
+async function runResetCommand(seatOrHandoff: string, sha256: string | undefined, options: ResetCommandOptions, command: Command, loadNotify?: () => Promise<SeatResetNotify>): Promise<void> {
   const { reset, requestedAt } = options;
-  const handoff = resetHandoffTarget(target, sha256, options, command);
+  const handoff = resetHandoffTarget(seatOrHandoff, sha256, options, command);
   try {
+    const executionSlots = mailboxExecutionSlotReader(process.env, payload => mailboxClientRequest(process.env, seatMailboxKey() ?? '', payload));
+    // A peer without slot access must not claim, request a rewrite or release the orchestrator's request.
+    const target = handoffIdentity(handoff);
+    if (target?.seat === 'orchestrator' && executionSlots(target.repository).status === 'unavailable') {
+      throw new SeatResetError('requester_held', 'nothing_sent', 'The mailbox did not report execution slots for this repository. A peer cannot reset the orchestrator or release its request.');
+    }
     // Only a reset ends the session and replaces its SessionStart record.
-    const identity = reset ? handoffIdentity(handoff) : null;
+    const identity = reset ? target : null;
     const ending = identity === null ? null : readSeatSession(identity);
     const result = await runSeatReset(handoff, sha256 ?? null, {
       ...(reset && loadNotify !== undefined ? { notify: await loadNotify() } : {}),
       expectedRequestedAt: requestedAt,
-      executionSlots: mailboxExecutionSlotReader(process.env, payload => mailboxClientRequest(process.env, seatMailboxKey() ?? '', payload)),
+      executionSlots,
       resolveLaunch: identity => seatResetTarget(identity, process.env),
       relaunch: (identity, checkout, crossRuntime) => seatResetLaunch(identity, process.env, checkout, crossRuntime),
     });
@@ -781,7 +791,7 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
   seats
     .command('handoff')
     .description('Record a reset request and print its steps, or write the handoff for an open request')
-    .option('--write', 'Read Markdown from stdin, write this seat’s handoff and print its RESET-REQUEST line')
+    .option('--write', 'Read Markdown from stdin, write this seat’s handoff and print its path and SHA-256')
     .action((options: { write?: boolean }) => {
       try {
         const markdown = options.write ? readFileSync(0) : undefined;
