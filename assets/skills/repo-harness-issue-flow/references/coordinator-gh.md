@@ -15,7 +15,7 @@ On `cloud`, local-only commands fail closed with `remote_only` (`rh commands --j
 | Optional L2/L3 planning (§3) | `advisor`, `rh seats council` | L1 runs here; hand off optional L2 skeletons / L3 cross-vendor council (`orchestrator.md` §3.1, `advisor.md` §1.1). Never substitute a single-vendor cloud council. |
 | Optional advisor bundling (§4.2) | `advisor`, `hc send`, `rh board cluster`, `rh board triage-apply` | Triage directly with `gh`; hand off optional advisor clustering (`orchestrator.md` §4.2). |
 | Optional gap review (§5) | Local cross-model channel | Hand off large-batch drafts to the local host (`orchestrator.md` §5). |
-| Quota and seat dispatch (§7) | `rh quota`, `rh board dispatch`, `rh seats launch`, `rh seats argv`, `hc send` | Post `issue claim` and dispatch packet on GitHub, then hand off launch (`orchestrator.md` §7, §7.1). |
+| Quota and seat dispatch (§7) | `rh quota`, `rh board dispatch`, `rh seats launch`, `rh seats argv`, `rh mail send` | Post `issue claim` and dispatch packet on GitHub, then hand off launch (`orchestrator.md` §7, §7.1). |
 | Review seats and watchers (§8) | `rh board review`, `rh review collect`, `rh board seats\|attention\|advisor-timer`, `rh events install`, `hc read` | Read published acceptance records directly; hand off launching/collecting review seats and `hc read` checks (`orchestrator.md` §8). |
 | Auto-pilot / closeout / release (§4.1, §9, §10) | `rh autopilot`, `rh board closeout`, `rh board reap`, `scripts/release-owner-steps.sh` | Hand off auto-pilot, pane/worktree closeout, and owner-authorized releases (`orchestrator.md` §4.1, §9.4, §10). |
 
@@ -79,10 +79,10 @@ Create issues from scratch files (`gh issue create --title <title> --body-file <
 
 ## 7. Claim and dispatch hand-off
 
-- **Decision-complete packet:** Send one packet per bundle (`templates.md`): goal, `Closes` list, responsibility/file boundary, closed decisions, non-goals, targeted local verification command (typecheck, build, and affected tests in the worker's worktree; exclude only full suites and repo-declared host-sensitive hazards, never a blanket ban on local checks), round rules, and hard stop conditions. Worker replies `DONE <PR> <head>` or `BLOCKED <one question>`.
+- **Decision-complete packet:** Send one packet per bundle (`templates.md`): goal, `Closes` list, responsibility/file boundary, closed decisions, non-goals, targeted local verification command (typecheck, build, and affected tests in the worker's worktree; exclude only full suites and repo-declared host-sensitive hazards, never a blanket ban on local checks), round rules, and hard stop conditions. Worker reports `DONE <PR> <head>` with `rh mail send --repository-id <repository_id> --role orchestrator --purpose report --body 'DONE <PR> <head>'` (omit `--thread-id`) and asks blocking questions with `rh ask "<question>" --boundary <kind> --issue <n>`.
 - **Review-round pre-check:** Review rounds converge by the round rules in `acceptor.md` §2.2. When a PR triggers review, remind the worker to self-check the fix delta for sibling cases and missing test branches before Round 2.
 - **Bundle & claim rules:** Never mix `tier:high` with lower tiers or `route:frontend` with other routes. Post the coordinator claim on the parent first, then writer `issue claim` comments on each open bundle issue, read back (`board.md`), and update the parent table. Never wait for review bots (`acceptor.md` §2.3).
-- **Local-host hand-off:** Quota routing (`rh quota`), `rh board dispatch --parent <n>`, seat launch (`rh seats launch`), and `hc send` run on the local host (`orchestrator.md` §7, §7.1).
+- **Local-host hand-off:** Quota routing (`rh quota`), `rh board dispatch --parent <n>`, seat launch (`rh seats launch`), and `rh mail send` run on the local host; `hc send` remains the `[rh-wake]` wake fallback and pane control (`orchestrator.md` §7, §7.1).
 
 ## 8. Follow up
 
@@ -95,7 +95,7 @@ Without local watchers or pushed events, read GitHub directly (`gh` or REST `gh 
 - **Boundary & scope questions:** Workers may edit adjacent files/siblings within the task goal without stopping. Stop / require `scope change` or `Joint decision (orchestrator + advisor)` **only** for unlisted `I1`/`I2`/`I3`/High-list paths, another worker's active files, or genuine contract ambiguity. Reject unrequested compatibility shims and fallbacks.
 - **High/ADR/I1/I2/I3 review records & threads:** Follow [acceptor.md §1](acceptor.md#1-who-accepts), [§2.2](acceptor.md#22-rounds), and [§3](acceptor.md#3-findings). Ship the full verdict bundle before the worker pushes. A review that returns `PASS` with a P2 needs no fix round: the P2 stays in the review record, and you resolve its thread with the `noted` reply (`acceptor.md` §6; hand off GraphQL thread resolution on `cloud` until #3880). Answer every review-bot comment (`acceptor.md` §2.3). Post `acceptance disposition` (`rh board post disposition`) only when a `decision` resolves every finding ID of a `FAIL` record.
 - **Owner wait:** Never block the turn with a modal. Park only the affected `I1`/`I2`/deployment item (`rh board post hold --target <item> --park <category> --reason "<decision>"`), ask in plain text, and keep independent work moving.
-- **Local-host hand-off:** Launching/collecting review seats (`rh board review`, `rh review collect`, `rh review publish` while GraphQL returns HTTP 403), trigger challenges (`hc send`), stalled-pane inspection (`hc read`), and watchers run on the local host (`orchestrator.md` §8).
+- **Local-host hand-off:** Launching/collecting review seats (`rh board review`, `rh review collect`, `rh review publish` while GraphQL returns HTTP 403), trigger challenges (`rh mail send`), stalled-pane inspection (`hc read`), and watchers run on the local host (`orchestrator.md` §8).
 
 ## 9. Merge and integrate
 
