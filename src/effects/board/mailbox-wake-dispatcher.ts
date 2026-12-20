@@ -78,15 +78,21 @@ function persistRoute(store: MailboxStore, wake: MailboxWakeRecord, route: Mailb
   store.setWakeMode(wake.wake_id, route.mode, route.reason);
 }
 
-function persistUnavailable(store: MailboxStore, wake: MailboxWakeRecord, reason: 'wake_mode_unavailable' | 'turn_end_unobservable'): void {
-  store.setWakeMode(wake.wake_id, 'unavailable', reason);
-}
-
 function releaseWakeSlot(store: MailboxStore, wake: MailboxWakeRecord): boolean {
   const slot = store.findSlotByWake(wake.wake_id);
   if (slot === null) return false;
   store.deleteSlot(slot.assignment_id, slot.session_id);
   return true;
+}
+
+// Mailbox RPCs can claim, finish, or fail a wake while hc is reading the pane.
+// Apply the observation only to the same attempt under the same lease.
+function observedWake(store: MailboxStore, before: MailboxWakeRecord): MailboxWakeRecord | null {
+  const current = store.findWake(before.wake_id);
+  if (current === null || current.state !== before.state || current.submission !== before.submission
+    || current.attempts !== before.attempts || current.retry_at !== before.retry_at) return null;
+  const slot = store.findSlot(current.seat.assignment_id, current.seat.session_id);
+  return slot?.wake_id === current.wake_id ? current : null;
 }
 
 function closeWake(store: MailboxStore, wake: MailboxWakeRecord): boolean {
@@ -105,7 +111,7 @@ function toHeld(store: MailboxStore, wake: MailboxWakeRecord): void {
 }
 
 function toUnavailable(store: MailboxStore, wake: MailboxWakeRecord, reason: 'wake_mode_unavailable' | 'turn_end_unobservable'): void {
-  persistUnavailable(store, wake, reason);
+  persistRoute(store, wake, { mode: 'unavailable', reason });
   if (wake.state === 'pending' || wake.state === 'held') transitionWake(store, wake, 'unavailable');
 }
 
@@ -158,8 +164,8 @@ export function startMailboxWakeDispatcher(
     if (route.transport === 'command') {
       if (target.hc_address === null) return { kind: 'unavailable' };
       const observed = await observeSeatTurn(target.seat, target.hc_address, adapter);
-      if (observed === null) return { kind: 'unavailable' };
-      if (!observed.matched || !observed.live) return { kind: 'blocked' };
+      if (observed === null || !observed.live) return { kind: 'unavailable' };
+      if (!observed.matched) return { kind: 'blocked' };
       if (isBusyWorkerStatus(observed.statusState)) return { kind: 'blocked' };
       return { kind: 'ready', baselineTurn: observed.turn };
     }
@@ -204,21 +210,14 @@ export function startMailboxWakeDispatcher(
     return observed.turn > wake.turn_base && !isBusyWorkerStatus(observed.statusState);
   };
 
-  const confirmSentEnd = async (wake: MailboxWakeRecord, target: MailboxAssignmentTarget): Promise<void> => {
-    if (store.findSlotByWake(wake.wake_id) === null) return;
-    if (wake.submission !== 'submitted' && wake.submission !== 'submitting' && wake.submission !== 'unknown') return;
-    if (target.hc_address === null) return;
+  const confirmTurnEnd = async (wake: MailboxWakeRecord, target: MailboxAssignmentTarget): Promise<void> => {
+    if (target.hc_address === null || store.findSlotByWake(wake.wake_id) === null) return;
     const observed = await observeSeatTurn(wake.seat, target.hc_address, adapter);
     if (closed || observed === null || !ended(wake, observed)) return;
-    if (releaseWakeSlot(store, wake)) releasedDuringCheck = true;
-  };
-
-  const recoverUnknown = async (wake: MailboxWakeRecord, target: MailboxAssignmentTarget): Promise<void> => {
-    if (target.hc_address === null) return;
-    const observed = await observeSeatTurn(wake.seat, target.hc_address, adapter);
-    if (closed || observed === null || !ended(wake, observed)) return;
-    if (wake.state === 'pending') transitionWake(store, wake, 'sent');
-    if (releaseWakeSlot(store, wake)) releasedDuringCheck = true;
+    const current = observedWake(store, wake);
+    if (current === null) return;
+    if (current.state === 'pending') transitionWake(store, current, 'sent');
+    if (releaseWakeSlot(store, current)) releasedDuringCheck = true;
   };
 
   const processWake = async (wakeId: string): Promise<void> => {
@@ -227,22 +226,12 @@ export function startMailboxWakeDispatcher(
     const active = store.findActiveTarget(wake.seat.assignment_id, wake.seat.session_id);
     if (active !== null && active.host === null) return;
 
-    if (wake.state === 'sent') {
-      if (wake.submission !== 'submitted' && wake.submission !== 'submitting' && wake.submission !== 'unknown') return;
+    if (wake.submission === 'submitted' || wake.submission === 'submitting' || wake.submission === 'unknown') {
       const stored = active ?? store.findTargetByAssignmentId(wake.seat.assignment_id);
-      if (stored !== null) await confirmSentEnd(wake, stored);
+      if (stored !== null) await confirmTurnEnd(wake, stored);
       return;
     }
-    if (wake.submission === 'submitting' || wake.submission === 'unknown') {
-      if (wake.submission === 'submitting') {
-        store.setWakeSubmission(wake.wake_id, 'unknown');
-        wake = store.findWake(wakeId)!;
-      }
-      const stored = active ?? store.findTargetByAssignmentId(wake.seat.assignment_id);
-      if (stored !== null) await recoverUnknown(wake, stored);
-      return;
-    }
-    if (wake.submission === 'submitted') return;
+    if (wake.state === 'sent') return;
 
     if (active === null) {
       const stored = store.findTargetByAssignmentId(wake.seat.assignment_id);
@@ -266,8 +255,8 @@ export function startMailboxWakeDispatcher(
       native_session_id: target.native_session_id,
       hc_address: target.hc_address,
     });
-    persistRoute(store, wake, route);
     if (route.mode === 'unavailable') {
+      persistRoute(store, wake, route);
       releaseWakeSlot(store, wake);
       if (wake.state === 'pending' || wake.state === 'held') transitionWake(store, wake, 'unavailable');
       return;
@@ -279,22 +268,24 @@ export function startMailboxWakeDispatcher(
       return;
     }
 
-    let slot = store.findSlotByWake(wake.wake_id);
-    if (slot === null) {
-      const occupied = store.findSlot(wake.seat.assignment_id, wake.seat.session_id);
+    const occupied = store.findSlot(wake.seat.assignment_id, wake.seat.session_id);
+    if (occupied?.wake_id !== wakeId) {
       const acquired = acquireMailboxExecutionSlot(occupied, wake.seat, wake.wake_id);
       if (acquired === null) {
+        persistRoute(store, wake, route);
         toHeld(store, wake);
         return;
       }
       store.writeSlot(acquired);
-      slot = acquired;
     }
-    const current = store.findWake(wakeId)!;
-    if (current.state === 'sent' || current.state === 'closed') return;
 
     const seat = await checkSeat(route, target);
     if (closed) return;
+    const current = observedWake(store, wake);
+    if (current === null) return;
+    const bound = store.findActiveTarget(current.seat.assignment_id, current.seat.session_id);
+    if (bound === null || bound.host !== target.host || bound.hc_address !== target.hc_address
+      || bound.native_session_id !== target.native_session_id) return;
     const latest = store.queuedSeatBatch(current.seat.assignment_id);
     if (latest === null) {
       closeWake(store, current);
@@ -307,16 +298,15 @@ export function startMailboxWakeDispatcher(
       closeWake(store, refreshed);
       return;
     }
-    if (seat.kind === 'blocked') {
-      toHeld(store, current);
-      return;
-    }
     if (seat.kind === 'unavailable') {
       const reason = route.transport === 'command' ? 'turn_end_unobservable' : 'wake_mode_unavailable';
-      persistRoute(store, current, route);
-      persistUnavailable(store, current, reason);
-      if (current.state === 'pending' || current.state === 'held') transitionWake(store, current, 'unavailable');
-      releaseWakeSlot(store, current);
+      toUnavailable(store, refreshed, reason);
+      releaseWakeSlot(store, refreshed);
+      return;
+    }
+    persistRoute(store, refreshed, route);
+    if (seat.kind === 'blocked') {
+      toHeld(store, refreshed);
       return;
     }
     if (seat.baselineTurn !== null) store.setWakeTurnBase(wakeId, seat.baselineTurn);
@@ -354,7 +344,6 @@ export function startMailboxWakeDispatcher(
         return;
       case 'unavailable': {
         const reason = route.transport === 'command' ? 'turn_end_unobservable' : 'wake_mode_unavailable';
-        persistUnavailable(store, wake, reason);
         store.setWakeSubmission(wakeId, 'failed');
         store.setWakeRetry(wakeId, attempts, now() + wakeRetryDelayMs(attempts));
         toUnavailable(store, wake, reason);
@@ -565,6 +554,10 @@ export function startMailboxWakeDispatcher(
     mailTimer.unref?.();
   };
 
+  // A live Pi claim can still report failure. Only a restart interrupts an in-flight submission.
+  for (const wake of store.listWakes()) {
+    if (wake.state === 'pending' && wake.submission === 'submitting') store.setWakeSubmission(wake.wake_id, 'unknown');
+  }
   const initialTimer = setTimeout(() => { void requestCheck(); }, 0);
   initialTimer.unref?.();
 

@@ -1064,7 +1064,14 @@ if (args[0] === 'events') {
       process.exit(1);
     }
     if (cfg.getExit !== undefined) process.exit(cfg.getExit);
-    if (cfg.getDelayMs) { const until = Date.now() + cfg.getDelayMs; while (Date.now() < until) {} }
+    if (cfg.getGate) {
+      const parent = process.ppid;
+      fs.writeFileSync(cfg.getGate + '.started', '');
+      while (!fs.existsSync(cfg.getGate)) {
+        if (process.ppid !== parent) process.exit(1);
+        Bun.sleepSync(10);
+      }
+    }
     const t = cfg.terminal;
     process.stdout.write(JSON.stringify({
       address: t.address ?? 't1', state: t.state === 'exited' ? 'finished' : (t.state ?? 'live'), turn: t.turn ?? 0,
@@ -1156,6 +1163,36 @@ async function registerWakeSeats(
   });
   expect(sent.ok).toBe(true);
   return { paths, worker: registeredWorker, orchestrator };
+}
+
+async function claimPiDuringCheck(status: string) {
+  const daemon = makeDaemon();
+  const fakes = installWakeFakes(daemon);
+  const getGate = join(daemon.home, 'resume-get');
+  writeHcConfig(fakes.hcConfig, { terminal: terminalConfig(0, status), getGate });
+  configureWake(daemon, { mailDebounceMs: 30 });
+  await daemon.start();
+  const { paths, worker, orchestrator } = await registerWakeSeats(daemon, {
+    session_id: 'pi-gap', host: 'pi', hc_address: 't1',
+  }, 'pi-first');
+  await waitForValue(() => existsSync(getGate + '.started'));
+  const claim = () => rpcOk<{ wake_id: string } | null>(paths.socketPath, worker.key, { op: 'claim_wake' });
+  const first = await claim();
+  expect(first).not.toBeNull();
+  const wake_id = first!.wake_id;
+  const resume = async () => {
+    // The dispatcher processes this other seat only after it has consumed the paused result.
+    const recipient = { repository_id: 'repo', thread_id: 'issue:46', role: 'worker' };
+    await rpcOk(paths.socketPath, daemon.supervisorKey(), { op: 'register_assignment', ...recipient, host: 'codex' });
+    await rpcOk(paths.socketPath, orchestrator.key, {
+      op: 'send', message_id: 'after-check', recipient, purpose: 'coordinate', body: 'check',
+    });
+    writeHcConfig(fakes.hcConfig, { terminal: terminalConfig(0, 'idle') });
+    writeFileSync(getGate, '');
+    await waitForValue(() => wakeSnapshot(daemon).wakes.some(wake => wake.message_id === 'after-check'));
+    return wakeSnapshot(daemon).wakes.find(wake => wake.wake_id === wake_id);
+  };
+  return { daemon, paths, worker, orchestrator, wake_id, claim, resume };
 }
 
 describe('mailbox Supervisor wake dispatcher', () => {
@@ -1380,6 +1417,62 @@ describe('mailbox Supervisor wake dispatcher', () => {
     expect(wakeSnapshot(daemon).slots).toHaveLength(0);
   });
 
+  for (const status of ['working', 'idle']) {
+    test(`keeps a submitted Pi batch intact when hc returns a stale ${status} pane`, async () => {
+      const { daemon, paths, worker, orchestrator, wake_id, claim, resume } = await claimPiDuringCheck(status);
+      await rpcOk(paths.socketPath, worker.key, { op: 'report_wake_submission', wake_id, outcome: 'submitted' });
+      if (status === 'idle') await sendWorker(paths, orchestrator.key, 'pi-second');
+      expect(await resume()).toMatchObject({
+        state: 'sent', submission: 'submitted', seq: 1, message_id: 'pi-first', turn_base: null,
+      });
+      expect(await claim()).toBeNull();
+      await rpcOk(paths.socketPath, worker.key, { op: 'acknowledge', message_id: 'pi-first' });
+      expect(await rpcOk(paths.socketPath, worker.key, { op: 'report_wake_turn_end', wake_id })).toEqual({ released: true });
+      if (status === 'working') await sendWorker(paths, orchestrator.key, 'pi-second');
+      const next = await waitForValue(() => wakeSnapshot(daemon).wakes.find(wake =>
+        wake.message_id === 'pi-second' && wake.state === 'pending'));
+      expect(next.wake_id).not.toBe(wake_id);
+      expect(await claim()).toMatchObject({ wake_id: next.wake_id });
+      expect(await claim()).toBeNull();
+    });
+  }
+
+  for (const phase of ['submitting', 'unknown', 'released']) {
+    test(`keeps Pi turn evidence when ACK arrives during hc get (${phase})`, async () => {
+      const { daemon, paths, worker, wake_id, claim, resume } = await claimPiDuringCheck('working');
+      if (phase === 'unknown') await rpcOk(paths.socketPath, worker.key, { op: 'report_wake_submission', wake_id, outcome: 'unknown' });
+      if (phase === 'released') await rpcOk(paths.socketPath, worker.key, { op: 'report_wake_turn_end', wake_id });
+      await rpcOk(paths.socketPath, worker.key, { op: 'acknowledge', message_id: 'pi-first' });
+      expect(await resume()).toMatchObject({
+        state: phase === 'released' ? 'sent' : 'pending', submission: phase === 'unknown' ? 'unknown' : 'submitting',
+      });
+      expect(wakeSnapshot(daemon).slots.map(slot => slot.wake_id)).toEqual(phase === 'released' ? [] : [wake_id]);
+      expect(await claim()).toBeNull();
+      if (phase === 'submitting') {
+        await daemon.restart();
+        const recovered = await waitForValue(() => wakeSnapshot(daemon).wakes.find(wake =>
+          wake.wake_id === wake_id && wake.submission === 'unknown'));
+        expect(recovered.state).toBe('pending');
+        expect(wakeSnapshot(daemon).slots.map(slot => slot.wake_id)).toEqual([wake_id]);
+        expect(await claim()).toBeNull();
+      }
+    });
+  }
+
+  test('retries an explicit Pi failure during hc get under the same lease', async () => {
+    const { daemon, paths, worker, wake_id, claim, resume } = await claimPiDuringCheck('idle');
+    const failed = await rpcOk<WakeSnapshotRow>(paths.socketPath, worker.key, {
+      op: 'report_wake_submission', wake_id, outcome: 'failed',
+    });
+    expect(await resume()).toMatchObject({ state: 'held', submission: 'failed', retry_at: failed.retry_at, turn_base: null });
+    expect(await claim()).toBeNull();
+    const retry = await waitForValue(() => wakeSnapshot(daemon).wakes.find(wake =>
+      wake.wake_id === wake_id && wake.state === 'pending'));
+    expect(Date.now()).toBeGreaterThanOrEqual(failed.retry_at!);
+    expect(await claim()).toMatchObject({ wake_id: retry.wake_id });
+    expect(await claim()).toBeNull();
+  });
+
   test('records an unavailable wake with its reason and shows mode and reason in read_delivery', async () => {
     const daemon = makeDaemon();
     const fakes = installWakeFakes(daemon);
@@ -1577,6 +1670,27 @@ describe('mailbox Supervisor wake dispatcher', () => {
     expect(delivery.wakes.every(wake => wake.state !== 'sent')).toBe(true);
   });
 
+  for (const pane of ['finished', 'not_found']) {
+    test(`records an unobservable turn end for a ${pane} Codex pane before submission`, async () => {
+      const daemon = makeDaemon();
+      const fakes = installWakeFakes(daemon);
+      writeHcConfig(fakes.hcConfig, pane === 'not_found'
+        ? { getErrorKind: pane }
+        : { terminal: { ...terminalConfig(0, 'working'), state: 'finished' } });
+      configureWake(daemon, { mailDebounceMs: 30 });
+      await daemon.start();
+      await registerWakeSeats(daemon, { host: 'codex', session_id: 'codex-pane', hc_address: 't1' }, 'pane-mail');
+      const result = await waitForValue(() => {
+        const { slots, wakes } = wakeSnapshot(daemon);
+        return slots.length === 0 && wakes.find(wake => wake.state !== 'pending');
+      });
+      expect(result).toMatchObject({
+        state: 'unavailable', mode: 'unavailable', reason: 'turn_end_unobservable', submission: 'not_attempted',
+      });
+      expect(readLogLines(fakes.codexLog)).toHaveLength(0);
+    });
+  }
+
   test('retries a locked write, refuses locked auth on that socket, and keeps serving old and new connections', async () => {
     const daemon = makeDaemon();
     const fakes = installWakeFakes(daemon);
@@ -1765,14 +1879,16 @@ describe('mailbox Supervisor wake dispatcher', () => {
   test('closes a pending wake when ACK arrives during the submit check', async () => {
     const daemon = makeDaemon();
     const fakes = installWakeFakes(daemon);
-    writeHcConfig(fakes.hcConfig, { terminal: terminalConfig(0, 'idle'), getDelayMs: 300 });
+    const getGate = join(daemon.home, 'resume-get');
+    writeHcConfig(fakes.hcConfig, { terminal: terminalConfig(0, 'idle'), getGate });
     configureWake(daemon, { mailDebounceMs: 50 });
     await daemon.start();
     const claude = { session_id: 'claude-gap', host: 'claude', hc_address: 't1' };
     const { paths, worker } = await registerWakeSeats(daemon, claude, 'gap-mail');
-    await waitForValue(() => countHc(fakes.hcLog, 'get') > 0, 3_000);
+    await waitForValue(() => existsSync(getGate + '.started'), 3_000);
     const acked = await rpc(paths.socketPath, worker.key, { op: 'acknowledge', message_id: 'gap-mail' });
     expect(acked.ok).toBe(true);
+    writeFileSync(getGate, '');
     await waitForValue(() => {
       const snapshot = wakeSnapshot(daemon);
       return snapshot.wakes[0]?.state === 'closed' && snapshot.slots.length === 0 ? snapshot : null;
