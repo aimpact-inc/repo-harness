@@ -1834,6 +1834,8 @@ describe("rh seats argv", () => {
     ["darwin", "sleep past deadline recovers"],
     ["darwin", "refresh failure past deadline"],
     ["darwin", "exit during refresh"],
+    ["darwin", "native extensions"],
+    ["linux", "native extensions"],
   ] as const)("Google AI Ultra launcher rotates an access-only bearer outside the %s sandbox (%s)", async (platform, scenario) => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "seats-pi-ultra-")));
     const home = join(root, "home");
@@ -1852,6 +1854,13 @@ describe("rh seats argv", () => {
     writeFileSync(join(native, "AGENTS.md"), "global context\n");
     writeFileSync(join(home, "local-pkg", ".env"), "SYNTHETIC=1\n");
     writeFileSync(join(native, "mcp-auth.json"), "{}\n");
+    const realExtensions = join(home, "real-extensions");
+    const hasExtensions = scenario === "native extensions";
+    if (hasExtensions) {
+      mkdirSync(join(realExtensions, "demo"), { recursive: true });
+      writeFileSync(join(realExtensions, "demo", ".env"), "SYNTHETIC=1\n");
+      symlinkSync(realExtensions, join(native, "extensions"));
+    }
     const packages = ["../../local-pkg", "npm:demo", { source: "../../filtered-pkg", extensions: [] }];
     const skills = ["../../outside-skill", "skills/in-root", "~/home-skill", "!skills/in-root/old"];
     writeFileSync(join(native, "settings.json"), JSON.stringify({ theme: "dark", packages, skills }));
@@ -1917,6 +1926,9 @@ fi
           bearer = join(stagedRoot, "bearer", "token.json");
           for (const name of ["npm", "bin", "AGENTS.md"]) expect(readlinkSync(join(agent, name))).toBe(join(native, name));
           expect(existsSync(join(agent, "mcp-auth.json"))).toBe(false);
+          const stagedExtensions = join(agent, "extensions");
+          expect(existsSync(stagedExtensions)).toBe(hasExtensions);
+          if (hasExtensions && platform === "darwin") expect(readlinkSync(stagedExtensions)).toBe(realExtensions);
           const stagedSettings = join(agent, "settings.json");
           expect(lstatSync(stagedSettings).isFile()).toBe(true);
           expect(statSync(stagedSettings).mode & 0o777).toBe(0o400);
@@ -1949,6 +1961,19 @@ fi
             expect(mounts).toContain(`--ro-bind\n${dirname(bearer)}\n${dirname(bearer)}`);
             expect(mounts).toContain(`--ro-bind-try\n${emptyAuth}\n${emptyAuth}`);
             expect(mounts).toContain(`--ro-bind\n/dev/null\n${join(home, "local-pkg", ".env")}`);
+            const mountTargets = args.flatMap((arg, index) => /^--(?:ro-)?bind/u.test(arg) ? [args[index + 2]!] : []);
+            for (const target of mountTargets.filter(path => path.startsWith(`${stagedRoot}/`))) {
+              expect(lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink() ?? false).toBe(false);
+            }
+            if (hasExtensions) {
+              const writableAgent = mounts.indexOf(`--bind\n${agent}\n${agent}`);
+              expect(writableAgent).toBeGreaterThan(-1);
+              for (const path of [realExtensions, stagedExtensions]) {
+                const bind = mounts.indexOf(`--ro-bind\n${realExtensions}\n${path}\n`);
+                expect(bind).toBeGreaterThan(writableAgent);
+                expect(mounts.indexOf(`--ro-bind\n/dev/null\n${join(path, "demo", ".env")}`)).toBeGreaterThan(bind);
+              }
+            }
             for (const grant of ["local-pkg", "real-skill"]) expect(mounts).toContain(`${join(home, grant)}\n${join(home, grant)}`);
           }
           return spawn("/bin/sh", ["-c", 'while [ ! -s "$1" ] && [ ! -f "$2" ]; do sleep .01; done', "sh", blockedRefresh ?? finished, finished]);
