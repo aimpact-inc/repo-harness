@@ -117,7 +117,7 @@ export interface BbsHomeV1 {
 }
 
 export class BbsError extends Error {
-  constructor(readonly code: 'bbs_invalid' | 'bbs_cursor_invalid' | 'bbs_cursor_expired' | 'bbs_limit') {
+  constructor(readonly code: 'bbs_invalid' | 'bbs_cursor_invalid' | 'bbs_cursor_expired' | 'bbs_limit' | 'bbs_not_ready') {
     super(code);
     this.name = 'BbsError';
   }
