@@ -52,6 +52,8 @@ import { createDocsRead, OPERATOR_DOCS_TREE_ROUTE, OPERATOR_DOCS_FILE_ROUTE } fr
 export { OPERATOR_DOCS_TREE_ROUTE, OPERATOR_DOCS_FILE_ROUTE };
 import { createPageRead, OPERATOR_PAGES_ROUTE, OPERATOR_PAGE_VERSION_ROUTE } from './page-reads';
 export { OPERATOR_PAGES_ROUTE, OPERATOR_PAGE_VERSION_ROUTE };
+import { createOperatorQuestions } from './question-cards';
+import { OPERATOR_QUESTION_ANSWERS_ROUTE, OPERATOR_QUESTIONS_ROUTE } from '../../core/operator/questions';
 export { OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
 export { architectureStatus, OperatorServerError, OPERATOR_SERVICE_NAME } from './http-helpers';
 export type { OperatorLanguageSettingsAdapter } from './language-settings-route';
@@ -94,6 +96,9 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'docs_file', method: 'GET', pattern: OPERATOR_DOCS_FILE_ROUTE.source, write: false }),
   Object.freeze({ id: 'pages_list', method: 'GET', pattern: OPERATOR_PAGES_ROUTE.source, write: false }),
   Object.freeze({ id: 'page_version', method: 'GET', pattern: OPERATOR_PAGE_VERSION_ROUTE.source, write: false }),
+  Object.freeze({ id: 'questions', method: 'GET', pattern: OPERATOR_QUESTIONS_ROUTE.source, write: false }),
+  // An ordinary choice on a question card. The question service refuses every restricted boundary.
+  Object.freeze({ id: 'question_answers', method: 'POST', pattern: OPERATOR_QUESTION_ANSWERS_ROUTE.source, write: true }),
   Object.freeze({ id: 'settings_agents', method: 'GET', pattern: OPERATOR_SETTINGS_AGENTS_PATH, write: false }),
   Object.freeze({ id: 'settings_report_language', method: 'GET', pattern: OPERATOR_REPORT_LANGUAGE_PATH, write: false }),
   Object.freeze({ id: 'settings_report_language_write', method: 'POST', pattern: OPERATOR_REPORT_LANGUAGE_ROUTE.source, write: true }),
@@ -314,6 +319,7 @@ export async function startOperatorServer(
     return match ? match.path : null;
   };
   const readPages = createPageRead(resolveRegisteredRepoPath);
+  const questions = createOperatorQuestions({ env: options.env, child_env: boardEnvironment });
   let architectureSteward: ArchitectureStewardHost | null = null;
   const architectureStewardHost = (): ArchitectureStewardHost => {
     architectureSteward ??= createArchitectureStewardHost({
@@ -345,6 +351,7 @@ export async function startOperatorServer(
       enabled_runtimes: () => readAgentsConfiguration(options.env).agents.enabled,
       resolve_repository_path: resolveRegisteredRepoPath,
     }),
+    questions.write_route,
   ].filter(route => !injectedWriteRoutes.some(injected => injected.id === route.id))
     .concat(injectedWriteRoutes);
   // The inventory is the one write authority: a handler it does not declare
@@ -456,6 +463,7 @@ export async function startOperatorServer(
       || readProgress(read)
       || readDocs(read)
       || readPages(read)
+      || await questions.read(read)
       || await readEnvironment(read)) return;
 
     /**
@@ -578,6 +586,7 @@ export async function startOperatorServer(
     if (closeCompletion) return closeCompletion;
     closed = true;
     stewardReads.abort();
+    questions.close();
     runtimeService?.close();
     closeCompletion = Promise.resolve().then(async () => {
       await Promise.all([boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), architectureSteward?.close()])]);

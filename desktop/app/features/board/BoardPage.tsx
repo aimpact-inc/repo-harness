@@ -53,6 +53,7 @@ import {
   type StatusTone,
 } from "../../ui";
 import { fetchBotAccess } from "../bots/bots-api";
+import { QuestionsSection } from "../questions/QuestionsSection";
 import {
   BOARD_CACHE_POLL_MS,
   BOARD_STAGES,
@@ -367,6 +368,8 @@ export function BoardPage(props: BoardPageProps) {
         </View>
         <ItemSeparator />
       </View>
+
+      <QuestionsSection origin={props.origin} repositoryId={activeRepoId()} refreshTick={props.refreshTick} />
 
       <If when={layout() === "office"}>
         <If
