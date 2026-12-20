@@ -730,31 +730,35 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
         return;
       }
       const response = await mailboxClientRequestAsync(process.env, key, { op: 'claim_wake' });
-      if (mailbox.stopped || state.mailbox !== mailbox || !isActive(state, ctx)) return;
+      const live = !mailbox.stopped && state.mailbox === mailbox && isActive(state, ctx);
       if (response.ok && response.result !== null && typeof response.result === 'object' && !Array.isArray(response.result)) {
         const record = response.result as Record<string, unknown>;
         const wakeId = typeof record.wake_id === 'string' && record.wake_id.length > 0 ? record.wake_id : null;
-        if (wakeId !== null && !state.agentRunning) {
-          let outcome: 'submitted' | 'failed' = 'submitted';
-          try {
-            if (typeof pi.sendMessage !== 'function') throw new Error('send_message_unavailable');
-            state.agentRunning = true;
-            mailbox.activeWakeId = wakeId;
-            pi.sendMessage(
-              { customType: 'repo-harness', content: MAILBOX_WAKE_MESSAGE, display: false },
-              { triggerTurn: true, deliverAs: 'followUp' },
-            );
-          } catch {
-            outcome = 'failed';
-            state.agentRunning = false;
-            mailbox.activeWakeId = null;
+        if (wakeId !== null) {
+          // A user turn can start, or this session can stop, while the claim is in flight. The claim already marked
+          // the wake submitting and holds its slot, so report the unused wake as failed. The Supervisor then offers it again.
+          let outcome: 'submitted' | 'failed' = 'failed';
+          if (live && !state.agentRunning) {
+            try {
+              if (typeof pi.sendMessage !== 'function') throw new Error('send_message_unavailable');
+              state.agentRunning = true;
+              mailbox.activeWakeId = wakeId;
+              pi.sendMessage(
+                { customType: 'repo-harness', content: MAILBOX_WAKE_MESSAGE, display: false },
+                { triggerTurn: true, deliverAs: 'followUp' },
+              );
+              outcome = 'submitted';
+            } catch {
+              state.agentRunning = false;
+              mailbox.activeWakeId = null;
+            }
           }
           await mailboxClientRequestAsync(process.env, key, {
             op: 'report_wake_submission', wake_id: wakeId, outcome,
           });
         }
       }
-      schedule(pollMs);
+      if (live) schedule(pollMs);
     };
     schedule(0);
   };
@@ -795,9 +799,11 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
 
   pi.on('before_agent_start', async (_event, ctx) => {
     const state = current;
-    if (!state || !active(state, ctx) || state.capability.state === 'inactive') return;
-    state.runId = randomUUID();
+    if (!state || !active(state, ctx)) return;
+    // Mailbox polling runs without repository opt-in, so every user turn must hold off a wake.
     state.agentRunning = true;
+    if (state.capability.state === 'inactive') return;
+    state.runId = randomUUID();
     state.stopBlocked = false;
     state.stopSettled = false;
     const runId = state.runId;
