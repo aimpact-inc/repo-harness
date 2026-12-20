@@ -348,12 +348,15 @@ export function OfficeRoomScene(props: { readonly view: OfficeRoomView } & Offic
           </Each>
         </View>
         <Card size="sm" class="flex-1 min-w-72 gap-3" testID="office-inspector">
-          <If when={selection()}>{sel => {
-            const s = sel();
-            return "desk" in s
-              ? <DeskInspector desk={s.desk} actions={props} />
-              : <ThingInspector thing={s.thing} actions={props} />;
-          }}</If>
+          {/* Keyed by the picked key, so each pick builds its own inspector and its own answer state. */}
+          <Each of={selection() ? [{ key: picked(), selection: selection()! }] : []} key={entry => entry.key}>
+            {entry => {
+              const s = entry().selection;
+              return "desk" in s
+                ? <DeskInspector desk={s.desk} actions={props} />
+                : <ThingInspector thing={s.thing} actions={props} />;
+            }}
+          </Each>
         </Card>
       </View>
     </View>
