@@ -104,6 +104,7 @@ export type OrchestratorRestartHold = OrchestratorLiveHold
 
 export type OrchestratorRestartDecision =
   | { readonly action: 'restart'; readonly level: OrchestratorRestartLevel }
+  | { readonly action: 'prepare'; readonly level: 'hard'; readonly reason: 'turn_not_idle' }
   | { readonly action: 'hold'; readonly reason: OrchestratorRestartHold };
 
 /** The seat is the one bound orchestrator and its turn is over: the part of the gate that no size changes. */
@@ -116,9 +117,12 @@ function seatHold({ repository_id, binding, terminal, slot }: OrchestratorLiveEv
   }
   const turn = advisorTurnState(terminal.status);
   if (turn !== 'over') return turn === 'running' ? 'turn_running' : 'turn_unknown';
-  // `hc send --if` accepts no other settled word. Pi rests on `done` after a normal run, so it waits here for an `idle` report.
-  if (terminal.status !== 'idle') return 'turn_not_idle';
   return executionSlotKeepReason(slot) ?? (binding.queued_mail ? 'mail_queued' : null);
+}
+
+/** Pi can finish on `done`. Only `idle` permits a conditional send to a settled terminal. */
+function deliveryHold(terminal: OrchestratorTerminal): 'turn_not_idle' | null {
+  return terminal.status === 'idle' ? null : 'turn_not_idle';
 }
 
 /** A typed command goes into the input box or an open dialog, so both levels need these pane facts. */
@@ -142,7 +146,7 @@ function ownerHold(level: OrchestratorRestartLevel, { binding, terminal, owner, 
 
 /** The reason not to type into the seat now, or null. The reset calls it again right before each command. */
 export function orchestratorLiveHold(level: OrchestratorRestartLevel, evidence: OrchestratorLiveEvidence): OrchestratorLiveHold | null {
-  return seatHold(evidence) ?? ownerHold(level, evidence);
+  return seatHold(evidence) ?? ownerHold(level, evidence) ?? deliveryHold(evidence.terminal);
 }
 
 const REQUEST_HOLD = {
@@ -168,7 +172,10 @@ export function decideOrchestratorRestart(input: OrchestratorRestartInput): Orch
   }
   const level = request.state === 'open' && bytes >= seatResetTranscriptBytes(host) ? 'hard' : 'soft';
   const owner = ownerHold(level, input);
-  return owner === null ? { action: 'restart', level } : hold(owner);
+  if (owner !== null) return hold(owner);
+  const delivery = deliveryHold(terminal);
+  if (delivery === null) return { action: 'restart', level };
+  return level === 'hard' ? { action: 'prepare', level, reason: delivery } : hold(delivery);
 }
 
 export interface OrchestratorHandoffView extends Pick<BbsContextV1, 'freshness' | 'cursor'> {

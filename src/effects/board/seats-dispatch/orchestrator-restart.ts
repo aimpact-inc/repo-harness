@@ -1,23 +1,25 @@
 import { existsSync } from 'fs';
+import { basename } from 'path';
 import { AskQuestionError } from '../../../core/board/attention-inbox/ask-question';
+import { SEAT_RUNTIMES, seatHostId } from '../../../core/board/seats-settings';
 import { executionSlotState, type ExecutionSlotReader } from '../../../core/board/seats-dispatch/execution-slots';
 import {
   decideOrchestratorRestart, orchestratorLiveHold,
   type EvidenceFlag, type OrchestratorBinding, type OrchestratorBindingRead, type OrchestratorLiveEvidence, type OrchestratorOwnerRead,
-  type OrchestratorRestartHold, type OrchestratorRestartInput, type OrchestratorRestartLevel, type OrchestratorRestartRequest,
+  type OrchestratorRestartDecision, type OrchestratorRestartHold, type OrchestratorRestartInput, type OrchestratorRestartLevel, type OrchestratorRestartRequest,
 } from '../../../core/board/seats-dispatch/orchestrator-restart';
 import {
   isSeatResetRequestExpired, missingHandoffSections, seatHandoffPath, seatResetClaimPath, type SeatResetIdentity,
 } from '../../../core/board/seats-dispatch/seat-reset';
 import { sha256Hex } from '../../../core/evidence/sha256';
-import { HerdrCoreError, hcGetAsync, type HcTerminal } from '../../terminal/herdr-core';
+import { HerdrCoreError, hcGetAsync, hcListAsync, type HcTerminal } from '../../terminal/herdr-core';
 import { RH_LABEL } from '../../terminal/herdr-labels';
 import { readAntigravityTranscriptBytes } from '../antigravity-transcript';
 import { readAskQuestionStore } from '../attention-inbox/ask-question';
 import type { MailboxRelaunchReservation } from '../mailbox-store';
 import { runSeatReset, SeatResetError, type SeatResetOptions, type SeatResetOutcome } from './seat-reset';
 import {
-  hasLiveSeatResetClaimLock, readRequest, readSeatSession, readTranscriptBytes, readValidHandoff, seatResetRequestState,
+  hasLiveSeatResetClaimLock, readRequest, readSeatSession, readTranscriptBytes, readValidHandoff, recordOrchestratorRestartHold, seatResetRequestState,
   writeSeatHandoff, writeSeatResetRequest, type SeatRequest, type SeatSessionRecord,
 } from './seat-reset-store';
 
@@ -42,7 +44,10 @@ export type OrchestratorRestartResult =
 
 type Observation =
   | { readonly status: 'held'; readonly reason: Extract<OrchestratorRestartResult, { status: 'held' }>['reason'] }
-  | { readonly status: 'ready'; readonly level: OrchestratorRestartLevel; readonly binding: OrchestratorBinding; readonly terminal: HcTerminal; readonly session: SeatSessionRecord };
+  | (Exclude<OrchestratorRestartDecision, { action: 'hold' }> & {
+    readonly status: 'ready'; readonly binding: OrchestratorBinding; readonly terminal: HcTerminal;
+    readonly session: SeatSessionRecord; readonly request: SeatRequest | null;
+  });
 
 /** The kernel clock of a file time can lag `Date.now()` by one tick, and a handoff must be newer than its request. */
 const FILE_TIME_TICK_MS = 20;
@@ -86,47 +91,77 @@ export function createOrchestratorRestart(ports: OrchestratorRestartPorts) {
     };
   }
 
-  async function observe(identity: SeatResetIdentity): Promise<Observation> {
+  async function observe(identity: SeatResetIdentity, verifyRequester = false): Promise<Observation> {
     const { repository } = identity;
     if (stopping) return { status: 'held', reason: 'supervisor_stopping' };
     // hc puts the text of a caller inside a terminal into an envelope, so the seat would read a command as chat.
     if (env.HC_TERMINAL_ID) return { status: 'held', reason: 'supervisor_in_terminal' };
-    const address = readBinding(repository)?.hc_address ?? null;
-    if (address === null) return { status: 'held', reason: 'binding_unknown' };
+    const before = readBinding(repository);
+    if (!before?.hc_address) return { status: 'held', reason: 'binding_unknown' };
     let terminal: HcTerminal;
     try {
-      terminal = await hcGetAsync(address, { env });
+      // The hold path never enters runSeatReset, which normally checks for an ambiguous requester.
+      if (verifyRequester) {
+        const seats = await hcListAsync({ [RH_LABEL.seat]: identity.seat, [RH_LABEL.repository]: repository }, { env });
+        if (seats.length !== 1 || seats[0]!.address !== before.hc_address) return { status: 'held', reason: 'terminal_mismatch' };
+      }
+      terminal = await hcGetAsync(before.hc_address, { env });
     } catch (error) {
       if (error instanceof HerdrCoreError) return { status: 'held', reason: 'terminal_unavailable' };
       throw error;
     }
     const session = readSeatSession(identity);
+    const request = session === null ? null : readRequest(identity);
     const input: OrchestratorRestartInput = {
       ...liveEvidence(repository, terminal),
       session: session === null ? null : { host: session.host, session_id: session.sessionId, transcript_bytes: transcriptBytes(session, env) },
-      request: requestEvidence(identity, session),
+      request: requestEvidence(identity, session, request),
     };
     const decision = decideOrchestratorRestart(input);
     if (decision.action === 'hold') return { status: 'held', reason: decision.reason };
-    return { status: 'ready', level: decision.level, binding: input.binding!, terminal, session: session! };
+    const binding = input.binding!;
+    if (before.assignment_id !== binding.assignment_id || before.session_id !== binding.session_id) return { status: 'held', reason: 'binding_unknown' };
+    const open = input.request.state === 'open' ? request : null;
+    if (open && open.host !== binding.host) return { status: 'held', reason: 'session_mismatch' };
+    if (decision.action === 'prepare') {
+      if (!open || isSeatResetRequestExpired(Date.parse(open.requestedAt), Date.now())) return { status: 'held', reason: decision.reason };
+      const foreground = basename(terminal.foreground?.argv[0] ?? '');
+      if (!SEAT_RUNTIMES.some(runtime => runtime === foreground && seatHostId(runtime) === binding.host)) return { status: 'held', reason: 'terminal_mismatch' };
+    }
+    return { status: 'ready', ...decision, binding, terminal, session: session!, request: open };
   }
 
   async function restart(identity: SeatResetIdentity): Promise<OrchestratorRestartResult> {
-    let ready = await observe(identity);
+    const ready = await observe(identity);
     if (ready.status === 'held') return ready;
     if (refused.get(identity.repository) === turnKey(ready.terminal)) return { status: 'held', reason: 'reset_refused' };
-    const request = openRequest(identity, ready.session);
-    if (request === null || isSeatResetRequestExpired(Date.parse(request.requestedAt), Date.now()) || readValidHandoff(identity, request) === null) {
-      // A handoff that the seat wrote for this session stays the handoff; rh composes one only when none is valid.
-      const markdown = (request === null ? null : readValidHandoff(identity, request)?.toString('utf8')) ?? await ports.composeHandoff(ready.binding);
-      if (markdown === null || missingHandoffSections(markdown).length > 0) return { status: 'held', reason: 'handoff_unavailable' };
-      const { turn } = ready.terminal;
-      ready = await observe(identity);
-      if (ready.status === 'held') return ready;
-      if (ready.terminal.turn !== turn) return { status: 'held', reason: 'turn_running' };
-      await recordHandoff(identity, ready.session, markdown);
+    const { request, binding, terminal } = ready;
+    const handoff = request && readValidHandoff(identity, request);
+    if (ready.action === 'restart' && request && handoff && !isSeatResetRequestExpired(Date.parse(request.requestedAt), Date.now())) {
+      return reset(identity, ready);
     }
-    return reset(identity, ready);
+    const markdown = handoff?.toString('utf8') ?? await ports.composeHandoff(binding);
+    if (markdown === null || missingHandoffSections(markdown).length > 0) return { status: 'held', reason: 'handoff_unavailable' };
+    const current = await observe(identity, ready.action === 'prepare');
+    if (current.status === 'held') return current;
+    if (current.terminal.turn !== terminal.turn) return { status: 'held', reason: 'turn_running' };
+    if (current.binding.assignment_id !== binding.assignment_id || current.binding.host !== binding.host || current.terminal.address !== terminal.address
+      || current.binding.session_id !== binding.session_id || current.session.transcriptPath !== ready.session.transcriptPath
+      || current.request?.requestedAt !== request?.requestedAt) return { status: 'held', reason: 'session_mismatch' };
+    const valid = current.request && readValidHandoff(identity, current.request);
+    if (current.action === 'prepare') {
+      if (ready.action !== 'prepare' || !current.request) return { status: 'held', reason: current.reason };
+      if (!valid) {
+        writeSeatHandoff(identity, Buffer.from(markdown, 'utf8'));
+        if (!readValidHandoff(identity, current.request)) return { status: 'held', reason: 'handoff_unavailable' };
+      }
+      recordOrchestratorRestartHold(identity, current.request.requestedAt, binding.session_id, terminal.turn);
+      return { status: 'held', reason: current.reason };
+    }
+    if (!current.request || !valid || isSeatResetRequestExpired(Date.parse(current.request.requestedAt), Date.now())) {
+      await recordHandoff(identity, current.session, valid?.toString('utf8') ?? markdown);
+    }
+    return reset(identity, current);
   }
 
   /** The reset accepts only a handoff that is newer than an open, unexpired request. */
@@ -141,7 +176,7 @@ export function createOrchestratorRestart(ports: OrchestratorRestartPorts) {
     writeSeatHandoff(identity, Buffer.from(markdown, 'utf8'));
   }
 
-  async function reset(identity: SeatResetIdentity, { level, binding, terminal, session }: Extract<Observation, { status: 'ready' }>): Promise<OrchestratorRestartResult> {
+  async function reset(identity: SeatResetIdentity, { level, binding, terminal, session }: Extract<Observation, { action: 'restart' }>): Promise<OrchestratorRestartResult> {
     const request = openRequest(identity, session);
     const handoff = request === null ? null : readValidHandoff(identity, request);
     if (handoff === null) return { status: 'held', reason: 'handoff_unavailable' };
@@ -204,8 +239,7 @@ function openRequest(identity: SeatResetIdentity, session: SeatSessionRecord): S
   return seatResetRequestState(identity, session.transcriptPath, session).state === 'open' ? readRequest(identity) : null;
 }
 
-function requestEvidence(identity: SeatResetIdentity, session: SeatSessionRecord | null): OrchestratorRestartRequest {
-  const request = session === null ? null : readRequest(identity);
+function requestEvidence(identity: SeatResetIdentity, session: SeatSessionRecord | null, request: SeatRequest | null): OrchestratorRestartRequest {
   if (request === null) return { state: 'none', requested_at_ms: null };
   const { state } = seatResetRequestState(identity, session!.transcriptPath, session);
   const requested_at_ms = Date.parse(request.requestedAt);

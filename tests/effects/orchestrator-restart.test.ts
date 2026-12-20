@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { composeOrchestratorHandoff, createSupervisorRestart } from '../../src/cli/commands/board/orchestrator-restart';
 import { bbsContext, type BbsJournalV1, type BbsRowV1 } from '../../src/core/board/bbs';
@@ -32,7 +32,7 @@ describe('orchestrator restart decision', () => {
     hc_address: 't5', session_id: 's1', latest_input_sequence: 4,
     check: check === null ? null : { input_sequence: 4, working_turn: 2, pending_owner_input: 'none' as const, open_interaction: 'none' as const, ...check }, ...patch } });
   /** Idle Claude orchestrator at the cap, whose turn ended after the Stop request. */
-  const decide = (patch: Patch = {}): string => {
+  const decisionFor = (patch: Patch) => {
     const base: OrchestratorRestartInput = {
       repository_id: '42',
       binding: { repository_id: '42', assignment_id: 'a1', session_id: 's1', host: 'claude', hc_address: 't5', queued_mail: false },
@@ -45,7 +45,10 @@ describe('orchestrator restart decision', () => {
       const change = patch[key as keyof Patch];
       return [key, change === undefined ? value : typeof value === 'object' && change !== null ? { ...value, ...(change as object) } : change];
     }));
-    const decision = decideOrchestratorRestart(input as unknown as OrchestratorRestartInput);
+    return decideOrchestratorRestart(input as unknown as OrchestratorRestartInput);
+  };
+  const decide = (patch: Patch = {}): string => {
+    const decision = decisionFor(patch);
     return decision.action === 'restart' ? decision.level : decision.reason;
   };
   const none = { state: 'none', requested_at_ms: null } as const;
@@ -96,6 +99,15 @@ describe('orchestrator restart decision', () => {
     ['interaction_unknown', { owner: owner({ open_interaction: 'unknown' }) }],
   ])('the cap does not override %s (%j)', (reason, patch) => {
     expect(decide(patch)).toBe(reason);
+    const done = decisionFor({ ...patch, terminal: { status: 'done', ...patch.terminal } });
+    expect(done.action).toBe(reason === 'turn_not_idle' ? 'prepare' : 'hold');
+  });
+
+  test('done cannot prepare an early restart or create a request at the cap', () => {
+    const terminal = { status: 'done' };
+    expect(decisionFor({ terminal, session: { transcript_bytes: 20 * MIB - 1 } }).action).toBe('hold');
+    expect(decisionFor({ terminal, session: { transcript_bytes: 20 * MIB } }).action).toBe('hold');
+    expect(decisionFor({ terminal, request: none }).action).toBe('hold');
   });
 
   test.each<[string, Patch]>([
@@ -206,7 +218,7 @@ else if (cmd === 'send') {
       if (active === null) return { status: 'observed', binding: null };
       const target = store.findTargetByAssignmentId(active.assignment_id)!;
       return { status: 'observed', binding: { repository_id: id, assignment_id: active.assignment_id, session_id: active.session_id, host: target.host,
-        hc_address: target.hc_address, queued_mail: store.queuedSeatBatch(active.assignment_id) !== null } satisfies OrchestratorBinding };
+        hc_address: target.hc_address, queued_mail: store.hasUnprocessedMail(active.assignment_id) } satisfies OrchestratorBinding };
     },
     readOwner: () => ({ status: 'observed', evidence: { hc_address: 't5', session_id: 's1', latest_input_sequence: input.latest,
       check: { input_sequence: 1, working_turn: input.workingTurn, pending_owner_input: 'none', open_interaction: 'none' } } }),
@@ -218,10 +230,10 @@ else if (cmd === 'send') {
   return {
     repositoryId, identity, handoff, store, bound, input, ports, state, composed, env,
     keys: () => (existsSync(keysPath) ? readFileSync(keysPath, 'utf8').trim().split('\n') : []),
-    /** The Stop hook asked at `at`, the seat wrote its handoff, and its turn ended. */
-    stopRequest(text: string, at = Date.now() - 60_000) {
+    /** The Stop hook asked at `at`. The seat can leave the handoff for the Supervisor. */
+    stopRequest(text: string | null, at = Date.now() - 60_000) {
       writeSeatResetRequest(identity, new Date(at), { transcriptPath: transcript, transcriptBytes, action: 'reset', host });
-      writeSeatHandoff(identity, Buffer.from(text));
+      if (text !== null) writeSeatHandoff(identity, Buffer.from(text));
     },
     mailed: (file: 'after-exit' | 'registered') => JSON.parse(readFileSync(join(home, `${file}.json`), 'utf8')),
     claims: () => readdirSync(dirname(handoff)).filter(name => name.startsWith('claim-')),
@@ -328,19 +340,31 @@ describe('orchestrator restart runner', () => {
   test('an expired Stop request is renewed with the handoff that the seat wrote for it', async () => {
     const fixture = seat('claude', 32 * MIB);
     fixture.stopRequest(own, Date.now() - 45 * 60_000);
+    const before = readFileSync(seatResetRequestPath(fixture.identity), 'utf8');
+    fixture.state({ status: 'done' });
+    expect(await createOrchestratorRestart(fixture.ports).check(fixture.repositoryId)).toEqual({ status: 'held', reason: 'turn_not_idle' });
+    expect(readFileSync(seatResetRequestPath(fixture.identity), 'utf8')).toBe(before);
+    expect(existsSync(seatResetLogPath(fixture.identity))).toBe(false);
+    fixture.state({ status: 'idle' });
     expect(await createOrchestratorRestart(fixture.ports).check(fixture.repositoryId)).toMatchObject({ status: 'restarted', level: 'hard' });
     expect(readFileSync(fixture.handoff, 'utf8')).toBe(own);
   });
 
-  test('queued mail, which a relaunch would supersede, and a second labelled terminal leave the seat untouched', async () => {
+  test('unprocessed mail and a second labelled terminal leave the seat untouched', async () => {
     const fixture = seat('claude', 32 * MIB);
-    fixture.stopRequest(own);
+    fixture.stopRequest(null);
     const restart = createOrchestratorRestart(fixture.ports);
     const message = fixture.store.insertMessage({ message_id: 'm1', sender_assignment_id: fixture.bound.assignment_id, sender_session_id: 's1', recipient: fixture.bound,
       purpose: 'report', body: 'done', created_at: new Date().toISOString() });
     expect(await restart.check(fixture.repositoryId)).toEqual({ status: 'held', reason: 'mail_queued' });
     fixture.store.setMessageState(message.message_id, 'acknowledged');
+    fixture.state({ status: 'done' });
+    expect(await restart.check(fixture.repositoryId)).toEqual({ status: 'held', reason: 'mail_queued' });
+    fixture.store.setMessageState(message.message_id, 'processed');
     fixture.state({ terminals: ['t5', 't6'] });
+    expect(await restart.check(fixture.repositoryId)).toEqual({ status: 'held', reason: 'terminal_mismatch' });
+    expect([existsSync(fixture.handoff), existsSync(seatResetLogPath(fixture.identity))]).toEqual([false, false]);
+    fixture.state({ status: 'idle' });
     expect(await restart.check(fixture.repositoryId)).toMatchObject({ status: 'failed', code: 'requester_not_found', outcome: 'nothing_sent' });
     expect(fixture.keys()).toEqual([]);
   });
@@ -349,6 +373,7 @@ describe('orchestrator restart runner', () => {
     ['an owner line', 'requester_held', (f: ReturnType<typeof seat>) => { f.input.latest = 2; }],
     ['a wake lease', 'requester_busy', (f: ReturnType<typeof seat>) => { f.store.writeSlot({ ...f.bound, wake_id: 'w1' }); }],
     ['a new turn', 'requester_busy', (f: ReturnType<typeof seat>) => { f.state({ turn: 4 }); }],
+    ['a change from idle to done', 'requester_held', (f: ReturnType<typeof seat>) => { f.state({ status: 'done' }); }],
     ['a redispatch', 'requester_held', (f: ReturnType<typeof seat>) => {
       f.store.registerAssignment({ repository_id: f.identity.repository, thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', assignment_id: 'next', session_id: 's1',
         host: 'claude', native_session_id: null, hc_address: 't5', created_at: new Date().toISOString() }, 'digest-next');
@@ -382,17 +407,87 @@ describe('orchestrator restart runner', () => {
     expect(fixture.keys()).toEqual([]);
   });
 
-  test('a Pi seat that rests on done is held without a send, a log line or a fence until it reports idle', async () => {
+  test('done prepares a hard Pi handoff once across checks and Supervisor restarts, then idle on that turn resets once', async () => {
+    const fixture = seat('pi', 32 * MIB);
+    fixture.stopRequest(null);
+    fixture.state({ status: 'done' });
+    const request = readFileSync(seatResetRequestPath(fixture.identity), 'utf8');
+    const restart = createOrchestratorRestart(fixture.ports);
+    const held = { status: 'held', reason: 'turn_not_idle' } as const;
+    expect(await restart.check(fixture.repositoryId)).toEqual(held);
+    expect(readFileSync(fixture.handoff, 'utf8')).toBe(fixture.composed);
+    const inode = statSync(fixture.handoff).ino;
+    expect(await restart.check(fixture.repositoryId)).toEqual(held);
+    await restart.close();
+    const next = createOrchestratorRestart({ ...fixture.ports, composeHandoff: async () => null });
+    expect(await next.check(fixture.repositoryId)).toEqual(held);
+    expect(statSync(fixture.handoff).ino).toBe(inode);
+    const log = readFileSync(seatResetLogPath(fixture.identity), 'utf8');
+    expect(JSON.parse(log)).toMatchObject({ requested_at: JSON.parse(request).requested_at, kind: 'restart_held', reason: 'turn_not_idle', turn: 3, notice: 'none' });
+    expect(log).not.toContain(fixture.env.HOME);
+    expect(log).not.toContain(fixture.bound.assignment_id);
+    expect(log).not.toContain('composed by rh');
+    expect(readFileSync(seatResetRequestPath(fixture.identity), 'utf8')).toBe(request);
+    expect([fixture.keys(), fixture.claims(), fixture.store.isRelaunchReserved(fixture.bound.assignment_id)]).toEqual([[], [], false]);
+    fixture.state({ status: 'idle' });
+    expect(await next.check(fixture.repositoryId)).toMatchObject({ status: 'restarted', level: 'hard' });
+    fixture.store.bindSession(fixture.bound.assignment_id, 's2');
+    expect(await next.check(fixture.repositoryId)).toEqual({ status: 'held', reason: 'below_watermark' });
+    expect(fixture.keys()).toEqual(['idle /new', 'prompt']);
+  });
+
+  test('done retains the handoff of the seat and records a separate hold for each request and checked turn', async () => {
     const fixture = seat('pi', 32 * MIB);
     fixture.stopRequest(own);
-    const restart = createOrchestratorRestart(fixture.ports);
-    for (const status of ['done', 'done', 'working', 'blocked']) {
-      fixture.state({ status });
-      expect(await restart.check(fixture.repositoryId)).toEqual({ status: 'held', reason: status === 'done' ? 'turn_not_idle' : 'turn_running' });
+    const inode = statSync(fixture.handoff).ino;
+    const restart = createOrchestratorRestart({ ...fixture.ports, composeHandoff: async () => null });
+    for (const turn of [3, 4, 4]) {
+      fixture.input.workingTurn = turn - 1;
+      fixture.state({ status: 'done', turn });
+      expect(await restart.check(fixture.repositoryId)).toEqual({ status: 'held', reason: 'turn_not_idle' });
     }
+    expect(statSync(fixture.handoff).ino).toBe(inode);
+    expect(readFileSync(fixture.handoff, 'utf8')).toBe(own);
+    fixture.stopRequest(own, Date.now() - 45_000);
+    expect(await restart.check(fixture.repositoryId)).toEqual({ status: 'held', reason: 'turn_not_idle' });
+    const log = readFileSync(seatResetLogPath(fixture.identity), 'utf8');
+    expect(log.trim().split('\n').map(line => JSON.parse(line).turn)).toEqual([3, 4, 4]);
+    expect(log).not.toContain('written by the seat');
+    expect([fixture.keys(), fixture.claims()]).toEqual([[], []]);
+  });
+
+  test('a running, unchecked, unconfirmed or occupied turn cannot replace a handoff or record a hold', async () => {
+    const fixture = seat('pi', 32 * MIB);
+    fixture.stopRequest(null);
+    writeFileSync(fixture.handoff, 'unfinished');
+    const restart = createOrchestratorRestart(fixture.ports);
+    for (const status of ['working', 'blocked']) {
+      fixture.state({ status });
+      expect(await restart.check(fixture.repositoryId)).toEqual({ status: 'held', reason: 'turn_running' });
+    }
+    fixture.state({ status: 'done', status_ms: null });
+    expect(await restart.check(fixture.repositoryId)).toEqual({ status: 'held', reason: 'turn_end_unconfirmed' });
+    fixture.state({ status_ms: Date.now() });
+    fixture.store.writeSlot({ ...fixture.bound, wake_id: 'w1' });
+    expect(await restart.check(fixture.repositoryId)).toEqual({ status: 'held', reason: 'execution_slot_held' });
+    fixture.store.deleteSlot(fixture.bound.assignment_id, fixture.bound.session_id);
+    fixture.input.latest++;
+    expect(await restart.check(fixture.repositoryId)).toEqual({ status: 'held', reason: 'owner_line_unchecked' });
+    expect(readFileSync(fixture.handoff, 'utf8')).toBe('unfinished');
     expect([fixture.keys(), fixture.claims(), existsSync(seatResetLogPath(fixture.identity))]).toEqual([[], [], false]);
-    fixture.state({ status: 'idle' });
-    expect(await restart.check(fixture.repositoryId)).toMatchObject({ status: 'restarted', level: 'hard' });
+  });
+
+  test('a redispatch during handoff composition discards the handoff for the previous assignment', async () => {
+    const fixture = seat('pi', 32 * MIB);
+    fixture.stopRequest(null);
+    fixture.state({ status: 'done' });
+    const restart = createOrchestratorRestart({ ...fixture.ports, composeHandoff: async () => {
+      fixture.store.registerAssignment({ ...fixture.bound, assignment_id: 'next', host: 'pi', native_session_id: null,
+        hc_address: 't5', created_at: new Date().toISOString() }, 'digest-next');
+      return fixture.composed;
+    } });
+    expect(await restart.check(fixture.repositoryId)).toEqual({ status: 'held', reason: 'session_mismatch' });
+    expect([existsSync(fixture.handoff), existsSync(seatResetLogPath(fixture.identity)), fixture.keys(), fixture.claims()]).toEqual([false, false, [], []]);
   });
 
   test('a Supervisor inside an hc terminal types nothing, because hc would put its command into an envelope', async () => {
