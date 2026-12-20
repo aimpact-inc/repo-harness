@@ -16,7 +16,7 @@
     "package:linux": "nsh package --target linux"
   },
   "devDependencies": {
-    "@types/bun": "1.4.4",
+    "@types/bun": "1.5.0",
     "@types/mdast": "4.0.4",
     "@types/node": "24.19.2",
     "typescript": "7.0.2"
