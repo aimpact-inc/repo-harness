@@ -15,6 +15,7 @@ import type {
   OperatorPagesV1,
 } from "@rh/core/operator/pages-read";
 import type { WorkspaceLocation } from "../../api/location";
+import { CopyButton } from "../../components/CommandLine";
 import { t } from "../../i18n";
 import {
   Alert,
@@ -80,9 +81,17 @@ function PageVersionBody(props: {
                 </Text>
               </If>
             </View>
-            <Text testID={`page-claude-url-${props.version}`} selectable class="font-mono text-xs text-foreground">
-              {source().url}
-            </Text>
+            <View class="flex-row items-center justify-between gap-2">
+              <View selectable class="min-w-0 flex-1">
+                <Text
+                  testID={`page-claude-url-${props.version}`}
+                  class="font-mono text-xs text-foreground"
+                >
+                  {source().url}
+                </Text>
+              </View>
+              <CopyButton testID={`page-claude-copy-${props.version}`} value={source().url} />
+            </View>
           </View>
         )}
       </If>
