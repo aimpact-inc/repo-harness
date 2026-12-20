@@ -22,7 +22,7 @@ import {
 
 /**
  * The Supervisor supplies every port. `readBinding`, `readOwner` and `executionSlots` are synchronous, so that the last
- * check and the typed keys run in one step.
+ * check and the start of each send run in one step.
  */
 export interface OrchestratorRestartPorts extends Pick<SeatResetOptions, 'resolveLaunch' | 'relaunch' | 'notify' | 'timeouts'> {
   readonly env: NodeJS.ProcessEnv;
@@ -30,11 +30,11 @@ export interface OrchestratorRestartPorts extends Pick<SeatResetOptions, 'resolv
   readonly readBinding: (repositoryId: string) => OrchestratorBindingRead;
   readonly readOwner: (binding: OrchestratorBinding) => OrchestratorOwnerRead;
   /** The handoff Markdown with every `HANDOFF_SECTIONS` heading, or null when rh cannot assemble it. */
-  readonly composeHandoff: (identity: SeatResetIdentity) => Promise<string | null>;
+  readonly composeHandoff: (binding: OrchestratorBinding) => Promise<string | null>;
 }
 
 export type OrchestratorRestartResult =
-  | { readonly status: 'held'; readonly reason: OrchestratorRestartHold | 'terminal_unavailable' | 'handoff_unavailable' | 'restart_running' | 'supervisor_stopping' }
+  | { readonly status: 'held'; readonly reason: OrchestratorRestartHold | 'terminal_unavailable' | 'handoff_unavailable' | 'reset_refused' | 'restart_running' | 'supervisor_stopping' | 'supervisor_in_terminal' }
   | { readonly status: 'restarted'; readonly level: OrchestratorRestartLevel; readonly terminal: string; readonly relaunched: boolean; readonly log_errors: readonly string[] }
   | { readonly status: 'failed'; readonly level: OrchestratorRestartLevel; readonly code: string; readonly outcome: SeatResetOutcome; readonly message: string };
 
@@ -49,6 +49,9 @@ const FILE_TIME_TICK_MS = 20;
 export function createOrchestratorRestart(ports: OrchestratorRestartPorts) {
   const { env } = ports;
   const running = new Map<string, Promise<OrchestratorRestartResult>>();
+  /** The last ended turn of a repository whose reset failed before it typed. A retry needs a later turn, so one cause gives one alert. */
+  const refused = new Map<string, string>();
+  const turnKey = (terminal: HcTerminal): string => `${terminal.address}:${terminal.turn}`;
   let stopping = false;
 
   function openQuestions(repositoryId: string): EvidenceFlag {
@@ -84,6 +87,8 @@ export function createOrchestratorRestart(ports: OrchestratorRestartPorts) {
   async function observe(identity: SeatResetIdentity): Promise<Observation> {
     const { repository } = identity;
     if (stopping) return { status: 'held', reason: 'supervisor_stopping' };
+    // hc puts the text of a caller inside a terminal into an envelope, so the seat would read a command as chat.
+    if (env.HC_TERMINAL_ID) return { status: 'held', reason: 'supervisor_in_terminal' };
     const address = readBinding(repository)?.hc_address ?? null;
     if (address === null) return { status: 'held', reason: 'binding_unknown' };
     let terminal: HcTerminal;
@@ -107,10 +112,11 @@ export function createOrchestratorRestart(ports: OrchestratorRestartPorts) {
   async function restart(identity: SeatResetIdentity): Promise<OrchestratorRestartResult> {
     let ready = await observe(identity);
     if (ready.status === 'held') return ready;
+    if (refused.get(identity.repository) === turnKey(ready.terminal)) return { status: 'held', reason: 'reset_refused' };
     const request = openRequest(identity, ready.session);
     if (request === null || isSeatResetRequestExpired(Date.parse(request.requestedAt), Date.now()) || readValidHandoff(identity, request) === null) {
       // A handoff that the seat wrote for this session stays the handoff; rh composes one only when none is valid.
-      const markdown = (request === null ? null : readValidHandoff(identity, request)?.toString('utf8')) ?? await ports.composeHandoff(identity);
+      const markdown = (request === null ? null : readValidHandoff(identity, request)?.toString('utf8')) ?? await ports.composeHandoff(ready.binding);
       if (markdown === null || missingHandoffSections(markdown).length > 0) return { status: 'held', reason: 'handoff_unavailable' };
       const { turn } = ready.terminal;
       ready = await observe(identity);
@@ -155,6 +161,7 @@ export function createOrchestratorRestart(ports: OrchestratorRestartPorts) {
       return { status: 'restarted', level, terminal: result.requester, relaunched: result.relaunched, log_errors: result.logErrors };
     } catch (error) {
       if (!(error instanceof SeatResetError)) throw error;
+      if (error.outcome === 'nothing_sent') refused.set(identity.repository, turnKey(terminal));
       return { status: 'failed', level, code: error.code, outcome: error.outcome, message: error.message };
     }
   }
