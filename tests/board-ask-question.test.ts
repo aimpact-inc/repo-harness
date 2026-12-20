@@ -435,6 +435,8 @@ describe('durable ask question store', () => {
     expect(answered.outcome).toBe('answered');
     expect(answered.question.answer?.value).toBe('ship it');
     expect(mailbox.acks).toEqual([{ message_id: 'ask:q-release' }]);
+    mailbox.message = { status: 'observed', state: 'acknowledged' };
+    expect(recoverAskQuestions({ env, mailbox })[0]?.applied).toEqual([]);
     expect(mailbox.voids).toHaveLength(0);
   });
 
@@ -670,6 +672,75 @@ describe('ask question crash recovery', () => {
     expect(readAskQuestionStore(env).store.questions[0]?.state).toBe('open');
   });
 
+  test('an unconfirmed redelivery keeps its persisted ID until the mailbox proves its outcome', () => {
+    const env = tempEnv();
+    const mailbox = fakeMailbox();
+    const original = openAskQuestion({
+      env, mailbox, repository_id: '42', question_id: 'q-lost', boundary: 'ordinary', question: 'Which path?',
+    });
+    const wake = fakeWake();
+    wake.wake = { status: 'observed', state: 'sent' };
+    mailbox.message = { status: 'observed', state: 'superseded' };
+    mailbox.sendResult = { status: 'unknown', error: 'mailbox_client_timeout' };
+    let persisted: AskQuestionV1 | undefined;
+    const lost = recoverAskQuestions({
+      env, wake, mailbox: {
+        ...mailbox,
+        send(input) {
+          persisted = readAskQuestionStore(env).store.questions[0];
+          return mailbox.send(input);
+        },
+      },
+    })[0]!.question;
+    const replacement = lost.layers.message.message_id;
+    expect(replacement).not.toBe(original.layers.message.message_id);
+    expect(persisted?.layers.message.message_id).toBe(replacement);
+    expect(persisted?.layers.actions[0]?.state).toBe('running');
+    expect(lost.layers.actions).toEqual([{ ...original.layers.actions[0]!, state: 'outcome_unknown' }]);
+    expect(lost.layers.wake.wake_id).not.toBe(original.layers.wake.wake_id);
+    expect(lost.layers.wake.state).toBe('pending');
+
+    mailbox.message = { status: 'unknown' };
+    const unresolved = recoverAskQuestions({ env, mailbox })[0]!;
+    expect(unresolved.applied).toEqual([]);
+    expect(unresolved.question).toEqual(lost);
+    mailbox.message = { status: 'absent' };
+    recoverAskQuestions({ env, mailbox });
+    expect(mailbox.sends.map(send => send.message_id)).toEqual([original.layers.message.message_id, replacement, replacement]);
+
+    mailbox.message = { status: 'observed', state: 'queued' };
+    const settled = recoverAskQuestions({ env, mailbox })[0]!;
+    expect(settled.applied).toEqual([]);
+    expect(settled.question.layers.actions).toEqual(original.layers.actions);
+    expect(settled.question.layers.message.message_id).toBe(replacement);
+    expect(mailbox.sends).toHaveLength(3);
+  });
+
+  test('a late send result cannot undo a second redispatch', () => {
+    const env = tempEnv();
+    const mailbox = fakeMailbox();
+    const question = openAskQuestion({
+      env, mailbox, repository_id: '42', question_id: 'q-late', boundary: 'ordinary', question: 'Which path?',
+    });
+    mailbox.message = { status: 'observed', state: 'superseded' };
+    const outcome = recoverAskQuestions({
+      env, mailbox: {
+        ...mailbox,
+        send(input) {
+          mailbox.send(input);
+          // The recipient changes again before the first replacement's reply arrives.
+          recoverAskQuestions({ env, mailbox });
+          return { status: 'ok', message_state: 'superseded' };
+        },
+      },
+    })[0]!;
+    const ids = mailbox.sends.map(send => send.message_id);
+    expect(new Set(ids).size).toBe(3);
+    expect(outcome.question.layers.message).toEqual({ message_id: ids[2], state: 'queued' });
+    expect(outcome.question.layers.actions).toEqual(question.layers.actions);
+    expect(readAskQuestionStore(env).store.questions).toEqual([outcome.question]);
+  });
+
   test('an answered question retries only the void request and settles once', () => {
     const env = tempEnv();
     const mailbox = fakeMailbox();
@@ -864,6 +935,60 @@ describe('production mailbox port', () => {
     expect(answered.voided).toBe(true);
     expect(port.inspect({ question, message_id: 'ask:q-real' })).toEqual({ status: 'observed', state: 'superseded' });
     expect(port.inspect({ question, message_id: 'ask:unknown' })).toEqual({ status: 'absent' });
+  });
+
+  test('a replacement orchestrator receives the same open question once after redispatch', async () => {
+    const daemon = makeDaemon();
+    await daemon.start();
+    const env = daemon.env;
+    const { socketPath, supervisorKeyPath } = mailboxServicePaths(env);
+    const supervisor = readFileSync(supervisorKeyPath, 'utf8').trim();
+    const register = (session_id: string) => rpcOk(socketPath, supervisor, {
+      op: 'register_assignment', repository_id: 'repo', role: 'orchestrator', thread_id: ORCHESTRATOR_THREAD_ID, session_id,
+    });
+    const original = await register('original');
+    const worker = await rpcOk(socketPath, supervisor, {
+      op: 'register_assignment', repository_id: 'repo', role: 'worker', thread_id: 'issue:9', session_id: 'worker',
+    });
+    takeSeatMailboxKey({ [SEAT_MAILBOX_KEY_ENV]: String(worker.key) });
+    const mailbox = mailboxClientAskQuestionPort(env);
+    const question = openAskQuestion({
+      env, mailbox, question_id: 'q-redispatch'.padEnd(128, 'x'), question: 'Ship this?', repository_id: 'repo',
+      boundary: 'ordinary', choices: CHOICES, issue: 9,
+    });
+    const { question_id } = question;
+    const { message_id } = question.layers.message;
+    const first = await rpcOk(socketPath, String(original.key), { op: 'read', message_id });
+    expect(first.state).toBe('queued');
+
+    const replacement = await register('replacement');
+    const inbox = () => rpcOk(socketPath, String(replacement.key), { op: 'list_inbox' });
+    expect(mailbox.inspect({ question, message_id })).toEqual({ status: 'observed', state: 'superseded' });
+    expect(mailbox.send({ question, message_id, body: String(first.body) }))
+      .toEqual({ status: 'ok', message_state: 'superseded' });
+    expect((await inbox()).messages).toEqual([]);
+
+    const recovered = recoverAskQuestions({ env, mailbox })[0]!;
+    expect(recovered.applied).toEqual(['send_question']);
+    const current = recovered.question.layers.message;
+    expect(current.state).toBe('queued');
+    expect(current.message_id).not.toBe(message_id);
+    expect(questionCard(recovered.question)).toEqual(questionCard(question));
+    expect(recovered.question.layers.actions).toEqual(question.layers.actions);
+    expect(recoverAskQuestions({ env, mailbox })[0]?.applied).toEqual([]);
+    expect((await inbox()).messages).toEqual([expect.objectContaining(current)]);
+    const delivered = await rpcOk(socketPath, String(replacement.key), { op: 'read', message_id: current.message_id });
+    expect(delivered.body).toBe(first.body);
+    expect(mailbox.inspect({ question, message_id })).toEqual({ status: 'observed', state: 'superseded' });
+
+    const card = answerAskQuestionFromCard({ env, mailbox, question_id, choice_id: 'yes' });
+    expect(card.voided).toBe(true);
+    const late = answerAskQuestionInPane({ env, mailbox, question_id, seat_role: 'worker', thread_id: 'issue:9', answer: 'no' });
+    expect(late.outcome).toBe('already_answered');
+    expect(late.question.answer).toEqual(card.question.answer);
+    expect(recoverAskQuestions({ env, mailbox })[0]?.applied).toEqual([]);
+    expect((await inbox()).messages).toEqual([]);
+    expect(readAskQuestionStore(env).store.questions).toEqual([card.question]);
   });
 
   test('a new worker assignment cannot void the old assignment message and settles the question answered', async () => {
