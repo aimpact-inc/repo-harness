@@ -86,13 +86,15 @@ export function sleepUntilHcEventOrDeadline(options: SleepUntilHcEventOptions): 
     let stream: HcEventStream | null = null;
     let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
     let tickTimer: ReturnType<typeof setTimeout> | null = null;
+    let activeTick: Promise<'check' | void> | undefined;
     let snapshotSeq = -1;
     const seatTerminals = new Set<string>();
 
     const finish = (reason: AttentionWaitWakeReason): void => {
       if (settled) return;
       cleanup();
-      resolve(reason);
+      // A wake can race a locked publication. Drain it before another window starts or the slot owner closes.
+      resolve(activeTick === undefined ? reason : activeTick.then(() => signal?.aborted ? 'aborted' : reason));
     };
 
     const onAbort = (): void => finish('aborted');
@@ -122,7 +124,9 @@ export function sleepUntilHcEventOrDeadline(options: SleepUntilHcEventOptions): 
         tickTimer = null;
         if (settled || now().getTime() >= end) return;
         try {
-          const wake = await tick();
+          activeTick = Promise.resolve().then(tick);
+          const wake = await activeTick;
+          activeTick = undefined;
           if (wake === 'check') finish(wake);
           else scheduleTick();
         } catch (error) {
@@ -236,13 +240,14 @@ export function waitForAttentionWindow(input: {
       signal: input.signal,
     });
   }
-  return sleepThroughWindow(input.end, input.now, input.sleep ?? sleepFor, input.reviewIntervalMs, input.tick)
+  return sleepThroughWindow(input.end, input.now, input.sleep ?? sleepFor, input.reviewIntervalMs, input.tick, input.signal)
     .then(wake => (input.signal?.aborted ? 'aborted' : wake));
 }
 
-export function notifyReviewReceipts(input: AttentionWindowInput, tick: ReturnType<NonNullable<AttentionWindowInput['review_collect']>>, log: (record: Record<string, unknown>) => void): void {
-  for (const line of tick.lines) {
+export async function notifyReviewReceipts(input: AttentionWindowInput, tick: ReturnType<NonNullable<AttentionWindowInput['review_collect']>>, log: (record: Record<string, unknown>) => void): Promise<void> {
+  for await (const line of tick.lines) {
     log({ kind: 'review_collect', line });
+    if (input.signal?.aborted) return;
     const text = `[rh-attention] #${input.parent} P1 review: PR #${line.pr} ${line.seat} ${reviewCollectMessage(line)}`;
     for (const terminal of tick.orchestrators) {
       const result = input.host.send(terminal, text, 'orchestrator');
