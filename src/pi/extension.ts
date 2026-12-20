@@ -9,7 +9,7 @@ import { probePiCapability, type PiCapability } from './compat';
 import { PiHookBridge, type PiHookRequest } from './hook-bridge';
 import type { BridgeHookOutput } from '../cli/hook/hook-protocol';
 import { writeThroughPath } from '../cli/hook/shell-words';
-import { SEAT_ENV } from '../core/board/seats-dispatch/seat-reset';
+import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV } from '../core/board/seats-dispatch/seat-reset';
 import { isReviewSeat } from '../core/board/seats-settings';
 import { gitExecFileSync, withoutRepositorySelectingGitEnv } from '../effects/git/runner';
 import { isPathInside } from '../effects/path-containment';
@@ -608,9 +608,11 @@ function sdkSupportsContextWithSystem(): boolean {
 
 function probeRepoOptIn(cwd: string): { readonly status: 'opted-in'; readonly repoRoot: string } | { readonly status: 'inactive' | 'unknown'; readonly repoRoot: null } {
   try {
+    const gitEnv = withoutRepositorySelectingGitEnv();
+    delete gitEnv[SEAT_MAILBOX_KEY_ENV];
     const root = gitExecFileSync(['-C', cwd, 'rev-parse', '--show-toplevel'], {
       // Exit 128 has both inactive and unknown outcomes, so keep its diagnostics stable.
-      env: { ...withoutRepositorySelectingGitEnv(), LC_ALL: 'C' },
+      env: { ...gitEnv, LC_ALL: 'C' },
       encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3_000,
     }).replace(/\r?\n$/, '');
     if (!isAbsolute(root) || /[\r\n\0]/.test(root)) return { status: 'unknown', repoRoot: null };

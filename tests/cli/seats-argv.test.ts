@@ -869,6 +869,10 @@ try {
     expect(raw.status, raw.stderr).toBe(0);
     const gk = JSON.parse(raw.stdout);
     expect(gk.runtime).toBe("agy");
+    const wrapper = gk.argv.find((arg: string) => arg.includes("_RH_KEY=$("));
+    if (wrapper?.includes('/bin/mkdir "$4/bound"')) {
+      expect(wrapper.indexOf("export REPO_HARNESS_SEAT_MAILBOX_KEY=")).toBeGreaterThan(wrapper.indexOf('/bin/mkdir "$4/bound"'));
+    }
     expect(gk.argv[gk.argv.indexOf("--model") + 1]).toBe(model);
     expect(gk.argv).not.toContain("--add-dir");
     expect(gk.argv).not.toContain("--agent");
