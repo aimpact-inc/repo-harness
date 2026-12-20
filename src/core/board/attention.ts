@@ -5,7 +5,7 @@ import type { BoardItemV1, BoardPullRequestV1, BoardSeatProbeV1, BoardTerminalV1
 import { ADVISOR_SEAT } from './seats-dispatch/advisor-seat';
 import { A12_NO_PR_MS, STALLED_WORKING_MS } from './attention-constants';
 import { moduleOf } from './seats-dispatch/cluster';
-import { REVIEW_SEATS, STAGE_SEATS, hcStatusClass, isA22ObservedSeat, isTaskSeat, liveSeats, seatItem, seatPullRequest } from './seats-dispatch/desk';
+import { REVIEW_SEATS, STAGE_SEATS, hcStatusClass, isA22ObservedSeat, isTaskSeat, liveSeats, seatItem, seatPullRequest, type SeatBusyInput } from './seats-dispatch/desk';
 import { branchPullRequests } from './pull-requests';
 import { pathHazardHits, pathHighHits } from './acceptance-gate/hazards';
 import { compareHcVersions } from '../terminal/herdr-pin';
@@ -215,6 +215,12 @@ function waitingForQuota(context: Context, terminal: SeatTerminal): boolean {
   return resetAt !== undefined && Date.parse(resetAt) > context.now;
 }
 
+/** True when an execution slot keeps a `done` or `idle` seat out of an idle rule: its turn can still run. */
+function slotNotFree(context: Context, rule: BoardRuleId, terminal: SeatTerminal & SeatBusyInput): boolean {
+  if (terminal.execution_slot === 'unknown') skip(context, rule, 'execution_slot_unknown', terminal.address);
+  return terminal.execution_slot === 'held' || terminal.execution_slot === 'unknown';
+}
+
 function a3(context: Context): void {
   for (const terminal of seatTerminals(context, 'A3', isTaskSeat)) {
     if (waitingForQuota(context, terminal)) continue;
@@ -262,6 +268,7 @@ function a4(context: Context): void {
   for (const terminal of workerTerminals(context, 'A4')) {
     const word = hcStatusClass(terminal.status);
     if (word !== 'done' && word !== 'idle') continue;
+    if (slotNotFree(context, 'A4', terminal)) continue;
     if (terminal.issue === null) {
       skip(context, 'A4', 'issue_label_missing', terminal.address);
       continue;
@@ -563,6 +570,7 @@ function a13(context: Context): void {
     if (waitingForQuota(context, terminal)) continue;
     const word = hcStatusClass(terminal.status);
     if (word !== 'done' && word !== 'idle') continue;
+    if (slotNotFree(context, 'A13', terminal)) continue;
     if (terminal.issue === null) {
       skip(context, 'A13', 'issue_label_missing', terminal.address);
       continue;
@@ -616,6 +624,7 @@ function a19(context: Context): void {
     if (waitingForQuota(context, terminal)) continue;
     const word = hcStatusClass(terminal.status);
     if (word !== 'done' && word !== 'idle') continue;
+    if (slotNotFree(context, 'A19', terminal)) continue;
     if (terminal.pr === null) {
       skip(context, 'A19', 'pr_label_missing', terminal.address);
       continue;
@@ -651,6 +660,7 @@ function a23(context: Context): void {
     if (resetAt === undefined || !(Date.parse(resetAt) <= context.now)) continue;
     const status = hcStatusClass(terminal.status);
     if (status !== 'blocked' && status !== 'error' && status !== 'done' && status !== 'idle') continue;
+    if (slotNotFree(context, 'A23', terminal)) continue;
     const item = seatItem(board, terminal);
     const pr = seatPullRequest(board, terminal, item);
     if (pr?.state === 'merged') continue;

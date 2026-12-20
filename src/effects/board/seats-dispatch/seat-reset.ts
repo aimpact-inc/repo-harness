@@ -1,5 +1,6 @@
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, realpathSync, writeFileSync } from 'fs';
 import { basename, relative } from 'path';
+import { executionSlotState, type ExecutionSlotReader } from '../../../core/board/seats-dispatch/execution-slots';
 import { isWaitingShellForeground } from '../../../core/board/seats-dispatch/pi-seat-startup';
 import {
   RESET_SEATS, isSeatResetRequestExpired, seatExitCommand, seatNoResetMessage, seatResetCommand, SEAT_RESET_RETRIES, handoffIdentity, seatResetClaimPath,
@@ -10,6 +11,7 @@ import { seatHostId, type SeatRuntime } from '../../../core/board/seats-settings
 import { acquireExclusiveDirectoryLock, ExclusiveLockContentionError } from '../../locking/exclusive-directory-lock';
 import { HerdrCoreError, hcGet, hcKeys, hcList, hcSend, hcWait, type HcTerminal, type HcWaitResult, type HerdrCoreOptions } from '../../terminal/herdr-core';
 import { RH_LABEL, type HcLabels } from '../../terminal/herdr-labels';
+import { unboundExecutionSlotReader } from '../execution-slots';
 import { readNotifyConfig } from '../../terminal/notify-read';
 import {
   confirmSeatResetAck, handoffProblem, newResetSession, readRequest, readSeatSession, seatResetEventCount, seatResetRequestState,
@@ -103,6 +105,8 @@ export interface SeatResetOptions extends HerdrCoreOptions {
   readonly resolveLaunch: (identity: SeatResetIdentity) => SeatResetTarget;
   /** Prepare the destination using normal launch checks, with startup evidence for a runtime change. */
   readonly relaunch: (identity: SeatResetIdentity, checkout: string, crossRuntime: boolean) => Promise<SeatRelaunch>;
+  /** The mailbox leases. Without a reader the reset goes on only when no mailbox ran in this home. */
+  readonly executionSlots?: ExecutionSlotReader;
   /** Tests only: shorter waits. */
   readonly timeouts?: SeatResetTimeouts;
   /** Posts one notice. Only the peer-runtime plugin supplies it; without it every failure records `not_configured`. */
@@ -154,6 +158,7 @@ class SeatResetRun {
   private readonly env: NodeJS.ProcessEnv;
   private readonly timeouts: SeatResetTimeouts;
   private readonly logPath: string;
+  private readonly readSlots: ExecutionSlotReader;
   private request: SeatRequest | null = null;
   private requester = '';
   private requesterCheckout: string | null = null;
@@ -165,6 +170,7 @@ class SeatResetRun {
     this.env = options.env ?? process.env;
     this.timeouts = options.timeouts ?? TIMEOUTS;
     this.logPath = seatResetLogPath(identity);
+    this.readSlots = options.executionSlots ?? unboundExecutionSlotReader(this.env);
   }
 
   /** Appends one log entry first, then dispatches its notice without waiting. A failed write is kept for the result. */
@@ -406,6 +412,16 @@ class SeatResetRun {
     throw this.refuse('requester_busy', this.keyOutcome, `${this.requester} did not end its turn in ${WAIT_SECONDS} s (${result.reason}).`);
   }
 
+  /** A wake can run a turn behind an idle pane, and a typed reset command would end it. */
+  private requireFreeSlot(): void {
+    const { repository } = this.identity;
+    const slot = executionSlotState(this.readSlots(repository), repository, this.requester);
+    if (slot === 'free') return;
+    throw this.refuse('requester_busy', this.keyOutcome, slot === 'held'
+      ? `${this.requester} holds a mailbox execution slot: a wake turn has no confirmed end.`
+      : `The mailbox did not report the execution slot of ${this.requester}, so a running wake turn cannot be ruled out.`);
+  }
+
   private launchDirectory(): string {
     if (!this.requesterCheckout) throw new Error(`hc did not report the launch directory of ${this.requester}.`);
     return this.requesterCheckout;
@@ -496,6 +512,7 @@ class SeatResetRun {
         const terminal = hcGet(this.requester, this.options);
         this.requireLiveRequester(terminal);
         this.requireResettableRequester(terminal);
+        this.requireFreeSlot();
         this.type(seatResetCommand(host));
       }
     }
@@ -525,6 +542,7 @@ class SeatResetRun {
       const pids = this.requireRelaunchReady(terminal, session, relaunch.transcriptPath);
       launch = { ...prepared, ...pids };
     }
+    this.requireFreeSlot();
     const since = Date.now();
     this.type(command);
     return { since, launch };

@@ -1,4 +1,5 @@
 import { isSeatStatusMessage, seatStatusMessage } from '../seats-dispatch/advisor-seat';
+import type { SeatBusyInput } from '../seats-dispatch/desk';
 import { projectBoardCollections } from './board-projection';
 import { SWITCH_VALUES, validateBoardEnvelope, validateBoardItems, validateBoardPullRequests } from './board-validation';
 import { readMergeHold } from '../merge-hold';
@@ -22,9 +23,10 @@ import {
 const POSITIVE = /^[1-9][0-9]*$/u;
 
 /** The board's one check of the raw seat, issue and pr labels of a terminal (the board and the parent list). */
-export function seatTerminal(terminal: BoardSeatTerminalInputV1): BoardTerminalV1 {
-  const { address, name, agent, state, status, status_kind, status_msg, status_ms, turn, where, branch, labels } = terminal;
-  const base = { address, name, agent, state, status, status_kind, status_msg: seatStatusMessage(status_msg), status_ms, turn, where, branch };
+export function seatTerminal(terminal: BoardSeatTerminalInputV1 & SeatBusyInput): BoardTerminalV1 {
+  const { address, name, agent, state, status, status_kind, status_msg, status_ms, turn, where, branch, execution_slot, labels } = terminal;
+  const base = { address, name, agent, state, status, status_kind, status_msg: seatStatusMessage(status_msg), status_ms, turn, where, branch,
+    ...(execution_slot === undefined ? {} : { execution_slot }) };
   const { seat, issue, pr } = labels;
   if (seat === undefined) return { ...base, seat_status: 'unavailable', reason: 'seat_label_missing' };
   if (seat === '' || [issue, pr].some(value => value !== undefined && !POSITIVE.test(value))) {

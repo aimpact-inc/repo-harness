@@ -1,6 +1,7 @@
 import type { BoardItemV1, BoardPullRequestV1, BoardSeatTerminalReadV1, BoardTerminalV1, BoardV1 } from '../board-contract';
 import { branchPullRequests, itemPullRequests, newestActivePullRequest } from '../pull-requests';
 import { SEAT_IDS, isReviewSeat, isWorkerSeat, type SeatId } from '../seats-settings';
+import { executionSlotKeepReason, type ExecutionSlotState } from './execution-slots';
 
 /**
  * The room rules of one board: which seats have a desk, the state of a desk,
@@ -41,15 +42,27 @@ export function isBusyWorkerStatus(status: string | null | undefined): boolean {
   return word !== 'done' && word !== 'idle';
 }
 
-/** Busy slots across the live terminals returned by a repository-scoped seat read. */
-export function busyRepositoryWorkerCount(terminals: readonly BoardSeatTerminalReadV1[]): number {
-  return workerCounts(terminals.map(({ state, status, labels }) => ({ state, status, seat: labels.seat }))).busy;
+export interface SeatBusyInput {
+  readonly status?: string | null;
+  readonly execution_slot?: ExecutionSlotState;
 }
 
-export interface ParentWorkerSeatInput {
+/**
+ * The one busy rule of a live seat: its hc status, or an execution slot that is not proven free. A wake can start a
+ * turn from outside the pane, so hc can report `idle` while the turn runs.
+ */
+export function isBusySeat({ status, execution_slot }: SeatBusyInput): boolean {
+  return isBusyWorkerStatus(status) || executionSlotKeepReason(execution_slot) !== null;
+}
+
+/** Busy slots across the live terminals returned by a repository-scoped seat read. */
+export function busyRepositoryWorkerCount(terminals: readonly (BoardSeatTerminalReadV1 & SeatBusyInput)[]): number {
+  return workerCounts(terminals.map(({ state, status, execution_slot, labels }) => ({ state, status, execution_slot, seat: labels.seat }))).busy;
+}
+
+export interface ParentWorkerSeatInput extends SeatBusyInput {
   readonly state: 'live' | 'finished';
   readonly seat?: string;
-  readonly status?: string | null;
   readonly parent?: string | null;
 }
 
@@ -75,7 +88,7 @@ function workerCounts(terminals: readonly Omit<ParentWorkerSeatInput, 'parent'>[
   for (const terminal of terminals) {
     if (terminal.state !== 'live' || terminal.seat === undefined || !isWorkerSeat(terminal.seat as SeatId)) continue;
     live += 1;
-    if (isBusyWorkerStatus(terminal.status)) busy += 1;
+    if (isBusySeat(terminal)) busy += 1;
   }
   return { busy, live };
 }
@@ -113,7 +126,7 @@ export function isQueued(pr: BoardPullRequestV1): boolean {
 }
 
 /** The desk state rules of the data map, first match wins. A seat reports blocked or error before any label or CI rule; an unreported or other word keeps the idle desk. */
-export function deskState(terminal: BoardSeatTerminal, item: BoardItemV1 | null, pr: BoardPullRequestV1 | null): DeskState {
+export function deskState(terminal: BoardSeatTerminal & SeatBusyInput, item: BoardItemV1 | null, pr: BoardPullRequestV1 | null): DeskState {
   const word = hcStatusClass(terminal.status);
   if (word === 'blocked' || word === 'error') return word;
   if (terminal.issue === null && terminal.pr === null) return 'unknown';
@@ -121,7 +134,7 @@ export function deskState(terminal: BoardSeatTerminal, item: BoardItemV1 | null,
   if (pr?.required_check.status === 'pending') return 'ci_pending';
   if (pr !== null && isQueued(pr)) return 'acceptance_queue';
   if (item?.claim_status.status_kind === 'none') return 'no_claim_status';
-  if (word === 'working') return 'coding';
+  if (word === 'working' || terminal.execution_slot === 'held') return 'coding';
   return word === 'done' ? 'done' : 'idle';
 }
 

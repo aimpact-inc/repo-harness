@@ -1,4 +1,4 @@
-import { ISSUE_FLOW_LIVE_WORKER_LIMIT, ISSUE_FLOW_WORKER_LIMIT, isBusyWorkerStatus, parentWorkerCounts } from './desk';
+import { ISSUE_FLOW_LIVE_WORKER_LIMIT, ISSUE_FLOW_WORKER_LIMIT, isBusySeat, parentWorkerCounts, type SeatBusyInput } from './desk';
 import { readParkedItem } from '../merge-hold';
 import { PLAN_BLOCK_KIND, PLAN_BLOCK_PROTOCOL, PlanBlockError, boardPlanBlock, canonicalSubjectKey, decodePlanBlock, parsePlanEntrySubject, planOrderUnits, type PlanBlockV3 } from '../plan-block';
 import { activeCloudIssueClaim } from '../protocol-comments';
@@ -44,9 +44,8 @@ export type DispatchDecisionV1 =
   | { readonly issue: number; readonly action: 'skip'; readonly reason: DispatchSkipReason; readonly detail: string };
 
 /** A live terminal with its hc status and raw labels, as the board host reads it. */
-export interface DispatchTerminalV1 {
+export interface DispatchTerminalV1 extends SeatBusyInput {
   readonly state: 'live' | 'finished';
-  readonly status?: string | null;
   readonly labels: { readonly seat?: string; readonly issue?: string; readonly parent?: string };
 }
 
@@ -283,7 +282,7 @@ function runningWorkersFromTerminals(
 ): Partial<Record<QuotaAccount, number>> {
   const counts: Partial<Record<QuotaAccount, number>> = {};
   for (const terminal of terminals) {
-    if (terminal.state !== 'live' || !isBusyWorkerStatus(terminal.status)) continue;
+    if (terminal.state !== 'live' || !isBusySeat(terminal)) continue;
     const seatId = terminal.labels.seat;
     if (seatId === undefined || !isWorkerSeat(seatId)) continue;
     const seat = effectiveSeatConfig(seatId, seats, quota, overrides);
@@ -323,7 +322,7 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
     field(next.body, 'Prior claim') === claim.url && claimOrder(claim, next) < 0)).sort(claimOrder)[0];
   const parentLabel = String(parent.parent.number);
   const counts = parentWorkerCounts(
-    input.terminals.map(({ state, status, labels }) => ({ state, status, seat: labels.seat, parent: labels.parent ?? null })),
+    input.terminals.map(({ state, status, execution_slot, labels }) => ({ state, status, execution_slot, seat: labels.seat, parent: labels.parent ?? null })),
     parentLabel,
   );
   // A seat started without a parent label still occupies its issue, so occupancy reads every live worker of the repository.

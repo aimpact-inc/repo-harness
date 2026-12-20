@@ -33,6 +33,9 @@ import { readAntigravityTranscriptBytes } from '../../effects/board/antigravity-
 import { setRepoHarnessPanePrefix } from '../../effects/repo-registry';
 import { HerdrSpaceMissingError, resolveRepositorySpace, seatLoginShell } from '../../effects/terminal/herdr-app';
 import { HerdrCoreError } from '../../effects/terminal/herdr-core';
+import { mailboxExecutionSlotReader } from '../../effects/board/execution-slots';
+import { mailboxClientRequest } from '../../effects/board/mailbox-client';
+import { seatMailboxKey } from '../../effects/seat-mailbox-key';
 import { SeatResetAckError, SeatResetError, ackSeatReset, readSeatSession, readTranscriptBytes, runSeatReset, seatResetRequestState, writeSeatHandoff, writeSeatResetRequest, type SeatRelaunch, type SeatResetNotify, type SeatResetTarget } from '../../effects/board/seats-dispatch/seat-reset';
 import { handoffIdentity, isResetSeat, seatHandoffPath, seatResetIdentity, seatResetSteps, type SeatResetIdentity } from '../../core/board/seats-dispatch/seat-reset';
 import { recordLifecycleEvents } from '../../effects/board/board-snapshot/lifecycle-index';
@@ -452,6 +455,7 @@ async function runResetCommand(target: string, sha256: string | undefined, optio
     const result = await runSeatReset(handoff, sha256 ?? null, {
       ...(reset && loadNotify !== undefined ? { notify: await loadNotify() } : {}),
       expectedRequestedAt: requestedAt,
+      executionSlots: mailboxExecutionSlotReader(process.env, payload => mailboxClientRequest(process.env, seatMailboxKey() ?? '', payload)),
       resolveLaunch: identity => seatResetTarget(identity, process.env),
       relaunch: (identity, checkout, crossRuntime) => seatResetLaunch(identity, process.env, checkout, crossRuntime),
     });

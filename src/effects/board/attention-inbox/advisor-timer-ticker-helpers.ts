@@ -25,7 +25,7 @@ import {
   type BoardFingerprintInputV1,
 } from '../../../core/board/board-snapshot/board-fingerprint';
 import type { BoardHostPortsV1, BoardSeatTerminalReadV1 } from '../../../core/board/board-contract';
-import { busyRepositoryWorkerCount, isBusyWorkerStatus } from '../../../core/board/seats-dispatch/desk';
+import { busyRepositoryWorkerCount, isBusySeat } from '../../../core/board/seats-dispatch/desk';
 import { DispatchError, planDispatch } from '../../../core/board/seats-dispatch/dispatch';
 import type { BoardParentV1 } from '../../../core/board/board-snapshot/parents';
 import { seatAccountQuotas } from '../../../core/board/seats-dispatch/seat-routing';
@@ -145,7 +145,7 @@ export function busyWorkerAddresses(terminals: readonly BoardSeatTerminalReadV1[
       .filter(terminal => terminal.state === 'live'
         && terminal.labels.seat !== undefined
         && isWorkerSeat(terminal.labels.seat as SeatId)
-        && isBusyWorkerStatus(terminal.status))
+        && isBusySeat(terminal))
       .map(terminal => terminal.address),
   );
 }

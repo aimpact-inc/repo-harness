@@ -1,6 +1,7 @@
 import { lstatSync, realpathSync, type Stats } from 'fs';
 import { dirname, isAbsolute, sep } from 'path';
-import { hcStatusClass, isBusyWorkerStatus } from '../../core/board/seats-dispatch/desk';
+import { hcStatusClass, isBusyWorkerStatus, type SeatBusyInput } from '../../core/board/seats-dispatch/desk';
+import { executionSlotKeepReason } from '../../core/board/seats-dispatch/execution-slots';
 import { parseRefs } from '../../core/board/source';
 import type { BoardWorkerCapacityV1 } from '../../core/board/autopilot';
 import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board-contract';
@@ -18,7 +19,7 @@ export { isBlockedByIgnoredWorktreeReason };
 /**
  * The post-merge closeout of one pull request (#2005, #4043, #4082). Every merge proof comes first; a missing one stops
  * before any pane closes. Each finished seat terminal bound to the PR then closes only when it is not the caller,
- * has no running turn, and its launch and foreground checkouts are clean with nothing outside `origin/<branch>` or the
+ * has no running turn and no unreleased execution slot, and its launch and foreground checkouts are clean with nothing outside `origin/<branch>` or the
  * merged PR head (or a finished pane's cwd is gone). A missing worktree proof skips only the worktree removal, reporting
  * the reason, never the pane close. When the PR head worktree proof holds, it is removed through the exact closeout path
  * of `contract-worktree cleanup`, only after all bound panes close and no process runs in it. Everything that fails a
@@ -375,7 +376,8 @@ function closePanes(input: BoardCloseoutInput, pr: MergedPullRequest, proof: Clo
         readonly keep: string | null;
       };
   const planned: PlannedTerminal[] = [];
-  for (const terminal of read.terminals) {
+  const terminals: readonly (BoardSeatTerminalReadV1 & SeatBusyInput)[] = read.terminals;
+  for (const terminal of terminals) {
     const binding = paneBinding(terminal, pr, proof);
     // A finished seat terminal whose cwd directory is gone and has no enclosing checkout protects no work of any pull request,
     // so this pass removes its record also when no merge binds it (#2675, #4043). A record without a seat label is a task
@@ -390,7 +392,8 @@ function closePanes(input: BoardCloseoutInput, pr: MergedPullRequest, proof: Clo
     const keep = binding === 'conflict' ? `conflicting_binding pr ${terminal.labels.pr}`
       : terminal.address === input.caller_terminal ? 'caller_terminal'
       : terminal.state === 'live' && isBusyWorkerStatus(terminal.status) ? `seat_not_done (${hcStatusClass(terminal.status)})`
-      : boundPaneKeepReason(terminal, proof.common, { pr: pr.number, head_oid: pr.head_oid });
+      : executionSlotKeepReason(terminal.execution_slot)
+        ?? boundPaneKeepReason(terminal, proof.common, { pr: pr.number, head_oid: pr.head_oid });
     planned.push({ kind: 'bound', terminal, pane, keep });
   }
   const liveCandidates = planned
