@@ -225,7 +225,15 @@ malformed or other-repository cursor is invalid. `rh mail match` accepts
 explicit tags only, returns issue suggestions and sets `judgment_required:
 true`. A suggestion identifies an issue; it is not a destination or authority.
 Both reads require the current orchestrator binding of the caller's own
-repository; workers and other repositories fail closed.
+repository. Workers and other repositories cannot read the projection.
+The service verifies the effective checkout remotes before serving a read,
+issuing a Desktop grant or preparing a handoff from the journal.
+
+Only fresh observations supply the next check time. At the parent or row
+limit, the journal retires the oldest inactive parent and its rows until the
+new observation fits. Attached parents stay even when their data is stale.
+Retirement changes the cursor epoch. If the active rows alone exceed the
+limit, the journal refuses the observation and keeps its prior contents.
 
 The native Desktop reads the home summary only over the authenticated local
 Operator endpoint `POST /api/v1/home/bbs`. The Operator exchanges the Supervisor
@@ -274,6 +282,10 @@ with reason `turn_not_idle` in the seat reset log for each request, session and
 turn. It sends no key and no message. A confirmed `idle` on the same turn lets
 the restart continue after the ordinary rechecks. A bare `done` or a stale input
 confirmation starts no automatic action.
+
+After a reset command, a missing session signal or a missing acknowledgement
+leaves the outcome uncertain. The Supervisor sends no further command or
+prompt for that request. A new session needs its own restart decision.
 
 The restart hold for queued mail includes each `acknowledged` message that is
 not `processed`, because the successor assignment gets none of it. An ACK does

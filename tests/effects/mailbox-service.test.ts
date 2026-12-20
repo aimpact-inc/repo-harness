@@ -2056,14 +2056,21 @@ const bbsOther = { repository_id: '101', registration_id: 'registration-2' };
 const bbsSeat = { repository_id: '100', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'first' } as const;
 
 function bbsFixture() {
-  const fixture: { scope: MailboxBbsScope; scopes: number; reads: unknown[][] } = {
+  const fixture: { scope: MailboxBbsScope; scopes: number; probes: string[][]; reads: unknown[][] } = {
     scope: { authorizationRevision: 1, registered: [bbsRepo, bbsOther], observed: [bbsRepo] },
     scopes: 0,
+    probes: [],
     reads: [],
   };
   // The private port supplies opaque projected values. These probes record its exact arguments.
   const bbs: MailboxBbsPort = {
-    readScope() { fixture.scopes++; return fixture.scope; },
+    readScope(ids) {
+      fixture.scopes++;
+      const { authorizationRevision, registered, observed } = fixture.scope;
+      const selected = (row: typeof bbsRepo) => !ids || ids.includes(row.repository_id);
+      return { authorizationRevision, registered: registered.filter(selected), observed: observed.filter(selected) };
+    },
+    async verifyCheckouts(ids) { fixture.probes.push([...ids]); return ids; },
     context(id, since) {
       fixture.reads.push(['context', id, since]);
       return bbsContext(createBbsJournal(id, 'next'));
@@ -2170,6 +2177,7 @@ describe('mailbox BBS access', () => {
     const daemon = makeDaemon();
     const { socketPath } = daemon.paths;
     const { bbs, fixture } = bbsFixture();
+    const match = { op: 'bbs_match', tags: ['Board', 'exact-tag', '𐐀'.repeat(64)] };
     await withService(daemon, { bbs }, async () => {
       const supervisor = daemon.supervisorKey();
       const seat = await register(socketPath, supervisor, bbsSeat);
@@ -2183,8 +2191,10 @@ describe('mailbox BBS access', () => {
         { ...context, repository_id: '101' }, { ...context, since: 4 }, { ...context, since: '' },
         { ...context, since: 'a'.repeat(4097) }, { ...match, repository_id: '100' }, { ...match, body: 'message' },
         { ...match, path: '/private' }, { ...match, tags: [] }, { ...match, tags: ['free text'] }, { ...match, tags: [1] },
+        ...['a'.repeat(65), 'a'.repeat(128), 'reports/cli', ' padded'].map(tag => ({ ...match, tags: [tag] })),
       ]) expect(await rpc(socketPath, seat.key, request)).toMatchObject(invalid);
       expect(fixture.scopes).toBe(0);
+      expect(fixture.probes).toEqual([]);
       const connection = await connectedRpc(socketPath, seat.key);
       try {
         const page = { repository_id: '100', freshness: 'unknown', records: [], cursor: 'v1.100.next.0', more: false };
@@ -2202,7 +2212,66 @@ describe('mailbox BBS access', () => {
       await register(socketPath, supervisor, { ...bbsSeat, session_id: 'redispatched' });
       expect(await rpc(socketPath, seat.key, context)).toMatchObject(unbound);
       expect(fixture.reads).toEqual([['context', '100', undefined], ['context', '100', context.since], ['match', '100', match.tags]]);
+      expect(fixture.probes).toEqual([['100'], ['100'], ['100']]);
       expect((await rpcOk<DeliverySnapshot>(socketPath, supervisor, { op: 'read_delivery' })).wakes).toEqual([]);
+    });
+  });
+
+  test('an in-flight checkout read holds no sibling and cannot project after redispatch or grant revocation', async () => {
+    const daemon = makeDaemon();
+    const { socketPath } = daemon.paths;
+    const { bbs, fixture } = bbsFixture();
+    fixture.scope = { ...fixture.scope, observed: [bbsRepo, bbsOther] };
+    await withService(daemon, { bbs }, async () => {
+      const supervisor = daemon.supervisorKey();
+      const seat = await register(socketPath, supervisor, bbsSeat);
+      const other = await register(socketPath, supervisor, { ...bbsSeat, repository_id: '101' });
+      const desktop = await rpcOk<Grant>(socketPath, supervisor, grant);
+      const checkingSeat = Promise.withResolvers<void>();
+      const checkingHome = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      bbs.verifyCheckouts = async ids => {
+        if (ids.includes('100')) {
+          (ids.length === 1 ? checkingSeat : checkingHome).resolve();
+          await resume.promise;
+        }
+        return ids;
+      };
+      const page = rpc(socketPath, seat.key, context);
+      const summary = rpc(socketPath, desktop.key, home);
+      await Promise.all([checkingSeat.promise, checkingHome.promise]);
+      try {
+        await rpcOk(socketPath, other.key, match);
+        await register(socketPath, supervisor, { ...bbsSeat, session_id: 'replacement' });
+        await rpcOk(socketPath, desktop.key, revoke);
+      } finally { resume.resolve(); }
+      expect(await page).toEqual({ id: 1, ...unbound });
+      expect(await summary).toEqual({ id: 1, ...unbound });
+      expect(fixture.reads).toEqual([['match', '101', match.tags]]);
+    });
+  });
+
+  test('disconnect aborts the checkout probe and retires the interrupted Desktop grant', async () => {
+    const daemon = makeDaemon();
+    const { socketPath } = daemon.paths;
+    const { bbs, fixture } = bbsFixture();
+    await withService(daemon, { bbs }, async () => {
+      const desktop = await rpcOk<Grant>(socketPath, daemon.supervisorKey(), grant);
+      const checking = Promise.withResolvers<void>();
+      const cancelled = Promise.withResolvers<void>();
+      bbs.verifyCheckouts = async (_ids, signal) => {
+        checking.resolve();
+        await once(signal, 'abort');
+        cancelled.resolve();
+        return [];
+      };
+      const connection = await connectedRpc(socketPath, desktop.key);
+      const pending = connection.request(home).catch(() => null);
+      await checking.promise;
+      connection.close();
+      await Promise.all([pending, cancelled.promise]);
+      expect(await rpc(socketPath, desktop.key, home)).toMatchObject(unbound);
+      expect(fixture.reads).toEqual([]);
     });
   });
 

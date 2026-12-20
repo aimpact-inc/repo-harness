@@ -713,10 +713,17 @@ after the last delivered row of the consumed page. While `more=true`, run the
 next `--since <cursor>` page immediately. Retain a cursor in the handoff only
 after you consume its page. A cursor that expired, names another repository or
 names another epoch fails with `bbs_cursor_expired` or `bbs_cursor_invalid`;
-read a fresh page without `--since`.
+read a fresh page without `--since`. When the journal reaches its parent or
+row limit, it retires the oldest detached parents first. Retirement expires
+the old cursor. Only fresh schedules supply the next check time.
 
-`rh mail match` takes up to 32 explicit tags of 1–128 non-whitespace characters.
-It returns up to five issue suggestions with `judgment_required=true` and sends
+`rh mail match` takes 1–32 explicit tags. Do not include whitespace.
+After NFKC normalization and conversion to lowercase, each tag must contain
+1–64 Unicode code points. Start with a letter or number. The remaining
+characters can be letters, numbers, `.`, `_`, `+` or `-`. The CLI rejects
+invalid tags with `mail_request_invalid` before it contacts the service.
+
+`rh mail match` returns up to five issue suggestions with `judgment_required=true` and sends
 no mail. A suggestion identifies an issue only. Never infer authority, scope,
 owner approval or a mailbox destination from a match or tag. Both reads require
 the current bound orchestrator of the repository; a worker, another repository
@@ -807,6 +814,10 @@ exists, types no keys when a fact is held, and rechecks the same facts
 immediately before the first key. An orchestrator on Codex gets no automatic
 restart. After a restart, read the handoff, run `rh seats ack-reset
 <request-id>`, check git and gh, and continue.
+
+If the new session does not start or acknowledge the handoff, the Supervisor
+reports an uncertain result and stops. Check the seat before taking action.
+The Supervisor never repeats that request against the replacement session.
 
 These limits hold a restart:
 

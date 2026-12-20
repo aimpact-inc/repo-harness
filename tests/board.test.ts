@@ -6185,7 +6185,7 @@ test('Supervisor reports the actual auto-pilot deadline and retains stale rows o
           const card = cache.home([id]).repositories[0]!;
           expect(card).toMatchObject({
             freshness: reads === 1 ? 'fresh' : 'stale', open_issues: board.items.filter(item => item.state === 'open').length,
-            next_check_at: deliver ? new Date(due).toISOString() : null, unread: null, owner_waits: null,
+            next_check_at: deliver && reads === 1 ? new Date(due).toISOString() : null, unread: null, owner_waits: null,
           });
           if (reads === 1 && deliver) expect(ms).toBe(1234);
           if (reads > 1) client.abort();

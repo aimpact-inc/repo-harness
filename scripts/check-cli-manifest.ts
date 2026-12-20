@@ -16,6 +16,7 @@ import { undeclaredCommandPaths } from "../src/cli/installer/command-environment
 import { archctxRefusal } from "../src/core/architecture/projection";
 import { bbsContext, createBbsJournal, decodeBbsContext, decodeBbsMatch, formatBbsContext } from "../src/core/board/bbs";
 import { MAX_RECORDS, MAX_SUGGESTIONS, MAX_TAGS } from "../src/core/board/bbs/contract";
+import { MAX_TAG_LENGTH } from "../src/core/board/bbs/tags";
 import { isRecord } from "../src/core/evidence/is-record";
 import { buildProgram } from "../src/cli/index";
 
@@ -393,7 +394,9 @@ export function checkBbsCommands(root: Command): string[] {
     }
   }
   const matchEntry = commands.find(command => command.path.join(" ") === "mail match");
-  if (!matchEntry?.options.find(option => option.flags === "--tag <slug>")?.description.includes(`up to ${MAX_TAGS} tags`)) {
+  const tagHelp = matchEntry?.options.find(option => option.flags === "--tag <slug>")?.description;
+  if (!tagHelp?.includes(`up to ${MAX_TAGS} tags`) || !tagHelp.includes(`1–${MAX_TAG_LENGTH} Unicode code points`)
+    || !tagHelp.includes("NFKC")) {
     findings.push('invalid tag limit for "rh mail match"');
   }
   return findings;

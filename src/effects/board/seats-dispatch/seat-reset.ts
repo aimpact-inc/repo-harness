@@ -113,8 +113,8 @@ export interface SeatResetTarget {
 /**
  * The Supervisor as the caller of a reset. Only the daemon supplies it in process; no command maps to it. It has no
  * terminal, so it names the bound terminal and the settled turn of its decision, and `hc send` adds no envelope to its
- * text. `hc send` waits for a person's draft, which `hc keys` does not. It sends no peer message, it types each command
- * at most once, and it never blocks the event loop on `hc wait` or a send.
+ * text. `hc send` waits for a person's draft, which `hc keys` does not. It sends no peer message, it sends each command
+ * and the resume prompt at most once, and it never blocks the event loop on `hc wait` or a send.
  */
 export interface SupervisorResetCaller {
   readonly terminal: string;
@@ -160,10 +160,11 @@ const NOTICE_SETTLE_MS = 5_000;
  * by its seat labels. A failed handoff check asks for a rewrite, at most 3 times per request, and then tells the
  * requester to continue without a reset; the Supervisor gets the failure and sends nothing. A valid handoff resets the
  * seat (`/clear` for Claude, `/new` for Pi, relaunch for Antigravity); the resume prompt goes out only after the
- * new-session signal. A missing signal types the command again. A missing answer to the prompt sends it again. After 3
- * retries in total the requester starts again from its seat argv in the same terminal. Antigravity and a reset that
- * changes the model or effort relaunch directly. A runtime change relaunches only with destination startup evidence. A
- * null digest records a release under the same request claim.
+ * new-session signal. For the peer, a missing signal types the command again, a missing answer to the prompt sends it
+ * again, and after 3 retries in total the requester starts again from its seat argv in the same terminal. The Supervisor
+ * retries neither: the outcome is uncertain. Antigravity and a reset that changes the model or effort relaunch
+ * directly. A runtime change relaunches only with destination startup evidence. A null digest records a release under
+ * the same request claim.
  */
 export async function runSeatReset(path: string, sha256: string | null, options: SeatResetOptions): Promise<SeatResetResult> {
   const identity = handoffIdentity(path);
@@ -262,8 +263,7 @@ class SeatResetRun {
         if (existsSync(claim)) throw this.alreadyClaimed();
         this.prompt = seatResumePrompt(this.identity, this.request.requestedAt);
         this.checkHandoff(sha256);
-        const turn = await this.turnEnd();
-        return await this.resetAndResume(turn, sha256);
+        return await this.resetAndResume(this.turnEnd(), sha256);
       } catch (error) {
         // No later step of this run can confirm the relaunch. A cancelled or completed reservation does not change.
         this.reservation?.unconfirmed();
@@ -482,16 +482,13 @@ class SeatResetRun {
     throw this.refuse('requester_busy', this.keyOutcome, `${this.requester} did not end its turn in ${WAIT_SECONDS} s (${result.reason}).`);
   }
 
-  /** The Supervisor acts on the turn of its decision. After its first keys, it polls for the next settled turn. */
-  private async turnEnd(): Promise<HcWaitResult> {
+  /** The Supervisor acts only on the settled turn of its decision, before its first keys. */
+  private turnEnd(): HcWaitResult {
     const { supervisor } = this.options;
     if (!supervisor) return this.wait();
-    const terminal = await this.poll(() => {
-      const current = this.trackedRequester();
-      this.requesterCheckout ??= current.cwd ?? null;
-      return isSettled(current.status?.state) ? current : null;
-    }, this.attemptedKeys ? WAIT_SECONDS * 1000 : 0);
-    if (terminal === null || (!this.attemptedKeys && terminal.turn !== supervisor.turn)) {
+    const terminal = this.trackedRequester();
+    this.requesterCheckout ??= terminal.cwd ?? null;
+    if (!isSettled(terminal.status?.state) || terminal.turn !== supervisor.turn) {
       throw this.refuse('requester_busy', this.keyOutcome, `${this.requester} is not on a settled turn that the Supervisor checked.`);
     }
     return { ended: true, reason: 'status', turn: terminal.turn, status: terminal.status };
@@ -582,8 +579,8 @@ class SeatResetRun {
   }
 
   /**
-   * Types the reset command once. No signal after `/clear` or `/new` types it again. No answer sends the prompt again.
-   * After 3 retries the requester is relaunched.
+   * Types the reset command once. For the peer, no signal after `/clear` or `/new` types it again, no answer sends the
+   * prompt again, and after 3 retries the requester is relaunched. The Supervisor stops at the first of either.
    */
   private async resetAndResume(turn: HcWaitResult, sha256: string): Promise<Omit<SeatResetResult, 'logErrors'>> {
     const { host, transcriptPath } = this.request!;
@@ -600,10 +597,14 @@ class SeatResetRun {
       const failure = session === null ? 'no_signal' : await this.promptAnswered(session) ? null : 'no_evidence';
       if (failure === null) return this.done(session!, 'cleared');
       this.record('resume', failure);
-      // The sent command may still take effect, so the Supervisor leaves the fence and types nothing more.
-      if (failure === 'no_signal' && this.options.supervisor) throw new Error(`no new session followed ${seatResetCommand(host)}`);
+      // A sent command or prompt may still take effect, so the Supervisor leaves the fence and sends nothing more.
+      if (this.options.supervisor) {
+        throw this.refuse('resume_not_sent', 'uncertain', failure === 'no_signal'
+          ? `${this.requester} may have been reset: no new session followed ${seatResetCommand(host)}. The Supervisor sends nothing more. Check the seat.`
+          : `${this.requester} was reset, but its new session did not acknowledge the resume prompt. The Supervisor sends nothing more. Check the seat.`);
+      }
       if (failures > SEAT_RESET_RETRIES || this.count('resume') > SEAT_RESET_RETRIES) {
-        return this.relaunch(await this.turnEnd(), sha256, 'relaunched', session?.transcript_path ?? transcriptPath, target.runtime);
+        return this.relaunch(this.turnEnd(), sha256, 'relaunched', session?.transcript_path ?? transcriptPath, target.runtime);
       }
       if (failure === 'no_signal') {
         since = Date.now();
@@ -661,7 +662,8 @@ class SeatResetRun {
 
   private relaunchFailed(detail: string, beforeExit = true, crossRuntime = false): SeatResetError {
     let next = '';
-    if (!beforeExit) next = ` Start it from ${this.launchCommand()} and send: ${this.prompt}`;
+    if (detail === 'no_evidence' && this.options.supervisor) next = ' The new session started, but it did not acknowledge the resume prompt. The Supervisor sends nothing more. Check the seat.';
+    else if (!beforeExit) next = ` Start it from ${this.launchCommand()} and send: ${this.prompt}`;
     else if (this.attemptedKeys) next = ` Send the resume prompt by hand: ${this.prompt}`;
     else if (crossRuntime) next = ` Run ${this.launchCommand()} to get the configured runtime's launch command.`;
     this.record('relaunch_failed', detail);

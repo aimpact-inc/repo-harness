@@ -40,6 +40,7 @@ export interface SupervisorBoardOptions {
       slots: ExecutionSlotReader, observe: (entry: SupervisorParentObservation) => void, checkRestart: () => void): SupervisorWindow;
     createRestart?(input: {
       env: NodeJS.ProcessEnv; service: StartedMailboxService; readContext: BbsCache['context'];
+      verifyContext: (repositoryId: string) => Promise<boolean>;
     }): Promise<SupervisorRestart>;
   };
 }
@@ -81,8 +82,9 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
     const cache = service.bbsCache;
     const restart = await board.compose.createRestart?.({
       env: local, service,
+      verifyContext: repositoryId => service.verifyBbsContext(repositoryId, shutdown.signal),
       readContext(repositoryId, since) {
-        if (shutdown.signal.aborted || !cache || !activeScope(cache.readScope()).repositories.has(repositoryId)) {
+        if (shutdown.signal.aborted || !cache || !activeScope(cache.readScope([repositoryId])).repositories.has(repositoryId)) {
           throw new BbsCacheError('bbs_identity_unverified');
         }
         return cache.context(repositoryId, since);

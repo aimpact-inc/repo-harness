@@ -9,7 +9,7 @@ import { ORCHESTRATOR_THREAD_ID } from '../../src/core/board/mailbox';
 import type { MailboxHost } from '../../src/core/board/mailbox-wake';
 import type { ExecutionSlotReader } from '../../src/core/board/seats-dispatch/execution-slots';
 import {
-  decideOrchestratorRestart, type OrchestratorBinding, type OrchestratorInputCheck, type OrchestratorOwnerEvidence, type OrchestratorRestartInput,
+  decideOrchestratorRestart, type OrchestratorBinding, type OrchestratorInputCheck, type OrchestratorOwnerEvidence, type OrchestratorRestartHold, type OrchestratorRestartInput,
 } from '../../src/core/board/seats-dispatch/orchestrator-restart';
 import { missingHandoffSections, seatHandoffPath, seatHandoffTemplate, seatResetLogPath, seatResetRequestPath, seatResetTranscriptBytes, type InteractiveResetHost } from '../../src/core/board/seats-dispatch/seat-reset';
 import { DEFAULT_SEATS_CONFIG } from '../../src/core/board/seats-settings';
@@ -129,7 +129,7 @@ const FOREGROUND = { claude: 'claude', pi: 'pi', antigravity: 'agy' } as const;
  * A disposable home, a real mailbox store and a fake `hc`. The fake agent records its new session and its
  * acknowledgement with the product writers, as the SessionStart hook and `rh seats ack-reset` do.
  */
-function seat(host: InteractiveResetHost, transcriptBytes: number) {
+function seat(host: InteractiveResetHost, transcriptBytes: number, launchModel: string | null = null) {
   const home = tmpWorkspace('orchestrator-restart');
   const repositoryId = 910_000_000 + Math.floor(Math.random() * 80_000_000);
   const identity = { seat: 'orchestrator' as const, repository: String(repositoryId) };
@@ -143,7 +143,7 @@ function seat(host: InteractiveResetHost, transcriptBytes: number) {
   const statePath = join(home, 'state.json');
   const readState = () => JSON.parse(readFileSync(statePath, 'utf8'));
   const state = (patch: Record<string, unknown>) => writeFileSync(statePath, JSON.stringify({ ...(existsSync(statePath) ? readState() : {}), ...patch }));
-  state({ turn: 3, status: 'idle', status_ms: Date.now() - 30_000, agent: FOREGROUND[host], signal: true, terminals: ['t5'] });
+  state({ turn: 3, status: 'idle', status_ms: Date.now() - 30_000, agent: FOREGROUND[host], signal: true, ack: true, terminals: ['t5'] });
   const keysPath = join(home, 'keys.log');
   writeFileSync(join(home, 'hc'), `#!${process.execPath}
 const fs = require('node:fs');
@@ -163,6 +163,7 @@ const start = async source => {
   recordSeatResetSessionStarted(identity, session, new Date());
 };
 const ack = async () => {
+  if (!st.ack) return;
   const { ackSeatReset, readRequest } = await reset();
   ackSeatReset(readRequest(identity).requestedAt, env);
 };
@@ -198,7 +199,7 @@ else if (cmd === 'send') {
   mkdirSync(dirname(transcript), { recursive: true });
   writeFileSync(transcript, '');
   truncateSync(transcript, transcriptBytes);
-  recordSeatSession(identity, { sessionId: 's1', transcriptPath: transcript, source: 'startup', host, model: null, effort: null }, new Date(Date.now() - 3_600_000));
+  recordSeatSession(identity, { sessionId: 's1', transcriptPath: transcript, source: 'startup', host, model: launchModel, effort: null }, new Date(Date.now() - 3_600_000));
   const assignmentId = randomUUID();
   store.registerAssignment({ repository_id: identity.repository, thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', assignment_id: assignmentId,
     session_id: 's1', host: host as MailboxHost, native_session_id: null, hc_address: 't5', created_at: new Date().toISOString() }, `digest-${assignmentId}`);
@@ -519,16 +520,42 @@ describe('orchestrator restart runner', () => {
     expect(await restart.check(fixture.repositoryId)).toEqual({ status: 'held', reason: 'supervisor_in_terminal' });
   });
 
-  test('a command without a new session is an unknown outcome that no later check retries', async () => {
-    const fixture = seat('claude', 32 * MIB);
+  const SCRIPT = expect.stringMatching(/^sh \/tmp\/repo-harness-seats\//u);
+  test.each([
+    ['claude', 'no_signal', 'in place', ['idle /clear']],
+    ['pi', 'no_signal', 'in place', ['idle /new']],
+    ['claude', 'no_evidence', 'in place', ['idle /clear', 'prompt']],
+    ['pi', 'no_evidence', 'in place', ['idle /new', 'prompt']],
+    ['claude', 'no_evidence', 'by relaunch', ['idle /exit', SCRIPT, 'prompt']],
+    ['pi', 'no_evidence', 'by relaunch', ['idle /quit', SCRIPT, 'prompt']],
+  ] as const)('%s with %s after a reset %s is an unknown outcome that no later check retries', async (host, failure, way, keys) => {
+    const relaunch = way === 'by relaunch';
+    const fixture = seat(host, 32 * MIB, relaunch ? 'old-model' : null);
     fixture.stopRequest(own);
-    fixture.state({ signal: false });
-    const restart = createOrchestratorRestart(fixture.ports);
-    expect(await restart.check(fixture.repositoryId)).toMatchObject({ status: 'failed', outcome: 'uncertain' });
-    const typed = fixture.keys();
-    expect(typed).toEqual(['idle /clear']);
-    expect(await restart.check(fixture.repositoryId)).toEqual({ status: 'held', reason: 'reset_outcome_unknown' });
-    expect(fixture.keys()).toEqual(typed);
+    fixture.state(failure === 'no_signal' ? { signal: false } : { ack: false });
+    const ports: OrchestratorRestartPorts = relaunch
+      ? { ...fixture.ports, resolveLaunch: () => ({ runtime: host, model: async () => ({ model: 'new-model', effort: null, modeKnown: true }) }) }
+      : fixture.ports;
+    const restart = createOrchestratorRestart(ports);
+    const result = await restart.check(fixture.repositoryId);
+    expect(fixture.keys()).toEqual([...keys]);
+    expect(result).toMatchObject({ status: 'failed', code: 'resume_not_sent', outcome: 'uncertain' });
+    const log = readFileSync(seatResetLogPath(fixture.identity), 'utf8');
+    expect(log.trim().split('\n').map(line => JSON.parse(line)).filter(entry => entry.detail === failure).map(entry => entry.kind)).toEqual([relaunch ? 'relaunch_failed' : 'resume']);
+    expect(fixture.claims()).toHaveLength(1);
+    expect(fixture.store.isRelaunchReserved(fixture.bound.assignment_id)).toBe(relaunch);
+
+    // Neither this Supervisor nor its successor acts on the old decision, before or after the new session binds.
+    const checks = async () => [await restart.check(fixture.repositoryId), await createOrchestratorRestart(ports).check(fixture.repositoryId)];
+    const held = (reason: OrchestratorRestartHold) => Array(2).fill({ status: 'held', reason });
+    expect(await checks()).toEqual(held(failure === 'no_signal' ? 'reset_outcome_unknown' : 'session_mismatch'));
+    if (failure === 'no_evidence') {
+      fixture.store.bindSession(fixture.bound.assignment_id, 's2');
+      expect(await checks()).toEqual(held('below_watermark'));
+    }
+    expect(fixture.keys()).toEqual([...keys]);
+    expect(fixture.claims()).toHaveLength(1);
+    expect(readFileSync(seatResetLogPath(fixture.identity), 'utf8')).toBe(log);
   });
 
   test('close stops a check before its first key', async () => {
@@ -579,6 +606,7 @@ describe('orchestrator restart of the Supervisor', () => {
     const view = journal([{ ...local, repository_id: identity.repository } as BbsRowV1, { ...watch(10), repository_id: identity.repository } as BbsRowV1], { repository_id: identity.repository });
     const restart = createSupervisorRestart({
       env, service: { readOrchestratorBinding: ports.readBinding, readExecutionSlots: ports.executionSlots, reserveOrchestratorRelaunch: ports.reserveRelaunch },
+      verifyContext: async id => id === identity.repository,
       readContext: (_id, since) => bbsContext(view, since),
     });
     expect(await restart.check(repositoryId)).toEqual({ status: 'held', reason: 'owner_evidence_unknown' });
