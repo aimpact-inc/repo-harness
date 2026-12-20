@@ -632,11 +632,15 @@ message returns `mail_state_transition_refused`. With `--json`, the success
 envelope is `{ok:true,result:{message_id,state:"processed"}}`, with only those
 two fields in `result`. The command is not an approval, an acceptance, an
 action replay or a slot release. An ACK alone still holds the restart as queued
-mail. Neither ACK nor processed releases the execution slot. The Supervisor
-releases it only after a confirmed turn end. The current execution-slot lease
-outlives both ACK and `processed`. After an uncertain outcome, run `rh mail read
-<message-id>` to inspect the state before any retry, and never replay an
-uncertain action. An ACK or a slot release is not a substitute for `processed`.
+mail. Neither ACK nor processed releases the execution slot or exercises release
+authority. The Supervisor releases a slot only after a confirmed turn end for a
+delivered wake. The current execution-slot lease outlives both ACK and
+`processed`. `rh mail read <message-id>` serves only the bound recipient
+assignment; a sender cannot query a sent message with it, even with the ID.
+After an uncertain ACK or `processed` outcome, the bound recipient orchestrator
+can run `rh mail read <message-id>` to inspect the state before any retry, and
+must not repeat the underlying work. Never replay an uncertain action. An ACK
+or a slot release is not a substitute for `processed`.
 
 Mail binding is per assignment generation. After a redispatch, the replaced
 assignment and its key are revoked and its queued mail becomes `superseded`. An
@@ -656,9 +660,13 @@ a send decides the retry:
 - `mailbox_daemon_unavailable`: the client did not reach the service, so nothing
   is stored. Send the same message with the same ID after the service runs.
 - `mailbox_client_timeout` or `mailbox_client_failed`: the outcome is unknown.
-  The message can be stored. Do not send it again, and do not send it under a
-  new ID. Report the unknown outcome. To check handling later, use
-  `rh mail read <message-id>`.
+  The message can be stored. Keep the explicit message ID and error evidence.
+  Do not send it again, and do not send it under a new ID. Report the unknown
+  outcome for reconciliation and do not replay the uncertain action. The sender
+  cannot query a sent message with `rh mail read`, even with the ID, because
+  read is recipient only. The bound recipient orchestrator can use
+  `rh mail read <message-id>` to verify uncertain ACK or `processed` and must
+  not repeat the underlying work.
 - `mail_caller_unbound`: the key of the sender is absent or revoked. A retry with
   that key cannot succeed.
 
@@ -676,9 +684,9 @@ The Supervisor and the current orchestrator of a repository can request
 `list_execution_slots` for that repository. The service refuses workers and
 requests for another repository. The result carries lease metadata only, with
 no message body or key, and no caller can release a seat slot through it. A
-seat slot stays busy until the Supervisor confirms the matching turn ended. A
-stale lease from an earlier session or assignment keeps its terminal busy until
-release. Closeout and reap keep a seat with a held or unknown slot. Seat reset
+seat slot stays busy until the Supervisor confirms the matching turn ended for
+a delivered wake. A stale lease from an earlier session or assignment keeps its
+terminal busy until release. Closeout and reap keep a seat with a held or unknown slot. Seat reset
 refuses that requester when its slot is held or unknown. If the lease read
 fails, the board marks the slot `unknown` and keeps the seat. Unknown is not
 free.
@@ -791,8 +799,9 @@ These limits hold a restart:
   against authoritative state, and only then explicitly runs `rh mail processed
   <message-id>`. It never auto-marks a message to force a restart. ACK-only
   remains held, and the current execution-slot lease outlives both ACK and
-  `processed`. Neither ACK nor processed releases the execution slot. The
-  Supervisor releases it only after a confirmed turn end.
+  `processed`. Neither ACK nor processed releases the execution slot or
+  exercises release authority. The Supervisor releases a slot only after a
+  confirmed turn end for a delivered wake.
 
 A relaunch registers a new mailbox assignment, which gets none of the old mail.
 In the same step as the exit command, the Supervisor reserves the relaunch. From

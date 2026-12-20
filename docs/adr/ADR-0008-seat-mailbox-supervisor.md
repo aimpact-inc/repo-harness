@@ -102,8 +102,9 @@ a Desktop grant. It uses request IDs only to locate the requested records. It
 checks the caller's binding and assignment generation against current state
 before reading or writing. An absent or revoked binding returns
 `mail_caller_unbound`. A bound caller asking for another assignment's messages
-returns `mail_scope_denied`. For a receipt on one message, check the stored
-recipient assignment.
+returns `mail_scope_denied`. For a read, acknowledgement or receipt on one
+message, check the stored recipient assignment. A sender cannot read its sent
+message, even with the ID.
 
 A connection proves its binding with a binding key. The Supervisor makes one
 random 256-bit key for each seat binding or Desktop grant, returns it one time
@@ -140,13 +141,17 @@ assignment, returns `mail_caller_unbound`. Other states return
 `result`. The operation grants no approval, acceptance, action replay or slot
 release, and gives no other right. ACK alone does not mark a message processed,
 and the Supervisor never marks it automatically. Neither ACK nor processed
-releases the execution slot. The Supervisor releases it only after a confirmed
-turn end.
+releases the execution slot or exercises release authority. The Supervisor
+releases a slot only after a confirmed turn end for a delivered wake. After an
+uncertain ACK or `processed` outcome, the bound recipient orchestrator can use
+`rh mail read <message-id>` to verify the state and must not repeat the
+underlying work.
 
 `list_execution_slots` is limited to the Supervisor and the current orchestrator
 of its own repository. The service refuses a worker and a request for another
 repository. The response carries lease metadata only, with no message body or
-key, and cannot release a slot. Release requires confirmed turn-end evidence.
+key, and cannot release a slot. Release requires confirmed turn-end evidence for
+a delivered wake.
 Board notices for orchestrator and worker assignments use the in-process
 `send_notice` operation. No socket request maps to it. A notice to a verified
 advisor uses its existing advisor control path after a fresh seat read confirms
@@ -190,9 +195,10 @@ its `rh doctor` warning for repeated `advisor_in_reset`, `advisor_busy` and
 Acquire and persist an execution-slot lease before sending a wake. Tie it to
 the wake, assignment and session. Each seat session holds at most one slot, and
 two seat sessions hold their slots independently. ACK stops redelivery of the
-message. The slot stays busy until the Supervisor confirms the matching turn ended.
-A stale lease from an earlier session or assignment keeps its terminal busy
-until release. Closeout and reap keep a seat with a held or unknown slot. Seat
+message. The slot stays busy until the Supervisor confirms the matching turn
+ended for a delivered wake. Receipt and completion exercise no release
+authority. A stale lease from an earlier session or assignment keeps its
+terminal busy until release. Closeout and reap keep a seat with a held or unknown slot. Seat
 reset refuses that requester when its slot is held or unknown. If the lease read
 fails, the slot is `unknown`, and unknown is not free. A redispatch, an
 in-place session change or a restart leaves that lease in place until it is
@@ -272,7 +278,8 @@ confirmation starts no automatic action.
 The restart hold for queued mail includes each `acknowledged` message that is
 not `processed`, because the successor assignment gets none of it. An ACK does
 not release the restart. The current execution-slot lease outlives both ACK and
-`processed`.
+`processed`. The Supervisor releases a slot only after a confirmed turn end for
+a delivered wake; ACK and `processed` exercise no release authority.
 
 A relaunch replaces the mailbox assignment. The Supervisor reserves it as the
 business action `relaunch:<assignment_id>` in the same synchronous step as the
@@ -287,9 +294,13 @@ The sender retries only a proved non-admission. It keeps the refusal evidence
 and sends the same logical message with the same explicit message ID after the
 successor registers, and the service resolves the recipient to the current
 assignment. A `mail_recipient_relaunching` refusal stores no content. A client
-timeout or an unconfirmed failure is an unknown outcome, so the sender does not
-send the message again and does not replay an uncertain action. To check a
-message state after an uncertain outcome, use `rh mail read <message-id>`.
+timeout or an unconfirmed failure is an unknown outcome, so the sender keeps
+the explicit message ID and error evidence, reports the unknown outcome for
+reconciliation, does not send the message again and does not replay an
+uncertain action. `rh mail read <message-id>` is recipient only: a sender cannot
+query a sent message with it, even with the ID. The bound recipient orchestrator
+can use `rh mail read <message-id>` to verify an uncertain ACK or completion and
+must not repeat the underlying work.
 
 The advisor keeps its peer handoff self-recovery; the orchestrator requests no
 peer reset. `rh seats handoff` on the orchestrator records a request and prints

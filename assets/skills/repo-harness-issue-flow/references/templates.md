@@ -433,7 +433,7 @@ Report: rh mail send --repository-id <repository_id> --role orchestrator --purpo
 Authority: implement, push the PR branch as soon as checks pass, open the PR, run your own fix rounds. No merge, no deletion outside the issue, no credentials.
 ```
 
-Choose `Report:` `--message-id <id>` before the first send and keep it. A `mail_recipient_relaunching` refusal stores no content. Keep the error and retry only that proved non-admission with the same ID, never an uncertain action. A timeout or unconfirmed failure can have stored the message. Check `rh mail read`, do not resend it under a new ID, and do not replay the action. A native `codex` worker reports only its local result's relative path and SHA-256 digest.
+Choose `Report:` `--message-id <id>` before the first send and keep it. A `mail_recipient_relaunching` refusal stores no content. Keep the error and retry only that proved non-admission with the same ID, never an uncertain action. A timeout or unconfirmed failure can have stored the message: keep the explicit ID and error evidence, report the unknown outcome for reconciliation, do not resend it (also not under a new ID), and do not replay the action. A sender cannot query a sent message with `rh mail read`, even with the ID, because read is recipient only. The bound recipient orchestrator can use `rh mail read <message-id>` to verify uncertain ACK or `processed` and must not repeat the underlying work. A native `codex` worker reports only its local result's relative path and SHA-256 digest.
 
 Optional concise reminder when not in the issue:
 
