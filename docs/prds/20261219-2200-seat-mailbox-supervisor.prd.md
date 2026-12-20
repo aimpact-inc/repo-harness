@@ -193,7 +193,7 @@ The Supervisor is a plain program with no model. It comes from the existing watc
 - **Gatekeeper.** A one-shot gatekeeper from a different family signs the rule (7) cosign. It uses existing evidence and does not run tests again.
 - **Own receipt.** A review receipt FAIL needs a P0 or P1 code finding (`src/core/review/review-publish.ts`), so it cannot hold "decision rejected". Cosign uses its own receipt. The signature binds the decision text, scope, evidence and head. Any change voids it. A cosign does not replace a required independent High review.
 - **Combined with code review.** Only when both family rules hold (review differs from the worker, cosign differs from the orchestrator) and the review has not started, one session does both and writes two results. If the review already runs, start a separate gatekeeper.
-- **Standalone issue intake.** Move the full rule set of `src/effects/board/attention-inbox/advisor-timer-intake.ts` into the Supervisor or a shared board rule: the author has write permission; every label setter has write permission; a cloud origin needs `rh:run-local`; an unknown permission excludes the issue; blockers, existing PR, claim and hold checks apply. The repository is public, so these checks live in code.
+- **Standalone issue intake.** Move the full rule set of `src/effects/board/seats-dispatch/standalone-intake.ts` into the Supervisor or a shared board rule: the author has write permission; every label setter has write permission; a cloud origin needs `rh:run-local`; an unknown permission excludes the issue; blockers, existing PR, claim and hold checks apply. The repository is public, so these checks live in code.
 
 ## OAR: removed (#4359)
 
