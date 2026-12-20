@@ -606,6 +606,7 @@ describe('orchestrator restart of the Supervisor', () => {
     const view = journal([{ ...local, repository_id: identity.repository } as BbsRowV1, { ...watch(10), repository_id: identity.repository } as BbsRowV1], { repository_id: identity.repository });
     const restart = createSupervisorRestart({
       env, service: { readOrchestratorBinding: ports.readBinding, readExecutionSlots: ports.executionSlots, reserveOrchestratorRelaunch: ports.reserveRelaunch },
+      verifyContext: async id => id === identity.repository,
       readContext: (_id, since) => bbsContext(view, since),
     });
     expect(await restart.check(repositoryId)).toEqual({ status: 'held', reason: 'owner_evidence_unknown' });

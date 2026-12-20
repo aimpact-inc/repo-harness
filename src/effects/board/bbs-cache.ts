@@ -148,8 +148,19 @@ export function openBbsCache(input: {
   let rows = loadRows(path);
   /** Identities that this process verified. One registration names one GitHub repository. */
   const admitted = new Map<string, Identity>();
+  // Each admission owns its identity object. A late detach cannot remove a successor for the same parent.
+  const observers = new Map<Identity, number>();
   const snapshot = () => readRepoHarnessRegistryStrictSnapshot({ env });
   const probe = createConcurrencyLimiter(4);
+
+  function activeParents(identity: Identity): Set<number> {
+    const parents = new Set<number>();
+    for (const [other, parent] of observers) {
+      if (other.repository_id === identity.repository_id && other.registration_id === identity.registration_id
+        && other.checkout === identity.checkout) parents.add(parent);
+    }
+    return parents;
+  }
 
   function setStale(identity: Identity, parent: number): void {
     const row = rows.get(identity.repository_id);
@@ -212,7 +223,8 @@ export function openBbsCache(input: {
     const prior = rows.get(repository_id);
     // A new registration starts a new epoch, so a cursor or a row of the old one cannot continue.
     const base = prior?.registration_id === registration_id ? prior.journal : createBbsJournal(repository_id, randomUUID());
-    const journal = decodeBbsJournal(JSON.parse(JSON.stringify(observeBbs(base, observation))), repository_id);
+    const projected = observeBbs(base, observation, { activeParents: activeParents(identity), epoch: randomUUID() });
+    const journal = decodeBbsJournal(JSON.parse(JSON.stringify(projected)), repository_id);
     const registered = new Set(registry.repos.map(repo => repo.id));
     const next = new Map([...rows].filter(([, row]) =>
       registered.has(row.operator_repository_id) && row.operator_repository_id !== operator_repository_id));
@@ -244,7 +256,7 @@ export function openBbsCache(input: {
         && other.checkout !== checkout) revoke(other);
     }
     admitted.set(identity.repository_id, identity);
-    let detached = false;
+    observers.set(identity, scope.parent);
 
     return {
       repository_id: identity.repository_id,
@@ -252,7 +264,7 @@ export function openBbsCache(input: {
       async publish(observation) {
         try {
           const verified = await verify(identity, signal);
-          if (detached) throw new BbsCacheError('bbs_detached');
+          if (!observers.has(identity)) throw new BbsCacheError('bbs_detached');
           if (!verified) {
             revoke(identity);
             throw new BbsCacheError('bbs_identity_unverified');
@@ -261,17 +273,16 @@ export function openBbsCache(input: {
             || observation.parent !== scope.parent) throw new BbsError('bbs_invalid');
           commit(identity, observation);
         } catch (error) {
-          if (!detached) setStale(identity, scope.parent);
+          if (observers.has(identity)) setStale(identity, scope.parent);
           throw error;
         }
       },
       markStale() {
-        if (!detached) setStale(identity, scope.parent);
+        if (observers.has(identity)) setStale(identity, scope.parent);
       },
       detach() {
-        if (detached) return;
-        detached = true;
-        setStale(identity, scope.parent);
+        if (!observers.delete(identity)) return;
+        if (!activeParents(identity).has(scope.parent)) setStale(identity, scope.parent);
       },
     };
   }

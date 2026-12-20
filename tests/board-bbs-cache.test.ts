@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rename
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BOARD_KIND, BOARD_PROTOCOL, type BoardItemV1, type BoardV1 } from '../src/core/board/board-contract';
-import type { BbsObservationV1 } from '../src/core/board/bbs';
+import { observeBbs, type BbsObservationV1 } from '../src/core/board/bbs';
+import { MAX_PARENTS } from '../src/core/board/bbs/contract';
 import { ORCHESTRATOR_THREAD_ID } from '../src/core/board/mailbox';
 import { openBbsCache, type BbsCache, type BbsObserver } from '../src/effects/board/bbs-cache';
 import { mailboxClientRequestAsync } from '../src/effects/board/mailbox-client';
@@ -170,6 +171,34 @@ test('a restart keeps the cursor and returns the exact tail after one more event
   expect(seqs(tail.records)).toEqual([20, 21, 22, 23, 24, 25, 26]);
   expect(tail).toMatchObject({ freshness: 'fresh', more: false });
   expect(second.match('101', [privateText]).suggestions).toEqual([{ parent: PARENT, issue: 1, matches: 1 }]);
+});
+
+test('a restored full journal protects the attached observer when an earlier handle detaches', async () => {
+  const f = fixture();
+  const repoRoot = f.checkout('one');
+  const first = await admit(f.open(), repoRoot);
+  const sample = observation(first, 1);
+  const view = (parent: number) => ({ ...sample, parent, board: { ...sample.board!, parent: issue(parent) } });
+  await first.publish(sample);
+  const saved = JSON.parse(readFileSync(f.file, 'utf8'));
+  const row = saved.repositories[0];
+  for (const offset of numbers(MAX_PARENTS - 1)) row.journal = observeBbs(row.journal, view(PARENT + offset));
+  writeFileSync(f.file, JSON.stringify(saved));
+
+  const cache = f.open();
+  const earlier = await admit(cache, repoRoot);
+  const current = await admit(cache, repoRoot);
+  earlier.detach();
+  const next = PARENT + MAX_PARENTS;
+  const incoming = await cache.admit({ repositoryId: 101, repoRoot, parent: next }, signal);
+  const { cursor } = cache.context('101');
+  await incoming.publish(view(next));
+  expect(cache.home(['101']).repositories[0]!.parents.map(p => p.parent))
+    .toEqual([PARENT, ...numbers(MAX_PARENTS).slice(1).map(offset => PARENT + offset)]);
+  expect(() => cache.context('101', cursor)).toThrow('bbs_cursor_expired');
+  await current.publish(sample);
+  current.detach();
+  incoming.detach();
 });
 
 test('a refused observation or a failed write keeps the last valid rows and marks them stale', async () => {

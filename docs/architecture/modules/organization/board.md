@@ -199,8 +199,11 @@ sources. These rules hold:
    view has one strict decoder, which the CLI and the Operator use.
 2. **One store.** `src/effects/board/bbs-cache.ts#openBbsCache` writes
    `bbs.json` only while the process owns the daemon lock. Restored rows are
-   stale. Access needs a current registration and a verified checkout. A new
-   registration starts a new epoch, so an old cursor expires.
+   stale. A scoped read rechecks the registration and checkout remotes.
+   Only fresh parents contribute a deadline. At the parent or row limit,
+   the journal retires the oldest detached parents first. It never retires
+   an attached parent. Retirement and a new registration both start a new
+   epoch, so an old cursor expires.
 3. **Bounded context.** `rh board context` returns at most 19 records and one line
    with an opaque cursor, so a page has at most 20 lines. `--since` continues from
    that cursor. An expired cursor is an error; the reader starts again with a

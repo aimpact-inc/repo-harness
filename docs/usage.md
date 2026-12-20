@@ -713,7 +713,9 @@ after the last delivered row of the consumed page. While `more=true`, run the
 next `--since <cursor>` page immediately. Retain a cursor in the handoff only
 after you consume its page. A cursor that expired, names another repository or
 names another epoch fails with `bbs_cursor_expired` or `bbs_cursor_invalid`;
-read a fresh page without `--since`.
+read a fresh page without `--since`. When the journal reaches its parent or
+row limit, it retires the oldest detached parents first. Retirement expires
+the old cursor. Only fresh schedules supply the next check time.
 
 `rh mail match` takes 1–32 explicit tags. Do not include whitespace.
 After NFKC normalization and conversion to lowercase, each tag must contain
@@ -782,6 +784,10 @@ exists, types no keys when a fact is held, and rechecks the same facts
 immediately before the first key. An orchestrator on Codex gets no automatic
 restart. After a restart, read the handoff, run `rh seats ack-reset
 <request-id>`, check git and gh, and continue.
+
+If the new session does not start or acknowledge the handoff, the Supervisor
+reports an uncertain result and stops. Check the seat before taking action.
+The Supervisor never repeats that request against the replacement session.
 
 These limits hold a restart:
 
