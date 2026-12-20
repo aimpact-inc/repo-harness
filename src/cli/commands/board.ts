@@ -9,7 +9,8 @@ import { startAdvisorTimer } from '../../effects/board/attention-inbox/advisor-t
 import { ingestAdvisorTimerBotEvent } from '../../effects/board/attention-inbox/advisor-timer-events';
 import { ADVISOR_TIMER_START_TIMEOUT_MS, AdvisorTimerError } from '../../effects/board/attention-inbox/advisor-timer-shared';
 import { AttentionWatchError, startAttentionWatch } from '../../effects/board/attention-inbox/attention-watch';
-import { assertAttentionCaller, assertSupervisorLauncher, supervisorEnvironment } from '../../effects/board/supervisor-watch';
+import { assertSupervisorLauncher, SUPERVISOR_BUN_FLAGS, SupervisorStartError } from '../../effects/board/supervisor-start';
+import { assertAttentionCaller, selectSupervisorWatch, supervisorEnvironment } from '../../effects/board/supervisor-watch';
 import { evaluateBoardAttention, renderAttentionText } from '../../core/board/attention';
 import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1 } from '../../core/board/attention-inbox/attention-delivery';
 import type { BoardHostPortsV1, BoardReapHostPortsV1 } from '../../core/board/board-contract';
@@ -83,7 +84,7 @@ function guarded<T extends BoardOptions>(action: (options: T) => void | Promise<
     try {
       await action(options);
     } catch (error) {
-      if (!(error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof AttentionWatchError || error instanceof AdvisorTimerError || error instanceof AutopilotError)) throw error;
+      if (!(error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof AttentionWatchError || error instanceof AdvisorTimerError || error instanceof AutopilotError || error instanceof SupervisorStartError)) throw error;
       process.stderr.write(`${JSON.stringify({ ok: false, error: error.name, message: error.message })}\n`);
       process.exitCode = 1;
     }
@@ -139,11 +140,12 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
         assertBoardWriteSeat(process.env, 'board attention start');
         const options = command.optsWithGlobals<AttentionOptions>();
         const parent = parentNumber(options);
-        const repo_root = process.cwd();
-        const repository_id = readRepositoryId({ repo_root, env: supervisorEnvironment(process.env) });
+        const { repositoryId: repository_id, repoRoot: repo_root } = await selectSupervisorWatch({
+          parent, repo_root: process.cwd(), deliver: true, review: options.review === true,
+        }, supervisorEnvironment(process.env), new AbortController().signal);
         await assertAttentionCaller(process.env, repository_id);
         const result = startAttentionWatch({
-          parent, repository_id, repo_root, cli: [process.execPath, '--no-env-file', `--config=${devNull}`, CLI_ENTRY],
+          parent, repository_id, repo_root, cli: [process.execPath, ...SUPERVISOR_BUN_FLAGS, CLI_ENTRY],
           host: attentionHost, review: options.review,
         });
         process.stdout.write(`${result.started ? 'Started' : 'Already live:'} the attention watcher of #${parent} in hc terminal ${result.address}.\n`);

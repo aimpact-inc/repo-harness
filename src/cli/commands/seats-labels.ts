@@ -7,16 +7,19 @@ import { ORCHESTRATOR_THREAD_ID, type MailboxSeatRole } from '../../core/board/m
 import { shellQuote } from '../../core/shell-quote';
 import { SEAT_MAILBOX_KEY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { githubRemoteRepository } from '../../core/board/source';
+import { SECRET_DENYLIST_ENV_KEYS } from '../../core/evidence/redaction';
 import { resolveGitCommonDirectory } from '../../effects/git/common-directory';
 import { gitExecFileSync } from '../../effects/git/runner';
 import { AGY_REVIEW_BINDING_ENV, AGY_REVIEW_LAUNCH_ENV, type AgyReviewBinding } from '../../effects/board/agy-review-session';
 import { canonicalRepoPath, readRepoHarnessRegistryStrictSnapshot, repoCheckoutProbeEnv } from '../../effects/repo-registry';
-import { mailboxClientRequest } from '../../effects/board/mailbox-client';
-import { SupervisorStartError, readSupervisorKey } from '../../effects/board/supervisor-start';
+import { mailboxClientRequestAsync } from '../../effects/board/mailbox-client';
+import { SUPERVISOR_BUN_FLAGS, SupervisorStartError, readSupervisorKey } from '../../effects/board/supervisor-start';
 import { hcLabel } from '../../effects/terminal/herdr-core';
 import { RH_LABEL, type HcLabels } from '../../effects/terminal/herdr-labels';
 
 const CLI_ENTRY = fileURLToPath(new URL('../index.ts', import.meta.url));
+const LABEL_HELPER_SECRETS = [...SECRET_DENYLIST_ENV_KEYS, 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN',
+  'ANTHROPIC_AUTH_TOKEN', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'SSH_AGENT_PID'];
 
 /** The pinned runtime and CLI entry that the launch wrapper and the mailbox MCP server of a seat run. */
 export function seatCliArgv(): readonly string[] {
@@ -155,7 +158,9 @@ export function selfLabelingArgv(seat: LaunchSeatId, input: SeatLabelInput, agen
     (pathOrder.get(resolve(left)) ?? Number.MAX_SAFE_INTEGER) - (pathOrder.get(resolve(right)) ?? Number.MAX_SAFE_INTEGER),
   );
   const pathSetup = 'export PATH="${PATH:+$PATH:}${2:+$2:}${0%/*}"';
-  const label = (extra: string) => `"$0" "$1" seats label ${[seat, ...flags, ...(extra === '' ? [] : [extra]), '--mailbox-binding'].join(' ')}`;
+  // Only the label subprocess drops host authentication. The final agent keeps its login environment.
+  const helper = `/usr/bin/env ${LABEL_HELPER_SECRETS.map(name => `-u ${name}`).join(' ')} "$0" ${SUPERVISOR_BUN_FLAGS.map(shellQuote).join(' ')} "$1"`;
+  const label = (extra: string) => `${helper} seats label ${[seat, ...flags, ...(extra === '' ? [] : [extra]), '--mailbox-binding'].join(' ')}`;
   const args = [...seatCliArgv(), toolDirs.join(delimiter)];
   const unsetKey = `unset ${SEAT_MAILBOX_KEY_ENV} _RH_KEY`;
   const exportKey = `if [ -n "$_RH_KEY" ]; then export ${SEAT_MAILBOX_KEY_ENV}="$_RH_KEY"; fi`;
@@ -170,11 +175,6 @@ export function selfLabelingArgv(seat: LaunchSeatId, input: SeatLabelInput, agen
     ? `${refuse}${pathSetup}; ${unsetKey}; _RH_KEY=$(${label('')}) || exit $?; ${exportKey}; shift 2 && exec "$@"`
     : `${refuse}${pathSetup}; ${unsetKey}; _RH_KEY=$(${label('--owner-exception "$3"')}) || exit $?; ${exportKey}; shift 3 && exec "$@"`;
   return ['/bin/sh', '-c', command, ...args, ...(input.ownerException === undefined ? [] : [input.ownerException]), ...agent];
-}
-
-export interface SeatLabelResult {
-  readonly mailboxKey: string | null;
-  readonly notices: readonly string[];
 }
 
 function launchMailboxRole(seat: LaunchSeatId): MailboxSeatRole | null {
@@ -203,7 +203,7 @@ export function launchMailboxAddress(seat: LaunchSeatId, input: SeatLabelInput):
 }
 
 /** The wrapper runs this in the pane, outside the seat sandbox, so it requires the service and never starts it. */
-function registerLaunchMailboxBinding(seat: LaunchSeatId, input: SeatLabelInput, env: NodeJS.ProcessEnv): string | null {
+async function registerLaunchMailboxBinding(seat: LaunchSeatId, input: SeatLabelInput, env: NodeJS.ProcessEnv): Promise<string | null> {
   const address = launchMailboxAddress(seat, input);
   if (address === null) return null;
   const refuse = (reason: string) => new SeatsCommandError('seat_mailbox_binding_failed', `mailbox registration failed: ${reason}. The seat needs its mailbox to report. Check rh board supervisor, then launch again.`);
@@ -216,7 +216,7 @@ function registerLaunchMailboxBinding(seat: LaunchSeatId, input: SeatLabelInput,
   }
   if (supervisorKey === null) throw refuse('supervisor_not_running');
   const hcAddress = env.HC_TERMINAL_ID;
-  const response = mailboxClientRequest(env, supervisorKey, {
+  const response = await mailboxClientRequestAsync(env, supervisorKey, {
     op: 'register_assignment',
     ...address,
     ...(hcAddress === undefined || hcAddress.length === 0 ? {} : { hc_address: hcAddress }),
@@ -228,16 +228,18 @@ function registerLaunchMailboxBinding(seat: LaunchSeatId, input: SeatLabelInput,
 }
 
 /** `seats label`: set the seat labels on the calling hc terminal. The seat argv runs it before the agent starts. */
-export function labelOwnTerminal(seat: string, input: SeatLabelInput, env: NodeJS.ProcessEnv = process.env, mailboxBinding = false): SeatLabelResult {
+export async function labelOwnTerminal(seat: string, input: SeatLabelInput, env: NodeJS.ProcessEnv = process.env, mailboxBinding = false): Promise<string | null> {
   const id = seatId(seat);
   const labels = seatLabels(id, input);
   if (labels === undefined) throw new SeatsCommandError('repository_id_required', 'seats label needs --repository-id.');
   const terminal = env.HC_TERMINAL_ID;
   if (!terminal) throw new SeatsCommandError('terminal_unknown', 'HC_TERMINAL_ID is not set: start the seat argv with herdr-app do tab.new or pane.split.');
   const { [AGY_REVIEW_BINDING_ENV]: binding, [AGY_REVIEW_LAUNCH_ENV]: _launchId, ...hcEnv } = env;
+  delete hcEnv[SEAT_MAILBOX_KEY_ENV];
+  if (mailboxBinding) for (const name of LABEL_HELPER_SECRETS) delete hcEnv[name];
   const boundLabels = isReviewSeat(id) && binding !== undefined ? { ...labels, [RH_LABEL.agyReview]: binding } : labels;
   hcLabel(terminal, boundLabels, { env: hcEnv });
-  return { mailboxKey: mailboxBinding ? registerLaunchMailboxBinding(id, input, env) : null, notices: [] };
+  return mailboxBinding ? registerLaunchMailboxBinding(id, input, env) : null;
 }
 
 /** The registry entry of the primary checkout of `cwd` holds the pane prefix; a linked worktree resolves to its primary root. */
