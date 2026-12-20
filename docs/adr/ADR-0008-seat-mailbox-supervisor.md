@@ -48,6 +48,20 @@ Seatbelt for all four hosts, with profile measurements for Claude and agy.
 Linux `bwrap` reach remains open. Standalone Codex `workspace-write` with
 network access off returned `EPERM`.
 
+### Service startup and scheduling
+
+A real trusted unbound local launcher requires one service for each
+`REPO_HARNESS_HOME` before a bound seat launch and starts it when absent. Seat
+context cannot start that service or read its key. A command that prints argv
+and a dry run start no service. A launch stops when a participating seat cannot
+bind. After the socket is replaced on Linux, a running seat has no connection;
+relaunch it.
+
+The daemon runs the existing attention watcher and review composition as one
+unit for each parent of each repository. It keeps the review lock and each
+part's conditions. Stopping one repository loop leaves host resources shared
+with other loops in place.
+
 ### Identity and caller rights
 
 | ID | Meaning |
@@ -107,11 +121,19 @@ files.
 
 | Caller | Allowed |
 | --- | --- |
-| Worker | Read and acknowledge its assignment's messages. Report to the orchestrator in its repository. Void or inspect messages it sent. |
-| Orchestrator | Read and acknowledge its assignment's messages. Coordinate current assignments in its repository. Void or inspect messages it sent. |
+| Worker | Read and acknowledge its assignment's messages. Report to the orchestrator in its repository. Void or inspect messages it sent. No execution-slot read. |
+| Orchestrator | Read and acknowledge its assignment's messages. Coordinate current assignments in its repository. Read the execution slots of its own repository. Void or inspect messages it sent. |
 | Gatekeeper | Read and acknowledge its review or cosign assignment's messages. Submit its result to the orchestrator in its repository. Void or inspect messages it sent. |
 | Desktop | Read projections within its grant. Submit ordinary feedback to an orchestrator within that grant. |
-| Supervisor | Register, replace and expire assignments. Maintain delivery state. Void or inspect messages. |
+| Supervisor | Register, replace and expire assignments. Maintain delivery state. Read execution slots. Queue program-only notices inside the daemon; no socket request sends as the Supervisor. Void or inspect messages. |
+| Attention client | A local trusted labelled non-seat client presents the existing Supervisor credential only for validated registered-repository and parent watcher admission. It is not a seat and has no other caller right. |
+
+`list_execution_slots` is limited to the Supervisor and the current orchestrator
+of its own repository. The service refuses a worker and a request for another
+repository. The response carries lease metadata only, with no message body or
+key, and cannot release a slot. Release requires confirmed turn-end evidence.
+Program-only Board notices use the in-process `send_notice` operation; no
+socket request maps to it.
 
 ### Delivery state and recovery
 
@@ -123,14 +145,22 @@ files.
 
 Persist a message ID once. A retry of the same message refers to that record.
 Refuse reuse of the ID for a different message. A wake carries a reminder only.
+An unadorned `[rh-wake]` is not an owner line.
 Store action state under the business action's identity so another delivery of
 the same request uses the existing action state.
 A message insert proves creation. A body served to an authorized session proves
 service delivery for its assignment. The receiver's explicit ACK proves receipt.
 `processed` records confirmed handling. Wake submission, an MCP ping and an
-inbox hook invocation provide wake or host evidence only. The sender seat or
-the Supervisor may inspect whether a message exists and its state without
-reading the body; another caller gets `mail_scope_denied`.
+inbox hook invocation provide wake or host evidence only. An ACK of a worker
+report proves receipt, not acceptance. The sender seat or the Supervisor may
+inspect whether a message exists and its state without reading the body;
+another caller gets `mail_scope_denied`.
+
+Worker reports travel in assignment-bound mailbox messages. A native Codex
+worker writes one local result under `.repo-harness/` with the explicit files,
+check results and PR draft, and reports only its relative path and SHA-256
+digest. The orchestrator verifies the assignment and digest before committing
+only the named files, and acknowledges the report before any cleanup.
 
 Acquire and persist an execution-slot lease before sending a wake. Tie it to
 the wake, assignment and session. Each seat session holds at most one slot, and
@@ -149,12 +179,15 @@ no proof.
 
 ## Consequences
 
-- Batch A keeps the Board production report path through `hc send`. The
-  cutover is a later batch.
+- The Board production report path uses assignment-bound mailbox messages
+  through `rh mail send`. `hc send` remains only the `[rh-wake]` fallback and
+  pane control.
 - Task-inbox v2 is retired (#4359). This seat mailbox is the only local
   message store.
 - The pure Board contract defines identity, caller rights, state transitions
   and lease release. The service supplies trusted bindings, persists state and
-  reconciles host observations. Repository scheduling, wake adapters and
-  question cards are downstream work.
+  reconciles host observations. The Supervisor composes the existing attention
+  and review scheduling per parent; it does not replace owner authority, advisor
+  control or review receipts. Wake adapters and question cards are downstream
+  work.
 - Rollback uses `git revert` of this decision and its pure contract together.

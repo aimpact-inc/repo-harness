@@ -74,11 +74,14 @@ Each kind of data has one source.
 
 | Caller | Allowed |
 |---|---|
-| Worker | Read messages of its own assignment; report to the orchestrator |
-| Orchestrator | Coordinate the valid assignments of its repository |
-| Gatekeeper | Read this review or cosign request; submit its result |
-| Desktop | Read projections within its grant; submit ordinary feedback |
-| Supervisor | Register, replace and expire assignments; keep delivery state |
+| Worker | Read and acknowledge messages of its own assignment; report to the orchestrator in its repository; void or inspect messages it sent |
+| Orchestrator | Read and acknowledge its assignment's messages; coordinate the valid assignments of its repository; read its repository's execution slots; void or inspect messages it sent |
+| Gatekeeper | Read and acknowledge messages of its review or cosign assignment; submit its result to the orchestrator in its repository; void or inspect messages it sent |
+| Desktop | Read projections within its grant; submit ordinary feedback to an orchestrator within that grant |
+| Supervisor | Register, replace and expire assignments; keep delivery state; read execution slots; queue program-only notices inside the daemon; void or inspect messages |
+| Attention client | A local trusted labelled non-seat client presents the existing Supervisor credential only for validated registered-repository and parent watcher admission; no other right |
+
+`list_execution_slots` is limited to the Supervisor and the current orchestrator of its own repository. Workers and requests for another repository are refused. It returns lease metadata only, with no message body or key, and releases no slot. No socket request sends as the Supervisor. The [ADR-0008](../adr/ADR-0008-seat-mailbox-supervisor.md) holds the full caller rights, delivery state and launch contract.
 
 - **ADR-0005.** Its answer 3 (a replaced seat gets no message) and answer 4 (create, deliver and read are three proofs) are solved by these ids. A1 writes the ADR-0005 revision.
 

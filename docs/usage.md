@@ -520,18 +520,31 @@ General repo reader/writer tools, snapshot and index consistency, and server pro
 
 ## Seat mailbox
 
-An operator starts the mailbox service in a terminal outside a seat:
+The seat mailbox service is one local Supervisor process for each
+`REPO_HARNESS_HOME`. A real trusted unbound local launcher requires this
+per-home service before a bound seat launch and starts it if absent. Seat
+context cannot start the service or read its key. `rh seats argv` and dry runs
+start no service. If a participating seat cannot bind, the launch stops. After
+the service replaces the socket on Linux, a running seat loses its connection;
+relaunch the affected seat.
+
+An operator can also start the service in the foreground outside a seat:
 
 ```bash
 rh board supervisor
 ```
 
-The command runs in the foreground and prints the socket path when the service
-is ready. Ctrl+C or `SIGTERM` stops it, and it keeps the stored messages. Each
-`REPO_HARNESS_HOME` has one service: a second command exits 1 with
-`mailbox_daemon_running`. No install, update, hook or seat launch starts the
-service. Start it before you launch seats, because a seat gets its binding key
-at launch.
+The command prints the socket path when the service is ready. Ctrl+C or
+`SIGTERM` stops it, and it keeps the stored messages. A second service for the
+same home exits 1 with `mailbox_daemon_running`. The daemon runs the existing
+attention watcher and review composition per parent repository in one process.
+It keeps the review lock and each part's conditions. Stopping one repository
+loop leaves shared host resources available to other loops. Program-only Board
+notices stay inside the daemon; no socket request can send as the Supervisor.
+A local trusted labelled non-seat attention client presents the existing
+Supervisor credential only for validated registered-repository and parent
+watcher admission. It has no other Supervisor right. Owner authority, advisor
+control and review acceptance keep their current owners.
 
 The service also wakes a bound seat that has queued mail. It runs `hc` and
 `codex` from its own `PATH`. It records the wake mode, and a reason for each
@@ -544,7 +557,8 @@ mode other than `native`:
 | Claude, agy | `herdr_fallback`, `native_wake_open`: the `[rh-wake]` line through `hc send` | No live Herdr pane: `unavailable`, `wake_mode_unavailable` |
 
 A native wake for Claude and agy is still open. A seat without a wake keeps its
-mail, and the inbox hook lists it at the next prompt.
+mail, and the inbox hook lists it at the next prompt. An unadorned `[rh-wake]`
+is a wake reminder, not an owner line.
 
 Seat processes read, send and acknowledge Supervisor mailbox messages through
 `rh mail`. The binding key arrives in the process environment.
@@ -552,6 +566,7 @@ Seat processes read, send and acknowledge Supervisor mailbox messages through
 ```bash
 rh mail read --state queued --json
 rh mail send --repository-id <id> --thread-id <thread> --role worker --purpose coordinate --body "Update" --message-id <id>
+rh mail send --repository-id <id> --role orchestrator --purpose report --body '<report>'
 rh mail ack <message-id>
 rh mail mcp
 ```
@@ -566,6 +581,35 @@ seats, not instructions, with full bodies left for `rh mail read`.
 `rh mail send` and the `mail_send` MCP tool use the single orchestrator thread
 when the recipient role is `orchestrator`; they refuse a supplied thread for
 that role. The MCP server exposes `mail_read`, `mail_send` and `mail_ack`.
+
+A worker sends its report to the orchestrator with `--purpose report` and omits
+`--thread-id`. A native Codex worker in a linked contract worktree runs no git
+command and opens no PR. It writes one local result under `.repo-harness/` with
+the commit subject and body, the PR title and body, the explicit file list and
+the check results. It sends only the relative path and SHA-256 digest in the
+report body. The orchestrator receives the report, verifies the assignment and
+digest, commits only the named files with explicit paths, pushes the branch and
+opens the PR. It acknowledges the report message with `rh mail ack <message-id>`
+before any cleanup of the result or worktree.
+
+Mail binding is per assignment generation. After a redispatch, the replaced
+assignment and its key are revoked and its queued mail becomes `superseded`; an
+old session's send, read or acknowledge returns `mail_caller_unbound`. Do not
+retry the old report through a pane; use the new launch's assignment.
+
+The Supervisor and the current orchestrator of a repository can request
+`list_execution_slots` for that repository. The service refuses workers and
+requests for another repository. The result carries lease metadata only, with
+no message body or key, and no caller can release a seat slot through it. A
+seat slot stays busy until the Supervisor confirms the matching turn ended. If
+the lease read fails, the board marks the slot `unknown` and keeps the seat;
+unknown is not free.
+
+Evidence stays layered. A stored message proves creation; a body served to an
+authorized session proves delivery for its assignment; an explicit ACK proves
+receipt; `processed` records confirmed handling. Wake submission, an MCP ping
+and an inbox hook invocation provide wake or host evidence only. An ACK of a
+report proves receipt, not acceptance. Acceptance keeps its review receipt.
 
 ## Reviewing work
 
