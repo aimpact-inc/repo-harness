@@ -15,6 +15,17 @@ import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 
 const ROOT = realpathSync(join(import.meta.dir, '../..'));
 const DAEMON_SCRIPT = join(ROOT, 'src/effects/board/mailbox-daemon.ts');
+// The real daemon, service and store without the automatic wake dispatcher, so the Supervisor client is the only wake writer.
+const MANUAL_WAKE_DAEMON = `
+import { mock } from 'bun:test';
+let isolated = false;
+mock.module(${JSON.stringify(join(ROOT, 'src/effects/board/mailbox-wake-dispatcher.ts'))}, () => ({
+  startMailboxWakeDispatcher() { isolated = true; return { notify() {}, close() {} }; },
+}));
+const { runMailboxDaemon } = await import(${JSON.stringify(DAEMON_SCRIPT)});
+await runMailboxDaemon(process.env);
+if (!isolated) throw new Error('automatic wake dispatcher is not isolated');
+`;
 const CLI = join(ROOT, 'src/cli/index.ts');
 const HOOK_ENTRY = join(ROOT, 'src/cli/hook-entry.ts');
 
@@ -27,11 +38,13 @@ function baseEnv(home: string): NodeJS.ProcessEnv {
 class MailboxDaemon {
   readonly home: string;
   readonly env: NodeJS.ProcessEnv;
+  private readonly argv: readonly string[];
   private child: ChildProcess | null = null;
   output = '';
 
-  constructor(home: string) {
+  constructor(home: string, argv: readonly string[]) {
     this.home = home;
+    this.argv = argv;
     this.env = baseEnv(home);
   }
 
@@ -44,7 +57,7 @@ class MailboxDaemon {
   }
 
   async start(): Promise<void> {
-    const child = spawn(process.execPath, [DAEMON_SCRIPT], { env: this.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, this.argv, { env: this.env, stdio: ['ignore', 'pipe', 'pipe'] });
     this.child = child;
     child.stdout?.setEncoding('utf8');
     child.stderr?.setEncoding('utf8');
@@ -83,9 +96,9 @@ function makeHome(): string {
   return home;
 }
 
-function makeDaemon(): MailboxDaemon {
+function makeDaemon(argv: readonly string[] = [DAEMON_SCRIPT]): MailboxDaemon {
   const home = makeHome();
-  const daemon = new MailboxDaemon(home);
+  const daemon = new MailboxDaemon(home, argv);
   const bin = join(home, 'daemon-bin');
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, 'codex'), `#!${process.execPath}\nprocess.exit(0);\n`, { mode: 0o755 });
@@ -324,7 +337,7 @@ describe('seat launch mailbox binding', () => {
   });
 
   test('an in-place clear keeps the binding key and queued mail under the new session id', async () => {
-    const daemon = makeDaemon();
+    const daemon = makeDaemon(['-e', MANUAL_WAKE_DAEMON]);
     await daemon.start();
     const home = daemon.home;
     const env = baseEnv(home);
