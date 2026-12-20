@@ -5,7 +5,7 @@
   "layoutVersion": "archcontext.docs-layout/v1",
   "generatedFrom": {"codeFactsProvider":"builtin","codeFactsVersion":"builtin-v4"},
   "semanticBaseline": {
-    "modelDigest": "sha256:b0f8036af5f974ea4a1ce5262ac755e0c193f0478e9a46fa6353bb56f285e962",
+    "modelDigest": "sha256:440cedead53f6a90f001a2f2a8907a5a323a474a0d25d4016b7404e8de77fab1",
     "capabilities": [
       {
         "capabilityId": "capability.organization.board",
@@ -549,7 +549,7 @@
           "component.evals-checks.verify-cli",
           "component.evals-checks.workflow-gates"
         ],
-        "semanticFingerprint": "sha256:f927f1e73c1f387ee970feb4b59ea964077b9cfdce694e1b05d2f1c82f5becc8",
+        "semanticFingerprint": "sha256:736fb189d58608a368e9b891874bb0d2604dfbf1f0f8aae1663b912ebf4ad6f5",
         "flowProofFingerprint": "sha256:bdda4f2c1499da09c2f113d030725319247283d4f9001eece116d5edb0417285",
         "proofStatus": {
           "p1": "proven",
@@ -561,7 +561,7 @@
           "interfaces": "sha256:450c2df8341ce3060d5895b61a6dcdb2ce935fab4e9c4b7fe85159dfcad98a31",
           "lifecycle": "sha256:aafd2211c368208bcb7717946e5b3ae8afb731518e93d9b07235bad138c218cc",
           "names": "sha256:1441e6da94e393af9f2ce1001815fdcfad37464a589cd65b46d8d58506684eb3",
-          "ownership": "sha256:4b689a7462eb4f54552ee88302397f38f4b64f150c045aadfb7faa1663f97c9d",
+          "ownership": "sha256:2e65ae8f401a7e7af08d4a27a77dac3f9d1ed1a82441e6a77787fb59a425ce43",
           "placement": "sha256:1b6b04859eb1d8f8d39ce91466456711d23718b8da8e89c68c60fc2962326683",
           "relations": "sha256:9e117730689574aea40824a12e3888f30e9e01a7669d05a4a9a1b69168dfc22f",
           "responsibilities": "sha256:e2b07d649a49a99a5e8e352b2a7d81a71281a00f329d8564aab0365569f137f8",
@@ -774,7 +774,7 @@
     "projection_target.entity.capability-verification-acceptance-review":
       {"type":"entity-summary","scope":{"kind":"entity","id":"capability.verification.acceptance-review","entityKind":"capability"},"path":"docs/architecture/modules/verification/acceptance-review.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:5b88424cd3b48f3b3809ac6e37b96196403fbd50750290f31e4321c11f198d07"},
     "projection_target.entity.capability-verification-evals-checks":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.verification.evals-checks","entityKind":"capability"},"path":"docs/architecture/modules/verification/evals-checks.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:121bd5d413dd4f6afcab031ec627d5fc66f3e49e851233ccec4589fe0804c96d"},
+      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.verification.evals-checks","entityKind":"capability"},"path":"docs/architecture/modules/verification/evals-checks.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:a58cbbe0a167034a2bd95501efa755d9aa1533f278677b9f50d129976ba34556"},
     "projection_target.entity.capability-workflow-engine-contract-assets":
       {"type":"entity-summary","scope":{"kind":"entity","id":"capability.workflow-engine.contract-assets","entityKind":"capability"},"path":"docs/architecture/modules/workflow-engine/contract-assets.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:946f4514540068b7c87e2bc56887503687164b1f757b695f758be894e42e2080"},
     "projection_target.entity.capability-workflow-engine-execution-primitives":
