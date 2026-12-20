@@ -286,6 +286,7 @@ do not use `rh ask`.
 
 ```bash
 rh page save <name> --file <path> [--title <title>] [--json]
+rh page save <name> --file <local.html> --claude-artifact-result [--title <title>] [--json] < exchange.jsonl
 rh page list [--json]
 rh page show <name> [--version <number>] [--json]
 rh page publish <name> [--version <number>] [--branch <name>] [--base <ref>] [--owner <node-id>] [--json]
@@ -298,6 +299,30 @@ Each version is one HTML file in a CSP shell with `script-src 'none'`.
 The limits are 512 KiB per version and 50 versions per page. Save refuses
 another version at the limit. `rh page show` writes the exact HTML bytes.
 Use `--json` to read the metadata and card instead.
+
+To record an existing Claude Code Artifact offline, pass its native
+`stream-json` frames on stdin, one JSON object per line. Each assistant
+`Artifact` call needs a successful user `tool_result` with the same ID
+and a top-level `tool_use_result`. Both `file_path` and the result `path`
+must resolve to the regular `.html` file you select with `--file`.
+Relative paths use the directory where you run `rh`. Save reads HTML only
+from `--file`. It checks the `file_path` of each `Write` and `Edit` call.
+After a successful change to the selected file, the stream must confirm
+an `Artifact` publish for that file. Changes to other files have no effect.
+
+One invocation saves the current file once with the last confirmed result.
+Sequential updates must use the same file and Artifact URL. Repeated
+`version` or `seq` values must agree on all shared metadata. Save rejects
+overlapping publishes, unmatched calls, lists, templates and multi-file
+results. It does not contact Claude or verify the remote bytes.
+
+The local `claude_artifact` field holds the source URL and any returned
+`title`, `version`, `seq`, `updated` and `audience` values. Save accepts a
+text title and preserves the other values as bounded JSON scalars.
+Use `show --json` or `list --json` to read them. Save again under the same page name for
+another local version, even if the URL stays the same. The shell uses
+`--title` or the page name. Source metadata stays out of the shell and
+the Git commit. Review the HTML itself before publishing.
 
 Only `rh page publish` sends a page to GitHub. It pushes a new branch to
 `origin` and opens a pull request for `docs/artifacts/<name>.html`. It prints

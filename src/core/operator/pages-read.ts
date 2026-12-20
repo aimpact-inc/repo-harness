@@ -4,15 +4,13 @@
  * `src/core/board/cards.ts`; this module only adds the read envelope and its
  * strict decoder.
  */
-import { CARD_KINDS, CARD_PROTOCOL, type ArtifactCardV1 } from '../board/cards';
+import type { ArtifactCardV1, ClaudeArtifactSourceV1 } from '../board/cards';
 import {
   PAGE_GENERATOR_META,
-  PAGE_MAX_BYTES,
   PAGE_MAX_VERSIONS,
   PageError,
   artifactCardForPage,
   decodePageVersion,
-  pageRelativePath,
   parsePageName,
   parsePageVersion,
   type PageVersionV1,
@@ -47,7 +45,6 @@ export interface OperatorPageVersionV1 {
 }
 
 const REPOSITORY_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
-const SHA256 = /^[0-9a-f]{64}$/u;
 
 function fail(what: string): never {
   throw new Error(`operator pages invalid: ${what}`);
@@ -61,32 +58,13 @@ function record(value: unknown, keys: readonly string[], what: string): Record<s
   return value as Record<string, unknown>;
 }
 
-function decodeArtifactCard(value: unknown): ArtifactCardV1 {
-  const card = record(value, [
-    'protocol', 'kind', 'component', 'artifact_id', 'title', 'version',
-    'media_type', 'size_bytes', 'sha256', 'path',
-  ], 'card');
-  if (card.protocol !== CARD_PROTOCOL || card.kind !== CARD_KINDS.ArtifactCard || card.component !== 'ArtifactCard') fail('card identity');
-  if (typeof card.artifact_id !== 'string' || typeof card.title !== 'string' || card.title.trim() === '') fail('card title');
-  if (typeof card.version !== 'number' || !Number.isSafeInteger(card.version) || card.version < 1 || card.version > PAGE_MAX_VERSIONS) fail('card version');
-  if (card.media_type !== 'text/html') fail('card media type');
-  if (typeof card.size_bytes !== 'number' || !Number.isSafeInteger(card.size_bytes) || card.size_bytes < 1 || card.size_bytes > PAGE_MAX_BYTES) fail('card size');
-  if (typeof card.sha256 !== 'string' || !SHA256.test(card.sha256)) fail('card sha256');
-  if (typeof card.path !== 'string' || card.path !== pageRelativePath(card.artifact_id, card.version)) fail('card path');
-  return value as ArtifactCardV1;
-}
-
-function sameCard(actual: ArtifactCardV1, expected: ArtifactCardV1): boolean {
-  return actual.protocol === expected.protocol
-    && actual.kind === expected.kind
-    && actual.component === expected.component
-    && actual.artifact_id === expected.artifact_id
-    && actual.title === expected.title
-    && actual.version === expected.version
-    && actual.media_type === expected.media_type
-    && actual.size_bytes === expected.size_bytes
-    && actual.sha256 === expected.sha256
-    && actual.path === expected.path;
+/** The validated page determines every card key and value, including the optional source. */
+function requireCardProjection(value: unknown, expected: ArtifactCardV1 | ClaudeArtifactSourceV1): void {
+  const actual = record(value, Object.keys(expected), 'card');
+  for (const [key, field] of Object.entries(expected)) {
+    if (key === 'claude_artifact') requireCardProjection(actual[key], field);
+    else if (actual[key] !== field) fail('card does not match page');
+  }
 }
 
 function decodeVersion(value: unknown, expectedName: string, expectedVersion: number): PageVersionV1 {
@@ -128,8 +106,7 @@ export function decodeOperatorPages(value: unknown): OperatorPagesV1 {
       versions.push(decodeVersion(rawVersion, name, parsed));
     }
     const latest = versions[versions.length - 1]!;
-    const card = decodeArtifactCard(entry.card);
-    if (!sameCard(card, artifactCardForPage(latest))) fail('card does not match latest version');
+    requireCardProjection(entry.card, artifactCardForPage(latest));
   }
   return value as OperatorPagesV1;
 }
@@ -146,8 +123,7 @@ export function decodeOperatorPageVersion(value: unknown): OperatorPageVersionV1
   try { name = parsePageName(rawPage.name); } catch { fail('page name'); }
   try { version = parsePageVersion(rawPage.version); } catch { fail('page version'); }
   const page = decodeVersion(envelope.page, name, version);
-  const card = decodeArtifactCard(envelope.card);
-  if (!sameCard(card, artifactCardForPage(page))) fail('card does not match page');
+  requireCardProjection(envelope.card, artifactCardForPage(page));
   if (typeof envelope.html !== 'string') fail('html');
   if (new TextEncoder().encode(envelope.html).length !== page.size_bytes) fail('html size');
   if (!envelope.html.includes(PAGE_GENERATOR_META)) fail('html shell');
