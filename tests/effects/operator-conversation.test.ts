@@ -6,6 +6,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { launchMailboxAddress, seatLabels } from '../../src/cli/commands/seats-labels';
 import { SEAT_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
 import { decodeOperatorConversation, type ConversationLogMessage } from '../../src/core/operator/conversation';
 import type { MailboxClientResponse } from '../../src/effects/board/mailbox-client';
@@ -264,6 +265,42 @@ test('only a pane that runs its bound host is in the roster, can take feedback o
   expect((await post('focus', fields)).status).toBe(403);
   expect(calls('conversation_feedback')).toEqual([]);
   expect(state.focus).toEqual([]);
+});
+
+test('an orchestrator launched with an issue or PR label takes feedback and focus until its host exits', async () => {
+  const { env, state, ports, display, post, calls } = fixture();
+  const store = new MailboxStore(':memory:');
+  cleanup.push(async () => store.close());
+  const { seat, ...binding } = target;
+  store.registerAssignment({ ...seat, ...binding, created_at: new Date().toISOString() }, 'digest-labels');
+  const readTargets = createConversationReader(store, { ...env, PATH: env.HOME });
+  const unlabeled = await ports.terminal(target.hc_address!);
+  let pane = unlabeled;
+  using list = spyOn(herdr, 'hcListAsync').mockImplementation(async () => [{ address: target.hc_address!, name: null, state: 'live', agent: null }]);
+  using get = spyOn(herdr, 'hcGetAsync').mockImplementation(async () => pane);
+  Object.assign(ports, { terminal: async () => pane });
+  const signal = new AbortController().signal;
+  state.roster = () => readTargets(seat.repository_id, false, signal);
+  const request = async () => ({ ...selected, binding: await display(), request_id: randomUUID() });
+  let accepted = 0;
+  for (const item of [{ issue: '11' }, { pr: '12' }, { issue: '11', pr: '12' }]) {
+    const launch = { repositoryId: seat.repository_id, ...item };
+    expect(launchMailboxAddress('orchestrator', launch)).toEqual({
+      repository_id: seat.repository_id, role: seat.role, thread_id: seat.thread_id,
+    });
+    pane = { ...unlabeled, labels: seatLabels('orchestrator', launch)! };
+    // The service admits feedback through the feedback-only roster.
+    expect(await readTargets(seat.repository_id, true, signal)).toEqual([target]);
+    expect((await post('feedback', { ...await request(), body: 'note' })).data).toEqual({ status: 'sent' });
+    expect((await post('focus', await request())).data).toEqual({ status: 'focused' });
+    accepted++;
+    const fields = await request();
+    pane = exited(pane);
+    expect(await readTargets(seat.repository_id, true, signal)).toEqual([]);
+    expect((await post('focus', fields)).status).toBe(403);
+    expect(calls('conversation_feedback')).toHaveLength(accepted);
+    expect(state.focus).toEqual(Array(accepted).fill(['do', 'pane.focus', JSON.stringify({ terminal: target.hc_address })]));
+  }
 });
 
 test('expiry between polls stops the view until an explicit reconnect', async () => {

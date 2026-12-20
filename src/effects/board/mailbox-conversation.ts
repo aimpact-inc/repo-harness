@@ -25,10 +25,10 @@ export function isConversationTerminal({ seat, host, hc_address }: MailboxAssign
   const { labels, foreground, status } = terminal;
   const { live, matched } = observeTerminal(seat, hc_address, terminal);
   if (!live || !matched || labels[RH_LABEL.role] || labels[RH_LABEL.service]) return false;
-  const issue = labels[RH_LABEL.issue];
-  // The launcher binds a worker that has both an issue and a PR to the issue thread.
-  const seated = seat.role === 'worker' ? isWorkerSeat(labels[RH_LABEL.seat]!) && (seat.thread_id.startsWith('issue:') || !issue)
-    : seat.role === 'orchestrator' && !issue && !labels[RH_LABEL.pr];
+  // The launcher binds a worker that has both an issue and a PR to the issue thread. An orchestrator keeps its one
+  // thread, and its issue and PR labels only describe the launch.
+  const seated = seat.role === 'orchestrator' || (seat.role === 'worker' && isWorkerSeat(labels[RH_LABEL.seat]!)
+    && (seat.thread_id.startsWith('issue:') || !labels[RH_LABEL.issue]));
   const runtime = basename(foreground?.argv[0] ?? '');
   return seated && status?.app === HOST_APP[host] && SEAT_RUNTIMES.some(id => id === runtime && seatHostId(id) === host);
 }

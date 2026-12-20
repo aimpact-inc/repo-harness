@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { bbsContext, bbsHome, bbsMatch, createBbsJournal } from '../../src/core/board/bbs';
+import { launchMailboxAddress, seatLabels } from '../../src/cli/commands/seats-labels';
 import { ORCHESTRATOR_THREAD_ID } from '../../src/core/board/mailbox';
 import { openBbsCache } from '../../src/effects/board/bbs-cache';
 import { createConversationReader } from '../../src/effects/board/mailbox-conversation';
@@ -2335,6 +2336,27 @@ console.log(JSON.stringify({ id: 100 }));
       await rpcOk(socketPath, orch.key, { op: 'process_message', message_id });
       expect(await rpcOk(socketPath, key, request)).toEqual({ message_id, state: 'processed' });
       expect((await rpcOk<DeliverySnapshot>(socketPath, supervisor, { op: 'read_delivery' })).actions).toEqual(before.actions);
+    });
+  });
+
+  test('the service queues feedback for an orchestrator launched with an issue or PR label until its host exits', async () => {
+    const { daemon, fakes, bbs, socketPath, terminal } = setup();
+    await withService(daemon, { bbs }, async () => {
+      const supervisor = daemon.supervisorKey();
+      for (const item of [{ issue: '11' }, { pr: '12' }, { issue: '11', pr: '12' }]) {
+        const launch = { repositoryId: pane.repository_id, ...item };
+        const orch = await rpcOk<Registered>(socketPath, supervisor, { ...pane, ...launchMailboxAddress('orchestrator', launch) });
+        const labeled = { ...terminal, labels: seatLabels('orchestrator', launch) };
+        writeHcConfig(fakes.hcConfig, { terminals: [labeled] });
+        const { key } = await rpcOk<Grant>(socketPath, supervisor, grant);
+        expect(await rpcOk(socketPath, key, roster)).toMatchObject({ targets: [{ seat: orch.assignment }] });
+        const request = feedback(orch);
+        expect(await rpcOk(socketPath, key, request)).toEqual({ message_id: request.message_id, state: 'queued' });
+        const shell = { ...labeled.foreground, argv: ['/bin/zsh', '-li'] };
+        writeHcConfig(fakes.hcConfig, { terminals: [{ ...labeled, foreground: shell }] });
+        expect(await rpc(socketPath, key, feedback(orch))).toMatchObject({ ok: false, error: 'mail_assignment_not_current' });
+        expect((await rpcOk<MessageList>(socketPath, orch.key, { op: 'list_inbox' })).messages).toMatchObject([{ message_id: request.message_id }]);
+      }
     });
   });
 

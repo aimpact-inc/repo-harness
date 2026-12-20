@@ -273,6 +273,24 @@ test('the mailbox binding locates a Codex orchestrator when the reset record des
   expect(f.calls()).not.toContain('read ');
 });
 
+test('an orchestrator launched with an issue or PR label keeps its thread and its native log', async () => {
+  for (const item of [{ issue: '11' }, { pr: '12' }, { issue: '11', qualifier: 'red', pr: '12' }]) {
+    const f = fixture('codex', 'orchestrator', false, item);
+    expect(f.input.target.seat.thread_id).toBe('orchestrator');
+    put(f.path, codexLog(f.cwd));
+    expect((await readConversationSession(f.input)).source).toBe('log');
+    for (const patch of [
+      f.shell, { foreground: { ...f.terminal.foreground, argv: ['claude'] } }, { status: { state: 'working', app: 'claude-code' } },
+      { labels: { ...f.terminal.labels, [RH_LABEL.repository]: '43' } }, { labels: { ...f.terminal.labels, [RH_LABEL.seat]: 'worker' } },
+      { cwd: f.home, foreground: { ...f.terminal.foreground, cwd: f.home } },
+    ]) {
+      put(f.get, JSON.stringify({ ...f.terminal, ...patch }));
+      expect(await readConversationSession(f.input)).toEqual(unavailable);
+    }
+    expect(f.calls()).not.toContain('read ');
+  }
+});
+
 test('finds a Codex rollout by the time in its session id, not by a walk of the account history', async () => {
   const f = fixture('codex', 'orchestrator');
   rmSync(f.record);
