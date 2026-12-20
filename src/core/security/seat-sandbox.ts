@@ -75,6 +75,8 @@ export interface SeatSandboxProfileInput {
   readonly extraReadOnlyPaths?: readonly string[];
   /** A custom runtime home selects the active mailbox but does not remove the default home's protections. */
   readonly repoHarnessHomeDir?: string | null;
+  /** Linux only. The resolver confirmed that the inactive mailbox does not exist. */
+  readonly inactiveMailboxMissing?: true;
   /** Optional canonical active host config directory override (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`). */
   readonly hostConfigDir?: string | null;
   readonly piCredentials?: PiSeatCredentialPaths;
@@ -130,6 +132,7 @@ export interface SeatSandboxProfileV1 {
   readonly deniedNotifyEnvFiles: readonly string[];
   /** Only the active mailbox needs a host mount point and can supply a socket. */
   readonly mailboxDirectory: string;
+  readonly inactiveMailboxMissing?: true;
   /** Keychain directories/files denied on macOS (empty for user Keychains per A1; System.keychain stays denied). */
   readonly deniedKeychainDirs: readonly string[];
   readonly deniedKeychainFiles: readonly string[];
@@ -358,7 +361,7 @@ function defaultRuntimeHome(homeDir: string) {
   return runtimeHomePaths(joinHome(homeDir, '.repo-harness'));
 }
 
-function runtimeHomeProtection(profile: SeatSandboxProfileV1) {
+export function runtimeHomeProtection(profile: SeatSandboxProfileV1) {
   const standardMailbox = defaultRuntimeHome(profile.homeDir).mailbox;
   return {
     mailboxDirs: dedupe([profile.mailboxDirectory, standardMailbox]),
@@ -416,6 +419,9 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
   const activeHome = input.repoHarnessHomeDir == null
     ? standardHome
     : runtimeHomePaths(assertCanonicalPosixPath(input.repoHarnessHomeDir, 'repoHarnessHomeDir', { forbidRoot: true }));
+  if (isUnderOrEqual(activeHome.root, standardHome.mailbox) || isUnderOrEqual(standardHome.root, activeHome.mailbox)) {
+    throw new SeatSandboxError('seat_sandbox_invalid_path', "Invalid REPO_HARNESS_HOME. Neither runtime home can be at or below the other home's mailbox directory.");
+  }
   const hostConfigDir = input.hostConfigDir == null
     ? null
     : assertCanonicalPosixPath(input.hostConfigDir, 'hostConfigDir', { forbidRoot: true });
@@ -597,6 +603,7 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
     ...(piExtensionsMount === undefined ? {} : { piExtensionsMount }),
     deniedNotifyEnvFiles,
     mailboxDirectory: activeHome.mailbox,
+    ...(input.inactiveMailboxMissing ? { inactiveMailboxMissing: true as const } : {}),
     deniedKeychainDirs: Object.freeze([]),
     deniedKeychainFiles: Object.freeze(['/Library/Keychains/System.keychain']),
     maskedReadFiles,
@@ -837,7 +844,9 @@ export function buildBwrapArgv(
   }
 
   // After every bind, so that a REPO_HARNESS_HOME inside a writable root does not expose the mailbox key or database.
-  const hiddenDirs = dedupe([...profile.hiddenOverlayDirs, ...runtimeHomeProtection(profile).mailboxDirs]);
+  // A missing mount point would make bwrap create a directory on the parent bind.
+  const mailboxDirs = profile.inactiveMailboxMissing ? [profile.mailboxDirectory] : runtimeHomeProtection(profile).mailboxDirs;
+  const hiddenDirs = dedupe([...profile.hiddenOverlayDirs, ...mailboxDirs]);
   for (const hiddenDir of hiddenDirs) {
     args.push('--tmpfs', hiddenDir);
   }

@@ -105,22 +105,69 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
       expect(existsSync(join(home, '.repo-harness'))).toBe(false);
       const argv = wrapper.wrapArgv(['/bin/true']);
       expect(argv).toEqual(expect.arrayContaining(['--tmpfs', join(rhHome, 'mailbox')]));
+      const inactiveMailbox = join(home, '.repo-harness/mailbox');
+      expect(argv).not.toContain(inactiveMailbox);
 
       const files = [join(home, '.repo-harness/herdr/notify.env'), join(rhHome, 'herdr/notify.env')];
       for (const file of files) {
         mkdirSync(dirname(file), { recursive: true });
         writeFileSync(file, 'fixture\n');
       }
+      for (const editScope of ['none', 'workspace'] as const) {
+        const profile = resolveSeatSandboxProfile({
+          host: 'claude', editScope, homeDir: home, tmpDir: scratch, repoRoot: root,
+          repoHarnessHomeDir: rhHome, platform: 'linux',
+        });
+        const args = buildBwrapArgv(profile, ['/bin/true']);
+        expect(args[args.indexOf(root) - 1]).toBe(editScope === 'none' ? '--ro-bind-try' : '--bind');
+        expect(args).not.toContain(inactiveMailbox);
+        expect(buildLandlockRuleset(profile).deniedReadPaths).toContain(inactiveMailbox);
+      }
+      expect(existsSync(inactiveMailbox)).toBe(false);
+      mkdirSync(inactiveMailbox);
       const profile = resolveSeatSandboxProfile({
         host: 'claude', editScope: 'tmp_only', homeDir: home, tmpDir: scratch,
         repoHarnessHomeDir: rhHome, extraWritableDirs: [rhHome], platform: 'linux',
       });
       expect(profile.maskedReadFiles).toEqual([...files].sort());
       const mounts = buildBwrapArgv(profile, ['/bin/true']);
+      for (const dir of [inactiveMailbox, profile.mailboxDirectory]) {
+        expect(mounts[mounts.indexOf(dir) - 1]).toBe('--tmpfs');
+      }
       for (const file of files) {
         const mask = mounts.indexOf(file);
         expect(mounts.slice(mask - 2, mask + 1)).toEqual(['--ro-bind', '/dev/null', file]);
         expect(mounts.lastIndexOf(file)).toBe(mask);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('rejects a runtime home in the other mailbox before selecting a socket', () => {
+    const input = { host: 'claude', editScope: 'none', tmpDir: '/tmp', homeDir: '/home/dev' } as const;
+    const mailbox = '/home/dev/.repo-harness/mailbox';
+    for (const repoHarnessHomeDir of [mailbox, `${mailbox}/custom`]) {
+      expectSandboxError(() => buildSeatSandboxProfile({ ...input, repoHarnessHomeDir }), 'seat_sandbox_invalid_path');
+    }
+    expectSandboxError(() => buildSeatSandboxProfile({
+      ...input, homeDir: '/custom/mailbox/home', repoHarnessHomeDir: '/custom',
+    }), 'seat_sandbox_invalid_path');
+  });
+
+  test('refuses a linked default runtime root or mailbox when a separate home is active', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'rh-mailbox-layout-')));
+    try {
+      const custom = join(root, 'custom');
+      mkdirSync(custom);
+      for (const link of ['.repo-harness', '.repo-harness/mailbox']) {
+        const home = join(root, link === '.repo-harness' ? 'linked-home' : 'linked-mailbox');
+        mkdirSync(dirname(join(home, link)), { recursive: true });
+        symlinkSync(custom, join(home, link));
+        expectSandboxError(() => resolveSeatSandboxProfile({
+          host: 'claude', editScope: 'none', homeDir: home, tmpDir: root,
+          repoHarnessHomeDir: custom, platform: 'darwin',
+        }), 'seat_sandbox_symlink_rejected');
       }
     } finally {
       rmSync(root, { recursive: true, force: true });
