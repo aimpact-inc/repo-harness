@@ -272,8 +272,8 @@ describe('operator serve command and HTTP boundary', () => {
     }
   });
 
-  test('serves 39 routes with 12 writes, including the environment chat send, abort and view', async () => {
-    expect(OPERATOR_ROUTES).toHaveLength(39);
+  test('serves 41 routes with 12 writes, including the environment chat send, abort and view', async () => {
+    expect(OPERATOR_ROUTES).toHaveLength(41);
     expect(OPERATOR_ROUTES.some(route => route.id === 'tests')).toBe(false);
     expect(OPERATOR_ROUTES.filter(route => route.write)).toHaveLength(12);
     expect(OPERATOR_ROUTES.filter(route => route.id.startsWith('environment_chat')).map(route => [route.id, route.method, route.write])).toEqual([

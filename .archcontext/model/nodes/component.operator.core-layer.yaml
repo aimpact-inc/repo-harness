@@ -33,6 +33,7 @@ source:
     - src/core/operator/environment-chat.ts
     - src/core/operator/notify-status.ts
     - src/core/operator/pages.ts
+    - src/core/operator/pages-read.ts
     - src/core/operator/pull-request-files.ts
     - src/core/operator/repositories.ts
     - src/core/operator/restricted-claude-launch.ts

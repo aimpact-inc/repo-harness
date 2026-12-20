@@ -7,6 +7,7 @@ import { BoardPage } from "../features/board/BoardPage";
 import { DocsPage } from "../features/docs/DocsPage";
 import { EnvironmentPage } from "../features/environment/EnvironmentPage";
 import { HomePage } from "../features/home/HomePage";
+import { PagesPage } from "../features/pages/PagesPage";
 import { fetchSetupSnapshot } from "../features/setup/setup-api";
 
 export interface WorkspaceHostProps {
@@ -19,7 +20,7 @@ export interface WorkspaceHostProps {
 
 /**
  * Primary workspace router inside the native NSH shell.
- * Routes the five operator workspaces to native NSH components. Home and
+ * Routes the six operator workspaces to native NSH components. Home and
  * Environment share one setup snapshot read.
  */
 export function WorkspaceHost(props: WorkspaceHostProps) {
@@ -116,6 +117,16 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
           repositoryId={props.store.selectedRepoId()}
           path={loc().item}
           origin={props.origin}
+          refreshTick={props.store.refreshTick()}
+          onOpen={props.store.navigate}
+        />
+      </If>
+
+      <If when={workspace() === "pages"}>
+        <PagesPage
+          origin={props.origin}
+          repositoryId={props.store.selectedRepoId()}
+          item={loc().item}
           refreshTick={props.store.refreshTick()}
           onOpen={props.store.navigate}
         />

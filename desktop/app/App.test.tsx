@@ -231,8 +231,15 @@ describe("workspace location round-trip and validation", () => {
     expect(ids).not.toContain("repositories");
   });
 
-  test("lists exactly the five sidebar pages in sidebar order", () => {
-    expect(WORKSPACES.map((entry) => entry.id)).toEqual(["home", "board", "architecture", "docs", "environment"]);
+  test("parses the Pages workspace and its page item", () => {
+    expect(parseWorkspaceLocation("#pages")).toEqual({ workspace: "pages", module: null, item: null });
+    expect(parseWorkspaceLocation("#pages/demo")).toEqual({ workspace: "pages", module: null, item: "demo" });
+    expect(workspaceHash({ workspace: "pages", module: null, item: "demo" })).toBe("#pages/demo");
+    expect(parseWorkspaceLocation("#pages/demo/extra")).toEqual(DEFAULT_LOCATION);
+  });
+
+  test("lists exactly the six sidebar pages in sidebar order", () => {
+    expect(WORKSPACES.map((entry) => entry.id)).toEqual(["home", "board", "architecture", "docs", "pages", "environment"]);
   });
 
   test("falls back to DEFAULT_LOCATION for the removed Worktrees workspace", () => {
@@ -364,7 +371,7 @@ describe("NSH desktop shell rendering", () => {
     expect(app.shows("id:nav-item-repositories")).toBe(false);
     expect(app.shows("id:header-repo-switcher")).toBe(true);
     expect(app.shows("id:nav-repo-selector")).toBe(false);
-    for (const page of ["home", "board", "architecture", "docs", "environment"]) {
+    for (const page of ["home", "board", "architecture", "docs", "pages", "environment"]) {
       expect(app.shows(`id:nav-item-${page}`)).toBe(true);
     }
 

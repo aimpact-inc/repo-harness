@@ -34,6 +34,10 @@ import {
 } from '../src/effects/operator/pages';
 import { buildPageCommand } from '../src/cli/commands/page';
 import { buildProgram } from '../src/cli/index';
+import { decodeOperatorPageVersion, decodeOperatorPages } from '../src/core/operator/pages-read';
+import { startOperatorServer } from '../src/effects/operator/server';
+import { repoHarnessRepoIdFor } from '../src/effects/repo-registry';
+import { registeredReposFixture, writeRegistry } from './helpers/registered-repos';
 import { commitAll, initGitRepo, run, tmpWorkspace } from './helpers/repo-fixture';
 
 const roots: string[] = [];
@@ -413,5 +417,42 @@ describe('rh page command and publish', () => {
     expect(out).toContain('ArtifactCard');
     expect(out).toContain('Title: CLI Page');
     expect(buildProgram().commands.some(child => child.name() === 'page')).toBe(true);
+  });
+});
+
+describe('operator page read projection', () => {
+  test('serves stored pages and versions from the registered primary checkout', async () => {
+    const root = tmpWorkspace('page-read-server');
+    roots.push(root);
+    const fixture = registeredReposFixture(root);
+    const repoPath = join(root, 'repo');
+    mkdirSync(repoPath);
+    expect(run('git', ['init', '-b', 'main'], repoPath).status).toBe(0);
+    savePage(repoPath, { name: 'demo', title: 'Demo Page', html: '<h1>one</h1>' });
+    savePage(repoPath, { name: 'demo', title: 'Demo Page', html: '<h1>two</h1>' });
+    const id = repoHarnessRepoIdFor(repoPath);
+    writeRegistry(fixture, [repoPath]);
+    const server = await startOperatorServer({ port: 0, env: fixture.env });
+    try {
+      const listResponse = await fetch(`${server.url}/api/v1/repositories/${id}/pages`);
+      expect(listResponse.status).toBe(200);
+      const list = decodeOperatorPages(await listResponse.json());
+      expect(list.repository_id).toBe(id);
+      expect(list.pages.map(page => page.name)).toEqual(['demo']);
+      expect(list.pages[0]?.versions.map(page => page.version)).toEqual([1, 2]);
+      expect(list.pages[0]?.card.version).toBe(2);
+
+      const versionResponse = await fetch(`${server.url}/api/v1/repositories/${id}/pages/demo/versions/1`);
+      expect(versionResponse.status).toBe(200);
+      const version = decodeOperatorPageVersion(await versionResponse.json());
+      expect(version.page.version).toBe(1);
+      expect(version.html).toBe(readPageVersion(repoPath, 'demo', 1).html);
+
+      expect((await fetch(`${server.url}/api/v1/repositories/${id}/pages?x=1`)).status).toBe(400);
+      expect((await fetch(`${server.url}/api/v1/repositories/unregistered/pages`)).status).toBe(404);
+      expect((await fetch(`${server.url}/api/v1/repositories/${id}/pages/demo/versions/9`)).status).toBe(404);
+    } finally {
+      await server.close();
+    }
   });
 });

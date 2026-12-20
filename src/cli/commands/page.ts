@@ -2,20 +2,18 @@ import { Command, InvalidArgumentError } from 'commander';
 import { readFileSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { declareCommandEnvironment } from '../installer/command-environment';
-import { gitToplevel } from '../../effects/git/runner';
-import {
-  listPages,
-  publishPage,
-  readPageVersion,
-  savePage,
-  type PublishedPageV1,
-  type PageSummaryV1,
-  type PageWithHtmlV1,
-  type PublishPageInputV1,
-  type SavedPageV1,
+import type {
+  PageSummaryV1,
+  PageWithHtmlV1,
+  PublishedPageV1,
+  PublishPageInputV1,
+  SavedPageV1,
 } from '../../effects/operator/pages';
-import { PageError, artifactCardForPage } from '../../core/operator/pages';
-import { renderCardText } from '../../core/board/cards';
+
+type PageEffectsModule = typeof import('../../effects/operator/pages');
+type CorePagesModule = typeof import('../../core/operator/pages');
+type CardsModule = typeof import('../../core/board/cards');
+type GitRunnerModule = typeof import('../../effects/git/runner');
 
 export interface PageCommandDeps {
   readonly cwd?: string;
@@ -51,16 +49,31 @@ function parseVersion(value: string): number {
   return Number(value);
 }
 
-function resolveRepoRoot(cwd: string): string {
+async function loadRuntime(): Promise<{
+  readonly pageEffects: PageEffectsModule;
+  readonly core: CorePagesModule;
+  readonly cards: CardsModule;
+  readonly git: GitRunnerModule;
+}> {
+  const [pageEffects, core, cards, git] = await Promise.all([
+    import('../../effects/operator/pages'),
+    import('../../core/operator/pages'),
+    import('../../core/board/cards'),
+    import('../../effects/git/runner'),
+  ]);
+  return { pageEffects, core, cards, git };
+}
+
+function resolveRepoRoot(cwd: string, gitToplevel: GitRunnerModule['gitToplevel']): string {
   return realpathSync(gitToplevel(cwd) ?? cwd);
 }
 
-function readHtmlFile(path: string, cwd: string, readFile: (path: string) => string): string {
+function readHtmlFile(path: string, cwd: string, readFile: (path: string) => string, PageErrorClass: CorePagesModule['PageError']): string {
   try {
     if (path === '-') return readFile('-');
     return readFile(resolve(cwd, path));
   } catch (error) {
-    throw new PageError('page_content_unreadable', `cannot read HTML input: ${error instanceof Error ? error.message : String(error)}`);
+    throw new PageErrorClass('page_content_unreadable', `cannot read HTML input: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
@@ -73,7 +86,11 @@ function writeJson(stdout: (line: string) => void, value: unknown): void {
   stdout(JSON.stringify(value, null, 2));
 }
 
-function renderPageList(pages: readonly PageSummaryV1[]): string {
+function renderPageList(
+  pages: readonly PageSummaryV1[],
+  artifactCardForPage: CorePagesModule['artifactCardForPage'],
+  renderCardText: CardsModule['renderCardText'],
+): string {
   if (pages.length === 0) return 'No stored pages.';
   return pages.map(page => {
     const lines = [renderCardText(artifactCardForPage(page.latest))];
@@ -103,18 +120,6 @@ export function buildPageCommand(deps: PageCommandDeps = {}): Command {
   const stdout = deps.stdout ?? ((line: string) => console.log(line));
   const stderr = deps.stderr ?? ((line: string) => console.error(line));
   const readFile = deps.readFile ?? defaultReadFile;
-  const save = deps.save ?? savePage;
-  const list = deps.list ?? listPages;
-  const read = deps.read ?? readPageVersion;
-  const publish = deps.publish ?? publishPage;
-  const fail = (subcommand: string, error: unknown): void => {
-    if (error instanceof PageError) {
-      stderr(`rh page ${subcommand}: ${error.code}: ${error.message}`);
-      process.exitCode = 1;
-      return;
-    }
-    throw error;
-  };
   const page = declareCommandEnvironment(new Command('page'), 'local')
     .description('Store HTML pages locally with a CSP shell and prepare published page commits');
 
@@ -125,13 +130,23 @@ export function buildPageCommand(deps: PageCommandDeps = {}): Command {
     .option('--file <path>', 'HTML file to store, or - for stdin', '-')
     .option('--title <title>', 'page title (defaults to the page name)')
     .option('--json', 'Print the page version and ArtifactCard as JSON')
-    .action((name: string, options: SaveOptions) => {
+    .action(async (name: string, options: SaveOptions) => {
+      const runtime = await loadRuntime();
+      const save = deps.save ?? runtime.pageEffects.savePage;
+      const fail = (subcommand: string, error: unknown): void => {
+        if (error instanceof runtime.core.PageError) {
+          stderr(`rh page ${subcommand}: ${error.code}: ${error.message}`);
+          process.exitCode = 1;
+          return;
+        }
+        throw error;
+      };
       try {
-        const repoRoot = resolveRepoRoot(cwd);
-        const html = readHtmlFile(options.file, cwd, readFile);
+        const repoRoot = resolveRepoRoot(cwd, runtime.git.gitToplevel);
+        const html = readHtmlFile(options.file, cwd, readFile, runtime.core.PageError);
         const result = save(repoRoot, { name, html, ...(options.title === undefined ? {} : { title: options.title }) });
         if (options.json === true) writeJson(stdout, { page: result.page, card: result.card });
-        else stdout(renderCardText(result.card));
+        else stdout(runtime.cards.renderCardText(result.card));
       } catch (error) {
         fail('save', error);
       }
@@ -141,12 +156,22 @@ export function buildPageCommand(deps: PageCommandDeps = {}): Command {
     .command('list')
     .description('List stored pages and their versions')
     .option('--json', 'Print pages and versions as JSON')
-    .action((options: ListOptions) => {
+    .action(async (options: ListOptions) => {
+      const runtime = await loadRuntime();
+      const list = deps.list ?? runtime.pageEffects.listPages;
+      const fail = (subcommand: string, error: unknown): void => {
+        if (error instanceof runtime.core.PageError) {
+          stderr(`rh page ${subcommand}: ${error.code}: ${error.message}`);
+          process.exitCode = 1;
+          return;
+        }
+        throw error;
+      };
       try {
-        const repoRoot = resolveRepoRoot(cwd);
+        const repoRoot = resolveRepoRoot(cwd, runtime.git.gitToplevel);
         const pages = list(repoRoot);
         if (options.json === true) writeJson(stdout, { pages });
-        else stdout(renderPageList(pages));
+        else stdout(renderPageList(pages, runtime.core.artifactCardForPage, runtime.cards.renderCardText));
       } catch (error) {
         fail('list', error);
       }
@@ -158,9 +183,19 @@ export function buildPageCommand(deps: PageCommandDeps = {}): Command {
     .argument('<name>', 'page name')
     .option('--version <number>', 'page version (defaults to the latest)', parseVersion)
     .option('--json', 'Print the page version and ArtifactCard as JSON')
-    .action((name: string, options: { version?: number; json?: boolean }) => {
+    .action(async (name: string, options: { version?: number; json?: boolean }) => {
+      const runtime = await loadRuntime();
+      const read = deps.read ?? runtime.pageEffects.readPageVersion;
+      const fail = (subcommand: string, error: unknown): void => {
+        if (error instanceof runtime.core.PageError) {
+          stderr(`rh page ${subcommand}: ${error.code}: ${error.message}`);
+          process.exitCode = 1;
+          return;
+        }
+        throw error;
+      };
       try {
-        const repoRoot = resolveRepoRoot(cwd);
+        const repoRoot = resolveRepoRoot(cwd, runtime.git.gitToplevel);
         const stored = read(repoRoot, name, options.version);
         if (options.json === true) writeJson(stdout, { page: stored.page, card: stored.card });
         else stdout(stored.html);
@@ -178,9 +213,19 @@ export function buildPageCommand(deps: PageCommandDeps = {}): Command {
     .option('--base <ref>', 'base commit (defaults to refs/remotes/origin/HEAD)')
     .option('--owner <node-id>', 'architecture node that owns docs/artifacts/**')
     .option('--json', 'Print the published commit as JSON')
-    .action((name: string, options: PublishOptions) => {
+    .action(async (name: string, options: PublishOptions) => {
+      const runtime = await loadRuntime();
+      const publish = deps.publish ?? runtime.pageEffects.publishPage;
+      const fail = (subcommand: string, error: unknown): void => {
+        if (error instanceof runtime.core.PageError) {
+          stderr(`rh page ${subcommand}: ${error.code}: ${error.message}`);
+          process.exitCode = 1;
+          return;
+        }
+        throw error;
+      };
       try {
-        const repoRoot = resolveRepoRoot(cwd);
+        const repoRoot = resolveRepoRoot(cwd, runtime.git.gitToplevel);
         const result = publish(repoRoot, {
           name,
           ...(options.version === undefined ? {} : { version: options.version }),
