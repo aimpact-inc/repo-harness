@@ -73,6 +73,6 @@ export const OFFICE_ROOM_SAMPLE: OfficeRoomView = {
     { id: "bench", title: "验收台", doing: null, action: null, facts: [{ label: "PR #4349", value: "等你同意合并" }] },
     { id: "batch", title: "这一批已验收 2 个", doing: null, action: null, facts: [{ label: "还能驮", value: "4 个" }] },
     { id: "door", title: "2 件事等你", doing: null, action: null,
-      facts: [{ label: "#4350", value: "回答一个问题" }, { label: "#4349", value: "同意合并" }] },
+      facts: [{ label: "问题 #4350", value: "回答一个问题" }, { label: "PR #4349", value: "同意合并" }] },
   ],
 };
