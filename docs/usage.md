@@ -438,7 +438,7 @@ General repo reader/writer tools, snapshot and index consistency, and server pro
 An operator starts the mailbox service in a terminal outside a seat:
 
 ```bash
-rh mail serve
+rh board supervisor
 ```
 
 The command runs in the foreground and prints the socket path when the service

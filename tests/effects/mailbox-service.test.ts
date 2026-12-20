@@ -15,7 +15,7 @@ import { MAILBOX_BUSY_TIMEOUT_MS, MAILBOX_SCHEMA_VERSION } from '../../src/effec
 
 const ROOT = resolve(import.meta.dir, '../..');
 const DAEMON_SCRIPT = join(ROOT, 'src/effects/board/mailbox-daemon.ts');
-const SERVE_ARGV: readonly string[] = [join(ROOT, 'src/cli/index.ts'), 'mail', 'serve'];
+const SUPERVISOR_ARGV: readonly string[] = [join(ROOT, 'src/cli/index.ts'), 'board', 'supervisor'];
 
 interface WireResponse {
   readonly ok: boolean;
@@ -287,12 +287,14 @@ describe('mailbox Supervisor daemon', () => {
     await rpcOk<DeliverySnapshot>(paths.socketPath, daemon.supervisorKey(), { op: 'read_delivery' });
   });
 
-  test('rh mail serve owns the home alone, refuses a second one, and stops cleanly', async () => {
-    const daemon = makeDaemon(SERVE_ARGV);
+  test('rh board supervisor owns the home alone, refuses a second one, and stops cleanly', async () => {
+    const daemon = makeDaemon(SUPERVISOR_ARGV);
     await daemon.start();
     const paths = mailboxServicePaths(daemon.env);
     const firstKey = daemon.supervisorKey();
-    const second = await runSecondDaemon(daemon.env, SERVE_ARGV);
+    const override = await runSecondDaemon(daemon.env, [...SUPERVISOR_ARGV, '--wake-options', '{}']);
+    expect(override).toEqual({ code: 1, output: "error: unknown option '--wake-options'\n" });
+    const second = await runSecondDaemon(daemon.env, SUPERVISOR_ARGV);
     expect(second).toEqual({ code: 1, output: 'mailbox_daemon_running\n' });
     await rpcOk(paths.socketPath, firstKey, {
       op: 'register_assignment', repository_id: 'repo', thread_id: 'thread', role: 'worker', session_id: 'session',
