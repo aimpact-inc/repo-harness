@@ -24,9 +24,10 @@ function daemonOptions(argv: readonly string[]): MailboxServiceOptions {
   return { wake: value as Pick<MailboxWakeDispatcherOptions, WakeDelay> };
 }
 
-async function main(): Promise<void> {
+/** Run the one mailbox service of this home in the foreground until SIGINT or SIGTERM. */
+export async function runMailboxDaemon(env: NodeJS.ProcessEnv, options: MailboxServiceOptions = {}): Promise<void> {
   try {
-    const service = await startMailboxService(process.env, daemonOptions(process.argv.slice(2)));
+    const service = await startMailboxService(env, options);
     let stopping = false;
     const stop = () => {
       if (stopping) return;
@@ -35,6 +36,7 @@ async function main(): Promise<void> {
     };
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);
+    process.stdout.write(`mailbox service ready: ${service.paths.socketPath}\n`);
   } catch (error) {
     const message = error instanceof Error ? error.message : 'mailbox_daemon_failed';
     process.stderr.write(`${message}\n`);
@@ -43,5 +45,5 @@ async function main(): Promise<void> {
 }
 
 if (import.meta.main) {
-  await main();
+  await runMailboxDaemon(process.env, daemonOptions(process.argv.slice(2)));
 }

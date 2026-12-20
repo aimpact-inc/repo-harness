@@ -161,8 +161,9 @@ sequenceDiagram
 
 同一次 PR 评审使用同一页评论解析出的验收记录、处理意见和席位启动标记。读取新一页评论后重新解析。缺失、截断和无法解析的证据仍然分别判定。
 
-`rh mail read`, `rh mail send` and `rh mail ack` are thin clients of the local
-Supervisor mailbox service. The send command and the `mail_send` MCP tool use
+`rh mail serve` runs the Supervisor mailbox service in the foreground; no other
+command starts it. `rh mail read`, `rh mail send` and `rh mail ack` are thin
+clients of that local service. The send command and the `mail_send` MCP tool use
 the A1 `ORCHESTRATOR_THREAD_ID` for the orchestrator role and refuse a caller
 supplied thread for that role. `rh mail mcp` runs the mailbox MCP server. The
 Linux seat sandbox binds only the mailbox socket after hiding the mailbox

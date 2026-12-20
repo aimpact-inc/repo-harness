@@ -435,6 +435,32 @@ General repo reader/writer tools, snapshot and index consistency, and server pro
 
 ## Seat mailbox
 
+An operator starts the mailbox service in a terminal outside a seat:
+
+```bash
+rh mail serve
+```
+
+The command runs in the foreground and prints the socket path when the service
+is ready. Ctrl+C or `SIGTERM` stops it, and it keeps the stored messages. Each
+`REPO_HARNESS_HOME` has one service: a second command exits 1 with
+`mailbox_daemon_running`. No install, update, hook or seat launch starts the
+service. Start it before you launch seats, because a seat gets its binding key
+at launch.
+
+The service also wakes a bound seat that has queued mail. It runs `hc` and
+`codex` from its own `PATH`. It records the wake mode, and a reason for each
+mode other than `native`:
+
+| Host | Wake mode | Without the needed address or ID |
+| --- | --- | --- |
+| Codex | `native`, through `codex queue` | No thread ID: `unavailable`, `wake_mode_unavailable`. No readable Herdr pane: `unavailable`, `turn_end_unobservable` |
+| Pi | `native`, through the managed extension in the seat | The wake waits for the extension |
+| Claude, agy | `herdr_fallback`, `native_wake_open`: the `[rh-wake]` line through `hc send` | No live Herdr pane: `unavailable`, `wake_mode_unavailable` |
+
+A native wake for Claude and agy is still open. A seat without a wake keeps its
+mail, and the inbox hook lists it at the next prompt.
+
 Seat processes read, send and acknowledge Supervisor mailbox messages through
 `rh mail`. The binding key arrives in the process environment.
 

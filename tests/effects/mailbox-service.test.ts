@@ -15,6 +15,7 @@ import { MAILBOX_BUSY_TIMEOUT_MS, MAILBOX_SCHEMA_VERSION } from '../../src/effec
 
 const ROOT = resolve(import.meta.dir, '../..');
 const DAEMON_SCRIPT = join(ROOT, 'src/effects/board/mailbox-daemon.ts');
+const SERVE_ARGV: readonly string[] = [join(ROOT, 'src/cli/index.ts'), 'mail', 'serve'];
 
 interface WireResponse {
   readonly ok: boolean;
@@ -94,12 +95,13 @@ function daemonEnv(home: string): NodeJS.ProcessEnv {
 class MailboxDaemon {
   readonly home: string;
   readonly env: NodeJS.ProcessEnv;
-  readonly argv = [DAEMON_SCRIPT];
+  readonly argv: string[];
   output = '';
   private child: ChildProcess | null = null;
 
-  constructor(home: string) {
+  constructor(home: string, argv: readonly string[]) {
     this.home = home;
+    this.argv = [...argv];
     this.env = daemonEnv(home);
   }
 
@@ -153,15 +155,15 @@ class MailboxDaemon {
     });
   }
 
-  async stop(): Promise<void> {
+  async stop(): Promise<number | null> {
     const child = this.child;
     this.child = null;
-    if (child === null || child.exitCode !== null || child.signalCode !== null) return;
-    await new Promise<void>((done) => {
+    if (child === null || child.exitCode !== null || child.signalCode !== null) return child?.exitCode ?? null;
+    return await new Promise<number | null>((done) => {
       const timer = setTimeout(() => child.kill('SIGKILL'), 3_000);
-      child.once('close', () => {
+      child.once('close', (code) => {
         clearTimeout(timer);
-        done();
+        done(code);
       });
       child.kill('SIGTERM');
     });
@@ -175,9 +177,9 @@ class MailboxDaemon {
 
 const activeDaemons: MailboxDaemon[] = [];
 
-function makeDaemon(): MailboxDaemon {
+function makeDaemon(argv: readonly string[] = [DAEMON_SCRIPT]): MailboxDaemon {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'rh-mailbox-')));
-  const daemon = new MailboxDaemon(home);
+  const daemon = new MailboxDaemon(home, argv);
   activeDaemons.push(daemon);
   return daemon;
 }
@@ -244,8 +246,8 @@ async function register(
   });
 }
 
-async function runSecondDaemon(env: NodeJS.ProcessEnv): Promise<{ code: number | null; output: string }> {
-  const child: ChildProcess = spawn(process.execPath, [DAEMON_SCRIPT], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+async function runSecondDaemon(env: NodeJS.ProcessEnv, argv: readonly string[] = [DAEMON_SCRIPT]): Promise<{ code: number | null; output: string }> {
+  const child: ChildProcess = spawn(process.execPath, argv, { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
   child.stdout?.setEncoding('utf8');
   child.stderr?.setEncoding('utf8');
@@ -285,17 +287,19 @@ describe('mailbox Supervisor daemon', () => {
     await rpcOk<DeliverySnapshot>(paths.socketPath, daemon.supervisorKey(), { op: 'read_delivery' });
   });
 
-  test('a second daemon for the same home refuses and leaves the first serving', async () => {
-    const daemon = makeDaemon();
+  test('rh mail serve owns the home alone, refuses a second one, and stops cleanly', async () => {
+    const daemon = makeDaemon(SERVE_ARGV);
     await daemon.start();
     const paths = mailboxServicePaths(daemon.env);
     const firstKey = daemon.supervisorKey();
-    const second = await runSecondDaemon(daemon.env);
-    expect(second.code).not.toBe(0);
+    const second = await runSecondDaemon(daemon.env, SERVE_ARGV);
+    expect(second).toEqual({ code: 1, output: 'mailbox_daemon_running\n' });
     await rpcOk(paths.socketPath, firstKey, {
       op: 'register_assignment', repository_id: 'repo', thread_id: 'thread', role: 'worker', session_id: 'session',
     });
-    await daemon.restart();
+    expect(await daemon.stop()).toBe(0);
+    expect(existsSync(paths.socketPath)).toBe(false);
+    await daemon.start();
     await rpcOk<DeliverySnapshot>(paths.socketPath, daemon.supervisorKey(), { op: 'read_delivery' });
   });
 

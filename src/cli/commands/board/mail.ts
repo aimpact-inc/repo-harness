@@ -59,7 +59,14 @@ function messageOne(value: unknown): MailboxMessageView | null {
 
 export function buildMailCommand(): Command {
   const mail = declareCommandEnvironment(new Command('mail'), 'local')
-    .description('Read, send and acknowledge Supervisor seat mailbox messages');
+    .description('Serve the Supervisor seat mailbox, and read, send and acknowledge its messages');
+
+  declareCommandEnvironment(mail.command('serve'), 'local')
+    .description('Run the Supervisor mailbox service in the foreground until SIGINT or SIGTERM')
+    .action(async () => {
+      const { runMailboxDaemon } = await import('../../../effects/board/mailbox-daemon');
+      await runMailboxDaemon(process.env);
+    });
 
   declareCommandEnvironment(mail.command('read'), 'local')
     .description('Read one message or list new queued messages for this seat')
