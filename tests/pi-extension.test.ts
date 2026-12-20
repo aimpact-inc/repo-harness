@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
+import { createServer, type Server, type Socket } from 'node:net';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import {
@@ -858,6 +859,279 @@ describe('Pi context batch pruning (#4186)', () => {
   });
 });
 
+/** A scripted mailbox service and a fake Pi host. `answer` supplies each response after authentication. */
+async function piMailboxFixture(name: string, answer: (request: Record<string, unknown>, key: unknown) => unknown) {
+  const workspace = tmpWorkspace(name);
+  const home = join(workspace, '.repo-harness');
+  mkdirSync(join(home, 'mailbox'), { recursive: true });
+  const socketPath = join(home, 'mailbox', 'm.sock');
+  const sockets = new Set<Socket>();
+  let server: Server | null = null;
+  const startService = async () => {
+    const next = createServer((socket) => {
+      sockets.add(socket);
+      socket.on('close', () => sockets.delete(socket));
+      socket.setEncoding('utf8');
+      let buffer = '';
+      let key: unknown;
+      socket.on('data', async (chunk: string) => {
+        buffer += chunk;
+        for (;;) {
+          const newline = buffer.indexOf('\n');
+          if (newline < 0) return;
+          const line = buffer.slice(0, newline);
+          buffer = buffer.slice(newline + 1);
+          const request = JSON.parse(line) as Record<string, unknown>;
+          if (request.op === 'authenticate') {
+            key = request.key;
+            socket.write(`${JSON.stringify({ ok: true })}\n`);
+            continue;
+          }
+          const response = await answer(request, key) as Record<string, unknown>;
+          socket.write(`${JSON.stringify({ id: request.id, ...response })}\n`);
+        }
+      });
+    });
+    await new Promise<void>(resolve => next.listen(socketPath, resolve));
+    server = next;
+  };
+  const stopService = async () => {
+    const closing = server;
+    if (closing === null) return;
+    server = null;
+    const closed = new Promise<void>(resolve => closing.close(() => resolve()));
+    for (const socket of sockets) socket.destroy();
+    await closed;
+    rmSync(socketPath, { force: true });
+  };
+  const previousHome = process.env.REPO_HARNESS_HOME;
+  const previousKey = process.env[SEAT_MAILBOX_KEY_ENV];
+  process.env.REPO_HARNESS_HOME = home;
+  process.env[SEAT_MAILBOX_KEY_ENV] = 'test-pi-mailbox-key';
+  const handlers = new Map<string, (...args: unknown[]) => Promise<unknown> | unknown>();
+  const sent: Array<{ message: unknown; options: unknown }> = [];
+  const pi = {
+    on(event: string, handler: (...args: unknown[]) => Promise<unknown> | unknown) { handlers.set(event, handler); },
+    sendMessage(message: unknown, options: unknown) { sent.push({ message, options }); },
+  } as unknown as ExtensionAPI;
+  const waitFor = async (predicate: () => boolean, label = 'Pi mailbox request'): Promise<void> => {
+    const deadline = Date.now() + 3_000;
+    while (!predicate()) {
+      if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
+      await Bun.sleep(10);
+    }
+  };
+  const context = (id: string, cwd: string) => ({ cwd, sessionManager: { getSessionId: () => id, getSessionFile: () => undefined } });
+  const close = async () => {
+    for (const id of ['pi-session-1', 'pi-session-2']) await handlers.get('session_shutdown')?.({}, context(id, workspace));
+    await stopService();
+    if (previousHome === undefined) delete process.env.REPO_HARNESS_HOME;
+    else process.env.REPO_HARNESS_HOME = previousHome;
+    if (previousKey === undefined) delete process.env[SEAT_MAILBOX_KEY_ENV];
+    else process.env[SEAT_MAILBOX_KEY_ENV] = previousKey;
+    rmSync(workspace, { recursive: true, force: true });
+  };
+  await startService();
+  return { workspace, pi, handlers, sent, waitFor, context, startService, stopService, close };
+}
+
+describe('Pi mailbox wake', () => {
+  test('sends only a dispatcher-admitted wake, reports submission and turn end, and starts no turn on its own', async () => {
+    let admitted = false;
+    let holdClaim = false;
+    let releaseClaim: ((result: unknown) => void) | null = null;
+    const ops: string[] = [];
+    const submissions: Array<Record<string, unknown>> = [];
+    const turnEnds: string[] = [];
+    const claimKeys: unknown[] = [];
+    const submissionKeys: unknown[] = [];
+    const hookCalls: PiHookRequest[] = [];
+    const { workspace, pi, handlers, sent, waitFor, context, close } = await piMailboxFixture('pi-mailbox-wake', (request, key) => {
+      const op = typeof request.op === 'string' ? request.op : '';
+      ops.push(op);
+      let result: unknown = {};
+      if (op === 'claim_wake') {
+        claimKeys.push(key);
+        if (holdClaim) {
+          holdClaim = false;
+          return new Promise(resolve => { releaseClaim = held => resolve({ ok: true, result: held }); });
+        }
+        if (admitted) {
+          admitted = false;
+          result = { wake_id: 'wake-pi-1', message_id: 'm1', text: '[rh-wake]', mode: 'native', reason: null };
+        } else {
+          result = null;
+        }
+      } else if (op === 'report_wake_submission') {
+        submissions.push(request);
+        submissionKeys.push(key);
+      } else if (op === 'report_wake_turn_end') {
+        if (typeof request.wake_id === 'string') turnEnds.push(request.wake_id);
+        result = { released: true };
+      }
+      return { ok: true, result };
+    });
+    const repo = join(workspace, 'repo');
+    const ctx = context('pi-session-1', repo);
+    try {
+      mkdirSync(join(repo, '.ai/harness'), { recursive: true });
+      writeFileSync(join(repo, '.ai/harness/workflow-contract.json'), '{}\n');
+      expect(spawnSync('git', ['init', '-q'], { cwd: repo }).status).toBe(0);
+      registerPiHooks(pi, {
+        probe: async () => ({ state: 'ready' as const, resolveToCwd: (filePath: string) => filePath }),
+        bridge: () => ({ call: async (request: PiHookRequest) => { hookCalls.push(request); return { exit_code: 0 }; }, close() {} }) as unknown as PiHookBridge,
+        mailboxPollMs: 10,
+      });
+      await handlers.get('session_start')!({ reason: 'startup' }, ctx);
+      await Bun.sleep(60);
+      expect(ops).toContain('claim_wake');
+      expect(sent).toHaveLength(0);
+
+      admitted = true;
+      await waitFor(() => sent.length > 0);
+      expect(sent[0]).toEqual({
+        message: { customType: 'repo-harness', content: '[rh-wake]', display: false },
+        options: { triggerTurn: true, deliverAs: 'followUp' },
+      });
+      await waitFor(() => submissions.length > 0);
+      expect(submissions[0]).toMatchObject({ op: 'report_wake_submission', wake_id: 'wake-pi-1', outcome: 'submitted' });
+
+      await handlers.get('agent_settled')!({ aborted: false }, ctx);
+      await waitFor(() => turnEnds.includes('wake-pi-1'));
+
+      // A user turn starts after the claim request leaves and before its answer arrives.
+      holdClaim = true;
+      await waitFor(() => releaseClaim !== null);
+      await handlers.get('before_agent_start')!({}, ctx);
+      releaseClaim!({ wake_id: 'wake-pi-2', message_id: 'm2', text: '[rh-wake]', mode: 'native', reason: null });
+      await waitFor(() => submissions.length > 1);
+      expect(submissions[1]).toMatchObject({ op: 'report_wake_submission', wake_id: 'wake-pi-2', outcome: 'failed' });
+      expect(sent).toHaveLength(1);
+      const claimsInUserTurn = ops.filter(op => op === 'claim_wake').length;
+      await Bun.sleep(60);
+      expect(ops.filter(op => op === 'claim_wake')).toHaveLength(claimsInUserTurn);
+      await handlers.get('agent_settled')!({ aborted: false }, ctx);
+      await waitFor(() => ops.filter(op => op === 'claim_wake').length > claimsInUserTurn);
+      expect(turnEnds).toEqual(['wake-pi-1']);
+      expect(submissions).toHaveLength(2);
+
+      // Another session in a repository without the opt-in marker replaces this one while its claim is in flight.
+      const holdNextClaim = async () => {
+        releaseClaim = null;
+        holdClaim = true;
+        await waitFor(() => releaseClaim !== null);
+        return (wakeId: string) => releaseClaim!({ wake_id: wakeId, message_id: 'm3', text: '[rh-wake]', mode: 'native', reason: null });
+      };
+      const releaseReplaced = await holdNextClaim();
+      rmSync(join(repo, '.ai/harness/workflow-contract.json'));
+      process.env[SEAT_MAILBOX_KEY_ENV] = 'test-pi-mailbox-key-2';
+      const nextCtx = context('pi-session-2', repo);
+      const optedInHookCalls = hookCalls.length;
+      await handlers.get('session_start')!({ reason: 'new' }, nextCtx);
+      releaseReplaced('wake-pi-3');
+      await waitFor(() => submissions.length > 2);
+      expect(submissions[2]).toMatchObject({ wake_id: 'wake-pi-3', outcome: 'failed' });
+      expect(submissionKeys[2]).toBe('test-pi-mailbox-key');
+      const replacedClaims = claimKeys.filter(key => key === 'test-pi-mailbox-key').length;
+
+      // The repository has no opt-in, but its user turn still owns the session.
+      const releaseOptedOut = await holdNextClaim();
+      await handlers.get('before_agent_start')!({}, nextCtx);
+      releaseOptedOut('wake-pi-4');
+      await waitFor(() => submissions.length > 3);
+      expect(submissions[3]).toMatchObject({ wake_id: 'wake-pi-4', outcome: 'failed' });
+      await handlers.get('agent_settled')!({ aborted: false }, nextCtx);
+      expect(hookCalls).toHaveLength(optedInHookCalls);
+
+      const releaseStopped = await holdNextClaim();
+      await handlers.get('session_shutdown')!({}, nextCtx);
+      const claimsAtShutdown = claimKeys.length;
+      releaseStopped('wake-pi-5');
+      await waitFor(() => submissions.length > 4);
+      expect(submissions[4]).toMatchObject({ wake_id: 'wake-pi-5', outcome: 'failed' });
+      await Bun.sleep(60);
+      expect(claimKeys).toHaveLength(claimsAtShutdown);
+      expect(claimKeys.filter(key => key === 'test-pi-mailbox-key')).toHaveLength(replacedClaims);
+      expect(turnEnds).toEqual(['wake-pi-1']);
+      expect(sent).toHaveLength(1);
+    } finally { await close(); }
+  });
+
+  test('keeps an observed turn end until the returned service acknowledges it, then claims later mail', async () => {
+    // Unlike the test above, this service offers a wake only while the slot is free, and only a turn end frees the slot.
+    let queued: string | null = 'wake-1';
+    let slot: string | null = null;
+    let refusedKey: string | null = null;
+    const requests: string[] = [];
+    const { workspace, pi, handlers, sent, waitFor, context, startService, stopService, close } = await piMailboxFixture('pi-mailbox-turn-end', (request, key) => {
+      requests.push([key, request.op, request.wake_id ?? ''].join(' ').trim());
+      if (key === refusedKey) return { ok: false, error: 'mail_caller_unbound' };
+      if (request.op === 'report_wake_turn_end' && slot === request.wake_id) slot = null;
+      if (request.op !== 'claim_wake' || slot !== null || queued === null) return { ok: true, result: null };
+      slot = queued;
+      queued = null;
+      return { ok: true, result: { wake_id: slot } };
+    });
+    const seen = (line: string) => requests.filter(request => request.startsWith(line)).length;
+    const first = context('pi-session-1', workspace);
+    const second = context('pi-session-2', workspace);
+    // Record each retry delay and run it at the poll pace. The timers stay real, so a cleared retry does not run.
+    const retryDelays: number[] = [];
+    const realSetTimeout = globalThis.setTimeout;
+    const timeoutSpy = spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, delay = 0) => {
+      if (delay >= 1_000) retryDelays.push(delay);
+      return realSetTimeout(run, Math.min(delay, 10));
+    }) as typeof setTimeout);
+    const endTurnWhileStopped = async () => {
+      await stopService();
+      retryDelays.length = 0;
+      await handlers.get('agent_settled')!({ aborted: false }, first);
+      await waitFor(() => retryDelays.length >= 2, 'two failed turn-end reports');
+      expect(retryDelays.slice(0, 2)).toEqual([1_000, 2_000]);
+    };
+    try {
+      registerPiHooks(pi, { mailboxPollMs: 10 });
+      await handlers.get('session_start')!({ reason: 'startup' }, first);
+      await waitFor(() => seen('test-pi-mailbox-key report_wake_submission wake-1') === 1);
+
+      await endTurnWhileStopped();
+      const beforeReturn = requests.length;
+      queued = 'wake-2';
+      await startService();
+      await waitFor(() => seen('test-pi-mailbox-key report_wake_submission wake-2') === 1, 'the wake after the turn end');
+      expect(requests[beforeReturn]).toBe('test-pi-mailbox-key report_wake_turn_end wake-1');
+      expect(seen('test-pi-mailbox-key report_wake_turn_end')).toBe(1);
+      expect(sent).toHaveLength(2);
+
+      // Another seat key replaces the session while its observed end waits. The old key reports until the refusal only.
+      await endTurnWhileStopped();
+      process.env[SEAT_MAILBOX_KEY_ENV] = 'other-key';
+      await handlers.get('session_start')!({ reason: 'new' }, second);
+      refusedKey = 'test-pi-mailbox-key';
+      const oldClaims = seen('test-pi-mailbox-key claim_wake');
+      await startService();
+      await waitFor(() => seen('test-pi-mailbox-key report_wake_turn_end wake-2') > 0);
+      const newClaims = seen('other-key claim_wake');
+      await waitFor(() => seen('other-key claim_wake') >= newClaims + 5);
+      expect(seen('test-pi-mailbox-key report_wake_turn_end wake-2')).toBe(1);
+      expect(seen('test-pi-mailbox-key claim_wake')).toBe(oldClaims);
+
+      // Shutdown and a new session during a wake turn do not prove that the turn ended.
+      slot = null;
+      queued = 'wake-3';
+      await waitFor(() => seen('other-key report_wake_submission wake-3') === 1);
+      await handlers.get('session_shutdown')!({}, second);
+      await handlers.get('session_start')!({ reason: 'new' }, first);
+      const laterClaims = seen('other-key claim_wake');
+      await waitFor(() => seen('other-key claim_wake') >= laterClaims + 5);
+      expect(seen('other-key report_wake_turn_end')).toBe(0);
+    } finally {
+      await close();
+      timeoutSpy.mockRestore();
+    }
+  });
+});
+
 describe('Pi extension with the real Pi CLI', () => {
   // The CLI, tools and hook child are real; only the model is a fixture.
   const root = join(import.meta.dir, '..');
@@ -1092,9 +1366,11 @@ describe('Pi hook child boundary', () => {
       REPO_HARNESS_SOURCE_ROOT: '/stale-source', REPO_HARNESS_HELPER_SOURCE_PATH: '/stale-helper',
       REPO_HARNESS_TARGET_REPO_ROOT: '/stale-target', REPO_HARNESS_HOME: '/tmp/fixture-registry',
       REPO_HARNESS_GIT_BIN: '/tmp/fixture-git', REPO_HARNESS_BUN_BIN: '/tmp/fixture-bun',
-      REPO_HARNESS_PROTECTED_TMPDIR: '/tmp/fixture-protected', HOME: '/tmp/fixture-home' });
+      REPO_HARNESS_PROTECTED_TMPDIR: '/tmp/fixture-protected', [SEAT_MAILBOX_KEY_ENV]: 'seat-mailbox-key',
+      HOME: '/tmp/fixture-home' });
     expect(env).toEqual({ PATH: '/bin', HOME: '/tmp/fixture-home', HOOK_HOST: 'pi', GIT_CONFIG_GLOBAL: '/tmp/fixture-gitconfig',
       REPO_HARNESS_HOME: '/tmp/fixture-registry', REPO_HARNESS_GIT_BIN: '/tmp/fixture-git',
+      [SEAT_MAILBOX_KEY_ENV]: 'seat-mailbox-key',
       REPO_HARNESS_BUN_BIN: '/tmp/fixture-bun', REPO_HARNESS_PROTECTED_TMPDIR: '/tmp/fixture-protected' });
     const entry = childScript(`process.stdin.resume(); process.stdin.on('end', () => console.log(JSON.stringify(${JSON.stringify(wire)})));`);
     const bridge = new PiHookBridge({ entry });

@@ -10,6 +10,12 @@ import {
   type MailboxSeatRole,
   type MailboxWakeState,
 } from '../../core/board/mailbox';
+import type {
+  MailboxHost,
+  MailboxWakeMode,
+  MailboxWakeReason,
+  MailboxWakeSubmission,
+} from '../../core/board/mailbox-wake';
 
 export interface MailboxMessageRecord {
   readonly seq: number;
@@ -23,6 +29,8 @@ export interface MailboxMessageRecord {
   readonly state: MailboxMessageState;
   readonly created_at: string;
 }
+
+export type MailboxWakeRecordState = MailboxWakeState | 'closed';
 
 export interface MailboxInboxMessageRecord {
   readonly seq: number;
@@ -43,9 +51,33 @@ export interface MailboxInboxPage {
 export interface MailboxWakeRecord {
   readonly wake_id: string;
   readonly message_id: string;
+  readonly seq: number;
   readonly seat: MailboxSeatBinding;
-  readonly state: MailboxWakeState;
+  readonly state: MailboxWakeRecordState;
+  readonly mode: MailboxWakeMode;
+  readonly reason: MailboxWakeReason | null;
+  readonly submission: MailboxWakeSubmission;
+  readonly attempts: number;
+  readonly retry_at: number | null;
+  readonly turn_base: number | null;
   readonly created_at: string;
+}
+
+export interface MailboxAssignmentTarget {
+  readonly seat: MailboxSeatBinding;
+  readonly host: MailboxHost | null;
+  readonly native_session_id: string | null;
+  readonly hc_address: string | null;
+}
+
+export interface MailboxQueuedSeat extends MailboxAssignmentTarget {
+  readonly message_id: string;
+  readonly max_seq: number;
+}
+
+export interface MailboxQueuedBatch {
+  readonly message_id: string;
+  readonly max_seq: number;
 }
 
 export interface MailboxActionRecord {
@@ -53,10 +85,17 @@ export interface MailboxActionRecord {
   readonly state: MailboxActionState;
 }
 
+export interface MailboxDispatcherErrorRecord {
+  readonly code: string;
+  readonly at: string;
+}
+
 export interface MailboxDeliverySnapshot {
   readonly wakes: readonly MailboxWakeRecord[];
   readonly actions: readonly MailboxActionRecord[];
   readonly slots: readonly MailboxExecutionSlot[];
+  readonly messages: readonly MailboxMessageRecord[];
+  readonly last_dispatcher_error: MailboxDispatcherErrorRecord | null;
 }
 
 interface AssignmentRow {
@@ -66,6 +105,9 @@ interface AssignmentRow {
   readonly role: MailboxSeatRole;
   readonly session_id: string;
   readonly status: 'active' | 'replaced';
+  readonly host: MailboxHost | null;
+  readonly native_session_id: string | null;
+  readonly hc_address: string | null;
 }
 
 interface MessageRow {
@@ -100,12 +142,19 @@ interface InboxMessageRow {
 interface WakeRow {
   readonly wake_id: string;
   readonly message_id: string;
+  readonly seq: number;
   readonly repository_id: string;
   readonly thread_id: string;
   readonly role: MailboxSeatRole;
   readonly assignment_id: string;
   readonly session_id: string;
-  readonly state: MailboxWakeState;
+  readonly state: MailboxWakeRecordState;
+  readonly mode: MailboxWakeMode;
+  readonly reason: MailboxWakeReason | null;
+  readonly submission: MailboxWakeSubmission;
+  readonly attempts: number;
+  readonly retry_at: number | null;
+  readonly turn_base: number | null;
   readonly created_at: string;
 }
 
@@ -123,6 +172,18 @@ interface SlotRow {
   readonly wake_id: string;
 }
 
+export const MAILBOX_SCHEMA_VERSION = 1;
+export const MAILBOX_BUSY_TIMEOUT_MS = 2_000;
+
+export class MailboxStoreError extends Error {
+  readonly code = 'mailbox_database_version_unsupported';
+
+  constructor(readonly databasePath: string, readonly foundVersion: number) {
+    super(`mailbox_database_version_unsupported: ${databasePath} has schema version ${foundVersion}; this daemon requires version ${MAILBOX_SCHEMA_VERSION}`);
+    this.name = 'MailboxStoreError';
+  }
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS assignments (
   assignment_id TEXT PRIMARY KEY,
@@ -132,6 +193,9 @@ CREATE TABLE IF NOT EXISTS assignments (
   session_id TEXT NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('active', 'replaced')),
   binding_key_digest TEXT UNIQUE,
+  host TEXT CHECK (host IS NULL OR host IN ('claude', 'codex', 'pi', 'antigravity')),
+  native_session_id TEXT,
+  hc_address TEXT,
   created_at TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS assignments_active_address
@@ -154,12 +218,19 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE TABLE IF NOT EXISTS wakes (
   wake_id TEXT PRIMARY KEY,
   message_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
   repository_id TEXT NOT NULL,
   thread_id TEXT NOT NULL,
   role TEXT NOT NULL CHECK (role IN ('worker', 'orchestrator', 'gatekeeper')),
   assignment_id TEXT NOT NULL,
   session_id TEXT NOT NULL,
-  state TEXT NOT NULL CHECK (state IN ('pending', 'sent', 'held', 'unavailable')),
+  state TEXT NOT NULL CHECK (state IN ('pending', 'sent', 'held', 'unavailable', 'closed')),
+  mode TEXT NOT NULL CHECK (mode IN ('native', 'herdr_fallback', 'unavailable')),
+  reason TEXT CHECK (reason IS NULL OR reason IN ('native_wake_open', 'wake_mode_unavailable', 'turn_end_unobservable')),
+  submission TEXT NOT NULL CHECK (submission IN ('not_attempted', 'submitting', 'submitted', 'failed', 'unknown')),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  retry_at INTEGER,
+  turn_base INTEGER,
   created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS business_actions (
@@ -184,6 +255,15 @@ function seatFromAssignment(row: AssignmentRow): MailboxSeatBinding {
     role: row.role,
     assignment_id: row.assignment_id,
     session_id: row.session_id,
+  };
+}
+
+function targetFromRow(row: AssignmentRow): MailboxAssignmentTarget {
+  return {
+    seat: seatFromAssignment(row),
+    host: row.host ?? null,
+    native_session_id: row.native_session_id ?? null,
+    hc_address: row.hc_address ?? null,
   };
 }
 
@@ -228,6 +308,7 @@ function wakeFromRow(row: WakeRow): MailboxWakeRecord {
   return {
     wake_id: row.wake_id,
     message_id: row.message_id,
+    seq: row.seq,
     seat: {
       repository_id: row.repository_id,
       thread_id: row.thread_id,
@@ -236,6 +317,12 @@ function wakeFromRow(row: WakeRow): MailboxWakeRecord {
       session_id: row.session_id,
     },
     state: row.state,
+    mode: row.mode,
+    reason: row.reason ?? null,
+    submission: row.submission,
+    attempts: row.attempts ?? 0,
+    retry_at: row.retry_at ?? null,
+    turn_base: row.turn_base ?? null,
     created_at: row.created_at,
   };
 }
@@ -257,7 +344,15 @@ export interface RegisterAssignmentInput {
   readonly role: MailboxSeatRole;
   readonly assignment_id: string;
   readonly session_id: string;
+  readonly host: MailboxHost | null;
+  readonly native_session_id: string | null;
+  readonly hc_address: string | null;
   readonly created_at: string;
+}
+
+export interface BindSessionTarget {
+  readonly host?: MailboxHost | null;
+  readonly hc_address?: string | null;
 }
 
 export interface InsertMessageInput {
@@ -272,11 +367,31 @@ export interface InsertMessageInput {
 
 export class MailboxStore {
   private readonly db: Database;
+  private dispatcherError: MailboxDispatcherErrorRecord | null = null;
 
   constructor(databasePath: string) {
     this.db = new Database(databasePath);
-    this.db.exec('PRAGMA journal_mode = DELETE; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;');
-    this.db.exec(SCHEMA);
+    try {
+      this.db.exec(`PRAGMA busy_timeout = ${MAILBOX_BUSY_TIMEOUT_MS}; PRAGMA journal_mode = DELETE; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;`);
+      const version = this.db.query<{ user_version: number }, []>('PRAGMA user_version').get()?.user_version ?? 0;
+      const tables = this.db.query<{ count: number }, []>(
+        "SELECT count(*) AS count FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+      ).get()?.count ?? 0;
+      if (version === MAILBOX_SCHEMA_VERSION) {
+        this.db.exec(SCHEMA);
+      } else if (version === 0 && tables === 0) {
+        this.db.transaction(() => {
+          this.db.exec(SCHEMA);
+          this.db.exec(`PRAGMA user_version = ${MAILBOX_SCHEMA_VERSION};`);
+        })();
+      } else {
+        this.db.close();
+        throw new MailboxStoreError(databasePath, version);
+      }
+    } catch (error) {
+      try { this.db.close(); } catch { /* the invalid database is already closed */ }
+      throw error;
+    }
   }
 
   close(): void {
@@ -286,7 +401,7 @@ export class MailboxStore {
   registerAssignment(input: RegisterAssignmentInput, bindingKeyDigest: string): MailboxAssignment {
     const run = this.db.transaction(() => {
       const replaced = this.db.query<AssignmentRow, [string, string, string]>(
-        `SELECT assignment_id, repository_id, thread_id, role, session_id, status
+        `SELECT assignment_id, repository_id, thread_id, role, session_id, status, host, native_session_id, hc_address
          FROM assignments
          WHERE repository_id = ? AND thread_id = ? AND role = ? AND status = 'active'`,
       ).all(input.repository_id, input.thread_id, input.role);
@@ -304,10 +419,10 @@ export class MailboxStore {
           ).run(message.message_id);
         }
       }
-      this.db.query<null, [string, string, string, string, string, string, string]>(
+      this.db.query<null, [string, string, string, string, string, string, string | null, string | null, string | null, string]>(
         `INSERT INTO assignments
-           (assignment_id, repository_id, thread_id, role, session_id, status, binding_key_digest, created_at)
-         VALUES (?, ?, ?, ?, ?, 'active', ?, ?)`,
+           (assignment_id, repository_id, thread_id, role, session_id, status, binding_key_digest, host, native_session_id, hc_address, created_at)
+         VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)`,
       ).run(
         input.assignment_id,
         input.repository_id,
@@ -315,6 +430,9 @@ export class MailboxStore {
         input.role,
         input.session_id,
         bindingKeyDigest,
+        input.host,
+        input.native_session_id,
+        input.hc_address,
         input.created_at,
       );
     });
@@ -330,7 +448,7 @@ export class MailboxStore {
 
   findActiveAssignment(repositoryId: string, threadId: string, role: MailboxSeatRole): MailboxSeatBinding | null {
     const row = this.db.query<AssignmentRow, [string, string, string]>(
-      `SELECT assignment_id, repository_id, thread_id, role, session_id, status
+      `SELECT assignment_id, repository_id, thread_id, role, session_id, status, host, native_session_id, hc_address
        FROM assignments
        WHERE repository_id = ? AND thread_id = ? AND role = ? AND status = 'active'
        LIMIT 1`,
@@ -340,7 +458,7 @@ export class MailboxStore {
 
   findSeatByAssignmentId(assignmentId: string): MailboxSeatBinding | null {
     const row = this.db.query<AssignmentRow, [string]>(
-      `SELECT assignment_id, repository_id, thread_id, role, session_id, status
+      `SELECT assignment_id, repository_id, thread_id, role, session_id, status, host, native_session_id, hc_address
        FROM assignments
        WHERE assignment_id = ?
        LIMIT 1`,
@@ -350,7 +468,7 @@ export class MailboxStore {
 
   findActiveSeatByBindingDigest(digest: string): MailboxSeatBinding | null {
     const row = this.db.query<AssignmentRow, [string]>(
-      `SELECT assignment_id, repository_id, thread_id, role, session_id, status
+      `SELECT assignment_id, repository_id, thread_id, role, session_id, status, host, native_session_id, hc_address
        FROM assignments
        WHERE binding_key_digest = ? AND status = 'active'
        LIMIT 1`,
@@ -360,7 +478,7 @@ export class MailboxStore {
 
   findActiveSeatByAssignmentId(assignmentId: string): MailboxSeatBinding | null {
     const row = this.db.query<AssignmentRow, [string]>(
-      `SELECT assignment_id, repository_id, thread_id, role, session_id, status
+      `SELECT assignment_id, repository_id, thread_id, role, session_id, status, host, native_session_id, hc_address
        FROM assignments
        WHERE assignment_id = ? AND status = 'active'
        LIMIT 1`,
@@ -368,12 +486,104 @@ export class MailboxStore {
     return row ? seatFromAssignment(row) : null;
   }
 
-  bindSession(assignmentId: string, sessionId: string): MailboxSeatBinding {
-    this.db.query<null, [string, string]>(
+  findActiveTarget(assignmentId: string, sessionId: string): MailboxAssignmentTarget | null {
+    const row = this.db.query<AssignmentRow, [string, string]>(
+      `SELECT assignment_id, repository_id, thread_id, role, session_id, status, host, native_session_id, hc_address
+       FROM assignments
+       WHERE assignment_id = ? AND session_id = ? AND status = 'active'
+       LIMIT 1`,
+    ).get(assignmentId, sessionId);
+    return row ? targetFromRow(row) : null;
+  }
+
+  findTargetByAssignmentId(assignmentId: string): MailboxAssignmentTarget | null {
+    const row = this.db.query<AssignmentRow, [string]>(
+      `SELECT assignment_id, repository_id, thread_id, role, session_id, status, host, native_session_id, hc_address
+       FROM assignments WHERE assignment_id = ? LIMIT 1`,
+    ).get(assignmentId);
+    return row ? targetFromRow(row) : null;
+  }
+
+  listQueuedSeats(): readonly MailboxQueuedSeat[] {
+    const rows = this.db.query<AssignmentRow & { readonly message_id: string; readonly max_seq: number }, []>(
+      `SELECT a.assignment_id, a.repository_id, a.thread_id, a.role, a.session_id, a.status,
+              a.host, a.native_session_id, a.hc_address,
+              (SELECT m2.message_id FROM messages m2
+                WHERE m2.recipient_assignment_id = a.assignment_id AND m2.state = 'queued'
+                ORDER BY m2.seq ASC LIMIT 1) AS message_id,
+              MAX(m.seq) AS max_seq
+       FROM messages m
+       JOIN assignments a ON a.assignment_id = m.recipient_assignment_id AND a.status = 'active'
+       WHERE m.state = 'queued'
+       GROUP BY a.assignment_id, a.repository_id, a.thread_id, a.role, a.session_id, a.status,
+                a.host, a.native_session_id, a.hc_address
+       ORDER BY MIN(m.seq) ASC`,
+    ).all();
+    return rows.map(row => ({ ...targetFromRow(row), message_id: row.message_id, max_seq: row.max_seq }));
+  }
+
+  /** The wake represents mail that is still queued; an ACK stops any new wake delivery for it. */
+  wakeIsQueued(wake: MailboxWakeRecord): boolean {
+    const message = this.findMessage(wake.message_id);
+    return message !== null && message.state === 'queued';
+  }
+
+  queuedSeatBatch(assignmentId: string): MailboxQueuedBatch | null {
+    const row = this.db.query<{ readonly message_id: string | null; readonly max_seq: number | null }, [string, string]>(
+      `SELECT (SELECT message_id FROM messages
+                WHERE recipient_assignment_id = ? AND state = 'queued'
+                ORDER BY seq ASC LIMIT 1) AS message_id,
+              MAX(seq) AS max_seq
+       FROM messages WHERE recipient_assignment_id = ? AND state = 'queued'`,
+    ).get(assignmentId, assignmentId);
+    if (row === null || row.message_id === null || row.max_seq === null) return null;
+    return { message_id: row.message_id, max_seq: row.max_seq };
+  }
+
+  lastSubmittedWakeSeq(assignmentId: string): number | null {
+    const row = this.db.query<{ readonly seq: number | null }, [string]>(
+      `SELECT MAX(seq) AS seq FROM wakes
+       WHERE assignment_id = ? AND (state = 'sent' OR (state = 'closed' AND submission = 'submitted'))`,
+    ).get(assignmentId);
+    return row?.seq ?? null;
+  }
+
+  bindSession(assignmentId: string, sessionId: string, target: BindSessionTarget = {}): MailboxSeatBinding {
+    const current = this.findActiveSeatByAssignmentId(assignmentId);
+    if (current === null) return this.findSeatByAssignmentId(assignmentId)!;
+    const row = this.db.query<AssignmentRow, [string]>(
+      `SELECT assignment_id, repository_id, thread_id, role, session_id, status, host, native_session_id, hc_address
+       FROM assignments WHERE assignment_id = ? LIMIT 1`,
+    ).get(assignmentId)!;
+    this.db.query<null, [string, string, string | null, string | null, string]>(
       `UPDATE assignments
-       SET session_id = ?
+       SET session_id = ?, native_session_id = ?, host = ?, hc_address = ?
        WHERE assignment_id = ? AND status = 'active'`,
-    ).run(sessionId, assignmentId);
+    ).run(
+      sessionId,
+      sessionId,
+      target.host === undefined ? row.host : target.host,
+      target.hc_address === undefined ? row.hc_address : target.hc_address,
+      assignmentId,
+    );
+    return this.findActiveSeatByAssignmentId(assignmentId)!;
+  }
+
+  updateBindingTarget(assignmentId: string, target: BindSessionTarget): MailboxSeatBinding {
+    const row = this.db.query<AssignmentRow, [string]>(
+      `SELECT assignment_id, repository_id, thread_id, role, session_id, status, host, native_session_id, hc_address
+       FROM assignments WHERE assignment_id = ? AND status = 'active' LIMIT 1`,
+    ).get(assignmentId);
+    if (row === null) return this.findSeatByAssignmentId(assignmentId)!;
+    this.db.query<null, [string | null, string | null, string]>(
+      `UPDATE assignments
+       SET host = ?, hc_address = ?
+       WHERE assignment_id = ? AND status = 'active'`,
+    ).run(
+      target.host === undefined ? row.host : target.host,
+      target.hc_address === undefined ? row.hc_address : target.hc_address,
+      assignmentId,
+    );
     return this.findActiveSeatByAssignmentId(assignmentId)!;
   }
 
@@ -448,19 +658,27 @@ export class MailboxStore {
   }
 
   insertWake(wake: MailboxWakeRecord): MailboxWakeRecord {
-    this.db.query<null, [string, string, string, string, string, string, string, string, string]>(
+    this.db.query<null, [string, string, number, string, string, string, string, string, MailboxWakeRecordState, MailboxWakeMode, MailboxWakeReason | null, MailboxWakeSubmission, number, number | null, number | null, string]>(
       `INSERT INTO wakes
-         (wake_id, message_id, repository_id, thread_id, role, assignment_id, session_id, state, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (wake_id, message_id, seq, repository_id, thread_id, role, assignment_id, session_id, state,
+          mode, reason, submission, attempts, retry_at, turn_base, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       wake.wake_id,
       wake.message_id,
+      wake.seq,
       wake.seat.repository_id,
       wake.seat.thread_id,
       wake.seat.role,
       wake.seat.assignment_id,
       wake.seat.session_id,
       wake.state,
+      wake.mode,
+      wake.reason,
+      wake.submission,
+      wake.attempts,
+      wake.retry_at,
+      wake.turn_base,
       wake.created_at,
     );
     return this.findWake(wake.wake_id)!;
@@ -468,22 +686,59 @@ export class MailboxStore {
 
   findWake(wakeId: string): MailboxWakeRecord | null {
     const row = this.db.query<WakeRow, [string]>(
-      `SELECT wake_id, message_id, repository_id, thread_id, role, assignment_id, session_id, state, created_at
+      `SELECT wake_id, message_id, seq, repository_id, thread_id, role, assignment_id, session_id, state,
+              mode, reason, submission, attempts, retry_at, turn_base, created_at
        FROM wakes WHERE wake_id = ?`,
     ).get(wakeId);
     return row ? wakeFromRow(row) : null;
   }
 
-  setWakeState(wakeId: string, state: MailboxWakeState): MailboxWakeRecord {
+  setWakeState(wakeId: string, state: MailboxWakeRecordState): MailboxWakeRecord {
     this.db.query<null, [string, string]>(
       `UPDATE wakes SET state = ? WHERE wake_id = ?`,
     ).run(state, wakeId);
     return this.findWake(wakeId)!;
   }
 
+  setWakeBatch(wakeId: string, messageId: string, seq: number): MailboxWakeRecord {
+    this.db.query<null, [string, number, string]>(
+      `UPDATE wakes SET message_id = ?, seq = ? WHERE wake_id = ?`,
+    ).run(messageId, seq, wakeId);
+    return this.findWake(wakeId)!;
+  }
+
+  setWakeMode(wakeId: string, mode: MailboxWakeMode, reason: MailboxWakeReason | null): MailboxWakeRecord {
+    this.db.query<null, [string, string | null, string]>(
+      `UPDATE wakes SET mode = ?, reason = ? WHERE wake_id = ?`,
+    ).run(mode, reason, wakeId);
+    return this.findWake(wakeId)!;
+  }
+
+  setWakeSubmission(wakeId: string, submission: MailboxWakeSubmission): MailboxWakeRecord {
+    this.db.query<null, [string, string]>(
+      `UPDATE wakes SET submission = ? WHERE wake_id = ?`,
+    ).run(submission, wakeId);
+    return this.findWake(wakeId)!;
+  }
+
+  setWakeRetry(wakeId: string, attempts: number, retryAt: number | null): MailboxWakeRecord {
+    this.db.query<null, [number, number | null, string]>(
+      `UPDATE wakes SET attempts = ?, retry_at = ? WHERE wake_id = ?`,
+    ).run(attempts, retryAt, wakeId);
+    return this.findWake(wakeId)!;
+  }
+
+  setWakeTurnBase(wakeId: string, turnBase: number | null): MailboxWakeRecord {
+    this.db.query<null, [number | null, string]>(
+      `UPDATE wakes SET turn_base = ? WHERE wake_id = ?`,
+    ).run(turnBase, wakeId);
+    return this.findWake(wakeId)!;
+  }
+
   listWakes(): readonly MailboxWakeRecord[] {
     const rows = this.db.query<WakeRow, []>(
-      `SELECT wake_id, message_id, repository_id, thread_id, role, assignment_id, session_id, state, created_at
+      `SELECT wake_id, message_id, seq, repository_id, thread_id, role, assignment_id, session_id, state,
+              mode, reason, submission, attempts, retry_at, turn_base, created_at
        FROM wakes ORDER BY wake_id`,
     ).all();
     return rows.map(wakeFromRow);
@@ -555,7 +810,31 @@ export class MailboxStore {
     ).run(assignmentId, sessionId);
   }
 
+  setDispatcherError(code: string, at: string): void {
+    this.dispatcherError = { code, at };
+  }
+
+  lastDispatcherError(): MailboxDispatcherErrorRecord | null {
+    return this.dispatcherError;
+  }
+
+  listAllMessages(): readonly MailboxMessageRecord[] {
+    const rows = this.db.query<MessageRow, []>(
+      `SELECT seq, message_id, sender_assignment_id, sender_session_id,
+              recipient_repository_id, recipient_thread_id, recipient_role,
+              recipient_assignment_id, recipient_session_id, purpose, body, state, created_at
+       FROM messages ORDER BY seq ASC`,
+    ).all();
+    return rows.map(messageFromRow);
+  }
+
   deliverySnapshot(): MailboxDeliverySnapshot {
-    return { wakes: this.listWakes(), actions: this.listActions(), slots: this.listSlots() };
+    return {
+      wakes: this.listWakes(),
+      actions: this.listActions(),
+      slots: this.listSlots(),
+      messages: this.listAllMessages(),
+      last_dispatcher_error: this.lastDispatcherError(),
+    };
   }
 }

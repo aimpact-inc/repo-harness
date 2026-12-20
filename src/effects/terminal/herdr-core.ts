@@ -341,6 +341,11 @@ export function hcGet(terminalAddress: string, options: HerdrCoreOptions = {}): 
   return ownedTerminal(hc('get', ['--', address(terminalAddress)], options));
 }
 
+/** `hcGet` without blocking the event loop, for the Supervisor daemon's wake checks. */
+export async function hcGetAsync(terminalAddress: string, options: HerdrCoreOptions = {}): Promise<HcTerminal> {
+  return ownedTerminal(await invokeAsync('hc', ['get', '--json', '--', address(terminalAddress)], options));
+}
+
 /**
  * `hc run --bg`: start argv in a new terminal that carries `labels`. By default the caller's terminal is its
  * parent and the child ends with it; `noParent` starts it without a parent, so it outlives the caller. `parent` names
@@ -430,12 +435,15 @@ export function hcLabel(terminalAddress: string, labels: HcLabels, options: Herd
   return ownedTerminal(hc('label', ['--', address(terminalAddress), ...hcLabelPairs(labels)], options));
 }
 
-function sendToOwnedTerminal(target: string, text: string, options: HerdrCoreOptions): HcSendResult {
-  const result = hc('send', ['--', target, text], options);
+function parseSendResult(result: Record<string, unknown>): HcSendResult {
   if (!(result.started === null || typeof result.started === 'boolean') || !Number.isSafeInteger(result.turn)) {
     throw invalidResponse('send has an invalid started or turn');
   }
   return { started: result.started, turn: result.turn as number };
+}
+
+function sendToOwnedTerminal(target: string, text: string, options: HerdrCoreOptions): HcSendResult {
+  return parseSendResult(hc('send', ['--', target, text], options));
 }
 
 /** `hc send`: paste text into a repo-harness terminal and press Enter. hc refuses a blocked program (exit 9). */
@@ -469,6 +477,11 @@ export function hcSendOwned(
     if (error instanceof HerdrCoreError) return { phase: 'send_failed', error };
     throw error;
   }
+}
+
+/** `hc send` to a target the caller already checked for ownership and idle state, without blocking the event loop. */
+export async function hcSendToVerifiedAsync(target: string, text: string, options: HerdrCoreOptions = {}): Promise<HcSendResult> {
+  return parseSendResult(await invokeAsync('hc', ['send', '--json', '--', target, text], options));
 }
 
 /**
