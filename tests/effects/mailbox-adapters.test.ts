@@ -1,17 +1,26 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { SEAT_MAILBOX_KEY_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
+import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_REPOSITORY_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
 import { mailboxClientRequest } from '../../src/effects/board/mailbox-client';
 import { takeSeatMailboxKey } from '../../src/effects/seat-mailbox-key';
 import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
 import { discoverMailboxSocketPath } from '../../src/cli/commands/seats-launch';
 import { runMailboxInbox } from '../../src/cli/hook/mailbox-inbox';
+import {
+  answerAskQuestionInPane,
+  askQuestionStorePath,
+  mailboxClientAskQuestionPort,
+  openAskQuestion,
+  readAskQuestionStore,
+  type AskQuestionMailboxPortV1,
+} from '../../src/effects/board/attention-inbox/ask-question';
 
 const ROOT = realpathSync(join(import.meta.dir, '../..'));
 const CLI = join(ROOT, 'src/cli/index.ts');
@@ -66,6 +75,7 @@ async function startDaemon(env: NodeJS.ProcessEnv): Promise<{ readonly output: (
 }
 
 afterEach(async () => {
+  takeSeatMailboxKey({});
   for (const child of children.splice(0)) {
     if (child.exitCode === null) child.kill('SIGKILL');
   }
@@ -289,6 +299,331 @@ describe('inbox hook injection', () => {
       for (const socket of sockets) socket.destroy();
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
+  });
+});
+
+function questionHookContext(
+  env: NodeJS.ProcessEnv,
+  payload: Readonly<Record<string, unknown>>,
+  host: 'claude' | 'codex' | 'pi' | 'antigravity' = 'codex',
+) {
+  return {
+    event: 'UserPromptSubmit' as const,
+    repoRoot: String(env.HOME ?? ''),
+    payload,
+    identity: { host, sessionId: 'worker-session', runId: null, turnId: null },
+    env,
+    now: new Date('2026-12-19T00:00:00.000Z'),
+    collector: {} as never,
+  };
+}
+
+function workerQuestionEnv(env: NodeJS.ProcessEnv, workerKey: string, cursorTmp: string): NodeJS.ProcessEnv {
+  takeSeatMailboxKey({ ...env, [SEAT_MAILBOX_KEY_ENV]: workerKey });
+  return {
+    ...env,
+    TMPDIR: cursorTmp,
+    [SEAT_ENV]: 'worker',
+    [SEAT_REPOSITORY_ENV]: 'repo-1',
+  };
+}
+
+const ASK_CHOICES = Object.freeze([
+  Object.freeze({ id: 'yes', label: 'Yes' }),
+  Object.freeze({ id: 'no', label: 'No' }),
+]);
+
+describe('worker pane questions through the inbox route', () => {
+  async function setup() {
+    const home = makeHome();
+    const env = baseEnv(home);
+    const daemon = await startDaemon(env);
+    register(env, 'orchestrator', 'orch-session', 'repo-1', 'orchestrator');
+    const tmp = join(home, 'tmp');
+    mkdirSync(tmp, { recursive: true });
+    const workerEnv = (key: string) => workerQuestionEnv(env, key, tmp);
+    return { home, env, daemon, workerEnv };
+  }
+
+  test('plain prompts, notices, slash commands and an hc envelope with an id inside settle nothing and list the open id', async () => {
+    const { daemon, env, workerEnv } = await setup();
+    try {
+      const worker = register(env, 'worker', 'worker-session', 'repo-1', 'issue:1');
+      const own = workerEnv(worker.key);
+      const port = mailboxClientAskQuestionPort(own);
+      const question = openAskQuestion({
+        question_id: 'q-keep',
+        boundary: 'ordinary',
+        question: 'Ship this?',
+        choices: ASK_CHOICES,
+        issue: 1,
+        repository_id: 'repo-1',
+        env: own,
+        mailbox: port,
+      });
+      for (const prompt of [
+        'continue',
+        '<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>',
+        '/compact',
+        '<hc from="orchestrator">q-keep ship it</hc>',
+      ]) {
+        const result = runMailboxInbox(questionHookContext(own, { prompt }));
+        expect(result.exitCode).toBe(0);
+        expect(result.additionalContext?.split('\n')).toHaveLength(1);
+        expect(result.additionalContext).toContain('q-keep');
+        expect(readAskQuestionStore(own).store.questions.find(item => item.question_id === 'q-keep')?.state).toBe('open');
+      }
+      expect(port.inspect({ question, message_id: 'ask:q-keep' })).toEqual({ status: 'observed', state: 'queued' });
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  test('another worker pane neither answers nor touches the asking seat question', async () => {
+    const { daemon, env, workerEnv } = await setup();
+    try {
+      const asker = register(env, 'worker', 'asker-session', 'repo-1', 'issue:1');
+      const other = register(env, 'worker', 'other-session', 'repo-1', 'issue:2');
+      const askEnv = workerEnv(asker.key);
+      const port = mailboxClientAskQuestionPort(askEnv);
+      openAskQuestion({
+        question_id: 'q-other',
+        boundary: 'release',
+        question: 'Publish?',
+        choices: ASK_CHOICES,
+        issue: 1,
+        repository_id: 'repo-1',
+        env: askEnv,
+        mailbox: port,
+      });
+      const result = runMailboxInbox(questionHookContext(workerEnv(other.key), { prompt: 'fix the failing test first' }));
+      expect(result.exitCode).toBe(0);
+      expect(result.additionalContext).toBeUndefined();
+      const stored = readAskQuestionStore(askEnv).store.questions.find(item => item.question_id === 'q-other');
+      expect(stored?.state).toBe('open');
+      expect(stored?.thread_id).toBe('issue:1');
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  test('two open questions need an id for every answer and a plain prompt lists both', async () => {
+    const { daemon, env, workerEnv } = await setup();
+    try {
+      const worker = register(env, 'worker', 'worker-session', 'repo-1', 'issue:1');
+      const own = workerEnv(worker.key);
+      const port = mailboxClientAskQuestionPort(own);
+      for (const id of ['q-one', 'q-two']) {
+        openAskQuestion({ question_id: id, boundary: 'ordinary', question: `Question ${id}?`, choices: ASK_CHOICES, issue: 1, repository_id: 'repo-1', env: own, mailbox: port });
+      }
+      const first = runMailboxInbox(questionHookContext(own, { prompt: 'ship it' }));
+      expect(first.additionalContext?.split('\n')).toHaveLength(1);
+      expect(first.additionalContext).toContain('q-one');
+      expect(first.additionalContext).toContain('q-two');
+      expect(readAskQuestionStore(own).store.questions.every(question => question.state === 'open')).toBe(true);
+
+      runMailboxInbox(questionHookContext(own, { prompt: 'q-two no' }));
+      let questions = readAskQuestionStore(own).store.questions;
+      expect(questions.find(question => question.question_id === 'q-two')?.answer?.value).toBe('no');
+      expect(questions.find(question => question.question_id === 'q-one')?.state).toBe('open');
+
+      const bare = runMailboxInbox(questionHookContext(own, { prompt: 'ship it' }));
+      expect(bare.additionalContext).toContain('q-one');
+      expect(bare.additionalContext).not.toContain('q-two');
+      questions = readAskQuestionStore(own).store.questions;
+      expect(questions.find(question => question.question_id === 'q-one')?.state).toBe('open');
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  test('worker pane answers only an ordinary question by id and voids its mailbox request', async () => {
+    const { daemon, env, workerEnv } = await setup();
+    try {
+      const worker = register(env, 'worker', 'worker-session', 'repo-1', 'issue:1');
+      const own = workerEnv(worker.key);
+      const port = mailboxClientAskQuestionPort(own);
+      const question = openAskQuestion({
+        question_id: 'q-pane',
+        boundary: 'ordinary',
+        question: 'Ship this?',
+        choices: ASK_CHOICES,
+        issue: 1,
+        repository_id: 'repo-1',
+        env: own,
+        mailbox: port,
+      });
+      const result = runMailboxInbox(questionHookContext(own, { prompt: 'q-pane ship it now' }));
+      expect(result.exitCode).toBe(0);
+      const stored = readAskQuestionStore(own).store.questions.find(item => item.question_id === 'q-pane');
+      expect(stored?.state).toBe('answered');
+      expect(stored?.answer).toEqual({ source: 'pane', value: 'ship it now', answered_at: '2026-12-19T00:00:00.000Z' });
+      expect(port.inspect({ question, message_id: 'ask:q-pane' })).toEqual({ status: 'observed', state: 'superseded' });
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  test('a restricted question stays open in the worker pane and the orchestrator pane settles it and acknowledges the request', async () => {
+    const { daemon, env, workerEnv } = await setup();
+    try {
+      const worker = register(env, 'worker', 'worker-session', 'repo-1', 'issue:1');
+      const orchestrator = register(env, 'orchestrator', 'orch-session', 'repo-1', 'orchestrator');
+      const own = workerEnv(worker.key);
+      const port = mailboxClientAskQuestionPort(own);
+      const question = openAskQuestion({
+        question_id: 'q-release',
+        boundary: 'release',
+        question: 'Publish?',
+        choices: ASK_CHOICES,
+        issue: 1,
+        repository_id: 'repo-1',
+        env: own,
+        mailbox: port,
+      });
+      const workerResult = runMailboxInbox(questionHookContext(own, { prompt: 'q-release yes' }));
+      expect(workerResult.additionalContext).toContain('orchestrator pane');
+      expect(workerResult.additionalContext?.split('\n')).toHaveLength(1);
+      expect(readAskQuestionStore(own).store.questions.find(item => item.question_id === 'q-release')?.state).toBe('open');
+
+      const orchestratorEnv = { ...env, TMPDIR: join(String(env.HOME), 'tmp'), [SEAT_ENV]: 'orchestrator', [SEAT_REPOSITORY_ENV]: 'repo-1' };
+      takeSeatMailboxKey({ ...orchestratorEnv, [SEAT_MAILBOX_KEY_ENV]: orchestrator.key });
+      const orchestratorResult = runMailboxInbox(questionHookContext(orchestratorEnv, { prompt: 'q-release yes' }));
+      expect(orchestratorResult.exitCode).toBe(0);
+      expect(orchestratorResult.additionalContext).toContain('yes');
+      expect(orchestratorResult.additionalContext).toContain('issue:1');
+      const stored = readAskQuestionStore(own).store.questions.find(item => item.question_id === 'q-release');
+      expect(stored?.state).toBe('answered');
+      expect(stored?.answer?.value).toBe('yes');
+      expect(port.inspect({ question, message_id: 'ask:q-release' })).toEqual({ status: 'observed', state: 'acknowledged' });
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  test('a restarted asking seat on the same thread still owns its question and settles it', async () => {
+    const { daemon, env, workerEnv } = await setup();
+    try {
+      const oldWorker = register(env, 'worker', 'old-session', 'repo-1', 'issue:1');
+      const oldEnv = workerEnv(oldWorker.key);
+      openAskQuestion({
+        question_id: 'q-restart',
+        boundary: 'ordinary',
+        question: 'Ship this?',
+        choices: ASK_CHOICES,
+        issue: 1,
+        repository_id: 'repo-1',
+        env: oldEnv,
+        mailbox: mailboxClientAskQuestionPort(oldEnv),
+      });
+      const newWorker = register(env, 'worker', 'new-session', 'repo-1', 'issue:1');
+      const newEnv = workerEnv(newWorker.key);
+      const result = runMailboxInbox(questionHookContext(newEnv, { prompt: 'q-restart ship it' }));
+      expect(result.exitCode).toBe(0);
+      const stored = readAskQuestionStore(newEnv).store.questions.find(item => item.question_id === 'q-restart');
+      expect(stored?.state).toBe('answered');
+      expect(stored?.answer?.value).toBe('ship it');
+      expect(stored?.void_refusal).toBe('mail_scope_denied');
+      const again = runMailboxInbox(questionHookContext(newEnv, { prompt: 'continue' }));
+      expect(again.exitCode).toBe(0);
+      expect(readAskQuestionStore(newEnv).store.questions.find(item => item.question_id === 'q-restart')?.void_refusal).toBe('mail_scope_denied');
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  test('rh ask does not change the bound session and the real session still binds after it', async () => {
+    const { daemon, env, workerEnv } = await setup();
+    try {
+      const worker = register(env, 'worker', 'launch:abc', 'repo-1', 'issue:1');
+      const own = workerEnv(worker.key);
+      const session = (): string => {
+        const db = new Database(mailboxServicePaths(env).databasePath, { readonly: true });
+        try {
+          return (db.query("SELECT session_id FROM assignments WHERE role = 'worker' AND status = 'active'").get() as { session_id: string }).session_id;
+        } finally {
+          db.close();
+        }
+      };
+      expect(session()).toBe('launch:abc');
+      openAskQuestion({
+        question_id: 'q-bind',
+        boundary: 'ordinary',
+        question: 'Ship this?',
+        choices: ASK_CHOICES,
+        issue: 1,
+        repository_id: 'repo-1',
+        env: own,
+        mailbox: mailboxClientAskQuestionPort(own),
+      });
+      expect(session()).toBe('launch:abc');
+      const bound = mailboxClientRequest(own, worker.key, { op: 'bind_session', session_id: 'real-session', source: 'startup' });
+      expect(bound.ok).toBe(true);
+      expect(session()).toBe('real-session');
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  test('the route recovers an answered question whose mailbox void was unconfirmed after a restart', async () => {
+    const { daemon, env, workerEnv } = await setup();
+    try {
+      const worker = register(env, 'worker', 'worker-session', 'repo-1', 'issue:1');
+      const own = workerEnv(worker.key);
+      const port = mailboxClientAskQuestionPort(own);
+      const question = openAskQuestion({
+        question_id: 'q-recover',
+        boundary: 'ordinary',
+        question: 'Ship this?',
+        choices: ASK_CHOICES,
+        issue: 1,
+        repository_id: 'repo-1',
+        env: own,
+        mailbox: port,
+      });
+      const unconfirmed: AskQuestionMailboxPortV1 = {
+        send() { throw new Error('unused'); },
+        voidRequest() { return { status: 'unknown', error: 'mailbox_client_timeout' }; },
+        acknowledgeRequest() { return { status: 'unknown', error: 'mailbox_client_timeout' }; },
+        inspect() { return { status: 'unknown' }; },
+        callerThread() { return { status: 'ok', repository_id: 'repo-1', thread_id: 'issue:1' }; },
+      };
+      answerAskQuestionInPane({
+        question_id: 'q-recover',
+        answer: 'ship it',
+        seat_role: 'worker',
+        thread_id: 'issue:1',
+        env: own,
+        mailbox: unconfirmed,
+        now: () => '2026-12-19T00:01:00.000Z',
+      });
+      const recovered = runMailboxInbox(questionHookContext(own, { prompt: 'continue' }));
+      expect(recovered.exitCode).toBe(0);
+      const stored = readAskQuestionStore(own).store.questions.find(item => item.question_id === 'q-recover');
+      expect(stored?.state).toBe('answered');
+      expect(stored?.layers.actions.find(action => action.kind === 'void_request')?.state).toBe('completed');
+      expect(port.inspect({ question, message_id: 'ask:q-recover' })).toEqual({ status: 'observed', state: 'superseded' });
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  test('a seat without questions writes nothing and a question step failure adds one error-code line without blocking', () => {
+    const home = makeHome();
+    const env = baseEnv(home);
+    const cleanEnv = { ...env, [SEAT_ENV]: 'worker', [SEAT_REPOSITORY_ENV]: 'repo-1' };
+    const normal = runMailboxInbox(questionHookContext(cleanEnv, { prompt: 'continue' }));
+    expect(normal.exitCode).toBe(0);
+    expect(normal.additionalContext).toBeUndefined();
+    expect(existsSync(askQuestionStorePath(cleanEnv))).toBe(false);
+
+    const corruptEnv = { ...cleanEnv, HOME: join(home, 'corrupt') };
+    const storePath = askQuestionStorePath(corruptEnv);
+    mkdirSync(dirname(storePath), { recursive: true });
+    writeFileSync(storePath, 'not-json');
+    const failed = runMailboxInbox(questionHookContext(corruptEnv, { prompt: 'continue' }));
+    expect(failed.exitCode).toBe(0);
+    expect(failed.additionalContext).toBe('repo-harness: question step failed: ask_store_invalid');
   });
 });
 

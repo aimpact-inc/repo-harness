@@ -137,6 +137,7 @@ describe("rh commands", () => {
   test("localOnlyCommandPaths collapses uniform local subtrees from the live command tree", () => {
     const localOnly = localOnlyCommandPaths(buildProgram());
     expect(localOnly).toEqual([
+      "ask",
       "autopilot",
       "board advisor",
       "board advisor-timer",

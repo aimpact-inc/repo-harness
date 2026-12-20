@@ -231,6 +231,38 @@ The board reads the sub-issues, pull requests, plan block and hc seat terminals
 of one parent issue. It does not claim work or create an Engineer binding.
 Completion and cleanup helpers remain for existing records.
 
+### Worker questions
+
+```bash
+rh ask "Ship with the guard?" --boundary ordinary --choice yes=Yes --choice no=No --issue 4353
+```
+
+`rh ask` records an open question, mails the orchestrator on the fixed
+orchestrator thread, and tells the worker to end its turn. `--boundary` is
+required: use `ordinary` for choices inside the issue boundary, or `i1`, `i2`,
+`wider_scope`, `release` or `deployment` for owner-only questions. Open
+questions live under `~/.repo-harness/board/` and survive mailbox cleanup and
+restart.
+
+The owner answers in the answering pane through the `UserPromptSubmit.inbox`
+hook. Every answer starts with the short question id that `rh ask` prints, on
+every host, for example `q-ab12c ship it`. Any other prompt settles nothing;
+with an open question the hook adds one context line that lists the open ids.
+Envelopes, wake text, notices and commands do not start with the id, so they
+never answer a question. A question belongs to the asking seat's repository and
+mailbox thread; a restarted seat on that thread still owns it, and another
+worker pane does not touch it. A worker pane settles only an `ordinary`
+question; `i1`, `i2`, `wider_scope`, `release` and `deployment` questions stay
+open there and point to the orchestrator pane. In the orchestrator pane the
+same id form settles any open question of that repository, and the context line
+gives the answer and the worker thread to mail it to. A card answer accepts only
+an `ordinary` choice and refuses other questions with `ask_card_out_of_scope`.
+The same route recovers the asking seat's unfinished questions after a restart
+without adding work for a prompt with no unfinished question. An Antigravity pane
+cannot answer because its `PreInvocation` hook payload has no prompt text; the
+owner answers in the orchestrator pane on Claude, Codex or Pi, or on an ordinary
+card.
+
 Use [repo-harness](../SKILL.md) for scope and worker ownership,
 [repo-harness-product](../assets/skills/repo-harness-product/SKILL.md) for requested
 PRD or Goal work, [repo-harness-issue-flow](../assets/skills/repo-harness-issue-flow/SKILL.md)

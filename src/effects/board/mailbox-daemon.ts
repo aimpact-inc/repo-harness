@@ -1,3 +1,4 @@
+import { observeMailboxQuestions } from './attention-inbox/ask-recovery';
 import { startMailboxService, type MailboxServiceOptions } from './mailbox-service';
 import type { MailboxWakeDispatcherOptions } from './mailbox-wake-dispatcher';
 
@@ -27,7 +28,10 @@ function daemonOptions(argv: readonly string[]): MailboxServiceOptions {
 /** Run the one mailbox service of this home in the foreground until SIGINT or SIGTERM. */
 export async function runMailboxDaemon(env: NodeJS.ProcessEnv, options: MailboxServiceOptions = {}): Promise<void> {
   try {
-    const service = await startMailboxService(env, options);
+    const service = await startMailboxService(env, {
+      ...options,
+      reconcileDelivery: (delivery, supersede) => observeMailboxQuestions(env, delivery, supersede),
+    });
     let stopping = false;
     const stop = () => {
       if (stopping) return;

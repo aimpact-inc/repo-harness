@@ -2,7 +2,11 @@ import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { AskQuestionError, type AskQuestionV1 } from '../../core/board/attention-inbox/ask-question';
+import { SEAT_ENV, SEAT_REPOSITORY_ENV } from '../../core/board/seats-dispatch/seat-reset';
+import { isWorkerSeat } from '../../core/board/seats-settings';
 import { mailboxClientRequest } from '../../effects/board/mailbox-client';
+import { answerAskQuestionInPane, mailboxClientAskQuestionPort, readAskQuestionStore, recoverAskQuestions } from '../../effects/board/attention-inbox/ask-question';
 import { seatMailboxKey } from '../../effects/seat-mailbox-key';
 import type { HookHandlerContext, HookHandlerResult } from './handler-contract';
 import { formatMailboxInboxDelta, type MailboxMessageView } from './mailbox-format';
@@ -84,9 +88,93 @@ export function mailboxInboxAdditionalContext(context: HookHandlerContext): stri
   return null;
 }
 
+function questionErrorCode(error: unknown): string {
+  if (error instanceof AskQuestionError) return error.code;
+  if (error !== null && typeof error === 'object' && 'code' in error) {
+    const code = (error as { readonly code?: unknown }).code;
+    if (typeof code === 'string' && code.length > 0) return code;
+  }
+  return 'ask_question_hook_failed';
+}
+
+function unfinishedQuestion(question: AskQuestionV1): boolean {
+  return question.state === 'open' || question.layers.actions.some(action => action.state !== 'completed');
+}
+
+function openQuestionIdsLine(open: readonly AskQuestionV1[]): string {
+  const ids = open.map(question => question.question_id).join(', ');
+  return `Open questions for this seat: ${ids}. Answer with the question id first, for example "${open[0]?.question_id ?? 'q-...'} <answer>".`;
+}
+
+function seatQuestionContext(context: HookHandlerContext): string | null {
+  const env = context.env;
+  const seat = env[SEAT_ENV];
+  const role: 'worker' | 'orchestrator' | null = typeof seat === 'string' && isWorkerSeat(seat)
+    ? 'worker'
+    : seat === 'orchestrator' ? 'orchestrator' : null;
+  if (role === null) return null;
+  const repository = env[SEAT_REPOSITORY_ENV];
+  if (typeof repository !== 'string' || repository.length === 0) return null;
+  const questions = (): AskQuestionV1[] => readAskQuestionStore(env).store.questions
+    .filter(question => question.repository_id === repository);
+  try {
+    if (!questions().some(unfinishedQuestion)) return null;
+    const mailbox = mailboxClientAskQuestionPort(env, { timeoutMs: INBOX_TIMEOUT_MS });
+    const caller = mailbox.callerThread();
+    if (caller.status !== 'ok') throw new AskQuestionError('ask_mailbox_failed', `question thread unavailable: ${caller.error}`);
+    const scope = role === 'orchestrator'
+      ? questions()
+      : questions().filter(question => question.thread_id === caller.thread_id);
+    if (scope.length === 0) return null;
+    const open = scope.filter(question => question.state === 'open');
+    let line: string | null = null;
+    if (open.length > 0) {
+      const text = typeof context.payload.prompt === 'string' ? context.payload.prompt.trim() : '';
+      const match = /^(\S+)\s+([\s\S]+)$/u.exec(text);
+      const addressed = match === null ? undefined : open.find(question => question.question_id === match[1]);
+      if (addressed === undefined) {
+        line = openQuestionIdsLine(open);
+      } else {
+        try {
+          const outcome = answerAskQuestionInPane({
+            question_id: addressed.question_id,
+            answer: match![2]!.trim(),
+            seat_role: role,
+            thread_id: caller.thread_id,
+            env,
+            mailbox,
+            now: () => context.now.toISOString(),
+          });
+          if (role === 'orchestrator') {
+            line = `repo-harness: question ${addressed.question_id} answered: ${outcome.question.answer?.value ?? ''}. Mail the answer to thread ${addressed.thread_id}.`;
+          } else if (!outcome.voided && outcome.question.void_refusal !== null) {
+            line = `repo-harness: question ${addressed.question_id} answered; mailbox request void refused: ${outcome.question.void_refusal}`;
+          }
+        } catch (error) {
+          if (error instanceof AskQuestionError && error.code === 'ask_orchestrator_pane_required') {
+            line = `repo-harness: question ${addressed.question_id} needs the owner answer in the orchestrator pane.`;
+          } else {
+            throw error;
+          }
+        }
+      }
+    }
+    if (role === 'worker') {
+      const unfinished = questions()
+        .filter(question => question.thread_id === caller.thread_id && unfinishedQuestion(question))
+        .map(question => question.question_id);
+      if (unfinished.length > 0) recoverAskQuestions({ env, mailbox, question_ids: unfinished });
+    }
+    return line;
+  } catch (error) {
+    return `repo-harness: question step failed: ${questionErrorCode(error)}`;
+  }
+}
+
 /**
- * UserPromptSubmit.inbox route: prepend the new-message delta and keep the
- * Antigravity soft-watermark Stop advisory in the same output.
+ * UserPromptSubmit.inbox route: prepend the new-message delta, settle an owner
+ * answer for a worker seat's open question, recover unfinished questions, and
+ * keep the Antigravity soft-watermark Stop advisory in the same output.
  */
 export function runMailboxInbox(context: HookHandlerContext): HookHandlerResult {
   const sections: string[] = [];
@@ -96,5 +184,7 @@ export function runMailboxInbox(context: HookHandlerContext): HookHandlerResult 
   if (advisory.additionalContext !== undefined && advisory.additionalContext.length > 0) {
     sections.push(advisory.additionalContext);
   }
+  const question = seatQuestionContext(context);
+  if (question !== null) sections.push(question);
   return sections.length === 0 ? { exitCode: 0 } : { exitCode: 0, additionalContext: sections.join('\n\n') };
 }

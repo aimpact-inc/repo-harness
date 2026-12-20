@@ -58,6 +58,7 @@ import {
 } from '../../core/board/mailbox-wake';
 import {
   startMailboxWakeDispatcher,
+  type MailboxDeliveryReader,
   type MailboxWakeDispatcher,
   type MailboxWakeDispatcherOptions,
 } from './mailbox-wake-dispatcher';
@@ -647,6 +648,13 @@ function readDelivery(store: MailboxStore, binding: MailboxCallerBinding): Mailb
   return store.deliverySnapshot();
 }
 
+function callerAssignment(store: MailboxStore, binding: MailboxCallerBinding) {
+  if (binding.kind !== 'seat') throw new MailboxServiceError('mail_scope_denied');
+  const current = store.findActiveSeatByAssignmentId(binding.seat.assignment_id);
+  if (current === null) throw new MailboxServiceError(UNBOUND_CODE);
+  return { repository_id: current.repository_id, thread_id: current.thread_id, role: current.role };
+}
+
 function executeRequest(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): unknown {
   const op = request.op;
   if (typeof op !== 'string') throw new MailboxServiceError('mail_request_invalid');
@@ -655,6 +663,8 @@ function executeRequest(store: MailboxStore, binding: MailboxCallerBinding, requ
       return registerAssignment(store, binding, request);
     case 'bind_session':
       return bindSession(store, binding, request);
+    case 'caller_assignment':
+      return callerAssignment(store, binding);
     case 'send':
       return sendMessage(store, binding, request);
     case 'read':
@@ -782,8 +792,12 @@ function attachConnection(
   });
 }
 
+export type SupersedeMailboxMessage = (messageId: string) => MailboxMessageRecord;
+
 export interface MailboxServiceOptions {
-  readonly wake?: MailboxWakeDispatcherOptions;
+  readonly wake?: Omit<MailboxWakeDispatcherOptions, 'observeDelivery'>;
+  /** Runs after each dispatcher check. `supersede` acts with the Supervisor binding. */
+  readonly reconcileDelivery?: (delivery: MailboxDeliveryReader, supersede: SupersedeMailboxMessage) => void;
 }
 
 export async function startMailboxService(
@@ -843,6 +857,11 @@ export async function startMailboxService(
     dispatcher = startMailboxWakeDispatcher(activeStore, {
       ...(options.wake ?? {}),
       env: options.wake?.env ?? env,
+      observeDelivery: delivery => options.reconcileDelivery?.(delivery, messageId => {
+        const message = supersedeMessage(activeStore, { kind: 'supervisor' }, { message_id: messageId });
+        dispatcher?.notify();
+        return message;
+      }),
     });
   } catch (error) {
     if (server !== null) {

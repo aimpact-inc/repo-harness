@@ -34,9 +34,13 @@ const STREAM_RECONNECT_BASE_MS = 5_000;
 const STREAM_RECONNECT_CAP_MS = 45_000;
 const MAX_PASSES = 4;
 
+export type MailboxDeliveryReader = Pick<MailboxStore,
+  'findMessage' | 'findSeatByAssignmentId' | 'findActiveSeatByAssignmentId' | 'listWakes'>;
+
 export interface MailboxWakeDispatcherOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly adapter?: WakeAdapterOptions;
+  readonly observeDelivery?: (delivery: MailboxDeliveryReader) => void;
   readonly now?: () => number;
   readonly mailDebounceMs?: number;
   readonly heldBackupMs?: number;
@@ -533,6 +537,7 @@ export function startMailboxWakeDispatcher(
         pendingCheck = false;
         await executeCheck();
       } while (pendingCheck && !closed);
+      if (!closed) options.observeDelivery?.(store);
     } catch (error) {
       recordError(error);
     } finally {
