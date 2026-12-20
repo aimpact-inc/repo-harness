@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import {
-  chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, unlinkSync, writeFileSync,
+  chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { realPathOrResolved } from '../path-identity';
 import { piAgentDir } from '../pi-agent-dir';
 import {
   SEAT_SANDBOX_ENV,
@@ -16,10 +17,12 @@ import {
   buildSeatSandboxProfile,
   isSeatSandboxSupportedPlatform,
   renderSeatbeltProfile,
+  seatHostAuthFiles,
   type PiSeatCredentialPaths,
   type SeatLandlockRulesetV1,
   type SeatSandboxEditScope,
   type SeatSandboxHost,
+  type SeatSandboxProfileInput,
   type SeatSandboxProfileV1,
 } from '../../core/security/seat-sandbox';
 
@@ -53,6 +56,8 @@ const SANDBOX_SCRUB_KEY_SET: ReadonlySet<string> = new Set(SEAT_SANDBOX_SCRUB_EN
 const SANDBOX_SCRUB_KEY_UPPER_SET: ReadonlySet<string> = new Set(SEAT_SANDBOX_SCRUB_ENV_KEYS.map(key => key.toUpperCase()));
 
 const DEFAULT_LINUX_MAX_SCAN_ENTRIES = 100_000;
+/** Read-only mounts include whole toolchain roots; a `~/.bun` with its install cache holds several 100,000 entries. */
+const DEFAULT_LINUX_MAX_READ_ONLY_SCAN_ENTRIES = 1_000_000;
 const ENV_CREDENTIAL_PATTERN = /^\.env(?:$|[._-]|rc$)/iu;
 const ENV_TEMPLATE_PATTERN = /\.(?:example|sample|template)$/iu;
 const JSON_CREDENTIAL_PATTERN = /^(?:auth\.json|.*credentials.*\.json|secrets\.json|token\.json)$/iu;
@@ -75,7 +80,10 @@ export interface ResolveSeatSandboxInput {
   /** Directory where macOS Seatbelt policies and private Claude temp roots are placed. */
   readonly policyDir?: string;
   readonly platform?: string;
-  /** Maximum entries to inspect during Linux credential discovery before failing closed (defaults to 100,000). */
+  /**
+   * Maximum entries to inspect during Linux credential discovery before failing closed. Workspace roots
+   * (default 100,000) and read-only mounts (default 1,000,000) each get the full budget.
+   */
   readonly maxScanEntries?: number;
 }
 
@@ -226,40 +234,55 @@ export function discoverSshPublicKeys(sshDir: string): readonly string[] {
 }
 
 /**
- * Full-depth fail-closed Linux credential discovery across mounted workspace roots.
+ * Full-depth fail-closed Linux credential discovery across mounted roots.
  *
  * Unlike a bounded best-effort scan, this walks all non-`.git` subdirectories at
  * arbitrary depth and throws `seat_sandbox_linux_scan_incomplete` if any
- * directory cannot be read, a directory symlink escapes the scanned roots, or
- * the entry budget (`maxEntries`) is exceeded — never returning a partially
- * masked sandbox.
+ * directory cannot be read, a directory symlink escapes the scanned workspace
+ * roots, or the entry budget (`maxEntries`) is exceeded — never returning a
+ * partially masked sandbox.
+ *
+ * A `readOnly` root can be a single file or a symlink that `bwrap` follows. Its
+ * escaping directory symlinks are ordinary (linked skills and packages) and grant
+ * nothing: the target is hidden under HOME or is a mount with its own scan.
  */
 export function discoverLinuxMaskedCredentialFiles(
   roots: readonly string[],
-  options: { readonly maxEntries?: number } = {},
+  options: { readonly maxEntries?: number; readonly readOnly?: boolean } = {},
 ): readonly string[] {
-  const maxEntries = options.maxEntries ?? DEFAULT_LINUX_MAX_SCAN_ENTRIES;
+  const readOnly = options.readOnly === true;
+  const maxEntries = options.maxEntries ?? (readOnly ? DEFAULT_LINUX_MAX_READ_ONLY_SCAN_ENTRIES : DEFAULT_LINUX_MAX_SCAN_ENTRIES);
   if (!Number.isSafeInteger(maxEntries) || maxEntries < 1) {
     throw new SeatSandboxError('seat_sandbox_linux_scan_incomplete', 'maxEntries must be a positive safe integer.');
   }
 
   const found = new Set<string>();
-  const canonicalRoots: string[] = [];
+  // `bwrap` mounts the content of `real` at `mount`; the two differ only for a symlinked read-only root.
+  const scanRoots: { readonly mount: string; readonly real: string }[] = [];
   for (const root of roots) {
-    const stat = lstatSync(root, { throwIfNoEntry: false });
+    const stat = (readOnly ? statSync : lstatSync)(root, { throwIfNoEntry: false });
     if (stat === undefined) continue;
-    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    const real = realpathSync(root);
+    if (readOnly && stat.isFile()) {
+      if (isCredentialFileName(basename(root)) || isCredentialFileName(basename(real))) found.add(root);
+      continue;
+    }
+    if (!stat.isDirectory()) {
       throw new SeatSandboxError('seat_sandbox_linux_scan_incomplete', `Scan root is not a regular directory: ${root}`);
     }
-    canonicalRoots.push(realpathSync(root));
+    scanRoots.push({ mount: readOnly ? root : real, real });
   }
 
   let visited = 0;
-  const walk = (dir: string): void => {
+  const walked = new Set<string>();
+  const walk = (dir: string, isRoot = false): void => {
+    // Nested roots (`~/.bun` and `~/.bun/bin`) count once against the budget.
+    if (walked.has(dir)) return;
+    walked.add(dir);
     let entries;
     try {
-      const stat = lstatSync(dir);
-      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      const stat = (isRoot && readOnly ? statSync : lstatSync)(dir);
+      if (!stat.isDirectory()) {
         throw new SeatSandboxError('seat_sandbox_linux_scan_incomplete', `Expected regular directory during scan: ${dir}`);
       }
       entries = readdirSync(dir, { withFileTypes: true });
@@ -275,7 +298,7 @@ export function discoverLinuxMaskedCredentialFiles(
       if (visited > maxEntries) {
         throw new SeatSandboxError(
           'seat_sandbox_linux_scan_incomplete',
-          `Linux credential scan exceeded ${maxEntries} entries under ${canonicalRoots.join(', ')}; refusing incomplete mask.`,
+          `Linux credential scan exceeded ${maxEntries} entries under ${scanRoots.map(root => root.mount).join(', ')}; refusing incomplete mask.`,
         );
       }
       const fullPath = join(dir, entry.name);
@@ -284,7 +307,8 @@ export function discoverLinuxMaskedCredentialFiles(
         try {
           target = realpathSync(fullPath);
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+          // The seat runs as the same user, so a link that does not resolve here opens nothing there.
+          if (readOnly || (error as NodeJS.ErrnoException).code === 'ENOENT') continue;
           throw new SeatSandboxError('seat_sandbox_linux_scan_incomplete', `Could not resolve symlink ${fullPath}: ${(error as Error).message}`);
         }
         let targetStat;
@@ -294,7 +318,7 @@ export function discoverLinuxMaskedCredentialFiles(
           throw new SeatSandboxError('seat_sandbox_linux_scan_incomplete', `Could not stat symlink target ${target}: ${(error as Error).message}`);
         }
         if (targetStat.isDirectory()) {
-          if (!canonicalRoots.some(root => isPathInside(target, root))) {
+          if (!readOnly && !scanRoots.some(root => isPathInside(target, root.real))) {
             throw new SeatSandboxError(
               'seat_sandbox_linux_scan_incomplete',
               `Directory symlink ${fullPath} escapes scanned roots (${target}); refusing incomplete mask.`,
@@ -302,8 +326,12 @@ export function discoverLinuxMaskedCredentialFiles(
           }
           continue;
         }
-        if (isCredentialFileName(entry.name) || isCredentialFileName(basename(target))) {
-          found.add(fullPath);
+        if (targetStat.isFile() && (isCredentialFileName(entry.name) || isCredentialFileName(basename(target)))) {
+          // `bwrap` refuses a symlink as a mount destination, so mask the target wherever it is mounted.
+          found.add(target);
+          for (const root of scanRoots) {
+            if (isPathInside(target, root.real)) found.add(join(root.mount, relative(root.real, target)));
+          }
         }
         continue;
       }
@@ -316,8 +344,8 @@ export function discoverLinuxMaskedCredentialFiles(
     }
   };
 
-  for (const root of canonicalRoots) {
-    walk(root);
+  for (const root of scanRoots) {
+    walk(root.mount, true);
   }
   return Object.freeze([...found].sort());
 }
@@ -487,6 +515,12 @@ const LINUX_EXEC_HARD_FORBIDDEN_TOP: ReadonlySet<string> = new Set([
   'Library',
   '.repo-harness',
 ]);
+
+/** Home directories that no seat mount may expose, and every host's auth store, each with its real target. */
+export function seatCredentialStores(homeDir: string): readonly string[] {
+  const stores = [...[...LINUX_EXEC_HARD_FORBIDDEN_TOP].map(top => join(homeDir, top)), ...seatHostAuthFiles(homeDir)];
+  return [...new Set(stores.flatMap(store => [store, realPathOrResolved(store)]))];
+}
 
 const LINUX_HOST_DOTDIRS: ReadonlySet<string> = new Set([
   '.claude',
@@ -778,15 +812,19 @@ export function resolveHostConfigDirOverride(
  * binds it writable: scan matching-repo worktrees fail-closed, mask top-level credential files,
  * and overlay foreign directories (such as `/tmp/other-repo-wt-task`) with `--tmpfs` while
  * skipping unreadable directories owned by other UIDs (e.g. root-owned `systemd-private-*`).
+ * An overlay would also hide a read-only mount, so the directory around one is scanned instead.
  */
 function inspectLinuxSharedTmp(
   systemTmpDir: string,
   options: {
     readonly repoRoot: string | null;
     readonly mountedPaths: readonly string[];
+    readonly readOnlyPaths: readonly string[];
   },
 ): {
   readonly scanRoots: readonly string[];
+  /** Directories that stay visible because a read-only mount lies inside them. */
+  readonly readOnlyScanRoots: readonly string[];
   readonly maskedFiles: readonly string[];
   readonly hiddenOverlayDirs: readonly string[];
 } {
@@ -809,6 +847,7 @@ function inspectLinuxSharedTmp(
 
   const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
   const scanRoots: string[] = [];
+  const readOnlyScanRoots: string[] = [];
   const maskedFiles: string[] = [];
   const hiddenOverlayDirs: string[] = [];
 
@@ -841,7 +880,11 @@ function inspectLinuxSharedTmp(
 
     if (!stat.isDirectory()) continue;
 
-    if (options.mountedPaths.some(mounted => mounted === fullPath || isPathInside(mounted, fullPath))) {
+    if (options.readOnlyPaths.some(mounted => isPathInside(mounted, fullPath))) {
+      readOnlyScanRoots.push(fullPath);
+      continue;
+    }
+    if (options.mountedPaths.some(mounted => isPathInside(mounted, fullPath))) {
       continue;
     }
     if (repoWorktreePrefixes.some(prefix => entry.name.startsWith(prefix))) {
@@ -861,6 +904,7 @@ function inspectLinuxSharedTmp(
 
   return {
     scanRoots: Object.freeze(scanRoots.sort()),
+    readOnlyScanRoots: Object.freeze(readOnlyScanRoots.sort()),
     maskedFiles: Object.freeze(maskedFiles.sort()),
     hiddenOverlayDirs: Object.freeze(hiddenOverlayDirs.sort()),
   };
@@ -901,52 +945,14 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
   const resolvedRhHome = repoHarnessHomeDir ?? join(homeDir, '.repo-harness');
 
   let systemTmpDir = '/tmp';
-  let discoveredSshPublicKeys: readonly string[] = [];
-  let discoveredMaskedFiles: readonly string[] = [];
-  let hiddenOverlayDirs: readonly string[] = [];
   if (platform === 'linux') {
-    discoveredSshPublicKeys = discoverSshPublicKeys(join(homeDir, '.ssh'));
     try {
       systemTmpDir = realpathSync('/tmp');
     } catch {
       systemTmpDir = '/tmp';
     }
-    const sharedHostTmp = managedWorktreeRoot === systemTmpDir || extraWritableDirs.includes(systemTmpDir);
-    const isUnscannableRoot = (dir: string): boolean =>
-      dir === tmpDir || dir === '/tmp' || dir === systemTmpDir || basename(dir) === '.git';
-    const rawScanRoots = input.editScope === 'workspace'
-      ? [repoRoot, managedWorktreeRoot, ...extraWritableDirs].filter((dir): dir is string => dir !== null)
-      : [repoRoot, ...extraWritableDirs].filter((dir): dir is string => dir !== null);
-    const scanRoots = [...new Set(rawScanRoots.filter(dir => !isUnscannableRoot(dir)))];
-    let sharedTmpMaskedFiles: readonly string[] = [];
-    if (sharedHostTmp) {
-      const mountedPaths = [
-        homeDir,
-        repoRoot,
-        hostConfigDir,
-        tmpDir !== systemTmpDir ? tmpDir : null,
-        ...extraWritableDirs.filter(dir => dir !== systemTmpDir),
-        ...extraReadOnlyPaths,
-      ].filter((dir): dir is string => dir !== null);
-      const sharedTmp = inspectLinuxSharedTmp(systemTmpDir, { repoRoot, mountedPaths });
-      for (const dir of sharedTmp.scanRoots) {
-        if (!scanRoots.includes(dir)) scanRoots.push(dir);
-      }
-      sharedTmpMaskedFiles = sharedTmp.maskedFiles;
-      hiddenOverlayDirs = sharedTmp.hiddenOverlayDirs;
-    }
-    const scanned = [
-      ...discoverLinuxMaskedCredentialFiles(scanRoots, { maxEntries: input.maxScanEntries }),
-      ...sharedTmpMaskedFiles,
-    ];
-    const notifyEnv = join(resolvedRhHome, 'herdr/notify.env');
-    if (lstatSync(notifyEnv, { throwIfNoEntry: false }) !== undefined && !scanned.includes(notifyEnv)) {
-      scanned.push(notifyEnv);
-    }
-    discoveredMaskedFiles = Object.freeze([...new Set(scanned)].sort());
   }
-
-  return buildSeatSandboxProfile({
+  const profileInput: SeatSandboxProfileInput = {
     host: input.host,
     editScope: input.editScope,
     homeDir,
@@ -962,9 +968,61 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
     repoHarnessHomeDir: resolvedRhHome,
     hostConfigDir,
     piCredentials: input.piCredentials,
+  };
+  const profile = buildSeatSandboxProfile(profileInput);
+  if (platform !== 'linux') return profile;
+
+  const isGitDir = (dir: string): boolean => basename(dir) === '.git';
+  const isUnscannableRoot = (dir: string): boolean =>
+    dir === tmpDir || dir === '/tmp' || dir === systemTmpDir || isGitDir(dir);
+  const rawScanRoots = input.editScope === 'workspace'
+    ? [repoRoot, managedWorktreeRoot, ...extraWritableDirs].filter((dir): dir is string => dir !== null)
+    : [repoRoot, ...extraWritableDirs].filter((dir): dir is string => dir !== null);
+  const scanRoots = [...new Set(rawScanRoots.filter(dir => !isUnscannableRoot(dir)))];
+  // The profile owns the list of read-only mounts. A writable bind puts a symlinked config path back as a
+  // symlink, so there the content is visible only where the link points.
+  const readOnlyRoots = [
+    ...profile.hostReadOnlyPaths.map(path =>
+      profile.writableDirs.some(dir => isPathInside(path, dir)) ? realPathOrResolved(path) : path),
+    ...extraReadOnlyPaths,
+  ].filter(path => !isGitDir(path));
+  let sharedTmpMaskedFiles: readonly string[] = [];
+  let hiddenOverlayDirs: readonly string[] = [];
+  if (profile.sharedHostTmp) {
+    const mountedPaths = [
+      homeDir,
+      repoRoot,
+      hostConfigDir,
+      tmpDir !== systemTmpDir ? tmpDir : null,
+      ...extraWritableDirs.filter(dir => dir !== systemTmpDir),
+      ...extraReadOnlyPaths,
+    ].filter((dir): dir is string => dir !== null);
+    const sharedTmp = inspectLinuxSharedTmp(systemTmpDir, {
+      repoRoot,
+      mountedPaths,
+      readOnlyPaths: extraReadOnlyPaths.filter(path =>
+        !isPathInside(path, homeDir) && !(tmpDir !== systemTmpDir && isPathInside(path, tmpDir)) && !isGitDir(path)),
+    });
+    for (const dir of sharedTmp.scanRoots) {
+      if (!scanRoots.includes(dir)) scanRoots.push(dir);
+    }
+    readOnlyRoots.push(...sharedTmp.readOnlyScanRoots);
+    sharedTmpMaskedFiles = sharedTmp.maskedFiles;
+    hiddenOverlayDirs = sharedTmp.hiddenOverlayDirs;
+  }
+  const scanned = new Set([
+    ...discoverLinuxMaskedCredentialFiles(scanRoots, { maxEntries: input.maxScanEntries }),
+    ...discoverLinuxMaskedCredentialFiles(readOnlyRoots, { maxEntries: input.maxScanEntries, readOnly: true }),
+    ...sharedTmpMaskedFiles,
+  ]);
+  const notifyEnv = join(resolvedRhHome, 'herdr/notify.env');
+  if (lstatSync(notifyEnv, { throwIfNoEntry: false }) !== undefined) scanned.add(notifyEnv);
+
+  return buildSeatSandboxProfile({
+    ...profileInput,
     hiddenOverlayDirs,
-    discoveredSshPublicKeys,
-    discoveredMaskedFiles,
+    discoveredSshPublicKeys: discoverSshPublicKeys(join(homeDir, '.ssh')),
+    discoveredMaskedFiles: [...scanned].sort(),
   });
 }
 

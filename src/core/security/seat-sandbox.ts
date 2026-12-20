@@ -189,6 +189,11 @@ const HOST_AUTH_RELATIVE: Readonly<Record<SeatSandboxHost, readonly string[]>> =
   antigravity: ['.gemini/antigravity-cli/antigravity-oauth-token'],
 };
 
+/** The runtime auth store of every seat host under `homeDir`. */
+export function seatHostAuthFiles(homeDir: string): readonly string[] {
+  return SEAT_SANDBOX_HOSTS.flatMap(host => HOST_AUTH_RELATIVE[host].map(rel => joinHome(homeDir, rel)));
+}
+
 const HOST_WRITABLE_DIRS_RELATIVE: Readonly<Record<SeatSandboxHost, readonly string[]>> = {
   claude: [
     '.claude/projects',

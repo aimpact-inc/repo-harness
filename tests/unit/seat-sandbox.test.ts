@@ -458,6 +458,21 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
         expect(hideForeignIdx).toBeGreaterThan(bindSysTmpIdx);
         expect(buildLandlockRuleset(withSharedTmp).deniedReadPaths).toContain(foreignTmpWt);
 
+        // A read-only grant keeps its foreign /tmp directory visible, so the whole directory is scanned.
+        mkdirSync(join(foreignTmpWt, 'pkg'));
+        const withTmpGrant = resolveSeatSandboxProfile({
+          host: 'claude',
+          editScope: 'workspace',
+          homeDir: home,
+          tmpDir: scratch,
+          repoRoot: repo,
+          managedWorktreeRoot: systemTmp,
+          extraReadOnlyPaths: [join(foreignTmpWt, 'pkg')],
+          platform: 'linux',
+        });
+        expect(withTmpGrant.hiddenOverlayDirs).not.toContain(foreignTmpWt);
+        expect(withTmpGrant.maskedReadFiles).toContain(join(foreignTmpWt, '.env'));
+
         // Without shared /tmp, host /tmp is isolated by --tmpfs and never bound.
         expect(prepared.profile.sharedHostTmp).toBe(false);
         expect(prepared.argv.some((arg, i) => arg === '--tmpfs' && prepared.argv[i + 1] === systemTmp)).toBe(true);
@@ -522,6 +537,29 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
         }),
         'seat_sandbox_symlink_rejected',
       );
+
+      // Every read-only mount gets the same scan: directory and single-file grants, and the host's own config
+      // directories, also through a symlink. An escaping directory symlink there does not stop the seat.
+      const roHome = join(root, 'ro-home');
+      const roPkg = join(roHome, 'pkg');
+      for (const dir of [join(roPkg, 'a/b'), join(roHome, '.claude'), join(roHome, 'dotfiles/demo')]) mkdirSync(dir, { recursive: true });
+      for (const file of ['pkg/a/b/.env', 'pkg/.env.example', 'pkg/dev-values', 'token.json', 'AGENTS.md', 'dotfiles/demo/.env']) {
+        writeFileSync(join(roHome, file), 'SYNTHETIC=1\n');
+      }
+      symlinkSync(join(roPkg, 'dev-values'), join(roPkg, '.env.local'));
+      symlinkSync(outside, join(roPkg, 'linked-dir'));
+      symlinkSync(join(roHome, 'dotfiles'), join(roHome, '.claude/skills'));
+      const roInput = {
+        host: 'claude', editScope: 'tmp_only', homeDir: roHome, tmpDir: scratch, platform: 'linux',
+        extraReadOnlyPaths: [roPkg, join(roPkg, 'a'), join(roHome, 'token.json'), join(roHome, 'AGENTS.md')],
+      } as const;
+      expect(resolveSeatSandboxProfile(roInput).maskedReadFiles).toEqual([
+        join(roHome, '.claude/skills/demo/.env'),
+        join(roPkg, 'a/b/.env'),
+        join(roPkg, 'dev-values'),
+        join(roHome, 'token.json'),
+      ].sort());
+      expectSandboxError(() => resolveSeatSandboxProfile({ ...roInput, maxScanEntries: 2 }), 'seat_sandbox_linux_scan_incomplete');
 
       // Escaping directory symlink inside repo fails closed.
       symlinkSync(outside, join(repo, 'escape-dir'));
