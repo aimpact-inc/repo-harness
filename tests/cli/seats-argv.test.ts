@@ -13,6 +13,7 @@ import { AGY_READONLY_COMMAND_PREFIXES, AGY_WORKER_COMMAND_PREFIXES, agySeatComm
 import { seatPaneName, seatTabName } from "../../src/core/board/seats-dispatch/seat-pane-name";
 import { migrateSeatsConfiguration } from "../../src/effects/board/seats-dispatch/seats-migration";
 import { effectiveSeatLaunch } from "../../src/cli/commands/seats-launch";
+import { mailboxServicePaths } from "../../src/effects/board/mailbox-paths";
 import { takeSeatMailboxKey } from "../../src/effects/seat-mailbox-key";
 import { recordWorktree } from "../../src/effects/git/worktree-record";
 import { SEAT_SANDBOX_SBPL_HEADER } from "../../src/effects/runtime/seat-sandbox";
@@ -561,7 +562,8 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
       const write = runHandoff(command);
       expect(write.status, write.stderr).toBe(0);
       expect(readFileSync(handoff, "utf8")).toBe(body);
-      expect(write.stdout).toBe(`RESET-REQUEST ${handoff} ${createHash("sha256").update(body).digest("hex")}\n`);
+      const receipt = seat === "advisor" ? "RESET-REQUEST" : "HANDOFF-WRITTEN";
+      expect(write.stdout).toBe(`${receipt} ${handoff} ${createHash("sha256").update(body).digest("hex")}\n`);
       expect(readFileSync(request, "utf8")).toBe(recorded);
     } finally {
       rmSync(dirname(dirname(handoff)), { recursive: true, force: true });
@@ -3691,7 +3693,7 @@ if (cmd === 'tab.new') {
 });
 
 describe("rh seats handoff (#2175)", () => {
-  test("it fails closed without a seat identity, a session record or a readable transcript, else records a reset request and prints the hook steps", () => {
+  test("it fails closed without a seat identity, a session record or a readable transcript, else records a request and prints the seat's handoff steps", () => {
     const home = mkdtempSync(join(tmpdir(), "seats-handoff-"));
     // The seat directory is fixed under /tmp; a repository id per run keeps the runs apart.
     const repository = String(8_000_000_000 + process.pid);
@@ -3730,10 +3732,16 @@ describe("rh seats handoff (#2175)", () => {
       writeFileSync(transcript, `${JSON.stringify({ type: "user", message: { role: "user", content: "hi" } })}\n`);
       const identity = { seat: "orchestrator", repository } as const;
       expect(handoff(seat)).toEqual({ status: 0, stdout: `${seatResetSteps(identity)}\n`, error: null });
-      expect(seatResetSteps(identity)).toContain("types /clear in this session.");
-      expect(seatResetSteps(identity)).not.toContain("/compact");
+      const own = seatResetSteps(identity);
+      expect(own).toContain(join(dir, "request.json"));
+      expect(own).toContain("HANDOFF-WRITTEN");
+      expect(own).toContain("No automatic restart is available yet.");
+      for (const denied of ["RESET-REQUEST", "hc send", "rh seats reset", "/clear", "/compact"]) expect(own).not.toContain(denied);
+      const advisor = { seat: "advisor", repository } as const;
+      expect(seatResetSteps(advisor)).toContain("types /clear in this session.");
+      expect(seatResetSteps(advisor)).not.toContain("/compact");
       // The Stop hook prints the same steps after its size line.
-      expect(seatResetReason(identity, 1).split("\n").slice(1).join("\n")).toBe(seatResetSteps(identity));
+      expect(seatResetReason(advisor, 1).split("\n").slice(1).join("\n")).toBe(seatResetSteps(advisor));
       const request = JSON.parse(readFileSync(join(dir, "request.json"), "utf8"));
       expect([request.transcript_path, Number.isFinite(Date.parse(request.requested_at)), request.action, request.transcript_bytes, "context_tokens" in request])
         .toEqual([transcript, true, "reset", statSync(transcript).size, false]);
@@ -3895,6 +3903,7 @@ describe("rh seats reset (#1972)", () => {
    */
   function withReset(fn: (f: { handoff: string; body: string; sha: (text: string) => string; state: (patch: Record<string, unknown>) => void;
     reset: (input?: ResetInput) => Promise<unknown>;
+    resetCli: (args: string[], caller?: string) => SpawnSyncReturns<string>;
     noReset: (caller?: string, requestedAt?: string) => SpawnSyncReturns<string>;
     home: string; requestedAt: () => string; relaunchPath: () => string; sends: () => string[]; peerSends: () => string[]; calls: () => string[]; log: () => { kind: string; detail: string; notice: string; requested_at: string }[] }) => Promise<void>, seat: "advisor" | "orchestrator" = "advisor") {
     return async () => {
@@ -4106,10 +4115,12 @@ fs.writeFileSync("${home}/state.json", JSON.stringify(st));
         const { HERDR_ENV: _nested, ...base } = process.env;
         const seatEnv = (caller: string) => ({ ...base, ...registryEnv(home), HC_TERMINAL_ID: caller, REPO_HARNESS_SEAT: caller === "t5" ? seat : callerLabels["repo-harness.seat"],
           REPO_HARNESS_SEAT_REPOSITORY: repository, PATH: `${join(home, "bin")}:/bin:/usr/bin` });
+        const resetCli = (args: string[], caller = "t2") =>
+          spawnSync(process.execPath, [CLI, "seats", "reset", ...args], { env: seatEnv(caller), encoding: "utf8" });
         const noReset = (caller = "t2", expectedRequestedAt?: string) => {
-          const args = [CLI, "seats", "reset", seat, "--no-reset"];
+          const args = [seat, "--no-reset"];
           if (expectedRequestedAt !== undefined) args.push("--requested-at", expectedRequestedAt);
-          return spawnSync(process.execPath, args, { env: seatEnv(caller), encoding: "utf8" });
+          return resetCli(args, caller);
         };
         let requestedAt = Date.now() - 60_000;
         const reset = async (input: ResetInput = {}) => {
@@ -4151,7 +4162,7 @@ fs.writeFileSync("${home}/state.json", JSON.stringify(st));
           ? readFileSync(join(dir, "reset-log.jsonl"), "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)) : [];
         const currentRequestedAt = () => new Date(requestedAt).toISOString();
         const relaunchPath = () => seatResetRelaunchPath({ seat, repository }, currentRequestedAt());
-        await fn({ home, handoff, body, sha, state, reset, noReset, sends, peerSends, calls, log, relaunchPath, requestedAt: currentRequestedAt });
+        await fn({ home, handoff, body, sha, state, reset, resetCli, noReset, sends, peerSends, calls, log, relaunchPath, requestedAt: currentRequestedAt });
       } finally {
         chmodSync(dir, 0o700);
         rmSync(join("/tmp/repo-harness-seats", repository), { recursive: true, force: true });
@@ -4643,9 +4654,35 @@ if (res.status !== 0) throw new Error(res.stderr || res.stdout);
     for (const label of required) expect(log().map(({ detail }) => detail)).toEqual(Array(2).fill(expect.stringContaining(label)));
   }, seat)());
 
-  test("an advisor peer can reset the orchestrator in the same repository", withReset(async ({ reset, sends }) => {
+  test("without a mailbox an advisor peer can reset the orchestrator in the same repository", withReset(async ({ reset, sends }) => {
     expect(await reset()).toEqual({ requester: "t5", seat: "orchestrator", relaunched: false, logErrors: [] });
     expect(sends()).toEqual(["/clear", expect.stringContaining("You are orchestrator.")]);
+  }, "orchestrator"));
+
+  function mailboxOutage(home: string): void {
+    const { directory, databasePath } = mailboxServicePaths(registryEnv(home));
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(databasePath, "");
+  }
+
+  test("a mailbox peer cannot reset, request a rewrite or release the orchestrator", withReset(async ({ home, handoff, body, sha, state, resetCli, noReset, log, requestedAt }) => {
+    mailboxOutage(home);
+    const identity = handoffIdentity(handoff)!;
+    const transcriptPath = join(home, "old.jsonl");
+    recordSeatSession(identity, { sessionId: "current", transcriptPath, source: "startup", model: null, effort: null }, new Date(0));
+    writeSeatResetRequest(identity, new Date(requestedAt()), { transcriptPath, transcriptBytes: 1, action: "reset" });
+    writeFileSync(handoff, body);
+    const request = readFileSync(seatResetRequestPath(identity), "utf8");
+    state({ wait: { ...ended, ended: false, reason: "timeout" } });
+    for (const result of [resetCli([handoff, sha(body)]), resetCli([handoff, sha("wrong")]), noReset("t2", requestedAt())]) {
+      expect(result.status, result.stdout).toBe(1);
+      expect(JSON.parse(result.stderr)).toMatchObject({ ok: false, error: "requester_held", outcome: "nothing_sent" });
+    }
+    expect(readFileSync(join(home, "calls.log"), "utf8")).toBe("");
+    expect(log()).toEqual([]);
+    expect(readdirSync(dirname(handoff)).some(name => name.startsWith("claim-"))).toBe(false);
+    expect(readFileSync(seatResetRequestPath(identity), "utf8")).toBe(request);
+    expect(seatResetRequestState(identity, transcriptPath).state).toBe("open");
   }, "orchestrator"));
 
   test("after three rewrites and NO-RESET, a delayed corrected handoff sends no keys or messages", withReset(async ({ handoff, reset, sha, body, state, sends, log }) => {
@@ -4677,8 +4714,9 @@ if (res.status !== 0) throw new Error(res.stderr || res.stdout);
 
   test.each([
     { who: "the peer", caller: "t2", error: null },
+    { who: "the advisor peer without a mailbox", caller: "t2", error: null, seat: "orchestrator" as const },
     { who: "the requesting seat", caller: "t5", error: "caller_unknown" },
-  ])("--no-reset from $who records only a permitted release (#3779)", ({ caller, error }) => withReset(async ({ home, handoff, calls, log, noReset }) => {
+  ])("--no-reset from $who records only a permitted release (#3779)", ({ caller, error, seat }) => withReset(async ({ home, handoff, calls, log, noReset }) => {
     const identity = handoffIdentity(handoff)!;
     const transcriptPath = join(home, "old.jsonl");
     const requestedAt = new Date(1_000);
@@ -4709,9 +4747,9 @@ if (res.status !== 0) throw new Error(res.stderr || res.stdout);
       .toEqual(error === null ? [requestedAt.toISOString()] : []);
     expect(readFileSync(requestPath, "utf8")).toBe(request);
     expect(calls()).toEqual([]);
-  })());
+  }, seat)());
 
-  test("a peer can release a failed reset after a key attempt and unblock the advisor timer (#3779)", withReset(async ({ handoff, state, reset, noReset, sends, log }) => {
+  test.each([false, true])("a peer can release a failed reset after a key attempt and unblock the advisor timer (mailbox outage: %s)", outage => withReset(async ({ home, handoff, state, reset, noReset, sends, log }) => {
     const identity = handoffIdentity(handoff)!;
     const repo = Number(identity.repository);
     const plan = () => planAdvisorSeatDelivery({ state: defaultAutopilotState(), repository_id: repo, repository: "test/repo", parents: [],
@@ -4723,12 +4761,13 @@ if (res.status !== 0) throw new Error(res.stderr || res.stdout);
     expect(await reset({ host: "antigravity" })).toEqual({ error: "resume_not_sent", outcome: "uncertain" });
     expect(plan()).toMatchObject({ action: "skip", reason: "advisor_in_reset" });
     expect(await reset({ host: "antigravity" })).toEqual({ error: "already_claimed", outcome: "nothing_sent" });
+    if (outage) mailboxOutage(home);
     const declined = noReset();
     expect(JSON.parse(declined.stdout || declined.stderr)).toMatchObject({ ok: true, released: true });
     expect(plan()).toMatchObject({ action: "send", terminal: "t5" });
     expect(log().filter(event => event.kind === "no_reset")).toHaveLength(1);
     expect(sends()).toEqual(["/exit"]);
-  }));
+  })());
 
   test("a release recorded during agy launch preparation stops the first key", withReset(async ({ handoff, reset, state, sends }) => {
     state({ foreground: "agy", host: "antigravity", status: agyStatus });
