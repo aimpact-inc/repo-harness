@@ -6,9 +6,11 @@ import { BoardSourceError } from '../../src/core/board/source';
 import { conditionalBoardReads } from '../../src/effects/board/board-read-cache';
 import { readPullRequestsWithRunner } from '../../src/effects/board/board-snapshot/collect-pull-requests';
 import { createKeyedSources } from '../../src/effects/board/board-snapshot/keyed-sources';
-import { collectBoardThroughAsync } from '../../src/effects/board/collect';
+import { collectBoardObservationAsync, collectBoardThroughAsync, type BoardCollectAsyncInput } from '../../src/effects/board/collect';
 import { BoardCollectError, readGhJsonWith, type GhCallResult } from '../../src/effects/board/collect-gh';
-import { boardRestPullFixture } from '../helpers/board-rest-fixture';
+import { supervisorObservationCollector, type SupervisorParentObservation } from '../../src/effects/board/supervisor';
+import type { PullRequestReadinessV2 } from '../../src/core/publication/merge-readiness';
+import { boardGraphqlFixture, boardGraphqlPullFixture, boardRestFixture, boardRestPullFixture, profileEnv } from '../helpers/board-rest-fixture';
 import { compileNativeTestExecutable } from '../helpers/native-executable';
 import { tmpWorkspace } from '../helpers/repo-fixture';
 
@@ -18,14 +20,15 @@ const account = (id = 7, scopes = 'repo') => ({ status: 0, stdout: `HTTP/2.0 200
 const ok = (body: string, tag: string) => ({ status: 0, stdout: `HTTP/2.0 200 OK\nEtag: ${tag}\n\n${body}` });
 const unchanged = { status: 1, stdout: 'HTTP/2.0 304 Not Modified\r\n\r\n', stderr: 'gh: HTTP 304' };
 
+const unavailable = () => ({ status: 'unavailable', reason: 'fixture' } as const);
+const host: BoardHostPortsV1 = {
+  seatTerminals: unavailable, closeoutTerminals: unavailable, hcVersion: unavailable, seatRead: unavailable,
+  advisorSend: unavailable, childProcessCounts: unavailable, closeTerminal: unavailable,
+};
+
 test('resident board reads revalidate each parent independently and observe GraphQL and the clock again', async () => {
   const root = tmpWorkspace('board-read-cache');
   const script = join(root, 'gh.js');
-  const unavailable = () => ({ status: 'unavailable', reason: 'fixture' } as const);
-  const host: BoardHostPortsV1 = {
-    seatTerminals: unavailable, closeoutTerminals: unavailable, hcVersion: unavailable, seatRead: unavailable,
-    advisorSend: unavailable, childProcessCounts: unavailable, closeTerminal: unavailable,
-  };
   try {
     writeFileSync(script, `#!${process.execPath}
 const args = process.argv.slice(2);
@@ -159,4 +162,92 @@ test('the PR head fence still sees an update after the file read', async () => {
   await expect(readPullRequestsWithRunner(read, 'Ancienttwo', 'repo-harness', [1491], { profile: 'cloud' }))
     .rejects.toBeInstanceOf(BoardSourceError);
   expect(rechecked).toBe(true);
+});
+
+test('a Supervisor observation adds tags and owner waits to the same board read and publishes only its own parent', async () => {
+  const root = tmpWorkspace('board-observation');
+  try {
+    const load = (name: string) => JSON.parse(readFileSync(join(import.meta.dir, '../fixtures/board', name), 'utf8'));
+    const parent = load('parent-1474.graphql.json');
+    const pulls = load('pull-requests-1474.graphql.json').data.repository;
+    const resolved = load('archctx-resolve-1474.json');
+    const { issue } = parent.data.repository;
+    const child = (number: number) => issue.subIssues.nodes.find((node: { number: number }) => node.number === number);
+    child(1475).body = 'raw issue text\ntags: board, mail';
+    child(1476).state = 'CLOSED';
+    const waitUrl = 'https://github.com/Ancienttwo/repo-harness/issues/1477#issuecomment-99';
+    child(1477).comments.nodes.push({
+      url: waitUrl, createdAt: '2026-11-02T23:00:00Z', authorAssociation: 'OWNER',
+      body: 'repo-harness release set go\nReason: raw comment text\nRecommendation: raw advice',
+    });
+    const calls: string[] = [];
+    const json = (value: unknown) => ({ status: 0, stdout: JSON.stringify(value) });
+    const gh_runner = (args: readonly string[]): GhCallResult => {
+      calls.push(args.join(' '));
+      const endpoint = args[3] ?? '';
+      // An older comment page of one PR that GitHub refuses leaves its thread truncated.
+      if (args.includes('before=older')) return { status: 1, stdout: '', stderr: 'gh: HTTP 502' };
+      const reply = boardGraphqlFixture(args, [parent], [], pulls) ?? boardGraphqlPullFixture(args, pulls)
+        ?? boardRestFixture(args, [parent], [], pulls) ?? boardRestPullFixture(args, pulls);
+      if (reply) return reply;
+      if (endpoint.includes('/actions/workflows/')) return json({ workflow_runs: [] });
+      if (endpoint.endsWith('/protection')) return json({ required_status_checks: { contexts: ['Required / CI'] } });
+      if (endpoint.includes('/contents/')) return { status: 1, stdout: '{"message":"Not Found","status":"404"}', stderr: 'gh: Not Found (HTTP 404)' };
+      const base = /\/compare\/([0-9a-f]{40})\.\.\./u.exec(endpoint)?.[1];
+      if (base) return json({ merge_base_commit: { sha: base }, status: 'ahead', behind_by: 0, files: [] });
+      const number = /\/issues\/(\d+)$/u.exec(endpoint)?.[1];
+      if (number) return json({ number: Number(number), body: '', labels: [] });
+      throw new Error(`unexpected gh call: ${args.join(' ')}`);
+    };
+    const input: BoardCollectAsyncInput = {
+      repo_root: root, parent: 1474, host, gh_runner, env: profileEnv(root, 'local'), now: () => new Date('2026-11-02T23:30:00Z'),
+      readiness: pr => ({ ...pr, protocol: 2, kind: 'repo-harness-pull-request-readiness', ready: false, blockers: [] }) as unknown as PullRequestReadinessV2,
+      archctx: {
+        run: (_binary, args) => {
+          const paths = readFileSync(args[2]!, 'utf8').trim().split('\n');
+          const results = paths.map(path => resolved.data.results.find((entry: { path: string }) => entry.path === path));
+          return { status: results.some(entry => entry.ambiguous) ? 2 : 0, signal: null, stdout: JSON.stringify({ ...resolved, data: { results } }), stderr: '' };
+        },
+      },
+    };
+    const projectTags = (body: string) => body === '' ? [] : ['projected'];
+    const observe = () => collectBoardObservationAsync(input, undefined, projectTags);
+
+    const board = await collectBoardThroughAsync(input);
+    const boardCalls = calls.splice(0).sort();
+    const observed = await observe();
+    expect(observed.board).toEqual(board);
+    expect(calls.splice(0).sort()).toEqual(boardCalls);
+    expect(observed.repository_id).toBe(1186405141);
+    expect(observed.facts).toMatchObject({ waits_complete: true, issues_complete: true, merges_complete: true });
+    expect(observed.facts!.issues).toEqual(
+      [1475, 1477, 1478, 1479, 1480, 1481, 1482, 1483].map(number => ({ issue: number, tags: number === 1475 ? ['projected'] : [] })),
+    );
+    expect(observed.facts!.owner_waits).toContainEqual({
+      parent: 1474, target_kind: 'issue', target_number: 1477, category: 'release_set_go', url: waitUrl,
+    });
+    expect(JSON.stringify(observed.facts)).not.toContain('raw ');
+
+    pulls.pr1491.comments.pageInfo = { hasPreviousPage: true, startCursor: 'older' };
+    expect((await observe()).facts).toMatchObject({ waits_complete: false, issues_complete: true, merges_complete: true });
+
+    const published: SupervisorParentObservation[] = [];
+    const publish = (entry: SupervisorParentObservation) => { published.push(entry); };
+    const scope = { repositoryId: 1186405141, parent: 1474 };
+    const watch = new AbortController();
+    const read = async () => observed;
+    expect(await supervisorObservationCollector(scope, watch.signal, read, publish)()).toBe(observed.board);
+    await expect(supervisorObservationCollector({ ...scope, parent: 1475 }, watch.signal, read, publish)()).rejects.toThrow('parent mismatch');
+    await expect(supervisorObservationCollector({ ...scope, repositoryId: 4 }, watch.signal, read, publish)()).rejects.toThrow('repository mismatch');
+    expect(published).toEqual([
+      { status: 'observed', repository_id: '1186405141', parent: 1474, board: observed.board, facts: observed.facts! },
+      { status: 'unavailable', repository_id: '1186405141', parent: 1475 },
+      { status: 'unavailable', repository_id: '4', parent: 1474 },
+    ]);
+    // A failed publication does not reach the schedule, and a detached watch publishes nothing.
+    expect(await supervisorObservationCollector(scope, watch.signal, read, () => { throw new Error('closed store'); })()).toBe(observed.board);
+    watch.abort();
+    await supervisorObservationCollector(scope, watch.signal, read, publish)();
+    expect(published).toHaveLength(3);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

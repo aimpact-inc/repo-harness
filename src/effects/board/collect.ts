@@ -55,6 +55,7 @@ import {
 import { execution, seatBranch, tooling } from './board-snapshot/collect-seat-observations';
 import { createKeyedSources, readinessKey, type KeyedSources } from './board-snapshot/keyed-sources';
 import { conditionalBoardReads } from './board-read-cache';
+import { projectParentFacts, type BbsParentFactsV1, type ProjectBbsTags } from './parent-facts';
 
 export interface BoardCollectInput extends GhInput {
   /** Explicit owner/name for reads whose repository is already known. */
@@ -318,6 +319,27 @@ export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSour
 
 /** Async counterpart of `collectBoardThrough`: runs independent `gh` reads with bounded concurrency and reuses stored closed/merged PRs. */
 export async function collectBoardThroughAsync(input: BoardCollectAsyncInput, resident?: KeyedSources): Promise<BoardV1> {
+  return (await readBoardAsync(input, resident)).board;
+}
+
+export interface BoardObservationV1 {
+  readonly repository_id: number;
+  readonly board: BoardV1;
+  /** Null when the parent is outside the board repository. */
+  readonly facts: BbsParentFactsV1 | null;
+}
+
+/** One `collectBoardThroughAsync` read with the facts of its parent. It runs no other `gh` call. */
+export async function collectBoardObservationAsync(
+  input: BoardCollectAsyncInput,
+  resident: KeyedSources | undefined,
+  projectTags: ProjectBbsTags,
+): Promise<BoardObservationV1> {
+  const read = await readBoardAsync(input, resident);
+  return { repository_id: read.parent.repository.database_id, board: read.board, facts: projectParentFacts(read, projectTags) };
+}
+
+async function readBoardAsync(input: BoardCollectAsyncInput, resident: KeyedSources | undefined) {
   const sources = resident ?? createKeyedSources();
   const profile = readRecordedInstallProfile(input.env);
   const autopilot = readAutopilotStateIfGitRepo(input.repo_root)?.state ?? null;
@@ -326,7 +348,7 @@ export async function collectBoardThroughAsync(input: BoardCollectAsyncInput, re
   const run: LeafGhAsync = args => limiter(() => runGhAsync(input, args));
   // Injected runners supply decoded command output. Only the resident gh transport speaks HTTP.
   const gh = resident && !input.gh_runner ? conditionalBoardReads(input, resident, run) : run;
-  const { parent, observed_at: observedAt, candidate_meta: candidateMeta, repository_rest_seed: repositoryRestSeed } = await readParentWithRunner({ ...input, profile }, gh);
+  const { parent, bodies, observed_at: observedAt, candidate_meta: candidateMeta, repository_rest_seed: repositoryRestSeed } = await readParentWithRunner({ ...input, profile }, gh);
   const repository = parent.repository.name_with_owner;
   const [owner, name] = repository.split('/') as [string, string];
   const candidates = [...new Set(parent.sub_issues.flatMap(issue => issue.pull_request_candidates))].sort((left, right) => left - right);
@@ -388,8 +410,9 @@ export async function collectBoardThroughAsync(input: BoardCollectAsyncInput, re
     return syncResult;
   };
   const readiness = collectOpenReadiness(input, syncGh, sources, parent, open, reads, baseProtections, repositoryRestSeed);
-  return finalizeBoard({
+  const board = finalizeBoard({
     input, observedAt, parent, policy, autopilot, externalBlockers, reviewEvidence, scopeLineLimit, i3, generatedPaths,
     issueBodies, pullRequests: reads, linked, readiness, requiredContextsMap, evidence, daily,
   });
+  return { board, parent, bodies, pull_requests: reads };
 }
