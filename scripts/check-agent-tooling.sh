@@ -457,7 +457,7 @@ function versionAtLeast(actual, minimum) {
 }
 
 function herdrCoreCapability() {
-  const capability = commandCapability("hc", "persistent agent terminals, task sessions, review hosting and notify relay through herdr-core", "platform-runtime", true);
+  const capability = commandCapability("hc", "persistent agent terminals, task sessions and notify relay through herdr-core", "platform-runtime", true);
   capability.min_version = HERDR_CORE_MIN_VERSION;
   capability.min_version_source = HERDR_CORE_PIN_SOURCE;
   // The repair command only: `install` and `update` install a missing hc from the pin.

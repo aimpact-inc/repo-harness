@@ -366,6 +366,7 @@ describe('retention command', () => {
       ['~/.repo-harness/upgrade-cleanup.log.jsonl', 'rotate'],
       ['.ai/harness/runs/task-agents', 'keep'],
       ['.ai/harness/runs/task-workspaces', 'keep'],
+      ['{common}/repo-harness/task-inbox/v2', 'keep'],
       ['{common}/repo-harness/feedback/v1', 'keep'],
       ['{common}/repo-harness/integration/v1', 'keep'],
       ['{common}/repo-harness/integration/v2', 'keep'],
