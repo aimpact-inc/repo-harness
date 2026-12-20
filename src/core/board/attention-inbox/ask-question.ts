@@ -1,5 +1,6 @@
 import { sha256Hex } from '../../evidence/sha256';
 import {
+  canTransitionMailboxMessage,
   nextMailboxActionState,
   type MailboxActionState,
   type MailboxMessageState,
@@ -359,6 +360,13 @@ function mailboxActionResult(
   if (message.status === 'absent') return kind === 'send_question' ? 'not_run' : 'unknown';
   if (kind === 'send_question') return 'completed';
   return message.state === 'superseded' || message.state === 'processed' ? 'completed' : 'not_run';
+}
+
+/** The answer settled, but its report can still be acted on. A running or unconfirmed close stays with its caller. */
+export function answeredReportNeedsClose(question: AskQuestionV1, state: MailboxMessageState): boolean {
+  if (question.state !== 'answered' || !canTransitionMailboxMessage(state, 'superseded')) return false;
+  const close = question.layers.actions.find(action => action.kind === 'void_request');
+  return close === undefined ? question.void_refusal !== null : close.state === 'pending';
 }
 
 /** Project confirmed delivery without issuing work or moving to a successor message. */

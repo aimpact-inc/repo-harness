@@ -11,6 +11,7 @@ import {
   AskQuestionError,
   answerQuestionFromCard,
   answerQuestionInPane,
+  answeredReportNeedsClose,
   createAskQuestion,
   isQuestionBoundary,
   isQuestionIdentifier,
@@ -707,10 +708,15 @@ function readQuestion(env: NodeJS.ProcessEnv, questionId: string): AskQuestionV1
   return findQuestion(readAskQuestionStore(env).store, questionId);
 }
 
-/** Project delivery proof without sending as a worker or moving to a successor. */
+export interface AskQuestionSupervisorMailboxV1 extends Pick<AskQuestionMailboxPortV1, 'inspect'> {
+  /** Supersede a matched report whose sender was replaced. A current sender closes its own report. */
+  closeReplacedSender(input: { readonly question: AskQuestionV1; readonly message_id: string }): AskQuestionMessageObservationV1;
+}
+
+/** Project delivery proof and close orphaned reports, without sending as a worker or moving to a successor. */
 export function reconcileAskQuestionDeliveries(
   env: NodeJS.ProcessEnv,
-  mailbox: Pick<AskQuestionMailboxPortV1, 'inspect'>,
+  mailbox: AskQuestionSupervisorMailboxV1,
   wake: AskQuestionWakePortV1,
 ): void {
   if (!existsSync(askQuestionStorePath(env))) return;
@@ -718,8 +724,11 @@ export function reconcileAskQuestionDeliveries(
   withQuestionStore(env, store => {
     let changed = false;
     const questions = store.questions.map(question => {
-      if (question.void_refusal !== null) return question;
-      const message = mailbox.inspect({ question, message_id: question.layers.message.message_id });
+      const request = { question, message_id: question.layers.message.message_id };
+      let message = mailbox.inspect(request);
+      if (message.status === 'observed' && answeredReportNeedsClose(question, message.state)) {
+        message = mailbox.closeReplacedSender(request);
+      }
       if (message.status !== 'observed') return question;
       const observation = wake.inspect({ question, wake_id: question.layers.wake.wake_id });
       const next = observeAskQuestionDelivery(question, message, observation);

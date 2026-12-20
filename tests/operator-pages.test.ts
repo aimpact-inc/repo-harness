@@ -82,6 +82,11 @@ case "$*" in
   *git-upload-pack*) exec git upload-pack "$PAGE_REMOTE" ;;
   *git-receive-pack*)
     if [ -f "$PAGE_REMOTE/reject" ]; then echo transport-diagnostic >&2; exit 1; fi
+    if [ -f "$PAGE_REMOTE/race" ]; then
+      read -r ref oid < "$PAGE_REMOTE/race"
+      git --git-dir="$PAGE_REMOTE" update-ref "$ref" "$oid" '' || exit 1
+      rm "$PAGE_REMOTE/race"
+    fi
     exec git receive-pack "$PAGE_REMOTE" ;;
   *) exit 1 ;;
 esac
@@ -523,6 +528,30 @@ describe('rh page command and publish', () => {
       expect(git(bare, ['for-each-ref', '--format=%(objectname)', `refs/heads/${branch}`])).toBe(pushFailed ? '' : commit);
     }
     expect(readFileSync(log, 'utf8')).not.toContain('fail-push');
+    expect(git(bare, ['rev-parse', 'main'])).toBe(base);
+  });
+
+  test('publish never updates a remote branch created after the preflight read', () => {
+    const root = repo('page-publish-race');
+    writeModelNode(root);
+    commitAll(root, 'base');
+    const base = git(root, ['rev-parse', 'HEAD']);
+    const { bare, log, cli } = publicationFixture(root, base);
+    savePage(root, { name: 'demo', html: '<p>rh</p>' });
+    // The fixture creates this ref when the push connects, after ls-remote has returned.
+    writeFileSync(join(bare, 'race'), `refs/heads/raced ${base}\n`);
+    const result = cli('publish', 'demo', '--branch', 'raced', '--json');
+    expect(existsSync(join(bare, 'race'))).toBe(false);
+    expect({
+      remote: git(bare, ['rev-parse', 'refs/heads/raced']),
+      ghCalled: existsSync(log),
+      status: result.status,
+      stdout: result.stdout,
+    }).toEqual({ remote: base, ghCalled: false, status: 1, stdout: '' });
+    expect(result.stderr).toContain('page_publish_push_failed');
+    const commit = git(root, ['rev-parse', 'refs/heads/raced']);
+    expect(git(root, ['rev-parse', `${commit}^`])).toBe(base);
+    expect(result.stderr).toContain(commit);
     expect(git(bare, ['rev-parse', 'main'])).toBe(base);
   });
 

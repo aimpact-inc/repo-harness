@@ -192,7 +192,7 @@ Use when the product needs a native desktop or mobile app.
 
 Default stack:
 
-- NSH 0.9 (Rust core + TSX UI) for macOS, Windows, Linux, iOS, and Android
+- NSH 0.10 (Rust core + TSX UI) for macOS, Windows, Linux, iOS, and Android
 - `nsh.json` manifest, `app/` TSX UI, `nsh dev`, `nsh check`, `nsh test`, and
   `nsh package --target <platform>`
 - Rust extensions under `ext/` for native capabilities and kernels

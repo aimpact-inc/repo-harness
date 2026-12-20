@@ -136,20 +136,28 @@ function seatReadablePath(path: string, label: string, hidden: readonly string[]
   return real;
 }
 
-function scopedAgentFiles(agent: string, native: string, hidden: readonly string[]): { readonly resources: string[]; readonly sessions: string } {
+/** On Linux the sandbox binds `extensions` on a real directory, because `bwrap` cannot mount on a symlink. */
+function scopedAgentFiles(agent: string, native: string, hidden: readonly string[], platform: string):
+  { readonly resources: string[]; readonly sessions: string; readonly extensions: string | undefined } {
+  let extensions: string | undefined;
   // Directory entries give the exact names, so a case-insensitive file system links each file once.
   const names = existsSync(native) ? readdirSync(native).filter(name => SHARED_AGENT_RESOURCES.has(name)) : [];
   const resources = names.flatMap(name => {
     const source = join(native, name);
     if (!existsSync(source)) return [];
     const path = seatReadablePath(source, 'The Pi agent directory links', hidden);
-    symlinkSync(path, join(agent, name));
+    if (platform === 'linux' && name === 'extensions') {
+      mkdirSync(join(agent, name), { mode: 0o700 });
+      extensions = path;
+    } else {
+      symlinkSync(path, join(agent, name));
+    }
     return [path];
   });
   const nativeSessions = join(native, 'sessions');
   const sessions = existsSync(nativeSessions) ? realpathSync(nativeSessions) : nativeSessions;
   symlinkSync(sessions, join(agent, 'sessions'));
-  return { resources, sessions };
+  return { resources, sessions, extensions };
 }
 
 const SETTINGS_RESOURCE_KEYS = ['extensions', 'skills', 'prompts', 'themes'] as const;
@@ -272,7 +280,7 @@ export async function runPiUltraSeat(plan: PiUltraLaunchPlan, argv: readonly str
     const pending = join(bearerDirectory, 'pending');
     mkdirSync(pending, { mode: 0o700 });
     const hidden = privatePaths(native, sandbox.homeDir, dirname(dirname(root)), preAuthFiles);
-    const { resources, sessions } = scopedAgentFiles(agent, native, hidden);
+    const { resources, sessions, extensions } = scopedAgentFiles(agent, native, hidden, sandbox.platform ?? process.platform);
     const settingsGrants = await stageSettings(agent, native, hidden,
       () => runPiAsync(['list'], { ...env, PI_CODING_AGENT_DIR: native, PI_OFFLINE: '1' },
         { target: pi, cwd: native, timeoutMs: 30_000, maxBuffer: 256 * 1024, signal: lifecycle.signal }));
@@ -310,7 +318,7 @@ export async function runPiUltraSeat(plan: PiUltraLaunchPlan, argv: readonly str
       policyDir: join(root, 'policy'), policyFileName: undefined, sandboxExecBin: undefined, bwrapBin: undefined,
       extraWritableDirs: [...(sandbox.extraWritableDirs ?? []), sessions],
       extraReadOnlyPaths: [...(sandbox.extraReadOnlyPaths ?? []), ...resources, ...settingsGrants],
-      piCredentials: { bearerDirectory, nativeAuthFiles },
+      piCredentials: { bearerDirectory, nativeAuthFiles, nativeExtensionsDirectory: extensions },
     });
     const inner = [...argv.slice(0, piIndex), ...wrapper.sandboxEnv, `PI_CODING_AGENT_DIR=${agent}`,
       `${NATIVE_PI_AGENT_DIR_ENV}=${native}`, pi.command, ...pi.args, ...argv.slice(piIndex + 1)];

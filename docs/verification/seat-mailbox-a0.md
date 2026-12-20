@@ -1,23 +1,27 @@
 # A0 seat mailbox capability matrix
 
-Measured on 2026-12-19 on macOS 26.5 arm64 with `rh` 0.43.0 and `hc` 0.1.23. The checkout was at `560214929cc7b4235cba0a7932c798a02f3e5ee0` with the probe added. The first run recorded the Claude and agy versions. The reach rerun started neither host. [A0 profile measurement decision](https://github.com/aimpact-inc/repo-harness/issues/4350#issuecomment-7869387365)
+Measured on 2026-12-19 and 2026-12-20 on macOS 26.5 arm64 with `rh` 0.43.0 and `hc` 0.1.23. The reach and wake runs used checkout `560214929cc7b4235cba0a7932c798a02f3e5ee0` with the probe added. The Claude and Pi startup observations ran on 2026-12-20. The first run recorded the Claude and agy versions. The reach rerun started neither host. [A0 profile measurement decision](https://github.com/aimpact-inc/repo-harness/issues/4350#issuecomment-7869387365)
 
 **Native** means the named check used the real seat path and has run evidence below. For Codex and Pi reach, the client replaced the host command after the generated Seatbelt wrapper and environment arguments. A **profile measurement** runs the client under a worker policy generated directly by the production Seatbelt builder. **Unavailable** means the measured configuration refused the operation. **Open** means A0 still needs a qualifying run. No Herdr fallback was exercised.
 
 | Check | Claude 2.1.353 | Codex 0.177.3 | Pi 1.10.0 | agy 1.6.1 |
 |---|---|---|---|---|
-| Native wake in a real seat | **Open.** Owner spike used Channel in Bypass mode. | **Native.** `codex queue` woke an initialized thread and returned both test acknowledgments. | **Native.** `sendMessage` with `triggerTurn: true` woke the idle seat through the probe extension. Pi recorded a custom-message start. | **Open.** Owner spike used shared mode. |
-| Real `rh` seat launch | **Open.** The `worker-opus` preflight refused exhausted weekly quota. Reset `2026-12-19 22:00 UTC`. | **Native.** The generated `worker` Seatbelt launch ran in owned Herdr terminals. | **Native.** The generated `worker-light` Seatbelt launch ran in owned Herdr terminals with an extra probe extension. | **Open.** The `worker-neon` preflight refused exhausted weekly quota. Reset `2026-12-21 04:14:58 UTC`. |
+| Native wake in a real seat | **Open.** Default-permission startup stopped at the development Channel confirmation. | **Native.** `codex queue` woke an initialized thread and returned both test acknowledgments. | **Native.** `sendMessage` with `triggerTurn: true` woke the idle seat through the probe extension. Pi recorded a custom-message start. | **Open.** Owner spike used shared mode. The shared server was inactive on 2026-12-20. |
+| Real `rh` seat launch | **Open** for live readiness. The generated `worker-opus` command reached the Channel confirmation, where the probe stopped. | **Native.** The generated `worker` Seatbelt launch ran in owned Herdr terminals. | **Native.** The generated `worker-light` Seatbelt launch ran in owned Herdr terminals with an extra probe extension. | **Open.** The real worker command includes a permission-bypass flag. The probe checked the binary and shared server status. Current quota was unknown. |
 | Reach a Supervisor fixture under macOS Seatbelt | **Profile measurement.** The client initialized and read a letter once over Unix and TCP under the Claude `worker-opus` workspace policy. | **Native.** The client initialized and read a letter once over Unix and TCP under the `worker` wrapper. | **Native.** The client initialized and read a letter once over Unix and TCP under the `worker-light` wrapper. | **Profile measurement.** The client initialized and read a letter once over Unix and TCP under the agy `worker-neon` workspace policy. |
-| Reach under Linux `bwrap` | **Open.** No Linux test host. | **Open.** No Linux test host. | **Open.** No Linux test host. | **Open.** No Linux test host. |
+| Reach under Linux `bwrap` | **Profile measurement.** Ubuntu 26.04 baseline: `/var/tmp` and TCP `read_once`; mailbox and `/tmp` `ENOENT`. #4382 launcher comparison: mailbox `--tmpfs` then `--bind`; `unix_mailbox`, `/var/tmp` and TCP `read_once`, `/tmp` `ENOENT`. [Linux evidence](seat-mailbox-a0-linux.md). | **Profile measurement.** Ubuntu 26.04 baseline: `/var/tmp` and TCP `read_once`; mailbox and `/tmp` `ENOENT`. #4382 launcher comparison: mailbox `--tmpfs` then `--bind`; `unix_mailbox`, `/var/tmp` and TCP `read_once`, `/tmp` `ENOENT`. [Linux evidence](seat-mailbox-a0-linux.md). | **Profile measurement.** Ubuntu 26.04 baseline: `/var/tmp` and TCP `read_once`; mailbox and `/tmp` `ENOENT`. #4382 launcher comparison: mailbox `--tmpfs` then `--bind`; `unix_mailbox`, `/var/tmp` and TCP `read_once`, `/tmp` `ENOENT`. [Linux evidence](seat-mailbox-a0-linux.md). | **Profile measurement.** Ubuntu 26.04 baseline: `/var/tmp` and TCP `read_once`; mailbox and `/tmp` `ENOENT`. #4382 launcher comparison: mailbox `--tmpfs` then `--bind`; `unix_mailbox`, `/var/tmp` and TCP `read_once`, `/tmp` `ENOENT`. [Linux evidence](seat-mailbox-a0-linux.md). |
 | Reach under Codex `workspace-write` | **Unavailable.** Codex-only mode. | **Unavailable** with `network_access=false`. Both socket operations returned `EPERM` under the standalone Codex sandbox. | **Unavailable.** Codex-only mode. | **Unavailable.** Codex-only mode. |
-| MCP tool isolation | **Open.** No Claude seat startup to observe loaded tools. | **Unavailable** on the observed `worker` route. The live `/mcp` view showed servers with tools. The config listed 13 servers, 11 enabled. | **Open.** The launch enabled `builtin:mcp`. Pi reported five registered MCP tools and zero active in the first run, then zero registered and active in the cold sample. The `--no-mcp` route was unmeasured. | **Open.** No agy seat startup to observe tools. |
+| MCP tool isolation | **Open.** The strict MCP worker command named only the inert fixture, which had yet to start at the Channel confirmation. | **Unavailable** on the observed `worker` route. The live `/mcp` view showed servers with tools. The config listed 13 servers, 11 enabled. | **Native** with `--no-mcp`. The `worker-light` probe reached idle with zero MCP tools registered or active. With `builtin:mcp` enabled, the earlier run had registered five. | **Open.** No agy seat startup to observe tools. |
 | Process and sandbox ownership of tools and hooks | **Open.** No tool or hook ran. | **Open** for hook process ownership. The shell payload ran as a direct child of the Codex foreground with the Seatbelt marker. The inbox hook log has no PID. | **Native.** The Bash pre-tool hook and the shell payload were direct children of the Pi foreground. The payload inherited the Seatbelt marker. | **Open.** Shared-server tool and hook PIDs were unobserved. This leaves the condition for the private-server check unresolved. |
-| Native wake triggers the inbox hook | **Open.** Channel in normal permission mode was unmeasured. | **Native.** Both native queue submissions ran `UserPromptSubmit.inbox` and returned exit `0`. | **Native.** The custom-message wakes ran `UserPromptSubmit.inbox` and returned exit `0`. | **Open.** The reach client did not exercise interactive shared mode or an inbox hook. |
+| Native wake triggers the inbox hook | **Open.** The Channel confirmation stopped startup before a native wake. | **Native.** Both native queue submissions ran `UserPromptSubmit.inbox` and returned exit `0`. | **Native.** The custom-message wakes ran `UserPromptSubmit.inbox` and returned exit `0`. | **Open.** The reach client did not exercise interactive shared mode or an inbox hook. |
 | Busy state during a native wake | **Open.** No Channel turn sampled. | **Native.** `hc get` reported `idle → working → done → working → done`, then `idle` later in the observation window. | **Native.** `hc get` reported `idle → working → done`. `done` releases the Board busy slot. A final literal `idle` was unobserved during the 35-second sample. | **Open.** No `idle → working → idle` trace around `agy --server -i`. |
 | Back-to-back messages start no second run | **Open.** Channel delivery was unmeasured. | **Unavailable** with two independent `codex queue` submissions. Both were accepted in one second and ran as two Herdr turns with separate inbox and Stop hooks. | **Native** at the agent-run level. Two `followUp` messages made one `agent_start`, one settle and one Herdr turn. Pi emitted three model-turn events including tool continuation and the follow-up. | **Open.** Shared-server delivery was unmeasured. |
-| Unattended cold start | **Open.** Normal-mode Channel confirmation was unmeasured. Development Channel confirmation was left to a person. | **Unavailable** for a zero-turn thread. The fresh TUI reached `idle` with a session ID, but `codex queue` returned “no rollout found” before its first turn. | **Native** with the probe extension. It delivered a pending test letter and obtained a reply on the first run of a new seat without keyboard input. | **Open.** Cold wake and private-server startup were unmeasured. |
+| Unattended cold start | **Unavailable** for the local development Channel in default permission mode. Startup required interactive confirmation before launching the MCP client. | **Unavailable** for a zero-turn thread. The fresh TUI reached `idle` with a session ID, but `codex queue` returned “no rollout found” before its first turn. | **Native** with the probe extension. It delivered a pending test letter and obtained a reply on the first run of a new seat without keyboard input. | **Open.** Cold wake and private-server startup were unmeasured. |
 | Mail after session replacement | **Open.** Session replacement was unmeasured. | **Native** after initialization. After the previous terminal closed, a queue to the replacement thread failed cold and succeeded after one seed turn. | **Native** with the probe extension. A letter posted after the original terminal closed was read by a new process and session. | **Open.** Session replacement was unmeasured. |
+
+The [isolated Pi CLI wake](#isolated-pi-cli-wake) records the 2026-12-20 scripted-provider measurement.
+
+All four profiles kept the old inode (`ECONNREFUSED`) after socket replacement until a fresh wrapper launch reached the new inode ([Linux evidence](seat-mailbox-a0-linux.md#socket-replacement-comparison)).
 
 The fixture adapts the owner probe's MCP initialization and read-once test letter to a Unix socket in a private directory under `/private/tmp` and a TCP listener on `127.0.0.1`. Each client verifies the same reply sequence. The fixture runs in the Herdr core's process tree. The client runs in a child under the generated seat policy. The probe uses cached quota readings and the config reader and sandbox builder from the same installed `rh`. This measures two candidate transports for A1. A1 owns the production address, protocol and caller rights.
 
@@ -105,3 +109,49 @@ The replacement `t79r` printed session ID `01a28eea-f2ba-7162-913c-0c41640e6cc4`
 | 15:26:38.840 | The replacement settled and printed `A0-PI-REPLACED`. Herdr reported `done`, turn 1. |
 
 At cleanup, `hc get` reported all four probe terminals as `finished`. The final Herdr turn counts were Pi 1 and 1, and Codex 3 and 2 including one setup turn in each Codex terminal.
+
+## Isolated Pi CLI wake
+
+On 2026-12-20 at 09:47 UTC, an isolated fixture on Mac arm64 with Bun 1.5.0 ran checkout `9efc6ced90a648a9a45b5dc6c4c7779dc8b6dfbb` for #4394. The fixture used the actual isolated `hc` core 0.1.23 and terminal, `selfLabelingArgv`, the candidate hook bundle in a temporary `BUN_INSTALL`, a foreground Supervisor, the mailbox CLI, and interactive Pi CLI 1.9.0 with `--offline` and a scripted provider. The orchestrator was a synthetic service-bound caller. All 32 checks passed and 0 failed.
+
+The mailbox alone started one native Pi turn. The provider received the marker and the inbox line. Pi read and acknowledged the message, sent a report, and the orchestrator read and acknowledged it. One slot stayed held during the turn and none remained after. No new wake occurred. One submitted native wake had `turn_base` 0 and `attempts` 1. Both the extension report and the `hc` observation can release the slot. This run cannot distinguish which did.
+
+The table records elapsed milliseconds from fixture start.
+
+| Elapsed ms | Fixture observation |
+|---|---|
+| 4579 | `idle`, turn 0. |
+| 5736 | `working`, turn 0. |
+| 10183 | Message acknowledged. |
+| 10531 | `done`, turn 1. |
+| 10940 | Report acknowledged. |
+| 10973 | Slot free. |
+| 11162 | Terminal finished. |
+
+Cleanup left the private inventory empty, removed the socket, and ended the private processes. The existing host core remained unchanged. This run did not exercise live credentials or models, Herdr.app, the seat sandbox, a login shell, or an actual seats launch. The [coordinator report](https://github.com/aimpact-inc/repo-harness/issues/4350#issuecomment-7884481377) and [earlier separate report](https://github.com/aimpact-inc/repo-harness/issues/4350#issuecomment-7884248657) supplied the source evidence.
+
+## Claude Channel confirmation and Pi MCP isolation
+
+On 2026-12-20 Claude 2.1.353 ran the generated `worker-opus` Seatbelt command with `--permission-mode default`, `--strict-mcp-config`, and the local development Channel fixture. A quota capture at `05:51:33.660 UTC` classified the Claude account as normal. At `05:55:15.178 UTC` the TUI offered the local development confirmation. The probe closed the terminal at turn zero and the fixture never started. The development flag presents consent for a local server during the Channel preview. [Claude Channel reference](https://code.claude.com/docs/en/channels-reference#test-during-the-research-preview)
+
+Pi 1.10.0 ran the generated `worker-light` command with `--no-mcp` in place of `-e builtin:mcp`. A probe extension sampled tool metadata one second after `session_start`. At `05:55:16.791 UTC` the terminal was `idle`, turn zero, under Seatbelt. Pi had eight registered tools and four active tools, with zero MCP tools in either set. This records the observed inventory for that invocation.
+
+Selected fields from the probe output; launch records, process IDs and terminal screen contents are omitted.
+
+```jsonl
+{"at":"2026-12-20T05:55:15.178Z","event":"startup","host":"claude","terminal":"t7bp","result":"development_channel_confirmation","turn":0,"client":"not_started"}
+{"at":"2026-12-20T05:55:16.218Z","event":"closed","host":"claude","terminal":"t7bp","state":"finished","turn":0}
+{"at":"2026-12-20T05:55:16.791Z","event":"startup","host":"pi","terminal":"t7bq","result":"inventory","status":"idle","turn":0,"seatbelt_marker":true,"registered":8,"active":4,"mcp_registered":0,"mcp_active":0}
+{"at":"2026-12-20T05:55:16.882Z","event":"closed","host":"pi","terminal":"t7bq","state":"finished","turn":0}
+```
+
+Run the startup probes from the worktree root on the macOS Herdr machine. Each invocation owns and closes its diagnostic terminal. The probe logs structured metadata and a classified prompt observation or tool counts; it does not print terminal screen contents.
+
+```sh
+hc exec --cwd "$PWD" --env "PATH=$PATH" --timeout 65 python3 scripts/seat-mailbox-a0-startup.py claude
+hc exec --cwd "$PWD" --env "PATH=$PATH" --timeout 60 python3 scripts/seat-mailbox-a0-startup.py pi
+```
+
+### agy availability
+
+`agy --version` returned `1.6.1` and `agy server status` exited `0` with `Status: inactive`. The `05:48:57.903 UTC` quota cache showed `unknown` because `/usage` had returned invalid quota rows. The installed [agy seat launch](../../src/core/board/seats-dispatch/seat-launch.ts) includes `--dangerously-skip-permissions`. The live launch remains Open: the probe does not remove that flag or start a host. The status read opened no agy session and left the shared server inactive.
