@@ -733,13 +733,14 @@ rh board next --parent <number> [--json]
 `rh board can-merge` answers one open PR with the ordinary full
 `boardMergeDecisions` decision, `{pr,eligible}` or
 `{pr,eligible:false,reason,detail}`. It keeps holds, acceptance, plan order,
-readiness, exact-head and policy decisions and adds no rule. An explicit flag
-can shorten `detail` and then sets `detail_truncated` to true. It never changes
-`reason` or `eligible`.
+readiness, exact-head and policy decisions and adds no rule. If the encoded
+answer exceeds the byte limit, the command shortens only `detail` and sets
+`detail_truncated` to true in JSON. Otherwise it omits that field.
 
 `rh board next` is local only. It returns `{parent,unit:number[]}` for the first
 whole available unit of the approved plan, or `{parent,unit:null,reason}`. With
-no approved plan it returns no unit. It never splits a plan unit.
+no approved plan it returns no unit. If the whole unit exceeds the byte limit,
+the command exits 1 with `unit_too_large` and prints no partial unit.
 
 Both commands share ordinary observation and evidence collection. Neither
 performs a merge, launches a seat, writes a comment or creates a claim. Each

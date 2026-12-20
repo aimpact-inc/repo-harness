@@ -698,6 +698,8 @@ process.stdout.write(reply.stdout);
       REPO_HARNESS_GH_BIN: fakeGh, PATH: binDir,
     });
     expect([override.status, override.stdout]).toEqual([1, '']);
+    expect(override.stderr).not.toContain('1499');
+    expect(override.stderr).not.toContain('--issues');
   });
 });
 
@@ -1287,10 +1289,14 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-he
     const agents = { enabled: ['antigravity', 'claude', 'codex'], uses: { review: [] } };
     const configPath = join(home, '.repo-harness', 'config.json');
     writeFileSync(configPath, JSON.stringify({ agents, seats: nativeOnly }));
-    const wave = { ...baseInput, gh_runner: routeDispatchGh(Array(4).fill('route:simple_deep'), planBody(1, [2, [4, 3], 1])) };
+    const launch = mock(baseInput.launch);
+    const wave = { ...baseInput, launch, gh_runner: routeDispatchGh(Array(4).fill('route:simple_deep'), planBody(1, [2, [4, 3], 1])) };
     const next = await readNextDispatch(wave);
     expect(next).toEqual({ parent: 100, unit: [4, 3] });
-    expect(next.unit).toEqual((await runDispatch(wave)).plan.units[0]);
+    const dry = await runDispatch(wave);
+    expect(next.unit).toEqual(dry.plan.units[0]);
+    expect(dry.started).toEqual([]);
+    expect(launch).not.toHaveBeenCalled();
     expect(await readNextDispatch({ ...baseInput, gh_runner: routeDispatchGh(['route:simple_deep'], 'Next #1') }))
       .toEqual({ parent: 100, unit: null, reason: 'plan_absent' });
     const writable = await runDispatch(baseInput);

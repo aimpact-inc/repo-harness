@@ -11,6 +11,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Command, Option } from "commander";
 import { allowsUnknownOptions, collectCommandManifest, effectiveOptions, implicitHelpCommand, type ManifestCommand } from "../src/cli/commands/commands";
 import { formatBbsMatch } from "../src/cli/commands/board/bbs";
+import { renderBoardJudgment } from "../src/cli/commands/board/judgment";
 import { undeclaredCommandPaths } from "../src/cli/installer/command-environment";
 import { archctxRefusal } from "../src/core/architecture/projection";
 import { bbsContext, createBbsJournal, decodeBbsContext, decodeBbsMatch, formatBbsContext } from "../src/core/board/bbs";
@@ -295,30 +296,70 @@ function checkReadSurface(entry: ManifestCommand | undefined, expected: ReadSurf
 }
 
 export interface BoundedCommandSample extends ReadSurface {
-  readonly json: string;
-  readonly text: string;
+  readonly answers: readonly {
+    readonly json: string | null;
+    readonly text: string | null;
+    readonly matches?: (value: Record<string, unknown>) => boolean;
+  }[];
   readonly max_text_lines: number;
   readonly max_bytes: number;
 }
 
-/** Use the two public renderings of a local fixture, including any final line feed. */
+/** Each answer must fit on its own. The manifest lists the union of the JSON fields. */
 export function checkBoundedCommandOutput(root: Command, sample: BoundedCommandSample): string[] {
-  const { path, json, text, max_text_lines, max_bytes } = sample;
+  const { path, answers, max_text_lines, max_bytes } = sample;
   const entry = collectCommandManifest(root).find(command => command.path.join(" ") === path);
   const findings = checkReadSurface(entry, sample);
-  let value: unknown;
-  try {
-    value = JSON.parse(json);
-  } catch {
-    return [...findings, `invalid JSON output for "rh ${path}"`];
+  const fields = new Set<string>();
+  const fits = (line: string | null): line is string => line !== null && line.length > 1 && line.endsWith("\n")
+    && !line.includes("\r") && line.split("\n").length - 1 <= max_text_lines && Buffer.byteLength(line) <= max_bytes;
+  for (const { json, text, matches } of answers) {
+    if (!fits(json) || !fits(text)) return [...findings, `invalid output size for "rh ${path}"`];
+    let value: unknown;
+    try {
+      value = JSON.parse(json);
+    } catch {
+      return [...findings, `invalid JSON output for "rh ${path}"`];
+    }
+    if (!isRecord(value) || (matches && !matches(value))) return [...findings, `invalid answer for "rh ${path}"`];
+    for (const key of Object.keys(value)) fields.add(key);
   }
-  const lines = text.split("\n").length - Number(text.endsWith("\n"));
-  if (!isRecord(value) || !isDeepStrictEqual(entry?.output, { fields: Object.keys(value), max_text_lines, max_bytes })
-    || ![max_text_lines, max_bytes].every(limit => Number.isSafeInteger(limit) && limit > 0)
-    || lines > max_text_lines || Buffer.byteLength(text) > max_bytes || Buffer.byteLength(json) > max_bytes) {
+  if (answers.length === 0 || !isDeepStrictEqual(entry?.output, { fields: [...fields], max_text_lines, max_bytes })
+    || ![max_text_lines, max_bytes].every(limit => Number.isSafeInteger(limit) && limit > 0)) {
     findings.push(`invalid output fields or size limits for "rh ${path}"`);
   }
   return findings;
+}
+
+export function checkBoardJudgmentCommands(root: Command): string[] {
+  const limits = { arguments: [], max_text_lines: 1, max_bytes: 2048 } as const;
+  const globals = [["--parent <number>", false], ["--json", false]] as const;
+  const answer = (result: Parameters<typeof renderBoardJudgment>[0], truncated = false) => ({
+    json: renderBoardJudgment(result, true),
+    text: renderBoardJudgment(result, false),
+    matches(value: Record<string, unknown>) {
+      if (!truncated) return isDeepStrictEqual(value, result);
+      const { detail } = value;
+      return "detail" in result && typeof detail === "string" && detail.length > 0
+        && detail.length < result.detail.length && result.detail.startsWith(detail) && !/[\ud800-\udbff]$/u.test(detail)
+        && isDeepStrictEqual(value, { ...result, detail, detail_truncated: true });
+    },
+  });
+  const refused = { pr: 42, eligible: false, reason: "plan_hold", detail: "Wait for review." } as const;
+  return [
+    ...checkBoundedCommandOutput(root, {
+      ...limits, path: "board can-merge", environment: "both", options: [["--pr <number>", true], ...globals],
+      answers: [
+        answer({ pr: 42, eligible: true }),
+        answer(refused),
+        answer({ ...refused, detail: '界🚀"\\\r\n\u0001'.repeat(300) }, true),
+      ],
+    }),
+    ...checkBoundedCommandOutput(root, {
+      ...limits, path: "board next", environment: "local", options: globals,
+      answers: [answer({ parent: 40, unit: [43, 41] }), answer({ parent: 40, unit: null, reason: "over_limit" })],
+    }),
+  ];
 }
 
 /** Exercise the public decoders and formatters at the advertised page limits. */
@@ -366,6 +407,7 @@ function main(): void {
   const findings = [
     ...checkCommandEnvironments(root).map(finding => `src/cli/index.ts: ${finding}`),
     ...checkBbsCommands(root).map(finding => `src/cli/commands/board/bbs.ts: ${finding}`),
+    ...checkBoardJudgmentCommands(root).map(finding => `src/cli/commands/board/judgment.ts: ${finding}`),
     ...tracked
       .filter(file => SCANNED.some(pattern => pattern.test(file)))
       .flatMap(file => checkDocument(root, file, readFileSync(resolve(repo, file), "utf8"))),

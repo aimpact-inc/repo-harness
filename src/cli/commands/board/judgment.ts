@@ -7,6 +7,7 @@ import { readBoardMergeDecision } from '../../../effects/board/acceptance-gate/m
 import { readNextDispatch } from '../../../effects/board/seats-dispatch/dispatch';
 import { declareCommandEnvironment } from '../../installer/command-environment';
 import { type BoardOptions, parentNumber } from './board-snapshot';
+import { registerCommandOutput } from './command-output';
 
 const LIMITS = { max_text_lines: 1, max_bytes: 2048 } as const;
 export const BOARD_JUDGMENT_OUTPUT = {
@@ -30,17 +31,29 @@ function judgmentText(result: Verdict | NextDispatchV1): string {
   return `PR #${result.pr} refused (${result.reason}) ${JSON.stringify(result.detail)}${result.detail_truncated ? '…' : ''}`;
 }
 
-function answer(result: Verdict | NextDispatchV1, json: boolean): void {
-  const line = `${json ? JSON.stringify(result) : judgmentText(result)}\n`;
-  if (Buffer.byteLength(line) > LIMITS.max_bytes) {
-    if ('detail' in result) {
-      // Size the encoded line, including JSON escapes. Keep the complete eligibility and refusal code.
-      const end = Math.min(LIMITS.max_bytes, Math.floor(result.detail.length / 2));
-      const detail = result.detail.slice(0, end).replace(/[\ud800-\udbff]$/u, '');
-      return answer({ ...result, detail, detail_truncated: true }, json);
-    }
-    return refuse('unit_too_large', 'The complete plan unit exceeds the output limit.');
+/** Include the final LF in the budget. A plan unit must fit in full. */
+export function renderBoardJudgment(result: BoardMergeDecisionV1 | NextDispatchV1, json: boolean): string | null {
+  const line = (value: Verdict | NextDispatchV1) => `${json ? JSON.stringify(value) : judgmentText(value)}\n`;
+  const full = line(result);
+  if (Buffer.byteLength(full) <= LIMITS.max_bytes) return full;
+  if (!('detail' in result)) return null;
+
+  // Find the longest whole-code-point prefix that fits after escaping and marking the cut.
+  const points = Array.from(result.detail.slice(0, LIMITS.max_bytes));
+  const prefix = (count: number) => line({ ...result, detail: points.slice(0, count).join(''), detail_truncated: true });
+  let low = 0;
+  let high = points.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (Buffer.byteLength(prefix(mid)) <= LIMITS.max_bytes) low = mid;
+    else high = mid - 1;
   }
+  return prefix(low);
+}
+
+function answer(result: BoardMergeDecisionV1 | NextDispatchV1, json: boolean): void {
+  const line = renderBoardJudgment(result, json);
+  if (line === null) return refuse('unit_too_large', 'The complete plan unit exceeds the output limit.');
   process.stdout.write(line);
   if ('eligible' in result ? !result.eligible : result.unit === null) process.exitCode = 4;
 }
@@ -60,18 +73,20 @@ async function query(command: Command, host: BoardHostPortsV1): Promise<void> {
     if (!decision) return refuse('pr_not_found', 'This parent has no such open pull request.');
     answer(decision, json);
   } catch (error) {
-    if (error instanceof DispatchError) return answer({ parent, unit: null, reason: 'plan_unavailable' }, json);
+    if (command.name() === 'next' && error instanceof DispatchError) return answer({ parent, unit: null, reason: 'plan_unavailable' }, json);
     refuse('board_read_failed', 'Could not read the required board evidence.');
   }
 }
 
 export function registerBoardJudgment(board: Command, host: BoardHostPortsV1): void {
-  declareCommandEnvironment(board.command('can-merge'), 'both')
+  const canMerge = registerCommandOutput(board.command('can-merge'), BOARD_JUDGMENT_OUTPUT['board can-merge']);
+  declareCommandEnvironment(canMerge, 'both')
     .description('Read the current merge decision for one open pull request (takes --parent and --json). Exit 4 if refused.')
     .requiredOption('--pr <number>', 'The pull request to check')
     .exitOverride().configureOutput({ outputError: (_error, write) => write('Usage: rh board can-merge --parent <n> --pr <n> [--json]\n') })
     .action((_options, command: Command) => query(command, host));
-  declareCommandEnvironment(board.command('next'), 'local')
+  const next = registerCommandOutput(board.command('next'), BOARD_JUDGMENT_OUTPUT['board next']);
+  declareCommandEnvironment(next, 'local')
     .description('Read the first dispatchable unit of the recorded plan (takes --parent and --json). Exit 4 if none.')
     .exitOverride().configureOutput({ outputError: (_error, write) => write('Usage: rh board next --parent <n> [--json]\n') })
     .action((_options, command: Command) => query(command, host));

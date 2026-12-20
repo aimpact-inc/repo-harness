@@ -1773,6 +1773,11 @@ test('board can-merge reports the regular single-PR verdict including required a
     await run('--pr', '1491');
     expect(JSON.parse(stderr).error).toBe('invalid_parent');
     expect(readSpy).toHaveBeenCalledTimes(1);
+    stdout = stderr = '';
+    readSpy.mockImplementationOnce(() => { throw new Error('private evidence'); });
+    await run('--parent', '1474', '--pr', '1491');
+    expect([process.exitCode, stdout, JSON.parse(stderr).error]).toEqual([1, '', 'board_read_failed']);
+    expect(stderr).not.toContain('private evidence');
   } finally {
     readSpy.mockRestore();
     out.mockRestore();
