@@ -2988,7 +2988,7 @@ process.stdout.write(${JSON.stringify(list)});
         const advisor = named(repo, "advisor", "--parent", "1000");
         expect([advisor.name, advisor.tab]).toEqual(["rh-adv", "orch"]);
         const advisorPrefix = [...UNSET_SEAT_WRAPPED, "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only", "REPO_HARNESS_SEAT=advisor", "REPO_HARNESS_SEAT_TOOLS=mcp,net,read,shell", "REPO_HARNESS_SEAT_REPOSITORY=1186405141",
-          "REPO_HARNESS_SEAT_MODEL=opus", "REPO_HARNESS_SEAT_EFFORT=high", ...CLAUDE_TMP_ONLY_TEMP_ARGS, "claude", "-n", "rh-adv"];
+          "REPO_HARNESS_SEAT_MODEL=opus", "REPO_HARNESS_SEAT_EFFORT=xhigh", ...CLAUDE_TMP_ONLY_TEMP_ARGS, "claude", "-n", "rh-adv"];
         expect(stripSandboxEnv(agent(advisor)).slice(0, advisorPrefix.length)).toEqual(advisorPrefix);
         // A linked worktree resolves to its primary checkout; the Codex worker has no session name flag.
         const worker = named(worktree, "worker", "--parent", "1000", "--issue", "1508", "--pr", "1521", "--qualifier", "device");
