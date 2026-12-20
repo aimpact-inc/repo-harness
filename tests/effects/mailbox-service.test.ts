@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -11,7 +11,10 @@ import { createInterface } from 'node:readline';
 import { ORCHESTRATOR_THREAD_ID } from '../../src/core/board/mailbox';
 import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
 import { mailboxClientRequest } from '../../src/effects/board/mailbox-client';
-import { MailboxServiceError, startMailboxService, type MailboxServiceOptions, type StartedMailboxService } from '../../src/effects/board/mailbox-service';
+import {
+  MailboxServiceError, startMailboxService, type MailboxBbsPort, type MailboxBbsScope,
+  type MailboxServiceOptions, type StartedMailboxService,
+} from '../../src/effects/board/mailbox-service';
 import { MAILBOX_BUSY_TIMEOUT_MS, MAILBOX_SCHEMA_VERSION } from '../../src/effects/board/mailbox-store';
 
 const ROOT = resolve(import.meta.dir, '../..');
@@ -2047,7 +2050,250 @@ async function withService(
   }
 }
 
+const bbsRepo = { repository_id: '100', registration_id: 'registration-1' };
+const bbsOther = { repository_id: '101', registration_id: 'registration-2' };
+const bbsSeat = { repository_id: '100', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'first' } as const;
+
+function bbsFixture() {
+  const fixture = {
+    scope: { authorizationRevision: 1, registered: [bbsRepo, bbsOther], observed: [bbsRepo] } as MailboxBbsScope,
+    scopes: 0,
+    reads: [] as unknown[][],
+  };
+  // The private port supplies opaque projected values. These probes record its exact arguments.
+  const bbs: MailboxBbsPort = {
+    readScope() { fixture.scopes++; return fixture.scope; },
+    context(id, since) {
+      fixture.reads.push(['context', id, since]);
+      return { cursor: 'next' } as ReturnType<MailboxBbsPort['context']>;
+    },
+    match(id, tags) {
+      fixture.reads.push(['match', id, tags]);
+      return { suggestions: [] } as ReturnType<MailboxBbsPort['match']>;
+    },
+    home(ids) {
+      fixture.reads.push(['home', ids]);
+      return { repositories: [] } as ReturnType<MailboxBbsPort['home']>;
+    },
+  };
+  return { fixture, bbs };
+}
+
+async function connectedRpc(socketPath: string, key: string) {
+  const connection = await openConnection(socketPath);
+  connection.socket.write(`${JSON.stringify({ op: 'authenticate', key })}\n`);
+  expect(await readResponse(connection.lines)).toEqual({ ok: true });
+  return {
+    close: connection.close,
+    async request(request: Record<string, unknown>) {
+      connection.socket.write(`${JSON.stringify({ id: 1, ...request })}\n`);
+      return readResponse(connection.lines);
+    },
+  };
+}
+
+describe('mailbox BBS access', () => {
+  const denied = { ok: false, error: 'mail_scope_denied' };
+  const invalid = { ok: false, error: 'mail_request_invalid' };
+  const unbound = { ok: false, error: 'mail_caller_unbound' };
+  const grant = { op: 'grant_bbs_home' };
+  const home = { op: 'bbs_home' };
+  const revoke = { op: 'revoke_bbs_home' };
+  const context = { op: 'bbs_context', since: 'A0._-:pinned' };
+  const match = { op: 'bbs_match', tags: ['Board', 'exact-tag'] };
+  type Grant = { key: string; expires_at: number };
+
+  test('checks the current seat before scope or data and keeps the cursor and tags intact', async () => {
+    const daemon = makeDaemon();
+    const { socketPath } = daemon.paths;
+    const { bbs, fixture } = bbsFixture();
+    await withService(daemon, { bbs }, async () => {
+      const supervisor = daemon.supervisorKey();
+      const seat = await register(socketPath, supervisor, bbsSeat);
+      const worker = await register(socketPath, supervisor, { ...bbsSeat, thread_id: 'issue:4', role: 'worker' });
+      const reviewer = await register(socketPath, supervisor, { ...bbsSeat, thread_id: 'pr:6', role: 'gatekeeper' });
+      for (const key of [supervisor, worker.key, reviewer.key]) {
+        for (const request of [context, match]) expect(await rpc(socketPath, key, request)).toMatchObject(denied);
+      }
+      for (const request of [grant, home, revoke]) expect(await rpc(socketPath, seat.key, request)).toMatchObject(denied);
+      for (const request of [
+        { ...context, repository_id: '101' }, { ...context, since: 4 }, { ...context, since: '' },
+        { ...context, since: 'a'.repeat(4097) }, { ...match, repository_id: '100' }, { ...match, body: 'message' },
+        { ...match, path: '/private' }, { ...match, tags: [] }, { ...match, tags: ['free text'] }, { ...match, tags: [1] },
+      ]) expect(await rpc(socketPath, seat.key, request)).toMatchObject(invalid);
+      expect(fixture.scopes).toBe(0);
+      const connection = await connectedRpc(socketPath, seat.key);
+      try {
+        expect((await connection.request({ op: 'bbs_context' })).result).toEqual({ cursor: 'next' });
+        expect((await connection.request(context)).result).toEqual({ cursor: 'next' });
+        expect((await connection.request(match)).result).toEqual({ suggestions: [] });
+        await rpcOk(socketPath, seat.key, { op: 'bind_session', source: 'clear', session_id: 'second' });
+        const prior = fixture.scopes;
+        expect(await connection.request(context)).toMatchObject(unbound);
+        expect(await connection.request(match)).toMatchObject(unbound);
+        expect(fixture.scopes).toBe(prior);
+      } finally { connection.close(); }
+      await register(socketPath, supervisor, { ...bbsSeat, session_id: 'redispatched' });
+      expect(await rpc(socketPath, seat.key, context)).toMatchObject(unbound);
+      expect(fixture.reads).toEqual([['context', '100', undefined], ['context', '100', context.since], ['match', '100', match.tags]]);
+      expect((await rpcOk<DeliverySnapshot>(socketPath, supervisor, { op: 'read_delivery' })).wakes).toEqual([]);
+    });
+  });
+
+  test('refuses unobserved or replaced registrations and withholds a projection across a revision change', async () => {
+    const daemon = makeDaemon();
+    const { socketPath } = daemon.paths;
+    const { bbs, fixture } = bbsFixture();
+    await withService(daemon, { bbs }, async () => {
+      const supervisor = daemon.supervisorKey();
+      const seat = await register(socketPath, supervisor, bbsSeat);
+      const original = fixture.scope;
+      fixture.scope = { ...original, observed: [bbsOther] };
+      expect(await rpc(socketPath, seat.key, context)).toMatchObject(denied);
+      fixture.scope = { ...original, registered: [{ ...bbsRepo, registration_id: 'replacement' }] };
+      expect(await rpc(socketPath, seat.key, match)).toMatchObject(denied);
+      expect(await rpc(socketPath, supervisor, grant)).toMatchObject(denied);
+      expect(fixture.reads).toEqual([]);
+      fixture.scope = original;
+      const project = bbs.context;
+      bbs.context = (id, since) => {
+        fixture.scope = { ...original, authorizationRevision: 2 };
+        return project(id, since);
+      };
+      expect(await rpc(socketPath, seat.key, context)).toEqual({ id: 1, ...denied });
+    });
+  });
+
+  test('returns only approved projection failure codes', async () => {
+    const daemon = makeDaemon();
+    const { socketPath } = daemon.paths;
+    const { bbs } = bbsFixture();
+    await withService(daemon, { bbs }, async () => {
+      const seat = await register(socketPath, daemon.supervisorKey(), bbsSeat);
+      for (const code of ['bbs_cursor_invalid', 'bbs_cursor_expired', 'bbs_not_ready', 'private/path']) {
+        bbs.context = () => { throw Object.assign(new Error('private details'), { code }); };
+        expect(await rpc(socketPath, seat.key, context)).toEqual({
+          id: 1, ok: false, error: code === 'private/path' ? 'mail_service_error' : code,
+        });
+      }
+    });
+  });
+
+  test('issues a private home-only grant, never widens it and revokes it on an open connection', async () => {
+    const daemon = makeDaemon();
+    const { socketPath } = daemon.paths;
+    const { bbs, fixture } = bbsFixture();
+    fixture.scope = { ...fixture.scope, observed: [bbsRepo, { repository_id: '102', registration_id: 'unregistered' }] };
+    await withService(daemon, { bbs }, async () => {
+      const supervisor = daemon.supervisorKey();
+      for (const request of [home, revoke]) expect(await rpc(socketPath, supervisor, request)).toMatchObject(denied);
+      expect(await rpc(socketPath, supervisor, { ...grant, repository_ids: ['101'] })).toMatchObject(invalid);
+      expect(fixture.scopes).toBe(0);
+      const { key, expires_at } = await rpcOk<Grant>(socketPath, supervisor, grant);
+      expect(Buffer.from(key, 'base64url').length).toBe(32);
+      expect(expires_at).toBeGreaterThan(Date.now());
+      const connection = await connectedRpc(socketPath, key);
+      try {
+        for (const request of [
+          grant, context, match, { op: 'read', message_id: 'absent' }, { op: 'inspect_message', message_id: 'absent' },
+          { op: 'list_execution_slots', repository_id: '100' }, { op: 'register_assignment' }, { op: 'watch_attention' },
+          { op: 'send', purpose: 'feedback' }, { op: 'read_delivery' }, { op: 'acknowledge' }, { op: 'caller_assignment' },
+        ]) expect(await connection.request(request)).toMatchObject(denied);
+        expect(await connection.request({ ...home, repository_id: '101' })).toMatchObject(invalid);
+        expect(await connection.request({ ...revoke, key: 'other' })).toMatchObject(invalid);
+        expect(fixture.reads).toEqual([]);
+        fixture.scope = { ...fixture.scope, observed: [bbsRepo, bbsOther] };
+        expect(await connection.request(home)).toEqual({ id: 1, ok: true, result: { repositories: [] } });
+        const second = await rpcOk<Grant>(socketPath, supervisor, grant);
+        expect(await rpcOk(socketPath, key, revoke)).toBeNull();
+        expect(await connection.request(home)).toMatchObject(unbound);
+        expect(await rpc(socketPath, key, home)).toMatchObject(unbound);
+        await rpcOk(socketPath, second.key, home);
+        expect(fixture.reads).toEqual([['home', ['100']], ['home', ['100', '101']]]);
+      } finally { connection.close(); }
+    });
+  });
+
+  test('permanently revokes grants on removal, changed registration identity or revision', async () => {
+    const daemon = makeDaemon();
+    const { socketPath } = daemon.paths;
+    const { bbs, fixture } = bbsFixture();
+    const original = fixture.scope;
+    const replacement = { ...bbsRepo, registration_id: 'replacement' };
+    await withService(daemon, { bbs }, async () => {
+      for (const change of [
+        { registered: [] }, { observed: [] }, { observed: [replacement], registered: [replacement] }, { authorizationRevision: 2 },
+      ]) {
+        const { key } = await rpcOk<Grant>(socketPath, daemon.supervisorKey(), grant);
+        const connection = await connectedRpc(socketPath, key);
+        try {
+          await rpcOk(socketPath, key, home);
+          fixture.scope = { ...original, ...change };
+          expect(await connection.request(home)).toMatchObject(unbound);
+          fixture.scope = original;
+          expect(await rpc(socketPath, key, home)).toMatchObject(unbound);
+        } finally { connection.close(); }
+      }
+      expect(fixture.reads).toHaveLength(4);
+    });
+  });
+
+  test('expiry applies to existing sockets and a service restart forgets every grant', async () => {
+    const daemon = makeDaemon();
+    const { socketPath } = daemon.paths;
+    const { bbs, fixture } = bbsFixture();
+    let outstanding = '';
+    await withService(daemon, { bbs }, async () => {
+      const { key, expires_at } = await rpcOk<Grant>(socketPath, daemon.supervisorKey(), grant);
+      const connection = await connectedRpc(socketPath, key);
+      const clock = spyOn(Date, 'now').mockReturnValue(expires_at);
+      try {
+        expect(await connection.request(home)).toMatchObject(unbound);
+      } finally {
+        clock.mockRestore();
+        connection.close();
+      }
+      expect(await rpc(socketPath, key, home)).toMatchObject(unbound);
+      outstanding = (await rpcOk<Grant>(socketPath, daemon.supervisorKey(), grant)).key;
+    });
+    await withService(daemon, { bbs }, async () => {
+      expect(await rpc(socketPath, outstanding, home)).toMatchObject(unbound);
+      expect(fixture.reads).toEqual([]);
+    });
+  });
+});
+
 describe('mailbox Supervisor in-process ports', () => {
+  test('readOrchestratorBinding returns only the canonical assignment, its target and current queue flag', async () => {
+    const daemon = makeDaemon();
+    const { socketPath } = daemon.paths;
+    let closed: StartedMailboxService | null = null;
+    await withService(daemon, {}, async service => {
+      closed = service;
+      const supervisor = daemon.supervisorKey();
+      expect(service.readOrchestratorBinding('100')).toEqual({ status: 'observed', binding: null });
+      const seat = await rpcOk<Registered>(socketPath, supervisor, {
+        op: 'register_assignment', ...bbsSeat, host: 'pi', hc_address: 'test-pane', native_session_id: 'private',
+      });
+      const binding = {
+        repository_id: '100', assignment_id: seat.assignment.assignment_id, session_id: 'first', host: 'pi', hc_address: 'test-pane',
+      } as const;
+      expect(service.readOrchestratorBinding('101')).toEqual({ status: 'observed', binding: null });
+      expect(await rpc(socketPath, supervisor, { op: 'read_orchestrator_binding', repository_id: '100' }))
+        .toMatchObject({ ok: false, error: 'mail_request_invalid' });
+      expect(service.sendBoardNotice('100', 'test-pane', 'private notice', { role: 'orchestrator' })).toEqual({ status: 'sent' });
+      expect(service.readOrchestratorBinding('100')).toEqual({ status: 'observed', binding: { ...binding, queued_mail: true } });
+      const { messages } = await rpcOk<MessageList>(socketPath, seat.key, { op: 'list_messages' });
+      await rpcOk(socketPath, seat.key, { op: 'acknowledge', message_id: messages[0]!.message_id });
+      expect(service.readOrchestratorBinding('100')).toEqual({ status: 'observed', binding: { ...binding, queued_mail: false } });
+      const next = await register(socketPath, supervisor, { ...bbsSeat, session_id: 'second' });
+      expect(service.readOrchestratorBinding('100')).toEqual({ status: 'observed', binding: {
+        repository_id: '100', assignment_id: next.assignment.assignment_id, session_id: 'second', host: null, hc_address: null, queued_mail: false,
+      } });
+    });
+    expect(closed!.readOrchestratorBinding('100')).toEqual({ status: 'unavailable', reason: 'mail_service_closed' });
+  });
+
   test('worker threads retain distinct assignments at one pane and exclude other repositories, roles and replaced panes', async () => {
     const daemon = makeDaemon();
     const { socketPath } = daemon.paths;

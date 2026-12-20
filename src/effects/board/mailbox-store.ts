@@ -456,13 +456,17 @@ export class MailboxStore {
   }
 
   findActiveAssignment(repositoryId: string, threadId: string, role: MailboxSeatRole): MailboxSeatBinding | null {
+    return this.findActiveAssignmentTarget(repositoryId, threadId, role)?.seat ?? null;
+  }
+
+  findActiveAssignmentTarget(repositoryId: string, threadId: string, role: MailboxSeatRole): MailboxAssignmentTarget | null {
     const row = this.db.query<AssignmentRow, [string, string, string]>(
       `SELECT assignment_id, repository_id, thread_id, role, session_id, status, host, native_session_id, hc_address
        FROM assignments
        WHERE repository_id = ? AND thread_id = ? AND role = ? AND status = 'active'
        LIMIT 1`,
     ).get(repositoryId, threadId, role);
-    return row ? seatFromAssignment(row) : null;
+    return row ? targetFromRow(row) : null;
   }
 
   /** Every current assignment at one pane address. No index makes the address unique, so the caller decides on several rows. */

@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import type { AttentionHostPortsV1 } from '../../core/board/attention-inbox/attention-delivery';
+import type { BbsError } from '../../core/board/bbs';
 import {
   acquireMailboxExecutionSlot,
   authorizeMailboxOperation,
@@ -45,6 +46,7 @@ import {
   type ExclusiveDirectoryLockHandle,
 } from '../locking/exclusive-directory-lock';
 import { repoHarnessHome } from '../repo-harness-home';
+import { MailboxBbsAccess, type MailboxBbsPort } from './mailbox-bbs-access';
 import { mailboxServicePaths, type MailboxServicePaths } from './mailbox-paths';
 import {
   MailboxStore,
@@ -69,8 +71,13 @@ import {
   type MailboxWakeDispatcherOptions,
 } from './mailbox-wake-dispatcher';
 
+export type { MailboxBbsPort, MailboxBbsRepository, MailboxBbsScope } from './mailbox-bbs-access';
+
+const BBS_ERRORS = ['bbs_cursor_invalid', 'bbs_cursor_expired', 'bbs_not_ready'] as const satisfies readonly BbsError['code'][];
+
 export type MailboxServiceErrorCode =
   | MailboxAuthorizationError
+  | typeof BBS_ERRORS[number]
   | 'mail_request_invalid'
   | 'mail_message_id_invalid'
   | 'mail_thread_id_invalid'
@@ -99,7 +106,12 @@ export class MailboxServiceError extends Error {
 }
 
 function serviceErrorCode(error: unknown): MailboxServiceErrorCode {
-  return error instanceof MailboxServiceError ? error.code : 'mail_service_error';
+  if (error instanceof MailboxServiceError) return error.code;
+  if (error instanceof Error && 'code' in error) {
+    const code = BBS_ERRORS.find(candidate => candidate === error.code);
+    if (code) return code;
+  }
+  return 'mail_service_error';
 }
 
 export type BoardNoticeResult = ReturnType<AttentionHostPortsV1['send']>;
@@ -107,6 +119,15 @@ export type BoardNoticeResult = ReturnType<AttentionHostPortsV1['send']>;
 export interface BoardNoticeIntent {
   readonly role: 'worker' | 'orchestrator';
   readonly thread_id?: string;
+}
+
+export interface MailboxOrchestratorBinding {
+  readonly repository_id: string;
+  readonly assignment_id: string;
+  readonly session_id: string;
+  readonly host: MailboxHost | null;
+  readonly hc_address: string | null;
+  readonly queued_mail: boolean;
 }
 
 export interface StartedMailboxService {
@@ -119,6 +140,9 @@ export interface StartedMailboxService {
   /** Keep every worker at a pane so Board can reject ambiguity before it plans a route. */
   readWorkerThreads(repositoryId: string):
     | { readonly status: 'observed'; readonly threads: readonly MailboxWorkerThread[] }
+    | { readonly status: 'unavailable'; readonly reason: string };
+  readOrchestratorBinding(repositoryId: string):
+    | { readonly status: 'observed'; readonly binding: MailboxOrchestratorBinding | null }
     | { readonly status: 'unavailable'; readonly reason: string };
   /** The unreleased execution slots of one repository. A synchronous store read, so the Supervisor never calls its own socket. */
   readonly readExecutionSlots: ExecutionSlotReader;
@@ -365,7 +389,6 @@ function sendMessage(store: MailboxStore, binding: MailboxCallerBinding, request
     purpose,
   };
   authorize(store, binding, operation, recipientAssignment);
-  // No Desktop grant exists yet, and the core refuses a missing recipient. This narrows both types.
   if (binding.kind !== 'seat' || recipientAssignment === null) throw new MailboxServiceError('mail_scope_denied');
 
   const existing = store.findMessage(messageId);
@@ -733,10 +756,82 @@ function callerAssignment(store: MailboxStore, binding: MailboxCallerBinding) {
   return { repository_id: current.repository_id, thread_id: current.thread_id, role: current.role };
 }
 
-function executeRequest(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): unknown {
+type SocketBinding = Exclude<MailboxCallerBinding, { kind: 'desktop' }> | { readonly kind: 'desktop'; readonly digest: string };
+
+function assertBbsFields(request: Record<string, unknown>, field?: string): void {
+  if (Object.keys(request).some(key => key !== 'id' && key !== 'op' && key !== field)
+    || (request.id !== undefined && !Number.isSafeInteger(request.id))) {
+    throw new MailboxServiceError('mail_request_invalid');
+  }
+}
+
+function readBbs(
+  store: MailboxStore, access: MailboxBbsAccess, binding: MailboxCallerBinding,
+  kind: 'bbs_context' | 'bbs_match', request: Record<string, unknown>,
+) {
+  if (binding.kind !== 'seat') throw new MailboxServiceError('mail_scope_denied');
+  const repositoryId = binding.seat.repository_id;
+  authorize(store, binding, { kind, repository_id: repositoryId });
+  assertBbsFields(request, kind === 'bbs_context' ? 'since' : 'tags');
+  const { since, tags } = request;
+  if (since !== undefined && (typeof since !== 'string' || !since.length || since.length > 4096)) {
+    throw new MailboxServiceError('mail_request_invalid');
+  }
+  if (kind === 'bbs_match' && (!Array.isArray(tags) || !tags.length || tags.length > 32
+    || tags.some(tag => typeof tag !== 'string' || !tag.length || tag.length > 128 || /\s/u.test(tag)))) {
+    throw new MailboxServiceError('mail_request_invalid');
+  }
+  const scope = access.scope();
+  const registration = scope.repositories.get(repositoryId);
+  if (!registration) throw new MailboxServiceError('mail_scope_denied');
+  const result = kind === 'bbs_context'
+    ? access.port.context(repositoryId, since)
+    : access.port.match(repositoryId, tags as string[]);
+  const current = access.scope();
+  if (scope.authorizationRevision !== current.authorizationRevision || current.repositories.get(repositoryId) !== registration) {
+    throw new MailboxServiceError('mail_scope_denied');
+  }
+  return result;
+}
+
+function desktopRequest(store: MailboxStore, access: MailboxBbsAccess, digest: string, request: Record<string, unknown>) {
+  if (!access.has(digest)) throw new MailboxServiceError(UNBOUND_CODE);
+  if (request.op !== 'bbs_home' && request.op !== 'revoke_bbs_home') throw new MailboxServiceError('mail_scope_denied');
+  assertBbsFields(request);
+  if (request.op === 'revoke_bbs_home') {
+    access.revoke(digest);
+    return null;
+  }
+  const repository_ids = access.homeScope(digest);
+  if (!repository_ids) throw new MailboxServiceError(UNBOUND_CODE);
+  for (const repository_id of repository_ids) {
+    authorize(store, { kind: 'desktop', repository_ids }, { kind: 'read_projection', repository_id });
+  }
+  const home = access.port.home(repository_ids);
+  if (!access.homeScope(digest)) throw new MailboxServiceError(UNBOUND_CODE);
+  return home;
+}
+
+function executeRequest(store: MailboxStore, access: MailboxBbsAccess, binding: SocketBinding, request: Record<string, unknown>): unknown {
+  // Some message handlers locate a record before authorizing its sender. A grant must never reach them.
+  if (binding.kind === 'desktop') return desktopRequest(store, access, binding.digest, request);
   const op = request.op;
   if (typeof op !== 'string') throw new MailboxServiceError('mail_request_invalid');
   switch (op) {
+    case 'grant_bbs_home': {
+      authorize(store, binding, { kind: 'grant_bbs_home' });
+      assertBbsFields(request);
+      const { key, digest } = createBindingKey();
+      const expires_at = access.issue(digest);
+      if (expires_at === null) throw new MailboxServiceError('mail_scope_denied');
+      return { key, expires_at };
+    }
+    case 'bbs_home':
+    case 'revoke_bbs_home':
+      throw new MailboxServiceError('mail_scope_denied');
+    case 'bbs_context':
+    case 'bbs_match':
+      return readBbs(store, access, binding, op, request);
     case 'register_assignment':
       return registerAssignment(store, binding, request);
     case 'bind_session':
@@ -786,12 +881,14 @@ function executeRequest(store: MailboxStore, binding: MailboxCallerBinding, requ
 
 function authenticate(
   store: MailboxStore,
+  access: MailboxBbsAccess,
   supervisorDigest: string,
   key: string | null,
-): MailboxCallerBinding | null {
+): SocketBinding | null {
   if (key === null || key.length === 0) return null;
   const digest = digestKey(key);
   if (digest === supervisorDigest) return { kind: 'supervisor' };
+  if (access.has(digest)) return { kind: 'desktop', digest };
   const seat = store.findActiveSeatByBindingDigest(digest);
   return seat === null ? null : { kind: 'seat', seat };
 }
@@ -799,6 +896,7 @@ function authenticate(
 function attachConnection(
   socket: Socket,
   store: MailboxStore,
+  access: MailboxBbsAccess,
   supervisorDigest: string,
   sockets: Set<Socket>,
   notify: (op: string) => void,
@@ -815,13 +913,13 @@ function attachConnection(
     watch?.abort();
   });
 
-  let session: { readonly binding: MailboxCallerBinding } | null = null;
+  let session: SocketBinding | null = null;
   let buffer = '';
 
   const write = (value: unknown) => {
     if (!socket.destroyed) socket.write(`${JSON.stringify(value)}\n`);
   };
-  const startWatch = (binding: MailboxCallerBinding, request: Readonly<Record<string, unknown>>) => {
+  const startWatch = (binding: SocketBinding, request: Readonly<Record<string, unknown>>) => {
     if (binding.kind !== 'supervisor') throw new MailboxServiceError('mail_scope_denied');
     if (watchAttention === undefined || watch !== null) throw new MailboxServiceError('mail_request_invalid');
     watch = new AbortController();
@@ -860,29 +958,27 @@ function attachConnection(
           return;
         }
         const key = typeof parsed.key === 'string' ? parsed.key : null;
-        let matched: MailboxCallerBinding | null;
         try {
-          matched = authenticate(store, supervisorDigest, key);
+          session = authenticate(store, access, supervisorDigest, key);
         } catch {
           write({ ok: false, error: 'mail_service_error' });
           socket.end();
           return;
         }
-        if (matched === null) {
+        if (session === null) {
           rejectUnbound();
           return;
         }
-        session = { binding: matched };
         write({ ok: true });
         continue;
       }
-      const id = parsed.id;
+      const id = Number.isSafeInteger(parsed.id) ? parsed.id : undefined;
       try {
         if (parsed.op === 'watch_attention') {
-          startWatch(session.binding, parsed);
+          startWatch(session, parsed);
           continue;
         }
-        const result = executeRequest(store, session.binding, parsed);
+        const result = executeRequest(store, access, session, parsed);
         notify(typeof parsed.op === 'string' ? parsed.op : '');
         write({ id, ok: true, result });
       } catch (error) {
@@ -895,6 +991,7 @@ function attachConnection(
 export type SupersedeMailboxMessage = (messageId: string) => MailboxMessageRecord;
 
 export interface MailboxServiceOptions {
+  readonly bbs?: MailboxBbsPort;
   readonly wake?: Omit<MailboxWakeDispatcherOptions, 'observeDelivery'>;
   /** Runs after each dispatcher check. `supersede` acts with the Supervisor binding. */
   readonly reconcileDelivery?: (delivery: MailboxDeliveryReader, supersede: SupersedeMailboxMessage) => void;
@@ -924,6 +1021,7 @@ export async function startMailboxService(
   let server: Server | null = null;
   let dispatcher: MailboxWakeDispatcher | null = null;
   const sockets = new Set<Socket>();
+  const access = new MailboxBbsAccess(options.bbs);
   let closed = false;
   const closing = new AbortController();
   let readExecutionSlots: ExecutionSlotReader;
@@ -960,7 +1058,7 @@ export async function startMailboxService(
       }
     };
     const activeServer = createServer((socket) => {
-      attachConnection(socket, activeStore, supervisorKey.digest, activeSockets, op => {
+      attachConnection(socket, activeStore, access, supervisorKey.digest, activeSockets, op => {
         if (WAKE_CHECK_OPS.has(op)) dispatcher?.notify();
       }, options.watchAttention, readExecutionSlots, closing.signal);
     });
@@ -1014,10 +1112,28 @@ export async function startMailboxService(
         return { status: 'unavailable', reason: serviceErrorCode(error) };
       }
     },
+    readOrchestratorBinding(repositoryId) {
+      if (closed) return { status: 'unavailable', reason: 'mail_service_closed' };
+      try {
+        const target = openStore.findActiveAssignmentTarget(repositoryId, ORCHESTRATOR_THREAD_ID, 'orchestrator');
+        if (!target) return { status: 'observed', binding: null };
+        const { repository_id, assignment_id, session_id } = target.seat;
+        return {
+          status: 'observed',
+          binding: {
+            repository_id, assignment_id, session_id, host: target.host, hc_address: target.hc_address,
+            queued_mail: openStore.queuedSeatBatch(assignment_id) !== null,
+          },
+        };
+      } catch (error) {
+        return { status: 'unavailable', reason: serviceErrorCode(error) };
+      }
+    },
     readExecutionSlots,
     async close() {
       if (closed) return;
       closed = true;
+      access.close();
       // A socket close event can follow the resolved close, so the watches end here.
       closing.abort();
       dispatcher?.close();

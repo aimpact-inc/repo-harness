@@ -45,8 +45,8 @@ export type MailboxOperation =
   | { readonly kind: 'send_notice'; readonly repository_id: string; readonly recipient: MailboxAssignmentRef }
   /** `sender` is null for a Supervisor notice. */
   | { readonly kind: 'supersede_message' | 'inspect_message'; readonly sender: MailboxAssignmentRef | null }
-  | { readonly kind: 'read_projection' | 'read_execution_slots'; readonly repository_id: string }
-  | { readonly kind: 'manage_assignments' | 'manage_delivery' };
+  | { readonly kind: 'read_projection' | 'read_execution_slots' | 'bbs_context' | 'bbs_match'; readonly repository_id: string }
+  | { readonly kind: 'manage_assignments' | 'manage_delivery' | 'grant_bbs_home' };
 
 export type MailboxAuthorizationError = 'mail_caller_unbound' | 'mail_scope_denied';
 
@@ -77,6 +77,7 @@ export function authorizeMailboxOperation(authority: MailboxAuthority, operation
   switch (operation.kind) {
     case 'manage_assignments':
     case 'manage_delivery':
+    case 'grant_bbs_home':
       return binding.kind === 'supervisor' ? null : 'mail_scope_denied';
     case 'read':
     case 'acknowledge':
@@ -89,6 +90,11 @@ export function authorizeMailboxOperation(authority: MailboxAuthority, operation
         ? null : 'mail_scope_denied';
     case 'read_projection':
       return binding.kind === 'desktop' && binding.repository_ids.includes(operation.repository_id)
+        ? null : 'mail_scope_denied';
+    case 'bbs_context':
+    case 'bbs_match':
+      return binding.kind === 'seat' && binding.seat.role === 'orchestrator'
+        && binding.seat.thread_id === ORCHESTRATOR_THREAD_ID && binding.seat.repository_id === operation.repository_id
         ? null : 'mail_scope_denied';
     case 'read_execution_slots':
       return binding.kind === 'supervisor'
@@ -110,12 +116,7 @@ function canSendMailboxMessage(
   binding: MailboxCallerBinding,
   { recipient, purpose }: Extract<MailboxOperation, { kind: 'send' }>,
 ): boolean {
-  if (binding.kind === 'supervisor') return false;
-  if (binding.kind === 'desktop') {
-    return purpose === 'feedback'
-      && recipient.role === 'orchestrator'
-      && binding.repository_ids.includes(recipient.repository_id);
-  }
+  if (binding.kind !== 'seat') return false;
   if (binding.seat.repository_id !== recipient.repository_id) return false;
   switch (binding.seat.role) {
     case 'worker':
