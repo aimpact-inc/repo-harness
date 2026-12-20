@@ -1,6 +1,6 @@
 # runtime-harness/evidence-ledger 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-evidence-ledger" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:af1f6eaa3a2947ee28b9afa71f86a44a2aa3306a8024b0750861ae632c200a4f" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-evidence-ledger" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:ed38e42702e1e77123cb2f5b976d5a6ce4b4192bd4c151d8229a26fab543f38a" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.evidence-ledger`(kind `capability`)
 > **Matched Prefixes**:`src/core/evidence/**`、`src/effects/evidence/**`
@@ -68,6 +68,7 @@ flowchart LR
 - `depends-on` ← `capability.organization.board` — Use shared evidence decoders and hashes for board records.
 - `depends-on` ← `capability.workflow-engine.contract-assets` — Decode shared tool catalog records.
 - `calls` ← `component.evals-checks.primary` — Validate and execute verification plans through the evidence verification modules
+- `depends-on` ← `capability.workflow-engine.execution-primitives` — Use shared canonical JSON and SHA-256 digests for Git, task-session, registry and host records.
 - `depends-on` ← `capability.runtime-mcp.general-repo-access` — Decode and hash repository access authority and tool records.
 - `depends-on` ← `capability.runtime-harness.global-runtime-reconciliation` — Hash runtime candidates and reconciliation evidence.
 - `calls` ← `component.hook-adapters.session-lifecycle` — Publish the evidence checkpoint and render handoff and resume from it
