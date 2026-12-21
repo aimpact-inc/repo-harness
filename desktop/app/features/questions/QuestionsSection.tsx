@@ -10,6 +10,8 @@ import { answerQuestion, fetchQuestions } from "./questions-api";
 export interface QuestionsSectionProps {
   readonly origin: string | null;
   readonly repositoryId: string | null;
+  /** Only the questions of this issue, without the note on a failed read. */
+  readonly issue?: number;
   readonly refreshTick: number;
 }
 
@@ -65,8 +67,9 @@ export function QuestionsSection(props: QuestionsSectionProps) {
     const load = () => {
       void fetchQuestions(origin, repositoryId, controller.signal).then((answer) => {
         if (controller.signal.aborted) return;
-        if (answer.ok) open.set(answer.data.questions);
-        readError.set(answer.ok ? null : `${answer.code}: ${answer.message}`);
+        const { issue } = props;
+        if (answer.ok) open.set(answer.data.questions.filter((card) => issue === undefined || card.issue === issue));
+        readError.set(answer.ok || issue !== undefined ? null : `${answer.code}: ${answer.message}`);
       });
     };
     load();

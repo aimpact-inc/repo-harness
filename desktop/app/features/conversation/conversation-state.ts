@@ -34,13 +34,27 @@ export type ActionState =
 export interface Composer {
   /** The binding that the orchestrator had when the text was started. Null: no orchestrator showed then. */
   readonly binding: string | null;
+  /** The message that the text answers. It goes out as the first line. */
+  readonly quote: { readonly who: string; readonly text: string } | null;
   readonly text: string;
   readonly send: ActionState;
 }
 
+const QUOTE_CHARS = 200;
+
+/** The start of a text on one line. */
+export function opening(text: string, max: number): string {
+  const line = [...text.trim().replace(/\s+/gu, " ")];
+  return line.length > max ? `${line.slice(0, max).join("")}…` : line.join("");
+}
+
+/** What the orchestrator gets. */
+export const messageText = ({ quote, text }: Pick<Composer, "quote" | "text">): string =>
+  quote === null ? text : `> ${quote.who}: ${opening(quote.text, QUOTE_CHARS)}\n\n${text}`;
+
 const IDLE: ActionState = { state: "idle" };
 const RUNNING: ActionState = { state: "running" };
-const EMPTY: Composer = { binding: null, text: "", send: IDLE };
+const EMPTY: Composer = { binding: null, quote: null, text: "", send: IDLE };
 
 /**
  * Kept for the life of the app, so a page change during a send cannot lose an unknown result and offer the same text
@@ -59,13 +73,14 @@ export interface ConversationController {
   /** A read runs for too long. Nothing can be sent until it answers. */
   readonly stale: Accessor<boolean>;
   readonly workerId: Accessor<string | null>;
-  readonly pickWorker: (threadId: string) => void;
+  readonly pickWorker: (threadId: string | null) => void;
   readonly reconnect: () => void;
   readonly composer: Accessor<Composer>;
   /** The text was written under an earlier binding: a new session, or the same session in a conversation opened again. */
   readonly draftMoved: Accessor<boolean>;
   readonly canSend: Accessor<boolean>;
   readonly setDraft: (text: string) => void;
+  readonly setQuote: (quote: Composer["quote"]) => void;
   readonly adoptDraft: () => void;
   readonly clearDraft: () => void;
   readonly send: () => void;
@@ -174,7 +189,13 @@ export function createConversation(selected: Accessor<string | null>): Conversat
       composer().binding !== target()!.binding,
   );
   const canSend = computed(
-    () => target() !== null && !stale() && !locked() && !draftMoved() && feedbackProblem(composer().text) === null,
+    () =>
+      target() !== null &&
+      !stale() &&
+      !locked() &&
+      !draftMoved() &&
+      feedbackProblem(composer().text) === null &&
+      feedbackProblem(messageText(composer())) === null,
   );
 
   const focus = computed<ActionState>(() => {
@@ -203,12 +224,16 @@ export function createConversation(selected: Accessor<string | null>): Conversat
       // Text keeps the binding that it was started under. More typing does not move it to a new one.
       // Text that was started while no orchestrator showed has none, so the user must confirm its recipient.
       const binding = draft.text === "" ? (target()?.binding ?? null) : draft.binding;
-      writeComposer(id, { binding, text, send: IDLE });
+      writeComposer(id, { ...draft, binding, text, send: IDLE });
+    },
+    setQuote: (quote) => {
+      const id = repositoryId();
+      if (id !== null && !locked()) writeComposer(id, { ...composer(), quote, send: IDLE });
     },
     adoptDraft: () => {
       const now = target();
       if (now !== null && draftMoved()) {
-        writeComposer(now.repository_id, { binding: now.binding, text: composer().text, send: IDLE });
+        writeComposer(now.repository_id, { ...composer(), binding: now.binding, send: IDLE });
       }
     },
     clearDraft: () => {
@@ -218,15 +243,11 @@ export function createConversation(selected: Accessor<string | null>): Conversat
     send: () => {
       const now = target();
       if (now === null || !canSend()) return;
-      const draft: Composer = { binding: now.binding, text: composer().text, send: RUNNING };
+      const draft: Composer = { ...composer(), binding: now.binding, send: RUNNING };
       const failed = actionFailed;
       writeComposer(now.repository_id, draft);
-      void sendFeedback(now, draft.text).then((result) => {
-        writeComposer(now.repository_id, {
-          ...draft,
-          text: result.state === "done" ? "" : draft.text,
-          send: result,
-        });
+      void sendFeedback(now, messageText(draft)).then((result) => {
+        writeComposer(now.repository_id, { ...(result.state === "done" ? { ...EMPTY, binding: now.binding } : draft), send: result });
         failed(result);
       });
     },

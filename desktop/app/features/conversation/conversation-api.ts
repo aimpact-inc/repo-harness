@@ -2,10 +2,9 @@ import { OperatorHost } from "repo-harness-native";
 import { MAILBOX_FEEDBACK_MAX_BYTES } from "@rh/core/board/mailbox";
 import { decodeOperatorConversation, type OperatorConversationV1 } from "@rh/core/operator/conversation";
 
+/** The page has its own words for a code. The text of the service names parts that the owner does not know. */
 export interface ConversationRefusal {
   readonly code: string;
-  readonly message: string;
-  readonly next_action: string;
 }
 
 export type ConversationRead =
@@ -55,12 +54,7 @@ async function post(route: "read" | "feedback" | "focus" | "close", body: object
 
 function refusalOf(value: unknown): ConversationRefusal | null {
   const error = isRecord(value) ? value.error : undefined;
-  if (!isRecord(error) || typeof error.code !== "string" || typeof error.message !== "string") return null;
-  return {
-    code: error.code,
-    message: error.message,
-    next_action: typeof error.next_action === "string" ? error.next_action : "",
-  };
+  return isRecord(error) && typeof error.code === "string" ? { code: error.code } : null;
 }
 
 /** The native bridge answers this before it opens a connection, so the request never left the app. */
