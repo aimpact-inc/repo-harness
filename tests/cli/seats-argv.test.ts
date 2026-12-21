@@ -317,6 +317,8 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
   test("renders the exact labeled and unlabeled orchestrator argv and sends the first task once through Herdr", withAgySeat(f => {
     const task = "Private first turn";
     const labels = ["--repository-id", "1186405141"];
+    // The Linux sandbox of a printed argv mounts the mailbox socket only while the service runs.
+    startLaunchedMailboxService(f.home);
     const raw = f.run(["argv", "orchestrator", ...labels, "--json"]);
     expect(raw.status, raw.stderr).toBe(0);
     const labeled = childJson(raw);
