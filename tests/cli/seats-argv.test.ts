@@ -4709,7 +4709,7 @@ describe("advisor seat migration, cross-host edit scope, pointer handoff, and br
     const orchBrief = buildSeatLaunch("orchestrator", DEFAULT_SEATS_CONFIG.orchestrator, "seats", []).brief;
     expect(orchBrief).toContain("`rh board read --parent <n> --json`");
     expect(orchBrief).toContain("pointer-only");
-    expect(orchBrief).toContain("take a standalone issue only after a council member from a different model family agrees (`rh seats council --issue <n>`)");
+    expect(orchBrief).toContain("take a standalone issue only after a council member from a different model family agrees (`rh seats council --issue <n> --members <member>`)");
   });
 });
 

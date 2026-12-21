@@ -874,7 +874,7 @@ test('capacity notices report each freed slot once for a repository, wait for a 
   expect(sent).toHaveLength(4);
   expect(sent[3]).toContain('[rh-notice] capacity-ready #3810');
   expect(sent[3]).toContain('standalone=#3861');
-  expect(sent[3]).toContain('after a council member from a different model family agrees: `rh seats council --issue <n>`');
+  expect(sent[3]).toContain('after a council member from a different model family agrees: `rh seats council --issue <n> --members <member>`');
   workers = 0;
   work = async () => ({ parent: null, standalone_issues: [], unread: true });
   await check();

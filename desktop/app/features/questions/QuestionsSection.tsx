@@ -1,7 +1,8 @@
 import { batch, computed, effect, signal, Text, View } from "nsh";
 import type { DecisionPromptCardV1 } from "@rh/core/board/cards";
 import type { OperatorWriteFailure } from "../../api/write-result";
-import { t } from "../../i18n";
+import { refusalText } from "../../api/refusal-text";
+import { t, type OperatorMessageKey } from "../../i18n";
 import { Alert, AlertDescription, AlertTitle, Card, CardHeader, CardTitle } from "../../ui";
 import { BOARD_CACHE_POLL_MS } from "../board/board-api";
 import { CardView } from "../cards/CardView";
@@ -10,6 +11,8 @@ import { answerQuestion, fetchQuestions } from "./questions-api";
 export interface QuestionsSectionProps {
   readonly origin: string | null;
   readonly repositoryId: string | null;
+  /** Only the questions of this issue, without the note on a failed read. */
+  readonly issue?: number;
   readonly refreshTick: number;
 }
 
@@ -25,10 +28,15 @@ interface QuestionFailure {
   readonly text: string;
 }
 
+const REFUSALS: Readonly<Record<string, OperatorMessageKey>> = {
+  ask_card_choice_invalid: "questions.refused.choice",
+  ask_card_out_of_scope: "questions.refused.window",
+  ask_question_not_found: "questions.refused.gone",
+};
+
 function failureText(failure: OperatorWriteFailure): string {
   if (failure.state === "refused") {
-    const { code, message, next_action } = failure.error;
-    return `${code}: ${message}${next_action ? ` — ${next_action}` : ""}`;
+    return refusalText(failure.error.code, REFUSALS);
   }
   return failure.state === "reload_required" ? t("write.reload.body") : t("questions.unconfirmed");
 }
@@ -40,7 +48,7 @@ function failureText(failure: OperatorWriteFailure): string {
  */
 export function QuestionsSection(props: QuestionsSectionProps) {
   const open = signal<readonly DecisionPromptCardV1[]>([]);
-  const readError = signal<string | null>(null);
+  const readFailed = signal(false);
   const settled = signal<Readonly<Record<string, SettledCard>>>({});
   const failures = signal<Readonly<Record<string, QuestionFailure>>>({});
   const reread = signal(0);
@@ -55,7 +63,7 @@ export function QuestionsSection(props: QuestionsSectionProps) {
       shownRepositoryId = repositoryId;
       batch(() => {
         open.set([]);
-        readError.set(null);
+        readFailed.set(false);
         settled.set({});
         failures.set({});
       });
@@ -65,8 +73,9 @@ export function QuestionsSection(props: QuestionsSectionProps) {
     const load = () => {
       void fetchQuestions(origin, repositoryId, controller.signal).then((answer) => {
         if (controller.signal.aborted) return;
-        if (answer.ok) open.set(answer.data.questions);
-        readError.set(answer.ok ? null : `${answer.code}: ${answer.message}`);
+        const { issue } = props;
+        if (answer.ok) open.set(answer.data.questions.filter((card) => issue === undefined || card.issue === issue));
+        readFailed.set(!answer.ok && issue === undefined);
       });
     };
     load();
@@ -108,18 +117,16 @@ export function QuestionsSection(props: QuestionsSectionProps) {
   };
 
   return (
-    <If when={cards().length > 0 || readError() !== null}>
+    <If when={cards().length > 0 || readFailed()}>
       <Card testID="questions-section" size="sm" class="gap-4">
         <CardHeader>
           <CardTitle>{t("questions.title")}</CardTitle>
         </CardHeader>
-        <If when={readError()}>
-          {(reason) => (
-            <Alert variant="warning">
-              <AlertTitle>{t("questions.unavailable.title")}</AlertTitle>
-              <AlertDescription>{reason()}</AlertDescription>
-            </Alert>
-          )}
+        <If when={readFailed()}>
+          <Alert variant="warning">
+            <AlertTitle>{t("questions.unavailable.title")}</AlertTitle>
+            <AlertDescription>{t("questions.unavailable.body")}</AlertDescription>
+          </Alert>
         </If>
         <Each
           of={cards()}

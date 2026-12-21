@@ -36,12 +36,12 @@ export function CopyButton(props: CopyButtonProps) {
   );
 }
 
-/** A shell command on one `muted` line, `$`-prompted in the mono face, with its copy button. */
+/** A shell command on one `muted` line, `$`-prompted in the mono face. In a narrow panel the copy button goes below. */
 export function CommandLine(props: { readonly command: string; readonly copyLabel?: string }) {
   return (
-    <Card variant="muted" size="xs" class="flex-row items-center justify-between gap-2 py-1 pl-3 pr-1">
+    <Card variant="muted" size="xs" class="flex-row flex-wrap items-center gap-x-2 py-1 pl-3 pr-1">
       <Text class="font-mono text-xs text-muted-foreground">$</Text>
-      <Text class="min-w-0 flex-1 font-mono text-xs text-foreground">{props.command}</Text>
+      <Text class="min-w-40 flex-1 font-mono text-xs text-foreground">{props.command}</Text>
       <CopyButton value={props.command} label={props.copyLabel} variant="ghost" />
     </Card>
   );

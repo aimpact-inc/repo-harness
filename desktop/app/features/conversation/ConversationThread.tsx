@@ -8,8 +8,9 @@ import type {
   ConversationThreadV1,
   ConversationToolSummary,
 } from "@rh/core/operator/conversation";
+import { CopyButton } from "../../components/CommandLine";
 import { t } from "../../i18n";
-import { Card, Collapsible, Empty, EmptyDescription, EmptyHeader, Icon, type IconName, Item } from "../../ui";
+import { Button, Card, Collapsible, Empty, EmptyDescription, EmptyHeader, Icon, type IconName, Item, motion } from "../../ui";
 
 export const TOOL_ICON: Readonly<Record<ConversationToolSummary, IconName>> = {
   read: "book-open",
@@ -332,7 +333,29 @@ function RunView(props: {
   }
 }
 
-function Transcript(props: { readonly thread: ConversationThreadV1 }) {
+const messageWords = (message: ConversationMessageV1): string =>
+  message.parts.flatMap((part) => (part.kind === "text" ? [part.text] : [])).join("\n\n");
+
+/** Shows over the message while the pointer or the keyboard focus is in it. */
+function MessageActions(props: { readonly id: string; readonly text: string; readonly onQuote: (text: string) => void }) {
+  return (
+    <View class={`absolute right-0 top-0 flex-row rounded-md border border-border bg-popover opacity-0 group-hover:opacity-100 focus-within:opacity-100 ${motion.popup}`}>
+      <Button testID={`conversation-quote-${props.id}`} size="sm" variant="ghost" onPress={() => props.onQuote(props.text)}>
+        <Icon name="reply" />
+        {t("conversation.quote.reply")}
+      </Button>
+      <CopyButton testID={`conversation-copy-${props.id}`} size="sm" variant="ghost" value={props.text} />
+    </View>
+  );
+}
+
+interface TranscriptProps {
+  readonly thread: ConversationThreadV1;
+  /** Starts a message to the orchestrator that quotes this text. */
+  readonly onQuote: (text: string) => void;
+}
+
+function Transcript(props: TranscriptProps) {
   // The list reuses its rows, so what is open is kept here by message and run.
   const opened = signal<Readonly<Record<string, boolean>>>({});
   return (
@@ -358,7 +381,7 @@ function Transcript(props: { readonly thread: ConversationThreadV1 }) {
       }
     >
       {(message) => (
-        <View class={message().role === "user" ? "flex-row justify-end pb-4 pl-10" : "pb-4"}>
+        <View class={`group ${message().role === "user" ? "flex-row justify-end pb-4 pl-10" : "pb-4"}`}>
           <View
             role="group"
             accessibilityLabel={t(`conversation.role.${message().role}`)}
@@ -387,6 +410,9 @@ function Transcript(props: { readonly thread: ConversationThreadV1 }) {
               )}
             </Each>
           </View>
+          <If when={messageWords(message())}>
+            {(words) => <MessageActions id={message().id} text={words()} onQuote={props.onQuote} />}
+          </If>
         </View>
       )}
     </List>
@@ -494,7 +520,7 @@ function ThreadSummary(props: { readonly thread: ConversationThreadV1 }) {
   );
 }
 
-function ThreadBody(props: { readonly thread: ConversationThreadV1 }) {
+function ThreadBody(props: TranscriptProps) {
   const unavailable = () =>
     props.thread.availability.state === "unavailable" ? props.thread.availability.reason : null;
   const fromPane = () =>
@@ -511,7 +537,7 @@ function ThreadBody(props: { readonly thread: ConversationThreadV1 }) {
           <If when={props.thread.source_truncated}>
             <Text class="text-xs text-muted-foreground">{t("conversation.source.truncated")}</Text>
           </If>
-          <Transcript thread={props.thread} />
+          <Transcript thread={props.thread} onQuote={props.onQuote} />
         </View>
       }
     >
@@ -527,11 +553,11 @@ function ThreadBody(props: { readonly thread: ConversationThreadV1 }) {
 }
 
 /** Message ids count from the start of one session, so a new binding must not reuse a row or a scroll position. */
-export function ConversationThread(props: { readonly thread: ConversationThreadV1; readonly testID: string }) {
+export function ConversationThread(props: TranscriptProps & { readonly testID: string }) {
   return (
     <View testID={props.testID} class="min-h-0 flex-1">
       <Each of={[props.thread]} key={(thread) => `${thread.thread_id}:${thread.binding}`}>
-        {(thread) => <ThreadBody thread={thread()} />}
+        {(thread) => <ThreadBody thread={thread()} onQuote={props.onQuote} />}
       </Each>
     </View>
   );

@@ -1,6 +1,7 @@
 import { effect, signal, Text, View } from "nsh";
 import { PROJECT_USERS, type ProjectProfileState, type ProjectUsers } from "@rh/core/workflow/project-profile";
 import { fetchProjectProfile, writeProjectProfile } from "../../api/reads";
+import { settingRefusalText } from "../../api/refusal-text";
 import { SegmentedButtons } from "../../components/SegmentedButtons";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { Alert, AlertDescription, AlertTitle, Badge, Card, CardHeader, CardTitle } from "../../ui";
@@ -26,16 +27,14 @@ export function ProjectProfileControl(props: ProjectProfileControlProps) {
   /** Each save and repository switch makes the answer of an earlier read stale. */
   let revision = 0;
 
-  const refuse = (
-    title: OperatorMessageKey,
-    error: { readonly code: string; readonly message: string; readonly nextAction: string | null },
-  ) => failure.set({ title, text: `${error.code}: ${error.message}${error.nextAction ? ` — ${error.nextAction}` : ""}` });
+  const refuse = (title: OperatorMessageKey, error: { readonly code: string }) =>
+    failure.set({ title, text: settingRefusalText(error.code) });
 
   const load = async (origin: string, repositoryId: string) => {
     const started = revision;
     const answer = await fetchProjectProfile(origin, repositoryId);
     if (started !== revision) return;
-    if (!answer.ok) return refuse("projectProfile.readFailed", answer);
+    if (!answer.ok) return refuse("language.readFailed", answer);
     state.set(answer.data);
     failure.set(null);
   };
@@ -71,11 +70,6 @@ export function ProjectProfileControl(props: ProjectProfileControlProps) {
     const current = state();
     return current?.status === "set" ? current : null;
   };
-  const invalid = () => {
-    const current = state();
-    return current?.status === "invalid" ? current.reason : null;
-  };
-
   return (
     <Card testID="project-profile-card" size="sm">
       <CardHeader class="flex-row items-center justify-between gap-3">
@@ -109,13 +103,10 @@ export function ProjectProfileControl(props: ProjectProfileControlProps) {
           </Text>
         )}
       </If>
-      <If when={invalid()}>
-        {(reason) => (
-          <Alert variant="warning">
-            <AlertTitle>{t("projectProfile.invalid")}</AlertTitle>
-            <AlertDescription>{reason()}</AlertDescription>
-          </Alert>
-        )}
+      <If when={state()?.status === "invalid"}>
+        <Alert variant="warning">
+          <AlertTitle>{t("projectProfile.invalid")}</AlertTitle>
+        </Alert>
       </If>
       <If when={failure()}>
         {(shown) => (

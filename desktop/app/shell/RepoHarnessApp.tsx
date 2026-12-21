@@ -2,7 +2,7 @@ import { cleanup, computed, effect, signal, View } from "nsh";
 import { Application } from "nsh/desktop";
 import { OperatorHost, type HostStatus } from "repo-harness-native";
 import { createOperatorStore } from "../api/client";
-import { AttentionPoller } from "../desktop/attention";
+import { announceWaits } from "../desktop/attention";
 import { attachDeepLinkHandler } from "../desktop/deep-link";
 import { installApplicationMenu } from "../desktop/menu";
 import { StartupErrorView } from "../desktop/StartupErrorView";
@@ -23,6 +23,8 @@ setUiStrings(() => ({
   select: t("ui.select"),
   dismiss: (title) => t("ui.dismiss", { title }),
 }));
+
+const DEV_ACTIVITY_POLL_MS = 60_000;
 
 export interface AppControllerProps {
   readonly statusOverride?: HostStatus;
@@ -47,16 +49,21 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
   });
   const terminalsLost = createTerminalWatch({ origin, refreshTick: store.refreshTick });
 
-  let poller: AttentionPoller | null = null;
-  let activeOrigin: string | null = null;
+  announceWaits(home, () => store.navigate({ workspace: "home", module: null, item: null }));
 
-  const stopPoller = () => {
-    if (poller !== null) {
-      poller.stop();
-      poller = null;
-    }
-    activeOrigin = null;
-  };
+  // The service still collects when it answers the first read, and the console can stay open all day.
+  effect(() => {
+    const current = origin();
+    if (current === null) return;
+    const ended = new AbortController();
+    const timer = setInterval(() => void store.readDevActivity(current, ended.signal), DEV_ACTIVITY_POLL_MS);
+    cleanup(() => {
+      clearInterval(timer);
+      ended.abort();
+    });
+  });
+
+  let activeOrigin: string | null = null;
 
   const deepLinks = attachDeepLinkHandler((fragment) => {
     store.navigateFragment(fragment);
@@ -86,20 +93,15 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
     const current = status();
     if (current.phase === "ready" && current.origin) {
       if (!props.skipNativeStart && activeOrigin !== current.origin) {
-        stopPoller();
         activeOrigin = current.origin;
-        poller = new AttentionPoller(current.origin, () => {
-          store.navigate({ workspace: "home", module: null, item: null });
-        }, store.applyDevActivity);
-        poller.start();
         void store.refresh(current.origin);
       }
       deepLinks.markReady();
     } else if (current.phase === "error") {
-      stopPoller();
+      activeOrigin = null;
       deepLinks.markError();
     } else if (current.phase === "stopped") {
-      stopPoller();
+      activeOrigin = null;
     }
   });
 
@@ -150,13 +152,11 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
 
   const unlistenQuit = Application.on("quit", () => {
     disposed = true;
-    stopPoller();
     OperatorHost.stop();
   });
 
   cleanup(() => {
     disposed = true;
-    stopPoller();
     deepLinks.stop();
     unlistenQuit();
     if (!props.skipNativeStart) {

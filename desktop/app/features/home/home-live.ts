@@ -24,6 +24,7 @@ export interface HomeSources {
   readonly activity: DevActivitySnapshotV2 | null;
   /** Question cards by the registry id of their repository. */
   readonly questions: ReadonlyMap<string, readonly QuestionCardV1[]>;
+  readonly reading: boolean;
   readonly now: number;
 }
 
@@ -169,6 +170,7 @@ export function liveHomeView(source: HomeSources): HomeView {
   return {
     ...view,
     gap,
+    reading: source.reading,
     updated: read === null ? null : localTimeWords(read.at, now),
     stats,
     merges: (activity?.merged ?? []).slice(0, 4).map((pull): HomeMerge => ({
