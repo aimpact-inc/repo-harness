@@ -23,6 +23,7 @@ import {
   officeRoomAddress,
   officeRoomView,
   officeWaits,
+  officeWaitsKnown,
   type OfficeWait,
 } from "./office-live";
 import {
@@ -87,6 +88,7 @@ export function OfficeOverviewLive(props: OfficeOverviewLiveProps) {
   const building = computed(() => officeBuildingView({
     repositories: entries().map(entry => ({ id: entry.repository.id, name: entry.repository.label, view: entry.view })),
     waits: waits(),
+    waitsKnown: officeWaitsKnown(props.bbs, props.repositories.map(repository => repository.id)),
     age: iso => ageWords(iso, Date.now()),
   }));
   const checklist = computed(() => officeSetupRows(props.setup, null, entries()));
@@ -196,6 +198,7 @@ export function OfficeRoomLive(props: OfficeRoomLiveProps) {
     active: props.active,
     questions: questions(),
     waits: waits(),
+    waitsKnown: officeWaitsKnown(props.bbs, [props.repositoryId]),
     nextCheck: officeNextCheck(props.bbs, props.repositoryId),
     age: iso => ageWords(iso, now()),
     clock,

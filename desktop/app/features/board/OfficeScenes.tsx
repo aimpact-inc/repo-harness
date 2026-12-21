@@ -121,7 +121,9 @@ export function OfficeBuilding(props: { readonly view: OfficeBuildingView } & Of
   return (
     <View testID="office-building" class="gap-4">
       <View class="flex-row flex-wrap items-center gap-2">
-        <Badge variant="warning">{t("console.office.waits", { count: view().waiting })}</Badge>
+        <If when={view().waiting !== null}>
+          <Badge variant="warning">{t("console.office.waits", { count: view().waiting! })}</Badge>
+        </If>
         <Badge variant="secondary">{t("console.office.busy", { count: view().busy })}</Badge>
         <Badge variant={view().stuck ? "danger" : "ghost"}>{t("console.office.stuck", { count: view().stuck })}</Badge>
         <View class="flex-1" />
@@ -179,6 +181,9 @@ export function OfficeBuilding(props: { readonly view: OfficeBuildingView } & Of
         </View>
         <Card size="sm" class="flex-1 min-w-60 gap-2" testID="office-queue">
           <CardTitle>{t("console.office.waitsTitle")}</CardTitle>
+          <If when={view().waiting === null}>
+            <Text class="text-sm text-muted-foreground">{t("console.waits.unknown")}</Text>
+          </If>
           <Each of={view().queue} key={item => item.id}>
             {item => (
               <View class="gap-2">
@@ -373,8 +378,8 @@ export function OfficeRoomScene(props: { readonly view: OfficeRoomView } & Offic
         <Text role="header" class="text-lg font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
           {view().title === "" ? view().repository : t("console.office.room", { repository: view().repository, title: view().title })}
         </Text>
-        <If when={view().waiting}>
-          <Badge variant="warning">{t("console.office.waits", { count: view().waiting })}</Badge>
+        <If when={(view().waiting ?? 0) > 0}>
+          <Badge variant="warning">{t("console.office.waits", { count: view().waiting! })}</Badge>
         </If>
         <View class="flex-1" />
         <Each of={BOSS} key={command => command.id}>

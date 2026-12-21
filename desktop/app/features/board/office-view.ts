@@ -22,7 +22,8 @@ export interface OfficeRoomSummary {
 
 export interface OfficeBuildingView {
   readonly updated: string | null;
-  readonly waiting: number;
+  /** Null while any repository's waits are unread, stale or unmeasured: a partial count is never shown as the total. */
+  readonly waiting: number | null;
   readonly busy: number;
   readonly stuck: number;
   readonly rooms: readonly OfficeRoomSummary[];
@@ -76,7 +77,8 @@ export interface OfficeThing {
 export interface OfficeRoomView {
   readonly repository: string;
   readonly title: string;
-  readonly waiting: number;
+  /** Null while the repository's waits are unread, stale or unmeasured. */
+  readonly waiting: number | null;
   readonly desks: readonly OfficeDesk[];
   readonly things: readonly OfficeThing[];
   /** The gatekeeper stands in the room only while it signs a plan. */

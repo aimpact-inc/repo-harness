@@ -30,7 +30,8 @@ import { layoutModules } from "./features/architecture/architecture-modules-layo
 import { sceneSvg } from "./features/architecture/architecture-scene";
 import { itemStage } from "./features/board/board-api";
 import { officeCard, officeCardRank, officeLit, officeRoom, type OfficeRepositoryView } from "./features/board/office-model";
-import { officeBuildingView, officeRoomAddress, officeRoomView } from "./features/board/office-live";
+import { officeBuildingView, officeRoomAddress, officeRoomView, officeWaitsKnown } from "./features/board/office-live";
+import type { BbsHomeV1 } from "@rh/core/board/bbs";
 import { officeSetupRows } from "./features/board/OfficeSetupChecklist";
 import { setOptionalSeat, setSeatRuntime, workerDeepStarter } from "./features/board/seats-api";
 import {
@@ -1462,6 +1463,7 @@ describe("Batch 3C pure helpers", () => {
         { id: "repo_fedcba9876543210", name: "byok-sdk", view: { kind: "loading" } },
       ],
       waits: [{ id: "w", repositoryId: REPO_ID, parent: 500, kind: "question", target: "repo-harness #501" }],
+      waitsKnown: true,
       age: () => "now",
     });
     expect(building.rooms).toEqual([{
@@ -1473,11 +1475,30 @@ describe("Batch 3C pure helpers", () => {
     expect(building.queue).toEqual([{ id: "w", kind: "question", target: "repo-harness #501" }]);
     expect(officeRoomAddress(building.rooms[0]!.id)).toEqual({ repositoryId: REPO_ID, parent: 500 });
 
+    // A failed, stale or unmeasured BBS read is unknown, never zero; a fresh read with no waits is zero.
+    const home = (freshness: "fresh" | "stale", waits: number | null): BbsHomeV1 => ({
+      status: "",
+      repositories: [{ repository_id: "123", operator_repository_id: REPO_ID, freshness, owner_waits: waits } as BbsHomeV1["repositories"][number]],
+      owner_waits: [],
+      recent_merges: [],
+      next_check_at: null,
+    });
+    expect(officeWaitsKnown(null, [REPO_ID])).toBe(false);
+    expect(officeWaitsKnown(home("stale", 1), [REPO_ID])).toBe(false);
+    expect(officeWaitsKnown(home("fresh", null), [REPO_ID])).toBe(false);
+    expect(officeWaitsKnown(home("fresh", 0), [REPO_ID, "repo_fedcba9876543210"])).toBe(false);
+    expect(officeWaitsKnown(home("fresh", 0), [REPO_ID])).toBe(true);
+    const unread = officeBuildingView({ repositories: [{ id: REPO_ID, name: "repo-harness", view }], waits: [], waitsKnown: false, age: () => "now" });
+    expect(unread.waiting).toBeNull();
+    const none = officeBuildingView({ repositories: [{ id: REPO_ID, name: "repo-harness", view }], waits: [], waitsKnown: true, age: () => "now" });
+    expect(none.waiting).toBe(0);
+
     // The room keeps only what the reads say: no orchestrator seat, so no orchestrator; no plan steps.
     const room2 = officeRoomView({
       repository: "repo-harness", parent: 500, parentTitle: "Test", seats: seatsDoc, active: { board, attention },
-      questions: [], waits: [], nextCheck: null, age: () => "now", clock: (iso) => iso,
+      questions: [], waits: [], waitsKnown: false, nextCheck: null, age: () => "now", clock: (iso) => iso,
     });
+    expect(room2.waiting).toBeNull();
     expect(room2.title).toBe("#500 Test");
     expect(room2.desks.map((desk) => [desk.family, desk.tag, desk.state, desk.plan.length])).toEqual([["claude", "Claude", "working", 0]]);
     expect(room2.things).toEqual([]);

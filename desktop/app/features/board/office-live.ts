@@ -89,6 +89,18 @@ export function officeWaits(home: BbsHomeV1, names: ReadonlyMap<string, string>)
   });
 }
 
+/**
+ * Whether the BBS measured the waits of every one of these repositories: a fresh card with a count.
+ * A failed, stale or missing read is unknown, never zero.
+ */
+export function officeWaitsKnown(home: BbsHomeV1 | null, repositoryIds: readonly string[]): boolean {
+  if (home === null) return false;
+  return repositoryIds.every(id => {
+    const card = home.repositories.find(entry => entry.operator_repository_id === id);
+    return card !== undefined && card.freshness === "fresh" && card.owner_waits !== null;
+  });
+}
+
 /** When the repository's next check runs, from its BBS card. */
 export function officeNextCheck(home: BbsHomeV1 | null, repositoryId: string): string | null {
   return home?.repositories.find(card => card.operator_repository_id === repositoryId)?.next_check_at ?? null;
@@ -101,6 +113,8 @@ const busyWorkers = (seats: BoardSeatsV1, parent: string | null) =>
 export function officeBuildingView(input: {
   readonly repositories: readonly OfficeLiveRepository[];
   readonly waits: readonly OfficeWait[];
+  /** False when any repository's waits are unknown; the total is then not shown. */
+  readonly waitsKnown: boolean;
   readonly age: (iso: string) => string;
 }): OfficeBuildingView {
   const cards = input.repositories.map(repository => ({
@@ -147,7 +161,7 @@ export function officeBuildingView(input: {
   }
   return {
     updated: observed === null ? null : input.age(observed),
-    waiting: input.waits.length,
+    waiting: input.waitsKnown ? input.waits.length : null,
     busy,
     stuck,
     rooms,
@@ -171,6 +185,7 @@ export function officeRoomView(input: {
   readonly active: { readonly board: BoardV1; readonly attention: BoardAttentionV1 } | null;
   readonly questions: readonly QuestionCardV1[];
   readonly waits: readonly OfficeWait[];
+  readonly waitsKnown: boolean;
   readonly nextCheck: string | null;
   readonly age: (iso: string) => string;
   readonly clock: (iso: string) => string;
@@ -215,7 +230,7 @@ export function officeRoomView(input: {
       doing: room.orchestrator.status_msg,
       action: "chat",
       facts: [
-        { label: t("console.office.orchestrator.waits"), value: String(input.waits.length) },
+        ...(input.waitsKnown ? [{ label: t("console.office.orchestrator.waits"), value: String(input.waits.length) }] : []),
         { label: t("console.office.orchestrator.busy"), value: String(room.busy_workers) },
         ...(input.nextCheck === null ? [] : [{ label: t("console.office.orchestrator.next"), value: input.clock(input.nextCheck) }]),
       ],
@@ -269,7 +284,7 @@ export function officeRoomView(input: {
   return {
     repository: input.repository,
     title: input.parent === null ? "" : input.parentTitle === null ? `#${input.parent}` : `#${input.parent} ${input.parentTitle}`,
-    waiting: input.waits.length,
+    waiting: input.waitsKnown ? input.waits.length : null,
     desks,
     things,
     gatekeeperPresent: false,
