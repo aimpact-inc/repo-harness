@@ -76,8 +76,10 @@ export function HomePage(props: HomePageProps) {
     if (asked === null) return;
     const readHome = props.readBbsHome ?? fetchBbsHome;
     let live = true;
+    let turn = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const run = async () => {
+      const mine = ++turn;
       const result = await readHome();
       if (!live) return;
       const read = result.state === "ok" ? { ...result, at: Date.now() } : result;
@@ -88,7 +90,8 @@ export function HomePage(props: HomePageProps) {
       const cards = await Promise.all(result.home.repositories
         .filter(card => waiting.has(card.repository_id) && asked.ids.includes(card.operator_repository_id))
         .map(async card => [card.operator_repository_id, await fetchQuestions(asked.origin, card.operator_repository_id)] as const));
-      if (!live) return;
+      // The question reads can outlast the poll interval. A later board read then owns the page.
+      if (!live || mine !== turn) return;
       const questions = new Map(cards.flatMap(([id, reply]) => (reply.ok ? [[id, reply.data.questions] as const] : [])));
       answer.set({ scope: asked, read, questions });
     };

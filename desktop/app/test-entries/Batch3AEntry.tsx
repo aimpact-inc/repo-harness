@@ -31,6 +31,13 @@ const SAMPLE_REPOS: readonly OperatorRepositoryV1[] = [
   },
 ];
 
+/** More rows than the switcher shows at one time. */
+const MANY_REPOS: readonly OperatorRepositoryV1[] = Array.from({ length: 20 }, (_, index) => ({
+  repository_id: `repo_many${index}`,
+  display_name: `project-${index}`,
+  access_mode: "read_only",
+}));
+
 const SAMPLE_DEV_ACTIVITY: DevActivitySnapshotV2 = {
   projection_version: "repo-harness.dev-activity.v2",
   collected_at: "2026-12-04T10:00:00.000Z",
@@ -168,14 +175,15 @@ const SAMPLE_RUNTIME: RuntimeOverlay = {
   native_sources: [],
 };
 
-type Tab = "switcher" | "switcher-cold" | "runtime";
-const TABS: readonly Tab[] = ["switcher", "switcher-cold", "runtime"];
+type Tab = "switcher" | "switcher-cold" | "switcher-many" | "runtime";
+const TABS: readonly Tab[] = ["switcher", "switcher-cold", "switcher-many", "runtime"];
 
 function Batch3ATestRoot() {
   const tab = signal<Tab>("switcher");
   const selectedRepo = signal<string | null>(REPO_ID);
   const newProjectOpen = signal(false);
   const coldSwitcher = signal<ColdSwitcherState>("loading");
+  const manySelected = signal("repo_many19");
 
   return (
     <Window id="main" title="Batch 3A Test Harness" titleBar={{ style: "hidden" }}>
@@ -207,6 +215,19 @@ function Batch3ATestRoot() {
               />
               <NewProjectDialog open={newProjectOpen()} onOpenChange={(open) => newProjectOpen.set(open)} />
               <Text testID="switcher-selected">{selectedRepo() ?? ""}</Text>
+            </View>
+          </If>
+
+          <If when={tab() === "switcher-many"}>
+            <View class="flex-row items-center gap-2 p-3">
+              <RepositorySwitcher
+                repositories={MANY_REPOS}
+                selectedRepoId={manySelected()}
+                devActivity={null}
+                devActivityError={null}
+                onSelect={(id) => manySelected.set(id)}
+                onNewProject={() => {}}
+              />
             </View>
           </If>
 

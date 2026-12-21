@@ -448,6 +448,26 @@ describe("Batch 3A workspaces headless UI", () => {
     await app.waitFor("id:repo-option-repo_fedcba9876543210", { state: "gone" });
   });
 
+  test("RepositorySwitcher opens at the current repository, scrolls to the others and finds one by name", async () => {
+    const app = await open("./test-entries/Batch3AEntry.tsx");
+    await app.press("id:switch-switcher-many");
+    await app.press("id:header-repo-switcher");
+    await app.waitFor("id:repo-option-repo_many19");
+    expect(app.shows("id:repo-option-repo_many0")).toBe(false);
+
+    await app.scroll("id:header-repo-list", -2_000);
+    await app.waitFor("id:repo-option-repo_many0");
+
+    await app.type("id:header-repo-list", "nothing");
+    await app.waitFor(translate("en", "switch.none"));
+    await app.clear("id:header-repo-list");
+    await app.type("id:header-repo-list", "project-12");
+    await app.waitFor("id:repo-option-repo_many12");
+    expect(app.shows("id:repo-option-repo_many0")).toBe(false);
+    await app.keyboard.press("enter");
+    await app.waitFor("id:header-repo-switcher >> text:project-12");
+  });
+
   test("New project lists the plans from plan-map and builds the init-project command", async () => {
     expect(STACK_PLANS.map((plan) => plan.code)).toEqual(Object.keys(planMap.plans));
     expect(initProjectCommand("my-app", "C")).toBe("rh run init-project my-app C");
