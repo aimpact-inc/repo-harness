@@ -11,7 +11,7 @@
   - (4) Verify and log owner instructions per `herdr-notify.md`.
   - (5) Dispatch in approved plan order. Log changes on the parent.
   - (6) GitHub auto-deletes merged heads only.
-  - (7) For PR scope growth, required review skips or I1/I2/I3 residuals, post `Joint decision (orchestrator + gatekeeper)` with the reason, then run `rh board cosign`. High-tier cross-model review stays.
+  - (7) For PR scope growth, required review skips or I1/I2/I3 residuals, first post `Joint decision (orchestrator + gatekeeper)` with a reason, then `rh board cosign`. High-tier cross-model review stays.
   - (8) The orchestrator weighs and logs stop/no comments. I1/I2 stops go to the owner.
 - Use GitHub via `gh`, `git` or its API only. Never simulate browser clicks on it. Changes to Claude Code tool grants, hooks or confirmation bypass require approval of the exact change.
 - [Review by risk](docs/reference-configs/agentic-development-flow.md#review-by-risk) sets independent review. Changing implementation and test assertions together does not raise the tier.
