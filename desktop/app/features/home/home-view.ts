@@ -123,6 +123,16 @@ export interface HomeView {
   readonly unreported: readonly { readonly id: string; readonly name: string }[];
 }
 
+/**
+ * The number of waits, as the sidebar and the Dock show it: "" for a known zero, null when nothing is known to wait but
+ * a repository has not reported its count. While one has not, the known waits are "2+".
+ */
+export function waitingLabel({ waiting, waits, unreported }: Pick<HomeView, "waiting" | "waits" | "unreported">): string | null {
+  const count = waiting ?? waits.length;
+  if (waiting === null || unreported.length > 0) return count > 0 ? `${count}+` : null;
+  return count > 0 ? String(count) : "";
+}
+
 export interface HomeViewFormat {
   /** The card of a question wait, or null when it is not read. */
   readonly question: (wait: BbsWaitV1) => QuestionCardV1 | null;

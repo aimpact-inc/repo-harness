@@ -1,5 +1,6 @@
-import { describe, expect, open, test, type App } from "nsh/test";
+import { describe, expect, open, test, type App, type OpenOptions } from "nsh/test";
 import type { BbsHomeV1 } from "@rh/core/board/bbs";
+import { unavailableDevActivitySnapshot } from "@rh/core/dev-activity/decode";
 import { RUNTIME_OVERLAY_VERSION } from "@rh/core/operator/runtime-status";
 import { translate } from "../i18n";
 import { HOME_BOARD, homeActivity } from "../test-entries/home-board.fixture";
@@ -20,27 +21,41 @@ const TERMINALS = {
 };
 const zh = (key: Parameters<typeof translate>[1], values?: Parameters<typeof translate>[2]) => translate("zh", key, values);
 
+type HomeReply = BbsHomeV1 | string;
+interface Shown { readonly id: string; readonly title: string; readonly body: string }
+
 /** The whole console on stubbed transport, after its first refresh, in Chinese. */
 async function openShell(
-  home: BbsHomeV1 | string,
-  { repositories = REPOSITORIES as readonly object[], replies = {} as Readonly<Record<string, object>> } = {},
+  home: HomeReply | (() => HomeReply),
+  {
+    repositories = REPOSITORIES as readonly object[], replies = {} as Readonly<Record<string, object>>,
+    activity = (): object => homeActivity(Date.now()), dock = [] as string[], shown = [] as Shown[], options = {} as OpenOptions,
+  } = {},
 ): Promise<App> {
   const app = await open("../test-entries/ReadyShell.tsx", {
-    platform: "macos", width: 1280, height: 800,
+    platform: "macos", width: 1280, height: 800, ...options,
     network: {
       [`${ORIGIN}/api/v1/repositories`]: {
         body: { protocol: 1, kind: "operator_repositories", repositories, stale_registrations: 0 },
       },
-      [`${ORIGIN}/api/v1/dev-activity`]: { body: homeActivity(Date.now()) },
+      [`${ORIGIN}/api/v1/dev-activity`]: () => ({ body: activity() }),
       [`${ORIGIN}/api/v1/runtime/status`]: { body: TERMINALS },
       ...Object.fromEntries(Object.entries(replies).map(([path, body]) => [`${ORIGIN}/api/v1/${path}`, { body }])),
     },
     modules: {
       "repo-harness-native": {
-        "OperatorHost.postWrite": () => typeof home === "string"
-          ? { status: 503, body: JSON.stringify({ error: { code: home, message: "private", next_action: "private" } }) }
-          : { status: 200, body: JSON.stringify(home) },
+        "OperatorHost.postWrite": () => {
+          const reply = typeof home === "function" ? home() : home;
+          return typeof reply === "string"
+            ? { status: 503, body: JSON.stringify({ error: { code: reply, message: "private", next_action: "private" } }) }
+            : { status: 200, body: JSON.stringify(reply) };
+        },
         "OperatorHost.randomUuid": "request",
+        "OperatorHost.setDockBadge": (label: string) => { dock.push(label); },
+      },
+      nsh: {
+        "Notifications.permission": () => "granted",
+        "Notifications.show": (notification: Shown) => { shown.push(notification); return true; },
       },
     },
   });
@@ -55,15 +70,19 @@ const breadcrumb = (app: App) => app.texts().slice(0, 2);
 const says = (app: App, id: string, text: string) => app.shows(`id:${id} >> text:${text}`);
 
 describe("Sidebar", () => {
-  test("lists each repository with one short state, the waiting one first, and counts the waits on the conversation", async () => {
-    const app = await openShell(HOME_BOARD);
+  test("lists each repository with one short state, the waiting one first, and counts the waits on the conversation and the Dock", async () => {
+    const dock: string[] = [];
+    const app = await openShell(HOME_BOARD, { dock });
     await app.waitFor(`id:rail-repository-${FIRST} >> text:${zh("console.repo.waits", { count: 1 })}`);
     expect(says(app, `rail-repository-${SECOND}`, zh("console.repo.stale"))).toBe(true);
     expect(app.layout(`id:rail-repository-${FIRST}`)!.y).toBeLessThan(app.layout(`id:rail-repository-${SECOND}`)!.y);
     // The second repository did not report its count, so the two known waits are not the total.
     expect(says(app, "nav-item-chat", "2+")).toBe(true);
     expect(app.texts().filter((text) => text === "2+").length).toBe(1);
+    expect(dock.at(-1)).toBe("2+");
     expect(says(app, "rail-status", zh("rail.status.stale", { count: 1 }))).toBe(true);
+    await app.press("id:nav-item-home");
+    await app.waitFor(`text:${zh("home.known", { count: 2 })}`);
 
     // A registered repository without a card in the reply has an unknown count too.
     const partial = await openShell({
@@ -75,9 +94,11 @@ describe("Sidebar", () => {
   });
 
   test("a stopped service is one line in the footer that opens Home, and no repository or badge reads zero", async () => {
-    const app = await openShell("supervisor_not_running");
+    const dock: string[] = [];
+    const app = await openShell("supervisor_not_running", { dock });
     await app.waitFor(`id:rail-status >> text:${zh("home.problem.service")}`);
     for (const text of ["0", zh("console.repo.idle"), "private"]) expect(app.texts()).not.toContain(text);
+    expect([...new Set(dock)]).toEqual(["?"]);
     expect(app.shows("id:home-page")).toBe(false);
     await app.press("id:rail-status");
     await app.waitFor("text:rh board supervisor");
@@ -88,11 +109,22 @@ describe("Sidebar", () => {
       status: "1 repositories, 0 owner waits", next_check_at: null, owner_waits: [], recent_merges: [],
       repositories: [{ ...HOME_BOARD.repositories[0]!, owner_waits: 0, next_check_at: null }],
     };
-    const well = await openShell(quiet);
+    const dock: string[] = [];
+    let collected = false;
+    const well = await openShell(quiet, {
+      repositories: REPOSITORIES.slice(1), dock, options: { clock: {} }, activity: () => (collected ? homeActivity(Date.now()) : unavailableDevActivitySnapshot()),
+    });
+    await well.waitUntil(() => dock.at(-1) === "");
+    expect(says(well, "rail-status", zh("rail.status.loading"))).toBe(true);
+    // The service had collected nothing at the first read. The background read brings the rest without a press.
+    collected = true;
+    await well.clock!.runFor(61_000);
     await well.waitFor(`id:rail-status >> text:${zh("rail.status.ready")}`);
 
     const versions = { expected: { min_version: "0.9.1" }, actual: { version: "0.8.0" } };
+    const partial: string[] = [];
     const app = await openShell(quiet, {
+      dock: partial,
       replies: {
         "runtime/status": {
           ...TERMINALS, status: "unavailable", observed_at: null, reason: { code: "hc_version_mismatch", ...versions },
@@ -110,10 +142,53 @@ describe("Sidebar", () => {
       },
     });
     await app.waitFor(`id:rail-status >> text:${zh("rail.status.terminals")}`);
+    // The second repository has no report, so zero known waits are not zero.
+    expect([...new Set(partial)]).toEqual(["?"]);
     await app.press("id:rail-status");
     await app.press("id:environment-open-notify");
     await app.waitFor("text:hc update --version 0.9.1");
     expect(app.texts()).toContain("hc server restart");
+  });
+
+  test("a new wait is announced one time, and what waited at the first report of a repository is not", async () => {
+    const [first, second] = HOME_BOARD.repositories as [BbsHomeV1["repositories"][number], BbsHomeV1["repositories"][number]];
+    const [deploy, question] = HOME_BOARD.owner_waits as [BbsHomeV1["owner_waits"][number], BbsHomeV1["owner_waits"][number]];
+    const release = { ...deploy, target_number: 126, category: "release_set_go", id: "c".repeat(64) } as const;
+    let board: HomeReply = {
+      ...HOME_BOARD, status: "1 repositories, 1 owner waits", repositories: [first], owner_waits: [deploy], recent_merges: [],
+    };
+    const dock: string[] = [];
+    const shown: Shown[] = [];
+    const app = await openShell(() => board, { dock, shown, options: { clock: {} } });
+    await app.waitUntil(() => dock.at(-1) === "1+");
+    expect(shown).toEqual([]);
+
+    board = {
+      ...board, status: "2 repositories, 3 known owner waits",
+      repositories: [{ ...first, owner_waits: 2 }, second], owner_waits: [deploy, release, question],
+    };
+    await app.clock!.runFor(31_000);
+    const body = `${zh("home.wait.release_set_go", { item: "PR #126" })}\nrepo-harness`;
+    expect(shown.map(({ title, body: text }) => [title, text])).toEqual([["Repo Harness", body]]);
+    expect(dock.at(-1)).toBe("3+");
+
+    const complete: BbsHomeV1 = {
+      ...board, status: "2 repositories, 3 owner waits",
+      repositories: [
+        board.repositories[0]!,
+        { ...second, freshness: "fresh", owner_waits: 1, parents: second.parents.map((row) => ({ ...row, freshness: "fresh" })) },
+      ],
+    };
+    board = "supervisor_not_running";
+    await app.clock!.runFor(31_000);
+    expect(dock.at(-1)).toBe("?");
+    board = complete;
+    await app.press("id:header-refresh");
+    await app.waitUntil(() => dock.at(-1) === "3");
+    expect(says(app, "nav-item-chat", "3")).toBe(true);
+    await app.press("id:nav-item-home");
+    expect(says(app, "home-stat-waits", "3")).toBe(true);
+    expect(shown.length).toBe(1);
   });
 
   test("a press opens the Progress room, and a page of one repository stays open", async () => {
