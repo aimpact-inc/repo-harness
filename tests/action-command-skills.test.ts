@@ -781,7 +781,7 @@ describe("repo-harness action command skills", () => {
     expect(orchestrator).toContain("| P3 | ready for review");
     expect(orchestrator).toContain("Never hold non-I1/I2/deployment standalone issues for the owner");
     expect(orchestrator).toContain("find for each open issue why it cannot start");
-    expect(orchestrator).toContain("a dual sign-off of the orchestrator and a gatekeeper from a different model family");
+    expect(orchestrator).toContain("a dual sign-off of the orchestrator and a council member from a different model family");
     expect(orchestrator).toContain("--issues <n>");
     expect(orchestrator).toContain("exact open-member list of a partially closed bundle");
   });

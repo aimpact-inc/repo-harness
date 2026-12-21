@@ -332,7 +332,7 @@ A step whose result shows it is done (npm shows the version, the tag is at ${sha
 5. bash scripts/release-owner-steps.sh notes ${version} ${sha} > ${worktree}.notes.md && gh release create v${version} --repo ${slug} --verify-tag --title "${core_name} ${version}" --notes-file ${worktree}.notes.md
 6. bash scripts/release-owner-steps.sh check tagged ${version} ${sha}
 
-Post-release steps, a joint decision of the orchestrator and a gatekeeper from a different model family after step 6 passes:
+Post-release steps, a joint decision of the orchestrator and a council member from a different model family after step 6 passes:
 7. bun add -g ${core_name}@${version} --no-cache && rh update --version ${version}
 8. The upgrade steps of the release notes:
 ${upgrade:-   (the [${version}] section has no Upgrade part)}

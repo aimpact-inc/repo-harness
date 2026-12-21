@@ -24,6 +24,17 @@ Council steps:
 2. **Optional critique.** Only when disputed premises could change the decision, wait for all proposals to finish. Keep the issue, parent, focus question, HEAD and member set unchanged. Use `--qualifier critique --out-dir <out_dir> --dry-run`, check `round_one_inputs`, then remove `--dry-run`. Start a fresh consultation if the evidence changed.
 3. **Synthesis.** Read the proposals yourself. Keep independently supported minority findings. Cite the decisive evidence and what could change the decision.
 
+### 3.2 Second signature without a PR
+
+A gatekeeper reviews or cosigns only a PR (§8.3). These decisions have no PR, so one `council` member from a different model family than the orchestrator signs them: standalone intake, a single-module refactor finding, the reading of unclear owner words, a staging or test deployment, and the host post-release steps.
+
+1. Use the issue that holds the decision: the standalone issue, or the parent, release or owning issue. Open one when none exists.
+2. Run `rh seats council --issue <n> --members <member> --qualifier <word> --question "<the decision, the options and your choice>"`. A Claude orchestrator takes `astra` or `carbon`. Use a new qualifier for each decision. Wait for the end of the turn with `hc wait <terminal>`.
+3. Read the proposal file. It signs only when its `RECOMMENDATION` line agrees with your choice. Then post `rh board post decision` on that issue with the member, its model and that line, and act.
+4. A different recommendation or a missing proposal is no signature. Do not act on that choice.
+
+The zero-member default of §3.1 does not apply to this signature. It never replaces a review, a cosign or the owner's words, and it never covers `I1`/`I2`, a release or a production deployment.
+
 ## 4. Parent issue, Release set & Intake triage
 
 Follow `coordinator-gh.md` §4 (`plan` blocks are optional; blocked-by order governs when absent).
@@ -40,11 +51,11 @@ Follow `coordinator-gh.md` §4.2 directly for ordinary issues. For a large batch
 2. Write `repo-harness.triage-manifest/v1` to `/tmp/rh-triage/<repo>-<parent>.json` (`issues`, `duplicates`, `merge_order`). Red lines: `tier:high` isolated (`<= 2` same-file issues), `route:frontend` isolated, disjoint `target_files` across parallel units.
 3. Check it offline with `rh board triage-check --manifest <path>`, record the decision with `rh board post decision`, and apply it with `rh board triage-apply --manifest <path> [--dry-run]`.
 
-Non-I1/I2/deployment standalone open issues auto-intake after a dual sign-off of the orchestrator and a gatekeeper from a different model family, without blocking on owner approval.
+Non-I1/I2/deployment standalone open issues auto-intake after a dual sign-off of the orchestrator and a council member from a different model family (§3.2), without blocking on owner approval.
 
 ### 4.3 Refactor intake
 
-Run `rh arch refactor recommendations --json` once per merge on a fixed `main` checkout or before you plan a refactor, never on worker `Stop` hooks. The orchestrator and a gatekeeper from a different model family decide a single-module finding; record it with `rh arch refactor decide <id> accept|defer|reject|acknowledge|waive --reason "<text>"`. A cross-capability cycle goes to the owner inbox, with an optional L3 council that gets the finding evidence and `rh arch module review-prompt <capability-id> --json`. Bind accepted IDs (`refactor_ids`) in the triage manifest. After the fix, run `rh arch refactor verify <id> --json` and `rh arch refactor resolve <id> --resolution-digest <digest> --reason "<text>"`.
+Run `rh arch refactor recommendations --json` once per merge on a fixed `main` checkout or before you plan a refactor, never on worker `Stop` hooks. The orchestrator and a council member from a different model family (§3.2) decide a single-module finding; record it with `rh arch refactor decide <id> accept|defer|reject|acknowledge|waive --reason "<text>"`. A cross-capability cycle goes to the owner inbox, with an optional L3 council that gets the finding evidence and `rh arch module review-prompt <capability-id> --json`. Bind accepted IDs (`refactor_ids`) in the triage manifest. After the fix, run `rh arch refactor verify <id> --json` and `rh arch refactor resolve <id> --resolution-digest <digest> --reason "<text>"`.
 
 ## 5. Gap review (optional) & 6. Publish
 

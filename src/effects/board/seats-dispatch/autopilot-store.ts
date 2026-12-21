@@ -125,9 +125,9 @@ function writeAutopilotStateAtomically(target: string, state: AutopilotStateV1):
 
 /**
  * Drop the retired fields from the stored state of one repository; every other byte stays. Run only from `rh update`.
- * `beforeWrite` gets the path and the old text only when the file changes.
+ * `beforeWrite` gets the path, the old text and the new text only when the file changes.
  */
-export function migrateAutopilotState(repoRoot: string, beforeWrite: (path: string, text: string) => void): void {
+export function migrateAutopilotState(repoRoot: string, beforeWrite: (path: string, text: string, next: string) => void): void {
   if (!hasGitDiscoveryMetadata(repoRoot)) return;
   const commonDir = resolveCommonDir(repoRoot);
   const target = join(commonDir, AUTOPILOT_STATE_RELATIVE_PATH);
@@ -138,10 +138,11 @@ export function migrateAutopilotState(repoRoot: string, beforeWrite: (path: stri
     let record: unknown;
     try { record = JSON.parse(raw); } catch { record = undefined; }
     if (!isRecord(record)) throw new AutopilotError('autopilot_invalid_state', `autopilot state at ${target} is not a JSON object`);
-    const next = stripRetiredAutopilotState(record);
-    if (next === null) return;
-    beforeWrite(target, raw);
-    writeStateFile(target, renderJsonObjectUpdate(raw, next));
+    const state = stripRetiredAutopilotState(record);
+    if (state === null) return;
+    const next = renderJsonObjectUpdate(raw, state);
+    beforeWrite(target, raw, next);
+    writeStateFile(target, next);
   });
 }
 

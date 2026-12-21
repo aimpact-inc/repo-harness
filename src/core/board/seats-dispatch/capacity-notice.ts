@@ -32,7 +32,7 @@ export function formatCapacityReadyNotice(input: {
   }
   const standaloneRefs = standalone.map(issue => `#${issue}`).join(', ');
   if (input.parent !== null && readyUnits > 0) {
-    return `[rh-notice] capacity-ready #${input.parent} repository=${input.repository_id} workers=${input.busy}/${input.target} free=${free} ready=${readyUnits} standalone=${standaloneRefs}: run \`rh board dispatch --parent ${input.parent}\` (intake standalone ${standaloneRefs} into the workshop batch after a gatekeeper from a different model family signs with \`rh board post decision\` + \`rh board triage-apply\`, without holding for the owner).`;
+    return `[rh-notice] capacity-ready #${input.parent} repository=${input.repository_id} workers=${input.busy}/${input.target} free=${free} ready=${readyUnits} standalone=${standaloneRefs}: run \`rh board dispatch --parent ${input.parent}\` (intake standalone ${standaloneRefs} into the workshop batch after a council member from a different model family agrees: \`rh seats council --issue <n>\`, then \`rh board post decision\` + \`rh board triage-apply\`, without holding for the owner).`;
   }
-  return `[rh-notice] capacity-ready standalone repository=${input.repository_id} workers=${input.busy}/${input.target} free=${free} ready=${standalone.length} standalone=${standaloneRefs}: intake into the workshop batch after a gatekeeper from a different model family signs (\`rh board post decision\` + \`rh board triage-apply\`) and dispatch without holding for the owner.`;
+  return `[rh-notice] capacity-ready standalone repository=${input.repository_id} workers=${input.busy}/${input.target} free=${free} ready=${standalone.length} standalone=${standaloneRefs}: intake into the workshop batch after a council member from a different model family agrees (\`rh seats council --issue <n>\`, then \`rh board post decision\` + \`rh board triage-apply\`) and dispatch without holding for the owner.`;
 }

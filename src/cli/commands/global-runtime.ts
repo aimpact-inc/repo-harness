@@ -22,7 +22,7 @@ import { projectAvailableAntigravitySkills, refreshAntigravityRuntime } from './
 import { BUN_BOOTSTRAP_STEP, bindBunRuntimeEnv, ensureSupportedBunRuntime, resolveBunExecutable } from './global-runtime/bun-runtime';
 import { reconcileWithInstalledCandidate } from './global-runtime/candidate-handoff';
 import { installCli } from './global-runtime/cli-install';
-import { migrateAutopilotStates, removeBrainRootConfiguration, removeDocsHostConfiguration, verifySeatsConfiguration, writeUpdateBackup } from './global-runtime/configuration';
+import { MIGRATE_AUTOPILOT_STEP, migrateAutopilotStates, removeBrainRootConfiguration, removeDocsHostConfiguration, verifySeatsConfiguration, writeUpdateBackup } from './global-runtime/configuration';
 import { installExternalSkillGroup, installMermaidSkill } from './global-runtime/external-skills';
 import { HERDR_CORE_STEP, ensureHerdrCore } from './global-runtime/herdr-core';
 import { GLOBAL_RULES_REFRESH_STEP, configureProtectedHelperPlatform, installAgentFleet, syncRuntimeSkill, writeRuntimeIgnoreRules } from './global-runtime/host-setup';
@@ -176,13 +176,12 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
       steps.push({ step: brainStep, status: 'failed', detail: error instanceof Error ? error.message : String(error) });
       return finalizeRuntimeResult(steps);
     }
-    const autopilotStep = 'migrate auto-pilot state';
     try {
       const backups = migrateAutopilotStates(env, cwd);
-      steps.push({ step: autopilotStep, status: backups.length > 0 ? 'ok' : 'skipped',
+      steps.push({ step: MIGRATE_AUTOPILOT_STEP, status: backups.length > 0 ? 'ok' : 'skipped',
         detail: backups.length > 0 ? `Removed the retired fields. Saved each old state: ${backups.join(', ')}.` : 'No auto-pilot state migration required.' });
     } catch (error) {
-      steps.push({ step: autopilotStep, status: 'failed', detail: error instanceof Error ? error.message : String(error) });
+      steps.push({ step: MIGRATE_AUTOPILOT_STEP, status: 'failed', detail: error instanceof Error ? error.message : String(error) });
       return finalizeRuntimeResult(steps);
     }
   }

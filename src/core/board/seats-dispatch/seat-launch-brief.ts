@@ -74,7 +74,7 @@ function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonl
         ...onCard(ORCHESTRATOR_MERGE_RULE),
       ].join(' '),
       'Load the `herdr` skill at session start before any `hc` or `herdr-app` read, send, or pane operation.',
-      ...onCard('Treat GitHub threads and `rh board read --parent <n> --json` as the single source of truth for `plan`, `decision`, and `hold` comments. Keep `hc send` messages pointer-only (for example, parent/PR `#n` and the referenced comment URL), take standalone auto-intake items only after a gatekeeper from a different model family signs, and open or dispatch them without duplicate plan files.'),
+      ...onCard('Treat GitHub threads and `rh board read --parent <n> --json` as the single source of truth for `plan`, `decision`, and `hold` comments. Keep `hc send` messages pointer-only (for example, parent/PR `#n` and the referenced comment URL), take a standalone issue only after a council member from a different model family agrees (`rh seats council --issue <n>`), and open or dispatch them without duplicate plan files.'),
       [
         ...onCard('Before each dispatch wave, run `rh quota`. Open each worker or reviewer tab on the seat its route line names with `rh seats launch <seat>` or `rh board dispatch`; state the boundary in the task.'),
         'When calling `herdr-app do pane.split` directly, resolve an explicit `--pane <id>` with `herdr-app ls` and never rely on `pane.focus` with an untargeted `pane.split`.',

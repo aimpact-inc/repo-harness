@@ -36,9 +36,13 @@ Run commands from the target repository checkout:
 
 2. **Enable (`on` / `start`)**
    - Run `rh autopilot start --json`.
-   - Use `rh doctor --json` (`board-attention-watcher`) and
-     `rh board seats --json` to check for a live attention watcher of each
-     active parent and a live `orchestrator` seat of this repository.
+   - Check that each parent of `rh board parents --json` has a live attention
+     watcher: `hc ls --label repo-harness.service=attention --label
+     repo-harness.repository=<id> --label repo-harness.parent=<n>` returns it.
+     `rh doctor --json` (`board-attention-watcher`) does not name a parent that
+     never had a watcher.
+   - Use `rh board seats --json` to check for a live `orchestrator` seat of this
+     repository.
    - Report the updated state and the watcher and `orchestrator` status. If a
      parent has no live watcher, name the command
      `rh board attention start --parent <n> --review`: without it, no merge,
@@ -51,9 +55,8 @@ Run commands from the target repository checkout:
 
 4. **Inspect (`status`)**
    - Always inspect only; never change auto-pilot state or start processes.
-   - Run `rh autopilot status` (or `--json`), then check `rh doctor --json`
-     (`board-attention-watcher`) and `rh board seats --json` for the
-     `orchestrator` seat.
+   - Run `rh autopilot status` (or `--json`), then make the same parent, watcher
+     and `orchestrator` checks as **Enable (`on`)**.
    - Report ON/OFF state, activation time, last dispatch time, watcher and
      `orchestrator` readiness, and every `Parked (Needs Owner)` item (strictly
      `high_security_uncertain` for I1/I2 and `deployment_request` for production
@@ -64,9 +67,9 @@ Run commands from the target repository checkout:
 - Never call `rh publication merge`, merge PRs directly, or bypass
   `rh board merge`.
 - Non-I1/I2/deployment standalone issues auto-intake into the workshop batch
-  after a dual sign-off of the orchestrator and a gatekeeper from a different model family
-  (`rh board post decision`, `rh board triage-apply`) without holding for owner
-  approval.
+  after a dual sign-off of the orchestrator and a council member from a different
+  model family (`rh seats council --issue <n>`, then `rh board post decision`,
+  `rh board triage-apply`) without holding for owner approval.
 - Never approve production releases, deployments, or I1/I2 owner decisions;
   clearing a path-required PR park needs a strictly newer category- and
   full `Subject:`-bound `rh board post release` on that non-truncated PR

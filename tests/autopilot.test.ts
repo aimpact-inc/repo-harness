@@ -54,6 +54,9 @@ import {
   startAutopilot,
   stopAutopilot,
 } from '../src/effects/board/seats-dispatch/autopilot-store';
+import { migrateAutopilotStates } from '../src/cli/commands/global-runtime/configuration';
+import { runTransactionalRuntimeRefresh } from '../src/cli/runtime-transaction';
+import { registerRepoHarnessRepo } from '../src/effects/repo-registry';
 import { boardGraphqlFixture } from './helpers/board-rest-fixture';
 import { commitAll, initGitRepo, run, tmpWorkspace } from './helpers/repo-fixture';
 
@@ -270,6 +273,33 @@ test('rh update strips the retired auto-pilot fields once, and a read before tha
     expect(() => migrateAutopilotState(repo, () => { throw new Error('a backup of a refused file'); })).toThrow(AutopilotError);
     expect(readFileSync(path, 'utf8')).toBe(broken);
   }
+});
+
+test.each(['a later repository', 'a later update step'])('a failed rh update puts the auto-pilot state back when %s fails', (failure) => {
+  const home = tmpWorkspace('rh-autopilot-update-');
+  cleanupPaths.push(home);
+  const env = { ...process.env, HOME: home, USERPROFILE: home, REPO_HARNESS_HOME: join(home, '.repo-harness') };
+  const [first, last] = [createTempGitRepo(), createTempGitRepo()];
+  registerRepoHarnessRepo(first, 'manual', { env, requireAdopted: false });
+  const { path, state } = startAutopilot({ repo_root: first, source: AUTOPILOT_LOCAL_AUTHORITY });
+  const stored = `${JSON.stringify({ ...state, cadence_minutes: 45, last_advisor_tick_at: null }, null, 2)}\n`;
+  writeFileSync(path, stored, { mode: 0o600 });
+  if (failure === 'a later repository') {
+    startAutopilot({ repo_root: last, source: AUTOPILOT_LOCAL_AUTHORITY });
+    writeFileSync(autopilotStatePath(last), '{ "cadence_minutes": ');
+  }
+
+  let detail = '';
+  const result = runTransactionalRuntimeRefresh({ env, cwd: last, updateMode: true, hostAdapters: false, plugins: [] }, () => {
+    try { detail = migrateAutopilotStates(env, last).join(); } catch (error) { detail = (error as Error).message; }
+    expect(readAutopilotState(first).state).toEqual(state);
+    return { exitCode: 1, steps: [], lines: [], stdout: '', stderr: 'a later step failed' };
+  });
+  expect(result.exitCode).toBe(1);
+  expect(readFileSync(path, 'utf8')).toBe(stored);
+  if (process.platform !== 'win32') expect(statSync(path).mode & 0o777).toBe(0o600);
+  const backup = /[^ ,]+-update/u.exec(detail)?.[0];
+  expect(readFileSync(backup!, 'utf8')).toBe(stored);
 });
 
 test('CLI rh autopilot start|stop|status handles stop reason, last dispatch, JSON/text output, and parked list', async () => {
@@ -844,7 +874,7 @@ test('capacity notices report each freed slot once for a repository, wait for a 
   expect(sent).toHaveLength(4);
   expect(sent[3]).toContain('[rh-notice] capacity-ready #3810');
   expect(sent[3]).toContain('standalone=#3861');
-  expect(sent[3]).toContain('after a gatekeeper from a different model family signs');
+  expect(sent[3]).toContain('after a council member from a different model family agrees: `rh seats council --issue <n>`');
   workers = 0;
   work = async () => ({ parent: null, standalone_issues: [], unread: true });
   await check();
