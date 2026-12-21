@@ -101,7 +101,7 @@ export function collectBoardParents(input: BoardParentsCollectInput): BoardParen
   return projectBoardParents(readBoardOpenIssues(input));
 }
 
-/** The parent list and its source issue rows, including the repository ID for the advisor timer. */
+/** The parent list and its source issue rows, including the repository ID. */
 export function collectBoardParentsWithRepository(input: BoardParentsCollectInput): BoardParentsReadWithRepositoryV1 {
   const read = readBoardOpenIssues(input);
   return { repository_id: read.issues.repository.database_id, parents: projectBoardParents(read), open_issues: read.issues.issues };

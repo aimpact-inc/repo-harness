@@ -6208,6 +6208,7 @@ test('Supervisor schedules active parents independently and refuses a board from
   const wakes = new Map<string, (item: HcStreamItem) => void>();
   const checks: number[] = [];
   const capacityChecks: string[] = [];
+  const clock: string[] = [];
   const stopping = Promise.withResolvers<void>();
   const supervisor = createBoardSupervisor(({ repositoryId, parent, review }) => {
     const key = `${repositoryId}/${parent}`;
@@ -6247,6 +6248,7 @@ test('Supervisor schedules active parents independently and refuses a board from
       async close() { stopping.resolve(); },
     },
     capacity: { async check(id, repoRoot) { capacityChecks.push(`${id} ${repoRoot}`); return null; } },
+    clock: { serve: (id, repoRoot) => { clock.push(`${id} ${repoRoot}`); }, close: () => { clock.push('close'); } },
   });
   const first = new AbortController();
   const other = new AbortController();
@@ -6272,11 +6274,13 @@ test('Supervisor schedules active parents independently and refuses a board from
     expect(checks.length).toBeGreaterThan(0);
     expect(new Set(checks)).toEqual(new Set([10]));
     expect(new Set(capacityChecks)).toEqual(new Set(['10 /repo-10']));
+    expect(new Set(clock)).toEqual(new Set(['10 /repo-10']));
     const before = checks.length;
     supervisor.checkRestarts();
     expect(checks.slice(before)).toEqual([10]);
     await supervisor.close();
     await Promise.all([b, c]);
+    expect(clock.filter(entry => entry === 'close')).toHaveLength(1);
     supervisor.checkRestarts();
     expect(checks).toHaveLength(before + 1);
     expect(wakes.size).toBe(0);

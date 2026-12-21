@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { devNull } from 'node:os';
+import { OWNER_DIGEST_TIMES_ENV_KEY } from '../../core/board/attention-inbox/owner-inbox';
 import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV } from '../../core/security/seat-sandbox';
 import { repoHarnessHome } from '../repo-harness-home';
@@ -84,8 +85,8 @@ async function probeSupervisor(env: NodeJS.ProcessEnv, checkKey: boolean): Promi
 }
 
 /** Locations and selectors that the service and its children read. Seat identity, tokens and vendor keys stay out. */
-const FORWARDED_ENV = ['USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'BUN_INSTALL', 'HC_SOCKET', 'HC_SESSION',
-  'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'PI_CODING_AGENT_DIR', 'GH_CONFIG_DIR', 'REPO_HARNESS_WORKTREE_ROOT'] as const;
+const FORWARDED_ENV = ['USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'BUN_INSTALL', 'HC_SOCKET', 'HC_SESSION',
+  'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'PI_CODING_AGENT_DIR', 'GH_CONFIG_DIR', 'REPO_HARNESS_WORKTREE_ROOT', OWNER_DIGEST_TIMES_ENV_KEY] as const;
 
 function detachedSupervisorEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return {

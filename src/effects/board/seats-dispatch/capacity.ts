@@ -95,6 +95,8 @@ export interface ScheduledCapacitySnapshotRunnerOptions extends CapacityGhInput,
   readonly interval_ms?: number;
   readonly retry_backoff_ms?: number;
   readonly on_result?: (result: ScheduledCapacitySnapshotOutcome) => void;
+  /** Runs a due publish after the checks that need no lock and no GitHub call. The Supervisor gives a thread. */
+  readonly run_due?: (at: Date) => Promise<ScheduledCapacitySnapshotOutcome>;
 }
 
 interface CapacityPublishStateV1 {
@@ -514,10 +516,58 @@ function isPublishDue(
   return !Number.isFinite(elapsed) || elapsed < 0 || elapsed >= intervalMs;
 }
 
+/** Publish under the owner-global lock, unless another process of this home published in the interval. */
+async function publishDueCapacitySnapshot(
+  options: ScheduledCapacitySnapshotRunnerOptions,
+  env: NodeJS.ProcessEnv,
+  { repository, issue }: { readonly repository: string; readonly issue: number },
+  nowMs: number,
+  intervalMs: number,
+): Promise<ScheduledCapacitySnapshotOutcome> {
+  const statePath = capacityPublishStatePath(env);
+  checkPublishStateDirectories(statePath, true);
+  const lock = acquireExclusiveDirectoryLock(
+    realpathSync(dirname(statePath)),
+    'publish.lock',
+    { reclaimStaleOwner: true },
+  );
+  try {
+    lock.assertOwned();
+    const current = readPublishState(env);
+    if (!isPublishDue(current, repository, issue, nowMs, intervalMs)) return { outcome: 'skipped_not_due' };
+    const published = await publishCapacitySnapshot({
+      ...options,
+      env,
+      now: () => nowMs,
+      dry_run: false,
+      next_check_in_ms: intervalMs,
+    });
+    const nextState: CapacityPublishStateV1 = {
+      protocol: CAPACITY_PUBLISH_STATE_PROTOCOL,
+      repository,
+      issue,
+      last_checked_at: new Date(nowMs).toISOString(),
+      last_published_at: published.outcome === 'published'
+        ? published.observed_at
+        : (current?.last_published_at ?? published.observed_at),
+      last_content_sha256: published.content_sha256,
+    };
+    try {
+      lock.assertOwned();
+      writePublishState(nextState, statePath);
+    } catch {
+      // Preserve unowned files/symlinks without failing a successful snapshot publish.
+    }
+    return published;
+  } finally {
+    lock.release();
+  }
+}
+
 /**
- * Resident hourly snapshot runner for `watchAdvisorTimer` (#3976).
- * Coordinates through one owner-global state file and exclusive lock under `~/.repo-harness/capacity/`
- * so multiple repository advisor timers on the same machine publish at most once per hour.
+ * Hourly snapshot runner of this host for the Supervisor clock.
+ * Coordinates through one owner-global state file and exclusive lock under `~/.repo-harness/capacity/`,
+ * so the processes of one home publish at most once per hour.
  * Returns `{ outcome: 'not_configured' }` cleanly when `capacity.repository` / `capacity.issue` is unset.
  */
 export function createScheduledCapacitySnapshotRunner(
@@ -560,49 +610,11 @@ export function createScheduledCapacitySnapshotRunner(
       return result;
     }
 
-    const statePath = capacityPublishStatePath(env);
     let lockedOutcome: ScheduledCapacitySnapshotOutcome;
     try {
-      checkPublishStateDirectories(statePath, true);
-      const lock = acquireExclusiveDirectoryLock(
-        realpathSync(dirname(statePath)),
-        'publish.lock',
-        { reclaimStaleOwner: true },
-      );
-      try {
-        lock.assertOwned();
-        const current = readPublishState(env);
-        if (!isPublishDue(current, repository, issue, nowMs, intervalMs)) {
-          lockedOutcome = { outcome: 'skipped_not_due' };
-        } else {
-          const published = await publishCapacitySnapshot({
-            ...options,
-            env,
-            now: () => nowMs,
-            dry_run: false,
-            next_check_in_ms: intervalMs,
-          });
-          const nextState: CapacityPublishStateV1 = {
-            protocol: CAPACITY_PUBLISH_STATE_PROTOCOL,
-            repository,
-            issue,
-            last_checked_at: new Date(nowMs).toISOString(),
-            last_published_at: published.outcome === 'published'
-              ? published.observed_at
-              : (current?.last_published_at ?? published.observed_at),
-            last_content_sha256: published.content_sha256,
-          };
-          try {
-            lock.assertOwned();
-            writePublishState(nextState, statePath);
-          } catch {
-            // Preserve unowned files/symlinks without failing a successful snapshot publish.
-          }
-          lockedOutcome = published;
-        }
-      } finally {
-        lock.release();
-      }
+      lockedOutcome = options.run_due !== undefined
+        ? await options.run_due(at)
+        : await publishDueCapacitySnapshot(options, env, { repository, issue }, nowMs, intervalMs);
       retryTarget = null;
       retryAfterMs = 0;
     } catch (error) {

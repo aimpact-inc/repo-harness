@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { Command } from 'commander';
 import { assertBotEvent } from '../assets/herdr/github-events/bot-event.mjs';
 import { buildOwnerCommand, type OwnerCommandPorts } from '../src/cli/commands/autopilot';
-import { buildAdvisorTimerOwnerDigestRunner, buildBoardCommand } from '../src/cli/commands/board';
+import { buildBoardCommand } from '../src/cli/commands/board';
 import { buildPublicationCommand } from '../src/cli/commands/publication';
 import { seatLabels } from '../src/cli/commands/seats-labels';
 import { buildProgram } from '../src/cli/index';
@@ -38,7 +38,6 @@ import {
 } from '../src/core/board/attention-inbox/owner-inbox';
 import { BOARD_PARENTS_KIND, BOARD_PARENTS_PROTOCOL, type BoardParentsV1 } from '../src/core/board/board-snapshot/parents';
 import { BoardSourceError, type BoardCommentPageV1, type BoardCommentV1 } from '../src/core/board/source';
-import { runAdvisorTimerCycle, startAdvisorTimer } from '../src/effects/board/attention-inbox/advisor-timer';
 import { runAttentionWindow } from '../src/effects/board/attention-inbox/attention-watch';
 import * as boardMergeModule from '../src/effects/board/acceptance-gate/merge';
 import * as pubMergeModule from '../src/effects/publication/merge-executor';
@@ -53,6 +52,7 @@ import {
   type OwnerDigestNotify,
   type OwnerNotifyDeliveryV1,
 } from '../src/effects/board/attention-inbox/owner-inbox';
+import { createSupervisorClock } from '../src/effects/board/supervisor-clock';
 import { resolveGitCommonDirectory } from '../src/effects/git/common-directory';
 import { gitSpawnSync } from '../src/effects/git/runner';
 import { acquireExclusiveDirectoryLock } from '../src/effects/locking/exclusive-directory-lock';
@@ -924,7 +924,7 @@ describe('owner digest scheduling and empty suppression', () => {
     expect(finalPosts.every(post => post.url === NEW_SLACK)).toBe(true);
   });
 
-  test('watcher owner digest runner wires custom --times and REPO_HARNESS_OWNER_DIGEST_TIMES versus default 09:00,18:00 without real sends', async () => {
+  test('scheduled owner digest runner takes its times from REPO_HARNESS_OWNER_DIGEST_TIMES versus default 09:00,18:00 without real sends', async () => {
     const repoRoot = createTempGitRepo('rh-watcher-times-');
     const makeEmptyInbox = (at: Date): OwnerInboxV1 => ({
       protocol: OWNER_INBOX_PROTOCOL,
@@ -938,7 +938,7 @@ describe('owner digest scheduling and empty suppression', () => {
       throw new Error('unexpected notify send on empty inbox');
     };
     // Default 09:00,18:00: 08:35 is not due, 09:05 is due.
-    const defaultRunner = buildAdvisorTimerOwnerDigestRunner({
+    const defaultRunner = createScheduledOwnerDigestRunner({
       repo_root: repoRoot,
       host: unusedHost,
       env: {},
@@ -950,7 +950,7 @@ describe('owner digest scheduling and empty suppression', () => {
     expect(defaultDue).toMatchObject({ outcome: 'skipped_empty', slot: '2026-12-03@09:00', times: ['09:00', '18:00'] });
 
     // Configured via REPO_HARNESS_OWNER_DIGEST_TIMES=08:30,20:15: 08:25 is not due, 08:35 is due.
-    const envRunner = buildAdvisorTimerOwnerDigestRunner({
+    const envRunner = createScheduledOwnerDigestRunner({
       repo_root: repoRoot,
       host: unusedHost,
       env: { [OWNER_DIGEST_TIMES_ENV_KEY]: '08:30,20:15' },
@@ -961,116 +961,7 @@ describe('owner digest scheduling and empty suppression', () => {
     const envDue = await envRunner(new Date(2026, 11, 3, 8, 35, 0));
     expect(envDue).toMatchObject({ outcome: 'skipped_empty', slot: '2026-12-03@08:30', times: ['08:30', '20:15'] });
 
-    // Explicit --times overrides env and startAdvisorTimer forwards --times to --watch argv.
-    const flagRunner = buildAdvisorTimerOwnerDigestRunner({
-      repo_root: repoRoot,
-      host: unusedHost,
-      env: { [OWNER_DIGEST_TIMES_ENV_KEY]: '08:30,20:15' },
-      times: '07:45,19:30',
-      notify: noSendNotify,
-      collect_inbox: () => makeEmptyInbox(new Date(2026, 11, 3, 7, 50, 0)),
-    });
-    expect(await flagRunner(new Date(2026, 11, 3, 7, 40, 0))).toBeNull();
-    const flagDue = await flagRunner(new Date(2026, 11, 3, 7, 50, 0));
-    expect(flagDue).toMatchObject({ outcome: 'skipped_empty', slot: '2026-12-03@07:45', times: ['07:45', '19:30'] });
-    expect(() => buildAdvisorTimerOwnerDigestRunner({ repo_root: repoRoot, host: unusedHost, env: {}, times: 'bad' })).toThrow(OwnerInboxError);
-
-    const startedArgvs: (readonly string[])[] = [];
-    const fakeTimerHost = {
-      ...advisorTimerHostPorts(),
-      timers: () => ({ status: 'observed' as const, timers: [] }),
-      startTimer: (_repoId: number, _cwd: string, argv: readonly string[]) => { startedArgvs.push(argv); return { status: 'started' as const, address: 't-timer' }; },
-    };
-    startAdvisorTimer({
-      repository_id: 1,
-      repo_root: repoRoot,
-      cli: ['bun', 'rh'],
-      digest_times: ['07:45', '19:30'],
-      host: fakeTimerHost,
-    });
-    startAdvisorTimer({
-      repository_id: 1,
-      repo_root: repoRoot,
-      cli: ['bun', 'rh'],
-      env: { [OWNER_DIGEST_TIMES_ENV_KEY]: '08:15,19:45' },
-      host: fakeTimerHost,
-    });
-    startAdvisorTimer({
-      repository_id: 1,
-      repo_root: repoRoot,
-      cli: ['bun', 'rh'],
-      env: {},
-      host: fakeTimerHost,
-    });
-    expect(startedArgvs).toEqual([
-      ['bun', 'rh', 'board', 'advisor-timer', '--watch', '--times', '07:45,19:30'],
-      ['bun', 'rh', 'board', 'advisor-timer', '--watch', '--times', '08:15,19:45'],
-      ['bun', 'rh', 'board', 'advisor-timer', '--watch'],
-    ]);
-    expect(() => startAdvisorTimer({
-      repository_id: 1,
-      repo_root: repoRoot,
-      cli: ['bun', 'rh'],
-      env: { [OWNER_DIGEST_TIMES_ENV_KEY]: 'bogus' },
-      host: fakeTimerHost,
-    })).toThrow(OwnerInboxError);
-
-    // Commander parent/child `--times` and env fallback on `rh board advisor-timer [...] start`.
-    const runBoardTimerStart = async (args: readonly string[], envTimes?: string) => {
-      const cliArgvs: (readonly string[])[] = [];
-      let stdout = '';
-      let stderr = '';
-      const prevCwd = process.cwd();
-      const prevExit = process.exitCode;
-      const prevEnv = process.env[OWNER_DIGEST_TIMES_ENV_KEY];
-      const outSpy = spyOn(process.stdout, 'write').mockImplementation((chunk) => { stdout += String(chunk); return true; });
-      const errSpy = spyOn(process.stderr, 'write').mockImplementation((chunk) => { stderr += String(chunk); return true; });
-      process.exitCode = undefined;
-      if (envTimes === undefined) delete process.env[OWNER_DIGEST_TIMES_ENV_KEY];
-      else process.env[OWNER_DIGEST_TIMES_ENV_KEY] = envTimes;
-      try {
-        process.chdir(repoRoot);
-        const timerHost = {
-          ...advisorTimerHostPorts(),
-          timers: () => ({ status: 'observed' as const, timers: [] }),
-          startTimer: (_repoId: number, _cwd: string, argv: readonly string[]) => { cliArgvs.push(argv); return { status: 'started' as const, address: 't-cli' }; },
-        };
-        const program = new Command('rh').exitOverride();
-        program.addCommand(buildBoardCommand(boardHostPorts(), attentionHostPorts(), timerHost));
-        await program.parseAsync(['node', 'rh', ...args]);
-        return { exitCode: process.exitCode ?? 0, stdout, stderr, cliArgvs };
-      } finally {
-        process.chdir(prevCwd);
-        if (prevEnv === undefined) delete process.env[OWNER_DIGEST_TIMES_ENV_KEY];
-        else process.env[OWNER_DIGEST_TIMES_ENV_KEY] = prevEnv;
-        process.exitCode = prevExit;
-        outSpy.mockRestore();
-        errSpy.mockRestore();
-      }
-    };
-
-    const parentFlag = await runBoardTimerStart(['board', 'advisor-timer', '--times', '09:30,21:00', 'start', '--repository', '1']);
-    expect(parentFlag.exitCode, parentFlag.stderr).toBe(0);
-    expect(parentFlag.cliArgvs[0]?.slice(-5)).toEqual(['board', 'advisor-timer', '--watch', '--times', '09:30,21:00']);
-
-    const childFlag = await runBoardTimerStart(['board', 'advisor-timer', 'start', '--times', '08:15,19:45', '--repository', '1']);
-    expect(childFlag.exitCode, childFlag.stderr).toBe(0);
-    expect(childFlag.cliArgvs[0]?.slice(-5)).toEqual(['board', 'advisor-timer', '--watch', '--times', '08:15,19:45']);
-
-    const envFallback = await runBoardTimerStart(['board', 'advisor-timer', 'start', '--repository', '1'], '08:30,20:15');
-    expect(envFallback.exitCode, envFallback.stderr).toBe(0);
-    expect(envFallback.cliArgvs[0]?.slice(-5)).toEqual(['board', 'advisor-timer', '--watch', '--times', '08:30,20:15']);
-
-    for (const [args, envVal] of [
-      [['board', 'advisor-timer', '--times', 'bogus', 'start', '--repository', '1'], undefined],
-      [['board', 'advisor-timer', 'start', '--times', 'bogus', '--repository', '1'], undefined],
-      [['board', 'advisor-timer', 'start', '--repository', '1'], 'bogus'],
-    ] as const) {
-      const bad = await runBoardTimerStart(args, envVal);
-      expect(bad.exitCode).toBe(2);
-      expect(JSON.parse(bad.stderr)).toMatchObject({ ok: false, error: 'owner_inbox_invalid_option' });
-      expect(bad.cliArgvs).toEqual([]);
-    }
+    expect(() => createScheduledOwnerDigestRunner({ repo_root: repoRoot, host: unusedHost, env: { [OWNER_DIGEST_TIMES_ENV_KEY]: 'bad' } })).toThrow(OwnerInboxError);
   });
 
   test('seatLabels adds repo-harness.notify=on when bound to issue, pr, or parent and omits it when unbound', () => {
@@ -1081,9 +972,8 @@ describe('owner digest scheduling and empty suppression', () => {
     expect(seatLabels('advisor', { repositoryId: '1' })?.[RH_LABEL.notify]).toBeUndefined();
   });
 
-  test('resident advisor-timer cycle runs scheduled owner digests at 09:00 and 18:00 without polling non-due or empty slots', async () => {
+  test('scheduled owner digest runner sends at 09:00 and 18:00 without polling non-due or empty slots', async () => {
     const repoRoot = createTempGitRepo();
-    const logPath = join(repoRoot, 'advisor-timer.jsonl');
     let inboxReads = 0;
     const sentSlots: string[] = [];
     let hasItems = false;
@@ -1119,15 +1009,7 @@ describe('owner digest scheduling and empty suppression', () => {
       },
     });
     let currentNow = new Date(2026, 11, 3, 8, 30, 0);
-    const noopTick = async () => ({ outcome: 'skipped' as const, terminal: null, reason: 'not_due', detail: null, next_due_ms: 60_000 });
-    const runCycle = () => runAdvisorTimerCycle({
-      repository_id: 1,
-      tick: noopTick,
-      log_path: logPath,
-      now: () => currentNow,
-      sleep: async () => {},
-      run_owner_digest: runOwnerDigest,
-    });
+    const runCycle = () => runOwnerDigest(currentNow);
 
     // Before 09:00: zero inbox reads, zero sends.
     await runCycle();
@@ -1152,6 +1034,103 @@ describe('owner digest scheduling and empty suppression', () => {
     expect(inboxReads).toBe(2);
     expect(sentSlots).toEqual(['2026-12-03@18:00']);
     expect(readOwnerDigestState(repoRoot).state.last_sent_slot).toBe('2026-12-03@18:00');
+  });
+
+  test('the Supervisor clock reads a due digest in a thread, sends it once per slot, reads only the admitted repository and starts nothing after its stop', async () => {
+    const [repoRoot, brokenRoot, movedRoot, foreignRoot, home] = ['rh-clock-', 'rh-clock-broken-', 'rh-clock-moved-', 'rh-clock-foreign-', 'rh-clock-home-']
+      .map(prefix => createTempGitRepo(prefix)) as [string, string, string, string, string];
+    const gh = join(home, 'gh');
+    // The first read waits until this event loop answers, so a read on the loop fails.
+    writeFileSync(gh, `#!${process.execPath}
+const fs = require('node:fs');
+const path = process.argv[5];
+fs.appendFileSync(${JSON.stringify(join(home, 'calls'))}, process.cwd() + ' ' + path + '\\n');
+if (process.cwd().includes('broken')) process.exit(1);
+if (path === 'repos/{owner}/{repo}') {
+  for (let i = 0; !fs.existsSync(${JSON.stringify(join(home, 'release'))}); i += 1) { if (i > 500) process.exit(1); Bun.sleepSync(10); }
+}
+const empty = { nodes: [], pageInfo: { hasNextPage: false, hasPreviousPage: false } };
+const url = 'https://github.com/o/r/issues/11';
+const reply = path === 'repos/{owner}/{repo}' ? { id: 4, full_name: 'o/r', default_branch: 'main' }
+  : path.startsWith('repos/o/r/issues?') ? [[{ number: 11, title: 'Parent', html_url: url, state: 'open', body: null,
+    created_at: '2026-12-03T00:00:00Z', updated_at: '2026-12-03T00:00:00Z', repository_url: 'https://api.github.com/repos/o/r',
+    user: { login: 'owner' }, labels: [], sub_issues_summary: { total: 1, completed: 0 },
+    issue_dependencies_summary: { total_blocked_by: 0 }, performed_via_github_app: null }]]
+  : process.argv[3] === 'graphql' ? { data: { repository: { nameWithOwner: 'o/r', databaseId: 4, defaultBranchRef: { name: 'main' },
+    issue: { number: 11, title: 'Parent', state: 'OPEN', url, labels: empty, milestone: null, comments: empty, subIssues: empty } },
+    repairs: { issueCount: 0, nodes: [] } } }
+  : path.includes('/issues/11/comments') ? [{ html_url: url + '#issuecomment-1', created_at: '2026-12-03T00:00:00Z',
+    author_association: 'OWNER', body: ${JSON.stringify(`${RELEASE_SET_GO_HEADER}\nReason: Approve v1.`)} }] : undefined;
+if (reply === undefined) process.exit(1);
+console.log(JSON.stringify(reply));
+`, { mode: 0o755 });
+    const env = { HOME: home, REPO_HARNESS_HOME: home, PATH: '/bin:/usr/bin', REPO_HARNESS_GH_BIN: gh };
+    mkdirSync(dirname(notifyConfigPath(env)), { recursive: true, mode: 0o700 });
+    writeFileSync(notifyConfigPath(env), `WEBHOOK_URL='https://bot.example/hook'\nWEBHOOK_KEY='demo-key'\n`, { mode: 0o600 });
+    const calls = () => existsSync(join(home, 'calls')) ? readFileSync(join(home, 'calls'), 'utf8').trim().split('\n') : [];
+    const sent: unknown[] = [];
+    const reports: string[] = [];
+    const stderr = spyOn(process.stderr, 'write').mockImplementation(chunk => { reports.push(String(chunk)); return true; });
+    let now = new Date(2026, 11, 3, 8, 59);
+    let tick!: () => Promise<void>;
+    let stopped = 0;
+    const gitDir = process.env.GIT_DIR;
+    const restoreGitDir = () => { if (gitDir === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = gitDir; };
+    const clock = createSupervisorClock({
+      env, host: unusedHost, now: () => now, every: run => { tick = run; return () => { stopped += 1; }; },
+      notify: async (_env, event) => { sent.push(event.data.slot, event.text); return { status: 'sent', succeeded_channels: ['webhook'], failed_channels: [] }; },
+    });
+    try {
+      clock.serve(4, repoRoot);
+      clock.serve(5, brokenRoot);
+      await tick();
+      expect(calls()).toEqual([]);
+
+      now = new Date(2026, 11, 3, 9, 0);
+      const due = tick();
+      while (!calls().some(call => !call.includes('broken'))) await Bun.sleep(10);
+      await tick();
+      writeFileSync(join(home, 'release'), '');
+      await due;
+      expect(sent).toEqual(['2026-12-03@09:00', expect.stringContaining('Approve v1.')]);
+      expect(readOwnerDigestState(repoRoot).state.last_sent_slot).toBe('2026-12-03@09:00');
+      expect(reports.map(line => JSON.parse(line))).toEqual([
+        { ok: false, warning: 'owner_digest_failed', repositoryId: 5, message: expect.stringContaining('gh api repos/{owner}/{repo} failed') },
+      ]);
+
+      const reads = calls().length;
+      now = new Date(2026, 11, 3, 9, 1);
+      await tick();
+      expect(calls()).toHaveLength(reads);
+      expect(sent).toHaveLength(2);
+
+      // A later admission moves repository 4 to another checkout. The checkout of repository 6 now reads repository 4.
+      clock.serve(4, movedRoot);
+      clock.serve(6, foreignRoot);
+      process.env.GIT_DIR = join(repoRoot, '.git');
+      await tick();
+      restoreGitDir();
+      expect(sent.slice(2)).toEqual(['2026-12-03@09:00', expect.stringContaining('Approve v1.')]);
+      expect(readOwnerDigestState(movedRoot).state.last_sent_slot).toBe('2026-12-03@09:00');
+      expect(readOwnerDigestState(foreignRoot).state.last_sent_slot).toBeNull();
+      expect(JSON.parse(reports.at(-1)!)).toEqual({
+        ok: false, warning: 'owner_digest_failed', repositoryId: 6, message: 'the checkout of repository 6 now reads o/r',
+      });
+
+      const readsBeforeStop = calls().length;
+      now = new Date(2026, 11, 3, 18, 0);
+      const late = tick();
+      clock.close();
+      await late;
+      expect(stopped).toBe(1);
+      expect(calls()).toHaveLength(readsBeforeStop);
+      expect(sent).toHaveLength(4);
+      expect(reports).toHaveLength(2);
+    } finally {
+      restoreGitDir();
+      clock.close();
+      stderr.mockRestore();
+    }
   });
 
   test('owner digest skips GitHub inbox reads when notify is unconfigured, settles not_configured per slot, and backs off on thrown collection errors', async () => {

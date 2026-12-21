@@ -13,12 +13,6 @@ import { advisorTimerLogPath } from '../../../effects/board/attention-inbox/advi
 import { AdvisorTimerError, type AdvisorTimerIssueEventSubscriber } from '../../../effects/board/attention-inbox/advisor-timer-shared';
 import { advisorTimerTicker } from '../../../effects/board/attention-inbox/advisor-timer-ticker';
 import type { AttentionQuotaPorts, AttentionSeatConfiguration } from '../../../effects/board/attention-inbox/attention-autopilot';
-import {
-  createScheduledCapacitySnapshotRunner,
-  type ScheduledCapacitySnapshotOutcome,
-  type ScheduledCapacitySnapshotRunnerOptions,
-} from '../../../effects/board/seats-dispatch/capacity';
-import { CapacityError } from '../../../core/board/seats-dispatch/capacity';
 import { readQuotaReport } from '../../../effects/board/quota';
 import { readSeatsConfiguration, type SeatsConfiguration } from '../../../effects/board/seats-dispatch/seats-configuration';
 import { AttentionWatchError, serviceTerminalRepository, type AttentionWindowReview } from '../../../effects/board/attention-inbox/attention-watch';
@@ -34,14 +28,6 @@ import { TriageApplyValidationError } from '../../../core/board/attention-inbox/
 import { readDefaultGitHubRepository, readTriageManifestFile, runTriageApply, type TriageApplyPorts, type TriageApplyResultV1 } from '../../../effects/board/attention-inbox/triage-apply';
 import { delegateLockedReview, runReview, type ReviewInput, type ReviewLaunch, type ReviewObserver, type ReviewResultV1 } from '../../../effects/board/acceptance-gate/review';
 import { readScopeCosign } from '../../../effects/review/cosign-scope';
-import { OwnerInboxError, resolveConfiguredOwnerDigestTimes } from '../../../core/board/attention-inbox/owner-inbox';
-import {
-  createScheduledOwnerDigestRunner,
-  isOwnerNotifyConfigured,
-  type OwnerDigestNotify,
-  type OwnerDigestResultV1,
-  type ScheduledOwnerDigestRunnerInput,
-} from '../../../effects/board/attention-inbox/owner-inbox';
 import { seatLaunch } from '../seats';
 import { withOsc7577WatchLifecycle } from '../../../effects/terminal/osc7577';
 import { type BoardOptions, parentNumber } from './board-snapshot';
@@ -249,47 +235,6 @@ export async function watchAttention(options: AttentionOptions, attentionHost: A
   }, cliEntry, process.env, signal));
 }
 
-export function buildAdvisorTimerOwnerDigestRunner(input: Omit<ScheduledOwnerDigestRunnerInput, 'times'> & {
-  readonly times?: string | readonly string[];
-}): (at: Date) => Promise<OwnerDigestResultV1 | null> {
-  const effectiveEnv = input.env ?? process.env;
-  const resolvedTimes = resolveConfiguredOwnerDigestTimes(input.times, effectiveEnv);
-  return createScheduledOwnerDigestRunner({
-    ...input,
-    env: effectiveEnv,
-    times: resolvedTimes,
-  });
-}
-
-/** Build the resident advisor-timer hourly capacity snapshot runner (#3976). */
-export function buildAdvisorTimerCapacitySnapshotRunner(
-  input: ScheduledCapacitySnapshotRunnerOptions = {},
-): (at: Date) => Promise<ScheduledCapacitySnapshotOutcome> {
-  return createScheduledCapacitySnapshotRunner({
-    ...input,
-    env: input.env ?? process.env,
-  });
-}
-
-/** A failed capacity snapshot must not stop the resident timer. */
-export async function runAdvisorTimerCapacitySnapshotSafely(
-  runner: (at: Date) => Promise<ScheduledCapacitySnapshotOutcome>,
-  at: Date,
-  writeStderr: (text: string) => void = text => { process.stderr.write(text); },
-): Promise<ScheduledCapacitySnapshotOutcome | null> {
-  try {
-    return await runner(at);
-  } catch (error) {
-    writeStderr(`${JSON.stringify({
-      ok: false,
-      warning: 'capacity_snapshot_failed',
-      ...(error instanceof CapacityError ? { code: error.code } : {}),
-      message: error instanceof Error ? error.message : String(error),
-    })}\n`);
-    return null;
-  }
-}
-
 export function liveAttentionQuotaPorts(env: NodeJS.ProcessEnv = process.env): AttentionQuotaPorts {
   let lastRead: SeatsConfiguration | null = null;
   const readSeats = () => {
@@ -355,8 +300,6 @@ export function createAdvisorTimerWatchConfig(input: {
 export async function watchAdvisorTimer(
   host: BoardHostPortsV1,
   advisorTimerHost: AdvisorTimerHostPortsV1,
-  notify?: OwnerDigestNotify,
-  digestTimes?: string,
 ): Promise<void> {
   try {
     const repositoryId = advisorTimerTerminalRepository(advisorTimerHost);
@@ -368,37 +311,18 @@ export async function watchAdvisorTimer(
         host,
         advisor_timer_host: advisorTimerHost,
       });
-      const runOwnerDigest = buildAdvisorTimerOwnerDigestRunner({
-        repo_root: repoRoot,
-        host,
-        env: process.env,
-        notify,
-        is_notify_configured: isOwnerNotifyConfigured,
-        times: digestTimes,
-      });
-      const runCapacitySnapshot = buildAdvisorTimerCapacitySnapshotRunner({
-        env: process.env,
-      });
       while (!signal.aborted) {
         await runAdvisorTimerCycle({
           repository_id: config.repository_id,
           ...(config.repository === undefined ? {} : { repository: config.repository }),
           tick: config.tick,
           log_path: config.log_path,
-          run_owner_digest: runOwnerDigest,
           subscribeIssueEvents: config.subscribe_issue_events,
           signal,
         });
-        if (signal.aborted) break;
-        await runAdvisorTimerCapacitySnapshotSafely(runCapacitySnapshot, new Date());
       }
     });
   } catch (error) {
-    if (error instanceof OwnerInboxError) {
-      process.stderr.write(`${JSON.stringify({ ok: false, error: error.code, message: error.message })}\n`);
-      process.exitCode = error.code === 'owner_inbox_invalid_option' ? 2 : 1;
-      return;
-    }
     if (!(error instanceof AdvisorTimerError || error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof AutopilotError)) throw error;
     process.stderr.write(`${JSON.stringify({ ok: false, error: error.name, message: error.message })}\n`);
     process.exitCode = 1;

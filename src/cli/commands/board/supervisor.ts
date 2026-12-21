@@ -24,6 +24,7 @@ import { readAutopilotStateIfGitRepo } from '../../../effects/board/seats-dispat
 import { createCapacityReadyNotices, type ReadyWorkInput, type ReadyWorkV1 } from '../../../effects/board/seats-dispatch/capacity-ready';
 import type { SeatResetNotify } from '../../../effects/board/seats-dispatch/seat-reset';
 import { supervisorObservationCollector } from '../../../effects/board/supervisor';
+import { createSupervisorClock } from '../../../effects/board/supervisor-clock';
 import { publishSeatReceiptAsync, readSeatReceipt } from '../../../effects/review/review-collect';
 import { ReviewPublishError } from '../../../effects/review/review-publish';
 import { hcEvents } from '../../../effects/terminal/herdr-core';
@@ -166,5 +167,6 @@ export function supervisorComposition(
     service,
     readReadyWork: input => readReadyWorkOffThread(input, env),
   });
+  compose.createClock = ({ env }) => createSupervisorClock({ env, host: rawHost, notify });
   return compose;
 }

@@ -35,7 +35,7 @@ import { BoardSourceError, githubRemoteRepository, type BoardCommentPageV1 } fro
 import type { NotifyChannel } from '../../../core/decision/notify-relay-record';
 import { isRecord } from '../../../core/evidence/is-record';
 import { publishFileByRename } from '../../atomic-append';
-import { resolveGitCommonDirectory } from '../../git/common-directory';
+import { resolveGitCommonDirectory, resolveGitCommonDirectoryAsync } from '../../git/common-directory';
 import { acquireExclusiveDirectoryLock } from '../../locking/exclusive-directory-lock';
 import { readRegisteredRepoHarnessRepos } from '../../repo-registry';
 import { readNotifyConfig } from '../../terminal/notify-read';
@@ -43,7 +43,7 @@ import { collectBoard, type BoardCollectInput } from '../collect';
 import { BoardCollectError, readGhJson, type GhCallResult } from '../collect-gh';
 import { readIssueComments, readLocalRepositoryId } from '../github-reads';
 import { seatBranch } from '../board-snapshot/collect-seat-observations';
-import { BoardParentsError, collectBoardParents } from '../board-snapshot/parents';
+import { BoardParentsError, collectBoardParentsWithRepository } from '../board-snapshot/parents';
 
 export const OWNER_DIGEST_KIND = 'repo-harness.owner-digest' as const;
 export const OWNER_DIGEST_RETRY_BACKOFF_MS = 5 * 60_000;
@@ -81,6 +81,8 @@ export interface OwnerDigestStateReadV1 {
 
 export interface OwnerInboxCollectInput {
   readonly repo_root: string;
+  /** Refuses a checkout that now reads a different repository. */
+  readonly repository_id?: number;
   readonly host: BoardHostPortsV1;
   readonly gh_bin?: string;
   readonly timeout_ms?: number;
@@ -108,6 +110,8 @@ export interface OwnerDigestRunInput extends OwnerInboxCollectInput {
   readonly is_notify_configured?: (env: NodeJS.ProcessEnv) => boolean;
   /** Effect seam for tests: provide an already-collected inbox directly. */
   readonly collect_inbox?: () => OwnerInboxV1;
+  /** Runs a due digest after the checks that need no lock and no GitHub read. The Supervisor gives a thread. */
+  readonly run_due?: (at: Date) => Promise<OwnerDigestResultV1>;
 }
 
 /** True when a local notify config file exists (malformed configs return true so delivery surfaces `failed`). */
@@ -152,14 +156,18 @@ function assertSafeLocalPath(target: string): void {
   }
 }
 
+function commonDirFailure(repoRoot: string, error: unknown): OwnerInboxError {
+  return new OwnerInboxError(
+    'owner_inbox_store_failed',
+    `cannot resolve git common directory for ${repoRoot}: ${error instanceof Error ? error.message : String(error)}`,
+  );
+}
+
 function resolveCommonDir(repoRoot: string): string {
   try {
     return resolveGitCommonDirectory(repoRoot);
   } catch (error) {
-    throw new OwnerInboxError(
-      'owner_inbox_store_failed',
-      `cannot resolve git common directory for ${repoRoot}: ${error instanceof Error ? error.message : String(error)}`,
-    );
+    throw commonDirFailure(repoRoot, error);
   }
 }
 
@@ -216,27 +224,32 @@ function threadNumbersToRead(board: BoardV1): number[] {
 
 /**
  * Read-only owner inbox collector across all open batch parents.
- * Reuses `collectBoardParents` and `collectBoard`, then fetches thread comments for open parents,
+ * Reuses `collectBoardParentsWithRepository` and `collectBoard`, then fetches thread comments for open parents,
  * open child issues, and open linked PRs so active holds, parks, and `repo-harness release set go`
  * records are always projected from GitHub comments even when no merge hold exists.
  */
 export function collectOwnerInbox(input: OwnerInboxCollectInput): OwnerInboxV1 {
   const now = input.now ?? (() => new Date());
   const observedAt = now().toISOString();
+  const readParents = (): BoardParentsV1 => {
+    const { repository_id, parents } = collectBoardParentsWithRepository({
+      repo_root: input.repo_root,
+      host: input.host,
+      gh_runner: input.gh_runner
+        ? (args) => {
+            const res = input.gh_runner!(args);
+            return { status: res.status ?? 1, stdout: res.stdout, stderr: res.stderr };
+          }
+        : undefined,
+      now,
+    });
+    if (input.repository_id !== undefined && repository_id !== input.repository_id) {
+      throw new OwnerInboxError('owner_inbox_read_failed', `the checkout of repository ${input.repository_id} now reads ${parents.repository}`);
+    }
+    return parents;
+  };
   try {
-    const parentsDoc = input.collect_parents
-      ? input.collect_parents()
-      : collectBoardParents({
-          repo_root: input.repo_root,
-          host: input.host,
-          gh_runner: input.gh_runner
-            ? (args) => {
-                const res = input.gh_runner!(args);
-                return { status: res.status ?? 1, stdout: res.stdout, stderr: res.stderr };
-              }
-            : undefined,
-          now,
-        });
+    const parentsDoc = input.collect_parents ? input.collect_parents() : readParents();
     const commentCache = new Map<number, BoardCommentPageV1>();
     const readThread = (repository: string, number: number): BoardCommentPageV1 => {
       const cached = commentCache.get(number);
@@ -297,7 +310,8 @@ export async function runOwnerInboxDigest(input: OwnerDigestRunInput): Promise<O
   const realNow = (input.real_now ?? input.now ?? (() => new Date()))();
   const effectiveNow = input.at ?? realNow;
   assertOwnerDigestNowAllowed(effectiveNow, realNow, input.dry_run === true);
-  const commonDir = resolveCommonDir(input.repo_root);
+  const commonDir = await resolveGitCommonDirectoryAsync(input.repo_root, undefined, undefined, input.env)
+    .catch(error => { throw commonDirFailure(input.repo_root, error); });
   const statePath = join(commonDir, OWNER_DIGEST_STATE_RELATIVE_PATH);
   const readInbox = (): OwnerInboxV1 => (
     input.collect_inbox
@@ -416,6 +430,7 @@ export async function runOwnerInboxDigest(input: OwnerDigestRunInput): Promise<O
   if (input.notify === undefined || input.is_notify_configured?.(effectiveEnv) === false) {
     return makeResult('not_configured', precheckSlot, null, null, precheck.state.last_sent_slot);
   }
+  if (input.run_due !== undefined) return input.run_due(effectiveNow);
   const lock = acquireExclusiveDirectoryLock(commonDir, OWNER_DIGEST_LOCK_RELATIVE_PATH);
   try {
     lock.assertOwned();
@@ -425,7 +440,7 @@ export async function runOwnerInboxDigest(input: OwnerDigestRunInput): Promise<O
   }
 }
 
-export interface ScheduledOwnerDigestRunnerInput extends Omit<OwnerDigestRunInput, 'at' | 'real_now' | 'dry_run'> {
+export interface ScheduledOwnerDigestRunnerInput extends Omit<OwnerDigestRunInput, 'times' | 'at' | 'real_now' | 'dry_run'> {
   /** Backoff (ms) before retrying a failed delivery or collection error inside the resident loop (default 5 min). */
   readonly retry_backoff_ms?: number;
   /** Optional observer for tests or logging. */
@@ -433,7 +448,7 @@ export interface ScheduledOwnerDigestRunnerInput extends Omit<OwnerDigestRunInpu
 }
 
 /**
- * Resident-loop owner digest runner for `rh board advisor-timer --watch` (#3819).
+ * Owner digest runner of one repository for the Supervisor clock.
  * Checks due local digest slots (`09:00`, `18:00` by default) on every cycle with zero GitHub calls
  * outside due windows or when notify is unconfigured, settles empty and unconfigured slots in memory
  * for the current slot without touching `owner-digest-state.json`, and retries failed deliveries or
@@ -442,7 +457,7 @@ export interface ScheduledOwnerDigestRunnerInput extends Omit<OwnerDigestRunInpu
 export function createScheduledOwnerDigestRunner(
   input: ScheduledOwnerDigestRunnerInput,
 ): (at: Date) => Promise<OwnerDigestResultV1 | null> {
-  const times = resolveConfiguredOwnerDigestTimes(input.times, input.env ?? process.env);
+  const times = resolveConfiguredOwnerDigestTimes(undefined, input.env ?? process.env);
   const retryBackoffMs = Math.max(0, input.retry_backoff_ms ?? OWNER_DIGEST_RETRY_BACKOFF_MS);
   let settledSlot: string | null = null;
   let retrySlot: string | null = null;
