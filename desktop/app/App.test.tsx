@@ -697,6 +697,14 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(app.shows("id:save-seats-settings")).toBe(true);
     expect(app.texts()).toContain(translate("en", "seats.override.change"));
     expect(app.texts()).toContain(translate("en", "seats.override.revoke"));
+    expect(app.texts()).toContain(translate("en", "seats.tools.rule.gh"));
+    expect(app.accessibility("id:save-seats-settings")?.disabled).toBe(true);
+    expect(app.texts()).toContain(
+      translate("en", "seats.savebar.notEnabled", {
+        seats: ["worker-neon", "worker-neon-deep", "worker-light"].map((id) => translate("en", `seats.${id}.short` as never)).join(", "),
+        runtime: translate("en", "seats.runtime.agy"),
+      }),
+    );
     await app.press("id:environment-back");
     await app.press("id:environment-open-repository");
     expect(app.shows("id:reporting-language-claude")).toBe(true);
@@ -1355,6 +1363,8 @@ describe("Project profile card", () => {
     await app.press(users("none"));
     await app.waitFor(`text:${translate("en", "settings.refused.title")}`);
     expect(app.accessibility(users("none"))?.selected).toBe(true);
-    expect(app.texts().join(" ")).toContain("policy_write_refused: locked — Retry.");
+    const shown = app.texts().join(" ");
+    expect(shown).toContain(translate("en", "language.error.policy_write_refused.message"));
+    expect(shown).not.toContain("locked");
   });
 });

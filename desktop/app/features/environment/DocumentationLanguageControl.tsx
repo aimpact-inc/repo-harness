@@ -5,7 +5,8 @@ import {
   writeDocumentationLanguage,
   type DocumentationLanguage,
 } from "../../api/reads";
-import { t } from "../../i18n";
+import { settingRefusalText } from "../../api/refusal-text";
+import { t, type OperatorMessageKey } from "../../i18n";
 import {
   Alert,
   AlertDescription,
@@ -37,7 +38,7 @@ export function DocumentationLanguageControl(props: DocumentationLanguageControl
   const value = signal<DocumentationLanguage | null>(props.initialLanguage ?? null);
   const loaded = signal<boolean>(props.initialLanguage !== undefined);
   const saveState = signal<"idle" | "saving" | "saved" | "error">("idle");
-  const errorText = signal<string | null>(null);
+  const failure = signal<{ readonly title: OperatorMessageKey; readonly text: string } | null>(null);
   let shownRepositoryId = props.repositoryId;
 
   const load = async (origin: string, repoId: string) => {
@@ -46,10 +47,10 @@ export function DocumentationLanguageControl(props: DocumentationLanguageControl
       if (repoId !== props.repositoryId) return;
       value.set(lang);
       loaded.set(true);
-      errorText.set(null);
+      failure.set(null);
     } catch (err) {
       if (repoId !== props.repositoryId) return;
-      errorText.set(err instanceof Error ? err.message : String(err));
+      failure.set({ title: "language.readFailed", text: settingRefusalText(err instanceof Error ? err.message : "") });
     }
   };
 
@@ -62,7 +63,7 @@ export function DocumentationLanguageControl(props: DocumentationLanguageControl
       value.set(null);
       loaded.set(false);
       saveState.set("idle");
-      errorText.set(null);
+      failure.set(null);
     }
     if (o && props.initialLanguage === undefined) {
       void load(o, id);
@@ -72,7 +73,7 @@ export function DocumentationLanguageControl(props: DocumentationLanguageControl
   const handleChoose = async (next: DocumentationLanguage) => {
     if (!loaded() || saveState() === "saving") return;
     saveState.set("saving");
-    errorText.set(null);
+    failure.set(null);
     const repoId = props.repositoryId;
     const res = await writeDocumentationLanguage(repoId, next);
     if (repoId !== props.repositoryId) return;
@@ -82,7 +83,7 @@ export function DocumentationLanguageControl(props: DocumentationLanguageControl
       if (props.origin) await load(props.origin, repoId);
     } else {
       saveState.set("error");
-      errorText.set(`${res.code}: ${res.message}${res.nextAction ? ` — ${res.nextAction}` : ""}`);
+      failure.set({ title: "settings.refused.title", text: settingRefusalText(res.code) });
     }
   };
 
@@ -120,11 +121,11 @@ export function DocumentationLanguageControl(props: DocumentationLanguageControl
           <Text class="text-xs font-medium text-success-text">{t("language.saved")}</Text>
         </If>
       </View>
-      <If when={errorText()}>
-        {(err) => (
+      <If when={failure()}>
+        {(shown) => (
           <Alert variant="destructive" live>
-            <AlertTitle>{t("settings.refused.title")}</AlertTitle>
-            <AlertDescription>{err()}</AlertDescription>
+            <AlertTitle>{t(shown().title)}</AlertTitle>
+            <AlertDescription>{shown().text}</AlertDescription>
           </Alert>
         )}
       </If>
