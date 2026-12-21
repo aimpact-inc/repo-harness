@@ -18,6 +18,8 @@ export const RH_LABEL = {
   parent: 'repo-harness.parent',
   /** The request id of a standalone cosign seat. A review seat never carries it, and a cosign seat never carries `parent`. */
   cosign: 'repo-harness.cosign',
+  /** The pid of the launch shell of a review seat. `exec` keeps it for the agent, and a program that a person starts later has another. */
+  agentPid: 'repo-harness.agent-pid',
   /** The owner decision URL that lifted the Claude quota reservation for one seat launch (#2769). */
   ownerException: 'repo-harness.owner-exception',
   /** A resident repo-harness program that is not a seat (#1509). */

@@ -413,7 +413,10 @@ rh review revoke --repo <execution-checkout> --request <revocation-request.json>
 `rh board review` starts the gatekeeper seat for the PR head. A review seat
 prints `RECEIPT-JSON` blocks; `rh review collect` publishes the last block from
 the seat session record, and `rh review publish` publishes a receipt written
-outside the seat flow. Both record the acceptance claim, one COMMENT PR review,
+outside the seat flow. `rh review collect` then closes the seat, but only while
+the reviewer that the launch started is still the program in that terminal. If
+you started another program there, the terminal stays open and `seat_close`
+gives the reason. Both record the acceptance claim, one COMMENT PR review,
 and an acceptance record through the same path. `rh review admit` and
 `rh review revoke` bind and revoke the active admission; `rh herdr` and
 `events` need the `peer-runtime` plugin. For selection `all`, run `rh update`.
@@ -820,6 +823,8 @@ subject digest. Collection never closes the seat, so close it yourself after
 
 If the parent issue is in another repository, pass
 `--parent <owner>/<repo>#<n>` to each `cosign` command and to `rh board review`.
+`rh board review` also needs this form when the parent is in this repository but has
+a sub-issue in another one.
 Run them in the checkout of the pull request repository. A cosign counts only for
 the parent that it names. The same number in another repository is another parent.
 

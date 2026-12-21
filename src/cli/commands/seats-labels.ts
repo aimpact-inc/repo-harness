@@ -55,6 +55,8 @@ export interface SeatLabelInput {
   readonly cosignRequestId?: string;
   /** Internal input of the one board review row that also cosigns. It keeps its ordinary review labels and thread. */
   readonly combinedCosign?: true;
+  /** Internal input of the label step of a review seat: the pid that the launch shell keeps for the agent. */
+  readonly agentPid?: string;
 }
 
 const POSITIVE = /^[1-9][0-9]*$/u;
@@ -113,13 +115,13 @@ export function seatCosignMode(seat: LaunchSeatId, input: SeatLabelInput): Cosig
 
 export function seatLabels(seat: LaunchSeatId, input: SeatLabelInput): HcLabels | undefined {
   const cosign = checkedCosignRequestId(seat, input);
-  const { repositoryId, release, qualifier, ownerException, agyReview: _agyReview, cosignRequestId: _cosign, combinedCosign: _combined, ...dispatch } = input;
+  const { repositoryId, release, qualifier, ownerException, agentPid, agyReview: _agyReview, cosignRequestId: _cosign, combinedCosign: _combined, ...dispatch } = input;
   if (ownerException !== undefined) {
     ownerDecisionRepository(ownerException);
     if (repositoryId === undefined) throw new SeatsCommandError('repository_id_required', '--owner-exception needs --repository-id, so the seat label records it.');
   }
-  for (const [name, value] of Object.entries({ repositoryId, ...dispatch })) {
-    if (value !== undefined && !POSITIVE.test(value)) throw new SeatsCommandError('label_value_invalid', `--${name === 'repositoryId' ? 'repository-id' : name} must be a positive decimal integer.`);
+  for (const [name, value] of Object.entries({ 'repository-id': repositoryId, 'agent-pid': agentPid, ...dispatch })) {
+    if (value !== undefined && !POSITIVE.test(value)) throw new SeatsCommandError('label_value_invalid', `--${name} must be a positive decimal integer.`);
   }
   if (qualifier !== undefined && !isPaneQualifier(qualifier)) {
     throw new SeatPaneNameError(`Pane name: qualifier ${JSON.stringify(qualifier)} must match /^[a-z][a-z0-9]*$/u.`);
@@ -145,6 +147,7 @@ export function seatLabels(seat: LaunchSeatId, input: SeatLabelInput): HcLabels 
     ...(dispatch.pr === undefined ? {} : { [RH_LABEL.pr]: dispatch.pr }),
     ...(dispatch.parent === undefined ? {} : { [RH_LABEL.parent]: dispatch.parent }),
     ...(cosign === undefined ? {} : { [RH_LABEL.cosign]: cosign }),
+    ...(agentPid === undefined ? {} : { [RH_LABEL.agentPid]: agentPid }),
     ...(isBoardBound ? { [RH_LABEL.notify]: 'on' } : {}),
     ...(ownerException === undefined ? {} : { [RH_LABEL.ownerException]: ownerException }),
   };
@@ -174,6 +177,8 @@ export function selfLabelingArgv(seat: LaunchSeatId, input: SeatLabelInput, agen
   const flags = ([['--repository-id', input.repositoryId], ['--issue', input.issue], ['--pr', input.pr], ['--parent', input.parent],
     ['--qualifier', input.qualifier === undefined ? undefined : shellQuote(input.qualifier)]] as const)
     .flatMap(([flag, value]) => value === undefined ? [] : [flag, value]);
+  // The shell expands `$$` to its own pid, also inside the command substitution that runs the label.
+  if (isReviewSeat(seat)) flags.push('--agent-pid', '"$$"');
   const pathOrder = new Map<string, number>();
   for (const [index, entry] of (env.PATH ?? '').split(delimiter).entries()) {
     const normalized = resolve(entry);

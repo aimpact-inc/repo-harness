@@ -100,7 +100,7 @@ function fixture(options: { verdict?: CosignAnswerV1['verdict']; harness?: 'code
 
   const terminal: herdrCore.HcTerminal = {
     address: 't9', state: 'live', name: null, turn: 1, status: { state: 'done', app: 'claude-code' },
-    labels: seatLabels(start.seat, { repositoryId: REPOSITORY_ID, pr: String(PR),
+    labels: seatLabels(start.seat, { repositoryId: REPOSITORY_ID, pr: String(PR), agentPid: '2',
       ...(standalone ? { cosignRequestId: request.request_id } : { parent: String(parent) }) })!,
     cwd: worktree, argv, pid: 1, reason: null,
     foreground: { pid: 2, name: 'claude', argv: ['claude', '--', launch], cwd: worktree },

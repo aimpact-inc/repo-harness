@@ -766,10 +766,11 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
     .option('--parent <n>', 'Parent issue number')
     .option('--qualifier <word>', 'Slice word of a worker pane and its mailbox thread')
     .option('--owner-exception <url>', 'Owner decision URL that lifted the quota reservation for this launch')
+    .option('--agent-pid <pid>', 'Process of the launched agent (used by the launch wrapper of a review seat)')
     .option('--mailbox-binding', 'Register this launch assignment and print its mailbox binding key (used by the launch wrapper)')
     .action(async (seat: string, options: SeatLabelInput & { mailboxBinding?: boolean }) => {
       try {
-        const key = await labelOwnTerminal(seat, { repositoryId: options.repositoryId, issue: options.issue, pr: options.pr, parent: options.parent, qualifier: options.qualifier, ownerException: options.ownerException }, process.env, options.mailboxBinding === true);
+        const key = await labelOwnTerminal(seat, { repositoryId: options.repositoryId, issue: options.issue, pr: options.pr, parent: options.parent, qualifier: options.qualifier, ownerException: options.ownerException, agentPid: options.agentPid }, process.env, options.mailboxBinding === true);
         if (key !== null) process.stdout.write(`${key}\n`);
       } catch (error) {
         if (!(error instanceof SeatsCommandError || error instanceof SeatPaneNameError || error instanceof HerdrCoreError)) throw error;

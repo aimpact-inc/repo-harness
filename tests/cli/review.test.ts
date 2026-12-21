@@ -769,12 +769,15 @@ function seatFixture(texts: readonly string[] | null, options: { agentDir?: stri
 async function runCollect(fixture: ReturnType<typeof seatFixture>, agentDir?: string, seat = 'gatekeeper', terminal: {
   repository?: string; pr?: string; status?: string; name?: string;
   argv?: readonly string[] | null; foregroundArgv?: readonly string[]; agyBinding?: string; closed?: string[];
+  /** The foreground process after the first terminal read; the launch recorded pid 1. */
+  closingPid?: number;
 } = {}) {
-  const hc = spyOn(herdrCore, 'hcGet').mockReturnValue({ address: 't9', cwd: fixture.cwd, status: terminal.status === undefined ? null : { state: terminal.status },
+  const seen = (pid: number) => ({ address: 't9', cwd: fixture.cwd, status: terminal.status === undefined ? null : { state: terminal.status },
     argv: terminal.argv === undefined ? piLaunchArgv(fixture.head, seat) : terminal.argv,
-    foreground: terminal.foregroundArgv === undefined ? null : { pid: 1, name: terminal.name ?? 'pi', argv: terminal.foregroundArgv, cwd: fixture.cwd },
+    foreground: terminal.foregroundArgv === undefined ? null : { pid, name: terminal.name ?? 'pi', argv: terminal.foregroundArgv, cwd: fixture.cwd },
     labels: { 'repo-harness.seat': seat, 'repo-harness.repository': terminal.repository, 'repo-harness.pr': terminal.pr,
-      [RH_LABEL.agyReview]: terminal.agyBinding } } as never);
+      [RH_LABEL.agyReview]: terminal.agyBinding, [RH_LABEL.agentPid]: '1' } }) as never;
+  const hc = spyOn(herdrCore, 'hcGet').mockReturnValue(seen(terminal.closingPid ?? 1)).mockReturnValueOnce(seen(1));
   const ports = spyOn(herdrBoardPorts, 'boardHostPorts').mockReturnValue({
     seatTerminals: () => ({ status: 'observed', terminals: [] }),
     closeTerminal: (address: string) => { terminal.closed?.push(address); return { status: 'closed' }; },
@@ -1039,7 +1042,7 @@ test.each(['slot acquired', 'stop during review', 'stop during record', 'unknown
   const hc = spyOn(herdrCore, 'hcGet').mockReturnValue({
     address: 't9', name: null, state: 'live', turn: 1, pid: 1, cwd: fixture.cwd, status: { state: 'done' }, reason: null,
     argv: piLaunchArgv(), foreground: { pid: 1, name: 'pi', argv: PI_FOREGROUND_ARGV, cwd: fixture.cwd },
-    labels: { [RH_LABEL.seat]: 'gatekeeper', [RH_LABEL.pr]: String(PUBLISH_PR), [RH_LABEL.repository]: PUBLISH_REPOSITORY },
+    labels: { [RH_LABEL.seat]: 'gatekeeper', [RH_LABEL.pr]: String(PUBLISH_PR), [RH_LABEL.repository]: PUBLISH_REPOSITORY, [RH_LABEL.agentPid]: '1' },
   });
   const input = { seat: 't9', prNumber: PUBLISH_PR, repoRoot: fixture.root, env };
   try {
@@ -1088,19 +1091,20 @@ test.each([
   { name: 'done with an earlier head', status: 'done', argv: piLaunchArgv('b'.repeat(40)), error: 'review_subject_stale', closes: false },
   { name: 'done with a foreground-only packet', status: 'done', argv: ['/bin/zsh'], foregroundArgv: ['pi', seatPacket()], error: 'review_receipt_invalid', closes: false },
   { name: 'done without launch argv', status: 'done', argv: null, error: 'review_receipt_invalid', closes: false },
-  { name: 'working with a matching packet', status: 'working', argv: piLaunchArgv(), error: null, closes: false },
-])('collect binds a Pi seat to its launch argv when $name', async ({ status, argv, foregroundArgv, error, closes }) => {
+  { name: 'working with a matching packet', status: 'working', argv: piLaunchArgv(), error: null, closes: false, kept: 'seat_not_done' },
+  { name: 'done and another program follows in its shell', status: 'done', argv: piLaunchArgv(), closingPid: 2, error: null, closes: false, kept: 'foreground_unbound' },
+])('collect binds a Pi seat to its launch when $name', async ({ status, argv, foregroundArgv, closingPid, error, closes, kept }) => {
   const closed: string[] = [];
   const fixture = seatFixture([receiptBlock(publishReceipt())]);
   const result = await runCollect(fixture, undefined, 'gatekeeper', {
-    pr: String(PUBLISH_PR), status, argv, foregroundArgv: foregroundArgv ?? PI_FOREGROUND_ARGV, closed,
+    pr: String(PUBLISH_PR), status, argv, foregroundArgv: foregroundArgv ?? PI_FOREGROUND_ARGV, closingPid, closed,
   });
   if (error !== null) {
     expect(result.status, result.stdout + result.stderr).toBe(2);
     expect(JSON.parse(result.stdout)).toMatchObject({ error, posted: [] });
   } else {
     expect(result.status, result.stderr).toBe(0);
-    expect(JSON.parse(result.stdout).seat_close).toEqual(closes ? { outcome: 'closed' } : { outcome: 'kept', reason: 'seat_not_done' });
+    expect(JSON.parse(result.stdout).seat_close).toEqual(closes ? { outcome: 'closed' } : { outcome: 'kept', reason: kept });
   }
   expect(closed).toEqual(closes ? ['t9'] : []);
 });
