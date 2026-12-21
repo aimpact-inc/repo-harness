@@ -14,7 +14,7 @@ const api = 'https://api.github.com/repos/';
 const url = (id: number) => `https://github.com/Owner/Repo/pull/42#issuecomment-${id}`;
 const fields = { head_sha: HEAD, kind: 'scope_growth', decision: 'Include both paths.', scope: ['src/a.ts'], evidence: [url(2)] } as const;
 const body = serializeCosignProposal(fields);
-const joint = 'Joint decision (orchestrator + advisor): Both paths are needed for the type check.';
+const joint = 'Joint decision (orchestrator + gatekeeper): Both paths are needed for the type check.';
 
 const isolated = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM };
 let root: string;

@@ -96,10 +96,10 @@ checks only `git tag --merged HEAD` plus the prepared release commit reachable
 from `HEAD`), so step 6 needs no follow-up record PR. The rolling
 `archctx/projection` PR follows its own schedule and merges on green CI.
 
-The orchestrator and the advisor decide together on the host post-release steps:
-`rh update` on the owner host, the Upgrade steps of the release
-notes, and the relaunch of both seats from
-`rh seats argv <seat> --repository-id <id>`.
+The orchestrator and a gatekeeper from a different model family decide together on the
+host post-release steps: `rh update` on the owner host, the Upgrade steps of the release
+notes, and the relaunch of the orchestrator from
+`rh seats argv orchestrator --repository-id <id>`.
 
 ## Webapp Release Shape
 

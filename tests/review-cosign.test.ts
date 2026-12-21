@@ -48,7 +48,7 @@ function resolvePacket(evidence = proof, decision = decisionText) {
   return resolveCosignProposal({
     repository: 'o/r', repository_id, pr, head_sha, decision_url, writer: () => true,
     page: { truncated: false, comments: [
-      live(decision_url, body), live(subject.evidence[0].url, 'Joint decision (orchestrator + advisor): The type check needs both paths.'),
+      live(decision_url, body), live(subject.evidence[0].url, 'Joint decision (orchestrator + gatekeeper): The type check needs both paths.'),
       live(subject.evidence[1].url, evidence),
     ] },
   });

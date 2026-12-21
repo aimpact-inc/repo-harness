@@ -56,11 +56,6 @@ import { decodeEffectiveSeats, describeEffectiveSeatsFailure } from '../../core/
 import { configuredSeatsUseMagpie, SeatsConfigurationError } from '../../effects/board/seats-dispatch/seats-configuration';
 import { MAGPIE_BASE_URL, MAGPIE_PORT, MAGPIE_PROVIDER } from '../../effects/review/magpie-endpoint';
 import { checkAntigravityGlobalRules, checkAntigravityHooks, checkAntigravitySkills } from '../installer/targets/antigravity';
-import {
-  checkAdvisorTimerLogStall,
-  formatAdvisorTimerDoctorStallDetail,
-  type AdvisorTimerStallSummary,
-} from '../../effects/board/attention-inbox/advisor-timer-log';
 
 const TRUST_STATE_LINE = /^\[hooks\.state\."[^"]+\/\.codex\/hooks\.json:/;
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -103,8 +98,6 @@ export interface DoctorCheck {
 export interface DoctorPorts {
   /** The board attention watcher check of the repository at `cwd` (read-only: `hc ls` and `hc get` of the watcher terminals, then `gh api` for the repository id only when a watcher terminal exists). */
   readonly attentionWatchCheck: (cwd: string) => DoctorCheckResult;
-  /** The per-repository advisor timer check at `cwd` (read-only: checks hc timers and live orchestrators first, then GitHub repo id only when needed). */
-  readonly advisorTimerCheck: (cwd: string) => DoctorCheckResult;
   /** The collapsed local-only command list derived from the registered CLI tree. */
   readonly localOnlyCommands: () => readonly string[];
 }
@@ -776,26 +769,6 @@ export function checkMagpie(port = MAGPIE_PORT, env: NodeJS.ProcessEnv = process
   return { ...result, status: 'warn', detail: `${detail}. See ${guide}.` };
 }
 
-const ADVISOR_TIMER_LOG_REPOSITORY = /The advisor timer of repository ([1-9][0-9]*) is live\b/u;
-
-export { checkAdvisorTimerLogStall, type AdvisorTimerStallSummary };
-
-export function decorateAdvisorTimerDoctorCheck(
-  check: DoctorCheckResult,
-  env: NodeJS.ProcessEnv = process.env,
-): DoctorCheckResult {
-  if (check.status !== 'ok') return check;
-  const match = ADVISOR_TIMER_LOG_REPOSITORY.exec(check.detail);
-  if (match === null) return check;
-  const stall = checkAdvisorTimerLogStall(Number(match[1]), env);
-  if (stall === null) return check;
-  return {
-    ...check,
-    status: 'warn',
-    detail: formatAdvisorTimerDoctorStallDetail(check.detail, stall),
-  };
-}
-
 /**
  * Report installed hosts failing the per-host CodeGraph retirement gate
  * (missing marker or still holding an intact/uninspectable rh-recorded
@@ -893,11 +866,9 @@ export function runDoctor(
   if (cloud) {
     checks.push(remoteOnlyCheck('herdr-notify-relay', 'Herdr notify relay'));
     checks.push(remoteOnlyCheck('board-attention-watcher', 'board attention watcher'));
-    checks.push(remoteOnlyCheck('board-advisor-timer', 'per-repository advisor timer'));
   } else {
     checks.push(notifyRelayDoctorCheck());
     checks.push(ports.attentionWatchCheck(cwd));
-    checks.push(decorateAdvisorTimerDoctorCheck(ports.advisorTimerCheck(cwd), process.env));
   }
   for (const plugin of REGISTERED_CHECKS) {
     const r = plugin.run();

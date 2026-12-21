@@ -92,10 +92,6 @@ export function seatAccount(seat: Pick<SeatConfigV1, 'runtime' | 'model'>): Quot
   return catalogSeatAccount(seat);
 }
 
-function isAgyAccount(account: QuotaAccount | null): boolean {
-  return account === 'agy_gemini' || account === 'agy_other';
-}
-
 /** Why a native `agy` seat is unavailable under `agents.enabled`, or null when allowed or unchecked. */
 export function disabledAgySeat(seat: Pick<SeatConfigV1, 'runtime'>, enabledRuntimes?: readonly string[]): string | null {
   return seat.runtime === 'agy' && enabledRuntimes !== undefined && !enabledRuntimes.includes(seatHostId('agy'))
@@ -112,8 +108,7 @@ export function seatState(id: SeatId, seat: SeatConfigV1, quota: SeatAccountQuot
 }
 
 /**
- * One model projection serves the launch argv and the human dispatch lines. The advisor takes its config entry in
- * hyper mode for its route. Claude hyper routes workers as normal.
+ * One model projection serves the launch argv and the human dispatch lines. Claude hyper routes workers as normal.
  */
 export function effectiveSeatConfig<Id extends Exclude<BuiltinSeatId, OptionalSeatId>>(id: Id, seats: SeatsConfigV1, quota: SeatAccountQuotas, overrides?: SeatOverridesV1): SeatConfigV1;
 export function effectiveSeatConfig(id: SeatId, seats: SeatsConfigV1, quota: SeatAccountQuotas, overrides?: SeatOverridesV1): SeatConfigV1 | null;
@@ -121,13 +116,7 @@ export function effectiveSeatConfig(id: SeatId, seats: SeatsConfigV1, quota: Sea
   const configured = getSeatConfig(seats, id);
   if (configured === null || isCouncilSeat(id) || overrides?.[id] !== undefined) return configured;
   const seat = configured.runtime === 'claude' && quota.claude.mode === 'saving' ? { ...configured, advisor_model: null } : configured;
-  if (seat.runtime === 'claude') {
-    const reserved = claudeReserved(quota);
-    if (id === 'orchestrator' ? reserved : id === 'advisor' && (reserved || quota.claude.mode !== 'hyper')) {
-      return { ...seat, ...CLAUDE_CONTROL_MODEL };
-    }
-  }
-  return seat;
+  return id === 'orchestrator' && seat.runtime === 'claude' && claudeReserved(quota) ? { ...seat, ...CLAUDE_CONTROL_MODEL } : seat;
 }
 
 /**
@@ -146,7 +135,7 @@ const launchText = (id: SeatId, seat: SeatConfigV1, overrides?: SeatOverridesV1)
 function accountText(id: SeatId, seat: SeatConfigV1, quota: SeatAccountQuotas): string | null {
   const account = seatAccount(seat);
   const credits = seatOnCredits(id, seat, quota) ? ', on credits' : '';
-  const reserved = account === 'claude' && claudeReserved(quota) ? ', reserved for advisor and orchestrator' : '';
+  const reserved = account === 'claude' && claudeReserved(quota) ? ', reserved for the orchestrator' : '';
   return account === null ? null : `${account} ${quota[account].state}${credits}${reserved}`;
 }
 
@@ -243,7 +232,7 @@ function workerExcludedReason(id: SeatId, seat: SeatConfigV1, quota: SeatAccount
   const reserved = account === 'claude' && claudeReserved(quota);
   if (seatState(id, seat, quota) === 'exhausted') return accountText(id, seat, quota);
   const fiveHour = workerFiveHourBlock(id, seat, quota);
-  if (fiveHour !== null) return `${account} 5h ${fiveHour}${reserved ? ', reserved for advisor and orchestrator' : ''}`;
+  if (fiveHour !== null) return `${account} 5h ${fiveHour}${reserved ? ', reserved for the orchestrator' : ''}`;
   if (reserved) return accountText(id, seat, quota);
   return null;
 }
@@ -463,11 +452,5 @@ export function formatSeatRoutes(
   lines.push(reviewerUnavailable === null
     ? reviewSeatRoute('reviewer', seats, quota, overrides).line
     : `reviewer: none (${reviewerUnavailable})`);
-  const advisor = effectiveSeatConfig('advisor', seats, quota, overrides);
-  const advisorQuota = (isAgyAccount(seatAccount(advisor)) || overrides?.advisor !== undefined) ? accountSuffix('advisor', advisor, quota, overrides) : '';
-  const advisorBlock = unavailable('advisor')
-    ?? disabledAgySeat(advisor, enabledRuntimes)
-    ?? unavailablePiSeat(advisor, seats.routing);
-  lines.push(advisorBlock === null ? `advisor: advisor (${launchText('advisor', advisor, overrides)}${advisorQuota})` : `advisor: none (${advisorBlock})`);
   return lines.join('\n');
 }

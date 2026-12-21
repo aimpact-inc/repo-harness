@@ -1,9 +1,14 @@
+import { closeSync, constants, fsyncSync, openSync, unlinkSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { migrateDocsHostSettings } from '../../../core/board/seats-dispatch/agents-settings';
 import type { RuntimeTransactionContext } from '../../../effects/locking/runtime-transaction-lock';
 import { decodeEffectiveSeats, describeEffectiveSeatsFailure } from '../../../core/board/seats-dispatch/seat-overrides';
+import { migrateAutopilotState } from '../../../effects/board/seats-dispatch/autopilot-store';
+import { syncDirectoryDurably, writeAllSync } from '../../../effects/atomic-append';
 import { mutateGlobalConfiguration, readGlobalConfiguration } from '../../../effects/configuration/global-configuration';
 import { renderJsonObjectUpdate } from "../../../core/evidence/json-object-update";
 import { CLI_NAME } from "../../../core/skill-surface/cli-name";
+import { readRepoHarnessRegistryStrictSnapshot } from '../../../effects/repo-registry';
 import type { GlobalRuntimeStep } from './types';
 
 export const VERIFY_SEATS_CONFIG_STEP = 'verify seats configuration';
@@ -56,4 +61,41 @@ export function removeDocsHostConfiguration(env: NodeJS.ProcessEnv, runtimeLock?
     const agents = migrateDocsHostSettings(config.agents);
     return agents === null ? { value: false } : { config: { ...config, agents }, value: true };
   }, { runtimeLock, beforeWrite, render: renderJsonObjectUpdate }).value;
+}
+
+/** Save the text that an update migration replaces, beside its file. */
+export function writeUpdateBackup(path: string, text: string): string {
+  const backup = `${path}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}-update`;
+  let fd: number;
+  try {
+    fd = openSync(backup, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      throw new Error(`Cannot create backup ${backup}: path already exists. Move or remove it and retry the update.`);
+    }
+    throw error;
+  }
+  try {
+    try {
+      writeAllSync(fd, Buffer.from(text, 'utf8'));
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error) {
+    try { unlinkSync(backup); } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], `Cannot remove incomplete backup ${backup}: ${String(cleanupError)}`);
+    }
+    throw error;
+  }
+  syncDirectoryDurably(dirname(backup));
+  return backup;
+}
+
+/** Migrate the auto-pilot state of each registered repository and of `cwd`. Returns the backup of each changed file. */
+export function migrateAutopilotStates(env: NodeJS.ProcessEnv, cwd: string): readonly string[] {
+  const roots = new Set([...readRepoHarnessRegistryStrictSnapshot({ env }).repos.map(repo => repo.path), cwd]);
+  const backups: string[] = [];
+  for (const root of roots) migrateAutopilotState(root, (path, text) => { backups.push(writeUpdateBackup(path, text)); });
+  return backups;
 }

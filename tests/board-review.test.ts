@@ -32,7 +32,7 @@ import * as mailbox from '../src/effects/board/mailbox-client';
 import { readScopeCosign } from '../src/effects/review/cosign-scope';
 import { takeSeatMailboxKey } from '../src/effects/seat-mailbox-key';
 import { renderAcceptanceClaim, renderAcceptanceRecord, type ReviewPublishReceipt } from '../src/core/review/review-publish';
-import { redactAdvisorLine } from '../src/core/board/seats-dispatch/advisor-seat-redaction';
+import { redactSeatTextLines, SEAT_TEXT_LINE_WITHHELD } from '../src/core/board/seats-dispatch/seat-text-redaction';
 import {
   CODEX_SEAT_STARTUP_TIMEOUT_MS,
   CODEX_TRUST_CONFIRM_SETTLE_TIMEOUT_MS,
@@ -2013,7 +2013,6 @@ test('review-input writer refuses symlinks escaping worktree and production work
         hcVersion: () => ({ status: 'observed', version: '0.1.23' }),
         seatTerminals: () => ({ status: 'observed', terminals: [] }),
         closeoutTerminals: () => ({ status: 'observed', terminals: [] }),
-        advisorSend: () => ({ status: 'unavailable', reason: 'unused' }),
         seatRead: () => ({ status: 'unavailable', reason: 'unused' }),
         childProcessCounts: () => ({ status: 'observed', counts: new Map() }),
         closeTerminal: () => ({ status: 'closed' }),
@@ -2776,7 +2775,7 @@ test('planReview flags scope_growth only for unlisted high-risk paths and incomp
     ],
   };
   const validJoint = comment(
-    'Joint decision (orchestrator + advisor): include src/core/security/secret-patterns.ts.',
+    'Joint decision (orchestrator + gatekeeper): include src/core/security/secret-patterns.ts.',
   );
   expect(runPlan(scopeFailPr, scopeFailBoard, page(validJoint))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 
@@ -2786,10 +2785,10 @@ test('planReview flags scope_growth only for unlisted high-risk paths and incomp
   const nonWriteJoint: BoardCommentV1 = { ...validJoint, author_association: 'CONTRIBUTOR' };
   expect(runPlan(scopeFailPr, scopeFailBoard, page(nonWriteJoint))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 
-  const partialJoint = comment('Joint decision (orchestrator + advisor): include capability.runtime-harness.task-agent-host.');
+  const partialJoint = comment('Joint decision (orchestrator + gatekeeper): include capability.runtime-harness.task-agent-host.');
   expect(runPlan(scopeFailPr, scopeFailBoard, page(partialJoint))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 
-  const suffixMismatchJoint = comment('Joint decision (orchestrator + advisor): approve src/core/security/secret-patterns.ts.bak');
+  const suffixMismatchJoint = comment('Joint decision (orchestrator + gatekeeper): approve src/core/security/secret-patterns.ts.bak');
   expect(runPlan(scopeFailPr, scopeFailBoard, page(suffixMismatchJoint))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 
   const path = 'src/core/security/secret-patterns.ts';
@@ -2882,7 +2881,7 @@ test('planReview flags scope_growth only for unlisted high-risk paths and incomp
       owner('src/effects/terminal/runtime-closeout.ts', 'capability.runtime-harness.task-agent-host'),
       owner('deploy/sql/.gitkeep', 'capability.organization.board'),
     ],
-  }, page(comment('Joint decision (orchestrator + advisor): approve src/effects/terminal/runtime-closeout.ts; do not add `deploy/sql/.gitkeep`.')))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+  }, page(comment('Joint decision (orchestrator + gatekeeper): approve src/effects/terminal/runtime-closeout.ts; do not add `deploy/sql/.gitkeep`.')))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 
   expect(runPlan({
     files: ['docs/retired-migrations/.gitkeep'],
@@ -3153,7 +3152,7 @@ test('redactReviewInputText and renderReviewInputDocument enforce narrowed #4213
   }
   for (const inlineLine of ['Set `PASSWORD=` hunter2', 'Set ``PASSWORD=`` hunter2']) {
     expect(redactReviewInputText(inlineLine)).not.toContain('hunter2');
-    expect(redactAdvisorLine(inlineLine, 4000, '[WITHHELD]')).toBe('[WITHHELD]');
+    expect(redactSeatTextLines(inlineLine)).toEqual([SEAT_TEXT_LINE_WITHHELD]);
   }
 });
 
@@ -3162,7 +3161,7 @@ const cosignComment = (id: number, body: string, extra: Partial<BoardCommentV1> 
   ({ ...comment(body, cosignUrl(id)), author_login: 'owner', performed_via_github_app: null, ...extra });
 const cosignFields = { head_sha: SHA, kind: 'scope_growth', decision: 'Include both paths.\nKeep the gate.', scope: ['src/b.ts', 'src/a.ts'], evidence: [cosignUrl(3), cosignUrl(2)] } as const;
 const cosignProposalBody = serializeCosignProposal(cosignFields);
-const jointDecision = 'Joint decision (orchestrator + advisor)';
+const jointDecision = 'Joint decision (orchestrator + gatekeeper)';
 const cosignEvidence = [cosignComment(2, jointDecision + '\r\nReason: The type check needs both paths.'), cosignComment(3, 'Tests\r\npassed.')];
 const cosignSource = (extra: Partial<CosignProposalSourceV1> = {}): CosignProposalSourceV1 => ({
   repository: 'o/r', repository_id: '101', pr: 42, head_sha: SHA, decision_url: cosignUrl(1), writer: () => true,
@@ -3265,6 +3264,8 @@ test('only a cited joint decision with a reason satisfies the record requirement
     for (const body of [
       'Tests passed.', jointDecision, jointDecision + ':  ', jointDecision + '\nReason:  \nSeat: orchestrator t1',
       'Please post ' + jointDecision + ': the tests need both paths.',
+      // The marker of a release with an advisor seat no longer counts.
+      'Joint decision (orchestrator + advisor): the tests need both paths.',
     ]) {
       const source = cosignSource({ page: page(proposal, cosignEvidence[0]!, cosignComment(3, body)) });
       expect(cosignRefusal(source)).toBe('joint_decision_required');

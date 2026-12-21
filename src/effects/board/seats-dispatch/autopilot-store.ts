@@ -8,19 +8,20 @@ import {
   decodeAutopilotState,
   defaultAutopilotState,
   isAutopilotEnabled,
-  recordAdvisorTickState,
   startAutopilotState,
   stopAutopilotState,
+  stripRetiredAutopilotState,
   type AutopilotStateV1,
   type BoardWorkerCapacityV1,
 } from '../../../core/board/autopilot';
 import type { BoardHostPortsV1, BoardSeatTerminalReadV1 } from '../../../core/board/board-contract';
 import { busyRepositoryWorkerCount, type SeatBusyInput } from '../../../core/board/seats-dispatch/desk';
+import { isRecord } from '../../../core/evidence/is-record';
+import { renderJsonObjectUpdate } from '../../../core/evidence/json-object-update';
 import { publishFileByRename } from '../../atomic-append';
 import { resolveGitCommonDirectory } from '../../git/common-directory';
 import { configuredGitBinary, withoutRepositorySelectingGitEnv } from '../../git/runner';
 import { withExclusiveDirectoryLock } from '../../locking/exclusive-directory-lock';
-import { isSeatResetActive } from './seat-reset-store';
 
 export const BOARD_LAST_DISPATCH_RELATIVE_PATH = 'repo-harness/last-dispatch.json' as const;
 const LAST_DISPATCH_PROTOCOL = 1 as const;
@@ -112,28 +113,52 @@ export function readAutopilotStateIfGitRepo(repoRoot: string): AutopilotStateRea
   return readAutopilotState(repoRoot);
 }
 
+function writeStateFile(target: string, text: string): void {
+  publishFileByRename(target, Buffer.from(text, 'utf8'), `${target}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`);
+}
+
 function writeAutopilotStateAtomically(target: string, state: AutopilotStateV1): void {
   assertSafeLocalPath(target);
   mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
-  const temporary = `${target}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
-  publishFileByRename(target, Buffer.from(`${JSON.stringify(state, null, 2)}\n`, 'utf8'), temporary);
+  writeStateFile(target, `${JSON.stringify(state, null, 2)}\n`);
+}
+
+/**
+ * Drop the retired fields from the stored state of one repository; every other byte stays. Run only from `rh update`.
+ * `beforeWrite` gets the path and the old text only when the file changes.
+ */
+export function migrateAutopilotState(repoRoot: string, beforeWrite: (path: string, text: string) => void): void {
+  if (!hasGitDiscoveryMetadata(repoRoot)) return;
+  const commonDir = resolveCommonDir(repoRoot);
+  const target = join(commonDir, AUTOPILOT_STATE_RELATIVE_PATH);
+  assertSafeLocalPath(target);
+  if (lstatSync(target, { throwIfNoEntry: false }) === undefined) return;
+  withExclusiveDirectoryLock(commonDir, AUTOPILOT_LOCK_RELATIVE_PATH, () => {
+    const raw = readFileSync(target, 'utf8');
+    let record: unknown;
+    try { record = JSON.parse(raw); } catch { record = undefined; }
+    if (!isRecord(record)) throw new AutopilotError('autopilot_invalid_state', `autopilot state at ${target} is not a JSON object`);
+    const next = stripRetiredAutopilotState(record);
+    if (next === null) return;
+    beforeWrite(target, raw);
+    writeStateFile(target, renderJsonObjectUpdate(raw, next));
+  });
 }
 
 /** Activate auto-pilot locally. Refuses any non-`owner_local` activation source before touching disk. */
 export function startAutopilot(input: {
   readonly repo_root: string;
   readonly source: unknown;
-  readonly cadence_minutes?: number;
   readonly now?: Date;
 }): AutopilotStateReadV1 {
   const now = input.now ?? new Date();
-  // Validate local authority and options before acquiring lock or touching disk.
-  startAutopilotState(defaultAutopilotState(), { now, source: input.source, cadence_minutes: input.cadence_minutes });
+  // Validate local authority before acquiring lock or touching disk.
+  startAutopilotState(defaultAutopilotState(), { now, source: input.source });
   const commonDir = resolveCommonDir(input.repo_root);
   const target = join(commonDir, AUTOPILOT_STATE_RELATIVE_PATH);
   return withExclusiveDirectoryLock(commonDir, AUTOPILOT_LOCK_RELATIVE_PATH, () => {
     const current = readAutopilotStateAtPath(target);
-    const next = startAutopilotState(current.state, { now, source: input.source, cadence_minutes: input.cadence_minutes });
+    const next = startAutopilotState(current.state, { now, source: input.source });
     writeAutopilotStateAtomically(target, next);
     return { path: target, exists: true, state: next };
   });
@@ -157,30 +182,6 @@ export function stopAutopilot(input: {
   });
 }
 
-/**
- * Record `last_advisor_tick_at` after a confirmed advisor tick send, with auto-pilot on or off
- * (including from the default state when `autopilot.json` does not exist yet).
- * Re-reads under lock so a concurrent local `stop` is never overwritten back to `enabled: true`.
- */
-export function recordAutopilotAdvisorTick(input: {
-  readonly repo_root: string;
-  readonly now: Date;
-}): AutopilotStateReadV1 {
-  const commonDir = resolveCommonDir(input.repo_root);
-  const target = join(commonDir, AUTOPILOT_STATE_RELATIVE_PATH);
-  return withExclusiveDirectoryLock(commonDir, AUTOPILOT_LOCK_RELATIVE_PATH, () => {
-    const current = readAutopilotStateAtPath(target);
-    const next = recordAdvisorTickState(current.state, input.now);
-    writeAutopilotStateAtomically(target, next);
-    return { path: target, exists: true, state: next };
-  });
-}
-
-/** True when the repository's advisor seat has an active bounded handoff/reset request (#3794). */
-export function isAdvisorSeatInReset(repositoryId: number, nowMs: number = Date.now()): boolean {
-  return isSeatResetActive({ seat: 'advisor' as const, repository: String(repositoryId) }, nowMs);
-}
-
 /** Local per-repository path: `<git-common-dir>/repo-harness/last-dispatch.json` (shared across worktrees, never committed). */
 export function boardLastDispatchPath(repoRoot: string): string {
   return join(resolveCommonDir(repoRoot), BOARD_LAST_DISPATCH_RELATIVE_PATH);
@@ -196,8 +197,7 @@ export function recordBoardDispatch(input: { readonly repo_root: string; readonl
   const target = boardLastDispatchPath(input.repo_root);
   assertSafeLocalPath(target);
   mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
-  const temporary = `${target}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
-  publishFileByRename(target, Buffer.from(`${JSON.stringify({ protocol: LAST_DISPATCH_PROTOCOL, last_dispatch_at: iso }, null, 2)}\n`, 'utf8'), temporary);
+  writeStateFile(target, `${JSON.stringify({ protocol: LAST_DISPATCH_PROTOCOL, last_dispatch_at: iso }, null, 2)}\n`);
   return iso;
 }
 

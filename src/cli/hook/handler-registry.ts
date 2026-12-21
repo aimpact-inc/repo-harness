@@ -96,7 +96,7 @@ function parseAntigravitySeatTools(value: string | undefined): readonly SeatTool
 }
 
 function isAllowedAntigravityResearchSubagent(seat: string, payload: HookHandlerContext['payload']): boolean {
-  if (seat !== 'advisor' && seat !== 'orchestrator' && !(isWorkerSeat(seat) && seat !== 'worker-light')) return false;
+  if (seat !== 'orchestrator' && !(isWorkerSeat(seat) && seat !== 'worker-light')) return false;
   if (payloadString(payload, 'tool_name') !== 'invoke_subagent') return false;
   if (payloadValue(payload, 'tool_input.TypeName') !== 'research') return false;
   const workspace = payloadValue(payload, 'tool_input.Workspace');

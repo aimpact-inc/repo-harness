@@ -3,7 +3,7 @@ import {
   DEFAULT_SEATS_CONFIG, INTRODUCED_ROUTING_DEFAULTS, ROUTING_CLASSES, decodeSeatsConfig, isBuiltinSeatId, isSeatId,
   mapLegacyAgySeats, migrateLegacySeatsRecord, seatModelShapeValid, stripRetiredSeatFleetRoles,
 } from '../../../core/board/seats-settings';
-import { mapLegacyAgySeatModels, migrateAgyPiRoute, SeatsConfigMigrationRequiredError } from '../../../core/board/seats-dispatch/seats-settings-migration';
+import { mapLegacyAgySeatModels, migrateAgyPiRoute, SeatsConfigMigrationRequiredError, stripRetiredAdvisorSeat } from '../../../core/board/seats-dispatch/seats-settings-migration';
 import { isRecord } from '../../../core/evidence/is-record';
 import { renderJsonObjectUpdate } from '../../../core/evidence/json-object-update';
 import { mutateGlobalConfiguration } from '../../configuration/global-configuration';
@@ -18,7 +18,7 @@ function migrateSeatLayout(value: unknown): Record<string, unknown> | undefined 
   } catch (error) {
     if (!(error instanceof SeatsConfigMigrationRequiredError) || !isRecord(value)) throw error;
   }
-  const { orchestrator: _orchestrator, advisor: _advisor, worker: _worker, ...introduced } = DEFAULT_SEATS_CONFIG;
+  const { orchestrator: _orchestrator, worker: _worker, ...introduced } = DEFAULT_SEATS_CONFIG;
   const { record: legacyMigrated } = migrateLegacySeatsRecord(value);
   const stored = stripRetiredSeatFleetRoles(legacyMigrated);
   let routing = stored.routing;
@@ -67,9 +67,10 @@ function migrateSeatLayout(value: unknown): Record<string, unknown> | undefined 
 export function migrateSeatsConfiguration(env: NodeJS.ProcessEnv, runtimeLock?: RuntimeTransactionContext, beforeWrite?: (path: string, text: string) => void): boolean {
   return mutateGlobalConfiguration(env, config => {
     const mappedSeats = isRecord(config.seats) ? mapLegacyAgySeats(config.seats, migrateAgyPiRoute) : config.seats;
-    const mappedOverrides = isRecord(config.seat_overrides)
-      ? mapLegacyAgySeatModels(config.seat_overrides, 'seat_overrides', Object.keys(config.seat_overrides).filter(isSeatId), migrateAgyPiRoute)
-      : config.seat_overrides;
+    const overrides = isRecord(config.seat_overrides) ? stripRetiredAdvisorSeat(config.seat_overrides) : config.seat_overrides;
+    const mappedOverrides = isRecord(overrides)
+      ? mapLegacyAgySeatModels(overrides, 'seat_overrides', Object.keys(overrides).filter(isSeatId), migrateAgyPiRoute)
+      : overrides;
     const seats = migrateSeatLayout(mappedSeats);
     if (seats === config.seats && mappedOverrides === config.seat_overrides) return { value: false };
     const next = { ...config, ...(seats === undefined ? {} : { seats }),

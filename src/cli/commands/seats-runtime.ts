@@ -82,11 +82,11 @@ export async function quotaCheckedSeat(id: LaunchSeatId, seats: SeatsConfigV1, c
   if (account !== null && seatState(launchedId, seat, quota) === 'exhausted') {
     throw new SeatsCommandError('seat_quota_exhausted', `The ${account} account is exhausted. Wait for quota before launching ${id}.${gatekeeper === null ? '' : ` Route ${gatekeeper.line}`}`);
   }
-  const reserved = account === 'claude' && id !== 'advisor' && id !== 'orchestrator' && claudeReserved(quota);
+  const reserved = account === 'claude' && id !== 'orchestrator' && claudeReserved(quota);
   if (reserved && ownerException === undefined) {
     throw new SeatsCommandError(
       'seat_quota_reserved',
-      'Claude is reserved for the advisor and the orchestrator. Use the quota routes, or pass --owner-exception <owner decision URL> for one launch.',
+      'Claude is reserved for the orchestrator. Use the quota routes, or pass --owner-exception <owner decision URL> for one launch.',
     );
   }
   // The exception lifts only this refusal, so a launch without one has nothing to record.

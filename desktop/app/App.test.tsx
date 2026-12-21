@@ -1486,7 +1486,6 @@ describe("Batch 3C pure helpers", () => {
       parent: 500,
       lit: true,
       orchestrator: claude,
-      advisor: claude,
       plan: null,
       desks: [
         {
@@ -1501,33 +1500,23 @@ describe("Batch 3C pure helpers", () => {
       queue: [],
       tray: 0,
       mergeWait: null,
-      mines: new Map(),
       text: {
         noParent: "—",
         orchestrator: "Orch",
-        advisor: "Adv",
         tray: "Tray",
         queue: "Queue",
         seat: (i) => `S${i}`,
         free: "Free",
         roped: "Roped",
-        mine: (r) => r,
-        say: (c) => c,
       },
     };
-    const composed = composeRoom(sceneRoom, {
-      frame: 0,
-      night: false,
-      advisorBusy: false,
-      effect: null,
-    });
+    const composed = composeRoom(sceneRoom, { frame: 0, night: false });
     expect(composed.width).toBeGreaterThan(0);
     expect(composed.paths.length).toBeGreaterThan(0);
     expect(composed.hits.length).toBeGreaterThan(0);
 
     const miniRoom: SceneMiniRoom = {
       orchestrator: claude,
-      advisor: claude,
       plan: true,
       needsYou: false,
       desks: [{ agent: claude, state: "coding" }],
@@ -1653,7 +1642,7 @@ describe("Batch 3C headless native views", () => {
     expect(isBaselineStale(COMMIT_B.slice(0, 8), COMMIT_B)).toBe(false);
   });
 
-  test("BoardOfficeOverview and BoardOfficeRoom render scenes, boss confirmation, and advisor details", async () => {
+  test("BoardOfficeOverview and BoardOfficeRoom render scenes and orchestrator details", async () => {
     const app = await open("./test-entries/Batch3CEntry.tsx", { width: 1440, height: 900 });
     await app.press("id:switch-office-overview");
     expect(app.shows("id:board-office-overview")).toBe(true);
@@ -1661,15 +1650,9 @@ describe("Batch 3C headless native views", () => {
 
     await app.press("id:switch-office-room");
     expect(app.shows("id:board-office-room")).toBe(true);
-    expect(app.shows("id:office-boss-rage")).toBe(true);
 
-    await app.press("id:office-boss-rage");
-    expect(app.shows("id:boss-confirm-rage")).toBe(true);
-    await app.press("id:boss-confirm-send");
-    expect(app.shows("id:boss-confirm-rage")).toBe(false);
-
-    await app.press("id:office-hit-advisor");
-    expect(app.accessibility("id:office-hit-advisor")?.selected).toBe(true);
+    await app.press("id:office-hit-orchestrator");
+    expect(app.accessibility("id:office-hit-orchestrator")?.selected).toBe(true);
   });
 
   test("ArchitectureWorkspace navigates the map, its decision layer, history and the module drawer", async () => {

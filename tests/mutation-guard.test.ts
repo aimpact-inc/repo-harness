@@ -703,7 +703,7 @@ describe('safety hook: edit route', () => {
     }
   });
 
-  posixOnly('REPO_HARNESS_SEAT_EDIT_SCOPE enforces none, tmp_only, and invalid values across claude, pi, codex, and antigravity (#3795)', () => {
+  posixOnly('REPO_HARNESS_SEAT_EDIT_SCOPE enforces none and invalid values across claude, pi, codex, and antigravity (#3795)', () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'seat-edit-scope-cross-host-')));
     const [cwd, home, scratchDir] = ['repo', 'home', 'scratch'].map(name => join(root, name)) as [string, string, string];
     try {
@@ -722,7 +722,6 @@ describe('safety hook: edit route', () => {
         env: { HOME: home, ...(scope === undefined ? {} : { REPO_HARNESS_SEAT_EDIT_SCOPE: scope }) },
       });
 
-      const tmpOnlyReason = 'rh hook: the seat edit scope allows only temporary paths outside Git repositories';
       const noneReason = 'rh hook: the seat edit scope forbids file edits';
       const invalidReason = 'rh hook: invalid REPO_HARNESS_SEAT_EDIT_SCOPE';
 
@@ -731,34 +730,19 @@ describe('safety hook: edit route', () => {
           ? { tool_input: { command: `*** Begin Patch\n*** Update File: ${path}\n@@\n-a\n+b\n*** End Patch` } }
           : { permission_mode: 'default', tool_input: { file_path: path } };
 
-        // tmp_only denies repository files and non-tmp paths (even with Claude permission_mode: default), and allows tmpdir scratch files.
-        const deniedRepo = check(host, 'tmp_only', makePayload(repoFile));
-        expect({ host, exitCode: deniedRepo.exitCode, reason: deniedRepo.reason, permission: deniedRepo.permission }).toEqual({
-          host, exitCode: 2, reason: 'seat-edit-scope', permission: { decision: 'deny', reason: tmpOnlyReason },
-        });
-        expect(deniedRepo.stderr).toContain(`[SeatEditScopeGuard] ${tmpOnlyReason}`);
-
-        const deniedOutside = check(host, 'tmp_only', makePayload(OUTSIDE));
-        expect({ host, exitCode: deniedOutside.exitCode, reason: deniedOutside.reason }).toEqual({
-          host, exitCode: 2, reason: 'seat-edit-scope',
-        });
-
-        const allowedTmp = check(host, 'tmp_only', makePayload(scratchFile));
-        expect({ host, exitCode: allowedTmp.exitCode, stderr: allowedTmp.stderr }).toEqual({
-          host, exitCode: 0, stderr: '',
-        });
-
         // none denies even tmpdir scratch files.
         const deniedNone = check(host, 'none', makePayload(scratchFile));
         expect({ host, exitCode: deniedNone.exitCode, reason: deniedNone.reason, permission: deniedNone.permission }).toEqual({
           host, exitCode: 2, reason: 'seat-edit-scope', permission: { decision: 'deny', reason: noneReason },
         });
 
-        // invalid scope fails closed.
-        const deniedInvalid = check(host, 'bogus', makePayload(scratchFile));
-        expect({ host, exitCode: deniedInvalid.exitCode, reason: deniedInvalid.reason, permission: deniedInvalid.permission }).toEqual({
-          host, exitCode: 2, reason: 'seat-edit-scope', permission: { decision: 'deny', reason: invalidReason },
-        });
+        // An invalid scope and the retired tmp_only scope fail closed.
+        for (const scope of ['bogus', 'tmp_only']) {
+          const deniedInvalid = check(host, scope, makePayload(scratchFile));
+          expect({ host, scope, exitCode: deniedInvalid.exitCode, reason: deniedInvalid.reason, permission: deniedInvalid.permission }).toEqual({
+            host, scope, exitCode: 2, reason: 'seat-edit-scope', permission: { decision: 'deny', reason: invalidReason },
+          });
+        }
 
         // workspace allows repo file edits.
         const allowedWorkspace = check(host, 'workspace', makePayload(repoFile));

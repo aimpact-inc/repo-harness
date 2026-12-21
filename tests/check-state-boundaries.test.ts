@@ -653,8 +653,8 @@ describe('state architecture boundary checker', () => {
     expect(run.stdout).toContain('[state-boundaries] failed: 1 violation(s)');
   }, 30_000);
 
-  test('enforces BossCommandSend synchronous critical sections and retired operator-web paths', async () => {
-    const bossAwait = await checkWith((root) => {
+  test('enforces synchronous operator audit lock sections and retired operator-web paths', async () => {
+    const lockAwait = await checkWith((root) => {
       write(
         root,
         'src/effects/operator/write-run.ts',
@@ -667,32 +667,11 @@ describe('state architecture boundary checker', () => {
           '',
         ].join('\n'),
       );
-      write(
-        root,
-        'src/effects/operator/advisor-seat-route.ts',
-        [
-          'declare function advisorBossCooldownSeconds(cmd: string, sent: number[], now: number): number;',
-          'export function advisorBossCommandWriteRoute() {',
-          '  return {',
-          '    decode() {',
-          '      return {',
-          '        execute: async () => {',
-          '          await Promise.resolve();',
-          "          return advisorBossCooldownSeconds('plan', [], 0);",
-          '        },',
-          '      };',
-          '    },',
-          '  };',
-          '}',
-          '',
-        ].join('\n'),
-      );
       mkdirSync(join(root, 'src/operator-web'), { recursive: true });
     });
-    expect(bossAwait.result.violations.map((v) => `${v.code} ${v.file}`)).toEqual(
+    expect(lockAwait.result.violations.map((v) => `${v.code} ${v.file}`)).toEqual(
       expect.arrayContaining([
-        'BOSS_COMMAND_AWAIT_UNDER_LOCK src/effects/operator/write-run.ts',
-        'BOSS_COMMAND_AWAIT_UNDER_LOCK src/effects/operator/advisor-seat-route.ts',
+        'OPERATOR_WRITE_AWAIT_UNDER_LOCK src/effects/operator/write-run.ts',
         'RETIRED_ADAPTER_PATH src/operator-web',
       ]),
     );

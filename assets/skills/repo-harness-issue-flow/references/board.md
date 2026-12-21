@@ -32,7 +32,7 @@ Only the active coordinator posts `issue claim` (seat-only). It claims the coord
 
 ## Seat-only comment kinds
 
-`plan`, `decision`, `scope change`, `unblocked` and `issue claim` belong to the coordinator role. A comment of these kinds from any other agent takes effect only when the coordinator confirms it in its own comment of the same kind. An owner instruction becomes a board rule when the coordinator records it as `decision` or `scope change`. Optional `advisor` proposals (`advisor-plan`, `decision` with `Re: parent`, `hold`) are board inputs until confirmed by the coordinator (`advisor.md`). `handoff` is posted by the current holder (or coordinator on owner instruction).
+`plan`, `decision`, `scope change`, `unblocked` and `issue claim` belong to the coordinator role. A comment of these kinds from any other agent takes effect only when the coordinator confirms it in its own comment of the same kind. An owner instruction becomes a board rule when the coordinator records it as `decision` or `scope change`. `handoff` is posted by the current holder (or coordinator on owner instruction).
 
 ## Topology
 
@@ -67,8 +67,6 @@ Every protocol comment starts with `repo-harness <kind>` followed by `Field: val
 | `unblocked` | PR or issue | Coordinator | Dependency merged; retarget to `main` (merge `main` only on conflict) |
 | `integration status` | PR | Head owner or integrator | Main-merge conflict delta or `rh publication merge` exit result |
 
-Mutating `rh board` commands enforce seat identity (`assertBoardWriteSeat` / `assertBoardPostSeat`; `advisor` with `gh` is limited to `advisor-plan`, `decision`, `hold`, and `release-set-go`, else fails closed with `board_write_seat_refused`).
-
 Board rules:
 1. **Append, do not rewrite.** Post a new comment for each state change; edit only issue bodies (coordinator) or typos in your own comment.
 2. **Route by role.** Address requests with `To: <role>` and answers with `Re: <comment URL>`; reuse your claim's `Agent:` identity.
@@ -81,6 +79,6 @@ Board rules:
 
 ## Waking up
 
-Read relevant threads at turn start, before push/status, after CI, and after any nudge. Local Herdr watchers (`rh board attention --watch`, optional `rh board advisor-timer --watch`) subscribe to `hcEvents` alongside polling deadlines (`remote_only` on `cloud`); never poll in sleep loops.
+Read relevant threads at turn start, before push/status, after CI, and after any nudge. Local Herdr watchers (`rh board attention --watch`) subscribe to `hcEvents` alongside polling deadlines (`remote_only` on `cloud`); never poll in sleep loops.
 
-Optional batch attention rules (`orchestrator.md`, `advisor.md`): `R8` flags same-module bundling opportunities; `R9` flags `>= 2` ready, file-disjoint same-base PRs for sequential direct merge via `rh board merge` (no `batch/*` branch; fails closed on `pr.files === null`); A22 detects stalled seats (`> 5m` unchanged progress fingerprint); findings hitting `renudge_cap` (`3`) escalate once across `orchestrator` <-> `advisor`.
+Optional batch attention rules (`orchestrator.md`): `R8` flags same-module bundling opportunities; `R9` flags `>= 2` ready, file-disjoint same-base PRs for sequential direct merge via `rh board merge` (no `batch/*` branch; fails closed on `pr.files === null`); A22 detects stalled seats (`> 5m` unchanged progress fingerprint); a stalled `orchestrator`, or a finding that it got `3` times, gives one owner notice.

@@ -377,7 +377,7 @@ export function setSeatRuntime(
       advisor_model: null,
       effort: null,
       fleet: [],
-      tools: agySeatTools(seat, current.tools),
+      tools: agySeatTools(seat),
     });
   }
   const model = ranges.seats[seat].models.some(

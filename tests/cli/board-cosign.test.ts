@@ -134,7 +134,7 @@ function fixture({ verdict = 'COSIGNED', combined = false, kind = 'scope_growth'
     url: url.slice(0, -1) + id, body, created_at: '2026-12-20T00:00:00Z', author_association: 'MEMBER', author_login: 'owner', performed_via_github_app: null,
   });
   const pull = { repository: REPOSITORY, repository_id: REPOSITORY_ID, pr: PR, head_sha };
-  const proof = comment(2, 'Joint decision (orchestrator + advisor): Private evidence.');
+  const proof = comment(2, 'Joint decision (orchestrator + gatekeeper): Private evidence.');
   const decision = comment(1, serializeCosignProposal({ head_sha, kind, decision: 'Private decision.', scope: ['src/a.ts'], evidence: [proof.url] }));
   const resolve = () => resolveCosignProposal({ ...pull, decision_url: url, writer: () => true, page: { truncated: false, comments: [decision, proof] } });
   const proposal = resolve();

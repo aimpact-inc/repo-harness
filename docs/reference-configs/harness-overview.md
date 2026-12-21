@@ -37,7 +37,7 @@ rollback in the PR description. A one-time decision goes in the issue.
 
 ## Roles
 
-A seat is a process: the orchestrator, the advisor or a worker. A
+A seat is a process: the orchestrator, a worker or a review seat. A
 sub-agent is an `agents/fleet/` role that runs inside a seat process. A
 claim role (coordinator, writer, head owner, integrator, acceptor) is the
 role that a GitHub claim gives on one issue or PR. The model choice is
@@ -51,7 +51,7 @@ advice, not a gate. Any host can fill a seat.
 | Gap reviewer | Different family from the orchestrator (optional, large batches) | Comments on drafts; no scope decision |
 
 `rh seats argv <seat>` prints the launch argv of the
-orchestrator, advisor and worker seats. `agents/fleet/` holds the sub-agent
+orchestrator, worker and review seats. `agents/fleet/` holds the sub-agent
 roles that a seat may call; the installer projects each role to Claude and
 Codex. For issue-flow, [Review by risk](agentic-development-flow.md#review-by-risk)
 and the acceptor SOP (§1 and §2.2) select the Low skip, one cross-family

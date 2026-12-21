@@ -2,7 +2,7 @@ import { PANE_PREFIX } from '../../terminal/pane-prefix';
 import { isCouncilSeat, isReviewSeat, isWorkerSeat, type LaunchSeatId } from '../seats-settings';
 
 const NON_WORKER_PANE_ROLE: Readonly<Record<string, string>> = {
-  orchestrator: 'orch', advisor: 'adv', council: 'cn', gatekeeper: 'gk', 'gatekeeper-light': 'gkl', reviewer: 'rv',
+  orchestrator: 'orch', council: 'cn', gatekeeper: 'gk', 'gatekeeper-light': 'gkl', reviewer: 'rv',
 };
 const paneRole = (seat: LaunchSeatId): string | undefined => (isWorkerSeat(seat) ? 'w' : NON_WORKER_PANE_ROLE[seat]);
 const PANE_NAME_MAX = 32;
@@ -69,7 +69,7 @@ export interface SeatTabNameInput {
  * - worker seats: `#<issue>` when `--issue` is provided, else `other`
  * - review seats (`gatekeeper`, `reviewer`): fallback `PR#<pr>` when `--pr` is provided, else `review`
  * - council seats: `council`
- * - orchestrator / advisor: `orch`
+ * - orchestrator: `orch`
  */
 export function seatTabName(seat: LaunchSeatId, item: SeatTabNameInput = {}): string {
   if (item.issue !== undefined && !POSITIVE.test(item.issue)) throw new SeatPaneNameError('Tab name: the issue must be a positive decimal integer.');

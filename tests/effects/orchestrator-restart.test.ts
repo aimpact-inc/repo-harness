@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -15,7 +14,6 @@ import { missingHandoffSections, seatHandoffPath, seatHandoffTemplate, seatReset
 import { DEFAULT_SEATS_CONFIG } from '../../src/core/board/seats-settings';
 import { openAskQuestion } from '../../src/effects/board/attention-inbox/ask-question';
 import { mailboxClientRequestAsync } from '../../src/effects/board/mailbox-client';
-import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
 import { startMailboxService } from '../../src/effects/board/mailbox-service';
 import { MailboxStore } from '../../src/effects/board/mailbox-store';
 import { confirmOrchestratorInput, recordOrchestratorSubmit } from '../../src/effects/board/seats-dispatch/orchestrator-input';
@@ -66,7 +64,7 @@ describe('orchestrator restart decision', () => {
     ['host_unknown', { binding: { host: null } }],
     ['host_codex', { binding: { host: 'codex' }, session: { host: 'codex' } }],
     ['terminal_mismatch', { binding: { hc_address: 't6' } }],
-    ['terminal_mismatch', { terminal: { seat: 'advisor' } }],
+    ['terminal_mismatch', { terminal: { seat: 'worker' } }],
     ['terminal_mismatch', { terminal: { repository_id: '77' } }],
     ['terminal_mismatch', { terminal: { live: false } }],
     ['turn_running', { terminal: { status: 'working' } }],
@@ -80,7 +78,6 @@ describe('orchestrator restart decision', () => {
     ['session_mismatch', { session: { session_id: 'older' } }],
     ['session_mismatch', { session: { host: 'pi' } }],
     ['transcript_size_unknown', { session: { transcript_bytes: null } }],
-    ['request_released', { request: { state: 'released' } }],
     ['reset_running', { request: { state: 'running' } }],
     ['reset_outcome_unknown', { request: { state: 'attempted' } }],
     ['turn_end_unconfirmed', { terminal: { status_ms: REQUESTED } }],
@@ -623,18 +620,4 @@ describe('orchestrator restart of the Supervisor', () => {
     expect(await restart.check(repositoryId)).toEqual({ status: 'held', reason: 'supervisor_stopping' });
   });
 
-  test('a peer reset or release of a mailbox orchestrator is refused before it claims the request or sends a message', () => {
-    const fixture = seat('claude', 32 * MIB);
-    fixture.stopRequest(own);
-    const { databasePath } = mailboxServicePaths(fixture.env);
-    mkdirSync(dirname(databasePath), { recursive: true });
-    writeFileSync(databasePath, '');
-    for (const args of [[fixture.handoff, '0'.repeat(64)], ['orchestrator', '--no-reset']]) {
-      const run = spawnSync(process.execPath, [join(SOURCE, 'cli/index.ts'), 'seats', 'reset', ...args],
-        { env: { ...fixture.env, HC_TERMINAL_ID: 't9', REPO_HARNESS_SEAT: 'advisor', REPO_HARNESS_SEAT_REPOSITORY: fixture.identity.repository }, encoding: 'utf8' });
-      expect(JSON.parse(run.stderr)).toMatchObject({ ok: false, error: 'requester_held', outcome: 'nothing_sent' });
-    }
-    expect(fixture.keys()).toEqual([]);
-    expect(readdirSync(dirname(fixture.handoff)).filter(name => name.startsWith('claim-') || name === 'reset-log.jsonl')).toEqual([]);
-  });
 });

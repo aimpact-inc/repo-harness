@@ -16,12 +16,11 @@ export type BoardSeatTerminal = Extract<BoardTerminalV1, { readonly seat_status:
 export const ISSUE_FLOW_WORKER_LIMIT = 8;
 /** Total live worker seats per parent: twice the busy target so waiting (`done`/`idle`) workers can coexist up to 16. */
 export const ISSUE_FLOW_LIVE_WORKER_LIMIT = ISSUE_FLOW_WORKER_LIMIT * 2;
-export const STAGE_SEATS: readonly string[] = ['orchestrator', 'advisor'];
 export const REVIEW_SEATS = new Set<string>(SEAT_IDS.filter(isReviewSeat));
 /** Worker and review task seats monitored for quota reset recovery (A23). */
 export const isTaskSeat = (seat: string): boolean => isWorkerSeat(seat) || REVIEW_SEATS.has(seat);
-/** Every seat observed by A22 liveness monitoring, including `orchestrator` and `advisor` (#3796). */
-export const isA22ObservedSeat = (seat: string): boolean => isTaskSeat(seat) || STAGE_SEATS.includes(seat);
+/** Every seat observed by A22 liveness monitoring, including `orchestrator` (#3796). */
+export const isA22ObservedSeat = (seat: string): boolean => isTaskSeat(seat) || seat === 'orchestrator';
 
 /** The desk states in legend order; `unknown` is a seat with no issue and no pull request. `deskState` holds the rule order. */
 export const DESK_STATES = ['blocked', 'error', 'ci_failed', 'ci_pending', 'acceptance_queue', 'no_claim_status', 'coding', 'done', 'idle', 'unknown'] as const;
@@ -34,6 +33,16 @@ export type HcStatusClass = typeof HC_STATUS_WORDS[number] | 'unreported' | 'oth
 export function hcStatusClass(status: string | null): HcStatusClass {
   if (status === null) return 'unreported';
   return (HC_STATUS_WORDS as readonly string[]).includes(status) ? status as HcStatusClass : 'other';
+}
+
+/** `over` is an allow list, so a missing or new status word never reads as a finished turn. */
+const SEAT_TURN: Readonly<Record<HcStatusClass, 'over' | 'running' | 'unknown'>> = {
+  idle: 'over', done: 'over', working: 'running', blocked: 'running', error: 'unknown', unreported: 'unknown', other: 'unknown',
+};
+
+/** The turn of a seat as its hc status word proves it. */
+export function seatTurnState(status: string | null): 'over' | 'running' | 'unknown' {
+  return SEAT_TURN[hcStatusClass(status)];
 }
 
 /** True when a live worker's hc status uses a busy writer slot: every status except `done` and `idle` (missing or unknown counts as busy). */
@@ -98,7 +107,7 @@ export function liveSeats(terminals: readonly BoardTerminalV1[]): readonly Board
 }
 
 /** Each live seat outside the stage has a desk. */
-export const hasDesk = (seat: BoardSeatTerminal): boolean => !STAGE_SEATS.includes(seat.seat);
+export const hasDesk = (seat: BoardSeatTerminal): boolean => seat.seat !== 'orchestrator';
 
 export function seatItem(board: BoardV1, terminal: BoardSeatTerminal): BoardItemV1 | null {
   return board.items.find(item => item.number === terminal.issue)

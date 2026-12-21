@@ -329,37 +329,18 @@ describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () =>
     }
   }));
 
-  test('Antigravity seat edit scopes restrict both file tools to allowed paths', () => withAntigravityFixture(f => {
+  test('Antigravity seat edit scopes forbid both file tools or keep the workspace rules', () => withAntigravityFixture(f => {
     const scratch = join(f.root, 'note.md');
-    const scratchLink = join(f.root, 'note-link');
-    const repoLink = join(f.root, 'repo-link');
-    const outsideLink = join(f.root, 'outside-link');
-    const worktree = join(f.root, 'worktree');
-    const bare = join(f.root, 'bare.git');
-    const repoFileLink = join(f.repo, 'scratch-link');
     initGitRepo(f.repo);
-    const added = spawnSync('git', ['-C', f.repo, 'worktree', 'add', '--detach', worktree], { encoding: 'utf8' });
-    expect(added.status, added.stderr).toBe(0);
-    const bareInit = spawnSync('git', ['init', '--bare', bare], { encoding: 'utf8' });
-    expect(bareInit.status, bareInit.stderr).toBe(0);
     writeFileSync(scratch, 'scratch');
-    symlinkSync(scratch, scratchLink);
-    symlinkSync(scratch, repoFileLink);
-    symlinkSync(f.repo, repoLink);
-    symlinkSync('/etc', outsideLink);
     const run = (name: string, Path: string, scope: string) => f.run('PreToolUse', 'edit', {
       cwd: f.cwd, toolCall: { name, args: { Path } },
     }, [`REPO_HARNESS_SEAT_EDIT_SCOPE=${scope}`]);
     for (const name of ['write_file', 'edit_file']) {
       expectAntigravityDeny(run(name, scratch, 'none'), 'rh hook: the seat edit scope forbids file edits');
-      const allowed = run(name, scratchLink, 'tmp_only');
-      expect([allowed.status, allowed.stdout, allowed.stderr]).toEqual([0, '', '']);
     }
-    const refused = [join(repoLink, 'new/note.md'), repoFileLink, join(worktree, 'note.md'), join(bare, 'config'), join(outsideLink, 'new/note.md')];
-    for (const Path of refused) {
-      expectAntigravityDeny(run('write_file', Path, 'tmp_only'), 'rh hook: the seat edit scope allows only temporary paths outside Git repositories');
-    }
-    expectAntigravityDeny(run('write_file', scratch, 'unknown'), 'rh hook: invalid REPO_HARNESS_SEAT_EDIT_SCOPE');
+    // `tmp_only` is the scope of a retired advisor terminal: it fails closed like each unknown value.
+    for (const scope of ['tmp_only', 'unknown']) expectAntigravityDeny(run('write_file', scratch, scope), 'rh hook: invalid REPO_HARNESS_SEAT_EDIT_SCOPE');
     const workspace = run('write_file', join(f.repo, 'tracked.txt'), 'workspace');
     expect([workspace.status, workspace.stdout, workspace.stderr]).toEqual([0, '', '']);
     expectAntigravityDeny(run('write_file', '/etc/hosts', 'workspace'), GUARD_DENIAL);
@@ -389,17 +370,17 @@ describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () =>
     );
     expectAntigravityDeny(run('invoke_subagent', { TypeName: 'research' }, 'REPO_HARNESS_SEAT='), denial);
     for (const tools of [[], ['REPO_HARNESS_SEAT_TOOLS='], ['REPO_HARNESS_SEAT_TOOLS=read,schedule,opaque-invalid'], ['REPO_HARNESS_SEAT_TOOLS=read,shell'], ['REPO_HARNESS_SEAT_TOOLS=read,schedule']]) {
-      expectAntigravityDeny(run('schedule', {}, 'REPO_HARNESS_SEAT=advisor', ...tools), denial);
+      expectAntigravityDeny(run('schedule', {}, 'REPO_HARNESS_SEAT=orchestrator', ...tools), denial);
     }
     for (const args of [{ TypeName: 'self' }, { TypeName: 'browser' }, { TypeName: 'research', Workspace: 'branch' }, { TypeName: 'research', Workspace: 'share' }]) {
-      expectAntigravityDeny(run('invoke_subagent', args, 'REPO_HARNESS_SEAT=advisor'), denial);
+      expectAntigravityDeny(run('invoke_subagent', args, 'REPO_HARNESS_SEAT=orchestrator'), denial);
     }
     expectAntigravityDeny(run('invoke_subagent', { TypeName: 'research' }, 'REPO_HARNESS_SEAT=worker-light'), denial);
     for (const allowed of [
       run('run_workflow', {}),
       run('send_message', {}),
       run('schedule', {}),
-      run('invoke_subagent', { TypeName: 'research' }, 'REPO_HARNESS_SEAT=advisor'),
+      run('invoke_subagent', { TypeName: 'research' }, 'REPO_HARNESS_SEAT=orchestrator'),
       run('invoke_subagent', { TypeName: 'research', Workspace: 'inherit' }, 'REPO_HARNESS_SEAT=orchestrator'),
       run('invoke_subagent', { TypeName: 'research', Workspace: 'inherit' }, 'REPO_HARNESS_SEAT=worker-deep'),
     ]) {

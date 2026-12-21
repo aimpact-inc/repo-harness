@@ -442,41 +442,10 @@ function parseSendResult(result: Record<string, unknown>): HcSendResult {
   return { started: result.started, turn: result.turn as number };
 }
 
-function sendToOwnedTerminal(target: string, text: string, options: HerdrCoreOptions): HcSendResult {
-  return parseSendResult(hc('send', ['--', target, text], options));
-}
-
 /** `hc send`: paste text into a repo-harness terminal and press Enter. hc refuses a blocked program (exit 9). */
 export function hcSend(terminalAddress: string, text: string, options: HerdrCoreOptions = {}): HcSendResult {
   const target = hcGet(terminalAddress, options).address;
-  return sendToOwnedTerminal(target, text, options);
-}
-
-export type HcSendOwnedOutcome =
-  | { readonly phase: 'sent'; readonly result: HcSendResult }
-  | { readonly phase: 'verify_failed'; readonly error: HerdrCoreError }
-  | { readonly phase: 'send_failed'; readonly error: HerdrCoreError };
-
-/** Verify ownership with `verifyOptions` before sending with `sendOptions`, distinguishing pre-send vs send failures. */
-export function hcSendOwned(
-  terminalAddress: string,
-  text: string,
-  verifyOptions: HerdrCoreOptions,
-  sendOptions: HerdrCoreOptions,
-): HcSendOwnedOutcome {
-  let target: string;
-  try {
-    target = hcGet(terminalAddress, verifyOptions).address;
-  } catch (error) {
-    if (error instanceof HerdrCoreError) return { phase: 'verify_failed', error };
-    throw error;
-  }
-  try {
-    return { phase: 'sent', result: sendToOwnedTerminal(target, text, sendOptions) };
-  } catch (error) {
-    if (error instanceof HerdrCoreError) return { phase: 'send_failed', error };
-    throw error;
-  }
+  return parseSendResult(hc('send', ['--', target, text], options));
 }
 
 /**

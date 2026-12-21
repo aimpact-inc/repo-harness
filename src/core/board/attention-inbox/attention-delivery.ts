@@ -3,10 +3,10 @@ import type { BoardHostPortsV1, BoardV1 } from '../board-contract';
 import { isReviewSeat, isWorkerSeat } from '../seats-settings';
 
 /**
- * The delivery plan of the resident attention watcher (#1509). It is a pure
- * function of one board, its attention result and the advisor wakes of the
- * last 24 hours. The watcher is a program, not a seat: it sends findings to
- * the seat terminals and never decides for them.
+ * The delivery plan of the resident attention watcher. It is a pure function
+ * of one board, its attention result and the owner notices that the repository
+ * got before. The watcher is a program, not a seat: it sends findings to the
+ * orchestrator or the owner and never decides for them.
  */
 const MINUTE = 60_000;
 /** The window while a worker or review seat terminal is live. */
@@ -17,9 +17,9 @@ export const WINDOW_WITHOUT_WORKERS_MS = 60 * MINUTE;
 export const RENUDGE_INTERVAL_MS = 30 * MINUTE;
 /** Maximum total sends (initial send plus re-reminders) per persistent P0/P1 finding per terminal slot. */
 export const MAX_SENDS_PER_FINDING = 3;
-/** The advisor seat wakes at most once per window, and at most this many times in a rolling 24 hours. */
-export const ADVISOR_WAKES_PER_DAY = 8;
-export const ADVISOR_CAP_SPAN_MS = 24 * 60 * MINUTE;
+/** The owner gets at most this many attention notices of one repository in a rolling 24 hours. */
+export const OWNER_NOTICES_PER_DAY = 8;
+export const OWNER_NOTICE_SPAN_MS = 24 * 60 * MINUTE;
 
 /** `now`: idle or done. `after_wait`: blocked, so `hc wait` first. `window_end`: working, error or no status. */
 export type AttentionDeliveryTiming = 'now' | 'after_wait' | 'window_end';
@@ -59,16 +59,34 @@ export type AttentionSentEntryV1 = { readonly count: number; readonly last_sent_
 export type AttentionSentV1 = ReadonlyMap<string, ReadonlyMap<string, AttentionSentEntryV1>>;
 
 export const attentionSentSlot = (route: BoardAttentionRoute, terminal: string): string => `${route} ${terminal}`;
+/** The owner has no terminal. This slot holds the open findings that an owner notice carried. */
+export const OWNER_SENT_SLOT = attentionSentSlot('owner', '');
 
-/** A route with findings that gets no send in this window, and why: the advisor daily cap, the renudge cap, no live seat terminal, or the board's execution reason. */
+/** A route with findings that gets no send in this window, and why: the owner daily cap, the renudge cap, no live seat terminal, or the board's execution reason. */
 export interface AttentionSkipV1 {
   readonly route: BoardAttentionRoute;
   readonly reason: string;
 }
 
+/** The attention notices that the owner got for one repository, over all of its parents. */
+export interface OwnerNoticeHistoryV1 {
+  /** Notices in the last `OWNER_NOTICE_SPAN_MS`. */
+  readonly last_day: number;
+  /** The finding keys of every notice. An owner A22 key holds the turn, so it names one stuck episode. */
+  readonly keys: ReadonlySet<string>;
+}
+
+/** One message to the owner channel for the findings that the orchestrator cannot or does not handle. */
+export interface OwnerNoticeV1 {
+  readonly findings: readonly BoardFinding[];
+  readonly keys: readonly string[];
+  readonly text: string;
+}
+
 export interface AttentionDeliveryPlanV1 {
   readonly window_ms: number;
   readonly deliveries: readonly AttentionDeliveryV1[];
+  readonly owner_notice: OwnerNoticeV1 | null;
   readonly skipped: readonly AttentionSkipV1[];
 }
 
@@ -114,6 +132,12 @@ export function deliveryTiming(status: string | null): AttentionDeliveryTiming {
   return 'window_end';
 }
 
+function findingLines(findings: readonly BoardFinding[]): string {
+  const rank = (finding: BoardFinding): number => BOARD_PRIORITY_ORDER.indexOf(finding.priority);
+  return [...findings].sort((left, right) => rank(left) - rank(right))
+    .map(finding => `${finding.priority} ${finding.rule}: ${finding.message}`).join('; ');
+}
+
 /**
  * One line: `hc send` pastes the text and presses Enter once. Each entry
  * reads `<priority> <rule>: <message>`, highest priority first; entries of one
@@ -121,39 +145,14 @@ export function deliveryTiming(status: string | null): AttentionDeliveryTiming {
  * priority of the entry, so the skill text needs no copy of the rule table.
  */
 function deliveryText(parent: number, findings: readonly BoardFinding[]): string {
-  const rank = (finding: BoardFinding): number => BOARD_PRIORITY_ORDER.indexOf(finding.priority);
-  const ordered = [...findings].sort((left, right) => rank(left) - rank(right));
-  return `[rh-attention] #${parent} ${ordered.map(finding => `${finding.priority} ${finding.rule}: ${finding.message}`).join('; ')}`;
+  return `[rh-attention] #${parent} ${findingLines(findings)}`;
 }
-
-export const RENUDGE_CAP_ESCALATION_PREFIX = 'renudge_cap_escalated:';
-
-/** One-shot escalation key recorded on the opposite stage seat once a finding hits `renudge_cap`. */
-export function attentionEscalationKey(findingKey: string): string {
-  return `${RENUDGE_CAP_ESCALATION_PREFIX}${findingKey}`;
-}
-
-/** Underlying finding key for both normal and escalated entries so retention prunes both when the finding clears. */
-export function attentionBaseFindingKey(key: string): string {
-  return key.startsWith(RENUDGE_CAP_ESCALATION_PREFIX) ? key.slice(RENUDGE_CAP_ESCALATION_PREFIX.length) : key;
-}
-
-const OPPOSITE_ROUTE: Readonly<Record<BoardAttentionRoute, BoardAttentionRoute>> = {
-  orchestrator: 'advisor',
-  advisor: 'orchestrator',
-};
 
 const AUTOPILOT_RENUDGE_RULES: ReadonlySet<BoardRuleId> = new Set(['A11', 'A14', 'A18', 'A20']);
-const AUTOPILOT_CAP_EXEMPT_ADVISOR_RULES: ReadonlySet<BoardRuleId> = new Set(['R8', 'R9']);
 
 function isRenudgeEligible(finding: BoardFinding, autopilotActive: boolean): boolean {
   return finding.priority === 'P0' || finding.priority === 'P1'
     || (autopilotActive && AUTOPILOT_RENUDGE_RULES.has(finding.rule));
-}
-
-function isAdvisorDailyCapExempt(finding: BoardFinding, autopilotActive: boolean): boolean {
-  return finding.priority === 'P0' || finding.priority === 'P1'
-    || (autopilotActive && AUTOPILOT_CAP_EXEMPT_ADVISOR_RULES.has(finding.rule));
 }
 
 function isDeliveryEligible(finding: BoardFinding, entry: AttentionSentEntryV1 | undefined, nowMs: number, autopilotActive: boolean): boolean {
@@ -165,149 +164,83 @@ function isFindingCappedAndDue(finding: BoardFinding, entry: AttentionSentEntryV
   return isRenudgeEligible(finding, autopilotActive) && entry !== undefined && entry.count >= MAX_SENDS_PER_FINDING && nowMs - entry.last_sent_ms >= RENUDGE_INTERVAL_MS;
 }
 
-function hasBeenEscalated(sent: AttentionSentV1, findingKey: string): boolean {
-  const escKey = attentionEscalationKey(findingKey);
-  for (const entries of sent.values()) {
-    if (entries.has(escKey)) return true;
-  }
-  return false;
-}
-
-function escalationDeliveryText(parent: number, fromRoute: BoardAttentionRoute, findings: readonly BoardFinding[]): string {
-  const rank = (finding: BoardFinding): number => BOARD_PRIORITY_ORDER.indexOf(finding.priority);
-  const ordered = [...findings].sort((left, right) => rank(left) - rank(right));
-  const detail = ordered.map(finding => `${finding.priority} ${finding.rule}: ${finding.message}`).join('; ');
-  return `[rh-attention] P1 renudge-cap-escalated #${parent} (${fromRoute} hit ${MAX_SENDS_PER_FINDING} sends): ${detail}`;
+/**
+ * The findings for the owner: a stalled orchestrator, and a finding that a live orchestrator got `MAX_SENDS_PER_FINDING`
+ * times and that is still open. An open stall covers the second kind, so one stuck orchestrator gives one notice.
+ */
+function planOwnerNotice(
+  board: BoardV1,
+  attention: BoardAttentionV1,
+  history: OwnerNoticeHistoryV1,
+  sent: AttentionSentV1,
+  nowMs: number,
+): { readonly notice: OwnerNoticeV1 | null; readonly capped: boolean } {
+  const carried = sent.get(OWNER_SENT_SLOT);
+  const stalled = attention.findings.filter(finding => finding.route === 'owner');
+  const slots = liveSeatTerminals(board, 'orchestrator').map(terminal => sent.get(attentionSentSlot('orchestrator', terminal.address)));
+  const candidates = stalled.length > 0
+    ? stalled.filter(finding => !history.keys.has(attentionFindingKey(finding)))
+    : attention.findings.filter(finding => slots.some(slot => isFindingCappedAndDue(finding, slot?.get(attentionFindingKey(finding)), nowMs, board.autopilot !== undefined)));
+  const findings = candidates.filter(finding => carried?.has(attentionFindingKey(finding)) !== true);
+  if (findings.length === 0) return { notice: null, capped: false };
+  if (history.last_day >= OWNER_NOTICES_PER_DAY) return { notice: null, capped: true };
+  const reason = stalled.length > 0 ? 'orchestrator-stalled' : `orchestrator-unresponsive after ${MAX_SENDS_PER_FINDING} notices`;
+  return {
+    notice: {
+      findings,
+      keys: findings.map(attentionFindingKey),
+      text: `[rh-attention] ${reason} (${board.repository} #${attention.parent}): ${findingLines(findings)}`,
+    },
+    capped: false,
+  };
 }
 
 /**
- * One message per live seat terminal of each route that has eligible findings.
- * P2 and P3 findings send once per terminal slot (except A11/A14/A18/A20 while
- * auto-pilot is active); renudge-eligible findings re-remind up to
- * `MAX_SENDS_PER_FINDING` after `RENUDGE_INTERVAL_MS`. When a finding hits
- * `renudge_cap` on a live stage seat and has not already escalated, it
- * escalates once to the opposite stage seat (`orchestrator` <-> `advisor`)
- * with `[rh-attention] P1 renudge-cap-escalated` (never oscillating back).
- * P0/P1 findings on `advisor` and auto-pilot `R8`/`R9` wakes bypass
- * `ADVISOR_WAKES_PER_DAY`.
+ * One message per live orchestrator terminal that has eligible findings, and
+ * at most one owner notice. P2 and P3 findings send once per terminal slot
+ * (except A11/A14/A18/A20 while auto-pilot is active); renudge-eligible
+ * findings re-remind up to `MAX_SENDS_PER_FINDING` after
+ * `RENUDGE_INTERVAL_MS`.
  */
 export function planAttentionDeliveries(
   board: BoardV1,
   attention: BoardAttentionV1,
-  advisorWakesLastDay: number,
+  history: OwnerNoticeHistoryV1 = { last_day: 0, keys: new Set() },
   sent: AttentionSentV1 = new Map(),
   nowMs: number = Date.parse(board.observed_at),
 ): AttentionDeliveryPlanV1 {
+  const route = 'orchestrator';
   const deliveries: AttentionDeliveryV1[] = [];
   const skipped: AttentionSkipV1[] = [];
   const autopilotActive = board.autopilot !== undefined;
-  const advisorCapped = advisorWakesLastDay >= ADVISOR_WAKES_PER_DAY;
+  const owner = planOwnerNotice(board, attention, history, sent, nowMs);
+  if (owner.capped) skipped.push({ route: 'owner', reason: 'owner_daily_cap' });
+  const findings = attention.findings.filter(finding => finding.route === route);
+  const terminals = liveSeatTerminals(board, route);
 
-  for (const route of ['orchestrator', 'advisor'] as const) {
-    const findings = attention.findings.filter(finding => finding.route === route);
-    if (findings.length === 0) continue;
-    const terminals = liveSeatTerminals(board, route);
-    const pendingRaw = terminals.map((terminal) => {
-      const slotSent = sent.get(attentionSentSlot(route, terminal.address));
-      return {
-        terminal,
-        findings: findings.filter(finding => isDeliveryEligible(finding, slotSent?.get(attentionFindingKey(finding)), nowMs, autopilotActive)),
-      };
-    }).filter(entry => entry.findings.length > 0);
-
-    let pending = pendingRaw;
-    let suppressedByAdvisorCap = false;
-    if (route === 'advisor' && advisorCapped) {
-      const filtered = pendingRaw.map(entry => ({
-        terminal: entry.terminal,
-        findings: entry.findings.filter(finding => isAdvisorDailyCapExempt(finding, autopilotActive)),
-      }));
-      suppressedByAdvisorCap = filtered.some((entry, index) => entry.findings.length < pendingRaw[index]!.findings.length);
-      pending = filtered.filter(entry => entry.findings.length > 0);
-    }
-
-    const eligibleKeys = new Set(pendingRaw.flatMap(entry => entry.findings.map(attentionFindingKey)));
-    const toEscalate: BoardFinding[] = [];
-    const seenEscalate = new Set<string>();
-    let hasAlreadyEscalatedCapped = false;
-    if (board.execution.status === 'observed' && terminals.length > 0) {
-      for (const finding of findings) {
-        const key = attentionFindingKey(finding);
-        if (eligibleKeys.has(key) || seenEscalate.has(key)) continue;
-        const cappedHere = terminals.some((terminal) => {
-          const slotSent = sent.get(attentionSentSlot(route, terminal.address));
-          return isFindingCappedAndDue(finding, slotSent?.get(key), nowMs, autopilotActive);
-        });
-        if (!cappedHere) continue;
-        if (hasBeenEscalated(sent, key)) {
-          hasAlreadyEscalatedCapped = true;
-        } else {
-          seenEscalate.add(key);
-          toEscalate.push(finding);
-        }
-      }
-    }
-
-    let escalated = false;
-    if (toEscalate.length > 0) {
-      const oppositeRoute = OPPOSITE_ROUTE[route];
-      const oppositeTerminals = liveSeatTerminals(board, oppositeRoute);
-      if (oppositeTerminals.length > 0) {
-        const text = escalationDeliveryText(attention.parent, route, toEscalate);
-        const keys = toEscalate.map(finding => attentionEscalationKey(attentionFindingKey(finding)));
-        for (const terminal of oppositeTerminals) {
-          deliveries.push({
-            route: oppositeRoute,
-            terminal: terminal.address,
-            timing: deliveryTiming(terminal.status),
-            rules: ['renudge-cap-escalated'],
-            keys,
-            text,
-          });
-        }
-        escalated = true;
-      }
-    }
-
-    if (terminals.length === 0) {
-      const routePrefix = attentionSentSlot(route, '');
-      const slots = [...sent.keys()].filter(slot => slot.startsWith(routePrefix));
-      const freshFindings = findings.filter((finding) => {
-        const key = attentionFindingKey(finding);
-        const entries = slots.map(slot => sent.get(slot)?.get(key)).filter((entry): entry is AttentionSentEntryV1 => entry !== undefined);
-        return entries.length === 0 || entries.some(entry => isDeliveryEligible(finding, entry, nowMs, autopilotActive));
-      });
-      if (freshFindings.length === 0) continue;
-      if (route === 'advisor' && advisorCapped) {
-        const exemptFresh = freshFindings.filter(finding => isAdvisorDailyCapExempt(finding, autopilotActive));
-        if (exemptFresh.length === 0) {
-          skipped.push({ route, reason: 'advisor_daily_cap' });
-          continue;
-        }
-      }
-      if (board.execution.status === 'unavailable') {
-        skipped.push({ route, reason: board.execution.reason });
-      } else {
-        skipped.push({ route, reason: 'no_seat_terminal' });
-      }
-      continue;
-    }
-
-    if (suppressedByAdvisorCap) skipped.push({ route, reason: 'advisor_daily_cap' });
-    if (pending.length === 0) {
-      if (!escalated && !suppressedByAdvisorCap && (toEscalate.length > 0 || hasAlreadyEscalatedCapped)) {
-        skipped.push({ route, reason: 'renudge_cap' });
-      }
-      continue;
-    }
-    for (const entry of pending) {
-      deliveries.push({
-        route, terminal: entry.terminal.address, timing: deliveryTiming(entry.terminal.status),
-        rules: entry.findings.map(finding => finding.rule), keys: entry.findings.map(attentionFindingKey), text: deliveryText(attention.parent, entry.findings),
-      });
-    }
+  if (terminals.length === 0) {
+    const slots = [...sent.keys()].filter(slot => slot.startsWith(attentionSentSlot(route, '')));
+    const fresh = findings.some((finding) => {
+      const key = attentionFindingKey(finding);
+      const entries = slots.map(slot => sent.get(slot)?.get(key)).filter((entry): entry is AttentionSentEntryV1 => entry !== undefined);
+      return entries.length === 0 || entries.some(entry => isDeliveryEligible(finding, entry, nowMs, autopilotActive));
+    });
+    if (fresh) skipped.push({ route, reason: board.execution.status === 'unavailable' ? board.execution.reason : 'no_seat_terminal' });
   }
-  return { window_ms: attentionWindowMs(board), deliveries, skipped };
+  for (const terminal of terminals) {
+    const slot = sent.get(attentionSentSlot(route, terminal.address));
+    const eligible = findings.filter(finding => isDeliveryEligible(finding, slot?.get(attentionFindingKey(finding)), nowMs, autopilotActive));
+    if (eligible.length === 0) continue;
+    deliveries.push({
+      route, terminal: terminal.address, timing: deliveryTiming(terminal.status),
+      rules: eligible.map(finding => finding.rule), keys: eligible.map(attentionFindingKey), text: deliveryText(attention.parent, eligible),
+    });
+  }
+  if (deliveries.length === 0 && owner.notice === null && terminals.some(terminal => findings.some(finding =>
+    isFindingCappedAndDue(finding, sent.get(attentionSentSlot(route, terminal.address))?.get(attentionFindingKey(finding)), nowMs, autopilotActive)))) {
+    skipped.push({ route, reason: 'renudge_cap' });
+  }
+  return { window_ms: attentionWindowMs(board), deliveries, owner_notice: owner.notice, skipped };
 }
 
 /** One attention watcher terminal, as the host reads it from its labels. */
@@ -335,8 +268,8 @@ export interface AttentionHostPortsV1 {
   /** Start argv in a new watcher terminal of one repository id and parent that outlives the caller. */
   readonly startWatcher: (scope: { readonly repository: number; readonly parent: number }, cwd: string, argv: readonly [string, ...string[]]) =>
     { readonly status: 'started'; readonly address: string } | AttentionHostFailureV1;
-  /** `route` is the route that the notice was planned for. The port checks it against the seat at `terminal`; it never derives it from that seat. */
-  readonly send: (terminal: string, text: string, route: BoardAttentionRoute) => { readonly status: 'sent' } | AttentionHostFailureV1;
+  /** Send an orchestrator notice. The port checks that the orchestrator holds `terminal`. */
+  readonly send: (terminal: string, text: string) => { readonly status: 'sent' } | AttentionHostFailureV1;
   /** A seat terminal now. `ended`: its program ended. `state`: its status word; null when it never reported one. */
   readonly state: (terminal: string) => { readonly status: 'observed'; readonly ended: boolean; readonly state: string | null } | AttentionHostFailureV1;
   /** Wait at most `seconds` until the terminal stops working. `ended`: its program ended. `state`: its status word when the wait ended. */
@@ -344,36 +277,4 @@ export interface AttentionHostPortsV1 {
     { readonly status: 'observed'; readonly ended: boolean; readonly reason: string; readonly state: string | null } | AttentionHostFailureV1;
   /** Optional live seat terminal lookup for this repository (`hc ls` + `hc get`), used when board collection fails repeatedly (#3796). */
   readonly seatTerminals?: BoardHostPortsV1['seatTerminals'];
-}
-
-/** One repository advisor timer terminal, as the host reads it from its labels (#3762). */
-export interface AdvisorTimerTerminalV1 {
-  readonly address: string;
-  readonly state: 'live' | 'finished';
-  /** The raw `repo-harness.repository` label value; null when the label is absent. */
-  readonly repository: string | null;
-}
-
-export type AdvisorTimerSendResultV1 =
-  | { readonly status: 'sent' }
-  | { readonly status: 'unknown'; readonly reason: string; readonly detail: string }
-  | AttentionHostFailureV1;
-
-/**
- * The terminal host calls of the repository advisor timer (`rh board advisor-timer`), as a core contract.
- * Only the composition root (`src/cli/index.ts`) passes its hc implementation in.
- */
-export interface AdvisorTimerHostPortsV1 {
-  /** The terminal that runs this process; `not_advisor_timer` when it does not carry the advisor-timer service label. */
-  readonly ownTerminal: () => ({ readonly status: 'observed' } & AdvisorTimerTerminalV1) | AttentionHostFailureV1;
-  /** Advisor timer terminals, finished ones too; with `repository`, only those of that repository id. Reason `hc_missing`: no hc on PATH. */
-  readonly timers: (repository?: number) =>
-    { readonly status: 'observed'; readonly timers: readonly AdvisorTimerTerminalV1[] } | AttentionHostFailureV1;
-  /** Repository id strings of live orchestrator seat terminals on this core (read-only). */
-  readonly liveOrchestratorRepositories: () =>
-    { readonly status: 'observed'; readonly repositories: readonly string[] } | AttentionHostFailureV1;
-  /** Start argv in a new advisor-timer terminal of one repository id that outlives the caller. */
-  readonly startTimer: (repository: number, cwd: string, argv: readonly [string, ...string[]]) =>
-    { readonly status: 'started'; readonly address: string } | AttentionHostFailureV1;
-  readonly send: (terminal: string, text: string) => AdvisorTimerSendResultV1;
 }

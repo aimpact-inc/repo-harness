@@ -1,9 +1,8 @@
-import type { AdvisorBossCommand } from '@rh/core/board/seats-dispatch/advisor-boss-commands';
 import type { BoardAcceptanceMergeV1 } from '@rh/core/board/board-contract';
 import type { DeskState } from '@rh/core/board/seats-dispatch/desk';
 import {
   agentBody, agentPalette, agentTagColor, BOSS, BOSS_PALETTE, CHAIR, CHAIR_PALETTE, glyph, PX_COLORS, SHADE_DARK, textWidth,
-  type BossPose, type FrontPose, type Outfit, type Pose, type PxColor, type PxMap, type SceneAgent, type Sprite, type SpritePalette,
+  type FrontPose, type Outfit, type Pose, type PxColor, type PxMap, type SceneAgent, type Sprite, type SpritePalette,
 } from './office-sprites';
 
 /**
@@ -239,10 +238,9 @@ interface DeskCell {
   readonly seed?: number;
   readonly typing?: boolean;
   readonly mug?: boolean;
-  readonly act?: 'sip' | 'panic' | 'cheer';
+  readonly act?: 'sip' | 'panic';
   readonly slump?: boolean;
   readonly dx?: number;
-  readonly bob?: number;
 }
 
 export function deskCell(fb: FrameBuffer, x: number, y: number, cell: DeskCell, f: number): void {
@@ -258,18 +256,16 @@ export function deskCell(fb: FrameBuffer, x: number, y: number, cell: DeskCell, 
     const body = agentBody(agent.kind, outfit);
     const palette = agentPalette(agent.kind, outfit);
     const dx = cell.dx ?? 0;
-    const bob = cell.bob ?? 0;
     const acted: Pose = cell.act === 'sip' ? (f % 8 >= 5 ? 'backSip' : 'back')
-      : cell.act === 'panic' ? (f % 2 !== 0 ? 'backUpA' : 'backUpB')
-        : cell.act === 'cheer' ? (f % 4 < 2 ? 'backUpA' : 'back') : 'back';
+      : cell.act === 'panic' ? (f % 2 !== 0 ? 'backUpA' : 'backUpB') : 'back';
     const rows = body.poses[cell.typing === true ? (f % 2 !== 0 ? 'backType' : 'back') : acted];
     const bodyX = x + 32 + body.dx;
     if (cell.slump === true) {
       fb.sprite(rows.slice(11), bodyX, y + 31, palette);
       fb.sprite(rows.slice(0, 11), bodyX, y + 23, palette);
-    } else fb.sprite(rows, bodyX + dx, y + 20 + bob, palette);
+    } else fb.sprite(rows, bodyX + dx, y + 20, palette);
     fb.sprite(CHAIR, x + 31, y + 33, CHAIR_PALETTE);
-    badge(fb, agent, x + 46 + dx, y + 18 + body.topBack + bob);
+    badge(fb, agent, x + 46 + dx, y + 18 + body.topBack);
   } else if (cell.kind === 'away') {
     fb.box(x + 50, y + 18, 9, 6, 'paper');
     fb.hl(x + 52, y + 20, 4, 'warnDk'); fb.px(x + 55, y + 19, 'warnDk'); fb.px(x + 55, y + 21, 'warnDk');
@@ -291,7 +287,8 @@ export function deskCell(fb: FrameBuffer, x: number, y: number, cell: DeskCell, 
 /** The door colour while a pull request waits. Only `off` waits for you, so only `off` has the boss behind the door. */
 const DOOR_MARK: Readonly<Record<BoardAcceptanceMergeV1, PxColor>> = { off: 'accent', on: 'ok', unknown: 'warn' };
 
-export function door(fb: FrameBuffer, x: number, y: number, wait: BoardAcceptanceMergeV1 | null, peek: boolean, f: number): void {
+export function door(fb: FrameBuffer, x: number, y: number, wait: BoardAcceptanceMergeV1 | null, f: number): void {
+  const peek = wait === 'off';
   if (wait !== null) {
     const color = DOOR_MARK[wait];
     fb.frame(x - 2, y - 2, 36, 47, color); fb.frame(x - 1, y - 1, 34, 46, color);
@@ -314,11 +311,11 @@ export function door(fb: FrameBuffer, x: number, y: number, wait: BoardAcceptanc
   fb.rect(x + 24, y + 27, 2, 2, 'warn');
 }
 
-export function queuer(fb: FrameBuffer, x: number, y: number, agent: SceneAgent, ticket: string, f: number, dx: number, bob: number, outfit: Outfit, pose: FrontPose | null): void {
+export function queuer(fb: FrameBuffer, x: number, y: number, agent: SceneAgent, ticket: string, f: number, bob: number, outfit: Outfit, pose: FrontPose | null): void {
   fb.shade(x + 2, y + 23, 13, 2, SHADE_DARK);
   const body = agentBody(agent.kind, outfit);
-  fb.sprite(body.poses[pose ?? (f % 2 !== 0 ? 'step' : 'front')], x + dx + body.dx, y + bob, agentPalette(agent.kind, outfit));
-  badge(fb, agent, x + 12 + dx, y + body.top + bob);
+  fb.sprite(body.poses[pose ?? (f % 2 !== 0 ? 'step' : 'front')], x + body.dx, y + bob, agentPalette(agent.kind, outfit));
+  badge(fb, agent, x + 12, y + body.top + bob);
   sign(fb, ticket, x + 8 - Math.floor((textWidth(ticket) + 4) / 2), y + body.top - 10 - body.hat + bob, 'ink', 'paper');
 }
 
@@ -341,23 +338,19 @@ function deskLook(state: DeskState): Pick<DeskCell, 'screen' | 'lamp' | 'blink' 
 export function deskVignette(state: DeskState | 'empty', agent: SceneAgent, f: number): { readonly width: number; readonly height: number; readonly paths: readonly ScenePath[] } {
   const fb = new FrameBuffer(80, 46);
   for (let row = 0; row < 8; row += 1) fb.rect(0, row * 6, 80, 6, row % 2 !== 0 ? 'floorB' : 'floorA');
-  deskCell(fb, 0, 0, seatedCell(state, agent, 'cap', 0, f, null), f);
+  deskCell(fb, 0, 0, seatedCell(state, agent, 'cap', 0, f), f);
   return { width: 80, height: 46, paths: fb.paths() };
 }
 
-export function seatedCell(state: DeskState | 'empty', agent: SceneAgent, outfit: Outfit, index: number, f: number, effect: AdvisorBossCommand | null): DeskCell {
+export function seatedCell(state: DeskState | 'empty', agent: SceneAgent, outfit: Outfit, index: number, f: number): DeskCell {
   if (state === 'empty') return { kind: 'empty', screen: 'off' };
   if (state === 'acceptance_queue') return { kind: 'away', screen: 'off' };
   const frame = f + index * 3;
-  const rage = effect === 'rage';
-  const carrot = effect === 'carrot';
   const cell: DeskCell = {
-    ...deskLook(state), kind: 'worker', agent, outfit, seed: index, typing: state === 'coding' || rage, mug: state === 'coding',
-    slump: state === 'no_claim_status' && !rage && !carrot,
-    ...(carrot ? { act: 'cheer' as const } : state === 'ci_pending' ? { act: 'sip' as const } : state === 'ci_failed' ? { act: 'panic' as const } : {}),
+    ...deskLook(state), kind: 'worker', agent, outfit, seed: index, typing: state === 'coding', mug: state === 'coding',
+    slump: state === 'no_claim_status',
+    ...(state === 'ci_pending' ? { act: 'sip' as const } : state === 'ci_failed' ? { act: 'panic' as const } : {}),
   };
-  if (rage) return { ...cell, dx: frame % 2 !== 0 ? 1 : -1, bubble: '!!', bubbleColor: 'danger' };
-  if (carrot) return { ...cell, bob: frame % 4 < 2 ? -3 : 0, bubble: '+1', bubbleColor: 'woodDk' };
   if (state === 'ci_failed') return { ...cell, dx: frame % 4 === 0 ? 1 : (frame % 4 === 2 ? -1 : 0) };
   if (state === 'ci_pending') return { ...cell, dx: frame % 8 < 4 ? 1 : 0 };
   return cell;
@@ -373,8 +366,8 @@ export function agentPortrait(agent: SceneAgent, outfit: Outfit, f: number): rea
   return fb.paths();
 }
 
-export function bossPortrait(pose: BossPose, f: number): readonly ScenePath[] {
+export function bossPortrait(f: number): readonly ScenePath[] {
   const fb = new FrameBuffer(16, 22);
-  fb.sprite(BOSS[pose][f % 2]!, 0, 0, BOSS_PALETTE);
+  fb.sprite(BOSS.calm[f % 2]!, 0, 0, BOSS_PALETTE);
   return fb.paths();
 }

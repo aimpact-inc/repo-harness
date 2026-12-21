@@ -25,7 +25,6 @@ export type ModelCatalogAccount = QuotaAccount | 'flash_api';
 
 export type LogicalModelPlane =
   | 'orchestrator'
-  | 'advisor'
   | 'council'
   | 'worker-opus'
   | 'worker-neon'
@@ -107,7 +106,7 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     native: route('agy', 'gemini-4-carbon-high', null),
     'google-ai-ultra': route('pi', PI_GOOGLE_AI_ULTRA_MODELS.carbon, 'high'),
     magpie: null,
-    planes: ['council', 'advisor', 'gatekeeper'],
+    planes: ['council', 'gatekeeper'],
   }),
   neon: defineModel({
     id: 'neon',
@@ -116,7 +115,7 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     native: route('agy', 'gemini-4-neon-high', null),
     'google-ai-ultra': route('pi', PI_GOOGLE_AI_ULTRA_MODELS.neon, 'xhigh'),
     magpie: null,
-    planes: ['advisor', 'worker-neon', 'worker-neon-deep'],
+    planes: ['worker-neon', 'worker-neon-deep'],
   }),
   helium: defineModel({
     id: 'helium',

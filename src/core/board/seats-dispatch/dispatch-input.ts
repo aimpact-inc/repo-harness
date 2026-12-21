@@ -275,10 +275,7 @@ function parseScopeChangeComment(comment: BoardCommentV1): { readonly affects: r
     : { affects: Object.freeze(affects) };
 }
 
-const hasAdvisorSeatTrace = (body: string): boolean =>
-  body.replace(/\r\n/gu, '\n').split('\n').some(line => /^Seat:\s+advisor(?:\s+\S+)?\s*$/iu.test(line.trim()));
-
-type RelevantCommentKind = 'scope change' | 'decision' | 'advisor proposal' | 'boundary question' | 'comment';
+type RelevantCommentKind = 'scope change' | 'decision' | 'boundary question' | 'comment';
 interface ClassifiedCommentEntry { readonly kind: RelevantCommentKind; readonly authority_note: string | null; readonly comment: BoardCommentV1; }
 
 function classifyAuthorityProtocolComment(comment: BoardCommentV1, bundleSet: ReadonlySet<number>): ClassifiedCommentEntry | null {
@@ -288,7 +285,7 @@ function classifyAuthorityProtocolComment(comment: BoardCommentV1, bundleSet: Re
   const issues = isDecision ? parseDecisionComment(comment)?.applies_to : parseScopeChangeComment(comment)?.affects;
   if (issues === undefined || !issues.some(issue => bundleSet.has(issue))) return null;
   return {
-    kind: hasAdvisorSeatTrace(comment.body) ? 'advisor proposal' : (isDecision ? 'decision' : 'scope change'),
+    kind: isDecision ? 'decision' : 'scope change',
     authority_note: 'coordinator authority unverified',
     comment,
   };

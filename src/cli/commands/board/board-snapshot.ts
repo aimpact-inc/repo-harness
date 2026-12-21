@@ -160,11 +160,6 @@ export function renderBoardText(boardRead: BoardV1): string {
   const planSummary = boardRead.plan.status === 'observed'
     ? `observed (r${boardRead.plan.revision ?? '?'}): ${boardRead.plan.comment_url}`
     : boardRead.plan.status;
-  const advisorPlanSummary = boardRead.advisor_plan === undefined
-    ? 'absent'
-    : boardRead.advisor_plan.status === 'observed'
-      ? `observed (${boardRead.advisor_plan.baseline}): ${boardRead.advisor_plan.comment_url}`
-      : `unavailable: ${boardRead.advisor_plan.comment_url}`;
   const decisions = boardRead.decisions ?? [];
   const decisionLines = decisions.length === 0
     ? ['Decisions: none']
@@ -175,7 +170,6 @@ export function renderBoardText(boardRead: BoardV1): string {
   const lines = [
     `Parent #${boardRead.parent.number} [${boardRead.parent.state}]: ${boardRead.parent.title}`,
     `Plan: ${planSummary}`,
-    `Advisor plan: ${advisorPlanSummary}`,
     ...decisionLines,
     `Items (${boardRead.items.length}):`,
     ...boardRead.items.map(item =>

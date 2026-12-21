@@ -21,8 +21,6 @@ import { claudeArchitectureStewardRuntime, createArchitectureStewardHost, type A
 import { architectureRepairsWriteRoute, OPERATOR_ARCHITECTURE_DRIFT_ROUTE, OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE, OPERATOR_ARCHITECTURE_REPAIRS_ROUTE } from './architecture-steward-route';
 import { OPERATOR_QUOTA_PATH } from '../../core/board/seats-dispatch/quota';
 import { startBoardObserver, type BoardObserverOptions, type BoardObserverReads } from './board-observer';
-import { readRepositoryAdvisorTranscript, type BoardReadInput } from './board-read';
-import { OPERATOR_ADVISOR_BOSS_COMMANDS_ROUTE, OPERATOR_ADVISOR_MESSAGES_ROUTE, OPERATOR_ADVISOR_TRANSCRIPT_PATH, advisorBossCommandWriteRoute, advisorSeatWriteRoute } from './advisor-seat-route';
 import { startNotifyCollector, type NotifyCacheV1 } from './notify-collector';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { fileURLToPath } from 'node:url';
@@ -98,11 +96,6 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'board', method: 'GET', pattern: OPERATOR_BOARD_ROUTE.source, write: false }),
   Object.freeze({ id: 'board_seats', method: 'GET', pattern: OPERATOR_BOARD_SEATS_ROUTE.source, write: false }),
   Object.freeze({ id: 'board_parents', method: 'GET', pattern: OPERATOR_BOARD_PARENTS_ROUTE.source, write: false }),
-  // The only console write into an agent terminal (#1756, D11): plain text to the one advisor seat of a board, in a board CLI child.
-  Object.freeze({ id: 'advisor_seat_messages', method: 'POST', pattern: OPERATOR_ADVISOR_MESSAGES_ROUTE.source, write: true }),
-  // The four boss commands (#1757): a command id, sent as its server-side text through the same advisor seat send.
-  Object.freeze({ id: 'advisor_boss_commands', method: 'POST', pattern: OPERATOR_ADVISOR_BOSS_COMMANDS_ROUTE.source, write: true }),
-  Object.freeze({ id: 'advisor_seat_transcript', method: 'GET', pattern: OPERATOR_ADVISOR_TRANSCRIPT_PATH, write: false }),
   Object.freeze({ id: 'docs_tree', method: 'GET', pattern: OPERATOR_DOCS_TREE_ROUTE.source, write: false }),
   Object.freeze({ id: 'docs_file', method: 'GET', pattern: OPERATOR_DOCS_FILE_ROUTE.source, write: false }),
   Object.freeze({ id: 'pages_list', method: 'GET', pattern: OPERATOR_PAGES_ROUTE.source, write: false }),
@@ -179,10 +172,6 @@ export interface OperatorServerOptions {
   /** The board, parents and seats GETs read only memory. Tests inject the cache reads or the observer ports; production starts the observer. */
   readonly board_cache?: BoardObserverReads;
   readonly board_observer?: BoardObserverOptions;
-  /** The advisor seat send: the `board advisor send` CLI's JSON. Production runs the CLI; only tests inject another. */
-  readonly send_advisor?: (input: BoardReadInput & { readonly text: string }) => Promise<unknown>;
-  /** The advisor seat read-back: the `board advisor transcript` CLI's JSON. Production runs the CLI; only tests inject another. */
-  readonly read_advisor_transcript?: (input: BoardReadInput) => Promise<unknown>;
   readonly host?: string;
   /** Port 0 is accepted by the effect for ephemeral test servers. */
   readonly port?: number;
@@ -269,30 +258,11 @@ export async function startOperatorServer(
   const timeoutMs = assertCollectionOption(options.timeout_ms, 'timeout_ms', 1_000, 30_000);
   const activeTaskReadCancellers = new Set<() => void>();
   const activeTaskReadCompletions = new Set<Promise<void>>();
-  const activeBoardReads = new Set<AbortController>();
-  const boardCompletions = new Set<Promise<void>>();
   const boardEnvironment: NodeJS.ProcessEnv = { ...process.env, ...repositoryWorkerEnvironment(options.env), ...OPERATOR_READ_ONLY_GIT_ENVIRONMENT, GH_PROMPT_DISABLED: '1' };
 
   const handleBoundedTaskRead = createBoundedTaskReadHandler(
     options, maxConcurrency, timeoutMs, activeTaskReadCancellers, activeTaskReadCompletions, () => closed,
   );
-
-  /**
-   * One board CLI run under the cap that the advisor seat routes share. The
-   * server close aborts it and waits for it.
-   */
-  const admitBoardCli = <T>(run: (signal: AbortSignal) => Promise<T>): { readonly result: Promise<T>; readonly abort: () => void } | null => {
-    if (closed || activeBoardReads.size >= maxConcurrency) return null;
-    const controller = new AbortController();
-    activeBoardReads.add(controller);
-    const result = Promise.resolve().then(() => run(controller.signal));
-    const completion: Promise<void> = result.then(() => {}, () => {}).finally(() => {
-      activeBoardReads.delete(controller);
-      boardCompletions.delete(completion);
-    });
-    boardCompletions.add(completion);
-    return { result, abort: () => controller.abort() };
-  };
 
   const writeToken = createOperatorWriteToken();
   const bbsHome = createOperatorBbsHome({ env: options.env, token: writeToken, max_concurrency: maxConcurrency });
@@ -358,10 +328,6 @@ export async function startOperatorServer(
     seatsSettingsWriteRoute(options.env),
     seatOverridesWriteRoute(options.env),
     seatOverridesRevokeWriteRoute(options.env),
-    // A client that leaves does not abort a send; only the deadline or the server close does.
-    advisorSeatWriteRoute({ admit: run => admitBoardCli(run)?.result ?? null, env: boardEnvironment, send: options.send_advisor }),
-    advisorBossCommandWriteRoute({ admit: run => admitBoardCli(run)?.result ?? null, env: boardEnvironment, audit_env: options.env,
-      send: options.send_advisor, read: options.read_advisor_transcript }),
     architectureRepairsWriteRoute({
       host: architectureStewardHost,
       enabled_runtimes: () => readAgentsConfiguration(options.env).agents.enabled,
@@ -559,10 +525,7 @@ export async function startOperatorServer(
     handleBoundedTaskRead, injectedDriftRead, resolveRegisteredRepoPath, architectureStewardHost, isClosed,
     readMap: options.read_architecture_map ?? architectureMap?.read ?? (() => ({ state: 'unavailable', reason: 'architecture_map_pending' }) as const),
   };
-  const readProgress = createProgressRead(
-    boardReads, boardEnvironment, options.read_advisor_transcript ?? readRepositoryAdvisorTranscript,
-    admitBoardCli,
-  );
+  const readProgress = createProgressRead(boardReads);
   const readDocs = createDocsRead(
     options.read_docs ?? docs?.read ?? (() => ({ state: 'unavailable', reason: 'docs_pending' }) as const),
     maxConcurrency, timeoutMs, isClosed,
@@ -626,10 +589,8 @@ export async function startOperatorServer(
       // Close admission and cancel every owner before waiting for any one of
       // them: a retiring read must not leave other queues launching work.
       for (const cancel of activeTaskReadCancellers) cancel();
-      for (const controller of activeBoardReads) controller.abort();
       await Promise.allSettled([
         ...activeTaskReadCompletions,
-        ...boardCompletions,
       ]);
       if (!server.listening) return;
       await new Promise<void>((resolveClose, rejectClose) => {

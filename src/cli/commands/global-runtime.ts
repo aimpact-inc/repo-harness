@@ -5,9 +5,7 @@ import { configureRequiredHerdrSkill, HERDR_SKILL_STEP } from "./herdr-skill";
 import { bunGlobalPackageRoot } from "../installer/skill-projection";
 import { installPiPackage, retirePiAntigravityAcpPackage } from '../installer/pi-package';
 import { migrateSeatsConfiguration } from '../../effects/board/seats-dispatch/seats-migration';
-import { closeSync, constants, fsyncSync, openSync, unlinkSync } from "fs";
-import { syncDirectoryDurably, writeAllSync } from '../../effects/atomic-append';
-import { delimiter, dirname } from "path";
+import { delimiter } from "path";
 import { applyGlobalContextRefresh, globalRuntimeContextHosts, preflightGlobalContextRefresh } from "../installer/global-context";
 import { syncCrossReviewSkills } from "./init";
 import { hasRecordedAntigravityState } from "../installer/targets/antigravity";
@@ -24,7 +22,7 @@ import { projectAvailableAntigravitySkills, refreshAntigravityRuntime } from './
 import { BUN_BOOTSTRAP_STEP, bindBunRuntimeEnv, ensureSupportedBunRuntime, resolveBunExecutable } from './global-runtime/bun-runtime';
 import { reconcileWithInstalledCandidate } from './global-runtime/candidate-handoff';
 import { installCli } from './global-runtime/cli-install';
-import { removeBrainRootConfiguration, removeDocsHostConfiguration, verifySeatsConfiguration } from './global-runtime/configuration';
+import { migrateAutopilotStates, removeBrainRootConfiguration, removeDocsHostConfiguration, verifySeatsConfiguration, writeUpdateBackup } from './global-runtime/configuration';
 import { installExternalSkillGroup, installMermaidSkill } from './global-runtime/external-skills';
 import { HERDR_CORE_STEP, ensureHerdrCore } from './global-runtime/herdr-core';
 import { GLOBAL_RULES_REFRESH_STEP, configureProtectedHelperPlatform, installAgentFleet, syncRuntimeSkill, writeRuntimeIgnoreRules } from './global-runtime/host-setup';
@@ -151,32 +149,8 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
     let backupPath: string | undefined;
     const beforeWrite = (path: string, text: string): void => {
       if (backupPath !== undefined) return;
-      const backup = `${path}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}-update`;
-      let fd: number;
-      try {
-        fd = openSync(backup, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-          throw new Error(`Cannot create backup ${backup}: path already exists. Move or remove it and retry the update.`);
-        }
-        throw error;
-      }
-      try {
-        try {
-          writeAllSync(fd, Buffer.from(text, 'utf8'));
-          fsyncSync(fd);
-        } finally {
-          closeSync(fd);
-        }
-      } catch (error) {
-        try { unlinkSync(backup); } catch (cleanupError) {
-          throw new AggregateError([error, cleanupError], `Cannot remove incomplete backup ${backup}: ${String(cleanupError)}`);
-        }
-        throw error;
-      }
-      syncDirectoryDurably(dirname(backup));
-      backupPath = backup;
-      steps.push({ step: 'back up global configuration', status: 'ok', detail: `Saved the configuration before update migrations to ${backup}.` });
+      backupPath = writeUpdateBackup(path, text);
+      steps.push({ step: 'back up global configuration', status: 'ok', detail: `Saved the configuration before update migrations to ${backupPath}.` });
     };
     const step = 'migrate seats configuration';
     try {
@@ -200,6 +174,15 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
       steps.push({ step: brainStep, status: removed ? 'ok' : 'skipped', detail: removed ? 'Removed brainRoot; every other configuration byte stays.' : 'No brainRoot key.' });
     } catch (error) {
       steps.push({ step: brainStep, status: 'failed', detail: error instanceof Error ? error.message : String(error) });
+      return finalizeRuntimeResult(steps);
+    }
+    const autopilotStep = 'migrate auto-pilot state';
+    try {
+      const backups = migrateAutopilotStates(env, cwd);
+      steps.push({ step: autopilotStep, status: backups.length > 0 ? 'ok' : 'skipped',
+        detail: backups.length > 0 ? `Removed the retired fields. Saved each old state: ${backups.join(', ')}.` : 'No auto-pilot state migration required.' });
+    } catch (error) {
+      steps.push({ step: autopilotStep, status: 'failed', detail: error instanceof Error ? error.message : String(error) });
       return finalizeRuntimeResult(steps);
     }
   }

@@ -9,17 +9,14 @@ import { isRecord } from '../evidence/is-record';
 import { PI_GOOGLE_AI_ULTRA_MODELS, PI_GOOGLE_AI_ULTRA_PREFIX } from './google-ai-ultra-models';
 import { modelFamily } from '../review/model-family';
 import {
-  isRetiredAdvisorTool,
   isRetiredGeminiPiModel,
   isRetiredGeminiPiProvider,
   mapLegacyAgySeatModels,
-  migrateAdvisorTools,
   requireCurrentAgyRoute,
   RETIRED_AGY_PI_PROVIDER,
   SeatsConfigMigrationRequiredError,
-  stripRetiredAdvisorTools,
+  stripRetiredAdvisorSeat,
   type ReplaceLegacyAgyRoute,
-  type ReplaceRetiredAdvisorTools,
 } from './seats-dispatch/seats-settings-migration';
 
 export const WORKER_SEAT_IDS = ['worker', 'worker-deep', 'worker-opus', 'worker-neon', 'worker-neon-deep', 'worker-light'] as const;
@@ -30,7 +27,7 @@ export type WorkerSeatId = BuiltinWorkerSeatId | CustomWorkerSeatId;
 export const FRONTEND_SEAT_IDS = ['worker-opus', 'worker-neon'] as const;
 export const ROUTING_CLASSES = ['important_deep', 'important_fast', 'simple_deep', 'simple_fast', 'frontend'] as const;
 export type RoutingClass = typeof ROUTING_CLASSES[number];
-export const SEAT_IDS = ['orchestrator', 'advisor', 'council', ...WORKER_SEAT_IDS, 'gatekeeper', 'gatekeeper-fallback', 'gatekeeper-light', 'reviewer'] as const;
+export const SEAT_IDS = ['orchestrator', 'council', ...WORKER_SEAT_IDS, 'gatekeeper', 'gatekeeper-fallback', 'gatekeeper-light', 'reviewer'] as const;
 export type BuiltinSeatId = typeof SEAT_IDS[number];
 export type SeatId = BuiltinSeatId | CustomWorkerSeatId;
 /** The gatekeeper-fallback seat launches only as the effective gatekeeper (#2253), under the gatekeeper label and brief. */
@@ -68,17 +65,12 @@ export const MODEL_FAMILY_LABELS: Readonly<Record<string, string>> = Object.free
 export const SEAT_TOOLS = ['read', 'edit', 'shell', 'net', 'tasks', 'schedule', 'mcp', 'gh'] as const;
 export type SeatTool = typeof SEAT_TOOLS[number];
 export const AGY_READONLY_SEAT_TOOLS = ['net', 'read', 'shell'] as const satisfies readonly SeatTool[];
-/** Starter and preset tools for an Antigravity advisor; `gh` stays on for board protocol posts. */
-export const AGY_ADVISOR_SEAT_TOOLS = ['edit', 'gh', 'mcp', 'net', 'read', 'shell'] as const satisfies readonly SeatTool[];
-/** Allowed tools for an Antigravity advisor; `schedule` and `tasks` stay out. */
-export const AGY_ADVISOR_ALLOWED_SEAT_TOOLS = ['edit', 'gh', 'mcp', 'net', 'read', 'shell'] as const satisfies readonly SeatTool[];
 export const AGY_WORKER_SEAT_TOOLS = ['edit', 'gh', 'net', 'read', 'shell'] as const satisfies readonly SeatTool[];
 const AGY_WORKER_REQUIRED_TOOLS = ['edit', 'net', 'read', 'shell'] as const satisfies readonly SeatTool[];
 const ORCHESTRATOR_TOOLS = Object.freeze(['gh', 'mcp', 'net', 'read', 'shell', 'tasks'] as const satisfies readonly SeatTool[]);
 
-export function agySeatTools(id: SeatId, _currentTools: readonly SeatTool[] = []): readonly SeatTool[] {
+export function agySeatTools(id: SeatId): readonly SeatTool[] {
   if (id === 'orchestrator') return ORCHESTRATOR_TOOLS;
-  if (id === 'advisor') return AGY_ADVISOR_SEAT_TOOLS;
   return isWorkerSeat(id) ? AGY_WORKER_SEAT_TOOLS : AGY_READONLY_SEAT_TOOLS;
 }
 
@@ -91,10 +83,6 @@ export function isAgyToolsValid(id: SeatId, tools: readonly SeatTool[]): boolean
   if (isWorkerSeat(id)) {
     return isReadonly || (AGY_WORKER_REQUIRED_TOOLS.every(tool => tools.includes(tool))
       && tools.every(tool => (AGY_WORKER_SEAT_TOOLS as readonly SeatTool[]).includes(tool)));
-  }
-  if (id === 'advisor') {
-    return AGY_READONLY_SEAT_TOOLS.every(tool => tools.includes(tool))
-      && tools.every(tool => (AGY_ADVISOR_ALLOWED_SEAT_TOOLS as readonly SeatTool[]).includes(tool));
   }
   return isReadonly;
 }
@@ -303,7 +291,6 @@ const EMPTY_FLEET = Object.freeze([] as const satisfies readonly SeatScaffoldSub
 
 export const ALLOWED_SEAT_FLEET_ROLES: Readonly<Record<BuiltinSeatId, readonly SeatScaffoldSubAgent[]>> = Object.freeze({
   orchestrator: EXPLORER_ONLY_FLEET,
-  advisor: SEAT_SCAFFOLD_SUB_AGENTS,
   council: EXPLORER_ONLY_FLEET,
   worker: EXPLORER_ONLY_FLEET,
   'worker-deep': EXPLORER_ONLY_FLEET,
@@ -375,8 +362,6 @@ const DEFAULT_ROUTING: SeatRoutingV1 = Object.freeze({
   unavailable_pi_providers: Object.freeze([]),
 });
 
-const NON_AGY_ADVISOR_TOOLS: readonly SeatTool[] = Object.freeze(['gh', 'mcp', 'net', 'read', 'shell'] as const);
-
 const NEON_DEEP_STARTERS = Object.freeze({
   pi: Object.freeze({ runtime: 'pi', model: PI_NEON_MODEL, advisor_model: null, effort: 'xhigh', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
   agy: Object.freeze({ runtime: 'agy', model: AGY_NEON_XHIGH_MODEL, advisor_model: null, effort: null, tools: AGY_WORKER_SEAT_TOOLS, fleet: EMPTY_FLEET }),
@@ -391,11 +376,6 @@ export const DEFAULT_SEAT_CANDIDATES: Readonly<Record<BuiltinSeatId, readonly Se
   orchestrator: Object.freeze([
     Object.freeze({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: ORCHESTRATOR_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
     Object.freeze({ runtime: 'pi', model: PI_NEON_MODEL, advisor_model: null, effort: 'high', tools: ORCHESTRATOR_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
-  ]),
-  advisor: Object.freeze([
-    Object.freeze({ runtime: 'agy', model: AGY_NEON_XHIGH_MODEL, advisor_model: null, effort: null, tools: AGY_ADVISOR_SEAT_TOOLS, fleet: EMPTY_FLEET }),
-    Object.freeze({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: NON_AGY_ADVISOR_TOOLS, fleet: SEAT_SCAFFOLD_SUB_AGENTS }),
-    Object.freeze({ runtime: 'pi', model: PI_NEON_MODEL, advisor_model: null, effort: 'xhigh', tools: NON_AGY_ADVISOR_TOOLS, fleet: SEAT_SCAFFOLD_SUB_AGENTS }),
   ]),
   council: Object.freeze([]),
   worker: Object.freeze([
@@ -448,7 +428,6 @@ export function defaultSeatsConfig(preset: 'native' | 'magpie' = 'native'): Seat
   if (preset === 'native') {
     return Object.freeze({
       orchestrator: DEFAULT_SEAT_CANDIDATES.orchestrator[0]!,
-      advisor: DEFAULT_SEAT_CANDIDATES.advisor[0]!,
       council: null,
       worker: DEFAULT_SEAT_CANDIDATES.worker[0]!,
       'worker-deep': null,
@@ -465,7 +444,6 @@ export function defaultSeatsConfig(preset: 'native' | 'magpie' = 'native'): Seat
   }
   return Object.freeze({
     orchestrator: DEFAULT_SEAT_CANDIDATES.orchestrator[0]!,
-    advisor: DEFAULT_SEAT_CANDIDATES.advisor[0]!,
     council: null,
     worker: DEFAULT_SEAT_CANDIDATES.worker[1]!,
     'worker-deep': null,
@@ -695,7 +673,6 @@ function decodeSeat(id: SeatId, value: unknown, code: string, fromSettingsReques
   const fleet = field('fleet', () => ascending(record.fleet, isRole, code));
   if (runtime !== 'agy' && isReviewSeat(id) && tools.some(tool => !REVIEW_TOOLS.includes(tool))) at('tools');
   if (runtime !== 'agy' && isCouncilSeat(id) && tools.some(tool => !COUNCIL_TOOLS.includes(tool))) at('tools');
-  if (runtime !== 'agy' && id === 'advisor' && !fromSettingsRequest && tools.some(tool => isRetiredAdvisorTool(tool))) at('tools');
   const model = record.model === null ? null
     : seatModelShapeValid(runtime, record.model, forEditing) ? record.model
       : runtime === 'agy' ? null : at('model');
@@ -727,12 +704,11 @@ const LEGACY_SEAT_RENAMES = Object.freeze([
   ['worker-important-fast', 'worker-neon'],
 ] as const);
 const LEGACY_SEAT_IDS = [...LEGACY_SEAT_RENAMES.map(([id]) => id), 'gatekeeper-deep'];
-const LEGACY_SECTION_KEYS = [...SECTION_KEYS, ...LEGACY_SEAT_IDS];
+const LEGACY_SECTION_KEYS = [...SECTION_KEYS, ...LEGACY_SEAT_IDS, 'advisor'];
 
 export function mapLegacyAgySeats(
   stored: Record<string, unknown>,
   replace: ReplaceLegacyAgyRoute,
-  replaceAdvisorTools: ReplaceRetiredAdvisorTools = migrateAdvisorTools,
 ): Record<string, unknown> {
   let next = mapLegacyAgySeatModels(stored, 'seats', [...SEAT_IDS, ...LEGACY_SEAT_IDS], replace);
   if (isRecord(stored.custom)) {
@@ -760,7 +736,7 @@ export function mapLegacyAgySeats(
     const updated = providers.map(provider => isRetiredGeminiPiProvider(provider) ? replace(provider, field) : provider);
     next = { ...next, routing: { ...routing, unavailable_pi_providers: [...new Set(updated)].sort() } };
   }
-  return stripRetiredAdvisorTools(next, 'seats.advisor.tools', replaceAdvisorTools);
+  return next;
 }
 
 function decodePiSubAgentModels(value: unknown, code: string, forEditing: boolean): PiSubAgentModels {
@@ -869,9 +845,10 @@ function migrateLegacyPlannerSeat(value: unknown, code: string): unknown {
   return { ...candidate, model: councilDefault };
 }
 
-/** Migrate 12-seat keys (`planner`, `worker-important`, `worker-important-fast`, `gatekeeper-deep`) to 11-seat keys (#3366). */
-export function migrateLegacySeatsRecord(record: Record<string, unknown>, code = 'seats_config_invalid'): { record: Record<string, unknown>; migrated: boolean } {
-  let next: Record<string, unknown> | undefined;
+/** Map the retired seat keys (`planner`, `worker-important`, `worker-important-fast`) and drop the removed seats (`gatekeeper-deep`, `advisor`). */
+export function migrateLegacySeatsRecord(stored: Record<string, unknown>, code = 'seats_config_invalid'): { record: Record<string, unknown>; migrated: boolean } {
+  const record = stripRetiredAdvisorSeat(stored);
+  let next = record === stored ? undefined : record;
   const copy = () => (next ??= { ...record });
   for (const [legacyKey, currentKey] of LEGACY_SEAT_RENAMES) {
     if (!(legacyKey in record)) continue;
@@ -933,7 +910,7 @@ export function stripRetiredSeatFleetRoles(record: Record<string, unknown>): Rec
 export function decodeSeatsConfig(value: unknown, forEditing = false): SeatsConfigV1 {
   if (value === undefined) return DEFAULT_SEATS_CONFIG;
   const code = 'seats_config_invalid';
-  const stored = object(value, LEGACY_SECTION_KEYS, code, ['orchestrator', 'advisor', 'worker']);
+  const stored = object(value, LEGACY_SECTION_KEYS, code, ['orchestrator', 'worker']);
   let stripped: Record<string, unknown>;
   try {
     stripped = mapLegacyAgySeats(stored, requireCurrentAgyRoute);

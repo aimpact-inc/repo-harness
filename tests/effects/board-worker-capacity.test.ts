@@ -75,7 +75,6 @@ test.each([
       expect(result.capacity).toEqual({ busy: 4, target: 5, free_slots: 1 });
       const formatted = formatBoardWorkerCapacity(result.capacity!);
       expect(formatted).toBe('Worker capacity 4/5 busy, 1 free.\n');
-      expect(formatted).not.toContain('/tmp/repo-harness-advisor/plans/');
     } else {
       expect(result).not.toHaveProperty('capacity');
     }

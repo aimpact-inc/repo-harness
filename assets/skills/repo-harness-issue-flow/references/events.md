@@ -21,7 +21,7 @@ rh events install --app-id <id> --private-key <path> --orchestrator-login <login
 
 Each run replaces the config and rotates the webhook secret after owner approval for three steps: (1) deploy Worker/queue/KV to Cloudflare, (2) write Worker secrets, (3) set the App webhook URL and secret. Non-interactive bots run with `--non-interactive --yes` and `WEBHOOK_URL`/`WEBHOOK_KEY` in the environment (never pass `--webhook-key` in argv).
 
-Install the App on target repositories from the printed link. Configure the Bot routine webhook on the timer host to pipe verified `issue.opened`, `issue.ci_repair`, `issue.edited`, and `issue.labeled` envelopes on stdin to `rh board advisor-timer event --repo <checkout-path>`.
+Install the App on target repositories from the printed link. The Bot routine that receives the webhook decides what to do with an event; no `rh` command takes one. The Supervisor reads GitHub itself: it reads a watched parent at each `hcEvents` wake and at least once in each attention window (15 min while a worker or review seat is live, else 60 min), and it reads standalone open issues when a worker slot becomes free while auto-pilot is on.
 
 ## Events (`repo-harness.bot-event/v1`, `source: github`)
 
@@ -45,7 +45,6 @@ Deliveries from the orchestrator login and unfiltered events return HTTP 204. Al
 1. App settings -> **Advanced** -> **Recent Deliveries**: expect HTTP 200 (sent), 202 (PR push queued), or 204 (filtered).
 2. Post a protocol comment from a non-orchestrator login and confirm `issue.comment` arrives.
 3. Inspect Worker errors with `wrangler tail repo-harness-github-events`.
-4. Forward one verified `issue.opened` or `issue.edited` envelope to `rh board advisor-timer event --repo <checkout-path> --json` and confirm `{"ok":true,"accepted":true}`.
 
 ## Errors
 

@@ -1,4 +1,5 @@
 import type { AutopilotActivatedBy, AutopilotErrorCode } from '../autopilot';
+import { SEATS_CONFIG_UPDATE_ACTION } from './seats-settings-migration';
 
 export type AutopilotFail = (code: AutopilotErrorCode, message: string) => never;
 
@@ -7,7 +8,6 @@ export const AUTOPILOT_STATE_KEYS = [
   'enabled',
   'activated_at',
   'activated_by',
-  'cadence_minutes',
   'merge_policy',
   'low_tier_skip',
   'council_max_members_default',
@@ -15,8 +15,14 @@ export const AUTOPILOT_STATE_KEYS = [
   'target_parallel_ci',
   'stopped_at',
   'stop_reason',
-  'last_advisor_tick_at',
 ] as const;
+
+/** Fields of a stored state from a release that had the advisor timer. Only `rh update` removes them. */
+const RETIRED_AUTOPILOT_STATE_KEYS = ['cadence_minutes', 'last_advisor_tick_at'] as const;
+
+export function retiredAutopilotStateKeys(record: Record<string, unknown>): readonly string[] {
+  return RETIRED_AUTOPILOT_STATE_KEYS.filter(key => Object.hasOwn(record, key));
+}
 
 const ISO_UTC_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/u;
 export const CONTROL_OR_NEWLINE = /[\u0000-\u001f\u007f-\u009f]/u;
@@ -36,7 +42,7 @@ function decodeNullableIsoInstant(value: unknown, field: string, fail: Autopilot
   return value;
 }
 
-export function decodeBoundedInt(
+function decodeBoundedInt(
   value: unknown,
   field: string,
   min: number,
@@ -62,6 +68,10 @@ export function validateAutopilotStateRecord(
   if (record.protocol !== expectedProtocol) {
     fail('autopilot_invalid_state', `unsupported autopilot protocol ${JSON.stringify(record.protocol)}`);
   }
+  const retired = retiredAutopilotStateKeys(record);
+  if (retired.length > 0) {
+    fail('autopilot_state_migration_required', `the stored auto-pilot state has the retired fields [${retired.join(',')}]. Run ${SEATS_CONFIG_UPDATE_ACTION} in this repository.`);
+  }
   const actual = Object.keys(record).sort().join(',');
   const expected = [...AUTOPILOT_STATE_KEYS].sort().join(',');
   if (actual !== expected) {
@@ -80,7 +90,6 @@ function decodeAutopilotAuthority(
     readonly activated_at: string | null;
     readonly stopped_at: string | null;
     readonly stop_reason: string | null;
-    readonly last_advisor_tick_at: string | null;
   },
   localAuthority: AutopilotActivatedBy,
   assertLocalAuthority: (source: unknown) => AutopilotActivatedBy,
@@ -116,8 +125,6 @@ export function decodeAutopilotStateFields(
     readonly localAuthority: AutopilotActivatedBy;
     readonly assertLocalAuthority: (source: unknown) => AutopilotActivatedBy;
     readonly normalizeStopReason: (raw: unknown, code: AutopilotErrorCode) => string | null;
-    readonly minCadence: number;
-    readonly maxCadence: number;
     readonly mergePolicy: string;
     readonly maxCouncilMembers: number;
     readonly maxWorkers: number;
@@ -127,55 +134,41 @@ export function decodeAutopilotStateFields(
   readonly enabled: boolean;
   readonly activated_at: string | null;
   readonly activated_by: AutopilotActivatedBy | null;
-  readonly cadence_minutes: number;
   readonly low_tier_skip: boolean;
   readonly council_max_members_default: number;
   readonly target_parallel_workers: number;
   readonly target_parallel_ci: number;
   readonly stopped_at: string | null;
   readonly stop_reason: string | null;
-  readonly last_advisor_tick_at: string | null;
 } {
   const enabled = record.enabled as boolean;
   const activated_at = decodeNullableIsoInstant(record.activated_at, 'activated_at', fail);
   const stopped_at = decodeNullableIsoInstant(record.stopped_at, 'stopped_at', fail);
-  const last_advisor_tick_at = decodeNullableIsoInstant(record.last_advisor_tick_at, 'last_advisor_tick_at', fail);
   const stop_reason = options.normalizeStopReason(record.stop_reason, 'autopilot_invalid_state');
   const activated_by = decodeAutopilotAuthority(
-    { enabled, activated_by: record.activated_by, activated_at, stopped_at, stop_reason, last_advisor_tick_at },
+    { enabled, activated_by: record.activated_by, activated_at, stopped_at, stop_reason },
     options.localAuthority,
     options.assertLocalAuthority,
     fail,
   );
   const numeric = decodeAutopilotNumericConfig(record, options, fail);
-  return { enabled, activated_at, activated_by, ...numeric, stopped_at, stop_reason, last_advisor_tick_at };
+  return { enabled, activated_at, activated_by, ...numeric, stopped_at, stop_reason };
 }
 
 function decodeAutopilotNumericConfig(
   record: Record<string, unknown>,
   limits: {
-    readonly minCadence: number;
-    readonly maxCadence: number;
     readonly mergePolicy: string;
     readonly maxCouncilMembers: number;
     readonly maxWorkers: number;
   },
   fail: AutopilotFail,
 ): {
-  readonly cadence_minutes: number;
   readonly low_tier_skip: boolean;
   readonly council_max_members_default: number;
   readonly target_parallel_workers: number;
   readonly target_parallel_ci: number;
 } {
-  const cadence_minutes = decodeBoundedInt(
-    record.cadence_minutes,
-    'cadence_minutes',
-    limits.minCadence,
-    limits.maxCadence,
-    'autopilot_invalid_state',
-    fail,
-  );
   if (record.merge_policy !== limits.mergePolicy) {
     fail('autopilot_invalid_state', `unsupported merge_policy ${JSON.stringify(record.merge_policy)}`);
   }
@@ -207,7 +200,6 @@ function decodeAutopilotNumericConfig(
     fail,
   );
   return {
-    cadence_minutes,
     low_tier_skip: record.low_tier_skip,
     council_max_members_default,
     target_parallel_workers,

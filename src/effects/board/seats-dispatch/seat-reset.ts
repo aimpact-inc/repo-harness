@@ -3,19 +3,18 @@ import { basename, relative } from 'path';
 import { executionSlotState, type ExecutionSlotReader } from '../../../core/board/seats-dispatch/execution-slots';
 import { isWaitingShellForeground } from '../../../core/board/seats-dispatch/pi-seat-startup';
 import {
-  RESET_SEATS, isSeatResetRequestExpired, seatExitCommand, seatNoResetMessage, seatResetCommand, SEAT_RESET_RETRIES, handoffIdentity, seatResetClaimPath,
-  seatResetLogPath, seatResetRequestPath, seatResetDirectory, seatResetRelaunchPath, seatResumePrompt, seatRewriteMessage,
+  isSeatResetRequestExpired, seatExitCommand, seatHandoffPath, seatResetCommand, seatResetClaimPath, seatResetLogPath, seatResetRequestPath,
+  seatResetDirectory, seatResetRelaunchPath, seatResumePrompt,
   type InteractiveResetHost, type SeatLaunchModel, type SeatResetAction, type SeatResetIdentity,
 } from '../../../core/board/seats-dispatch/seat-reset';
 import { seatHostId, type SeatRuntime } from '../../../core/board/seats-settings';
 import { acquireExclusiveDirectoryLock, ExclusiveLockContentionError } from '../../locking/exclusive-directory-lock';
-import { HerdrCoreError, hcGet, hcKeys, hcList, hcSend, hcSendToVerifiedAsync, hcWait, type HcTerminal, type HcWaitResult, type HerdrCoreOptions } from '../../terminal/herdr-core';
-import { RH_LABEL, type HcLabels } from '../../terminal/herdr-labels';
-import { unboundExecutionSlotReader } from '../execution-slots';
+import { HerdrCoreError, hcGet, hcList, hcSendToVerifiedAsync, type HcTerminal, type HerdrCoreOptions } from '../../terminal/herdr-core';
+import { RH_LABEL } from '../../terminal/herdr-labels';
 import type { MailboxRelaunchReservation } from '../mailbox-store';
 import { readNotifyConfig } from '../../terminal/notify-read';
 import {
-  confirmSeatResetAck, handoffProblem, newResetSession, readRequest, readSeatSession, seatResetEventCount, seatResetRequestState,
+  confirmSeatResetAck, handoffProblem, newResetSession, readRequest, readSeatSession, seatResetRequestState,
   type SeatRequest, type SeatResetSessionStartedRecord, type SeatSessionRecord,
 } from './seat-reset-store';
 
@@ -26,14 +25,13 @@ export {
   type SeatResetRequestRecord, type SeatResetSessionStartedRecord, type SeatSessionRecord,
 } from './seat-reset-store';
 
-/** `nothing_sent`: no terminal got a message. `uncertain`: the requester may already be cleared, or got part of a message. */
-export type SeatResetOutcome = 'nothing_sent' | 'rewrite_requested' | 'no_reset' | 'uncertain';
+/** `nothing_sent`: the seat got no command. `uncertain`: the seat may already be cleared, or got part of a command. */
+export type SeatResetOutcome = 'nothing_sent' | 'uncertain';
 
-export type SeatResetCode = 'handoff_path_invalid' | 'handoff_missing' | 'request_missing' | 'handoff_stale' | 'handoff_sha256_mismatch'
-  | 'handoff_sections_missing' | 'already_claimed' | 'claim_failed' | 'caller_unknown' | 'requester_not_found' | 'requester_busy' | 'message_not_sent'
-  | 'hc_failed' | 'requester_status_untracked' | 'requester_exited' | 'resume_not_sent' | 'request_invalid' | 'request_expired' | 'request_closed' | 'request_released'
-  | 'requester_held' | 'seat_reset_runtime_unsupported' | 'seat_reset_destination_unavailable' | 'seat_reset_runtime_changed' | 'seat_reset_session_unconfirmed'
-  | 'no_reset_log_failed';
+export type SeatResetCode = 'handoff_missing' | 'request_missing' | 'handoff_stale' | 'handoff_sha256_mismatch'
+  | 'handoff_sections_missing' | 'already_claimed' | 'claim_failed' | 'requester_not_found' | 'requester_busy'
+  | 'hc_failed' | 'requester_status_untracked' | 'requester_exited' | 'resume_not_sent' | 'request_invalid' | 'request_expired' | 'request_closed'
+  | 'requester_held' | 'seat_reset_runtime_unsupported' | 'seat_reset_destination_unavailable' | 'seat_reset_runtime_changed' | 'seat_reset_session_unconfirmed';
 
 const RESET_FOREGROUNDS: Readonly<Record<InteractiveResetHost, string>> = { claude: 'claude', pi: 'pi', antigravity: 'agy' };
 
@@ -54,17 +52,8 @@ export class SeatResetError extends Error {
   }
 }
 
-/** The characters that `hc keys` takes as single-character key names, and the space key. */
-const TYPABLE = /^[A-Za-z0-9 /.-]+$/u;
-
-/**
- * Types one line and Enter with `hc keys`. `hc send` wraps its text in an envelope, so Claude reads a sent slash
- * command as chat text and a shell reads a sent line as a parse error.
- */
-function typeLine(terminal: string, line: string, options: HerdrCoreOptions): void {
-  if (!TYPABLE.test(line)) throw new Error(`${JSON.stringify(line)} has a character that hc keys cannot type`);
-  hcKeys(terminal, [...[...line].map(character => (character === ' ' ? 'space' : character)), 'enter'], options);
-}
+/** The characters of a script path that one typed shell line can carry without quotes. */
+const TYPABLE = /^[A-Za-z0-9/.-]+$/u;
 
 /** hc waits for a person's draft for at most 60 s after their last key. A send with no answer by this time has an unknown outcome. */
 const SUPERVISOR_SEND_MS = 90_000;
@@ -88,7 +77,6 @@ export interface SeatResetTimeouts {
 }
 
 const TIMEOUTS: SeatResetTimeouts = { signalMs: 60_000, evidenceMs: 120_000, exitMs: 60_000, pollMs: 1_000 };
-const WAIT_SECONDS = 600;
 
 /** The notice port of the reset: one bot event to the configured notify channels; a failure is a result. */
 export type SeatResetNotify = (env: NodeJS.ProcessEnv, event: {
@@ -113,8 +101,7 @@ export interface SeatResetTarget {
 /**
  * The Supervisor as the caller of a reset. Only the daemon supplies it in process; no command maps to it. It has no
  * terminal, so it names the bound terminal and the settled turn of its decision, and `hc send` adds no envelope to its
- * text. `hc send` waits for a person's draft, which `hc keys` does not. It sends no peer message, it sends each command
- * and the resume prompt at most once, and it never blocks the event loop on `hc wait` or a send.
+ * text. It sends each command and the resume prompt at most once, and it never blocks the event loop on a send.
  */
 export interface SupervisorResetCaller {
   readonly terminal: string;
@@ -126,20 +113,17 @@ export interface SupervisorResetCaller {
 }
 
 export interface SeatResetOptions extends HerdrCoreOptions {
-  /** Absent for the peer seat, which `HC_TERMINAL_ID` identifies. */
-  readonly supervisor?: SupervisorResetCaller;
+  readonly supervisor: SupervisorResetCaller;
   /** Resolve the configured runtime and, only when requested, the quota-selected model. */
   readonly resolveLaunch: (identity: SeatResetIdentity) => SeatResetTarget;
   /** Prepare the destination using normal launch checks, with startup evidence for a runtime change. */
   readonly relaunch: (identity: SeatResetIdentity, checkout: string, crossRuntime: boolean) => Promise<SeatRelaunch>;
-  /** The mailbox leases. Without a reader the reset goes on only when no mailbox ran in this home. */
-  readonly executionSlots?: ExecutionSlotReader;
+  /** The mailbox leases. */
+  readonly executionSlots: ExecutionSlotReader;
   /** Tests only: shorter waits. */
   readonly timeouts?: SeatResetTimeouts;
   /** Posts one notice. Only the peer-runtime plugin supplies it; without it every failure records `not_configured`. */
   readonly notify?: SeatResetNotify;
-  /** Request timestamp supplied by the peer when declining a specific handoff. */
-  readonly expectedRequestedAt?: string;
 }
 
 type PreparedRelaunch = { readonly runtime: SeatRuntime; readonly host: InteractiveResetHost; readonly script: string } | { readonly problem: string };
@@ -156,20 +140,14 @@ export interface SeatResetResult {
 const NOTICE_SETTLE_MS = 5_000;
 
 /**
- * The peer seat runs this on a `RESET-REQUEST`, and the Supervisor runs it for the orchestrator. It finds the requester
- * by its seat labels. A failed handoff check asks for a rewrite, at most 3 times per request, and then tells the
- * requester to continue without a reset; the Supervisor gets the failure and sends nothing. A valid handoff resets the
- * seat (`/clear` for Claude, `/new` for Pi, relaunch for Antigravity); the resume prompt goes out only after the
- * new-session signal. For the peer, a missing signal types the command again, a missing answer to the prompt sends it
- * again, and after 3 retries in total the requester starts again from its seat argv in the same terminal. The Supervisor
- * retries neither: the outcome is uncertain. Antigravity and a reset that changes the model or effort relaunch
- * directly. A runtime change relaunches only with destination startup evidence. A null digest records a release under
- * the same request claim.
+ * The Supervisor resets the orchestrator with this. It finds the seat by its labels. A failed check types nothing. A valid
+ * handoff resets the seat (`/clear` for Claude, `/new` for Pi, relaunch for Antigravity); the resume prompt goes out only
+ * after the new-session signal. Nothing is sent again: a missing signal or a missing answer leaves an uncertain outcome.
+ * Antigravity and a reset that changes the model or effort relaunch directly. A runtime change relaunches only with
+ * destination startup evidence.
  */
-export async function runSeatReset(path: string, sha256: string | null, options: SeatResetOptions): Promise<SeatResetResult> {
-  const identity = handoffIdentity(path);
-  if (identity === null) throw new SeatResetError('handoff_path_invalid', 'nothing_sent', `${path} is not the handoff path of the orchestrator or advisor seat.`);
-  const run = new SeatResetRun(identity, path, options);
+export async function runSeatReset(identity: SeatResetIdentity, sha256: string, options: SeatResetOptions): Promise<SeatResetResult> {
+  const run = new SeatResetRun(identity, options);
   try {
     return { ...await run.reset(sha256), logErrors: run.logErrors };
   } catch (error) {
@@ -180,27 +158,26 @@ export async function runSeatReset(path: string, sha256: string | null, options:
   }
 }
 
-/** One run of `seats reset` for a valid handoff path: the log, the notices and the reset steps. */
+/** One reset run: the log, the notices and the reset steps. */
 class SeatResetRun {
   readonly logErrors: string[] = [];
   private readonly notices: Promise<unknown>[] = [];
   private readonly env: NodeJS.ProcessEnv;
   private readonly timeouts: SeatResetTimeouts;
   private readonly logPath: string;
-  private readonly readSlots: ExecutionSlotReader;
+  private readonly path: string;
   private request: SeatRequest | null = null;
   private requester = '';
   private requesterCheckout: string | null = null;
-  private caller = '';
   private prompt = '';
   private attemptedKeys = false;
   private reservation: Extract<MailboxRelaunchReservation, { status: 'reserved' }> | null = null;
 
-  constructor(private readonly identity: SeatResetIdentity, private readonly path: string, private readonly options: SeatResetOptions) {
+  constructor(private readonly identity: SeatResetIdentity, private readonly options: SeatResetOptions) {
     this.env = options.env ?? process.env;
     this.timeouts = options.timeouts ?? TIMEOUTS;
     this.logPath = seatResetLogPath(identity);
-    this.readSlots = options.executionSlots ?? unboundExecutionSlotReader(this.env);
+    this.path = seatHandoffPath(identity);
   }
 
   /** Appends one log entry first, then dispatches its notice without waiting. A failed write is kept for the result. */
@@ -229,41 +206,34 @@ class SeatResetRun {
     return new SeatResetError(code, outcome, message);
   }
 
-  private count(kind: string): number {
-    return seatResetEventCount(this.identity, this.request!.requestedAt, kind);
-  }
-
   async settleNotices(): Promise<void> {
     await Promise.race([Promise.allSettled(this.notices), new Promise(resolve => setTimeout(resolve, NOTICE_SETTLE_MS).unref())]);
   }
 
-  private loadRequest(operation: 'reset' | 'release'): SeatRequest {
+  private loadRequest(): SeatRequest {
     const request = readRequest(this.identity);
     if (request !== null) return request;
     const path = seatResetRequestPath(this.identity);
-    if (!existsSync(path)) throw this.refuse('request_missing', 'nothing_sent', `${path} is missing: the Stop hook did not ask for this reset.`);
-    // An old or damaged request cannot be acted on. The next Stop may write a valid request.
-    this.findRequester();
-    if (operation === 'release') throw this.refuse('request_invalid', 'nothing_sent', `${path} has no valid time or action.`);
-    throw this.release('request_invalid', `${path} has no valid time or action, so nothing was typed`);
+    if (!existsSync(path)) throw this.refuse('request_missing', 'nothing_sent', `${path} is missing: nothing asked for this reset.`);
+    throw this.refuse('request_invalid', 'nothing_sent', `${path} has no valid time or action, so nothing was typed.`);
   }
 
-  async reset(sha256: string | null): Promise<Omit<SeatResetResult, 'logErrors'>> {
-    if (sha256 !== null) mkdirSync(seatResetDirectory(this.identity), { recursive: true, mode: 0o700 });
+  async reset(sha256: string): Promise<Omit<SeatResetResult, 'logErrors'>> {
+    mkdirSync(seatResetDirectory(this.identity), { recursive: true, mode: 0o700 });
     try {
-      this.request = this.loadRequest(sha256 === null ? 'release' : 'reset');
+      this.request = this.loadRequest();
       const claim = seatResetClaimPath(this.identity, this.request.requestedAt);
-      if (sha256 !== null && existsSync(claim)) throw this.alreadyClaimed();
+      if (existsSync(claim)) throw this.alreadyClaimed();
       this.findRequester();
-      if (sha256 !== null) this.requireResettableRequester(this.trackedRequester());
+      this.requireResettableRequester(this.trackedRequester());
       const active = this.claim(`${claim}.active`);
       try {
         active.assertOwned();
-        if (sha256 === null) return this.recordRelease();
         if (existsSync(claim)) throw this.alreadyClaimed();
         this.prompt = seatResumePrompt(this.identity, this.request.requestedAt);
         this.checkHandoff(sha256);
-        return await this.resetAndResume(this.turnEnd(), sha256);
+        this.requesterCheckout = this.settledRequester().cwd ?? null;
+        return await this.resetAndResume(sha256);
       } catch (error) {
         // No later step of this run can confirm the relaunch. A cancelled or completed reservation does not change.
         this.reservation?.unconfirmed();
@@ -276,17 +246,6 @@ class SeatResetRun {
       if (!this.attemptedKeys) throw this.refuse('hc_failed', 'nothing_sent', `Reset failed before the first typed command: ${sentence(error)}.`);
       throw this.refuse('resume_not_sent', 'uncertain', `${this.requester} may have been reset: ${sentence(error)}. Send the resume prompt by hand: ${this.prompt}`);
     }
-  }
-
-  private recordRelease(): Omit<SeatResetResult, 'logErrors'> {
-    const { expectedRequestedAt } = this.options;
-    if (expectedRequestedAt !== undefined && expectedRequestedAt !== this.request!.requestedAt) {
-      throw this.refuse('request_closed', 'nothing_sent', `The reset request of ${expectedRequestedAt} is no longer current.`);
-    }
-    this.requireOpenRequest(readSeatSession(this.identity), 'release');
-    this.record('no_reset', 'peer_declined');
-    if (this.logErrors.length > 0) throw new SeatResetError('no_reset_log_failed', 'nothing_sent', 'Could not record NO-RESET for the open request.');
-    return { requester: this.requester, seat: this.identity.seat, relaunched: false };
   }
 
   private get keyOutcome(): 'nothing_sent' | 'uncertain' {
@@ -307,17 +266,12 @@ class SeatResetRun {
       }
       this.attemptedKeys = true;
     }
-    const { supervisor } = this.options;
-    if (!supervisor) {
-      typeLine(this.requester, line, this.options);
-      return;
-    }
     const unclaim = () => {
       if (!first) return;
       rmSync(path);
       this.attemptedKeys = false;
     };
-    const reservation = exits ? supervisor.reserveRelaunch() : null;
+    const reservation = exits ? this.options.supervisor.reserveRelaunch() : null;
     if (reservation?.status === 'refused') {
       unclaim();
       throw this.refuse('requester_held', this.keyOutcome, `The mailbox did not reserve the relaunch of ${this.requester}: ${reservation.reason}.`);
@@ -334,31 +288,24 @@ class SeatResetRun {
     }
   }
 
-  private requireOpenRequest(session = readSeatSession(this.identity), operation: 'reset' | 'release' = 'reset'): void {
+  /** Every call comes before the first typed command. */
+  private requireOpenRequest(session = readSeatSession(this.identity)): void {
     const request = this.request!;
     const status = seatResetRequestState(this.identity, request, session);
     if (status.state === 'open') {
-      if (operation === 'reset' && !this.attemptedKeys && isSeatResetRequestExpired(Date.parse(request.requestedAt), Date.now())) {
-        throw this.release('request_expired', `the reset request of ${request.requestedAt} expired, so nothing was typed`);
-      }
-      return;
+      if (!isSeatResetRequestExpired(Date.parse(request.requestedAt), Date.now())) return;
+      throw this.refuse('request_expired', 'nothing_sent', `The reset request of ${request.requestedAt} expired, so nothing was typed.`);
     }
-    if (status.state === 'released') {
-      throw this.refuse('request_released', this.keyOutcome, `The peer already released the request of ${request.requestedAt} with NO-RESET.`);
-    }
-    if (status.reason === 'session_started' && operation === 'reset') {
-      // A recovery relaunch can use the segment created by this run's earlier keys.
-      if (this.attemptedKeys) return;
-      throw this.release('request_closed', `a session segment started after the reset request of ${request.requestedAt}, so nothing was typed`);
-    }
-    throw this.refuse('request_closed', this.keyOutcome, `The reset request of ${request.requestedAt} is no longer current.`);
+    throw this.refuse('request_closed', 'nothing_sent', status.reason === 'session_started'
+      ? `A session segment started after the reset request of ${request.requestedAt}, so nothing was typed.`
+      : `The reset request of ${request.requestedAt} is no longer current.`);
   }
 
   private alreadyClaimed(): SeatResetError {
     return this.refuse('already_claimed', 'nothing_sent', `The reset request of ${this.request!.requestedAt} is already claimed by an earlier run.`);
   }
 
-  /** A reset and a decline of the same request share this lock until the operation finishes. */
+  /** Two runs of the same request share this lock until the first one finishes. */
   private claim(path: string) {
     try {
       return acquireExclusiveDirectoryLock(realpathSync('/tmp'), relative('/tmp', path), { waitTimeoutMs: 1, reclaimStaleOwner: true });
@@ -369,37 +316,14 @@ class SeatResetRun {
   }
 
   private findRequester(): void {
-    const { supervisor } = this.options;
-    const caller = this.env.HC_TERMINAL_ID;
-    if (!supervisor && !caller) throw this.refuse('caller_unknown', 'nothing_sent', 'HC_TERMINAL_ID is not set: run the reset from the peer seat terminal.');
+    const { terminal } = this.options.supervisor;
     const terminals = hcList({ [RH_LABEL.seat]: this.identity.seat, [RH_LABEL.repository]: this.identity.repository }, this.options);
     if (terminals.length !== 1) {
       throw this.refuse('requester_not_found', 'nothing_sent', `${terminals.length} live terminals carry repo-harness.seat=${this.identity.seat} and repo-harness.repository=${this.identity.repository}; the reset needs exactly one.`);
     }
     this.requester = terminals[0]!.address;
-    if (supervisor) {
-      if (this.requester === supervisor.terminal) return;
-      throw this.refuse('requester_not_found', 'nothing_sent', `The ${this.identity.seat} seat runs in ${this.requester}, but its mailbox binding names ${supervisor.terminal}.`);
-    }
-    this.requirePeerCaller(caller!);
-  }
-
-  private requirePeerCaller(caller: string): void {
-    if (this.requester === caller) throw this.refuse('caller_unknown', 'nothing_sent', `The ${this.identity.seat} seat cannot reset itself: run the reset from the peer seat.`);
-    const peer = RESET_SEATS.find(seat => seat !== this.identity.seat)!;
-    let labels: HcLabels;
-    try {
-      labels = hcGet(caller, this.options).labels;
-    } catch (error) {
-      if (!(error instanceof HerdrCoreError) || error.reason !== 'unowned') throw error;
-      throw this.refuse('caller_unknown', 'nothing_sent', `${caller} has no repo-harness label; the reset of ${this.identity.seat} requires ${RH_LABEL.repository}=${this.identity.repository} and ${RH_LABEL.seat}=${peer}.`);
-    }
-    for (const [key, expected] of [[RH_LABEL.repository, this.identity.repository], [RH_LABEL.seat, peer]] as const) {
-      if (labels[key] !== expected) {
-        throw this.refuse('caller_unknown', 'nothing_sent', `${caller} carries ${key}=${labels[key] ?? '(missing)'}; the reset of ${this.identity.seat} requires the caller to carry ${key}=${expected}.`);
-      }
-    }
-    this.caller = caller;
+    if (this.requester === terminal) return;
+    throw this.refuse('requester_not_found', 'nothing_sent', `The ${this.identity.seat} seat runs in ${this.requester}, but its mailbox binding names ${terminal}.`);
   }
 
   private requireResettableRequester(terminal: HcTerminal): void {
@@ -411,36 +335,10 @@ class SeatResetRun {
     }
   }
 
-  /** Sends one message to the requester and records it once; a refused send records only the failure. */
-  private tell(kind: string, message: string, detail: string, problem: string): void {
-    try {
-      hcSend(this.requester, message, this.options);
-    } catch (error) {
-      throw this.refuse('message_not_sent', 'uncertain', `The ${kind} message to ${this.requester} failed: ${sentence(error)}. ${problem}`);
-    }
-    this.record(kind, detail);
-  }
-
-  /** Releases the requester with NO-RESET: it continues, and no slash command is typed. */
-  private release(code: 'request_invalid' | 'request_expired' | 'request_closed', reason: string): SeatResetError {
-    if (this.options.supervisor) return this.refuse(code, 'nothing_sent', `${reason}.`);
-    this.tell('no_reset', seatNoResetMessage(reason, this.request?.host), code, `${reason}.`);
-    return new SeatResetError(code, 'no_reset', `${reason}. No reset: the requester continues.`);
-  }
-
-  /** A failed check asks for a rewrite, at most 3 times per request; then the requester continues without a reset. */
   private checkHandoff(sha256: string): void {
     this.requireOpenRequest();
     const problem = handoffProblem(this.path, sha256, this.request!);
-    if (problem === null) return;
-    if (this.options.supervisor) throw this.refuse(problem.code, 'nothing_sent', problem.message);
-    const host = this.request!.host;
-    const rewrites = this.count('rewrite');
-    const [kind, message, outcome, result] = rewrites < SEAT_RESET_RETRIES
-      ? ['rewrite', seatRewriteMessage(this.identity, problem.message, rewrites + 1, host), 'rewrite_requested' as const, `Rewrite ${rewrites + 1}/${SEAT_RESET_RETRIES} asked.`]
-      : ['no_reset', seatNoResetMessage('the handoff failed every rewrite', host), 'no_reset' as const, 'The rewrites are used up: no reset; the requester continues.'];
-    this.tell(kind, message, problem.code, problem.message);
-    throw new SeatResetError(problem.code, outcome, `${problem.message} ${result}`);
+    if (problem !== null) throw this.refuse(problem.code, 'nothing_sent', problem.message);
   }
 
   private requireLiveRequester(terminal: HcTerminal): void {
@@ -460,50 +358,25 @@ class SeatResetRun {
     return terminal;
   }
 
-  /** A message to the waiting seat ends its wait (#2305). Continue for the rest of the same budget. */
-  private waitForTurn(): HcWaitResult {
+  /** The Supervisor acts only on the settled turn of its decision. */
+  private settledRequester(): HcTerminal {
     const terminal = this.trackedRequester();
-    this.requesterCheckout ??= terminal.cwd ?? null;
-    const deadline = Date.now() + WAIT_SECONDS * 1000;
-    let result = hcWait(this.requester, WAIT_SECONDS, this.options);
-    while (!result.ended && result.reason === 'message') {
-      const seconds = Math.ceil((deadline - Date.now()) / 1000);
-      if (seconds < 1) break;
-      result = hcWait(this.requester, seconds, this.options);
+    if (!isSettled(terminal.status?.state) || terminal.turn !== this.options.supervisor.turn) {
+      throw this.refuse('requester_busy', 'nothing_sent', `${this.requester} is not on a settled turn that the Supervisor checked.`);
     }
-    return result;
-  }
-
-  /** Only a requester that still works after the whole budget is busy. */
-  private wait(): HcWaitResult {
-    const result = this.waitForTurn();
-    if (result.ended) return result;
-    this.requireLiveRequester(hcGet(this.requester, this.options));
-    throw this.refuse('requester_busy', this.keyOutcome, `${this.requester} did not end its turn in ${WAIT_SECONDS} s (${result.reason}).`);
-  }
-
-  /** The Supervisor acts only on the settled turn of its decision, before its first keys. */
-  private turnEnd(): HcWaitResult {
-    const { supervisor } = this.options;
-    if (!supervisor) return this.wait();
-    const terminal = this.trackedRequester();
-    this.requesterCheckout ??= terminal.cwd ?? null;
-    if (!isSettled(terminal.status?.state) || terminal.turn !== supervisor.turn) {
-      throw this.refuse('requester_busy', this.keyOutcome, `${this.requester} is not on a settled turn that the Supervisor checked.`);
-    }
-    return { ended: true, reason: 'status', turn: terminal.turn, status: terminal.status };
+    return terminal;
   }
 
   /** The last check before a typed reset command. A wake can run a turn behind an idle pane, and the command would end it. */
   private requireUnheld(terminal: HcTerminal): void {
     this.requireFreeSlot();
-    const reason = this.options.supervisor?.hold(terminal) ?? null;
+    const reason = this.options.supervisor.hold(terminal);
     if (reason !== null) throw this.refuse('requester_held', this.keyOutcome, `The Supervisor holds the reset of ${this.requester}: ${reason}.`);
   }
 
   private requireFreeSlot(): void {
     const { repository } = this.identity;
-    const slot = executionSlotState(this.readSlots(repository), repository, this.requester);
+    const slot = executionSlotState(this.options.executionSlots(repository), repository, this.requester);
     if (slot === 'free') return;
     throw this.refuse('requester_busy', this.keyOutcome, slot === 'held'
       ? `${this.requester} holds a mailbox execution slot: a wake turn has no confirmed end.`
@@ -528,8 +401,7 @@ class SeatResetRun {
 
   /** Sends the prompt unless launch already passed it; true when `ack-<ts>.json` confirms the new session segment. */
   private async promptAnswered(session: SeatResetSessionStartedRecord, sendPrompt = true): Promise<boolean> {
-    if (sendPrompt && this.options.supervisor) await hcSendToVerifiedAsync(this.requester, this.prompt, { ...this.options, timeoutMs: SUPERVISOR_SEND_MS });
-    else if (sendPrompt) hcSend(this.requester, this.prompt, this.options);
+    if (sendPrompt) await hcSendToVerifiedAsync(this.requester, this.prompt, { ...this.options, timeoutMs: SUPERVISOR_SEND_MS });
     return await this.poll(
       () => (confirmSeatResetAck(this.identity, this.request!.requestedAt, session) !== null ? true : null),
       this.timeouts.evidenceMs,
@@ -538,16 +410,7 @@ class SeatResetRun {
 
   private done(session: SeatResetSessionStartedRecord, detail: 'cleared' | 'relaunched' | 'restarted'): Omit<SeatResetResult, 'logErrors'> {
     this.record('reset', detail, { session_id: session.session_id });
-    if (!this.options.supervisor) this.tellResumed();
     return { requester: this.requester, seat: this.identity.seat, relaunched: detail === 'relaunched' || detail === 'restarted' };
-  }
-
-  private tellResumed(): void {
-    try {
-      hcSend(this.caller, `RESUMED ${this.identity.seat} ${this.request!.requestedAt}`, this.options);
-    } catch (error) {
-      this.record('peer_notify_failed', sentence(error));
-    }
   }
 
   private requirePlannedRuntime(runtime: SeatRuntime): void {
@@ -578,57 +441,31 @@ class SeatResetRun {
     }
   }
 
-  /**
-   * Types the reset command once. For the peer, no signal after `/clear` or `/new` types it again, no answer sends the
-   * prompt again, and after 3 retries the requester is relaunched. The Supervisor stops at the first of either.
-   */
-  private async resetAndResume(turn: HcWaitResult, sha256: string): Promise<Omit<SeatResetResult, 'logErrors'>> {
+  /** Types the reset command once and sends the resume prompt once. A sent line may still take effect, so nothing is sent again. */
+  private async resetAndResume(sha256: string): Promise<Omit<SeatResetResult, 'logErrors'>> {
     const { host, transcriptPath } = this.request!;
     const target = this.options.resolveLaunch(this.identity);
     if (host === 'antigravity' || seatHostId(target.runtime) !== host) {
-      return this.relaunch(turn, sha256, 'relaunched', transcriptPath, target.runtime);
+      return this.relaunch(sha256, 'relaunched', transcriptPath, target.runtime);
     }
-    if (await this.modelChanged(target)) return this.relaunch(turn, sha256, 'restarted', transcriptPath, target.runtime);
-    let { since } = await this.typeResetCommand(seatResetCommand(host), turn, sha256, target.runtime);
-    let session: SeatResetSessionStartedRecord | null = null;
-    // The log counts across runs; the run counts too, so an unwritable log still ends the retries.
-    for (let failures = 1; ; failures += 1) {
-      session ??= await this.waitForSession(since, 'reset', host);
-      const failure = session === null ? 'no_signal' : await this.promptAnswered(session) ? null : 'no_evidence';
-      if (failure === null) return this.done(session!, 'cleared');
-      this.record('resume', failure);
-      // A sent command or prompt may still take effect, so the Supervisor leaves the fence and sends nothing more.
-      if (this.options.supervisor) {
-        throw this.refuse('resume_not_sent', 'uncertain', failure === 'no_signal'
-          ? `${this.requester} may have been reset: no new session followed ${seatResetCommand(host)}. The Supervisor sends nothing more. Check the seat.`
-          : `${this.requester} was reset, but its new session did not acknowledge the resume prompt. The Supervisor sends nothing more. Check the seat.`);
-      }
-      if (failures > SEAT_RESET_RETRIES || this.count('resume') > SEAT_RESET_RETRIES) {
-        return this.relaunch(this.turnEnd(), sha256, 'relaunched', session?.transcript_path ?? transcriptPath, target.runtime);
-      }
-      if (failure === 'no_signal') {
-        since = Date.now();
-        const terminal = hcGet(this.requester, this.options);
-        this.requireLiveRequester(terminal);
-        this.requireResettableRequester(terminal);
-        this.requireUnheld(terminal);
-        await this.type(seatResetCommand(host), false);
-      }
-    }
+    if (await this.modelChanged(target)) return this.relaunch(sha256, 'restarted', transcriptPath, target.runtime);
+    const { since } = await this.typeResetCommand(seatResetCommand(host), sha256, target.runtime);
+    const session = await this.waitForSession(since, 'reset', host);
+    const failure = session === null ? 'no_signal' : await this.promptAnswered(session) ? null : 'no_evidence';
+    if (failure === null) return this.done(session!, 'cleared');
+    this.record('resume', failure);
+    throw this.refuse('resume_not_sent', 'uncertain', failure === 'no_signal'
+      ? `${this.requester} may have been reset: no new session followed ${seatResetCommand(host)}. The Supervisor sends nothing more. Check the seat.`
+      : `${this.requester} was reset, but its new session did not acknowledge the resume prompt. The Supervisor sends nothing more. Check the seat.`);
   }
 
-  /** Under the claim, check the original settled turn and the request immediately before typing. */
-  private async typeResetCommand(command: string, turn: HcWaitResult, sha256: string, runtime: SeatRuntime,
+  /** Under the claim, check the settled turn and the request immediately before typing. */
+  private async typeResetCommand(command: string, sha256: string, runtime: SeatRuntime,
     relaunch?: { readonly transcriptPath: string | null; readonly launch: PreparedRelaunch }) {
-    const terminal = this.trackedRequester();
+    const terminal = this.settledRequester();
     this.requireResettableRequester(terminal);
-    if (!isSettled(turn.status?.state) || !isSettled(terminal.status?.state) || terminal.turn !== turn.turn) {
-      throw this.refuse('requester_busy', this.keyOutcome, `${this.requester} did not stay on the settled turn after hc wait.`);
-    }
-    if (!this.attemptedKeys) {
-      const problem = handoffProblem(this.path, sha256, this.request!);
-      if (problem !== null) throw this.refuse(problem.code, this.keyOutcome, problem.message);
-    }
+    const problem = handoffProblem(this.path, sha256, this.request!);
+    if (problem !== null) throw this.refuse(problem.code, 'nothing_sent', problem.message);
     const session = readSeatSession(this.identity);
     this.requireOpenRequest(session);
     this.requirePlannedRuntime(runtime);
@@ -662,9 +499,8 @@ class SeatResetRun {
 
   private relaunchFailed(detail: string, beforeExit = true, crossRuntime = false): SeatResetError {
     let next = '';
-    if (detail === 'no_evidence' && this.options.supervisor) next = ' The new session started, but it did not acknowledge the resume prompt. The Supervisor sends nothing more. Check the seat.';
+    if (detail === 'no_evidence') next = ' The new session started, but it did not acknowledge the resume prompt. The Supervisor sends nothing more. Check the seat.';
     else if (!beforeExit) next = ` Start it from ${this.launchCommand()} and send: ${this.prompt}`;
-    else if (this.attemptedKeys) next = ` Send the resume prompt by hand: ${this.prompt}`;
     else if (crossRuntime) next = ` Run ${this.launchCommand()} to get the configured runtime's launch command.`;
     this.record('relaunch_failed', detail);
     return new SeatResetError(this.attemptedKeys ? 'resume_not_sent' : 'seat_reset_destination_unavailable', this.keyOutcome,
@@ -677,7 +513,7 @@ class SeatResetRun {
       return { problem: `${runtime} provides no pre-exit SessionStart readiness evidence` };
     }
     const script = seatResetRelaunchPath(this.identity, this.request!.requestedAt);
-    if (!TYPABLE.test(script) || script.includes(' ')) return { problem: 'relaunch_path_untypable' };
+    if (!TYPABLE.test(script)) return { problem: 'relaunch_path_untypable' };
     try {
       const checkout = this.launchDirectory();
       const plan = await this.options.relaunch(this.identity, checkout, crossRuntime);
@@ -694,11 +530,11 @@ class SeatResetRun {
     }
   }
 
-  private async relaunch(turn: HcWaitResult, sha256: string, detail: 'relaunched' | 'restarted', transcriptPath: string | null,
+  private async relaunch(sha256: string, detail: 'relaunched' | 'restarted', transcriptPath: string | null,
     runtime: SeatRuntime): Promise<Omit<SeatResetResult, 'logErrors'>> {
     const host = this.request!.host;
     const prepared = await this.prepareRelaunch(runtime);
-    const { launch } = await this.typeResetCommand(seatExitCommand(host), turn, sha256, runtime, { transcriptPath, launch: prepared });
+    const { launch } = await this.typeResetCommand(seatExitCommand(host), sha256, runtime, { transcriptPath, launch: prepared });
     const { script, host: destination, parentPid, agentPid } = launch!;
     const shellReady = await this.poll(() => {
       const current = hcGet(this.requester, this.options);

@@ -6,21 +6,6 @@ import { selectSeatRoute, type SeatAccountQuotas } from './seat-routing';
 import { ROUTING_CLASSES, type SeatsConfigV1 } from '../seats-settings';
 import { issueClaim, type BoardCommentPageV1, type BoardIssueDependencyV1 } from '../source';
 
-export interface StandaloneIntakeCandidateV1 {
-  readonly number: number;
-  readonly open_local_blockers: readonly number[];
-  readonly has_external_open_blocker: boolean;
-}
-
-export interface StandaloneEvaluatedCandidateV1 extends StandaloneIntakeCandidateV1 {
-  readonly labels: readonly string[];
-}
-
-export interface StandaloneIntakeScanResultV1 {
-  readonly candidates: readonly StandaloneEvaluatedCandidateV1[];
-  readonly unavailable_issue_numbers: readonly number[];
-}
-
 export interface StandaloneCandidateStructuralInput {
   readonly labels: readonly string[];
   readonly has_live_worker: boolean;
@@ -90,22 +75,6 @@ export function hasAvailableStandaloneSeatRoute(
     return selectSeatRoute(kind, seats, quota, undefined, undefined, overrides).id !== null;
   }
   return ROUTING_CLASSES.some(kind => selectSeatRoute(kind, seats, quota, undefined, undefined, overrides).id !== null);
-}
-
-/** Derive immediately dispatchable unblocked standalone singletons under current quota from structural candidates. */
-export function filterReadyStandaloneCandidates(
-  candidates: readonly StandaloneEvaluatedCandidateV1[],
-  seats: SeatsConfigV1,
-  quota: SeatAccountQuotas,
-  overrides?: SeatOverridesV1,
-): readonly number[] {
-  return candidates
-    .filter(candidate =>
-      candidate.open_local_blockers.length === 0
-      && !candidate.has_external_open_blocker
-      && hasAvailableStandaloneSeatRoute(candidate.labels, seats, quota, overrides))
-    .map(candidate => candidate.number)
-    .sort((left, right) => left - right);
 }
 
 export interface StandaloneCandidateMetadataInput extends StandaloneCandidateStructuralInput {

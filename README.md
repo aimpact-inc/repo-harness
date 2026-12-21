@@ -170,9 +170,8 @@ In a repository that has not opted in, the hook exits silently.
 
 A seat is one agent session in a Herdr pane on the local machine. The
 orchestrator seat splits a parent issue and dispatches units. Worker seats do
-the work in task worktrees. Review seats accept or reject PRs. The advisor seat
-proposes dispatch plans. `rh seats council` opens up to three read-only
-council panes for one issue.
+the work in task worktrees. Review seats accept or reject PRs. `rh seats council`
+opens up to three read-only council panes for one issue.
 
 - Seats take native routes first: the official `claude`, `codex` and `agy`
   CLIs. `rh seats pool` shows which models this machine can serve.
@@ -230,7 +229,7 @@ sequenceDiagram
 | --- | --- |
 | **Session continuity** | The branch names the issue. The issue and PR carry scope and the next step, so any agent continues without the original chat. |
 | **Cloud and local profiles** | One CLI with a recorded profile. Local-only commands fail closed in the cloud with `remote_only`. |
-| **Seats** | Orchestrator, advisor, worker, review and council seats in Herdr panes, with native routes and the OS seat sandbox. |
+| **Seats** | Orchestrator, worker, review and council seats in Herdr panes, with native routes and the OS seat sandbox. |
 | **Safety hooks** | `CredentialGuard` (I1), `UserFileGuard` (I2), `RecursiveDeleteGuard`, `EditScopeGuard`, `SeatEditScopeGuard`, `ApplyPatchScopeGuard`, `WindowsCommandGuard`. |
 | **Issue board** | `rh board` reads a parent issue, dispatches ready units, starts reviews, merges eligible PRs and closes out seats and worktrees. |
 | **Acceptance review** | A read-only review seat checks the PR head; receipts publish as acceptance claims and records. |
@@ -321,8 +320,8 @@ assigned steps.
 | `repo-harness-check` | Bot | Plan scoped work, review plans, assess recorded checks |
 | `repo-harness-product` | Bot | PRD drafting and Goal preparation |
 | `repo-harness-issue-flow` | Bot | Issue and PR driven multi-agent development: split, dispatch, follow CI |
-| `repo-harness-orchestrator` · `repo-harness-advisor` | Bot | Start the orchestrator or advisor seat (Claude, Antigravity) |
-| `repo-harness-seat-handoff` | Bot | Reset the current orchestrator or advisor seat (Claude, Antigravity) |
+| `repo-harness-orchestrator` | Bot | Start the orchestrator seat (Claude, Antigravity) |
+| `repo-harness-seat-handoff` | Bot | Write the handoff of the current orchestrator seat (Claude, Antigravity) |
 | `repo-harness-cloud-bridge` | Bot | Cloud profile: map available and `remote_only` commands, hand off to the local machine (Claude) |
 | `repo-harness-ship` | Bot | Explicit-only publication and cleanup decisions |
 | `repo-harness-sharpen` | Bot | Explicit-only prompt sharpening: deeper, not bigger |

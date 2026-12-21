@@ -3,10 +3,8 @@
 // in the single seat resolver without widening tool or fleet authority.
 import { isRecord } from '../../evidence/is-record';
 import { CLI_NAME } from '../../skill-surface/cli-name';
-import { mapLegacyAgySeatModels, requireCurrentAgyRoute, SeatsConfigMigrationRequiredError } from './seats-settings-migration';
+import { mapLegacyAgySeatModels, requireCurrentAgyRoute, SeatsConfigMigrationRequiredError, stripRetiredAdvisorSeat } from './seats-settings-migration';
 import {
-  AGY_ADVISOR_ALLOWED_SEAT_TOOLS,
-  AGY_WORKER_SEAT_TOOLS,
   AgySeatSettingsError,
   DEFAULT_SEATS_CONFIG,
   SEAT_IDS,
@@ -354,6 +352,7 @@ function decodeSeatOverrideEntry(id: SeatId, value: unknown, code: string): Seat
 export function decodeSeatOverrides(value: unknown, code = 'seat_overrides_invalid'): SeatOverridesV1 {
   if (value === undefined) return Object.freeze({});
   if (!isRecord(value)) invalid(code, 'seat_overrides');
+  if (stripRetiredAdvisorSeat(value) !== value) throw new SeatsConfigMigrationRequiredError('seat_overrides.advisor', 'the product has no advisor seat');
   mapLegacyAgySeatModels(value, 'seat_overrides', Object.keys(value).filter(isValidSeatId), requireCurrentAgyRoute);
   const overrides: Partial<Record<SeatId, SeatRouteOverrideV1>> = {};
   for (const key of Object.keys(value)) {
@@ -492,19 +491,13 @@ export function decodeSeatOverrideResult(value: unknown): SeatOverrideResultV1 {
   });
 }
 
-function agyAllowedToolsForSeat(id: SeatId): readonly SeatTool[] {
-  if (id === 'advisor') return AGY_ADVISOR_ALLOWED_SEAT_TOOLS;
-  if (isWorkerSeat(id)) return AGY_WORKER_SEAT_TOOLS;
-  return agySeatTools(id);
-}
-
 /**
  * Narrow base seat tools to the target agy seat cap without ever adding a tool
  * that the base seat lacks. Fails closed with `seat_tool_not_allowed` when the
  * narrowed grants do not cover the capabilities that agy requires for the seat.
  */
 function agyOverrideTools(id: SeatId, baseTools: readonly SeatTool[]): readonly SeatTool[] {
-  const allowed = agyAllowedToolsForSeat(id);
+  const allowed = agySeatTools(id);
   const narrowed = Object.freeze(baseTools.filter(tool => allowed.includes(tool)));
   if (!isAgyToolsValid(id, narrowed) || (isWorkerSeat(id) && !narrowed.includes('edit'))) {
     throw new SeatOverrideValidationError(
@@ -598,7 +591,6 @@ export function applySeatOverrides(seats: SeatsConfigV1, overrides: SeatOverride
   return Object.freeze({
     ...seats,
     orchestrator: resolveRequiredSeat('orchestrator', seats, overrides),
-    advisor: resolveRequiredSeat('advisor', seats, overrides),
     council: resolveOptionalSeat('council', seats, overrides),
     worker: resolveRequiredSeat('worker', seats, overrides),
     'worker-deep': resolveOptionalSeat('worker-deep', seats, overrides),

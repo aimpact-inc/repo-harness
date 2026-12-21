@@ -252,7 +252,7 @@ export async function notifyReviewReceipts(input: AttentionWindowInput, tick: Re
     if (input.signal?.aborted) return;
     const text = `[rh-attention] #${input.parent} P1 review: PR #${line.pr} ${line.seat} ${reviewCollectMessage(line)}`;
     for (const terminal of tick.orchestrators) {
-      const result = input.host.send(terminal, text, 'orchestrator');
+      const result = input.host.send(terminal, text);
       log({ kind: 'send', route: 'orchestrator', terminal, rules: ['review'],
         outcome: result.status === 'sent' ? 'sent' : 'send_failed', detail: result.status === 'sent' ? null : result.detail });
     }
@@ -333,7 +333,7 @@ export async function deliverAttentionWindow(input: {
   };
   const send = (delivery: AttentionDeliveryV1) => {
     markAttempted(delivery);
-    const sent = input.host.send(delivery.terminal, delivery.text, delivery.route);
+    const sent = input.host.send(delivery.terminal, delivery.text);
     if (sent.status === 'sent') {
       record(delivery, 'sent');
       const enginePriority = engineDeliveryPriority.get(delivery);

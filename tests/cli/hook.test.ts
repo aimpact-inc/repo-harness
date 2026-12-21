@@ -463,7 +463,7 @@ describe('typed hook runtime', () => {
         const input = JSON.stringify({ tool_name: toolName, tool_input: {} });
         expect(runHook({ event: 'PreToolUse', routeId: 'question', cwd: root, input, env: seatEnv(host, 'orchestrator') }))
           .toMatchObject({ exitCode: 2, reason: 'blocked', handler: 'question-guard' });
-        expect(runHook({ event: 'PreToolUse', routeId: 'question', cwd: root, input, env: seatEnv(host, 'advisor') }))
+        expect(runHook({ event: 'PreToolUse', routeId: 'question', cwd: root, input, env: seatEnv(host, 'worker') }))
           .toMatchObject({ exitCode: 0, reason: 'ok', handler: 'question-guard' });
         expect(runHook({ event: 'PreToolUse', routeId: 'question', cwd: root, input, env: seatEnv(host) }))
           .toMatchObject({ exitCode: 0, reason: 'ok', handler: 'question-guard' });

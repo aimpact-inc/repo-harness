@@ -145,8 +145,7 @@ On the cloud profile, `rh doctor` reports retained repo-harness Claude
 hook entries and their settings file. There is no targeted `rh` removal
 command for those entries. Doctor shows `na` for the Claude adapter when
 no such entries are present. It reports Antigravity hook checks, `magpie`,
-`herdr-notify-relay`, `board-attention-watcher` and `board-advisor-timer`
-as `na`. The switch preserves any existing Codex adapter. Doctor checks
+`herdr-notify-relay` and `board-attention-watcher` as `na`. The switch preserves any existing Codex adapter. Doctor checks
 that adapter when configured and reports `na` when it is absent.
 `rh init` reports the Herdr skill readiness as skipped.
 

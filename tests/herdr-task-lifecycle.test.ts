@@ -118,11 +118,11 @@ test('workspace registration records the hc endpoint through the Bash consumer a
   const classicWorkspace = api.workspaceDirectory(taskRepository(classicCheckout)); mkdirSync(classicWorkspace, { recursive: true });
   writeFileSync(join(classicWorkspace, 'binding.json'), JSON.stringify({ protocol: 1, workspace_id: 'w1', endpoint: { session: 'task-proof-0000000000000000' } }));
   await expect(api.registerTaskWorktree(classicCheckout, endpoint)).rejects.toThrow(retired);
-  const classicSpec = { task: 'classic-task', role: 'advisor', harness_kind: 'codex', endpoint, args: [], max_requests: 1 };
+  const classicSpec = { task: 'classic-task', role: 'reviewer', harness_kind: 'codex', endpoint, args: [], max_requests: 1 };
   const sessionDir = api.taskSessionDirectory(fixture, classicSpec.task, classicSpec.role); mkdirSync(sessionDir, { recursive: true });
   writeFileSync(join(sessionDir, 'intent.json'), JSON.stringify({ protocol: 2, runtime: 'herdr', intent_id: randomUUID(), spec: classicSpec }));
   writeFileSync(join(sessionDir, 'binding.json'), JSON.stringify({ protocol: 2, runtime: 'herdr', repository_id: taskRepository(fixture).repository_id, execution_root: fixture,
-    task: classicSpec.task, role: classicSpec.role, harness_kind: 'codex', endpoint: { session: 'task-proof-0000000000000000' }, workspace_id: 'w1', pane_id: 'w1:p2', agent_name: 'advisor', max_requests: 1 }));
+    task: classicSpec.task, role: classicSpec.role, harness_kind: 'codex', endpoint: { session: 'task-proof-0000000000000000' }, workspace_id: 'w1', pane_id: 'w1:p2', agent_name: 'reviewer', max_requests: 1 }));
   expect(() => api.readTaskAgent(fixture, classicSpec.task, classicSpec.role)).toThrow(retired);
   await expect(api.closeTaskAgent(fixture, classicSpec.task, classicSpec.role)).rejects.toThrow(retired);
 }), 60_000);
@@ -154,7 +154,7 @@ if (role === 'late-child') process.on('SIGHUP', () => {
 writeFileSync(ready, JSON.stringify({ pid: process.pid }));
 setInterval(() => {}, 1000);
 `);
-  const spec = { task: 'owned-task', role: 'advisor', harness_kind: 'codex', endpoint, args: [], max_requests: 1 };
+  const spec = { task: 'owned-task', role: 'reviewer', harness_kind: 'codex', endpoint, args: [], max_requests: 1 };
   const startAgent = async (role: string, root = fixture) => {
     const intentId = randomUUID();
     const terminalName = `task-${randomUUID().replaceAll('-', '').slice(0, 20)}`;
@@ -181,7 +181,7 @@ setInterval(() => {}, 1000);
   try {
     const parent = await parentTerminal(fixture);
     const parentPid = JSON.parse(hc(['get', '--json', parent])).pid as number;
-    const base = await startAgent('advisor');
+    const base = await startAgent('reviewer');
     const bindingPath = join(base.dir, 'binding.json');
     const records = ['binding.json', 'provider-created.json', 'terminal-created.json'].map(name => [join(base.dir, name), readFileSync(join(base.dir, name), 'utf8')] as const);
     const restore = () => { for (const [path, text] of records) writeFileSync(path, text); };

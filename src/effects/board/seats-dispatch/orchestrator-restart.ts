@@ -9,7 +9,7 @@ import {
   type OrchestratorRestartDecision, type OrchestratorRestartHold, type OrchestratorRestartInput, type OrchestratorRestartLevel, type OrchestratorRestartRequest,
 } from '../../../core/board/seats-dispatch/orchestrator-restart';
 import {
-  isSeatResetRequestExpired, missingHandoffSections, seatHandoffPath, seatResetClaimPath, type SeatResetIdentity,
+  isSeatResetRequestExpired, missingHandoffSections, seatResetClaimPath, type SeatResetIdentity,
 } from '../../../core/board/seats-dispatch/seat-reset';
 import { sha256Hex } from '../../../core/evidence/sha256';
 import { HerdrCoreError, hcGetAsync, hcListAsync, type HcTerminal } from '../../terminal/herdr-core';
@@ -181,7 +181,7 @@ export function createOrchestratorRestart(ports: OrchestratorRestartPorts) {
     const handoff = request === null ? null : readValidHandoff(identity, request);
     if (handoff === null) return { status: 'held', reason: 'handoff_unavailable' };
     try {
-      const result = await runSeatReset(seatHandoffPath(identity), sha256Hex(handoff), {
+      const result = await runSeatReset(identity, sha256Hex(handoff), {
         env, executionSlots: ports.executionSlots, resolveLaunch: ports.resolveLaunch, relaunch: ports.relaunch,
         notify: ports.notify, timeouts: ports.timeouts,
         supervisor: {
@@ -243,7 +243,7 @@ function requestEvidence(identity: SeatResetIdentity, session: SeatSessionRecord
   if (request === null) return { state: 'none', requested_at_ms: null };
   const { state } = seatResetRequestState(identity, session!.transcriptPath, session);
   const requested_at_ms = Date.parse(request.requestedAt);
-  if (state !== 'open') return { state: state === 'released' ? 'released' : 'none', requested_at_ms };
+  if (state !== 'open') return { state: 'none', requested_at_ms };
   if (hasLiveSeatResetClaimLock(identity, request.requestedAt)) return { state: 'running', requested_at_ms };
   return { state: existsSync(seatResetClaimPath(identity, request.requestedAt)) ? 'attempted' : 'open', requested_at_ms };
 }

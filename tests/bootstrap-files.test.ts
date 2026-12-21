@@ -373,7 +373,7 @@ exec "${Bun.which("git")!}" "$@"
       expect(plan.stdout).toContain(`6. bash scripts/release-owner-steps.sh check tagged ${planVersion} ${third}`);
       // #3830: release prep records managed values from the prepared commit, so plan omits any post-tag record PR step.
       expect(plan.stdout).not.toContain("check-released-managed-values.ts --write");
-      expect(plan.stdout).toContain("Post-release steps, a joint decision of the orchestrator and the advisor after step 6 passes:");
+      expect(plan.stdout).toContain("Post-release steps, a joint decision of the orchestrator and a gatekeeper from a different model family after step 6 passes:");
       expect(plan.stdout).toContain(`7. bun add -g repo-harness@${planVersion} --no-cache && rh update --version ${planVersion}`);
       expect(plan.stdout).toContain(`Run step ${planVersion}.`);
       expect(plan.stdout).toContain("--repository-id 42");

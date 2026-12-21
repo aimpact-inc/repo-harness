@@ -56,7 +56,6 @@ const TARGET_FACADE_KIND_PACKAGES = [
   "repo-harness-test",
   // The explicit-invoke seat skills, projected to Claude only by the peer-runtime plugin.
   "repo-harness-orchestrator",
-  "repo-harness-advisor",
   "repo-harness-seat-handoff",
 ];
 
@@ -737,13 +736,12 @@ describe("repo-harness action command skills", () => {
     expect(frontmatter).toContain("disable-model-invocation: true");
     expect(skill).toContain("Bot entrypoint. Explicit invoke only.");
     expect(skill).toContain("Only the owner's explicit local instruction");
-    expect(skill).toContain("orchestrator's pane or in the advisor's pane");
-    expect(skill).toContain("hc read <seat>");
+    expect(skill).toContain("owner's own words typed in this session");
     expect(skill).toContain("Default (no subcommand)");
     expect(skill).toContain("rh autopilot start");
     expect(skill).toContain("rh autopilot stop");
     expect(skill).toContain("rh autopilot status");
-    expect(skill).toContain("rh board advisor-timer start");
+    expect(skill).toContain("rh board attention start --parent <n> --review");
     expect(skill).toContain("Never call `rh publication merge`");
   });
 
@@ -770,39 +768,22 @@ describe("repo-harness action command skills", () => {
     expect(skill).toContain("repo-harness-issue-flow");
   });
 
-  test("advisor, orchestrator, and events references enforce #3833 tick intake, advisor-plan priority, and plan completeness", () => {
+  test("orchestrator and events references keep the #3833 intake and dispatch rules without an advisor seat", () => {
     const flat = (text: string) => text.replace(/\s+/g, " ");
-    const advisor = flat(readFileSync(join(SKILLS_ROOT, "repo-harness-issue-flow", "references", "advisor.md"), "utf-8"));
-    const orchestrator = flat(readFileSync(join(SKILLS_ROOT, "repo-harness-issue-flow", "references", "orchestrator.md"), "utf-8"));
-    const events = flat(readFileSync(join(SKILLS_ROOT, "repo-harness-issue-flow", "references", "events.md"), "utf-8"));
+    const orchestrator = flat(readReference("repo-harness-issue-flow", "orchestrator.md"));
+    const events = flat(readReference("repo-harness-issue-flow", "events.md"));
 
     expect(events).toContain("issue.edited");
     expect(events).toContain("issue.labeled");
-    expect(events).toContain("rh board advisor-timer event --repo");
+    expect(events).toContain("no `rh` command takes one");
 
-    expect(advisor).toContain("issue.opened");
-    expect(advisor).toContain("issue.edited");
-    expect(advisor).toContain("issue.labeled");
-    expect(advisor).toContain("rh board advisor-timer event");
-    expect(advisor).toContain("15-minute fallback open-issue");
-    expect(advisor).toContain("Status-only plans are forbidden");
-    expect(advisor).toContain("for EVERY open issue why it cannot start");
-    expect(advisor).toContain("`#3819` owner inbox");
-    expect(advisor).toContain("#3823");
-    expect(advisor).toContain("never pause them for the owner");
-
-    expect(orchestrator).toContain("`[rh-notice] advisor-plan`: **P1** when `Ready to dispatch` is non-empty and busy workers < target");
-    expect(orchestrator).toContain("`rh board dispatch` for the listed units in that same turn");
-    expect(orchestrator).toContain("**P3** otherwise");
+    expect(orchestrator).toContain("On `[rh-notice] capacity-ready`, dispatch the ready units and take the standalone intake (§4.2) in the same turn");
+    expect(orchestrator).toContain("| P3 | ready for review");
     expect(orchestrator).toContain("Never hold non-I1/I2/deployment standalone issues for the owner");
-    expect(orchestrator).toContain("rh board advisor-timer event");
+    expect(orchestrator).toContain("find for each open issue why it cannot start");
+    expect(orchestrator).toContain("a dual sign-off of the orchestrator and a gatekeeper from a different model family");
     expect(orchestrator).toContain("--issues <n>");
     expect(orchestrator).toContain("exact open-member list of a partially closed bundle");
-    expect(orchestrator).toContain("honors an `advisor-plan`'s `ready_to_dispatch` order only when the active coordinator `plan` carries `Adopts: <advisor-plan URL>`");
-    expect(orchestrator).toContain('\"adopts\": \"<advisor-plan URL>\"');
-    expect(advisor).toContain("optional `adopts`: `<advisor-plan URL>`");
-    const templates = flat(readFileSync(join(SKILLS_ROOT, "repo-harness-issue-flow", "references", "templates.md"), "utf-8"));
-    expect(templates).toContain("Adopts: <advisor-plan URL>");
   });
 
   test("loosened issue-flow SOP and reference configs keep I1/I2/CI guardrails while retiring over-defensive gates", () => {
@@ -828,7 +809,7 @@ describe("repo-harness action command skills", () => {
     expect(extTooling).toContain("The rolling PR (`archctx/projection`) merges on green CI");
 
     const replan = flat(readReference("repo-harness-issue-flow", "replan.md"));
-    expect(replan).toContain("rh board post advisor-plan");
+    expect(replan).toContain("rh board post plan");
     expect(replan).not.toContain("may write to GitHub only with `gh issue comment`");
     expect(replan).toContain("round-3 fix check");
 

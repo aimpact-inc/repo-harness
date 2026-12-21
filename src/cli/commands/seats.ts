@@ -2,7 +2,6 @@ import { Command } from 'commander';
 import { declareCommandEnvironment } from '../installer/command-environment';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'path';
-import { sha256Hex } from '../../core/evidence/sha256';
 import { SeatPaneNameError } from '../../core/board/seats-dispatch/seat-pane-name';
 import { SEAT_OVERRIDES_PROTOCOL, seatOverrideIds, type SeatLaunchOverrideV1 } from '../../core/board/seats-dispatch/seat-overrides';
 import {
@@ -34,11 +33,8 @@ import { readAntigravityTranscriptBytes } from '../../effects/board/antigravity-
 import { setRepoHarnessPanePrefix } from '../../effects/repo-registry';
 import { HerdrSpaceMissingError, resolveRepositorySpace, seatLoginShell } from '../../effects/terminal/herdr-app';
 import { HerdrCoreError } from '../../effects/terminal/herdr-core';
-import { mailboxExecutionSlotReader } from '../../effects/board/execution-slots';
-import { mailboxClientRequest } from '../../effects/board/mailbox-client';
-import { seatMailboxKey } from '../../effects/seat-mailbox-key';
-import { SeatResetAckError, SeatResetError, ackSeatReset, readSeatSession, readTranscriptBytes, runSeatReset, seatResetRequestState, writeSeatHandoff, writeSeatResetRequest, type SeatRelaunch, type SeatResetNotify, type SeatResetTarget, type SeatSessionRecord } from '../../effects/board/seats-dispatch/seat-reset';
-import { handoffIdentity, isResetSeat, orchestratorHandoffWritten, seatHandoffPath, seatResetIdentity, seatResetSteps, type SeatResetIdentity } from '../../core/board/seats-dispatch/seat-reset';
+import { SeatResetAckError, ackSeatReset, readSeatSession, readTranscriptBytes, seatResetRequestState, writeSeatHandoff, writeSeatResetRequest, type SeatRelaunch, type SeatResetTarget, type SeatSessionRecord } from '../../effects/board/seats-dispatch/seat-reset';
+import { seatHandoffPath, seatHandoffSteps, seatResetIdentity, type SeatResetIdentity } from '../../core/board/seats-dispatch/seat-reset';
 import { recordLifecycleEvents } from '../../effects/board/board-snapshot/lifecycle-index';
 import { COUNCIL_MEMBERS, parseCouncilMembers } from '../../core/board/seats-dispatch/planner-consult';
 import { runCouncilConsult } from '../../effects/board/seats-dispatch/planner-consult';
@@ -112,13 +108,12 @@ export async function seatResetLaunch(identity: SeatResetIdentity, env: NodeJS.P
 
 /**
  * `seats handoff`: an on-demand handoff. It records a reset request for the current session at any transcript size and
- * returns the steps of the seat. The orchestrator carries out the advisor's reset; only the Supervisor restarts the
- * orchestrator, at its own size thresholds.
+ * returns the steps of the seat. Only the Supervisor restarts the orchestrator, at its own size thresholds.
  */
 export function seatHandoff(env: NodeJS.ProcessEnv = process.env, now = new Date(), markdown?: Buffer): string {
   const identity = seatResetIdentity(env);
   if (identity === null) {
-    throw new SeatsCommandError('seat_identity_missing', 'REPO_HARNESS_SEAT and REPO_HARNESS_SEAT_REPOSITORY name no orchestrator or advisor seat: start the seat with rh seats argv <seat> --repository-id <id>.');
+    throw new SeatsCommandError('seat_identity_missing', 'REPO_HARNESS_SEAT and REPO_HARNESS_SEAT_REPOSITORY name no orchestrator seat: start the seat with rh seats argv <seat> --repository-id <id>.');
   }
   const session = readSeatSession(identity);
   if (session === null) throw new SeatsCommandError('seat_session_unknown', `The SessionStart record of the ${identity.seat} seat is missing or not valid, so the session transcript is unknown.`);
@@ -131,8 +126,7 @@ export function seatHandoff(env: NodeJS.ProcessEnv = process.env, now = new Date
       throw new SeatsCommandError('seat_handoff_request_unavailable', 'This session has no open reset request. Run rh seats handoff to record a request.');
     }
     try {
-      const resetRequest = writeSeatHandoff(identity, markdown);
-      return identity.seat === 'orchestrator' ? orchestratorHandoffWritten(identity, sha256Hex(markdown)) : resetRequest;
+      return `HANDOFF-WRITTEN ${seatHandoffPath(identity)} ${writeSeatHandoff(identity, markdown)}`;
     } catch (error) {
       throw new SeatsCommandError('seat_handoff_write_failed', (error as Error).message);
     }
@@ -146,7 +140,7 @@ export function seatHandoff(env: NodeJS.ProcessEnv = process.env, now = new Date
   }
   if (bytes === null) throw new SeatsCommandError('seat_context_unknown', `The transcript ${transcript} is not a valid session transcript.`);
   writeSeatResetRequest(identity, now, { transcriptPath: transcript, transcriptBytes: bytes, action: 'reset', host });
-  return seatResetSteps(identity, host);
+  return seatHandoffSteps(identity, host);
 }
 
 function formatOwnerOverrideLine(override: SeatLaunchOverrideV1): string {
@@ -252,7 +246,6 @@ function defaultToolsForSeat(id: SeatId, runtime: SeatRuntime): readonly SeatToo
   if (isReviewSeat(id)) return REVIEW_TOOLS;
   if (isCouncilSeat(id)) return COUNCIL_TOOLS;
   if (id === 'orchestrator') return DEFAULT_SEATS_CONFIG.orchestrator.tools;
-  if (id === 'advisor') return DEFAULT_SEATS_CONFIG.advisor.tools;
   return WORKER_TOOLS;
 }
 
@@ -437,20 +430,6 @@ function writeSeatMutationOutput(output: SeatMutationOutput, json: boolean): voi
   process.stdout.write(`${lines.join('\n')}\n`);
 }
 
-function resetHandoffTarget(target: string, sha256: string | undefined, { reset, requestedAt }: ResetCommandOptions, command: Command): string {
-  if (reset) {
-    if (requestedAt !== undefined) command.error('--requested-at requires --no-reset.');
-    if (sha256 === undefined) command.error("error: missing required argument 'sha256'");
-    return target;
-  }
-  if (!isResetSeat(target) || sha256 !== undefined) command.error('Usage: rh seats reset <advisor|orchestrator> --no-reset');
-  const caller = seatResetIdentity(process.env);
-  if (caller === null) command.error('Run --no-reset from the peer seat started with rh seats argv <seat> --repository-id <id>.');
-  return seatHandoffPath({ seat: target, repository: caller.repository });
-}
-
-type ResetCommandOptions = { reset: boolean; requestedAt?: string };
-
 /** Index one finished reset. `ending` is the session record from before the reset. */
 export function recordSeatReset(identity: SeatResetIdentity, ending: SeatSessionRecord | null, terminal: string, env: NodeJS.ProcessEnv): void {
   recordLifecycleEvents(() => Number(identity.repository), [{ kind: 'seat.lifecycle', phase: 'reset', seat: identity.seat, terminal: terminal || null,
@@ -458,37 +437,7 @@ export function recordSeatReset(identity: SeatResetIdentity, ending: SeatSession
     transcript_path: ending?.transcriptPath ?? null }], env);
 }
 
-async function runResetCommand(seatOrHandoff: string, sha256: string | undefined, options: ResetCommandOptions, command: Command, loadNotify?: () => Promise<SeatResetNotify>): Promise<void> {
-  const { reset, requestedAt } = options;
-  const handoff = resetHandoffTarget(seatOrHandoff, sha256, options, command);
-  try {
-    const executionSlots = mailboxExecutionSlotReader(process.env, payload => mailboxClientRequest(process.env, seatMailboxKey() ?? '', payload));
-    // A peer without slot access must not claim, request a rewrite or release the orchestrator's request.
-    const target = handoffIdentity(handoff);
-    if (target?.seat === 'orchestrator' && executionSlots(target.repository).status === 'unavailable') {
-      throw new SeatResetError('requester_held', 'nothing_sent', 'The mailbox did not report execution slots for this repository. A peer cannot reset the orchestrator or release its request.');
-    }
-    // Only a reset ends the session and replaces its SessionStart record.
-    const identity = reset ? target : null;
-    const ending = identity === null ? null : readSeatSession(identity);
-    const result = await runSeatReset(handoff, sha256 ?? null, {
-      ...(reset && loadNotify !== undefined ? { notify: await loadNotify() } : {}),
-      expectedRequestedAt: requestedAt,
-      executionSlots,
-      resolveLaunch: identity => seatResetTarget(identity, process.env),
-      relaunch: (identity, checkout, crossRuntime) => seatResetLaunch(identity, process.env, checkout, crossRuntime),
-    });
-    process.stdout.write(`${JSON.stringify({ ok: true, ...result, ...(!reset ? { released: true } : {}) })}\n`);
-    if (identity !== null) recordSeatReset(identity, ending, result.requester, process.env);
-  } catch (error) {
-    if (!(error instanceof SeatResetError)) throw error;
-    process.stderr.write(`${JSON.stringify({ ok: false, error: error.code, outcome: error.outcome, message: error.message, logErrors: error.logErrors })}\n`);
-    process.exitCode = 1;
-  }
-}
-
-/** `loadNotify` comes from the composition root, only when peer-runtime is selected. */
-export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): Command {
+export function buildSeatsCommand(): Command {
   const seats = declareCommandEnvironment(new Command('seats'), 'local').description('Seat model pools and launch commands for Herdr panes');
   seats.command('pool')
     .description('Check which recommended seat models are available in this environment')
@@ -808,16 +757,6 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
         process.exitCode = 1;
       }
     });
-  seats
-    .command('reset')
-    .description('Carry out a RESET-REQUEST in the background or record NO-RESET for the peer seat')
-    .usage('<handoff> <sha256> | <seat> --no-reset [--requested-at <time>]')
-    .argument('<target>', 'The handoff path, or the requesting seat with --no-reset')
-    .argument('[sha256]', 'The handoff sha256 of the RESET-REQUEST')
-    .option('--no-reset', 'Release the open request of the advisor or orchestrator in this repository')
-    .option('--requested-at <time>', 'Only release the request with this requested_at value')
-    .action((target: string, sha256: string | undefined, options: ResetCommandOptions, command: Command) =>
-      runResetCommand(target, sha256, options, command, loadNotify));
   registerSeatsInputCommand(seats);
   seats
     .command('ack-reset')

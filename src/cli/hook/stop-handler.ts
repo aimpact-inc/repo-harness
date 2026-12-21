@@ -11,7 +11,7 @@ import type { HookHandlerContext, HookHandlerResult } from './handler-contract';
 import { payloadString, payloadValue, type HookIdentity, type HookPayload } from './hook-input';
 import { A12_NO_PR_MS } from '../../core/board/attention-constants';
 import {
-  isSeatResetRequestExpired, seatResetDirectory, seatResetIdentity, seatResetReason, workerMeterDirectory, workerMeterIdentity,
+  isSeatResetRequestExpired, seatResetDirectory, seatResetIdentity, workerMeterDirectory, workerMeterIdentity,
   seatResetTranscriptBytes, type InteractiveResetHost, type ResetSeat, type SeatResetIdentity, type WorkerMeterIdentity,
 } from '../../core/board/seats-dispatch/seat-reset';
 import type { WorkerSeatId } from '../../core/board/seats-settings';
@@ -89,9 +89,7 @@ export function runStopHandler(opts: StopHandlerInput): StopHandlerResult {
   if (!handoff) return codexNotices(repoRoot, env);
   const relaunch = handoff === 'relaunch';
   if (seatResetIdentity(env) !== null) {
-    const reset = seatReset(opts.payload, env, now, relaunch, opts.identity.host, opts.identity.sessionId);
-    if ('block' in reset) return reset.block;
-    return claudeNotices(repoRoot, env, reset.notices);
+    return claudeNotices(repoRoot, env, seatReset(opts.payload, env, now, relaunch, opts.identity.host, opts.identity.sessionId));
   }
   const worker = workerMeterIdentity(env);
   if (worker !== null) {
@@ -479,11 +477,10 @@ function isOpenRequestExpired(identity: SeatResetIdentity, now: Date): boolean {
 
 /**
  * At the host size bound, the orchestrator only records a restart request and its turn ends. A program outside the
- * hook restarts it. The advisor records a request and gets the peer handoff steps.
+ * hook restarts it.
  * From half the bound up to the bound, it emits one non-blocking ContextMeter advisory per session segment without
  * writing request.json. Claude and Pi deliver at Stop; Antigravity queues a pending advisory at Stop and
- * delivers it on the next foreground PreInvocation. An Antigravity advisor repeats an open hard-reset request once
- * per user turn until the peer releases it or the seat starts a new segment.
+ * delivers it on the next foreground PreInvocation.
  */
 function seatReset(
   payload: HookPayload,
@@ -492,38 +489,29 @@ function seatReset(
   relaunch: boolean,
   host: HookIdentity['host'],
   identitySessionId: string | null,
-): { readonly block: StopHandlerResult } | { readonly notices: readonly StopNotice[] } {
+): readonly StopNotice[] {
   const resetHost = host === 'codex' ? 'claude' : host;
   try {
     const identity = seatResetIdentity(env);
     const transcript = payloadString(payload, 'transcript_path');
-    if (identity === null || transcript === '') return { notices: [] };
+    if (identity === null || transcript === '') return [];
     const { state } = seatResetRequestState(identity, transcript);
-    const recordOnly = identity.seat === 'orchestrator';
-    const repeat = recordOnly ? state === 'open' && isOpenRequestExpired(identity, now) : relaunch;
-    if (state === 'released' || (state === 'open' && !repeat)) return { notices: [] };
+    if (state === 'open' && !isOpenRequestExpired(identity, now)) return [];
     const sessionId = payloadString(payload, 'session_id') || identitySessionId || null;
     const bytes = relaunch
       ? readAntigravityTranscriptBytes(sessionId ?? '', transcript, env)
       : readTranscriptBytes(transcript);
-    if (bytes === null) return { notices: [] };
+    if (bytes === null) return [];
     if (bytes >= seatResetTranscriptBytes(resetHost)) {
-      if (state === 'closed' || recordOnly) writeSeatResetRequest(identity, now, { transcriptPath: transcript, transcriptBytes: bytes, action: 'reset', host: resetHost });
-      if (recordOnly) return { notices: [] };
-      const message = seatResetReason(identity, bytes, resetHost);
-      return { block: { exitCode: 2, stdout: '', stderr: `${message}\n` } };
+      writeSeatResetRequest(identity, now, { transcriptPath: transcript, transcriptBytes: bytes, action: 'reset', host: resetHost });
+      return [];
     }
-    if (bytes >= seatResetSoftWarnBytes(resetHost) && state === 'closed') {
-      if (softWarnRecordedForSegment(identity, transcript, sessionId)) return { notices: [] };
-      const advisory = formatContextMeterAdvisory(identity.seat, bytes, resetHost);
-      recordSoftWarnMarker(identity, transcript, sessionId, now, {
-        pendingAdvisory: relaunch ? advisory : null,
-      });
-      return { notices: [{ content: advisory }] };
-    }
-    return { notices: [] };
+    if (bytes < seatResetSoftWarnBytes(resetHost) || state !== 'closed' || softWarnRecordedForSegment(identity, transcript, sessionId)) return [];
+    const advisory = formatContextMeterAdvisory(identity.seat, bytes, resetHost);
+    recordSoftWarnMarker(identity, transcript, sessionId, now, { pendingAdvisory: relaunch ? advisory : null });
+    return [{ content: advisory }];
   } catch (error) {
-    return { notices: relaunch ? [] : [{ systemMessage: `repo-harness: seat reset skipped: ${(error as Error).message}` }] };
+    return relaunch ? [] : [{ systemMessage: `repo-harness: seat reset skipped: ${(error as Error).message}` }];
   }
 }
 

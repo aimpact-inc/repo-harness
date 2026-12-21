@@ -144,7 +144,7 @@ export function assertCommandTreeEnvironmentsDeclared(root: Command): void {
 /**
  * Project the collapsed, sorted list of visible local-only command paths from `root`.
  * A subtree whose visible executable commands are all `local` collapses to its subtree root
- * (for example `seats` or `board advisor`), matching `rh doctor`'s `install-profile.remote_only`.
+ * (for example `seats`), matching `rh doctor`'s `install-profile.remote_only`.
  */
 export function localOnlyCommandPaths(root: Command): string[] {
   const help = root.createHelp();

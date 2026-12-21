@@ -101,13 +101,12 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Prev / Next in the drawer | Instant swap of the drawer content | Identical |
 | Copy (branch, SHA, command) | `Button` `motion.press`; the label swaps to `Copied` / `Copy failed` for 1.8 s | Scale clamps to `1`, no transition; the label swap stays |
 | Office overview mini rooms and boss portrait | `PixelSceneCanvas` frames on a 400 ms clock | Frame pinned to `0`: the scenes stand still |
-| Office room scene, sprites and boss effects | `PixelSceneCanvas` frames on a 250 ms clock; `sceneEffect` plays the boss command | Frame pinned to `0`; `sceneEffect` gets `still` and draws its end state |
+| Office room scene and sprites | `PixelSceneCanvas` frames on a 250 ms clock | Frame pinned to `0`: the scene stands still |
 | Loading repository card | `Skeleton` pulses (`animate-pulse` on `bg-accent`) until the overview reads | Still block, no pulse |
 | Repository card hover and press | `Item` (`outline`, `warning` while it waits on the user) `motion.color` | `motion-reduce:transition-none` |
 | Scene hit area hover, focus and pick | `Button` `overlay`: `motion.color` on the ring (hover: a `foreground` border in a `card` halo; `primary` selected); no fill, no press scale | `motion-reduce:transition-none` |
-| Boss command buttons, legend, `Open the conversation`, crumb | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
-| Legend and boss confirmation dialogs | `Dialog` on `ModalLayer`: the layer fades | No fade |
-| Boss notices | `Alert` appears in place, no motion | Identical |
+| Legend, `Open the conversation`, crumb | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Legend dialog | `Dialog` on `ModalLayer`: the layer fades | No fade |
 | Seat meter | `Progress`: instant value change | Identical |
 
 ### Conversation motion inventory (`app/features/conversation/`: `ConversationPage`, `ConversationView`, `ConversationThread`)

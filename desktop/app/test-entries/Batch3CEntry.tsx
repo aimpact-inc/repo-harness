@@ -244,8 +244,8 @@ const SAMPLE_SEATS_DOC: BoardSeatsV1 = {
   repository_id: REPO_ID,
   seats: [
     {
-      address: "t-adv",
-      name: "advisor",
+      address: "t-orch",
+      name: "orchestrator",
       agent: "claude-code",
       state: "live",
       status: "idle",
@@ -256,7 +256,7 @@ const SAMPLE_SEATS_DOC: BoardSeatsV1 = {
       where: "space / tab 1",
       branch: null,
       seat_status: "observed",
-      seat: "advisor",
+      seat: "orchestrator",
       issue: null,
       pr: null,
       parent: "500",
@@ -751,7 +751,6 @@ function Batch3CTestRoot() {
           reading={false}
           place={null}
           onOpen={() => {}}
-          writeBoss={async () => ({ state: "sent" })}
         />
       </If>
 

@@ -5,7 +5,7 @@ import { AgySeatSettingsError, agyEffortValid, isWorkerSeat, seatConfigField, ty
 import { SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, SEAT_STARTED_AT_ENV, isResetSeat } from './seat-reset';
 import type { CosignReviewV1 } from '../../review/cosign-mode';
 import { brief } from './seat-launch-brief';
-import { ADVISOR_DENIED_POST_COMMANDS, ADVISOR_GH_WRITE_COMMANDS, AGY_DISABLE_AUTO_UPDATE_ENV, GITHUB_WRITE_COMMANDS, SEAT_TOOLS_ENV, claudeLaunch, codexLaunch, isPositiveSafeInteger, piLaunch, seatEnv } from './seat-launch-runtimes';
+import { AGY_DISABLE_AUTO_UPDATE_ENV, GITHUB_WRITE_COMMANDS, SEAT_TOOLS_ENV, claudeLaunch, codexLaunch, isPositiveSafeInteger, piLaunch, seatEnv } from './seat-launch-runtimes';
 
 /** `seats`: the stored section. `defaults`: no section, so `DEFAULT_SEATS_CONFIG`. */
 export type SeatLaunchSource = 'seats' | 'defaults';
@@ -57,8 +57,8 @@ type RuntimeLaunch = Pick<SeatLaunchV1, 'argv' | 'brief' | 'limits'>;
 const AGY_ORCHESTRATOR_COMMAND_PREFIXES: readonly string[] = [
   'rh board read', 'rh board attention', 'rh board parents', 'rh board cluster', 'rh board triage-check', 'rh board triage-apply',
   'rh board dispatch', 'rh board review', 'rh board merge', 'rh board seats', 'rh board retro',
-  'rh board closeout', 'rh board reap', 'rh board post', 'rh board migrate-dependencies', 'rh board advisor-timer', 'rh autopilot',
-  'rh seats argv', 'rh seats launch', 'rh seats add', 'rh seats set', 'rh seats remove', 'rh seats council', 'rh seats pool', 'rh seats use', 'rh seats reset', 'rh seats handoff',
+  'rh board closeout', 'rh board reap', 'rh board post', 'rh board migrate-dependencies', 'rh autopilot',
+  'rh seats argv', 'rh seats launch', 'rh seats add', 'rh seats set', 'rh seats remove', 'rh seats council', 'rh seats pool', 'rh seats use', 'rh seats handoff',
   'rh publication readiness', 'rh publication merge', 'rh review collect', 'rh review publish',
   'rh worktrees start', 'rh worktrees list', 'rh worktrees clean',
   'rh mail', 'rh ask',
@@ -79,7 +79,7 @@ const AGY_DENIED_RH_COMMANDS: readonly string[] = [
   'rh board attention start',
   'rh board merge', 'rh board dispatch', 'rh board review', 'rh board post',
   'rh board triage-apply', 'rh board closeout', 'rh board reap', 'rh board migrate-dependencies',
-  'rh seats launch', 'rh seats reset', 'rh publication merge',
+  'rh seats launch', 'rh publication merge',
   'rh review collect', 'rh review publish',
 ];
 
@@ -129,24 +129,6 @@ export const AGY_WORKER_DENIED_COMMANDS: readonly string[] = [
   'git reset --hard', 'git clean',
 ];
 
-const ADVISOR_SAFE_COMMAND_PREFIXES: readonly string[] = [
-  'rh board triage-check',
-  'rh board advisor-timer start',
-  'rh autopilot status',
-  'herdr-app ls',
-  'rh seats council',
-  'rh seats reset',
-  'rh seats handoff',
-  'rh arch refactor decide',
-];
-
-const ADVISOR_POST_COMMAND_PREFIXES: readonly string[] = [
-  'rh board post decision',
-  'rh board post advisor-plan',
-  'rh board post hold',
-  'rh board post release-set-go',
-];
-
 export function agySeatCommandRules(seat: LaunchSeatId, config: SeatConfigV1): { readonly allow: readonly string[]; readonly deny: readonly string[] } {
   if (seat === 'orchestrator') return { allow: AGY_ORCHESTRATOR_COMMAND_PREFIXES, deny: AGY_ORCHESTRATOR_DENIED_COMMANDS };
   if (isWorkerSeat(seat)) {
@@ -154,24 +136,6 @@ export function agySeatCommandRules(seat: LaunchSeatId, config: SeatConfigV1): {
     return {
       allow: hasGh ? [...AGY_WORKER_COMMAND_PREFIXES, ...AGY_WORKER_GH_COMMAND_PREFIXES] : AGY_WORKER_COMMAND_PREFIXES,
       deny: hasGh ? AGY_WORKER_DENIED_COMMANDS : [...new Set([...AGY_WORKER_DENIED_COMMANDS, ...GITHUB_WRITE_COMMANDS, 'gh run rerun'])],
-    };
-  }
-  if (seat === 'advisor') {
-    const hasGh = config.tools.includes('gh');
-    const denyBase = AGY_READONLY_DENIED_COMMANDS.filter(command =>
-      command !== 'rh seats reset'
-      && (!hasGh || (!ADVISOR_GH_WRITE_COMMANDS.includes(command) && command !== 'rh board post')));
-    return {
-      allow: [
-        ...AGY_READONLY_COMMAND_PREFIXES,
-        ...ADVISOR_SAFE_COMMAND_PREFIXES,
-        ...(hasGh ? [...ADVISOR_POST_COMMAND_PREFIXES, ...ADVISOR_GH_WRITE_COMMANDS] : []),
-      ],
-      deny: [
-        ...denyBase,
-        ...(hasGh ? ADVISOR_DENIED_POST_COMMANDS : []),
-        'gh api',
-      ],
     };
   }
   return { allow: AGY_READONLY_COMMAND_PREFIXES, deny: [...AGY_READONLY_DENIED_COMMANDS, 'rh arch refactor decide'] };
@@ -202,13 +166,6 @@ export function agySeatBrief(seat: LaunchSeatId, config: SeatConfigV1, repositor
     ...(seat === 'orchestrator' ? [
       'Write only your own scratch files under /tmp and outside every repository and worktree. Never edit repository files.',
     ] : []),
-    ...(seat === 'advisor' ? [
-      ...(config.tools.includes('edit') ? [
-        'Edit only your own temporary scratch files under /tmp/rh-triage/ or /tmp/ outside every repository. Never edit repository source.',
-      ] : []),
-      'Record a refactor decision only after the owner gives it.',
-      'Follow the handoff steps printed by the Stop hook or rh seats handoff to request an in-pane relaunch from the orchestrator.',
-    ] : []),
   ].join('\n\n');
 }
 
@@ -238,8 +195,7 @@ function agyLaunch(
   if (worker && !canEdit) {
     throw new Error(`The ${seat} agy worker seat is configured read-only (missing edit). Enable edit for ${seatConfigField(seat, 'tools')} in Settings before launching it.`);
   }
-  let editScope = 'none';
-  if (canEdit) editScope = worker ? 'workspace' : 'tmp_only';
+  const editScope = worker ? 'workspace' : 'none';
   const env = [
     `${SEAT_ENV}=${seat}`,
     `${SEAT_TOOLS_ENV}=${config.tools.join(',')}`,

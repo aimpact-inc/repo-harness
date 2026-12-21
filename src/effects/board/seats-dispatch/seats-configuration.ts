@@ -2,7 +2,7 @@ import { lstatSync, mkdtempSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { decodeAgentsConfig } from '../../../core/board/seats-dispatch/agents-settings';
+import { readAgentsSection } from '../../../core/board/seats-dispatch/agents-settings';
 import { AGY_MINIMUM_VERSION, EMPTY_UNAVAILABLE_DEFAULTS, MAGPIE_EXTENSION_PATH, SEAT_POOL_REASONS, SEAT_POOL_STALE_MS, buildSeatPool, catalogProbeModelIds, decodeSeatPool, decodeSeatPoolProbe, emptySeatPoolProbe, piUltraSeatRestriction, resolveDefaultSeats, seatPoolSelection, unavailableDefaultSeatReason, type PiProviderStatus, type PiUltraSeatRestriction, type SeatPoolCacheV1, type SeatPoolProbe, type SeatPoolV1, type UnavailableDefaultSeats } from '../../../core/board/seats-dispatch/seat-pool';
 import {
   SeatOverrideValidationError,
@@ -131,12 +131,10 @@ export interface ReadSeatsConfigurationOptions {
   readonly probes?: readonly SeatPoolProbe[];
 }
 
-const configInvalid = (section: string) =>
-  new SeatsConfigurationError('config_invalid', `The ${section} section of the repo-harness configuration is not valid.`);
-
 export function enabledRuntimesOf(config: Record<string, unknown>): readonly string[] {
-  if (config.agents === undefined) return [];
-  try { return decodeAgentsConfig(config.agents).enabled; } catch { throw configInvalid('agents'); }
+  try { return readAgentsSection(config).enabled; } catch (error) {
+    throw new SeatsConfigurationError('config_invalid', (error as Error).message, { cause: error });
+  }
 }
 
 /** Reads and saves enforce the section contract through this one decoder call; only saves enforce the runtime ranges that can change later. */
