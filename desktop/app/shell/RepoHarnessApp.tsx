@@ -82,7 +82,7 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
         activeOrigin = current.origin;
         poller = new AttentionPoller(current.origin, () => {
           store.navigate({ workspace: "home", module: null, item: null });
-        });
+        }, store.applyDevActivity);
         poller.start();
         void store.refresh(current.origin);
       }

@@ -135,12 +135,22 @@ export async function getJson<T>(
   }
 }
 
+export type BbsHomeRead =
+  | { readonly state: "ok"; readonly home: BbsHomeV1 }
+  /** Only the service's reason code crosses. Its message can name private detail, so the page never gets it. */
+  | { readonly state: "refused"; readonly code: string };
+
 /** The private projection read accepts exactly an empty object, without a write request ID. */
-export async function fetchBbsHome(): Promise<BbsHomeV1 | "denied" | "unavailable"> {
-  const reply = await OperatorHost.postWrite("/api/v1/home/bbs", "{}");
-  if (reply.status === 401 || reply.status === 403) return "denied";
-  if (reply.status !== 200) return "unavailable";
-  return decodeBbsHome(JSON.parse(reply.body));
+export async function fetchBbsHome(): Promise<BbsHomeRead> {
+  try {
+    const reply = await OperatorHost.postWrite("/api/v1/home/bbs", "{}");
+    const body: unknown = JSON.parse(reply.body);
+    return reply.status === 200
+      ? { state: "ok", home: decodeBbsHome(body) }
+      : { state: "refused", code: extractApiError(reply.status, body).code };
+  } catch {
+    return { state: "refused", code: "home_unavailable" };
+  }
 }
 
 /** Sends an authenticated write request over the native Protocol 4 bridge (`X-Repo-Harness-Write-Token` stays in Rust). */
@@ -204,6 +214,8 @@ export interface OperatorStore {
   readonly openConversation: (repoId: string | null) => void;
   readonly closeConversation: () => void;
   readonly refresh: (origin: string) => Promise<void>;
+  /** A Dev Activity reply that the background poll read. A malformed one keeps the last good snapshot. */
+  readonly applyDevActivity: (body: unknown) => void;
   readonly hydrate: () => Promise<void>;
 }
 
@@ -270,6 +282,19 @@ export function createOperatorStore(): OperatorStore {
     } catch {
       // Ignore storage errors.
     }
+  };
+
+  const applyDevActivity = (body: unknown) => {
+    let snapshot: DevActivitySnapshotV2;
+    try {
+      snapshot = decodeDevActivitySnapshot(body);
+    } catch {
+      return;
+    }
+    batch(() => {
+      devActivity.set(snapshot);
+      devActivityError.set(null);
+    });
   };
 
   const refresh = async (origin: string) => {
@@ -345,6 +370,7 @@ export function createOperatorStore(): OperatorStore {
     openConversation,
     closeConversation,
     refresh,
+    applyDevActivity,
     hydrate,
   };
 }

@@ -21,8 +21,7 @@ export interface WorkspaceHostProps {
 
 /**
  * Primary workspace router inside the native NSH shell.
- * Routes the operator workspaces to native NSH components. Home and
- * Environment share one setup snapshot read.
+ * Routes the operator workspaces to native NSH components.
  */
 export function WorkspaceHost(props: WorkspaceHostProps) {
   const loc = props.store.location;
@@ -37,7 +36,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
       setupLoader.reset();
       return;
     }
-    if (ws === "environment" || ws === "home") {
+    if (ws === "environment") {
       void setupLoader.load(`${o}:${tick}`);
     }
   });
@@ -78,14 +77,10 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
         <HomePage
           repositories={props.store.repositoriesError() === null ? props.store.repositories() : null}
           devActivity={props.store.devActivity()}
-          devActivityError={props.store.devActivityError()}
-          setup={setupLoader.data()}
-          setupLoading={setupPending()}
-          setupFailedReason={setupFailedReason()}
-          repositoryId={props.store.selectedRepoId()}
           origin={props.origin}
           refreshTick={props.store.refreshTick()}
           onNavigate={props.store.navigate}
+          onOpenChat={() => props.store.openConversation(props.store.selectedRepoId())}
         />
       </If>
 

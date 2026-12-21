@@ -1,12 +1,15 @@
 import { describe, expect, test } from "nsh/test";
 import type { BbsHomeV1 } from "@rh/core/board/bbs";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
-import { HOME_BOARD } from "../../test-entries/home-board.fixture";
+import { HOME_BOARD, homeActivity } from "../../test-entries/home-board.fixture";
 import { homeSummary } from "./HomeOverview";
+import { liveHomeView, type HomeSources } from "./home-live";
 import { homeViewFromBbs, type HomeViewFormat } from "./home-view";
 
 const FORMAT: HomeViewFormat = {
+  question: () => null,
   time: (iso) => iso,
+  past: () => false,
   waitTitle: (wait) => `wait ${wait.target_number}`,
   waitContext: (_wait, repository) => repository,
   paneWords: () => "pane",
@@ -99,5 +102,66 @@ describe("homeViewFromBbs keeps unknown counts unknown", () => {
     expect(view.running).toBe(null);
     expect(view.waits.length).toBe(2);
     expect(view.repositories.map(repo => repo.state)).toEqual(["waits", "stale"]);
+  });
+});
+
+describe("liveHomeView joins Dev Activity", () => {
+  const NOW = Date.parse("2026-12-20T15:00:00");
+  const live = (patch: Partial<HomeSources> = {}) => liveHomeView({
+    online: true, read: { state: "ok", home: HOME_BOARD, at: NOW }, registry: REGISTRY, registryRead: true,
+    activity: homeActivity(NOW), questions: new Map(), now: NOW, ...patch,
+  });
+  const merged = (activity: HomeSources["activity"]) => live({ activity }).stats.find(stat => stat.id === "merged")!.value;
+
+  test("counts the PRs merged since local midnight and lists the newest first", () => {
+    const view = live();
+    expect(merged(homeActivity(NOW))).toBe(2);
+    expect(view.merges.map(row => [row.pr, row.at])).toEqual([[217, "00:00"], [123, "00:00"], [216, "12-19 23:59"]]);
+  });
+
+  test("the merged count is unknown when a registered repository has no complete list of merges", () => {
+    const activity = homeActivity(NOW);
+    const health = (status: "ok" | "unavailable", reason: string | null) => ({
+      ...activity,
+      repositories: activity.repositories.map((repo, index) => (
+        index ? repo : { ...repo, sources: repo.sources.map(source => ({ ...source, status, reason })) }
+      )),
+    });
+    expect(merged(null)).toBe(null);
+    expect(merged(health("unavailable", "gh_failed"))).toBe(null);
+    expect(merged(health("unavailable", "github_truncated_merged"))).toBe(null);
+    expect(merged(health("unavailable", "github_truncated_open"))).toBe(2);
+    expect(merged({ ...activity, repositories: activity.repositories.slice(1) })).toBe(null);
+  });
+
+  test("a card says the newest open change, or the last merge when nothing is open", () => {
+    expect(live().repositories.map(repo => repo.doing)).toEqual(["#125 Ship the console", "Last merge #217 · 00:00"]);
+    expect(live({ activity: null }).repositories.map(repo => repo.doing)).toEqual([null, null]);
+  });
+
+  test("a failed board read keeps the merges and names every repository without a state", () => {
+    const view = live({ read: { state: "refused", code: "supervisor_not_running" } });
+    expect(view.waits).toEqual([]);
+    expect(view.repositories).toEqual([]);
+    expect(view.unreported.map(repo => repo.name)).toEqual(["alpha", "beta"]);
+    expect(view.stats.map(stat => stat.value)).toEqual([null, null, 2]);
+    expect(view.merges.length).toBe(3);
+  });
+
+  test("each refusal names its own cause and command, and an unknown one stays general", () => {
+    const command = (code: string) => {
+      const { gap } = live({ read: { state: "refused", code } });
+      return gap?.kind === "problem" ? [gap.title, gap.command] : null;
+    };
+    expect(command("supervisor_not_running")).toEqual(["The message service is not running", "rh board supervisor"]);
+    expect(command("method_not_allowed")).toEqual(["The installed rh is older than this app", "rh update"]);
+    expect(command("server_unavailable")).toEqual(["The local service is not running", "rh operator serve"]);
+    expect(command("something_new")).toEqual(["The message service did not answer correctly", null]);
+  });
+
+  test("a schedule in the past is not the next check", () => {
+    expect(live().nextCheck?.past).toBe(false);
+    expect(live({ read: { state: "ok", home: { ...HOME_BOARD, next_check_at: "2026-12-20T03:15:00.000Z" }, at: NOW } }).nextCheck?.past)
+      .toBe(true);
   });
 });

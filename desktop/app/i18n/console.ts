@@ -32,7 +32,8 @@ export const en = {
   'console.repo.stale': 'Out of date',
   'console.repo.unknown': 'Not reported',
   'console.repo.unobserved': 'Not observed yet',
-  'console.repo.active': '{count} active seats',
+  'console.repo.active': '{count} active',
+  'console.repo.plan': 'Plan {progress}',
   'console.repo.observed': 'Observed {time}',
   'console.repo.open': 'Open {name}',
   'console.env.title': 'Local agent environment',
@@ -83,7 +84,7 @@ export const en = {
 
 export const zh: Readonly<Record<keyof typeof en, string>> = {
   'console.home.scope': '全部仓库',
-  'console.home.updated': '{time}更新',
+  'console.home.updated': '{time} 更新',
   'console.home.summary': '{waits} 件事等你，{running} 个 worker 在跑',
   'console.home.summaryWaitsOnly': '{waits} 件事等你',
   'console.home.summaryUnknown': '有仓库还没报上来',
@@ -115,6 +116,7 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'console.repo.unknown': '还没报上来',
   'console.repo.unobserved': '还没观察到',
   'console.repo.active': '{count} 个席位在线',
+  'console.repo.plan': '计划 {progress}',
   'console.repo.observed': '观察于 {time}',
   'console.repo.open': '打开 {name}',
   'console.env.title': '本机 agent 工作环境',

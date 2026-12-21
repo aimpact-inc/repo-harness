@@ -44,6 +44,19 @@ export function ageWords(at: string, now: number): string {
   return age ? t(age.key, { count: age.count }) : t("status.observedUnknown");
 }
 
+const two = (n: number) => String(n).padStart(2, "0");
+
+/** A clock time on the user's own clock: `HH:mm` today, with the date on another day. */
+export function localTimeWords(at: string | number, now: number): string {
+  const time = new Date(at);
+  if (Number.isNaN(time.getTime())) return t("status.observedUnknown");
+  const today = new Date(now);
+  const clock = `${two(time.getHours())}:${two(time.getMinutes())}`;
+  if (time.toDateString() === today.toDateString()) return clock;
+  const day = `${two(time.getMonth() + 1)}-${two(time.getDate())}`;
+  return time.getFullYear() === today.getFullYear() ? `${day} ${clock}` : `${time.getFullYear()}-${day} ${clock}`;
+}
+
 export function registeredLabel(
   repositories: readonly OperatorRepositoryV1[],
   id: string,

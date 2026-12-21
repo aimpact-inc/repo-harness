@@ -2,7 +2,8 @@ import type { HomeView } from "./home-view";
 
 // Sample data from the V3 design canvas (Home board). Static UI only; the live view maps the BBS into HomeView.
 export const HOME_VIEW_SAMPLE: HomeView = {
-  updated: "12 秒前",
+  updated: "14:36",
+  gap: null,
   waiting: 3,
   running: 4,
   stats: [
@@ -14,25 +15,25 @@ export const HOME_VIEW_SAMPLE: HomeView = {
   // Oldest first. The live BBS has no wait ages yet, so only this sample can be ordered by age.
   waits: [
     {
-      id: "plan-r3", kind: "review", freshness: "fresh",
+      id: "plan-r3", repository: "aiphabee", kind: "review", freshness: "fresh",
       title: "aiphabee 首页改版计划 r3",
       context: "aiphabee · 守门人已签 · 比 r2 多 2 个 issue · 1 小时前",
     },
     {
-      id: "pr-4349", kind: "authorization", freshness: "fresh",
+      id: "pr-4349", repository: "repo-harness", kind: "authorization", freshness: "fresh",
       title: "合并 PR #4349 · 席位信箱 PRD",
       context: "repo-harness · CI 通过 · 40 分钟前",
       words: "在总控窗口里说「合并 #4349」",
     },
     {
-      id: "q-21", kind: "question", freshness: "fresh",
+      id: "q-21", repository: "repo-harness", kind: "question", question_id: "q-21", freshness: "fresh",
       title: "agy 先测共享 server，还是每个席位起私有 server？",
       context: "repo-harness #4350 · 14 分钟前",
       choices: [{ id: "shared", label: "共享 server" }, { id: "private", label: "每席私有 server" }],
       answer: null,
     },
   ],
-  nextCheck: { at: "16:00", cadence: "每小时一次 · 还有 24 分钟", plan: "会派 #4351，收 #4350 的结果" },
+  nextCheck: { at: "16:00", past: false, cadence: "每小时一次 · 还有 24 分钟", plan: "会派 #4351，收 #4350 的结果" },
   merges: [
     { id: "m-4344", pr: 4344, title: "board：并发上限读 plan", repository: "repo-harness", at: "11:20" },
     { id: "m-4340", pr: 4340, title: "hook：收信 hook 草稿", repository: "repo-harness", at: "10:05" },
@@ -47,7 +48,7 @@ export const HOME_VIEW_SAMPLE: HomeView = {
         { id: "w-4352", family: "claude", label: "Claude · #4352", running: true },
         { id: "w-4353", family: "pi", label: "Pi · #4353", running: false },
       ],
-      progress: "parent #4348 · 3/8", observed: null,
+      progress: "#4348 · 3/8", observed: null,
     },
     {
       id: "byok-sdk", name: "byok-sdk", state: "stuck", count: 1, doing: "#188 worker 32 分钟没有新消息",
@@ -70,4 +71,5 @@ export const HOME_VIEW_SAMPLE: HomeView = {
     { id: "astrozi", name: "AstroZi", state: "idle", count: null, doing: "上一批 11:02 合并完", workers: [], progress: null, observed: null },
     { id: "archctx", name: "archctx", state: "idle", count: null, doing: "没有进行中的 parent", workers: [], progress: null, observed: null },
   ],
+  unreported: [],
 };

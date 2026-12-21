@@ -1,0 +1,237 @@
+import { describe, expect, open, test, type App, type OpenOptions } from "nsh/test";
+import { createAskQuestion, questionCard } from "@rh/core/board/attention-inbox/ask-question";
+import { sha256Hex } from "@rh/core/evidence/sha256";
+import { translate } from "../../i18n";
+import { HOME_BOARD } from "../../test-entries/home-board.fixture";
+
+const FIRST = "repo_0123456789abcdef";
+const SECOND = "repo_fedcba9876543210";
+const DEPLOY = `42-120-${"a".repeat(64)}`;
+const QUESTION = `77-0-${"b".repeat(64)}`;
+
+type Reply = { readonly status: number; readonly body: string };
+type Post = (path: string, body: string) => Reply;
+const ok = (value: unknown): Reply => ({ status: 200, body: JSON.stringify(value) });
+const refused = (status: number, code: string): Reply => ({
+  status, body: JSON.stringify({ error: { code, message: "private failure detail", next_action: "private next action" } }),
+});
+const openHome = (post: Post, options: OpenOptions = {}): Promise<App> => open("./HomePage.fixture.tsx", {
+  platform: "macos", width: 1280, height: 1400, colorScheme: "light", ...options,
+  modules: { "repo-harness-native": { "OperatorHost.postWrite": post, "OperatorHost.randomUuid": "request" } },
+});
+const said = (app: App) => app.texts().join("\n");
+
+describe("Home on live reads", () => {
+  test("names each wait with one action, opens only registered repositories and draws no approve button", async () => {
+    const app = await openHome(() => ok(HOME_BOARD), {
+      width: 920, height: 1400, fontScale: 1.15, colorScheme: "dark", reducedMotion: true,
+    });
+    await app.waitFor(`id:home-wait-${DEPLOY}`);
+    await app.press("id:zh");
+    const text = said(app);
+    expect(text).toContain("已知 2 件事等你");
+    expect(text).toContain("部署 · PR #125");
+    expect(text).toContain("repo-harness · Ship the console");
+    expect(text).toContain("在总控窗口里说 PR #125 要不要部署");
+    expect(text).toContain("#213 有个问题");
+    expect(text).toContain("01-01 ");
+    expect(text).toContain("repo-harness-page · Fix the page header");
+    for (const word of ["BBS", "UTC", "2027-01-01T", "执行位", "议题", "#board/"]) expect(text).not.toContain(word);
+    for (const id of [DEPLOY, QUESTION]) expect(app.count(`id:home-wait-${id} >> role:button`)).toBe(1);
+    expect(app.shows(`id:home-wait-pane-${DEPLOY}`)).toBe(true);
+
+    const answer = `id:home-wait-open-${QUESTION}`;
+    expect(app.layout(answer)!.clipped).toBe(false);
+    expect(app.layout(answer)!.height).toBeGreaterThanOrEqual(32);
+    const card = `id:home-repo-open-${FIRST}`;
+    const resting = app.viewStyle(card)!;
+    await app.hover(card);
+    expect(app.viewStyle(card)?.backgroundColor).not.toBe(resting.backgroundColor);
+    await app.press(answer);
+    await app.waitFor(`text:#board/office/${SECOND}`);
+    await app.press(card);
+    await app.waitFor(`text:#board/office/${FIRST}`);
+  });
+
+  test("every action is reached by keyboard in reading order, with a visible ring", async () => {
+    const app = await openHome(() => ok(HOME_BOARD));
+    await app.waitFor(`id:home-wait-${DEPLOY}`);
+    await app.press("id:zh");
+    const ringed = (id: string) => app.viewStyle(`id:${id}`)?.boxShadow?.some(layer => !layer.inset && layer.spread > 0) === true;
+    for (const id of [
+      "home-open-chat", "home-stat-waits", "home-stat-seats", "home-stat-merged",
+      `home-wait-pane-${DEPLOY}`, `home-wait-open-${QUESTION}`, `home-repo-open-${FIRST}`, `home-repo-open-${SECOND}`,
+    ]) {
+      await app.keyboard.press("tab");
+      expect([id, ringed(id)]).toEqual([id, true]);
+    }
+    await app.keyboard.press("enter");
+    await app.waitFor(`text:#board/office/${SECOND}`);
+  });
+
+  test("repository cards of one row have one width", async () => {
+    const app = await openHome(() => ok(HOME_BOARD));
+    await app.waitFor(`id:home-repo-${SECOND}`);
+    const [first, second] = [FIRST, SECOND].map(id => app.layout(`id:home-repo-${id}`)!);
+    expect(first!.width).toBe(second!.width);
+    expect(first!.y).toBe(second!.y);
+  });
+
+  test("an ordinary question shows its choices and says answered only after the service records the answer", async () => {
+    const id = "ask-213";
+    const card = questionCard(createAskQuestion({
+      question_id: id, repository_id: "77", thread_id: "thread", issue: 213, question: "Which server first?",
+      boundary: "ordinary", choices: [{ id: "shared", label: "Shared" }, { id: "own", label: "Own" }],
+      created_at: "2026-12-20T03:15:00.000Z",
+    }));
+    const wait = { ...HOME_BOARD.owner_waits[1]!, id: sha256Hex(id) };
+    const sent: Record<string, unknown>[] = [];
+    let accept = false;
+    const app = await openHome((path, body) => {
+      if (path === "/api/v1/home/bbs") return ok({ ...HOME_BOARD, owner_waits: [HOME_BOARD.owner_waits[0]!, wait] });
+      sent.push({ path, ...(JSON.parse(body) as object) });
+      return accept
+        ? ok({
+          protocol: 1, kind: "operator_question_answer", repository_id: SECOND, outcome: "already_answered",
+          card: { ...card, status: "answered", selected_choice_id: "own" },
+        })
+        : refused(409, "question_refused");
+    }, {
+      network: {
+        [`http://127.0.0.1:43123/api/v1/repositories/${SECOND}/questions`]: {
+          body: { protocol: 1, kind: "operator_questions", repository_id: SECOND, questions: [card] },
+        },
+      },
+    });
+    const row = `77-0-${sha256Hex(id)}`;
+    await app.waitFor("text:Which server first?");
+    await app.press(`id:home-wait-choice-${row}-shared`);
+    await app.waitFor(`id:home-wait-problem-${row}`);
+    expect(said(app)).toContain(translate("en", "home.answer.refused"));
+    expect(said(app)).not.toContain("private");
+    expect(app.shows(`id:home-wait-answer-${row}`)).toBe(false);
+    accept = true;
+    await app.press(`id:home-wait-choice-${row}-shared`);
+    await app.waitFor(`id:home-wait-answer-${row}`);
+    // An earlier answer counts, so the row shows the recorded one.
+    expect(said(app)).toContain("Answered “Own”");
+    expect(app.shows(`id:home-wait-choice-${row}-shared`)).toBe(false);
+    expect(app.shows(`id:home-wait-pane-${DEPLOY}`)).toBe(true);
+    expect(sent.map(({ path, question_id, choice_id }) => [path, question_id, choice_id])).toEqual(
+      Array(2).fill([`/api/v1/repositories/${SECOND}/questions/answers`, id, "shared"]),
+    );
+  });
+
+  test("an authorization opens the orchestrator window and says why it did not", async () => {
+    const calls: string[] = [];
+    let orchestrator: object | null = null;
+    const app = await openHome((path, body) => {
+      if (path === "/api/v1/home/bbs") return ok(HOME_BOARD);
+      calls.push(`${path.split("/").at(-1)}:${(JSON.parse(body) as { binding?: string }).binding ?? ""}`);
+      if (path.endsWith("/read")) {
+        return ok({ protocol: 1, kind: "operator_conversation", repository_id: FIRST, orchestrator, workers: [] });
+      }
+      return path.endsWith("/focus") ? ok({ status: "focused" }) : ok({ status: "closed" });
+    });
+    const button = `id:home-wait-pane-${DEPLOY}`;
+    await app.waitFor(button);
+    await app.press(button);
+    await app.waitFor(`text:${translate("en", "home.open.none", { repository: "repo-harness" })}`);
+    expect(calls).toEqual(["read:", "close:"]);
+    const binding = `binding_${"c".repeat(64)}`;
+    orchestrator = {
+      thread_id: `thread_${"d".repeat(32)}`, binding, issue: null, host: "claude",
+      availability: { state: "unavailable", reason: "session_unbound" },
+      messages: [], source_truncated: false, omitted_messages: 0, activity: [], plan: null,
+    };
+    await app.press(button);
+    await app.waitUntil(() => calls.length === 5);
+    expect(calls.slice(2)).toEqual(["read:", `focus:${binding}`, "close:"]);
+    expect(app.shows(`id:home-wait-problem-${DEPLOY}`)).toBe(false);
+  });
+
+  test("posts only the private empty read, drops refused data and ignores a late earlier success", async () => {
+    const calls: string[][] = [];
+    const app = await openHome((path, body) => {
+      calls.push([path, body]);
+      return calls.length <= 2 ? ok(HOME_BOARD) : refused(403, "home_access_denied");
+    });
+    const row = `id:home-wait-${QUESTION}`;
+    await app.waitFor(row);
+    await app.press("id:hold");
+    await app.waitFor(`text:${translate("en", "home.loading")}`);
+    expect(app.shows(row)).toBe(false);
+    await app.press("id:refresh");
+    await app.waitFor(`text:${translate("en", "home.problem.denied")}`);
+    await app.press("id:release");
+    await app.press(`id:home-repo-open-${FIRST}`);
+    expect(app.shows(row)).toBe(false);
+    expect(said(app)).toContain(translate("en", "home.problem.denied"));
+    expect(said(app)).not.toContain("private");
+    expect(calls).toEqual(Array(3).fill(["/api/v1/home/bbs", "{}"]));
+  });
+
+  test("a stopped message service is named one time with its command, and nothing reads zero", async () => {
+    const app = await openHome(() => refused(503, "supervisor_not_running"));
+    await app.press("id:many");
+    await app.waitFor(`text:${translate("en", "home.problem.service")}`);
+    expect(app.texts().filter(text => text === translate("en", "home.problem.service")).length).toBe(1);
+    expect(app.texts()).toContain("rh board supervisor");
+    expect(app.texts()).toContain(translate("en", "home.unread"));
+    expect(app.texts()).not.toContain("0");
+    expect(app.texts()).not.toContain(translate("en", "home.unreported"));
+    await app.press("id:home-repo-open-repo_0000000000000015");
+    await app.waitFor("text:#board/office/repo_0000000000000015");
+  });
+
+  test("a repository that left the registry takes its waits, merges and the shared schedule with it", async () => {
+    const app = await openHome(() => ok(HOME_BOARD));
+    await app.waitFor("id:home-next-check");
+    await app.press("id:remove");
+    await app.waitUntil(() => !app.shows(`id:home-repo-${FIRST}`));
+    await app.waitFor(`id:home-repo-${SECOND}`);
+    expect(app.shows(`id:home-wait-${DEPLOY}`)).toBe(false);
+    expect(app.shows("id:home-next-check")).toBe(false);
+    for (const hidden of ["#125", "#123", "01-01 "]) expect(said(app)).not.toContain(hidden);
+    expect(app.shows(`id:home-wait-open-${QUESTION}`)).toBe(true);
+    await app.press("id:registry-error");
+    await app.waitFor(`text:${translate("en", "home.problem.registry")}`);
+    expect(app.shows(`id:home-repo-${SECOND}`)).toBe(false);
+    expect(app.shows(`id:home-wait-open-${QUESTION}`)).toBe(false);
+  });
+
+  test("an empty board is not a failed one, and a wrapped reply is refused", async () => {
+    const empty = { status: "0 repositories, 0 owner waits", repositories: [], owner_waits: [], recent_merges: [], next_check_at: null };
+    const replies: unknown[] = [empty, { data: HOME_BOARD }];
+    const app = await openHome(() => ok(replies.shift()));
+    await app.waitFor(`text:${translate("en", "home.unreported")}`);
+    expect(said(app)).toContain(translate("en", "home.coverage", { reported: 0, total: 2 }));
+    await app.press("id:refresh");
+    await app.waitFor(`text:${translate("en", "home.problem.failed")}`);
+    expect(app.shows(`id:home-wait-${QUESTION}`)).toBe(false);
+  });
+
+  test("says which service is missing when the page has no address or no repository", async () => {
+    const app = await openHome(() => ok(HOME_BOARD));
+    await app.press("id:none");
+    await app.waitFor(`text:${translate("en", "home.problem.none")}`);
+    expect(app.texts()).toContain("rh init");
+    await app.press("id:offline");
+    await app.waitFor(`text:${translate("en", "home.problem.offline")}`);
+    expect(app.texts()).toContain("rh operator serve");
+  });
+
+  test("reads the board again in the background and keeps the page while it reads", async () => {
+    let reads = 0;
+    const quiet = {
+      ...HOME_BOARD, status: "2 repositories, 0 known owner waits", owner_waits: [],
+      repositories: HOME_BOARD.repositories.map(card => ({ ...card, owner_waits: card.owner_waits === null ? null : 0 })),
+    };
+    const app = await openHome(() => ok(reads++ === 0 ? quiet : HOME_BOARD), { clock: {} });
+    await app.waitFor("id:home-next-check");
+    expect(app.shows(`id:home-wait-${DEPLOY}`)).toBe(false);
+    await app.clock!.runFor(31_000);
+    expect(app.shows(`id:home-wait-${DEPLOY}`)).toBe(true);
+    expect(reads).toBe(2);
+  });
+});

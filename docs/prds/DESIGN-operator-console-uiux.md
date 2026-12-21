@@ -75,7 +75,7 @@ Data: `BbsHomeV1` from `rh board context` through the Operator home read (B2). F
 From top to bottom:
 
 1. **Header.** 「首页」, 「全部仓库」 and the time of the last read (「12 秒前更新」). One status sentence: 「3 件事等你，6 个 worker 在跑」. 「打开对话」 at the right.
-2. **Numbers.** At most four: 等你, 在忙 (running workers), 今天合并, 卡住. A source that counts active seats, the orchestrator included, shows 在线席位 instead of 在忙. Each has one short line under it (the oldest wait, how many repositories, the stuck item). A press opens the matching list. Rendered with dev-ui `StatCards`.
+2. **Numbers.** At most four: 等你, 在忙 (running workers), 今天合并, 卡住. A source that counts active seats, the orchestrator included, shows 在线席位 instead of 在忙. Each has one short line under it (the oldest wait, how many repositories, the stuck item). A press opens the matching list. Rendered with `StatTile` (`desktop/app/components/StatTile.tsx`): dev-ui `StatCards` always draws a trend line, and Home has no trend data.
 3. **等你.** The owner's queue, oldest first, one action per row (dev-ui `ApprovalQueue` style). The BBS gives no wait age today, so the live queue keeps the BBS order (repository, parent, subject) until it carries creation times:
    - 问题卡: the question and its choices in place. A choice sends the answer. The row says 「已答「<choice>」」 only after the service accepts it; a refused answer leaves the question open.
    - 授权: the item, its state and the words to type, for example 「在总控窗口里说「合并 #4349」」. The one action is 「打开总控窗口」. There is no approve button (R7).
@@ -84,7 +84,7 @@ From top to bottom:
 5. **最近合并.** PR number, title, time. Four rows.
 6. **仓库.** One card per repository: name (with the registry id when two roots share a name), state badge, what it does now in one line, one small tile per active worker (letter and family color, a green ring while it runs) and the parent progress (「parent #4348 · 3/8」). Idle repositories say what happened last (「上一批 11:02 合并完」).
 
-Empty and failure states keep the B2 behavior: a stale read says 「过期」 and its time, an unobserved one 「还没观察到」; a refused read says why. A failed read never shows zero. A wait from a stale or unobserved repository carries the same mark.
+Empty and failure states keep the B2 behavior: a stale read says 「过期」 and its time, an unobserved one 「还没观察到」; a refused read names the service that does not answer and the command that starts it, one time for the page. Registered repositories without an observation are one list of names under 「还没报上来」, not one mark on each row. A failed read never shows zero. A wait from a stale or unobserved repository carries the same mark.
 
 ## 6. Conversation: two panes (#4358)
 
@@ -160,7 +160,7 @@ Cards come from rh data; the agent gives data only (PRD «Cards»). The card dat
 | `PlanReview` | Home 等你, conversation | Only the difference from the last version: 加, 挪, 放. The gatekeeper receipt state |
 | `InlineTextDiff` | Conversation, worker thread | The changed lines only. The full diff opens on the PR |
 | `ArtifactCard` | Conversation, 作品 list | Title, version, 「打开」, 「经 PR 发布」 |
-| `StatCards` | Home numbers | Four numbers at most |
+| `StatTile` (own) | Home numbers | Four numbers at most |
 | `ApprovalQueue` pattern | Home 等你 | Oldest first, one action per row |
 | `ParallelAgents` pattern | Home repository card, thread list | One row per worker: state and 「最近在做」 |
 | `Thinking`, `ToolCall`, `StatusPill` | Conversation | Thinking and tool calls folded by default |
@@ -190,7 +190,7 @@ The static views in this change render from small view models. Each live source 
 
 | View model | File | Live source | Fields the live source does not give yet |
 | --- | --- | --- | --- |
-| `HomeView` | `desktop/app/features/home/home-view.ts` | `BbsHomeV1` (B2) | Per-repository "doing" line, worker tiles, running-worker count (the BBS counts active seats), stuck count, merged-today count, question choices, wait ages |
+| `HomeView` | `desktop/app/features/home/home-view.ts` | `BbsHomeV1` (B2) for the waits, the seats, the repository states and the next check. Dev Activity for 今天合并, 最近合并, the pull request titles and the 「doing」 line. The question cards of the Operator for the choices. `home-live.ts` joins them | Worker tiles, running-worker count (the BBS counts active seats), stuck count, child progress of a parent, wait ages, plan reviews |
 | `OfficeView` | `desktop/app/features/board/office-view.ts` | `BbsHomeV1` and the parent board | Per-desk worker family and plan, mailbox lines |
 | `EnvironmentView` | `desktop/app/features/environment/environment-view.ts` | `SetupSnapshotV2`, runtime detection, seats | Wake method and latency per host (from the A0 host matrix) |
 | Conversation | #4358 | Host session logs and mailbox | All; not in this change |
