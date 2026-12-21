@@ -3,12 +3,12 @@ import { isAutopilotEnabled } from '../../../core/board/autopilot';
 import { activeOpenParents, projectBoardParents } from '../../../core/board/board-snapshot/parents';
 import {
   formatCapacityReadyNotice, isOrchestratorSettled, resolveLiveOrchestratorSeat,
-} from '../../../core/board/seats-dispatch/autopilot-tick-delivery';
+} from '../../../core/board/seats-dispatch/capacity-notice';
 import { busyRepositoryWorkerCount } from '../../../core/board/seats-dispatch/desk';
 import { DispatchError, planDispatch } from '../../../core/board/seats-dispatch/dispatch';
 import { seatAccountQuotas } from '../../../core/board/seats-dispatch/seat-routing';
 import { BoardSourceError } from '../../../core/board/source';
-import { readAutopilotSeatsAndQuota, type AttentionQuotaPorts } from '../attention-inbox/attention-autopilot';
+import { readAutopilotSeatsAndQuota, type AttentionQuotaPorts } from '../attention-inbox/seat-quota';
 import { readBoardOpenIssues } from '../board-snapshot/parents';
 import { BoardCollectError, createConcurrencyLimiter, isRetryableRead, type ConcurrencyLimiter, type GhInput } from '../collect-gh';
 import { readParent } from '../collect-parent';

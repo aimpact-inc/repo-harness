@@ -9,7 +9,7 @@ import type { ExecutionSlotState } from './seats-dispatch/execution-slots';
 import type { SeatId } from './seats-settings';
 import {
   parseRefs,
-  type AdvisorPlanCommentV1, type DecisionCommentV1, type WriterCompletionV1,
+  type DecisionCommentV1, type WriterCompletionV1,
   type BoardCommentPageV1, type BoardParentReadV1, type BoardPullRequestReadV1, type BoardSubIssueReadV1,
   type ClaimStatusV1, type IssueClaimV1, type OpenQuestionsV1,
 } from './source';
@@ -122,10 +122,6 @@ export type BoardPlanV1 =
   /** `revision`: the ordinal of this comment among the parent's plan comments (r1 is the first); null when the comment read is truncated. */
   | { readonly status: 'observed'; readonly comment_url: string; readonly created_at: string; readonly revision: number | null; readonly block: PlanBlockV3 }
   | { readonly status: 'absent'; readonly truncated: boolean }
-  | { readonly status: 'unavailable'; readonly comment_url: string; readonly reason: string };
-
-export type BoardAdvisorPlanV1 =
-  | ({ readonly status: 'observed'; readonly comment_url: string } & Omit<AdvisorPlanCommentV1, 'url'>)
   | { readonly status: 'unavailable'; readonly comment_url: string; readonly reason: string };
 
 export type BoardClaimStatusV1 =
@@ -282,7 +278,7 @@ export interface BoardSeatProbeV1 {
   readonly screen_hash: string | null;
   /** SHA-256 hex digest of sorted direct child PIDs of the seat's agent process; null when child PIDs were not observed. */
   readonly child_pids_digest: string | null;
-  /** Observed transcript size in bytes for a stage seat (`orchestrator` / `advisor`), or null when unavailable or non-stage seat. */
+  /** Observed transcript size in bytes for the orchestrator seat, or null when it is unavailable or the seat is another one. */
   readonly transcript_bytes: number | null;
 }
 
@@ -310,11 +306,7 @@ export interface BoardHostPortsV1 {
   readonly closeoutTerminals: BoardHostPortsV1['seatTerminals'];
   /** The installed hc client version, `x.y.z`. */
   readonly hcVersion: () => { readonly status: 'observed'; readonly version: string } | { readonly status: 'unavailable'; readonly reason: string };
-  /** `hc send` of plain text to the advisor terminal that the caller resolved from `seatTerminals` (#1756). */
-  readonly advisorSend: (address: string, text: string) =>
-    | { readonly status: 'sent'; readonly started: boolean | null; readonly turn: number }
-    | { readonly status: 'unavailable'; readonly reason: string };
-  /** `hc read --lines <lines>` of a seat terminal that the caller resolved from `seatTerminals`: the advisor transcript (#1756) and the liveness probe. */
+  /** `hc read --lines <lines>` of a seat terminal that the caller resolved from `seatTerminals`, for the liveness probe. */
   readonly seatRead: (address: string, lines: number) =>
     | { readonly status: 'observed'; readonly text: string; readonly complete: boolean; readonly why: string | null }
     | { readonly status: 'unavailable'; readonly reason: string };
@@ -399,7 +391,6 @@ export interface BoardV1 {
   /** Present only while local auto-pilot is enabled; omitted when off so the board document stays unchanged. */
   readonly autopilot?: AutopilotMergeGateV1;
   readonly autopilot_external_blockers?: readonly BoardExternalBlockerV1[];
-  readonly advisor_plan?: BoardAdvisorPlanV1;
   readonly decisions?: readonly DecisionCommentV1[];
   /** `review.scope_line_limit` on the default branch (default 1500); null when unreadable or invalid. */
   readonly review_scope_line_limit?: number | null;

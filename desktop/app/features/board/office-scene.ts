@@ -1,12 +1,11 @@
-import type { AdvisorBossCommand } from '@rh/core/board/seats-dispatch/advisor-boss-commands';
 import type { BoardAcceptanceMergeV1 } from '@rh/core/board/board-contract';
 import type { DeskState } from '@rh/core/board/seats-dispatch/desk';
 import {
-  agentBody, agentPalette, BOSS, BOSS_PALETTE, CARROT, CARROT_PALETTE, miniAgent, SHADE_DARK, SHADE_LIGHT, SHADE_SUN, textWidth,
-  type BossPose, type FrontPose, type Outfit, type PxColor, type PxMap, type SceneAgent,
+  agentBody, agentPalette, miniAgent, SHADE_LIGHT, SHADE_SUN, textWidth,
+  type FrontPose, type Outfit, type PxColor, type PxMap, type SceneAgent,
 } from './office-sprites';
 import {
-  badge, deskBody, deskCell, door, FrameBuffer, plant, queuer, seatedCell, shadow, sign, type ScenePath,
+  badge, deskBody, deskCell, door, FrameBuffer, plant, queuer, seatedCell, shadow, type ScenePath,
 } from './office-scene-primitives';
 
 export { agentPortrait, bossPortrait, deskVignette, type ScenePath } from './office-scene-primitives';
@@ -20,7 +19,7 @@ const BASE_HEIGHT = 240;
 const QUEUE_X = [160, 136, 112] as const;
 const DESK_OUTFITS: readonly Outfit[] = ['cap', 'beanie', 'crown', 'scarf', 'plain', 'cap', 'beanie', 'crown'];
 const QUEUE_OUTFITS: readonly Outfit[] = ['bowtie', 'beanie', 'plain'];
-const STAGE_OUTFIT = { orchestrator: 'headset', advisor: 'glasses' } as const;
+export const ORCHESTRATOR_OUTFIT: Outfit = 'headset';
 /** The whiteboard shows at most 8 issue numbers: two lines of 4. */
 const BOARD_LINE = 4;
 /** The sign is 80 grid px at most, so a long name stops before the window. */
@@ -28,12 +27,6 @@ const SIGN_MAX_CHARS = 18;
 
 export const deskOutfit = (index: number): Outfit => DESK_OUTFITS[index % DESK_OUTFITS.length]!;
 export const queueOutfit = (index: number): Outfit => QUEUE_OUTFITS[index % QUEUE_OUTFITS.length]!;
-export const stageOutfit = (seat: keyof typeof STAGE_OUTFIT): Outfit => STAGE_OUTFIT[seat];
-
-/** How long the room plays a boss command after the server accepted it (the mockup value). */
-export const BOSS_EFFECT_MS = 15_000;
-
-export type BossEffect = AdvisorBossCommand;
 
 export interface SceneDesk {
   readonly key: string;
@@ -49,22 +42,12 @@ export interface SceneQueueEntry {
   readonly pr: number;
 }
 
-/** Stands the actor at its action spot: inside the act of every command, with the 排雷 sweep done. */
-const BOSS_STILL_MS = 12000;
-
-/** The effect of a scene frame. Reduced motion keeps the effect and its 15 seconds, without the walk. */
-export function sceneEffect(effect: { readonly command: BossEffect; readonly at: number } | null, now: number, still: boolean): SceneView['effect'] {
-  if (effect === null || now - effect.at >= BOSS_EFFECT_MS) return null;
-  return { command: effect.command, elapsedMs: still ? BOSS_STILL_MS : now - effect.at };
-}
-
 export interface SceneRoom {
   readonly name: string;
   readonly parent: number | null;
   /** Occupancy only. False when the repository has no live seat: the night palette, the lamp lit. */
   readonly lit: boolean;
   readonly orchestrator: SceneAgent | null;
-  readonly advisor: SceneAgent | null;
   /** `reading` while the board read of the room is pending; null when the board has no plan. */
   readonly plan: { readonly revision: number | null; readonly order: readonly number[]; readonly limit: number } | 'reading' | null;
   /** The worker limit that sets the free and the roped desks. */
@@ -74,28 +57,20 @@ export interface SceneRoom {
   readonly tray: number;
   /** The merge policy of the door while a pull request waits; null when none waits. */
   readonly mergeWait: BoardAcceptanceMergeV1 | null;
-  /** Desks that an R2 or R3 finding names, by desk key. */
-  readonly mines: ReadonlyMap<string, string>;
   readonly text: {
     readonly noParent: string;
     readonly orchestrator: string;
-    readonly advisor: string;
     readonly tray: string;
     readonly queue: string;
     readonly seat: (index: number) => string;
     readonly free: string;
     readonly roped: string;
-    readonly mine: (rule: string) => string;
-    readonly say: (command: BossEffect) => string;
   };
 }
 
 export interface SceneView {
   readonly frame: number;
   readonly night: boolean;
-  readonly advisorBusy: boolean;
-  /** The accepted command and the time since the answer; null when none plays. */
-  readonly effect: { readonly command: BossEffect; readonly elapsedMs: number } | null;
 }
 
 export type SceneTone = 'info' | 'danger' | 'warn' | 'subtle' | 'ok';
@@ -125,13 +100,6 @@ export interface SceneHit {
   readonly height: number;
 }
 
-export interface SceneTag {
-  readonly x: number;
-  readonly y: number;
-  readonly text: string;
-  readonly tone: 'mine' | 'speech';
-}
-
 export interface ComposedScene {
   readonly width: number;
   readonly height: number;
@@ -139,54 +107,13 @@ export interface ComposedScene {
   readonly labels: readonly SceneLabel[];
   readonly deskLabels: readonly SceneDeskLabel[];
   readonly hits: readonly SceneHit[];
-  readonly tags: readonly SceneTag[];
 }
 
 const STATE_TONE: Readonly<Record<DeskState, SceneTone>> = {
   blocked: 'warn', error: 'danger', coding: 'info', ci_pending: 'info', ci_failed: 'danger', no_claim_status: 'warn', acceptance_queue: 'subtle', done: 'ok', idle: 'subtle', unknown: 'subtle',
 };
 
-interface BossActor {
-  readonly x: number;
-  readonly y: number;
-  readonly dx: number;
-  readonly dy: number;
-  readonly sprite: BossPose;
-  readonly frame: number;
-  readonly acting: boolean;
-  /** The furthest desk row x the mine walk has reached; null outside that walk. */
-  readonly mineSeen: number | null;
-}
-
-const BOSS_ACTION: Readonly<Record<BossEffect, BossPose>> = { rage: 'stick', carrot: 'happy', mine: 'inspect', valve: 'valve' };
-
-/** The boss walks from the door to the stage, or along the desk row for 排雷, acts and walks back. */
-function bossActor(command: BossEffect, elapsedMs: number, frame: number): BossActor {
-  const entry = { x: 288, y: 24 };
-  const spot = { x: 228, y: 64 };
-  const mine = command === 'mine';
-  const path = mine ? [entry, { x: 296, y: 110 }, { x: 4, y: 110 }, { x: 4, y: 110 }, entry] : [entry, spot, spot, spot, entry];
-  const cuts = mine ? [0, 2500, 11500, 12500, 15000] : [0, 2500, 7500, 12500, 15000];
-  let segment = 0;
-  while (segment < 3 && elapsedMs >= cuts[segment + 1]!) segment += 1;
-  const progress = Math.min(1, (elapsedMs - cuts[segment]!) / (cuts[segment + 1]! - cuts[segment]!));
-  const from = path[segment]!;
-  const to = path[segment + 1]!;
-  const x = Math.round(from.x + (to.x - from.x) * progress);
-  const y = Math.round(from.y + (to.y - from.y) * progress);
-  const walking = mine ? segment !== 1 && segment !== 2 : segment === 0 || segment === 3;
-  const move: readonly [number, number] = walking ? [0, frame % 2 !== 0 ? -1 : 0]
-    : command === 'rage' ? [frame % 2 !== 0 ? 1 : -1, (frame >> 1) % 2 !== 0 ? 1 : -2]
-      : command === 'carrot' ? [0, frame % 4 < 2 ? -3 : 0]
-        : command === 'mine' ? [0, frame % 2 !== 0 ? -1 : 0]
-          : [frame % 4 < 2 ? 1 : -1, 0];
-  return {
-    x, y, dx: move[0], dy: move[1], sprite: walking ? 'walk' : BOSS_ACTION[command], frame: command === 'carrot' || walking ? frame : frame >> 1,
-    acting: !walking, mineSeen: mine ? (segment === 0 ? 9999 : segment === 1 ? x : null) : null,
-  };
-}
-
-function wall(fb: FrameBuffer, room: SceneRoom, night: boolean, f: number, height: number, slots: readonly number[], labels: SceneLabel[], hits: SceneHit[], valve: boolean): void {
+function wall(fb: FrameBuffer, room: SceneRoom, night: boolean, f: number, height: number, slots: readonly number[], labels: SceneLabel[], hits: SceneHit[]): void {
   fb.rect(0, 0, 320, 40, 'wall');
   for (let x = 8; x < 320; x += 16) for (let y = 4; y < 38; y += 4) fb.px(x + ((y >> 2) % 2) * 8, y, 'wallSh');
   fb.hl(0, 0, 320, 'wallSh');
@@ -236,11 +163,11 @@ function wall(fb: FrameBuffer, room: SceneRoom, night: boolean, f: number, heigh
   fb.px(clock + 5 + hand[0], 14 + hand[1], 'danger');
   fb.px(clock + 5 + hand[0] * 2, 14 + hand[1] * 2, 'danger');
 
-  // The whiteboard: the plan of the active parent. The advisor owns a new seat limit, so 收放 asks instead of showing a number.
+  // The whiteboard: the plan of the active parent.
   const plan = room.plan;
   const lines = plan === 'reading' ? ['READING', '', '', '']
     : plan !== null
-    ? [plan.revision === null ? 'PLAN' : `PLAN R${plan.revision}`, plan.order.slice(0, BOARD_LINE).join(' '), plan.order.slice(BOARD_LINE, BOARD_LINE * 2).join(' '), valve ? 'SEATS ?' : `SEATS ${plan.limit}`]
+    ? [plan.revision === null ? 'PLAN' : `PLAN R${plan.revision}`, plan.order.slice(0, BOARD_LINE).join(' '), plan.order.slice(BOARD_LINE, BOARD_LINE * 2).join(' '), `SEATS ${plan.limit}`]
     : [room.parent === null ? '' : 'NO PLAN', '', '', ''];
   fb.box(160, 3, 92, 34, 'paper');
   fb.frame(161, 4, 90, 32, 'mist');
@@ -259,42 +186,28 @@ function wall(fb: FrameBuffer, room: SceneRoom, night: boolean, f: number, heigh
   ([['slate', 9], ['claudeDk', 8], ['mist', 10], ['woodDk', 7], ['okDk', 9]] as const).forEach(([color, tall], index) => fb.box(258 + index * 3, 20 - tall, 3, tall, color));
 }
 
-function stage(fb: FrameBuffer, room: SceneRoom, view: SceneView, labels: SceneLabel[], hits: SceneHit[]): void {
-  const f = view.frame;
-  const rage = view.effect?.command === 'rage';
-  const carrot = view.effect?.command === 'carrot';
+function stage(fb: FrameBuffer, room: SceneRoom, f: number, labels: SceneLabel[], hits: SceneHit[]): void {
   shadow(fb, 88, 49, 150, 48);
   fb.box(88, 49, 150, 40, 'mist');
   fb.frame(90, 51, 146, 36, 'cloud');
   for (let y = 55; y < 85; y += 6) for (let x = 96 + ((y >> 1) % 2) * 6; x < 232; x += 12) fb.px(x, y, 'slate');
   fb.box(88, 88, 150, 9, 'wood');
   fb.hl(89, 89, 148, 'deskFr');
-  const seats = [
-    { seat: 'orchestrator', who: room.orchestrator, x: 112, phase: 0, busy: rage },
-    { seat: 'advisor', who: room.advisor, x: 196, phase: 5, busy: view.advisorBusy || view.effect !== null },
-  ] as const;
-  for (const { seat, who, x, phase, busy } of seats) {
-    const frame = f + phase;
-    if (who !== null) {
-      const bob = rage ? (frame % 2 !== 0 ? 1 : -1) : carrot ? (frame % 4 < 2 ? -3 : 0) : (frame % 8 < 4 ? -1 : 0);
-      const outfit = STAGE_OUTFIT[seat];
-      const body = agentBody(who.kind, outfit);
-      const top = 47 - body.top;
-      const pose: FrontPose = rage ? (frame % 2 !== 0 ? 'panicA' : 'panicB')
-        : carrot ? (frame % 4 < 2 ? 'cheerA' : 'cheerB')
-          : busy ? (frame % 2 !== 0 ? 'think' : 'front')
-            : frame % 24 >= 16 ? (frame % 24 < 20 ? 'sipA' : 'sipB') : (frame % 16 === 0 ? 'blink' : 'front');
-      fb.sprite(body.poses[pose], x + body.dx + (rage ? (frame % 2 !== 0 ? 1 : -1) : 0), top + bob, agentPalette(who.kind, outfit));
-      badge(fb, who, x + 12, top + body.top + bob);
-    }
-    deskBody(fb, x - 12, 64, 40);
-    fb.box(x + 2, 58, 12, 8, 'ink2');
-    fb.px(x + 8, 61, 'mist');
-    if (who !== null && busy && frame % 2 !== 0) { fb.px(x + 1, 66, 'skin'); fb.px(x + 15, 66, 'skin'); }
-    if (who !== null) hits.push({ key: seat, x: x - 4, y: 44, width: 24, height: 26 });
+  const x = 154;
+  const who = room.orchestrator;
+  if (who !== null) {
+    const bob = f % 8 < 4 ? -1 : 0;
+    const body = agentBody(who.kind, ORCHESTRATOR_OUTFIT);
+    const top = 47 - body.top;
+    const pose: FrontPose = f % 24 >= 16 ? (f % 24 < 20 ? 'sipA' : 'sipB') : (f % 16 === 0 ? 'blink' : 'front');
+    fb.sprite(body.poses[pose], x + body.dx, top + bob, agentPalette(who.kind, ORCHESTRATOR_OUTFIT));
+    badge(fb, who, x + 12, top + body.top + bob);
+    hits.push({ key: 'orchestrator', x: x - 4, y: 44, width: 24, height: 26 });
   }
-  labels.push({ x: 100, y: 89, width: 40, text: room.text.orchestrator, kind: 'plaque' });
-  labels.push({ x: 184, y: 89, width: 40, text: room.text.advisor, kind: 'plaque' });
+  deskBody(fb, x - 12, 64, 40);
+  fb.box(x + 2, 58, 12, 8, 'ink2');
+  fb.px(x + 8, 61, 'mist');
+  labels.push({ x: x - 12, y: 89, width: 40, text: room.text.orchestrator, kind: 'plaque' });
 }
 
 function ambient(fb: FrameBuffer, room: SceneRoom, night: boolean): void {
@@ -317,40 +230,10 @@ function ambient(fb: FrameBuffer, room: SceneRoom, night: boolean): void {
   plant(fb, 302, 104, false);
 }
 
-function effects(fb: FrameBuffer, command: BossEffect, actor: BossActor, f: number, height: number): void {
-  if (command === 'rage') {
-    const color: PxColor = f % 2 !== 0 ? 'danger' : 'dangerDk';
-    for (let inset = 0; inset < 3; inset += 1) fb.frame(inset, inset, 320 - inset * 2, height - inset * 2, color);
-    const hx = actor.x + 8;
-    const hy = actor.y + 22;
-    const radius = 6 + (f % 4) * 9;
-    for (let a = 0; a < 48; a += 1) {
-      const angle = a / 48 * Math.PI * 2;
-      fb.px(Math.round(hx + Math.cos(angle) * radius * 1.6), Math.round(hy + Math.sin(angle) * radius * 0.6), a % 2 !== 0 ? 'woodDk' : 'danger');
-    }
-    fb.rect(hx - 9, hy - 4 - (f % 3) * 3, 2, 2, 'deskFr');
-    fb.rect(hx + 8, hy - 6 - (f % 2) * 4, 2, 2, 'deskFr');
-    sign(fb, 'BANG!', actor.x + 18 + (f % 2), actor.y - 2, 'accent', 'ink');
-  } else if (command === 'carrot') {
-    for (let c = 0; c < 9; c += 1) fb.sprite(CARROT, 14 + c * 35, ((f * 7 + c * 41) % (height + 30)) - 20, CARROT_PALETTE);
-    sign(fb, 'PLAN+', 226, 36, 'claudeDk', 'paper');
-  } else if (command === 'mine') {
-    fb.dashed(1, 1, 318, height - 2, 'warn', f * 2);
-    fb.dashed(2, 2, 316, height - 4, 'warn', f * 2);
-    sign(fb, 'SCAN R2/R3', 226, 36, 'warnDk', 'paper');
-  } else {
-    fb.box(176, 41, 103, 6, 'slate');
-    fb.hl(177, 42, 101, 'mist');
-    for (let b = 0; b < 4; b += 1) fb.rect(178 + ((f * 6 + b * 25) % 98), 43, 3, 2, 'paper');
-    sign(fb, 'SEATS ?', 236, 36, 'codexDk', 'paper');
-  }
-}
-
-/** The room on the framebuffer, with the label, tag and hit layers in grid units. */
+/** The room on the framebuffer, with the label and hit layers in grid units. */
 export function composeRoom(room: SceneRoom, view: SceneView): ComposedScene {
   const f = view.frame;
   const { night } = view;
-  const effect = view.effect?.command ?? null;
   const slots = Math.ceil(Math.max(8, room.limit, room.desks.length) / DESK_COLUMNS) * DESK_COLUMNS;
   const rows = slots / DESK_COLUMNS;
   const height = BASE_HEIGHT + (rows - 2) * DESK_ROW;
@@ -358,13 +241,11 @@ export function composeRoom(room: SceneRoom, view: SceneView): ComposedScene {
   const labels: SceneLabel[] = [];
   const deskLabels: SceneDeskLabel[] = [];
   const hits: SceneHit[] = [];
-  const tags: SceneTag[] = [];
-  const actor = view.effect === null ? null : bossActor(view.effect.command, view.effect.elapsedMs, f);
 
   const glowing = room.desks.flatMap((desk, index) => (desk.state === 'coding' || desk.state === 'ci_failed' ? [index] : []));
-  wall(fb, room, night, f, height, glowing, labels, hits, effect === 'valve');
+  wall(fb, room, night, f, height, glowing, labels, hits);
 
-  door(fb, 281, 3, room.mergeWait, room.mergeWait === 'off' && effect === null, f);
+  door(fb, 281, 3, room.mergeWait, f);
   hits.push({ key: 'door', x: 279, y: 1, width: 36, height: 47 });
 
   deskBody(fb, 8, 62, 44);
@@ -375,7 +256,7 @@ export function composeRoom(room: SceneRoom, view: SceneView): ComposedScene {
   labels.push({ x: 8, y: 81, text: room.text.tray, kind: 'plain' });
   hits.push({ key: 'tray', x: 6, y: 54, width: 48, height: 26 });
 
-  stage(fb, room, view, labels, hits);
+  stage(fb, room, f, labels, hits);
 
   ambient(fb, room, night);
 
@@ -391,10 +272,8 @@ export function composeRoom(room: SceneRoom, view: SceneView): ComposedScene {
   room.queue.slice(0, QUEUE_X.length).forEach((entry, index) => {
     const x = QUEUE_X[index]!;
     const frame = f + index;
-    const rage = effect === 'rage';
-    const carrot = effect === 'carrot';
-    const pose: FrontPose | null = rage ? (frame % 2 !== 0 ? 'panicA' : 'panicB') : carrot ? (frame % 4 < 2 ? 'cheerA' : 'cheerB') : frame % 12 >= 8 ? (frame % 2 !== 0 ? 'waveA' : 'waveB') : null;
-    queuer(fb, x, 106, entry.agent, String(entry.pr), frame, rage ? (frame % 2 !== 0 ? 1 : -1) : 0, rage ? 0 : carrot ? (frame % 4 < 2 ? -3 : 0) : (frame % 2 !== 0 ? -1 : 0), queueOutfit(index), pose);
+    const pose: FrontPose | null = frame % 12 >= 8 ? (frame % 2 !== 0 ? 'waveA' : 'waveB') : null;
+    queuer(fb, x, 106, entry.agent, String(entry.pr), frame, frame % 2 !== 0 ? -1 : 0, queueOutfit(index), pose);
     hits.push({ key: entry.key, x: x - 2, y: 96, width: 20, height: 35 });
   });
 
@@ -408,40 +287,16 @@ export function composeRoom(room: SceneRoom, view: SceneView): ComposedScene {
       deskLabels.push({ x: x + 12, y: y + 44, number: room.text.seat(index), text: roped ? room.text.roped : room.text.free, tone: 'subtle', dim: roped });
       continue;
     }
-    const cell = seatedCell(desk.state, desk.agent, deskOutfit(index), index, f, effect);
-    deskCell(fb, x, y, cell, f + index);
-    if (effect === 'rage' && cell.kind === 'worker') {
-      for (let puff = 0; puff < 2; puff += 1) {
-        const py = y + 30 - ((f + puff * 3) % 5) * 2;
-        const px = puff !== 0 ? x + 50 : x + 27;
-        fb.frame(px - 1, py - 1, 5, 4, 'cloud');
-        fb.rect(px, py, 3, 2, 'paper');
-      }
-    }
+    deskCell(fb, x, y, seatedCell(desk.state, desk.agent, deskOutfit(index), index, f), f + index);
     deskLabels.push({ x: x + 12, y: y + 44, number: desk.number, text: desk.label, tone: STATE_TONE[desk.state], dim: false });
     hits.push({ key: desk.key, x: x + 12, y, width: 58, height: 44 });
-    const rule = effect === 'mine' ? room.mines.get(desk.key) : undefined;
-    if (rule !== undefined && (actor!.mineSeen === null || actor!.mineSeen <= x + 40)) {
-      const color: PxColor = f % 2 !== 0 ? 'warn' : 'warnDk';
-      fb.frame(x + 8, y - 1, 66, 46, color);
-      fb.frame(x + 9, y, 64, 44, color);
-      tags.push({ x: x + 9, y: y + 1, text: room.text.mine(rule), tone: 'mine' });
-    }
   }
 
-  if (actor !== null && effect !== null) {
-    fb.shade(actor.x + 2, actor.y + 20, 13, 2, SHADE_DARK);
-    fb.sprite(BOSS[actor.sprite][actor.frame % 2]!, actor.x + actor.dx, actor.y + actor.dy, BOSS_PALETTE);
-    const say = room.text.say(effect);
-    if (actor.acting && say !== '') tags.push({ x: actor.x + 14, y: actor.y - 6, text: say, tone: 'speech' });
-    effects(fb, effect, actor, f, height);
-  }
-  return { width: 320, height, paths: fb.paths(), labels, deskLabels, hits, tags };
+  return { width: 320, height, paths: fb.paths(), labels, deskLabels, hits };
 }
 
 export interface SceneMiniRoom {
   readonly orchestrator: SceneAgent | null;
-  readonly advisor: SceneAgent | null;
   readonly plan: boolean;
   readonly needsYou: boolean;
   readonly desks: readonly { readonly agent: SceneAgent; readonly state: DeskState }[];
@@ -463,9 +318,9 @@ const MINI_LAMP: Partial<Readonly<Record<DeskState, PxColor>>> = { ci_pending: '
 const MINI_MARK: Partial<Readonly<Record<DeskState, readonly [string, PxColor]>>> = { no_claim_status: ['Z', 'warnDk'], blocked: ['!', 'warnDk'], error: ['!', 'danger'] };
 const MINI_DIM: PxMap = { floorA: 'floorSh', floorB: 'floorSh', wall: 'wallSh', wood: 'woodDk', deskTop: 'deskFr', deskFr: 'wood', mist: 'slate', cloud: 'mist', paper: 'cloud', slate: 'ink2' };
 
-function miniLead(fb: FrameBuffer, agent: SceneAgent | null, x: number, f: number): void {
-  if (agent !== null) fb.sprite(miniAgent(agent.kind, 'front'), x, 13 + (f % 6 < 3 ? -1 : 0), agentPalette(agent.kind, 'plain'));
-  fb.box(x - 2, 20, 11, 4, 'deskTop');
+function miniLead(fb: FrameBuffer, agent: SceneAgent | null, f: number): void {
+  if (agent !== null) fb.sprite(miniAgent(agent.kind, 'front'), 53, 13 + (f % 6 < 3 ? -1 : 0), agentPalette(agent.kind, 'plain'));
+  fb.box(51, 20, 11, 4, 'deskTop');
 }
 
 function miniDesk(fb: FrameBuffer, desk: SceneMiniRoom['desks'][number] | undefined, index: number, limit: number | null, f: number): void {
@@ -503,7 +358,7 @@ function miniDesk(fb: FrameBuffer, desk: SceneMiniRoom['desks'][number] | undefi
 }
 
 /** One repository as a mini room on a 112x72 grid, after the overview page of the S0 mockup. */
-export function composeMiniRoom(room: SceneMiniRoom, { frame: f, night }: Pick<SceneView, 'frame' | 'night'>): readonly ScenePath[] {
+export function composeMiniRoom(room: SceneMiniRoom, { frame: f, night }: SceneView): readonly ScenePath[] {
   const fb = new FrameBuffer(MINI_WIDTH, MINI_HEIGHT);
   fb.rect(0, 0, MINI_WIDTH, 12, 'wall');
   fb.hl(0, 0, MINI_WIDTH, 'wallSh');
@@ -528,8 +383,7 @@ export function composeMiniRoom(room: SceneMiniRoom, { frame: f, night }: Pick<S
   shadow(fb, 32, 16, 48, 12);
   fb.box(32, 16, 48, 10, 'mist');
   fb.box(32, 25, 48, 3, 'wood');
-  miniLead(fb, room.orchestrator, 42, f);
-  miniLead(fb, room.advisor, 63, f + 3);
+  miniLead(fb, room.orchestrator, f);
   fb.dashed(20, 29, 44, 12, 'warn', 0);
   for (let index = 0; index < Math.min(room.queue, MINI_QUEUE); index += 1) fb.sprite(miniAgent('unknown', 'front'), 52 - index * 10, 31 + ((f + index) % 2 !== 0 ? -1 : 0), agentPalette('unknown', 'plain'));
   fb.box(102, 40, 7, 4, night ? 'warn' : 'paper');

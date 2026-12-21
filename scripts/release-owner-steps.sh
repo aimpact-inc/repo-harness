@@ -332,13 +332,12 @@ A step whose result shows it is done (npm shows the version, the tag is at ${sha
 5. bash scripts/release-owner-steps.sh notes ${version} ${sha} > ${worktree}.notes.md && gh release create v${version} --repo ${slug} --verify-tag --title "${core_name} ${version}" --notes-file ${worktree}.notes.md
 6. bash scripts/release-owner-steps.sh check tagged ${version} ${sha}
 
-Post-release steps, a joint decision of the orchestrator and the advisor after step 6 passes:
+Post-release steps, a joint decision of the orchestrator and a council member from a different model family after step 6 passes:
 7. bun add -g ${core_name}@${version} --no-cache && rh update --version ${version}
 8. The upgrade steps of the release notes:
 ${upgrade:-   (the [${version}] section has no Upgrade part)}
-9. Each of the orchestrator and advisor seats writes its handoff. Close its old pane, then start it again:
+9. The orchestrator seat writes its handoff. Close its old pane, then start it again:
    herdr-app do tab.new --name "\$(rh seats argv orchestrator --repository-id ${repository_id} --json | jq -r .tab)" --space <space> --folder <checkout> --argv "\$(rh seats argv orchestrator --repository-id ${repository_id})"
-   herdr-app do pane.split --direction right --pane <orchestrator pane> --argv "\$(rh seats argv advisor --repository-id ${repository_id})"
 EOF
 }
 

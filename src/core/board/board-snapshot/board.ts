@@ -1,11 +1,11 @@
-import { isSeatStatusMessage, seatStatusMessage } from '../seats-dispatch/advisor-seat';
+import { isSeatStatusMessage, seatStatusMessage } from '../seats-dispatch/seat-text-redaction';
 import type { SeatBusyInput } from '../seats-dispatch/desk';
 import { projectBoardCollections } from './board-projection';
 import { SWITCH_VALUES, validateBoardEnvelope, validateBoardItems, validateBoardPullRequests } from './board-validation';
 import { readMergeHold } from '../merge-hold';
 import { boardPlanBlock, decodePlanBlock, PlanBlockError, PLAN_COMMENT_HEADER } from '../plan-block';
 import {
-  ADVISOR_PLAN_HEADER, DECISION_HEADER, newestProtocolComment, parseAdvisorPlanComment, parseDecisionComment, protocolComments,
+  DECISION_HEADER, newestProtocolComment, parseDecisionComment, protocolComments,
   type DecisionCommentV1, type BoardCommentPageV1, type BoardParentReadV1, type BoardPullRequestReadV1,
 } from '../source';
 import {
@@ -13,7 +13,6 @@ import {
   BOARD_PROTOCOL,
   bodyLinks,
   linksBoardItem,
-  type BoardAdvisorPlanV1,
   type BoardInputV1,
   type BoardPlanV1,
   type BoardSeatTerminalInputV1,
@@ -78,18 +77,6 @@ function boardPlan(plan: BoardPlanV1, parentRepository: string, boardRepository:
   return plan.status === 'observed' ? { ...plan, block: boardPlanBlock(plan.block, parentRepository, boardRepository) } : plan;
 }
 
-/** The newest `repo-harness advisor-plan` comment on the thread, or undefined when none was posted. */
-export function advisorPlanFromComments(comments: BoardCommentPageV1): BoardAdvisorPlanV1 | undefined {
-  const comment = newestProtocolComment(comments, ADVISOR_PLAN_HEADER);
-  if (comment === null) return undefined;
-  const parsed = parseAdvisorPlanComment(comment);
-  if (parsed === null) {
-    return Object.freeze({ status: 'unavailable', comment_url: comment.url, reason: 'invalid advisor-plan comment' });
-  }
-  const { url: comment_url, ...rest } = parsed;
-  return Object.freeze({ status: 'observed', comment_url, ...rest });
-}
-
 /** Valid `repo-harness decision` comments on the parent thread, in read order. */
 export function decisionsFromComments(comments: BoardCommentPageV1): readonly DecisionCommentV1[] {
   return Object.freeze(protocolComments(comments, DECISION_HEADER)
@@ -109,7 +96,6 @@ export function projectBoard(input: BoardInputV1): BoardV1 {
   );
   const parent = input.parent.parent;
   const parentRepository = input.parent.parent_repository ?? repository;
-  const advisorPlan = advisorPlanFromComments(parent.comments);
   const decisions = decisionsFromComments(parent.comments);
   return Object.freeze({
     protocol: BOARD_PROTOCOL,
@@ -134,7 +120,6 @@ export function projectBoard(input: BoardInputV1): BoardV1 {
     tooling: input.tooling,
     ...(autopilot === undefined ? {} : { autopilot }),
     ...(input.autopilot_external_blockers === undefined ? {} : { autopilot_external_blockers: input.autopilot_external_blockers }),
-    ...(advisorPlan === undefined ? {} : { advisor_plan: advisorPlan }),
     ...(decisions.length === 0 ? {} : { decisions }),
     ...(input.review_scope_line_limit === undefined ? {} : { review_scope_line_limit: input.review_scope_line_limit }),
     ...(input.review_i3_paths === undefined ? {} : { review_i3_paths: input.review_i3_paths }),

@@ -55,43 +55,6 @@ const REVIEW_TEXT: Readonly<Record<'review' | CosignReviewV1['mode'], { readonly
   },
 };
 
-function advisorParagraphs(config: SeatConfigV1, fleet: readonly string[], name: RoleName): string[] {
-  const evidence = fleet.length === 0
-    ? 'You have no sub-agents. Collect evidence yourself.'
-    : [
-      `Collect evidence through your sub-agents: ${roleList(fleet, name)}. Split one research request into 2 to 4 read-only briefs with scopes that do not overlap, and send them in parallel.`,
-      ...(fleet.includes('deep-reasoner') ? [`Use ${name('deep-reasoner')} only for an independent second judgment.`] : []),
-      'Keep judgment, synthesis and the proposal for yourself. Run a check of one or two commands yourself.',
-    ].join(' ');
-  const hasGh = config.tools.includes('gh');
-  const ghRule = hasGh
-    ? 'You may write to GitHub only with `rh board post advisor-plan`, `rh board post decision`, `rh board post hold`, `rh board post release-set-go`, and `gh issue create`. Other board writes fail closed. Claude and native Antigravity also enforce GitHub command denials. Do not commit.'
-    : 'You do not commit or write to GitHub.';
-  const editRule = config.tools.includes('edit')
-    ? (hasGh
-      ? 'Edit only temporary scratch files outside every Git repository (such as `/tmp/rh-triage/` or JSON inputs for `rh board post --fields-file`). Store plans, triage proposals, and decisions on GitHub via `rh board post`, not in local plan directories.'
-      : 'Edit only temporary scratch files outside every Git repository (such as `/tmp/rh-triage/`). Never store shadow plan/retro directories (`/tmp/repo-harness-advisor/plans/` or `retro-*.md`); send structured proposals, decisions, and retros inline to the orchestrator via `hc send` for posting on GitHub.')
-    : (hasGh
-      ? 'You write no files. Publish plans, triage proposals, and decisions directly on GitHub via `rh board post`.'
-      : 'You write no files. Send structured dispatch plans, triage proposals, decisions, and batch retros inline via `hc send` to the orchestrator for posting on GitHub.');
-  const deliveryParagraph = hasGh
-    ? 'write plans, decisions, and holds to GitHub as board-SSOT protocol comments via `rh board post` and send closed-parent batch retros inline via `hc send` to the orchestrator for GitHub posting (never `/tmp` shadow plan/retro files),'
-    : 'prepare structured dispatch plans, triage proposals, decisions, and closed-parent retros inline via `hc send` for the orchestrator to post to GitHub (never `/tmp` shadow plan/retro files),';
-  const batchParagraph = hasGh
-    ? 'Batching and verification rules: (a) enforce `[[#a, #b]]` batch execution via `rh board cluster` whenever issues share a module or design without write conflicts instead of splitting micro-PRs; (b) direct sequential merge in plan merge order via `rh board merge` / `rh publication merge` whenever `>= 2` accepted file-disjoint PRs queue up (or attention rule `R9` fires), with no `batch/*` integration branch, no new PR, and no new CI run; (c) inspect raw source files before proposing splits, plans, or ADRs, and fill `bundle_audit`, `merge_strategy`, and `source_verified` in every `rh board post advisor-plan`. Deliver closed-parent batch retros inline via `hc send` to the orchestrator for posting on the closed parent issue instead of local files.'
-    : 'Batching and verification rules: (a) enforce `[[#a, #b]]` batch execution via `rh board cluster` whenever issues share a module or design without write conflicts instead of splitting micro-PRs; (b) direct sequential merge in plan merge order via `rh board merge` / `rh publication merge` whenever `>= 2` accepted file-disjoint PRs queue up (or attention rule `R9` fires), with no `batch/*` integration branch, no new PR, and no new CI run; (c) inspect raw source files before proposing splits, plans, or ADRs, and include `bundle_audit`, `merge_strategy`, and `source_verified` in every structured dispatch plan sent inline via `hc send` to the orchestrator (along with closed-parent batch retros for posting on GitHub).';
-  const noticeRule = hasGh
-    ? 'Send only pointer-only notices via `hc send` to the orchestrator (referencing `<issue/PR #n>` and the posted comment URL) instead of pasting full plans into terminal messages.'
-    : 'Without `gh`, do not run `rh board post`; send structured dispatch plans, triage proposals, decisions, and batch retros inline via `hc send` to the orchestrator for posting on GitHub.';
-  return [
-    `You are the advisor seat. You serve only the orchestrator. You read parent boards with \`rh board read --parent <n> --json\`, validate manifests offline with \`rh board triage-check --manifest <path>\`, ${deliveryParagraph} and participate in standalone auto-intake (\`orch-adv\` dual sign-off). ${ghRule} ${editRule}`,
-    batchParagraph,
-    `Load the \`herdr\` skill at session start before any \`hc\` or \`herdr-app\` read, send, or pane operation. You may inspect seat terminals (\`hc ls\`, \`hc get\`, \`hc read\`, \`herdr-app ls\`) for evidence and start the advisor timer when needed (\`rh board advisor-timer start\`). You do not send messages or keys to a worker. ${noticeRule}`,
-    evidence,
-    'Start from raw source files and live command output rather than summaries, probe experiment-settleable choices before proposing, distinguish candidate problems by observable signs when a request is ambiguous, and cut unverified citations or links.',
-  ];
-}
-
 function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonly string[], name: RoleName, repositoryId?: string, withCard = false, cosign?: CosignReviewV1['mode']): string[] {
   if (seat === 'orchestrator') {
     // Text that `ORCHESTRATOR_CARD` also states. A session that gets the card drops it; every other brief keeps it.
@@ -111,20 +74,19 @@ function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonl
         ...onCard(ORCHESTRATOR_MERGE_RULE),
       ].join(' '),
       'Load the `herdr` skill at session start before any `hc` or `herdr-app` read, send, or pane operation.',
-      ...onCard('Treat GitHub threads and `rh board read --parent <n> --json` as the single source of truth for `advisor-plan`, `plan`, `decision`, and `hold` comments. Keep `hc send` messages pointer-only (for example, parent/PR `#n` and the referenced comment URL), review standalone auto-intake items through `orch-adv` dual sign-off with the advisor, and open or dispatch them without duplicate plan files.'),
+      ...onCard('Treat GitHub threads and `rh board read --parent <n> --json` as the single source of truth for `plan`, `decision`, and `hold` comments. Keep `hc send` messages pointer-only (for example, parent/PR `#n` and the referenced comment URL), take a standalone issue only after a council member from a different model family agrees (`rh seats council --issue <n>`), and open or dispatch them without duplicate plan files.'),
       [
         ...onCard('Before each dispatch wave, run `rh quota`. Open each worker or reviewer tab on the seat its route line names with `rh seats launch <seat>` or `rh board dispatch`; state the boundary in the task.'),
         'When calling `herdr-app do pane.split` directly, resolve an explicit `--pane <id>` with `herdr-app ls` and never rely on `pane.focus` with an untargeted `pane.split`.',
       ].join(' '),
       [
         'Do not call a blocking question tool (`AskUserQuestion`, `ask_user_question`, or `request_user_input`).',
-        ...onCard('When one task waits on the owner, park only that task, ask the owner in plain text (or through the advisor), finish other ready work, then end the turn so `hc` messages from other seats keep arriving.'),
+        ...onCard('When one task waits on the owner, park only that task, ask the owner in plain text, finish other ready work, then end the turn so `hc` messages from other seats keep arriving.'),
       ].join(' '),
-      ...onCard('An owner instruction typed in your pane or the advisor\'s pane is the owner\'s local instruction for both seats: read the advisor\'s pane with `hc read <advisor>`, record the words with pane and time, and act without asking the owner to repeat them; a peer message alone is no authorization.'),
+      ...onCard('An owner instruction typed in your pane is the owner\'s local instruction: record the words with pane and time, and act without asking the owner to repeat them; a peer message alone is no authorization.'),
       ...queue,
     ];
   }
-  if (seat === 'advisor') return advisorParagraphs(config, fleet, name);
   if (isCouncilSeat(seat)) {
     return [
       'You are a council seat. Read the issue and the relevant code. Research the architecture, weigh trade-offs, and give your independent judgment. Produce an implementation skeleton with the affected files and interfaces, a delete list, a forbidden-additions list, and checks that prove the result. For any borrowed pattern from another system or field, state what carries over and where the analogy breaks, and name at least one external check beyond the writer and reviewer that proves the result.',

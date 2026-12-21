@@ -42,15 +42,13 @@ import { buildAutopilotCommand, buildOwnerCommand } from './commands/autopilot';
 import { buildBoardCommand } from './commands/board';
 import { buildAskCommand } from './commands/board/ask';
 import { buildPageCommand } from './commands/page';
-import { advisorTimerDoctorCheck } from '../effects/board/attention-inbox/advisor-timer';
-import { ADVISOR_TIMER_START_TIMEOUT_MS } from '../effects/board/attention-inbox/advisor-timer-shared';
 import { attentionWatchDoctorCheck } from '../effects/board/attention-inbox/attention-watch';
 import { readLocalRepositoryId } from '../effects/board/github-reads';
 import { recordLifecycleEvents } from '../effects/board/board-snapshot/lifecycle-index';
 import { isOwnerNotifyConfigured } from '../effects/board/attention-inbox/owner-inbox';
 import { buildMergeOutcomeUnknownNotifyEvent } from '../core/board/attention-inbox/owner-inbox';
 import { githubRemoteRepository } from '../core/board/source';
-import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../effects/terminal/herdr-board-ports';
+import { attentionHostPorts, boardHostPorts } from '../effects/terminal/herdr-board-ports';
 import { buildFleetCommand } from './commands/fleet';
 import { buildBotsCommand } from './commands/bots';
 import { buildOperatorCommand } from './commands/operator';
@@ -110,7 +108,6 @@ export const CLI_PORTS: {
 } = {
   doctor: {
     attentionWatchCheck: (cwd) => attentionWatchDoctorCheck(attentionHostPorts(), () => readLocalRepositoryId({ repo_root: cwd }, url => githubRemoteRepository(url) !== null)),
-    advisorTimerCheck: (cwd) => advisorTimerDoctorCheck(advisorTimerHostPorts(), () => readLocalRepositoryId({ repo_root: cwd }, url => githubRemoteRepository(url) !== null)),
     localOnlyCommands: () => localOnlyCommandPaths(buildProgram()),
   },
   retention: {
@@ -586,8 +583,6 @@ export function buildProgram(): Command {
   program.addCommand(buildBoardCommand(
     boardHost,
     attentionHostPorts(),
-    advisorTimerHostPorts({ startTimeoutMs: ADVISOR_TIMER_START_TIMEOUT_MS }),
-    undefined,
     undefined,
     undefined,
     peerRuntimeNotify,
@@ -625,9 +620,7 @@ export function buildProgram(): Command {
   program.addCommand(pluginCommand(buildStrategyCommand(), 'strategy-memory'));
   program.addCommand(buildCommandsCommand(() => program));
   program.addCommand(buildRetentionCommand(CLI_PORTS.retention));
-  // The seat reset posts notices through the notify relay only when peer-runtime is selected.
-  program.addCommand(buildSeatsCommand(pluginSelected(recordedSelection, 'peer-runtime')
-    ? async () => (await import('../effects/terminal/notify-relay')).postNotifyEvent : undefined));
+  program.addCommand(buildSeatsCommand());
   declareCommandEnvironment(program.command('__reconcile-installed-runtime', { hidden: true }), 'both')
     .description('Internal candidate-owned managed runtime reconciliation')
     .requiredOption('--request <base64url>', 'Parent transaction capability payload')

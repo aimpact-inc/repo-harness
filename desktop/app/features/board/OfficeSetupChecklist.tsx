@@ -49,8 +49,8 @@ const ADD_REMOTE_COMMAND = "git remote add origin <url>";
 const GITHUB_ID_COMMAND = "gh api repos/{owner}/{repo} --jq .id";
 /** `rh update` installs hc when it is missing and updates it to the pinned floor. */
 export const SKILL_UPDATE_COMMAND = "rh update";
-const SEAT_ARGV_COMMAND = ARGV.advisor
-  .replace("advisor", "<seat>")
+const SEAT_ARGV_COMMAND = ARGV.orchestrator
+  .replace("orchestrator", "<seat>")
   .replace("<repository-id>", "<id>");
 export const SEAT_LABEL_COMMAND =
   "hc label <t> repo-harness.repository=<id> repo-harness.seat=<seat>";

@@ -1,4 +1,3 @@
-import { ADVISOR_SEAT } from '../../../core/board/seats-dispatch/advisor-seat';
 import { STALLED_WORKING_MS } from '../../../core/board/attention-constants';
 import { isA22ObservedSeat, type SeatBusyInput } from '../../../core/board/seats-dispatch/desk';
 import { seatTerminal } from '../../../core/board/board-snapshot/board';
@@ -42,9 +41,6 @@ export function tooling(host: BoardHostPortsV1): BoardToolingV1 {
   return { hc: version.status === 'unavailable' ? version : { status: 'observed', version: version.version, min_version: HC_MIN_VERSION }, herdr_app: herdrApp };
 }
 
-/** One orchestrator and one advisor serve the whole repository (#1780): the board of every parent shows them. */
-const REPOSITORY_SEATS: ReadonlySet<string> = new Set(['orchestrator', ADVISOR_SEAT]);
-
 export function seatBranch(cwd: string | null): string | null {
   if (cwd === null) return null;
   // The directory selects the repository, so a git variable of this process must not.
@@ -53,8 +49,9 @@ export function seatBranch(cwd: string | null): string | null {
 }
 
 /**
- * The seat terminals of this repository and parent: the orchestrator and the
- * advisor by their seat label with any parent label or none; a terminal with
+ * The seat terminals of this repository and parent: the orchestrator by its
+ * seat label with any parent label or none, because one serves the whole
+ * repository (#1780); a terminal with
  * an issue or pr label when that issue is an item of this board or that pull
  * request is a pull request of this board, because the sub-issue list owns
  * "this seat belongs to this parent" and a seat can start with no parent
@@ -75,7 +72,7 @@ export function execution(
   const read = host.seatTerminals(String(repositoryId));
   if (read.status === 'unavailable') return { execution: read, seat_liveness: read };
   const ofBoard = ({ seat, issue, pr, parent: label }: BoardSeatTerminalReadV1['labels']): boolean => {
-    if (seat !== undefined && REPOSITORY_SEATS.has(seat)) return true;
+    if (seat === 'orchestrator') return true;
     if (issue === undefined && pr === undefined) return label === parent;
     return (issue !== undefined && items.has(issue)) || (pr !== undefined && pullRequests.has(pr));
   };
@@ -93,7 +90,7 @@ export function execution(
 /** The screen lines that a liveness probe reads. */
 const SEAT_SCREEN_LINES = 40;
 /**
- * Probe working seats past the bound and monitored seats (including orchestrator and advisor) with no reported status or
+ * Probe working seats past the bound and monitored seats (including the orchestrator) with no reported status or
  * with a held execution slot behind a `done` or `idle` status. Read the process table once.
  */
 function seatLiveness(

@@ -40,7 +40,7 @@ const parent = 10, parent_repository = 'o/r';
 const model = 'claude-opus-4-6';
 const start = { seat: 'gatekeeper', reviewer_family: 'anthropic', delta_from: null } as const;
 
-const citedEvidence = (proof: string) => `Joint decision (orchestrator + advisor): Include the requested scope.\n${proof}`;
+const citedEvidence = (proof: string) => `Joint decision (orchestrator + gatekeeper): Include the requested scope.\n${proof}`;
 
 function live(head_sha: string, proof = 'Tests passed.') {
   const comment = (id: number, body: string) => ({

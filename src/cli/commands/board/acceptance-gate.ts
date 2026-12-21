@@ -19,7 +19,7 @@ import { HOOK_EVENT_TELEMETRY_PATH, HOOK_EVENT_TELEMETRY_PROTOCOL } from '../../
 import { ROUTES } from '../../hook/route-registry';
 import type { ReviewSkipReason } from '../../../core/board/acceptance-gate/review-gate';
 import { type BoardOptions, parentRef, parentNumber, friction, seatEvent } from './board-snapshot';
-import { BoardWriteSeatError, assertBoardWriteSeat, writeBoardWriteSeatRefusal, boardErrorCode } from './seats-dispatch';
+import { boardErrorCode } from './seats-dispatch';
 
 function reviewText(result: ReviewResultV1): string {
   const started = new Set(result.started.map(entry => `${entry.pr}:${entry.seat}`));
@@ -103,7 +103,6 @@ export function registerReviewAndMerge(board: Command, host: BoardReapHostPortsV
     .option('--dry-run', 'Print the decision for each pull request and merge nothing')
     .action(async (options: { pr?: string; all?: boolean; dryRun?: boolean }, command: Command) => {
       try {
-        assertBoardWriteSeat(process.env, 'board merge');
         if (options.pr !== undefined && !/^[1-9][0-9]*$/u.test(options.pr)) throw new BoardCollectError('--pr must be a pull request number');
         const all = options.all === true;
         if (all && options.pr !== undefined) throw new BoardCollectError('--all cannot be combined with --pr');
@@ -126,10 +125,6 @@ export function registerReviewAndMerge(board: Command, host: BoardReapHostPortsV
         }
         process.exitCode = result.exit_code;
       } catch (error) {
-        if (error instanceof BoardWriteSeatError) {
-          writeBoardWriteSeatRefusal(error);
-          return;
-        }
         if (!(error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof AutopilotError)) throw error;
         process.stderr.write(`${JSON.stringify({ ok: false, error: error.name, message: error.message })}\n`);
         process.exitCode = 1;

@@ -1,11 +1,9 @@
 import type { CosignProposalTargetV1 } from '../../../core/board/acceptance-gate/cosign-proposal';
 import { AutopilotError, type AutopilotParkedItemV1 } from '../../../core/board/autopilot';
-import { validateAdvisorPlan } from '../../../core/board/seats-dispatch/autopilot-tick-delivery';
-import type { StandaloneIntakeCandidateV1 } from '../../../core/board/seats-dispatch/standalone-intake';
 import { readParkedItem } from '../../../core/board/merge-hold';
 import { isRecord } from '../../../core/evidence/is-record';
 import {
-  BoardPostFieldsError, checkPlanAdopts, checkPlanSupersedes, checkPostBody, decodePostFields, renderPostBody, type BoardPostFieldsV1,
+  checkPlanSupersedes, checkPostBody, decodePostFields, renderPostBody, type BoardPostFieldsV1,
 } from '../../../core/board/attention-inbox/post';
 import { withSeatLine } from '../../../core/board/seats-dispatch/seat-line';
 import { BoardSourceError, decodeRestRepository, type BoardCommentPageV1 } from '../../../core/board/source';
@@ -13,24 +11,6 @@ import { decodeRestPullRequest } from '../../../core/board/source-pull-request';
 import { BoardCollectError, readGhJson, runGhText, type GhInput } from '../collect-gh';
 import { commentWriter } from '../collaborator-permission';
 import { readIssueComments } from '../github-reads';
-
-export interface AdvisorPlanPostContextV1 {
-  readonly open_issues: readonly number[];
-  readonly open_issue_numbers?: readonly number[];
-  readonly parent_issue_numbers?: readonly number[];
-  readonly parent_sub_issue_numbers?: readonly number[];
-  readonly proposed_parent_sub_issue_numbers?: readonly number[];
-  readonly unavailable_parent_sub_issue_numbers?: readonly number[];
-  readonly approved_units?: readonly (readonly number[])[];
-  readonly standalone_intake_candidates?: readonly StandaloneIntakeCandidateV1[];
-  readonly unavailable_standalone_issue_numbers?: readonly number[];
-  readonly dispatchable_issues?: readonly number[];
-  readonly dispatchable_count?: number;
-  readonly capacity_observed?: boolean;
-  readonly unavailable_scopes?: readonly string[];
-  readonly busy: number;
-  readonly target: number;
-}
 
 /** The writes and reads of one post. Each is a process boundary, so the command and its tests take them in. */
 export interface BoardPostPorts {
@@ -42,8 +22,6 @@ export interface BoardPostPorts {
   readonly comment: (target: number, body: string, repository?: string) => string;
   /** Required for proposals. Reads the selected repository, PR head and evidence thread together. */
   readonly cosign_target?: (target: number) => CosignProposalTargetV1;
-  /** Optional observed ready/blocked/capacity context enforced when posting `advisor-plan`. */
-  readonly advisor_plan_context?: (target: number) => AdvisorPlanPostContextV1 | null;
 }
 
 export interface BoardPostInput {
@@ -62,8 +40,6 @@ export interface BoardPostResultV1 {
   readonly body: string;
   /** The comment URL; null on a dry run. */
   readonly url: string | null;
-  /** Non-empty degraded context scopes observed during `advisor-plan` validation, if any. */
-  readonly unavailable_scopes?: readonly string[];
 }
 
 /** GitHub's repository issue list includes pull requests. Read comment threads only for open entries with comments. */
@@ -138,60 +114,12 @@ export function runBoardPost(input: BoardPostInput, ports: BoardPostPorts, env: 
   if (post.kind === 'disposition' && !ports.is_pull_request(input.target)) {
     throw new BoardCollectError(`board post ${post.kind}: #${input.target} is not a pull request; an acceptance disposition goes on a pull request`);
   }
-  if (post.kind === 'plan') {
-    const thread = ports.comments(input.target);
-    checkPlanSupersedes(post.fields, thread);
-    checkPlanAdopts(post.fields, thread);
-  }
-  let effectivePost: BoardPostFieldsV1 = post;
-  let unavailableScopes: readonly string[] | undefined;
-  if (post.kind === 'advisor-plan') {
-    const context = ports.advisor_plan_context?.(input.target) ?? null;
-    const validation = validateAdvisorPlan({
-      ready_to_dispatch: post.fields.block.ready_to_dispatch,
-      blocked: post.fields.block.blocked,
-      needs_owner: post.fields.block.needs_owner,
-      ...(context === null
-        ? { busy: 0, target: 0 }
-        : {
-          open_issues: context.open_issues,
-          ...(context.open_issue_numbers === undefined ? {} : { open_issue_numbers: context.open_issue_numbers }),
-          ...(context.parent_issue_numbers === undefined ? {} : { parent_issue_numbers: context.parent_issue_numbers }),
-          ...(context.parent_sub_issue_numbers === undefined ? {} : { parent_sub_issue_numbers: context.parent_sub_issue_numbers }),
-          ...(context.proposed_parent_sub_issue_numbers === undefined ? {} : { proposed_parent_sub_issue_numbers: context.proposed_parent_sub_issue_numbers }),
-          ...(context.unavailable_parent_sub_issue_numbers === undefined ? {} : { unavailable_parent_sub_issue_numbers: context.unavailable_parent_sub_issue_numbers }),
-          ...(context.approved_units === undefined ? {} : { approved_units: context.approved_units }),
-          ...(context.standalone_intake_candidates === undefined ? {} : { standalone_intake_candidates: context.standalone_intake_candidates }),
-          ...(context.unavailable_standalone_issue_numbers === undefined ? {} : { unavailable_standalone_issue_numbers: context.unavailable_standalone_issue_numbers }),
-          ...(context.dispatchable_issues === undefined ? {} : { dispatchable_issues: context.dispatchable_issues }),
-          ...(context.dispatchable_count === undefined ? {} : { dispatchable_count: context.dispatchable_count }),
-          ...(context.capacity_observed === undefined ? {} : { capacity_observed: context.capacity_observed }),
-          ...(context.unavailable_scopes === undefined ? {} : { unavailable_scopes: context.unavailable_scopes }),
-          busy: context.busy,
-          target: context.target,
-        }),
-    });
-    if (!validation.ok) throw new BoardPostFieldsError('block', validation.detail);
-    const mergedScopes = [
-      ...new Set([
-        ...(post.fields.unavailable_scopes ?? []),
-        ...(validation.unavailable_scopes ?? []),
-      ].map(scope => scope.trim()).filter(Boolean)),
-    ];
-    if (mergedScopes.length > 0) {
-      unavailableScopes = Object.freeze(mergedScopes);
-      effectivePost = {
-        kind: 'advisor-plan',
-        fields: Object.freeze({ ...post.fields, unavailable_scopes: unavailableScopes }),
-      };
-    }
-  }
+  if (post.kind === 'plan') checkPlanSupersedes(post.fields, ports.comments(input.target));
   // A proposal ends at the closing JSON brace. A seat footer would invalidate it and disclose local metadata.
-  const rendered = renderPostBody(effectivePost);
-  const body = effectivePost.kind === 'cosign-proposal' ? rendered : withSeatLine(rendered, env);
-  checkPostBody(effectivePost, body);
-  const scopesExtra = unavailableScopes === undefined ? {} : { unavailable_scopes: unavailableScopes };
-  if (input.dry_run) return { kind: effectivePost.kind, body, url: null, ...scopesExtra };
+  const rendered = renderPostBody(post);
+  const body = post.kind === 'cosign-proposal' ? rendered : withSeatLine(rendered, env);
+  checkPostBody(post, body);
+  if (input.dry_run) return { kind: post.kind, body, url: null };
   const url = target ? ports.comment(input.target, body, target.repository) : ports.comment(input.target, body);
-  return { kind: effectivePost.kind, body, url, ...scopesExtra };
+  return { kind: post.kind, body, url };
 }

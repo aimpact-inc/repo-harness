@@ -570,8 +570,7 @@ attention watcher and review composition per parent repository in one process.
 It keeps the review lock and each part's conditions. Stopping one repository
 loop leaves shared host resources available to other loops. Supervisor notices
 for orchestrator and worker assignments stay in process. No socket request can
-send as the Supervisor. A notice to a verified advisor uses the existing advisor
-control path. A local trusted attention client runs outside seats and uses the
+send as the Supervisor. A local trusted attention client runs outside seats and uses the
 existing local Supervisor key only for validated labelled watcher registration.
 The key is the Supervisor credential, not a separate key. The key keeps its
 Supervisor rights. Owner authority and review acceptance keep their current
@@ -679,12 +678,6 @@ A resend of an ID that is already stored returns the stored message, also while
 the recipient relaunches. The same ID with other content returns
 `mail_message_conflict`.
 
-Only worker reports switch to the mailbox. Program control to a verified
-advisor and the advisor's own peer handoff recovery continue until the resident
-advisor is removed. Neither falls back to a worker report. The resident advisor timer
-and its `rh doctor` warning for repeated `advisor_in_reset`, `advisor_busy` and
-`advisor_status_unknown` skips also continue until then.
-
 The Supervisor and the current orchestrator of a repository can request
 `list_execution_slots` for that repository. The service refuses workers and
 requests for another repository. The result carries lease metadata only, with
@@ -773,11 +766,11 @@ live orchestrator on a local host can run these commands. A cosign grants no
 owner authority and replaces no required review, CI check or merge rule.
 
 For each decision kind, post the joint decision on the same pull request first.
-Start the comment with `Joint decision (orchestrator + advisor)`. Give the
+Start the comment with `Joint decision (orchestrator + gatekeeper)`. Give the
 reason after the marker or on the next line. Cite that comment in `evidence`.
 For example, comment 1001 below could contain this text.
 
-> Joint decision (orchestrator + advisor): Include the parser because the new input requires it.
+> Joint decision (orchestrator + gatekeeper): Include the parser because the new input requires it.
 
 Test results alone do not satisfy this requirement. The record grants no
 authority. A change to its text invalidates the previous answer.
@@ -1127,24 +1120,16 @@ nothing. See [the retry rules](#seat-mailbox).
 
 #### On-demand handoff
 
-`rh seats handoff` records a reset request for the current session and prints the
-steps of the calling seat. `rh seats handoff --write` reads the Markdown from
-stdin, checks the required sections and replaces `handoff.md`.
+`rh seats handoff` records a reset request for the current orchestrator session and
+prints the steps. `rh seats handoff --write` reads the Markdown from stdin, checks
+the required sections, replaces `handoff.md` and prints
+`HANDOFF-WRITTEN <path> <sha256>`. Send this line to no seat.
 
-- **Orchestrator.** `--write` prints `HANDOFF-WRITTEN <path> <sha256>`. Send this
-  line to no seat. The request lowers no threshold: below 62.5 percent of the
-  bound, no restart follows. At the cap, it counts as the Stop request. The
-  Supervisor uses a valid handoff of the seat and writes one only when none is
-  valid. Write the handoff again when the board state changes. A new
-  `rh seats handoff` request makes the earlier handoff stale. When no restart
-  follows, continue on the next prompt or wake.
-- **Advisor.** `--write` prints `RESET-REQUEST <path> <sha256>`. The advisor sends
-  it to the orchestrator, which runs `rh seats reset`.
-
-The orchestrator uses no peer reset or `RESET-REQUEST`. The advisor keeps its
-own peer handoff self-recovery. After a mailbox ran in this home, `rh seats reset`
-from the advisor refuses to reset the orchestrator or release its request. The
-refusal is `requester_held` with `nothing_sent`.
+The request lowers no threshold: below 62.5 percent of the bound, no restart
+follows. At the cap, it counts as the Stop request. The Supervisor uses a valid
+handoff of the seat and writes one only when none is valid. Write the handoff again
+when the board state changes. A new `rh seats handoff` request makes the earlier
+handoff stale. When no restart follows, continue on the next prompt or wake.
 
 ## Reviewing work
 

@@ -22,7 +22,7 @@ export const AGY_GATEWAY_ENV_PREFIX = 'AGY_LLM_GATEWAY_';
 export const AGY_GATEWAY_ENV_VARS = ['AGY_LLM_GATEWAY_URL', 'AGY_LLM_GATEWAY_API_KEY'] as const;
 export const NATIVE_ROUTE_UNSET_ENV = ['ANTHROPIC_BASE_URL', ...AGY_GATEWAY_ENV_VARS] as const;
 
-/** Env carrying the comma-separated granted seat tool groups for hook and CLI write guards. */
+/** Env carrying the comma-separated granted seat tool groups for the seat brief hook section. */
 export const SEAT_TOOLS_ENV = 'REPO_HARNESS_SEAT_TOOLS';
 
 /** GitHub write commands that a missing `gh` group refuses. Other commands, such as `gh api`, still run. */
@@ -32,50 +32,8 @@ export const GITHUB_WRITE_COMMANDS = [
   'gh release create', 'git push',
 ];
 
-/** The only raw GitHub write command that an advisor with `gh` granted may run (#3468, #3797). */
-export const ADVISOR_GH_WRITE_COMMANDS: readonly string[] = [
-  'gh issue create',
-];
-
-const ADVISOR_ALWAYS_DENIED_COMMANDS: readonly string[] = [
-  'gh api',
-  'rh board --parent',
-  'rh board attention start',
-  'rh board dispatch',
-  'rh board review',
-  'rh board merge',
-  'rh board closeout',
-  'rh board reap',
-  'rh board triage-apply',
-  'rh board migrate-dependencies',
-  'rh publication merge',
-];
-
-export const ADVISOR_DENIED_POST_COMMANDS: readonly string[] = [
-  'rh board post plan',
-  'rh board post release',
-  'rh board post disposition',
-  'rh board post question',
-];
-
-function claudeDeniedGithubCommands(seat: LaunchSeatId, hasGh: boolean): readonly string[] {
-  if (seat === 'advisor') {
-    const ghDenied = hasGh
-      ? [...GITHUB_WRITE_COMMANDS.filter(command => !ADVISOR_GH_WRITE_COMMANDS.includes(command)), ...ADVISOR_DENIED_POST_COMMANDS]
-      : [...GITHUB_WRITE_COMMANDS, 'rh board post'];
-    return [...ghDenied, ...ADVISOR_ALWAYS_DENIED_COMMANDS];
-  }
-  return hasGh ? [] : GITHUB_WRITE_COMMANDS;
-}
-
 function seatEditScopeEnv(seat: LaunchSeatId): readonly string[] {
-  if (seat === 'advisor') return ['REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only'];
-  if (seat === 'orchestrator') return ['REPO_HARNESS_SEAT_EDIT_SCOPE=none'];
-  return [];
-}
-
-function advisorGuardEnv(seat: LaunchSeatId, config: SeatConfigV1): readonly string[] {
-  return seat === 'advisor' ? [`${SEAT_ENV}=advisor`, `${SEAT_TOOLS_ENV}=${config.tools.join(',')}`] : [];
+  return seat === 'orchestrator' ? ['REPO_HARNESS_SEAT_EDIT_SCOPE=none'] : [];
 }
 
 /** True when a launch start timestamp is a positive safe integer epoch-ms value. */
@@ -177,15 +135,15 @@ export function claudeLaunch(
 ): RuntimeLaunch {
   const on = (group: SeatTool) => config.tools.includes(group);
   // `--tools` cannot name agent types (`Agent(<type>)` there removes the Agent tool), so a fleet keeps the Agent
-  // tool and denies every other known type by name. Orchestrator and advisor seats keep `Skill` when `shell` is on so
+  // tool and denies every other known type by name. An orchestrator seat keeps `Skill` when `shell` is on so
   // `Skill(herdr)` stays callable without opening a shell-preprocessing side path on read-only seats.
   const tools = [
     ...config.tools.flatMap(group => CLAUDE_GROUP_TOOLS[group]),
     ...(config.fleet.length > 0 ? ['Agent'] : []),
-    ...((seat === 'orchestrator' || seat === 'advisor') && on('shell') ? ['Skill'] : []),
+    ...(seat === 'orchestrator' && on('shell') ? ['Skill'] : []),
   ];
   const denied = [
-    ...(on('shell') ? claudeDeniedGithubCommands(seat, on('gh')).map(command => `Bash(${command} *)`) : []),
+    ...(on('shell') && !on('gh') ? GITHUB_WRITE_COMMANDS.map(command => `Bash(${command} *)`) : []),
     ...(config.fleet.length > 0 ? [...new Set(agentTypes)].filter(type => !config.fleet.includes(type)).sort().map(type => `Agent(${type})`) : []),
   ];
   const limits: SeatLimitV1[] = [
@@ -205,9 +163,8 @@ export function claudeLaunch(
     ...(claudeSaving ? [`${CLAUDE_DISABLE_ADVISOR_ENV}=1`] : []),
     ...(seat === 'orchestrator' && on('tasks') ? [`CLAUDE_CODE_TASK_LIST_ID=${orchestratorTaskListId}`] : []),
     ...seatEditScopeEnv(seat),
-    ...advisorGuardEnv(seat, config),
     ...(isResetSeat(seat) && repositoryId !== undefined ? [
-      ...(seat === 'advisor' ? [] : [`${SEAT_ENV}=${seat}`]),
+      `${SEAT_ENV}=${seat}`,
       `${SEAT_REPOSITORY_ENV}=${repositoryId}`,
       ...(config.model === null ? [] : [`${SEAT_MODEL_ENV}=${config.model}`]),
       ...(config.effort === null ? [] : [`${SEAT_EFFORT_ENV}=${config.effort}`]),
@@ -260,7 +217,7 @@ export function codexLaunch(
   const text = brief(seat, config, config.fleet, limits, undefined, options.repositoryId, undefined, options.cosign);
   return {
     argv: [
-      ...seatEnv([...seatEditScopeEnv(seat), ...advisorGuardEnv(seat, config), ...reviewSeatEnv(seat), ...(options.sandboxEnv ?? [])], piExtraAgentDirsEnv, [], options.unsetMailboxKey !== false),
+      ...seatEnv([...seatEditScopeEnv(seat), ...reviewSeatEnv(seat), ...(options.sandboxEnv ?? [])], piExtraAgentDirsEnv, [], options.unsetMailboxKey !== false),
       'codex',
       ...(config.model === null ? [] : ['-m', config.model]),
       ...(config.effort === null ? [] : ['-c', `model_reasoning_effort=${JSON.stringify(config.effort)}`]),
@@ -322,9 +279,8 @@ export function piLaunch(
   const slash = config.model?.indexOf('/') ?? -1;
   const env = [
     ...seatEditScopeEnv(seat),
-    ...advisorGuardEnv(seat, config),
     ...(isResetSeat(seat) && repositoryId !== undefined ? [
-      ...(seat === 'advisor' ? [] : [`${SEAT_ENV}=${seat}`]),
+      `${SEAT_ENV}=${seat}`,
       `${SEAT_REPOSITORY_ENV}=${repositoryId}`,
       ...(config.model === null ? [] : [`${SEAT_MODEL_ENV}=${config.model}`]),
       ...(config.effort === null ? [] : [`${SEAT_EFFORT_ENV}=${config.effort}`]),

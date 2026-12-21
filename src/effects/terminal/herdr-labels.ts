@@ -44,13 +44,11 @@ export const RH_NOTIFY_LABELS: HcLabels = { [RH_LABEL.notify]: 'on' };
 export const RH_NOTIFY_RELAY = { name: 'rh-notify-relay', labels: { [RH_LABEL.role]: RH_ROLE.notifyRelay } } as const;
 /** The terminals of the attention watcher (#1509) carry this pair, with the repository and parent labels of their board. */
 export const RH_ATTENTION_SERVICE_LABELS: HcLabels = { [RH_LABEL.service]: 'attention' };
-/** The terminal of the repository advisor timer (#3762) carries this pair, with the repository label. */
-export const RH_ADVISOR_TIMER_SERVICE_LABELS: HcLabels = { [RH_LABEL.service]: 'advisor-timer' };
 
 const RH_PREFIX = 'repo-harness.';
 const RH_KEYS: ReadonlySet<string> = new Set(Object.values(RH_LABEL));
 const RH_ROLES: ReadonlySet<string> = new Set(Object.values(RH_ROLE));
-const RH_SERVICES: ReadonlySet<string> = new Set(['attention', 'advisor-timer']);
+const RH_SERVICES: ReadonlySet<string> = new Set(['attention']);
 const LABEL_KEY = /^[a-z][a-z0-9._-]{0,63}$/;
 const LABEL_VALUE = /^[\x21-\x7e][\x20-\x7e]{0,255}$/;
 

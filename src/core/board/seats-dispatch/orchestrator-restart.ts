@@ -2,7 +2,7 @@
 // can prove holds the restart.
 import { readRow, type BbsContextV1, type BbsWaitV1 } from '../bbs/contract';
 import type { MailboxHost } from '../mailbox-wake';
-import { advisorTurnState } from './advisor-turn-state';
+import { seatTurnState } from './desk';
 import { EXECUTION_SLOT_KEEP_REASON, executionSlotKeepReason, type ExecutionSlotState } from './execution-slots';
 import { RESUME_CHECKLIST, seatResetTranscriptBytes, seatSoftRestartBytes, type SeatSessionHost } from './seat-reset';
 
@@ -77,7 +77,7 @@ export interface OrchestratorLiveEvidence {
  * run typed keys and no new session is recorded, so a retry could reset twice.
  */
 export interface OrchestratorRestartRequest {
-  readonly state: 'none' | 'open' | 'released' | 'running' | 'attempted';
+  readonly state: 'none' | 'open' | 'running' | 'attempted';
   readonly requested_at_ms: number | null;
 }
 
@@ -100,7 +100,7 @@ export type OrchestratorLiveHold =
 
 export type OrchestratorRestartHold = OrchestratorLiveHold
   | 'session_unknown' | 'session_mismatch' | 'transcript_size_unknown' | 'below_watermark'
-  | 'request_released' | 'reset_running' | 'reset_outcome_unknown' | 'turn_end_unconfirmed';
+  | 'reset_running' | 'reset_outcome_unknown' | 'turn_end_unconfirmed';
 
 export type OrchestratorRestartDecision =
   | { readonly action: 'restart'; readonly level: OrchestratorRestartLevel }
@@ -115,7 +115,7 @@ function seatHold({ repository_id, binding, terminal, slot }: OrchestratorLiveEv
   if (!terminal.live || terminal.address !== binding.hc_address || terminal.seat !== 'orchestrator' || terminal.repository_id !== repository_id) {
     return 'terminal_mismatch';
   }
-  const turn = advisorTurnState(terminal.status);
+  const turn = seatTurnState(terminal.status);
   if (turn !== 'over') return turn === 'running' ? 'turn_running' : 'turn_unknown';
   return executionSlotKeepReason(slot) ?? (binding.queued_mail ? 'mail_queued' : null);
 }
@@ -150,7 +150,7 @@ export function orchestratorLiveHold(level: OrchestratorRestartLevel, evidence: 
 }
 
 const REQUEST_HOLD = {
-  released: 'request_released', running: 'reset_running', attempted: 'reset_outcome_unknown',
+  running: 'reset_running', attempted: 'reset_outcome_unknown',
 } as const satisfies Record<Exclude<OrchestratorRestartRequest['state'], 'none' | 'open'>, OrchestratorRestartHold>;
 
 /** Only the session size can start a restart; an idle seat below the soft watermark always stays. */

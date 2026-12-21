@@ -163,7 +163,6 @@ test('update removes stored routing mode and hyper values once, keeps a null wor
 
 const PI_ACP_SEATS: SeatsConfigV1 = {
   ...DEFAULT_SEATS_CONFIG,
-  advisor: { runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', advisor_model: null, effort: 'xhigh', tools: ['mcp', 'net', 'read', 'shell'], fleet: ['deep-reasoner', 'explorer'] },
   'worker-neon': { runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', advisor_model: null, effort: 'high', tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ['explorer'] },
   'worker-neon-deep': { runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', advisor_model: null, effort: 'xhigh', tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ['explorer'] },
   'worker-light': { runtime: 'pi', model: 'zai/glm-5.3-flash', advisor_model: null, effort: null, tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: [] },
@@ -184,7 +183,6 @@ test('update renames retired seats, remaps routing, strips disallowed fleet role
       'worker-important': { ...workerOpus, fleet: ['deep-reasoner', 'explorer'] },
       'worker-important-fast': { ...workerNeon, fleet: ['deep-reasoner', 'explorer'] },
       'gatekeeper-deep': { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'codex', model: 'gpt-6.1-terra' },
-      advisor: { ...rest.advisor, runtime: 'claude', model: 'sonnet', fleet: ['deep-reasoner', 'explorer'] },
       'worker-light': { ...rest['worker-light']!, fleet: ['explorer'] },
       routing: {
         ...routing,
@@ -211,7 +209,6 @@ test('update renames retired seats, remaps routing, strips disallowed fleet role
     expect(parsed.seats['worker-opus'].fleet).toEqual(['explorer']);
     expect(parsed.seats['worker-neon']).toEqual({ ...workerNeon, fleet: ['explorer'] });
     expect(parsed.seats['worker-light'].fleet).toEqual([]);
-    expect(parsed.seats.advisor).toEqual({ ...rest.advisor, runtime: 'claude', model: 'sonnet', fleet: ['deep-reasoner', 'explorer'] });
     expect(parsed.seats['worker-neon-deep']).toBeNull();
     expect(parsed.seats.routing).toEqual({ ...DEFAULT_SEATS_CONFIG.routing,
       important_deep: ['worker-opus', 'worker-neon', 'worker-deep'],
@@ -224,7 +221,6 @@ test('update renames retired seats, remaps routing, strips disallowed fleet role
     // Legacy layout without worker-neon backfills worker-neon to native agy while keeping missing worker-neon-deep null.
     const minimalLegacy = {
       orchestrator: DEFAULT_SEATS_CONFIG.orchestrator,
-      advisor: PI_ACP_SEATS.advisor,
       worker: DEFAULT_SEATS_CONFIG.worker,
     };
     writeFileSync(path, JSON.stringify({ seats: minimalLegacy, agents }));
@@ -239,7 +235,6 @@ test('update renames retired seats, remaps routing, strips disallowed fleet role
       simple_deep: ['worker-opus'],
       simple_fast: ['worker'],
     });
-    expect(backfilled.advisor).toEqual(PI_ACP_SEATS.advisor);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -249,7 +244,7 @@ test('update removes retired Codex hyper and agy saving thresholds once, preserv
     mkdirSync(join(home, '.repo-harness'));
     const path = join(home, '.repo-harness', 'config.json');
     const seats = { ...DEFAULT_SEATS_CONFIG,
-      advisor: { ...DEFAULT_SEATS_CONFIG.advisor, runtime: 'pi', model: 'magpie/codex/gpt-6-astra', effort: null },
+      orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, runtime: 'pi', model: 'magpie/codex/gpt-6-astra', effort: null },
       routing: { ...DEFAULT_SEATS_CONFIG.routing, claude_saving_below_remaining: 30 } };
     for (const threshold of [0, 50, 100]) {
       for (const legacy of [
@@ -292,11 +287,10 @@ test('update strips retired fleet roles once and leaves the saved seats ready fo
     const bun = join(home, 'bun');
     writeExecutable(home, bun, '#!/bin/bash\nif [[ "$1" == "--version" ]]; then echo 1.4.0; fi\nexit 0\n');
     const env = { ...sanitizedChildEnv(home), REPO_HARNESS_HOME: directory, REPO_HARNESS_BUN_EXECUTABLE: bun };
-    const fleet = ['deep-reasoner', 'explorer'];
     const legacyFleet = ['deep-reasoner', 'deep-worker', 'explorer', 'fast-worker', 'gatekeeper', 'harness-evaluator', 'root-cause-prover'];
     const seats = { ...PI_ACP_SEATS,
       orchestrator: { ...PI_ACP_SEATS.orchestrator, fleet: ['gatekeeper'] },
-      advisor: { ...PI_ACP_SEATS.advisor, advisor_model: null, fleet: [...fleet, 'gatekeeper'] },
+      'worker-neon': { ...PI_ACP_SEATS['worker-neon'], fleet: legacyFleet },
       worker: { ...PI_ACP_SEATS.worker, runtime: 'codex' as const, model: 'custom-codex-model', effort: 'low', tools: ['edit', 'read', 'shell'], fleet: legacyFleet },
       'worker-opus': { ...PI_ACP_SEATS['worker-opus'], model: 'custom-claude-model', fleet: legacyFleet },
       'worker-light': { ...PI_ACP_SEATS['worker-light']!, model: 'magpie/codex/gpt-6.2-sol', fleet: legacyFleet },
@@ -317,7 +311,7 @@ test('update strips retired fleet roles once and leaves the saved seats ready fo
     const migrated = readSeatsConfiguration(env);
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ agents, custom: 'keep me', seats: { ...seats,
       orchestrator: { ...seats.orchestrator, fleet: [] },
-      advisor: { ...seats.advisor, fleet },
+      'worker-neon': { ...seats['worker-neon'], fleet: ['explorer'] },
       worker: { ...seats.worker, fleet: ['explorer'] },
       'worker-opus': { ...seats['worker-opus'], fleet: ['explorer'] },
       'worker-light': { ...seats['worker-light'], fleet: [] },
@@ -334,11 +328,11 @@ test('update strips retired fleet roles once and leaves the saved seats ready fo
     const claude = buildSeatLaunch('worker-opus', current['worker-opus'], 'seats', legacyFleet);
     expect(claude.argv).toEqual(expect.arrayContaining(['claude', 'custom-claude-model', '--disallowedTools', 'Agent(deep-reasoner)']));
     expect(claude.brief).toContain('`explorer`');
-    const piSeat = current.advisor;
+    const piSeat = current['worker-neon'];
     const roles = writePiFleetRoles(piSeat.fleet, env);
-    const pi = buildSeatLaunch('advisor', piSeat, 'seats', [], { piRoleDirectory: roles });
+    const pi = buildSeatLaunch('worker-neon', piSeat, 'seats', [], { piRoleDirectory: roles });
     expect(pi.argv).toEqual(expect.arrayContaining(['pi', `PI_SUBAGENT_EXTRA_AGENT_DIRS=${roles}`]));
-    expect(readdirSync(roles).sort()).toEqual(['rh-deep-reasoner.md', 'rh-explorer.md']);
+    expect(readdirSync(roles).sort()).toEqual(['rh-explorer.md']);
 
     const malformed = JSON.stringify({ seats: { ...seats, worker: { ...seats.worker, fleet: ['fast-worker', 'unknown-role'] } } });
     writeFileSync(path, malformed);
@@ -397,15 +391,15 @@ test('update keeps one exact configuration backup for update migrations, skips u
           : { ...PI_ACP_SEATS.routing, codex_hyper_at_or_above_remaining: 70, agy_saving_below_remaining: 25 };
         const seats = kind === 'both' || kind === 'backup-failure'
           ? { ...PI_ACP_SEATS, routing, 'gatekeeper-fallback': undefined } : { ...PI_ACP_SEATS, routing };
-        const advisor = kind === 'both' ? { ...seats.advisor, model: 'magpie/agy-cli/gemini-4-neon' } : seats.advisor;
+        const neon = kind === 'both' ? { ...seats['worker-neon'], model: 'magpie/agy-cli/gemini-4-neon' } : seats['worker-neon'];
         const override = { runtime: 'pi', effort: 'medium', authorized_at: '2026-11-17T00:00:00.000Z', instruction: 'Use Carbon' };
         const currentAgents = { enabled: ['claude', 'codex'], uses: { review: ['codex'] } };
-        const original = Buffer.from(`${JSON.stringify({ seats: { ...seats, advisor },
+        const original = Buffer.from(`${JSON.stringify({ seats: { ...seats, 'worker-neon': neon },
           ...(kind === 'threshold-only' || kind === 'malformed-docs' ? { agents: {
             enabled: currentAgents.enabled, uses: { docs: ['claude'], ...currentAgents.uses },
             default_docs: kind === 'threshold-only' ? 'claude' : 'codex',
           } } : {}),
-          ...(kind === 'both' ? { seat_overrides: { advisor: { ...override, model: 'magpie/agy-cli/gemini-4-carbon' } } } : {}),
+          ...(kind === 'both' ? { seat_overrides: { 'worker-neon': { ...override, model: 'magpie/agy-cli/gemini-4-carbon' } } } : {}),
           ...(kind === 'unchanged' || kind === 'threshold-only' || kind === 'malformed-agy-threshold' ? {} : { brainRoot: '/old-vault' }), custom: '雪',
         }, null, 4)}\r\n`);
         writeFileSync(path, original);
@@ -454,7 +448,7 @@ test('update keeps one exact configuration backup for update migrations, skips u
           expect(result.stdout).toContain(backup);
           expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ seats: PI_ACP_SEATS, custom: '雪',
             ...(kind === 'threshold-only' ? { agents: currentAgents } : {}),
-            ...(kind === 'both' ? { seat_overrides: { advisor: { ...override, model: 'google-ai-ultra/gemini-4-carbon' } } } : {}),
+            ...(kind === 'both' ? { seat_overrides: { 'worker-neon': { ...override, model: 'google-ai-ultra/gemini-4-carbon' } } } : {}),
           });
           if (kind === 'threshold-only') {
             expect(result.steps.find(step => step.step === 'remove retired docs host settings')?.status).toBe('ok');
@@ -726,7 +720,7 @@ test.skipIf(process.platform === 'win32')('runtime update adopts legacy package 
       const path = join(roots[host], pkg.name);
       return path === restored ? [] : [{ path, target: join(packageRoot, pkg.source), adopt: selected.has(pkg.name) }];
     }));
-    expect(legacy).toHaveLength(34);
+    expect(legacy).toHaveLength(33);
     const routerLinks = Object.values(roots).map(root => ({ path: join(root, catalog.router), target: packageRoot, adopt: true }));
     const unrecorded = [...legacy, ...routerLinks];
     for (const { path, target } of unrecorded) {

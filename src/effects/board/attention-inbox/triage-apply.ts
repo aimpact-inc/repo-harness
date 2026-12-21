@@ -1,8 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import type { AutopilotStateV1 } from '../../../core/board/autopilot';
-import { GITHUB_REPOSITORY } from '../../../core/board/github-repository';
-import { checkPlanAdopts, checkPlanSupersedes, checkPostBody } from '../../../core/board/attention-inbox/post';
+import { checkPlanSupersedes, checkPostBody } from '../../../core/board/attention-inbox/post';
 import { withSeatLine } from '../../../core/board/seats-dispatch/seat-line';
 import { decodeRestIssue, githubRemoteRepository, type BoardCommentPageV1 } from '../../../core/board/source';
 import {
@@ -174,26 +173,6 @@ export function readCheckoutGitHubRepository(repoRoot: string): string | null {
   return distinct.size === 1 ? [...distinct][0]! : null;
 }
 
-/**
- * Default GitHub repository (`owner/name`) for this checkout (#3833): honors `gh` selection
- * (including `gh repo set-default` upstream) and falls back to checkout git remotes
- * when the GitHub repository read is unavailable.
- */
-export function readDefaultGitHubRepository(
-  input: Pick<GhInput, 'repo_root' | 'gh_bin' | 'gh_runner' | 'timeout_ms'>,
-): string | null {
-  try {
-    const data = readGhJson(input, ['api', '--hostname', 'github.com', 'repos/{owner}/{repo}']);
-    const nameWithOwner = isRecord(data) ? data.full_name : null;
-    if (typeof nameWithOwner === 'string' && GITHUB_REPOSITORY.test(nameWithOwner)) {
-      return nameWithOwner;
-    }
-  } catch (error) {
-    if (!(error instanceof BoardCollectError)) throw error;
-  }
-  return readCheckoutGitHubRepository(input.repo_root);
-}
-
 function resolveTriageAutopilot(input: {
   readonly repo_root: string;
   readonly manifest_repository: string;
@@ -252,7 +231,6 @@ export function runTriageApply(input: {
   const ports = input.ports ?? gitHubTriageApplyPorts(input.repo_root);
   const thread = ports.comments(plan.manifest.repository, plan.manifest.parent);
   checkPlanSupersedes(plan.post_fields, thread);
-  checkPlanAdopts(plan.post_fields, thread);
 
   const labelNumbers = operations
     .filter((op): op is Extract<TriageOperation, { readonly kind: 'set_labels' }> => op.kind === 'set_labels')

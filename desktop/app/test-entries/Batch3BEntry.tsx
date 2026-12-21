@@ -239,12 +239,12 @@ const SAMPLE_OVERRIDES: SeatOverridesResponseV1 = {
   kind: "operator_seat_overrides",
   config_revision: "absent",
   overrides: {
-    advisor: {
+    orchestrator: {
       runtime: "claude",
       model: "opus",
       effort: "high",
       authorized_at: "2026-12-04T09:00:00.000Z",
-      instruction: "Use Opus for advice this week",
+      instruction: "Use Opus for dispatch this week",
     },
   },
 };

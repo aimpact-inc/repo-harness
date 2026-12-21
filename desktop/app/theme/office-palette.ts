@@ -73,36 +73,3 @@ export const OFFICE_NIGHT_PALETTE: Readonly<Record<PxColor, string>> = {
 export function officePalette(night: boolean): Readonly<Record<PxColor, string>> {
   return night ? OFFICE_NIGHT_PALETTE : OFFICE_DAY_PALETTE;
 }
-
-export type BossIconToken =
-  | "stickDk"
-  | "stick"
-  | "leaf"
-  | "leafDk"
-  | "accent"
-  | "carrotMid"
-  | "carrotDk"
-  | "red"
-  | "steel"
-  | "navy"
-  | "silver"
-  | "gold";
-
-export function bossIconColor(tokenName: BossIconToken, night: boolean): string {
-  const px = officePalette(night);
-  const map: Readonly<Record<BossIconToken, string>> = {
-    stickDk: "#5C3D22",
-    stick: "#8E6440",
-    leaf: "#43A047",
-    leafDk: "#2E7D33",
-    accent: px.accent,
-    carrotMid: "#CC5F1C",
-    carrotDk: "#A54B15",
-    red: "#DC2626",
-    steel: "#51647B",
-    navy: "#14202E",
-    silver: "#9DACBC",
-    gold: "#E3A008",
-  };
-  return map[tokenName];
-}

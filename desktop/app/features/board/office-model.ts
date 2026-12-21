@@ -105,7 +105,6 @@ export type OfficeFeedEvent =
 export interface OfficeRoom {
   readonly plan: OfficePlan;
   readonly orchestrator: OfficeLead | null;
-  readonly advisor: OfficeLead | null;
   readonly desks: readonly OfficeDesk[];
   readonly busy_workers: number;
   readonly live_workers: number;
@@ -115,7 +114,6 @@ export interface OfficeRoom {
   readonly holds: readonly OfficeHold[];
   readonly merge_waits: number;
   readonly merge_policy: BoardAcceptanceMergeV1 | null;
-  readonly mines: ReadonlyMap<string, string>;
   readonly feed: readonly OfficeFeedEvent[];
 }
 
@@ -172,28 +170,6 @@ function feed(board: BoardV1): readonly OfficeFeedEvent[] {
     .slice(0, FEED_MAX);
 }
 
-function mines(
-  attention: BoardAttentionV1,
-  desks: readonly OfficeDesk[],
-): ReadonlyMap<string, string> {
-  const named = new Map<string, string>();
-  for (const finding of attention.findings) {
-    if (finding.rule !== "R2" && finding.rule !== "R3") continue;
-    for (const entry of desks) {
-      if (named.has(entry.address)) continue;
-      const prs = [entry.pr, entry.queued].flatMap((n) => (n === null ? [] : [n]));
-      if (
-        finding.terminals.includes(entry.address) ||
-        (entry.issue !== null && finding.issues.includes(entry.issue)) ||
-        prs.some((pr) => finding.pull_requests.includes(pr))
-      ) {
-        named.set(entry.address, finding.rule);
-      }
-    }
-  }
-  return named;
-}
-
 export function officeRoom(
   document: BoardSeatsV1,
   active: { readonly board: BoardV1; readonly attention: BoardAttentionV1 } | null,
@@ -228,7 +204,6 @@ export function officeRoom(
             worker_limit: plan.block.seat_limits.worker,
           },
     orchestrator: lead(seats, "orchestrator"),
-    advisor: lead(seats, "advisor"),
     desks,
     busy_workers: workerCounts.busy,
     live_workers: workerCounts.live,
@@ -264,7 +239,6 @@ export function officeRoom(
     })),
     merge_waits: active?.attention.findings.filter((f) => f.rule === "A1").length ?? 0,
     merge_policy: board?.acceptance_merge ?? null,
-    mines: active === null ? new Map() : mines(active.attention, desks),
     feed: board === null ? [] : feed(board),
   };
 }
@@ -274,9 +248,9 @@ export function activeParent(list: BoardParentsV1, seats: BoardSeatsV1): number 
 }
 
 export const officeLit = (
-  room: Pick<OfficeRoom, "orchestrator" | "advisor" | "desks">,
+  room: Pick<OfficeRoom, "orchestrator" | "desks">,
 ): boolean =>
-  room.orchestrator !== null || room.advisor !== null || room.desks.length > 0;
+  room.orchestrator !== null || room.desks.length > 0;
 
 export type OfficeRepositoryView =
   | { readonly kind: "loading" }

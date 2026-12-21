@@ -139,6 +139,16 @@ export function decodeAgentsConfig(value: unknown): AgentsConfigV1 {
   return { enabled, uses: { review } };
 }
 
+/** The one read of the `agents` section of the global configuration. A section of an older release names the update that migrates it. */
+export function readAgentsSection(config: Readonly<Record<string, unknown>>): AgentsConfigV1 {
+  if (config.agents === undefined) return EMPTY_AGENTS_CONFIG;
+  try {
+    return decodeAgentsConfig(config.agents);
+  } catch (error) {
+    throw new Error('The agents section is invalid. Run rh update to migrate retired docs settings.', { cause: error });
+  }
+}
+
 /** Only rh update admits the retired docs host fields. Reject incomplete or malformed sections before removing anything. */
 export function migrateDocsHostSettings(value: unknown): AgentsConfigV1 | null {
   const code = 'agents_config_invalid';

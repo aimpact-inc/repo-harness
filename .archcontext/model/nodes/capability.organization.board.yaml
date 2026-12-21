@@ -18,8 +18,8 @@
     "Own the status line route that writes the Claude capture file; the route is core and has no plugin gate.",
     "Own the seat launch of rh seats argv and the public contracts of the seats and agents sections of the global configuration.",
     "Own the only writer of the seats section; the operator console save calls it.",
-    "Own quota-aware seat routing for five task classes, the Claude reserve and frontend wait rule, low-quota explorer settings, and the shared hyper model projection for human quota lines and seat launch argv. The exhausted Claude advisor is the only runtime fallback.",
-    "Own the local per-repository auto-pilot control state (<git-common-dir>/repo-harness/autopilot.json), rh autopilot start|stop|status, triage writer-target scaling under auto-pilot, and the dynamic label-resolved hourly advisor tick in the resident attention watcher.",
+    "Own quota-aware seat routing for five task classes, the Claude reserve and frontend wait rule, low-quota explorer settings, and the shared hyper model projection for human quota lines and seat launch argv.",
+    "Own the local per-repository auto-pilot control state (<git-common-dir>/repo-harness/autopilot.json), rh autopilot start|stop|status, and triage writer-target scaling under auto-pilot.",
     "Own the one local Supervisor per repo-harness home: the mailbox service, the attention schedule of each repository and the BBS contracts. The BBS is a read-only projection of board, mailbox and question facts; it routes no mail and decides nothing.",
     "Resolve a cosign proposal on the current PR head and route one local decision through the existing review pool. Keep all required review rows and merge rules."
   ],

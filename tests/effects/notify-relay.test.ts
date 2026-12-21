@@ -13,7 +13,7 @@ import { containsSecret, hasUnredactedSecret, isSecretFieldName, redactSecretAss
 import { stagePrivateWindowsFileForTests, WindowsPrivateAclInvalidError, WindowsPrivateAclTimeoutError } from '../../src/effects/git/windows-private-acl';
 import { writePrivateFile } from '../../src/effects/terminal/herdr-notify-install';
 import { notifyConfigPath, notifyDeliveriesPath, notifyInstallRecordPath } from '../../src/effects/terminal/notify-read';
-import { createNotifyRelay, postNotifyEvent, postNotifyEventDetailed, runNotifyRelay } from '../../src/effects/terminal/notify-relay';
+import { createNotifyRelay, postNotifyEventDetailed, runNotifyRelay } from '../../src/effects/terminal/notify-relay';
 import { encodeOsc7577Clear, encodeOsc7577Register } from '../../src/core/terminal/osc7577';
 import type { Osc7577Stdout } from '../../src/effects/terminal/osc7577';
 import { assertLinearRedactionScaling } from '../helpers/redaction-scaling';
@@ -199,7 +199,7 @@ describe('notify relay', () => {
   });
 
   test('one bot event outside the relay reaches every channel, and a failure or a missing config is a result (#1972)', async () => {
-    const event = { repository: '1186405141', kind: 'seat.reset_failed', data: { seat: 'advisor' }, text: 'seat reset resume: advisor (no_signal)' };
+    const event = { repository: '1186405141', kind: 'seat.reset_failed', data: { seat: 'orchestrator' }, text: 'seat reset resume: orchestrator (no_signal)' };
     const f = relayFixture();
     let status = 200;
     const send = (async (url: string | URL | Request, init?: RequestInit) => {
@@ -207,13 +207,13 @@ describe('notify relay', () => {
       return new Response('{"ok":true}', { status });
     }) as typeof fetch;
     try {
-      expect(await postNotifyEvent(f.env, event, send)).toBe('sent');
+      expect((await postNotifyEventDetailed(f.env, event, send)).status).toBe('sent');
       expect(f.calls).toHaveLength(4);
-      expect(assertBotEvent(f.calls[0]!.body)).toMatchObject({ source: 'herdr', repository: '1186405141', kind: 'seat.reset_failed', data: { seat: 'advisor' } });
+      expect(assertBotEvent(f.calls[0]!.body)).toMatchObject({ source: 'herdr', repository: '1186405141', kind: 'seat.reset_failed', data: { seat: 'orchestrator' } });
       status = 500;
-      expect(await postNotifyEvent(f.env, event, send)).toBe('failed');
+      expect((await postNotifyEventDetailed(f.env, event, send)).status).toBe('failed');
       rmSync(notifyConfigPath(f.env));
-      expect(await postNotifyEvent(f.env, event, send)).toBe('not_configured');
+      expect((await postNotifyEventDetailed(f.env, event, send)).status).toBe('not_configured');
       expect(f.calls).toHaveLength(8);
     } finally { f.cleanup(); }
   });
@@ -234,7 +234,7 @@ describe('notify relay', () => {
         `   Question: Approve decision #${i + 1} ${'q'.repeat(160)}`,
         `   URL: https://github.com/o/r/issues/${100 + i}#issuecomment-${2000 + i}`,
       ].join('\n')),
-      'Reply in one message in the orchestrator or advisor pane. A GitHub comment or notify reply never starts an action.',
+      'Reply in one message in the orchestrator pane. A GitHub comment or notify reply never starts an action.',
     ].join('\n');
     try {
       const first = await postNotifyEventDetailed(f.env, {
@@ -1592,7 +1592,7 @@ describe('notify relay', () => {
         `   Question: Approve item #${i + 1} ${'decision '.repeat(18)}`,
         `   URL: https://github.com/o/r/issues/${100 + i}#issuecomment-${2000 + i}`,
       ].join('\n')),
-      'Reply in one message in the orchestrator or advisor pane. A GitHub comment or notify reply never starts an action.',
+      'Reply in one message in the orchestrator pane. A GitHub comment or notify reply never starts an action.',
     ].join('\n');
     try {
       const first = await postNotifyEventDetailed(f.env, {

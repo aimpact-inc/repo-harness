@@ -501,7 +501,7 @@ describe("check-cli-manifest", () => {
       "`rh verify --custom=1`",
       "`rh operator serve --port=0 -- --json=true`",
       "```bash",
-      "$ REPO_HARNESS_SEAT=advisor rh doctor --json # check",
+      "$ REPO_HARNESS_SEAT=worker rh doctor --json # check",
       "A=1 # comment only",
       "```",
       "",
@@ -517,7 +517,7 @@ describe("check-cli-manifest", () => {
       "`rh --version=1 help`",
       "`rh status [--json] --bogus=1`",
       "```bash",
-      "$ REPO_HARNESS_SEAT=advisor rh doctor --bad-flag # check",
+      "$ REPO_HARNESS_SEAT=worker rh doctor --bad-flag # check",
       "```",
       "",
     ].join("\n");

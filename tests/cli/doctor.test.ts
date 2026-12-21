@@ -15,7 +15,6 @@ import * as os from 'os';
 import { fileURLToPath } from 'url';
 import { execFileSync, execSync, spawnSync } from 'child_process';
 import {
-  checkAdvisorTimerLogStall,
   checkAgyHost,
   checkCodegraphRetirement,
   checkCodexCliVersion,
@@ -24,16 +23,13 @@ import {
   checkSeats,
   checkSkillProjection,
   clearRegisteredChecks,
-  decorateAdvisorTimerDoctorCheck,
   formatDoctor,
   notifyRelayDoctorCheck,
   registerCheck,
   runDoctor,
   type CheckStatus,
-  type DoctorPorts,
   type DoctorReport,
 } from '../../src/cli/commands/doctor';
-import { advisorTimerLogPath, appendAdvisorTimerLog } from '../../src/effects/board/attention-inbox/advisor-timer-log';
 import { resolveSeatRuntimeCommand } from '../../src/effects/board/seats-dispatch/seats-configuration';
 import { compareVersions, readLatestPackageVersion } from '../../src/cli/commands/package-version';
 import { writeShellExecutableFixture } from '../helpers/repo-fixture';
@@ -556,7 +552,6 @@ describe('magpie readiness', () => {
         const nonMagpie = { runtime: 'claude' as const, model: 'opus', advisor_model: null, effort: 'high', tools: DEFAULT_SEATS_CONFIG.gatekeeper.tools, fleet: [] };
         const seats = {
           ...DEFAULT_SEATS_CONFIG,
-          advisor: { ...DEFAULT_SEATS_CONFIG.advisor, runtime: 'claude' as const, model: 'opus' },
           worker: { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'codex' as const, model: 'gpt-6.2-sol' },
           'worker-deep': { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'codex' as const, model: 'gpt-6.2-sol' },
           'worker-neon': { ...DEFAULT_SEATS_CONFIG['worker-neon'], runtime: 'claude' as const, model: 'opus' },
@@ -855,8 +850,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       fs.writeFileSync(configPath, JSON.stringify({
         seats: {
           ...DEFAULT_SEATS_CONFIG,
-          advisor: {
-            ...DEFAULT_SEATS_CONFIG.advisor,
+          worker: {
+            ...DEFAULT_SEATS_CONFIG.worker,
             runtime: 'agy',
             model: 'BAD MODEL',
           },
@@ -865,8 +860,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       const uneditableSeat = checkSeats(env);
       expect(uneditableSeat).toMatchObject({ id: 'seats', status: 'fail' });
       expect(uneditableSeat.detail).toContain('seat_model_invalid');
-      expect(uneditableSeat.detail).toContain('seats.advisor.model');
-      expect(uneditableSeat.detail).toContain('Fix seats.advisor.model in ~/.repo-harness/config.json');
+      expect(uneditableSeat.detail).toContain('seats.worker.model');
+      expect(uneditableSeat.detail).toContain('Fix seats.worker.model in ~/.repo-harness/config.json');
       expect(uneditableSeat.detail).not.toContain('rh seats set');
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
@@ -939,7 +934,6 @@ describe('doctor command (Phase 1C)', () => {
       expect(ids).toContain('security-config');
       expect(ids).toContain('typed-hook-routes');
       expect(ids).toContain('board-attention-watcher');
-      expect(ids).toContain('board-advisor-timer');
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);
 
@@ -1642,14 +1636,14 @@ describe('doctor install profile', () => {
       const rows = () => {
         const report = readReport();
         return Object.fromEntries(report.checks
-          .filter(entry => ['install-profile', 'magpie', 'herdr-notify-relay', 'board-attention-watcher', 'board-advisor-timer',
+          .filter(entry => ['install-profile', 'magpie', 'herdr-notify-relay', 'board-attention-watcher',
             'claude-adapter', 'codex-adapter', 'antigravity-native-activation', 'antigravity-direct-command'].includes(entry.id))
           .map(entry => [entry.id, entry.id === 'install-profile' ? [entry.status, entry.remote_only ?? null] : entry.status]));
       };
       write('cloud');
       expect(rows()).toEqual({
         'install-profile': ['ok', localOnlyCommandPaths(buildProgram())],
-        magpie: 'na', 'herdr-notify-relay': 'na', 'board-attention-watcher': 'na', 'board-advisor-timer': 'na',
+        magpie: 'na', 'herdr-notify-relay': 'na', 'board-attention-watcher': 'na',
         'claude-adapter': 'na', 'codex-adapter': 'na', 'antigravity-native-activation': 'na', 'antigravity-direct-command': 'na',
       });
       seedGlobalPackageFixture(env);
@@ -2078,111 +2072,3 @@ test.skipIf(process.platform === 'win32')('pi-retired-extension warns with a run
   expect(fs.readFileSync(archive, 'utf8')).toBe(content);
   expect(checkRetiredPiExtension(env, now).status).toBe('ok');
 }));
-
-describe('board-advisor-timer consecutive skip detection', () => {
-  const REPO_ID = 90421;
-  const writeEntries = (
-    env: NodeJS.ProcessEnv,
-    entries: readonly { outcome: 'sent' | 'skipped' | 'send_failed'; reason: string | null }[],
-  ) => {
-    const logPath = advisorTimerLogPath(REPO_ID, env);
-    for (const [index, entry] of entries.entries()) {
-      appendAdvisorTimerLog(logPath, {
-        at: `2026-12-02T10:${String(index).padStart(2, '0')}:00.000Z`,
-        repository_id: REPO_ID,
-        outcome: entry.outcome,
-        terminal: 't7',
-        reason: entry.reason,
-        detail: entry.reason,
-      });
-    }
-  };
-
-  test('warns only when the latest 2+ consecutive logged cycles skipped for advisor_in_reset, advisor_busy, or advisor_status_unknown', () => withTempHome('repo-harness-doctor', home => {
-    const rhHome = path.join(home, '.repo-harness');
-    const env = { ...process.env, REPO_HARNESS_HOME: rhHome };
-    const liveOk = { id: 'board-advisor-timer', describe: 'Board advisor timer', status: 'ok' as const, detail: `The advisor timer of repository ${REPO_ID} is live (t9).` };
-
-    // Missing log or single trailing skip keeps ok.
-    expect(checkAdvisorTimerLogStall(REPO_ID, env)).toBeNull();
-    expect(decorateAdvisorTimerDoctorCheck(liveOk, env).status).toBe('ok');
-
-    writeEntries(env, [{ outcome: 'skipped', reason: 'advisor_in_reset' }]);
-    expect(checkAdvisorTimerLogStall(REPO_ID, env)).toBeNull();
-    expect(decorateAdvisorTimerDoctorCheck(liveOk, env).status).toBe('ok');
-
-    // A non-stall entry (`sent`) breaks an earlier streak, leaving ok while trailing skips < 2.
-    writeEntries(env, [
-      { outcome: 'skipped', reason: 'advisor_busy' },
-      { outcome: 'sent', reason: 'autopilot_tick' },
-      { outcome: 'skipped', reason: 'advisor_status_unknown' },
-    ]);
-    expect(checkAdvisorTimerLogStall(REPO_ID, env)).toBeNull();
-    expect(decorateAdvisorTimerDoctorCheck(liveOk, env).status).toBe('ok');
-
-    // Extending the trailing streak across distinct stall reasons crosses the >= 2 threshold.
-    writeEntries(env, [{ outcome: 'skipped', reason: 'advisor_in_reset' }]);
-    expect(checkAdvisorTimerLogStall(REPO_ID, env)).toMatchObject({
-      consecutiveSkips: 2,
-      reasons: ['advisor_status_unknown', 'advisor_in_reset'],
-    });
-    expect(decorateAdvisorTimerDoctorCheck(liveOk, env)).toMatchObject({
-      status: 'warn',
-      detail: expect.stringContaining('Latest 2 consecutive cycles skipped (advisor_status_unknown, advisor_in_reset)'),
-    });
-
-    // Quiet idle skips (board_unchanged) break earlier fault streaks and never warn on their own (#3828, #3829).
-    writeEntries(env, [
-      { outcome: 'skipped', reason: 'board_unchanged' },
-      { outcome: 'skipped', reason: 'board_unchanged' },
-    ]);
-    expect(checkAdvisorTimerLogStall(REPO_ID, env)).toBeNull();
-    expect(decorateAdvisorTimerDoctorCheck(liveOk, env).status).toBe('ok');
-
-    // Non-advisor fault skip reasons (quota_unknown, timer_lock_busy, board_unavailable, etc.) also trigger >= 2 warn (#3829).
-    writeEntries(env, [
-      { outcome: 'skipped', reason: 'quota_unknown' },
-      { outcome: 'skipped', reason: 'timer_lock_busy' },
-    ]);
-    expect(checkAdvisorTimerLogStall(REPO_ID, env)).toMatchObject({
-      consecutiveSkips: 2,
-      reasons: ['quota_unknown', 'timer_lock_busy'],
-    });
-    expect(decorateAdvisorTimerDoctorCheck(liveOk, env)).toMatchObject({
-      status: 'warn',
-      detail: expect.stringContaining('Latest 2 consecutive cycles skipped (quota_unknown, timer_lock_busy)'),
-    });
-
-    // Already non-ok timer results stay unchanged even if trailing skips exist.
-    const alreadyStopped = { id: 'board-advisor-timer', describe: 'Board advisor timer', status: 'warn' as const, detail: 'The advisor timer is not live (advisor_timer_stopped).' };
-    expect(decorateAdvisorTimerDoctorCheck(alreadyStopped, env)).toEqual(alreadyStopped);
-  }));
-
-  test('runDoctor integrates advisor-timer stall warnings when the live timer log records 2+ skips', () => withTempHome('repo-harness-doctor', home => {
-    const rhHome = path.join(home, '.repo-harness');
-    const env = { ...process.env, REPO_HARNESS_HOME: rhHome };
-    writeEntries(env, [
-      { outcome: 'skipped', reason: 'advisor_busy' },
-      { outcome: 'skipped', reason: 'advisor_in_reset' },
-    ]);
-    const ports: DoctorPorts = {
-      attentionWatchCheck: () => ({ id: 'board-attention-watcher', describe: 'Board attention watcher', status: 'na', detail: 'No watcher.' }),
-      advisorTimerCheck: () => ({ id: 'board-advisor-timer', describe: 'Board advisor timer', status: 'ok', detail: `The advisor timer of repository ${REPO_ID} is live (t9).` }),
-      localOnlyCommands: () => [],
-    };
-    const prev = process.env.REPO_HARNESS_HOME;
-    process.env.REPO_HARNESS_HOME = rhHome;
-    try {
-      const report = runDoctor(ports, home, 'codex');
-      const timerCheck = report.checks.find(check => check.id === 'board-advisor-timer');
-      expect(timerCheck).toMatchObject({
-        status: 'warn',
-        detail: expect.stringContaining('Latest 2 consecutive cycles skipped (advisor_busy, advisor_in_reset)'),
-      });
-    } finally {
-      if (prev === undefined) delete process.env.REPO_HARNESS_HOME;
-      else process.env.REPO_HARNESS_HOME = prev;
-    }
-  }), DOCTOR_CHECK_TIMEOUT_MS);
-});
-

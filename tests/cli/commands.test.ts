@@ -453,9 +453,9 @@ describe("rh commands", () => {
     expect(entries.every(entry => entry.environment === "local" || entry.environment === "cloud" || entry.environment === "both")).toBe(true);
     const environments = new Map(entries.map(entry => [entry.path.join(" "), entry.environment]));
     expect(environments.get("seats council")).toBe("local");
-    expect(environments.get("board advisor-timer")).toBe("local");
     expect(environments.get("board dispatch")).toBe("local");
-    expect(environments.get("board advisor send")).toBe("local");
+    // No command starts, addresses or waits for an advisor seat.
+    expect([...environments.keys()].filter(path => path.includes("advisor"))).toEqual([]);
     expect(environments.get("board read")).toBe("both");
     expect(environments.get("review collect")).toBe("local");
     expect(environments.get("review publish")).toBe("both");
@@ -481,8 +481,6 @@ describe("rh commands", () => {
     expect(localOnly).toEqual([
       "ask",
       "autopilot",
-      "board advisor",
-      "board advisor-timer",
       "board attention",
       "board closeout",
       "board context",

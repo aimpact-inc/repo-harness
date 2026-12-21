@@ -107,13 +107,10 @@ const MASCOT_FRONT: Readonly<Record<FrontPose, Edit>> = {
   arms: { 3: { 0: 'h', 1: 'h', 2: 'h', 3: 'h', 12: 'h', 13: 'h', 14: 'h', 15: 'h' }, 5: { 0: '.', 1: '.', 14: '.', 15: '.' } },
   waveA: merge(RIGHT_IN, armsAt(2, false, true)),
   waveB: merge(RIGHT_IN, armsAt(0, false, true)),
-  cheerA: merge(ARMS_IN, armsAt(0, true, true), { 2: { 4: 'h', 11: 'h' }, 3: { 3: 'e', 4: 'h', 5: 'e', 10: 'e', 11: 'h', 12: 'e' } }),
-  cheerB: { 2: { 4: 'h', 11: 'h' }, 3: { 3: 'e', 4: 'h', 5: 'e', 10: 'e', 11: 'h', 12: 'e' } },
   panicA: merge(ARMS_IN, armsAt(0, true, true), { 2: { 5: 'e', 10: 'e' }, 3: { 5: 'e', 10: 'e' }, 5: { 7: 'e', 8: 'e' } }),
   panicB: merge(ARMS_IN, armsAt(1, true, true), { 2: { 5: 'e', 10: 'e' }, 3: { 5: 'e', 10: 'e' }, 5: { 7: 'e', 8: 'e' } }),
   sipA: merge(RIGHT_IN, { 4: { 14: 'h', 15: 'h' }, 2: { 14: 'u', 15: 'u' }, 3: { 14: 'u', 15: 'u' } }),
   sipB: merge(RIGHT_IN, armsAt(2, false, true), { 0: { 14: 'u', 15: 'u' }, 1: { 14: 'u', 15: 'u' }, 2: { 4: 'h', 11: 'h' } }),
-  think: merge(NO_EYES, { 1: { 5: 'e', 12: 'e' }, 2: { 5: 'e', 12: 'e' } }),
   sleep: merge(NO_EYES, { 3: { 3: 'e', 4: 'e', 11: 'e', 12: 'e' } }),
 };
 const MASCOT_BACK: Readonly<Record<BackPose, Edit>> = {
@@ -125,7 +122,7 @@ const MASCOT_BACK: Readonly<Record<BackPose, Edit>> = {
 };
 
 /** Outfits: overlays on a 16x13 grid, 3 rows of headroom above the body. a/A main and dark colour, c a trim colour. They tell seats apart; the action follows the seat state. */
-export type Outfit = 'plain' | 'cap' | 'beanie' | 'crown' | 'headset' | 'glasses' | 'bowtie' | 'scarf';
+export type Outfit = 'plain' | 'cap' | 'beanie' | 'crown' | 'headset' | 'bowtie' | 'scarf';
 type Overlay = readonly (string | null)[];
 const OUTFITS: Readonly<Record<Outfit, { readonly palette: SpritePalette; readonly front: Overlay; readonly back: Overlay }>> = {
   plain: { palette: {}, front: [], back: [] },
@@ -137,7 +134,6 @@ const OUTFITS: Readonly<Record<Outfit, { readonly palette: SpritePalette; readon
     front: [null, null, '...AAAAAAAAAA...', '..A..........A..', '.aa..........aa.', '.aa..........aa.', '.aa..........aa.', '.........cccc...'],
     back: [null, null, '...AAAAAAAAAA...', '..A..........A..', '.aa..........aa.', '.aa..........aa.', '.aa..........aa.'],
   },
-  glasses: { palette: { a: 'ink' }, front: [null, null, null, null, '...aaa....aaa...', '...a.aaaaaa.a...', '...a.a....a.a...', '...aaa....aaa...'], back: [] },
   bowtie: { palette: { a: 'danger', A: 'dangerDk' }, front: [null, null, null, null, null, null, null, null, '.....a....a.....', '.....aaAAaa.....', '.....a....a.....'], back: [] },
   scarf: {
     palette: { a: 'paper', A: 'danger' },
@@ -146,7 +142,7 @@ const OUTFITS: Readonly<Record<Outfit, { readonly palette: SpritePalette; readon
   },
 };
 
-/** Eyes stay on top, so glasses frame them. */
+/** Eyes stay on top of the overlay. */
 function dress(body: Sprite, overlay: Overlay): Sprite {
   return ['................', '................', '................', ...body].map((row, index) => {
     const cover = overlay[index];
@@ -157,7 +153,7 @@ function dress(body: Sprite, overlay: Overlay): Sprite {
   });
 }
 
-export type FrontPose = 'front' | 'blink' | 'step' | 'arms' | 'waveA' | 'waveB' | 'cheerA' | 'cheerB' | 'panicA' | 'panicB' | 'sipA' | 'sipB' | 'think' | 'sleep';
+export type FrontPose = 'front' | 'blink' | 'step' | 'arms' | 'waveA' | 'waveB' | 'panicA' | 'panicB' | 'sipA' | 'sipB' | 'sleep';
 export type BackPose = 'back' | 'backType' | 'backSip' | 'backUpA' | 'backUpB';
 export type Pose = FrontPose | BackPose;
 
@@ -198,8 +194,8 @@ const PERSON: Body = {
   dx: 0, top: 1, topBack: 1, hat: 0,
   poses: {
     front: PERSON_FRONT, blink: PERSON_BLINK, arms: PERSON_ARMS, step: PERSON_STEP, back: PERSON_BACK, backType: PERSON_BACK_TYPE,
-    cheerA: PERSON_ARMS, panicA: PERSON_ARMS, panicB: PERSON_ARMS, think: PERSON_ARMS,
-    waveA: PERSON_FRONT, waveB: PERSON_FRONT, sipA: PERSON_FRONT, sipB: PERSON_FRONT, cheerB: PERSON_FRONT,
+    panicA: PERSON_ARMS, panicB: PERSON_ARMS,
+    waveA: PERSON_FRONT, waveB: PERSON_FRONT, sipA: PERSON_FRONT, sipB: PERSON_FRONT,
     sleep: PERSON_BLINK, backSip: PERSON_BACK, backUpA: PERSON_BACK, backUpB: PERSON_BACK,
   },
 };
@@ -211,14 +207,13 @@ const OWL: Sprite = [
 const WINGS_UP: Edit = { 6: { 0: 'H', 1: 'H', 14: 'H', 15: 'H' }, 7: { 0: 'H', 1: 'H', 14: 'H', 15: 'H' }, 9: { 0: '.', 1: '.', 14: '.', 15: '.' }, 10: { 0: '.', 1: '.', 14: '.', 15: '.' }, 11: { 1: '.', 14: '.' } };
 const rightWingUp = (row: number): Edit => ({ 9: { 14: '.', 15: '.' }, 10: { 14: '.', 15: '.' }, 11: { 14: '.' }, [row]: { 14: 'H', 15: 'H' }, [row + 1]: { 14: 'H', 15: 'H' } });
 const OWL_FRONT: Readonly<Record<FrontPose, Edit>> = {
-  front: {}, sipA: {}, sipB: { 4: { 3: 'h', 4: 'h', 5: 'h', 10: 'h', 11: 'h', 12: 'h' } }, cheerB: {},
+  front: {}, sipA: {}, sipB: { 4: { 3: 'h', 4: 'h', 5: 'h', 10: 'h', 11: 'h', 12: 'h' } },
   blink: { 4: { 2: 'h', 3: 'h', 4: 'h', 5: 'h', 6: 'h', 9: 'h', 10: 'h', 11: 'h', 12: 'h', 13: 'h' }, 5: { 4: 'h', 5: 'h', 10: 'h', 11: 'h', 2: 'h', 3: 'h', 6: 'h', 9: 'h', 12: 'h', 13: 'h' } },
   sleep: { 3: { 3: 'h', 4: 'h', 5: 'h', 10: 'h', 11: 'h', 12: 'h' }, 4: { 2: 'h', 3: 'h', 4: 'h', 5: 'h', 6: 'h', 9: 'h', 10: 'h', 11: 'h', 12: 'h', 13: 'h' }, 5: { 2: 'h', 3: 'h', 4: 'h', 5: 'h', 6: 'h', 9: 'h', 10: 'h', 11: 'h', 12: 'h', 13: 'h' }, 6: { 3: 'e', 4: 'e', 5: 'e', 10: 'e', 11: 'e', 12: 'e', 2: 'h', 6: 'h', 9: 'h', 13: 'h' }, 7: { 3: 'h', 4: 'h', 5: 'h', 10: 'h', 11: 'h', 12: 'h' } },
   step: { 13: { 4: '.', 5: 'y', 6: 'y', 10: '.', 11: 'y', 12: 'y' } },
-  arms: WINGS_UP, cheerA: WINGS_UP, panicA: WINGS_UP,
+  arms: WINGS_UP, panicA: WINGS_UP,
   panicB: { 7: { 0: 'H', 1: 'H', 14: 'H', 15: 'H' }, 8: { 0: 'H', 1: 'H', 14: 'H', 15: 'H' }, 9: { 0: '.', 1: '.', 14: '.', 15: '.' }, 10: { 0: '.', 1: '.', 14: '.', 15: '.' }, 11: { 1: '.', 14: '.' } },
   waveA: rightWingUp(7), waveB: rightWingUp(5),
-  think: { 4: { 5: 'e', 6: 'e', 11: 'e', 12: 'e' }, 5: { 5: 'e', 6: 'e', 11: 'e', 12: 'e', 4: 'w', 10: 'w' }, 6: { 4: 'w', 5: 'w', 10: 'w', 11: 'w' } },
 };
 const OWL_BACK: Readonly<Record<BackPose, Edit>> = { back: {}, backSip: {}, backType: { 9: { 0: '.' }, 10: { 0: 'H', 15: 'H' }, 11: { 0: 'H', 15: 'H' } }, backUpA: WINGS_UP, backUpB: WINGS_UP };
 const owlBack = (rows: Sprite): Sprite => rows.map((row, index) => (index < 9 ? row.replace(/[wey]/gu, 'h') : index < 13 ? row.replace(/j/gu, 'h') : row));
@@ -242,15 +237,14 @@ const hoverArmsAt = (row: number, left: boolean, right: boolean): Edit => {
 };
 const HOVER_EYES_SHUT: Edit = { 5: { 5: 'j', 6: 'j', 9: 'j', 10: 'j' } };
 const HOVER_FRONT: Readonly<Record<FrontPose, Edit>> = {
-  front: {}, sipA: {}, sipB: HOVER_EYES_SHUT, cheerB: {},
+  front: {}, sipA: {}, sipB: HOVER_EYES_SHUT,
   blink: HOVER_EYES_SHUT,
   sleep: merge(HOVER_EYES_SHUT, { 0: { 7: '.', 8: '.' }, 13: { 6: '.', 9: '.' } }),
   step: { 13: { 6: '.', 10: 'y' } },
-  arms: merge(HOVER_ARMS_DOWN, hoverArmsAt(7, true, true)), cheerA: merge(HOVER_ARMS_DOWN, hoverArmsAt(7, true, true)),
+  arms: merge(HOVER_ARMS_DOWN, hoverArmsAt(7, true, true)),
   panicA: merge(HOVER_ARMS_DOWN, hoverArmsAt(7, true, true)), panicB: merge(HOVER_ARMS_DOWN, hoverArmsAt(6, true, true)),
   waveA: merge({ 9: { 13: '.', 14: '.' }, 10: { 13: '.', 14: '.' } }, hoverArmsAt(7, false, true)),
   waveB: merge({ 9: { 13: '.', 14: '.' }, 10: { 13: '.', 14: '.' } }, hoverArmsAt(5, false, true)),
-  think: { 5: { 5: 'e', 6: 'e', 9: 'e', 10: 'e' }, 6: { 5: 'j', 6: 'j', 9: 'j', 10: 'j' } },
 };
 const HOVER_BACK: Readonly<Record<BackPose, Edit>> = {
   back: {}, backSip: {}, backType: { 9: { 1: '.', 14: '.' }, 10: { 0: 'H', 15: 'H' } },
@@ -323,19 +317,5 @@ export const CHAIR: Sprite = [
 export const CHAIR_PALETTE: SpritePalette = { k: 'ink', m: 'mist', l: 'slate', M: 'ink2' };
 
 /** The carrot boss, 16x22, two frames per pose. */
-export const BOSS = {"calm":[["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..koooooooooOk..","..kooeooooeoOk..","..kooeooooeoOk..","..koroooooorOk..","..koooommoooOk..","...koooooooOk...","....kkkkkkkk....","..knnnwttwnnnk..",".knnnnwttwnnnnk.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.",".konnnnttnnnnok.","..knnnnntnnnnk..","..knnnnnnnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."],["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..koooooooooOk..","..koooooooooOk..","..kooeooooeoOk..","..koroooooorOk..","..koooommoooOk..","...koooooooOk...","....kkkkkkkk....","..knnnwttwnnnk..",".knnnnwttwnnnnk.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.",".konnnnttnnnnok.","..knnnnntnnnnk..","..knnnnnnnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."]],"walk":[["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..koooooooooOk..","..kooeooooeoOk..","..kooeooooeoOk..","..koroooooorOk..","..koooommoooOk..","...koooooooOk...","....kkkkkkkk....","..knnnwttwnnnk..",".knnnnwttwnnnnk.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.",".konnnnttnnnnok.","..knnnnntnnnnk..","..knnnnnnnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."],["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..koooooooooOk..","..kooeooooeoOk..","..kooeooooeoOk..","..koroooooorOk..","..koooommoooOk..","...koooooooOk...","....kkkkkkkk....","..knnnwttwnnnk..",".knnnnwttwnnnnk.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.",".konnnnttnnnnok.","..knnnnntnnnnk..","..knnnnnnnnnnk..","..kNNNNNNNNNNk..","....kkk..kkk....","....kkk..kkk...."]],"rage":[["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..kokooooookOk..","..kookooookoOk..","..kooeooooeoOk..","..kRRooooooRRk..","..koookWWkooOk..","...koookkooOk...","....kkkkkkkk....","..knnnwttwnnnk..",".knnnnwttwnnnnk.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.",".konnnnttnnnnok.","..knnnnntnnnnk..","..knnnnnnnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."],["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..kokooooookOk..","..kookooookoOk..","..kooeooooeoOk..","..kRRooooooRRk..","..koookWWkooOk..","...koookkooOk...",".k..kkkkkkkk..k.",".oknnnwttwnnnko.",".onnnnwttwnnnno.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.","..knnnnntnnnnk..","..knnnnnnnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."]],"happy":[["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..koooooooooOk..","..kooeooooeoOk..","..koeoeooeoeOk..","..krookookoork..","..kooookkoooOk..","...koooooooOk...","....kkkkkkkk....","..knnnwttwnnnk..",".knnnnwttwnnnnk.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.",".konnnnttnnnnok.","..knnnnntnnnnk..","..knnnnnnnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."],["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..koooooooooOk..","..kooeooooeoOk..","..koeoeooeoeOk..","..krookookoork..","..kooookkoooOk..","...koooooooOk.g.","....kkkkkkkk..C.","..knnnwttwnnnkC.",".knnnnwttwnnnno.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.",".konnnnttnnnnnk.","..knnnnntnnnnk..","..knnnnnnnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."]],"worried":[["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..kookooookoOkB.","..kokooooookOkB.","..kooeooooeoOk..","..kooookokooOk..","..koookokoooOk..","...koooooooOk...","....kkkkkkkk....","..knnnwttwnnnk..",".knnnnwttwnnnnk.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.",".konnnnttnnnnok.","..knnnnntnnnnk..","..knnnnnnnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."],["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..kookooookoOk..","..kokooooookOkB.","..kooeooooeoOkB.","..kooookokooOk..","..koookokoooOk..","...koooooooOk...","....kkkkkkkk....","..knnnwttwnnnk..",".knnnnwttwnnnnk.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.",".konnnnttnnnnok.","..knnnnntnnnnk..","..knnnnnnnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."]],"inspect":[["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..kokkkookkkOk..","..kkWeWkkWeWkk..","..kkWeWkkWeWkk..","..kokkkookkkOk..","..kooookkoooOk..","...koooooooOk...","....kkkkkkkk....","..knnnwttwnnnk..",".knnnnwttwnnnnk.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.","..knnnnntnnnnk..","..knnnnnnnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."],["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..kokkkookkkOk..","..kkWWekkWWekk..","..kkWWekkWWekk..","..kokkkookkkOk..","..kooookkoooOk..","...koooooooOk...","....kkkkkkkk....","..knnnwttwnnnk..",".knnnnwttwnnnnk.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.","..knnnnntnnnnk..","..knnnnnnnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."]],"sleep":[["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..koooooooooOk..","..koooooooooOk..","..koeeooooeeOk..","..koroooooorOk..","..koooomooooOk..","...koooooooOk...","....kkkkkkkk....","..knnnwttwnnnk..",".knnnnwttwnnnnk.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.",".konnnnttnnnnok.","..knnnnntnnnnk..","..knnnnnnnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."],["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..koooooooooOk..","..koooooooooOk..","..koeeooooeeOk..","..koroooooorOk..","..koooommoooOk..","...kooommooOk...","....kkkkkkkk....","..knnnwttwnnnk..",".knnnnwttwnnnnk.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.",".konnnnttnnnnok.","..knnnnntnnnnk..","..knnnnnnnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."]],"celebrate":[["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..koooooooooOk..","..kooeooooeoOk..","..koeoeooeoeOk..","..krookookoork..","..koookRRkooOk..","...koookkooOk...","....kkkkkkkk....","..knnnwttwnnnk..",".knnnnwttwnnnnk.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.",".konnnnttnnnnok.","..knnnnntnnnnk..","..knnnnnnnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."],["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..koooooooooOk..","..kooeooooeoOk..","..koeoeooeoeOk..","..krookookoork..","..koookRRkooOk..",".o.koookkooOk.o.",".o..kkkkkkkk..o.",".nknnnwttwnnnkn.",".knnnnwttwnnnnk.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.","..knnnnntnnnnk..","..knnnnnnnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."]],"freeze":[["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..kokkooookkOk..","..koooooooooOk..","..kooeooooeoOk..","..koooooooooOk..","..koookkkkooOk..","...koooooooOk...","....kkkkkkkk....","..knnnwttwnnnk..",".knnnnwttwnnnnk.",".knnnnnttnnnnnk.",".knnnoooooonnnk.",".knnnnnttnnnnnk.","..knnnnntnnnnk..","..knnnnnnnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."],["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kkooooookk...","..kookooookoOk..","..koooooooooOk..","..kooeooooeoOk..","..koooooooooOk..","..koookkkkooOk..","...koooooooOk...","....kkkkkkkk....","..knnnwttwnnnk..",".knnnnwttwnnnnk.",".knnnnnttnnnnnk.",".knnnoooooonnnk.",".knnnnnttnnnnnk.","..knnnnntnnnnk..","..knnnnnnnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."]],"point":[["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..kokkooookkOk..","..koooooooooOk..","..kooeooooeoOk..","..koooooooooOk..","..kooookkoooOk..","...koooooooOk...","....kkkkkkkk....","..knnnwttwnnnk..",".knnnnwttwnnnnk.",".knnnnnttnnnnnno",".knnnnnttnnnnnk.",".konnnnttnnnnnk.","..knnnnntnnnnk..","..knnnnnnnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."],["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..kokkooookkOk..","..koooooooooOk..","..kooeooooeoOk..","..koooooooooOk..","..kooookkoooOk..","...koooooooOk...","....kkkkkkkk....","..knnnwttwnnnk.o",".knnnnwttwnnnnn.",".knnnnnttnnnnnn.",".knnnnnttnnnnnk.",".konnnnttnnnnnk.","..knnnnntnnnnk..","..knnnnnnnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."]],"stick":[["......g..g......",".....gG..Gg...ss","......GGGG....ss","....kkkkkkkk...S","...kooooooook..S","..kokooooookOk.S","..kookooookoOk.S","..kooeooooeoOk.S","..kRRooooooRRk.S","..koookWWkooOk.S","...koookkooOk..S","....kkkkkkkk..kS","..knnnwttwnnnkoS",".knnnnwttwnnnno.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.",".konnnnttnnnnnk.","..knnnnntnnnnk..","..knnnnnnnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."],["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..kokooooookOk..","..kookooookoOk..","..kooeooooeoOk..","..kRRooooooRRk..","..koookWWkooOk..","...koookkooOk...","....kkkkkkkk....","..knnnwttwnnnk..",".knnnnwttwnnnnk.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.",".konnnnttnnnnok.","..knnnnntnnnnkS.","..knnnnnnnnnnkS.","..kNNNNNNNNNNk.S","...kkk....kkk..S","...kkk....kkk.ss"]],"valve":[["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..kokkooookkOk..","..koooooooooOk..","..kooeooooeoOk..","..koooooooooOk..","..koookkkkooOk..","...koooooooOk...","....kkkkkkkk....","..knnnVVVwnnnk..",".knnnVwHtVnnnnk.",".knnVnnHtnVnnnk.",".knoVHHHHHVonnk.",".knnVnnHtnVnnnk.","..knnVnHtVnnnk..","..knnnVVVnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."],["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..kokkooookkOk..","..koooooooooOk..","..kooeooooeoOk..","..koooooooooOk..","..koookkkkooOk..","...koooooooOk...","....kkkkkkkk....","..knnnVVVwnnnk..",".knnnVwttVnnnnk.",".knnVnHtHnVnnnk.",".knoVnnHtnVonnk.",".knnVnHtHnVnnnk.","..knnVnntVnnnk..","..knnnVVVnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."]]} as const;
-export type BossPose = keyof typeof BOSS;
+export const BOSS = {"calm":[["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..koooooooooOk..","..kooeooooeoOk..","..kooeooooeoOk..","..koroooooorOk..","..koooommoooOk..","...koooooooOk...","....kkkkkkkk....","..knnnwttwnnnk..",".knnnnwttwnnnnk.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.",".konnnnttnnnnok.","..knnnnntnnnnk..","..knnnnnnnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."],["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..koooooooooOk..","..koooooooooOk..","..kooeooooeoOk..","..koroooooorOk..","..koooommoooOk..","...koooooooOk...","....kkkkkkkk....","..knnnwttwnnnk..",".knnnnwttwnnnnk.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.",".konnnnttnnnnok.","..knnnnntnnnnk..","..knnnnnnnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."]],"worried":[["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..kookooookoOkB.","..kokooooookOkB.","..kooeooooeoOk..","..kooookokooOk..","..koookokoooOk..","...koooooooOk...","....kkkkkkkk....","..knnnwttwnnnk..",".knnnnwttwnnnnk.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.",".konnnnttnnnnok.","..knnnnntnnnnk..","..knnnnnnnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."],["......g..g......",".....gG..Gg.....","......GGGG......","....kkkkkkkk....","...kooooooook...","..kookooookoOk..","..kokooooookOkB.","..kooeooooeoOkB.","..kooookokooOk..","..koookokoooOk..","...koooooooOk...","....kkkkkkkk....","..knnnwttwnnnk..",".knnnnwttwnnnnk.",".knnnnnttnnnnnk.",".knnnnnttnnnnnk.",".konnnnttnnnnok.","..knnnnntnnnnk..","..knnnnnnnnnnk..","..kNNNNNNNNNNk..","...kkk....kkk...","...kkk....kkk..."]]} as const;
 export const BOSS_PALETTE: SpritePalette = { k: 'ink', e: 'ink', o: 'accent', O: 'claude', g: 'leaf', G: 'okDk', r: 'skinSh', R: 'danger', W: 'paper', w: 'paper', t: 'danger', n: 'ink2', N: 'ink', B: 'screen', C: 'accent', m: 'claudeDk', S: 'wood', s: 'woodDk', V: 'slate', H: 'mist' };
-
-export const CARROT: Sprite = ['..g.g...', '...G....', 'ooooooo.', '.oooooO.', '.ooooO..', '..ooO...', '..oO....', '...O....'];
-export const CARROT_PALETTE: SpritePalette = { o: 'accent', O: 'claude', g: 'leaf', G: 'okDk' };
-
-import type { BossIconToken } from "../../theme/office-palette";
-
-/** The pixel icons of the four boss buttons: rects of x, y, width, height and palette token. */
-export const BOSS_ICONS = {
-  rage: { width: 7, height: 7, rects: [[5, 0, 2, 2, "stickDk"], [4, 2, 1, 1, "stick"], [3, 3, 1, 1, "stick"], [2, 4, 1, 1, "stick"], [1, 5, 1, 1, "stick"], [0, 6, 1, 1, "stick"]] },
-  carrot: { width: 5, height: 7, rects: [[1, 0, 1, 1, "leaf"], [3, 0, 1, 1, "leaf"], [2, 1, 1, 1, "leafDk"], [0, 2, 5, 1, "accent"], [1, 3, 4, 1, "accent"], [1, 4, 3, 1, "carrotMid"], [2, 5, 2, 1, "carrotMid"], [2, 6, 1, 1, "carrotDk"]] },
-  mine: { width: 7, height: 7, rects: [[3, 0, 1, 1, "red"], [3, 1, 1, 1, "steel"], [2, 2, 3, 1, "navy"], [1, 3, 5, 1, "navy"], [1, 4, 5, 1, "navy"], [2, 5, 3, 1, "navy"], [2, 3, 1, 1, "silver"], [0, 6, 7, 1, "gold"]] },
-  valve: { width: 7, height: 7, rects: [[2, 0, 3, 1, "red"], [1, 1, 1, 1, "red"], [5, 1, 1, 1, "red"], [3, 1, 1, 2, "navy"], [1, 2, 5, 1, "red"], [3, 3, 1, 2, "steel"], [0, 5, 7, 2, "steel"], [0, 5, 7, 1, "silver"]] },
-} as const satisfies Record<string, { readonly width: number; readonly height: number; readonly rects: readonly (readonly [number, number, number, number, BossIconToken])[] }>;

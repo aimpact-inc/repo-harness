@@ -34,7 +34,7 @@ A review has at most three rounds (round 3 runs only as one same-branch focused 
 3. **Round 3 or stop.** Merge on round 2 (or after a passing round-3 fix check) when only P2/P3 remain. After a round-2 blocking finding, order one focused fix check on the same PR (`Round: 3`, `Reading: fix check`) covering round-2 findings and hunks changed since that seat's last reviewed head:
    - **Confined single-seat round 3:** when one seat failed round 2, every hop's `fix_delta_files` is observed with no I1/I2/I3 path and no `touches:credentials`, rerun only the failing seat and carry the earlier `PASS`.
    - **Zero-carry dual-seat round 3:** on a dual head (`I1/I2/I3`, `touches:credentials`, or both seats failed round 2) with an observed round-2-to-round-3 delta, carry zero earlier `PASS` rows and run both `gatekeeper` and `reviewer` in parallel on the round-3 head.
-   - `review_round_cap` stops round 4. Close/redispatch or narrow the PR if round 3 fails, the delta is unobserved (`fix_delta_files === null`), a non-dual head fails both seats or crosses into I1/I2/I3 without dual eligibility, or `orchestrator` + `advisor` log a joint scope decision.
+   - `review_round_cap` stops round 4. Close/redispatch or narrow the PR if round 3 fails, the delta is unobserved (`fix_delta_files === null`), a non-dual head fails both seats or crosses into I1/I2/I3 without dual eligibility, or `orchestrator` + `gatekeeper` log a joint scope decision.
 
 A P2 or P3 never blocks merge and opens no issue: the round records `PASS` with it, and the coordinator resolves each P2 thread with a `noted` reply (§6). A new P0 or a new P1 on I1/I2 goes to the owner as a notice.
 

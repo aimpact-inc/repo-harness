@@ -139,11 +139,11 @@ describe("SessionStart host envelope", () => {
     if (process.platform !== "win32") chmodSync(join(bin, "hc"), 0o755);
     // The signal path is fixed under /tmp; a repository id per run keeps the runs apart.
     const repository = String(9_200_000_000 + process.pid);
-    const signal = join("/tmp/repo-harness-seats", repository, "advisor", "session.json");
+    const signal = join("/tmp/repo-harness-seats", repository, "orchestrator", "session.json");
     const now = new Date("2026-11-08T09:00:00.000Z");
     const start = (source: string) => getHandlerForRoute(getRoute("SessionStart", "default")!).run({
       event: "SessionStart", repoRoot: f.root, payload: { source, transcript_path: "/x/new.jsonl" }, identity: hookIdentity({ sessionId: "s-1" }),
-      env: { ...process.env, HOME: f.home, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, REPO_HARNESS_SEAT: "advisor", REPO_HARNESS_SEAT_REPOSITORY: repository, REPO_HARNESS_SEAT_MODEL: "fable", REPO_HARNESS_SEAT_EFFORT: "high" }, now,
+      env: { ...process.env, HOME: f.home, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, REPO_HARNESS_SEAT: "orchestrator", REPO_HARNESS_SEAT_REPOSITORY: repository, REPO_HARNESS_SEAT_MODEL: "fable", REPO_HARNESS_SEAT_EFFORT: "high" }, now,
       collector: createStateInputCollector({ repoRoot: f.root, resolveEffectiveState: () => ({ ok: true, state: resolveEffectiveState(f.root) }) }),
     });
     try {
@@ -169,7 +169,7 @@ describe("SessionStart host envelope", () => {
     }
   });
 
-  test.skipIf(process.platform === "win32")("no SessionStart route spawns a process across orchestrator, advisor, or worker seats (#4047)", async () => {
+  test.skipIf(process.platform === "win32")("no SessionStart route spawns a process across orchestrator or worker seats (#4047)", async () => {
     expect(existsSync(HOOK_BUNDLE), "dist/hook-entry.js must be built before this test").toBe(true);
     const sessionStartRoutes = ROUTES.filter(route => route.event === "SessionStart");
     expect(sessionStartRoutes.length).toBeGreaterThan(0);
@@ -193,9 +193,9 @@ describe("SessionStart host envelope", () => {
         ["source-claude-orch", HOOK_ENTRY, "claude", "orchestrator", "startup"],
         ["bundle-claude-orch", HOOK_BUNDLE, "claude", "orchestrator", "resume"],
         ["source-codex-orch", HOOK_ENTRY, "codex", "orchestrator", "startup"],
-        ["source-pi-adv", HOOK_ENTRY, "pi", "advisor", "resume"],
-        ["source-agy-adv", HOOK_ENTRY, "antigravity", "advisor", "startup"],
-        ["bundle-agy-adv", HOOK_BUNDLE, "antigravity", "advisor", "resume"],
+        ["source-pi-orch", HOOK_ENTRY, "pi", "orchestrator", "resume"],
+        ["source-agy-orch", HOOK_ENTRY, "antigravity", "orchestrator", "startup"],
+        ["bundle-agy-orch", HOOK_BUNDLE, "antigravity", "orchestrator", "resume"],
         ["source-claude-worker", HOOK_ENTRY, "claude", "worker", "startup"],
       ] as const) {
         const isAgy = host === "antigravity";
@@ -236,7 +236,7 @@ describe("SessionStart host envelope", () => {
       try {
         for (const route of sessionStartRoutes) {
           for (const host of route.hosts ?? (["claude", "codex", "pi", "antigravity"] as const)) {
-            for (const seat of ["orchestrator", "advisor", "worker"] as const) {
+            for (const seat of ["orchestrator", "worker"] as const) {
               for (const source of ["startup", "resume"] as const) {
                 const res = getHandlerForRoute(route).run({
                   event: "SessionStart",
@@ -490,7 +490,7 @@ describe("orchestrator card", () => {
     try {
       const others: NodeJS.ProcessEnv[] = [
         {}, { REPO_HARNESS_SEAT_REPOSITORY: repository },
-        ...["advisor", "worker", "council", "gatekeeper", "reviewer"].map(seat => ({ ...label, REPO_HARNESS_SEAT: seat })),
+        ...["worker", "council", "gatekeeper", "reviewer"].map(seat => ({ ...label, REPO_HARNESS_SEAT: seat })),
         ...[undefined, "", "0", "abc"].map(id => ({ ...label, REPO_HARNESS_SEAT_REPOSITORY: id })),
       ];
       for (const host of HOSTS) {

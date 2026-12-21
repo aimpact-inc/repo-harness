@@ -34,7 +34,6 @@ import { DocsReader } from '../../src/effects/operator/docs-reader';
 import type { DocsRepositoryCache } from '../../src/effects/operator/docs-collector';
 import type { DocsTreeV1 } from '../../src/core/operator/docs';
 import { decodeBoard } from '../../src/core/board/board-snapshot/board';
-import { BoardReadError, readRepositoryAdvisorTranscript, sendRepositoryAdvisor, type BoardReadInput } from '../../src/effects/operator/board-read';
 import { spawnBoardWorker, type BoardDocumentCache, type BoardObserverReads, type BoardParentsCache } from '../../src/effects/operator/board-observer';
 import type { BoardWorkerRequest } from '../../src/effects/operator/board-observer-worker';
 import board1474 from '../fixtures/board/board-1474.json';
@@ -52,8 +51,6 @@ import { RENDER_LIBRARY_VERSION } from '../../src/effects/operator/diagram-rende
 import { diagram as diagramCommand, parseOperatorServeOptions } from '../../src/cli/commands/operator-actions';
 import { decodeArchitectureMapRefusal, projectArchitectureMap, type ArchitectureMapV1, type ArchitecturePullRequestsSource } from '../../src/core/operator/architecture-map';
 import { startArchitectureMapCollector, type ArchitectureMapRepositoryCache } from '../../src/effects/operator/architecture-map-collector';
-import { OPERATOR_RECONCILE_ACTION, operatorWriteBinding, runOperatorWrite } from '../../src/effects/operator/write-run';
-import { advisorBossCommandWriteRoute } from '../../src/effects/operator/advisor-seat-route';
 import { fakeHc } from '../helpers/fake-hc';
 import { createServer as createSocketServer, type Socket } from 'node:net';
 import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
@@ -284,10 +281,10 @@ describe('operator serve command and HTTP boundary', () => {
     }
   });
 
-  test('declares 48 routes with 15 writes, including the environment chat send, abort and view', () => {
-    expect(OPERATOR_ROUTES).toHaveLength(48);
+  test('declares 45 routes with 13 writes, including the environment chat send, abort and view', () => {
+    expect(OPERATOR_ROUTES).toHaveLength(45);
     expect(OPERATOR_ROUTES.some(route => route.id === 'tests')).toBe(false);
-    expect(OPERATOR_ROUTES.filter(route => route.write)).toHaveLength(15);
+    expect(OPERATOR_ROUTES.filter(route => route.write)).toHaveLength(13);
     expect(OPERATOR_ROUTES.filter(route => route.id.startsWith('environment_chat')).map(route => [route.id, route.method, route.write])).toEqual([
       ['environment_chat_messages', 'POST', true],
       ['environment_chat_abort', 'POST', true],
@@ -733,238 +730,8 @@ describe('operator serve command and HTTP boundary', () => {
     }
   }, 60_000);
 
-  test('advisor seat routes: the client names only repository and parent; each send is audited; refusals keep their codes; the board read cap is shared', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'repo-harness-advisor-home-'));
-    const ui = join(home, 'ui');
-    mkdirSync(ui);
-    writeFileSync(join(ui, 'index.html'), '<!doctype html><main>operator</main>');
-    const sent = { protocol: 1, kind: 'repo-harness.advisor-seat-send', github_repository_id: 1186405141, parent: 1503, terminal: 't9', started: true, turn: 2 };
-    const transcript = { protocol: 1, kind: 'repo-harness.advisor-seat-transcript', github_repository_id: 1186405141, parent: 1503, terminal: 't9',
-      status: 'idle', status_kind: null, turn: 2, complete: true, why: null, lines: ['ok', 'Authorization: Bearer [REDACTED]'] };
-    let send: () => Promise<unknown> = async () => sent;
-    let read: () => Promise<unknown> = async () => transcript;
-    const sends: (BoardReadInput & { text: string })[] = [];
-    const reads: BoardReadInput[] = [];
-    const server = await startOperatorServer({ port: 0, max_concurrency: 1, env: { REPO_HARNESS_HOME: home },
-      send_advisor: input => { sends.push(input); return send(); }, read_advisor_transcript: input => { reads.push(input); return read(); } });
-    let next = 0;
-    const post = (body: Record<string, unknown>, route = 'messages') => fetch(`${server.url}/api/v1/seats/advisor/${route}`, { method: 'POST',
-      body: JSON.stringify({ request_id: `123e4567-e89b-42d3-a456-${String(next++).padStart(12, '0')}`, ...body }),
-      headers: { 'Content-Type': 'application/json', 'X-Repo-Harness-Write-Token': server.write_token } });
-    const get = (query: string) => fetch(`${server.url}/api/v1/seats/advisor/transcript${query}`);
-    const answer = async (response: Response) => [response.status, ((await response.json()) as { error?: { code: string } }).error?.code ?? 'ok'];
-    const audit = () => readFileSync(join(home, 'operator/audit.jsonl'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
-    const message = { repository_id: 'repo-a', parent: 1503, text: 'status?' };
-    try {
-      expect(await answer(await post(message))).toEqual([200, 'ok']);
-      expect(sends[0]).toMatchObject({ repository_id: 'repo-a', parent: 1503, text: 'status?', env: { GH_PROMPT_DISABLED: '1' } });
-      // The audit names the repository in the target and the parent and the resolved terminal in the result; the text stays out of it.
-      expect(audit().map(record => record.phase === 'intent' ? [record.operation, record.target] : [record.status, record.body])).toEqual([
-        ['advisor_seat_message', 'advisor_seat:repo-a'], [200, sent]]);
-      expect(readFileSync(join(home, 'operator/audit.jsonl'), 'utf8')).not.toContain('status?');
-      // Text limits, a terminal address in the request and a non-number parent are refused before a child runs.
-      for (const body of [{ ...message, text: '' }, { ...message, text: 'a'.repeat(4001) }, { ...message, text: 'a\tb' }, { ...message, terminal: 't9' },
-        { ...message, parent: '1503' }, { repository_id: 'repo-a', parent: 1503 }]) {
-        expect(await answer(await post(body))).toEqual([400, 'invalid_body']);
-      }
-      expect(sends).toHaveLength(1);
-      // Every failed send is a recorded result that names its seat. Only a failure before `hc send` keeps its code; an unconfirmed
-      // send, a timeout, a crash or an invalid report may follow a send, so it answers reconcile_required with no new request_id.
-      const report = (code: string, terminal: string | null, parent = 1503) => ({ protocol: 1, kind: 'repo-harness.advisor-seat-send-failure', github_repository_id: 1186405141, parent, terminal, code });
-      const before = audit().length;
-      for (const [failure, child, status, answered, terminal, delivery] of [
-        ['advisor_seat_absent', report('advisor_seat_absent', null), 409, 'advisor_seat_absent', null, 'not_sent'],
-        ['advisor_seat_ambiguous', report('advisor_seat_ambiguous', null), 409, 'advisor_seat_ambiguous', null, 'not_sent'],
-        ['repository_read_only', undefined, 403, 'repository_read_only', null, 'not_sent'],
-        ['advisor_send_unconfirmed', report('advisor_send_unconfirmed', 't9'), 409, 'reconcile_required', 't9', 'unknown'],
-        ['advisor_send_unconfirmed', report('advisor_send_unconfirmed', 't9', 1504), 409, 'reconcile_required', null, 'unknown'],
-        ['advisor_timeout', undefined, 409, 'reconcile_required', null, 'unknown'],
-        ['advisor_unavailable', undefined, 409, 'reconcile_required', null, 'unknown'],
-      ] as const) {
-        send = async () => { throw new BoardReadError(failure, child); };
-        const response = await post(message);
-        const body = await response.json() as { error: { code: string; next_action: string } };
-        expect([response.status, body.error.code]).toEqual([status, answered]);
-        if (delivery === 'unknown') expect(body.error.next_action).toBe(OPERATOR_RECONCILE_ACTION);
-        // A report for another parent is invalid output.
-        const code = child?.parent === 1504 ? 'advisor_invalid' : failure;
-        expect(audit().at(-1)).toMatchObject({ phase: 'result', status, body: { advisor_seat: { repository_id: 'repo-a', parent: 1503, terminal, code, delivery } } });
-      }
-      send = async () => ({ ...sent, parent: 1504 });
-      expect(await answer(await post(message))).toEqual([409, 'reconcile_required']);
-      expect(audit().at(-1).body.advisor_seat).toEqual({ repository_id: 'repo-a', parent: 1503, terminal: 't9', code: 'advisor_invalid', delivery: 'unknown' });
-      expect(audit().slice(before).filter(record => record.phase === 'intent').every(record => record.target === 'advisor_seat:repo-a')).toBe(true);
-      expect(readFileSync(join(home, 'operator/audit.jsonl'), 'utf8')).not.toContain('status?');
 
-      for (const query of ['', '?repository_id=repo-a', '?repository_id=repo-a&parent=0', '?repository_id=repo-a&parent=1503&terminal=t9', '?repository_id=repo-a&parent=1503&parent=1504']) {
-        expect(await answer(await get(query))).toEqual([400, 'invalid_request']);
-      }
-      expect(reads).toHaveLength(0);
-      const ready = await get('?repository_id=repo-a&parent=1503');
-      expect([ready.status, await ready.json()]).toEqual([200, transcript]);
-      expect(reads[0]).toMatchObject({ repository_id: 'repo-a', parent: 1503 });
-      for (const [failure, status] of [['advisor_seat_absent', 409], ['advisor_seat_ambiguous', 409], ['advisor_read_failed', 502], ['advisor_timeout', 504]] as const) {
-        read = async () => { throw new BoardReadError(failure); };
-        expect(await answer(await get('?repository_id=repo-a&parent=1503'))).toEqual([status, failure]);
-      }
-      read = async () => ({ ...transcript, lines: ['API_KEY=hunter2'] });
-      expect(await answer(await get('?repository_id=repo-a&parent=1503'))).toEqual([503, 'advisor_invalid']);
-      expect((await fetch(`${server.url}/api/v1/seats/advisor/transcript?repository_id=repo-a&parent=1503`, { method: 'HEAD' })).status).toBe(405);
 
-      // A boss command (#1757) names only its id: the server reads the seat status, then sends its own text through the same send.
-      send = async () => sent;
-      read = async () => transcript;
-      const boss = { repository_id: 'repo-a', parent: 1503, command: 'rage' };
-      for (const body of [{ ...boss, command: 'boss' }, { ...boss, text: 'status?' }, { ...boss, parent: '1503' }]) {
-        expect(await answer(await post(body, 'boss-commands'))).toEqual([400, 'invalid_body']);
-      }
-      expect(await answer(await post(boss, 'boss-commands'))).toEqual([200, 'ok']);
-      expect([reads.at(-1), sends.at(-1)]).toMatchObject([{ repository_id: 'repo-a', parent: 1503 }, { repository_id: 'repo-a', parent: 1503 }]);
-      expect(sends.at(-1)!.text.startsWith('【大棒】检查 parent #1503 下的执行席和审查席')).toBe(true);
-      expect(audit().filter(record => record.phase === 'intent').at(-1)).toMatchObject({ operation: 'advisor_boss_rage', target: 'advisor_seat:repo-a' });
-      expect(await answer(await post(boss, 'boss-commands'))).toEqual([409, 'boss_cooldown']);
-
-      // A read-back in flight holds the one slot of the shared cap.
-      let hold: () => void = () => {};
-      const started = new Promise<void>((resolve) => { read = () => new Promise((settle) => { hold = () => settle(transcript); resolve(); }); });
-      const held = get('?repository_id=repo-a&parent=1503');
-      await started;
-      expect(await answer(await post(message))).toEqual([503, 'advisor_busy']);
-      expect(await answer(await post({ ...boss, command: 'mine' }, 'boss-commands'))).toEqual([503, 'advisor_busy']);
-      expect(await answer(await get('?repository_id=repo-a&parent=1503'))).toEqual([503, 'advisor_busy']);
-      hold();
-      expect((await held).status).toBe(200);
-    } finally {
-      await server.close();
-      rmSync(home, { recursive: true, force: true });
-    }
-  });
-
-  test('boss commands: the cooldown of a command and parent comes from the audit log; a running turn and every failure before the send prove nothing was sent', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'repo-harness-boss-home-'));
-    const env = { REPO_HARNESS_HOME: home };
-    const sent = (parent: number) => ({ protocol: 1, kind: 'repo-harness.advisor-seat-send', github_repository_id: 1186405141, parent, terminal: 't9', started: true, turn: 2 });
-    const transcript = (parent: number, status: string | null) => ({ protocol: 1, kind: 'repo-harness.advisor-seat-transcript', github_repository_id: 1186405141, parent,
-      terminal: 't9', status, status_kind: null, turn: 2, complete: true, why: null, lines: [] });
-    let read: (input: BoardReadInput) => Promise<unknown> = async input => transcript(input.parent, 'idle');
-    let send: (input: BoardReadInput & { text: string }) => Promise<unknown> = async input => sent(input.parent);
-    let calls: string[] = [];
-    let clock = 0;
-    const route = advisorBossCommandWriteRoute({ admit: run => run(new AbortController().signal), env, audit_env: env, now: () => clock,
-      read: (input) => { calls.push(`read ${input.parent}`); return read(input); },
-      send: (input) => { calls.push(`send ${input.parent} ${input.text.slice(0, 4)}`); return send(input); } });
-    let next = 0;
-    const boss = async (command: string, parent: number) => {
-      calls = [];
-      const { status, body } = await runOperatorWrite(`123e4567-e89b-42d3-a456-${String(next++).padStart(12, '0')}`, route.decode({ repository_id: 'repo-a', parent, command }, []), env);
-      const { error, retry_after_seconds } = body as { error?: { code: string }; retry_after_seconds?: number };
-      return [status, error?.code ?? 'ok', retry_after_seconds ?? null, calls];
-    };
-    const auditPath = join(home, 'operator/audit.jsonl');
-    const audit = () => readFileSync(auditPath, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
-    const lastSentAt = () => Date.parse(audit().filter(record => record.phase === 'intent').at(-1).recorded_at);
-    try {
-      expect(await boss('rage', 1503)).toEqual([200, 'ok', null, ['read 1503', 'send 1503 【大棒】']]);
-      expect(audit().map(record => record.phase === 'intent' ? record.operation : record.status)).toEqual(['advisor_boss_rage', 200]);
-      const rage = lastSentAt();
-      // The cooldown is per command and per parent, and ends after exactly its seconds.
-      const steps: readonly (readonly [number, string, number, readonly unknown[]])[] = [
-        [rage + 1_000, 'rage', 1503, [409, 'boss_cooldown', 1_799, []]],
-        [rage + 1_799_001, 'rage', 1503, [409, 'boss_cooldown', 1, []]],
-        [rage + 1_000, 'rage', 1504, [200, 'ok', null, ['read 1504', 'send 1504 【大棒】']]],
-        [rage + 1_000, 'carrot', 1503, [200, 'ok', null, ['read 1503', 'send 1503 【萝卜】']]],
-        [rage + 1_800_000, 'rage', 1503, [200, 'ok', null, ['read 1503', 'send 1503 【大棒】']]],
-      ];
-      for (const [at, command, parent, answer] of steps) {
-        clock = at;
-        expect([command, parent, await boss(command, parent)] as unknown[]).toEqual([command, parent, answer]);
-      }
-      expect(audit().find(record => record.status === 409)).toMatchObject({ phase: 'result', status: 409, body: { advisor_seat: { repository_id: 'repo-a', parent: 1503, terminal: null, code: 'boss_cooldown', delivery: 'not_sent' } } });
-
-      // Only a finished turn takes a boss command. A running or unknown turn is refused before the send and starts no cooldown.
-      const idle: typeof read = async input => transcript(input.parent, 'idle');
-      for (const [row, [status, code]] of ([['idle', 'ok'], ['done', 'ok'], ['working', 'advisor_turn_running'], ['blocked', 'advisor_turn_running'],
-        [null, 'advisor_turn_unknown'], ['thinking', 'advisor_turn_unknown']] as const).entries()) {
-        const parent = 1600 + row;
-        const sent = [`read ${parent}`, `send ${parent} 【排雷】`];
-        read = async input => transcript(input.parent, status);
-        expect([status, await boss('mine', parent)]).toEqual([status, code === 'ok' ? [200, 'ok', null, sent] : [409, code, null, [`read ${parent}`]]]);
-        if (code === 'ok') continue;
-        expect(audit().at(-1).body.advisor_seat).toEqual({ repository_id: 'repo-a', parent, terminal: 't9', code, delivery: 'not_sent' });
-        read = idle;
-        expect([status, await boss('mine', parent)]).toEqual([status, [200, 'ok', null, sent]]);
-      }
-      // Every failure of the read-back comes before the send, so it keeps its own code and does not start the cooldown.
-      for (const [failure, status] of [['advisor_seat_absent', 409], ['advisor_read_failed', 502], ['advisor_timeout', 504], ['advisor_unavailable', 503]] as const) {
-        read = async () => { throw new BoardReadError(failure); };
-        expect(await boss('mine', 1503)).toEqual([status, failure, null, ['read 1503']]);
-        expect(audit().at(-1).body.advisor_seat).toMatchObject({ code: failure, delivery: 'not_sent' });
-      }
-      read = async () => transcript(1504, 'idle');
-      expect(await boss('mine', 1503)).toEqual([503, 'advisor_invalid', null, ['read 1503']]);
-      read = async input => transcript(input.parent, 'idle');
-      expect(await boss('mine', 1503)).toEqual([200, 'ok', null, ['read 1503', 'send 1503 【排雷】']]);
-
-      // A send that may have run starts the cooldown, as does an intent left without a result.
-      send = async () => { throw new BoardReadError('advisor_timeout'); };
-      expect(await boss('valve', 1503)).toEqual([409, 'reconcile_required', null, ['read 1503', 'send 1503 【收放】']]);
-      clock = lastSentAt() + 1_000;
-      expect(await boss('valve', 1503)).toEqual([409, 'boss_cooldown', 3_599, []]);
-      const intent = (parent: number, recordedAt: string) => `${JSON.stringify({ protocol: 1, phase: 'intent', recorded_at: recordedAt,
-        request_id: `923e4567-e89b-42d3-a456-${String(parent).padStart(12, '0')}`, operation: 'advisor_boss_rage', target: 'advisor_seat:repo-a',
-        binding_sha256: operatorWriteBinding('advisor_boss_rage', 'advisor_seat:repo-a', { repository_id: 'repo-a', parent, command: 'rage' }) })}\n`;
-      writeFileSync(auditPath, intent(1507, new Date(clock).toISOString()) + intent(1508, 'not a time'), { flag: 'a' });
-      expect(await boss('rage', 1507)).toEqual([409, 'boss_cooldown', 1_800, []]);
-      // A send time that does not parse cannot prove the cooldown.
-      expect(await boss('rage', 1508)).toEqual([503, 'audit_unavailable', null, []]);
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
-  });
-
-  test('advisor seat CLI child: the registered root, gh for the numeric id, a fake hc on an explicit PATH; read_only refuses a send', async () => {
-    const repository = mkdtempSync(join(tmpdir(), 'repo-harness-advisor-'));
-    const scratch = mkdtempSync(join(tmpdir(), 'repo-harness-advisor-bin-'));
-    expect(spawnSync('git', ['init', '-q'], { cwd: repository }).status).toBe(0);
-    const gh = join(scratch, 'gh');
-    writeFileSync(gh, '#!/bin/sh\n[ "$*" = "api --hostname github.com repos/{owner}/{repo}" ] && echo \'{"id":1186405141}\' && exit 0\nexit 1\n');
-    // The advisor seat carries no parent label: one advisor serves the repository (#1780).
-    const labels = '{"repo-harness.seat":"advisor","repo-harness.repository":"1186405141"}';
-    const secret = `ghp_${'a'.repeat(36)}`;
-    writeFileSync(join(scratch, 'hc'), [
-      '#!/bin/sh', `printf '%s\\n' "$*" >> ${JSON.stringify(join(scratch, 'hc.log'))}`, 'case "$1" in',
-      `  ls) echo '{"terminals":[{"address":"t9","state":"live"}]}' ;;`,
-      `  connect) echo '{"jsonrpc":"2.0","id":1,"result":{"hidden_finished":0,"machines":[],"terminals":[{"address":"t9","state":"live","turn":4,"status":{"state":"idle"},"labels":${labels}}]}}' ;;`,
-      `  get) echo '{"address":"t9","state":"live","turn":4,"status":{"state":"idle"},"labels":${labels}}' ;;`,
-      `  send) [ -f ${JSON.stringify(join(scratch, 'send-fails'))} ] && { printf '%s' '{"error":{"kind":"blocked","message":"blocked"}}' >&2; exit 9; }; echo '{"started":true,"turn":5}' ;;`,
-      `  read) echo '{"text":"done\\\\ntoken ${secret}","complete":true}' ;;`,
-      '  *) exit 2 ;;', 'esac', ''].join('\n'));
-    chmodSync(gh, 0o755);
-    chmodSync(join(scratch, 'hc'), 0o755);
-    const writable = registryHome([{ path: repository, accessMode: 'read_write' }]);
-    const readOnly = registryHome([{ path: repository, accessMode: 'read_only' }]);
-    const env = (registry: typeof writable) => ({ PATH: `${scratch}:/usr/bin:/bin`, HOME: registry.home, ...registry.env, REPO_HARNESS_GH_BIN: gh });
-    const signal = new AbortController().signal;
-    try {
-      const text = 'line 1\nline 2';
-      expect(await sendRepositoryAdvisor({ repository_id: writable.ids[0]!, parent: 1503, text, env: env(writable), signal }))
-        .toEqual({ protocol: 1, kind: 'repo-harness.advisor-seat-send', github_repository_id: 1186405141, parent: 1503, terminal: 't9', started: true, turn: 5 });
-      expect(await readRepositoryAdvisorTranscript({ repository_id: readOnly.ids[0]!, parent: 1503, env: env(readOnly), signal })).toMatchObject({
-        terminal: 't9', status: 'idle', turn: 4, complete: true, why: null, lines: ['done', 'token ghp_[REDACTED]'] });
-      await expect(sendRepositoryAdvisor({ repository_id: readOnly.ids[0]!, parent: 1503, text, env: env(readOnly), signal })).rejects.toMatchObject({ code: 'repository_read_only' });
-      // A failed send keeps the CLI's report of the resolved terminal for the audit.
-      writeFileSync(join(scratch, 'send-fails'), '');
-      await expect(sendRepositoryAdvisor({ repository_id: writable.ids[0]!, parent: 1503, text: 'again', env: env(writable), signal })).rejects.toMatchObject({
-        code: 'advisor_send_unconfirmed', failure: { protocol: 1, kind: 'repo-harness.advisor-seat-send-failure', github_repository_id: 1186405141, parent: 1503, terminal: 't9', code: 'advisor_send_unconfirmed' } });
-      const log = readFileSync(join(scratch, 'hc.log'), 'utf8').split('\n');
-      expect(log.filter(line => line !== '' && !line.startsWith('get '))).toEqual([
-        'ls --json --label repo-harness.repository=1186405141', 'connect', `send --json -- t9 line 1`, 'line 2',
-        'ls --json --label repo-harness.repository=1186405141', 'connect', 'read --json --lines 200 -- t9',
-        'ls --json --label repo-harness.repository=1186405141', 'connect', 'send --json -- t9 again']);
-    } finally {
-      for (const path of [repository, scratch, writable.home, readOnly.home]) rmSync(path, { recursive: true, force: true });
-    }
-  }, 60_000);
 
   test('serves the docs tree from the cache and a file from the resident reader, with typed refusals', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-operator-docs-')));

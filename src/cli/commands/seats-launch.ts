@@ -277,21 +277,17 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     } catch {
       gitCommonDir = null;
     }
-    const needsWritableGitCommonDir = editScope === 'workspace' || id === 'orchestrator' || id === 'advisor';
+    const needsWritableGitCommonDir = editScope === 'workspace' || id === 'orchestrator';
     const posixTmp = canonicalPosixTmp();
     const explicitWorktreeRoot = env.REPO_HARNESS_WORKTREE_ROOT && env.REPO_HARNESS_WORKTREE_ROOT.length > 0
       ? env.REPO_HARNESS_WORKTREE_ROOT
       : null;
     const managedWorktreeRoot = explicitWorktreeRoot ?? posixTmp;
-    const advisorTriageDir = id === 'advisor' && posixTmp !== null && posixTmp !== canonicalTmp
-      ? join(posixTmp, 'rh-triage')
-      : null;
     const seatExtraWritableDirs: string[] = [
       ...repoHarnessSandboxWritableDirs(rhHomeDir),
       ...discoverOptionalHostWritableDirs(host, canonicalHome, platform),
       ...(needsWritableGitCommonDir && gitCommonDir !== null ? [gitCommonDir] : []),
       ...(id === 'orchestrator' && managedWorktreeRoot !== null ? [managedWorktreeRoot] : []),
-      ...(advisorTriageDir === null ? [] : [advisorTriageDir]),
       ...(extraWritableDirs ?? []),
     ];
     const hostConfigDir = resolveHostConfigDirOverride(host, canonicalHome, nativeEnv);

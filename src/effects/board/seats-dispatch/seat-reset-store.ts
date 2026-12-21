@@ -2,7 +2,6 @@ import { sha256Hex } from '../../../core/evidence/sha256';
 import { randomUUID } from 'node:crypto';
 import { closeSync, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'fs';
 import { dirname, join, relative } from 'path';
-import { isAdvisorResetActive } from '../../../core/board/seats-dispatch/advisor-turn-state';
 import {
   SEAT_RESET_REQUEST_TTL_MS, isSeatResetAction, isSeatResetRequestExpired, isSeatSessionSource, missingHandoffSections, seatHandoffPath,
   seatResetAckPath, seatResetClaimPath, seatResetIdentity, seatResetLogPath, seatResetRequestPath,
@@ -38,7 +37,7 @@ export interface SeatResetRequestRecord {
 }
 
 /**
- * The Stop hook records when it asked for the reset and for which transcript; the reset command
+ * The Stop hook records when it asked for the reset and for which transcript; the reset
  * refuses a handoff older than this and carries out the recorded reset without a second measurement.
  */
 export function writeSeatResetRequest(identity: SeatResetIdentity, now: Date, request: SeatResetRequestRecord): void {
@@ -68,7 +67,7 @@ export function writeSeatHandoff(identity: SeatResetIdentity, markdown: Buffer):
   } finally {
     rmSync(temporaryDirectory, { recursive: true, force: true });
   }
-  return `RESET-REQUEST ${path} ${sha256Hex(markdown)}`;
+  return sha256Hex(markdown);
 }
 
 function isSafeSeatResetDirectory(directory: string): boolean {
@@ -94,10 +93,6 @@ function seatResetEvents(identity: SeatResetIdentity, requestedAt: string): Reco
   return lines.map(parseJsonObject).filter((entry): entry is Record<string, unknown> => entry?.requested_at === requestedAt);
 }
 
-export function seatResetEventCount(identity: SeatResetIdentity, requestedAt: string, kind: string): number {
-  return seatResetEvents(identity, requestedAt).filter(entry => entry.kind === kind).length;
-}
-
 /** The single Supervisor serializes checks per repository. The log keeps the hold across daemon restarts. */
 export function recordOrchestratorRestartHold(identity: SeatResetIdentity, requestedAt: string, sessionId: string, turn: number): void {
   const path = seatResetLogPath(identity);
@@ -114,7 +109,7 @@ export function recordOrchestratorRestartHold(identity: SeatResetIdentity, reque
   }));
 }
 
-type SeatResetRequestState = { readonly state: 'open' } | { readonly state: 'released' }
+type SeatResetRequestState = { readonly state: 'open' }
   | { readonly state: 'closed'; readonly reason: 'request_changed' | 'session_started' | 'finished' };
 
 /** Classify the current request for a transcript or check that a specific request can still be acted on. */
@@ -126,15 +121,14 @@ export function seatResetRequestState(identity: SeatResetIdentity, expected: str
   if (!matches) return { state: 'closed', reason: 'request_changed' };
   const events = seatResetEvents(identity, request.requestedAt);
   if (events.some(entry => entry.kind === 'reset')) return { state: 'closed', reason: 'finished' };
-  const released = events.some(entry => entry.kind === 'no_reset');
   const started = readSeatResetSessionStarted(identity, request.requestedAt);
   if (
     (session !== null && Date.parse(session.startedAt) > Date.parse(request.requestedAt))
     || (started !== null && Date.parse(started.started_at) >= Date.parse(request.requestedAt))
   ) {
-    return { state: 'closed', reason: released ? 'finished' : 'session_started' };
+    return { state: 'closed', reason: 'session_started' };
   }
-  return { state: released ? 'released' : 'open' };
+  return { state: 'open' };
 }
 
 /** A new segment signals a reset seat. Codex uses the same private record only to check the cosign actor. */
@@ -193,7 +187,7 @@ export interface SeatRequest {
 }
 
 /**
- * The one boundary validator of request.json for the Stop hook and `seats reset`. It returns a typed request only for
+ * The one boundary validator of request.json for the Stop hook and the Supervisor. It returns a typed request only for
  * an object with a valid time and `action: "reset"`; for any other content (including an older `action: "compact"`) it
  * returns null and never throws, so both readers take their invalid-request path.
  */
@@ -234,31 +228,7 @@ export function hasLiveSeatResetClaimLock(identity: SeatResetIdentity, requested
   }
 }
 
-/**
- * True when the seat has an active blocking reset request (#3794, #3814).
- * Honors an open request while a live `claim-<ts>.active` lock is held unless its transcript no longer matches
- * `session.json`; ignores unclaimed requests below `seatResetTranscriptBytes(host)`, without a transcript
- * path, with a mismatched `session.json` transcript, or older than `SEAT_RESET_UNCLAIMED_TTL_MS` (20 minutes).
- */
-export function isSeatResetActive(identity: SeatResetIdentity, nowMs: number = Date.now()): boolean {
-  const request = readRequest(identity);
-  if (request === null) return false;
-  const session = readSeatSession(identity);
-  const { state } = seatResetRequestState(identity, request, session);
-  if (state !== 'open') return false;
-  return isAdvisorResetActive({
-    requestState: state,
-    host: request.host,
-    requestedAtMs: Date.parse(request.requestedAt),
-    transcriptBytes: request.transcriptBytes,
-    requestTranscriptPath: request.transcriptPath,
-    sessionTranscriptPath: session?.transcriptPath ?? null,
-    hasLiveClaimLock: hasLiveSeatResetClaimLock(identity, request.requestedAt),
-    nowMs,
-  });
-}
-
-/** The first failed check of the handoff of a `RESET-REQUEST`, or null when it passes. */
+/** The first failed check of the handoff of a request, or null when it passes. */
 export function handoffProblem(path: string, sha256: string, request: SeatRequest): { readonly code: HandoffCode; readonly message: string } | null {
   if (!existsSync(path)) return { code: 'handoff_missing', message: `${path} does not exist.` };
   if (statSync(path).mtimeMs <= Date.parse(request.requestedAt)) return { code: 'handoff_stale', message: `${path} is older than the reset request of ${request.requestedAt}.` };
@@ -292,7 +262,7 @@ export interface SeatResetSessionStartedRecord {
 }
 
 /**
- * Record the destination seat's SessionStart signal for an open, unexpired reset request so `seats reset`
+ * Record the destination seat's SessionStart signal for an open, unexpired reset request so the Supervisor
  * and `seats ack-reset` can verify the new session segment without reading or polling any transcript file.
  */
 export function recordSeatResetSessionStarted(
@@ -310,7 +280,7 @@ export function recordSeatResetSessionStarted(
   const requestAtMs = Date.parse(request.requestedAt);
   if (isSeatResetRequestExpired(requestAtMs, now.getTime())) return false;
   const events = seatResetEvents(identity, request.requestedAt);
-  if (events.some(entry => entry.kind === 'reset' || entry.kind === 'no_reset')) return false;
+  if (events.some(entry => entry.kind === 'reset')) return false;
   if (existsSync(seatResetAckPath(identity, request.requestedAt))) return false;
   const startedPath = seatResetSessionStartedPath(identity, request.requestedAt);
   const directory = dirname(startedPath);
@@ -411,7 +381,6 @@ export type SeatResetAckCode =
   | 'request_unknown'
   | 'request_expired'
   | 'request_closed'
-  | 'request_released'
   | 'request_already_acked'
   | 'seat_session_unknown'
   | 'seat_session_mismatch'
@@ -450,7 +419,7 @@ export function ackSeatReset(
   if (identity === null) {
     throw new SeatResetAckError(
       'seat_identity_missing',
-      'REPO_HARNESS_SEAT and REPO_HARNESS_SEAT_REPOSITORY name no orchestrator or advisor seat: start the seat with rh seats argv <seat> --repository-id <id>.',
+      'REPO_HARNESS_SEAT and REPO_HARNESS_SEAT_REPOSITORY name no orchestrator seat: start the seat with rh seats argv <seat> --repository-id <id>.',
     );
   }
   const requestPath = seatResetRequestPath(identity);
@@ -469,9 +438,6 @@ export function ackSeatReset(
     throw new SeatResetAckError('request_expired', `The reset request of ${request.requestedAt} has expired.`);
   }
   const events = seatResetEvents(identity, request.requestedAt);
-  if (events.some(entry => entry.kind === 'no_reset')) {
-    throw new SeatResetAckError('request_released', `The peer already released the request of ${request.requestedAt} with NO-RESET.`);
-  }
   if (events.some(entry => entry.kind === 'reset')) {
     throw new SeatResetAckError('request_closed', `The reset request of ${request.requestedAt} is already closed.`);
   }

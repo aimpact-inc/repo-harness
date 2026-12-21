@@ -93,7 +93,7 @@ const WAZA_SKILLS = ['think', 'hunt', 'check', 'health', 'mermaid'];
 const PLUGIN_SKILLS: Readonly<Partial<Record<PluginId, readonly (readonly ['codex' | 'claude', string])[]>>> = {
   architecture: [['codex', 'repo-harness-architecture'], ['codex', 'repo-harness-archimap']],
   'cross-review': [['codex', 'repo-harness-cross-review']],
-  'peer-runtime': [['claude', 'repo-harness-herdr-portal'], ['claude', 'repo-harness-orchestrator'], ['claude', 'repo-harness-advisor'], ['claude', 'repo-harness-seat-handoff']],
+  'peer-runtime': [['claude', 'repo-harness-herdr-portal'], ['claude', 'repo-harness-orchestrator'], ['claude', 'repo-harness-seat-handoff']],
   platform: [['codex', 'windows-python-first']],
   product: [['codex', 'repo-harness-product']],
   'strategy-memory': [['codex', 'obsidian-memory']],
@@ -2433,7 +2433,7 @@ describe('install selection', () => {
       }
       return current;
     };
-    for (const path of ['seats council', 'board dispatch', 'board advisor-timer start', 'autopilot status', 'review collect', 'quota', 'herdr notify start', 'worktrees runtime', 'worktrees notify-merged', 'operator serve']) {
+    for (const path of ['seats council', 'board dispatch', 'board attention start', 'autopilot status', 'review collect', 'quota', 'herdr notify start', 'worktrees runtime', 'worktrees notify-merged', 'operator serve']) {
       const command = resolveCommand(path);
       expect(() => assertCommandRunsInEnvironment('cloud', command), path).toThrow(RemoteOnlyCommandError);
       expect(() => assertCommandRunsInEnvironment('local', command), path).not.toThrow();

@@ -13,7 +13,6 @@ import {
 } from "@rh/core/board/seats-dispatch/seat-overrides";
 import { agySeatLimits, buildSeatLaunch, type SeatLimitLevel } from "@rh/core/board/seats-dispatch/seat-launch";
 import {
-  effectiveSeatConfig,
   seatAccountQuotas,
   seatOnCredits,
 } from "@rh/core/board/seats-dispatch/seat-routing";
@@ -105,10 +104,9 @@ import {
   type SeatsSettingsForm,
 } from "./seats-api";
 
-export type FormSeatId = "orchestrator" | "advisor" | "worker";
+export type FormSeatId = "orchestrator" | "worker";
 export const ARGV: Readonly<Record<FormSeatId, string>> = {
   orchestrator: "rh seats argv orchestrator --repository-id <repository-id>",
-  advisor: "rh seats argv advisor --repository-id <repository-id>",
   worker: "rh seats argv worker --repository-id <repository-id> --parent <n> --issue <n>",
 };
 
@@ -219,9 +217,6 @@ export function QuotaWindow(props: {
 function launchOf(seat: BuiltinSeatId, runtime: SeatRuntime): string {
   if (seat === "orchestrator") {
     return `herdr-app do tab.new --name "$(${ARGV.orchestrator} --json | jq -r .tab)" --space "$(rh seats space --cwd <repo> | jq -r .id)" --folder <repo> --argv "$(${ARGV.orchestrator})"`;
-  }
-  if (seat === "advisor") {
-    return `herdr-app do pane.split --direction right --pane <orchestrator-pane> --argv "$(${ARGV.advisor})"`;
   }
   if (isCouncilSeat(seat)) return "rh seats council --issue <n> --members fable,carbon";
   const reviewCommand = "rh board review --parent <n> --pr <n>";
@@ -605,22 +600,6 @@ function SeatCard(props: {
             })),
           ];
 
-          const advisorLaunch = () => {
-            if (props.seat !== "advisor") return null;
-            const qv = props.quota.view();
-            const saved =
-              (props.form.save().kind === "saved" ? props.form.base() : null) ??
-              props.settings.config;
-            return effectiveSeatConfig(
-              props.seat,
-              saved,
-              seatAccountQuotas(
-                qv.kind === "ready" ? qv.report.accounts : [],
-                saved.routing,
-              ),
-            );
-          };
-
           const limits = () => {
             const launchSeat =
               props.seat === "gatekeeper-fallback" ? "gatekeeper" : props.seat;
@@ -722,19 +701,6 @@ function SeatCard(props: {
                   </If>
                 </View>
               </Row>
-
-              <If when={advisorLaunch()}>
-                {(al) => (
-                  <Row class="px-4 py-3 flex-row flex-wrap items-center gap-2">
-                    <Text class="text-xs text-muted-foreground">
-                      {t("seats.field.launchModel")}
-                    </Text>
-                    <Text class="font-mono text-sm font-medium text-strong">
-                      {al().model ?? t("seats.model.hostDefault")}
-                    </Text>
-                  </Row>
-                )}
-              </If>
 
               <If when={draft().runtime === "claude"}>
                 <Row class="px-4 py-3 gap-2">
@@ -1096,7 +1062,7 @@ export interface SeatsSectionProps {
 }
 
 export function SeatsSection(props: SeatsSectionProps) {
-  const selectedSeat = signal<BuiltinSeatId>("advisor");
+  const selectedSeat = signal<BuiltinSeatId>("orchestrator");
   const overrideTarget = signal<BuiltinSeatId | null>(null);
 
   const view = props.form.view;

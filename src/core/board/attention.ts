@@ -2,10 +2,9 @@ import { planIssues, planOrderIssues, planOrderUnits } from './plan-block';
 import { boardMergeDecisions, planSkipReason, prHasCommentHold } from './acceptance-gate/merge';
 import { isLowTierSkipAllowed } from './acceptance-gate/review-rules';
 import type { BoardItemV1, BoardPullRequestV1, BoardSeatProbeV1, BoardTerminalV1, BoardV1 } from './board-contract';
-import { ADVISOR_SEAT } from './seats-dispatch/advisor-seat';
 import { A12_NO_PR_MS, STALLED_WORKING_MS } from './attention-constants';
 import { moduleOf } from './seats-dispatch/cluster';
-import { REVIEW_SEATS, STAGE_SEATS, hcStatusClass, isA22ObservedSeat, isTaskSeat, liveSeats, seatItem, seatPullRequest, type SeatBusyInput } from './seats-dispatch/desk';
+import { REVIEW_SEATS, hcStatusClass, isA22ObservedSeat, isTaskSeat, liveSeats, seatItem, seatPullRequest, type SeatBusyInput } from './seats-dispatch/desk';
 import { branchPullRequests } from './pull-requests';
 import { pathHazardHits, pathHighHits } from './acceptance-gate/hazards';
 import { compareHcVersions } from '../terminal/herdr-pin';
@@ -13,9 +12,10 @@ import { isWorkerSeat } from './seats-settings';
 
 /**
  * Attention rules over one board. Each rule is a pure function of the board
- * and its observation time. A rules route to the orchestrator seat, R rules
- * to the advisor seat. A rule whose input is unavailable is listed as
- * unevaluated with the reason; it never fires on a guess.
+ * and its observation time. Each rule routes to the orchestrator seat, except
+ * A22 of that seat, which routes to the owner. A rule whose input is
+ * unavailable is listed as unevaluated with the reason; it never fires on a
+ * guess.
  */
 export const BOARD_ATTENTION_PROTOCOL = 2 as const;
 export const BOARD_ATTENTION_KIND = 'repo-harness.board-attention' as const;
@@ -44,7 +44,7 @@ export const R4_STALLED_MS = 4 * 60 * MINUTE;
 const RED_CONCLUSIONS = new Set(['failure', 'timed_out', 'startup_failure']);
 
 export type BoardRuleId = 'A1' | 'A3' | 'A4' | 'A5' | 'A6' | 'A7' | 'A8' | 'A9' | 'A10' | 'A11' | 'A12' | 'A13' | 'A14' | 'A15' | 'A16' | 'A17' | 'A18' | 'A19' | 'A20' | 'A21' | 'A22' | 'A23' | 'R1' | 'R2' | 'R3' | 'R4' | 'R5' | 'R7' | 'R8' | 'R9';
-export type BoardAttentionRoute = 'orchestrator' | 'advisor';
+export type BoardAttentionRoute = 'orchestrator' | 'owner';
 /** P0: a seat cannot continue. P1: a worker or an issue waits for the coordinator, or a High change has a lower tier. P2: a pull request or the plan waits. P3: housekeeping. */
 export type BoardPriority = 'P0' | 'P1' | 'P2' | 'P3';
 /** Highest first. A delivery entry and a `board attention` line print the priority of their finding. */
@@ -68,7 +68,7 @@ export interface BoardFindingV1 {
   readonly issues: readonly number[];
   readonly pull_requests: readonly number[];
   readonly terminals: readonly string[];
-  /** The finding's comment URLs, or the quota reset time that identifies an A23 finding. */
+  /** The finding's comment URLs, the quota reset time that identifies an A23 finding, or the turn that identifies an owner A22 finding. */
   readonly comments: readonly string[];
   readonly message: string;
 }
@@ -116,7 +116,7 @@ function find(
   rule: BoardRuleId,
   subject: { issues?: number[]; pull_requests?: number[]; terminals?: string[]; comments?: string[] },
   message: string,
-  route: BoardAttentionRoute = rule.startsWith('A') ? 'orchestrator' : 'advisor',
+  route: BoardAttentionRoute = 'orchestrator',
 ): void {
   context.findings.push(Object.freeze({
     rule,
@@ -404,10 +404,11 @@ function workerA22Completed(board: BoardV1, seat: SeatTerminal, pr: BoardPullReq
     && (completion.branch === pr.head_ref || (seat.pr !== null && completion.branch === null));
 }
 
-function a22Route(seat: string | undefined): BoardAttentionRoute {
-  if (seat === 'orchestrator') return 'advisor';
-  if (seat === ADVISOR_SEAT) return 'orchestrator';
-  return 'orchestrator';
+/** A stalled orchestrator cannot read its own notice, so the owner gets it. The turn makes each stall its own finding. */
+function a22Target(seat: string | undefined, probe: BoardSeatProbeV1): { readonly route: BoardAttentionRoute; readonly comments: string[] } {
+  return seat === 'orchestrator'
+    ? { route: 'owner', comments: [`turn:${probe.turn ?? 'unknown'}@${probe.status_ms ?? 'unreported'}`] }
+    : { route: 'orchestrator', comments: [] };
 }
 
 function probeFingerprintUnchanged(
@@ -471,9 +472,9 @@ function probeChildNote(children: number): string {
   return children === 0 ? 'no child process' : `${children} unchanged child process${children === 1 ? '' : 'es'}`;
 }
 
-function unreportedA22(context: Context, seat: SeatTerminal, probe: BoardSeatProbeV1, elapsed: number, route: BoardAttentionRoute): void {
+function unreportedA22(context: Context, seat: SeatTerminal, probe: BoardSeatProbeV1, elapsed: number): void {
   const { board } = context;
-  const stageSeat = STAGE_SEATS.includes(seat.seat);
+  const stageSeat = seat.seat === 'orchestrator';
   const item = stageSeat ? undefined : board.items.find(entry => entry.number === seat.issue);
   const review = REVIEW_SEATS.has(seat.seat);
   const pr = stageSeat ? undefined : (review ? board.pull_requests.find(entry => entry.number === seat.pr) : workerA22PullRequest(board, seat, item));
@@ -484,7 +485,8 @@ function unreportedA22(context: Context, seat: SeatTerminal, probe: BoardSeatPro
       if (records.status === 'observed' && records.head[role]) return;
     } else if (workerA22Completed(board, seat, pr, item)) return;
   }
-  find(context, 'A22', { issues: seat.issue === null ? [] : [seat.issue], pull_requests: pr === undefined ? [] : [pr.number], terminals: [seat.address] },
+  const { route, comments } = a22Target(seat.seat, probe);
+  find(context, 'A22', { issues: seat.issue === null ? [] : [seat.issue], pull_requests: pr === undefined ? [] : [pr.number], terminals: [seat.address], comments },
     `${seat.seat} ${seat.address} has no reported status, ${probeChildNote(probe.children)}, and the same screen as ${minutes(elapsed)} min ago; read the pane, it may be stalled`,
     route);
 }
@@ -516,12 +518,12 @@ function a22(context: Context): void {
     const elapsed = context.now - prior.first_observed_ms;
     if (elapsed <= STALLED_WORKING_MS) continue;
     const seat = terminal?.seat_status === 'observed' ? terminal : null;
-    const route = a22Route(seat?.seat);
     if (workingSince === null) {
-      if (seat !== null && isA22ObservedSeat(seat.seat)) unreportedA22(context, seat, probe, elapsed, route);
+      if (seat !== null && isA22ObservedSeat(seat.seat)) unreportedA22(context, seat, probe, elapsed);
       continue;
     }
-    find(context, 'A22', { issues: seat?.issue == null ? [] : [seat.issue], pull_requests: seat?.pr == null ? [] : [seat.pr], terminals: [probe.address] },
+    const { route, comments } = a22Target(seat?.seat, probe);
+    find(context, 'A22', { issues: seat?.issue == null ? [] : [seat.issue], pull_requests: seat?.pr == null ? [] : [seat.pr], terminals: [probe.address], comments },
       `${seat?.seat ?? 'seat'} ${probe.address} is working for ${minutes(context.now - workingSince)} min with ${probeChildNote(probe.children)} and an unchanged screen since the read before; read the pane, it may be a stalled stream`,
       route);
   }

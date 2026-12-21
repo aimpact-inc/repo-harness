@@ -1,4 +1,4 @@
-import { computed, effect, reduceMotion, signal, Text, View, type Accessor, type ViewRef } from "nsh";
+import { computed, effect, reduceMotion, signal, Text, View, type Accessor } from "nsh";
 import {
   boardHomeLocation,
   boardLocation,
@@ -7,14 +7,6 @@ import {
   type WorkspaceLocation,
 } from "../../api/location";
 import { ageWords } from "../../api/reads";
-import type { OperatorWriteFailure } from "../../api/write-result";
-import {
-  ADVISOR_BOSS_COMMAND_TABLE,
-  ADVISOR_BOSS_COMMANDS,
-  advisorBossCommandText,
-  type AdvisorBossCommand,
-} from "@rh/core/board/seats-dispatch/advisor-boss-commands";
-import { advisorTurnState } from "@rh/core/board/seats-dispatch/advisor-turn-state";
 import {
   DESK_STATES,
   ISSUE_FLOW_LIVE_WORKER_LIMIT,
@@ -25,16 +17,12 @@ import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY } from "../../theme/fonts";
 import { CommandLine } from "../../components/CommandLine";
 import {
-  Alert,
-  AlertDescription,
-  AlertTitle,
   Badge,
   Button,
   Card,
   CardHeader,
   CardTitle,
   Dialog,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
   Item,
@@ -45,9 +33,8 @@ import {
   type StatusTone,
 } from "../../ui";
 import { OfficeSetupChecklist, officeSetupRows, officeToolingFails, type OfficeSetupReads } from "./OfficeSetupChecklist";
-import { BossIconCanvas, PixelSceneCanvas } from "./PixelSceneCanvas";
+import { PixelSceneCanvas } from "./PixelSceneCanvas";
 import type { BoardRepositoryOption } from "./board-api";
-import { createBossCommands, type BossCommandWriter, type BossCommands, type BossNotice } from "./office-boss";
 import {
   createOfficeOverviewLoader,
   officeCard,
@@ -58,7 +45,6 @@ import {
   type OfficeCard,
   type OfficeDesk,
   type OfficeFeedEvent,
-  type OfficeLead,
   type OfficeRepositoryView,
   type OfficeRoom,
   type OfficeTotals,
@@ -70,14 +56,13 @@ import {
   composeRoom,
   deskOutfit,
   deskVignette,
+  ORCHESTRATOR_OUTFIT,
   queueOutfit,
-  sceneEffect,
-  stageOutfit,
   type ScenePath,
   type SceneRoom,
   type SceneTone,
 } from "./office-scene";
-import { sceneAgent, type BossPose } from "./office-sprites";
+import { sceneAgent } from "./office-sprites";
 
 const OVERVIEW_FRAME_MS = 400;
 const FRAME_MS = 250;
@@ -88,7 +73,6 @@ const stateName = (state: DeskState) => t(`board.office.state.${state}` as Opera
 function useOfficeClock(frameMs: number): {
   readonly frame: Accessor<number>;
   readonly now: Accessor<number>;
-  readonly still: Accessor<boolean>;
 } {
   const tick = signal({ frame: 0, now: Date.now() });
   const still = () => reduceMotion();
@@ -106,14 +90,8 @@ function useOfficeClock(frameMs: number): {
   return {
     frame: () => (still() ? 0 : tick().frame),
     now: () => tick().now,
-    still,
   };
 }
-
-const clockText = (milliseconds: number): string => {
-  const seconds = Math.ceil(milliseconds / 1000);
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-};
 
 function agentName(agent: string | null): string {
   if (agent === null) return t("board.office.agent.unknown");
@@ -258,7 +236,6 @@ function MiniRoom(props: { readonly card: OfficeCard; readonly frame: number }) 
           return composeMiniRoom(
             {
               orchestrator: room.orchestrator === null ? null : sceneAgent(room.orchestrator.agent),
-              advisor: room.advisor === null ? null : sceneAgent(room.advisor.agent),
               plan: room.plan.status === "observed",
               needsYou: observed && board.needs_you > 0,
               desks: room.desks.map((d) => ({ agent: sceneAgent(d.agent), state: d.state })),
@@ -416,7 +393,7 @@ export function BoardOfficeOverview(props: BoardOfficeOverviewProps) {
               height={22}
               displayWidth={32}
               displayHeight={44}
-              paths={() => bossPortrait("calm", frame() % 12 === 0 ? 1 : 0)}
+              paths={() => bossPortrait(frame() % 12 === 0 ? 1 : 0)}
             />
           </Card>
           <View class="gap-1">
@@ -462,16 +439,7 @@ export function BoardOfficeOverview(props: BoardOfficeOverviewProps) {
   );
 }
 
-const BOSS_SPRITE: Readonly<Record<AdvisorBossCommand, BossPose>> = {
-  rage: "stick",
-  carrot: "happy",
-  mine: "inspect",
-  valve: "valve",
-};
-const cooldownMinutes = (cmd: AdvisorBossCommand) =>
-  ADVISOR_BOSS_COMMAND_TABLE[cmd].cooldown_seconds / 60;
-
-/** A label and its value on one row, for the boss confirmation and the detail panel. */
+/** A label and its value on one row of the detail panel. */
 function KeyValueRow(props: { readonly label: string; readonly value: string }) {
   return (
     <View class="flex-row items-baseline justify-between gap-4 py-1">
@@ -479,103 +447,6 @@ function KeyValueRow(props: { readonly label: string; readonly value: string }) 
       <Text class="shrink text-sm text-foreground">{props.value}</Text>
     </View>
   );
-}
-
-function BossConfirmDialog(props: {
-  readonly command: AdvisorBossCommand | null;
-  readonly parent: number | null;
-  readonly frame: number;
-  readonly onCancel: () => void;
-  readonly onConfirm: (cmd: AdvisorBossCommand) => void;
-}) {
-  let cancelButton: ViewRef | undefined;
-  return (
-    <Dialog
-      open={props.command !== null && props.parent !== null}
-      role="alertdialog"
-      showCloseButton={false}
-      initialFocusRef={() => cancelButton}
-      onOpenChange={(open) => {
-        if (!open) props.onCancel();
-      }}
-    >
-      <If when={props.command !== null && props.parent !== null}>
-        {() => {
-          const cmd = () => props.command!;
-          const p = () => props.parent!;
-          const others = () =>
-            ADVISOR_BOSS_COMMANDS.filter((e) => e !== cmd())
-              .map((e) => t(`board.office.boss.${e}`))
-              .join(t("board.office.boss.separator"));
-          const rows = () => [
-            [t("board.office.boss.row.reply"), t(`board.office.boss.${cmd()}.reply`)],
-            [t("board.office.boss.row.not"), t(`board.office.boss.${cmd()}.not`)],
-            [t("board.office.boss.row.cooldown"), t("board.office.boss.cooldown", { minutes: cooldownMinutes(cmd()) })],
-            [t("board.office.boss.row.lock"), t("board.office.boss.lock", { others: others() })],
-            [t("board.office.boss.row.scope"), t("board.office.boss.scope", { parent: p() })],
-          ] as const;
-
-          return (
-            <View testID={`boss-confirm-${cmd()}`} class="gap-4">
-              <DialogHeader class="flex-row items-center gap-3">
-                <PixelSceneCanvas
-                  width={16}
-                  height={22}
-                  displayWidth={42}
-                  displayHeight={58}
-                  paths={() => bossPortrait(BOSS_SPRITE[cmd()], props.frame >> 1)}
-                />
-                <DialogTitle>{t(`board.office.boss.${cmd()}.full`)}</DialogTitle>
-              </DialogHeader>
-              <Text class="font-mono text-sm text-foreground">{advisorBossCommandText(cmd(), p())}</Text>
-              <Card variant="muted" size="xs" class="gap-0">
-                <Each of={rows()} key={([term]) => term}>
-                  {(row) => <KeyValueRow label={row()[0]} value={row()[1]} />}
-                </Each>
-              </Card>
-              <DialogFooter>
-                <Button
-                  testID="boss-confirm-cancel"
-                  size="sm"
-                  variant="outline"
-                  ref={(node) => {
-                    cancelButton = node;
-                  }}
-                  onPress={props.onCancel}
-                >
-                  {t("board.office.boss.cancel")}
-                </Button>
-                <Button testID="boss-confirm-send" size="sm" onPress={() => props.onConfirm(cmd())}>
-                  {t(`board.office.boss.${cmd()}.ok`)}
-                </Button>
-              </DialogFooter>
-            </View>
-          );
-        }}
-      </If>
-    </Dialog>
-  );
-}
-
-function bossNoticeText(
-  notice: Exclude<BossNotice, { readonly state: "reload_required" }>,
-  cooldownLeft: number,
-): string {
-  if (notice.state !== "refused") {
-    return t(`board.office.boss.notice.${notice.state}` as OperatorMessageKey);
-  }
-  const { code, message, next_action: next } = notice.error;
-  if (code === "boss_cooldown") {
-    return t("board.office.boss.notice.boss_cooldown", { left: clockText(cooldownLeft) });
-  }
-  if (
-    code === "advisor_turn_running" ||
-    code === "advisor_turn_unknown" ||
-    code === "repository_read_only"
-  ) {
-    return t(`board.office.boss.notice.${code}` as OperatorMessageKey);
-  }
-  return `${message} ${next}`.trim();
 }
 
 function SeatMeter(props: { readonly room: OfficeRoom; readonly idle: boolean }) {
@@ -624,41 +495,6 @@ function doorState(room: OfficeRoom): string | null {
   return room.merge_policy === null
     ? null
     : t(`board.office.door.${room.merge_policy}.${room.merge_waits > 0 ? "waiting" : "quiet"}`);
-}
-
-function leadPanel(
-  seat: "orchestrator" | "advisor",
-  lead: OfficeLead,
-  room: OfficeRoom,
-  planText: string,
-  command: string,
-  frame: number,
-): PanelView {
-  const seatRows = [
-    [t("board.office.panel.seat"), lead.address] as const,
-    [t("board.office.panel.turn"), lead.status ?? t("board.office.panel.none")] as const,
-    ...(lead.status_msg === null
-      ? []
-      : ([[t("board.office.panel.message"), lead.status_msg] as const] as const)),
-  ];
-  return {
-    eyebrow: seat === "orchestrator" ? "ORCHESTRATOR" : "ADVISOR",
-    title: t(`board.office.lead.${seat}`),
-    sub: agentName(lead.agent),
-    rows:
-      seat === "orchestrator"
-        ? [
-            [t("board.office.panel.role"), "coordinator · integrator"],
-            ...seatRows,
-            [t("board.office.plan"), planText],
-            [t("board.office.panel.limit"), String(room.limit)],
-            [t("board.office.panel.queue"), String(room.queue.length)],
-          ]
-        : [[t("board.office.panel.role"), t("board.office.panel.role.advisor")], ...seatRows],
-    command,
-    portrait: agentPortrait(sceneAgent(lead.agent), stageOutfit(seat), frame),
-    issue: null,
-  };
 }
 
 function panelView(
@@ -771,11 +607,27 @@ function panelView(
       issue: null,
     };
   }
-  if (key === "advisor" && room.advisor !== null) {
-    return leadPanel("advisor", room.advisor, room, planText, board, frame);
-  }
   if (room.orchestrator !== null) {
-    return leadPanel("orchestrator", room.orchestrator, room, planText, board, frame);
+    const lead = room.orchestrator;
+    return {
+      eyebrow: "ORCHESTRATOR",
+      title: t("board.office.lead.orchestrator"),
+      sub: agentName(lead.agent),
+      rows: [
+        [t("board.office.panel.role"), "coordinator · integrator"],
+        [t("board.office.panel.seat"), lead.address],
+        [t("board.office.panel.turn"), lead.status ?? none],
+        ...(lead.status_msg === null
+          ? []
+          : ([[t("board.office.panel.message"), lead.status_msg] as const] as const)),
+        [t("board.office.plan"), planText],
+        [t("board.office.panel.limit"), String(room.limit)],
+        [t("board.office.panel.queue"), String(room.queue.length)],
+      ],
+      command: board,
+      portrait: agentPortrait(sceneAgent(lead.agent), ORCHESTRATOR_OUTFIT, frame),
+      issue: null,
+    };
   }
   return {
     eyebrow: "ORCHESTRATOR",
@@ -819,21 +671,13 @@ export interface BoardOfficeRoomProps {
   readonly onOpen: (next: WorkspaceLocation) => void;
   /** Shows the conversation of this repository. */
   readonly onOpenConversation?: () => void;
-  readonly writeBoss?: BossCommandWriter;
 }
 
 export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
-  const { frame, now, still } = useOfficeClock(FRAME_MS);
-  const boss = createBossCommands(
-    () => props.repositoryId,
-    () => props.parent,
-    props.writeBoss,
-  );
+  const { frame } = useOfficeClock(FRAME_MS);
   const picked = signal<string | null>(null);
   const legendOpen = signal(false);
-  const confirmCmd = signal<AdvisorBossCommand | null>(null);
 
-  const canCommand = () => props.room.advisor !== null && props.parent !== null;
   const lit = () => officeLit(props.room);
   const night = () => !lit();
   const idle = () => !lit() && props.parent === null;
@@ -864,7 +708,6 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
       "door",
       "tray",
       ...(props.room.orchestrator === null ? [] : ["orchestrator"]),
-      ...(props.room.advisor === null ? [] : ["advisor"]),
     ]);
     const p = picked();
     if (p !== null && keys.has(p)) return p;
@@ -880,7 +723,6 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
         lit: lit(),
         orchestrator:
           props.room.orchestrator === null ? null : sceneAgent(props.room.orchestrator.agent),
-        advisor: props.room.advisor === null ? null : sceneAgent(props.room.advisor.agent),
         plan: scenePlan(),
         limit: props.room.limit,
         desks: props.room.desks.map((d) => ({
@@ -897,19 +739,9 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
         })),
         tray: props.room.backlog.length + props.room.holds.length,
         mergeWait: props.room.merge_waits > 0 ? props.room.merge_policy : null,
-        mines: new Map(
-          props.room.desks.flatMap((d) => {
-            const rule = props.room.mines.get(d.address);
-            return rule === undefined ? [] : [[deskKey(d), rule] as const];
-          }),
-        ),
         text: {
           noParent: t("board.office.noParent"),
           orchestrator: t("board.office.lead.orchestrator"),
-          advisor:
-            props.room.advisor === null
-              ? t("board.office.lead.notConnected")
-              : t("board.office.lead.advisor"),
           tray: t("board.office.backlog", {
             count: props.room.backlog.length + props.room.holds.length,
           }),
@@ -917,29 +749,14 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
           seat: (idx) => t("board.office.desk.number", { number: idx + 1 }),
           free: t("board.office.desk.free"),
           roped: t("board.office.desk.roped"),
-          mine: (rule) => t("board.office.boss.mine.tag", { rule }),
-          say: (command) => t(`board.office.boss.${command}.say`),
         },
       },
-      {
-        frame: frame(),
-        night: night(),
-        advisorBusy:
-          props.room.advisor !== null &&
-          advisorTurnState(props.room.advisor.status) === "running",
-        effect: sceneEffect(boss.effect(), now(), still()),
-      },
+      { frame: frame(), night: night() },
     ),
   );
 
   const pick = (key: string) => {
-    picked.set(
-      key === "board"
-        ? props.room.advisor === null
-          ? "orchestrator"
-          : "advisor"
-        : key,
-    );
+    picked.set(key === "board" ? "orchestrator" : key);
   };
 
   const openIssue = (issue: number) => {
@@ -963,10 +780,6 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
       planText(),
       frame(),
     ),
-  );
-
-  const turn = computed(() =>
-    props.room.advisor === null ? "unknown" : advisorTurnState(props.room.advisor.status),
   );
 
   return (
@@ -1008,61 +821,10 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
 
       <View class="flex-row flex-wrap items-center justify-between gap-3">
         <SeatMeter room={props.room} idle={idle()} />
-        <View class="flex-row flex-wrap items-center gap-2">
-          <If when={canCommand()}>
-            {ADVISOR_BOSS_COMMANDS.map((cmd) => {
-              const left = () => Math.max((boss.cooldowns()[cmd] ?? 0) - now(), 0);
-              const locked = () => turn() !== "over" || boss.sending() || left() > 0;
-              const name = () => t(`board.office.boss.${cmd}`);
-              const tStatus = turn();
-              const label = () =>
-                tStatus === "running" || tStatus === "unknown"
-                  ? t(`board.office.boss.turn.${tStatus}` as const, { name: name() })
-                  : left() > 0
-                    ? `${name()} ${clockText(left())}`
-                    : name();
-              return (
-                <Button
-                  testID={`office-boss-${cmd}`}
-                  size="sm"
-                  variant="outline"
-                  disabled={locked()}
-                  onPress={() => confirmCmd.set(cmd)}
-                >
-                  <BossIconCanvas command={cmd} night={night()} />
-                  {label()}
-                </Button>
-              );
-            })}
-          </If>
-          <Button testID="office-legend-open" size="sm" variant="outline" onPress={() => legendOpen.set(true)}>
-            {t("board.office.legend.open")}
-          </Button>
-        </View>
+        <Button testID="office-legend-open" size="sm" variant="outline" onPress={() => legendOpen.set(true)}>
+          {t("board.office.legend.open")}
+        </Button>
       </View>
-
-      <If when={boss.notice()}>
-        {(notice) => (
-          <If
-            when={notice().state === "reload_required"}
-            else={
-              <Alert variant="warning" live>
-                <AlertTitle>
-                  {bossNoticeText(
-                    notice() as Exclude<BossNotice, { readonly state: "reload_required" }>,
-                    Math.max((boss.cooldowns()[notice().command] ?? 0) - now(), 0),
-                  )}
-                </AlertTitle>
-              </Alert>
-            }
-          >
-            <Alert variant="warning" live>
-              <AlertTitle>{t("write.reload.title")}</AlertTitle>
-              <AlertDescription>{t("write.reload.body")}</AlertDescription>
-            </Alert>
-          </If>
-        )}
-      </If>
 
       <View class="flex-row flex-wrap items-start gap-4">
         <View
@@ -1136,22 +898,6 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
                     onPress={() => pick(hit().key)}
                     class="size-full"
                   />
-                </View>
-              )}
-            </Each>
-
-            <Each of={scene().tags} key={(tg) => `${tg.x}:${tg.y}:${tg.tone}`}>
-              {(tg) => (
-                <View
-                  class="pointer-events-none absolute"
-                  style={{
-                    left: tg().x * ROOM_SCALE,
-                    top: tg().y * ROOM_SCALE,
-                  }}
-                >
-                  <Badge variant={tg().tone === "mine" ? "warning" : "outline"} overPicture>
-                    {tg().text}
-                  </Badge>
                 </View>
               )}
             </Each>
@@ -1278,17 +1024,6 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
       <If when={legendOpen()}>
         <LegendDialog open={legendOpen()} onClose={() => legendOpen.set(false)} />
       </If>
-
-      <BossConfirmDialog
-        command={confirmCmd()}
-        parent={props.parent}
-        frame={frame()}
-        onCancel={() => confirmCmd.set(null)}
-        onConfirm={(cmd) => {
-          confirmCmd.set(null);
-          boss.send(cmd);
-        }}
-      />
     </View>
   );
 }

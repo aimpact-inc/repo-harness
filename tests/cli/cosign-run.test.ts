@@ -32,7 +32,7 @@ const scope = 'src/effects/board/closeout.ts';
 const proposal = comment(1, serializeCosignProposal({
   head_sha, kind: 'scope_growth', decision: 'Include closeout.', scope: [scope], evidence: [url(2)],
 }));
-const evidence = comment(2, 'Joint decision (orchestrator + advisor)\nCloseout shares the changed lock path.');
+const evidence = comment(2, 'Joint decision (orchestrator + gatekeeper)\nCloseout shares the changed lock path.');
 const { subject } = resolveCosignProposal({ repository_id, repository, pr, head_sha, decision_url: url(1), writer: () => true,
   page: { truncated: false, comments: decodeIssueComments([proposal, evidence], 'fixture') } });
 const probes: SeatPoolProbe[] = [
@@ -83,7 +83,7 @@ function fixture(gatekeeper: 'codex' | 'pi' = 'codex') {
     verifyCaller: () => ({ repository_id, initiator: actor() }),
     host: {
       seatTerminals: () => ({ status: 'observed', terminals: [] }),
-      hcVersion: unused, closeoutTerminals: unused, advisorSend: unused, seatRead: unused, childProcessCounts: unused, closeTerminal: unused,
+      hcVersion: unused, closeoutTerminals: unused, seatRead: unused, childProcessCounts: unused, closeTerminal: unused,
     },
   };
   const pull = {

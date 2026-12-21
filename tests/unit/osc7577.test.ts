@@ -166,14 +166,14 @@ describe('OSC 7577 effects wrapper', () => {
     const errHarness = makeStdout(true);
     let errClock = 1700000400;
     await expect(withOsc7577WatchLifecycle(
-      { argv: ['bun', 'cli.ts', 'board', 'advisor-timer', '--watch'], cwd: '/repo', env: { HC_TERMINAL_ID: 't10', OSC7577_TOKEN: 'err-tok' }, stdout: errHarness.stdout, pid: 91, nowSec: () => errClock },
+      { argv: ['bun', 'cli.ts', 'board', 'supervisor'], cwd: '/repo', env: { HC_TERMINAL_ID: 't10', OSC7577_TOKEN: 'err-tok' }, stdout: errHarness.stdout, pid: 91, nowSec: () => errClock },
       async () => {
         errClock = 1700000405;
         throw new Error('fatal_watch_error');
       },
     )).rejects.toThrow('fatal_watch_error');
     expect(errHarness.writes).toEqual([
-      encodeOsc7577Register({ pid: 91, time: 1700000400, argv: ['bun', 'cli.ts', 'board', 'advisor-timer', '--watch'], cwd: '/repo', token: 'err-tok' }),
+      encodeOsc7577Register({ pid: 91, time: 1700000400, argv: ['bun', 'cli.ts', 'board', 'supervisor'], cwd: '/repo', token: 'err-tok' }),
       encodeOsc7577Clear({ pid: 91, time: 1700000405, token: 'err-tok' }),
     ]);
   });

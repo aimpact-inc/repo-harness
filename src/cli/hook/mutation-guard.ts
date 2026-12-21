@@ -7,9 +7,7 @@
  */
 
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, writeFileSync } from 'fs';
-import { basename, dirname, isAbsolute, join, posix, sep, win32 } from 'path';
-import { tmpdir } from 'os';
-import { isPathInside } from '../../effects/path-containment';
+import { dirname, isAbsolute, join, posix, sep, win32 } from 'path';
 import { assertSafeRepoWritePath } from '../../effects/hook-state-file';
 import { canonicalRepoRelativePath, repoPath } from '../../effects/state/collect-state-inputs';
 import { parseStatusZ, splitNul } from '../../effects/review/diff-fingerprint';
@@ -23,7 +21,6 @@ import type { HookPermission } from './handler-contract';
 import { ANTIGRAVITY_GUARD_DENIAL, HOST_ADAPTERS } from './host-adapter';
 import { payloadString, type HookIdentity, type HookPayload } from './hook-input';
 import { writeTargetDenial, type TargetKind } from './safety-hook';
-import { writeThroughPath } from './shell-words';
 import { gitExecFileSync } from '../../effects/git/runner';
 import { replaceSecrets } from '../../core/security/secret-patterns';
 
@@ -62,31 +59,9 @@ const EDIT_SCOPE_DENIAL: Denial = {
 
 interface EditTarget { readonly kind: TargetKind; readonly raw: string }
 
-function inGitDirectory(path: string): boolean {
-  const has = (dir: string, name: string) => lstatSync(join(dir, name), { throwIfNoEntry: false }) !== undefined;
-  for (let dir = dirname(path); ; dir = dirname(dir)) {
-    // A worktree uses a .git file. Bare repositories and linked-worktree metadata have a Git directory here.
-    if (has(dir, '.git') || (has(dir, 'HEAD') && (has(dir, 'commondir') || (has(dir, 'objects') && has(dir, 'refs'))))) return true;
-    if (dirname(dir) === dir) return false;
-  }
-}
-
-function seatEditScopeDenial(scope: string | undefined, writes: readonly { readonly path: string }[]): string | null {
+function seatEditScopeDenial(scope: string | undefined): string | null {
   if (!scope || scope === 'workspace') return null;
-  if (scope === 'none') return 'rh hook: the seat edit scope forbids file edits';
-  if (scope !== 'tmp_only') return 'rh hook: invalid REPO_HARNESS_SEAT_EDIT_SCOPE';
-  const roots = [...new Set([tmpdir(), '/tmp'])].flatMap(root =>
-    lstatSync(root, { throwIfNoEntry: false }) ? [realpathSync(root)] : []);
-  const allowed = (path: string) => roots.some(root => path !== root && isPathInside(root, path)) && !inGitDirectory(path);
-  for (const write of writes) {
-    const destination = writeThroughPath(write.path);
-    // A tool can also replace the final link itself when it saves a file.
-    const entry = join(writeThroughPath(dirname(write.path)), basename(write.path));
-    if (!allowed(destination) || (entry !== destination && !allowed(entry))) {
-      return 'rh hook: the seat edit scope allows only temporary paths outside Git repositories';
-    }
-  }
-  return null;
+  return scope === 'none' ? 'rh hook: the seat edit scope forbids file edits' : 'rh hook: invalid REPO_HARNESS_SEAT_EDIT_SCOPE';
 }
 
 export function runMutationGuard(opts: MutationGuardInput): MutationGuardResult {
@@ -99,7 +74,7 @@ export function runMutationGuard(opts: MutationGuardInput): MutationGuardResult 
   // The path keeps its `..` parts: the kernel follows each link before the `..` after it.
   const writes = targets.map(({ kind, raw }) => ({ kind, via: command ? 'apply_patch' : 'the edit', spelled: raw, path: isAbsolute(raw) ? raw : `${repoRoot}${sep}${raw}` }));
   const userStep = (path: string) => `the user can edit ${path} themselves`;
-  const seatScopeReason = seatEditScopeDenial(opts.env.REPO_HARNESS_SEAT_EDIT_SCOPE, writes);
+  const seatScopeReason = seatEditScopeDenial(opts.env.REPO_HARNESS_SEAT_EDIT_SCOPE);
   if (seatScopeReason) return {
     ...deny(repoRoot, { guard: 'SeatEditScopeGuard', reason: seatScopeReason, fix: 'Use a path and tool allowed for this seat.' }, opts.identity.runId),
     reason: 'seat-edit-scope',

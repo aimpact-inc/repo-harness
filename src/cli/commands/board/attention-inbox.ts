@@ -1,38 +1,24 @@
 import { readFileSync } from 'fs';
 import { Worker } from 'node:worker_threads';
 import { AutopilotError } from '../../../core/board/autopilot';
-import {
-  autopilotStatePath,
-  isAdvisorSeatInReset,
-  readAutopilotStateAtPath,
-  recordAutopilotAdvisorTick,
-} from '../../../effects/board/seats-dispatch/autopilot-store';
-import { advisorTimerTerminalRepository, runAdvisorTimerCycle } from '../../../effects/board/attention-inbox/advisor-timer';
-import { createAdvisorTimerEventSpoolSubscriber } from '../../../effects/board/attention-inbox/advisor-timer-events';
-import { advisorTimerLogPath } from '../../../effects/board/attention-inbox/advisor-timer-log';
-import { AdvisorTimerError, type AdvisorTimerIssueEventSubscriber } from '../../../effects/board/attention-inbox/advisor-timer-shared';
-import { advisorTimerTicker } from '../../../effects/board/attention-inbox/advisor-timer-ticker';
-import type { AttentionQuotaPorts, AttentionSeatConfiguration } from '../../../effects/board/attention-inbox/attention-autopilot';
+import type { AttentionQuotaPorts, AttentionSeatConfiguration } from '../../../effects/board/attention-inbox/seat-quota';
 import { readQuotaReport } from '../../../effects/board/quota';
 import { readSeatsConfiguration, type SeatsConfiguration } from '../../../effects/board/seats-dispatch/seats-configuration';
 import { AttentionWatchError, serviceTerminalRepository, type AttentionWindowReview } from '../../../effects/board/attention-inbox/attention-watch';
 import { assertSupervisorLauncher } from '../../../effects/board/supervisor-start';
 import { attachAttentionWatch } from '../../../effects/board/supervisor-watch';
-import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1 } from '../../../core/board/attention-inbox/attention-delivery';
+import type { AttentionHostPortsV1 } from '../../../core/board/attention-inbox/attention-delivery';
 import type { BoardHostPortsV1 } from '../../../core/board/board-contract';
-import { BoardSourceError } from '../../../core/board/source';
-import { BoardCollectError, type GhCallResult } from '../../../effects/board/collect-gh';
-import { collectBoardParentsWithRepository } from '../../../effects/board/board-snapshot/parents';
+import { BoardCollectError } from '../../../effects/board/collect-gh';
 import { BoardPostFieldsError, BoardPostRoundtripError, BoardPostSupersedesError } from '../../../core/board/attention-inbox/post';
 import { TriageApplyValidationError } from '../../../core/board/attention-inbox/triage-apply';
-import { readDefaultGitHubRepository, readTriageManifestFile, runTriageApply, type TriageApplyPorts, type TriageApplyResultV1 } from '../../../effects/board/attention-inbox/triage-apply';
+import { readTriageManifestFile, runTriageApply, type TriageApplyPorts, type TriageApplyResultV1 } from '../../../effects/board/attention-inbox/triage-apply';
 import { delegateLockedReview, runReview, type ReviewInput, type ReviewLaunch, type ReviewObserver, type ReviewResultV1 } from '../../../effects/board/acceptance-gate/review';
 import { readScopeCosign } from '../../../effects/review/cosign-scope';
 import { seatLaunch } from '../seats';
 import { withOsc7577WatchLifecycle } from '../../../effects/terminal/osc7577';
 import { type BoardOptions, parentNumber } from './board-snapshot';
 import type { ReviewStartThreadData, ReviewStartThreadMessage } from './review-start-thread';
-import { BoardWriteSeatError, assertBoardWriteSeat, writeBoardWriteSeatRefusal } from './seats-dispatch';
 
 export interface AttentionOptions extends BoardOptions {
   readonly watch?: boolean;
@@ -147,10 +133,8 @@ export function runTriageCommand(
   options: TriageCheckOptions,
   apply: boolean,
   triagePorts: (repo_root: string) => TriageApplyPorts,
-  mutatingCommand?: string,
 ): void {
   try {
-    if (mutatingCommand !== undefined) assertBoardWriteSeat(process.env, mutatingCommand);
     const repo_root = process.cwd();
     const manifest = readTriageManifestFile(options.manifest);
     const result = runTriageApply({
@@ -161,10 +145,6 @@ export function runTriageCommand(
     });
     process.stdout.write(options.json === true ? `${JSON.stringify(result)}\n` : triageApplyText(result));
   } catch (error) {
-    if (error instanceof BoardWriteSeatError) {
-      writeBoardWriteSeatRefusal(error);
-      return;
-    }
     if (!(error instanceof TriageApplyValidationError || error instanceof BoardPostFieldsError || error instanceof BoardPostRoundtripError
       || error instanceof BoardPostSupersedesError || error instanceof BoardCollectError || error instanceof AutopilotError)) throw error;
     const code = error instanceof BoardCollectError ? null : error.code;
@@ -246,85 +226,4 @@ export function liveAttentionQuotaPorts(env: NodeJS.ProcessEnv = process.env): A
     return readQuotaReport(env, seatsConfiguration.seats.routing.exhausted_at_or_above_used, { seatsConfiguration });
   };
   return { readSeats, readQuota };
-}
-
-export function createAdvisorTimerWatchConfig(input: {
-  readonly repository_id: number;
-  readonly repo_root: string;
-  readonly host: BoardHostPortsV1;
-  readonly advisor_timer_host: AdvisorTimerHostPortsV1;
-  readonly repository?: string;
-  readonly gh_bin?: string;
-  readonly gh_runner?: (args: readonly string[]) => GhCallResult;
-}): {
-  readonly repository_id: number;
-  readonly repository?: string;
-  readonly log_path: string;
-  readonly tick: ReturnType<typeof advisorTimerTicker>;
-  readonly subscribe_issue_events: AdvisorTimerIssueEventSubscriber;
-} {
-  const { readSeats, readQuota } = liveAttentionQuotaPorts(process.env);
-  let cachedAutopilotPath: string | null = null;
-  const tick = advisorTimerTicker({
-    repository_id: input.repository_id,
-    repo_root: input.repo_root,
-    host: input.advisor_timer_host,
-    ports: {
-      readState: () => readAutopilotStateAtPath(cachedAutopilotPath ??= autopilotStatePath(input.repo_root)),
-      recordTick: now => recordAutopilotAdvisorTick({ repo_root: input.repo_root, now }),
-      readParents: () => collectBoardParentsWithRepository({ repo_root: input.repo_root, host: input.host }),
-      readQuota,
-      readSeats,
-      seatTerminals: repoId => input.host.seatTerminals(repoId),
-      isAdvisorInReset: isAdvisorSeatInReset,
-    },
-  });
-  const repository = input.repository ?? readDefaultGitHubRepository({
-    repo_root: input.repo_root,
-    ...(input.gh_bin === undefined ? {} : { gh_bin: input.gh_bin }),
-    ...(input.gh_runner === undefined ? {} : { gh_runner: input.gh_runner }),
-  }) ?? undefined;
-  return {
-    repository_id: input.repository_id,
-    ...(repository === undefined ? {} : { repository }),
-    log_path: advisorTimerLogPath(input.repository_id),
-    tick,
-    subscribe_issue_events: createAdvisorTimerEventSpoolSubscriber({
-      repo_root: input.repo_root,
-      ...(repository === undefined ? {} : { repository }),
-    }),
-  };
-}
-
-/** The loop continues after transient board, quota and state errors. */
-export async function watchAdvisorTimer(
-  host: BoardHostPortsV1,
-  advisorTimerHost: AdvisorTimerHostPortsV1,
-): Promise<void> {
-  try {
-    const repositoryId = advisorTimerTerminalRepository(advisorTimerHost);
-    const repoRoot = process.cwd();
-    await withOsc7577WatchLifecycle({ cwd: repoRoot }, async (signal) => {
-      const config = createAdvisorTimerWatchConfig({
-        repository_id: repositoryId,
-        repo_root: repoRoot,
-        host,
-        advisor_timer_host: advisorTimerHost,
-      });
-      while (!signal.aborted) {
-        await runAdvisorTimerCycle({
-          repository_id: config.repository_id,
-          ...(config.repository === undefined ? {} : { repository: config.repository }),
-          tick: config.tick,
-          log_path: config.log_path,
-          subscribeIssueEvents: config.subscribe_issue_events,
-          signal,
-        });
-      }
-    });
-  } catch (error) {
-    if (!(error instanceof AdvisorTimerError || error instanceof BoardCollectError || error instanceof BoardSourceError || error instanceof AutopilotError)) throw error;
-    process.stderr.write(`${JSON.stringify({ ok: false, error: error.name, message: error.message })}\n`);
-    process.exitCode = 1;
-  }
 }
