@@ -1,11 +1,11 @@
 import { computed, Text, View } from "nsh";
 import { ageWords } from "../../api/reads";
-import type { OperatorApiErrorV1 } from "../../api/write-result";
+import { settingRefusalText } from "../../api/refusal-text";
 import type {
   AgentRuntimeSettingsEntryV1,
   AgentsSettingsV2,
 } from "@rh/core/board/seats-dispatch/agents-settings";
-import { isOperatorMessageKey, t, type OperatorMessageKey } from "../../i18n";
+import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_MONO } from "../../theme/fonts";
 import {
   Alert,
@@ -29,22 +29,6 @@ import {
   type Row,
   type SettingsSaveState,
 } from "../settings/settings-api";
-
-function refusalText(error: OperatorApiErrorV1): {
-  readonly message: string;
-  readonly next_action: string;
-  readonly localized: boolean;
-} {
-  const message = `settings.error.${error.code}.message`;
-  const action = `settings.error.${error.code}.action`;
-  const knownMessage = isOperatorMessageKey(message);
-  const knownAction = isOperatorMessageKey(action);
-  return {
-    message: knownMessage ? t(message) : error.message,
-    next_action: knownAction ? t(action) : error.next_action,
-    localized: knownMessage && knownAction,
-  };
-}
 
 interface StatusMark {
   readonly icon: IconName;
@@ -179,14 +163,6 @@ export function SaveResult(props: {
     </Button>
   );
 
-  const refusedDetail = computed(() => {
-    if (props.save.kind !== "refused") return "";
-    const text = refusalText(props.save.error);
-    return `${!text.localized ? `${t("settings.serverText")} ` : ""}${text.message} ${
-      text.next_action
-    }`.trim();
-  });
-
   return (
     <View>
       <If when={props.save.kind === "reload_required"}>
@@ -218,13 +194,9 @@ export function SaveResult(props: {
         }
       >
         <Alert variant="destructive">
-          <AlertTitle>
-            {`${t("settings.refused.title")} · ${
-              props.save.kind === "refused" ? props.save.error.code : ""
-            }`}
-          </AlertTitle>
+          <AlertTitle>{t("settings.refused.title")}</AlertTitle>
           <AlertDescription>
-            {refusedDetail()}
+            {props.save.kind === "refused" ? settingRefusalText(props.save.error.code) : ""}
             <If when={saveNeedsReload(props.save)}>{reloadBtn()}</If>
           </AlertDescription>
         </Alert>

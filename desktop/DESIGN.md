@@ -53,11 +53,12 @@ Sizes are the design system's `type.groups` (`app/theme/tokens.ts` `TYPE`):
 
 - Base spacing step: `4pt` (Tailwind scale `p-1` = 4pt, `p-2` = 8pt, `p-3` = 12pt, `p-4` = 16pt, `p-6` = 24pt).
 - Window minimum size: `920 x 620` pt; default size: `1440 x 900` pt with macOS hidden title bar (`TitleBar` 44pt height clearing traffic lights).
-- Left Navigation Rail: the kit's `Sidebar` under the title bar, `256pt` expanded / `64pt` collapsed (Architecture starts collapsed; each scope's choice is kept on the device): carrot mark + `repo-harness` wordmark (Space Grotesk 700), 32pt `SidebarMenuButton` rows with 16pt Lucide icons and a `Tooltip` while collapsed, the waiting count on Progress as a `SidebarMenuBadge`, and a footer with the operator status (icon and words), language and theme; switches between six pages without groups: `Home`, `Progress`, `Architecture`, `Docs`, `Conversation` and `Environment`.
+- Left Navigation Rail: the kit's `Sidebar` under the title bar, `256pt` expanded / `64pt` collapsed (Architecture starts collapsed; each scope's choice is kept on the device). From the top: the carrot mark and the `repo-harness` wordmark (Space Grotesk 700); six pages without groups (`Home`, `Progress`, `Architecture`, `Docs`, `Conversation`, `Environment`) as 32pt `SidebarMenuButton` rows with 16pt Lucide icons and a `Tooltip` while collapsed; the repository list; and a footer with one status line, language and theme. The number of open owner waits is a `SidebarMenuBadge` on `Conversation`, because the owner answers there. `+` after the number says that a repository did not report.
+- Repository list (`app/shell/RepositoryList.tsx`): the console's one repository switch. Each row has the name and its state in words (`2 waiting`, `1 running`, `Idle`); a repository without a report has no words. The ones that wait on the owner come first. The list scrolls on its own, and from nine repositories on a search field takes the place of its heading. `+` opens the new project dialog. A press opens the repository on the page that shows, or on `Progress` from a page without a repository. The collapsed rail has one folder button, which expands the rail.
+- Footer status line: the first problem in words, or that all is well. A press opens the page that has the way out.
 - `Conversation` page. The sidebar label is `Conversation` in English and `对话` in Chinese. The `#chat` route is only for this view, and it replaces the `Pages` entry in the rail. A deliberate click on `Conversation` opens the conversation of the selected registered repository. A board room can open the conversation for its registered repository. A restored or typed `#chat` location by itself does not obtain a grant. The view offers a connect action where needed. When deregistration changes the selection implicitly, the old view closes and no different repository opens automatically.
 - `Open Pages` button. The `Open Pages` button in `Conversation` opens the existing `#pages` route. Existing `#pages/<name>` links remain valid.
-- Title bar: one full-width row (`TitleBar`, `52pt`) above the rail and the page. The window is opened with `titleBar: { style: "hidden", height: 52 }`, so the system centers the traffic lights in it; the sidebar toggle (ghost icon button, `panel-left`) sits right after them on the same center line, then the breadcrumb (aligned with the page's left edge while the rail is expanded): the repository switch, a chevron and the page name. The runtime status and the page actions sit at the right. The runtime status is one ghost button (status mark and `Runtime`); its `Popover` holds the observation details and, for an hc core below the floor, the repair commands.
-- Repository switch: the console's one repository switch (`app/shell/RepositorySwitcher.tsx`). A ghost button (folder icon, the current repository's name, a chevron) opens a `Popover` with one `Item` row per registered repository: its name, its GitHub remote, a `read only` badge where it applies, each Dev Activity source with its status mark, and the age of the oldest source read. A press on a row selects the repository and closes the popover. With no registered repository, the popover shows `rh init --dry-run`.
+- Title bar: one full-width row (`TitleBar`, `52pt`) above the rail and the page. The window is opened with `titleBar: { style: "hidden", height: 52 }`, so the system centers the traffic lights in it. The sidebar toggle (ghost icon button, `panel-left`) sits right after them on the same center line. Then comes the breadcrumb, aligned with the page's left edge while the rail is expanded: the name of the open repository, if the page shows one, and the page name. `Refresh` sits at the right.
 - Radii: `3px` (`xs`, micro tags), `5px` (`sm`, buttons/inputs), `8px` (`md`, nav rows/banners), `12px` (`lg`, cards/dialogs), `18px` (`xl`, hero containers), `full` (status dots/pills).
 
 ## 4. Components (`app/ui/`)
@@ -83,9 +84,9 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Rail collapse and expand (title bar toggle) | Instant width swap (`64` / `256` pt); the workspace takes the width back in the same layout pass | Identical |
 | Collapsed rail row tooltip | `Tooltip` `motion.popup` fade and scale, placed to the right | `motion-reduce:transition-none` |
 | Header and footer buttons | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
-| Runtime status and repository switch open and close (title bar) | `Popover` `motion.popup` fade and scale from `scale-95`, anchored under its button | `motion-reduce:transition-none` |
-| Repository switch row hover, press and selection | `Item` with `onPress` and `selected`: `motion.color` wash | `motion-reduce:transition-none` |
-| Runtime status mark, badge and version-mismatch alert | Instant re-render on the next observation | Identical |
+| Repository row hover, press and selection | `SidebarMenuButton` `motion.color` on `bg-sidebar-accent`; the shown repository is `accessibilityState.selected` | `motion-reduce:transition-none` |
+| Repository states, waiting badge and footer status line | Instant re-render on the next read | Identical |
+| Repository search | Instant filter of the rows | Identical |
 | Refresh | `Button` `loading`: a `Spinner` replaces the icon while the reads run | The spinner stops turning |
 | Language and theme switch | Instant re-render of the copy and tokens | Identical |
 
@@ -109,9 +110,11 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Legend dialog | `Dialog` on `ModalLayer`: the layer fades | No fade |
 | Seat meter | `Progress`: instant value change | Identical |
 
-### Conversation motion inventory (`app/features/conversation/`: `ConversationPage`, `ConversationView`, `ConversationThread`)
+### Conversation motion inventory (`app/features/conversation/`: `ConversationPage`, `ConversationView`, `ThreadsPane`, `ConversationThread`)
 
-The conversation is the `Conversation` page (`#chat`), with the orchestrator at the left and the workers at the right. Each pane keeps at least `280pt`. The worker list is at most `152pt` high, or `256pt` from a window height of `760pt`.
+The conversation is the `Conversation` page (`#chat`), with the orchestrator and the input at the left, and the threads at the right. Each pane keeps at least `280pt`.
+
+The right pane shows either the list or one open thread. The list has the newest pages with `All pages`, then the worker threads in the groups `Waiting for you`, `Running` and `Idle`; a search field shows from six threads on. A row has the worker's name, what it does now, its pull request and the age of its last message. An open thread has a back button, its state, the open questions of its issue with their choices, and the messages. The pointer or the keyboard on a message shows its toolbar: `Quote` and copy. A quote shows above the input until it is sent or removed.
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
@@ -120,7 +123,10 @@ The conversation is the `Conversation` page (`#chat`), with the orchestrator at 
 | Next answer (messages, recent activity, plan) | Instant re-render of whole messages. No token stream and no typing effect | Identical |
 | New message at the end | `List` follows the end while the view is within `48pt` of it. Otherwise the scroll position stays | Identical |
 | Pane width | `ResizablePanelGroup` handle. The app adds no transition | Identical |
-| Worker row hover, press and selection | `motion.color` wash on `Item` with `onPress` and `selected`. The `primary` bar at the left of the selected row appears at once | `motion-reduce:transition-none` |
+| Thread open and back, search, group change | Instant swap of the pane's content or rows | Identical |
+| Message toolbar | `motion.popup` fade on hover of the message, or while the focus is inside it | `motion-reduce:transition-none` |
+| Quote above the input | Appears and leaves in place, no motion | Identical |
+| Thread and page row hover and press | `motion.color` wash on `Item` with `onPress` | `motion-reduce:transition-none` |
 | Recent, plan, tool step and diff lines, open and close | `Collapsible` height reveal. The chevron swaps `chevron-right` / `chevron-down` | No reveal. The chevron swaps |
 | First state of these lines | Recent and plan start closed. Tool steps start closed unless the row has withheld content or an image placeholder. A diff starts open up to 12 lines | Identical |
 | Hover and press on these lines | `motion.color` wash on `Item` with `onPress` and `expanded` | `motion-reduce:transition-none` |
@@ -130,14 +136,14 @@ The conversation is the `Conversation` page (`#chat`), with the orchestrator at 
 
 ### Environment and startup motion inventory (`app/features/environment/EnvironmentPage.tsx`, `app/features/environment/EnvironmentChat.tsx`, `app/features/setup/SetupSections.tsx`, `app/desktop/StartupErrorView.tsx`, #4110 batch b4, G40)
 
-The Environment page has a fixed header (title, a `TabsList`, the stale and failed refresh notes) over one `Scroll` per tab. The page opens on the first tab. The tabs are in this order: runtime (setup checks, hosts, agent settings, Antigravity ACP), seats (seats, subagents, quota), skills and hooks, MCP and notifications, repository settings (the project profile of the repository that the title bar's switch selects, report language, the documentation language of the same repository, stale registrations with the two `rh fleet prune` commands, reclaimable space with one `rh worktrees list` command line; worktree cleanup runs in the terminal). An unsaved agent or seat edit stays when the tab changes. Only the runtime and the skills and hooks tabs show the setup read's wait and failure.
+The Environment page has a fixed header (one headline, the age of the setup read, the chat button, the stale and failed refresh notes) over one `Scroll`. It opens on the overview: the checks to fix, the reminders, one card per runtime with the agent settings, the seat routes, the extras (skills, hooks, MCP, notifications), the repository settings and the space that `rh worktrees list` can find. A row opens its settings area in the same place; the header then has a back button and the name of the area. The areas are seats (seats, subagents, quota), skills, hooks, MCP, notifications and repository settings (the project profile and the documentation language of the open repository, report language, stale registrations with the two `rh fleet prune` commands). An unsaved agent or seat edit stays when the area changes. Only the overview, skills and hooks show the setup read's wait and failure.
 
-The environment chat (G40) is a right-side panel (`w-96`) of the page, not a modal. From a window width of 1280 pt it has its own column beside the page content; in a narrower window it covers the right side of the content. The `Agent chat` button at the right end of the title bar, which shows only on this page, opens and closes it. Each `needs_agent` check row has an `Ask agent to fix` button that opens the panel and fills the input with the issue, the expected state and the suggested command; the check title shows as a `secondary` badge above the input. Nothing is sent until Send. Send, and Abort while a turn runs, sit inside the input box at its bottom right. The runtime menu (`DropdownMenu`) lists the runtimes that the chat can restrict to rh tools (Claude Code only), then the other runtimes that OAR finds on this machine, disabled with the reason. Names come from OAR's `runtimeBrands`. The menu locks while a session is open, and `New chat` starts a new session. The transcript lists each turn: the prompt in a `muted` card, the reply, one line per tool (category, tool name, written `~` file, refusal code), the turn badge and the recheck badge. A recheck that did not pass shows `Still not fixed` in `danger` on the check row too; `Recheck passed` is the only `success` recheck badge.
+The environment chat (G40) is a right-side panel (`w-96`) of the page, not a modal. From a window width of 1280 pt it has its own column beside the page content; in a narrower window it covers the right side of the content. The `Environment chat` button in the page header opens and closes it. Each `needs_agent` check row has an `Ask agent to fix` button that opens the panel and fills the input with the issue, the expected state and the suggested command; the check title shows as a `secondary` badge above the input. Nothing is sent until Send. Send, and Abort while a turn runs, sit inside the input box at its bottom right. The runtime menu (`DropdownMenu`) lists the runtimes that the chat can restrict to rh tools (Claude Code only), then the other installed runtimes, disabled with the reason. The menu locks while a session is open, and `New chat` starts a new session. The transcript lists each turn: the prompt in a `muted` card, the reply, one line per tool (category, tool name, written `~` file, refusal code), the turn badge and the recheck badge. A recheck that did not pass shows `Still not fixed` in `danger` on the check row too; `Recheck passed` is the only `success` recheck badge.
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
-| Environment tab change | `TabsList` `default`: the `nsh/base` indicator slides to the chosen tab; the content swaps at once and starts at its top | The indicator snaps; `motion-reduce:transition-none` |
-| Setup read in the runtime and skills and hooks tabs | `Spinner` with its label | The spinner stops turning |
+| Settings area open and back | `Item` with `onPress` or `Button`: `motion.color`; the content and the header swap at once, and the area starts at its top | `motion-reduce:transition-none` |
+| Setup read in the overview, skills and hooks | `Spinner` with its label | The spinner stops turning |
 | Stale snapshot and failed refresh notes, refused language write | `Alert` `warning` / `destructive`, instant appearance | Identical |
 | Check details open and close | `Collapsible` height reveal; `CollapsibleTrigger` chevron turns (`duration-200`) | No reveal, no turn |
 | More and fewer checks | `Button` `ghost` `motion.press` and `motion.color`; instant swap of the list | Scale clamps to `1`, no transition |
@@ -146,7 +152,7 @@ The environment chat (G40) is a right-side panel (`w-96`) of the page, not a mod
 | Command copy, diagnostics copy | Instant swap of the copy button's icon and words (`copy` to `check`, back after 1.8 s on a command, 2 s on diagnostics) | Identical |
 | Startup retry | `Button` `loading`: a `Spinner` before the label. The host enters `starting` at once, so the app swaps the error screen for the loading screen in the same pass | The spinner stops turning; the swap is identical |
 | Status marks, count and route badges | Instant re-render | Identical |
-| Environment chat open and close | The panel appears in place, no motion; the title bar button swaps to `selected` with `motion.color` | `motion-reduce:transition-none` |
+| Environment chat open and close | The panel appears in place, no motion; the header button swaps its words, with `motion.color` | `motion-reduce:transition-none` |
 | Chat runtime choice | `Button` `outline` trigger; `DropdownMenu` `motion.popupHidden` on open | `motion-reduce:transition-none` |
 | Chat send in flight | `Spinner` with the `Sending` label under the transcript; Send and the input lock | The spinner stops turning |
 | Chat turn running, abort and recheck | The view polls every second while a turn or its recheck runs; turns, tool lines and badges re-render at once; Abort shows only while a turn runs | Identical |
@@ -181,7 +187,7 @@ The environment chat (G40) is a right-side panel (`w-96`) of the page, not a mod
 | Mermaid and diagram images | Instant swap from the status text to the image; while an image is pending or stale, the diagram check re-polls every 5 s with no motion | Identical |
 | Theme switch in the docs preview | Mermaid redraws in the new appearance; instant swap | Identical |
 
-### Seats motion inventory (`app/features/board/SeatsPage.tsx` in the seats tab of the Environment page, #4110 batch b2b)
+### Seats motion inventory (`app/features/board/SeatsPage.tsx`, the seats area of the Environment page, #4110 batch b2b)
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
@@ -194,31 +200,28 @@ The environment chat (G40) is a right-side panel (`w-96`) of the page, not a mod
 | Seats loading | `Spinner` with its label | The spinner stops turning |
 | Override dialog open and close | `Dialog` (`ModalLayer`) fade of backdrop and panel | No fade (`dialogAnimation()` is `none`) |
 | Launch command copy | Instant swap of the copy button's icon and words (`copy` to `check`, back after 1.8 s) | Identical |
-| Override, limit, fleet and quota badges; unavailable, refused and reload alerts | Instant appearance | Identical |
+| Override, limit, fleet and quota badges; unavailable, refused and reload alerts; the reason under a switch that cannot move, and the reason for a blocked save above the save bar | Instant appearance | Identical |
 
 ### Home, project profile, documentation language, Bot access and Antigravity ACP motion inventory (#4110 b7)
 
 Screens: `app/features/home/HomePage.tsx`, and on the Environment page `app/features/environment/ProjectProfileControl.tsx`, `app/features/environment/DocumentationLanguageControl.tsx` and `app/features/bots/BotAccessSection.tsx`.
 
-Home uses one `Scroll`. The BBS summary and next scheduled check lead into owner waits, registered repository cards and recent merges. Repository cards and ordinary questions open the repository's Progress page. A stale observation keeps its label and can still open Progress while the repository remains registered in the current grant. A removed repository loses its rows and actions. Owner-only waits show a plain instruction to use the Herdr orchestrator pane. Home cannot answer or approve a request. The cards wrap within the page width. Each collection shows a bounded page so the next section stays within reach.
-
-The setup and architecture rows stay available when Dev Activity fails. Dev Activity supplies the progress row, Needs you (oldest first), Continue, stage counts and Today. Today shows merged PRs since local midnight and open PRs with failed checks. Both rows read `Unavailable` when every GitHub source failed.
+Home uses one `Scroll`. From the top: one headline that says how many things wait and how many workers run, with `Open conversation`; up to four numbers, each a button to its place; `Waiting for you` beside the next scheduled check and the recent merges; then one card per repository. An ordinary question shows its choices in place. An authorization shows the words to type and a button that opens the orchestrator window: Home cannot approve it. A failed read takes the place of the waits and names the step that repairs it, with its command. A number that is not known shows as unknown, never as zero, and a repository without a report is a plain button under the cards. Times are local.
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
-| Home board refresh or registry change | Replace the previous board with a labelled `Spinner` immediately. Swap in the next snapshot, empty state or live refusal `Alert` with no exit delay. | The spinner stops turning |
-| Ordinary question, repository and page buttons | Kit `Button` uses `motion.press`, `motion.color` and its keyboard focus ring. Page numbers and rows change together. Herdr instructions stay still. | Scale stays at `1`, no transition. Focus stays visible. |
-| Row and card buttons (Progress, summary page buttons, Show more / Show less, Details, Recheck, Install, Log in, Save, Copy) | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Home read and registry change | A labelled `Spinner` until the first read; later reads replace the numbers, waits and cards in place, with no motion. An answer that is on its way keeps its `loading` choice | The spinner stops turning |
+| Number cards, question choices, orchestrator window and repository buttons | `Button` or `Item`: `motion.press`, `motion.color` and the keyboard focus ring. A choice uses `loading` while the answer is sent | Scale stays at `1`, no transition. Focus stays visible |
+| Row and card buttons (Details, Recheck, Install, Log in, Save, Copy) | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
 | Recheck, Install / Repair, Log in and the two Save buttons while their request runs | `Button` `loading`: a `Spinner` before the label, the button disabled | The spinner stops turning |
 | First read of a page or a section (Home, Bot access, ACP) | `Spinner` with its label | The spinner stops turning |
 | Stale registrations row hover and press (Environment) | `Item` with `onPress`: `motion.color` wash (`hover:bg-accent/30`, `active:bg-accent/50`; dark `accent/50`, `accent`) | `motion-reduce:transition-none` |
 | Stale registrations disclosure | `Collapsible` height reveal; the row's chevron swaps (`chevron-right` / `chevron-down`) | No reveal; the chevron swaps |
-| Show more / Show less (waiting, continue) | The list grows or shrinks in the same layout pass | Identical |
 | Project profile | `SegmentedButtons` (`Button` `outline` `sm` with `selected`): no choice without an answer, a press on the chosen one confirms it again; `motion.press` and `motion.color`. The date in the rule line is the save feedback | Scale clamps to `1`, no transition |
 | Documentation language | `TabsList` (`default`): the `nsh/base` indicator slides to the chosen tab; labels `motion.color` | The indicator snaps; `motion-reduce:transition-none` |
 | Permission mode and tool activity choice (ACP) | `Select` `motion.popup` fade and scale from `scale-95` | `motion-reduce:transition-none` |
 | External links (PR, issue, package) | `Button` `link`: no hover change; the underline and the `link` color mark it | Identical |
-| Status marks, counts, badges, alerts, the Home mascot | Instant re-render on the next snapshot or answer; a write refusal `Alert` is `live` (announced) | Identical |
+| Status marks, counts, badges, alerts | Instant re-render on the next snapshot or answer; a write refusal `Alert` is `live` (announced) | Identical |
 | Saving / Saved words (documentation language), saved words (ACP) | Instant text swap | Identical |
 | Copy feedback (`Copy` → `Copied` / `Copy failed`, back after 1.8 s) | Instant label and icon swap; the copy `Button` keeps `motion.press` and `motion.color` | Scale clamps to `1`, no transition; the swap stays |
 

@@ -749,19 +749,24 @@ function SeatCard(props: {
                     agy() && agyToolLocked(props.seat, draft().tools, tool());
                   const level = () =>
                     limits().find((l) => l.subject === tool())?.level ?? null;
-                  const blocked = () =>
-                    agyLocked() ||
-                    draft().runtime === "pi" ||
-                    tool() === "read" ||
-                    (draft().runtime === "codex" &&
-                      ((tool() === "shell" && on()) ||
-                        tool() === "tasks" ||
-                        tool() === "schedule"));
+                  /** Why the switch cannot move; null when it can. */
+                  const why = (): string | null => {
+                    if (ruled()) {
+                      const id = tool();
+                      return t(id === "edit" || id === "gh" ? `seats.tools.rule.${id}` : "seats.tools.rule.other");
+                    }
+                    if (agyLocked()) return t("seats.tools.why.agy");
+                    if (draft().runtime === "pi") return t("seats.tools.why.pi");
+                    if (tool() === "read") return t("seats.tools.why.read");
+                    if (draft().runtime !== "codex") return null;
+                    if (tool() === "shell" && on()) return t("seats.tools.why.codexShell");
+                    return tool() === "tasks" || tool() === "schedule" ? t("seats.tools.why.codexTasks") : null;
+                  };
 
                   return (
                     <Row>
                       <Item size="sm" class="py-2">
-                        <ItemContent>
+                        <ItemContent class="gap-0.5">
                           <ItemTitle>
                             {t(`seats.tool.${tool()}`)}
                             <If when={level()}>
@@ -772,11 +777,14 @@ function SeatCard(props: {
                               )}
                             </If>
                           </ItemTitle>
+                          <If when={why()}>
+                            {(reason) => <Text class="text-xs text-muted-foreground">{reason()}</Text>}
+                          </If>
                         </ItemContent>
                         <ItemActions>
                           <Switch
                             checked={on()}
-                            disabled={props.locked || (blocked() && !(ruled() && on()))}
+                            disabled={props.locked || (why() !== null && !(ruled() && on()))}
                             accessibilityLabel={t("seats.tools.allow", {
                               tool: t(`seats.tool.${tool()}`),
                             })}
@@ -807,10 +815,11 @@ function SeatCard(props: {
                           ? piSubAgentModel(name, props.form.draft()?.pi_sub_agent_models)
                           : props.setup?.fleet.find((f) => f.name === name)?.description ?? "";
                       };
-                      const roleDisabled = () =>
-                        role().writable === null ||
-                        !runtime().fleet ||
-                        !range().fleet.includes(role().name);
+                      const why = (): string | null => {
+                        if (role().writable === null) return t("seats.fleet.why.unknown");
+                        if (!runtime().fleet) return t("seats.fleet.why.runtime");
+                        return range().fleet.includes(role().name) ? null : t("seats.fleet.why.writable");
+                      };
 
                       return (
                         <Row>
@@ -831,11 +840,14 @@ function SeatCard(props: {
                               <If when={detail() !== ""}>
                                 <Text class="text-xs text-muted-foreground">{detail()}</Text>
                               </If>
+                              <If when={why()}>
+                                {(reason) => <Text class="text-xs text-muted-foreground">{reason()}</Text>}
+                              </If>
                             </ItemContent>
                             <ItemActions>
                               <Switch
                                 checked={on()}
-                                disabled={props.locked || (roleDisabled() && !on())}
+                                disabled={props.locked || (why() !== null && !on())}
                                 accessibilityLabel={t("seats.fleet.allow", { role: role().name })}
                                 onChange={(next) =>
                                   props.form.edit((cur) =>
@@ -1092,33 +1104,32 @@ export function SeatsSection(props: SeatsSectionProps) {
     const d = draft();
     return b && d ? seatChanges(b, d) : 0;
   });
-  const refusedCode = computed(() => {
+  const refused = computed(() => {
     const s = readySettings();
     const d = draft();
-    if (!s || !d) return null;
+    if (!s || !d) return false;
     try {
       decodeSeatsSettingsRequest({ expected_revision: s.config.revision, seats: d });
-      return null;
-    } catch (err) {
-      return (err as Error).message;
+      return false;
+    } catch {
+      return true;
     }
   });
+  /** The runtimes that are off, each with the seats that still use it. */
   const notEnabled = computed(() => {
     const s = readySettings();
     const d = draft();
     if (!s || !d) return [];
-    return SEAT_IDS.flatMap((id) => {
-      const cfg = d[id];
-      const runtimeEntry = cfg
-        ? s.ranges.runtimes.find((r) => r.id === cfg.runtime)
-        : undefined;
-      return cfg !== null &&
-        seatRequiresEnabledHost(id, cfg) &&
-        runtimeEntry &&
-        !runtimeEntry.enabled
-        ? [{ id, runtime: cfg.runtime }]
-        : [];
-    });
+    return s.ranges.runtimes
+      .filter((entry) => !entry.enabled)
+      .map((entry) => ({
+        runtime: entry.id,
+        seats: SEAT_IDS.filter((id) => {
+          const cfg = d[id];
+          return cfg !== null && cfg.runtime === entry.id && seatRequiresEnabledHost(id, cfg);
+        }),
+      }))
+      .filter((entry) => entry.seats.length > 0);
   });
 
   return (
@@ -1281,13 +1292,25 @@ export function SeatsSection(props: SeatsSectionProps) {
               changedElsewhere={props.form.changedElsewhere()}
             />
 
+            <If when={notEnabled().length > 0 || refused()}>
+              <Alert testID="seats-save-blocked" variant="warning" live>
+                <AlertTitle>
+                  {[
+                    ...notEnabled().map(({ seats, runtime }) =>
+                      t("seats.savebar.notEnabled", {
+                        seats: seats.map((id) => t(`seats.${id}.short`)).join(t("seats.savebar.separator")),
+                        runtime: t(`seats.runtime.${runtime}`),
+                      }),
+                    ),
+                    ...(refused() ? [t("seats.savebar.refused")] : []),
+                  ].join(" ")}
+                </AlertTitle>
+              </Alert>
+            </If>
+
             <Card size="sm" class="flex-row flex-wrap items-center justify-between gap-3 py-3">
               <Text class="text-xs text-muted-foreground">
                 {`${t("seats.savebar.target")} · ${
-                  settings().config.revision === "absent"
-                    ? "absent"
-                    : `${settings().config.revision.slice(0, 13)}…`
-                } · ${
                   changes() === 0
                     ? t("seats.savebar.clean")
                     : t("seats.savebar.dirty", { count: changes() })
@@ -1308,7 +1331,7 @@ export function SeatsSection(props: SeatsSectionProps) {
                     props.form.request() === null ||
                     formLocked(props.form) ||
                     notEnabled().length > 0 ||
-                    refusedCode() !== null
+                    refused()
                   }
                   onPress={props.form.submit}
                 >
