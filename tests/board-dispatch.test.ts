@@ -1138,7 +1138,7 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-he
       seat_overrides: {
         'worker-neon': {
           runtime: 'agy', model: 'gemini-helium-xhigh', effort: null,
-          authorized_at: '2026-11-27T15:30:00.000Z', instruction: 'Owner authorized Helium for frontend',
+          authorized_at: '2026-11-27T15:30:00.000Z',
         },
       },
     }));
@@ -2160,7 +2160,6 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
             model: 'gpt-6.2-sol',
             effort: 'high',
             authorized_at: '2026-12-08T12:00:00.000Z',
-            instruction: 'Sol override on Neon deep',
           },
         },
       }));
@@ -2193,7 +2192,6 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
             model: 'opus',
             effort: 'high',
             authorized_at: '2026-12-08T12:00:00.000Z',
-            instruction: 'Tier-S Opus override on Neon deep',
           },
         },
       }));

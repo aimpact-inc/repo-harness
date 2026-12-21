@@ -3,7 +3,7 @@
 // in the single seat resolver without widening tool or fleet authority.
 import { isRecord } from '../../evidence/is-record';
 import { CLI_NAME } from '../../skill-surface/cli-name';
-import { mapLegacyAgySeatModels, requireCurrentAgyRoute, SeatsConfigMigrationRequiredError, stripRetiredAdvisorSeat } from './seats-settings-migration';
+import { hasRetiredOverrideNote, mapLegacyAgySeatModels, requireCurrentAgyRoute, SeatsConfigMigrationRequiredError, stripRetiredAdvisorSeat } from './seats-settings-migration';
 import {
   AgySeatSettingsError,
   DEFAULT_SEATS_CONFIG,
@@ -35,20 +35,17 @@ import {
 
 export const SEAT_OVERRIDES_PROTOCOL = 1 as const;
 export const SEAT_OVERRIDES_KIND = 'operator_seat_overrides' as const;
-export const SEAT_OVERRIDE_INSTRUCTION_MAX_LENGTH = 280;
 const EFFORT_LEVEL_NAMES = 'low, medium, high, xhigh, max';
 
 const TOKEN = /^[a-z0-9][a-z0-9.-]{0,63}$/u;
 const REVISION = /^(?:absent|sha256:[0-9a-f]{64})$/u;
 const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u;
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
 
 export interface SeatRouteOverrideV1 {
   readonly runtime: SeatRuntime;
   readonly model: string | null;
   readonly effort: string | null;
   readonly authorized_at: string;
-  readonly instruction: string;
   readonly active?: false;
 }
 
@@ -67,7 +64,6 @@ export interface SeatOverrideSetRequestV1 {
   readonly runtime: SeatRuntime;
   readonly model: string | null;
   readonly effort: string | null;
-  readonly instruction: string;
   readonly owner_approved: true;
 }
 
@@ -95,7 +91,6 @@ export interface SeatLaunchOverrideV1 {
 
 export type SeatOverrideValidationCode =
   | 'owner_approval_required'
-  | 'seat_override_instruction_invalid'
   | 'seat_model_invalid'
   | 'seat_model_retired'
   | 'seat_effort_invalid'
@@ -281,17 +276,10 @@ function isValidIsoUtc(value: unknown): value is string {
   return iso === value || iso.replace(/\.000Z$/u, 'Z') === value || iso.replace(/0+Z$/u, 'Z') === value;
 }
 
-export function normalizeOverrideInstruction(value: unknown): string | null {
-  if (typeof value !== 'string' || CONTROL_CHARS.test(value)) return null;
-  const trimmed = value.trim();
-  if (trimmed.length === 0 || trimmed.length > SEAT_OVERRIDE_INSTRUCTION_MAX_LENGTH) return null;
-  return trimmed;
-}
-
-const OVERRIDE_KEYS = ['runtime', 'model', 'effort', 'authorized_at', 'instruction'] as const;
+const OVERRIDE_KEYS = ['runtime', 'model', 'effort', 'authorized_at'] as const;
 
 /**
- * The owner approval (`authorized_at` plus the instruction) lifts the #3970 native-route rule for one seat route:
+ * The owner approval (`authorized_at`) lifts the #3970 native-route rule for one seat route:
  * a Pi model is checked by shape only. The default catalog, pools, fallback and unapproved writes keep the rule.
  */
 export function overrideModelShapeValid(runtime: SeatRuntime, model: unknown): model is string {
@@ -325,6 +313,7 @@ function decodeOverrideEffort(id: SeatId, runtime: SeatRuntime, model: string | 
 
 function decodeSeatOverrideEntry(id: SeatId, value: unknown, code: string): SeatRouteOverrideV1 {
   const prefix = `seat_overrides.${id}`;
+  if (hasRetiredOverrideNote(value)) throw new SeatsConfigMigrationRequiredError(`${prefix}.instruction`, 'the field is retired');
   const record = isRecord(value) && Object.hasOwn(value, 'active')
     ? exactObject(value, [...OVERRIDE_KEYS, 'active'], code, prefix)
     : exactObject(value, OVERRIDE_KEYS, code, prefix);
@@ -334,16 +323,11 @@ function decodeSeatOverrideEntry(id: SeatId, value: unknown, code: string): Seat
   const model = decodeOverrideModel(id, runtime, record.model, code, prefix);
   const effort = decodeOverrideEffort(id, runtime, model, record.effort, code, prefix);
   if (!isValidIsoUtc(record.authorized_at)) invalid(code, `${prefix}.authorized_at`);
-  const normalizedInstruction = normalizeOverrideInstruction(record.instruction);
-  if (normalizedInstruction === null || normalizedInstruction !== record.instruction) {
-    invalid(code, `${prefix}.instruction`);
-  }
   return Object.freeze({
     runtime,
     model,
     effort,
     authorized_at: record.authorized_at,
-    instruction: normalizedInstruction,
     ...(record.active === false ? { active: false as const } : {}),
   });
 }
@@ -375,7 +359,7 @@ export function decodeSeatOverridesResponse(value: unknown): SeatOverridesRespon
   });
 }
 
-const SET_REQUEST_KEYS = ['expected_revision', 'seat', 'runtime', 'model', 'effort', 'instruction', 'owner_approved'] as const;
+const SET_REQUEST_KEYS = ['expected_revision', 'seat', 'runtime', 'model', 'effort', 'owner_approved'] as const;
 const REVOKE_REQUEST_KEYS = ['expected_revision', 'seat', 'owner_approved'] as const;
 
 /** Closed decoder for `POST /api/v1/settings/seats/overrides` without `request_id`. */
@@ -386,7 +370,6 @@ export function decodeSeatOverrideSetRequest(fields: Readonly<Record<string, unk
   if (!isSeatId(record.seat)) invalid(code, 'seat');
   if (!isSeatRuntime(record.runtime)) invalid(code, 'runtime');
   if (typeof record.owner_approved !== 'boolean') invalid(code, 'owner_approved');
-  if (typeof record.instruction !== 'string') invalid(code, 'instruction');
   if (record.model !== null && typeof record.model !== 'string') invalid(code, 'model');
   if (record.effort !== null && typeof record.effort !== 'string') invalid(code, 'effort');
 
@@ -397,14 +380,6 @@ export function decodeSeatOverrideSetRequest(fields: Readonly<Record<string, unk
       'owner_approval_required',
       'owner_approved',
       'Explicit owner approval is required to authorize a seat route override.',
-    );
-  }
-  const instruction = normalizeOverrideInstruction(record.instruction);
-  if (instruction === null) {
-    throw new SeatOverrideValidationError(
-      'seat_override_instruction_invalid',
-      'instruction',
-      `Provide a single-line owner instruction between 1 and ${SEAT_OVERRIDE_INSTRUCTION_MAX_LENGTH} characters.`,
     );
   }
   if (runtime === 'agy' ? !seatModelShapeValid('agy', record.model) : (record.model !== null && !overrideModelShapeValid(runtime, record.model))) {
@@ -441,7 +416,6 @@ export function decodeSeatOverrideSetRequest(fields: Readonly<Record<string, unk
     runtime,
     model: record.model,
     effort: record.effort,
-    instruction,
     owner_approved: true,
   });
 }

@@ -48,7 +48,6 @@ export const SEATS_CONFIGURATION_FAILURES: Readonly<Record<SeatsConfigurationErr
   config_is_link: { status: 409, next_action: 'Edit the seats section in the file that ~/.repo-harness/config.json links to, or replace the link with a regular file.' },
   revision_conflict: { status: 409, next_action: 'Reload the settings, then apply your change again.' },
   owner_approval_required: { status: 422, next_action: 'Confirm explicit owner approval before authorizing or revoking a seat override.' },
-  seat_override_instruction_invalid: { status: 422, next_action: 'Enter a single-line owner instruction between 1 and 280 characters.' },
   seat_pool_entry_invalid: { status: 422, next_action: CHOOSE_FROM_RANGES },
   pi_ultra_sandbox_required: { status: 422, next_action: 'Choose a different route, or launch on macOS or Linux.' },
   pi_ultra_fleet_unsupported: { status: 422, next_action: 'Use the built-in Z.ai explorer model with ZAI_API_KEY in the launch environment, clear the fleet, or choose a different route.' },

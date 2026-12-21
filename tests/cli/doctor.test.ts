@@ -790,7 +790,6 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
             model: 'magpie/auto/claude-opus-5-5',
             effort: 'high',
             authorized_at: '2026-12-07T00:00:00.000Z',
-            instruction: 'Use Magpie Claude for orchestrator',
           },
         },
       }));
@@ -809,7 +808,6 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
             model: 'magpie/auto/claude-opus-5-5',
             effort: 'high',
             authorized_at: '2026-12-07T00:00:00.000Z',
-            instruction: 'Use Magpie Claude for worker',
           },
         },
       }));
@@ -834,7 +832,6 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
             model: 'BAD MODEL',
             effort: null,
             authorized_at: '2026-12-07T00:00:00.000Z',
-            instruction: 'Invalid agy override',
           },
         },
       }));

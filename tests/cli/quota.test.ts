@@ -382,7 +382,7 @@ describe('seat quota routing', () => {
     const mappedOverrides: SeatOverridesV1 = {
       'worker-opus': {
         runtime: 'agy', model: 'gemini-4-neon-high', effort: null,
-        authorized_at: '2026-11-27T15:30:00.000Z', instruction: 'Owner authorized mapped provider',
+        authorized_at: '2026-11-27T15:30:00.000Z',
       },
     };
     const mappedSeats = applySeatOverrides(DEFAULT_SEATS_CONFIG, mappedOverrides);
@@ -394,11 +394,11 @@ describe('seat quota routing', () => {
     const unmappedOverrides: SeatOverridesV1 = {
       'worker-opus': {
         runtime: 'pi', model: 'example-provider/custom-model', effort: 'high',
-        authorized_at: '2026-11-27T15:30:00.000Z', instruction: 'Owner authorized custom provider',
+        authorized_at: '2026-11-27T15:30:00.000Z',
       },
       gatekeeper: {
         runtime: 'pi', model: 'example-provider/custom-model', effort: 'high',
-        authorized_at: '2026-11-27T15:30:00.000Z', instruction: 'Owner authorized custom gatekeeper provider',
+        authorized_at: '2026-11-27T15:30:00.000Z',
       },
     };
     const withFallback = { ...DEFAULT_SEATS_CONFIG, 'gatekeeper-fallback': DEFAULT_SEATS_CONFIG['worker-light'] };
@@ -1672,7 +1672,7 @@ ${options.hcScript}
       config: {
         seats: DEFAULT_SEATS_CONFIG,
         seat_overrides: {
-          gatekeeper: { runtime: 'pi', model: secretModel, effort: 'high', authorized_at: '2026-12-01T00:00:00.000Z', instruction: 'Test secret override' },
+          gatekeeper: { runtime: 'pi', model: secretModel, effort: 'high', authorized_at: '2026-12-01T00:00:00.000Z' },
         },
       },
       hcScript: `console.log(JSON.stringify(${JSON.stringify({
