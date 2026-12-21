@@ -167,7 +167,7 @@ export function OfficeRoomLive(props: OfficeRoomLiveProps) {
     const ctrl = new AbortController();
     const run = () => {
       void fetchQuestions(origin, repositoryId, ctrl.signal).then(read => {
-        if (!ctrl.signal.aborted && read.state === "ok") questions.set(read.value.questions);
+        if (!ctrl.signal.aborted && read.ok) questions.set(read.data.questions);
       });
     };
     run();
