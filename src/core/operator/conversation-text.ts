@@ -5,7 +5,7 @@
  * use the same function, so text that the filter would change never renders.
  */
 import { privateKeyLines } from '../board/seats-dispatch/advisor-seat-redaction';
-import { redactReviewInputText } from '../board/redaction';
+import { redactReviewInputText } from '../security/review-input-redaction';
 import { publicAgentConfigText } from './agent-config';
 
 export const WITHHELD_LINE = '[withheld]';

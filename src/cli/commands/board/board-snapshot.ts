@@ -28,7 +28,7 @@ export function parentRef(options: BoardOptions): IssueRefV1 {
 
 export function parentNumber(options: BoardOptions): number {
   const ref = parentRef(options);
-  if (ref.repository !== null) throw new BoardCollectError('only board review accepts --parent <owner>/<repo>#<number>; pass the issue number of this repository');
+  if (ref.repository !== null) throw new BoardCollectError('only board review and board cosign accept --parent <owner>/<repo>#<number>; pass the issue number of this repository');
   return ref.number;
 }
 

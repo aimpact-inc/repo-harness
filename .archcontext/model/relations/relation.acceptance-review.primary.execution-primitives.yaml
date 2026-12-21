@@ -3,4 +3,4 @@ id: relation.acceptance-review.primary.execution-primitives
 kind: calls
 source: component.acceptance-review.primary
 target: capability.workflow-engine.execution-primitives
-intent: "Read hc board ports for review collection and hold publication directory locks"
+intent: "Read hc board ports and hold publication directory locks. Check private cosign files and lock each subject for exclusive creation."

@@ -4,5 +4,5 @@
   "kind": "depends-on",
   "source": "capability.verification.acceptance-review",
   "target": "capability.organization.board",
-  "intent": "Read seat settings and board review sources for review collection and publication."
+  "intent": "Read seat settings and Board review sources for collection and publication. Reuse the Board proposal resolver, launch format, seat session record and private worktree input checks for cosign. Ask the Supervisor through the mailbox client to verify scope growth for a seat."
 }

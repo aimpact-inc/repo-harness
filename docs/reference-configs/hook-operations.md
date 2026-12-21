@@ -121,7 +121,8 @@ sweep. It writes no run identity and never spawns a process (no detached
 `rh worktrees start` runs the managed worktree sweep.
 
 The hook identity is the payload `session_id`, `run_id` and `turn_id`. A missing
-value stays null. No hook mints or stores an id.
+value stays null. No hook mints an id. The seat session record copies the session
+id that the host supplies.
 
 `UserPromptSubmit.inbox` runs `inbox` and prepends the new mailbox message delta for the seat with a cursor; it also settles an id-addressed owner answer in the worker or orchestrator pane and recovers the asking seat's unfinished questions (see [Worker question answers](#worker-question-answers)), and keeps the Antigravity soft-watermark Stop advisory in the same output. `PreToolUse.edit`
 blocks invalid edit targets and enforces seat edit scope. `PreToolUse.bash`
@@ -180,6 +181,32 @@ sequence in that turn. Codex has no automatic restart.
 
 The hook tests check the hook output. They do not prove that a live host shows the
 card to its model.
+
+### Codex orchestrator session record
+
+On Codex, `SessionStart.default` also saves one local record for a bound
+orchestrator. It reuses the `bind_session` answer that proves the judgment card.
+It sends no second request and reads no further key. A session without that proof
+gets no record.
+
+The record is `/tmp/repo-harness-seats/<repository-id>/orchestrator/session.json`.
+It holds the session ID, the transcript path, the startup source, the startup time
+and the host. It holds no prompt or transcript text, and the model and effort stay
+null. The hook creates missing directories with mode 0700. It refuses a linked
+path, a relative transcript path and a path with control characters. A failure
+prints one fixed line without a path.
+
+`rh board cosign` uses the record to find the current orchestrator session. The
+record alone proves nothing. The command also checks the mailbox assignment, the
+live terminal, the session ID of the calling shell and the Codex session log. It
+refuses when they disagree.
+
+The record opens no reset request. Codex still has no automatic restart. A session
+that started before this hook was installed has no record, so the cosign is
+refused. rh does not restart that session.
+
+Claude and Pi use their existing session record. An Antigravity orchestrator
+cannot start a cosign because its log does not confirm the session ID.
 
 ### Worker question answers
 

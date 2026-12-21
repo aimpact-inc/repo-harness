@@ -1,3 +1,4 @@
+import type { CosignProposalTargetV1 } from '../../../core/board/acceptance-gate/cosign-proposal';
 import { AutopilotError, type AutopilotParkedItemV1 } from '../../../core/board/autopilot';
 import { validateAdvisorPlan } from '../../../core/board/seats-dispatch/autopilot-tick-delivery';
 import type { StandaloneIntakeCandidateV1 } from '../../../core/board/seats-dispatch/standalone-intake';
@@ -7,8 +8,10 @@ import {
   BoardPostFieldsError, checkPlanAdopts, checkPlanSupersedes, checkPostBody, decodePostFields, renderPostBody, type BoardPostFieldsV1,
 } from '../../../core/board/attention-inbox/post';
 import { withSeatLine } from '../../../core/board/seats-dispatch/seat-line';
-import { BoardSourceError, type BoardCommentPageV1 } from '../../../core/board/source';
+import { BoardSourceError, decodeRestRepository, type BoardCommentPageV1 } from '../../../core/board/source';
+import { decodeRestPullRequest } from '../../../core/board/source-pull-request';
 import { BoardCollectError, readGhJson, runGhText, type GhInput } from '../collect-gh';
+import { commentWriter } from '../collaborator-permission';
 import { readIssueComments } from '../github-reads';
 
 export interface AdvisorPlanPostContextV1 {
@@ -36,7 +39,9 @@ export interface BoardPostPorts {
   /** Whether the target number is a pull request; an acceptance disposition goes on a pull request only. */
   readonly is_pull_request: (target: number) => boolean;
   /** Posts an issue or pull request comment and returns its URL. */
-  readonly comment: (target: number, body: string) => string;
+  readonly comment: (target: number, body: string, repository?: string) => string;
+  /** Required for proposals. Reads the selected repository, PR head and evidence thread together. */
+  readonly cosign_target?: (target: number) => CosignProposalTargetV1;
   /** Optional observed ready/blocked/capacity context enforced when posting `advisor-plan`. */
   readonly advisor_plan_context?: (target: number) => AdvisorPlanPostContextV1 | null;
 }
@@ -60,9 +65,6 @@ export interface BoardPostResultV1 {
   /** Non-empty degraded context scopes observed during `advisor-plan` validation, if any. */
   readonly unavailable_scopes?: readonly string[];
 }
-
-/** A kind that only one thread shape takes: `disposition` names a FAIL acceptance record of a pull request. */
-const PR_ONLY: ReadonlySet<string> = new Set(['disposition']);
 
 /** GitHub's repository issue list includes pull requests. Read comment threads only for open entries with comments. */
 export function readParkedItems(input: GhInput): readonly AutopilotParkedItemV1[] {
@@ -97,12 +99,27 @@ function isPullRequest(repo_root: string, target: number): boolean {
   }
 }
 
+/** Read the head after the evidence so a changed head or incomplete thread cannot pass the preflight. */
+export function readCosignTarget(input: GhInput, pr: number): CosignProposalTargetV1 {
+  const get = (path: string) => readGhJson(input, ['api', '--hostname', 'github.com', path]);
+  const { database_id, name_with_owner: repository } = decodeRestRepository(get('repos/{owner}/{repo}'));
+  const page = readIssueComments(input, repository, pr);
+  const pull = decodeRestPullRequest(get(`repos/${repository}/pulls/${pr}`), repository, pr);
+  if (pull.repository_id !== database_id || pull.state !== 'open' || pull.is_draft || page.comments.length !== pull.comment_count) {
+    throw new BoardCollectError('board post cosign-proposal requires an open, ready pull request with a complete thread');
+  }
+  return { repository, repository_id: String(database_id), pr, head_sha: pull.head_sha, page, writer: commentWriter(input, repository) };
+}
+
 /** The ports of a real run: `gh api` reads the thread, `gh issue comment` posts to an issue or a pull request alike. */
 export function gitHubPostPorts(repo_root: string): BoardPostPorts {
   return {
     comments: target => readIssueComments({ repo_root }, '{owner}/{repo}', target),
     is_pull_request: target => isPullRequest(repo_root, target),
-    comment: (target, body) => runGhText({ repo_root }, ['issue', 'comment', String(target), '--body-file', '-'], body),
+    cosign_target: target => readCosignTarget({ repo_root }, target),
+    comment: (target, body, repository) => runGhText({ repo_root }, [
+      'issue', 'comment', String(target), ...(repository === undefined ? [] : ['--repo', repository]), '--body-file', '-',
+    ], body),
   };
 }
 
@@ -112,8 +129,13 @@ export function gitHubPostPorts(repo_root: string): BoardPostPorts {
  * parser does not read back identically each throw before the post, so no write happens. `--dry-run` returns the checked text instead.
  */
 export function runBoardPost(input: BoardPostInput, ports: BoardPostPorts, env: NodeJS.ProcessEnv = process.env): BoardPostResultV1 {
-  const post: BoardPostFieldsV1 = decodePostFields(input.kind, input.fields);
-  if (PR_ONLY.has(post.kind) && !ports.is_pull_request(input.target)) {
+  let target: CosignProposalTargetV1 | undefined;
+  if (input.kind === 'cosign-proposal') {
+    target = ports.cosign_target?.(input.target);
+    if (target?.pr !== input.target) throw new BoardCollectError('board post cosign-proposal requires the target pull request');
+  }
+  const post: BoardPostFieldsV1 = decodePostFields(input.kind, input.fields, target);
+  if (post.kind === 'disposition' && !ports.is_pull_request(input.target)) {
     throw new BoardCollectError(`board post ${post.kind}: #${input.target} is not a pull request; an acceptance disposition goes on a pull request`);
   }
   if (post.kind === 'plan') {
@@ -164,10 +186,12 @@ export function runBoardPost(input: BoardPostInput, ports: BoardPostPorts, env: 
       };
     }
   }
-  // The same `Seat:` trace that `board dispatch` writes. The parser checks the posted text, not a variant of it.
-  const body = withSeatLine(renderPostBody(effectivePost), env);
+  // A proposal ends at the closing JSON brace. A seat footer would invalidate it and disclose local metadata.
+  const rendered = renderPostBody(effectivePost);
+  const body = effectivePost.kind === 'cosign-proposal' ? rendered : withSeatLine(rendered, env);
   checkPostBody(effectivePost, body);
   const scopesExtra = unavailableScopes === undefined ? {} : { unavailable_scopes: unavailableScopes };
   if (input.dry_run) return { kind: effectivePost.kind, body, url: null, ...scopesExtra };
-  return { kind: effectivePost.kind, body, url: ports.comment(input.target, body), ...scopesExtra };
+  const url = target ? ports.comment(input.target, body, target.repository) : ports.comment(input.target, body);
+  return { kind: effectivePost.kind, body, url, ...scopesExtra };
 }

@@ -134,6 +134,42 @@ sequenceDiagram
 7. **receipt 库代码在 `src`。** 纯规则在 `src/core/review/acceptance-receipt.ts`。存储、上下文观察和 CLI 逻辑在 `src/effects/review/acceptance-receipt.ts`。`scripts/acceptance-receipt.ts` 是薄 CLI 外壳：它重新导出 effects 模块，并调用 `runAcceptanceReceiptCli`。`src` 不导入 `scripts/`（`rh rules check StateBoundaries` 检查这条规则）。`assets/templates/helpers/` 只投影 `capability-resolver.ts`。
 8. **没有 reviewer 进程由本 capability 启动。** 旧的 review round、runner port、packet、隔离与 OAR host 已删除（#4359）；board review 启动 seat，receipt 经 publish 或 collect 进入同一校验路径。
 
+#### Local cosign evidence
+
+[Board](../organization/board.md#33-local-cosign-and-review-planning) launches
+the seat. Acceptance Review binds the repository ID, PR, head, decision kind,
+scope and the URLs and body digests of the proposal and evidence.
+`src/effects/review/cosign-prepare.ts#prepareCosignLaunch` writes the private
+input in the verified worktree and reserves one launch per subject. A combined
+launch also pins the original review packet. An uncertain submission keeps
+the reservation.
+
+The first collection requires a finished turn in the bound live terminal.
+The native log must show one exact launch, one reply turn and one observed
+model. The signer must use a different session and model family from the
+initiator. A combined signer must also use a different family from the writer.
+On replay, `src/effects/review/cosign-collect.ts#replayCosign` rechecks the
+private input and reads the recorded session again, even after the seat closes.
+`src/core/review/cosign.ts#verifyCosignReceipt` compares the stored result
+with a fresh attestation against the live subject.
+
+A seat sandbox can hide the session records. The Supervisor therefore reads them.
+`src/effects/review/cosign-initiator.ts#readSupervisorCosignInitiator` takes the
+bound session and terminal from the caller assignment. It requires a live working
+turn in the registered repository and one known model. It selects the transcript
+by the bound session ID and opens no other transcript. The service environment
+never identifies the caller.
+`src/effects/review/cosign-scope.ts#readScopeCosign` sends the digest of the live
+subject from a seat. It accepts only the same digest in the reply. A missing key,
+a refusal or a different digest keeps the scope refusal.
+
+The signer uses existing evidence for the decision. A combined turn returns
+`COSIGN-JSON` and `RECEIPT-JSON` separately. Ordinary review collection
+refuses that launch. Explicit cosign collection records the local decision
+first. `src/effects/review/review-collect.ts#collectCombinedReview` verifies
+it before publishing the review. A rejection does not imply a code finding.
+A cosign does not count toward the required independent High review.
+
 ### 3.2 关键权衡
 
 | 决策 | 权衡 |

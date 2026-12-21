@@ -762,6 +762,139 @@ active label setters must have write access. A cloud origin issue needs
 `rh:run-local`. The issue must have no active claim, blocker, pull request or
 hold. An unknown permission excludes the issue.
 
+### Cosign a joint decision
+
+A cosign is one signed answer, `COSIGNED` or `REJECTED`, to one proposed decision
+on one pull request. A review seat from another model family gives it. Only the
+live orchestrator on a local host can run these commands. A cosign grants no
+owner authority and replaces no required review, CI check or merge rule.
+
+For each decision kind, post the joint decision on the same pull request first.
+Start the comment with `Joint decision (orchestrator + advisor)`. Give the
+reason after the marker or on the next line. Cite that comment in `evidence`.
+For example, comment 1001 below could contain this text.
+
+> Joint decision (orchestrator + advisor): Include the parser because the new input requires it.
+
+Test results alone do not satisfy this requirement. The record grants no
+authority. A change to its text invalidates the previous answer.
+
+Write the proposal fields to a JSON file. The values in this example are
+synthetic.
+
+```json
+{"head_sha":"1111111111111111111111111111111111111111","kind":"scope_growth","decision":"Include the parser file in this pull request.","scope":["src/core/example/parser.ts"],"evidence":["https://github.com/example-org/example-repo/pull/42#issuecomment-1001"]}
+```
+
+| Field | Value |
+| --- | --- |
+| `head_sha` | The full current head of the pull request. |
+| `kind` | `scope_growth`, `review_row_skip` or `invariant_residual`. |
+| `decision` | The exact decision to sign, at most 4096 characters. |
+| `scope` | 1 to 64 repository paths. For `scope_growth`, list every path that the review refusal names. A glob does not match. |
+| `evidence` | The URLs of 1 to 16 existing comments on the same pull request. A local author with write access must have written each one. |
+
+The post and its dry run check the decision, paths and cited comments. If the
+review detector finds a secret, rh refuses the proposal. It never edits the
+signed text. The complete signer document must fit in 64 KiB of UTF-8 after
+JSON and Markdown escaping. The post reserves space for a 20-digit comment ID.
+Start, collection and status check the current evidence again.
+
+The pull request must be open and ready. Its body must link an issue of the
+parent. A local worktree must hold its branch at the same head.
+
+```bash
+rh board post cosign-proposal --target <pr> --fields-file <file> --dry-run
+rh board post cosign-proposal --target <pr> --fields-file <file>
+rh board cosign --parent <n> --pr <pr> --decision <proposal-comment-url>
+rh board cosign --parent <n> --pr <pr> --decision <proposal-comment-url> --status
+rh board cosign --parent <n> --pr <pr> --decision <proposal-comment-url> --collect <terminal>
+```
+
+The post writes a comment and starts nothing. One head can hold one proposal.
+Only the third command starts a seat, and it prints the terminal. Wait until that
+seat ends its turn, then run `--collect` with the same terminal. `--status`
+changes nothing. Add `--json` to a `cosign` command for the request ID and the
+subject digest. Collection never closes the seat, so close it yourself after
+`--collect`. `rh board reap` keeps a standalone cosign seat open.
+
+If the parent issue is in another repository, pass
+`--parent <owner>/<repo>#<n>` to each `cosign` command and to `rh board review`.
+Run them in the checkout of the pull request repository. A cosign counts only for
+the parent that it names. The same number in another repository is another parent.
+
+**Supervisor.** The local Supervisor runs each `cosign` command for the bound
+orchestrator. It uses the registered checkout of the bound repository and checks
+the caller and the live evidence again. If the Supervisor is absent or refuses,
+the command fails. No other path exists. A Supervisor that started before an `rh`
+upgrade does not know this command and returns `mail_request_invalid`. Restart
+`rh board supervisor` after the upgrade.
+
+**Identity.** Each `cosign` command checks the mailbox assignment and the current
+session of the caller. The assignment must match the GitHub repository of
+`origin`. The orchestrator must run on Claude, Codex or Pi with one
+known model. Antigravity, an unknown model family and a session without a valid
+startup record are refused. The signer must use another session and another model
+family.
+
+**Binding.** The signature covers the repository, the pull request, the head, the
+kind, the decision comment, the scope and the text of each evidence comment. If
+one of them changes, the old answer does not count. The proposal and each cited
+comment must come from an account that GitHub reports with write access to the
+repository. Another proposal on the same head makes it ambiguous, unless GitHub
+reports that its author has no write access.
+
+**One start.** rh reserves the exact proposal before it opens the seat and never
+releases that reservation.
+
+| Start result | Exit | Action |
+| --- | --- | --- |
+| `submitted` | 0 | Wait for the seat, then collect. This is not a verdict. |
+| `exited` or `not_submitted` | 1 | Inspect the seat and the pull request. Do not start again. |
+| `launch_unknown` | 5 | A seat can exist. Inspect the terminals, the pull request and `--status`. Do not start again. |
+| An error on stderr | 1 | Review markers or seats can exist. Read `--status` and inspect the pull request before any other action. |
+
+`--status` and `--collect` exit 0 for `COSIGNED` and 4 for `REJECTED`, `missing`
+or `in_progress`. An error reports no verdict.
+
+**Combined or standalone.** rh selects the mode. One seat signs and reviews only
+when the first review can start now, no review of that head has started, and the
+signer family differs from both the orchestrator and the writer. The seat returns
+two separate results. `--collect` records the cosign first and then publishes the
+review. If the publication fails, the cosign stays recorded, the output names the
+review error and the exit code follows that error. Exit 5 means that some comments
+can exist, so inspect the pull request and do not retry. `rh review collect`
+refuses this seat. In every other case a standalone seat signs only.
+
+If a cited comment changes after a combined start, `--collect` returns `missing`,
+because the live text is not the signed text. Restore the exact text to collect
+both results. To keep the new text, first make sure that the pull request has no
+review from that seat, and close the seat. Then post this comment for its start
+marker and run `rh board review` again. It starts a new review seat, and the
+changed proposal needs a new cosign.
+
+```text
+repo-harness review start status
+Claim: <review-start-comment-url>
+Status: released
+```
+
+**Scope growth.** `rh board review` refuses a pull request with an unlisted
+high-risk path. The review cannot start yet, so the cosign is standalone. A
+verified `COSIGNED` receipt clears that refusal only for the signed head and the
+listed paths. It cannot replace a missing file list or an unreadable issue. Then
+run `rh board review --parent <n> --pr <pr>`, which still starts every required
+High review. In a seat, that command asks the Supervisor to verify the receipt
+again. If the Supervisor cannot confirm the same decision, the refusal stays. A
+receipt for another `kind` records the answer and changes no gate.
+
+**Rejection.** `REJECTED` refuses the decision. It is not a code review `FAIL`,
+adds no finding and uses no review round.
+
+**Comments and messages.** No comment or mailbox message can start a cosign, clear
+the scope refusal or act as an owner instruction. This includes a comment that says
+"cosigned". The owner can still stop or overrule a signed decision.
+
 ### Desktop home board
 
 The native Desktop app reads the cross-repository summary only through

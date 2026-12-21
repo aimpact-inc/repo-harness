@@ -16,11 +16,18 @@ export const RH_LABEL = {
   pr: 'repo-harness.pr',
   agyReview: 'repo-harness.agy-review',
   parent: 'repo-harness.parent',
+  /** The request id of a standalone cosign seat. A review seat never carries it, and a cosign seat never carries `parent`. */
+  cosign: 'repo-harness.cosign',
   /** The owner decision URL that lifted the Claude quota reservation for one seat launch (#2769). */
   ownerException: 'repo-harness.owner-exception',
   /** A resident repo-harness program that is not a seat (#1509). */
   service: 'repo-harness.service',
 } as const;
+
+/** The mailbox thread of one standalone cosign: the launcher registers it, and the wake adapter matches it against the pane labels. */
+export function cosignMailboxThread(pr: string, seat: string, requestId: string): string {
+  return `cosign:${pr}:${seat}:${requestId}`;
+}
 
 /** The keys that Herdr.app writes on a terminal that it shows in a pane: its space, its tab, and the `space / tab` text. hc projects `where` as a top-level field only in `ls`. */
 export const HERDR_APP_LABEL = { space: 'herdr.space', tab: 'herdr.tab', where: 'where' } as const;

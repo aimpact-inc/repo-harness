@@ -124,9 +124,10 @@ describe('mailbox caller binding', () => {
     }
   });
 
-  test.each(['bbs_context', 'bbs_match'] as const)('%s requires the current orchestrator of that repository', kind => {
+  test.each(['bbs_context', 'bbs_match', 'board_cosign'] as const)('%s requires the current orchestrator of that repository', kind => {
     const read = { kind, repository_id: '100' };
     expect(authorizeMailboxOperation(seatAuthority(orchestrator), read)).toBeNull();
+    expect(authorizeMailboxOperation(seatAuthority({ ...orchestrator, thread_id: 'issue:1' }), read)).toBe('mail_scope_denied');
     expect(authorizeMailboxOperation(seatAuthority(orchestrator), { ...read, repository_id: '101' })).toBe('mail_scope_denied');
     expect(authorizeMailboxOperation({
       ...seatAuthority(orchestrator), currentCallerAssignment: { ...orchestrator, session_id: 'next' },

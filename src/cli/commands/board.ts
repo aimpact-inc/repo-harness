@@ -34,6 +34,7 @@ import { formatBoardReapText } from '../../core/board/attention-inbox/reap';
 import { runBoardReap } from '../../effects/board/attention-inbox/reap';
 import { recordLifecycleEvents } from '../../effects/board/board-snapshot/lifecycle-index';
 import { registerBoardContext } from './board/bbs';
+import { registerBoardCosign } from './board/cosign';
 import { registerBoardJudgment } from './board/judgment';
 import { type BoardOptions, parentNumber, migrationText, closeoutEvents, collectRetro, renderBoardText } from './board/board-snapshot';
 import {
@@ -107,7 +108,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
   supervisorHost: BoardReapHostPortsV1 = host): Command {
   const board = declareCommandEnvironment(new Command('board'), 'both', { inherit: false })
     .description('Read a parent issue board, or list the parents and seats of this repository')
-    .option('--parent <number>', 'Parent issue number; board review also accepts <owner>/<repo>#<number>')
+    .option('--parent <number>', 'Parent issue number; board review and board cosign also accept <owner>/<repo>#<number>')
     .option('--json', 'Output JSON: the repo-harness.board document, or with attention the repo-harness.board-attention document')
     .action(guarded(async (options: BoardOptions) => {
       if (options.json !== true) throw new BoardCollectError('board prints JSON only; pass --json');
@@ -115,6 +116,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
     }));
   registerBoardContext(board);
   registerBoardJudgment(board, host);
+  registerBoardCosign(board, host);
   declareCommandEnvironment(board.command('read'), 'both')
     .description('Read one parent issue board without mutating state (takes --parent and --json)')
     .action((_options: BoardOptions, command: Command) => guarded(async (options: BoardOptions) => {
@@ -357,7 +359,10 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
       };
       const { runMailboxDaemon } = await import('../../effects/board/mailbox-daemon');
       const { supervisorComposition } = await import('./board/supervisor');
-      await runMailboxDaemon(process.env, {}, { initial, compose: supervisorComposition(supervisorHost, attentionHost, notify) });
+      const { supervisorCosign } = await import('./board/cosign-host');
+      await runMailboxDaemon(process.env, { cosign: supervisorCosign(process.env) }, {
+        initial, compose: supervisorComposition(supervisorHost, attentionHost, notify),
+      });
     })(command.optsWithGlobals<AttentionOptions>()));
   registerAdvisorSeat(board, host);
   declareCommandEnvironment(board.command('post <kind>'), 'both')

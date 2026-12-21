@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path';
 import { buildSessionStartSections, EDIT_GUARD_SCOPE_SECTION, orchestratorCardSection } from './session-context';
 import { runMutationGuard } from './mutation-guard';
 import { runBashMutationGuard } from './mutation-bash';
@@ -14,7 +15,7 @@ import { collectArchitectureNotice } from './hook-protocol';
 import { payloadString, payloadValue } from './hook-input';
 import { isRecord } from '../../core/evidence/is-record';
 import { ORCHESTRATOR_THREAD_ID } from '../../core/board/mailbox';
-import { isSeatSessionSource, SEAT_ENV, SEAT_REPOSITORY_ENV, seatLaunchModel, seatResetIdentity, type SeatSessionHost } from '../../core/board/seats-dispatch/seat-reset';
+import { isSeatSessionSource, SEAT_ENV, SEAT_REPOSITORY_ENV, seatLaunchModel, seatResetIdentity, type SeatResetIdentity, type SeatSessionHost } from '../../core/board/seats-dispatch/seat-reset';
 import { agySeatBrief } from '../../core/board/seats-dispatch/seat-launch';
 import { SEAT_TOOLS, isLaunchSeatId, isWorkerSeat, type SeatTool } from '../../core/board/seats-settings';
 import { recordSeatResetSessionStarted, recordSeatSession } from '../../effects/board/seats-dispatch/seat-reset';
@@ -54,7 +55,8 @@ function bindSeatSession(context: HookHandlerContext): MailboxClientResponse | n
   });
 }
 
-function seatSessionDiagnostic(context: HookHandlerContext, binding: MailboxClientResponse | null): string {
+function seatSessionDiagnostic(context: HookHandlerContext, binding: MailboxClientResponse | null, identity: SeatResetIdentity | null): string {
+  if (context.identity.host === 'codex' && binding?.ok === false) return 'repo-harness: mailbox session not recorded\n';
   const mailboxDiagnostic = binding?.ok === false ? `repo-harness: mailbox session not recorded: ${binding.error}\n` : '';
   if (!HOST_ADAPTERS[context.identity.host].capabilities.sessionRecord) return mailboxDiagnostic;
   const transcriptPath = payloadString(context.payload, 'transcript_path');
@@ -67,20 +69,22 @@ function seatSessionDiagnostic(context: HookHandlerContext, binding: MailboxClie
       return `repo-harness: agy review session not recorded\n${mailboxDiagnostic}`;
     }
   }
-  const identity = seatResetIdentity(context.env);
   const source = payloadString(context.payload, 'source');
   if (identity === null || !isSeatSessionSource(source)) return mailboxDiagnostic;
   try {
     const host: SeatSessionHost = context.identity.host === 'antigravity' || context.identity.host === 'pi' || context.identity.host === 'codex'
       ? context.identity.host : 'claude';
     if (transcriptPath !== '') {
-      recordSeatSession(identity, { sessionId: context.identity.sessionId, transcriptPath, source, host, ...seatLaunchModel(context.env) }, context.now);
+      if (host === 'codex' && (!isAbsolute(transcriptPath) || /\p{Cc}/u.test(transcriptPath))) return 'repo-harness: seat session not recorded\n';
+      const launch = host === 'codex' ? { model: null, effort: null } : seatLaunchModel(context.env);
+      recordSeatSession(identity, { sessionId: context.identity.sessionId, transcriptPath, source, host, ...launch }, context.now);
     }
     if (host !== 'codex') {
       recordSeatResetSessionStarted(identity, { sessionId: context.identity.sessionId, transcriptPath: transcriptPath === '' ? null : transcriptPath, source, host }, context.now);
     }
     return mailboxDiagnostic;
   } catch (error) {
+    if (context.identity.host === 'codex') return 'repo-harness: seat session not recorded\n';
     return `repo-harness: seat session not recorded: ${(error as Error).message}\n${mailboxDiagnostic}`;
   }
 }
@@ -116,22 +120,19 @@ function runAntigravitySeatTools({ env, payload }: HookHandlerContext): HookHand
   };
 }
 
-function isOrchestratorSession(context: HookHandlerContext, binding: MailboxClientResponse | null): boolean {
+function sessionSeat(context: HookHandlerContext, binding: MailboxClientResponse | null): SeatResetIdentity | null {
+  if (context.identity.host !== 'codex') return seatResetIdentity(context.env);
   // Codex clears the launch labels. A nested startup can bind successfully but receive the parent's session id.
-  if (context.identity.host === 'codex') {
-    if (!binding?.ok || !isRecord(binding.result)) return false;
-    const { assignment } = binding.result;
-    const seat = context.env[SEAT_ENV];
-    const repository = context.env[SEAT_REPOSITORY_ENV];
-    return isRecord(assignment)
-      && assignment.role === 'orchestrator' && assignment.thread_id === ORCHESTRATOR_THREAD_ID
-      && assignment.session_id === context.identity.sessionId
-      && typeof assignment.repository_id === 'string' && /^[1-9][0-9]*$/u.test(assignment.repository_id)
-      && (seat === undefined || seat === assignment.role)
-      && (repository === undefined || repository === assignment.repository_id);
-  }
-  return seatResetIdentity(context.env)?.seat === 'orchestrator'
-    && !(context.identity.host === 'antigravity' && isAntigravityChildConversation(context.payload));
+  if (!binding?.ok || !isRecord(binding.result)) return null;
+  const { assignment } = binding.result;
+  const seat = context.env[SEAT_ENV];
+  const repository = context.env[SEAT_REPOSITORY_ENV];
+  if (!isRecord(assignment) || assignment.role !== 'orchestrator' || assignment.thread_id !== ORCHESTRATOR_THREAD_ID
+    || assignment.session_id !== context.identity.sessionId
+    || typeof assignment.repository_id !== 'string' || !/^[1-9][0-9]*$/u.test(assignment.repository_id)
+    || (seat !== undefined && seat !== assignment.role)
+    || (repository !== undefined && repository !== assignment.repository_id)) return null;
+  return { seat: assignment.role, repository: assignment.repository_id };
 }
 
 function antigravitySeatBrief(context: HookHandlerContext, withCard: boolean): SessionContextSection | null {
@@ -152,10 +153,12 @@ function antigravitySeatBrief(context: HookHandlerContext, withCard: boolean): S
 
 function runSessionContext(context: HookHandlerContext): HookHandlerResult {
   const binding = bindSeatSession(context);
-  const seatDiagnostic = seatSessionDiagnostic(context, binding);
+  const identity = sessionSeat(context, binding);
+  const seatDiagnostic = seatSessionDiagnostic(context, binding, identity);
   const resolution = context.collector.getEffectiveState();
   const sections: SessionContextSection[] = [...buildSessionStartSections(resolution), EDIT_GUARD_SCOPE_SECTION];
-  const withCard = isOrchestratorSession(context, binding);
+  const withCard = identity?.seat === 'orchestrator'
+    && !(context.identity.host === 'antigravity' && isAntigravityChildConversation(context.payload));
   if (withCard) sections.push(orchestratorCardSection(context.identity.host));
   const seatBrief = antigravitySeatBrief(context, withCard);
   if (seatBrief) sections.push(seatBrief);

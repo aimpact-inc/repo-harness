@@ -5,9 +5,11 @@ name: Acceptance Review (core)
 status: active
 parent: capability.verification.acceptance-review
 layer: core
-summary: The core-layer files of Acceptance Review. Responsibilities stay with the parent node.
+summary: Pure acceptance review and cosign contracts.
 responsibilities:
-  - Hold the core-layer source files of Acceptance Review so layer direction is checked per directory.
+  - Define the review receipt, model family and session log contracts.
+  - Bind each answer to its request and subject. Check session independence from the initiator and the model family rules for standalone and combined launches.
+  - Keep the cosign answer separate from the review receipt in the launch and response formats.
 source:
   include:
     - src/core/review/**

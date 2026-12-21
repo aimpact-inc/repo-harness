@@ -36,6 +36,8 @@ export interface SessionLogMessage {
   readonly role: SessionLogRole;
   readonly turn: string;
   readonly parts: readonly SessionLogPart[];
+  /** Codex marks progress text as `commentary` and the answer of the turn as `final_answer`. Other hosts set none. */
+  readonly phase?: 'commentary' | 'final_answer';
 }
 
 export type SessionLogEntry = SessionLogMessage | SessionLogUnknown;
@@ -391,7 +393,8 @@ function parseCodex(text: string): SessionLog {
     if (type === 'message') {
       const role = knownRole(payload.role);
       if (role === null) { entries.push(unknown(host, hostKindOf(entry), entry)); continue; }
-      entries.push({ kind: 'message', host, role, turn: currentTurn().id, parts: codexContent(host, payload.content) });
+      const phase = payload.phase === 'commentary' || payload.phase === 'final_answer' ? { phase: payload.phase } as const : {};
+      entries.push({ kind: 'message', host, role, turn: currentTurn().id, parts: codexContent(host, payload.content), ...phase });
     } else if (type === 'reasoning') {
       entries.push({ kind: 'message', host, role: 'assistant', turn: currentTurn().id, parts: codexReasoning(host, payload) });
     } else if (type === 'function_call' || type === 'custom_tool_call') {

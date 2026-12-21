@@ -10,6 +10,7 @@ responsibilities:
   - "Publish acceptance claims, one COMMENT PR review and acceptance records, and collect review seat receipts through the same path."
   - "Prepare the deterministic change assessment for the review subject."
   - "Provide shared protected admission storage, exact current source selection and provider goal reobservation to task sessions, evidence and external bindings independently of review execution."
+  - "Verify one local cosign against the live decision, scope, evidence and PR head. Keep its receipt separate from review acceptance."
 source:
   include:
     - "src/core/review/**"

@@ -281,6 +281,16 @@ CLI 根的扇出是真实的组合根结构，所以如实建模。`index.ts` �
 - primary → cli-root：`global-runtime/` 从 `../package-version` 引用 `compareVersions` 和 `readLatestPackageVersion`（`src/cli/commands/global-runtime/bun-runtime.ts:3`、`src/cli/commands/global-runtime/cli-install.ts:4`）。
 - archctx-closure → primary：`architecture-configuration.ts:8` 只引用类型 `GlobalRuntimeStep`。
 
+#### Board cosign command manifest
+
+Board registers the local command and its output fields in
+`src/cli/commands/board/cosign.ts#registerBoardCosign`. The CLI manifest
+check uses the Board renderer for missing, unknown and collected results.
+`scripts/check-cli-manifest.ts#checkBoardCosignCommand` checks the registered
+options, JSON fields and one-line limit of 1,024 bytes for text and JSON.
+The check starts no seat. Board reports the cosign verdict and review
+publication status in separate fields.
+
 ### 3.4 开放问题
 
 - `scripts/axr5-archctx-clean-room.ts` 归入 archctx-closure 的依据只有文件名和归属提议 §1d。它是否仍被 CI 或发布流程调用？没有记录。

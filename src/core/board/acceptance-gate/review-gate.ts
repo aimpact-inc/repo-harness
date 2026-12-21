@@ -4,73 +4,41 @@ import { pathHighHits, pathHighTierHits } from './hazards';
 import { planRefusal, prHasCommentHold, requiredCheckDetail } from './merge';
 import { boardPullRequestReviewRule } from './review-rules';
 import { protectedPathMatches } from '../../publication/required-check-coverage';
-import {
-  isCloudOrigin,
-  JOINT_DECISION_MARKER,
-  WRITE_ACCESS,
-  type BoardCommentPageV1,
-} from '../source';
+import type { CosignReceiptV1, CosignSubjectV1 } from '../../review/cosign';
+import { commentId } from '../protocol-comments';
 
 export type ReviewSkipReason = 'not_open' | 'draft' | 'ci_not_green' | 'accepted' | 'acceptance_unknown' | 'scope_growth' | 'started' | 'launch_circuit_broken' | 'writer_family_unknown' | 'review_family_unavailable' | 'plan_hold' | 'plan_unavailable' | 'merge_hold' | 'review_round_cap';
 
-const JOINT_DECISION_DENIAL = /\b(?:do\s+not|don't|does\s+not|doesn't|did\s+not|didn't|cannot|can't|can\s+not|must\s+not|mustn't|should\s+not|shouldn't|will\s+not|won't|would\s+not|wouldn't|may\s+not|shall\s+not|never|not\s+(?:approve|approved|approving|allow|allowed|allowing|authorize|authorized|authorizing|permit|permitted|permitting|accept|accepted|accepting|clear|cleared|clearing|waive|waived|waiving|expand|expanded|expanding|grow|grew|growing|add|added|adding|include|included|including|exceed|exceeded|exceeding)|reject(?:ed|s|ing)?|den(?:y|ied|ies|ying)|refuse(?:d|s|ing)?|forbid(?:s|den)?|forbade|disallow(?:ed|s|ing)?|withhold(?:s|ing)?|withheld|prohibit(?:ed|s|ing)?|exclud(?:e|ed|es|ing)|except(?:ed|ing)?)\b|(?:不批准|拒绝|不要|禁止|不得|不允许|不同意|排除)/iu;
+type ScopeViolation = { readonly path: string; readonly signals: readonly string[] };
 
-type ScopeViolation = { readonly kind: 'high_risk'; readonly path: string; readonly signals: readonly string[] };
+/** The effects reader verifies the live subject and standalone receipt before it supplies these fields. */
+export type VerifiedScopeCosign = {
+  readonly request: { readonly subject: CosignSubjectV1 };
+  readonly answer: { readonly verdict: CosignReceiptV1['answer']['verdict'] };
+};
 
-const escapeRegex = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+function scopeCosignCovers(
+  board: BoardV1,
+  pr: BoardPullRequestV1,
+  cosign: VerifiedScopeCosign | undefined,
+  violations: readonly ScopeViolation[],
+): boolean {
+  if (cosign?.answer.verdict !== 'COSIGNED') return false;
+  const { subject } = cosign.request;
+  if (subject.kind !== 'scope_growth' || subject.pr !== pr.number || subject.head_sha !== pr.head_sha) return false;
 
-function mentionsToken(text: string, token: string): boolean {
-  return new RegExp(`(?<![A-Za-z0-9_./-])${escapeRegex(token)}(?!(?:[A-Za-z0-9_/-]|\\.(?=[A-Za-z0-9_/-])))`, 'iu').test(text);
+  // The board names the repository. The attested proposal binds that name in its canonical PR URL.
+  const id = commentId(subject.decision.url);
+  const canonical = `https://github.com/${board.repository}/pull/${pr.number}#issuecomment-${id}`;
+  return id !== null && subject.decision.url.toLowerCase() === canonical.toLowerCase()
+    && violations.every(({ path }) => subject.scope.includes(path));
 }
 
-function splitDecisionClauses(body: string): readonly string[] {
-  const chunks: string[] = [];
-  const pushOuterChunks = (text: string): void => {
-    for (const part of text.split(/\r?\n|[;；]+|(?:\.(?=\s|$)|。(?=\s|$))/gu)) {
-      const subParts = part
-        .split(/,\s+(?=(?:(?:do\s+not|don't|does\s+not|cannot|can't|must\s+not|reject|deny|refuse|forbid|disallow|withhold|prohibit|exclud(?:e|ed|es|ing)|not\s+|approve|allow|authorize|permit|accept|clear|waive)\b|不批准|拒绝|不要|禁止))|\s+(?=(?:exclud(?:e|ed|es|ing)|except)\b)/giu)
-        .map(entry => entry.trim())
-        .filter(Boolean);
-      chunks.push(...subParts);
-    }
-  };
-  // Peel parenthetical clauses without splitting e.g. `do not add (tmp) deploy/sql/.gitkeep` away from its negation.
-  const withoutParens = body.replace(/\(([^()\n]+)\)|（([^（）\n]+)）/gu, (_, innerAscii: string | undefined, innerZh: string | undefined) => {
-    pushOuterChunks(innerAscii ?? innerZh ?? '');
-    return ' ';
-  });
-  pushOuterChunks(withoutParens);
-  return chunks;
-}
-
-function jointDecisionClears(page: BoardCommentPageV1, violations: readonly ScopeViolation[]): boolean {
-  const comments = page.comments.filter(comment => !isCloudOrigin(comment)
-    && WRITE_ACCESS.has(comment.author_association) && JOINT_DECISION_MARKER.test(comment.body));
-  if (comments.length === 0) return false;
-  const parsed = comments.map((comment) => {
-    const affirmative: string[] = [];
-    const negative: string[] = [];
-    for (const clause of splitDecisionClauses(comment.body)) {
-      if (JOINT_DECISION_DENIAL.test(clause)) negative.push(clause);
-      else affirmative.push(clause);
-    }
-    return { affirmative, negative };
-  });
-  return violations.every((violation) => parsed.some(({ affirmative, negative }) => {
-    if (negative.some(clause => mentionsToken(clause, violation.path))) return false;
-    return affirmative.some(clause => mentionsToken(clause, violation.path));
-  }));
-}
-
-/**
- * Enforce unlisted high-risk path boundaries (I1/I2/I3, High-list signals, and uncleared change hazards)
- * before review starts unless named in a linked issue body or cleared by a write-access
- * `Joint decision (orchestrator + advisor)` comment.
- */
+/** A scope cosign can cover unlisted high-risk paths only after the board supplies the required evidence. */
 export function checkScopeGrowth(
   board: BoardV1,
   pr: BoardPullRequestV1,
-  page: BoardCommentPageV1,
+  cosign?: VerifiedScopeCosign,
 ): { readonly reason: ReviewSkipReason; readonly detail: string } | null {
   if (pr.files === null) {
     return { reason: 'scope_growth', detail: 'PR file list is incomplete, so high-risk path boundaries cannot be verified' };
@@ -88,26 +56,19 @@ export function checkScopeGrowth(
   if (highHits.length === 0) return null;
 
   const namedPaths = new Set<string>();
-  let unavailableBody = false;
   const scopeIssueNumbers = pr.closes.length > 0
     ? [...new Set(pr.closes)]
     : [...new Set(pr.refs.filter(number => board.parent === undefined || !isParentLink(board.parent, number)))];
 
   for (const issueNumber of scopeIssueNumbers) {
     const bodyState = board.issue_bodies?.[String(issueNumber)];
-    if (board.issue_bodies !== undefined && (bodyState === undefined || bodyState.status !== 'observed')) {
-      unavailableBody = true;
+    if (bodyState?.status !== 'observed') {
+      return {
+        reason: 'scope_growth',
+        detail: `cannot verify high-risk path ${highHits[0]!.path} against unavailable linked issue body`,
+      };
     }
-    if (bodyState?.status === 'observed') {
-      for (const cited of extractIssueScopePaths(bodyState.body)) namedPaths.add(cited);
-    }
-  }
-
-  if (unavailableBody) {
-    return {
-      reason: 'scope_growth',
-      detail: `cannot verify high-risk path ${highHits[0]!.path} against unavailable linked issue body`,
-    };
+    for (const cited of extractIssueScopePaths(bodyState.body)) namedPaths.add(cited);
   }
 
   const hitSignalsByPath = new Map<string, Set<string>>();
@@ -120,18 +81,18 @@ export function checkScopeGrowth(
   const violations: ScopeViolation[] = [];
   for (const [hitPath, signals] of hitSignalsByPath) {
     if (!namedPaths.has(hitPath) && !namedGlobs.some(glob => protectedPathMatches(glob, hitPath))) {
-      violations.push({ kind: 'high_risk', path: hitPath, signals: [...signals] });
+      violations.push({ path: hitPath, signals: [...signals] });
     }
   }
 
-  if (violations.length === 0 || jointDecisionClears(page, violations)) return null;
+  if (violations.length === 0 || scopeCosignCovers(board, pr, cosign, violations)) return null;
 
   const summary = violations
     .map(v => `unlisted high-risk path ${v.path} (${v.signals.join(', ')})`)
     .join('; ');
   return {
     reason: 'scope_growth',
-    detail: `PR scope exceeds linked issue boundaries without Joint decision (orchestrator + advisor): ${summary}`,
+    detail: `PR scope exceeds linked issue boundaries without a verified scope growth cosign: ${summary}`,
   };
 }
 

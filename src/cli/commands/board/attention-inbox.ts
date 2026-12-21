@@ -33,6 +33,7 @@ import { BoardPostFieldsError, BoardPostRoundtripError, BoardPostSupersedesError
 import { TriageApplyValidationError } from '../../../core/board/attention-inbox/triage-apply';
 import { readDefaultGitHubRepository, readTriageManifestFile, runTriageApply, type TriageApplyPorts, type TriageApplyResultV1 } from '../../../effects/board/attention-inbox/triage-apply';
 import { delegateLockedReview, runReview, type ReviewInput, type ReviewLaunch, type ReviewObserver, type ReviewResultV1 } from '../../../effects/board/acceptance-gate/review';
+import { readScopeCosign } from '../../../effects/review/cosign-scope';
 import { OwnerInboxError, resolveConfiguredOwnerDigestTimes } from '../../../core/board/attention-inbox/owner-inbox';
 import {
   createScheduledOwnerDigestRunner,
@@ -225,6 +226,7 @@ export function reviewRunner(
   }
   return (observe, lockedBoard) => runReview({
     ...overrides,
+    readScopeCosign,
     parent,
     host,
     dry_run: false,

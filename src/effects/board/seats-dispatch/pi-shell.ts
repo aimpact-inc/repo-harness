@@ -45,19 +45,29 @@ function absolute(value: string, source: string): string {
 }
 
 /** The shell that a Pi seat uses: `shellPath` of the project settings, else of the global settings, else `/bin/bash` on a non-Windows host. Any other case is a refusal. */
-function piShell(env: NodeJS.ProcessEnv, cwd: string, defaultShell: string): string {
+function piShell(env: NodeJS.ProcessEnv, cwd: string, defaultShell: string, trustProject: boolean): string {
   // The default agent directory under the home directory is the only path that this check builds.
   const agentDirectory = env.PI_CODING_AGENT_DIR ? absolute(env.PI_CODING_AGENT_DIR, 'PI_CODING_AGENT_DIR') : join(env.HOME ?? homedir(), '.pi', 'agent');
-  const configured = settingsShellPath(join(cwd, '.pi', 'settings.json')) ?? settingsShellPath(join(agentDirectory, 'settings.json'));
+  const projectFile = join(cwd, '.pi', 'settings.json');
+  const project = settingsShellPath(projectFile);
+  // The probe runs before the seat sandbox exists, so a program that a pull request names must never reach it.
+  if (project && !trustProject) {
+    throw new PiShellError('pi_shell_refused', `${projectFile} selects a shell, and a review seat does not run a shell that the reviewed checkout names. Use another review route.`);
+  }
+  const configured = project ?? settingsShellPath(join(agentDirectory, 'settings.json'));
   if (configured) return configured;
   if (process.platform !== 'win32' && existsSync(defaultShell)) return defaultShell;
   throw new PiShellError('pi_shell_refused', `No shell is known for the Pi seat: shellPath is not set and /bin/bash is not available. ${FIX}`);
 }
 
-/** Refuses a Pi seat launch when the shell that Pi will use fails the heredoc probe. */
-/** `defaultShell` is Pi's own default on a non-Windows host; a test passes a stub. */
-export async function assertPiShell(env: NodeJS.ProcessEnv, cwd: string, defaultShell = '/bin/bash'): Promise<void> {
-  const shell = piShell(env, cwd, defaultShell);
+/**
+ * Refuses a Pi seat launch when the shell that Pi will use fails the heredoc probe. `trustProject` is false for a seat
+ * whose checkout is under review. `defaultShell` is Pi's own default on a non-Windows host; a test passes a stub.
+ */
+export async function assertPiShell(
+  env: NodeJS.ProcessEnv, cwd: string, { trustProject, defaultShell = '/bin/bash' }: { readonly trustProject: boolean; readonly defaultShell?: string },
+): Promise<void> {
+  const shell = piShell(env, cwd, defaultShell, trustProject);
   const output = await new Promise<string>((resolve, reject) => {
     execFile(shell, ['-c', PROBE_SCRIPT], { timeout: PROBE_TIMEOUT_MS, encoding: 'utf8' }, (error, stdout) => {
       if (error === null || typeof (error as NodeJS.ErrnoException).code === 'number') return resolve(stdout);

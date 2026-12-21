@@ -1,4 +1,9 @@
+import { isDeepStrictEqual } from 'node:util';
 import { GIT_OID_PREFIX_SOURCE, isGitOid } from '../../evidence/git-oid';
+import {
+  CosignProposalError, decodeCosignProposalFields, parseCosignProposal, serializeCosignProposal,
+  type CosignProposalTargetV1, type CosignProposalV1,
+} from '../acceptance-gate/cosign-proposal';
 import { AUTOPILOT_PARK_CATEGORIES, isAutopilotParkCategory, type AutopilotParkCategory } from '../autopilot';
 import { planFromComments } from '../board-snapshot/board';
 import { formatIssueRef, parseIssueRef, type IssueRefV1 } from '../github-repository';
@@ -45,8 +50,9 @@ import {
  * next to its parser, and the existing parser decodes the rendered text before anything is posted. A comment is posted only after
  * its own parser accepts the text, so `rh board --parent <n>` never fails on a plan that this command wrote.
  */
-export const BOARD_POST_KINDS = ['plan', 'hold', 'release', 'disposition', 'question', 'decision', 'advisor-plan', 'release-set-go'] as const;
+export const BOARD_POST_KINDS = ['plan', 'hold', 'release', 'disposition', 'question', 'decision', 'advisor-plan', 'release-set-go', 'cosign-proposal'] as const;
 export type BoardPostKind = typeof BOARD_POST_KINDS[number];
+type LinePostKind = Exclude<BoardPostKind, 'cosign-proposal'>;
 
 /** An unknown key, a missing required field or a wrong type. Nothing is posted. The message is `<key>: <reason>`. */
 export class BoardPostFieldsError extends Error {
@@ -83,6 +89,7 @@ export type BoardPostFieldsV1 =
   | { readonly kind: 'disposition'; readonly fields: AcceptanceDispositionCommentFieldsV1 }
   | { readonly kind: 'question'; readonly fields: BoundaryQuestionCommentFieldsV1 }
   | { readonly kind: 'decision'; readonly fields: DecisionCommentFieldsV1 }
+  | { readonly kind: 'cosign-proposal'; readonly fields: CosignProposalV1 }
   | { readonly kind: 'advisor-plan'; readonly fields: AdvisorPlanCommentFieldsV1 }
   | { readonly kind: 'release-set-go'; readonly fields: ReleaseSetGoCommentFieldsV1 };
 
@@ -141,7 +148,7 @@ const relativeDuration = (value: unknown): string | null =>
   (typeof value === 'string' && parseRelativeDurationMs(value) !== null ? null : 'not a valid relative duration (for example 24h, 7d)');
 
 /** Every field of each kind, keyed as `templates.md` names them. `plan` adds `block`, the plan block object. */
-const KINDS: Readonly<Record<BoardPostKind, Readonly<Record<string, FieldSpec>>>> = {
+const KINDS: Readonly<Record<LinePostKind, Readonly<Record<string, FieldSpec>>>> = {
   plan: { coordinator: { required: true, refuse: commentUrl }, baseline: { required: true, refuse: baseline }, supersedes: { required: false, refuse: commentUrl }, adopts: { required: false, refuse: commentUrl }, block: { required: true } },
   hold: {
     issues: { required: false, refuse: holdIssueRefList },
@@ -192,7 +199,7 @@ const KINDS: Readonly<Record<BoardPostKind, Readonly<Record<string, FieldSpec>>>
 };
 
 /** The comment header of each kind; the roundtrip check reads it back from the rendered text. */
-const POST_HEADERS: Readonly<Record<BoardPostKind, string>> = {
+const POST_HEADERS: Readonly<Record<LinePostKind, string>> = {
   plan: PLAN_COMMENT_HEADER, hold: MERGE_HOLD_HEADER, release: MERGE_HOLD_RELEASED_HEADER,
   disposition: ACCEPTANCE_DISPOSITION_HEADER, question: BOUNDARY_QUESTION_HEADER,
   decision: DECISION_HEADER, 'advisor-plan': ADVISOR_PLAN_HEADER, 'release-set-go': RELEASE_SET_GO_HEADER,
@@ -268,8 +275,19 @@ function advisorPlanBlock(body: Record<string, unknown>): AdvisorPlanBlockV1 {
  * or `block` for `plan`/`advisor-plan`. An unknown key, a missing required field or a wrong type throws `BoardPostFieldsError` before anything is
  * posted.
  */
-export function decodePostFields(kindName: string, value: unknown): BoardPostFieldsV1 {
+export function decodePostFields(kindName: string, value: unknown, target?: CosignProposalTargetV1): BoardPostFieldsV1 {
   const kind = parseKind(kindName);
+  if (kind === 'cosign-proposal') {
+    if (!target) throw new BoardPostFieldsError(kind, 'requires a live pull request');
+    try {
+      return { kind, fields: decodeCosignProposalFields(value, target) };
+    } catch (error) {
+      if (error instanceof CosignProposalError) {
+        throw new BoardPostFieldsError(kind, error.code === 'proposal_private' ? 'proposal contains private text' : error.code);
+      }
+      throw error;
+    }
+  }
   const specs = KINDS[kind];
   if (!isRecord(value)) throw new BoardPostFieldsError('fields', 'not a JSON object');
   for (const key of Object.keys(value)) if (specs[key] === undefined) throw new BoardPostFieldsError(key, 'not a field of this kind');
@@ -404,6 +422,7 @@ export function renderPostBody(post: BoardPostFieldsV1): string {
     case 'disposition': return renderAcceptanceDispositionComment(post.fields);
     case 'question': return renderBoundaryQuestionComment(post.fields);
     case 'decision': return renderDecisionComment(post.fields);
+    case 'cosign-proposal': return serializeCosignProposal(post.fields);
     case 'advisor-plan': return renderAdvisorPlanComment(post.fields);
     case 'release-set-go': return renderReleaseSetGoComment(post.fields);
   }
@@ -419,6 +438,14 @@ const page = (comments: readonly BoardCommentV1[]): BoardCommentPageV1 => Object
  * a hold that this command wrote.
  */
 export function checkPostBody(post: BoardPostFieldsV1, body: string): void {
+  if (post.kind === 'cosign-proposal') {
+    try {
+      if (isDeepStrictEqual(parseCosignProposal(body), post.fields)) return;
+    } catch (error) {
+      if (!(error instanceof CosignProposalError)) throw error;
+    }
+    throw new BoardPostRoundtripError(post.kind, 'the proposal did not roundtrip');
+  }
   const header = body.replace(/\r\n/gu, '\n').split('\n', 1)[0]!.trim();
   if (header !== POST_HEADERS[post.kind]) throw new BoardPostRoundtripError(post.kind, `the first line is ${JSON.stringify(header)}`);
   const disagree = (what: string): never => { throw new BoardPostRoundtripError(post.kind, `${what} reads back with another value`); };

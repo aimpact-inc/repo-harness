@@ -188,7 +188,8 @@ export function decodeIssueComments(page: unknown, label: string): readonly Boar
     const comment = obj(entry, `${label} comment ${at}`);
     return {
       url: str(comment.html_url, `${label} comment URL`), created_at: time(comment.created_at, `${label} comment time`),
-      author_association: str(comment.author_association, `${label} comment author association`), body: str(comment.body, `${label} comment body`),
+      author_association: str(comment.author_association, `${label} comment author association`),
+      author_login: restAccountLogin(comment.user, `${label} comment author`), body: str(comment.body, `${label} comment body`),
       ...restAppOrigin(comment.performed_via_github_app, `${label} comment GitHub App`),
     };
   });

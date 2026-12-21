@@ -13,6 +13,8 @@ export interface BoardCommentV1 {
   readonly url: string;
   readonly created_at: string;
   readonly author_association: string;
+  /** The REST read names the author. The GraphQL read omits it, and an account that GitHub deleted has none. */
+  readonly author_login?: string | null;
   readonly body: string;
   readonly performed_via_github_app?: { readonly slug: string } | null;
 }

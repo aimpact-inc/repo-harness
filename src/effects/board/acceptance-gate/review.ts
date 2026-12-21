@@ -2,10 +2,15 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { BoardPullRequestV1, BoardSeatTerminalReadV1, BoardV1 } from '../../../core/board/board-contract';
+import type { CosignProposalSourceV1 } from '../../../core/board/acceptance-gate/cosign-proposal';
+import { ACCEPTANCE_CLAIM_HEADER } from '../../../core/board/acceptance-gate/review-acceptance-predicates';
+import { parseReviewComments } from '../../../core/board/acceptance-gate/review-rules';
 import { collectBoard, type BoardCollectInput } from '../collect';
 import { BoardCollectError, runGh, runGhText } from '../collect-gh';
+import { commentWriter } from '../collaborator-permission';
 import { readIssueComments, readRepositoryId } from '../github-reads';
-import { piSeatStartupFailedMessage } from '../../../core/board/seats-dispatch/pi-seat-startup';
+import type { CodexRestrictedStartupResult } from '../../../core/board/seats-dispatch/codex-seat-startup';
+import { piSeatStartupFailedMessage, type PiSeatStartupResult } from '../../../core/board/seats-dispatch/pi-seat-startup';
 import {
   planReview,
   reviewPacket,
@@ -15,11 +20,10 @@ import {
   REVIEW_START_HEADER,
   REVIEW_START_STATUS_HEADER,
   type ReviewDecisionV1,
+  type ReviewSeat,
   type ReviewSeatStartV1,
 } from '../../../core/board/acceptance-gate/review';
-import {
-  reviewGateSkip,
-} from '../../../core/board/acceptance-gate/review-gate';
+import { checkScopeGrowth, reviewGateSkip, type VerifiedScopeCosign } from '../../../core/board/acceptance-gate/review-gate';
 import {
   extractOpenReviewPublishThreads,
   type ReviewPublishThreadSourceV1,
@@ -29,7 +33,7 @@ import {
   type ReviewOpenThreadsStateV1,
   type ReviewTextReadV1,
 } from '../../../core/board/acceptance-gate/review-input';
-import type { BoardCommentPageV1 } from '../../../core/board/source';
+import { field, protocolComments, type BoardCommentPageV1 } from '../../../core/board/source';
 import { formatIssueRef } from '../../../core/board/github-repository';
 import { errorMessage } from '../../../core/evidence/error-message';
 import { isRecord } from '../../../core/evidence/is-record';
@@ -39,6 +43,7 @@ import { readRecordedInstallProfile } from '../../host-config/install-state';
 import { isWorkerSeat, seatHostId, unavailablePiSeat, type SeatConfigV1, type SeatId } from '../../../core/board/seats-settings';
 import { seatModelBlock, seatPoolRoutes, unavailableDefaultSeatReason, type SeatPoolProbe } from '../../../core/board/seats-dispatch/seat-pool';
 import { modelFamily } from '../../../core/review/model-family';
+import { isReviewRuntimeId, type ReviewRuntimeId } from '../../../core/review/review-runtimes';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../../git/runner';
 import {
   HERDR_APP_NOT_SENT, buildHerdrSeatPlacement, executeHerdrSeatPlacement, resolveRepositorySpace,
@@ -51,7 +56,7 @@ import { acquireExclusiveDirectoryLock, ExclusiveLockContentionError, readExclus
 import { repoHarnessHome } from '../../repo-harness-home';
 import { disabledAgySeat, effectiveGatekeeper, formatSeatSubstitution, isSeatProviderUnavailable, reviewSeatRoute, seatAccountQuotas, seatRoutingBlocked, seatSubstitution, type SeatAccountQuotas, type SeatRouteV1 } from '../../../core/board/seats-dispatch/seat-routing';
 import { type SeatSubstitution } from '../../../core/board/board-contract';
-import { collectSeatPoolProbes, readSeatsConfiguration, readSeatsConfigurationWithProbes } from '../seats-dispatch/seats-configuration';
+import { collectSeatPoolProbes, readSeatsConfigurationWithProbes, type SeatsConfiguration } from '../seats-dispatch/seats-configuration';
 import { readQuotaReport } from '../quota';
 import { piExitedWithUnknownProvider, waitForPiSeatStartup, type PiSeatStartupOptions } from '../seats-dispatch/pi-seat-startup';
 import { confirmCodexRestrictedFolderStartup, type CodexSeatStartupOptions } from '../seats-dispatch/codex-seat-startup';
@@ -59,7 +64,46 @@ import { ensureWorktreeInputExclude, ensureWorktreeInputFile } from '../seats-di
 import { claudeRepositoryRefusal } from '../claude-repository-trust';
 
 type StartDecision = Extract<ReviewDecisionV1, { action: 'start' }>;
-type ReviewRoutes = Readonly<Record<ReviewSeatStartV1['seat'], SeatRouteV1>>;
+type ReviewRoutes = Readonly<Record<ReviewSeat, SeatRouteV1>>;
+
+export type ReviewScopeCosignReader = (input: Omit<CosignProposalSourceV1, 'decision_url'> & {
+  readonly env: NodeJS.ProcessEnv;
+  readonly parent: number;
+  readonly parent_repository: string;
+  readonly worktree: () => ReturnType<ReviewPorts['worktree']>;
+}) => VerifiedScopeCosign | undefined;
+
+/** The startup result that Herdr observed for a placed Pi or Codex review seat. Claude has no startup check. */
+export type ReviewSeatStartupResult = PiSeatStartupResult | CodexRestrictedStartupResult;
+
+interface ReviewSeatPool {
+  readonly configuration: SeatsConfiguration;
+  readonly probes: readonly SeatPoolProbe[];
+  readonly quota: SeatAccountQuotas;
+}
+
+export interface CombinedReviewCosign {
+  /** The explicit start uses the same availability and quota for either launch mode. */
+  readonly pool: ReviewSeatPool;
+  readonly assertCurrent: (worktreePath: string) => void;
+  readonly plan: (input: {
+    readonly decision: StartDecision;
+    readonly routes: ReviewRoutes;
+    readonly review: { readonly mode: 'combined'; readonly review_started: false; readonly writer_model: string };
+  }) => ReviewSeat | null;
+  /** Reserve the selected launch and return its complete argv, including the unique prompt. */
+  readonly prepare: (input: {
+    readonly decision: StartDecision;
+    readonly start: ReviewSeatStartV1;
+    readonly route: Exclude<SeatRouteV1, { id: null }>;
+    readonly runtime: ReviewRuntimeId;
+    readonly worktreePath: string;
+    readonly reviewPacket: string;
+    readonly seatArgv: readonly string[];
+  }) => { readonly argv: readonly string[] };
+  /** Receive the startup result of the reserved seat. A `started` row does not show it. */
+  readonly observeStartup: (status: ReviewSeatStartupResult) => void;
+}
 
 /** Keep the unique initial prompt in hc's launch argv for both new tabs and splits. */
 export function jsonlReviewLaunchArgv(argv: readonly string[], task: string): readonly string[] {
@@ -70,7 +114,7 @@ export function jsonlReviewLaunchArgv(argv: readonly string[], task: string): re
  * What `seatLaunch` (the `seats argv` command) answers for one review seat; the command layer owns it, so the caller passes it in.
  * `gatekeeper` is the effective gatekeeper that the plan checked: the launch starts that seat and reads quota no second time.
  */
-export type ReviewLaunch = (seat: ReviewSeatStartV1['seat'], labels: { readonly repositoryId: string; readonly pr: string; readonly parent: string; readonly agyReview?: AgyReviewBinding }, cwd: string, gatekeeper: SeatRouteV1, probes?: readonly SeatPoolProbe[]) =>
+export type ReviewLaunch = (seat: ReviewSeatStartV1['seat'], labels: { readonly repositoryId: string; readonly pr: string; readonly parent: string; readonly agyReview?: AgyReviewBinding; readonly combinedCosign?: true }, cwd: string, gatekeeper: SeatRouteV1, probes?: readonly SeatPoolProbe[]) =>
   Promise<{ readonly argv: readonly string[]; readonly tab: string | null; readonly runtime: SeatConfigV1['runtime'] }>;
 
 const REVIEW_LOCK_BRAND = Symbol('review-start-lock');
@@ -124,6 +168,9 @@ export type ReviewPortOverrides = Partial<Pick<
 
 export interface ReviewInput extends Pick<BoardCollectInput, 'repo_root' | 'parent' | 'parent_repository' | 'host' | 'gh_bin' | 'timeout_ms' | 'gh_runner' | 'readiness' | 'archctx' | 'now'> {
   readonly launch: ReviewLaunch;
+  readonly readScopeCosign?: ReviewScopeCosignReader;
+  /** Explicit single-PR request under the caller's review lock. A declined combination starts no rows. */
+  readonly combinedCosign?: CombinedReviewCosign;
   /** Plan only: no marker, no seat. */
   readonly dry_run: boolean;
   /** Review this pull request only. */
@@ -168,7 +215,7 @@ export interface ReviewPorts {
   readonly writeReviewInputFile?: (worktreePath: string, pr: number, round: number, content: string) => string;
   /** Place one seat via `herdr-app do tab.new` or `hc run --keep --no-parent --cwd` tab adoption. */
   readonly placePane: (placement: HerdrSeatPlacement) => Record<string, unknown> | void;
-  /** Null when Claude Code trusts the primary checkout (written first for a registered repository); else the refusal. */
+  /** Combined reviews require existing Claude trust for every row. Ordinary reviews keep the registered-repository policy. */
   readonly claudeRepositoryRefusal: () => string | null;
   readonly launch: ReviewLaunch;
   readonly agy?: { readonly hc: string | null; readonly env: NodeJS.ProcessEnv };
@@ -437,7 +484,7 @@ export function readOpenReviewThreads(
   return readOpenReviewThreadsForProfile(pr, beforeRound, profile, runGhCall);
 }
 
-function worktreeAt(input: Pick<ReviewInput, 'repo_root'>, headRef: string, headSha: string): { readonly path: string } | { readonly refusal: string } {
+export function worktreeAt(input: Pick<ReviewInput, 'repo_root'>, headRef: string, headSha: string): { readonly path: string } | { readonly refusal: string } {
   const run = gitSpawnSync(['worktree', 'list', '--porcelain'], { cwd: input.repo_root, env: withoutRepositorySelectingGitEnv(), encoding: 'utf8' });
   if (run.error !== undefined || run.status !== 0) return { refusal: 'git did not list the worktrees' };
   const block = run.stdout.split('\n\n').find(entry => entry.split('\n').includes(`branch refs/heads/${headRef}`));
@@ -516,6 +563,12 @@ function agyBinding(header: string, ports: ReviewPorts): AgyReviewBinding & { re
   return { launchId, startup: prepareAgyReviewStartup(launchId, agy.env), label: `${launchId} ${header}` };
 }
 
+interface CombinedRow extends Pick<CombinedReviewCosign, 'assertCurrent' | 'prepare' | 'observeStartup'> {
+  readonly decision: StartDecision;
+  readonly seat: ReviewSeat;
+  readonly lock: ReviewLockHold;
+}
+
 /**
  * Resolve every launch for a `start` decision in the writer's worktree before posting a marker or opening a tab.
  * A tab request that failed before sending releases that seat's marker only, so a retry starts that seat
@@ -526,6 +579,7 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
   readonly routes?: ReadonlyMap<number, ReviewRoutes>;
   readonly alternatives?: (decision: StartDecision, routes: ReviewRoutes, start: ReviewSeatStartV1, reason: string) => readonly ReviewRoutes[];
   readonly probes?: readonly SeatPoolProbe[];
+  readonly combined?: CombinedRow;
 }, ports: ReviewPorts): Promise<Omit<ReviewResultV1, 'decisions'>> {
   const started: Array<ReviewResultV1['started'][number]> = [];
   const refused: Array<ReviewResultV1['refused'][number]> = [];
@@ -534,6 +588,7 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
   const refuse = (pr: number, reason: string) => { refused.push({ pr, reason }); context.observe?.({ kind: 'refused', pr, reason }); };
   for (const decision of decisions) {
     if (decision.action !== 'start') continue;
+    const combined = context.combined?.decision === decision ? context.combined : undefined;
     const worktree = ports.worktree(decision.head_ref, decision.head_sha);
     if ('refusal' in worktree) {
       refuse(decision.pr, worktree.refusal);
@@ -565,6 +620,8 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       open_threads: openThreads,
       required_check: prBoard?.required_check,
     });
+    const assertCurrent = () => combined?.assertCurrent(worktree.path);
+    assertCurrent();
     try {
       (ports.writeReviewInputFile ?? ensureWorktreeReviewInputFile)(worktree.path, decision.pr, decision.round, reviewInputDoc);
     } catch (error) {
@@ -580,13 +637,33 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       reviewer: { id: 'reviewer', seat: context.reviewer, line: '' } } satisfies ReviewRoutes;
     const labels = { repositoryId: context.repositoryId, pr: String(decision.pr), parent: String(context.parent) };
     const prepare = async (start: ReviewSeatStartV1, routes: ReviewRoutes) => {
+      assertCurrent();
       const route = routes[start.seat];
       const configured = route.id === null ? null : route.seat;
       const native = configured?.runtime === 'agy' ? agyBinding(`${reviewPacketHeader(decisionWithBase, start)} ${reviewWriterFamilyText(decisionWithBase)}`, ports) : undefined;
-      const launchLabels = native === undefined ? labels : { ...labels, agyReview: native };
+      const cosigner = combined?.seat === start.seat ? combined : undefined;
+      const launchLabels = {
+        ...labels,
+        ...(native === undefined ? {} : { agyReview: native }),
+        ...(cosigner === undefined ? {} : { combinedCosign: true as const }),
+      };
       const { runtime, argv, tab } = await ports.launch(start.seat, launchLabels, worktree.path,
         context.routes === undefined ? context.gatekeeper : route, context.probes);
       const packet = reviewPacket(decisionWithBase, start, runtime, openThreads, context.profile);
+      if (cosigner !== undefined) {
+        if (route.id === null || runtime !== route.seat.runtime || !isReviewRuntimeId(runtime)) {
+          throw new BoardCollectError('The cosign runtime does not match the selected review route.');
+        }
+        // Reserve only after all launch preflights, trust and space checks for this row.
+        const reserve = () => {
+          assertCurrent();
+          cosigner.lock.assertOwned();
+          return cosigner.prepare({
+            decision: decisionWithBase, start, route, runtime, worktreePath: worktree.path, reviewPacket: packet, seatArgv: argv,
+          }).argv;
+        };
+        return { start, runtime, reserve, baseTabName: tab, startup: undefined };
+      }
       if (runtime === 'agy') {
         if (native === undefined) throw new BoardCollectError('The review launch returned agy for a seat planned on another runtime.');
         const { launchId, startup } = native;
@@ -620,9 +697,13 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
     const launches: Awaited<ReturnType<typeof prepare>>[] = [];
     for (const start of decision.seats) {
       try {
-        launches.push(await prepare(start, routes));
+        const launch = await prepare(start, routes);
+        // A refused cosign must leave no sibling marker or submission, even when the reviewer was elected second.
+        if (launch.reserve !== undefined) launches.unshift(launch);
+        else launches.push(launch);
       } catch (error) {
-        const alternative = isSeatProviderUnavailable(error) ? await nextLaunch(start, 'seat_provider_unavailable') : undefined;
+        const alternative = combined?.seat !== start.seat && isSeatProviderUnavailable(error)
+          ? await nextLaunch(start, 'seat_provider_unavailable') : undefined;
         if (alternative === undefined) throw error;
         launches.push(alternative);
       }
@@ -634,23 +715,32 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       cwd: worktree.path,
     });
     for (let index = 0; index < launches.length; index++) {
-      const { start, runtime, argv, baseTabName, startup } = launches[index]!;
+      const launch = launches[index]!;
+      const { start, runtime, baseTabName, startup } = launch;
       const route = routes[start.seat];
       const substitution = route.id === null ? undefined : route.substitution;
       // Checked per launch, so a replacement route after a Pi startup exit is checked before its marker too.
       const untrusted = runtime === 'claude' ? ports.claudeRepositoryRefusal() : null;
       if (untrusted !== null) {
         refuse(decision.pr, untrusted);
+        if (launch.reserve !== undefined) break;
         continue;
       }
       // Read the current space layout before posting the marker so a failing `herdr-app ls` posts no orphaned marker,
       // and merge pending `hc.run` placements so a second seat in the same run counts the first before async adoption.
       const space = ports.resolveSpace(worktree.path);
       const tabs = withPendingTabPlacements(space.tabs, pendingByTab);
+      const argv = launch.reserve === undefined ? launch.argv : launch.reserve();
       const marker = markerBody(decision, start);
+      assertCurrent();
       const markerUrl = ports.comment(decision.pr, substitution === undefined ? marker : `${marker}\n${formatSeatSubstitution(substitution)}`);
-      const release = () => ports.comment(decision.pr, `${REVIEW_START_STATUS_HEADER}\nClaim: ${markerUrl}\nStatus: released`);
+      const release = () => {
+        assertCurrent();
+        ports.comment(decision.pr, `${REVIEW_START_STATUS_HEADER}\nClaim: ${markerUrl}\nStatus: released`);
+      };
       let placed: Record<string, unknown> | void;
+      // A revoked caller cannot submit or release a marker, even on the independent High row.
+      assertCurrent();
       try {
         const placement = buildHerdrSeatPlacement({
           space: space.id,
@@ -674,10 +764,12 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
           placement: placed,
           expected: { repository: context.repositoryId, seat: start.seat, pr: String(decision.pr) },
         }, ports.piStartup);
+        if (launch.reserve !== undefined) combined?.observeStartup(piStartup.status);
         if (piStartup.status === 'exited') {
           const modelSeat = route.id ?? start.seat;
           release();
-          const alternative = context.alternatives !== undefined && route.id !== null && piExitedWithUnknownProvider(piStartup.terminal!, route.seat.model, ports.piStartup)
+          const alternative = launch.reserve === undefined && context.alternatives !== undefined && route.id !== null
+            && piExitedWithUnknownProvider(piStartup.terminal!, route.seat.model, ports.piStartup)
             ? await nextLaunch(start, 'Pi exited with unknown provider') : undefined;
           if (alternative !== undefined) {
             launches[index--] = alternative;
@@ -692,11 +784,12 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
         }
       }
       if (runtime === 'codex') {
-        await confirmCodexRestrictedFolderStartup({
+        const { status } = await confirmCodexRestrictedFolderStartup({
           placement: placed,
           argv,
           expected: { repository: context.repositoryId, seat: start.seat, pr: String(decision.pr) },
         }, ports.codexStartup);
+        if (launch.reserve !== undefined) combined?.observeStartup(status);
       }
       if (startup !== undefined) {
         const binding = await waitForAgyReviewBinding(startup);
@@ -789,10 +882,11 @@ function planPoolReview(
 export function planReviewSeatPool(
   board: BoardV1,
   comments: ReadonlyMap<number, BoardCommentPageV1>,
-  configuration: ReturnType<typeof readSeatsConfiguration>,
+  configuration: SeatsConfiguration,
   probes: readonly SeatPoolProbe[],
   quota: SeatAccountQuotas,
   light: boolean,
+  scope_cosigns?: ReadonlyMap<number, VerifiedScopeCosign>,
 ) {
   const { seats, overrides, enabled_runtimes, unavailable_defaults } = configuration;
   const gatekeeperId = light ? 'gatekeeper-light' : 'gatekeeper';
@@ -821,7 +915,7 @@ export function planReviewSeatPool(
     : [...substitutions(gatekeeper.id ?? gatekeeperId, gatekeeperConfig, gatekeeperBlock), initial.gatekeeper];
   const reviewers = reviewerBlock === null ? [initial.reviewer]
     : [...substitutions('reviewer', reviewer.seat, reviewerBlock), initial.reviewer];
-  const selected = planPoolReview({ board, comments, gatekeeper, reviewer: seats.reviewer }, initial, gatekeepers, reviewers);
+  const selected = planPoolReview({ board, comments, scope_cosigns, gatekeeper, reviewer: seats.reviewer }, initial, gatekeepers, reviewers);
   const alternatives = (decision: StartDecision, routes: ReviewRoutes, start: ReviewSeatStartV1, reason: string) => {
     const current = routes[start.seat];
     const pr = board.pull_requests.find(entry => entry.number === decision.pr);
@@ -835,6 +929,22 @@ export function planReviewSeatPool(
     });
   };
   return { gatekeeper, decisions: selected.decisions, routes: selected.routes, alternatives };
+}
+
+/** Even a released start or a seatless record means this head has already had a review session. */
+function unstartedReview(pr: BoardPullRequestV1, page: BoardCommentPageV1): boolean {
+  if (pr.gatekeeper_review !== 'none' || pr.second_review === 'recorded' || pr.review_fail !== null
+    || pr.review_records.status !== 'observed' || pr.review_records.head.gatekeeper || pr.review_records.head.reviewer) return false;
+  if ([REVIEW_START_HEADER, ACCEPTANCE_CLAIM_HEADER].some(header =>
+    protocolComments(page, header).some(entry => field(entry.body, 'Subject') === pr.head_sha))) return false;
+  return parseReviewComments(page).records.every(({ rows }) => rows !== null && rows.every(row => row.subject_sha !== pr.head_sha));
+}
+
+export async function readReviewSeatPool(env: NodeJS.ProcessEnv, collectProbes?: typeof collectSeatPoolProbes): Promise<ReviewSeatPool> {
+  const { configuration, probes } = readSeatsConfigurationWithProbes(env, { collectProbes });
+  const { routing } = configuration.seats;
+  const report = await readQuotaReport(env, routing.exhausted_at_or_above_used, { seatsConfiguration: configuration });
+  return { configuration, probes, quota: seatAccountQuotas(report.accounts, routing) };
 }
 
 async function runReviewLocked(
@@ -856,11 +966,47 @@ async function runReviewLocked(
   }
   if (open.length === 0) return { decisions: skipped, started: [], refused: [] };
   const comments = new Map(open.map(pr => [pr.number, readIssueComments(input, '{owner}/{repo}', pr.number)]));
-  const { configuration, probes } = readSeatsConfigurationWithProbes(env, { collectProbes: input.ports?.probeSeatPool });
+  const { configuration, probes, quota } = input.combinedCosign?.pool ?? await readReviewSeatPool(env, input.ports?.probeSeatPool);
   const { seats } = configuration;
-  const quota = seatAccountQuotas((await readQuotaReport(env, seats.routing.exhausted_at_or_above_used, { seatsConfiguration: configuration })).accounts, seats.routing);
-  const selected = planReviewSeatPool(board, comments, configuration, probes, quota, input.gatekeeper_light === true);
+  const worktree: ReviewPorts['worktree'] = input.ports?.worktree ?? ((ref, sha) => worktreeAt(input, ref, sha));
+  const scopeCosigns = new Map<number, VerifiedScopeCosign>();
+  const openParent = board.parent.state === 'open' && board.parent.number === input.parent;
+  if (input.readScopeCosign && openParent) {
+    for (const pr of open) {
+      const page = comments.get(pr.number)!;
+      if (page.comments.length === 0 || checkScopeGrowth(board, pr) === null) continue;
+      const receipt = input.readScopeCosign({
+        env, parent: input.parent, parent_repository: board.parent.repository ?? board.repository,
+        repository: board.repository, repository_id: repositoryId,
+        pr: pr.number, head_sha: pr.head_sha, page, writer: commentWriter(input, board.repository),
+        worktree: () => worktree(pr.head_ref, pr.head_sha),
+      });
+      if (receipt !== undefined) scopeCosigns.set(pr.number, receipt);
+    }
+  }
+  const selected = planReviewSeatPool(board, comments, configuration, probes, quota, input.gatekeeper_light === true, scopeCosigns);
   const decisions = selected.decisions.filter(decision => input.pr === undefined || decision.pr === input.pr);
+  let combined: CombinedRow | undefined;
+  if (input.combinedCosign !== undefined) {
+    const declined = { decisions, started: [], refused: [] };
+    const [decision] = decisions;
+    if (input.dry_run || !input.locked_board || !openParent || input.pr === undefined || decisions.length !== 1
+      || decision.action !== 'start' || decision.round !== 1 || decision.writer_family === null) return declined;
+    const routes = selected.routes.get(input.pr);
+    const writer_model = decision.writer_models[0];
+    if (!routes || !writer_model || !unstartedReview(open[0]!, comments.get(input.pr)!)) return declined;
+    const { lock } = input.locked_board;
+    lock.assertOwned();
+    const seat = input.combinedCosign.plan({
+      decision, routes, review: { mode: 'combined', review_started: false, writer_model },
+    });
+    const row = decision.seats.find(start => start.seat === seat);
+    if (!row || row.reviewer_family === null || row.reviewer_family === decision.writer_family) return declined;
+    const route = routes[row.seat];
+    if (route.id === null || !isReviewRuntimeId(route.seat.runtime)) return declined;
+    const { assertCurrent, prepare, observeStartup } = input.combinedCosign;
+    combined = { decision, seat: row.seat, lock, assertCurrent, prepare, observeStartup };
+  }
   const terminalsRead = input.host.seatTerminals(repositoryId);
   const seatTerminals = terminalsRead.status === 'observed' ? terminalsRead.terminals : [];
   const closingIssues = new Map(board.pull_requests.map(pr => [pr.number, pr.closes]));
@@ -872,17 +1018,19 @@ async function runReviewLocked(
       decisions,
       { repositoryId, parent: input.parent, dry_run: input.dry_run, gatekeeper: selected.gatekeeper, reviewer: seats.reviewer, profile,
         observe: input.observe, probes, routes: selected.routes,
-        alternatives: selected.alternatives,
+        alternatives: selected.alternatives, combined,
       },
       {
-        worktree: (ref, sha) => worktreeAt(input, ref, sha),
+        worktree,
         comment: (pr, body) => reviewGhText(input, ['pr', 'comment', String(pr), '--body-file', '-'], body),
         openReviewThreads: (pr, beforeRound) => readOpenReviewThreadsForProfile(pr, beforeRound, profile, args => reviewGhText(input, args)),
         readPullRequestBody: pr => readGhPullRequestBody(input, pr),
         readIssueBody: issue => readGhIssueBody(input, issue),
         resolveSpace: folder => resolveRepositorySpace(folder, { env }),
         placePane: placement => executeHerdrSeatPlacement(placement),
-        claudeRepositoryRefusal: () => claudeRepositoryRefusal(input.repo_root, env),
+        claudeRepositoryRefusal: combined === undefined
+          ? () => claudeRepositoryRefusal(input.repo_root, env)
+          : () => claudeRepositoryRefusal(input.repo_root, env, 'read_only'),
         agy: { hc: Bun.which('hc', { PATH: env.PATH ?? '' }), env },
         piStartup: { env },
         codexStartup: { env },

@@ -12,6 +12,7 @@ import {
   BOARD_KIND,
   BOARD_PROTOCOL,
   bodyLinks,
+  linksBoardItem,
   type BoardAdvisorPlanV1,
   type BoardInputV1,
   type BoardPlanV1,
@@ -98,10 +99,7 @@ export function decisionsFromComments(comments: BoardCommentPageV1): readonly De
 /** A cross-reference alone does not link a pull request to an item; its body must close or ref one. */
 export function linkedPullRequests(parent: BoardParentReadV1, reads: readonly BoardPullRequestReadV1[]): BoardPullRequestReadV1[] {
   const items = new Set(parent.sub_issues.map(issue => issue.number));
-  return reads.filter((read) => {
-    const links = bodyLinks(parent.repository.name_with_owner, read.body);
-    return [...links.closes, ...links.refs].some(number => items.has(number));
-  });
+  return reads.filter(read => linksBoardItem(parent.repository.name_with_owner, read.body, items));
 }
 
 export function projectBoard(input: BoardInputV1): BoardV1 {

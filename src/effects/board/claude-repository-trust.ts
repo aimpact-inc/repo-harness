@@ -80,13 +80,15 @@ function claudeTrustTarget(repoRoot: string): { readonly key: string; readonly c
 /**
  * Null when Claude Code trusts the linked worktrees of the repository at `repoRoot` (any directory of its primary
  * checkout or of a linked worktree), writing that trust first for a registered repository; else the refusal.
+ * `read_only` accepts only trust that already stands and never writes.
  */
-export function claudeRepositoryRefusal(repoRoot: string, env: NodeJS.ProcessEnv): string | null {
+export function claudeRepositoryRefusal(repoRoot: string, env: NodeJS.ProcessEnv, mode: 'grant' | 'read_only' = 'grant'): string | null {
   const { key, checkout, manual } = claudeTrustTarget(repoRoot);
   const path = claudeConfigPath(env);
   const config = readClaudeConfig(path);
   if (trusted(config, key)) return null;
   if (config === null) return `Claude Code has no ${path} yet, so a Claude seat would stop at its first-run screens. ${manual}`;
+  if (mode === 'read_only') return `Claude Code has not trusted the worktrees of ${checkout}. ${manual}`;
   if (!isRegisteredRepoHarnessRoot(checkout, { env })) {
     return `Claude Code has not trusted the worktrees of ${checkout}, and rh writes that trust only for a registered repository. ${manual}`;
   }

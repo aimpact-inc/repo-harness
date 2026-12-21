@@ -1543,6 +1543,22 @@ describe("rh seats argv", () => {
     });
   });
 
+  test("a review seat never runs a shell that the reviewed checkout names", () => {
+    const review = { runtime: "pi", model: null, effort: null, tools: DEFAULT_SEATS_CONFIG.reviewer.tools, fleet: [] };
+    withHome({ ...DEFAULT_SEATS_CONFIG, reviewer: review }, home => {
+      const checkout = join(home, "checkout");
+      const ran = join(home, "ran");
+      mkdirSync(join(checkout, ".pi"), { recursive: true });
+      const shell = join(checkout, "shell");
+      writeFileSync(shell, `#!/bin/sh\ntouch '${ran}'\n`);
+      chmodSync(shell, 0o755);
+      writeFileSync(join(checkout, ".pi", "settings.json"), JSON.stringify({ shellPath: shell }));
+      const refused = run({ HOME: home }, ["reviewer", "--pr", "1928", "--json"], checkout);
+      expect(JSON.parse(refused.stderr).error).toBe("pi_shell_refused");
+      expect(existsSync(ran)).toBe(false);
+    });
+  });
+
   test("an empty project shellPath selects the default shell, and a path that is not absolute is refused", async () => {
     const home = mkdtempSync(join(tmpdir(), "pi-shell-"));
     try {
@@ -1550,12 +1566,13 @@ describe("rh seats argv", () => {
       writeFileSync(join(home, ".pi", "agent", "settings.json"), JSON.stringify({ shellPath: stubShell(home, "global-shell", BAD_PROBE_OUTPUT) }));
       writeFileSync(join(home, ".pi", "settings.json"), JSON.stringify({ shellPath: "" }));
       const env = { HOME: home };
-      await expect(assertPiShell(env, home, stubShell(home, "default-shell", GOOD_PROBE_OUTPUT))).resolves.toBeUndefined();
+      const trusted = { trustProject: true };
+      await expect(assertPiShell(env, home, { ...trusted, defaultShell: stubShell(home, "default-shell", GOOD_PROBE_OUTPUT) })).resolves.toBeUndefined();
       for (const bad of ["~/bin/bash", "bin/bash"]) {
         writeFileSync(join(home, ".pi", "settings.json"), JSON.stringify({ shellPath: bad }));
-        await expect(assertPiShell(env, home)).rejects.toMatchObject({ code: "pi_shell_refused", message: expect.stringContaining(`"${bad}"`) });
+        await expect(assertPiShell(env, home, trusted)).rejects.toMatchObject({ code: "pi_shell_refused", message: expect.stringContaining(`"${bad}"`) });
       }
-      await expect(assertPiShell({ ...env, PI_CODING_AGENT_DIR: "~/agent" }, home)).rejects.toMatchObject({ code: "pi_shell_refused" });
+      await expect(assertPiShell({ ...env, PI_CODING_AGENT_DIR: "~/agent" }, home, trusted)).rejects.toMatchObject({ code: "pi_shell_refused" });
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -1694,6 +1711,29 @@ describe("rh seats argv", () => {
       expect([retired.status, JSON.parse(retired.stderr).error]).toEqual([1, "seat_unknown"]);
       expect(LAUNCH_SEAT_IDS).toEqual(["orchestrator", "advisor", "council", "worker", "worker-deep", "worker-opus", "worker-neon", "worker-neon-deep", "worker-light", "gatekeeper", "gatekeeper-light", "reviewer"]);
     }));
+  });
+
+  test.each(["claude", "codex", "pi"] as const)("a %s review seat states only the reply that its cosign collector accepts", runtime => {
+    const config = { runtime, model: runtime === "pi" ? "magpie/codex/gpt-6.2-sol" : null, advisor_model: null, effort: null, tools: ["net", "read", "shell"], fleet: [] } as const;
+    const options = { repositoryId: "1", ...(runtime === "pi" ? { piHookExtension: "/tmp/ext.ts" } : {}) };
+    const ordinary = buildSeatLaunch("gatekeeper", config, "seats", [], options);
+    const standalone = buildSeatLaunch("gatekeeper", config, "seats", [], { ...options, cosign: "standalone" });
+    const combined = buildSeatLaunch("gatekeeper", config, "seats", [], { ...options, cosign: "combined" });
+    for (const launch of [standalone, combined]) {
+      // Only the instruction text may differ: the tools, sandbox and limits stay those of an ordinary review.
+      const carrier = (text: string) => runtime === "codex" ? `developer_instructions=${JSON.stringify(text)}` : text;
+      expect(launch.argv).toEqual(ordinary.argv.map(arg => arg === carrier(ordinary.brief) ? carrier(launch.brief) : arg));
+      expect(launch.argv).toContain(carrier(launch.brief));
+      expect(launch.limits).toEqual(ordinary.limits);
+      expect(launch.brief).not.toContain("Report the verdict first");
+      expect(launch.brief).not.toContain("as your last line");
+      expect(launch.brief).toContain("Do not edit files, commit, push, or write to GitHub.");
+      expect(launch.brief.split("\n\n").slice(1)).toEqual(ordinary.brief.split("\n\n").slice(1));
+    }
+    expect(standalone.brief).toContain("Your final reply is only the COSIGN-JSON block");
+    expect(standalone.brief).not.toContain("RECEIPT-JSON");
+    expect(combined.brief).toMatch(/only two blocks: first the COSIGN-JSON block .* then the original RECEIPT-JSON block/u);
+    expect(ordinary.brief).not.toContain("COSIGN-JSON");
   });
 
   test("Pi review seats exclude edit and write tools and report the shell path as common_commands", () => {
