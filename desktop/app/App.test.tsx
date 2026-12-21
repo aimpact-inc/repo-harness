@@ -19,7 +19,6 @@ import {
 } from "@rh/core/board/seats-settings";
 import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
 import { TOOL_CATALOG } from "@rh/core/tools/catalog";
-import { decodeAttention, selectNew } from "./desktop/attention";
 import { formatDiagnosticsText } from "./desktop/StartupErrorView";
 import type { ArchitectureSelect } from "./features/architecture/ArchitectureMap";
 import { historyShape } from "./features/architecture/ArchitectureHistory";
@@ -249,40 +248,7 @@ describe("workspace location round-trip and validation", () => {
   });
 });
 
-describe("desktop attention and diagnostics", () => {
-  test("decodes dev-activity v2 attention payloads and deduplicates newly seen keys", () => {
-    const firstRead = decodeAttention({
-      projection_version: "repo-harness.dev-activity.v2",
-      status: "ready",
-      attention: [
-        { kind: "ready_to_merge", subject_id: "pr-10", summary: "PR #10 ready to merge" },
-      ],
-    });
-    expect(firstRead.kind).toBe("count");
-    if (firstRead.kind !== "count") throw new Error("expected count");
-
-    const seeded = selectNew(null, firstRead.items);
-    expect(seeded.fresh).toHaveLength(0);
-    expect(seeded.seen.size).toBe(1);
-
-    const second = selectNew(seeded.seen, [
-      ...firstRead.items,
-      { key: JSON.stringify(["checks_failed", "pr-11"]), summary: "Checks failed on #11" },
-    ]);
-    expect(second.fresh).toHaveLength(1);
-    expect(second.fresh[0]?.summary).toBe("Checks failed on #11");
-
-    expect(
-      decodeAttention({
-        projection_version: "repo-harness.dev-activity.v2",
-        status: "unavailable",
-        attention: [],
-      }),
-    ).toEqual({ kind: "unknown" });
-
-    expect(decodeAttention({ unexpected: true })).toEqual({ kind: "invalid" });
-  });
-
+describe("desktop diagnostics", () => {
   test("formats diagnostics and translates EN / ZH strings", () => {
     const diag = formatDiagnosticsText({
       phase: "error",

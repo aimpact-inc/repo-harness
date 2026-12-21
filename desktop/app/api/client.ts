@@ -211,8 +211,8 @@ export interface OperatorStore {
   readonly openConversation: (repoId: string | null) => void;
   readonly closeConversation: () => void;
   readonly refresh: (origin: string) => Promise<void>;
-  /** A Dev Activity reply that the background poll read. A malformed one keeps the last good snapshot. */
-  readonly applyDevActivity: (body: unknown) => void;
+  /** Reads Dev Activity in the background. A failed or malformed read keeps the last good snapshot. */
+  readonly readDevActivity: (origin: string, signalAbort: AbortSignal) => Promise<void>;
 }
 
 export function createOperatorStore(): OperatorStore {
@@ -257,15 +257,11 @@ export function createOperatorStore(): OperatorStore {
 
   const closeConversation = () => conversationRepoId.set(null);
 
-  const applyDevActivity = (body: unknown) => {
-    let snapshot: DevActivitySnapshotV2;
-    try {
-      snapshot = decodeDevActivitySnapshot(body);
-    } catch {
-      return;
-    }
+  const readDevActivity = async (origin: string, signalAbort: AbortSignal) => {
+    const result = await getJson(origin, "/api/v1/dev-activity", decodeDevActivitySnapshot, signalAbort);
+    if (!result.ok || signalAbort.aborted) return;
     batch(() => {
-      devActivity.set(snapshot);
+      devActivity.set(result.data);
       devActivityError.set(null);
     });
   };
@@ -342,6 +338,6 @@ export function createOperatorStore(): OperatorStore {
     openConversation,
     closeConversation,
     refresh,
-    applyDevActivity,
+    readDevActivity,
   };
 }

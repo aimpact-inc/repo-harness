@@ -23,6 +23,7 @@ interface Answer {
   readonly scope: object;
   readonly read: HomeRead;
   readonly questions: ReadonlyMap<string, readonly QuestionCardV1[]>;
+  readonly reading: boolean;
 }
 
 /** The one read of what waits on the owner. The sidebar and Home draw it, so their numbers cannot differ. */
@@ -52,7 +53,11 @@ export function createHomeFeed(source: HomeFeedSources): () => HomeView {
       const result = await readHome();
       if (!live) return;
       const read = result.state === "ok" ? { ...result, at: Date.now() } : result;
-      answer.update(last => ({ scope: asked, read, questions: last?.scope === asked ? last.questions : new Map() }));
+      answer.update(last => {
+        const kept = last?.scope === asked ? last : null;
+        // A question read can wait on GitHub. It holds the notifications for one poll at most.
+        return { scope: asked, read, questions: kept?.questions ?? new Map(), reading: result.state === "ok" && !kept?.reading };
+      });
       timer = setTimeout(() => void run(), HOME_POLL_MS);
       if (result.state !== "ok") return;
       const waiting = new Set(result.home.owner_waits.filter(wait => wait.target_kind === "question").map(wait => wait.repository_id));
@@ -62,7 +67,7 @@ export function createHomeFeed(source: HomeFeedSources): () => HomeView {
       // The question reads can outlast the poll interval. A later board read then owns the page.
       if (!live || mine !== turn) return;
       const questions = new Map(cards.flatMap(([id, reply]) => (reply.ok ? [[id, reply.data.questions] as const] : [])));
-      answer.set({ scope: asked, read, questions });
+      answer.set({ scope: asked, read, questions, reading: false });
     };
     void run();
     cleanup(() => {
@@ -78,6 +83,7 @@ export function createHomeFeed(source: HomeFeedSources): () => HomeView {
     registryRead: source.refreshTick() > 0,
     activity: source.devActivity(),
     questions: current()?.questions ?? new Map(),
+    reading: current()?.reading ?? false,
     now: Date.now(),
   }));
 }
