@@ -51,7 +51,7 @@ function fixture() {
   };
   const live = {
     repository: { ...repo, default_branch: 'main' }, pull, pullAfter: undefined as object | undefined,
-    parent: issue(7, { parent_issue_url: null, sub_issues_summary: { total: 1 } }),
+    parent: issue(7, { parent_issue_url: null, sub_issues_summary: { total: 1 } }), parentRepository: 'Owner/Repo',
     items: [issue(8)], comments: [comment(1, body), comment(2, joint)], failing: '',
   };
   let pullReads = 0;
@@ -65,15 +65,15 @@ function fixture() {
     if (endpoint === live.failing) return { status: 1, stdout: '', stderr: `gh: ${PRIVATE} (HTTP 404)` };
     if (endpoint === 'repos/owner/repo') return ok(live.repository);
     if (endpoint === 'repos/Owner/Repo/pulls/42') return ok(pullReads++ > 0 ? live.pullAfter ?? live.pull : live.pull);
-    if (endpoint === 'repos/Owner/Repo/issues/7') return ok(live.parent);
+    if (endpoint === `repos/${live.parentRepository}/issues/7`) return ok(live.parent);
     if (endpoint === 'repos/Owner/Repo/collaborators/owner/permission') return ok({ permission: 'write', user: { login: 'owner' } });
-    if (endpoint === 'repos/Owner/Repo/issues/7/sub_issues?per_page=50') return ok([live.items]);
+    if (endpoint === `repos/${live.parentRepository}/issues/7/sub_issues?per_page=50`) return ok([live.items]);
     const page = /^repos\/Owner\/Repo\/issues\/42\/comments\?per_page=20&page=(\d+)$/u.exec(endpoint);
     if (page !== null) return ok(live.comments.slice((Number(page[1]) - 1) * 20, Number(page[1]) * 20));
     return refused(args);
   };
   const input = { repo_root: root, gh_runner, parent: 7, pr: 42 };
-  return { live, unexpected, resolve: () => readLiveCosignProposal({ ...input, decision_url: url(1) }), find: () => findLiveCosignDecision(input) };
+  return { live, unexpected, resolve: (parent_repository?: string) => readLiveCosignProposal({ ...input, parent_repository, decision_url: url(1) }), find: () => findLiveCosignDecision(input) };
 }
 
 function refusal(task: () => unknown): string {
@@ -90,7 +90,7 @@ test('a live proposal binds the GitHub repository, the open head and the cited e
   const { live, unexpected, resolve, find } = fixture();
   live.comments = [comment(1, body), ...Array.from({ length: 20 }, (_, at) => comment(100 + at, 'Note.')), comment(2, joint)];
   live.pull.comments = live.comments.length;
-  const selected = { repository: 'Owner/Repo', repository_id: '101', parent: 7, pr: 42, head_sha: HEAD, head_ref: 'codex/item' };
+  const selected = { repository: 'Owner/Repo', repository_id: '101', parent: 7, parent_repository: 'Owner/Repo', pr: 42, head_sha: HEAD, head_ref: 'codex/item' };
   expect(resolve()).toEqual({
     ...selected,
     proposal: {
@@ -102,6 +102,20 @@ test('a live proposal binds the GitHub repository, the open head and the cited e
     },
   });
   expect(find()).toEqual({ ...selected, decision_url: url(1) });
+  expect(unexpected).toEqual([]);
+});
+
+test('a parent in another repository binds its own items of the pull request repository', () => {
+  const plans = `${api}Owner/Plans`;
+  const { live, unexpected, resolve } = fixture();
+  live.parentRepository = 'Owner/Plans';
+  live.parent = issue(7, { repository_url: plans, parent_issue_url: null, sub_issues_summary: { total: 2 } });
+  live.items = [issue(8, { parent_issue_url: `${plans}/issues/7` }), issue(9, { repository_url: plans, parent_issue_url: `${plans}/issues/7` })];
+  expect(resolve('Owner/Plans')).toMatchObject({ repository: 'Owner/Repo', parent: 7, parent_repository: 'Owner/Plans' });
+  live.pull.body = 'Refs #9';
+  expect(refusal(() => resolve('Owner/Plans'))).toBe('board_unbound');
+  live.items[0] = issue(8);
+  expect(refusal(() => resolve('Owner/Plans'))).toBe('board_incomplete');
   expect(unexpected).toEqual([]);
 });
 
@@ -135,7 +149,7 @@ test('a changed, closed or unbound live state supplies no proposal', () => {
     ['missing sub-issue row', live => { live.parent.sub_issues_summary.total = 2; }, 'board_incomplete'],
     ['sub-issue of another parent', live => { live.items = [issue(8, { parent_issue_url: `${api}Owner/Repo/issues/6` })]; }, 'board_incomplete'],
     ['link to the parent only', live => { live.pull.body = 'Refs #7'; }, 'board_unbound'],
-    ['same number in another repository', live => { live.items = [issue(8, { repository_url: `${api}Owner/Other` })]; }, 'board_unbound'],
+    ['item with the same number in another repository', live => { live.items = [issue(8, { repository_url: `${api}Owner/Other` })]; }, 'board_unbound'],
     ['inaccessible comments', live => { live.failing = 'repos/Owner/Repo/issues/42/comments?per_page=20&page=1'; }, 'comments_unavailable'],
     ['comment posted during the read', live => { live.pullAfter = { ...live.pull, comments: 3 }; }, 'page_truncated'],
     ['proposal for an old head', live => { live.comments[0] = comment(1, serializeCosignProposal({ ...fields, head_sha: NEXT })); }, 'head_drift'],

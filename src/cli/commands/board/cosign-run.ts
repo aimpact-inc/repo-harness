@@ -19,7 +19,7 @@ import { mailboxClientRequest } from '../../../effects/board/mailbox-client';
 import { readRecordedInstallProfile } from '../../../effects/host-config/install-state';
 import { readCosignInitiator } from '../../../effects/review/cosign-initiator';
 import { CosignPrepareError, prepareCosignLaunch } from '../../../effects/review/cosign-prepare';
-import { readCosignLaunch, type CosignLaunchV1 } from '../../../effects/review/cosign-store';
+import { readCosignLaunch, sameCosignParent, type CosignLaunchV1 } from '../../../effects/review/cosign-store';
 import { seatMailboxKey } from '../../../effects/seat-mailbox-key';
 import { executeHerdrSeatPlacement } from '../../../effects/terminal/herdr-app';
 import { hcGet } from '../../../effects/terminal/herdr-core';
@@ -32,6 +32,7 @@ export interface BoardCosignInput {
   readonly env: NodeJS.ProcessEnv;
   readonly host: BoardHostPortsV1;
   readonly parent: number;
+  readonly parent_repository: string;
   readonly pr: number;
   readonly decision_url: string;
   readonly expectedHead: string;
@@ -86,7 +87,7 @@ export function verifyBoardCosignInitiator({ env }: Pick<BoardCosignInput, 'env'
 
 /** Only an explicit local request reaches this path. A proposal on the board cannot trigger a start. */
 export async function runBoardCosign(input: BoardCosignInput, ports: BoardCosignPorts = {}): Promise<BoardCosignResultV1> {
-  const { repo_root, env, host, parent, pr, decision_url, expectedHead, expectedSubject, verifyCaller } = input;
+  const { repo_root, env, host, parent, parent_repository, pr, decision_url, expectedHead, expectedSubject, verifyCaller } = input;
   requireLocal(env);
   const { repository_id, initiator: actor } = verifyCaller();
   const initiator = { ...actor };
@@ -94,20 +95,22 @@ export async function runBoardCosign(input: BoardCosignInput, ports: BoardCosign
     if (!isDeepStrictEqual(verifyCaller(), { repository_id, initiator })) throw new BoardCosignError('caller_unverified');
   };
   if (!Number.isSafeInteger(parent) || parent < 1 || !Number.isSafeInteger(pr) || pr < 1 || !decision_url) {
-    throw new BoardCollectError('cosign needs a local parent, pull request and decision URL');
+    throw new BoardCollectError('cosign needs a parent, a pull request and a decision URL');
   }
   const gh = { repo_root, env, gh_runner: ports.gh_runner };
   if (String(readRepositoryId(gh)) !== repository_id) throw new CosignLiveError('repository_unverified');
   const result = await withReviewLock(repository_id, async (lock): Promise<BoardCosignResultV1> => {
     confirmCaller();
-    const board = (ports.collectBoard ?? collectBoard)({ ...gh, host, parent });
+    // The qualified read also keeps a board whose items are in more than one repository.
+    const board = (ports.collectBoard ?? collectBoard)({ ...gh, host, parent, parent_repository });
     const pull = board.pull_requests.find(row => row.number === pr);
-    if (board.parent.number !== parent || board.parent.repository !== undefined || board.parent.state !== 'open' || !pull) {
+    const selected_parent = { parent: board.parent.number, parent_repository: board.parent.repository ?? board.repository };
+    if (!sameCosignParent(selected_parent, { parent, parent_repository }) || board.parent.state !== 'open' || !pull) {
       throw new CosignLiveError('board_unbound');
     }
     const { head_ref, head_sha } = pull;
     const readTarget = () => {
-      const live = readLiveCosignProposal({ ...gh, parent, pr, decision_url });
+      const live = readLiveCosignProposal({ ...gh, parent, parent_repository, pr, decision_url });
       if (live.repository_id !== repository_id || live.repository !== board.repository) throw new CosignLiveError('repository_unverified');
       if (pull.state !== 'open' || pull.is_draft || head_ref !== live.head_ref || head_sha !== live.head_sha || expectedHead !== live.head_sha
         || cosignSubjectDigest(live.proposal.subject) !== expectedSubject) throw new CosignLiveError('pull_request_changed');
@@ -159,7 +162,7 @@ export async function runBoardCosign(input: BoardCosignInput, ports: BoardCosign
       prepare({ start, runtime, worktreePath, seatArgv, reviewPacket }) {
         if (selected?.seat !== start.seat) throw new CosignPrepareError('seat_mismatch');
         const prepared = prepareCosignLaunch({
-          env, request: selected.request, parent, proposal, seat: start.seat, host: runtime, worktreePath, seatArgv, reviewPacket,
+          env, request: selected.request, parent, parent_repository, proposal, seat: start.seat, host: runtime, worktreePath, seatArgv, reviewPacket,
           authorize: () => assertCurrent(worktree),
         });
         reservation = prepared.reservation;
@@ -171,7 +174,7 @@ export async function runBoardCosign(input: BoardCosignInput, ports: BoardCosign
     try {
       // This unique live proposal has no reservation. It cannot supply its own scope receipt.
       review = await runReview({
-        ...gh, host, parent, pr, locked_board: { board, lock }, dry_run: false, combinedCosign,
+        ...gh, host, parent, parent_repository, pr, locked_board: { board, lock }, dry_run: false, combinedCosign,
         launch: ports.reviewLaunch ?? ((seat, labels, cwd, route) => seatLaunch(seat, labels, env, cwd, route, pool)),
         ports: {
           ...ports.reviewPorts,

@@ -35,7 +35,7 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-const pr = 42, parent = 10, repository_id = '101';
+const pr = 42, parent = 10, parent_repository = 'o/r', repository_id = '101';
 const start = { seat: 'gatekeeper', reviewer_family: 'anthropic', delta_from: null } as const;
 
 const citedEvidence = (proof: string) => `Joint decision (orchestrator + advisor): Include the requested scope.\n${proof}`;
@@ -75,7 +75,7 @@ function fixture(options: { combined?: boolean; seat?: CosignLaunchV1['seat']; w
     seats: [start], writer_models: ['gemini-4'], writer_family: 'google',
   }, start, 'claude', { status: 'observed', threads: [] }) : undefined;
   const { argv: preparedArgv, reservation, input: privateInput } = preparation.prepareCosignLaunch({
-    env, worktreePath: worktree, proposal, request, parent, seat, host: 'claude', seatArgv: ['claude'], reviewPacket: packet, authorize: () => {},
+    env, worktreePath: worktree, proposal, request, parent, parent_repository, seat, host: 'claude', seatArgv: ['claude'], reviewPacket: packet, authorize: () => {},
   });
   const tamper = (changes: Partial<CosignLaunchV1>) => {
     const filename = [repository_id, pr, request.subject_sha256.slice('sha256:'.length)].join('-') + '.launch.json';
@@ -98,7 +98,7 @@ function fixture(options: { combined?: boolean; seat?: CosignLaunchV1['seat']; w
     labels, cwd: worktree, argv, pid: 1, reason: null,
     foreground: { pid: 2, name: 'claude', argv: ['claude', '--', launch], cwd: worktree },
   };
-  const replay = { env, worktree, parent, proposal };
+  const replay = { env, worktree, parent, parent_repository, proposal };
   const input = { ...replay, terminalAddress: terminal.address, terminal, authorize: () => {} };
   const answer: CosignAnswerV1 = {
     protocol: 1, kind: 'repo-harness-cosign-answer', request_id: request.request_id, subject_sha256: request.subject_sha256,
@@ -144,6 +144,7 @@ test('standalone records one observed signer and rechecks the live input after t
   expect(() => replayCosign(replay)).toThrow(changed);
   writeFileSync(path, original);
   expect(() => replayCosign({ ...replay, parent: parent + 1 })).toThrow();
+  expect(() => replayCosign({ ...replay, parent_repository: 'o/plans' })).toThrow();
   expect(replayCosign({ ...replay, proposal: live(input.proposal.subject.head_sha, 'Tests failed.') })).toEqual({ status: 'missing' });
 });
 

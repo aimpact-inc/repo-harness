@@ -35,6 +35,8 @@ export class CosignLiveError extends Error {
 
 export interface LiveCosignPullRequestInput extends Pick<GhInput, 'repo_root' | 'gh_bin' | 'gh_runner'> {
   readonly parent: number;
+  /** The repository of the parent issue; default: the repository of `origin`. */
+  readonly parent_repository?: string;
   readonly pr: number;
 }
 
@@ -48,6 +50,8 @@ export interface LiveCosignPullRequestV1 {
   /** The decimal numeric id: the value of the `repo-harness.repository` label. */
   readonly repository_id: string;
   readonly parent: number;
+  /** Always set. Without it, a parent of another repository could stand for the local issue with the same number. */
+  readonly parent_repository: string;
   readonly pr: number;
   readonly head_sha: string;
   readonly head_ref: string;
@@ -69,18 +73,19 @@ function read<T>(code: CosignLiveErrorCode, task: () => T): T {
   try { return task(); } catch { return refuse(code); }
 }
 
-function readBoardItems(input: LiveCosignPullRequestInput, repository: string): ReadonlySet<number> {
-  const path = `repos/${repository}/issues/${input.parent}`;
+/** The items of the board that are issues of the pull request repository. Other rows count for completeness only. */
+function readBoardItems(input: LiveCosignPullRequestInput, parentRepository: string, repository: string): ReadonlySet<number> {
+  const path = `repos/${parentRepository}/issues/${input.parent}`;
   const { parent, rows } = read('board_unavailable', () => ({
-    parent: decodeRestIssue(readGhJson(input, ['api', '--hostname', 'github.com', path]), repository, input.parent),
+    parent: decodeRestIssue(readGhJson(input, ['api', '--hostname', 'github.com', path]), parentRepository, input.parent),
     rows: readRestList(input, `${path}/sub_issues`, BOARD_PAGE.sub_issues, BOARD_SUB_ISSUE_PAGES).map(decodeRestSubIssueMember),
   }));
   if (parent.issue.state !== 'open') refuse('board_closed');
-  const same = (name: string) => name.toLowerCase() === repository.toLowerCase();
+  const same = (name: string, expected: string) => name.toLowerCase() === expected.toLowerCase();
   if (new Set(rows.map(row => `${row.repository.toLowerCase()}#${row.issue.number}`)).size !== parent.sub_issue_count
     || rows.length !== parent.sub_issue_count
-    || rows.some(row => row.parent?.number !== input.parent || !same(row.parent.repository))) refuse('board_incomplete');
-  return new Set(rows.filter(row => same(row.repository)).map(row => row.issue.number));
+    || rows.some(row => row.parent?.number !== input.parent || !same(row.parent.repository, parentRepository))) refuse('board_incomplete');
+  return new Set(rows.filter(row => same(row.repository, repository)).map(row => row.issue.number));
 }
 
 /** Every read names the origin repository, so `GH_REPO` and the default repository of gh select nothing. */
@@ -106,14 +111,18 @@ function readLivePullRequest(input: LiveCosignPullRequestInput): {
     return pr;
   };
   const before = readPr();
-  const items = readBoardItems(input, repository);
+  const parent_repository = input.parent_repository ?? repository;
+  const items = readBoardItems(input, parent_repository, repository);
   if (!linksBoardItem(repository, before.body, items)) refuse('board_unbound');
   const thread = read('comments_unavailable', () => readIssueComments(input, repository, input.pr));
   // The thread and the binding hold only for the head and body that still stand after the reads.
   const after = readPr();
   if (after.head_sha !== before.head_sha || after.head_ref !== before.head_ref || after.body !== before.body) refuse('pull_request_changed');
   return {
-    live: { repository, repository_id: String(database_id), parent: input.parent, pr: input.pr, head_sha: after.head_sha, head_ref: after.head_ref },
+    live: {
+      repository, repository_id: String(database_id), parent: input.parent, parent_repository, pr: input.pr,
+      head_sha: after.head_sha, head_ref: after.head_ref,
+    },
     page: { truncated: thread.truncated || thread.comments.length < after.comment_count, comments: thread.comments },
     writer: commentWriter(input, repository),
   };

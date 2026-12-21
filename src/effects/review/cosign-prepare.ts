@@ -65,7 +65,7 @@ function worktreeAtHead(worktreePath: string, head: string): string {
  * would block this subject with nothing to read.
  */
 export function prepareCosignLaunch(input: PrepareCosignLaunchInput): PreparedCosignLaunch {
-  const { env, request, proposal, seat, host, parent, seatArgv, reviewPacket, authorize } = input;
+  const { env, request, proposal, seat, host, parent, parent_repository, seatArgv, reviewPacket, authorize } = input;
   const relative_path = cosignInputRelativePath(request);
   const worktree = worktreeAtHead(input.worktreePath, request.subject.head_sha);
   const content = renderCosignInput(request, proposal);
@@ -83,7 +83,7 @@ export function prepareCosignLaunch(input: PrepareCosignLaunchInput): PreparedCo
   authorize();
   // No existing file is ours: each request has a fresh UUID.
   const path = ensureWorktreeInputFile({ ...inputLocation(worktree, request), content, harnessMarker: () => false });
-  const reservation = createCosignLaunch(env, { request, seat, host, parent, launch, ...pin }, authorize);
+  const reservation = createCosignLaunch(env, { request, seat, host, parent, parent_repository, launch, ...pin }, authorize);
   return Object.freeze({ argv, reservation, input: Object.freeze({ worktree, path, relative_path }) });
 }
 

@@ -138,7 +138,7 @@ function fixture({ verdict = 'COSIGNED', combined = false, kind = 'scope_growth'
   const decision = comment(1, serializeCosignProposal({ head_sha, kind, decision: 'Private decision.', scope: ['src/a.ts'], evidence: [proof.url] }));
   const resolve = () => resolveCosignProposal({ ...pull, decision_url: url, writer: () => true, page: { truncated: false, comments: [decision, proof] } });
   const proposal = resolve();
-  const current = { ...pull, parent, head_ref: 'topic', proposal };
+  const current = { ...pull, parent, parent_repository: REPOSITORY, head_ref: 'topic', proposal };
   live.mockImplementation(() => ({ ...current, proposal: resolve() }));
 
   const request = createCosignRequest({ request_id: crypto.randomUUID(), subject: proposal.subject, initiator,
@@ -171,13 +171,13 @@ function fixture({ verdict = 'COSIGNED', combined = false, kind = 'scope_growth'
     hc.mockReturnValue(terminal);
     return terminal;
   };
-  const reserve = () => finish(prepareCosignLaunch({ env: process.env, worktreePath: worktree, proposal, request, parent, seat: 'gatekeeper',
-    host: 'claude', seatArgv: ['claude'], reviewPacket: combined ? task : undefined, authorize: () => {} }).argv);
+  const reserve = () => finish(prepareCosignLaunch({ env: process.env, worktreePath: worktree, proposal, request, parent, parent_repository: REPOSITORY,
+    seat: 'gatekeeper', host: 'claude', seatArgv: ['claude'], reviewPacket: combined ? task : undefined, authorize: () => {} }).argv);
   const answered = (value: Record<string, unknown>) => ({
     pr: PR, mode: combined ? 'combined' : 'standalone', seat: 'gatekeeper', terminal: null, request_id: request.request_id,
     subject_sha256: request.subject_sha256, review: null, ...value,
   });
-  const pinned = { parent, pr: PR, decision_url: url, head_sha, subject_sha256: request.subject_sha256 };
+  const pinned = { parent, parent_repository: REPOSITORY, pr: PR, decision_url: url, head_sha, subject_sha256: request.subject_sha256 };
   return { head_sha, current, request, pinned, finish, reserve, answered, proof };
 }
 
@@ -188,7 +188,7 @@ test('the registered surface matches its manifest and refuses other selectors be
   const decision = ['--decision', url];
   const valid = [...cosign, '--parent', '10', ...pr, ...decision];
   for (const argv of [
-    [...cosign, ...pr, ...decision], [...cosign, '--parent', 'private/repo#10', ...pr, ...decision],
+    [...cosign, ...pr, ...decision], [...cosign, '--parent', 'private/repo', ...pr, ...decision],
     [...cosign, '--parent', '10', ...decision], [...cosign, '--parent', '10', ...pr],
     [...cosign, '--parent', '10', '--pr', 'private/repo#42', ...decision], [...cosign, '--parent', '10', '--pr', '0', ...decision],
     [...cosign, '--parent', '10', ...pr, '--decision', '/private/decision.md'],
@@ -222,7 +222,7 @@ test('a start runs once, prints the terminal, and never reports an uncertain lau
     expect(result).toMatchObject({ code, stderr: '' });
     expect(JSON.parse(result.stdout)).toEqual({ pr: PR, ...launched, status, terminal, review: null });
     if (code === 5) expect(renderBoardCosign(JSON.parse(result.stdout), false)).toContain('inspect');
-    expect(calls).toEqual([{ repo_root: worktree, parent, pr: PR, decision_url: url, expectedHead: head_sha, expectedSubject: subject_sha256,
+    expect(calls).toEqual([{ repo_root: worktree, parent, parent_repository: REPOSITORY, pr: PR, decision_url: url, expectedHead: head_sha, expectedSubject: subject_sha256,
       caller: { repository_id: REPOSITORY_ID, initiator } }]);
   }
   for (const [error, code] of [
@@ -259,6 +259,12 @@ test('a seat sends only the pinned request and refuses every unusable reply with
     await refuses({ ok: false, error: 'mailbox_client_timeout' }, [...args], 'mailbox_client_timeout');
     await refuses({ ok: false, error: `private ${home}` }, [...args], 'mailbox_client_failed');
   }
+  live.mockReturnValue({ ...f.current, parent_repository: 'example/plans' });
+  service.mockClear();
+  await refuses({ ok: false, error: 'mailbox_daemon_unavailable' }, ['--parent', `example/plans#${parent}`], 'mailbox_daemon_unavailable');
+  expect(live).toHaveBeenLastCalledWith(expect.objectContaining({ parent, parent_repository: 'example/plans' }));
+  expect(service.mock.calls[0]![2]).toEqual({ op: 'board_cosign', ...f.pinned, parent_repository: 'example/plans', action: 'start' });
+  live.mockReturnValue(f.current);
   for (const result of [
     null, { kind: 'scope', subject_sha256: f.request.subject_sha256 }, { kind: 'refused', code: 'private' },
     { kind: 'refused', code: 'constructor' },
@@ -285,6 +291,8 @@ test('the service binds each effect to the pinned proposal and the same current 
   const refused = (code: BoardCosignErrorCode) => ({ kind: 'refused', code }) as const;
   expect(await operate(collect, '1002')).toEqual(refused('repository_mismatch'));
   expect(live).toHaveBeenLastCalledWith(expect.objectContaining({ repo_root: worktree, parent, pr: PR, decision_url: url, env: process.env }));
+  // The same number in another repository is another board, even though the terminal label cannot tell them apart.
+  expect(await operate({ ...collect, parent_repository: 'example/plans' })).toEqual(refused('parent_mismatch'));
   expect(await operate({ ...collect, head_sha: 'c'.repeat(40) })).toEqual(refused('pull_request_changed'));
   expect(await operate({ ...collect, subject_sha256: `sha256:${'0'.repeat(64)}` })).toEqual(refused('pull_request_changed'));
   live.mockClear();

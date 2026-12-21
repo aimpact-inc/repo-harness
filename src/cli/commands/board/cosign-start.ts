@@ -133,7 +133,8 @@ export async function startStandaloneCosign(input: StartStandaloneCosignInput): 
   input.assertCurrent(worktree);
   lock.assertOwned();
   const { argv, input: { worktree: folder } } = prepareCosignLaunch({
-    env, worktreePath: worktree, proposal: live.proposal, seatArgv: launch.argv, request, seat: plan.seat, host, parent: live.parent,
+    env, worktreePath: worktree, proposal: live.proposal, seatArgv: launch.argv, request, seat: plan.seat, host,
+    parent: live.parent, parent_repository: live.parent_repository,
     authorize: () => input.assertCurrent(worktree),
   });
 

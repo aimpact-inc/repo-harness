@@ -27,7 +27,7 @@ const request = createCosignRequest({
 const live = request.subject;
 const marker = REVIEW_LAUNCH_LINE + '6c82d287-41ae-4347-aeea-9c41cd7c9908';
 const launch: CosignLaunchV1 = {
-  request, parent: 10, seat: 'gatekeeper-light', host: 'claude',
+  request, parent: 10, parent_repository: 'o/r', seat: 'gatekeeper-light', host: 'claude',
   launch: renderCosignTask(request) + marker,
 };
 const signer = { harness: 'claude', session_id: 'gate', actual_model: 'claude-opus-4-6' } as const;
@@ -133,7 +133,7 @@ test('only the claimed session id reaches replay and the stored signer still nee
 test('the store rejects invalid launch metadata and path inputs before creating state', () => {
   const { env, directory } = fixture();
   for (const change of [
-    { host: 'agy' }, { seat: 'worker' }, { parent: 0 }, { transcriptPath: 'elsewhere' },
+    { host: 'agy' }, { seat: 'worker' }, { parent: 0 }, { parent_repository: 'o' }, { transcriptPath: 'elsewhere' },
     { review_packet_sha256: sha256Prefixed('unexpected') }, { launch: 'RECEIPT-JSON\n' + launch.launch },
     { launch: marker }, { launch: launch.launch + '\nmore' }, { launch: launch.launch + marker },
     { launch: '界'.repeat(11_000) + marker }, { launch: 'task\0' + marker },

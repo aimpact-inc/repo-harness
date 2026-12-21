@@ -69,6 +69,7 @@ type ReviewRoutes = Readonly<Record<ReviewSeat, SeatRouteV1>>;
 export type ReviewScopeCosignReader = (input: Omit<CosignProposalSourceV1, 'decision_url'> & {
   readonly env: NodeJS.ProcessEnv;
   readonly parent: number;
+  readonly parent_repository: string;
   readonly worktree: () => ReturnType<ReviewPorts['worktree']>;
 }) => VerifiedScopeCosign | undefined;
 
@@ -969,14 +970,14 @@ async function runReviewLocked(
   const { seats } = configuration;
   const worktree: ReviewPorts['worktree'] = input.ports?.worktree ?? ((ref, sha) => worktreeAt(input, ref, sha));
   const scopeCosigns = new Map<number, VerifiedScopeCosign>();
-  // A standalone launch names a parent in the PR repository. A foreign parent can have the same number.
-  const localParent = board.parent.state === 'open' && board.parent.repository === undefined && board.parent.number === input.parent;
-  if (input.readScopeCosign && localParent) {
+  const openParent = board.parent.state === 'open' && board.parent.number === input.parent;
+  if (input.readScopeCosign && openParent) {
     for (const pr of open) {
       const page = comments.get(pr.number)!;
       if (page.comments.length === 0 || checkScopeGrowth(board, pr) === null) continue;
       const receipt = input.readScopeCosign({
-        env, parent: input.parent, repository: board.repository, repository_id: repositoryId,
+        env, parent: input.parent, parent_repository: board.parent.repository ?? board.repository,
+        repository: board.repository, repository_id: repositoryId,
         pr: pr.number, head_sha: pr.head_sha, page, writer: commentWriter(input, board.repository),
         worktree: () => worktree(pr.head_ref, pr.head_sha),
       });
@@ -989,7 +990,7 @@ async function runReviewLocked(
   if (input.combinedCosign !== undefined) {
     const declined = { decisions, started: [], refused: [] };
     const [decision] = decisions;
-    if (input.dry_run || !input.locked_board || !localParent || input.pr === undefined || decisions.length !== 1
+    if (input.dry_run || !input.locked_board || !openParent || input.pr === undefined || decisions.length !== 1
       || decision.action !== 'start' || decision.round !== 1 || decision.writer_family === null) return declined;
     const routes = selected.routes.get(input.pr);
     const writer_model = decision.writer_models[0];

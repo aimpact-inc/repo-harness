@@ -1,6 +1,7 @@
 import { lstatSync } from 'node:fs';
 import { dirname, join, parse, relative, sep } from 'node:path';
 import * as boardReview from '../../core/board/acceptance-gate/review';
+import { GITHUB_REPOSITORY } from '../../core/board/github-repository';
 import { decodeReaders } from '../../core/evidence/decode-readers';
 import { isRecord } from '../../core/evidence/is-record';
 import { SHA256_PREFIXED_PATTERN } from '../../core/evidence/sha256-pattern';
@@ -21,11 +22,21 @@ const MAX_PROMPT_BYTES = 32 * 1024;
 const MAX_RECORD_BYTES = 256 * 1024;
 const PROMPT_TEXT = /^(?:[^\p{Cc}\p{Cs}]|[\n\t])+$/u;
 
-export interface CosignLaunchV1 {
+/** The issue whose board holds the pull request. A terminal label holds only its number, so the store pins the repository too. */
+export interface CosignParentV1 {
+  readonly parent: number;
+  /** `owner/name`, also for a parent in the repository of the pull request. */
+  readonly parent_repository: string;
+}
+
+export function sameCosignParent(a: CosignParentV1, b: CosignParentV1): boolean {
+  return a.parent === b.parent && a.parent_repository.toLowerCase() === b.parent_repository.toLowerCase();
+}
+
+export interface CosignLaunchV1 extends CosignParentV1 {
   readonly request: CosignRequestV1;
   readonly seat: (typeof SEATS)[number];
   readonly host: ReviewRuntimeId;
-  readonly parent: number;
   readonly launch: string;
   /** Required only for combined launches. Covers the original Board packet before the cosign task. */
   readonly review_packet_sha256?: string;
@@ -59,7 +70,7 @@ function validateLaunch(value: unknown): CosignLaunchV1 {
   const pin = request.review.mode === 'combined'
     ? { review_packet_sha256: d.match(value.review_packet_sha256, SHA256_PREFIXED_PATTERN, 'review_packet_sha256') }
     : {};
-  const v = d.obj(value, ['request', 'seat', 'host', 'parent', 'launch', ...Object.keys(pin)], 'launch');
+  const v = d.obj(value, ['request', 'seat', 'host', 'parent', 'parent_repository', 'launch', ...Object.keys(pin)], 'launch');
   const parent = d.count(v.parent, 'parent');
   const launch = v.launch;
   if (!parent || typeof launch !== 'string' || Buffer.byteLength(launch) > MAX_PROMPT_BYTES
@@ -68,7 +79,8 @@ function validateLaunch(value: unknown): CosignLaunchV1 {
   }
   return Object.freeze({
     request, seat: d.oneOf(v.seat, SEATS, 'seat'),
-    host: d.oneOf(v.host, REVIEW_RUNTIME_IDS, 'host'), parent, launch, ...pin,
+    host: d.oneOf(v.host, REVIEW_RUNTIME_IDS, 'host'), parent,
+    parent_repository: d.match(v.parent_repository, GITHUB_REPOSITORY, 'parent_repository'), launch, ...pin,
   });
 }
 

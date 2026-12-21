@@ -11,6 +11,7 @@ import { isAgyReviewLaunchId } from './agy-review-session';
 
 export type MailboxCosignRequest = {
   readonly parent: number;
+  readonly parent_repository: string;
   readonly pr: number;
   readonly decision_url: string;
   readonly head_sha: string;
@@ -29,24 +30,26 @@ export type MailboxCosignPort = (
   request: MailboxCosignRequest, caller: MailboxCosignCaller, assertCurrent: () => void, signal: AbortSignal,
 ) => Promise<unknown>;
 
+function isRepositoryName(value: unknown): value is string {
+  return typeof value === 'string' && GITHUB_REPOSITORY.test(value) && !value.endsWith('/.') && !value.endsWith('/..');
+}
+
 function samePrComment(url: unknown, pr: number): url is string {
   if (typeof url !== 'string' || url.length > 256) return false;
   const id = commentId(url);
   if (id === null || id.length > 20) return false;
   const suffix = `/pull/${pr}#issuecomment-${id}`;
-  const repository = url.slice('https://github.com/'.length, -suffix.length);
-  return url.endsWith(suffix) && GITHUB_REPOSITORY.test(repository)
-    && !repository.endsWith('/.') && !repository.endsWith('/..');
+  return url.endsWith(suffix) && isRepositoryName(url.slice('https://github.com/'.length, -suffix.length));
 }
 
 export function readMailboxCosignRequest(value: Record<string, unknown>): MailboxCosignRequest | null {
-  const { parent, pr, decision_url, head_sha, subject_sha256, action, terminal } = value;
-  if (typeof parent !== 'number' || !Number.isSafeInteger(parent) || parent < 1
+  const { parent, parent_repository, pr, decision_url, head_sha, subject_sha256, action, terminal } = value;
+  if (typeof parent !== 'number' || !Number.isSafeInteger(parent) || parent < 1 || !isRepositoryName(parent_repository)
     || typeof pr !== 'number' || !Number.isSafeInteger(pr) || pr < 1 || !samePrComment(decision_url, pr)
     || !isNonNullGitOid(head_sha) || typeof subject_sha256 !== 'string' || !SHA256_PREFIXED_PATTERN.test(subject_sha256)) {
     return null;
   }
-  const subject = { parent, pr, decision_url, head_sha, subject_sha256 };
+  const subject = { parent, parent_repository, pr, decision_url, head_sha, subject_sha256 };
   if (action === 'collect') {
     return typeof terminal === 'string' && isHcAddress(terminal) ? Object.freeze({ ...subject, action, terminal }) : null;
   }

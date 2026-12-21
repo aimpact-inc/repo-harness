@@ -68,7 +68,7 @@ function fixture(initiator: StartStandaloneCosignInput['initiator'] = anthropic,
   const repository = { repository: 'o/r', repository_id: REPOSITORY, pr: 42, head_sha };
   const proposal = resolveCosignProposal({ ...repository, decision_url: url(1), writer: () => true,
     page: { truncated: false, comments: [comment(1, decision), comment(2, 'Joint decision (orchestrator + advisor)\nThe file holds the shared caller, and both tests passed.')] } });
-  const live = { ...repository, parent: 10, head_ref: 'topic', proposal };
+  const live = { ...repository, parent: 10, parent_repository: 'o/plans', head_ref: 'topic', proposal };
   const plan = planCosignSeat({ configuration: readSeatsConfiguration(env, { probes }), probes, quota, initiator, review: { mode: 'standalone' } });
   if (plan.status !== 'planned') throw new Error('Expected a planned seat');
 
@@ -101,7 +101,7 @@ test('submits the reserved prompt once through the real seat launch with its own
   expect(result).toEqual({
     request_id: launch.request.request_id, subject_sha256: launch.request.subject_sha256, status: 'submitted', terminal: 't7',
   });
-  expect(launch).toMatchObject({ seat: 'gatekeeper', host: 'codex', parent: 10, request: { initiator: anthropic, review: { mode: 'standalone' } } });
+  expect(launch).toMatchObject({ seat: 'gatekeeper', host: 'codex', parent: 10, parent_repository: 'o/plans', request: { initiator: anthropic, review: { mode: 'standalone' } } });
   expect(placements).toHaveLength(1);
   const placement = placements[0]!;
   if (placement.command !== 'tab.new') throw new Error('Expected a new tab');

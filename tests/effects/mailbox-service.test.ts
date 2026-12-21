@@ -2130,7 +2130,7 @@ async function connectedRpc(socketPath: string, key: string) {
 describe('mailbox board cosign', () => {
   const registration = { op: 'register_assignment', ...bbsSeat, host: 'codex', hc_address: 't1' };
   const subject = {
-    parent: 10, pr: 42, decision_url: 'https://github.com/example/repo/pull/42#issuecomment-123',
+    parent: 10, parent_repository: 'example/plans', pr: 42, decision_url: 'https://github.com/example/repo/pull/42#issuecomment-123',
     head_sha: 'a'.repeat(40), subject_sha256: 'sha256:' + 'b'.repeat(64),
   };
   const wire = { op: 'board_cosign', ...subject, action: 'status' };
@@ -2215,6 +2215,7 @@ describe('mailbox board cosign', () => {
         { id: 'echo' }, { repository_id: '101' }, { caller: bbsSeat }, { repo_root: '/private' }, { env: {} },
         { session_id: 'second' }, { host: 'pi' }, { hc_address: 't2' }, { action: 'merge' }, { terminal: 't1' },
         { action: 'collect' }, { action: 'collect', terminal: 'remote/t2' }, { parent: 0 }, { pr: '42' },
+        { parent_repository: undefined }, { parent_repository: 'plans' }, { parent_repository: 'example/..' },
         { decision_url: subject.decision_url.replace('42', '43') }, { decision_url: subject.decision_url.replace('repo', '..') },
         { decision_url: subject.decision_url.replace('/pull/', '/issues/') }, { decision_url: subject.decision_url + '1'.repeat(18) },
         { head_sha: '0'.repeat(40) }, { head_sha: 'a'.repeat(8) }, { subject_sha256: 'b'.repeat(64) },

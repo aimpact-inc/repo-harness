@@ -13,7 +13,7 @@ afterEach(() => {
 });
 
 const caller = { repository_id: '123', assignment_id: 'fixture', host: 'codex', hc_address: 't1', session_id: 'native-fixture' } as const;
-const request = { action: 'start', parent: 5, pr: 7, decision_url: 'https://github.com/example/repo/pull/7#issuecomment-42',
+const request = { action: 'start', parent: 5, parent_repository: 'example/repo', pr: 7, decision_url: 'https://github.com/example/repo/pull/7#issuecomment-42',
   head_sha: 'a'.repeat(40), subject_sha256: 'b'.repeat(64) } as const;
 const refused = { kind: 'refused', code: 'caller_unverified' };
 

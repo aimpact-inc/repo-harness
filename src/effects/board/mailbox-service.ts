@@ -838,7 +838,7 @@ async function boardCosign(
     || !/^[1-9][0-9]{0,19}$/u.test(repository_id) || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(session_id)) {
     throw new MailboxServiceError(UNBOUND_CODE);
   }
-  assertExactFields(wire, 'action', 'parent', 'pr', 'decision_url', 'head_sha', 'subject_sha256', 'terminal');
+  assertExactFields(wire, 'action', 'parent', 'parent_repository', 'pr', 'decision_url', 'head_sha', 'subject_sha256', 'terminal');
   const request = readMailboxCosignRequest(wire);
   if (!request) throw new MailboxServiceError('mail_request_invalid');
   const caller = Object.freeze({ repository_id, assignment_id, session_id, host, hc_address });

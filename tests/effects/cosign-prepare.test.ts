@@ -50,7 +50,7 @@ function fixture(review: CosignReviewV1 = { mode: 'standalone' }) {
     initiator: { harness: 'codex', session_id: 'orchestrator', actual_model: 'gpt-6' },
   });
   const input: PrepareCosignLaunchInput = {
-    env, worktreePath: worktree, parent: 10, request, proposal, seat: 'gatekeeper-light', host: 'claude', seatArgv, authorize: () => {},
+    env, worktreePath: worktree, parent: 10, parent_repository: 'o/r', request, proposal, seat: 'gatekeeper-light', host: 'claude', seatArgv, authorize: () => {},
   };
   const path = join(worktree, cosignInputRelativePath(request));
   /** A refusal before the writes leaves neither the private file nor any store state. */
@@ -73,7 +73,7 @@ test('stores the decision text in one private file and reserves the exact prompt
   expect(prepared.argv.at(-1)).toBe(launch);
   expect(isCosignLaunch(request, launch, boardReview)).toBe(true);
   for (const text of [DECISION, EVIDENCE]) expect(prepared.argv.join('\n')).not.toContain(text);
-  expect(prepared.reservation).toEqual({ request, launch, seat: 'gatekeeper-light', host: 'claude', parent: 10 });
+  expect(prepared.reservation).toEqual({ request, launch, seat: 'gatekeeper-light', host: 'claude', parent: 10, parent_repository: 'o/r' });
   expect(readCosignLaunch(env, proposal.subject)).toEqual(prepared.reservation);
 });
 
@@ -104,7 +104,7 @@ test('a combined launch accepts only the original review packet of the same seat
   const { launch } = reservation;
   expect(isCosignLaunch(request, launch, boardReview, packet)).toBe(true);
   expect(readCosignLaunch(input.env, request.subject)).toEqual({
-    request, seat: 'gatekeeper', host: input.host, parent: input.parent, launch, review_packet_sha256: sha256Prefixed(packet),
+    request, seat: 'gatekeeper', host: input.host, parent: input.parent, parent_repository: input.parent_repository, launch, review_packet_sha256: sha256Prefixed(packet),
   });
 });
 

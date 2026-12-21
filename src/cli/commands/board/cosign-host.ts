@@ -66,10 +66,10 @@ export function supervisorCosign(env: NodeJS.ProcessEnv): MailboxCosignPort {
         return { kind: 'refused', code: 'repository_mismatch' };
       }
       current();
-      const { parent, pr, decision_url, head_sha, subject_sha256, action } = request;
+      const { parent, parent_repository, pr, decision_url, head_sha, subject_sha256, action } = request;
       const { repository_id, assignment_id, session_id, host, hc_address } = caller;
       const workerData: CosignHostTask = {
-        request: { parent, pr, decision_url, head_sha, subject_sha256,
+        request: { parent, parent_repository, pr, decision_url, head_sha, subject_sha256,
           ...(action === 'collect' ? { action, terminal: request.terminal } : { action }) },
         caller: { repository_id, assignment_id, session_id, host, hc_address },
         repo_root, registration, turn: terminal.turn,

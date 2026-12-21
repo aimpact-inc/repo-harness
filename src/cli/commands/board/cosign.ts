@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { InvalidArgumentError, Option, type Command } from 'commander';
 import { CosignProposalError } from '../../../core/board/acceptance-gate/cosign-proposal';
 import type { BoardHostPortsV1 } from '../../../core/board/board-contract';
-import { parseIssueRef } from '../../../core/board/github-repository';
+import { type IssueRefV1, parseIssueRef } from '../../../core/board/github-repository';
 import { commentId } from '../../../core/board/protocol-comments';
 import { isBusyWorkerStatus } from '../../../core/board/seats-dispatch/desk';
 import { cosignSubjectDigest, type CosignActorV1, type CosignReceiptV1 } from '../../../core/review/cosign';
@@ -18,7 +18,9 @@ import { collectCosign, CosignSeatWorkingError, replayCosign, type CosignReplayI
 import { readSupervisorCosignInitiator } from '../../../effects/review/cosign-initiator';
 import { CosignPrepareError, verifyCosignInput } from '../../../effects/review/cosign-prepare';
 import { replayScopeCosign } from '../../../effects/review/cosign-scope';
-import { CosignStoreError, readCosignLaunch, type CosignLaunchV1, type CosignResultState } from '../../../effects/review/cosign-store';
+import {
+  CosignStoreError, readCosignLaunch, sameCosignParent, type CosignLaunchV1, type CosignParentV1, type CosignResultState,
+} from '../../../effects/review/cosign-store';
 import { collectCombinedReview } from '../../../effects/review/review-collect';
 import { ReviewPublishError, type ReviewPublishErrorCode } from '../../../effects/review/review-publish';
 import { createGhRunner, type ReviewPublishGhRunner } from '../../../effects/review/review-publish-gh';
@@ -26,7 +28,7 @@ import { seatMailboxKey } from '../../../effects/seat-mailbox-key';
 import { HerdrCoreError, hcGet, type HerdrCoreErrorReason } from '../../../effects/terminal/herdr-core';
 import { isHcAddress } from '../../../effects/terminal/herdr-labels';
 import { declareCommandEnvironment } from '../../installer/command-environment';
-import { type BoardOptions, parentNumber } from './board-snapshot';
+import { type BoardOptions, parentRef } from './board-snapshot';
 import { registerCommandOutput } from './command-output';
 import { BoardCosignError, runBoardCosign, verifyBoardCosignInitiator, type BoardCosignResultV1 } from './cosign-run';
 import { CosignStartError } from './cosign-start';
@@ -50,11 +52,10 @@ type CosignCodeDrift = AssertNever<
   | Difference<BoardCosignAnswerV1['review'], 'published' | ReviewPublishErrorCode | `hc_${HerdrCoreErrorReason}` | null>
 >;
 
-const USAGE = 'Usage: rh board cosign --parent <n> --pr <n> --decision <same-pr-comment-url> [--collect <terminal> | --status] [--json]\n';
+const USAGE = 'Usage: rh board cosign --parent <n>|<owner>/<repo>#<n> --pr <n> --decision <same-pr-comment-url> [--collect <terminal> | --status] [--json]\n';
 
-interface Target {
+interface Target extends CosignParentV1 {
   readonly repo_root: string;
-  readonly parent: number;
   readonly pr: number;
   readonly decision_url: string;
 }
@@ -122,14 +123,14 @@ function answered(pr: number, launch: CosignLaunchV1 | null, status: BoardCosign
 
 /** Resolve the pinned proposal on the live head, then its reservation. Null when this exact proposal has no launch. */
 function readReserved(operation: Operation): { readonly launch: CosignLaunchV1; readonly replay: CosignReplayInput } | null {
-  const { env, parent } = operation;
+  const { env, parent, parent_repository } = operation;
   const { proposal, head_ref, head_sha } = operation.current();
   const launch = readCosignLaunch(env, proposal.subject);
   if (launch === null) return null;
-  if (launch.parent !== parent) throw new BoardCosignError('parent_mismatch');
+  if (!sameCosignParent(launch, operation)) throw new BoardCosignError('parent_mismatch');
   const worktree = worktreeAt(operation, head_ref, head_sha);
   if ('refusal' in worktree) throw new BoardCosignError('worktree_unverified');
-  return { launch, replay: { env, parent, worktree: worktree.path, proposal } };
+  return { launch, replay: { env, parent, parent_repository, worktree: worktree.path, proposal } };
 }
 
 function readStatus(operation: Operation): Answer {
@@ -226,9 +227,9 @@ export async function runHostCosign({ request, caller, repo_root, env, host: por
   // A pane can outlive its signer and run another session of the same runtime, and nothing binds that process to the
   // launch. So no cosign action closes a terminal: a person closes the collected seat.
   const host: BoardHostPortsV1 = { ...ports, closeTerminal: () => ({ status: 'unavailable', reason: 'cosign_seat_kept' }) };
-  const { parent, pr, decision_url, head_sha, subject_sha256 } = request;
+  const { parent, parent_repository, pr, decision_url, head_sha, subject_sha256 } = request;
   const { repository_id } = caller;
-  const target: Target = { repo_root, parent, pr, decision_url };
+  const target: Target = { repo_root, parent, parent_repository, pr, decision_url };
   const verifyCaller = (): { readonly repository_id: string; readonly initiator: CosignActorV1 } => {
     try {
       assertCurrent();
@@ -312,9 +313,9 @@ interface CosignOptions extends BoardOptions {
 
 async function run(command: Command): Promise<void> {
   const { pr, decision, collect: address, status, json, ...board } = command.optsWithGlobals<CosignOptions>();
-  let parent: number;
-  try { parent = parentNumber(board); }
-  catch { return refuse('invalid_parent', 'Pass --parent with one local issue number.'); }
+  let selected: IssueRefV1;
+  try { selected = parentRef(board); }
+  catch { return refuse('invalid_parent', 'Pass --parent with one issue: <number> or <owner>/<repo>#<number>.'); }
   if (!decision.endsWith(`/pull/${pr}#issuecomment-${commentId(decision)}`)) {
     return refuse('invalid_decision', 'Pass --decision with the URL of one comment on the same pull request.');
   }
@@ -328,10 +329,13 @@ async function run(command: Command): Promise<void> {
       : 'Could not complete this collection. Read --status and inspect the pull request before any other action.');
   try {
     const { repository_id } = verifyBoardCosignInitiator({ env });
-    const live = readLiveCosignProposal({ repo_root: process.cwd(), parent, pr, decision_url: decision });
+    const live = readLiveCosignProposal({
+      repo_root: process.cwd(), parent: selected.number, parent_repository: selected.repository ?? undefined, pr, decision_url: decision,
+    });
     if (live.repository_id !== repository_id) throw new BoardCosignError('repository_mismatch');
     const pinned = {
-      parent, pr, decision_url: decision, head_sha: live.head_sha, subject_sha256: cosignSubjectDigest(live.proposal.subject),
+      parent: live.parent, parent_repository: live.parent_repository, pr, decision_url: decision,
+      head_sha: live.head_sha, subject_sha256: cosignSubjectDigest(live.proposal.subject),
     };
     const reply = await requestHostCosign(env, address === undefined
       ? { ...pinned, action: starts ? 'start' : 'status' } : { ...pinned, action: 'collect', terminal: address });

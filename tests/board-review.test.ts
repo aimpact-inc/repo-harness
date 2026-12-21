@@ -3196,7 +3196,7 @@ test('seat scope replay accepts only the authenticated digest of the current pro
   const subject_sha256 = cosignSubjectDigest(subject);
   const env = { HOME: process.env.HOME };
   const worktree = mock(() => ({ refusal: 'seat cannot replay locally' }));
-  const input = { ...source, env, parent: 7, worktree };
+  const input = { ...source, env, parent: 7, parent_repository: 'o/plans', worktree };
   const result = { kind: 'scope', subject_sha256 };
   const client = spyOn(mailbox, 'mailboxClientRequest').mockReturnValue({ ok: true, result });
   try {
@@ -3205,7 +3205,7 @@ test('seat scope replay accepts only the authenticated digest of the current pro
     takeSeatMailboxKey({ [SEAT_MAILBOX_KEY_ENV]: 'fixture-binding' });
     expect(readScopeCosign(input)).toEqual({ request: { subject }, answer: { verdict: 'COSIGNED' } });
     expect(client).toHaveBeenCalledExactlyOnceWith(env, 'fixture-binding', {
-      op: 'board_cosign', action: 'scope', parent: 7, pr: 42, decision_url, head_sha: SHA, subject_sha256,
+      op: 'board_cosign', action: 'scope', parent: 7, parent_repository: 'o/plans', pr: 42, decision_url, head_sha: SHA, subject_sha256,
     }, { timeoutMs: expect.any(Number) });
 
     const changed = page(cosignComment(1, cosignProposalBody), cosignEvidence[0]!, cosignComment(3, 'Updated.'));

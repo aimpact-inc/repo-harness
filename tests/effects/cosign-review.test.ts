@@ -127,6 +127,37 @@ function fixture(pi = false) {
   return { board, pull, thread, env, worktreePath, markers, prompts, pages, launches, cosigners, input, run };
 }
 
+/** Reserve a standalone cosign for one parent. `record` finishes it with a COSIGNED native session. */
+function standaloneCosign(env: NodeJS.ProcessEnv, worktreePath: string, parent_repository = 'o/r') {
+  const request = createCosignRequest({ request_id: crypto.randomUUID(), subject: live.subject, initiator, review: { mode: 'standalone' } });
+  const launch = jsonlReviewLaunchArgv(['claude'], renderCosignTask(request)).at(-1)!;
+  const path = join(worktreePath, cosignInputRelativePath(request));
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, renderCosignInput(request, live), { mode: 0o600 });
+  createCosignLaunch(env, { request, launch, host: 'claude', parent, parent_repository, seat: 'gatekeeper' }, () => {});
+  const record = () => {
+    const signer = { session_id: 'gate', harness: 'claude', actual_model: 'opus' } as const;
+    const answer = { protocol: 1, kind: 'repo-harness-cosign-answer', request_id: request.request_id,
+      subject_sha256: request.subject_sha256, verdict: 'COSIGNED', reason: 'Evidence checked.' };
+    recordCosignResult(env, live.subject, () => ({ signer, answer, matching_prompts: 1 }), () => {});
+    return spyOn(sessions, 'readRecordedSeatSessionEvidence').mockReturnValue({
+      ok: true, host: 'claude', session_id: signer.session_id, model: signer.actual_model, output: 'COSIGN-JSON\n' + JSON.stringify(answer),
+    });
+  };
+  return { launch, record };
+}
+
+test('a scope receipt of a parent in another repository clears that board and no board with the same number', async () => {
+  const { run, thread, env, worktreePath, pull, board } = fixture();
+  pull.files.push(scope);
+  thread.push(proposal, proof);
+  standaloneCosign(env, worktreePath, 'o/plans').record();
+  const decide = async (repository?: string) =>
+    (await run({ dry_run: true }, { ...board, parent: { ...board.parent, repository } })).decisions[0];
+  expect(await decide('o/plans')).toMatchObject({ action: 'start' });
+  for (const other of [undefined, 'other/repo']) expect(await decide(other)).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+});
+
 test('a verified scope receipt survives ordinary seat fallback with one full REST read and one session replay', async () => {
   const { run, thread, env, worktreePath, pages, markers, launches, pull, input, board } = fixture(true);
   pull.files.push(scope);
@@ -135,20 +166,9 @@ test('a verified scope receipt survives ordinary seat fallback with one full RES
   thread.push(comment(3, 'Joint decision (orchestrator + advisor)'));
   expect(await plan()).toMatchObject(refusal);
   thread.push(proposal, ...Array.from({ length: 18 }, (_, i) => comment(i + 4, 'Discussion.')), proof);
-  const request = createCosignRequest({ request_id: crypto.randomUUID(), subject: live.subject, initiator, review: { mode: 'standalone' } });
-  const launch = jsonlReviewLaunchArgv(['claude'], renderCosignTask(request)).at(-1)!;
-  const path = join(worktreePath, cosignInputRelativePath(request));
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, renderCosignInput(request, live), { mode: 0o600 });
-  createCosignLaunch(env, { request, launch, host: 'claude', parent, seat: 'gatekeeper' }, () => {});
+  const { launch, record } = standaloneCosign(env, worktreePath);
   expect(await plan()).toMatchObject(refusal);
-  const signer = { session_id: 'gate', harness: 'claude', actual_model: 'opus' } as const;
-  const answer = { protocol: 1, kind: 'repo-harness-cosign-answer', request_id: request.request_id,
-    subject_sha256: request.subject_sha256, verdict: 'COSIGNED', reason: 'Evidence checked.' };
-  recordCosignResult(env, live.subject, () => ({ signer, answer, matching_prompts: 1 }), () => {});
-  const evidence = spyOn(sessions, 'readRecordedSeatSessionEvidence').mockReturnValue({
-    ok: true, host: 'claude', session_id: signer.session_id, model: signer.actual_model, output: 'COSIGN-JSON\n' + JSON.stringify(answer),
-  });
+  const evidence = record();
   pages.length = 0;
   const started = await run();
   expect(started.started.map(row => row.seat)).toEqual(['gatekeeper', 'reviewer']);
@@ -194,7 +214,7 @@ async function combination(f: ReturnType<typeof fixture>, actor: CosignRequestV1
       expect(packet).toBe(reviewPacket(decision, start, runtime));
       const argv = jsonlReviewLaunchArgv(seatArgv, renderCosignTask(request, packet));
       const { launch } = createCosignLaunch(f.env, {
-        request, parent, seat: start.seat, host: runtime, launch: argv.at(-1)!, review_packet_sha256: sha256Prefixed(packet),
+        request, parent, parent_repository: 'o/r', seat: start.seat, host: runtime, launch: argv.at(-1)!, review_packet_sha256: sha256Prefixed(packet),
       }, () => {});
       reservations.push(launch);
       return { argv };

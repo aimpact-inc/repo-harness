@@ -108,7 +108,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
   supervisorHost: BoardReapHostPortsV1 = host): Command {
   const board = declareCommandEnvironment(new Command('board'), 'both', { inherit: false })
     .description('Read a parent issue board, or list the parents and seats of this repository')
-    .option('--parent <number>', 'Parent issue number; board review also accepts <owner>/<repo>#<number>')
+    .option('--parent <number>', 'Parent issue number; board review and board cosign also accept <owner>/<repo>#<number>')
     .option('--json', 'Output JSON: the repo-harness.board document, or with attention the repo-harness.board-attention document')
     .action(guarded(async (options: BoardOptions) => {
       if (options.json !== true) throw new BoardCollectError('board prints JSON only; pass --json');

@@ -816,7 +816,12 @@ Only the third command starts a seat, and it prints the terminal. Wait until tha
 seat ends its turn, then run `--collect` with the same terminal. `--status`
 changes nothing. Add `--json` to a `cosign` command for the request ID and the
 subject digest. Collection never closes the seat, so close it yourself after
-`--collect`. `rh board reap --apply` closes seats whose pull request is merged.
+`--collect`. `rh board reap` keeps a standalone cosign seat open.
+
+If the parent issue is in another repository, pass
+`--parent <owner>/<repo>#<n>` to each `cosign` command and to `rh board review`.
+Run them in the checkout of the pull request repository. A cosign counts only for
+the parent that it names. The same number in another repository is another parent.
 
 **Supervisor.** The local Supervisor runs each `cosign` command for the bound
 orchestrator. It uses the registered checkout of the bound repository and checks
@@ -860,6 +865,19 @@ review. If the publication fails, the cosign stays recorded, the output names th
 review error and the exit code follows that error. Exit 5 means that some comments
 can exist, so inspect the pull request and do not retry. `rh review collect`
 refuses this seat. In every other case a standalone seat signs only.
+
+If a cited comment changes after a combined start, `--collect` returns `missing`,
+because the live text is not the signed text. Restore the exact text to collect
+both results. To keep the new text, first make sure that the pull request has no
+review from that seat, and close the seat. Then post this comment for its start
+marker and run `rh board review` again. It starts a new review seat, and the
+changed proposal needs a new cosign.
+
+```text
+repo-harness review start status
+Claim: <review-start-comment-url>
+Status: released
+```
 
 **Scope growth.** `rh board review` refuses a pull request with an unlisted
 high-risk path. The review cannot start yet, so the cosign is standalone. A

@@ -36,7 +36,7 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-const parent = 10;
+const parent = 10, parent_repository = 'o/r';
 const model = 'claude-opus-4-6';
 const start = { seat: 'gatekeeper', reviewer_family: 'anthropic', delta_from: null } as const;
 
@@ -76,7 +76,7 @@ function fixture(options: { verdict?: CosignAnswerV1['verdict']; harness?: 'code
     review: standalone ? { mode: 'standalone' } : { mode: 'combined', review_started: false, writer_model: 'gemini-4' },
   });
   const { argv } = prepareCosignLaunch({
-    env, worktreePath: worktree, proposal, request, parent, seat: start.seat, host: 'claude', seatArgv: ['claude'],
+    env, worktreePath: worktree, proposal, request, parent, parent_repository, seat: start.seat, host: 'claude', seatArgv: ['claude'],
     reviewPacket: standalone ? undefined : reviewTask, authorize: () => {},
   });
   const launch = argv.at(-1)!;
@@ -113,7 +113,7 @@ function fixture(options: { verdict?: CosignAnswerV1['verdict']; harness?: 'code
     closeTerminal: (address: string) => { closed.push(address); return { status: 'closed' }; },
   } as unknown as BoardHostPortsV1;
   const input = { repoRoot: worktree, prNumber: PR, seat: 't9', ghBin: gh.bin, env };
-  const cosign = { parent, worktree, proposal };
+  const cosign = { parent, parent_repository, worktree, proposal };
   const on = <T>(seen: herdrCore.HcTerminal, run: () => T): T => {
     const hc = spyOn(herdrCore, 'hcGet').mockReturnValue(seen);
     try { return run(); } finally { hc.mockRestore(); }

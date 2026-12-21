@@ -11,6 +11,7 @@ import { ASTRA_MODEL, DEFAULT_SEATS_CONFIG, PI_ASTRA_MODEL } from '../../src/cor
 import { decodeIssueComments } from '../../src/core/board/source';
 import { cosignSubjectDigest, type CosignActorV1 } from '../../src/core/review/cosign';
 import { withReviewLock } from '../../src/effects/board/acceptance-gate/review';
+import type { BoardCollectInput } from '../../src/effects/board/collect';
 import * as mailbox from '../../src/effects/board/mailbox-client';
 import * as quota from '../../src/effects/board/quota';
 import * as native from '../../src/effects/review/cosign-initiator';
@@ -77,7 +78,7 @@ function fixture(gatekeeper: 'codex' | 'pi' = 'codex') {
   writeFileSync(ref, head_sha + '\n');
   const actor = mock((): CosignActorV1 => codex);
   const input: BoardCosignInput = {
-    env, repo_root, parent, pr, decision_url: url(1),
+    env, repo_root, parent, parent_repository: repository, pr, decision_url: url(1),
     expectedHead: head_sha, expectedSubject: cosignSubjectDigest(subject),
     verifyCaller: () => ({ repository_id, initiator: actor() }),
     host: {
@@ -107,7 +108,7 @@ function fixture(gatekeeper: 'codex' | 'pi' = 'codex') {
   const thread = [proposal, evidence];
   const reads: string[] = [], markers: string[] = [], launches: string[] = [], placements: string[] = [];
   const lock = join(state, 'board/review-start-101.lock');
-  const collectBoard = mock(() => {
+  const collectBoard = mock((_input: BoardCollectInput) => {
     expect(existsSync(lock)).toBe(true);
     return board;
   });
@@ -239,6 +240,8 @@ test('one lock covers the board, both High rows and the one elected reservation 
   const result = await f.run();
   const launch = f.reserved()!;
   expect(f.collectBoard).toHaveBeenCalledTimes(1);
+  // The board reader refuses items of another repository unless the parent names its own.
+  expect(f.collectBoard.mock.calls[0]![0]).toMatchObject({ parent, parent_repository: repository });
   expect(binding.seatMailboxKey).not.toHaveBeenCalled();
   expect(existsSync(f.lock)).toBe(false);
   expect(f.launches).toEqual(['gatekeeper', 'reviewer']);

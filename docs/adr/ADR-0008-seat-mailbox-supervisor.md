@@ -191,7 +191,7 @@ the digest only for a verified standalone `COSIGNED` answer to `scope_growth`.
 The seat resolves the live subject itself and requires the same digest. Any other
 result keeps the scope refusal.
 
-A collection can close only the terminal that it collected. The operation grants
+No action closes a terminal: a person closes the collected seat. The operation grants
 no approval, merge, message or slot release right. The text of a comment or a
 mail message cannot start it. The joint decision of the orchestrator and the
 advisor is still required.

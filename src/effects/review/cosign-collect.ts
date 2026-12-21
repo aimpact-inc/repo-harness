@@ -8,14 +8,15 @@ import { readCosignAnswer } from '../../core/review/cosign-packet';
 import type { HcTerminal } from '../terminal/herdr-core';
 import { isHcAddress, RH_LABEL } from '../terminal/herdr-labels';
 import { verifyCosignInput } from './cosign-prepare';
-import { readCosignResult, recordCosignResult, type CosignLaunchV1, type CosignResultState } from './cosign-store';
+import {
+  readCosignResult, recordCosignResult, sameCosignParent, type CosignLaunchV1, type CosignParentV1, type CosignResultState,
+} from './cosign-store';
 import {
   readRecordedSeatSessionEvidence, readSeatSessionEvidence, type SeatSessionEvidenceRequest, type SeatSessionEvidenceResult,
 } from './seat-session-evidence';
 
-export interface CosignReplayInput {
+export interface CosignReplayInput extends CosignParentV1 {
   readonly env: NodeJS.ProcessEnv;
-  readonly parent: number;
   /** The caller verifies this worktree at the live PR head and resolves the proposal again on each read. */
   readonly worktree: string;
   readonly proposal: ResolvedCosignProposalV1;
@@ -62,11 +63,13 @@ function boundTerminal({ terminalAddress, terminal, worktree }: CosignCollectInp
 }
 
 function observe(
-  { parent, worktree, proposal }: CosignReplayInput,
-  { request, seat, host, launch, parent: launchParent }: CosignLaunchV1,
+  input: CosignReplayInput,
+  bound: CosignLaunchV1,
   read: (binding: Omit<SeatSessionEvidenceRequest, 'terminal'>) => SeatSessionEvidenceResult,
 ): CosignObservationV1 {
-  if (parent !== launchParent) refuse('parent mismatch');
+  const { worktree, proposal } = input;
+  const { request, seat, host, launch } = bound;
+  if (!sameCosignParent(input, bound)) refuse('parent mismatch');
   if (request.review.mode === 'combined' && review.parseReviewPacket(launch)?.seat !== seat) refuse('review seat mismatch');
   verifyCosignInput(worktree, request, proposal);
   const evidence = read({ worktree, host, launch });
