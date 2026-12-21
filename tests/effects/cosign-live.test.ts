@@ -33,7 +33,7 @@ afterEach(() => {
 });
 
 function comment(id: number, text: string, extra: object = {}) {
-  return { html_url: url(id), created_at: '2026-01-01T00:00:00Z', author_association: 'OWNER', body: text, performed_via_github_app: null, ...extra };
+  return { html_url: url(id), created_at: '2026-01-01T00:00:00Z', author_association: 'OWNER', user: { login: 'owner' }, body: text, performed_via_github_app: null, ...extra };
 }
 
 function issue(number: number, extra: object = {}) {
@@ -66,6 +66,7 @@ function fixture() {
     if (endpoint === 'repos/owner/repo') return ok(live.repository);
     if (endpoint === 'repos/Owner/Repo/pulls/42') return ok(pullReads++ > 0 ? live.pullAfter ?? live.pull : live.pull);
     if (endpoint === 'repos/Owner/Repo/issues/7') return ok(live.parent);
+    if (endpoint === 'repos/Owner/Repo/collaborators/owner/permission') return ok({ permission: 'write', user: { login: 'owner' } });
     if (endpoint === 'repos/Owner/Repo/issues/7/sub_issues?per_page=50') return ok([live.items]);
     const page = /^repos\/Owner\/Repo\/issues\/42\/comments\?per_page=20&page=(\d+)$/u.exec(endpoint);
     if (page !== null) return ok(live.comments.slice((Number(page[1]) - 1) * 20, Number(page[1]) * 20));
