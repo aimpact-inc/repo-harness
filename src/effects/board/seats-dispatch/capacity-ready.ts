@@ -10,7 +10,7 @@ import { seatAccountQuotas } from '../../../core/board/seats-dispatch/seat-routi
 import { BoardSourceError } from '../../../core/board/source';
 import { readAutopilotSeatsAndQuota, type AttentionQuotaPorts } from '../attention-inbox/attention-autopilot';
 import { readBoardOpenIssues } from '../board-snapshot/parents';
-import { BoardCollectError, createConcurrencyLimiter, type ConcurrencyLimiter, type GhInput } from '../collect-gh';
+import { BoardCollectError, createConcurrencyLimiter, isRetryableRead, type ConcurrencyLimiter, type GhInput } from '../collect-gh';
 import { readParent } from '../collect-parent';
 import { readIssueComments } from '../github-reads';
 import type { BoardNoticeResult, StartedMailboxService } from '../mailbox-service';
@@ -27,16 +27,8 @@ export interface ReadyWorkV1 {
   /** The first active parent with a unit that `rh board dispatch` can start. */
   readonly parent: { readonly number: number; readonly ready_units: number } | null;
   readonly standalone_issues: readonly number[];
-}
-
-/** One parent or intake scan that cannot be read has no ready work. It does not hide the work of the others. */
-function readyOrNone<T>(read: () => readonly T[]): readonly T[] {
-  try {
-    return read();
-  } catch (error) {
-    if (error instanceof DispatchError || error instanceof BoardCollectError || error instanceof BoardSourceError) return [];
-    throw error;
-  }
+  /** A GitHub read of a parent or a candidate failed and can succeed later, so ready work can exist that this result does not show. */
+  readonly unread: boolean;
 }
 
 /** The work of one repository that a free worker can start. Its GitHub reads wait synchronously, so the Supervisor runs it in a thread. */
@@ -55,18 +47,31 @@ export async function readReadyWork(
   const read = readBoardOpenIssues(gh);
   const { database_id, name_with_owner: repository } = read.issues.repository;
   if (database_id !== repository_id) throw new BoardCollectError(`the checkout of repository ${repository_id} now reads ${repository}`);
-  const standalone_issues = readyOrNone(() => scanReadyStandaloneIssues({
-    ...gh, repository, open_issues: read.issues.issues, terminals, seats, quota, overrides,
-  }));
+  let unread = false;
+  /** One parent or intake scan that fails does not hide the work of the others. */
+  const readyOrNone = <T>(scan: () => readonly T[]): readonly T[] => {
+    try {
+      return scan();
+    } catch (error) {
+      if (!(error instanceof DispatchError || error instanceof BoardCollectError || error instanceof BoardSourceError)) throw error;
+      unread ||= isRetryableRead(error);
+      return [];
+    }
+  };
+  const standalone_issues = readyOrNone(() => {
+    const intake = scanReadyStandaloneIssues({ ...gh, repository, open_issues: read.issues.issues, terminals, seats, quota, overrides });
+    unread ||= intake.unread;
+    return intake.issues;
+  });
   for (const { number } of activeOpenParents(projectBoardParents(read).parents, terminals)) {
     const units = readyOrNone(() => planDispatch({
       parent: readParent({ ...gh, repository, parent: number }).parent,
       terminals, seats, overrides, quota,
       readIssueThread: (thread, issue) => readIssueComments(gh, thread, issue),
     }).units);
-    if (units.length > 0) return { parent: { number, ready_units: units.length }, standalone_issues };
+    if (units.length > 0) return { parent: { number, ready_units: units.length }, standalone_issues, unread };
   }
-  return { parent: null, standalone_issues };
+  return { parent: null, standalone_issues, unread };
 }
 
 export interface CapacityReadyPorts {
@@ -109,14 +114,14 @@ export function createCapacityReadyNotices({ host, service, readReadyWork: readW
     if (!capacity.freed) return null;
     const orchestrator = resolveLiveOrchestratorSeat(terminals);
     if (orchestrator === null || !isOrchestratorSettled(orchestrator)) return null;
-    const { parent, standalone_issues } = await readWork({ repo_root: repoRoot, repository_id: repositoryId, terminals });
+    const { parent, standalone_issues, unread } = await readWork({ repo_root: repoRoot, repository_id: repositoryId, terminals });
     let sent: BoardNoticeResult | null = null;
     if (parent !== null || standalone_issues.length > 0) {
       sent = service.sendBoardNotice(String(repositoryId), orchestrator.address, formatCapacityReadyNotice({
         repository_id: repositoryId, parent: parent?.number ?? null, busy, target, ready_units: parent?.ready_units, standalone_issues,
       }), { role: 'orchestrator' });
     }
-    if (sent?.status !== 'failed') capacity.freed = false;
+    if (sent === null ? !unread : sent.status !== 'failed') capacity.freed = false;
     return sent;
   }
 

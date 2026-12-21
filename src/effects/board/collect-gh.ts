@@ -28,6 +28,11 @@ export class BoardCollectError extends Error {
 /** A gh stdout that reached `GH_MAX_BUFFER_BYTES`: the product cannot take the answer in full, so no read reports it as an unavailable provider. */
 export class GhOutputLimitError extends BoardCollectError {}
 
+/** A failed read that a later call can complete. A missing object and an answer that is too large stay as they are. */
+export function isRetryableRead(error: unknown): boolean {
+  return error instanceof BoardCollectError && error.httpStatus !== 404 && !(error instanceof GhOutputLimitError);
+}
+
 /** Whether one failed board read is short provider availability: a provider 5xx, or a gh call that ended with no exit status. */
 export function boardAvailabilityFailure(error: unknown): error is BoardCollectError {
   return error instanceof BoardCollectError

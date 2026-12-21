@@ -3717,9 +3717,10 @@ test('standalone intake requires REST write authority for the author and active 
   expect(scan.unavailable_issue_numbers).toEqual([]);
 });
 
-test('scanReadyStandaloneIssues reuses issue metadata and isolates per-candidate REST failures (#3833)', () => {
+test('scanReadyStandaloneIssues reuses issue metadata, isolates per-candidate REST failures and reports one that can pass later (#3833)', () => {
   const detailCalls: number[] = [];
-  const result = scanReadyStandaloneIssues({
+  let failure = 'gh: Not Found (HTTP 404)';
+  const scan = () => scanReadyStandaloneIssues({
     repo_root: '/tmp/unused', repository: standbyRepo, terminals: [], seats: DEFAULT_SEATS_CONFIG, quota: standbyQuota(),
     open_issues: [standbyIssue(10), { ...standbyIssue(11), labels: undefined }, standbyIssue(12), standbyIssue(13, 1),
       standbyIssue(14, 0, ['tier:low', 'status:deferred', 'route:simple_fast']), standbyIssue(15), standbyIssue(16), standbyIssue(1200)],
@@ -3733,12 +3734,14 @@ test('scanReadyStandaloneIssues reuses issue metadata and isolates per-candidate
       if (!num) throw new Error('unexpected GitHub request ' + path);
       detailCalls.push(num);
       if (num === 15) throw new GhOutputLimitError('gh output exceeded GH_MAX_BUFFER_BYTES for candidate #15');
-      if (num === 12) return { status: 1, stdout: '', stderr: 'HTTP 404 Not Found' };
+      if (num === 12) return { status: 1, stdout: '', stderr: failure };
       return { status: 0, stdout: '[]' };
     },
   });
+  expect(scan()).toEqual({ issues: [10, 1200], unread: false });
   expect(detailCalls).toEqual([10, 12, 15, 1200]);
-  expect(result).toEqual([10, 1200]);
+  failure = 'gh: Bad Gateway (HTTP 502)';
+  expect(scan()).toEqual({ issues: [10, 1200], unread: true });
 });
 
 test('readReadyWork finds the first active parent with a ready unit and the standalone issues from one seat and quota read (#3833, #4031)', async () => {
@@ -3771,12 +3774,14 @@ test('readReadyWork finds the first active parent with a ready unit and the stan
   const readParents: number[] = [];
   const reads = { seats: 0, quota: 0 };
   let repositoryId = 1186405141;
+  let unreadable = 0;
   const read = () => readReadyWork({ repo_root: '/tmp/unused', repository_id: 1186405141, terminals: [] }, {
     readSeats: () => { reads.seats += 1; return readSeats(); },
     readQuota: () => { reads.quota += 1; return healthyQuotaReport(Date.parse(standbyTime)); },
   }, args => {
     if (args[1] === 'graphql') {
       const number = Number(args.find(arg => arg.startsWith('number='))?.slice('number='.length));
+      if (number === unreadable) return { status: 1, stdout: '', stderr: 'HTTP 502' };
       const reply = boardGraphqlFixture(args, parents.filter(page => page.data.repository.issue.number === number));
       if (reply === undefined) throw new Error('unexpected GraphQL read ' + args.join(' '));
       if (args.some(arg => arg.includes('subIssues('))) readParents.push(number);
@@ -3790,9 +3795,11 @@ test('readReadyWork finds the first active parent with a ready unit and the stan
     if (authority !== undefined) return authority;
     throw new Error('unexpected GitHub request ' + path);
   });
-  expect(await read()).toEqual({ parent: { number: 3810, ready_units: 1 }, standalone_issues: [3861] });
+  expect(await read()).toEqual({ parent: { number: 3810, ready_units: 1 }, standalone_issues: [3861], unread: false });
   expect([...new Set(readParents)]).toEqual([3799, 3810]);
   expect(reads).toEqual({ seats: 1, quota: 1 });
+  unreadable = 3810;
+  expect(await read()).toEqual({ parent: { number: 3820, ready_units: 1 }, standalone_issues: [3861], unread: true });
   repositoryId = 7;
   await expect(read()).rejects.toThrow('the checkout of repository 1186405141');
 });
@@ -3803,7 +3810,7 @@ test('capacity notices report each freed slot once for a repository, wait for a 
   const sent: string[] = [];
   let workers = 5;
   let orchestrator = 'working';
-  let work: () => Promise<ReadyWorkV1> = async () => ({ parent: { number: 3799, ready_units: 1 }, standalone_issues: [] });
+  let work: () => Promise<ReadyWorkV1> = async () => ({ parent: { number: 3799, ready_units: 1 }, standalone_issues: [], unread: false });
   let refuse = false;
   let reads = 0;
   const notices = createCapacityReadyNotices({
@@ -3837,7 +3844,7 @@ test('capacity notices report each freed slot once for a repository, wait for a 
   // A slot that frees while a read runs gets its own notice.
   const started = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  const standaloneOnly: ReadyWorkV1 = { parent: null, standalone_issues: [3861] };
+  const standaloneOnly: ReadyWorkV1 = { parent: null, standalone_issues: [3861], unread: false };
   work = async () => { started.resolve(); await release.promise; return standaloneOnly; };
   workers = 3;
   const first = check();
@@ -3852,11 +3859,11 @@ test('capacity notices report each freed slot once for a repository, wait for a 
   expect(sent[1]).toContain('[rh-notice] capacity-ready standalone');
   expect(sent[1]).not.toContain('#3799');
 
-  // A failed read and a refused notice keep the slot; an empty read ends it.
+  // A failed read, a refused notice and an empty read with an unread parent keep the slot; a full empty read ends it.
   workers = 1;
   work = async () => { throw new Error('gh is offline'); };
   await expect(check()).rejects.toThrow('gh is offline');
-  work = async () => ({ parent: { number: 3810, ready_units: 1 }, standalone_issues: [3861] });
+  work = async () => ({ parent: { number: 3810, ready_units: 1 }, standalone_issues: [3861], unread: false });
   refuse = true;
   expect(await check()).toMatchObject({ status: 'failed', reason: 'mail_recipient_unbound' });
   refuse = false;
@@ -3866,11 +3873,21 @@ test('capacity notices report each freed slot once for a repository, wait for a 
   expect(sent[3]).toContain('standalone=#3861');
   expect(sent[3]).toContain('workshop batch via orch-adv dual sign-off');
   workers = 0;
-  work = async () => ({ parent: null, standalone_issues: [] });
+  work = async () => ({ parent: null, standalone_issues: [], unread: true });
+  await check();
+  expect(sent).toHaveLength(4);
+  work = async () => standaloneOnly;
+  await check();
+  await check();
+  expect(sent).toHaveLength(5);
+  workers = 1;
+  await check();
+  workers = 0;
+  work = async () => ({ parent: null, standalone_issues: [], unread: false });
   await check();
   work = async () => standaloneOnly;
   await check();
-  expect(sent).toHaveLength(4);
+  expect(sent).toHaveLength(5);
 
   // A slot that frees while auto-pilot is off is not reported after a new start.
   workers = 4;
@@ -3880,7 +3897,7 @@ test('capacity notices report each freed slot once for a repository, wait for a 
   await check();
   startAutopilot({ repo_root: repo, source: AUTOPILOT_LOCAL_AUTHORITY });
   await check();
-  expect(sent).toHaveLength(4);
+  expect(sent).toHaveLength(5);
 });
 
 test('scanStandaloneIntakeCandidates returns local and external blockers quota-independently while scanReadyStandaloneIssues excludes blocked issues (#3833)', () => {
@@ -3921,7 +3938,7 @@ test('scanStandaloneIntakeCandidates returns local and external blockers quota-i
     seats: DEFAULT_SEATS_CONFIG,
     quota: seatAccountQuotas(healthyQuotaReport(Date.parse(clockIso)).accounts, DEFAULT_SEATS_CONFIG.routing),
     gh_runner: intakeGhRunner,
-  })).toEqual([21]);
+  }).issues).toEqual([21]);
 
   const degradedIssues = [standbyIssue(21), { ...standbyIssue(24), blocker_count: undefined }, standbyIssue(25, 1),
     standbyIssue(26), standbyIssue(27), standbyIssue(28), { ...standbyIssue(29), blocker_count: undefined },
@@ -3995,7 +4012,7 @@ test('scanStandaloneIntakeCandidates returns local and external blockers quota-i
     seats: DEFAULT_SEATS_CONFIG,
     quota: normalQuota,
     gh_runner: degradedStandaloneGhRunner,
-  })).toEqual([21]);
+  }).issues).toEqual([21]);
   expect(classifyStandaloneCandidateStructural({
     labels: ['tier:low', 'status:deferred'],
     has_live_worker: false,

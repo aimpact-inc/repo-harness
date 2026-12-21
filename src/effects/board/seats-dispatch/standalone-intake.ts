@@ -17,7 +17,7 @@ import {
   issueClaim,
   type BoardOpenIssueSummaryV1,
 } from '../../../core/board/source';
-import { BoardCollectError, type GhCallResult } from '../collect-gh';
+import { BoardCollectError, isRetryableRead, type GhCallResult } from '../collect-gh';
 import { readBlockedBy, readIssueComments, readIssueLabelers, readOpenPullRequests } from '../github-reads';
 import { readCollaboratorWritePermission } from '../collaborator-permission';
 
@@ -37,7 +37,7 @@ export interface ScanReadyStandaloneIssuesInput extends ScanStandaloneIntakeCand
 
 const RUN_LOCAL_LABEL = 'rh:run-local';
 
-function standaloneIntakeAuthority(input: ScanStandaloneIntakeCandidatesInput) {
+function standaloneIntakeAuthority(input: ScanStandaloneIntakeCandidatesInput, onFailure: (error: unknown) => void) {
   const permissions = new Map<string, boolean>();
   const canWrite = (login: string): boolean => {
     const key = login.toLowerCase();
@@ -59,8 +59,9 @@ function standaloneIntakeAuthority(input: ScanStandaloneIntakeCandidatesInput) {
       });
     } catch (error) {
       // The plan validator accepts degraded candidates. Missing authority must exclude the issue instead.
-      if (error instanceof BoardCollectError || error instanceof BoardSourceError) return false;
-      throw error;
+      if (!(error instanceof BoardCollectError || error instanceof BoardSourceError)) throw error;
+      onFailure(error);
+      return false;
     }
   };
 }
@@ -68,14 +69,16 @@ function standaloneIntakeAuthority(input: ScanStandaloneIntakeCandidatesInput) {
 function scanStandaloneCandidatesInternal(
   input: ScanStandaloneIntakeCandidatesInput,
   readyFilter?: { readonly seats: SeatsConfigV1; readonly quota: SeatAccountQuotas; readonly overrides?: SeatOverridesV1 },
-): StandaloneIntakeScanResultV1 {
+): { readonly scan: StandaloneIntakeScanResultV1; readonly unread: boolean } {
+  let unread = false;
+  const onFailure = (error: unknown) => { if (isRetryableRead(error)) unread = true; };
   const candidates = input.open_issues.filter(issue => issue.sub_issues.total === 0 && issue.parent_number == null);
   const liveIssues = new Set(input.terminals
     .filter(terminal => terminal.state === 'live' && terminal.labels.seat !== undefined && isWorkerSeat(terminal.labels.seat as SeatId))
     .map(terminal => terminal.labels.issue));
   const evaluated: StandaloneEvaluatedCandidateV1[] = [];
   const unavailableIssueNumbers = new Set<number>();
-  const hasIntakeAuthority = standaloneIntakeAuthority(input);
+  const hasIntakeAuthority = standaloneIntakeAuthority(input, onFailure);
   let openPullRequestsScan:
     | { readonly ok: true; readonly linked: ReadonlySet<number> }
     | { readonly ok: false; readonly error: unknown }
@@ -134,15 +137,19 @@ function scanStandaloneCandidatesInternal(
     } catch (error) {
       if (error instanceof BoardCollectError || error instanceof BoardSourceError) {
         unavailableIssueNumbers.add(candidate.number);
+        onFailure(error);
         continue;
       }
       throw error;
     }
   }
-  return Object.freeze({
-    candidates: Object.freeze(evaluated.sort((left, right) => left.number - right.number)),
-    unavailable_issue_numbers: Object.freeze([...unavailableIssueNumbers].sort((left, right) => left - right)),
-  });
+  return {
+    scan: Object.freeze({
+      candidates: Object.freeze(evaluated.sort((left, right) => left.number - right.number)),
+      unavailable_issue_numbers: Object.freeze([...unavailableIssueNumbers].sort((left, right) => left - right)),
+    }),
+    unread,
+  };
 }
 
 /**
@@ -151,19 +158,17 @@ function scanStandaloneCandidatesInternal(
  * so `validateAdvisorPlan` permits intra-bundle dependencies and degrades unavailable candidates cleanly.
  */
 export function scanStandaloneIntakeCandidates(input: ScanStandaloneIntakeCandidatesInput): StandaloneIntakeScanResultV1 {
-  return scanStandaloneCandidatesInternal(input);
+  return scanStandaloneCandidatesInternal(input).scan;
 }
 
 /**
  * Scan every page of open standalone (non-parent, non-sub-issue) issues in `repository`
  * and return sorted unblocked issue numbers with an available quota route (`#3833`).
  * Truncated edges or unreadable comments fail closed per candidate without hiding others.
+ * `unread` reports that a candidate failed on a read that a later scan can complete.
  */
-export function scanReadyStandaloneIssues(input: ScanReadyStandaloneIssuesInput): readonly number[] {
-  return filterReadyStandaloneCandidates(
-    scanStandaloneCandidatesInternal(input, { seats: input.seats, quota: input.quota, overrides: input.overrides }).candidates,
-    input.seats,
-    input.quota,
-    input.overrides,
-  );
+export function scanReadyStandaloneIssues(input: ScanReadyStandaloneIssuesInput): { readonly issues: readonly number[]; readonly unread: boolean } {
+  const { seats, quota, overrides } = input;
+  const { scan, unread } = scanStandaloneCandidatesInternal(input, { seats, quota, overrides });
+  return { issues: filterReadyStandaloneCandidates(scan.candidates, seats, quota, overrides), unread };
 }
