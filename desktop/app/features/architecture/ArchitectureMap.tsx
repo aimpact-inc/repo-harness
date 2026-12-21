@@ -6,6 +6,7 @@ import type {
   ArchitectureMapV1,
   ArchitecturePullRequestImpactV1,
 } from "@rh/core/operator/architecture-map";
+import { CodeText } from "../../components/CodeText";
 import { ExternalLink } from "../../components/ExternalLink";
 import { t, type OperatorMessageKey } from "../../i18n";
 import {
@@ -527,7 +528,9 @@ function MapUnavailable(props: {
         <AlertDescription>{t("architecture.map.kept")}</AlertDescription>
       </If>
       <AlertDescription>
-        {t(`architecture.map.unavailable.${props.read.reason}.next` as OperatorMessageKey)}
+        <CodeText class="text-sm text-muted-foreground">
+          {t(`architecture.map.unavailable.${props.read.reason}.next` as OperatorMessageKey)}
+        </CodeText>
       </AlertDescription>
       <If when={props.kept ? undefined : props.onBrowse}>
         {(browse) => (

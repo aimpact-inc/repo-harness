@@ -1109,6 +1109,7 @@ describe("Batch 3C headless native views", () => {
 
     await app.press("id:switch-docs-refusal");
     expect(app.shows("id:docs-refusal")).toBe(true);
+    expect(app.texts()).not.toContain("docs_pending");
 
     await app.press("id:switch-docs-intent");
     expect(app.shows("id:docs-intent-list")).toBe(true);
@@ -1259,6 +1260,8 @@ describe("Batch 3C headless native views", () => {
     await app.press("id:switch-arch-read");
     await app.waitFor("id:arch-refactor-view");
     expect(app.texts()).not.toContain("Reading refactor decisions…");
+    // A status with no decision has no coloured badge.
+    expect(app.texts().filter((line) => line.endsWith(": 0"))).toEqual([]);
   });
 
   test("Docs, BoardOfficeRoom, and ArchitectureWorkspace render in dark colorScheme", async () => {

@@ -67,11 +67,9 @@ function DecisionCard(props: {
           if (live && choiceId) onAnswer(choiceId);
         }}
       />
-      <Text testID={`card-decision-status-${card.question_id}`} class="text-xs text-muted-foreground">
-        {[card.issue === null ? null : `#${card.issue}`, t("pages.card.status", { status: card.status })]
-          .filter(Boolean)
-          .join(" · ")}
-      </Text>
+      <If when={card.issue !== null}>
+        <Text class="text-xs text-muted-foreground">{`#${card.issue}`}</Text>
+      </If>
       <If when={!card.answerable_by_card}>
         <Text class="text-sm text-muted-foreground">
           {t(card.boundary === "ordinary" ? "questions.answerInPane" : "questions.answerInOrchestratorPane", {
