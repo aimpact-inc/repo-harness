@@ -15,10 +15,11 @@ import {
   type Stats,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { isPathInside } from '../path-containment';
-import { ensureSelfIgnoringDirectory } from '../self-ignoring-directory';
+import { repoHarnessHome } from '../repo-harness-home';
 import { resolveGitCommonDirectory } from '../git/common-directory';
+import { hostConfigRepositoryKey } from '../git/repository-identity';
 import { gitExecFileSync } from '../git/runner';
 import { runGhText } from '../board/collect-gh';
 import { githubRemoteRepository } from '../../core/board/source';
@@ -77,11 +78,6 @@ export interface PublishedPageV1 {
   readonly ownership: { readonly node_path: string; readonly owner_id: string } | null;
 }
 
-interface StoreLocation {
-  readonly repo: string;
-  readonly artifacts: string;
-}
-
 const VERSION_ENTRY = /^v(\d{4})\.(html|json)$/u;
 const PAGE_METADATA_MAX_BYTES = 64 * 1024;
 
@@ -103,101 +99,54 @@ function writeFailure(error: unknown, label: string): PageError {
   return new PageError('page_store_invalid', label);
 }
 
-function primaryCheckout(repoRoot: string): string {
+/** `<harness home>/repos/<repository key>/artifacts`. Every worktree of one clone shares it. */
+function storePath(env: NodeJS.ProcessEnv, repoRoot: string): string {
   let commonDir: string;
   try {
     commonDir = resolveGitCommonDirectory(repoRoot);
   } catch {
-    throw new PageError('page_repo_missing', 'page store requires a Git worktree');
+    throw new PageError('page_repo_missing', 'page store requires a Git repository');
   }
-  if (basename(commonDir) !== '.git') {
-    throw new PageError('page_store_not_primary', 'page store requires a primary checkout; bare repositories and separate git directories are refused');
-  }
-  const primary = realpathSync(dirname(commonDir));
-  let top: string;
-  let primaryCommon: string;
-  try {
-    top = realpathSync(gitText(primary, ['rev-parse', '--show-toplevel']));
-    primaryCommon = resolveGitCommonDirectory(primary);
-  } catch {
-    throw new PageError('page_store_not_primary', 'page store requires a primary checkout; the parent of the git common directory is not a worktree');
-  }
-  if (top !== primary || primaryCommon !== commonDir) {
-    throw new PageError('page_store_not_primary', 'page store requires a primary checkout; the parent of the git common directory is not the primary worktree');
-  }
-  return primary;
+  return join(repoHarnessHome(env), 'repos', hostConfigRepositoryKey(commonDir), 'artifacts');
 }
 
-function requireDirectory(path: string, label: string): void {
-  const stat = lstatOrNull(path);
-  if (stat === null) return;
-  if (stat.isSymbolicLink()) throw new PageError('page_store_unsafe', `${label} is a symbolic link; rh page refuses to leave the repository`);
-  if (!stat.isDirectory()) throw new PageError('page_store_unsafe', `${label} is not a directory`);
+function resolveStoreReadOnly(env: NodeJS.ProcessEnv, repoRoot: string): string | null {
+  const store = storePath(env, repoRoot);
+  return lstatOrNull(store) === null ? null : realpathSync(store);
 }
 
-function resolveStoreRootReadOnly(repoRoot: string): StoreLocation | null {
-  const repo = primaryCheckout(repoRoot);
-  const harness = join(repo, '.repo-harness');
-  if (lstatOrNull(harness) === null) return null;
-  requireDirectory(harness, '.repo-harness');
-  const artifacts = join(harness, 'artifacts');
-  if (lstatOrNull(artifacts) === null) return null;
-  requireDirectory(artifacts, '.repo-harness/artifacts');
-  const real = realpathSync(artifacts);
-  if (real !== artifacts || !isPathInside(repo, real)) {
-    throw new PageError('page_store_unsafe', '.repo-harness/artifacts escapes the repository');
-  }
-  return { repo, artifacts: real };
+function ensureStore(env: NodeJS.ProcessEnv, repoRoot: string): string {
+  const store = storePath(env, repoRoot);
+  try { mkdirSync(store, { recursive: true, mode: 0o700 }); }
+  catch (error) { throw writeFailure(error, 'cannot create the page store in the repo-harness home'); }
+  return realpathSync(store);
 }
 
-function ensureStoreRoot(repoRoot: string): StoreLocation {
-  const repo = primaryCheckout(repoRoot);
-  const harness = join(repo, '.repo-harness');
-  const harnessStat = lstatOrNull(harness);
-  if (harnessStat === null) {
-    try { mkdirSync(harness, { mode: 0o700 }); }
-    catch (error) { throw writeFailure(error, 'cannot create .repo-harness in the primary checkout'); }
-  } else requireDirectory(harness, '.repo-harness');
-  const artifacts = join(harness, 'artifacts');
-  requireDirectory(artifacts, '.repo-harness/artifacts');
-  try {
-    ensureSelfIgnoringDirectory(artifacts);
-  } catch (error) {
-    throw writeFailure(error, 'cannot guard .repo-harness/artifacts in the primary checkout');
-  }
-  requireDirectory(artifacts, '.repo-harness/artifacts');
-  const real = realpathSync(artifacts);
-  if (real !== artifacts || !isPathInside(repo, real)) {
-    throw new PageError('page_store_unsafe', '.repo-harness/artifacts escapes the repository');
-  }
-  return { repo, artifacts: real };
-}
-
-function pageDirectoryReadOnly(store: StoreLocation, name: string): string | null {
-  const directory = join(store.artifacts, name);
+function pageDirectoryReadOnly(store: string, name: string): string | null {
+  const directory = join(store, name);
   const stat = lstatOrNull(directory);
   if (stat === null) return null;
   if (stat.isSymbolicLink()) throw new PageError('page_store_unsafe', `page directory ${name} is a symbolic link`);
   if (!stat.isDirectory()) throw new PageError('page_store_unsafe', `page directory ${name} is not a directory`);
   const real = realpathSync(directory);
-  if (real !== directory || !isPathInside(store.artifacts, real)) {
+  if (real !== directory || !isPathInside(store, real)) {
     throw new PageError('page_store_unsafe', `page directory ${name} escapes the page store`);
   }
   return directory;
 }
 
-function ensurePageDirectory(store: StoreLocation, name: string): string {
-  const directory = join(store.artifacts, name);
+function ensurePageDirectory(store: string, name: string): string {
+  const directory = join(store, name);
   const stat = lstatOrNull(directory);
   if (stat === null) {
     try { mkdirSync(directory, { mode: 0o700 }); }
-    catch (error) { throw writeFailure(error, `cannot create page directory ${name} in the primary checkout`); }
+    catch (error) { throw writeFailure(error, `cannot create page directory ${name} in the page store`); }
   } else {
     if (stat.isSymbolicLink()) throw new PageError('page_store_unsafe', `page directory ${name} is a symbolic link`);
     if (!stat.isDirectory()) throw new PageError('page_store_unsafe', `page directory ${name} is not a directory`);
   }
   const real = realpathSync(directory);
-  if (real !== directory || !isPathInside(store.artifacts, real)) {
+  if (real !== directory || !isPathInside(store, real)) {
     throw new PageError('page_store_unsafe', `page directory ${name} escapes the page store`);
   }
   return directory;
@@ -297,7 +246,7 @@ function scanVersions(directory: string, name: string): VersionScan {
   return { versions, maxUsed };
 }
 
-export function savePage(repoRoot: string, input: {
+export function savePage(env: NodeJS.ProcessEnv, repoRoot: string, input: {
   readonly name: string;
   readonly html: string;
   readonly title?: string;
@@ -311,7 +260,7 @@ export function savePage(repoRoot: string, input: {
   const shell = renderPageShell({ title, body: input.html });
   const htmlBytes = Buffer.from(shell, 'utf8');
   if (htmlBytes.length > PAGE_MAX_BYTES) throw new PageError('page_content_too_large', `page version exceeds ${PAGE_MAX_BYTES} bytes`);
-  const store = ensureStoreRoot(repoRoot);
+  const store = ensureStore(env, repoRoot);
   const directory = ensurePageDirectory(store, name);
   const scan = scanVersions(directory, name);
   if (scan.versions.length >= PAGE_MAX_VERSIONS) {
@@ -344,9 +293,9 @@ export function savePage(repoRoot: string, input: {
   return { page, card: artifactCardForPage(page) };
 }
 
-export function readPageVersion(repoRoot: string, nameInput: string, versionInput?: number): PageWithHtmlV1 {
+export function readPageVersion(env: NodeJS.ProcessEnv, repoRoot: string, nameInput: string, versionInput?: number): PageWithHtmlV1 {
   const name = parsePageName(nameInput);
-  const store = resolveStoreRootReadOnly(repoRoot);
+  const store = resolveStoreReadOnly(env, repoRoot);
   if (store === null) throw new PageError('page_not_found', `page ${name} does not exist`);
   const directory = pageDirectoryReadOnly(store, name);
   if (directory === null) throw new PageError('page_not_found', `page ${name} does not exist`);
@@ -367,10 +316,10 @@ export function readPageVersion(repoRoot: string, nameInput: string, versionInpu
   return stored;
 }
 
-export function listPages(repoRoot: string): readonly PageSummaryV1[] {
-  const store = resolveStoreRootReadOnly(repoRoot);
+export function listPages(env: NodeJS.ProcessEnv, repoRoot: string): readonly PageSummaryV1[] {
+  const store = resolveStoreReadOnly(env, repoRoot);
   if (store === null) return [];
-  const names = readdirSync(store.artifacts)
+  const names = readdirSync(store)
     .filter(entry => !entry.startsWith('.'))
     .sort();
   const pages: PageSummaryV1[] = [];
@@ -642,9 +591,9 @@ function openPagePullRequest(
     `Pushed ${branch} at ${commit} to ${repository}. Check for a pull request from ${branch} into ${baseBranch} before opening one manually.`);
 }
 
-export function publishPage(repoRoot: string, input: PublishPageInputV1): PublishedPageV1 {
+export function publishPage(env: NodeJS.ProcessEnv, repoRoot: string, input: PublishPageInputV1): PublishedPageV1 {
   const name = parsePageName(input.name);
-  const stored = readPageVersion(repoRoot, name, input.version);
+  const stored = readPageVersion(env, repoRoot, name, input.version);
   const base = resolvePublishBase(repoRoot, input.base);
   const targetPath = pagePublishedPath(name);
   const branch = input.branch ?? `artifacts/${name}-v${stored.page.version}`;

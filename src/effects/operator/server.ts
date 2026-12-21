@@ -303,7 +303,7 @@ export async function startOperatorServer(
     const match = readRepoHarnessRegistrySnapshot({ env: options.env }).repos.find(entry => entry.id === repositoryId);
     return match ? match.path : null;
   };
-  const readPages = createPageRead(resolveRegisteredRepoPath);
+  const readPages = createPageRead(options.env ?? process.env, resolveRegisteredRepoPath);
   const questions = createOperatorQuestions({ env: options.env, child_env: boardEnvironment });
   let architectureSteward: ArchitectureStewardHost | null = null;
   const architectureStewardHost = (): ArchitectureStewardHost => {

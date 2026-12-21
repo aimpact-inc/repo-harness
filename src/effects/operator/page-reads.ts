@@ -22,7 +22,7 @@ function pageRefusal(error: unknown): { readonly status: number; readonly code: 
   return { status: 503, code: 'page_store_unavailable', message: 'The page store could not be read.' };
 }
 
-export function createPageRead(resolveRepositoryPath: (repositoryId: string) => string | null) {
+export function createPageRead(env: NodeJS.ProcessEnv, resolveRepositoryPath: (repositoryId: string) => string | null) {
   const refuse = (request: IncomingMessage, response: ServerResponse, headOnly: boolean, status: number, code: string, message: string): void => {
     sendRefusal(request, response, status, errorBody(code, message, 'Retry the read.'), headOnly);
   };
@@ -41,7 +41,7 @@ export function createPageRead(resolveRepositoryPath: (repositoryId: string) => 
     }
     try {
       if (listRoute !== null) {
-        const entries = listPages(repoPath).map(page => ({
+        const entries = listPages(env, repoPath).map(page => ({
           name: page.name,
           versions: page.versions,
           card: artifactCardForPage(page.latest),
@@ -57,7 +57,7 @@ export function createPageRead(resolveRepositoryPath: (repositoryId: string) => 
       }
       const name = versionRoute![2]!;
       const version = Number(versionRoute![3]!);
-      const stored = readPageVersion(repoPath, name, version);
+      const stored = readPageVersion(env, repoPath, name, version);
       const body = decodeOperatorPageVersion({
         protocol: OPERATOR_PAGES_PROTOCOL,
         kind: OPERATOR_PAGE_VERSION_KIND,

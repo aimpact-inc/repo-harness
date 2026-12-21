@@ -2,12 +2,7 @@ import { Command, InvalidArgumentError } from 'commander';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { extname, resolve } from 'node:path';
 import { declareCommandEnvironment } from '../installer/command-environment';
-import type {
-  PageSummaryV1,
-  PageWithHtmlV1,
-  PublishedPageV1,
-  PublishPageInputV1,
-} from '../../effects/operator/pages';
+import type { PageSummaryV1, PublishedPageV1 } from '../../effects/operator/pages';
 
 type PageEffectsModule = typeof import('../../effects/operator/pages');
 type CorePagesModule = typeof import('../../core/operator/pages');
@@ -16,13 +11,10 @@ type GitRunnerModule = typeof import('../../effects/git/runner');
 
 export interface PageCommandDeps {
   readonly cwd?: string;
+  readonly env?: NodeJS.ProcessEnv;
   readonly stdout?: (line: string) => void;
   readonly stderr?: (line: string) => void;
   readonly readFile?: (path: string) => string;
-  readonly save?: PageEffectsModule['savePage'];
-  readonly list?: (repoRoot: string) => readonly PageSummaryV1[];
-  readonly read?: (repoRoot: string, name: string, version?: number) => PageWithHtmlV1;
-  readonly publish?: (repoRoot: string, input: PublishPageInputV1) => PublishedPageV1;
 }
 
 interface SaveOptions {
@@ -136,6 +128,7 @@ function renderPublish(result: PublishedPageV1): string {
 
 export function buildPageCommand(deps: PageCommandDeps = {}): Command {
   const cwd = deps.cwd ?? process.cwd();
+  const env = deps.env ?? process.env;
   const stdout = deps.stdout ?? ((line: string) => console.log(line));
   const writeHtml = deps.stdout ?? ((html: string) => process.stdout.write(html));
   const stderr = deps.stderr ?? ((line: string) => console.error(line));
@@ -148,7 +141,7 @@ export function buildPageCommand(deps: PageCommandDeps = {}): Command {
       action(runtime, resolveRepoRoot(cwd, runtime.git.gitToplevel));
     } catch (error) {
       if (error instanceof runtime.core.PageError) stderr(`rh page ${subcommand}: ${error.code}: ${error.message}`);
-      else if (subcommand === 'save') stderr('rh page save: page_store_invalid: cannot save the page in the primary checkout');
+      else if (subcommand === 'save') stderr('rh page save: page_store_invalid: cannot save the page');
       else throw error;
       process.exitCode = 1;
     }
@@ -156,16 +149,15 @@ export function buildPageCommand(deps: PageCommandDeps = {}): Command {
 
   page
     .command('save')
-    .description('Store one new page version in .repo-harness/artifacts/ in the primary checkout')
+    .description('Store one new page version in ~/.repo-harness/repos/<key>/artifacts/')
     .argument('<name>', 'page name (one safe path segment)')
     .option('--file <path>', 'HTML file to store, or - for stdin', '-')
     .option('--claude-artifact-result', 'Read native Claude stream-json on stdin and save the final Artifact metadata with --file <local.html>')
     .option('--title <title>', 'page title (defaults to the page name)')
     .option('--json', 'Print the page version and ArtifactCard as JSON')
     .action((name: string, options: SaveOptions) => run('save', (runtime, repoRoot) => {
-      const save = deps.save ?? runtime.pageEffects.savePage;
       const input = readPageInput(options, cwd, deps.readFile, runtime.core);
-      const result = save(repoRoot, { name, ...input, ...(options.title === undefined ? {} : { title: options.title }) });
+      const result = runtime.pageEffects.savePage(env, repoRoot, { name, ...input, ...(options.title === undefined ? {} : { title: options.title }) });
       if (options.json === true) writeJson(stdout, { page: result.page, card: result.card });
       else stdout(runtime.cards.renderCardText(result.card));
     }));
@@ -175,8 +167,7 @@ export function buildPageCommand(deps: PageCommandDeps = {}): Command {
     .description('List stored pages and their versions')
     .option('--json', 'Print pages and versions as JSON')
     .action((options: ListOptions) => run('list', (runtime, repoRoot) => {
-      const list = deps.list ?? runtime.pageEffects.listPages;
-      const pages = list(repoRoot);
+      const pages = runtime.pageEffects.listPages(env, repoRoot);
       if (options.json === true) writeJson(stdout, { pages });
       else stdout(renderPageList(pages, runtime.core.artifactCardForPage, runtime.cards.renderCardText));
     }));
@@ -188,8 +179,7 @@ export function buildPageCommand(deps: PageCommandDeps = {}): Command {
     .option('--version <number>', 'page version (defaults to the latest)', parseVersion)
     .option('--json', 'Print the page version and ArtifactCard as JSON')
     .action((name: string, options: { version?: number; json?: boolean }) => run('show', (runtime, repoRoot) => {
-      const read = deps.read ?? runtime.pageEffects.readPageVersion;
-      const stored = read(repoRoot, name, options.version);
+      const stored = runtime.pageEffects.readPageVersion(env, repoRoot, name, options.version);
       if (options.json === true) writeJson(stdout, { page: stored.page, card: stored.card });
       else writeHtml(stored.html);
     }));
@@ -204,8 +194,7 @@ export function buildPageCommand(deps: PageCommandDeps = {}): Command {
     .option('--owner <node-id>', 'architecture node that owns docs/artifacts/**')
     .option('--json', 'Print the published commit and pull request URL as JSON')
     .action((name: string, options: PublishOptions) => run('publish', (runtime, repoRoot) => {
-      const publish = deps.publish ?? runtime.pageEffects.publishPage;
-      const result = publish(repoRoot, {
+      const result = runtime.pageEffects.publishPage(env, repoRoot, {
         name,
         ...(options.version === undefined ? {} : { version: options.version }),
         ...(options.branch === undefined ? {} : { branch: options.branch }),

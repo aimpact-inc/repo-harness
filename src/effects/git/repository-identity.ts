@@ -19,7 +19,7 @@
  * | task-agent session key | sha256(JSON[repository id, task, role]) | `taskSessionKey` |
  * | task-workspace key | sha256(JSON[repository id, worktree id]) | `taskWorkspaceKey` |
  * | gates directory | sha256(worktree id), 64 hex | `gatesDirectoryName` |
- * | host-config repository ledger directory | sha256(repository id), 64 hex | `hostConfigRepositoryKey` |
+ * | host-config repository ledger directory and `repos/<key>` | sha256(repository id), 64 hex | `hostConfigRepositoryKey` |
  * | registry repo id | `repo_` + sha256(canonical registered root), 16 hex | `repoHarnessRepoIdFor` in `repo-registry.ts` |
  *
  * Gates are worktree-scoped on purpose: an acceptance receipt binds the source
