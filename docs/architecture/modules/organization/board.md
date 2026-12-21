@@ -174,15 +174,10 @@ tmpfs. macOS denies reading the mailbox directory and grants no file-write rule
 on the socket. The mailbox key and SQLite files stay denied to the seat.
 Execution-slot leases gate closeout, reap, capacity and seat reset. A stale
 lease from an earlier session or assignment keeps its terminal busy until
-release. A failed lease read yields `unknown` and keeps the seat. Only worker reports
-switch to the mailbox. Program control to a verified advisor and
-host-specific reset interaction continue until the resident advisor is removed.
-Neither falls back to a worker report. Supervisor notices for orchestrator and
-worker assignments stay in process. A notice to a verified advisor uses the
-existing advisor control path. A trusted attention client outside seats uses
-the existing Supervisor key only for labelled watcher registration. The
-`rh doctor` warning for repeated advisor reset, busy and unknown-status skips
-continues until the resident advisor is removed.
+release. A failed lease read yields `unknown` and keeps the seat. Supervisor notices for
+orchestrator and worker assignments stay in process. A trusted attention client
+outside seats uses the existing Supervisor key only for labelled watcher
+registration.
 
 ### 3.1 Supervisor and BBS
 

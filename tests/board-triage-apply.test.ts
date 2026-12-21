@@ -10,7 +10,7 @@ import { decodePlanBlock } from '../src/core/board/plan-block';
 import { decodeTriageManifest, DEFAULT_MAX_PARALLEL_WRITERS, planTriageApply, TRIAGE_MANIFEST_SCHEMA_VERSION, TriageApplyValidationError } from '../src/core/board/attention-inbox/triage-apply';
 import { startAutopilot } from '../src/effects/board/seats-dispatch/autopilot-store';
 import { gitHubTriageApplyPorts, runTriageApply, type TriageApplyPorts } from '../src/effects/board/attention-inbox/triage-apply';
-import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../src/effects/terminal/herdr-board-ports';
+import { attentionHostPorts, boardHostPorts } from '../src/effects/terminal/herdr-board-ports';
 import { commitAll, initGitRepo, run, tmpWorkspace } from './helpers/repo-fixture';
 
 const COORDINATOR = 'https://github.com/aimpact-inc/repo-harness/issues/3343#issuecomment-1';
@@ -59,20 +59,8 @@ test('planTriageApply validates all three ADR-0006 §6 red lines and rejects inv
   });
   expect(plan.operations.map(op => op.kind)).toEqual(['set_labels', 'add_sub_issue', 'set_labels', 'add_sub_issue', 'set_labels', 'close_duplicate', 'post_plan']);
 
-  // Valid/invalid optional adopts on triage manifest renders Adopts: and enforces checkPlanAdopts against parent thread.
-  const advisorUrl = 'https://github.com/aimpact-inc/repo-harness/issues/3343#issuecomment-99';
-  expect(() => decodeTriageManifest(baseManifest({ adopts: 'not-a-url' }))).toThrow('adopts must be a GitHub comment URL');
-  const adoptedPlan = planTriageApply(baseManifest({ adopts: advisorUrl }), {
-    thread: {
-      truncated: false,
-      comments: [{ url: advisorUrl, created_at: '2026-11-20T00:00:00Z', author_association: 'OWNER', body: 'repo-harness advisor-plan\nBaseline: main@2812605' }],
-    },
-  });
-  expect(adoptedPlan.post_fields.adopts).toBe(advisorUrl);
-  expect(adoptedPlan.rendered_plan).toContain(`Adopts: ${advisorUrl}`);
-  expect(() => planTriageApply(baseManifest({ adopts: advisorUrl }), {
-    thread: { truncated: false, comments: [] },
-  })).toThrow('not an advisor-plan comment URL of this thread');
+  // A manifest of an earlier release with `adopts` is refused, not ignored.
+  expect(() => decodeTriageManifest(baseManifest({ adopts: 'https://github.com/aimpact-inc/repo-harness/issues/3343#issuecomment-99' }))).toThrow('adopts');
 
   expect(() => decodeTriageManifest(baseManifest({
     issues: [
@@ -143,10 +131,6 @@ test('runTriageApply shares one operation list between --dry-run and apply, bind
   expect(calls).toEqual([]);
 
   expect(() => runTriageApply({ repo_root: process.cwd(), manifest: baseManifest(), dry_run: false, ports: ports(true), env: {} })).toThrow('supersedes');
-  expect(calls).toEqual(['comments:aimpact-inc/repo-harness']);
-  calls.length = 0;
-
-  expect(() => runTriageApply({ repo_root: process.cwd(), manifest: baseManifest({ supersedes: PLAN_URL, adopts: 'https://github.com/aimpact-inc/repo-harness/issues/3343#issuecomment-77' }), dry_run: false, ports: ports(true), env: {} })).toThrow('not an advisor-plan comment URL');
   expect(calls).toEqual(['comments:aimpact-inc/repo-harness']);
   calls.length = 0;
 
@@ -230,7 +214,7 @@ test('CLI rh board triage-apply --manifest --dry-run --json validates red lines 
     stdout.length = 0;
     stderr.length = 0;
     const program = new Command().name('rh');
-    program.addCommand(buildBoardCommand(boardHostPorts(), attentionHostPorts(), advisorTimerHostPorts(), undefined, () => ports));
+    program.addCommand(buildBoardCommand(boardHostPorts(), attentionHostPorts(), undefined, () => ports));
     const out = spyOn(process.stdout, 'write').mockImplementation((chunk: unknown) => { stdout.push(String(chunk)); return true; });
     const err = spyOn(process.stderr, 'write').mockImplementation((chunk: unknown) => { stderr.push(String(chunk)); return true; });
     const prev = process.exitCode;
@@ -286,7 +270,7 @@ test('triage-apply validates refactor_ids format, blocks cross-unit refactor_ids
       merge_order: [101],
     }),
     dry_run: false,
-    env: { REPO_HARNESS_SEAT: 'advisor', HC_TERMINAL_ID: 't1ad' },
+    env: { REPO_HARNESS_SEAT: 'orchestrator', HC_TERMINAL_ID: 't1ad' },
     ports: {
       comments: () => ({ truncated: false, comments: [] }),
       read_issue_metadata: (_repo, nums) => new Map(nums.map((n) => [n, { id: n, labels: [] }])),
@@ -304,7 +288,7 @@ test('triage-apply validates refactor_ids format, blocks cross-unit refactor_ids
   });
   expect(boundCalls).toHaveLength(1);
   expect(boundCalls[0]).toContain(`aimpact-inc/repo-harness#101:repo-harness refactor binding\nRefactor IDs: ${recA}, ${recB}`);
-  expect(boundCalls[0]).toContain('Seat: advisor t1ad');
+  expect(boundCalls[0]).toContain('Seat: orchestrator t1ad');
 });
 
 test.each(['open', 'closed'] as const)('duplicate triage reads the issue and writes only when open (%s)', (state) => {

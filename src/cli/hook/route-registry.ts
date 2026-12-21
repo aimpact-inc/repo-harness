@@ -146,7 +146,7 @@ export const ROUTES: readonly Route[] = Object.freeze([
     handler: 'antigravity-seat-tools',
     failClosed: true as const,
     responsibility:
-      'Enforce Antigravity native seat tool scope when `REPO_HARNESS_SEAT` is set: permit only research `invoke_subagent` with unset or `inherit` workspace on advisor, orchestrator, and non-light worker seats, and deny all other matched delegation and `schedule` tools.',
+      'Enforce Antigravity native seat tool scope when `REPO_HARNESS_SEAT` is set: permit only research `invoke_subagent` with unset or `inherit` workspace on orchestrator and non-light worker seats, and deny all other matched delegation and `schedule` tools.',
   }),
   Object.freeze({
     event: 'UserPromptSubmit' as const,

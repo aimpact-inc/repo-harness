@@ -2,6 +2,7 @@ import { NOTIFY_CHANNELS, type NotifyChannel } from '../../decision/notify-relay
 import { isRecord } from '../../evidence/is-record';
 import { sha256Hex } from '../../evidence/sha256';
 import type { BoardFindingV1 } from '../attention';
+import type { OwnerNoticeV1 } from './attention-delivery';
 import { isAutopilotParkCategory, type AutopilotParkCategory } from '../autopilot';
 import type { BoardItemV1, BoardV1 } from '../board-contract';
 import { pathHighHits } from '../acceptance-gate/hazards';
@@ -133,6 +134,8 @@ export type HumanChannelNotifyInputV1 =
       readonly priority: 'P0' | 'P1' | 'P2' | 'P3';
       readonly is_new: boolean;
       readonly touches_i1_or_i2?: boolean;
+      /** The finding needs the owner because the orchestrator cannot or does not handle it. */
+      readonly owner_notice?: boolean;
     }
   | {
       readonly kind: typeof MERGE_OUTCOME_UNKNOWN_EVENT_KIND;
@@ -1069,7 +1072,7 @@ export function formatOwnerInboxDigest(inbox: OwnerInboxV1): string | null {
     `   Deadline: ${item.deadline ?? 'none'}`,
     `   URL: ${item.url}`,
   ].join('\n'));
-  const footer = 'Reply in one message in the orchestrator or advisor pane. A GitHub comment or notify reply never starts an action.';
+  const footer = 'Reply in one message in the orchestrator pane. A GitHub comment or notify reply never starts an action.';
   return [header, ...entries, footer].join('\n');
 }
 
@@ -1083,6 +1086,7 @@ export function formatOwnerInboxText(inbox: OwnerInboxV1): string {
  * Allows immediate push ONLY for:
  * - new P0 attention findings (`attention.finding`)
  * - new P1 attention findings on I1/I2 (`attention.finding`)
+ * - owner notices for a stuck orchestrator (`attention.finding` with the owner route)
  * - `merge.outcome_unknown`
  * - `agent.blocked` tied to owner parks or I1/I2 blocks (never routine worker permission prompts)
  * - non-empty `owner.digest` deliveries
@@ -1093,7 +1097,7 @@ export function shouldNotifyHumanChannel(input: HumanChannelNotifyInputV1): bool
       return true;
     case ATTENTION_FINDING_EVENT_KIND:
       if (!input.is_new) return false;
-      if (input.priority === 'P0') return true;
+      if (input.priority === 'P0' || input.owner_notice === true) return true;
       return input.priority === 'P1' && input.touches_i1_or_i2 === true;
     case 'agent.blocked': {
       if (input.touches_i1_or_i2 === true) return true;
@@ -1210,6 +1214,14 @@ export function buildAttentionFindingNotifyEvent(
     },
     text: `[rh-attention] ${finding.priority} ${finding.rule} (${board.repository} #${board.parent.number}): ${finding.message}`,
   };
+}
+
+/** Build the `attention.finding` event of one owner notice. The first finding fills the structured fields. */
+export function buildOwnerAttentionNotifyEvent(board: BoardV1, notice: OwnerNoticeV1): ReturnType<typeof buildAttentionFindingNotifyEvent> {
+  const [finding] = notice.findings;
+  if (finding === undefined) throw new OwnerInboxError('owner_inbox_invalid_option', 'an owner notice needs a finding');
+  const event = buildAttentionFindingNotifyEvent(board, finding, notice.findings.some(entry => findingTouchesI1OrI2(board, entry)));
+  return { ...event, data: { ...event.data, route: 'owner', message: notice.text }, text: notice.text };
 }
 
 /** Build the dotted `merge.outcome_unknown` notify event payload when publication merge exits 5. */

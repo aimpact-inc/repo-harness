@@ -1,6 +1,5 @@
 import { signal, Storage } from "nsh";
 import { addTranslations, setLocale as setNativeLocale } from "nsh/i18n";
-import * as runtime from "./runtime";
 import * as task from "./task";
 import * as shell from "./shell";
 import * as board from "./board";
@@ -26,7 +25,6 @@ export const DEFAULT_OPERATOR_LOCALE: OperatorLocale = "en";
 export const OPERATOR_LOCALE_STORAGE_KEY = "repo-harness:operator-locale";
 
 const en = {
-  ...runtime.en,
   ...task.en,
   ...shell.en,
   ...board.en,
@@ -52,7 +50,6 @@ export type OperatorMessageParams = Readonly<Record<string, string | number>>;
 export type OperatorTranslate = (key: OperatorMessageKey, params?: OperatorMessageParams) => string;
 
 const zh: Readonly<Record<OperatorMessageKey, string>> = {
-  ...runtime.zh,
   ...task.zh,
   ...shell.zh,
   ...board.zh,

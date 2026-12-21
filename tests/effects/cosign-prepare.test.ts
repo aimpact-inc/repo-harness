@@ -20,7 +20,7 @@ const code = (value: string) => expect.objectContaining({ code: value });
 const seatArgv = ['claude', '--model', 'opus'];
 const DECISION = 'Include the private follow-up file.';
 const EVIDENCE = 'Both focused tests passed.';
-const citedEvidence = (proof: string) => `Joint decision (orchestrator + advisor): Include the requested scope.\n${proof}`;
+const citedEvidence = (proof: string) => `Joint decision (orchestrator + gatekeeper): Include the requested scope.\n${proof}`;
 
 function resolve(head_sha: string, evidence = EVIDENCE) {
   const live = (id: number, body: string) => ({

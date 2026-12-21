@@ -34,7 +34,7 @@ const comment = (id: number, body: string) => ({
 const proposal = comment(1, serializeCosignProposal({
   head_sha, kind: 'scope_growth', decision: 'Include closeout.', scope: [scope], evidence: [url(2)],
 }));
-const proof = comment(2, 'Joint decision (orchestrator + advisor)\nCloseout shares the changed lock path, and its checks passed.');
+const proof = comment(2, 'Joint decision (orchestrator + gatekeeper)\nCloseout shares the changed lock path, and its checks passed.');
 const live = resolveCosignProposal({
   repository: 'o/r', repository_id, pr, head_sha, decision_url: url(1), writer: () => true,
   page: { truncated: false, comments: decodeIssueComments([proposal, proof], 'test') },
@@ -83,7 +83,7 @@ function fixture(pi = false) {
     env, repo_root: worktreePath, parent, pr, dry_run: false, readScopeCosign,
     host: {
       seatTerminals: () => ({ status: 'observed', terminals: [] }),
-      hcVersion: unused, closeoutTerminals: unused, advisorSend: unused, seatRead: unused, childProcessCounts: unused, closeTerminal: unused,
+      hcVersion: unused, closeoutTerminals: unused, seatRead: unused, childProcessCounts: unused, closeTerminal: unused,
     },
     gh_runner: args => {
       const endpoint = args[3]!;
@@ -163,7 +163,7 @@ test('a verified scope receipt survives ordinary seat fallback with one full RES
   pull.files.push(scope);
   const plan = async () => (await run({ dry_run: true })).decisions[0];
   const refusal = { action: 'skip', reason: 'scope_growth' };
-  thread.push(comment(3, 'Joint decision (orchestrator + advisor)'));
+  thread.push(comment(3, 'Joint decision (orchestrator + gatekeeper)'));
   expect(await plan()).toMatchObject(refusal);
   thread.push(proposal, ...Array.from({ length: 18 }, (_, i) => comment(i + 4, 'Discussion.')), proof);
   const { launch, record } = standaloneCosign(env, worktreePath);
@@ -183,7 +183,7 @@ test('a verified scope receipt survives ordinary seat fallback with one full RES
   const otherParent = { ...board, parent: { ...board.parent, number: parent + 1 } };
   expect((await run({ parent: parent + 1 }, otherParent)).decisions[0]).toMatchObject(refusal);
   expect((await run({ ports: { ...input.ports, worktree: () => ({ refusal: 'head moved' }) } })).decisions[0]).toMatchObject(refusal);
-  thread[thread.length - 1] = comment(2, 'Joint decision (orchestrator + advisor)\nCloseout is in scope for another reason.');
+  thread[thread.length - 1] = comment(2, 'Joint decision (orchestrator + gatekeeper)\nCloseout is in scope for another reason.');
   expect(await plan()).toMatchObject(refusal);
   expect(evidence).toHaveBeenCalledTimes(1);
   thread[thread.length - 1] = proof;

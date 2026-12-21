@@ -9,7 +9,6 @@ import {
 } from "./api/location";
 import { writeFailureFromResult } from "./api/write-result";
 import type { BoardAttentionV1 } from "@rh/core/board/attention";
-import type { DevActivityItem, DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
 import { BOARD_PROTOCOL, type BoardV1 } from "@rh/core/board/board-contract";
 import type { BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
 import {
@@ -42,9 +41,6 @@ import {
   partitionIntentDocs,
   resolveActiveDocsPath,
 } from "./features/docs/docs-api";
-import { progressLine, stageCounts, todayCounts } from "./features/home/HomePage";
-import { HOME_BOARD } from "./test-entries/home-board.fixture";
-import { remoteLine } from "./shell/RepositorySwitcher";
 import { initProjectCommand, STACK_PLANS, structureOnly } from "./shell/NewProjectDialog";
 import planMap from "@rh/assets/plan-map.json";
 import { orderChecks, skillCell } from "./features/setup/setup-api";
@@ -354,7 +350,6 @@ describe("NSH desktop shell rendering", () => {
     // The window's minimum size (nsh.json `window.minSize`): the narrowest title bar the console has.
     const app = await open("./test-entries/ReadyShell.tsx", { width: 920, height: 620 });
     expect(app.shows("id:console-shell")).toBe(true);
-    expect(app.shows("id:header-runtime")).toBe(true);
     expect(app.shows("id:nav-item-system")).toBe(false);
     expect(app.shows("id:nav-item-tests")).toBe(false);
     expect(app.texts()).toContain("Progress");
@@ -366,8 +361,8 @@ describe("NSH desktop shell rendering", () => {
     expect(app.texts()).toContain("Docs");
 
     expect(app.shows("id:nav-item-repositories")).toBe(false);
-    expect(app.shows("id:header-repo-switcher")).toBe(true);
-    expect(app.shows("id:nav-repo-selector")).toBe(false);
+    expect(app.shows("id:header-repo-switcher")).toBe(false);
+    expect(app.shows("id:rail-repositories")).toBe(true);
     for (const page of ["home", "chat", "board", "architecture", "docs", "environment"]) {
       expect(app.shows(`id:nav-item-${page}`)).toBe(true);
     }
@@ -394,311 +389,25 @@ describe("NSH desktop shell rendering", () => {
     expect(app.shows("id:environment-chat-input")).toBe(true);
     await app.press("id:environment-chat-open");
     expect(app.shows("id:environment-chat-input")).toBe(false);
-    // The title bar keeps the breadcrumb in order: the repository switch, then the page name, left of the runtime
-    // status. The frames go into the message, so that a failure shows where each part of the title bar went.
+    // The title bar keeps the page name left of the refresh button. The frames go into the message, so that a failure
+    // shows where each part of the title bar went.
     const frames = {
       shell: app.layout("id:console-shell"),
-      switcher: app.layout("id:header-repo-switcher"),
       title: app.layout("id:header-workspace-title"),
-      runtime: app.layout("id:header-runtime"),
+      refresh: app.layout("id:header-refresh"),
     };
     type Frame = { x: number; width: number } | null;
-    const switcher = frames.switcher as Frame;
     const title = frames.title as Frame;
-    const runtime = frames.runtime as Frame;
+    const refresh = frames.refresh as Frame;
     const breadcrumbInOrder =
-      switcher !== null &&
-      title !== null &&
-      runtime !== null &&
-      title.width > 0 &&
-      title.x >= switcher.x + switcher.width &&
-      title.x + title.width <= runtime.x;
+      title !== null && refresh !== null && title.width > 0 && title.x + title.width <= refresh.x;
     expect({ breadcrumbInOrder, frames }).toEqual({ breadcrumbInOrder: true, frames });
     expect(app.shows("id:header-workspace-title")).toBe(true);
     expect(app.texts()).toContain("环境");
   });
 });
 
-describe("Batch 3A workspaces headless UI", () => {
-  test("HomePage reactively transitions from error empty state to ready KPIs", async () => {
-    const app = await open("./test-entries/Batch3AEntry.tsx");
-    await app.press("id:switch-home");
-    expect(app.shows("id:home-page")).toBe(true);
-    expect(app.texts()).toContain("The operator service is not running");
-
-    await app.press("id:toggle-home-state");
-    expect(app.texts()).toContain("PR #101 is ready to merge");
-    expect(app.texts()).toContain("Building worktree UI");
-  });
-
-  test("HomePage summarizes the environment, today's architecture changes and progress", async () => {
-    const app = await open("./test-entries/Batch3AEntry.tsx");
-    await app.press("id:switch-home-live");
-    await app.waitFor("id:home-read-architecture_map");
-    expect(app.shows("id:home-summary")).toBe(true);
-    for (const row of ["environment", "architecture", "progress"]) {
-      expect(app.shows(`id:home-summary-${row}`)).toBe(true);
-      expect(app.shows(`id:home-summary-${row}-open`)).toBe(true);
-    }
-    expect(app.texts()).toContain(translate("en", "setup.agents.attention", { count: 2 }));
-    expect(app.texts()).toContain(translate("en", "home.summary.architecture.changed", { commits: 2, modules: 1 }));
-    expect(app.texts()).toContain("Fix Operator Protocol 4 write token");
-    expect(app.texts()).toContain(translate("en", "nav.environment"));
-    expect(app.texts()).toContain(translate("en", "nav.architecture"));
-    expect(app.texts()).toContain("PR #101 is ready to merge");
-    expect(app.texts()).toContain("Building worktree UI");
-    expect(app.texts()).not.toContain("CI repair");
-    expect(app.texts()).not.toContain("Open issues: 0");
-    expect(app.texts()).not.toContain(translate("en", "environment.reclaimableSpace"));
-    expect(app.texts()).not.toContain("Open Pull Requests");
-  });
-
-  test("HomePage keeps the stage counts and the Today card with merged and failed rows at the bottom", async () => {
-    const app = await open("./test-entries/Batch3AEntry.tsx");
-    await app.press("id:switch-home-live");
-    await app.waitFor("id:home-read-architecture_map");
-    expect(app.shows("id:home-stages")).toBe(true);
-    expect(app.texts()).toContain(translate("en", "board.columns"));
-    for (const column of ["planned", "building", "verifying", "ready_to_merge", "shipped"] as const) {
-      expect(app.shows(`id:home-stage-${column}`)).toBe(true);
-      expect(app.texts()).toContain(translate("en", `column.${column}`));
-    }
-    expect(app.shows("id:home-today")).toBe(true);
-    expect(app.shows("id:home-today-merged")).toBe(true);
-    expect(app.shows("id:home-today-failed")).toBe(true);
-    expect(app.texts()).toContain(translate("en", "home.today"));
-    expect(app.texts()).toContain(translate("en", "home.today.mergedCount", { count: 1 }));
-    expect(app.texts()).toContain(translate("en", "home.today.failedCount", { count: 1 }));
-    expect(app.texts()).not.toContain(translate("en", "home.today.unavailable"));
-    expect(app.texts()).not.toContain("CI repair");
-    expect(app.texts()).not.toContain(translate("en", "environment.reclaimableSpace"));
-  });
-
-  test("HomePage reads only the architecture map and BBS, never worktree or CI repair data", async () => {
-    const app = await open("./test-entries/Batch3AEntry.tsx");
-    await app.press("id:switch-home-live");
-    await app.waitFor("id:home-read-architecture_map");
-    const reads = app.texts().filter((text) => text.startsWith("read ")).sort();
-    expect(reads).toEqual([
-      `read architecture_map:${REPO_ID}`,
-      "read bbs",
-    ]);
-    for (const read of reads) {
-      expect(read).not.toContain("tests");
-      expect(read).not.toContain("worktree");
-      expect(read).not.toContain("repair");
-    }
-  });
-
-  test("HomePage attributes waits and merged PRs in Chinese and opens only the registered Progress route", async () => {
-    const app = await open("./test-entries/Batch3AEntry.tsx", {
-      platform: "macos", width: 664, height: 900, fontScale: 1.15, colorScheme: "dark", reducedMotion: true,
-    });
-    await app.press("id:switch-home-live");
-    await app.waitFor("id:home-bbs");
-    await app.press("id:preview-zh");
-    const text = app.texts().join("\n");
-    const summary = "2 个仓库 · 已知待办 2 项";
-    expect(text).toContain(summary);
-    expect(app.layout(`text:${summary}`)!.height).toBeLessThan(2 * app.spanStyle(`text:${summary}`).fontSize);
-    expect(text).toContain(`PR #125 · ${translate("zh", "board.parent", { number: 120 })} · 部署请求`);
-    expect(text).toContain(translate("zh", "home.bbs.pane"));
-    expect(text).toContain(translate("zh", "home.bbs.questions"));
-    expect(text).toContain("repo-harness-page · PR #217");
-    expect(text).toContain("2027-01-01 08:30:00 UTC");
-    expect(text).toContain("未读消息 未知 · 待你处理 未知");
-    expect(text).toContain(translate("zh", "home.bbs.stale"));
-    expect(text).not.toContain("#board/");
-    const first = app.layout(`id:bbs-repository-${REPO_ID}`)!;
-    const second = app.layout("id:bbs-repository-repo_fedcba9876543210")!;
-    expect(second.y).toBeGreaterThan(first.y);
-    expect(second.x + second.width).toBeLessThanOrEqual(664);
-    expect(app.shows("id:bbs-open-42")).toBe(false);
-    expect(app.shows("role:button[查看 repo-harness-page 的进度]")).toBe(true);
-    const questions = "role:button[在「进度」中查看 repo-harness-page 的问题]";
-    expect(app.shows(`id:bbs-waits >> ${questions}`)).toBe(true);
-    expect(app.count("id:bbs-waits >> role:button")).toBe(1);
-    expect(app.count("id:bbs-waits >> role:link")).toBe(0);
-    expect(app.layout(questions)?.clipped).toBe(false);
-    expect(app.layout(questions)!.height).toBeGreaterThanOrEqual(32);
-    await app.keyboard.press("tab");
-    expect(app.viewStyle(questions)?.boxShadow?.some(layer => !layer.inset && layer.spread > 0)).toBe(true);
-    await app.keyboard.press("enter");
-    await app.waitFor("text:#board/office/repo_fedcba9876543210");
-    const target = `id:bbs-open-${REPO_ID}`;
-    const resting = app.viewStyle(target)!;
-    await app.hover(target);
-    expect(app.viewStyle(target)?.backgroundColor).not.toBe(resting.backgroundColor);
-    await app.keyboard.press("tab");
-    expect(app.viewStyle(target)?.boxShadow?.some(layer => !layer.inset && layer.spread > 0)).toBe(true);
-    await app.keyboard.press("enter");
-    await app.waitFor(`text:#board/office/${REPO_ID}`);
-    await app.keyboard.press("tab");
-    await app.keyboard.press("enter");
-    await app.waitFor("text:#board/office/repo_fedcba9876543210");
-  });
-
-  test("HomePage posts only the private empty read, drops revoked data and ignores a late earlier success", async () => {
-    const calls: string[][] = [];
-    const success = { status: 200, body: JSON.stringify(HOME_BOARD) };
-    const app = await open("./test-entries/Batch3AEntry.tsx", {
-      width: 1120, height: 900, colorScheme: "light",
-      modules: { "repo-harness-native": {
-        "OperatorHost.postWrite": (path: string, body: string) => {
-          calls.push([path, body]);
-          if (calls.length <= 2) return success;
-          return { status: 403, body: JSON.stringify({ error: { message: "private failure detail" } }) };
-        },
-      } },
-    });
-    await app.press("id:switch-home-bridge");
-    await app.waitFor("id:home-bbs");
-    expect(app.shows("id:home-summary-environment")).toBe(true);
-    expect(app.texts()).toContain(translate("en", "board.unavailable.title"));
-    const questions = "role:button[View questions for repo-harness-page in Progress]";
-    await app.press(questions);
-    await app.waitFor("text:#board/office/repo_fedcba9876543210");
-    await app.press("id:delay-bbs");
-    await app.waitFor(`text:${translate("en", "home.bbs.loading")}`);
-    expect(app.shows("id:home-bbs")).toBe(false);
-    expect(app.shows(questions)).toBe(false);
-    await app.press("id:refresh-bbs");
-    await app.waitFor(`text:${translate("en", "home.bbs.denied")}`);
-    await app.press("id:release-bbs");
-    await app.press("id:toggle-setup-timeout");
-    await app.waitFor(`text:${translate("en", "setup.failed.title")}`);
-    expect(app.shows("id:home-bbs")).toBe(false);
-    expect(app.shows(questions)).toBe(false);
-    expect(app.texts()).toContain(translate("en", "home.bbs.denied"));
-    expect(app.texts().join("\n")).not.toContain("private failure detail");
-    expect(calls).toEqual(Array(3).fill(["/api/v1/home/bbs", "{}"]));
-  });
-
-  test("HomePage removes unregistered cards, waits, times and merges and clears the board on registry failure", async () => {
-    const question = HOME_BOARD.owner_waits[1]!;
-    const home: typeof HOME_BOARD = {
-      ...HOME_BOARD,
-      status: "2 repositories, 4 known owner waits",
-      repositories: [{ ...HOME_BOARD.repositories[0]!, owner_waits: 2 }, HOME_BOARD.repositories[1]!],
-      owner_waits: [
-        ...HOME_BOARD.owner_waits,
-        { ...question, repository_id: "42", target_number: 126, id: "c".repeat(64) },
-        { ...question, category: "release", target_number: 214, id: "d".repeat(64) },
-      ],
-    };
-    const app = await open("./test-entries/Batch3AEntry.tsx", {
-      width: 1120, height: 900,
-      modules: { "repo-harness-native": {
-        "OperatorHost.postWrite": () => ({ status: 200, body: JSON.stringify(home) }),
-      } },
-    });
-    await app.press("id:switch-home-bridge");
-    await app.waitFor(`id:bbs-open-${REPO_ID}`);
-    const removed = "role:button[View questions for repo-harness in Progress]";
-    const retained = "role:button[View questions for repo-harness-page in Progress]";
-    expect(app.shows(removed)).toBe(true);
-    await app.press("id:remove-repo");
-    await app.waitFor(`text:${translate("en", "home.bbs.changed")}`);
-    expect(app.shows(`id:bbs-open-${REPO_ID}`)).toBe(false);
-    expect(app.shows("id:bbs-open-repo_fedcba9876543210")).toBe(true);
-    expect(app.shows(removed)).toBe(false);
-    for (const hidden of ["PR #125", "Issue #126", "PR #123", "2027-01-01"]) expect(app.texts().join("\n")).not.toContain(hidden);
-    expect(app.texts()).toContain("Issue #214 · Release");
-    expect(app.texts()).toContain(translate("en", "home.bbs.pane"));
-    expect(app.count("id:bbs-waits >> role:button")).toBe(1);
-    expect(app.shows(retained)).toBe(true);
-    await app.press("id:registry-error");
-    await app.waitFor(`text:${translate("en", "board.reason.registry_unavailable")}`);
-    expect(app.shows("id:home-bbs")).toBe(false);
-    expect(app.shows(retained)).toBe(false);
-    expect(app.shows("id:home-summary-environment")).toBe(true);
-  });
-
-  test("HomePage pages through many repositories, distinguishes an empty projection and rejects a wrapped reply", async () => {
-    const cards = Array.from({ length: 7 }, (_, n) => ({
-      ...HOME_BOARD.repositories[0]!,
-      repository_id: String(80 + n), operator_repository_id: `repo_000000000000000${n}`,
-      owner_waits: 0, next_check_at: null,
-    }));
-    const empty = { status: "0 repositories, 0 owner waits", repositories: [], owner_waits: [], recent_merges: [], next_check_at: null };
-    const replies = [{ ...empty, status: "7 repositories, 0 owner waits", repositories: cards }, empty, { data: HOME_BOARD }];
-    const app = await open("./test-entries/Batch3AEntry.tsx", {
-      width: 1120, height: 1000, colorScheme: "light",
-      modules: { "repo-harness-native": {
-        "OperatorHost.postWrite": () => ({ status: 200, body: JSON.stringify(replies.shift()) }),
-      } },
-    });
-    await app.press("id:many-repos");
-    await app.press("id:switch-home-bridge");
-    await app.waitFor("id:bbs-open-repo_0000000000000000");
-    expect(app.shows("id:bbs-open-repo_0000000000000006")).toBe(false);
-    await app.press("role:button[Next page of Repository status]");
-    await app.press("id:bbs-open-repo_0000000000000006");
-    await app.waitFor("text:#board/office/repo_0000000000000006");
-    await app.press("id:refresh-bbs");
-    await app.waitFor(`text:${translate("en", "home.bbs.empty")}`);
-    expect(app.shows("id:bbs-open-repo_0000000000000006")).toBe(false);
-    await app.press("id:refresh-bbs");
-    await app.waitFor(`text:${translate("en", "home.bbs.unavailable")}`);
-    expect(app.shows("id:home-bbs")).toBe(false);
-  });
-
-  test("HomePage reads a pending architecture map again until the server has collected it", async () => {
-    // Wide enough that the third read probe stays inside the window.
-    const app = await open("./test-entries/Batch3AEntry.tsx", { width: 1440, height: 900 });
-    await app.press("id:toggle-map-pending");
-    await app.press("id:switch-home-live");
-    await app.waitFor("id:home-read-architecture_map_pending");
-    expect(app.texts()).toContain(translate("en", "architecture.map.unavailable.architecture_map_pending"));
-    // The second read comes after the pending retry delay, which can be longer than one wait.
-    for (let attempt = 0; attempt < 3 && !app.shows("id:home-read-architecture_map"); attempt += 1) {
-      await app.waitFor("id:home-read-architecture_map").catch(() => {});
-    }
-    expect(app.shows("id:home-read-architecture_map")).toBe(true);
-    expect(app.texts()).toContain(translate("en", "home.summary.architecture.changed", { commits: 2, modules: 1 }));
-    expect(app.texts()).not.toContain(translate("en", "architecture.map.unavailable.architecture_map_pending"));
-  });
-
-  test("HomePage marks only the environment line unavailable when the setup snapshot fails", async () => {
-    const app = await open("./test-entries/Batch3AEntry.tsx");
-    await app.press("id:switch-home-live");
-    await app.waitFor("id:home-read-architecture_map");
-    await app.press("id:toggle-setup-timeout");
-    expect(app.texts()).toContain(translate("en", "setup.failed.title"));
-    expect(app.texts()).toContain(
-      translate("en", "home.summary.reason", { reason: translate("en", "setup.reason.setup_check_timeout") }),
-    );
-    expect(app.texts()).not.toContain(translate("en", "setup.agents.clear"));
-    expect(app.texts()).not.toContain(translate("en", "setup.agents.attention", { count: 2 }));
-    expect(app.texts()).toContain(translate("en", "home.summary.architecture.changed", { commits: 2, modules: 1 }));
-    expect(app.texts()).toContain("Fix Operator Protocol 4 write token");
-  });
-
-  test("RepositorySwitcher lists each repository with its remote and source health, and switches the repository", async () => {
-    const app = await open("./test-entries/Batch3AEntry.tsx");
-
-    await app.press("id:switch-switcher");
-    expect(app.shows("id:header-repo-switcher")).toBe(true);
-    expect(app.texts()).toContain("repo-harness");
-    expect(app.texts()).toContain(REPO_ID);
-
-    await app.press("id:header-repo-switcher");
-    expect(app.shows(`id:repo-option-${REPO_ID}`)).toBe(true);
-    expect(app.shows("id:repo-option-repo_fedcba9876543210")).toBe(true);
-    expect(app.texts()).toContain("aimpact-inc/repo-harness");
-    expect(app.texts()).toContain("repo-harness-page");
-    expect(app.texts()).toContain(translate("en", "repositories.noRemote"));
-    expect(app.texts()).not.toContain(translate("en", "repositories.remote.notCollected"));
-    expect(app.texts()).toContain(translate("en", "repo.accessMode.read_only"));
-    expect(app.texts()).toContain(translate("en", "source.kind.github"));
-    expect(app.texts()).toContain(translate("en", "source.kind.git"));
-
-    await app.press("id:repo-option-repo_fedcba9876543210");
-    expect(app.texts()).toContain("repo_fedcba9876543210");
-    // The popover fades out (`popupEndingClass`), so its rows stay in the tree until the transition ends.
-    await app.waitFor("id:repo-option-repo_fedcba9876543210", { state: "gone" });
-  });
-
+describe("New project dialog", () => {
   test("New project lists the plans from plan-map and builds the init-project command", async () => {
     expect(STACK_PLANS.map((plan) => plan.code)).toEqual(Object.keys(planMap.plans));
     expect(initProjectCommand("my-app", "C")).toBe("rh run init-project my-app C");
@@ -708,10 +417,8 @@ describe("Batch 3A workspaces headless UI", () => {
       expect(structureOnly(plan.code)).toBe(planMap.plans[plan.code as keyof typeof planMap.plans].scaffold === "structure");
     }
 
-    const app = await open("./test-entries/Batch3AEntry.tsx");
-    await app.press("id:switch-switcher");
-    await app.press("id:header-repo-switcher");
-    await app.press("id:header-new-project");
+    const app = await open("./test-entries/NewProjectEntry.tsx");
+    await app.press("id:open-new-project");
     expect(app.shows("id:new-project-dialog")).toBe(true);
     expect(app.texts()).toContain(planMap.plans.F.name);
     expect(app.texts()).toContain("rh run init-project my-app C");
@@ -731,172 +438,6 @@ describe("Batch 3A workspaces headless UI", () => {
     expect(app.texts().some((text) => text.startsWith("rh run init-project"))).toBe(false);
   });
 
-  test("RepositorySwitcher tells a repository without a Dev Activity record from a repository with no GitHub remote", async () => {
-    const cases = [
-      { state: "loading", rows: ["repositories.remote.loading", "repositories.remote.loading"] },
-      { state: "failed", rows: ["repositories.remote.unavailable", "repositories.remote.unavailable"] },
-      { state: "partial", rows: [null, "repositories.remote.notCollected"] },
-    ] as const;
-    for (const { state, rows } of cases) {
-      const app = await open("./test-entries/Batch3AEntry.tsx");
-      await app.press("id:switch-switcher-cold");
-      await app.press(`id:switcher-cold-${state}`);
-      await app.press("id:header-repo-switcher");
-      expect(app.shows(`id:repo-option-${REPO_ID}`)).toBe(true);
-      expect(app.shows("id:repo-option-repo_fedcba9876543210")).toBe(true);
-      const texts = app.texts();
-      // The registry still lists both repositories and the access mode it records.
-      expect(texts).toContain("repo-harness-page");
-      expect(texts).toContain(translate("en", "repo.accessMode.read_only"));
-      expect(texts).not.toContain(translate("en", "repositories.noRemote"));
-      for (const key of rows) {
-        if (key !== null) expect(texts).toContain(translate("en", key));
-      }
-      expect(texts.filter((text) => text === translate("en", rows[1])).length).toBe(rows[0] === null ? 1 : 2);
-      if (state === "partial") expect(texts).toContain("aimpact-inc/repo-harness");
-      else expect(texts).not.toContain("aimpact-inc/repo-harness");
-    }
-  });
-
-  test("RuntimeBadges opens the runtime observation with the hc repair commands", async () => {
-    const app = await open("./test-entries/Batch3AEntry.tsx");
-
-    await app.press("id:switch-runtime");
-    expect(app.shows("id:header-runtime")).toBe(true);
-    expect(app.texts()).toContain(translate("en", "runtimeObservation.label"));
-
-    await app.press("id:header-runtime");
-    expect(app.texts()).toContain(translate("en", "runtimeObservation.unavailable"));
-    expect(app.texts()).toContain(translate("en", "runtimeObservation.unclaimed", { count: 2 }));
-    expect(app.texts()).toContain("hc update --version 0.9.1");
-    expect(app.texts()).toContain("hc server restart");
-  });
-});
-
-describe("Home pure helpers", () => {
-  const TODAY_NOW = Date.parse("2026-12-10T15:00:00");
-  const homeItem = (
-    id: string,
-    column: DevActivityItem["column"],
-    pr: { state: "open" | "merged" | "closed"; ci: "success" | "failure" | null; merged_at: string | null } | null,
-    hidden: DevActivityItem["hidden"] = null,
-  ): DevActivityItem => ({
-    id,
-    repository_id: REPO_ID,
-    title: id,
-    column,
-    column_since: null,
-    hidden,
-    branch: id,
-    worktrees: [],
-    pull_request:
-      pr === null
-        ? null
-        : {
-            number: 1,
-            title: id,
-            url: `https://github.com/aimpact-inc/repo-harness/pull/${id}`,
-            state: pr.state,
-            is_draft: false,
-            base_branch: "main",
-            merge_state: "UNKNOWN",
-            ci: pr.ci,
-            review: "none",
-            updated_at: "2026-12-10T08:00:00.000Z",
-            merged_at: pr.merged_at,
-            closed_at: pr.merged_at,
-            head_sha: null,
-            changed_files: null,
-          },
-  });
-  const homeSnapshot = (githubStatus: "ok" | "unavailable"): DevActivitySnapshotV2 => ({
-    projection_version: "repo-harness.dev-activity.v2",
-    collected_at: "2026-12-10T14:59:00.000Z",
-    status: "ready",
-    unreadable_registrations: 0,
-    repositories: [
-      {
-        repository_id: REPO_ID,
-        display_name: "repo-harness",
-        github: "aimpact-inc/repo-harness",
-        default_branch: "main",
-        sources: [
-          {
-            kind: "github",
-            status: githubStatus,
-            reason: githubStatus === "ok" ? null : "gh_failed",
-            observed_at: "2026-12-10T14:58:00.000Z",
-          },
-        ],
-      },
-    ],
-    items: [
-      homeItem("planned-a", "planned", null),
-      homeItem("building-a", "building", { state: "open", ci: "failure", merged_at: null }),
-      homeItem("closed-hidden", "building", { state: "closed", ci: "failure", merged_at: null }, "closed_unmerged"),
-      homeItem("verifying-a", "verifying", { state: "open", ci: "success", merged_at: null }),
-      homeItem("ready-a", "ready_to_merge", { state: "open", ci: "failure", merged_at: null }),
-      homeItem("shipped-today", "shipped", { state: "merged", ci: null, merged_at: "2026-12-10T09:00:00" }),
-      homeItem("shipped-today-2", "shipped", { state: "merged", ci: null, merged_at: "2026-12-10T00:00:00" }),
-      homeItem("shipped-yesterday", "shipped", { state: "merged", ci: null, merged_at: "2026-12-09T23:59:00" }),
-    ],
-    attention: [],
-  });
-
-  test("stageCounts counts the visible items of each stage in stage order", () => {
-    expect(stageCounts(homeSnapshot("ok"))).toEqual([
-      { column: "planned", count: 1 },
-      { column: "building", count: 1 },
-      { column: "verifying", count: 1 },
-      { column: "ready_to_merge", count: 1 },
-      { column: "shipped", count: 3 },
-    ]);
-  });
-
-  test("progressLine names work in progress that has no stage time, such as a branch with no PR", () => {
-    const branchOnly = { ...homeSnapshot("ok"), items: [homeItem("branch-a", "building", null), homeItem("shipped-today", "shipped", { state: "merged", ci: null, merged_at: "2026-12-10T09:00:00" })] };
-    const line = progressLine(branchOnly, TODAY_NOW);
-    expect(line.tone).toBe("info");
-    expect(line.value).toBe("branch-a");
-    expect(line.detail).toContain(translate("en", "column.building"));
-    expect(line.value).not.toBe(translate("en", "home.summary.progress.clear"));
-
-    const timed = { ...homeSnapshot("ok"), items: [homeItem("branch-a", "building", null), { ...homeItem("verifying-a", "verifying", { state: "open", ci: "success", merged_at: null }), column_since: "2026-12-10T10:00:00.000Z" }] };
-    expect(progressLine(timed, TODAY_NOW).value).toBe("verifying-a");
-
-    const done = { ...homeSnapshot("ok"), items: [homeItem("shipped-today", "shipped", { state: "merged", ci: null, merged_at: "2026-12-10T09:00:00" }), homeItem("closed-hidden", "building", { state: "closed", ci: "failure", merged_at: null }, "closed_unmerged")] };
-    expect(progressLine(done, TODAY_NOW)).toEqual({ tone: "success", value: translate("en", "home.summary.progress.clear"), detail: null });
-  });
-
-  test("todayCounts counts PRs merged since local midnight and open PRs with failed checks", () => {
-    expect(todayCounts(homeSnapshot("ok"), TODAY_NOW)).toEqual({ merged: 2, failed: 2 });
-  });
-
-  test("todayCounts is null when every GitHub source failed", () => {
-    expect(todayCounts(homeSnapshot("unavailable"), TODAY_NOW)).toBeNull();
-  });
-
-  test("remoteLine states no GitHub remote only for a Dev Activity record with github null", () => {
-    const OTHER = "repo_fedcba9876543210";
-    const snapshot = homeSnapshot("ok");
-    const withoutRemote: DevActivitySnapshotV2 = {
-      ...snapshot,
-      repositories: [...snapshot.repositories, { ...snapshot.repositories[0]!, repository_id: OTHER, github: null }],
-    };
-    expect(remoteLine(null, null, REPO_ID)).toEqual({ kind: "message", key: "repositories.remote.loading" });
-    expect(remoteLine(null, "network_error: fetch failed", REPO_ID)).toEqual({
-      kind: "message",
-      key: "repositories.remote.unavailable",
-    });
-    expect(remoteLine(snapshot, null, OTHER)).toEqual({ kind: "message", key: "repositories.remote.notCollected" });
-    expect(remoteLine(withoutRemote, null, OTHER)).toEqual({ kind: "message", key: "repositories.noRemote" });
-    expect(remoteLine(snapshot, null, REPO_ID)).toEqual({ kind: "remote", github: "aimpact-inc/repo-harness" });
-    // A later failed read keeps the last snapshot, so its records still answer.
-    expect(remoteLine(withoutRemote, "network_error: fetch failed", OTHER)).toEqual({
-      kind: "message",
-      key: "repositories.noRemote",
-    });
-  });
 });
 
 describe("Batch 3B pure helpers", () => {
@@ -1074,41 +615,50 @@ describe("Batch 3B pure helpers", () => {
 });
 
 describe("Batch 3B workspaces headless UI", () => {
-  test("EnvironmentPage shows one tab at a time and the setup wait only in the tabs that read the setup", async () => {
+  test("EnvironmentPage shows one overview, opens one settings area at a time and shows the setup wait only where the setup is read", async () => {
     const app = await open("./test-entries/Batch3BEntry.tsx", { width: 920, height: 620 });
-    const tabs = ["runtime", "seats", "skills-hooks", "mcp-notify", "repository"];
+    const blocks = ["overview", "seats", "skills", "hooks", "mcp", "notify", "repository"];
     const wait = "Reading configuration (about 20 s)";
+    const shownBlocks = () => blocks.filter((id) => app.shows(`id:environment-block-${id}`));
     expect(app.shows("id:environment-page")).toBe(true);
     expect(app.texts()).toContain(translate("en", "nav.environment"));
-    expect(app.shows("id:environment-block-runtime")).toBe(true);
-    for (const tab of tabs) {
-      await app.press(`id:environment-tab-${tab}`);
-      expect(tabs.filter((id) => app.shows(`id:environment-block-${id}`))).toEqual([tab]);
-      expect(app.texts().includes(wait)).toBe(tab === "runtime" || tab === "skills-hooks");
-    }
-    expect(app.texts()).toContain(translate("en", "language.report.title"));
+    expect(shownBlocks()).toEqual(["overview"]);
+    expect(app.texts()).toContain(wait);
+    expect(app.texts()).toContain(translate("en", "console.env.reading"));
     expect(app.texts()).toContain(translate("en", "environment.reclaimableSpace"));
     expect(app.texts()).toContain("rh worktrees list");
+    for (const id of blocks.slice(1)) {
+      await app.press(`id:environment-open-${id}`);
+      expect(shownBlocks()).toEqual([id]);
+      expect(app.texts().includes(wait)).toBe(id === "skills" || id === "hooks");
+      if (id === "repository") expect(app.texts()).toContain(translate("en", "language.report.title"));
+      await app.press("id:environment-back");
+      expect(shownBlocks()).toEqual(["overview"]);
+    }
 
     await app.press("id:toggle-setup-state");
-    await app.press("id:environment-tab-runtime");
     expect(app.texts()).not.toContain(wait);
-    expect(app.texts()).toContain("Skill projection link drift");
+    expect(app.texts()).toContain(translate("en", "setup.checkTitle.doctor.skill-projection"));
 
-    await app.press("id:environment-tab-seats");
+    await app.press("id:environment-open-seats");
     expect(app.shows("id:seats-section")).toBe(true);
     expect(app.shows("id:quota-refresh-btn")).toBe(true);
+    await app.press("id:environment-back");
 
-    await app.press("id:environment-tab-skills-hooks");
+    await app.press("id:environment-open-skills");
     expect(app.texts()).not.toContain(wait);
     expect(app.texts()).toContain("think");
     for (const skill of TOOL_CATALOG.tools.filter((entry) => entry.kind === "skill")) {
       expect(app.shows(`id:tool-row-${skill.id}`)).toBe(true);
       expect(app.texts()).toContain(skill.name);
     }
-    expect(app.texts()).toContain("session-start-context");
+    await app.press("id:environment-back");
 
-    await app.press("id:environment-tab-mcp-notify");
+    await app.press("id:environment-open-hooks");
+    expect(app.texts()).toContain("session-start-context");
+    await app.press("id:environment-back");
+
+    await app.press("id:environment-open-mcp");
     expect(app.shows("id:bot-access-section")).toBe(true);
     expect(app.texts().join(" ")).toContain("Dot");
     expect(app.texts()).toContain("architecture.map");
@@ -1116,7 +666,7 @@ describe("Batch 3B workspaces headless UI", () => {
 
   test("EnvironmentPage holds the documentation language of the current repository and the stale registrations", async () => {
     const app = await open("./test-entries/Batch3BEntry.tsx", { width: 920, height: 620 });
-    await app.press("id:environment-tab-repository");
+    await app.press("id:environment-open-repository");
     expect(app.shows("id:documentation-language-card")).toBe(true);
     expect(app.shows("id:documentation-language")).toBe(true);
     expect(app.texts()).toContain(translate("en", "language.docs.title"));
@@ -1138,11 +688,12 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(app.shows("id:environment-page")).toBe(true);
 
     expect(app.shows("id:save-agents-settings")).toBe(true);
-    await app.press("id:environment-tab-seats");
+    await app.press("id:environment-open-seats");
     expect(app.shows("id:save-seats-settings")).toBe(true);
     expect(app.texts()).toContain(translate("en", "seats.override.change"));
     expect(app.texts()).toContain(translate("en", "seats.override.revoke"));
-    await app.press("id:environment-tab-repository");
+    await app.press("id:environment-back");
+    await app.press("id:environment-open-repository");
     expect(app.shows("id:reporting-language-claude")).toBe(true);
   });
 
@@ -1631,8 +1182,10 @@ describe("Batch 3C headless native views", () => {
     expect(app.shows("id:board-office-room")).toBe(true);
     expect(app.shows("id:office-room-art")).toBe(true);
     expect(app.shows("id:office-desk-t-w1")).toBe(true);
-    // No orchestrator seat in the read, so the room draws none.
-    expect(app.shows("id:office-thing-orchestrator")).toBe(false);
+    // The orchestrator seat of parent #500 is live, so the room draws it and its inspector opens the conversation.
+    await app.press("id:office-thing-orchestrator");
+    expect(app.accessibility("id:office-thing-orchestrator")?.selected).toBe(true);
+    expect(app.shows("id:office-open-conversation")).toBe(true);
     await app.press("id:office-desk-t-w1");
     expect(app.texts().join("\n")).toContain("Porting native UI");
 

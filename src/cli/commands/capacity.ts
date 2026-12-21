@@ -11,7 +11,6 @@ import {
   type CapacityCollectPorts,
   type CapacityGhInput,
 } from '../../effects/board/seats-dispatch/capacity';
-import { assertBoardWriteSeat, BoardWriteSeatError } from './board';
 
 export interface CapacityCommandPorts extends CapacityGhInput, CapacityCollectPorts {
   readonly stdout?: (text: string) => void;
@@ -32,7 +31,7 @@ function parseIssueOption(raw: string | undefined): number | undefined {
 }
 
 function handleCapacityError(error: unknown, writeStderr: (text: string) => void): void {
-  if (!(error instanceof CapacityError || error instanceof BoardWriteSeatError)) throw error;
+  if (!(error instanceof CapacityError)) throw error;
   writeStderr(`${JSON.stringify({ ok: false, error: error.code, message: error.message })}\n`);
   process.exitCode = error.code === 'capacity_config_invalid' ? 2 : 1;
 }
@@ -78,7 +77,6 @@ export function buildCapacityCommand(ports: CapacityCommandPorts = {}): Command 
     .option('--json', 'Output JSON instead of human-readable text')
     .action(async (opts: { dryRun?: boolean; force?: boolean; json?: boolean }) => {
       try {
-        assertBoardWriteSeat(ports.env, 'capacity publish');
         const result = await publishCapacitySnapshot({
           ...ports,
           dry_run: opts.dryRun === true,

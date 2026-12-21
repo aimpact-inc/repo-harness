@@ -620,7 +620,7 @@ function sbplString(value: string): string {
 
 /**
  * Required writable subdirectories strictly inside a write-protected `repoRoot`
- * (e.g. `<repoRoot>/.git` for `orchestrator`/`advisor`) that must be re-allowed
+ * (e.g. `<repoRoot>/.git` for the orchestrator) that must be re-allowed
  * after `repoRoot` is overlaid read-only, unless another protected dir covers them.
  */
 function reallowedProtectedSubdirs(profile: SeatSandboxProfileV1): readonly string[] {

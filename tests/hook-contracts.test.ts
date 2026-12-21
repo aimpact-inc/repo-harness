@@ -94,7 +94,7 @@ describe("Hook contracts", () => {
     const allowed = {
       HOME: '/scratch/home', PATH: '/scratch/bin', TMPDIR: '/scratch/tmp', BUN_INSTALL: '/scratch/bun',
       HOOK_HOST: 'antigravity', HC_SOCKET: '/scratch/hc.sock', HC_SESSION: 'sess-1', HC_TERMINAL_ID: 't1',
-      REPO_HARNESS_HOME: '/scratch/rh', REPO_HARNESS_SEAT: 'advisor', REPO_HARNESS_SEAT_REPOSITORY: '1',
+      REPO_HARNESS_HOME: '/scratch/rh', REPO_HARNESS_SEAT: 'orchestrator', REPO_HARNESS_SEAT_REPOSITORY: '1',
       REPO_HARNESS_SEAT_TOOLS: 'edit,net,read,shell', REPO_HARNESS_SEAT_EDIT_SCOPE: 'tmp_only',
     };
     expect(antigravityEnvironment({

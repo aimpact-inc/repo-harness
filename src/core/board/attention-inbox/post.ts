@@ -20,25 +20,18 @@ import {
 } from './owner-inbox';
 import {
   ACCEPTANCE_DISPOSITION_HEADER,
-  ADVISOR_PLAN_HEADER,
   BOUNDARY_QUESTION_HEADER,
   BoardSourceError,
   DECISION_HEADER,
   commentId,
-  decodeAdvisorPlanBlockValue,
-  field,
   openQuestions,
   parseAcceptanceDisposition,
-  parseAdvisorPlanComment,
   parseDecisionComment,
   protocolComments,
   renderAcceptanceDispositionComment,
-  renderAdvisorPlanComment,
   renderBoundaryQuestionComment,
   renderDecisionComment,
   type AcceptanceDispositionCommentFieldsV1,
-  type AdvisorPlanBlockV1,
-  type AdvisorPlanCommentFieldsV1,
   type BoardCommentPageV1,
   type BoardCommentV1,
   type BoundaryQuestionCommentFieldsV1,
@@ -50,7 +43,7 @@ import {
  * next to its parser, and the existing parser decodes the rendered text before anything is posted. A comment is posted only after
  * its own parser accepts the text, so `rh board --parent <n>` never fails on a plan that this command wrote.
  */
-export const BOARD_POST_KINDS = ['plan', 'hold', 'release', 'disposition', 'question', 'decision', 'advisor-plan', 'release-set-go', 'cosign-proposal'] as const;
+export const BOARD_POST_KINDS = ['plan', 'hold', 'release', 'disposition', 'question', 'decision', 'release-set-go', 'cosign-proposal'] as const;
 export type BoardPostKind = typeof BOARD_POST_KINDS[number];
 type LinePostKind = Exclude<BoardPostKind, 'cosign-proposal'>;
 
@@ -90,7 +83,6 @@ export type BoardPostFieldsV1 =
   | { readonly kind: 'question'; readonly fields: BoundaryQuestionCommentFieldsV1 }
   | { readonly kind: 'decision'; readonly fields: DecisionCommentFieldsV1 }
   | { readonly kind: 'cosign-proposal'; readonly fields: CosignProposalV1 }
-  | { readonly kind: 'advisor-plan'; readonly fields: AdvisorPlanCommentFieldsV1 }
   | { readonly kind: 'release-set-go'; readonly fields: ReleaseSetGoCommentFieldsV1 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -131,9 +123,6 @@ const uniqueIssueNumberList = (value: unknown): string | null => {
 const findingList = (value: unknown): string | null => Array.isArray(value) && value.length > 0
   && value.every(entry => typeof entry === 'string' && entry.trim() !== '' && !entry.includes(','))
   ? null : 'not a non-empty list of finding ids, none with a comma';
-const unavailableScopesList = (value: unknown): string | null => Array.isArray(value)
-  && value.every(entry => typeof entry === 'string' && entry.trim() !== '' && !entry.includes(',') && !/[\r\n]/u.test(entry))
-  ? null : 'not a list of one-line scope names without commas';
 const BASELINE = new RegExp(String.raw`^\S+@${GIT_OID_PREFIX_SOURCE}$`, 'u');
 const baseline = (value: unknown): string | null => typeof value === 'string' && BASELINE.test(value) ? null : 'not <branch>@<sha>';
 const commentUrl = (value: unknown): string | null => (typeof value === 'string' && commentId(value) !== null ? null : 'not a comment URL');
@@ -149,7 +138,7 @@ const relativeDuration = (value: unknown): string | null =>
 
 /** Every field of each kind, keyed as `templates.md` names them. `plan` adds `block`, the plan block object. */
 const KINDS: Readonly<Record<LinePostKind, Readonly<Record<string, FieldSpec>>>> = {
-  plan: { coordinator: { required: true, refuse: commentUrl }, baseline: { required: true, refuse: baseline }, supersedes: { required: false, refuse: commentUrl }, adopts: { required: false, refuse: commentUrl }, block: { required: true } },
+  plan: { coordinator: { required: true, refuse: commentUrl }, baseline: { required: true, refuse: baseline }, supersedes: { required: false, refuse: commentUrl }, block: { required: true } },
   hold: {
     issues: { required: false, refuse: holdIssueRefList },
     reason: { required: true },
@@ -180,16 +169,6 @@ const KINDS: Readonly<Record<LinePostKind, Readonly<Record<string, FieldSpec>>>>
     why: { required: true },
     applies_to: { required: true, refuse: uniqueIssueNumberList },
   },
-  'advisor-plan': {
-    baseline: { required: true, refuse: baseline },
-    summary: { required: true },
-    bundle_audit: { required: true },
-    merge_strategy: { required: true },
-    source_verified: { required: true },
-    supersedes: { required: false, refuse: commentUrl },
-    unavailable_scopes: { required: false, refuse: unavailableScopesList },
-    block: { required: true },
-  },
   'release-set-go': {
     reason: { required: true },
     recommendation: { required: false },
@@ -202,7 +181,7 @@ const KINDS: Readonly<Record<LinePostKind, Readonly<Record<string, FieldSpec>>>>
 const POST_HEADERS: Readonly<Record<LinePostKind, string>> = {
   plan: PLAN_COMMENT_HEADER, hold: MERGE_HOLD_HEADER, release: MERGE_HOLD_RELEASED_HEADER,
   disposition: ACCEPTANCE_DISPOSITION_HEADER, question: BOUNDARY_QUESTION_HEADER,
-  decision: DECISION_HEADER, 'advisor-plan': ADVISOR_PLAN_HEADER, 'release-set-go': RELEASE_SET_GO_HEADER,
+  decision: DECISION_HEADER, 'release-set-go': RELEASE_SET_GO_HEADER,
 };
 
 function parseKind(value: string): BoardPostKind {
@@ -259,20 +238,9 @@ function planBlock(body: Record<string, unknown>): PlanBlockV3 {
   }
 }
 
-/** The advisor-plan block of the fields, through the shared advisor-plan block decoder. */
-function advisorPlanBlock(body: Record<string, unknown>): AdvisorPlanBlockV1 {
-  const value = body.block;
-  if (value === undefined || value === null) throw new BoardPostFieldsError('block', 'required');
-  try {
-    return decodeAdvisorPlanBlockValue(value);
-  } catch (error) {
-    throw new BoardPostFieldsError('block', (error as Error).message);
-  }
-}
-
 /**
  * The fields of one comment, from the JSON object of `--fields-file`. Every key is a field of the template in `templates.md`,
- * or `block` for `plan`/`advisor-plan`. An unknown key, a missing required field or a wrong type throws `BoardPostFieldsError` before anything is
+ * or `block` for `plan`. An unknown key, a missing required field or a wrong type throws `BoardPostFieldsError` before anything is
  * posted.
  */
 export function decodePostFields(kindName: string, value: unknown, target?: CosignProposalTargetV1): BoardPostFieldsV1 {
@@ -292,15 +260,11 @@ export function decodePostFields(kindName: string, value: unknown, target?: Cosi
   if (!isRecord(value)) throw new BoardPostFieldsError('fields', 'not a JSON object');
   for (const key of Object.keys(value)) if (specs[key] === undefined) throw new BoardPostFieldsError(key, 'not a field of this kind');
   switch (kind) {
-    case 'plan': {
-      const adopts = optional<string>(value, 'adopts', specs.adopts!);
+    case 'plan':
       return { kind, fields: Object.freeze({
         coordinator: text(value, 'coordinator', specs.coordinator!), baseline: text(value, 'baseline', specs.baseline!),
-        supersedes: optional<string>(value, 'supersedes', specs.supersedes!),
-        ...(adopts === null ? {} : { adopts }),
-        block: planBlock(value),
+        supersedes: optional<string>(value, 'supersedes', specs.supersedes!), block: planBlock(value),
       }) };
-    }
     case 'hold': {
       const rawIssues = optional<readonly unknown[]>(value, 'issues', specs.issues!);
       const issues = rawIssues === null
@@ -380,20 +344,6 @@ export function decodePostFields(kindName: string, value: unknown, target?: Cosi
         applies_to: Object.freeze([...(appliesTo as readonly number[])]),
       }) };
     }
-    case 'advisor-plan': {
-      const rawScopes = optional<readonly string[]>(value, 'unavailable_scopes', specs.unavailable_scopes!);
-      const unavailableScopes = rawScopes === null ? [] : [...new Set(rawScopes.map(entry => entry.trim()).filter(Boolean))];
-      return { kind, fields: Object.freeze({
-        baseline: text(value, 'baseline', specs.baseline!),
-        summary: text(value, 'summary', specs.summary!),
-        bundle_audit: text(value, 'bundle_audit', specs.bundle_audit!),
-        merge_strategy: text(value, 'merge_strategy', specs.merge_strategy!),
-        source_verified: text(value, 'source_verified', specs.source_verified!),
-        supersedes: optional<string>(value, 'supersedes', specs.supersedes!),
-        ...(unavailableScopes.length === 0 ? {} : { unavailable_scopes: Object.freeze(unavailableScopes) }),
-        block: advisorPlanBlock(value),
-      }) };
-    }
     case 'release-set-go': {
       const recommendation = optionalText(value, 'recommendation', specs.recommendation!);
       const rawDeadline = optionalText(value, 'deadline', specs.deadline!);
@@ -423,7 +373,6 @@ export function renderPostBody(post: BoardPostFieldsV1): string {
     case 'question': return renderBoundaryQuestionComment(post.fields);
     case 'decision': return renderDecisionComment(post.fields);
     case 'cosign-proposal': return serializeCosignProposal(post.fields);
-    case 'advisor-plan': return renderAdvisorPlanComment(post.fields);
     case 'release-set-go': return renderReleaseSetGoComment(post.fields);
   }
 }
@@ -454,7 +403,6 @@ export function checkPostBody(post: BoardPostFieldsV1, body: string): void {
       let block: PlanBlockV3;
       try { block = decodePlanBlock(body); } catch (error) { throw new BoardPostRoundtripError(post.kind, (error as Error).message); }
       if (JSON.stringify(block) !== JSON.stringify(post.fields.block)) disagree('the plan block');
-      if (field(body, 'Adopts') !== (post.fields.adopts ?? null)) disagree('the `Adopts:` line');
       return;
     }
     case 'hold': {
@@ -525,20 +473,6 @@ export function checkPostBody(post: BoardPostFieldsV1, body: string): void {
       }
       return;
     }
-    case 'advisor-plan': {
-      const parsed = parseAdvisorPlanComment(posted(body, '2026-01-01T00:00:00Z'));
-      const expectedSupersedes = post.fields.supersedes === null ? null : commentId(post.fields.supersedes);
-      const expectedScopes = post.fields.unavailable_scopes ?? [];
-      const actualScopes = parsed?.unavailable_scopes ?? [];
-      if (parsed === null || parsed.baseline !== post.fields.baseline || parsed.summary !== post.fields.summary
-        || parsed.bundle_audit !== post.fields.bundle_audit || parsed.merge_strategy !== post.fields.merge_strategy
-        || parsed.source_verified !== post.fields.source_verified || parsed.supersedes !== expectedSupersedes
-        || actualScopes.join(',') !== expectedScopes.join(',')
-        || JSON.stringify(parsed.block) !== JSON.stringify(post.fields.block)) {
-        return disagree('the advisor-plan');
-      }
-      return;
-    }
     case 'release-set-go': {
       const parsed = parseReleaseSetGoComment(posted(body, '2026-01-01T00:00:00Z'));
       if (parsed === null || parsed.question !== post.fields.reason
@@ -557,23 +491,6 @@ export function checkPostBody(post: BoardPostFieldsV1, body: string): void {
 /** The plan comments of a thread, oldest first: the URLs that a `supersedes` field may name. */
 export function planCommentUrls(page: BoardCommentPageV1): readonly string[] {
   return protocolComments(page, POST_HEADERS.plan).map(comment => comment.url);
-}
-
-/** The advisor-plan comments of a thread, oldest first: the URLs that an `adopts` field may name. */
-export function advisorPlanCommentUrls(page: BoardCommentPageV1): readonly string[] {
-  return protocolComments(page, POST_HEADERS['advisor-plan']).map(comment => comment.url);
-}
-
-/** Validate `adopts`: when present, `thread` must not be truncated and must contain the named write-access `advisor-plan` comment URL. */
-export function checkPlanAdopts(fields: PlanCommentFieldsV1, thread: BoardCommentPageV1): void {
-  if (fields.adopts == null) return;
-  if (thread.truncated) {
-    throw new BoardPostFieldsError('adopts', 'the comment read was truncated, so advisor-plan comments on this thread are unknown');
-  }
-  const advisorPlans = advisorPlanCommentUrls(thread);
-  if (!advisorPlans.includes(fields.adopts)) {
-    throw new BoardPostFieldsError('adopts', `not an advisor-plan comment URL of this thread: ${advisorPlans.join(', ')}`);
-  }
 }
 
 /**

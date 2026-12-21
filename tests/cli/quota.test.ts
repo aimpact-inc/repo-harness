@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, sep } from 'node:path';
 import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
@@ -63,7 +63,6 @@ const week = (used: number, resetsInHours: number) => ({ used_percentage: used, 
 
 const PI_GEMINI_SEATS = {
   ...DEFAULT_SEATS_CONFIG,
-  advisor: { runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-neon', advisor_model: null, effort: 'xhigh', tools: ['mcp', 'net', 'read', 'shell'] as const, fleet: ['deep-reasoner', 'explorer'] as const },
   'worker-neon': { runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-neon', advisor_model: null, effort: 'high', tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ['explorer'] as const },
   'worker-neon-deep': { runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-neon', advisor_model: null, effort: 'xhigh', tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ['explorer'] as const },
   'worker-light': { runtime: 'pi' as const, model: 'zai/glm-5.3-flash', advisor_model: null, effort: null, tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: [] as const },
@@ -165,15 +164,14 @@ describe('seat quota routing', () => {
     expect(selectSeatRoute('important_fast', seats, quota).id).toBe(reserved ? 'worker' : 'worker-opus');
     expect(selectSeatRoute('frontend', seats, quota).id).toBe(frontend);
     expect(lines).toContain(reserved ? `explorer: haiku high (claude ${account.state === 'exhausted' ? 'exhausted' : mode}; pass model haiku when you call the explorer)` : 'explorer: default');
-    expect(effectiveSeatConfig('advisor', DEFAULT_SEATS_CONFIG, quota)).toEqual(DEFAULT_SEATS_CONFIG.advisor);
     expect(effectiveSeatConfig('orchestrator', seats, quota)).toEqual(reserved
       ? { ...seats.orchestrator, model: 'opus', effort: 'high' } : seats.orchestrator);
-    if (reserved) expect(lines).toContain(`reviewer: none (claude ${account.state}, reserved for advisor and orchestrator)`);
+    if (reserved) expect(lines).toContain(`reviewer: none (claude ${account.state}, reserved for the orchestrator)`);
     expect(lines.some(line => line.includes('fallback'))).toBe(false);
   });
 
   test.each([81, 95])('native Antigravity stays unknown and unreserved while Claude is at %s%% used', used => {
-    const seats = { ...DEFAULT_SEATS_CONFIG, advisor: NATIVE_SEATS_PRESET.advisor,
+    const seats = { ...DEFAULT_SEATS_CONFIG,
       'worker-neon': NATIVE_SEATS_PRESET['worker-neon'], 'worker-neon-deep': NATIVE_SEATS_PRESET['worker-neon-deep'] };
     const agyUnknown = classifyQuotaReading(unknownQuotaReading('agy_gemini', AGY_QUOTA_DISABLED_REASON), NOW);
     const codexNormal = classifyQuotaReading(decodeCodexRateLimitsResult({
@@ -189,7 +187,6 @@ describe('seat quota routing', () => {
     expect(selectSeatRoute('important_fast', seats, withCodex).id).toBe('worker');
     expect(selectSeatRoute('simple_deep', seats, withCodex).id).toBe('worker-neon-deep');
     expect(selectSeatRoute('frontend', seats, withCodex).id).toBe('worker-neon');
-    expect(effectiveSeatConfig('advisor', seats, withCodex)).toEqual(seats.advisor);
     const onlyAgyEligible = seatAccountQuotas([claude({ seven_day: week(used, 84) }), agyUnknown, codexExhausted], seats.routing);
     expect(selectSeatRoute('important_deep', seats, onlyAgyEligible).id).toBe('worker-neon-deep');
     expect(selectSeatRoute('important_deep', seats, onlyAgyEligible, seat => seat !== seats['worker-neon-deep']).id).toBeNull();
@@ -214,11 +211,11 @@ describe('seat quota routing', () => {
       routing: { ...DEFAULT_SEATS_CONFIG.routing, important_fast: ['worker-opus', 'worker-neon', 'worker'] as const, simple_fast: ['worker'] as const } };
     const quota = seatAccountQuotas([claude({ seven_day: week(81, 84) })], seats.routing);
     const lines = formatSeatRoutes(seats, quota).split('\n');
-    expect(lines).toContain('route important_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini unknown); skipped worker-opus: claude tight, reserved for advisor and orchestrator');
-    expect(lines).toContain('route important_fast: worker-neon (agy gemini-4-neon-high; agy_gemini unknown); skipped worker-opus: claude tight, reserved for advisor and orchestrator');
+    expect(lines).toContain('route important_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini unknown); skipped worker-opus: claude tight, reserved for the orchestrator');
+    expect(lines).toContain('route important_fast: worker-neon (agy gemini-4-neon-high; agy_gemini unknown); skipped worker-opus: claude tight, reserved for the orchestrator');
     const claudeOnly = { ...seats, routing: { ...seats.routing, frontend: ['worker-opus'] as const } };
     expect(selectSeatRoute('frontend', claudeOnly, quota).line)
-      .toBe('route frontend: none (claude tight, reserved for advisor and orchestrator; frontend waits for claude)');
+      .toBe('route frontend: none (claude tight, reserved for the orchestrator; frontend waits for claude)');
   });
 
   test('saving reads an important route without a Claude-account seat as stored (#2679)', () => {
@@ -246,14 +243,14 @@ describe('seat quota routing', () => {
     const pi = (model: string | null): SeatConfigV1 => ({ ...PI_GEMINI_SEATS['worker-light'], model });
     const review = { ...pi(null), tools: DEFAULT_SEATS_CONFIG.reviewer.tools };
     const seats = { ...DEFAULT_SEATS_CONFIG, 'worker-deep': pi('magpie/cursorx/m'), 'worker-neon-deep': pi('magpie/cursorx/m'), worker: pi(null), 'worker-light': pi(null),
-      gatekeeper: review, reviewer: review, advisor: { ...pi(null), tools: DEFAULT_SEATS_CONFIG.advisor.tools, fleet: DEFAULT_SEATS_CONFIG.advisor.fleet },
+      gatekeeper: review, reviewer: review,
       routing: { ...DEFAULT_SEATS_CONFIG.routing, simple_deep: ['worker-neon-deep', 'worker-deep'] as const, unavailable_pi_providers: ['magpie/cursor'] } };
     const unknown = 'pi default provider unknown: give the seat an explicit model or empty seats.routing.unavailable_pi_providers';
     const lines = formatSeatRoutes(seats, seatAccountQuotas([claude({ seven_day: week(10, 84) })], seats.routing)).split('\n');
-    expect(lines.filter(line => /^(route simple_|gatekeeper:|reviewer:|advisor:)/u.test(line))).toEqual([
+    expect(lines.filter(line => /^(route simple_|gatekeeper:|reviewer:)/u.test(line))).toEqual([
       'route simple_deep: worker-neon-deep (pi seats.worker-neon-deep.model; no quota data)',
       `route simple_fast: none (${unknown})`,
-      `gatekeeper: none (${unknown})`, `reviewer: none (${unknown})`, `advisor: none (${unknown})`,
+      `gatekeeper: none (${unknown})`, `reviewer: none (${unknown})`,
     ]);
     const empty = { ...seats, routing: { ...seats.routing, unavailable_pi_providers: [] } };
     expect(formatSeatRoutes(empty, seatAccountQuotas([claude({ seven_day: week(10, 84) })], empty.routing))).toContain('reviewer: reviewer (pi default)');
@@ -264,47 +261,44 @@ describe('seat quota routing', () => {
       primary: { usedPercent: used, windowDurationMins: 10080, resetsAt: (NOW + 84 * HOUR) / 1000 },
     } }, new Date(NOW).toISOString()), NOW);
     const seats = { ...DEFAULT_SEATS_CONFIG,
-      advisor: { ...DEFAULT_SEATS_CONFIG.advisor, runtime: 'pi' as const, model: 'magpie/codex/gpt-6-astra', effort: null },
+      orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, runtime: 'pi' as const, model: 'magpie/codex/gpt-6-astra', effort: null },
       reviewer: { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: 'pi' as const, model: 'magpie/codex/gpt-6.1-sol', effort: 'medium' },
       routing: { ...DEFAULT_SEATS_CONFIG.routing, simple_fast: ['worker'] as const } };
     const quota = seatAccountQuotas([account], seats.routing);
     expect(quota.chatgpt.mode).toBe('normal');
-    for (const id of ['worker', 'worker-deep', 'worker-light', 'gatekeeper', 'reviewer', 'advisor'] as const)
+    for (const id of ['worker', 'worker-deep', 'worker-light', 'gatekeeper', 'reviewer', 'orchestrator'] as const)
       expect(effectiveSeatConfig(id, seats, quota)).toEqual(seats[id]);
     expect(formatSeatModes(seats, quota)).toContain(`codex mode: normal (${100 - used}% left)`);
     expect(formatSeatRoutes(seats, quota)).toContain(`route simple_fast: worker (codex ${seats.worker.model} medium`);
   });
 
   test.each([
-    [50, 'hyper', 'claude mode: hyper (50% left >= 50%)', 'fable'],
-    [49, 'normal', 'claude mode: normal (49% left >= 20% and < 50%)', 'opus'],
-  ] as const)('Claude %s%% left derives %s; only hyper gives a Claude advisor its config entry (#2633)', (left, mode, modeLine, advisor) => {
-    const seats = { ...DEFAULT_SEATS_CONFIG,
-      advisor: { ...DEFAULT_SEATS_CONFIG.advisor, runtime: 'claude' as const, model: 'fable', effort: 'high', tools: ['mcp', 'net', 'read', 'shell'] as const } };
+    [50, 'hyper', 'claude mode: hyper (50% left >= 50%)'],
+    [49, 'normal', 'claude mode: normal (49% left >= 20% and < 50%)'],
+  ] as const)('Claude %s%% left derives %s and keeps the configured seats (#2633)', (left, mode, modeLine) => {
+    const seats = { ...DEFAULT_SEATS_CONFIG, orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, model: 'fable' } };
     const quota = seatAccountQuotas([claude({ seven_day: week(100 - left, 84) })], seats.routing);
     expect(quota.claude.mode).toBe(mode);
     expect(formatSeatModes(seats, quota).split('\n')[0]).toBe(modeLine);
     const lines = formatSeatRoutes(seats, quota).split('\n');
-    expect(lines.at(-1)).toBe(`advisor: advisor (claude ${advisor} high)`);
-    // The orchestrator entry and the worker routes do not change with hyper.
     expect(effectiveSeatConfig('orchestrator', seats, quota)).toEqual(seats.orchestrator);
     expect(lines.find(line => line.startsWith('route important_deep:'))).toStartWith('route important_deep: worker-opus (claude opus high');
   });
 
-  test.each([10, 81])('native agy and google-ai-ultra Carbon advisors keep their configured model when agy_gemini is unknown (Claude %s%% used)', (claudeUsed) => {
-    const advisor = { ...DEFAULT_SEATS_CONFIG.advisor, runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-carbon', effort: 'medium' };
-    const seats = { ...DEFAULT_SEATS_CONFIG, advisor };
+  test.each([10, 81])('native agy and google-ai-ultra Carbon orchestrators keep their configured model when agy_gemini is unknown (Claude %s%% used)', (claudeUsed) => {
+    const orchestrator = { ...DEFAULT_SEATS_CONFIG.orchestrator, runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-carbon', effort: 'medium' };
+    const seats = { ...DEFAULT_SEATS_CONFIG, orchestrator };
     const gemini = classifyQuotaReading(unknownQuotaReading('agy_gemini', AGY_QUOTA_DISABLED_REASON), NOW);
     const quota = seatAccountQuotas([gemini, claude({ seven_day: week(claudeUsed, 84) })], seats.routing);
-    expect(effectiveSeatConfig('advisor', seats, quota)).toEqual(advisor);
-    const other = { ...advisor, model: 'magpie/codex/gpt-6-astra' };
-    expect(effectiveSeatConfig('advisor', { ...seats, advisor: other }, quota)).toEqual(other);
-    const nativeCarbon = { ...NATIVE_SEATS_PRESET.advisor, model: 'gemini-4-carbon-high', effort: 'high' };
-    expect(effectiveSeatConfig('advisor', { ...seats, advisor: nativeCarbon }, quota)).toEqual(nativeCarbon);
-    const nativeCarbonXhigh = { ...NATIVE_SEATS_PRESET.advisor, model: 'gemini-4-carbon-xhigh', effort: 'xhigh' };
-    expect(effectiveSeatConfig('advisor', { ...seats, advisor: nativeCarbonXhigh }, quota)).toEqual(nativeCarbonXhigh);
+    expect(effectiveSeatConfig('orchestrator', seats, quota)).toEqual(orchestrator);
+    const other = { ...orchestrator, model: 'magpie/codex/gpt-6-astra' };
+    expect(effectiveSeatConfig('orchestrator', { ...seats, orchestrator: other }, quota)).toEqual(other);
+    const nativeCarbon = { ...NATIVE_SEATS_PRESET['worker-neon'], tools: ['net', 'read', 'shell'] as const, model: 'gemini-4-carbon-high', effort: 'high' };
+    expect(effectiveSeatConfig('orchestrator', { ...seats, orchestrator: nativeCarbon }, quota)).toEqual(nativeCarbon);
+    const nativeCarbonXhigh = { ...nativeCarbon, model: 'gemini-4-carbon-xhigh', effort: 'xhigh' };
+    expect(effectiveSeatConfig('orchestrator', { ...seats, orchestrator: nativeCarbonXhigh }, quota)).toEqual(nativeCarbonXhigh);
     const nativeOther = { ...nativeCarbon, model: 'claude-opus-5-5-high' };
-    expect(effectiveSeatConfig('advisor', { ...seats, advisor: nativeOther }, quota)).toEqual(nativeOther);
+    expect(effectiveSeatConfig('orchestrator', { ...seats, orchestrator: nativeOther }, quota)).toEqual(nativeOther);
   });
 
   test('model-catalog maps logical lines to Native/google-ai-ultra/Magpie routes, quota accounts, and permitted planes', () => {
@@ -423,7 +417,7 @@ describe('seat quota routing', () => {
     const quota = seatAccountQuotas([claude({ five_hour: week(97, 2) })], DEFAULT_SEATS_CONFIG.routing);
     expect(quota.claude).toMatchObject({ mode: 'unknown', state: 'exhausted', remaining: null });
     expect(formatSeatModes(DEFAULT_SEATS_CONFIG, quota)).toBe('claude mode: unknown (weekly quota unavailable)\ncodex mode: unknown (weekly quota unavailable)');
-    expect(formatSeatRoutes(DEFAULT_SEATS_CONFIG, quota)).toContain('route frontend: worker-neon (agy gemini-4-neon-high; agy_gemini unknown); skipped worker-opus: claude exhausted, reserved for advisor and orchestrator');
+    expect(formatSeatRoutes(DEFAULT_SEATS_CONFIG, quota)).toContain('route frontend: worker-neon (agy gemini-4-neon-high; agy_gemini unknown); skipped worker-opus: claude exhausted, reserved for the orchestrator');
     const missing = seatAccountQuotas([], DEFAULT_SEATS_CONFIG.routing);
     expect(formatSeatRoutes(DEFAULT_SEATS_CONFIG, missing)).toContain('worker-opus (claude opus high; claude unknown)');
   });
@@ -438,7 +432,7 @@ describe('seat quota routing', () => {
     const quota = seatAccountQuotas(accounts, seats.routing);
     // Saving wins below its own threshold, also at or above the Claude hyper threshold.
     expect(formatSeatModes(seats, quota)).toBe('claude mode: saving (50% left < 60%)\ncodex mode: normal (60% left)');
-    expect(formatSeatRoutes(seats, quota)).toContain('route frontend: worker-neon (agy gemini-4-neon-high; agy_gemini unknown); skipped worker-opus: claude exhausted, reserved for advisor and orchestrator');
+    expect(formatSeatRoutes(seats, quota)).toContain('route frontend: worker-neon (agy gemini-4-neon-high; agy_gemini unknown); skipped worker-opus: claude exhausted, reserved for the orchestrator');
   });
 
   test.each([
@@ -467,7 +461,7 @@ describe('seat quota routing', () => {
     };
     expect(line(pi, 97)).toBe('gatekeeper: gatekeeper-fallback (pi magpie/group/deepseek-v4.1-flash; gatekeeper: chatgpt exhausted)');
     expect(line(null, 97)).toBe('gatekeeper: none (chatgpt exhausted)');
-    expect(line(DEFAULT_SEATS_CONFIG.reviewer, 97, 97)).toBe('gatekeeper: none (chatgpt exhausted; gatekeeper-fallback: claude exhausted, reserved for advisor and orchestrator)');
+    expect(line(DEFAULT_SEATS_CONFIG.reviewer, 97, 97)).toBe('gatekeeper: none (chatgpt exhausted; gatekeeper-fallback: claude exhausted, reserved for the orchestrator)');
     expect(line(pi, 40)).toBe(line(null, 40));
     const routes = formatSeatRoutes(DEFAULT_SEATS_CONFIG, seatAccountQuotas([codex(10)], DEFAULT_SEATS_CONFIG.routing)).split('\n');
     expect(routes.some(entry => entry.startsWith('gatekeeper-deep:'))).toBe(false);
@@ -1111,10 +1105,9 @@ function configureAgySeats(home: string): void {
   const base = NATIVE_SEATS_PRESET;
   const worker = base['worker-neon'];
   const workerDeep = { ...worker, model: 'claude-opus-5-5-high' };
-  const advisor = { ...base.advisor, model: 'gemini-4-carbon-high' };
   writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
     agents: { enabled: ['antigravity', 'claude', 'codex', 'pi'], uses: { review: [] } },
-    seats: { ...base, worker, advisor,
+    seats: { ...base, worker,
       'worker-deep': workerDeep, routing: { ...base.routing, simple_fast: ['worker', 'worker-deep'] },
     },
   }));
@@ -1221,7 +1214,7 @@ process.exit(1);
       expect.objectContaining({ model: 'google-ai-ultra/gemini-helium', status: ultraSupported ? 'signed_out' : 'pi_ultra_sandbox_required' }),
       expect.objectContaining({ model: 'magpie/group/deepseek-v4.1-flash', status: 'provider_unavailable' }),
     ]));
-    expect(pool.seats.find(row => row.seat === 'advisor')?.pool).toEqual([]);
+    expect(pool.seats.find(row => row.seat === 'orchestrator')?.pool).toEqual([]);
     expect(pool.seats.find(row => row.seat === 'worker-neon-deep')?.configured).toMatchObject({
       in_pool: false, reason: ultraSupported ? 'signed_out' : 'pi_ultra_sandbox_required',
     });
@@ -1248,12 +1241,12 @@ process.exit(1);
   test.each([
     ['present', 'available'], ['missing', 'not_installed'], ['signed_out', 'signed_out'], ['unsupported', 'unknown'],
     ['timeout', 'unknown'], ['malformed', 'unknown'], ['empty', 'unknown'],
-  ] as const)('agy projects one native catalog observation into the advisor pool (%s)', (branch, expected) => {
+  ] as const)('agy projects one native catalog observation into the worker pool (%s)', (branch, expected) => {
       const f = poolFixture();
       const free = 'private-free-id';
       const model = 'gemini-4-neon-high';
-      const advisor = { runtime: 'agy', model: free, effort: null, advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'] } as const;
-      writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats: { ...DEFAULT_SEATS_CONFIG, advisor } }));
+      const worker = { runtime: 'agy', model: free, effort: null, advisor_model: null, fleet: [], tools: ['edit', 'gh', 'net', 'read', 'shell'] } as const;
+      writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats: { ...DEFAULT_SEATS_CONFIG, worker } }));
       const catalogs: Record<typeof branch, AgyCatalogFixture> = {
         present: [{ id: 'gemini-4-neon', efforts: ['high'] }, free], missing: [], signed_out: 'signed_out',
         unsupported: [], timeout: 'timeout', malformed: 'malformed', empty: [],
@@ -1262,12 +1255,11 @@ process.exit(1);
       const fresh = f.run();
       expect(fresh.status, fresh.stderr).toBe(0);
       const report = decodeSeatPool(JSON.parse(fresh.stdout));
-      const row = report.seats.find(item => item.seat === 'advisor')!;
+      const row = report.seats.find(item => item.seat === 'worker')!;
       const high = [...row.pool, ...row.excluded].find(entry => entry.model === model)!;
       expect(high.status).toBe(expected);
       if (branch === 'present') {
         expect(high.account).toBe('agy_gemini');
-        expect(effectiveSeatConfig('advisor', { ...DEFAULT_SEATS_CONFIG, advisor }, seatAccountQuotas([], DEFAULT_SEATS_CONFIG.routing))).toEqual(advisor);
         expect(row.excluded.find(entry => entry.model === 'gemini-4-neon-low')?.status).toBe('not_listed');
       }
       const cache = readFileSync(f.cache, 'utf8');
@@ -1275,7 +1267,7 @@ process.exit(1);
         expect(output).not.toContain(free);
         expect(output).not.toContain('private-catalog-text');
       }
-      expect(row.configured).toMatchObject({ table_entry: false, in_pool: false, field: 'seats.advisor.model' });
+      expect(row.configured).toMatchObject({ table_entry: false, in_pool: false, field: 'seats.worker.model' });
     }, 30_000,
   );
 
@@ -1457,17 +1449,22 @@ process.exit(1);
     expect(calls).toEqual(['app-server --help', '--version', 'login status']);
   });
 
-  test.skipIf(process.platform === 'win32')('launch checks the quota-selected advisor model when the configured model is absent from the catalog', () => {
+  test.skipIf(process.platform === 'win32')('launch checks the quota-selected orchestrator model when the configured model is absent from the catalog', () => {
     const f = poolFixture('claude');
-    const seats = { ...DEFAULT_SEATS_CONFIG, advisor: { ...DEFAULT_SEATS_CONFIG.advisor, runtime: 'claude' as const, model: 'fable', effort: 'high' } };
+    const seats = { ...DEFAULT_SEATS_CONFIG, orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, model: 'fable' } };
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats }));
     const catalog = f.run();
     expect(catalog.status, catalog.stderr).toBe(0);
-    expect(decodeSeatPool(JSON.parse(catalog.stdout)).seats.find(row => row.seat === 'advisor')?.configured)
-      .toMatchObject({ in_pool: false, reason: 'not_listed' });
+    expect(decodeSeatPool(JSON.parse(catalog.stdout)).seats.find(row => row.seat === 'orchestrator')?.configured)
+      .toMatchObject({ in_pool: false, table_entry: false });
+    // Claude under its reserve line gives the orchestrator opus high.
+    const now = Date.now();
+    writeFileSync(join(f.home, '.repo-harness', 'quota', 'claude.json'), JSON.stringify({ observed_at: new Date(now).toISOString(), rate_limits: {
+      seven_day: { used_percentage: 81, resets_at: Math.floor(now / 1000) + 3600 },
+    } }));
     const tab = join(f.home, 'tab.json');
     fixtureHerdr(f.env, tab);
-    const result = launchSeat('advisor', f.env);
+    const result = launchSeat('orchestrator', f.env);
     expect(result.status, result.stderr).toBe(0);
     const argv = JSON.parse(readFileSync(tab, 'utf8')).argv as string[];
     expect(argv.slice(argv.indexOf('--model'), argv.indexOf('--model') + 2)).toEqual(['--model', 'opus']);
@@ -1743,9 +1740,9 @@ ${options.hcScript}
     writeFileSync(f.hcLog, '');
     writeFileSync(f.env.SEAT_POOL_LOG, '');
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({
-      seats: { ...DEFAULT_SEATS_CONFIG, advisor: { ...DEFAULT_SEATS_CONFIG.advisor, runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol', effort: 'high' } },
+      seats: { ...DEFAULT_SEATS_CONFIG, orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol', effort: 'high' } },
     }));
-    const resetLaunch = await seatResetLaunch({ seat: 'advisor', repository: '1' }, f.env, f.repo, false);
+    const resetLaunch = await seatResetLaunch({ seat: 'orchestrator', repository: '1' }, f.env, f.repo, false);
     expect(resetLaunch.runtime).toBe('pi');
     expect(f.readLog(f.hcLog)).toEqual([]);
     expect(piCalls()).toEqual([]);
@@ -1978,7 +1975,6 @@ ${agyCatalogScript('signed_out', '1.5.21')}`);
     // rh quota passes no running-worker counts, so its route lines show none.
     expect(text.stdout.split('\n').filter(line => line.startsWith('route ') && line.includes('running'))).toEqual([]);
     expect(text.stdout).toContain('route simple_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini unknown)');
-    expect(text.stdout).toContain('advisor: advisor (agy gemini-4-carbon-high; agy_gemini unknown)');
     const calls = readFileSync(f.agyLog, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     expect(calls).toEqual([{
       args: ['-p', '/usage'], cwd: expect.stringContaining('rh-agy-quota-'), files: [], stdinIgnored: true,
@@ -2152,7 +2148,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     expect([count(f.log), count(f.agyLog)]).toEqual([3, 1]);
   });
 
-  test('skips default native agy seats in route preview and advisor when Antigravity is disabled in Hosts (#3694)', () => {
+  test('skips default native agy seats in the route preview when Antigravity is disabled in Hosts (#3694)', () => {
     const f = fixture('90-left', true);
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({
       agents: { enabled: ['claude', 'codex', 'pi'], uses: { review: [] } },
@@ -2168,11 +2164,10 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     }));
     const result = quota([], f.env);
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain('route simple_deep: none (Antigravity is disabled in Hosts; claude tight, reserved for advisor and orchestrator)');
-    expect(result.stdout).toContain('route important_deep: none (claude tight, reserved for advisor and orchestrator; Antigravity is disabled in Hosts)');
-    expect(result.stdout).toContain('route important_fast: worker (codex gpt-6.3-astra medium; chatgpt normal, pace +9.4); skipped worker-neon: Antigravity is disabled in Hosts; skipped worker-opus: claude tight, reserved for advisor and orchestrator');
-    expect(result.stdout).toContain('route frontend: none (claude tight, reserved for advisor and orchestrator; Antigravity is disabled in Hosts; frontend waits for claude or neon)');
-    expect(result.stdout).toContain('advisor: none (Antigravity is disabled in Hosts)');
+    expect(result.stdout).toContain('route simple_deep: none (Antigravity is disabled in Hosts; claude tight, reserved for the orchestrator)');
+    expect(result.stdout).toContain('route important_deep: none (claude tight, reserved for the orchestrator; Antigravity is disabled in Hosts)');
+    expect(result.stdout).toContain('route important_fast: worker (codex gpt-6.3-astra medium; chatgpt normal, pace +9.4); skipped worker-neon: Antigravity is disabled in Hosts; skipped worker-opus: claude tight, reserved for the orchestrator');
+    expect(result.stdout).toContain('route frontend: none (claude tight, reserved for the orchestrator; Antigravity is disabled in Hosts; frontend waits for claude or neon)');
     const json = quota(['--json'], f.env);
     expect(json.status, json.stderr).toBe(0);
     expect(decodeQuotaReport(JSON.parse(json.stdout)).accounts.slice(2)).toEqual([
@@ -2278,7 +2273,6 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   test('does not start agy when no configured seat uses it', () => {
     const f = fixture(null, true);
     const seats = { ...DEFAULT_SEATS_CONFIG,
-      advisor: { ...DEFAULT_SEATS_CONFIG.advisor, runtime: 'claude' as const, model: 'fable', effort: 'high' },
       'worker-neon': { ...DEFAULT_SEATS_CONFIG['worker-neon'], runtime: 'claude' as const, model: 'opus', effort: 'high' },
       'worker-neon-deep': null,
       'worker-light': null,
@@ -2317,7 +2311,6 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       'worker-neon': { ...DEFAULT_SEATS_CONFIG['worker-neon'], runtime: 'claude', model: 'opus', effort: 'high' },
       'worker-neon-deep': null,
       'worker-light': null,
-      advisor: { ...DEFAULT_SEATS_CONFIG.advisor, runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol', effort: null },
       routing: { ...DEFAULT_SEATS_CONFIG.routing, important_deep: ['worker-opus', 'worker-neon', 'worker-deep'], important_fast: ['worker-opus', 'worker-neon', 'worker'], simple_deep: ['worker-deep'], simple_fast: ['worker'] },
     } }));
     const resetsAt = Math.floor(Date.now() / 1000) + 2 * 3600;
@@ -2344,9 +2337,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     expect(lines.slice(2, 4)).toEqual(['claude mode: saving (5% left < 20%)', 'codex mode: normal (90% left)']);
     for (const expected of ['route simple_fast: worker (codex gpt-6.3-astra medium',
       'route simple_deep: worker-deep (pi magpie/codex/gpt-6.2-sol medium',
-      'gatekeeper: gatekeeper (codex gpt-6.3-astra high',
-      'advisor: advisor (pi magpie/codex/gpt-6.2-sol)']) expect(text.stdout).toContain(expected);
-    expect(lines.slice(4).map(line => line.split(':')[0])).toEqual(['route important_deep', 'route important_fast', 'route simple_deep', 'route simple_fast', 'route frontend', 'explorer', 'gatekeeper', 'gatekeeper-light', 'reviewer', 'advisor']);
+      'gatekeeper: gatekeeper (codex gpt-6.3-astra high']) expect(text.stdout).toContain(expected);
+    expect(lines.slice(4).map(line => line.split(':')[0])).toEqual(['route important_deep', 'route important_fast', 'route simple_deep', 'route simple_fast', 'route frontend', 'explorer', 'gatekeeper', 'gatekeeper-light', 'reviewer']);
   });
 
   test('rh quota removes the seat mailbox key before spawning host probes', () => {
@@ -2476,7 +2468,6 @@ process.exit(0);
     expect(text.stdout).toContain('route simple_fast: worker-light (pi magpie/group/deepseek-v4.1-flash high;');
     expect(text.stdout).toContain('gatekeeper: gatekeeper (pi magpie/codex/gpt-6.3-astra high');
     expect(text.stdout).toContain('reviewer: none (No detected host can serve the default reviewer seat');
-    expect(text.stdout).toContain('advisor: none (No detected host can serve the default advisor seat');
     expect(existsSync(f.agyLog)).toBe(false);
 
     const poolResult = spawnSync(process.execPath, [CLI, 'seats', 'pool', '--json'], { env: f.env, encoding: 'utf8', timeout: 40_000 });

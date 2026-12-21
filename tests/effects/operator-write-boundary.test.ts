@@ -40,7 +40,6 @@ import {
   OPERATOR_SETTINGS_SEAT_OVERRIDES_ROUTE,
 } from '../../src/effects/operator/seats-settings-route';
 import { OPERATOR_QUOTA_PATH } from '../../src/core/board/seats-dispatch/quota';
-import { OPERATOR_ADVISOR_BOSS_COMMANDS_ROUTE, OPERATOR_ADVISOR_MESSAGES_ROUTE, OPERATOR_ADVISOR_TRANSCRIPT_PATH } from '../../src/effects/operator/advisor-seat-route';
 import { OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE, OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE, OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE } from '../../src/effects/operator/environment-chat-route';
 import { OPERATOR_ARCHITECTURE_DRIFT_ROUTE, OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE, OPERATOR_ARCHITECTURE_REPAIRS_ROUTE } from '../../src/effects/operator/architecture-steward-route';
 
@@ -62,7 +61,7 @@ describe('operator structural write boundary', () => {
     const admittedWrites = [
       'conversation_feedback', 'conversation_focus',
       'environment_chat_messages', 'environment_chat_abort',
-      'advisor_seat_messages', 'advisor_boss_commands', 'question_answers', 'settings_report_language_write',
+      'question_answers', 'settings_report_language_write',
       'repository_documentation_language_write', 'repository_project_profile_write', 'settings_agents_write', 'settings_seats_write',
       'settings_seat_overrides_write', 'settings_seat_overrides_revoke',
       'architecture_repairs',
@@ -70,7 +69,7 @@ describe('operator structural write boundary', () => {
     const postRoutes = ['home_bbs', 'conversation_read', 'conversation_close', ...admittedWrites];
     expect(writeRouteIds(OPERATOR_ROUTES)).toEqual(postRoutes);
     expect(OPERATOR_ROUTES.filter(route => route.write).map(route => route.id)).toEqual(admittedWrites);
-    expect(admittedWrites).toHaveLength(15);
+    expect(admittedWrites).toHaveLength(13);
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
       const mutation: OperatorRouteV1 = { id: 'fake_write', method, pattern: '/api/v1/fleet/tasks/anything', write: false };
       expect(writeRouteIds([...OPERATOR_ROUTES, mutation])).toEqual([...postRoutes, 'fake_write']);
@@ -115,9 +114,6 @@ describe('operator structural write boundary', () => {
       'board',
       'board_seats',
       'board_parents',
-      'advisor_seat_messages',
-      'advisor_boss_commands',
-      'advisor_seat_transcript',
       'docs_tree',
       'docs_file',
       'pages_list',
@@ -174,9 +170,6 @@ describe('operator structural write boundary', () => {
     expect(OPERATOR_ROUTES.find(route => route.id === 'board')).toEqual({ id: 'board', method: 'GET', pattern: OPERATOR_BOARD_ROUTE.source, write: false });
     expect(OPERATOR_ROUTES.find(route => route.id === 'board_seats')).toEqual({ id: 'board_seats', method: 'GET', pattern: OPERATOR_BOARD_SEATS_ROUTE.source, write: false });
     expect(OPERATOR_ROUTES.find(route => route.id === 'board_parents')).toEqual({ id: 'board_parents', method: 'GET', pattern: OPERATOR_BOARD_PARENTS_ROUTE.source, write: false });
-    expect(OPERATOR_ROUTES.find(route => route.id === 'advisor_seat_messages')).toEqual({ id: 'advisor_seat_messages', method: 'POST', pattern: OPERATOR_ADVISOR_MESSAGES_ROUTE.source, write: true });
-    expect(OPERATOR_ROUTES.find(route => route.id === 'advisor_boss_commands')).toEqual({ id: 'advisor_boss_commands', method: 'POST', pattern: OPERATOR_ADVISOR_BOSS_COMMANDS_ROUTE.source, write: true });
-    expect(OPERATOR_ROUTES.find(route => route.id === 'advisor_seat_transcript')).toEqual({ id: 'advisor_seat_transcript', method: 'GET', pattern: OPERATOR_ADVISOR_TRANSCRIPT_PATH, write: false });
     expect(patterns.get('docs_tree')).toBe(OPERATOR_DOCS_TREE_ROUTE.source);
     expect(patterns.get('docs_file')).toBe(OPERATOR_DOCS_FILE_ROUTE.source);
     expect(patterns.get('pages_list')).toBe(OPERATOR_PAGES_ROUTE.source);

@@ -1,9 +1,6 @@
 import {
   classifyStandaloneCandidateMetadata,
   classifyStandaloneCandidateStructural,
-  filterReadyStandaloneCandidates,
-  type StandaloneEvaluatedCandidateV1,
-  type StandaloneIntakeScanResultV1,
 } from '../../../core/board/seats-dispatch/standalone-intake';
 import { bodyLinks, type BoardSeatTerminalReadV1 } from '../../../core/board/board-contract';
 import { readMergeHold, readParkedItem } from '../../../core/board/merge-hold';
@@ -21,15 +18,12 @@ import { BoardCollectError, isRetryableRead, type GhCallResult } from '../collec
 import { readBlockedBy, readIssueComments, readIssueLabelers, readOpenPullRequests } from '../github-reads';
 import { readCollaboratorWritePermission } from '../collaborator-permission';
 
-export interface ScanStandaloneIntakeCandidatesInput {
+export interface ScanReadyStandaloneIssuesInput {
   readonly repo_root: string;
   readonly repository: string;
   readonly open_issues: readonly BoardOpenIssueSummaryV1[];
   readonly terminals: readonly BoardSeatTerminalReadV1[];
   readonly gh_runner?: (args: readonly string[]) => GhCallResult;
-}
-
-export interface ScanReadyStandaloneIssuesInput extends ScanStandaloneIntakeCandidatesInput {
   readonly seats: SeatsConfigV1;
   readonly quota: SeatAccountQuotas;
   readonly overrides?: SeatOverridesV1;
@@ -37,7 +31,7 @@ export interface ScanReadyStandaloneIssuesInput extends ScanStandaloneIntakeCand
 
 const RUN_LOCAL_LABEL = 'rh:run-local';
 
-function standaloneIntakeAuthority(input: ScanStandaloneIntakeCandidatesInput, onFailure: (error: unknown) => void) {
+function standaloneIntakeAuthority(input: ScanReadyStandaloneIssuesInput, onFailure: (error: unknown) => void) {
   const permissions = new Map<string, boolean>();
   const canWrite = (login: string): boolean => {
     const key = login.toLowerCase();
@@ -58,7 +52,6 @@ function standaloneIntakeAuthority(input: ScanStandaloneIntakeCandidatesInput, o
         return login != null && canWrite(login);
       });
     } catch (error) {
-      // The plan validator accepts degraded candidates. Missing authority must exclude the issue instead.
       if (!(error instanceof BoardCollectError || error instanceof BoardSourceError)) throw error;
       onFailure(error);
       return false;
@@ -66,18 +59,20 @@ function standaloneIntakeAuthority(input: ScanStandaloneIntakeCandidatesInput, o
   };
 }
 
-function scanStandaloneCandidatesInternal(
-  input: ScanStandaloneIntakeCandidatesInput,
-  readyFilter?: { readonly seats: SeatsConfigV1; readonly quota: SeatAccountQuotas; readonly overrides?: SeatOverridesV1 },
-): { readonly scan: StandaloneIntakeScanResultV1; readonly unread: boolean } {
+/**
+ * Scan every page of open standalone (non-parent, non-sub-issue) issues in `repository`
+ * and return sorted unblocked issue numbers with an available quota route (`#3833`).
+ * Truncated edges or unreadable comments fail closed per candidate without hiding others.
+ * `unread` reports that a candidate failed on a read that a later scan can complete.
+ */
+export function scanReadyStandaloneIssues(input: ScanReadyStandaloneIssuesInput): { readonly issues: readonly number[]; readonly unread: boolean } {
   let unread = false;
   const onFailure = (error: unknown) => { if (isRetryableRead(error)) unread = true; };
   const candidates = input.open_issues.filter(issue => issue.sub_issues.total === 0 && issue.parent_number == null);
   const liveIssues = new Set(input.terminals
     .filter(terminal => terminal.state === 'live' && terminal.labels.seat !== undefined && isWorkerSeat(terminal.labels.seat as SeatId))
     .map(terminal => terminal.labels.issue));
-  const evaluated: StandaloneEvaluatedCandidateV1[] = [];
-  const unavailableIssueNumbers = new Set<number>();
+  const ready: number[] = [];
   const hasIntakeAuthority = standaloneIntakeAuthority(input, onFailure);
   let openPullRequestsScan:
     | { readonly ok: true; readonly linked: ReadonlySet<number> }
@@ -107,68 +102,21 @@ function scanStandaloneCandidatesInternal(
       labels_truncated: false, blocked_by_truncated: false };
     if (classifyStandaloneCandidateStructural(metadata) === 'ineligible' || !hasIntakeAuthority(candidate, candidate.labels)) continue;
     try {
-      if (candidate.blocker_count === undefined) {
-        unavailableIssueNumbers.add(candidate.number);
-        continue;
-      }
+      if (candidate.blocker_count === undefined) continue;
       const blockedBy = readBlockedBy(input, input.repository, candidate.number, candidate.blocker_count);
-      if (readyFilter !== undefined && classifyStandaloneCandidateMetadata({
-        ...metadata, blocked_by: blockedBy, seats: readyFilter.seats, quota: readyFilter.quota, overrides: readyFilter.overrides,
+      if (classifyStandaloneCandidateMetadata({
+        ...metadata, blocked_by: blockedBy, seats: input.seats, quota: input.quota, overrides: input.overrides,
       }) === 'ineligible') continue;
       if (readLinkedIssues().has(candidate.number)) continue;
       const thread = readIssueComments(input, input.repository, candidate.number);
       const parked = readParkedItem('issue', candidate.number, thread) !== null
         || readMergeHold(thread, false).status !== 'none';
       if (parked || issueClaim(thread, candidate.number).status !== 'none' || activeCloudIssueClaim(thread) !== null) continue;
-      const openLocalBlockers = [...new Set(
-        blockedBy
-          .filter(blocker => blocker.state === 'open' && blocker.repository === undefined)
-          .map(blocker => blocker.number),
-      )].sort((left, right) => left - right);
-      const hasExternalOpenBlocker = blockedBy.some(
-        blocker => blocker.state === 'open' && blocker.repository !== undefined,
-      );
-      evaluated.push(Object.freeze({
-        number: candidate.number,
-        labels: candidate.labels,
-        open_local_blockers: Object.freeze(openLocalBlockers),
-        has_external_open_blocker: hasExternalOpenBlocker,
-      }));
+      ready.push(candidate.number);
     } catch (error) {
-      if (error instanceof BoardCollectError || error instanceof BoardSourceError) {
-        unavailableIssueNumbers.add(candidate.number);
-        onFailure(error);
-        continue;
-      }
-      throw error;
+      if (!(error instanceof BoardCollectError || error instanceof BoardSourceError)) throw error;
+      onFailure(error);
     }
   }
-  return {
-    scan: Object.freeze({
-      candidates: Object.freeze(evaluated.sort((left, right) => left.number - right.number)),
-      unavailable_issue_numbers: Object.freeze([...unavailableIssueNumbers].sort((left, right) => left - right)),
-    }),
-    unread,
-  };
-}
-
-/**
- * Quota-independent structural intake scan for standalone (non-parent, non-sub-issue) issues (#3833).
- * Returns each candidate's open local blockers, external blocker bit, and per-candidate unavailable issue numbers
- * so `validateAdvisorPlan` permits intra-bundle dependencies and degrades unavailable candidates cleanly.
- */
-export function scanStandaloneIntakeCandidates(input: ScanStandaloneIntakeCandidatesInput): StandaloneIntakeScanResultV1 {
-  return scanStandaloneCandidatesInternal(input).scan;
-}
-
-/**
- * Scan every page of open standalone (non-parent, non-sub-issue) issues in `repository`
- * and return sorted unblocked issue numbers with an available quota route (`#3833`).
- * Truncated edges or unreadable comments fail closed per candidate without hiding others.
- * `unread` reports that a candidate failed on a read that a later scan can complete.
- */
-export function scanReadyStandaloneIssues(input: ScanReadyStandaloneIssuesInput): { readonly issues: readonly number[]; readonly unread: boolean } {
-  const { seats, quota, overrides } = input;
-  const { scan, unread } = scanStandaloneCandidatesInternal(input, { seats, quota, overrides });
-  return { issues: filterReadyStandaloneCandidates(scan.candidates, seats, quota, overrides), unread };
+  return { issues: ready.sort((left, right) => left - right), unread };
 }

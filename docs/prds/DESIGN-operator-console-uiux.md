@@ -62,9 +62,9 @@ These rules come from the owner. They hold before any other rule in this brief.
 
 ## 4. Shell
 
-- **Sidebar.** Six items in this order, no groups: 首页, 对话, 进度, 架构, 文档, 环境. 对话 shows a badge with the number of threads that wait on the owner.
-- **Repository list.** Under the items, one row for each registered repository: its name and one short state (「1 等你」, 「2 在跑」, 「空闲」, 「卡住 1」). A press opens that repository. This list replaces the title bar repository switch on V3 screens.
-- **Footer.** One status line in words (「一切正常」 or the first problem), then the language and theme controls.
+- **Sidebar.** Six items in this order, no groups: 首页, 对话, 进度, 架构, 文档, 环境. 对话 shows a badge with the number of waits on the owner, from the same read as Home. While one repository has not reported its count, the badge shows the known waits with a plus (「2+」).
+- **Repository list.** Under the items, one row for each registered repository: its name and one short state (「1 等你」, 「2 在跑」, 「3 在线」, 「空闲」, 「卡住 1」, 「过期」). A repository without a report has no words on its row. The repositories that wait on the owner come first, the others keep the registry order. The list scrolls, and from nine repositories a search field takes the place of its heading. A press opens that repository: on 对话, 架构, 文档 and Pages the page stays open, on the other pages its Progress room opens. The list replaces the title bar repository switch. In the collapsed sidebar one button opens the sidebar again.
+- **Footer.** One status line in words (「一切正常」 or the first problem) and the version, then the language and theme controls. A press on a problem opens the page that has the way out of it.
 - **Title bar.** The page name and, for a repository page, the repository name. Page actions sit at the right end.
 - **Pages.** The current Pages workspace moves into the conversation's right pane as the 「作品」 list when #4358 lands. Until then it stays.
 
@@ -75,7 +75,7 @@ Data: `BbsHomeV1` from `rh board context` through the Operator home read (B2). F
 From top to bottom:
 
 1. **Header.** 「首页」, 「全部仓库」 and the time of the last read (「12 秒前更新」). One status sentence: 「3 件事等你，6 个 worker 在跑」. 「打开对话」 at the right.
-2. **Numbers.** At most four: 等你, 在忙 (running workers), 今天合并, 卡住. A source that counts active seats, the orchestrator included, shows 在线席位 instead of 在忙. Each has one short line under it (the oldest wait, how many repositories, the stuck item). A press opens the matching list. Rendered with dev-ui `StatCards`.
+2. **Numbers.** At most four: 等你, 在忙 (running workers), 今天合并, 卡住. A source that counts active seats, the orchestrator included, shows 在线席位 instead of 在忙. Each has one short line under it (the oldest wait, how many repositories, the stuck item). A press opens the matching list. Rendered with `StatTile` (`desktop/app/components/StatTile.tsx`): dev-ui `StatCards` always draws a trend line, and Home has no trend data.
 3. **等你.** The owner's queue, oldest first, one action per row (dev-ui `ApprovalQueue` style). The BBS gives no wait age today, so the live queue keeps the BBS order (repository, parent, subject) until it carries creation times:
    - 问题卡: the question and its choices in place. A choice sends the answer. The row says 「已答「<choice>」」 only after the service accepts it; a refused answer leaves the question open.
    - 授权: the item, its state and the words to type, for example 「在总控窗口里说「合并 #4349」」. The one action is 「打开总控窗口」. There is no approve button (R7).
@@ -84,7 +84,7 @@ From top to bottom:
 5. **最近合并.** PR number, title, time. Four rows.
 6. **仓库.** One card per repository: name (with the registry id when two roots share a name), state badge, what it does now in one line, one small tile per active worker (letter and family color, a green ring while it runs) and the parent progress (「parent #4348 · 3/8」). Idle repositories say what happened last (「上一批 11:02 合并完」).
 
-Empty and failure states keep the B2 behavior: a stale read says 「过期」 and its time, an unobserved one 「还没观察到」; a refused read says why. A failed read never shows zero. A wait from a stale or unobserved repository carries the same mark.
+Empty and failure states keep the B2 behavior: a stale read says 「过期」 and its time, an unobserved one 「还没观察到」; a refused read names the service that does not answer and the command that starts it, one time for the page. Registered repositories without an observation are one list of names under 「还没报上来」, not one mark on each row. A failed read never shows zero. A wait from a stale or unobserved repository carries the same mark.
 
 ## 6. Conversation: two panes (#4358)
 
@@ -160,20 +160,20 @@ Cards come from rh data; the agent gives data only (PRD «Cards»). The card dat
 | `PlanReview` | Home 等你, conversation | Only the difference from the last version: 加, 挪, 放. The gatekeeper receipt state |
 | `InlineTextDiff` | Conversation, worker thread | The changed lines only. The full diff opens on the PR |
 | `ArtifactCard` | Conversation, 作品 list | Title, version, 「打开」, 「经 PR 发布」 |
-| `StatCards` | Home numbers | Four numbers at most |
+| `StatTile` (own) | Home numbers | Four numbers at most |
 | `ApprovalQueue` pattern | Home 等你 | Oldest first, one action per row |
 | `ParallelAgents` pattern | Home repository card, thread list | One row per worker: state and 「最近在做」 |
 | `Thinking`, `ToolCall`, `StatusPill` | Conversation | Thinking and tool calls folded by default |
 
 ## 9. Environment
 
-Data: the setup snapshot (`SetupSnapshotV2`), runtime detection, seats and the worktree topology. The page is one column of sections with the environment chat drawer at the right.
+Data: the setup snapshot (`SetupSnapshotV2`), runtime detection, seats and the Bot access snapshot. The page is one column of sections with the environment chat drawer at the right.
 
-1. **Header.** 「本机 agent 工作环境」, the time of the last check, 「重新检查」, and the drawer toggle (「环境对话」 / 「收起对话」). One sentence: 「3 项要修，1 项已经交给 agent」.
-2. **要修的.** One row per problem: what is wrong and what it means to the owner, in plain words. The one action is 「让 agent 修」. It opens the drawer with the message filled in. A fixed row shows 「已修好」 and when.
-3. **运行时.** One card per host CLI (Claude CLI, Codex CLI, Pi, Antigravity): state badge, sign-in state and version on separate lines, how it wakes and how fast, how it reads mail, MCP state in words. Two actions (for example 「重新登录」, 「打开配置」).
-4. **席位与模型.** Orchestrator, workers, gatekeeper, each in one line. A note that a change applies to new seats only.
-5. **技能、hooks 和通知.** One row each with a status dot.
+1. **Header.** 「本机 agent 工作环境」, the time of the last check, and the drawer toggle (「环境对话」 / 「收起对话」). One sentence: 「3 项要修，1 项已经交给 agent」. A warning is a reminder: it does not count as 「要修」, and it has its own card, 「提醒」. The page has no 「重新检查」: the title bar's 「刷新」 reads again, and a first check that still runs fills the page when it ends.
+2. **要修的.** One row per problem: what is wrong, in plain words. The technical title and the detail of the check are in 「详情」. The one action is 「让 agent 修」. It opens the drawer with the message filled in. A check that no agent can take shows its command to copy. A row whose recheck passed shows 「复查通过」 and leaves the count.
+3. **运行时.** One card per host CLI (Claude CLI, Codex CLI, Pi, Antigravity): state badge, version and hooks on separate lines, the review choice and the 「启用」 switch. An installed CLI that nobody set up shows 「没有接入」, not 「没装」. Sign-in, wake, mail and MCP per runtime have no source yet (§10); one line says so.
+4. **席位与模型.** Orchestrator, workers, gatekeeper, each in one line. 「修改」 opens the seat settings.
+5. **技能、hooks 和通知.** Skills, hooks, MCP and notifications: one row each with a status dot. A row opens its own settings area with a way back. The repository settings open the same way from the row after this card.
 6. **可回收.** One line: the size, what it is, and a command to copy. A clean needs the selected ids and their digest (`rh worktrees clean --ids … --expected-digest …`), so the page offers `rh worktrees list` until the model carries that complete command.
 
 ### Environment chat drawer
@@ -190,9 +190,9 @@ The static views in this change render from small view models. Each live source 
 
 | View model | File | Live source | Fields the live source does not give yet |
 | --- | --- | --- | --- |
-| `HomeView` | `desktop/app/features/home/home-view.ts` | `BbsHomeV1` (B2) | Per-repository "doing" line, worker tiles, running-worker count (the BBS counts active seats), stuck count, merged-today count, question choices, wait ages |
+| `HomeView` | `desktop/app/features/home/home-view.ts` | `BbsHomeV1` (B2) for the waits, the seats, the repository states and the next check. Dev Activity for 今天合并, 最近合并, the pull request titles and the 「doing」 line. The question cards of the Operator for the choices. `home-live.ts` joins them | Worker tiles, running-worker count (the BBS counts active seats), stuck count, child progress of a parent, wait ages, plan reviews |
 | `OfficeView` | `desktop/app/features/board/office-view.ts`, live mapping in `office-live.ts` | Parents, seats, the parent board, question cards and `BbsHomeV1` | Wake state, desk plan steps, mailbox lines, gatekeeper presence, review waits, batch capacity |
-| `EnvironmentView` | `desktop/app/features/environment/environment-view.ts` | `SetupSnapshotV2`, runtime detection, seats | Wake method and latency per host (from the A0 host matrix) |
+| `EnvironmentView` | `desktop/app/features/environment/environment-view.ts` | `SetupSnapshotV2`, runtime detection, seats, Bot access | Per host: sign-in state, wake method and latency (from the A0 host matrix), how it reads mail, its MCP servers. The size of the reclaimable worktrees |
 | Conversation | #4358 | Host session logs and mailbox | All; not in this change |
 
 `homeViewFromBbs` maps what the BBS gives today and leaves the rest empty. An empty field is not drawn. It is never filled with a guess. A total is known only when every repository on the page is fresh and measured its own count; otherwise the total is unknown and the status sentence says so. A repository is idle only when its waits and its work are both measured as zero; unmeasured counts show 「还没报上来」.

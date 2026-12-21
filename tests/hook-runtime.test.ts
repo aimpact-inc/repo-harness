@@ -331,14 +331,14 @@ describe('host envelopes on the real hook entry (#678)', () => {
     const root = fixture();
     try {
       const input = { cwd: root, conversationId: 'agy-seat' };
-      const tools = ['gh', 'net', 'read', 'shell'] as const;
-      const wanted = agySeatBrief('advisor', { runtime: 'agy', model: null, effort: null, advisor_model: null, tools, fleet: [] });
+      const tools = ['gh', 'mcp', 'net', 'read', 'shell', 'tasks'] as const;
+      const wanted = agySeatBrief('orchestrator', { runtime: 'agy', model: null, effort: null, advisor_model: null, tools, fleet: [] });
       const run = (extraEnv: NodeJS.ProcessEnv) => {
         const start = host(root, 'antigravity', 'SessionStart', 'default', input, extraEnv);
         expect([start.status, start.stderr]).toEqual([0, '']);
         return JSON.parse(start.stdout).injectSteps[0].systemMessage.systemMessage as string;
       };
-      const seat = { REPO_HARNESS_SEAT: 'advisor', REPO_HARNESS_SEAT_TOOLS: tools.join(',') };
+      const seat = { REPO_HARNESS_SEAT: 'orchestrator', REPO_HARNESS_SEAT_TOOLS: tools.join(',') };
       expect(run(seat)).toContain(wanted);
       const workerTools = ['edit', 'gh', 'net', 'read', 'shell'] as const;
       const workerBrief = run({ REPO_HARNESS_SEAT: 'worker-neon', REPO_HARNESS_SEAT_TOOLS: workerTools.join(',') });
@@ -348,10 +348,10 @@ describe('host envelopes on the real hook entry (#678)', () => {
       const noShellBrief = run({ REPO_HARNESS_SEAT: 'worker-neon', REPO_HARNESS_SEAT_TOOLS: 'edit,read' });
       expect(noShellBrief).toContain('Report the checks that need a shell to the orchestrator.');
       expect(noShellBrief).not.toContain('with shell `rh mail send`');
-      for (const env of [{}, { REPO_HARNESS_SEAT_TOOLS: tools.join(',') }, { REPO_HARNESS_SEAT: 'advisor' }]) {
+      for (const env of [{}, { REPO_HARNESS_SEAT_TOOLS: tools.join(',') }, { REPO_HARNESS_SEAT: 'orchestrator' }]) {
         const context = run(env);
         expect(context).toContain('[EditGuardScope]');
-        expect(context).not.toContain('You are the advisor seat.');
+        expect(context).not.toContain('You are the orchestrator seat.');
         expect(context).not.toContain('[SeatBrief]');
       }
       for (const invalid of [
@@ -361,7 +361,7 @@ describe('host envelopes on the real hook entry (#678)', () => {
       ]) {
         const context = run(invalid);
         expect(context).toContain('[SeatBrief]');
-        expect(context).not.toContain('You are the advisor seat.');
+        expect(context).not.toContain('You are the orchestrator seat.');
         expect(context).not.toContain('Perform a read-only review');
       }
     } finally { rmSync(root, { recursive: true, force: true }); }
@@ -413,7 +413,7 @@ describe('host envelopes on the real hook entry (#678)', () => {
       const sendMessageDenied = `${JSON.stringify({ decision: 'deny', reason: ANTIGRAVITY_SEND_MESSAGE_DENIAL })}\n`;
 
       // Eligible seats allow research with absent or inherit Workspace.
-      for (const seat of ['advisor', 'orchestrator', 'worker', 'worker-deep', 'worker-opus', 'worker-neon', 'worker-neon-deep']) {
+      for (const seat of ['orchestrator', 'worker', 'worker-deep', 'worker-opus', 'worker-neon', 'worker-neon-deep']) {
         for (const args of [{ TypeName: 'research' }, { TypeName: 'research', Workspace: 'inherit' }]) {
           const allowed = run('invoke_subagent', args, { REPO_HARNESS_SEAT: seat });
           expect([seat, args, allowed.status, allowed.stdout, allowed.stderr]).toEqual([seat, args, 0, '', '']);
@@ -427,7 +427,7 @@ describe('host envelopes on the real hook entry (#678)', () => {
       }
 
       // schedule is denied unconditionally on managed seats even when REPO_HARNESS_SEAT_TOOLS includes schedule.
-      for (const seat of ['advisor', 'orchestrator', 'worker']) {
+      for (const seat of ['orchestrator', 'worker']) {
         const res = run('schedule', { DurationSeconds: 60 }, { REPO_HARNESS_SEAT: seat, REPO_HARNESS_SEAT_TOOLS: 'edit,gh,mcp,net,read,schedule,shell' });
         expect([seat, res.status, res.stdout, res.stderr]).toEqual([seat, 0, denied, '']);
       }
@@ -448,7 +448,7 @@ describe('host envelopes on the real hook entry (#678)', () => {
         ['swarm', {}],
       ] as const) {
         const expected = name === 'send_message' ? sendMessageDenied : denied;
-        for (const seat of ['advisor', 'orchestrator', 'worker']) {
+        for (const seat of ['orchestrator', 'worker']) {
           const res = run(name, args, { REPO_HARNESS_SEAT: seat, REPO_HARNESS_SEAT_TOOLS: 'edit,gh,mcp,net,read,schedule,shell' });
           expect([seat, name, args, res.status, res.stdout, res.stderr]).toEqual([seat, name, args, 0, expected, '']);
         }

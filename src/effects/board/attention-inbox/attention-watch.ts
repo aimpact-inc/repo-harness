@@ -3,8 +3,8 @@ import { basename, dirname, join } from 'node:path';
 import { advanceA22ProbeObservations, evaluateBoardAttention, reviewSeatTerminalFinished, type A22ProbeObservationV1 } from '../../../core/board/attention';
 import { isTaskSeat } from '../../../core/board/seats-dispatch/desk';
 import {
-  ADVISOR_CAP_SPAN_MS, attentionBaseFindingKey, attentionFindingKey, deliveryTiming, liveSeatTerminals, planAttentionDeliveries,
-  type AttentionHostPortsV1, type AttentionSentEntryV1, type AttentionSentV1,
+  OWNER_NOTICE_SPAN_MS, OWNER_SENT_SLOT, attentionFindingKey, deliveryTiming, liveSeatTerminals, planAttentionDeliveries,
+  type AttentionHostPortsV1, type AttentionSentEntryV1, type AttentionSentV1, type OwnerNoticeHistoryV1, type OwnerNoticeV1,
 } from '../../../core/board/attention-inbox/attention-delivery';
 import type { AutopilotQuotaAuthorityV1 } from '../../../core/board/autopilot';
 import type { BoardHostPortsV1, BoardV1 } from '../../../core/board/board-contract';
@@ -13,6 +13,7 @@ import { nextOwnerQuestionDefaultDueMs } from '../../../core/board/acceptance-ga
 import {
   ATTENTION_FINDING_EVENT_KIND,
   buildAttentionFindingNotifyEvent,
+  buildOwnerAttentionNotifyEvent,
   findingTouchesI1OrI2,
   mergeNotifyChannelProgress,
   notifyContentSha256,
@@ -27,7 +28,7 @@ import { decodeRestCheckRun } from '../../../core/board/source-pull-request';
 import type { NotifyChannel } from '../../../core/decision/notify-relay-record';
 import { isBlockingSeverity, type ReviewSeverity } from '../../../core/review/finding-severity';
 import { repoHarnessHome } from '../../repo-harness-home';
-import { readAutopilotSeatsAndQuota, seatQuotaResetLookup, type AttentionQuotaPorts } from './attention-autopilot';
+import { readAutopilotSeatsAndQuota, seatQuotaResetLookup, type AttentionQuotaPorts } from './seat-quota';
 import type { AttentionEngineActLogV1, AttentionEngineNoticeV1, AttentionEngineRunner } from './attention-engine';
 import {
   appendAttentionLog,
@@ -81,32 +82,32 @@ export type AttentionLogRecordV1 = { readonly at: string; readonly window: strin
   | { readonly kind: 'owner_question_default'; readonly outcome: OwnerQuestionDefaultOutcomeV1 }
   | { readonly kind: 'engine'; readonly act: AttentionEngineActLogV1 }
   | { readonly kind: 'skip'; readonly route: string; readonly reason: string }
+  | { readonly kind: 'owner_notice'; readonly outcome: 'sent' | 'send_failed' | 'not_configured'; readonly rules: readonly string[]; readonly keys: readonly string[] }
   | { readonly kind: 'send'; readonly route: string; readonly terminal: string; readonly rules: readonly string[]; readonly outcome: AttentionSendOutcome; readonly detail: string | null }
 );
 
-/** Parent windows in the last 24 hours with an advisor send, across all logs of the repository. */
-export function advisorWakes(path: string, now: Date): number {
+/** The sent owner notices in all logs of the repository. The logs survive a Supervisor restart, so the daily cap does too. */
+export function ownerNoticeHistory(path: string, now: Date): OwnerNoticeHistoryV1 {
   const directory = dirname(path);
   const name = basename(path);
   const prefix = name.slice(0, name.lastIndexOf('-') + 1);
   let files: string[];
   try { files = readdirSync(directory); } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { last_day: 0, keys: new Set() };
     throw error;
   }
-  const since = now.getTime() - ADVISOR_CAP_SPAN_MS;
-  let wakes = 0;
+  const since = now.getTime() - OWNER_NOTICE_SPAN_MS;
+  const keys = new Set<string>();
+  let last_day = 0;
   for (const file of files.filter(file => file.startsWith(prefix) && file.endsWith('.jsonl'))) {
-    const text = readFileSync(join(directory, file), 'utf8');
-    // Different parents can start a window at the same time.
-    const windows = new Set<string>();
-    for (const line of text.split('\n').filter(Boolean)) {
+    for (const line of readFileSync(join(directory, file), 'utf8').split('\n').filter(Boolean)) {
       const record = JSON.parse(line) as AttentionLogRecordV1;
-      if (record.kind === 'send' && record.route === 'advisor' && record.outcome === 'sent' && Date.parse(record.at) > since) windows.add(record.window);
+      if (record.kind !== 'owner_notice' || record.outcome !== 'sent') continue;
+      for (const key of record.keys) keys.add(key);
+      if (Date.parse(record.at) > since) last_day += 1;
     }
-    wakes += windows.size;
   }
-  return wakes;
+  return { last_day, keys };
 }
 
 export const REVIEW_COLLECT_TICK_MS = 30_000;
@@ -310,15 +311,7 @@ export function isRecoverableCollectError(error: unknown): error is BoardCollect
   return error instanceof BoardCollectError || error instanceof BoardSourceError;
 }
 
-interface CollectErrorStageTargets {
-  readonly orchestrators: readonly string[];
-  readonly advisors: readonly string[];
-}
-
-function resolveCollectErrorStageTargets(
-  input: AttentionWindowInput,
-  repositoryId: number | null,
-): CollectErrorStageTargets {
+function resolveCollectErrorTargets(input: AttentionWindowInput, repositoryId: number | null): readonly string[] {
   const readTerminals = input.seat_terminals
     ?? (repositoryId !== null && input.host.seatTerminals !== undefined
       ? () => input.host.seatTerminals!(String(repositoryId))
@@ -326,23 +319,12 @@ function resolveCollectErrorStageTargets(
   if (readTerminals !== undefined) {
     const read = readTerminals();
     if (read.status === 'observed') {
-      return {
-        orchestrators: read.terminals
-          .filter(terminal => terminal.state === 'live' && terminal.labels.seat === 'orchestrator')
-          .map(terminal => terminal.address),
-        advisors: read.terminals
-          .filter(terminal => terminal.state === 'live' && terminal.labels.seat === 'advisor')
-          .map(terminal => terminal.address),
-      };
+      return read.terminals
+        .filter(terminal => terminal.state === 'live' && terminal.labels.seat === 'orchestrator')
+        .map(terminal => terminal.address);
     }
   }
-  if (input.previous != null) {
-    return {
-      orchestrators: liveSeatTerminals(input.previous, 'orchestrator').map(terminal => terminal.address),
-      advisors: liveSeatTerminals(input.previous, 'advisor').map(terminal => terminal.address),
-    };
-  }
-  return { orchestrators: [], advisors: [] };
+  return input.previous == null ? [] : liveSeatTerminals(input.previous, 'orchestrator').map(terminal => terminal.address);
 }
 
 export type AttentionWindowReview = (
@@ -473,59 +455,23 @@ async function handleRecoverableCollectError(
   log({ kind: 'error', message });
   if (failures >= WATCHER_COLLECT_ALERT_ATTEMPT && !alreadyNotified) {
     const notice = `[rh-attention] P1 watcher-collect-error #${input.parent}: ${failures} consecutive board read failures (${error.name}): ${message}`;
-    const targets = resolveCollectErrorStageTargets(input, repositoryId);
-    const fallbackRoute: 'orchestrator' | 'advisor' = targets.orchestrators.length > 0
-      ? 'orchestrator'
-      : targets.advisors.length > 0 ? 'advisor' : 'orchestrator';
+    if (!findingLogged) {
+      log({ kind: 'finding', rule: 'watcher-collect-error', route: 'orchestrator', message: notice });
+      findingLogged = true;
+    }
     if (!input.deliver) {
-      if (!findingLogged) {
-        log({ kind: 'finding', rule: 'watcher-collect-error', route: fallbackRoute, message: notice });
-        findingLogged = true;
-      }
       notified = true;
     } else {
-      const sendRecords: { readonly route: 'orchestrator' | 'advisor'; readonly terminal: string; readonly outcome: 'sent' | 'send_failed'; readonly detail: string | null }[] = [];
-      let deliveredRoute: 'orchestrator' | 'advisor' | null = null;
-      for (const terminal of targets.orchestrators) {
-        const result = input.host.send(terminal, notice, 'orchestrator');
-        sendRecords.push({
-          route: 'orchestrator',
-          terminal,
-          outcome: result.status === 'sent' ? 'sent' : 'send_failed',
-          detail: result.status === 'sent' ? null : result.detail,
-        });
-        if (result.status === 'sent') {
-          notified = true;
-          deliveredRoute = 'orchestrator';
-        }
-      }
-      if (!notified) {
-        for (const terminal of targets.advisors) {
-          const result = input.host.send(terminal, notice, 'advisor');
-          sendRecords.push({
-            route: 'advisor',
-            terminal,
-            outcome: result.status === 'sent' ? 'sent' : 'send_failed',
-            detail: result.status === 'sent' ? null : result.detail,
-          });
-          if (result.status === 'sent') {
-            notified = true;
-            deliveredRoute = 'advisor';
-          }
-        }
-      }
-      if (!findingLogged) {
-        log({ kind: 'finding', rule: 'watcher-collect-error', route: deliveredRoute ?? fallbackRoute, message: notice });
-        findingLogged = true;
-      }
-      for (const entry of sendRecords) {
+      for (const terminal of resolveCollectErrorTargets(input, repositoryId)) {
+        const result = input.host.send(terminal, notice);
+        if (result.status === 'sent') notified = true;
         log({
           kind: 'send',
-          route: entry.route,
-          terminal: entry.terminal,
+          route: 'orchestrator',
+          terminal,
           rules: ['watcher-collect-error'],
-          outcome: entry.outcome,
-          detail: entry.detail,
+          outcome: result.status === 'sent' ? 'sent' : 'send_failed',
+          detail: result.status === 'sent' ? null : result.detail,
         });
       }
     }
@@ -601,6 +547,35 @@ async function collectWindowBoardAndReview(
   return { board, review_notices };
 }
 
+/**
+ * Send one owner notice and keep its keys, so the same open findings give no second one. The caller holds the queue of
+ * the repository from the history read to the log line, so two parents cannot pass the daily cap together.
+ */
+async function sendOwnerNotice(
+  input: AttentionWindowInput,
+  board: BoardV1,
+  notice: OwnerNoticeV1,
+  prior: AttentionWindowSlots,
+  started: Date,
+  log: (record: Record<string, unknown>) => void,
+): Promise<void> {
+  let outcome: 'sent' | 'send_failed' | 'not_configured' = 'not_configured';
+  if (input.notify !== undefined) {
+    try {
+      const delivery = await input.notify(input.env ?? process.env, buildOwnerAttentionNotifyEvent(board, notice));
+      // One reached channel is a sent notice: a retry would send it there again.
+      if (delivery.status === 'sent' || delivery.succeeded_channels.length > 0) outcome = 'sent';
+      else if (delivery.status === 'failed') outcome = 'send_failed';
+    } catch {
+      outcome = 'send_failed';
+    }
+  }
+  log({ kind: 'owner_notice', outcome, rules: notice.findings.map(finding => finding.rule), keys: notice.keys });
+  if (outcome !== 'sent') return;
+  const entries = notice.keys.map(key => [key, { count: 1, last_sent_ms: started.getTime() }] as const);
+  prior.set(OWNER_SENT_SLOT, new Map([...prior.get(OWNER_SENT_SLOT) ?? [], ...entries]));
+}
+
 /** Plan findings, review starts and auto-pilot engine acts from one snapshot before the watcher waits for another wake. */
 async function runAttentionTick(
   input: AttentionWindowInput,
@@ -638,7 +613,8 @@ async function runAttentionTick(
   const deliverableAttention = engine !== null && engine.suppressed_finding_keys.size > 0
     ? { ...attention, findings: attention.findings.filter(finding => !engine.suppressed_finding_keys.has(attentionFindingKey(finding))) }
     : attention;
-  const plan = planAttentionDeliveries(board, deliverableAttention, advisorWakes(input.log_path, started), prior, started.getTime());
+  const plan = planAttentionDeliveries(board, deliverableAttention, ownerNoticeHistory(input.log_path, started), prior, started.getTime());
+  if (input.deliver && plan.owner_notice !== null) await sendOwnerNotice(input, board, plan.owner_notice, prior, started, log);
   return { ...collected, attention, deliverableAttention, plan, checkTick, quotaWakeAtMs: quota?.wake_at_ms, engine };
 }
 
@@ -691,7 +667,7 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
   // A slot that keeps no open key leaves the map: a watcher that runs for days keeps no empty slot for each terminal.
   const next = new AttentionWindowSlots(memory);
   for (const [slot, entries] of prior) {
-    const held = [...entries].filter(([key]) => open.has(attentionBaseFindingKey(key)));
+    const held = [...entries].filter(([key]) => open.has(key));
     if (held.length > 0) next.set(slot, new Map(held));
   }
   for (const finding of attention.findings) log({ kind: 'finding', rule: finding.rule, route: finding.route, message: finding.message });
@@ -702,7 +678,8 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
     for (const [key, state] of priorNotified) {
       if (open.has(key)) retainedNotified.set(key, state);
     }
-    for (const finding of attention.findings) {
+    // An owner finding has its own notice.
+    for (const finding of attention.findings.filter(entry => entry.route !== 'owner')) {
       const key = attentionFindingKey(finding);
       const existing = retainedNotified.get(key);
       if (existing?.complete === true) continue;

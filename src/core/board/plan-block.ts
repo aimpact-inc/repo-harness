@@ -19,8 +19,6 @@ export interface PlanCommentFieldsV1 {
   readonly baseline: string;
   /** The plan comment URL that this plan replaces; null on the first plan of a thread. */
   readonly supersedes: string | null;
-  /** Optional `advisor-plan` comment URL on this parent thread whose dispatch order this plan adopts. */
-  readonly adopts?: string | null;
   readonly block: PlanBlockV3;
 }
 
@@ -155,32 +153,11 @@ export function renderPlanComment(fields: PlanCommentFieldsV1): string {
     `Coordinator: ${fields.coordinator}`,
     `Baseline: ${fields.baseline}`,
     ...(fields.supersedes === null ? [] : [`Supersedes: ${fields.supersedes}`]),
-    ...(fields.adopts == null ? [] : [`Adopts: ${fields.adopts}`]),
     '', '```json', JSON.stringify(fields.block), '```',
   ].join('\n');
 }
 
-/** Canonical sorted deduplicated member-set key (`a,b`) for comparing plan units and advisor-plan subject lists. */
+/** Canonical sorted deduplicated member-set key (`a,b`) for comparing plan units. */
 export function canonicalSubjectKey(numbers: readonly number[]): string {
   return [...new Set(numbers)].sort((left, right) => left - right).join(',');
-}
-
-/** Parse leading subject issue reference(s) (`#N` or `[#a, #b]` / `[[#a, #b]]`) and whether explanatory reason text follows. */
-export function parsePlanEntrySubject(line: string): { readonly subjects: readonly number[]; readonly has_reason: boolean } {
-  const trimmed = line.trim().replace(/^(?:[-*]|\d+\.)\s+/u, '');
-  const bundleMatch = /^\[+\s*(#[1-9][0-9]*(?:\s*(?:,|\+|&)\s*#[1-9][0-9]*)*)\s*\]+/u.exec(trimmed);
-  let subjectSlice = '';
-  let rest = '';
-  if (bundleMatch !== null) {
-    subjectSlice = bundleMatch[1]!;
-    rest = trimmed.slice(bundleMatch[0].length);
-  } else {
-    const leadMatch = /^(#[1-9][0-9]*(?:\s*(?:,|\+|&)\s*#[1-9][0-9]*)*)(?=$|[\s:;—–\-()[\]])/u.exec(trimmed);
-    if (leadMatch === null) return { subjects: [], has_reason: false };
-    subjectSlice = leadMatch[1]!;
-    rest = trimmed.slice(leadMatch[0].length);
-  }
-  const subjects = [...subjectSlice.matchAll(/#([1-9][0-9]*)/gu)].map(match => Number(match[1]));
-  const cleanedReason = rest.replace(/[\s:;\-—–()[\]]+/gu, '');
-  return { subjects, has_reason: cleanedReason.length > 0 };
 }

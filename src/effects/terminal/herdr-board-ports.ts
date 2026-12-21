@@ -1,8 +1,6 @@
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncReturns } from 'child_process';
 import { dlopen, ptr } from 'bun:ffi';
 import type {
-  AdvisorTimerHostPortsV1,
-  AdvisorTimerTerminalV1,
   AttentionHostFailureV1,
   AttentionHostPortsV1,
   AttentionWatcherV1,
@@ -13,14 +11,12 @@ import { isReviewSeat } from '../../core/board/seats-settings';
 import { parseWindowsFiletime, readSessionProcessIdentity } from './task-session-io';
 import {
   HERDR_APP_LABEL,
-  RH_ADVISOR_TIMER_SERVICE_LABELS,
   RH_ATTENTION_SERVICE_LABELS,
   RH_LABEL,
   type HcLabels,
 } from './herdr-labels';
 import {
   HERDR_CORE_MAX_OUTPUT_BYTES,
-  HERDR_CORE_TIMEOUT_MS,
   HerdrCoreError,
   hcGet,
   hcKill,
@@ -31,8 +27,6 @@ import {
   hcReadLiveChildParents,
   hcRm,
   hcRun,
-  hcSend,
-  hcSendOwned,
   hcTimeoutMs,
   hcVersion,
   hcWait,
@@ -40,9 +34,6 @@ import {
   type HerdrCoreOptions,
 } from './herdr-core';
 import { herdrAppList } from './herdr-app';
-
-/** Default timeout for `hc send` in `rh board advisor-timer --watch` (exceeds hc's 60 s wait while input is typed). */
-export const ADVISOR_TIMER_SEND_TIMEOUT_MS = 60_000 + HERDR_CORE_TIMEOUT_MS;
 
 const SHELL_NAMES: ReadonlySet<string> = new Set([
   'zsh', 'bash', 'sh', 'fish', 'dash', 'ash', 'ksh', 'tcsh', 'csh', 'nu', 'pwsh', 'powershell', 'cmd', 'cmd.exe',
@@ -222,7 +213,7 @@ function posixProcessParents(options: HerdrCoreOptions, spawnProcess: NonNullabl
   return rows;
 }
 
-/** The board host port (#1505): the seat terminals of one repository with their parent labels (#1780), the hc version, the live-child check (#3738), and the advisor seat send and read (#1756). */
+/** The board host port (#1505): the seat terminals of one repository with their parent labels (#1780), the hc version, the live-child check (#3738), and the seat screen read. */
 export function boardHostPorts(options: HerdrCoreOptions = {}, processes: BoardProcessPorts = {}): BoardReapHostPortsV1 {
   const unavailable = (error: unknown) => {
     if (error instanceof HerdrCoreError) return { status: 'unavailable', reason: `hc_${error.reason}` } as const;
@@ -236,13 +227,6 @@ export function boardHostPorts(options: HerdrCoreOptions = {}, processes: BoardP
     hcVersion: () => {
       try {
         return { status: 'observed', version: hcVersion(options) };
-      } catch (error) {
-        return unavailable(error);
-      }
-    },
-    advisorSend: (address, text) => {
-      try {
-        return { status: 'sent', ...hcSend(address, text, options) };
       } catch (error) {
         return unavailable(error);
       }
@@ -350,82 +334,5 @@ export function attentionHostPorts(options: HerdrCoreOptions = {}, send: Attenti
       } catch (error) { return failed(error); }
     },
     seatTerminals: (repositoryId) => readRepositorySeats(repositoryId, false, options),
-  };
-}
-
-export interface AdvisorTimerHostPortsOptions extends HerdrCoreOptions {
-  /** Short timeout applied only to `advisor-timer start` (`timers(repository)` and `startTimer`). */
-  readonly startTimeoutMs?: number;
-  /** Timeout for `hc send` in `advisor-timer --watch` (defaults to `ADVISOR_TIMER_SEND_TIMEOUT_MS`, > 60 s). */
-  readonly sendTimeoutMs?: number;
-}
-
-/** The repository advisor timer host port (#3762): advisor-timer terminals by service label, live orchestrators, and hc send. */
-export function advisorTimerHostPorts(options: AdvisorTimerHostPortsOptions = {}): AdvisorTimerHostPortsV1 {
-  const startOptions: HerdrCoreOptions = options.startTimeoutMs === undefined
-    ? options
-    : { ...options, timeoutMs: options.startTimeoutMs };
-  const sendTimeoutMs = options.sendTimeoutMs ?? ADVISOR_TIMER_SEND_TIMEOUT_MS;
-  const failed = (error: unknown): AttentionHostFailureV1 => {
-    if (error instanceof HerdrCoreError) return { status: 'failed', reason: `hc_${error.reason}`, detail: error.message };
-    throw error;
-  };
-  const scoped = (repository: number): HcLabels =>
-    ({ ...RH_ADVISOR_TIMER_SERVICE_LABELS, [RH_LABEL.repository]: String(repository) });
-  const timer = (terminal: HcTerminal): AdvisorTimerTerminalV1 => ({
-    address: terminal.address,
-    state: terminal.state,
-    repository: terminal.labels[RH_LABEL.repository] ?? null,
-  });
-  return {
-    ownTerminal: () => {
-      const address = (options.env ?? process.env).HC_TERMINAL_ID;
-      if (address === undefined || address === '') return { status: 'failed', reason: 'not_advisor_timer', detail: 'HC_TERMINAL_ID is not set' };
-      try {
-        const terminal = hcGet(address, options);
-        if (terminal.labels[RH_LABEL.service] !== RH_ADVISOR_TIMER_SERVICE_LABELS[RH_LABEL.service]) {
-          return { status: 'failed', reason: 'not_advisor_timer', detail: `terminal ${terminal.address} has no advisor-timer service label` };
-        }
-        return { status: 'observed', ...timer(terminal) };
-      } catch (error) { return failed(error); }
-    },
-    timers: (repository) => {
-      const timerOptions = repository === undefined ? options : startOptions;
-      try {
-        const terminals = hcListTerminals(repository === undefined ? RH_ADVISOR_TIMER_SERVICE_LABELS : scoped(repository), { ...timerOptions, all: true });
-        return { status: 'observed', timers: terminals.map(timer) };
-      } catch (error) { return failed(error); }
-    },
-    liveOrchestratorRepositories: () => {
-      try {
-        const terminals = hcListTerminals({ [RH_LABEL.seat]: 'orchestrator' }, options);
-        const repositories = [...new Set(
-          terminals
-            .filter(entry => entry.state === 'live' && entry.labels[RH_LABEL.service] === undefined)
-            .map(entry => entry.labels[RH_LABEL.repository])
-            .filter((value): value is string => value !== undefined),
-        )];
-        return { status: 'observed', repositories };
-      } catch (error) { return failed(error); }
-    },
-    startTimer: (repository, cwd, argv) => {
-      // One live orchestrator is the hc parent (with --outlive-parent so the timer survives resets and notifies on exit).
-      const seats = readRepositorySeats(String(repository), false, startOptions);
-      if (seats.status === 'unavailable') return { status: 'failed', reason: seats.reason, detail: 'hc did not list the seat terminals' };
-      const orchestrators = seats.terminals.filter(terminal => terminal.labels.seat === 'orchestrator' && terminal.state === 'live');
-      const parent = orchestrators.length === 1 ? orchestrators[0]!.address : undefined;
-      try {
-        const run = parent === undefined ? { noParent: true } : { parent, outliveParent: true };
-        return { status: 'started', address: hcRun({ argv: [...argv], labels: scoped(repository), cwd, ...run, keep: true }, startOptions).address };
-      } catch (error) { return failed(error); }
-    },
-    send: (terminal, text) => {
-      const outcome = hcSendOwned(terminal, text, options, { ...options, timeoutMs: sendTimeoutMs });
-      if (outcome.phase === 'sent') return { status: 'sent' };
-      if (outcome.phase === 'send_failed' && outcome.error.reason === 'timeout') {
-        return { status: 'unknown', reason: 'hc_send_timeout', detail: outcome.error.message };
-      }
-      return failed(outcome.error);
-    },
   };
 }

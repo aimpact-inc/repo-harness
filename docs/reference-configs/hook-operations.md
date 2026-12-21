@@ -39,7 +39,7 @@ This table is the one route inventory. It lists the 9 entries of `ROUTES` in `sr
 | `PreToolUse.subagent` | `Agent` | Claude | `return-channel` | Append the return-channel contract and standing orders to a Claude `Agent` prompt. |
 | `PreToolUse.bash` | `Bash` (Antigravity: `run_command`) | Claude, Pi, Antigravity | `bash-mutation-guard` | Safety hook: deny a credential read (I1), a removal or overwrite of an existing user file outside the worktree and temp roots (I2), and whole-repository recursion (`git clean -x`, `find -delete`, `rm -r` of the root). |
 | `PreToolUse.question` | `AskUserQuestion` (Pi: `ask_user_question`, Antigravity: `ask_question`) | Claude, Pi, Antigravity | `question-guard` | Deny blocking question modals (`AskUserQuestion`, `ask_user_question`, `ask_question`) only when `REPO_HARNESS_SEAT=orchestrator`, so the orchestrator asks the owner in plain text instead of blocking asynchronous notices. |
-| `PreToolUse.seat-tools` | `^(?:invoke_subagent\|define_subagent\|manage_subagents\|send_message\|run_workflow\|swarm\|schedule)$` | Antigravity | `antigravity-seat-tools` | Enforce Antigravity native seat tool scope when `REPO_HARNESS_SEAT` is set: permit only research `invoke_subagent` with unset or `inherit` workspace on advisor, orchestrator, and non-light worker seats, and deny all other matched delegation and `schedule` tools. |
+| `PreToolUse.seat-tools` | `^(?:invoke_subagent\|define_subagent\|manage_subagents\|send_message\|run_workflow\|swarm\|schedule)$` | Antigravity | `antigravity-seat-tools` | Enforce Antigravity native seat tool scope when `REPO_HARNESS_SEAT` is set: permit only research `invoke_subagent` with unset or `inherit` workspace on orchestrator and non-light worker seats, and deny all other matched delegation and `schedule` tools. |
 | `UserPromptSubmit.inbox` | all prompts (Antigravity: `PreInvocation`) | Claude, Codex, Pi, Antigravity | `inbox` | Record the orchestrator session id and monotone input sequence without the prompt text, prepend the new mailbox message delta for this seat with a cursor, settle an id-addressed owner answer in the worker or orchestrator pane, recover the asking seat unfinished questions and deliver ordinary card answers to workers, and keep the Antigravity soft-watermark Stop advisory in the same context output. The tuple stays installed: removing it changes the Codex adapter order, which asks for trust again. |
 | `SubagentStart.context` | subagent start | Codex | `subagent-context` | Record the native role and model observation. Add the bounded child context and standing orders. |
 | `Stop.default` | session stop | Claude, Codex, Pi, Antigravity | `stop` | Publish the evidence checkpoint, request a seat handoff reset when a reset seat reaches the transcript size bound, and report protected path changes. |
@@ -115,8 +115,7 @@ sections stay. An optional section that does not fit becomes
 `[ContextRef:<id>] <source>`.
 
 `SessionStart` runs no security scan, no tooling update check and no worktree
-sweep. It writes no run identity and never spawns a process (no detached
-`advisor-timer` or background worker start). Run `rh security scan --json` or
+sweep. It writes no run identity and never spawns a process. Run `rh security scan --json` or
 `rh setup check --check-updates --json` when a task needs them.
 `rh worktrees start` runs the managed worktree sweep.
 
@@ -151,7 +150,7 @@ seat. Every host gets the same text. The proof of the seat depends on the host.
   not match the assignment also stops the card.
 
 Every other session gets no card. This covers a session without its proof and
-the advisor, worker, council, gatekeeper and reviewer seats.
+the worker, council, gatekeeper and reviewer seats.
 
 The state section, or its unavailable notice, comes first. The edit guard scope
 comes second and the card comes third. On Antigravity the seat brief follows and

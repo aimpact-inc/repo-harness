@@ -4,7 +4,7 @@
  * accounts, native ids and encoded data. The projector and the wire decoder
  * use the same function, so text that the filter would change never renders.
  */
-import { privateKeyLines } from '../board/seats-dispatch/advisor-seat-redaction';
+import { privateKeyLines } from '../board/seats-dispatch/seat-text-redaction';
 import { redactReviewInputText } from '../security/review-input-redaction';
 import { publicAgentConfigText } from './agent-config';
 

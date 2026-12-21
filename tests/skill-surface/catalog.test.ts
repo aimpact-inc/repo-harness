@@ -324,13 +324,13 @@ describe("skill-surface catalog: the real manifest.json on disk", () => {
   });
 
   // Current closed catalog excludes the retired headless plan skill.
-  test("covers all 24 repo-owned entries plus the 4 external skills (28 packages)", () => {
+  test("covers all 23 repo-owned entries plus the 4 external skills (27 packages)", () => {
     if (resolution.status !== "valid") throw new Error("expected valid catalog");
-    expect(resolution.catalog.packages.length).toBe(28);
+    expect(resolution.catalog.packages.length).toBe(27);
     expect(resolution.catalog.packages.some((p) => p.provider === "tw93/Waza")).toBe(false);
     expect(existsSync(join(ROOT, "src/core/skill-surface/waza-shared-rules.json"))).toBe(false);
     const repoOwned = resolution.catalog.packages.filter((p) => p.kind !== "external");
-    expect(repoOwned.length).toBe(24);
+    expect(repoOwned.length).toBe(23);
     expect(repoOwned.map(p => p.name)).not.toContain("claude-plan");
     const external = resolution.catalog.packages.filter((p) => p.kind === "external");
     expect(external.map((p) => p.name).sort()).toEqual([
@@ -356,10 +356,10 @@ describe("skill-surface catalog: the real manifest.json on disk", () => {
     }
   });
 
-  test("retiredPackages records all 20 retired names with a live or null replacement", () => {
+  test("retiredPackages records all 21 retired names with a live or null replacement", () => {
     if (resolution.status !== "valid") throw new Error("expected valid catalog");
     const catalog = resolution.catalog;
-    expect(catalog.retiredPackages.length).toBe(20);
+    expect(catalog.retiredPackages.length).toBe(21);
     const liveNames = new Set(catalog.packages.map((p) => p.name));
     for (const entry of catalog.retiredPackages) {
       expect(entry.note.length).toBeGreaterThan(0);
@@ -401,7 +401,7 @@ describe("skill-surface catalog: target post-cutover discovery matrix", () => {
       "repo-harness-check", "repo-harness-test", "repo-harness-product", "repo-harness-issue-flow", "repo-harness-ship",
       "repo-harness-sharpen", "repo-harness-reframe", "repo-harness-autopilot",
       "repo-harness-architecture", "repo-harness-archimap", "obsidian-memory", "windows-python-first",
-      "colab-gpu-runner", "colab-video-gen", "repo-harness-orchestrator", "repo-harness-advisor", "repo-harness-seat-handoff",
+      "colab-gpu-runner", "colab-video-gen", "repo-harness-orchestrator", "repo-harness-seat-handoff",
     ]);
   });
 
@@ -413,7 +413,7 @@ describe("skill-surface catalog: target post-cutover discovery matrix", () => {
     expect(facadesForSelection(catalog, ["platform"])).toEqual([...core, "windows-python-first"]);
     expect(facadesForSelection(catalog, ["colab"])).toEqual([...core, "colab-gpu-runner", "colab-video-gen"]);
     expect(dependencyClosureNames(catalog, "colab-video-gen")).toEqual(["colab-gpu-runner"]);
-    expect(facadesForSelection(catalog, ["peer-runtime"])).toEqual([...core, "repo-harness-orchestrator", "repo-harness-advisor", "repo-harness-seat-handoff"]);
+    expect(facadesForSelection(catalog, ["peer-runtime"])).toEqual([...core, "repo-harness-orchestrator", "repo-harness-seat-handoff"]);
   });
 
   test("repo-harness-cloud-bridge projects only on the cloud install profile for Claude", () => {
@@ -528,7 +528,7 @@ describe("skill-surface catalog: target post-cutover discovery matrix", () => {
       "repo-harness-cloud-bridge",
       "repo-harness-architecture", "repo-harness-archimap",
       "obsidian-memory", "windows-python-first", "colab-gpu-runner", "colab-video-gen",
-      "repo-harness-orchestrator", "repo-harness-advisor", "repo-harness-seat-handoff",
+      "repo-harness-orchestrator", "repo-harness-seat-handoff",
     ]);
     expect(externalSkills).toEqual([
       "repo-harness-cross-review", "repo-harness-herdr-portal", "herdr", "mermaid",
@@ -563,9 +563,9 @@ describe("skill-surface catalog: explicit-only projection onto host-native switc
     return existsSync(path) && /^\s*allow_implicit_invocation:\s*false\s*$/m.test(readFileSync(path, "utf-8"));
   }
 
-  test("the explicit-only set is exactly repo-harness-architecture, repo-harness-autopilot, repo-harness-ship, repo-harness-sharpen, repo-harness-reframe, obsidian-memory and the three seat skills", () => {
+  test("the explicit-only set is exactly repo-harness-architecture, repo-harness-autopilot, repo-harness-ship, repo-harness-sharpen, repo-harness-reframe, obsidian-memory and the two seat skills", () => {
     expect(facades.filter((pkg) => pkg.discoverability === "explicit-only").map((pkg) => pkg.name).sort()).toEqual([
-      "obsidian-memory", "repo-harness-advisor", "repo-harness-architecture", "repo-harness-autopilot", "repo-harness-orchestrator",
+      "obsidian-memory", "repo-harness-architecture", "repo-harness-autopilot", "repo-harness-orchestrator",
       "repo-harness-reframe", "repo-harness-seat-handoff", "repo-harness-sharpen", "repo-harness-ship",
     ]);
   });
@@ -637,7 +637,7 @@ test("audience source selection returns disjoint complete load groups and reject
     "repo-harness", "repo-harness-check", "repo-harness-product", "repo-harness-issue-flow", "repo-harness-ship",
     "repo-harness-sharpen", "repo-harness-reframe", "repo-harness-autopilot", "repo-harness-cloud-bridge",
     "obsidian-memory", "repo-harness-cross-review", "repo-harness-herdr-portal",
-    "repo-harness-orchestrator", "repo-harness-advisor", "repo-harness-seat-handoff",
+    "repo-harness-orchestrator", "repo-harness-seat-handoff",
     "repo-harness-strategy",
   ]);
   expect(lines(worker.stdout).map((line) => line.split("\t")[0])).toEqual([

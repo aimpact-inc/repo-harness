@@ -86,6 +86,8 @@ export class AttentionPoller {
   constructor(
     private readonly origin: string,
     private readonly onClick: () => void,
+    /** Every snapshot that the poll reads. The first one after a start is often empty: the service still collects. */
+    private readonly onSnapshot: (body: unknown) => void,
   ) {}
 
   start(): void {
@@ -142,7 +144,9 @@ export class AttentionPoller {
       if (response.status !== 200) {
         failure = `answered ${response.status}`;
       } else {
-        const attention = decodeAttention(await response.json());
+        const body: unknown = await response.json();
+        if (!this.stopped) this.onSnapshot(body);
+        const attention = decodeAttention(body);
         if (attention.kind === "count") {
           this.failing = false;
           return attention.items;

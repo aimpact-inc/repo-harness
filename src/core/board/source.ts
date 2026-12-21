@@ -6,7 +6,6 @@
 
 import type { Nodes } from 'mdast';
 import { fromMarkdown } from 'mdast-util-from-markdown';
-import { GIT_OID_PREFIX_SOURCE } from '../evidence/git-oid';
 import { GITHUB_NAME_PATTERN, GITHUB_OWNER_PATTERN } from './github-repository';
 import { commentId, field, type BoardCommentPageV1, type BoardCommentV1 } from './protocol-comments';
 import {
@@ -442,13 +441,8 @@ export function githubRemoteRepository(url: string): string | null {
   return match ? `${match[1]}/${match[2]}`.toLowerCase() : null;
 }
 
-/** The first line of a coordinator/advisor decision comment posted through `rh board post decision`. */
+/** The first line of a coordinator decision comment posted through `rh board post decision`. */
 export const DECISION_HEADER = 'repo-harness decision' as const;
-/** The first line of an advisor dispatch/triage plan comment posted through `rh board post advisor-plan`. */
-export const ADVISOR_PLAN_HEADER = 'repo-harness advisor-plan' as const;
-export const ADVISOR_PLAN_BLOCK_PROTOCOL = 1 as const;
-export const ADVISOR_PLAN_BLOCK_KIND = 'repo-harness.advisor-plan' as const;
-
 export interface DecisionCommentFieldsV1 {
   /** `'parent'` or the comment URL that the decision answers (such as a `boundary question` URL). */
   readonly re: string;
@@ -468,8 +462,6 @@ export interface DecisionCommentV1 {
 }
 
 const DECISION_APPLIES_TO_LINE = /^#[1-9][0-9]*(?:,\s*#[1-9][0-9]*)*$/u;
-const PROTOCOL_BASELINE = new RegExp(String.raw`^\S+@${GIT_OID_PREFIX_SOURCE}$`, 'u');
-const ADVISOR_PLAN_FENCE = /^```json[ \t]*\n([\s\S]*?)\n```[ \t]*$/gmu;
 
 export function renderDecisionComment(fields: DecisionCommentFieldsV1): string {
   return [
@@ -502,154 +494,4 @@ export function parseDecisionComment(comment: BoardCommentV1): DecisionCommentV1
     why,
     applies_to: Object.freeze(appliesTo),
   });
-}
-
-export interface AdvisorPlanBlockV1 {
-  readonly protocol: typeof ADVISOR_PLAN_BLOCK_PROTOCOL;
-  readonly kind: typeof ADVISOR_PLAN_BLOCK_KIND;
-  readonly ready_to_dispatch: readonly string[];
-  readonly blocked: readonly string[];
-  readonly ready_to_review_or_merge: readonly string[];
-  readonly needs_owner: readonly string[];
-}
-
-export interface AdvisorPlanCommentFieldsV1 {
-  readonly baseline: string;
-  readonly summary: string;
-  readonly bundle_audit: string;
-  readonly merge_strategy: string;
-  readonly source_verified: string;
-  readonly supersedes: string | null;
-  readonly unavailable_scopes?: readonly string[];
-  readonly block: AdvisorPlanBlockV1;
-}
-
-export interface AdvisorPlanCommentV1 {
-  readonly url: string;
-  readonly created_at: string;
-  readonly baseline: string;
-  readonly summary: string;
-  readonly bundle_audit: string;
-  readonly merge_strategy: string;
-  readonly source_verified: string;
-  readonly supersedes: string | null;
-  readonly unavailable_scopes?: readonly string[];
-  readonly block: AdvisorPlanBlockV1;
-}
-
-export class AdvisorPlanBlockError extends Error {
-  constructor(message: string) {
-    super(`advisor-plan block invalid: ${message}`);
-    this.name = 'AdvisorPlanBlockError';
-  }
-}
-
-const ADVISOR_PLAN_BLOCK_KEYS = ['protocol', 'kind', 'ready_to_dispatch', 'blocked', 'ready_to_review_or_merge', 'needs_owner'] as const;
-
-function advisorPlanTextArray(record: Record<string, unknown>, key: string): readonly string[] {
-  const value = record[key];
-  if (!Array.isArray(value)) throw new AdvisorPlanBlockError(`${key} is not an array`);
-  const items = value.map((entry, index) => {
-    if (typeof entry !== 'string' || entry.trim() === '') throw new AdvisorPlanBlockError(`${key}[${index}] must be a non-empty string`);
-    return entry;
-  });
-  return Object.freeze(items);
-}
-
-export function decodeAdvisorPlanBlockValue(value: unknown): AdvisorPlanBlockV1 {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new AdvisorPlanBlockError('advisor-plan block is not an object');
-  }
-  const record = value as Record<string, unknown>;
-  if (record.protocol !== ADVISOR_PLAN_BLOCK_PROTOCOL) {
-    throw new AdvisorPlanBlockError(`unsupported protocol ${JSON.stringify(record.protocol)}`);
-  }
-  if (record.kind !== ADVISOR_PLAN_BLOCK_KIND) {
-    throw new AdvisorPlanBlockError(`unsupported kind ${JSON.stringify(record.kind)}`);
-  }
-  const actual = Object.keys(record).sort().join(',');
-  const expected = [...ADVISOR_PLAN_BLOCK_KEYS].sort().join(',');
-  if (actual !== expected) {
-    throw new AdvisorPlanBlockError(`advisor-plan block fields are ${actual}, expected ${expected}`);
-  }
-  return Object.freeze({
-    protocol: ADVISOR_PLAN_BLOCK_PROTOCOL,
-    kind: ADVISOR_PLAN_BLOCK_KIND,
-    ready_to_dispatch: advisorPlanTextArray(record, 'ready_to_dispatch'),
-    blocked: advisorPlanTextArray(record, 'blocked'),
-    ready_to_review_or_merge: advisorPlanTextArray(record, 'ready_to_review_or_merge'),
-    needs_owner: advisorPlanTextArray(record, 'needs_owner'),
-  });
-}
-
-export function decodeAdvisorPlanBlock(commentBody: string): AdvisorPlanBlockV1 {
-  const blocks = [...commentBody.replace(/\r\n/gu, '\n').matchAll(ADVISOR_PLAN_FENCE)];
-  if (blocks.length !== 1) throw new AdvisorPlanBlockError(`the advisor-plan comment has ${blocks.length} fenced json blocks, expected 1`);
-  let value: unknown;
-  try {
-    value = JSON.parse(blocks[0]![1]!);
-  } catch {
-    throw new AdvisorPlanBlockError('the fenced block is not JSON');
-  }
-  return decodeAdvisorPlanBlockValue(value);
-}
-
-export function renderAdvisorPlanComment(fields: AdvisorPlanCommentFieldsV1): string {
-  const unavailableScopes = fields.unavailable_scopes?.map(scope => scope.trim()).filter(Boolean) ?? [];
-  return [
-    ADVISOR_PLAN_HEADER,
-    `Baseline: ${fields.baseline}`,
-    `Summary: ${fields.summary}`,
-    `Bundle audit: ${fields.bundle_audit}`,
-    `Merge strategy: ${fields.merge_strategy}`,
-    `Source verified: ${fields.source_verified}`,
-    ...(fields.supersedes === null ? [] : [`Supersedes: ${fields.supersedes}`]),
-    ...(unavailableScopes.length === 0 ? [] : [`Unavailable scopes: ${unavailableScopes.join(', ')}`]),
-    '', '```json', JSON.stringify(fields.block), '```',
-  ].join('\n');
-}
-
-export function parseAdvisorPlanComment(comment: BoardCommentV1): AdvisorPlanCommentV1 | null {
-  const header = comment.body.replace(/\r\n/gu, '\n').split('\n', 1)[0]!.trim();
-  if (header !== ADVISOR_PLAN_HEADER) return null;
-  const baseline = field(comment.body, 'Baseline');
-  const summary = field(comment.body, 'Summary');
-  const bundleAudit = field(comment.body, 'Bundle audit');
-  const mergeStrategy = field(comment.body, 'Merge strategy');
-  const sourceVerified = field(comment.body, 'Source verified');
-  const rawSupersedes = field(comment.body, 'Supersedes');
-  const rawUnavailableScopes = field(comment.body, 'Unavailable scopes');
-  if (
-    baseline === null || !PROTOCOL_BASELINE.test(baseline)
-    || summary === null || summary === ''
-    || bundleAudit === null || bundleAudit === ''
-    || mergeStrategy === null || mergeStrategy === ''
-    || sourceVerified === null || sourceVerified === ''
-  ) {
-    return null;
-  }
-  const supersedes = rawSupersedes === null ? null : commentId(rawSupersedes);
-  if (rawSupersedes !== null && supersedes === null) return null;
-  const unavailableScopes = rawUnavailableScopes === null
-    ? []
-    : rawUnavailableScopes.split(',').map(scope => scope.trim()).filter(Boolean);
-  if (rawUnavailableScopes !== null && unavailableScopes.length === 0) return null;
-  try {
-    const block = decodeAdvisorPlanBlock(comment.body);
-    return Object.freeze({
-      url: comment.url,
-      created_at: comment.created_at,
-      baseline,
-      summary,
-      bundle_audit: bundleAudit,
-      merge_strategy: mergeStrategy,
-      source_verified: sourceVerified,
-      supersedes,
-      ...(unavailableScopes.length === 0 ? {} : { unavailable_scopes: Object.freeze(unavailableScopes) }),
-      block,
-    });
-  } catch (error) {
-    if (error instanceof AdvisorPlanBlockError) return null;
-    throw error;
-  }
 }

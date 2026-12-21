@@ -3,7 +3,7 @@ import { isAutopilotEnabled, type AutopilotStateV1 } from '../autopilot';
 import { ISSUE_FLOW_WORKER_LIMIT } from '../seats-dispatch/desk';
 import { GITHUB_REPOSITORY } from '../github-repository';
 import { decodePlanBlock, decodePlanBlockValue, PLAN_BLOCK_KIND, PLAN_BLOCK_PROTOCOL, renderPlanComment, type PlanBlockV3, type PlanOrderEntryV3 } from '../plan-block';
-import { BoardPostFieldsError, checkPlanAdopts, checkPlanSupersedes, checkPostBody, decodePostFields, type BoardPostFieldsV1 } from './post';
+import { BoardPostFieldsError, checkPlanSupersedes, checkPostBody, decodePostFields, type BoardPostFieldsV1 } from './post';
 import type { BoardTier } from '../tier';
 import type { RoutingClass } from '../seats-settings';
 import { commentId, type BoardCommentPageV1 } from '../source';
@@ -46,7 +46,6 @@ export interface TriageManifestV1 {
   readonly coordinator: string;
   readonly baseline: string;
   readonly supersedes?: string | null;
-  readonly adopts?: string | null;
   readonly issues: readonly TriageManifestIssue[];
   readonly duplicates?: readonly TriageManifestDuplicate[];
   readonly merge_order: readonly PlanOrderEntryV3[];
@@ -109,16 +108,12 @@ export function decodeTriageManifest(value: unknown): TriageManifestV1 {
   if (commentId(coordinator) === null) fail('coordinator must be a GitHub comment URL');
   const baseline = nonEmptyString(value.baseline, 'baseline', fail);
   if (!BASELINE.test(baseline)) fail('baseline must be <branch>@<sha>');
-  const optionalCommentField = (key: 'supersedes' | 'adopts'): string | null | undefined => {
-    const raw = value[key];
-    if (raw === null) return null;
-    if (raw === undefined) return undefined;
-    const url = nonEmptyString(raw, key, fail);
-    if (commentId(url) === null) fail(`${key} must be a GitHub comment URL`);
-    return url;
-  };
-  const supersedes = optionalCommentField('supersedes');
-  const adopts = optionalCommentField('adopts');
+  let supersedes: string | null | undefined;
+  if (value.supersedes === null) supersedes = null;
+  else if (value.supersedes !== undefined) {
+    supersedes = nonEmptyString(value.supersedes, 'supersedes', fail);
+    if (commentId(supersedes) === null) fail('supersedes must be a GitHub comment URL');
+  }
   if (!Array.isArray(value.issues)) fail('issues must be an array');
   const issues = value.issues.map((raw, index) => decodeIssue(raw, index, fail));
   if (new Set(issues.map(issue => issue.number)).size !== issues.length) fail('issues repeats an issue number');
@@ -176,7 +171,6 @@ export function decodeTriageManifest(value: unknown): TriageManifestV1 {
     coordinator,
     baseline,
     ...(supersedes === undefined ? {} : { supersedes }),
-    ...(adopts === undefined ? {} : { adopts }),
     issues,
     ...(duplicates === undefined ? {} : { duplicates }),
     merge_order: planBlock.merge_order,
@@ -215,15 +209,11 @@ export function planTriageApply(
       coordinator: manifest.coordinator,
       baseline: manifest.baseline,
       supersedes: manifest.supersedes ?? null,
-      ...(manifest.adopts == null ? {} : { adopts: manifest.adopts }),
       block,
     });
     if (decoded.kind !== 'plan') throw new Error('expected plan post kind');
     post = decoded;
-    if (options.thread !== undefined) {
-      checkPlanSupersedes(post.fields, options.thread);
-      checkPlanAdopts(post.fields, options.thread);
-    }
+    if (options.thread !== undefined) checkPlanSupersedes(post.fields, options.thread);
   } catch (error) {
     if (error instanceof BoardPostFieldsError || error instanceof Error) {
       fail(error.message);

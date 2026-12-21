@@ -139,13 +139,13 @@ Risk: <what could break first>. Rollback: `git revert --no-edit <squash-commit>`
 
 ## Comments
 
-Do not wrap posted comments in an outer fence: start with `repo-harness <kind>` on line 1. End hand-posted Herdr seat comments with `Seat: <seat id> <hc address>` (omit outside Herdr). Use `rh board post` for the 8 supported kinds (`plan`, `advisor-plan`, `decision`, `hold`, `release`, `disposition`, `question`, `release-set-go`):
+Do not wrap posted comments in an outer fence: start with `repo-harness <kind>` on line 1. End hand-posted Herdr seat comments with `Seat: <seat id> <hc address>` (omit outside Herdr). Use `rh board post` for the supported kinds (`plan`, `decision`, `hold`, `release`, `disposition`, `question`, `release-set-go`, `cosign-proposal`):
 
 ```bash
 rh board post <kind> --target <number> --fields-file <path> [--dry-run] [--json]
 ```
 
-(`advisor` with `gh` is restricted by `assertBoardPostSeat` to `advisor-plan`, `decision`, `hold`, and `release-set-go`; invalid fields exit 2 `board_post_fields_invalid`.)
+(Invalid fields exit 2 `board_post_fields_invalid`.)
 
 ### issue claim
 
@@ -205,7 +205,7 @@ Affects: #<n>, #<m>
 
 ### decision
 
-Post via `rh board post decision` (`re`, `decision`, `why`, `applies_to`; reserve `Re: <question URL>` for the coordinator's confirming decision — advisor proposals use `Re: parent`):
+Post via `rh board post decision` (`re`, `decision`, `why`, `applies_to`; reserve `Re: <question URL>` for the coordinator's confirming decision):
 
 ```text
 repo-harness decision
@@ -221,38 +221,19 @@ For a trigger challenge (`orchestrator.md` §8), post the decision on the PR fir
 Challenge for <ids>: <sentence>. Write the trigger again for a default environment, or rate the finding by the bar. Reply with the full receipt after RECEIPT-JSON.
 ```
 
-### advisor-plan (optional, large batches)
-
-Post via `rh board post advisor-plan` (`baseline`, `summary`, `bundle_audit`, `merge_strategy`, `source_verified`, optional `supersedes`, `block`):
-
-```text
-repo-harness advisor-plan
-Baseline: main@<sha>
-Summary: <one-line dispatch or triage summary>
-Bundle audit: <verified [[#a, #b]] units or reason singletons stay separate>
-Merge strategy: <R9 sequential direct merge vs per-PR merge plan>
-Source verified: <checked source paths and symbols>
-Supersedes: <previous advisor-plan URL>   # omit when absent
-```
-
-```json
-{"protocol": 1, "kind": "repo-harness.advisor-plan", "ready_to_dispatch": ["#101: <unit>"], "blocked": ["#102: <reason>"], "ready_to_review_or_merge": ["PR #201: <state>"], "needs_owner": ["none"]}
-```
-
 ### Batch retro (optional, on closed parent)
 
-Deliver `<= 30` lines inline via `hc send` from `advisor` to `orchestrator` for posting on the closed parent (`advisor.md` §5): parent/window, top 1–3 bottlenecks (`over-engineered`/`over-relaxed`), wasted time/rounds, exact levers.
+The orchestrator posts `<= 30` lines on the closed parent (`orchestrator.md` §10): parent/window, top 1–3 bottlenecks (`over-engineered`/`over-relaxed`), wasted time/rounds, exact levers.
 
 ### plan
 
-Optional parent plan comment posted via `rh board post plan` (`coordinator`, `baseline`, `supersedes`, optional `adopts`, `block`). `decodePlanBlock` in `src/core/board/plan-block.ts` validates the single fenced `json` block (`protocol: 3`):
+Optional parent plan comment posted via `rh board post plan` (`coordinator`, `baseline`, `supersedes`, `block`). `decodePlanBlock` in `src/core/board/plan-block.ts` validates the single fenced `json` block (`protocol: 3`):
 
 ```text
 repo-harness plan
 Coordinator: <coordinator claim URL>
 Baseline: main@<sha>
 Supersedes: <previous plan URL>   # omit on the first plan
-Adopts: <advisor-plan URL>        # optional; without Adopts:, plan.merge_order governs
 ```
 
 ```json

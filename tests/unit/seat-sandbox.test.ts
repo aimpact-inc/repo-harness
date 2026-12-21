@@ -1324,7 +1324,7 @@ describe('live macOS Seatbelt enforcement (#4049 bypass and I1/I2 matrix)', () =
       expect(JSON.parse(readFileSync(join(home, '.claude.json'), 'utf8'))).toEqual({ projects: {} });
 
       expect(runUnder('tmp_only', ['/bin/sh', '-c', `echo no > "${join(repo, 'src/denied.txt')}"`]).status).not.toBe(0);
-      expect(runUnder('tmp_only', ['/bin/sh', '-c', `echo yes > "${join(scratch, 'advisor.txt')}"`]).status).toBe(0);
+      expect(runUnder('tmp_only', ['/bin/sh', '-c', `echo yes > "${join(scratch, 'scratch.txt')}"`]).status).toBe(0);
 
       // Even when a read-only checkout sits under writable tmpDir, repoRoot stays write-denied while an explicitly re-allowed .git dir stays writable.
       const tmpRepo = join(scratch, 'wt-inside-tmp');

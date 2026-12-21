@@ -23,7 +23,6 @@ const CARBON = catalogEntry('carbon', 'google-ai-ultra');
 const PI_HELIUM = catalogEntry('helium', 'google-ai-ultra');
 const ASTRA = catalogEntry('astra', 'native');
 const PI_ASTRA = catalogEntry('astra', 'magpie');
-export const AGY_ADVISOR_STARTER = AGY_NEON_XHIGH_ENTRY;
 const AGY_NEON_HIGH_ENTRY = catalogEntry('neon', 'native');
 export const AGY_COUNCIL_STARTER = catalogEntry('carbon', 'native');
 const GLM_FLASH = catalogEntry('glm-5.3-flash', 'magpie');
@@ -32,7 +31,6 @@ const DEEPSEEK_FLASH = catalogEntry('deepseek-v4.1-flash', 'magpie');
 
 export function agySeatStarter(seat: SeatId): SeatModelEntryV1 {
   if (seat === 'council') return AGY_COUNCIL_STARTER;
-  if (seat === 'advisor') return AGY_ADVISOR_STARTER;
   if (seat === 'worker-neon-deep' || seat === 'worker-deep') return AGY_NEON_XHIGH_ENTRY;
   if (seat === 'worker-light' || (isReviewSeat(seat) && seat !== 'gatekeeper')) return AGY_HELIUM_ENTRY;
   return AGY_NEON_HIGH_ENTRY;
@@ -72,7 +70,6 @@ export const CUSTOM_WORKER_RECOMMENDED_MODELS: readonly SeatModelEntryV1[] = Obj
  */
 export const SEAT_RECOMMENDED_MODELS: Readonly<Record<BuiltinSeatId, readonly SeatModelEntryV1[]>> = Object.freeze({
   orchestrator: Object.freeze([OPUS, NEON]),
-  advisor: Object.freeze([OPUS, ...AGY_NEON_VARIANTS, NEON, FABLE, CARBON]),
   council: Object.freeze([FABLE, AGY_COUNCIL_STARTER, CARBON, ...COUNCIL_ASTRA_PRESETS.map(preset => catalogEntry('astra', preset))]),
   worker: BACKEND_WORKER,
   'worker-deep': DEEP_WORKER,

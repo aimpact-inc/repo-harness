@@ -10,7 +10,7 @@ import {
   seatLoginShell, withPendingTabPlacements, type HerdrAppTab, type ResolveRepositorySpaceOptions,
 } from '../../src/effects/terminal/herdr-app';
 import {
-  advisorTimerHostPorts, attentionHostPorts, boardHostPorts, boardSeatTerminals,
+  attentionHostPorts, boardHostPorts, boardSeatTerminals,
 } from '../../src/effects/terminal/herdr-board-ports';
 import {
   HerdrCoreError, hcEvents, hcGet, hcKill, hcLabel, hcList, hcListAsync, hcListTerminals,
@@ -180,13 +180,9 @@ posixTest('success: labels go in on run and list, and come back out of get', asy
   expect(attentionHostPorts({ env: watcherRun.env }).startWatcher({ repository: 1186405141, parent: 1503 }, '/w', ['bun', 'cli.ts'])).toEqual({ status: 'started', address: 't8' });
   expect(watcherRun.argv()).toContain('--keep');
 
-  const timerRun = fake('ok', { address: 't9', state: 'live' }, { ls: { hidden_finished: 0, terminals: [] } });
-  expect(advisorTimerHostPorts({ env: timerRun.env }).startTimer(1186405141, '/w', ['bun', 'cli.ts'])).toEqual({ status: 'started', address: 't9' });
-  expect(timerRun.argv()).toContain('--keep');
-
   // hc omits the name of an unnamed terminal in ls rows.
   const list = fake('ok', { hidden_finished: 0, terminals: [{ address: 't4', agent: 'claude', state: 'live', turn: 0 },
-    { address: 'mini-cf/t11', agent: 'claude', name: 'rh-advisor', state: 'live', turn: 0 },
+    { address: 'mini-cf/t11', agent: 'claude', name: 'rh-worker', state: 'live', turn: 0 },
     { address: 'lab/odd?terminal', state: null, agent: 9 }] });
   expect(hcList(RH_NOTIFY_LABELS, { env: list.env })).toEqual([{ address: 't4', name: null, agent: 'claude', state: 'live' }]);
   expect(list.argv()).toEqual(['ls', '--json', '--label', 'repo-harness.notify=on']);
@@ -824,27 +820,27 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
   const { repoX, repoX2, repoY, nonGit, worktreeX, worktreeY, mkSpace, liveTerm, resolveLive, failLive } = createLiveSpaceFixture();
 
   // AC 1a: Space A has generic $HOME folder and an unlabeled live terminal with cwd (or foreground cwd) in Repo X;
-  // Space B has stale folder pointing to Repo X while hosting live Repo Y orchestrator/advisor seats.
+  // Space B has stale folder pointing to Repo X while hosting live Repo Y orchestrator seats.
   const spaceACwd = mkSpace('sp-a', 'repo-x', nonGit, ['t1']);
   const spaceBConflict = mkSpace('sp-b', 'repo-y', repoX, ['t2', 't3'], true);
   const termsACwd = [
     liveTerm('t1', { cwd: nonGit, foregroundCwd: worktreeX }),
     liveTerm('t2', { cwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
-    liveTerm('t3', { cwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+    liveTerm('t3', { cwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
   ];
   expect(resolveLive([spaceBConflict, spaceACwd], termsACwd, repoX).id).toBe('sp-a');
   expect(resolveLive([spaceBConflict, spaceACwd], termsACwd, worktreeX).id).toBe('sp-a');
 
-  // AC 1b: Space A has generic $HOME folder and live Repo X advisor seat; beats Space C with Repo X workers and refuses Space B.
-  const spaceAAdvisor = mkSpace('sp-a-adv', 'x-home', nonGit, ['t1']);
+  // AC 1b: Space A has generic $HOME folder and live Repo X orchestrator seat; beats Space C with Repo X workers and refuses Space B.
+  const spaceAOrchestrator = mkSpace('sp-a-orch', 'x-home', nonGit, ['t1']);
   const spaceCWorkers = mkSpace('sp-c-wrk', 'x-workers', repoX, ['t4'], true);
   const termsWithSeats = [
-    liveTerm('t1', { cwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+    liveTerm('t1', { cwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
     liveTerm('t2', { cwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
-    liveTerm('t3', { cwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+    liveTerm('t3', { cwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
     liveTerm('t4', { cwd: worktreeX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
   ];
-  expect(resolveLive([spaceBConflict, spaceCWorkers, spaceAAdvisor], termsWithSeats, worktreeX).id).toBe('sp-a-adv');
+  expect(resolveLive([spaceBConflict, spaceCWorkers, spaceAOrchestrator], termsWithSeats, worktreeX).id).toBe('sp-a-orch');
 
   // Explicit repositoryId selects a generic $HOME space when its matching seat has a target Git launch cwd, refuses
   // Space B even when Space B's foreign seat has a non-Git cwd, and never lets a non-Git-launched seat establish a match.
@@ -852,12 +848,12 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
     liveTerm('t1', { cwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
     liveTerm('t2', { cwd: null, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
   ];
-  expect(resolveLive([spaceBConflict, spaceAAdvisor], termsExplicitTargetLaunch, repoX, { repositoryId: '100' }).id).toBe('sp-a-adv');
+  expect(resolveLive([spaceBConflict, spaceAOrchestrator], termsExplicitTargetLaunch, repoX, { repositoryId: '100' }).id).toBe('sp-a-orch');
   const termsLabelOnly = [
     liveTerm('t1', { cwd: nonGit, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
     liveTerm('t2', { cwd: null, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
   ];
-  expect(failLive([spaceBConflict, spaceAAdvisor], termsLabelOnly, repoX, { repositoryId: '100' })).toBeInstanceOf(HerdrSpaceConflictError);
+  expect(failLive([spaceBConflict, spaceAOrchestrator], termsLabelOnly, repoX, { repositoryId: '100' })).toBeInstanceOf(HerdrSpaceConflictError);
 
   // A space with stale folder pointing to Repo Y but hosting ONLY live Repo X seats is selected for Repo X and refused for Repo Y.
   const spaceStaleY = mkSpace('sp-stale-y', 'actual-x', repoY, ['t1']);
@@ -876,7 +872,7 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
   expect((onlyConflict as Error).message).toContain('sp-b');
   expect((onlyConflict as Error).message).toContain('"repo-y"');
   expect((onlyConflict as Error).message).toContain(`folder=${repoX}`);
-  expect((onlyConflict as Error).message).toContain('repo-harness.repository=200 (t2[orchestrator], t3[advisor])');
+  expect((onlyConflict as Error).message).toContain('repo-harness.repository=200 (t2[orchestrator], t3[orchestrator])');
 
   // A pre-existing mixed space (Repo X orchestrator + misrouted Repo Y worker) is never selected; fails closed when no clean space exists.
   const spaceMixed = mkSpace('sp-mixed', 'mixed', repoX, ['t1', 't5'], true);
@@ -907,7 +903,7 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
     readonly expectedSpaceId: string;
   }> = [
     {
-      label: 'inferred-repository-id-misroutes: mislabeled worker in X never promotes Y orchestrator or non-git Y advisor',
+      label: 'inferred-repository-id-misroutes: mislabeled worker in X never promotes Y orchestrator or non-git Y orchestrator',
       spaces: [
         mkSpace('sp-y', 'repo-y', repoY, ['t10'], true),
         mkSpace('sp-z', 'y-home', nonGit, ['t11'], true),
@@ -915,7 +911,7 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
       ],
       terminals: [
         liveTerm('t10', { cwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
-        liveTerm('t11', { cwd: nonGit, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t11', { cwd: nonGit, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t12', { cwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
       ],
       expectedSpaceId: 'sp-x',
@@ -984,58 +980,58 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
       expectedSpaceId: 'sp-x',
     },
     {
-      label: 'seat-repository-id-ignored (1a): HOME-launched Y-labeled advisor visiting X never beats clean X-folder space',
+      label: 'seat-repository-id-ignored (1a): HOME-launched Y-labeled orchestrator visiting X never beats clean X-folder space',
       spaces: [
         mkSpace('sp-home', 'home-y', nonGit, ['t11'], true),
         mkSpace('sp-x', 'repo-x', repoX, ['t12']),
       ],
       terminals: [
-        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t12', { cwd: repoX, foregroundCwd: nonGit }),
       ],
       expectedSpaceId: 'sp-x',
     },
     {
-      label: 'seat-repository-id-ignored (1a sibling): HOME space with uncorroborated Y-labeled advisor plus unlabeled shell in X never beats clean X-folder space',
+      label: 'seat-repository-id-ignored (1a sibling): HOME space with uncorroborated Y-labeled orchestrator plus unlabeled shell in X never beats clean X-folder space',
       spaces: [
         mkSpace('sp-home', 'home-y', nonGit, ['t10', 't11'], true),
         mkSpace('sp-x', 'repo-x', repoX, ['t12']),
       ],
       terminals: [
-        liveTerm('t10', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t10', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t11', { cwd: nonGit, foregroundCwd: repoX }),
         liveTerm('t12', { cwd: repoX, foregroundCwd: nonGit }),
       ],
       expectedSpaceId: 'sp-x',
     },
     {
-      label: 'seat-repository-id-ignored (1b): single HOME-launched X-labeled advisor visiting Y in X-folder space does not unilaterally conflict',
+      label: 'seat-repository-id-ignored (1b): single HOME-launched X-labeled orchestrator visiting Y in X-folder space does not unilaterally conflict',
       spaces: [mkSpace('sp-x', 'repo-x', repoX, ['t11'])],
       terminals: [
-        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
       ],
       expectedSpaceId: 'sp-x',
     },
     {
-      label: 'seat-repository-id-ignored (1c): single mislabeled X pane seeding inferred repoId never lets HOME-launched advisor in non-X space outrank X-folder space',
+      label: 'seat-repository-id-ignored (1c): single mislabeled X pane seeding inferred repoId never lets HOME-launched orchestrator in non-X space outrank X-folder space',
       spaces: [
         mkSpace('sp-home', 'home-y', nonGit, ['t10'], true),
         mkSpace('sp-x', 'repo-x', repoX, ['t11']),
       ],
       terminals: [
-        liveTerm('t10', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t10', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t11', { cwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
       ],
       expectedSpaceId: 'sp-x',
     },
     {
-      label: 'seat-repository-id-ignored (1c sibling): inferred repoId in HOME space with advisor + unlabeled X shell still loses to X-folder space',
+      label: 'seat-repository-id-ignored (1c sibling): inferred repoId in HOME space with orchestrator + unlabeled X shell still loses to X-folder space',
       spaces: [
         mkSpace('sp-home', 'home-y', nonGit, ['t10', 't12'], true),
         mkSpace('sp-x', 'repo-x', repoX, ['t11']),
       ],
       terminals: [
-        liveTerm('t10', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t10', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t12', { cwd: nonGit, foregroundCwd: repoX }),
         liveTerm('t11', { cwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
       ],
@@ -1160,17 +1156,17 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
       ],
     },
     {
-      label: 'seat-repository-id-ignored (1a no-X): HOME space with uncorroborated Y-labeled advisor visiting X fails closed when no X space exists',
+      label: 'seat-repository-id-ignored (1a no-X): HOME space with uncorroborated Y-labeled orchestrator visiting X fails closed when no X space exists',
       spaces: [mkSpace('sp-home-y', 'home-y', nonGit, ['t11'])],
       terminals: [
-        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
       ],
     },
     {
-      label: 'seat-repository-id-ignored (1a no-X sibling): HOME space with uncorroborated Y-labeled advisor plus unlabeled X shell fails closed when no X space exists',
+      label: 'seat-repository-id-ignored (1a no-X sibling): HOME space with uncorroborated Y-labeled orchestrator plus unlabeled X shell fails closed when no X space exists',
       spaces: [mkSpace('sp-home-y2', 'home-y', nonGit, ['t10', 't11'])],
       terminals: [
-        liveTerm('t10', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t10', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t11', { cwd: nonGit, foregroundCwd: repoX }),
       ],
     },
@@ -1256,7 +1252,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
     readonly foreignOnlyConflict: boolean;
   }> = [
     {
-      label: 'independent clone X2 with X2-launched advisor labeled <X-id> never outranks clean X space',
+      label: 'independent clone X2 with X2-launched orchestrator labeled <X-id> never outranks clean X space',
       repositoryId: '100',
       folder: repoX,
       spaces: [
@@ -1264,7 +1260,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
         mkSpace('sp-x', 'repo-x', repoX, ['t21']),
       ],
       terminals: [
-        liveTerm('t20', { cwd: repoX2, foregroundCwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t20', { cwd: repoX2, foregroundCwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t21', { cwd: repoX, foregroundCwd: repoX }),
       ],
       expectedSpaceId: 'sp-x',
@@ -1272,7 +1268,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
       foreignOnlyConflict: false,
     },
     {
-      label: 'distinct repo Y with Y-launched advisor never outranks X when launch accidentally passes Y repositoryId',
+      label: 'distinct repo Y with Y-launched orchestrator never outranks X when launch accidentally passes Y repositoryId',
       repositoryId: '200',
       folder: repoX,
       spaces: [
@@ -1280,7 +1276,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
         mkSpace('sp-x', 'repo-x', repoX, ['t21']),
       ],
       terminals: [
-        liveTerm('t20', { cwd: repoY, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t20', { cwd: repoY, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t21', { cwd: repoX, foregroundCwd: repoX }),
       ],
       expectedSpaceId: 'sp-x',
@@ -1288,7 +1284,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
       foreignOnlyConflict: false,
     },
     {
-      label: 'HOME-launched advisor working in X2 foreground never outranks clean X space under explicit <X-id>',
+      label: 'HOME-launched orchestrator working in X2 foreground never outranks clean X space under explicit <X-id>',
       repositoryId: '100',
       folder: repoX,
       spaces: [
@@ -1296,7 +1292,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
         mkSpace('sp-x', 'repo-x', repoX, ['t21']),
       ],
       terminals: [
-        liveTerm('t20', { cwd: nonGit, foregroundCwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t20', { cwd: nonGit, foregroundCwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t21', { cwd: repoX, foregroundCwd: repoX }),
       ],
       expectedSpaceId: 'sp-x',
@@ -1304,7 +1300,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
       foreignOnlyConflict: false,
     },
     {
-      label: 'unanchored HOME-launched advisor inside X2-foldered space never outranks clean X space under explicit <X-id>',
+      label: 'unanchored HOME-launched orchestrator inside X2-foldered space never outranks clean X space under explicit <X-id>',
       repositoryId: '100',
       folder: repoX,
       spaces: [
@@ -1312,7 +1308,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
         mkSpace('sp-x', 'repo-x', repoX, ['t21']),
       ],
       terminals: [
-        liveTerm('t20', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t20', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t22', { cwd: repoX2, foregroundCwd: repoX2 }),
         liveTerm('t21', { cwd: repoX, foregroundCwd: repoX }),
       ],
@@ -1321,7 +1317,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
       foreignOnlyConflict: false,
     },
     {
-      label: 'stale X-foldered space hosting X2-launched advisor labeled <X-id> is rejected as conflict in favor of clean worktree space',
+      label: 'stale X-foldered space hosting X2-launched orchestrator labeled <X-id> is rejected as conflict in favor of clean worktree space',
       repositoryId: '100',
       folder: worktreeX,
       spaces: [
@@ -1329,7 +1325,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
         mkSpace('sp-wt', 'wt-x', worktreeX, ['t21']),
       ],
       terminals: [
-        liveTerm('t20', { cwd: repoX2, foregroundCwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t20', { cwd: repoX2, foregroundCwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t21', { cwd: worktreeX, foregroundCwd: nonGit }),
       ],
       expectedSpaceId: 'sp-wt',
@@ -1337,7 +1333,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
       foreignOnlyConflict: true,
     },
     {
-      label: 'HOME-launched advisor inside foreign-folder clone X2 visiting X foreground never outranks clean X space under explicit <X-id>',
+      label: 'HOME-launched orchestrator inside foreign-folder clone X2 visiting X foreground never outranks clean X space under explicit <X-id>',
       repositoryId: '100',
       folder: repoX,
       spaces: [
@@ -1345,7 +1341,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
         mkSpace('sp-x', 'repo-x', repoX, ['t21']),
       ],
       terminals: [
-        liveTerm('t20', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t20', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t21', { cwd: repoX, foregroundCwd: repoX }),
       ],
       expectedSpaceId: 'sp-x',
@@ -1353,7 +1349,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
       foreignOnlyConflict: false,
     },
     {
-      label: 'HOME-launched advisor in generic HOME space visiting X foreground never outranks clean X space under explicit <X-id>',
+      label: 'HOME-launched orchestrator in generic HOME space visiting X foreground never outranks clean X space under explicit <X-id>',
       repositoryId: '100',
       folder: repoX,
       spaces: [
@@ -1361,7 +1357,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
         mkSpace('sp-x', 'repo-x', repoX, ['t21']),
       ],
       terminals: [
-        liveTerm('t20', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t20', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t21', { cwd: repoX, foregroundCwd: repoX }),
       ],
       expectedSpaceId: 'sp-x',
@@ -1369,7 +1365,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
       foreignOnlyConflict: false,
     },
     {
-      label: 'HOME-launched advisor in generic HOME space returned to HOME never outranks clean X space under explicit <X-id>',
+      label: 'HOME-launched orchestrator in generic HOME space returned to HOME never outranks clean X space under explicit <X-id>',
       repositoryId: '100',
       folder: repoX,
       spaces: [
@@ -1377,7 +1373,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
         mkSpace('sp-x', 'repo-x', repoX, ['t21']),
       ],
       terminals: [
-        liveTerm('t20', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t20', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t21', { cwd: repoX, foregroundCwd: repoX }),
       ],
       expectedSpaceId: 'sp-x',
@@ -1391,7 +1387,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
     expect(onlyErr, tc.label).toBeInstanceOf(tc.foreignOnlyConflict ? HerdrSpaceConflictError : HerdrSpaceMissingError);
     if (!tc.foreignOnlyConflict) expect(onlyErr, tc.label).not.toBeInstanceOf(HerdrSpaceConflictError);
   }
-  // Round-1 P1 (#4201 repository-label-overrides-checkout-ownership): a HOME-launched matching-ID advisor in a stale
+  // Round-1 P1 (#4201 repository-label-overrides-checkout-ownership): a HOME-launched matching-ID orchestrator in a stale
   // target-worktree-folder space returned to HOME must not raise that space's rank above the clean primary checkout space.
   expect(
     resolveLive(
@@ -1400,7 +1396,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
         mkSpace('sp-primary', 'repo-x', repoX, ['t21']),
       ],
       [
-        liveTerm('t20', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t20', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t21', { cwd: repoX, foregroundCwd: nonGit }),
       ],
       repoX,
@@ -1415,24 +1411,24 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
     readonly terminals: readonly unknown[];
   }> = [
     {
-      label: 'HOME-launched advisor in A-space with foreground A alongside matching-ID seat launched in clone B',
+      label: 'HOME-launched orchestrator in A-space with foreground A alongside matching-ID seat launched in clone B',
       spaces: [
         mkSpace('sp-a', 'repo-x', repoX, ['t30']),
         mkSpace('sp-b', 'repo-x2', repoX2, ['t31'], true),
       ],
       terminals: [
-        liveTerm('t30', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t30', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t31', { cwd: repoX2, foregroundCwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
       ],
     },
     {
-      label: 'HOME-launched advisor in A-space with foreground A alongside matching-ID HOME-launched seat in generic space visiting B',
+      label: 'HOME-launched orchestrator in A-space with foreground A alongside matching-ID HOME-launched seat in generic space visiting B',
       spaces: [
         mkSpace('sp-a', 'repo-x', repoX, ['t30']),
         mkSpace('sp-home', 'home-b', nonGit, ['t31'], true),
       ],
       terminals: [
-        liveTerm('t30', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t30', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t31', { cwd: nonGit, foregroundCwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
       ],
     },
@@ -1448,7 +1444,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
     readonly terminals: readonly unknown[];
   }> = [
     {
-      label: 'linked worktree with unlabeled W shell + HOME-launched B advisor visiting W loses to clean primary A space with shell at $HOME',
+      label: 'linked worktree with unlabeled W shell + HOME-launched B orchestrator visiting W loses to clean primary A space with shell at $HOME',
       spaces: [
         mkSpace('sp-w', 'wt-a', worktreeX, ['t32', 't33'], true),
         mkSpace('sp-a', 'repo-a', repoX, ['t30']),
@@ -1458,7 +1454,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
         liveTerm('t30', { cwd: repoX, foregroundCwd: nonGit }),
         liveTerm('t31', { cwd: repoY, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t32', { cwd: worktreeX, foregroundCwd: worktreeX }),
-        liveTerm('t33', { cwd: nonGit, foregroundCwd: worktreeX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t33', { cwd: nonGit, foregroundCwd: worktreeX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
       ],
     },
     {
@@ -1472,7 +1468,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
         liveTerm('t30', { cwd: repoX, foregroundCwd: nonGit }),
         liveTerm('t31', { cwd: nonGit, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
         liveTerm('t32', { cwd: worktreeX, foregroundCwd: worktreeX }),
-        liveTerm('t33', { cwd: nonGit, foregroundCwd: worktreeX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t33', { cwd: nonGit, foregroundCwd: worktreeX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
       ],
     },
   ];
@@ -1488,7 +1484,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
     readonly expectedSpaceId: string;
   }> = [
     {
-      label: 'primary A with HOME-launched <A-id> advisor in A beats linked worktree W hosting HOME-launched <B-id> advisor in B (no other B seats)',
+      label: 'primary A with HOME-launched <A-id> orchestrator in A beats linked worktree W hosting HOME-launched <B-id> orchestrator in B (no other B seats)',
       spaces: [
         mkSpace('sp-w', 'wt-a', worktreeX, ['t32', 't33'], true),
         mkSpace('sp-a', 'repo-a', repoX, ['t30', 't34']),
@@ -1497,10 +1493,10 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
       ],
       terminals: [
         liveTerm('t30', { cwd: repoX, foregroundCwd: repoX }),
-        liveTerm('t34', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t34', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t31', { cwd: repoX2, foregroundCwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t32', { cwd: worktreeX, foregroundCwd: worktreeX }),
-        liveTerm('t33', { cwd: nonGit, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t33', { cwd: nonGit, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t35', { cwd: repoY, foregroundCwd: repoY }),
       ],
       expectedSpaceId: 'sp-a',
@@ -1513,10 +1509,10 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
         mkSpace('sp-a2', 'repo-a2', repoX2, ['t31']),
       ],
       terminals: [
-        liveTerm('t34', { cwd: nonGit, foregroundCwd: worktreeX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t34', { cwd: nonGit, foregroundCwd: worktreeX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t31', { cwd: repoX2, foregroundCwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t32', { cwd: repoX, foregroundCwd: repoX }),
-        liveTerm('t33', { cwd: nonGit, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t33', { cwd: nonGit, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
       ],
       expectedSpaceId: 'sp-wt-waived',
     },
@@ -1560,14 +1556,14 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
       expectedSpaceId: 'sp-a',
     },
     {
-      label: 'generic HOME space with HOME-launched unlabeled shell in B + verified A advisor loses to clean primary A',
+      label: 'generic HOME space with HOME-launched unlabeled shell in B + verified A orchestrator loses to clean primary A',
       spaces: [
         mkSpace('sp-home', 'home', nonGit, ['t40', 't41'], true),
         mkSpace('sp-a', 'repo-a', repoX, ['t42']),
       ],
       terminals: [
         liveTerm('t40', { cwd: nonGit, foregroundCwd: repoY }),
-        liveTerm('t41', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t41', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t42', { cwd: repoX, foregroundCwd: nonGit }),
       ],
       expectedSpaceId: 'sp-a',
@@ -1586,13 +1582,13 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
       expectedSpaceId: 'sp-a',
     },
     {
-      label: 'linked worktree space with verified A orchestrator + HOME-launched matching-ID advisor in independent clone A2 loses to clean primary A',
+      label: 'linked worktree space with verified A orchestrator + HOME-launched matching-ID orchestrator in independent clone A2 loses to clean primary A',
       spaces: [
         mkSpace('sp-w', 'wt-a', worktreeX, ['t40', 't41'], true),
         mkSpace('sp-a', 'repo-a', repoX, ['t42']),
       ],
       terminals: [
-        liveTerm('t40', { cwd: nonGit, foregroundCwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t40', { cwd: nonGit, foregroundCwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t41', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t42', { cwd: repoX, foregroundCwd: nonGit }),
       ],
@@ -1625,67 +1621,67 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
     readonly expectedSpaceId: string;
   }> = [
     {
-      label: 'linked worktree with unlabeled W shell + sole HOME-launched B-labeled advisor at $HOME loses to clean primary A (shell at $HOME)',
+      label: 'linked worktree with unlabeled W shell + sole HOME-launched B-labeled orchestrator at $HOME loses to clean primary A (shell at $HOME)',
       spaces: [
         mkSpace('sp-w', 'wt-a', worktreeX, ['t50', 't51'], true),
         mkSpace('sp-a', 'repo-a', repoX, ['t52']),
       ],
       terminals: [
         liveTerm('t50', { cwd: worktreeX, foregroundCwd: worktreeX }),
-        liveTerm('t51', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t51', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t52', { cwd: repoX, foregroundCwd: nonGit }),
       ],
       expectedSpaceId: 'sp-a',
     },
     {
-      label: 'linked worktree with unlabeled W shell + sole HOME-launched B-labeled advisor in W loses to clean primary A (shell at $HOME)',
+      label: 'linked worktree with unlabeled W shell + sole HOME-launched B-labeled orchestrator in W loses to clean primary A (shell at $HOME)',
       spaces: [
         mkSpace('sp-w', 'wt-a', worktreeX, ['t50', 't51'], true),
         mkSpace('sp-a', 'repo-a', repoX, ['t52']),
       ],
       terminals: [
         liveTerm('t50', { cwd: worktreeX, foregroundCwd: worktreeX }),
-        liveTerm('t51', { cwd: nonGit, foregroundCwd: worktreeX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t51', { cwd: nonGit, foregroundCwd: worktreeX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t52', { cwd: repoX, foregroundCwd: nonGit }),
       ],
       expectedSpaceId: 'sp-a',
     },
     {
-      label: 'primary space with unlabeled A shell + sole HOME-launched B-labeled advisor in A loses to clean worktree space (shell at $HOME)',
+      label: 'primary space with unlabeled A shell + sole HOME-launched B-labeled orchestrator in A loses to clean worktree space (shell at $HOME)',
       spaces: [
         mkSpace('sp-primary-unverified', 'repo-a', repoX, ['t50', 't51'], true),
         mkSpace('sp-wt-clean', 'wt-a', worktreeX, ['t52']),
       ],
       terminals: [
         liveTerm('t50', { cwd: repoX, foregroundCwd: repoX }),
-        liveTerm('t51', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t51', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t52', { cwd: worktreeX, foregroundCwd: nonGit }),
       ],
       expectedSpaceId: 'sp-wt-clean',
     },
     {
-      label: 'explicit <A-id>: linked worktree with unlabeled W shell + HOME-launched <A-id> advisor at $HOME loses to clean primary A',
+      label: 'explicit <A-id>: linked worktree with unlabeled W shell + HOME-launched <A-id> orchestrator at $HOME loses to clean primary A',
       spaces: [
         mkSpace('sp-w', 'wt-a', worktreeX, ['t50', 't51'], true),
         mkSpace('sp-a', 'repo-a', repoX, ['t52']),
       ],
       terminals: [
         liveTerm('t50', { cwd: worktreeX, foregroundCwd: worktreeX }),
-        liveTerm('t51', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t51', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t52', { cwd: repoX, foregroundCwd: nonGit }),
       ],
       repositoryId: '100',
       expectedSpaceId: 'sp-a',
     },
     {
-      label: 'explicit <A-id>: linked worktree with unlabeled W shell + HOME-launched <A-id> advisor in W loses to clean primary A',
+      label: 'explicit <A-id>: linked worktree with unlabeled W shell + HOME-launched <A-id> orchestrator in W loses to clean primary A',
       spaces: [
         mkSpace('sp-w', 'wt-a', worktreeX, ['t50', 't51'], true),
         mkSpace('sp-a', 'repo-a', repoX, ['t52']),
       ],
       terminals: [
         liveTerm('t50', { cwd: worktreeX, foregroundCwd: worktreeX }),
-        liveTerm('t51', { cwd: nonGit, foregroundCwd: worktreeX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t51', { cwd: nonGit, foregroundCwd: worktreeX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t52', { cwd: repoX, foregroundCwd: nonGit }),
       ],
       repositoryId: '100',
@@ -1697,15 +1693,15 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
     expect(resolveLive(tc.spaces, tc.terminals, repoX, opts).id, tc.label).toBe(tc.expectedSpaceId);
   }
   // Round-2 P1 (#4207 foreign-checkout-outranks-target-space): an unlabeled folder-match candidate with live foreign
-  // checkout evidence (tier -2) must rank below target spaces holding a HOME-launched A-labeled advisor or a verified
-  // A-labeled advisor with a visiting shell (tier -1) in both inferred and explicit modes.
+  // checkout evidence (tier -2) must rank below target spaces holding a HOME-launched A-labeled orchestrator or a verified
+  // A-labeled orchestrator with a visiting shell (tier -1) in both inferred and explicit modes.
   const unlabeledForeignCheckoutRankingCases: ReadonlyArray<{
     readonly label: string;
     readonly spaces: readonly unknown[];
     readonly terminals: readonly unknown[];
   }> = [
     {
-      label: 'primary A with live A shell + HOME-launched A-labeled advisor beats linked worktree W whose only shell is in foreign B',
+      label: 'primary A with live A shell + HOME-launched A-labeled orchestrator beats linked worktree W whose only shell is in foreign B',
       spaces: [
         mkSpace('sp-w', 'wt-a', worktreeX, ['t60'], true),
         mkSpace('sp-a', 'repo-a', repoX, ['t61', 't62']),
@@ -1713,18 +1709,18 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
       terminals: [
         liveTerm('t60', { cwd: worktreeX, foregroundCwd: repoY }),
         liveTerm('t61', { cwd: repoX, foregroundCwd: repoX }),
-        liveTerm('t62', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t62', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
       ],
     },
     {
-      label: 'primary A with verified A-labeled advisor + shell visiting foreign B beats linked worktree W whose only shell is in foreign B',
+      label: 'primary A with verified A-labeled orchestrator + shell visiting foreign B beats linked worktree W whose only shell is in foreign B',
       spaces: [
         mkSpace('sp-w', 'wt-a', worktreeX, ['t60'], true),
         mkSpace('sp-a', 'repo-a', repoX, ['t61', 't62']),
       ],
       terminals: [
         liveTerm('t60', { cwd: worktreeX, foregroundCwd: repoY }),
-        liveTerm('t61', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t61', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t62', { cwd: repoX, foregroundCwd: repoY }),
       ],
     },
@@ -1810,7 +1806,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
         mkSpace('sp-y', 'repo-y', repoY, ['t31']),
       ],
       [
-        liveTerm('t30', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t30', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t31', { cwd: repoY, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
       ],
       repoX,

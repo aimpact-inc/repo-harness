@@ -359,6 +359,7 @@ function postEventAllowsHumanChannels(event: { readonly kind: string; readonly d
       priority,
       is_new: event.data.is_new === true,
       touches_i1_or_i2: event.data.touches_i1_or_i2 === true,
+      owner_notice: event.data.route === 'owner',
     });
   }
   if (event.kind === 'seat.reset_failed') return true;
@@ -366,7 +367,9 @@ function postEventAllowsHumanChannels(event: { readonly kind: string; readonly d
 }
 
 /**
- * Send one bot event outside the relay (#1972, #3819) with canonical secret redaction across `data` and
+ * Send one bot event outside the relay (#1972, #3819) on every selected channel. Bot `webhook` always receives it; human
+ * channels (`Slack`, `Discord`, `Telegram`) follow `shouldNotifyHumanChannel` for gated kinds. A failure is a result, never a
+ * throw. It applies canonical secret redaction across `data` and
  * `text`, per-channel delivery outcomes, optional `skip_channels` and `skip_chunks` for partial-failure
  * retries, Telegram HTTP 200 `{ ok: true }` validation, and chunked Discord/Telegram delivery.
  */
@@ -441,19 +444,6 @@ export async function postNotifyEventDetailed(
     ...(Object.keys(channelTargets).length > 0 ? { channel_targets: Object.freeze(channelTargets) } : {}),
     ...(Object.keys(channelChunksSha).length > 0 ? { channel_chunks_sha256: Object.freeze(channelChunksSha) } : {}),
   });
-}
-
-/**
- * One bot event outside the relay (#1972), on every selected channel. Bot `webhook` always receives it;
- * human channels (`Slack`, `Discord`, `Telegram`) follow `shouldNotifyHumanChannel` for gated kinds.
- * Each post has the 5 s timeout, and a failure is a result, never a throw.
- */
-export async function postNotifyEvent(
-  env: NodeJS.ProcessEnv,
-  event: NotifyEventInputV1,
-  send: typeof fetch = fetch,
-): Promise<'sent' | 'failed' | 'not_configured'> {
-  return (await postNotifyEventDetailed(env, event, send)).status;
 }
 
 export interface NotifyRelayDeps {

@@ -28,8 +28,7 @@ export const CAPABILITY_SOURCE = 'src/core/capabilities/registry.ts';
 export const CAPABILITY_SCRIPT = 'scripts/capability-resolver.ts';
 export const CAPABILITY_PROJECTION = 'assets/templates/helpers/capability-resolver.ts';
 export const STATE_SNAPSHOT_ADAPTER = 'src/cli/hook/state-snapshot.ts';
-export const BOSS_WRITE_RUN_SOURCE = 'src/effects/operator/write-run.ts';
-export const BOSS_ADVISOR_ROUTE_SOURCE = 'src/effects/operator/advisor-seat-route.ts';
+export const OPERATOR_WRITE_RUN_SOURCE = 'src/effects/operator/write-run.ts';
 
 export const CANONICAL_SYMBOL_OWNERS: Readonly<Record<string, string>> = {
   WorkflowProfile: 'src/core/workflow/profile.ts',

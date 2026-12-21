@@ -34,7 +34,6 @@ export const MANIFEST_KEYS = new Set([
   'coordinator',
   'baseline',
   'supersedes',
-  'adopts',
   'issues',
   'duplicates',
   'merge_order',

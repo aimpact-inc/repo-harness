@@ -20,7 +20,7 @@ At `done`, run only the cheap checks below: path ownership, and
 `rh arch projection check` when the model or documents changed. Do not run
 `rh arch refactor recommendations --json` at `done` or on worker `Stop`
 hooks. Run the repository-scoped scan once per merge on a fixed checkout and
-branch (the `main` checkout after the merge), during `advisor` audit, or when
+branch (the `main` checkout after the merge), before a refactor is planned, or when
 the user asks about refactors. A full-repo scan takes about 30 s and gives the
 same output on every branch.
 

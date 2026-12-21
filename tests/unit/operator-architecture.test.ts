@@ -1228,7 +1228,7 @@ describe('operator architecture refactor decisions', () => {
     status,
     observationMetrics: { cycleCount: 2, instability: null },
     reason,
-    actor: { kind: 'cli', id: 'advisor' },
+    actor: { kind: 'cli', id: 'gatekeeper' },
     decidedAt: '2026-11-21T08:00:00.000Z',
     provenance: { headSha: '1'.repeat(40), assessmentDigest: `sha256:${'2'.repeat(64)}`, baselineSnapshotDigest: `sha256:${'3'.repeat(64)}` },
     ...extra,

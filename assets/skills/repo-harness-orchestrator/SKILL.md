@@ -52,5 +52,3 @@ herdr-app do tab.new --space "$space" --name "$tab" --folder "$folder" --argv "$
 Then report the new terminal address from the `tab.new` output. When the output names
 none, run the step 3 probe again: the argv labels its own terminal before the agent
 starts. Report the `limits` of the `seats argv` JSON.
-
-The advisor starts next with `repo-harness-advisor`.

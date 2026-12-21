@@ -40,9 +40,8 @@ rh provably wrote, and keeps user-edited and unproved entries. It refuses
   in the container are ephemeral and disappear when the container exits.
 - **Fail closed with `remote_only`:** commands with `environment: "local"` fail
   with exit code 1 and `remote_only` in the root `preAction` gate before any
-  action or plugin check. `rh doctor` reports `magpie`, `herdr-notify-relay`,
-  `board-attention-watcher`, and `board-advisor-timer` as `na` (remote-only)
-  without probing them.
+  action or plugin check. `rh doctor` reports `magpie`, `herdr-notify-relay` and
+  `board-attention-watcher` as `na` (remote-only) without probing them.
 - **Refused as unselected plugins (`install_plugin_unavailable`):** commands
   with `environment: "both"` owned by `operator`, `mcp`, `peer-runtime`, or
   `strategy-memory` fail closed because the `cloud` profile locks plugins to

@@ -164,7 +164,7 @@ test('Codex refuses foreign rollouts, mixed evidence and a stale turn after comp
 test('requires the same explicit orchestrator, repository, local working terminal, assignment and session host', () => {
   const { input, ports, terminal, session, write, user, call } = fixture();
   write(user, call);
-  for (const env of [{ [SEAT_ENV]: 'advisor' }, { [SEAT_REPOSITORY_ENV]: '43' }, { HC_TERMINAL_ID: 'remote/t5' },
+  for (const env of [{ [SEAT_ENV]: 'worker' }, { [SEAT_REPOSITORY_ENV]: '43' }, { HC_TERMINAL_ID: 'remote/t5' },
     { [SEAT_ENV]: undefined }, { [SEAT_REPOSITORY_ENV]: undefined }]) {
     expect(() => readCosignInitiator({ ...input, env: { ...input.env, ...env } }, ports)).toThrow();
   }
@@ -241,7 +241,7 @@ function supervised(host: ReviewRuntimeId = 'claude') {
   }[host];
   base.write(...rows);
   const bound = { repository_id: '42', assignment_id: 'a1', session_id: id, host, hc_address: 't5' };
-  const env = { ...gitEnv, HC_TERMINAL_ID: 't9', CODEX_THREAD_ID: 'other', [SEAT_ENV]: 'advisor', [SEAT_REPOSITORY_ENV]: '43' };
+  const env = { ...gitEnv, HC_TERMINAL_ID: 't9', CODEX_THREAD_ID: 'other', [SEAT_ENV]: 'worker', [SEAT_REPOSITORY_ENV]: '43' };
   const read = (change: { caller?: object; terminal?: object; repoRoot?: string } = {}) => readSupervisorCosignInitiator(
     { ...bound, ...change.caller }, change.repoRoot ?? repoRoot, env,
     { osAccountHome: () => home, hcGet: () => ({ ...terminal, ...change.terminal }) });

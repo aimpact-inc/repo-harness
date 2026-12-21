@@ -5,7 +5,7 @@ name: Operator HTTP Reader
 status: active
 parent: capability.runtime-harness.operator
 layer: effects
-summary: Returns public JSON observations and typed failures; its write routes change settings, send advisor seat messages and conversation feedback, focus the orchestrator pane and send or abort environment chat turns.
+summary: Returns public JSON observations and typed failures; its write routes change settings, send conversation feedback, focus the orchestrator pane and send or abort environment chat turns.
 responsibilities:
   - Require the loopback Host and refuse another Origin; accept GET and HEAD on read routes, and accept POST only on a declared write route, the home board read or the conversation read and close, each with the write token; refuse every other method with 405.
   - Serve POST /api/v1/home/bbs as a read for the native channel only, with the body {}. Refuse browser headers and a seat context before key access, hold one temporary mailbox read grant in memory, and read the mailbox service again for each request.
@@ -25,14 +25,6 @@ source:
   include:
     - src/effects/operator/**
     - assets/operator/**
-    - specs/tla/BossCommandSend.tla
-    - specs/tla/BossCommandSend.cfg
-    - specs/tla/BossCommandSend.unresolved-not-counted.cfg
-    - specs/tla/BossCommandSend.reconcile-not-counted.cfg
-    - specs/tla/BossCommandSend.no-request-lookup.cfg
-    - specs/tla/check.sh
-    - specs/tla/checks.tsv
-    - .claude/skills/verify-boss-command/SKILL.md
   exclude:
     - src/effects/operator/herdr-runtime-transport.ts
     - src/effects/operator/board-observer.ts
@@ -123,7 +115,3 @@ source:
             - id: sink.operator.write-run-state-dir
               path: src/effects/operator/write-audit.ts
               symbol: prepareOperatorStateDir
-extensions:
-  behaviorSpecs:
-    - id: boss-command-send
-      path: specs/tla/BossCommandSend.tla

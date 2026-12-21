@@ -13,11 +13,12 @@ import { cycleThemePreference, themePreference, type ThemePreference } from "../
 import { FONT_DISPLAY_BOLD } from "../theme/fonts";
 import { LAYOUT } from "../theme/tokens";
 import { BrandMark } from "../components/BrandMark";
+import { StatusMark, type StatusTone } from "../components/StatusMark";
+import type { HomeView } from "../features/home/home-view";
 import {
   Button,
   Icon,
   Sidebar,
-  SidebarContent,
   SidebarFooter,
   SidebarGroup,
   SidebarHeader,
@@ -28,6 +29,8 @@ import {
   Tooltip,
   type IconName,
 } from "../ui";
+import { openRepository, shownRepository } from "./repository";
+import { RepositoryList } from "./RepositoryList";
 
 export const OPERATOR_RAIL_STORAGE_KEY = "repo-harness:operator-rail";
 
@@ -110,13 +113,38 @@ export function railWidth(collapsed: boolean): number {
 export interface NavRailProps {
   readonly store: OperatorStore;
   readonly rail: RailCollapseController;
+  readonly home: HomeView;
+  readonly terminalsLost: boolean;
   readonly version: string | null;
 }
 
 export function NavRail(props: NavRailProps) {
   const isCollapsed = computed(() => props.rail.collapsed(props.store.location().workspace));
 
-  const attentionCount = computed(() => props.store.devActivity()?.attention.length ?? 0);
+  // The total is unknown while one repository has not reported, but the owner must still see the known waits.
+  const waits = computed(() => {
+    const { waiting, waits: known, unreported } = props.home;
+    const count = waiting ?? known.length;
+    if (count === 0) return null;
+    return waiting === null || unreported.length > 0 ? `${count}+` : String(count);
+  });
+
+  /** The first problem in words and the page that has the way out of it, or that all is well. */
+  const status = computed((): { readonly tone: StatusTone; readonly text: string; readonly page: SidebarWorkspace } => {
+    const { gap, repositories } = props.home;
+    const activity = props.store.devActivity();
+    const problem = (text: string, page: SidebarWorkspace = "home") => ({ tone: "warning", text, page }) as const;
+    if (gap?.kind === "problem") return problem(gap.title);
+    if (props.terminalsLost) return problem(t("rail.status.terminals"), "environment");
+    if (props.store.devActivityError() !== null || (activity?.status === "unavailable" && activity.collected_at !== null)) {
+      return problem(t("rail.status.activity"));
+    }
+    const stale = repositories.filter((repo) => repo.state === "stale").length;
+    if (stale > 0) return problem(t("rail.status.stale", { count: stale }));
+    // The service answers at once and collects the pull requests after that.
+    if (gap !== null || !activity?.collected_at) return { tone: "muted", text: t("rail.status.loading"), page: "home" };
+    return { tone: "success", text: t("rail.status.ready"), page: "home" };
+  });
 
   const selectWorkspace = (ws: SidebarWorkspace) => {
     if (ws === "chat") {
@@ -131,7 +159,7 @@ export function NavRail(props: NavRailProps) {
   const renderItem = (entry: (typeof WORKSPACES)[number]) => {
     const label = () => t(WORKSPACE_LABEL_KEY[entry.id]);
     const isActive = () => sidebarWorkspace(props.store.location().workspace) === entry.id;
-    const badge = () => (entry.id === "board" ? attentionCount() : 0);
+    const badge = () => (entry.id === "chat" ? waits() : null);
     const button = () => (
       <SidebarMenuButton
         testID={`nav-item-${entry.id}`}
@@ -145,10 +173,10 @@ export function NavRail(props: NavRailProps) {
           <Text class={isActive() ? "flex-1 text-sm font-medium text-sidebar-accent-foreground" : "flex-1 text-sm text-sidebar-foreground"}>
             {label()}
           </Text>
-          <If when={badge() > 0}>
-            <SidebarMenuBadge accessibilityLabel={t("board.office.total.needsYou", { count: badge() })}>
-              {String(badge())}
-            </SidebarMenuBadge>
+          <If when={badge()}>
+            {(count) => (
+              <SidebarMenuBadge accessibilityLabel={t("console.repo.waits", { count: count() })}>{count()}</SidebarMenuBadge>
+            )}
           </If>
         </If>
       </SidebarMenuButton>
@@ -190,31 +218,57 @@ export function NavRail(props: NavRailProps) {
           </View>
         </SidebarHeader>
 
-        <SidebarContent>
-          <SidebarGroup>
-            <SidebarMenu>{WORKSPACES.map((entry) => renderItem(entry))}</SidebarMenu>
-          </SidebarGroup>
-        </SidebarContent>
+        <SidebarGroup>
+          <SidebarMenu>{WORKSPACES.map((entry) => renderItem(entry))}</SidebarMenu>
+        </SidebarGroup>
+        <SidebarSeparator class="mb-2" />
+        <If
+          when={isCollapsed()}
+          else={
+            <RepositoryList
+              repositories={props.store.repositories()}
+              reported={props.home.repositories}
+              shown={shownRepository(props.store)}
+              onOpen={(id) => openRepository(props.store, id)}
+            />
+          }
+        >
+          <View class="flex-1 items-center">
+            <Tooltip content={t("rail.repositories")} placement="right">
+              <Button
+                testID="rail-open-repositories"
+                variant="ghost"
+                size="icon-sm"
+                accessibilityLabel={t("rail.repositories")}
+                onPress={() => props.rail.toggle(props.store.location().workspace)}
+              >
+                <Icon name="folder-git-2" class="text-muted-foreground" />
+              </Button>
+            </Tooltip>
+          </View>
+        </If>
 
         <SidebarSeparator />
         <SidebarFooter class={isCollapsed() ? "items-center px-2 py-3" : "px-3 py-3"}>
-          <View class="flex-row items-center gap-2 px-1">
-            <Icon
-              name={props.store.repositoriesError() ? "circle-alert" : "circle-check"}
-              class={props.store.repositoriesError() ? "text-danger-text" : "text-success-text"}
-              accessibilityLabel={
-                props.store.repositoriesError() ? t("rail.status.refreshFailed") : t("rail.status.ready")
-              }
-            />
-            <If when={!isCollapsed()}>
-              <Text class="flex-1 text-xs text-muted-foreground">
-                {props.store.repositoriesError() ? t("rail.status.refreshFailed") : t("rail.status.ready")}
-              </Text>
-              <Text class="font-mono text-xs text-muted-foreground">
-                {props.version ? `v${props.version}` : "native"}
-              </Text>
-            </If>
-          </View>
+          <Tooltip content={status().text} placement={isCollapsed() ? "right" : "top"}>
+            <SidebarMenuButton
+              testID="rail-status"
+              size="sm"
+              accessibilityLabel={status().text}
+              class={isCollapsed() ? "justify-center" : "px-1"}
+              onPress={() => selectWorkspace(status().page)}
+            >
+              <StatusMark tone={status().tone} />
+              <If when={!isCollapsed()}>
+                <Text class="flex-1 min-w-0 line-clamp-1 text-xs text-muted-foreground">
+                  {status().text}
+                </Text>
+                <If when={props.version}>
+                  {(version) => <Text class="font-mono text-xs text-muted-foreground">{`v${version()}`}</Text>}
+                </If>
+              </If>
+            </SidebarMenuButton>
+          </Tooltip>
 
           <View class={`items-center gap-1 ${isCollapsed() ? "flex-col" : "flex-row"}`}>
             <Tooltip content={t("status.language")} placement={isCollapsed() ? "right" : "top"}>

@@ -3,8 +3,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { codeBoundariesError, codeBoundariesSkipped, describeCodeBoundaries, evaluateCodeBoundaries, pathMatchesPrefix, readCodeBoundariesConfig, resolveRelativeImportPath, type CodeBoundariesImportEdge, type CodeBoundariesProcessCall, type CodeBoundariesResult, type ImportReferenceKind, type RelativeImportResolverFs } from '../../core/ci/code-boundaries';
 import {
-  BOSS_ADVISOR_ROUTE_SOURCE,
-  BOSS_WRITE_RUN_SOURCE,
+  OPERATOR_WRITE_RUN_SOURCE,
   CANONICAL_SYMBOL_OWNERS,
   CAPABILITY_PROJECTION,
   CAPABILITY_SCRIPT,
@@ -1838,9 +1837,8 @@ function checkStateSnapshotAdapter(source: AstSourceFile | undefined, violations
   });
 }
 
-function checkBossCommandAtomicity(
+function checkOperatorWriteAtomicity(
   writeRunSource: AstSourceFile | undefined,
-  advisorRouteSource: AstSourceFile | undefined,
   violations: StateBoundaryViolation[],
 ): void {
   if (writeRunSource) {
@@ -1853,9 +1851,9 @@ function checkBossCommandAtomicity(
       visitAst(callback, (inner) => {
         if (inner.kind === 'AwaitExpression' || inner.kind === 'YieldExpression') {
           violations.push(stateBoundaryViolation(
-            'BOSS_COMMAND_AWAIT_UNDER_LOCK',
-            BOSS_WRITE_RUN_SOURCE,
-            'withAuditLock critical section in write-run.ts must stay synchronous (BossCommandSend.tla Admit/Record invariant)',
+            'OPERATOR_WRITE_AWAIT_UNDER_LOCK',
+            OPERATOR_WRITE_RUN_SOURCE,
+            'withAuditLock critical section in write-run.ts must stay synchronous, so the request lookup and its record are one step',
             inner.line,
             inner.column,
           ));
@@ -1864,54 +1862,9 @@ function checkBossCommandAtomicity(
     });
     if (lockCalls < 2) {
       violations.push(stateBoundaryViolation(
-        'BOSS_COMMAND_LOCK_MISSING',
-        BOSS_WRITE_RUN_SOURCE,
+        'OPERATOR_WRITE_LOCK_MISSING',
+        OPERATOR_WRITE_RUN_SOURCE,
         'runOperatorWrite must guard both intent admission and result recording through withAuditLock',
-      ));
-    }
-  }
-
-  if (advisorRouteSource) {
-    let checkedExecute = false;
-    visitAst(advisorRouteSource, (node) => {
-      if (node.kind !== 'FunctionDeclaration' || node.name?.text !== 'advisorBossCommandWriteRoute') return;
-      visitAst(node, (prop) => {
-        if (prop.kind !== 'PropertyAssignment' || prop.name.kind !== 'Identifier' || prop.name.text !== 'execute') return;
-        checkedExecute = true;
-        let cooldownPos = -1;
-        visitAst(prop.initializer, (inner) => {
-          if (inner.kind === 'CallExpression' && callNameFromAst(inner.expression) === 'advisorBossCooldownSeconds') {
-            cooldownPos = inner.start;
-          }
-        });
-        if (cooldownPos < 0) {
-          violations.push(stateBoundaryViolation(
-            'BOSS_COMMAND_COOLDOWN_MISSING',
-            BOSS_ADVISOR_ROUTE_SOURCE,
-            'advisorBossCommandWriteRoute execute must evaluate advisorBossCooldownSeconds synchronously under the target lock',
-            prop.line,
-            prop.column,
-          ));
-          return;
-        }
-        visitAst(prop.initializer, (inner) => {
-          if ((inner.kind === 'AwaitExpression' || inner.kind === 'YieldExpression') && inner.start < cooldownPos) {
-            violations.push(stateBoundaryViolation(
-              'BOSS_COMMAND_AWAIT_UNDER_LOCK',
-              BOSS_ADVISOR_ROUTE_SOURCE,
-              'advisorBossCommandWriteRoute must not await before advisorBossCooldownSeconds completes (BossCommandSend.tla Admit invariant)',
-              inner.line,
-              inner.column,
-            ));
-          }
-        });
-      });
-    });
-    if (!checkedExecute) {
-      violations.push(stateBoundaryViolation(
-        'BOSS_COMMAND_COOLDOWN_MISSING',
-        BOSS_ADVISOR_ROUTE_SOURCE,
-        'advisorBossCommandWriteRoute execute handler was not found',
       ));
     }
   }
@@ -2071,7 +2024,7 @@ export async function checkStateBoundaries(
     };
 
     const HOST_TYPE_PROVENANCE_RE = /\b(?:ReturnType|NonNullable|SharedPiTarget|resolvePiPathTarget|resolvePiLaunchTarget|piExecutable|resolveWindowsPathCommand|resolveWindowsLaunchTarget)\b|\bimport\s+type\b/;
-    const alwaysAstFiles = new Set([CAPABILITY_SCRIPT, STATE_SNAPSHOT_ADAPTER, BOSS_WRITE_RUN_SOURCE, BOSS_ADVISOR_ROUTE_SOURCE]);
+    const alwaysAstFiles = new Set([CAPABILITY_SCRIPT, STATE_SNAPSHOT_ADAPTER, OPERATOR_WRITE_RUN_SOURCE]);
     const deferredTsAstFiles: string[] = [];
     const deferredHostJsFiles: string[] = [];
     for (const [file, text] of textByFile) {
@@ -2364,7 +2317,7 @@ export async function checkStateBoundaries(
     checkCapabilityScript(astCache.get(CAPABILITY_SCRIPT), violations);
     checkStateSnapshotAdapter(astCache.get(STATE_SNAPSHOT_ADAPTER), violations);
     checkGeneratedCapabilityProjection(repoRoot, violations);
-    checkBossCommandAtomicity(astCache.get(BOSS_WRITE_RUN_SOURCE), astCache.get(BOSS_ADVISOR_ROUTE_SOURCE), violations);
+    checkOperatorWriteAtomicity(astCache.get(OPERATOR_WRITE_RUN_SOURCE), violations);
 
     // Core/plugin/composition tier check
     const tierResolved = await tierPromise;

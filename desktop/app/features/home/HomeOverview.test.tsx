@@ -9,7 +9,7 @@ describe("Home overview (V3, sample data)", () => {
     expect(text).toContain("agy 先测共享 server，还是每个席位起私有 server？");
     expect(text).toContain("在总控窗口里说「合并 #4349」");
     expect(text).toContain("Open the orchestrator window");
-    expect(text).toContain("parent #4348 · 3/8");
+    expect(text).toContain("Plan #4348 · 3/8");
     expect(text).toContain("会派 #4351，收 #4350 的结果");
     expect(text).not.toContain("Approve");
     expect(app.shows("id:home-wait-pane-pr-4349")).toBe(true);

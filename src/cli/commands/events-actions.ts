@@ -147,8 +147,7 @@ export async function installEvents(options: EventsInstallOptions, deps: EventsI
         + 'Deliveries to an existing Worker URL get HTTP 401 until events install succeeds. Run it again.');
     }
     process.stdout.write(`GitHub events Worker: ${url}\nGitHub App ${app.slug} sends its webhooks there. Installations: ${accounts.length ? accounts.join(', ') : 'none'}.\n`
-      + (accounts.length ? '' : `Install the App: https://github.com/apps/${app.slug}/installations/new\n`)
-      + 'Bot routine receiver: verify webhook key + assertBotEvent, then pipe GitHub issue.opened/issue.ci_repair/issue.edited/issue.labeled envelopes on stdin to `rh board advisor-timer event --repo <checkout-path>`.\n');
+      + (accounts.length ? '' : `Install the App: https://github.com/apps/${app.slug}/installations/new\n`));
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }

@@ -28,8 +28,8 @@ export interface BoardCommentPageV1 {
 /** Only an account with write access holds a seat (`board.md`, Claims); other protocol comments are requests. */
 export const WRITE_ACCESS: ReadonlySet<string> = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 
-/** Phrase marking an orchestrator + advisor scope-growth joint decision in a PR thread. */
-export const JOINT_DECISION_MARKER = /joint\s+decision\s*\(\s*orchestrator\s*\+\s*advisor\s*\)/iu;
+/** Phrase marking an orchestrator + gatekeeper joint decision in a PR thread. */
+export const JOINT_DECISION_MARKER = /joint\s+decision\s*\(\s*orchestrator\s*\+\s*gatekeeper\s*\)/iu;
 
 /** GitHub can report the same author login for Claude Cloud and local writes. */
 export function isCloudOrigin(value: unknown): boolean {

@@ -278,14 +278,14 @@ describe("rh command allowlist draft (#3978)", () => {
   const doc = readFileSync(ALLOWLIST_DOC, "utf-8");
   const diffs = [...doc.matchAll(/```diff\n([\s\S]*?)\n```/g)].map((match) => match[1]!);
 
-  test("both proposed diffs parse cleanly and allow the same 31 registered rule-2 rh subcommands", () => {
+  test("both proposed diffs parse cleanly and allow the same 30 registered rule-2 rh subcommands", () => {
     expect(diffs.length).toBe(2);
     const claudeDiff = applyUnifiedDiff(diffs[0]!);
     expect(() => JSON.parse(claudeDiff.before)).not.toThrow();
     const claudeSettings = JSON.parse(claudeDiff.after) as { permissions: { allow: string[]; deny: string[] } };
     const bashAllows = claudeSettings.permissions.allow.filter((entry) => entry.startsWith("Bash("));
-    expect(bashAllows.length).toBe(31);
-    expect(new Set(bashAllows).size).toBe(31);
+    expect(bashAllows.length).toBe(30);
+    expect(new Set(bashAllows).size).toBe(30);
 
     const root = buildProgram();
     const codexRules = parseCodexPrefixRules(applyUnifiedDiff(diffs[1]!).after);

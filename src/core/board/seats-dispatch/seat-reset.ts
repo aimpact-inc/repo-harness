@@ -1,10 +1,9 @@
-// The handoff reset of the orchestrator and advisor seats (#1972, #2625, #3757, #3762). Each host compacts its own context;
-// repo-harness asks for a handoff reset only when the transcript reaches the size bound.
+// The handoff reset of the orchestrator seat (#1972, #2625, #3757, #3762). Each host compacts its own context; repo-harness
+// asks for a handoff reset only when the transcript reaches the size bound, and only the Supervisor carries it out.
 import { isWorkerSeat, type WorkerSeatId } from '../seats-settings';
 
-/** The seats that reset through a handoff. The `rh seats argv` env names one of them. */
-export const RESET_SEATS = ['orchestrator', 'advisor'] as const;
-export type ResetSeat = typeof RESET_SEATS[number];
+/** The seat that resets through a handoff. The `rh seats argv` env names it. */
+export type ResetSeat = 'orchestrator';
 
 /** The env of a reset seat, set only by `rh seats argv` with `--repository-id`. */
 export const SEAT_ENV = 'REPO_HARNESS_SEAT';
@@ -28,7 +27,7 @@ export function seatLaunchModel(env: NodeJS.ProcessEnv): SeatLaunchModel {
   return { model: env[SEAT_MODEL_ENV] || null, effort: env[SEAT_EFFORT_ENV] || null };
 }
 
-/** The interactive hosts that support automated peer-typed reset commands. */
+/** The interactive hosts that support an automated reset command. */
 export type InteractiveResetHost = 'claude' | 'pi' | 'antigravity';
 /** Hosts whose SessionStart writes the seat session record; Codex records a session but has no in-pane reset. */
 export type SeatSessionHost = InteractiveResetHost | 'codex';
@@ -46,7 +45,7 @@ export const seatResetTranscriptBytes = (host: InteractiveResetHost): number => 
 /** The Supervisor may restart an idle orchestrator from 62.5 percent of the bound: 20 MiB for Claude and Pi, 2.5 MiB for Antigravity. */
 export const seatSoftRestartBytes = (host: InteractiveResetHost): number => seatResetTranscriptBytes(host) * 5 / 8;
 
-/** The one action that the Stop hook records in the request and `seats reset` carries out. */
+/** The one action that the Stop hook records in the request and the Supervisor carries out. */
 export type SeatResetAction = 'reset';
 
 export function isSeatResetAction(value: unknown): value is SeatResetAction {
@@ -77,7 +76,7 @@ export interface WorkerMeterIdentity {
 }
 
 export function isResetSeat(value: unknown): value is ResetSeat {
-  return RESET_SEATS.includes(value as ResetSeat);
+  return value === 'orchestrator';
 }
 
 /** The seat identity from the env, or null when the session is not a reset seat. */
@@ -141,7 +140,7 @@ export const seatResetSessionStartedPath = (identity: SeatResetIdentity, request
 /** The durable reset acknowledgement written by `rh seats ack-reset` in the new session segment. */
 export const seatResetAckPath = (identity: SeatResetIdentity, requestedAt: string): string => `${seatResetDirectory(identity)}/ack-${requestTimestamp(requestedAt)}.json`;
 
-/** Maximum age of an open reset request before `seats reset`, `ack-reset`, and ack confirmation reject it as expired. */
+/** Maximum age of an open reset request before the reset, `ack-reset`, and ack confirmation reject it as expired. */
 export const SEAT_RESET_REQUEST_TTL_MS = 30 * 60_000;
 
 /** True when a reset request timestamp is invalid, in the future, or older than the TTL. */
@@ -150,15 +149,6 @@ export function isSeatResetRequestExpired(requestedAtMs: number, nowMs: number):
 }
 
 export const SEAT_HANDOFF_WRITE_COMMAND = 'rh seats handoff --write';
-
-/** At most this many handoff rewrites and resume prompt resends per request. */
-export const SEAT_RESET_RETRIES = 3;
-
-/** The identity of a handoff path, or null when the path is not the handoff path of a reset seat. */
-export function handoffIdentity(path: string): SeatResetIdentity | null {
-  const [, repository, seat] = /^\/tmp\/repo-harness-seats\/([^/]+)\/([^/]+)\/handoff\.md$/u.exec(path) ?? [];
-  return isResetSeat(seat) && POSITIVE.test(repository ?? '') ? { seat, repository: repository! } : null;
-}
 
 export const HANDOFF_SECTIONS = [
   'Board pointers', 'Open blockers', 'Resume checklist',
@@ -176,7 +166,7 @@ export function seatHandoffTemplate(): string {
     '## Board pointers',
     '',
     '- Active parent: #<n>',
-    '- Newest plan / advisor-plan URL: <comment-url or none>',
+    '- Newest plan URL: <comment-url or none>',
     '- Open PRs / pending decision URLs: <urls or none>',
     '',
     '## Open blockers',
@@ -211,78 +201,20 @@ const handoffWriteStep = (): string => [
   `\`\`\`sh\n${SEAT_HANDOFF_WRITE_COMMAND} <<'RH_HANDOFF'\n${seatHandoffTemplate()}RH_HANDOFF\n\`\`\``,
 ].join('\n');
 
-/** The orchestrator has no peer reset: the Supervisor alone decides, and a manual request lowers no size threshold. */
-function orchestratorHandoffSteps(identity: SeatResetIdentity, host: InteractiveResetHost): string {
+/** The steps that `seats handoff` prints. The Supervisor alone decides the restart, and a manual request lowers no size threshold. */
+export function seatHandoffSteps(identity: SeatResetIdentity, host: InteractiveResetHost): string {
   return [
     `Recorded a reset request for this session in ${seatResetRequestPath(identity)}. No key was typed and no message was sent.`,
     FINISH_STEP,
     handoffWriteStep(),
-    '2. The command prints HANDOFF-WRITTEN with the path and the SHA-256. Send it to no seat. Do not ask the advisor for a reset.',
+    '2. The command prints HANDOFF-WRITTEN with the path and the SHA-256. Send it to no seat.',
     '3. Read your own pane. As the last command of this turn, run `rh seats input-checked <sequence>` with the newest input sequence. Add `--pending-input none --open-interaction none` only when the pane shows no unsent owner text and no open question or dialog. Then end your turn.',
     `The Supervisor alone decides the restart. This request lowers no threshold: a restart needs a transcript of at least ${seatSoftRestartBytes(host)} bytes (early) or ${seatResetTranscriptBytes(host)} bytes (hard). Unprocessed mail, also after its ACK, and each missing or unknown fact hold it.`,
     `When no restart follows, continue on the next prompt or wake: ${hostContextNotice(host)}`,
   ].join('\n');
 }
 
-/** The receipt of `seats handoff --write` for the orchestrator. It is no request to another seat. */
-export function orchestratorHandoffWritten(identity: SeatResetIdentity, sha256: string): string {
-  return `HANDOFF-WRITTEN ${seatHandoffPath(identity)} ${sha256}`;
-}
-
-/**
- * The handoff steps. The advisor finishes the work in hand, writes the handoff, then asks the orchestrator for the reset:
- * its Stop hook and `seats handoff` print these steps. The orchestrator gets its own steps from `seats handoff` only.
- * Step 0 is the joint decision of #2625 (owner word 2026-11-12): no hard stop, but no new work after the bound.
- */
-export function seatResetSteps(identity: SeatResetIdentity, host: InteractiveResetHost = 'claude'): string {
-  if (identity.seat === 'orchestrator') return orchestratorHandoffSteps(identity, host);
-  const path = seatHandoffPath(identity);
-  const peer: ResetSeat = 'orchestrator';
-  const reset = host === 'antigravity'
-    ? `types ${seatExitCommand(host)} and relaunches this seat in the same pane.`
-    : `types ${seatResetCommand(host)} in this session.`;
-  const write = host === 'antigravity'
-    ? [
-      handoffWriteStep(),
-      '2. Copy the RESET-REQUEST line printed by the command. It contains the handoff path and SHA-256.',
-    ]
-    : [
-      `1. Write the handoff to ${path} with exactly these sections:`,
-      '',
-      seatHandoffTemplate(),
-      `2. Take its sha256 with \`shasum -a 256 ${path}\`.`,
-    ];
-  return [
-    FINISH_STEP,
-    ...write,
-    `3. Send \`RESET-REQUEST ${path} <sha256>\` to the ${peer} seat (repo-harness.seat=${peer}) with hc send. Include the \`requested_at\` value from \`${seatResetRequestPath(identity)}\` on a separate line, then end your turn. The ${peer} seat ${reset}`,
-    `If the peer declines this request, it runs \`rh seats reset ${identity.seat} --no-reset --requested-at <requested_at>\` with that value.`,
-    'On REWRITE, write the handoff again and repeat step 3. On NO-RESET, continue.',
-    `When the ${peer} seat is missing or does not answer, continue without a reset: ${hostContextNotice(host)}`,
-  ].join('\n');
-}
-
-/** The block reason of the Stop hook: the transcript size and bound, then the handoff steps. */
-export function seatResetReason(identity: SeatResetIdentity, transcriptBytes: number, host: InteractiveResetHost = 'claude'): string {
-  const header = `repo-harness: the ${identity.seat} seat transcript is ${transcriptBytes} bytes, at or above ${seatResetTranscriptBytes(host)}.`;
-  const reset = host === 'antigravity'
-    ? 'Antigravity resets by relaunching in the same pane.'
-    : `The reset types ${seatResetCommand(host)}.`;
-  return `${header} ${reset}\n${seatResetSteps(identity, host)}`;
-}
-
-/** The prompt that the peer sends after the new-session signal. The resumed seat runs `rh seats ack-reset` instead of `hc send RESUMED`. */
+/** The prompt that the Supervisor sends after the new-session signal. The resumed seat runs `rh seats ack-reset`. */
 export function seatResumePrompt(identity: SeatResetIdentity, requestId: string): string {
   return `You are ${identity.seat}. Read ${seatHandoffPath(identity)}, then run \`rh seats ack-reset ${requestId}\`, then check the current state with git/gh and continue.`;
-}
-
-/** The message to the requester when its handoff fails a check. */
-export function seatRewriteMessage(identity: SeatResetIdentity, problem: string, attempt: number, host: InteractiveResetHost): string {
-  const write = host === 'antigravity' ? `Run \`${SEAT_HANDOFF_WRITE_COMMAND}\` with the corrected Markdown on stdin.` : `Write ${seatHandoffPath(identity)} again.`;
-  return `REWRITE ${attempt}/${SEAT_RESET_RETRIES}: ${problem} ${write} Send RESET-REQUEST again.`;
-}
-
-/** The message that releases the requester with no reset: it continues, and its host handles its context. */
-export function seatNoResetMessage(reason: string, host?: InteractiveResetHost): string {
-  return `NO-RESET: ${reason}. Continue your work; ${hostContextNotice(host)}`;
 }

@@ -56,7 +56,7 @@ import { createSupervisorClock } from '../src/effects/board/supervisor-clock';
 import { resolveGitCommonDirectory } from '../src/effects/git/common-directory';
 import { gitSpawnSync } from '../src/effects/git/runner';
 import { acquireExclusiveDirectoryLock } from '../src/effects/locking/exclusive-directory-lock';
-import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../src/effects/terminal/herdr-board-ports';
+import { attentionHostPorts, boardHostPorts } from '../src/effects/terminal/herdr-board-ports';
 import { RH_LABEL } from '../src/effects/terminal/herdr-labels';
 import { notifyConfigPath } from '../src/effects/terminal/notify-read';
 import { postNotifyEventDetailed } from '../src/effects/terminal/notify-relay';
@@ -193,7 +193,6 @@ const unusedHost: BoardHostPortsV1 = {
   seatTerminals: () => ({ status: 'observed', terminals: [] }),
   closeoutTerminals: () => ({ status: 'observed', terminals: [] }),
   hcVersion: () => ({ status: 'observed', version: '0.1.25' }),
-  advisorSend: () => ({ status: 'unavailable', reason: 'unused' }),
   seatRead: () => ({ status: 'unavailable', reason: 'unused' }),
   childProcessCounts: () => ({ status: 'unavailable', reason: 'unused' }),
   closeTerminal: () => ({ status: 'unavailable', reason: 'unused' }),
@@ -969,7 +968,6 @@ describe('owner digest scheduling and empty suppression', () => {
     expect(seatLabels('gatekeeper', { repositoryId: '1', pr: '99' })?.[RH_LABEL.notify]).toBe('on');
     expect(seatLabels('worker', { repositoryId: '1', parent: '10' })?.[RH_LABEL.notify]).toBe('on');
     expect(seatLabels('orchestrator', { repositoryId: '1' })?.[RH_LABEL.notify]).toBeUndefined();
-    expect(seatLabels('advisor', { repositoryId: '1' })?.[RH_LABEL.notify]).toBeUndefined();
   });
 
   test('scheduled owner digest runner sends at 09:00 and 18:00 without polling non-due or empty slots', async () => {
@@ -1312,6 +1310,9 @@ describe('human-channel immediate push gating and urgent producers', () => {
     expect(shouldNotifyHumanChannel({ kind: ATTENTION_FINDING_EVENT_KIND, priority: 'P1', is_new: true, touches_i1_or_i2: false })).toBe(false);
     expect(shouldNotifyHumanChannel({ kind: ATTENTION_FINDING_EVENT_KIND, priority: 'P2', is_new: true })).toBe(false);
     expect(shouldNotifyHumanChannel({ kind: ATTENTION_FINDING_EVENT_KIND, priority: 'P3', is_new: true })).toBe(false);
+    // A stuck orchestrator has no seat that can take the finding, so its owner notice passes at each priority.
+    expect(shouldNotifyHumanChannel({ kind: ATTENTION_FINDING_EVENT_KIND, priority: 'P2', is_new: true, owner_notice: true })).toBe(true);
+    expect(shouldNotifyHumanChannel({ kind: ATTENTION_FINDING_EVENT_KIND, priority: 'P2', is_new: false, owner_notice: true })).toBe(false);
     expect(shouldNotifyHumanChannel({ kind: MERGE_OUTCOME_UNKNOWN_EVENT_KIND })).toBe(true);
     expect(shouldNotifyHumanChannel({ kind: 'agent.blocked', blocked_kind: 'permission' })).toBe(false);
     expect(shouldNotifyHumanChannel({ kind: 'agent.blocked', blocked_kind: 'question' })).toBe(false);
@@ -1690,7 +1691,7 @@ describe('human-channel immediate push gating and urgent producers', () => {
     const prevExit = process.exitCode;
     try {
       const boardProgram = new Command().name('rh');
-      boardProgram.addCommand(buildBoardCommand(boardHostPorts(), attentionHostPorts(), advisorTimerHostPorts(), undefined, undefined, undefined, notify));
+      boardProgram.addCommand(buildBoardCommand(boardHostPorts(), attentionHostPorts(), undefined, undefined, notify));
       process.exitCode = 0;
       await boardProgram.parseAsync(['board', '--parent', '3800', 'merge', '--pr', '401'], { from: 'user' });
       expect(process.exitCode).toBe(5);

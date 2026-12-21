@@ -6,12 +6,14 @@ import { AttentionPoller } from "../desktop/attention";
 import { attachDeepLinkHandler } from "../desktop/deep-link";
 import { installApplicationMenu } from "../desktop/menu";
 import { StartupErrorView } from "../desktop/StartupErrorView";
+import { createHomeFeed } from "../features/home/home-feed";
 import { hydrateOperatorLocale, localeFromSystemLanguage, t } from "../i18n";
 import { hydrateThemePreference } from "../theme/theme";
 import { Card, CardContent, CardDescription, CardTitle, setUiStrings, Spinner } from "../ui";
 import { showNativeActionFailure } from "./native-action-failure";
 import { createRailCollapseController, NavRail } from "./NavRail";
 import { OperatorHeader } from "./OperatorHeader";
+import { createTerminalWatch } from "./terminal-watch";
 import { WorkspaceHost } from "./WorkspaceHost";
 import { BrandMark } from "../components/BrandMark";
 
@@ -30,7 +32,6 @@ export interface AppControllerProps {
 export function RepoHarnessApp(props: AppControllerProps = {}) {
   const store = createOperatorStore();
   const rail = createRailCollapseController();
-  const chatOpen = signal(false);
   const hostStatus = signal<HostStatus>(
     props.statusOverride ?? OperatorHost.status(),
   );
@@ -38,6 +39,13 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
     props.statusOverride !== undefined ? props.statusOverride : hostStatus();
   const origin = computed(() => status().origin ?? null);
   const version = computed(() => status().version ?? null);
+  const home = createHomeFeed({
+    origin,
+    refreshTick: store.refreshTick,
+    repositories: () => (store.repositoriesError() === null ? store.repositories() : null),
+    devActivity: store.devActivity,
+  });
+  const terminalsLost = createTerminalWatch({ origin, refreshTick: store.refreshTick });
 
   let poller: AttentionPoller | null = null;
   let activeOrigin: string | null = null;
@@ -82,7 +90,7 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
         activeOrigin = current.origin;
         poller = new AttentionPoller(current.origin, () => {
           store.navigate({ workspace: "home", module: null, item: null });
-        });
+        }, store.applyDevActivity);
         poller.start();
         void store.refresh(current.origin);
       }
@@ -135,7 +143,6 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
     void Promise.all([
       hydrateThemePreference(),
       hydrateOperatorLocale(),
-      store.hydrate(),
       rail.hydrate(),
     ]);
     launchHost();
@@ -186,16 +193,15 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
                 rail={rail}
                 origin={origin()}
                 onRefresh={refreshData}
-                chatOpen={chatOpen}
               />
               <View class="flex-1 flex-row min-h-0">
-                <NavRail store={store} rail={rail} version={version()} />
+                <NavRail store={store} rail={rail} home={home()} terminalsLost={terminalsLost()} version={version()} />
                 <WorkspaceHost
                   store={store}
                   origin={origin()}
+                  home={home()}
                   onChooseEditor={handleChooseEditor}
                   onRefresh={refreshData}
-                  chatOpen={chatOpen}
                 />
               </View>
             </View>

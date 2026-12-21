@@ -277,8 +277,8 @@ describe('Pi real SDK with scripted provider fixture', () => {
     } finally { await f.close(); }
   });
 
-  test('PreToolUse.question blocks ask_user_question in orchestrator and allows it in advisor', async () => {
-    for (const [seat, blocked] of [['orchestrator', true], ['advisor', false]] as const) {
+  test('PreToolUse.question blocks ask_user_question in orchestrator and allows it in worker', async () => {
+    for (const [seat, blocked] of [['orchestrator', true], ['worker', false]] as const) {
       let executed = 0;
       const f = await fixture({
         extraEnv: { REPO_HARNESS_SEAT: seat },
@@ -307,9 +307,9 @@ describe('Pi real SDK with scripted provider fixture', () => {
     }
   });
 
-  test('reset seat records Pi SessionStart and Stop blocks once at threshold without looping', async () => {
+  test('the orchestrator records Pi SessionStart, and Stop at the threshold records one request and ends the turn', async () => {
     const repository = String(9_300_000_000 + process.pid);
-    const identity = { seat: 'advisor', repository } as const;
+    const identity = { seat: 'orchestrator', repository } as const;
     const f = await fixture({
       sessionFile: true,
       extraEnv: {
@@ -342,10 +342,9 @@ describe('Pi real SDK with scripted provider fixture', () => {
       const requestPath = seatResetRequestPath(identity);
       expect(existsSync(requestPath)).toBe(false);
 
-      // Grow the session transcript sparsely to 32 MiB; Stop now blocks once with /new and does not loop.
+      // Grow the session transcript sparsely to 32 MiB; Stop records the request for the Supervisor.
       truncateSync(sessionFile!, 32 * 1024 * 1024);
       f.script.push(assistant([{ type: 'text', text: 'at bound' }]));
-      f.script.push(assistant([{ type: 'text', text: 'handoff done' }]));
 
       await f.session.prompt('Reach the transcript bound.', { expandPromptTemplates: false });
 
@@ -360,25 +359,17 @@ describe('Pi real SDK with scripted provider fixture', () => {
       expect('context_tokens' in recordedRequest).toBe(false);
 
       const stops = f.bridges.flatMap(bridge => bridge.requests).filter(request => request.event === 'Stop');
-      expect(stops).toHaveLength(3);
-      expect(stops.map(request => request.payload.stop_hook_active)).toEqual([false, false, true]);
+      expect(stops.map(request => request.payload.stop_hook_active)).toEqual([false, false]);
       const stopOutputs = f.bridges.flatMap(bridge => bridge.outputs).filter(output => output.event === 'Stop');
-      expect(stopOutputs.map(output => output.decision)).toEqual(['none', 'block', 'none']);
-
-      const messages = customMessages(f.session);
-      const handoffMsg = messages.find(message => message.role === 'custom' && typeof message.content === 'string' && message.content.includes('RESET-REQUEST'));
-      expect(handoffMsg).toBeDefined();
-      const handoffText = handoffMsg!.role === 'custom' ? handoffMsg!.content : '';
-      expect(handoffText).toContain('/new');
-      expect(handoffText).not.toContain('/compact');
-      expect(f.providerContexts.length).toBe(3);
+      expect(stopOutputs.map(output => output.decision)).toEqual(['none', 'none']);
+      expect(f.providerContexts.length).toBe(2);
     } finally {
       rmSync(seatResetDirectory(identity), { recursive: true, force: true });
       await f.close();
     }
   });
 
-  test('Pi extension registers no session_compact listener and enforces REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only (#3795)', async () => {
+  test('Pi extension registers no session_compact listener and enforces REPO_HARNESS_SEAT_EDIT_SCOPE=none (#3795)', async () => {
     const registeredEvents: string[] = [];
     registerPiHooks({
       on(event: string) { registeredEvents.push(event); },
@@ -386,18 +377,13 @@ describe('Pi real SDK with scripted provider fixture', () => {
     expect(registeredEvents).not.toContain('session_compact');
     expect(registeredEvents).toContain('session_start');
 
-    const f = await fixture({ extraEnv: { REPO_HARNESS_SEAT_EDIT_SCOPE: 'tmp_only' } });
+    const f = await fixture({ extraEnv: { REPO_HARNESS_SEAT_EDIT_SCOPE: 'none' } });
     try {
       expect(f.session.extensionRunner.hasHandlers('session_compact')).toBe(false);
       const repoWrite = await f.tool('write', { path: 'normal.txt', content: 'blocked' });
       expect(repoWrite.isError).toBe(true);
       expect(JSON.stringify(repoWrite)).toContain('SeatEditScopeGuard');
       expect(readFileSync(join(f.root, 'normal.txt'), 'utf8')).toBe('original\n');
-
-      const scratchFile = join(dirname(f.root), 'tmp', 'note.md');
-      const tmpWrite = await f.tool('write', { path: scratchFile, content: 'allowed tmp write\n' });
-      expect(tmpWrite.isError, JSON.stringify(tmpWrite)).toBe(false);
-      expect(readFileSync(scratchFile, 'utf8')).toBe('allowed tmp write\n');
     } finally {
       await f.close();
     }

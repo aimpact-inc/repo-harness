@@ -190,14 +190,3 @@ export function readCommitChecks(input: GhInput, repository: string, headSha: st
 export function readCommitStatuses(input: GhInput, repository: string, headSha: string): BoardRollupContextV1[] {
   return readRestList(input, `repos/${repository}/commits/${headSha}/statuses`).map(decodeRestStatus);
 }
-
-export function readCommitCheckStates(input: GhInput, repository: string, headSha: string) {
-  const checks = readCommitChecks(input, repository, headSha, 'latest');
-  const statuses = new Map<string, BoardRollupContextV1>();
-  // GitHub returns commit statuses newest first, including across pages.
-  for (const status of readCommitStatuses(input, repository, headSha)) {
-    if (!statuses.has(status.name)) statuses.set(status.name, status);
-  }
-  return [...checks, ...statuses.values()]
-    .map(({ name, status, conclusion }) => ({ name, status, conclusion }));
-}

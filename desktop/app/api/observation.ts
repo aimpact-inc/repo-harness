@@ -1,6 +1,9 @@
-import { batch, signal, type Accessor } from "nsh";
+import { batch, signal, untracked, type Accessor } from "nsh";
 
 export type SnapshotLoadState = "idle" | "loading" | "ready" | "error";
+
+/** The wait before the next read of a server collection that has not ended its first run. */
+export const PENDING_READ_MS = 3000;
 
 export interface SnapshotLoader<T> {
   readonly state: Accessor<SnapshotLoadState>;
@@ -52,7 +55,8 @@ export function createSnapshotLoader<T>(
         observedAt.set(null);
         state.set("loading");
       });
-    } else if (data() === null) {
+    // Callers load inside an effect: a tracked read of its own data starts the next request on each answer.
+    } else if (untracked(data) === null) {
       state.set("loading");
     }
 

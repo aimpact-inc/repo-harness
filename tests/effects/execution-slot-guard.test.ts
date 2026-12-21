@@ -176,9 +176,9 @@ const out = value => { console.log(JSON.stringify(value)); process.exit(0); };
 const terminal = (address, seat) => ({ address, name: null, state: 'live', turn: 3, cwd: ${JSON.stringify(root)}, pid: 1, reason: null, status: { state: 'idle' },
   foreground: { pid: 2, name: 'claude', argv: ['claude'], cwd: '/' }, labels: { 'repo-harness.seat': seat, 'repo-harness.repository': '${identity.repository}' } });
 if (cmd === 'ls') out({ terminals: [{ address: 't5', state: 'live' }], hidden_finished: 0, machines: [] });
-if (cmd === 'get') out(rest.at(-1) === 't5' ? terminal('t5', 'orchestrator') : terminal('t2', 'advisor'));
+if (cmd === 'get') out(rest.at(-1) === 't5' ? terminal('t5', 'orchestrator') : terminal('t2', 'worker'));
 if (cmd === 'wait') out({ ended: true, reason: 'status', status: 'idle', turn: 3 });
-if (cmd === 'keys') { require('node:fs').appendFileSync(${JSON.stringify(log)}, rest.join(' ') + '\\n'); out({ status: null, turn: 4 }); }
+if (cmd === 'keys' || cmd === 'send') { require('node:fs').appendFileSync(${JSON.stringify(log)}, rest.join(' ') + '\\n'); out({ status: null, turn: 4 }); }
 out({ started: null, turn: 4 });
 `, { mode: 0o755 });
   const env = { HOME: root, REPO_HARNESS_HOME: join(root, 'state'), HC_TERMINAL_ID: 't2', PATH: `${root}:/usr/bin:/bin` };
@@ -187,14 +187,14 @@ out({ started: null, turn: 4 });
     writeFileSync(mailboxServicePaths(env).databasePath, '');
   }
   const model = { model: 'fable', effort: 'high', modeKnown: true } as const;
-  const failure = await runSeatReset(handoff, createHash('sha256').update(text).digest('hex'), {
+  const failure = await runSeatReset(identity, createHash('sha256').update(text).digest('hex'), {
     env,
     timeouts: { signalMs: 1, evidenceMs: 1, exitMs: 1, pollMs: 1 },
     resolveLaunch: () => ({ runtime: 'claude', model: async () => model }),
     relaunch: async () => { throw new Error('no relaunch in this fixture'); },
-    // The unknown case uses the default of a caller without a reader.
-    ...(slot === 'unknown' ? {} : { executionSlots: (repository_id: string) => ({ status: 'observed' as const, slots: slot === 'free' ? []
-      : [{ repository_id, thread_id: 'orchestrator', role: 'orchestrator' as const, assignment_id: 'a', session_id: 's', wake_id: 'w', hc_address: 't5' }] }) }),
+    supervisor: { terminal: 't5', turn: 3, hold: () => null, reserveRelaunch: () => ({ status: 'reserved', unconfirmed: () => {}, cancel: () => {} }) },
+    executionSlots: repository_id => slot === 'unknown' ? { status: 'unavailable' as const, reason: 'mailbox_unreadable' } : { status: 'observed' as const, slots: slot === 'free' ? []
+      : [{ repository_id, thread_id: 'orchestrator', role: 'orchestrator' as const, assignment_id: 'a', session_id: 's', wake_id: 'w', hc_address: 't5' }] },
   }).then(() => null, (error: SeatResetError) => error);
   if (slot === 'free') {
     expect(readFileSync(log, 'utf8')).toContain('t5');

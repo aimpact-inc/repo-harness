@@ -1,6 +1,5 @@
 import {
-  EMPTY_AGENTS_CONFIG,
-  decodeAgentsConfig,
+  readAgentsSection,
   type AgentsConfigV1,
   type AgentsSettingsRequestV1,
   type AgentsSettingsResultV1,
@@ -57,11 +56,10 @@ export function readAgentsConfiguration(env: NodeJS.ProcessEnv = process.env): A
 }
 
 function sectionOf(config: Record<string, unknown>): AgentsConfigV1 {
-  if (config.agents === undefined) return EMPTY_AGENTS_CONFIG;
   try {
-    return decodeAgentsConfig(config.agents);
-  } catch {
-    throw new AgentsConfigurationError('config_invalid', 'The agents section is invalid. Run rh update to migrate retired docs settings.');
+    return readAgentsSection(config);
+  } catch (error) {
+    throw new AgentsConfigurationError('config_invalid', (error as Error).message);
   }
 }
 

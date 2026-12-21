@@ -1,0 +1,108 @@
+import { describe, expect, open, test, type App } from "nsh/test";
+import { decodeSetupSnapshot } from "@rh/core/setup/decode";
+import { translate } from "../../i18n";
+
+const CLAUDE = "status.adapter.claude";
+const CODEX = "status.adapter.codex";
+const openPage = () => open("../../test-entries/EnvironmentChatEntry.tsx", { platform: "macos", width: 1440, height: 1400 });
+const said = (app: App) => app.texts().join("\n");
+const draft = (app: App) => app.texts().find((line) => line.startsWith("draft:")) ?? "";
+
+describe("Environment page", () => {
+  test("the headline counts what to fix and what the agent has, and an ended turn hands the check back", async () => {
+    const app = await openPage();
+    expect(app.texts()).toContain(translate("en", "console.env.toFix", { fix: 2 }));
+    expect(app.texts()).toContain(translate("en", "setup.checkTitle.status.adapter.claude"));
+    // The warning is not in the count, so it has its own card.
+    const lines = app.texts();
+    const reminders = lines.indexOf(translate("en", "console.env.reminders"));
+    expect(lines.indexOf(translate("en", "setup.checkTitle.status.adapter.codex"))).toBeLessThan(reminders);
+    expect(lines.indexOf(translate("en", "setup.checkTitle.doctor.skill-projection"))).toBeGreaterThan(reminders);
+    await app.press(`id:check-repair-${CLAUDE}`);
+    await app.press("id:environment-chat-send");
+    await app.waitFor("id:environment-chat-abort");
+    expect(app.texts()).toContain(translate("en", "console.env.summary", { fix: 2, handed: 1 }));
+    await app.press("id:environment-chat-abort");
+    await app.waitFor(`id:check-recheck-${CLAUDE}`);
+    expect(app.texts()).toContain(translate("en", "console.env.toFix", { fix: 2 }));
+  });
+
+  test("a check that no agent can take shows its command at once, and one that an agent takes shows it in the details", async () => {
+    const app = await openPage();
+    expect(app.texts()).toContain("rh update");
+    expect(said(app)).not.toContain("rh install --target claude");
+    expect(app.texts()).not.toContain("Claude hooks drift");
+    await app.press(`id:check-details-${CLAUDE}`);
+    expect(app.texts()).toContain("rh install --target claude --location global");
+    expect(app.texts()).toContain("Claude hooks drift");
+    expect(app.texts()).toContain("2 managed hooks differ");
+  });
+
+  test("another repair replaces the filled text but keeps text that the owner wrote", async () => {
+    const app = await openPage();
+    await app.press(`id:check-repair-${CLAUDE}`);
+    expect(app.texts()).toContain(translate("en", "console.env.prefilled"));
+    await app.press(`id:check-repair-${CODEX}`);
+    expect(draft(app)).toContain("Codex hooks drift");
+    expect(draft(app)).not.toContain("Claude hooks drift");
+
+    await app.type("id:environment-chat-input", "my own words");
+    await app.press(`id:check-repair-${CLAUDE}`);
+    expect(draft(app)).toContain("my own words");
+    expect(draft(app)).not.toContain("Claude hooks drift");
+    expect(app.texts()).toContain(translate("en", "console.env.draftKept"));
+    expect(app.texts()).toContain("posts:0");
+  });
+
+  test("a runtime card keeps version and hooks apart, and tells an installed runtime without hooks from a missing one", async () => {
+    const app = await openPage();
+    const texts = app.texts();
+    expect(texts[texts.indexOf(translate("en", "console.env.version")) + 1]).toBe("2.1.0");
+    expect(texts).toContain(translate("en", "console.env.host.attention"));
+    // The probe found the Antigravity command, but nobody set it up for repo-harness.
+    expect(texts).toContain(translate("en", "console.env.host.unused"));
+    expect(texts).not.toContain(translate("en", "setup.host.notDetected"));
+    expect(texts).toContain(translate("en", "console.env.runtimesUnread"));
+  });
+
+  test("values that no read gave say so, and the page offers no delete command", async () => {
+    const app = await openPage();
+    // Seats, skills, MCP and notifications.
+    expect(app.texts().filter((line) => line === translate("en", "console.env.notRead")).length).toBe(4);
+    expect(app.texts()).toContain("rh worktrees list");
+    expect(said(app)).not.toContain("rh worktrees clean");
+  });
+
+  test("the tool calls of an ended turn fold", async () => {
+    const app = await openPage();
+    await app.press(`id:check-repair-${CLAUDE}`);
+    await app.press("id:environment-chat-send");
+    await app.waitFor("id:environment-chat-abort");
+    expect(app.texts()).toContain(translate("en", "environment.chat.tool.write"));
+    await app.press("id:environment-chat-abort");
+    await app.waitFor(`id:check-recheck-${CLAUDE}`);
+    expect(app.texts()).not.toContain(translate("en", "environment.chat.tool.write"));
+    await app.press("id:environment-chat-tools-22222222-2222-4222-8222-222222222222");
+    expect(app.texts()).toContain(translate("en", "environment.chat.tool.write"));
+  });
+
+  test("one refresh of the open page reads the setup one time", async () => {
+    const reads: string[] = [];
+    const setup = decodeSetupSnapshot({
+      projection_version: "repo-harness.setup.v2", status: "unavailable", reason: "setup_check_failed", collected_at: null,
+      setup_status: null, summary: null, checks: [], hosts: [], skills: [], skill_roots: [], install_selection: null,
+      hooks: [], hook_usage: null, fleet: [],
+    });
+    const app = await open("../conversation/Conversation.fixture.tsx", {
+      platform: "macos", width: 1440, height: 900, clock: { time: Date.UTC(2026, 11, 21) },
+      network: { "*/api/v1/setup": (request) => { reads.push(request.url); return { body: setup }; } },
+    });
+    await app.press("id:nav-item-environment");
+    await app.waitUntil(() => said(app).includes(translate("en", "setup.reason.setup_check_failed")));
+    expect(reads.length).toBe(1);
+    await app.press("id:header-refresh");
+    await app.waitUntil(() => reads.length > 1);
+    await app.clock!.runFor(2_000);
+    expect(reads.length).toBe(2);
+  });
+});

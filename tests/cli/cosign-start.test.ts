@@ -67,7 +67,7 @@ function fixture(initiator: StartStandaloneCosignInput['initiator'] = anthropic,
   const decision = serializeCosignProposal({ head_sha, kind: 'scope_growth', decision: 'Include the file.', scope: ['src/a.ts'], evidence: [url(2)] });
   const repository = { repository: 'o/r', repository_id: REPOSITORY, pr: 42, head_sha };
   const proposal = resolveCosignProposal({ ...repository, decision_url: url(1), writer: () => true,
-    page: { truncated: false, comments: [comment(1, decision), comment(2, 'Joint decision (orchestrator + advisor)\nThe file holds the shared caller, and both tests passed.')] } });
+    page: { truncated: false, comments: [comment(1, decision), comment(2, 'Joint decision (orchestrator + gatekeeper)\nThe file holds the shared caller, and both tests passed.')] } });
   const live = { ...repository, parent: 10, parent_repository: 'o/plans', head_ref: 'topic', proposal };
   const plan = planCosignSeat({ configuration: readSeatsConfiguration(env, { probes }), probes, quota, initiator, review: { mode: 'standalone' } });
   if (plan.status !== 'planned') throw new Error('Expected a planned seat');

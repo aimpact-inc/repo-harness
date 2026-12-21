@@ -760,6 +760,20 @@ This is the root routing contract for Claude Code and Codex. Load this before ta
     }
   }, false));
 
+  test('the retired advisor skill goes with its recorded copy, and an edited copy or a user skill stays', () => sandbox((opts) => {
+    const skill = (host: string) => join(opts.home, host, 'skills/repo-harness-advisor');
+    const [clean, edited, foreign] = [skill('.claude'), skill('.codex'), skill('.agents')];
+    put(installStateFixturePath({ HOME: opts.home }), JSON.stringify(priorState('0.43.0')));
+    for (const path of [clean, edited, foreign]) put(join(path, 'SKILL.md'), '# advisor seat\n');
+    for (const path of [clean, edited]) seedRecord(opts.home, path, { owner: 'peer-runtime', committed: { type: 'directory', sha256: hashManagedTree(path) } });
+    writeFileSync(join(edited, 'SKILL.md'), '# advisor seat\nuser edit\n');
+    const result = runUpgrade({ ...opts, scope: 'global', apply: true });
+    expect(result.exitCode, result.error).toBe(0);
+    expect(existsSync(clean)).toBe(false);
+    expect([edited, foreign].map(path => readFileSync(join(path, 'SKILL.md'), 'utf8'))).toEqual(['# advisor seat\nuser edit\n', '# advisor seat\n']);
+    expect([edited, foreign].map(path => result.items.find(item => item.path === path)?.action)).toEqual(['report', 'report']);
+  }, false));
+
   test('old package dangling links need an exact manifest target', () => sandbox((opts) => {
     const root = join(opts.home, '.codex/skills'); mkdirSync(root, { recursive: true });
     const owned = join(root, 'repo-harness-old-owned'); const unowned = join(root, 'old-user');

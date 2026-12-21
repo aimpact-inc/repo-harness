@@ -14,6 +14,7 @@ import { readLocalRepositoryIdAsync } from './github-reads';
 import { mailboxClientRequestAsync } from './mailbox-client';
 import { mailboxClientProtocol, type MailboxClientTransport } from './mailbox-client-protocol';
 import { mailboxServicePaths } from './mailbox-paths';
+import { readAutopilotStateIfGitRepo } from './seats-dispatch/autopilot-store';
 import type { SupervisorWatch } from './supervisor';
 import {
   assertSupervisorLauncher, ensureSupervisor, isSeatContext, readSupervisorKey, SupervisorStartError,
@@ -55,6 +56,8 @@ export async function selectSupervisorWatch(
   signal.throwIfAborted();
   const entry = readRepoHarnessRegistryStrictSnapshot({ env }).repos.find(repo => repo.path === repoRoot);
   if (!entry || !registeredRootReadable(entry)) throw new AttentionWatchError('Supervisor needs a registered local checkout');
+  // The duties of a delivering watch read this state. The caller sees the error here; the daemon replies only with a code.
+  if (deliver) readAutopilotStateIfGitRepo(repoRoot);
   const repositoryId = await readLocalRepositoryIdAsync({ repo_root: repoRoot, env, signal }, url => githubRemoteRepository(url) !== null);
   if (repositoryId === null) throw new AttentionWatchError('Supervisor checkout has no GitHub remote');
   return { repoRoot, repositoryId, parent, deliver, review };

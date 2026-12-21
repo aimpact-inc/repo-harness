@@ -15,7 +15,7 @@ import {
   type CapacitySnapshotV1,
 } from '../src/core/board/seats-dispatch/capacity';
 import { CLAUDE_QUOTA_CAPTURE_PATH, QUOTA_PROTOCOL, type QuotaReport } from '../src/core/board/seats-dispatch/quota';
-import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV } from '../src/core/board/seats-dispatch/seat-reset';
+import { SEAT_MAILBOX_KEY_ENV } from '../src/core/board/seats-dispatch/seat-reset';
 import type { SeatPoolProbe } from '../src/core/board/seats-dispatch/seat-pool';
 import { DEFAULT_SEATS_CONFIG, type SeatsConfigV1 } from '../src/core/board/seats-settings';
 import * as mailboxClient from '../src/effects/board/mailbox-client';
@@ -418,22 +418,6 @@ printf '%s\\n' "$FAKE_INVENTORY"
     expect(gh.getBody()).toBe(body);
   });
 
-  test('manual publish refuses advisor writes before contacting GitHub', async () => {
-    const gh = fakePrivateGitHub();
-    const { env } = scratchHome({ capacity: { repository: 'aimpact-inc/rh-control', issue: 1 } });
-    const errors: string[] = [];
-    await buildCapacityCommand({
-      env: { ...env, [SEAT_ENV]: 'advisor' },
-      gh_runner: gh.runner,
-      stderr: text => errors.push(text),
-      stdout: () => {},
-      read_quota: async () => sampleQuotaReport('2026-12-05T10:00:00.000Z'),
-      collect_runtime_probes: sampleProbes,
-      read_herdr: () => null,
-    }).parseAsync(['publish', '--force'], { from: 'user' });
-    expect(JSON.parse(errors[0] ?? '{}')).toMatchObject({ error: 'board_write_seat_refused' });
-    expect(gh.calls).toEqual([]);
-  });
 
   test('publish fails closed when target is unset or repository is not private, re-checking visibility before each write', async () => {
     const unset = scratchHome({});
