@@ -29,14 +29,8 @@ import { layoutArchitectureMap } from "./features/architecture/architecture-map-
 import { layoutModules } from "./features/architecture/architecture-modules-layout";
 import { sceneSvg } from "./features/architecture/architecture-scene";
 import { itemStage } from "./features/board/board-api";
-import { officeCard, officeCardRank, officeLit, officeRoom } from "./features/board/office-model";
-import {
-  composeMiniRoom,
-  composeRoom,
-  type SceneMiniRoom,
-  type SceneRoom,
-} from "./features/board/office-scene";
-import { sceneAgent } from "./features/board/office-sprites";
+import { officeCard, officeCardRank, officeLit, officeRoom, type OfficeRepositoryView } from "./features/board/office-model";
+import { officeBuildingView, officeRoomAddress, officeRoomView } from "./features/board/office-live";
 import { officeSetupRows } from "./features/board/OfficeSetupChecklist";
 import { setOptionalSeat, setSeatRuntime, workerDeepStarter } from "./features/board/seats-api";
 import {
@@ -1369,7 +1363,7 @@ describe("Batch 3C pure helpers", () => {
     expect(tree.directories.get("sub")!.files).toEqual(["docs/sub/a.md"]);
   });
 
-  test("office-model and office-scene compose deterministic pixel room scenes", () => {
+  test("office-model and office-live map the live reads into the building and the room", () => {
     const seatsDoc: BoardSeatsV1 = {
       protocol: 1,
       kind: "repo-harness.board-seats",
@@ -1435,7 +1429,7 @@ describe("Batch 3C pure helpers", () => {
 
     const room = officeRoom(seatsDoc, { board, attention });
     expect(officeLit(room)).toBe(true);
-    const card = officeCard({
+    const view: OfficeRepositoryView = {
       kind: "ready",
       parents: {
         kind: "ready",
@@ -1457,66 +1451,37 @@ describe("Batch 3C pure helpers", () => {
       },
       seats: seatsDoc,
       board: { state: "ok", board },
-    });
+    };
+    const card = officeCard(view);
     expect(officeCardRank(card)).toBe(2);
 
-    const claude = sceneAgent("claude-code");
-    const sceneRoom: SceneRoom = {
-      name: "repo-harness",
-      parent: 500,
-      lit: true,
-      orchestrator: claude,
-      advisor: claude,
-      plan: null,
-      desks: [
-        {
-          key: "w1",
-          agent: claude,
-          state: "coding",
-          number: "501",
-          label: "coding",
-        },
+    // The building lights the parent's room and seats its busy worker; nothing is drawn without a read.
+    const building = officeBuildingView({
+      repositories: [
+        { id: REPO_ID, name: "repo-harness", view },
+        { id: "repo_fedcba9876543210", name: "byok-sdk", view: { kind: "loading" } },
       ],
-      limit: 5,
-      queue: [],
-      tray: 0,
-      mergeWait: null,
-      mines: new Map(),
-      text: {
-        noParent: "—",
-        orchestrator: "Orch",
-        advisor: "Adv",
-        tray: "Tray",
-        queue: "Queue",
-        seat: (i) => `S${i}`,
-        free: "Free",
-        roped: "Roped",
-        mine: (r) => r,
-        say: (c) => c,
-      },
-    };
-    const composed = composeRoom(sceneRoom, {
-      frame: 0,
-      night: false,
-      advisorBusy: false,
-      effect: null,
+      waits: [{ id: "w", repositoryId: REPO_ID, parent: 500, kind: "question", target: "repo-harness #501" }],
+      age: () => "now",
     });
-    expect(composed.width).toBeGreaterThan(0);
-    expect(composed.paths.length).toBeGreaterThan(0);
-    expect(composed.hits.length).toBeGreaterThan(0);
+    expect(building.rooms).toEqual([{
+      id: `${REPO_ID}:500`, floor: 0, room: 0, repository: "repo-harness", title: "#500 Test", waiting: true, workers: ["claude"],
+    }]);
+    expect(building.empty).toEqual([{ floor: 1, repository: "byok-sdk" }]);
+    expect(building.busy).toBe(1);
+    expect(building.waiting).toBe(1);
+    expect(building.queue).toEqual([{ id: "w", kind: "question", target: "repo-harness #501" }]);
+    expect(officeRoomAddress(building.rooms[0]!.id)).toEqual({ repositoryId: REPO_ID, parent: 500 });
 
-    const miniRoom: SceneMiniRoom = {
-      orchestrator: claude,
-      advisor: claude,
-      plan: true,
-      needsYou: false,
-      desks: [{ agent: claude, state: "coding" }],
-      limit: 5,
-      queue: 0,
-      idle: false,
-    };
-    const mini = composeMiniRoom(miniRoom, { frame: 0, night: false });
-    expect(mini.length).toBeGreaterThan(0);
+    // The room keeps only what the reads say: no orchestrator seat, so no orchestrator; no plan steps.
+    const room2 = officeRoomView({
+      repository: "repo-harness", parent: 500, parentTitle: "Test", seats: seatsDoc, active: { board, attention },
+      questions: [], waits: [], nextCheck: null, age: () => "now", clock: (iso) => iso,
+    });
+    expect(room2.title).toBe("#500 Test");
+    expect(room2.desks.map((desk) => [desk.family, desk.tag, desk.state, desk.plan.length])).toEqual([["claude", "Claude", "working", 0]]);
+    expect(room2.things).toEqual([]);
+    expect(room2.gatekeeperPresent).toBe(false);
   });
 
   test("architecture layout, sceneSvg and historyShape work end-to-end", () => {
@@ -1633,23 +1598,29 @@ describe("Batch 3C headless native views", () => {
     expect(isBaselineStale(COMMIT_B.slice(0, 8), COMMIT_B)).toBe(false);
   });
 
-  test("BoardOfficeOverview and BoardOfficeRoom render scenes, boss confirmation, and advisor details", async () => {
+  test("the live office draws the building and a room from the reads, and sends a boss command", async () => {
     const app = await open("./test-entries/Batch3CEntry.tsx", { width: 1440, height: 900 });
     await app.press("id:switch-office-overview");
     expect(app.shows("id:board-office-overview")).toBe(true);
-    expect(app.shows(`id:office-card-${REPO_ID}`)).toBe(true);
+    expect(app.shows("id:office-building-art")).toBe(true);
+    expect(app.shows(`id:office-room-${REPO_ID}:500`)).toBe(true);
+    expect(app.texts().join("\n")).toContain("repo-harness · #500 Native NSH Console");
 
     await app.press("id:switch-office-room");
     expect(app.shows("id:board-office-room")).toBe(true);
-    expect(app.shows("id:office-boss-rage")).toBe(true);
+    expect(app.shows("id:office-room-art")).toBe(true);
+    expect(app.shows("id:office-desk-t-w1")).toBe(true);
+    // No orchestrator seat in the read, so the room draws none.
+    expect(app.shows("id:office-thing-orchestrator")).toBe(false);
+    await app.press("id:office-desk-t-w1");
+    expect(app.texts().join("\n")).toContain("Porting native UI");
 
-    await app.press("id:office-boss-rage");
-    expect(app.shows("id:boss-confirm-rage")).toBe(true);
-    await app.press("id:boss-confirm-send");
-    expect(app.shows("id:boss-confirm-rage")).toBe(false);
-
-    await app.press("id:office-hit-advisor");
-    expect(app.accessibility("id:office-hit-advisor")?.selected).toBe(true);
+    // A sent command cools down, so its button stops taking presses.
+    await app.press("id:office-boss-stick");
+    for (let i = 0; i < 40 && !app.accessibility("id:office-boss-stick")?.disabled; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    expect(app.accessibility("id:office-boss-stick")?.disabled).toBe(true);
   });
 
   test("ArchitectureWorkspace navigates the map, its decision layer, history and the module drawer", async () => {
@@ -1727,7 +1698,7 @@ describe("Batch 3C headless native views", () => {
     expect(app.texts()).not.toContain("Reading refactor decisions…");
   });
 
-  test("Docs, BoardOfficeRoom, and ArchitectureWorkspace render in dark colorScheme", async () => {
+  test("Docs, the office room, and ArchitectureWorkspace render in dark colorScheme", async () => {
     const app = await open("./test-entries/Batch3CEntry.tsx", {
       width: 1440,
       height: 900,

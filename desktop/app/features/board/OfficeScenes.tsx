@@ -5,7 +5,9 @@ import type { OfficeArtName } from "../../theme/office-art";
 import { FONT_DISPLAY } from "../../theme/fonts";
 import { Badge, Button, Card, CardTitle, Icon, Separator, type BadgeVariant } from "../../ui";
 import {
+  BUILDING_FLOOR_X,
   BUILDING_ROOMS,
+  buildingDesks,
   ROOM_DESKS,
   ROOM_GATEKEEPER,
   ROOM_ORCHESTRATOR,
@@ -21,14 +23,37 @@ import type {
   OfficeThing,
   OfficeWaitKind,
 } from "./office-view";
-import { PixelArt, pixelArtSize } from "./PixelArt";
+import { PixelArt, pixelArtSize, PixelScene, type PixelLayer } from "./PixelArt";
+import type { WorkerFamily } from "../home/home-view";
 
-const SPRITE: Readonly<Record<OfficeDesk["family"], OfficeArtName>> = {
+const SPRITE: Readonly<Record<WorkerFamily, OfficeArtName>> = {
   claude: "claude",
   codex: "codex",
   pi: "pi",
   agy: "cat",
 };
+
+const BUILDING_DESK: Readonly<Record<WorkerFamily, OfficeArtName>> = {
+  claude: "desk-claude",
+  codex: "desk-codex",
+  pi: "desk-pi",
+  agy: "desk-cat",
+};
+
+/** The building picture with each room lit or dark, and each busy worker at a desk. */
+function buildingLayers(view: OfficeBuildingView): readonly PixelLayer[] {
+  const rooms = new Map(view.rooms.map(room => [`${room.floor}:${room.room}`, room]));
+  const layers: PixelLayer[] = [{ name: "building", x: 0, y: 0 }];
+  for (const [key, rect] of Object.entries(BUILDING_ROOMS)) {
+    const room = rooms.get(key);
+    layers.push({ name: room ? "floor-lit" : "floor-dark", x: BUILDING_FLOOR_X, y: rect.y, clip: rect });
+    if (!room) continue;
+    buildingDesks(rect).slice(0, room.workers.length).forEach((desk, index) => {
+      layers.push({ name: BUILDING_DESK[room.workers[index]!], x: desk.x, y: desk.y, clip: rect });
+    });
+  }
+  return layers;
+}
 
 const DESK_BADGE: Readonly<Record<OfficeDeskState, { readonly key: OperatorMessageKey; readonly variant: BadgeVariant } | null>> = {
   working: null,
@@ -105,43 +130,52 @@ export function OfficeBuilding(props: { readonly view: OfficeBuildingView } & Of
         )}</If>
       </View>
       <View class="flex-row flex-wrap gap-4 items-start">
-        <View class="relative" style={{ width: size.width, height: size.height }}>
-          <PixelArt name="building" testID="office-building-art" />
-          <Each of={view().rooms} key={room => room.id}>
-            {room => {
-              const rect = BUILDING_ROOMS[`${room().floor}:${room().room}`];
-              return (
-                <If when={rect}>{place => (
-                  <View class="absolute" style={at(place())}>
-                    <View class="pointer-events-none absolute flex-row gap-1" style={{ left: 4, top: -10 }}>
-                      <Badge overPicture variant={room().waiting ? "warning" : "outline"}>
-                        {room().room === 0 ? `${room().repository} · ${room().title}` : room().title}
-                      </Badge>
+        <View class="gap-2">
+          <View class="relative" style={{ width: size.width, height: size.height }}>
+            <PixelScene width={size.width} height={size.height} layers={buildingLayers(view())} testID="office-building-art" />
+            <Each of={view().rooms} key={room => room.id}>
+              {room => {
+                const rect = BUILDING_ROOMS[`${room().floor}:${room().room}`];
+                return (
+                  <If when={rect}>{place => (
+                    <View class="absolute" style={at(place())}>
+                      <View class="pointer-events-none absolute flex-row gap-1" style={{ left: 4, top: -10 }}>
+                        <Badge overPicture variant={room().waiting ? "warning" : "outline"}>
+                          {room().room === 0 ? `${room().repository} · ${room().title}` : room().title}
+                        </Badge>
+                      </View>
+                      <If when={props.onOpenRoom && (props.canOpen?.(room().id) ?? true)}>
+                        <Button
+                          testID={`office-room-${room().id}`} variant="overlay" size="icon" class="size-full"
+                          accessibilityLabel={`${room().repository} ${room().title}`}
+                          onPress={() => props.onOpenRoom?.(room().id)}
+                        />
+                      </If>
                     </View>
-                    <If when={props.onOpenRoom && (props.canOpen?.(room().id) ?? true)}>
-                      <Button
-                        testID={`office-room-${room().id}`} variant="overlay" size="icon" class="size-full"
-                        accessibilityLabel={`${room().repository} ${room().title}`}
-                        onPress={() => props.onOpenRoom?.(room().id)}
-                      />
-                    </If>
-                  </View>
-                )}</If>
-              );
-            }}
-          </Each>
-          <Each of={view().empty} key={floor => floor.repository}>
-            {floor => {
-              const rect = BUILDING_ROOMS[`${floor().floor}:0`];
-              return (
-                <If when={rect}>{place => (
-                  <View class="pointer-events-none absolute" style={{ left: place().x + 4, top: place().y - 10 }}>
-                    <Badge overPicture variant="ghost">{floor().repository}</Badge>
-                  </View>
-                )}</If>
-              );
-            }}
-          </Each>
+                  )}</If>
+                );
+              }}
+            </Each>
+            <Each of={view().empty} key={floor => floor.repository}>
+              {floor => {
+                const rect = BUILDING_ROOMS[`${floor().floor}:0`];
+                return (
+                  <If when={rect}>{place => (
+                    <View class="pointer-events-none absolute" style={{ left: place().x + 4, top: place().y - 10 }}>
+                      <Badge overPicture variant="ghost">{floor().repository}</Badge>
+                    </View>
+                  )}</If>
+                );
+              }}
+            </Each>
+          </View>
+          <If when={view().others.length > 0}>
+            <View class="flex-row flex-wrap gap-1" testID="office-others">
+              <Each of={view().others} key={name => name}>
+                {name => <Badge variant="ghost">{name()}</Badge>}
+              </Each>
+            </View>
+          </If>
         </View>
         <Card size="sm" class="flex-1 min-w-60 gap-2" testID="office-queue">
           <CardTitle>{t("console.office.waitsTitle")}</CardTitle>
@@ -175,6 +209,8 @@ export interface OfficeRoomActions {
   readonly onAnswer?: (deskId: string, choiceId: string) => boolean | Promise<boolean>;
   /** A boss command goes to the orchestrator as an ordinary mailbox message. */
   readonly onBoss?: (command: string) => void;
+  /** Whether a boss command can be sent now; a command that is cooling down or in flight cannot. */
+  readonly canBoss?: (command: string) => boolean;
 }
 
 type Selection = { readonly desk: OfficeDesk } | { readonly thing: OfficeThing };
@@ -191,7 +227,9 @@ function DeskInspector(props: { readonly desk: OfficeDesk; readonly actions: Off
   return (
     <View class="gap-3">
       <View class="flex-row items-center gap-3">
-        <WorkerTile family={desk.family} label={desk.tag} size="md" running={desk.state === "working"} />
+        <If when={desk.family}>{family => (
+          <WorkerTile family={family()} label={desk.tag} size="md" running={desk.state === "working"} />
+        )}</If>
         <View class="flex-1 gap-0.5">
           <Text class="text-sm font-semibold text-strong">{desk.title}</Text>
           <Text class="text-sm text-foreground">{desk.doing}</Text>
@@ -240,7 +278,11 @@ function DeskInspector(props: { readonly desk: OfficeDesk; readonly actions: Off
           <Text class="text-xs text-foreground">{since()}</Text>
         </View>
       )}</If>
-      <Button size="sm" variant="outline" onPress={() => props.actions.onOpenChat?.(desk.id)}>{t("console.office.openChat")}</Button>
+      <If when={props.actions.onOpenChat !== undefined}>
+        <Button size="sm" variant="outline" testID="office-open-conversation" onPress={() => props.actions.onOpenChat?.(desk.id)}>
+          {t("console.office.openChat")}
+        </Button>
+      </If>
     </View>
   );
 }
@@ -259,13 +301,15 @@ function ThingInspector(props: { readonly thing: OfficeThing; readonly actions: 
           </View>
         )}
       </Each>
-      <If when={thing.action === "pane"}>
+      <If when={thing.action === "pane" && props.actions.onOpenPane !== undefined}>
         <Button size="sm" testID={`office-pane-${thing.id}`} onPress={() => props.actions.onOpenPane?.()}>
           {t("console.office.openPane")}
         </Button>
       </If>
-      <If when={thing.action === "chat"}>
-        <Button size="sm" variant="outline" onPress={() => props.actions.onOpenChat?.(thing.id)}>{t("console.office.openChat")}</Button>
+      <If when={thing.action === "chat" && props.actions.onOpenChat !== undefined}>
+        <Button size="sm" variant="outline" testID="office-open-conversation" onPress={() => props.actions.onOpenChat?.(thing.id)}>
+          {t("console.office.openChat")}
+        </Button>
       </If>
     </View>
   );
@@ -300,10 +344,20 @@ export function OfficeRoomScene(props: { readonly view: OfficeRoomView } & Offic
     const key = picked();
     if (key.startsWith("desk:")) {
       const desk = desks().find(row => `desk:${row.id}` === key);
-      return desk ? { desk } : null;
+      if (desk) return { desk };
+    } else {
+      const thing = things().get(key as OfficeThing["id"]);
+      if (thing) return { thing };
     }
-    const thing = things().get(key as OfficeThing["id"]);
+    // A live room can lose the picked desk or thing; the inspector then shows the first one left.
+    const first = desks()[0];
+    if (first) return { desk: first };
+    const thing = view().things[0];
     return thing ? { thing } : null;
+  });
+  const inspected = computed(() => {
+    const shown = selection();
+    return shown === null ? [] : [{ key: JSON.stringify(shown), selection: shown }];
   });
   const size = pixelArtSize("room");
   const thingHits = computed(() => (Object.keys(ROOM_THINGS) as (keyof typeof ROOM_THINGS)[])
@@ -317,7 +371,7 @@ export function OfficeRoomScene(props: { readonly view: OfficeRoomView } & Offic
           {t("console.office.back")}
         </Button>
         <Text role="header" class="text-lg font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
-          {t("console.office.room", { repository: view().repository, title: view().title })}
+          {view().title === "" ? view().repository : t("console.office.room", { repository: view().repository, title: view().title })}
         </Text>
         <If when={view().waiting}>
           <Badge variant="warning">{t("console.office.waits", { count: view().waiting })}</Badge>
@@ -326,6 +380,7 @@ export function OfficeRoomScene(props: { readonly view: OfficeRoomView } & Offic
         <Each of={BOSS} key={command => command.id}>
           {command => (
             <Button size="sm" variant="outline" testID={`office-boss-${command().id}`}
+              disabled={props.onBoss === undefined || !(props.canBoss?.(command().id) ?? true)}
               onPress={() => props.onBoss?.(command().id)}>
               {t(command().key)}
             </Button>
@@ -335,9 +390,11 @@ export function OfficeRoomScene(props: { readonly view: OfficeRoomView } & Offic
       <View class="flex-row flex-wrap gap-4 items-start">
         <View class="relative" style={{ width: size.width, height: size.height }}>
           <PixelArt name="room" testID="office-room-art" />
-          <View class="pointer-events-none absolute" style={at(ROOM_ORCHESTRATOR.worker)}>
-            <PixelArt name="claude-headset" />
-          </View>
+          <If when={things().has("orchestrator")}>
+            <View class="pointer-events-none absolute" style={at(ROOM_ORCHESTRATOR.worker)}>
+              <PixelArt name="claude-headset" />
+            </View>
+          </If>
           <If when={view().gatekeeperPresent}>
             <View class="pointer-events-none absolute" style={at(ROOM_GATEKEEPER.worker)}>
               <PixelArt name="cat-standing" />
@@ -349,7 +406,7 @@ export function OfficeRoomScene(props: { readonly view: OfficeRoomView } & Offic
               const badge = DESK_BADGE[desk().state];
               return (
                 <View class="pointer-events-none absolute" style={at(slot.worker)}>
-                  <PixelArt name={SPRITE[desk().family]} />
+                  <If when={desk().family}>{family => <PixelArt name={SPRITE[family()]} />}</If>
                   <View class="absolute" style={{ left: -18, top: 46 }}>
                     <Badge overPicture variant="outline">{desk().tag}</Badge>
                   </View>
@@ -388,8 +445,8 @@ export function OfficeRoomScene(props: { readonly view: OfficeRoomView } & Offic
           </Each>
         </View>
         <Card size="sm" class="flex-1 min-w-72 gap-3" testID="office-inspector">
-          {/* Keyed by the picked key, so each pick builds its own inspector and its own answer state. */}
-          <Each of={selection() ? [{ key: picked(), selection: selection()! }] : []} key={entry => entry.key}>
+          {/* Keyed by what it shows, so a new pick or a new read builds a fresh inspector; answers live with the room. */}
+          <Each of={inspected()} key={entry => entry.key}>
             {entry => {
               const s = entry().selection;
               return "desk" in s

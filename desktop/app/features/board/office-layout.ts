@@ -39,3 +39,15 @@ export const BUILDING_ROOMS: Readonly<Record<string, PictureRect>> = {
   "4:0": { x: 102, y: 330, width: 372, height: 56 },
   "5:0": { x: 102, y: 394, width: 372, height: 56 },
 };
+
+/** Each floor strip of the building picture starts here and is this wide; see build-office-art.py. */
+export const BUILDING_FLOOR_X = 102;
+export const BUILDING_DESK_WIDTH = 40;
+const BUILDING_DESKS = 8;
+
+/** The desks of one building room, left to right: where each desk tile is drawn. */
+export function buildingDesks(rect: PictureRect): readonly { readonly x: number; readonly y: number }[] {
+  return Array.from({ length: BUILDING_DESKS }, (_, slot) => BUILDING_FLOOR_X + slot * BUILDING_DESK_WIDTH)
+    .filter(x => x + 12 >= rect.x && x + BUILDING_DESK_WIDTH <= rect.x + rect.width)
+    .map(x => ({ x, y: rect.y }));
+}

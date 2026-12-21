@@ -641,8 +641,8 @@ describe("Repository conversation", () => {
     // The overview lists every repository, so only the title bar tells which one is selected.
     expect(app.shows("id:header-repo-switcher >> text:repo-harness")).toBe(true);
     await openLink(`board/office/${SECOND}`);
-    await app.waitFor("id:office-hit-orchestrator");
-    await app.press("id:office-hit-orchestrator");
+    await app.waitFor("id:office-thing-orchestrator");
+    await app.press("id:office-thing-orchestrator");
     await app.press("id:office-open-conversation");
     await app.waitFor("text:Plan the next wave.");
     expect(app.shows("id:header-repo-switcher >> text:repo-harness-page")).toBe(true);
@@ -656,8 +656,8 @@ describe("Repository conversation", () => {
     expect(bodies("read").every((body) => body.repository_id === SECOND)).toBe(true);
 
     await openLink("board/office/repo_aaaaaaaaaaaaaaaa");
-    await app.waitFor("id:office-hit-orchestrator");
-    await app.press("id:office-hit-orchestrator");
+    await app.waitFor("id:office-thing-orchestrator");
+    await app.press("id:office-thing-orchestrator");
     expect(app.shows("id:office-open-conversation")).toBe(false);
   });
 });

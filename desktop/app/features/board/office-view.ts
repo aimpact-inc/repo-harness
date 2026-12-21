@@ -16,6 +16,8 @@ export interface OfficeRoomSummary {
   readonly repository: string;
   readonly title: string;
   readonly waiting: boolean;
+  /** Workers busy in this room, one desk each, in desk order. */
+  readonly workers: readonly WorkerFamily[];
 }
 
 export interface OfficeBuildingView {
@@ -27,6 +29,8 @@ export interface OfficeBuildingView {
   /** Floors with nothing running, by repository name. */
   readonly empty: readonly { readonly floor: number; readonly repository: string }[];
   readonly queue: readonly OfficeQueueItem[];
+  /** Repositories past the building's six floors, by name. */
+  readonly others: readonly string[];
 }
 
 export type OfficeDeskState = "working" | "waiting" | "stuck" | "woken";
@@ -39,7 +43,8 @@ export interface OfficeFact {
 
 export interface OfficeDesk {
   readonly id: string;
-  readonly family: WorkerFamily;
+  /** Null when the seat's agent is none of the four families; the desk then shows no worker picture. */
+  readonly family: WorkerFamily | null;
   /** Name tag on the desk, for example "Codex #4350". */
   readonly tag: string;
   readonly title: string;

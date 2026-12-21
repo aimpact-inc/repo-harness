@@ -1,18 +1,18 @@
 import type { OfficeBuildingView, OfficeRoomView } from "./office-view";
 
 // Sample data from the V3 design canvas (Progress, pixel office). Static UI only.
-// The building picture is drawn for this sample: six floors, rooms lit as listed here.
+// Six floors; the listed rooms are lit and seat their workers, the rest are dark.
 export const OFFICE_BUILDING_SAMPLE: OfficeBuildingView = {
   updated: "5 秒前",
   waiting: 3,
   busy: 6,
   stuck: 1,
   rooms: [
-    { id: "repo-harness-4348", floor: 0, room: 0, repository: "repo-harness", title: "#4348 席位信箱", waiting: true },
-    { id: "repo-harness-loose", floor: 0, room: 1, repository: "repo-harness", title: "零散 issue", waiting: false },
-    { id: "byok-sdk-180", floor: 1, room: 0, repository: "byok-sdk", title: "#180 Bot 群组", waiting: false },
-    { id: "fin-ui-70", floor: 2, room: 0, repository: "fin-ui", title: "#70 K 线工作台", waiting: false },
-    { id: "aiphabee-40", floor: 3, room: 0, repository: "aiphabee", title: "#40 首页改版", waiting: true },
+    { id: "repo-harness-4348", floor: 0, room: 0, repository: "repo-harness", title: "#4348 席位信箱", waiting: true, workers: ["codex", "claude", "codex", "pi"] },
+    { id: "repo-harness-loose", floor: 0, room: 1, repository: "repo-harness", title: "零散 issue", waiting: false, workers: [] },
+    { id: "byok-sdk-180", floor: 1, room: 0, repository: "byok-sdk", title: "#180 Bot 群组", waiting: false, workers: ["claude", "codex"] },
+    { id: "fin-ui-70", floor: 2, room: 0, repository: "fin-ui", title: "#70 K 线工作台", waiting: false, workers: ["claude"] },
+    { id: "aiphabee-40", floor: 3, room: 0, repository: "aiphabee", title: "#40 首页改版", waiting: true, workers: ["agy"] },
   ],
   empty: [{ floor: 4, repository: "AstroZi" }, { floor: 5, repository: "archctx" }],
   queue: [
@@ -20,6 +20,7 @@ export const OFFICE_BUILDING_SAMPLE: OfficeBuildingView = {
     { id: "pr-4349", kind: "authorization", target: "repo-harness #4349" },
     { id: "plan-r3", kind: "review", target: "aiphabee 首页改版 r3" },
   ],
+  others: [],
 };
 
 export const OFFICE_ROOM_SAMPLE: OfficeRoomView = {
