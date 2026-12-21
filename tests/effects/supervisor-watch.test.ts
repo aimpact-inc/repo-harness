@@ -103,6 +103,17 @@ test('Supervisor attachment rejects stale labels and unregistered or mismatched 
   await expect(attach()).rejects.toMatchObject({ code: 'supervisor_key_unreadable' });
 });
 
+test('an auto-started Supervisor keeps the time zone and the digest times of its launcher without the tokens', async () => {
+  const { home, env, cli } = fixture();
+  const runtime = join(home, 'runtime');
+  writeFileSync(runtime, `#!/bin/sh\nenv > "$HOME/daemon.tmp" && mv "$HOME/daemon.tmp" "$HOME/daemon"\n`, { mode: 0o755 });
+  const started = ensureSupervisor({ ...env, TZ: 'Asia/Tokyo', REPO_HARNESS_OWNER_DIGEST_TIMES: '08:30,20:15' }, { cliArgv: [runtime, cli], timeoutMs: 2_000 });
+  await expect(started).rejects.toMatchObject({ code: 'supervisor_start_failed' });
+  const forwarded = readFileSync(join(home, 'daemon'), 'utf8').split('\n');
+  expect(forwarded).toEqual(expect.arrayContaining(['TZ=Asia/Tokyo', 'REPO_HARNESS_OWNER_DIGEST_TIMES=08:30,20:15']));
+  expect(forwarded.join('\n')).not.toContain('fixture-token');
+});
+
 test('Supervisor rejects a terminal that finished after preflight and cancels pending admission on disconnect', async () => {
   const { home, env, repo, target, cli } = fixture();
   checkout(repo);

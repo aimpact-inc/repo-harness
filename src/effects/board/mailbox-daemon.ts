@@ -7,6 +7,7 @@ import type { MailboxWakeDispatcherOptions } from './mailbox-wake-dispatcher';
 import {
   createBoardSupervisor, type SupervisorParentObservation, type SupervisorCapacity, type SupervisorRestart, type SupervisorWatch, type SupervisorWindow,
 } from './supervisor';
+import type { SupervisorClock } from './supervisor-clock';
 import { assertSupervisorLauncher } from './supervisor-start';
 import { admitAttentionWatch, selectSupervisorWatch, supervisorEnvironment, type WatchSelection } from './supervisor-watch';
 
@@ -43,6 +44,7 @@ export interface SupervisorBoardOptions {
       verifyContext: (repositoryId: string) => Promise<boolean>;
     }): Promise<SupervisorRestart>;
     createCapacity?(input: { env: NodeJS.ProcessEnv; service: StartedMailboxService }): SupervisorCapacity;
+    createClock?(input: { env: NodeJS.ProcessEnv }): SupervisorClock;
   };
 }
 
@@ -93,7 +95,10 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
     });
     scheduler = createBoardSupervisor(
       (scope, signal, slots, observe, check) => board.compose(scope, service, { ...local }, signal, slots, observe, check),
-      { env: local, cache, readBbsCounts: id => service.readBbsCounts(id), restart, capacity: board.compose.createCapacity?.({ env: local, service }) },
+      {
+        env: local, cache, readBbsCounts: id => service.readBbsCounts(id), restart,
+        capacity: board.compose.createCapacity?.({ env: local, service }), clock: board.compose.createClock?.({ env: local }),
+      },
     );
     if (initial !== undefined) {
       void scheduler.watch(initial, shutdown.signal, service.readExecutionSlots).catch(error => {

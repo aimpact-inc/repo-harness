@@ -9,6 +9,7 @@ import type { BoardObservationV1 } from './collect';
 import { createConcurrencyLimiter, type ConcurrencyLimiter } from './collect-gh';
 import type { createCapacityReadyNotices } from './seats-dispatch/capacity-ready';
 import type { createOrchestratorRestart } from './seats-dispatch/orchestrator-restart';
+import type { SupervisorClock } from './supervisor-clock';
 
 export interface SupervisorWatch {
   readonly repositoryId: number;
@@ -30,6 +31,7 @@ interface SupervisorRuntime {
   readonly readBbsCounts: (repositoryId: string) => BbsCountsV1 | null;
   readonly restart?: SupervisorRestart;
   readonly capacity?: SupervisorCapacity;
+  readonly clock?: Pick<SupervisorClock, 'serve' | 'close'>;
 }
 
 /** `unavailable` reports a failed read: the prior observation of this parent is stale. */
@@ -149,6 +151,7 @@ export function createBoardSupervisor(compose: (
     const state: ParentWatch = { latest: null, delivering, done: Promise.resolve().then(run) };
     repositories.set(repositoryId, repository);
     repository.parents.set(parent, state);
+    if (deliver) runtime?.clock?.serve(repositoryId, repoRoot);
     const collect = async () => {
       pending = undefined;
       const board = await window.collect();
@@ -215,6 +218,7 @@ export function createBoardSupervisor(compose: (
 
   async function stop() {
     shutdown.abort();
+    runtime?.clock?.close();
     await Promise.all([
       runtime?.restart?.close(),
       Promise.allSettled([...repositories.values()].flatMap(repo => [...repo.parents.values()].map(state => state.done))),

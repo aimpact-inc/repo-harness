@@ -3,7 +3,6 @@ import {
   isAutopilotStallSkipReason,
   type AdvisorTimerWakeKind,
 } from '../../../core/board/seats-dispatch/autopilot-tick-delivery';
-import { OWNER_DIGEST_TIMES_ENV_KEY, OwnerInboxError, parseDigestTimes } from '../../../core/board/attention-inbox/owner-inbox';
 import { resolveGitCommonDirectory } from '../../git/common-directory';
 import { withExclusiveDirectoryLock } from '../../locking/exclusive-directory-lock';
 import { hcEvents } from '../../terminal/herdr-core';
@@ -45,8 +44,6 @@ export interface AdvisorTimerCycleInput {
   readonly refresh_ms?: number;
   readonly now?: () => Date;
   readonly sleep?: (ms: number) => Promise<void>;
-  /** Optional scheduled owner-inbox digest hook (`09:00` / `18:00` local slots; non-fatal on transient errors). */
-  readonly run_owner_digest?: (now: Date) => Promise<unknown> | unknown;
   /** Optional `hcEvents` subscriber for tests; defaults to `hcEvents` when `sleep` is omitted. */
   readonly subscribeEvents?: AdvisorTimerEventSubscriber;
   /** Optional `repo-harness.bot-event/v1` issue event subscriber for `<1s` open-issue change wakes (#3833). */
@@ -55,19 +52,6 @@ export interface AdvisorTimerCycleInput {
   readonly reconnect_ms?: number;
   /** Optional abort signal that tears down any persistent `hcEvents` hub for this ticker. */
   readonly signal?: AbortSignal;
-}
-
-async function runScheduledOwnerDigest(input: AdvisorTimerCycleInput, at: Date): Promise<void> {
-  if (input.run_owner_digest === undefined) return;
-  try {
-    await input.run_owner_digest(at);
-  } catch (error) {
-    process.stderr.write(`${JSON.stringify({
-      ok: false,
-      warning: 'owner_digest_failed',
-      message: error instanceof Error ? error.message : String(error),
-    })}\n`);
-  }
 }
 
 /**
@@ -133,7 +117,6 @@ export async function runAdvisorTimerCycle(input: AdvisorTimerCycleInput): Promi
     }
     throw new AdvisorTimerError(result.detail ?? 'advisor timer repository label does not match checkout repository');
   }
-  await runScheduledOwnerDigest(input, started);
   const completedMs = now().getTime();
   const refreshAt = completedMs + refreshMs;
   const dueAt = result.next_due_ms !== null && result.next_due_ms > 0
@@ -191,16 +174,8 @@ export function startAdvisorTimer(input: {
   readonly repo_root: string;
   readonly cli: readonly [string, ...string[]];
   readonly host: AdvisorTimerHostPortsV1;
-  readonly digest_times?: readonly [string, string];
-  readonly env?: NodeJS.ProcessEnv;
 }): { readonly address: string; readonly started: boolean } {
   const refuse = (detail: string) => new AdvisorTimerError(`hc did not start the advisor timer: ${detail}`);
-  const envTimesRaw = (input.env ?? process.env)[OWNER_DIGEST_TIMES_ENV_KEY]?.trim();
-  const digestTimes = input.digest_times !== undefined
-    ? parseDigestTimes(input.digest_times)
-    : envTimesRaw !== undefined && envTimesRaw !== ''
-      ? parseDigestTimes(envTimesRaw)
-      : undefined;
   let commonDir: string;
   try {
     commonDir = resolveGitCommonDirectory(input.repo_root);
@@ -213,19 +188,12 @@ export function startAdvisorTimer(input: {
       if (read.status === 'failed') throw refuse(read.detail);
       const live = read.timers.find(timer => timer.state === 'live');
       if (live !== undefined) return { address: live.address, started: false };
-      const argv: readonly [string, ...string[]] = [
-        ...input.cli,
-        'board',
-        'advisor-timer',
-        '--watch',
-        ...(digestTimes === undefined ? [] : ['--times', digestTimes.join(',')]),
-      ];
-      const started = input.host.startTimer(input.repository_id, input.repo_root, argv);
+      const started = input.host.startTimer(input.repository_id, input.repo_root, [...input.cli, 'board', 'advisor-timer', '--watch']);
       if (started.status === 'failed') throw refuse(started.detail);
       return { address: started.address, started: true };
     });
   } catch (error) {
-    if (error instanceof AdvisorTimerError || error instanceof OwnerInboxError) throw error;
+    if (error instanceof AdvisorTimerError) throw error;
     throw refuse(error instanceof Error ? error.message : String(error));
   }
 }

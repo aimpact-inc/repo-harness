@@ -130,7 +130,7 @@ export function buildAutopilotCommand(ports: AutopilotCommandPorts = {}): Comman
         try {
           ensureAdvisorTimer(repoRoot);
         } catch (timerError) {
-          if (!(timerError instanceof AdvisorTimerError || timerError instanceof BoardCollectError || timerError instanceof OwnerInboxError)) throw timerError;
+          if (!(timerError instanceof AdvisorTimerError || timerError instanceof BoardCollectError)) throw timerError;
           process.stderr.write(`${JSON.stringify({ ok: false, warning: timerError.name, message: timerError.message })}\n`);
         }
         const doc = buildAutopilotStatusDocument(read);

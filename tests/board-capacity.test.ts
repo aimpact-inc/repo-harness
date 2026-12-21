@@ -24,14 +24,13 @@ import { takeSeatMailboxKey } from '../src/effects/seat-mailbox-key';
 import {
   assertPrivateCapacityRepository,
   collectLocalCapacitySnapshot,
+  createScheduledCapacitySnapshotRunner,
   publishCapacitySnapshot,
   readCapacitySnapshot,
   type CapacityGhRunner,
 } from '../src/effects/board/seats-dispatch/capacity';
-import {
-  buildAdvisorTimerCapacitySnapshotRunner,
-  runAdvisorTimerCapacitySnapshotSafely,
-} from '../src/cli/commands/board';
+import { createSupervisorClock } from '../src/effects/board/supervisor-clock';
+import { boardHostPorts } from '../src/effects/terminal/herdr-board-ports';
 import { buildCapacityCommand } from '../src/cli/commands/capacity';
 import { buildProgram } from '../src/cli/index';
 import { assertCommandRunsInEnvironment, RemoteOnlyCommandError } from '../src/cli/installer/command-environment';
@@ -373,7 +372,7 @@ printf '%s\\n' "$FAKE_INVENTORY"
       expect(decodeCapacitySnapshotBody(body).machines[0]?.free_slots).toBe(1);
       for (const field of [address, repository, key]) expect(body + out.join('')).not.toContain(field);
 
-      const run = buildAdvisorTimerCapacitySnapshotRunner(ports);
+      const run = createScheduledCapacitySnapshotRunner(ports);
       const scheduled = (tick: number) => run(new Date(now.getTime() + tick * CAPACITY_PUBLISH_INTERVAL_MS));
       expect(await scheduled(0)).toMatchObject({ snapshot: { machines: [{ free_slots: 1 }] } });
       request.mockReturnValue({ ok: true, result: { slots: [] } });
@@ -647,9 +646,9 @@ rl.createInterface({ input: process.stdin }).on('line', (line) => {
     expect(staleRead.snapshot.machines.every(machine => machine.online === false && machine.free_slots === null)).toBe(true);
   });
 
-  test('CLI command builder and resident advisor-timer runner share one owner-global hourly cadence and fail safely', async () => {
+  test('CLI command builder and scheduled runners share one owner-global hourly cadence', async () => {
     const unset = scratchHome({});
-    const unsetRunner = buildAdvisorTimerCapacitySnapshotRunner({
+    const unsetRunner = createScheduledCapacitySnapshotRunner({
       env: unset.env,
       gh_runner: () => { throw new Error('must not call gh when unconfigured'); },
     });
@@ -665,13 +664,13 @@ rl.createInterface({ input: process.stdin }).on('line', (line) => {
       collect_runtime_probes: sampleProbes,
       read_herdr: () => null,
     };
-    const repoARunner = buildAdvisorTimerCapacitySnapshotRunner(sharedPorts);
-    const repoBRunner = buildAdvisorTimerCapacitySnapshotRunner(sharedPorts);
+    const firstRunner = createScheduledCapacitySnapshotRunner(sharedPorts);
+    const secondRunner = createScheduledCapacitySnapshotRunner(sharedPorts);
 
-    const first = await runAdvisorTimerCapacitySnapshotSafely(repoARunner, t0);
-    expect(first?.outcome).toBe('published');
-    // A second repository timer sharing the same HOME skips inside the 1-hour cadence.
-    const deduped = await runAdvisorTimerCapacitySnapshotSafely(repoBRunner, new Date(t0.getTime() + 30 * 60_000));
+    const first = await firstRunner(t0);
+    expect(first.outcome).toBe('published');
+    // A second process sharing the same HOME skips inside the 1-hour cadence.
+    const deduped = await secondRunner(new Date(t0.getTime() + 30 * 60_000));
     expect(deduped).toEqual({ outcome: 'skipped_not_due' });
 
     // CLI `capacity show` reads the published snapshot with --repo/--issue overrides and --json.
@@ -691,23 +690,52 @@ rl.createInterface({ input: process.stdin }).on('line', (line) => {
     expect(parsed.snapshot.machines[0]?.alias).toBe('studio');
 
     const nextTick = t0.getTime() + CAPACITY_PUBLISH_INTERVAL_MS;
-    const refreshed = await runAdvisorTimerCapacitySnapshotSafely(repoBRunner, new Date(nextTick));
+    const refreshed = await secondRunner(new Date(nextTick));
     expect(refreshed).toMatchObject({ outcome: 'published', observed_at: new Date(nextTick).toISOString() });
+  });
 
-    // Resident wrapper catches public-repo refusal non-fatally and emits structured stderr warning.
-    gh.setVisibility({ private: false, visibility: 'public' });
-    const warnings: string[] = [];
-    const failed = await runAdvisorTimerCapacitySnapshotSafely(
-      repoARunner,
-      new Date(nextTick + CAPACITY_PUBLISH_INTERVAL_MS),
-      text => warnings.push(text),
-    );
-    expect(failed).toBeNull();
-    expect(JSON.parse(warnings[0] ?? '{}')).toMatchObject({
-      ok: false,
-      warning: 'capacity_snapshot_failed',
-      code: 'capacity_public_repo_refused',
+  test('the Supervisor clock publishes the hourly snapshot in a thread without a served repository and reports a refusal once per interval', async () => {
+    const { home, env } = scratchHome({ capacity: { repository: 'aimpact-inc/rh-control', issue: 3 } });
+    const gh = join(home, 'gh');
+    writeFileSync(gh, `#!/bin/sh
+printf '%s\\n' "$*" >> "$HOME/calls"
+case "$*" in
+  *PATCH*) cat > "$HOME/patched"; echo '{}' ;;
+  *issues/3*) echo '{"body":null}' ;;
+  *) [ -f "$HOME/public" ] && private=false || private=true
+    echo '{"full_name":"aimpact-inc/rh-control","visibility":"private","private":'$private'}' ;;
+esac
+`, { mode: 0o755 });
+    const calls = () => readFileSync(join(home, 'calls'), 'utf8').trim().split('\n');
+    const reports: string[] = [];
+    const stderr = spyOn(process.stderr, 'write').mockImplementation(chunk => { reports.push(String(chunk)); return true; });
+    let now = new Date('2026-12-05T10:00:00.000Z');
+    let tick!: () => Promise<void>;
+    const clock = createSupervisorClock({
+      env: { ...env, REPO_HARNESS_GH_BIN: gh }, host: boardHostPorts({ env }), now: () => now, every: run => { tick = run; return () => {}; },
     });
+    const at = async (minutes: number) => {
+      now = new Date(Date.parse('2026-12-05T10:00:00.000Z') + minutes * 60_000);
+      await tick();
+      return calls().length;
+    };
+    try {
+      expect(await at(0)).toBe(3);
+      expect(decodeCapacitySnapshotBody(JSON.parse(readFileSync(join(home, 'patched'), 'utf8')).body).observed_at).toBe('2026-12-05T10:00:00.000Z');
+      expect(await at(59)).toBe(3);
+      expect(reports).toEqual([]);
+
+      writeFileSync(join(home, 'public'), '');
+      expect(await at(60)).toBe(4);
+      expect(reports.map(line => JSON.parse(line))).toEqual([{
+        ok: false, warning: 'capacity_snapshot_failed', code: 'capacity_public_repo_refused', message: expect.stringContaining('is not private'),
+      }]);
+      expect(await at(119)).toBe(4);
+      expect(await at(120)).toBe(5);
+    } finally {
+      clock.close();
+      stderr.mockRestore();
+    }
   });
 
   test('collects a remote worker and its machine-specific space without reading terminal text', async () => {

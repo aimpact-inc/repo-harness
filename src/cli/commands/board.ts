@@ -28,7 +28,6 @@ import { gitHubPostPorts, runBoardPost, type AdvisorPlanPostContextV1, type Boar
 import { BoardPostFieldsError, BoardPostRoundtripError, BoardPostSupersedesError, BOARD_POST_KINDS, decodePostFields } from '../../core/board/attention-inbox/post';
 import { gitHubTriageApplyPorts, type TriageApplyPorts } from '../../effects/board/attention-inbox/triage-apply';
 import { DispatchError } from '../../core/board/seats-dispatch/dispatch';
-import { OWNER_DIGEST_TIMES_ENV_KEY, OwnerInboxError, parseDigestTimes } from '../../core/board/attention-inbox/owner-inbox';
 import type { OwnerDigestNotify } from '../../effects/board/attention-inbox/owner-inbox';
 import { formatBoardReapText } from '../../core/board/attention-inbox/reap';
 import { runBoardReap } from '../../effects/board/attention-inbox/reap';
@@ -62,9 +61,6 @@ export { closeoutEvents } from './board/board-snapshot';
 export { assertBoardPostSeat, assertBoardWriteSeat, BoardWriteSeatError, buildAdvisorPlanPostContext } from './board/seats-dispatch';
 export {
   reviewRunner,
-  buildAdvisorTimerOwnerDigestRunner,
-  buildAdvisorTimerCapacitySnapshotRunner,
-  runAdvisorTimerCapacitySnapshotSafely,
   createAdvisorTimerWatchConfig,
 } from './board/attention-inbox';
 
@@ -168,9 +164,8 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
   const advisorTimer = declareCommandEnvironment(board.command('advisor-timer'), 'local')
     .description('Resident per-repository timer that asks the live advisor for a dispatch plan (cadence_minutes when auto-pilot is on, event wakes only when off)')
     .option('--watch', 'Stay resident inside the hc terminal that `advisor-timer start` opens')
-    .option('--times <HH:MM,HH:MM>', 'Two local owner digest times as HH:MM,HH:MM (default REPO_HARNESS_OWNER_DIGEST_TIMES or 09:00,18:00)')
-    .action(async (options: { watch?: boolean; times?: string }) => {
-      if (options.watch === true) return watchAdvisorTimer(host, advisorTimerHost, notify, options.times);
+    .action(async (options: { watch?: boolean }) => {
+      if (options.watch === true) return watchAdvisorTimer(host, advisorTimerHost);
       return guarded(() => {
         throw new AdvisorTimerError('pass --watch (inside an advisor-timer hc terminal) or run `rh board advisor-timer start`');
       })({});
@@ -178,17 +173,9 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
   advisorTimer.command('start')
     .description('Start the resident advisor timer (--watch) of this repository in a new hc terminal, unless one is live')
     .option('--repository <id>', 'Numeric GitHub repository id (skip the GitHub read when already known)')
-    .option('--times <HH:MM,HH:MM>', 'Two local owner digest times passed to the resident watcher (default REPO_HARNESS_OWNER_DIGEST_TIMES or 09:00,18:00)')
-    .action((options: { repository?: string; times?: string }, command: Command) => {
+    .action((options: { repository?: string }) => {
       try {
         const repoRoot = process.cwd();
-        const rawTimes = options.times ?? command.parent?.opts<{ times?: string }>().times;
-        const envTimes = process.env[OWNER_DIGEST_TIMES_ENV_KEY]?.trim();
-        const digestTimes = rawTimes !== undefined
-          ? parseDigestTimes(rawTimes)
-          : envTimes !== undefined && envTimes !== ''
-            ? parseDigestTimes(envTimes)
-            : undefined;
         let repositoryId: number;
         if (options.repository !== undefined) {
           if (!/^[1-9][0-9]*$/u.test(options.repository)) throw new AdvisorTimerError('--repository must be a positive integer GitHub repository id');
@@ -202,15 +189,9 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
           repo_root: repoRoot,
           cli: [process.execPath, '--no-env-file', `--config=${devNull}`, CLI_ENTRY],
           host: advisorTimerHost,
-          ...(digestTimes === undefined ? {} : { digest_times: digestTimes }),
         });
         process.stdout.write(`${result.started ? 'Started' : 'Already live:'} the advisor timer of repository ${repositoryId} in hc terminal ${result.address}.\n`);
       } catch (error) {
-        if (error instanceof OwnerInboxError) {
-          process.stderr.write(`${JSON.stringify({ ok: false, error: error.code, message: error.message })}\n`);
-          process.exitCode = error.code === 'owner_inbox_invalid_option' ? 2 : 1;
-          return;
-        }
         if (!(error instanceof AdvisorTimerError || error instanceof BoardCollectError || error instanceof BoardSourceError)) throw error;
         process.stderr.write(`${JSON.stringify({ ok: false, error: error.name, message: error.message })}\n`);
         process.exitCode = 1;
