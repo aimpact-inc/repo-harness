@@ -2,6 +2,9 @@ import { batch, signal, type Accessor } from "nsh";
 
 export type SnapshotLoadState = "idle" | "loading" | "ready" | "error";
 
+/** The wait before the next read of a server collection that has not ended its first run. */
+export const PENDING_READ_MS = 3000;
+
 export interface SnapshotLoader<T> {
   readonly state: Accessor<SnapshotLoadState>;
   readonly data: Accessor<T | null>;

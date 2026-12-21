@@ -29,7 +29,7 @@ const SETUP: SetupSnapshotV2 = {
   reason: null,
   collected_at: "2026-12-10T10:00:00.000Z",
   setup_status: "attention",
-  summary: { ok: 3, warn: 1, fail: 0, na: 0, needs_agent: 1 },
+  summary: { ok: 3, warn: 1, fail: 0, na: 0, needs_agent: 2 },
   checks: [
     {
       id: REPAIR_CHECK_ID,
@@ -45,8 +45,18 @@ const SETUP: SetupSnapshotV2 = {
       detail: "One skill copy differs from source",
       command: "rh update",
     },
+    {
+      id: "status.adapter.codex",
+      status: "needs_agent",
+      title: "Codex hooks drift",
+      detail: "1 managed hook differs",
+      command: "rh install --target codex --location global",
+    },
   ],
-  hosts: [],
+  hosts: [
+    { host: "claude", reported: true, adapter_check: "needs_agent", detected: true, adapter: null, cli_version: null },
+    { host: "antigravity", reported: true, adapter_check: "na", detected: false, adapter: null, cli_version: null },
+  ],
   skills: [],
   skill_roots: [],
   install_selection: "all",
@@ -202,9 +212,6 @@ function EnvironmentChatTestRoot() {
           <Text testID="probe-draft">{`draft:${chat.draft().replaceAll("\n", " | ")}`}</Text>
           <Button testID="probe-drop-read" size="sm" variant="ghost" onPress={() => { dropNext = true; }}>
             drop-read
-          </Button>
-          <Button testID="environment-chat-open" size="sm" variant="ghost" onPress={() => chat.setOpen(true)}>
-            open-chat
           </Button>
           <If when={dropped() > 0}>
             <Text testID="probe-dropped">{`dropped:${dropped()}`}</Text>

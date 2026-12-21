@@ -1,4 +1,4 @@
-import { computed, effect, signal, Text, View } from "nsh";
+import { computed, Text, View } from "nsh";
 import { ageWords } from "../../api/reads";
 import { NOTIFY_CHANNELS, NOTIFY_INSTALL_COMMAND, NOTIFY_START_COMMAND } from "@rh/core/decision/notify-relay-record";
 import type {
@@ -32,11 +32,10 @@ import { StatusMark, type StatusTone } from "../../components/StatusMark";
 import { hcRepairCommands } from "../../api/hc-repair";
 import {
   botLabel,
-  fetchBotAccess,
   MCP_ACCESS_COMMAND,
   MCP_DOCTOR_COMMAND,
-  type BotAccessRead,
   type BotAccessReason,
+  type BotAccessState,
 } from "./bots-api";
 
 const AUDIT_TONE: Readonly<Record<McpAuditProjection["status"], StatusTone>> = {
@@ -222,48 +221,10 @@ function HcOkView(props: { readonly hc: Extract<BotAccessSnapshotV1["hc"], { sta
   );
 }
 
-export interface BotAccessSectionProps {
-  readonly origin: string | null;
-  readonly refreshTick: number;
-  readonly initialAccess?: BotAccessSnapshotV1;
-}
-
 /** MCP access, notify delivery and hc health from the read-only Bot access snapshot. */
-export function BotAccessSection(props: BotAccessSectionProps) {
-  const accessState = signal<
-    | { readonly kind: "loading" }
-    | { readonly kind: "unavailable"; readonly reason: BotAccessReason }
-    | { readonly kind: "ready"; readonly snapshot: BotAccessSnapshotV1; readonly refreshFailed: boolean }
-  >(
-    props.initialAccess
-      ? { kind: "ready", snapshot: props.initialAccess, refreshFailed: false }
-      : { kind: "loading" },
-  );
-
-  effect(() => {
-    const o = props.origin;
-    const _tick = props.refreshTick;
-    if (props.initialAccess) return;
-    if (!o) return;
-    const ctrl = new AbortController();
-
-    void fetchBotAccess(o, ctrl.signal).then((res: BotAccessRead) => {
-      if (ctrl.signal.aborted) return;
-      if (res.state === "ok") {
-        accessState.set({ kind: "ready", snapshot: res.snapshot, refreshFailed: false });
-      } else {
-        const cur = accessState();
-        accessState.set(
-          cur.kind === "ready"
-            ? { ...cur, refreshFailed: true }
-            : { kind: "unavailable", reason: res.reason },
-        );
-      }
-    });
-
-    return () => ctrl.abort();
-  });
-
+/** What a Bot can reach on this machine: the MCP server, or the notifications and the terminals that get them. */
+export function BotAccessSection(props: { readonly access: BotAccessState; readonly area: "mcp" | "notify" }) {
+  const accessState = () => props.access;
   const now = () => Date.now();
   const pendingAccess = computed(() => {
     const st = accessState();
@@ -312,225 +273,231 @@ export function BotAccessSection(props: BotAccessSectionProps) {
               </Alert>
             </If>
 
-            <Card size="sm" class="gap-3">
-              <CardHeader>
-                <CardTitle>{t("bots.mcp.title")}</CardTitle>
-              </CardHeader>
-              <If
-                when={snap().mcp.state === "ok"}
-                else={
-                  <View class="gap-2">
+            <If when={props.area === "mcp"}>
+              <Card size="sm" class="gap-3">
+                <CardHeader>
+                  <CardTitle>{t("bots.mcp.title")}</CardTitle>
+                </CardHeader>
+                <If
+                  when={snap().mcp.state === "ok"}
+                  else={
+                    <View class="gap-2">
+                      <View class="flex-row items-center gap-2">
+                        <StatusMark tone="destructive" />
+                        <Text class="text-sm text-foreground">
+                          {snap().mcp.state !== "ok"
+                            ? t(`bots.mcp.reason.${(snap().mcp as Extract<BotAccessSnapshotV1["mcp"], { state: "unavailable" }>).reason}`)
+                            : ""}
+                        </Text>
+                      </View>
+                      <CommandLine command={MCP_DOCTOR_COMMAND} />
+                    </View>
+                  }
+                >
+                  <McpOkView mcp={snap().mcp as Extract<BotAccessSnapshotV1["mcp"], { state: "ok" }>} />
+                </If>
+
+                <View class="flex-row items-center justify-between gap-3 pt-2">
+                  <ItemHeader>{t("bots.mcp.repositories")}</ItemHeader>
+                  <If when={snap().registry.state === "ok"}>
+                    <Badge variant="secondary">
+                      {String(
+                        snap().registry.state === "ok"
+                          ? (snap().registry as Extract<BotAccessSnapshotV1["registry"], { state: "ok" }>).repos.length
+                          : 0,
+                      )}
+                    </Badge>
+                  </If>
+                </View>
+
+                <If
+                  when={snap().registry.state === "ok"}
+                  else={
                     <View class="flex-row items-center gap-2">
                       <StatusMark tone="destructive" />
                       <Text class="text-sm text-foreground">
-                        {snap().mcp.state !== "ok"
-                          ? t(`bots.mcp.reason.${(snap().mcp as Extract<BotAccessSnapshotV1["mcp"], { state: "unavailable" }>).reason}`)
+                        {snap().registry.state !== "ok"
+                          ? t(`bots.mcp.registry.${(snap().registry as Extract<BotAccessSnapshotV1["registry"], { state: "unavailable" }>).reason}`)
                           : ""}
                       </Text>
                     </View>
-                    <CommandLine command={MCP_DOCTOR_COMMAND} />
-                  </View>
-                }
-              >
-                <McpOkView mcp={snap().mcp as Extract<BotAccessSnapshotV1["mcp"], { state: "ok" }>} />
-              </If>
-
-              <View class="flex-row items-center justify-between gap-3 pt-2">
-                <ItemHeader>{t("bots.mcp.repositories")}</ItemHeader>
-                <If when={snap().registry.state === "ok"}>
-                  <Badge variant="secondary">
-                    {String(
-                      snap().registry.state === "ok"
-                        ? (snap().registry as Extract<BotAccessSnapshotV1["registry"], { state: "ok" }>).repos.length
-                        : 0,
-                    )}
-                  </Badge>
-                </If>
-              </View>
-
-              <If
-                when={snap().registry.state === "ok"}
-                else={
-                  <View class="flex-row items-center gap-2">
-                    <StatusMark tone="destructive" />
-                    <Text class="text-sm text-foreground">
-                      {snap().registry.state !== "ok"
-                        ? t(`bots.mcp.registry.${(snap().registry as Extract<BotAccessSnapshotV1["registry"], { state: "unavailable" }>).reason}`)
-                        : ""}
-                    </Text>
-                  </View>
-                }
-              >
-                <If
-                  when={
-                    snap().registry.state === "ok" &&
-                    (snap().registry as Extract<BotAccessSnapshotV1["registry"], { state: "ok" }>).repos.length > 0
                   }
-                  else={<Text class="text-sm text-muted-foreground">{t("bots.mcp.repositoriesEmpty")}</Text>}
                 >
-                  <View>
-                    <Separator />
-                    <Each
-                      of={
-                        snap().registry.state === "ok"
-                          ? (snap().registry as Extract<BotAccessSnapshotV1["registry"], { state: "ok" }>).repos
-                          : []
-                      }
-                      key={(r) => r.repo_id}
-                    >
-                      {(repo) => {
-                        const audit = () => repo().last_audit;
+                  <If
+                    when={
+                      snap().registry.state === "ok" &&
+                      (snap().registry as Extract<BotAccessSnapshotV1["registry"], { state: "ok" }>).repos.length > 0
+                    }
+                    else={<Text class="text-sm text-muted-foreground">{t("bots.mcp.repositoriesEmpty")}</Text>}
+                  >
+                    <View>
+                      <Separator />
+                      <Each
+                        of={
+                          snap().registry.state === "ok"
+                            ? (snap().registry as Extract<BotAccessSnapshotV1["registry"], { state: "ok" }>).repos
+                            : []
+                        }
+                        key={(r) => r.repo_id}
+                      >
+                        {(repo) => {
+                          const audit = () => repo().last_audit;
+                          return (
+                            <View>
+                              <View class="px-3 py-2.5 flex-row flex-wrap items-center justify-between gap-2">
+                                <View class="flex-row items-center gap-2">
+                                  <Text class="text-sm font-medium text-strong">
+                                    {repo().label ?? repo().repo_id}
+                                  </Text>
+                                  <Badge variant="secondary">{t(`bots.mcp.mode.${repo().access_mode}`)}</Badge>
+                                </View>
+                                <If when={audit().state === "missing"}>
+                                  <Text class="text-xs text-muted-foreground">{t("bots.mcp.noCall")}</Text>
+                                </If>
+                                <If when={audit().state === "unavailable"}>
+                                  <Text class="text-sm text-warning-text">{t("bots.mcp.auditUnreadable")}</Text>
+                                </If>
+                                <If when={audit().state === "ok"}>
+                                  <LastAuditView
+                                    snapshot={snap()}
+                                    entry={
+                                      audit() as Extract<
+                                        RegistryRepoProjection["last_audit"],
+                                        { readonly state: "ok" }
+                                      >
+                                    }
+                                  />
+                                </If>
+                              </View>
+                              <Separator />
+                            </View>
+                          );
+                        }}
+                      </Each>
+                    </View>
+                  </If>
+                  <CommandLine command={MCP_ACCESS_COMMAND} />
+                </If>
+              </Card>
+            </If>
+
+            <If when={props.area === "notify"}>
+              <Card size="sm" class="gap-3">
+                <CardHeader>
+                  <CardTitle>{t("bots.notify.title")}</CardTitle>
+                </CardHeader>
+                <If
+                  when={snap().notify.state === "ok"}
+                  else={
+                    <View class="gap-2">
+                      <View class="flex-row items-center gap-2">
+                        <StatusMark
+                          tone={
+                            snap().notify.state === "unavailable" &&
+                            (snap().notify as Extract<BotAccessSnapshotV1["notify"], { state: "unavailable" }>).reason === "relay_stopped"
+                              ? "warning"
+                              : "destructive"
+                          }
+                        />
+                        <Text class="text-sm text-foreground">
+                          {snap().notify.state === "unavailable"
+                            ? t(`bots.notify.reason.${(snap().notify as Extract<BotAccessSnapshotV1["notify"], { state: "unavailable" }>).reason}`)
+                            : ""}
+                        </Text>
+                      </View>
+                      <If
+                        when={
+                          snap().notify.state === "unavailable" &&
+                          ((snap().notify as Extract<BotAccessSnapshotV1["notify"], { state: "unavailable" }>).reason === "relay_stopped" ||
+                            (snap().notify as Extract<BotAccessSnapshotV1["notify"], { state: "unavailable" }>).reason === "notify_session_missing" ||
+                            (snap().notify as Extract<BotAccessSnapshotV1["notify"], { state: "unavailable" }>).reason === "notify_session_invalid")
+                        }
+                      >
+                        <CommandLine
+                          command={
+                            snap().notify.state === "unavailable" &&
+                            (snap().notify as Extract<BotAccessSnapshotV1["notify"], { state: "unavailable" }>).reason === "relay_stopped"
+                              ? NOTIFY_START_COMMAND
+                              : NOTIFY_INSTALL_COMMAND
+                          }
+                        />
+                      </If>
+                    </View>
+                  }
+                >
+                  <View class="gap-2">
+                    <View class="flex-row items-center gap-2">
+                      <StatusMark tone="success" />
+                      <Text class="text-sm text-foreground">{t("bots.notify.relay")}</Text>
+                    </View>
+                    <View>
+                      <Separator />
+                      {NOTIFY_CHANNELS.map((ch) => {
+                        const n = () =>
+                          snap().notify as Extract<BotAccessSnapshotV1["notify"], { state: "ok" }>;
+                        const configured = () => n().channels[ch] === "configured";
+                        const delivery = () => n().deliveries[ch];
                         return (
                           <View>
-                            <View class="px-3 py-2.5 flex-row flex-wrap items-center justify-between gap-2">
-                              <View class="flex-row items-center gap-2">
-                                <Text class="text-sm font-medium text-strong">
-                                  {repo().label ?? repo().repo_id}
-                                </Text>
-                                <Badge variant="secondary">{t(`bots.mcp.mode.${repo().access_mode}`)}</Badge>
-                              </View>
-                              <If when={audit().state === "missing"}>
-                                <Text class="text-xs text-muted-foreground">{t("bots.mcp.noCall")}</Text>
-                              </If>
-                              <If when={audit().state === "unavailable"}>
-                                <Text class="text-sm text-warning-text">{t("bots.mcp.auditUnreadable")}</Text>
-                              </If>
-                              <If when={audit().state === "ok"}>
-                                <LastAuditView
-                                  snapshot={snap()}
-                                  entry={
-                                    audit() as Extract<
-                                      RegistryRepoProjection["last_audit"],
-                                      { readonly state: "ok" }
-                                    >
-                                  }
-                                />
+                            <View class="px-3 py-2 flex-row flex-wrap items-center gap-3">
+                              <Text class="text-sm font-medium text-strong w-28">
+                                {t(`bots.notify.channel.${ch}`)}
+                              </Text>
+                              <Text class="text-xs text-muted-foreground w-28">
+                                {t(configured() ? "bots.notify.configured" : "bots.notify.notConfigured")}
+                              </Text>
+                              <If when={configured() || delivery().result !== "missing"}>
+                                <View class="flex-row items-center gap-1.5">
+                                  <StatusMark tone={DELIVERY_TONE[delivery().result]} />
+                                  <Text class="text-sm text-foreground">
+                                    {`${t(`notify.delivery.${delivery().result}`)}${
+                                      delivery().at
+                                        ? ` · ${t("bots.ago", { age: ageWords(delivery().at!, now()) })}`
+                                        : ""
+                                    }`}
+                                  </Text>
+                                </View>
                               </If>
                             </View>
                             <Separator />
                           </View>
                         );
-                      }}
-                    </Each>
+                      })}
+                    </View>
                   </View>
                 </If>
-                <CommandLine command={MCP_ACCESS_COMMAND} />
-              </If>
-            </Card>
+              </Card>
+            </If>
 
-            <Card size="sm" class="gap-3">
-              <CardHeader>
-                <CardTitle>{t("bots.notify.title")}</CardTitle>
-              </CardHeader>
-              <If
-                when={snap().notify.state === "ok"}
-                else={
-                  <View class="gap-2">
+            <If when={props.area === "notify"}>
+              <Card size="sm" class="gap-3">
+                <CardHeader>
+                  <CardTitle>{t("bots.hc.title")}</CardTitle>
+                </CardHeader>
+                <If
+                  when={snap().hc.state === "ok"}
+                  else={
                     <View class="flex-row items-center gap-2">
                       <StatusMark
                         tone={
-                          snap().notify.state === "unavailable" &&
-                          (snap().notify as Extract<BotAccessSnapshotV1["notify"], { state: "unavailable" }>).reason === "relay_stopped"
-                            ? "warning"
-                            : "destructive"
+                          snap().hc.state === "unavailable" &&
+                          (snap().hc as Extract<BotAccessSnapshotV1["hc"], { state: "unavailable" }>).reason === "hc_missing"
+                            ? "destructive"
+                            : "warning"
                         }
                       />
                       <Text class="text-sm text-foreground">
-                        {snap().notify.state === "unavailable"
-                          ? t(`bots.notify.reason.${(snap().notify as Extract<BotAccessSnapshotV1["notify"], { state: "unavailable" }>).reason}`)
+                        {snap().hc.state === "unavailable"
+                          ? t(`bots.hc.reason.${(snap().hc as Extract<BotAccessSnapshotV1["hc"], { state: "unavailable" }>).reason}`)
                           : ""}
                       </Text>
                     </View>
-                    <If
-                      when={
-                        snap().notify.state === "unavailable" &&
-                        ((snap().notify as Extract<BotAccessSnapshotV1["notify"], { state: "unavailable" }>).reason === "relay_stopped" ||
-                          (snap().notify as Extract<BotAccessSnapshotV1["notify"], { state: "unavailable" }>).reason === "notify_session_missing" ||
-                          (snap().notify as Extract<BotAccessSnapshotV1["notify"], { state: "unavailable" }>).reason === "notify_session_invalid")
-                      }
-                    >
-                      <CommandLine
-                        command={
-                          snap().notify.state === "unavailable" &&
-                          (snap().notify as Extract<BotAccessSnapshotV1["notify"], { state: "unavailable" }>).reason === "relay_stopped"
-                            ? NOTIFY_START_COMMAND
-                            : NOTIFY_INSTALL_COMMAND
-                        }
-                      />
-                    </If>
-                  </View>
-                }
-              >
-                <View class="gap-2">
-                  <View class="flex-row items-center gap-2">
-                    <StatusMark tone="success" />
-                    <Text class="text-sm text-foreground">{t("bots.notify.relay")}</Text>
-                  </View>
-                  <View>
-                    <Separator />
-                    {NOTIFY_CHANNELS.map((ch) => {
-                      const n = () =>
-                        snap().notify as Extract<BotAccessSnapshotV1["notify"], { state: "ok" }>;
-                      const configured = () => n().channels[ch] === "configured";
-                      const delivery = () => n().deliveries[ch];
-                      return (
-                        <View>
-                          <View class="px-3 py-2 flex-row flex-wrap items-center gap-3">
-                            <Text class="text-sm font-medium text-strong w-28">
-                              {t(`bots.notify.channel.${ch}`)}
-                            </Text>
-                            <Text class="text-xs text-muted-foreground w-28">
-                              {t(configured() ? "bots.notify.configured" : "bots.notify.notConfigured")}
-                            </Text>
-                            <If when={configured() || delivery().result !== "missing"}>
-                              <View class="flex-row items-center gap-1.5">
-                                <StatusMark tone={DELIVERY_TONE[delivery().result]} />
-                                <Text class="text-sm text-foreground">
-                                  {`${t(`notify.delivery.${delivery().result}`)}${
-                                    delivery().at
-                                      ? ` · ${t("bots.ago", { age: ageWords(delivery().at!, now()) })}`
-                                      : ""
-                                  }`}
-                                </Text>
-                              </View>
-                            </If>
-                          </View>
-                          <Separator />
-                        </View>
-                      );
-                    })}
-                  </View>
-                </View>
-              </If>
-            </Card>
-
-            <Card size="sm" class="gap-3">
-              <CardHeader>
-                <CardTitle>{t("bots.hc.title")}</CardTitle>
-              </CardHeader>
-              <If
-                when={snap().hc.state === "ok"}
-                else={
-                  <View class="flex-row items-center gap-2">
-                    <StatusMark
-                      tone={
-                        snap().hc.state === "unavailable" &&
-                        (snap().hc as Extract<BotAccessSnapshotV1["hc"], { state: "unavailable" }>).reason === "hc_missing"
-                          ? "destructive"
-                          : "warning"
-                      }
-                    />
-                    <Text class="text-sm text-foreground">
-                      {snap().hc.state === "unavailable"
-                        ? t(`bots.hc.reason.${(snap().hc as Extract<BotAccessSnapshotV1["hc"], { state: "unavailable" }>).reason}`)
-                        : ""}
-                    </Text>
-                  </View>
-                }
-              >
-                <HcOkView hc={snap().hc as Extract<BotAccessSnapshotV1["hc"], { state: "ok" }>} />
-              </If>
-            </Card>
+                  }
+                >
+                  <HcOkView hc={snap().hc as Extract<BotAccessSnapshotV1["hc"], { state: "ok" }>} />
+                </If>
+              </Card>
+            </If>
           </View>
         )}
       </If>

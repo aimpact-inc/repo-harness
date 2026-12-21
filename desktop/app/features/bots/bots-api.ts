@@ -1,3 +1,4 @@
+import { effect, signal, type Accessor } from "nsh";
 import { getJson } from "../../api/client";
 import {
   decodeBotAccessSnapshot,
@@ -42,6 +43,37 @@ export async function fetchBotAccess(
   } catch {
     return { state: "unavailable", reason: "bot_access_invalid" };
   }
+}
+
+export type BotAccessState =
+  | { readonly kind: "loading" }
+  | { readonly kind: "unavailable"; readonly reason: BotAccessReason }
+  | { readonly kind: "ready"; readonly snapshot: BotAccessSnapshotV1; readonly refreshFailed: boolean };
+
+/** Reads the Bot access again on each refresh. A failed refresh keeps the last snapshot. `initial` stops the reads. */
+export function createBotAccess(
+  origin: Accessor<string | null>,
+  refreshTick: Accessor<number>,
+  initial?: BotAccessSnapshotV1,
+): Accessor<BotAccessState> {
+  const state = signal<BotAccessState>(
+    initial ? { kind: "ready", snapshot: initial, refreshFailed: false } : { kind: "loading" },
+  );
+  effect(() => {
+    const at = origin();
+    refreshTick();
+    if (initial || !at) return;
+    const ctrl = new AbortController();
+    void fetchBotAccess(at, ctrl.signal).then((read) => {
+      if (ctrl.signal.aborted) return;
+      const shown = state();
+      if (read.state === "ok") state.set({ kind: "ready", snapshot: read.snapshot, refreshFailed: false });
+      else if (shown.kind === "ready") state.set({ ...shown, refreshFailed: true });
+      else state.set({ kind: "unavailable", reason: read.reason });
+    });
+    return () => ctrl.abort();
+  });
+  return state;
 }
 
 export type BotLabel =

@@ -65,6 +65,12 @@ function installMark(row: Row): StatusMark {
   return row.entry ? INSTALL_MARK[row.entry.installation.kind] : MUTED_MARK;
 }
 
+/** The command of a runtime that the probe found, with its version when it read one. Null when it found none. */
+export function installedRuntime(form: AgentsSettingsForm, id: string): { readonly version: string | null } | null {
+  const installation = runtimeRowOf(form, id)?.entry?.installation;
+  return installation?.kind === "available" ? installation : null;
+}
+
 function installText(entry: AgentRuntimeSettingsEntryV1): string {
   const { installation } = entry;
   switch (installation.kind) {
@@ -130,22 +136,26 @@ export function EnableSwitch(props: {
   );
 }
 
+/** The review choice and the switch of one runtime. A runtime that is neither installed nor enabled has none. */
 export function HostRuntimeControls(props: {
   readonly form: AgentsSettingsForm;
   readonly id: string;
 }) {
   const row = computed(() => runtimeRowOf(props.form, props.id));
+  const usable = () =>
+    row()?.entry?.installation.kind === "available" || (props.form.draft()?.enabled.includes(props.id) ?? false);
 
   return (
-    <If when={row() && props.form.draft()}>
-      <View class="gap-1 items-end shrink-0">
-        <View class="flex-row flex-wrap items-center gap-2">
-          <ReviewToggle
-            row={row()!}
-            draft={props.form.draft()!}
-            locked={formLocked(props.form)}
-            onEdit={props.form.edit}
-          />
+    <If when={row() && props.form.draft() && usable()}>
+      <View class="flex-row flex-wrap items-center justify-between gap-2">
+        <ReviewToggle
+          row={row()!}
+          draft={props.form.draft()!}
+          locked={formLocked(props.form)}
+          onEdit={props.form.edit}
+        />
+        <View class="flex-row items-center gap-2">
+          <Text class="text-xs text-muted-foreground">{t("console.env.enabled")}</Text>
           <EnableSwitch
             row={row()!}
             draft={props.form.draft()!}

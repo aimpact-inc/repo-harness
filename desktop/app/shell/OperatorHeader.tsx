@@ -1,4 +1,4 @@
-import { computed, signal, Text, View, type Signal } from "nsh";
+import { computed, signal, Text, View } from "nsh";
 import { TitleBar } from "nsh/base";
 import { titleBar } from "nsh/desktop";
 import type { Workspace } from "../api/location";
@@ -26,8 +26,6 @@ export interface OperatorHeaderProps {
   readonly rail: RailCollapseController;
   readonly origin: string | null;
   readonly onRefresh: () => void;
-  /** Whether the Environment page shows its chat panel. */
-  readonly chatOpen: Signal<boolean>;
 }
 
 // The sidebar toggle's cluster: `pl-2`, a 32 pt icon button and a small gap.
@@ -101,18 +99,6 @@ export function OperatorHeader(props: OperatorHeaderProps) {
           </If>
           {t("status.refresh")}
         </Button>
-        <If when={currentWorkspace() === "environment"}>
-          <Button
-            testID="environment-chat-open"
-            variant="outline"
-            size="sm"
-            selected={props.chatOpen()}
-            onPress={() => props.chatOpen.set(!props.chatOpen())}
-          >
-            <Icon name="bot" />
-            {t("environment.chat.open")}
-          </Button>
-        </If>
       </View>
     </TitleBar>
   );

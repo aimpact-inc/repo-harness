@@ -53,9 +53,6 @@ export const en = {
   'nav.pages': 'Pages',
 
   'nav.environment': 'Environment',
-  'environment.runtime': 'Runtime',
-  'environment.skillsHooks': 'Skills and hooks',
-  'environment.mcpNotify': 'MCP and notifications',
   'environment.repository': 'Repository',
   'environment.reclaimableSpace': 'Reclaimable space',
 
@@ -175,9 +172,6 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'nav.pages': '页面',
 
   'nav.environment': '环境',
-  'environment.runtime': '运行时',
-  'environment.skillsHooks': '技能与 hooks',
-  'environment.mcpNotify': 'MCP 与通知',
   'environment.repository': '仓库设置',
   'environment.reclaimableSpace': '可回收空间',
 

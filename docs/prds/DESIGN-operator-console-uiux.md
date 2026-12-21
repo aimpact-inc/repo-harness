@@ -167,13 +167,13 @@ Cards come from rh data; the agent gives data only (PRD «Cards»). The card dat
 
 ## 9. Environment
 
-Data: the setup snapshot (`SetupSnapshotV2`), runtime detection, seats and the worktree topology. The page is one column of sections with the environment chat drawer at the right.
+Data: the setup snapshot (`SetupSnapshotV2`), runtime detection, seats and the Bot access snapshot. The page is one column of sections with the environment chat drawer at the right.
 
-1. **Header.** 「本机 agent 工作环境」, the time of the last check, 「重新检查」, and the drawer toggle (「环境对话」 / 「收起对话」). One sentence: 「3 项要修，1 项已经交给 agent」.
-2. **要修的.** One row per problem: what is wrong and what it means to the owner, in plain words. The one action is 「让 agent 修」. It opens the drawer with the message filled in. A fixed row shows 「已修好」 and when.
-3. **运行时.** One card per host CLI (Claude CLI, Codex CLI, Pi, Antigravity): state badge, sign-in state and version on separate lines, how it wakes and how fast, how it reads mail, MCP state in words. Two actions (for example 「重新登录」, 「打开配置」).
-4. **席位与模型.** Orchestrator, workers, gatekeeper, each in one line. A note that a change applies to new seats only.
-5. **技能、hooks 和通知.** One row each with a status dot.
+1. **Header.** 「本机 agent 工作环境」, the time of the last check, and the drawer toggle (「环境对话」 / 「收起对话」). One sentence: 「3 项要修，1 项已经交给 agent」. A warning is a reminder: it does not count as 「要修」, and it has its own card, 「提醒」. The page has no 「重新检查」: the title bar's 「刷新」 reads again, and a first check that still runs fills the page when it ends.
+2. **要修的.** One row per problem: what is wrong, in plain words. The technical title and the detail of the check are in 「详情」. The one action is 「让 agent 修」. It opens the drawer with the message filled in. A check that no agent can take shows its command to copy. A row whose recheck passed shows 「复查通过」 and leaves the count.
+3. **运行时.** One card per host CLI (Claude CLI, Codex CLI, Pi, Antigravity): state badge, version and hooks on separate lines, the review choice and the 「启用」 switch. An installed CLI that nobody set up shows 「没有接入」, not 「没装」. Sign-in, wake, mail and MCP per runtime have no source yet (§10); one line says so.
+4. **席位与模型.** Orchestrator, workers, gatekeeper, each in one line. 「修改」 opens the seat settings.
+5. **技能、hooks 和通知.** Skills, hooks, MCP and notifications: one row each with a status dot. A row opens its own settings area with a way back. The repository settings open the same way from the row after this card.
 6. **可回收.** One line: the size, what it is, and a command to copy. A clean needs the selected ids and their digest (`rh worktrees clean --ids … --expected-digest …`), so the page offers `rh worktrees list` until the model carries that complete command.
 
 ### Environment chat drawer
@@ -192,7 +192,7 @@ The static views in this change render from small view models. Each live source 
 | --- | --- | --- | --- |
 | `HomeView` | `desktop/app/features/home/home-view.ts` | `BbsHomeV1` (B2) for the waits, the seats, the repository states and the next check. Dev Activity for 今天合并, 最近合并, the pull request titles and the 「doing」 line. The question cards of the Operator for the choices. `home-live.ts` joins them | Worker tiles, running-worker count (the BBS counts active seats), stuck count, child progress of a parent, wait ages, plan reviews |
 | `OfficeView` | `desktop/app/features/board/office-view.ts` | `BbsHomeV1` and the parent board | Per-desk worker family and plan, mailbox lines |
-| `EnvironmentView` | `desktop/app/features/environment/environment-view.ts` | `SetupSnapshotV2`, runtime detection, seats | Wake method and latency per host (from the A0 host matrix) |
+| `EnvironmentView` | `desktop/app/features/environment/environment-view.ts` | `SetupSnapshotV2`, runtime detection, seats, Bot access | Per host: sign-in state, wake method and latency (from the A0 host matrix), how it reads mail, its MCP servers. The size of the reclaimable worktrees |
 | Conversation | #4358 | Host session logs and mailbox | All; not in this change |
 
 `homeViewFromBbs` maps what the BBS gives today and leaves the rest empty. An empty field is not drawn. It is never filled with a guess. A total is known only when every repository on the page is fresh and measured its own count; otherwise the total is unknown and the status sentence says so. A repository is idle only when its waits and its work are both measured as zero; unmeasured counts show 「还没报上来」.
