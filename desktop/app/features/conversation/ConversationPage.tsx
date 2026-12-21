@@ -1,4 +1,5 @@
 import { Text, View } from "nsh";
+import type { DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
 import { t } from "../../i18n";
 import {
   Button,
@@ -9,27 +10,48 @@ import {
   EmptyTitle,
   Icon,
 } from "../../ui";
+import { QuestionsSection } from "../questions/QuestionsSection";
 import { createConversation } from "./conversation-state";
 import { ConversationView } from "./ConversationView";
+import { createThreadFacts } from "./thread-facts";
 
 export interface ConversationPageProps {
   /** The repository that the user opened. Null: the page reads nothing. */
   readonly openedRepositoryId: string | null;
+  readonly origin: string | null;
+  readonly refreshTick: number;
+  readonly activity: DevActivitySnapshotV2 | null;
   /** The registered repository in the title bar. */
   readonly selection: { readonly id: string; readonly label: string } | null;
   readonly onConnect: (repositoryId: string) => void;
-  readonly onOpenPages: () => void;
+  /** Opens one page, or the list of all pages. */
+  readonly onOpenPage: (name: string | null) => void;
 }
 
 /** Its mount opens the lease and its unmount closes it, so it exists only while the user's request holds. */
 function OpenConversation(props: ConversationPageProps) {
   const chat = createConversation(() => props.openedRepositoryId);
+  const facts = createThreadFacts({
+    origin: () => props.origin,
+    repositoryId: () => props.openedRepositoryId,
+    refreshTick: () => props.refreshTick,
+  });
   return (
     <ConversationView
       conversation={chat.conversation()}
       problem={chat.problem()}
       stale={chat.stale()}
       workerId={chat.workerId()}
+      facts={facts()}
+      activity={props.activity}
+      questions={(issue) => (
+        <QuestionsSection
+          origin={props.origin}
+          repositoryId={props.openedRepositoryId}
+          issue={issue}
+          refreshTick={props.refreshTick}
+        />
+      )}
       composer={chat.composer()}
       draftMoved={chat.draftMoved()}
       canSend={chat.canSend()}
@@ -40,9 +62,11 @@ function OpenConversation(props: ConversationPageProps) {
       onDraft={chat.setDraft}
       onAdoptDraft={chat.adoptDraft}
       onClearDraft={chat.clearDraft}
+      onQuote={(who, text) => chat.setQuote({ who, text })}
+      onClearQuote={() => chat.setQuote(null)}
       onSend={chat.send}
       onOpenPane={chat.openPane}
-      onOpenPages={props.onOpenPages}
+      onOpenPage={props.onOpenPage}
     />
   );
 }
@@ -71,9 +95,9 @@ export function ConversationPage(props: ConversationPageProps) {
                 <Button testID="conversation-connect" size="sm" onPress={() => props.onConnect(selection().id)}>
                   {t("conversation.connect")}
                 </Button>
-                <Button testID="conversation-open-pages" size="sm" variant="outline" onPress={props.onOpenPages}>
+                <Button testID="conversation-open-pages" size="sm" variant="outline" onPress={() => props.onOpenPage(null)}>
                   <Icon name="file-text" />
-                  {t("conversation.pages")}
+                  {t("conversation.pages.all")}
                 </Button>
               </View>
             </EmptyContent>

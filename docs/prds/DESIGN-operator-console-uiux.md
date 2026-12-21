@@ -96,11 +96,11 @@ Data: host session logs through per-host adapters (PRD «Rendering»). The input
   - Tool calls folded into one line (「3 次工具调用」) with the commands in the summary form of D2. A press opens them.
   - A page card (ArtifactCard), a question card (DecisionPrompt), an authorization card (PermissionGate, points to the pane).
   - A worker report quotes its thread (「#4352 收发信和叫醒」). A press on the quote opens that thread in the right pane.
-- **Hover toolbar on a message.** Time, pin, quote reply, copy, more. Copy shows 「已复制」 for about 1.5 s.
-- **Quote reply.** A bar over the input: 「回复 <who>：<first 40 characters>…」 and a close button.
+- **Hover toolbar on a message.** Quote reply and copy. Copy shows 「已复制」 for about 1.8 s. It also shows while the keyboard focus is in it. Time and pin wait for data (§10).
+- **Quote reply.** A bar over the input: 「回复 <who>：<first 40 characters>…」 and a close button. The orchestrator gets the first 200 characters as a quoted first line.
 - **Input.** Placeholder 「发给总控」. Under it, one line: 「要它合并或动权限，到总控窗口里说」.
-- **Right pane, list mode.** 「线程」 and the count, a search field, 「作品」 (pages, newest first), then threads grouped 等你, 在跑, 空闲. A thread row: worker tile, issue and title, age, one line of 「最近在做」, and the PR state if there is a PR.
-- **Right pane, thread mode.** Back arrow, worker tile, title, family, state. 「最近在做：」 and its age. The plan as a checklist (✓ done, ● now, ○ later). Then the worker's messages, folded tool calls with a short count (「14 次工具调用 · 读 6 个文件 · 改 3 个文件」), inline diffs and answered questions. Input placeholder 「发给这个 worker」.
+- **Right pane, list mode.** 「线程」 and the count, a search field (from six threads), 「作品」 (the three newest pages and 「全部作品」), then threads grouped 等你, 在跑, 空闲, 还没报状态. A thread row: worker tile, issue and title, age of the state, the plan step in progress or the last tool, and the PR state if there is a PR. When the questions cannot be read, the list says so.
+- **Right pane, thread mode.** Back arrow, worker tile, title, family, state, age and the PR state. The open question of the thread with its choices; an answered one stays until the thread closes. 「最近在做：」, the plan as a checklist (✓ done, ● now, ○ later), then the worker's messages, folded tool calls and inline diffs. An input 「发给这个 worker」 waits for a route (§10).
 
 ## 7. Progress: the pixel office
 
@@ -193,7 +193,7 @@ The static views in this change render from small view models. Each live source 
 | `HomeView` | `desktop/app/features/home/home-view.ts` | `BbsHomeV1` (B2) for the waits, the seats, the repository states and the next check. Dev Activity for 今天合并, 最近合并, the pull request titles and the 「doing」 line. The question cards of the Operator for the choices. `home-live.ts` joins them | Worker tiles, running-worker count (the BBS counts active seats), stuck count, child progress of a parent, wait ages, plan reviews |
 | `OfficeView` | `desktop/app/features/board/office-view.ts` | `BbsHomeV1` and the parent board | Per-desk worker family and plan, mailbox lines |
 | `EnvironmentView` | `desktop/app/features/environment/environment-view.ts` | `SetupSnapshotV2`, runtime detection, seats, Bot access | Per host: sign-in state, wake method and latency (from the A0 host matrix), how it reads mail, its MCP servers. The size of the reclaimable worktrees |
-| Conversation | #4358 | Host session logs and mailbox | All; not in this change |
+| Thread list | `desktop/app/features/conversation/thread-list.ts` | The conversation read (host session logs), the board seats for the state and the PR, the parent boards for the titles, the question cards, the pages, Dev Activity for the CI state. `thread-facts.ts` reads them | Message times, a pin, 「总控已读」, the thread that a worker report quotes, a route for a message to a worker |
 
 `homeViewFromBbs` maps what the BBS gives today and leaves the rest empty. An empty field is not drawn. It is never filled with a guess. A total is known only when every repository on the page is fresh and measured its own count; otherwise the total is unknown and the status sentence says so. A repository is idle only when its waits and its work are both measured as zero; unmeasured counts show 「还没报上来」.
 
@@ -219,8 +219,6 @@ The building picture in this change is drawn for the sample (six floors). A live
 
 | # | Canvas | Code today | Plan |
 | --- | --- | --- | --- |
-| V1 | Sidebar has 对话 and no 作品 page | `WORKSPACES` has `pages` and no `chat` (`desktop/app/api/location.ts`) | #4358 adds `chat` and moves pages into its right pane |
-| V2 | Repository list in the sidebar | Repository switch in the title bar (`RepositorySwitcher.tsx`) | Move with #4358, so the shell changes once |
 | V3 | Home repository card shows worker tiles and a doing line | `BbsHomeV1` has counts only | Extend the BBS projection; until then the card shows counts |
 | V4 | Office room shows per-desk plans | Parent board has no plan per assignment | Read from the worker thread (#4358) |
 | V5 | Environment runtime card shows wake method and latency | Setup snapshot has no wake data | Take from the A0 host matrix (#4350) |
@@ -247,4 +245,3 @@ Scenario id format: `UX-console-v3-<page>-<P|N|F><n>`. P is positive, N is a non
 
 1. The family colour tokens for Pi and agy (§11).
 2. Whether the BBS projection or the Operator read adds the per-repository "doing" line and worker tiles (V3).
-3. The order of shell changes V1 and V2 inside #4358.
