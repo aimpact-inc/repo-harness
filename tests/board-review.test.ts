@@ -3186,6 +3186,8 @@ test('only an author with observed repository write access can propose, cite or 
   const rival = (login: string) => page(cosignComment(1, cosignProposalBody), ...cosignEvidence, cosignComment(5, cosignProposalBody, { author_login: login }));
   expect(cosignRefusal(cosignSource({ page: rival('member'), writer: login => login === 'owner' ? true : login === 'member' ? false : undefined }))).toBe('resolved');
   expect(cosignRefusal(cosignSource({ page: rival('unknown'), writer: login => login === 'owner' ? true : undefined }))).toBe('proposal_ambiguous');
+  const chatter = page(cosignComment(1, cosignProposalBody), ...cosignEvidence, cosignComment(5, 'Looks good.', { author_login: 'chatter' }));
+  expect(cosignRefusal(cosignSource({ page: chatter, writer: login => { if (login !== 'owner') throw new Error(login); return true; } }))).toBe('resolved');
 });
 
 test('seat scope replay accepts only the authenticated digest of the current proposal and never reads local evidence', () => {

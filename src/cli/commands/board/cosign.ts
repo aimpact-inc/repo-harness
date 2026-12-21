@@ -23,8 +23,8 @@ import { collectCombinedReview } from '../../../effects/review/review-collect';
 import { ReviewPublishError, type ReviewPublishErrorCode } from '../../../effects/review/review-publish';
 import { createGhRunner, type ReviewPublishGhRunner } from '../../../effects/review/review-publish-gh';
 import { seatMailboxKey } from '../../../effects/seat-mailbox-key';
-import { HerdrCoreError, hcGet, type HcTerminal, type HerdrCoreErrorReason } from '../../../effects/terminal/herdr-core';
-import { isHcAddress, RH_LABEL } from '../../../effects/terminal/herdr-labels';
+import { HerdrCoreError, hcGet, type HerdrCoreErrorReason } from '../../../effects/terminal/herdr-core';
+import { isHcAddress } from '../../../effects/terminal/herdr-labels';
 import { declareCommandEnvironment } from '../../installer/command-environment';
 import { type BoardOptions, parentNumber } from './board-snapshot';
 import { registerCommandOutput } from './command-output';
@@ -34,7 +34,7 @@ import { CosignStartError } from './cosign-start';
 export type { BoardCosignAnswerV1, BoardCosignErrorCode, HostCosignResultV1 } from '../../../effects/board/mailbox-cosign';
 
 export const BOARD_COSIGN_OUTPUT = {
-  fields: ['pr', 'status', 'mode', 'seat', 'terminal', 'request_id', 'subject_sha256', 'review', 'seat_close'],
+  fields: ['pr', 'status', 'mode', 'seat', 'terminal', 'request_id', 'subject_sha256', 'review'],
   max_text_lines: 1, max_bytes: 1024,
 } as const;
 
@@ -89,13 +89,12 @@ interface Operation extends Target {
 
 export function renderBoardCosign(result: BoardCosignAnswerV1, json: boolean): string {
   if (json) return `${JSON.stringify(result)}\n`;
-  const { pr, status, mode, seat, terminal, review, seat_close } = result;
+  const { pr, status, mode, seat, terminal, review } = result;
   return [
     `PR #${pr} cosign ${status}${mode === null ? '' : ` (${mode} ${seat})`}${terminal === null ? '' : ` terminal ${terminal}`}`,
     ...(status === 'exited' || status === 'not_submitted' || status === 'launch_unknown' ? ['inspect it, do not start again'] : []),
     ...(review === null ? [] : [`review ${review}`]),
     ...(review !== null && review !== 'published' ? ['inspect the pull request before any further action'] : []),
-    ...(seat_close === null ? [] : [`seat ${seat_close}`]),
   ].join('; ') + '\n';
 }
 
@@ -113,11 +112,11 @@ function errorCode(error: unknown, starts: boolean) {
 }
 
 function answered(pr: number, launch: CosignLaunchV1 | null, status: BoardCosignAnswerV1['status'],
-  rest: Partial<Pick<BoardCosignAnswerV1, 'terminal' | 'review' | 'seat_close'>> = {}): BoardCosignAnswerV1 {
+  rest: Partial<Pick<BoardCosignAnswerV1, 'terminal' | 'review'>> = {}): BoardCosignAnswerV1 {
   return {
     pr, status, mode: launch?.request.review.mode ?? null, seat: launch?.seat ?? null, terminal: rest.terminal ?? null,
     request_id: launch?.request.request_id ?? null, subject_sha256: launch?.request.subject_sha256 ?? null,
-    review: rest.review ?? null, seat_close: rest.seat_close ?? null,
+    review: rest.review ?? null,
   };
 }
 
@@ -149,35 +148,6 @@ function readScope(operation: Operation): HostCosignResultV1 {
   return subject_sha256 ? { kind: 'scope', subject_sha256 } : { kind: 'refused', code: 'cosign_unverified' };
 }
 
-/**
- * The pane still runs the signer that this collection read: the same program, turn and foreground process.
- * A recorded retry read no signer, and the shell of a pane can outlive its signer and run another program,
- * so neither proves ownership. The pane then stays open for a person.
- */
-function signerOwns(now: HcTerminal, collected: HcTerminal | null): boolean {
-  return collected?.foreground != null && now.foreground?.pid === collected.foreground.pid
-    && now.pid === collected.pid && now.turn === collected.turn;
-}
-
-/**
- * Close the collected standalone seat through the slot-aware port. A combined seat closes after its review publishes.
- * The verdict is already recorded, so a failure here only keeps the seat.
- */
-function closeStandaloneSeat({ host, env, current, assertConnected }: Operation, address: string, { request, launch }: CosignLaunchV1, collected: HcTerminal | null): 'closed' | 'kept' {
-  try {
-    current();
-    // The port closes only an address that this listing bound to the repository.
-    if (host.seatTerminals(request.subject.repository_id).status !== 'observed') return 'kept';
-    const now = hcGet(address, { env });
-    if (now.labels[RH_LABEL.cosign] !== request.request_id || now.argv?.at(-1) !== launch
-      || now.state !== 'live' || isBusyWorkerStatus(now.status?.state) || !signerOwns(now, collected)) return 'kept';
-    assertConnected();
-    return host.closeTerminal(address).status === 'closed' ? 'closed' : 'kept';
-  } catch {
-    return 'kept';
-  }
-}
-
 /** A recorded cosign says nothing about publication. Only a live, finished seat can resume the ordinary collector. */
 function canResumeReview(address: string, env: NodeJS.ProcessEnv): boolean {
   try {
@@ -196,13 +166,11 @@ async function collect(operation: Operation, address: string): Promise<Answer> {
     const { launch, replay } = reserved;
     const recorded = replayCosign(replay);
     lock.assertOwned();
-    let collected: HcTerminal | null = null;
     let receipt: CosignReceiptV1;
     if (recorded.status === 'completed') receipt = recorded.receipt;
     else {
-      collected = hcGet(address, { env });
       try {
-        receipt = collectCosign({ ...replay, terminalAddress: address, terminal: collected, authorize });
+        receipt = collectCosign({ ...replay, terminalAddress: address, terminal: hcGet(address, { env }), authorize });
       } catch (error) {
         if (recorded.status !== 'in_progress' || !(error instanceof CosignSeatWorkingError)) throw error;
         return { answer: answered(pr, launch, 'in_progress', { terminal: address }), exit: COSIGN_READ_EXIT.in_progress };
@@ -210,8 +178,7 @@ async function collect(operation: Operation, address: string): Promise<Answer> {
     }
     const { verdict } = receipt.answer;
     if (launch.request.review.mode === 'standalone') {
-      const seat_close = closeStandaloneSeat(operation, address, launch, collected);
-      return { answer: answered(pr, launch, verdict, { terminal: address, seat_close }), exit: COSIGN_READ_EXIT[verdict] };
+      return { answer: answered(pr, launch, verdict, { terminal: address }), exit: COSIGN_READ_EXIT[verdict] };
     }
     // The cosign is recorded. A failed publication must not hide its verdict, and the verdict must not hide the failure.
     if (recorded.status === 'completed' && !canResumeReview(address, env)) {
@@ -219,15 +186,6 @@ async function collect(operation: Operation, address: string): Promise<Answer> {
     }
     // A changed proposal or caller refuses here, before anything posts. The recorded cosign stays readable.
     current();
-    // The review is public when its seat closes, so a later change only keeps the seat.
-    const closing: BoardHostPortsV1 = { ...host, closeTerminal(terminal) {
-      try { current(); } catch { return { status: 'unavailable', reason: 'caller_unverified' }; }
-      try {
-        if (!signerOwns(hcGet(terminal, { env }), collected)) return { status: 'unavailable', reason: 'signer_unverified' };
-        assertConnected();
-      } catch { return { status: 'unavailable', reason: 'signer_unverified' }; }
-      return host.closeTerminal(terminal);
-    } };
     const gh = createGhRunner(repo_root, env.REPO_HARNESS_GH_BIN);
     // The claim, the review and the record are separate posts. A caller that ended between two of them stops the next one.
     const ghRunner: ReviewPublishGhRunner = (args, body) => {
@@ -236,9 +194,9 @@ async function collect(operation: Operation, address: string): Promise<Answer> {
     };
     try {
       lock.assertOwned();
-      const { review } = collectCombinedReview({ repoRoot: repo_root, prNumber: pr, seat: address, env, ghRunner }, replay, agyReviewSource, closing);
+      const { review } = collectCombinedReview({ repoRoot: repo_root, prNumber: pr, seat: address, env, ghRunner }, replay, agyReviewSource, host);
       return {
-        answer: answered(pr, launch, verdict, { terminal: address, review: 'published', seat_close: review.seat_close.outcome }),
+        answer: answered(pr, launch, verdict, { terminal: address, review: 'published' }),
         exit: COSIGN_READ_EXIT[verdict],
       };
     } catch (error) {
@@ -253,7 +211,7 @@ async function collect(operation: Operation, address: string): Promise<Answer> {
         review = `hc_${error.reason}`;
         exit = 1;
       }
-      return { answer: answered(pr, launch, verdict, { terminal: address, review, seat_close: 'kept' }), exit };
+      return { answer: answered(pr, launch, verdict, { terminal: address, review }), exit };
     }
   }, env);
   if (result === null) throw new BoardCosignError('review_lock_held');
@@ -264,7 +222,10 @@ async function collect(operation: Operation, address: string): Promise<Answer> {
  * The one implementation of every cosign action. It runs in the Supervisor for a caller that the mailbox authenticated,
  * and it returns only closed codes: no error text, path, native session or receipt leaves it.
  */
-export async function runHostCosign({ request, caller, repo_root, env, host, assertCurrent, assertConnected }: HostCosignInput): Promise<HostCosignResultV1> {
+export async function runHostCosign({ request, caller, repo_root, env, host: ports, assertCurrent, assertConnected }: HostCosignInput): Promise<HostCosignResultV1> {
+  // A pane can outlive its signer and run another session of the same runtime, and nothing binds that process to the
+  // launch. So no cosign action closes a terminal: a person closes the collected seat.
+  const host: BoardHostPortsV1 = { ...ports, closeTerminal: () => ({ status: 'unavailable', reason: 'cosign_seat_kept' }) };
   const { parent, pr, decision_url, head_sha, subject_sha256 } = request;
   const { repository_id } = caller;
   const target: Target = { repo_root, parent, pr, decision_url };
@@ -287,7 +248,7 @@ export async function runHostCosign({ request, caller, repo_root, env, host, ass
       });
       return {
         kind: 'answer', exit: COSIGN_START_EXIT[status],
-        answer: { pr, status, mode, seat, terminal, request_id, subject_sha256: subject, review: null, seat_close: null },
+        answer: { pr, status, mode, seat, terminal, request_id, subject_sha256: subject, review: null },
       };
     }
     const verified = verifyCaller();

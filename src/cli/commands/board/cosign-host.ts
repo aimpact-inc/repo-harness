@@ -17,7 +17,7 @@ export interface CosignHostTask {
 }
 
 export type CosignHostMessage =
-  | { readonly kind: 'current' | 'close'; readonly reply: Int32Array }
+  | { readonly kind: 'current'; readonly reply: Int32Array }
   | { readonly kind: 'finished'; readonly result: unknown };
 
 /** The navigation id survives a delete and re-add. Pin the registration and the actual Git directory. */
@@ -41,11 +41,11 @@ export function cosignCallerCwd(terminal: HcTerminal, caller: MailboxCosignCalle
   return cwd;
 }
 
-/** Only the mailbox can authorize closing the bound terminal. No key or lease crosses the thread boundary. */
+/** The worker asks the mailbox before each effect. No key or lease crosses the thread boundary. */
 export function supervisorCosign(env: NodeJS.ProcessEnv): MailboxCosignPort {
   const local = supervisorEnvironment(env);
   return async (request: MailboxCosignRequest, caller: MailboxCosignCaller, assertCurrent: () => void,
-    signal: AbortSignal, canClose: () => boolean) => {
+    signal: AbortSignal) => {
     const current = () => {
       signal.throwIfAborted();
       assertCurrent();
@@ -87,12 +87,12 @@ export function supervisorCosign(env: NodeJS.ProcessEnv): MailboxCosignPort {
             try { current(); } catch { return resolve(refused); }
             return resolve(message.result);
           }
-          const { reply, kind } = message;
+          const { reply } = message;
           if (!(reply instanceof Int32Array) || reply.length !== 1 || !(reply.buffer instanceof SharedArrayBuffer)) return failed();
           let allowed = false;
           try {
             current();
-            allowed = kind === 'current' || (kind === 'close' && canClose() === true);
+            allowed = message.kind === 'current';
           } catch {
             // A stale assignment or a closed store cannot authorize any further effect.
           }

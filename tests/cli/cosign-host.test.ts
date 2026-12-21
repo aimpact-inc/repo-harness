@@ -50,8 +50,6 @@ async function fixture() {
     get*|label*) /bin/cat "$HOME/terminal" ;;
     ls*) echo '${JSON.stringify(listing)}' ;;
     connect*) echo '${JSON.stringify({ jsonrpc: '2.0', id: 1, result: listing })}' ;;
-    "kill t2") echo '${JSON.stringify({ ...signer, state: 'finished' })}' > "$HOME/killed"; /bin/cat "$HOME/killed" ;;
-    "rm t2") echo '{"removed":"t2"}' ;;
     *) exit 1 ;; esac`);
   program('git', `case "$1 $2" in
     "rev-parse --git-common-dir") echo "$HOME/repo/.git" ;;
@@ -66,14 +64,8 @@ async function fixture() {
     }`);
   write('installed/cli/commands/board/cosign.ts', `
     import { existsSync, writeFileSync } from 'node:fs';
-    export function runHostCosign({ request, caller, repo_root, env, host, assertCurrent }) {
+    export function runHostCosign({ caller, repo_root, env, assertCurrent }) {
       if (!existsSync(env.HOME + '/verified')) throw Error('unverified');
-      if (request.action === 'collect') {
-        host.seatTerminals(caller.repository_id);
-        writeFileSync(env.HOME + '/closing', '');
-        writeFileSync(env.HOME + '/close', host.closeTerminal(request.terminal).status);
-        return { kind: 'refused', code: 'cosign_unverified' };
-      }
       const reserved = existsSync(env.HOME + '/reserve');
       if (reserved) assertCurrent();
       writeFileSync(env.HOME + '/waiting', '');
@@ -111,7 +103,7 @@ test('the mailbox serves caller_assignment during a synchronous host task and re
     const task = f.port(request, { ...caller, assignment_id }, () => {
       const live = current();
       if (live.status !== 'observed' || live.binding?.assignment_id !== assignment_id) throw new Error(f.env.HOME);
-    }, f.control.signal, () => false);
+    }, f.control.signal);
     await f.waitForWorker();
     expect(await mailboxClientRequestAsync(f.env, key, { op: 'caller_assignment' })).toEqual({
       ok: true, result: { role: 'orchestrator', thread_id: 'orchestrator', repository_id: '123' },
@@ -129,7 +121,7 @@ test('the mailbox serves caller_assignment during a synchronous host task and re
 
 test('only a registered matching target reaches the worker and a new registration invalidates the previous one', async () => {
   const f = await fixture();
-  const run = (parent: number) => f.port({ ...request, parent }, caller, () => {}, f.control.signal, () => false);
+  const run = (parent: number) => f.port({ ...request, parent }, caller, () => {}, f.control.signal);
   expect(await run(8)).toEqual(refused);
   f.write('provider', '{"id":321}');
   expect(await run(5)).toEqual({ kind: 'refused', code: 'repository_mismatch' });
@@ -147,7 +139,7 @@ test('only a registered matching target reaches the worker and a new registratio
 
 test('disconnect before the effect refuses the worker without retrying it', async () => {
   const f = await fixture();
-  const task = f.port(request, caller, () => {}, f.control.signal, () => false);
+  const task = f.port(request, caller, () => {}, f.control.signal);
   await f.waitForWorker();
   f.control.abort();
   f.write('release');
@@ -158,7 +150,7 @@ test('disconnect before the effect refuses the worker without retrying it', asyn
 test('disconnect after the last reservation check lets the task finish and withholds its response', async () => {
   const f = await fixture();
   f.write('reserve');
-  const task = f.port(request, caller, () => {}, f.control.signal, () => false);
+  const task = f.port(request, caller, () => {}, f.control.signal);
   await f.waitForWorker();
   f.control.abort();
   f.write('release');
@@ -166,41 +158,10 @@ test('disconnect after the last reservation check lets the task finish and withh
   expect(f.has('effect')).toBe(true);
 });
 
-test('collection closes the listed signer only when the mailbox authorizes this request', async () => {
-  const f = await fixture();
-  const collect = async (canClose: () => boolean) => {
-    let checks = 0;
-    await f.port({ ...request, action: 'collect', terminal: 't2' }, caller, () => {}, f.control.signal, () => {
-      checks++;
-      return canClose();
-    });
-    expect(checks).toBe(1);
-    return readFileSync(join(f.env.HOME, 'close'), 'utf8');
-  };
-  expect(await collect(() => false)).toBe('unavailable');
-  expect(f.has('killed')).toBe(false);
-  expect(await collect(() => { throw new Error('store closed'); })).toBe('unavailable');
-  expect(f.has('killed')).toBe(false);
-  expect(await collect(() => true)).toBe('closed');
-  expect(f.has('killed')).toBe(true);
-});
-
-test('revocation after listing prevents the close check and keeps the signer', async () => {
-  const f = await fixture();
-  let checks = 0;
-  const result = await f.port({ ...request, action: 'collect', terminal: 't2' }, caller, () => {
-    if (f.has('closing')) throw new Error('revoked');
-  }, f.control.signal, () => { checks++; return true; });
-  expect(result).toEqual(refused);
-  expect(readFileSync(join(f.env.HOME, 'close'), 'utf8')).toBe('unavailable');
-  expect(checks).toBe(0);
-  expect(f.has('killed')).toBe(false);
-});
-
 test('worker errors omit private paths and session ids and a current task returns only its own result', async () => {
   const f = await fixture();
   f.write('release');
-  const run = () => f.port(request, caller, () => {}, f.control.signal, () => false);
+  const run = () => f.port(request, caller, () => {}, f.control.signal);
   expect(await run()).toEqual({ kind: 'refused', code: 'already_reserved' });
   expect(f.has('effect')).toBe(true);
   f.write('throw');

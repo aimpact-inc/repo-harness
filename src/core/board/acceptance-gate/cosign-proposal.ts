@@ -105,8 +105,9 @@ function liveComment({ repository, pr, page, writer }: Pick<CosignProposalSource
 /** Only a local write-access author can compete: any account can comment on a public pull request. An unproven author still competes. */
 function isCurrentProposal(comment: BoardCommentV1, head: string, writer: CosignProposalSourceV1['writer']): boolean {
   if (!WRITE_ACCESS.has(comment.author_association) || isCloudOrigin(comment)) return false;
-  if (comment.author_login && writer(comment.author_login) === false) return false;
-  try { return parseCosignProposal(comment.body).head_sha === head; } catch { return false; }
+  try { if (parseCosignProposal(comment.body).head_sha !== head) return false; } catch { return false; }
+  // Only a proposal for this head costs a permission read.
+  return !comment.author_login || writer(comment.author_login) !== false;
 }
 
 /** Locate the one proposal on the live head. The URL grants nothing: `resolveCosignProposal` still checks the proposal and its evidence. */

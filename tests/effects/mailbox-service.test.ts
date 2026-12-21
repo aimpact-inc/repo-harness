@@ -2136,7 +2136,7 @@ describe('mailbox board cosign', () => {
   const wire = { op: 'board_cosign', ...subject, action: 'status' };
   const answer = {
     pr: 42, status: 'COSIGNED', mode: 'standalone', seat: 'gatekeeper', terminal: null, request_id: randomUUID(),
-    subject_sha256: subject.subject_sha256, review: null, seat_close: null,
+    subject_sha256: subject.subject_sha256, review: null,
   };
   const result = { kind: 'answer', answer, exit: 0 };
   const scope = { kind: 'scope', subject_sha256: subject.subject_sha256 };
@@ -2148,9 +2148,9 @@ describe('mailbox board cosign', () => {
     const { socketPath } = daemon.paths;
     const calls: unknown[] = [];
     let reply: unknown;
-    await withService(daemon, { async cosign(request, caller, assertCurrent, signal, canClose) {
+    await withService(daemon, { async cosign(request, caller, assertCurrent, signal) {
       assertCurrent();
-      calls.push([request, caller, signal.aborted, canClose()]);
+      calls.push([request, caller, signal.aborted]);
       return reply;
     } }, async () => {
       const { key, assignment } = await rpcOk<Registered>(socketPath, daemon.supervisorKey(), {
@@ -2165,50 +2165,15 @@ describe('mailbox board cosign', () => {
           ...answer, status: 'missing', mode: null, seat: null, request_id: null, subject_sha256: null,
         } }],
         [{ action: 'collect', terminal: 't9' }, { ...result, exit: 5, answer: {
-          ...answer, mode: 'combined', terminal: 't9', review: 'review_publish_unknown', seat_close: 'kept',
+          ...answer, mode: 'combined', terminal: 't9', review: 'review_publish_unknown',
         } }],
         [{ action: 'scope' }, scope],
         [{ action: 'scope' }, { kind: 'refused', code: 'cosign_unverified' }],
       ] as const) {
         reply = response;
         expect(await rpc(socketPath, key, { ...wire, ...action })).toEqual({ id: 1, ok: true, result: response });
-        expect(calls.shift()).toEqual([{ ...subject, ...action }, caller, false, action.action === 'collect']);
+        expect(calls.shift()).toEqual([{ ...subject, ...action }, caller, false]);
       }
-    });
-  });
-
-  test('checks only the collected terminal against current leases and refuses unknown or revoked access', async () => {
-    const daemon = makeDaemon();
-    const { socketPath } = daemon.paths;
-    const entered = Promise.withResolvers<() => boolean>();
-    const resume = Promise.withResolvers<void>();
-    await withService(daemon, { async cosign(_request, _caller, _check, _signal, canClose) {
-      entered.resolve(canClose);
-      await resume.promise;
-      return { ...result, answer: { ...answer, terminal: 't9' } };
-    } }, async () => {
-      const supervisor = daemon.supervisorKey();
-      const operator = await rpcOk<Registered>(socketPath, supervisor, registration);
-      const signer = await rpcOk<Registered>(socketPath, supervisor, {
-        ...registration, role: 'gatekeeper', thread_id: 'pr:42:gatekeeper', session_id: 'signer', hc_address: 't9',
-      });
-      const pending = rpc(socketPath, operator.key, { ...wire, action: 'collect', terminal: 't9' });
-      const canClose = await entered.promise;
-      try {
-        const slots = spyOn(MailboxStore.prototype, 'listSlots');
-        try {
-          slots.mockReturnValue([{ ...operator.assignment, wake_id: 'other' }]);
-          expect(canClose()).toBe(true);
-          slots.mockReturnValue([{ ...signer.assignment, wake_id: 'held' }]);
-          expect(canClose()).toBe(false);
-          slots.mockImplementation(() => { throw new Error('unavailable'); });
-          expect(canClose()).toBe(false);
-        } finally { slots.mockRestore(); }
-        expect(canClose()).toBe(true);
-        await rpcOk(socketPath, operator.key, { op: 'bind_session', source: 'clear', session_id: 'second' });
-        expect(canClose()).toBe(false);
-      } finally { resume.resolve(); }
-      expect(await pending).toEqual({ id: 1, ...unbound });
     });
   });
 
@@ -2347,7 +2312,7 @@ describe('mailbox board cosign', () => {
           { subject_sha256: 'sha256:' + 'c'.repeat(64) }, { seat: 'worker' }, { review: 'private' }, { reason: '/private' },
         ].map(change => ({ ...result, answer: { ...answer, ...change } })),
       ]) expect(await rpc(socketPath, key, wire)).toEqual(failed);
-      const combined = { ...answer, terminal: 't9', mode: 'combined', review: 'review_receipt_invalid', seat_close: 'kept' };
+      const combined = { ...answer, terminal: 't9', mode: 'combined', review: 'review_receipt_invalid' };
       const collect = { ...wire, action: 'collect', terminal: 't9' };
       reply = { ...result, answer: combined };
       expect(await rpc(socketPath, key, collect)).toEqual(failed);

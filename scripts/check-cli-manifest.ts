@@ -367,11 +367,11 @@ export function checkBoardJudgmentCommands(root: Command): string[] {
 export function checkBoardCosignCommand(root: Command): string[] {
   const collected: BoardCosignAnswerV1 = {
     pr: Number.MAX_SAFE_INTEGER, status: "REJECTED", mode: "combined", seat: "gatekeeper-light", terminal: "t1bcdfgh",
-    request_id: "0".repeat(36), subject_sha256: `sha256:${"0".repeat(64)}`, review: "review_publish_provider_unavailable", seat_close: "closed",
+    request_id: "0".repeat(36), subject_sha256: `sha256:${"0".repeat(64)}`, review: "review_publish_provider_unavailable",
   };
   const missing: BoardCosignAnswerV1 = { pr: 42, status: "missing", mode: null, seat: null, terminal: null,
-    request_id: null, subject_sha256: null, review: null, seat_close: null };
-  const unknown: BoardCosignAnswerV1 = { ...collected, status: "launch_unknown", review: null, seat_close: null };
+    request_id: null, subject_sha256: null, review: null };
+  const unknown: BoardCosignAnswerV1 = { ...collected, status: "launch_unknown", review: null };
   return checkBoundedCommandOutput(root, {
     path: "board cosign", environment: "local", arguments: [], max_text_lines: 1, max_bytes: 1024,
     options: [["--pr <number>", true], ["--decision <url>", true], ["--collect <terminal>", false], ["--status", false],

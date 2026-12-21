@@ -815,8 +815,8 @@ The post writes a comment and starts nothing. One head can hold one proposal.
 Only the third command starts a seat, and it prints the terminal. Wait until that
 seat ends its turn, then run `--collect` with the same terminal. `--status`
 changes nothing. Add `--json` to a `cosign` command for the request ID and the
-subject digest. The first collection closes the seat only while the signer still
-runs in its pane. A later collection keeps the seat open, so close it yourself.
+subject digest. Collection never closes the seat, so close it yourself after
+`--collect`. `rh board reap --apply` closes seats whose pull request is merged.
 
 **Supervisor.** The local Supervisor runs each `cosign` command for the bound
 orchestrator. It uses the registered checkout of the bound repository and checks

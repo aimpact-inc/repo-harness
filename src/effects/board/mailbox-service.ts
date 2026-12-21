@@ -45,7 +45,7 @@ import {
   type MailboxTurnEnd,
   type MailboxWakeState,
 } from '../../core/board/mailbox';
-import { executionSlotState, type ExecutionSlotLease, type ExecutionSlotReader } from '../../core/board/seats-dispatch/execution-slots';
+import { type ExecutionSlotLease, type ExecutionSlotReader } from '../../core/board/seats-dispatch/execution-slots';
 import { isReviewRuntimeId } from '../../core/review/review-runtimes';
 import {
   acquireExclusiveDirectoryLock,
@@ -822,8 +822,7 @@ type SocketBinding =
   | { readonly kind: 'seat'; readonly seat: MailboxSeatBinding; readonly target: MailboxAssignmentTarget | null };
 
 async function boardCosign(
-  store: MailboxStore, binding: SocketBinding, wire: Record<string, unknown>, signal: AbortSignal,
-  readExecutionSlots: ExecutionSlotReader, port?: MailboxCosignPort,
+  store: MailboxStore, binding: SocketBinding, wire: Record<string, unknown>, signal: AbortSignal, port?: MailboxCosignPort,
 ) {
   if (binding.kind !== 'seat' || !port) throw new MailboxServiceError('mail_scope_denied');
   const { repository_id, assignment_id, session_id } = binding.seat;
@@ -843,23 +842,12 @@ async function boardCosign(
   const request = readMailboxCosignRequest(wire);
   if (!request) throw new MailboxServiceError('mail_request_invalid');
   const caller = Object.freeze({ repository_id, assignment_id, session_id, host, hc_address });
-  let active = true;
-  const canClose = () => {
-    if (!active || request.action !== 'collect') return false;
-    try {
-      assertCurrent();
-      return executionSlotState(readExecutionSlots(repository_id), repository_id, request.terminal) === 'free';
-    } catch {
-      return false;
-    }
-  };
   try {
-    const reply = mailboxCosignReply(request, caller, await port(request, caller, assertCurrent, signal, canClose));
+    const reply = mailboxCosignReply(request, caller, await port(request, caller, assertCurrent, signal));
     if (reply) return reply;
   } catch {
     // Port exceptions are private, including any attached error code.
   } finally {
-    active = false;
     assertCurrent();
   }
   throw new MailboxServiceError('mail_service_error');
@@ -981,7 +969,7 @@ function executeRequest(
   if (typeof op !== 'string') throw new MailboxServiceError('mail_request_invalid');
   switch (op) {
     case 'board_cosign':
-      return boardCosign(store, binding, request, signal, readExecutionSlots, cosign);
+      return boardCosign(store, binding, request, signal, cosign);
     case 'grant_bbs_home':
     case 'grant_conversation': {
       authorize(store, binding, { kind: op });

@@ -27,7 +27,6 @@ export type MailboxCosignCaller = {
 
 export type MailboxCosignPort = (
   request: MailboxCosignRequest, caller: MailboxCosignCaller, assertCurrent: () => void, signal: AbortSignal,
-  canClose: () => boolean,
 ) => Promise<unknown>;
 
 function samePrComment(url: unknown, pr: number): url is string {
@@ -98,7 +97,6 @@ export interface BoardCosignAnswerV1 {
   readonly subject_sha256: string | null;
   /** Combined collection reports publication separately from the cosign verdict. */
   readonly review: keyof typeof REVIEW_CODES | null;
-  readonly seat_close: 'closed' | 'kept' | null;
 }
 
 export type HostCosignResultV1 =
@@ -121,24 +119,23 @@ export function decodeMailboxCosignReply(request: MailboxCosignRequest, value: u
     return kind === 'scope' ? exact({ kind, subject_sha256 }) : null;
   }
   if (kind !== 'answer' || !isRecord(answer) || typeof exit !== 'number') return null;
-  const { status, mode, seat, terminal, request_id, review, seat_close } = answer;
+  const { status, mode, seat, terminal, request_id, review } = answer;
   if (!hasCode(EXITS, status) || (request.action === 'start') !== Object.hasOwn(COSIGN_START_EXIT, status)) return null;
   if (status === 'missing') {
     return exact({ kind, exit: COSIGN_READ_EXIT.missing, answer: {
-      pr, status, mode: null, seat: null, terminal: null, request_id: null, subject_sha256: null, review: null, seat_close: null,
+      pr, status, mode: null, seat: null, terminal: null, request_id: null, subject_sha256: null, review: null,
     } });
   }
   if (!hasCode(MODES, mode) || !hasCode(SEATS, seat) || typeof request_id !== 'string' || !isAgyReviewLaunchId(request_id)
     || (terminal !== null && (typeof terminal !== 'string' || !isHcAddress(terminal)))
     || (request.action === 'status' && terminal !== null)
     || (request.action === 'collect' && terminal !== request.terminal)
-    || (review !== null && !hasCode(REVIEW_CODES, review))
-    || (seat_close !== null && seat_close !== 'closed' && seat_close !== 'kept')) return null;
+    || (review !== null && !hasCode(REVIEW_CODES, review))) return null;
   const collected = request.action === 'collect' && status !== 'in_progress';
-  if ((!collected && seat_close !== null) || (review !== null && (!collected || mode !== 'combined'))) return null;
+  if (review !== null && (!collected || mode !== 'combined')) return null;
   const failed = review !== null && review !== 'published';
   if (failed ? ![1, 2, 5].includes(exit) : exit !== EXITS[status]) return null;
-  return exact({ kind, answer: { pr, status, mode, seat, terminal, request_id, subject_sha256, review, seat_close }, exit });
+  return exact({ kind, answer: { pr, status, mode, seat, terminal, request_id, subject_sha256, review }, exit });
 }
 
 /** Only the service knows the authenticated caller. Neither binding ID can identify a launch. */
