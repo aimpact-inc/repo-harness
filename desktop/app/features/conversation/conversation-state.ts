@@ -73,7 +73,7 @@ const writeComposer = (repositoryId: string, next: Composer) =>
 export function addToDraft(repositoryId: string, text: string): boolean {
   const draft = composers()[repositoryId] ?? EMPTY;
   if (draft.send.state === "running" || draft.send.state === "unknown") return false;
-  writeComposer(repositoryId, { binding: null, text: draft.text === "" ? text : `${draft.text}\n\n${text}`, send: IDLE });
+  writeComposer(repositoryId, { ...draft, binding: null, text: draft.text === "" ? text : `${draft.text}\n\n${text}`, send: IDLE });
   return true;
 }
 
