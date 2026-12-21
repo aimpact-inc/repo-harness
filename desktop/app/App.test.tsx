@@ -9,7 +9,7 @@ import {
 } from "./api/location";
 import { writeFailureFromResult } from "./api/write-result";
 import type { BoardAttentionV1 } from "@rh/core/board/attention";
-import type { DevActivityItem, DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
+import type { DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
 import { BOARD_PROTOCOL, type BoardV1 } from "@rh/core/board/board-contract";
 import type { BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
 import {
@@ -47,8 +47,6 @@ import {
   partitionIntentDocs,
   resolveActiveDocsPath,
 } from "./features/docs/docs-api";
-import { progressLine, stageCounts, todayCounts } from "./features/home/HomePage";
-import { HOME_BOARD } from "./test-entries/home-board.fixture";
 import { remoteLine } from "./shell/RepositorySwitcher";
 import { initProjectCommand, STACK_PLANS, structureOnly } from "./shell/NewProjectDialog";
 import planMap from "@rh/assets/plan-map.json";
@@ -425,260 +423,6 @@ describe("NSH desktop shell rendering", () => {
 });
 
 describe("Batch 3A workspaces headless UI", () => {
-  test("HomePage reactively transitions from error empty state to ready KPIs", async () => {
-    const app = await open("./test-entries/Batch3AEntry.tsx");
-    await app.press("id:switch-home");
-    expect(app.shows("id:home-page")).toBe(true);
-    expect(app.texts()).toContain("The operator service is not running");
-
-    await app.press("id:toggle-home-state");
-    expect(app.texts()).toContain("PR #101 is ready to merge");
-    expect(app.texts()).toContain("Building worktree UI");
-  });
-
-  test("HomePage summarizes the environment, today's architecture changes and progress", async () => {
-    const app = await open("./test-entries/Batch3AEntry.tsx");
-    await app.press("id:switch-home-live");
-    await app.waitFor("id:home-read-architecture_map");
-    expect(app.shows("id:home-summary")).toBe(true);
-    for (const row of ["environment", "architecture", "progress"]) {
-      expect(app.shows(`id:home-summary-${row}`)).toBe(true);
-      expect(app.shows(`id:home-summary-${row}-open`)).toBe(true);
-    }
-    expect(app.texts()).toContain(translate("en", "setup.agents.attention", { count: 2 }));
-    expect(app.texts()).toContain(translate("en", "home.summary.architecture.changed", { commits: 2, modules: 1 }));
-    expect(app.texts()).toContain("Fix Operator Protocol 4 write token");
-    expect(app.texts()).toContain(translate("en", "nav.environment"));
-    expect(app.texts()).toContain(translate("en", "nav.architecture"));
-    expect(app.texts()).toContain("PR #101 is ready to merge");
-    expect(app.texts()).toContain("Building worktree UI");
-    expect(app.texts()).not.toContain("CI repair");
-    expect(app.texts()).not.toContain("Open issues: 0");
-    expect(app.texts()).not.toContain(translate("en", "environment.reclaimableSpace"));
-    expect(app.texts()).not.toContain("Open Pull Requests");
-  });
-
-  test("HomePage keeps the stage counts and the Today card with merged and failed rows at the bottom", async () => {
-    const app = await open("./test-entries/Batch3AEntry.tsx");
-    await app.press("id:switch-home-live");
-    await app.waitFor("id:home-read-architecture_map");
-    expect(app.shows("id:home-stages")).toBe(true);
-    expect(app.texts()).toContain(translate("en", "board.columns"));
-    for (const column of ["planned", "building", "verifying", "ready_to_merge", "shipped"] as const) {
-      expect(app.shows(`id:home-stage-${column}`)).toBe(true);
-      expect(app.texts()).toContain(translate("en", `column.${column}`));
-    }
-    expect(app.shows("id:home-today")).toBe(true);
-    expect(app.shows("id:home-today-merged")).toBe(true);
-    expect(app.shows("id:home-today-failed")).toBe(true);
-    expect(app.texts()).toContain(translate("en", "home.today"));
-    expect(app.texts()).toContain(translate("en", "home.today.mergedCount", { count: 1 }));
-    expect(app.texts()).toContain(translate("en", "home.today.failedCount", { count: 1 }));
-    expect(app.texts()).not.toContain(translate("en", "home.today.unavailable"));
-    expect(app.texts()).not.toContain("CI repair");
-    expect(app.texts()).not.toContain(translate("en", "environment.reclaimableSpace"));
-  });
-
-  test("HomePage reads only the architecture map and BBS, never worktree or CI repair data", async () => {
-    const app = await open("./test-entries/Batch3AEntry.tsx");
-    await app.press("id:switch-home-live");
-    await app.waitFor("id:home-read-architecture_map");
-    const reads = app.texts().filter((text) => text.startsWith("read ")).sort();
-    expect(reads).toEqual([
-      `read architecture_map:${REPO_ID}`,
-      "read bbs",
-    ]);
-    for (const read of reads) {
-      expect(read).not.toContain("tests");
-      expect(read).not.toContain("worktree");
-      expect(read).not.toContain("repair");
-    }
-  });
-
-  test("HomePage attributes waits and merged PRs in Chinese and opens only the registered Progress route", async () => {
-    const app = await open("./test-entries/Batch3AEntry.tsx", {
-      platform: "macos", width: 664, height: 900, fontScale: 1.15, colorScheme: "dark", reducedMotion: true,
-    });
-    await app.press("id:switch-home-live");
-    await app.waitFor("id:home-bbs");
-    await app.press("id:preview-zh");
-    const text = app.texts().join("\n");
-    const summary = "2 个仓库 · 已知待办 2 项";
-    expect(text).toContain(summary);
-    expect(app.layout(`text:${summary}`)!.height).toBeLessThan(2 * app.spanStyle(`text:${summary}`).fontSize);
-    expect(text).toContain(`PR #125 · ${translate("zh", "board.parent", { number: 120 })} · 部署请求`);
-    expect(text).toContain(translate("zh", "home.bbs.pane"));
-    expect(text).toContain(translate("zh", "home.bbs.questions"));
-    expect(text).toContain("repo-harness-page · PR #217");
-    expect(text).toContain("2027-01-01 08:30:00 UTC");
-    expect(text).toContain("未读消息 未知 · 待你处理 未知");
-    expect(text).toContain(translate("zh", "home.bbs.stale"));
-    expect(text).not.toContain("#board/");
-    const first = app.layout(`id:bbs-repository-${REPO_ID}`)!;
-    const second = app.layout("id:bbs-repository-repo_fedcba9876543210")!;
-    expect(second.y).toBeGreaterThan(first.y);
-    expect(second.x + second.width).toBeLessThanOrEqual(664);
-    expect(app.shows("id:bbs-open-42")).toBe(false);
-    expect(app.shows("role:button[查看 repo-harness-page 的进度]")).toBe(true);
-    const questions = "role:button[在「进度」中查看 repo-harness-page 的问题]";
-    expect(app.shows(`id:bbs-waits >> ${questions}`)).toBe(true);
-    expect(app.count("id:bbs-waits >> role:button")).toBe(1);
-    expect(app.count("id:bbs-waits >> role:link")).toBe(0);
-    expect(app.layout(questions)?.clipped).toBe(false);
-    expect(app.layout(questions)!.height).toBeGreaterThanOrEqual(32);
-    await app.keyboard.press("tab");
-    expect(app.viewStyle(questions)?.boxShadow?.some(layer => !layer.inset && layer.spread > 0)).toBe(true);
-    await app.keyboard.press("enter");
-    await app.waitFor("text:#board/office/repo_fedcba9876543210");
-    const target = `id:bbs-open-${REPO_ID}`;
-    const resting = app.viewStyle(target)!;
-    await app.hover(target);
-    expect(app.viewStyle(target)?.backgroundColor).not.toBe(resting.backgroundColor);
-    await app.keyboard.press("tab");
-    expect(app.viewStyle(target)?.boxShadow?.some(layer => !layer.inset && layer.spread > 0)).toBe(true);
-    await app.keyboard.press("enter");
-    await app.waitFor(`text:#board/office/${REPO_ID}`);
-    await app.keyboard.press("tab");
-    await app.keyboard.press("enter");
-    await app.waitFor("text:#board/office/repo_fedcba9876543210");
-  });
-
-  test("HomePage posts only the private empty read, drops revoked data and ignores a late earlier success", async () => {
-    const calls: string[][] = [];
-    const success = { status: 200, body: JSON.stringify(HOME_BOARD) };
-    const app = await open("./test-entries/Batch3AEntry.tsx", {
-      width: 1120, height: 900, colorScheme: "light",
-      modules: { "repo-harness-native": {
-        "OperatorHost.postWrite": (path: string, body: string) => {
-          calls.push([path, body]);
-          if (calls.length <= 2) return success;
-          return { status: 403, body: JSON.stringify({ error: { message: "private failure detail" } }) };
-        },
-      } },
-    });
-    await app.press("id:switch-home-bridge");
-    await app.waitFor("id:home-bbs");
-    expect(app.shows("id:home-summary-environment")).toBe(true);
-    expect(app.texts()).toContain(translate("en", "board.unavailable.title"));
-    const questions = "role:button[View questions for repo-harness-page in Progress]";
-    await app.press(questions);
-    await app.waitFor("text:#board/office/repo_fedcba9876543210");
-    await app.press("id:delay-bbs");
-    await app.waitFor(`text:${translate("en", "home.bbs.loading")}`);
-    expect(app.shows("id:home-bbs")).toBe(false);
-    expect(app.shows(questions)).toBe(false);
-    await app.press("id:refresh-bbs");
-    await app.waitFor(`text:${translate("en", "home.bbs.denied")}`);
-    await app.press("id:release-bbs");
-    await app.press("id:toggle-setup-timeout");
-    await app.waitFor(`text:${translate("en", "setup.failed.title")}`);
-    expect(app.shows("id:home-bbs")).toBe(false);
-    expect(app.shows(questions)).toBe(false);
-    expect(app.texts()).toContain(translate("en", "home.bbs.denied"));
-    expect(app.texts().join("\n")).not.toContain("private failure detail");
-    expect(calls).toEqual(Array(3).fill(["/api/v1/home/bbs", "{}"]));
-  });
-
-  test("HomePage removes unregistered cards, waits, times and merges and clears the board on registry failure", async () => {
-    const question = HOME_BOARD.owner_waits[1]!;
-    const home: typeof HOME_BOARD = {
-      ...HOME_BOARD,
-      status: "2 repositories, 4 known owner waits",
-      repositories: [{ ...HOME_BOARD.repositories[0]!, owner_waits: 2 }, HOME_BOARD.repositories[1]!],
-      owner_waits: [
-        ...HOME_BOARD.owner_waits,
-        { ...question, repository_id: "42", target_number: 126, id: "c".repeat(64) },
-        { ...question, category: "release", target_number: 214, id: "d".repeat(64) },
-      ],
-    };
-    const app = await open("./test-entries/Batch3AEntry.tsx", {
-      width: 1120, height: 900,
-      modules: { "repo-harness-native": {
-        "OperatorHost.postWrite": () => ({ status: 200, body: JSON.stringify(home) }),
-      } },
-    });
-    await app.press("id:switch-home-bridge");
-    await app.waitFor(`id:bbs-open-${REPO_ID}`);
-    const removed = "role:button[View questions for repo-harness in Progress]";
-    const retained = "role:button[View questions for repo-harness-page in Progress]";
-    expect(app.shows(removed)).toBe(true);
-    await app.press("id:remove-repo");
-    await app.waitFor(`text:${translate("en", "home.bbs.changed")}`);
-    expect(app.shows(`id:bbs-open-${REPO_ID}`)).toBe(false);
-    expect(app.shows("id:bbs-open-repo_fedcba9876543210")).toBe(true);
-    expect(app.shows(removed)).toBe(false);
-    for (const hidden of ["PR #125", "Issue #126", "PR #123", "2027-01-01"]) expect(app.texts().join("\n")).not.toContain(hidden);
-    expect(app.texts()).toContain("Issue #214 · Release");
-    expect(app.texts()).toContain(translate("en", "home.bbs.pane"));
-    expect(app.count("id:bbs-waits >> role:button")).toBe(1);
-    expect(app.shows(retained)).toBe(true);
-    await app.press("id:registry-error");
-    await app.waitFor(`text:${translate("en", "board.reason.registry_unavailable")}`);
-    expect(app.shows("id:home-bbs")).toBe(false);
-    expect(app.shows(retained)).toBe(false);
-    expect(app.shows("id:home-summary-environment")).toBe(true);
-  });
-
-  test("HomePage pages through many repositories, distinguishes an empty projection and rejects a wrapped reply", async () => {
-    const cards = Array.from({ length: 7 }, (_, n) => ({
-      ...HOME_BOARD.repositories[0]!,
-      repository_id: String(80 + n), operator_repository_id: `repo_000000000000000${n}`,
-      owner_waits: 0, next_check_at: null,
-    }));
-    const empty = { status: "0 repositories, 0 owner waits", repositories: [], owner_waits: [], recent_merges: [], next_check_at: null };
-    const replies = [{ ...empty, status: "7 repositories, 0 owner waits", repositories: cards }, empty, { data: HOME_BOARD }];
-    const app = await open("./test-entries/Batch3AEntry.tsx", {
-      width: 1120, height: 1000, colorScheme: "light",
-      modules: { "repo-harness-native": {
-        "OperatorHost.postWrite": () => ({ status: 200, body: JSON.stringify(replies.shift()) }),
-      } },
-    });
-    await app.press("id:many-repos");
-    await app.press("id:switch-home-bridge");
-    await app.waitFor("id:bbs-open-repo_0000000000000000");
-    expect(app.shows("id:bbs-open-repo_0000000000000006")).toBe(false);
-    await app.press("role:button[Next page of Repository status]");
-    await app.press("id:bbs-open-repo_0000000000000006");
-    await app.waitFor("text:#board/office/repo_0000000000000006");
-    await app.press("id:refresh-bbs");
-    await app.waitFor(`text:${translate("en", "home.bbs.empty")}`);
-    expect(app.shows("id:bbs-open-repo_0000000000000006")).toBe(false);
-    await app.press("id:refresh-bbs");
-    await app.waitFor(`text:${translate("en", "home.bbs.unavailable")}`);
-    expect(app.shows("id:home-bbs")).toBe(false);
-  });
-
-  test("HomePage reads a pending architecture map again until the server has collected it", async () => {
-    // Wide enough that the third read probe stays inside the window.
-    const app = await open("./test-entries/Batch3AEntry.tsx", { width: 1440, height: 900 });
-    await app.press("id:toggle-map-pending");
-    await app.press("id:switch-home-live");
-    await app.waitFor("id:home-read-architecture_map_pending");
-    expect(app.texts()).toContain(translate("en", "architecture.map.unavailable.architecture_map_pending"));
-    // The second read comes after the pending retry delay, which can be longer than one wait.
-    for (let attempt = 0; attempt < 3 && !app.shows("id:home-read-architecture_map"); attempt += 1) {
-      await app.waitFor("id:home-read-architecture_map").catch(() => {});
-    }
-    expect(app.shows("id:home-read-architecture_map")).toBe(true);
-    expect(app.texts()).toContain(translate("en", "home.summary.architecture.changed", { commits: 2, modules: 1 }));
-    expect(app.texts()).not.toContain(translate("en", "architecture.map.unavailable.architecture_map_pending"));
-  });
-
-  test("HomePage marks only the environment line unavailable when the setup snapshot fails", async () => {
-    const app = await open("./test-entries/Batch3AEntry.tsx");
-    await app.press("id:switch-home-live");
-    await app.waitFor("id:home-read-architecture_map");
-    await app.press("id:toggle-setup-timeout");
-    expect(app.texts()).toContain(translate("en", "setup.failed.title"));
-    expect(app.texts()).toContain(
-      translate("en", "home.summary.reason", { reason: translate("en", "setup.reason.setup_check_timeout") }),
-    );
-    expect(app.texts()).not.toContain(translate("en", "setup.agents.clear"));
-    expect(app.texts()).not.toContain(translate("en", "setup.agents.attention", { count: 2 }));
-    expect(app.texts()).toContain(translate("en", "home.summary.architecture.changed", { commits: 2, modules: 1 }));
-    expect(app.texts()).toContain("Fix Operator Protocol 4 write token");
-  });
-
   test("RepositorySwitcher lists each repository with its remote and source health, and switches the repository", async () => {
     const app = await open("./test-entries/Batch3AEntry.tsx");
 
@@ -778,112 +522,24 @@ describe("Batch 3A workspaces headless UI", () => {
   });
 });
 
-describe("Home pure helpers", () => {
-  const TODAY_NOW = Date.parse("2026-12-10T15:00:00");
-  const homeItem = (
-    id: string,
-    column: DevActivityItem["column"],
-    pr: { state: "open" | "merged" | "closed"; ci: "success" | "failure" | null; merged_at: string | null } | null,
-    hidden: DevActivityItem["hidden"] = null,
-  ): DevActivityItem => ({
-    id,
-    repository_id: REPO_ID,
-    title: id,
-    column,
-    column_since: null,
-    hidden,
-    branch: id,
-    worktrees: [],
-    pull_request:
-      pr === null
-        ? null
-        : {
-            number: 1,
-            title: id,
-            url: `https://github.com/aimpact-inc/repo-harness/pull/${id}`,
-            state: pr.state,
-            is_draft: false,
-            base_branch: "main",
-            merge_state: "UNKNOWN",
-            ci: pr.ci,
-            review: "none",
-            updated_at: "2026-12-10T08:00:00.000Z",
-            merged_at: pr.merged_at,
-            closed_at: pr.merged_at,
-            head_sha: null,
-            changed_files: null,
-          },
-  });
-  const homeSnapshot = (githubStatus: "ok" | "unavailable"): DevActivitySnapshotV2 => ({
-    projection_version: "repo-harness.dev-activity.v2",
-    collected_at: "2026-12-10T14:59:00.000Z",
-    status: "ready",
-    unreadable_registrations: 0,
-    repositories: [
-      {
+describe("Repository switcher remote line", () => {
+  test("remoteLine states no GitHub remote only for a Dev Activity record with github null", () => {
+    const OTHER = "repo_fedcba9876543210";
+    const snapshot: DevActivitySnapshotV2 = {
+      projection_version: "repo-harness.dev-activity.v2",
+      collected_at: "2026-12-10T14:59:00.000Z",
+      status: "ready",
+      unreadable_registrations: 0,
+      repositories: [{
         repository_id: REPO_ID,
         display_name: "repo-harness",
         github: "aimpact-inc/repo-harness",
         default_branch: "main",
-        sources: [
-          {
-            kind: "github",
-            status: githubStatus,
-            reason: githubStatus === "ok" ? null : "gh_failed",
-            observed_at: "2026-12-10T14:58:00.000Z",
-          },
-        ],
-      },
-    ],
-    items: [
-      homeItem("planned-a", "planned", null),
-      homeItem("building-a", "building", { state: "open", ci: "failure", merged_at: null }),
-      homeItem("closed-hidden", "building", { state: "closed", ci: "failure", merged_at: null }, "closed_unmerged"),
-      homeItem("verifying-a", "verifying", { state: "open", ci: "success", merged_at: null }),
-      homeItem("ready-a", "ready_to_merge", { state: "open", ci: "failure", merged_at: null }),
-      homeItem("shipped-today", "shipped", { state: "merged", ci: null, merged_at: "2026-12-10T09:00:00" }),
-      homeItem("shipped-today-2", "shipped", { state: "merged", ci: null, merged_at: "2026-12-10T00:00:00" }),
-      homeItem("shipped-yesterday", "shipped", { state: "merged", ci: null, merged_at: "2026-12-09T23:59:00" }),
-    ],
-    attention: [],
-  });
-
-  test("stageCounts counts the visible items of each stage in stage order", () => {
-    expect(stageCounts(homeSnapshot("ok"))).toEqual([
-      { column: "planned", count: 1 },
-      { column: "building", count: 1 },
-      { column: "verifying", count: 1 },
-      { column: "ready_to_merge", count: 1 },
-      { column: "shipped", count: 3 },
-    ]);
-  });
-
-  test("progressLine names work in progress that has no stage time, such as a branch with no PR", () => {
-    const branchOnly = { ...homeSnapshot("ok"), items: [homeItem("branch-a", "building", null), homeItem("shipped-today", "shipped", { state: "merged", ci: null, merged_at: "2026-12-10T09:00:00" })] };
-    const line = progressLine(branchOnly, TODAY_NOW);
-    expect(line.tone).toBe("info");
-    expect(line.value).toBe("branch-a");
-    expect(line.detail).toContain(translate("en", "column.building"));
-    expect(line.value).not.toBe(translate("en", "home.summary.progress.clear"));
-
-    const timed = { ...homeSnapshot("ok"), items: [homeItem("branch-a", "building", null), { ...homeItem("verifying-a", "verifying", { state: "open", ci: "success", merged_at: null }), column_since: "2026-12-10T10:00:00.000Z" }] };
-    expect(progressLine(timed, TODAY_NOW).value).toBe("verifying-a");
-
-    const done = { ...homeSnapshot("ok"), items: [homeItem("shipped-today", "shipped", { state: "merged", ci: null, merged_at: "2026-12-10T09:00:00" }), homeItem("closed-hidden", "building", { state: "closed", ci: "failure", merged_at: null }, "closed_unmerged")] };
-    expect(progressLine(done, TODAY_NOW)).toEqual({ tone: "success", value: translate("en", "home.summary.progress.clear"), detail: null });
-  });
-
-  test("todayCounts counts PRs merged since local midnight and open PRs with failed checks", () => {
-    expect(todayCounts(homeSnapshot("ok"), TODAY_NOW)).toEqual({ merged: 2, failed: 2 });
-  });
-
-  test("todayCounts is null when every GitHub source failed", () => {
-    expect(todayCounts(homeSnapshot("unavailable"), TODAY_NOW)).toBeNull();
-  });
-
-  test("remoteLine states no GitHub remote only for a Dev Activity record with github null", () => {
-    const OTHER = "repo_fedcba9876543210";
-    const snapshot = homeSnapshot("ok");
+        sources: [{ kind: "github", status: "ok", reason: null, observed_at: "2026-12-10T14:58:00.000Z" }],
+      }],
+      items: [],
+      attention: [],
+    };
     const withoutRemote: DevActivitySnapshotV2 = {
       ...snapshot,
       repositories: [...snapshot.repositories, { ...snapshot.repositories[0]!, repository_id: OTHER, github: null }],

@@ -1,3 +1,4 @@
+import type { QuestionCardV1 } from "@rh/core/board/attention-inbox/ask-question";
 import type { BbsFreshness, BbsHomeV1, BbsWaitV1 } from "@rh/core/board/bbs";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import { registeredLabel } from "../../api/reads";
@@ -22,6 +23,8 @@ export type HomeFreshness = "fresh" | "stale" | "unobserved";
 
 interface WaitBase {
   readonly id: string;
+  /** The registry id of the repository, for the actions of the row. */
+  readonly repository: string;
   readonly title: string;
   /** Repository, issue or PR, and age, as one line. */
   readonly context: string;
@@ -32,6 +35,8 @@ interface WaitBase {
 /** An ordinary question. With choices, the owner answers it here; without, the row opens the question. */
 export interface HomeQuestionWait extends WaitBase {
   readonly kind: "question";
+  /** The question that an answer names. Null while its card is not read. */
+  readonly question_id: string | null;
   readonly choices: readonly HomeChoice[];
   /** The confirmed answer, once the source records one. */
   readonly answer: string | null;
@@ -90,13 +95,22 @@ export interface HomeMerge {
 
 export interface HomeNextCheck {
   readonly at: string;
+  /** The scheduled time is over and no newer schedule is known. */
+  readonly past: boolean;
   readonly cadence: string | null;
   readonly plan: string | null;
 }
 
+/** Why the waits and the repository states are not known. */
+export type HomeGap =
+  | { readonly kind: "loading" }
+  | { readonly kind: "problem"; readonly title: string; readonly body: string; readonly command: string | null };
+
 /** Everything Home draws. A live source maps into this model; the view never reads the network. */
 export interface HomeView {
   readonly updated: string | null;
+  /** Null when the waits and the repository states are read. With a gap they are unknown, never zero. */
+  readonly gap: HomeGap | null;
   /** Null while any repository's count is unknown: a partial sum is never shown as the total. */
   readonly waiting: number | null;
   readonly running: number | null;
@@ -105,10 +119,15 @@ export interface HomeView {
   readonly nextCheck: HomeNextCheck | null;
   readonly merges: readonly HomeMerge[];
   readonly repositories: readonly HomeRepository[];
+  /** Registered repositories without an observation. The screen says so one time, not on each row. */
+  readonly unreported: readonly { readonly id: string; readonly name: string }[];
 }
 
 export interface HomeViewFormat {
+  /** The card of a question wait, or null when it is not read. */
+  readonly question: (wait: BbsWaitV1) => QuestionCardV1 | null;
   readonly time: (iso: string | null) => string | null;
+  readonly past: (iso: string | null) => boolean;
   readonly waitTitle: (wait: BbsWaitV1) => string;
   readonly waitContext: (wait: BbsWaitV1, repository: string) => string;
   readonly paneWords: (wait: BbsWaitV1) => string;
@@ -118,8 +137,9 @@ const FRESHNESS: Readonly<Record<BbsFreshness, HomeFreshness>> = { fresh: "fresh
 
 /**
  * Maps the BBS home read into the Home model. It keeps only what the BBS says.
- * The BBS has no worker tiles, doing line, stuck count, running-worker count, question choices or wait ages,
- * so those stay empty. Waits keep the BBS order (repository, parent, subject), not age.
+ * The BBS has no worker tiles, doing line, stuck count, running-worker count or wait ages, so those stay empty.
+ * Merges stay empty too: Dev Activity owns them (`liveHomeView`). Waits keep the BBS order (repository, parent,
+ * subject), not age.
  * An empty field is not drawn; it is never filled with a guess.
  */
 export function homeViewFromBbs(
@@ -131,17 +151,22 @@ export function homeViewFromBbs(
   const cards = home.repositories.filter(card => registered.has(card.operator_repository_id));
   // Two roots can share a basename; registeredLabel adds the registry id to keep them apart.
   const byRepo = new Map(cards.map(card => [card.repository_id, {
+    id: card.operator_repository_id,
     name: registeredLabel(registry, card.operator_repository_id),
     freshness: FRESHNESS[card.freshness],
   }]));
   const waits: HomeWait[] = home.owner_waits.flatMap((wait): HomeWait[] => {
     const repo = byRepo.get(wait.repository_id);
     if (!repo) return [];
+    const card = format.question(wait);
     const base = {
-      id: wait.id, title: format.waitTitle(wait), context: format.waitContext(wait, repo.name), freshness: repo.freshness,
+      // Two parents of one repository can report the same item.
+      id: `${wait.repository_id}-${wait.parent ?? 0}-${wait.id}`, repository: repo.id,
+      title: card?.question ?? format.waitTitle(wait), context: format.waitContext(wait, repo.name), freshness: repo.freshness,
     };
-    if (wait.target_kind === "question" && wait.category === "ordinary") {
-      return [{ ...base, kind: "question", choices: [], answer: null }];
+    if (wait.target_kind === "question" && wait.category === "ordinary" && (card?.answerable_by_card ?? true)) {
+      const answer = card?.choices.find(choice => choice.id === card.selected_choice_id)?.label ?? null;
+      return [{ ...base, kind: "question", question_id: card?.question_id ?? null, choices: card?.choices ?? [], answer }];
     }
     return [{ ...base, kind: "authorization", words: format.paneWords(wait) }];
   });
@@ -185,6 +210,7 @@ export function homeViewFromBbs(
   const next = scoped && home.next_check_at !== null ? format.time(home.next_check_at) : null;
   return {
     updated: null,
+    gap: null,
     waiting,
     running: null,
     stats: [
@@ -192,13 +218,11 @@ export function homeViewFromBbs(
       { id: "seats", value: seats, detail: null },
     ],
     waits,
-    nextCheck: next === null ? null : { at: next, cadence: null, plan: null },
-    merges: home.recent_merges.flatMap(row => {
-      const repo = byRepo.get(row.repository_id);
-      return repo
-        ? [{ id: `${row.repository_id}:${row.pr}`, pr: row.pr, title: null, repository: repo.name, at: format.time(row.merged_at) }]
-        : [];
-    }),
+    nextCheck: next === null ? null : { at: next, past: format.past(home.next_check_at), cadence: null, plan: null },
+    merges: [],
     repositories,
+    unreported: registry
+      .filter(repo => !cards.some(card => card.operator_repository_id === repo.repository_id))
+      .map(repo => ({ id: repo.repository_id, name: registeredLabel(registry, repo.repository_id) })),
   };
 }

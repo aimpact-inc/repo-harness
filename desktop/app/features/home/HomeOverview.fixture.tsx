@@ -14,7 +14,7 @@ const shown = signal<HomeView>(HOME_VIEW_SAMPLE);
 const emptyQueue = (card: BbsCardV1): HomeView => homeViewFromBbs(
   { ...HOME_BOARD, repositories: [card], owner_waits: [], recent_merges: [], next_check_at: null },
   [{ repository_id: card.operator_repository_id, display_name: "sample", access_mode: "read_write" }],
-  { time: iso => iso, waitTitle: wait => wait.id, waitContext: (_wait, repository) => repository, paneWords: () => "" },
+  { question: () => null, time: iso => iso, past: () => false, waitTitle: wait => wait.id, waitContext: (_wait, repository) => repository, paneWords: () => "" },
 );
 
 mount(() => (
@@ -34,12 +34,14 @@ mount(() => (
       </View>
       <HomeOverview
         view={shown()}
-        onAnswer={(wait, choice) => {
-          last.set(`${accept() ? "answer" : "refused"}:${wait}:${choice}`);
-          return accept();
+        onAnswer={async (wait, choice) => {
+          last.set(`${accept() ? "answer" : "refused"}:${wait.id}:${choice}`);
+          const label = wait.kind === "question" ? wait.choices.find(row => row.id === choice)?.label : undefined;
+          return accept() && label ? { state: "answered", choice: label } : { state: "open", reason: "No answer yet" };
         }}
-        onOpenPane={(wait) => last.set(`pane:${wait}`)}
-        onOpenWait={(wait) => last.set(`open:${wait}`)}
+        onOpenPane={async (wait) => { last.set(`pane:${wait.id}`); return null; }}
+        onOpenWait={(wait) => last.set(`open:${wait.id}`)}
+        onOpenSeats={() => last.set("seats")}
         onOpenRepository={(id) => last.set(`repo:${id}`)}
         onOpenChat={() => last.set("chat")}
       />

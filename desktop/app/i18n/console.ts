@@ -83,7 +83,7 @@ export const en = {
 
 export const zh: Readonly<Record<keyof typeof en, string>> = {
   'console.home.scope': '全部仓库',
-  'console.home.updated': '{time}更新',
+  'console.home.updated': '{time} 更新',
   'console.home.summary': '{waits} 件事等你，{running} 个 worker 在跑',
   'console.home.summaryWaitsOnly': '{waits} 件事等你',
   'console.home.summaryUnknown': '有仓库还没报上来',

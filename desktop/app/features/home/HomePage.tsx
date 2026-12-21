@@ -1,619 +1,126 @@
-import { computed, effect, Scroll, signal, Text, View } from "nsh";
-import {
-  DEV_ACTIVITY_COLUMNS,
-  type DevActivityItem,
-  type DevActivitySnapshotV2,
-} from "@rh/core/dev-activity/types";
-import type { SetupSnapshotV2 } from "@rh/core/setup/types";
+import { cleanup, computed, effect, Scroll, signal } from "nsh";
+import type { QuestionCardV1 } from "@rh/core/board/attention-inbox/ask-question";
+import type { DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
+import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
+import { fetchBbsHome } from "../../api/client";
 import { boardRoomLocation, type WorkspaceLocation } from "../../api/location";
-import {
-  ageWords,
-  attentionItem,
-  failedSources,
-  registeredLabel,
-  repositoryLabel,
-} from "../../api/reads";
-import { t, type OperatorMessageKey } from "../../i18n";
-import {
-  Alert,
-  AlertDescription,
-  AlertTitle,
-  Badge,
-  Button,
-  Card,
-  CardHeader,
-  CardTitle,
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-  Icon,
-  Separator,
-  Spinner,
-} from "../../ui";
-import { CommandLine } from "../../components/CommandLine";
-import { ExternalLink } from "../../components/ExternalLink";
-import { StatusMark, type StatusTone } from "../../components/StatusMark";
-import {
-  ARCHITECTURE_MAP_PENDING_RETRY_MS,
-  fetchArchitectureMap,
-  type ArchitectureMapRead,
-  type ArchitectureMapReader,
-} from "../architecture/architecture-api";
-import { archctxCode, modulesLayerView } from "../architecture/architecture-map-layers";
-import { readySetup } from "../setup/SetupSections";
-import { HomeBoard, type HomeBoardSource } from "./HomeBoard";
+import { registeredLabel } from "../../api/reads";
+import { t } from "../../i18n";
+import { closeConversation, focusOrchestrator, readConversation } from "../conversation/conversation-api";
+import { answerQuestion, fetchQuestions } from "../questions/questions-api";
+import { HomeOverview, type HomeAnswer } from "./HomeOverview";
+import { liveHomeView, type HomeRead } from "./home-live";
+import type { HomeWait } from "./home-view";
 
-const WAITING_PREVIEW = 5;
-const CONTINUE_PREVIEW = 4;
-/** The stages in which an item can stop; shipped work is done. */
-const MOVING_COLUMNS: ReadonlySet<DevActivityItem["column"]> = new Set([
-  "building",
-  "verifying",
-  "ready_to_merge",
-]);
+/** The page can stay open all day, and a new wait must reach it without a press. */
+const HOME_POLL_MS = 30_000;
 
-function startOfToday(now: number): number {
-  const day = new Date(now);
-  day.setHours(0, 0, 0, 0);
-  return day.getTime();
-}
-
-function parseTime(value: string | null | undefined): number {
-  const parsed = value ? Date.parse(value) : Number.NaN;
-  return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
-}
-
-function itemWhere(
-  snapshot: DevActivitySnapshotV2,
-  item: DevActivityItem | null,
-  repositoryId: string,
-): string {
-  const subject = item?.pull_request ? `PR #${item.pull_request.number}` : item?.branch;
-  return [repositoryLabel(snapshot.repositories, repositoryId), subject].filter(Boolean).join(" · ");
-}
-
-/** One summary line: what the page behind it shows now. */
-export interface SummaryLine {
-  readonly tone: StatusTone;
-  readonly value: string;
-  readonly detail: string | null;
-}
-
-function SummaryRow(props: {
-  readonly id: string;
-  readonly line: SummaryLine;
-  readonly page: OperatorMessageKey;
-  readonly onOpen: () => void;
-}) {
-  return (
-    <View testID={`home-summary-${props.id}`}>
-      <View class="py-2.5 flex-row flex-wrap items-center justify-between gap-3">
-        <View class="flex-row items-start gap-2.5 flex-1 min-w-60">
-          <View class="pt-0.5">
-            <StatusMark tone={props.line.tone} />
-          </View>
-          <View class="flex-1 min-w-0 gap-0.5">
-            <Text class="text-sm font-medium text-strong">{props.line.value}</Text>
-            <If when={props.line.detail}>
-              {(detail) => <Text class="text-xs text-muted-foreground">{detail()}</Text>}
-            </If>
-          </View>
-        </View>
-        <Button testID={`home-summary-${props.id}-open`} size="sm" variant="ghost" onPress={props.onOpen}>
-          {t(props.page)}
-        </Button>
-      </View>
-      <Separator />
-    </View>
-  );
-}
-
-/** The environment line: the setup checks that need repair, from the setup snapshot of the Environment page. */
-function environmentLine(
-  snapshot: SetupSnapshotV2 | null,
-  loading: boolean,
-  failedReason: string | null,
-  now: number,
-): SummaryLine {
-  const ready = readySetup(snapshot);
-  if (ready === null) {
-    if (failedReason === null || loading) {
-      return { tone: "muted", value: t("setup.pending.title"), detail: null };
-    }
-    const reason = t("home.summary.reason", {
-      reason: t(`setup.reason.${failedReason}` as OperatorMessageKey),
-    });
-    const collected = snapshot?.collected_at ?? null;
-    return {
-      tone: "warning",
-      value: t("setup.failed.title"),
-      detail: collected ? `${reason} · ${t("setup.stale.title", { age: ageWords(collected, now) })}` : reason,
-    };
-  }
-  const count = ready.checks.length;
-  return {
-    tone: ready.checks.some((check) => check.status === "fail")
-      ? "destructive"
-      : count > 0
-        ? "warning"
-        : "success",
-    value:
-      count === 0
-        ? t("setup.agents.clear")
-        : count === 1
-          ? t("setup.agents.attentionOne")
-          : t("setup.agents.attention", { count }),
-    detail:
-      ready.status !== "stale"
-        ? null
-        : ready.collected_at
-          ? t("setup.stale.title", { age: ageWords(ready.collected_at, now) })
-          : t("setup.stale.titleUnknown"),
-  };
-}
-
-/** The architecture line: what today's commits changed in the current repository, from the map's changes layer. */
-function architectureLine(
-  repositoryId: string | null,
-  read: ArchitectureMapRead | null,
-  where: string | null,
-  now: number,
-): SummaryLine {
-  if (repositoryId === null) return { tone: "muted", value: t("repository.select"), detail: null };
-  if (read === null) return { tone: "muted", value: t("home.summary.reading"), detail: where };
-  if (read.state !== "ok") {
-    return {
-      tone: read.reason === "architecture_map_pending" ? "muted" : "warning",
-      value: t(
-        `architecture.map.unavailable.${read.reason}` as OperatorMessageKey,
-        read.reason === "archctx_error" ? { code: archctxCode(read) } : undefined,
-      ),
-      detail: where,
-    };
-  }
-  const { map } = read;
-  const detail = [where, ageWords(map.collected_at, now)].filter(Boolean).join(" · ");
-  const changes = map.layers.changes;
-  if (changes.state !== "ok") {
-    return {
-      tone: "warning",
-      value:
-        changes.reason === "archctx_error"
-          ? t("architecture.layer.changes.archctx_error", { code: archctxCode(changes) })
-          : t(`architecture.layer.changes.${changes.reason}` as OperatorMessageKey),
-      detail,
-    };
-  }
-  const commits = changes.commits.length;
-  const modules = [...modulesLayerView(map, "changes").marks.values()].filter(
-    (mark) => mark.tone === "change",
-  ).length;
-  return {
-    tone: commits > 0 ? "info" : "success",
-    value:
-      commits === 0
-        ? t("home.summary.architecture.none")
-        : t("home.summary.architecture.changed", { commits, modules }),
-    detail,
-  };
-}
-
-/**
- * The progress line: the item that has stayed longest in its stage (of the
- * items with a stage time). An item with no stage time, such as a branch with
- * no PR yet, is still work in progress: with no timed item, the line names the
- * first such item without an age. The Today card counts the failed checks.
- */
-export function progressLine(snapshot: DevActivitySnapshotV2, now: number): SummaryLine {
-  if (snapshot.status === "unavailable") {
-    return { tone: "warning", value: t("board.unavailable.title"), detail: t("board.unavailable.body") };
-  }
-  const visible = snapshot.items.filter((item) => item.hidden === null);
-  const moving = visible.filter((item) => MOVING_COLUMNS.has(item.column));
-  const stuck = moving
-    .filter(
-      (item): item is DevActivityItem & { readonly column_since: string } => item.column_since !== null,
-    )
-    .sort((a, b) => parseTime(a.column_since) - parseTime(b.column_since) || (a.id < b.id ? -1 : 1))[0];
-  if (stuck === undefined) {
-    const untimed = [...moving].sort((a, b) => (a.id < b.id ? -1 : 1))[0];
-    if (untimed === undefined) {
-      return { tone: "success", value: t("home.summary.progress.clear"), detail: null };
-    }
-    return {
-      tone: "info",
-      value: untimed.title,
-      detail: [t(`column.${untimed.column}`), itemWhere(snapshot, untimed, untimed.repository_id)]
-        .filter(Boolean)
-        .join(" · "),
-    };
-  }
-  return {
-    tone: "info",
-    value: stuck.title,
-    detail: [
-      t("home.summary.progress.stuck", {
-        column: t(`column.${stuck.column}`),
-        age: ageWords(stuck.column_since, now),
-      }),
-      itemWhere(snapshot, stuck, stuck.repository_id),
-    ]
-      .filter(Boolean)
-      .join(" · "),
-  };
-}
-
-/** The number of visible items in each stage, in stage order. */
-export function stageCounts(
-  snapshot: DevActivitySnapshotV2,
-): readonly { readonly column: DevActivityItem["column"]; readonly count: number }[] {
-  return DEV_ACTIVITY_COLUMNS.map((column) => ({
-    column,
-    count: snapshot.items.filter((item) => item.hidden === null && item.column === column).length,
-  }));
-}
-
-/**
- * The Today card figures from the Dev Activity snapshot: the PRs merged since local midnight and the open PRs whose
- * checks failed. Null when every repository with a GitHub remote has a failed GitHub source, because then both
- * figures are unknown.
- */
-export function todayCounts(
-  snapshot: DevActivitySnapshotV2,
-  now: number,
-): { readonly merged: number; readonly failed: number } | null {
-  const github = snapshot.repositories.filter((r) => r.github !== null);
-  const failedGithub = github.filter((r) => failedSources(r).some((s) => s.kind === "github"));
-  if (github.length > 0 && failedGithub.length === github.length) return null;
-  const since = startOfToday(now);
-  return {
-    merged: snapshot.items.filter(
-      (item) => item.pull_request?.state === "merged" && parseTime(item.pull_request.merged_at) >= since,
-    ).length,
-    failed: snapshot.items.filter(
-      (item) =>
-        item.hidden === null && item.pull_request?.state === "open" && item.pull_request.ci === "failure",
-    ).length,
-  };
-}
-
-/** One figure of the Today card: its name, its value, a hairline under it. */
-function TodayRow(props: { readonly id: string; readonly label: string; readonly value: string }) {
-  return (
-    <View testID={`home-today-${props.id}`}>
-      <View class="flex-row items-baseline justify-between gap-4 py-2">
-        <Text class="text-sm text-muted-foreground">{props.label}</Text>
-        <Text class="shrink text-sm text-strong">{props.value}</Text>
-      </View>
-      <Separator />
-    </View>
-  );
-}
-
-export interface HomePageProps extends HomeBoardSource {
+export interface HomePageProps {
+  readonly origin: string | null;
+  readonly refreshTick: number;
+  /** The store retains its old list on read failure. Only a verified list may join the board read. */
+  readonly repositories: readonly OperatorRepositoryV1[] | null;
   readonly devActivity: DevActivitySnapshotV2 | null;
-  readonly devActivityError: string | null;
-  readonly setup: SetupSnapshotV2 | null;
-  readonly setupLoading: boolean;
-  readonly setupFailedReason: string | null;
-  /** The repository of the title bar's switch; the architecture line reads its map. */
-  readonly repositoryId: string | null;
   readonly onNavigate: (next: WorkspaceLocation) => void;
-  readonly readArchitectureMap?: ArchitectureMapReader;
+  readonly onOpenChat: () => void;
+  readonly readBbsHome?: typeof fetchBbsHome;
+}
+
+interface Answer {
+  readonly scope: object;
+  readonly read: HomeRead;
+  readonly questions: ReadonlyMap<string, readonly QuestionCardV1[]>;
+}
+
+/** Opens the orchestrator's Herdr pane. The focus call needs a binding, and only a conversation read gives one. */
+async function openOrchestrator(repositoryId: string, repository: string): Promise<string | null> {
+  const read = await readConversation(repositoryId, "open");
+  try {
+    if (read.state !== "ok") return t("home.open.failed", { repository });
+    const { orchestrator } = read.conversation;
+    if (orchestrator === null) return t("home.open.none", { repository });
+    const result = await focusOrchestrator({ repository_id: repositoryId, binding: orchestrator.binding });
+    if (result.state === "done") return null;
+    return result.state === "refused" ? t("home.open.failed", { repository }) : t("home.open.unknown");
+  } finally {
+    void closeConversation(repositoryId);
+  }
+}
+
+async function answerWait(wait: HomeWait, choiceId: string): Promise<HomeAnswer> {
+  if (wait.kind !== "question" || wait.question_id === null) return { state: "open", reason: t("home.answer.refused") };
+  const answer = await answerQuestion(wait.repository, wait.question_id, choiceId);
+  if (answer.state !== "ok") {
+    return { state: "open", reason: t(answer.state === "refused" ? "home.answer.refused" : "home.answer.unknown") };
+  }
+  const { card } = answer.value;
+  const choice = card.choices.find(row => row.id === card.selected_choice_id)?.label;
+  return choice === undefined ? { state: "open", reason: t("home.answer.unknown") } : { state: "answered", choice };
 }
 
 export function HomePage(props: HomePageProps) {
-  const waitingExpanded = signal(false);
-  const continueExpanded = signal(false);
-  const mapRead = signal<ArchitectureMapRead | null>(null);
-  const readArchitectureMap = props.readArchitectureMap ?? fetchArchitectureMap;
-
-  effect(() => {
-    const o = props.origin;
-    const id = props.repositoryId;
-    const _tick = props.refreshTick;
-    mapRead.set(null);
-    if (!o || id === null) return;
-
-    const ctrl = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    // A pending map reads again, as the Architecture page does, until the server has collected it.
-    const loadOnce = () => {
-      void readArchitectureMap(o, id, ctrl.signal)
-        .then((read) => {
-          if (ctrl.signal.aborted) return;
-          mapRead.set(read);
-          if (read.state === "unavailable" && read.reason === "architecture_map_pending") {
-            timer = setTimeout(loadOnce, ARCHITECTURE_MAP_PENDING_RETRY_MS);
-          }
-        })
-        .catch(() => {});
-    };
-    loadOnce();
-    return () => {
-      ctrl.abort();
-      if (timer !== null) clearTimeout(timer);
-    };
+  const registered = computed(() => props.repositories?.map(repo => repo.repository_id).join() ?? "");
+  // A new scope is a new object, so an answer counts only for the scope that asked for it.
+  const scope = computed(() => {
+    const ids = registered();
+    return props.origin && ids ? { origin: props.origin, ids: ids.split(","), tick: props.refreshTick } : null;
+  });
+  const answer = signal<Answer | null>(null);
+  const current = computed(() => {
+    const value = answer();
+    return value !== null && value.scope === scope() ? value : null;
   });
 
-  const now = () => Date.now();
-  const registered = (id: string) => props.repositories?.some((repo) => repo.repository_id === id) === true;
-  const openProgress = (id: string) => {
-    if (registered(id)) props.onNavigate(boardRoomLocation(id));
-  };
-  const environment = computed(() =>
-    environmentLine(props.setup, props.setupLoading, props.setupFailedReason, now()),
-  );
-  const architecture = computed(() =>
-    architectureLine(
-      props.repositoryId,
-      mapRead(),
-      props.repositoryId !== null && props.repositories && registered(props.repositoryId)
-        ? registeredLabel(props.repositories, props.repositoryId)
-        : null,
-      now(),
-    ),
-  );
+  effect(() => {
+    const asked = scope();
+    if (asked === null) return;
+    const readHome = props.readBbsHome ?? fetchBbsHome;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const run = async () => {
+      const result = await readHome();
+      if (!live) return;
+      const read = result.state === "ok" ? { ...result, at: Date.now() } : result;
+      answer.update(last => ({ scope: asked, read, questions: last?.scope === asked ? last.questions : new Map() }));
+      timer = setTimeout(() => void run(), HOME_POLL_MS);
+      if (result.state !== "ok") return;
+      const waiting = new Set(result.home.owner_waits.filter(wait => wait.target_kind === "question").map(wait => wait.repository_id));
+      const cards = await Promise.all(result.home.repositories
+        .filter(card => waiting.has(card.repository_id) && asked.ids.includes(card.operator_repository_id))
+        .map(async card => [card.operator_repository_id, await fetchQuestions(asked.origin, card.operator_repository_id)] as const));
+      if (!live) return;
+      const questions = new Map(cards.flatMap(([id, reply]) => (reply.ok ? [[id, reply.data.questions] as const] : [])));
+      answer.set({ scope: asked, read, questions });
+    };
+    void run();
+    cleanup(() => {
+      live = false;
+      clearTimeout(timer);
+    });
+  });
+
+  const view = computed(() => liveHomeView({
+    online: Boolean(props.origin),
+    read: current()?.read ?? { state: "loading" },
+    registry: props.repositories,
+    registryRead: props.refreshTick > 0,
+    activity: props.devActivity,
+    questions: current()?.questions ?? new Map(),
+    now: Date.now(),
+  }));
+  const board = (id: string) => props.onNavigate(boardRoomLocation(id));
 
   return (
-    <Scroll testID="home-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
-      <HomeBoard
-        origin={props.origin}
-        refreshTick={props.refreshTick}
-        repositories={props.repositories}
-        readBbsHome={props.readBbsHome}
-        onOpen={openProgress}
+    <Scroll testID="home-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12">
+      <HomeOverview
+        view={view()}
+        onOpenChat={props.onOpenChat}
+        onOpenRepository={board}
+        onOpenSeats={() => props.onNavigate({ workspace: "board", module: null, item: null })}
+        onOpenWait={wait => board(wait.repository)}
+        onOpenPane={wait => openOrchestrator(wait.repository, registeredLabel(props.repositories ?? [], wait.repository))}
+        onAnswer={answerWait}
       />
-      <Card testID="home-summary" size="sm" class="gap-0">
-        <SummaryRow
-          id="environment"
-          line={environment()}
-          page="nav.environment"
-          onOpen={() => props.onNavigate({ workspace: "environment", module: null, item: null })}
-        />
-        <SummaryRow
-          id="architecture"
-          line={architecture()}
-          page="nav.architecture"
-          onOpen={() => props.onNavigate({ workspace: "architecture", module: null, item: null })}
-        />
-        <If when={props.devActivity}>
-          {(activity) => (
-            <SummaryRow
-              id="progress"
-              line={progressLine(activity(), now())}
-              page="nav.board"
-              onOpen={() => props.onNavigate({ workspace: "board", module: null, item: null })}
-            />
-          )}
-        </If>
-      </Card>
-      <Text role="header" class="text-lg font-semibold text-strong">{t("home.activity")}</Text>
-      <If
-        when={props.devActivity?.status === "unavailable" ? null : props.devActivity}
-        else={
-          <If
-            when={props.devActivityError || props.devActivity?.status === "unavailable"}
-            else={<Spinner label={t("board.loading.title")} />}
-          >
-            <If when={props.origin} else={
-              <View class="gap-4">
-                <Empty>
-                  <EmptyHeader>
-                    <EmptyMedia variant="icon">
-                      <Icon name="house" class="size-5 text-muted-foreground" />
-                    </EmptyMedia>
-                    <EmptyTitle>{t("board.unreachable.title")}</EmptyTitle>
-                    <EmptyDescription>{t("board.unreachable.body")}</EmptyDescription>
-                  </EmptyHeader>
-                </Empty>
-                <View class="w-full max-w-md self-center">
-                  <CommandLine command="rh operator serve" />
-                </View>
-              </View>
-            }>
-              <Alert variant="warning">
-                <AlertTitle>{t("board.unavailable.title")}</AlertTitle>
-                <AlertDescription>
-                  {t(props.devActivityError ? "home.activity.retry" : "board.unavailable.body")}
-                </AlertDescription>
-              </Alert>
-            </If>
-          </If>
-        }
-      >
-        {(ready) => {
-          const waiting = () => ready().attention;
-          const continuing = () => {
-            const subjects = new Set(waiting().map((r) => r.subject_id));
-            return ready()
-              .items.filter(
-                (item) =>
-                  item.hidden === null &&
-                  (item.column === "building" || item.column === "verifying") &&
-                  !subjects.has(item.id),
-              )
-              .sort(
-                (a, b) =>
-                  parseTime(b.pull_request?.updated_at) - parseTime(a.pull_request?.updated_at) ||
-                  (a.id < b.id ? -1 : 1),
-              );
-          };
-
-          const today = () => todayCounts(ready(), now());
-
-          return (
-            <View class="gap-5">
-              <If when={props.devActivityError}>
-                {(err) => (
-                  <Alert variant="warning">
-                    <AlertTitle>{t("board.refreshFailed.title")}</AlertTitle>
-                    <AlertDescription>{err()}</AlertDescription>
-                  </Alert>
-                )}
-              </If>
-
-              <Card size="sm" class="gap-3">
-                <CardHeader
-                  action={<Badge variant={waiting().length > 0 ? "default" : "secondary"}>{String(waiting().length)}</Badge>}
-                >
-                  <CardTitle>{t("attention.title")}</CardTitle>
-                </CardHeader>
-                <If
-                  when={waiting().length > 0}
-                  else={<Text class="text-sm text-muted-foreground">{t("home.activity.empty")}</Text>}
-                >
-                  <View class="gap-1">
-                    <Each
-                      of={waitingExpanded() ? waiting() : waiting().slice(0, WAITING_PREVIEW)}
-                      key={(row) => `${row.kind}:${row.subject_id}`}
-                    >
-                      {(row) => {
-                        const linked = () => attentionItem(ready(), row());
-                        return (
-                          <View class="py-2.5 flex-row flex-wrap items-center justify-between gap-3">
-                            <View class="flex-row items-start gap-2.5 flex-1 min-w-60">
-                              <View class="pt-0.5">
-                                <StatusMark tone="accent" />
-                              </View>
-                              <View class="flex-1 min-w-0 gap-0.5">
-                                <Text class="text-sm font-medium text-strong">
-                                  {row().summary}
-                                </Text>
-                                <Text class="text-xs text-muted-foreground">
-                                  {`${t(`attention.kind.${row().kind}`)} · ${itemWhere(
-                                    ready(),
-                                    linked(),
-                                    row().repository_id,
-                                  )}`}
-                                </Text>
-                              </View>
-                            </View>
-                            <View class="flex-row items-center gap-3 shrink-0">
-                              <Text class="font-mono text-xs text-muted-foreground">
-                                {ageWords(row().waiting_since, now())}
-                              </Text>
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                disabled={!registered(row().repository_id)}
-                                onPress={() => openProgress(row().repository_id)}
-                              >
-                                {t("nav.board")}
-                              </Button>
-                              <If when={row().url}>
-                                {(url) => <ExternalLink href={url()!} label={t("attention.openLink")} />}
-                              </If>
-                            </View>
-                          </View>
-                        );
-                      }}
-                    </Each>
-                  </View>
-                  <If when={waiting().length > WAITING_PREVIEW}>
-                    <Button size="sm" variant="ghost" class="self-start" onPress={() => waitingExpanded.set(!waitingExpanded())}>
-                      {waitingExpanded()
-                        ? t("attention.less")
-                        : t("attention.more", { count: waiting().length - WAITING_PREVIEW })}
-                    </Button>
-                  </If>
-                </If>
-              </Card>
-
-              <Card size="sm" class="gap-3">
-                <CardHeader action={<Badge variant="secondary">{String(continuing().length)}</Badge>}>
-                  <CardTitle>{t("home.continue")}</CardTitle>
-                </CardHeader>
-                <If
-                  when={continuing().length > 0}
-                  else={<Text class="text-sm text-muted-foreground">{t("board.empty.title")}</Text>}
-                >
-                  <View class="gap-1">
-                    <Each
-                      of={continueExpanded() ? continuing() : continuing().slice(0, CONTINUE_PREVIEW)}
-                      key={(item) => item.id}
-                    >
-                      {(item) => (
-                        <View class="py-2.5 flex-row items-center justify-between gap-3">
-                          <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
-                            <StatusMark tone="info" />
-                            <View class="flex-1 min-w-0">
-                              <Text class="text-sm font-medium text-strong">{item().title}</Text>
-                              <Text class="text-xs text-muted-foreground">
-                                {itemWhere(ready(), item(), item().repository_id)}
-                              </Text>
-                            </View>
-                          </View>
-                          <View class="flex-row items-center gap-2 shrink-0">
-                            <Badge variant="outline">{t(`column.${item().column}`)}</Badge>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              disabled={!registered(item().repository_id)}
-                              onPress={() => openProgress(item().repository_id)}
-                            >
-                              {t("nav.board")}
-                            </Button>
-                          </View>
-                        </View>
-                      )}
-                    </Each>
-                  </View>
-                  <If when={continuing().length > CONTINUE_PREVIEW}>
-                    <Button size="sm" variant="ghost" class="self-start" onPress={() => continueExpanded.set(!continueExpanded())}>
-                      {continueExpanded()
-                        ? t("attention.less")
-                        : t("attention.more", { count: continuing().length - CONTINUE_PREVIEW })}
-                    </Button>
-                  </If>
-                </If>
-              </Card>
-
-              <View testID="home-stages" class="gap-2">
-                <Text class="text-xs font-semibold text-muted-foreground">
-                  {t("board.columns")}
-                </Text>
-                <View class="flex-row flex-wrap gap-2.5">
-                  <Each of={stageCounts(ready())} key={(stage) => stage.column}>
-                    {(stage) => (
-                      <Card testID={`home-stage-${stage().column}`} size="xs" class="flex-1 min-w-36 gap-1">
-                        <Text class="text-xs text-muted-foreground">{t(`column.${stage().column}`)}</Text>
-                        <Text class="font-mono text-xl font-semibold text-strong">{String(stage().count)}</Text>
-                      </Card>
-                    )}
-                  </Each>
-                </View>
-              </View>
-
-              <Card testID="home-today" size="sm" class="gap-2.5">
-                <CardHeader>
-                  <CardTitle>{t("home.today")}</CardTitle>
-                </CardHeader>
-                <TodayRow
-                  id="merged"
-                  label={t("home.today.merged")}
-                  value={
-                    today() === null
-                      ? t("home.today.unavailable")
-                      : t("home.today.mergedCount", { count: today()!.merged })
-                  }
-                />
-                <TodayRow
-                  id="failed"
-                  label={t("home.today.failed")}
-                  value={
-                    today() === null
-                      ? t("home.today.unavailable")
-                      : t("home.today.failedCount", { count: today()!.failed })
-                  }
-                />
-              </Card>
-            </View>
-          );
-        }}
-      </If>
     </Scroll>
   );
 }
