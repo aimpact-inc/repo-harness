@@ -6,10 +6,6 @@ export const en = {
   'repo.accessMode.read_write': 'read write',
 
 
-  'repositories.noRemote': 'no GitHub remote',
-  'repositories.remote.loading': 'Reading the remote',
-  'repositories.remote.unavailable': 'Remote unavailable',
-  'repositories.remote.notCollected': 'Remote not collected yet',
   'repositories.stale': 'Stale registrations: {count}',
   'repositories.staleBody': 'Their paths no longer exist. Preview what would be removed:',
   'repositories.staleApply': 'Applying removes those rows without a backup:',
@@ -39,10 +35,6 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'repo.accessMode.read_write': '读写',
 
 
-  'repositories.noRemote': '没有 GitHub remote',
-  'repositories.remote.loading': '正在读取 remote',
-  'repositories.remote.unavailable': 'remote 不可用',
-  'repositories.remote.notCollected': 'remote 尚未采集',
   'repositories.stale': '{count} 条失效登记',
   'repositories.staleBody': '这些路径已经不存在。先预览会删掉什么：',
   'repositories.staleApply': '执行后会直接删除这些行，不留备份：',

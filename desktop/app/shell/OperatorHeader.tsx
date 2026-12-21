@@ -1,15 +1,14 @@
-import { computed, signal, Text, View } from "nsh";
+import { computed, Text, View } from "nsh";
 import { TitleBar } from "nsh/base";
 import { titleBar } from "nsh/desktop";
 import type { Workspace } from "../api/location";
 import type { OperatorStore } from "../api/client";
+import { registeredLabel } from "../api/reads";
 import { t, type OperatorMessageKey } from "../i18n";
 import { LAYOUT } from "../theme/tokens";
 import { Button, Icon, Tooltip } from "../ui";
 import { railWidth, type RailCollapseController } from "./NavRail";
-import { NewProjectDialog } from "./NewProjectDialog";
-import { RepositorySwitcher } from "./RepositorySwitcher";
-import { RuntimeBadges } from "./RuntimeBadges";
+import { shownRepository } from "./repository";
 
 const WORKSPACE_TITLE_KEY: Readonly<Record<Workspace, OperatorMessageKey>> = {
   home: "nav.home",
@@ -33,9 +32,11 @@ const TOGGLE_CLUSTER_WIDTH = 44;
 
 export function OperatorHeader(props: OperatorHeaderProps) {
   const currentWorkspace = computed(() => props.store.location().workspace);
-  const attentionCount = computed(() => props.store.devActivity()?.attention.length ?? 0);
+  const repository = computed(() => {
+    const id = shownRepository(props.store);
+    return id === null ? null : registeredLabel(props.store.repositories(), id);
+  });
   const collapsed = computed(() => props.rail.collapsed(currentWorkspace()));
-  const newProjectOpen = signal(false);
   // `TitleBar` pads its left end by the window controls' width; the toggle cluster then reaches the rail's edge, so the
   // breadcrumb starts where the page does.
   const clusterWidth = () => Math.max(railWidth(collapsed()) - titleBar().left, TOGGLE_CLUSTER_WIDTH);
@@ -59,33 +60,22 @@ export function OperatorHeader(props: OperatorHeaderProps) {
         </Tooltip>
       </View>
       <View class={`flex-1 flex-row items-center gap-1 min-w-0 ${collapsed() ? "pl-0" : "pl-6"}`}>
-        <RepositorySwitcher
-          repositories={props.store.repositories()}
-          selectedRepoId={props.store.selectedRepoId()}
-          devActivity={props.store.devActivity()}
-          devActivityError={props.store.devActivityError()}
-          onSelect={(id) => props.store.selectRepo(id)}
-          onNewProject={() => newProjectOpen.set(true)}
-        />
-        <NewProjectDialog open={newProjectOpen()} onOpenChange={(open) => newProjectOpen.set(open)} />
-        <Icon name="chevron-right" class="size-3.5 text-muted-foreground" />
+        <If when={repository()}>
+          {(name) => (
+            <>
+              <Text testID="header-repository" class="min-w-0 line-clamp-1 text-sm text-muted-foreground">
+                {name()}
+              </Text>
+              <Icon name="chevron-right" class="size-3.5 text-muted-foreground" />
+            </>
+          )}
+        </If>
         <Text testID="header-workspace-title" class="shrink-0 text-sm font-medium text-foreground">
           {t(WORKSPACE_TITLE_KEY[currentWorkspace()])}
         </Text>
       </View>
 
       <View class="flex-row items-center gap-2 pr-4">
-        <RuntimeBadges origin={props.origin} refreshTick={props.store.refreshTick()} />
-        <If when={attentionCount() > 0}>
-          <Button
-            variant="ghost"
-            size="sm"
-            onPress={() => props.store.navigate({ workspace: "home", module: null, item: null })}
-          >
-            <Icon name="triangle-alert" class="text-warning-text" />
-            {t("board.office.total.needsYou", { count: attentionCount() })}
-          </Button>
-        </If>
         <Button
           testID="header-refresh"
           variant="outline"

@@ -108,12 +108,7 @@ async function openConsole(
     await app.press("id:header-refresh");
     await app.waitUntil(() => registry.reads > reads);
   };
-  const chooseRepository = async (id: string) => {
-    await app.press("id:header-repo-switcher");
-    await app.waitFor(`id:repo-option-${id}`);
-    await app.press(`id:repo-option-${id}`);
-    await app.waitFor(`id:repo-option-${id}`, { state: "gone" });
-  };
+  const chooseRepository = (id: string) => app.press(`id:rail-repository-${id}`);
   const openLink = (fragment: string) => app.openWithUrl(`repo-harness://console/#${fragment}`);
   await refreshRegistry();
   await app.waitUntil(() => !app.texts().includes(en("repository.select")));
@@ -438,7 +433,7 @@ describe("Repository conversation", () => {
     await clock.runFor(5_000);
     expect(calls).toEqual([]);
 
-    // The title bar switch on this page is the user's own choice of a conversation.
+    // The sidebar list on this page is the user's own choice of a conversation.
     await chooseRepository(SECOND);
     await app.waitFor("text:Plan the next wave.");
     expect(bodies("read")[0]).toEqual({ repository_id: SECOND, mode: "open" });
@@ -638,14 +633,17 @@ describe("Repository conversation", () => {
       { read: ({ repository_id }) => ok(page(repository_id!)), focus: () => ok({ status: "focused" }) },
       1_600,
     );
-    // The overview lists every repository, so only the title bar tells which one is selected.
-    expect(app.shows("id:header-repo-switcher >> text:repo-harness")).toBe(true);
+    // The sidebar lists every repository, so only the title bar tells which one a page shows.
+    const shown = () => app.texts().slice(0, 2);
+    await openLink("docs");
+    await app.waitUntil(() => shown()[1] === en("nav.docs"));
+    expect(shown()[0]).toBe("repo-harness");
     await openLink(`board/office/${SECOND}`);
     await app.waitFor("id:office-hit-orchestrator");
     await app.press("id:office-hit-orchestrator");
     await app.press("id:office-open-conversation");
     await app.waitFor("text:Plan the next wave.");
-    expect(app.shows("id:header-repo-switcher >> text:repo-harness-page")).toBe(true);
+    expect(shown()).toEqual(["repo-harness-page", en("nav.chat")]);
     expect(bodies("read")[0]).toEqual({ repository_id: SECOND, mode: "open" });
     await app.press("id:conversation-open-pane");
     await app.waitFor(`text:${en("conversation.pane.done")}`);
