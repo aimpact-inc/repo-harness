@@ -1,3 +1,4 @@
+import { Worker } from 'node:worker_threads';
 import { observedWorkerThread, type AttentionHostPortsV1 } from '../../../core/board/attention-inbox/attention-delivery';
 import { buildMergeOutcomeUnknownNotifyEvent } from '../../../core/board/attention-inbox/owner-inbox';
 import { isAutopilotEnabled } from '../../../core/board/autopilot';
@@ -20,6 +21,7 @@ import { withExecutionSlots } from '../../../effects/board/execution-slots';
 import type { SupervisorBoardOptions } from '../../../effects/board/mailbox-daemon';
 import type { StartedMailboxService } from '../../../effects/board/mailbox-service';
 import { readAutopilotStateIfGitRepo } from '../../../effects/board/seats-dispatch/autopilot-store';
+import { createCapacityReadyNotices, type ReadyWorkInput, type ReadyWorkV1 } from '../../../effects/board/seats-dispatch/capacity-ready';
 import type { SeatResetNotify } from '../../../effects/board/seats-dispatch/seat-reset';
 import { supervisorObservationCollector } from '../../../effects/board/supervisor';
 import { publishSeatReceiptAsync, readSeatReceipt } from '../../../effects/review/review-collect';
@@ -71,6 +73,16 @@ export function supervisorNoticeRoutes(
         : service.sendBoardNotice(repositoryId, terminal, text, { role: 'worker', thread_id });
     },
   } satisfies Pick<AttentionHostPortsV1, 'send'> & Pick<AttentionEnginePortsV1, 'sendToWorker'> & Record<'collect', unknown>;
+}
+
+/** The read waits on gh synchronously, so it runs in a thread with `env` as its whole process environment. */
+function readReadyWorkOffThread(input: ReadyWorkInput, env: NodeJS.ProcessEnv): Promise<ReadyWorkV1> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./ready-work-thread.ts', import.meta.url), { workerData: input, env });
+    worker.once('message', resolve);
+    worker.once('error', reject);
+    worker.once('exit', () => reject(new Error('the ready work thread ended without a result')));
+  });
 }
 
 /** Every effect of a window uses this checkout, this slot reader and the local mailbox writer. */
@@ -149,5 +161,10 @@ export function supervisorComposition(
     const resetNotify: SeatResetNotify | undefined = notify && (async (env, event) => (await notify(env, event)).status);
     return createSupervisorRestart({ ...input, notify: resetNotify });
   };
+  compose.createCapacity = ({ env, service }) => createCapacityReadyNotices({
+    host: withExecutionSlots(rawHost, service.readExecutionSlots),
+    service,
+    readReadyWork: input => readReadyWorkOffThread(input, env),
+  });
   return compose;
 }

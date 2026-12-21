@@ -18,7 +18,7 @@ import { sleepUntilHcEventOrDeadline } from '../src/effects/board/attention-inbo
 import { startSupervisor } from '../src/effects/board/mailbox-daemon';
 import { mailboxClientRequestAsync } from '../src/effects/board/mailbox-client';
 import { startMailboxService } from '../src/effects/board/mailbox-service';
-import { supervisorNoticeRoutes } from '../src/cli/commands/board/supervisor';
+import { supervisorComposition, supervisorNoticeRoutes } from '../src/cli/commands/board/supervisor';
 import { createBoardSupervisor, supervisorObservationCollector } from '../src/effects/board/supervisor';
 import { openBbsCache } from '../src/effects/board/bbs-cache';
 import { askQuestionStorePath } from '../src/effects/board/attention-inbox/ask-question';
@@ -6207,6 +6207,7 @@ test('Supervisor schedules active parents independently and refuses a board from
   const calls: string[] = [];
   const wakes = new Map<string, (item: HcStreamItem) => void>();
   const checks: number[] = [];
+  const capacityChecks: string[] = [];
   const stopping = Promise.withResolvers<void>();
   const supervisor = createBoardSupervisor(({ repositoryId, parent, review }) => {
     const key = `${repositoryId}/${parent}`;
@@ -6245,6 +6246,7 @@ test('Supervisor schedules active parents independently and refuses a board from
       },
       async close() { stopping.resolve(); },
     },
+    capacity: { async check(id, repoRoot) { capacityChecks.push(`${id} ${repoRoot}`); return null; } },
   });
   const first = new AbortController();
   const other = new AbortController();
@@ -6269,6 +6271,7 @@ test('Supervisor schedules active parents independently and refuses a board from
     expect([...wakes.keys()].sort()).toEqual(['10/2', '20/1']);
     expect(checks.length).toBeGreaterThan(0);
     expect(new Set(checks)).toEqual(new Set([10]));
+    expect(new Set(capacityChecks)).toEqual(new Set(['10 /repo-10']));
     const before = checks.length;
     supervisor.checkRestarts();
     expect(checks.slice(before)).toEqual([10]);
@@ -6388,6 +6391,59 @@ test('Supervisor notices keep their planned recipient: a role, the exact worker 
     expect(notices.send('t9', 'decision', 'advisor')).toEqual({ status: 'sent' });
     expect(hc.calls().filter(args => args[0] === 'send')).toEqual([['send', '--json', '--', 't9', 'decision']]);
     expect(await bodies(orchestrator)).toEqual(['finding']);
+  } finally {
+    await service.close();
+    process.umask(previousMask);
+  }
+});
+
+test('the Supervisor reads ready work in a thread and queues the capacity notice for the bound orchestrator', async () => {
+  const repository_id = '1186405141';
+  const root = tmpWorkspace('board-capacity'); roots.push(root);
+  const home = mkdtempSync('/tmp/rh-b1-'); roots.push(home);
+  const gh = join(root, 'gh');
+  writeFileSync(gh, `#!${process.execPath}
+const path = process.argv[5];
+const labels = ['tier:low', 'route:simple_fast'];
+const issue = { number: 3861, title: 'Standalone', html_url: 'https://github.com/o/r/issues/3861', state: 'open', body: null,
+  created_at: '2026-12-03T10:00:00Z', updated_at: '2026-12-03T10:00:00Z', repository_url: 'https://api.github.com/repos/o/r',
+  user: { login: 'owner' }, labels: labels.map(name => ({ name })), sub_issues_summary: { total: 0, completed: 0 },
+  issue_dependencies_summary: { total_blocked_by: 0 }, performed_via_github_app: null };
+const reply = path === 'repos/{owner}/{repo}' ? { id: ${repository_id}, full_name: 'o/r', default_branch: 'main' }
+  : path.startsWith('repos/o/r/issues?') ? [[issue]]
+  : path.endsWith('/collaborators/owner/permission') ? { permission: 'admin', user: { login: 'owner' } }
+  : path.includes('/events?') ? [labels.map(name => ({ event: 'labeled', label: { name }, actor: { login: 'owner' } }))]
+  : path.includes('/pulls?') || path.includes('/comments?') ? [] : undefined;
+if (reply === undefined) { console.error('unexpected ' + path); process.exit(1); }
+console.log(JSON.stringify(reply));
+`, { mode: 0o755 });
+  initGitRepo(root);
+  startAutopilot({ repo_root: root, source: AUTOPILOT_LOCAL_AUTHORITY });
+  const env = { HOME: home, REPO_HARNESS_HOME: home, PATH: '/bin:/usr/bin', REPO_HARNESS_GH_BIN: gh };
+  const seat = (address: string, name: string, status: string) =>
+    ({ address, state: 'live', status, turn: 1, labels: { seat: name } }) as BoardSeatTerminalReadV1;
+  let workers = ['t1', 't2'];
+  const seatTerminals: BoardHostPortsV1['seatTerminals'] = () =>
+    ({ status: 'observed', terminals: [seat('t3', 'orchestrator', 'idle'), ...workers.map(address => seat(address, 'worker', 'working'))] });
+  const previousMask = process.umask();
+  const service = await startMailboxService(env);
+  try {
+    const request = async (key: string, payload: Record<string, unknown>) => {
+      const response = await mailboxClientRequestAsync(env, key, payload);
+      if (!response.ok) throw new Error(response.error);
+      return response.result as Record<string, unknown>;
+    };
+    const { key } = await request(readFileSync(service.paths.supervisorKeyPath, 'utf8').trim(),
+      { op: 'register_assignment', repository_id, thread_id: 'orchestrator', role: 'orchestrator', hc_address: 't3' });
+    const capacity = supervisorComposition({ ...boardHostPorts({ env }), seatTerminals }, attentionHostPorts({ env })).createCapacity!({ env, service });
+    expect(await capacity.check(Number(repository_id), root)).toBeNull();
+    workers = ['t1'];
+    expect(await capacity.check(Number(repository_id), root)).toEqual({ status: 'sent' });
+    const { messages } = await request(key as string, { op: 'list_messages' }) as { messages: { body: string }[] };
+    expect(messages.map(message => message.body)).toEqual([expect.stringContaining('capacity-ready standalone repository=1186405141 workers=1/')]);
+    writeFileSync(gh, '#!/bin/sh\nexit 1\n');
+    workers = [];
+    await expect(capacity.check(Number(repository_id), root)).rejects.toThrow('gh api repos/{owner}/{repo} failed');
   } finally {
     await service.close();
     process.umask(previousMask);
