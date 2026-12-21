@@ -1,5 +1,5 @@
 import "../theme/fonts";
-import { mount, signal, View } from "nsh";
+import { mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { Button } from "../ui";
 import type { BoardAttentionV1 } from "@rh/core/board/attention";
@@ -608,6 +608,7 @@ function Batch3CTestRoot() {
   const docsPath = signal<string | null>("docs/README.md");
   const moduleId = signal<string | null>(null);
   const pendingModuleId = signal<string | null>(null);
+  const conversationOpened = signal(false);
 
   return (
     <View testID="batch3c-root" class="flex-1 bg-background p-4 gap-3">
@@ -757,9 +758,12 @@ function Batch3CTestRoot() {
           setupRows={[]}
           showSetup={false}
           onOpen={() => {}}
-          writeBoss={async () => ({ state: "sent" })}
+          onOpenConversation={() => conversationOpened.set(true)}
           initialQuestions={[]}
         />
+        <If when={conversationOpened()}>
+          <Text testID="office-conversation-opened">conversation</Text>
+        </If>
       </If>
 
       <If when={tab() === "arch"}>

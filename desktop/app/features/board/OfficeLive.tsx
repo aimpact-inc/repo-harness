@@ -4,7 +4,6 @@ import type { BoardV1 } from "@rh/core/board/board-contract";
 import type { BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
 import type { BbsHomeV1 } from "@rh/core/board/bbs";
 import type { QuestionCardV1 } from "@rh/core/board/attention-inbox/ask-question";
-import type { AdvisorBossCommand } from "@rh/core/board/seats-dispatch/advisor-boss-commands";
 import {
   boardHomeLocation,
   boardLocation,
@@ -13,10 +12,10 @@ import {
 } from "../../api/location";
 import { ageWords } from "../../api/reads";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { Alert, AlertDescription, AlertTitle, Button, Icon, Spinner } from "../../ui";
+import { Button, Icon, Spinner } from "../../ui";
 import { fetchQuestions, answerQuestion } from "../questions/questions-api";
 import { BOARD_CACHE_POLL_MS, type BoardRepositoryOption } from "./board-api";
-import { createBossCommands, type BossCommandWriter, type BossNotice } from "./office-boss";
+import { addToDraft } from "../conversation/conversation-state";
 import {
   officeBuildingView,
   officeNextCheck,
@@ -41,7 +40,12 @@ import {
   type OfficeSetupRow,
 } from "./OfficeSetupChecklist";
 
-const BOSS: Readonly<Record<string, AdvisorBossCommand>> = { stick: "rage", carrot: "carrot", sweep: "mine", pace: "valve" };
+const BOSS: Readonly<Record<string, OperatorMessageKey>> = {
+  stick: "console.office.boss.text.stick",
+  carrot: "console.office.boss.text.carrot",
+  sweep: "console.office.boss.text.sweep",
+  pace: "console.office.boss.text.pace",
+};
 
 function clock(iso: string): string {
   const at = new Date(iso);
@@ -136,23 +140,7 @@ export interface OfficeRoomLiveProps {
   readonly showSetup: boolean;
   readonly onOpen: (next: WorkspaceLocation) => void;
   readonly onOpenConversation?: () => void;
-  readonly writeBoss?: BossCommandWriter;
   readonly initialQuestions?: readonly QuestionCardV1[];
-}
-
-function bossNoticeText(notice: Exclude<BossNotice, { readonly state: "reload_required" }>, left: number): string {
-  if (notice.state !== "refused") return t(`board.office.boss.notice.${notice.state}` as OperatorMessageKey);
-  const { code, message, next_action: next } = notice.error;
-  if (code === "boss_cooldown") {
-    const seconds = Math.ceil(left / 1000);
-    return t("board.office.boss.notice.boss_cooldown", {
-      left: `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`,
-    });
-  }
-  if (code === "advisor_turn_running" || code === "advisor_turn_unknown" || code === "repository_read_only") {
-    return t(`board.office.boss.notice.${code}` as OperatorMessageKey);
-  }
-  return `${message} ${next}`.trim();
 }
 
 export function OfficeRoomLive(props: OfficeRoomLiveProps) {
@@ -185,7 +173,6 @@ export function OfficeRoomLive(props: OfficeRoomLiveProps) {
     return () => clearInterval(timer);
   });
 
-  const boss = createBossCommands(() => props.repositoryId, () => props.parent, props.writeBoss);
   const waits = computed(() => (props.bbs === null
     ? []
     : officeWaits(props.bbs, names(props.repositories)).filter(wait =>
@@ -229,42 +216,20 @@ export function OfficeRoomLive(props: OfficeRoomLiveProps) {
               reread.update(n => n + 1);
               return answer.state === "ok" && answer.value.card.selected_choice_id === choiceId;
             }}
+            // A boss command is an ordinary message to the orchestrator: it goes into the conversation draft,
+            // and nothing is sent until the owner presses Send there.
             onBoss={id => {
-              const command = BOSS[id];
-              if (command) boss.send(command);
+              const key = BOSS[id];
+              const open = props.onOpenConversation;
+              if (key === undefined || open === undefined || props.parent === null) return;
+              if (addToDraft(props.repositoryId, t(key, { parent: props.parent }))) open();
             }}
-            canBoss={id => {
-              const command = BOSS[id];
-              return command !== undefined && props.parent !== null && !boss.sending()
-                && (boss.cooldowns()[command] ?? 0) <= now();
-            }}
+            canBoss={id => BOSS[id] !== undefined && props.parent !== null && props.onOpenConversation !== undefined}
           />
         )}
       </If>
       <If when={props.reading && view() !== null}>
         <Spinner label={t("console.office.reading")} />
-      </If>
-      <If when={boss.notice()}>
-        {notice => (
-          <If
-            when={notice().state === "reload_required"}
-            else={
-              <Alert variant="warning" live>
-                <AlertTitle>
-                  {bossNoticeText(
-                    notice() as Exclude<BossNotice, { readonly state: "reload_required" }>,
-                    Math.max((boss.cooldowns()[notice().command] ?? 0) - now(), 0),
-                  )}
-                </AlertTitle>
-              </Alert>
-            }
-          >
-            <Alert variant="warning" live>
-              <AlertTitle>{t("write.reload.title")}</AlertTitle>
-              <AlertDescription>{t("write.reload.body")}</AlertDescription>
-            </Alert>
-          </If>
-        )}
       </If>
       <If when={props.showSetup}>
         <OfficeSetupChecklist rows={props.setupRows} />

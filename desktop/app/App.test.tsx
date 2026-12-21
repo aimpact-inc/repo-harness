@@ -1619,7 +1619,7 @@ describe("Batch 3C headless native views", () => {
     expect(isBaselineStale(COMMIT_B.slice(0, 8), COMMIT_B)).toBe(false);
   });
 
-  test("the live office draws the building and a room from the reads, and sends a boss command", async () => {
+  test("the live office draws the building and a room from the reads, and drafts a boss command", async () => {
     const app = await open("./test-entries/Batch3CEntry.tsx", { width: 1440, height: 900 });
     await app.press("id:switch-office-overview");
     expect(app.shows("id:board-office-overview")).toBe(true);
@@ -1636,12 +1636,10 @@ describe("Batch 3C headless native views", () => {
     await app.press("id:office-desk-t-w1");
     expect(app.texts().join("\n")).toContain("Porting native UI");
 
-    // A sent command cools down, so its button stops taking presses.
+    // A boss command goes into the conversation draft; the owner sends it there.
+    expect(app.shows("id:office-conversation-opened")).toBe(false);
     await app.press("id:office-boss-stick");
-    for (let i = 0; i < 40 && !app.accessibility("id:office-boss-stick")?.disabled; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-    expect(app.accessibility("id:office-boss-stick")?.disabled).toBe(true);
+    await app.waitFor("id:office-conversation-opened");
   });
 
   test("ArchitectureWorkspace navigates the map, its decision layer, history and the module drawer", async () => {

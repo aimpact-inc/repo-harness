@@ -78,7 +78,6 @@ import {
 } from "./board-api";
 import { OfficeOverviewLive, OfficeRoomLive } from "./OfficeLive";
 import { activeParent, officeLit, officeRoom, type OfficeRepositoryView } from "./office-model";
-import type { BossCommandWriter } from "./office-boss";
 import {
   OfficeSetupChecklist,
   officeSetupRows,
@@ -187,7 +186,6 @@ export interface BoardPageProps {
   readonly initialBbs?: BbsHomeV1 | null;
   readonly readBbsHome?: typeof fetchBbsHome;
   readonly initialQuestions?: readonly QuestionCardV1[];
-  readonly writeBoss?: BossCommandWriter;
 }
 
 export function BoardPage(props: BoardPageProps) {
@@ -514,7 +512,6 @@ export function BoardPage(props: BoardPageProps) {
                       showSetup={!officeLit(roomModel()) || officeToolingFails(setupRowsList())}
                       onOpen={props.onOpen}
                       onOpenConversation={openConversation()}
-                      writeBoss={props.writeBoss}
                       initialQuestions={props.initialQuestions}
                     />
                   }

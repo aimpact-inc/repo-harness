@@ -104,7 +104,6 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Room badges over the building | `Badge` `overPicture` (`warning` while the room waits on the user) | Identical |
 | Scene hit area hover, focus and pick | `Button` `overlay`: `motion.color` on the ring (hover: a `foreground` border in a `card` halo; `primary` selected); no fill, no press scale | `motion-reduce:transition-none` |
 | Boss command buttons, `Open conversation`, `All repositories` | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
-| Boss notices | `Alert` appears in place, no motion | Identical |
 | Seat meter | `Progress`: instant value change | Identical |
 
 ### Conversation motion inventory (`app/features/conversation/`: `ConversationPage`, `ConversationView`, `ConversationThread`)
