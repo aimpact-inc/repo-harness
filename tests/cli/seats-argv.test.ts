@@ -121,18 +121,18 @@ function run(env: Record<string, string>, args: string[], cwd?: string) {
 const argv = (home: string, ...args: string[]) => run({ HOME: home }, args);
 const clearQuotaCache = (home: string) => rmSync(join(home, ".repo-harness", "quota", "report.json"), { force: true });
 
-const launch = (home: string, seat: string) => {
-  const result = argv(home, seat, "--json");
-  const details = `exit status ${result.status}, signal ${result.signal ?? "none"}, spawn error ${result.error?.message ?? "none"}, stderr ${JSON.stringify(result.stderr)}`;
-  if (result.status !== 0 || result.signal !== null || result.error !== undefined) {
-    throw new Error(`seats argv ${seat} --json failed before JSON output: ${details}`);
-  }
+/** Parse the JSON of a child. Without it, the failure names the exit facts of the child, which a bare `JSON.parse` drops (#4347). */
+function childJson(child: Pick<ReturnType<typeof run>, "status" | "signal" | "stdout" | "stderr"> & { error?: Error }, stream: "stdout" | "stderr" = "stdout") {
+  const facts = () => `exit status ${child.status}, signal ${child.signal ?? "none"}, spawn error ${child.error?.message ?? "none"}, `
+    + `stdout bytes ${Buffer.byteLength(child.stdout ?? "", "utf8")}, stderr ${JSON.stringify(child.stderr)}`;
+  if (stream === "stdout" && child.status !== 0) throw new Error(`the child failed before its JSON output: ${facts()}`);
   try {
-    return JSON.parse(result.stdout);
+    return JSON.parse(child[stream]);
   } catch (error) {
-    throw new Error(`seats argv ${seat} --json gave no complete JSON (${(error as Error).message}): ${details}, stdout bytes ${Buffer.byteLength(result.stdout ?? "", "utf8")}`);
+    throw new Error(`the child gave no complete JSON on ${stream} (${(error as Error).message}): ${facts()}`);
   }
-};
+}
+const launch = (home: string, seat: string) => childJson(argv(home, seat, "--json"));
 /** The values of `flag`, up to the next flag; empty when `flag` is absent. */
 function values(args: string[], flag: string): string[] {
   const start = args.indexOf(flag);
@@ -1525,7 +1525,7 @@ describe("rh seats argv", () => {
       expect([refused.status, refused.stdout, JSON.parse(refused.stderr).error]).toEqual([1, "", "pi_shell_refused"]);
       expect(JSON.parse(refused.stderr).message).toContain("shellPath");
       writeFileSync(settings, JSON.stringify({ shellPath: join(home, "missing-shell") }));
-      expect(JSON.parse(argv(home, "worker-light", "--json").stderr).error).toBe("pi_shell_probe_failed");
+      expect(childJson(argv(home, "worker-light", "--json"), "stderr").error).toBe("pi_shell_probe_failed");
       // The project settings file overrides the global one for shellPath, as Pi merges them.
       mkdirSync(join(home, ".pi"), { recursive: true });
       writeFileSync(join(home, ".pi", "settings.json"), JSON.stringify({ shellPath: stubShell(home, "project-shell", GOOD_PROBE_OUTPUT) }));
@@ -1535,7 +1535,7 @@ describe("rh seats argv", () => {
       writeFileSync(slow, "#!/bin/sh\nexec sleep 30\n");
       chmodSync(slow, 0o755);
       writeFileSync(join(home, ".pi", "settings.json"), JSON.stringify({ shellPath: slow }));
-      expect(JSON.parse(run({ HOME: home }, ["worker-light", "--json"], home).stderr).error).toBe("pi_shell_probe_failed");
+      expect(childJson(run({ HOME: home }, ["worker-light", "--json"], home), "stderr").error).toBe("pi_shell_probe_failed");
       rmSync(join(home, ".pi", "settings.json"));
       // A Claude seat does not probe: the same refusing settings leave it unchanged.
       writeFileSync(settings, JSON.stringify({ shellPath: stubShell(home, "bad-shell", BAD_PROBE_OUTPUT) }));
@@ -1764,7 +1764,7 @@ describe("rh seats argv", () => {
   test("an exhausted gatekeeper account launches the fallback seat as the gatekeeper; gatekeeper-fallback is no launch target", () => {
     const fallback = { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: "pi" as const, model: "magpie/group/deepseek-v4.1-flash", effort: null };
     withHome({ ...DEFAULT_SEATS_CONFIG, "gatekeeper-fallback": fallback }, home => {
-      const gatekeeper = () => JSON.parse(argv(home, "gatekeeper", "--pr", "2253", "--json").stdout);
+      const gatekeeper = () => childJson(argv(home, "gatekeeper", "--pr", "2253", "--json"));
       writeFileSync(join(home, "codex-used"), "60");
       clearQuotaCache(home);
       expect(bare(gatekeeper().argv).slice(0, 6)).toEqual(["REPO_HARNESS_SEAT=gatekeeper", "codex", "-m", "gpt-6.3-astra", "-c", 'model_reasoning_effort="high"']);
@@ -2494,7 +2494,7 @@ process.stdout.write(${JSON.stringify(list)});
       clearQuotaCache(home);
       const exhausted = argv(home, 'worker', '--json');
       expect([exhausted.status, JSON.parse(exhausted.stderr).error]).toEqual([1, 'seat_quota_exhausted']);
-      expect(JSON.parse(argv(home, 'gatekeeper', '--pr', '2630', '--json').stderr).error).toBe('seat_quota_exhausted');
+      expect(childJson(argv(home, 'gatekeeper', '--pr', '2630', '--json'), "stderr").error).toBe('seat_quota_exhausted');
     });
     // #2630: the stored credit mode admits the seats it names while the account is exhausted and has credits.
     for (const mode of ['review', 'all'] as const) {
@@ -2503,10 +2503,10 @@ process.stdout.write(${JSON.stringify(list)});
         writeFileSync(join(home, 'codex-credits'), 'true');
         const worker = argv(home, 'worker', '--json');
         expect([mode, worker.status, worker.stderr ? JSON.parse(worker.stderr).error : null]).toEqual([mode, mode === 'all' ? 0 : 1, mode === 'all' ? null : 'seat_quota_exhausted']);
-        expect(bare(JSON.parse(argv(home, 'gatekeeper', '--pr', '2630', '--json').stdout).argv).slice(0, 4)).toEqual(['REPO_HARNESS_SEAT=gatekeeper', 'codex', '-m', seats.gatekeeper.model]);
+        expect(bare(childJson(argv(home, 'gatekeeper', '--pr', '2630', '--json')).argv).slice(0, 4)).toEqual(['REPO_HARNESS_SEAT=gatekeeper', 'codex', '-m', seats.gatekeeper.model]);
         writeFileSync(join(home, 'codex-credits'), 'false');
         clearQuotaCache(home);
-        expect(JSON.parse(argv(home, 'gatekeeper', '--pr', '2630', '--json').stderr).error).toBe('seat_quota_exhausted');
+        expect(childJson(argv(home, 'gatekeeper', '--pr', '2630', '--json'), "stderr").error).toBe('seat_quota_exhausted');
       });
     }
   });
@@ -2539,7 +2539,7 @@ process.stdout.write(${JSON.stringify(list)});
       // The exception lifts only the reservation refusal: a Codex seat has none, and a listed Pi provider stays refused.
       expect(error(run(registryEnv(home), ["worker", "--repository-id", "1", "--issue", "2769", "--owner-exception", url, "--json"], repo))).toEqual([1, "", "owner_exception_invalid"]);
       expect(error(run(registryEnv(home), ["worker-light", "--json"], repo))).toEqual([1, "", "seat_provider_unavailable"]);
-      const unknown = JSON.parse(run(registryEnv(home), ["worker-deep", "--json"], repo).stderr);
+      const unknown = childJson(run(registryEnv(home), ["worker-deep", "--json"], repo), "stderr");
       expect([unknown.error, unknown.message]).toEqual(["seat_provider_unavailable", expect.stringContaining("give the seat an explicit model or empty seats.routing.unavailable_pi_providers")]);
       expect(error(run(registryEnv(home), ["reviewer", "--pr", "2769", "--owner-exception", url, "--json"], repo))).toEqual([1, "", "repository_id_required"]);
       expect(error(run(registryEnv(home), ["reviewer", "--repository-id", "1", "--owner-exception", url, "--json"], home))).toEqual([1, "", "owner_exception_invalid"]);
@@ -2851,7 +2851,7 @@ process.stdout.write(${JSON.stringify(list)});
       const root = join(home, "alternate");
       mkdirSync(join(root, "agents"), { recursive: true });
       writeFileSync(join(root, "agents", "other.md"), "---\nname: alternate-auditor\ndescription: Demo\n---\nBody\n");
-      const advisor = JSON.parse(run({ HOME: home, CLAUDE_CONFIG_DIR: root }, ["advisor", "--json"]).stdout);
+      const advisor = childJson(run({ HOME: home, CLAUDE_CONFIG_DIR: root }, ["advisor", "--json"]));
       expect(denied(advisor.argv)).toContain("Agent(alternate-auditor)");
       expect(denied(advisor.argv)).not.toContain("Agent(nested-auditor)");
     });
@@ -2933,9 +2933,9 @@ process.stdout.write(${JSON.stringify(list)});
     withHome(DEFAULT_SEATS_CONFIG, (home) => {
       // With --repository-id the command also names the pane, so it runs in a registered checkout with a prefix.
       withRepository(home, "rh", (repo) => {
-        const worker = JSON.parse(run(registryEnv(home), ["worker", "--repository-id", "1186405141", "--issue", "1473", "--pr", "1521", "--parent", "1000", "--json"], repo).stdout);
+        const worker = childJson(run(registryEnv(home), ["worker", "--repository-id", "1186405141", "--issue", "1473", "--pr", "1521", "--parent", "1000", "--json"], repo));
         expect(worker.labels).toEqual(["repo-harness.seat=worker", "repo-harness.repository=1186405141", "repo-harness.issue=1473", "repo-harness.pr=1521", "repo-harness.parent=1000", "repo-harness.notify=on"]);
-        const unbound = JSON.parse(run(registryEnv(home), ["orchestrator", "--repository-id", "1186405141", "--json"], repo).stdout);
+        const unbound = childJson(run(registryEnv(home), ["orchestrator", "--repository-id", "1186405141", "--json"], repo));
         expect(unbound.labels).toEqual(["repo-harness.seat=orchestrator", "repo-harness.repository=1186405141"]);
       });
       const missing = argv(home, "worker", "--issue", "1473");
@@ -2949,7 +2949,7 @@ process.stdout.write(${JSON.stringify(list)});
     withHome(defaultSeatsConfig("magpie"), (home) => {
       withRepository(home, "rh", (repo) => {
         startLaunchedMailboxService(home);
-        const worker = JSON.parse(run(registryEnv(home), ["worker", "--repository-id", "1186405141", "--parent", "1000", "--issue", "1473", "--json"], repo).stdout);
+        const worker = childJson(run(registryEnv(home), ["worker", "--repository-id", "1186405141", "--parent", "1000", "--issue", "1473", "--json"], repo));
         // A fake hc and a fake agent on an explicit PATH: no real terminal is labelled or started.
         const bin = join(home, "bin"), log = join(home, "calls.log");
         mkdirSync(bin);
@@ -3020,7 +3020,7 @@ process.stdout.write(${JSON.stringify(list)});
       worker: { ...DEFAULT_SEATS_CONFIG.worker, runtime: "codex" as const, model: "gpt-6.1-terra" } };
     withHome(seats, (home) => {
       withRepository(home, "rh", (repo, worktree) => {
-        const named = (cwd: string, ...args: string[]) => JSON.parse(run(registryEnv(home), [...args, "--repository-id", "1186405141", "--json"], cwd).stdout);
+        const named = (cwd: string, ...args: string[]) => childJson(run(registryEnv(home), [...args, "--repository-id", "1186405141", "--json"], cwd));
         const orchestrator = named(repo, "orchestrator");
         expect([orchestrator.name, orchestrator.tab]).toEqual(["rh-orch", "orch"]);
         expect(stripSandboxEnv(agent(orchestrator)).slice(0, UNSET_SEAT_WRAPPED.length + 9)).toEqual([...UNSET_SEAT_WRAPPED, "CLAUDE_CODE_TASK_LIST_ID=repo-harness-orchestrator",
@@ -3052,10 +3052,10 @@ process.stdout.write(${JSON.stringify(list)});
         // Without --repository-id the argv has no pane name, while the base tab name still resolves (P2-unlabeled-tab-names).
         expect(launch(home, "orchestrator").argv).not.toContain("-n");
         expect([
-          JSON.parse(run(registryEnv(home), ["orchestrator", "--json"], repo).stdout),
-          JSON.parse(run(registryEnv(home), ["advisor", "--json"], repo).stdout),
-          JSON.parse(run(registryEnv(home), ["worker", "--json"], repo).stdout),
-          JSON.parse(run(registryEnv(home), ["gatekeeper", "--pr", "2478", "--json"], repo).stdout),
+          childJson(run(registryEnv(home), ["orchestrator", "--json"], repo)),
+          childJson(run(registryEnv(home), ["advisor", "--json"], repo)),
+          childJson(run(registryEnv(home), ["worker", "--json"], repo)),
+          childJson(run(registryEnv(home), ["gatekeeper", "--pr", "2478", "--json"], repo)),
         ].map(entry => [entry.name, entry.tab])).toEqual([
           [null, "orch"],
           [null, "orch"],
@@ -3327,7 +3327,7 @@ if (cmd === 'tab.new') {
           writeFileSync(log, "");
           const result = spawnSync(process.execPath, [CLI, "seats", ...args], { cwd: runCwd, encoding: "utf8",
             env: { ...base, ...registryEnv(home), BUN_INSTALL: join(home, ".bun"), PATH: `${bin}${delimiter}${piBin}${delimiter}${join(home, ".quota-bin")}${delimiter}${dirname(process.execPath)}${delimiter}/bin${delimiter}/usr/bin`, ...env } });
-          return { status: result.status, stdout: result.stdout, error: result.status === 0 ? null : JSON.parse(result.stderr).error, calls: readFileSync(log, "utf8").split("\n").filter(Boolean) };
+          return { status: result.status, signal: result.signal, stdout: result.stdout, stderr: result.stderr, error: result.status === 0 ? null : childJson(result, "stderr").error, calls: readFileSync(log, "utf8").split("\n").filter(Boolean) };
         };
         const launchArgs = [...labels, "--cwd", worktree, "--task", "Task: issue #1473"];
 
@@ -3344,7 +3344,7 @@ if (cmd === 'tab.new') {
         expect([opened.status, JSON.parse(opened.stdout).placement, JSON.parse(opened.stdout).space]).toEqual([0, { tab: "tb1", terminal: "t9" }, "sp-same"]);
         expect(opened.calls.map(line => line.split(" ").slice(0, 3).join(" "))).toEqual(["herdr-app ls", "herdr-app do tab.new", "hc get --json"]);
         expect(opened.calls[2]).toBe("hc get --json -- t9");
-        const argvLaunch = JSON.parse(seats({}, ["argv", ...labels, "--json"], worktree).stdout);
+        const argvLaunch = childJson(seats({}, ["argv", ...labels, "--json"], worktree));
         const tabPayload = JSON.parse(opened.calls[1]!.slice("herdr-app do tab.new ".length)) as {
           name: string; space: string; folder: string; argv: string[]; task: string; focus: boolean;
         };
@@ -3591,8 +3591,8 @@ if (cmd === 'tab.new') {
 
         // 1. Two workers for #2479 and #2461 under --parent 2457 open distinct tabs #2479 and #2461 (no duplicate #2457).
         // Start w1 in the primary checkout (repo) while its PR lives in worktree (P1 trigger setup).
-        const w1 = JSON.parse(runSeats(["launch", "worker", "--repository-id", "1", "--parent", "2457", "--issue", "2479", "--cwd", repo, "--task", "Task #2479"]).stdout);
-        const w2 = JSON.parse(runSeats(["launch", "worker", "--repository-id", "1", "--parent", "2457", "--issue", "2461", "--cwd", repo, "--task", "Task #2461"]).stdout);
+        const w1 = childJson(runSeats(["launch", "worker", "--repository-id", "1", "--parent", "2457", "--issue", "2479", "--cwd", repo, "--task", "Task #2479"]));
+        const w2 = childJson(runSeats(["launch", "worker", "--repository-id", "1", "--parent", "2457", "--issue", "2461", "--cwd", repo, "--task", "Task #2461"]));
         expect([w1.tab, w2.tab]).toEqual(["#2479", "#2461"]);
         // Record w1 as a live hc worker terminal with cwd = worktree so standalone seats launch discovers it by cwd/pr.
         const stateAfterWorkers = JSON.parse(readFileSync(stateFile, "utf8"));
@@ -3603,15 +3603,15 @@ if (cmd === 'tab.new') {
         writeFileSync(stateFile, JSON.stringify(stateAfterWorkers));
 
         // 2. Launching gatekeeper and reviewer for PR #2485 joins #2479 (tb1) via hc.run with --cwd worktree (--keep --no-parent).
-        const gk = JSON.parse(runSeats(["launch", "gatekeeper", "--repository-id", "1", "--pr", "2485", "--cwd", worktree, "--task", "Review PR#2485 gk"]).stdout);
-        const rv = JSON.parse(runSeats(["launch", "reviewer", "--repository-id", "1", "--pr", "2485", "--cwd", worktree, "--task", "Review PR#2485 rv"]).stdout);
+        const gk = childJson(runSeats(["launch", "gatekeeper", "--repository-id", "1", "--pr", "2485", "--cwd", worktree, "--task", "Review PR#2485 gk"]));
+        const rv = childJson(runSeats(["launch", "reviewer", "--repository-id", "1", "--pr", "2485", "--cwd", worktree, "--task", "Review PR#2485 rv"]));
         expect([gk.tab, rv.tab]).toEqual(["#2479", "#2479"]);
 
         // 3. Now #2479 has 3 panes (full): further review launches for PR #2485 open PR#2485, pack up to 3 panes, then open PR#2485 2.
-        const fb1 = JSON.parse(runSeats(["launch", "gatekeeper", "--repository-id", "1", "--pr", "2485", "--cwd", worktree, "--task", "Fallback 1"]).stdout);
-        const fb2 = JSON.parse(runSeats(["launch", "gatekeeper", "--repository-id", "1", "--pr", "2485", "--cwd", worktree, "--task", "Fallback 2"]).stdout);
-        const fb3 = JSON.parse(runSeats(["launch", "gatekeeper", "--repository-id", "1", "--pr", "2485", "--cwd", worktree, "--task", "Fallback 3"]).stdout);
-        const fb4 = JSON.parse(runSeats(["launch", "gatekeeper", "--repository-id", "1", "--pr", "2485", "--cwd", worktree, "--task", "Fallback 4"]).stdout);
+        const fb1 = childJson(runSeats(["launch", "gatekeeper", "--repository-id", "1", "--pr", "2485", "--cwd", worktree, "--task", "Fallback 1"]));
+        const fb2 = childJson(runSeats(["launch", "gatekeeper", "--repository-id", "1", "--pr", "2485", "--cwd", worktree, "--task", "Fallback 2"]));
+        const fb3 = childJson(runSeats(["launch", "gatekeeper", "--repository-id", "1", "--pr", "2485", "--cwd", worktree, "--task", "Fallback 3"]));
+        const fb4 = childJson(runSeats(["launch", "gatekeeper", "--repository-id", "1", "--pr", "2485", "--cwd", worktree, "--task", "Fallback 4"]));
         expect([fb1.tab, fb2.tab, fb3.tab, fb4.tab]).toEqual(["PR#2485", "PR#2485", "PR#2485", "PR#2485 2"]);
 
         // 4. Council packs 3 panes into 'council', then a subsequent council launch opens 'council 2'.
@@ -3669,7 +3669,7 @@ if (cmd === 'tab.new') {
         expect(JSON.parse(set.stdout)).toEqual(expect.objectContaining({ ok: true, registered: true, changed: true, panePrefix: "rhx" }));
         const registry = JSON.parse(readFileSync(join(home, ".repo-harness", "registered-repos.json"), "utf8"));
         expect([registry.authorizationRevision, registry.repos[0].accessMode, registry.repos[0].panePrefix]).toEqual([0, "read_only", "rhx"]);
-        expect(JSON.parse(run(registryEnv(home), ["orchestrator", "--repository-id", "1", "--json"], repo).stdout).name).toContain("rhx");
+        expect(childJson(run(registryEnv(home), ["orchestrator", "--repository-id", "1", "--json"], repo)).name).toContain("rhx");
       });
     });
   });
@@ -3724,10 +3724,10 @@ if (cmd === 'tab.new') {
     });
     // The refusal names the seat field, not its value (#3244).
     withHome({ ...DEFAULT_SEATS_CONFIG, advisor: { ...PI_ULTRA_ADVISOR, model: "Claude Opus" } }, (home) => {
-      expect(JSON.parse(argv(home, "worker", "--json").stderr)).toMatchObject({ error: "config_invalid", message: "The seats section of the repo-harness configuration is not valid at seats.advisor.model." });
+      expect(childJson(argv(home, "worker", "--json"), "stderr")).toMatchObject({ error: "config_invalid", message: "The seats section of the repo-harness configuration is not valid at seats.advisor.model." });
     });
     withHome({ ...DEFAULT_SEATS_CONFIG, advisor: { ...DEFAULT_SEATS_CONFIG.advisor, model: "Claude Opus" } }, (home) => {
-      expect(JSON.parse(argv(home, "worker", "--json").stderr)).toMatchObject({ error: "seat_model_invalid", message: "seat_model_invalid: seats.advisor.model" });
+      expect(childJson(argv(home, "worker", "--json"), "stderr")).toMatchObject({ error: "seat_model_invalid", message: "seat_model_invalid: seats.advisor.model" });
     });
   });
 });
@@ -5208,7 +5208,7 @@ describe("rh seats overrides (#3641)", () => {
       const retiredAcp = JSON.stringify({ seats: { ...PI_ULTRA_SEATS,
         worker: { ...PI_ULTRA_SEATS.worker, runtime: "pi", model: "antigravity-acp/gemini-4-argon" } } });
       writeFileSync(path, retiredAcp);
-      expect(JSON.parse(argv(home, "advisor", "--json").stderr)).toMatchObject({ error: "seats_config_migration_required",
+      expect(childJson(argv(home, "advisor", "--json"), "stderr")).toMatchObject({ error: "seats_config_migration_required",
         message: "The stored route at seats.worker.model needs a one-shot migration: antigravity-acp/gemini-4-argon uses the retired antigravity-acp Pi provider; Pi reaches Gemini only through google-ai-ultra. Run rh update." });
       expect(() => migrateSeatsConfiguration({ HOME: home })).toThrow("No google-ai-ultra model maps to seats.worker.model (antigravity-acp/gemini-4-argon)");
       expect(readFileSync(path, "utf8")).toBe(retiredAcp);
