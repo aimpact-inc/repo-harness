@@ -452,10 +452,12 @@ setInterval(() => {}, 1000);
     const { bin, log } = installFakeHc(home);
     const env = mailboxFixtureEnv(home);
     const cosigns = ['0a7b1f60-52c4-4d0e-9a51-6f2f5f0f9c01', '0a7b1f60-52c4-4d0e-9a51-6f2f5f0f9c02'];
+    const pids: string[] = [];
     const launch = (name: string, cosignRequestId?: string, extra: NodeJS.ProcessEnv = {}) => {
       const keyOut = join(home, `key-${name}.out`);
       const result = launchWrapper('gatekeeper', { repositoryId: '123', pr: '45', cosignRequestId }, wrapperEnv(home, bin, keyOut, extra), agentArgs());
       expect(result.status, result.stderr).toBe(0);
+      pids.push(String(result.pid));
       return readFileSync(keyOut, 'utf8');
     };
     // The review pane inherits a cosign id; the wrapper must keep it out of the review binding.
@@ -467,6 +469,8 @@ setInterval(() => {}, 1000);
     const labeled = readFileSync(log, 'utf8').trim().split('\n');
     expect(labeled.map(line => /repo-harness\.cosign=(\S+)/u.exec(line)?.[1])).toEqual([undefined, ...cosigns]);
     expect(labeled.join('\n')).not.toContain('repo-harness.parent=');
+    // The close of a review seat compares this pid with the foreground process of the terminal.
+    expect(labeled.map(line => /repo-harness\.agent-pid=(\S+)/u.exec(line)?.[1])).toEqual(pids);
   });
 
   test('a wake matches only the exact cosign or review pane', () => {

@@ -52,7 +52,7 @@ export interface ReviewCollectInput extends Omit<ReviewPublishInput, 'seat'> {
 /** What `collect` did with the review seat after the record published. It never turns a published record into a failure. */
 export type ReviewSeatCloseV1 =
   | { readonly outcome: 'closed' }
-  /** `watch_stopped`, `not_review_seat`, `other_pr`, `caller_terminal`, `seat_not_done`, `launch_unbound`, or the hc reason of a close that failed. */
+  /** `watch_stopped`, `not_review_seat`, `other_pr`, `caller_terminal`, `seat_not_done`, `launch_unbound`, `foreground_unbound`, or the hc reason of a read or close that failed. */
   | { readonly outcome: 'kept'; readonly reason: string };
 
 /** The model named by the seat session log for the collected review turn, and how it relates to the receipt's self-report. */
@@ -109,14 +109,23 @@ function packetFor(text: string, pr: number, seat: string): CollectPacket | null
  * Close a done review seat of this pull request after publication (#3190), using board closeout.
  * Launches for different heads can share a worktree and labels. The packet in the launch argv
  * must name this seat, this pull request and the head of the published receipt.
+ * The login shell stays when the reviewer exits, and a person can start another program in it. The labels and the
+ * launch argv then stay the same, so the foreground must also be the process that the launch recorded (#4440).
  */
-function closeReviewSeat(terminal: HcTerminal, seat: string, pr: number, head: string, closeTerminal: BoardHostPortsV1['closeTerminal']): ReviewSeatCloseV1 {
+function closeReviewSeat(address: string, seat: string, pr: number, head: string, closeTerminal: BoardHostPortsV1['closeTerminal']): ReviewSeatCloseV1 {
   if (!isReviewSeat(seat as SeatId)) return { outcome: 'kept', reason: 'not_review_seat' };
+  let terminal: HcTerminal;
+  // The publication took some seconds, so the terminal of the receipt read can be out of date.
+  try { terminal = hcGet(address); } catch (error) {
+    if (!(error instanceof HerdrCoreError)) throw error;
+    return { outcome: 'kept', reason: error.reason };
+  }
   if (terminal.labels[RH_LABEL.pr] !== String(pr)) return { outcome: 'kept', reason: 'other_pr' };
   if (terminal.address === process.env.HC_TERMINAL_ID) return { outcome: 'kept', reason: 'caller_terminal' };
   const status = hcStatusClass(terminal.status?.state ?? null);
   if (status !== 'done' && status !== 'idle') return { outcome: 'kept', reason: 'seat_not_done' };
   if (!terminal.argv?.some(text => packetFor(text, pr, seat)?.head_sha === head)) return { outcome: 'kept', reason: 'launch_unbound' };
+  if (terminal.foreground === null || String(terminal.foreground.pid) !== terminal.labels[RH_LABEL.agentPid]) return { outcome: 'kept', reason: 'foreground_unbound' };
   const closed = closeTerminal(terminal.address);
   return closed.status === 'closed' ? { outcome: 'closed' } : { outcome: 'kept', reason: closed.reason };
 }
@@ -395,7 +404,7 @@ function requirePacketHead(packet: ReviewPacketBinding, liveHead: string | undef
 function finishCollection(published: ReviewPublishResult, read: SeatReceipt, closeTerminal: BoardHostPortsV1['closeTerminal'], signal?: AbortSignal): ReviewCollectResult {
   const seat_close: ReviewSeatCloseV1 = signal?.aborted
     ? { outcome: 'kept', reason: 'watch_stopped' }
-    : closeReviewSeat(read.terminal, read.seat, published.pr, read.receipt.subject_sha, closeTerminal);
+    : closeReviewSeat(read.terminal.address, read.seat, published.pr, read.receipt.subject_sha, closeTerminal);
   return { ...published, seat_close, reviewer_model: read.reviewer_model };
 }
 
