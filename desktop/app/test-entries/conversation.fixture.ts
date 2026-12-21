@@ -243,7 +243,7 @@ const board = {
 const page = (name: string, title: string, created_at: string) => {
   const version: PageVersionV1 = {
     protocol: 1, kind: "repo-harness.page-version", name, version: 1, title, size_bytes: 120, sha256: "a".repeat(64),
-    path: `.repo-harness/artifacts/${name}/v0001.html`, created_at,
+    path: `${name}/v0001.html`, created_at,
   };
   return { name, versions: [version], card: artifactCardForPage(version) };
 };
