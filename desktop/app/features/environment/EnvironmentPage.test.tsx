@@ -1,4 +1,5 @@
 import { describe, expect, open, test, type App } from "nsh/test";
+import { decodeSetupSnapshot } from "@rh/core/setup/decode";
 import { translate } from "../../i18n";
 
 const CLAUDE = "status.adapter.claude";
@@ -83,5 +84,25 @@ describe("Environment page", () => {
     expect(app.texts()).not.toContain(translate("en", "environment.chat.tool.write"));
     await app.press("id:environment-chat-tools-22222222-2222-4222-8222-222222222222");
     expect(app.texts()).toContain(translate("en", "environment.chat.tool.write"));
+  });
+
+  test("one refresh of the open page reads the setup one time", async () => {
+    const reads: string[] = [];
+    const setup = decodeSetupSnapshot({
+      projection_version: "repo-harness.setup.v2", status: "unavailable", reason: "setup_check_failed", collected_at: null,
+      setup_status: null, summary: null, checks: [], hosts: [], skills: [], skill_roots: [], install_selection: null,
+      hooks: [], hook_usage: null, fleet: [],
+    });
+    const app = await open("../conversation/Conversation.fixture.tsx", {
+      platform: "macos", width: 1440, height: 900, clock: { time: Date.UTC(2026, 11, 21) },
+      network: { "*/api/v1/setup": (request) => { reads.push(request.url); return { body: setup }; } },
+    });
+    await app.press("id:nav-item-environment");
+    await app.waitUntil(() => said(app).includes(translate("en", "setup.reason.setup_check_failed")));
+    expect(reads.length).toBe(1);
+    await app.press("id:header-refresh");
+    await app.waitUntil(() => reads.length > 1);
+    await app.clock!.runFor(2_000);
+    expect(reads.length).toBe(2);
   });
 });
