@@ -14,7 +14,6 @@ import { inspectRepo } from "../scripts/inspect-project-state";
 import { planAdoption } from "../src/effects/adoption/plan";
 import { applyAdoptionPlan } from "../src/effects/fs-transaction";
 import { loadWorkflowContract } from "../scripts/workflow-contract";
-import { renderWorkflowContractMarker } from "../src/core/adoption/workflow-contract-asset";
 import { captureGitVirtualTreeSnapshot } from "../src/effects/evidence/verification-execution";
 import { hashManagedTree } from "../src/effects/managed-tree";
 
@@ -33,12 +32,6 @@ describe("workflow contract manifest", () => {
       evidenceKind: "cutover_closure",
     });
     expect(contract.helpers.scripts).toContain("cutover-closure.ts");
-  });
-
-  test("self-hosted opt-in marker matches the renderer and the protocol", () => {
-    const runtime = readFileSync(join(ROOT, ".ai/harness/workflow-contract.json"), "utf-8");
-    expect(runtime).toBe(renderWorkflowContractMarker());
-    expect(JSON.parse(runtime)).toEqual({ kind: "repo-harness.workflow-contract-marker", protocol: 1 });
   });
 
   test("each real delegated runner owns one boundary for its own brief protocol", () => {
@@ -82,16 +75,13 @@ describe("workflow contract manifest", () => {
     expect(contract.helpers.scripts).not.toContain("sync-brain-docs.sh");
     expect(contract.helpers.scripts).toContain("check-deploy-sql-order.sh");
     expect(contract.helpers.scripts).not.toContain("check-architecture-sync.sh");
-    expect(contract.helpers.scripts).toContain("install-agent-fleet.sh");
+    for (const helper of ["install-agent-fleet.sh", "check-agent-tooling.sh", "acceptance-receipt.ts", "verification-plan.ts", "summarize-failures.sh", "check-context-files.sh", "harness-trace-grade.sh"]) {
+      expect(contract.helpers.scripts).toContain(helper);
+    }
     expect(contract.externalTooling).not.toHaveProperty("waza");
     expect(contract.externalTooling).not.toHaveProperty("codexAutomationProfile");
     expect(contract.externalTooling?.diagramDesign?.skillName).toBe("mermaid");
     expect(contract.externalTooling?.diagramDesign?.vendoringPolicy).toBe("do-not-vendor");
-    expect(contract.documentation?.referenceConfigs?.source).toBe("user-level-runtime-docs");
-    expect(contract.documentation?.referenceConfigs?.repoStubDirectory).toBe("docs/reference-configs");
-    expect(contract.documentation?.referenceConfigs?.packageDirectory).toBe("assets/reference-configs");
-    expect(contract.documentation?.referenceConfigs?.resolverCommand).toBe("rh docs path <doc-id>");
-    expect(contract.documentation?.referenceConfigs?.stubMarker).toBe("<!-- repo-harness: reference-config-stub v1 -->");
     expect(contract.agenticDevelopment).not.toHaveProperty("routing");
     expect(contract.agenticDevelopment?.dueDiligence.levels).toEqual([
       "P1_GLOBAL_ARCHITECTURE",
@@ -99,76 +89,6 @@ describe("workflow contract manifest", () => {
       "P3_DESIGN_DECISION",
     ]);
     expect(contract.agenticDevelopment?.dueDiligence.explicitReportRequiredFor).toContain("complex_engineering_plan");
-    expect(Object.hasOwn(contract.documents, "currentStatus")).toBe(false);
-    expect(Object.hasOwn(contract.documents, "planDirectory")).toBe(false);
-    expect(contract.adoptionTemplates?.files?.spec.document).toBe("spec");
-    expect(contract.adoptionTemplates?.files?.spec.lines.join("\n")).toContain("{{repoName}}");
-    expect(contract.artifacts.requiredFiles).toContain(".ai/harness/workflow-contract.json");
-    expect(contract.artifacts.requiredFiles).not.toContain(".codex/hooks.json");
-    expect(contract.artifacts.requiredFiles).not.toContain(".ai/harness/brain-manifest.json");
-    expect(contract.artifacts.requiredFiles).toContain(".ai/context/capabilities.json");
-    expect(contract.artifacts.requiredFiles).toContain(".ai/context/capability-source-map.json");
-    expect(contract.artifacts.requiredFiles).not.toContain("scripts/capability-resolver.ts");
-    expect(contract.artifacts.requiredFiles).not.toContain("scripts/architecture-event.ts");
-    expect(contract.artifacts.requiredFiles).not.toContain("scripts/capability-config.ts");
-    expect(contract.artifacts.requiredFiles).not.toContain("scripts/contract-worktree.sh");
-    expect(contract.artifacts.requiredFiles).not.toContain("scripts/contract-run.ts");
-    expect(contract.artifacts.requiredFiles).not.toContain("scripts/ship-worktrees.sh");
-    expect(contract.artifacts.requiredFiles).not.toContain("scripts/heartbeat-triage.sh");
-    expect(contract.artifacts.requiredFiles).not.toContain("scripts/capture-plan.sh");
-    expect(contract.artifacts.requiredFiles).not.toContain("scripts/refresh-current-status.sh");
-    expect(contract.artifacts.requiredFiles).not.toContain("scripts/sync-brain-docs.sh");
-    expect(contract.artifacts.requiredFiles).not.toContain("tasks/current.md");
-    expect(contract.artifacts.runtimeFiles).not.toContain("tasks/current.md");
-    expect(contract.artifacts.runtimeFiles).not.toContain(".ai/harness/handoff/current.md");
-    expect(contract.artifacts.requiredFiles).not.toContain("docs/architecture/index.md");
-    expect(contract.artifacts.requiredFiles).not.toContain(".claude/templates/implementation-notes.template.md");
-    expect(contract.artifacts.requiredFiles).not.toContain(".claude/templates/review.template.md");
-    expect(contract.artifacts.requiredFiles).not.toContain("tasks/todos.md");
-    expect(contract.artifacts.requiredFiles).toContain("tasks/lessons.md");
-    expect(contract.artifacts.requiredFiles).not.toContain(".claude/templates/contract.template.md");
-    expect(Object.hasOwn(contract.documents, "deferredGoalLedger")).toBe(false);
-    expect(Object.hasOwn(contract.documents, "implementationNotesDirectory")).toBe(false);
-    expect(Object.hasOwn(contract.adoptionTemplates?.files ?? {}, "deferredGoalLedger")).toBe(false);
-    expect(contract.documents.lessonsLog).toBe("tasks/lessons.md");
-    expect(contract.artifacts.requiredFiles).not.toContain(".claude/settings.json");
-    expect(contract.artifacts.requiredFiles).not.toContain(".codex/hooks.json");
-    expect(contract.artifacts.requiredDirectories).not.toContain(".codex");
-    expect(contract.artifacts.requiredDirectories).not.toContain("tasks/notes");
-    expect(contract.artifacts.requiredDirectories).not.toContain("tasks/reviews");
-    expect(contract.artifacts.requiredDirectories).not.toContain("tasks/examples");
-    expect(contract.artifacts.requiredDirectories).not.toContain("tasks/contracts");
-    expect(contract.artifacts.requiredDirectories).not.toContain("tasks/workstreams");
-    expect(contract.artifacts.requiredDirectories).toContain("docs/prds");
-    expect(contract.artifacts.requiredDirectories).not.toContain("docs/architecture/domains");
-    expect(contract.artifacts.requiredDirectories).not.toContain("docs/architecture/snapshots");
-    expect(contract.artifacts.requiredDirectories).toContain("docs/architecture/modules");
-    expect(contract.artifacts.requiredDirectories).toContain(".ai/harness/worktrees");
-    expect(contract.artifacts.requiredDirectories).not.toContain(".ai/harness/triage");
-    expect(contract.artifacts.requiredDirectories).toContain(".ai/harness/planning");
-    expect(contract.artifacts.requiredDirectories).not.toContain(".ai/harness/scripts");
-    expect(contract.artifacts.requiredDirectories).not.toContain("scripts");
-    expect(contract.artifacts.requiredDirectories).toContain("deploy/scripts");
-    expect(contract.artifacts.requiredDirectories).toContain("deploy/submissions");
-    expect(contract.artifacts.requiredDirectories).toContain("deploy/sql");
-    expect(contract.artifacts.requiredFiles).toContain("deploy/README.md");
-    expect(contract.artifacts.requiredFiles).toContain("docs/reference-configs/agentic-development-flow.md");
-    expect(contract.artifacts.requiredFiles).toContain("docs/reference-configs/global-working-rules.md");
-    expect(contract.artifacts.requiredFiles).not.toContain("docs/reference-configs/heartbeat-triage.md");
-    expect(contract.artifacts.requiredFiles).not.toContain(".ai/harness/handoff/resume.md");
-    expect(contract.artifacts.requiredFiles).not.toContain(".ai/harness/context-budget/latest.json");
-    expect(contract.artifacts.runtimeFiles).not.toContain(".ai/harness/handoff/resume.md");
-    expect(contract.artifacts.runtimeFiles).not.toContain(".ai/harness/context-budget/latest.json");
-    expect(contract.artifacts.runtimeFiles).toContain(".ai/harness/capability-context/");
-    expect(contract.artifacts.runtimeFiles).toContain(".ai/harness/planning/");
-    expect(contract.artifacts.runtimeFiles).not.toContain(".ai/harness/checks/latest.json");
-    expect(contract.artifacts.runtimeFiles).not.toContain(".ai/harness/architecture/events.jsonl");
-    expect(contract.artifacts.runtimeFiles).not.toContain(".ai/harness/active-plan");
-    expect(contract.artifacts.runtimeFiles).toContain(".ai/harness/active-worktree");
-    expect(contract.artifacts.runtimeFiles).toContain(".ai/harness/worktrees/");
-    expect(contract.artifacts.runtimeFiles).not.toContain(".ai/harness/triage/.gitkeep");
-    expect(contract.artifacts.runtimeFiles).not.toContain(".ai/harness/triage/inbox.md");
-    expect(contract.artifacts.runtimeFiles).not.toContain(".ai/harness/workstreams/events.jsonl");
     expect(contract.migrations.upgrade?.strategyVersion).toBe(1);
     expect(contract.migrations.upgrade?.actionClasses).toContain("reconfigure");
     expect(contract.migrations.upgrade?.safety.removeOnlyOwnership).toBe("known_generated");
@@ -217,23 +137,14 @@ describe("workflow contract manifest", () => {
     }
   });
 
-  test("lessons ledger template lists the Lessons Retro record fields", () => {
-    const raw = JSON.parse(readFileSync(join(ROOT, "assets/workflow-contract.v1.json"), "utf-8")) as {
-      adoptionTemplates: { files: { lessonsLog: { lines: string[] } } };
-    };
+  test("the Lessons Retro record names the fields that maintenance-triage and the retro ladder read", () => {
     const sop = readFileSync(join(ROOT, "assets/reference-configs/agentic-development-flow.md"), "utf-8");
     const recordBlock = sop.slice(sop.indexOf("## Lessons Retro")).match(/```markdown\n([\s\S]*?)\n```/)?.[1] ?? "";
-    const fieldsOf = (lines: readonly string[]) => lines.flatMap((line) => line.match(/^- ([A-Z][A-Za-z ]*):/)?.[1] ?? []);
-    const recordFields = fieldsOf(recordBlock.split("\n"));
-
+    const recordFields = recordBlock.split("\n").flatMap((line) => line.match(/^- ([A-Z][A-Za-z ]*):/)?.[1] ?? []);
     // maintenance-triage reads Mistake pattern, Enforced by, Triggered by correction and Seen; the retro ladder needs Name.
     for (const field of ["Date", "Mistake pattern", "Prevention rule", "Triggered by correction", "Name", "Enforced by", "Seen"]) {
       expect(recordFields).toContain(field);
     }
-    expect(
-      fieldsOf(raw.adoptionTemplates.files.lessonsLog.lines),
-      "adoptionTemplates.files.lessonsLog in assets/workflow-contract.v1.json must list the record fields of assets/reference-configs/agentic-development-flow.md#lessons-retro in the same order; change both together",
-    ).toEqual(recordFields);
   });
 
   test("source root resolver accepts only the explicit source-checkout authority", () => {
@@ -380,32 +291,8 @@ describe("workflow contract manifest", () => {
   });
 
   test("runtime harness artifacts should be ignored local state, not tracked deliverables", () => {
-    const contract = loadWorkflowContract(join(ROOT, "assets/workflow-contract.v1.json"));
-    const runtimeFiles = contract.artifacts.runtimeFiles ?? [];
-    expect(runtimeFiles).not.toContain(".ai/harness/checks/latest.json");
-    expect(runtimeFiles).toContain(".ai/harness/evidence/");
-    expect(runtimeFiles).not.toContain(".ai/harness/active-plan");
-    expect(runtimeFiles).toContain(".ai/harness/active-worktree");
-    expect(runtimeFiles).toContain(".ai/harness/archive/");
-    expect(runtimeFiles).toContain(".ai/harness/planning/");
-    const placeholderBackedRuntime = new Set([
-      ".ai/harness/runs/.gitkeep",
-      ".ai/harness/security/.gitkeep",
-      ".ai/harness/worktrees/",
-      ".ai/harness/planning/",
-    ]);
-
-    for (const file of runtimeFiles.filter((name) => !placeholderBackedRuntime.has(name))) {
-      const tracked = spawnSync("git", ["ls-files", "--error-unmatch", file], {
-        cwd: ROOT,
-        encoding: "utf-8",
-      });
-      if (existsSync(join(ROOT, file))) {
-        expect(tracked.status).not.toBe(0);
-      } else {
-        expect(existsSync(join(ROOT, file))).toBe(false);
-      }
-    }
+    // No other harness file is tracked. The hooks of an earlier release still test workflow-contract.json.
+    expect(spawnSync("git", ["ls-files", ".ai"], { cwd: ROOT, encoding: "utf-8" }).stdout).toBe(".ai/harness/policy.json\n.ai/harness/workflow-contract.json\n");
 
     const gitignore = readFileSync(join(ROOT, ".gitignore"), "utf-8");
     expect(gitignore).not.toContain("tasks/.current.md.tmp.*");
@@ -436,29 +323,20 @@ describe("workflow contract manifest", () => {
 });
 
 describe("state inspection and legacy doc migration", () => {
-  test("inspector uses the package contract regardless of repo marker content", () => {
-    const repo = mkdtempSync(join(tmpdir(), "inspect-project-state-marker-"));
+  test("inspector plans a policy install only while the repository has none", () => {
+    const repo = mkdtempSync(join(tmpdir(), "inspect-project-state-policy-"));
     try {
       mkdirSync(join(repo, ".ai", "harness"), { recursive: true });
       mkdirSync(join(repo, "docs"), { recursive: true });
       writeFileSync(join(repo, "docs", "TODO.md"), "- [ ] legacy task\n");
-      const markerPath = join(repo, ".ai", "harness", "workflow-contract.json");
       const missing = inspectRepo(repo);
-      expect(missing.drift_signals).toContain("missing-runtime-contract-manifest");
+      expect(missing.drift_signals).toContain("missing-harness-policy");
       expect(missing.upgrade_plan.map((item) => item.id)).toContain("runtime-contract-refresh");
 
-      writeFileSync(markerPath, renderWorkflowContractMarker());
-      const expected = inspectRepo(repo);
-      expect(expected.drift_signals).not.toContain("missing-runtime-contract-manifest");
-      expect(expected.upgrade_plan.map((item) => item.id)).toContain("legacy-docs-todo");
-      for (const content of [
-        readFileSync(join(ROOT, "tests/fixtures/adoption/workflow-contract-v0.19.5.json"), "utf8"),
-        "{}\n",
-        "{broken\n",
-      ]) {
-        writeFileSync(markerPath, content);
-        expect(inspectRepo(repo)).toEqual(expected);
-      }
+      writeFileSync(join(repo, ".ai", "harness", "policy.json"), "{}\n");
+      const adopted = inspectRepo(repo);
+      expect(adopted.drift_signals).not.toContain("missing-harness-policy");
+      expect(adopted.upgrade_plan.map((item) => item.id)).toContain("legacy-docs-todo");
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
@@ -494,9 +372,6 @@ describe("state inspection and legacy doc migration", () => {
       mkdirSync(join(repo, "tasks"), { recursive: true });
       mkdirSync(join(repo, ".ai", "harness"), { recursive: true });
       mkdirSync(join(repo, ".claude", "hooks"), { recursive: true });
-      const staleContract = JSON.parse(readFileSync(join(ROOT, "assets/workflow-contract.v1.json"), "utf-8"));
-      delete staleContract.migrations.upgrade;
-      writeFileSync(join(repo, ".ai", "harness", "workflow-contract.json"), JSON.stringify(staleContract, null, 2) + "\n");
       writeFileSync(join(repo, ".ai", "harness", "policy.json"), JSON.stringify({ version: 1 }, null, 2));
       writeFileSync(join(repo, ".claude", "hooks", "run-hook.sh"), "#!/bin/bash\necho generated\n");
       writeFileSync(join(repo, ".claude", "hooks", "custom-bash.sh"), "#!/bin/bash\necho custom\n");
@@ -544,7 +419,7 @@ describe("state inspection and legacy doc migration", () => {
       const summary = applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "standard", apply: true }), { record: "ledger", env: process.env });
       expect(summary.ok).toBe(true);
       expect(existsSync(join(repo, "tasks/todos.md"))).toBe(false);
-      expect(existsSync(join(repo, "docs/researches/README.md"))).toBe(true);
+      expect(existsSync(join(repo, "docs/researches"))).toBe(false);
       for (const [path, bytes] of Object.entries(legacy)) expect(readFileSync(join(repo, path), "utf-8")).toBe(bytes);
       expect(existsSync(join(repo, "tasks/archive"))).toBe(false);
       expect(existsSync(join(repo, "plans"))).toBe(false);

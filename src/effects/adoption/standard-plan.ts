@@ -1,80 +1,22 @@
 import { FileSyntaxError, parseJsonText } from "../../core/evidence/file-syntax";
 import { renderJsonObjectUpdate } from "../../core/evidence/json-object-update";
 import { sha256Prefixed } from "../../core/evidence/sha256";
-import { existsSync, lstatSync, readdirSync, readFileSync } from "fs";
+import { existsSync, lstatSync, readFileSync } from "fs";
 import { join, relative, resolve, sep } from "path";
 import type { AdoptionMode } from "../../core/adoption/modes";
 import type { AdoptionOperation, AdoptionWarning, WriteFileOperation } from "../../core/adoption/operations";
 import { makeOperationId } from "../../core/adoption/operations";
-import { adoptionTemplateFile } from "./manifest-templates";
 import { gitignoreManagedBlockOperation, ignoreBlockProof } from "./gitignore-plan";
 import { upsertManagedBlock } from "../../core/adoption/managed-block";
-import { renderWorkflowContractMarker } from "../../core/adoption/workflow-contract-asset";
-import { minimumHarnessVersionOf } from "../../core/adoption/minimum-harness-version";
 import { planLegacyLeftovers } from "../upgrade/legacy-inventory";
 import { runGit } from "../git/run-git";
 import { pruneUnknownPolicyKeys } from "../../core/workflow/policy-schema";
 import { withoutRepositorySelectingGitEnv } from "../git/runner";
 import { MANAGED_PACKAGE_SCRIPTS, RETIRED_PACKAGE_SCRIPT_KEYS } from "../../core/adoption/package-scripts";
-import { isReleasedPackageScript, isReleasedReferenceConfig } from "../upgrade/released-values";
+import { isReleasedPackageScript } from "../upgrade/released-values";
 
 const ASSET_ROOT = join(import.meta.dir, "..", "..", "..", "assets");
 const TEMPLATE_ROOT = join(ASSET_ROOT, "templates");
-const REFERENCE_ROOT = join(ASSET_ROOT, "reference-configs");
-
-const STANDARD_DIRS = [
-  "tasks",
-  "docs",
-  "docs/prds",
-  "docs/researches",
-  "docs/reference-configs",
-  "docs/architecture/modules",
-  "docs/architecture/diagrams",
-  ".ai/context",
-  ".ai/harness/checks",
-  ".ai/harness/failures",
-  ".ai/harness/security",
-  ".ai/harness/planning",
-  ".ai/harness/delegation",
-  ".ai/harness/worktrees",
-  ".ai/harness/runs",
-  "deploy/env",
-  "deploy/scripts",
-  "deploy/submissions",
-  "deploy/runbooks",
-  "deploy/release-checklists",
-  "deploy/sql",
-  "_ops/env",
-  "_ops/secrets",
-  "_ops/artifacts",
-  "_ops/logs",
-  "_ops/state",
-  "_ops/scratch",
-] as const;
-
-const MINIMAL_DIRS = [
-  "tasks",
-  "docs",
-  ".ai/harness/checks",
-] as const;
-
-const STATE_FILES: ReadonlyArray<{ path: string; content: string }> = [
-  { path: ".ai/context/capability-source-map.json", content: '{\n  "version": 1,\n  "capabilities": {}\n}\n' },
-  { path: ".ai/harness/events.jsonl", content: "" },
-  { path: ".ai/harness/failures/latest.jsonl", content: "" },
-  { path: ".ai/harness/security/.gitkeep", content: "" },
-  { path: ".ai/harness/planning/.gitkeep", content: "" },
-  { path: ".ai/harness/worktrees/.gitkeep", content: "" },
-  { path: ".ai/harness/runs/.gitkeep", content: "" },
-  { path: "docs/architecture/modules/.gitkeep", content: "" },
-  { path: "docs/architecture/diagrams/.gitkeep", content: "" },
-  { path: "deploy/env/.gitkeep", content: "" },
-  { path: "deploy/scripts/.gitkeep", content: "" },
-  { path: "deploy/submissions/.gitkeep", content: "" },
-  { path: "deploy/runbooks/.gitkeep", content: "" },
-  { path: "deploy/release-checklists/.gitkeep", content: "" },
-  { path: "deploy/sql/.gitkeep", content: "" },
-];
 
 type JsonObject = Record<string, unknown>;
 
@@ -109,13 +51,6 @@ function fileContent(repoRoot: string, path: string): string | undefined {
   return readFileSync(target, "utf-8");
 }
 
-function directoryExists(repoRoot: string, path: string): boolean {
-  const target = safePath(repoRoot, path);
-  if (!existsSync(target)) return false;
-  if (!lstatSync(target).isDirectory()) throw new Error(`adoption directory target is not a directory: ${path}`);
-  return true;
-}
-
 /** The sha256 of the file's bytes, as the apply and the host-config gate compare them (#2903). */
 function fileHash(repoRoot: string, path: string): string {
   return sha256Prefixed(readFileSync(safePath(repoRoot, path)));
@@ -145,17 +80,6 @@ function writeOperation(
   };
 }
 
-function mkdirOperation(repoRoot: string, path: string, reason: string): AdoptionOperation {
-  return {
-    id: makeOperationId("mkdir", path),
-    kind: "mkdir",
-    path,
-    reason,
-    risk: "low",
-    status: directoryExists(repoRoot, path) ? "skipped" : "planned",
-  };
-}
-
 function removeOperation(repoRoot: string, path: string, reason: string): AdoptionOperation | undefined {
   const target = safePath(repoRoot, path);
   if (!existsSync(target)) return undefined;
@@ -169,6 +93,15 @@ function removeOperation(repoRoot: string, path: string, reason: string): Adopti
     status: "planned",
     expectedContentHash: existing === undefined ? undefined : fileHash(repoRoot, path),
   };
+}
+
+/** Remove a retired rh file and its Git index entry. */
+function retireOperations(repoRoot: string, path: string, reason: string): AdoptionOperation[] {
+  const remove = removeOperation(repoRoot, path, reason);
+  return remove === undefined ? [] : [remove, {
+    id: makeOperationId("gitUntrack", path), kind: "gitUntrack", path,
+    reason: "Untrack removed known-generated workflow asset from the git index", risk: "medium", status: "planned",
+  }];
 }
 
 function jsonFile(repoRoot: string, path: string): JsonObject | undefined {
@@ -296,54 +229,9 @@ export function defaultPolicy(documentationLanguage: string, branchKeys: JsonObj
   };
 }
 
-/**
- * Adoption rewrites the marker but keeps a declared minimum harness version.
- * A marker that is not JSON is replaced as before. An invalid declared value
- * fails the plan.
- */
-function declaredMinimumHarnessVersion(markerText: string | undefined): string | undefined {
-  if (markerText === undefined) return undefined;
-  let marker: unknown;
-  try {
-    marker = JSON.parse(markerText);
-  } catch {
-    return undefined;
-  }
-  if (!marker || typeof marker !== "object" || Array.isArray(marker)) return undefined;
-  return minimumHarnessVersionOf(marker) ?? undefined;
-}
-
 /** The downstream root context. assets/templates/root-context.md is its only source. */
 function rootContextContent(): string {
   return readFileSync(join(TEMPLATE_ROOT, "root-context.md"), "utf-8");
-}
-
-function deployReadmeContent(): string {
-  return `# Deployment Operations
-
-\`deploy/\` is the tracked deployment and operations surface for runbooks, submission material, release checklists, helper scripts, ordered SQL files, and env examples. Keep private keys, real env values, provider state, artifacts, logs, and scratch files in ignored \`_ops/\` only.
-`;
-}
-
-function researchReadmeContent(): string {
-  return `# Research Reports
-
-Durable research reports live in this directory as topic-scoped Markdown files. Keep correction-derived rules in \`tasks/lessons.md\`.
-`;
-}
-
-function referenceStub(name: string): string {
-  const docId = name.replace(/\.md$/, "");
-  return `<!-- repo-harness: reference-config-stub v1 -->
-# repo-harness Reference: ${docId}
-
-> **Runtime Docs**: user-level repo-harness reference
-> **Doc ID**: ${docId}
-> **Source Command**: \`rh docs path ${docId}\`
-
-This repo keeps workflow facts and runtime artifacts locally under \`.ai/\`.
-Use \`rh docs show ${docId}\` for the full generic runtime guide.
-`;
 }
 
 function addLegacyCleanup(repoRoot: string, operations: AdoptionOperation[]): AdoptionWarning[] {
@@ -364,39 +252,7 @@ function addLegacyCleanup(repoRoot: string, operations: AdoptionOperation[]): Ad
     if (item.action !== "remove") continue;
     // Adoption's existing transaction format snapshots regular files only.
     if (item.surface !== "file") continue;
-    const remove = removeOperation(repoRoot, path, "Remove known-generated retired workflow asset");
-    if (remove) operations.push(remove);
-    operations.push({
-      id: makeOperationId("gitUntrack", path), kind: "gitUntrack", path,
-      reason: "Untrack removed known-generated workflow asset from the git index", risk: "medium", status: "planned",
-    });
-  }
-  return warnings;
-}
-
-function addReferenceOperations(repoRoot: string, documentationProfile: string, operations: AdoptionOperation[]): AdoptionWarning[] {
-  const minimal = new Set([
-    "harness-overview.md",
-    "agentic-development-flow.md",
-    "design-options.md",
-    "ux-feature-guard.md",
-    "external-tooling.md",
-    "document-generation.md",
-    "global-working-rules.md",
-    "change-assessment.md",
-  ]);
-  const warnings: AdoptionWarning[] = [];
-  for (const name of readdirSync(REFERENCE_ROOT).filter((entry) => entry.endsWith(".md")).sort()) {
-    if (!documentationProfile.startsWith("full") && !minimal.has(name)) continue;
-    const target = `docs/reference-configs/${name}`;
-    const existing = fileContent(repoRoot, target);
-    const stub = referenceStub(name);
-    // A Windows checkout converts LF to CRLF; only other byte differences are edits.
-    if (existing !== undefined && existing.replaceAll("\r\n", "\n") !== stub && !isReleasedReferenceConfig(name.replace(/\.md$/, ""), existing)) {
-      warnings.push({ code: "customized-managed-value", message: `Preserving ${target}: it is not a reference-config stub that a release wrote; delete it to get the current stub`, risk: "low" });
-      continue;
-    }
-    operations.push(writeOperation(repoRoot, target, stub, "Install deterministic reference-config runtime stub", { risk: "low" }));
+    operations.push(...retireOperations(repoRoot, path, "Remove known-generated retired workflow asset"));
   }
   return warnings;
 }
@@ -427,7 +283,6 @@ function addPackageOperation(repoRoot: string, operations: AdoptionOperation[]):
 
 export function planStandardAdoption(opts: StandardPlanOptions): { operations: AdoptionOperation[]; warnings: AdoptionWarning[] } {
   const operations: AdoptionOperation[] = [];
-  const documentationProfile = opts.env?.REPO_HARNESS_DOCUMENTATION_PROFILE ?? "minimal-agentic";
   const documentationLanguage = requireDocumentationLanguage(opts.env?.REPO_HARNESS_DOCUMENTATION_LANGUAGE ?? "en");
   const policyCurrent = jsonFile(opts.repoRoot, ".ai/harness/policy.json");
   const merged = deepMergeDefaults(defaultPolicy(documentationLanguage, branchKeysFor(opts, policyCurrent)), policyCurrent);
@@ -438,14 +293,7 @@ export function planStandardAdoption(opts: StandardPlanOptions): { operations: A
   const policyRaw = fileContent(opts.repoRoot, ".ai/harness/policy.json");
   const policyText = policyRaw === undefined ? jsonContent(policy) : renderJsonObjectUpdate(policyRaw, policy);
 
-  for (const path of opts.mode === "minimal" ? MINIMAL_DIRS : STANDARD_DIRS) {
-    operations.push(mkdirOperation(opts.repoRoot, path, "Ensure canonical repo-harness workflow directory exists"));
-  }
-  for (const template of ["spec", "lessonsLog"] as const) {
-    const file = adoptionTemplateFile(opts.repoRoot, template);
-    operations.push(writeOperation(opts.repoRoot, file.path, file.content, file.reason, { ifMissing: true }));
-  }
-  operations.push(writeOperation(opts.repoRoot, ".ai/harness/workflow-contract.json", renderWorkflowContractMarker(declaredMinimumHarnessVersion(fileContent(opts.repoRoot, ".ai/harness/workflow-contract.json"))), "Install the repo-harness opt-in marker"));
+  operations.push(writeOperation(opts.repoRoot, ".ai/harness/policy.json", policyText, "Merge harness policy defaults and remove policy keys that no reader uses", { risk: "medium" }));
 
   const gitignore = fileContent(opts.repoRoot, ".gitignore") ?? "";
   const gitignoreOperation = gitignoreManagedBlockOperation(opts.repoRoot, "planned");
@@ -466,42 +314,26 @@ export function planStandardAdoption(opts: StandardPlanOptions): { operations: A
     ? [{ code: "unknown-policy-keys", message: `Removed policy keys that no reader uses: ${unknownKeys.join(", ")}`, risk: "medium" }]
     : [];
   if (opts.mode === "minimal") {
-    // A minimal scaffold creates no policy. When one exists, the same key
-    // removal runs and is reported.
-    if (policyCurrent !== undefined) {
-      operations.push(writeOperation(opts.repoRoot, ".ai/harness/policy.json", policyText, "Remove policy keys that no reader uses", { risk: "medium" }));
-    }
     return { operations, warnings: [...gitignoreWarnings, ...addLegacyCleanup(opts.repoRoot, operations), ...unknownKeyWarnings] };
   }
 
-  operations.push(writeOperation(opts.repoRoot, ".ai/harness/policy.json", policyText, "Merge harness policy defaults and remove policy keys that no reader uses", { risk: "medium" }));
   // Seeding an empty registry into an archcontext-authority repo would
   // reinstate the retired second authority, so the capability_source selector
   // gates the seed. Registry-mode repos (the scaffold default) are unchanged.
   if (capabilitySourceOf(policy) === "registry") {
     operations.push(writeOperation(opts.repoRoot, ".ai/context/capabilities.json", jsonContent(jsonFile(opts.repoRoot, ".ai/context/capabilities.json") ?? { version: 1, capabilities: [] }), "Install canonical empty capability registry when absent", { ifMissing: true }));
   }
-  operations.push(writeOperation(opts.repoRoot, ".ai/context/context-map.json", jsonContent(jsonFile(opts.repoRoot, ".ai/context/context-map.json") ?? {
-    version: 1,
-    root_context_files: ["CLAUDE.md", "AGENTS.md", "GEMINI.md", "docs/spec.md", ".ai/context/capabilities.json", ".ai/harness/policy.json"],
-    discoverable_contexts: [],
-  }), "Install canonical context map when absent", { ifMissing: true }));
-  for (const state of STATE_FILES) operations.push(writeOperation(opts.repoRoot, state.path, state.content, "Ensure canonical harness state artifact exists", { ifMissing: true }));
   for (const file of [
-    { path: "docs/researches/README.md", content: researchReadmeContent() },
-    { path: "deploy/README.md", content: deployReadmeContent() },
     { path: "CLAUDE.md", content: rootContextContent() },
     { path: "AGENTS.md", content: rootContextContent() },
     { path: "GEMINI.md", content: rootContextContent() },
   ]) operations.push(writeOperation(opts.repoRoot, file.path, file.content, "Install canonical root workflow context when absent", { ifMissing: true, risk: "medium" }));
 
-  const referenceWarnings = addReferenceOperations(opts.repoRoot, documentationProfile, operations);
   const packageWarnings = addPackageOperation(opts.repoRoot, operations);
   const cleanupWarnings = addLegacyCleanup(opts.repoRoot, operations);
 
   const warnings: AdoptionWarning[] = [
     ...gitignoreWarnings,
-    ...referenceWarnings,
     ...packageWarnings,
     ...cleanupWarnings,
     ...unknownKeyWarnings,

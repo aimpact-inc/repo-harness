@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join, relative } from "path";
 import { spawnSync } from "child_process";
@@ -55,116 +55,51 @@ describe("issue-flow skill parity", () => {
   });
 });
 
-describe("create-project-dirs scaffold parity", () => {
-  test("matches the known-good file tree snapshot", () => {
-    const cwd = mkdtempSync(join(tmpdir(), "scaffold-parity-"));
+describe("scaffold assets", () => {
+  test("project structures name the current stack parts", () => {
+    const runtimeConsole = readFileSync(
+      join(ROOT, "assets/project-structures/ai-native-runtime-console.txt"),
+      "utf-8"
+    );
+    const productCopilot = readFileSync(
+      join(ROOT, "assets/project-structures/ai-native-product-copilot.txt"),
+      "utf-8"
+    );
+    const collaborativeEditor = readFileSync(
+      join(ROOT, "assets/project-structures/ai-native-collaborative-editor.txt"),
+      "utf-8"
+    );
+    const sidecarKernel = readFileSync(
+      join(ROOT, "assets/project-structures/ai-native-sidecar-kernel.txt"),
+      "utf-8"
+    );
+    const startWorkers = readFileSync(
+      join(ROOT, "assets/project-structures/tanstack-start-workers.txt"),
+      "utf-8"
+    );
+    expect(runtimeConsole).toContain("Bun/Hono");
+    expect(productCopilot).toContain("business action");
+    expect(collaborativeEditor).toContain("Plate");
+    expect(collaborativeEditor).toContain("Loro");
+    expect(sidecarKernel).toContain("MCP/HTTP");
+    expect(startWorkers).toContain("apps/web");
+    expect(startWorkers).toContain("index.tsx           # / SSR");
+    expect(startWorkers).toContain("app.tsx             # /app client-only");
+    expect(startWorkers).toContain("ssr: false");
+    expect(startWorkers).toContain("cloudflare.config.ts");
+    expect(startWorkers).toContain("cf deploy");
+    expect(startWorkers).not.toContain("wrangler");
+  });
 
+  test("rh init writes the managed ignore block and package scripts", () => {
+    const repo = mkdtempSync(join(tmpdir(), "init-fresh-"));
     try {
-      const res = spawnSync("bash", [join(ROOT, "scripts/create-project-dirs.sh")], {
-        cwd,
-        encoding: "utf-8",
-      });
+      expect(spawnSync("git", ["init", "-q", "-b", "main"], { cwd: repo }).status).toBe(0);
+      // A stack generator writes package.json; rh init only edits an existing one.
+      writeFileSync(join(repo, "package.json"), `${JSON.stringify({ name: "demo", scripts: { "check:task-workflow": "repo-harness run check-task-workflow --strict" } }, null, 2)}\n`);
+      expect(applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "standard", apply: true }), { record: "ledger", env: process.env }).ok).toBe(true);
 
-      expect(res.status).toBe(0);
-      expect(collectFiles(cwd)).toEqual([
-        "./.ai/context/capability-source-map.json",
-        "./.ai/harness/events.jsonl",
-        "./.ai/harness/failures/latest.jsonl",
-        "./.ai/harness/planning/.gitkeep",
-        "./.ai/harness/runs/.gitkeep",
-        "./.ai/harness/security/.gitkeep",
-        "./.ai/harness/worktrees/.gitkeep",
-        "./.ai/hooks/README.md",
-        "./.claude/templates/design-brief.template.md",
-        "./.claude/templates/research.template.md",
-        "./.claude/templates/spec.template.md",
-        "./deploy/env/.gitkeep",
-        "./deploy/release-checklists/.gitkeep",
-        "./deploy/runbooks/.gitkeep",
-        "./deploy/scripts/.gitkeep",
-        "./deploy/sql/.gitkeep",
-        "./deploy/submissions/.gitkeep",
-        "./docs/CHANGELOG.md",
-        "./docs/architecture/diagrams/.gitkeep",
-        "./docs/architecture/modules/.gitkeep",
-        "./docs/prds/prd.template.md",
-        "./interfaces/types.ts",
-        "./tasks/lessons.md",
-        "./tests/README.md",
-      ]);
-
-      // rh init is the only writer of the managed parts.
-      expect(existsSync(join(cwd, ".gitignore"))).toBe(false);
-      expect(existsSync(join(cwd, "package.json"))).toBe(false);
-      expect(readdirSync(join(cwd, "docs/reference-configs"))).toEqual([]);
-
-      const template = readFileSync(join(cwd, "docs/prds/prd.template.md"), "utf-8");
-      expect(template).toBe(readFileSync(join(ROOT, "assets/templates/prd.template.md"), "utf-8"));
-      expect(template).toContain("docs/prds/<YYYYMMDD>-<HHMM>-<slug>.prd.md");
-      expect(existsSync(join(cwd, ".claude/templates/plan.template.md"))).toBe(false);
-      expect(existsSync(join(cwd, ".claude/templates/sprint.template.md"))).toBe(false);
-      expect(existsSync(join(cwd, "tasks/current.md"))).toBe(false);
-      expect(existsSync(join(cwd, "plans"))).toBe(false);
-      expect(existsSync(join(cwd, "tasks/workstreams"))).toBe(false);
-
-      const runtimeConsole = readFileSync(
-        join(ROOT, "assets/project-structures/ai-native-runtime-console.txt"),
-        "utf-8"
-      );
-      const productCopilot = readFileSync(
-        join(ROOT, "assets/project-structures/ai-native-product-copilot.txt"),
-        "utf-8"
-      );
-      const collaborativeEditor = readFileSync(
-        join(ROOT, "assets/project-structures/ai-native-collaborative-editor.txt"),
-        "utf-8"
-      );
-      const sidecarKernel = readFileSync(
-        join(ROOT, "assets/project-structures/ai-native-sidecar-kernel.txt"),
-        "utf-8"
-      );
-      const startWorkers = readFileSync(
-        join(ROOT, "assets/project-structures/tanstack-start-workers.txt"),
-        "utf-8"
-      );
-      expect(runtimeConsole).toContain("Bun/Hono");
-      expect(productCopilot).toContain("business action");
-      expect(collaborativeEditor).toContain("Plate");
-      expect(collaborativeEditor).toContain("Loro");
-      expect(sidecarKernel).toContain("MCP/HTTP");
-      expect(startWorkers).toContain("apps/web");
-      expect(startWorkers).toContain("index.tsx           # / SSR");
-      expect(startWorkers).toContain("app.tsx             # /app client-only");
-      expect(startWorkers).toContain("ssr: false");
-      expect(startWorkers).toContain("cloudflare.config.ts");
-      expect(startWorkers).toContain("cf deploy");
-      expect(startWorkers).not.toContain("wrangler");
-    } finally {
-      rmSync(cwd, { recursive: true, force: true });
-    }
-  }, SCAFFOLD_PARITY_TIMEOUT_MS);
-
-  test("scaffold then rh init writes the same managed parts and seed files as rh init on a fresh directory", () => {
-    // One repo name in both parents: the brain manifest seeds the directory name.
-    const parents = [mkdtempSync(join(tmpdir(), "scaffold-then-init-")), mkdtempSync(join(tmpdir(), "init-fresh-"))];
-    const [scaffolded, fresh] = parents.map((parent) => join(parent, "demo")) as [string, string];
-    try {
-      for (const repo of [scaffolded, fresh]) mkdirSync(repo);
-      expect(spawnSync("bash", [join(ROOT, "scripts/create-project-dirs.sh")], { cwd: scaffolded, encoding: "utf-8" }).status).toBe(0);
-      for (const repo of [scaffolded, fresh]) {
-        expect(spawnSync("git", ["init", "-q", "-b", "main"], { cwd: repo }).status).toBe(0);
-        // A stack generator writes package.json; rh init only edits an existing one.
-        writeFileSync(join(repo, "package.json"), `${JSON.stringify({ name: "demo", scripts: { "check:task-workflow": "repo-harness run check-task-workflow --strict" } }, null, 2)}\n`);
-        expect(applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "standard", apply: true }), { record: "ledger", env: process.env }).ok).toBe(true);
-      }
-      const seeds = ["deploy/README.md", "docs/researches/README.md", "docs/spec.md", ".ai/context/context-map.json", ".ai/context/capabilities.json"];
-      const managed = (repo: string) => [".gitignore", "package.json", ...seeds, ...readdirSync(join(repo, "docs/reference-configs")).sort().map((name) => `docs/reference-configs/${name}`)]
-        .map((path) => [path, readFileSync(join(repo, path), "utf-8")]);
-      expect(managed(scaffolded)).toEqual(managed(fresh));
-      // Both writers leave no placeholder architecture ledger: archimap.html and modules/ are the entry.
-      for (const repo of [scaffolded, fresh]) expect(existsSync(join(repo, "docs/architecture/index.md"))).toBe(false);
-
-      const gitignore = readFileSync(join(scaffolded, ".gitignore"), "utf-8");
+      const gitignore = readFileSync(join(repo, ".gitignore"), "utf-8");
       expect(gitignore).toContain("# BEGIN: repo-harness generated-runtime");
       expect(gitignore).not.toContain(".claude/.codegraph-state/");
       // The checks cache rules live in the user-level runtime-state block, not the tracked block.
@@ -195,31 +130,11 @@ describe("create-project-dirs scaffold parity", () => {
       expect(gitignore).not.toContain("tasks/notes");
       expect(gitignore).not.toContain("docs/researches");
 
-      expect(existsSync(join(scaffolded, "docs/reference-configs/spa-day-protocol.md"))).toBe(false);
-      expect(existsSync(join(scaffolded, "docs/reference-configs/handoff-protocol.md"))).toBe(false);
-      expect(existsSync(join(scaffolded, "docs/reference-configs/harness-overview.md"))).toBe(true);
-      expect(existsSync(join(scaffolded, "docs/reference-configs/hook-operations.md"))).toBe(false);
-      expect(existsSync(join(scaffolded, "docs/reference-configs/evaluator-rubric.md"))).toBe(false);
-      expect(existsSync(join(scaffolded, "docs/reference-configs/agentic-development-flow.md"))).toBe(true);
-      expect(existsSync(join(scaffolded, "docs/reference-configs/external-tooling.md"))).toBe(true);
-      expect(existsSync(join(scaffolded, "docs/reference-configs/sprint-contracts.md"))).toBe(false);
-      expect(existsSync(join(scaffolded, "docs/reference-configs/heartbeat-triage.md"))).toBe(false);
-      expect(existsSync(join(scaffolded, "docs/reference-configs/document-generation.md"))).toBe(true);
-      expect(existsSync(join(scaffolded, "docs/reference-configs/global-working-rules.md"))).toBe(true);
-      expect(existsSync(join(scaffolded, "docs/reference-configs/change-assessment.md"))).toBe(true);
-      for (const docId of ["harness-overview", "agentic-development-flow", "external-tooling"]) {
-        const stub = readFileSync(join(scaffolded, "docs/reference-configs", `${docId}.md`), "utf-8");
-        expect(stub).toContain("<!-- repo-harness: reference-config-stub v1 -->");
-        expect(stub).toContain(`> **Doc ID**: ${docId}`);
-        expect(stub).toContain(`rh docs path ${docId}`);
-        expect(stub).toContain(`rh docs show ${docId}`);
-      }
-
-      const scripts = JSON.parse(readFileSync(join(scaffolded, "package.json"), "utf-8")).scripts;
+      const scripts = JSON.parse(readFileSync(join(repo, "package.json"), "utf-8")).scripts;
       expect(scripts).toEqual(MANAGED_PACKAGE_SCRIPTS);
       for (const key of RETIRED_PACKAGE_SCRIPT_KEYS) expect(scripts[key]).toBeUndefined();
     } finally {
-      for (const parent of parents) rmSync(parent, { recursive: true, force: true });
+      rmSync(repo, { recursive: true, force: true });
     }
   }, SCAFFOLD_PARITY_TIMEOUT_MS);
 });

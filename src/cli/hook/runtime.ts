@@ -18,7 +18,8 @@ import type { EffectiveState } from '../../core/state/types';
 import type { HookHandlerResult, HookPermission } from './handler-contract';
 import { HookPayloadError, hookIdentity, payloadString, type HookIdentity, type HookPayload } from './hook-input';
 import type { HookOutcome } from './hook-protocol';
-import { WORKFLOW_CONTRACT_MARKER_PATH, WORKFLOW_MARKER_GATE_EVENTS } from '../../core/adoption/minimum-harness-version';
+import { WORKFLOW_MARKER_GATE_EVENTS } from '../../core/adoption/minimum-harness-version';
+import { POLICY_PATH } from '../../core/workflow/policy-schema';
 import { inspectWorkflowMarker } from '../../effects/adoption/workflow-marker';
 import { gitExecFileSync } from '../../effects/git/runner';
 
@@ -69,10 +70,10 @@ export function resolveHookRepoRoot(cwd: string, env: NodeJS.ProcessEnv): string
 
 /**
  * The repository opt-in decision. The managed host command repeats this test
- * in sh so that a repository without the marker never starts the hook bin.
+ * in sh so that a repository without the policy file never starts the hook bin.
  */
 export function isOptIn(repoRoot: string): boolean {
-  return fs.existsSync(path.join(repoRoot, WORKFLOW_CONTRACT_MARKER_PATH));
+  return fs.existsSync(path.join(repoRoot, POLICY_PATH));
 }
 
 const EFFECTIVE_STATE_RESOLUTION_MAX_ATTEMPTS = 3;

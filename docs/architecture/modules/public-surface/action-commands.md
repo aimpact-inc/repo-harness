@@ -135,7 +135,7 @@ sequenceDiagram
 2. **投影只从 package 字段计算。** catalog 不保存声明的投影表。选择规则只有一份：package 不是 `explicitOnly`，并且它的 owner 是 `core` 或已选插件（`src/core/skill-surface/catalog.ts:199-202` 的 `selected`）。`facadesForSelection`、`hostSkillPlacements` 和 `externalSkillsForSelection` 共用这条规则（`catalog.ts:654-685`）。未知 owner 报 `INVALID_OWNER`（`catalog.ts:278`）。
 3. **catalog 是纯函数。** `catalog.ts` 只 import 纯数据模块 `plugin-manifest.ts`，不碰文件系统和进程。调用方负责读取 `manifest.json`（`catalog.ts:1-7`）。`src/core/skill-surface/plugin-manifest.ts` 是插件 id 与 owner 词表的唯一来源。catalog、installer 和 shell adapter 都读它（`plugin-manifest.ts:1-6`）。
 4. **shell 不复制选择逻辑与根规则。** 同步脚本调用一次 `scripts/skill-surface-select.ts selection-projection`（`--plugins <ids>` 或 `--all-plugins`），用它的输出决定各 host 的 skill 根、copy 或 link 的默认方式、facade 与 host placement。根规则只在 `src/effects/host-skill-roots.ts`。
-5. **内部步骤永远不是公共命令。** `hooks-init`、`docs-init`、`create-project-dirs` 列在 `nonPublicInternalSteps`（`manifest.json:466-470`）。`tests/action-command-skills.test.ts:84`、`:267` 钉住这一点。
+5. **内部步骤永远不是公共命令。** `hooks-init` 与 `docs-init` 列在 `nonPublicInternalSteps`（`manifest.json:466-470`）。`tests/action-command-skills.test.ts:84`、`:267` 钉住这一点。
 6. **写 host skill 目录之前先证明归属。** 同步脚本只接受三种证明：指向包内目标的 symlink、三项全中的 owner marker（`owner`、`surface`、`content_hash`），或与包内源逐字节相同的目录。最后一种是 marker 引入前的一次性迁移分支（`scripts/sync-codex-installed-copies.sh:182-203`）。所选 host 根目录的 `preflight_skill_root` 在任何写入之前执行。未知或被改动的目录让整个同步以 exit 1 结束。
 7. **facade 必须编排多个 CLI 能力，或携带超出单个命令的领域规则。** 只给一个 CLI 子命令改名的 skill 不允许。每个 engine verb 一个 skill 也不允许。`repo-harness-chatgpt` 是 ChatGPT engine 唯一的 facade（`assets/skill-commands/CLAUDE.md:7-9`）。
 8. **退役是数据。** `retiredPackages` 有 20 条记录。每条指向替代者，或者是 `null`（`repo-harness-autoplan`、`codex-review`）。它不参与投影，只回答"这个名字去哪了"，并给出清理动作和历史指纹。

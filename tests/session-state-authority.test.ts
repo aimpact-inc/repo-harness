@@ -66,7 +66,6 @@ function captureHealthyBaseline(): Record<string, unknown> {
   const review = 'tasks/reviews/20260726-0000-baseline.review.md';
   mkdirSync(home, { recursive: true });
   try {
-    writeAt(root, '.ai/harness/workflow-contract.json', '{}\n');
     writeAt(root, '.ai/harness/policy.json', '{}\n');
     writeAt(root, '.ai/harness/active-plan', `${plan}\n`);
     writeAt(root, plan, [
@@ -156,7 +155,6 @@ function runMockedFailure(kind: 'transient' | 'non-transient'): {
   const root = mkdtempSync(join(tmpdir(), 'session-state-authority-failure-'));
   try {
     initGitFixture(root);
-    writeAt(root, '.ai/harness/workflow-contract.json', '{}\n');
     writeAt(root, '.ai/harness/policy.json', '{}\n');
     const add = spawnSync('git', ['add', '.'], { cwd: root, encoding: 'utf8' });
     if (add.status !== 0) throw new Error(add.stderr);
@@ -314,7 +312,7 @@ function sessionContextOf(run: CountedHookRun): string {
 
 function optedInFixture(): ReturnType<typeof createEffectiveStateFixture> {
   const fixture = createEffectiveStateFixture();
-  writeFileSync(join(fixture.cwd, '.ai/harness/workflow-contract.json'), '{}\n');
+  writeFileSync(join(fixture.cwd, '.ai/harness/policy.json'), '{}\n');
   return fixture;
 }
 
@@ -326,7 +324,6 @@ function runMockedPreEdit(kind: 'transient' | 'non-transient'): {
   const root = mkdtempSync(join(tmpdir(), 'session-state-preedit-failure-'));
   try {
     initGitFixture(root);
-    writeAt(root, '.ai/harness/workflow-contract.json', '{}\n');
     writeAt(root, '.ai/harness/policy.json', '{}\n');
     const add = spawnSync('git', ['add', '.'], { cwd: root, encoding: 'utf8' });
     if (add.status !== 0) throw new Error(add.stderr);

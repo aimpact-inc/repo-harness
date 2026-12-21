@@ -722,13 +722,6 @@ This is the root routing contract for Claude Code and Codex. Load this before ta
     for (const path of retiredRcPaths()) expect(afterFailure[path], path).toBe(before[path]);
   }));
 
-  test('minimal init creates no policy file when the repository has none', () => sandbox((opts) => {
-    expect(existsSync(join(opts.cwd, '.ai/harness/policy.json'))).toBe(false);
-    const result = runAdoptionApply({ repo: opts.cwd, mode: 'minimal', env: { HOME: opts.home } });
-    expect(result.exitCode, result.output).toBe(0);
-    expect(existsSync(join(opts.cwd, '.ai/harness/policy.json'))).toBe(false);
-  }));
-
   test('minimal project mode cleans real retired bytes and the source checkout stays a no-op', () => sandbox((opts) => {
     put(join(opts.cwd, '.ai/harness/policy.json'), '{"mode":"minimal"}\n');
     const result = runUpgrade({ ...opts, scope: 'project', apply: true });
@@ -2473,7 +2466,7 @@ describe('upgrade --registered', () => {
   /** Adopted and committed, then one managed file is deleted and the deletion committed. */
   function staleRepo(f: RegisteredReposFixture, name: string): string {
     const repo = adoptedRepo(f, name);
-    rmSync(join(repo, 'deploy/README.md'));
+    rmSync(join(repo, 'CLAUDE.md'));
     commitAll(f, repo, 'drop managed file');
     return repo;
   }
@@ -2521,7 +2514,7 @@ describe('upgrade --registered', () => {
     const staleResult = byPath(result.repos, stale);
     expect(staleResult).toMatchObject({ status: 'ready', pending: true });
     expect((staleResult.init as { planned: number }).planned).toBeGreaterThan(0);
-    expect((staleResult.init as { operations: readonly unknown[] }).operations).toContainEqual(expect.objectContaining({ path: 'deploy/README.md' }));
+    expect((staleResult.init as { operations: readonly unknown[] }).operations).toContainEqual(expect.objectContaining({ path: 'CLAUDE.md' }));
     expect(staleResult.upgrade).toMatchObject({ apply: false, operatorKept: [] });
     const reasons = Object.fromEntries(result.repos.filter((repo) => repo.status === 'skipped').map((repo) => [repo.path, repo.reason]));
     expect(reasons).toEqual({
@@ -2626,7 +2619,7 @@ describe('upgrade --registered', () => {
     const staleResult = byPath(result.repos, stale);
     expect(staleResult).toMatchObject({ status: 'applied', init: { ok: true, failed: 0 }, upgrade: { apply: true }, sweep: { ran: true } });
     expect((staleResult.init as { applied: number }).applied).toBeGreaterThan(0);
-    expect(existsSync(join(stale, 'deploy/README.md'))).toBe(true);
+    expect(existsSync(join(stale, 'CLAUDE.md'))).toBe(true);
     const templateResult = byPath(result.repos, template);
     expect(templateResult).toMatchObject({ status: 'applied', init: { ok: true }, sweep: { ran: true } });
     expect(JSON.parse(readFileSync(policyPath(template), 'utf8')).worktree_strategy ?? {}).not.toHaveProperty('worktree_dir_template');
@@ -2652,7 +2645,7 @@ describe('upgrade --registered', () => {
     expect(byPath(preview.repos, repo).status).toBe('ready');
 
     // The init refresh would write this path; the file is the operator's.
-    const target = join(repo, 'deploy/README.md');
+    const target = join(repo, 'CLAUDE.md');
     writeFileSync(target, 'operator notes\n');
     expect(git(f, repo, 'status', '--porcelain')).toBe('');
     const dirty = runRegisteredUpgrade({ env: f.env, callerCwd: f.root });
@@ -2743,7 +2736,7 @@ describe('upgrade --registered', () => {
     expect(refreshed.refresh).toMatchObject({ outcome: 'pushed', branch: 'repo-harness/refresh', pr: 'https://github.com/fixture/dirty/pull/1', prAction: 'created' });
     expect(git(f, dirtyRemote, 'log', '--format=%s', 'main..repo-harness/refresh')).toMatch(/^chore\(harness\): refresh repo-harness files for \S+$/);
     const committed = git(f, dirtyRemote, 'diff', '--name-only', 'main', 'repo-harness/refresh').split('\n');
-    expect(committed).toContain('deploy/README.md');
+    expect(committed).toContain('CLAUDE.md');
     expect(committed.filter((path) => path.startsWith('.ai/harness/backups/'))).toEqual([]);
     const refreshedHooks = git(f, dirtyRemote, 'show', 'repo-harness/refresh:.claude/settings.json');
     expect([refreshedHooks.includes('run-hook.sh'), refreshedHooks.includes('permissions'), existsSync(join(f.env.HOME!, '.repo-harness/config/repos'))]).toEqual([false, true, false]);
@@ -2796,7 +2789,7 @@ describe('upgrade --registered', () => {
     expect(refreshed.status, refreshed.error).toBe('applied');
     expect(refreshed.refresh).toMatchObject({ outcome: 'pushed', prAction: 'created' });
     const committed = git(f, remote, 'diff', '--name-only', 'main', 'repo-harness/refresh').split('\n');
-    expect(committed).toContain('deploy/README.md');
+    expect(committed).toContain('CLAUDE.md');
     expect(committed.filter((path) => path.startsWith('.ai/harness/backups/'))).toEqual([]);
   }), 120_000);
 

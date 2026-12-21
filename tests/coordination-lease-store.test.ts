@@ -257,7 +257,7 @@ describe('exact cleanup and contract-worktree start sweep', () => {
   test('SessionStart leaves a pending trash directory to contract-worktree start', () => {
     const f = fixture(); try {
       mkdirSync(join(f.root, '.ai/harness'), { recursive: true });
-      writeFileSync(join(f.root, '.ai/harness/workflow-contract.json'), '{}');
+      writeFileSync(join(f.root, '.ai/harness/policy.json'), '{}');
       let delayed = false;
       const realNow = Date.now;
       try {

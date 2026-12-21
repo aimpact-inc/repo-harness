@@ -75,31 +75,3 @@ for (const mode of ['minimal', 'standard'] as const) {
     }
   });
 }
-
-test('shell scaffold and shared shell init keep legacy bytes and stop library copies', () => {
-  const repo = mkdtempSync(join(tmpdir(), 'workflow-state-shell-init-'));
-  const root = join(import.meta.dir, '..');
-  try {
-    const run = () => spawnSync('bash', [join(root, 'scripts/create-project-dirs.sh')], { cwd: repo, encoding: 'utf8' });
-    const fresh = run();
-    expect(fresh.status, fresh.stderr).toBe(0);
-    const library = join(repo, '.ai/hooks/lib/workflow-state.sh');
-    expect(existsSync(library)).toBe(false);
-    const readme = readFileSync(join(repo, '.ai/hooks/README.md'), 'utf8');
-    expect(readme).toContain('rh run <helper>');
-    expect(readme).not.toContain('hook-lib');
-    const legacy = readUpgradeFixture('upgrade-v0.10-project', '.ai/hooks/lib/workflow-state.sh').toString('utf8') + '\n# Local changes\n';
-    mkdirSync(join(repo, '.ai/hooks/lib'), { recursive: true });
-    writeFileSync(library, legacy);
-    const repeated = run();
-    expect(repeated.status, repeated.stderr).toBe(0);
-    expect(readFileSync(library, 'utf8')).toBe(legacy);
-    const shared = spawnSync('bash', ['-c', 'source "$1"; pi_install_hook_assets "$2" apply', 'bash', join(root, 'scripts/lib/project-init-lib.sh'), repo], { cwd: repo, encoding: 'utf8' });
-    expect(shared.status, shared.stderr).toBe(0);
-    expect(readFileSync(library, 'utf8')).toBe(legacy);
-    const dry = spawnSync('bash', ['-c', 'source "$1"; pi_install_hook_assets "$2" dry-run', 'bash', join(root, 'scripts/lib/project-init-lib.sh'), join(repo, 'dry')], { cwd: repo, encoding: 'utf8' });
-    expect(dry.status, dry.stderr).toBe(0);
-    expect(dry.stdout).not.toContain('cp ');
-    expect(existsSync(join(repo, 'dry'))).toBe(false);
-  } finally { rmSync(repo, { recursive: true, force: true }); }
-}, 30_000);

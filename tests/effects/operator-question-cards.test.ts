@@ -85,7 +85,7 @@ esac
 
 async function workerInbox(env: NodeJS.ProcessEnv, repoPath: string) {
   mkdirSync(join(repoPath, '.ai/harness'), { recursive: true });
-  writeFileSync(join(repoPath, '.ai/harness/workflow-contract.json'), '{}');
+  writeFileSync(join(repoPath, '.ai/harness/policy.json'), '{}');
   const src = join(import.meta.dir, '../../src');
   const daemon = Bun.spawn([process.execPath, join(src, 'effects/board/mailbox-daemon.ts')], { env, stdout: 'pipe' });
   cleanup.push(async () => { daemon.kill(); await daemon.exited; });

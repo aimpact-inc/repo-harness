@@ -630,7 +630,7 @@ function probeRepoOptIn(cwd: string): { readonly status: 'opted-in'; readonly re
       encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3_000,
     }).replace(/\r?\n$/, '');
     if (!isAbsolute(root) || /[\r\n\0]/.test(root)) return { status: 'unknown', repoRoot: null };
-    return existsSync(join(root, '.ai/harness/workflow-contract.json'))
+    return existsSync(join(root, '.ai/harness/policy.json'))
       ? { status: 'opted-in', repoRoot: root }
       : { status: 'inactive', repoRoot: null };
   } catch (error) {

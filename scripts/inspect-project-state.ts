@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from "fs";
 import { join, resolve } from "path";
+import { POLICY_PATH } from "../src/core/workflow/policy-schema";
 import { loadWorkflowContract } from "./workflow-contract.ts";
 
 type Mode = "initialize" | "migrate" | "audit" | "repair";
@@ -94,7 +95,6 @@ export function inspectRepo(repo: string): InspectionResult {
     "Distill repeated corrections into tasks/lessons.md and hidden contracts into docs/researches/",
   ];
 
-  const runtimeManifest = join(repo, contract.artifacts.runtimeManifest);
   const generatedClaudeHookPaths = [
     ".claude/hooks/run-hook.sh",
     ".claude/hooks/finalize-handoff.sh",
@@ -108,8 +108,8 @@ export function inspectRepo(repo: string): InspectionResult {
     "_ops",
   ];
 
-  if (!existsSync(runtimeManifest)) {
-    driftSignals.push("missing-runtime-contract-manifest");
+  if (!existsSync(join(repo, POLICY_PATH))) {
+    driftSignals.push("missing-harness-policy");
   }
   if (existsSync(join(repo, "docs", "plan.md"))) {
     driftSignals.push("legacy-docs-plan");
@@ -142,7 +142,7 @@ export function inspectRepo(repo: string): InspectionResult {
     driftSignals.push("root-agent-context-divergent");
   }
 
-  if (driftSignals.includes("missing-runtime-contract-manifest")) {
+  if (driftSignals.includes("missing-harness-policy")) {
     requiredDecisions.push("Install the repo-harness opt-in marker");
   }
   if (driftSignals.includes("legacy-docs-plan") || driftSignals.includes("legacy-docs-todo")) {
@@ -191,7 +191,7 @@ export function inspectRepo(repo: string): InspectionResult {
   let legacyContractVersion = "current-v1";
   if (driftSignals.includes("legacy-docs-plan") || driftSignals.includes("legacy-docs-todo")) {
     legacyContractVersion = "pre-tasks-first";
-  } else if (driftSignals.includes("missing-runtime-contract-manifest")) {
+  } else if (driftSignals.includes("missing-harness-policy")) {
     legacyContractVersion = "tasks-first-without-contract-manifest";
   }
 

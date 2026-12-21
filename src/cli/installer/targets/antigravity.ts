@@ -223,7 +223,7 @@ function probeAntigravityGuard(command: string): boolean {
     const probeTmp = join(root, 'tmp');
     const repo = join(root, 'repo');
     for (const dir of [home, agentDir, bun, bin, probeTmp, join(repo, '.git'), join(repo, '.ai', 'harness')]) mkdirSync(dir, { recursive: true });
-    writeFileSync(join(repo, '.ai', 'harness', 'workflow-contract.json'), '{}\n');
+    writeFileSync(join(repo, '.ai', 'harness', 'policy.json'), '{}\n');
     const fakeEnv = join(repo, '.env');
     writeFileSync(fakeEnv, 'FAKE=antigravity-doctor\n');
     const windows = process.platform === 'win32';

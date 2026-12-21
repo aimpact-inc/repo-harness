@@ -132,7 +132,6 @@ function prepareHookRepo(home: string): string {
   mkdirSync(join(repo, '.ai/harness'), { recursive: true });
   const git = (...args: string[]) => spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: repo, encoding: 'utf8' });
   expect(git('init', '-q', '-b', 'main').status).toBe(0);
-  writeFileSync(join(repo, '.ai/harness/workflow-contract.json'), '{}\n');
   writeFileSync(join(repo, '.ai/harness/policy.json'), '{}\n');
   expect(git('add', '-A').status).toBe(0);
   expect(git('commit', '-q', '-m', 'fixture').status).toBe(0);
@@ -629,7 +628,6 @@ setInterval(() => {}, 1000);
     mkdirSync(join(repo, '.ai/harness'), { recursive: true });
     const git = (...args: string[]) => spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: repo, encoding: 'utf8' });
     expect(git('init', '-q', '-b', 'main').status).toBe(0);
-    writeFileSync(join(repo, '.ai/harness/workflow-contract.json'), '{}\n');
     writeFileSync(join(repo, '.ai/harness/policy.json'), '{}\n');
     expect(git('add', '-A').status).toBe(0);
     expect(git('commit', '-q', '-m', 'fixture').status).toBe(0);

@@ -4,6 +4,7 @@ import { lstatSync } from 'fs';
 import { basename, join } from 'path';
 import { readWorkflowPolicyDocument } from '../../effects/state/resolve-effective-state';
 import { POLICY_ABSENT, isPolicyObject, policyValue } from '../../core/workflow/policy-schema';
+import { shellQuote } from '../../core/shell-quote';
 import { formatJson } from '../installer/shared';
 import { githubRemoteRepository } from '../../core/board/source';
 import { managedWorktreeRoot } from '../../effects/git/managed-worktree';
@@ -169,7 +170,7 @@ function classifyRepo(path: string, env: NodeJS.ProcessEnv): Classification {
   }
   const rejection = repoHarnessCheckoutRejection(path, env);
   if (rejection) return skip(rejection.reason, rejection.message);
-  if (!isRepoHarnessAdoptedPath(path)) return skip('not_adopted', `${path} is not repo-harness adopted`);
+  if (!isRepoHarnessAdoptedPath(path)) return skip('not_adopted', `${path} has no .ai/harness/policy.json; run rh init --repo ${shellQuote(path)} to adopt it`);
   const base = policyDefaultBranch(path, env);
   if ('error' in base) return skip('default_branch_unknown', base.error);
   const head = git(path, ['symbolic-ref', '--quiet', '--short', 'HEAD'], env);

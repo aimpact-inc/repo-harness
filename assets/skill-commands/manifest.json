@@ -548,8 +548,7 @@
   ],
   "nonPublicInternalSteps": [
     "hooks-init",
-    "docs-init",
-    "create-project-dirs"
+    "docs-init"
   ],
   "retiredPackages": [
     {

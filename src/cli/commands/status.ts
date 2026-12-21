@@ -37,7 +37,7 @@ import {
 import { selectionLabel, type PluginId, type PluginSelection } from '../../core/skill-surface/plugin-manifest';
 import { architecturePort, isArchitectureUnavailable, type ArchitectureProjectionReadinessV1 } from '../../core/architecture/contracts';
 import { globalArchitectureSectionPresent } from '../../effects/configuration/global-configuration';
-import { WORKFLOW_CONTRACT_MARKER_PATH } from '../../core/adoption/minimum-harness-version';
+import { POLICY_PATH } from '../../core/workflow/policy-schema';
 import { gitToplevel } from '../../effects/git/runner';
 import { isOptIn } from '../hook/runtime';
 
@@ -86,7 +86,7 @@ export function readRepoStatus(cwd: string): StatusReport['repo'] {
   const repoRoot = gitToplevel(cwd);
   return {
     inGitRepo: repoRoot !== null,
-    optInMarker: WORKFLOW_CONTRACT_MARKER_PATH,
+    optInMarker: POLICY_PATH,
     optIn: repoRoot !== null && isOptIn(repoRoot),
     ...(repoRoot === null ? {} : { repoRoot }),
   };

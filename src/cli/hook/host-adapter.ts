@@ -1,7 +1,7 @@
 import { lstatSync, realpathSync, statSync } from 'fs';
 import { dirname, isAbsolute, join } from 'path';
 import { CMD_MANAGED_HOOK_PREFIX } from '../../core/adoption/managed-hook-config';
-import { WORKFLOW_CONTRACT_MARKER_PATH } from '../../core/adoption/minimum-harness-version';
+import { POLICY_PATH } from '../../core/workflow/policy-schema';
 import { shellQuote } from '../../core/shell-quote';
 import { ANTIGRAVITY_BRAIN_ROOTS } from '../../effects/board/antigravity-transcript';
 import { HookPayloadError, parseHookPayload, payloadValue, type HookPayload } from './hook-input';
@@ -185,7 +185,7 @@ function findAntigravityRepository(dir: string): { readonly status: 'opted-in' |
     const git = lstatSync(join(current, '.git'), { throwIfNoEntry: false });
     if (git) {
       if (!git.isDirectory() && !git.isFile()) throw new HookPayloadError('invalid .git entry');
-      return lstatSync(join(current, WORKFLOW_CONTRACT_MARKER_PATH), { throwIfNoEntry: false })
+      return lstatSync(join(current, POLICY_PATH), { throwIfNoEntry: false })
         ? { status: 'opted-in', repoRoot: current }
         : { status: 'non-opt-in', repoRoot: current };
     }

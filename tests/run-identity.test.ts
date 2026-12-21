@@ -25,7 +25,6 @@ function fixtureRepo(prefix: string): string {
   execFileSync('git', ['config', 'user.name', 'Fixture'], { cwd: root });
   execFileSync('git', ['config', 'user.email', 'fixture@example.com'], { cwd: root });
   mkdirSync(join(root, '.ai/harness'), { recursive: true });
-  writeFileSync(join(root, '.ai/harness/workflow-contract.json'), '{}\n');
   writeFileSync(join(root, '.ai/harness/policy.json'), '{}\n');
   execFileSync('git', ['add', '.'], { cwd: root });
   execFileSync('git', ['commit', '-q', '-m', 'fixture'], { cwd: root });

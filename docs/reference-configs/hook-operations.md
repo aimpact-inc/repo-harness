@@ -6,8 +6,8 @@ There is one host-event runtime. The observable path is:
 
 1. `~/.claude/settings.json` and `~/.codex/hooks.json` send host events to
    `repo-harness-hook`.
-2. The runtime validates the opt-in contract at
-   `.ai/harness/workflow-contract.json` and resolves the repository root.
+2. The runtime checks the opt-in file `.ai/harness/policy.json` and resolves the
+   repository root.
 3. The route registry matches `(event, routeId, matcher)` and invokes exactly
    one typed in-process handler.
 4. The handler returns a structured result; the runtime applies host-safe output

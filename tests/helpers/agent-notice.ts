@@ -24,7 +24,6 @@ export function registryNoticeFixture(): string {
   fixtureGit(root, ['init', '-q']);
   fixtureGit(root, ['config', 'maintenance.auto', 'false']);
   fixtureGit(root, ['config', 'gc.auto', '0']);
-  fixtureWrite(root, '.ai/harness/workflow-contract.json', '{}\n');
   fixtureWrite(root, '.ai/harness/policy.json', JSON.stringify({ context: { capability_source: 'registry' } }));
   writeNoticeRegistry(root);
   fixtureWrite(root, 'src/module/read.ts', 'export const read = () => 1;\n');
@@ -65,7 +64,6 @@ export function agentNoticeFixture(): string {
   fixtureGit(root, ['branch', '-M', 'main']);
   fixtureWrite(root, '.archcontext/product.yaml', 'schemaVersion: archcontext.product/v1\nid: product.test\nname: Test\n');
   fixtureWrite(root, 'docs/architecture/.projection-manifest.json', JSON.stringify({ profile: 'repo-harness/v1', targets: {} }));
-  fixtureWrite(root, '.ai/harness/workflow-contract.json', '{}\n');
   fixtureWrite(root, '.ai/harness/policy.json', JSON.stringify({ context: { capability_source: 'archcontext' } }));
   fixtureWrite(root, '.gitignore', NOTICE_IGNORE);
   fixtureWrite(root, 'home/.repo-harness/config.json', NOTICE_GLOBAL_CONFIG);

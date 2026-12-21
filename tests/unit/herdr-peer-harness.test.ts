@@ -31,7 +31,7 @@ describe("required herdr peer-harness guidance", () => {
 
   test("the managed block points to the Herdr reference without copying the peer guidance", () => {
     const rendered = renderedManagedBlock();
-    expect(rendered).toContain("docs/reference-configs/herdr-notify.md#herdr-dispatch");
+    expect(rendered).toContain("rh docs show herdr-notify");
     expect(rendered).not.toContain(PEER_HARNESS_HEADING);
     expect(rendered).not.toContain("{{#IF");
     expect(rendered).not.toContain("{{/IF}}");

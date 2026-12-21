@@ -269,7 +269,7 @@ function withAgySeat(callback: (fixture: AgyFixture) => void) {
     const setup = { ...registryEnv(home), PATH: [bin, "/usr/bin", "/bin"].join(delimiter), BUN_INSTALL: join(home, ".bun"), TMPDIR: home };
     mkdirSync(bin);
     mkdirSync(join(cwd, ".ai", "harness"), { recursive: true });
-    writeFileSync(join(cwd, ".ai", "harness", "workflow-contract.json"), "{}\n");
+    writeFileSync(join(cwd, ".ai", "harness", "policy.json"), "{}\n");
     const hooks = join(home, ".gemini", "config", "hooks.json");
     const bundle = join(seedGlobalPackageFixture(setup, { mutable: true }), "dist", "hook-entry.js");
     mkdirSync(dirname(hooks), { recursive: true });
@@ -4088,7 +4088,7 @@ if (res.status !== 0) throw new Error(res.stderr || res.stdout);
       const identity = identityOf(handoff);
       const repoDir = join(home, "repo");
       mkdirSync(join(repoDir, ".ai/harness"), { recursive: true });
-      writeFileSync(join(repoDir, ".ai/harness/workflow-contract.json"), "{}\n");
+      writeFileSync(join(repoDir, ".ai/harness/policy.json"), "{}\n");
       git(repoDir, "init", "-q");
       const foreground = host === "antigravity" ? "agy" : host;
       const status = host === "antigravity" ? agyStatus : { state: "done", app: host === "pi" ? "pi" : "claude-code" };

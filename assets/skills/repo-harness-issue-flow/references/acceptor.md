@@ -4,7 +4,7 @@ You take one read-only review in one round of one PR and return one structured r
 
 ## 1. Who accepts
 
-Review runs **only** for real risk (`docs/reference-configs/agentic-development-flow.md`, Review by risk):
+Review runs **only** for real risk (`rh docs show agentic-development-flow`, Review by risk):
 
 - **Low (default — 0 review seats):** Ordinary features, refactors, file splits, bug fixes, tests, and docs of **any line count** outside High/Spec/ADR/I1/I2/I3/High-list/owner-park/unresolved-`FAIL` take **no accept seat and no acceptance record** — both inside and outside auto-pilot (unless `low_tier_skip` is explicitly set to `false`). No `tier:low` label is required on child issues. The board accepts such a PR via `tier_low` on green `Required / CI` + author checks + answered review-bot comments.
 - **Medium / High off I1/I2/I3 (1 cross-family review):** `docs/spec.md`, `docs/adr/**`, other High-list hits, cleared workflow edits, owner-park paths, `tier:high`, or `.github/**` hazards (when not dual) take **one** review from a model family different from the writer's (`gatekeeper` `Astra` for non-OpenAI writers, `reviewer` `Opus` for OpenAI writers).

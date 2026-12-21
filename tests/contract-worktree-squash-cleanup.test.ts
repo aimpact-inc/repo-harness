@@ -69,7 +69,6 @@ function copyHelpers(cwd: string) {
     copyFileSync(join(HELPER_DIR, file), join(scriptsDir, file));
     copyFileSync(join(HELPER_DIR, file), join(harnessScriptsDir, file));
   }
-  copyFileSync(join(ROOT, "assets/workflow-contract.v1.json"), join(cwd, ".ai/harness/workflow-contract.json"));
   if (!existsSync(join(cwd, "docs/architecture/index.md"))) {
     writeFileSync(
       join(cwd, "docs/architecture/index.md"),

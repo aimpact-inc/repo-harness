@@ -35,7 +35,6 @@ function fixtureRepo(): string {
   mkdirSync(join(root, 'src'), { recursive: true });
   writeFileSync(join(root, 'src/example.ts'), 'export const fixture = true;\n');
   mkdirSync(join(root, '.ai/harness'), { recursive: true });
-  writeFileSync(join(root, '.ai/harness/workflow-contract.json'), '{}\n');
   writeFileSync(join(root, '.ai/harness/policy.json'), '{}\n');
   execFileSync('git', ['add', '.'], { cwd: root });
   execFileSync('git', ['commit', '-q', '-m', 'fixture'], { cwd: root });

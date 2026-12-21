@@ -265,7 +265,7 @@ function antigravityFixture(root: string) {
   const init = spawnSync('/usr/bin/env', ['-i', ...env, git, 'init', '-q', repo], { cwd: root, env: {}, encoding: 'utf8' });
   expect(init.status, init.stderr).toBe(0);
   mkdirSync(join(repo, '.ai/harness'), { recursive: true });
-  writeFileSync(join(repo, '.ai/harness/workflow-contract.json'), '{}\n');
+  writeFileSync(join(repo, '.ai/harness/policy.json'), '{}\n');
   const failures = join(repo, '.ai/harness/failures/latest.jsonl');
   function run(event: HookEvent, route: RouteId, input: unknown, extraEnv: string[] = [], entry = HOOK_ENTRY) {
     const command = renderAntigravityHookCommand(process.execPath, entry, event, route);
@@ -296,7 +296,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () =>
     }
     const noGit = f.run('PreToolUse', 'bash', { cwd: f.config, toolCall }, [`HOOK_REPO_ROOT=${f.repo}`]);
     expect([noGit.status, noGit.stdout, noGit.stderr]).toEqual([0, '', '']);
-    rmSync(join(f.repo, '.ai/harness/workflow-contract.json'));
+    rmSync(join(f.repo, '.ai/harness/policy.json'));
     const noMarker = f.run('PreToolUse', 'bash', { cwd: link, toolCall });
     expect([noMarker.status, noMarker.stdout, noMarker.stderr]).toEqual([0, '', '']);
     rmSync(join(f.repo, '.ai/harness'), { recursive: true });
@@ -518,7 +518,7 @@ process.exit(runHookCli(process.argv.slice(2)));
 
     // Two distinct opted-in repos are ambiguous and must fail closed on both guard routes.
     mkdirSync(join(otherRepo, '.ai/harness'), { recursive: true });
-    writeFileSync(join(otherRepo, '.ai/harness/workflow-contract.json'), '{}\n');
+    writeFileSync(join(otherRepo, '.ai/harness/policy.json'), '{}\n');
     for (const cwd of [agentDir, f.repo]) {
       expectAntigravityDeny(
         f.run('PreToolUse', 'bash', { cwd, workspacePaths: [agentDir, f.repo, otherRepo], toolCall: okTool }),

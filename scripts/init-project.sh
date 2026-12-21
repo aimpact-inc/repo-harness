@@ -22,8 +22,6 @@ if [[ -f "$PI_LIB_DIR/project-init-lib.sh" ]]; then
     # shellcheck source=/dev/null
     . "$PI_LIB_DIR/project-init-lib.sh"
 fi
-ASSETS_TEMPLATES_DIR="$SCRIPT_DIR/../assets/templates"
-ASSETS_WORKFLOW_CONTRACT="$SCRIPT_DIR/../assets/workflow-contract.v1.json"
 ASSETS_PLAN_MAP="$SCRIPT_DIR/../assets/plan-map.json"
 
 echo -e "${BLUE}=== Repo Harness Scaffold ===${NC}"
@@ -35,22 +33,6 @@ echo ""
 # Function to check if command exists
 command_exists() {
     command -v "$1" >/dev/null 2>&1
-}
-
-install_hook_settings_template() {
-    pi_print_codex_hook_trust_notice
-}
-
-install_hook_assets() {
-    pi_install_hook_assets "$PWD" "apply"
-    echo -e "${GREEN}Package helper guidance written to .ai/hooks/README.md${NC}"
-}
-
-create_contract_directories() {
-    while IFS= read -r rel_dir; do
-        [ -z "$rel_dir" ] && continue
-        mkdir -p "$rel_dir"
-    done < <(pi_workflow_contract_query_lines "$ASSETS_WORKFLOW_CONTRACT" "artifacts.requiredDirectories")
 }
 
 # Check package manager
@@ -240,36 +222,7 @@ create_nsh_app() {
 # Create project structure
 create_structure() {
     echo -e "${BLUE}Creating project structure...${NC}"
-    local TODAY
-    local NOW
-    TODAY="$(date +%Y-%m-%d)"
-    NOW="$(date '+%Y-%m-%d %H:%M')"
-
-    mkdir -p docs/reference-configs
-    if pi_should_generate_full_docs; then
-        mkdir -p docs/architecture
-    fi
-    mkdir -p .ai/context
-    mkdir -p .ai/harness/checks
-    mkdir -p .ai/harness/failures
-    mkdir -p .ai/harness/runs
-    mkdir -p .claude/templates
-    mkdir -p deploy/env
-    mkdir -p deploy/scripts
-    mkdir -p deploy/submissions
-    mkdir -p deploy/runbooks
-    mkdir -p deploy/release-checklists
-    mkdir -p deploy/sql
-    mkdir -p _ops/env
-    mkdir -p _ops/secrets
-    mkdir -p _ops/artifacts
-    mkdir -p _ops/logs
-    mkdir -p _ops/state
-    mkdir -p _ops/scratch
-    mkdir -p artifacts
-    create_contract_directories
-
-    # Create documentation files
+    mkdir -p docs
     cat > docs/CHANGELOG.md << 'EOF'
 # Changelog
 
@@ -284,35 +237,8 @@ All notable changes to this project will be documented in this file.
 *Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)*
 EOF
 
-    # Adoption writes the same contract template, so every new ledger uses one record format.
-    pi_workflow_contract_query_lines "$ASSETS_WORKFLOW_CONTRACT" "adoptionTemplates.files.lessonsLog.lines" > tasks/lessons.md
+    pi_print_codex_hook_trust_notice
 
-    pi_install_templates "$PWD" "$ASSETS_TEMPLATES_DIR" "apply"
-
-    local helper_names
-    helper_names="$(pi_workflow_contract_query_lines "$ASSETS_WORKFLOW_CONTRACT" "helpers.scripts" | xargs)"
-    pi_install_helpers "$PWD" "$ASSETS_TEMPLATES_DIR/helpers" "apply" "$helper_names"
-    # Canonical harness state surface:
-    # - .ai/harness/events.jsonl
-    # - .ai/harness/failures/latest.jsonl
-    # - .ai/harness/security/.gitkeep
-    # - .ai/harness/worktrees/.gitkeep
-    # - .ai/harness/runs/.gitkeep
-    pi_ensure_harness_state_surface "$PWD" "apply"
-
-    install_hook_settings_template
-
-    install_hook_assets
-
-    # Package scripts, the .gitignore managed block and the reference-config
-    # stubs come only from rh init (next steps), so this script writes none of them.
-
-    touch deploy/env/.gitkeep
-    touch deploy/scripts/.gitkeep
-    touch deploy/submissions/.gitkeep
-    touch deploy/runbooks/.gitkeep
-    touch deploy/release-checklists/.gitkeep
-    touch deploy/sql/.gitkeep
     # Create .env.example
     cat > .env.example << 'EOF'
 # Supabase
@@ -369,7 +295,7 @@ main() {
     echo "Next steps:"
     echo "  1. cd $PROJECT_NAME"
     echo "  2. Copy .env.example to .env and configure"
-    echo "  3. Run: rh init --repo . (writes the policy, CLAUDE.md, AGENTS.md, the workflow marker, package scripts, the .gitignore block, the reference-config stubs and the seed files; register each existing context block with rh capability register add)"
+    echo "  3. Run: rh init --repo . (writes .ai/harness/policy.json, the capability registry, CLAUDE.md, AGENTS.md, GEMINI.md, the package scripts and the .gitignore block; register each existing context block with rh capability register add)"
     echo "  4. Run: $PKG_MANAGER run dev"
     echo "  5. Open a GitHub issue for the first feature, then run: rh worktrees start --issue <number>"
     echo ""

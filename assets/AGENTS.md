@@ -8,20 +8,21 @@ Keep this file focused on the local contract for this primary functional block.
 - Capability ID: `workflow-engine-contract-assets`
 - Domain: `workflow-engine`
 - Name: `contract-assets`
-- Primary prefix: `.ai/context`
+- Primary prefix: `.archcontext`
 - Architecture module: `docs/architecture/modules/workflow-engine/contract-assets.md`
 
 ## Positioning
 
-Owns the package workflow contract, repo opt-in marker, templates, capability nodes, and the standalone resolver projection.
+Owns the package workflow contract, repo opt-in marker, templates, capability nodes, and the standalone resolver helper file.
 
 ## Source Map
 
-- Primary prefix: `.ai/context` (entrypoint)
+- Primary prefix: `.archcontext` (entrypoint)
 - Architecture module: `docs/architecture/modules/workflow-engine/contract-assets.md` (design-source)
 
 ## Refresh Hints
 
+- `bun run test:files tests/install-agent-fleet.test.ts --timeout 60000 --max-concurrency 1`
 - `bun test tests/workflow-contract.test.ts tests/scaffold-parity.test.ts`
 - `bun scripts/capability-resolver.ts validate --format text`
 - `bun run check:helpers`

@@ -51,7 +51,6 @@ function fixture(prefix: string, policy: Record<string, unknown> = {}): Fixture 
   };
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: root });
   git("init", "-q", "-b", "main");
-  write(".ai/harness/workflow-contract.json", "{}\n");
   write(".ai/harness/policy.json", `${JSON.stringify(policy)}\n`);
   write(".gitignore", ".ai/harness/state/\n.ai/harness/runs/\n.ai/harness/handoff/\n");
   git("add", "-A");
