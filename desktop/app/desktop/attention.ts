@@ -16,8 +16,8 @@ export function announceWaits(home: () => HomeView, onPress: () => void): void {
   const seen = new Set<string>();
   const reported = new Set<string>();
   effect(() => {
-    const { gap, repositories, waits } = home();
-    if (gap !== null) return;
+    const { gap, reading, repositories, waits } = home();
+    if (gap !== null || reading) return;
     // After a service start the repositories report one by one. The first report of each holds waits that are not new.
     const fresh = waits.filter((wait) => reported.has(wait.repository) && !seen.has(wait.id));
     for (const wait of waits) seen.add(wait.id);

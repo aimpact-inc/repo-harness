@@ -109,7 +109,7 @@ describe("liveHomeView joins Dev Activity", () => {
   const NOW = Date.parse("2026-12-20T15:00:00");
   const live = (patch: Partial<HomeSources> = {}) => liveHomeView({
     online: true, read: { state: "ok", home: HOME_BOARD, at: NOW }, registry: REGISTRY, registryRead: true,
-    activity: homeActivity(NOW), questions: new Map(), now: NOW, ...patch,
+    activity: homeActivity(NOW), questions: new Map(), reading: false, now: NOW, ...patch,
   });
   const merged = (activity: HomeSources["activity"]) => live({ activity }).stats.find(stat => stat.id === "merged")!.value;
 

@@ -1,6 +1,8 @@
 import { describe, expect, open, test, type App, type OpenOptions } from "nsh/test";
+import { createAskQuestion, questionCard } from "@rh/core/board/attention-inbox/ask-question";
 import type { BbsHomeV1 } from "@rh/core/board/bbs";
 import { unavailableDevActivitySnapshot } from "@rh/core/dev-activity/decode";
+import { sha256Hex } from "@rh/core/evidence/sha256";
 import { RUNTIME_OVERLAY_VERSION } from "@rh/core/operator/runtime-status";
 import { translate } from "../i18n";
 import { HOME_BOARD, homeActivity } from "../test-entries/home-board.fixture";
@@ -28,7 +30,7 @@ interface Shown { readonly id: string; readonly title: string; readonly body: st
 async function openShell(
   home: HomeReply | (() => HomeReply),
   {
-    repositories = REPOSITORIES as readonly object[], replies = {} as Readonly<Record<string, object>>,
+    repositories = REPOSITORIES as readonly object[], replies = {} as Readonly<Record<string, object>>, slow = "",
     activity = (): object => homeActivity(Date.now()), dock = [] as string[], shown = [] as Shown[], options = {} as OpenOptions,
   } = {},
 ): Promise<App> {
@@ -41,6 +43,8 @@ async function openShell(
       [`${ORIGIN}/api/v1/dev-activity`]: () => ({ body: activity() }),
       [`${ORIGIN}/api/v1/runtime/status`]: { body: TERMINALS },
       ...Object.fromEntries(Object.entries(replies).map(([path, body]) => [`${ORIGIN}/api/v1/${path}`, { body }])),
+      // Longer than the poll of Home.
+      ...(slow ? { [`${ORIGIN}/api/v1/${slow}`]: { delay: 40_000, body: {} } } : {}),
     },
     modules: {
       "repo-harness-native": {
@@ -154,41 +158,64 @@ describe("Sidebar", () => {
     const [first, second] = HOME_BOARD.repositories as [BbsHomeV1["repositories"][number], BbsHomeV1["repositories"][number]];
     const [deploy, question] = HOME_BOARD.owner_waits as [BbsHomeV1["owner_waits"][number], BbsHomeV1["owner_waits"][number]];
     const release = { ...deploy, target_number: 126, category: "release_set_go", id: "c".repeat(64) } as const;
+    const unread = { ...question, repository_id: "42", target_number: 214, id: "d".repeat(64) };
+    const card = questionCard(createAskQuestion({
+      question_id: "ask-215", repository_id: "77", thread_id: "thread", issue: 215, question: "Which server first?",
+      boundary: "ordinary", choices: [{ id: "shared", label: "Shared" }, { id: "own", label: "Own" }],
+      created_at: "2026-12-20T03:15:00.000Z",
+    }));
+    const asked = { ...question, target_number: 215, id: sha256Hex("ask-215") };
     let board: HomeReply = {
       ...HOME_BOARD, status: "1 repositories, 1 owner waits", repositories: [first], owner_waits: [deploy], recent_merges: [],
     };
     const dock: string[] = [];
     const shown: Shown[] = [];
-    const app = await openShell(() => board, { dock, shown, options: { clock: {} } });
+    const app = await openShell(() => board, {
+      dock, shown, options: { clock: {} }, slow: `repositories/${FIRST}/questions`,
+      replies: {
+        [`repositories/${SECOND}/questions`]: {
+          protocol: 1, kind: "operator_questions", repository_id: SECOND, questions: [card],
+        },
+      },
+    });
+    const bodies = () => shown.map(({ title, body }) => [title, body]);
     await app.waitUntil(() => dock.at(-1) === "1+");
     expect(shown).toEqual([]);
 
     board = {
-      ...board, status: "2 repositories, 3 known owner waits",
-      repositories: [{ ...first, owner_waits: 2 }, second], owner_waits: [deploy, release, question],
+      ...board, status: "2 repositories, 4 known owner waits",
+      repositories: [{ ...first, owner_waits: 3 }, second], owner_waits: [deploy, release, unread, question],
     };
     await app.clock!.runFor(31_000);
-    const body = `${zh("home.wait.release_set_go", { item: "PR #126" })}\nrepo-harness`;
-    expect(shown.map(({ title, body: text }) => [title, text])).toEqual([["Repo Harness", body]]);
-    expect(dock.at(-1)).toBe("3+");
+    expect(dock.at(-1)).toBe("4+");
+    // The text of the question on #214 does not arrive, and it holds the release for one poll only.
+    expect(shown).toEqual([]);
+    await app.clock!.runFor(31_000);
+    const announced = [[
+      zh("home.notify.many", { count: 2 }), `${zh("home.wait.ordinary", { item: "#214" })}\nrepo-harness`,
+    ]];
+    expect(bodies()).toEqual(announced);
 
     const complete: BbsHomeV1 = {
-      ...board, status: "2 repositories, 3 owner waits",
+      ...board, status: "2 repositories, 4 owner waits",
       repositories: [
-        board.repositories[0]!,
-        { ...second, freshness: "fresh", owner_waits: 1, parents: second.parents.map((row) => ({ ...row, freshness: "fresh" })) },
+        { ...first, owner_waits: 2 },
+        { ...second, freshness: "fresh", owner_waits: 2, parents: second.parents.map((row) => ({ ...row, freshness: "fresh" })) },
       ],
+      owner_waits: [deploy, release, question, asked],
     };
     board = "supervisor_not_running";
     await app.clock!.runFor(31_000);
     expect(dock.at(-1)).toBe("?");
     board = complete;
     await app.press("id:header-refresh");
-    await app.waitUntil(() => dock.at(-1) === "3");
-    expect(says(app, "nav-item-chat", "3")).toBe(true);
+    await app.waitUntil(() => dock.at(-1) === "4");
+    expect(says(app, "nav-item-chat", "4")).toBe(true);
     await app.press("id:nav-item-home");
-    expect(says(app, "home-stat-waits", "3")).toBe(true);
-    expect(shown.length).toBe(1);
+    expect(says(app, "home-stat-waits", "4")).toBe(true);
+    // The board names a question before its text arrives. The notification waits for the text.
+    await app.waitFor("text:Which server first?");
+    expect(bodies()).toEqual([...announced, ["Repo Harness", "Which server first?\nrepo-harness-page · #215"]]);
   });
 
   test("a press opens the Progress room, and a page of one repository stays open", async () => {

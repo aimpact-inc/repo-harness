@@ -4,6 +4,7 @@ import type { HomeView } from "./home-view";
 export const HOME_VIEW_SAMPLE: HomeView = {
   updated: "14:36",
   gap: null,
+  reading: false,
   waiting: 3,
   running: 4,
   stats: [

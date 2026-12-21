@@ -111,6 +111,8 @@ export interface HomeView {
   readonly updated: string | null;
   /** Null when the waits and the repository states are read. With a gap they are unknown, never zero. */
   readonly gap: HomeGap | null;
+  /** The text of the questions is still on its way, so a title can still change. */
+  readonly reading: boolean;
   /** Null while any repository's count is unknown: a partial sum is never shown as the total. */
   readonly waiting: number | null;
   readonly running: number | null;
@@ -221,6 +223,7 @@ export function homeViewFromBbs(
   return {
     updated: null,
     gap: null,
+    reading: false,
     waiting,
     running: null,
     stats: [
