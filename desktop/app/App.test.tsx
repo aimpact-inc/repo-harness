@@ -618,7 +618,9 @@ describe("Batch 3B workspaces headless UI", () => {
 
     await app.press("id:environment-open-skills");
     expect(app.texts()).not.toContain(wait);
-    expect(app.texts()).toContain("think");
+    expect(app.shows("id:skill-row-think")).toBe(true);
+    // Antigravity has no judged skill here, so it has no column.
+    expect(app.texts()).not.toContain(translate("en", "setup.host.antigravity"));
     for (const skill of TOOL_CATALOG.tools.filter((entry) => entry.kind === "skill")) {
       expect(app.shows(`id:tool-row-${skill.id}`)).toBe(true);
       expect(app.texts()).toContain(skill.name);
@@ -630,9 +632,14 @@ describe("Batch 3B workspaces headless UI", () => {
     await app.press("id:environment-back");
 
     await app.press("id:environment-open-mcp");
-    expect(app.shows("id:bot-access-section")).toBe(true);
+    expect(app.texts()).toContain("rh mcp serve");
     expect(app.texts().join(" ")).toContain("Dot");
     expect(app.texts()).toContain("architecture.map");
+    await app.press("id:environment-back");
+
+    await app.press("id:environment-open-notify");
+    expect(app.shows("id:notify-section")).toBe(true);
+    expect(app.shows("id:hc-section")).toBe(true);
   });
 
   test("EnvironmentPage holds the documentation language of the current repository and the stale registrations", async () => {

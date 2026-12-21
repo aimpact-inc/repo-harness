@@ -1,7 +1,7 @@
 export const en = {
   'settings.pending.title': 'Reading agent settings',
   'settings.failed.title': 'Agent settings could not be read',
-  'settings.reason.config_invalid': 'The agents section of ~/.repo-harness/config.json is not valid. Correct it, then refresh.',
+  'settings.reason.config_invalid': 'The running repo-harness cannot read ~/.repo-harness/config.json. Your settings are still in the file. Another version may have written it: run rh update, then refresh.',
   'settings.reason.settings_invalid': 'The agent settings failed validation.',
   'settings.reason.unreachable': 'The local service did not answer.',
   'settings.runtimes.unavailable.collection_pending': 'Detecting installed agents. The list shows when the first detection finishes.',
@@ -252,7 +252,7 @@ export const en = {
 export const zh: Readonly<Record<keyof typeof en, string>> = {
   'settings.pending.title': '正在读取 Agent 设置',
   'settings.failed.title': '读不到 Agent 设置',
-  'settings.reason.config_invalid': '~/.repo-harness/config.json 的 agents 段不合法。改正后刷新。',
+  'settings.reason.config_invalid': '正在运行的 repo-harness 读不懂 ~/.repo-harness/config.json，你的设置还在文件里。可能是别的版本写的：先运行 rh update，再刷新。',
   'settings.reason.settings_invalid': 'Agent 设置没有通过校验。',
   'settings.reason.unreachable': '本机服务没有响应。',
   'settings.runtimes.unavailable.collection_pending': '正在检测已安装的 Agent。第一次检测完成后显示列表。',
