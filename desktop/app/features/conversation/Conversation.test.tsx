@@ -7,6 +7,8 @@ import {
 } from "@rh/core/operator/conversation";
 import type { BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
 import { translate } from "../../i18n";
+import { answerQuestionFromCard, questionCard } from "@rh/core/board/attention-inbox/ask-question";
+import { CONVERSATION, OWNER_QUESTION, THREAD_REPLIES } from "../../test-entries/conversation.fixture";
 import type { FixtureReply } from "./Conversation.fixture";
 
 const FIRST = "repo_0123456789abcdef";
@@ -69,8 +71,9 @@ const refuse = (status: number, code: string, message = "Refused for a test."): 
 });
 
 async function openConsole(
-  routes: Partial<Record<"read" | "feedback" | "focus" | "close", (body: Record<string, string>) => FixtureReply>>,
+  routes: Partial<Record<"read" | "feedback" | "focus" | "close" | "answer", (body: Record<string, string>) => FixtureReply>>,
   height = 900,
+  documents: () => Readonly<Record<string, object>> = () => ({}),
 ) {
   const calls: { readonly route: string; readonly body: Record<string, string> }[] = [];
   const registry: { rows: readonly (typeof REPOSITORIES)[number][]; reads: number } = { rows: REPOSITORIES, reads: 0 };
@@ -85,14 +88,16 @@ async function openConsole(
         registry.reads += 1;
         return { body: { protocol: 1, kind: "operator_repositories", repositories: registry.rows, stale_registrations: 0 } };
       },
+      ...Object.fromEntries(Object.keys(documents()).map((path) => [`${API}/${FIRST}/${path}`, () => ({ body: documents()[path] })])),
       [`${API}/*/board/seats`]: { body: SEATS },
     },
     modules: {
       "repo-harness-native": {
         "OperatorHost.randomUuid": "00000000-0000-4000-8000-000000000001",
         "OperatorHost.postWrite": (path: string, raw: string) => {
-          if (!path.startsWith(CONVERSATION_ROUTE)) return refuse(503, "unavailable");
-          const route = path.slice(CONVERSATION_ROUTE.length);
+          const answers = path.endsWith("/questions/answers");
+          if (!answers && !path.startsWith(CONVERSATION_ROUTE)) return refuse(503, "unavailable");
+          const route = answers ? "answer" : path.slice(CONVERSATION_ROUTE.length);
           const body = JSON.parse(raw) as Record<string, string>;
           calls.push({ route, body });
           const answer = routes[route as keyof typeof routes];
@@ -116,8 +121,8 @@ async function openConsole(
   return { app, clock: app.clock!, calls, bodies, refreshRegistry, chooseRepository, openLink };
 }
 
-async function openConversation(routes: Parameters<typeof openConsole>[0]) {
-  const opened = await openConsole(routes);
+async function openConversation(...options: Parameters<typeof openConsole>) {
+  const opened = await openConsole(...options);
   await opened.app.press("id:nav-item-chat");
   return opened;
 }
@@ -191,33 +196,94 @@ describe("Repository conversation", () => {
       "new line",
       en("conversation.plan", { done: 1, total: 2 }),
       "Build the panes",
-      "First worker reply",
     ]) {
       expect(shown).toContain(expected);
     }
 
     const partial = `text:${en("conversation.source.truncated")}`;
     expect(app.shows(`id:conversation-orchestrator-thread >> ${partial}`)).toBe(true);
+    // The question service does not answer here, so the list does not look as if no thread waits.
+    expect(app.shows("id:conversation-waits-unread")).toBe(true);
+    const openThread = async (digit: string) => {
+      if (app.shows("id:conversation-back")) await app.press("id:conversation-back");
+      await app.press(`id:conversation-worker-${threadId(digit)}`);
+    };
+    await openThread("b");
+    expect(app.texts()).toContain("First worker reply");
     expect(app.shows(`id:conversation-worker-thread >> ${partial}`)).toBe(false);
 
     const panes = [app.layout("id:conversation-orchestrator"), app.layout("id:conversation-workers")];
     expect(panes[0]!.x + panes[0]!.width).toBeLessThanOrEqual(panes[1]!.x + 1);
     expect(panes[1]!.x + panes[1]!.width).toBeLessThanOrEqual(920);
 
-    await app.press(`id:conversation-worker-${threadId("c")}`);
+    await openThread("c");
     expect(app.texts()).toContain("pane output");
     expect(app.texts()).toContain(en("conversation.source.pane"));
     expect(app.texts().join("\n")).not.toContain("First worker reply");
-    await app.press(`id:conversation-worker-${threadId("d")}`);
+    await openThread("d");
     expect(app.texts()).toContain(en("conversation.unavailable.session_unbound"));
 
     // No message in the newest part of a log does not prove that the thread is empty.
-    await app.press(`id:conversation-worker-${threadId("e")}`);
+    await openThread("e");
     expect(app.shows(`id:conversation-worker-thread >> ${partial}`)).toBe(true);
     expect(app.texts()).not.toContain(en("conversation.empty"));
-    await app.press(`id:conversation-worker-${threadId("f")}`);
+    await openThread("f");
     expect(app.shows(`id:conversation-worker-thread >> ${partial}`)).toBe(false);
     expect(app.texts()).toContain(en("conversation.empty"));
+  });
+
+  test("lists the threads by what they wait for, and answers a question in its thread", async () => {
+    const { questions } = THREAD_REPLIES;
+    let open: readonly object[] = questions.questions;
+    const { app, clock, bodies } = await openConversation({
+      read: () => ok(CONVERSATION),
+      feedback: () => ok({ status: "sent" }),
+      answer: () => {
+        open = [];
+        const { question } = answerQuestionFromCard(OWNER_QUESTION, { choice_id: "tell", answered_at: "2026-12-21T00:00:00.000Z" });
+        return ok({
+          protocol: 1, kind: "operator_question_answer", repository_id: FIRST, outcome: "answered", card: questionCard(question),
+        });
+      },
+    }, 900, () => ({ ...THREAD_REPLIES, questions: { ...questions, questions: open } }));
+    const inGroup = (group: string, words: string) => app.shows(`id:conversation-group-${group} >> text:${words}`);
+    await app.waitUntil(() => inGroup("running", "#812 切换仓库后清空旧消息"));
+    expect(inGroup("running", "运行受影响的用例")).toBe(true);
+    expect(inGroup("running", "PR #840")).toBe(true);
+    expect(inGroup("idle", "#813 窄窗口布局")).toBe(true);
+    expect(inGroup("waits", "#814 界面文案")).toBe(true);
+    // No seat reported #815 and no board has its title.
+    expect(inGroup("unknown", "#815")).toBe(true);
+    const words = app.texts();
+    expect(words.indexOf("0.44 发布计划")).toBeLessThan(words.indexOf("布局笔记"));
+
+    await app.press(`id:conversation-worker-${threadId("3")}`);
+    await app.waitFor("id:conversation-questions >> id:question-q-words");
+    await app.press("id:question-q-words >> role:button[发给总控]");
+    await app.press(`id:question-q-words >> role:button[${en("questions.submit")}]`);
+    await app.waitUntil(() => app.shows(`text:${en("questions.answer", { answer: "发给总控" })}`));
+    // The thread does not wait any more, and the answer stays in view until the thread closes.
+    await clock.runFor(4000);
+    await app.waitFor(`text:Antigravity · ${en("conversation.state.running")} · 12m`);
+    expect(app.shows("id:conversation-questions >> id:question-q-words")).toBe(true);
+    await app.press("id:conversation-back");
+    expect(inGroup("running", "#814 界面文案")).toBe(true);
+    await app.press(`id:conversation-worker-${threadId("1")}`);
+    expect(app.shows("id:conversation-questions")).toBe(false);
+
+    await app.press("id:conversation-worker-thread >> id:conversation-quote-m14");
+    expect(app.shows("id:conversation-quote")).toBe(true);
+    await app.type("id:conversation-input", "Merge after the tests");
+    await app.press("id:conversation-send");
+    await app.waitFor("id:conversation-sent");
+    expect(bodies("feedback").map((body) => body.body)).toEqual([
+      "> #812 切换仓库后清空旧消息: 新用例通过，正在跑受影响的其余用例。\n\nMerge after the tests",
+    ]);
+    expect(app.shows("id:conversation-quote")).toBe(false);
+
+    await app.press("id:conversation-back");
+    await app.press("id:conversation-page-release-plan");
+    await app.waitFor("id:pages-page");
   });
 
   test("sends one message for a double press and clears it only after the mailbox accepts it", async () => {
@@ -289,9 +355,10 @@ describe("Repository conversation", () => {
     });
     await app.waitFor("text:Plan the next wave.");
     await app.type("id:conversation-input", "Keep this draft for a deliberate retry");
-    for (const message of ["Another write to this target is running.", "The operator audit log is unavailable."]) {
+    for (const reason of [en("write.refused.busy"), en("write.refused.audit")]) {
       await app.press("id:conversation-send");
-      await app.waitFor(`text:${message} Try later.`);
+      await app.waitFor(`text:${reason}`);
+      expect(app.texts().join("\n")).not.toContain("Try later.");
       expect(app.shows("id:conversation-send-unknown")).toBe(false);
       expect(app.shows("id:conversation-send-refused")).toBe(true);
       expect(app.value("id:conversation-input")).toBe("Keep this draft for a deliberate retry");
@@ -534,9 +601,9 @@ describe("Repository conversation", () => {
       focus: () => answers.shift() ?? ok({ status: "focused" }),
     });
     await app.waitFor("text:Plan the next wave.");
-    for (const message of ["Another write to this target is running.", "The operator audit log is unavailable."]) {
+    for (const reason of [en("write.refused.busy"), en("write.refused.audit")]) {
       await app.press("id:conversation-open-pane");
-      await app.waitFor(`text:${en("conversation.pane.refused")}. ${message} Try later.`);
+      await app.waitFor(`text:${en("conversation.pane.refused")}. ${reason}`);
       expect(app.texts()).not.toContain(en("conversation.pane.unknown"));
       await app.waitFor("text:Plan the next wave.");
       expect(app.enabled("id:conversation-open-pane")).toBe(true);

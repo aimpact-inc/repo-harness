@@ -24,6 +24,10 @@ export const en = {
 
   'write.reload.title': 'Reload this page',
   'write.reload.body': 'The write token of this page is not valid, for example after the service restarted. Nothing was changed. Reload the page, then try again.',
+  'write.refused.audit': 'The record of actions cannot be written, so nothing was done.',
+  'write.refused.busy': 'An earlier action still runs. Try again in a moment.',
+  'write.refused.unreachable': 'The local service did not answer.',
+  'write.refused.other': 'The local service refused the request.',
 
   'copy.action': 'Copy {label}',
   'copy.idle': 'Copy',
@@ -138,6 +142,10 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
 
   'write.reload.title': '请刷新这个页面',
   'write.reload.body': '这个页面的写 token 无效，例如服务重启过。什么都没有改动。刷新整个页面，再操作一次。',
+  'write.refused.audit': '操作记录写不进去，所以什么都没做。',
+  'write.refused.busy': '上一个操作还没结束，稍后再试。',
+  'write.refused.unreachable': '本机服务没有响应。',
+  'write.refused.other': '本机服务拒绝了这个请求。',
 
   'copy.action': '复制{label}',
   'copy.idle': '复制',

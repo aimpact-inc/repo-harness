@@ -1,3 +1,6 @@
+import { BOARD_PROTOCOL } from "@rh/core/board/board-contract";
+import { createAskQuestion, questionCard } from "@rh/core/board/attention-inbox/ask-question";
+import { artifactCardForPage, type PageVersionV1 } from "@rh/core/operator/pages";
 import type { ConversationMessageV1, ConversationThreadV1, OperatorConversationV1 } from "@rh/core/operator/conversation";
 
 const REPOSITORY_ID = "repo_0123456789abcdef";
@@ -210,16 +213,63 @@ export const CONVERSATION: OperatorConversationV1 = {
   workers: [CODEX_WORKER, PI_WORKER, AGY_WORKER, UNBOUND_WORKER],
 };
 
-/** The same mailbox thread after the orchestrator seat took a new session. */
-export const REBOUND_CONVERSATION: OperatorConversationV1 = {
-  ...CONVERSATION,
-  orchestrator: {
-    ...ORCHESTRATOR,
-    binding: `binding_${"5".repeat(64)}`,
-    messages: [say("m0", "assistant", "新会话已接手，正在读取任务进度。")],
-    omitted_messages: 0,
-    activity: [],
-  },
+const AT = "2026-12-20T23:48:00.000Z";
+const ISSUE = "https://github.com/aimpact-inc/repo-harness/issues";
+
+const seat = (issue: number, status: string, pr: number | null) => ({
+  address: `t${issue}`, name: null, agent: null, state: "live", status, status_kind: status, status_msg: null,
+  status_ms: Date.parse(AT), turn: 1, where: null, branch: null,
+  seat_status: "observed", seat: "worker", issue, pr, parent: "800",
+});
+
+const item = (number: number, title: string) => ({
+  number, title, url: `${ISSUE}/${number}`, state: "open", labels: [], tier: null, milestone: null, blocked_by: [],
+  claim: { status: "none" }, claim_status: { status_kind: "none" }, writer_completion: null,
+  open_questions: { status: "observed", questions: [] }, pull_requests: [], merge_hold: { status: "none" },
+});
+
+const board = {
+  protocol: BOARD_PROTOCOL, kind: "repo-harness.board", observed_at: AT, repository: "aimpact-inc/repo-harness",
+  default_branch: "main", acceptance_merge: "on",
+  parent: { number: 800, title: "会话页", url: `${ISSUE}/800`, state: "open", labels: [], milestone: null },
+  plan: { status: "absent", truncated: false }, merge_hold: { status: "none" },
+  items: [item(812, "切换仓库后清空旧消息"), item(813, "窄窗口布局"), item(814, "界面文案")],
+  pull_requests: [], path_owners: { status: "observed", owners: [] },
+  execution: { status: "observed", terminals: [] }, seat_liveness: { status: "observed", probes: [] },
+  daily_run: { status: "missing" },
+  tooling: { hc: { status: "unavailable", reason: "hc_missing" }, herdr_app: { status: "not_pinned" } },
 };
 
-export const EMPTY_CONVERSATION: OperatorConversationV1 = { ...CONVERSATION, orchestrator: null, workers: [] };
+const page = (name: string, title: string, created_at: string) => {
+  const version: PageVersionV1 = {
+    protocol: 1, kind: "repo-harness.page-version", name, version: 1, title, size_bytes: 120, sha256: "a".repeat(64),
+    path: `.repo-harness/artifacts/${name}/v0001.html`, created_at,
+  };
+  return { name, versions: [version], card: artifactCardForPage(version) };
+};
+
+export const OWNER_QUESTION = createAskQuestion({
+  question_id: "q-words", question: "按钮写「发送」还是「发给总控」？", boundary: "ordinary",
+  repository_id: "123456", thread_id: "issue:814", issue: 814,
+  choices: [{ id: "send", label: "发送" }, { id: "tell", label: "发给总控" }], created_at: AT,
+});
+
+/** What the local service knows about the sample threads: #812 runs, #813 is idle, #814 asks, #815 has no seat. */
+export const THREAD_REPLIES = {
+  "board/seats": {
+    protocol: 1, kind: "repo-harness.board-seats", observed_at: AT, repository_id: "123456",
+    seats: [seat(812, "working", 840), seat(813, "idle", null), seat(814, "working", null)],
+  },
+  "board?parent=800": board,
+  pages: {
+    protocol: 1, kind: "operator_pages", repository_id: REPOSITORY_ID,
+    pages: [
+      page("layout-notes", "布局笔记", "2026-12-18T08:00:00.000Z"),
+      page("release-plan", "0.44 发布计划", "2026-12-20T08:00:00.000Z"),
+    ],
+  },
+  questions: {
+    protocol: 1, kind: "operator_questions", repository_id: REPOSITORY_ID,
+    questions: [questionCard(OWNER_QUESTION)],
+  },
+};

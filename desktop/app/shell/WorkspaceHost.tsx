@@ -111,7 +111,10 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
           openedRepositoryId={props.store.conversationRepoId()}
           selection={selectedRepository()}
           onConnect={props.store.openConversation}
-          onOpenPages={() => props.store.navigate({ workspace: "pages", module: null, item: null })}
+          origin={props.origin}
+          refreshTick={props.store.refreshTick()}
+          activity={props.store.devActivity()}
+          onOpenPage={(item) => props.store.navigate({ workspace: "pages", module: null, item })}
         />
       </If>
 
