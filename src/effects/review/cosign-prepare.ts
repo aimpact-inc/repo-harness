@@ -21,6 +21,8 @@ export interface PrepareCosignLaunchInput extends Omit<CosignLaunchV1, 'launch' 
   readonly seatArgv: readonly string[];
   /** Combined only: the original `reviewPacket` output, never text read back from a launch. */
   readonly reviewPacket?: string;
+  /** Throws unless the caller still holds its grant. It runs before each durable write. */
+  readonly authorize: () => void;
 }
 
 export interface PreparedCosignLaunch {
@@ -63,7 +65,7 @@ function worktreeAtHead(worktreePath: string, head: string): string {
  * would block this subject with nothing to read.
  */
 export function prepareCosignLaunch(input: PrepareCosignLaunchInput): PreparedCosignLaunch {
-  const { env, request, proposal, seat, host, parent, seatArgv, reviewPacket } = input;
+  const { env, request, proposal, seat, host, parent, seatArgv, reviewPacket, authorize } = input;
   const relative_path = cosignInputRelativePath(request);
   const worktree = worktreeAtHead(input.worktreePath, request.subject.head_sha);
   const content = renderCosignInput(request, proposal);
@@ -78,9 +80,10 @@ export function prepareCosignLaunch(input: PrepareCosignLaunchInput): PreparedCo
   }
   // An unreadable earlier reservation throws here. `createCosignLaunch` decides again under its lock.
   if (readCosignLaunch(env, request.subject) !== null) throw new CosignPrepareError('already_reserved');
+  authorize();
   // No existing file is ours: each request has a fresh UUID.
   const path = ensureWorktreeInputFile({ ...inputLocation(worktree, request), content, harnessMarker: () => false });
-  const reservation = createCosignLaunch(env, { request, seat, host, parent, launch, ...pin });
+  const reservation = createCosignLaunch(env, { request, seat, host, parent, launch, ...pin }, authorize);
   return Object.freeze({ argv, reservation, input: Object.freeze({ worktree, path, relative_path }) });
 }
 

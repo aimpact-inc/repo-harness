@@ -815,7 +815,8 @@ The post writes a comment and starts nothing. One head can hold one proposal.
 Only the third command starts a seat, and it prints the terminal. Wait until that
 seat ends its turn, then run `--collect` with the same terminal. `--status`
 changes nothing. Add `--json` to a `cosign` command for the request ID and the
-subject digest.
+subject digest. The first collection closes the seat only while the signer still
+runs in its pane. A later collection keeps the seat open, so close it yourself.
 
 **Supervisor.** The local Supervisor runs each `cosign` command for the bound
 orchestrator. It uses the registered checkout of the bound repository and checks
@@ -833,7 +834,10 @@ family.
 
 **Binding.** The signature covers the repository, the pull request, the head, the
 kind, the decision comment, the scope and the text of each evidence comment. If
-one of them changes, the old answer does not count.
+one of them changes, the old answer does not count. The proposal and each cited
+comment must come from an account that GitHub reports with write access to the
+repository. Another proposal on the same head makes it ambiguous, unless GitHub
+reports that its author has no write access.
 
 **One start.** rh reserves the exact proposal before it opens the seat and never
 releases that reservation.

@@ -16,6 +16,7 @@ import {
 import { decodeRestPullRequest } from '../../../core/board/source-pull-request';
 import { gitExecFileSync, withoutRepositorySelectingGitEnv } from '../../git/runner';
 import { readGhJson, readRestList, type GhInput } from '../collect-gh';
+import { commentWriter } from '../collaborator-permission';
 import { readIssueComments } from '../github-reads';
 
 export type CosignLiveErrorCode =
@@ -83,7 +84,9 @@ function readBoardItems(input: LiveCosignPullRequestInput, repository: string): 
 }
 
 /** Every read names the origin repository, so `GH_REPO` and the default repository of gh select nothing. */
-function readLivePullRequest(input: LiveCosignPullRequestInput): { readonly live: LiveCosignPullRequestV1; readonly page: BoardCommentPageV1 } {
+function readLivePullRequest(input: LiveCosignPullRequestInput): {
+  readonly live: LiveCosignPullRequestV1; readonly page: BoardCommentPageV1; readonly writer: (login: string) => boolean | undefined;
+} {
   const get = (path: string) => readGhJson(input, ['api', '--hostname', 'github.com', path]);
   const { database_id, name_with_owner: repository } = read('repository_unverified', () => {
     const origin = githubRemoteRepository(gitExecFileSync(['remote', 'get-url', 'origin'], {
@@ -112,6 +115,7 @@ function readLivePullRequest(input: LiveCosignPullRequestInput): { readonly live
   return {
     live: { repository, repository_id: String(database_id), parent: input.parent, pr: input.pr, head_sha: after.head_sha, head_ref: after.head_ref },
     page: { truncated: thread.truncated || thread.comments.length < after.comment_count, comments: thread.comments },
+    writer: commentWriter(input, repository),
   };
 }
 
@@ -120,12 +124,12 @@ function readLivePullRequest(input: LiveCosignPullRequestInput): { readonly live
  * It throws `CosignLiveError` or `CosignProposalError`; both carry only a fixed code.
  */
 export function readLiveCosignProposal(input: LiveCosignProposalInput): LiveCosignProposalV1 {
-  const { live, page } = readLivePullRequest(input);
-  return Object.freeze({ ...live, proposal: resolveCosignProposal({ ...live, decision_url: input.decision_url, page }) });
+  const { live, page, writer } = readLivePullRequest(input);
+  return Object.freeze({ ...live, proposal: resolveCosignProposal({ ...live, decision_url: input.decision_url, page, writer }) });
 }
 
 /** The URL of the one proposal on the live head. It is a locator: pass it to `readLiveCosignProposal` to check the proposal. */
 export function findLiveCosignDecision(input: LiveCosignPullRequestInput): LiveCosignDecisionV1 {
-  const { live, page } = readLivePullRequest(input);
-  return Object.freeze({ ...live, decision_url: findCosignDecisionUrl({ ...live, page }) });
+  const { live, page, writer } = readLivePullRequest(input);
+  return Object.freeze({ ...live, decision_url: findCosignDecisionUrl({ ...live, page, writer }) });
 }

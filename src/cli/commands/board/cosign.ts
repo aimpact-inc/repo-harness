@@ -82,6 +82,8 @@ interface Operation extends Target {
   readonly host: BoardHostPortsV1;
   /** Read the live proposal and the caller again. Throws unless both still match the request. */
   readonly current: () => LiveCosignProposalV1;
+  /** Read the caller again without a provider read. The store runs it before each durable write. */
+  readonly authorize: () => void;
   readonly assertConnected: () => void;
 }
 
@@ -148,18 +150,28 @@ function readScope(operation: Operation): HostCosignResultV1 {
 }
 
 /**
- * Close the collected standalone seat through the slot-aware port. A combined seat closes after its review publishes.
- * The verdict is already recorded, so a failure here only keeps the seat. A later explicit collection can close it.
+ * The pane still runs the signer that this collection read: the same program, turn and foreground process.
+ * A recorded retry read no signer, and the shell of a pane can outlive its signer and run another program,
+ * so neither proves ownership. The pane then stays open for a person.
  */
-function closeStandaloneSeat({ host, env, current }: Operation, address: string, { request, launch }: CosignLaunchV1, collected: HcTerminal | null): 'closed' | 'kept' {
+function signerOwns(now: HcTerminal, collected: HcTerminal | null): boolean {
+  return collected?.foreground != null && now.foreground?.pid === collected.foreground.pid
+    && now.pid === collected.pid && now.turn === collected.turn;
+}
+
+/**
+ * Close the collected standalone seat through the slot-aware port. A combined seat closes after its review publishes.
+ * The verdict is already recorded, so a failure here only keeps the seat.
+ */
+function closeStandaloneSeat({ host, env, current, assertConnected }: Operation, address: string, { request, launch }: CosignLaunchV1, collected: HcTerminal | null): 'closed' | 'kept' {
   try {
     current();
     // The port closes only an address that this listing bound to the repository.
     if (host.seatTerminals(request.subject.repository_id).status !== 'observed') return 'kept';
     const now = hcGet(address, { env });
     if (now.labels[RH_LABEL.cosign] !== request.request_id || now.argv?.at(-1) !== launch
-      || now.state !== 'live' || isBusyWorkerStatus(now.status?.state)
-      || (collected !== null && (now.pid !== collected.pid || now.turn !== collected.turn))) return 'kept';
+      || now.state !== 'live' || isBusyWorkerStatus(now.status?.state) || !signerOwns(now, collected)) return 'kept';
+    assertConnected();
     return host.closeTerminal(address).status === 'closed' ? 'closed' : 'kept';
   } catch {
     return 'kept';
@@ -177,7 +189,7 @@ function canResumeReview(address: string, env: NodeJS.ProcessEnv): boolean {
 }
 
 async function collect(operation: Operation, address: string): Promise<Answer> {
-  const { repo_root, repository_id, pr, env, host, current, assertConnected } = operation;
+  const { repo_root, repository_id, pr, env, host, current, authorize, assertConnected } = operation;
   const result = await withReviewLock(repository_id, async (lock): Promise<Answer> => {
     const reserved = readReserved(operation);
     if (reserved === null) return { answer: answered(pr, null, 'missing'), exit: COSIGN_READ_EXIT.missing };
@@ -190,7 +202,7 @@ async function collect(operation: Operation, address: string): Promise<Answer> {
     else {
       collected = hcGet(address, { env });
       try {
-        receipt = collectCosign({ ...replay, terminalAddress: address, terminal: collected });
+        receipt = collectCosign({ ...replay, terminalAddress: address, terminal: collected, authorize });
       } catch (error) {
         if (recorded.status !== 'in_progress' || !(error instanceof CosignSeatWorkingError)) throw error;
         return { answer: answered(pr, launch, 'in_progress', { terminal: address }), exit: COSIGN_READ_EXIT.in_progress };
@@ -210,6 +222,10 @@ async function collect(operation: Operation, address: string): Promise<Answer> {
     // The review is public when its seat closes, so a later change only keeps the seat.
     const closing: BoardHostPortsV1 = { ...host, closeTerminal(terminal) {
       try { current(); } catch { return { status: 'unavailable', reason: 'caller_unverified' }; }
+      try {
+        if (!signerOwns(hcGet(terminal, { env }), collected)) return { status: 'unavailable', reason: 'signer_unverified' };
+        assertConnected();
+      } catch { return { status: 'unavailable', reason: 'signer_unverified' }; }
       return host.closeTerminal(terminal);
     } };
     const gh = createGhRunner(repo_root, env.REPO_HARNESS_GH_BIN);
@@ -277,6 +293,9 @@ export async function runHostCosign({ request, caller, repo_root, env, host, ass
     const verified = verifyCaller();
     const operation: Operation = {
       ...target, repository_id, env, host, assertConnected,
+      authorize() {
+        if (!isDeepStrictEqual(verifyCaller(), verified)) throw new BoardCosignError('caller_unverified');
+      },
       current() {
         // The GitHub reads use the service environment of the operation.
         const live = readLiveCosignProposal(operation);
@@ -284,7 +303,7 @@ export async function runHostCosign({ request, caller, repo_root, env, host, ass
         if (live.head_sha !== head_sha || cosignSubjectDigest(live.proposal.subject) !== subject_sha256) {
           throw new CosignLiveError('pull_request_changed');
         }
-        if (!isDeepStrictEqual(verifyCaller(), verified)) throw new BoardCosignError('caller_unverified');
+        operation.authorize();
         return live;
       },
     };

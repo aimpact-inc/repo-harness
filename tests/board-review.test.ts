@@ -3158,13 +3158,13 @@ test('redactReviewInputText and renderReviewInputDocument enforce narrowed #4213
 
 const cosignUrl = (id: number) => `https://github.com/o/r/pull/42#issuecomment-${id}`;
 const cosignComment = (id: number, body: string, extra: Partial<BoardCommentV1> = {}): BoardCommentV1 =>
-  ({ ...comment(body, cosignUrl(id)), performed_via_github_app: null, ...extra });
+  ({ ...comment(body, cosignUrl(id)), author_login: 'owner', performed_via_github_app: null, ...extra });
 const cosignFields = { head_sha: SHA, kind: 'scope_growth', decision: 'Include both paths.\nKeep the gate.', scope: ['src/b.ts', 'src/a.ts'], evidence: [cosignUrl(3), cosignUrl(2)] } as const;
 const cosignProposalBody = serializeCosignProposal(cosignFields);
 const jointDecision = 'Joint decision (orchestrator + advisor)';
 const cosignEvidence = [cosignComment(2, jointDecision + '\r\nReason: The type check needs both paths.'), cosignComment(3, 'Tests\r\npassed.')];
 const cosignSource = (extra: Partial<CosignProposalSourceV1> = {}): CosignProposalSourceV1 => ({
-  repository: 'o/r', repository_id: '101', pr: 42, head_sha: SHA, decision_url: cosignUrl(1),
+  repository: 'o/r', repository_id: '101', pr: 42, head_sha: SHA, decision_url: cosignUrl(1), writer: () => true,
   page: page(cosignComment(1, cosignProposalBody), ...cosignEvidence, cosignComment(4, 'Unrelated.', { author_association: 'NONE' })), ...extra,
 });
 function cosignRefusal(source: CosignProposalSourceV1): string {
@@ -3176,6 +3176,17 @@ function cosignRefusal(source: CosignProposalSourceV1): string {
   }
   return 'resolved';
 }
+
+test('only an author with observed repository write access can propose, cite or compete', () => {
+  const reader = (login: string) => login === 'owner';
+  expect(cosignRefusal(cosignSource({ writer: () => false }))).toBe('comment_write_access');
+  expect(cosignRefusal(cosignSource({ writer: () => undefined }))).toBe('comment_write_access');
+  const cited = page(cosignComment(1, cosignProposalBody), cosignEvidence[0]!, cosignComment(3, 'Tests\r\npassed.', { author_login: 'member' }));
+  expect(cosignRefusal(cosignSource({ page: cited, writer: reader }))).toBe('comment_write_access');
+  const rival = (login: string) => page(cosignComment(1, cosignProposalBody), ...cosignEvidence, cosignComment(5, cosignProposalBody, { author_login: login }));
+  expect(cosignRefusal(cosignSource({ page: rival('member'), writer: login => login === 'owner' ? true : login === 'member' ? false : undefined }))).toBe('resolved');
+  expect(cosignRefusal(cosignSource({ page: rival('unknown'), writer: login => login === 'owner' ? true : undefined }))).toBe('proposal_ambiguous');
+});
 
 test('seat scope replay accepts only the authenticated digest of the current proposal and never reads local evidence', () => {
   const { decision_url, ...source } = cosignSource();

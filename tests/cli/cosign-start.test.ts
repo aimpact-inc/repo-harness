@@ -63,10 +63,10 @@ function fixture(initiator: StartStandaloneCosignInput['initiator'] = anthropic,
 
   const head_sha = fixtureGit(worktree, ['rev-parse', 'HEAD']).trim();
   const url = (id: number) => `https://github.com/o/r/pull/42#issuecomment-${id}`;
-  const comment = (id: number, body: string) => ({ url: url(id), body, author_association: 'MEMBER', performed_via_github_app: null, created_at: at });
+  const comment = (id: number, body: string) => ({ url: url(id), body, author_association: 'MEMBER', author_login: 'owner', performed_via_github_app: null, created_at: at });
   const decision = serializeCosignProposal({ head_sha, kind: 'scope_growth', decision: 'Include the file.', scope: ['src/a.ts'], evidence: [url(2)] });
   const repository = { repository: 'o/r', repository_id: REPOSITORY, pr: 42, head_sha };
-  const proposal = resolveCosignProposal({ ...repository, decision_url: url(1),
+  const proposal = resolveCosignProposal({ ...repository, decision_url: url(1), writer: () => true,
     page: { truncated: false, comments: [comment(1, decision), comment(2, 'Joint decision (orchestrator + advisor)\nThe file holds the shared caller, and both tests passed.')] } });
   const live = { ...repository, parent: 10, head_ref: 'topic', proposal };
   const plan = planCosignSeat({ configuration: readSeatsConfiguration(env, { probes }), probes, quota, initiator, review: { mode: 'standalone' } });

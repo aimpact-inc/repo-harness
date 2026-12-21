@@ -47,17 +47,29 @@ function fixture() {
   return { home, env, directory, launchPath: base + '.launch.json', resultPath: base + '.result.json' };
 }
 
+test('a caller that loses its grant during the build creates no reservation and no result', () => {
+  const { env, launchPath, resultPath } = fixture();
+  const revoked = () => { throw new Error('caller_unverified'); };
+  expect(() => createCosignLaunch(env, launch, revoked)).toThrow('caller_unverified');
+  expect(existsSync(launchPath)).toBe(false);
+  createCosignLaunch(env, launch, () => {});
+  const observe = mock(() => observed);
+  expect(() => recordCosignResult(env, live, observe, revoked)).toThrow('caller_unverified');
+  expect(observe).toHaveBeenCalledTimes(1);
+  expect(existsSync(resultPath)).toBe(false);
+});
+
 test('reserves the canonical live subject once, including after an uncertain submission', () => {
   const { env, directory } = fixture();
   const observe = mock(() => observed);
   expect(readCosignLaunch(env, live)).toBeNull();
   expect(readCosignResult(env, live, observe)).toEqual({ status: 'missing' });
   expect(existsSync(directory)).toBe(false);
-  expect(() => recordCosignResult(env, live, observe)).toThrow(code('launch_missing'));
-  expect(createCosignLaunch(env, launch)).toEqual(launch);
+  expect(() => recordCosignResult(env, live, observe, () => {})).toThrow(code('launch_missing'));
+  expect(createCosignLaunch(env, launch, () => {})).toEqual(launch);
   const retry = { ...request, request_id: crypto.randomUUID() };
   const another = { ...launch, parent: 11, request: retry, launch: renderCosignTask(retry) + marker };
-  expect(() => createCosignLaunch(env, another)).toThrow(code('duplicate_launch'));
+  expect(() => createCosignLaunch(env, another, () => {})).toThrow(code('duplicate_launch'));
   expect(readCosignLaunch(env, { ...live, scope: [...live.scope].reverse() })).toEqual(launch);
   expect(readCosignResult(env, live, observe)).toEqual({ status: 'in_progress' });
   expect(observe).not.toHaveBeenCalled();
@@ -71,13 +83,13 @@ for (const verdict of ['COSIGNED', 'REJECTED'] as const) {
       expect(stored).toEqual(launch);
       return observation;
     });
-    createCosignLaunch(env, launch);
-    const receipt = recordCosignResult(env, live, observe);
+    createCosignLaunch(env, launch, () => {});
+    const receipt = recordCosignResult(env, live, observe, () => {});
     expect(receipt.answer).toEqual(observation.answer);
     expect(JSON.parse(readFileSync(launchPath, 'utf8'))).toEqual(launch);
     expect(JSON.parse(readFileSync(resultPath, 'utf8'))).toEqual(receipt);
-    expect(() => createCosignLaunch(env, launch)).toThrow(code('duplicate_launch'));
-    expect(() => recordCosignResult(env, live, observe)).toThrow(code('duplicate_result'));
+    expect(() => createCosignLaunch(env, launch, () => {})).toThrow(code('duplicate_launch'));
+    expect(() => recordCosignResult(env, live, observe, () => {})).toThrow(code('duplicate_result'));
     expect(readCosignResult(env, live, observe)).toEqual({ status: 'completed', receipt });
     expect(observe).toHaveBeenCalledTimes(2);
     expect(observe).toHaveBeenNthCalledWith(1, launch);
@@ -89,12 +101,12 @@ for (const verdict of ['COSIGNED', 'REJECTED'] as const) {
 
 test('a changed proposal selects no old result and a misplaced launch fails closed', () => {
   const { env, launchPath } = fixture();
-  createCosignLaunch(env, launch);
-  recordCosignResult(env, live, () => observed);
+  createCosignLaunch(env, launch, () => {});
+  recordCosignResult(env, live, () => observed, () => {});
   const observe = mock(() => observed);
   const changed = { ...live, evidence: [ref(2, 'One test failed.')] };
   expect(readCosignResult(env, changed, observe)).toEqual({ status: 'missing' });
-  expect(() => recordCosignResult(env, changed, observe)).toThrow(code('launch_missing'));
+  expect(() => recordCosignResult(env, changed, observe, () => {})).toThrow(code('launch_missing'));
   const different = createCosignRequest({
     request_id: crypto.randomUUID(), subject: changed, review: request.review, initiator: request.initiator,
   });
@@ -105,8 +117,8 @@ test('a changed proposal selects no old result and a misplaced launch fails clos
 
 test('only the claimed session id reaches replay and the stored signer still needs independent proof', () => {
   const { env, resultPath } = fixture();
-  createCosignLaunch(env, launch);
-  const receipt = recordCosignResult(env, live, () => observed);
+  createCosignLaunch(env, launch, () => {});
+  const receipt = recordCosignResult(env, live, () => observed, () => {});
   const replay = mock(() => observed);
   const replaceId = (session_id: unknown) => writeFileSync(resultPath,
     JSON.stringify({ ...receipt, signer: { ...signer, session_id } }) + '\n');
@@ -126,23 +138,23 @@ test('the store rejects invalid launch metadata and path inputs before creating 
     { launch: marker }, { launch: launch.launch + '\nmore' }, { launch: launch.launch + marker },
     { launch: '界'.repeat(11_000) + marker }, { launch: 'task\0' + marker },
     { request: { ...request, subject_sha256: '../wrong' } },
-  ]) expect(() => createCosignLaunch(env, { ...launch, ...change } as CosignLaunchV1)).toThrow();
+  ]) expect(() => createCosignLaunch(env, { ...launch, ...change } as CosignLaunchV1, () => {})).toThrow();
   expect(() => readCosignLaunch(env, { ...live, repository_id: '../outside' })).toThrow();
   expect(existsSync(directory)).toBe(false);
 });
 
 test('a different host or ambiguous session cannot complete a launch, and a flipped receipt cannot prove itself', () => {
   const { env, resultPath } = fixture();
-  createCosignLaunch(env, launch);
+  createCosignLaunch(env, launch, () => {});
   const wrongHost = () => ({ ...observed, signer: { ...signer, harness: 'pi' as const } });
-  expect(() => recordCosignResult(env, live, wrongHost)).toThrow(code('host_mismatch'));
-  expect(() => recordCosignResult(env, live, () => ({ ...observed, matching_prompts: 2 }))).toThrow();
+  expect(() => recordCosignResult(env, live, wrongHost, () => {})).toThrow(code('host_mismatch'));
+  expect(() => recordCosignResult(env, live, () => ({ ...observed, matching_prompts: 2 }), () => {})).toThrow();
   expect(existsSync(resultPath)).toBe(false);
-  const receipt = recordCosignResult(env, live, () => observed);
+  const receipt = recordCosignResult(env, live, () => observed, () => {});
   const flipped = { ...receipt, answer: { ...answer, verdict: 'COSIGNED' } };
   writeFileSync(resultPath, JSON.stringify(flipped) + '\n');
   expect(() => readCosignResult(env, live, () => observed)).toThrow();
-  expect(() => recordCosignResult(env, live, () => observed)).toThrow(code('duplicate_result'));
+  expect(() => recordCosignResult(env, live, () => observed, () => {})).toThrow(code('duplicate_result'));
   const ambiguous = JSON.stringify(receipt).replace('"verdict":', '"verdict":"COSIGNED","verdict":');
   writeFileSync(resultPath, ambiguous + '\n');
   expect(() => readCosignResult(env, live, () => observed)).toThrow(code('invalid_record'));
@@ -155,10 +167,10 @@ test('a partial launch and an orphan completion both block a new start without l
   mkdirSync(directory, { recursive: true });
   writeFileSync(launchPath, '{"request":');
   expect(() => readCosignLaunch(env, live)).toThrow(code('invalid_record'));
-  expect(() => createCosignLaunch(env, launch)).toThrow(code('duplicate_launch'));
+  expect(() => createCosignLaunch(env, launch, () => {})).toThrow(code('duplicate_launch'));
   renameSync(launchPath, resultPath);
   expect(() => readCosignResult(env, live, () => observed)).toThrow(code('invalid_record'));
-  expect(() => createCosignLaunch(env, launch)).toThrow(code('invalid_record'));
+  expect(() => createCosignLaunch(env, launch, () => {})).toThrow(code('invalid_record'));
   expect(readFileSync(resultPath, 'utf8')).toBe('{"request":');
   expect(existsSync(launchPath)).toBe(false);
 });
@@ -168,18 +180,18 @@ test('refuses a linked board ancestor, a linked launch and a hard-linked result 
   const other = join(home, 'other');
   mkdirSync(other);
   symlinkSync(other, env.REPO_HARNESS_HOME, 'junction');
-  expect(() => createCosignLaunch(env, launch)).toThrow(code('unsafe_path'));
+  expect(() => createCosignLaunch(env, launch, () => {})).toThrow(code('unsafe_path'));
   expect(() => readCosignLaunch(env, live)).toThrow(code('unsafe_path'));
   expect(existsSync(join(other, 'board'))).toBe(false);
   renameSync(env.REPO_HARNESS_HOME, join(home, 'old-link'));
-  createCosignLaunch(env, launch);
+  createCosignLaunch(env, launch, () => {});
   const archived = join(other, 'archived');
   renameSync(launchPath, archived);
   symlinkSync(archived, launchPath, 'file');
-  expect(() => recordCosignResult(env, live, () => observed)).toThrow(code('unsafe_path'));
+  expect(() => recordCosignResult(env, live, () => observed, () => {})).toThrow(code('unsafe_path'));
   renameSync(launchPath, join(other, 'linked'));
   renameSync(archived, launchPath);
-  recordCosignResult(env, live, () => observed);
+  recordCosignResult(env, live, () => observed, () => {});
   linkSync(resultPath, archived);
   expect(() => readCosignResult(env, live, () => observed)).toThrow(code('unsafe_path'));
 });

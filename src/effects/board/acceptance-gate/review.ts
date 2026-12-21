@@ -7,6 +7,7 @@ import { ACCEPTANCE_CLAIM_HEADER } from '../../../core/board/acceptance-gate/rev
 import { parseReviewComments } from '../../../core/board/acceptance-gate/review-rules';
 import { collectBoard, type BoardCollectInput } from '../collect';
 import { BoardCollectError, runGh, runGhText } from '../collect-gh';
+import { commentWriter } from '../collaborator-permission';
 import { readIssueComments, readRepositoryId } from '../github-reads';
 import type { CodexRestrictedStartupResult } from '../../../core/board/seats-dispatch/codex-seat-startup';
 import { piSeatStartupFailedMessage, type PiSeatStartupResult } from '../../../core/board/seats-dispatch/pi-seat-startup';
@@ -976,7 +977,7 @@ async function runReviewLocked(
       if (page.comments.length === 0 || checkScopeGrowth(board, pr) === null) continue;
       const receipt = input.readScopeCosign({
         env, parent: input.parent, repository: board.repository, repository_id: repositoryId,
-        pr: pr.number, head_sha: pr.head_sha, page,
+        pr: pr.number, head_sha: pr.head_sha, page, writer: commentWriter(input, board.repository),
         worktree: () => worktree(pr.head_ref, pr.head_sha),
       });
       if (receipt !== undefined) scopeCosigns.set(pr.number, receipt);

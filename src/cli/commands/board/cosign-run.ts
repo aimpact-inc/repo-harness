@@ -160,6 +160,7 @@ export async function runBoardCosign(input: BoardCosignInput, ports: BoardCosign
         if (selected?.seat !== start.seat) throw new CosignPrepareError('seat_mismatch');
         const prepared = prepareCosignLaunch({
           env, request: selected.request, parent, proposal, seat: start.seat, host: runtime, worktreePath, seatArgv, reviewPacket,
+          authorize: () => assertCurrent(worktree),
         });
         reservation = prepared.reservation;
         return { argv: prepared.argv };

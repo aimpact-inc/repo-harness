@@ -45,14 +45,14 @@ const citedEvidence = (proof: string) => `Joint decision (orchestrator + advisor
 function live(head_sha: string, proof = 'Tests passed.') {
   const comment = (id: number, body: string) => ({
     url: `https://github.com/${REPOSITORY}/pull/${PR}#issuecomment-${id}`, body,
-    created_at: '2026-12-20T00:00:00Z', author_association: 'MEMBER', performed_via_github_app: null,
+    created_at: '2026-12-20T00:00:00Z', author_association: 'MEMBER', author_login: 'owner', performed_via_github_app: null,
   });
   const evidence = comment(2, citedEvidence(proof));
   const decision = comment(1, serializeCosignProposal({
     head_sha, kind: 'scope_growth', decision: 'Include the parser.', scope: ['src/parser.ts'], evidence: [evidence.url],
   }));
   return resolveCosignProposal({
-    repository: REPOSITORY, repository_id: REPOSITORY_ID, pr: PR, head_sha, decision_url: decision.url,
+    repository: REPOSITORY, repository_id: REPOSITORY_ID, pr: PR, head_sha, decision_url: decision.url, writer: () => true,
     page: { truncated: false, comments: [decision, evidence] },
   });
 }
@@ -77,7 +77,7 @@ function fixture(options: { verdict?: CosignAnswerV1['verdict']; harness?: 'code
   });
   const { argv } = prepareCosignLaunch({
     env, worktreePath: worktree, proposal, request, parent, seat: start.seat, host: 'claude', seatArgv: ['claude'],
-    reviewPacket: standalone ? undefined : reviewTask,
+    reviewPacket: standalone ? undefined : reviewTask, authorize: () => {},
   });
   const launch = argv.at(-1)!;
   const answer: CosignAnswerV1 = {
@@ -122,7 +122,7 @@ function fixture(options: { verdict?: CosignAnswerV1['verdict']; harness?: 'code
     terminal, gh, closed, answer, proposal,
     /** The same seat after a normal review launch, with a valid review reply. */
     ordinary: () => { reply(ordinaryLaunch, review); return { ...terminal, argv: ['claude', ordinaryLaunch] }; },
-    recordCosign: () => collectCosign({ ...cosign, env, terminal, terminalAddress: 't9' }),
+    recordCosign: () => collectCosign({ ...cosign, env, terminal, terminalAddress: 't9', authorize: () => {} }),
     watch: (seen = terminal) => on(seen, () => readSeatReceipt(input, agyReviewSource, Number(REPOSITORY_ID))),
     collect: (seen = terminal) => on(seen, () => collectReview(input, agyReviewSource, host)),
     combined: (seen = terminal, change: Partial<typeof cosign> = {}) =>

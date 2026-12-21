@@ -182,11 +182,11 @@ function isUserInput(entry: SessionLogEntry): boolean {
     || (isRecord(entry.value.attachment) && entry.value.attachment.type === 'queued_command');
 }
 
-/** A tool call or tool result supersedes earlier assistant text. One reply can span many records. */
+/** A tool call or tool result supersedes earlier assistant text. One reply can span many records. Progress text is no answer. */
 function finalOutput(entries: readonly SessionLogEntry[]): string {
   let texts: string[] = [];
   for (const entry of entries) {
-    if (entry.kind !== 'message') continue;
+    if (entry.kind !== 'message' || entry.phase === 'commentary') continue;
     const final = entry.role === 'assistant'
       && !entry.parts.some(part => part.kind === 'tool_call' || part.kind === 'code_change');
     if (!final) texts = [];

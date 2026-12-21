@@ -352,6 +352,10 @@ describe('seat session evidence', () => {
     expect(codex.read('codex')).toEqual(observed);
     codex.write('codex', [...early, turn('turn-b'), message('assistant', 'output_text', cosign)]);
     expect(codex.read('codex')).toMatchObject({ ok: false, code: 'turn_changed' });
+    // Progress text after the last tool result is commentary. Only the final answer is the output.
+    const phased = (phase: string, value: string) => ({ type: 'response_item', payload: { type: 'message', role: 'assistant', phase, content: [{ type: 'output_text', text: value }] } });
+    codex.write('codex', [...early.slice(0, -1), phased('commentary', 'Writing the answer now.'), phased('final_answer', cosign)]);
+    expect(codex.read('codex')).toEqual(observed);
   });
 
   test('a session that is not one clean launch turn is refused', () => {

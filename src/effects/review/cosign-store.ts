@@ -117,9 +117,12 @@ function storedLaunch(paths: Files): CosignLaunchV1 | null {
   return launch;
 }
 
-/** Never remove a partial write. Even an unreadable reservation must block another start. */
+/**
+ * Never remove a partial write. Even an unreadable reservation must block another start.
+ * `authorize` checks the caller last, after any slow observation, so a caller that left or lost its grant creates nothing.
+ */
 function createOnce<T extends CosignLaunchV1 | CosignReceiptV1>(
-  paths: Files, kind: 'launch' | 'result', build: () => T,
+  paths: Files, kind: 'launch' | 'result', build: () => T, authorize: () => void,
 ): T {
   const lock = acquireExclusiveDirectoryLock(paths.root, relative(paths.root, paths.lock));
   try {
@@ -128,6 +131,7 @@ function createOnce<T extends CosignLaunchV1 | CosignReceiptV1>(
     const duplicate = kind === 'launch' ? 'duplicate_launch' : 'duplicate_result';
     if (present(path)) refuse(duplicate);
     const value = build();
+    authorize();
     lock.assertOwned();
     createFileExclusiveDurably(path, Buffer.from(JSON.stringify(value) + '\n'), 0o600,
       error => (error as NodeJS.ErrnoException).code === 'EEXIST' ? new CosignStoreError(duplicate) : error);
@@ -137,13 +141,13 @@ function createOnce<T extends CosignLaunchV1 | CosignReceiptV1>(
 }
 
 /** Only a successful reservation permits one submission of the trusted generated prompt. */
-export function createCosignLaunch(env: NodeJS.ProcessEnv, launch: CosignLaunchV1): CosignLaunchV1 {
+export function createCosignLaunch(env: NodeJS.ProcessEnv, launch: CosignLaunchV1, authorize: () => void): CosignLaunchV1 {
   const bound = validateLaunch(launch);
   const paths = files(env, bound.request);
   return createOnce(paths, 'launch', () => {
     if (present(paths.result)) refuse('invalid_record');
     return bound;
-  });
+  }, authorize);
 }
 
 export function readCosignLaunch(env: NodeJS.ProcessEnv, live: CosignSubjectV1): CosignLaunchV1 | null {
@@ -156,12 +160,14 @@ function observation(launch: CosignLaunchV1, observe: ObserveCosign): CosignObse
   return observed;
 }
 
-export function recordCosignResult(env: NodeJS.ProcessEnv, live: CosignSubjectV1, observe: ObserveCosign): CosignReceiptV1 {
+export function recordCosignResult(
+  env: NodeJS.ProcessEnv, live: CosignSubjectV1, observe: ObserveCosign, authorize: () => void,
+): CosignReceiptV1 {
   const paths = liveFiles(env, live);
   return createOnce(paths, 'result', () => {
     const launch = storedLaunch(paths) ?? refuse('launch_missing');
     return attestCosign(launch.request, paths.subject, observation(launch, observe));
-  });
+  }, authorize);
 }
 
 export function readCosignResult(env: NodeJS.ProcessEnv, live: CosignSubjectV1, replay: ReplayCosign): CosignResultState {

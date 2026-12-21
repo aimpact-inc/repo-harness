@@ -25,6 +25,8 @@ export interface CosignCollectInput extends CosignReplayInput {
   readonly terminalAddress: string;
   /** A fresh hcGet of terminalAddress. */
   readonly terminal: HcTerminal;
+  /** Throws unless the caller still holds its grant. It runs after the native read, before the result is written. */
+  readonly authorize: () => void;
 }
 
 /** Only a verified launch with a live working turn can report progress. */
@@ -86,7 +88,7 @@ export function collectCosign(input: CosignCollectInput): CosignReceiptV1 {
         && hcStatusClass(terminal.status?.state ?? null) === 'working') throw new CosignSeatWorkingError();
       return evidence;
     });
-  });
+  }, input.authorize);
 }
 
 export function replayCosign(input: CosignReplayInput): CosignResultState {

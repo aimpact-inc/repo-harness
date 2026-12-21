@@ -43,14 +43,14 @@ const citedEvidence = (proof: string) => `Joint decision (orchestrator + advisor
 function live(head_sha: string, proof = 'Tests passed.') {
   const comment = (id: number, body: string) => ({
     url: 'https://github.com/o/r/pull/42#issuecomment-' + id, body,
-    created_at: '2026-12-20T00:00:00Z', author_association: 'MEMBER', performed_via_github_app: null,
+    created_at: '2026-12-20T00:00:00Z', author_association: 'MEMBER', author_login: 'owner', performed_via_github_app: null,
   });
   const evidence = comment(2, citedEvidence(proof));
   const decision = comment(1, serializeCosignProposal({
     head_sha, kind: 'scope_growth', decision: 'Include the parser.', scope: ['src/parser.ts'], evidence: [evidence.url],
   }));
   return resolveCosignProposal({
-    repository: 'o/r', repository_id, pr, head_sha, decision_url: decision.url,
+    repository: 'o/r', repository_id, pr, head_sha, decision_url: decision.url, writer: () => true,
     page: { truncated: false, comments: [decision, evidence] },
   });
 }
@@ -75,7 +75,7 @@ function fixture(options: { combined?: boolean; seat?: CosignLaunchV1['seat']; w
     seats: [start], writer_models: ['gemini-4'], writer_family: 'google',
   }, start, 'claude', { status: 'observed', threads: [] }) : undefined;
   const { argv: preparedArgv, reservation, input: privateInput } = preparation.prepareCosignLaunch({
-    env, worktreePath: worktree, proposal, request, parent, seat, host: 'claude', seatArgv: ['claude'], reviewPacket: packet,
+    env, worktreePath: worktree, proposal, request, parent, seat, host: 'claude', seatArgv: ['claude'], reviewPacket: packet, authorize: () => {},
   });
   const tamper = (changes: Partial<CosignLaunchV1>) => {
     const filename = [repository_id, pr, request.subject_sha256.slice('sha256:'.length)].join('-') + '.launch.json';
@@ -99,7 +99,7 @@ function fixture(options: { combined?: boolean; seat?: CosignLaunchV1['seat']; w
     foreground: { pid: 2, name: 'claude', argv: ['claude', '--', launch], cwd: worktree },
   };
   const replay = { env, worktree, parent, proposal };
-  const input = { ...replay, terminalAddress: terminal.address, terminal };
+  const input = { ...replay, terminalAddress: terminal.address, terminal, authorize: () => {} };
   const answer: CosignAnswerV1 = {
     protocol: 1, kind: 'repo-harness-cosign-answer', request_id: request.request_id, subject_sha256: request.subject_sha256,
     verdict: options.combined ? 'REJECTED' : 'COSIGNED', reason: 'Checked the proposed scope.',

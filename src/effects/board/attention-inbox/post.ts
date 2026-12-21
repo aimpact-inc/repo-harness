@@ -11,6 +11,7 @@ import { withSeatLine } from '../../../core/board/seats-dispatch/seat-line';
 import { BoardSourceError, decodeRestRepository, type BoardCommentPageV1 } from '../../../core/board/source';
 import { decodeRestPullRequest } from '../../../core/board/source-pull-request';
 import { BoardCollectError, readGhJson, runGhText, type GhInput } from '../collect-gh';
+import { commentWriter } from '../collaborator-permission';
 import { readIssueComments } from '../github-reads';
 
 export interface AdvisorPlanPostContextV1 {
@@ -107,7 +108,7 @@ export function readCosignTarget(input: GhInput, pr: number): CosignProposalTarg
   if (pull.repository_id !== database_id || pull.state !== 'open' || pull.is_draft || page.comments.length !== pull.comment_count) {
     throw new BoardCollectError('board post cosign-proposal requires an open, ready pull request with a complete thread');
   }
-  return { repository, repository_id: String(database_id), pr, head_sha: pull.head_sha, page };
+  return { repository, repository_id: String(database_id), pr, head_sha: pull.head_sha, page, writer: commentWriter(input, repository) };
 }
 
 /** The ports of a real run: `gh api` reads the thread, `gh issue comment` posts to an issue or a pull request alike. */

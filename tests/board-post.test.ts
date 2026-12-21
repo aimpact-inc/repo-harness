@@ -47,11 +47,11 @@ const COSIGN_FIELDS = {
   scope: ['src/z.ts', 'src/a.ts'], evidence: [RECORD],
 } as const;
 const evidence = {
-  url: RECORD, created_at: '2026-12-20T00:00:00Z', author_association: 'MEMBER',
+  url: RECORD, created_at: '2026-12-20T00:00:00Z', author_association: 'MEMBER', author_login: 'owner',
   performed_via_github_app: null, body: 'Joint decision (orchestrator + advisor): The change needs both files.',
 };
 const cosignTarget = {
-  repository: 'o/r', repository_id: '101', pr: 9, head_sha: SHA, page: { truncated: false, comments: [evidence] },
+  repository: 'o/r', repository_id: '101', pr: 9, head_sha: SHA, page: { truncated: false, comments: [evidence] }, writer: () => true,
 };
 const DECISION = 'https://github.com/o/r/issues/100#issuecomment-4';
 const BLOCK = { protocol: 3, kind: 'repo-harness.plan', merge_order: [[2862, 2863], 2864], holds: [{ issue: 2863, reason: 'owner first' }], seat_limits: { worker: 3 } } as const;
@@ -468,13 +468,13 @@ describe('runBoardPost posts through the port, and a dry run writes nothing', ()
         const ok = (value: unknown) => ({ status: 0, stdout: JSON.stringify(value) });
         switch (args[3]) {
           case 'repos/{owner}/{repo}': return ok(repo);
-          case 'repos/o/r/issues/9/comments?per_page=20&page=1': return ok([{ ...evidence, html_url: RECORD }]);
+          case 'repos/o/r/issues/9/comments?per_page=20&page=1': return ok([{ ...evidence, html_url: RECORD, user: { login: 'owner' } }]);
           case 'repos/o/r/pulls/9': return change === null ? { status: 1, stdout: '', stderr: 'HTTP 404' } : ok({ ...pull, ...change });
           default: throw new Error('unexpected read');
         }
       },
     }, 9);
-    expect(read({})).toEqual(cosignTarget);
+    expect({ ...read({}), writer: cosignTarget.writer }).toEqual(cosignTarget);
     for (const change of [null, { state: 'closed' }, { draft: true }, { comments: 2 }, { base: { ...pull.base, repo: { ...repo, id: 102 } } }]) {
       expect(() => read(change)).toThrow(BoardCollectError);
     }

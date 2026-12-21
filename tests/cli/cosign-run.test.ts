@@ -25,14 +25,14 @@ import { tmpWorkspace } from '../helpers/repo-fixture';
 const parent = 7, pr = 42, repository_id = '101', repository = 'o/r', head_sha = 'a'.repeat(40);
 const url = (id: number) => 'https://github.com/o/r/pull/42#issuecomment-' + id;
 const comment = (id: number, body: string) => ({
-  html_url: url(id), body, created_at: '2026-01-01T00:00:00Z', author_association: 'MEMBER', performed_via_github_app: null,
+  html_url: url(id), body, created_at: '2026-01-01T00:00:00Z', author_association: 'MEMBER', user: { login: 'owner' }, performed_via_github_app: null,
 });
 const scope = 'src/effects/board/closeout.ts';
 const proposal = comment(1, serializeCosignProposal({
   head_sha, kind: 'scope_growth', decision: 'Include closeout.', scope: [scope], evidence: [url(2)],
 }));
 const evidence = comment(2, 'Joint decision (orchestrator + advisor)\nCloseout shares the changed lock path.');
-const { subject } = resolveCosignProposal({ repository_id, repository, pr, head_sha, decision_url: url(1),
+const { subject } = resolveCosignProposal({ repository_id, repository, pr, head_sha, decision_url: url(1), writer: () => true,
   page: { truncated: false, comments: decodeIssueComments([proposal, evidence], 'fixture') } });
 const probes: SeatPoolProbe[] = [
   { ...emptySeatPoolProbe('codex', 'available'), sign_in: 'logged_in', models: 'ok', listed: [{ id: ASTRA_MODEL, disabled: false }] },
@@ -119,6 +119,7 @@ function fixture(gatekeeper: 'codex' | 'pi' = 'codex') {
       const ok = (value: unknown) => ({ status: 0, stdout: JSON.stringify(value) });
       if (endpoint === 'repos/{owner}/{repo}' || endpoint === 'repos/o/r') return ok(repo);
       if (endpoint === 'repos/o/r/issues/7') return ok(parentIssue);
+      if (endpoint === 'repos/o/r/collaborators/owner/permission') return ok({ permission: 'write', user: { login: 'owner' } });
       if (endpoint === 'repos/o/r/issues/7/sub_issues?per_page=50') return ok([[issue(8)]]);
       if (endpoint === 'repos/o/r/pulls/42') return ok({
         number: pr, html_url: 'https://github.com/o/r/pull/42', state: 'open', merged: false, merged_at: null, draft: false,

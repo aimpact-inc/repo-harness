@@ -19,3 +19,17 @@ export function readCollaboratorWritePermission(input: GhInput, repository: stri
   }
   throw new BoardSourceError(`${endpoint} returned invalid collaborator permission`);
 }
+
+/** Effective write access of comment authors, read once per login. Undefined when GitHub gave no usable answer. */
+export function commentWriter(input: GhInput, repository: string): (login: string) => boolean | undefined {
+  const known = new Map<string, boolean | undefined>();
+  return login => {
+    const key = login.toLowerCase();
+    if (!known.has(key)) {
+      let value: boolean | undefined;
+      try { value = readCollaboratorWritePermission(input, repository, login); } catch { value = undefined; }
+      known.set(key, value);
+    }
+    return known.get(key);
+  };
+}

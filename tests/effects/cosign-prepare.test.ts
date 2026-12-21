@@ -24,11 +24,11 @@ const citedEvidence = (proof: string) => `Joint decision (orchestrator + advisor
 
 function resolve(head_sha: string, evidence = EVIDENCE) {
   const live = (id: number, body: string) => ({
-    url: url(id), body, author_association: 'MEMBER', performed_via_github_app: null, created_at: '2026-12-20T00:00:00Z',
+    url: url(id), body, author_association: 'MEMBER', author_login: 'owner', performed_via_github_app: null, created_at: '2026-12-20T00:00:00Z',
   });
   const body = serializeCosignProposal({ head_sha, kind: 'scope_growth', decision: DECISION, scope: ['src/a.ts'], evidence: [url(2)] });
   return resolveCosignProposal({
-    repository: 'o/r', repository_id: '101', pr: 42, head_sha, decision_url: url(1),
+    repository: 'o/r', repository_id: '101', pr: 42, head_sha, decision_url: url(1), writer: () => true,
     page: { truncated: false, comments: [live(1, body), live(2, citedEvidence(evidence))] },
   });
 }
@@ -50,7 +50,7 @@ function fixture(review: CosignReviewV1 = { mode: 'standalone' }) {
     initiator: { harness: 'codex', session_id: 'orchestrator', actual_model: 'gpt-6' },
   });
   const input: PrepareCosignLaunchInput = {
-    env, worktreePath: worktree, parent: 10, request, proposal, seat: 'gatekeeper-light', host: 'claude', seatArgv,
+    env, worktreePath: worktree, parent: 10, request, proposal, seat: 'gatekeeper-light', host: 'claude', seatArgv, authorize: () => {},
   };
   const path = join(worktree, cosignInputRelativePath(request));
   /** A refusal before the writes leaves neither the private file nor any store state. */
@@ -117,6 +117,13 @@ test('never replaces an existing file, even one with the same text, and then res
     expect(readFileSync(path, 'utf8')).toBe(text);
     expect(readCosignLaunch(env, proposal.subject)).toBeNull();
   }
+});
+
+test('a caller that lost its grant writes no private input and no reservation', () => {
+  const { env, proposal, input, path } = fixture();
+  expect(() => prepareCosignLaunch({ ...input, authorize: () => { throw new Error('caller_unverified'); } })).toThrow('caller_unverified');
+  expect(existsSync(path)).toBe(false);
+  expect(readCosignLaunch(env, proposal.subject)).toBeNull();
 });
 
 test('a stored or unreadable reservation blocks another launch and adds no private file', () => {

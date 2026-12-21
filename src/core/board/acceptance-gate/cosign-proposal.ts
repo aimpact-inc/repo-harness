@@ -37,6 +37,11 @@ export interface CosignProposalSourceV1 {
   readonly head_sha: string;
   readonly decision_url: string;
   readonly page: BoardCommentPageV1;
+  /**
+   * The effective repository write access of a comment author. Undefined when GitHub gave no usable answer.
+   * The author association of an organization member or collaborator can hold read access only.
+   */
+  readonly writer: (login: string) => boolean | undefined;
 }
 
 export type CosignProposalTargetV1 = Omit<CosignProposalSourceV1, 'decision_url'>;
@@ -77,7 +82,7 @@ export function serializeCosignProposal(proposal: CosignProposalV1): string {
   return body;
 }
 
-function liveComment({ repository, pr, page }: Pick<CosignProposalSourceV1, 'repository' | 'pr' | 'page'>, url: unknown): BoardCommentV1 {
+function liveComment({ repository, pr, page, writer }: Pick<CosignProposalSourceV1, 'repository' | 'pr' | 'page' | 'writer'>, url: unknown): BoardCommentV1 {
   const id = typeof url === 'string' ? commentId(url) : null;
   if (id === null) refuse('comment_reference_invalid');
   // GitHub names are case-insensitive; the cited URL itself must equal the live URL.
@@ -88,23 +93,26 @@ function liveComment({ repository, pr, page }: Pick<CosignProposalSourceV1, 'rep
   if (matches.length > 1) refuse('comment_ambiguous');
   const comment = matches[0]!;
   if (comment.url !== url) refuse('comment_reference_invalid');
-  if (!WRITE_ACCESS.has(comment.author_association)) refuse('comment_write_access');
+  if (!WRITE_ACCESS.has(comment.author_association) || !comment.author_login || writer(comment.author_login) !== true) {
+    refuse('comment_write_access');
+  }
   // The GraphQL read omits the app field, and isCloudOrigin reads an absent field as local.
   if (comment.performed_via_github_app === undefined) refuse('comment_provenance_unobserved');
   if (isCloudOrigin(comment)) refuse('comment_cloud_origin');
   return comment;
 }
 
-/** Only a local write-access author can compete: any account can comment on a public pull request. */
-function isCurrentProposal(comment: BoardCommentV1, head: string): boolean {
+/** Only a local write-access author can compete: any account can comment on a public pull request. An unproven author still competes. */
+function isCurrentProposal(comment: BoardCommentV1, head: string, writer: CosignProposalSourceV1['writer']): boolean {
   if (!WRITE_ACCESS.has(comment.author_association) || isCloudOrigin(comment)) return false;
+  if (comment.author_login && writer(comment.author_login) === false) return false;
   try { return parseCosignProposal(comment.body).head_sha === head; } catch { return false; }
 }
 
 /** Locate the one proposal on the live head. The URL grants nothing: `resolveCosignProposal` still checks the proposal and its evidence. */
 export function findCosignDecisionUrl(source: Omit<CosignProposalSourceV1, 'repository_id' | 'decision_url'>): string {
   if (source.page.truncated !== false) refuse('page_truncated');
-  const [proposal, ...others] = source.page.comments.filter(comment => isCurrentProposal(comment, source.head_sha));
+  const [proposal, ...others] = source.page.comments.filter(comment => isCurrentProposal(comment, source.head_sha, source.writer));
   if (proposal === undefined) refuse('comment_missing');
   if (others.length > 0) refuse('proposal_ambiguous');
   return liveComment(source, proposal.url).url;
@@ -126,7 +134,7 @@ function checkProposal(
   selected: Pick<BoardCommentV1, 'url' | 'body'> & Partial<Pick<BoardCommentV1, 'created_at'>>,
 ) {
   if (proposal.head_sha !== source.head_sha) refuse('head_drift');
-  if (source.page.comments.some(comment => comment !== selected && isCurrentProposal(comment, source.head_sha))) refuse('proposal_ambiguous');
+  if (source.page.comments.some(comment => comment !== selected && isCurrentProposal(comment, source.head_sha, source.writer))) refuse('proposal_ambiguous');
   const cited = proposal.evidence.map(url => liveComment(source, url));
   const reference = ({ url, body }: Pick<BoardCommentV1, 'url' | 'body'>) => ({ url, body_sha256: cosignBodyDigest(body) });
   let subject: CosignSubjectV1;

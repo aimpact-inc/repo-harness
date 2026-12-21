@@ -29,14 +29,14 @@ const scope = 'src/effects/board/closeout.ts';
 const initiator = { harness: 'codex', actual_model: 'gpt-6', session_id: 'orch' } as const;
 const url = (id: number) => 'https://github.com/o/r/pull/42#issuecomment-' + id;
 const comment = (id: number, body: string) => ({
-  html_url: url(id), body, created_at: '2026-12-20T00:00:00Z', author_association: 'MEMBER', performed_via_github_app: null,
+  html_url: url(id), body, created_at: '2026-12-20T00:00:00Z', author_association: 'MEMBER', user: { login: 'owner' }, performed_via_github_app: null,
 });
 const proposal = comment(1, serializeCosignProposal({
   head_sha, kind: 'scope_growth', decision: 'Include closeout.', scope: [scope], evidence: [url(2)],
 }));
 const proof = comment(2, 'Joint decision (orchestrator + advisor)\nCloseout shares the changed lock path, and its checks passed.');
 const live = resolveCosignProposal({
-  repository: 'o/r', repository_id, pr, head_sha, decision_url: url(1),
+  repository: 'o/r', repository_id, pr, head_sha, decision_url: url(1), writer: () => true,
   page: { truncated: false, comments: decodeIssueComments([proposal, proof], 'test') },
 });
 const probes: SeatPoolProbe[] = [
@@ -87,6 +87,9 @@ function fixture(pi = false) {
     },
     gh_runner: args => {
       const endpoint = args[3]!;
+      if (endpoint === 'repos/o/r/collaborators/owner/permission') {
+        return { status: 0, stdout: JSON.stringify({ permission: 'write', user: { login: 'owner' } }) };
+      }
       if (!endpoint.startsWith('repos/{owner}/{repo}/issues/42/comments?')) return unused();
       pages.push(endpoint);
       const params = new URLSearchParams(endpoint.split('?')[1]);
@@ -137,12 +140,12 @@ test('a verified scope receipt survives ordinary seat fallback with one full RES
   const path = join(worktreePath, cosignInputRelativePath(request));
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, renderCosignInput(request, live), { mode: 0o600 });
-  createCosignLaunch(env, { request, launch, host: 'claude', parent, seat: 'gatekeeper' });
+  createCosignLaunch(env, { request, launch, host: 'claude', parent, seat: 'gatekeeper' }, () => {});
   expect(await plan()).toMatchObject(refusal);
   const signer = { session_id: 'gate', harness: 'claude', actual_model: 'opus' } as const;
   const answer = { protocol: 1, kind: 'repo-harness-cosign-answer', request_id: request.request_id,
     subject_sha256: request.subject_sha256, verdict: 'COSIGNED', reason: 'Evidence checked.' };
-  recordCosignResult(env, live.subject, () => ({ signer, answer, matching_prompts: 1 }));
+  recordCosignResult(env, live.subject, () => ({ signer, answer, matching_prompts: 1 }), () => {});
   const evidence = spyOn(sessions, 'readRecordedSeatSessionEvidence').mockReturnValue({
     ok: true, host: 'claude', session_id: signer.session_id, model: signer.actual_model, output: 'COSIGN-JSON\n' + JSON.stringify(answer),
   });
@@ -192,7 +195,7 @@ async function combination(f: ReturnType<typeof fixture>, actor: CosignRequestV1
       const argv = jsonlReviewLaunchArgv(seatArgv, renderCosignTask(request, packet));
       const { launch } = createCosignLaunch(f.env, {
         request, parent, seat: start.seat, host: runtime, launch: argv.at(-1)!, review_packet_sha256: sha256Prefixed(packet),
-      });
+      }, () => {});
       reservations.push(launch);
       return { argv };
     },

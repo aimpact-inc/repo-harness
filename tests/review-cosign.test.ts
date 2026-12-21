@@ -43,10 +43,10 @@ function resolvePacket(evidence = proof, decision = decisionText) {
     head_sha, kind, decision, scope: [...subject.scope].reverse(), evidence: subject.evidence.map(ref => ref.url).reverse(),
   });
   const live = (url: string, body: string) => ({
-    url, body, author_association: 'MEMBER', performed_via_github_app: null, created_at: '2026-12-20T00:00:00Z',
+    url, body, author_association: 'MEMBER', author_login: 'owner', performed_via_github_app: null, created_at: '2026-12-20T00:00:00Z',
   });
   return resolveCosignProposal({
-    repository: 'o/r', repository_id, pr, head_sha, decision_url,
+    repository: 'o/r', repository_id, pr, head_sha, decision_url, writer: () => true,
     page: { truncated: false, comments: [
       live(decision_url, body), live(subject.evidence[0].url, 'Joint decision (orchestrator + advisor): The type check needs both paths.'),
       live(subject.evidence[1].url, evidence),

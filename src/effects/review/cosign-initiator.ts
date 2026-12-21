@@ -13,7 +13,7 @@ import type { MailboxCosignCaller } from '../board/mailbox-cosign';
 import { readSeatSession } from '../board/seats-dispatch/seat-reset-store';
 import { resolveGitCommonDirectory } from '../git/common-directory';
 import { configuredGitBinary, withoutRepositorySelectingGitEnv } from '../git/runner';
-import { piAgentDir } from '../pi-agent-dir';
+import { nativePiAgentEnv, piAgentDir } from '../pi-agent-dir';
 import { osAccountHome } from '../runtime/os-account-home';
 import { resolveHostConfigDirOverride } from '../runtime/seat-sandbox';
 import { hcGet } from '../terminal/herdr-core';
@@ -39,9 +39,13 @@ type BoundSession = Omit<MailboxCosignCaller, 'assignment_id'>;
 const HC_APP: Readonly<Record<ReviewRuntimeId, string>> = { claude: 'claude-code', codex: 'codex', pi: 'pi' };
 const GIT_TIMEOUT_MS = 10_000;
 
-/** The directory that holds the transcripts of `cwd`. Codex adds one directory level each for year, month and day. */
+/**
+ * The directory that holds the transcripts of `cwd`. Codex adds one directory level each for year, month and day.
+ * An isolated Pi profile links its sessions to the native profile, so Pi transcripts are read from the native directory.
+ */
 function sessionDirectory(host: ReviewRuntimeId, cwd: string, home: string, env: NodeJS.ProcessEnv): string {
-  const root = resolveHostConfigDirOverride(host, home, env) ?? (host === 'pi' ? piAgentDir(home, {}) : join(home, '.' + host));
+  const root = resolveHostConfigDirOverride(host, home, host === 'pi' ? nativePiAgentEnv(env) : env)
+    ?? (host === 'pi' ? piAgentDir(home, {}) : join(home, '.' + host));
   if (host === 'claude') return join(root, 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'));
   if (host === 'pi') return join(root, 'sessions', '--' + cwd.replace(/^[/\\]/u, '').replace(/[/\\:]/gu, '-') + '--');
   return join(root, 'sessions');
@@ -195,8 +199,10 @@ export function readCosignInitiator({ repository_id, env, callerAssignment }: Co
     assert((env[SEAT_ENV] === role || (codex && env[SEAT_ENV] === undefined))
       && (env[SEAT_REPOSITORY_ENV] === repository_id || (codex && env[SEAT_REPOSITORY_ENV] === undefined))
       && (!codex || env.CODEX_THREAD_ID === session.sessionId));
-    return readActor(bound, session.transcriptPath, sessionDirectory(session.host, cwd, ports.osAccountHome(), env), cwd,
-      Math.max(Date.parse(session.startedAt), since));
+    const sessions = sessionDirectory(session.host, cwd, ports.osAccountHome(), env);
+    // Pi records the path through its isolated profile. Only its file name selects the native transcript.
+    const path = session.host === 'pi' ? join(sessions, basename(session.transcriptPath)) : session.transcriptPath;
+    return readActor(bound, path, sessions, cwd, Math.max(Date.parse(session.startedAt), since));
   } catch {
     throw unverified();
   }

@@ -131,12 +131,12 @@ function fixture({ verdict = 'COSIGNED', combined = false, kind = 'scope_growth'
   writeFileSync(join(worktree, '.gitignore'), '.repo-harness/\n');
   const head_sha = fixtureCommit(worktree);
   const comment = (id: number, body: string) => ({
-    url: url.slice(0, -1) + id, body, created_at: '2026-12-20T00:00:00Z', author_association: 'MEMBER', performed_via_github_app: null,
+    url: url.slice(0, -1) + id, body, created_at: '2026-12-20T00:00:00Z', author_association: 'MEMBER', author_login: 'owner', performed_via_github_app: null,
   });
   const pull = { repository: REPOSITORY, repository_id: REPOSITORY_ID, pr: PR, head_sha };
   const proof = comment(2, 'Joint decision (orchestrator + advisor): Private evidence.');
   const decision = comment(1, serializeCosignProposal({ head_sha, kind, decision: 'Private decision.', scope: ['src/a.ts'], evidence: [proof.url] }));
-  const resolve = () => resolveCosignProposal({ ...pull, decision_url: url, page: { truncated: false, comments: [decision, proof] } });
+  const resolve = () => resolveCosignProposal({ ...pull, decision_url: url, writer: () => true, page: { truncated: false, comments: [decision, proof] } });
   const proposal = resolve();
   const current = { ...pull, parent, head_ref: 'topic', proposal };
   live.mockImplementation(() => ({ ...current, proposal: resolve() }));
@@ -172,7 +172,7 @@ function fixture({ verdict = 'COSIGNED', combined = false, kind = 'scope_growth'
     return terminal;
   };
   const reserve = () => finish(prepareCosignLaunch({ env: process.env, worktreePath: worktree, proposal, request, parent, seat: 'gatekeeper',
-    host: 'claude', seatArgv: ['claude'], reviewPacket: combined ? task : undefined }).argv);
+    host: 'claude', seatArgv: ['claude'], reviewPacket: combined ? task : undefined, authorize: () => {} }).argv);
   const answered = (value: Record<string, unknown>) => ({
     pr: PR, mode: combined ? 'combined' : 'standalone', seat: 'gatekeeper', terminal: null, request_id: request.request_id,
     subject_sha256: request.subject_sha256, review: null, seat_close: null, ...value,
@@ -298,7 +298,7 @@ test('the service binds each effect to the pinned proposal and the same current 
   expect(await operate(collect)).toEqual(refused('caller_unverified'));
   expect(hc).not.toHaveBeenCalled();
   expect(JSON.parse((await run('--status')).stdout)).toEqual(f.answered({ status: 'in_progress' }));
-  supervisor.mockReturnValueOnce(initiator).mockReturnValueOnce(initiator).mockReturnValueOnce(other);
+  supervisor.mockReturnValueOnce(initiator).mockReturnValueOnce(initiator).mockReturnValueOnce(initiator).mockReturnValueOnce(other);
   const kept = await run('--collect', 't9');
   expect(kept).toMatchObject({ code: 0, stderr: '' });
   expect(JSON.parse(kept.stdout)).toEqual(f.answered({ status: 'COSIGNED', terminal: 't9', seat_close: 'kept' }));
@@ -382,7 +382,7 @@ test('collection and replay check the current joint decision before using the se
   expect(JSON.parse(replay.stderr).error).toBe('joint_decision_required');
 });
 
-test('a collected seat stays open while its slot is held or its terminal changed, and a later collection can close it', async () => {
+test('a collected seat stays open while its slot is held or another program holds its pane, and a recorded retry never closes it', async () => {
   const f = fixture();
   const terminal = f.reserve();
   const { run, closed, state } = command();
@@ -391,7 +391,8 @@ test('a collected seat stays open while its slot is held or its terminal changed
     expect(result).toMatchObject({ code: 0, stderr: '' });
     expect(JSON.parse(result.stdout)).toEqual(f.answered({ status: 'COSIGNED', terminal: 't9', seat_close }));
   };
-  hc.mockReturnValueOnce(terminal).mockReturnValueOnce({ ...terminal, turn: 2 });
+  // The signer exited and its shell now runs an editor in the same worktree.
+  hc.mockReturnValueOnce(terminal).mockReturnValueOnce({ ...terminal, foreground: { ...terminal.foreground!, pid: 3, name: 'vim', argv: ['vim'] } });
   await collected('kept');
   state.slots = { status: 'unavailable', reason: 'mailbox_client_timeout' };
   await collected('kept');
@@ -400,8 +401,8 @@ test('a collected seat stays open while its slot is held or its terminal changed
   await collected('kept');
   expect(closed).toEqual([]);
   hc.mockReturnValue(terminal);
-  await collected('closed');
-  expect(closed).toEqual(['t9']);
+  await collected('kept');
+  expect(closed).toEqual([]);
 });
 
 test('a wrong actor, repository, parent, head or terminal and a held lock record nothing', async () => {
@@ -486,8 +487,9 @@ test('a combined collection reports the cosign and the publication separately an
   expect(closed).toEqual([]);
   const published = await run('--collect', 't9');
   expect(published).toMatchObject({ code: 4, stderr: '' });
-  expect(JSON.parse(published.stdout)).toEqual(f.answered({ status: 'REJECTED', terminal: 't9', review: 'published', seat_close: 'closed' }));
-  expect(closed).toEqual(['t9']);
+  // A recorded retry read no signer, so the published review leaves its pane open.
+  expect(JSON.parse(published.stdout)).toEqual(f.answered({ status: 'REJECTED', terminal: 't9', review: 'published', seat_close: 'kept' }));
+  expect(closed).toEqual([]);
   const posted = gh.inputs().map(({ input }) => input).join('\n');
   expect(posted).toContain('PASS');
   expect(posted).not.toMatch(/REJECTED|Private/u);
@@ -500,7 +502,7 @@ test('a combined collection reports the cosign and the publication separately an
     expect(retry, state).toMatchObject({ code: 5, stderr: '' });
     expect(JSON.parse(retry.stdout)).toEqual(f.answered({ status: 'REJECTED', terminal: 't9', review: 'review_publish_unknown' }));
     expect(gh.calls()).toEqual(calls);
-    expect(closed).toEqual(['t9']);
+    expect(closed).toEqual([]);
   }
 });
 
