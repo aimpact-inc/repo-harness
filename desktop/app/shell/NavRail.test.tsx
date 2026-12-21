@@ -64,6 +64,14 @@ describe("Sidebar", () => {
     expect(says(app, "nav-item-chat", "2+")).toBe(true);
     expect(app.texts().filter((text) => text === "2+").length).toBe(1);
     expect(says(app, "rail-status", zh("rail.status.stale", { count: 1 }))).toBe(true);
+
+    // A registered repository without a card in the reply has an unknown count too.
+    const partial = await openShell({
+      ...HOME_BOARD, status: "1 repositories, 1 owner waits", recent_merges: [],
+      repositories: HOME_BOARD.repositories.slice(0, 1), owner_waits: HOME_BOARD.owner_waits.slice(0, 1),
+    });
+    await partial.waitFor(`id:rail-repository-${FIRST} >> text:${zh("console.repo.waits", { count: 1 })}`);
+    expect(says(partial, "nav-item-chat", "1+")).toBe(true);
   });
 
   test("a stopped service is one line in the footer that opens Home, and no repository or badge reads zero", async () => {

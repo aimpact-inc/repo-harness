@@ -123,9 +123,10 @@ export function NavRail(props: NavRailProps) {
 
   // The total is unknown while one repository has not reported, but the owner must still see the known waits.
   const waits = computed(() => {
-    const known = props.home.waits.length;
-    if (props.home.waiting !== null) return props.home.waiting > 0 ? String(props.home.waiting) : null;
-    return known > 0 ? `${known}+` : null;
+    const { waiting, waits: known, unreported } = props.home;
+    const count = waiting ?? known.length;
+    if (count === 0) return null;
+    return waiting === null || unreported.length > 0 ? `${count}+` : String(count);
   });
 
   /** The first problem in words and the page that has the way out of it, or that all is well. */
