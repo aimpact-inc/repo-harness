@@ -191,13 +191,13 @@ The static views in this change render from small view models. Each live source 
 | View model | File | Live source | Fields the live source does not give yet |
 | --- | --- | --- | --- |
 | `HomeView` | `desktop/app/features/home/home-view.ts` | `BbsHomeV1` (B2) | Per-repository "doing" line, worker tiles, running-worker count (the BBS counts active seats), stuck count, merged-today count, question choices, wait ages |
-| `OfficeView` | `desktop/app/features/board/office-view.ts` | `BbsHomeV1` and the parent board | Per-desk worker family and plan, mailbox lines |
+| `OfficeView` | `desktop/app/features/board/office-view.ts`, live mapping in `office-live.ts` | Parents, seats, the parent board, question cards and `BbsHomeV1` | Wake state, desk plan steps, mailbox lines, gatekeeper presence, review waits, batch capacity |
 | `EnvironmentView` | `desktop/app/features/environment/environment-view.ts` | `SetupSnapshotV2`, runtime detection, seats | Wake method and latency per host (from the A0 host matrix) |
 | Conversation | #4358 | Host session logs and mailbox | All; not in this change |
 
 `homeViewFromBbs` maps what the BBS gives today and leaves the rest empty. An empty field is not drawn. It is never filled with a guess. A total is known only when every repository on the page is fresh and measured its own count; otherwise the total is unknown and the status sentence says so. A repository is idle only when its waits and its work are both measured as zero; unmeasured counts show 「还没报上来」.
 
-The building picture in this change is drawn for the sample (six floors). A live building needs floors drawn from data; until then the room scene and the queue carry the live facts.
+The Progress office page draws the building from data. Each of the six floors is one repository, busy repositories first; repositories past six show by name under the picture. A room is lit only for a parent with live seats, and each busy worker sits at a desk as its agent. `build-office-art.py` cuts the lit floor, the dark floor and the four desk workers from `building.png`. The room shows only what the reads give: a desk per seat of the parent, the orchestrator only when its seat is live, and the phone, bench, batch and door only when the board or the BBS names something for them.
 
 ## 11. Visual system
 
