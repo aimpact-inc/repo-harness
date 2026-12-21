@@ -12,4 +12,5 @@ setControlDefaults({
 });
 
 export * from "nsh-design";
+export * from "./command";
 export * from "./markdown";

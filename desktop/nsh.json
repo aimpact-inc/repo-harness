@@ -39,6 +39,7 @@
       "archctx-contracts/schemas": "./node_modules/archctx-contracts/schemas",
       "archctx-contracts": "./app/contracts/archctx-browser.ts",
       "mdast-util-from-markdown": "./node_modules/mdast-util-from-markdown/index.js",
+      "decode-named-character-reference": "./node_modules/decode-named-character-reference/index.js",
       "crypto": "./app/contracts/shims/crypto.ts",
       "node:crypto": "./app/contracts/shims/crypto.ts",
       "node:path": "./app/contracts/shims/path.ts",

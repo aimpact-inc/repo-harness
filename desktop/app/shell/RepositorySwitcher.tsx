@@ -6,8 +6,8 @@ import { t, type OperatorMessageKey } from "../i18n";
 import {
   Badge,
   Button,
+  Command,
   Icon,
-  Item,
   ItemActions,
   ItemContent,
   ItemDescription,
@@ -76,6 +76,17 @@ export function RepositorySwitcher(props: RepositorySwitcherProps) {
       ? registeredLabel(props.repositories, id)
       : null;
   });
+  const items = computed(() =>
+    props.repositories.map((repo) => {
+      const line = remoteLine(props.devActivity, props.devActivityError, repo.repository_id);
+      return {
+        id: repo.repository_id,
+        label: registeredLabel(props.repositories, repo.repository_id),
+        keywords: line.kind === "remote" ? [line.github] : [],
+        checked: repo.repository_id === props.selectedRepoId,
+      };
+    }),
+  );
 
   return (
     <Popover
@@ -108,63 +119,64 @@ export function RepositorySwitcher(props: RepositorySwitcherProps) {
           </View>
         }
       >
-        <View class="gap-0.5">
-          <Each of={props.repositories} key={(repo) => repo.repository_id}>
-            {(repo) => {
-              const id = () => repo().repository_id;
-              const collected = () =>
-                props.devActivity ? repositoryById(props.devActivity, id()) : null;
-              const remote = () => remoteLine(props.devActivity, props.devActivityError, id());
-              const remoteText = () => {
-                const line = remote();
-                return line.kind === "remote" ? line.github : t(line.key);
-              };
-              const observed = () =>
-                collected()
-                  ?.sources.map((s) => s.observed_at)
-                  .filter((at): at is string => at !== null)
-                  .sort()[0] ?? null;
-              return (
-                <Item
-                  size="sm"
-                  testID={`repo-option-${id()}`}
-                  selected={id() === props.selectedRepoId}
-                  onPress={() => {
-                    props.onSelect(id());
-                    open.set(false);
-                  }}
-                >
-                  <ItemContent class="gap-0.5">
-                    <ItemTitle wrap>{registeredLabel(props.repositories, id())}</ItemTitle>
-                    <ItemDescription wrap class={remote().kind === "remote" ? "font-mono text-xs" : "text-xs"}>
-                      {remoteText()}
-                    </ItemDescription>
-                  </ItemContent>
-                  <ItemActions>
-                    <View class="flex-row flex-wrap items-center justify-end gap-2">
-                      <If when={repo().access_mode === "read_only"}>
-                        <Badge variant="secondary">{t("repo.accessMode.read_only")}</Badge>
-                      </If>
-                      <Each of={collected()?.sources ?? []} key={(s) => s.kind}>
-                        {(src) => (
-                          <View class="flex-row items-center gap-1">
-                            <StatusMark tone={SOURCE_TONE[src().status]} />
-                            <Text class="text-xs text-foreground">{t(`source.kind.${src().kind}`)}</Text>
-                          </View>
-                        )}
-                      </Each>
-                      <If when={observed()}>
-                        {(at) => (
-                          <Text class="font-mono text-xs text-muted-foreground">{ageWords(at(), now())}</Text>
-                        )}
-                      </If>
-                    </View>
-                  </ItemActions>
-                </Item>
-              );
-            }}
-          </Each>
-        </View>
+        <Command
+          testID="header-repo-list"
+          search={t("switch.search")}
+          accessibilityLabel={t("repository.select")}
+          empty={t("switch.none")}
+          initialItem={props.selectedRepoId}
+          items={items()}
+          onCancel={() => open.set(false)}
+          onSelect={(id) => {
+            props.onSelect(id);
+            open.set(false);
+          }}
+          renderItem={(entry) => {
+            const id = entry.id;
+            const repo = () => props.repositories.find((each) => each.repository_id === id);
+            const collected = () => (props.devActivity ? repositoryById(props.devActivity, id) : null);
+            const remote = () => remoteLine(props.devActivity, props.devActivityError, id);
+            const remoteText = () => {
+              const line = remote();
+              return line.kind === "remote" ? line.github : t(line.key);
+            };
+            const observed = () =>
+              collected()
+                ?.sources.map((s) => s.observed_at)
+                .filter((at): at is string => at !== null)
+                .sort()[0] ?? null;
+            return (
+              <View testID={`repo-option-${id}`} class="flex-1 flex-row items-center gap-2">
+                <ItemContent class="gap-0.5">
+                  <ItemTitle wrap>{registeredLabel(props.repositories, id)}</ItemTitle>
+                  <ItemDescription wrap class={remote().kind === "remote" ? "font-mono text-xs" : "text-xs"}>
+                    {remoteText()}
+                  </ItemDescription>
+                </ItemContent>
+                <ItemActions>
+                  <View class="flex-row flex-wrap items-center justify-end gap-2">
+                    <If when={repo()?.access_mode === "read_only"}>
+                      <Badge variant="secondary">{t("repo.accessMode.read_only")}</Badge>
+                    </If>
+                    <Each of={collected()?.sources ?? []} key={(s) => s.kind}>
+                      {(src) => (
+                        <View class="flex-row items-center gap-1">
+                          <StatusMark tone={SOURCE_TONE[src().status]} />
+                          <Text class="text-xs text-foreground">{t(`source.kind.${src().kind}`)}</Text>
+                        </View>
+                      )}
+                    </Each>
+                    <If when={observed()}>
+                      {(at) => (
+                        <Text class="font-mono text-xs text-muted-foreground">{ageWords(at(), now())}</Text>
+                      )}
+                    </If>
+                  </View>
+                </ItemActions>
+              </View>
+            );
+          }}
+        />
       </If>
       <Separator class="my-1" />
       <Button
