@@ -3,7 +3,6 @@ import { fileURLToPath } from 'node:url';
 import type { AdvisorTimerHostPortsV1 } from '../../../core/board/attention-inbox/attention-delivery';
 import {
   ADVISOR_EARLY_TICK_INTERVAL_MS,
-  AutopilotError,
   nextAdvisorTickAtMs,
   type AutopilotStateV1,
   type AutopilotTickSkipReason,
@@ -12,9 +11,7 @@ import {
   advanceAutopilotSkipStreak,
   diffOpenIssuesSinceTick,
   formatAutopilotStallNotice,
-  formatCapacityReadyNotice,
   isAutopilotStallSkipReason,
-  isOrchestratorSettled,
   isTimerSelfPostEcho,
   resolveLiveOrchestratorSeat,
   type AutopilotSkipStreakV1,
@@ -26,9 +23,7 @@ import {
 } from '../../../core/board/board-snapshot/board-fingerprint';
 import type { BoardHostPortsV1, BoardSeatTerminalReadV1 } from '../../../core/board/board-contract';
 import { busyRepositoryWorkerCount, isBusySeat } from '../../../core/board/seats-dispatch/desk';
-import { DispatchError, planDispatch } from '../../../core/board/seats-dispatch/dispatch';
-import type { BoardParentV1 } from '../../../core/board/board-snapshot/parents';
-import { seatAccountQuotas } from '../../../core/board/seats-dispatch/seat-routing';
+import { activeOpenParents, type BoardParentV1 } from '../../../core/board/board-snapshot/parents';
 import { isWorkerSeat, type SeatId } from '../../../core/board/seats-settings';
 import {
   BoardSourceError,
@@ -38,17 +33,12 @@ import {
 import { sha256Hex } from '../../../core/evidence/sha256';
 import { attentionHostPorts } from '../../terminal/herdr-board-ports';
 import { HerdrCoreError } from '../../terminal/herdr-core';
-import {
-  readAutopilotSeatsAndQuota,
-  type AttentionQuotaPorts,
-} from './attention-autopilot';
+import type { AttentionQuotaPorts } from './attention-autopilot';
 import { AttentionWatchError, startAttentionWatch } from './attention-watch';
-import { readLastBoardDispatchAtIfGitRepo, type AutopilotStateReadV1 } from '../seats-dispatch/autopilot-store';
+import type { AutopilotStateReadV1 } from '../seats-dispatch/autopilot-store';
 import { BoardCollectError } from '../collect-gh';
 import { readIssueComments } from '../github-reads';
-import { readParent } from '../collect-parent';
 import type { BoardParentsReadWithRepositoryV1 } from '../board-snapshot/parents';
-import { scanReadyStandaloneIssues } from '../seats-dispatch/standalone-intake';
 import { readBoardFingerprintSnapshot, type BoardFingerprintSnapshotV1 } from './advisor-timer-intake';
 
 const CLI_ENTRY = fileURLToPath(new URL('../../../cli/index.ts', import.meta.url));
@@ -66,20 +56,6 @@ export interface AdvisorTimerPortsV1 extends AttentionQuotaPorts {
     readonly open_issues: readonly BoardOpenIssueSummaryV1[];
     readonly parent_details: readonly BoardParentV1[];
   }) => BoardFingerprintSnapshotV1 | Promise<BoardFingerprintSnapshotV1>;
-  /** Optional effect seam for tests; defaults to reading `<git-common-dir>/repo-harness/last-dispatch.json`. */
-  readonly readLastDispatchAt?: () => string | null;
-  /** Optional effect seam for tests; defaults in verified `--watch` hosts to `readParent` + `planDispatch`. */
-  readonly readReadyUnits?: (input: {
-    readonly parent: number;
-    readonly repository: string;
-    readonly terminals: readonly BoardSeatTerminalReadV1[];
-  }) => readonly (readonly number[])[] | Promise<readonly (readonly number[])[]>;
-  /** Optional effect seam for tests; defaults in verified `--watch` hosts to checking open non-parent standalone issues ready for dispatch after intake. */
-  readonly readReadyStandaloneIssues?: (input: {
-    readonly repository: string;
-    readonly open_issues: readonly BoardOpenIssueSummaryV1[];
-    readonly terminals: readonly BoardSeatTerminalReadV1[];
-  }) => readonly number[] | Promise<readonly number[]>;
   /** Optional effect seam for tests; defaults in verified `--watch` hosts to `startAttentionWatch`. */
   readonly reconcileAttentionWatch?: (input: {
     readonly parent: number;
@@ -101,15 +77,7 @@ export type AdvisorTimerParentsAuthorityV1 =
     }
   | { readonly status: 'unavailable'; readonly reason: string };
 
-export type SeatsAndQuotaSnapshot = Awaited<ReturnType<typeof readAutopilotSeatsAndQuota>>;
 export type StampedOpenIssueSummary = BoardOpenIssueSummaryV1 & { readonly body_sha256?: string };
-
-export interface CapacityReadyDeliveredState {
-  readonly atMs: number;
-  readonly fallbackDueAtMs: number;
-  readonly busyAtSend: number;
-  readonly dispatchAtBeforeMs: number | null;
-}
 
 export function readAdvisorParentsAuthority(readParents: AdvisorTimerPortsV1['readParents']): AdvisorTimerParentsAuthorityV1 {
   try {
@@ -127,15 +95,6 @@ export function readAdvisorParentsAuthority(readParents: AdvisorTimerPortsV1['re
   }
 }
 
-export function activeOpenParents(
-  parents: readonly BoardParentV1[],
-  terminals: readonly BoardSeatTerminalReadV1[],
-): readonly BoardParentV1[] {
-  return parents.filter(parent =>
-    parent.sub_issues.completed < parent.sub_issues.total
-    || terminals.some(terminal => terminal.state === 'live' && terminal.labels.parent === String(parent.number)));
-}
-
 export function busyWorkerAddresses(terminals: readonly BoardSeatTerminalReadV1[]): Set<string> {
   return new Set(
     terminals
@@ -145,24 +104,6 @@ export function busyWorkerAddresses(terminals: readonly BoardSeatTerminalReadV1[
         && isBusySeat(terminal))
       .map(terminal => terminal.address),
   );
-}
-
-export function readLastDispatchAtMs(
-  repoRoot: string,
-  readLastDispatchAt?: () => string | null,
-): number | null {
-  let iso: string | null;
-  try {
-    iso = readLastDispatchAt !== undefined
-      ? readLastDispatchAt()
-      : readLastBoardDispatchAtIfGitRepo(repoRoot);
-  } catch (error) {
-    if (error instanceof AutopilotError) return null;
-    throw error;
-  }
-  if (iso === null) return null;
-  const ms = Date.parse(iso);
-  return Number.isFinite(ms) ? ms : null;
 }
 
 export function defaultBoardSnapshot(
@@ -250,57 +191,10 @@ export function createLiveWatchReaders(input: {
       })
     : undefined);
 
-  const readReadyUnits = input.ports.readReadyUnits ?? (input.liveWatchHost
-    ? async (args: {
-      readonly parent: number;
-      readonly repository: string;
-      readonly terminals: readonly BoardSeatTerminalReadV1[];
-      readonly readSeatsAndQuota?: () => Promise<SeatsAndQuotaSnapshot>;
-    }) => {
-      const { seats: resolvedSeats, quota } = await (args.readSeatsAndQuota ?? (() => readAutopilotSeatsAndQuota(input.ports)))();
-      if (quota.status !== 'observed' || resolvedSeats === null) return [];
-      const { seats } = resolvedSeats;
-      const { parent } = readParent({ repo_root: input.repo_root, repository: args.repository, parent: args.parent });
-      const plan = planDispatch({
-        parent,
-        terminals: args.terminals.map(({ state, status, labels }) => ({ state, status, labels })),
-        seats,
-        quota: seatAccountQuotas(quota.report.accounts, seats.routing),
-        readIssueThread: (repository, number) => readIssueComments({ repo_root: input.repo_root }, repository, number),
-      });
-      return plan.units;
-    }
-    : undefined);
-
-  const readReadyStandaloneIssues = input.ports.readReadyStandaloneIssues ?? (input.liveWatchHost
-    ? async (args: {
-      readonly repository: string;
-      readonly open_issues: readonly BoardOpenIssueSummaryV1[];
-      readonly terminals: readonly BoardSeatTerminalReadV1[];
-      readonly readSeatsAndQuota?: () => Promise<SeatsAndQuotaSnapshot>;
-    }) => {
-      if (args.open_issues.every(issue => issue.sub_issues.total > 0)) return [];
-      const { seats: resolvedSeats, quota } = await (args.readSeatsAndQuota ?? (() => readAutopilotSeatsAndQuota(input.ports)))();
-      if (quota.status !== 'observed' || resolvedSeats === null) return [];
-      const { seats, overrides } = resolvedSeats;
-      return scanReadyStandaloneIssues({
-        repo_root: input.repo_root,
-        repository: args.repository,
-        open_issues: args.open_issues,
-        terminals: args.terminals,
-        seats,
-        quota: seatAccountQuotas(quota.report.accounts, seats.routing),
-        overrides,
-      });
-    }
-    : undefined);
-
   return {
     readIssueThread,
     readBoardSnapshot,
     reconcileAttentionWatch,
-    readReadyUnits,
-    readReadyStandaloneIssues,
   };
 }
 
@@ -387,103 +281,6 @@ export function reconcileActiveWatchers(input: {
   }
 }
 
-export async function emitCapacityReadyIfEligible(input: {
-  readonly repository_id: number;
-  readonly repo_root: string;
-  readonly host: Pick<AdvisorTimerHostPortsV1, 'send'>;
-  readonly ports: AdvisorTimerPortsV1;
-  readonly readers: Pick<LiveWatchReaders, 'readReadyUnits' | 'readReadyStandaloneIssues'>;
-  readonly pendingCapacityPulse: boolean;
-  readonly state: AutopilotStateV1;
-  readonly terminals: readonly BoardSeatTerminalReadV1[];
-  readonly nowMs: number;
-  readonly observedParents?: AdvisorTimerParentsAuthorityV1;
-  readonly readSeatsAndQuota?: () => Promise<SeatsAndQuotaSnapshot>;
-  readonly onCapacityFull: () => void;
-  readonly onClearPulse: () => void;
-  readonly onSent: (delivered: CapacityReadyDeliveredState) => void;
-}): Promise<void> {
-  const { readReadyUnits, readReadyStandaloneIssues } = input.readers;
-  if (!input.pendingCapacityPulse || (readReadyUnits === undefined && readReadyStandaloneIssues === undefined)) return;
-  const busy = busyRepositoryWorkerCount(input.terminals);
-  if (busy >= input.state.target_parallel_workers) {
-    input.onCapacityFull();
-    return;
-  }
-  const orchestrator = resolveLiveOrchestratorSeat(input.terminals);
-  if (orchestrator === null || !isOrchestratorSettled(orchestrator)) return;
-  const parents = input.observedParents ?? readAdvisorParentsAuthority(input.ports.readParents);
-  if (parents.status !== 'observed' || parents.repository_id !== input.repository_id) {
-    input.onClearPulse();
-    return;
-  }
-  let localSeatsAndQuotaPromise: Promise<SeatsAndQuotaSnapshot> | undefined;
-  const sharedSeatsAndQuota = input.readSeatsAndQuota
-    ?? (() => (localSeatsAndQuotaPromise ??= readAutopilotSeatsAndQuota(input.ports)));
-  const markCapacityReadySent = (): void => {
-    const fallbackDueAtMs = input.nowMs + ADVISOR_EARLY_TICK_INTERVAL_MS;
-    input.onSent({
-      atMs: input.nowMs,
-      fallbackDueAtMs,
-      busyAtSend: busy,
-      dispatchAtBeforeMs: readLastDispatchAtMs(input.repo_root, input.ports.readLastDispatchAt),
-    });
-  };
-  const activeParents = activeOpenParents(parents.parent_details, input.terminals);
-  let standaloneIssues: readonly number[] = [];
-  if (readReadyStandaloneIssues !== undefined) {
-    try {
-      standaloneIssues = await readReadyStandaloneIssues(
-        input.ports.readReadyStandaloneIssues !== undefined
-          ? { repository: parents.repository, open_issues: parents.open_issues, terminals: input.terminals }
-          : { repository: parents.repository, open_issues: parents.open_issues, terminals: input.terminals, readSeatsAndQuota: sharedSeatsAndQuota },
-      );
-    } catch (error) {
-      if (!(error instanceof DispatchError || error instanceof BoardCollectError || error instanceof BoardSourceError)) throw error;
-    }
-  }
-  for (const parent of activeParents) {
-    if (readReadyUnits === undefined) break;
-    let units: readonly (readonly number[])[];
-    try {
-      units = await readReadyUnits(
-        input.ports.readReadyUnits !== undefined
-          ? { parent: parent.number, repository: parents.repository, terminals: input.terminals }
-          : { parent: parent.number, repository: parents.repository, terminals: input.terminals, readSeatsAndQuota: sharedSeatsAndQuota },
-      );
-    } catch (error) {
-      if (!(error instanceof DispatchError || error instanceof BoardCollectError || error instanceof BoardSourceError)) throw error;
-      continue;
-    }
-    if (units.length === 0) continue;
-    const text = formatCapacityReadyNotice({
-      repository_id: input.repository_id,
-      parent: parent.number,
-      busy,
-      target: input.state.target_parallel_workers,
-      ready_units: units.length,
-      ...(standaloneIssues.length > 0 ? { standalone_issues: standaloneIssues } : {}),
-    });
-    const sent = input.host.send(orchestrator.address, text);
-    if (sent.status === 'sent' || sent.status === 'unknown') markCapacityReadySent();
-    return;
-  }
-  if (standaloneIssues.length > 0) {
-    const text = formatCapacityReadyNotice({
-      repository_id: input.repository_id,
-      parent: null,
-      busy,
-      target: input.state.target_parallel_workers,
-      ready_units: 0,
-      standalone_issues: standaloneIssues,
-    });
-    const sent = input.host.send(orchestrator.address, text);
-    if (sent.status === 'sent' || sent.status === 'unknown') markCapacityReadySent();
-    return;
-  }
-  input.onClearPulse();
-}
-
 export function advanceTickerSkipOutcome(input: {
   readonly repository_id: number;
   readonly host: Pick<AdvisorTimerHostPortsV1, 'send'>;
@@ -530,8 +327,6 @@ export function advanceTickerSkipOutcome(input: {
 export interface EarlyTickObservationState {
   previousBusy: number | null;
   earlyTickAtMs: number | null;
-  capacityReadyDelivered: CapacityReadyDeliveredState | null;
-  pendingCapacityPulse: boolean;
 }
 
 export function observeEarlyTickState(input: {
@@ -540,45 +335,23 @@ export function observeEarlyTickState(input: {
   readonly regularDueAtMs: number;
   readonly isRegularDeferred: boolean;
   readonly lastSentAtMs: number | null;
-  readonly readTerminals: () => ReturnType<BoardHostPortsV1['seatTerminals']>;
-  readonly noteObservedTerminals: (read: ReturnType<BoardHostPortsV1['seatTerminals']>) => void;
-  readonly cancelEarlyTickIfDispatched: (busy: number) => boolean;
+  readonly terminals: readonly BoardSeatTerminalReadV1[];
   readonly tracked: EarlyTickObservationState;
-}): { readonly earlyDueAtMs: number | null; readonly terminals: ReturnType<BoardHostPortsV1['seatTerminals']> } {
-  const terminals = input.readTerminals();
-  input.noteObservedTerminals(terminals);
-  if (terminals.status !== 'observed') return { earlyDueAtMs: null, terminals };
-  const { tracked } = input;
-  const busy = busyRepositoryWorkerCount(terminals.terminals);
-  const dropped = tracked.previousBusy !== null && tracked.previousBusy > busy;
-  tracked.previousBusy = busy;
-  if (busy >= input.state.target_parallel_workers) {
-    tracked.earlyTickAtMs = null;
-    tracked.capacityReadyDelivered = null;
-    tracked.pendingCapacityPulse = false;
-    return { earlyDueAtMs: null, terminals };
-  }
-  if (input.cancelEarlyTickIfDispatched(busy) && !dropped) {
-    return { earlyDueAtMs: null, terminals };
-  }
-  if (dropped) tracked.pendingCapacityPulse = true;
+}): EarlyTickObservationState {
+  const { nowMs, regularDueAtMs } = input;
+  const { previousBusy } = input.tracked;
+  let { earlyTickAtMs } = input.tracked;
+  const busy = busyRepositoryWorkerCount(input.terminals);
+  if (busy >= input.state.target_parallel_workers) return { previousBusy: busy, earlyTickAtMs: null };
   const earliest = nextAdvisorTickAtMs(input.state, input.lastSentAtMs, ADVISOR_EARLY_TICK_INTERVAL_MS) ?? 0;
-  if (tracked.earlyTickAtMs !== null && tracked.capacityReadyDelivered === null && tracked.earlyTickAtMs < earliest) {
-    tracked.earlyTickAtMs = null;
-  }
+  if (earlyTickAtMs !== null && earlyTickAtMs < earliest) earlyTickAtMs = null;
   // Preserve worker drop edges observed during cooldown so the early tick fires once cooldown elapses.
-  if (dropped) {
-    const fallbackFloor = tracked.capacityReadyDelivered?.fallbackDueAtMs ?? 0;
-    const scheduled = Math.max(input.nowMs, earliest, fallbackFloor);
-    tracked.earlyTickAtMs = tracked.earlyTickAtMs === null ? scheduled : Math.min(tracked.earlyTickAtMs, scheduled);
+  if (previousBusy !== null && previousBusy > busy) {
+    const scheduled = Math.max(nowMs, earliest);
+    earlyTickAtMs = earlyTickAtMs === null ? scheduled : Math.min(earlyTickAtMs, scheduled);
   }
-  if (
-    tracked.earlyTickAtMs !== null
-    && tracked.capacityReadyDelivered === null
-    && !input.isRegularDeferred
-    && (input.nowMs >= input.regularDueAtMs || tracked.earlyTickAtMs >= input.regularDueAtMs)
-  ) {
-    tracked.earlyTickAtMs = null;
+  if (earlyTickAtMs !== null && !input.isRegularDeferred && (nowMs >= regularDueAtMs || earlyTickAtMs >= regularDueAtMs)) {
+    earlyTickAtMs = null;
   }
-  return { earlyDueAtMs: tracked.earlyTickAtMs, terminals };
+  return { previousBusy: busy, earlyTickAtMs };
 }

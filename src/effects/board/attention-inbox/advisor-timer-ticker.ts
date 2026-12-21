@@ -23,7 +23,7 @@ import {
   computeBoardFingerprint,
   type BoardFingerprintInputV1,
 } from '../../../core/board/board-snapshot/board-fingerprint';
-import type { BoardHostPortsV1, BoardSeatTerminalReadV1 } from '../../../core/board/board-contract';
+import type { BoardHostPortsV1 } from '../../../core/board/board-contract';
 import { busyRepositoryWorkerCount } from '../../../core/board/seats-dispatch/desk';
 import type { BoardParentV1 } from '../../../core/board/board-snapshot/parents';
 import {
@@ -59,17 +59,13 @@ import {
   createLiveWatchReaders,
   defaultBoardSnapshot,
   diffRealOpenIssues as diffRealOpenIssuesHelper,
-  emitCapacityReadyIfEligible as emitCapacityReadyHelper,
   observeEarlyTickState,
   readAdvisorParentsAuthority,
-  readLastDispatchAtMs as readLastDispatchAtMsHelper,
   reconcileActiveWatchers as reconcileActiveWatchersHelper,
   snapshotStampOf,
   withBodyDigest,
   type AdvisorTimerParentsAuthorityV1,
   type AdvisorTimerPortsV1,
-  type CapacityReadyDeliveredState,
-  type SeatsAndQuotaSnapshot,
 } from './advisor-timer-ticker-helpers';
 
 /**
@@ -111,8 +107,6 @@ export function advisorTimerTicker(input: {
   let previousBusy: number | null = null;
   let lastObservedOffBusyWorkers: ReadonlySet<string> | null = null;
   let earlyTickAtMs: number | null = null;
-  let pendingCapacityPulse = false;
-  let capacityReadyDelivered: CapacityReadyDeliveredState | null = null;
   let skipStreak: AutopilotSkipStreakV1 = INITIAL_AUTOPILOT_SKIP_STREAK;
   let lastKnownOrchestratorAddress: string | null = null;
   let reconciledOnStartup = false;
@@ -123,33 +117,13 @@ export function advisorTimerTicker(input: {
     ports: input.ports,
     liveWatchHost: verifiedWatchHosts.has(input.host),
   });
-  const { readIssueThread, readBoardSnapshot, reconcileAttentionWatch, readReadyUnits, readReadyStandaloneIssues } = readers;
+  const { readIssueThread, readBoardSnapshot, reconcileAttentionWatch } = readers;
 
   const noteObservedTerminals = (terminalsRead: ReturnType<BoardHostPortsV1['seatTerminals']>): void => {
     if (terminalsRead.status === 'observed') {
       lastKnownOrchestratorAddress = resolveLiveOrchestratorSeat(terminalsRead.terminals)?.address ?? null;
       lastObservedOffBusyWorkers = busyWorkerAddresses(terminalsRead.terminals);
     }
-  };
-
-  const retryDelayWithCapacityFallback = (baseMs: number, nowMs: number): number => (
-    capacityReadyDelivered !== null && capacityReadyDelivered.fallbackDueAtMs > nowMs
-      ? Math.min(baseMs, capacityReadyDelivered.fallbackDueAtMs - nowMs)
-      : baseMs
-  );
-
-  const cancelEarlyTickIfDispatched = (busy: number): boolean => {
-    if (capacityReadyDelivered === null) return false;
-    const dispatchMs = readLastDispatchAtMsHelper(input.repo_root, input.ports.readLastDispatchAt);
-    const dispatchedByBusy = busy > capacityReadyDelivered.busyAtSend;
-    const dispatchedByStamp = dispatchMs !== null
-      && dispatchMs >= capacityReadyDelivered.atMs
-      && dispatchMs !== capacityReadyDelivered.dispatchAtBeforeMs;
-    if (!dispatchedByBusy && !dispatchedByStamp) return false;
-    earlyTickAtMs = null;
-    capacityReadyDelivered = null;
-    pendingCapacityPulse = false;
-    return true;
   };
 
   const handleSkipOutcome = (
@@ -208,39 +182,6 @@ export function advisorTimerTicker(input: {
     absorbSelfPostEchoIntoFingerprint,
   });
 
-  const emitCapacityReadyIfEligible = (
-    state: AutopilotStateV1,
-    terminals: readonly BoardSeatTerminalReadV1[],
-    nowMs: number,
-    observedParents?: AdvisorTimerParentsAuthorityV1,
-    readSeatsAndQuota?: () => Promise<SeatsAndQuotaSnapshot>,
-  ): Promise<void> => emitCapacityReadyHelper({
-    repository_id: input.repository_id,
-    repo_root: input.repo_root,
-    host: input.host,
-    ports: input.ports,
-    readers,
-    pendingCapacityPulse,
-    state,
-    terminals,
-    nowMs,
-    observedParents,
-    readSeatsAndQuota,
-    onCapacityFull: () => {
-      pendingCapacityPulse = false;
-      capacityReadyDelivered = null;
-    },
-    onClearPulse: () => {
-      pendingCapacityPulse = false;
-    },
-    onSent: (delivered) => {
-      pendingCapacityPulse = false;
-      capacityReadyDelivered = delivered;
-      // Give every delivered capacity-ready notice a full fallback window from delivery (#3828).
-      earlyTickAtMs = delivered.fallbackDueAtMs;
-    },
-  });
-
   const reconcileActiveWatchers = (
     parents: readonly BoardParentV1[],
     terminalsRead: ReturnType<BoardHostPortsV1['seatTerminals']>,
@@ -258,32 +199,15 @@ export function advisorTimerTicker(input: {
     nowMs: number,
     regularDueAtMs: number,
     isRegularDeferred: boolean,
-  ): { readonly earlyDueAtMs: number | null; readonly terminals: ReturnType<BoardHostPortsV1['seatTerminals']> } => {
-    const tracked = { previousBusy, earlyTickAtMs, capacityReadyDelivered, pendingCapacityPulse };
-    const result = observeEarlyTickState({
-      state,
-      nowMs,
-      regularDueAtMs,
-      isRegularDeferred,
-      lastSentAtMs,
-      readTerminals,
-      noteObservedTerminals,
-      cancelEarlyTickIfDispatched: (busy) => {
-        const cancelled = cancelEarlyTickIfDispatched(busy);
-        if (cancelled) {
-          tracked.earlyTickAtMs = earlyTickAtMs;
-          tracked.capacityReadyDelivered = capacityReadyDelivered;
-          tracked.pendingCapacityPulse = pendingCapacityPulse;
-        }
-        return cancelled;
-      },
-      tracked,
-    });
-    previousBusy = tracked.previousBusy;
-    earlyTickAtMs = tracked.earlyTickAtMs;
-    capacityReadyDelivered = tracked.capacityReadyDelivered;
-    pendingCapacityPulse = tracked.pendingCapacityPulse;
-    return result;
+  ): ReturnType<BoardHostPortsV1['seatTerminals']> => {
+    const read = readTerminals();
+    noteObservedTerminals(read);
+    if (read.status === 'observed') {
+      ({ previousBusy, earlyTickAtMs } = observeEarlyTickState({
+        state, nowMs, regularDueAtMs, isRegularDeferred, lastSentAtMs, terminals: read.terminals, tracked: { previousBusy, earlyTickAtMs },
+      }));
+    }
+    return read;
   };
 
   return async (now, wake = null, wakeContext) => {
@@ -361,12 +285,8 @@ export function advisorTimerTicker(input: {
         pendingSeatWake = null;
       }
       const regularDueAtMs = nextAdvisorTickAtMs(state, lastSentAtMs);
-      let earlyDueAtMs: number | null = null;
       let preReadTerminals: ReturnType<BoardHostPortsV1['seatTerminals']> | null = null;
       let preReadParents: AdvisorTimerParentsAuthorityV1 | null = null;
-      let tickSeatsAndQuotaPromise: Promise<SeatsAndQuotaSnapshot> | undefined;
-      const readTickSeatsAndQuota = (): Promise<SeatsAndQuotaSnapshot> =>
-        (tickSeatsAndQuotaPromise ??= readAutopilotSeatsAndQuota(input.ports));
       let dueAtMs: number;
       let tickKind: 'early' | 'regular';
       let scheduleKey: string;
@@ -377,9 +297,7 @@ export function advisorTimerTicker(input: {
 
       if (!enabled) {
         previousBusy = null;
-        pendingCapacityPulse = false;
         earlyTickAtMs = null;
-        capacityReadyDelivered = null;
         if (!incomingWorkerWake && pendingSeatWake === null && incomingMissedWake) {
           const missedTerminals = readTerminals();
           if (missedTerminals.status === 'observed' && lastObservedOffBusyWorkers !== null) {
@@ -474,34 +392,14 @@ export function advisorTimerTicker(input: {
         const isEarlyDeferredNow = deferred !== null && deferred.scheduleKey === earlyScheduleKey && nowMs < deferred.retryAtMs;
         regularDeferredUntilMs = isRegularDeferred ? deferred!.retryAtMs : null;
 
-        const earlyFallbackPending = capacityReadyDelivered !== null && nowMs >= capacityReadyDelivered.fallbackDueAtMs;
-        const shouldObserveBeforeParents = nowMs < scheduledDueAtMs
-          || earlyFallbackPending
-          || (
-            isRegularDeferred
-            && (readReadyUnits !== undefined || readReadyStandaloneIssues !== undefined || capacityReadyDelivered !== null || earlyTickAtMs !== null)
-          );
-        if (shouldObserveBeforeParents) {
-          const observed = observeEarlyTick(state, nowMs, scheduledDueAtMs, isRegularDeferred);
-          preReadTerminals = observed.terminals;
-          if (
-            observed.terminals.status === 'observed'
-            && (nowMs < scheduledDueAtMs || isRegularDeferred || pendingIssueChange || isEarlyDeferredNow)
-          ) {
-            await emitCapacityReadyIfEligible(state, observed.terminals.terminals, nowMs, undefined, readTickSeatsAndQuota);
-          }
-          earlyDueAtMs = earlyTickAtMs;
-        } else if (capacityReadyDelivered === null) {
-          earlyTickAtMs = null;
+        if (nowMs < scheduledDueAtMs || isBoardUnchangedDeferred || (isRegularDeferred && earlyTickAtMs !== null)) {
+          preReadTerminals = observeEarlyTick(state, nowMs, scheduledDueAtMs, isRegularDeferred);
         } else {
-          earlyDueAtMs = earlyTickAtMs;
+          earlyTickAtMs = null;
         }
+        const earlyDueAtMs = earlyTickAtMs;
 
-        const earlyFallbackDueNow = capacityReadyDelivered !== null && earlyDueAtMs !== null && nowMs >= earlyDueAtMs;
-        if (earlyFallbackDueNow) {
-          dueAtMs = earlyDueAtMs!;
-          tickKind = 'early';
-        } else if (isEarlyDeferredNow && (pendingIssueChange || nowMs < scheduledDueAtMs || isBoardUnchangedDeferred)) {
+        if (isEarlyDeferredNow && (pendingIssueChange || nowMs < scheduledDueAtMs || isBoardUnchangedDeferred)) {
           dueAtMs = earlyDueAtMs ?? scheduledDueAtMs;
           tickKind = 'early';
         } else if (isBoardUnchangedDeferred && earlyDueAtMs !== null) {
@@ -576,7 +474,7 @@ export function advisorTimerTicker(input: {
             }
           }
           if (schedule.result.next_due_ms !== null) {
-            let nextDueMs = retryDelayWithCapacityFallback(schedule.result.next_due_ms, nowMs);
+            let nextDueMs = schedule.result.next_due_ms;
             if ((deferred === null || deferred.reason === 'board_unchanged') && lastDeliveredMs !== null) {
               const nextIssuePollMs = Math.max(1, (lastIssuePollAtMs ?? lastDeliveredMs) + ISSUE_CHANGE_POLL_MS - nowMs);
               if (nextIssuePollMs < nextDueMs) nextDueMs = nextIssuePollMs;
@@ -606,7 +504,7 @@ export function advisorTimerTicker(input: {
           terminal: null,
           reason: 'board_unavailable',
           detail: parents.reason,
-          next_due_ms: retryDelayWithCapacityFallback(deferMs, nowMs),
+          next_due_ms: deferMs,
         };
       }
       if (parents.repository_id !== input.repository_id) {
@@ -679,7 +577,7 @@ export function advisorTimerTicker(input: {
             terminal: null,
             reason: 'board_unavailable',
             detail: reason,
-            next_due_ms: retryDelayWithCapacityFallback(deferMs, nowMs),
+            next_due_ms: deferMs,
           };
         }
         throw error;
@@ -698,16 +596,7 @@ export function advisorTimerTicker(input: {
             noteObservedTerminals(startupTerminals);
             reconcileActiveWatchers(parents.parent_details, startupTerminals);
           }
-          if (
-            preReadTerminals === null
-            && regularDueAtMs !== null
-            && (readReadyUnits !== undefined || readReadyStandaloneIssues !== undefined)
-          ) {
-            preReadTerminals = observeEarlyTick(state, nowMs, regularDueAtMs, true).terminals;
-          }
-          if (pendingCapacityPulse && preReadTerminals?.status === 'observed') {
-            await emitCapacityReadyIfEligible(state, preReadTerminals.terminals, nowMs, parents, readTickSeatsAndQuota);
-          }
+          if (preReadTerminals === null && regularDueAtMs !== null) observeEarlyTick(state, nowMs, regularDueAtMs, true);
           handleSkipOutcome('board_unchanged', null, 'board fingerprint matches last delivered tick');
           const unchangedBaseMs = cadenceMs ?? AUTOPILOT_BUSY_RETRY_MS;
           deferred = { scheduleKey, retryAtMs: nowMs + unchangedBaseMs, reason: 'board_unchanged' };
@@ -716,7 +605,7 @@ export function advisorTimerTicker(input: {
             terminal: null,
             reason: 'board_unchanged',
             detail: 'board fingerprint matches last delivered tick',
-            next_due_ms: retryDelayWithCapacityFallback(unchangedBaseMs, nowMs),
+            next_due_ms: unchangedBaseMs,
           };
         }
       } else {
@@ -760,7 +649,7 @@ export function advisorTimerTicker(input: {
         }
       }
 
-      const { seats: resolvedSeats, quota } = await readTickSeatsAndQuota();
+      const { seats: resolvedSeats, quota } = await readAutopilotSeatsAndQuota(input.ports);
       const advisorResetAt = quota.status === 'observed' && resolvedSeats !== null
         ? seatQuotaResetLookup(resolvedSeats, quota.report, nowMs)('advisor') ?? null
         : null;
@@ -778,7 +667,7 @@ export function advisorTimerTicker(input: {
           terminal: null,
           reason: quotaIssue.reason,
           detail: quotaIssue.detail,
-          next_due_ms: retryDelayWithCapacityFallback(deferMs, nowMs),
+          next_due_ms: deferMs,
         };
       }
 
@@ -786,32 +675,12 @@ export function advisorTimerTicker(input: {
       noteObservedTerminals(terminals);
       reconcileActiveWatchers(parents.parent_details, terminals);
       if (enabled && terminals.status === 'observed') {
-        const busy = busyRepositoryWorkerCount(terminals.terminals);
-        const dropped = previousBusy !== null && previousBusy > busy;
-        previousBusy = busy;
-        if (busy >= state.target_parallel_workers) {
-          pendingCapacityPulse = false;
-          capacityReadyDelivered = null;
-        } else {
-          cancelEarlyTickIfDispatched(busy);
-          if (dropped) pendingCapacityPulse = true;
-        }
-        await emitCapacityReadyIfEligible(state, terminals.terminals, nowMs, parents, readTickSeatsAndQuota);
-        if (
-          tickKind === 'early'
-          && !pendingIssueChange
-          && (busy >= state.target_parallel_workers || earlyTickAtMs === null || earlyTickAtMs > nowMs)
-        ) {
-          if (busy >= state.target_parallel_workers) earlyTickAtMs = null;
-          const nextDueTarget = earlyTickAtMs ?? regularDeferredUntilMs ?? regularDueAtMs!;
+        previousBusy = busyRepositoryWorkerCount(terminals.terminals);
+        if (tickKind === 'early' && !pendingIssueChange && previousBusy >= state.target_parallel_workers) {
+          earlyTickAtMs = null;
+          const nextDueTarget = regularDeferredUntilMs ?? regularDueAtMs!;
           if (nextDueTarget > nowMs) {
-            return {
-              outcome: 'skipped',
-              terminal: null,
-              reason: 'not_due',
-              detail: null,
-              next_due_ms: retryDelayWithCapacityFallback(nextDueTarget - nowMs, nowMs),
-            };
+            return { outcome: 'skipped', terminal: null, reason: 'not_due', detail: null, next_due_ms: nextDueTarget - nowMs };
           }
         }
       }
@@ -836,7 +705,7 @@ export function advisorTimerTicker(input: {
           terminal: plan.terminal,
           reason: plan.reason,
           detail: plan.detail,
-          next_due_ms: retryDelayWithCapacityFallback(retryMs, nowMs),
+          next_due_ms: retryMs,
         };
       }
       skipStreak = INITIAL_AUTOPILOT_SKIP_STREAK;
@@ -849,7 +718,6 @@ export function advisorTimerTicker(input: {
         offIssueChangeFromPoll = false;
         pendingSeatWake = null;
         earlyTickAtMs = null;
-        capacityReadyDelivered = null;
         recordDeliveredIssueStamps(parents.open_issues);
       });
       if (delivered.outcome === 'sent') {
@@ -867,7 +735,7 @@ export function advisorTimerTicker(input: {
       }
       if (delivered.outcome === 'send_failed') {
         deferred = { scheduleKey, retryAtMs: nowMs + deferMs, reason: delivered.reason ?? 'send_failed' };
-        return { ...delivered, next_due_ms: retryDelayWithCapacityFallback(deferMs, nowMs) };
+        return { ...delivered, next_due_ms: deferMs };
       }
       return delivered;
     } catch (error) {

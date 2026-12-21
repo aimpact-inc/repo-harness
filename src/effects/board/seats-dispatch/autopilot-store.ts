@@ -186,7 +186,7 @@ export function boardLastDispatchPath(repoRoot: string): string {
   return join(resolveCommonDir(repoRoot), BOARD_LAST_DISPATCH_RELATIVE_PATH);
 }
 
-/** Atomically record the newest `rh board dispatch` timestamp for `rh autopilot status` (#3829) and early-tick cancellation (#3828). */
+/** Atomically record the newest `rh board dispatch` timestamp for `rh autopilot status`. */
 export function recordBoardDispatch(input: { readonly repo_root: string; readonly now?: Date }): string {
   const now = input.now ?? new Date();
   if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
@@ -233,12 +233,6 @@ export function readLastBoardDispatchAt(repoRoot: string): string | null {
     throw new AutopilotError('autopilot_invalid_state', `last dispatch state at ${target} has invalid last_dispatch_at`);
   }
   return record.last_dispatch_at;
-}
-
-/** Read the newest recorded dispatch timestamp when `repoRoot` is inside a git repository; returns null outside a git repo. */
-export function readLastBoardDispatchAtIfGitRepo(repoRoot: string): string | null {
-  if (!hasGitDiscoveryMetadata(repoRoot)) return null;
-  return readLastBoardDispatchAt(repoRoot);
 }
 
 /** Reports capacity only when local auto-pilot state and the post-action seat inventory are known. */

@@ -7,6 +7,7 @@ import { AttentionWatchError, runAttentionWindow, type AttentionWindowInput } fr
 import type { BbsCache, BbsObserver } from './bbs-cache';
 import type { BoardObservationV1 } from './collect';
 import { createConcurrencyLimiter, type ConcurrencyLimiter } from './collect-gh';
+import type { createCapacityReadyNotices } from './seats-dispatch/capacity-ready';
 import type { createOrchestratorRestart } from './seats-dispatch/orchestrator-restart';
 
 export interface SupervisorWatch {
@@ -21,12 +22,14 @@ export type SupervisorWindow = Omit<AttentionWindowInput,
   'parent' | 'repo_root' | 'repository_id' | 'deliver' | 'sent' | 'previous' | 'schedule' | 'signal' | 'on_deadline'>;
 
 export type SupervisorRestart = ReturnType<typeof createOrchestratorRestart>;
+export type SupervisorCapacity = ReturnType<typeof createCapacityReadyNotices>;
 
 interface SupervisorRuntime {
   readonly env: NodeJS.ProcessEnv;
   readonly cache: BbsCache | null;
   readonly readBbsCounts: (repositoryId: string) => BbsCountsV1 | null;
   readonly restart?: SupervisorRestart;
+  readonly capacity?: SupervisorCapacity;
 }
 
 /** `unavailable` reports a failed read: the prior observation of this parent is stale. */
@@ -116,6 +119,16 @@ export function createBoardSupervisor(compose: (
     }, failed);
   }
 
+  /** Each window of the repository asks after its board read, so a seat transition prompts a check without a timer. */
+  function checkCapacity(repositoryId: number, repoRoot: string) {
+    const failed = (reason: string) => {
+      if (!shutdown.signal.aborted) process.stderr.write(`${JSON.stringify({ ok: false, error: 'supervisor_capacity_notice_failed', repositoryId, reason })}\n`);
+    };
+    void runtime?.capacity?.check(repositoryId, repoRoot).then(result => {
+      if (result?.status === 'failed') failed(result.reason);
+    }, error => failed(error instanceof Error ? error.message : String(error)));
+  }
+
   function watch(scope: SupervisorWatch, client: AbortSignal, slots: ExecutionSlotReader): Promise<void> {
     const { repositoryId, repoRoot, parent, deliver } = scope;
     const signal = AbortSignal.any([shutdown.signal, client]);
@@ -171,6 +184,7 @@ export function createBoardSupervisor(compose: (
         });
       }
       check();
+      if (delivering()) checkCapacity(repositoryId, repoRoot);
     };
     async function run() {
       let sent: AttentionSentV1 | undefined;

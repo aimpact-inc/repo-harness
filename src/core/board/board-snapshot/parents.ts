@@ -52,6 +52,16 @@ export function projectBoardParents(input: { readonly observed_at: string; reado
   });
 }
 
+/** The parents with work: an open sub-issue, or a live terminal that carries the parent label. */
+export function activeOpenParents(
+  parents: readonly BoardParentV1[],
+  terminals: readonly Pick<BoardSeatTerminalInputV1, 'state' | 'labels'>[],
+): readonly BoardParentV1[] {
+  return parents.filter(parent =>
+    parent.sub_issues.completed < parent.sub_issues.total
+    || terminals.some(terminal => terminal.state === 'live' && terminal.labels.parent === String(parent.number)));
+}
+
 /** Local projection, never a wire document. Both the observer and browser use this join. */
 export interface BoardParentsWithSeats {
   readonly parents: readonly (BoardParentV1 & { readonly seats: number })[];
