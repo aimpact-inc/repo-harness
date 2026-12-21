@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { parseJsonText } from '../../core/evidence/file-syntax';
@@ -25,6 +25,7 @@ import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-dispat
 import { shownModel, type SeatAccountQuotas, type SeatRouteV1 } from '../../core/board/seats-dispatch/seat-routing';
 import { ClaudeAgentTypesError, claudeHostAgentTypes } from '../../effects/board/seats-dispatch/claude-agent-types';
 import { resolveGitCommonDirectory } from '../../effects/git/common-directory';
+import { pageStoreDirectory } from '../../effects/git/repository-identity';
 import { NATIVE_PI_AGENT_DIR_ENV, nativePiAgentEnv, piAgentDir } from '../../effects/pi-agent-dir';
 import { hasInheritedZaiKey, runPiAsync } from '../../effects/pi-host-probe';
 import { mailboxServicePaths } from '../../effects/board/mailbox-paths';
@@ -283,8 +284,12 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
       ? env.REPO_HARNESS_WORKTREE_ROOT
       : null;
     const managedWorktreeRoot = explicitWorktreeRoot ?? posixTmp;
+    const pageStore = needsWritableGitCommonDir && gitCommonDir !== null ? pageStoreDirectory(rhHomeDir, gitCommonDir) : null;
+    // Seatbelt cannot create the parents of a granted directory, so the store exists before the policy that grants it.
+    if (prepareFleet && pageStore !== null) mkdirSync(pageStore, { recursive: true, mode: 0o700 });
     const seatExtraWritableDirs: string[] = [
       ...repoHarnessSandboxWritableDirs(rhHomeDir),
+      ...(pageStore === null ? [] : [pageStore]),
       ...discoverOptionalHostWritableDirs(host, canonicalHome, platform),
       ...(needsWritableGitCommonDir && gitCommonDir !== null ? [gitCommonDir] : []),
       ...(id === 'orchestrator' && managedWorktreeRoot !== null ? [managedWorktreeRoot] : []),

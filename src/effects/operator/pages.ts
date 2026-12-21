@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import { isPathInside } from '../path-containment';
 import { repoHarnessHome } from '../repo-harness-home';
 import { resolveGitCommonDirectory } from '../git/common-directory';
-import { hostConfigRepositoryKey } from '../git/repository-identity';
+import { pageStoreDirectory } from '../git/repository-identity';
 import { gitExecFileSync } from '../git/runner';
 import { runGhText } from '../board/collect-gh';
 import { githubRemoteRepository } from '../../core/board/source';
@@ -107,7 +107,7 @@ function storePath(env: NodeJS.ProcessEnv, repoRoot: string): string {
   } catch {
     throw new PageError('page_repo_missing', 'page store requires a Git repository');
   }
-  return join(repoHarnessHome(env), 'repos', hostConfigRepositoryKey(commonDir), 'artifacts');
+  return pageStoreDirectory(repoHarnessHome(env), commonDir);
 }
 
 function resolveStoreReadOnly(env: NodeJS.ProcessEnv, repoRoot: string): string | null {

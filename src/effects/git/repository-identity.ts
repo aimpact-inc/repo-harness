@@ -28,7 +28,7 @@
  */
 import { sha256Hex } from '../../core/evidence/sha256';
 import { realpathSync } from 'fs';
-import { isAbsolute, resolve } from 'path';
+import { isAbsolute, join, resolve } from 'path';
 import { configuredGitBinary, resolveGitCommonDirectory } from './common-directory';
 import { gitExecFileSync } from './runner';
 
@@ -119,4 +119,9 @@ export function gatesDirectoryName(worktreeId: string): string {
 /** One ledger per clone: every linked worktree of the clone shares it (#2854 D5). */
 export function hostConfigRepositoryKey(repositoryId: string): string {
   return sha256Hex(repositoryId);
+}
+
+/** The page store of one clone. A seat that may save pages gets write access to this directory only. */
+export function pageStoreDirectory(harnessHome: string, gitCommonDir: string): string {
+  return join(harnessHome, 'repos', hostConfigRepositoryKey(gitCommonDir), 'artifacts');
 }

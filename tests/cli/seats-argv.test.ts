@@ -14,6 +14,7 @@ import { effectiveSeatLaunch } from "../../src/cli/commands/seats-launch";
 import { takeSeatMailboxKey } from "../../src/effects/seat-mailbox-key";
 import { recordWorktree } from "../../src/effects/git/worktree-record";
 import { SEAT_SANDBOX_SBPL_HEADER } from "../../src/effects/runtime/seat-sandbox";
+import { pageStoreDirectory } from "../../src/effects/git/repository-identity";
 import { HANDOFF_SECTIONS, SEAT_RESET_REQUEST_TTL_MS, SEAT_SESSION_SOURCES, seatResetTranscriptBytes, isSeatSessionSource, missingHandoffSections, seatHandoffPath, seatHandoffTemplate, seatResetAckPath, seatResetRelaunchPath, seatResetRequestPath, seatResetSessionStartedPath, seatHandoffSteps, seatResumePrompt } from "../../src/core/board/seats-dispatch/seat-reset";
 import { EDIT_GUARD_SCOPE_SECTION } from "../../src/cli/hook/session-context";
 import { SeatResetAckError, SeatResetError, ackSeatReset, readSeatResetAck, readSeatResetSessionStarted, readSeatSession, recordSeatResetSessionStarted, recordSeatSession, runSeatReset, writeSeatResetRequest, type SeatRelaunch, type SeatResetNotify, type SeatResetOptions } from "../../src/effects/board/seats-dispatch/seat-reset";
@@ -5490,6 +5491,11 @@ process.exit(0);
       expect(policyText.startsWith(`${SEAT_SANDBOX_SBPL_HEADER}\n`)).toBe(true);
       expect(policyText).toContain(`(subpath ${JSON.stringify(realpathSync(worktree))})`);
       expect(policyText).toContain(`(subpath ${JSON.stringify(realpathSync(join(repo, ".git")))})`);
+      const pageStore = pageStoreDirectory(realpathSync(join(home, ".repo-harness")), realpathSync(join(repo, ".git")));
+      expect(policyText).toContain(`(subpath ${JSON.stringify(pageStore)})`);
+      if (process.platform === "darwin") {
+        expect(spawnSync("/usr/bin/sandbox-exec", ["-f", policyPath, "/bin/sh", "-c", `echo ok > "${join(pageStore, "page.txt")}"`], { encoding: "utf8" }).status).toBe(0);
+      }
       expect(darwinWorker.agentArgv[0]).toBe("env");
       expect(darwinWorker.agentArgv).toContain("danger-full-access");
       expect(darwinWorker.agentArgv).not.toContain("workspace-write");
@@ -5516,6 +5522,7 @@ process.exit(0);
       expect(revAllowBlock).not.toContain(`(subpath ${JSON.stringify(realpathSync(worktree))})`);
       expect(revAllowBlock).not.toContain(`(subpath ${JSON.stringify(realpathSync(join(repo, ".git")))})`);
       expect(revAllowBlock).not.toContain(`(subpath ${JSON.stringify(posixTmp)})`);
+      expect(revAllowBlock).not.toContain(`(subpath ${JSON.stringify(pageStore)})`);
       expect(revDenyBlock).toContain(`(subpath ${JSON.stringify(realpathSync(worktree))})`);
       expect(revDenyBlock).toContain(`(subpath ${JSON.stringify(realpathSync(join(repo, ".git")))})`);
       expect(revDenyBlock).toContain(`(literal ${JSON.stringify(join(home, ".codex", "config.toml"))})`);
