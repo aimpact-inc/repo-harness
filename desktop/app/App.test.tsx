@@ -755,41 +755,50 @@ describe("Batch 3B pure helpers", () => {
 });
 
 describe("Batch 3B workspaces headless UI", () => {
-  test("EnvironmentPage shows one tab at a time and the setup wait only in the tabs that read the setup", async () => {
+  test("EnvironmentPage shows one overview, opens one settings area at a time and shows the setup wait only where the setup is read", async () => {
     const app = await open("./test-entries/Batch3BEntry.tsx", { width: 920, height: 620 });
-    const tabs = ["runtime", "seats", "skills-hooks", "mcp-notify", "repository"];
+    const blocks = ["overview", "seats", "skills", "hooks", "mcp", "notify", "repository"];
     const wait = "Reading configuration (about 20 s)";
+    const shownBlocks = () => blocks.filter((id) => app.shows(`id:environment-block-${id}`));
     expect(app.shows("id:environment-page")).toBe(true);
     expect(app.texts()).toContain(translate("en", "nav.environment"));
-    expect(app.shows("id:environment-block-runtime")).toBe(true);
-    for (const tab of tabs) {
-      await app.press(`id:environment-tab-${tab}`);
-      expect(tabs.filter((id) => app.shows(`id:environment-block-${id}`))).toEqual([tab]);
-      expect(app.texts().includes(wait)).toBe(tab === "runtime" || tab === "skills-hooks");
-    }
-    expect(app.texts()).toContain(translate("en", "language.report.title"));
+    expect(shownBlocks()).toEqual(["overview"]);
+    expect(app.texts()).toContain(wait);
+    expect(app.texts()).toContain(translate("en", "console.env.reading"));
     expect(app.texts()).toContain(translate("en", "environment.reclaimableSpace"));
     expect(app.texts()).toContain("rh worktrees list");
+    for (const id of blocks.slice(1)) {
+      await app.press(`id:environment-open-${id}`);
+      expect(shownBlocks()).toEqual([id]);
+      expect(app.texts().includes(wait)).toBe(id === "skills" || id === "hooks");
+      if (id === "repository") expect(app.texts()).toContain(translate("en", "language.report.title"));
+      await app.press("id:environment-back");
+      expect(shownBlocks()).toEqual(["overview"]);
+    }
 
     await app.press("id:toggle-setup-state");
-    await app.press("id:environment-tab-runtime");
     expect(app.texts()).not.toContain(wait);
-    expect(app.texts()).toContain("Skill projection link drift");
+    expect(app.texts()).toContain(translate("en", "setup.checkTitle.doctor.skill-projection"));
 
-    await app.press("id:environment-tab-seats");
+    await app.press("id:environment-open-seats");
     expect(app.shows("id:seats-section")).toBe(true);
     expect(app.shows("id:quota-refresh-btn")).toBe(true);
+    await app.press("id:environment-back");
 
-    await app.press("id:environment-tab-skills-hooks");
+    await app.press("id:environment-open-skills");
     expect(app.texts()).not.toContain(wait);
     expect(app.texts()).toContain("think");
     for (const skill of TOOL_CATALOG.tools.filter((entry) => entry.kind === "skill")) {
       expect(app.shows(`id:tool-row-${skill.id}`)).toBe(true);
       expect(app.texts()).toContain(skill.name);
     }
-    expect(app.texts()).toContain("session-start-context");
+    await app.press("id:environment-back");
 
-    await app.press("id:environment-tab-mcp-notify");
+    await app.press("id:environment-open-hooks");
+    expect(app.texts()).toContain("session-start-context");
+    await app.press("id:environment-back");
+
+    await app.press("id:environment-open-mcp");
     expect(app.shows("id:bot-access-section")).toBe(true);
     expect(app.texts().join(" ")).toContain("Dot");
     expect(app.texts()).toContain("architecture.map");
@@ -797,7 +806,7 @@ describe("Batch 3B workspaces headless UI", () => {
 
   test("EnvironmentPage holds the documentation language of the current repository and the stale registrations", async () => {
     const app = await open("./test-entries/Batch3BEntry.tsx", { width: 920, height: 620 });
-    await app.press("id:environment-tab-repository");
+    await app.press("id:environment-open-repository");
     expect(app.shows("id:documentation-language-card")).toBe(true);
     expect(app.shows("id:documentation-language")).toBe(true);
     expect(app.texts()).toContain(translate("en", "language.docs.title"));
@@ -819,11 +828,12 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(app.shows("id:environment-page")).toBe(true);
 
     expect(app.shows("id:save-agents-settings")).toBe(true);
-    await app.press("id:environment-tab-seats");
+    await app.press("id:environment-open-seats");
     expect(app.shows("id:save-seats-settings")).toBe(true);
     expect(app.texts()).toContain(translate("en", "seats.override.change"));
     expect(app.texts()).toContain(translate("en", "seats.override.revoke"));
-    await app.press("id:environment-tab-repository");
+    await app.press("id:environment-back");
+    await app.press("id:environment-open-repository");
     expect(app.shows("id:reporting-language-claude")).toBe(true);
   });
 

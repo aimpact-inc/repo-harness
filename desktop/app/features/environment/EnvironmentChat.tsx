@@ -1,4 +1,4 @@
-import { Scroll, Text, View } from "nsh";
+import { Scroll, signal, Text, View } from "nsh";
 import {
   ENVIRONMENT_CHAT_TEXT_MAX_CHARS,
   type EnvironmentChatToolV1,
@@ -93,6 +93,9 @@ function ToolRow(props: { readonly tool: EnvironmentChatToolV1 }) {
 }
 
 function TurnRow(props: { readonly turn: EnvironmentChatTurnV1 }) {
+  // The calls show while the turn runs and fold when it ends; a press decides from then on.
+  const pressed = signal<boolean | null>(null);
+  const toolsShown = () => pressed() ?? props.turn.state === "running";
   return (
     <View testID={`environment-chat-turn-${props.turn.turn_id}`} class="gap-2">
       <Card variant="muted" size="xs">
@@ -100,10 +103,23 @@ function TurnRow(props: { readonly turn: EnvironmentChatTurnV1 }) {
       </Card>
       <If when={props.turn.reply}>{(reply) => <Text class="text-sm text-foreground">{reply()}</Text>}</If>
       <If when={props.turn.tools.length > 0}>
-        <View class="gap-1">
-          <Each of={props.turn.tools} key={(tool, idx) => `${idx}:${tool.name}`}>
-            {(tool) => <ToolRow tool={tool()} />}
-          </Each>
+        <View class="items-start gap-1">
+          <Button
+            testID={`environment-chat-tools-${props.turn.turn_id}`}
+            size="sm"
+            variant="ghost"
+            class="-ml-2"
+            expanded={toolsShown()}
+            onPress={() => pressed.set(!toolsShown())}
+          >
+            <Icon name={toolsShown() ? "chevron-down" : "chevron-right"} class="text-muted-foreground" />
+            {t("console.env.tools", { count: props.turn.tools.length })}
+          </Button>
+          <If when={toolsShown()}>
+            <Each of={props.turn.tools} key={(tool, idx) => `${idx}:${tool.name}`}>
+              {(tool) => <ToolRow tool={tool()} />}
+            </Each>
+          </If>
         </View>
       </If>
       <View class="flex-row flex-wrap items-center gap-2">
@@ -134,7 +150,7 @@ export interface EnvironmentChatProps {
  * takes its own column in a wide window and covers the page's right side in a
  * narrow one; the page stays in use. A prefill only fills the input; Send is the one write, and Abort ends the
  * running turn. The transcript shows each turn's prompt, reply, rh tool
- * categories, the `~` files that it wrote and the recheck.
+ * calls, the `~` files that it wrote and the recheck.
  */
 export function EnvironmentChat(props: EnvironmentChatProps) {
   const chat = props.chat;
@@ -278,6 +294,13 @@ export function EnvironmentChat(props: EnvironmentChatProps) {
             <Badge testID="environment-chat-repair" variant="secondary">
               {repair().title}
             </Badge>
+          )}
+        </If>
+        <If when={chat.draftNote()}>
+          {(note) => (
+            <Text testID="environment-chat-draft-note" class="text-xs text-brand-text">
+              {t(note() === "prefilled" ? "console.env.prefilled" : "console.env.draftKept")}
+            </Text>
           )}
         </If>
         <InputGroup invalid={tooLong()} disabled={chat.sending()}>

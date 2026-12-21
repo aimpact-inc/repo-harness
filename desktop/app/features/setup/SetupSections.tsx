@@ -1,4 +1,4 @@
-import { Clipboard, computed, effect, signal, Text, View, type JSX } from "nsh";
+import { computed, effect, signal, Text, View, type JSX } from "nsh";
 import { OperatorHost } from "repo-harness-native";
 import {
   ageWords,
@@ -28,9 +28,10 @@ import {
 } from "@rh/core/setup/types";
 import { REPORTING_LANGUAGES, REPORTING_PRESETS } from "@rh/core/host-config/reporting-languages";
 import type { EnvironmentChatRecheckState } from "@rh/core/operator/environment-chat";
+import { CommandLine } from "../../components/CommandLine";
 import { ToolGroup } from "../../components/ToolGroup";
 import { RECHECK_BADGE } from "../environment/environment-chat-api";
-import { t, type OperatorMessageKey } from "../../i18n";
+import { isOperatorMessageKey, t, type OperatorMessageKey } from "../../i18n";
 import type { SemanticTone } from "../../theme/tokens";
 import {
   Alert,
@@ -43,7 +44,6 @@ import {
   CardHeader,
   CardTitle,
   Collapsible,
-  CollapsibleTrigger,
   Empty,
   EmptyContent,
   EmptyDescription,
@@ -67,12 +67,8 @@ import {
   QuotaWindow,
   QUOTA_TONE,
 } from "../board/SeatsPage";
-import { AgentSettings, HostRuntimeControls } from "../environment/AgentSettings";
-import type { AgentsSettingsForm } from "../settings/settings-api";
 import {
-  hostCommand,
   hostSentence,
-  orderChecks,
   orderSkills,
   SETUP_CHECK_COMMAND,
   SKILL_UPDATE_COMMAND,
@@ -111,7 +107,6 @@ const SKILL_CELL: Readonly<
 };
 
 const SKILL_PROJECTION_CHECK = "doctor.skill-projection";
-const CHECK_PREVIEW = 3;
 const skillOwners = new Map(skillManifest.packages.map((pkg) => [pkg.name, pkg.owner]));
 
 const hostName = (host: SetupHost) => t(`setup.host.${host}`);
@@ -126,7 +121,7 @@ function mismatchText(mismatch: SetupHookMismatch): string {
   return `${mismatch.event} · ${mismatch.route_id ?? t("setup.mismatch.unnamed")} · ${kind}`;
 }
 
-function sentenceText(facts: SetupHostFacts): string {
+export function hostSentenceText(facts: SetupHostFacts): string {
   const sentence = hostSentence(facts);
   switch (sentence.kind) {
     case "package":
@@ -213,104 +208,96 @@ function SectionHeading(props: {
   );
 }
 
-/** A shell command on one `muted` line, `$`-prompted in the mono face, with its copy button. */
-function CommandLine(props: { readonly command: string }) {
-  const status = signal<"idle" | "copied" | "failed">("idle");
-  const settle = (next: "copied" | "failed") => {
-    status.set(next);
-    setTimeout(() => status.set("idle"), 1800);
-  };
-  const copy = () => {
-    void Clipboard.writeText(props.command).then(
-      (res) => settle(res === "failed" ? "failed" : "copied"),
-      () => settle("failed"),
-    );
-  };
-  return (
-    <Card variant="muted" size="xs" class="flex-row items-center justify-between gap-2 py-1 pl-3 pr-1">
-      <Text class="font-mono text-xs text-muted-foreground">$</Text>
-      <Text class="min-w-0 flex-1 font-mono text-xs text-foreground">{props.command}</Text>
-      <Button variant="ghost" size="sm" onPress={copy}>
-        <Icon name={status() === "copied" ? "check" : "copy"} />
-        {status() === "copied"
-          ? t("copy.copied")
-          : status() === "failed"
-            ? t("copy.failed")
-            : t("copy.idle")}
-      </Button>
-    </Card>
-  );
-}
-
 /** The repair entry of the environment chat on a check row, and the newest recheck of that check. */
 export interface CheckRepair {
   readonly onRepair: (check: SetupCheck) => void;
   readonly recheck: (checkId: string) => EnvironmentChatRecheckState | null;
+  /** The recheck passed after the shown snapshot was collected, so the row's own status is out of date. */
+  readonly fixed: (checkId: string) => boolean;
 }
 
-function CheckRow(props: { readonly check: SetupCheck; readonly repair?: CheckRepair }) {
+/** A check in the owner's words when its id has them; its own title then stands under it. */
+export function CheckRow(props: { readonly check: SetupCheck; readonly repair?: CheckRepair }) {
   const open = signal(false);
   const recheck = () => props.repair?.recheck(props.check.id) ?? null;
+  const fixed = () => props.repair?.fixed(props.check.id) ?? false;
+  const words = () => {
+    const key = `setup.checkTitle.${props.check.id}`;
+    return isOperatorMessageKey(key) ? t(key) : null;
+  };
+  const askable = () => (props.check.status === "needs_agent" && !fixed() ? props.repair : undefined);
   return (
-    <Row class="px-3 py-2">
+    <Row class="py-2.5">
       <Collapsible
         open={open()}
         class="gap-1.5"
         trigger={
           <View class="gap-1.5">
-            <View class="flex-row flex-wrap items-center justify-between gap-2">
-              <View class="flex-row items-center gap-2 flex-1 min-w-0">
-                <StatusMark tone={CHECK_TONE[props.check.status]} />
-                <Text class="text-sm font-medium text-strong">{props.check.title}</Text>
-                <Text class="text-xs text-muted-foreground">
-                  {t(`setup.check.status.${props.check.status}`)}
-                </Text>
-                <If when={recheck()}>
-                  {(state) => (
+            <View class="flex-row flex-wrap items-center gap-2">
+              <StatusMark tone={fixed() ? "ok" : CHECK_TONE[props.check.status]} />
+              <Text class="flex-1 min-w-60 text-sm font-medium text-strong">{words() ?? props.check.title}</Text>
+              <If
+                when={recheck()}
+                else={
+                  <If when={askable() === undefined}>
+                    <Text class="text-xs text-muted-foreground">
+                      {t(`setup.check.status.${props.check.status}`)}
+                    </Text>
+                  </If>
+                }
+              >
+                {(state) => (
+                  <View>
                     <Badge testID={`check-recheck-${props.check.id}`} variant={RECHECK_BADGE[state()]}>
                       {t(`environment.chat.recheck.${state()}` as OperatorMessageKey)}
                     </Badge>
-                  )}
-                </If>
-              </View>
-              <View class="flex-row items-center gap-1">
-                <If when={props.check.status === "needs_agent" ? props.repair : undefined}>
-                  {(repair) => (
-                    <Button
-                      testID={`check-repair-${props.check.id}`}
-                      size="sm"
-                      variant="outline"
-                      onPress={() => repair().onRepair(props.check)}
-                    >
-                      <Icon name="bot" />
-                      {t("environment.chat.repair")}
-                    </Button>
-                  )}
-                </If>
-                <CollapsibleTrigger open={open()} onOpenChange={(next) => open.set(next)}>
-                  {t("setup.check.details")}
-                </CollapsibleTrigger>
-              </View>
+                  </View>
+                )}
+              </If>
+              <If when={askable()}>
+                {(repair) => (
+                  <Button
+                    testID={`check-repair-${props.check.id}`}
+                    size="sm"
+                    variant="outline"
+                    onPress={() => repair().onRepair(props.check)}
+                  >
+                    <Icon name="bot" />
+                    {t("environment.chat.repair")}
+                  </Button>
+                )}
+              </If>
+              <Button
+                testID={`check-details-${props.check.id}`}
+                size="sm"
+                variant="ghost"
+                expanded={open()}
+                onPress={() => open.set(!open())}
+              >
+                <Icon name={open() ? "chevron-down" : "chevron-right"} class="text-muted-foreground" />
+                {t("setup.check.details")}
+              </Button>
             </View>
-            <If
-              when={props.check.command}
-              else={
-                <Text class="text-xs text-muted-foreground pl-6">{t("setup.check.noCommand")}</Text>
-              }
-            >
-              {(cmd) => (
+            <If when={askable() === undefined && !fixed() ? props.check.command : null}>
+              {(command) => (
                 <View class="pl-6">
-                  <CommandLine command={cmd()} />
+                  <CommandLine command={command()} />
                 </View>
               )}
             </If>
           </View>
         }
       >
-        <View class="pl-6">
+        <View class="pl-6 gap-1.5">
+          <If when={words() !== null}>
+            <Text class="text-xs text-muted-foreground">{props.check.title}</Text>
+          </If>
           <Card variant="muted" size="xs">
-            <Text class="font-mono text-sm text-foreground">{props.check.detail}</Text>
+            <Text class="font-mono text-xs text-foreground">{props.check.detail}</Text>
           </Card>
+          <If when={askable() !== undefined ? props.check.command : null}>
+            {(command) => <CommandLine command={command()} />}
+          </If>
         </View>
       </Collapsible>
     </Row>
@@ -585,127 +572,6 @@ export function QuotaSectionCard(props: { readonly quota: QuotaController }) {
         )}
       </If>
     </Card>
-  );
-}
-
-export interface RuntimeSectionProps {
-  readonly setup: SetupSnapshotV2 | null;
-  readonly agentsForm: AgentsSettingsForm;
-  readonly repair?: CheckRepair;
-}
-
-/** The setup checks, each host's runtime and the agent settings. */
-export function RuntimeSection(props: RuntimeSectionProps) {
-  const expandedChecks = signal(false);
-  const agentsForm = props.agentsForm;
-  const checks = computed(() => (props.setup ? orderChecks(props.setup.checks) : []));
-  const shownChecks = computed(() =>
-    expandedChecks() ? checks() : checks().slice(0, CHECK_PREVIEW),
-  );
-  const checkTone = computed<SemanticTone>(() =>
-    checks().some((c) => c.status === "fail")
-      ? "danger"
-      : checks().length > 0
-        ? "warning"
-        : "ok",
-  );
-
-  return (
-    <View class="gap-5">
-      <If when={props.setup}>
-        {(s) => (
-          <Card size="sm">
-            <View class="flex-row flex-wrap items-center gap-2.5">
-              <StatusMark tone={checkTone()} />
-              <Text class="text-base font-semibold text-strong">
-                {checks().length === 0
-                  ? t("setup.agents.clear")
-                  : checks().length === 1
-                    ? t("setup.agents.attentionOne")
-                    : t("setup.agents.attention", { count: checks().length })}
-              </Text>
-              <If when={s().summary}>
-                {(sum) => (
-                  <Text class="text-xs text-muted-foreground">
-                    {t("setup.agents.summary", {
-                      ok: sum().ok,
-                      warn: sum().warn,
-                      fail: sum().fail,
-                      needs_agent: sum().needs_agent,
-                      na: sum().na,
-                    })}
-                  </Text>
-                )}
-              </If>
-            </View>
-            <If when={checks().length > 0}>
-              <View>
-                <Each of={shownChecks()} key={(c) => c.id}>
-                  {(check) => <CheckRow check={check()} repair={props.repair} />}
-                </Each>
-              </View>
-            </If>
-            <If when={checks().length > CHECK_PREVIEW}>
-              <Button
-                size="sm"
-                variant="ghost"
-                class="self-start"
-                onPress={() => expandedChecks.set(!expandedChecks())}
-              >
-                {expandedChecks()
-                  ? t("setup.agents.less")
-                  : t("setup.agents.more", { count: checks().length - CHECK_PREVIEW })}
-              </Button>
-            </If>
-          </Card>
-        )}
-      </If>
-
-      <Card size="sm">
-        <SectionHeading title={t("setup.hosts.title")} />
-        <If when={props.setup}>
-          {(s) => (
-            <View>
-              <Each of={s().hosts} key={(h) => h.host}>
-                {(facts) => {
-                  const repair = () => hostCommand(s().checks, facts().host);
-                  return (
-                    <Row class="px-3 py-3 gap-2">
-                      <View class="flex-row flex-wrap items-center justify-between gap-2">
-                        <View class="flex-row items-center gap-2">
-                          <Text class="text-base font-semibold text-strong">
-                            {hostName(facts().host)}
-                          </Text>
-                          <If when={facts().cli_version}>
-                            {(v) => (
-                              <Text class="font-mono text-xs text-muted-foreground">
-                                {t("setup.host.version", { version: v() })}
-                              </Text>
-                            )}
-                          </If>
-                        </View>
-                        <HostRuntimeControls form={agentsForm} id={facts().host} />
-                      </View>
-                      <View class="flex-row items-center gap-2">
-                        <StatusMark tone={hostTone(facts())} />
-                        <Text class="text-sm text-foreground">{sentenceText(facts())}</Text>
-                      </View>
-                      <If when={repair()?.command}>
-                        {(cmd) => <CommandLine command={cmd()} />}
-                      </If>
-                    </Row>
-                  );
-                }}
-              </Each>
-            </View>
-          )}
-        </If>
-        <AgentSettings
-          form={agentsForm}
-          hostRows={props.setup ? props.setup.hosts.map((f) => f.host) : []}
-        />
-      </Card>
-    </View>
   );
 }
 
@@ -1014,7 +880,7 @@ export function HooksSection(props: { readonly setup: SetupSnapshotV2 | null }) 
                       </Text>
                       <StatusMark tone={hostTone(facts())} />
                       <Text class="text-sm text-foreground">
-                        {sentenceText(facts())}
+                        {hostSentenceText(facts())}
                       </Text>
                     </View>
                     <If when={(facts().adapter?.mismatches.length ?? 0) > 0}>

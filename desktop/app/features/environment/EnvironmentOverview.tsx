@@ -1,9 +1,9 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { computed, signal, Text, View } from "nsh";
+import type { SetupCheck, SetupHostFacts, SetupSnapshotV2 } from "@rh/core/setup/types";
 import { CommandLine } from "../../components/CommandLine";
-import { StatusMark, type StatusTone } from "../../components/StatusMark";
+import { StatusMark } from "../../components/StatusMark";
 import { WorkerTile } from "../../components/WorkerTile";
 import { t } from "../../i18n";
-import { FONT_DISPLAY } from "../../theme/fonts";
 import {
   Badge,
   Button,
@@ -11,290 +11,258 @@ import {
   CardHeader,
   CardTitle,
   Icon,
-  InputGroup,
-  InputGroupAddon,
-  InputGroupTextarea,
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemMedia,
+  ItemTitle,
   Separator,
   type BadgeVariant,
 } from "../../ui";
+import { orderChecks } from "../setup/setup-api";
+import { CheckRow, hostSentenceText, type CheckRepair } from "../setup/SetupSections";
+import type { AgentsSettingsForm } from "../settings/settings-api";
+import { AgentSettings, HostRuntimeControls, installedRuntime } from "./AgentSettings";
 import {
-  handedFixes,
-  openFixes,
-  type EnvironmentChatTurn,
-  type EnvironmentFact,
-  type EnvironmentFix,
-  type EnvironmentRuntime,
-  type EnvironmentTone,
-  type EnvironmentView,
+  HOST_FAMILY,
+  hostState,
+  isReminder,
+  type EnvironmentDetail,
+  type EnvironmentHostState,
+  type EnvironmentRow,
 } from "./environment-view";
 
-export interface EnvironmentOverviewActions {
-  readonly onRecheck?: () => void;
-  readonly onRuntimeAction?: (runtimeId: string, action: string) => void;
-  /** The owner pressed Send. The static view only reports the text. */
-  readonly onSend?: (text: string) => void;
-}
+const RUNTIMES = { gridTemplateColumns: "repeat(auto-fit, minmax(15rem, 1fr))" } as const;
 
-const MARK: Readonly<Record<EnvironmentTone, StatusTone>> = {
+const HOST_BADGE: Readonly<Record<EnvironmentHostState, BadgeVariant>> = {
   ok: "success",
   attention: "warning",
-  pending: "info",
-  neutral: "muted",
+  unused: "ghost",
+  missing: "ghost",
+  unknown: "ghost",
 };
 
-const BADGE: Readonly<Record<EnvironmentTone, BadgeVariant>> = {
-  ok: "success",
-  attention: "warning",
-  pending: "info",
-  neutral: "ghost",
-};
-
-function FixRow(props: { readonly fix: EnvironmentFix; readonly onAsk: (fix: EnvironmentFix) => void }) {
-  const fix = props.fix;
+/** One group of checks: the first `preview` rows, and a button for the rest. */
+function CheckCard(props: {
+  readonly id: "fixes" | "reminders";
+  readonly title: string;
+  readonly checks: readonly SetupCheck[];
+  readonly preview: number;
+  readonly repair: CheckRepair;
+}) {
+  const expanded = signal(false);
+  const hidden = () => props.checks.length - props.preview;
   return (
-    <View testID={`env-fix-${fix.id}`} class="gap-2">
-      <Separator />
-      <View class="flex-row flex-wrap items-center gap-3">
-        <StatusMark tone={fix.fixed ? "success" : "warning"} />
-        <View class="flex-1 min-w-60 gap-1">
-          <Text class="text-sm font-medium text-strong">{fix.title}</Text>
-          <Text class="text-xs text-muted-foreground">{fix.fixed ?? fix.impact}</Text>
+    <If when={props.checks.length > 0}>
+      <Card testID={`env-${props.id}`} size="sm" class="gap-2">
+        <CardTitle>{props.title}</CardTitle>
+        <View>
+          <Each of={expanded() ? props.checks : props.checks.slice(0, props.preview)} key={(check) => check.id}>
+            {(check) => <CheckRow check={check()} repair={props.repair} />}
+          </Each>
         </View>
-        <If when={fix.fixed === null} else={<Badge variant="success">{t("console.env.recheckPassed")}</Badge>}>
-          <Button size="sm" variant="outline" testID={`env-ask-${fix.id}`} onPress={() => props.onAsk(fix)}>
-            {t("console.env.askAgent")}
+        <If when={hidden() > 0}>
+          <Button
+            testID={`env-${props.id}-more`}
+            size="sm"
+            variant="ghost"
+            class="self-start"
+            expanded={expanded()}
+            onPress={() => expanded.set(!expanded())}
+          >
+            {expanded() ? t("setup.agents.less") : t("setup.agents.more", { count: hidden() })}
           </Button>
         </If>
-      </View>
-    </View>
-  );
-}
-
-function RuntimeCard(props: {
-  readonly runtime: EnvironmentRuntime;
-  readonly onAction: (runtimeId: string, action: string) => void;
-}) {
-  const rt = props.runtime;
-  const facts: readonly (readonly [string, string | null])[] = [
-    [t("console.env.login"), rt.login],
-    [t("console.env.version"), rt.version],
-    [t("console.env.wake"), rt.wake],
-    [t("console.env.mail"), rt.mail],
-    [t("console.env.mcp"), rt.mcp],
-  ];
-  return (
-    <Card size="sm" class="flex-1 min-w-60 gap-2" testID={`env-runtime-${rt.id}`}>
-      <CardHeader action={<Badge variant={BADGE[rt.tone]}>{rt.state}</Badge>}>
-        <View class="flex-row items-center gap-2">
-          <WorkerTile family={rt.family} label={rt.name} />
-          <CardTitle>{rt.name}</CardTitle>
-        </View>
-      </CardHeader>
-      <Each of={facts.filter(([, value]) => value !== null)} key={([label]) => label}>
-        {fact => (
-          <View class="flex-row items-center gap-2">
-            <Text class="w-16 text-xs text-muted-foreground">{fact()[0]}</Text>
-            <Text class="flex-1 text-sm text-foreground">{fact()[1] ?? ""}</Text>
-          </View>
-        )}
-      </Each>
-      <View class="flex-row flex-wrap gap-2">
-        <Each of={rt.actions} key={action => action}>
-          {action => (
-            <Button size="sm" variant="ghost" onPress={() => props.onAction(rt.id, action())}>{action()}</Button>
-          )}
-        </Each>
-      </View>
-    </Card>
-  );
-}
-
-function FactRows(props: { readonly facts: readonly EnvironmentFact[] }) {
-  return (
-    <Each of={props.facts} key={fact => fact.id}>
-      {fact => (
-        <View class="gap-2">
-          <Separator />
-          <View class="flex-row items-center gap-2">
-            <StatusMark tone={MARK[fact().tone]} />
-            <Text class="w-28 text-sm font-medium text-strong">{fact().label}</Text>
-            <Text class="flex-1 text-sm text-foreground">{fact().value}</Text>
-          </View>
-        </View>
-      )}
-    </Each>
-  );
-}
-
-function ChatTurn(props: { readonly turn: EnvironmentChatTurn }) {
-  const open = signal(false);
-  const turn = props.turn;
-  return (
-    <View class="gap-2">
-      <Card variant="muted" size="xs" class="self-end max-w-80">
-        <Text class="text-sm text-foreground">{turn.prompt}</Text>
       </Card>
-      <If when={turn.tools.length}>
-        <Button size="sm" variant="ghost" class="self-start" expanded={open()} onPress={() => open.update(v => !v)}>
-          {t("console.env.tools", { count: turn.tools.length })}
-        </Button>
-        <If when={open()}>
-          <Card variant="muted" size="xs" class="gap-1">
-            <Each of={turn.tools} key={call => `${call.tool}:${call.target}`}>
-              {call => (
-                <Text class="font-mono text-xs text-muted-foreground">{`${call().tool} · ${call().target}`}</Text>
-              )}
-            </Each>
-            <Each of={turn.change} key={line => line}>
-              {line => <Text class="font-mono text-xs text-success-text">{line()}</Text>}
-            </Each>
-          </Card>
-        </If>
-      </If>
-      <Text class="text-sm text-foreground">{turn.reply}</Text>
-      <If when={turn.recheck}>{recheck => (
-        <View class="flex-row">
-          <Badge variant={recheck() === "passed" ? "success" : "danger"}>
-            {t(recheck() === "passed" ? "console.env.recheckPassed" : "console.env.recheckFailed")}
-          </Badge>
-        </View>
-      )}</If>
+    </If>
+  );
+}
+
+/** What to fix, then the reminders. The headline counts the first card only. */
+function Checks(props: { readonly setup: SetupSnapshotV2; readonly repair: CheckRepair }) {
+  const checks = computed(() => orderChecks(props.setup.checks));
+  return (
+    <View class="gap-4">
+      <CheckCard
+        id="fixes"
+        title={t("console.env.fix")}
+        checks={checks().filter((check) => !isReminder(check))}
+        preview={5}
+        repair={props.repair}
+      />
+      <CheckCard
+        id="reminders"
+        title={t("console.env.reminders")}
+        checks={checks().filter(isReminder)}
+        preview={3}
+        repair={props.repair}
+      />
     </View>
   );
 }
 
-/** The environment chat drawer. Nothing is sent until the owner presses Send. */
-function ChatDrawer(props: {
-  readonly turns: readonly EnvironmentChatTurn[];
-  readonly draft: () => string;
-  readonly prefilled: () => boolean;
-  readonly onDraft: (text: string) => void;
-  readonly onClose: () => void;
-  readonly onSend: () => void;
-}) {
+function RuntimeCard(props: { readonly facts: SetupHostFacts; readonly agentsForm: AgentsSettingsForm }) {
+  const name = () => t(`setup.host.${props.facts.host}`);
+  const installed = () => installedRuntime(props.agentsForm, props.facts.host);
+  const state = () => hostState(props.facts, installed() !== null);
+  const version = () => props.facts.cli_version ?? installed()?.version ?? null;
+  const fact = (label: string, value: () => string) => (
+    <View class="flex-row gap-2">
+      <Text class="w-16 text-xs text-muted-foreground">{label}</Text>
+      <Text class="min-w-0 flex-1 text-xs text-foreground">{value()}</Text>
+    </View>
+  );
   return (
-    <Card testID="env-drawer" class="w-96 gap-3 self-stretch">
-      <CardHeader action={
-        <Button size="icon-sm" variant="ghost" accessibilityLabel={t("console.env.close")} onPress={props.onClose}>
-          <Icon name="x" />
-        </Button>
-      }>
-        <View class="flex-row items-center gap-2">
-          <WorkerTile family="claude" label="Claude" />
-          <View class="gap-0.5">
-            <CardTitle>{t("console.env.chatOpen")}</CardTitle>
-            <Text class="text-xs text-muted-foreground">{t("console.env.drawerScope")}</Text>
-          </View>
+    <Card size="sm" class="gap-3" testID={`env-runtime-${props.facts.host}`}>
+      <View class="flex-row items-center gap-2">
+        <WorkerTile family={HOST_FAMILY[props.facts.host]} label={name()} />
+        <View class="min-w-0 flex-1"><CardTitle>{name()}</CardTitle></View>
+        <View>
+          <Badge variant={HOST_BADGE[state()]}>{t(`console.env.host.${state()}`)}</Badge>
         </View>
-      </CardHeader>
-      <Scroll class="flex-1">
-        <View class="gap-4">
-          <Each of={props.turns} key={turn => turn.id}>{turn => <ChatTurn turn={turn()} />}</Each>
-        </View>
-      </Scroll>
-      <If when={props.prefilled()}>
-        <Text testID="env-prefilled" class="text-xs text-brand-text">{t("console.env.prefilled")}</Text>
-      </If>
-      <InputGroup>
-        <InputGroupTextarea
-          testID="env-drawer-input"
-          value={props.draft()}
-          placeholder={t("console.env.placeholder")}
-          accessibilityLabel={t("console.env.placeholder")}
-          class="min-h-24"
-          onChange={(e) => props.onDraft(e.value)}
-        />
-        <InputGroupAddon align="block-end" class="justify-end">
-          <Button testID="env-drawer-send" size="sm" disabled={!props.draft().trim()} onPress={props.onSend}>
-            {t("console.env.send")}
-          </Button>
-        </InputGroupAddon>
-      </InputGroup>
+      </View>
+      <View class="flex-1 gap-1.5">
+        {fact(t("console.env.version"), () => version() ?? t("setup.unknown"))}
+        {fact(t("console.env.hooks"), () => (state() === "unused" ? t("console.env.hooks.none") : hostSentenceText(props.facts)))}
+      </View>
+      <HostRuntimeControls form={props.agentsForm} id={props.facts.host} />
     </Card>
   );
 }
 
-/** The local agent environment (V3). It draws only what the model holds. */
-export function EnvironmentOverview(props: { readonly view: EnvironmentView; readonly drawer?: boolean } & EnvironmentOverviewActions) {
-  const view = () => props.view;
-  const drawer = signal(props.drawer ?? false);
-  const draft = signal("");
-  const prefilled = signal(false);
-  /** The owner typed in the draft; another repair must not overwrite it. */
-  const edited = signal(false);
-  const ask = (fix: EnvironmentFix) => {
-    drawer.set(true);
-    if (edited() && draft().trim()) return;
-    draft.set(fix.prefill);
-    prefilled.set(true);
-    edited.set(false);
-  };
+function RowText(props: { readonly row: EnvironmentRow }) {
   return (
-    <View testID="environment-overview" class="flex-row gap-4">
-      <View class="flex-1 min-w-0 gap-5">
-        <View class="flex-row flex-wrap items-center gap-3">
-          <View class="flex-1 min-w-60 gap-1">
-            <Text class="text-xs font-medium text-muted-foreground">
-              {[t("console.env.title"), view().checked ? t("console.env.checked", { time: view().checked ?? "" }) : null]
-                .filter(Boolean).join(" · ")}
-            </Text>
-            <Text role="header" class="text-2xl font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
-              {t("console.env.summary", { fix: openFixes(view()), handed: handedFixes(view()) })}
-            </Text>
-          </View>
-          <Button size="sm" variant="outline" onPress={() => props.onRecheck?.()}>{t("console.env.recheck")}</Button>
-          <Button size="sm" testID="env-drawer-toggle" onPress={() => drawer.update(open => !open)}>
-            {t(drawer() ? "console.env.chatClose" : "console.env.chatOpen")}
-          </Button>
+    <ItemContent class="flex-row items-center gap-3">
+      <Text class="w-24 shrink-0 text-sm font-medium text-strong">{props.row.label}</Text>
+      <Text class="min-w-0 flex-1 text-sm text-foreground">{props.row.value}</Text>
+    </ItemContent>
+  );
+}
+
+export interface EnvironmentOverviewProps {
+  /** The readable setup snapshot; null while the first check runs and after it failed. */
+  readonly setup: SetupSnapshotV2 | null;
+  readonly repair: CheckRepair;
+  readonly agentsForm: AgentsSettingsForm;
+  /** Null when the seat settings are not read. */
+  readonly seats: readonly EnvironmentRow[] | null;
+  readonly extras: readonly EnvironmentRow[];
+  /** The repository of the settings row and its registrations that no longer exist. */
+  readonly repositoryLabel: string | null;
+  readonly staleRegistrations: number;
+  readonly onOpen: (detail: EnvironmentDetail) => void;
+}
+
+/**
+ * The environment in one column: what to fix, the runtimes, the seats, then skills, hooks and notifications. A row opens
+ * its settings area. The size of the worktrees is not known here: `rh worktrees list` prints each size and the
+ * `rh worktrees clean` command of its green worktrees.
+ */
+export function EnvironmentOverview(props: EnvironmentOverviewProps) {
+  return (
+    <View testID="environment-overview" class="gap-5">
+      <If when={props.setup}>{(setup) => <Checks setup={setup()} repair={props.repair} />}</If>
+
+      <View class="gap-3">
+        <View class="gap-1">
+          <Text role="header" accessibilityLevel={2} class="text-base font-semibold text-strong">
+            {t("console.env.runtimes")}
+          </Text>
+          <Text class="text-xs text-muted-foreground">{t("console.env.runtimesUnread")}</Text>
         </View>
-        <Card size="sm" class="gap-2" testID="env-fixes">
-          <CardTitle>{t("console.env.fix")}</CardTitle>
-          <Each of={view().fixes} key={fix => fix.id}>{fix => <FixRow fix={fix()} onAsk={ask} />}</Each>
-        </Card>
-        <View class="gap-3">
-          <Text role="header" class="text-base font-semibold text-strong">{t("console.env.runtimes")}</Text>
-          <View class="flex-row flex-wrap gap-3">
-            <Each of={view().runtimes} key={rt => rt.id}>
-              {rt => <RuntimeCard runtime={rt()} onAction={(id, action) => props.onRuntimeAction?.(id, action)} />}
-            </Each>
-          </View>
-        </View>
-        <Card size="sm" class="gap-2">
-          <CardHeader action={<Text class="text-xs text-muted-foreground">{t("console.env.seatsNote")}</Text>}>
-            <CardTitle>{t("console.env.seats")}</CardTitle>
-          </CardHeader>
-          <FactRows facts={view().seats} />
-        </Card>
-        <Card size="sm" class="gap-2">
-          <CardTitle>{t("console.env.extras")}</CardTitle>
-          <FactRows facts={view().extras} />
-        </Card>
-        <If when={view().reclaim}>{reclaim => (
-          <Card size="sm" class="gap-2" testID="env-reclaim">
-            <View class="flex-row items-center gap-2">
-              <Text class="text-sm font-medium text-strong">{t("console.env.reclaim")}</Text>
-              <Text class="text-sm font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>{reclaim().size}</Text>
-              <Text class="flex-1 text-sm text-muted-foreground">{reclaim().what}</Text>
+        <If when={props.setup}>
+          {(setup) => (
+            <View class="grid gap-3" style={RUNTIMES}>
+              <Each of={setup().hosts} key={(facts) => facts.host}>
+                {(facts) => <RuntimeCard facts={facts()} agentsForm={props.agentsForm} />}
+              </Each>
             </View>
-            <CommandLine command={reclaim().command} />
-          </Card>
-        )}</If>
+          )}
+        </If>
+        <AgentSettings form={props.agentsForm} hostRows={props.setup?.hosts.map((facts) => facts.host) ?? []} />
       </View>
-      <If when={drawer()}>
-        <ChatDrawer
-          turns={view().chat}
-          draft={draft}
-          prefilled={prefilled}
-          onDraft={(text) => { draft.set(text); prefilled.set(false); edited.set(text.trim().length > 0); }}
-          onClose={() => drawer.set(false)}
-          onSend={() => {
-            props.onSend?.(draft());
-            draft.set("");
-            prefilled.set(false);
-            edited.set(false);
-          }}
-        />
-      </If>
+
+      <Card size="sm" class="gap-2" testID="env-seats">
+        <CardHeader
+          action={
+            <Button testID="environment-open-seats" size="sm" variant="outline" onPress={() => props.onOpen("seats")}>
+              {t("console.env.change")}
+            </Button>
+          }
+        >
+          <CardTitle>{t("console.env.seats")}</CardTitle>
+        </CardHeader>
+        <If when={props.seats} else={<Text class="text-sm text-muted-foreground">{t("console.env.notRead")}</Text>}>
+          {(rows) => (
+            <View>
+              <Each of={rows()} key={(row) => row.id}>
+                {(row) => (
+                  <View>
+                    <Separator />
+                    <Item size="sm" class="px-0 py-2"><RowText row={row()} /></Item>
+                  </View>
+                )}
+              </Each>
+            </View>
+          )}
+        </If>
+      </Card>
+
+      <Card size="sm" class="gap-2" testID="env-extras">
+        <CardTitle>{t("console.env.extras")}</CardTitle>
+        <View>
+          <Each of={props.extras} key={(row) => row.id}>
+            {(row) => (
+              <View>
+                <Separator />
+                <Item
+                  testID={`environment-open-${row().id}`}
+                  size="sm"
+                  class="px-1 py-2"
+                  accessibilityLabel={`${row().label}, ${row().value}`}
+                  onPress={() => props.onOpen(row().detail)}
+                >
+                  <StatusMark tone={row().tone ?? "muted"} />
+                  <RowText row={row()} />
+                  <ItemActions>
+                    <Icon name="chevron-right" class="size-3.5 text-muted-foreground" />
+                  </ItemActions>
+                </Item>
+              </View>
+            )}
+          </Each>
+        </View>
+      </Card>
+
+      <Item
+        testID="environment-open-repository"
+        variant="outline"
+        class="bg-card"
+        onPress={() => props.onOpen("repository")}
+      >
+        <ItemMedia variant="icon">
+          <Icon name="folder-git-2" class="size-4 text-muted-foreground" />
+        </ItemMedia>
+        <ItemContent class="gap-0.5">
+          <ItemTitle>{t("environment.repository")}</ItemTitle>
+          <ItemDescription class="text-xs">
+            {[
+              props.repositoryLabel,
+              props.staleRegistrations > 0 ? t("repositories.stale", { count: props.staleRegistrations }) : null,
+            ].filter(Boolean).join(" · ")}
+          </ItemDescription>
+        </ItemContent>
+        <ItemActions>
+          <Icon name="chevron-right" class="size-3.5 text-muted-foreground" />
+        </ItemActions>
+      </Item>
+
+      <Card size="sm" class="gap-2" testID="reclaimable-space">
+        <CardTitle>{t("environment.reclaimableSpace")}</CardTitle>
+        <Text class="text-sm text-muted-foreground">{t("console.env.reclaimHint")}</Text>
+        <CommandLine command="rh worktrees list" />
+      </Card>
     </View>
   );
 }

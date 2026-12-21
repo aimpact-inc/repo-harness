@@ -75,21 +75,6 @@ export function skillCell(skill: SetupSkill, host: SetupHost): SkillCell {
   return row.state;
 }
 
-export function hostCommand(
-  checks: readonly SetupCheck[],
-  host: SetupHost,
-): SetupCheck | null {
-  return (
-    checks.find(
-      (check) =>
-        check.command !== null &&
-        (check.id === `status.adapter.${host}` ||
-          check.id === `doctor.${host}-adapter` ||
-          (host === "pi" && check.id === "doctor.pi-package")),
-    ) ?? null
-  );
-}
-
 export type HostSentence =
   | {
       readonly kind: "package";

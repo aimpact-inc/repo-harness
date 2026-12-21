@@ -1,4 +1,4 @@
-import { batch, signal, type Accessor, type Signal } from "nsh";
+import { batch, signal, type Accessor } from "nsh";
 import { OperatorHost } from "repo-harness-native";
 import { SEAT_RUNTIMES, seatHostId } from "@rh/core/board/seats-settings";
 import { t } from "../../i18n";
@@ -160,6 +160,9 @@ export interface EnvironmentChatRepair {
   readonly title: string;
 }
 
+/** Why the input holds its text: a repair filled it, or a repair left the owner's own text alone. */
+export type EnvironmentChatDraftNote = "prefilled" | "kept";
+
 export interface EnvironmentChatController {
   readonly runtimes: Accessor<readonly EnvironmentChatRuntimeChoice[]>;
   readonly open: Accessor<boolean>;
@@ -176,7 +179,8 @@ export interface EnvironmentChatController {
   readonly setOpen: (open: boolean) => void;
   readonly setDraft: (text: string) => void;
   readonly setRuntime: (runtime: string) => void;
-  /** Opens the drawer with the repair message in the input. Nothing is sent. */
+  readonly draftNote: Accessor<EnvironmentChatDraftNote | null>;
+  /** Opens the drawer with the repair message in the input. A text that the owner wrote stays. Nothing is sent. */
   readonly prefill: (text: string, repair: EnvironmentChatRepair) => void;
   readonly send: () => void;
   readonly abort: () => void;
@@ -192,10 +196,12 @@ export interface EnvironmentChatController {
 export function createEnvironmentChat(
   ports: EnvironmentChatPorts,
   runtimes: Accessor<readonly EnvironmentChatRuntimeChoice[]>,
-  open: Signal<boolean> = signal(false),
 ): EnvironmentChatController {
+  const open = signal(false);
   const draft = signal("");
   const repair = signal<EnvironmentChatRepair | null>(null);
+  const draftNote = signal<EnvironmentChatDraftNote | null>(null);
+  let ownText = false;
   const picked = signal<EnvironmentChatRuntimeId | null>(null);
   const runtime = (): EnvironmentChatRuntimeId | null => {
     const list = runtimes().flatMap((entry) => (entry.blocked === null ? [entry.id] : []));
@@ -256,8 +262,10 @@ export function createEnvironmentChat(
   };
 
   const setDraft = (text: string) => {
+    ownText = text.trim() !== "";
     batch(() => {
       draft.set(text);
+      draftNote.set(null);
       // An empty input drops the repair action: a later typed message carries no repair authority.
       if (text.trim() === "") repair.set(null);
     });
@@ -288,7 +296,9 @@ export function createEnvironmentChat(
         batch(() => {
           sending.set(false);
           if (answer.state === "ok") {
+            ownText = false;
             draft.set("");
+            draftNote.set(null);
             repair.set(null);
             sessionId.set(answer.value.session_id);
           } else {
@@ -333,6 +343,7 @@ export function createEnvironmentChat(
     runtimes,
     open,
     draft,
+    draftNote,
     repair,
     runtime,
     sessionId,
@@ -348,10 +359,15 @@ export function createEnvironmentChat(
     },
     prefill: (text, next) => {
       batch(() => {
+        open.set(true);
+        if (ownText) {
+          draftNote.set("kept");
+          return;
+        }
         draft.set(text);
+        draftNote.set("prefilled");
         repair.set(next);
         failure.set(null);
-        open.set(true);
       });
     },
     send,
