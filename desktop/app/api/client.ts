@@ -1,4 +1,4 @@
-import { batch, signal, Storage, type Accessor } from "nsh";
+import { batch, signal, type Accessor } from "nsh";
 import { OperatorHost } from "repo-harness-native";
 import { decodeBbsHome, type BbsHomeV1 } from "@rh/core/board/bbs";
 import { decodeDevActivitySnapshot } from "@rh/core/dev-activity/decode";
@@ -15,8 +15,6 @@ import {
   type WorkspaceLocation,
 } from "./location";
 
-export const OPERATOR_RECENT_REPOSITORIES_STORAGE_KEY = "repo-harness:operator-recent-repositories";
-const RECENT_LIMIT = 5;
 
 export type ApiReadResult<T> =
   | { readonly ok: true; readonly data: T }
@@ -197,7 +195,6 @@ export interface OperatorStore {
    * the registry changed, or an address, does not set it. Null: nothing may ask for a conversation grant.
    */
   readonly conversationRepoId: Accessor<string | null>;
-  readonly recentRepoIds: Accessor<readonly string[]>;
   readonly repositories: Accessor<readonly OperatorRepositoryV1[]>;
   readonly staleRegistrations: Accessor<number>;
   readonly repositoriesError: Accessor<string | null>;
@@ -216,14 +213,12 @@ export interface OperatorStore {
   readonly refresh: (origin: string) => Promise<void>;
   /** A Dev Activity reply that the background poll read. A malformed one keeps the last good snapshot. */
   readonly applyDevActivity: (body: unknown) => void;
-  readonly hydrate: () => Promise<void>;
 }
 
 export function createOperatorStore(): OperatorStore {
   const location = signal<WorkspaceLocation>(DEFAULT_LOCATION);
   const selectedRepoId = signal<string | null>(null);
   const conversationRepoId = signal<string | null>(null);
-  const recentRepoIds = signal<readonly string[]>([]);
   const repositories = signal<readonly OperatorRepositoryV1[]>([]);
   const staleRegistrations = signal<number>(0);
   const repositoriesError = signal<string | null>(null);
@@ -245,16 +240,10 @@ export function createOperatorStore(): OperatorStore {
   };
 
   const selectRepo = (repoId: string) => {
-    const updated = [repoId, ...recentRepoIds().filter((id) => id !== repoId)].slice(0, RECENT_LIMIT);
     batch(() => {
       selectedRepoId.set(repoId);
       if (location().workspace === "chat") conversationRepoId.set(repoId);
-      recentRepoIds.set(updated);
     });
-    void Storage.setItem(
-      OPERATOR_RECENT_REPOSITORIES_STORAGE_KEY,
-      JSON.stringify(updated),
-    ).catch(() => {});
   };
 
   const openConversation = (repoId: string | null) => {
@@ -267,22 +256,6 @@ export function createOperatorStore(): OperatorStore {
   };
 
   const closeConversation = () => conversationRepoId.set(null);
-
-  const hydrate = async () => {
-    try {
-      const raw = await Storage.getItem(OPERATOR_RECENT_REPOSITORIES_STORAGE_KEY);
-      if (raw) {
-        const parsed: unknown = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          recentRepoIds.set(
-            parsed.filter((id): id is string => typeof id === "string").slice(0, RECENT_LIMIT),
-          );
-        }
-      }
-    } catch {
-      // Ignore storage errors.
-    }
-  };
 
   const applyDevActivity = (body: unknown) => {
     let snapshot: DevActivitySnapshotV2;
@@ -355,7 +328,6 @@ export function createOperatorStore(): OperatorStore {
     location,
     selectedRepoId,
     conversationRepoId,
-    recentRepoIds,
     repositories,
     staleRegistrations,
     repositoriesError,
@@ -371,6 +343,5 @@ export function createOperatorStore(): OperatorStore {
     closeConversation,
     refresh,
     applyDevActivity,
-    hydrate,
   };
 }

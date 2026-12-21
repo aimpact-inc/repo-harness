@@ -49,7 +49,8 @@ const pullItem = (repository_id: string, pull: Pull): DevActivityItem => ({
   hidden: pull.state === "closed" ? "closed_unmerged" : null, worktrees: [],
   pull_request: {
     ...pull, url: `https://github.com/aimpact-inc/sample/pull/${pull.number}`, is_draft: false, base_branch: "main",
-    merge_state: "UNKNOWN", ci: null, review: "none", closed_at: pull.merged_at, head_sha: null, changed_files: null,
+    merge_state: "UNKNOWN", ci: pull.state === "open" ? "pending" : null, review: "none", closed_at: pull.merged_at,
+    head_sha: null, changed_files: pull.state === "open" ? { state: "ok", paths: [] } : null,
   },
 });
 

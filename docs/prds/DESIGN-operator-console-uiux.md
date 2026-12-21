@@ -62,9 +62,9 @@ These rules come from the owner. They hold before any other rule in this brief.
 
 ## 4. Shell
 
-- **Sidebar.** Six items in this order, no groups: 首页, 对话, 进度, 架构, 文档, 环境. 对话 shows a badge with the number of threads that wait on the owner.
-- **Repository list.** Under the items, one row for each registered repository: its name and one short state (「1 等你」, 「2 在跑」, 「空闲」, 「卡住 1」). A press opens that repository. This list replaces the title bar repository switch on V3 screens.
-- **Footer.** One status line in words (「一切正常」 or the first problem), then the language and theme controls.
+- **Sidebar.** Six items in this order, no groups: 首页, 对话, 进度, 架构, 文档, 环境. 对话 shows a badge with the number of waits on the owner, from the same read as Home. While one repository has not reported its count, the badge shows the known waits with a plus (「2+」).
+- **Repository list.** Under the items, one row for each registered repository: its name and one short state (「1 等你」, 「2 在跑」, 「3 在线」, 「空闲」, 「卡住 1」, 「过期」). A repository without a report has no words on its row. The repositories that wait on the owner come first, the others keep the registry order. The list scrolls, and from nine repositories a search field takes the place of its heading. A press opens that repository: on 对话, 架构, 文档 and Pages the page stays open, on the other pages its Progress room opens. The list replaces the title bar repository switch. In the collapsed sidebar one button opens the sidebar again.
+- **Footer.** One status line in words (「一切正常」 or the first problem) and the version, then the language and theme controls. A press on a problem opens the page that has the way out of it.
 - **Title bar.** The page name and, for a repository page, the repository name. Page actions sit at the right end.
 - **Pages.** The current Pages workspace moves into the conversation's right pane as the 「作品」 list when #4358 lands. Until then it stays.
 

@@ -8,12 +8,14 @@ import { ConversationPage } from "../features/conversation/ConversationPage";
 import { DocsPage } from "../features/docs/DocsPage";
 import { EnvironmentPage } from "../features/environment/EnvironmentPage";
 import { HomePage } from "../features/home/HomePage";
+import type { HomeView } from "../features/home/home-view";
 import { PagesPage } from "../features/pages/PagesPage";
 import { fetchSetupSnapshot } from "../features/setup/setup-api";
 
 export interface WorkspaceHostProps {
   readonly store: OperatorStore;
   readonly origin: string | null;
+  readonly home: HomeView;
   readonly onChooseEditor: () => void;
   readonly onRefresh: () => void;
 }
@@ -82,10 +84,8 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
     <View testID="workspace-host" class="flex-1 min-w-0 bg-background">
       <If when={workspace() === "home"}>
         <HomePage
-          repositories={props.store.repositoriesError() === null ? props.store.repositories() : null}
-          devActivity={props.store.devActivity()}
-          origin={props.origin}
-          refreshTick={props.store.refreshTick()}
+          view={props.home}
+          repositories={props.store.repositories()}
           onNavigate={props.store.navigate}
           onOpenChat={() => props.store.openConversation(props.store.selectedRepoId())}
         />

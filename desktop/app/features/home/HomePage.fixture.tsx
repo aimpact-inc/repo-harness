@@ -6,6 +6,7 @@ import { workspaceHash } from "../../api/location";
 import { setOperatorLocale } from "../../i18n";
 import { homeActivity } from "../../test-entries/home-board.fixture";
 import { Button } from "../../ui";
+import { createHomeFeed } from "./home-feed";
 import { HomePage } from "./HomePage";
 
 const REPOSITORIES: readonly OperatorRepositoryV1[] = [
@@ -34,31 +35,37 @@ const readHome = async () => {
 };
 
 /** The live Home page on stubbed transport: `OperatorHost.postWrite` for the board, `fetch` for the question cards. */
-mount(() => (
-  <View class="flex-1 bg-background">
-    <If when={controls()}>
-      <View class="flex-row flex-wrap gap-2 p-2">
-        <Button size="sm" testID="hold" onPress={() => { holdNext = true; tick.update(n => n + 1); }}>hold</Button>
-        <Button size="sm" testID="release" onPress={() => release?.()}>release</Button>
-        <Button size="sm" testID="refresh" onPress={() => tick.update(n => n + 1)}>refresh</Button>
-        <Button size="sm" testID="remove" onPress={() => registry.set(REPOSITORIES.slice(1))}>remove</Button>
-        <Button size="sm" testID="many" onPress={() => registry.set(MANY)}>many</Button>
-        <Button size="sm" testID="none" onPress={() => registry.set([])}>none</Button>
-        <Button size="sm" testID="registry-error" onPress={() => registry.set(null)}>registry error</Button>
-        <Button size="sm" testID="offline" onPress={() => online.set(false)}>offline</Button>
-        <Button size="sm" testID="zh" onPress={() => { setOperatorLocale("zh"); controls.set(false); }}>中文</Button>
-        <Button size="sm" testID="dark" onPress={() => setColorScheme("dark")}>dark</Button>
-      </View>
-    </If>
-    <Text testID="route">{route()}</Text>
-    <HomePage
-      origin={online() ? "http://127.0.0.1:43123" : null}
-      refreshTick={tick()}
-      repositories={registry()}
-      devActivity={homeActivity(Date.now())}
-      onNavigate={next => route.set(workspaceHash(next))}
-      onOpenChat={() => route.set("chat")}
-      readBbsHome={readHome}
-    />
-  </View>
-));
+mount(() => {
+  const home = createHomeFeed({
+    origin: () => (online() ? "http://127.0.0.1:43123" : null),
+    refreshTick: tick,
+    repositories: registry,
+    devActivity: () => homeActivity(Date.now()),
+    readBbsHome: readHome,
+  });
+  return (
+    <View class="flex-1 bg-background">
+      <If when={controls()}>
+        <View class="flex-row flex-wrap gap-2 p-2">
+          <Button size="sm" testID="hold" onPress={() => { holdNext = true; tick.update(n => n + 1); }}>hold</Button>
+          <Button size="sm" testID="release" onPress={() => release?.()}>release</Button>
+          <Button size="sm" testID="refresh" onPress={() => tick.update(n => n + 1)}>refresh</Button>
+          <Button size="sm" testID="remove" onPress={() => registry.set(REPOSITORIES.slice(1))}>remove</Button>
+          <Button size="sm" testID="many" onPress={() => registry.set(MANY)}>many</Button>
+          <Button size="sm" testID="none" onPress={() => registry.set([])}>none</Button>
+          <Button size="sm" testID="registry-error" onPress={() => registry.set(null)}>registry error</Button>
+          <Button size="sm" testID="offline" onPress={() => online.set(false)}>offline</Button>
+          <Button size="sm" testID="zh" onPress={() => { setOperatorLocale("zh"); controls.set(false); }}>中文</Button>
+          <Button size="sm" testID="dark" onPress={() => setColorScheme("dark")}>dark</Button>
+        </View>
+      </If>
+      <Text testID="route">{route()}</Text>
+      <HomePage
+        view={home()}
+        repositories={registry() ?? []}
+        onNavigate={next => route.set(workspaceHash(next))}
+        onOpenChat={() => route.set("chat")}
+      />
+    </View>
+  );
+});

@@ -9,7 +9,6 @@ import {
 } from "./api/location";
 import { writeFailureFromResult } from "./api/write-result";
 import type { BoardAttentionV1 } from "@rh/core/board/attention";
-import type { DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
 import { BOARD_PROTOCOL, type BoardV1 } from "@rh/core/board/board-contract";
 import type { BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
 import {
@@ -47,7 +46,6 @@ import {
   partitionIntentDocs,
   resolveActiveDocsPath,
 } from "./features/docs/docs-api";
-import { remoteLine } from "./shell/RepositorySwitcher";
 import { initProjectCommand, STACK_PLANS, structureOnly } from "./shell/NewProjectDialog";
 import planMap from "@rh/assets/plan-map.json";
 import { orderChecks, skillCell } from "./features/setup/setup-api";
@@ -357,7 +355,6 @@ describe("NSH desktop shell rendering", () => {
     // The window's minimum size (nsh.json `window.minSize`): the narrowest title bar the console has.
     const app = await open("./test-entries/ReadyShell.tsx", { width: 920, height: 620 });
     expect(app.shows("id:console-shell")).toBe(true);
-    expect(app.shows("id:header-runtime")).toBe(true);
     expect(app.shows("id:nav-item-system")).toBe(false);
     expect(app.shows("id:nav-item-tests")).toBe(false);
     expect(app.texts()).toContain("Progress");
@@ -369,8 +366,8 @@ describe("NSH desktop shell rendering", () => {
     expect(app.texts()).toContain("Docs");
 
     expect(app.shows("id:nav-item-repositories")).toBe(false);
-    expect(app.shows("id:header-repo-switcher")).toBe(true);
-    expect(app.shows("id:nav-repo-selector")).toBe(false);
+    expect(app.shows("id:header-repo-switcher")).toBe(false);
+    expect(app.shows("id:rail-repositories")).toBe(true);
     for (const page of ["home", "chat", "board", "architecture", "docs", "environment"]) {
       expect(app.shows(`id:nav-item-${page}`)).toBe(true);
     }
@@ -397,77 +394,25 @@ describe("NSH desktop shell rendering", () => {
     expect(app.shows("id:environment-chat-input")).toBe(true);
     await app.press("id:environment-chat-open");
     expect(app.shows("id:environment-chat-input")).toBe(false);
-    // The title bar keeps the breadcrumb in order: the repository switch, then the page name, left of the runtime
-    // status. The frames go into the message, so that a failure shows where each part of the title bar went.
+    // The title bar keeps the page name left of the refresh button. The frames go into the message, so that a failure
+    // shows where each part of the title bar went.
     const frames = {
       shell: app.layout("id:console-shell"),
-      switcher: app.layout("id:header-repo-switcher"),
       title: app.layout("id:header-workspace-title"),
-      runtime: app.layout("id:header-runtime"),
+      refresh: app.layout("id:header-refresh"),
     };
     type Frame = { x: number; width: number } | null;
-    const switcher = frames.switcher as Frame;
     const title = frames.title as Frame;
-    const runtime = frames.runtime as Frame;
+    const refresh = frames.refresh as Frame;
     const breadcrumbInOrder =
-      switcher !== null &&
-      title !== null &&
-      runtime !== null &&
-      title.width > 0 &&
-      title.x >= switcher.x + switcher.width &&
-      title.x + title.width <= runtime.x;
+      title !== null && refresh !== null && title.width > 0 && title.x + title.width <= refresh.x;
     expect({ breadcrumbInOrder, frames }).toEqual({ breadcrumbInOrder: true, frames });
     expect(app.shows("id:header-workspace-title")).toBe(true);
     expect(app.texts()).toContain("环境");
   });
 });
 
-describe("Batch 3A workspaces headless UI", () => {
-  test("RepositorySwitcher lists each repository with its remote and source health, and switches the repository", async () => {
-    const app = await open("./test-entries/Batch3AEntry.tsx");
-
-    await app.press("id:switch-switcher");
-    expect(app.shows("id:header-repo-switcher")).toBe(true);
-    expect(app.texts()).toContain("repo-harness");
-    expect(app.texts()).toContain(REPO_ID);
-
-    await app.press("id:header-repo-switcher");
-    expect(app.shows(`id:repo-option-${REPO_ID}`)).toBe(true);
-    expect(app.shows("id:repo-option-repo_fedcba9876543210")).toBe(true);
-    expect(app.texts()).toContain("aimpact-inc/repo-harness");
-    expect(app.texts()).toContain("repo-harness-page");
-    expect(app.texts()).toContain(translate("en", "repositories.noRemote"));
-    expect(app.texts()).not.toContain(translate("en", "repositories.remote.notCollected"));
-    expect(app.texts()).toContain(translate("en", "repo.accessMode.read_only"));
-    expect(app.texts()).toContain(translate("en", "source.kind.github"));
-    expect(app.texts()).toContain(translate("en", "source.kind.git"));
-
-    await app.press("id:repo-option-repo_fedcba9876543210");
-    expect(app.texts()).toContain("repo_fedcba9876543210");
-    // The popover fades out (`popupEndingClass`), so its rows stay in the tree until the transition ends.
-    await app.waitFor("id:repo-option-repo_fedcba9876543210", { state: "gone" });
-  });
-
-  test("RepositorySwitcher opens at the current repository, scrolls to the others and finds one by name", async () => {
-    const app = await open("./test-entries/Batch3AEntry.tsx");
-    await app.press("id:switch-switcher-many");
-    await app.press("id:header-repo-switcher");
-    await app.waitFor("id:repo-option-repo_many19");
-    expect(app.shows("id:repo-option-repo_many0")).toBe(false);
-
-    await app.scroll("id:header-repo-list", -2_000);
-    await app.waitFor("id:repo-option-repo_many0");
-
-    await app.type("id:header-repo-list", "nothing");
-    await app.waitFor(translate("en", "switch.none"));
-    await app.clear("id:header-repo-list");
-    await app.type("id:header-repo-list", "project-12");
-    await app.waitFor("id:repo-option-repo_many12");
-    expect(app.shows("id:repo-option-repo_many0")).toBe(false);
-    await app.keyboard.press("enter");
-    await app.waitFor("id:header-repo-switcher >> text:project-12");
-  });
-
+describe("New project dialog", () => {
   test("New project lists the plans from plan-map and builds the init-project command", async () => {
     expect(STACK_PLANS.map((plan) => plan.code)).toEqual(Object.keys(planMap.plans));
     expect(initProjectCommand("my-app", "C")).toBe("rh run init-project my-app C");
@@ -477,10 +422,8 @@ describe("Batch 3A workspaces headless UI", () => {
       expect(structureOnly(plan.code)).toBe(planMap.plans[plan.code as keyof typeof planMap.plans].scaffold === "structure");
     }
 
-    const app = await open("./test-entries/Batch3AEntry.tsx");
-    await app.press("id:switch-switcher");
-    await app.press("id:header-repo-switcher");
-    await app.press("id:header-new-project");
+    const app = await open("./test-entries/NewProjectEntry.tsx");
+    await app.press("id:open-new-project");
     expect(app.shows("id:new-project-dialog")).toBe(true);
     expect(app.texts()).toContain(planMap.plans.F.name);
     expect(app.texts()).toContain("rh run init-project my-app C");
@@ -500,84 +443,6 @@ describe("Batch 3A workspaces headless UI", () => {
     expect(app.texts().some((text) => text.startsWith("rh run init-project"))).toBe(false);
   });
 
-  test("RepositorySwitcher tells a repository without a Dev Activity record from a repository with no GitHub remote", async () => {
-    const cases = [
-      { state: "loading", rows: ["repositories.remote.loading", "repositories.remote.loading"] },
-      { state: "failed", rows: ["repositories.remote.unavailable", "repositories.remote.unavailable"] },
-      { state: "partial", rows: [null, "repositories.remote.notCollected"] },
-    ] as const;
-    for (const { state, rows } of cases) {
-      const app = await open("./test-entries/Batch3AEntry.tsx");
-      await app.press("id:switch-switcher-cold");
-      await app.press(`id:switcher-cold-${state}`);
-      await app.press("id:header-repo-switcher");
-      expect(app.shows(`id:repo-option-${REPO_ID}`)).toBe(true);
-      expect(app.shows("id:repo-option-repo_fedcba9876543210")).toBe(true);
-      const texts = app.texts();
-      // The registry still lists both repositories and the access mode it records.
-      expect(texts).toContain("repo-harness-page");
-      expect(texts).toContain(translate("en", "repo.accessMode.read_only"));
-      expect(texts).not.toContain(translate("en", "repositories.noRemote"));
-      for (const key of rows) {
-        if (key !== null) expect(texts).toContain(translate("en", key));
-      }
-      expect(texts.filter((text) => text === translate("en", rows[1])).length).toBe(rows[0] === null ? 1 : 2);
-      if (state === "partial") expect(texts).toContain("aimpact-inc/repo-harness");
-      else expect(texts).not.toContain("aimpact-inc/repo-harness");
-    }
-  });
-
-  test("RuntimeBadges opens the runtime observation with the hc repair commands", async () => {
-    const app = await open("./test-entries/Batch3AEntry.tsx");
-
-    await app.press("id:switch-runtime");
-    expect(app.shows("id:header-runtime")).toBe(true);
-    expect(app.texts()).toContain(translate("en", "runtimeObservation.label"));
-
-    await app.press("id:header-runtime");
-    expect(app.texts()).toContain(translate("en", "runtimeObservation.unavailable"));
-    expect(app.texts()).toContain(translate("en", "runtimeObservation.unclaimed", { count: 2 }));
-    expect(app.texts()).toContain("hc update --version 0.9.1");
-    expect(app.texts()).toContain("hc server restart");
-  });
-});
-
-describe("Repository switcher remote line", () => {
-  test("remoteLine states no GitHub remote only for a Dev Activity record with github null", () => {
-    const OTHER = "repo_fedcba9876543210";
-    const snapshot: DevActivitySnapshotV2 = {
-      projection_version: "repo-harness.dev-activity.v2",
-      collected_at: "2026-12-10T14:59:00.000Z",
-      status: "ready",
-      unreadable_registrations: 0,
-      repositories: [{
-        repository_id: REPO_ID,
-        display_name: "repo-harness",
-        github: "aimpact-inc/repo-harness",
-        default_branch: "main",
-        sources: [{ kind: "github", status: "ok", reason: null, observed_at: "2026-12-10T14:58:00.000Z" }],
-      }],
-      items: [],
-      attention: [],
-    };
-    const withoutRemote: DevActivitySnapshotV2 = {
-      ...snapshot,
-      repositories: [...snapshot.repositories, { ...snapshot.repositories[0]!, repository_id: OTHER, github: null }],
-    };
-    expect(remoteLine(null, null, REPO_ID)).toEqual({ kind: "message", key: "repositories.remote.loading" });
-    expect(remoteLine(null, "network_error: fetch failed", REPO_ID)).toEqual({
-      kind: "message",
-      key: "repositories.remote.unavailable",
-    });
-    expect(remoteLine(snapshot, null, OTHER)).toEqual({ kind: "message", key: "repositories.remote.notCollected" });
-    expect(remoteLine(withoutRemote, null, OTHER)).toEqual({ kind: "message", key: "repositories.noRemote" });
-    expect(remoteLine(snapshot, null, REPO_ID)).toEqual({ kind: "remote", github: "aimpact-inc/repo-harness" });
-    // A later failed read keeps the last snapshot, so its records still answer.
-    expect(remoteLine(withoutRemote, "network_error: fetch failed", OTHER)).toEqual({
-      kind: "message",
-      key: "repositories.noRemote",
-    });
-  });
 });
 
 describe("Batch 3B pure helpers", () => {
