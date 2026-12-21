@@ -31,6 +31,8 @@ const messageOf = (error: unknown) => error instanceof Error ? error.message : S
 /** A due duty waits on gh, hc and its lock synchronously, so it runs in a thread with `env` as its whole process environment. */
 function runDutyOffThread<T>(duty: ClockDuty, { env, notify }: SupervisorClockOptions, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
+    // The check of a due duty is asynchronous, so the clock can close before its thread starts.
+    signal.throwIfAborted();
     const worker = new Worker(new URL('./supervisor-clock-thread.ts', import.meta.url), { workerData: duty, env });
     const stop = () => { void worker.terminate(); };
     signal.addEventListener('abort', stop, { once: true });
@@ -61,7 +63,7 @@ function runDutyOffThread<T>(duty: ClockDuty, { env, notify }: SupervisorClockOp
 export function createSupervisorClock(options: SupervisorClockOptions) {
   const { env, host, notify, now = () => new Date(), every = everyMinute } = options;
   const stopping = new AbortController();
-  const digests = new Map<number, (at: Date) => Promise<void>>();
+  const digests = new Map<number, { readonly repoRoot: string; readonly run: (at: Date) => Promise<void> }>();
 
   function failed(warning: string, error: unknown, scope: { readonly repositoryId?: number }) {
     if (stopping.signal.aborted) return;
@@ -91,19 +93,23 @@ export function createSupervisorClock(options: SupervisorClockOptions) {
   }));
   const stop = every(async () => {
     const at = now();
-    await Promise.all([snapshot, ...digests.values()].map(run => run(at)));
+    await Promise.all([snapshot(at), ...[...digests.values()].map(({ run }) => run(at))]);
   });
 
   return {
-    /** The digest of this repository runs until the Supervisor stops, also when no window of the repository is left. */
+    /**
+     * The digest of this repository runs until the Supervisor stops, also when no window of the repository is left.
+     * A later admission from another checkout replaces the first one.
+     */
     serve(repositoryId: number, repoRoot: string): void {
-      if (digests.has(repositoryId)) return;
+      if (digests.get(repositoryId)?.repoRoot === repoRoot) return;
       const scope = { repositoryId };
+      const dutyInput = { kind: 'owner_digest', repo_root: repoRoot, repository_id: repositoryId } as const;
       try {
-        digests.set(repositoryId, duty('owner_digest_failed', createScheduledOwnerDigestRunner({
+        digests.set(repositoryId, { repoRoot, run: duty('owner_digest_failed', createScheduledOwnerDigestRunner({
           repo_root: repoRoot, host, env, notify, is_notify_configured: isOwnerNotifyConfigured,
-          run_due: at => runDutyOffThread<OwnerDigestResultV1>({ kind: 'owner_digest', at, repo_root: repoRoot }, options, stopping.signal),
-        }), scope));
+          run_due: at => runDutyOffThread<OwnerDigestResultV1>({ ...dutyInput, at }, options, stopping.signal),
+        }), scope) });
       } catch (error) {
         failed('owner_digest_failed', error, scope);
       }

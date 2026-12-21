@@ -43,7 +43,7 @@ import { collectBoard, type BoardCollectInput } from '../collect';
 import { BoardCollectError, readGhJson, type GhCallResult } from '../collect-gh';
 import { readIssueComments, readLocalRepositoryId } from '../github-reads';
 import { seatBranch } from '../board-snapshot/collect-seat-observations';
-import { BoardParentsError, collectBoardParents } from '../board-snapshot/parents';
+import { BoardParentsError, collectBoardParentsWithRepository } from '../board-snapshot/parents';
 
 export const OWNER_DIGEST_KIND = 'repo-harness.owner-digest' as const;
 export const OWNER_DIGEST_RETRY_BACKOFF_MS = 5 * 60_000;
@@ -81,6 +81,8 @@ export interface OwnerDigestStateReadV1 {
 
 export interface OwnerInboxCollectInput {
   readonly repo_root: string;
+  /** Refuses a checkout that now reads a different repository. */
+  readonly repository_id?: number;
   readonly host: BoardHostPortsV1;
   readonly gh_bin?: string;
   readonly timeout_ms?: number;
@@ -222,27 +224,32 @@ function threadNumbersToRead(board: BoardV1): number[] {
 
 /**
  * Read-only owner inbox collector across all open batch parents.
- * Reuses `collectBoardParents` and `collectBoard`, then fetches thread comments for open parents,
+ * Reuses `collectBoardParentsWithRepository` and `collectBoard`, then fetches thread comments for open parents,
  * open child issues, and open linked PRs so active holds, parks, and `repo-harness release set go`
  * records are always projected from GitHub comments even when no merge hold exists.
  */
 export function collectOwnerInbox(input: OwnerInboxCollectInput): OwnerInboxV1 {
   const now = input.now ?? (() => new Date());
   const observedAt = now().toISOString();
+  const readParents = (): BoardParentsV1 => {
+    const { repository_id, parents } = collectBoardParentsWithRepository({
+      repo_root: input.repo_root,
+      host: input.host,
+      gh_runner: input.gh_runner
+        ? (args) => {
+            const res = input.gh_runner!(args);
+            return { status: res.status ?? 1, stdout: res.stdout, stderr: res.stderr };
+          }
+        : undefined,
+      now,
+    });
+    if (input.repository_id !== undefined && repository_id !== input.repository_id) {
+      throw new OwnerInboxError('owner_inbox_read_failed', `the checkout of repository ${input.repository_id} now reads ${parents.repository}`);
+    }
+    return parents;
+  };
   try {
-    const parentsDoc = input.collect_parents
-      ? input.collect_parents()
-      : collectBoardParents({
-          repo_root: input.repo_root,
-          host: input.host,
-          gh_runner: input.gh_runner
-            ? (args) => {
-                const res = input.gh_runner!(args);
-                return { status: res.status ?? 1, stdout: res.stdout, stderr: res.stderr };
-              }
-            : undefined,
-          now,
-        });
+    const parentsDoc = input.collect_parents ? input.collect_parents() : readParents();
     const commentCache = new Map<number, BoardCommentPageV1>();
     const readThread = (repository: string, number: number): BoardCommentPageV1 => {
       const cached = commentCache.get(number);
@@ -303,7 +310,7 @@ export async function runOwnerInboxDigest(input: OwnerDigestRunInput): Promise<O
   const realNow = (input.real_now ?? input.now ?? (() => new Date()))();
   const effectiveNow = input.at ?? realNow;
   assertOwnerDigestNowAllowed(effectiveNow, realNow, input.dry_run === true);
-  const commonDir = await resolveGitCommonDirectoryAsync(input.repo_root)
+  const commonDir = await resolveGitCommonDirectoryAsync(input.repo_root, undefined, undefined, input.env)
     .catch(error => { throw commonDirFailure(input.repo_root, error); });
   const statePath = join(commonDir, OWNER_DIGEST_STATE_RELATIVE_PATH);
   const readInbox = (): OwnerInboxV1 => (

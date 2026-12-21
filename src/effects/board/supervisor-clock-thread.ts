@@ -10,7 +10,7 @@ import { createScheduledCapacitySnapshotRunner } from './seats-dispatch/capacity
 
 export type ClockDuty =
   | { readonly kind: 'capacity_snapshot'; readonly at: Date }
-  | { readonly kind: 'owner_digest'; readonly at: Date; readonly repo_root: string };
+  | { readonly kind: 'owner_digest'; readonly at: Date; readonly repo_root: string; readonly repository_id: number };
 
 export type ClockDutyMessage =
   | { readonly kind: 'notify'; readonly event: Parameters<OwnerDigestNotify>[1] }
@@ -36,7 +36,9 @@ if (!isMainThread && parentPort) {
       kind: 'finished',
       result: duty.kind === 'capacity_snapshot'
         ? await createScheduledCapacitySnapshotRunner()(duty.at)
-        : await runOwnerInboxDigest({ repo_root: duty.repo_root, host: boardHostPorts(), at: duty.at, real_now: () => duty.at, notify }),
+        : await runOwnerInboxDigest({
+          repo_root: duty.repo_root, repository_id: duty.repository_id, host: boardHostPorts(), at: duty.at, real_now: () => duty.at, notify,
+        }),
     });
   } catch (error) {
     post({

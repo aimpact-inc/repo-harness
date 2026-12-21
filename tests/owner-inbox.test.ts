@@ -1036,8 +1036,9 @@ describe('owner digest scheduling and empty suppression', () => {
     expect(readOwnerDigestState(repoRoot).state.last_sent_slot).toBe('2026-12-03@18:00');
   });
 
-  test('the Supervisor clock reads a due digest in a thread, sends it once per slot and reports the repository that fails', async () => {
-    const [repoRoot, brokenRoot, home] = ['rh-clock-', 'rh-clock-broken-', 'rh-clock-home-'].map(createTempGitRepo) as [string, string, string];
+  test('the Supervisor clock reads a due digest in a thread, sends it once per slot, reads only the admitted repository and starts nothing after its stop', async () => {
+    const [repoRoot, brokenRoot, movedRoot, foreignRoot, home] = ['rh-clock-', 'rh-clock-broken-', 'rh-clock-moved-', 'rh-clock-foreign-', 'rh-clock-home-']
+      .map(prefix => createTempGitRepo(prefix)) as [string, string, string, string, string];
     const gh = join(home, 'gh');
     // The first read waits until this event loop answers, so a read on the loop fails.
     writeFileSync(gh, `#!${process.execPath}
@@ -1073,6 +1074,8 @@ console.log(JSON.stringify(reply));
     let now = new Date(2026, 11, 3, 8, 59);
     let tick!: () => Promise<void>;
     let stopped = 0;
+    const gitDir = process.env.GIT_DIR;
+    const restoreGitDir = () => { if (gitDir === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = gitDir; };
     const clock = createSupervisorClock({
       env, host: unusedHost, now: () => now, every: run => { tick = run; return () => { stopped += 1; }; },
       notify: async (_env, event) => { sent.push(event.data.slot, event.text); return { status: 'sent', succeeded_channels: ['webhook'], failed_channels: [] }; },
@@ -1100,9 +1103,31 @@ console.log(JSON.stringify(reply));
       await tick();
       expect(calls()).toHaveLength(reads);
       expect(sent).toHaveLength(2);
+
+      // A later admission moves repository 4 to another checkout. The checkout of repository 6 now reads repository 4.
+      clock.serve(4, movedRoot);
+      clock.serve(6, foreignRoot);
+      process.env.GIT_DIR = join(repoRoot, '.git');
+      await tick();
+      restoreGitDir();
+      expect(sent.slice(2)).toEqual(['2026-12-03@09:00', expect.stringContaining('Approve v1.')]);
+      expect(readOwnerDigestState(movedRoot).state.last_sent_slot).toBe('2026-12-03@09:00');
+      expect(readOwnerDigestState(foreignRoot).state.last_sent_slot).toBeNull();
+      expect(JSON.parse(reports.at(-1)!)).toEqual({
+        ok: false, warning: 'owner_digest_failed', repositoryId: 6, message: 'the checkout of repository 6 now reads o/r',
+      });
+
+      const readsBeforeStop = calls().length;
+      now = new Date(2026, 11, 3, 18, 0);
+      const late = tick();
       clock.close();
+      await late;
       expect(stopped).toBe(1);
+      expect(calls()).toHaveLength(readsBeforeStop);
+      expect(sent).toHaveLength(4);
+      expect(reports).toHaveLength(2);
     } finally {
+      restoreGitDir();
       clock.close();
       stderr.mockRestore();
     }
