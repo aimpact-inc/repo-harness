@@ -331,7 +331,7 @@ export function BoardPage(props: BoardPageProps) {
     const run = () => {
       void read().then(
         (home) => {
-          if (live) bbs.set(typeof home === "string" ? null : home);
+          if (live) bbs.set(home.state === "ok" ? home.home : null);
         },
         () => {
           if (live) bbs.set(null);
