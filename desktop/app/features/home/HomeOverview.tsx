@@ -196,7 +196,7 @@ function RepositoryCard(props: { readonly repo: HomeRepository; readonly onOpen:
             {worker => <WorkerTile family={worker().family} label={worker().label} running={worker().running} />}
           </Each>
           <If when={props.repo.progress}>
-            {progress => <Text class="text-xs font-mono text-muted-foreground">{progress()}</Text>}
+            {progress => <Text class="text-xs text-muted-foreground">{t("console.repo.plan", { progress: progress() })}</Text>}
           </If>
         </View>
         <Button size="sm" variant="ghost" testID={`home-repo-open-${props.repo.id}`}

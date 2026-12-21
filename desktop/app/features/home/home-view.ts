@@ -79,7 +79,7 @@ export interface HomeRepository {
   /** What the repository does now, in one line. Null when the source does not say. */
   readonly doing: string | null;
   readonly workers: readonly HomeWorker[];
-  /** Parent progress, for example "parent #4348 · 3/8". */
+  /** Parent progress, for example "#4348 · 3/8". */
   readonly progress: string | null;
   /** When the newest parent observation was made, for a stale or unobserved card. */
   readonly observed: string | null;
@@ -188,7 +188,7 @@ export function homeViewFromBbs(
       count,
       doing: null,
       workers: [],
-      progress: card.parents.length ? `parent #${card.parents[0]!.parent}` : null,
+      progress: card.parents.length ? `#${card.parents[0]!.parent}` : null,
       observed: freshness === "fresh" ? null : format.time(observed),
     };
   });

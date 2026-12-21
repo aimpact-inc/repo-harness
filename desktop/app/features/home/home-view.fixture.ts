@@ -48,7 +48,7 @@ export const HOME_VIEW_SAMPLE: HomeView = {
         { id: "w-4352", family: "claude", label: "Claude · #4352", running: true },
         { id: "w-4353", family: "pi", label: "Pi · #4353", running: false },
       ],
-      progress: "parent #4348 · 3/8", observed: null,
+      progress: "#4348 · 3/8", observed: null,
     },
     {
       id: "byok-sdk", name: "byok-sdk", state: "stuck", count: 1, doing: "#188 worker 32 分钟没有新消息",
