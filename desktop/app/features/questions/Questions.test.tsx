@@ -74,7 +74,8 @@ describe("Desktop question cards", () => {
     await app.press(choice("q-ordinary", "Left path"));
     await app.press(submit);
     await app.waitFor(`text:${translate("en", "questions.refused.title")}`);
-    expect(app.texts().join(" ")).toContain("busy: Another write runs. — Retry.");
+    expect(app.texts()).toContain(translate("en", "write.refused.busy"));
+    expect(app.texts().join(" ")).not.toContain("Another write runs.");
     expect(app.accessibility(choice("q-ordinary", "Left path"))?.disabled ?? false).toBe(false);
   });
 });

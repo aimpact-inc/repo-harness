@@ -23,6 +23,18 @@ export function counted(count: number, unit: CountUnit, atLeast = false): string
   return `${atLeast ? "≥" : ""}${t(key, { count })}`;
 }
 
+/** Nothing broke for these: the data does not exist yet, or the next read gives it. */
+const NOT_A_FAILURE: ReadonlySet<string> = new Set([
+  "history_starts_today",
+  "tests_pending",
+  "no_daily_run",
+  "dev_activity_pending",
+  "model_worktree_dirty",
+  "checkout_changed",
+  "model_layers_undeclared",
+  "layer_direction_undeclared",
+]);
+
 export function Gap(props: {
   readonly part?: string;
   readonly reason?: string;
@@ -30,7 +42,10 @@ export function Gap(props: {
   readonly children: string;
 }) {
   return (
-    <Alert testID={props.part ? `arch-gap-${props.part}` : undefined} variant="destructive">
+    <Alert
+      testID={props.part ? `arch-gap-${props.part}` : undefined}
+      variant={NOT_A_FAILURE.has(props.reason ?? "") ? "default" : "destructive"}
+    >
       <AlertDescription>{props.children}</AlertDescription>
     </Alert>
   );

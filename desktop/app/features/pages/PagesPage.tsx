@@ -15,6 +15,7 @@ import type {
   OperatorPagesV1,
 } from "@rh/core/operator/pages-read";
 import type { WorkspaceLocation } from "../../api/location";
+import { CodeText } from "../../components/CodeText";
 import { CopyButton } from "../../components/CommandLine";
 import { t } from "../../i18n";
 import {
@@ -53,9 +54,18 @@ function failureReason(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function PagesUnavailable() {
+  return (
+    <Alert variant="destructive">
+      <AlertTitle>{t("pages.unavailable.title")}</AlertTitle>
+      <AlertDescription>{t("pages.unavailable.body")}</AlertDescription>
+    </Alert>
+  );
+}
+
 function PageVersionBody(props: {
   readonly content: Accessor<string | undefined>;
-  readonly error: Accessor<string | null>;
+  readonly failed: Accessor<boolean>;
   readonly source: Accessor<OperatorPageVersionV1["page"]["claude_artifact"]>;
   readonly version: number;
 }) {
@@ -98,13 +108,8 @@ function PageVersionBody(props: {
       <If
         when={props.content()}
         else={
-          <If when={props.error()} else={<Spinner />}>
-            {(reason) => (
-              <Alert variant="destructive">
-                <AlertTitle>{t("pages.unavailable.title")}</AlertTitle>
-                <AlertDescription>{reason()}</AlertDescription>
-              </Alert>
-            )}
+          <If when={props.failed()} else={<Spinner />}>
+            <PagesUnavailable />
           </If>
         }
       >
@@ -117,6 +122,26 @@ function PageVersionBody(props: {
         )}
       </If>
     </View>
+  );
+}
+
+function PagesEmpty(props: { readonly title: string; readonly body?: string }) {
+  return (
+    <Empty>
+      <EmptyHeader>
+        <EmptyMedia variant="icon">
+          <Icon name="file-text" class="size-5 text-muted-foreground" />
+        </EmptyMedia>
+        <EmptyTitle>{props.title}</EmptyTitle>
+        <If when={props.body}>
+          {(body) => (
+            <EmptyDescription>
+              <CodeText class="text-center text-sm text-muted-foreground">{body()}</CodeText>
+            </EmptyDescription>
+          )}
+        </If>
+      </EmptyHeader>
+    </Empty>
   );
 }
 
@@ -246,10 +271,7 @@ export function PagesPage(props: PagesPageProps) {
     return read !== null && read.state === "ok" ? read.value.html : undefined;
   });
 
-  const versionError = computed(() => {
-    const read = currentVersion();
-    return read !== null && read.state === "unavailable" ? read.reason : null;
-  });
+  const versionFailed = computed(() => currentVersion()?.state === "unavailable");
 
   const versionSource = computed(() => {
     const read = currentVersion();
@@ -262,12 +284,12 @@ export function PagesPage(props: PagesPageProps) {
     return entry.versions.map((version) => ({
       id: String(version.version),
       label: t("pages.version", { version: version.version }),
-      detail: t("pages.versionDetail", { size: version.size_bytes }),
+      detail: t("pages.versionDetail", { size: Math.max(1, Math.round(version.size_bytes / 1024)) }),
       summary: version.path,
       content: (
         <PageVersionBody
           content={versionHtml}
-          error={versionError}
+          failed={versionFailed}
           source={versionSource}
           version={version.version}
         />
@@ -292,6 +314,8 @@ export function PagesPage(props: PagesPageProps) {
     props.onOpen({ workspace: "pages", module: null, item: name });
   };
 
+  const loaded = () => !listLoading() && listState()?.state === "ok";
+
   return (
     <View testID="pages-page" class="flex-1 min-w-0 flex-row bg-background">
       <View class="w-64 border-r border-border bg-sidebar">
@@ -301,73 +325,39 @@ export function PagesPage(props: PagesPageProps) {
               <Text role="header" class="text-lg font-semibold text-strong">{t("pages.title")}</Text>
               <Text class="text-xs text-muted-foreground">{t("pages.subtitle")}</Text>
             </View>
-            <If
-              when={props.repositoryId !== null}
-              else={
-                <Empty>
-                  <EmptyHeader>
-                    <EmptyMedia variant="icon">
-                      <Icon name="file-text" class="size-5 text-muted-foreground" />
-                    </EmptyMedia>
-                    <EmptyTitle>{t("pages.empty.title")}</EmptyTitle>
-                    <EmptyDescription>{t("pages.noRepository.body")}</EmptyDescription>
-                  </EmptyHeader>
-                </Empty>
-              }
-            >
-              <If
-                when={!listLoading() && listState()?.state === "ok"}
-                else={
-                  <If when={listLoading()} else={
-                    <Alert variant="destructive">
-                      <AlertTitle>{t("pages.unavailable.title")}</AlertTitle>
-                      <AlertDescription>{t("pages.unavailable.body")}</AlertDescription>
-                    </Alert>
-                  }>
-                    <View class="items-center py-4">
-                      <Spinner label={t("pages.loading")} />
-                    </View>
-                  </If>
-                }
-              >
-                <If
-                  when={pageList().length > 0}
-                  else={
-                    <Empty>
-                      <EmptyHeader>
-                        <EmptyMedia variant="icon">
-                          <Icon name="file-text" class="size-5 text-muted-foreground" />
-                        </EmptyMedia>
-                        <EmptyTitle>{t("pages.empty.title")}</EmptyTitle>
-                        <EmptyDescription>{t("pages.empty.body")}</EmptyDescription>
-                      </EmptyHeader>
-                    </Empty>
-                  }
-                >
-                  <View accessibilityLabel={t("pages.listLabel")} class="gap-1">
-                    <Each of={pageList()} key={(entry) => entry.name}>
-                      {(entry) => {
-                        const active = () => selectedEntry()?.name === entry().name;
-                        return (
-                          <Button
-                            testID={`page-item-${entry().name}`}
-                            variant={active() ? "secondary" : "ghost"}
-                            onPress={() => openPage(entry().name)}
-                            class="w-full flex-row items-center justify-between gap-2 px-2 py-2"
-                          >
-                            <Text class="flex-1 text-left text-sm font-medium text-foreground line-clamp-1">
-                              {entry().card.title}
-                            </Text>
-                            <Text class="text-xs tabular-nums text-muted-foreground">
-                              {t("pages.versionsCount", { count: entry().versions.length })}
-                            </Text>
-                          </Button>
-                        );
-                      }}
-                    </Each>
-                  </View>
-                </If>
-              </If>
+            <If when={listLoading()}>
+              <View class="items-center py-4">
+                <Spinner label={t("pages.loading")} />
+              </View>
+            </If>
+            <If when={!listLoading() && listState()?.state === "unavailable"}>
+              <PagesUnavailable />
+            </If>
+            <If when={loaded() && pageList().length > 0}>
+              <View accessibilityLabel={t("pages.listLabel")} class="gap-1">
+                <Each of={pageList()} key={(entry) => entry.name}>
+                  {(entry) => {
+                    const active = () => selectedEntry()?.name === entry().name;
+                    return (
+                      <Button
+                        testID={`page-item-${entry().name}`}
+                        variant={active() ? "secondary" : "ghost"}
+                        onPress={() => openPage(entry().name)}
+                        class="w-full flex-row items-center justify-between gap-2 px-2 py-2"
+                      >
+                        <Text class="flex-1 text-left text-sm font-medium text-foreground line-clamp-1">
+                          {entry().card.title}
+                        </Text>
+                        <If when={entry().versions.length > 1}>
+                          <Text class="text-xs tabular-nums text-muted-foreground">
+                            {t("pages.versionsCount", { count: entry().versions.length })}
+                          </Text>
+                        </If>
+                      </Button>
+                    );
+                  }}
+                </Each>
+              </View>
             </If>
           </View>
         </Scroll>
@@ -375,29 +365,17 @@ export function PagesPage(props: PagesPageProps) {
 
       <View class="flex-1 min-w-0">
         <Scroll class="flex-1 p-5">
-          <If
-            when={selectedEntry()}
-            else={
-              <Empty>
-                <EmptyHeader>
-                  <EmptyMedia variant="icon">
-                    <Icon name="file-text" class="size-5 text-muted-foreground" />
-                  </EmptyMedia>
-                  <EmptyTitle>{t("pages.empty.title")}</EmptyTitle>
-                  <EmptyDescription>{t("pages.subtitle")}</EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            }
-          >
-            {(entry) => (
-              <View class="gap-4 max-w-5xl">
-                <View class="gap-1">
-                  <Text role="header" class="text-xl font-semibold text-strong">{entry().card.title}</Text>
-                  <Text class="text-xs text-muted-foreground">{entry().card.path}</Text>
-                </View>
-                <CardView card={entry().card} artifact={artifactView()} />
-              </View>
-            )}
+          <If when={props.repositoryId === null}>
+            <PagesEmpty title={t("pages.noRepository.body")} />
+          </If>
+          <If when={loaded() && pageList().length === 0}>
+            <PagesEmpty title={t("pages.empty.title")} body={t("pages.empty.body")} />
+          </If>
+          <If when={loaded() && pageList().length > 0 && selectedEntry() === null}>
+            <PagesEmpty title={t("pages.missing")} />
+          </If>
+          <If when={selectedEntry()}>
+            {(entry) => <CardView card={entry().card} artifact={artifactView()} />}
           </If>
         </Scroll>
       </View>

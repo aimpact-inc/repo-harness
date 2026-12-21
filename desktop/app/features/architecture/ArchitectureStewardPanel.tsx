@@ -4,6 +4,7 @@ import type {
   ArchitectureRepairViewV1,
   PublicArchitectureDriftFindingV1,
 } from "@rh/core/operator/architecture-steward";
+import { refusalText } from "../../api/refusal-text";
 import { t } from "../../i18n";
 import { Badge, Button, Card, Separator, type BadgeVariant } from "../../ui";
 import type { MapLayerId } from "./architecture-map-layers";
@@ -31,6 +32,13 @@ const LIGHT_VARIANT: Readonly<Record<"green" | "yellow" | "red", BadgeVariant>> 
   yellow: "warning",
   red: "destructive",
 };
+
+const repairRefusal = (code: string) =>
+  refusalText(code, {
+    agents_config_unavailable: "architecture.steward.refused.runtime",
+    runtime_not_enabled: "architecture.steward.refused.runtime",
+    runtime_unavailable: "architecture.steward.refused.runtime",
+  });
 
 export function ArchitectureStewardPanel(props: {
   readonly repositoryId: string;
@@ -140,7 +148,7 @@ export function ArchitectureStewardPanel(props: {
     if (repairPolls.signal.aborted) return;
     if (answer.state !== "ok") {
       dispatchError.set(
-        answer.state === "refused" ? answer.error.message : t("architecture.map.unavailable.unreachable"),
+        answer.state === "refused" ? repairRefusal(answer.error.code) : t("architecture.map.unavailable.unreachable"),
       );
       return;
     }
@@ -168,7 +176,7 @@ export function ArchitectureStewardPanel(props: {
           return { ...cur, [finding.id]: { ...last, state: "failed", verification: "unavailable" } };
         });
         dispatchError.set(
-          read.state === "refused" ? read.error.message : t("architecture.map.unavailable.unreachable"),
+          read.state === "refused" ? repairRefusal(read.error.code) : t("architecture.map.unavailable.unreachable"),
         );
         return;
       }
