@@ -27,7 +27,7 @@ Questions
 
 Dispatch
 - \`rh board next --parent <n>\` names the next whole unit. Keep the approved order and never split a unit. Log each change on the parent.
-- Run \`rh quota\` before each wave. Give work only to seats, with \`rh seats launch <seat>\` or \`rh board dispatch\`. State the task boundary. Take a standalone issue only after a council member from a different model family agrees (\`rh seats council --issue <n>\`). Keep at most ${ISSUE_FLOW_WORKER_LIMIT} busy workers per parent.
+- Run \`rh quota\` before each wave. Give work only to seats, with \`rh seats launch <seat>\` or \`rh board dispatch\`. State the task boundary. Take a standalone issue only after a council member from a different model family agrees (\`rh seats council --issue <n> --members <member>\`). Keep at most ${ISSUE_FLOW_WORKER_LIMIT} busy workers per parent.
 
 Review and merge
 - Push only a Codex worker's handoff branch, with its listed files only. Do not review a PR that you dispatched. Plan at most two review rounds. Round two checks only the fixes. A High change also needs independent review by another model family.

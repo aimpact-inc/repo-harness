@@ -29,7 +29,7 @@ Council steps:
 A gatekeeper reviews or cosigns only a PR (§8.3). These decisions have no PR, so one `council` member from a different model family than the orchestrator signs them: standalone intake, a single-module refactor finding, the reading of unclear owner words, a staging or test deployment, and the host post-release steps.
 
 1. Use the issue that holds the decision: the standalone issue, or the parent, release or owning issue. Open one when none exists.
-2. Run `rh seats council --issue <n> --members <member> --qualifier <word> --question "<the decision, the options and your choice>"`. A Claude orchestrator takes `astra` or `carbon`. Use a new qualifier for each decision. Wait for the end of the turn with `hc wait <terminal>`.
+2. Run `rh seats council --issue <n> --members <member> --qualifier <word> --question "<the decision, the options and your choice>"`. A Claude orchestrator takes `astra` or `carbon`. Use a new qualifier for each decision. Check the family of the model that the command prints, because a seat override can change it. Wait for the end of the turn with `hc wait <terminal>`.
 3. Read the proposal file. It signs only when its `RECOMMENDATION` line agrees with your choice. Then post `rh board post decision` on that issue with the member, its model and that line, and act.
 4. A different recommendation or a missing proposal is no signature. Do not act on that choice.
 

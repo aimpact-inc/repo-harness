@@ -68,7 +68,7 @@ Run commands from the target repository checkout:
   `rh board merge`.
 - Non-I1/I2/deployment standalone issues auto-intake into the workshop batch
   after a dual sign-off of the orchestrator and a council member from a different
-  model family (`rh seats council --issue <n>`, then `rh board post decision`,
+  model family (`rh seats council --issue <n> --members <member>`, then `rh board post decision`,
   `rh board triage-apply`) without holding for owner approval.
 - Never approve production releases, deployments, or I1/I2 owner decisions;
   clearing a path-required PR park needs a strictly newer category- and
