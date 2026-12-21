@@ -33,11 +33,11 @@ import { dirname, join } from 'path';
 import { FS_TRANSACTION_BACKUP_ROOT } from './checkout-filesystem';
 import { isSelfIgnoreGuard, SELF_IGNORE_NAME } from './self-ignoring-directory';
 import { ensureRepoRelativePath, resolveInsideRepo } from './path-safety';
-import { RUNS_DIR } from './run-summary-retention';
 import { gitExecFileSync, gitSpawnSync } from './git/runner';
 import { readWorkflowPolicyDocument } from './state/resolve-effective-state';
 import { POLICY_ABSENT, POLICY_PATH, isPolicyObject, policyValue } from '../core/workflow/policy-schema';
 
+export const RUNS_DIR = '.ai/harness/runs';
 export const DEFAULT_RETENTION_DAYS = 30;
 /** Default time an archived entry stays in the archive root before it is deleted. */
 const ARCHIVE_GRACE_DAYS = 60;

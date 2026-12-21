@@ -18,7 +18,8 @@ import {
   repoHarnessCheckoutRejection,
 } from '../../effects/repo-registry';
 import { boundSweepSteps, planManagedWorktreeSweep, sweepManagedWorktrees, type WorktreeSweepPlan } from '../../effects/state/coordination-worktree-topology';
-import { planRepoAdoption, runAdoptionApply } from './adoption-plan';
+import type { AdoptionWarning } from '../../core/adoption/operations';
+import { planRepoAdoption, reportWarnings, runAdoptionApply } from './adoption-plan';
 import { formatUpgradeResult, runUpgrade, type UpgradeResult } from './upgrade';
 
 /** Same budget as the sweep that `contract-worktree start` runs. */
@@ -45,6 +46,8 @@ export type RegisteredRepoSkipReason =
 export interface RegisteredInitPreview {
   readonly planned: number;
   readonly operations: readonly { readonly kind: string; readonly path?: string }[];
+  /** What the init removes from or keeps in a user file. */
+  readonly warnings: readonly string[];
 }
 
 export interface RegisteredInitApply {
@@ -54,6 +57,8 @@ export interface RegisteredInitApply {
   readonly failed: number;
   readonly rollbackOk?: boolean;
   readonly errors?: readonly string[];
+  /** What the init removed from or kept in a user file; empty after a failure, which rolls back. */
+  readonly warnings: readonly string[];
 }
 
 /** Preview: the sweep plan, null when there is nothing to sweep. Apply: the sweep report. */
@@ -221,6 +226,7 @@ function previewRepo(path: string, env: NodeJS.ProcessEnv, callerCwd: string, pl
     planned: planned.plan.summary.plannedTotal,
     operations: planned.plan.operations.filter((operation) => operation.status === 'planned')
       .map((operation) => ({ kind: operation.kind, ...(operation.path === undefined ? {} : { path: operation.path }) })),
+    warnings: planned.plan.warnings.map((warning) => warning.message),
   };
   const upgrade = runUpgrade({ cwd: path, callerCwd, scope: 'project', apply: false, env });
   const errors = [
@@ -235,7 +241,7 @@ function previewRepo(path: string, env: NodeJS.ProcessEnv, callerCwd: string, pl
   return { path, status: 'ready', pending: init!.planned > 0 || upgrade.exitCode !== 0 || sweepSteps > 0, init, upgrade, sweep, prRefresh };
 }
 
-function initApplyResult(ok: boolean, planned: number, apply: ApplyAdoptionPlanResult | undefined, otherErrors: readonly string[]): RegisteredInitApply {
+function initApplyResult(ok: boolean, planned: number, warnings: readonly AdoptionWarning[], apply: ApplyAdoptionPlanResult | undefined, otherErrors: readonly string[]): RegisteredInitApply {
   const results = apply?.results ?? [];
   const errors = [
     ...otherErrors,
@@ -248,6 +254,7 @@ function initApplyResult(ok: boolean, planned: number, apply: ApplyAdoptionPlanR
     failed: results.filter((result) => result.status === 'failed').length,
     ...(apply?.rollback ? { rollbackOk: apply.rollback.ok } : {}),
     ...(errors.length > 0 ? { errors } : {}),
+    warnings: apply?.ok ? warnings.map((warning) => warning.message) : [],
   };
 }
 
@@ -262,7 +269,7 @@ function applyRepo(path: string, env: NodeJS.ProcessEnv, callerCwd: string, appr
 
   const adoption = runAdoptionApply({ repo: path, mode: 'standard', explicitRepo: true, env }).report;
   const plannedOperations = (adoption.plan as { summary?: { plannedTotal?: unknown } }).summary?.plannedTotal;
-  const init = initApplyResult(adoption.ok, typeof plannedOperations === 'number' ? plannedOperations : 0, adoption.apply, [
+  const init = initApplyResult(adoption.ok, typeof plannedOperations === 'number' ? plannedOperations : 0, reportWarnings(adoption), adoption.apply, [
     ...(adoption.errors ?? []).map((error) => `${error.code} - ${error.message}`),
     ...(adoption.registration && !adoption.registration.registered && adoption.registration.reason !== 'already registered'
       ? [`registry: ${adoption.registration.reason ?? 'not registered'}`] : []),
@@ -435,7 +442,7 @@ function refreshInWorktree(path: string, worktree: string, base: RefreshBase, ow
   // The repo is already registered; registration from the worktree path would be refused.
   // The refresh commit and its pull request are the record (D7): the worktree is removed after the run.
   const applied = applyAdoptionPlan({ ...planned.plan, apply: true }, { record: 'commit', env });
-  const init = initApplyResult(applied.ok, planned.plan.summary.plannedTotal, applied, []);
+  const init = initApplyResult(applied.ok, planned.plan.summary.plannedTotal, planned.plan.warnings, applied, []);
   if (!init.ok) return { path, status: 'failed', init, error: `init refresh failed: ${init.errors?.join('; ') || 'not ok'}` };
   const upgrade = runUpgrade({ cwd: worktree, callerCwd, scope: 'project', apply: true, env, legacyWorktreeCleanup: false, repositoryHookRecord: 'commit' });
   if (upgrade.error) return { path, status: 'failed', init, upgrade, error: `project upgrade failed: ${upgrade.error}` };
@@ -596,14 +603,15 @@ function indent(text: string, prefix: string): string[] {
 }
 
 function formatInit(init: RegisteredInitPreview | RegisteredInitApply): string[] {
+  const warnings = init.warnings.map((warning) => `    warning: ${warning}`);
   if ('operations' in init) {
     return [`  init: ${init.planned} planned operations`,
-      ...init.operations.map((operation) => `    ${operation.kind}${operation.path === undefined ? '' : ` ${operation.path}`}`)];
+      ...init.operations.map((operation) => `    ${operation.kind}${operation.path === undefined ? '' : ` ${operation.path}`}`), ...warnings];
   }
   const lines = [`  init: ${init.ok ? 'ok' : 'failed'}; ${init.planned} planned, ${init.applied} applied, ${init.failed} failed`];
   if (init.rollbackOk !== undefined) lines.push(`    automatic rollback: ${init.rollbackOk ? 'complete' : 'incomplete'}`);
   for (const error of init.errors ?? []) lines.push(`    error: ${error}`);
-  return lines;
+  return [...lines, ...warnings];
 }
 
 function formatSweep(sweep: RegisteredSweep): string[] {

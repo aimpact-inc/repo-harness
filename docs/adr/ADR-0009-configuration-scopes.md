@@ -99,15 +99,16 @@ repository. It makes no other file in the repository.
 ### Migration
 
 Each slice moves one row group. The slice changes the writer and all readers
-together and removes the old path. `rh update` moves the existing files of a
-registered repository one time under the host transaction. It refuses a file that
-does not match its recorded identity or a released value, and reports that file.
+together and removes the old path. `rh init` and `rh upgrade --registered --apply`
+move the existing files of a repository one time. They refuse a file that does not
+match its recorded identity or a released value, and report that file. `rh update`
+changes no repository; it reports the repositories that have pending changes.
 No release reads two locations.
 
 Order:
 
 1. Remove the four relocatable path keys from the policy schema.
-2. Stop writing placeholders and reference copies. `rh update` removes only bytes
+2. Stop writing placeholders and reference copies. `rh upgrade` removes only bytes
    that a release wrote.
 3. Add `repos/<key>/` with its sandbox grant. Move the ledger, the gates and the
    git common directory state.

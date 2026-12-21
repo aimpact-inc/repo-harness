@@ -19,6 +19,7 @@ import { fileURLToPath, pathToFileURL } from "url";
 
 type CheckpointStoreModule = typeof import("../src/effects/evidence/checkpoint-store");
 type RunSummaryRetentionModule = typeof import("../src/effects/run-summary-retention");
+type ArtifactRetentionModule = typeof import("../src/effects/artifact-retention");
 type ExclusiveDirectoryLockModule = typeof import("../src/effects/locking/exclusive-directory-lock");
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -142,6 +143,7 @@ async function main(argv: readonly string[]): Promise<number> {
 
   const checkpointStore = await load<CheckpointStoreModule>("src", "effects", "evidence", "checkpoint-store.ts");
   const retention = await load<RunSummaryRetentionModule>("src", "effects", "run-summary-retention.ts");
+  const { RUNS_DIR } = await load<ArtifactRetentionModule>("src", "effects", "artifact-retention.ts");
   const locking = await load<ExclusiveDirectoryLockModule>("src", "effects", "locking", "exclusive-directory-lock.ts");
 
   const errors: string[] = [];
@@ -179,7 +181,7 @@ async function main(argv: readonly string[]): Promise<number> {
   try {
     summaries = retention.sweepRunSummaries({
       repoRoot: options.repo,
-      runsDir: retention.RUNS_DIR,
+      runsDir: RUNS_DIR,
       dryRun: options.dryRun,
     });
     for (const entry of summaries.skipped) errors.push(`run summary ${entry}`);

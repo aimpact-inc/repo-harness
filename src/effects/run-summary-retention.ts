@@ -1,6 +1,6 @@
 /**
  * One-release operator cleanup of the run summaries that Stop and the retired
- * shell `prepare-handoff` writer left under `RUNS_DIR`.
+ * shell `prepare-handoff` writer left under `.ai/harness/runs`.
  * Nothing writes them now; only `scripts/evidence-gc.ts` calls this module,
  * and both go away one release later.
  *
@@ -35,8 +35,6 @@ import { resolveInsideRepo } from './path-safety';
 /** The resolved projection paths every run summary carries. Present together
  * only in that record. */
 const RUN_SUMMARY_PATH_FIELDS = ['handoff_file', 'policy_file', 'context_map_file'] as const;
-
-export const RUNS_DIR = '.ai/harness/runs';
 
 export interface RunSummaryRetentionInput {
   readonly repoRoot: string;

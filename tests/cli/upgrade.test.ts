@@ -2600,7 +2600,8 @@ describe('upgrade --registered', () => {
     const preview = runRegisteredUpgrade({ env: f.env, callerCwd: f.root });
     expect(byPath(preview.repos, dirtyLater).status).toBe('ready');
     expect(byPath(preview.repos, branchLater).status).toBe('ready');
-    expect(byPath(preview.repos, template)).toMatchObject({ status: 'ready', pending: true });
+    const removedKey = 'Removed policy keys that no reader uses: worktree_strategy.worktree_dir_template';
+    expect(byPath(preview.repos, template)).toMatchObject({ status: 'ready', pending: true, init: { warnings: [removedKey] } });
     expect(byPath(preview.repos, failing)).toMatchObject({ status: 'failed' });
     expect(byPath(preview.repos, failing).error).toContain('symlink is not allowed in adoption path');
 
@@ -2629,6 +2630,7 @@ describe('upgrade --registered', () => {
     const templateResult = byPath(result.repos, template);
     expect(templateResult).toMatchObject({ status: 'applied', init: { ok: true }, sweep: { ran: true } });
     expect(JSON.parse(readFileSync(policyPath(template), 'utf8')).worktree_strategy ?? {}).not.toHaveProperty('worktree_dir_template');
+    for (const run of [preview, result]) expect(formatRegisteredUpgradeResult(run)).toContain(`    warning: ${removedKey}`);
     expect(formatRegisteredUpgradeResult(result)).toContain('Nothing was committed.');
     for (const [repo, head] of Object.entries(heads)) expect(git(f, repo, 'rev-parse', 'HEAD')).toBe(head);
 
