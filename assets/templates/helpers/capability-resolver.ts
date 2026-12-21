@@ -1733,7 +1733,6 @@ export const WORKFLOW_POLICY_KEYS = {
     required_check_coverage: {},
     generated_artifacts: {},
   },
-  external_tooling: { agent_fleet: { managed_agents: true, install_mode: true } },
   security: { reviewed_findings: {} },
   internal_pr_authors: {},
   minimum_harness_version: true,

@@ -21,16 +21,6 @@
   "publication": {
     "acceptance_merge": "on"
   },
-  "external_tooling": {
-    "agent_fleet": {
-      "managed_agents": [
-        "explorer",
-        "deep-reasoner",
-        "harness-evaluator"
-      ],
-      "install_mode": "auto-install-on-init"
-    }
-  },
   "internal_pr_authors": [],
   "review": {
     "i3_paths": []
