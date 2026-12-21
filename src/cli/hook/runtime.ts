@@ -18,7 +18,7 @@ import type { EffectiveState } from '../../core/state/types';
 import type { HookHandlerResult, HookPermission } from './handler-contract';
 import { HookPayloadError, hookIdentity, payloadString, type HookIdentity, type HookPayload } from './hook-input';
 import type { HookOutcome } from './hook-protocol';
-import { WORKFLOW_MARKER_GATE_EVENTS } from '../../core/adoption/minimum-harness-version';
+import { FORMER_OPT_IN_MARKER_PATH, WORKFLOW_MARKER_GATE_EVENTS, formerMarkerRefusal } from '../../core/adoption/minimum-harness-version';
 import { POLICY_PATH } from '../../core/workflow/policy-schema';
 import { inspectWorkflowMarker } from '../../effects/adoption/workflow-marker';
 import { gitExecFileSync } from '../../effects/git/runner';
@@ -158,6 +158,11 @@ export function runHook(opts: RunHookOptions): RunHookResult {
     });
     return { exitCode, reason, ...(repoRoot ? { repoRoot } : {}) };
   };
+  const refuseFormerMarker = (root: string | null): RunHookResult | null => {
+    if (root === null || !fs.existsSync(path.join(root, FORMER_OPT_IN_MARKER_PATH))) return null;
+    const message = formerMarkerRefusal(root);
+    return early(2, 'former-marker', root, `${HOOK_COMMAND_NAME}: ${message}\n`, { decision: 'deny', reason: message });
+  };
 
   let repoRoot: string;
   let payload: HookPayload | undefined;
@@ -170,7 +175,7 @@ export function runHook(opts: RunHookOptions): RunHookResult {
     }
     try {
       const repository = resolveAntigravityRepository(payload);
-      if (repository.status !== 'opted-in') return early(0, repository.status, repository.repoRoot);
+      if (repository.status !== 'opted-in') return refuseFormerMarker(repository.repoRoot) ?? early(0, repository.status, repository.repoRoot);
       repoRoot = repository.repoRoot;
       payload = { ...payload, cwd: repository.cwd };
     } catch {
@@ -179,7 +184,7 @@ export function runHook(opts: RunHookOptions): RunHookResult {
   } else {
     const resolved = resolveHookRepoRoot(opts.cwd ?? process.cwd(), env);
     if (!resolved) return early(0, 'not-in-git-repo', null);
-    if (!isOptIn(resolved)) return early(0, 'non-opt-in', resolved);
+    if (!isOptIn(resolved)) return refuseFormerMarker(resolved) ?? early(0, 'non-opt-in', resolved);
     repoRoot = resolved;
   }
   const repair = `Run rh install --target ${host} --location global.`;

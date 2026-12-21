@@ -205,6 +205,11 @@ describe('typed hook runtime', () => {
       const result = runHook({ event: 'Stop', routeId: 'default', cwd: root, env: env(root) });
       expect(result.reason).toBe('non-opt-in');
       expect(result.handler).toBeUndefined();
+      // A repository that kept only the former marker is refused, so its guards never turn off without notice.
+      mkdirSync(join(root, '.ai/harness'), { recursive: true });
+      writeFileSync(join(root, '.ai/harness/workflow-contract.json'), '{}\n');
+      const refused = runHook({ event: 'PreToolUse', routeId: 'edit', cwd: root, input: JSON.stringify({ tool_input: { file_path: 'README.md' } }), env: env(root) });
+      expect(refused).toMatchObject({ exitCode: 2, reason: 'former-marker' });
     } finally { clean(root); }
   }, 30_000);
 
@@ -400,6 +405,11 @@ describe('typed hook runtime', () => {
       expect(started.status, started.stderr).toBe(2);
       expect(started.status).not.toBe(127);
       expect(started.stderr).not.toContain('not found');
+      mkdirSync(join(inactive, '.ai/harness'), { recursive: true });
+      writeFileSync(join(inactive, '.ai/harness/workflow-contract.json'), '{}\n');
+      const refused = spawnSync(shell, ['-c', command], { cwd: inactive, env: hostEnv, encoding: 'utf8' });
+      expect(refused.status).toBe(2);
+      expect(refused.stderr).toContain('rh init --repo');
     } finally { clean(active); clean(inactive); clean(bin); }
   });
 

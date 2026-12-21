@@ -1823,7 +1823,7 @@ describe('Windows native hook rendering (#3939)', () => {
       const claudeHooks = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8')).hooks;
       expect(compareManagedHookProjection(claudeHooks, 'claude', process.env, 'win32').status).toBe('consistent');
       const route = routesForHost('codex')[0]!;
-      expect(buildHookCommand(route, 'codex', process.env, 'darwin')).toMatch(/^: repo-harness-managed-hook-v1; repo=\$\(git rev-parse --show-toplevel 2>\/dev\/null\) && \[ -f "\$repo\/\.ai\/harness\/policy\.json" \] \|\| exit 0; export HOOK_REPO_ROOT="\$repo"; HOOK_HOST=codex exec '/);
+      expect(buildHookCommand(route, 'codex', process.env, 'darwin')).toMatch(/^: repo-harness-managed-hook-v1; repo=\$\(git rev-parse --show-toplevel 2>\/dev\/null\) && \{ \[ -f "\$repo\/\.ai\/harness\/policy\.json" \] \|\| \[ -f "\$repo\/\.ai\/harness\/workflow-contract\.json" \]; \} \|\| exit 0; export HOOK_REPO_ROOT="\$repo"; HOOK_HOST=codex exec '/);
       expect(buildHookCommand(routesForHost('claude')[0]!, 'claude', process.env, 'win32')).toBe(
         buildHookCommand(routesForHost('claude')[0]!, 'claude', process.env, 'darwin'),
       );
