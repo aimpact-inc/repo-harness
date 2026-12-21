@@ -3,7 +3,7 @@ import type { BoardV1 } from "@rh/core/board/board-contract";
 import { joinBoardParents, type BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
 import type { BbsHomeV1 } from "@rh/core/board/bbs";
 import type { QuestionCardV1 } from "@rh/core/board/attention-inbox/ask-question";
-import { isBusySeat, STAGE_SEATS, type DeskState } from "@rh/core/board/seats-dispatch/desk";
+import { isBusySeat, type DeskState } from "@rh/core/board/seats-dispatch/desk";
 import { isWorkerSeat } from "@rh/core/board/seats-settings";
 import { t, type OperatorMessageKey } from "../../i18n";
 import type { WorkerFamily } from "../home/home-view";
@@ -191,10 +191,10 @@ export function officeRoomView(input: {
   readonly clock: (iso: string) => string;
 }): OfficeRoomView {
   const parent = input.parent === null ? null : String(input.parent);
-  // The room holds the parent's own seats, and the stage seats that name no parent.
+  // The room holds the parent's own seats, and an orchestrator seat that names no parent.
   const seats: BoardSeatsV1 = {
     ...input.seats,
-    seats: input.seats.seats.filter(seat => seat.parent === parent || (seat.parent === null && STAGE_SEATS.includes(seat.seat))),
+    seats: input.seats.seats.filter(seat => seat.parent === parent || (seat.parent === null && seat.seat === "orchestrator")),
   };
   const room = officeRoom(seats, input.active);
   const board = input.active?.board ?? null;
