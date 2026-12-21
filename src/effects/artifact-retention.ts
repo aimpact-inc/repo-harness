@@ -33,6 +33,7 @@ import { dirname, join } from 'path';
 import { FS_TRANSACTION_BACKUP_ROOT } from './checkout-filesystem';
 import { isSelfIgnoreGuard, SELF_IGNORE_NAME } from './self-ignoring-directory';
 import { ensureRepoRelativePath, resolveInsideRepo } from './path-safety';
+import { RUNS_DIR } from './run-summary-retention';
 import { gitExecFileSync, gitSpawnSync } from './git/runner';
 import { readWorkflowPolicyDocument } from './state/resolve-effective-state';
 import { POLICY_ABSENT, POLICY_PATH, isPolicyObject, policyValue } from '../core/workflow/policy-schema';
@@ -61,8 +62,7 @@ function isRunRecord(name: string, entry: Stats, absolute: string): boolean {
 
 export const RETENTION_CLASSES: readonly RetentionClass[] = [
   { id: 'check-logs', dir: '.ai/harness/checks', accepts: (name, entry) => entry.isFile() && name.endsWith('.log') },
-  // The writers hard-code this directory, so `harness.runs_dir` does not apply.
-  { id: 'run-records', dir: '.ai/harness/runs', accepts: isRunRecord },
+  { id: 'run-records', dir: RUNS_DIR, accepts: isRunRecord },
   // A transaction directory, or a `.bak` written by a single atomic write.
   { id: 'transaction-backups', dir: FS_TRANSACTION_BACKUP_ROOT, accepts: (_name, entry) => entry.isFile() || entry.isDirectory() },
 ];

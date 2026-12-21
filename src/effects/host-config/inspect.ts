@@ -121,7 +121,7 @@ export function configStatus(env: NodeJS.ProcessEnv): ConfigStatus {
     files,
     paths: Object.entries(ledger.paths).map(([path, record]) => {
       if (record.host === 'antigravity') checkAntigravityRecordPath(path, env, paths);
-      return { path, owner: record.owner, kind: record.kind, current: pathRecordIsCurrent(path, record) };
+      return { path, owner: record.owner, kind: record.kind, current: pathRecordIsCurrent(path, record, 'refresh') };
     }),
     recovery: ledger.recovery.map((entry) => ({ file: entry.file, copy: vaultPath(paths, entry.sha256), at: entry.at })),
     retired: ledger.retired.length,

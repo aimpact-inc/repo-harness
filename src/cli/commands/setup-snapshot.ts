@@ -96,7 +96,7 @@ export function projectSetupBuild(build: SetupCheckBuild, options: {
       ...(piVersion === undefined ? {} : { pi: piVersion }),
       ...(agyVersion === undefined ? {} : { antigravity: agyVersion }),
     },
-    skill_rows: doctorCheck('skill-projection')?.skills ?? null,
+    skill_rows: [...(doctorCheck('skill-projection')?.skills ?? []), ...(doctorCheck('antigravity-skills')?.skills ?? [])],
     skill_catalog: skillCatalog(options.env),
     home: skillHome(options.env),
     skill_roots: readHostSkillRoots(options.env, antigravityOptedIn),

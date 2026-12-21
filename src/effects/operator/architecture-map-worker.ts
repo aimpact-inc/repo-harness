@@ -742,7 +742,7 @@ export function collectArchitectureMap(
   catch (error) {
     const refusal = error instanceof ArchctxClientError ? archctxRefusal(error.code, error.reasonCode) : null;
     return refusal === null
-      ? { id: repositoryId, ok: false, reason: 'model_unavailable' }
+      ? { id: repositoryId, ok: false, reason: before.head === null ? 'model_unavailable' : 'archctx_failed' }
       : { id: repositoryId, ok: false, reason: refusal.reason, code: refusal.code, reason_code: refusal.reason_code };
   }
   const { commit, context } = committed;

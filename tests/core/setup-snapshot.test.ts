@@ -190,7 +190,7 @@ describe('setup snapshot projection', () => {
   test('reports nothing for a host or role the authority does not cover', () => {
     const snapshot = decodeSetupSnapshot(projectSetupSnapshot(input({
       adapters: [{ id: 'claude', installed: false, alreadyConfigured: false, managedEntryCount: 0, expectedEntryCount: 9 }],
-      skill_rows: null,
+      skill_rows: [],
       fleet_hosts: { claude: { installed_agents: 'explorer' } },
       cli_versions: {},
     })));

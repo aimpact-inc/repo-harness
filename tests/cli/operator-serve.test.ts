@@ -1247,6 +1247,7 @@ describe('architecture map', () => {
         [{ state: 'unavailable', reason: 'registry_unavailable' }, 503, 'registry_unavailable'],
         [{ state: 'unavailable', reason: 'repository_not_found' }, 404, 'repository_not_found'],
         [{ state: 'unavailable', reason: 'model_unavailable' }, 503, 'model_unavailable'],
+        [{ state: 'unavailable', reason: 'archctx_failed' }, 503, 'archctx_failed'],
         [{ state: 'unavailable', reason: 'architecture_map_failed' }, 503, 'architecture_map_failed'],
         [{ state: 'unavailable', reason: 'architecture_map_timeout' }, 503, 'architecture_map_timeout'],
         [{ state: 'unavailable', reason: 'architecture_map_process_failed' }, 503, 'architecture_map_process_failed'],
@@ -1294,6 +1295,7 @@ describe('architecture map', () => {
       [async () => ({ ok: true, stdout: JSON.stringify({ id: 'repo-other', ok: true, snapshot: map }) }), { reason: 'architecture_map_invalid' }],
       // The child's own reasons and archctx's codes pass; any other failure line is invalid.
       [failed({ reason: 'model_unavailable' }), { reason: 'model_unavailable' }],
+      [failed({ reason: 'archctx_failed' }), { reason: 'archctx_failed' }],
       [failed({ reason: 'repository_not_found' }), { reason: 'repository_not_found' }],
       [failed({ reason: 'architecture_map_failed' }), { reason: 'architecture_map_failed' }],
       [failed(refusal), refusal],

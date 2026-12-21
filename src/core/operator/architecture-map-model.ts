@@ -9,7 +9,8 @@ export const OPERATOR_ARCHITECTURE_MAP_ROUTE = /^\/api\/v1\/repositories\/([A-Za
 
 /**
  * Why a repository's map cannot be served. Each maps to one HTTP status in the route.
- * `model_unavailable`: the committed model read failed with no archctx error code
+ * `model_unavailable`: the registered path has no commit that git can read;
+ * `archctx_failed`: the commit is there, but archctx gave no result and no error code
  * (an archctx refusal is an `ArchitectureMapUnavailableV1` with archctx's codes);
  * `architecture_map_failed`: the map process read the model, then failed;
  * `architecture_map_timeout`: the map process passed its deadline;
@@ -20,6 +21,7 @@ export const ARCHITECTURE_MAP_UNAVAILABLE_REASONS = [
   'registry_unavailable',
   'repository_not_found',
   'model_unavailable',
+  'archctx_failed',
   'architecture_map_invalid',
   'architecture_map_failed',
   'architecture_map_timeout',
@@ -27,7 +29,7 @@ export const ARCHITECTURE_MAP_UNAVAILABLE_REASONS = [
 ] as const;
 export type ArchitectureMapUnavailableReason = typeof ARCHITECTURE_MAP_UNAVAILABLE_REASONS[number];
 /** The reasons that the map process itself reports; the collector refuses any other. */
-export const ARCHITECTURE_MAP_WORKER_REASONS = ['repository_not_found', 'model_unavailable', 'architecture_map_failed'] as const;
+export const ARCHITECTURE_MAP_WORKER_REASONS = ['repository_not_found', 'model_unavailable', 'archctx_failed', 'architecture_map_failed'] as const;
 export type ArchitectureMapWorkerReason = typeof ARCHITECTURE_MAP_WORKER_REASONS[number];
 /** A repository without a map: a named reason, or archctx's refusal of the committed model read. */
 export type ArchitectureMapUnavailableV1 =

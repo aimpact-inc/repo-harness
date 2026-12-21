@@ -60,6 +60,15 @@ const FULL_PLUGINS: readonly PluginId[] = ['architecture', 'cross-review', 'mcp'
 const DEFAULT_FIX = installSelectionCommand('all');
 const DEFAULT_FIX_LINE = /run: rh install(?:;|$)/m;
 
+/** APFS can give the home volume a new device number at each boot. */
+function renumberRecordedDevice(ledgerPath: string): void {
+  const ledger = JSON.parse(fs.readFileSync(ledgerPath, 'utf8')) as { paths: Record<string, { identity?: string }> };
+  for (const record of Object.values(ledger.paths)) {
+    if (record.identity) record.identity = record.identity.replace(/^\d+/u, device => String(BigInt(device) + 1n));
+  }
+  fs.writeFileSync(ledgerPath, JSON.stringify(ledger));
+}
+
 function withEnv(values: Record<string, string | undefined>, fn: () => void): void {
   const previous = new Map<string, string | undefined>();
   for (const [key, value] of Object.entries(values)) {
@@ -374,6 +383,14 @@ test.skipIf(process.platform === 'win32')('doctor checks Antigravity global rule
     const installed = doctorStatuses();
     expect(installed.rules?.status).toBe('ok');
     expect(installed.skills?.status).toBe('ok');
+    if (process.platform === 'darwin') {
+      const ledger = path.join(home, '.repo-harness', 'config', 'ledger.json');
+      const recorded = fs.readFileSync(ledger);
+      renumberRecordedDevice(ledger);
+      expect(doctorStatuses().skills?.status).toBe('ok');
+      // A removal needs the exact entry, so the uninstall below gets the recorded device back.
+      fs.writeFileSync(ledger, recorded);
+    }
 
     const rulesPath = path.join(home, '.gemini', 'config', 'AGENTS.md');
     const skillsDir = path.join(home, '.gemini', 'config', 'skills');
@@ -456,6 +473,8 @@ test.skipIf(process.platform === 'win32')('doctor reports matching-but-unmanaged
     expect(skills?.status).toBe('warn');
     expect(skills?.detail).toContain('matching-but-unmanaged');
     expect(skills?.detail).toContain('repo-harness-check');
+    const row = (check: typeof skills) => check?.skills?.find((skill) => skill.name === 'repo-harness-check');
+    expect(row(skills)).toEqual({ host: 'antigravity', name: 'repo-harness-check', state: 'ok link', ok: false });
 
     // Read-only check: ledger and symlink remain untouched (never auto-adopted).
     expect(fs.readFileSync(ledgerPath)).toEqual(ledgerBytesBefore);
@@ -467,7 +486,9 @@ test.skipIf(process.platform === 'win32')('doctor reports matching-but-unmanaged
       owner: 'core', host: 'antigravity', kind: 'created', committed: { type: 'symlink', target: linkTargetBefore },
     });
     expect(fs.readlinkSync(checkSkill)).toBe(linkTargetBefore);
-    expect(doctorSkills()?.status).toBe('ok');
+    const updated = doctorSkills();
+    expect(updated?.status).toBe('ok');
+    expect(row(updated)?.ok).toBe(true);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -1982,6 +2003,13 @@ describe('doctor skill projection', () => {
     expect(result.detail).toContain('"surface_drift":[]');
     expect(result.detail).not.toContain(userSkillLink);
     expect(installStateStatus(readInstallState(f.env)!, f.env).ownership_unsupported).toEqual([]);
+
+    if (process.platform === 'darwin') {
+      renumberRecordedDevice(path.join(home, '.repo-harness', 'config', 'ledger.json'));
+      const remounted = checkSkillProjection('codex', f.env);
+      expect(remounted.skills!.every(row => row.ok)).toBe(true);
+      expect(remounted.detail).toContain('"surface_drift":[]');
+    }
   }));
 
   test('runDoctor includes the check and filters projection hosts by target', () => withTempHome('repo-harness-doctor', home => {

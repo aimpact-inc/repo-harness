@@ -92,7 +92,8 @@ export function runMcpDoctor(opts: { repo?: string; json?: boolean }): McpDoctor
       packageVersion: repoHarnessPackageVersion(),
       storageDir: mcpStorageDir(),
       configVersion: localConfig?.version,
-      configVersionOk: localConfig?.version === 3,
+      // The file is optional: without it the server runs on its defaults.
+      configVersionOk: localConfig === null || localConfig.version === 3,
       localConfig: Boolean(localConfig),
       permissions: {
         fullDiskRead: false,

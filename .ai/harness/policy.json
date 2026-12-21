@@ -1,18 +1,11 @@
 {
-  "tasks": {
-    "research_dir": "docs/researches"
-  },
   "external_sources": {
     "version": 1,
     "mode": "off"
   },
   "operations": {},
   "context": {
-    "map_file": ".ai/context/context-map.json",
     "capability_source": "archcontext"
-  },
-  "harness": {
-    "runs_dir": ".ai/harness/runs"
   },
   "documentation": {
     "language": "en"
