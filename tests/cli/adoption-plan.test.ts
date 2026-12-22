@@ -83,7 +83,7 @@ describe("canonical adoption plan", () => {
       const plan = planAdoption({ repoRoot: repo, mode: "standard", apply: true });
       expect(plan.warnings).toContainEqual({
         code: "unknown-policy-keys",
-        message: "Removed policy keys that no reader uses: agentic_development.routing.simple, context.capability_match_rule, enforcement.worktree_guard, external_tooling.herdr.url, guards.edit_plan_gate, merge_gate.enabled, operations.agent_writable_private_dirs, operations.dir, sidecar_research.default, worktree_strategy.worktree_dir_template",
+        message: "Removed policy keys that no reader uses: agentic_development.routing.simple, context.capability_match_rule, enforcement.worktree_guard, external_tooling.agent_fleet.managed_agents, external_tooling.herdr.url, guards.edit_plan_gate, merge_gate.enabled, operations.agent_writable_private_dirs, operations.dir, sidecar_research.default, worktree_strategy.worktree_dir_template",
         risk: "medium",
       });
       expect(applyAdoptionPlan(plan, LEDGER).ok).toBe(true);
@@ -93,7 +93,6 @@ describe("canonical adoption plan", () => {
       expect(JSON.parse(text)).toEqual({
         publication: { acceptance_merge: "on", generated_artifacts: { x: 1 } },
         operations: { deploy_sql: { dir: "deploy/sql" } },
-        external_tooling: { agent_fleet: { managed_agents: ["explorer", "orchestrator"] } },
         context: { capability_source: "archcontext" },
         worktree_strategy: { base_branch: "trunk" },
         documentation: { language: "en" },

@@ -80,7 +80,8 @@ reader and writer, so `REPO_HARNESS_HOME` moves all of it.
 | Current path | Target | Reason |
 | --- | --- | --- |
 | `.ai/harness/policy.json`: `publication`, `rules`, `review`, `worktree_strategy`, `security.reviewed_findings`, `internal_pr_authors`, `context.capability_source`, `documentation.language`, `project_profile`, `operations.deploy_sql`, `external_sources`, `minimum_harness_version` | Stays tracked | Read at a git ref, or the same for every clone. |
-| `.ai/harness/policy.json`: `external_tooling.agent_fleet`, `information_lifecycle.retention` | `repos/<key>/config.json` | They set what one machine installs and how long it keeps files. |
+| `.ai/harness/policy.json`: `external_tooling.agent_fleet` | Removed | The fleet belongs to the host: `rh install` and `rh update` install the packaged list. No other registered repository set the keys, and the list equaled the packaged one. |
+| `.ai/harness/policy.json`: `information_lifecycle.retention` | `repos/<key>/config.json` | It sets how long one machine keeps files. It moves with the directories that it governs. |
 | `.ai/harness/policy.json`: `tasks.research_dir`, `context.map_file`, `harness.runs_dir`, `planning.pending_orchestration_file` | Removed | All 12 registered policies hold the default or no value, and other writers hard-code the same paths. |
 | `.ai/harness/workflow-contract.json` | `rh init` writes it when absent for one more release; then removed | `policy.json` is the opt-in marker and holds `minimum_harness_version`. The installed hooks of an earlier release test the old file and exit without a guard when it is absent, also on the host of a teammate who did not update. The edit and shell guards refuse a repository that has only the old file and name `rh init --repo <path>`, because a package update changes the hook before any command can migrate the repository. |
 | `.ai/context/capabilities.json` | Stays tracked, only for `capability_source: registry` | The capability authority of repositories without archctx. |
@@ -115,9 +116,9 @@ Order:
 3. Add `repos/<key>/` with its sandbox grant. Move the ledger, the gates and the
    git common directory state.
 4. Move `.repo-harness/` pages and seat input files.
-5. Move runs, checks, failures and evidence. CI writes JUnit files to its own
+5. Move runs, checks, failures and evidence, with the policy section that sets their retention. CI writes JUnit files to its own
    temporary directory.
-6. Move the two local policy sections.
+6. Remove the agent fleet keys from the policy schema.
 7. One release after slice 2 ships, remove `.ai/harness/workflow-contract.json`, its writer in `rh init` and the hook refusal.
 
 Slices 3 and 4 touch files that the Supervisor work

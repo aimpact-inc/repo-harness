@@ -299,7 +299,6 @@ main() {
     echo "  4. Run: $PKG_MANAGER run dev"
     echo "  5. Open a GitHub issue for the first feature, then run: rh worktrees start --issue <number>"
     echo ""
-    pi_maybe_install_agent_fleet "$PWD" "apply" "$SCRIPT_DIR/install-agent-fleet.sh"
     pi_print_external_tooling_report "$PWD" "apply" "$SCRIPT_DIR/check-agent-tooling.sh"
     echo ""
 }
