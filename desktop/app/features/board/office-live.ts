@@ -145,14 +145,16 @@ export function officeWaitParent(wait: OfficeWait, facts: OfficeWaitFacts): numb
 }
 
 /**
- * Whether a wait belongs to one room. A wait that no read places shows in the room for work with no parent. A question of
- * that kind also shows in a room whose board is not read, because it may be there: an unread board never means "nothing waits".
+ * Whether a wait belongs to one room. A wait that no read places belongs to the only room of a repository with no parent at
+ * work. Beside other rooms it proves no loose issue, so the floor shows it instead. A question of that kind also shows in a
+ * room whose board is not read, because it may be there: an unread board never means "nothing waits".
  */
 export function officeWaitInRoom(wait: OfficeWait, repositoryId: string, parent: number | null, facts: OfficeWaitFacts): boolean {
   if (wait.repositoryId !== repositoryId) return false;
   const place = officeWaitParent(wait, facts);
   if (place !== undefined) return place === parent;
-  return parent === null || (wait.questionIssue !== null && !facts.boards.some(board => board.parent.number === parent));
+  if (parent === null) return facts.seats === null || officeParents(null, facts.seats).length === 0;
+  return wait.questionIssue !== null && !facts.boards.some(board => board.parent.number === parent);
 }
 
 /**

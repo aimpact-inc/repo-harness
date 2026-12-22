@@ -77,6 +77,8 @@ export function floorPlan(index: number, rooms: number): FloorPlan {
 
 /** The sleeping carrot of a floor with nothing running, from the floor's corner. */
 export const BUILDING_CARROT = { x: 160, y: 0 } as const;
+/** The lamp of a floor whose wait has no known room: outside on the brick, from the floor's corner. */
+export const BUILDING_FLOOR_LAMP = { x: 373, y: 20 } as const;
 /** The sign over a building desk, from the desk tile's corner. */
 export const BUILDING_DESK_SIGN = { x: 27, y: 9 } as const;
 /** The next check, under the clock of the lobby. The width holds a check on another day, because a cut time is wrong. */

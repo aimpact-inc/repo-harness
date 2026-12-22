@@ -29,7 +29,7 @@ export interface OfficeFloor {
   readonly repository: string;
   /** Only a completed read makes a floor `idle`; `reading` and `failed` say that nothing is known. */
   readonly state: "lit" | "idle" | "reading" | "failed";
-  /** Something of this repository waits for the owner and none of the drawn rooms holds it. */
+  /** Something of this repository waits for the owner and no read says in which room. */
   readonly waiting: boolean;
   /** At most two: a floor has space for two rooms. */
   readonly rooms: readonly OfficeRoomSummary[];

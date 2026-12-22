@@ -7,6 +7,7 @@ import { Badge, Button, Card, CardTitle, Icon, Separator, type BadgeVariant } fr
 import {
   BUILDING_CARROT,
   BUILDING_DESK_SIGN,
+  BUILDING_FLOOR_LAMP,
   BUILDING_NEXT_CHECK,
   buildingDesks,
   DESK_SIGNS,
@@ -151,9 +152,15 @@ interface PlacedRoom {
 }
 
 /** The building picture with each floor lit or dark, and each active worker at a desk; and what lies over it. */
-export function buildingScene(view: OfficeBuildingView): { readonly layers: readonly PixelLayer[]; readonly rooms: readonly PlacedRoom[] } {
+export function buildingScene(view: OfficeBuildingView): {
+  readonly layers: readonly PixelLayer[];
+  readonly rooms: readonly PlacedRoom[];
+  /** Lit floors with a wait that no read puts in one of their rooms. */
+  readonly lamps: readonly { readonly id: string; readonly at: Point }[];
+} {
   const layers: PixelLayer[] = [{ name: "building", x: 0, y: 0 }];
   const rooms: PlacedRoom[] = [];
+  const lamps: { id: string; at: Point }[] = [];
   for (const [index, floor] of view.floors.entries()) {
     const plan = floorPlan(index, floor.rooms.length);
     layers.push({ name: floor.state === "lit" ? "floor-lit" : "floor-dark", x: plan.floor.x, y: plan.floor.y });
@@ -168,6 +175,7 @@ export function buildingScene(view: OfficeBuildingView): { readonly layers: read
       });
       continue;
     }
+    if (floor.waiting) lamps.push({ id: floor.id, at: plus(plan.floor, BUILDING_FLOOR_LAMP) });
     for (const [slot, room] of floor.rooms.entries()) {
       const rect = plan.rooms[slot]!;
       const desks = buildingDesks(rect);
@@ -186,7 +194,7 @@ export function buildingScene(view: OfficeBuildingView): { readonly layers: read
       });
     }
   }
-  return { layers, rooms };
+  return { layers, rooms, lamps };
 }
 
 export interface OfficeBuildingActions {
@@ -259,6 +267,9 @@ export function OfficeBuilding(props: { readonly view: OfficeBuildingView } & Of
                   </If>
                 </View>
               )}
+            </Each>
+            <Each of={scene().lamps} key={entry => entry.id}>
+              {entry => <Sprite name="room-lamp" testID={`office-lamp-${entry().id}`} at={entry().at} on={blink()} />}
             </Each>
             <If when={view().nextCheck}>{time => (
               <Tag

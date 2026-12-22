@@ -147,13 +147,35 @@ describe("the office building", () => {
     ]);
     const facts = { seats, boards: [boardOf(10, [])] };
     expect(waits.map(entry => officeWaitParent(entry, facts))).toEqual([20, 10, undefined]);
-    expect(officeWaitInRoom(waits[2]!, repo(1), null, facts)).toBe(true);
+    // Beside other rooms, an unplaced question proves no loose issue.
+    expect(officeWaitInRoom(waits[2]!, repo(1), null, facts)).toBe(false);
     expect(officeWaitInRoom(waits[2]!, repo(1), 10, facts)).toBe(false);
     // The board of 20 is not read, so the question may be there.
     expect(officeWaitInRoom(waits[2]!, repo(1), 20, facts)).toBe(true);
     expect(officeWaitInRoom(waits[0]!, repo(2), 20, facts)).toBe(false);
     const idle = building([repository(1, ready(seatsOf([]), parentsOf()))], waits);
     expect(idle.floors.map(floor => [floor.state, floor.waiting])).toEqual([["idle", true]]);
+  });
+
+  test("a question with no seat follows the boards, and an unplaced one lights the floor, not the loose room", () => {
+    // Worker #601 is gone; only the board of its parent still names its issue.
+    const seats = seatsOf([seat("a", { parent: "500", issue: 501 }), seat("b", { parent: "600", issue: 602 }), seat("c", { issue: 41 })]);
+    const boards = [boardOf(500, [item(501, "A")]), boardOf(600, [item(601, "B"), item(602, "C")])];
+    const lit = (issue: number, ...read: readonly BoardV1[]) => {
+      const view = building([repository(1, ready(seats, parentsOf([500, "P"], [600, "Q"]), ...read))], waitsOf(wait("question", issue, "ordinary", null)));
+      const floor = view.floors[0]!;
+      const named = [...floor.rooms.map(entry => [entry.id, entry.waiting] as const), ...view.more.map(entry => [entry.id, entry.waiting] as const)];
+      return { rooms: named.filter(([, waiting]) => waiting).map(([id]) => id), floor: floor.waiting, lamps: buildingScene(view).lamps.length };
+    };
+    expect(lit(601, ...boards)).toEqual({ rooms: [`${repo(1)}:600`], floor: false, lamps: 0 });
+    // The board of 600 is not read yet, so the question may be there.
+    expect(lit(601, boards[0]!)).toEqual({ rooms: [`${repo(1)}:600`], floor: false, lamps: 0 });
+    expect(lit(99, ...boards)).toEqual({ rooms: [], floor: true, lamps: 1 });
+    // The page of the room reads one board and agrees with the building.
+    const [question] = waitsOf(wait("question", 601, "ordinary", null));
+    expect(officeWaitInRoom(question!, repo(1), 600, { seats, boards: [boards[1]!] })).toBe(true);
+    expect(officeWaitInRoom(question!, repo(1), 500, { seats, boards: [boards[0]!] })).toBe(false);
+    expect(officeWaitInRoom(question!, repo(1), null, { seats, boards: [] })).toBe(false);
   });
 
   test("the lobby shows only a check that is still to come, of the listed repositories", () => {
