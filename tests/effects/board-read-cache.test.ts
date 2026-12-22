@@ -105,9 +105,10 @@ test('Supervisor composition publishes scoped questions and service counts, then
     expect(registerRepoHarnessRepo(repo, 'manual', { env, requireAdopted: false }).registered).toBe(true);
     const path = askQuestionStorePath(env);
     mkdirSync(dirname(path), { recursive: true });
+    const created_at = '2026-12-19T08:00:00.000Z';
     const questions = ['4', '5'].map(repository_id => createAskQuestion({
       repository_id, question_id: `q-${repository_id}`, issue: Number(repository_id), thread_id: `issue:${repository_id}`,
-      boundary: 'ordinary', question: 'private choice', choices: [], created_at: new Date().toISOString(),
+      boundary: 'ordinary', question: 'private choice', choices: [], created_at,
     }));
     writeFileSync(path, JSON.stringify({ protocol: ASK_QUESTION_STORE_PROTOCOL, kind: ASK_QUESTION_STORE_KIND, questions }));
     const compose = supervisorComposition({ ...host, liveChildParents: unavailable }, attentionHostPorts({ env }));
@@ -130,7 +131,7 @@ test('Supervisor composition publishes scoped questions and service counts, then
     const first = context('4');
     expect(first.freshness).toBe('fresh');
     const rows = first.records.map(line => JSON.parse(line).row);
-    expect(rows.filter(row => row.kind === 'wait')).toMatchObject([{ target_kind: 'question', target_number: 4 }]);
+    expect(rows.filter(row => row.kind === 'wait')).toMatchObject([{ target_kind: 'question', target_number: 4, created_at }]);
     expect(rows).toContainEqual({ kind: 'local', repository_id: '4', parent: null,
       unread: 0, active_assignments: 0, held_slots: 0, questions_observed: true });
     expect(rows.find(row => row.kind === 'watch')).toMatchObject({ parent: 11, next_check_at: null });
@@ -393,7 +394,7 @@ test('a Supervisor observation adds tags and owner waits to the same board read 
       })),
     );
     expect(observed.facts!.owner_waits).toContainEqual({
-      parent: 1474, target_kind: 'issue', target_number: 1477, category: 'release_set_go', url: waitUrl,
+      parent: 1474, target_kind: 'issue', target_number: 1477, category: 'release_set_go', url: waitUrl, created_at: '2026-11-02T23:00:00Z',
     });
     expect(JSON.stringify(observed.facts)).not.toContain('raw ');
 

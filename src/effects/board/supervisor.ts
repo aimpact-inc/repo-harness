@@ -96,7 +96,8 @@ function repositoryQuestions(env: NodeJS.ProcessEnv, id: string): BbsObservation
   try {
     return readAskQuestionStore(env).store.questions
       .filter(question => question.repository_id === id)
-      .map(({ repository_id, question_id, issue, boundary, state }) => ({ repository_id, question_id, issue, boundary, state }));
+      .map(({ repository_id, question_id, issue, boundary, state, created_at }) =>
+        ({ repository_id, question_id, issue, boundary, state, created_at }));
   } catch {
     return null;
   }
