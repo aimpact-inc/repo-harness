@@ -203,6 +203,16 @@ function unwrapSandboxPrefix(args: string[]): { readonly inner: string[]; readon
 function stripSandboxEnv(args: string[]): string[] {
   return args.filter(arg => !arg.startsWith("REPO_HARNESS_SEAT_SANDBOX=") && !arg.startsWith("REPO_HARNESS_SEAT_SANDBOX_POLICY="));
 }
+/**
+ * A Linux orchestrator argv hides each foreign directory of the shared `/tmp` with `--tmpfs`,
+ * read when the argv is built. Parallel test files add such directories between two builds,
+ * so two builds are compared without the overlays that only one of them saw.
+ */
+function dropUnsharedTmpOverlays(args: readonly string[], other: readonly string[]): string[] {
+  const overlay = (list: readonly string[], i: number) => list[i] === "--tmpfs" && /^\/tmp\/[^/]+$/.test(list[i + 1] ?? "");
+  const seen = new Set(other.filter((_, i) => overlay(other, i - 1)));
+  return args.filter((arg, i) => !(overlay(args, i) && !seen.has(args[i + 1]!)) && !(overlay(args, i - 1) && !seen.has(arg)));
+}
 function bare(args: string[]): unknown[] {
   const { inner, policyPath } = unwrapSandboxPrefix(args);
   const expectedUnset = inner.includes("REPO_HARNESS_SEAT_MAILBOX_KEY") ? UNSET_SEAT : UNSET_SEAT_WRAPPED;
@@ -347,8 +357,10 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     expect(existsSync(join(f.home, ".gemini", "config", "agents"))).toBe(false);
     const opened = f.run([...agyTabArgs(f.cwd, task), ...labels]);
     expect(opened.status, opened.stderr).toBe(0);
-    expect(JSON.parse(readFileSync(f.tab, "utf8"))).toEqual({ name: labeled.tab, space: "sp1", folder: f.cwd,
-      focus: false, argv: [...labeled.argv, "-i", task] });
+    const sent = JSON.parse(readFileSync(f.tab, "utf8"));
+    const printed = [...labeled.argv, "-i", task];
+    expect({ ...sent, argv: dropUnsharedTmpOverlays(sent.argv, printed) }).toEqual({ name: labeled.tab, space: "sp1", folder: f.cwd,
+      focus: false, argv: dropUnsharedTmpOverlays(printed, sent.argv) });
     expect(opened.stdout).not.toContain(task);
     expect(childJson(opened).placement).toEqual({ tab: "tb1", terminal: "t9" });
   }));
