@@ -1398,7 +1398,8 @@ const namedUnit = (labels: string[], seat: string, seats = FIXED_SEATS, quota = 
 });
 
 test('a launch that the provider refuses starts the next entry of the same list, and the claim names that seat', async () => {
-  const plan = planOf(['route:deep']);
+  const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [],
+    parent: read([issue(1), issue(3)], 4, [1, 3]) });
   expect(plan.decisions[0]).toMatchObject({ action: 'dispatch', seat: 'worker-opus-high' });
   const next = { id: 'worker-neon-xhigh', line: 'route deep: worker-neon-xhigh (agy gemini-4-neon-xhigh; agy_gemini unknown, priority 2)' } as const;
   const comments: string[] = [];
@@ -1412,14 +1413,21 @@ test('a launch that the provider refuses starts the next entry of the same list,
       return { argv: ['agy'], tab: '#1', runtime: 'agy' };
     },
   });
-  const started = await executeDispatch(plan, { ...context, next: (_decision, refused) => { refusals.push([...refused]); return next; } }, run.base);
-  expect(launched).toEqual(['worker-opus-high', 'worker-neon-xhigh']);
-  expect(refusals).toEqual([[['worker-opus-high', 'seat_provider_unavailable']]]);
-  expect(run.calls.filter(call => call.startsWith('worktree'))).toEqual(['worktree 1']);
-  expect(comments).toHaveLength(1);
+  const startedBefore: string[][] = [];
+  const started = await executeDispatch(plan, { ...context, next: (_decision, refused, seats) => {
+    refusals.push([...refused]);
+    startedBefore.push([...seats]);
+    return next;
+  } }, run.base);
+  expect(launched).toEqual(['worker-opus-high', 'worker-neon-xhigh', 'worker-opus-high', 'worker-neon-xhigh']);
+  expect(refusals).toEqual([[['worker-opus-high', 'seat_provider_unavailable']], [['worker-opus-high', 'seat_provider_unavailable']]]);
+  // The second replacement counts the seat that really started for the first unit.
+  expect(startedBefore).toEqual([[], ['worker-neon-xhigh']]);
+  expect(run.calls.filter(call => call.startsWith('worktree'))).toEqual(['worktree 1', 'worktree 3']);
+  expect(comments).toHaveLength(2);
   expect(comments[0]).toContain('Agent: worker-neon-xhigh, session #1');
   expect(comments[0]).toContain(`Dispatch reading: ${next.line}`);
-  expect(started).toMatchObject([{ issue: 1, seat: 'worker-neon-xhigh' }]);
+  expect(started).toMatchObject([{ issue: 1, seat: 'worker-neon-xhigh' }, { issue: 3, seat: 'worker-neon-xhigh' }]);
 });
 
 test('a named seat outside the list starts, and the claim records the choice, the selection and the reason', async () => {
@@ -1642,6 +1650,44 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     expect(calls.filter(entry => entry.id === 'claude' && entry.call === 'list_models')).toHaveLength(1);
     expect(calls.filter(entry => entry.id === 'codex' && entry.call === 'model/list')).toHaveLength(1);
     expect(calls.filter(entry => entry.id === 'codex' && entry.call === 'account/rateLimits/read')).toHaveLength(1);
+
+    // The replacement of a refused seat ranks by the running workers too: Claude runs one, so the Codex seat of equal priority goes first.
+    writeFileSync(claudeQuotaPath, JSON.stringify({
+      observed_at: new Date().toISOString(),
+      rate_limits: { five_hour: { used_percentage: 20, resets_at: resetsAt }, seven_day: { used_percentage: 20, resets_at: resetsAt } },
+    }));
+    writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
+      agents: { enabled: ['claude', 'codex'], uses: { review: [] } },
+      seats: { ...seats, routing: { ...seats.routing, deep: [
+        { seat: 'worker-codex-custom-e721d8fa-high', priority: 1 },
+        { seat: 'worker-opus-high', priority: 2 },
+        { seat: 'worker-codex-custom-e721d8fa-medium', priority: 2 },
+      ] } },
+    }));
+    const replaced = await runDispatch({
+      repo_root: repo,
+      repository: 'o/r',
+      parent: 100,
+      host: { seatTerminals: () => ({ status: 'observed', terminals: [{ state: 'live', status: 'working', labels: { seat: 'worker-opus-high' } }] }) } as unknown as Parameters<typeof runDispatch>[0]['host'],
+      launch: async seat => {
+        if (seat === 'worker-codex-custom-e721d8fa-high') throw providerRefused(seat);
+        return { argv: [seat], tab: '#1', runtime: 'codex' };
+      },
+      dry_run: false,
+      bundle: null,
+      gh_runner: routeDispatchGh(['route:deep'], `repo-harness plan\n\n\`\`\`json\n${JSON.stringify({
+        protocol: 3, kind: 'repo-harness.plan', merge_order: [1], holds: [], seat_limits: { worker: 4 },
+      })}\n\`\`\``),
+      ports: {
+        claudeRepositoryRefusal: () => null,
+        startWorktree: () => ({ path: repo, branch: 'feat/issue-1' }),
+        comment: () => 'https://github.com/o/r/issues/1#issuecomment-1',
+        resolveSpace: () => ({ id: 's1', tabs: [] }),
+        placePane: () => ({ tab: 'tb1', terminal: 't1' }),
+      },
+      env,
+    });
+    expect(replaced.started.map(entry => entry.seat)).toEqual(['worker-codex-custom-e721d8fa-medium']);
   } finally {
     rmSync(repo, { recursive: true, force: true });
     removeLaunchHomes([home]);

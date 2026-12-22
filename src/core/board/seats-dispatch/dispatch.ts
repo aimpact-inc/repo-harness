@@ -209,16 +209,17 @@ function unitTierFailure(members: readonly { readonly issue: BoardSubIssueReadV1
     : null;
 }
 
-function runningWorkersFromTerminals(
+/** Busy workers for each account: the live terminals, and the seats that this run started after it read the terminals. */
+export function runningWorkersByAccount(
   terminals: readonly DispatchTerminalV1[],
+  startedSeats: readonly WorkerSeatId[],
   seats: SeatsConfigV1,
   quota: SeatAccountQuotas,
 ): Partial<Record<QuotaAccount, number>> {
   const counts: Partial<Record<QuotaAccount, number>> = {};
-  for (const terminal of terminals) {
-    if (terminal.state !== 'live' || !isBusySeat(terminal)) continue;
-    const seatId = terminal.labels.seat;
-    if (seatId === undefined || !isWorkerSeat(seatId)) continue;
+  const busy = terminals.flatMap(terminal => (terminal.state === 'live' && isBusySeat(terminal) && terminal.labels.seat !== undefined ? [terminal.labels.seat] : []));
+  for (const seatId of [...busy, ...startedSeats]) {
+    if (!isWorkerSeat(seatId)) continue;
     const seat = effectiveSeatConfig(seatId, seats, quota);
     const account = seat === null ? null : seatAccount(seat);
     if (account !== null) counts[account] = (counts[account] ?? 0) + 1;
@@ -300,7 +301,7 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
   }
   let busy = counts.busy;
   let live = counts.live;
-  const runningWorkers = runningWorkersFromTerminals(input.terminals, seats, quota);
+  const runningWorkers = runningWorkersByAccount(input.terminals, [], seats, quota);
   const decisions: DispatchDecisionV1[] = [];
   const ready: (readonly number[])[] = [];
   for (const unit of selected) {

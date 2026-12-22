@@ -1,6 +1,6 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { DispatchError, dispatchPlanComment, dispatchSeatAllowed, missingDispatchCoordinator, nextDispatchUnit, planDispatch, type DispatchDecisionV1, type DispatchPlanV1, type DispatchSeatChoiceV1, type DispatchTerminalV1, type NextDispatchV1 } from '../../../core/board/seats-dispatch/dispatch';
+import { DispatchError, dispatchPlanComment, dispatchSeatAllowed, missingDispatchCoordinator, nextDispatchUnit, planDispatch, runningWorkersByAccount, type DispatchDecisionV1, type DispatchPlanV1, type DispatchSeatChoiceV1, type DispatchTerminalV1, type NextDispatchV1 } from '../../../core/board/seats-dispatch/dispatch';
 import {
   dispatchExecutionModeLine,
   dispatchInputRelativePath,
@@ -257,8 +257,8 @@ function units(plan: DispatchPlanV1): DispatchedV1[][] {
  * stops, because a retry could start a second worker.
  */
 export async function executeDispatch(plan: DispatchPlanV1, context: { readonly repositoryId: string; readonly parent: number; readonly repo_root: string; readonly dry_run: boolean; readonly model: (seat: WorkerSeatId) => string | null;
-  /** The next entry of the list of the decision, without the seats whose provider refused the start. */
-  readonly next?: (decision: DispatchedV1, refused: ReadonlyMap<SeatId, string>) => WorkerRouteV1;
+  /** The next entry of the list of the decision, without the seats whose provider refused the start. `startedSeats` has one entry for each unit that this run started. */
+  readonly next?: (decision: DispatchedV1, refused: ReadonlyMap<SeatId, string>, startedSeats: readonly WorkerSeatId[]) => WorkerRouteV1;
   readonly parent_comments?: BoardCommentPageV1 | null;
 }, ports: DispatchPorts): Promise<DispatchResultV1['started']> {
   const started: Array<DispatchResultV1['started'][number]> = [];
@@ -268,6 +268,7 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
   // Resolve the repository space before creating any worktree so a missing space leaves no unowned worktree (#3973, #4067).
   if (dispatchUnits.length > 0) withSpaceGuard(() => ports.resolveSpace(context.repo_root));
   const pendingByTab = new Map<string, Set<string>>();
+  const startedSeats: WorkerSeatId[] = [];
   for (const unit of dispatchUnits) {
     const lead = unit[0]!;
     const worktree = ports.startWorktree(lead.issue);
@@ -277,7 +278,7 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
     // A seat that the caller named has no replacement: the refusal goes back to the caller.
     const nextRoute = (reason: string): StartRoute | undefined => {
       if (lead.choice !== undefined || context.next === undefined) return undefined;
-      const next = context.next(lead, refused.set(route.id, reason));
+      const next = context.next(lead, refused.set(route.id, reason), startedSeats);
       return next.id === null ? undefined : next;
     };
     for (;;) {
@@ -390,6 +391,7 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
       }
       started.push(...unit.map((decision, index) => ({ issue: decision.issue, seat: route.id, route_line: route.line, worktree: worktree.path,
         claim_url: claims[index]!.url })));
+      startedSeats.push(route.id);
       break;
     }
     try {
@@ -429,8 +431,9 @@ async function prepareDispatch(input: DispatchRead & Pick<DispatchInput, 'bundle
       return page;
     },
     ...(input.bundle === null ? {} : { bundle: input.bundle }) });
-  const next = (decision: DispatchedV1, refused: ReadonlyMap<SeatId, string>): WorkerRouteV1 => selectSeatRoute(decision.route_class, seats, quota, {
+  const next = (decision: DispatchedV1, refused: ReadonlyMap<SeatId, string>, startedSeats: readonly WorkerSeatId[]): WorkerRouteV1 => selectSeatRoute(decision.route_class, seats, quota, {
     allow: dispatchSeatAllowed(decision.credentials), modelBlock: (id, seat) => refused.get(id) ?? modelBlock(id, seat),
+    runningWorkers: runningWorkersByAccount(terminals, startedSeats, seats, quota),
   });
   return { plan, configuration, probes, quota, next, fullThreads };
 }

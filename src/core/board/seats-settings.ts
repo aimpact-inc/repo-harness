@@ -244,10 +244,14 @@ export function allowedSeatFleetRoles(id: SeatId): readonly SeatScaffoldSubAgent
 
 export const WORKER_TOOLS: readonly SeatTool[] = Object.freeze(['edit', 'gh', 'net', 'read', 'shell'] as const);
 
-/** A worker seat on this route with the tools and sub-agents that every worker gets at setup. */
+/**
+ * A worker seat on this route with the tools and sub-agents that a worker gets at setup. A Google AI Ultra seat gets no
+ * sub-agent: that needs an inherited Z.ai key, and without the key the seat could not start.
+ */
 export function newWorkerSeat(route: Pick<SeatConfigV1, 'runtime' | 'model' | 'effort'>): SeatConfigV1 {
+  const alone = route.runtime === 'agy' || route.model?.startsWith(PI_GOOGLE_AI_ULTRA_PREFIX) === true;
   return Object.freeze({ runtime: route.runtime, model: route.model, advisor_model: null, effort: route.effort,
-    tools: route.runtime === 'agy' ? AGY_WORKER_SEAT_TOOLS : WORKER_TOOLS, fleet: route.runtime === 'agy' ? EMPTY_FLEET : WORKER_FLEET });
+    tools: route.runtime === 'agy' ? AGY_WORKER_SEAT_TOOLS : WORKER_TOOLS, fleet: alone ? EMPTY_FLEET : WORKER_FLEET });
 }
 
 export const REVIEW_TOOLS: readonly SeatTool[] = Object.freeze(['net', 'read', 'shell'] as const);

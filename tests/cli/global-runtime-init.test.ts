@@ -323,7 +323,9 @@ test('update renames retired seats, remaps routing, strips disallowed fleet role
     expect(parsed.agents).toEqual(agents);
     for (const retired of ['planner', 'worker-important', 'worker-important-fast', 'gatekeeper-deep', 'worker', 'worker-light']) expect(retired in parsed.seats).toBe(false);
     expect(parsed.seats.council).toEqual({ runtime: 'claude', model: 'fable', advisor_model: null, effort: 'high', tools: ['net', 'read', 'shell'], fleet: ['explorer'] });
-    expect(parsed.seats.workers).toEqual(workerSeats(ASTRA_MEDIUM, ASTRA_XHIGH, OPUS_HIGH, PI_NEON_HIGH, PI_GLM_FLASH));
+    // A stored seat keeps its allowed sub-agent, also the Google AI Ultra seat, which gets none when it is new.
+    expect(parsed.seats.workers).toEqual({ ...workerSeats(ASTRA_MEDIUM, ASTRA_XHIGH, OPUS_HIGH, PI_GLM_FLASH),
+      'worker-pi-neon-high': { ...newWorkerSeat(PI_NEON_HIGH), fleet: ['explorer'] } });
     expect(parsed.seats.routing).toEqual({ ...DEFAULT_SEATS_CONFIG.routing,
       deep: routeList('worker-opus-high', 'worker-pi-neon-high', 'worker-astra-xhigh', 'worker-astra-medium', 'worker-glm-flash-high'),
       normal: routeList('worker-opus-high', 'worker-pi-neon-high', 'worker-astra-medium', 'worker-glm-flash-high'),
@@ -433,7 +435,7 @@ test('update strips retired fleet roles once and leaves the saved seats ready fo
     const piId = workerSeatId(PI_NEON_HIGH);
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ agents, custom: 'keep me', seats: { ...ROLE_SEATS,
       orchestrator: { ...ROLE_SEATS.orchestrator, fleet: [] },
-      workers: workerSeats(PI_NEON_HIGH, codex, claude, solPi),
+      workers: { ...workerSeats(codex, claude, solPi), [piId]: { ...newWorkerSeat(PI_NEON_HIGH), fleet: ['explorer'] } },
       routing: { ...ROUTING_LIMITS, claude_saving_below_remaining: 35, deep: routeList(claudeId), normal: routeList(codexId, piId),
         fast: routeList(solId, codexId), frontend: routeList(piId, claudeId) },
     } });
