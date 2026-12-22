@@ -10,7 +10,7 @@ The owner prepares:
 
 - A private ("Only on this account") GitHub App with an active placeholder webhook URL, read permissions (`Issues`, `Pull requests`, `Checks`, `Actions`, `Metadata`), and events (`Issues`, `Issue comment`, `Pull request`, `Pull request review`, `Pull request review comment`, `Check run`, `Workflow run`).
 - The App private key outside every repository (never copied).
-- `wrangler login` for the Cloudflare account, plus the Bot routine webhook URL and key (`docs/reference-configs/herdr-notify.md`).
+- `wrangler login` for the Cloudflare account, plus the Bot routine webhook URL and key (`rh docs show herdr-notify`).
 - A dedicated GitHub login for the orchestrator: the Worker drops deliveries from that login (case-insensitive) so the orchestrator does not wake itself.
 
 ## Install

@@ -33,7 +33,7 @@ An internal PR uses the normal merge flow and does not use this reference.
 ## Protocol
 
 1. Hazard scan first. Read the full diff before you install or run PR code.
-   Stop when the diff hits the [change hazard list](docs/reference-configs/agentic-development-flow.md#change-hazards).
+   Stop when the diff hits the change hazard list (`rh docs show agentic-development-flow`, Change hazards).
 
    On a stop, report each triggering `file:line`. Do not run the PR on a
    machine with real credentials. Escalate to the repository owner.

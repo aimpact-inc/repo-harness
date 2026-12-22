@@ -31,6 +31,6 @@ Load only the reference for the assigned mode.
 - Never write user-level (`HOME`) state from a repo-scoped mode; user-level setup is the separate `rh update` command.
 - Preserve user-authored repo files unless the workflow contract owns the generated surface; remove only `ownership=known_generated` files.
 - Does not create an application stack from any mode except `scaffold`.
-- Does not expose internal helper scripts (`create-project-dirs`, direct shell init adapters, `hooks-init`, `docs-init`) as public commands.
+- Does not expose internal helper scripts (direct shell init adapters, `hooks-init`, `docs-init`) as public commands.
 - Does not infer capability prefixes from broad directory globs; always use explicit prefixes.
 - Return a request spanning multiple modes to the Bot for scope and order.

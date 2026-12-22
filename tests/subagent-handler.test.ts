@@ -423,7 +423,7 @@ describe('typed subagent hook handlers', () => {
     const repoRoot = tempRepo();
     try {
       mkdirSync(join(repoRoot, '.ai/harness'), { recursive: true });
-      writeFileSync(join(repoRoot, '.ai/harness/workflow-contract.json'), '{}\n');
+      writeFileSync(join(repoRoot, '.ai/harness/policy.json'), '{}\n');
       const result = runHook({
         event: 'SubagentStart',
         routeId: 'context',

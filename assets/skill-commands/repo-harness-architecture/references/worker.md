@@ -188,9 +188,7 @@ Then the repository has no complete ArchContext model, and `apply.enabled` is
 5. Run `rh arch validate --format json` and
    `rh arch flows check --json`.
 6. Set `context.capability_source` to `archcontext` in `.ai/harness/policy.json`.
-   Delete `.ai/context/capabilities.json`. In `.ai/context/context-map.json`,
-   replace `.ai/context/capabilities.json` in `root_context_files` with
-   `.archcontext/model/nodes`. Update the root `CLAUDE.md` and `AGENTS.md` lines
+   Delete `.ai/context/capabilities.json`. Update the root `CLAUDE.md` and `AGENTS.md` lines
    that name the registry file. Keep one authority. Do not keep the registry as
    a second source.
 7. Run `rh capability resolve validate --repo . --format text`.

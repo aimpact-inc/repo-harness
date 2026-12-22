@@ -214,7 +214,7 @@ sequenceDiagram
 ## 2026-10-05 Workflow Contract Marker
 
 `assets/workflow-contract.v1.json` is the package contract body.
-`.ai/harness/workflow-contract.json` is the opt-in marker.
+`.ai/harness/policy.json` opts a repository in.
 It holds only `kind: repo-harness.workflow-contract-marker` and `protocol: 1`.
 Hooks continue to check file existence.
 Adoption replaces old content with the marker and keeps a transaction backup.
@@ -246,7 +246,7 @@ regressions verify these separate boundaries.
 
 | # | 不变量 | 执行者 |
 | --- | --- | --- |
-| I1 | `assets/workflow-contract.v1.json` 是唯一契约主体；`.ai/harness/workflow-contract.json` 只是 opt-in marker（`kind` 与 `protocol` 两个字段） | `tests/workflow-contract.test.ts` “self-hosted opt-in marker matches the renderer and the protocol” |
+| I1 | `assets/workflow-contract.v1.json` 是唯一契约主体；`.ai/harness/policy.json` 是仓库 opt-in 的唯一文件 | `tests/cli/adoption-plan.test.ts` “rh init writes only the policy, registry, root context, scripts and ignore block” |
 | I2 | `helpers.scripts` 与 `helpers.descriptions` 一一对应，描述非空 | `src/effects/runtime/helper-runner.ts:246-268` + `tests/workflow-contract.test.ts` |
 | I3 | `helpers.scripts` 是“有哪些 helper”的唯一 id 列表；descriptions 只挂显示数据 | 契约结构 + 上述双向校验 |
 | I4 | `context.capability_source` 选择唯一 capability 权威。本仓库是 `archcontext`，读 `.archcontext/model/nodes/*.yaml`；不双读，不回退 | `.ai/harness/policy.json:12`；`src/core/capabilities/registry.ts:514` |
@@ -274,7 +274,7 @@ regressions verify these separate boundaries.
 
 | 组件 | 文件 / 行 | 职责 | 主要出向关系 |
 | --- | ---: | --- | --- |
-| `component.contract-assets.primary`（Workflow Contract And Policy） | 12 / 4,410 | 契约主体、opt-in marker、harness policy、context map、契约加载器与 context 门禁 | capability-registry（`check-context-map.ts` 读注册表） |
+| `component.contract-assets.primary`（Workflow Contract And Policy） | 12 / 4,410 | 契约主体、契约加载器与 context 文件检查 | capability-registry |
 | `component.contract-assets.capability-registry` | 148 / 6,981 | `.archcontext/**` 模型文件、纯注册表、resolver 与 config CLI、capability context 命令 | 无组件外调用；workflow-state 的 resolver 调用它 |
 | `component.contract-assets.template-projection`（可扩展） | 180 / 35,687 | standalone resolver 与 reference config 投影、`rh init` | primary、planning-helpers、workflow-state、execution-primitives、adoption、hook-adapters、global-runtime-reconciliation |
 | `component.contract-assets.contract-worktree-lifecycle` | 8 / 6,505 | worktree 生命周期、publication、merge gate、contract brief runner、归档 | workflow-state（worktree 拓扑锁）、execution-primitives（Git binary） |
@@ -302,7 +302,6 @@ template-projection 标记为可扩展。`assets/templates/helpers/` 现在只�
 | 2026-07-16 Closeout Runner Guardrails | `verify-contract`/`verify-sprint` 720 秒 | 3,660 秒（`VERIFIER_HELPER_TIMEOUT_MS = 3_660_000`） | `src/effects/runtime/helper-runner.ts:21` |
 | 2026-07-16 Closeout Runner Guardrails | 900 秒档只含 `contract-worktree`/`ship-worktrees` | 还包含 `merge-gate`；`PROTECTED_HELPERS` 另含 `acceptance-receipt` | `helper-runner.ts:20`、`:22` |
 | 2026-07-14 Helper Descriptions | 46 → 48 条描述 | 51 条（scripts 与 descriptions 均为 51） | `assets/workflow-contract.v1.json` 的 `helpers` |
-| 旧 §3.2 I1 | asset 契约与自宿主 runtime 副本 byte-identical | 自宿主文件是 opt-in marker（2026-10-05） | `.ai/harness/workflow-contract.json` |
 | 旧 §3.2 I4 | [archived capabilities.json](https://github.com/Ancienttwo/repo-harness/blob/1eaf63019aadd2129376987957170d8310b35c3f/.ai/context/capabilities.json) 是唯一 runtime 权威 | 该文件不存在；权威是 `.archcontext/model/nodes` | `.ai/harness/policy.json:12` |
 | 旧 §3.2 I8 | 51/52 helper 一致，唯一例外带 `@generated-from` 头 | 52/55 一致，3 个声明的例外 | `scripts/sync-helper-sources.ts` |
 | 旧 §3.4 | capability 11 个，policy 29 个顶层域，templates 27k 行 | 29 个节点，32 个顶层域，21,876 行 | 本节 §3.4 |
@@ -312,7 +311,7 @@ template-projection 标记为可扩展。`assets/templates/helpers/` 现在只�
 另有两处已由后续 slice 取代，历史段落本身未改写：
 
 - 旧文档头部与 P1 曾把已退役的 merge-gate Skill 目录列为 matched prefix。该目录在 HEAD 不存在（Skill 来源由 `assets/skill-commands/manifest.json` 控制）。这与 2026-07-21 段落一致。
-- 旧 P2 只描述 shell 路线（`pi_install_workflow_contract` → `pi_write_harness_policy` → …）。这些函数仍在 `scripts/lib/project-init-lib.sh`，调用者是 `scripts/create-project-dirs.sh` 与 `scripts/init-project.sh`，两者都归 inspection-migration。`rh init` 的实际路径是 TS 事务模型。
+- 旧 P2 只描述 shell 路线（`pi_install_workflow_contract` → `pi_write_harness_policy` → …），这些函数已删除；`scripts/init-project.sh` 只创建技术栈项目，归 inspection-migration。`rh init` 的实际路径是 TS 事务模型。
 
 ---
 
@@ -450,9 +449,7 @@ template-projection 标记为可扩展。`assets/templates/helpers/` 现在只�
   `architecture.freshness_gate`, `gate_min_severity`, pending block markers, and
   `queue_script` so slice 2 can promote the gate from advisory to strict without
   changing the queue data model.
-- The contract invariant remains byte parity between
-  `assets/workflow-contract.v1.json` and `.ai/harness/workflow-contract.json`;
-  helper installation stays flat under `scripts/`.
+- Helper installation stays flat under `scripts/`.
 
 ### 2026-07-06 Delegation Policy Auto Mode Closeout
 
@@ -566,7 +563,7 @@ template-projection 标记为可扩展。`assets/templates/helpers/` 现在只�
 
 - The `helpers.descriptions` key in `assets/workflow-contract.v1.json` is the sole authority for the one-line description of every bundled helper (helper id, filename minus extension, mapped to description text). `helpers.scripts` keeps sole authority over which helpers exist; descriptions attach display data to those ids without introducing a second id list.
 - The contract parser fails closed in `src/effects/runtime/helper-runner.ts` (`readContractHelperDescriptions`): a missing `descriptions` object, a scripts entry without a description, an empty or non-string value, or a description key with no matching script is a contract error, so the description map cannot drift from the script list.
-- `rh run --help` now renders the full helper enumeration lazily through `listHelpers()` (`src/cli/commands/run.ts`), closing the discovery gap where the 46-helper surface was previously printed only on an unknown-helper failure. `.ai/harness/workflow-contract.json` remains the byte-identical installed mirror of the assets contract; no module boundary, dependency direction, or verification command changed.
+- `rh run --help` now renders the full helper enumeration lazily through `listHelpers()` (`src/cli/commands/run.ts`), closing the discovery gap where the 46-helper surface was previously printed only on an unknown-helper failure. No module boundary, dependency direction, or verification command changed.
 - Regression coverage: `tests/workflow-contract.test.ts` (descriptions cover `helpers.scripts` 1:1 with non-empty text) and `tests/cli/run.test.ts` (fail-closed validation plus `run --help` enumeration output).
 - The invariant was exercised live at ship time: rebasing onto origin/main added two upstream helpers (`run-bounded-verifier-command.ts`, `validate-harness-profile-benchmark.ts`) and the fail-closed check blocked shipping until their descriptions landed, bringing the map to 48 entries.
 

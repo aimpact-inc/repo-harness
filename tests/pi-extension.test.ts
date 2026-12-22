@@ -61,7 +61,7 @@ const GIT_PROBE_SCRIPTS = {
 } as const;
 
 async function fixture(options: {
-  optIn?: boolean;
+  optIn?: boolean | 'former-marker';
   gitRepo?: boolean;
   probe?: () => Promise<PiCapability>;
   bridge?: (env: NodeJS.ProcessEnv) => ObservedBridge;
@@ -89,8 +89,7 @@ async function fixture(options: {
   writeFileSync(join(root, '.gitignore'), '.ai/harness/state/\n.ai/harness/runs/\n.ai/harness/handoff/\n');
   if (options.optIn !== false) {
     mkdirSync(join(root, '.ai/harness'), { recursive: true });
-    writeFileSync(join(root, '.ai/harness/workflow-contract.json'), '{}\n');
-    writeFileSync(join(root, '.ai/harness/policy.json'), '{}\n');
+    writeFileSync(join(root, '.ai/harness', options.optIn === 'former-marker' ? 'workflow-contract.json' : 'policy.json'), '{}\n');
   }
   if (options.gitRepo !== false) commitAll(root, 'SDK fixture');
   const bin = join(home, 'bin');
@@ -451,6 +450,16 @@ describe('Pi real SDK with scripted provider fixture', () => {
       expect(probes).toBe(0);
       expect(f.bridges.flatMap(bridge => bridge.requests)).toHaveLength(0);
       expect(customMessages(f.session)).toHaveLength(0);
+    } finally { await f.close(); }
+  });
+
+  test('a repository with only the former marker refuses mutations and names rh init', async () => {
+    const f = await fixture({ optIn: 'former-marker' });
+    try {
+      const refused = await f.tool('write', { path: 'normal.txt', content: 'unguarded write' });
+      expect(refused.isError).toBe(true);
+      expect(JSON.stringify(refused)).toContain('rh init --repo');
+      expect(readFileSync(join(f.root, 'normal.txt'), 'utf8')).toBe('original\n');
     } finally { await f.close(); }
   });
 
@@ -961,7 +970,7 @@ describe('Pi mailbox wake', () => {
     const ctx = context('pi-session-1', repo);
     try {
       mkdirSync(join(repo, '.ai/harness'), { recursive: true });
-      writeFileSync(join(repo, '.ai/harness/workflow-contract.json'), '{}\n');
+      writeFileSync(join(repo, '.ai/harness/policy.json'), '{}\n');
       expect(spawnSync('git', ['init', '-q'], { cwd: repo }).status).toBe(0);
       registerPiHooks(pi, {
         probe: async () => ({ state: 'ready' as const, resolveToCwd: (filePath: string) => filePath }),
@@ -1009,7 +1018,7 @@ describe('Pi mailbox wake', () => {
         return (wakeId: string) => releaseClaim!({ wake_id: wakeId, message_id: 'm3', text: '[rh-wake]', mode: 'native', reason: null });
       };
       const releaseReplaced = await holdNextClaim();
-      rmSync(join(repo, '.ai/harness/workflow-contract.json'));
+      rmSync(join(repo, '.ai/harness/policy.json'));
       process.env[SEAT_MAILBOX_KEY_ENV] = 'test-pi-mailbox-key-2';
       const nextCtx = context('pi-session-2', repo);
       const optedInHookCalls = hookCalls.length;
@@ -1139,7 +1148,6 @@ describe('Pi extension with the real Pi CLI', () => {
     writeFileSync(join(repo, '.gitignore'), '.ai/harness/runs/\n.ai/harness/state/\n.ai/harness/handoff/\n.ai/harness/journal/\n.ai/harness/checks/\n.ai/harness/failures/\n.ai/harness/events.jsonl\n');
     if (optIn) {
       mkdirSync(join(repo, '.ai/harness'), { recursive: true });
-      writeFileSync(join(repo, '.ai/harness/workflow-contract.json'), '{}\n');
       writeFileSync(join(repo, '.ai/harness/policy.json'), '{}\n');
     }
     commitAll(repo, 'seed');
@@ -1239,7 +1247,7 @@ describe('Pi extension with the real Pi CLI', () => {
       f.env[SEAT_MAILBOX_KEY_ENV] = 'fake-pi-seat-key';
       mkdirSync(foreign);
       initGitRepo(foreign);
-      expect(existsSync(join(foreign, '.ai/harness/workflow-contract.json'))).toBe(false);
+      expect(existsSync(join(foreign, '.ai/harness/policy.json'))).toBe(false);
       f.env.GIT_DIR = join(foreign, '.git');
       f.env.GIT_WORK_TREE = foreign;
       print(f, [[

@@ -773,7 +773,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     const init = spawnSync('/usr/bin/env', ['-i', ...env, git, 'init', '-q', cwd], { cwd: root, env: {}, encoding: 'utf8' });
     expect(init.status, init.stderr).toBe(0);
     mkdirSync(join(cwd, '.ai/harness'), { recursive: true });
-    writeFileSync(join(cwd, '.ai/harness/workflow-contract.json'), '{}\n');
+    writeFileSync(join(cwd, '.ai/harness/policy.json'), '{}\n');
     const transcriptPath = join(logs, 'transcript_full.jsonl');
     const marker = 'FAKE-SECRET-3251';
     const planner = (input_tokens: number) => JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens, cache_read_tokens: 370_000, content: marker });
@@ -857,7 +857,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     const init = spawnSync('/usr/bin/env', ['-i', ...env, gitBin, 'init', '-q', cwd], { cwd: root, env: {}, encoding: 'utf8' });
     expect(init.status, init.stderr).toBe(0);
     mkdirSync(join(cwd, '.ai/harness'), { recursive: true });
-    writeFileSync(join(cwd, '.ai/harness/workflow-contract.json'), '{}\n');
+    writeFileSync(join(cwd, '.ai/harness/policy.json'), '{}\n');
     const transcriptPath = join(logs, 'transcript_full.jsonl');
     const mib = 1024 * 1024;
     writeSparseTranscript(transcriptPath, `${JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 1000 })}\n`, 3 * mib);
@@ -935,7 +935,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     const init = spawnSync('/usr/bin/env', ['-i', ...env, gitBin, 'init', '-q', cwd], { cwd: root, env: {}, encoding: 'utf8' });
     expect(init.status, init.stderr).toBe(0);
     mkdirSync(join(cwd, '.ai/harness'), { recursive: true });
-    writeFileSync(join(cwd, '.ai/harness/workflow-contract.json'), '{}\n');
+    writeFileSync(join(cwd, '.ai/harness/policy.json'), '{}\n');
     const transcriptPath = join(logs, 'transcript_full.jsonl');
     const mib = 1024 * 1024;
     writeSparseTranscript(transcriptPath, `${JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 1000 })}\n`, 18 * mib);
@@ -1024,7 +1024,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     const init = spawnSync('/usr/bin/env', ['-i', ...seatEnv, gitBin, 'init', '-q', cwd], { cwd: root, env: {}, encoding: 'utf8' });
     expect(init.status, init.stderr).toBe(0);
     mkdirSync(join(cwd, '.ai/harness'), { recursive: true });
-    writeFileSync(join(cwd, '.ai/harness/workflow-contract.json'), '{}\n');
+    writeFileSync(join(cwd, '.ai/harness/policy.json'), '{}\n');
     appendGenesisRecord(cwd, LEDGER_EPOCH_START_SHA, { worktreeId: 'agy-stop-guard' });
     const checkpointMarker = resolveCheckpointMarkerPath(cwd);
     expect(existsSync(checkpointMarker)).toBe(false);

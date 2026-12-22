@@ -27,7 +27,6 @@ function initRepo(cwd: string): void {
   git(cwd, ['config', 'user.email', 'profile@example.com']);
   git(cwd, ['config', 'user.name', 'Profile Test']);
   mkdirSync(join(cwd, '.ai/harness'), { recursive: true });
-  writeFileSync(join(cwd, '.ai/harness/workflow-contract.json'), '{}\n');
   writeFileSync(join(cwd, '.ai/harness/policy.json'), JSON.stringify({
     worktree_strategy: { review_base: 'main', base_branch: 'main' },
     // Single known-status authority the plan-status fail-closed default

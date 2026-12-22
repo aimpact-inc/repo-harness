@@ -137,8 +137,7 @@ export function canonicalRepoPath(path: string): string {
 }
 
 export function isRepoHarnessAdoptedPath(repoRoot: string): boolean {
-  return existsSync(join(repoRoot, ".ai", "harness", "policy.json")) ||
-    existsSync(join(repoRoot, ".ai", "harness", "workflow-contract.json"));
+  return existsSync(join(repoRoot, ".ai", "harness", "policy.json"));
 }
 
 export type RepoHarnessCheckoutRejectionReason = "not_primary_checkout" | "git_probe_failed";

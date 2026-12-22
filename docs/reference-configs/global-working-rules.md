@@ -5,8 +5,8 @@ Source for the managed block in user-level `~/.codex/AGENTS.md`, `~/.claude/CLAU
 ```md
 # Global Working Rules
 
-Multi-seat work follows `docs/reference-configs/herdr-notify.md#herdr-dispatch`
-and `docs/reference-configs/agentic-development-flow.md`.
+Multi-seat work follows `rh docs show herdr-notify` (Herdr Dispatch)
+and `rh docs show agentic-development-flow`.
 
 Rule 0: You may spend as much time as needed thinking. Use tools only when required; omit optional progress commentary. For tasks requiring no tools, reason first, then answer.
 

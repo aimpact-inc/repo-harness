@@ -22,7 +22,7 @@ Inspects repository state and executes explicit initialization or migration plan
 
 ## Refresh Hints
 
-- `bun run test:files tests/migration-script.test.ts tests/create-project-dirs.runtime.test.ts tests/workflow-contract.test.ts`
+- `bun run test:files tests/migration-script.test.ts tests/init-project.settings.runtime.test.ts tests/workflow-contract.test.ts`
 - `bun src/cli/index.ts init --repo . --dry-run`
 <!-- END CAPABILITY CONTEXT -->
 

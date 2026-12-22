@@ -235,7 +235,7 @@ describe("init command", () => {
         try {
           const result = runSelectedInit(options);
           expect(result.exitCode).not.toBe(0);
-          expect(existsSync(join(repo, ".ai/harness/workflow-contract.json"))).toBe(false);
+          expect(existsSync(join(repo, ".ai/harness/policy.json"))).toBe(false);
           expect(readFileSync(configPath, "utf8")).toBe(original);
         } finally {
           rollbackInstallHostTransaction(transaction);
@@ -321,7 +321,7 @@ describe("init command", () => {
       expect(result.exitCode).toBe(0);
       expect(realpathSync(result.repoRoot)).toBe(realpathSync(repo));
       expect(result.steps.map((step) => step.step)).toContain("apply repo harness");
-      expect(existsSync(join(repo, ".ai", "harness", "workflow-contract.json"))).toBe(true);
+      expect(existsSync(join(repo, ".ai", "harness", "policy.json"))).toBe(true);
     } finally {
       process.chdir(previousCwd);
       rmSync(tmp, { recursive: true, force: true });
@@ -449,7 +449,7 @@ describe("init command", () => {
 
       expect(result.exitCode).toBe(0);
       expect(existsSync(home)).toBe(false);
-      expect(existsSync(join(repo, ".ai", "harness", "workflow-contract.json"))).toBe(false);
+      expect(existsSync(join(repo, ".ai", "harness", "policy.json"))).toBe(false);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -535,7 +535,7 @@ describe("init command", () => {
       expect(result.protocol).toBe(1);
       expect(result.command).toBe("init");
       expect(result.apply).toBe(false);
-      expect(result.summary.byKind.mkdir).toBeGreaterThan(0);
+      expect(result.summary.byKind.writeFile).toBeGreaterThan(0);
       expect(result.steps).toBeUndefined();
     } finally {
       rmSync(tmp, { recursive: true, force: true });
@@ -722,7 +722,7 @@ describe("init without the retired coordination cutover", () => {
 
       expect(result.exitCode).toBe(0);
       expect(result.steps.find((step) => step.step === "cutover quiescence")).toBeUndefined();
-      expect(existsSync(join(repo, ".ai", "harness", "workflow-contract.json"))).toBe(true);
+      expect(existsSync(join(repo, ".ai", "harness", "policy.json"))).toBe(true);
       expect(existsSync(join(repo, ".git", "repo-harness", "coordination", "v1", "protocol.json"))).toBe(false);
     } finally {
       rmSync(tmp, { recursive: true, force: true });

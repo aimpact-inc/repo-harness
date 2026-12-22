@@ -47,7 +47,6 @@ function initRepo(cwd: string, options: { withStatusesArray?: boolean; withLifec
   mkdirSync(join(cwd, '.ai/harness'), { recursive: true });
   mkdirSync(join(cwd, 'docs'), { recursive: true });
   mkdirSync(join(cwd, 'plans'), { recursive: true });
-  writeFileSync(join(cwd, '.ai/harness/workflow-contract.json'), '{}\n');
   writeFileSync(
     join(cwd, '.ai/harness/policy.json'),
     JSON.stringify(

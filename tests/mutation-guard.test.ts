@@ -32,7 +32,7 @@ function initRepo(cwd: string): void {
   git(cwd, ['config', 'user.email', 'mutation-guard@example.com']);
   git(cwd, ['config', 'user.name', 'Mutation Guard Test']);
   mkdirSync(join(cwd, '.ai/harness'), { recursive: true });
-  writeFileSync(join(cwd, '.ai/harness/workflow-contract.json'), '{}\n');
+  writeFileSync(join(cwd, '.ai/harness/policy.json'), '{}\n');
   writeFileSync(join(cwd, 'README.md'), '# fixture\n');
   git(cwd, ['add', '.']);
   git(cwd, ['commit', '-m', 'seed']);
@@ -907,7 +907,7 @@ describe('safety hook: edit route', () => {
         setup: (cwd, outside) => {
           const dir = join(outside, 'harness-dir');
           mkdirSync(join(dir, 'failures'), { recursive: true });
-          writeFileSync(join(dir, 'workflow-contract.json'), '{}\n');
+          writeFileSync(join(dir, 'policy.json'), '{}\n');
           const sentinelPath = join(dir, 'failures/latest.jsonl');
           writeFileSync(sentinelPath, sentinel);
           rmSync(join(cwd, '.ai/harness'), { recursive: true, force: true });

@@ -41,7 +41,7 @@ Each datum has one authority. Every other representation is a projection.
 
 | Datum | Authority (store) | Owner capability | Projections and readers |
 | --- | --- | --- | --- |
-| Workflow contract | `assets/workflow-contract.v1.json`; the repo opt-in marker `.ai/harness/workflow-contract.json` | contract-assets | Templates, helper copies and reference configs are byte projections. |
+| Workflow contract | `assets/workflow-contract.v1.json`; `.ai/harness/policy.json` opts a repository in | contract-assets | Templates, helper copies and reference configs are byte projections. |
 | Architecture model | `.archcontext/model/{nodes,relations,flows}/`, written through archctx ChangeSets | contract-assets (files); global-runtime-reconciliation runs the projection | Generated regions in `docs/architecture/**`. `rh arch module` and the operator read the committed HEAD snapshot (`src/effects/architecture/model-reader.ts`). |
 | Capability ownership | Policy-selected source: archcontext model or registry | contract-assets | Archcontext mode uses package-local `archctx resolve`; registry mode uses local longest-prefix matching. Components and parent chains participate in archcontext ownership. |
 | Product intent | `docs/prds/` and the parent issue | repo-harness-product drafts; repo-harness-issue-flow splits work | The child issue body carries requirement, scope, boundaries, dependencies and acceptance. |

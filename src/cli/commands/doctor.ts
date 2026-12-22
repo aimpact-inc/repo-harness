@@ -489,7 +489,7 @@ function checkTypedHookRoutes({ repoRoot, optIn }: StatusReport['repo']): Doctor
       id,
       describe,
       status: 'na',
-      detail: 'repo is not opted in (.ai/harness/workflow-contract.json missing)',
+      detail: 'repo is not opted in (.ai/harness/policy.json missing)',
     };
   }
 
@@ -627,7 +627,7 @@ function checkCapabilityRegistry({ repoRoot, optIn }: StatusReport['repo']): Doc
   const describe = 'This repo-harness runtime loads the repository capability model';
   if (!repoRoot) return { id, describe, status: 'na', detail: 'not in a git repository' };
   if (!optIn) {
-    return { id, describe, status: 'na', detail: 'repo is not opted in (.ai/harness/workflow-contract.json missing)' };
+    return { id, describe, status: 'na', detail: 'repo is not opted in (.ai/harness/policy.json missing)' };
   }
   // A declared newer minimum explains a parse error before the parser reports it.
   const gate = inspectWorkflowMarker(repoRoot);

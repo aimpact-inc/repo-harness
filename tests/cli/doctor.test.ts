@@ -121,7 +121,7 @@ function withTempRepo(
     fs.mkdirSync(path.join(repoRoot, '.ai/hooks'), { recursive: true });
     fs.mkdirSync(path.join(repoRoot, '.ai/harness'), { recursive: true });
     if (opts.optIn) {
-      fs.writeFileSync(path.join(repoRoot, '.ai/harness/workflow-contract.json'), '{}\n');
+      fs.writeFileSync(path.join(repoRoot, '.ai/harness/policy.json'), '{}\n');
     }
     for (const script of opts.scripts ?? []) {
       writeExecutable(repoRoot, path.join(repoRoot, '.ai/hooks', script), '#!/bin/bash\nexit 0\n');
@@ -1126,7 +1126,7 @@ describe('doctor command (Phase 1C)', () => {
       expect(invalid.detail).toContain('Next: run rh capability resolve validate');
 
       // A declared newer minimum names the upgrade, not the parse error.
-      fs.writeFileSync(path.join(repoRoot, '.ai/harness/workflow-contract.json'), `${JSON.stringify({ minimum_harness_version: '999.0.0' })}\n`);
+      fs.writeFileSync(path.join(repoRoot, '.ai/harness/policy.json'), `${JSON.stringify({ minimum_harness_version: '999.0.0' })}\n`);
       const upgrade = registryCheck();
       expect(upgrade.status).toBe('fail');
       expect(upgrade.detail).toContain('This repository needs repo-harness >= 999.0.0;');

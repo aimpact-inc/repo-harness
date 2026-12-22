@@ -18,7 +18,8 @@ import type { EffectiveState } from '../../core/state/types';
 import type { HookHandlerResult, HookPermission } from './handler-contract';
 import { HookPayloadError, hookIdentity, payloadString, type HookIdentity, type HookPayload } from './hook-input';
 import type { HookOutcome } from './hook-protocol';
-import { WORKFLOW_CONTRACT_MARKER_PATH, WORKFLOW_MARKER_GATE_EVENTS } from '../../core/adoption/minimum-harness-version';
+import { FORMER_OPT_IN_MARKER_PATH, WORKFLOW_MARKER_GATE_EVENTS, formerMarkerRefusal } from '../../core/adoption/minimum-harness-version';
+import { POLICY_PATH } from '../../core/workflow/policy-schema';
 import { inspectWorkflowMarker } from '../../effects/adoption/workflow-marker';
 import { gitExecFileSync } from '../../effects/git/runner';
 
@@ -69,10 +70,10 @@ export function resolveHookRepoRoot(cwd: string, env: NodeJS.ProcessEnv): string
 
 /**
  * The repository opt-in decision. The managed host command repeats this test
- * in sh so that a repository without the marker never starts the hook bin.
+ * in sh so that a repository without the policy file never starts the hook bin.
  */
 export function isOptIn(repoRoot: string): boolean {
-  return fs.existsSync(path.join(repoRoot, WORKFLOW_CONTRACT_MARKER_PATH));
+  return fs.existsSync(path.join(repoRoot, POLICY_PATH));
 }
 
 const EFFECTIVE_STATE_RESOLUTION_MAX_ATTEMPTS = 3;
@@ -157,6 +158,12 @@ export function runHook(opts: RunHookOptions): RunHookResult {
     });
     return { exitCode, reason, ...(repoRoot ? { repoRoot } : {}) };
   };
+  const refuseFormerMarker = (root: string): RunHookResult => {
+    const message = formerMarkerRefusal(root);
+    // Only an admission route denies. Exit 2 on a session or turn event would trap the user.
+    return early(route?.failClosed ? 2 : 1, 'former-marker', root, `${HOOK_COMMAND_NAME}: ${message}\n`,
+      route?.failClosed ? { decision: 'deny', reason: message } : undefined);
+  };
 
   let repoRoot: string;
   let payload: HookPayload | undefined;
@@ -169,6 +176,7 @@ export function runHook(opts: RunHookOptions): RunHookResult {
     }
     try {
       const repository = resolveAntigravityRepository(payload);
+      if (repository.status === 'former-marker') return refuseFormerMarker(repository.repoRoot);
       if (repository.status !== 'opted-in') return early(0, repository.status, repository.repoRoot);
       repoRoot = repository.repoRoot;
       payload = { ...payload, cwd: repository.cwd };
@@ -178,7 +186,9 @@ export function runHook(opts: RunHookOptions): RunHookResult {
   } else {
     const resolved = resolveHookRepoRoot(opts.cwd ?? process.cwd(), env);
     if (!resolved) return early(0, 'not-in-git-repo', null);
-    if (!isOptIn(resolved)) return early(0, 'non-opt-in', resolved);
+    if (!isOptIn(resolved)) {
+      return fs.existsSync(path.join(resolved, FORMER_OPT_IN_MARKER_PATH)) ? refuseFormerMarker(resolved) : early(0, 'non-opt-in', resolved);
+    }
     repoRoot = resolved;
   }
   const repair = `Run rh install --target ${host} --location global.`;

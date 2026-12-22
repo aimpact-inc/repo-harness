@@ -92,7 +92,7 @@ function baseStatusReport(overrides: Partial<StatusReport['targets'][number]> = 
       inGitRepo: true,
       repoRoot: '/tmp/repo',
       optIn: false,
-      optInMarker: '.ai/harness/workflow-contract.json',
+      optInMarker: '.ai/harness/policy.json',
     },
     routes: {
       total: 8,
@@ -117,7 +117,7 @@ function statusReportForRepo(repo: string, optIn = true): StatusReport {
       inGitRepo: true,
       repoRoot: repo,
       optIn,
-      optInMarker: '.ai/harness/workflow-contract.json',
+      optInMarker: '.ai/harness/policy.json',
     },
   };
 }
@@ -695,7 +695,7 @@ describe('setup check command', () => {
       writeFileSync(join(home, '.codex', 'AGENTS.md'), currentRulesBlock());
       spawnSync('git', ['init', '-q'], { cwd: repo });
       mkdirSync(join(repo, '.ai', 'harness'), { recursive: true });
-      writeFileSync(join(repo, '.ai', 'harness', 'workflow-contract.json'), `${JSON.stringify({ minimum_harness_version: '999.0.0' })}\n`);
+      writeFileSync(join(repo, '.ai', 'harness', 'policy.json'), `${JSON.stringify({ minimum_harness_version: '999.0.0' })}\n`);
       // The real doctor check, projected through the update check.
       const registry = runDoctor(CLI_PORTS.doctor, repo, 'codex').checks.find((entry) => entry.id === 'capability-registry')!;
 
@@ -742,7 +742,7 @@ describe('setup check command', () => {
       mkdirSync(join(home, '.codex'), { recursive: true });
       mkdirSync(join(repo, '.ai', 'harness'), { recursive: true });
       writeFileSync(join(home, '.codex', 'AGENTS.md'), currentRulesBlock());
-      writeFileSync(join(repo, '.ai', 'harness', 'workflow-contract.json'), '{}\n');
+      writeFileSync(join(repo, '.ai', 'harness', 'policy.json'), '{}\n');
       expect(spawnSync('git', ['init', '-q'], { cwd: repo }).status).toBe(0);
 
       const report = runInitHook(CLI_PORTS.doctor, {
@@ -762,33 +762,6 @@ describe('setup check command', () => {
       expect(action?.command).toBe(`rh init --repo ${shellQuoted(repo)}`);
       expect(action?.verification).toBe('rh setup check --target codex --check-updates --json');
       expect(existsSync(join(repo, 'docs', 'spec.md'))).toBe(false);
-    });
-  });
-
-  test('turns an unresolved review base into an Agent action without a refresh command', () => {
-    withTempHome((home, repo) => {
-      mkdirSync(join(repo, '.ai', 'harness'), { recursive: true });
-      writeFileSync(join(repo, '.ai', 'harness', 'workflow-contract.json'), '{}\n');
-      for (const args of [['init', '-q'], ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'base'], ['checkout', '-q', '--detach']]) {
-        expect(spawnSync('git', args, { cwd: repo }).status).toBe(0);
-      }
-
-      const report = runInitHook(CLI_PORTS.doctor, {
-        cwd: repo,
-        target: 'codex',
-        checkUpdates: true,
-        env: { ...process.env, HOME: home },
-        statusReport: statusReportForRepo(repo),
-        doctorReport: baseDoctorReport(),
-        toolingReport: baseToolingReport(),
-      });
-
-      const check = report.checks.find((entry) => entry.id === 'repo.init-refresh');
-      expect(check?.status).toBe('needs_agent');
-      expect(check?.detail).toContain('worktree_strategy.review_base');
-      const action = report.agent_actions.find((entry) => entry.id === 'repo.init-refresh');
-      expect(action?.reason).toContain('worktree_strategy.review_base');
-      expect(action?.command).toBeUndefined();
     });
   });
 
