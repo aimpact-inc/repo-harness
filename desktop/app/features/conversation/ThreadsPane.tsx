@@ -206,6 +206,9 @@ function OpenThread(props: ThreadsPaneProps & { readonly row: ThreadRow }) {
       <ConversationThread
         testID="conversation-worker-thread"
         thread={props.row.thread}
+        workers={props.conversation?.workers ?? []}
+        titles={props.facts.titles}
+        onOpenThread={props.onPickWorker}
         onQuote={(text) => props.onQuote(props.row.name, text)}
       />
     </View>

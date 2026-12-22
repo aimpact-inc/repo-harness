@@ -2494,6 +2494,53 @@ console.log(JSON.stringify({ id: 100 }));
     });
   });
 
+  test('lists only the reports that workers sent to the exact current orchestrator session, without their bodies', async () => {
+    const { daemon, bbs, socketPath } = setup();
+    await withService(daemon, { bbs }, async service => {
+      const supervisor = daemon.supervisorKey();
+      const { hc_address, ...unplaced } = pane;
+      const orch = await rpcOk<Registered>(socketPath, supervisor, { ...unplaced, native_session_id: undefined, session_id: undefined, hc_address });
+      const seat = (role: Registered['assignment']['role'], thread_id: string, repository_id = '100') =>
+        register(socketPath, supervisor, { repository_id, role, thread_id, session_id: `${thread_id}-session` });
+      const worker = await seat('worker', 'issue:45');
+      const foreign = await seat('orchestrator', 'orchestrator', '101');
+      const send = (from: Registered, message_id: string, purpose = 'report', repository_id = '100') => rpcOk(socketPath, from.key, { op: 'send',
+        message_id, recipient: { repository_id, thread_id: 'orchestrator', role: 'orchestrator' }, purpose, body: 'secret body' });
+      await send(worker, 'before-bind');
+      const bind = (session_id: string) => rpcOk<Pick<Registered, 'assignment'>>(socketPath, orch.key,
+        { op: 'bind_session', source: 'clear', session_id, host: 'pi', hc_address });
+      await bind('first');
+      await send(worker, 'first-session');
+      const { assignment } = await bind('second');
+      await send(worker, 'second-session');
+      await send(worker, 'void');
+      await rpcOk(socketPath, worker.key, { op: 'supersede_message', message_id: 'void' });
+      await send(await seat('gatekeeper', 'pr:9:reviewer'), 'review', 'review_result');
+      await send(await seat('worker', 'issue:7', '101'), 'foreign', 'report', '101');
+      expect(service.sendBoardNotice('100', hc_address, 'notice', { role: 'orchestrator' })).toEqual({ status: 'sent' });
+
+      const { key } = await rpcOk<Grant>(socketPath, supervisor, grant);
+      const request = { op: 'conversation_reports', expected_assignment_id: assignment.assignment_id, expected_session_id: assignment.session_id };
+      const row = (message_id: string) => ({ message_id, thread_id: 'issue:45', created_at: expect.any(String) });
+      const reports = [row('second-session'), row('before-bind')];
+      expect(await rpcOk(socketPath, key, request)).toEqual({ reports });
+      // A closed seat is replaced or gone. Its report keeps the thread.
+      await seat('worker', 'issue:45');
+      const reopened = await rpcOk<Grant>(socketPath, supervisor, grant);
+      expect(await rpcOk(socketPath, reopened.key, request)).toEqual({ reports });
+
+      for (const change of [{ expected_session_id: 'first' }, {
+        expected_assignment_id: foreign.assignment.assignment_id, expected_session_id: foreign.assignment.session_id,
+      }]) expect(await rpc(socketPath, reopened.key, { ...request, ...change })).toMatchObject(denied);
+      for (const change of [{ expected_session_id: undefined }, { repository_id: '101' }, { cursor: 0 }]) {
+        expect(await rpc(socketPath, reopened.key, { ...request, ...change })).toMatchObject(invalid);
+      }
+      const home = await rpcOk<Grant>(socketPath, supervisor, { op: 'grant_bbs_home' });
+      for (const caller of [orch.key, home.key, supervisor]) expect(await rpc(socketPath, caller, request)).toMatchObject(denied);
+      expect(await rpc(socketPath, key, request)).toMatchObject(unbound);
+    });
+  });
+
   test('feedback uses ordinary deduplicated recipient mail and never accepts a destination or an authority field', async () => {
     const { daemon, bbs, socketPath } = setup();
     await withService(daemon, { bbs, wake: { mailDebounceMs: 20 } }, async service => {

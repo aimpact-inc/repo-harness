@@ -99,10 +99,10 @@ describe('mailbox caller binding', () => {
     expect(authorizeMailboxOperation(authority, { kind: 'grant_bbs_home' })).toBe('mail_scope_denied');
   });
 
-  test('a conversation may see its roster and give feedback only to its exact current orchestrator session', () => {
+  test.each(['conversation_feedback', 'conversation_reports'] as const)('a conversation may see its roster and use %s only for its exact current orchestrator session', kind => {
     const binding = { kind: 'conversation', repository_id: '100' } as const;
     const authority = { binding, currentRecipientAssignment: orchestrator };
-    const feedback = { kind: 'conversation_feedback', recipient: orchestrator } as const;
+    const feedback = { kind, recipient: orchestrator };
     const roster = { kind: 'conversation_roster', repository_id: '100' } as const;
     expect(authorizeMailboxOperation(authority, roster)).toBeNull();
     expect(authorizeMailboxOperation(authority, { ...roster, repository_id: '101' })).toBe('mail_scope_denied');

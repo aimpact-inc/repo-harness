@@ -54,6 +54,9 @@ const ORCHESTRATOR: ConversationThreadV1 = {
         { kind: "tool_call", name: "SendMessage", summary: "message" },
       ],
     },
+    // The seat of #811 is closed, so its thread is not in the read.
+    { id: `report_${"8".repeat(32)}`, role: "report", thread_id: `thread_${"5".repeat(32)}`, issue: 811 },
+    { id: `report_${"9".repeat(32)}`, role: "report", thread_id: `thread_${"1".repeat(32)}`, issue: 812 },
     {
       id: "m53",
       role: "assistant",

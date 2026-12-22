@@ -29,7 +29,10 @@ const MAX_PLAN_STEP_CHARS = 160;
 
 export type ConversationHost = SessionLogHost;
 
-export type ConversationLogMessage = Pick<SessionLogMessage, 'kind' | 'role' | 'parts'>;
+export type ConversationLogMessage = Pick<SessionLogMessage, 'kind' | 'role' | 'parts'> & {
+  /** When the host wrote the row, in epoch milliseconds. It only orders the entries and never crosses. */
+  readonly at: number | null;
+};
 
 export interface ConversationLog {
   readonly host: SessionLogHost;
@@ -73,12 +76,33 @@ export type ConversationPartV1 =
   }
   | { readonly kind: 'omitted'; readonly reason: typeof OMITTED_REASONS[number] };
 
-export interface ConversationMessageV1 {
+export interface ConversationSpokenMessageV1 {
   /** `m<number>` identifies the source entry under one thread binding. */
   readonly id: string;
   /** `terminal` is pane text: its speaker is unknown. */
   readonly role: typeof ROLES[number];
   readonly parts: readonly ConversationPartV1[];
+}
+
+/** The public name of one mailbox thread. */
+export interface ConversationThreadRefV1 {
+  readonly thread_id: string;
+  readonly issue: number | null;
+}
+
+/** A worker reported to the orchestrator. The mailbox record names the thread; the text of the report does not cross. */
+export interface ConversationReportV1 extends ConversationThreadRefV1 {
+  /** Opaque and stable for one mailbox message. */
+  readonly id: string;
+  readonly role: 'report';
+}
+
+export type ConversationMessageV1 = ConversationSpokenMessageV1 | ConversationReportV1;
+
+/** One worker report and the time of its mailbox record, in epoch milliseconds. */
+export interface ConversationReportRecord {
+  readonly at: number;
+  readonly report: ConversationReportV1;
 }
 
 /** One recorded tool use. It states no progress, result or decision. */
@@ -100,16 +124,14 @@ export interface ConversationProjectionV1 {
   readonly messages: readonly ConversationMessageV1[];
   /** The log window excluded earlier bytes. The number of messages there is unknown. */
   readonly source_truncated: boolean;
-  /** Known user and assistant entries that the page limits left out. */
+  /** Known user, assistant and report entries that the page limits left out. */
   readonly omitted_messages: number;
   readonly activity: readonly ConversationActivityV1[];
   readonly plan: ConversationPlanV1 | null;
 }
 
-export interface ConversationThreadV1 extends ConversationProjectionV1 {
-  readonly thread_id: string;
+export interface ConversationThreadV1 extends ConversationProjectionV1, ConversationThreadRefV1 {
   readonly binding: string;
-  readonly issue: number | null;
   readonly host: ConversationHost;
   readonly availability: ConversationAvailabilityV1;
 }
@@ -144,6 +166,20 @@ const bytesOf = (value: unknown): number => new TextEncoder().encode(JSON.string
 /** Opaque and stable for one mailbox thread. */
 export function conversationThreadId(repositoryId: string, mailboxThreadId: string): string {
   return `thread_${sha256Hex(JSON.stringify(['thread', repositoryId, mailboxThreadId])).slice(0, 32)}`;
+}
+
+/** `issue:<n>` and `issue:<n>:<qualifier>` name an issue. The thread of a pull request names none. */
+export function conversationThreadRef(repositoryId: string, mailboxThreadId: string): ConversationThreadRefV1 {
+  const issue = /^issue:([1-9]\d*)(?::|$)/u.exec(mailboxThreadId);
+  return { thread_id: conversationThreadId(repositoryId, mailboxThreadId), issue: issue ? Number(issue[1]) : null };
+}
+
+/** `thread_id` is the mailbox thread of the sender. */
+export function conversationReport(
+  repositoryId: string, record: { readonly message_id: string; readonly thread_id: string; readonly at: number },
+): ConversationReportRecord {
+  const id = `report_${sha256Hex(JSON.stringify(['report', repositoryId, record.message_id])).slice(0, 32)}`;
+  return { at: record.at, report: { id, role: 'report', ...conversationThreadRef(repositoryId, record.thread_id) } };
 }
 
 /** Opaque. `registration` is the service's revision of the repository registration. */
@@ -385,7 +421,7 @@ function fit<T extends ConversationProjectionV1>(thread: T, maxBytes: number): T
   let left = maxBytes - bytesOf({ ...thread, messages: [] });
   for (const message of [...thread.messages].reverse()) {
     let shown = message, size = bytesOf(shown) + 1;
-    if (size > left && kept.length === 0) {
+    if (size > left && kept.length === 0 && message.role !== 'report') {
       shown = { ...message, parts: [{ kind: 'omitted', reason: 'too_large' }] };
       size = bytesOf(shown) + 1;
     }
@@ -452,11 +488,17 @@ function messageActivity(entry: ConversationLogMessage, message_id: string, lite
  * repository root; a caller never collects secrets for it. Pass the
  * `conversationThreadBytes` of the thread as `maxBytes`, so older messages
  * skip the text filter.
+ *
+ * No host log holds a report as a message: the wake and the inbox lines are
+ * host-written input, and the body is a tool result. So each of `reports` is an
+ * entry of its own, after the last log entry that is not newer. A log with an
+ * untimed entry, and a pane, give a report no place and show none.
  */
 export function projectConversationMessages(
   input: { readonly source: 'log'; readonly log: ConversationLog } | { readonly source: 'pane'; readonly text: string },
   privateValues: readonly string[] = [],
   maxBytes: number = conversationThreadBytes('orchestrator', 0),
+  reports: readonly ConversationReportRecord[] = [],
 ): ConversationProjectionV1 {
   const literals = privateLiterals(privateValues);
   if (input.source === 'pane') {
@@ -469,22 +511,38 @@ export function projectConversationMessages(
   const messages: ConversationMessageV1[] = [];
   const activity: ConversationActivityV1[] = [];
   let plan: ConversationPlanV1 | null | undefined, omitted = 0, bytes = 0;
+  const full = () => messages.length === CONVERSATION_MAX_MESSAGES || bytes > maxBytes;
+  const add = (message: ConversationMessageV1) => {
+    messages.unshift(message);
+    bytes += bytesOf(message);
+  };
+  const timed = [...input.log.entries.values()].every(entry => entry.at !== null);
+  const waiting = timed ? [...reports].sort((a, b) => a.at - b.at) : [];
+  /** Add the reports that are not older than `at`, newest first. */
+  const addReports = (at: number) => {
+    while (waiting.length > 0 && waiting.at(-1)!.at >= at) {
+      const { report } = waiting.pop()!;
+      if (full()) omitted += 1;
+      else add(report);
+    }
+  };
   // Newest first: a long log runs the text filter only on the messages that the page can show.
   for (const [position, entry] of [...input.log.entries].reverse()) {
+    if (entry.at !== null) addReports(entry.at);
     if (entry.role !== 'user' && entry.role !== 'assistant') continue;
     const id = `m${position}`;
     if (activity.length < CONVERSATION_MAX_ACTIVITY) activity.unshift(...messageActivity(entry, id, literals));
     if (plan === undefined) plan = entry.parts.map(part => planOf(part, id, literals)).filter(found => found !== undefined).at(-1);
-    if (messages.length === CONVERSATION_MAX_MESSAGES || bytes > maxBytes) {
+    if (full()) {
       if (hasMessageParts(entry)) omitted += 1;
       continue;
     }
     const parts = messageParts(entry, literals);
     if (parts.length === 0) continue;
-    const message: ConversationMessageV1 = { id, role: entry.role, parts };
-    messages.unshift(message);
-    bytes += bytesOf(message);
+    add({ id, role: entry.role, parts });
   }
+  // An older report belongs to the part of a truncated log that was not read.
+  if (!input.log.source_truncated) addReports(-Infinity);
   return fit({
     messages, source_truncated: input.log.source_truncated, omitted_messages: omitted,
     activity: activity.slice(-CONVERSATION_MAX_ACTIVITY), plan: plan ?? null,
@@ -520,6 +578,11 @@ const publicText = (value: unknown, max: number): string =>
   typeof value === 'string' && value !== '' && value.length <= max && isPublicConversationText(value) ? value : invalid();
 const toolName = (value: unknown) => publicText(d.match(value, TOOL_NAME, 'tool'), 64);
 const fileName = (value: unknown) => d.nullable(value, name => publicText(d.match(name, FILE_NAME, 'file'), 128));
+
+const threadId = (value: unknown) => d.match(value, /^thread_[0-9a-f]{32}$/u, 'thread id');
+const checkIssue = (value: unknown): void => {
+  if (value !== null && d.count(value, 'issue') === 0) invalid();
+};
 
 function checkPart(value: unknown): void {
   const kind = isRecord(value) ? value.kind : invalid();
@@ -578,7 +641,8 @@ function checkThread(value: unknown, worker: boolean): string {
     'thread_id', 'binding', 'issue', 'host', 'availability', 'messages', 'source_truncated', 'omitted_messages', 'activity', 'plan',
   ], 'thread');
   d.match(thread.binding, /^binding_[0-9a-f]{64}$/u, 'binding');
-  if (thread.issue !== null && (!worker || d.count(thread.issue, 'issue') === 0)) invalid();
+  checkIssue(thread.issue);
+  if (!worker && thread.issue !== null) invalid();
   d.oneOf(thread.host, SESSION_LOG_HOSTS, 'host');
   const available = isRecord(thread.availability) && thread.availability.state === 'available';
   const availability = d.obj(thread.availability, ['state', available ? 'source' : 'reason'], 'availability');
@@ -589,8 +653,18 @@ function checkThread(value: unknown, worker: boolean): string {
   }
 
   const messages = list(thread.messages, available ? CONVERSATION_MAX_MESSAGES : 0);
+  const reports = new Set<string>();
   let previous = -1;
   for (const item of messages) {
+    if (isRecord(item) && item.role === 'report') {
+      const report = d.obj(item, ['id', 'role', 'thread_id', 'issue'], 'report');
+      const id = d.match(report.id, /^report_[0-9a-f]{32}$/u, 'report id');
+      if (worker || availability.source !== 'log' || reports.has(id)) invalid();
+      reports.add(id);
+      threadId(report.thread_id);
+      checkIssue(report.issue);
+      continue;
+    }
     const message = d.obj(item, ['id', 'role', 'parts'], 'message');
     const position = messagePosition(message.id);
     if (position <= previous) invalid();
@@ -625,7 +699,7 @@ function checkThread(value: unknown, worker: boolean): string {
       d.oneOf(step.status, PLAN_STATUSES, 'step status');
     }
   }
-  return d.match(thread.thread_id, /^thread_[0-9a-f]{32}$/u, 'thread id');
+  return threadId(thread.thread_id);
 }
 
 /** Refuse a page with any other field, identity, unfiltered text or size. */
