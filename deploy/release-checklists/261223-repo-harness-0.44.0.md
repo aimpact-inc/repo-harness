@@ -12,12 +12,11 @@
 Do these steps in this order on each host.
 
 1. Let each worker terminal finish, or close it. `rh update` writes no seat configuration while a live terminal has an old worker id.
-2. Stop the running `rh board supervisor` process and each advisor timer. Close each advisor terminal.
+2. Stop each advisor timer and close each advisor terminal.
 3. Run `rh update --version 0.44.0`. It saves the old configuration with a `.bak-` name, moves the worker seats and lists to the new form, and removes the advisor fields. Check `rh --version`.
 4. Update the Desktop app at the same time. An older app cannot read the new protocols.
-5. Start `rh board supervisor` again. Until then Home says that the message service did not answer correctly, and Conversation says that the access ended.
-6. Start the orchestrator and one watcher for each active parent again. The changelog has the commands.
-7. Change the `route:important_deep`, `route:important_fast`, `route:simple_deep` and `route:simple_fast` label of each open issue to `route:deep`, `route:normal` or `route:fast`.
+5. Start the orchestrator and one watcher for each active parent again. The changelog has the commands. The first one starts `rh board supervisor`, which is new in 0.44.0. Until it runs, Home and Conversation say that the message service does not run.
+6. Change the `route:important_deep`, `route:important_fast`, `route:simple_deep` and `route:simple_fast` label of each open issue to `route:deep`, `route:normal` or `route:fast`.
 
 ## Acceptance environment
 
@@ -47,4 +46,4 @@ Check the bound commit and the upgrade notes. Only the owner starts publication.
 
 ## Rollback
 
-Before publication, revert the release amendments in reverse order, then revert the release preparation squash commit. After publication, keep the tag and issue a corrective patch. A host that goes back to 0.43.0 must stop `rh board supervisor`, delete `~/.repo-harness/mailbox/bbs.json` and restore the saved configuration.
+Before publication, revert the release amendments in reverse order, then revert the release preparation squash commit. After publication, keep the tag and issue a corrective patch. A host that goes back to 0.43.0 must stop `rh board supervisor` and restore the saved configuration. 0.43.0 does not read `~/.repo-harness/mailbox/`.
