@@ -6,7 +6,7 @@ import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import type { BbsHomeRead } from "../../api/client";
 import { ageWords, localTimeWords, registeredLabel, repositoryById, truncatedCategories } from "../../api/reads";
 import { t } from "../../i18n";
-import { homeViewFromBbs, type HomeGap, type HomeMerge, type HomeStat, type HomeView } from "./home-view";
+import { allWaitsKnown, homeViewFromBbs, type HomeGap, type HomeMerge, type HomeStat, type HomeView } from "./home-view";
 import { waitItem, waitPaneWords, waitPhrase } from "./wait-words";
 
 export type HomeRead =
@@ -135,7 +135,7 @@ export function liveHomeView(source: HomeSources): HomeView {
     },
     paneWords: waitPaneWords,
   });
-  const known = view.waiting === null && view.waits.length ? t("home.stat.known", { count: view.waits.length }) : null;
+  const known = !allWaitsKnown(view) && view.waits.length ? t("home.stat.known", { count: view.waits.length }) : null;
   const stats: HomeStat[] = [
     ...view.stats.map(stat => (stat.id === "waits" ? { ...stat, detail: known ?? stat.detail } : stat)),
     {

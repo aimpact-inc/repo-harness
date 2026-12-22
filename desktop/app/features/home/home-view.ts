@@ -127,13 +127,17 @@ export interface HomeView {
   readonly unreported: readonly { readonly id: string; readonly name: string }[];
 }
 
+/** Whether every registered repository reported its count. Without one, a wait that no list shows can stand, also an older one. */
+export const allWaitsKnown = ({ waiting, unreported }: Pick<HomeView, "waiting" | "unreported">): boolean =>
+  waiting !== null && unreported.length === 0;
+
 /**
  * The number of waits, as the sidebar and the Dock show it: "" for a known zero, null when nothing is known to wait but
  * a repository has not reported its count. While one has not, the known waits are "2+".
  */
 export function waitingLabel({ waiting, waits, unreported }: Pick<HomeView, "waiting" | "waits" | "unreported">): string | null {
   const count = waiting ?? waits.length;
-  if (waiting === null || unreported.length > 0) return count > 0 ? `${count}+` : null;
+  if (!allWaitsKnown({ waiting, unreported })) return count > 0 ? `${count}+` : null;
   return count > 0 ? String(count) : "";
 }
 
@@ -221,8 +225,11 @@ export function homeViewFromBbs(
     return sum;
   };
   const waiting = total(card => card.owner_waits);
-  // With an unknown total, a repository that did not report can hold an older wait.
-  const oldest = waiting === null ? undefined : home.owner_waits.find(wait => byRepo.has(wait.repository_id));
+  const unreported = registry
+    .filter(repo => !cards.some(card => card.operator_repository_id === repo.repository_id))
+    .map(repo => ({ id: repo.repository_id, name: registeredLabel(registry, repo.repository_id) }));
+  const oldest = allWaitsKnown({ waiting, unreported })
+    ? home.owner_waits.find(wait => byRepo.has(wait.repository_id)) : undefined;
   const seats = total(card => card.active_assignments);
   // The aggregate schedule may belong to a repository that the registry filter removed.
   const scoped = cards.length === home.repositories.length;
@@ -241,8 +248,6 @@ export function homeViewFromBbs(
     nextCheck: next === null ? null : { at: next, past: format.past(home.next_check_at), cadence: null, plan: null },
     merges: [],
     repositories,
-    unreported: registry
-      .filter(repo => !cards.some(card => card.operator_repository_id === repo.repository_id))
-      .map(repo => ({ id: repo.repository_id, name: registeredLabel(registry, repo.repository_id) })),
+    unreported,
   };
 }

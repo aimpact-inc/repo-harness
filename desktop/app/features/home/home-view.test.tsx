@@ -163,6 +163,16 @@ describe("liveHomeView joins Dev Activity", () => {
     expect(command("something_new")).toEqual(["The message service did not answer correctly", null]);
   });
 
+  test("the oldest wait shows only when every registered repository reported its count", () => {
+    const home = onlyCard(0, {});
+    const detail = (patch: Partial<HomeSources>) =>
+      live({ read: { state: "ok", home, at: NOW }, now: Date.parse("2026-12-20T04:15:00.000Z"), ...patch })
+        .stats.find(stat => stat.id === "waits");
+    expect(detail({ registry: REGISTRY.slice(0, 1) })).toEqual({ id: "waits", value: 1, detail: "Oldest 3h ago" });
+    // The second repository has no observation yet, so it can hold an older wait.
+    expect(detail({})).toEqual({ id: "waits", value: 1, detail: "1 known" });
+  });
+
   test("a schedule in the past is not the next check", () => {
     expect(live().nextCheck?.past).toBe(false);
     expect(live({ read: { state: "ok", home: { ...HOME_BOARD, next_check_at: "2026-12-20T03:15:00.000Z" }, at: NOW } }).nextCheck?.past)
