@@ -5,6 +5,8 @@ import type {
   ConversationMessageV1,
   ConversationPartV1,
   ConversationPlanV1,
+  ConversationReportV1,
+  ConversationSpokenMessageV1,
   ConversationThreadV1,
   ConversationToolSummary,
 } from "@rh/core/operator/conversation";
@@ -69,6 +71,10 @@ function messageRuns(parts: readonly ConversationPartV1[]): readonly MessageRun[
   }
   return runs;
 }
+
+/** `#4352 Title`, or the number alone while no board gives the title. */
+export const threadName = (issue: number | null, titles: ReadonlyMap<number, string>): string =>
+  issue === null ? t("conversation.worker.noIssue") : [`#${issue}`, titles.get(issue)].filter(Boolean).join(" ");
 
 /** What a tool use did, without the host's own tool name. */
 export const activityText = (entry: ConversationActivityV1): string =>
@@ -281,7 +287,7 @@ function imageBox(png: string): { readonly width: number; readonly aspectRatio: 
 /** One run. The row key holds the kind, so a run view keeps the kind that it was made for. */
 function RunView(props: {
   readonly run: MessageRun;
-  readonly role: ConversationMessageV1["role"];
+  readonly role: ConversationSpokenMessageV1["role"];
   /** What the user chose. Undefined: the run still has its first state. */
   readonly open: boolean | undefined;
   readonly onOpenChange: (open: boolean) => void;
@@ -333,7 +339,7 @@ function RunView(props: {
   }
 }
 
-const messageWords = (message: ConversationMessageV1): string =>
+const messageWords = (message: ConversationSpokenMessageV1): string =>
   message.parts.flatMap((part) => (part.kind === "text" ? [part.text] : [])).join("\n\n");
 
 /** Shows over the message while the pointer or the keyboard focus is in it. */
@@ -349,15 +355,91 @@ function MessageActions(props: { readonly id: string; readonly text: string; rea
   );
 }
 
+function Message(props: {
+  readonly message: ConversationSpokenMessageV1;
+  readonly opened: Readonly<Record<string, boolean>>;
+  readonly onOpenChange: (key: string, open: boolean) => void;
+  readonly onQuote: (text: string) => void;
+}) {
+  return (
+    <View class={`group ${props.message.role === "user" ? "flex-row justify-end pl-10" : ""}`}>
+      <View
+        role="group"
+        accessibilityLabel={t(`conversation.role.${props.message.role}`)}
+        class={`gap-2 ${
+          props.message.role === "user"
+            ? "min-w-0 shrink rounded-lg bg-secondary px-3 py-2"
+            : props.message.role === "terminal"
+              ? "rounded-md bg-recessed p-3"
+              : ""
+        }`}
+      >
+        <Each
+          of={messageRuns(props.message.parts).map((run, index) => ({
+            run,
+            key: `${props.message.id}:${index}:${run.kind}`,
+          }))}
+          key={(entry) => entry.key}
+        >
+          {(entry) => (
+            <RunView
+              run={entry().run}
+              role={props.message.role}
+              open={props.opened[entry().key]}
+              onOpenChange={(open) => props.onOpenChange(entry().key, open)}
+            />
+          )}
+        </Each>
+      </View>
+      <If when={messageWords(props.message)}>
+        {(words) => <MessageActions id={props.message.id} text={words()} onQuote={props.onQuote} />}
+      </If>
+    </View>
+  );
+}
+
+/** A worker reported. The row quotes the thread of the report, and opens it while the thread is in the read. */
+function ReportRow(props: { readonly report: ConversationReportV1; readonly name: string; readonly onOpen: (() => void) | undefined }) {
+  return (
+    <View class="border-l-2 border-border pl-1">
+      <Item
+        testID={`conversation-${props.report.id}`}
+        size="sm"
+        accessibilityLabel={`${t("conversation.role.report")}: ${props.name}`}
+        onPress={props.onOpen}
+        class="min-h-8 gap-2 px-2 py-1"
+      >
+        <Icon name="mail" class="size-4 shrink-0 text-muted-foreground" />
+        <Text class="shrink-0 text-xs text-muted-foreground">{t("conversation.role.report")}</Text>
+        <Text class={`min-w-0 flex-1 text-sm line-clamp-1 ${props.onOpen ? "font-medium text-foreground" : "text-muted-foreground"}`}>
+          {props.name}
+        </Text>
+        <If when={props.onOpen}>
+          <Icon name="arrow-right" class="size-4 shrink-0 text-muted-foreground" />
+        </If>
+      </Item>
+    </View>
+  );
+}
+
 interface TranscriptProps {
   readonly thread: ConversationThreadV1;
+  /** The worker threads of this read. A report of any other thread has nothing to open. */
+  readonly workers: readonly ConversationThreadV1[];
+  readonly titles: ReadonlyMap<number, string>;
+  readonly onOpenThread: (threadId: string) => void;
   /** Starts a message to the orchestrator that quotes this text. */
   readonly onQuote: (text: string) => void;
 }
 
+const reportOf = (entry: ConversationMessageV1) => (entry.role === "report" ? entry : null);
+const spokenOf = (entry: ConversationMessageV1) => (entry.role === "report" ? null : entry);
+
 function Transcript(props: TranscriptProps) {
   // The list reuses its rows, so what is open is kept here by message and run.
   const opened = signal<Readonly<Record<string, boolean>>>({});
+  const openerOf = ({ thread_id }: ConversationReportV1) =>
+    props.workers.some((worker) => worker.thread_id === thread_id) ? () => props.onOpenThread(thread_id) : undefined;
   return (
     <List
       each={joinSteps(props.thread.messages)}
@@ -380,38 +462,22 @@ function Transcript(props: TranscriptProps) {
         </If>
       }
     >
-      {(message) => (
-        <View class={`group ${message().role === "user" ? "flex-row justify-end pb-4 pl-10" : "pb-4"}`}>
-          <View
-            role="group"
-            accessibilityLabel={t(`conversation.role.${message().role}`)}
-            class={`gap-2 ${
-              message().role === "user"
-                ? "min-w-0 shrink rounded-lg bg-secondary px-3 py-2"
-                : message().role === "terminal"
-                  ? "rounded-md bg-recessed p-3"
-                  : ""
-            }`}
-          >
-            <Each
-              of={messageRuns(message().parts).map((run, index) => ({
-                run,
-                key: `${message().id}:${index}:${run.kind}`,
-              }))}
-              key={(entry) => entry.key}
-            >
-              {(entry) => (
-                <RunView
-                  run={entry().run}
-                  role={message().role}
-                  open={opened()[entry().key]}
-                  onOpenChange={(open) => opened.update((all) => ({ ...all, [entry().key]: open }))}
-                />
-              )}
-            </Each>
-          </View>
-          <If when={messageWords(message())}>
-            {(words) => <MessageActions id={message().id} text={words()} onQuote={props.onQuote} />}
+      {(entry) => (
+        <View class="pb-4">
+          <If when={reportOf(entry())}>
+            {(report) => (
+              <ReportRow report={report()} name={threadName(report().issue, props.titles)} onOpen={openerOf(report())} />
+            )}
+          </If>
+          <If when={spokenOf(entry())}>
+            {(message) => (
+              <Message
+                message={message()}
+                opened={opened()}
+                onOpenChange={(key, open) => opened.update((all) => ({ ...all, [key]: open }))}
+                onQuote={props.onQuote}
+              />
+            )}
           </If>
         </View>
       )}
@@ -537,7 +603,7 @@ function ThreadBody(props: TranscriptProps) {
           <If when={props.thread.source_truncated}>
             <Text class="text-xs text-muted-foreground">{t("conversation.source.truncated")}</Text>
           </If>
-          <Transcript thread={props.thread} onQuote={props.onQuote} />
+          <Transcript {...props} />
         </View>
       }
     >
@@ -557,7 +623,7 @@ export function ConversationThread(props: TranscriptProps & { readonly testID: s
   return (
     <View testID={props.testID} class="min-h-0 flex-1">
       <Each of={[props.thread]} key={(thread) => `${thread.thread_id}:${thread.binding}`}>
-        {(thread) => <ThreadBody thread={thread()} onQuote={props.onQuote} />}
+        {(thread) => <ThreadBody {...props} thread={thread()} />}
       </Each>
     </View>
   );
