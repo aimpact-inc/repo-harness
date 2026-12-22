@@ -5,8 +5,9 @@ import { canonicalize } from '../../core/evidence/canonical-json';
 import { decodeReaders } from '../../core/evidence/decode-readers';
 import { isRecord } from '../../core/evidence/is-record';
 import {
-  buildOperatorConversation, CONVERSATION_MAX_WORKERS, conversationBinding, conversationThreadBytes,
-  conversationThreadId, projectConversationMessages, type ConversationThreadV1, type OperatorConversationV1,
+  buildOperatorConversation, CONVERSATION_MAX_WORKERS, conversationBinding, conversationReport, conversationThreadBytes,
+  conversationThreadRef, projectConversationMessages, type ConversationReportRecord, type ConversationThreadV1,
+  type OperatorConversationV1,
 } from '../../core/operator/conversation';
 import { mailboxClientRequestAsync } from '../board/mailbox-client';
 import type { MailboxAssignmentTarget } from '../board/mailbox-store';
@@ -78,6 +79,21 @@ type Target = MailboxAssignmentTarget & {
   readonly seat: { readonly role: 'orchestrator' | 'worker' };
 };
 
+const mailboxThread = (value: unknown) => d.match(value, /^[A-Za-z0-9._:-]{1,128}$/u, 'thread');
+
+/** The public form of the worker reports of one repository. */
+function decodeReports(value: unknown, operatorRepositoryId: string): ConversationReportRecord[] {
+  const { reports } = d.obj(value, ['reports'], 'reports');
+  return d.array(reports, 'reports').map(raw => {
+    const row = d.obj(raw, ['message_id', 'thread_id', 'created_at'], 'report');
+    return conversationReport(operatorRepositoryId, {
+      message_id: d.match(row.message_id, /^\S+$/u, 'message'),
+      thread_id: mailboxThread(row.thread_id),
+      at: Date.parse(d.match(row.created_at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u, 'created at')),
+    });
+  });
+}
+
 function decodeRoster(value: unknown, repositoryId: string): Target[] {
   const { targets } = d.obj(value, ['targets'], 'roster');
   const threads = new Set<string>();
@@ -90,7 +106,7 @@ function decodeRoster(value: unknown, repositoryId: string): Target[] {
     const seat = d.obj(row.seat, ['repository_id', 'thread_id', 'role', 'assignment_id', 'session_id'], 'seat');
     const role = seat.role;
     if (role !== 'orchestrator' && role !== 'worker') throw noAccess();
-    const thread_id = d.match(seat.thread_id, /^[A-Za-z0-9._:-]{1,128}$/u, 'thread');
+    const thread_id = mailboxThread(seat.thread_id);
     const assignment_id = d.match(seat.assignment_id, /^\S+$/u, 'assignment');
     const session_id = d.match(seat.session_id, /^\S+$/u, 'session');
     const hc_address = d.nullable(row.hc_address, address => {
@@ -245,6 +261,16 @@ export function createOperatorConversation(options: {
     return fresh;
   }
 
+  /** The worker threads that reported to this orchestrator session. The service refuses a session that is not current. */
+  async function workerReports(view: View, grant: Grant, { seat }: Target): Promise<ConversationReportRecord[]> {
+    const response = await ports.request(env, grant.key, {
+      op: 'conversation_reports', expected_assignment_id: seat.assignment_id, expected_session_id: seat.session_id,
+    });
+    check(view);
+    if (!response.ok) throw noAccess();
+    return decodeReports(response.result, view.id);
+  }
+
   async function project(view: View, signal: AbortSignal): Promise<OperatorConversationV1> {
     const grant = view.grant ?? await acquire(view);
     const targets = await roster(view, grant);
@@ -266,14 +292,12 @@ export function createOperatorConversation(options: {
     const threads: ConversationThreadV1[] = [];
     const readTarget = async (target: Target, isCurrent: () => Promise<boolean>): Promise<ConversationThreadV1> => {
       const { seat, host } = target;
-      const issue = /^issue:([1-9]\d*)(?::|$)/u.exec(seat.thread_id);
       const identity = {
-        thread_id: conversationThreadId(view.id, seat.thread_id),
+        ...conversationThreadRef(view.id, seat.thread_id),
         binding: conversationBinding({
           repository_id: view.id, registration: canonicalize([view.registration.generation, view.nonce, target]),
           assignment_id: seat.assignment_id, session_id: seat.session_id,
         }),
-        issue: issue ? Number(issue[1]) : null,
         host: host === 'antigravity' ? 'agy' as const : host,
       };
       const session = bound(target) ? await ports.readSession({
@@ -286,8 +310,9 @@ export function createOperatorConversation(options: {
       check(view);
       signal.throwIfAborted();
       if (session.source === 'log' && session.log.host !== identity.host) throw noAccess();
+      const reports = seat.role === 'orchestrator' && session.source === 'log' ? await workerReports(view, grant, target) : [];
       return { ...identity, availability: { state: 'available', source: session.source },
-        ...projectConversationMessages(session, privateValues, conversationThreadBytes(seat.role, workers)) };
+        ...projectConversationMessages(session, privateValues, conversationThreadBytes(seat.role, workers), reports) };
     };
     const batch = Math.min(options.max_concurrency, CONVERSATION_SESSION_READS);
     for (let i = 0; i < targets.length; i += batch) {

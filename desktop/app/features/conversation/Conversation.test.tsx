@@ -1,7 +1,8 @@
 import { describe, expect, open, test } from "nsh/test";
 import {
   decodeOperatorConversation,
-  type ConversationMessageV1,
+  type ConversationReportV1,
+  type ConversationSpokenMessageV1,
   type ConversationThreadV1,
   type OperatorConversationV1,
 } from "@rh/core/operator/conversation";
@@ -34,7 +35,7 @@ const binding = (digit: string) => `binding_${digit.repeat(64)}`;
 const threadId = (digit: string) => `thread_${digit.repeat(32)}`;
 const en = (key: Parameters<typeof translate>[1], values?: Parameters<typeof translate>[2]) => translate("en", key, values);
 
-const text = (id: string, body: string, role: ConversationMessageV1["role"] = "assistant"): ConversationMessageV1 => ({
+const text = (id: string, body: string, role: ConversationSpokenMessageV1["role"] = "assistant"): ConversationSpokenMessageV1 => ({
   id,
   role,
   parts: [{ kind: "text", text: body, truncated: false }],
@@ -284,6 +285,28 @@ describe("Repository conversation", () => {
     await app.press("id:conversation-back");
     await app.press("id:conversation-page-release-plan");
     await app.waitFor("id:pages-page");
+  });
+
+  test("a worker report quotes its thread, and only a thread of the read opens from it", async () => {
+    const reports = CONVERSATION.orchestrator!.messages.filter((message): message is ConversationReportV1 => message.role === "report");
+    const [closed, live] = [reports.find(({ issue }) => issue === 811)!, reports.find(({ issue }) => issue === 812)!];
+    const { app } = await openConversation({ read: () => ok(CONVERSATION) }, 900, () => THREAD_REPLIES);
+    const inPane = (selector: string) => `id:conversation-orchestrator-thread >> ${selector}`;
+    const button = (words: string) => inPane(`role:button[${en("conversation.role.report")}: ${words}]`);
+    await app.waitFor(button("#812 切换仓库后清空旧消息"));
+
+    expect(app.shows(`id:conversation-${closed.id} >> text:#811`)).toBe(true);
+    expect(app.shows(button("#811"))).toBe(false);
+    // This reply only talks about threads. #813 is in the read, but no report of it came.
+    expect(app.texts().join("\n")).toContain("#813 正在核对窄窗口布局");
+    expect(app.count(inPane("role:button[/#812/]"))).toBe(1);
+    expect(app.count(inPane("role:button[/#813/]"))).toBe(0);
+
+    await app.press(`id:conversation-${live.id}`);
+    await app.waitFor("id:conversation-worker-thread");
+    expect(app.shows("id:conversation-workers >> text:#812 切换仓库后清空旧消息")).toBe(true);
+    expect(app.shows(`id:conversation-recent >> text:${en("conversation.recent")}`)).toBe(true);
+    expect(app.shows(`id:conversation-plan >> text:${en("conversation.plan", { done: 2, total: 4 })}`)).toBe(true);
   });
 
   test("sends one message for a double press and clears it only after the mailbox accepts it", async () => {

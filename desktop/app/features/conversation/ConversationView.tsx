@@ -295,6 +295,9 @@ function OrchestratorPane(props: ConversationViewProps) {
           <ConversationThread
             testID="conversation-orchestrator-thread"
             thread={thread()}
+            workers={props.conversation?.workers ?? []}
+            titles={props.facts.titles}
+            onOpenThread={props.onPickWorker}
             onQuote={(text) => props.onQuote(t("conversation.orchestrator"), text)}
           />
         )}

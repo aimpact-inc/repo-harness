@@ -6,7 +6,7 @@ import type { ConversationHost, ConversationThreadV1 } from "@rh/core/operator/c
 import { ageWords } from "../../api/reads";
 import { t } from "../../i18n";
 import type { BadgeVariant } from "../../ui";
-import { activityText } from "./ConversationThread";
+import { activityText, threadName } from "./ConversationThread";
 
 export type ThreadSeat = Extract<BoardParentsSeatV1, { readonly seat_status: "observed" }>;
 
@@ -24,7 +24,6 @@ export const HOST_NAME: Readonly<Record<ConversationHost, string>> = {
 export interface ThreadRow {
   readonly thread: ConversationThreadV1;
   readonly group: ThreadGroupId;
-  /** `#4352 Title`, or the number alone while no board gives the title. */
   readonly name: string;
   readonly host: string;
   /** The plan step in progress, else the last recorded tool use, or that the seat is stuck. */
@@ -86,11 +85,10 @@ export function threadRows(source: ThreadListSources): readonly ThreadRow[] {
     const { issue } = thread;
     const seat = seatOf(source.seats, issue);
     const stuck = isStuck(seat);
-    const title = issue === null ? undefined : source.titles.get(issue);
     return {
       thread,
       group: groupOf(seat, issue !== null && source.waits?.has(issue) === true),
-      name: issue === null ? t("conversation.worker.noIssue") : [`#${issue}`, title].filter(Boolean).join(" "),
+      name: threadName(issue, source.titles),
       host: HOST_NAME[thread.host],
       doing: stuck ? t("conversation.worker.stuck") : doingOf(thread),
       stuck,

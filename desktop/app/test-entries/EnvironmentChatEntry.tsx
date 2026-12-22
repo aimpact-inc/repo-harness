@@ -16,7 +16,7 @@ import {
   type EnvironmentChatMessagePost,
   type EnvironmentChatPorts,
 } from "../features/environment/environment-chat-api";
-import { createAgentsSettingsForm } from "../features/settings/settings-api";
+import { createAgentsSettingsForm, type AgentsSettingsForm } from "../features/settings/settings-api";
 import { Button } from "../ui";
 
 const CHAT_SESSION_ID = "11111111-1111-4111-8111-111111111111";
@@ -185,13 +185,19 @@ function EnvironmentChatTestRoot() {
     },
   };
 
-  const agentsForm = createAgentsSettingsForm(
+  const readForm = createAgentsSettingsForm(
     () => null,
     () => 0,
     signal(0),
     () => true,
     AGENTS,
   );
+  // An rh of another version answers with settings that the app cannot decode.
+  const unreadable = signal(false);
+  const agentsForm: AgentsSettingsForm = {
+    ...readForm,
+    view: () => (unreadable() ? { kind: "unavailable", reason: "settings_invalid" } : readForm.view()),
+  };
   const chat = createEnvironmentChat(ports, () => environmentChatRuntimes(agentsForm));
 
   const last = () => {
@@ -212,6 +218,9 @@ function EnvironmentChatTestRoot() {
           <Text testID="probe-draft">{`draft:${chat.draft().replaceAll("\n", " | ")}`}</Text>
           <Button testID="probe-drop-read" size="sm" variant="ghost" onPress={() => { dropNext = true; }}>
             drop-read
+          </Button>
+          <Button testID="probe-unreadable-settings" size="sm" variant="ghost" onPress={() => unreadable.set(true)}>
+            unreadable-settings
           </Button>
           <If when={dropped() > 0}>
             <Text testID="probe-dropped">{`dropped:${dropped()}`}</Text>

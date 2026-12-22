@@ -1,9 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  beginConversationRequest, buildOperatorConversation, conversationBinding, conversationThreadId, createConversationView,
+  beginConversationRequest, buildOperatorConversation, conversationBinding, conversationReport, conversationThreadId, createConversationView,
   CONVERSATION_MAX_BYTES, CONVERSATION_MAX_MESSAGES, decodeOperatorConversation, projectConversationMessages,
   selectConversationRepository, settleConversationRequest,
-  type ConversationLogMessage, type ConversationProjectionV1, type ConversationThreadV1, type OperatorConversationV1,
+  type ConversationLogMessage, type ConversationMessageV1, type ConversationProjectionV1, type ConversationThreadV1, type OperatorConversationV1,
 } from '../src/core/operator/conversation';
 import { publicConversationText } from '../src/core/operator/conversation-text';
 import { parseSessionLog, type SessionLogHost } from '../src/core/review/session-log';
@@ -13,12 +13,12 @@ const jsonl = (values: readonly unknown[]) => values.map(value => JSON.stringify
 const project = (host: SessionLogHost, values: readonly unknown[], privateValues?: readonly string[]) => {
   const entries = new Map<number, ConversationLogMessage>();
   for (const [position, entry] of parseSessionLog(host, jsonl(values)).entries.entries()) {
-    if (entry.kind === 'message') entries.set(position, entry);
+    if (entry.kind === 'message') entries.set(position, { ...entry, at: null });
   }
   return projectConversationMessages({ source: 'log', log: { host, entries, source_truncated: false } }, privateValues);
 };
 const said = (text: string) => project('claude', [{ type: 'assistant', message: { role: 'assistant', content: text } }]);
-const partsOf = (projection: ConversationProjectionV1) => projection.messages.flatMap(message => message.parts);
+const partsOf = (projection: ConversationProjectionV1) => projection.messages.flatMap(message => 'parts' in message ? message.parts : []);
 
 const thread = (projection: ConversationProjectionV1, id = 'orchestrator', source: 'log' | 'pane' = 'log'): ConversationThreadV1 => ({
   thread_id: conversationThreadId(REPOSITORY, id),
@@ -119,8 +119,9 @@ describe('conversation projection', () => {
       { type: 'PLANNER_RESPONSE', thinking: 'HIDDEN', content: 'I will.', tool_calls: [{ name: 'view_file', args: { Path: 'HIDDEN' } }] },
       { type: 'ERROR_MESSAGE', content: 'HIDDEN' },
     ]);
-    expect(agy.messages.map(message => [message.role, message.parts.map(part => part.kind)])).toEqual([
-      ['user', ['text']], ['assistant', ['thinking', 'text', 'tool_call']],
+    expect(agy.messages).toMatchObject([
+      { role: 'user', parts: [{ kind: 'text' }] },
+      { role: 'assistant', parts: [{ kind: 'thinking' }, { kind: 'text' }, { kind: 'tool_call' }] },
     ]);
     expect(JSON.stringify(page(thread(pi), [thread(agy, 'issue:1')]))).not.toContain('HIDDEN');
   });
@@ -320,8 +321,8 @@ describe('conversation text filter', () => {
 describe('conversation page', () => {
   test('large log positions stay exact and identify the same message in activity and plans', () => {
     const entries = new Map<number, ConversationLogMessage>([
-      [1_000_000_000, { kind: 'message', role: 'user', parts: [{ kind: 'text', text: 'Check the board' }] }],
-      [1_000_000_100, { kind: 'message', role: 'assistant', parts: [{
+      [1_000_000_000, { kind: 'message', role: 'user', at: null, parts: [{ kind: 'text', text: 'Check the board' }] }],
+      [1_000_000_100, { kind: 'message', role: 'assistant', at: null, parts: [{
         kind: 'tool_call', name: 'TodoWrite', callId: null, input: { todos: [{ content: 'Read the board', status: 'pending' }] },
       }] }],
     ]);
@@ -332,8 +333,44 @@ describe('conversation page', () => {
     expect(out.activity.map(row => row.message_id)).toEqual(['m1000000100']);
     expect(out.plan?.message_id).toBe('m1000000100');
     for (const id of ['m1000000000', 'm999999999', 'm01000000100', 'm9007199254740992']) {
-      expect(() => page({ ...main, messages: [out.messages[0]!, { ...out.messages[1]!, id }] })).toThrow();
+      expect(() => page({ ...main, messages: [out.messages[0]!, { ...out.messages[1]!, id } as ConversationMessageV1] })).toThrow();
     }
+  });
+
+  test('a worker report is its own entry with the thread of its mailbox record, in the order of time', () => {
+    const say = (at: number | null, text: string): ConversationLogMessage =>
+      ({ kind: 'message', role: 'assistant', at, parts: [{ kind: 'text', text }] });
+    // The records come newest first.
+    const reports = ([['late', 'pr:9', 30], ['done', 'issue:4352:docs', 20], ['early', 'issue:7', 5]] as const)
+      .map(([message_id, thread_id, at]) => conversationReport(REPOSITORY, { message_id, thread_id, at }));
+    const read = (rows: readonly ConversationLogMessage[], source_truncated = false) => projectConversationMessages(
+      { source: 'log', log: { host: 'claude', entries: new Map(rows.map((row, index) => [index + 1, row])), source_truncated } },
+      [], undefined, reports);
+    const order = (projection: ConversationProjectionV1) => projection.messages.map(message =>
+      message.role === 'report' ? [message.thread_id, message.issue] : message.id);
+    const [late, done, early] = [
+      [conversationThreadId(REPOSITORY, 'pr:9'), null], [conversationThreadId(REPOSITORY, 'issue:4352:docs'), 4352],
+      [conversationThreadId(REPOSITORY, 'issue:7'), 7],
+    ];
+    const rows = [say(10, '#4352 is done, see issue:4352 and thread #7'), say(20, 'Next.'), say(25, 'Wait.')];
+    const out = read(rows);
+    expect(order(out)).toEqual([early, 'm1', 'm2', done, 'm3', late]);
+    // The text of a thread number is only text.
+    expect(out.messages[1]).toEqual({ id: 'm1', role: 'assistant', parts: [
+      { kind: 'text', text: '#4352 is done, see issue:4352 and thread #7', truncated: false }] });
+    expect(page(thread(out)).orchestrator!.messages).toEqual(out.messages);
+    // A report older than the part that was read has no place, and an untimed row gives none to any report.
+    expect(order(read(rows, true))).toEqual(['m1', 'm2', done, 'm3', late]);
+    expect(order(read([...rows, say(null, 'Untimed.')]))).toEqual(['m1', 'm2', 'm3', 'm4']);
+    expect(order(read([]))).toEqual([early, done, late]);
+
+    const report = reports[0]!.report;
+    const shown = (messages: readonly unknown[]) => ({ ...page(thread(said('Hello'))), orchestrator: { ...thread(said('Hello')), messages } });
+    for (const messages of [
+      [report, report], [{ ...report, issue: 0 }], [{ ...report, thread_id: 'issue:4352' }], [{ ...report, id: 'done' }],
+      [{ ...report, message_id: 'done' }], [{ ...report, parts: [] }],
+    ]) expect(() => decodeOperatorConversation(shown(messages))).toThrow(/^operator conversation is invalid$/u);
+    expect(() => page(null, [{ ...thread(said('Work'), 'issue:7'), messages: [report] }])).toThrow();
   });
 
   test('caps messages, text and page bytes, and keeps the newest', () => {

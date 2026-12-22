@@ -388,7 +388,7 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
         </View>
 
         <If when={chat.open()}>
-          <EnvironmentChat chat={chat} />
+          <EnvironmentChat chat={chat} agentsForm={agentsForm} />
         </If>
       </View>
     </View>

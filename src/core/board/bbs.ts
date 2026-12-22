@@ -56,6 +56,8 @@ function nextCheck(rows: readonly { readonly next_check_at: string | null }[]): 
   return first;
 }
 
+/** The owner reads the oldest wait of all repositories first. This is the one order of the waits. */
+const byCreatedAt = (a: BbsWaitV1, b: BbsWaitV1) => compare(a.created_at, b.created_at) || compareRows(a, b);
 const byMergedAt = (a: BbsMergeV1, b: BbsMergeV1) => compare(b.merged_at ?? '', a.merged_at ?? '') || compareRows(a, b);
 
 function home(repositories: BbsCardV1[], waits: BbsWaitV1[], merges: BbsMergeV1[]): BbsHomeV1 {
@@ -74,7 +76,7 @@ function home(repositories: BbsCardV1[], waits: BbsWaitV1[], merges: BbsMergeV1[
   const partial = repositories.some(card => card.owner_waits === null);
   const status = `${repositories.length} repositories, ${waits.length} ${partial ? 'known ' : ''}owner waits`;
   repositories.sort((a, b) => a.repository_id.length - b.repository_id.length || compare(a.repository_id, b.repository_id));
-  const result = { status, repositories, owner_waits: waits.sort(compareRows),
+  const result = { status, repositories, owner_waits: waits.sort(byCreatedAt),
     recent_merges: merges.sort(byMergedAt).slice(0, MAX_MERGES), next_check_at: nextCheck(repositories) };
   // Leave headroom for the transport envelope in the client's 1 MiB buffer.
   if (new TextEncoder().encode(JSON.stringify(result)).length > 512 * 1024) throw new BbsError('bbs_limit');

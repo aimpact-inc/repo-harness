@@ -111,7 +111,7 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 
 The conversation is the `Conversation` page (`#chat`), with the orchestrator and the input at the left, and the threads at the right. Each pane keeps at least `280pt`.
 
-The right pane shows either the list or one open thread. The list has the newest pages with `All pages`, then the worker threads in the groups `Waiting for you`, `Running` and `Idle`; a search field shows from six threads on. A row has the worker's name, what it does now, its pull request and the age of its last message. An open thread has a back button, its state, the open questions of its issue with their choices, and the messages. The pointer or the keyboard on a message shows its toolbar: `Quote` and copy. A quote shows above the input until it is sent or removed.
+The right pane shows either the list or one open thread. The list has the newest pages with `All pages`, then the worker threads in the groups `Waiting for you`, `Running` and `Idle`; a search field shows from six threads on. A row has the worker's name, what it does now, its pull request and the age of its last message. An open thread has a back button, its state, the open questions of its issue with their choices, and the messages. The pointer or the keyboard on a message shows its toolbar: `Quote` and copy. A quote shows above the input until it is sent or removed. A worker report is one line at the left that quotes the thread of the report; an arrow at its end shows that a press opens the thread. Without the arrow, the thread is not in the read.
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
@@ -123,7 +123,7 @@ The right pane shows either the list or one open thread. The list has the newest
 | Thread open and back, search, group change | Instant swap of the pane's content or rows | Identical |
 | Message toolbar | `motion.popup` fade on hover of the message, or while the focus is inside it | `motion-reduce:transition-none` |
 | Quote above the input | Appears and leaves in place, no motion | Identical |
-| Thread and page row hover and press | `motion.color` wash on `Item` with `onPress` | `motion-reduce:transition-none` |
+| Thread, page and report row hover and press | `motion.color` wash on `Item` with `onPress` | `motion-reduce:transition-none` |
 | Recent, plan, tool step and diff lines, open and close | `Collapsible` height reveal. The chevron swaps `chevron-right` / `chevron-down` | No reveal. The chevron swaps |
 | First state of these lines | Recent and plan start closed. Tool steps start closed unless the row has withheld content or an image placeholder. A diff starts open up to 12 lines | Identical |
 | Hover and press on these lines | `motion.color` wash on `Item` with `onPress` and `expanded` | `motion-reduce:transition-none` |

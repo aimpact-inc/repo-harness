@@ -28,11 +28,11 @@ export const HOME_BOARD: BbsHomeV1 = {
   owner_waits: [
     {
       kind: "wait", repository_id: "42", parent: 120, target_kind: "pull_request",
-      target_number: 125, category: "deployment_request", id: "a".repeat(64),
+      target_number: 125, category: "deployment_request", id: "a".repeat(64), created_at: "2026-12-20T01:15:00.000Z",
     },
     {
       kind: "wait", repository_id: "77", parent: null, target_kind: "question",
-      target_number: 213, category: "ordinary", id: "b".repeat(64),
+      target_number: 213, category: "ordinary", id: "b".repeat(64), created_at: "2026-12-20T02:55:00.000Z",
     },
   ],
   recent_merges: [

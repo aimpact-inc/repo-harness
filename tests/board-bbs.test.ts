@@ -195,9 +195,9 @@ describe('BBS views', () => {
 
   test('keeps local facts separate from board waits, orders merged PRs and chooses the first real deadline', () => {
     const facts: BbsParentFactsV1 = { ...complete, owner_waits: [{ parent: 10000, target_kind: 'issue', target_number: 1,
-      category: 'owner_question', url }] };
-    const questions = [{ repository_id: repo, question_id: privateText, issue: null, boundary: 'ordinary', state: 'open' },
-      { repository_id: repo, question_id: 'resolved', issue: 1, boundary: 'release', state: 'answered' }] as const;
+      category: 'owner_question', url, created_at: now }] };
+    const questions = [{ repository_id: repo, question_id: privateText, issue: null, boundary: 'ordinary', state: 'open', created_at: now },
+      { repository_id: repo, question_id: 'resolved', issue: 1, boundary: 'release', state: 'answered', created_at: now }] as const;
     const first = observeBbs(empty(), sample([1], { facts, questions, counts: { unread: 0, active_assignments: 2, held_slots: null },
       board: { ...board([1]), pull_requests: [merged(9, now)] }, next_check_at: later }));
     const other = observeBbs(createBbsJournal('2', 'other'), sample([1], {
@@ -218,6 +218,35 @@ describe('BBS views', () => {
     expect(bbsHome([unavailable]).owner_waits).toHaveLength(2);
     expect(bbsHome([unavailable]).repositories[0]!.owner_waits).toBeNull();
     expect(bbsHome([observeBbs(unavailable, sample([1]))]).owner_waits).toEqual([]);
+  });
+
+  test('orders the waits of all repositories by the time of their source, the oldest first', () => {
+    const wait = (target_number: number, created_at: string): BbsParentFactsV1['owner_waits'][number] =>
+      ({ parent: 10000, target_kind: 'issue', target_number, category: 'blocking_hold', url, created_at });
+    const question = (question_id: string, repository_id: string, created_at: string) =>
+      ({ repository_id, question_id, issue: 9, boundary: 'ordinary', state: 'open', created_at }) as const;
+    const late = observeBbs(empty(), sample([1, 2, 3], {
+      facts: { ...complete, owner_waits: [wait(3, later), wait(2, later), wait(1, '2026-12-19T22:00:00Z')] },
+      questions: [question('late', repo, now)],
+    }));
+    // The order without a time puts repository 2 first.
+    const early = observeBbs(createBbsJournal('2', 'other'), sample([], { repository_id: '2',
+      operator_repository_id: 'repo_1123456789abcdef', questions: [question('early', '2', '2026-12-20T00:59:59+00:00')] }));
+    const view = bbsHome([early, restart(late)]);
+    expect(view.owner_waits.map(row => [row.repository_id, row.target_kind, row.target_number, row.created_at])).toEqual([
+      [repo, 'issue', 1, '2026-12-19T22:00:00.000Z'], ['2', 'question', 9, '2026-12-20T00:59:59.000Z'],
+      [repo, 'question', 9, now], [repo, 'issue', 2, later], [repo, 'issue', 3, later],
+    ]);
+    expect(decodeBbsHome(JSON.parse(JSON.stringify(view)))).toEqual(view);
+
+    // A push gives a parked PR a new time. The wait keeps its id, so it does not come back as a new one.
+    const pushed = observeBbs(late, sample([1, 2, 3], { facts: { ...complete, owner_waits: [wait(1, later)] } }));
+    expect(bbsHome([pushed]).owner_waits).toEqual([{ ...view.owner_waits[0]!, created_at: later }]);
+
+    const { created_at: _time, ...untimed } = view.owner_waits[0]!;
+    for (const row of [untimed, { ...untimed, created_at: null }, { ...untimed, created_at: 'yesterday' }]) {
+      expect(() => decodeBbsHome({ ...view, owner_waits: [row, ...view.owner_waits.slice(1)] })).toThrow('bbs_invalid');
+    }
   });
 
   test('takes the next check from fresh parents only and keeps the board data of the others', () => {

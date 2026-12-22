@@ -9,6 +9,8 @@ import { homeViewFromBbs, type HomeViewFormat } from "./home-view";
 const FORMAT: HomeViewFormat = {
   question: () => null,
   time: (iso) => iso,
+  age: (iso) => `for ${iso}`,
+  oldest: (iso) => `oldest ${iso}`,
   past: () => false,
   waitTitle: (wait) => `wait ${wait.target_number}`,
   waitContext: (_wait, repository) => repository,
@@ -71,7 +73,7 @@ describe("homeViewFromBbs keeps unknown counts unknown", () => {
     expect(view.repositories[0]!.observed).toBe("2026-12-20T03:15:00.000Z");
     const stale = homeViewFromBbs(HOME_BOARD, REGISTRY, FORMAT);
     expect(stale.repositories[1]!.state).toBe("stale");
-    expect(stale.waits.map(wait => wait.freshness)).toEqual(["fresh", "stale"]);
+    expect(stale.waits.map(wait => [wait.freshness, wait.age])).toEqual([["fresh", "for 2026-12-20T01:15:00.000Z"], ["stale", null]]);
   });
 
   test("the next check is hidden when the registry removed a repository from the page", () => {
@@ -99,6 +101,8 @@ describe("homeViewFromBbs keeps unknown counts unknown", () => {
   test("a mixed page never presents a partial sum as the total", () => {
     const view = homeViewFromBbs(HOME_BOARD, REGISTRY, FORMAT);
     expect(view.waiting).toBe(null);
+    // The repository that did not report can hold an older wait.
+    expect(view.stats[0]).toEqual({ id: "waits", value: null, detail: null });
     expect(view.running).toBe(null);
     expect(view.waits.length).toBe(2);
     expect(view.repositories.map(repo => repo.state)).toEqual(["waits", "stale"]);
@@ -121,14 +125,16 @@ describe("liveHomeView joins Dev Activity", () => {
 
   test("the merged count is unknown when a registered repository has no complete list of merges", () => {
     const activity = homeActivity(NOW);
-    const health = (status: "ok" | "unavailable", reason: string | null) => ({
+    const health = (status: "unavailable" | "not_configured", reason: string, github = activity.repositories[0]!.github) => ({
       ...activity,
       repositories: activity.repositories.map((repo, index) => (
-        index ? repo : { ...repo, sources: repo.sources.map(source => ({ ...source, status, reason })) }
+        index ? repo : { ...repo, github, sources: repo.sources.map(source => ({ ...source, status, reason })) }
       )),
     });
     expect(merged(null)).toBe(null);
-    expect(merged(health("unavailable", "gh_failed"))).toBe(null);
+    // Only a list that is too long keeps the GitHub name of a repository.
+    expect(merged(health("unavailable", "gh_failed", null))).toBe(null);
+    expect(merged(health("not_configured", "no_github_remote", null))).toBe(2);
     expect(merged(health("unavailable", "github_truncated_merged"))).toBe(null);
     expect(merged(health("unavailable", "github_truncated_open"))).toBe(2);
     expect(merged({ ...activity, repositories: activity.repositories.slice(1) })).toBe(null);
@@ -157,6 +163,16 @@ describe("liveHomeView joins Dev Activity", () => {
     expect(command("method_not_allowed")).toEqual(["The installed rh is older than this app", "rh update"]);
     expect(command("server_unavailable")).toEqual(["The local service is not running", "rh operator serve"]);
     expect(command("something_new")).toEqual(["The message service did not answer correctly", null]);
+  });
+
+  test("the oldest wait shows only when every registered repository reported its count", () => {
+    const home = onlyCard(0, {});
+    const detail = (patch: Partial<HomeSources>) =>
+      live({ read: { state: "ok", home, at: NOW }, now: Date.parse("2026-12-20T04:15:00.000Z"), ...patch })
+        .stats.find(stat => stat.id === "waits");
+    expect(detail({ registry: REGISTRY.slice(0, 1) })).toEqual({ id: "waits", value: 1, detail: "Oldest 3h ago" });
+    // The second repository has no observation yet, so it can hold an older wait.
+    expect(detail({})).toEqual({ id: "waits", value: 1, detail: "1 known" });
   });
 
   test("a schedule in the past is not the next check", () => {

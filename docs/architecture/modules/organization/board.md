@@ -213,8 +213,9 @@ sources. These rules hold:
    grant permits only the home read and its own revocation. The conversation
    grant is separate and reads no BBS view. It permits only the live orchestrator
    and worker roster of one repository
-   (`src/effects/board/mailbox-conversation.ts#createConversationReader`),
-   ordinary feedback to the current orchestrator and its own revocation.
+   (`src/effects/board/mailbox-conversation.ts#createConversationReader`), the
+   list of worker reports to the current orchestrator session without their
+   bodies, ordinary feedback to that orchestrator and its own revocation.
    Feedback carries no authority.
 
 The mailbox service reads the BBS only through the `MailboxBbsPort` that its
