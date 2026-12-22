@@ -40,6 +40,15 @@ export const BUILDING_ROOMS: Readonly<Record<string, PictureRect>> = {
   "5:0": { x: 102, y: 394, width: 372, height: 56 },
 };
 
+/** The most rooms one floor of the building picture holds. */
+export const BUILDING_ROOMS_PER_FLOOR = Math.max(
+  ...Object.values(Object.keys(BUILDING_ROOMS).reduce<Record<string, number>>((count, key) => {
+    const floor = key.split(":")[0]!;
+    count[floor] = (count[floor] ?? 0) + 1;
+    return count;
+  }, {})),
+);
+
 /** Each floor strip of the building picture starts here and is this wide; see build-office-art.py. */
 export const BUILDING_FLOOR_X = 102;
 export const BUILDING_DESK_WIDTH = 40;

@@ -49,6 +49,40 @@ export interface OfficeWait {
   readonly parent: number | null;
   readonly kind: OfficeQueueItem["kind"];
   readonly target: string;
+  /** The issue of a question card. The BBS names no parent for a question, so its room is the parent board that holds the issue. */
+  readonly questionIssue: number | null;
+}
+
+/**
+ * Whether a wait belongs to one parent's room: its parent, or a question on an issue of that parent's board.
+ * The room of a repository with no parent at work (parent null) is its only room, so it holds every wait that names no parent.
+ */
+export function officeWaitInRoom(wait: OfficeWait, repositoryId: string, parent: number | null, issues: ReadonlySet<number>): boolean {
+  if (wait.repositoryId !== repositoryId) return false;
+  if (wait.parent !== null) return wait.parent === parent;
+  if (parent === null) return true;
+  return wait.questionIssue !== null && issues.has(wait.questionIssue);
+}
+
+/** The issues on one parent's board, or null while that board is not read. */
+const boardIssues = (view: OfficeRepositoryView, parent: number): ReadonlySet<number> | null => {
+  const read = view.kind === "ready" ? view.boards.get(parent) : undefined;
+  return read?.state === "ok" ? new Set(read.board.items.map(item => item.number)) : null;
+};
+
+/**
+ * Whether a room shows a wait. A question that no read board of the repository holds may be this room's
+ * while its board is not read, so it counts here: an unread board is never "nothing waits".
+ */
+function roomWaiting(waits: readonly OfficeWait[], view: OfficeRepositoryView, repositoryId: string, parent: number): boolean {
+  const issues = boardIssues(view, parent);
+  if (issues !== null) return waits.some(wait => officeWaitInRoom(wait, repositoryId, parent, issues));
+  const placed = view.kind === "ready"
+    ? [...view.boards.values()].flatMap(read => read.state === "ok" ? read.board.items.map(item => item.number) : [])
+    : [];
+  return waits.some(wait => wait.repositoryId === repositoryId && (wait.parent === null
+    ? wait.questionIssue !== null && !placed.includes(wait.questionIssue)
+    : wait.parent === parent));
 }
 
 export interface OfficeLiveRepository {
@@ -85,6 +119,7 @@ export function officeWaits(home: BbsHomeV1, names: ReadonlyMap<string, string>)
       parent: wait.parent,
       kind: wait.target_kind === "question" && wait.category === "ordinary" ? "question" : "authorization",
       target: number === null ? name : `${name} #${number}`,
+      questionIssue: wait.target_kind === "question" ? wait.target_number : null,
     }];
   });
 }
@@ -148,7 +183,7 @@ export function officeBuildingView(input: {
         room,
         repository: repository.name,
         title: `#${parent.number} ${parent.title}`,
-        waiting: input.waits.some(wait => wait.repositoryId === repository.id && wait.parent === parent.number),
+        waiting: roomWaiting(input.waits, view, repository.id, parent.number),
         workers: busyWorkers(view.seats, String(parent.number)).flatMap(seat => workerFamily(seat.agent) ?? []),
       });
     }

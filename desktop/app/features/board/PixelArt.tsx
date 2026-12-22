@@ -74,7 +74,8 @@ export function PixelScene(props: {
         cx.clearRect(0, 0, canvas.width, canvas.height);
         for (const layer of props.layers) {
           const rects = rectsOf(layer.name);
-          const clip = layer.clip ?? { x: -Infinity, y: -Infinity, width: Infinity, height: Infinity };
+          // An unclipped layer is clipped to the scene. Infinite bounds would add up to NaN and draw nothing.
+          const clip = layer.clip ?? { x: 0, y: 0, width: props.width, height: props.height };
           for (let i = 0; i < rects.length; i += 5) {
             const left = Math.max(layer.x + rects[i]!, clip.x);
             const top = Math.max(layer.y + rects[i + 1]!, clip.y);
