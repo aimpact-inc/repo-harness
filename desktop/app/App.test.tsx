@@ -1014,7 +1014,7 @@ describe("Batch 3C pure helpers", () => {
     const boardOf600 = { ...board, parent: { ...board.parent, number: 600, title: "Second" }, items: [{ number: 601 }] } as unknown as BoardV1;
     const twoRooms = (boards: ReadonlyMap<number, { state: "ok"; board: BoardV1 }>) => officeBuildingView({
       repositories: [{ id: REPO_ID, name: "repo-harness", view: { kind: "ready", parents: { kind: "ready", list: twoParents! }, seats: twoSeats, boards } }],
-      waits: [question],
+      waits: [{ ...question, target: "repo-harness #601", questionIssue: 601 }],
       waitsKnown: true,
       age: () => "now",
     }).rooms.map(entry => [entry.id, entry.waiting]);
