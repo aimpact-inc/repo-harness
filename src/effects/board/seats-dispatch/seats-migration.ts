@@ -21,7 +21,7 @@ function assertWorkerRoutesMove(overrides: Record<string, unknown>, workers: Sea
     if (!isWorkerKey(id) || !isRecord(override) || override.active === false) continue;
     const seat = workers[renames.find(({ from }) => from === id)?.to ?? id];
     if (seat === undefined || seat.model === null || seatModelShapeValid(seat.runtime, seat.model)) continue;
-    throw new SeatsConfigMigrationBlockedError(`The owner route of the stored worker seat ${id} uses a model that a worker seat cannot have. Select another route with rh seats use ${id} <pool-entry>, then run ${SEATS_CONFIG_UPDATE_ACTION} again.`);
+    throw new SeatsConfigMigrationBlockedError(`The owner route of the stored worker seat ${id} uses a model that a worker seat cannot have. Remove seat_overrides.${id} from ~/.repo-harness/config.json, then run ${SEATS_CONFIG_UPDATE_ACTION} again.`);
   }
 }
 
