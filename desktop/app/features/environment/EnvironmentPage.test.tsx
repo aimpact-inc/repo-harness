@@ -74,6 +74,9 @@ describe("Environment page", () => {
     await app.press(`id:check-repair-${CLAUDE}`);
     expect(app.texts()).toContain(translate("en", "console.env.prefilled"));
     await app.press(`id:check-repair-${CODEX}`);
+    // The row and the badge of the chat name the check with the same words.
+    const named = translate("en", "setup.checkTitle.status.adapter.codex");
+    expect(app.texts().filter((line) => line === named).length).toBe(2);
     expect(draft(app)).toContain("Codex hooks drift");
     expect(draft(app)).not.toContain("Claude hooks drift");
 

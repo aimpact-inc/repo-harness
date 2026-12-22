@@ -50,7 +50,7 @@ import {
   type EnvironmentDetail,
 } from "./environment-view";
 import { HooksSection } from "../setup/HooksSection";
-import type { CheckRepair } from "../setup/SetupParts";
+import { checkWords, type CheckRepair } from "../setup/SetupParts";
 import {
   FleetCard,
   QuotaSectionCard,
@@ -223,7 +223,7 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
           command: t("environment.chat.prefill.command"),
           expected_text: t("environment.chat.prefill.expectedText"),
         }),
-        { action_id: check.id, title: check.title },
+        { action_id: check.id, title: checkWords(check.id) },
       ),
     recheck: (checkId: string) => chat.rechecks().get(checkId) ?? null,
     fixed: (checkId: string) => fixed().has(checkId),

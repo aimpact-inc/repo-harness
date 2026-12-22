@@ -125,14 +125,15 @@ export interface CheckRepair {
 }
 
 /** A check in the owner's words. The service's own title is for a technical reader, so it stands in the details only. */
+export function checkWords(id: string): string {
+  const key = `setup.checkTitle.${id}`;
+  return t(isOperatorMessageKey(key) ? key : "setup.check.unnamed");
+}
+
 export function CheckRow(props: { readonly check: SetupCheck; readonly repair?: CheckRepair }) {
   const open = signal(false);
   const recheck = () => props.repair?.recheck(props.check.id) ?? null;
   const fixed = () => props.repair?.fixed(props.check.id) ?? false;
-  const words = () => {
-    const key = `setup.checkTitle.${props.check.id}`;
-    return t(isOperatorMessageKey(key) ? key : "setup.check.unnamed");
-  };
   const askable = () => (props.check.status === "needs_agent" && !fixed() ? props.repair : undefined);
   return (
     <Row class="py-2.5">
@@ -143,7 +144,7 @@ export function CheckRow(props: { readonly check: SetupCheck; readonly repair?: 
           <View class="gap-1.5">
             <View class="flex-row flex-wrap items-center gap-2">
               <StatusMark tone={fixed() ? "ok" : CHECK_TONE[props.check.status]} />
-              <Text class="flex-1 min-w-60 text-sm font-medium text-strong">{words()}</Text>
+              <Text class="flex-1 min-w-60 text-sm font-medium text-strong">{checkWords(props.check.id)}</Text>
               <If
                 when={recheck()}
                 else={
