@@ -41,6 +41,7 @@ const CANONICAL_PACKAGES: ReadonlyArray<{
       "scaffold.md",
       "capability.md",
       "ci-scope.md",
+      "seat-tiers.md",
     ],
   },
   {

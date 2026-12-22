@@ -175,6 +175,7 @@ load_policy() {
 
 validate_roots() {
   local i j left right current component deploy_physical root_physical
+  (( ${#roots[@]} > 0 )) || return 0
   deploy_physical="$(cd deploy 2>/dev/null && pwd -P || true)"
   [[ -n "$deploy_physical" ]] || report_issue "Missing deploy directory"
 
@@ -340,7 +341,8 @@ enumerate_deploy_surface() {
 }
 
 load_policy
-if (( configured == 0 )); then
+# A repository without deploy/sql has no default root; an SQL file elsewhere under deploy/ is still an issue.
+if (( configured == 0 )) && [[ -d deploy/sql || -L deploy/sql ]]; then
   roots=("deploy/sql")
   namings=("ordered4")
 fi

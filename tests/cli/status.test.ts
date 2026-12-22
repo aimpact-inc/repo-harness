@@ -213,7 +213,7 @@ describe('status command (Phase 1C)', () => {
     }
   });
 
-  test('detects opt-in repo via .ai/harness/workflow-contract.json marker', () => {
+  test('detects an opt-in repo via .ai/harness/policy.json', () => {
     withTempHome('repo-harness-status', () => {
       const repo = fs.realpathSync(
         fs.mkdtempSync(path.join(os.tmpdir(), 'repo-harness-status-repo-')),
@@ -221,7 +221,7 @@ describe('status command (Phase 1C)', () => {
       try {
         execSync('git init', { cwd: repo, stdio: 'ignore' });
         fs.mkdirSync(path.join(repo, '.ai/harness'), { recursive: true });
-        fs.writeFileSync(path.join(repo, '.ai/harness/workflow-contract.json'), '{}');
+        fs.writeFileSync(path.join(repo, '.ai/harness/policy.json'), '{}');
         const r = runStatus(repo);
         expect(r.repo.inGitRepo).toBe(true);
         expect(r.repo.optIn).toBe(true);
@@ -242,7 +242,7 @@ describe('status command (Phase 1C)', () => {
         execSync('git init', { cwd: repo, stdio: 'ignore' });
         fs.mkdirSync(path.join(repo, '.ai/harness'), { recursive: true });
         fs.mkdirSync(path.join(repo, '.archcontext/model/nodes'), { recursive: true });
-        fs.writeFileSync(path.join(repo, '.ai/harness/workflow-contract.json'), '{}');
+        fs.writeFileSync(path.join(repo, '.ai/harness/policy.json'), '{}');
         fs.copyFileSync(path.join(ROOT, '.archcontext/manifest.yaml'), path.join(repo, '.archcontext/manifest.yaml'));
         fs.writeFileSync(path.join(repo, '.archcontext/product.yaml'), 'name: fixture\n');
         // The native export needs a valid model and a committed HEAD.

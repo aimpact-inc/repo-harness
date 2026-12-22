@@ -10,7 +10,7 @@ import { checkMcpLocalConfigFile } from '../../src/cli/mcp/local-config-check';
 import { HERDR_CORE_STEP, reconcileManagedArchctx, runGlobalRuntimeSetup, verifyInstalledManagedRuntime } from '../../src/cli/commands/global-runtime';
 import { HERDR_SKILL_STEP } from '../../src/cli/commands/herdr-skill';
 import { migrateSeatsConfiguration } from '../../src/effects/board/seats-dispatch/seats-migration';
-import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET, decodeSeatsConfig, type SeatsConfigV1 } from '../../src/core/board/seats-settings';
+import { DEFAULT_SEATS_CONFIG, decodeSeatsConfig, newWorkerSeat, type SeatsConfigV1 } from '../../src/core/board/seats-settings';
 import { SeatsConfigMigrationRequiredError } from '../../src/core/board/seats-dispatch/seats-settings-migration';
 import { buildSeatLaunch } from '../../src/core/board/seats-dispatch/seat-launch';
 import { writePiFleetRoles } from '../../src/effects/board/seats-dispatch/pi-fleet-roles';
@@ -22,6 +22,9 @@ import { ARCHCONTEXT_NODE_RANGE, ARCHITECTURE_DOCS_RENDERER_VERSION, productVers
 import { dependencies } from '../../package.json';
 import { installStateFixturePath, recordInstallOwnership, recordPluginSelection, RETIRED_CLI_LINES, seedGlobalPackageFixture, seedPathRecords, withTempHome } from '../helpers/install-ownership';
 import { writeFakeHc } from '../helpers/fake-hc';
+import { routeList, workerSeats } from '../helpers/seat-config-fixture';
+import { workerSeatId } from '../../src/core/board/worker-seat-id';
+import { HC_MIN_VERSION } from '../../src/core/terminal/herdr-pin';
 import { beginInstallHostTransaction, installProfileHostMutationPaths, installProfileTransactionPaths, installStateStatus, readInstallState, RETIRED_WAZA_RULE_FILES, rollbackInstallHostTransaction, versions } from '../../src/cli/installer/install-profile';
 import { applyGlobalContextRefresh, GLOBAL_RULES_EDITED, GLOBAL_RULES_END, inspectGlobalContext, preflightGlobalContextRefresh, renderGlobalRulesBlock, setReportingLanguage } from '../../src/cli/installer/global-context';
 import { CandidateRequestProtocolRetiredError, STAGED_SKILLS_HANDOFF_ENV, assertReceiptSelection, encodeCandidateRequest, parseCandidateReceipt, parseCandidateRequest, type CandidateReconciliationRequest } from '../../src/cli/commands/candidate-reconciliation';
@@ -120,53 +123,177 @@ test('bun fixture writes reject paths and symlinks outside their own temporary r
   } finally { rmSync(temporary, { recursive: true, force: true }); }
 });
 
-test('update removes stored routing mode and hyper values once, keeps a null worker-light and fills a null gatekeeper-fallback and the credit mode keys', () => {
+const { workers: _noWorkers, routing: _noRouting, ...ROLE_SEATS } = DEFAULT_SEATS_CONFIG;
+const { deep: _noDeep, normal: _noNormal, fast: _noFast, frontend: _noFrontend, ...ROUTING_LIMITS } = DEFAULT_SEATS_CONFIG.routing;
+const NO_TERMINALS = (): readonly string[] => [];
+
+const ASTRA_MEDIUM = { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'medium' } as const;
+const ASTRA_XHIGH = { ...ASTRA_MEDIUM, effort: 'xhigh' } as const;
+const OPUS_HIGH = { runtime: 'claude', model: 'opus', effort: 'high' } as const;
+const OPUS_XHIGH = { ...OPUS_HIGH, effort: 'xhigh' } as const;
+const OPUS_MEDIUM = { ...OPUS_HIGH, effort: 'medium' } as const;
+const SONNET_MEDIUM = { runtime: 'claude', model: 'sonnet', effort: 'medium' } as const;
+const NEON_HIGH = { runtime: 'agy', model: 'gemini-4-neon-high', effort: null } as const;
+const NEON_XHIGH = { runtime: 'agy', model: 'gemini-4-neon-xhigh', effort: null } as const;
+const HELIUM_XHIGH = { runtime: 'agy', model: 'gemini-helium-xhigh', effort: null } as const;
+const PI_NEON_HIGH = { runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', effort: 'high' } as const;
+const PI_NEON_XHIGH = { ...PI_NEON_HIGH, effort: 'xhigh' } as const;
+const PI_GLM_FLASH = { runtime: 'pi', model: 'zai/glm-5.3-flash', effort: 'high' } as const;
+
+// The shape before the worker tiers: six built-in worker seats and `custom` under their own keys, and five route classes.
+const RETIRED_BUILT_IN_WORKERS = {
+  worker: newWorkerSeat(ASTRA_MEDIUM),
+  'worker-deep': newWorkerSeat(ASTRA_XHIGH),
+  'worker-opus': newWorkerSeat(OPUS_XHIGH),
+  'worker-neon': newWorkerSeat(NEON_HIGH),
+  'worker-neon-deep': newWorkerSeat(NEON_XHIGH),
+  'worker-light': newWorkerSeat(HELIUM_XHIGH),
+};
+const RETIRED_CUSTOM_WORKERS = { 'worker-normal': newWorkerSeat(OPUS_MEDIUM), 'worker-sonnet': newWorkerSeat(SONNET_MEDIUM) };
+const RETIRED_ROUTE_LISTS = {
+  important_deep: ['worker-opus', 'worker-deep', 'worker-neon-deep'],
+  important_fast: ['worker-normal', 'worker', 'worker-neon'],
+  simple_deep: ['worker-normal', 'worker-neon-deep', 'worker-opus', 'worker-deep'],
+  simple_fast: ['worker-sonnet', 'worker-light', 'worker'],
+  frontend: ['worker-normal', 'worker-neon', 'worker-opus'],
+};
+const retiredSeats = (routingLimits: Record<string, unknown> = ROUTING_LIMITS): Record<string, unknown> =>
+  ({ ...ROLE_SEATS, ...RETIRED_BUILT_IN_WORKERS, custom: RETIRED_CUSTOM_WORKERS, routing: { ...routingLimits, ...RETIRED_ROUTE_LISTS } });
+const MIGRATED_WORKERS = workerSeats(OPUS_XHIGH, ASTRA_XHIGH, NEON_XHIGH, OPUS_MEDIUM, ASTRA_MEDIUM, NEON_HIGH, SONNET_MEDIUM, HELIUM_XHIGH);
+const MIGRATED_LISTS = {
+  deep: routeList('worker-opus-xhigh', 'worker-astra-xhigh', 'worker-neon-xhigh', 'worker-opus-medium'),
+  normal: routeList('worker-opus-medium', 'worker-astra-medium', 'worker-neon-high'),
+  fast: routeList('worker-sonnet-medium', 'worker-helium-xhigh', 'worker-astra-medium'),
+  frontend: routeList('worker-opus-medium', 'worker-neon-high', 'worker-opus-xhigh'),
+};
+const MIGRATED_SEATS = { ...DEFAULT_SEATS_CONFIG, workers: MIGRATED_WORKERS, routing: { ...DEFAULT_SEATS_CONFIG.routing, ...MIGRATED_LISTS } };
+
+const PI_ACP_SEATS: SeatsConfigV1 = {
+  ...DEFAULT_SEATS_CONFIG,
+  workers: workerSeats(PI_NEON_HIGH, PI_NEON_XHIGH, PI_GLM_FLASH),
+  routing: { ...DEFAULT_SEATS_CONFIG.routing, deep: routeList('worker-pi-neon-xhigh'), normal: routeList('worker-pi-neon-high'),
+    fast: routeList('worker-glm-flash-high'), frontend: routeList('worker-pi-neon-high') },
+};
+const PI_ACP_RETIRED_SEATS = {
+  ...ROLE_SEATS,
+  'worker-neon': newWorkerSeat(PI_NEON_HIGH),
+  'worker-neon-deep': newWorkerSeat(PI_NEON_XHIGH),
+  'worker-light': newWorkerSeat(PI_GLM_FLASH),
+  routing: { ...ROUTING_LIMITS, important_deep: ['worker-neon-deep'], important_fast: ['worker-neon'], simple_deep: [], simple_fast: ['worker-light'], frontend: ['worker-neon'] },
+};
+
+/** An `hc` that lists no terminal: the seats migration asks for live terminals before it renames a worker seat. */
+function writeIdleHc(directory: string): void {
+  writeExecutable(directory, join(directory, 'hc'), `#!/bin/sh\ncase "$1" in\n  ls) printf '{"terminals":[]}\\n' ;;\n  --skill) printf "%s\\n" "# hc manual (herdr-core)" "" "\\\`\\$HC_TERMINAL_ID\\\` is your address." ;;\n  *) printf 'hc ${HC_MIN_VERSION}\\n' ;;\nesac\n`);
+}
+
+function withSeatsHome(config: unknown, run: (path: string, env: NodeJS.ProcessEnv) => void): void {
+  const home = mkdtempSync(join(tmpdir(), 'seats-migration-'));
+  try {
+    mkdirSync(join(home, '.repo-harness'));
+    const path = join(home, '.repo-harness', 'config.json');
+    writeFileSync(path, JSON.stringify(config));
+    run(path, { HOME: home });
+  } finally { rmSync(home, { recursive: true, force: true }); }
+}
+
+test('update migrates the built-in and custom workers to derived seat ids and four lists once, and keeps the owner limits', () => {
+  const limits = { ...ROUTING_LIMITS, claude_saving_below_remaining: 30, claude_hyper_at_or_above_remaining: 60, exhausted_at_or_above_used: 90, codex_credit_mode: 'review' };
+  const stored = retiredSeats(limits);
+  expect(() => decodeSeatsConfig(stored)).toThrow(expect.objectContaining({ code: 'seats_config_migration_required' }));
+  withSeatsHome({ seats: stored, security: { mode: 'strict' } }, (path, env) => {
+    expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toBe(true);
+    const migrated = readFileSync(path, 'utf8');
+    expect(JSON.parse(migrated)).toEqual({ seats: { ...MIGRATED_SEATS, routing: { ...limits, ...MIGRATED_LISTS } }, security: { mode: 'strict' } });
+    expect(decodeSeatsConfig(JSON.parse(migrated).seats).workers).toEqual(MIGRATED_WORKERS);
+    expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toBe(false);
+    expect(readFileSync(path, 'utf8')).toBe(migrated);
+  });
+});
+
+test('update refuses two retired worker seats that derive one id with different settings, and writes nothing', () => {
+  const twin = { ...RETIRED_BUILT_IN_WORKERS.worker, tools: ['edit', 'read', 'shell'] };
+  withSeatsHome({ seats: { ...retiredSeats(), custom: { ...RETIRED_CUSTOM_WORKERS, 'worker-twin': twin } } }, (path, env) => {
+    const original = readFileSync(path, 'utf8');
+    expect(() => migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toThrow(expect.objectContaining({
+      code: 'seats_config_migration_blocked', message: expect.stringContaining('worker-astra-medium') }));
+    expect(readFileSync(path, 'utf8')).toBe(original);
+  });
+});
+
+test('update refuses to rename a worker seat that has a live terminal, and writes nothing', () => {
+  withSeatsHome({ seats: retiredSeats() }, (path, env) => {
+    const original = readFileSync(path, 'utf8');
+    expect(() => migrateSeatsConfiguration(env, undefined, undefined, id => id === 'worker-opus' ? ['task/1'] : [])).toThrow(expect.objectContaining({
+      code: 'seats_config_migration_blocked', message: expect.stringContaining('worker-opus (task/1)') }));
+    expect(readFileSync(path, 'utf8')).toBe(original);
+  });
+});
+
+test('update turns an active owner override of a retired worker into the route of its new worker seat', () => {
+  const override = { runtime: 'claude', model: 'sonnet', effort: 'high', authorized_at: '2026-12-01T00:00:00.000Z' };
+  withSeatsHome({ seats: retiredSeats(), seat_overrides: { 'worker-opus': override, 'gatekeeper-light': { ...override, runtime: 'pi', model: 'google-ai-ultra/gemini-4-carbon' } } }, (path, env) => {
+    expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toBe(true);
+    const migrated = JSON.parse(readFileSync(path, 'utf8'));
+    expect(Object.keys(migrated.seats.workers)).not.toContain('worker-opus-xhigh');
+    expect(migrated.seats.workers['worker-sonnet-high']).toEqual(newWorkerSeat({ runtime: 'claude', model: 'sonnet', effort: 'high' }));
+    expect(migrated.seats.routing.deep).toContainEqual({ seat: 'worker-sonnet-high', priority: 1 });
+    expect(Object.keys(migrated.seat_overrides)).toEqual(['gatekeeper-light']);
+  });
+  const retiredProvider = { ...override, runtime: 'pi', model: 'magpie/agy-cli/gemini-4-neon' };
+  withSeatsHome({ seats: retiredSeats(), seat_overrides: { 'worker-opus': retiredProvider } }, (path, env) => {
+    expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toBe(true);
+    expect(JSON.parse(readFileSync(path, 'utf8')).seats.workers['worker-pi-neon-high']).toMatchObject({ model: 'google-ai-ultra/gemini-4-neon' });
+  });
+  // Only an owner route could use a Claude model through Pi, so the update stops and names the seat.
+  const ownerOnly = { ...override, runtime: 'pi', model: 'magpie/auto/claude-opus-5-5' };
+  withSeatsHome({ seats: retiredSeats(), seat_overrides: { 'worker-opus': ownerOnly } }, (path, env) => {
+    const before = readFileSync(path, 'utf8');
+    expect(() => migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toThrow(expect.objectContaining({
+      code: 'seats_config_migration_blocked', message: expect.stringContaining('worker seat worker-opus uses a model that a worker seat cannot have'),
+    }));
+    expect(readFileSync(path, 'utf8')).toBe(before);
+  });
+});
+
+test('update removes stored routing mode and hyper values once and fills a null gatekeeper-fallback and the credit mode keys', () => {
   const home = mkdtempSync(join(tmpdir(), 'quota-mode-migration-'));
   try {
     mkdirSync(join(home, '.repo-harness'));
     const path = join(home, '.repo-harness', 'config.json');
     const { claude_saving_below_remaining: _claude, claude_hyper_at_or_above_remaining: _claudeHyper, exhausted_at_or_above_used: _exhausted, codex_credit_mode: _mode, codex_credit_floor: _floor, unavailable_pi_providers: _unavailable, ...routes } = DEFAULT_SEATS_CONFIG.routing;
-    const seats = { ...DEFAULT_SEATS_CONFIG, 'worker-light': null,
-      routing: { ...routes, important_fast: ['worker-opus', 'worker-neon', 'worker'] as const, simple_fast: ['worker'] as const,
-        mode: 'hyper', hyper: { claude: { model: 'opus', effort: 'high' }, advisor: { model: 'opus', effort: 'max' }, codex: { model: 'gpt-6-astra', effort: 'high' } } } };
+    const { deep: _deep, normal: _normal, fast: _fast, frontend: _frontend, ...retiredRoutes } = routes;
+    const hyperRouting = { ...retiredRoutes, mode: 'hyper', hyper: { claude: { model: 'opus', effort: 'high' }, advisor: { model: 'opus', effort: 'max' }, codex: { model: 'gpt-6-astra', effort: 'high' } } };
+    const seats = retiredSeats(hyperRouting);
     expect(() => decodeSeatsConfig(seats)).toThrow(expect.objectContaining({ code: 'seats_config_migration_required' }));
     const original = JSON.stringify({ seats, security: { mode: 'strict' } });
     writeFileSync(path, original);
-    expect(migrateSeatsConfiguration({ HOME: home })).toBe(true);
+    expect(migrateSeatsConfiguration({ HOME: home }, undefined, undefined, NO_TERMINALS)).toBe(true);
     const migrated = readFileSync(path, 'utf8');
-    expect(JSON.parse(migrated)).toEqual({ seats: { ...DEFAULT_SEATS_CONFIG, 'worker-light': null,
-      routing: { ...DEFAULT_SEATS_CONFIG.routing, important_fast: ['worker-opus', 'worker-neon', 'worker'], simple_fast: ['worker'] } }, security: { mode: 'strict' } });
-    expect(decodeSeatsConfig(JSON.parse(migrated).seats).routing).toEqual({
-      ...DEFAULT_SEATS_CONFIG.routing, important_fast: ['worker-opus', 'worker-neon', 'worker'], simple_fast: ['worker'],
-    });
-    expect(migrateSeatsConfiguration({ HOME: home })).toBe(false);
+    expect(JSON.parse(migrated)).toEqual({ seats: MIGRATED_SEATS, security: { mode: 'strict' } });
+    expect(decodeSeatsConfig(JSON.parse(migrated).seats).routing).toEqual(MIGRATED_SEATS.routing);
+    expect(migrateSeatsConfiguration({ HOME: home }, undefined, undefined, NO_TERMINALS)).toBe(false);
     expect(readFileSync(path, 'utf8')).toBe(migrated);
-    for (const routing of [{ ...seats.routing, mode: 'other' }, { ...seats.routing, hyper: {} }, { ...seats.routing, extra: true }]) {
+    const retiredRouting = (seats.routing as Record<string, unknown>);
+    for (const routing of [{ ...retiredRouting, mode: 'other' }, { ...retiredRouting, hyper: {} }, { ...retiredRouting, extra: true }]) {
       const invalid = JSON.stringify({ seats: { ...seats, routing } });
       writeFileSync(path, invalid);
-      expect(() => migrateSeatsConfiguration({ HOME: home })).toThrow('seats_config_invalid');
+      expect(() => migrateSeatsConfiguration({ HOME: home }, undefined, undefined, NO_TERMINALS)).toThrow('seats_config_invalid');
       expect(readFileSync(path, 'utf8')).toBe(invalid);
     }
     const { 'gatekeeper-fallback': _fallback, ...withoutFallback } = DEFAULT_SEATS_CONFIG;
     expect(() => decodeSeatsConfig(withoutFallback)).toThrow(expect.objectContaining({ code: 'seats_config_migration_required' }));
     writeFileSync(path, JSON.stringify({ seats: withoutFallback }));
-    expect(migrateSeatsConfiguration({ HOME: home })).toBe(true);
+    expect(migrateSeatsConfiguration({ HOME: home }, undefined, undefined, NO_TERMINALS)).toBe(true);
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ seats: DEFAULT_SEATS_CONFIG });
     const stored = { ...DEFAULT_SEATS_CONFIG, routing: { ...routes, claude_saving_below_remaining: 30, codex_hyper_at_or_above_remaining: 70 } };
     expect(() => decodeSeatsConfig(stored)).toThrow(expect.objectContaining({ code: 'seats_config_migration_required' }));
     writeFileSync(path, JSON.stringify({ seats: stored }));
-    expect(migrateSeatsConfiguration({ HOME: home })).toBe(true);
+    expect(migrateSeatsConfiguration({ HOME: home }, undefined, undefined, NO_TERMINALS)).toBe(true);
     expect(JSON.parse(readFileSync(path, 'utf8')).seats.routing)
       .toEqual({ ...DEFAULT_SEATS_CONFIG.routing, claude_saving_below_remaining: 30 });
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
-
-const PI_ACP_SEATS: SeatsConfigV1 = {
-  ...DEFAULT_SEATS_CONFIG,
-  'worker-neon': { runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', advisor_model: null, effort: 'high', tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ['explorer'] },
-  'worker-neon-deep': { runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', advisor_model: null, effort: 'xhigh', tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ['explorer'] },
-  'worker-light': { runtime: 'pi', model: 'zai/glm-5.3-flash', advisor_model: null, effort: null, tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: [] },
-};
 
 test('update renames retired seats, remaps routing, strips disallowed fleet roles, and preserves stored runtimes', () => {
   const home = mkdtempSync(join(tmpdir(), 'council-migration-'));
@@ -175,20 +302,22 @@ test('update renames retired seats, remaps routing, strips disallowed fleet role
     mkdirSync(directory);
     const path = join(directory, 'config.json');
     const env = { HOME: home };
-    const { council: _council, 'worker-opus': workerOpus, 'worker-neon': workerNeon, 'worker-neon-deep': _deep, routing, ...rest } = PI_ACP_SEATS;
+    const { council: _council, ...roles } = ROLE_SEATS;
     const legacySeats = {
-      ...rest,
-      'worker-deep': DEFAULT_SEATS_CONFIG.worker,
+      ...roles,
+      worker: newWorkerSeat(ASTRA_MEDIUM),
+      'worker-deep': newWorkerSeat(ASTRA_XHIGH),
       planner: { runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: ['net', 'read', 'shell'], fleet: ['deep-reasoner', 'explorer'] },
-      'worker-important': { ...workerOpus, fleet: ['deep-reasoner', 'explorer'] },
-      'worker-important-fast': { ...workerNeon, fleet: ['deep-reasoner', 'explorer'] },
+      'worker-important': { ...newWorkerSeat(OPUS_HIGH), fleet: ['deep-reasoner', 'explorer'] },
+      'worker-important-fast': { ...newWorkerSeat(PI_NEON_HIGH), fleet: ['deep-reasoner', 'explorer'] },
       'gatekeeper-deep': { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'codex', model: 'gpt-6.1-terra' },
-      'worker-light': { ...rest['worker-light']!, fleet: ['explorer'] },
+      'worker-light': { ...newWorkerSeat(PI_GLM_FLASH), fleet: ['explorer'] },
       routing: {
-        ...routing,
-        important_deep: ['worker-important', 'worker-important-fast', 'worker-deep'],
+        ...ROUTING_LIMITS,
+        important_deep: ['worker-important', 'worker-important-fast', 'worker-light', 'worker-deep'],
         important_fast: ['worker-important', 'worker-important-fast', 'worker', 'worker-light'],
-        simple_deep: ['worker-important-fast', 'worker-deep'],
+        simple_deep: ['worker', 'worker-deep'],
+        simple_fast: ['worker-light', 'worker'],
         frontend: ['worker-important', 'worker-important-fast'],
       },
       pi_sub_agent_models: { explorer: 'custom/model' },
@@ -197,44 +326,39 @@ test('update renames retired seats, remaps routing, strips disallowed fleet role
     expect(decodeSeatsConfig(undefined).council).toBeNull();
     expect(() => decodeSeatsConfig(legacySeats)).toThrow(SeatsConfigMigrationRequiredError);
     writeFileSync(path, JSON.stringify({ seats: legacySeats, agents }));
-    expect(migrateSeatsConfiguration(env)).toBe(true);
+    expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toBe(true);
     const migrated = readFileSync(path, 'utf8');
     const parsed = JSON.parse(migrated);
     expect(parsed.agents).toEqual(agents);
-    expect('planner' in parsed.seats).toBe(false);
-    expect('worker-important' in parsed.seats).toBe(false);
-    expect('worker-important-fast' in parsed.seats).toBe(false);
-    expect('gatekeeper-deep' in parsed.seats).toBe(false);
+    for (const retired of ['planner', 'worker-important', 'worker-important-fast', 'gatekeeper-deep', 'worker', 'worker-light']) expect(retired in parsed.seats).toBe(false);
     expect(parsed.seats.council).toEqual({ runtime: 'claude', model: 'fable', advisor_model: null, effort: 'high', tools: ['net', 'read', 'shell'], fleet: ['explorer'] });
-    expect(parsed.seats['worker-opus'].fleet).toEqual(['explorer']);
-    expect(parsed.seats['worker-neon']).toEqual({ ...workerNeon, fleet: ['explorer'] });
-    expect(parsed.seats['worker-light'].fleet).toEqual([]);
-    expect(parsed.seats['worker-neon-deep']).toBeNull();
+    // A stored seat keeps its allowed sub-agent, also the Google AI Ultra seat, which gets none when it is new.
+    expect(parsed.seats.workers).toEqual({ ...workerSeats(ASTRA_MEDIUM, ASTRA_XHIGH, OPUS_HIGH, PI_GLM_FLASH),
+      'worker-pi-neon-high': { ...newWorkerSeat(PI_NEON_HIGH), fleet: ['explorer'] } });
     expect(parsed.seats.routing).toEqual({ ...DEFAULT_SEATS_CONFIG.routing,
-      important_deep: ['worker-opus', 'worker-neon', 'worker-deep'],
-      important_fast: ['worker-opus', 'worker-neon', 'worker', 'worker-light'],
-      simple_deep: ['worker-neon', 'worker-deep'] });
+      deep: routeList('worker-opus-high', 'worker-pi-neon-high', 'worker-astra-xhigh', 'worker-astra-medium', 'worker-glm-flash-high'),
+      normal: routeList('worker-opus-high', 'worker-pi-neon-high', 'worker-astra-medium', 'worker-glm-flash-high'),
+      fast: routeList('worker-astra-medium', 'worker-glm-flash-high'),
+      frontend: routeList('worker-opus-high', 'worker-pi-neon-high') });
     expect(parsed.seats.pi_sub_agent_models).toEqual({ explorer: 'custom/model' });
-    expect(migrateSeatsConfiguration(env)).toBe(false);
+    expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toBe(false);
     expect(readFileSync(path, 'utf8')).toBe(migrated);
 
-    // Legacy layout without worker-neon backfills worker-neon to native agy while keeping missing worker-neon-deep null.
+    // A section without `routing` takes each list from the seats that it holds.
     const minimalLegacy = {
       orchestrator: DEFAULT_SEATS_CONFIG.orchestrator,
-      worker: DEFAULT_SEATS_CONFIG.worker,
+      worker: newWorkerSeat(ASTRA_MEDIUM),
     };
     writeFileSync(path, JSON.stringify({ seats: minimalLegacy, agents }));
-    expect(migrateSeatsConfiguration(env)).toBe(true);
+    expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toBe(true);
     const backfilled = JSON.parse(readFileSync(path, 'utf8')).seats;
-    expect(backfilled['worker-neon']).toEqual(DEFAULT_SEATS_CONFIG['worker-neon']);
-    expect(backfilled['worker-deep']).toBeNull();
-    expect(backfilled['worker-neon-deep']).toBeNull();
+    expect(backfilled.workers).toEqual(workerSeats(ASTRA_MEDIUM));
     expect(backfilled.routing).toEqual({
       ...DEFAULT_SEATS_CONFIG.routing,
-      important_deep: ['worker-opus'],
-      simple_deep: ['worker-opus'],
-      simple_fast: ['worker'],
+      normal: routeList('worker-astra-medium'),
+      fast: routeList('worker-astra-medium'),
     });
+    expect(backfilled.custom).toBeUndefined();
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -286,15 +410,20 @@ test('update strips retired fleet roles once and leaves the saved seats ready fo
     const path = join(directory, 'config.json');
     const bun = join(home, 'bun');
     writeExecutable(home, bun, '#!/bin/bash\nif [[ "$1" == "--version" ]]; then echo 1.4.0; fi\nexit 0\n');
-    const env = { ...sanitizedChildEnv(home), REPO_HARNESS_HOME: directory, REPO_HARNESS_BUN_EXECUTABLE: bun };
+    writeIdleHc(home);
+    const env = { ...sanitizedChildEnv(home), PATH: [home, process.env.PATH].filter(Boolean).join(delimiter), REPO_HARNESS_HOME: directory, REPO_HARNESS_BUN_EXECUTABLE: bun };
     const legacyFleet = ['deep-reasoner', 'deep-worker', 'explorer', 'fast-worker', 'gatekeeper', 'harness-evaluator', 'root-cause-prover'];
-    const seats = { ...PI_ACP_SEATS,
-      orchestrator: { ...PI_ACP_SEATS.orchestrator, fleet: ['gatekeeper'] },
-      'worker-neon': { ...PI_ACP_SEATS['worker-neon'], fleet: legacyFleet },
-      worker: { ...PI_ACP_SEATS.worker, runtime: 'codex' as const, model: 'custom-codex-model', effort: 'low', tools: ['edit', 'read', 'shell'], fleet: legacyFleet },
-      'worker-opus': { ...PI_ACP_SEATS['worker-opus'], model: 'custom-claude-model', fleet: legacyFleet },
-      'worker-light': { ...PI_ACP_SEATS['worker-light']!, model: 'magpie/codex/gpt-6.2-sol', fleet: legacyFleet },
-      routing: { ...PI_ACP_SEATS.routing, simple_fast: ['worker-light', 'worker'], claude_saving_below_remaining: 35 },
+    const codex = { runtime: 'codex', model: 'custom-codex-model', effort: 'low' } as const;
+    const claude = { runtime: 'claude', model: 'custom-claude-model', effort: 'high' } as const;
+    const solPi = { runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol', effort: null } as const;
+    const seats = { ...ROLE_SEATS,
+      orchestrator: { ...ROLE_SEATS.orchestrator, fleet: ['gatekeeper'] },
+      'worker-neon': { ...newWorkerSeat(PI_NEON_HIGH), fleet: legacyFleet },
+      worker: { ...newWorkerSeat(codex), fleet: legacyFleet },
+      'worker-opus': { ...newWorkerSeat(claude), fleet: legacyFleet },
+      'worker-light': { ...newWorkerSeat(solPi), fleet: legacyFleet },
+      routing: { ...ROUTING_LIMITS, claude_saving_below_remaining: 35, important_deep: ['worker-opus'], important_fast: ['worker', 'worker-neon'],
+        simple_deep: [], simple_fast: ['worker-light', 'worker'], frontend: ['worker-neon', 'worker-opus'] },
     };
     const agents = { enabled: ['claude', 'codex', 'pi'], uses: { review: [] } };
     const original = JSON.stringify({ agents, seats, custom: 'keep me' });
@@ -309,69 +438,38 @@ test('update strips retired fleet roles once and leaves the saved seats ready fo
     const backup = readdirSync(directory).find(name => name.startsWith('config.json.bak-'))!;
     expect(readFileSync(join(directory, backup), 'utf8')).toBe(original);
     const migrated = readSeatsConfiguration(env);
-    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ agents, custom: 'keep me', seats: { ...seats,
-      orchestrator: { ...seats.orchestrator, fleet: [] },
-      'worker-neon': { ...seats['worker-neon'], fleet: ['explorer'] },
-      worker: { ...seats.worker, fleet: ['explorer'] },
-      'worker-opus': { ...seats['worker-opus'], fleet: ['explorer'] },
-      'worker-light': { ...seats['worker-light'], fleet: [] },
+    const codexId = workerSeatId(codex);
+    const claudeId = workerSeatId(claude);
+    const solId = workerSeatId(solPi);
+    const piId = workerSeatId(PI_NEON_HIGH);
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ agents, custom: 'keep me', seats: { ...ROLE_SEATS,
+      orchestrator: { ...ROLE_SEATS.orchestrator, fleet: [] },
+      workers: { ...workerSeats(codex, claude, solPi), [piId]: { ...newWorkerSeat(PI_NEON_HIGH), fleet: ['explorer'] } },
+      routing: { ...ROUTING_LIMITS, claude_saving_below_remaining: 35, deep: routeList(claudeId), normal: routeList(codexId, piId),
+        fast: routeList(solId, codexId), frontend: routeList(piId, claudeId) },
     } });
-    expect(migrateSeatsConfiguration(env)).toBe(false);
+    expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toBe(false);
 
-    const saved = { ...migrated.seats, worker: { ...migrated.seats.worker, effort: 'medium' } };
-    expect((await applySeatsSettings({ expected_revision: migrated.revision, seats: saved }, env)).changed_keys).toEqual(['seats.worker.effort']);
+    const saved = { ...migrated.seats, workers: { ...migrated.seats.workers, [codexId]: { ...migrated.seats.workers[codexId]!, tools: ['edit', 'read', 'shell'] as const } } };
+    expect((await applySeatsSettings({ expected_revision: migrated.revision, seats: saved }, env)).changed_keys).toEqual([`seats.workers.${codexId}.tools`]);
     const current = readSeatsConfiguration(env).seats;
     expect(current).toEqual(saved);
-    const codex = buildSeatLaunch('worker', current.worker, 'seats', []);
-    expect(codex.argv).toEqual(expect.arrayContaining(['codex', 'custom-codex-model']));
-    expect(codex.brief).toContain('`explorer`');
-    const claude = buildSeatLaunch('worker-opus', current['worker-opus'], 'seats', legacyFleet);
-    expect(claude.argv).toEqual(expect.arrayContaining(['claude', 'custom-claude-model', '--disallowedTools', 'Agent(deep-reasoner)']));
-    expect(claude.brief).toContain('`explorer`');
-    const piSeat = current['worker-neon'];
+    const codexLaunch = buildSeatLaunch(codexId, current.workers[codexId]!, 'seats', []);
+    expect(codexLaunch.argv).toEqual(expect.arrayContaining(['codex', 'custom-codex-model']));
+    expect(codexLaunch.brief).toContain('`explorer`');
+    const claudeLaunch = buildSeatLaunch(claudeId, current.workers[claudeId]!, 'seats', legacyFleet);
+    expect(claudeLaunch.argv).toEqual(expect.arrayContaining(['claude', 'custom-claude-model', '--disallowedTools', 'Agent(deep-reasoner)']));
+    expect(claudeLaunch.brief).toContain('`explorer`');
+    const piSeat = current.workers[piId]!;
     const roles = writePiFleetRoles(piSeat.fleet, env);
-    const pi = buildSeatLaunch('worker-neon', piSeat, 'seats', [], { piRoleDirectory: roles });
+    const pi = buildSeatLaunch(piId, piSeat, 'seats', [], { piRoleDirectory: roles });
     expect(pi.argv).toEqual(expect.arrayContaining(['pi', `PI_SUBAGENT_EXTRA_AGENT_DIRS=${roles}`]));
     expect(readdirSync(roles).sort()).toEqual(['rh-explorer.md']);
 
     const malformed = JSON.stringify({ seats: { ...seats, worker: { ...seats.worker, fleet: ['fast-worker', 'unknown-role'] } } });
     writeFileSync(path, malformed);
-    expect(() => migrateSeatsConfiguration(env)).toThrow('seats_config_invalid: seats.worker.fleet');
+    expect(() => migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toThrow(`seats_config_invalid: seats.workers.${codexId}.fleet`);
     expect(readFileSync(path, 'utf8')).toBe(malformed);
-  } finally { rmSync(home, { recursive: true, force: true }); }
-});
-
-test('update adds a null Neon deep seat and preserves saved routes with a Neon host enabled', () => {
-  const home = mkdtempSync(join(tmpdir(), 'neon-deep-migration-'));
-  try {
-    const directory = join(home, '.repo-harness');
-    mkdirSync(directory);
-    const path = join(directory, 'config.json');
-    const bun = join(home, 'bun');
-    writeExecutable(home, bun, '#!/bin/bash\nif [[ "$1" == "--version" ]]; then echo 1.4.0; fi\nexit 0\n');
-    writeFakeHc(home);
-    const env = { ...sanitizedChildEnv(home), PATH: [home, process.env.PATH].filter(Boolean).join(delimiter),
-      REPO_HARNESS_HOME: directory, REPO_HARNESS_BUN_EXECUTABLE: bun };
-    const { 'worker-neon-deep': _deep, ...native } = NATIVE_SEATS_PRESET;
-    const seats = { ...native,
-      'worker-deep': native.worker,
-      'worker-light': { ...PI_ACP_SEATS['worker-light']!, model: 'magpie/group/deepseek-v4.1-flash' },
-      routing: { ...native.routing, important_deep: ['worker-deep', 'worker-neon', 'worker-opus'],
-        simple_deep: ['worker-deep'], important_fast: ['worker-neon'], simple_fast: ['worker'] },
-    } satisfies Omit<SeatsConfigV1, 'worker-neon-deep'>;
-    const enabled = ['antigravity', 'claude', 'pi'];
-    const agents = { enabled, uses: { review: [] } };
-    const original = JSON.stringify({ agents, seats }, null, 4);
-    writeFileSync(path, original);
-    const update = runGlobalRuntimeSetup({
-      sourceRoot: ROOT, cwd: home, plugins: [], updateMode: true, installCli: false,
-      syncSkill: false, hostAdapters: false, externalSkills: false, env,
-    });
-    expect(update.exitCode, update.stdout).toBe(0);
-    const backup = readdirSync(directory).find(name => name.startsWith('config.json.bak-'))!;
-    expect(readFileSync(join(directory, backup), 'utf8')).toBe(original);
-    expect(readSeatsConfiguration(env).seats).toEqual({ ...seats, 'worker-neon-deep': null });
-    expect(migrateSeatsConfiguration(env)).toBe(false);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
@@ -386,20 +484,21 @@ test('update keeps one exact configuration backup for update migrations, skips u
         mkdirSync(directory);
         const path = join(directory, 'config.json');
         const backup = `${path}.bak-${timestamp.replace(/[:.]/g, '-')}-update`;
-        const routing = kind === 'brain-only' || kind === 'unchanged' || kind === 'malformed-docs' ? PI_ACP_SEATS.routing
-          : kind === 'malformed-agy-threshold' ? { ...PI_ACP_SEATS.routing, agy_saving_below_remaining: '25' }
-          : { ...PI_ACP_SEATS.routing, codex_hyper_at_or_above_remaining: 70, agy_saving_below_remaining: 25 };
+        const base = kind === 'both' ? PI_ACP_RETIRED_SEATS : PI_ACP_SEATS;
+        const routing = kind === 'brain-only' || kind === 'unchanged' || kind === 'malformed-docs' ? base.routing
+          : kind === 'malformed-agy-threshold' ? { ...base.routing, agy_saving_below_remaining: '25' }
+          : { ...base.routing, codex_hyper_at_or_above_remaining: 70, agy_saving_below_remaining: 25 };
         const seats = kind === 'both' || kind === 'backup-failure'
-          ? { ...PI_ACP_SEATS, routing, 'gatekeeper-fallback': undefined } : { ...PI_ACP_SEATS, routing };
-        const neon = kind === 'both' ? { ...seats['worker-neon'], model: 'magpie/agy-cli/gemini-4-neon' } : seats['worker-neon'];
+          ? { ...base, routing, 'gatekeeper-fallback': undefined } : { ...base, routing };
+        const stored = kind === 'both' ? { ...seats, 'worker-neon': { ...PI_ACP_RETIRED_SEATS['worker-neon'], model: 'magpie/agy-cli/gemini-4-neon' } } : seats;
         const override = { runtime: 'pi', effort: 'medium', authorized_at: '2026-11-17T00:00:00.000Z' };
         const currentAgents = { enabled: ['claude', 'codex'], uses: { review: ['codex'] } };
-        const original = Buffer.from(`${JSON.stringify({ seats: { ...seats, 'worker-neon': neon },
+        const original = Buffer.from(`${JSON.stringify({ seats: stored,
           ...(kind === 'threshold-only' || kind === 'malformed-docs' ? { agents: {
             enabled: currentAgents.enabled, uses: { docs: ['claude'], ...currentAgents.uses },
             default_docs: kind === 'threshold-only' ? 'claude' : 'codex',
           } } : {}),
-          ...(kind === 'both' ? { seat_overrides: { 'worker-neon': { ...override, model: 'magpie/agy-cli/gemini-4-carbon' } } } : {}),
+          ...(kind === 'both' ? { seat_overrides: { 'gatekeeper-light': { ...override, model: 'magpie/agy-cli/gemini-4-carbon' } } } : {}),
           ...(kind === 'unchanged' || kind === 'threshold-only' || kind === 'malformed-agy-threshold' ? {} : { brainRoot: '/old-vault' }), custom: '雪',
         }, null, 4)}\r\n`);
         writeFileSync(path, original);
@@ -409,10 +508,11 @@ test('update keeps one exact configuration backup for update migrations, skips u
         if (kind === 'backup-failure') mkdirSync(backup);
         const bun = join(home, 'bun');
         writeExecutable(home, bun, '#!/bin/bash\nif [[ "$1" == "--version" ]]; then echo 1.4.0; fi\nexit 0\n');
+        writeIdleHc(home);
         const runUpdate = () => runGlobalRuntimeSetup({
           sourceRoot: ROOT, cwd: home, plugins: [], updateMode: true, installCli: false,
           syncSkill: false, hostAdapters: false, externalSkills: false,
-          env: { ...sanitizedChildEnv(home), HOME: home, REPO_HARNESS_HOME: directory, BUN_INSTALL: join(home, '.bun'), REPO_HARNESS_BUN_EXECUTABLE: bun },
+          env: { ...sanitizedChildEnv(home), HOME: home, PATH: [home, process.env.PATH].filter(Boolean).join(delimiter), REPO_HARNESS_HOME: directory, BUN_INSTALL: join(home, '.bun'), REPO_HARNESS_BUN_EXECUTABLE: bun },
         });
         const result = runUpdate();
         const backups = readdirSync(directory).filter(name => name.startsWith('config.json.bak-'));
@@ -434,7 +534,7 @@ test('update keeps one exact configuration backup for update migrations, skips u
         }
         if (kind === 'malformed-agy-threshold') {
           expect(result.exitCode).toBe(1);
-          expect(result.steps.at(-1)).toMatchObject({ step: 'migrate seats configuration', status: 'failed', detail: 'seats_config_invalid' });
+          expect(result.steps.at(-1)).toMatchObject({ step: 'migrate seats configuration', status: 'failed', detail: 'seats_config_invalid: seats.routing.agy_saving_below_remaining' });
           expect(readFileSync(path)).toEqual(original);
           expect(backups).toEqual([]);
           continue;
@@ -448,7 +548,7 @@ test('update keeps one exact configuration backup for update migrations, skips u
           expect(result.stdout).toContain(backup);
           expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ seats: PI_ACP_SEATS, custom: '雪',
             ...(kind === 'threshold-only' ? { agents: currentAgents } : {}),
-            ...(kind === 'both' ? { seat_overrides: { 'worker-neon': { ...override, model: 'google-ai-ultra/gemini-4-carbon' } } } : {}),
+            ...(kind === 'both' ? { seat_overrides: { 'gatekeeper-light': { ...override, model: 'google-ai-ultra/gemini-4-carbon' } } } : {}),
           });
           if (kind === 'threshold-only') {
             expect(result.steps.find(step => step.step === 'remove retired docs host settings')?.status).toBe('ok');
@@ -476,7 +576,7 @@ test('update preflight stops on a refused mcp.local.json before the seats write 
     const bunLog = join(tmp, 'bun.log');
     writeExecutable(tmp, join(fakeBin, 'bun'), `#!/bin/bash\nprintf '%s\\n' "$*" >> "${bunLog}"\nif [[ "\${1:-}" == "--version" ]]; then echo 1.3.14; fi\nexit 0\n`);
     const config = join(home, '.repo-harness', 'config.json');
-    writeFileSync(config, JSON.stringify({ seats: { ...DEFAULT_SEATS_CONFIG, 'worker-light': null, 'gatekeeper-fallback': undefined } }));
+    writeFileSync(config, JSON.stringify({ seats: { ...DEFAULT_SEATS_CONFIG, 'gatekeeper-fallback': undefined } }));
     const before = readFileSync(config, 'utf8');
     const run = () => runGlobalRuntimeSetup({
       sourceRoot: ROOT, cwd: tmp, plugins: ['mcp'], mcpLocalConfigCheck: checkMcpLocalConfigFile, installCli: false, updateMode: true, syncSkill: false, hostAdapters: false, externalSkills: false,

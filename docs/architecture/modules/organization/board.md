@@ -1,6 +1,6 @@
 # organization/board 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-board" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:a4ef5f266f591de8d80fd00e5921074af070a6cf56a4616875b92328e9a1991f" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-board" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:710cfa85370d4b4096a774402b9c84c49153ceaa6d1619e490db23d2b770fdd5" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.organization.board`(kind `capability`)
 > **Matched Prefixes**:`src/core/board/**`、`src/effects/board/**`、`src/cli/commands/autopilot.ts`、`src/cli/commands/board.ts`、`src/cli/commands/board/**`、`src/cli/commands/capacity.ts`、`src/cli/commands/quota.ts`、`src/cli/commands/seats-input.ts`、`src/cli/commands/seats-labels.ts`、`src/cli/commands/seats-launch.ts`、`src/cli/commands/seats-runtime.ts`、`src/cli/commands/seats.ts`
@@ -49,7 +49,7 @@ flowchart LR
 
 | 宣告入口 | 錨點 | 職責 |
 | --- | --- | --- |
-| `entrypoint.board.command` | `src/cli/commands/board.ts#buildBoardCommand` | `sink.board.collect` → `src/effects/board/collect.ts#collectBoardAsync`、`sink.board.attention` → `src/core/board/attention.ts#evaluateBoardAttention` |
+| `entrypoint.board.command` | `src/cli/commands/board.ts#buildBoardCommand` | `sink.board.collect` → `src/effects/board/collect.ts#collectBoardAsync`、`sink.board.attention` → `src/core/board/attention.ts#evaluateBoardAttention`、`sink.board.cosign` → `src/cli/commands/board/cosign.ts#registerBoardCosign` |
 
 組件入口:
 
@@ -67,10 +67,10 @@ flowchart LR
 出向關係:
 
 - `calls` → `component.board.cli` — Expose board, attention, seats and quota commands, and validate and post typed protocol comments through board post
-- `depends-on` → `capability.verification.acceptance-review` — Resolve review model families for board review selection.
+- `depends-on` → `capability.verification.acceptance-review` — Resolve model families for review selection. Use the cosign contract and replay verified decision evidence during review planning.
 - `depends-on` → `capability.verification.evals-checks` — Match open CI repair issues by the marker that the CI report writes
 - `depends-on` → `capability.runtime-harness.evidence-ledger` — Use shared evidence decoders and hashes for board records.
-- `depends-on` → `capability.workflow-engine.execution-primitives` — Build the seat launch from the pane prefix, the hc terminal labels, the repository registry and the Git common directory. Read the Git runner, the hc pin, the repo-harness home and the secret token rules for the board.
+- `depends-on` → `capability.workflow-engine.execution-primitives` — Build the seat launch from the pane prefix, the hc terminal labels, the repository registry and the Git common directory. Read the Git runner, the hc pin, the repo-harness home and the secret token rules for the board. Redact review and dispatch input with the shared review input rules. Reuse private session file operations for cosign.
 - `depends-on` → `component.contract-assets.fleet-role-profiles` — Read the fleet role profiles for the seat ranges, the seat sub-agents and the seats section check.
 - `depends-on` → `capability.runtime-harness.global-runtime-reconciliation` — Read and change the seats section through the shared global configuration transaction, and read the package version for the codex app-server client.
 - `depends-on` → `capability.runtime-harness.hook-adapters` — Project the selected skill surface for seat launch.
@@ -79,13 +79,13 @@ flowchart LR
 
 入向關係:
 
-- `depends-on` ← `capability.verification.acceptance-review` — Read seat settings and board review sources for review collection and publication.
+- `depends-on` ← `capability.verification.acceptance-review` — Read seat settings and Board review sources for collection and publication. Reuse the Board proposal resolver, launch format, seat session record and private worktree input checks for cosign. Ask the Supervisor through the mailbox client to verify scope growth for a seat.
 - `depends-on` ← `capability.runtime-harness.architecture` — Resolve the GitHub repository for projection slice base links.
 - `depends-on` ← `capability.workflow-engine.contract-assets` — Render the change hazard table in agentic-development-flow.md from the board hazard list reader.
 - `depends-on` ← `capability.verification.evals-checks` — Test Board behavior through its source modules
 - `depends-on` ← `component.execution-primitives.hc-client` — Implement the board host port (seat terminals by parent label and the hc version) and the attention host port (start watcher terminals with hc run, read watcher terminals, and send to and wait on seat terminals)
-- `calls` ← `component.global-runtime-reconciliation.cli-root` — Register the board, seats and quota commands, and read the declared output bounds of the BBS commands for the command manifest
-- `depends-on` ← `capability.runtime-harness.hook-adapters` — Read seat reset state in lifecycle hook handlers, and record the input sequence of each orchestrator prompt.
+- `calls` ← `component.global-runtime-reconciliation.cli-root` — Register the board, seats and quota commands. Check the declared output bounds of the BBS, judgment and cosign commands against their renderers.
+- `depends-on` ← `capability.runtime-harness.hook-adapters` — Read seat reset state and record the orchestrator input sequence. Pass the bound Codex session and transcript path to the Board session store for cosign verification.
 - `calls` ← `component.mcp-sidecar.primary` — Validate seat mailbox tool arguments against the mailbox contract and send each request through the mailbox client
 - `depends-on` ← `capability.runtime-harness.operator` — Serve and show the board of one parent issue: decode the board and parent documents that the board observer worker reads, and evaluate the attention rules in the browser. Read the seat, quota and agent settings contracts, read quota through the core readers, and save seats through the core writer. For the home board, read the Supervisor key to get one temporary read grant, read the BBS home through the mailbox client and decode it with the board contract. For the conversation, use that key to get one separate grant for one repository, read the live seat bindings and send ordinary feedback through the mailbox client, and reuse the seat terminal checks, the orchestrator session record and the board redaction rules.
 - `depends-on` ← `capability.runtime-harness.task-agent-host` — Read board blocked-turn classification and autopilot park categories for notification delivery
@@ -123,13 +123,13 @@ flowchart LR
 | 組件 | 名稱 | 規模量級 | 宣告入口 |
 | --- | --- | --- | --- |
 | `component.board.acceptance-gate-core` | Review and Merge (core) | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
-| `component.board.acceptance-gate-effects` | Review and Merge (effects) | `2–5` 個文件 / `1000–2000` 行 | 未宣告 |
+| `component.board.acceptance-gate-effects` | Review and Merge (effects) | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.board.assets-layer` | Board (assets) | `2–5` 個文件 / `50–100` 行 | 未宣告 |
 | `component.board.attention-inbox-core` | Attention and Inbox (core) | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
-| `component.board.attention-inbox-effects` | Attention and Inbox (effects) | `20–50` 個文件 / `5000–10000` 行 | 未宣告 |
-| `component.board.board-snapshot-core` | Board Snapshot (core) | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
+| `component.board.attention-inbox-effects` | Attention and Inbox (effects) | `10–20` 個文件 / `5000–10000` 行 | 未宣告 |
+| `component.board.board-snapshot-core` | Board Snapshot (core) | `5–10` 個文件 / `500–1000` 行 | 未宣告 |
 | `component.board.board-snapshot-effects` | Board Snapshot (effects) | `10–20` 個文件 / `1000–2000` 行 | 未宣告 |
-| `component.board.cli` | Board (cli) | `20–50` 個文件 / `2000–5000` 行 | 未宣告 |
+| `component.board.cli` | Board (cli) | `20–50` 個文件 / `5000–10000` 行 | 未宣告 |
 | `component.board.core` | Shared Board Contracts | `20–50` 個文件 / `5000–10000` 行 | 未宣告 |
 | `component.board.effects` | Shared Board Operations | `20–50` 個文件 / `5000–10000` 行 | 未宣告 |
 | `component.board.seats-dispatch-core` | Seat Dispatch (core) | `20–50` 個文件 / `5000–10000` 行 | 未宣告 |

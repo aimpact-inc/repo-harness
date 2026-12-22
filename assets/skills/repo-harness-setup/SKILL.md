@@ -1,7 +1,7 @@
 ---
 name: repo-harness-setup
 description: Canonical rule owner for installing, migrating, upgrading, repairing, scaffolding, and capability-configuring the repo-harness workflow in a repository.
-when_to_use: "repo-harness-setup, initialize existing repo, migrate legacy repo, upgrade harness, repair harness, scaffold new project, add capability boundary, impact-scoped CI"
+when_to_use: "repo-harness-setup, initialize existing repo, migrate legacy repo, upgrade harness, repair harness, scaffold new project, add capability boundary, impact-scoped CI, worker tiers"
 ---
 
 # repo-harness-setup
@@ -14,7 +14,7 @@ Load only the reference for the assigned mode.
 ## Shared Preflight
 
 1. Confirm the target repo path (`pwd`, or an explicit `--repo` argument).
-2. Inspect the proposed changes with `rh init --repo <repo> --dry-run` (not `ci-scope`).
+2. Preview with `rh init --repo <repo> --dry-run` (not `ci-scope`/`seat-tiers`).
 
 ## Mode Selection
 
@@ -25,12 +25,13 @@ Load only the reference for the assigned mode.
 - New project/app/module skeleton, no existing repo workflow -> `references/scaffold.md`.
 - Add or sync one capability boundary only -> `references/capability.md`.
 - Impact-scoped PR CI with a release-only full matrix -> `references/ci-scope.md`.
+- Set up or update the worker tiers -> `references/seat-tiers.md`.
 
 ## Boundaries
 
 - Never write user-level (`HOME`) state from a repo-scoped mode; user-level setup is the separate `rh update` command.
 - Preserve user-authored repo files unless the workflow contract owns the generated surface; remove only `ownership=known_generated` files.
 - Does not create an application stack from any mode except `scaffold`.
-- Does not expose internal helper scripts (`create-project-dirs`, direct shell init adapters, `hooks-init`, `docs-init`) as public commands.
+- Does not expose internal helper scripts (direct shell init adapters, `hooks-init`, `docs-init`) as public commands.
 - Does not infer capability prefixes from broad directory globs; always use explicit prefixes.
 - Return a request spanning multiple modes to the Bot for scope and order.

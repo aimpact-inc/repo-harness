@@ -1,7 +1,8 @@
 import { lstatSync, realpathSync, statSync } from 'fs';
 import { dirname, isAbsolute, join } from 'path';
 import { CMD_MANAGED_HOOK_PREFIX } from '../../core/adoption/managed-hook-config';
-import { WORKFLOW_CONTRACT_MARKER_PATH } from '../../core/adoption/minimum-harness-version';
+import { FORMER_OPT_IN_MARKER_PATH } from '../../core/adoption/minimum-harness-version';
+import { POLICY_PATH } from '../../core/workflow/policy-schema';
 import { shellQuote } from '../../core/shell-quote';
 import { ANTIGRAVITY_BRAIN_ROOTS } from '../../effects/board/antigravity-transcript';
 import { HookPayloadError, parseHookPayload, payloadValue, type HookPayload } from './hook-input';
@@ -156,6 +157,7 @@ export function antigravityEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEn
 
 type AntigravityRepository =
   | { readonly status: 'opted-in'; readonly cwd: string; readonly repoRoot: string }
+  | { readonly status: 'former-marker'; readonly repoRoot: string }
   | { readonly status: 'not-in-git-repo' | 'non-opt-in'; readonly repoRoot: string | null };
 
 function canonicalDirectory(value: unknown, label: string): string {
@@ -180,20 +182,22 @@ function existingWorkspace(entry: unknown): string | null {
   }
 }
 
-function findAntigravityRepository(dir: string): { readonly status: 'opted-in' | 'non-opt-in'; readonly repoRoot: string } | { readonly status: 'not-in-git-repo'; readonly repoRoot: null } {
+function findAntigravityRepository(dir: string): { readonly status: 'opted-in' | 'former-marker' | 'non-opt-in'; readonly repoRoot: string } | { readonly status: 'not-in-git-repo'; readonly repoRoot: null } {
   for (let current = dir; ; current = dirname(current)) {
     const git = lstatSync(join(current, '.git'), { throwIfNoEntry: false });
     if (git) {
       if (!git.isDirectory() && !git.isFile()) throw new HookPayloadError('invalid .git entry');
-      return lstatSync(join(current, WORKFLOW_CONTRACT_MARKER_PATH), { throwIfNoEntry: false })
-        ? { status: 'opted-in', repoRoot: current }
-        : { status: 'non-opt-in', repoRoot: current };
+      const has = (marker: string) => lstatSync(join(current, marker), { throwIfNoEntry: false }) !== undefined;
+      return { status: has(POLICY_PATH) ? 'opted-in' : has(FORMER_OPT_IN_MARKER_PATH) ? 'former-marker' : 'non-opt-in', repoRoot: current };
     }
     if (dirname(current) === current) return { status: 'not-in-git-repo', repoRoot: null };
   }
 }
 
-/** Resolve the opted-in repository across `cwd` and `workspacePaths`, keeping the canonical command `cwd`. */
+/**
+ * Resolve the opted-in repository across `cwd` and `workspacePaths`, keeping the canonical command `cwd`. A repository
+ * with only the former marker comes first: a tool call can reach each folder, and no policy guards that one.
+ */
 export function resolveAntigravityRepository(payload: HookPayload): AntigravityRepository {
   const rawCwd = payloadValue(payload, 'cwd');
   const rawWorkspaces = payloadValue(payload, 'workspace_paths');
@@ -218,6 +222,7 @@ export function resolveAntigravityRepository(payload: HookPayload): AntigravityR
   let nonOptInRoot: string | null = null;
   for (const dir of candidates) {
     const found = findAntigravityRepository(dir);
+    if (found.status === 'former-marker') return { status: 'former-marker', repoRoot: found.repoRoot };
     if (found.status === 'opted-in') optedIn.add(found.repoRoot);
     else if (found.status === 'non-opt-in' && nonOptInRoot === null) nonOptInRoot = found.repoRoot;
   }
@@ -234,6 +239,7 @@ function renderAntigravity(outcome: HookOutcome): ReturnType<HostAdapter['render
     return { stdout: '', stderr: 'repo-harness-hook: invalid Antigravity route\n', exitCode: outcome.exitCode };
   }
   if (isAntigravityGuard(outcome)) {
+    if (outcome.reason === 'former-marker') return emit({ decision: 'deny', reason: outcome.diagnostics.trimEnd() });
     if ((outcome.reason === 'invalid-payload' || outcome.reason === 'seat-edit-scope' || outcome.reason === 'seat-tool-scope') && outcome.permission?.decision === 'deny') {
       return emit({ decision: 'deny', reason: outcome.permission.reason });
     }

@@ -72,23 +72,14 @@ Follow `coordinator-gh.md` §7. Local Herdr-seat dispatch:
 
 ### 7.1 Quota check
 
-Run `rh quota` before a dispatch wave. Manage custom seats with `rh seats add|set|remove` (`--dry-run` to preview). Never launch a seat outside `rh seats argv` or a Herdr.app tab.
+Run `rh quota` before a dispatch wave. `rh seats tiers` prints the worker lists; the owner decides them (`repo-harness-setup` `references/seat-tiers.md`). Never launch a seat outside `rh seats argv` or a Herdr.app tab.
 
-- **`rh board dispatch --parent <n>`** routes each ready unit by its `route:<class>` label (`--dry-run` previews).
+- **`rh board dispatch --parent <n>`** routes each ready unit by its `route:<list>` label (`--dry-run` previews). You pick the tier when you label the issue; the selection picks the seat.
+- **`rh board dispatch --issues <n> --seat <id> --reason <text>`** starts a different worker seat for one unit, also from outside the list, when the selected model does not fit the task. The same gates apply, and the claim records the reason.
 - **`rh board review --parent <n>`** launches `gatekeeper` (`Astra`) and/or `reviewer` (`Opus`) **only** for ready PRs with green `Required / CI` that require review (`acceptor.md` §1, §2.2): Medium/High off I1/I2/I3 take 1 cross-family seat (`gatekeeper` when `gatekeeperFamily !== writer_family`, `reviewer` when `writer_family === 'openai'`); Dual High (`I1`/`I2`/`I3`, `touches:credentials`, incomplete evidence) launches `gatekeeper` and `reviewer` in parallel; Low PRs skip review unless `low_tier_skip` is explicitly `false`. Stacked consumer draft PRs stay skipped as `draft` until their producer merges. In round 2 or confined round 3, only the failing seat restarts (unless delta is unobserved or touches I1/I2/I3). `--pr <n>` targets one PR; `--dry-run` previews.
-- **Quota modes:** Claude saving (`< 20%` weekly remaining) reserves Claude for `orchestrator` (`--owner-exception <url>` lifts one reservation); 5-hour `tight`/`exhausted` excludes workers unless `routing.codex_credit_mode` (`off|review|all`, owner-set) covers ChatGPT seats. `routing.unavailable_pi_providers` skips unavailable Pi prefixes (`seat_provider_unavailable`).
+- **Quota modes:** Claude saving (`< 20%` weekly remaining) reserves Claude for `orchestrator` (`--owner-exception <url>` lifts one reservation); an `exhausted` account excludes its seats unless `routing.codex_credit_mode` (`off|review|all`, owner-set) covers ChatGPT seats; `tight` excludes none. `routing.unavailable_pi_providers` skips unavailable Pi prefixes (`seat_provider_unavailable`).
 
-Default worker chains (`seats.routing`):
-
-| Route class | Default chain |
-|---|---|
-| `important_deep` | `worker-opus` → `worker-neon-deep` |
-| `simple_deep` | `worker-neon-deep` → `worker-opus` |
-| `important_fast` | `worker` → `worker-neon` → `worker-opus` |
-| `simple_fast` | `worker-light` → `worker` |
-| `frontend` | `worker-opus` → `worker-neon` |
-
-(`worker-deep` is opt-in with an explicit Tier S model; record the route line in `Dispatch reading:`.)
+`seats.routing` holds one list for each label: `deep`, `normal`, `fast` and `frontend`. Each entry has a seat and a priority. A seat whose account has share left today goes first; then the priority decides (1 is first). The share is the weekly quota left divided by the days left to the reset (`rh quota` shows it). When a provider refuses a launch, the next entry of the list starts. An empty list refuses with its name, and without any list dispatch refuses with `seat_tiers_not_configured`. Record the route line in `Dispatch reading:`.
 
 ## 8. Follow up
 
@@ -127,7 +118,7 @@ the board. It holds no state of its own, so it cannot drift from the board.
 
 ### 8.2 Board context, input check and restart
 
-- **Judgment card.** An orchestrator seat gets `[OrchestratorCard]` at SessionStart. Claude, Pi and Antigravity prove the seat with its labels. Codex proves it with the current mailbox session binding and never falls back to labels. The card names the rules and commands for each decision. It grants no authority. If you see `[ContextRef:orchestrator-card]` instead, the card did not fit, so read this file. `docs/reference-configs/hook-operations.md` gives the order, overflow and excluded sessions.
+- **Judgment card.** An orchestrator seat gets `[OrchestratorCard]` at SessionStart. Claude, Pi and Antigravity prove the seat with its labels. Codex proves it with the current mailbox session binding and never falls back to labels. The card names the rules and commands for each decision. It grants no authority. If you see `[ContextRef:orchestrator-card]` instead, the card did not fit, so read this file. `rh docs show hook-operations` gives the order, overflow and excluded sessions.
 - **Round limit.** The card plans at most two rounds, and round two checks only the fixes. [acceptor.md §2.2](acceptor.md#22-rounds) owns the general limit and its extra fix check. When the current repository's own rules stop at round two, stop there.
 - **Context pages:** `rh board context [--since <opaque-cursor>] [--json]` returns at most 19 rows plus a footer with `cursor`, `more` and `freshness`. Resume after the last delivered row of the consumed page. While `more=true`, run the next `--since <cursor>` page immediately. Retain a cursor in `handoff.md` only after consuming its page. On `bbs_cursor_expired` or `bbs_cursor_invalid`, read a fresh page without `--since`.
 - **Tag match:** `rh mail match --tag <slug>` (repeat for up to 32 tags) returns up to five issue suggestions with `judgment_required=true` and sends no mail. A suggestion identifies an issue only; never infer authority, scope, owner approval or a mailbox destination from a match or tag. Both reads need the current bound orchestrator seat of the repository and fail closed otherwise.

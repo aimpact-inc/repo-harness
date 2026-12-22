@@ -1,8 +1,8 @@
 // The launch of one seat in a Herdr pane (#1473): the argv for its runtime and
 // the seat brief. Each limit names what the host does with it, so the output
 // never claims a limit that the host cannot apply.
-import { AgySeatSettingsError, agyEffortValid, isWorkerSeat, seatConfigField, type LaunchSeatId, type SeatConfigV1, type SeatTool } from '../seats-settings';
-import { SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, SEAT_STARTED_AT_ENV, isResetSeat } from './seat-reset';
+import { AgySeatSettingsError, agyEffortValid, isWorkerSeat, seatConfigField, type LaunchSeatId, type RoutingClass, type SeatConfigV1, type SeatTool } from '../seats-settings';
+import { SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, SEAT_ROUTE_ENV, SEAT_STARTED_AT_ENV, isResetSeat } from './seat-reset';
 import type { CosignReviewV1 } from '../../review/cosign-mode';
 import { brief } from './seat-launch-brief';
 import { AGY_DISABLE_AUTO_UPDATE_ENV, GITHUB_WRITE_COMMANDS, SEAT_TOOLS_ENV, claudeLaunch, codexLaunch, isPositiveSafeInteger, piLaunch, seatEnv } from './seat-launch-runtimes';
@@ -186,6 +186,7 @@ function agyLaunch(
   sandboxEnv?: readonly string[],
   startedAtMs?: number,
   unsetMailboxKey = true,
+  routeClass?: RoutingClass,
 ): RuntimeLaunch {
   const model = config.model;
   if (model === null) throw new Error('agy requires an explicit model.');
@@ -207,6 +208,7 @@ function agyLaunch(
   } else if (worker) {
     if (repositoryId !== undefined) env.push(`${SEAT_REPOSITORY_ENV}=${repositoryId}`);
     if (isPositiveSafeInteger(startedAtMs)) env.push(`${SEAT_STARTED_AT_ENV}=${Math.trunc(startedAtMs)}`);
+    if (routeClass !== undefined) env.push(`${SEAT_ROUTE_ENV}=${routeClass}`);
   }
   // An exported `false` in the operator's shell would otherwise re-enable agy's detached background updater (#3705).
   env.push(`${AGY_DISABLE_AUTO_UPDATE_ENV}=true`);
@@ -249,6 +251,8 @@ export interface SeatLaunchOptions {
   readonly codexReviewCwd?: string;
   readonly sandboxEnv?: readonly string[];
   readonly startedAtMs?: number;
+  /** Set by dispatch. A launch by hand has no route class. */
+  readonly routeClass?: RoutingClass;
   readonly unsetMailboxKey?: boolean;
   /** The rh runtime and CLI entry of a real launch. A caller that reads only the limits gives none. */
   readonly mailboxCliArgv?: readonly string[];
@@ -266,7 +270,7 @@ function runtimeLaunch(runtime: SeatConfigV1['runtime'], seat: LaunchSeatId, con
     case 'pi': return piLaunch(seat, config, options.piRoleDirectory, options.piHookExtension, options.repositoryId, PI_EXTRA_AGENT_DIRS_ENV, piRoleName, options.piProviderExtension, options.piSubagentsExtension, options.sandboxEnv, options.startedAtMs, options.unsetMailboxKey !== false, options.cosign);
     case 'agy': {
       if (options.agy === undefined) throw new Error('agy requires verified launch inputs.');
-      return agyLaunch(seat, config, options.repositoryId, options.agy, options.extraUnsetEnv, options.sandboxEnv, options.startedAtMs, options.unsetMailboxKey !== false);
+      return agyLaunch(seat, config, options.repositoryId, options.agy, options.extraUnsetEnv, options.sandboxEnv, options.startedAtMs, options.unsetMailboxKey !== false, options.routeClass);
     }
     default: throw new Error(`Unsupported seat runtime ${runtime satisfies never}.`);
   }

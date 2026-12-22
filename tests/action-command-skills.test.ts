@@ -95,7 +95,6 @@ describe("repo-harness action command skills", () => {
     expect(manifest.nonPublicInternalSteps).toEqual([
       "hooks-init",
       "docs-init",
-      "create-project-dirs",
     ]);
   });
 
@@ -342,7 +341,6 @@ describe("repo-harness action command skills", () => {
     }
     expect(docs).toContain("hooks-init");
     expect(docs).toContain("docs-init");
-    expect(docs).toContain("create-project-dirs");
     expect(docs).toContain("not public");
   });
 

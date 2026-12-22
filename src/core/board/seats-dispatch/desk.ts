@@ -1,6 +1,6 @@
 import type { BoardItemV1, BoardPullRequestV1, BoardSeatTerminalReadV1, BoardTerminalV1, BoardV1 } from '../board-contract';
 import { branchPullRequests, itemPullRequests, newestActivePullRequest } from '../pull-requests';
-import { SEAT_IDS, isReviewSeat, isWorkerSeat, type SeatId } from '../seats-settings';
+import { ROLE_SEAT_IDS, isReviewSeat, isWorkerSeat, type SeatId } from '../seats-settings';
 import { executionSlotKeepReason, type ExecutionSlotState } from './execution-slots';
 
 /**
@@ -16,7 +16,7 @@ export type BoardSeatTerminal = Extract<BoardTerminalV1, { readonly seat_status:
 export const ISSUE_FLOW_WORKER_LIMIT = 8;
 /** Total live worker seats per parent: twice the busy target so waiting (`done`/`idle`) workers can coexist up to 16. */
 export const ISSUE_FLOW_LIVE_WORKER_LIMIT = ISSUE_FLOW_WORKER_LIMIT * 2;
-export const REVIEW_SEATS = new Set<string>(SEAT_IDS.filter(isReviewSeat));
+export const REVIEW_SEATS = new Set<string>(ROLE_SEAT_IDS.filter(isReviewSeat));
 /** Worker and review task seats monitored for quota reset recovery (A23). */
 export const isTaskSeat = (seat: string): boolean => isWorkerSeat(seat) || REVIEW_SEATS.has(seat);
 /** Every seat observed by A22 liveness monitoring, including `orchestrator` (#3796). */

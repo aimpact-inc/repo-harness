@@ -98,9 +98,9 @@ Each review records `model_relation` in its receipt.
 
 ## Adoption and configuration
 
-`rh init` writes the workflow marker, the policy file and the
-root context files. `assets/workflow-contract.v1.json` is the contract.
-`.ai/harness/workflow-contract.json` is the opt-in marker.
+`rh init` writes `.ai/harness/policy.json`, the root context files, the package
+scripts and the `.gitignore` block. The policy file opts the repository in.
+`assets/workflow-contract.v1.json` is the contract.
 
 - Reference docs: `assets/reference-configs/` is the canonical set.
   `docs/reference-configs/` is its byte-identical projection. Run

@@ -1733,9 +1733,9 @@ export const WORKFLOW_POLICY_KEYS = {
     required_check_coverage: {},
     generated_artifacts: {},
   },
-  external_tooling: { agent_fleet: { managed_agents: true, install_mode: true } },
   security: { reviewed_findings: {} },
   internal_pr_authors: {},
+  minimum_harness_version: true,
   review: { i3_paths: true, scope_line_limit: true },
   rules: {
     TestBudget: { enabled: true, ratio_cap: true, file_cap: true, test_paths: true, product_paths: true },

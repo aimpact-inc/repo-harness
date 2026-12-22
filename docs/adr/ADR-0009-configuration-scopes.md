@@ -79,22 +79,24 @@ reader and writer, so `REPO_HARNESS_HOME` moves all of it.
 
 | Current path | Target | Reason |
 | --- | --- | --- |
-| `.ai/harness/policy.json`: `publication`, `rules`, `review`, `worktree_strategy`, `security.reviewed_findings`, `internal_pr_authors`, `context.capability_source`, `documentation.language`, `project_profile`, `operations.deploy_sql`, `external_sources` | Stays tracked | Read at a git ref, or the same for every clone. |
-| `.ai/harness/policy.json`: `external_tooling.agent_fleet`, `information_lifecycle.retention` | `repos/<key>/config.json` | They set what one machine installs and how long it keeps files. |
+| `.ai/harness/policy.json`: `publication`, `rules`, `review`, `worktree_strategy`, `security.reviewed_findings`, `internal_pr_authors`, `context.capability_source`, `documentation.language`, `project_profile`, `operations.deploy_sql`, `external_sources`, `minimum_harness_version` | Stays tracked | Read at a git ref, or the same for every clone. |
+| `.ai/harness/policy.json`: `external_tooling.agent_fleet` | Removed | The fleet belongs to the host: `rh install` and `rh update` install the packaged list. No other registered repository set the keys, and the list equaled the packaged one. |
+| `.ai/harness/policy.json`: `information_lifecycle.retention` | `repos/<key>/config.json` | It sets how long one machine keeps files. It moves with the directories that it governs. |
 | `.ai/harness/policy.json`: `tasks.research_dir`, `context.map_file`, `harness.runs_dir`, `planning.pending_orchestration_file` | Removed | All 12 registered policies hold the default or no value, and other writers hard-code the same paths. |
-| `.ai/harness/workflow-contract.json` | Stays tracked until the last slice, then `policy.json` is the opt-in marker | Each managed hook command tests this path before it starts. |
+| `.ai/harness/workflow-contract.json` | `rh init` writes it when absent for one more release; then removed | `policy.json` is the opt-in marker and holds `minimum_harness_version`. The installed hooks of an earlier release test the old file and exit without a guard when it is absent, also on the host of a teammate who did not update. The edit and shell guards refuse a repository that has only the old file and name `rh init --repo <path>`, because a package update changes the hook before any command can migrate the repository. |
 | `.ai/context/capabilities.json` | Stays tracked, only for `capability_source: registry` | The capability authority of repositories without archctx. |
-| `.ai/context/context-map.json`, `.ai/context/capability-source-map.json` | Removed after their last reader | Projections of the capability authority. |
+| `.ai/context/context-map.json`, `.ai/harness/brain-manifest.json` | Removed | No reader. The capability authority holds the same data. |
+| `.ai/context/capability-source-map.json` | Not written by `init` | `rh capability context sync` makes it with the first entry. |
 | `.ai/harness/{runs,evidence,checks,failures,events.jsonl}` | `repos/<key>/worktrees/<worktree key>/` | Local run state. |
-| `.ai/harness/{planning,delegation,security,worktrees}/.gitkeep` | Removed | A writer makes its own directory. |
+| `.gitkeep` placeholders, an empty `events.jsonl`, `failures/latest.jsonl` | Removed | A writer makes its own directory and file. |
 | `.repo-harness/artifacts`, `.repo-harness/<seat input>` | `repos/<key>/artifacts/` | Local files. `rh` creates no `.repo-harness/` in a repository. |
 | `<git common dir>/repo-harness/*` | `repos/<key>/state/` | One place for local state. |
 | `~/.repo-harness/config/repos/<key>`, `~/.repo-harness/gates/<key>` | `repos/<key>/` | One directory for each repository. |
-| `docs/reference-configs/*.md` copies, `deploy/**` and `docs/**` placeholders | Not written by `init` | The package holds the reference documents. A project makes a directory when it has content for it. |
+| `docs/reference-configs/*.md` copies, `.claude/templates/*`, `docs/spec.md`, `docs/researches/README.md`, `tasks/lessons.md`, `deploy/**` placeholders | Not written by `init` | The package holds the reference documents and the templates. A project makes a file when it has content for it. |
 
-After the last slice, `rh init` writes the managed blocks of the root context
-files and `.gitignore`, `policy.json`, and `capabilities.json` for a registry
-repository. It makes no other file in the repository.
+`rh init` writes `policy.json`, the root context files, the managed block of
+`.gitignore`, the scripts of an existing `package.json`, and `capabilities.json`
+for a registry repository. It makes no other file in the repository.
 
 ### Migration
 
@@ -108,14 +110,16 @@ No release reads two locations.
 Order:
 
 1. Remove the four relocatable path keys from the policy schema.
-2. Stop writing placeholders and reference copies. `rh upgrade` removes only bytes
-   that a release wrote.
+2. Make `policy.json` the opt-in marker of the hook adapters. Stop writing placeholders, projections
+   and copies. `rh upgrade` removes only bytes that a release wrote, and a
+   generated file only when Git HEAD holds the same bytes.
 3. Add `repos/<key>/` with its sandbox grant. Move the ledger, the gates and the
    git common directory state.
 4. Move `.repo-harness/` pages and seat input files.
-5. Move runs, checks, failures and evidence. CI writes JUnit files to its own
+5. Move runs, checks, failures and evidence, with the policy section that sets their retention. CI writes JUnit files to its own
    temporary directory.
-6. Move the two local policy sections and make `policy.json` the opt-in marker.
+6. Remove the agent fleet keys from the policy schema.
+7. One release after slice 2 ships, remove `.ai/harness/workflow-contract.json`, its writer in `rh init` and the hook refusal.
 
 Slices 3 and 4 touch files that the Supervisor work
 ([ADR-0008](ADR-0008-seat-mailbox-supervisor.md)) changes. Start each one after

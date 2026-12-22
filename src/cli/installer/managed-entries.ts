@@ -22,6 +22,8 @@ import { bunGlobalPackageRoot } from './skill-projection';
 import { routesForHost, type AdapterHost, type Route } from '../hook/route-registry';
 import { antigravityHookMatcher, renderAntigravityHookCommand } from '../hook/host-adapter';
 import { MANAGED_TAG, POWERSHELL_EXIT_SUFFIX, isRepoHarnessManagedHookCommand } from '../../core/adoption/managed-hook-config';
+import { FORMER_OPT_IN_MARKER_PATH } from '../../core/adoption/minimum-harness-version';
+import { POLICY_PATH } from '../../core/workflow/policy-schema';
 import { jsonFragment, jsonFragmentValue } from '../../core/host-config/json-fragment';
 import { HostConfigError, type FragmentRecord, type FragmentRequest } from '../../core/host-config/types';
 import { NO_OVERRIDES, selected, type OverrideSelection } from '../../core/host-config/override';
@@ -152,13 +154,13 @@ export function buildHookCommand(
   if (platform === 'win32' && host === 'codex') {
     const { bun, entry } = resolveHookRuntime(env);
     // Windows PowerShell 5.1 decodes native output with the console code page; Git and Bun write UTF-8.
-    return `<# ${MANAGED_TAG} #> [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $repo = (git rev-parse --show-toplevel 2>$null); if (-not $repo -or -not (Test-Path -LiteralPath (Join-Path $repo '.ai/harness/workflow-contract.json') -PathType Leaf)) { exit 0 }; $env:HOOK_REPO_ROOT = $repo; $env:HOOK_HOST = '${host}'; & ${psQuote(bun)} ${psQuote(entry)} ${route.event} --route ${route.routeId}${POWERSHELL_EXIT_SUFFIX}`;
+    return `<# ${MANAGED_TAG} #> [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $repo = (git rev-parse --show-toplevel 2>$null); if (-not $repo -or -not ((Test-Path -LiteralPath (Join-Path $repo '${POLICY_PATH}') -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $repo '${FORMER_OPT_IN_MARKER_PATH}') -PathType Leaf))) { exit 0 }; $env:HOOK_REPO_ROOT = $repo; $env:HOOK_HOST = '${host}'; & ${psQuote(bun)} ${psQuote(entry)} ${route.event} --route ${route.routeId}${POWERSHELL_EXIT_SUFFIX}`;
   }
   if (platform === 'win32' && host === 'antigravity') {
     const { bun, entry } = resolveHookRuntime(env);
     return renderAntigravityHookCommand(bun, entry, route.event, route.routeId, platform);
   }
-  return `: ${MANAGED_TAG}; repo=$(git rev-parse --show-toplevel 2>/dev/null) && [ -f "$repo/.ai/harness/workflow-contract.json" ] || exit 0; export HOOK_REPO_ROOT="$repo"; HOOK_HOST=${host} ${buildHookExecCommand(env)} ${route.event} --route ${route.routeId}`;
+  return `: ${MANAGED_TAG}; repo=$(git rev-parse --show-toplevel 2>/dev/null) && { [ -f "$repo/${POLICY_PATH}" ] || [ -f "$repo/${FORMER_OPT_IN_MARKER_PATH}" ]; } || exit 0; export HOOK_REPO_ROOT="$repo"; HOOK_HOST=${host} ${buildHookExecCommand(env)} ${route.event} --route ${route.routeId}`;
 }
 
 export function buildHookEntry(

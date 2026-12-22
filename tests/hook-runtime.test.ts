@@ -30,7 +30,6 @@ function fixture(): string {
   execFileSync('git', ['config', 'user.name', 'Fixture'], { cwd: root });
   execFileSync('git', ['config', 'user.email', 'fixture@example.com'], { cwd: root });
   mkdirSync(join(root, '.ai/harness'), { recursive: true });
-  writeFileSync(join(root, '.ai/harness/workflow-contract.json'), '{}\n');
   writeFileSync(join(root, '.ai/harness/policy.json'), '{}\n');
   writeFileSync(join(root, 'README.md'), '# fixture\n');
   execFileSync('git', ['add', '.'], { cwd: root });
@@ -341,11 +340,11 @@ describe('host envelopes on the real hook entry (#678)', () => {
       const seat = { REPO_HARNESS_SEAT: 'orchestrator', REPO_HARNESS_SEAT_TOOLS: tools.join(',') };
       expect(run(seat)).toContain(wanted);
       const workerTools = ['edit', 'gh', 'net', 'read', 'shell'] as const;
-      const workerBrief = run({ REPO_HARNESS_SEAT: 'worker-neon', REPO_HARNESS_SEAT_TOOLS: workerTools.join(',') });
+      const workerBrief = run({ REPO_HARNESS_SEAT: 'worker-neon-high', REPO_HARNESS_SEAT_TOOLS: workerTools.join(',') });
       expect(workerBrief).toContain('Do not call the native `send_message` tool; run `rh mail send` through `run_command`.');
       expect(workerBrief).toContain('Report completion or a blocker to the orchestrator with shell `rh mail send --repository-id "$REPO_HARNESS_SEAT_REPOSITORY" --role orchestrator --purpose report --body \'<message>\'`.');
       expect(workerBrief).toContain('Before push or handoff, run the required local checks once in your own worktree:');
-      const noShellBrief = run({ REPO_HARNESS_SEAT: 'worker-neon', REPO_HARNESS_SEAT_TOOLS: 'edit,read' });
+      const noShellBrief = run({ REPO_HARNESS_SEAT: 'worker-neon-high', REPO_HARNESS_SEAT_TOOLS: 'edit,read' });
       expect(noShellBrief).toContain('Report the checks that need a shell to the orchestrator.');
       expect(noShellBrief).not.toContain('with shell `rh mail send`');
       for (const env of [{}, { REPO_HARNESS_SEAT_TOOLS: tools.join(',') }, { REPO_HARNESS_SEAT: 'orchestrator' }]) {
@@ -413,21 +412,23 @@ describe('host envelopes on the real hook entry (#678)', () => {
       const sendMessageDenied = `${JSON.stringify({ decision: 'deny', reason: ANTIGRAVITY_SEND_MESSAGE_DENIAL })}\n`;
 
       // Eligible seats allow research with absent or inherit Workspace.
-      for (const seat of ['orchestrator', 'worker', 'worker-deep', 'worker-opus', 'worker-neon', 'worker-neon-deep']) {
+      const eligible: readonly (readonly [string, string?])[] = [['orchestrator'], ['worker-astra-medium'], ['worker-astra-xhigh', 'deep'], ['worker-opus-xhigh', 'deep'], ['worker-neon-high', 'normal'], ['worker-helium-xhigh', 'normal']];
+      for (const [seat, route] of eligible) {
         for (const args of [{ TypeName: 'research' }, { TypeName: 'research', Workspace: 'inherit' }]) {
-          const allowed = run('invoke_subagent', args, { REPO_HARNESS_SEAT: seat });
+          const allowed = run('invoke_subagent', args, { REPO_HARNESS_SEAT: seat, ...(route === undefined ? {} : { REPO_HARNESS_SEAT_ROUTE: route }) });
           expect([seat, args, allowed.status, allowed.stdout, allowed.stderr]).toEqual([seat, args, 0, '', '']);
         }
       }
 
-      // Ineligible seats and empty seat name deny even read-only research subagent.
-      for (const seat of ['worker-light', 'gatekeeper', 'gatekeeper-fallback', 'reviewer', 'council', '']) {
-        const res = run('invoke_subagent', { TypeName: 'research', Workspace: 'inherit' }, { REPO_HARNESS_SEAT: seat });
+      // A worker on a fast route, the review seats and an empty seat name deny even read-only research subagent.
+      const ineligible: readonly (readonly [string, string?])[] = [['worker-helium-xhigh', 'fast'], ['gatekeeper'], ['gatekeeper-fallback'], ['reviewer'], ['council'], ['']];
+      for (const [seat, route] of ineligible) {
+        const res = run('invoke_subagent', { TypeName: 'research', Workspace: 'inherit' }, { REPO_HARNESS_SEAT: seat, ...(route === undefined ? {} : { REPO_HARNESS_SEAT_ROUTE: route }) });
         expect([seat, res.status, res.stdout, res.stderr]).toEqual([seat, 0, denied, '']);
       }
 
       // schedule is denied unconditionally on managed seats even when REPO_HARNESS_SEAT_TOOLS includes schedule.
-      for (const seat of ['orchestrator', 'worker']) {
+      for (const seat of ['orchestrator', 'worker-astra-medium']) {
         const res = run('schedule', { DurationSeconds: 60 }, { REPO_HARNESS_SEAT: seat, REPO_HARNESS_SEAT_TOOLS: 'edit,gh,mcp,net,read,schedule,shell' });
         expect([seat, res.status, res.stdout, res.stderr]).toEqual([seat, 0, denied, '']);
       }
@@ -448,7 +449,7 @@ describe('host envelopes on the real hook entry (#678)', () => {
         ['swarm', {}],
       ] as const) {
         const expected = name === 'send_message' ? sendMessageDenied : denied;
-        for (const seat of ['orchestrator', 'worker']) {
+        for (const seat of ['orchestrator', 'worker-astra-medium']) {
           const res = run(name, args, { REPO_HARNESS_SEAT: seat, REPO_HARNESS_SEAT_TOOLS: 'edit,gh,mcp,net,read,schedule,shell' });
           expect([seat, name, args, res.status, res.stdout, res.stderr]).toEqual([seat, name, args, 0, expected, '']);
         }

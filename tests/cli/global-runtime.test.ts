@@ -345,7 +345,7 @@ describe('update registered repo summary', () => {
     try {
       const current = adoptedRepo(f, 'current');
       const stale = adoptedRepo(f, 'stale');
-      rmSync(join(stale, 'deploy/README.md'));
+      rmSync(join(stale, 'CLAUDE.md'));
       commitAll(f, stale, 'drop managed file');
       writeRegistry(f, [current, stale, join(root, 'missing')]);
       const registryBefore = readFileSync(f.registry, 'utf8');
@@ -384,7 +384,7 @@ describe('runtime ignore rules step', () => {
       const path = join(f.root, name);
       mkdirSync(path);
       git(f, path, 'init', '-q', ...init);
-      if (adopted) { mkdirSync(join(path, '.ai', 'harness'), { recursive: true }); writeFileSync(join(path, '.ai', 'harness', 'workflow-contract.json'), '{}\n'); }
+      if (adopted) { mkdirSync(join(path, '.ai', 'harness'), { recursive: true }); writeFileSync(join(path, '.ai', 'harness', 'policy.json'), '{}\n'); }
       return path;
     };
     try {

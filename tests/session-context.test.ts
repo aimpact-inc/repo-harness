@@ -51,7 +51,6 @@ function fixture(prefix: string, policy: Record<string, unknown> = {}): Fixture 
   };
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: root });
   git("init", "-q", "-b", "main");
-  write(".ai/harness/workflow-contract.json", "{}\n");
   write(".ai/harness/policy.json", `${JSON.stringify(policy)}\n`);
   write(".gitignore", ".ai/harness/state/\n.ai/harness/runs/\n.ai/harness/handoff/\n");
   git("add", "-A");
@@ -527,7 +526,7 @@ describe("orchestrator card", () => {
         expect(ids({}, { ok: true, result: { assignment: { ...assignment, ...fields } } })).toEqual(expected);
         expect(ids(label, { ok: true, result: { assignment: { ...assignment, ...fields } } })).toEqual(expected);
       }
-      for (const conflict of [{ REPO_HARNESS_SEAT: "worker" }, { REPO_HARNESS_SEAT_REPOSITORY: repository + "1" }]) {
+      for (const conflict of [{ REPO_HARNESS_SEAT: "worker-opus-high" }, { REPO_HARNESS_SEAT_REPOSITORY: repository + "1" }]) {
         expect(ids({ ...label, ...conflict }, { ok: true, result: { assignment } })).toEqual(expected);
       }
       for (const transcript_path of [null, "raw message", payload.transcript_path + "\nraw message"]) {

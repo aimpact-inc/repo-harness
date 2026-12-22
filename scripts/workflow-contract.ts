@@ -24,15 +24,6 @@ export type WorkflowContract = {
       explicitReportRequiredFor: string[];
     };
   };
-  documentation?: {
-    referenceConfigs?: {
-      source: string;
-      repoStubDirectory: string;
-      packageDirectory: string;
-      resolverCommand: string;
-      stubMarker: string;
-    };
-  };
   cutoverClosure?: {
     protocol: 1;
     categories: string[];
@@ -47,31 +38,6 @@ export type WorkflowContract = {
     runtimeDirectory: string;
     runtimeSource: string;
     scripts: string[];
-  };
-  artifacts: {
-    runtimeManifest: string;
-    requiredDirectories: string[];
-    requiredFiles: string[];
-    runtimeFiles?: string[];
-  };
-  documents: {
-    spec: string;
-    currentStatus?: string;
-    planDirectory: string;
-    taskChecklist?: string;
-    deferredGoalLedger?: string;
-    researchReportsDirectory: string;
-    lessonsLog: string;
-  };
-  adoptionTemplates?: {
-    files?: Record<
-      string,
-      {
-        document: string;
-        reason: string;
-        lines: string[];
-      }
-    >;
   };
   migrations: {
     legacyVersions: string[];
@@ -95,11 +61,12 @@ export type WorkflowContract = {
         ownership: "known_generated" | "managed_config" | "user_authored" | "user_local";
         paths: string[];
         targetPaths?: string[];
-        cleanupMode?: "always" | "generated_helper" | "exact_fingerprint";
+        cleanupMode?: "always" | "generated_helper" | "exact_fingerprint" | "generated_shape";
         fingerprints?: Record<string, string>;
         historicalFingerprints?: Record<string, string[]>;
         sourcePaths?: Record<string, string>;
         onlyWhenSoleEntry?: string[];
+        otherContent?: "user";
         summary: string;
       }>;
     };
@@ -199,15 +166,6 @@ function validateWorkflowContract(value: unknown, contractPath: string): Workflo
   requireString(helpers.runtimeDirectory, "helpers.runtimeDirectory", contractPath);
   requireString(helpers.runtimeSource, "helpers.runtimeSource", contractPath);
 
-  const artifacts = requireRecord(contract.artifacts, "artifacts", contractPath);
-  requireString(artifacts.runtimeManifest, "artifacts.runtimeManifest", contractPath);
-  requireStringArray(artifacts.requiredDirectories, "artifacts.requiredDirectories", contractPath);
-  requireStringArray(artifacts.requiredFiles, "artifacts.requiredFiles", contractPath);
-  if (artifacts.runtimeFiles !== undefined) {
-    requireStringArray(artifacts.runtimeFiles, "artifacts.runtimeFiles", contractPath);
-  }
-
-  requireRecord(contract.documents, "documents", contractPath);
   const migrations = requireRecord(contract.migrations, "migrations", contractPath);
   requireStringArray(migrations.legacyVersions, "migrations.legacyVersions", contractPath);
   requireStringArray(migrations.legacyPaths, "migrations.legacyPaths", contractPath);
@@ -263,14 +221,6 @@ export function loadWorkflowContract(
 
 export function getHelperScripts(contract: WorkflowContract): string[] {
   return [...contract.helpers.scripts];
-}
-
-export function getRequiredDirectories(contract: WorkflowContract): string[] {
-  return [...contract.artifacts.requiredDirectories];
-}
-
-export function getRequiredFiles(contract: WorkflowContract): string[] {
-  return [...contract.artifacts.requiredFiles];
 }
 
 if (import.meta.main) {

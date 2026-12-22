@@ -4,10 +4,8 @@ import { PLAN_BLOCK_KIND, PLAN_BLOCK_PROTOCOL, PLAN_COMMENT_HEADER, PlanBlockErr
 import { activeCloudIssueClaim } from '../protocol-comments';
 import type { QuotaAccount } from './quota';
 import { tierOf, type BoardTier } from '../tier';
-import type { SeatOverridesV1 } from './seat-overrides';
-import { effectiveSeatConfig, seatAccount, selectSeatRoute, type RunningWorkersByAccount, type SeatAccountQuotas, type SeatModelCheck, type SeatRouteV1 } from './seat-routing';
-import { type SeatSubstitution } from '../board-contract';
-import { ROUTING_CLASSES, isWorkerSeat, type RoutingClass, type SeatId, type SeatsConfigV1 } from '../seats-settings';
+import { effectiveSeatConfig, namedSeatBlock, seatAccount, selectSeatRoute, type RunningWorkersByAccount, type SeatAccountQuotas, type SeatModelCheck, type SeatRouteOptions } from './seat-routing';
+import { ROUTING_CLASSES, isWorkerSeat, type RoutingClass, type SeatConfigV1, type SeatId, type SeatsConfigV1, type WorkerSeatId } from '../seats-settings';
 import { closedClaimUrls, commentId, field, issueClaim, newestProtocolComment, protocolComments, type BoardCommentPageV1, type BoardCommentV1, type BoardParentReadV1, type BoardSubIssueReadV1, type IssueClaimV1 } from '../source';
 
 /** Dispatch (#2004): which sub-issues are ready and which seat each one gets. Planning writes nothing. */
@@ -25,6 +23,21 @@ export class DispatchError extends Error {
   }
 }
 
+/** No route list has a seat: the setup did not sort the models yet. The product has no default route. */
+export class SeatTiersMissingError extends DispatchError {
+  readonly code = 'seat_tiers_not_configured';
+  constructor() {
+    super('seats.routing has no worker seat, so there is nothing to dispatch to. Read the usable models with rh seats pool --json, sort them into deep, normal, fast and frontend, and write them with rh seats tiers --file <json>.');
+    this.name = this.code;
+  }
+}
+
+/** `--seat` and `--reason`: the caller starts this seat in place of the selected one. */
+export interface DispatchSeatChoiceV1 {
+  readonly seat: WorkerSeatId;
+  readonly reason: string;
+}
+
 export type DispatchSkipReason = 'not_sub_issue' | 'closed' | 'held' | 'parked' | 'blocked' | 'claimed' | 'kind_label_invalid' | 'tier_invalid' | 'tier_mixed' | 'route_conflict' | 'no_route' | 'over_limit';
 
 export type DispatchDecisionV1 =
@@ -36,9 +49,10 @@ export type DispatchDecisionV1 =
     readonly tier?: BoardTier | null;
     readonly modules?: readonly string[];
     readonly credentials: boolean;
-    readonly seat: SeatId;
+    readonly seat: WorkerSeatId;
     readonly route_line: string;
-    readonly substitution?: SeatSubstitution;
+    /** Set when the caller named the seat: the seat that the selection returned, and why the caller took another one. */
+    readonly choice?: { readonly selected: WorkerSeatId | null; readonly reason: string };
   }
   | { readonly issue: number; readonly action: 'skip'; readonly reason: DispatchSkipReason; readonly detail: string };
 
@@ -52,12 +66,12 @@ export interface DispatchInputV1 {
   readonly parent: BoardParentReadV1;
   readonly terminals: readonly DispatchTerminalV1[];
   readonly seats: SeatsConfigV1;
-  readonly overrides?: SeatOverridesV1;
   readonly quota: SeatAccountQuotas;
   readonly modelBlock?: SeatModelCheck;
-  readonly route?: (kind: RoutingClass, credentials: boolean, runningWorkers: RunningWorkersByAccount, leadIssue: number) => SeatRouteV1;
   /** `--issues`: the member set of one plan unit; absent dispatches every unit of the plan. */
   readonly bundle?: readonly number[];
+  /** Only with `bundle`: one unit, one named seat. */
+  readonly choice?: DispatchSeatChoiceV1;
   /** Allow the selected bundle to start before its unparked blockers close. */
   readonly earlyStart?: boolean;
   /** Read the full thread when the parent snapshot cannot establish an issue's park state. */
@@ -134,17 +148,18 @@ function routeClass(labels: readonly string[]): { readonly kind: RoutingClass } 
 /** `--issues` that is not the member set of one plan unit: the plan block is the only authority for bundle membership. */
 const NOT_A_PLAN_UNIT = 'not a plan unit; post the plan again with rh board post plan';
 
-/**
- * The route class of a bundle unit: frontend only with frontend, otherwise the join of the two axes, so one important or deep
- * member makes the unit important or deep.
- */
+const TIERS = ['deep', 'normal', 'fast'] as const satisfies readonly RoutingClass[];
+
+/** The route class of a bundle unit: frontend only with frontend, otherwise the hardest tier of the members. */
 export function bundleRouteClass(classes: readonly RoutingClass[]): { readonly kind: RoutingClass } | { readonly error: string } {
   if (classes.every(kind => kind === 'frontend')) return { kind: 'frontend' };
   if (classes.includes('frontend')) return { error: 'cannot mix frontend and non-frontend route classes in one bundle' };
-  const important = classes.some(kind => kind.startsWith('important_'));
-  const deep = classes.some(kind => kind.endsWith('_deep'));
-  return { kind: `${important ? 'important' : 'simple'}_${deep ? 'deep' : 'fast'}` as RoutingClass };
+  return { kind: TIERS.find(tier => classes.includes(tier))! };
 }
+
+/** Work that touches credentials never goes to a Pi seat. */
+export const dispatchSeatAllowed = (credentials: boolean): NonNullable<SeatRouteOptions['allow']> =>
+  (_id: SeatId, seat: SeatConfigV1) => !credentials || seat.runtime !== 'pi';
 
 type Failure = { readonly reason: DispatchSkipReason; readonly detail: string };
 
@@ -194,18 +209,18 @@ function unitTierFailure(members: readonly { readonly issue: BoardSubIssueReadV1
     : null;
 }
 
-function runningWorkersFromTerminals(
+/** Busy workers for each account: the live terminals, and the seats that this run started after it read the terminals. */
+export function runningWorkersByAccount(
   terminals: readonly DispatchTerminalV1[],
+  startedSeats: readonly WorkerSeatId[],
   seats: SeatsConfigV1,
   quota: SeatAccountQuotas,
-  overrides?: SeatOverridesV1,
 ): Partial<Record<QuotaAccount, number>> {
   const counts: Partial<Record<QuotaAccount, number>> = {};
-  for (const terminal of terminals) {
-    if (terminal.state !== 'live' || !isBusySeat(terminal)) continue;
-    const seatId = terminal.labels.seat;
-    if (seatId === undefined || !isWorkerSeat(seatId)) continue;
-    const seat = effectiveSeatConfig(seatId, seats, quota, overrides);
+  const busy = terminals.flatMap(terminal => (terminal.state === 'live' && isBusySeat(terminal) && terminal.labels.seat !== undefined ? [terminal.labels.seat] : []));
+  for (const seatId of [...busy, ...startedSeats]) {
+    if (!isWorkerSeat(seatId)) continue;
+    const seat = effectiveSeatConfig(seatId, seats, quota);
     const account = seat === null ? null : seatAccount(seat);
     if (account !== null) counts[account] = (counts[account] ?? 0) + 1;
   }
@@ -248,7 +263,9 @@ export function nextDispatchUnit(parent: number, plan: DispatchPlanV1): NextDisp
 }
 
 export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
-  const { parent, seats, quota } = input;
+  const { parent, seats, quota, choice } = input;
+  if (ROUTING_CLASSES.every(task => seats.routing[task].length === 0)) throw new SeatTiersMissingError();
+  if (choice !== undefined && input.bundle == null) throw new DispatchError('a named seat starts one plan unit, so it needs its issues');
   const bundle = input.bundle ?? null;
   const earlyStart = input.earlyStart === true && bundle !== null;
   const { comment: planComment, plan } = planCommentOf(parent);
@@ -284,7 +301,7 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
   }
   let busy = counts.busy;
   let live = counts.live;
-  const runningWorkers = runningWorkersFromTerminals(input.terminals, seats, quota, input.overrides);
+  const runningWorkers = runningWorkersByAccount(input.terminals, [], seats, quota);
   const decisions: DispatchDecisionV1[] = [];
   const ready: (readonly number[])[] = [];
   for (const unit of selected) {
@@ -348,12 +365,12 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
       kind = joined.kind;
     }
     const credentials = open.some(entry => entry.issue.labels.includes(CREDENTIALS_LABEL));
-    const runningSnapshot: RunningWorkersByAccount = { ...runningWorkers };
-    const leadIssue = open[0]!.number;
-    const route = input.route?.(kind, credentials, runningSnapshot, leadIssue)
-      ?? selectSeatRoute(kind, seats, quota, credentials ? seat => seat.runtime !== 'pi' : undefined, input.modelBlock, input.overrides, undefined, runningSnapshot);
-    if (route.id === null) {
-      skipAll({ reason: 'no_route', detail: route.line });
+    const gates: SeatRouteOptions = { allow: dispatchSeatAllowed(credentials), modelBlock: input.modelBlock, runningWorkers: { ...runningWorkers } };
+    const route = selectSeatRoute(kind, seats, quota, gates);
+    const block = choice === undefined ? null : namedSeatBlock(choice.seat, seats, quota, gates);
+    const seat = choice?.seat ?? route.id;
+    if (seat === null || block !== null) {
+      skipAll({ reason: 'no_route', detail: block === null ? route.line : `${choice!.seat} cannot start: ${block}` });
       continue;
     }
     if (busy >= plan.seat_limits.worker) {
@@ -369,7 +386,7 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
     }
     busy += 1;
     live += 1;
-    const selectedAccount = seatAccount(route.seat);
+    const selectedAccount = seatAccount(effectiveSeatConfig(seat, seats, quota)!);
     if (selectedAccount !== null) runningWorkers[selectedAccount] = (runningWorkers[selectedAccount] ?? 0) + 1;
     const route_line = earlyStart ? `${route.line} (early start)` : route.line;
     for (const entry of checked) {
@@ -382,9 +399,9 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
           tier: issueTier(entry.issue.labels),
           modules: issueModules(entry.issue.labels),
           credentials,
-          seat: route.id,
+          seat,
           route_line,
-          ...(route.substitution === undefined ? {} : { substitution: route.substitution }),
+          ...(choice === undefined ? {} : { choice: { selected: route.id, reason: choice.reason } }),
         }
         : { issue: entry.number, action: 'skip', ...CLOSED });
     }

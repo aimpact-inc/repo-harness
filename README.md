@@ -82,24 +82,17 @@ From a `rh init --dry-run` on a fresh repository (abridged):
 
 ```text
 your-repo/
-├── AGENTS.md · CLAUDE.md          # agent rules, one standalone file per host
-├── docs/
-│   ├── spec.md                    # stable product intent and safety boundary
-│   ├── prds/                      # product intent and design briefs
-│   ├── reference-configs/         # shared standards every session can read
-│   ├── researches/
-│   └── architecture/              # modules/, diagrams/
-├── tasks/lessons.md               # the one local lesson ledger
+├── AGENTS.md · CLAUDE.md · GEMINI.md   # agent rules, one standalone file per host
 ├── .ai/
-│   ├── context/                   # capabilities.json, context-map.json
-│   └── harness/                   # workflow-contract.json (opt-in marker), policy.json,
-│                                  # runs/, failures/, worktrees/, events.jsonl
-├── deploy/                        # runbooks/, release-checklists/, sql/, …
-├── _ops/                          # git-ignored private operations state
-└── .gitignore                     # one managed block appended
+│   ├── context/capabilities.json       # capability registry, only without archctx
+│   └── harness/
+│       ├── policy.json                 # repository policy; it also opts the repo in
+│       └── workflow-contract.json      # former marker, for hooks of 0.43.0 and earlier
+└── .gitignore                          # one managed block appended
 ```
 
-No helper scripts are copied in. Downstream repos call `rh run <helper>`.
+No helper script, reference document or empty directory is copied in. Repos call
+`rh run <helper>` and read shared standards with `rh docs show <doc id>`.
 `rh config restore --repo <worktree>` undoes an init.
 
 </details>
@@ -336,9 +329,8 @@ assigned steps.
 | `windows-python-first` | Worker | Native Windows file and shell work through Python |
 
 The manifest at `assets/skill-commands/manifest.json` is the source of truth.
-`merge-gate` is a CLI judge and has no packaged SKILL.md. `hooks-init`,
-`docs-init` and `create-project-dirs` are internal init steps, not public
-commands. More in the [usage guide](docs/usage.md#skills).
+`merge-gate` is a CLI judge and has no packaged SKILL.md. `hooks-init` and
+`docs-init` are internal init steps, not public commands. More in the [usage guide](docs/usage.md#skills).
 
 ## Supported hosts
 

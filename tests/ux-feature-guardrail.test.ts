@@ -1,9 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "fs";
-import { tmpdir } from "os";
+import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 import { spawnSync } from "child_process";
-import { planAdoption } from "../src/effects/adoption/plan";
 
 const ROOT = join(import.meta.dir, "..");
 
@@ -42,24 +40,5 @@ describe("UX feature pre-implementation guard", () => {
     expect(prd).toContain("first read `rh docs show ux-feature-guard`");
     expect(prd).toContain("do not restate or replace that field schema in the PRD");
     expect(existsSync(join(ROOT, "src/cli/hook/prompt-handler.ts"))).toBe(false);
-  });
-
-  test("includes the convention in minimal-agentic adoption without a second product surface", () => {
-    const repo = mkdtempSync(join(tmpdir(), "repo-harness-ux-guard-"));
-    try {
-      expect(spawnSync("git", ["init", "-q"], { cwd: repo }).status).toBe(0);
-      const plan = planAdoption({ repoRoot: repo, mode: "standard" });
-      const operation = plan.operations.find(
-        (entry) => entry.path === "docs/reference-configs/ux-feature-guard.md",
-      );
-      expect(operation?.kind).toBe("writeFile");
-      if (!operation || operation.kind !== "writeFile") {
-        throw new Error("expected UX feature guard adoption write");
-      }
-      expect(operation.content).toContain("rh docs show ux-feature-guard");
-      expect(plan.operations.some((entry) => entry.path?.includes("bdd") && entry.path?.includes("ledger"))).toBe(false);
-    } finally {
-      rmSync(repo, { recursive: true, force: true });
-    }
   });
 });

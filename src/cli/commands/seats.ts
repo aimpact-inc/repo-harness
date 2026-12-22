@@ -7,27 +7,30 @@ import { SEAT_OVERRIDES_PROTOCOL, seatOverrideIds, type SeatLaunchOverrideV1 } f
 import {
   COUNCIL_TOOLS,
   DEFAULT_SEATS_CONFIG,
-  LAUNCH_SEAT_IDS,
+  LAUNCH_ROLE_SEAT_IDS,
   REVIEW_TOOLS,
+  ROUTING_CLASSES,
   SEAT_RUNTIMES,
   WORKER_TOOLS,
   agyEffortValid,
   agySeatTools,
   allowedSeatFleetRoles,
   getSeatConfig,
-  isBuiltinSeatId,
   isCouncilSeat,
-  isCustomWorkerSeatId,
   isReviewSeat,
+  isRoleSeatId,
   isSeatId,
+  isWorkerSeat,
   seatConfigField,
   withSeatConfig,
+  workerSeatIds,
   type LaunchSeatId,
   type SeatConfigV1,
   type SeatId,
   type SeatRuntime,
   type SeatTool,
 } from '../../core/board/seats-settings';
+import { workerSeatId } from '../../core/board/worker-seat-id';
 import { seatRouteLabel, shownModel, type SeatRouteV1 } from '../../core/board/seats-dispatch/seat-routing';
 import { readAntigravityTranscriptBytes } from '../../effects/board/antigravity-transcript';
 import { setRepoHarnessPanePrefix } from '../../effects/repo-registry';
@@ -38,8 +41,10 @@ import { seatHandoffPath, seatHandoffSteps, seatResetIdentity, type SeatResetIde
 import { recordLifecycleEvents } from '../../effects/board/board-snapshot/lifecycle-index';
 import { COUNCIL_MEMBERS, parseCouncilMembers } from '../../core/board/seats-dispatch/planner-consult';
 import { runCouncilConsult } from '../../effects/board/seats-dispatch/planner-consult';
-import { formatSeatPool, unavailableDefaultSeatReason } from '../../core/board/seats-dispatch/seat-pool';
-import { applySeatsSettings, readSeatsConfiguration, readSeatsConfigurationForEditing, refreshSeatPool, SeatsConfigurationError, type SeatsConfigurationErrorCode } from '../../effects/board/seats-dispatch/seats-configuration';
+import { formatSeatPool, unavailableDefaultSeatReason, usableWorkerModels } from '../../core/board/seats-dispatch/seat-pool';
+import { SeatTiersInvalidError, decodeSeatTiers, seatTiers, withSeatTiers, type SeatTiersV1 } from '../../core/board/seats-dispatch/seat-tiers';
+import { applySeatsSettings, readSeatPoolCache, readSeatsConfiguration, readSeatsConfigurationForEditing, refreshSeatPool, SeatsConfigurationError, type SeatsConfigurationErrorCode } from '../../effects/board/seats-dispatch/seats-configuration';
+import { storeTierModels } from '../../effects/board/seats-dispatch/seats-pool-store';
 import { SeatsCommandError, consultIssueNumber, labelInput, labelOwnTerminal, selfLabelingArgv, withSeatLabelOptions, type SeatLabelInput } from './seats-labels';
 import { runGhText } from '../../effects/board/collect-gh';
 import { withSeatLine } from '../../core/board/seats-dispatch/seat-line';
@@ -163,18 +168,6 @@ function renderSeatOverridesText(env: NodeJS.ProcessEnv): string {
   }).join('\n');
 }
 
-export interface SeatAddOptions {
-  readonly runtime: string;
-  readonly model: string;
-  readonly effort?: string;
-  readonly tools?: string;
-  readonly fleet?: string;
-  readonly advisorModel?: string;
-  readonly expectedRevision?: string;
-  readonly dryRun?: boolean;
-  readonly json?: boolean;
-}
-
 export interface SeatSetOptions {
   readonly runtime?: string;
   readonly model?: string;
@@ -187,14 +180,24 @@ export interface SeatSetOptions {
   readonly json?: boolean;
 }
 
-export interface SeatRemoveOptions {
+export interface SeatTiersOptions {
+  readonly file?: string;
   readonly expectedRevision?: string;
   readonly dryRun?: boolean;
-  readonly json?: boolean;
+}
+
+export interface SeatTiersOutput {
+  readonly dry_run: boolean;
+  readonly before: SeatTiersV1;
+  readonly after: SeatTiersV1;
+  readonly added: readonly SeatId[];
+  readonly removed: readonly SeatId[];
+  readonly changed_keys: readonly string[];
+  readonly config_revision: string;
 }
 
 export interface SeatMutationOutput {
-  readonly action: 'add' | 'set' | 'remove';
+  readonly action: 'set';
   readonly seat: SeatId;
   readonly dry_run: boolean;
   readonly before: string;
@@ -253,51 +256,32 @@ function defaultFleetForSeat(id: SeatId, runtime: SeatRuntime): readonly string[
   return runtime === 'agy' ? [] : allowedSeatFleetRoles(id);
 }
 
-export async function addCustomSeat(
-  rawId: string,
-  options: SeatAddOptions,
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<SeatMutationOutput> {
-  if (isBuiltinSeatId(rawId)) {
-    throw new SeatsConfigurationError('seat_id_invalid', `Built-in seat ${rawId} cannot be added as a custom seat. Use rh seats set ${rawId} to change it.`);
+/** Read the worker lists, or replace them with the lists of a file through the range-checked settings writer. */
+export async function applySeatTiers(options: SeatTiersOptions, env: NodeJS.ProcessEnv = process.env): Promise<SeatTiersOutput> {
+  const editing = readSeatsConfigurationForEditing(env);
+  const { revision, base_seats } = editing.has_stored_seats ? editing : readSeatsConfiguration(env);
+  const before = seatTiers(base_seats);
+  if (options.file === undefined) return { dry_run: true, before, after: before, added: [], removed: [], changed_keys: [], config_revision: revision };
+  let next;
+  try {
+    next = withSeatTiers(base_seats, decodeSeatTiers(JSON.parse(readFileSync(options.file, 'utf8'))));
+  } catch (error) {
+    if (error instanceof SeatTiersInvalidError) throw new SeatsConfigurationError('seat_tiers_invalid', error.message);
+    throw new SeatsConfigurationError('seat_tiers_invalid', error instanceof SyntaxError ? 'The tiers file is not valid JSON.' : 'Could not read the tiers file.');
   }
-  if (!isCustomWorkerSeatId(rawId)) {
-    throw new SeatsConfigurationError('seat_id_invalid', 'Custom seat id must match ^worker-[a-z0-9][a-z0-9-]{0,30}$ and cannot be a built-in seat.');
-  }
-  const { revision, base_seats } = readSeatsConfiguration(env);
-  if (getSeatConfig(base_seats, rawId) !== null) {
-    throw new SeatsConfigurationError('seat_already_exists', `Custom seat ${rawId} already exists. Use rh seats set ${rawId} to change it.`);
-  }
-  const runtime = parseSeatRuntime(options.runtime);
-  const tools = (options.tools === undefined
-    ? defaultToolsForSeat(rawId, runtime)
-    : parseCsvOption(options.tools, false, 'seat_tool_not_allowed', 'tools')) as readonly SeatTool[];
-  const fleet = options.fleet === undefined
-    ? defaultFleetForSeat(rawId, runtime)
-    : parseCsvOption(options.fleet, true, 'seat_fleet_not_allowed', 'fleet');
-  const candidate: SeatConfigV1 = {
-    runtime,
-    model: options.model.trim(),
-    advisor_model: options.advisorModel === undefined ? null : parseNullableOption(options.advisorModel),
-    effort: options.effort === undefined ? null : parseNullableOption(options.effort),
-    tools,
-    fleet,
-  };
+  const [previousIds, nextIds] = [workerSeatIds(base_seats), workerSeatIds(next)];
+  const added = nextIds.filter(id => !previousIds.includes(id));
   const dryRun = options.dryRun === true;
-  const result = await applySeatsSettings(
-    { expected_revision: options.expectedRevision ?? revision, seats: withSeatConfig(base_seats, rawId, candidate) },
-    env,
-    { dry_run: dryRun, require_catalog_models: [rawId] },
-  );
-  return {
-    action: 'add',
-    seat: rawId,
-    dry_run: dryRun,
-    before: formatSeatLine(rawId, null),
-    after: formatSeatLine(rawId, candidate),
-    changed_keys: result.changed_keys,
-    config_revision: result.config_revision,
+  const result = await applySeatsSettings({ expected_revision: options.expectedRevision ?? revision, seats: next }, env, { dry_run: dryRun, check_seats: nextIds });
+  return { dry_run: dryRun, before, after: seatTiers(next), added, removed: previousIds.filter(id => !nextIds.includes(id)), changed_keys: result.changed_keys, config_revision: result.config_revision };
+}
+
+function formatSeatTiers(tiers: SeatTiersV1): string {
+  const line = (list: string, entries: readonly { readonly priority?: number; readonly runtime: SeatRuntime; readonly model: string | null; readonly effort: string | null }[]): string => {
+    const seats = entries.map(entry => `${workerSeatId(entry)}${entry.priority === undefined ? '' : ` (${entry.priority})`}`);
+    return `${list}: ${seats.join(', ') || 'none'}`;
   };
+  return [...ROUTING_CLASSES, 'unrouted' as const].map(list => line(list, tiers[list])).join('\n');
 }
 
 export async function setSeat(
@@ -306,18 +290,21 @@ export async function setSeat(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<SeatMutationOutput> {
   if (!isSeatId(rawId)) {
-    throw new SeatsConfigurationError('seat_id_invalid', `Unknown seat ${rawId}. Use a built-in seat or a custom worker-<name> seat.`);
+    throw new SeatsConfigurationError('seat_not_found', 'Unknown seat. Use a role seat, or a worker seat that rh seats tiers prints.');
   }
   const hasChange = options.runtime !== undefined || options.model !== undefined || options.effort !== undefined
     || options.tools !== undefined || options.fleet !== undefined || options.advisorModel !== undefined;
   if (!hasChange) {
     throw new SeatsConfigurationError('config_invalid', 'Specify at least one field to update (--runtime, --model, --effort, --tools, --fleet, or --advisor-model).');
   }
+  if (isWorkerSeat(rawId) && (options.runtime !== undefined || options.model !== undefined || options.effort !== undefined)) {
+    throw new SeatsConfigurationError('seat_route_fixed', 'The id of a worker seat states its runtime, model and effort. Write another worker seat with rh seats tiers --file <json>.');
+  }
   const editing = readSeatsConfigurationForEditing(env);
   const { revision, base_seats } = editing.has_stored_seats ? editing : readSeatsConfiguration(env);
   const before = getSeatConfig(base_seats, rawId);
-  if (!isBuiltinSeatId(rawId) && before === null) {
-    throw new SeatsConfigurationError('seat_not_found', `Custom seat ${rawId} does not exist. Use rh seats add ${rawId} to create it.`);
+  if (isWorkerSeat(rawId) && before === null) {
+    throw new SeatsConfigurationError('seat_not_found', `Worker seat ${rawId} does not exist. Use rh seats tiers --file <json> to create it.`);
   }
   let candidate: SeatConfigV1;
   if (before === null) {
@@ -376,40 +363,6 @@ export async function setSeat(
     dry_run: dryRun,
     before: formatSeatLine(rawId, before),
     after: formatSeatLine(rawId, candidate),
-    changed_keys: result.changed_keys,
-    config_revision: result.config_revision,
-  };
-}
-
-export async function removeCustomSeat(
-  rawId: string,
-  options: SeatRemoveOptions = {},
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<SeatMutationOutput> {
-  if (isBuiltinSeatId(rawId)) {
-    throw new SeatsConfigurationError('seat_builtin_protected', `Built-in seat ${rawId} cannot be removed. Only custom worker seats under seats.custom can be removed.`);
-  }
-  if (!isCustomWorkerSeatId(rawId)) {
-    throw new SeatsConfigurationError('seat_id_invalid', 'Custom seat id must match ^worker-[a-z0-9][a-z0-9-]{0,30}$ and cannot be a built-in seat.');
-  }
-  const editing = readSeatsConfigurationForEditing(env);
-  const { revision, base_seats } = editing.has_stored_seats ? editing : readSeatsConfiguration(env);
-  const before = getSeatConfig(base_seats, rawId);
-  if (before === null) {
-    throw new SeatsConfigurationError('seat_not_found', `Custom seat ${rawId} is not configured.`);
-  }
-  const dryRun = options.dryRun === true;
-  const result = await applySeatsSettings(
-    { expected_revision: options.expectedRevision ?? revision, seats: withSeatConfig(base_seats, rawId, null) },
-    env,
-    { dry_run: dryRun },
-  );
-  return {
-    action: 'remove',
-    seat: rawId,
-    dry_run: dryRun,
-    before: formatSeatLine(rawId, before),
-    after: formatSeatLine(rawId, null),
     changed_keys: result.changed_keys,
     config_revision: result.config_revision,
   };
@@ -483,29 +436,35 @@ export function buildSeatsCommand(): Command {
       if (launch.ownerException !== null) process.stderr.write(`owner exception: ${launch.ownerException}\n`);
       if (launch.ownerOverride !== undefined) process.stderr.write(`${formatOwnerOverrideLine(launch.ownerOverride)}\n`);
     });
-  seats.command('add')
-    .description('Add a custom worker seat under seats.custom in ~/.repo-harness/config.json')
-    .argument('<id>', 'Custom worker seat id matching ^worker-[a-z0-9][a-z0-9-]{0,30}$ (never a built-in id)')
-    .requiredOption('--runtime <runtime>', `Seat runtime (${SEAT_RUNTIMES.join('|')})`)
-    .requiredOption('--model <model>', 'Catalog model id for the seat runtime')
-    .option('--effort <effort>', 'Reasoning effort (low|medium|high|xhigh|max|default)')
-    .option('--tools <list>', 'Comma-separated tool groups (read,edit,shell,net,tasks,schedule,mcp,gh)')
-    .option('--fleet <list>', 'Comma-separated sub-agent roles, or none')
-    .option('--advisor-model <model>', 'Optional Claude advisor tool model, or none')
+  seats.command('tiers')
+    .description('Print the worker lists deep, normal, fast and frontend, or replace them and all worker seats from a file')
+    .option('--file <json>', 'JSON with the four lists of { runtime, model, effort, priority } and optional unrouted seats; rh names each seat from its route')
     .option('--expected-revision <revision>', 'Expected ~/.repo-harness/config.json revision for optimistic concurrency')
-    .option('--dry-run', 'Validate and print before/after seat lines without writing')
+    .option('--dry-run', 'Validate and print the lists before and after without writing')
     .option('--json', 'Print the result as JSON')
-    .action(async (id: string, options: SeatAddOptions) => {
+    .action(async (options: SeatTiersOptions & { json?: boolean }) => {
       try {
-        const output = await addCustomSeat(id, options, process.env);
-        writeSeatMutationOutput(output, options.json === true);
+        const env = process.env;
+        const output = await applySeatTiers(options, env);
+        if (options.file !== undefined && !output.dry_run) {
+          const cache = readSeatPoolCache(env);
+          try { storeTierModels(usableWorkerModels(cache?.status === 'ready' ? cache.report : refreshSeatPool(env).report), env); }
+          catch { process.stderr.write('seat_tier_models_write_failed: rh setup check cannot tell when the usable models change.\n'); }
+        }
+        const { before, after, added, removed, changed_keys, config_revision } = output;
+        process.stdout.write(options.file === undefined
+          ? options.json === true ? `${JSON.stringify({ config_revision, tiers: before }, null, 2)}\n` : `${formatSeatTiers(before)}\nrevision: ${config_revision}\n`
+          : options.json === true ? `${JSON.stringify({ ok: true, ...output }, null, 2)}\n`
+            : [...(output.dry_run ? ['dry-run (no changes written)'] : []), 'before:', formatSeatTiers(before), 'after:', formatSeatTiers(after),
+              `added: ${added.join(', ') || 'none'}`, `removed: ${removed.join(', ') || 'none'}`, `changed_keys: ${changed_keys.join(', ') || 'none'}`,
+              `revision: ${config_revision}${output.dry_run ? ' (unchanged)' : ''}`, ''].join('\n'));
       } catch (error) {
         writeLaunchError(error);
       }
     });
   seats.command('set')
-    .description('Update a built-in or custom seat in ~/.repo-harness/config.json')
-    .argument('<id>', 'Built-in seat id or existing custom worker-<name> seat id')
+    .description('Update a role seat, or the tools, sub-agents and advisor model of a worker seat, in ~/.repo-harness/config.json')
+    .argument('<id>', 'Role seat id or the id of a worker seat')
     .option('--runtime <runtime>', `Seat runtime (${SEAT_RUNTIMES.join('|')})`)
     .option('--model <model>', 'Catalog model id for the seat runtime')
     .option('--effort <effort>', 'Reasoning effort (low|medium|high|xhigh|max|default)')
@@ -523,28 +482,14 @@ export function buildSeatsCommand(): Command {
         writeLaunchError(error);
       }
     });
-  seats.command('remove')
-    .description('Remove a custom worker seat from seats.custom (refused while routing or a live terminal uses it)')
-    .argument('<id>', 'Custom worker seat id under seats.custom')
-    .option('--expected-revision <revision>', 'Expected ~/.repo-harness/config.json revision for optimistic concurrency')
-    .option('--dry-run', 'Validate and print before/after seat lines without writing')
-    .option('--json', 'Print the result as JSON')
-    .action(async (id: string, options: SeatRemoveOptions) => {
-      try {
-        const output = await removeCustomSeat(id, options, process.env);
-        writeSeatMutationOutput(output, options.json === true);
-      } catch (error) {
-        writeLaunchError(error);
-      }
-    });
   seats.command('use <seat> <pool-entry>')
-    .description('Select a seat pool route as runtime/model, or owner for its Settings override')
+    .description('Select a route from the pool of a role seat as runtime/model, or owner for its Settings override')
     .option('--issue <n>', 'Record the change on this issue')
     .option('--parent <n>', 'Record the change on this parent issue')
     .option('--reason <reason>', 'Record route-preference, provider-unavailable or operator-request', 'route-preference')
     .action(async (seat: string, selector: string, options: { issue?: string; parent?: string; reason: string }) => {
       try {
-        if (!isSeatId(seat)) throw new SeatsCommandError('seat_unknown', 'Choose a configured seat.');
+        if (!isRoleSeatId(seat)) throw new SeatsCommandError('seat_unknown', 'Choose a role seat. The id of a worker seat states its route.');
         const id = seat;
         if ((options.issue === undefined) === (options.parent === undefined)) {
           throw new SeatsCommandError('label_value_invalid', 'Pass exactly one of --issue or --parent to record the route change.');
@@ -708,7 +653,7 @@ export function buildSeatsCommand(): Command {
   seats
     .command('label')
     .description('Set the seat labels on the calling hc terminal; the seat argv runs it before the agent starts')
-    .argument('<seat>', `${LAUNCH_SEAT_IDS.join('|')}|worker-<name>`)
+    .argument('<seat>', `${LAUNCH_ROLE_SEAT_IDS.join('|')}|worker-<model>-<effort>`)
     .option('--repository-id <id>', 'GitHub numeric repository id')
     .option('--issue <n>', 'Issue number')
     .option('--pr <n>', 'PR number')

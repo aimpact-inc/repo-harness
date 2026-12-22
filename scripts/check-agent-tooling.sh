@@ -144,7 +144,7 @@ const HERDR_CORE_PIN_SOURCE = "package:src/core/terminal/herdr-core-pin.json";
 const { min_version: HERDR_CORE_MIN_VERSION } = require(path.join(PACKAGE_ROOT, "src", "core", "terminal", "herdr-core-pin.json"));
 const SKILL_SURFACE_MANIFEST_PATH = path.join(PACKAGE_ROOT, "assets", "skill-commands", "manifest.json");
 const AGENT_FLEET_SOURCE_LABEL = "package:agents/fleet";
-const AGENT_FLEET_DEFAULT_MANAGED = ["explorer", "deep-reasoner", "harness-evaluator"];
+const AGENT_FLEET_MANAGED = ["explorer", "deep-reasoner", "harness-evaluator"];
 const AGENT_FLEET_INSTALL_COMMAND = "rh run install-agent-fleet";
 const ARCHCTX_CLI_PACKAGE = "archctx";
 const ARCHCTX_CONTRACTS_PACKAGE = "archctx-contracts";
@@ -717,15 +717,6 @@ function obsidianRuntimeContract() {
   return { status: "valid", reason: null, requiredSkills };
 }
 
-function resolveManagedAgents() {
-  const policy = readJson(path.join(REPO_ROOT, ".ai", "harness", "policy.json"));
-  const configured = policy?.external_tooling?.agent_fleet?.managed_agents;
-  if (Array.isArray(configured) && configured.length > 0 && configured.every((entry) => typeof entry === "string")) {
-    return configured;
-  }
-  return AGENT_FLEET_DEFAULT_MANAGED;
-}
-
 function agentFleetFileExtension(host) {
   return host === "codex" ? "toml" : "md";
 }
@@ -1063,7 +1054,7 @@ function detectCodexNativeRoleRouting() {
 }
 
 function detectAgentFleet() {
-  const managedAgents = resolveManagedAgents();
+  const managedAgents = AGENT_FLEET_MANAGED;
   const hosts = {};
   for (const host of SELECTED_HOSTS) {
     hosts[host] = detectAgentFleetHost(host, managedAgents);

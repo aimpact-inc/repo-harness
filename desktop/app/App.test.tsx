@@ -13,8 +13,9 @@ import { BOARD_PROTOCOL, type BoardV1 } from "@rh/core/board/board-contract";
 import type { BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
 import {
   DEFAULT_SEATS_CONFIG,
-  SEAT_IDS,
-  isOptionalSeat,
+  ROLE_SEAT_IDS,
+  newWorkerSeat,
+  type SeatsConfigV1,
   type SeatsSettingsV1,
 } from "@rh/core/board/seats-settings";
 import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
@@ -31,7 +32,14 @@ import { officeCard, officeCardRank, officeLit, officeParents, officeRoom, type 
 import { officeBuildingView, officeRoomAddress, officeRoomView, officeWaitInRoom, officeWaitsKnown } from "./features/board/office-live";
 import type { BbsHomeV1 } from "@rh/core/board/bbs";
 import { officeSetupRows } from "./features/board/OfficeSetupChecklist";
-import { setOptionalSeat, setSeatRuntime, workerDeepStarter } from "./features/board/seats-api";
+import {
+  sameSeats,
+  seatChanges,
+  setOptionalSeat,
+  setPriority,
+  setSeatRuntime,
+  setSeatTool,
+} from "./features/board/seats-api";
 import {
   directoryTree,
   docsLink,
@@ -468,81 +476,41 @@ describe("Batch 3B pure helpers", () => {
       agy_models: null,
       roles: [{ name: "explorer", writable: false }],
       seats: Object.fromEntries(
-        SEAT_IDS.map((id) => [
+        ROLE_SEAT_IDS.map((id) => [
           id,
           { models: [], fleet: ["explorer"], tools: ["read", "shell"] },
         ]),
       ) as unknown as SeatsSettingsV1["ranges"]["seats"],
-      routing: {
-        classes: ["important_deep", "important_fast", "simple_deep", "simple_fast", "frontend"],
-        worker_seats: [
-          "worker",
-          "worker-deep",
-          "worker-opus",
-          "worker-neon",
-          "worker-neon-deep",
-          "worker-light",
-        ],
-        frontend_seats: ["worker-opus", "worker-neon"],
-      },
+      worker: { models: [], fleet: ["explorer"], tools: ["read", "shell"] },
     };
-    const next = setSeatRuntime(DEFAULT_SEATS_CONFIG, "worker", "codex", ranges);
-    expect(next.worker.runtime).toBe("codex");
-    expect(next.worker.tools).toContain("shell");
-    expect(DEFAULT_SEATS_CONFIG["worker-deep"]).toBeNull();
-    expect(isOptionalSeat("worker-deep")).toBe(true);
-    const starter = workerDeepStarter({
-      ...ranges,
-      seats: {
-        ...ranges.seats,
-        "worker-deep": {
-          models: [
-            { runtime: "claude", model: "opus" },
-            { runtime: "codex", model: "gpt-6.3-astra", effort: "medium" },
-          ],
-          fleet: ["explorer"],
-          tools: ["read", "edit", "shell"],
-        },
+    const next = setSeatRuntime(DEFAULT_SEATS_CONFIG, "orchestrator", "codex", ranges);
+    expect(next.orchestrator.runtime).toBe("codex");
+    expect(next.orchestrator.tools).toContain("shell");
+  });
+
+  test("a worker seat changes its tools, its priority in each tier and its place in the section", () => {
+    const base: SeatsConfigV1 = {
+      ...DEFAULT_SEATS_CONFIG,
+      workers: {
+        "worker-opus-high": newWorkerSeat({ runtime: "claude", model: "opus", effort: "high" }),
+        "worker-astra-medium": newWorkerSeat({ runtime: "codex", model: "gpt-6.3-astra", effort: "medium" }),
       },
-    });
-    expect(starter).toMatchObject({ runtime: "claude", model: "opus", fleet: ["explorer"] });
-    expect(starter?.tools).toContain("edit");
-    const piStarter = workerDeepStarter({
-      ...ranges,
-      runtimes: [{ id: "pi", enabled: true, effort: true, fleet: true }],
-      seats: {
-        ...ranges.seats,
-        "worker-deep": {
-          models: [
-            { runtime: "claude", model: "opus" },
-            { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", effort: "xhigh" },
-          ],
-          fleet: ["explorer"],
-          tools: ["read", "edit", "shell"],
-        },
-      },
-    });
-    expect(piStarter).toMatchObject({
-      runtime: "pi",
-      model: "google-ai-ultra/gemini-4-neon",
-      effort: "xhigh",
-      fleet: ["explorer"],
-    });
-    const cleared = setOptionalSeat(
-      {
-        ...DEFAULT_SEATS_CONFIG,
-        "worker-deep": starter,
-        routing: { ...DEFAULT_SEATS_CONFIG.routing, important_deep: ["worker-opus", "worker-deep"] },
-      },
-      "worker-deep",
-      null,
-    );
-    expect(cleared["worker-deep"]).toBeNull();
-    expect(cleared.routing.important_deep).toEqual(["worker-opus"]);
-    expect(translate("en", "seats.worker.duty")).toContain("Fast Tier A");
-    expect(translate("en", "seats.worker-deep.duty")).toContain("Optional Tier-S");
-    expect(translate("en", "seats.worker-light.duty")).toContain("Fast Tier B");
-    expect(translate("zh", "seats.worker-deep.count")).toContain("可不配");
+      routing: { ...DEFAULT_SEATS_CONFIG.routing, deep: [{ seat: "worker-opus-high", priority: 1 }] },
+    };
+    const closed = setSeatTool(base, "worker-opus-high", "net", false);
+    expect(closed.workers["worker-opus-high"]!.tools).not.toContain("net");
+    expect(seatChanges(base, closed)).toBe(1);
+
+    const added = setPriority(base, "deep", "worker-astra-medium", 2);
+    expect(added.routing.deep).toEqual([{ seat: "worker-opus-high", priority: 1 }, { seat: "worker-astra-medium", priority: 2 }]);
+    const lowered = setPriority(added, "deep", "worker-opus-high", 3);
+    expect(lowered.routing.deep.map((entry) => entry.seat)).toEqual(["worker-astra-medium", "worker-opus-high"]);
+    expect(setPriority(base, "deep", "worker-opus-high", null).routing.deep).toEqual([]);
+
+    const without = setOptionalSeat(added, "worker-opus-high", null);
+    expect(Object.keys(without.workers)).toEqual(["worker-astra-medium"]);
+    expect(without.routing.deep).toEqual([{ seat: "worker-astra-medium", priority: 2 }]);
+    expect(sameSeats(base, without)).toBe(false);
   });
 
   test("itemStage and officeSetupRows derive stage and setup diagnostics accurately", () => {
@@ -609,6 +577,7 @@ describe("Batch 3B workspaces headless UI", () => {
     await app.press("id:environment-open-seats");
     expect(app.shows("id:seats-section")).toBe(true);
     expect(app.shows("id:quota-refresh-btn")).toBe(true);
+    expect(app.texts().some((text) => text.startsWith("Today's share: 12% of 17% left"))).toBe(true);
     await app.press("id:environment-back");
 
     await app.press("id:environment-open-skills");
@@ -667,9 +636,17 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(app.texts()).toContain(translate("en", "seats.override.revoke"));
     expect(app.texts()).toContain(translate("en", "seats.tools.rule.gh"));
     expect(app.accessibility("id:save-seats-settings")?.disabled).toBe(true);
+    // The id of a worker seat states its route, so its editor has no runtime, model or effort choice.
+    expect(app.texts()).toContain(translate("en", "seats.field.effort"));
+    await app.press("id:seat-picker >> role:button[worker-opus-high]");
+    expect(app.texts()).toContain("claude · opus · high");
+    expect(app.texts()).not.toContain(translate("en", "seats.field.effort"));
+    expect(app.texts()).toContain(translate("en", "seats.routing.empty"));
+    await app.press(`id:route-fast >> role:button[${translate("en", "seats.routing.add", { seat: "worker-opus-high" })}]`);
+    expect(app.texts()).not.toContain(translate("en", "seats.routing.empty"));
     expect(app.texts()).toContain(
       translate("en", "seats.savebar.notEnabled", {
-        seats: ["worker-neon", "worker-neon-deep", "worker-light"].map((id) => translate("en", `seats.${id}.short` as never)).join(", "),
+        seats: "worker-neon-high",
         runtime: translate("en", "seats.runtime.agy"),
       }),
     );
@@ -806,12 +783,16 @@ describe("Environment chat headless UI", () => {
     expect(app.texts()).toContain(translate("en", "environment.chat.blocked.not_restrictable"));
     expect(app.texts()).toContain(translate("en", "seats.runtime.agy"));
     await app.press("id:environment-chat-runtime-claude");
+    await app.press("id:environment-chat-model");
+    await app.waitFor("id:environment-chat-model-haiku");
+    await app.press("id:environment-chat-model-haiku");
     expect(app.shows("id:environment-chat-abort")).toBe(false);
 
     await app.press("id:environment-chat-send");
     await app.waitFor("id:environment-chat-turn-22222222-2222-4222-8222-222222222222");
     expect(app.texts()).toContain("posts:1");
-    expect(app.texts()).toContain("last:repair_prefill:status.adapter.claude:claude");
+    expect(app.texts()).toContain("last:repair_prefill:status.adapter.claude:claude:haiku");
+    expect(app.accessibility("id:environment-chat-model")?.disabled).toBe(true);
     expect(app.texts()).toContain("draft:");
     await app.waitFor("id:environment-chat-abort");
     expect(app.texts()).toContain(translate("en", "environment.chat.tool.write"));
@@ -918,7 +899,7 @@ describe("Batch 3C pure helpers", () => {
           where: "space / tab 1",
           branch: "feat/test",
           seat_status: "observed",
-          seat: "worker",
+          seat: "worker-opus-high",
           issue: null,
           pr: null,
           parent: "500",

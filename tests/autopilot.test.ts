@@ -25,7 +25,7 @@ import { evaluateBoardAttention } from '../src/core/board/attention';
 import type { AttentionHostPortsV1, AttentionSentV1 } from '../src/core/board/attention-inbox/attention-delivery';
 import { BOARD_PROTOCOL, type BoardPullRequestV1, type BoardSeatTerminalReadV1, type BoardTerminalV1, type BoardV1 } from '../src/core/board/board-contract';
 import { BoardSourceError, decodeOpenIssuesRead } from '../src/core/board/source';
-import { DEFAULT_SEATS_CONFIG } from '../src/core/board/seats-settings';
+import { FIXED_SEATS } from './helpers/seat-config-fixture';
 import {
   buildQuotaReport,
   decodeClaudeQuotaCapture,
@@ -60,7 +60,7 @@ import { registerRepoHarnessRepo } from '../src/effects/repo-registry';
 import { boardGraphqlFixture } from './helpers/board-rest-fixture';
 import { commitAll, initGitRepo, run, tmpWorkspace } from './helpers/repo-fixture';
 
-const readSeats = () => ({ seats: DEFAULT_SEATS_CONFIG, overrides: {} });
+const readSeats = () => ({ seats: FIXED_SEATS, overrides: {} });
 const cleanupPaths: string[] = [];
 afterEach(() => {
   for (const path of cleanupPaths.splice(0)) rmSync(path, { recursive: true, force: true });
@@ -412,7 +412,7 @@ test('auto-pilot attention watcher seeds disjoint R9, holds it from a working or
   const boardWith = (offsetMin: number, orchestratorStatus: string | null, pullRequests: readonly BoardPullRequestV1[] = []): BoardV1 => {
     const at = new Date(startMs + offsetMin * min);
     const terminals: BoardTerminalV1[] = [
-      { address: 't1', name: null, agent: 'claude', state: 'live', status: 'working', status_kind: null, status_msg: null, status_ms: startMs, turn: 1, where: 'repo-harness / #3581', branch: null, seat_status: 'observed', seat: 'worker', issue: null, pr: null },
+      { address: 't1', name: null, agent: 'claude', state: 'live', status: 'working', status_kind: null, status_msg: null, status_ms: startMs, turn: 1, where: 'repo-harness / #3581', branch: null, seat_status: 'observed', seat: 'worker-astra-medium', issue: null, pr: null },
       { address: 't3', name: null, agent: 'claude', state: 'live', status: orchestratorStatus, status_kind: null, status_msg: null, status_ms: null, turn: 1, where: 'repo-harness / #3581', branch: null, seat_status: 'observed', seat: 'orchestrator', issue: null, pr: null },
     ];
     return {
@@ -492,7 +492,7 @@ test('auto-pilot attention watcher seeds disjoint R9, holds it from a working or
     previous, sent: sentSlots, collect: () => r9Board, host, now: () => new Date(), subscribe_events: subscribeEvents,
   });
   await subscribed;
-  emit({ type: 'snapshot', seq: 1, terminals: [{ address: 't1', name: null, state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker' }, status: { state: 'working' }, turn: 1, pid: 100, foreground: null, reason: null }] });
+  emit({ type: 'snapshot', seq: 1, terminals: [{ address: 't1', name: null, state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker-astra-medium' }, status: { state: 'working' }, turn: 1, pid: 100, foreground: null, reason: null }] });
   emit({ type: 'event', seq: 2, terminal: 't1', event: 'status', data: { status: 'done' } });
   sentSlots = await workingRun;
   previous = r9Board;
@@ -575,39 +575,39 @@ test('formatCapacityReadyNotice and isStandaloneIssueReadyAfterIntake cover stan
     standalone_issues: [3840],
   })).toContain('ready=1 standalone=#3840');
 
-  const healthyQuotas = seatAccountQuotas(healthyQuotaReport(Date.parse(clockIso)).accounts, DEFAULT_SEATS_CONFIG.routing);
+  const healthyQuotas = seatAccountQuotas(healthyQuotaReport(Date.parse(clockIso)).accounts, FIXED_SEATS.routing);
   const emptyComments = { comments: [], truncated: false, total_count: 0 };
   expect(isStandaloneIssueReadyAfterIntake({
     number: 3840,
-    labels: ['tier:low', 'route:simple_fast'],
+    labels: ['tier:low', 'route:fast'],
     blocked_by: [],
     comments: emptyComments,
     has_open_pr: false,
     has_live_worker: false,
     parked: false,
-    seats: DEFAULT_SEATS_CONFIG,
+    seats: FIXED_SEATS,
     quota: healthyQuotas,
   })).toBe(true);
   expect(isStandaloneIssueReadyAfterIntake({
     number: 3840,
-    labels: ['tier:low', 'route:simple_fast'],
+    labels: ['tier:low', 'route:fast'],
     blocked_by: [],
     comments: emptyComments,
     has_open_pr: true,
     has_live_worker: false,
     parked: false,
-    seats: DEFAULT_SEATS_CONFIG,
+    seats: FIXED_SEATS,
     quota: healthyQuotas,
   })).toBe(false);
   expect(isStandaloneIssueReadyAfterIntake({
     number: 3840,
-    labels: ['tier:low', 'route:simple_fast', 'status:deferred'],
+    labels: ['tier:low', 'route:fast', 'status:deferred'],
     blocked_by: [],
     comments: emptyComments,
     has_open_pr: false,
     has_live_worker: false,
     parked: false,
-    seats: DEFAULT_SEATS_CONFIG,
+    seats: FIXED_SEATS,
     quota: healthyQuotas,
   })).toBe(false);
   expect(isStandaloneIssueReadyAfterIntake({
@@ -618,7 +618,7 @@ test('formatCapacityReadyNotice and isStandaloneIssueReadyAfterIntake cover stan
     has_open_pr: false,
     has_live_worker: false,
     parked: false,
-    seats: DEFAULT_SEATS_CONFIG,
+    seats: FIXED_SEATS,
     quota: healthyQuotas,
   })).toBe(false);
   expect(isStandaloneIssueReadyAfterIntake({
@@ -629,33 +629,33 @@ test('formatCapacityReadyNotice and isStandaloneIssueReadyAfterIntake cover stan
     has_open_pr: false,
     has_live_worker: false,
     parked: false,
-    seats: DEFAULT_SEATS_CONFIG,
+    seats: FIXED_SEATS,
     quota: healthyQuotas,
   })).toBe(false);
   expect(isStandaloneIssueReadyAfterIntake({
     number: 3840,
-    labels: ['tier:low', 'route:simple_fast'],
+    labels: ['tier:low', 'route:fast'],
     blocked_by: [],
     comments: emptyComments,
     has_open_pr: false,
     has_live_worker: false,
     parked: false,
     labels_truncated: true,
-    seats: DEFAULT_SEATS_CONFIG,
+    seats: FIXED_SEATS,
     quota: healthyQuotas,
   })).toBe(false);
 });
 
 const standbyRepo = 'aimpact-inc/repo-harness';
 const standbyTime = '2026-12-03T10:00:00.000Z';
-const standbyLabels = ['tier:low', 'route:simple_fast'];
+const standbyLabels = ['tier:low', 'route:fast'];
 const standbyIssue = (number: number, blocker_count = 0, labels: readonly string[] = standbyLabels) => ({
   number, title: `Standalone #${number}`, url: `https://github.com/${standbyRepo}/issues/${number}`,
   created_at: standbyTime, updated_at: standbyTime, parent_number: null, sub_issues: { total: 0, completed: 0 }, labels, blocker_count, author_login: 'owner',
 });
 const standbyBlocker = (number: number, repository = standbyRepo) => ({ number, state: 'open', repository_url: `https://api.github.com/repos/${repository}` });
 const standbyPr = (number: number, body: string) => ({ number, body, state: 'open', draft: false, head: { sha: 'a'.repeat(40) }, base: { repo: { full_name: standbyRepo } } });
-const standbyQuota = () => seatAccountQuotas(healthyQuotaReport(Date.parse(standbyTime)).accounts, DEFAULT_SEATS_CONFIG.routing);
+const standbyQuota = () => seatAccountQuotas(healthyQuotaReport(Date.parse(standbyTime)).accounts, FIXED_SEATS.routing);
 const labelEvent = (name: string, login = 'owner', event = 'labeled') => ({ event, label: { name }, actor: { login } });
 const ghJsonResponse = (body: unknown) => ({ status: 0, stdout: JSON.stringify(body) });
 
@@ -687,7 +687,7 @@ test('standalone intake requires REST write authority for the author and active 
     restIssue(59, cloudLabels, undefined, true),
   ]]);
   const scan = scanReadyStandaloneIssues({
-    repo_root: '/tmp/unused', repository: standbyRepo, terminals: [], open_issues: issues, seats: DEFAULT_SEATS_CONFIG, quota: standbyQuota(),
+    repo_root: '/tmp/unused', repository: standbyRepo, terminals: [], open_issues: issues, seats: FIXED_SEATS, quota: standbyQuota(),
     gh_runner: args => {
       const path = args[3]!;
       if (path.endsWith('/collaborators/outsider/permission')) return ghJsonResponse({ permission: 'read', role_name: 'triage' });
@@ -724,9 +724,9 @@ test('scanReadyStandaloneIssues reuses issue metadata, isolates per-candidate RE
   const detailCalls: number[] = [];
   let failure = 'gh: Not Found (HTTP 404)';
   const scan = () => scanReadyStandaloneIssues({
-    repo_root: '/tmp/unused', repository: standbyRepo, terminals: [], seats: DEFAULT_SEATS_CONFIG, quota: standbyQuota(),
+    repo_root: '/tmp/unused', repository: standbyRepo, terminals: [], seats: FIXED_SEATS, quota: standbyQuota(),
     open_issues: [standbyIssue(10), { ...standbyIssue(11), labels: undefined }, standbyIssue(12), standbyIssue(13, 1),
-      standbyIssue(14, 0, ['tier:low', 'status:deferred', 'route:simple_fast']), standbyIssue(15), standbyIssue(16), standbyIssue(1200)],
+      standbyIssue(14, 0, ['tier:low', 'status:deferred', 'route:fast']), standbyIssue(15), standbyIssue(16), standbyIssue(1200)],
     gh_runner: args => {
       const path = args[3]!;
       const authority = standbyIntakeAuthority(path);
@@ -819,7 +819,7 @@ test('capacity notices report each freed slot once for a repository, wait for a 
   const notices = createCapacityReadyNotices({
     host: { seatTerminals: () => ({ status: 'observed', terminals: [
       fakeSeatTerminal('t61s', orchestrator, 'orchestrator'),
-      ...Array.from({ length: workers }, (_, index) => fakeSeatTerminal(`tw-${index}`, 'working', 'worker')),
+      ...Array.from({ length: workers }, (_, index) => fakeSeatTerminal(`tw-${index}`, 'working', 'worker-astra-medium')),
     ] }) },
     service: { sendBoardNotice: (repositoryId, terminal, text, intent) => {
       expect([repositoryId, terminal, intent]).toEqual(['1186405141', 't61s', { role: 'orchestrator' }]);
@@ -905,7 +905,7 @@ test('capacity notices report each freed slot once for a repository, wait for a 
 
 test('scanReadyStandaloneIssues excludes blocked, claimed and unreadable issues, and reads the open pull requests once (#3833)', () => {
   const scan = (open_issues: Parameters<typeof scanReadyStandaloneIssues>[0]['open_issues'], reply: (path: string) => { status: number; stdout: string; stderr?: string }, terminals: BoardSeatTerminalReadV1[] = []) => scanReadyStandaloneIssues({
-    repo_root: '/tmp/unused', repository: standbyRepo, open_issues, terminals, seats: DEFAULT_SEATS_CONFIG, quota: standbyQuota(),
+    repo_root: '/tmp/unused', repository: standbyRepo, open_issues, terminals, seats: FIXED_SEATS, quota: standbyQuota(),
     gh_runner: args => standbyIntakeAuthority(args[3]!) ?? reply(args[3]!),
   });
   expect(scan([standbyIssue(21), standbyIssue(22, 1), standbyIssue(23, 1)], path => {
@@ -919,7 +919,7 @@ test('scanReadyStandaloneIssues excludes blocked, claimed and unreadable issues,
     if (path.includes('issues/25/dependencies/')) return ghJsonResponse([[]]);
     if (path.includes('issues/26/comments')) return { status: 1, stdout: '', stderr: 'HTTP 502 comment read' };
     return ghJsonResponse([]);
-  }, [{ ...fakeSeatTerminal('tw-29', 'working', 'worker'), labels: { seat: 'worker', issue: '29' } }])).toEqual({ issues: [21], unread: true });
+  }, [{ ...fakeSeatTerminal('tw-29', 'working', 'worker-astra-medium'), labels: { seat: 'worker-astra-medium', issue: '29' } }])).toEqual({ issues: [21], unread: true });
 
   let openPrCalls = 0;
   expect(scan([standbyIssue(41), standbyIssue(42), standbyIssue(43)], path => {
@@ -935,16 +935,16 @@ test('scanReadyStandaloneIssues excludes blocked, claimed and unreadable issues,
     blocked_by_truncated: true,
   })).toBe('ineligible');
   expect(classifyStandaloneCandidateStructural({
-    labels: ['tier:low', 'route:simple_fast'],
+    labels: ['tier:low', 'route:fast'],
     has_live_worker: false,
     blocked_by_truncated: true,
   })).toBe('unavailable');
   expect(classifyStandaloneCandidateMetadata({
-    labels: ['tier:low', 'route:simple_fast'],
+    labels: ['tier:low', 'route:fast'],
     blocked_by: [{ number: 5, state: 'open' }],
     has_live_worker: false,
     labels_truncated: true,
-    seats: DEFAULT_SEATS_CONFIG,
+    seats: FIXED_SEATS,
     quota: standbyQuota(),
   })).toBe('ineligible');
 });

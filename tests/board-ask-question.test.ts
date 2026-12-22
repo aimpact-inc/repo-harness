@@ -1297,7 +1297,7 @@ describe('production mailbox port', () => {
     const prompt = (text: string) => runMailboxInbox({
       event: 'UserPromptSubmit', repoRoot: daemon.home, payload: { prompt: text },
       identity: { host: 'codex', sessionId: 'b', runId: null, turnId: null },
-      env: { ...env, TMPDIR: daemon.home, [SEAT_ENV]: 'worker', [SEAT_REPOSITORY_ENV]: 'repo-1' },
+      env: { ...env, TMPDIR: daemon.home, [SEAT_ENV]: 'worker-opus-high', [SEAT_REPOSITORY_ENV]: 'repo-1' },
       now: new Date('2026-12-20T00:00:00.000Z'), collector: {} as never,
     });
     prompt('continue');

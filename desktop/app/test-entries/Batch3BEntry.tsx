@@ -7,7 +7,7 @@ import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
 import type { SetupSnapshotV2 } from "@rh/core/setup/types";
 import type { AgentsSettingsV2 } from "@rh/core/board/seats-dispatch/agents-settings";
-import { DEFAULT_SEATS_CONFIG, SEAT_IDS, type SeatsSettingsV1 } from "@rh/core/board/seats-settings";
+import { DEFAULT_SEATS_CONFIG, ROLE_SEAT_IDS, newWorkerSeat, type SeatsConfigV1, type SeatsSettingsV1 } from "@rh/core/board/seats-settings";
 import type { SeatOverridesResponseV1 } from "@rh/core/board/seats-dispatch/seat-overrides";
 import type { QuotaReport } from "@rh/core/board/seats-dispatch/quota";
 import { BOARD_PROTOCOL, type BoardV1 } from "@rh/core/board/board-contract";
@@ -200,7 +200,7 @@ const SAMPLE_AGENTS_SETTINGS: AgentsSettingsV2 = {
 };
 
 const ALL_SEAT_RANGES = Object.fromEntries(
-  SEAT_IDS.map((id) => [
+  ROLE_SEAT_IDS.map((id) => [
     id,
     {
       models: [{ runtime: "claude" as const, model: "opus" }],
@@ -210,10 +210,25 @@ const ALL_SEAT_RANGES = Object.fromEntries(
   ]),
 ) as unknown as SeatsSettingsV1["ranges"]["seats"];
 
+const SAMPLE_SEATS: SeatsConfigV1 = {
+  ...DEFAULT_SEATS_CONFIG,
+  workers: {
+    "worker-opus-high": newWorkerSeat({ runtime: "claude", model: "opus", effort: "high" }),
+    "worker-astra-medium": newWorkerSeat({ runtime: "codex", model: "gpt-6.3-astra", effort: "medium" }),
+    "worker-neon-high": newWorkerSeat({ runtime: "agy", model: "gemini-4-neon-high", effort: null }),
+  },
+  routing: {
+    ...DEFAULT_SEATS_CONFIG.routing,
+    deep: [{ seat: "worker-opus-high", priority: 1 }],
+    normal: [{ seat: "worker-opus-high", priority: 1 }, { seat: "worker-astra-medium", priority: 1 }, { seat: "worker-neon-high", priority: 2 }],
+    frontend: [{ seat: "worker-neon-high", priority: 1 }],
+  },
+};
+
 const SAMPLE_SEATS_SETTINGS: SeatsSettingsV1 = {
   protocol: 1,
   kind: "operator_seats_settings",
-  config: { ...DEFAULT_SEATS_CONFIG, revision: "absent" },
+  config: { ...SAMPLE_SEATS, revision: "absent" },
   defaults: DEFAULT_SEATS_CONFIG,
   ranges: {
     runtimes: [
@@ -226,10 +241,10 @@ const SAMPLE_SEATS_SETTINGS: SeatsSettingsV1 = {
     agy_models: null,
     roles: [{ name: "explorer", writable: false }],
     seats: ALL_SEAT_RANGES,
-    routing: {
-      classes: ["important_deep", "important_fast", "simple_deep", "simple_fast", "frontend"],
-      worker_seats: ["worker", "worker-deep", "worker-opus", "worker-neon", "worker-neon-deep", "worker-light"],
-      frontend_seats: ["worker-opus", "worker-neon"],
+    worker: {
+      models: [{ runtime: "claude" as const, model: "opus" }],
+      fleet: ["explorer"],
+      tools: ["read", "edit", "shell"],
     },
   },
 };
@@ -270,6 +285,7 @@ const SAMPLE_QUOTA: QuotaReport = {
           reason: null,
         },
       ],
+      day: { share_percent: 17, left_percent: 12, next_at: "2026-12-05T00:00:00.000Z" },
     },
   ],
 };

@@ -14,7 +14,8 @@ import { isRepoHarnessSourceCheckout } from '../source-checkout';
 import { loadWorkflowContractAsset } from '../../core/adoption/workflow-contract-asset';
 import { CLI_NAME, namesRetiredCli, RETIRED_CLI_NAME } from '../../core/skill-surface/cli-name';
 import { MANAGED_PACKAGE_SCRIPTS, RETIRED_PACKAGE_SCRIPT_KEYS } from '../../core/adoption/package-scripts';
-import { isReleasedPackageScript } from './released-values';
+import { runGit } from '../git/run-git';
+import { isReleasedPackageScript, isReleasedReferenceConfig } from './released-values';
 import { parseSkillSurfaceCatalog, type SkillSurfacePackage } from '../../core/skill-surface/catalog';
 
 export interface LeftoverItem {
@@ -23,7 +24,7 @@ export interface LeftoverItem {
   readonly path: string;
   readonly retiredBy: string;
   readonly ownership: 'owned-clean' | 'owned-modified' | 'unowned';
-  readonly proof: 'manifest' | 'owner-marker' | 'historical-fingerprint' | 'managed-hook' | 'state-root-retired-path' | null;
+  readonly proof: 'manifest' | 'owner-marker' | 'historical-fingerprint' | 'managed-hook' | 'state-root-retired-path' | 'generated-shape' | null;
   readonly action: 'remove' | 'strip-entry' | 'refresh' | 'report';
   readonly sourcePath?: string;
   readonly expectedSourceHash?: string;
@@ -65,6 +66,8 @@ interface RetirementAction {
   readonly paths?: readonly string[];
   /** Exact-fingerprint removals that are skipped when the directory holds other entries. */
   readonly onlyWhenSoleEntry?: readonly string[];
+  /** `user`: a path stays valid for user content, so a file with other bytes is not a leftover. */
+  readonly otherContent?: 'user';
   readonly fingerprints?: Readonly<Record<string, string>>;
   readonly historicalFingerprints?: Readonly<Record<string, readonly string[]>>;
   readonly commands?: readonly string[];
@@ -351,6 +354,93 @@ function classify(
   return { ownership: 'unowned', proof: null, reason: fingerprints.length > 0 ? 'Current bytes do not match the declared retired generated asset.' : 'No ownership proof.' };
 }
 
+/** The purpose and path pairs that a release wrote. */
+const GENERATED_CONTEXT_ENTRY = /^(?:capability-contract (?:.+\/)?(?:CLAUDE|AGENTS)\.md|capability-workstream tasks\/workstreams\/\*\*\/\*\.md|deep-doc docs\/reference-configs\/\*\.md)$/u;
+const GENERATED_CONTEXT_OBJECTS = {
+  budgets: ['root_total_chars', 'per_discoverable_file_chars'],
+  functional_block_selector: ['script', 'config_file', 'env', 'legacy_env', 'rule'],
+  lsp_profiles: ['default', 'selection', 'rule'],
+};
+const GENERATED_CONTEXT_MAP_KEYS = ['version', 'profile', 'root_context_files', 'discoverable_contexts', ...Object.keys(GENERATED_CONTEXT_OBJECTS)];
+const GENERATED_CONTEXT_ENTRY_KEYS = ['path', 'priority', 'char_budget', 'purpose', 'capability_id', 'functional_block', 'matched_prefix', 'architecture_domain',
+  'architecture_capability', 'target_agent', 'lsp_profile', 'doc_scope', 'verification_hint'];
+const GENERATED_ROOT_CONTEXT_FILES = ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md', 'docs/spec.md', 'tasks/current.md', 'tasks/todo.md', 'tasks/todos.md', 'tasks/lessons.md',
+  '.ai/context/capabilities.json', '.ai/harness/policy.json'];
+const GENERATED_BRAIN_MANIFEST_KEYS = ['version', 'project', 'mode', 'default_brain_path', 'legacy_paths', 'rules', 'entries'];
+const GENERATED_BRAIN_PATH = /^(?:icloud\/)?brain\/[^/]+\/\*$/u;
+const GENERATED_BRAIN_RULES = [
+  'repo-local contracts, hooks, scripts, checks, and evidence remain authoritative',
+  'default brain stores long-lived explanations, runbooks, decisions, references, and patterns',
+  'external brain sync is manual opt-in; hooks and workflow checks do not read, write, or validate external vault state',
+  'hook runtime may sync explicitly opted-in repo-to-brain entries only; it must not query gbrain, MCP, or unregistered default brain paths',
+];
+
+function allIn(values: unknown, released: readonly string[]): boolean {
+  return Array.isArray(values) && values.every((value) => released.includes(value));
+}
+
+function onlyKeys(value: unknown, released: readonly string[]): value is Record<string, unknown> {
+  return isRecord(value) && allIn(Object.keys(value), released);
+}
+
+/**
+ * The files of a `generated_shape` action, whose released bytes differ per repository. Each test accepts only the keys, the
+ * entries and the list values that a release wrote. A changed number or text of a generated key does not keep the file.
+ */
+const GENERATED_SHAPES: Readonly<Record<string, (text: string) => boolean>> = {
+  '.ai/context/context-map.json': (text) => {
+    const map = parseRecord(text);
+    return onlyKeys(map, GENERATED_CONTEXT_MAP_KEYS) && allIn(map.root_context_files, GENERATED_ROOT_CONTEXT_FILES)
+      && Object.entries(GENERATED_CONTEXT_OBJECTS).every(([key, released]) => map[key] === undefined || onlyKeys(map[key], released))
+      && Array.isArray(map.discoverable_contexts) && map.discoverable_contexts.every((entry) => onlyKeys(entry, GENERATED_CONTEXT_ENTRY_KEYS)
+        && GENERATED_CONTEXT_ENTRY.test(`${entry.purpose} ${entry.path}`) && typeof entry.char_budget === 'number');
+  },
+  '.ai/context/capability-source-map.json': (text) => {
+    const map = parseRecord(text);
+    return onlyKeys(map, ['version', 'capabilities']) && onlyKeys(map.capabilities, []);
+  },
+  '.ai/harness/brain-manifest.json': (text) => {
+    const manifest = parseRecord(text);
+    return onlyKeys(manifest, GENERATED_BRAIN_MANIFEST_KEYS) && manifest.mode === 'repo-contract-external-knowledge'
+      && [manifest.default_brain_path, ...(Array.isArray(manifest.legacy_paths) ? manifest.legacy_paths : [])].every((path) => typeof path === 'string' && GENERATED_BRAIN_PATH.test(path))
+      && allIn(manifest.rules ?? [], GENERATED_BRAIN_RULES) && allIn(manifest.entries, []);
+  },
+  'docs/spec.md': (text) => /^# Product Spec: [^\n]+\n\nDescribe the product intent, users, workflows, acceptance scenarios, and constraints before implementation\.\n$/.test(text),
+};
+
+function parseRecord(text: string): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(text);
+    return isRecord(value) ? value : null;
+  } catch { return null; }
+}
+
+/** The bytes are not a released constant, so removal also needs a Git copy that restores them. */
+function classifyGeneratedShape(root: string, path: string, contractPath: string): Pick<LeftoverItem, 'ownership' | 'proof' | 'reason'> {
+  const generated = GENERATED_SHAPES[contractPath];
+  if (!generated) throw new Error(`no generated shape for ${contractPath}`);
+  if (!generated(readFileSync(path, 'utf8'))) return { ownership: 'unowned', proof: null, reason: 'No reader uses this file, and it holds content that rh did not generate. Move the content, then record upgrade decide --remove or --keep.' };
+  const committed = runGit(['-C', root, 'rev-parse', '--verify', '--quiet', `HEAD:${contractPath}`]);
+  const current = runGit(['-C', root, 'hash-object', '--no-filters', '--', contractPath]);
+  return committed.ok && current.ok && committed.stdout.trim() === current.stdout.trim()
+    ? { ownership: 'owned-clean', proof: 'generated-shape' }
+    : { ownership: 'owned-modified', proof: 'generated-shape', reason: 'Git HEAD does not hold these bytes; commit the file, then run the upgrade again.' };
+}
+
+/** `docs/reference-configs` files that a release wrote. `rh docs show <doc id>` prints the packaged document. */
+function scanReferenceConfigCopies(root: string, add: AddItem): void {
+  const directory = join(root, 'docs/reference-configs');
+  if (!isLegacyPathSafe(root, directory, false) || !stat(directory)?.isDirectory()) return;
+  for (const name of readdirSync(directory).sort()) {
+    const path = join(directory, name);
+    if (!name.endsWith('.md') || !stat(path)?.isFile()) continue;
+    const bytes = readFileSync(path);
+    if (!isReleasedReferenceConfig(name.slice(0, -'.md'.length), bytes.toString('utf8'))) continue;
+    add({ location: 'project', surface: 'file', path, retiredBy: '4447 retired-reference-config-copies', ownership: 'owned-clean', proof: 'historical-fingerprint',
+      action: 'remove', expectedContentHash: sha256Prefixed(bytes) });
+  }
+}
+
 /** Revalidate a refresh source against the same copy projection used by staging. */
 export function hashUpgradeSource(
   sourcePath: string, packageRoot: string, sourceSurface: LeftoverItem['sourceSurface'],
@@ -441,7 +531,7 @@ function scanProjectRefresh(options: LegacyInventoryOptions, actions: readonly R
 }
 
 function scanGlobalDocuments(options: LegacyInventoryOptions, actions: readonly RetirementAction[], add: AddItem, packages: readonly SkillSurfacePackage[]): void {
-  const retired = actions.filter((action) => action.action === 'remove');
+  const retired = actions.filter((action) => action.action === 'remove' && action.otherContent !== 'user');
   const liveNames = new Set(packages.map((pkg) => pkg.name));
   const tokens = [
     ...retired.filter((action) => action.location !== 'global').flatMap((action) => [...(action.paths ?? [])]),
@@ -793,6 +883,14 @@ function unsafeLegacyPathHasEntry(path: string): boolean {
   }
 }
 
+/** A submodule or nested checkout between the root and the path is another repository, so its files are not leftovers of this one. */
+function insideNestedCheckout(root: string, path: string): boolean {
+  for (let directory = dirname(path); directory !== root && directory !== dirname(directory); directory = dirname(directory)) {
+    if (existsSync(join(directory, '.git'))) return true;
+  }
+  return false;
+}
+
 /** Read-only inventory. Shipped retirement records define candidates and ownership proof. */
 export function planLegacyLeftovers(options: LegacyInventoryOptions): { items: LeftoverItem[] } {
   const actions = actionsOf();
@@ -806,6 +904,7 @@ export function planLegacyLeftovers(options: LegacyInventoryOptions): { items: L
   const projectEnabled = options.scope !== 'global' && !isRepoHarnessSourceCheckout(options.cwd);
   // A hook command's position is part of its key: two equal commands are two removals.
   const add = (item: LeftoverItem, position = ''): void => {
+    if (item.location === 'project' && insideNestedCheckout(resolve(options.cwd), item.path)) return;
     const key = `${item.location}:${item.path}:${item.surface}:${item.hookEvent ?? ''}:${item.hookCommand ?? ''}:${position}`;
     const old = items.get(key);
     if (!old || item.retiredBy === 'current-package-skill' || (old.action === 'report' && item.action !== 'report')) items.set(key, item);
@@ -829,7 +928,9 @@ export function planLegacyLeftovers(options: LegacyInventoryOptions): { items: L
       }
       const snapshot = legacyPathSnapshot(path);
       if (!snapshot) continue;
-      const ownership = classify(path, snapshot, action, contractPath, location === 'global' ? owned : NONE_OWNED);
+      const ownership = action.cleanupMode === 'generated_shape' && snapshot.kind === 'file' ? classifyGeneratedShape(root, path, contractPath)
+        : classify(path, snapshot, action, contractPath, location === 'global' ? owned : NONE_OWNED);
+      if (action.otherContent === 'user' && ownership.ownership === 'unowned') continue;
       // A placeholder file is removable only when no sibling entry needs its
       // directory; a populated directory is user content, so it stays reported.
       const soleEntryBlocked = snapshot.kind === 'file' && (action.onlyWhenSoleEntry ?? []).includes(contractPath)
@@ -886,7 +987,7 @@ export function planLegacyLeftovers(options: LegacyInventoryOptions): { items: L
     }
   }
   if (projectEnabled) {
-    const retiredPaths = actions.filter((action) => (action.location ?? 'project') === 'project' && action.action === 'remove').flatMap((action) => [...(action.paths ?? [])]).filter((path) => !path.includes('*'));
+    const retiredPaths = actions.filter((action) => (action.location ?? 'project') === 'project' && action.action === 'remove' && action.otherContent !== 'user').flatMap((action) => [...(action.paths ?? [])]).filter((path) => !path.includes('*'));
     const root = resolve(options.cwd);
     const library = join(root, '.ai/hooks/lib/workflow-state.sh');
     const libraryEntry = isLegacyPathSafe(root, library) ? stat(library) : null;
@@ -918,6 +1019,7 @@ export function planLegacyLeftovers(options: LegacyInventoryOptions): { items: L
     };
     walk(join(root, '.ai'));
     scanPackageScripts(root, add);
+    scanReferenceConfigCopies(root, add);
     scanRetiredCliCalls(root, add);
     // init keeps the ignore rule while these files exist; the rule leaves the block only after they are gone.
     for (const rule of RETIRED_RUNTIME_IGNORE_RULES) {

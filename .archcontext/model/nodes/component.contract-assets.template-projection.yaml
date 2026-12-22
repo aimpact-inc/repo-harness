@@ -17,7 +17,6 @@ source:
     - assets/project-structures/**
     - assets/plan-map.json
     - assets/versions.json
-    - .claude/templates/**
   exclude:
     - assets/reference-configs/external-tooling.md
     - docs/reference-configs/external-tooling.md

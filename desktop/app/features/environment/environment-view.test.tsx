@@ -1,5 +1,5 @@
 import { describe, expect, test } from "nsh/test";
-import { WORKER_SEAT_IDS, type SeatsSettingsV1 } from "@rh/core/board/seats-settings";
+import type { SeatsSettingsV1 } from "@rh/core/board/seats-settings";
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
 import type { SetupCheck, SetupHostFacts } from "@rh/core/setup/types";
 import { translate } from "../../i18n";
@@ -41,18 +41,19 @@ describe("Environment overview values", () => {
     expect(hostState(claude({ adapter_check: null }))).toBe("unknown");
   });
 
-  test("a seat row shows the temporary route and counts the other configured workers", () => {
+  test("a seat row shows the temporary route, and the worker row counts the seats and names an empty tier", () => {
     const seat = (runtime: string, model: string | null) => ({ runtime, model, effort: "high" });
-    const empty = Object.fromEntries(WORKER_SEAT_IDS.map((id) => [id, null]));
-    const settings = {
-      config: { ...empty, orchestrator: seat("claude", "opus"), worker: seat("codex", null), "worker-opus": seat("claude", "opus"), gatekeeper: null },
-    } as unknown as SeatsSettingsV1;
-    const values = seatRows(settings, { orchestrator: { runtime: "codex", model: "astra", effort: null } }).map((row) => row.value);
-    expect(values[0]).toBe("Codex · astra");
-    expect(values[1]).toBe(translate("en", "console.env.seat.more", {
-      route: `Codex · ${translate("en", "seats.model.hostDefault")} · high`, count: 1,
-    }));
-    expect(values[2]).toBe(translate("en", "console.env.seat.none"));
+    const routing = Object.fromEntries(["deep", "normal", "fast", "frontend"].map((task) => [task, [{ seat: "worker-opus-high", priority: 1 }]]));
+    const rows = (workers: object, lists: object) => seatRows({
+      config: { orchestrator: seat("claude", "opus"), gatekeeper: null, workers, routing: lists },
+    } as unknown as SeatsSettingsV1, { orchestrator: { runtime: "codex", model: "astra", effort: null } }).map((row) => row.value);
+    const workers = { "worker-opus-high": seat("claude", "opus"), "worker-astra-high": seat("codex", "gpt-6.3-astra") };
+    const none = translate("en", "console.env.seat.none");
+    expect(rows(workers, routing)).toEqual(["Codex · astra", translate("en", "console.env.seat.workers", { count: 2 }), none]);
+    expect(rows(workers, { ...routing, fast: [] })[1]).toBe(
+      translate("en", "console.env.seat.workersMissing", { count: 2, tiers: translate("en", "seats.routing.fast") }),
+    );
+    expect(rows({}, { deep: [], normal: [], fast: [], frontend: [] })[1]).toBe(none);
   });
 
   test("the MCP row counts repositories, and a paused relay is not a missing one", () => {

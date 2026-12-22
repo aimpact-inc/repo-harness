@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { Worker } from 'node:worker_threads';
 import { AGY_DISABLE_AUTO_UPDATE_ENV, AGY_GATEWAY_ENV_PREFIX, AGY_GATEWAY_ENV_VARS } from '../../core/board/seats-dispatch/seat-launch-runtimes';
-import { catalogProbeModelIds, emptySeatPoolProbe, type SeatPoolProbe } from '../../core/board/seats-dispatch/seat-pool';
+import { emptySeatPoolProbe, type SeatPoolProbe } from '../../core/board/seats-dispatch/seat-pool';
 import { seatModelShapeValid, type AgyCatalogModel } from '../../core/board/seats-settings';
 import { isRecord } from '../../core/evidence/is-record';
 import { resolveWindowsPathCommand } from '../process-windows-launcher.mjs';
@@ -242,12 +242,12 @@ function decodeListedModels(
   runtime: typeof CATALOG_RUNTIMES[number],
   field: 'value' | 'model',
 ): SeatPoolProbe['listed'] {
-  const wanted = catalogProbeModelIds(runtime);
   if (!Array.isArray(rows)) throw new Error('Host catalog did not return a model list');
   return rows.flatMap(row => {
     if (!isRecord(row) || typeof row[field] !== 'string' || row[field].trim() === '') throw new Error('Invalid host model entry');
     const id = row[field].trim();
-    if (!wanted.has(id) || (runtime === 'codex' && row.hidden === true)) return [];
+    // `default` names no model: the Claude CLI replaces it with one of the others.
+    if (id === 'default' || !seatModelShapeValid(runtime, id) || (runtime === 'codex' && row.hidden === true)) return [];
     return [{ id, disabled: runtime === 'claude' && row.disabled === true }];
   });
 }

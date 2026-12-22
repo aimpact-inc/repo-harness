@@ -85,7 +85,7 @@ esac
 
 async function workerInbox(env: NodeJS.ProcessEnv, repoPath: string) {
   mkdirSync(join(repoPath, '.ai/harness'), { recursive: true });
-  writeFileSync(join(repoPath, '.ai/harness/workflow-contract.json'), '{}');
+  writeFileSync(join(repoPath, '.ai/harness/policy.json'), '{}');
   const src = join(import.meta.dir, '../../src');
   const daemon = Bun.spawn([process.execPath, join(src, 'effects/board/mailbox-daemon.ts')], { env, stdout: 'pipe' });
   cleanup.push(async () => { daemon.kill(); await daemon.exited; });
@@ -101,7 +101,7 @@ async function workerInbox(env: NodeJS.ProcessEnv, repoPath: string) {
   const run = (key: string, args: string[], host = 'codex', prompt = 'continue') => {
     const result = spawnSync(process.execPath, args, {
       cwd: repoPath, encoding: 'utf8', input: JSON.stringify({ session_id: randomUUID(), prompt }),
-      env: { ...env, HOOK_HOST: host, [SEAT_ENV]: 'worker', [SEAT_REPOSITORY_ENV]: GITHUB_ID, [SEAT_MAILBOX_KEY_ENV]: key },
+      env: { ...env, HOOK_HOST: host, [SEAT_ENV]: 'worker-opus-high', [SEAT_REPOSITORY_ENV]: GITHUB_ID, [SEAT_MAILBOX_KEY_ENV]: key },
     });
     expect(result.status, result.stderr).toBe(0);
     return result.stdout;

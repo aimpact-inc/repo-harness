@@ -15,6 +15,8 @@ export interface ClaudeSessionOptions {
   readonly launchArgs: readonly string[];
   readonly excludeUserSettings: boolean;
   readonly appendSystemPrompt: string;
+  /** Absent for the account default. */
+  readonly model?: string;
   readonly resume?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly mcpServer?: ClaudeMcpServer;
@@ -356,6 +358,7 @@ export async function openRestrictedClaudeSession(
     ...target.args, '--print', '--input-format', 'stream-json', '--output-format', 'stream-json',
     '--verbose', '--replay-user-messages', '--include-partial-messages',
     options.resume === undefined ? `--session-id=${id}` : `--resume=${id}`,
+    ...(options.model === undefined ? [] : [`--model=${options.model}`]),
     '--append-system-prompt', options.appendSystemPrompt, '--permission-prompts', 'none',
     ...restrictedClaudeConfigurationArgs(options.excludeUserSettings, exclusions),
     ...options.launchArgs,

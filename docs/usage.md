@@ -95,6 +95,11 @@ and their bridge releases, native Codex delegation authority, refresh commands, 
 audit:
 [`install-profiles.md`](reference-configs/install-profiles.md).
 
+Dispatch with several agents needs worker lists. Ask your agent to set them up
+with the `repo-harness-setup` skill: it reads the models that your providers
+serve, sorts them into `deep`, `normal`, `fast` and `frontend`, and writes the
+lists after you confirm them. `rh setup check` reports missing lists.
+
 ### 3. Preview the repo-local contract
 
 ```bash
@@ -1199,8 +1204,8 @@ Ordinary tasks use a scoped brief and PR description. PRD/Sprint/Goal are option
 product workflows. `merge-gate` is a CLI judge and has no packaged SKILL.md.
 
 `rh init` is for an existing repo; `repo-harness-setup`'s scaffold mode
-creates a new project or module. `hooks-init`, `docs-init`, and
-`create-project-dirs` are internal steps, not public commands. Per-mode routing
+creates a new project or module. `hooks-init` and `docs-init` are internal
+steps, not public commands. Per-mode routing
 boundaries: [`agentic-development-flow.md`](reference-configs/agentic-development-flow.md)
 and `rh docs show harness-overview`.
 
@@ -1225,7 +1230,6 @@ Runtime routing regressions stay in affected tests. The old routing eval gate is
 
 ```bash
 bun run check:ci                    # the whole gate
-bun run check:context-map           # .ai/context drift against ArchContext nodes
 rh docs list              # runtime reference docs, resolved from the package
 rh docs show harness-overview
 ```

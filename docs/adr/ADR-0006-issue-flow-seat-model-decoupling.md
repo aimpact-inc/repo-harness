@@ -30,31 +30,32 @@ At `main@8d7017ea6682ca840a84163f1d96c75675c80b54`, model metadata, transport fl
 
 ### 1. Single logical model catalog decoupled from host transport
 
-`src/core/board/model-catalog.ts` defines logical models and their transport routes. `seats-settings.ts` owns the stored configuration contract and default candidates. `recommended-models.ts` defines the recommendations for each seat. Changing a version or preference order leaves the role contract intact.
+`src/core/board/model-catalog.ts` defines logical models and their transport routes. `seats-settings.ts` owns the stored configuration contract and the default candidates of the role seats. `recommended-models.ts` defines the recommendations for each role seat. For worker seats the code keeps facts only: model id, paths, quota account and efforts. Which model does which work is the owner's choice, stored in `seats.routing`.
 
 - **Stored launch authority:** Once written to `~/.repo-harness/config.json#seats`, the stored `{ runtime, model }` is the sole launch authority (no silent cross-runtime fallback). Credential-touching work (`touches:credentials`) excludes `pi` proxy transports where host policy requires native CLI isolation.
-- **Quota isolation:** Native `agy` accounts report `unknown` (`source: 'unavailable'`) without third-party usage scraping; dispatch selects an unknown-quota seat only after eligible seats with observed remaining quota or zero-account cost are evaluated.
+- **Quota use:** The owner wants the weekly quota used before its reset. Each account has a share for the present day: the weekly quota left at the start of the day divided by the days left. Dispatch first selects among the seats whose account has share left today. An account without a weekly reading has no share, so its seats go by priority. Readings come from the provider CLIs; Magpie supplies the ChatGPT reading when the native read fails.
 
-### 2. Thirteen-seat role topology and tier-isolated routing chains
+### 2. Six role seats, and worker seats named by their model
 
-`SEAT_IDS` (`src/core/board/seats-settings.ts`) defines 13 built-in seat roles across four planes (plus optional `worker-<slug>` custom worker seats):
+`ROLE_SEAT_IDS` (`src/core/board/seats-settings.ts`) defines the role seats. `seats.workers` holds the worker seats:
 
-- **Control plane (`orchestrator`, `advisor`):** `orchestrator` owns L1 plans, dispatch, integration, and merges; `advisor` (`remote_only` / read-only repo, `/tmp` scratch only) owns pre-dispatch triage/bundling, L2 skeletons, L3 `council` synthesis, scheduled board audits, and batch retros.
+- **Control plane (`orchestrator`):** Owns L1 plans, pre-dispatch triage and bundling, L2 skeletons, L3 `council` synthesis, dispatch, integration, and merges.
 - **Council plane (`council`):** Read-only L3 competing proposals (`N ∈ {0, 1, 2, 3}` across distinct model families) written to `/tmp/rh-council/<repo>/issue-<n>-<member>.md`. Workers never read `/tmp/rh-council/`.
-- **Execution plane (`worker-opus`, `worker-neon`, `worker-neon-deep`, `worker-deep`, `worker`, `worker-light`):**
-  - `ROUTING_CLASSES = ['important_deep', 'important_fast', 'simple_deep', 'simple_fast', 'frontend']` evaluate configured candidate seats strictly left-to-right after filtering disabled, reserved, or quota-exhausted seats.
-  - `FRONTEND_SEAT_IDS = ['worker-opus', 'worker-neon']` keeps UI/UX routing resilient across two vendor families.
-  - Tier-S `*_deep` routes admit only seats verified for self-directed meta-planning (`worker-opus`, `worker-neon-deep`, or an explicit owner-opted-in `worker-deep`) and fail closed with `no_route` rather than silently downgrading to a fast-execution seat.
-  - Fast execution separates Fast Tier A (`important_fast`, excluding `worker-light`) from Fast Tier B (`simple_fast`, bounded `<=10`-file non-credential tasks).
+- **Execution plane (`seats.workers`):**
+  - The id of a worker seat is `worker-<model>-<effort>`, derived from its route (`workerSeatId`). The reader refuses an id that does not agree, so a name always states the model that does the work.
+  - `ROUTING_CLASSES = ['deep', 'normal', 'fast', 'frontend']`: three difficulty tiers and one list for UI work. The orchestrator picks the list when it labels the issue. A bundle takes the hardest tier of its members, and `frontend` does not mix with other lists.
+  - Each entry has a priority. The gates drop disabled, reserved, unavailable and quota-exhausted seats. Then the seats with share left today go first, and the priority decides.
+  - A blocked seat is replaced by the next entry of its list, never by a model that the list does not name. Dispatch refuses when the list is empty or no entry passes the gates.
+  - `--seat <id> --reason <text>` starts another worker seat for one unit. The same gates apply, and the claim records the reason.
+  - The product ships no worker seat. At setup an agent sorts the usable models into the lists, and the owner confirms them.
 - **Acceptance plane (`gatekeeper`, `gatekeeper-fallback`, `gatekeeper-light`, `reviewer`):** `gatekeeper-fallback` and `gatekeeper-light` launch under the effective `gatekeeper` acceptance row; `reviewer` provides the complementary cross-family acceptor and the second parallel row for Dual High (`I1/I2/I3`) PRs.
 
 ### 3. Bounded sub-agent (`fleet`) grants
 
 Per-runtime sub-agent profiles (`explorer`, `deep-reasoner`, `harness-evaluator`) are owned by `src/effects/terminal/task-role-profiles.ts` and `model-catalog.ts`. Seat grants enforce decision escalation boundaries:
 
-- **`advisor` (`['explorer', 'deep-reasoner']`):** Parallel `explorer` discovery plus read-only `deep-reasoner` boundary verification before escalating to `council`.
-- **`orchestrator`, `council`, and Tier-S / Tier-A workers (`['explorer']`):** Offload codebase search to lightweight `explorer` models while keeping design authority in the primary seat; revoking `deep-reasoner` from workers forces cross-module ambiguity back to `orchestrator` via `boundary question`.
-- **`worker-light` and all review seats (`[]`):** Bounded `<=10`-file tasks and diff-scoped acceptance reviews run without sub-agent fan-out.
+- **`orchestrator`, `council`, and workers (`['explorer']`):** Offload codebase search to lightweight `explorer` models while keeping design authority in the primary seat; revoking `deep-reasoner` from workers forces cross-module ambiguity back to `orchestrator` via `boundary question`.
+- **`fast` tasks and all review seats:** Bounded `<=10`-file tasks and diff-scoped acceptance reviews run without sub-agent fan-out. The execution mode of the task states it for a worker.
 
 ### 4. Seat-decoupled cross-family acceptance projection
 
@@ -62,16 +63,16 @@ Per-runtime sub-agent profiles (`explorer`, `deep-reasoner`, `harness-evaluator`
 - `BoardV1` attributes acceptance rows by explicit `Seat:` metadata rather than local `config.json` reviewer model inference, while `acceptance` independently enforces `Model relation: different-family` via `modelFamily`.
 - `planReview` selects `gatekeeper` for Medium PRs whenever `gatekeeperFamily !== writer_family`, selects `reviewer` when the writer shares `gatekeeper`'s family, and dispatches both in parallel for Dual High PRs.
 
-### 5. `advisor`-led pre-dispatch triage and file-overlap bundling
+### 5. Pre-dispatch triage and file-overlap bundling
 
 - `rh board cluster --include-loose` combines loose open issues with unclaimed parent sub-issues, grouping compatible standard-tier work by target-file overlap and `pattern:<theme>` labels while isolating `tier:high` (`<=2` same-file issues), isolating `route:frontend`, and guaranteeing disjoint target files across parallel units.
-- `advisor` validates `/tmp/rh-triage/<repo>-<parent>.json` offline with `rh board triage-check`; `orchestrator` audits red lines and commits one-way to GitHub via `rh board triage-apply`.
+- `orchestrator` checks `/tmp/rh-triage/<repo>-<parent>.json` offline with `rh board triage-check` and commits one-way to GitHub via `rh board triage-apply`.
 
 ## Consequences
 
 - Concrete model upgrades, provider additions, or transport retirements touch `src/core/board/model-catalog.ts`, `seats-settings.ts`, and one-shot `seats-settings-migration.ts` rules without creating dual-source drift against ADR tables.
-- Claude Max quota is preserved for `orchestrator`, `worker-opus`, `reviewer`, and `council`; non-Anthropic Medium reviews default to `gatekeeper`.
-- Tier-S `*_deep` work fails closed (`no_route`) when no Tier-S seat is available instead of silently degrading onto bounded fast models.
+- Claude Max quota serves `orchestrator`, `reviewer`, `council` and the Claude worker seats. Below `claude_saving_below_remaining` it is reserved for `orchestrator`. Non-Anthropic Medium reviews default to `gatekeeper`.
+- A task fails closed when no seat of its list is available. It does not move to an easier tier.
 - Legacy `~/.repo-harness/config.json#seats` schemas fail closed with `SeatsConfigMigrationRequiredError` until migrated via one-shot `rh update`.
 
 ## Retired Options
@@ -79,3 +80,6 @@ Per-runtime sub-agent profiles (`explorer`, `deep-reasoner`, `harness-evaluator`
 - **2026-12-09 (`#4198`) — Sol for Deep work:** Open-ended planning required capabilities that bounded execution did not. The team removed `gpt-6.2-sol` from Deep routing, retained it for bounded work, and excluded light workers from important Fast tasks. Dispatch reports `no_route` if no eligible Tier-S seat is available.
 - **2026-12-11 (`#4265`) — Antigravity ACP on Pi:** The owner retired this provider because of account suspension risk. Pi moved to the Google AI Ultra provider. The native `agy` route stayed available.
 - **2026-12-13 (`#4307`) — Sol on worker and gatekeeper:** The owner reported poor work quality on these two seats and chose Astra instead. Other review seats and selected sub-agents retained Sol. The feedback applied to the two named roles.
+- **2026-12-22 (`#4467`) — Sonnet ban and Luna:** The owner refreshed the default routes for the current model lines. Sonnet 5.6 `medium` scored above Opus 5.5 `high` on FrontierCode 2.0 at a quarter of its cost, so the Sonnet ban of `#3352` no longer saves spend on bounded work. Opus 5.6 scored 56.0% at `medium` and 57.6% at `xhigh`, so Opus `medium` can do deep work too. Astra 6.3 is the only GPT model that the owner recommends, and the Codex `explorer` role moved to it from Luna. GLM models stay as the last fallback of each candidate list.
+- **2026-12-22 (`#4469`) — Ranking by quota state:** Routes ranked `surplus`, `normal` and `tight` accounts before the list order, and skipped a seat at a tight 5-hour window. A seat without a quota account then waited until every metered account was exhausted, and most of a weekly quota could stay unused. The share of the day replaced both rules.
+- **2026-12-22 (`#4469`) — Built-in worker seats, five route classes and shipped worker lists:** Six fixed worker ids, `seats.custom` and the classes `important_deep`, `important_fast`, `simple_deep` and `simple_fast` went away. A fixed id could disagree with its model, two classes had the same execution mode, and each new model line changed the code. Model admission rules for deep and frontend work, and the replacement of a blocked worker from the model pool, went away with them: the owner's lists state the same choice.

@@ -30,9 +30,9 @@ const CODEX_EXPECTATIONS: Record<
   { model: string; effort: string; descriptionLabel: string; sourceDescription: string; sandboxMode: string }
 > = {
   explorer: {
-    model: "gpt-6-luna",
-    effort: "high",
-    descriptionLabel: "GPT-6 Luna at high reasoning",
+    model: "gpt-6.3-astra",
+    effort: "medium",
+    descriptionLabel: "GPT-6.3 Astra at medium reasoning",
     sourceDescription: "Haiku at high effort",
     sandboxMode: "read-only",
   },
@@ -253,7 +253,7 @@ describe("install-agent-fleet", () => {
         .replaceAll("Opus at xhigh effort", "Opus at max effort")
         .replace("effort: xhigh", "effort: max");
       const customCodex = readFileSync(codexTarget, "utf-8")
-        .replace('model = "gpt-6-luna"', 'model = "gpt-6.1-sol"');
+        .replace('model = "gpt-6.3-astra"', 'model = "gpt-6.1-sol"');
       writeFileSync(claudeTarget, customClaude);
       writeFileSync(codexTarget, customCodex);
 

@@ -5,6 +5,7 @@ import {
   type MailboxWakeRoute,
 } from '../../core/board/mailbox-wake';
 import { isBusyWorkerStatus } from '../../core/board/seats-dispatch/desk';
+import { isWorkerSeat } from '../../core/board/seats-settings';
 import {
   hcGetAsync,
   hcSendToVerifiedAsync,
@@ -36,7 +37,7 @@ function seatLabelsMatch(seat: MailboxSeatBinding, labels: HcLabels): boolean {
   if (seatLabel === undefined) return false;
   if (seat.role === 'orchestrator') return seatLabel === 'orchestrator';
   if (seat.role === 'worker') {
-    if (!(seatLabel === 'worker' || seatLabel.startsWith('worker-'))) return false;
+    if (!isWorkerSeat(seatLabel)) return false;
     if (seat.thread_id.startsWith('issue:')) {
       const issue = seat.thread_id.slice('issue:'.length).split(':')[0];
       return issue !== undefined && labels[RH_LABEL.issue] === issue;

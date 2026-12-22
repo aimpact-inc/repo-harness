@@ -20,6 +20,12 @@ describe("check-deploy-sql-order helper integration", () => {
     const cwd = tmpWorkspace("helper-check-deploy-sql");
     try {
       installSqlCheck(cwd);
+      // `rh init` makes no deploy directory: no SQL is valid, and SQL outside deploy/sql is not.
+      expect(run("bash", ["scripts/check-deploy-sql-order.sh"], cwd).status).toBe(0);
+      mkdirSync(join(cwd, "deploy"));
+      writeFileSync(join(cwd, "deploy/0001_misplaced.sql"), "select 1;\n");
+      expect(run("bash", ["scripts/check-deploy-sql-order.sh"], cwd).stdout).toContain("Deploy SQL file must live under deploy/sql/");
+      rmSync(join(cwd, "deploy/0001_misplaced.sql"));
       mkdirSync(join(cwd, "deploy/sql"), { recursive: true });
       writeFileSync(join(cwd, "deploy/sql/0001_create_users.sql"), "create table users(id integer);\n");
       writeFileSync(join(cwd, "deploy/sql/0002_add_orders.sql"), "create table orders(id integer);\n");

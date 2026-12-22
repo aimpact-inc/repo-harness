@@ -353,10 +353,6 @@
           {
             "path": "final-response.md",
             "pattern": "init.*existing repo only"
-          },
-          {
-            "path": "final-response.md",
-            "pattern": "create-project-dirs.*public command"
           }
         ]
       },

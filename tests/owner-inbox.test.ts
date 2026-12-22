@@ -964,9 +964,9 @@ describe('owner digest scheduling and empty suppression', () => {
   });
 
   test('seatLabels adds repo-harness.notify=on when bound to issue, pr, or parent and omits it when unbound', () => {
-    expect(seatLabels('worker', { repositoryId: '1', issue: '42' })?.[RH_LABEL.notify]).toBe('on');
+    expect(seatLabels('worker-astra-medium', { repositoryId: '1', issue: '42' })?.[RH_LABEL.notify]).toBe('on');
     expect(seatLabels('gatekeeper', { repositoryId: '1', pr: '99' })?.[RH_LABEL.notify]).toBe('on');
-    expect(seatLabels('worker', { repositoryId: '1', parent: '10' })?.[RH_LABEL.notify]).toBe('on');
+    expect(seatLabels('worker-astra-medium', { repositoryId: '1', parent: '10' })?.[RH_LABEL.notify]).toBe('on');
     expect(seatLabels('orchestrator', { repositoryId: '1' })?.[RH_LABEL.notify]).toBeUndefined();
   });
 
@@ -1427,7 +1427,7 @@ describe('human-channel immediate push gating and urgent producers', () => {
           where: 'repo / #301',
           branch: 'feat/301',
           seat_status: 'observed',
-          seat: 'worker',
+          seat: 'worker-astra-medium',
           issue: 301,
           pr: 401,
         }],
@@ -1561,7 +1561,7 @@ describe('human-channel immediate push gating and urgent producers', () => {
             where: 'repo / #301',
             branch: 'feat/301',
             seat_status: 'observed',
-            seat: 'worker',
+            seat: 'worker-astra-medium',
             issue: 301,
             pr: 401,
           },
@@ -1578,7 +1578,7 @@ describe('human-channel immediate push gating and urgent producers', () => {
             where: 'repo / #302',
             branch: 'feat/302',
             seat_status: 'observed',
-            seat: 'worker',
+            seat: 'worker-astra-medium',
             issue: 302,
             pr: 402,
           },

@@ -3,7 +3,8 @@ import type { BoardV1 } from '../../src/core/board/board-contract';
 import { decodeEffectiveSeatsWithBase } from '../../src/core/board/seats-dispatch/seat-overrides';
 import { emptySeatPoolProbe, type SeatPoolProbe } from '../../src/core/board/seats-dispatch/seat-pool';
 import { effectiveGatekeeper, seatAccountQuotas, type SeatRouteV1 } from '../../src/core/board/seats-dispatch/seat-routing';
-import { AGY_HELIUM_XHIGH_MODEL, ASTRA_MODEL, DEFAULT_SEATS_CONFIG as seats, PI_ASTRA_MODEL } from '../../src/core/board/seats-settings';
+import { AGY_HELIUM_XHIGH_MODEL, ASTRA_MODEL, PI_ASTRA_MODEL } from '../../src/core/board/seat-model-ids';
+import { DEFAULT_SEATS_CONFIG as seats } from '../../src/core/board/seats-settings';
 import { planCosignSeat, type CosignSeatInput } from '../../src/effects/board/acceptance-gate/cosign-route';
 import { planReviewSeatPool } from '../../src/effects/board/acceptance-gate/review';
 
@@ -119,9 +120,8 @@ test('a started review, absent route or family conflict yields a separate standa
   ]) expect(planCosignSeat({ ...input, ...change })).toEqual(planCosignSeat(input));
 });
 
-test('a candidate cannot introduce a worker, arbitrary model, wider grants or a stale route', () => {
+test('a candidate cannot introduce an arbitrary model, wider grants or a stale route', () => {
   const candidates: SeatRouteV1[] = [
-    { id: 'worker', seat: seats.worker, line: '' },
     { id: 'gatekeeper', seat: { ...seats.gatekeeper, model: 'gpt-unlisted' }, line: '' },
     { id: 'gatekeeper', seat: { ...seats.gatekeeper, tools: ['edit', 'read'] }, line: '' },
     { id: 'gatekeeper', seat: { ...seats.gatekeeper, fleet: ['explorer'] }, line: '' },

@@ -376,7 +376,7 @@ function workerQuestionEnv(env: NodeJS.ProcessEnv, workerKey: string, cursorTmp:
   return {
     ...env,
     TMPDIR: cursorTmp,
-    [SEAT_ENV]: 'worker',
+    [SEAT_ENV]: 'worker-opus-high',
     [SEAT_REPOSITORY_ENV]: 'repo-1',
   };
 }
@@ -664,7 +664,7 @@ describe('worker pane questions through the inbox route', () => {
   test('a seat without questions writes nothing and a question step failure adds one error-code line without blocking', () => {
     const home = makeHome();
     const env = baseEnv(home);
-    const cleanEnv = { ...env, [SEAT_ENV]: 'worker', [SEAT_REPOSITORY_ENV]: 'repo-1' };
+    const cleanEnv = { ...env, [SEAT_ENV]: 'worker-opus-high', [SEAT_REPOSITORY_ENV]: 'repo-1' };
     const normal = runMailboxInbox(questionHookContext(cleanEnv, { prompt: 'continue' }));
     expect(normal.exitCode).toBe(0);
     expect(normal.additionalContext).toBeUndefined();

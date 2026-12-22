@@ -10,6 +10,7 @@ import {
   environmentChatClaudeLaunchArgs,
   environmentChatToolName,
   environmentRecheckState,
+  isEnvironmentChatModel,
   isEnvironmentChatRuntimeId,
   isEnvironmentChatSessionId,
   publicEnvironmentChatText,
@@ -68,6 +69,7 @@ interface SessionRecordV1 {
   readonly protocol: typeof ENVIRONMENT_CHAT_PROTOCOL;
   readonly session_id: string;
   readonly runtime: EnvironmentChatRuntimeId;
+  readonly model: string | null;
   readonly native_session_id: string;
 }
 
@@ -86,6 +88,7 @@ interface TurnEntry {
 interface SessionEntry {
   readonly session_id: string;
   readonly runtime: EnvironmentChatRuntimeId;
+  readonly model: string | null;
   readonly directory: string;
   readonly turns: TurnEntry[];
   native: ClaudeSession | null;
@@ -109,6 +112,8 @@ export interface EnvironmentChatHostOptions {
 export interface EnvironmentChatStart {
   readonly session_id: string | null;
   readonly runtime: EnvironmentChatRuntimeId | null;
+  /** Set only when a new session opens; null uses the runtime default. */
+  readonly model: string | null;
   readonly text: string;
   readonly source: EnvironmentChatSource;
   readonly action_id: string | null;
@@ -219,6 +224,7 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
         launchArgs: environmentChatClaudeLaunchArgs(),
         excludeUserSettings: true,
         appendSystemPrompt: SYSTEM_PROMPT,
+        ...(entry.model === null ? {} : { model: entry.model }),
         ...(resume === null ? {} : { resume }),
       });
     } catch (error) {
@@ -258,13 +264,14 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
     try {
       const record = JSON.parse(readFileSync(join(directory, 'session.json'), 'utf8')) as SessionRecordV1;
       if (record.protocol !== ENVIRONMENT_CHAT_PROTOCOL || record.session_id !== sessionId || !isEnvironmentChatRuntimeId(record.runtime)
+        || (record.model !== null && !isEnvironmentChatModel(record.runtime, record.model))
         || typeof record.native_session_id !== 'string' || record.native_session_id.length === 0) return null;
       const turnsPath = join(directory, 'turns.json');
       const stored = existsSync(turnsPath) ? JSON.parse(readFileSync(turnsPath, 'utf8')) as unknown[] : [];
       const ended = (Array.isArray(stored) ? stored : []).map(turn => ({ ...(turn as object), state: (turn as { state?: unknown }).state === 'running' ? 'failed' : (turn as { state?: unknown }).state }));
       const view = decodeEnvironmentChatView({ protocol: ENVIRONMENT_CHAT_PROTOCOL, kind: ENVIRONMENT_CHAT_VIEW_KIND, session_id: sessionId, runtime: record.runtime, active_turn: null, turns: ended });
       const entry: SessionEntry = {
-        session_id: sessionId, runtime: record.runtime, directory,
+        session_id: sessionId, runtime: record.runtime, model: record.model, directory,
         turns: view.turns.map(turn => ({ ...turn, tools: [...turn.tools], controller: new AbortController(),
           recheck: turn.recheck?.state === 'running' ? { action_id: turn.recheck.action_id, state: 'unavailable' } : turn.recheck })),
         native: null, served: null, active: null, opening: false, last_used: Date.now(),
@@ -334,13 +341,13 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
         const sessionId = randomUUID();
         const directory = join(root, sessionId);
         mkdirSync(directory, { recursive: true, mode: 0o700 });
-        entry = { session_id: sessionId, runtime: input.runtime, directory, turns: [], native: null, served: null, active: null, opening: false, last_used: Date.now() };
+        entry = { session_id: sessionId, runtime: input.runtime, model: input.model, directory, turns: [], native: null, served: null, active: null, opening: false, last_used: Date.now() };
         await attach(entry, null);
         if (closed) {
           await detach(entry);
           throw new EnvironmentChatHostError('runtime_unavailable');
         }
-        const record: SessionRecordV1 = { protocol: ENVIRONMENT_CHAT_PROTOCOL, session_id: sessionId, runtime: input.runtime, native_session_id: entry.native!.id };
+        const record: SessionRecordV1 = { protocol: ENVIRONMENT_CHAT_PROTOCOL, session_id: sessionId, runtime: input.runtime, model: input.model, native_session_id: entry.native!.id };
         try {
           publishFileByRename(join(directory, 'session.json'), Buffer.from(JSON.stringify(record)), join(directory, `.session-${randomUUID()}.tmp`));
         } catch (error) {

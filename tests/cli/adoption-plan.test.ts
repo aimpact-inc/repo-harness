@@ -83,7 +83,7 @@ describe("canonical adoption plan", () => {
       const plan = planAdoption({ repoRoot: repo, mode: "standard", apply: true });
       expect(plan.warnings).toContainEqual({
         code: "unknown-policy-keys",
-        message: "Removed policy keys that no reader uses: agentic_development.routing.simple, context.capability_match_rule, enforcement.worktree_guard, external_tooling.herdr.url, guards.edit_plan_gate, merge_gate.enabled, operations.agent_writable_private_dirs, operations.dir, sidecar_research.default, worktree_strategy.worktree_dir_template",
+        message: "Removed policy keys that no reader uses: agentic_development.routing.simple, context.capability_match_rule, enforcement.worktree_guard, external_tooling.agent_fleet.managed_agents, external_tooling.herdr.url, guards.edit_plan_gate, merge_gate.enabled, operations.agent_writable_private_dirs, operations.dir, sidecar_research.default, worktree_strategy.worktree_dir_template",
         risk: "medium",
       });
       expect(applyAdoptionPlan(plan, LEDGER).ok).toBe(true);
@@ -93,7 +93,6 @@ describe("canonical adoption plan", () => {
       expect(JSON.parse(text)).toEqual({
         publication: { acceptance_merge: "on", generated_artifacts: { x: 1 } },
         operations: { deploy_sql: { dir: "deploy/sql" } },
-        external_tooling: { agent_fleet: { managed_agents: ["explorer", "orchestrator"] } },
         context: { capability_source: "archcontext" },
         worktree_strategy: { base_branch: "trunk" },
         documentation: { language: "en" },
@@ -102,7 +101,7 @@ describe("canonical adoption plan", () => {
       const next = planAdoption({ repoRoot: repo, mode: "standard" });
       expect(next.summary.plannedTotal).toBe(0);
       expect(next.warnings.map(warning => warning.code)).not.toContain("unknown-policy-keys");
-      // Minimal mode runs the same removal on an existing policy and creates none.
+      // Minimal mode runs the same removal.
       writeFileSync(join(repo, ".ai/harness/policy.json"), JSON.stringify({ version: 1, internal_pr_authors: [] }));
       const minimal = planAdoption({ repoRoot: repo, mode: "minimal" });
       const minimalPolicy = minimal.operations.find(op => op.path === ".ai/harness/policy.json");
@@ -120,7 +119,7 @@ describe("canonical adoption plan", () => {
     } finally { cleanup(repo); }
   });
 
-  test("standard plan is a complete repo-local projection and does not install root helpers", () => {
+  test("rh init writes only the policy, registry, root context, scripts and ignore block", () => {
     const repo = tempRepo();
     try {
       const plan = planAdoption({ repoRoot: repo, mode: "standard" });
@@ -133,11 +132,17 @@ describe("canonical adoption plan", () => {
       expect(Object.keys(generatedPolicy)).toEqual(["context", "worktree_strategy", "documentation", "internal_pr_authors"]);
       expect(generatedPolicy.context).toEqual({ capability_source: "registry" });
       expect(Object.keys(generatedPolicy.worktree_strategy)).toEqual(["base_branch", "review_base", "merge_back"]);
-      expect(plan.operations.some((operation) => operation.path === ".ai/context/capabilities.json")).toBe(true);
-      expect(plan.operations.some((operation) => operation.path === "deploy/README.md")).toBe(true);
-      expect(plan.operations.some((operation) => operation.path === "docs/architecture/index.md")).toBe(false);
-      for (const path of COPIED_TEMPLATE_PATHS) expect(plan.operations.some((operation) => operation.path === path)).toBe(false);
-      expect(plan.operations.some((operation) => operation.path?.startsWith("scripts/"))).toBe(false);
+      writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture" }));
+      expect(planAdoption({ repoRoot: repo, mode: "standard" }).operations.map((operation) => `${operation.kind} ${operation.path}`)).toEqual([
+        "writeFile .ai/harness/policy.json",
+        "writeFile .ai/harness/workflow-contract.json",
+        "appendManagedBlock .gitignore",
+        "writeFile .ai/context/capabilities.json",
+        "writeFile CLAUDE.md",
+        "writeFile AGENTS.md",
+        "writeFile GEMINI.md",
+        "writeFile package.json",
+      ]);
       expect(plan.operations.every((operation) => operation.rollback)).toBe(true);
       expect(plan.summary.requiresVerification).toBe(true);
     } finally {
@@ -214,12 +219,9 @@ describe("canonical adoption plan", () => {
       expect(apply.ok).toBe(true);
       expect(JSON.parse(readFileSync(join(repo, '.ai/harness/policy.json'), 'utf8')).agent_runtime).toBeUndefined();
       expect(apply.restore).toBe(`rh config restore --repo ${shellQuote(realpathSync(repo))}`);
-      expect(existsSync(join(repo, ".ai", "harness", "workflow-contract.json"))).toBe(true);
-      expect(existsSync(join(repo, ".ai", "harness", "policy.json"))).toBe(true);
-      expect(existsSync(join(repo, ".ai", "hooks", "lib", "workflow-state.sh"))).toBe(false);
-      expect(existsSync(join(repo, ".claude", "templates", "contract.template.md"))).toBe(false);
-      expect(existsSync(join(repo, "tasks", "contracts"))).toBe(false);
-      expect(existsSync(join(repo, "docs", "reference-configs", "harness-overview.md"))).toBe(true);
+      expect(readdirSync(repo).sort()).toEqual([".ai", ".git", ".gitignore", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "package.json"]);
+      // The hooks that release 0.43.0 installed guard only a repository with the former marker.
+      expect(readdirSync(join(repo, ".ai/harness")).sort()).toEqual(["backups", "policy.json", "workflow-contract.json"]);
       const scripts = JSON.parse(readFileSync(join(repo, "package.json"), "utf-8")).scripts;
       expect(scripts["check:task-workflow"]).toBeUndefined();
       expect(scripts.test).toBe("bun test");
@@ -238,10 +240,6 @@ describe("canonical adoption plan", () => {
         expect(context).not.toContain("--plan <plan-file>");
         expect(context).not.toContain("Write a plan before");
       }
-      expect(existsSync(join(repo, "docs", "architecture", "snapshots"))).toBe(false);
-      expect(existsSync(join(repo, "docs", "architecture", "domains"))).toBe(false);
-      expect(existsSync(join(repo, "docs", "architecture", "index.md"))).toBe(false);
-      expect(existsSync(join(repo, "docs", "architecture", "modules"))).toBe(true);
       // The evidence rule lives in the user-level runtime-state block, not the tracked block.
       expect(readFileSync(join(ROOT, "assets/templates/runtime-state.gitignore"), "utf-8")).toContain(".ai/harness/evidence/");
       expect(readFileSync(join(repo, ".gitignore"), "utf-8")).not.toContain(".ai/harness/evidence/");
@@ -261,6 +259,7 @@ describe("canonical adoption plan", () => {
       expect(applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "standard", apply: true }), LEDGER).ok).toBe(true);
       expect(existsSync(join(repo, "docs/architecture/index.md"))).toBe(false);
       // An existing copy belongs to the repository: no plan operation touches it.
+      mkdirSync(join(repo, "docs/architecture"), { recursive: true });
       writeFileSync(join(repo, "docs/architecture/index.md"), "# Architecture Index\n\nTeam copy.\n");
       const plan = planAdoption({ repoRoot: repo, mode: "standard", apply: true });
       expect(plan.operations.some((operation) => operation.path === "docs/architecture/index.md")).toBe(false);
@@ -541,11 +540,11 @@ describe("canonical adoption plan", () => {
       expect(runConfigRestore(env, join(repo, ".ai/hooks/prompt-guard.sh"), { repo }).lines).toEqual([`[config] rh records no repository file at ${join(repo, ".ai/hooks/prompt-guard.sh")}`]);
       // The dry run lists what the apply reverts, created directories included (P6).
       const preview = runConfigRestore(env, undefined, { repo, dryRun: true });
-      expect(preview.lines).toContain(`[note] ${join(realpathSync(repo), "tasks")}: rh created this directory; it goes when it is empty`);
+      expect(preview.lines).toContain(`[note] ${join(realpathSync(repo), ".ai/context")}: rh created this directory; it goes when it is empty`);
       const restore = runConfigRestore(env, undefined, { repo });
       expect(restore.exitCode, restore.lines.join("\n")).toBe(0);
       expect(restore.lines.slice(0, -1)).toEqual(preview.lines.slice(0, -1));
-      expect(existsSync(join(repo, "tasks"))).toBe(false);
+      expect(existsSync(join(repo, ".ai/context"))).toBe(false);
       hookFiles.forEach((path, index) => expect({ bytes: readFileSync(join(repo, path)), mode: statSync(join(repo, path)).mode & 0o777 }).toEqual(before[index]!));
       // Without a record in this worktree, a restore stops with a named error and writes nothing.
       expect(runConfigRestore(env, undefined, { repo }).lines).toEqual([`[config] rh records no repository file in ${realpathSync(repo)}`]);
@@ -555,7 +554,7 @@ describe("canonical adoption plan", () => {
       } finally { cleanup(other); }
 
       // The same restore takes back every file that init created (#2903); a retired file holds proved rh bytes and has no undo.
-      expect(existsSync(join(repo, ".ai/harness/workflow-contract.json"))).toBe(false);
+      expect(existsSync(join(repo, ".ai/harness/policy.json"))).toBe(false);
       for (const path of retirement.paths) expect(existsSync(join(repo, path))).toBe(path === modifiedPath);
       expect(stagedBackupPaths(repo)).toEqual([]);
     } finally {
@@ -595,29 +594,83 @@ describe("canonical adoption plan", () => {
     }
   });
 
-  test("managed replacements keep user-authored reference docs intact", () => {
+  test("cleanup removes released copies and keeps every file that the repository changed", () => {
     const repo = tempRepo();
+    const write = (path: string, content: string) => {
+      mkdirSync(dirname(join(repo, path)), { recursive: true });
+      writeFileSync(join(repo, path), content);
+    };
+    const commitAll = () => {
+      for (const args of [["add", "-A", "-f"], ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"]]) {
+        expect(spawnSync("git", ["-c", "core.autocrlf=false", ...args], { cwd: repo }).status).toBe(0);
+      }
+    };
     try {
-      mkdirSync(join(repo, "docs", "reference-configs"), { recursive: true });
-      writeFileSync(join(repo, "docs", "reference-configs", "harness-overview.md"), "# Local Operations Guide\n");
-      // A stub marker alone is no proof: an edited stub is kept.
-      const editedStub = "<!-- repo-harness: reference-config-stub v1 -->\n# repo-harness Reference: external-tooling\n\nMy notes.\n";
-      writeFileSync(join(repo, "docs", "reference-configs", "external-tooling.md"), editedStub);
-      // A Windows checkout of a stub that v0.32.0 wrote has CRLF line endings; it is still a released stub.
-      const stubPath = join(repo, "docs", "reference-configs", "design-options.md");
-      const currentStub = planAdoption({ repoRoot: repo, mode: "standard", apply: false }).operations
-        .find((operation) => operation.path === "docs/reference-configs/design-options.md" && operation.kind === "writeFile") as { content: string };
-      writeFileSync(stubPath, currentStub.content.replaceAll("`rh docs ", "`repo-harness docs ").replaceAll("\n", "\r\n"));
+      // A Windows checkout of a released stub has CRLF line endings; it is still a released stub.
+      const stub = (docId: string) => `<!-- repo-harness: reference-config-stub v1 -->
+# repo-harness Reference: ${docId}
+
+> **Runtime Docs**: user-level repo-harness reference
+> **Doc ID**: ${docId}
+> **Source Command**: \`rh docs path ${docId}\`
+
+This repo keeps workflow facts and runtime artifacts locally under \`.ai/\`.
+Use \`rh docs show ${docId}\` for the full generic runtime guide.
+`;
+      write("docs/reference-configs/design-options.md", stub("design-options").replaceAll("\n", "\r\n"));
+      const map = { version: 1, root_context_files: ["CLAUDE.md", "AGENTS.md"], discoverable_contexts: [
+        { path: "src/AGENTS.md", purpose: "capability-contract", char_budget: 4000 },
+        { path: "tasks/workstreams/**/*.md", purpose: "capability-workstream", char_budget: 1200 },
+        { path: "docs/reference-configs/*.md", purpose: "deep-doc", char_budget: 900 },
+      ], budgets: { root_total_chars: 12000, per_discoverable_file_chars: 1200 } };
+      const generatedMap = `${JSON.stringify(map)}\n`;
+      write(".ai/context/context-map.json", generatedMap);
+      const manifest = { version: 1, project: "fixture", mode: "repo-contract-external-knowledge", default_brain_path: "brain/fixture/*", entries: [] };
+      write(".ai/harness/brain-manifest.json", `${JSON.stringify(manifest)}\n`);
+      write(".ai/harness/runs/.gitkeep", "");
+      const kept = {
+        // A stub marker alone is no proof.
+        "docs/reference-configs/external-tooling.md": `${stub("external-tooling")}My notes.\n`,
+        "docs/reference-configs/harness-overview.md": "# Local Operations Guide\n",
+        "deploy/README.md": "# How this team deploys\n",
+        "tasks/lessons.md": "# Lessons\n\n- Our own lesson.\n",
+        "deploy/sql/.gitkeep": "keep: migrations land here\n",
+      };
+      for (const [path, content] of Object.entries(kept)) write(path, content);
+      commitAll();
+      // A nested checkout is another repository: equal bytes do not make its files rh files.
+      expect(spawnSync("git", ["init", "-q", join(repo, "deploy/env")]).status).toBe(0);
+      expect(spawnSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-q", "--allow-empty", "-m", "nested"], { cwd: join(repo, "deploy/env") }).status).toBe(0);
+      write("deploy/env/.gitkeep", "");
+      // Bytes that Git does not hold have no copy to restore from.
+      write(".ai/context/capability-source-map.json", '{"version":1,"capabilities":{}}\n');
+
       const plan = planAdoption({ repoRoot: repo, mode: "standard", apply: true });
-      expect(plan.warnings.filter((warning) => warning.code === "customized-managed-value").map((warning) => warning.message)).toEqual([
-        "Preserving docs/reference-configs/external-tooling.md: it is not a reference-config stub that a release wrote; delete it to get the current stub",
-        "Preserving docs/reference-configs/harness-overview.md: it is not a reference-config stub that a release wrote; delete it to get the current stub",
-      ]);
-      const apply = applyAdoptionPlan(plan, LEDGER);
-      expect(apply.ok).toBe(true);
-      expect(readFileSync(join(repo, "docs", "reference-configs", "harness-overview.md"), "utf-8")).toBe("# Local Operations Guide\n");
-      expect(readFileSync(join(repo, "docs", "reference-configs", "external-tooling.md"), "utf-8")).toBe(editedStub);
-      expect(readFileSync(stubPath, "utf-8")).toBe(currentStub.content);
+      const removed = () => plan.operations.filter((operation) => operation.kind === "remove").map((operation) => operation.path).sort();
+      expect(removed()).toEqual([".ai/context/context-map.json", ".ai/harness/brain-manifest.json", ".ai/harness/runs/.gitkeep", "docs/reference-configs/design-options.md"]);
+      expect(applyAdoptionPlan(plan, LEDGER).ok).toBe(true);
+      for (const [path, content] of Object.entries(kept)) expect(readFileSync(join(repo, path), "utf8")).toBe(content);
+      expect(existsSync(join(repo, ".ai/context/capability-source-map.json"))).toBe(true);
+      expect(existsSync(join(repo, "deploy/env/.gitkeep"))).toBe(true);
+
+      // One hand-written entry, key or value keeps the whole file, and the plan reports it.
+      const [entry] = map.discoverable_contexts;
+      for (const [path, content] of [
+        [".ai/context/context-map.json", { ...map, discoverable_contexts: [{ ...entry, purpose: "team-runbook" }] }],
+        [".ai/context/context-map.json", { ...map, discoverable_contexts: [{ ...entry, owner_note: "ask Kim" }] }],
+        [".ai/context/context-map.json", { ...map, discoverable_contexts: [{ ...entry, path: "docs/team-runbook.md", purpose: "deep-doc" }] }],
+        [".ai/context/context-map.json", { ...map, budgets: { ...map.budgets, team_chars: 1 } }],
+        [".ai/context/context-map.json", { ...map, root_context_files: ["CLAUDE.md", "docs/team-rules.md"] }],
+        [".ai/context/context-map.json", { ...map, owner_notes: "keep" }],
+        [".ai/harness/brain-manifest.json", { ...manifest, notes: "keep" }],
+        [".ai/harness/brain-manifest.json", { ...manifest, rules: ["our own rule"] }],
+        [".ai/harness/brain-manifest.json", { ...manifest, default_brain_path: "vault/team-notes" }],
+      ] as const) {
+        write(path, `${JSON.stringify(content)}\n`);
+        commitAll();
+        const leftovers = planLegacyLeftovers({ scope: "project", cwd: repo, home: repo, packageRoot: ROOT, installOwnership: () => () => null }).items;
+        expect(leftovers.filter((item) => item.path === join(repo, path)).map((item) => item.action), JSON.stringify(content)).toEqual(["report"]);
+      }
     } finally {
       cleanup(repo);
     }
@@ -683,31 +736,6 @@ describe("canonical adoption plan", () => {
   });
 
   for (const mode of ["minimal", "standard"] as const) {
-    test(`${mode} adoption keeps lessons without seeding retired task surfaces`, () => {
-      const repo = tempRepo();
-      try {
-        const plan = planAdoption({ repoRoot: repo, mode, apply: true });
-        expect(applyAdoptionPlan(plan, LEDGER).ok).toBe(true);
-        expect(existsSync(join(repo, "tasks", "lessons.md"))).toBe(true);
-        expect(existsSync(join(repo, "tasks", "contracts"))).toBe(false);
-        expect(existsSync(join(repo, "plans"))).toBe(false);
-        expect(existsSync(join(repo, "tasks", "workstreams"))).toBe(false);
-        expect(existsSync(join(repo, "tasks", "current.md"))).toBe(false);
-        for (const path of ["todos.md", "notes", "reviews", "examples"]) {
-          expect(existsSync(join(repo, "tasks", path))).toBe(false);
-        }
-        if (mode === "standard") {
-          const policy = JSON.parse(readFileSync(join(repo, ".ai", "harness", "policy.json"), "utf-8"));
-          expect(policy.active_plan).toBeUndefined();
-          expect(policy.tasks).toBeUndefined();
-          const contextMap = JSON.parse(readFileSync(join(repo, ".ai", "context", "context-map.json"), "utf-8"));
-          expect(contextMap.root_context_files).not.toContain("tasks/current.md");
-        }
-      } finally {
-        cleanup(repo);
-      }
-    });
-
     test(`${mode} adoption leaves existing todo files and archives unchanged`, () => {
       const repo = tempRepo();
       try {
@@ -749,7 +777,7 @@ describe("canonical adoption plan", () => {
     const repo = tempRepo();
     try {
       mkdirSync(join(repo, ".ai", "harness"), { recursive: true });
-      const target = join(repo, ".ai", "harness", "workflow-contract.json");
+      const target = join(repo, ".ai", "harness", "policy.json");
       writeFileSync(target, "{}\n", { mode: 0o600 });
       const apply = applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "minimal", apply: true }), LEDGER);
       expect(apply.ok).toBe(true);
@@ -762,17 +790,19 @@ describe("canonical adoption plan", () => {
     }
   });
 
-  test("adoption replaces the v0.19.5 contract body and keeps its bytes in the repository ledger", () => {
+  test("adoption writes the policy, keeps the former marker and stays undoable", () => {
     const repo = tempRepo();
     try {
       // v0.19.5 commit 55bafc000ad0d4051bb443845ca9a51c4a2bf5dc, asset blob a7f59c40c2026c34920323f30ead61caca4bdc35.
       const legacy = readFileSync(join(ROOT, "tests/fixtures/adoption/workflow-contract-v0.19.5.json"), "utf8");
       mkdirSync(join(repo, ".ai", "harness"), { recursive: true });
-      const target = join(repo, ".ai", "harness", "workflow-contract.json");
-      writeFileSync(target, legacy);
+      const marker = join(repo, ".ai/harness/workflow-contract.json");
+      const policy = join(repo, ".ai/harness/policy.json");
+      writeFileSync(marker, legacy);
       const apply = applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "minimal", apply: true }), LEDGER);
       expect(apply.ok).toBe(true);
-      expect(JSON.parse(readFileSync(target, "utf8"))).toEqual({ kind: "repo-harness.workflow-contract-marker", protocol: 1 });
+      // The installed hooks of an earlier release guard nothing without this file.
+      expect([readFileSync(marker, "utf8") === legacy, existsSync(policy)]).toEqual([true, true]);
       // The run directory ignores itself before its first entry, with no exclude block and no user-level Git ignore (#3228).
       expect(stagedBackupPaths(repo)).toEqual([]);
       expect([statSync(join(repo, ".ai/harness/backups")).mode & 0o777, statSync(join(repo, ".ai/harness/backups/.gitignore")).mode & 0o777]).toEqual([0o700, 0o600]);
@@ -780,29 +810,10 @@ describe("canonical adoption plan", () => {
       const restore = `rh config restore --repo ${shellQuote(realpathSync(repo))}`;
       expect(renderApplyReport({ ...report, apply })).toContain(`[init] undo: ${restore}\n`);
       const next = planAdoption({ repoRoot: repo, mode: "minimal", apply: true });
-      expect(next.operations.find((operation) => operation.path === ".ai/harness/workflow-contract.json")?.status).toBe("skipped");
+      expect(next.summary.plannedTotal).toBe(0);
       expect(renderApplyReport({ ...report, apply: applyAdoptionPlan(next, LEDGER) })).not.toContain("[init] undo:");
-      expect(runConfigRestore(LEDGER.env, target, { repo }).exitCode).toBe(0);
-      expect(readFileSync(target, "utf8")).toBe(legacy);
-    } finally {
-      cleanup(repo);
-    }
-  });
-
-  test("adoption keeps a declared minimum harness version and rejects an invalid one", () => {
-    const repo = tempRepo();
-    try {
-      mkdirSync(join(repo, ".ai", "harness"), { recursive: true });
-      const target = join(repo, ".ai", "harness", "workflow-contract.json");
-      writeFileSync(target, `${JSON.stringify({ minimum_harness_version: "0.22.1", kind: "repo-harness.workflow-contract-marker", protocol: 1 })}\n`);
-      const apply = applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "minimal", apply: true }), LEDGER);
-      expect(apply.ok).toBe(true);
-      expect(JSON.parse(readFileSync(target, "utf8"))).toEqual({ kind: "repo-harness.workflow-contract-marker", protocol: 1, minimum_harness_version: "0.22.1" });
-      const next = planAdoption({ repoRoot: repo, mode: "minimal", apply: true });
-      expect(next.operations.find((operation) => operation.path === ".ai/harness/workflow-contract.json")?.status).toBe("skipped");
-
-      writeFileSync(target, `${JSON.stringify({ kind: "repo-harness.workflow-contract-marker", protocol: 1, minimum_harness_version: 22 })}\n`);
-      expect(() => planAdoption({ repoRoot: repo, mode: "minimal", apply: true })).toThrow("minimum_harness_version must be a release version");
+      expect(runConfigRestore(LEDGER.env, policy, { repo }).exitCode).toBe(0);
+      expect(existsSync(policy)).toBe(false);
     } finally {
       cleanup(repo);
     }
@@ -845,7 +856,7 @@ describe("canonical adoption plan", () => {
       rmSync(join(plain, ".gitignore"));
       const created = applyAdoptionPlan(planAdoption({ repoRoot: plain, mode: "minimal", apply: true }), LEDGER);
       expect([created.ok, created.restore]).toEqual([true, undefined]);
-      expect(existsSync(join(plain, "docs", "spec.md"))).toBe(true);
+      expect(existsSync(join(plain, ".ai/harness/policy.json"))).toBe(true);
     } finally {
       cleanup(repo);
       cleanup(plain);
@@ -856,12 +867,11 @@ describe("canonical adoption plan", () => {
     const repo = tempRepo();
     try {
       const plan = planAdoption({ repoRoot: repo, mode: "standard", apply: true });
-      mkdirSync(join(repo, "docs"), { recursive: true });
-      writeFileSync(join(repo, "docs", "spec.md"), "# User-authored after planning\n");
+      writeFileSync(join(repo, "CLAUDE.md"), "# User-authored after planning\n");
       const apply = applyAdoptionPlan(plan, LEDGER);
       expect(apply.ok).toBe(false);
-      expect(apply.results.find((result) => result.path === "docs/spec.md")?.error).toContain("created after planning");
-      expect(readFileSync(join(repo, "docs", "spec.md"), "utf-8")).toBe("# User-authored after planning\n");
+      expect(apply.results.find((result) => result.path === "CLAUDE.md")?.error).toContain("created after planning");
+      expect(readFileSync(join(repo, "CLAUDE.md"), "utf-8")).toBe("# User-authored after planning\n");
     } finally {
       cleanup(repo);
     }
@@ -1049,7 +1059,7 @@ describe("canonical adoption plan", () => {
       const apply = applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "minimal", apply: true }), LEDGER);
       expect(apply.ok).toBe(false);
       expect(apply.results.find((result) => result.id === "transaction-dir")?.error).toContain("rh cannot keep its run directory");
-      expect(existsSync(join(repo, "docs", "spec.md"))).toBe(false);
+      expect(existsSync(join(repo, ".gitignore"))).toBe(false);
     } finally {
       cleanup(repo);
     }
@@ -1157,12 +1167,11 @@ describe("canonical adoption plan", () => {
     const repo = tempRepo();
     const outside = tempDir();
     try {
-      mkdirSync(join(repo, "docs"), { recursive: true });
-      symlinkSync(join(outside, "spec.md"), join(repo, "docs", "spec.md"));
+      symlinkSync(join(outside, "ignore"), join(repo, ".gitignore"));
       const apply = applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "minimal", apply: true }), LEDGER);
       expect(apply.ok).toBe(false);
       expect(apply.results.some((result) => result.error?.includes("symlink is not allowed"))).toBe(true);
-      expect(lstatSync(join(repo, "docs", "spec.md")).isSymbolicLink()).toBe(true);
+      expect(lstatSync(join(repo, ".gitignore")).isSymbolicLink()).toBe(true);
       expect(readdirSync(outside)).toEqual([]);
     } finally {
       cleanup(repo);
@@ -1254,12 +1263,20 @@ describe("review_base authority", () => {
     }
   });
 
-  test("minimal mode writes no policy and reads no ref on a non-git target", () => {
+  test("minimal mode writes a policy without branch keys and reads no ref on a non-git target", () => {
     const repo = tempRepo();
     try {
       rmSync(join(repo, ".git"), { recursive: true, force: true });
       const plan = planAdoption({ repoRoot: repo, mode: "minimal" });
-      expect(plan.operations.some((entry) => entry.path === ".ai/harness/policy.json")).toBe(false);
+      const operation = plan.operations.find((entry) => entry.path === ".ai/harness/policy.json");
+      if (!operation || operation.kind !== "writeFile") throw new Error("policy operation missing");
+      expect(JSON.parse(operation.content)).not.toHaveProperty("worktree_strategy");
+      mkdirSync(join(repo, ".ai/harness"), { recursive: true });
+      writeFileSync(join(repo, ".ai/harness/policy.json"), '{"minimum_harness_version":"0.22.1"}\n');
+      const kept = planAdoption({ repoRoot: repo, mode: "minimal" }).operations.find((entry) => entry.path === ".ai/harness/policy.json");
+      expect(kept?.kind === "writeFile" && JSON.parse(kept.content).minimum_harness_version).toBe("0.22.1");
+      writeFileSync(join(repo, ".ai/harness/policy.json"), '{"minimum_harness_version":22}\n');
+      expect(() => planAdoption({ repoRoot: repo, mode: "minimal" })).toThrow("minimum_harness_version must be a release version");
     } finally {
       cleanup(repo);
     }
@@ -1274,7 +1291,7 @@ describe("init command cutover", () => {
       expect(result.status).toBe(0);
       const payload = JSON.parse(result.stdout) as { apply: boolean; operations: unknown[] };
       expect(payload.apply).toBe(false);
-      expect(payload.operations.length).toBeGreaterThan(50);
+      expect(payload.operations.length).toBeGreaterThan(5);
       expect(existsSync(join(repo, ".ai"))).toBe(false);
     } finally {
       cleanup(repo);
@@ -1298,7 +1315,7 @@ describe("init command cutover", () => {
         status: "skipped",
         detail: expect.stringContaining("run: rh update"),
       }));
-      expect(existsSync(join(repo, ".ai", "harness", "workflow-contract.json"))).toBe(true);
+      expect(existsSync(join(repo, ".ai", "harness", "policy.json"))).toBe(true);
       const retired = spawnSync("bun", [CLI, "init", "--experimental-ts-apply"], { cwd: ROOT, encoding: "utf-8" });
       expect(retired.status).toBe(1);
       expect(retired.stderr).toContain("unknown option");
@@ -1419,29 +1436,14 @@ describe("documentation language policy datum", () => {
     }
   });
 
-  test("public init reads documentation settings from the process environment", () => {
+  test("public init reads the documentation language from the process environment", () => {
     const repo = tempRepo();
     const home = tempRepo();
     try {
-      const env = {
-        ...process.env,
-        HOME: home,
-        REPO_HARNESS_HOME: join(home, ".repo-harness"),
-        REPO_HARNESS_DOCUMENTATION_LANGUAGE: "zh-CN",
-        REPO_HARNESS_DOCUMENTATION_PROFILE: "full",
-      };
-      const referenceCount = readdirSync(join(ROOT, "assets", "reference-configs")).filter((name) => name.endsWith(".md")).length;
-      const dryRun = spawnSync("bun", [CLI, "init", "--repo", repo, "--dry-run", "--json"], { cwd: ROOT, encoding: "utf-8", env });
-      expect(dryRun.status).toBe(0);
-      const planned = (JSON.parse(dryRun.stdout) as { operations: { path?: string }[] }).operations
-        .filter((operation) => operation.path?.startsWith("docs/reference-configs/"));
-      expect(planned.length).toBe(referenceCount);
-
+      const env = { ...process.env, HOME: home, REPO_HARNESS_HOME: join(home, ".repo-harness"), REPO_HARNESS_DOCUMENTATION_LANGUAGE: "zh-CN" };
       const apply = spawnSync("bun", [CLI, "init", "--repo", repo, "--no-verify", "--json"], { cwd: ROOT, encoding: "utf-8", env });
       expect(apply.status).toBe(0);
-      const policy = JSON.parse(readFileSync(join(repo, ".ai/harness/policy.json"), "utf-8"));
-      expect(policy.documentation.language).toBe("zh-CN");
-      expect(readdirSync(join(repo, "docs", "reference-configs")).filter((name) => name.endsWith(".md")).length).toBe(referenceCount);
+      expect(JSON.parse(readFileSync(join(repo, ".ai/harness/policy.json"), "utf-8")).documentation.language).toBe("zh-CN");
     } finally {
       cleanup(repo);
       cleanup(home);

@@ -19,7 +19,6 @@ source:
     - assets/workflow-contract.v1.json
     - assets/released-managed-values.v1.json
     - scripts/check-released-managed-values.ts
-    - .ai/context/**
     - .archcontext/model/nodes/**
     - scripts/capability-resolver.ts
     - scripts/capability-config.ts
@@ -37,9 +36,7 @@ source:
     - assets/project-structures/**
     - assets/plan-map.json
     - assets/versions.json
-    - .claude/templates/**
     - scripts/workflow-contract.ts
-    - scripts/check-context-map.ts
     - scripts/check-context-files.sh
     - scripts/select-agent-context-blocks.sh
     - scripts/sync-reference-configs.ts

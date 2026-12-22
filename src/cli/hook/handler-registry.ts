@@ -15,7 +15,7 @@ import { collectArchitectureNotice } from './hook-protocol';
 import { payloadString, payloadValue } from './hook-input';
 import { isRecord } from '../../core/evidence/is-record';
 import { ORCHESTRATOR_THREAD_ID } from '../../core/board/mailbox';
-import { isSeatSessionSource, SEAT_ENV, SEAT_REPOSITORY_ENV, seatLaunchModel, seatResetIdentity, type SeatResetIdentity, type SeatSessionHost } from '../../core/board/seats-dispatch/seat-reset';
+import { isSeatSessionSource, SEAT_ENV, SEAT_REPOSITORY_ENV, SEAT_ROUTE_ENV, seatLaunchModel, seatResetIdentity, type SeatResetIdentity, type SeatSessionHost } from '../../core/board/seats-dispatch/seat-reset';
 import { agySeatBrief } from '../../core/board/seats-dispatch/seat-launch';
 import { SEAT_TOOLS, isLaunchSeatId, isWorkerSeat, type SeatTool } from '../../core/board/seats-settings';
 import { recordSeatResetSessionStarted, recordSeatSession } from '../../effects/board/seats-dispatch/seat-reset';
@@ -95,8 +95,8 @@ function parseAntigravitySeatTools(value: string | undefined): readonly SeatTool
   return tools.every((tool): tool is SeatTool => SEAT_TOOLS.includes(tool as SeatTool)) ? tools : null;
 }
 
-function isAllowedAntigravityResearchSubagent(seat: string, payload: HookHandlerContext['payload']): boolean {
-  if (seat !== 'orchestrator' && !(isWorkerSeat(seat) && seat !== 'worker-light')) return false;
+function isAllowedAntigravityResearchSubagent(seat: string, routeClass: string | undefined, payload: HookHandlerContext['payload']): boolean {
+  if (seat !== 'orchestrator' && !(isWorkerSeat(seat) && routeClass !== 'fast')) return false;
   if (payloadString(payload, 'tool_name') !== 'invoke_subagent') return false;
   if (payloadValue(payload, 'tool_input.TypeName') !== 'research') return false;
   const workspace = payloadValue(payload, 'tool_input.Workspace');
@@ -109,7 +109,7 @@ export const ANTIGRAVITY_SEND_MESSAGE_DENIAL = 'rh hook: native send_message is 
 function runAntigravitySeatTools({ env, payload }: HookHandlerContext): HookHandlerResult {
   const seat = env[SEAT_ENV];
   if (seat === undefined) return { exitCode: 0 };
-  if (isAllowedAntigravityResearchSubagent(seat, payload)) return { exitCode: 0 };
+  if (isAllowedAntigravityResearchSubagent(seat, env[SEAT_ROUTE_ENV], payload)) return { exitCode: 0 };
   const reason = payloadString(payload, 'tool_name') === 'send_message'
     ? ANTIGRAVITY_SEND_MESSAGE_DENIAL
     : ANTIGRAVITY_SEAT_TOOL_DENIAL;

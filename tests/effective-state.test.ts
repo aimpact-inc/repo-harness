@@ -878,7 +878,6 @@ describe('policy schema: one key tree and one decoder', () => {
       context: { capability_source: 'registry' },
       worktree_strategy: { base_branch: 'main', merge_back: { target: 'main' } },
       publication: { acceptance_merge: 'on' },
-      external_tooling: { agent_fleet: { managed_agents: ['explorer'], install_mode: 'auto-install-on-init' } },
     };
     expect(unknownPolicyKeys(policy)).toEqual([]);
   });

@@ -74,8 +74,9 @@ describe("global working rules distribution", () => {
     const template = readFileSync(ASSETS_TEMPLATE, "utf-8").match(/^```md\n([\s\S]*?)^```$/m)![1]!;
     expect(Buffer.byteLength(template, "utf-8")).toBeLessThanOrEqual(8192);
     expect(ruleLineCount(template)).toBeLessThanOrEqual(90);
-    expect(template).toContain("docs/reference-configs/herdr-notify.md#herdr-dispatch");
-    expect(template).toContain("docs/reference-configs/agentic-development-flow.md");
+    // A user-level rule has no repository, so it names the packaged documents.
+    expect(template).toContain("rh docs show herdr-notify");
+    expect(template).toContain("rh docs show agentic-development-flow");
     for (const title of MOVED_SECTIONS) expect(template).not.toContain(`## ${title}\n`);
   });
 

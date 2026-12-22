@@ -1032,12 +1032,12 @@ describe('install command (Phase 1B)', () => {
           if (process.platform === 'win32' && host === 'codex') {
             const psQuote = (value: string) => `'${value.replaceAll("'", "''")}'`;
             expect(cmd).toContain('$env:HOOK_REPO_ROOT = $repo');
-            expect(cmd).toContain("Test-Path -LiteralPath (Join-Path $repo '.ai/harness/workflow-contract.json') -PathType Leaf");
+            expect(cmd).toContain("Test-Path -LiteralPath (Join-Path $repo '.ai/harness/policy.json') -PathType Leaf");
             expect(cmd).toContain(`& ${psQuote(bunPath)} ${psQuote(entryPath)} ${event} --route `);
             expect(cmd).toContain(`$env:HOOK_HOST = '${host}'`);
           } else {
             expect(cmd).toContain('export HOOK_REPO_ROOT="$repo"');
-            expect(cmd).toContain('[ -f "$repo/.ai/harness/workflow-contract.json" ]');
+            expect(cmd).toContain('[ -f "$repo/.ai/harness/policy.json" ]');
             const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
             expect(cmd).toContain(`exec ${quote(bunPath)} ${quote(entryPath)} ${event} --route `);
             expect(cmd).not.toContain('&& exit 0');
@@ -1823,7 +1823,7 @@ describe('Windows native hook rendering (#3939)', () => {
       const claudeHooks = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8')).hooks;
       expect(compareManagedHookProjection(claudeHooks, 'claude', process.env, 'win32').status).toBe('consistent');
       const route = routesForHost('codex')[0]!;
-      expect(buildHookCommand(route, 'codex', process.env, 'darwin')).toMatch(/^: repo-harness-managed-hook-v1; repo=\$\(git rev-parse --show-toplevel 2>\/dev\/null\) && \[ -f "\$repo\/\.ai\/harness\/workflow-contract\.json" \] \|\| exit 0; export HOOK_REPO_ROOT="\$repo"; HOOK_HOST=codex exec '/);
+      expect(buildHookCommand(route, 'codex', process.env, 'darwin')).toMatch(/^: repo-harness-managed-hook-v1; repo=\$\(git rev-parse --show-toplevel 2>\/dev\/null\) && \{ \[ -f "\$repo\/\.ai\/harness\/policy\.json" \] \|\| \[ -f "\$repo\/\.ai\/harness\/workflow-contract\.json" \]; \} \|\| exit 0; export HOOK_REPO_ROOT="\$repo"; HOOK_HOST=codex exec '/);
       expect(buildHookCommand(routesForHost('claude')[0]!, 'claude', process.env, 'win32')).toBe(
         buildHookCommand(routesForHost('claude')[0]!, 'claude', process.env, 'darwin'),
       );

@@ -1,8 +1,8 @@
 # workflow-engine/inspection-migration 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-inspection-migration" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:4743dc77da1a60484b6e0398bbc54a4d76eceff65dde7a261c45b2f3f3468e3d" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-inspection-migration" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:de339fbbeb11163771090183a7667d01a10f0961df665cde6da8e39b75bbfb59" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.workflow-engine.inspection-migration`(kind `capability`)
-> **Matched Prefixes**:`references/migration-guide.md`、`references/tech-stacks.md`、`scripts/inspect-project-state.ts`、`scripts/create-project-dirs.sh`、`scripts/init-project.sh`、`scripts/lib/**`、`scripts/AGENTS.md`、`scripts/CLAUDE.md`
+> **Matched Prefixes**:`references/migration-guide.md`、`references/tech-stacks.md`、`scripts/inspect-project-state.ts`、`scripts/init-project.sh`、`scripts/lib/**`、`scripts/AGENTS.md`、`scripts/CLAUDE.md`
 > **Local Contracts**:`scripts/AGENTS.md`、`scripts/CLAUDE.md`
 > **事實優先級**:倉庫當前狀態 > 本文檔機器區 > 本文檔人工區。機器區(引言、§1、§2)由 ArchContext 從架構模型與源碼度量投影生成,手改會在下次投影被覆蓋。本文檔不記錄出處;本次投影所驗證的 commit 見 `docs/architecture/.projection-manifest.json`。
 
@@ -41,7 +41,7 @@ flowchart LR
 ### 1.3 規模信號
 
 - 規模量級:`10–20` 個文件 / `2000–5000` 行
-- 匹配前綴:`references/migration-guide.md`、`references/tech-stacks.md`、`scripts/inspect-project-state.ts`、`scripts/create-project-dirs.sh`、`scripts/init-project.sh`、`scripts/lib/**`、`scripts/AGENTS.md`、`scripts/CLAUDE.md`
+- 匹配前綴:`references/migration-guide.md`、`references/tech-stacks.md`、`scripts/inspect-project-state.ts`、`scripts/init-project.sh`、`scripts/lib/**`、`scripts/AGENTS.md`、`scripts/CLAUDE.md`
 - 推導:掃描 `source.include` 減 `source.exclude`,跳過 `.git/` 與 `node_modules/`,再按 1–2–5 階梯分桶。精確計數不入本文檔:量級足以回答「這個能力有多大」,而逐行計數會讓覆蓋範圍內任何一次源碼改動都改寫本文檔。
 
 ### 1.4 依賴邊界
@@ -64,7 +64,7 @@ flowchart LR
 
 | 組件 | 名稱 | 規模量級 | 宣告入口 |
 | --- | --- | --- | --- |
-| `component.inspection-migration.primary` | Repository Inspector Process | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
+| `component.inspection-migration.primary` | Repository Inspector Process | `10–20` 個文件 / `1000–2000` 行 | 未宣告 |
 
 ## 2. P2:端到端數據流
 
@@ -92,9 +92,9 @@ sequenceDiagram
 ## 2026-10-05 Package Contract Authority
 
 Inspect reads only the package contract body.
-The repo file is an opt-in marker. Its content does not affect inspection.
-A missing repo file still produces `missing-runtime-contract-manifest`.
-The shell scaffold does not write the marker.
+The repository opts in with `.ai/harness/policy.json`.
+A missing policy file produces `missing-harness-policy`.
+The shell scaffold does not write the policy file.
 Run `rh init --repo <target-repo>` to attach the workflow.
 The installed-contract resolver statements in earlier dated closeouts are historical.
 
@@ -105,9 +105,9 @@ The installed-contract resolver statements in earlier dated closeouts are histor
 1. **inspector 只读**。判定与变更彻底分离：`inspect-project-state.ts` 没有任何写路径，因此可以在任意脏仓库、任意 CI 阶段安全反复运行。`check-ci.sh` 正是靠这一点把它当 smoke 用。
 2. **用户内容优先保全**。安全默认写死在 `safeDefaults`（`scripts/inspect-project-state.ts:109-114`）：保留 repo-local tasks-first 工作流、归档不确定的遗留内容而非覆盖、只删除 manifest 声明为 `known_generated` 的文件。契约里 `_ref/`、`_ops/`、`.codegraph/` 的动作是 `preserve` 且 `risk: high` / `ownership: user_local`——本仓库当前的 upgrade plan 里唯一一条就是它。
 3. **根 `CLAUDE.md` / `AGENTS.md` 永不覆盖**。检测到两者分叉时只产出 required decision 让人处理。
-4. **契约是唯一 inventory 权威**。目录清单、helper 清单、legacy 路径、upgrade 动作全部来自 `assets/workflow-contract.v1.json`，脚本里不得再维护第二份平行清单。
+4. **契约是唯一 inventory 权威**。helper 清单、legacy 路径、upgrade 动作全部来自 `assets/workflow-contract.v1.json`，脚本里不得再维护第二份平行清单。
 5. **helper 解析 fail-closed**。不扫目录、不猜扩展名、不查 home、不认 legacy env alias；不合法条目直接抛错而不是跳过。
-6. **下游不装 helper wrapper**。`pi_install_helpers` 只在"目标目录就是源仓库自己"时才把 helper 拷进 `scripts/`；下游仓库统一走全局 repo-harness helper runtime。
+6. **下游不装 helper wrapper，也不留空目录或模板副本**。下游仓库统一走全局 repo-harness helper runtime；每个 runtime writer 自己建目录。
 7. **dry-run 不碰用户级目录**。agent fleet 安装在非 apply 模式下只打印。
 
 ### 3.2 关键权衡
@@ -120,21 +120,19 @@ The installed-contract resolver statements in earlier dated closeouts are histor
 
 按危险度排序：
 
-1. **`project-init-lib.sh` 单文件 2,449 行**。它同时承担契约读取、模板安装、policy 生成、context map 生成、capability registry 生成、harness 状态面、gitignore managed block、外部工具报告七类职责。目标仓库形态每多一种，新分支就往这一个文件里加。这是本能力最先垮的地方——不是因为性能，而是因为没有任何模块边界能阻止一个 `pi_*` 函数偷偷依赖另一个的副作用。
-2. **selector 解析的双实现漂移**。python3 与 node 两条分支各写一遍嵌套取值。今天语义一致，但只要有人给 node 分支加一个数组索引语法而忘了 python3 分支，行为就会随机器而变。这一处是 §3.1 第 4 条"单一权威"原则的实际缺口。
-3. **`pi_workflow_contract_query_lines` 静默降级**。没有 JSON runtime 时它返回空并只打 warn，调用方 `create_contract_directories` 会安静地一个目录都不建。这与仓库的 fail-closed 原则冲突，但目前没有调用方检查它的返回码。
-4. **drift 探测的硬编码常量**。`generatedClaudeHookPaths`（`inspect-project-state.ts:121-128`）与 `ignoredReferenceOrSecretPaths`（`:129-132`）是 TS 里的字面量，不来自契约。契约里已有对应的 `legacy-claude-hook-shims` / `reference-and-secret-surfaces-preserve` 动作，两边同时改才不漂移。第 4 条不变量在这两处还没有真正兑现。
-5. **stack 分支的组合爆炸**。`init-project.sh` 的 5 个 stack 各自硬编码依赖列表。第 6 个 stack 的边际成本是线性的，但每个 stack 的依赖版本腐化是独立的，没有任何检查覆盖它们。
+1. **selector 解析的双实现漂移**。python3 与 node 两条分支各写一遍嵌套取值。今天语义一致，但只要有人给 node 分支加一个数组索引语法而忘了 python3 分支，行为就会随机器而变。
+2. **drift 探测的硬编码常量**。`generatedClaudeHookPaths`（`inspect-project-state.ts:121-128`）与 `ignoredReferenceOrSecretPaths`（`:129-132`）是 TS 里的字面量，不来自契约。契约里已有对应的 `legacy-claude-hook-shims` / `reference-and-secret-surfaces-preserve` 动作，两边同时改才不漂移。第 4 条不变量在这两处还没有真正兑现。
+3. **stack 分支的组合爆炸**。`init-project.sh` 的 5 个 stack 各自硬编码依赖列表。第 6 个 stack 的边际成本是线性的，但每个 stack 的依赖版本腐化是独立的，没有任何检查覆盖它们。
 
 ### 3.4 验证面
 
 ```bash
-bun test tests/migration-script.test.ts tests/create-project-dirs.runtime.test.ts tests/workflow-contract.test.ts
+bun run test:files tests/migration-script.test.ts tests/init-project.settings.runtime.test.ts tests/workflow-contract.test.ts
 bun src/cli/index.ts init --repo . --dry-run
 bun scripts/inspect-project-state.ts --repo . --format text
 ```
 
-前两条是 capability 节点 `extensions.verification` 的原文（`.archcontext/model/nodes/capability.workflow-engine.inspection-migration.yaml`）。本 capability 的生产代码有 3,965 行（含 `scripts/lib/**`）。`create-project-dirs.runtime.test.ts` 一个文件 1,148 行，脚手架的真实行为主要靠它覆盖；`migration-script.test.ts` 只有 47 行。
+前两条是 capability 节点 `extensions.verification` 的原文（`.archcontext/model/nodes/capability.workflow-engine.inspection-migration.yaml`）。脚手架的真实行为由 `init-project.settings.runtime.test.ts` 覆盖：`create_structure` 只写 `docs/CHANGELOG.md` 与 `.env.example`。
 
 ### 3.5 跨 capability 边界
 
@@ -218,7 +216,5 @@ bun scripts/inspect-project-state.ts --repo . --format text
 
 ## Optimization Backlog
 
-- Reduce duplicated required-path lists that still exist across shell scripts.
 
 - `generatedClaudeHookPaths` 与 `ignoredReferenceOrSecretPaths`（`scripts/inspect-project-state.ts:121-132`）应改为从契约的 `legacy-claude-hook-shims` 与 `reference-and-secret-surfaces-preserve` 动作读取（`assets/workflow-contract.v1.json:1241`、`:1597`）。
-- `pi_workflow_contract_query_lines` 在没有 JSON runtime 时返回 1，但 `create-project-dirs.sh:45` 与 `init-project.sh:71` 在进程替换里调用它，返回码被丢弃。目录清单会静默为空。

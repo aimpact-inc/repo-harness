@@ -39,13 +39,13 @@ Create one child issue per module + observable outcome:
 
 ### 2.1 Route labeling test
 
-Apply the FreeHand test before dispatch (configured chains in [orchestrator.md §7.1](orchestrator.md#71-quota-check); keep `route:frontend` for UI and `tier:` for review risk):
+Apply the FreeHand test before dispatch (configured lists in [orchestrator.md §7.1](orchestrator.md#71-quota-check); keep `route:frontend` for UI and `tier:` for review risk):
 
-| Band | Operational test |
+| Label | Operational test |
 |---|---|
-| Tier S (`important_deep`, `simple_deep`) | Root-cause tracing across files, cross-boundary reasoning, or exploratory convergence that cannot fit a 15–30 line skeleton. |
-| Fast Tier A (`important_fast`) | Bounded backend/CLI/state-machine work with closed decisions (optional L2 skeleton) or high-stakes bounded fixes. |
-| Fast Tier B (`simple_fast`) | Deterministic work in one module, `<= 10` files, with a clear verification command. |
+| `route:deep` | Root-cause tracing across files, cross-boundary reasoning, or exploratory convergence that cannot fit a 15–30 line skeleton. |
+| `route:normal` | Bounded backend/CLI/state-machine work with closed decisions (optional L2 skeleton) or high-stakes bounded fixes. |
+| `route:fast` | Deterministic work in one module, `<= 10` files, with a clear verification command. |
 
 ## 3. Write the boundaries
 
@@ -90,7 +90,7 @@ Without local watchers or pushed events, read GitHub directly (`gh` or REST `gh 
 
 - **Ready PR by default (no draft-first double CI queue):** Workers push and open PRs **ready** (`gh pr create`) as soon as local checks pass, running `Required / CI` once. Stacked consumer PRs stay **draft** until their producer merges, then retarget to `main` and promote via `gh pr ready <pr>`.
 - **Frontier:** Drive the lowest unmerged PR in merge order first.
-- **Low PRs (default — 0 review seats):** Ordinary features, refactors, file splits, bug fixes, tests, and docs of any line count outside High/ADR/I1/I2/I3 skip review seats (`docs/reference-configs/agentic-development-flow.md`, Review by risk). Merge on green `Required / CI` + author checks + answered review-bot comments.
+- **Low PRs (default — 0 review seats):** Ordinary features, refactors, file splits, bug fixes, tests, and docs of any line count outside High/ADR/I1/I2/I3 skip review seats (`rh docs show agentic-development-flow`, Review by risk). Merge on green `Required / CI` + author checks + answered review-bot comments.
 - **CI red:** Report failing job/log to the worker. Allow one rerun for a known flake; classify a second identical failure as diff (worker fixes), infrastructure (rerun once, else file tracking issue), or main-side (fix once on `main`, then re-trigger the next PR on its unchanged head without merging `main` into every PR). Fix `Affected coverage is unknown for: <paths>` in `scripts/ci-path-consumers.ts` or test imports.
 - **Boundary & scope questions:** Workers may edit adjacent files/siblings within the task goal without stopping. Stop / require `scope change` or `Joint decision (orchestrator + gatekeeper)` **only** for unlisted `I1`/`I2`/`I3`/High-list paths, another worker's active files, or genuine contract ambiguity. For unlisted high-risk scope, post the `Joint decision (orchestrator + gatekeeper)` comment and get a verified cosign (`orchestrator.md` §8.3). The comment alone does not let the review start. Reject unrequested compatibility shims and fallbacks.
 - **High/ADR/I1/I2/I3 review records & threads:** Follow [acceptor.md §1](acceptor.md#1-who-accepts), [§2.2](acceptor.md#22-rounds), and [§3](acceptor.md#3-findings). Ship the full verdict bundle before the worker pushes. A review that returns `PASS` with a P2 needs no fix round: the P2 stays in the review record, and you resolve its thread with the `noted` reply (`acceptor.md` §6; hand off GraphQL thread resolution on `cloud` until #3880). Answer every review-bot comment (`acceptor.md` §2.3). Post `acceptance disposition` (`rh board post disposition`) only when a `decision` resolves every finding ID of a `FAIL` record.

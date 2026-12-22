@@ -127,7 +127,7 @@ test('Codex refuses foreign rollouts, mixed evidence and a stale turn after comp
   const labels = { [SEAT_ENV]: 'orchestrator', [SEAT_REPOSITORY_ENV]: '42', [SEAT_MODEL_ENV]: model };
   const withEnv = (env: NodeJS.ProcessEnv) => readCosignInitiator({ ...input, env: { ...input.env, ...env } }, ports);
   expect(withEnv(labels)).toEqual({ session_id: id, harness: 'codex', actual_model: 'gpt-6' });
-  for (const env of [{ [SEAT_ENV]: 'worker' }, { [SEAT_REPOSITORY_ENV]: '43' },
+  for (const env of [{ [SEAT_ENV]: 'worker-opus-high' }, { [SEAT_REPOSITORY_ENV]: '43' },
     { ...labels, CODEX_THREAD_ID: undefined }, { CODEX_THREAD_ID: 'other' }]) {
     expect(() => withEnv(env)).toThrow();
   }
@@ -136,7 +136,7 @@ test('Codex refuses foreign rollouts, mixed evidence and a stale turn after comp
       ({ ok: true, result: { ...caller, ...change } } as const))] as const) {
     expect(() => readCosignInitiator({ ...input, callerAssignment: () => response }, ports)).toThrow();
   }
-  for (const change of [{ labels: {} }, { labels: { ...terminal.labels, [RH_LABEL.seat]: 'worker' } },
+  for (const change of [{ labels: {} }, { labels: { ...terminal.labels, [RH_LABEL.seat]: 'worker-opus-high' } },
     { labels: { ...terminal.labels, [RH_LABEL.repository]: '43' } }, { status_ms: Date.parse(timestamp) + 1 }]) {
     expect(() => readCosignInitiator(input, { ...ports, hcGet: () => ({ ...terminal, ...change }) })).toThrow();
   }
@@ -164,7 +164,7 @@ test('Codex refuses foreign rollouts, mixed evidence and a stale turn after comp
 test('requires the same explicit orchestrator, repository, local working terminal, assignment and session host', () => {
   const { input, ports, terminal, session, write, user, call } = fixture();
   write(user, call);
-  for (const env of [{ [SEAT_ENV]: 'worker' }, { [SEAT_REPOSITORY_ENV]: '43' }, { HC_TERMINAL_ID: 'remote/t5' },
+  for (const env of [{ [SEAT_ENV]: 'worker-opus-high' }, { [SEAT_REPOSITORY_ENV]: '43' }, { HC_TERMINAL_ID: 'remote/t5' },
     { [SEAT_ENV]: undefined }, { [SEAT_REPOSITORY_ENV]: undefined }]) {
     expect(() => readCosignInitiator({ ...input, env: { ...input.env, ...env } }, ports)).toThrow();
   }
@@ -173,7 +173,7 @@ test('requires the same explicit orchestrator, repository, local working termina
   }
   for (const change of [{ address: 't6' }, { state: 'finished' }, { status: { state: 'idle', app: 'claude-code' } },
     { status: { state: 'working', app: 'claude' } },
-    { status: { state: 'working', app: 'pi' } }, { foreground: null }, { labels: { ...terminal.labels, [RH_LABEL.seat]: 'worker' } },
+    { status: { state: 'working', app: 'pi' } }, { foreground: null }, { labels: { ...terminal.labels, [RH_LABEL.seat]: 'worker-opus-high' } },
     { foreground: { ...terminal.foreground!, name: 'codex' } }, { status_ms: null }, { status_ms: Date.parse(timestamp) + 1 },
     { labels: { ...terminal.labels, [RH_LABEL.repository]: '43' } }] as const) {
     expect(() => readCosignInitiator(input, { ...ports, hcGet: () => ({ ...terminal, ...change }) })).toThrow();
@@ -241,7 +241,7 @@ function supervised(host: ReviewRuntimeId = 'claude') {
   }[host];
   base.write(...rows);
   const bound = { repository_id: '42', assignment_id: 'a1', session_id: id, host, hc_address: 't5' };
-  const env = { ...gitEnv, HC_TERMINAL_ID: 't9', CODEX_THREAD_ID: 'other', [SEAT_ENV]: 'worker', [SEAT_REPOSITORY_ENV]: '43' };
+  const env = { ...gitEnv, HC_TERMINAL_ID: 't9', CODEX_THREAD_ID: 'other', [SEAT_ENV]: 'worker-opus-high', [SEAT_REPOSITORY_ENV]: '43' };
   const read = (change: { caller?: object; terminal?: object; repoRoot?: string } = {}) => readSupervisorCosignInitiator(
     { ...bound, ...change.caller }, change.repoRoot ?? repoRoot, env,
     { osAccountHome: () => home, hcGet: () => ({ ...terminal, ...change.terminal }) });
@@ -265,7 +265,7 @@ test('the Supervisor refuses a binding, terminal or checkout that does not name 
     ...[{ session_id: 'launch:' + id }, { session_id: 'other' }, { host: 'antigravity' }, { host: 'codex' }, { hc_address: 'remote/t5' },
       { hc_address: 't6' }, { repository_id: '43' }].map(caller => ({ caller })),
     ...[{ state: 'finished' }, { status: { state: 'idle', app: 'claude-code' } }, { status: { state: 'working', app: 'codex' } },
-      { labels: { ...terminal.labels, [RH_LABEL.seat]: 'worker' } }, { foreground: null }, { foreground: { ...foreground, name: 'codex' } },
+      { labels: { ...terminal.labels, [RH_LABEL.seat]: 'worker-opus-high' } }, { foreground: null }, { foreground: { ...foreground, name: 'codex' } },
       { foreground: { ...foreground, argv: ['/bin/sh'] } }, { foreground: { ...foreground, cwd: home } }, { status_ms: null }, { status_ms: Date.parse(timestamp) + 1 }].map(terminal => ({ terminal })),
     { repoRoot: other }, { repoRoot: home },
   ]) {

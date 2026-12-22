@@ -164,8 +164,8 @@ With field errors the Ledger segment lists the errors instead of the themes (`th
 │            │ prefilled, editable                                           │    │
 │            └───────────────────────────────────────────────────────────────┘    │
 │            <!-- repo-harness.rules.candidate:… route:frontend -->  (locked)     │
-│ Routing    ○ important_deep   worker-deep · claude · opus                       │
-│ class      ● frontend         worker-important · claude · opus                  │
+│ Routing    ○ deep             worker-opus-xhigh                                 │
+│ list       ● frontend         worker-opus-medium                                │
 │            …  Estimate at this moment. The route picks the seat at dispatch.    │
 │ ─────────────────────────────────────────────────────────────────────────────── │
 │ [ Submit ]  [ Copy prompt ]  [ Ask the advisor ]                                │

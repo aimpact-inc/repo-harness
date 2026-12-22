@@ -635,9 +635,9 @@ boundary for untrusted repositories.
 
 ## Agent Fleet
 
-`agent_fleet` is a repo-harness-owned package surface declared in
-`.ai/harness/policy.json` under `external_tooling.agent_fleet` and detected by
-`check-agent-tooling.sh`. The single authored source is
+`agent_fleet` is a repo-harness-owned package surface detected by
+`check-agent-tooling.sh`. It is a setting of the host: a repository policy has
+no key for it. The single authored source is
 `package:agents/fleet`; it ships inside the npm package and never requires a
 network fetch. The managed list is `explorer`, `deep-reasoner` and
 `harness-evaluator`.
@@ -668,7 +668,7 @@ model and reasoning level.
 
 | Role | Source model and effort | Codex `model` | Codex `model_reasoning_effort` |
 |---|---|---|---|
-| `explorer` | `haiku` / `high` | `gpt-6-luna` | `high` |
+| `explorer` | `haiku` / `high` | `gpt-6.3-astra` | `medium` |
 | `deep-reasoner` | `opus` / `xhigh` | `gpt-6.3-astra` | `high` |
 | `harness-evaluator` | `opus` / `high` | `gpt-6.3-astra` | `medium` |
 
@@ -815,24 +815,10 @@ the agent name and never defaulted: a profile missing `sandbox_mode`, or
 declaring anything other than `read-only` or `workspace-write`, routes the child
 to native-role-routing `invalid` and receives no implementation boundary.
 
-### `install_mode`: self-host vs. downstream
-
-`install_mode` follows a self-host/downstream split:
-
-- This repo's own `.ai/harness/policy.json` sets
-  `"install_mode": "auto-install-on-init"` — the scaffold helper
-  `scripts/init-project.sh` installs the fleet automatically on apply.
-- Generated downstream repos default to `"install_mode": "advisory"` — the
-  scaffold helper only prints a one-line reminder naming
-  `rh run install-agent-fleet`; nothing is written automatically.
-- `rh init` never installs the fleet. The full-profile
-  `rh install` and `rh update` install it inside the host
-  transaction.
-
-`migrate --dry-run` never installs the fleet regardless of `install_mode`;
-dry-run makes no writes to the global agent-fleet directories at all.
-
 ### Install / update
+
+`rh install` and `rh update` install the fleet inside the host transaction.
+`rh init` never installs it. To install only the fleet:
 
 ```bash
 rh run install-agent-fleet

@@ -1,17 +1,18 @@
-import { AGY_HELIUM_XHIGH_MODEL, AGY_NEON_XHIGH_MODEL, AGY_OPUS_HIGH_MODEL, ASTRA_MODEL, MAGPIE_DEEPSEEK_FLASH_MODEL, MODEL_FAMILY_LABELS, PI_ASTRA_MODEL, PI_CODEX_MODEL_PREFIX, WORKER_SEAT_IDS, isAstraModelPermittedOnSeat, isBuiltinWorkerSeatId, isCustomWorkerSeatId, type SeatId, type SeatModelEntryV1, type SeatRuntime } from './seats-settings';
+import { AGY_HELIUM_XHIGH_MODEL, AGY_NEON_XHIGH_MODEL, AGY_OPUS_HIGH_MODEL, ASTRA_MODEL, GLM_FLASH_MODEL, MAGPIE_DEEPSEEK_FLASH_MODEL, PI_ASTRA_MODEL, PI_CODEX_MODEL_PREFIX } from './seat-model-ids';
+import type { SeatModelEntryV1, SeatRuntime } from './seats-settings';
 import type { QuotaAccount } from './seats-dispatch/quota';
 import { PI_GOOGLE_AI_ULTRA_MODELS, PI_GOOGLE_AI_ULTRA_PREFIX } from './google-ai-ultra-models';
 
 export const LOGICAL_MODEL_IDS = [
   'opus',
   'agy-opus',
+  'sonnet',
   'fable',
   'haiku',
   'carbon',
   'neon',
   'helium',
   'astra',
-  'luna',
   'glm-5.3-flash',
   'glm-5.4',
   'deepseek-v4.1-flash',
@@ -22,23 +23,6 @@ export type LogicalModelId = typeof LOGICAL_MODEL_IDS[number];
 export type ModelVendorFamily = 'anthropic' | 'google' | 'openai' | 'zhipu' | 'deepseek';
 
 export type ModelCatalogAccount = QuotaAccount | 'flash_api';
-
-export type LogicalModelPlane =
-  | 'orchestrator'
-  | 'council'
-  | 'worker-opus'
-  | 'worker-neon'
-  | 'worker-neon-deep'
-  | 'worker-deep'
-  | 'worker'
-  | 'worker-light'
-  | 'gatekeeper'
-  | 'gatekeeper-fallback'
-  | 'gatekeeper-light'
-  | 'reviewer'
-  | 'explorer'
-  | 'deep-reasoner'
-  | 'harness-evaluator';
 
 export interface LogicalModelRoute extends Omit<SeatModelEntryV1, 'effort'> {
   readonly effort?: string | null;
@@ -51,16 +35,12 @@ export interface LogicalModelEntry {
   readonly native: LogicalModelRoute | null;
   readonly 'google-ai-ultra': LogicalModelRoute | null;
   readonly magpie: LogicalModelRoute | null;
-  readonly planes: readonly LogicalModelPlane[];
 }
 
 const route = (runtime: SeatRuntime, model: string, effort?: string | null): LogicalModelRoute =>
   Object.freeze(effort === undefined ? { runtime, model } : { runtime, model, effort });
 
-const defineModel = (entry: LogicalModelEntry): LogicalModelEntry => Object.freeze({
-  ...entry,
-  planes: Object.freeze([...entry.planes]),
-});
+const defineModel = (entry: LogicalModelEntry): LogicalModelEntry => Object.freeze(entry);
 
 export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> = Object.freeze({
   opus: defineModel({
@@ -70,7 +50,6 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     native: route('claude', 'opus', 'high'),
     'google-ai-ultra': null,
     magpie: null,
-    planes: ['orchestrator', 'worker-opus', 'reviewer'],
   }),
   'agy-opus': defineModel({
     id: 'agy-opus',
@@ -79,7 +58,14 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     native: route('agy', AGY_OPUS_HIGH_MODEL, null),
     'google-ai-ultra': null,
     magpie: null,
-    planes: WORKER_SEAT_IDS,
+  }),
+  sonnet: defineModel({
+    id: 'sonnet',
+    family: 'anthropic',
+    account: 'claude',
+    native: route('claude', 'sonnet', 'medium'),
+    'google-ai-ultra': null,
+    magpie: null,
   }),
   fable: defineModel({
     id: 'fable',
@@ -88,7 +74,6 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     native: route('claude', 'fable', 'high'),
     'google-ai-ultra': null,
     magpie: null,
-    planes: ['council'],
   }),
   haiku: defineModel({
     id: 'haiku',
@@ -97,7 +82,6 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     native: route('claude', 'haiku', 'high'),
     'google-ai-ultra': null,
     magpie: null,
-    planes: ['explorer'],
   }),
   carbon: defineModel({
     id: 'carbon',
@@ -106,7 +90,6 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     native: route('agy', 'gemini-4-carbon-high', null),
     'google-ai-ultra': route('pi', PI_GOOGLE_AI_ULTRA_MODELS.carbon, 'high'),
     magpie: null,
-    planes: ['council', 'gatekeeper'],
   }),
   neon: defineModel({
     id: 'neon',
@@ -115,7 +98,6 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     native: route('agy', 'gemini-4-neon-high', null),
     'google-ai-ultra': route('pi', PI_GOOGLE_AI_ULTRA_MODELS.neon, 'xhigh'),
     magpie: null,
-    planes: ['worker-neon', 'worker-neon-deep'],
   }),
   helium: defineModel({
     id: 'helium',
@@ -124,7 +106,6 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     native: route('agy', AGY_HELIUM_XHIGH_MODEL, null),
     'google-ai-ultra': route('pi', PI_GOOGLE_AI_ULTRA_MODELS.helium, 'xhigh'),
     magpie: null,
-    planes: ['worker-light', 'gatekeeper-fallback', 'explorer'],
   }),
   astra: defineModel({
     id: 'astra',
@@ -133,17 +114,6 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     native: route('codex', ASTRA_MODEL, 'high'),
     'google-ai-ultra': null,
     magpie: route('pi', PI_ASTRA_MODEL, 'high'),
-    // The seat rule also admits review seats and runtime-specific worker routes.
-    planes: ['council', 'deep-reasoner', 'harness-evaluator'],
-  }),
-  luna: defineModel({
-    id: 'luna',
-    family: 'openai',
-    account: 'chatgpt',
-    native: route('codex', 'gpt-6-luna', 'high'),
-    'google-ai-ultra': null,
-    magpie: route('pi', `${PI_CODEX_MODEL_PREFIX}gpt-6-luna`, 'high'),
-    planes: ['explorer'],
   }),
   'glm-5.3-flash': defineModel({
     id: 'glm-5.3-flash',
@@ -151,8 +121,7 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     account: 'flash_api',
     native: null,
     'google-ai-ultra': null,
-    magpie: route('pi', 'zai/glm-5.3-flash', null),
-    planes: ['worker-light', 'gatekeeper-fallback', 'explorer'],
+    magpie: route('pi', GLM_FLASH_MODEL, null),
   }),
   'glm-5.4': defineModel({
     id: 'glm-5.4',
@@ -161,7 +130,6 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     native: null,
     'google-ai-ultra': null,
     magpie: route('pi', 'magpie/zcode/GLM-5.4', null),
-    planes: ['worker-light', 'reviewer', 'gatekeeper-fallback'],
   }),
   'deepseek-v4.1-flash': defineModel({
     id: 'deepseek-v4.1-flash',
@@ -170,7 +138,6 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     native: null,
     'google-ai-ultra': null,
     magpie: route('pi', MAGPIE_DEEPSEEK_FLASH_MODEL, 'high'),
-    planes: ['worker-light', 'gatekeeper-fallback', 'gatekeeper-light'],
   }),
 });
 
@@ -189,7 +156,7 @@ export function catalogEntry(id: LogicalModelId, routeKind: TransportPreset): Se
   return Object.freeze({ runtime: resolved.runtime, model: resolved.model });
 }
 
-export const AGY_NEON_XHIGH_ENTRY: SeatModelEntryV1 = Object.freeze({ runtime: 'agy', model: AGY_NEON_XHIGH_MODEL });
+const AGY_NEON_XHIGH_ENTRY: SeatModelEntryV1 = Object.freeze({ runtime: 'agy', model: AGY_NEON_XHIGH_MODEL });
 
 export const AGY_NEON_VARIANTS: readonly SeatModelEntryV1[] = Object.freeze([
   Object.freeze({ runtime: 'agy', model: 'gemini-4-neon-low' }),
@@ -207,7 +174,6 @@ export const AGY_HELIUM_VARIANTS: readonly SeatModelEntryV1[] = Object.freeze([
 ]);
 
 const OPENAI_CODEX_TARGET_LABELS = Object.freeze({
-  luna: 'GPT-6 Luna',
   astra: 'GPT-6.3 Astra',
 });
 
@@ -231,10 +197,16 @@ function codexTargetOverride(id: keyof typeof OPENAI_CODEX_TARGET_LABELS, effort
 // Every role carries an explicit target so Codex model/effort never drift with
 // the Claude-side family default.
 export const CATALOG_AGENT_TARGET_OVERRIDES: Readonly<Record<string, AgentTargetOverride>> = Object.freeze({
-  explorer: codexTargetOverride('luna', 'high'),
+  explorer: codexTargetOverride('astra', 'medium'),
   'deep-reasoner': codexTargetOverride('astra', 'high'),
   'harness-evaluator': codexTargetOverride('astra', 'medium'),
 });
+
+/** Each runtime and model id that the catalog can launch. */
+export function catalogRoutes(): readonly SeatModelEntryV1[] {
+  return Object.values(MODEL_CATALOG).flatMap(entry => [entry.native, entry['google-ai-ultra'], entry.magpie])
+    .flatMap(entry => entry === null ? [] : [Object.freeze({ runtime: entry.runtime, model: entry.model })]);
+}
 
 /** Check whether a model ID matches a known logical model entry in the catalog. */
 export function catalogModelIds(): ReadonlySet<string> {
@@ -272,23 +244,3 @@ export function catalogSeatAccount(seat: { readonly runtime: SeatRuntime; readon
   }
   return null;
 }
-
-/**
- * Validate whether a logical model or catalog entry is permitted on a seat plane.
- * Free-form user-set model IDs outside the catalog stay allowed when shaped validly (#3250).
- */
-export function isCatalogModelPermittedOnSeat(seatId: SeatId, entry: SeatModelEntryV1): boolean {
-  const matched = Object.values(MODEL_CATALOG).filter(item =>
-    (item.native?.runtime === entry.runtime && item.native.model === entry.model)
-    || (item['google-ai-ultra']?.runtime === entry.runtime && item['google-ai-ultra'].model === entry.model)
-    || (item.magpie?.runtime === entry.runtime && item.magpie.model === entry.model),
-  );
-  if (matched.length === 0) return true;
-  return matched.some(item => {
-    if (item.id === 'astra') return isAstraModelPermittedOnSeat(seatId, entry.runtime);
-    if (isCustomWorkerSeatId(seatId)) return item.planes.some(plane => isBuiltinWorkerSeatId(plane));
-    return item.planes.includes(seatId);
-  });
-}
-
-export { MODEL_FAMILY_LABELS };

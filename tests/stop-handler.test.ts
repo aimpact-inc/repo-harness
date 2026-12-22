@@ -436,16 +436,16 @@ describe.skipIf(process.platform === 'win32')('orchestrator input evidence and r
 
   test('only the orchestrator in its own working pane confirms', () => {
     submit();
-    expect(() => confirmOrchestratorInput({ sequence: 1 }, { ...env, REPO_HARNESS_SEAT: 'worker' })).toThrow('Only the orchestrator seat');
+    expect(() => confirmOrchestratorInput({ sequence: 1 }, { ...env, REPO_HARNESS_SEAT: 'worker-astra-medium' })).toThrow('Only the orchestrator seat');
     setTerminal(terminal(4, 'idle'));
     expect(() => confirm(1)).toThrow('reports no working turn');
-    setTerminal(terminal(4, 'working', { 'repo-harness.seat': 'worker' }));
+    setTerminal(terminal(4, 'working', { 'repo-harness.seat': 'worker-astra-medium' }));
     expect(() => confirm(1)).toThrow('is not the live orchestrator terminal');
     expect(read()).toEqual(facts(1));
   });
 
   test('other seats, a Codex orchestrator and an Antigravity subagent record nothing', () => {
-    for (const seat of ['worker', 'gatekeeper']) expect(submit('s1', 'claude', { REPO_HARNESS_SEAT: seat })).toBeUndefined();
+    for (const seat of ['worker-astra-medium', 'gatekeeper']) expect(submit('s1', 'claude', { REPO_HARNESS_SEAT: seat })).toBeUndefined();
     expect(submit('s1', 'codex')).toBeUndefined();
     expect(submit('child', 'antigravity', {}, { parent_conversation_id: 's1' })).toBeUndefined();
     expect(read()).toEqual({ status: 'unavailable', reason: 'input_record_missing' });
@@ -547,23 +547,23 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
       expect(workerMeterIdentity({ REPO_HARNESS_SEAT: nonWorker, REPO_HARNESS_SEAT_REPOSITORY: repository, [SEAT_STARTED_AT_ENV]: String(startMs) })).toBeNull();
     }
     expect(workerMeterIdentity({
-      REPO_HARNESS_SEAT: 'worker-opus',
+      REPO_HARNESS_SEAT: 'worker-opus-high',
       REPO_HARNESS_SEAT_REPOSITORY: repository,
       [SEAT_STARTED_AT_ENV]: String(startMs),
-    })).toEqual({ seat: 'worker-opus', repository, startedAtMs: startMs });
+    })).toEqual({ seat: 'worker-opus-high', repository, startedAtMs: startMs });
     expect(workerMeterIdentity({
       REPO_HARNESS_SEAT: customWorkerSeat,
       REPO_HARNESS_SEAT_REPOSITORY: '../escape',
       [SEAT_STARTED_AT_ENV]: '0',
     })).toEqual({ seat: customWorkerSeat, repository: null, startedAtMs: null });
     for (const bad of ['', '0', '-5', '0123', '12.5', 'abc', '99999999999999999999']) {
-      expect(workerMeterIdentity({ REPO_HARNESS_SEAT: 'worker', [SEAT_STARTED_AT_ENV]: bad })).toEqual({
-        seat: 'worker', repository: null, startedAtMs: null,
+      expect(workerMeterIdentity({ REPO_HARNESS_SEAT: 'worker-astra-medium', [SEAT_STARTED_AT_ENV]: bad })).toEqual({
+        seat: 'worker-astra-medium', repository: null, startedAtMs: null,
       });
     }
-    expect(workerMeterDirectory('worker', repository)).toBe(`/tmp/repo-harness-seats/${repository}/worker`);
+    expect(workerMeterDirectory('worker-astra-medium', repository)).toBe(`/tmp/repo-harness-seats/${repository}/worker-astra-medium`);
     expect(workerMeterDirectory(customWorkerSeat, null)).toBe(`/tmp/repo-harness-seats/worker/${customWorkerSeat}`);
-    expect(() => workerMeterDirectory('worker', '../escape')).toThrow();
+    expect(() => workerMeterDirectory('worker-astra-medium', '../escape')).toThrow();
     expect(() => workerMeterDirectory('orchestrator' as never, repository)).toThrow();
   });
 
@@ -571,7 +571,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
     const cwd = fixture();
     const transcript = join(cwd, 'worker-small.jsonl');
     writeSparseTranscript(transcript, line, 1 * mib);
-    const workerDir = workerMeterDirectory('worker-opus', repository);
+    const workerDir = workerMeterDirectory('worker-opus-high', repository);
     const stopWorker = (atMs: number, host: 'claude' | 'pi' = 'claude', startedAt: string | undefined = String(startMs), transcriptPath = transcript, sessionId = 'w-sess-1') =>
       runStopHandler({
         collector: collector(cwd),
@@ -579,7 +579,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
         payload: { stop_hook_active: false, session_id: sessionId, ...(transcriptPath ? { transcript_path: transcriptPath } : {}) },
         dependencies: { now: () => new Date(atMs) },
         env: {
-          REPO_HARNESS_SEAT: 'worker-opus',
+          REPO_HARNESS_SEAT: 'worker-opus-high',
           REPO_HARNESS_SEAT_REPOSITORY: repository,
           ...(startedAt === undefined ? {} : { [SEAT_STARTED_AT_ENV]: startedAt }),
         },
@@ -594,7 +594,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
     const first = stopWorker(startMs + WORKER_METER_ELAPSED_MS);
     expect(first).toEqual({
       exitCode: 0,
-      stdout: '[WorkerMeter] seat=worker-opus elapsed_min=60 ceiling_min=120 transcript_mib=1.0 — prioritize verification and opening the PR, or post a clean handoff status if blocked.',
+      stdout: '[WorkerMeter] seat=worker-opus-high elapsed_min=60 ceiling_min=120 transcript_mib=1.0 — prioritize verification and opening the PR, or post a clean handoff status if blocked.',
       stderr: '',
     });
     expect(existsSync(join(workerDir, 'request.json'))).toBe(false);
@@ -608,7 +608,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
     const piFirst = stopWorker(startMs + 65 * 60_000, 'pi', String(startMs), join(cwd, 'missing.jsonl'), 'w-pi-1');
     expect(piFirst).toEqual({
       exitCode: 0,
-      stdout: '[WorkerMeter] seat=worker-opus elapsed_min=65 ceiling_min=120 transcript_mib=unknown — prioritize verification and opening the PR, or post a clean handoff status if blocked.',
+      stdout: '[WorkerMeter] seat=worker-opus-high elapsed_min=65 ceiling_min=120 transcript_mib=unknown — prioritize verification and opening the PR, or post a clean handoff status if blocked.',
       stderr: '',
     });
     expect(stopWorker(startMs + 70 * 60_000, 'pi', String(startMs), join(cwd, 'missing.jsonl'), 'w-pi-1')).toEqual({
@@ -621,7 +621,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
     const cwd = fixture();
     const transcript18 = join(cwd, 'worker-18.jsonl');
     writeSparseTranscript(transcript18, line, 18 * mib);
-    const workerDir = workerMeterDirectory('worker', repository);
+    const workerDir = workerMeterDirectory('worker-astra-medium', repository);
 
     // Missing started_at degrades elapsed_min to unknown and emits once.
     const missingStart = runStopHandler({
@@ -629,11 +629,11 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
       identity: hookIdentity({ host: 'claude', sessionId: 'w-size-1' }),
       payload: { stop_hook_active: false, session_id: 'w-size-1', transcript_path: transcript18 },
       dependencies: { now: () => new Date(startMs) },
-      env: { REPO_HARNESS_SEAT: 'worker', REPO_HARNESS_SEAT_REPOSITORY: repository },
+      env: { REPO_HARNESS_SEAT: 'worker-astra-medium', REPO_HARNESS_SEAT_REPOSITORY: repository },
     });
     expect(missingStart).toEqual({
       exitCode: 0,
-      stdout: '[WorkerMeter] seat=worker elapsed_min=unknown ceiling_min=120 transcript_mib=18.0 — prioritize verification and opening the PR, or post a clean handoff status if blocked.',
+      stdout: '[WorkerMeter] seat=worker-astra-medium elapsed_min=unknown ceiling_min=120 transcript_mib=18.0 — prioritize verification and opening the PR, or post a clean handoff status if blocked.',
       stderr: '',
     });
     expect(existsSync(join(workerDir, 'request.json'))).toBe(false);
@@ -644,7 +644,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
       identity: hookIdentity({ host: 'claude', sessionId: 'w-size-1' }),
       payload: { stop_hook_active: false, session_id: 'w-size-1', transcript_path: transcript18 },
       dependencies: { now: () => new Date(startMs + 10_000) },
-      env: { REPO_HARNESS_SEAT: 'worker', REPO_HARNESS_SEAT_REPOSITORY: repository },
+      env: { REPO_HARNESS_SEAT: 'worker-astra-medium', REPO_HARNESS_SEAT_REPOSITORY: repository },
     })).toEqual({ exitCode: 0, stdout: '', stderr: '' });
 
     // Malformed started_at degrades safely and >= 32 MiB STILL returns exit 0 with no request.json.
@@ -655,11 +655,11 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
       identity: hookIdentity({ host: 'claude', sessionId: 'w-size-2' }),
       payload: { stop_hook_active: false, session_id: 'w-size-2', transcript_path: transcript35 },
       dependencies: { now: () => new Date(startMs) },
-      env: { REPO_HARNESS_SEAT: 'worker', REPO_HARNESS_SEAT_REPOSITORY: repository, [SEAT_STARTED_AT_ENV]: 'not-an-epoch' },
+      env: { REPO_HARNESS_SEAT: 'worker-astra-medium', REPO_HARNESS_SEAT_REPOSITORY: repository, [SEAT_STARTED_AT_ENV]: 'not-an-epoch' },
     });
     expect(malformedStart).toEqual({
       exitCode: 0,
-      stdout: '[WorkerMeter] seat=worker elapsed_min=unknown ceiling_min=120 transcript_mib=35.0 — prioritize verification and opening the PR, or post a clean handoff status if blocked.',
+      stdout: '[WorkerMeter] seat=worker-astra-medium elapsed_min=unknown ceiling_min=120 transcript_mib=35.0 — prioritize verification and opening the PR, or post a clean handoff status if blocked.',
       stderr: '',
     });
     expect(existsSync(join(workerDir, 'request.json'))).toBe(false);
@@ -685,7 +685,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
       identity: hookIdentity({ host: 'codex', sessionId: 'w-codex' }),
       payload: { stop_hook_active: false, session_id: 'w-codex', transcript_path: transcript35 },
       dependencies: { now: () => new Date(startMs + 90 * 60_000) },
-      env: { REPO_HARNESS_SEAT: 'worker', REPO_HARNESS_SEAT_REPOSITORY: repository, [SEAT_STARTED_AT_ENV]: String(startMs) },
+      env: { REPO_HARNESS_SEAT: 'worker-astra-medium', REPO_HARNESS_SEAT_REPOSITORY: repository, [SEAT_STARTED_AT_ENV]: String(startMs) },
     })).toEqual({ exitCode: 0, stdout: '', stderr: '' });
   });
 
@@ -695,7 +695,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
     mkdirSync(target, { recursive: true });
     const repoRoot = join('/tmp/repo-harness-seats', repository);
     mkdirSync(repoRoot, { recursive: true });
-    symlinkSync(target, join(repoRoot, 'worker'));
+    symlinkSync(target, join(repoRoot, 'worker-astra-medium'));
 
     const transcript = join(cwd, 'worker-symlink.jsonl');
     writeSparseTranscript(transcript, line, 18 * mib);
@@ -704,7 +704,7 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
       identity: hookIdentity({ host: 'claude', sessionId: 'w-sym' }),
       payload: { stop_hook_active: false, session_id: 'w-sym', transcript_path: transcript },
       dependencies: { now: () => new Date(startMs + 65 * 60_000) },
-      env: { REPO_HARNESS_SEAT: 'worker', REPO_HARNESS_SEAT_REPOSITORY: repository, [SEAT_STARTED_AT_ENV]: String(startMs) },
+      env: { REPO_HARNESS_SEAT: 'worker-astra-medium', REPO_HARNESS_SEAT_REPOSITORY: repository, [SEAT_STARTED_AT_ENV]: String(startMs) },
     });
     expect(result).toEqual({ exitCode: 0, stdout: '', stderr: '' });
   });
@@ -773,7 +773,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     const init = spawnSync('/usr/bin/env', ['-i', ...env, git, 'init', '-q', cwd], { cwd: root, env: {}, encoding: 'utf8' });
     expect(init.status, init.stderr).toBe(0);
     mkdirSync(join(cwd, '.ai/harness'), { recursive: true });
-    writeFileSync(join(cwd, '.ai/harness/workflow-contract.json'), '{}\n');
+    writeFileSync(join(cwd, '.ai/harness/policy.json'), '{}\n');
     const transcriptPath = join(logs, 'transcript_full.jsonl');
     const marker = 'FAKE-SECRET-3251';
     const planner = (input_tokens: number) => JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens, cache_read_tokens: 370_000, content: marker });
@@ -857,7 +857,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     const init = spawnSync('/usr/bin/env', ['-i', ...env, gitBin, 'init', '-q', cwd], { cwd: root, env: {}, encoding: 'utf8' });
     expect(init.status, init.stderr).toBe(0);
     mkdirSync(join(cwd, '.ai/harness'), { recursive: true });
-    writeFileSync(join(cwd, '.ai/harness/workflow-contract.json'), '{}\n');
+    writeFileSync(join(cwd, '.ai/harness/policy.json'), '{}\n');
     const transcriptPath = join(logs, 'transcript_full.jsonl');
     const mib = 1024 * 1024;
     writeSparseTranscript(transcriptPath, `${JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 1000 })}\n`, 3 * mib);
@@ -920,13 +920,13 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     const logs = join(home, '.gemini/antigravity-cli/brain', conversationId, '.system_generated/logs');
     for (const dir of [bin, bunInstall, cwd, logs]) mkdirSync(dir, { recursive: true });
     const repository = String(9_260_000_000 + process.pid);
-    const workerDir = workerMeterDirectory('worker-neon', repository);
+    const workerDir = workerMeterDirectory('worker-neon-high', repository);
     fixtures.push(dirname(workerDir));
     const startedAtMs = Date.now() - 65 * 60_000;
     const baseEnv = [`HOME=${home}`, `PATH=${bin}`, `BUN_INSTALL=${bunInstall}`, `TMPDIR=${root}`];
     const env = [
       ...baseEnv,
-      'REPO_HARNESS_SEAT=worker-neon',
+      'REPO_HARNESS_SEAT=worker-neon-high',
       `REPO_HARNESS_SEAT_REPOSITORY=${repository}`,
       `${SEAT_STARTED_AT_ENV}=${startedAtMs}`,
     ];
@@ -935,7 +935,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     const init = spawnSync('/usr/bin/env', ['-i', ...env, gitBin, 'init', '-q', cwd], { cwd: root, env: {}, encoding: 'utf8' });
     expect(init.status, init.stderr).toBe(0);
     mkdirSync(join(cwd, '.ai/harness'), { recursive: true });
-    writeFileSync(join(cwd, '.ai/harness/workflow-contract.json'), '{}\n');
+    writeFileSync(join(cwd, '.ai/harness/policy.json'), '{}\n');
     const transcriptPath = join(logs, 'transcript_full.jsonl');
     const mib = 1024 * 1024;
     writeSparseTranscript(transcriptPath, `${JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 1000 })}\n`, 18 * mib);
@@ -974,7 +974,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     }));
     expect(injected.injectSteps).toHaveLength(1);
     expect(injected.injectSteps[0].systemMessage.systemMessage).toMatch(
-      /^\[WorkerMeter\] seat=worker-neon elapsed_min=6[56] ceiling_min=120 transcript_mib=18\.0 — prioritize verification and opening the PR, or post a clean handoff status if blocked\.$/u,
+      /^\[WorkerMeter\] seat=worker-neon-high elapsed_min=6[56] ceiling_min=120 transcript_mib=18\.0 — prioritize verification and opening the PR, or post a clean handoff status if blocked\.$/u,
     );
 
     // Subsequent PreInvocation and Stop in the same segment stay silent and never write request.json.
@@ -1024,7 +1024,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     const init = spawnSync('/usr/bin/env', ['-i', ...seatEnv, gitBin, 'init', '-q', cwd], { cwd: root, env: {}, encoding: 'utf8' });
     expect(init.status, init.stderr).toBe(0);
     mkdirSync(join(cwd, '.ai/harness'), { recursive: true });
-    writeFileSync(join(cwd, '.ai/harness/workflow-contract.json'), '{}\n');
+    writeFileSync(join(cwd, '.ai/harness/policy.json'), '{}\n');
     appendGenesisRecord(cwd, LEDGER_EPOCH_START_SHA, { worktreeId: 'agy-stop-guard' });
     const checkpointMarker = resolveCheckpointMarkerPath(cwd);
     expect(existsSync(checkpointMarker)).toBe(false);
@@ -1220,7 +1220,7 @@ describe('Antigravity Stop decoding and host scoping (#3703)', () => {
     const cwd = fixture();
     appendGenesisRecord(cwd, LEDGER_EPOCH_START_SHA, { worktreeId: 'agy-standalone' });
     const marker = resolveCheckpointMarkerPath(cwd);
-    const workerEnv = { REPO_HARNESS_SEAT: 'worker', REPO_HARNESS_SEAT_REPOSITORY: String(9_220_000_000 + process.pid) };
+    const workerEnv = { REPO_HARNESS_SEAT: 'worker-astra-medium', REPO_HARNESS_SEAT_REPOSITORY: String(9_220_000_000 + process.pid) };
 
     for (const payload of [
       { stop_hook_active: false, fully_idle: false, session_id: 'worker-conv' },

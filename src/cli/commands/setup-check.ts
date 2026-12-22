@@ -27,7 +27,6 @@ import { readUpgradeDecisions, type UpgradeDecision } from '../../effects/upgrad
 import { installOwnershipReader, planUpgrade } from './upgrade';
 import { stripRepoHarnessManagedHooks } from '../../core/adoption/managed-hook-config';
 import { planAdoption } from '../../effects/adoption/plan';
-import { ReviewBaseUnresolvedError } from '../../effects/adoption/standard-plan';
 import type { AdoptionPlan } from '../../core/adoption/operations';
 import { isRepoHarnessSourceCheckout } from '../../effects/source-checkout';
 import { resolveToolingBashBin, type ProtectedHelperFileAccess } from '../../effects/runtime/protected-helper-platform';
@@ -381,22 +380,7 @@ function adoptionRefreshCheck(
     };
   }
 
-  let plan: AdoptionPlan;
-  try {
-    plan = planAdoption({ repoRoot: report.repo.repoRoot, mode: 'standard', apply: false });
-  } catch (error) {
-    if (!(error instanceof ReviewBaseUnresolvedError)) throw error;
-    addAction(actions, {
-      id: 'repo.init-refresh',
-      status: 'needs_agent',
-      reason: error.message,
-      requires_agent: true,
-      risk: 'init refuses until the repository names a default branch; repair the git refs first.',
-      targets: [report.repo.repoRoot],
-      verification: verificationCommand(target, checkUpdates),
-    }, [id]);
-    return { id, title, status: 'needs_agent', source: 'status', detail: error.message };
-  }
+  const plan = planAdoption({ repoRoot: report.repo.repoRoot, mode: 'standard', apply: false });
   if (plan.summary.plannedTotal === 0) {
     return {
       id,
@@ -463,7 +447,14 @@ function doctorChecks(
     const source: InitHookCheckSource = entry.id === 'security-config' ? 'security' : 'doctor';
     let checkStatus: InitHookCheckStatus = entry.status;
 
-    if (entry.id === 'cli-update' && entry.status === 'warn') {
+    if (entry.id === 'seat-tiers' && entry.status === 'warn') {
+      checkStatus = 'needs_agent';
+      addAction(actions, {
+        id: 'seats.tiers', status: 'needs_agent', reason: entry.detail, requires_agent: true,
+        risk: 'The lists decide which subscription does each task. Follow repo-harness-setup references/seat-tiers.md, and write the lists only after the owner confirms them.',
+        command: 'rh seats pool --json', verification: verificationCommand(target, checkUpdates),
+      }, ['doctor.seat-tiers']);
+    } else if (entry.id === 'cli-update' && entry.status === 'warn') {
       const command = parseActionCommand(entry.detail);
       if (command) {
         checkStatus = 'needs_agent';

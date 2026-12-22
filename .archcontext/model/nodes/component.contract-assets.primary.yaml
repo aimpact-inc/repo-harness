@@ -5,19 +5,16 @@ name: Workflow Contract And Policy
 status: active
 parent: capability.workflow-engine.contract-assets
 layer: scripts
-summary: "Holds the package workflow contract, the opt-in marker, the harness policy and the context map, and loads the contract fail closed."
+summary: "Holds the package workflow contract and the capability context files, and loads the contract fail closed."
 responsibilities:
-  - "Keep assets/workflow-contract.v1.json as the only inventory of directories, helpers, legacy paths and upgrade actions."
-  - Keep .ai/harness/workflow-contract.json as an opt-in marker only.
+  - "Keep assets/workflow-contract.v1.json as the only inventory of helpers, legacy paths and upgrade actions."
+  - Keep .ai/harness/policy.json as the one tracked harness file and the opt-in marker.
   - Load the contract from the package or an explicit source checkout and reject unsafe helper entries.
-  - Check the context map and select agent context blocks.
+  - Check the agent context files and select agent context blocks.
   - "Rebuild assets/released-managed-values.v1.json from the release tags and fail on drift."
 source:
   include:
-    - .ai/context/**
     - scripts/workflow-contract.ts
     - scripts/check-context-*
     - scripts/select-agent-context-blocks.sh
     - scripts/check-released-managed-values.ts
-  exclude:
-    - scripts/check-context-map.ts

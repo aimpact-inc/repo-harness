@@ -152,7 +152,7 @@ test('native admission rejects browser headers, forged scope, malformed actions 
   expect((await post('focus', { ...fields, request_id: 'bad' })).status).toBe(400);
   for (const body of ['  ', 'a\0b', '🐝'.repeat(1025)]) expect((await post('feedback', { ...fields, body })).status).toBe(400);
   expect((await post('feedback', { ...fields, body: 'message' })).status).toBe(403);
-  env[SEAT_ENV] = 'worker';
+  env[SEAT_ENV] = 'worker-opus-high';
   expect((await post('read', openRead)).status).toBe(403);
   expect(state.keyReads).toBe(0);
   expect(state.calls).toEqual([]);
@@ -265,7 +265,7 @@ test('four parallel sessions share a live proof and get a separate post-read pro
     const [program, app] = running[host!];
     const pane = await ports.terminal(address);
     return { ...pane, status: { state: 'working', app }, foreground: { ...pane.foreground!, argv: [program] }, labels: {
-      [RH_LABEL.repository]: seat.repository_id, [RH_LABEL.seat]: seat.role, [RH_LABEL.issue]: seat.thread_id.split(':')[1] ?? '',
+      [RH_LABEL.repository]: seat.repository_id, [RH_LABEL.seat]: seat.role === 'worker' ? 'worker-opus-high' : seat.role, [RH_LABEL.issue]: seat.thread_id.split(':')[1] ?? '',
     } };
   });
   const readTargets = createConversationReader(store, { ...env, PATH: env.HOME });
@@ -608,7 +608,7 @@ test('focus refuses a relabeled terminal and a binding from a closed view', asyn
   expect((await post('focus', { ...selected, binding: old, request_id: randomUUID() })).status).toBe(403);
   const original = ports.terminal;
   const terminal: ConversationPorts['terminal'] = async (...args) => ({
-    ...await original(...args), labels: { [RH_LABEL.seat]: 'worker', [RH_LABEL.repository]: '92341' },
+    ...await original(...args), labels: { [RH_LABEL.seat]: 'worker-opus-high', [RH_LABEL.repository]: '92341' },
   });
   Object.assign(ports, { terminal });
   expect((await post('focus', { ...selected, binding, request_id: randomUUID() })).status).toBe(403);

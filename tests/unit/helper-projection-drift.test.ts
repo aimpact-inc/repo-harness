@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { listHelperFiles, resolveHelper } from '../../src/effects/runtime/helper-runner';
-import { renderWorkflowContractMarker } from '../../src/core/adoption/workflow-contract-asset';
 import { collectProjectionFiles, readProjectionFile, writeProjectionFileAtomic } from '../../src/effects/source-projection';
 const ROOT = join(import.meta.dir, '..', '..');
 describe('single executable helper authority', () => {
@@ -19,11 +18,9 @@ describe('single executable helper authority', () => {
       expect(lstatSync(actual!.path).isSymbolicLink()).toBe(false);
     }
   });
-  test('the package defines the runtime location and the repo holds the opt-in marker', () => {
+  test('the package defines the runtime location', () => {
     const packed = JSON.parse(readFileSync(join(ROOT, 'assets/workflow-contract.v1.json'), 'utf8'));
-    const local = readFileSync(join(ROOT, '.ai/harness/workflow-contract.json'), 'utf8');
     expect(packed.helpers.runtimeDirectory).toBe('package:scripts');
-    expect(local).toBe(renderWorkflowContractMarker());
   });
   test('check rejects byte and mode drift; write repairs only the disposable projection', () => {
     const root = mkdtempSync(join(tmpdir(), 'helper-projection-'));

@@ -90,8 +90,7 @@ function repo(optIn = true): string {
   execFileSync('git', ['config', 'user.name', 'Fixture'], { cwd: root });
   execFileSync('git', ['config', 'user.email', 'fixture@example.com'], { cwd: root });
   mkdirSync(join(root, '.ai/harness'), { recursive: true });
-  writeFileSync(join(root, '.ai/harness/policy.json'), '{}\n');
-  if (optIn) writeFileSync(join(root, '.ai/harness/workflow-contract.json'), '{}\n');
+  if (optIn) writeFileSync(join(root, '.ai/harness/policy.json'), '{}\n');
   writeFileSync(join(root, 'README.md'), '# fixture\n');
   execFileSync('git', ['add', '.'], { cwd: root });
   execFileSync('git', ['commit', '-q', '-m', 'fixture'], { cwd: root });
@@ -206,6 +205,15 @@ describe('typed hook runtime', () => {
       const result = runHook({ event: 'Stop', routeId: 'default', cwd: root, env: env(root) });
       expect(result.reason).toBe('non-opt-in');
       expect(result.handler).toBeUndefined();
+      // A repository that kept only the former marker is refused, so its guards never turn off without notice.
+      mkdirSync(join(root, '.ai/harness'), { recursive: true });
+      writeFileSync(join(root, '.ai/harness/workflow-contract.json'), '{}\n');
+      const refused = runHook({ event: 'PreToolUse', routeId: 'edit', cwd: root, input: JSON.stringify({ tool_input: { file_path: 'README.md' } }), env: env(root) });
+      expect(refused).toMatchObject({ exitCode: 2, reason: 'former-marker' });
+      // Exit 2 on a session or turn event would trap the user, so these events only report.
+      for (const [event, routeId] of [['SessionStart', 'default'], ['UserPromptSubmit', 'inbox'], ['Stop', 'default']] as const) {
+        expect(runHook({ event, routeId, cwd: root, input: '{}', env: env(root) })).toMatchObject({ exitCode: 1, reason: 'former-marker' });
+      }
     } finally { clean(root); }
   }, 30_000);
 
@@ -214,8 +222,7 @@ describe('typed hook runtime', () => {
     try {
       // The model authority is archcontext without nodes, which an ordinary
       // resolution reports as capability_registry:invalid.
-      writeFileSync(join(root, '.ai/harness/policy.json'), `${JSON.stringify({ context: { capability_source: 'archcontext' } })}\n`);
-      writeFileSync(join(root, '.ai/harness/workflow-contract.json'), `${JSON.stringify({ kind: 'repo-harness.workflow-contract-marker', protocol: 1, minimum_harness_version: '999.0.0' })}\n`);
+      writeFileSync(join(root, '.ai/harness/policy.json'), `${JSON.stringify({ context: { capability_source: 'archcontext' }, minimum_harness_version: '999.0.0' })}\n`);
       const result = runHook({ event: 'Stop', routeId: 'default', cwd: root, env: env(root) });
       expect(result).toMatchObject({ exitCode: 1, reason: 'harness-upgrade-required' });
       expect(result.handler).toBeUndefined();
@@ -231,7 +238,7 @@ describe('typed hook runtime', () => {
   test.skipIf(process.platform === 'win32')('a newer declared minimum leaves every edit guard in force and reports on SessionStart', () => {
     const root = repo();
     try {
-      writeFileSync(join(root, '.ai/harness/workflow-contract.json'), `${JSON.stringify({ minimum_harness_version: '999.0.0' })}\n`);
+      writeFileSync(join(root, '.ai/harness/policy.json'), `${JSON.stringify({ minimum_harness_version: '999.0.0' })}\n`);
       const edit = (filePath: string) => spawnSync(process.execPath, [HOOK_ENTRY, 'PreToolUse', '--route', 'edit'], {
         cwd: root, env: env(root), encoding: 'utf8',
         input: `${JSON.stringify({ tool_name: 'Write', tool_input: { file_path: filePath, content: 'x' } })}\n`,
@@ -253,26 +260,26 @@ describe('typed hook runtime', () => {
     const root = repo();
     try {
       const running = JSON.parse(readFileSync(join(import.meta.dir, '..', '..', 'package.json'), 'utf8')).version as string;
-      writeFileSync(join(root, '.ai/harness/workflow-contract.json'), `${JSON.stringify({ kind: 'repo-harness.workflow-contract-marker', protocol: 1, minimum_harness_version: running })}\n`);
+      writeFileSync(join(root, '.ai/harness/policy.json'), `${JSON.stringify({ minimum_harness_version: running })}\n`);
       const result = runHook({ event: 'Stop', routeId: 'default', cwd: root, input: JSON.stringify({ stop_hook_active: false }), env: env(root) });
       expect(result.handler).toBe('stop');
     } finally { clean(root); }
   }, 30_000);
 
-  test('an invalid marker or minimum version fails closed with its cause', () => {
+  test('an invalid policy or minimum version fails closed with its cause', () => {
     const root = repo();
     try {
-      for (const [marker, cause] of [
-        ['{ broken\n', 'workflow-contract.json is not valid JSON'],
+      for (const [policy, cause] of [
+        ['{ broken\n', 'policy.json is not valid JSON'],
         [`${JSON.stringify({ minimum_harness_version: 'latest' })}\n`, 'minimum_harness_version must be a release version'],
       ] as const) {
-        writeFileSync(join(root, '.ai/harness/workflow-contract.json'), marker);
+        writeFileSync(join(root, '.ai/harness/policy.json'), policy);
         expect(runHook({ event: 'Stop', routeId: 'default', cwd: root, env: env(root) })).toMatchObject({ exitCode: 1, reason: 'workflow-marker-invalid' });
         const gate = inspectWorkflowMarker(root, () => '1.0.0');
         expect(gate?.code).toBe('workflow-marker-invalid');
         expect(gate?.message).toContain(cause);
       }
-      writeFileSync(join(root, '.ai/harness/workflow-contract.json'), `${JSON.stringify({ minimum_harness_version: '1.2.3' })}\n`);
+      writeFileSync(join(root, '.ai/harness/policy.json'), `${JSON.stringify({ minimum_harness_version: '1.2.3' })}\n`);
       expect(inspectWorkflowMarker(root, () => '1.2.2')?.code).toBe('harness-upgrade-required');
       expect(inspectWorkflowMarker(root, () => '1.2.3-beta.1')?.code).toBe('harness-upgrade-required');
       expect(inspectWorkflowMarker(root, () => '1.2.3')).toBeNull();
@@ -402,6 +409,11 @@ describe('typed hook runtime', () => {
       expect(started.status, started.stderr).toBe(2);
       expect(started.status).not.toBe(127);
       expect(started.stderr).not.toContain('not found');
+      mkdirSync(join(inactive, '.ai/harness'), { recursive: true });
+      writeFileSync(join(inactive, '.ai/harness/workflow-contract.json'), '{}\n');
+      const refused = spawnSync(shell, ['-c', command], { cwd: inactive, env: hostEnv, encoding: 'utf8' });
+      expect(refused.status).toBe(2);
+      expect(refused.stderr).toContain('rh init --repo');
     } finally { clean(active); clean(inactive); clean(bin); }
   });
 
