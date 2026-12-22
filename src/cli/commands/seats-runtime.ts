@@ -253,14 +253,13 @@ export function configuredSeats(
         ...(providedAgyProbe === undefined ? {} : { agy_probe: providedAgyProbe }),
       };
     }
-    const { overrides: activeOverrides } = decodeEffectiveSeats(config);
     const snapshot = providedProbes === undefined
       ? collectSeatPoolSnapshot(env, enabled_runtimes.includes(seatHostId('agy')))
       : {
         probes: providedProbes,
         ...(providedAgyProbe === undefined ? {} : { agy_probe: providedAgyProbe }),
       };
-    const defaults = resolveDefaultSeats(snapshot.probes, { enabledRuntimes: enabled_runtimes, overrides: activeOverrides });
+    const defaults = resolveDefaultSeats(snapshot.probes, { enabledRuntimes: enabled_runtimes });
     const resolved = decodeEffectiveSeatsWithBase(config, defaults.seats, DEFAULT_SEATS_CONFIG);
     return {
       revision, config, seats: resolved.seats, base_seats: resolved.base_seats, overrides: resolved.overrides,

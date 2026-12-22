@@ -72,23 +72,14 @@ Follow `coordinator-gh.md` §7. Local Herdr-seat dispatch:
 
 ### 7.1 Quota check
 
-Run `rh quota` before a dispatch wave. Manage custom seats with `rh seats add|set|remove` (`--dry-run` to preview). Never launch a seat outside `rh seats argv` or a Herdr.app tab.
+Run `rh quota` before a dispatch wave. `rh seats tiers` prints the worker lists; the owner decides them (`repo-harness-setup` `references/seat-tiers.md`). Never launch a seat outside `rh seats argv` or a Herdr.app tab.
 
-- **`rh board dispatch --parent <n>`** routes each ready unit by its `route:<class>` label (`--dry-run` previews).
+- **`rh board dispatch --parent <n>`** routes each ready unit by its `route:<list>` label (`--dry-run` previews). You pick the tier when you label the issue; the selection picks the seat.
+- **`rh board dispatch --issues <n> --seat <id> --reason <text>`** starts a different worker seat for one unit, also from outside the list, when the selected model does not fit the task. The same gates apply, and the claim records the reason.
 - **`rh board review --parent <n>`** launches `gatekeeper` (`Astra`) and/or `reviewer` (`Opus`) **only** for ready PRs with green `Required / CI` that require review (`acceptor.md` §1, §2.2): Medium/High off I1/I2/I3 take 1 cross-family seat (`gatekeeper` when `gatekeeperFamily !== writer_family`, `reviewer` when `writer_family === 'openai'`); Dual High (`I1`/`I2`/`I3`, `touches:credentials`, incomplete evidence) launches `gatekeeper` and `reviewer` in parallel; Low PRs skip review unless `low_tier_skip` is explicitly `false`. Stacked consumer draft PRs stay skipped as `draft` until their producer merges. In round 2 or confined round 3, only the failing seat restarts (unless delta is unobserved or touches I1/I2/I3). `--pr <n>` targets one PR; `--dry-run` previews.
 - **Quota modes:** Claude saving (`< 20%` weekly remaining) reserves Claude for `orchestrator` (`--owner-exception <url>` lifts one reservation); an `exhausted` account excludes its seats unless `routing.codex_credit_mode` (`off|review|all`, owner-set) covers ChatGPT seats; `tight` excludes none. `routing.unavailable_pi_providers` skips unavailable Pi prefixes (`seat_provider_unavailable`).
 
-Default worker chains (`seats.routing`):
-
-| Route class | Default chain |
-|---|---|
-| `important_deep` | `worker-opus` → `worker-deep` → `worker-neon-deep` |
-| `simple_deep` | `worker-normal` → `worker-neon-deep` → `worker-opus` → `worker-deep` |
-| `important_fast` | `worker-normal` → `worker` → `worker-neon` |
-| `simple_fast` | `worker-sonnet` → `worker-light` → `worker` |
-| `frontend` | `worker-normal` → `worker-neon` → `worker-opus` |
-
-A seat whose account has share left today goes first; then list order decides. The share is the weekly quota left divided by the days left to the reset (`rh quota` shows it). Record the route line in `Dispatch reading:`.
+`seats.routing` holds one list for each label: `deep`, `normal`, `fast` and `frontend`. Each entry has a seat and a priority. A seat whose account has share left today goes first; then the priority decides (1 is first). The share is the weekly quota left divided by the days left to the reset (`rh quota` shows it). When a provider refuses a launch, the next entry of the list starts. An empty list refuses with its name, and without any list dispatch refuses with `seat_tiers_not_configured`. Record the route line in `Dispatch reading:`.
 
 ## 8. Follow up
 

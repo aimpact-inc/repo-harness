@@ -52,12 +52,11 @@ export const SEATS_CONFIGURATION_FAILURES: Readonly<Record<SeatsConfigurationErr
   pi_ultra_sandbox_required: { status: 422, next_action: 'Choose a different route, or launch on macOS or Linux.' },
   pi_ultra_fleet_unsupported: { status: 422, next_action: 'Use the built-in Z.ai explorer model with ZAI_API_KEY in the launch environment, clear the fleet, or choose a different route.' },
   seat_not_configured: { status: 422, next_action: 'Configure the seat in Settings before authorizing a route override.' },
-  seat_id_invalid: { status: 422, next_action: 'Use a built-in seat id or a custom id matching ^worker-[a-z0-9][a-z0-9-]{0,30}$.' },
-  seat_already_exists: { status: 409, next_action: 'Choose a new custom seat id, or update the existing seat.' },
-  seat_not_found: { status: 404, next_action: 'Reload the seats configuration and verify the custom seat exists.' },
-  seat_builtin_protected: { status: 422, next_action: 'Only custom worker seats under seats.custom can be removed.' },
-  seat_in_use: { status: 409, next_action: 'Remove the seat from seats.routing and close its live terminals before removing it.' },
-  seat_terminal_check_failed: { status: 503, next_action: 'Check herdr-core (hc ls) and retry removing the custom seat.' },
+  seat_not_found: { status: 404, next_action: 'Reload the seats configuration and verify that the worker seat exists.' },
+  seat_route_fixed: { status: 422, next_action: 'Write the worker lists again with rh seats tiers --file <json>.' },
+  seat_tiers_invalid: { status: 422, next_action: 'Correct the named entry of the tiers file, then run the command again.' },
+  seat_in_use: { status: 409, next_action: 'Close the live terminals of the seat before removing it.' },
+  seat_terminal_check_failed: { status: 503, next_action: 'Check herdr-core (hc ls) and retry removing the worker seat.' },
   seat_override_not_found: { status: 404, next_action: 'Reload the seat overrides and verify the seat has an active override.' },
   seat_override_active: { status: 422, next_action: 'Revoke the active owner override on the seat before turning it off.' },
   seat_runtime_not_enabled: { status: 422, next_action: 'Change the named seat to an enabled runtime, or enable its runtime under Hosts and save.' },
@@ -72,16 +71,16 @@ export const SEATS_CONFIGURATION_FAILURES: Readonly<Record<SeatsConfigurationErr
 
 /** GET: the stored base catalog section, or the defaults, with its revision, the defaults and the ranges the form may offer. */
 export async function readSeatsSettings(env?: NodeJS.ProcessEnv): Promise<SeatsSettingsV1> {
-  const { revision, base_seats, enabled_runtimes, has_stored_seats, overrides } = readSeatsConfigurationForEditing(env);
+  const { revision, base_seats, enabled_runtimes, has_stored_seats } = readSeatsConfigurationForEditing(env);
   const agyModels = await agyCatalogModels(enabled_runtimes, env);
   const pool = readSeatPoolCache(env);
   const defaults = pool === null
     ? DEFAULT_SEATS_CONFIG
-    : resolveDefaultSeatsFromPool(pool.report, { enabledRuntimes: enabled_runtimes, overrides,
+    : resolveDefaultSeatsFromPool(pool.report, { enabledRuntimes: enabled_runtimes,
       platform: process.platform, zaiEnvAuth: hasInheritedZaiKey(env) }).seats;
   const displayedSeats = has_stored_seats ? base_seats : defaults;
   const settings = decodeSeatsSettings({ protocol: 1, kind: 'operator_seats_settings', config: { revision, ...displayedSeats },
-    defaults, ranges: seatsRanges(enabled_runtimes, agyModels, displayedSeats) });
+    defaults, ranges: seatsRanges(enabled_runtimes, agyModels) });
   return pool === null ? settings : { ...settings, model_pool: pool };
 }
 

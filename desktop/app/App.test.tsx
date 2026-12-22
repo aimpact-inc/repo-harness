@@ -13,8 +13,9 @@ import { BOARD_PROTOCOL, type BoardV1 } from "@rh/core/board/board-contract";
 import type { BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
 import {
   DEFAULT_SEATS_CONFIG,
-  SEAT_IDS,
-  isOptionalSeat,
+  ROLE_SEAT_IDS,
+  newWorkerSeat,
+  type SeatsConfigV1,
   type SeatsSettingsV1,
 } from "@rh/core/board/seats-settings";
 import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
@@ -35,9 +36,9 @@ import {
   sameSeats,
   seatChanges,
   setOptionalSeat,
-  setSeatEffort,
+  setPriority,
   setSeatRuntime,
-  workerDeepStarter,
+  setSeatTool,
 } from "./features/board/seats-api";
 import {
   directoryTree,
@@ -475,90 +476,41 @@ describe("Batch 3B pure helpers", () => {
       agy_models: null,
       roles: [{ name: "explorer", writable: false }],
       seats: Object.fromEntries(
-        SEAT_IDS.map((id) => [
+        ROLE_SEAT_IDS.map((id) => [
           id,
           { models: [], fleet: ["explorer"], tools: ["read", "shell"] },
         ]),
       ) as unknown as SeatsSettingsV1["ranges"]["seats"],
-      routing: {
-        classes: ["important_deep", "important_fast", "simple_deep", "simple_fast", "frontend"],
-        worker_seats: [
-          "worker",
-          "worker-deep",
-          "worker-opus",
-          "worker-neon",
-          "worker-neon-deep",
-          "worker-light",
-        ],
-        frontend_seats: ["worker-opus", "worker-neon"],
-      },
+      worker: { models: [], fleet: ["explorer"], tools: ["read", "shell"] },
     };
-    const next = setSeatRuntime(DEFAULT_SEATS_CONFIG, "worker", "codex", ranges);
-    expect(next.worker.runtime).toBe("codex");
-    expect(next.worker.tools).toContain("shell");
-    expect(isOptionalSeat("worker-deep")).toBe(true);
-    expect(workerDeepStarter(ranges)).toMatchObject({ runtime: "codex", model: "gpt-6.3-astra", effort: "xhigh" });
-    const starter = workerDeepStarter({
-      ...ranges,
-      runtimes: [{ id: "claude", enabled: true, effort: true, fleet: true }],
-      seats: {
-        ...ranges.seats,
-        "worker-deep": {
-          models: [
-            { runtime: "claude", model: "opus" },
-            { runtime: "codex", model: "gpt-6.3-astra", effort: "medium" },
-          ],
-          fleet: ["explorer"],
-          tools: ["read", "edit", "shell"],
-        },
+    const next = setSeatRuntime(DEFAULT_SEATS_CONFIG, "orchestrator", "codex", ranges);
+    expect(next.orchestrator.runtime).toBe("codex");
+    expect(next.orchestrator.tools).toContain("shell");
+  });
+
+  test("a worker seat changes its tools, its priority in each tier and its place in the section", () => {
+    const base: SeatsConfigV1 = {
+      ...DEFAULT_SEATS_CONFIG,
+      workers: {
+        "worker-opus-high": newWorkerSeat({ runtime: "claude", model: "opus", effort: "high" }),
+        "worker-astra-medium": newWorkerSeat({ runtime: "codex", model: "gpt-6.3-astra", effort: "medium" }),
       },
-    });
-    expect(starter).toMatchObject({ runtime: "claude", model: "opus", fleet: ["explorer"] });
-    expect(starter?.tools).toContain("edit");
-    const piStarter = workerDeepStarter({
-      ...ranges,
-      runtimes: [{ id: "pi", enabled: true, effort: true, fleet: true }],
-      seats: {
-        ...ranges.seats,
-        "worker-deep": {
-          models: [
-            { runtime: "claude", model: "opus" },
-            { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", effort: "xhigh" },
-          ],
-          fleet: ["explorer"],
-          tools: ["read", "edit", "shell"],
-        },
-      },
-    });
-    expect(piStarter).toMatchObject({
-      runtime: "pi",
-      model: "google-ai-ultra/gemini-4-neon",
-      effort: "xhigh",
-      fleet: ["explorer"],
-    });
-    const cleared = setOptionalSeat(
-      {
-        ...DEFAULT_SEATS_CONFIG,
-        "worker-deep": starter,
-        routing: { ...DEFAULT_SEATS_CONFIG.routing, important_deep: ["worker-opus", "worker-deep"] },
-      },
-      "worker-deep",
-      null,
-    );
-    expect(cleared["worker-deep"]).toBeNull();
-    expect(cleared.routing.important_deep).toEqual(["worker-opus"]);
-    expect(translate("en", "seats.worker.duty")).toContain("Fast Tier A");
-    expect(translate("en", "seats.worker-deep.duty")).toContain("Optional Tier-S");
-    // A custom seat edits, turns off and counts as a change like a built-in one.
-    const moved = setSeatEffort(DEFAULT_SEATS_CONFIG, "worker-normal", "high");
-    expect(moved.custom?.["worker-normal"]).toMatchObject({ model: "opus", effort: "high" });
-    expect(seatChanges(DEFAULT_SEATS_CONFIG, moved)).toBe(1);
-    const withoutNormal = setOptionalSeat(DEFAULT_SEATS_CONFIG, "worker-normal", null);
-    expect(Object.keys(withoutNormal.custom ?? {})).toEqual(["worker-sonnet"]);
-    expect(withoutNormal.routing.important_fast).toEqual(["worker", "worker-neon"]);
-    expect(sameSeats(DEFAULT_SEATS_CONFIG, withoutNormal)).toBe(false);
-    expect(translate("en", "seats.worker-light.duty")).toContain("Fast Tier B");
-    expect(translate("zh", "seats.worker-deep.count")).toContain("可不配");
+      routing: { ...DEFAULT_SEATS_CONFIG.routing, deep: [{ seat: "worker-opus-high", priority: 1 }] },
+    };
+    const closed = setSeatTool(base, "worker-opus-high", "net", false);
+    expect(closed.workers["worker-opus-high"]!.tools).not.toContain("net");
+    expect(seatChanges(base, closed)).toBe(1);
+
+    const added = setPriority(base, "deep", "worker-astra-medium", 2);
+    expect(added.routing.deep).toEqual([{ seat: "worker-opus-high", priority: 1 }, { seat: "worker-astra-medium", priority: 2 }]);
+    const lowered = setPriority(added, "deep", "worker-opus-high", 3);
+    expect(lowered.routing.deep.map((entry) => entry.seat)).toEqual(["worker-astra-medium", "worker-opus-high"]);
+    expect(setPriority(base, "deep", "worker-opus-high", null).routing.deep).toEqual([]);
+
+    const without = setOptionalSeat(added, "worker-opus-high", null);
+    expect(Object.keys(without.workers)).toEqual(["worker-astra-medium"]);
+    expect(without.routing.deep).toEqual([{ seat: "worker-astra-medium", priority: 2 }]);
+    expect(sameSeats(base, without)).toBe(false);
   });
 
   test("itemStage and officeSetupRows derive stage and setup diagnostics accurately", () => {
@@ -684,13 +636,17 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(app.texts()).toContain(translate("en", "seats.override.revoke"));
     expect(app.texts()).toContain(translate("en", "seats.tools.rule.gh"));
     expect(app.accessibility("id:save-seats-settings")?.disabled).toBe(true);
-    // The shipped custom worker opens in the same editor as a built-in seat.
-    expect(app.texts()).not.toContain(translate("en", "seats.custom.duty"));
-    await app.press("id:seat-picker >> role:button[worker-normal]");
-    expect(app.texts()).toContain(translate("en", "seats.custom.duty"));
+    // The id of a worker seat states its route, so its editor has no runtime, model or effort choice.
+    expect(app.texts()).toContain(translate("en", "seats.field.effort"));
+    await app.press("id:seat-picker >> role:button[worker-opus-high]");
+    expect(app.texts()).toContain("claude · opus · high");
+    expect(app.texts()).not.toContain(translate("en", "seats.field.effort"));
+    expect(app.texts()).toContain(translate("en", "seats.routing.empty"));
+    await app.press(`id:route-fast >> role:button[${translate("en", "seats.routing.add", { seat: "worker-opus-high" })}]`);
+    expect(app.texts()).not.toContain(translate("en", "seats.routing.empty"));
     expect(app.texts()).toContain(
       translate("en", "seats.savebar.notEnabled", {
-        seats: ["worker-neon", "worker-neon-deep", "worker-light"].map((id) => translate("en", `seats.${id}.short` as never)).join(", "),
+        seats: "worker-neon-high",
         runtime: translate("en", "seats.runtime.agy"),
       }),
     );
@@ -941,7 +897,7 @@ describe("Batch 3C pure helpers", () => {
           where: "space / tab 1",
           branch: "feat/test",
           seat_status: "observed",
-          seat: "worker",
+          seat: "worker-opus-high",
           issue: null,
           pr: null,
           parent: "500",

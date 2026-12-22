@@ -691,7 +691,8 @@ if [[ -x /bin/bash ]] && /bin/bash -c '(( BASH_VERSINFO[0] < 4 ))'; then
   fi
 fi
 
-# Controlled host fixture for `seats argv worker --json` isolation probes (#4101):
+# Controlled host fixture for `seats argv gatekeeper --json` isolation probes (#4101).
+# The product ships no worker seat, so the probe takes a role seat:
 # native-first routing refuses when no agent host is detected (#4041), so the
 # installed-tarball success probe uses an isolated HOME and PATH stub bin with
 # fake Pi+Magpie, herdr-app, and hc executables, never touching the real HOME.
@@ -787,7 +788,7 @@ export function boundedErrorCode(stderr) {
   return 'unknown';
 }
 
-export function assertSeatsWorkerRoute(stdout, fail, label) {
+export function assertSeatsArgvRoute(stdout, fail, label) {
   let parsed = null;
   try {
     parsed = JSON.parse(stdout);
@@ -823,7 +824,7 @@ bun - "$INSTALLED_ROOT" "$SMOKE_HOME" "$TARGET_REPO" "$OPERATOR_LOAD_PROBE" "$OP
 const [, , installedRoot, home, repo, probe, owned, seatsFixtureRoot, seatsFixtureHelper] = process.argv;
 const { readFileSync, writeFileSync } = await import('node:fs');
 const { join } = await import('node:path');
-const { assertSeatsWorkerRoute, boundedErrorCode, createSeatsHostFixture } = await import(seatsFixtureHelper);
+const { assertSeatsArgvRoute, boundedErrorCode, createSeatsHostFixture } = await import(seatsFixtureHelper);
 const fail = (message) => {
   console.error(`[tarball-smoke] ERROR: ${message}`);
   process.exit(1);
@@ -848,12 +849,12 @@ if (refused.status !== 1 || refused.stdout !== '' || refused.loaded !== 0) {
 if (!refused.stderr.includes('install_plugin_unavailable: ') || !refused.stderr.includes('run: rh install --plugins operator\n')) {
   fail(`operator serve with selection [] did not print the code and the repair: ${refused.stderr}`);
 }
-const seatsWorker = run('src/cli/index.ts', ['seats', 'argv', 'worker', '--json'], 'ignore', seatsFixture.envFor(env, statePath));
-if (seatsWorker.status !== 0 || seatsWorker.loaded !== 0) {
-  const suffix = seatsWorker.status !== 0 ? ` (error: ${boundedErrorCode(seatsWorker.stderr)})` : '';
-  fail(`seats argv worker --json with selection [] returned ${seatsWorker.status}${suffix} and loaded ${seatsWorker.loaded} Operator modules`);
+const seatsArgv = run('src/cli/index.ts', ['seats', 'argv', 'gatekeeper', '--pr', '1', '--json'], 'ignore', seatsFixture.envFor(env, statePath));
+if (seatsArgv.status !== 0 || seatsArgv.loaded !== 0) {
+  const suffix = seatsArgv.status !== 0 ? ` (error: ${boundedErrorCode(seatsArgv.stderr)})` : '';
+  fail(`seats argv gatekeeper --json with selection [] returned ${seatsArgv.status}${suffix} and loaded ${seatsArgv.loaded} Operator modules`);
 }
-assertSeatsWorkerRoute(seatsWorker.stdout, fail, 'seats argv worker --json with selection []');
+assertSeatsArgvRoute(seatsArgv.stdout, fail, 'seats argv gatekeeper --json with selection []');
 const core = [
   ['status --json', cli('status', '--json')],
   ['quota --json', cli('quota', '--json')],
@@ -912,7 +913,7 @@ bun - "$INSTALLED_ROOT" "$SMOKE_HOME" "$TARGET_REPO" "$PEER_LOAD_PROBE" "$PEER_O
 const [, , installedRoot, home, repo, probe, owned, seatsFixtureRoot, seatsFixtureHelper] = process.argv;
 const { readFileSync, writeFileSync } = await import('node:fs');
 const { join } = await import('node:path');
-const { assertSeatsWorkerRoute, boundedErrorCode, createSeatsHostFixture } = await import(seatsFixtureHelper);
+const { assertSeatsArgvRoute, boundedErrorCode, createSeatsHostFixture } = await import(seatsFixtureHelper);
 const fail = (message) => { console.error(`[tarball-smoke] ERROR: ${message}`); process.exit(1); };
 const env = { ...process.env, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0', HOOK_HOST: 'claude' };
 const run = (entry, args, stdin = 'ignore', host = 'claude', customEnv = env) => {
@@ -935,12 +936,12 @@ for (const args of [['herdr', 'notify', 'start'], ['events', 'install']]) {
     fail(`${args.join(' ')} did not refuse before loading: ${JSON.stringify(result)}`);
   }
 }
-const seatsWorker = run('src/cli/index.ts', ['seats', 'argv', 'worker', '--json'], 'ignore', 'claude', seatsFixture.envFor(env, statePath));
-if (seatsWorker.status !== 0 || seatsWorker.loaded !== 0) {
-  const suffix = seatsWorker.status !== 0 ? ` (error: ${boundedErrorCode(seatsWorker.stderr)})` : '';
-  fail(`seats argv worker --json with selection [] returned ${seatsWorker.status}${suffix} and loaded ${seatsWorker.loaded} peer-runtime modules`);
+const seatsArgv = run('src/cli/index.ts', ['seats', 'argv', 'gatekeeper', '--pr', '1', '--json'], 'ignore', 'claude', seatsFixture.envFor(env, statePath));
+if (seatsArgv.status !== 0 || seatsArgv.loaded !== 0) {
+  const suffix = seatsArgv.status !== 0 ? ` (error: ${boundedErrorCode(seatsArgv.stderr)})` : '';
+  fail(`seats argv gatekeeper --json with selection [] returned ${seatsArgv.status}${suffix} and loaded ${seatsArgv.loaded} peer-runtime modules`);
 }
-assertSeatsWorkerRoute(seatsWorker.stdout, fail, 'seats argv worker --json with selection []');
+assertSeatsArgvRoute(seatsArgv.stdout, fail, 'seats argv gatekeeper --json with selection []');
 const core = [
   ['status', cli('status', '--json')], ['doctor', cli('doctor', '--json')],
   ['worktree runtime cleanup', run('scripts/contract-worktree-runtime.ts', ['cleanup', '--repo', repo, '--worktree', repo])],

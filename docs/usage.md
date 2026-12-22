@@ -95,6 +95,11 @@ and their bridge releases, native Codex delegation authority, refresh commands, 
 audit:
 [`install-profiles.md`](reference-configs/install-profiles.md).
 
+Dispatch with several agents needs worker lists. Ask your agent to set them up
+with the `repo-harness-setup` skill: it reads the models that your providers
+serve, sorts them into `deep`, `normal`, `fast` and `frontend`, and writes the
+lists after you confirm them. `rh setup check` reports missing lists.
+
 ### 3. Preview the repo-local contract
 
 ```bash

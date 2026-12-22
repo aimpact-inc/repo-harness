@@ -1,18 +1,30 @@
-import { DEFAULT_SEATS_CONFIG, type SeatsConfigV1 } from '../../src/core/board/seats-settings';
+import { DEFAULT_SEATS_CONFIG, newWorkerSeat, type RouteEntryV1, type SeatConfigV1, type SeatsConfigV1, type WorkerSeatId } from '../../src/core/board/seats-settings';
+import { workerSeatId } from '../../src/core/board/worker-seat-id';
 
-const { custom: _custom, ...builtin } = DEFAULT_SEATS_CONFIG;
+export type WorkerRoute = Pick<SeatConfigV1, 'runtime' | 'model' | 'effort'>;
 
-/** A fixed seats section for tests of the routing rules, so a change of the shipped worker tiers does not move these cases. */
+/** A `seats.workers` map of these routes, each under the id that the product derives. */
+export const workerSeats = (...routes: readonly WorkerRoute[]): Record<string, SeatConfigV1> =>
+  Object.fromEntries(routes.map(route => [workerSeatId(route), newWorkerSeat(route)]));
+
+/** A route list in this order: the first seat has priority 1. */
+export const routeList = (...ids: readonly WorkerSeatId[]): readonly RouteEntryV1[] => ids.map((seat, index) => ({ seat, priority: index + 1 }));
+
+/** A fixed seats section for tests of the routing rules. The product ships no worker seat. */
 export const FIXED_SEATS: SeatsConfigV1 = Object.freeze({
-  ...builtin,
-  'worker-deep': null,
-  'worker-opus': { ...builtin['worker-opus'], effort: 'high' },
+  ...DEFAULT_SEATS_CONFIG,
+  workers: workerSeats(
+    { runtime: 'claude', model: 'opus', effort: 'high' },
+    { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'medium' },
+    { runtime: 'agy', model: 'gemini-4-neon-high', effort: null },
+    { runtime: 'agy', model: 'gemini-4-neon-xhigh', effort: null },
+    { runtime: 'agy', model: 'gemini-helium-xhigh', effort: null },
+  ),
   routing: {
-    ...builtin.routing,
-    important_deep: ['worker-opus', 'worker-neon-deep'],
-    important_fast: ['worker', 'worker-neon', 'worker-opus'],
-    simple_deep: ['worker-neon-deep', 'worker-opus'],
-    simple_fast: ['worker-light', 'worker'],
-    frontend: ['worker-opus', 'worker-neon'],
+    ...DEFAULT_SEATS_CONFIG.routing,
+    deep: routeList('worker-opus-high', 'worker-neon-xhigh'),
+    normal: routeList('worker-astra-medium', 'worker-neon-high', 'worker-opus-high'),
+    fast: routeList('worker-helium-xhigh', 'worker-astra-medium'),
+    frontend: routeList('worker-opus-high', 'worker-neon-high'),
   },
-} as const);
+});

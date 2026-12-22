@@ -22,7 +22,8 @@ import { readSegmentedLog } from '../src/effects/segmented-log';
 import { dispatchInputRelativePath, isHarnessOwnedDispatchInput, renderDispatchInputDocument } from '../src/core/board/seats-dispatch/dispatch-input';
 import { MODEL_CATALOG } from '../src/core/board/model-catalog';
 import { claudeLaunch } from '../src/core/board/seats-dispatch/seat-launch-runtimes';
-import { DEFAULT_SEATS_CONFIG, type RoutingClass } from '../src/core/board/seats-settings';
+import { newWorkerSeat, type RoutingClass } from '../src/core/board/seats-settings';
+import { workerSeatId } from '../src/core/board/worker-seat-id';
 import { MAGPIE_EXTENSION_PATH } from '../src/core/board/seats-dispatch/seat-pool';
 import { ensureWorktreeInputFile } from '../src/effects/board/seats-dispatch/worktree-input-file';
 import { piAgentDir } from '../src/effects/pi-agent-dir';
@@ -103,12 +104,12 @@ function providerBinary(provider: BenchmarkProvider): 'codex' | 'claude' | 'pi' 
 
 /** Map each benchmark provider to its ADR-0006 execution tier route class. */
 export function benchmarkDispatchRouteClass(provider: BenchmarkProvider): RoutingClass {
-  if (provider === 'claude') return 'important_deep';
-  if (provider === 'pi-light') return 'simple_fast';
-  return 'important_fast';
+  if (provider === 'claude') return 'deep';
+  if (provider === 'pi-light') return 'fast';
+  return 'normal';
 }
 
-const OPUS_WORKER = DEFAULT_SEATS_CONFIG['worker-opus'];
+const OPUS_WORKER = newWorkerSeat({ runtime: 'claude', model: 'opus', effort: 'xhigh' });
 const DISPATCH_ISSUE = 1;
 const DISPATCH_INPUT = dispatchInputRelativePath(DISPATCH_ISSUE);
 
@@ -2018,7 +2019,7 @@ export function claudeBenchmarkCommand(
   else args.push(...PROVIDER_INVOCATION_SCHEMA.claude.harness, '--settings', join(hostRoot, '.claude/settings.json'));
   if (comparison) args.push(...PROVIDER_INVOCATION_SCHEMA.claude.comparison);
   if (profile === 'slim-worker') {
-    const { argv } = claudeLaunch('worker-opus', OPUS_WORKER, [], undefined, undefined, false, '', '');
+    const { argv } = claudeLaunch(workerSeatId(OPUS_WORKER), OPUS_WORKER, [], undefined, undefined, false, '', '');
     args.push(...argv.slice(argv.indexOf('--tools'), argv.indexOf('--append-system-prompt')));
   }
   args.push(prompt);

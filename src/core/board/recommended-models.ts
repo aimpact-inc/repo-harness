@@ -2,14 +2,15 @@ import {
   AGY_HELIUM_ENTRY,
   AGY_HELIUM_VARIANTS,
   AGY_NEON_VARIANTS,
-  AGY_NEON_XHIGH_ENTRY,
   CATALOG_AGENT_TARGET_OVERRIDES,
   COUNCIL_ASTRA_PRESETS,
   catalogEntry,
   catalogModelIds,
+  catalogRoutes,
   type AgentTargetOverride,
 } from './model-catalog';
-import { DEFAULT_SEATS_CONFIG, PI_CODEX_MODEL_PREFIX, RETIRED_SEAT_MODELS, SEAT_IDS, isBuiltinSeatId, isReviewSeat, type BuiltinSeatId, type SeatId, type SeatModelEntryV1 } from './seats-settings';
+import { PI_CODEX_MODEL_PREFIX } from './seat-model-ids';
+import { DEFAULT_SEATS_CONFIG, RETIRED_SEAT_MODELS, ROLE_SEAT_IDS, isRoleSeatId, type RoleSeatId, type SeatConfigV1, type SeatId, type SeatModelEntryV1 } from './seats-settings';
 
 // Per-agent Codex target overrides — the only model/effort remaps in the fleet.
 // Every role carries an explicit target so Codex model/effort never drift with
@@ -17,7 +18,6 @@ import { DEFAULT_SEATS_CONFIG, PI_CODEX_MODEL_PREFIX, RETIRED_SEAT_MODELS, SEAT_
 export const AGENT_TARGET_OVERRIDES: Record<string, AgentTargetOverride> = { ...CATALOG_AGENT_TARGET_OVERRIDES };
 
 const OPUS = catalogEntry('opus', 'native');
-const SONNET = Object.freeze({ ...catalogEntry('sonnet', 'native'), effort: 'medium' });
 const FABLE = catalogEntry('fable', 'native');
 const NEON = catalogEntry('neon', 'google-ai-ultra');
 const CARBON = catalogEntry('carbon', 'google-ai-ultra');
@@ -30,53 +30,48 @@ const GLM_FLASH = catalogEntry('glm-5.3-flash', 'magpie');
 const GLM_5_4 = catalogEntry('glm-5.4', 'magpie');
 const DEEPSEEK_FLASH = catalogEntry('deepseek-v4.1-flash', 'magpie');
 
-export function agySeatStarter(seat: SeatId): SeatModelEntryV1 {
+export function agySeatStarter(seat: RoleSeatId): SeatModelEntryV1 {
   if (seat === 'council') return AGY_COUNCIL_STARTER;
-  if (seat === 'worker-neon-deep' || seat === 'worker-deep') return AGY_NEON_XHIGH_ENTRY;
-  if (seat === 'worker-light' || (isReviewSeat(seat) && seat !== 'gatekeeper')) return AGY_HELIUM_ENTRY;
-  return AGY_NEON_HIGH_ENTRY;
+  return seat === 'orchestrator' || seat === 'gatekeeper' ? AGY_NEON_HIGH_ENTRY : AGY_HELIUM_ENTRY;
 }
 
-// The order is the fallback order of candidates without quota data (`rankWorkerPoolFallback`), so GLM stays last in each list.
+// The order is the order in which a blocked review seat tries the pool (`seatPoolRoutes`), so GLM stays last in each list.
 const FLASH = [...AGY_HELIUM_VARIANTS, PI_HELIUM, DEEPSEEK_FLASH];
-const CODING = [OPUS, catalogEntry('agy-opus', 'native'), ...AGY_NEON_VARIANTS, NEON];
-const WORKER = Object.freeze([...CODING, ...FLASH, GLM_FLASH]);
-const NATIVE_ASTRA_WORKER = Object.freeze({ ...ASTRA, effort: 'medium' });
-const BACKEND_WORKER = Object.freeze([...CODING, NATIVE_ASTRA_WORKER, Object.freeze({ ...PI_ASTRA, effort: 'medium' }), ...FLASH, GLM_FLASH]);
-const PI_NEON_DEEP = Object.freeze({ ...NEON, effort: 'xhigh' });
-const DEEP_WORKER = Object.freeze([OPUS, AGY_NEON_XHIGH_ENTRY, PI_NEON_DEEP, ASTRA]);
 const REVIEW_LEAD = [ASTRA, PI_ASTRA, OPUS];
 const REVIEW = Object.freeze([...REVIEW_LEAD, ...FLASH, GLM_FLASH]);
 
-const LIGHT_WORKER = Object.freeze([SONNET, ...WORKER, GLM_5_4]);
-export const CUSTOM_WORKER_RECOMMENDED_MODELS: readonly SeatModelEntryV1[] = Object.freeze([SONNET, ...CODING, NATIVE_ASTRA_WORKER, ...FLASH, GLM_FLASH, GLM_5_4]);
-
 /**
- * The models that rh recommends for each seat kind, derived from `model-catalog.ts` (ADR-0006 §1).
+ * The models that rh recommends for each role seat, derived from `model-catalog.ts` (ADR-0006 §1).
  * The settings page offers them; the user can set any other id (#3250). A release that moves a model
  * line changes its entry in `model-catalog.ts`; a stored value is never rewritten.
  */
-export const SEAT_RECOMMENDED_MODELS: Readonly<Record<BuiltinSeatId, readonly SeatModelEntryV1[]>> = Object.freeze({
+export const SEAT_RECOMMENDED_MODELS: Readonly<Record<RoleSeatId, readonly SeatModelEntryV1[]>> = Object.freeze({
   orchestrator: Object.freeze([OPUS, NEON]),
   council: Object.freeze([FABLE, AGY_COUNCIL_STARTER, CARBON, ...COUNCIL_ASTRA_PRESETS.map(preset => catalogEntry('astra', preset))]),
-  worker: BACKEND_WORKER,
-  'worker-deep': DEEP_WORKER,
-  'worker-opus': WORKER,
-  'worker-neon': WORKER,
-  'worker-neon-deep': WORKER,
-  'worker-light': LIGHT_WORKER,
   gatekeeper: Object.freeze([...REVIEW_LEAD, AGY_COUNCIL_STARTER, ...FLASH, GLM_FLASH]),
   'gatekeeper-fallback': REVIEW,
   'gatekeeper-light': REVIEW,
   reviewer: Object.freeze([...REVIEW, GLM_5_4]),
 });
 
-export function recommendedModelsForSeat(id: SeatId): readonly SeatModelEntryV1[] {
-  return isBuiltinSeatId(id) ? SEAT_RECOMMENDED_MODELS[id] : CUSTOM_WORKER_RECOMMENDED_MODELS;
+/**
+ * Every route of the catalog, as a fact without a preference: the setup agent sorts the usable ones into the tiers. The
+ * order is the runtime and the model id.
+ */
+export const WORKER_MODELS: readonly SeatModelEntryV1[] = Object.freeze([...new Map([...catalogRoutes(), ...AGY_NEON_VARIANTS, ...AGY_HELIUM_VARIANTS]
+  .map(entry => [`${entry.runtime}/${entry.model}`, entry] as const)).entries()].sort(([a], [b]) => a < b ? -1 : 1).map(([, entry]) => entry));
+
+/** Whether the catalog has this route. */
+export const isWorkerModel = (seat: Pick<SeatConfigV1, 'runtime' | 'model'>): boolean =>
+  WORKER_MODELS.some(entry => entry.runtime === seat.runtime && entry.model === seat.model);
+
+/** The models whose status the host probes check for this seat. */
+export function checkedModelsForSeat(id: SeatId): readonly SeatModelEntryV1[] {
+  return isRoleSeatId(id) ? SEAT_RECOMMENDED_MODELS[id] : WORKER_MODELS;
 }
 
 const recommended = Object.values(SEAT_RECOMMENDED_MODELS).flat();
-const defaults = [...SEAT_IDS.map(id => DEFAULT_SEATS_CONFIG[id]?.model), DEFAULT_SEATS_CONFIG.routing.low_quota_explorer.model]
+const defaults = [...ROLE_SEAT_IDS.map(id => DEFAULT_SEATS_CONFIG[id]?.model), DEFAULT_SEATS_CONFIG.routing.low_quota_explorer.model]
   .filter((model): model is string => typeof model === 'string');
 // Claims can show both former Sol routes. Explicit user choices still follow the custom model rules.
 const HISTORICAL_SOL_MODEL = 'gpt-6.2-sol';

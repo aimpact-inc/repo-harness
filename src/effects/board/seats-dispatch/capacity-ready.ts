@@ -41,7 +41,7 @@ export async function readReadyWork(
   if (configuration === null || authority.status !== 'observed') {
     throw new BoardCollectError(authority.status === 'observed' ? 'the seat configuration is unavailable' : authority.reason);
   }
-  const { seats, overrides } = configuration;
+  const { seats } = configuration;
   const quota = seatAccountQuotas(authority.report.accounts, seats.routing);
   const gh = { repo_root, gh_runner };
   const read = readBoardOpenIssues(gh);
@@ -59,14 +59,14 @@ export async function readReadyWork(
     }
   };
   const standalone_issues = readyOrNone(() => {
-    const intake = scanReadyStandaloneIssues({ ...gh, repository, open_issues: read.issues.issues, terminals, seats, quota, overrides });
+    const intake = scanReadyStandaloneIssues({ ...gh, repository, open_issues: read.issues.issues, terminals, seats, quota });
     unread ||= intake.unread;
     return intake.issues;
   });
   for (const { number } of activeOpenParents(projectBoardParents(read).parents, terminals)) {
     const units = readyOrNone(() => planDispatch({
       parent: readParent({ ...gh, repository, parent: number }).parent,
-      terminals, seats, overrides, quota,
+      terminals, seats, quota,
       readIssueThread: (thread, issue) => readIssueComments(gh, thread, issue),
     }).units);
     if (units.length > 0) return { parent: { number, ready_units: units.length }, standalone_issues, unread };

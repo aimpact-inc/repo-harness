@@ -39,13 +39,13 @@ Create one child issue per module + observable outcome:
 
 ### 2.1 Route labeling test
 
-Apply the FreeHand test before dispatch (configured chains in [orchestrator.md §7.1](orchestrator.md#71-quota-check); keep `route:frontend` for UI and `tier:` for review risk):
+Apply the FreeHand test before dispatch (configured lists in [orchestrator.md §7.1](orchestrator.md#71-quota-check); keep `route:frontend` for UI and `tier:` for review risk):
 
-| Band | Operational test |
+| Label | Operational test |
 |---|---|
-| Tier S (`important_deep`, `simple_deep`) | Root-cause tracing across files, cross-boundary reasoning, or exploratory convergence that cannot fit a 15–30 line skeleton. |
-| Fast Tier A (`important_fast`) | Bounded backend/CLI/state-machine work with closed decisions (optional L2 skeleton) or high-stakes bounded fixes. |
-| Fast Tier B (`simple_fast`) | Deterministic work in one module, `<= 10` files, with a clear verification command. |
+| `route:deep` | Root-cause tracing across files, cross-boundary reasoning, or exploratory convergence that cannot fit a 15–30 line skeleton. |
+| `route:normal` | Bounded backend/CLI/state-machine work with closed decisions (optional L2 skeleton) or high-stakes bounded fixes. |
+| `route:fast` | Deterministic work in one module, `<= 10` files, with a clear verification command. |
 
 ## 3. Write the boundaries
 

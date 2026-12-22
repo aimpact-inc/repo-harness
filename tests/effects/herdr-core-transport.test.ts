@@ -222,7 +222,7 @@ posixTest('hc get decodes launch argv separately from foreground argv', () => {
 });
 
 posixTest('boardSeatTerminals and boardHostPorts expose foreground_cwd separately from launch cwd', () => {
-  const seatLabels = { [RH_LABEL.repository]: '1186405141', [RH_LABEL.seat]: 'worker', [RH_LABEL.issue]: '3738' };
+  const seatLabels = { [RH_LABEL.repository]: '1186405141', [RH_LABEL.seat]: 'worker-opus-high', [RH_LABEL.issue]: '3738' };
   const withForeground = { ...TERMINAL, state: 'live' as const, address: 't4', cwd: '/Users/dev', labels: seatLabels,
     foreground: { pid: 9, name: 'claude', argv: ['claude'], cwd: '/private/tmp/repo-harness-wt-3738-reap' } };
   const withoutForeground = { ...TERMINAL, state: 'live' as const, address: 't5', cwd: '/Users/dev', labels: seatLabels, foreground: null };
@@ -266,7 +266,7 @@ test('a standalone cosign is no review seat on the board and keeps its row, PR a
 });
 
 posixTest('capacity keeps the terminal and repository for local workers only', () => {
-  const labels = { [RH_LABEL.seat]: 'worker', [RH_LABEL.repository]: '42' };
+  const labels = { [RH_LABEL.seat]: 'worker-opus-high', [RH_LABEL.repository]: '42' };
   const terminals = ['t4', 'mini/t4'].map(address => ({ ...TERMINAL, address, labels }));
   const { env } = fake('ok', { jsonrpc: '2.0', id: 1, result: { terminals } });
   const observation = hcReadCapacityObservation({ env }, ['mini'], () => new Map());
@@ -838,7 +838,7 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
     liveTerm('t1', { cwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
     liveTerm('t2', { cwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
     liveTerm('t3', { cwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
-    liveTerm('t4', { cwd: worktreeX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
+    liveTerm('t4', { cwd: worktreeX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker-opus-high' } }),
   ];
   expect(resolveLive([spaceBConflict, spaceCWorkers, spaceAOrchestrator], termsWithSeats, worktreeX).id).toBe('sp-a-orch');
 
@@ -912,7 +912,7 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
       terminals: [
         liveTerm('t10', { cwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t11', { cwd: nonGit, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
-        liveTerm('t12', { cwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t12', { cwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker-opus-high' } }),
       ],
       expectedSpaceId: 'sp-x',
     },
@@ -924,7 +924,7 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
       ],
       terminals: [
         liveTerm('t10', { cwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
-        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker-opus-high' } }),
         liveTerm('t12', { cwd: nonGit, foregroundCwd: nonGit }),
       ],
       expectedSpaceId: 'sp-x',
@@ -936,7 +936,7 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
         mkSpace('sp-x', 'repo-x', repoX, ['t12']),
       ],
       terminals: [
-        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker-opus-high' } }),
         liveTerm('t12', { cwd: nonGit, foregroundCwd: nonGit }),
       ],
       expectedSpaceId: 'sp-x',
@@ -1020,7 +1020,7 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
       ],
       terminals: [
         liveTerm('t10', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
-        liveTerm('t11', { cwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t11', { cwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker-opus-high' } }),
       ],
       expectedSpaceId: 'sp-x',
     },
@@ -1033,7 +1033,7 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
       terminals: [
         liveTerm('t10', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
         liveTerm('t12', { cwd: nonGit, foregroundCwd: repoX }),
-        liveTerm('t11', { cwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t11', { cwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker-opus-high' } }),
       ],
       expectedSpaceId: 'sp-x',
     },
@@ -1045,9 +1045,9 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
         mkSpace('sp-x', 'repo-x', repoX, ['t13']),
       ],
       terminals: [
-        liveTerm('t10', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t10', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker-opus-high' } }),
         liveTerm('t11', { cwd: nonGit, foregroundCwd: repoX }),
-        liveTerm('t12', { cwd: join(worktreeY, '..'), foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t12', { cwd: join(worktreeY, '..'), foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker-opus-high' } }),
         liveTerm('t13', { cwd: repoX, foregroundCwd: nonGit }),
       ],
       expectedSpaceId: 'sp-x',
@@ -1060,9 +1060,9 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
         mkSpace('sp-x', 'repo-x', repoX, ['t13']),
       ],
       terminals: [
-        liveTerm('t10', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t10', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker-opus-high' } }),
         liveTerm('t11', { cwd: nonGit, foregroundCwd: repoX }),
-        liveTerm('t12', { cwd: join(worktreeY, '..'), foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t12', { cwd: join(worktreeY, '..'), foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker-opus-high' } }),
         liveTerm('t13', { cwd: repoX, foregroundCwd: nonGit }),
       ],
       expectedSpaceId: 'sp-x',
@@ -1076,8 +1076,8 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
       ],
       terminals: [
         liveTerm('t10', { cwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
-        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
-        liveTerm('t12', { cwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker-opus-high' } }),
+        liveTerm('t12', { cwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker-opus-high' } }),
         liveTerm('t13', { cwd: repoY, foregroundCwd: repoX }),
       ],
       expectedSpaceId: 'sp-x',
@@ -1095,8 +1095,8 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
       ],
       [
         liveTerm('t10', { cwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
-        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
-        liveTerm('t12', { cwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker-opus-high' } }),
+        liveTerm('t12', { cwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker-opus-high' } }),
       ],
       repoX,
     ).id,
@@ -1108,15 +1108,15 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
       mkSpace('sp-tmp', 'tmp-y', join(worktreeY, '..'), ['t12']),
     ],
     [
-      liveTerm('t10', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
+      liveTerm('t10', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker-opus-high' } }),
       liveTerm('t11', { cwd: nonGit, foregroundCwd: repoX }),
-      liveTerm('t12', { cwd: join(worktreeY, '..'), foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
+      liveTerm('t12', { cwd: join(worktreeY, '..'), foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker-opus-high' } }),
     ],
     repoX,
   );
   expect(fgForeignConflict).toBeInstanceOf(HerdrSpaceConflictError);
   expect((fgForeignConflict as Error).message).toContain('sp-home');
-  expect((fgForeignConflict as Error).message).toContain('repo-harness.repository=200 (t10[worker])');
+  expect((fgForeignConflict as Error).message).toContain('repo-harness.repository=200 (t10[worker-opus-high])');
   // Terminal-only candidates (no matching space.folder and no verified target seat) fail closed as missing whenever
   // any contrary checkout evidence or uncorroborated labeled seat exists (#4174 Round-1 P1s on PR #4199).
   const missingTerminalOnlyCases: ReadonlyArray<{
@@ -1418,7 +1418,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
       ],
       terminals: [
         liveTerm('t30', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
-        liveTerm('t31', { cwd: repoX2, foregroundCwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t31', { cwd: repoX2, foregroundCwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker-opus-high' } }),
       ],
     },
     {
@@ -1429,7 +1429,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
       ],
       terminals: [
         liveTerm('t30', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
-        liveTerm('t31', { cwd: nonGit, foregroundCwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t31', { cwd: nonGit, foregroundCwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker-opus-high' } }),
       ],
     },
   ];
@@ -1466,7 +1466,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
       ],
       terminals: [
         liveTerm('t30', { cwd: repoX, foregroundCwd: nonGit }),
-        liveTerm('t31', { cwd: nonGit, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t31', { cwd: nonGit, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker-opus-high' } }),
         liveTerm('t32', { cwd: worktreeX, foregroundCwd: worktreeX }),
         liveTerm('t33', { cwd: nonGit, foregroundCwd: worktreeX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
       ],
@@ -1537,7 +1537,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
       ],
       terminals: [
         liveTerm('t40', { cwd: repoY, foregroundCwd: repoY }),
-        liveTerm('t41', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t41', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker-opus-high' } }),
         liveTerm('t42', { cwd: repoX, foregroundCwd: repoX }),
       ],
       expectedSpaceId: 'sp-a',
@@ -1550,7 +1550,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
       ],
       terminals: [
         liveTerm('t40', { cwd: repoY, foregroundCwd: repoY }),
-        liveTerm('t41', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t41', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker-opus-high' } }),
         liveTerm('t42', { cwd: repoX, foregroundCwd: nonGit }),
       ],
       expectedSpaceId: 'sp-a',
@@ -1751,7 +1751,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
       mixedSpace: mkSpace('sp-b', 'repo-b', repoY, ['t70', 't71'], true),
       mixedTerminals: [
         liveTerm('t70', { cwd: nonGit, foregroundCwd: repoY }),
-        liveTerm('t71', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t71', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker-opus-high' } }),
       ],
     },
     {
@@ -1767,7 +1767,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
       mixedSpace: mkSpace('sp-home', 'home', nonGit, ['t70', 't71'], true),
       mixedTerminals: [
         liveTerm('t70', { cwd: nonGit, foregroundCwd: repoY }),
-        liveTerm('t71', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t71', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker-opus-high' } }),
       ],
     },
     {
@@ -1775,7 +1775,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
       mixedSpace: mkSpace('sp-home', 'home', nonGit, ['t70', 't71'], true),
       mixedTerminals: [
         liveTerm('t70', { cwd: repoY, foregroundCwd: repoX }),
-        liveTerm('t71', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t71', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker-opus-high' } }),
       ],
     },
   ];
@@ -1807,7 +1807,7 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
       ],
       [
         liveTerm('t30', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
-        liveTerm('t31', { cwd: repoY, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t31', { cwd: repoY, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker-opus-high' } }),
       ],
       repoX,
     ),
@@ -2037,7 +2037,7 @@ test.skipIf(process.platform === 'win32' || Bun.which('hc') === null)('real hc: 
     const seatAddr = hcRunRaw([
       '--no-parent',
       '--label', 'repo-harness.repository=1186405141',
-      '--label', 'repo-harness.seat=worker',
+      '--label', 'repo-harness.seat=worker-opus-high',
       '--label', 'repo-harness.issue=4051',
       '--', '/bin/sh', '-c', 'sleep 30',
     ]);
@@ -2052,7 +2052,7 @@ test.skipIf(process.platform === 'win32' || Bun.which('hc') === null)('real hc: 
       .toEqual([seatAddr, watcherAddr].sort());
     const seats = boardHostPorts({ env }).seatTerminals('1186405141');
     expect(seats.status === 'observed' && seats.terminals.map(row => [row.address, row.labels.seat, row.labels.issue]))
-      .toEqual([[seatAddr, 'worker', '4051']]);
+      .toEqual([[seatAddr, 'worker-opus-high', '4051']]);
     const watchers = attentionHostPorts({ env }).watchers({ repository: 1186405141, parent: 4045 });
     expect(watchers.status === 'observed' && watchers.watchers.map(row => [row.address, row.repository, row.parent]))
       .toEqual([[watcherAddr, '1186405141', '4045']]);

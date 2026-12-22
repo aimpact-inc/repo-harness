@@ -6,7 +6,7 @@ import {
 import {
   effectiveGatekeeper, reviewSeatRoute, seatSubstitution, type SeatAccountQuotas, type SeatRouteV1,
 } from '../../../core/board/seats-dispatch/seat-routing';
-import { isReviewSeat, SEAT_IDS, seatHostId, unavailablePiSeat, type SeatConfigV1 } from '../../../core/board/seats-settings';
+import { isReviewSeat, ROLE_SEAT_IDS, seatHostId, unavailablePiSeat, type SeatConfigV1 } from '../../../core/board/seats-settings';
 import { cosignFamilyBlock, type CosignActorV1 } from '../../../core/review/cosign';
 import type { CosignReviewV1 } from '../../../core/review/cosign-mode';
 import { isReviewRuntimeId } from '../../../core/review/review-runtimes';
@@ -30,7 +30,7 @@ export type CosignSeatPlan =
 function* reviewRoutes({ configuration, probes, quota }: CosignSeatInput): Generator<Route> {
   const { seats, overrides, enabled_runtimes, unavailable_defaults } = configuration;
   const gatekeeper = effectiveGatekeeper(seats, quota, overrides);
-  for (const id of SEAT_IDS.filter(isReviewSeat)) {
+  for (const id of ROLE_SEAT_IDS.filter(isReviewSeat)) {
     const primary = id === 'gatekeeper' || id === 'gatekeeper-fallback';
     if (primary && id !== (gatekeeper.id ?? 'gatekeeper')) continue;
     if (unavailableDefaultSeatReason(id, unavailable_defaults, overrides) !== null) continue;

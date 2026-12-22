@@ -64,7 +64,7 @@ describe('orchestrator restart decision', () => {
     ['host_unknown', { binding: { host: null } }],
     ['host_codex', { binding: { host: 'codex' }, session: { host: 'codex' } }],
     ['terminal_mismatch', { binding: { hc_address: 't6' } }],
-    ['terminal_mismatch', { terminal: { seat: 'worker' } }],
+    ['terminal_mismatch', { terminal: { seat: 'worker-opus-high' } }],
     ['terminal_mismatch', { terminal: { repository_id: '77' } }],
     ['terminal_mismatch', { terminal: { live: false } }],
     ['turn_running', { terminal: { status: 'working' } }],

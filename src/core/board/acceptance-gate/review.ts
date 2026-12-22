@@ -1,6 +1,6 @@
 import type { BoardV1 } from '../board-contract';
 import type { SeatRouteV1 } from '../seats-dispatch/seat-routing';
-import { DEFAULT_SEATS_CONFIG, isReviewSeat, SEAT_IDS, type SeatConfigV1, type SeatId } from '../seats-settings';
+import { DEFAULT_SEATS_CONFIG, isReviewSeat, ROLE_SEAT_IDS, type SeatConfigV1, type SeatId } from '../seats-settings';
 import { REVIEW_SEVERITY_BAR } from '../../review/finding-severity';
 import { modelFamily } from '../../review/model-family';
 import { receiptSkeleton, type SeatReviewHarness } from '../../review/review-publish';
@@ -207,7 +207,7 @@ export function parseReviewPacket(text: string): ReviewPacketBinding | null {
   const fields = PACKET_HEAD.exec(text)?.groups;
   if (fields === undefined) return null;
   const { pr, head, tier, round } = fields;
-  const seat = SEAT_IDS.find(id => id === fields.seat);
+  const seat = ROLE_SEAT_IDS.find(id => id === fields.seat);
   if (seat === undefined || !isReviewSeat(seat) || (tier !== 'medium' && tier !== 'high') || !Number.isSafeInteger(Number(round))) return null;
   return { pr: Number(pr), head_sha: head!, seat, tier, round: Number(round) };
 }

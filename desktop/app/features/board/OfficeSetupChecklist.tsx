@@ -13,7 +13,7 @@ import { CommandLine } from "../../components/CommandLine";
 import { Card, CardDescription, CardHeader, CardTitle, Separator, StatusIcon, type StatusTone } from "../../ui";
 import { hcRepairCommands, HC_RESTART_COMMAND } from "../../api/hc-repair";
 import type { OfficeCard, OfficeRepositoryView } from "./office-model";
-import { ARGV } from "./SeatsPage";
+import { ORCHESTRATOR_ARGV } from "./SeatsPage";
 import type { BoardParentsRead, BoardSeatsRead } from "./board-api";
 
 export type OfficeSetupRowId = "hc" | "gh" | "repository" | "seats" | "plan";
@@ -49,7 +49,7 @@ const ADD_REMOTE_COMMAND = "git remote add origin <url>";
 const GITHUB_ID_COMMAND = "gh api repos/{owner}/{repo} --jq .id";
 /** `rh update` installs hc when it is missing and updates it to the pinned floor. */
 export const SKILL_UPDATE_COMMAND = "rh update";
-const SEAT_ARGV_COMMAND = ARGV.orchestrator
+const SEAT_ARGV_COMMAND = ORCHESTRATOR_ARGV
   .replace("orchestrator", "<seat>")
   .replace("<repository-id>", "<id>");
 export const SEAT_LABEL_COMMAND =

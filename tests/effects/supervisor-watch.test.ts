@@ -93,7 +93,7 @@ test('Supervisor attachment rejects stale labels, unregistered or mismatched che
   await expect(attach({ ...target, terminal: 't2' })).rejects.toThrow(AttentionWatchError);
   terminal('finished');
   await expect(attach()).rejects.toThrow(AttentionWatchError);
-  terminal('live', { 'repo-harness.seat': 'worker' });
+  terminal('live', { 'repo-harness.seat': 'worker-astra-medium' });
   await expect(attach()).rejects.toThrow(AttentionWatchError);
   terminal();
   await expect(attach({ ...target, parent: 8 })).rejects.toThrow(AttentionWatchError);
@@ -157,7 +157,7 @@ test('the Supervisor can answer its own launch and the isolated label helper pre
   try {
     await ensureSupervisor(env, { cliArgv: [process.execPath, cli] });
     const labels = { repositoryId: '123', issue: '9' };
-    const key = await labelOwnTerminal('worker', labels, env, true);
+    const key = await labelOwnTerminal('worker-astra-medium', labels, env, true);
     expect(await mailboxClientRequestAsync(env, key!, { op: 'caller_assignment' })).toEqual({
       ok: true, result: { role: 'worker', repository_id: '123', thread_id: 'issue:9' },
     });
@@ -170,13 +170,13 @@ test -n "$${SEAT_MAILBOX_KEY_ENV}"
 test "$GH_TOKEN" = fixture-token
 test "$ANTHROPIC_AUTH_TOKEN" = fixture-token
 test "$SSH_AUTH_SOCK" = fixture-agent\n`);
-    const argv = selfLabelingArgv('worker', labels, ['/bin/sh', agent], env);
+    const argv = selfLabelingArgv('worker-astra-medium', labels, ['/bin/sh', agent], env);
     expect(argv.join(' ')).not.toContain('fixture-token');
     const inherited = { ...env, [SEAT_ENV]: 'orchestrator', [SEAT_REPOSITORY_ENV]: '123' };
     const launch = (env: NodeJS.ProcessEnv) => Bun.spawn(argv, { cwd: repo, env, stdout: 'pipe', stderr: 'pipe' });
     for (const marker of [
       { [SEAT_SANDBOX_ENV]: 'darwin' }, { [SEAT_SANDBOX_POLICY_ENV]: '' }, { [SEAT_MAILBOX_KEY_ENV]: key! },
-      { [SEAT_ENV]: 'worker' }, { [SEAT_REPOSITORY_ENV]: '124' },
+      { [SEAT_ENV]: 'worker-astra-medium' }, { [SEAT_REPOSITORY_ENV]: '124' },
     ]) {
       const child = launch({ ...inherited, ...marker });
       expect(await child.exited).toBe(1);

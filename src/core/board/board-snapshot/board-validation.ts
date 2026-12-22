@@ -162,7 +162,6 @@ function validSeatSubstitutions(value: unknown): boolean {
 
 export function validateBoardItems(items: readonly BoardItemV1[]): void {
   for (const item of items) {
-    if (!validSeatSubstitutions(item.seat_substitutions)) throw new Error(`invalid board seat_substitutions on #${item.number}`);
     if (!isIssueClaim(item.claim)) throw new Error(`invalid board claim on #${item.number}`);
     if (!isWriterCompletion(item.writer_completion)) throw new Error(`invalid board writer_completion on #${item.number}`);
     if (!isOpenQuestions(item.open_questions)) throw new Error(`invalid board open_questions on #${item.number}`);

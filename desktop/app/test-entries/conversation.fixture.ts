@@ -219,7 +219,7 @@ const ISSUE = "https://github.com/aimpact-inc/repo-harness/issues";
 const seat = (issue: number, status: string, pr: number | null) => ({
   address: `t${issue}`, name: null, agent: null, state: "live", status, status_kind: status, status_msg: null,
   status_ms: Date.parse(AT), turn: 1, where: null, branch: null,
-  seat_status: "observed", seat: "worker", issue, pr, parent: "800",
+  seat_status: "observed", seat: "worker-opus-high", issue, pr, parent: "800",
 });
 
 const item = (number: number, title: string) => ({

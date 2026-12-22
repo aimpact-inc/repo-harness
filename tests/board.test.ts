@@ -3,6 +3,7 @@ import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, rea
 import { join } from 'path';
 import { commitAll, initGitRepo, run, tmpWorkspace } from './helpers/repo-fixture';
 import { boardGraphqlFixture, boardGraphqlPullFixture, boardRestFixture, boardRestPullFixture, profileEnv } from './helpers/board-rest-fixture';
+import { FIXED_SEATS, workerSeats } from './helpers/seat-config-fixture';
 import { A13_IDLE_MS, A14_RED_MS, A15_FAIL_MS, A16_QUESTION_MS, A17_BLOCKED_MS, A20_STUCK_MS, BOARD_PRIORITY_ORDER, BOARD_RULE_PRIORITY, advanceA22ProbeObservations, evaluateBoardAttention, renderAttentionText, type BoardPriority, type BoardRuleId } from '../src/core/board/attention';
 import { A12_NO_PR_MS, STALLED_WORKING_MS } from '../src/core/board/attention-constants';
 import { MAX_SENDS_PER_FINDING, OWNER_NOTICES_PER_DAY, OWNER_SENT_SLOT, RENUDGE_INTERVAL_MS, WINDOW_WITH_WORKERS_MS, WINDOW_WITHOUT_WORKERS_MS, attentionFindingKey, planAttentionDeliveries, type AttentionHostPortsV1, type AttentionSentV1 } from '../src/core/board/attention-inbox/attention-delivery';
@@ -107,7 +108,9 @@ const REPLAY_NOW = new Date(1_793_661_522_936 + 11 * 60_000);
 const HC = `#!${process.execPath}
 const { readFileSync } = require('fs');
 const args = process.argv.slice(2);
-const gets = readFileSync(process.env.FIXTURES + '/hc-get.jsonl', 'utf8').trim().split('\\n').map(line => JSON.parse(line));
+// The recorded core labelled its Codex worker "worker"; the worker seat id states the route now.
+const gets = readFileSync(process.env.FIXTURES + '/hc-get.jsonl', 'utf8').trim().split('\\n').map(line => JSON.parse(line))
+  .map(get => get.labels['repo-harness.seat'] === 'worker' ? { ...get, labels: { ...get.labels, 'repo-harness.seat': 'worker-astra-medium' } } : get);
 const labels = address => gets.find(get => get.address === address).labels;
 if (args[0] === '--version') console.log('hc ' + process.env.HC_VERSION);
 else if (args[0] === 'ls') {
@@ -673,7 +676,7 @@ test('replay: the recorded #1474 reads project to a board, and its findings come
   expect(board.tooling).toEqual({ hc: { status: 'observed', version: HC_MIN_VERSION, min_version: HC_MIN_VERSION }, herdr_app: { status: 'not_pinned' } });
   expect(board.execution.status === 'observed' && board.execution.terminals.map(terminal => terminal.seat_status === 'observed'
     ? [terminal.address, terminal.seat, terminal.issue, terminal.status, terminal.agent] : [terminal.address, terminal.reason, terminal.agent])).toEqual([
-    ['t1', 'worker', 1476, 'blocked', 'codex'], ['t2', 'worker', 1475, 'done', 'claude-code'],
+    ['t1', 'worker-astra-medium', 1476, 'blocked', 'codex'], ['t2', 'worker-astra-medium', 1475, 'done', 'claude-code'],
     ['t3', 'orchestrator', null, 'idle', null], ['t4', 'seat_label_missing', 'sleep'],
   ]);
   // One hc core holds seats of two repositories with parent #1474; each board reads only its own repository id.
@@ -1281,7 +1284,7 @@ test('attention rules use worker seats and delivery windows also count review se
   const board = replay();
   if (board.execution.status !== 'observed') throw new Error('the replay observes the seats');
   const [blocked, done] = board.execution.terminals;
-  for (const seat of ['worker', 'worker-deep', 'worker-opus', 'worker-neon', 'worker-neon-deep', 'worker-light', 'worker-custom', 'gatekeeper', 'gatekeeper-fallback', 'reviewer', 'orchestrator', 'council', 'worker_invalid']) {
+  for (const seat of ['worker-astra-medium', 'worker-astra-xhigh', 'worker-opus-xhigh', 'worker-neon-high', 'worker-neon-xhigh', 'worker-helium-xhigh', 'worker-custom', 'gatekeeper', 'gatekeeper-fallback', 'reviewer', 'orchestrator', 'council', 'worker_invalid']) {
     const terminals = [{ ...blocked!, seat }, { ...done!, seat }] as BoardTerminalV1[];
     const candidate: BoardV1 = { ...board, items: board.items.map(item => item.number === 1475 ? { ...item, claim_status: { status_kind: 'none' } } : item), execution: { status: 'observed', terminals } };
     const attention = evaluateBoardAttention(candidate);
@@ -1294,13 +1297,14 @@ test('attention rules use worker seats and delivery windows also count review se
 
 test('worker and council briefs batch read-only probes across runtimes', () => {
   const native = DEFAULT_SEATS_CONFIG;
-  const magpie = defaultSeatsConfig('magpie');
+  const magpieWorker = { runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash', effort: 'high' } as const;
+  const workers = { ...FIXED_SEATS.workers, ...workerSeats(magpieWorker) };
   const instructions = 'Batch independent read-only shell probes into one compound command and avoid re-reading outputs already in context.';
   for (const brief of [
-    buildSeatLaunch('worker-opus', native['worker-opus'], 'defaults', []).brief,
-    buildSeatLaunch('worker', native.worker, 'defaults', []).brief,
-    agySeatBrief('worker-neon', native['worker-neon']),
-    buildSeatLaunch('worker-light', magpie['worker-light']!, 'defaults', []).brief,
+    buildSeatLaunch('worker-opus-high', workers['worker-opus-high']!, 'defaults', []).brief,
+    buildSeatLaunch('worker-astra-medium', workers['worker-astra-medium']!, 'defaults', []).brief,
+    agySeatBrief('worker-neon-high', workers['worker-neon-high']!),
+    buildSeatLaunch('worker-deepseek-flash-high', workers['worker-deepseek-flash-high']!, 'defaults', []).brief,
     buildSeatLaunch('council', { ...native.reviewer, model: 'fable' }, 'seats', []).brief,
   ]) expect(brief).toContain(instructions);
 });
@@ -1360,7 +1364,7 @@ test('each live seat outside the stage takes the desk state of the room rules', 
   ] as const) {
     const terminal = { ...seat, ...labels, status } as BoardTerminalV1;
     const one: BoardV1 = { ...board, pull_requests: [source], items: [{ ...item, claim_status }] };
-    expect(desks(one, [terminal])).toEqual([{ seat: 'worker', agent: 'codex', issue: 'issue' in labels ? null : 1476, pr: 'pr' in labels ? null : 1499, state }]);
+    expect(desks(one, [terminal])).toEqual([{ seat: 'worker-astra-medium', agent: 'codex', issue: 'issue' in labels ? null : 1476, pr: 'pr' in labels ? null : 1499, state }]);
   }
   const finished = { ...seat, state: 'finished' } as BoardTerminalV1, orchestrator = { ...seat, seat: 'orchestrator' } as BoardTerminalV1;
   expect(desks(board, [finished, orchestrator])).toEqual([]);
@@ -1489,11 +1493,9 @@ test('decoders refuse a missing or invalid plan revision, merge policy or seat b
   }
 });
 
-test('board JSON projects dispatch and review substitutions from write-access comments', () => {
+test('board JSON projects review substitutions from write-access comments', () => {
   const reason = 'seat_provider_unavailable';
   const observed = replay({
-    parent: data => issueNode(data, 1475).comments.nodes.push(comment(
-      `repo-harness issue claim\nStatus: active\nSeat substitution: worker | pi magpie/codex/gpt-6.2-sol high | codex gpt-6.2-sol | ${reason}`, '2026-11-02T21:50:00Z')),
     pulls: data => {
       const pr = data.repository.pr1491;
       const marker = `repo-harness review start\nSubject: ${pr.headRefOid}\nSeat: gatekeeper`;
@@ -1504,9 +1506,6 @@ test('board JSON projects dispatch and review substitutions from write-access co
     },
   });
   const result = decodeBoard(JSON.parse(JSON.stringify(observed)));
-  expect(result.items.find(entry => entry.number === 1475)?.seat_substitutions).toEqual([
-    { seat: 'worker', configured: 'pi magpie/codex/gpt-6.2-sol high', used: 'codex gpt-6.2-sol', reason },
-  ]);
   expect(result.pull_requests.find(entry => entry.number === 1491)?.seat_substitutions).toEqual([
     { seat: 'gatekeeper', configured: 'pi google-ai-ultra/gemini-4-neon high', used: 'codex gpt-6.2-sol', reason },
   ]);
@@ -3220,7 +3219,7 @@ test('board read observes every REST parent page and refuses an incomplete paren
       google_ai_ultra: { state: 'unknown', remaining: null },
       gemini_app: { state: 'unknown', remaining: null },
     } as const;
-    return planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota, terminals: [], parent }).coordinator;
+    return planDispatch({ seats: FIXED_SEATS, quota, terminals: [], parent }).coordinator;
   };
   expect([coordinator(false), coordinator(true)]).toEqual([claim.url, null]);
 });
@@ -3583,7 +3582,7 @@ test('seat branch: git in the terminal directory on both reads; each unreadable 
   run('git', ['checkout', '-q', '--detach'], detached);
   const plain = tmpWorkspace('board-seat-plain'); roots.push(plain);
   const directories: Readonly<Record<string, string | undefined>> = { t1: branched, t2: detached, t3: plain, t4: join(plain, 'gone'), t5: undefined };
-  const terminal = (cwd: string | undefined) => ({ cwd, labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker', 'repo-harness.parent': '1474' } });
+  const terminal = (cwd: string | undefined) => ({ cwd, labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker-astra-medium', 'repo-harness.parent': '1474' } });
   const hc = watchHc({ FAKE_LS: Object.keys(directories).map(address => ({ address, state: 'live' })),
     FAKE_TERMINALS: Object.fromEntries(Object.entries(directories).map(([address, cwd]) => [address, terminal(cwd)])) });
   const expected = [['t1', 'feat/1806-seat'], ['t2', null], ['t3', null], ['t4', null], ['t5', null]];
@@ -3598,7 +3597,7 @@ test('seat branch: git in the terminal directory on both reads; each unreadable 
 });
 
 test('board seats CLI: includes seats without a parent and keeps the repository seat fields and branches', () => {
-  const labels = { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker', 'repo-harness.issue': '1941', 'repo-harness.pr': '1942' };
+  const labels = { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker-astra-medium', 'repo-harness.issue': '1941', 'repo-harness.pr': '1942' };
   const hc = watchHc({
     FAKE_LS: ['t1', 't2', 't3', 't4', 't5'].map(address => ({ address, state: 'live' })),
     FAKE_TERMINALS: {
@@ -3619,7 +3618,7 @@ test('board seats CLI: includes seats without a parent and keeps the repository 
   const document = JSON.parse(result.stdout);
   expect([document.protocol, document.kind, document.repository_id]).toEqual([1, 'repo-harness.board-seats', '1186405141']);
   expect(document.seats.map((seat: Json) => [seat.address, seat.seat, seat.issue, seat.pr, seat.parent, seat.branch]))
-    .toEqual([['t1', 'worker', 1941, 1942, null, 'main'], ['t2', 'worker', 1941, 1942, '1900', null]]);
+    .toEqual([['t1', 'worker-astra-medium', 1941, 1942, null, 'main'], ['t2', 'worker-astra-medium', 1941, 1942, '1900', null]]);
   expect(result.stdout).not.toContain(hc.root);
 });
 
@@ -3653,12 +3652,12 @@ function replayParents(gh: (args: readonly string[]) => GhAnswer, hc = true): Bo
 test('parent counts retain nonempty seat labels with invalid issue or PR labels, and exclude an empty seat label', () => {
   const { parent: _parent, seat_status: _status, seat: _seat, issue: _issue, pr: _pr, ...terminal } = boardSeatsFixture.seats[0]!;
   const seats = projectBoardSeats('1186405141', REPLAY_NOW.toISOString(), [
-    { ...terminal, state: 'live', labels: { seat: 'worker', parent: '1474', issue: 'invalid' } },
-    { ...terminal, state: 'live', address: 't2', labels: { seat: 'worker', parent: '1474', pr: 'invalid' } },
+    { ...terminal, state: 'live', labels: { seat: 'worker-astra-medium', parent: '1474', issue: 'invalid' } },
+    { ...terminal, state: 'live', address: 't2', labels: { seat: 'worker-astra-medium', parent: '1474', pr: 'invalid' } },
     { ...terminal, state: 'live', address: 't3', labels: { seat: '', parent: '1651' } },
   ]);
   expect(decodeBoardSeats(JSON.parse(JSON.stringify(seats))).seats.map(seat => [seat.seat, seat.seat_status])).toEqual([
-    ['worker', 'unavailable'], ['worker', 'unavailable'], ['', 'unavailable'],
+    ['worker-astra-medium', 'unavailable'], ['worker-astra-medium', 'unavailable'], ['', 'unavailable'],
   ]);
   const joined = joinBoardParents(decodeBoardParents(boardParentsFixture), seats);
   expect(joined.parents.map(parent => [parent.number, parent.seats])).toEqual([[1474, 2], [1651, 0]]);
@@ -3957,7 +3956,7 @@ test('A9 binds an issue-labeled seat to a merged pull request only when its bran
   if (recorded.execution.status !== 'observed') throw new Error('the replay observes the seats');
   const baseSeat = recorded.execution.terminals[0]!;
   const worker = (address: string, patch: Partial<Extract<BoardTerminalV1, { readonly seat_status: 'observed' }>>): BoardTerminalV1 =>
-    ({ ...baseSeat, address, seat: 'worker', status: 'working', issue: 1479, pr: null, branch: null, ...patch });
+    ({ ...baseSeat, address, seat: 'worker-astra-medium', status: 'working', issue: 1479, pr: null, branch: null, ...patch });
   const a9Hits = (board: BoardV1) => evaluateBoardAttention(board).findings
     .filter(finding => finding.rule === 'A9')
     .map(finding => [finding.terminals, finding.pull_requests]);
@@ -4250,7 +4249,7 @@ test('rules A12 to A18 fire past their threshold with their message, not at it, 
   const sha = base.pull_requests.find(entry => entry.number === 1494)!.head_sha.slice(0, 9);
   const url = 'https://github.com/Ancienttwo/repo-harness/issues/1477#issuecomment-1';
   const terminal = (status_ms: number | null) => ({ address: 't1', name: null, agent: null, state: 'live', status: 'idle', status_kind: null, status_msg: null, status_ms, turn: 1, branch: null,
-    seat_status: 'observed', seat: 'worker', issue: 1477, pr: null }) as BoardTerminalV1;
+    seat_status: 'observed', seat: 'worker-astra-medium', issue: 1477, pr: null }) as BoardTerminalV1;
   const readiness = (code: string) => ({ ...base.pull_requests.find(entry => entry.number === 1494)!.merge_readiness!, ready: false, blockers: [{ code, attention_owner: 'agent' }] }) as PullRequestReadinessV2;
   expect(messages(base)).toEqual([]);
 
@@ -4310,7 +4309,7 @@ test('A22 flags a seat with unchanged progress fingerprint (including stage seat
   const makeSeat = (address: string, seatName: string, extra: Partial<BoardTerminalV1> = {}) =>
     ({ address, name: null, agent: 'pi', state: 'live', status: 'working', status_kind: null, status_msg: null, status_ms: since, turn: 3, where: 'repo-harness / 1',
       branch: null, seat_status: 'observed', seat: seatName, issue: null, pr: null, ...extra }) as BoardTerminalV1;
-  const seat = makeSeat('t7', 'worker', { issue: 1477 });
+  const seat = makeSeat('t7', 'worker-astra-medium', { issue: 1477 });
   const screen = (text: string) => seatScreenHash(text);
   const probe = (patch: Json = {}) => ({
     address: 't7', status_ms: since, turn: 3, children: 0, screen_hash: screen('\u280b Working (5m 12s \u00b7 \u2193 2.1k tokens)'),
@@ -4331,7 +4330,7 @@ test('A22 flags a seat with unchanged progress fingerprint (including stage seat
   const later = probe({ screen_hash: screen('\u2819 Working (6m 40s \u00b7 \u2193 2.1k tokens)') });
   // Reported-working probes must stay unchanged for > STALLED_WORKING_MS; observations 1s apart do not fire A22.
   expect(a22(board([probe()]), prevBoard([later], [seat], oneSecondAgo))).toEqual([[], []]);
-  expect(a22(board([probe()]), prevBoard([later]))).toEqual([[['orchestrator', [1477], 'worker t7 is working for 6 min with no child process and an unchanged screen since the read before; read the pane, it may be a stalled stream']], []]);
+  expect(a22(board([probe()]), prevBoard([later]))).toEqual([[['orchestrator', [1477], 'worker-astra-medium t7 is working for 6 min with no child process and an unchanged screen since the read before; read the pane, it may be a stalled stream']], []]);
   expect(a22(board([probe()]), prevBoard([probe({ screen_hash: screen('\u2819 Working (6m 40s \u00b7 \u2193 2.3k tokens)') })]))).toEqual([[], []]);
   expect(a22(board([probe({ children: 1, child_pids_digest: childPidsDigest([9001]) })]), prevBoard([probe()]))).toEqual([[], []]);
   expect(a22(board([probe()]), prevBoard([probe({ turn: 2 })]))).toEqual([[], []]);
@@ -4377,9 +4376,9 @@ test('A22 flags a seat with unchanged progress fingerprint (including stage seat
   const screens: string[] = [];
   const host: BoardHostPortsV1 = { ...boardHostPorts({ env: { PATH: '/nonexistent' } }),
     seatTerminals: () => ({ status: 'observed', terminals: [
-      read('t7', 'worker', since, 4242, { issue: '1477' }),
+      read('t7', 'worker-astra-medium', since, 4242, { issue: '1477' }),
       read('t3', 'orchestrator', since, 4444),
-      read('t8', 'worker', Date.parse(recorded.observed_at) - 60_000, 4343, { issue: '1477' }),
+      read('t8', 'worker-astra-medium', Date.parse(recorded.observed_at) - 60_000, 4343, { issue: '1477' }),
     ] }),
     childProcessCounts: () => ({ status: 'observed', counts: new Map([[4343, 2], [4444, 1]]), child_pids: new Map([[4343, [10, 11]], [4444, [5001]]]) }),
     seatRead: (address) => { screens.push(address); return { status: 'observed', text: '\u280b Working (5m 12s)', complete: false, why: 'working' }; } };
@@ -4451,7 +4450,7 @@ describe('A22 task seats with unreported status', () => {
   const findings = (board: BoardV1, minutesAgo = 6) => allFindings(board, minutesAgo).filter(finding => finding.terminals.includes('t7'));
 
   test('resolves a branch without letting an older merge hide an open assignment, and monitors orchestrator too', () => {
-    const worker = { seat: 'worker' };
+    const worker = { seat: 'worker-astra-medium' };
     const workerBoard = setup(worker);
     expect(findings(workerBoard)).toHaveLength(1);
     // Unreported orchestrator t8 is also monitored by A22, and the owner gets its finding.
@@ -4461,13 +4460,13 @@ describe('A22 task seats with unreported status', () => {
     expect(decodeBoard(reused).seat_liveness).toEqual({ status: 'observed', probes: [probe('t7'), probe('t8')] });
     expect(findings(reused)).toMatchObject([{ pull_requests: [1494], terminals: ['t7'] }]);
     expect(findings(reused, 5)).toHaveLength(0);
-    const labeled = { seat: 'worker', issue: '1479' };
+    const labeled = { seat: 'worker-astra-medium', issue: '1479' };
     expect(findings(setup(labeled, { mergedAssignment: true }))).toHaveLength(0);
     expect(findings(setup(labeled, { mergedAssignment: true, historical: 'same-branch' }))).toHaveLength(1);
   });
 
   test('requires a completion status for the assigned PR, head and current writer claim', () => {
-    const worker = { seat: 'worker', issue: '1479' };
+    const worker = { seat: 'worker-astra-medium', issue: '1479' };
     const ready = 'ready for review; claim remains active';
     expect(findings(setup(worker, { statuses: [claimStatus(oldClaim, ready)] }))).toHaveLength(0);
     expect(findings(setup(worker, { statuses: [claimStatus(oldClaim, 'done')] }))).toHaveLength(0);
@@ -4493,7 +4492,7 @@ describe('A22 task seats with unreported status', () => {
   });
 
   test('preserves first unchanged observation across <5m event-driven polls and resets on fingerprint, turn, or status change', async () => {
-    const base = setup({ seat: 'worker' });
+    const base = setup({ seat: 'worker-astra-medium' });
     const boardAt = (offsetMinutes: number, patch?: {
       readonly screen?: string;
       readonly turn?: number;
@@ -4665,7 +4664,7 @@ test('A20 fires for a required check that is pending or missing past the thresho
 });
 
 test('A21 fires for a live seat that no Herdr.app pane shows: the host read maps the where label, and a bound seat does not fire', () => {
-  const labels = { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker', 'repo-harness.parent': '1474' };
+  const labels = { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker-astra-medium', 'repo-harness.parent': '1474' };
   const hc = watchHc({ FAKE_LS: ['t1', 't2'].map(address => ({ address, state: 'live' })), FAKE_TERMINALS: {
     t1: { labels: { ...labels, 'repo-harness.issue': '1476', 'herdr.space': 'sp1', where: 'repo-harness / #1474' } },
     t2: { labels: { ...labels, 'repo-harness.issue': '1477' } },
@@ -4674,7 +4673,7 @@ test('A21 fires for a live seat that no Herdr.app pane shows: the host read maps
   expect(read.status === 'observed' && read.terminals.map(terminal => [terminal.address, terminal.where])).toEqual([['t1', 'repo-harness / #1474'], ['t2', null]]);
   const attention = evaluateBoardAttention(replay({ host: boardHostPorts(hc.options) }));
   expect(attention.findings.filter(finding => finding.rule === 'A21').map(finding => [finding.message, finding.issues, finding.terminals, finding.priority, finding.route]))
-    .toEqual([[`worker t2 of #1477 has no Herdr.app pane: give it one with herdr-app do terminal.keep '{"terminal":"t2"}'`, [1477], ['t2'], 'P1', 'orchestrator']]);
+    .toEqual([[`worker-astra-medium t2 of #1477 has no Herdr.app pane: give it one with herdr-app do terminal.keep '{"terminal":"t2"}'`, [1477], ['t2'], 'P1', 'orchestrator']]);
 });
 
 test('R2 counts every shared file, the changelog fragments included', () => {
@@ -4755,7 +4754,7 @@ test('watch window: idle sends at once, blocked waits, and working sends at wind
   const board = replay();
   const seat = (address: string, seatName: string, status: string | null) =>
     ({ address, name: null, agent: null, state: 'live', status, status_kind: null, status_msg: null, status_ms: null, turn: 1, branch: null, seat_status: 'observed', seat: seatName, issue: null, pr: null }) as BoardTerminalV1;
-  const terminals = [seat('t1', 'worker', 'working'), seat('t3', 'orchestrator', 'idle'), seat('t6', 'orchestrator', 'blocked'),
+  const terminals = [seat('t1', 'worker-astra-medium', 'working'), seat('t3', 'orchestrator', 'idle'), seat('t6', 'orchestrator', 'blocked'),
     seat('t7', 'orchestrator', 'blocked'), seat('t8', 'orchestrator', 'working'), seat('t10', 'orchestrator', 'blocked'),
     seat('t11', 'orchestrator', 'blocked'), seat('t12', 'orchestrator', 'blocked')];
   const watched = { ...board, execution: { status: 'observed', terminals } } as BoardV1;
@@ -4871,7 +4870,7 @@ test('watch window: persistent P0/P1 findings re-remind up to MAX_SENDS_PER_FIND
   const start = REPLAY_NOW.getTime();
   const seat = (address: string, seatName: string, status: string | null, extra: Partial<BoardTerminalV1> = {}): BoardTerminalV1 =>
     ({ address, name: null, agent: null, state: 'live', status, status_kind: null, status_msg: null, status_ms: null, turn: 1, where: 'repo-harness / #1474', branch: null, seat_status: 'observed', seat: seatName, issue: null, pr: null, ...extra }) as BoardTerminalV1;
-  const workerBlocked = seat('t1', 'worker', 'blocked', { agent: 'codex', status_ms: start - 11 * 60_000, issue: 1476 });
+  const workerBlocked = seat('t1', 'worker-astra-medium', 'blocked', { agent: 'codex', status_ms: start - 11 * 60_000, issue: 1476 });
   const orch = seat('t3', 'orchestrator', 'idle');
   const watched: BoardV1 = { ...base, execution: { status: 'observed', terminals: [workerBlocked, orch] } };
   const hc = watchHc({ FAKE_TERMINALS: { t3: {} } });
@@ -5033,9 +5032,9 @@ test.each(['read succeeds', 'reader throws', 'provider unavailable'] as const)('
   });
   const hc = watchHc({ FAKE_TERMINALS: { t3: { status: { state: 'idle' } } } });
   const log_path = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: hc.root });
-  const terminals = [seat('t1', 'worker-opus', 'blocked', workerItem.number), seat('t2', 'worker', 'idle', workerItem.number),
-    seat('t3', 'orchestrator', 'idle', null), seat('t4', 'reviewer', 'done', null, reviewPr.number), seat('t5', 'worker-neon', 'blocked', workerItem.number)];
-  const seats = { ...DEFAULT_SEATS_CONFIG, worker: DEFAULT_SEATS_CONFIG['worker-opus'] };
+  const terminals = [seat('t1', 'worker-opus-high', 'blocked', workerItem.number), seat('t2', 'worker-opus-xhigh', 'idle', workerItem.number),
+    seat('t3', 'orchestrator', 'idle', null), seat('t4', 'reviewer', 'done', null, reviewPr.number), seat('t5', 'worker-neon-high', 'blocked', workerItem.number)];
+  const seats = { ...FIXED_SEATS, workers: { ...FIXED_SEATS.workers, ...workerSeats({ runtime: 'claude', model: 'opus', effort: 'xhigh' }) } };
   const capture = decodeClaudeQuotaCapture({ observed_at: new Date(start - 31 * 60_000).toISOString(), rate_limits: {
     five_hour: { used_percentage: 100, resets_at: firstResetAt / 1000 },
     ...(failAtFirstReset ? { seven_day: { used_percentage: 100, resets_at: resetAt / 1000 } } : {}),
@@ -5085,8 +5084,8 @@ test('watch window: failed/blocked/ended re-reminders and collect failures keep 
   const start = REPLAY_NOW.getTime();
   const seat = (address: string, seatName: string, status: string | null, extra: Partial<BoardTerminalV1> = {}): BoardTerminalV1 =>
     ({ address, name: null, agent: null, state: 'live', status, status_kind: null, status_msg: null, status_ms: null, turn: 1, where: 'repo-harness / #1474', branch: null, seat_status: 'observed', seat: seatName, issue: null, pr: null, ...extra }) as BoardTerminalV1;
-  const blockedWorker = seat('t1', 'worker', 'blocked', { agent: 'codex', status_ms: start - 11 * 60_000, issue: 1476 });
-  const idleWorker = seat('t1', 'worker', 'idle', { agent: 'codex', status_ms: start, issue: 1476 });
+  const blockedWorker = seat('t1', 'worker-astra-medium', 'blocked', { agent: 'codex', status_ms: start - 11 * 60_000, issue: 1476 });
+  const idleWorker = seat('t1', 'worker-astra-medium', 'idle', { agent: 'codex', status_ms: start, issue: 1476 });
   const makeBoard = (worker: BoardTerminalV1, orchStatus: string | null = 'idle'): BoardV1 =>
     ({ ...base, execution: { status: 'observed', terminals: [worker, seat('t3', 'orchestrator', orchStatus)] } });
 
@@ -5296,7 +5295,7 @@ test('collect-error alert resolves live orchestrators before the previous board,
     const prevOrchestrator: BoardV1 = { ...baseBoard, execution: { status: 'observed', terminals: [makeBoardSeat('t1', 'orchestrator')] } };
     const host1 = makeMockHost(
       (terminal) => { sent1.push(terminal); return { status: 'sent' }; },
-      () => ({ status: 'observed', terminals: [makeLiveSeat('t9', 'worker')] }),
+      () => ({ status: 'observed', terminals: [makeLiveSeat('t9', 'worker-astra-medium')] }),
     );
     for (let i = 0; i < 4; i++) {
       await runAttentionWindow({ parent: 1474, deliver: true, log_path: log1, sent: slots1, previous: prevOrchestrator, host: host1, collect: failSource, now: () => REPLAY_NOW, sleep: async () => {} });
@@ -5413,7 +5412,7 @@ test('sleepUntilHcEventOrDeadline returns wake reason and seat events skip defer
     type: 'snapshot',
     seq: 10,
     terminals: [
-      { address: 't1', name: null, state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker' }, status: { state: 'working' }, turn: 1, pid: 100, foreground: null, reason: null },
+      { address: 't1', name: null, state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker-astra-medium' }, status: { state: 'working' }, turn: 1, pid: 100, foreground: null, reason: null },
       { address: 't99', name: null, state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.service': 'attention' }, status: null, turn: 0, pid: 200, foreground: null, reason: null },
     ],
   });
@@ -5541,7 +5540,7 @@ test('sleepUntilHcEventOrDeadline returns wake reason and seat events skip defer
     ...baseBoard,
     execution: {
       status: 'observed',
-      terminals: [seat('t1', 'worker', 'working'), seat('t6', 'orchestrator', 'blocked'), seat('t9', 'orchestrator', 'working')],
+      terminals: [seat('t1', 'worker-astra-medium', 'working'), seat('t6', 'orchestrator', 'blocked'), seat('t9', 'orchestrator', 'working')],
     },
   };
   const sentDeliveries: string[] = [];
@@ -5586,7 +5585,7 @@ test('sleepUntilHcEventOrDeadline returns wake reason and seat events skip defer
     type: 'snapshot',
     seq: 20,
     terminals: [
-      { address: 't1', name: null, state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker' }, status: { state: 'working' }, turn: 1, pid: 100, foreground: null, reason: null },
+      { address: 't1', name: null, state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker-astra-medium' }, status: { state: 'working' }, turn: 1, pid: 100, foreground: null, reason: null },
     ],
   });
   eventEmit({ type: 'event', seq: 21, terminal: 't1', event: 'status', data: { status: 'done' } });
@@ -5744,8 +5743,8 @@ test('recurring 4m worker status events preserve the original delivery deadline 
     execution: {
       status: 'observed',
       terminals: [
-        { address: 't1', name: null, agent: 'pi', state: 'live', status: 'working', status_kind: null, status_msg: null, status_ms: startMs + offsetMin * min, turn: offsetMin + 1, where: 'repo-harness / #1474', branch: null, seat_status: 'observed', seat: 'worker', issue: 1477, pr: null },
-        { address: 't3', name: null, agent: 'claude', state: 'live', status: 'working', status_kind: null, status_msg: null, status_ms: workingSince, turn: 3, where: 'repo-harness / #1474', branch: null, seat_status: 'observed', seat: 'worker', issue: 1478, pr: null },
+        { address: 't1', name: null, agent: 'pi', state: 'live', status: 'working', status_kind: null, status_msg: null, status_ms: startMs + offsetMin * min, turn: offsetMin + 1, where: 'repo-harness / #1474', branch: null, seat_status: 'observed', seat: 'worker-astra-medium', issue: 1477, pr: null },
+        { address: 't3', name: null, agent: 'claude', state: 'live', status: 'working', status_kind: null, status_msg: null, status_ms: workingSince, turn: 3, where: 'repo-harness / #1474', branch: null, seat_status: 'observed', seat: 'worker-astra-medium', issue: 1478, pr: null },
         { address: 't9', name: null, agent: 'claude', state: 'live', status: 'working', status_kind: null, status_msg: null, status_ms: startMs, turn: 2, where: 'repo-harness / #1474', branch: null, seat_status: 'observed', seat: 'orchestrator', issue: null, pr: null },
       ],
     },
@@ -5808,7 +5807,7 @@ test('recurring 4m worker status events preserve the original delivery deadline 
             type: 'snapshot',
             seq: seq++,
             terminals: [
-              { address: 't1', name: null, state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker' }, status: { state: 'working' }, turn: 1, pid: 100, foreground: null, reason: null },
+              { address: 't1', name: null, state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker-astra-medium' }, status: { state: 'working' }, turn: 1, pid: 100, foreground: null, reason: null },
             ],
           });
           emit({ type: 'event', seq: seq++, terminal: 't1', event: 'status', data: { status: 'done' } });
@@ -5834,7 +5833,7 @@ test('recurring 4m worker status events preserve the original delivery deadline 
   expect(stalled.sentMessages.filter(entry => entry.text.includes('P1 A22:'))).toEqual([]);
   const expired = await stalled.runStep(24, null);
   expect(expired.didSubscribe).toBe(false);
-  const a22Sends = stalled.sentMessages.filter(entry => entry.terminal === 't9' && entry.text.includes('P1 A22: worker t3'));
+  const a22Sends = stalled.sentMessages.filter(entry => entry.terminal === 't9' && entry.text.includes('P1 A22: worker-astra-medium t3'));
   expect(a22Sends).toHaveLength(1);
   expect(a22Sends[0]!.atMin).toBe(24);
 
@@ -5867,7 +5866,7 @@ test('review notices carry per destination terminal across event wakes and suppr
     execution: {
       status: 'observed',
       terminals: [
-        { address: 't1', name: null, agent: 'pi', state: 'live', status: 'working', status_kind: null, status_msg: null, status_ms: startMs, turn: 1, where: 'repo-harness / #1474', branch: null, seat_status: 'observed', seat: 'worker', issue: 1477, pr: null },
+        { address: 't1', name: null, agent: 'pi', state: 'live', status: 'working', status_kind: null, status_msg: null, status_ms: startMs, turn: 1, where: 'repo-harness / #1474', branch: null, seat_status: 'observed', seat: 'worker-astra-medium', issue: 1477, pr: null },
         ...orchestrators.map(orch => ({
           address: orch.address, name: null, agent: 'claude', state: 'live' as const, status: orch.status,
           status_kind: null, status_msg: null, status_ms: startMs, turn: 1, where: 'repo-harness / #1474',
@@ -5936,7 +5935,7 @@ test('review notices carry per destination terminal across event wakes and suppr
             type: 'snapshot',
             seq: seq++,
             terminals: [
-              { address: 't1', name: null, state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker' }, status: { state: 'working' }, turn: 1, pid: 100, foreground: null, reason: null },
+              { address: 't1', name: null, state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker-astra-medium' }, status: { state: 'working' }, turn: 1, pid: 100, foreground: null, reason: null },
               ...orchestrators.map((orch, idx) => ({
                 address: orch.address, name: null, state: 'live' as const,
                 labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'orchestrator' },
@@ -6214,7 +6213,7 @@ test('Supervisor notices keep their planned recipient: the orchestrator role or 
   const env = { HOME: home, REPO_HARNESS_HOME: home, PATH: '/nonexistent' };
   const seat = (address: string, name: string, issue: number | null) =>
     ({ address, state: 'live', status: 'idle', seat_status: 'observed', seat: name, issue, pr: null }) as BoardTerminalV1;
-  const board = { ...replay(), execution: { status: 'observed', terminals: [seat('t1', 'worker', 1476), seat('t2', 'worker', 1477), seat('t3', 'orchestrator', null)] } } as BoardV1;
+  const board = { ...replay(), execution: { status: 'observed', terminals: [seat('t1', 'worker-astra-medium', 1476), seat('t2', 'worker-astra-medium', 1477), seat('t3', 'orchestrator', null)] } } as BoardV1;
   const previousMask = process.umask();
   const service = await startMailboxService(env);
   try {
@@ -6264,7 +6263,7 @@ test('the Supervisor reads ready work in a thread and queues the capacity notice
   const gh = join(root, 'gh');
   writeFileSync(gh, `#!${process.execPath}
 const path = process.argv[5];
-const labels = ['tier:low', 'route:simple_fast'];
+const labels = ['tier:low', 'route:fast'];
 const issue = { number: 3861, title: 'Standalone', html_url: 'https://github.com/o/r/issues/3861', state: 'open', body: null,
   created_at: '2026-12-03T10:00:00Z', updated_at: '2026-12-03T10:00:00Z', repository_url: 'https://api.github.com/repos/o/r',
   user: { login: 'owner' }, labels: labels.map(name => ({ name })), sub_issues_summary: { total: 0, completed: 0 },
@@ -6280,11 +6279,13 @@ console.log(JSON.stringify(reply));
   initGitRepo(root);
   startAutopilot({ repo_root: root, source: AUTOPILOT_LOCAL_AUTHORITY });
   const env = { HOME: home, REPO_HARNESS_HOME: home, PATH: '/bin:/usr/bin', REPO_HARNESS_GH_BIN: gh };
+  mkdirSync(join(home, '.repo-harness'));
+  writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({ seats: FIXED_SEATS }));
   const seat = (address: string, name: string, status: string) =>
     ({ address, state: 'live', status, turn: 1, labels: { seat: name } }) as BoardSeatTerminalReadV1;
   let workers = ['t1', 't2'];
   const seatTerminals: BoardHostPortsV1['seatTerminals'] = () =>
-    ({ status: 'observed', terminals: [seat('t3', 'orchestrator', 'idle'), ...workers.map(address => seat(address, 'worker', 'working'))] });
+    ({ status: 'observed', terminals: [seat('t3', 'orchestrator', 'idle'), ...workers.map(address => seat(address, 'worker-astra-medium', 'working'))] });
   const previousMask = process.umask();
   const service = await startMailboxService(env);
   try {
@@ -6374,7 +6375,7 @@ test('watch service: --watch refuses a terminal without the service labels; star
 
   // The closeout listing adds finished terminals (#2021). A kill that finished the terminal before a failed rm leaves it for the retry, which removes it with rm only.
   const retry = watchHc({ FAKE_RM_FAIL: '1', FAKE_LS: [{ address: 't3', state: 'live' }],
-    FAKE_TERMINALS: { t3: { labels: { 'repo-harness.seat': 'worker', 'repo-harness.repository': '1186405141' } } } });
+    FAKE_TERMINALS: { t3: { labels: { 'repo-harness.seat': 'worker-astra-medium', 'repo-harness.repository': '1186405141' } } } });
   expect(boardHostPorts(retry.options).closeTerminal('t3')).toEqual({ status: 'unavailable', reason: 'hc_failed' });
   const retryPorts = boardHostPorts({ env: { ...retry.options.env, FAKE_RM_FAIL: '', FAKE_LS: JSON.stringify([{ address: 't3', state: 'finished' }]) } });
   const finished = retryPorts.closeoutTerminals('1186405141');
@@ -6392,12 +6393,12 @@ test('watch service: --watch refuses a terminal without the service labels; star
     FAKE_LS: ['t5', 't7', 't11', 't12', 't16', 't17', 't18', 't19', 't21'].map(address => ({ address, state: 'live', agent: agents[address] })),
     FAKE_TERMINALS: {
       // t5 is the attention watcher of this repository; t21 is a seat with an invalid pr label.
-      t5: { labels: { ...labels, 'repo-harness.repository': '1186405141' } }, t21: room('1186405141', { 'repo-harness.seat': 'worker', 'repo-harness.pr': 'x' }),
+      t5: { labels: { ...labels, 'repo-harness.repository': '1186405141' } }, t21: room('1186405141', { 'repo-harness.seat': 'worker-astra-medium', 'repo-harness.pr': 'x' }),
       t7: { ...room('1186405141', { 'repo-harness.seat': 'orchestrator' }), status: { state: 'blocked', msg: `push failed:\nghp_${'a'.repeat(30)}` } }, t11: room('1186405141', { 'repo-harness.seat': 'orchestrator' }),
       t12: room('1186405141', { 'repo-harness.seat': 'orchestrator', 'repo-harness.parent': '1503' }),
-      t16: room('1186405141', { 'repo-harness.seat': 'worker', 'repo-harness.parent': '1474', 'repo-harness.issue': '1721' }),
-      t17: room('1186405141', { 'repo-harness.seat': 'worker', 'repo-harness.parent': '1503', 'repo-harness.issue': '1773' }),
-      t18: room('1186405141', { 'repo-harness.seat': 'worker', 'repo-harness.issue': '1774' }),
+      t16: room('1186405141', { 'repo-harness.seat': 'worker-astra-medium', 'repo-harness.parent': '1474', 'repo-harness.issue': '1721' }),
+      t17: room('1186405141', { 'repo-harness.seat': 'worker-astra-medium', 'repo-harness.parent': '1503', 'repo-harness.issue': '1773' }),
+      t18: room('1186405141', { 'repo-harness.seat': 'worker-astra-medium', 'repo-harness.issue': '1774' }),
       t19: room('987654321', { 'repo-harness.seat': 'orchestrator' }),
     },
   });
@@ -6413,7 +6414,7 @@ test('watch service: --watch refuses a terminal without the service labels; star
   const officeSeats = projectBoardSeats('1186405141', REPLAY_NOW.toISOString(), seatTerminalsWithBranches(seatRead.terminals)).seats;
   expect(officeSeats.map(seat => [seat.address, seat.seat_status === 'observed' ? [seat.seat, seat.issue] : seat.reason, seat.parent, seat.agent])).toEqual([
     ['t7', ['orchestrator', null], null, 'claude'], ['t11', ['orchestrator', null], null, 'codex'], ['t12', ['orchestrator', null], '1503', 'claude'],
-    ['t16', ['worker', 1721], '1474', 'claude'], ['t17', ['worker', 1773], '1503', 'codex'], ['t18', ['worker', 1774], null, 'claude'],
+    ['t16', ['worker-astra-medium', 1721], '1474', 'claude'], ['t17', ['worker-astra-medium', 1773], '1503', 'codex'], ['t18', ['worker-astra-medium', 1774], null, 'claude'],
     ['t21', 'seat_label_invalid', null, 'codex']]);
 
   // Doctor runs in repository 1186405141. t6 is the watcher of another repository with the same parent.
@@ -6447,11 +6448,11 @@ test('board seats: the issue or pr label of a board item selects a seat with no 
   const hc = watchHc({
     FAKE_LS: ['t1', 't2', 't3', 't4', 't5'].map(address => ({ address, state: 'live' })),
     FAKE_TERMINALS: {
-      t1: room({ 'repo-harness.seat': 'worker-opus', 'repo-harness.issue': '1477' }),
+      t1: room({ 'repo-harness.seat': 'worker-opus-high', 'repo-harness.issue': '1477' }),
       t2: room({ 'repo-harness.seat': 'gatekeeper', 'repo-harness.pr': '1491' }),
-      t3: room({ 'repo-harness.seat': 'worker', 'repo-harness.issue': '1721', 'repo-harness.parent': '1474' }),
+      t3: room({ 'repo-harness.seat': 'worker-astra-medium', 'repo-harness.issue': '1721', 'repo-harness.parent': '1474' }),
       t4: room({ 'repo-harness.seat': 'reviewer', 'repo-harness.pr': '1462' }),
-      t5: room({ 'repo-harness.seat': 'worker', 'repo-harness.parent': '1474' }),
+      t5: room({ 'repo-harness.seat': 'worker-astra-medium', 'repo-harness.parent': '1474' }),
     },
   });
   const board = replay({ host: boardHostPorts(hc.options) });
@@ -6775,7 +6776,7 @@ test('board closeout: proofs come first; a bound, clean, pushed seat closes and 
   const unpushed = checkout('unpushed'), edited = checkout('edited'), cleanOther = checkout('other-clean');
   git(unpushed, 'commit', '-q', '--allow-empty', '-m', 'local only');
   writeFileSync(join(edited, 'note.txt'), 'draft');
-  const terminal = (address: string, cwd: string | null, labels: Record<string, string>, state: 'live' | 'finished' = 'live', seat: string | null = 'worker', status: string | null = 'done') => ({ address, name: null, agent: 'claude-code', state, status,
+  const terminal = (address: string, cwd: string | null, labels: Record<string, string>, state: 'live' | 'finished' = 'live', seat: string | null = 'worker-astra-medium', status: string | null = 'done') => ({ address, name: null, agent: 'claude-code', state, status,
     status_kind: null, status_msg: null, status_ms: null, turn: 1, cwd, foreground_cwd: state === 'live' ? cwd : null, where: 'repo-harness / #1474', agent_pid: null, labels: { ...(seat === null ? {} : { seat }), ...labels } });
   const terminals = [terminal('t1', clean, { issue: '11' }), terminal('t2', clean, { seat: 'gatekeeper', pr: '21' }), terminal('t3', join(root, 'gone-caller'), { seat: 'orchestrator' }, 'finished'),
     terminal('t4', kept, { issue: '12' }), terminal('t5', unpushed, { seat: 'reviewer', pr: '22' }), terminal('t6', kept, { issue: '12', pr: '99' }),
@@ -6796,8 +6797,8 @@ test('board closeout: proofs come first; a bound, clean, pushed seat closes and 
     terminal('t31', join(root, 'gone-other-review'), { seat: 'gatekeeper', pr: '42' }, 'finished'), terminal('t32', join(root, 'gone-task'), {}, 'finished', null),
     // #4043: seats bound to merged PR #32 (no linked worktree on feat/nonhead) and PR #23 (dirty head worktree):
     // clean finished seats in another worktree close; running, dirty, live-child, and missing-subdir-of-dirty-checkout seats stay kept.
-    terminal('t33', dirty, { seat: 'worker', issue: '13' }),
-    terminal('t34', cleanOther, { seat: 'worker', issue: '32' }),
+    terminal('t33', dirty, { seat: 'worker-astra-medium', issue: '13' }),
+    terminal('t34', cleanOther, { seat: 'worker-astra-medium', issue: '32' }),
     terminal('t35', cleanOther, { seat: 'reviewer', pr: '32' }, 'live', 'reviewer', 'idle'),
     terminal('t36', cleanOther, { seat: 'gatekeeper', pr: '32' }, 'live', 'gatekeeper', 'working'),
     terminal('t37', edited, { seat: 'reviewer', pr: '32' }),
@@ -6805,7 +6806,7 @@ test('board closeout: proofs come first; a bound, clean, pushed seat closes and 
     terminal('t39', cleanOther, { seat: 'reviewer', pr: '32' }),
     terminal('t40', join(edited, 'deleted-sub'), { seat: 'reviewer', pr: '32' }, 'finished'),
     terminal('t41', join(edited, 'deleted-stale-sub'), { seat: 'reviewer', pr: '43' }, 'finished'),
-    terminal('t42', autodelAnc, { seat: 'worker', pr: '34' }),
+    terminal('t42', autodelAnc, { seat: 'worker-astra-medium', pr: '34' }),
     terminal('t43', autodelExtra, { seat: 'reviewer', pr: '34' }),
     { ...terminal('t44', autodelAnc, { seat: 'reviewer', pr: '34' }), foreground_cwd: root },
     // #4082: every live closeout path checks foreground_cwd and fails closed when outside this repo, removed outside Git, or unreadable.
@@ -6845,7 +6846,7 @@ test('board closeout: proofs come first; a bound, clean, pushed seat closes and 
   // t31 is reported too and does not keep the worktree; t30 (cwd exists), t32 (no seat label) and the caller t3, which the host
   // reports finished with a missing cwd, stay out of both lists.
   expect([removed.panes, removed.stale_terminals, removed.worktree]).toEqual([
-    [pane('t1', 'worker', null), pane('t2', 'gatekeeper', null), pane('t12', 'reviewer', null)],
+    [pane('t1', 'worker-astra-medium', null), pane('t2', 'gatekeeper', null), pane('t12', 'reviewer', null)],
     [pane('t29', 'reviewer', null), pane('t31', 'gatekeeper', 'hc_failed')], state(clean, 'removed', null)]);
   expect('stopped_codegraph_servers' in removed).toBe(false);
   expect('codegraph_stop_failures' in removed).toBe(false);
@@ -6854,9 +6855,9 @@ test('board closeout: proofs come first; a bound, clean, pushed seat closes and 
 
   const retained = await closeout(22);
   expect([retained.panes, retained.worktree]).toEqual([
-    [pane('t4', 'worker', null), pane('t5', 'reviewer', 'unpushed 1 commit(s) on review/unpushed'), pane('t6', 'worker', 'conflicting_binding pr 99'), pane('t7', 'gatekeeper', 'dirty'),
+    [pane('t4', 'worker-astra-medium', null), pane('t5', 'reviewer', 'unpushed 1 commit(s) on review/unpushed'), pane('t6', 'worker-astra-medium', 'conflicting_binding pr 99'), pane('t7', 'gatekeeper', 'dirty'),
       pane('t10', 'reviewer', 'other_repository'),
-      pane('t13', 'reviewer', 'other_repository'), pane('t14', 'worker', 'conflicting_binding pr 99'), pane('t15', 'reviewer', 'cwd_unknown'),
+      pane('t13', 'reviewer', 'other_repository'), pane('t14', 'worker-astra-medium', 'conflicting_binding pr 99'), pane('t15', 'reviewer', 'cwd_unknown'),
       pane('t46', 'reviewer', 'foreground_cwd_unknown')],
     state(kept, 'kept', 'a pane of the pull request is kept'),
   ]);
@@ -6865,7 +6866,7 @@ test('board closeout: proofs come first; a bound, clean, pushed seat closes and 
   // A missing worktree proof (a dirty worktree) skips only worktree removal (#4043): clean bound t8 closes while dirty-checkout t33 and the dirty worktree stay kept.
   const dirtyWorktree = await closeout(23);
   expect([dirtyWorktree.panes, dirtyWorktree.worktree]).toEqual([
-    [pane('t8', 'reviewer', null), pane('t33', 'worker', 'dirty')],
+    [pane('t8', 'reviewer', null), pane('t33', 'worker-astra-medium', 'dirty')],
     state(dirty, 'kept', `worktree ${dirty} is dirty or unreadable`),
   ]);
   expect([existsSync(join(dirty, 'draft.txt')), run('git', ['rev-parse', '--verify', '--quiet', 'refs/heads/feat/dirty'], main).status]).toEqual([true, 0]);
@@ -6876,7 +6877,7 @@ test('board closeout: proofs come first; a bound, clean, pushed seat closes and 
   const nonhead = await closeout(32);
   expect([nonhead.panes, nonhead.worktree]).toEqual([
     [
-      pane('t34', 'worker', null),
+      pane('t34', 'worker-astra-medium', null),
       pane('t35', 'reviewer', null),
       pane('t36', 'gatekeeper', 'seat_not_done (working)'),
       pane('t37', 'reviewer', 'dirty'),
@@ -6899,7 +6900,7 @@ test('board closeout: proofs come first; a bound, clean, pushed seat closes and 
   const autodel = await closeout(34);
   expect([autodel.panes, autodel.worktree]).toEqual([
     [
-      pane('t42', 'worker', null),
+      pane('t42', 'worker-astra-medium', null),
       pane('t43', 'reviewer', 'no_origin_branch origin/feat/autodel-extra'),
       pane('t44', 'reviewer', 'repository_unproven'),
       pane('t47', 'reviewer', 'foreground_cwd_unknown'),
@@ -6928,9 +6929,9 @@ test('board closeout: proofs come first; a bound, clean, pushed seat closes and 
   expect('codegraph_stop_failures' in surviving).toBe(false);
   // The seat of the Refs-only PR closes by its branch and the worktree goes with it.
   const refs = await closeout(29);
-  expect([refs.panes, refs.worktree]).toEqual([[pane('t20', 'worker', null)], state(refsonly, 'removed', null)]);
+  expect([refs.panes, refs.worktree]).toEqual([[pane('t20', 'worker-astra-medium', null)], state(refsonly, 'removed', null)]);
   const conflict = await closeout(30);
-  expect([conflict.panes, conflict.worktree]).toEqual([[pane('t23', 'worker', null), pane('t22', 'reviewer', 'conflicting_binding pr 99')], state(refsconf, 'kept', 'a pane of the pull request is kept')]);
+  expect([conflict.panes, conflict.worktree]).toEqual([[pane('t23', 'worker-astra-medium', null), pane('t22', 'reviewer', 'conflicting_binding pr 99')], state(refsconf, 'kept', 'a pane of the pull request is kept')]);
   // A finished pane whose cwd directory is gone protects no work: closeout removes its record and the worktree goes (#2658).
   rmSync(withdrawnReview, { recursive: true, force: true });
   const lost = await closeout(31);
@@ -7542,7 +7543,7 @@ else {
   const run_ = (id: number, conclusion: string | null, created: string, updated: string) =>
     ({ id, name: 'Required / CI', status: 'completed', conclusion, created_at: created, run_started_at: created, updated_at: updated, html_url: `https://github.com/x/y/actions/runs/${id}` });
   const at = (time: string) => ({ protocol: 'repo-harness.lifecycle-event/v1', at: time, repository_id: REPOSITORY_ID });
-  const seat = { kind: 'seat.lifecycle', seat: 'worker', terminal: 't9', issues: [1479], pr: null, model: null, duration_ms: null, transcript_path: null };
+  const seat = { kind: 'seat.lifecycle', seat: 'worker-astra-medium', terminal: 't9', issues: [1479], pr: null, model: null, duration_ms: null, transcript_path: null };
   const EVENTS = [
     { ...at('2026-11-02T19:00:00.000Z'), ...seat, phase: 'launch' },
     { ...at('2026-11-02T21:30:00.000Z'), ...seat, phase: 'reset', model: 'opus', duration_ms: 3_600_000, transcript_path: '/tmp/retro/session.jsonl' },
@@ -7619,7 +7620,7 @@ else {
     const clues = { pr: 1494, seat: null, error_codes: ['PreToolUse.guard.blocked', 'acceptance_unknown'], comment_ids: ['6588547691', '6588557915'], run_ids: [11], transcript_paths: ['/tmp/retro/session.jsonl'] };
     expect(document.outliers).toEqual([
       { metric: 'wall_clock_ms', value: 10_800_000, ...clues }, { metric: 'ci_runs', value: 3, ...clues }, { metric: 'friction_count', value: 3, ...clues },
-      { metric: 'seat_duration_ms', value: 3_600_000, pr: null, seat: 'worker', error_codes: [], comment_ids: [], run_ids: [], transcript_paths: ['/tmp/retro/session.jsonl'] },
+      { metric: 'seat_duration_ms', value: 3_600_000, pr: null, seat: 'worker-astra-medium', error_codes: [], comment_ids: [], run_ids: [], transcript_paths: ['/tmp/retro/session.jsonl'] },
     ]);
     expect(result.stdout).not.toContain('https://');
     expect(calls.every(args => args[0] === 'api' || (args[0] === 'repo' && args[1] === 'view'))).toBe(true);
@@ -7712,7 +7713,7 @@ describe('board reap (#3738)', () => {
   ): BoardSeatTerminalReadV1 => ({
     address, name: `rh-${address}`, agent: 'claude', state: 'live', status: 'done', status_kind: null, status_msg: null,
     status_ms: OLD_STATUS, turn: 2, cwd: '/Users/dev', foreground_cwd: '/private/tmp/demo-wt-3738-gone',
-    where: 'demo / #3738', agent_pid: 99, labels: { seat: 'worker', issue: '3738' }, ...overrides,
+    where: 'demo / #3738', agent_pid: 99, labels: { seat: 'worker-astra-medium', issue: '3738' }, ...overrides,
   });
 
   const pureInput = (overrides: Partial<BoardReapSeatInputV1> = {}): BoardReapSeatInputV1 => ({
@@ -7729,11 +7730,11 @@ describe('board reap (#3738)', () => {
   test('pure selection rule selects bound missing managed worktrees and keeps every negative rule branch', () => {
     // Positive: worker launched in home with issue label binding; worker launched in primary with issue label binding; review seat launched in missing root.
     expect(evaluateReapSeat(pureInput())).toEqual({
-      address: 't1', seat: 'worker', issue: 3738, selected: true, binding: 'issue_label',
+      address: 't1', seat: 'worker-astra-medium', issue: 3738, selected: true, binding: 'issue_label',
       worktree_root: '/private/tmp/demo-wt-3738-gone', slug: '3738-gone', reason: null,
     });
     expect(evaluateReapSeat(pureInput({
-      terminal: seatRead('t2', { status: 'idle', labels: { seat: 'worker-deep', issue: '3738' } }),
+      terminal: seatRead('t2', { status: 'idle', labels: { seat: 'worker-astra-xhigh', issue: '3738' } }),
       launch_cwd: { status: 'observed', in_worktree_root: false, in_primary_checkout: true, in_other_existing_checkout: false },
     }))).toMatchObject({ selected: true, binding: 'issue_label', reason: null });
     expect(evaluateReapSeat(pureInput({
@@ -7750,21 +7751,21 @@ describe('board reap (#3738)', () => {
       worktree_root: '/private/tmp/demo-wt-42-live', slug: '42-live', reason: null,
     });
     expect(evaluateReapSeat(pureInput({
-      terminal: seatRead('t5', { status: 'idle', labels: { seat: 'worker', issue: '10', pr: '42' } }),
+      terminal: seatRead('t5', { status: 'idle', labels: { seat: 'worker-astra-medium', issue: '10', pr: '42' } }),
       foreground: { status: 'outside_managed_worktree' },
       merged_pr: { status: 'merged', pr: 42, checkout_safe: true },
     }))).toEqual({
-      address: 't5', seat: 'worker', issue: 10, selected: true, binding: 'merged_pr',
+      address: 't5', seat: 'worker-astra-medium', issue: 10, selected: true, binding: 'merged_pr',
       worktree_root: null, slug: null, reason: null,
     });
     // Positive (#4043): issue-only shell idle at prompt (status null + foreground_is_shell + zero child processes) whose issue closed via a merged PR is reapable.
     expect(evaluateReapSeat(pureInput({
-      terminal: seatRead('t6', { status: null, foreground_is_shell: true, labels: { seat: 'worker-deep', issue: '3958' } }),
+      terminal: seatRead('t6', { status: null, foreground_is_shell: true, labels: { seat: 'worker-astra-xhigh', issue: '3958' } }),
       foreground: { status: 'outside_managed_worktree' },
       shell_children: { status: 'observed', has_child_process: false },
       merged_pr: { status: 'merged', pr: 3998, issue: 3958, checkout_safe: true },
     }))).toEqual({
-      address: 't6', seat: 'worker-deep', issue: 3958, selected: true, binding: 'merged_pr',
+      address: 't6', seat: 'worker-astra-xhigh', issue: 3958, selected: true, binding: 'merged_pr',
       worktree_root: null, slug: null, reason: null,
     });
 
@@ -7774,7 +7775,7 @@ describe('board reap (#3738)', () => {
       ['no seat label', { terminal: seatRead('t1', { labels: {} }) }, 'seat_label_missing'],
       ['orchestrator seat', { terminal: seatRead('t1', { labels: { seat: 'orchestrator' } }) }, 'seat_not_reapable'],
       ['council seat', { terminal: seatRead('t1', { labels: { seat: 'council' } }) }, 'seat_not_reapable'],
-      ['invalid issue label', { terminal: seatRead('t1', { labels: { seat: 'worker', issue: 'abc' } }) }, 'issue_label_invalid'],
+      ['invalid issue label', { terminal: seatRead('t1', { labels: { seat: 'worker-astra-medium', issue: 'abc' } }) }, 'issue_label_invalid'],
       ['invalid pr label', { terminal: seatRead('t1', { labels: { seat: 'reviewer', pr: 'abc' } }) }, 'pr_label_invalid'],
       ['finished terminal', { terminal: seatRead('t1', { state: 'finished' }) }, 'not_live'],
       ['working status', { terminal: seatRead('t1', { status: 'working' }) }, 'status_not_reapable'],
@@ -7885,34 +7886,34 @@ describe('board reap (#3738)', () => {
 
     const terminals: BoardSeatTerminalReadV1[] = [
       // Selected 1: live done worker launched in home, issue label 3738 matches missing managed root via symlink alias.
-      seatRead('t1', { cwd: homeDir, foreground_cwd: missingIssue3738ViaAlias, labels: { seat: 'worker', issue: '3738' } }),
+      seatRead('t1', { cwd: homeDir, foreground_cwd: missingIssue3738ViaAlias, labels: { seat: 'worker-astra-medium', issue: '3738' } }),
       // Selected 2: live idle review seat launched directly in missing managed root via symlink alias (PR label only).
       seatRead('t2', { status: 'idle', cwd: missingLaunchedViaAlias, foreground_cwd: join(missingLaunchedViaAlias, 'nested'), labels: { seat: 'reviewer', pr: '99' } }),
       // Selected 3: lstat returns ENOTDIR for the worktree root.
-      seatRead('t3', { cwd: homeDir, foreground_cwd: missingEnotdir, labels: { seat: 'worker-deep', issue: '3740' } }),
+      seatRead('t3', { cwd: homeDir, foreground_cwd: missingEnotdir, labels: { seat: 'worker-astra-xhigh', issue: '3740' } }),
       // Kept: removed temp dir while seat's checkout (500) exists (comment 7277148930).
-      seatRead('t4', { cwd: existingWt, foreground_cwd: removedTempDir, labels: { seat: 'worker', issue: '500' } }),
+      seatRead('t4', { cwd: existingWt, foreground_cwd: removedTempDir, labels: { seat: 'worker-astra-medium', issue: '500' } }),
       // Kept: removed subdirectory of an existing managed worktree.
-      seatRead('t5', { cwd: existingWt, foreground_cwd: existingSubRemoved, labels: { seat: 'worker', issue: '500' } }),
+      seatRead('t5', { cwd: existingWt, foreground_cwd: existingSubRemoved, labels: { seat: 'worker-astra-medium', issue: '500' } }),
       // Kept: missing managed worktree belongs to another issue (800 vs label 3738).
-      seatRead('t6', { cwd: homeDir, foreground_cwd: missingIssue800, labels: { seat: 'worker', issue: '3738' } }),
+      seatRead('t6', { cwd: homeDir, foreground_cwd: missingIssue800, labels: { seat: 'worker-astra-medium', issue: '3738' } }),
       // Kept: missing managed worktree belongs to another repository.
-      seatRead('t7', { cwd: homeDir, foreground_cwd: missingOtherRepo, labels: { seat: 'worker', issue: '3738' } }),
+      seatRead('t7', { cwd: homeDir, foreground_cwd: missingOtherRepo, labels: { seat: 'worker-astra-medium', issue: '3738' } }),
       // Kept: launch cwd is in another existing linked worktree.
-      seatRead('t8', { cwd: existingOtherWt, foreground_cwd: join(realRoot, 'demo-wt-900-gone'), labels: { seat: 'worker', issue: '900' } }),
+      seatRead('t8', { cwd: existingOtherWt, foreground_cwd: join(realRoot, 'demo-wt-900-gone'), labels: { seat: 'worker-astra-medium', issue: '900' } }),
       // Kept: another existing worktree of the same issue (600) exists.
-      seatRead('t9', { cwd: homeDir, foreground_cwd: missingIssue600, labels: { seat: 'worker', issue: '600' } }),
+      seatRead('t9', { cwd: homeDir, foreground_cwd: missingIssue600, labels: { seat: 'worker-astra-medium', issue: '600' } }),
       // Kept: existing foreground cwd.
-      seatRead('t10', { cwd: existingWt, foreground_cwd: existingWt, labels: { seat: 'worker', issue: '500' } }),
+      seatRead('t10', { cwd: existingWt, foreground_cwd: existingWt, labels: { seat: 'worker-astra-medium', issue: '500' } }),
       // Kept: unknown foreground cwd.
-      seatRead('t11', { cwd: homeDir, foreground_cwd: null, labels: { seat: 'worker', issue: '3738' } }),
+      seatRead('t11', { cwd: homeDir, foreground_cwd: null, labels: { seat: 'worker-astra-medium', issue: '3738' } }),
       // Kept: lstat error other than ENOENT/ENOTDIR (EACCES).
-      seatRead('t12', { cwd: homeDir, foreground_cwd: missingEacces, labels: { seat: 'worker', issue: '3741' } }),
+      seatRead('t12', { cwd: homeDir, foreground_cwd: missingEacces, labels: { seat: 'worker-astra-medium', issue: '3741' } }),
       // Kept: orchestrator, council, missing seat label, caller terminal.
       seatRead('t13', { cwd: homeDir, foreground_cwd: missingIssue3738ViaAlias, labels: { seat: 'orchestrator' } }),
       seatRead('t15', { cwd: homeDir, foreground_cwd: missingIssue3738ViaAlias, labels: { seat: 'council' } }),
       seatRead('t16', { cwd: homeDir, foreground_cwd: missingIssue3738ViaAlias, labels: {} }),
-      seatRead('t17', { cwd: homeDir, foreground_cwd: missingIssue3738ViaAlias, labels: { seat: 'worker', issue: '3738' } }),
+      seatRead('t17', { cwd: homeDir, foreground_cwd: missingIssue3738ViaAlias, labels: { seat: 'worker-astra-medium', issue: '3738' } }),
       // Kept (#4082): launched in a missing managed worktree, but foreground moved outside the repository.
       seatRead('t18', { cwd: missingLaunchedViaAlias, foreground_cwd: homeDir, labels: { seat: 'reviewer', pr: '99' } }),
     ];
@@ -7974,7 +7975,7 @@ describe('board reap (#3738)', () => {
     expect(applied.close_failures).toEqual([{ address: 't1', reason: 'hc_failed' }]);
     expect(applied.seats.filter(seat => ['t1', 't2', 't3'].includes(seat.address)).map(seat => [seat.address, seat.outcome, seat.reason]))
       .toEqual([['t1', 'kept', 'hc_failed'], ['t2', 'kept', 'status_not_reapable'], ['t3', 'closed', null]]);
-    expect(formatBoardReapText(applied)).toContain('t3 (worker-deep) closed:');
+    expect(formatBoardReapText(applied)).toContain('t3 (worker-astra-xhigh) closed:');
 
     // Failed worktree list read keeps every seat rather than closing, and skips the child check.
     const failedRead = await runBoardReap({
@@ -7986,7 +7987,7 @@ describe('board reap (#3738)', () => {
         closeTerminal: () => { throw new Error('must not close when worktrees are unreadable'); },
       },
     });
-    expect(failedRead.seats).toEqual([{ address: 't1', seat: 'worker', issue: 3738, outcome: 'kept', reason: 'worktrees_unreadable', binding: null, worktree_root: null }]);
+    expect(failedRead.seats).toEqual([{ address: 't1', seat: 'worker-astra-medium', issue: 3738, outcome: 'kept', reason: 'worktrees_unreadable', binding: null, worktree_root: null }]);
     expect(failedRead.close_failures).toEqual([]);
 
     // On macOS, verify the real /tmp -> /private/tmp alias directly for a missing root.
@@ -7996,7 +7997,7 @@ describe('board reap (#3738)', () => {
         repo_root: repo, apply: false, caller_terminal: null, env: { ...process.env, REPO_HARNESS_WORKTREE_ROOT: undefined },
         now: () => new Date(NOW), gh_bin: ghPath,
         host: {
-          seatTerminals: () => ({ status: 'observed', terminals: [seatRead('t20', { cwd: homeDir, foreground_cwd: macMissing, labels: { seat: 'worker', issue: '3738' } })] }),
+          seatTerminals: () => ({ status: 'observed', terminals: [seatRead('t20', { cwd: homeDir, foreground_cwd: macMissing, labels: { seat: 'worker-astra-medium', issue: '3738' } })] }),
           liveChildParents: () => ({ status: 'observed', parents: new Set() }),
           closeTerminal: () => { throw new Error('must not close in plan'); },
         },
@@ -8129,8 +8130,8 @@ else process.stdout.write(JSON.stringify({ id: 999999 }));
     const missing2 = join(realpathSync(managed), 'demo-wt-3739-b');
     const missing3 = join(realpathSync(managed), 'demo-wt-3740-c');
     const env: NodeJS.ProcessEnv = { ...process.env, REPO_HARNESS_WORKTREE_ROOT: managed };
-    const t1 = seatRead('t1', { cwd: homeDir, foreground_cwd: missing1, labels: { seat: 'worker', issue: '3738' } });
-    const t2 = seatRead('t2', { cwd: homeDir, foreground_cwd: missing2, labels: { seat: 'worker', issue: '3739' } });
+    const t1 = seatRead('t1', { cwd: homeDir, foreground_cwd: missing1, labels: { seat: 'worker-astra-medium', issue: '3738' } });
+    const t2 = seatRead('t2', { cwd: homeDir, foreground_cwd: missing2, labels: { seat: 'worker-astra-medium', issue: '3739' } });
 
     // A child starting between plan and close keeps the seat in --apply and adds no close failure.
     let childReadCount = 0;
@@ -8160,11 +8161,11 @@ else process.stdout.write(JSON.stringify({ id: 999999 }));
 const args = process.argv.slice(2);
 const mode = process.env.CHILD_HC_MODE || 'normal';
 const seats = {
-  t1: { address: 't1', name: 'w1', state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker', 'repo-harness.issue': '3738' },
+  t1: { address: 't1', name: 'w1', state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker-astra-medium', 'repo-harness.issue': '3738' },
     status: { state: 'done' }, status_ms: 1000, turn: 1, cwd: ${JSON.stringify(homeDir)}, pid: 10, foreground: { pid: 10, name: 'zsh', argv: ['zsh'], cwd: ${JSON.stringify(missing1)} }, reason: null, parent: null, die_with_parent: false },
-  t2: { address: 't2', name: 'w2', state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker', 'repo-harness.issue': '3739' },
+  t2: { address: 't2', name: 'w2', state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker-astra-medium', 'repo-harness.issue': '3739' },
     status: { state: 'done' }, status_ms: 1000, turn: 1, cwd: ${JSON.stringify(homeDir)}, pid: 11, foreground: { pid: 11, name: 'zsh', argv: ['zsh'], cwd: ${JSON.stringify(missing2)} }, reason: null, parent: null, die_with_parent: false },
-  t3: { address: 't3', name: 'w3', state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker', 'repo-harness.issue': '3740' },
+  t3: { address: 't3', name: 'w3', state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker-astra-medium', 'repo-harness.issue': '3740' },
     status: { state: 'done' }, status_ms: 1000, turn: 1, cwd: ${JSON.stringify(homeDir)}, pid: 12, foreground: { pid: 12, name: 'zsh', argv: ['zsh'], cwd: ${JSON.stringify(missing3)} }, reason: null, parent: null, die_with_parent: false },
 };
 const children = {
@@ -8272,9 +8273,9 @@ const fs = require('fs');
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.FAKE_HC_LOG, JSON.stringify(args) + '\\n');
 const terminals = {
-  t1: { address: 't1', name: 'w1', state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker', 'repo-harness.issue': '3738' },
+  t1: { address: 't1', name: 'w1', state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker-astra-medium', 'repo-harness.issue': '3738' },
     status: { state: 'done' }, status_ms: 1000, turn: 1, cwd: ${JSON.stringify(homeDir)}, pid: 10, foreground: { pid: 10, name: 'zsh', argv: ['zsh'], cwd: ${JSON.stringify(missing1)} }, reason: null, parent: null, die_with_parent: false },
-  t2: { address: 't2', name: 'w2', state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker', 'repo-harness.issue': '3739' },
+  t2: { address: 't2', name: 'w2', state: 'live', labels: { 'repo-harness.repository': '1186405141', 'repo-harness.seat': 'worker-astra-medium', 'repo-harness.issue': '3739' },
     status: { state: 'idle' }, status_ms: 1000, turn: 1, cwd: ${JSON.stringify(missing2)}, pid: 11, foreground: { pid: 11, name: 'zsh', argv: ['zsh'], cwd: ${JSON.stringify(missing2)} }, reason: null, parent: null, die_with_parent: false },
 };
 if (args[0] === 'ls') process.stdout.write(JSON.stringify({ terminals: [{ address: 't1', state: 'live', agent: 'claude' }, { address: 't2', state: 'live', agent: 'claude' }] }));
@@ -8494,7 +8495,7 @@ process.stdout.write(JSON.stringify({ id: 1186405141 }));
     const seats = [401, 402, 403, 404, 405, 406].map(issue => seatRead(`t${issue}`, {
       cwd: homeDir,
       foreground_cwd: join(realManaged, `demo-wt-${issue}-gone`),
-      labels: { seat: 'worker', issue: String(issue) },
+      labels: { seat: 'worker-astra-medium', issue: String(issue) },
     }));
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: homeDir, REPO_HARNESS_WORKTREE_ROOT: managed };
     const preview = await runBoardReap({
@@ -8585,7 +8586,7 @@ process.stdout.write(JSON.stringify({ id: 1186405141 }));
       seatRead('t3', { cwd: dirtyWt, foreground_cwd: dirtyWt, labels: { seat: 'reviewer', pr: '404' } }),
       seatRead('t4', { cwd: cleanWt, foreground_cwd: cleanWt, status: 'working', labels: { seat: 'reviewer', pr: '404' } }),
       seatRead('t5', { cwd: cleanWt, foreground_cwd: cleanWt, labels: { seat: 'reviewer', pr: '405' } }),
-      seatRead('t6', { cwd: raceWt, foreground_cwd: raceWt, labels: { seat: 'worker', issue: '404', pr: '404' } }),
+      seatRead('t6', { cwd: raceWt, foreground_cwd: raceWt, labels: { seat: 'worker-astra-medium', issue: '404', pr: '404' } }),
       // Missing subdirs inside dirty or unpushed checkouts must fail closed for both foreground and launch paths (#4043).
       seatRead('t7', { cwd: null, foreground_cwd: join(dirtyWt, 'deleted-sub'), labels: { seat: 'reviewer', pr: '404' } }),
       seatRead('t8', { cwd: join(dirtyWt, 'deleted-launch'), foreground_cwd: cleanWt, labels: { seat: 'reviewer', pr: '404' } }),
@@ -8593,14 +8594,14 @@ process.stdout.write(JSON.stringify({ id: 1186405141 }));
       // Existing foreground directory outside Git must fail closed even when launch cwd is a clean checkout (#4043).
       seatRead('t10', { cwd: cleanWt, foreground_cwd: bin, labels: { seat: 'reviewer', pr: '404' } }),
       // Deleted origin branch: HEAD ancestor of merged head (fetched from refs/pull/406/head) closes; commit outside merged head stays kept (#4043).
-      seatRead('t11', { cwd: autodelAncWt, foreground_cwd: autodelAncWt, labels: { seat: 'worker', pr: '406' } }),
-      seatRead('t12', { cwd: autodelExtraWt, foreground_cwd: autodelExtraWt, labels: { seat: 'worker', pr: '406' } }),
+      seatRead('t11', { cwd: autodelAncWt, foreground_cwd: autodelAncWt, labels: { seat: 'worker-astra-medium', pr: '406' } }),
+      seatRead('t12', { cwd: autodelExtraWt, foreground_cwd: autodelExtraWt, labels: { seat: 'worker-astra-medium', pr: '406' } }),
       // Issue-label shell at prompt (status null + foreground_is_shell + zero child processes): closes when issue closed by merged PR;
       // foreground job (t14), non-merged closure (t15), or suspended child job under the shell (t16) stays kept (#4043).
-      seatRead('t13', { cwd: bin, foreground_cwd: bin, status: null, foreground_is_shell: true, agent_pid: 1301, labels: { seat: 'worker-deep', issue: '3958' } }),
-      seatRead('t14', { cwd: bin, foreground_cwd: bin, status: null, foreground_is_shell: false, agent_pid: 1401, labels: { seat: 'worker-deep', issue: '3958' } }),
-      seatRead('t15', { cwd: bin, foreground_cwd: bin, status: null, foreground_is_shell: true, agent_pid: 1501, labels: { seat: 'worker-deep', issue: '3959' } }),
-      seatRead('t16', { cwd: bin, foreground_cwd: bin, status: null, foreground_is_shell: true, agent_pid: 1601, labels: { seat: 'worker-deep', issue: '3958' } }),
+      seatRead('t13', { cwd: bin, foreground_cwd: bin, status: null, foreground_is_shell: true, agent_pid: 1301, labels: { seat: 'worker-astra-xhigh', issue: '3958' } }),
+      seatRead('t14', { cwd: bin, foreground_cwd: bin, status: null, foreground_is_shell: false, agent_pid: 1401, labels: { seat: 'worker-astra-xhigh', issue: '3958' } }),
+      seatRead('t15', { cwd: bin, foreground_cwd: bin, status: null, foreground_is_shell: true, agent_pid: 1501, labels: { seat: 'worker-astra-xhigh', issue: '3959' } }),
+      seatRead('t16', { cwd: bin, foreground_cwd: bin, status: null, foreground_is_shell: true, agent_pid: 1601, labels: { seat: 'worker-astra-xhigh', issue: '3958' } }),
       // #4082: unreadable foreground cwd and deleted foreground directory outside Git fail closed on the merged-PR reap path.
       seatRead('t17', { cwd: cleanWt, foreground_cwd: null, labels: { seat: 'reviewer', pr: '404' } }),
       seatRead('t18', { cwd: cleanWt, foreground_cwd: join(scratch, 'deleted-outside'), labels: { seat: 'reviewer', pr: '404' } }),
@@ -8867,7 +8868,7 @@ describe('non-owner gates (#3820) and default bundling (#3823)', () => {
       google_ai_ultra: { state: 'unknown', remaining: null },
       gemini_app: { state: 'unknown', remaining: null },
     } as const;
-    const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota, terminals: [], parent });
+    const plan = planDispatch({ seats: FIXED_SEATS, quota, terminals: [], parent });
     expect(plan.decisions.find(decision => decision.issue === 1475))
       .toMatchObject({ action: 'skip', reason: 'parked', detail: '[high_security_uncertain] Confirm I1' });
   });
@@ -9198,10 +9199,10 @@ describe('non-owner gates (#3820) and default bundling (#3823)', () => {
       scope,
       max_size: 1,
       issues: [
-        mk(1, ['module:board', 'tier:medium', 'route:simple_fast'], { target_files: ['src/core/board/merge.ts'] }),
-        mk(2, ['module:board', 'tier:medium', 'route:simple_fast'], { target_files: ['src/core/board/merge.ts'] }),
-        mk(3, ['module:board', 'tier:high', 'route:simple_fast'], { target_files: ['src/core/board/merge.ts'] }), // tier:high never mixes with medium
-        mk(4, ['module:board', 'tier:medium', 'route:simple_fast'], { target_files: ['src/core/board/merge.ts'], blocked_by: [99] }), // blocked -> not ready
+        mk(1, ['module:board', 'tier:medium', 'route:fast'], { target_files: ['src/core/board/merge.ts'] }),
+        mk(2, ['module:board', 'tier:medium', 'route:fast'], { target_files: ['src/core/board/merge.ts'] }),
+        mk(3, ['module:board', 'tier:high', 'route:fast'], { target_files: ['src/core/board/merge.ts'] }), // tier:high never mixes with medium
+        mk(4, ['module:board', 'tier:medium', 'route:fast'], { target_files: ['src/core/board/merge.ts'], blocked_by: [99] }), // blocked -> not ready
       ],
     });
     expect(splitBySize.unbundled_candidates).toEqual([
@@ -9212,9 +9213,9 @@ describe('non-owner gates (#3820) and default bundling (#3823)', () => {
       scope,
       max_size: 2,
       issues: [
-        mk(10, ['module:board', 'tier:medium', 'route:simple_fast', 'pattern:retry'], { target_files: ['src/a.ts'] }),
-        mk(11, ['module:board', 'tier:medium', 'route:simple_fast'], { target_files: ['src/a.ts'] }),
-        mk(12, ['module:board', 'tier:medium', 'route:simple_fast', 'pattern:retry'], { target_files: ['src/b.ts'] }),
+        mk(10, ['module:board', 'tier:medium', 'route:fast', 'pattern:retry'], { target_files: ['src/a.ts'] }),
+        mk(11, ['module:board', 'tier:medium', 'route:fast'], { target_files: ['src/a.ts'] }),
+        mk(12, ['module:board', 'tier:medium', 'route:fast', 'pattern:retry'], { target_files: ['src/b.ts'] }),
       ],
     });
     expect(splitByPattern.unbundled_candidates).toEqual([
@@ -9225,8 +9226,8 @@ describe('non-owner gates (#3820) and default bundling (#3823)', () => {
       scope,
       max_size: 5,
       issues: [
-        mk(20, ['module:board', 'tier:medium', 'route:simple_fast'], { target_files: ['src/a.ts'] }),
-        mk(21, ['module:board', 'tier:medium', 'route:simple_fast'], { target_files: ['src/a.ts'] }),
+        mk(20, ['module:board', 'tier:medium', 'route:fast'], { target_files: ['src/a.ts'] }),
+        mk(21, ['module:board', 'tier:medium', 'route:fast'], { target_files: ['src/a.ts'] }),
       ],
     });
     expect(alreadyBundled.unbundled_candidates).toEqual([]);
@@ -9273,7 +9274,7 @@ describe('non-owner gates (#3820) and default bundling (#3823)', () => {
     })).toEqual({ absorb: false, reason: 'tier_high_post_pr_forbidden' });
     expect(canAbsorbIntoRunningUnit({
       stage: 'pre_pr', unit_tier: 'medium', candidate_tier: 'medium',
-      unit_route: 'frontend', candidate_route: 'simple_fast',
+      unit_route: 'frontend', candidate_route: 'fast',
       claimed_write_scope: ['src/operator-web'], candidate_target_files: ['src/operator-web/App.tsx'],
     })).toEqual({ absorb: false, reason: 'route_frontend_mix_forbidden' });
   });
@@ -9682,17 +9683,17 @@ test('attention engine tick: auto-pilot on merges one eligible PR with integrati
   const failWorker: BoardTerminalV1 = {
     address: 't5', name: null, agent: 'codex', state: 'live', status: 'done', status_kind: null,
     status_msg: null, status_ms: null, turn: 1, where: 'repo-harness / #1474', branch: 'feat/fail-pr',
-    seat_status: 'observed', seat: 'worker', issue: 1476, pr: 2001,
+    seat_status: 'observed', seat: 'worker-astra-medium', issue: 1476, pr: 2001,
   };
   const busyWorker: BoardTerminalV1 = {
     address: 't6', name: null, agent: 'codex', state: 'live', status: 'working', status_kind: null,
     status_msg: null, status_ms: null, turn: 1, where: 'repo-harness / #1474', branch: 'feat/busy-pr',
-    seat_status: 'observed', seat: 'worker', issue: 1476, pr: 2002,
+    seat_status: 'observed', seat: 'worker-astra-medium', issue: 1476, pr: 2002,
   };
   const a9Seat: BoardTerminalV1 = {
     address: 't7', name: null, agent: 'codex', state: 'live', status: 'done', status_kind: null,
     status_msg: null, status_ms: null, turn: 1, where: 'repo-harness / #1474', branch: 'feat/merged-pr',
-    seat_status: 'observed', seat: 'worker', issue: null, pr: 2006,
+    seat_status: 'observed', seat: 'worker-astra-medium', issue: null, pr: 2006,
   };
 
   const templatePr = baseBoard.pull_requests.find(pr => pr.number === 1491)!;
@@ -9796,7 +9797,7 @@ test('attention engine tick: auto-pilot on merges one eligible PR with integrati
       closeouts.push(pr);
       return {
         kind: 'repo-harness.board-closeout', pr, merge_commit: 'a'.repeat(40),
-        panes: [{ address: pr === 2006 ? 't7' : 't1', seat: 'worker', outcome: 'closed', reason: null }],
+        panes: [{ address: pr === 2006 ? 't7' : 't1', seat: 'worker-astra-medium', outcome: 'closed', reason: null }],
         stale_terminals: [],
         worktree: { path: `/tmp/repo-harness-wt-${pr}`, outcome: 'removed', reason: null, checkout_present: false, branch_present: false },
         hook_summary: null,
@@ -9807,7 +9808,7 @@ test('attention engine tick: auto-pilot on merges one eligible PR with integrati
       return {
         kind: BOARD_REAP_KIND, repository_id: '1186405141', apply: true, observed_at: REPLAY_NOW.toISOString(),
         seats: reapCalls === 1
-          ? [{ address: 't9', seat: 'worker', issue: 1476, outcome: 'closed', reason: null, binding: 'issue_label', worktree_root: '/tmp/gone' }]
+          ? [{ address: 't9', seat: 'worker-astra-medium', issue: 1476, outcome: 'closed', reason: null, binding: 'issue_label', worktree_root: '/tmp/gone' }]
           : [],
         close_failures: [],
       };
@@ -9846,7 +9847,7 @@ test('attention engine tick: auto-pilot on merges one eligible PR with integrati
   const engineNotice = sentToHost.find(entry => entry.terminal === 't3' && entry.text.includes('P3 engine:'));
   expect(engineNotice?.text).toContain('PR #1491 merged (aaaaaaaaa) https://github.com/Ancienttwo/repo-harness/pull/1491#issuecomment-777');
   expect(engineNotice?.text).toContain('PR #1491 closeout: 1 pane(s) closed, worktree removed');
-  expect(engineNotice?.text).toContain('reaped t9 (worker)');
+  expect(engineNotice?.text).toContain('reaped t9 (worker-astra-medium)');
   const findingNotice = sentToHost.find(entry => entry.terminal === 't3' && !entry.text.includes(' engine:'));
   expect(findingNotice?.text ?? '').not.toContain('A11: eligible: run rh board merge --parent 1474 --pr 1491');
   expect(findingNotice?.text ?? '').not.toContain('A9: worker t7 of merged #2006');
@@ -9935,7 +9936,7 @@ test('attention engine tick negatives: auto-pilot off, local stop, parked/held P
   const workerTerminal: BoardTerminalV1 = {
     address: 't5', name: null, agent: 'codex', state: 'live', status: 'done', status_kind: null,
     status_msg: null, status_ms: null, turn: 1, where: 'repo-harness / #1474', branch: 'feat/1475',
-    seat_status: 'observed', seat: 'worker', issue: 1475, pr: 1491,
+    seat_status: 'observed', seat: 'worker-astra-medium', issue: 1475, pr: 1491,
   };
   const calls: string[] = [];
   let autopilotActive = true;
@@ -10232,8 +10233,8 @@ test('auto-closeout fail-closed on ignored worktree data removes known harness/t
 
   const closed: string[] = [];
   const terminals: BoardSeatTerminalReadV1[] = [
-    { address: 't1', name: null, agent: 'codex', state: 'live', status: 'done', status_kind: null, status_msg: null, status_ms: null, turn: 1, cwd: withDistNote, foreground_cwd: withDistNote, where: 'repo / #1', agent_pid: null, labels: { seat: 'worker', issue: '101', pr: '31' } },
-    { address: 't2', name: null, agent: 'codex', state: 'live', status: 'done', status_kind: null, status_msg: null, status_ms: null, turn: 1, cwd: withKnownRuntime, foreground_cwd: withKnownRuntime, where: 'repo / #1', agent_pid: null, labels: { seat: 'worker', issue: '102', pr: '32' } },
+    { address: 't1', name: null, agent: 'codex', state: 'live', status: 'done', status_kind: null, status_msg: null, status_ms: null, turn: 1, cwd: withDistNote, foreground_cwd: withDistNote, where: 'repo / #1', agent_pid: null, labels: { seat: 'worker-astra-medium', issue: '101', pr: '31' } },
+    { address: 't2', name: null, agent: 'codex', state: 'live', status: 'done', status_kind: null, status_msg: null, status_ms: null, turn: 1, cwd: withKnownRuntime, foreground_cwd: withKnownRuntime, where: 'repo / #1', agent_pid: null, labels: { seat: 'worker-astra-medium', issue: '102', pr: '32' } },
   ];
   const runCloseout = (pr: number, failClosedOnIgnored: boolean) => runBoardCloseout({
     repo_root: main,
@@ -10253,7 +10254,7 @@ test('auto-closeout fail-closed on ignored worktree data removes known harness/t
 
   // Trigger (PR #3955 round-1 I2): dist/repro-notes.txt closes the clean pane but keeps the worktree, branch, marker, and file bytes intact.
   const distResult = await autoCloseout(31);
-  expect(distResult.panes).toEqual([{ address: 't1', seat: 'worker', outcome: 'closed', reason: null }]);
+  expect(distResult.panes).toEqual([{ address: 't1', seat: 'worker-astra-medium', outcome: 'closed', reason: null }]);
   expect(distResult.worktree).toMatchObject({
     path: withDistNote, outcome: 'kept', checkout_present: true, branch_present: true,
     reason: expect.stringContaining('unattended closeout blocked by ignored worktree data: "dist/"'),
@@ -10263,7 +10264,7 @@ test('auto-closeout fail-closed on ignored worktree data removes known harness/t
 
   // Fixed-name harness/toolchain runtime entries (including continuation ledger attempts.jsonl and empty attempts.lock/ directory) do not block unattended closeout.
   const runtimeResult = await autoCloseout(32);
-  expect(runtimeResult.panes).toEqual([{ address: 't2', seat: 'worker', outcome: 'closed', reason: null }]);
+  expect(runtimeResult.panes).toEqual([{ address: 't2', seat: 'worker-astra-medium', outcome: 'closed', reason: null }]);
   expect(runtimeResult.worktree).toEqual({ path: withKnownRuntime, outcome: 'removed', reason: null, checkout_present: false, branch_present: false });
   expect(existsSync(withKnownRuntime)).toBe(false);
 
@@ -10664,7 +10665,7 @@ test('attention engine keeps incomplete closeouts pending across wakes after err
   const a9Seat: BoardTerminalV1 = {
     address: 't7', name: null, agent: 'codex', state: 'live', status: 'done', status_kind: null,
     status_msg: null, status_ms: null, turn: 1, where: 'repo-harness / #1474', branch: 'feat/merged-pr',
-    seat_status: 'observed', seat: 'worker', issue: null, pr: 2006,
+    seat_status: 'observed', seat: 'worker-astra-medium', issue: null, pr: 2006,
   };
   const boardWithA9: BoardV1 = {
     ...baseBoard,
@@ -10689,7 +10690,7 @@ test('attention engine keeps incomplete closeouts pending across wakes after err
       if (attempt === 2) {
         return {
           kind: 'repo-harness.board-closeout', pr, merge_commit: 'a'.repeat(40),
-          panes: [{ address: 't7', seat: 'worker', outcome: 'kept', reason: 'dirty' }],
+          panes: [{ address: 't7', seat: 'worker-astra-medium', outcome: 'kept', reason: 'dirty' }],
           stale_terminals: [],
           worktree: { path: '/tmp/wt', outcome: 'kept', reason: 'a pane of the pull request is kept', checkout_present: true, branch_present: true },
           hook_summary: null,
@@ -10698,7 +10699,7 @@ test('attention engine keeps incomplete closeouts pending across wakes after err
       if (attempt === 3) {
         return {
           kind: 'repo-harness.board-closeout', pr, merge_commit: 'a'.repeat(40),
-          panes: [{ address: 't7', seat: 'worker', outcome: 'closed', reason: null }],
+          panes: [{ address: 't7', seat: 'worker-astra-medium', outcome: 'closed', reason: null }],
           stale_terminals: [],
           worktree: { path: '/tmp/wt', outcome: 'kept', reason: 'process_in_use', checkout_present: true, branch_present: true },
           hook_summary: null,
@@ -10742,7 +10743,7 @@ test('attention engine keeps incomplete closeouts pending across wakes after err
       ignoredAttempts += 1;
       return {
         kind: 'repo-harness.board-closeout', pr, merge_commit: 'a'.repeat(40),
-        panes: [{ address: 't7', seat: 'worker', outcome: 'closed', reason: null }],
+        panes: [{ address: 't7', seat: 'worker-astra-medium', outcome: 'closed', reason: null }],
         stale_terminals: [],
         worktree: {
           path: '/tmp/wt-ignored', outcome: 'kept',
@@ -10780,7 +10781,7 @@ test('attention engine keeps incomplete closeouts pending across wakes after err
       explicitPrefixAttempts += 1;
       return {
         kind: 'repo-harness.board-closeout', pr, merge_commit: 'a'.repeat(40),
-        panes: [{ address: 't7', seat: 'worker', outcome: 'closed', reason: null }],
+        panes: [{ address: 't7', seat: 'worker-astra-medium', outcome: 'closed', reason: null }],
         stale_terminals: [],
         worktree: {
           path: '/tmp/wt-explicit', outcome: 'kept',
@@ -10807,7 +10808,7 @@ test('attention engine keeps incomplete closeouts pending across wakes after err
       noWorktreeAttempts += 1;
       return {
         kind: 'repo-harness.board-closeout', pr, merge_commit: 'a'.repeat(40),
-        panes: [{ address: 't7', seat: 'worker', outcome: 'closed', reason: null }],
+        panes: [{ address: 't7', seat: 'worker-astra-medium', outcome: 'closed', reason: null }],
         stale_terminals: [],
         worktree: {
           path: null, outcome: 'kept',
@@ -10848,7 +10849,7 @@ test('attention engine keeps incomplete closeouts pending across wakes after err
     postIntegrationStatus: () => 'https://example.test/c',
     closeoutPr: async (pr) => ({
       kind: 'repo-harness.board-closeout', pr, merge_commit: 'a'.repeat(40),
-      panes: [{ address: 't7', seat: 'worker', outcome: 'closed', reason: null }],
+      panes: [{ address: 't7', seat: 'worker-astra-medium', outcome: 'closed', reason: null }],
       stale_terminals: [],
       worktree: {
         path: null, outcome: 'kept',

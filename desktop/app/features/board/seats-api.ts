@@ -14,13 +14,11 @@ import {
 } from "@rh/core/board/seats-dispatch/seat-overrides";
 import {
   AGY_READONLY_SEAT_TOOLS,
-  AGY_WORKER_SEAT_TOOLS,
   COUNCIL_TOOLS,
   DEFAULT_SEATS_CONFIG,
   ROUTING_CLASSES,
   ROUTING_KEYS,
   SEAT_SCAFFOLD_SUB_AGENTS,
-  WORKER_TOOLS,
   agyEffortValid,
   agySeatTools,
   allSeatIds,
@@ -31,8 +29,9 @@ import {
   isWorkerSeat,
   seatTakesFleet,
   withSeatConfig,
-  type CustomWorkerSeatId,
   type OptionalSeatId,
+  type RoleSeatId,
+  type RouteEntryV1,
   type RoutingClass,
   type SeatConfigV1,
   type SeatId,
@@ -144,8 +143,8 @@ export const postSeatOverrideRevoke = (
 
 const OVERRIDE_RETRY_SAME_REQUEST = new Set(["busy", "audit_unavailable"]);
 
-function withoutOverride(overrides: SeatOverridesV1, seat: SeatId): SeatOverridesV1 {
-  const next: Partial<Record<SeatId, NonNullable<SeatOverridesV1[SeatId]>>> = {};
+function withoutOverride(overrides: SeatOverridesV1, seat: RoleSeatId): SeatOverridesV1 {
+  const next: Partial<Record<RoleSeatId, NonNullable<SeatOverridesV1[RoleSeatId]>>> = {};
   for (const id of seatOverrideIds(overrides)) {
     if (id !== seat && overrides[id] !== undefined) next[id] = overrides[id];
   }
@@ -297,7 +296,7 @@ const changedSectionFields = (base: SeatsConfigV1, draft: SeatsConfigV1): number
     (role) => base.pi_sub_agent_models?.[role] !== draft.pi_sub_agent_models?.[role],
   ).length;
 
-/** The seats of both sections, so a custom seat that only one side has counts as a change. */
+/** The seats of both sections, so a worker seat that only one side has counts as a change. */
 export const seatIdsOf = (left: SeatsConfigV1, right: SeatsConfigV1): readonly SeatId[] => [
   ...new Set([...allSeatIds(left), ...allSeatIds(right)]),
 ];
@@ -363,7 +362,7 @@ const patch = (
 
 export function setSeatRuntime(
   draft: SeatsConfigV1,
-  seat: SeatId,
+  seat: RoleSeatId,
   runtime: SeatRuntime,
   ranges: SeatsSettingsV1["ranges"],
 ): SeatsConfigV1 {
@@ -379,7 +378,7 @@ export function setSeatRuntime(
       tools: agySeatTools(seat),
     });
   }
-  const model = ranges.seats[seat]!.models.some(
+  const model = ranges.seats[seat].models.some(
     (entry) => entry.runtime === runtime && entry.model === current.model,
   )
     ? current.model
@@ -392,7 +391,7 @@ export function setSeatRuntime(
     advisor_model: runtime === "claude" ? current.advisor_model : null,
     effort: range.effort ? current.effort : null,
     fleet: range.fleet
-      ? current.fleet.filter((role) => ranges.seats[seat]!.fleet.includes(role))
+      ? current.fleet.filter((role) => ranges.seats[seat].fleet.includes(role))
       : [],
     tools: runtime === "codex" ? toggled(current.tools, "shell", true) : current.tools,
   });
@@ -412,7 +411,7 @@ export function agyEffortMenu(
 
 export function setSeatModel(
   draft: SeatsConfigV1,
-  seat: SeatId,
+  seat: RoleSeatId,
   model: string | null,
   agyModels: SeatsSettingsV1["ranges"]["agy_models"],
   recommendedEffort?: string,
@@ -436,7 +435,7 @@ export const setSeatAdvisorModel = (
 
 export const setSeatEffort = (
   draft: SeatsConfigV1,
-  seat: SeatId,
+  seat: RoleSeatId,
   effort: string | null,
 ): SeatsConfigV1 => patch(draft, seat, { effort });
 
@@ -491,45 +490,39 @@ export function councilStarter(ranges: SeatsSettingsV1["ranges"]): SeatConfigV1 
   };
 }
 
-/** The shipped route when its host is enabled, else the first recommended route of an enabled host. */
-export function workerDeepStarter(ranges: SeatsSettingsV1["ranges"]): SeatConfigV1 | null {
-  const enabled = (id: SeatRuntime) =>
-    ranges.runtimes.some((runtime) => runtime.id === id && runtime.enabled);
-  const shipped = DEFAULT_SEATS_CONFIG["worker-deep"];
-  if (shipped !== null && enabled(shipped.runtime)) return shipped;
-  const recommended = ranges.seats["worker-deep"].models.find((entry) => enabled(entry.runtime));
-  if (recommended === undefined) return null;
-  return {
-    runtime: recommended.runtime,
-    model: recommended.model,
-    advisor_model: null,
-    effort: recommended.effort ?? null,
-    tools: recommended.runtime === "agy" ? AGY_WORKER_SEAT_TOOLS : WORKER_TOOLS,
-    fleet: seatTakesFleet(recommended) ? ["explorer"] : [],
-  };
-}
-
-/** Turn an optional or custom seat on or off. A seat that is off leaves each route. */
+/** Turn an optional role seat or a worker seat on or off. A worker seat that is off leaves each list. */
 export function setOptionalSeat(
   draft: SeatsConfigV1,
-  id: OptionalSeatId | CustomWorkerSeatId,
+  id: OptionalSeatId | WorkerSeatId,
   seat: SeatConfigV1 | null,
 ): SeatsConfigV1 {
   if (seat !== null) return withSeatConfig(draft, id, seat);
-  const routes = Object.fromEntries(
-    ROUTING_CLASSES.map((task) => [task, draft.routing[task].filter((route) => route !== id)]),
+  const lists = Object.fromEntries(
+    ROUTING_CLASSES.map((task) => [task, draft.routing[task].filter((entry) => entry.seat !== id)]),
   );
-  return { ...withSeatConfig(draft, id, null), routing: { ...draft.routing, ...routes } };
+  return { ...withSeatConfig(draft, id, null), routing: { ...draft.routing, ...lists } };
 }
 
-export const setRoute = (
+/** The entries of one list, best priority first. Equal priorities keep the stored order. */
+export const byPriority = (entries: readonly RouteEntryV1[]): readonly RouteEntryV1[] =>
+  [...entries].sort((left, right) => left.priority - right.priority);
+
+/** Put a worker seat in a list at this priority, or take it out with null. */
+export function setPriority(
   draft: SeatsConfigV1,
   task: RoutingClass,
-  seats: readonly WorkerSeatId[],
-): SeatsConfigV1 => ({
-  ...draft,
-  routing: { ...draft.routing, [task]: seats },
-});
+  seat: WorkerSeatId,
+  priority: number | null,
+): SeatsConfigV1 {
+  const list = draft.routing[task];
+  const next =
+    priority === null
+      ? list.filter((entry) => entry.seat !== seat)
+      : list.some((entry) => entry.seat === seat)
+        ? list.map((entry) => (entry.seat === seat ? { seat, priority } : entry))
+        : [...list, { seat, priority }];
+  return { ...draft, routing: { ...draft.routing, [task]: byPriority(next) } };
+}
 
 type RoutingValueField =
   | "claude_saving_below_remaining"

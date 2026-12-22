@@ -1,10 +1,10 @@
 import type { EnvironmentChatRecheckState, EnvironmentChatViewV1 } from "@rh/core/operator/environment-chat";
 import {
-  allSeatIds,
+  ROUTING_CLASSES,
   getSeatConfig,
-  isWorkerSeat,
+  workerSeatIds,
+  type RoleSeatId,
   type SeatConfigV1,
-  type SeatId,
   type SeatsSettingsV1,
 } from "@rh/core/board/seats-settings";
 import type { SetupCheck, SetupHost, SetupHostFacts, SetupSnapshotV2 } from "@rh/core/setup/types";
@@ -111,16 +111,14 @@ function seatRoute(seat: SeatRoute | null): string {
   ].join(" · ");
 }
 
-/** The orchestrator, the workers and the gatekeeper, each in one line with its temporary change. */
+/** The orchestrator and the gatekeeper with their temporary change, and the number of worker seats. */
 export function seatRows(
   settings: SeatsSettingsV1,
-  overrides: Readonly<Partial<Record<SeatId, SeatRoute>>>,
+  overrides: Readonly<Partial<Record<RoleSeatId, SeatRoute>>>,
 ): readonly EnvironmentRow[] {
-  const seat = (id: SeatId) => overrides[id] ?? getSeatConfig(settings.config, id);
-  const others = allSeatIds(settings.config).filter(
-    (id) => id !== "worker" && isWorkerSeat(id) && seat(id) !== null,
-  ).length;
-  const worker = seatRoute(seat("worker"));
+  const seat = (id: RoleSeatId) => overrides[id] ?? getSeatConfig(settings.config, id);
+  const workers = workerSeatIds(settings.config).length;
+  const empty = ROUTING_CLASSES.filter((task) => settings.config.routing[task].length === 0);
   const row = (id: string, label: string, value: string): EnvironmentRow => ({
     id, tone: null, label, value, detail: "seats",
   });
@@ -129,7 +127,14 @@ export function seatRows(
     row(
       "worker",
       t("console.env.seat.worker"),
-      others === 0 ? worker : t("console.env.seat.more", { route: worker, count: others }),
+      workers === 0
+        ? t("console.env.seat.none")
+        : empty.length === 0
+          ? t("console.env.seat.workers", { count: workers })
+          : t("console.env.seat.workersMissing", {
+              count: workers,
+              tiers: empty.map((task) => t(`seats.routing.${task}`)).join(", "),
+            }),
     ),
     row("gatekeeper", t("console.env.seat.gatekeeper"), seatRoute(seat("gatekeeper"))),
   ];

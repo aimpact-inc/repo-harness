@@ -23,7 +23,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { availableParallelism, tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { canonicalJson, type HookRendering } from '../src/core/host-config/json-fragment';
 
 export const RELEASED_MANAGED_VALUES_PATH = 'assets/released-managed-values.v1.json';
@@ -894,8 +894,9 @@ function parseCatalogOverrides(tree: TagTree): Record<string, FleetModelTarget> 
     if (literal) {
       nativeModels[id] = literal[2]!;
     } else {
-      const settings = tree.read(FLEET_SEATS_SETTINGS_PATH);
-      nativeModels[id] = requireValue(stringConstant(settings, rawModel), tree.tag, `${rawModel} in ${FLEET_SEATS_SETTINGS_PATH}`);
+      const imported = [...catalog.matchAll(/^import \{([^}]*)\} from '\.\/([\w-]+)';$/gm)].find(([, names]) => names!.split(',').some(name => name.trim() === rawModel));
+      const path = `${dirname(FLEET_MODEL_CATALOG_PATH)}/${requireValue(imported?.[2], tree.tag, `import of ${rawModel} in ${FLEET_MODEL_CATALOG_PATH}`)}.ts`;
+      nativeModels[id] = requireValue(stringConstant(tree.read(path), rawModel), tree.tag, `${rawModel} in ${path}`);
     }
   }
   const overridesMatch = catalog.match(/^export const CATALOG_AGENT_TARGET_OVERRIDES[\s\S]*?=\s*Object\.freeze\(\{\n([\s\S]*?)\n\}\);/m);

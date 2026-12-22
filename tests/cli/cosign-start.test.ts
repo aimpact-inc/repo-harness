@@ -7,7 +7,8 @@ import { resolveCosignProposal, serializeCosignProposal } from '../../src/core/b
 import { hasCodexUntrustedProjectOverride } from '../../src/core/board/seats-dispatch/codex-seat-startup';
 import { emptySeatPoolProbe, type SeatPoolProbe } from '../../src/core/board/seats-dispatch/seat-pool';
 import { seatAccountQuotas } from '../../src/core/board/seats-dispatch/seat-routing';
-import { ASTRA_MODEL, DEFAULT_SEATS_CONFIG as seats } from '../../src/core/board/seats-settings';
+import { ASTRA_MODEL } from '../../src/core/board/seat-model-ids';
+import { DEFAULT_SEATS_CONFIG as seats } from '../../src/core/board/seats-settings';
 import { planCosignSeat } from '../../src/effects/board/acceptance-gate/cosign-route';
 import { withReviewLock, type ReviewLockHold } from '../../src/effects/board/acceptance-gate/review';
 import { readSeatsConfiguration } from '../../src/effects/board/seats-dispatch/seats-configuration';

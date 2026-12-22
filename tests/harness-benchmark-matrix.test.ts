@@ -273,17 +273,17 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
         if (profile === 'slim-worker') {
           const content = readFileSync(dispatchInput, 'utf8');
           expect(content).toContain('<!-- repo-harness:dispatch-input v1 -->');
-          expect(content).toContain('- Route class: important_deep');
-          expect(content).toContain('- Execution mode: deep (Tier S)');
+          expect(content).toContain('- Route class: deep');
+          expect(content).toContain('- Execution mode: deep');
           expect(content).toContain('#### Body\n\ntask\n\n#### Relevant Comments');
           expect(content).not.toContain('HIDDEN_GRADER_SENTINEL');
           expect(git(layout.workspace, 'status', '--porcelain').stdout.toString()).toBe('');
         }
       }
       for (const [provider, expectedRoute, expectedMode] of [
-        ['codex', 'important_fast', 'fast-a (boundary-locked)'],
-        ['pi', 'important_fast', 'fast-a (boundary-locked)'],
-        ['pi-light', 'simple_fast', 'fast-b (strict-bounded)'],
+        ['codex', 'normal', 'normal (boundary-locked)'],
+        ['pi', 'normal', 'normal (boundary-locked)'],
+        ['pi-light', 'fast', 'fast (strict-bounded)'],
       ] as const) {
         const armRoot = join(dir, `slim-${provider}`);
         const layout = {

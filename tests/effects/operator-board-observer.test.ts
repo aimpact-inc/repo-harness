@@ -65,7 +65,7 @@ function fixture() {
     now = target; await flush();
   };
   const terminal = (address: string, extra: Partial<HcTerminal> = {}): HcTerminal => ({
-    address, name: address, state: 'live', labels: { [RH_LABEL.repository]: '1186405141', [RH_LABEL.seat]: 'worker', [RH_LABEL.parent]: '1474' },
+    address, name: address, state: 'live', labels: { [RH_LABEL.repository]: '1186405141', [RH_LABEL.seat]: 'worker-opus-high', [RH_LABEL.parent]: '1474' },
     status: { state: 'working', app: 'not-the-agent' }, status_ms: now, turn: 1, cwd: `/repo/${address}`, pid: null, foreground: null, reason: null, ...extra,
   });
   let rows: readonly HcTerminal[] = [terminal('t1')], branch = 'feat/one', registered = true;
@@ -115,7 +115,7 @@ test('seats route reports missing hc, then serves cached documents and follows s
     expect(await unavailable.json()).toMatchObject({ error: { code: 'parents_hc_failed' } });
     f.ports.subscribe = subscribe;
     await f.tick(1000); expect(f.streams).toHaveLength(1);
-    f.rows([f.terminal('t1'), f.terminal('t2', { state: 'finished' }), f.terminal('t3', { labels: { [RH_LABEL.repository]: '1186405141', [RH_LABEL.service]: 'attention', [RH_LABEL.seat]: 'worker' } })]);
+    f.rows([f.terminal('t1'), f.terminal('t2', { state: 'finished' }), f.terminal('t3', { labels: { [RH_LABEL.repository]: '1186405141', [RH_LABEL.service]: 'attention', [RH_LABEL.seat]: 'worker-opus-high' } })]);
     f.emit('snapshot');
     await f.tick(BOARD_SEATS_DEBOUNCE_MS - 1); expect(f.reads()).toBe(0);
     await f.tick(1);
