@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, tru
 import { dirname, join } from 'node:path';
 import { composeOrchestratorHandoff, createSupervisorRestart } from '../../src/cli/commands/board/orchestrator-restart';
 import { bbsContext, type BbsJournalV1, type BbsRowV1 } from '../../src/core/board/bbs';
+import { BBS_PROTOCOL } from '../../src/core/board/bbs/contract';
 import { ORCHESTRATOR_THREAD_ID } from '../../src/core/board/mailbox';
 import type { MailboxHost } from '../../src/core/board/mailbox-wake';
 import type { ExecutionSlotReader } from '../../src/core/board/seats-dispatch/execution-slots';
@@ -571,7 +572,7 @@ describe('orchestrator restart of the Supervisor', () => {
   const binding: OrchestratorBinding = { repository_id: '42', assignment_id: 'a1', session_id: 's1', host: 'claude', hc_address: 't5', queued_mail: false };
   const watch = (parent: number, waits_complete = true): BbsRowV1 => ({ kind: 'watch', repository_id: '42', parent, next_check_at: null, issues_complete: true, waits_complete, merges_complete: true });
   const local: BbsRowV1 = { kind: 'local', repository_id: '42', parent: null, unread: 0, active_assignments: 1, held_slots: 0, questions_observed: true };
-  const journal = (base: readonly BbsRowV1[], patch: Partial<BbsJournalV1> = {}): BbsJournalV1 => ({ protocol: 2, repository_id: '42', epoch: 'e1', floor: 7, base, events: [],
+  const journal = (base: readonly BbsRowV1[], patch: Partial<BbsJournalV1> = {}): BbsJournalV1 => ({ protocol: BBS_PROTOCOL, repository_id: '42', epoch: 'e1', floor: 7, base, events: [],
     operator_repository_id: null, parents: [{ parent: 10, observed_at: '2026-12-20T00:00:00.000Z', freshness: 'fresh' }], ...patch });
   const compose = (value: BbsJournalV1) => composeOrchestratorHandoff(binding, (_id, since) => bbsContext(value, since));
 
