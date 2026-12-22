@@ -121,6 +121,7 @@ export const en = {
   'setup.quota.used': '{percent}% used',
   'setup.quota.resets': 'resets {time}',
   'setup.quota.pace': 'pace {pace}',
+  'setup.quota.day': "Today's share: {left}% of {share}% left · next day {time}",
 } as const;
 
 export const zh: Readonly<Record<keyof typeof en, string>> = {
@@ -246,4 +247,5 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'setup.quota.used': '已用 {percent}%',
   'setup.quota.resets': '{time} 重置',
   'setup.quota.pace': '进度差 {pace}',
+  'setup.quota.day': '今日份额：{share}% 中还剩 {left}% · 下一天从 {time} 开始',
 };

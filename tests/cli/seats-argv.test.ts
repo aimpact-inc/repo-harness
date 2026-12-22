@@ -748,7 +748,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "orchestrator", reposit
           gatekeeper: { runtime: "codex", model: "gpt-6.2-sol", advisor_model: null, effort: "high", tools: ["net", "read", "shell"], fleet: [] },
           "gatekeeper-fallback": AGY_FALLBACK,
         });
-        writeFileSync(join(f.home, "codex-used"), "97");
+        writeFileSync(join(f.home, "codex-used"), "98");
         const PATH = [join(f.home, "bin"), join(f.home, ".quota-bin"), "/usr/bin", "/bin"].join(delimiter);
         return () => f.run(["argv", "gatekeeper", "--repository-id", labels.repositoryId, "--pr", labels.pr, "--json"], { PATH });
       }
@@ -1333,7 +1333,7 @@ describe("rh seats argv", () => {
         const initial = argv(home, 'worker-light', '--json');
         expect(initial.status, initial.stderr).toBe(0);
         mkdirSync(join(home, '.repo-harness', 'quota'), { recursive: true });
-        for (const used of [81, 95]) {
+        for (const used of [81, 98]) {
           writeFileSync(join(home, '.repo-harness', 'quota', 'claude.json'), JSON.stringify({ observed_at: new Date().toISOString(), rate_limits: {
             seven_day: { used_percentage: used, resets_at: Math.floor(Date.now() / 1000) + 3600 },
           } }));
@@ -1344,10 +1344,10 @@ describe("rh seats argv", () => {
             launch: [result.status, result.stdout, result.stderr ? childJson(result, "stderr").error : null],
           }).toEqual({
             routes: configured.runtime === 'pi'
-              ? ['route important_deep: worker-light (pi magpie/codex/gpt-6.2-sol high; chatgpt unknown)', 'route important_fast: worker-light (pi magpie/codex/gpt-6.2-sol high; chatgpt unknown)']
-              : [`route important_deep: none (claude ${used === 95 ? 'exhausted' : 'normal'}, reserved for the orchestrator)`, `route important_fast: none (claude ${used === 95 ? 'exhausted' : 'normal'}, reserved for the orchestrator)`],
+              ? ['route important_deep: worker-light (pi magpie/codex/gpt-6.2-sol high; chatgpt unknown, by priority 1)', 'route important_fast: worker-light (pi magpie/codex/gpt-6.2-sol high; chatgpt unknown, by priority 1)']
+              : [`route important_deep: none (claude ${used === 98 ? 'exhausted' : 'normal'}, reserved for the orchestrator)`, `route important_fast: none (claude ${used === 98 ? 'exhausted' : 'normal'}, reserved for the orchestrator)`],
             launch: configured.runtime === 'pi' ? [0, expect.any(String), null]
-              : [1, '', used === 95 ? 'seat_quota_exhausted' : 'seat_quota_reserved'],
+              : [1, '', used === 98 ? 'seat_quota_exhausted' : 'seat_quota_reserved'],
           });
         }
       });
@@ -1470,7 +1470,7 @@ describe("rh seats argv", () => {
       writeFileSync(join(home, "codex-used"), "60");
       clearQuotaCache(home);
       expect(bare(gatekeeper().argv).slice(0, 6)).toEqual(["REPO_HARNESS_SEAT=gatekeeper", "codex", "-m", "gpt-6.3-astra", "-c", 'model_reasoning_effort="high"']);
-      writeFileSync(join(home, "codex-used"), "97");
+      writeFileSync(join(home, "codex-used"), "98");
       clearQuotaCache(home);
       const value = gatekeeper();
       expect([value.seat, value.runtime, bare(value.argv).slice(0, 6)]).toEqual(["gatekeeper", "pi", ["REPO_HARNESS_SEAT=gatekeeper", "pi", "--provider", "magpie", "--model", "group/deepseek-v4.1-flash"]]);
@@ -1561,21 +1561,21 @@ describe("rh seats argv", () => {
       writeFileSync(join(home, 'codex-used'), '10');
       clearQuotaCache(home);
       expect(bare(launch(home, "worker").argv).slice(0, 8)).toEqual(["REPO_HARNESS_SEAT=worker", "pi", "--provider", "magpie", "--model", "codex/gpt-6.1-terra", "--thinking", "medium"]);
-      writeFileSync(join(home, 'codex-used'), '95');
+      writeFileSync(join(home, 'codex-used'), '98');
       clearQuotaCache(home);
       const exhausted = argv(home, "worker", "--json");
       expect([exhausted.status, childJson(exhausted, "stderr").error]).toEqual([1, "seat_quota_exhausted"]);
     });
     const seats = { ...FIXED_SEATS, worker };
-    expect(formatSeatRoutes(seats, seatAccountQuotas([], seats.routing))).toContain("route simple_fast: worker-light (agy gemini-helium-xhigh; agy_gemini unknown)");
+    expect(formatSeatRoutes(seats, seatAccountQuotas([], seats.routing))).toContain("route simple_fast: worker-light (agy gemini-helium-xhigh; agy_gemini unknown, by priority 1)");
     // The rh quota routes show only a shipped recommended id; any other id, such as a pasted secret, shows as its seat field (#3250).
     const pasted = { ...seats, worker: { ...worker, model: "magpie/o3sk-live-0123456789" }, gatekeeper: { ...seats.gatekeeper, runtime: "codex" as const, model: "o3sk-live-0123456789" },
       routing: { ...seats.routing, simple_fast: ["worker"] as const } };
     const routes = formatSeatRoutes(pasted, seatAccountQuotas([], pasted.routing));
     expect(routes).not.toContain("o3sk-live-0123456789");
-    expect(routes).toContain("route simple_fast: worker (pi seats.worker.model medium; no quota data)");
+    expect(routes).toContain("route simple_fast: worker (pi seats.worker.model medium; no quota data, by priority 1)");
     expect(routes).toContain("gatekeeper: gatekeeper (codex seats.gatekeeper.model");
-    const reading = decodeCodexRateLimitsResult({ rateLimits: { primary: { usedPercent: 95, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 84 * 3600 } } }, new Date().toISOString());
+    const reading = decodeCodexRateLimitsResult({ rateLimits: { primary: { usedPercent: 98, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 84 * 3600 } } }, new Date().toISOString());
     expect(formatSeatRoutes({ ...seats, routing: { ...seats.routing, simple_fast: ["worker"] as const } }, seatAccountQuotas([classifyQuotaReading(reading, Date.now())], seats.routing))).toContain("route simple_fast: none (chatgpt exhausted)");
   });
 
@@ -2138,12 +2138,12 @@ process.stdout.write(${JSON.stringify(list)});
       const configured = bare(launch(home, "orchestrator").argv);
       const claudeStart = configured.indexOf("claude");
       expect(configured.slice(claudeStart, claudeStart + 5)).toEqual(["claude", "--model", "fable", "--effort", "high"]);
-      for (const used of [81, 95]) {
+      for (const used of [81, 98]) {
         claudeUsed(used);
         for (const id of ['orchestrator', 'worker-neon']) {
           const result = argv(home, id, '--json');
-          if (used === 95 || id === 'worker-neon') {
-            expect([result.status, result.stdout, childJson(result, "stderr").error]).toEqual([1, '', used === 95 ? 'seat_quota_exhausted' : 'seat_quota_reserved']);
+          if (used === 98 || id === 'worker-neon') {
+            expect([result.status, result.stdout, childJson(result, "stderr").error]).toEqual([1, '', used === 98 ? 'seat_quota_exhausted' : 'seat_quota_reserved']);
           } else {
             const value = childJson(result);
             const start = value.argv.indexOf('claude');
@@ -2151,7 +2151,7 @@ process.stdout.write(${JSON.stringify(list)});
           }
         }
       }
-      writeFileSync(join(home, 'codex-used'), '95');
+      writeFileSync(join(home, 'codex-used'), '98');
       writeFileSync(join(home, 'codex-credits'), 'false');
       clearQuotaCache(home);
       const exhausted = argv(home, 'worker', '--json');
@@ -2161,7 +2161,7 @@ process.stdout.write(${JSON.stringify(list)});
     // #2630: the stored credit mode admits the seats it names while the account is exhausted and has credits.
     for (const mode of ['review', 'all'] as const) {
       withHome({ ...seats, routing: { ...seats.routing, codex_credit_mode: mode, codex_credit_floor: 2000 } }, home => {
-        writeFileSync(join(home, 'codex-used'), '95');
+        writeFileSync(join(home, 'codex-used'), '98');
         writeFileSync(join(home, 'codex-credits'), 'true');
         const worker = argv(home, 'worker', '--json');
         expect([mode, worker.status, worker.stderr ? childJson(worker, "stderr").error : null]).toEqual([mode, mode === 'all' ? 0 : 1, mode === 'all' ? null : 'seat_quota_exhausted']);
@@ -2208,7 +2208,7 @@ process.stdout.write(${JSON.stringify(list)});
       git(repo, "remote", "set-url", "origin", "https://gitlab.com/aimpact-inc/repo-harness.git");
       expect(error(reviewer("--owner-exception", url))).toEqual([1, "", "owner_exception_invalid"]);
       git(repo, "remote", "set-url", "origin", "https://github.com/aimpact-inc/repo-harness.git");
-      claudeUsed(97);
+      claudeUsed(98);
       expect(error(reviewer("--owner-exception", url))).toEqual([1, "", "seat_quota_exhausted"]);
     }));
   });

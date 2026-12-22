@@ -34,7 +34,7 @@ import { allSeatIds, getSeatConfig, seatHostId } from '../../core/board/seats-se
 import { agyEnvironment, agyProbeEnv, type AgyProbe } from './seats-catalog';
 import { readAgyInstallation, readNativeAgyCatalog } from './host-catalog-reader';
 import { readSeatsConfiguration, type SeatsConfiguration } from './seats-dispatch/seats-configuration';
-import { quotaProviderKey, readQuotaCache, reusableCachedEntry, writeQuotaCache, type CachedAccountHit } from './seats-dispatch/quota-cache';
+import { quotaProviderKey, readQuotaCache, recordQuotaDayStarts, reusableCachedEntry, writeQuotaCache, type CachedAccountHit } from './seats-dispatch/quota-cache';
 import { resolveWindowsLaunchTarget, resolveWindowsPathCommand } from '../process-windows-launcher.mjs';
 
 const CODEX_READ_TIMEOUT_MS = 20_000;
@@ -112,7 +112,7 @@ export async function readQuotaReport(
   }
   const probed = cachedCodex === null || (agyEnabled && agyAccounts.length > 0 && !reuseAgy);
   const reportNowMs = probed ? now() : nowMs;
-  const report = buildQuotaReport(readings, reportNowMs, exhaustedAtOrAboveUsed);
+  const report = buildQuotaReport(readings, reportNowMs, exhaustedAtOrAboveUsed, recordQuotaDayStarts(readings, env, reportNowMs));
   if (probed) {
     const fetchedAt = new Date(reportNowMs).toISOString();
     const cacheMeta: Partial<Record<QuotaAccount, QuotaCacheEntryMeta>> = {
@@ -130,7 +130,8 @@ export async function readQuotaReport(
       cacheMeta.gemini_app = { fetched_at: fetchedAt, provider_key: quotaProviderKey('gemini_app', env) };
     }
     try {
-      writeQuotaCache({ ...report, cache: cacheMeta }, env, reportNowMs);
+      // The share of today is derived again at each read, so the cache holds the readings only.
+      writeQuotaCache({ ...report, accounts: report.accounts.map(({ day: _day, ...account }) => account), cache: cacheMeta }, env, reportNowMs);
     } catch {
       // Preserve unowned files and keep quota reads available if the cache path is unwritable.
     }

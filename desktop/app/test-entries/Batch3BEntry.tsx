@@ -279,6 +279,7 @@ const SAMPLE_QUOTA: QuotaReport = {
           reason: null,
         },
       ],
+      day: { share_percent: 17, left_percent: 12, next_at: "2026-12-05T00:00:00.000Z" },
     },
   ],
 };

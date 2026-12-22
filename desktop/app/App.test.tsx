@@ -625,6 +625,7 @@ describe("Batch 3B workspaces headless UI", () => {
     await app.press("id:environment-open-seats");
     expect(app.shows("id:seats-section")).toBe(true);
     expect(app.shows("id:quota-refresh-btn")).toBe(true);
+    expect(app.texts().some((text) => text.startsWith("Today's share: 12% of 17% left"))).toBe(true);
     await app.press("id:environment-back");
 
     await app.press("id:environment-open-skills");

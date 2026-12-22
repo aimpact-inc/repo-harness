@@ -12,7 +12,7 @@ import type { SeatRoutingV1 } from '../seats-settings';
  * `seats.routing.exhausted_at_or_above_used`; the seats default and its range import these values,
  * so the reading and the config keep one authority.
  */
-export const DEFAULT_EXHAUSTED_AT_OR_ABOVE_USED = 95;
+export const DEFAULT_EXHAUSTED_AT_OR_ABOVE_USED = 98;
 /**
  * The range that a seats save accepts (#2909). The line decides only the `exhausted` state, so it stays inside the
  * percent scale, and a lower bound of 50 keeps the `tight` and `surplus` rules readable as the states below it.
@@ -25,6 +25,8 @@ export const OPERATOR_QUOTA_PATH = '/api/v1/quota' as const;
 export const CLAUDE_QUOTA_CAPTURE_PATH = ['.repo-harness', 'quota', 'claude.json'] as const;
 /** The shared TTL cache file, relative to HOME. Uses `repo-harness.quota.v1` with mode 0600. */
 export const QUOTA_CACHE_PATH = ['.repo-harness', 'quota', 'report.json'] as const;
+/** The start value of the present day for each account, relative to HOME, with mode 0600. */
+export const QUOTA_DAY_START_PATH = ['.repo-harness', 'quota', 'day-start.json'] as const;
 /** The operator's Google AI Ultra exhaustion mark, under `$HOME` (#4264). */
 export const GOOGLE_AI_ULTRA_EXHAUSTION_PATH = ['.repo-harness', 'quota', 'google-ai-ultra.json'] as const;
 /** The plan's allowance is monthly. A mark resets at most one longest month after it was set. */
@@ -34,7 +36,8 @@ export const GOOGLE_AI_ULTRA_NO_READER_REASON = 'no Google AI Ultra quota reader
 export const QUOTA_CACHE_TTL_MS = 15 * 60_000;
 export const QUOTA_STALE_MS = 30 * 60_000;
 const STALE_REASON = 'reading older than 30 min';
-const SURPLUS_RESET_MS = 24 * 3_600_000;
+const DAY_MS = 24 * 3_600_000;
+const SURPLUS_RESET_MS = DAY_MS;
 /** The weekly window decides the account. Codex marks it only by this duration. */
 const WEEKLY_WINDOW_MINUTES = 10_080;
 const FIVE_HOUR_WINDOW_MINUTES = 300;
@@ -121,6 +124,25 @@ export interface QuotaWindowReport {
   reason: string | null;
 }
 
+/**
+ * The part of the weekly quota that is for the present day. A day is 24 hours, counted back from the weekly reset, and
+ * the quota left at its start is divided by the days left. Unused share so moves to the next days, and the last day gets all.
+ */
+export interface QuotaDayShare {
+  readonly share_percent: number;
+  /** The share minus the use since the day started, never below 0. */
+  readonly left_percent: number;
+  readonly next_at: string;
+}
+
+/** The first weekly reading that was observed in a day. Its reset time names the week. */
+export interface QuotaDayStart {
+  readonly resets_at: string;
+  readonly observed_at: string;
+  readonly used_percent: number;
+}
+export type QuotaDayStarts = Readonly<Partial<Record<QuotaAccount, QuotaDayStart>>>;
+
 export interface QuotaAccountReport {
   account: QuotaAccount;
   source: QuotaReading['source'];
@@ -128,6 +150,8 @@ export interface QuotaAccountReport {
   state: QuotaState;
   reason: string | null;
   windows: QuotaWindowReport[];
+  /** Absent without a weekly reading of the present week, and while a limit is reached. */
+  day?: QuotaDayShare;
   codex?: QuotaReading['codex'];
 }
 
@@ -150,28 +174,78 @@ export function weeklyRemainingPercent(account: QuotaAccountReport | undefined):
   return weekly === undefined || weekly.state === 'unknown' || weekly.used_percent === null ? null : 100 - weekly.used_percent;
 }
 
+/** The most that the week can have left. Use only grows in a week, so a stale reading stays a limit until its reset. */
+export function weeklyRemainingAtMost(account: QuotaAccountReport | undefined): number | null {
+  const weekly = account?.windows.find(window => window.window_minutes === WEEKLY_WINDOW_MINUTES);
+  return weekly?.reason === STALE_REASON && weekly.used_percent !== null ? 100 - weekly.used_percent : weeklyRemainingPercent(account);
+}
+
 /** Weekly pace (`used - elapsed`) from a valid weekly window, or null when unmeasured or unknown. */
 export function weeklyQuotaPace(account: QuotaAccountReport | undefined): number | null {
   const weekly = account?.windows.find(window => window.window_minutes === WEEKLY_WINDOW_MINUTES);
   return weekly === undefined || weekly.state === 'unknown' || weekly.state === 'absent' ? null : weekly.pace;
 }
 
-/** State of the weekly window, or `'unknown'` when absent or unmeasured. */
-export function weeklyQuotaState(account: QuotaAccountReport | undefined): QuotaState {
-  const weekly = account?.windows.find(window => window.window_minutes === WEEKLY_WINDOW_MINUTES);
-  return weekly === undefined || weekly.state === 'absent' ? 'unknown' : weekly.state;
+interface QuotaDay {
+  /** `null` while the provider has not scheduled a reset: the week starts with its first use. */
+  readonly resets_at: string | null;
+  readonly used_percent: number;
+  readonly days_left: number;
+  readonly starts_ms: number;
 }
 
-/** State of the 5-hour window, or `'absent'` when the reading has no 5-hour window. */
-export function fiveHourQuotaState(account: QuotaAccountReport | undefined): QuotaWindowState {
-  const fiveHour = account?.windows.find(window => window.window_minutes === FIVE_HOUR_WINDOW_MINUTES);
-  return fiveHour === undefined ? 'absent' : fiveHour.state;
+/** The present day of the week that the reading names, or null when the reading is of no present week. */
+function quotaDay(reading: QuotaReading, nowMs: number): QuotaDay | null {
+  const weekly = reading.windows.find(window => window.window_minutes === WEEKLY_WINDOW_MINUTES);
+  if (reading.reason !== null || reading.observed_at === null || weekly === undefined || weekly.reason !== null || weekly.used_percent === null) return null;
+  const weekMs = WEEKLY_WINDOW_MINUTES * 60_000;
+  const resetMs = weekly.resets_at === null ? nowMs + weekMs : weekly.resets_at * 1000;
+  const remainingMs = resetMs - nowMs;
+  if (remainingMs <= 0 || remainingMs > weekMs) return null;
+  const daysLeft = Math.ceil(remainingMs / DAY_MS);
+  return { resets_at: weekly.resets_at === null ? null : new Date(resetMs).toISOString(), used_percent: weekly.used_percent,
+    days_left: daysLeft, starts_ms: resetMs - daysLeft * DAY_MS };
 }
 
-/** True when `classifyQuotaReading` cleared a tight or exhausted ChatGPT account via configured credits. */
-export function accountCoveredByCredits(account: QuotaAccountReport | undefined): boolean {
-  return account?.account === 'chatgpt'
-    && (account.reason === UNLIMITED_CREDITS_REASON || account.reason === AVAILABLE_CREDITS_REASON);
+const startsDay = (start: QuotaDayStart | undefined, day: QuotaDay): start is QuotaDayStart =>
+  start !== undefined && start.resets_at === day.resets_at && Date.parse(start.observed_at) >= day.starts_ms;
+
+/**
+ * The start values to keep after these readings. The observation time decides the day, so a cached reading of the day
+ * before starts no day. The result is `stored` itself when no account starts a day.
+ */
+export function quotaDayStarts(readings: readonly QuotaReading[], stored: QuotaDayStarts, nowMs: number): QuotaDayStarts {
+  let next: Partial<Record<QuotaAccount, QuotaDayStart>> | undefined;
+  for (const reading of readings) {
+    const day = quotaDay(reading, nowMs);
+    if (day === null || day.resets_at === null || startsDay(stored[reading.account], day)) continue;
+    const start = { resets_at: day.resets_at, observed_at: reading.observed_at!, used_percent: day.used_percent };
+    if (startsDay(start, day)) (next ??= { ...stored })[reading.account] = start;
+  }
+  return next ?? stored;
+}
+
+/** Until the day has its own reading, the last reading of the week is the start value. */
+function quotaDayShare(reading: QuotaReading, start: QuotaDayStart | undefined, nowMs: number): QuotaDayShare | undefined {
+  const day = quotaDay(reading, nowMs);
+  if (day === null) return undefined;
+  const startUsed = startsDay(start, day) ? start.used_percent : day.used_percent;
+  const share = Math.max(0, 100 - startUsed) / day.days_left;
+  return { share_percent: round(share), left_percent: round(Math.max(0, share - Math.max(0, day.used_percent - startUsed))),
+    next_at: new Date(day.starts_ms + DAY_MS).toISOString() };
+}
+
+export function decodeQuotaDayStarts(value: unknown): QuotaDayStarts {
+  const rows = record(value);
+  if (rows === null) throw new Error('quota_day_start_invalid');
+  for (const [account, entry] of Object.entries(rows)) {
+    const start = record(entry);
+    const instant = (field: unknown) => typeof field === 'string' && ISO_UTC.test(field) && Number.isFinite(Date.parse(field));
+    if (!Object.hasOwn(QUOTA_ACCOUNT_SOURCES, account) || start === null || Object.keys(start).sort().join() !== 'observed_at,resets_at,used_percent'
+      || !instant(start.resets_at) || !instant(start.observed_at)
+      || typeof start.used_percent !== 'number' || !Number.isFinite(start.used_percent) || start.used_percent < 0) throw new Error('quota_day_start_invalid');
+  }
+  return rows as QuotaDayStarts;
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -195,7 +269,7 @@ export function decodeQuotaReport(value: unknown): QuotaReport {
   const report = object(value, ['protocol', 'read_at', 'accounts'], ['cache']);
   expectValid(report.protocol === QUOTA_PROTOCOL && string(report.read_at) && Array.isArray(report.accounts));
   for (const value of report.accounts as unknown[]) {
-    const account = object(value, ['account', 'source', 'observed_at', 'state', 'reason', 'windows'], ['codex']);
+    const account = object(value, ['account', 'source', 'observed_at', 'state', 'reason', 'windows'], ['codex', 'day']);
     expectValid(typeof account.account === 'string' && Object.hasOwn(QUOTA_ACCOUNT_SOURCES, account.account)
       && (account.source === MAGPIE_QUOTA_SOURCE ? account.account === 'chatgpt'
         : account.source === OPERATOR_MARK_SOURCE ? account.account === 'google_ai_ultra'
@@ -206,6 +280,11 @@ export function decodeQuotaReport(value: unknown): QuotaReport {
       expectValid(string(window.window) && nullableNumber(window.window_minutes) && nullableNumber(window.used_percent)
         && nullableString(window.resets_at) && nullableNumber(window.elapsed_percent) && nullableNumber(window.pace)
         && (state(window.state) || window.state === 'absent') && nullableString(window.reason));
+    }
+    if (Object.hasOwn(account, 'day')) {
+      const day = object(account.day, ['share_percent', 'left_percent', 'next_at']);
+      expectValid(typeof day.share_percent === 'number' && Number.isFinite(day.share_percent)
+        && typeof day.left_percent === 'number' && Number.isFinite(day.left_percent) && string(day.next_at));
     }
     if (Object.hasOwn(account, 'codex')) {
       const codex = object(account.codex, ['plan_type', 'credits', 'rate_limit_reached_type', 'field_errors']);
@@ -476,11 +555,13 @@ function codexCreditReason(reading: QuotaReading, reached: string | null): strin
 }
 
 /** The worst window state wins unless all seats can use credits. A missing weekly window counts as unknown. */
-export function classifyQuotaReading(reading: QuotaReading, nowMs: number, exhaustedAtOrAboveUsed: number = DEFAULT_EXHAUSTED_AT_OR_ABOVE_USED): QuotaAccountReport {
+export function classifyQuotaReading(reading: QuotaReading, nowMs: number, exhaustedAtOrAboveUsed: number = DEFAULT_EXHAUSTED_AT_OR_ABOVE_USED,
+  dayStart?: QuotaDayStart): QuotaAccountReport {
   const stale = reading.reason === null && reading.observed_at !== null && nowMs - Date.parse(reading.observed_at) > QUOTA_STALE_MS;
   const windows = reading.windows.map<QuotaWindowReport>(sample => {
     const window = classifyWindow(sample, nowMs, reading.reason, exhaustedAtOrAboveUsed);
-    return stale && window.state !== 'exhausted'
+    // A window that already reset keeps that reason: its reading is of another week, not only old.
+    return stale && window.state !== 'exhausted' && window.reason !== RESET_AFTER_READING_REASON
       ? { ...window, state: 'unknown', reason: STALE_REASON, elapsed_percent: null, pace: null }
       : window;
   });
@@ -493,9 +574,11 @@ export function classifyQuotaReading(reading: QuotaReading, nowMs: number, exhau
       : QUOTA_STATE_ORDER.find(candidate => (candidate === 'unknown' && !weekly) || windows.some(window => window.state === candidate)) ?? 'unknown';
   const creditReason = state === 'tight' || state === 'exhausted' ? codexCreditReason(reading, reached) : null;
   const accountReason = reason ?? creditReason ?? (reached !== null ? `rate_limit_reached_type ${reached}` : !weekly ? NO_WEEKLY_REASON : null);
+  // At a limit the account stops or runs on credits, so no part of the week is left for today.
+  const day = state === 'exhausted' ? undefined : quotaDayShare(reading, dayStart, nowMs);
   return {
     account: reading.account, source: reading.source, observed_at: reading.observed_at, state: creditReason === null ? state : 'normal',
-    reason: accountReason, windows,
+    reason: accountReason, windows, ...(day === undefined ? {} : { day }),
     ...(reading.codex ? { codex: reading.codex } : {}),
   };
 }
@@ -563,9 +646,9 @@ export function accountExhaustedResetAt(account: QuotaAccountReport | undefined,
 }
 
 export function buildQuotaReport(readings: readonly QuotaReading[], nowMs: number,
-  exhaustedAtOrAboveUsed: number = DEFAULT_EXHAUSTED_AT_OR_ABOVE_USED): QuotaReport {
+  exhaustedAtOrAboveUsed: number = DEFAULT_EXHAUSTED_AT_OR_ABOVE_USED, dayStarts: QuotaDayStarts = {}): QuotaReport {
   return { protocol: QUOTA_PROTOCOL, read_at: new Date(nowMs).toISOString(),
-    accounts: readings.map(reading => classifyQuotaReading(reading, nowMs, exhaustedAtOrAboveUsed)) };
+    accounts: readings.map(reading => classifyQuotaReading(reading, nowMs, exhaustedAtOrAboveUsed, dayStarts[reading.account])) };
 }
 
 function formatWindow(window: QuotaWindowReport, nowMs: number): string {
@@ -618,6 +701,7 @@ export function formatQuotaReport(report: QuotaReport): string {
     const reason = accountDisplayReason(account);
     if (reason !== null) parts.push(reason);
     if (account.windows.length) parts.push(account.windows.map(window => formatWindow(window, nowMs)).join('; '));
+    if (account.day) parts.push(`share today ${account.day.share_percent}%, ${account.day.left_percent}% left, next day ${account.day.next_at}`);
     const credits = account.codex?.credits;
     if (credits) parts.push(`credits ${credits.unlimited ? 'unlimited' : credits.balance ?? 'no balance'}`);
     if (account.observed_at !== null) parts.push(formatObservedFreshness(account.observed_at, nowMs));

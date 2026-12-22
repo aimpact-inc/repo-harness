@@ -1189,7 +1189,8 @@ if (args === '-p /usage --output-format json') { console.log(${JSON.stringify(us
 ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high', 'xhigh'] }], undefined, "process.exit(command === 'models' ? 0 : 93);")}
 `, { mode: 0o755 });
     const magpie = defaultSeatsConfig('magpie');
-    const magpieSeats = { ...FIXED_SEATS, worker: magpie.worker, 'worker-light': magpie['worker-light'] };
+    const magpieSeats = { ...FIXED_SEATS, worker: magpie.worker, 'worker-light': magpie['worker-light'],
+      routing: { ...FIXED_SEATS.routing, important_fast: ['worker-neon', 'worker'] as const } };
     const resetsAt = Math.floor(Date.now() / 1000) + 100 * 3600;
     writeFileSync(join(home, '.repo-harness', 'quota', 'claude.json'), JSON.stringify({
       observed_at: new Date().toISOString(),
@@ -1694,14 +1695,14 @@ test.skipIf(process.platform === 'win32')('runDispatch refuses a Herdr space bou
   }
 });
 
-test('planDispatch and executeDispatch spread a five-issue wave across accounts by running workers, ignore done/idle panes, and log one reason line per issue (#3972)', async () => {
+test('planDispatch sends a wave to the seat with share left today, counts the busy workers of its account, and executeDispatch logs one reason line per issue (#3972)', async () => {
   const waveQuota: SeatAccountQuotas = {
-    claude: { state: 'tight', remaining: 25, mode: 'normal', pace: 38, weekly_state: 'tight', five_hour_state: 'normal' },
-    chatgpt: { state: 'normal', remaining: 75, mode: 'normal', credits: 'off', pace: -64.3, weekly_state: 'surplus', five_hour_state: 'normal' },
-    agy_gemini: { state: 'normal', remaining: 66, pace: -16, weekly_state: 'normal', five_hour_state: 'normal' },
-    agy_other: { state: 'unknown', remaining: null, pace: null, weekly_state: 'unknown', five_hour_state: 'absent' },
-    google_ai_ultra: { state: 'unknown', remaining: null, pace: null, weekly_state: 'unknown', five_hour_state: 'absent' },
-    gemini_app: { state: 'unknown', remaining: null, pace: null, weekly_state: 'unknown', five_hour_state: 'absent' },
+    claude: { state: 'tight', remaining: 25, mode: 'normal', pace: 38 },
+    chatgpt: { state: 'normal', remaining: 75, mode: 'normal', credits: 'off', pace: -64.3 },
+    agy_gemini: { state: 'normal', remaining: 66, pace: -16, day: { share_percent: 16.5, left_percent: 5, next_at: '2026-11-05T00:00:00.000Z' } },
+    agy_other: { state: 'unknown', remaining: null, pace: null },
+    google_ai_ultra: { state: 'unknown', remaining: null, pace: null },
+    gemini_app: { state: 'unknown', remaining: null, pace: null },
   };
   const waveSeats = {
     ...NATIVE_SEATS_PRESET,
@@ -1719,16 +1720,9 @@ test('planDispatch and executeDispatch spread a five-issue wave across accounts 
     parent: read(fiveIssues, 5, [1, 3, 4, 5, 6]),
   });
   const dispatched = wavePlan.decisions.filter((decision): decision is Extract<typeof decision, { action: 'dispatch' }> => decision.action === 'dispatch');
-  expect(dispatched.map(decision => decision.seat)).toEqual([
-    'worker-deep',
-    'worker-deep',
-    'worker-neon-deep',
-    'worker-deep',
-    'worker-neon-deep',
-  ]);
-  expect(new Set(dispatched.map(decision => decision.seat)).size).toBeGreaterThan(1);
+  expect(dispatched.map(decision => decision.seat)).toEqual(fiveIssues.map(() => 'worker-neon-deep'));
 
-  // Each issue claim logs one Dispatch reading reason line showing state, pace, and running count at pick time.
+  // Each issue claim logs one Dispatch reading reason line showing state, rule, pace, and running count at pick time.
   const claimBodies: string[] = [];
   await executeDispatch(wavePlan, {
     repositoryId: '1', parent: 100, repo_root: '/repo', dry_run: false,
@@ -1742,21 +1736,16 @@ test('planDispatch and executeDispatch spread a five-issue wave across accounts 
     placePane: () => ({ tab: 'tb1', terminal: 't1' }),
     launch: async (seat) => ({ argv: ['codex'], tab: '#1', runtime: seat === 'worker-neon-deep' ? 'agy' : 'codex' }),
   });
-  expect(claimBodies.map(body => body.split('\n').find(line => line.startsWith('Dispatch reading:')))).toEqual([
-    'Dispatch reading: route important_deep: worker-deep (codex gpt-6.3-astra medium; chatgpt surplus, pace -64.3, 0 running)',
-    'Dispatch reading: route important_deep: worker-deep (codex gpt-6.3-astra medium; chatgpt surplus, pace -64.3, 1 running)',
-    'Dispatch reading: route important_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini normal, pace -16, 0 running)',
-    'Dispatch reading: route important_deep: worker-deep (codex gpt-6.3-astra medium; chatgpt surplus, pace -64.3, 2 running)',
-    'Dispatch reading: route important_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini normal, pace -16, 1 running)',
-  ]);
+  expect(claimBodies.map(body => body.split('\n').find(line => line.startsWith('Dispatch reading:')))).toEqual([0, 1, 2, 3, 4].map(running =>
+    `Dispatch reading: route important_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini normal, share left today 5%, priority 2, pace -16, ${running} running)`));
 
   // Existing live busy workers across parents count against their account; done/idle workers do not.
   const preloaded = planDispatch({
     seats: waveSeats,
     quota: waveQuota,
     terminals: [
-      { state: 'live', status: 'working', labels: { seat: 'worker-deep', issue: '50', parent: '100' } },
-      { state: 'live', status: 'working', labels: { seat: 'worker', issue: '51', parent: '999' } },
+      { state: 'live', status: 'working', labels: { seat: 'worker-neon', issue: '50', parent: '100' } },
+      { state: 'live', status: 'working', labels: { seat: 'worker-neon-deep', issue: '51', parent: '999' } },
       { state: 'live', status: 'done', labels: { seat: 'worker-neon-deep', issue: '52', parent: '100' } },
       { state: 'live', status: 'idle', labels: { seat: 'worker-neon', issue: '53', parent: '100' } },
     ],
@@ -1765,11 +1754,11 @@ test('planDispatch and executeDispatch spread a five-issue wave across accounts 
   expect(preloaded.decisions[0]).toMatchObject({
     action: 'dispatch',
     seat: 'worker-neon-deep',
-    route_line: 'route important_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini normal, pace -16, 0 running)',
+    route_line: 'route important_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini normal, share left today 5%, priority 2, pace -16, 2 running)',
   });
 });
 
-test.skipIf(process.platform === 'win32')('runDispatch spreads multiple same-class units across accounts instead of memoizing one route (#3972)', async () => {
+test.skipIf(process.platform === 'win32')('runDispatch launches each unit of a wave on its planned route (#3972)', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dispatch-rank-wave-'));
   const repo = tmpWorkspace('dispatch-rank-repo-');
   try {
@@ -1855,20 +1844,9 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       },
       env,
     });
-    expect(result.started.map(entry => entry.seat)).toEqual([
-      'worker-deep',
-      'worker-deep',
-      'worker-opus',
-      'worker-deep',
-      'worker-opus',
-    ]);
-    expect(launchedRoutes).toEqual([
-      { issue: '1', seat: 'worker-deep', plannedSeat: 'worker-deep' },
-      { issue: '2', seat: 'worker-deep', plannedSeat: 'worker-deep' },
-      { issue: '3', seat: 'worker-opus', plannedSeat: 'worker-opus' },
-      { issue: '4', seat: 'worker-deep', plannedSeat: 'worker-deep' },
-      { issue: '5', seat: 'worker-opus', plannedSeat: 'worker-opus' },
-    ]);
+    // Both accounts have share left, so the first seat of the route takes the wave.
+    expect(result.started.map(entry => entry.seat)).toEqual(Array(5).fill('worker-opus'));
+    expect(launchedRoutes).toEqual([1, 2, 3, 4, 5].map(issue => ({ issue: String(issue), seat: 'worker-opus', plannedSeat: 'worker-opus' })));
   } finally {
     rmSync(home, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
@@ -2195,11 +2173,14 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
         env: ccEnv,
       });
       expect(solOverrideDryRun.plan.decisions).toEqual([
-        expect.objectContaining({ issue: 1, action: 'dispatch', seat: 'worker-deep', route_class: 'simple_deep', route_line: expect.stringContaining('codex gpt-6.3-astra xhigh') }),
+        expect.objectContaining({ issue: 1, action: 'dispatch', seat: 'worker-normal', route_class: 'simple_deep', route_line: expect.stringContaining('claude opus medium') }),
         expect.objectContaining({ issue: 2, action: 'dispatch', seat: 'worker-opus', route_class: 'important_deep', route_line: expect.stringContaining('claude opus xhigh') }),
       ]);
 
-      // Replacing with a qualifying Tier-S override (codex gpt-6.3-astra high) retains worker-neon-deep in simple_deep.
+      // Replacing with a qualifying Tier-S override (codex gpt-6.3-astra high) retains worker-neon-deep in simple_deep, behind the exhausted Claude seat.
+      writeFileSync(join(claudeCodexHome, '.repo-harness', 'quota', 'claude.json'), JSON.stringify({
+        observed_at: new Date().toISOString(), rate_limits: { seven_day: { used_percentage: 99, resets_at: nowSec + 84 * 3600 } },
+      }));
       writeFileSync(join(claudeCodexHome, '.repo-harness', 'config.json'), JSON.stringify({
         agents: { enabled: ['claude', 'codex'], uses: { review: [] } },
         seat_overrides: {

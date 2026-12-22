@@ -303,6 +303,17 @@ export function QuotaSectionCard(props: { readonly quota: QuotaController }) {
                     <Each of={account().windows} key={(w) => w.window}>
                       {(win) => <QuotaWindow window={win()} />}
                     </Each>
+                    <If when={account().day}>
+                      {(day) => (
+                        <Text class="text-sm text-foreground">
+                          {t("setup.quota.day", {
+                            left: day().left_percent,
+                            share: day().share_percent,
+                            time: new Date(day().next_at).toLocaleString(),
+                          })}
+                        </Text>
+                      )}
+                    </If>
                   </Row>
                 )}
               </Each>
