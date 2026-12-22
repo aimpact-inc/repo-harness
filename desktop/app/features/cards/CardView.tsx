@@ -200,8 +200,9 @@ export function CardView(props: CardViewProps): JSX.Element {
       return <DiffCard card={card} />;
     case "ArtifactCard":
       return (
+        // The Pages workspace gives another page to the same card, so this branch reads the card again.
         <ArtifactBranch
-          card={card}
+          card={props.card as ArtifactCardV1}
           artifact={(props as { readonly artifact: ArtifactCardViewState }).artifact}
         />
       );

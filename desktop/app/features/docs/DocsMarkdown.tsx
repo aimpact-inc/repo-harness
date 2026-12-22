@@ -57,7 +57,7 @@ function MermaidBlock(props: {
     <Card variant="muted" size="xs">
       <View class="flex-row items-center justify-between gap-2">
         <Badge variant="outline">mermaid</Badge>
-        <CopyButton label="Copy Mermaid" value={props.source} />
+        <CopyButton label={t("docs.mermaid.copy")} value={props.source} />
       </View>
       <If
         when={props.renderMermaid}

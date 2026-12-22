@@ -40,7 +40,10 @@ export function HooksSection(props: { readonly setup: SetupSnapshotV2 | null }) 
                       <View class="flex-row flex-wrap items-center gap-2">
                         <Text class="text-sm font-medium text-strong w-24">{hostName(facts().host)}</Text>
                         <StatusMark tone={hostTone(facts())} />
-                        <Text class="text-sm text-foreground">{hostSentenceText(facts())}</Text>
+                        <Text class="text-sm text-foreground">
+                          {/* The check looks for repo-harness hooks here. The CLI itself can still be installed. */}
+                          {facts().detected === false ? t("console.env.hooks.none") : hostSentenceText(facts())}
+                        </Text>
                       </View>
                       <Each
                         of={facts().adapter?.mismatches ?? []}

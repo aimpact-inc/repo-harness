@@ -23,7 +23,14 @@ import {
   Spinner,
 } from "../../ui";
 import { feedbackProblem } from "./conversation-api";
-import { messageText, opening, type ActionState, type Composer, type ConversationProblem } from "./conversation-state";
+import {
+  conversationStopped,
+  messageText,
+  opening,
+  type ActionState,
+  type Composer,
+  type ConversationProblem,
+} from "./conversation-state";
 import { ConversationThread } from "./ConversationThread";
 import { HOST_NAME } from "./thread-list";
 import { ThreadsPane, type ThreadsPaneProps } from "./ThreadsPane";
@@ -69,9 +76,8 @@ function PaneNote(props: { readonly text: string }) {
 function ProblemNote(props: { readonly problem: ConversationProblem; readonly onReconnect: () => void }) {
   const body = () => {
     const problem = props.problem;
-    if (problem.state === "ended") return t("conversation.problem.ended.body");
-    const retry = t("conversation.problem.retry");
-    return problem.state === "refused" ? `${refusalText(problem.refusal.code, REFUSALS)} ${retry}` : retry;
+    const next = t(conversationStopped(problem) ? "conversation.problem.ended.body" : "conversation.problem.retry");
+    return problem.state === "refused" ? `${refusalText(problem.refusal.code, REFUSALS)} ${next}` : next;
   };
   return (
     <Empty testID={`conversation-problem-${props.problem.state}`} class="flex-1">
@@ -79,7 +85,7 @@ function ProblemNote(props: { readonly problem: ConversationProblem; readonly on
         <EmptyTitle>{t(`conversation.problem.${props.problem.state}`)}</EmptyTitle>
         <EmptyDescription>{body()}</EmptyDescription>
       </EmptyHeader>
-      <If when={props.problem.state === "ended"}>
+      <If when={conversationStopped(props.problem)}>
         <EmptyContent>
           <Button testID="conversation-reconnect" size="sm" onPress={props.onReconnect}>
             {t("conversation.reconnect")}
