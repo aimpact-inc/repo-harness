@@ -74,6 +74,9 @@ function nextCheckWords(bbs: BbsHomeV1 | null, repositoryIds: readonly string[],
   return at === null ? null : localTimeWords(at, now);
 }
 
+/** When a read or a start was, for example "3 分钟前". */
+const agoWords = (iso: string, now: number) => t("bots.ago", { age: ageWords(iso, now) });
+
 /** The way back to the building, also from a room that cannot be read. */
 export function OfficeBack(props: { readonly onBack: () => void }) {
   return (
@@ -114,7 +117,7 @@ export function OfficeOverviewLive(props: OfficeOverviewLiveProps) {
     waits: waits(),
     waitsKnown: officeWaitsKnown(props.bbs, props.repositories.map(repository => repository.id)),
     nextCheck: nextCheckWords(props.bbs, props.repositories.map(repository => repository.id), Date.now()),
-    age: iso => ageWords(iso, Date.now()),
+    age: iso => agoWords(iso, Date.now()),
   }));
   const checklist = computed(() => officeSetupRows(props.setup, null, entries()));
   const noRoomLit = computed(() =>
@@ -224,7 +227,7 @@ function OfficeRoom(props: OfficeRoomLiveProps) {
     unread: officeUnread(props.bbs, props.repositoryId),
     plans: plans(),
     nextCheck: nextCheckWords(props.bbs, [props.repositoryId], now()),
-    age: iso => ageWords(iso, now()),
+    age: iso => agoWords(iso, now()),
   })));
   const back = () => props.onOpen(boardHomeLocation("office"));
   let live = true;

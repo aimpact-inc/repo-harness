@@ -108,7 +108,7 @@ The office shows the same facts as Home as a place. It never shows a fact that i
 
 ### 7.1 Building (all repositories)
 
-- One building is this machine. One floor is one repository. One room is one parent. A floor with ad hoc issues has a 「零散 issue」 room. A repository with nothing running has a dark floor with a sleeping carrot.
+- One building is this machine. One floor is one repository. One room is one parent. A floor with ad hoc issues has a 「零散 issue」 room. A repository with nothing running has a dark floor with a sleeping carrot. A floor without a repository is dark and empty.
 - A floor has one full room, or two rooms with a wall between them. The page names the rooms and repositories without a place under the picture. No running work is hidden.
 - A repository that is not read yet, or that cannot be read, has a dark floor without the carrot and says so (「还在看…」, 「读不到」). The counts in the header are then 「在忙 6+」, never a total.
 - A lit room has a worker at work. A red lamp means something waits on the owner. When no read says which room it is, the lamp is outside on the brick of the floor. A 「?」 sign stands at a desk that asks, and the bug at a desk that is stuck. The lobby has the mailbox, the postman and the time of the next check.

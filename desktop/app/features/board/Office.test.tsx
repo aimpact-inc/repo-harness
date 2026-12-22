@@ -29,6 +29,9 @@ describe("Pixel office (V3, sample data)", () => {
     expect(text).toContain("#4350 各家 agent 能力实测");
     expect(text).toContain("测 agy");
     expect(text).toContain("Codex #4350");
+    // The name stands in the middle of its desk.
+    const [name, desk] = [app.layout("Pi #4353")!, app.layout("id:office-desk-d3")!];
+    expect(Math.abs(name.x + name.width / 2 - desk.x - desk.width / 2)).toBeLessThan(2);
     await app.press("id:office-choice-d0-shared");
     await app.waitFor("id:office-answer-d0");
     expect(app.texts().join("\n")).toContain("answer:d0:shared");

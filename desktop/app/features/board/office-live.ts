@@ -5,6 +5,7 @@ import type { BbsHomeV1 } from "@rh/core/board/bbs";
 import type { QuestionCardV1 } from "@rh/core/board/attention-inbox/ask-question";
 import { hcStatusClass } from "@rh/core/board/seats-dispatch/desk";
 import { isReviewSeat, isWorkerSeat, type SeatId } from "@rh/core/board/seats-settings";
+import { sha256Hex } from "@rh/core/evidence/sha256";
 import type { ConversationHost, ConversationThreadV1 } from "@rh/core/operator/conversation";
 import { t, type OperatorMessageKey } from "../../i18n";
 import type { WorkerFamily } from "../home/home-view";
@@ -70,7 +71,7 @@ function askers(desks: readonly SeatDesk[], issues: ReadonlySet<number>): Readon
   }));
 }
 
-function doingWords(desk: SeatDesk, state: OfficeDeskState): string {
+function doingWords(desk: SeatDesk, state: OfficeDeskState, claimed: boolean): string {
   const words = (id: string) => t(`console.office.doing.${id}` as OperatorMessageKey);
   if (state === "waiting") return words("question");
   if (state === "woken") return words("woken");
@@ -83,7 +84,9 @@ function doingWords(desk: SeatDesk, state: OfficeDeskState): string {
     return words(["ci_pending", "ci_failed", "acceptance_queue"].includes(desk.state) ? desk.state : "coding");
   }
   if (word === "unreported" || word === "other") return words("unreported");
-  return words(isReview(desk.seat) || desk.state === "coding" ? word : desk.state);
+  // The claim is the start. Without a status comment, the terminal's own word says more than "not started".
+  const own = isReview(desk.seat) || desk.state === "coding" || (claimed && desk.state === "no_claim_status");
+  return words(own ? word : desk.state);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -97,6 +100,8 @@ export interface OfficeWait {
   readonly parent: number | null;
   /** The issue of a question card. The BBS names no parent for a question, so the seat or the board that has the issue gives the room. */
   readonly questionIssue: number | null;
+  /** The digest of the question's id, which joins the wait to its card. */
+  readonly questionDigest: string | null;
   readonly item: string;
   readonly title: string;
   /** What the owner says in the orchestrator window. Null for a question that its card can answer. */
@@ -117,6 +122,7 @@ export function officeWaits(home: BbsHomeV1, names: ReadonlyMap<string, string>)
       repository,
       parent: wait.parent,
       questionIssue: wait.target_kind === "question" ? wait.target_number : null,
+      questionDigest: wait.target_kind === "question" ? wait.id : null,
       item: waitItem(wait),
       title: waitPhrase(wait),
       words: wait.target_kind === "question" && wait.category === "ordinary" ? null : waitPaneWords(wait),
@@ -393,8 +399,12 @@ export function officeRoomView(input: {
   const room = officeRoom(roomSeats(input.seats, input.parent), input.active);
   const board = input.active?.board ?? null;
   const open = input.questions.filter(card => card.status === "open" && card.issue !== null);
+  // The BBS keeps a wait until its next check. The card already says that the owner answered, so the desk works again.
+  // The counts keep to the BBS, as in the building, the repository list and Home.
+  const answered = new Set(input.questions.filter(card => card.status === "answered").map(card => sha256Hex(card.question_id)));
+  const asked = input.waits.filter(wait => wait.questionDigest === null || !answered.has(wait.questionDigest));
   const asking = askers(room.desks, new Set([
-    ...open.map(card => card.issue!), ...input.waits.flatMap(wait => wait.questionIssue ?? []),
+    ...open.map(card => card.issue!), ...asked.flatMap(wait => wait.questionIssue ?? []),
   ]));
   const seated = room.desks.map(desk => ({ desk, state: deskState(desk, asking.has(desk.address)) }));
   const gate = seated.find(({ desk, state }) => isGatekeeper(desk.seat) && isRunning(state)) ?? null;
@@ -402,17 +412,18 @@ export function officeRoomView(input: {
   const desks = seated.filter(entry => entry !== gate).map(({ desk, state }): OfficeDesk => {
     const card = state === "waiting" ? open.find(entry => entry.issue === desk.issue) : undefined;
     const claim = isWorkerSeat(desk.seat) ? board?.items.find(item => item.number === desk.drawerIssue)?.claim : undefined;
+    const claimed = claim?.status === "active";
     const plan = input.plans.get(desk.address);
     return {
       id: desk.address,
       family: workerFamily(desk.agent),
       tag: deskTag(desk),
       title: titled(desk),
-      doing: doingWords(desk, state),
+      doing: doingWords(desk, state, claimed),
       state,
       plan: plan?.steps ?? [],
       planRead: plan === undefined ? null : input.age(plan.at),
-      since: claim?.status === "active" ? input.age(claim.created_at) : null,
+      since: claimed ? input.age(claim.created_at) : null,
       question: card === undefined ? null : {
         id: card.question_id,
         text: card.question,
@@ -448,7 +459,7 @@ export function officeRoomView(input: {
     things.push({
       id: "gatekeeper",
       title: gatekeeper!.tag,
-      doing: doingWords(desk, state),
+      doing: doingWords(desk, state, false),
       action: null,
       facts: desk.pr === null && desk.issue === null ? []
         : [{ label: desk.pr === null ? `#${desk.issue}` : `PR #${desk.pr}`, value: desk.title ?? "" }],

@@ -8,6 +8,7 @@ import {
   BUILDING_CARROT,
   BUILDING_DESK_SIGN,
   BUILDING_FLOOR_LAMP,
+  BUILDING_FLOORS,
   BUILDING_NEXT_CHECK,
   buildingDesks,
   DESK_SIGNS,
@@ -112,7 +113,7 @@ function Sprite(props: { readonly name: OfficeArtName; readonly at: Point; reado
 function Tag(props: { readonly x: number; readonly y: number; readonly width: number; readonly text: string; readonly variant?: BadgeVariant }) {
   return (
     <View class="pointer-events-none absolute items-center" style={{ left: props.x - props.width / 2, top: props.y, width: props.width }}>
-      <Badge overPicture variant={props.variant ?? "outline"}>{fitBadge(props.text, props.width)}</Badge>
+      <Badge overPicture class="self-center" variant={props.variant ?? "outline"}>{fitBadge(props.text, props.width)}</Badge>
     </View>
   );
 }
@@ -161,6 +162,11 @@ export function buildingScene(view: OfficeBuildingView): {
   const layers: PixelLayer[] = [{ name: "building", x: 0, y: 0 }];
   const rooms: PlacedRoom[] = [];
   const lamps: { id: string; at: Point }[] = [];
+  // The building picture has sample workers on its floors, so a floor without a repository is painted dark too.
+  for (let index = view.floors.length; index < BUILDING_FLOORS; index++) {
+    const { floor } = floorPlan(index, 0);
+    layers.push({ name: "floor-dark", x: floor.x, y: floor.y });
+  }
   for (const [index, floor] of view.floors.entries()) {
     const plan = floorPlan(index, floor.rooms.length);
     layers.push({ name: floor.state === "lit" ? "floor-lit" : "floor-dark", x: plan.floor.x, y: plan.floor.y });
@@ -506,7 +512,7 @@ function Person(props: {
   return (
     <View class="pointer-events-none absolute" style={at(props.place)}>
       <If when={props.sprite}>{name => <Sprite name={name()} at={{ x: 0, y: props.drop ?? 0 }} />}</If>
-      <Tag x={13} y={props.tagY} width={140} text={props.person.tag} variant={props.person.stuck ? "danger" : "outline"} />
+      <Tag x={13} y={props.tagY} width={170} text={props.person.tag} variant={props.person.stuck ? "danger" : "outline"} />
     </View>
   );
 }
@@ -601,7 +607,7 @@ export function OfficeRoomScene(props: { readonly view: OfficeRoomView } & Offic
           {view().title === "" ? view().repository : t("console.office.room", { repository: view().repository, title: view().title })}
         </Text>
         <If when={(view().waiting ?? 0) > 0}>
-          <Badge variant="warning">{t("console.office.waits", { count: view().waiting! })}</Badge>
+          <Badge variant="warning" class="self-center">{t("console.office.waits", { count: view().waiting! })}</Badge>
         </If>
         <View class="flex-1" />
         <Each of={BOSS} key={command => command.id}>

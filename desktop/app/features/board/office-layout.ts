@@ -11,10 +11,10 @@ export interface PictureRect {
 const DESK_X = [10, 68, 126, 184] as const;
 const DESK_ROW_Y = [124, 162] as const;
 
-/** Eight desks: the front row first, then the back row. */
+/** Eight desks: the front row first, then the back row. The press target holds the name tag, so its ring never crosses the name. */
 export const ROOM_DESKS: readonly { readonly hit: PictureRect; readonly worker: { readonly x: number; readonly y: number } }[] =
   DESK_ROW_Y.flatMap(y => DESK_X.map(x => ({
-    hit: { x: x * 2 - 4, y: y * 2 - 34, width: 96, height: 66 },
+    hit: { x: x * 2 - 4, y: y * 2 - 34, width: 96, height: 70 },
     worker: { x: (x + 22) * 2 - 13, y: y * 2 - 30 },
   })));
 

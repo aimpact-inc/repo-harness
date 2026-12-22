@@ -4,6 +4,7 @@ import { questionCard, createAskQuestion, type QuestionBoundaryV1 } from "@rh/co
 import type { BbsHomeV1, BbsWaitV1 } from "@rh/core/board/bbs";
 import { BOARD_PROTOCOL, type BoardV1 } from "@rh/core/board/board-contract";
 import type { BoardParentsSeatV1, BoardParentsV1, BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
+import { sha256Hex } from "@rh/core/evidence/sha256";
 import { boardRoom, boardRoomIsLoose, parseWorkspaceLocation, workspaceHash } from "../../api/location";
 import { translate, type OperatorMessageKey } from "../../i18n";
 import { OFFICE_ART, OFFICE_ART_PALETTE, type OfficeArtName } from "../../theme/office-art";
@@ -230,6 +231,12 @@ describe("the office room", () => {
     expect(view.desks[0]!.doing).toBe(en("console.office.doing.reviewing"));
     // The card cannot answer this one, so the desk says what to do.
     expect(view.desks[3]!.question!.words).toBe(en("home.pane.risk", { item: "#8" }));
+    // The BBS keeps the wait of an answered question until its next check: the desk works again, and the count stays the one of Home.
+    const card = ask("q9", 9, "ordinary");
+    const after = (status: "open" | "answered") => room([seat("worker", { parent: "500", issue: 9 })], {
+      questions: [{ ...card, status }], waits: waitsOf({ ...wait("question", 9, "ordinary", null), id: sha256Hex("q9") }),
+    });
+    expect([after("open"), after("answered")].map(entry => [entry.desks[0]!.state, entry.waiting])).toEqual([["waiting", 1], ["working", 1]]);
   });
 
   test("the claim gives the start, not the newest status comment", () => {
@@ -239,10 +246,16 @@ describe("the office room", () => {
         claim_status: { status_kind: "observed", created_at: "2026-12-22T09:58:00.000Z" },
       }),
       item(2, "Two", { claim_status: { status_kind: "observed", created_at: "2026-12-22T09:58:00.000Z" } }),
+      item(3, "Three", { claim: { status: "active", created_at: "2026-12-22T08:00:00.000Z" } }),
+      item(4, "Four"),
     ]);
-    const view = room([seat("a", { parent: "500", issue: 1 }), seat("b", { parent: "500", issue: 2 })],
-      { active: { board, attention: attentionOf(500) } });
-    expect(view.desks.map(desk => desk.since)).toEqual(["2026-12-22T08:00:00.000Z", null]);
+    const view = room([
+      seat("a", { parent: "500", issue: 1 }), seat("b", { parent: "500", issue: 2 }),
+      seat("c", { parent: "500", issue: 3, status: "idle" }), seat("d", { parent: "500", issue: 4, status: "idle" }),
+    ], { active: { board, attention: attentionOf(500) } });
+    expect(view.desks.map(desk => desk.since)).toEqual(["2026-12-22T08:00:00.000Z", null, "2026-12-22T08:00:00.000Z", null]);
+    // A desk with a start never says "not started".
+    expect(view.desks.slice(2).map(desk => desk.doing)).toEqual([en("console.office.doing.idle"), en("console.office.doing.no_claim_status")]);
   });
 
   test("the phone rings only for the owner's own words", () => {
@@ -335,6 +348,9 @@ describe("the office pictures", () => {
     const view = { ...building([]), floors: [floor(1), floor(2)] };
     const scene = buildingScene(view);
     expect(scene.layers.filter(layer => layer.name === "wall")).toEqual([{ name: "wall", ...floorPlan(1, 2).wall! }]);
+    // The floors without a repository are dark and empty: the sample workers of the building picture never show.
+    expect(scene.layers.filter(layer => layer.name === "floor-dark").map(layer => layer.y)).toEqual([2, 3, 4, 5].map(index => floorPlan(index, 0).floor.y));
+    expect(scene.layers.some(layer => layer.name === "asleep")).toBe(false);
     // Workers without a desk in the picture are counted, not dropped.
     expect(scene.rooms.map(entry => entry.hidden)).toEqual([1, 3, 7]);
     const [left, right] = floorPlan(1, 2).rooms;

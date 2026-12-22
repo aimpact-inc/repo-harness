@@ -992,7 +992,7 @@ describe("Batch 3C pure helpers", () => {
 
     // The building lights the parent's room and seats its busy worker; nothing is drawn without a read.
     const wait = {
-      id: "w", repositoryId: REPO_ID, repository: "repo-harness", parent: 500, questionIssue: null, item: "#501", title: "#501 waits", words: null,
+      id: "w", repositoryId: REPO_ID, repository: "repo-harness", parent: 500, questionIssue: null, questionDigest: null, item: "#501", title: "#501 waits", words: null,
     };
     const building = officeBuildingView({
       repositories: [
@@ -1234,6 +1234,7 @@ describe("Batch 3C headless native views", () => {
     expect(app.shows("id:board-office-room")).toBe(true);
     expect(app.shows("id:office-room-art")).toBe(true);
     expect(app.shows("id:office-desk-t-w1")).toBe(true);
+    expect(app.texts()).toContain(`Claude · ${translate("en", "console.office.orchestrator")}`);
     // The orchestrator seat of parent #500 is live, so the room draws it and its inspector opens the conversation.
     await app.press("id:office-thing-orchestrator");
     expect(app.accessibility("id:office-thing-orchestrator")?.selected).toBe(true);
@@ -1244,6 +1245,7 @@ describe("Batch 3C headless native views", () => {
     expect(app.texts().join("\n")).toContain("Porting native UI");
     await app.waitFor("id:office-plan");
     expect(app.texts().join("\n")).toContain("Port the building");
+    expect(app.texts().join("\n")).toMatch(/Updated \d+s ago/u);
     expect(routes).toEqual(["read", "close"]);
 
     // A boss command goes into the conversation draft; the owner sends it there.
