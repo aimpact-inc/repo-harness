@@ -179,6 +179,8 @@ const UNBOUND_CODE: MailboxServiceErrorCode = 'mail_caller_unbound';
 const THREAD_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/u;
 const INBOX_DEFAULT_LIMIT = 50;
 const INBOX_MAX_LIMIT = 200;
+/** The page of a conversation shows no more entries than this. */
+const CONVERSATION_REPORTS_LIMIT = 200;
 const WAKE_STATES: readonly (MailboxWakeState | 'closed')[] = ['pending', 'sent', 'held', 'unavailable', 'closed'];
 const ACTION_EVENTS: readonly MailboxActionEvent[] = ['start', 'completed', 'unconfirmed', 'verified_completed', 'verified_not_run'];
 const HOSTS: readonly MailboxHost[] = ['claude', 'codex', 'pi', 'antigravity'];
@@ -883,18 +885,33 @@ async function readBbs(
   return result;
 }
 
+/** The orchestrator session that the user saw. */
+function expectedOrchestrator(request: Record<string, unknown>, repository_id: string): MailboxSeatBinding {
+  return {
+    repository_id, thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator',
+    assignment_id: stringField(request, 'expected_assignment_id'),
+    session_id: stringField(request, 'expected_session_id'),
+  };
+}
+
 function feedbackFields(request: Record<string, unknown>, repository_id: string) {
   assertExactFields(request, 'message_id', 'body', 'expected_assignment_id', 'expected_session_id');
   const body = stringField(request, 'body');
   if (!body.trim() || body.includes('\0') || Buffer.byteLength(body) > MAILBOX_FEEDBACK_MAX_BYTES) {
     throw new MailboxServiceError('mail_request_invalid');
   }
-  const expected: MailboxSeatBinding = {
-    repository_id, thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator',
-    assignment_id: stringField(request, 'expected_assignment_id'),
-    session_id: stringField(request, 'expected_session_id'),
-  };
-  return { expected, message_id: messageIdField(request), body };
+  return { expected: expectedOrchestrator(request, repository_id), message_id: messageIdField(request), body };
+}
+
+async function conversationReports(
+  store: MailboxStore, access: MailboxBbsAccess, digest: string, repository_id: string, request: Record<string, unknown>, signal: AbortSignal,
+) {
+  assertExactFields(request, 'expected_assignment_id', 'expected_session_id');
+  const recipient = expectedOrchestrator(request, repository_id);
+  if (!await access.verifiedGrantScope(digest, signal)) throw new MailboxServiceError(UNBOUND_CODE);
+  authorize(store, { kind: 'conversation', repository_id }, { kind: 'conversation_reports', recipient },
+    store.findActiveAssignment(repository_id, recipient.thread_id, recipient.role));
+  return { reports: store.listWorkerReports(recipient, CONVERSATION_REPORTS_LIMIT) };
 }
 
 async function conversationRequest(
@@ -902,6 +919,7 @@ async function conversationRequest(
   signal: AbortSignal, readTargets: ConversationReader,
 ) {
   const { op } = request;
+  if (op === 'conversation_reports') return conversationReports(store, access, digest, repository_id, request, signal);
   if (op !== 'conversation_feedback' && op !== 'conversation_roster' && op !== 'revoke_conversation') {
     throw new MailboxServiceError('mail_scope_denied');
   }
@@ -992,6 +1010,7 @@ function executeRequest(
     case 'revoke_bbs_home':
     case 'conversation_roster':
     case 'conversation_feedback':
+    case 'conversation_reports':
     case 'revoke_conversation':
       throw new MailboxServiceError('mail_scope_denied');
     case 'bbs_context':

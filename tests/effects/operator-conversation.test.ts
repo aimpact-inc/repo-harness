@@ -64,6 +64,8 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000) {
     async roster(): Promise<MailboxAssignmentTarget[]> { return this.targets; },
     calls: [] as { key: string; request: Readonly<Record<string, unknown>> }[],
     focus: [] as (readonly string[])[],
+    /** Newest first, as the service returns them. */
+    reports: [] as { message_id: string; thread_id: string; created_at: string }[],
   };
   const ports: ConversationPorts = {
     registration: (_, id) => id === repo || id === other ? state.registration : null,
@@ -75,6 +77,7 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000) {
         case 'conversation_roster': return ok({ targets: await state.roster() });
         case 'revoke_conversation': return ok(null);
         case 'conversation_feedback': return ok({ message_id: request.message_id, state: 'queued' });
+        case 'conversation_reports': return ok({ reports: state.reports });
         default: throw new Error('Unexpected mailbox operation');
       }
     },
@@ -87,9 +90,9 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000) {
       for (let i = 0; i < 3; i++) if (!await input.isCurrent()) return { source: 'unavailable' };
       if (input.target.seat.role === 'worker') return { source: 'pane', text: 'worker update' };
       return { source: 'log', log: { host: 'claude', source_truncated: true, entries: new Map<number, ConversationLogMessage>([
-        [300_001, { kind: 'message', role: 'system', parts: [{ kind: 'text', text: 'hidden system row' }] }],
-        [300_101, { kind: 'message', role: 'tool', parts: [{ kind: 'text', text: 'hidden tool row' }] }],
-        [300_201, { kind: 'message', role: 'assistant', parts: [
+        [300_001, { kind: 'message', role: 'system', at: 1000, parts: [{ kind: 'text', text: 'hidden system row' }] }],
+        [300_101, { kind: 'message', role: 'tool', at: 2000, parts: [{ kind: 'text', text: 'hidden tool row' }] }],
+        [300_201, { kind: 'message', role: 'assistant', at: 3000, parts: [
           { kind: 'text', text: 'visible update' }, { kind: 'thinking', text: 'private reasoning' },
           { kind: 'text', text: root + ' native-session current-session t7k' },
         ] }],
@@ -184,6 +187,34 @@ test('the authenticated read projects only the pinned log and visible pane and h
   expect((await post('read', refreshRead)).status).toBe(403);
   expect(state.keyReads).toBe(1);
   expect(calls('revoke_conversation')).toEqual([{ key, request: { op: 'revoke_conversation' } }]);
+});
+
+test('a worker report names its public thread, also after its seat closed, and a refused report read ends the view', async () => {
+  const { post, state, ports, calls } = fixture();
+  state.targets = [worker, target];
+  const at = (ms: number) => new Date(ms).toISOString();
+  state.reports = [
+    { message_id: 'worker-done', thread_id: worker.seat.thread_id, created_at: at(4000) },
+    { message_id: 'closed-done', thread_id: 'issue:4001', created_at: at(2500) },
+  ];
+  const reply = await post('read', openRead);
+  const { orchestrator, workers } = decodeOperatorConversation(reply.data);
+  const [closed, message, live] = orchestrator!.messages;
+  expect(message).toMatchObject({ role: 'assistant' });
+  expect(live).toMatchObject({ role: 'report', issue: 4358, thread_id: workers[0]!.thread_id });
+  expect(closed).toMatchObject({ role: 'report', issue: 4001 });
+  expect(workers).toHaveLength(1);
+  for (const raw of ['worker-done', 'closed-done', 'issue:4', 'worker-generation', 'worker-session', at(4000), at(2500)]) {
+    expect(reply.content).not.toContain(raw);
+  }
+  expect(calls('conversation_reports')).toEqual([{ key, request: { op: 'conversation_reports',
+    expected_assignment_id: target.seat.assignment_id, expected_session_id: target.seat.session_id } }]);
+  const original = ports.request;
+  const request: ConversationPorts['request'] = async (...args) =>
+    args[2].op === 'conversation_reports' ? { ok: false, error: 'mail_scope_denied' } : original(...args);
+  Object.assign(ports, { request });
+  expect((await post('read', refreshRead)).status).toBe(403);
+  expect(calls('revoke_conversation')).toHaveLength(1);
 });
 
 test('a repository without a running seat opens empty, and a seat that starts ends the view until a new open', async () => {

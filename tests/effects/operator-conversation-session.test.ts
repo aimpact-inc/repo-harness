@@ -129,11 +129,12 @@ for (const host of ['claude', 'pi', 'codex', 'antigravity'] as const) {
     const content = [{ type: 'thinking', thinking: 'private' }, { type: 'text', text: 'visible' },
       { type: 'text', hidden: true, text: 'private' }, { type: 'unmapped', data: 'private' }];
     const cwd = f.cwd;
+    const timestamp = '2026-12-19T12:20:30.456Z';
     if (host === 'claude') {
       const user = { type: 'user', sessionId: native, cwd, message: { role: 'user', content: 'private' } };
       put(f.path, jsonl({ ...user, isMeta: true }, { ...user, isCompactSummary: true }, { ...user, isSidechain: true },
         { ...user, message: { role: 'user', content: [{ type: 'tool_result', content: 'private' }] } },
-        { type: 'assistant', sessionId: native, cwd, message: { role: 'assistant', content: [...content,
+        { type: 'assistant', sessionId: native, cwd, timestamp, message: { role: 'assistant', content: [...content,
           { type: 'tool_use', name: 'TodoWrite', input: { todos: [{ content: 'Check work', status: 'in_progress' }] } },
           { type: 'tool_use', name: 'Edit', input: { file_path: 'src/view.ts', old_string: 'old', new_string: 'new' } },
           { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } },
@@ -141,13 +142,13 @@ for (const host of ['claude', 'pi', 'codex', 'antigravity'] as const) {
     } else if (host === 'pi') {
       put(f.path, jsonl({ type: 'session', id: native, cwd },
         { type: 'message', message: { role: 'toolResult', content: 'private' } },
-        { type: 'message', message: { role: 'assistant', content: [...content,
+        { type: 'message', timestamp, message: { role: 'assistant', content: [...content,
           { type: 'toolCall', name: 'read', arguments: { path: 'src/view.ts' } },
           { type: 'toolCall', name: 'edit', arguments: { path: 'src/view.ts', edits: [{ oldText: 'old', newText: 'new' }] } },
           { type: 'image', mimeType: 'image/png', data: png },
         ] } }));
     } else if (host === 'codex') {
-      const item = (payload: unknown) => ({ type: 'response_item', payload });
+      const item = (payload: unknown) => ({ type: 'response_item', timestamp, payload });
       put(f.path, codexLog(cwd) + jsonl(
         item({ type: 'message', role: 'user', content: '<environment_context>private</environment_context>' }),
         item({ type: 'reasoning', content: [{ type: 'reasoning_text', text: 'private' }] }),
@@ -160,7 +161,7 @@ for (const host of ['claude', 'pi', 'codex', 'antigravity'] as const) {
     } else {
       put(f.path, jsonl({ type: 'USER_INPUT', content: 'compacted' }));
       put(join(dirname(f.path), 'transcript_full.jsonl'),
-        jsonl({ type: 'PLANNER_RESPONSE', thinking: 'private', content: 'visible', tool_calls: [{ args: 'private' },
+        jsonl({ type: 'PLANNER_RESPONSE', created_at: '2026-12-19T12:20:30Z', thinking: 'private', content: 'visible', tool_calls: [{ args: 'private' },
           { name: 'view_file', args: { Path: 'src/view.ts' } }, { name: 'write_file', args: { Path: 'src/view.ts' } }] },
         { type: 'TOOL_RESULT', content: 'private' }));
     }
@@ -169,6 +170,7 @@ for (const host of ['claude', 'pi', 'codex', 'antigravity'] as const) {
     expect(result.source).toBe('log');
     if (result.source !== 'log') throw new Error('missing log');
     const entries = [...result.log.entries.values()];
+    expect(entries.at(-1)!.at).toBe(Date.parse(host === 'antigravity' ? '2026-12-19T12:20:30Z' : timestamp));
     const parts = entries.flatMap(entry => entry.kind === 'message' ? entry.parts : []);
     expect(parts.filter(part => part.kind === 'text' || part.kind === 'thinking')).toEqual([
       { kind: 'thinking', text: '' }, { kind: 'text', text: 'visible' },
@@ -176,7 +178,7 @@ for (const host of ['claude', 'pi', 'codex', 'antigravity'] as const) {
     expect(JSON.stringify(result, (_, value) => value instanceof Map ? [...value] : value)).not.toContain('private');
     const projected = projectConversationMessages(result, [cwd, native]);
     const plan = host === 'claude' || host === 'codex';
-    const shown = projected.messages.flatMap(message => message.parts);
+    const shown = projected.messages.flatMap(message => 'parts' in message ? message.parts : []);
     expect(projected.messages.map(message => message.role)).toEqual(host === 'codex'
       ? ['assistant', 'assistant', 'assistant', 'assistant', 'user'] : ['assistant']);
     expect(shown).toEqual([
@@ -228,7 +230,7 @@ for (const host of ['claude', 'pi', 'codex', 'antigravity'] as const) {
     expect(before.messages).toHaveLength(3);
     expect(after.messages.slice(0, 2)).toEqual(before.messages.slice(1));
     expect(after.messages.map(message => message.id)).toEqual([left, right, right + same].map(s => `m${Buffer.byteLength(s) + 1}`));
-    for (const message of after.messages) expect(message.parts).toEqual(before.messages[1]!.parts);
+    for (const message of after.messages) expect({ ...message, id: '' }).toEqual({ ...before.messages[1]!, id: '' });
     expect(JSON.stringify(after)).not.toContain('private');
   });
 

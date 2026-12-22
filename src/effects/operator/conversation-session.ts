@@ -353,13 +353,16 @@ function visiblePart(part: SessionLogPart, assistant: boolean): boolean {
 // A Claude user row can also emit a tool result. All four hosts emit at most
 // one visible message per row, even when that message contains many parts.
 function visibleMessage(host: SessionLogHost, row: Record<string, unknown>): ConversationLogMessage | null {
+  // Antigravity records whole seconds.
+  const time = Date.parse(String(host === 'agy' ? row.created_at : row.timestamp));
+  const at = Number.isNaN(time) ? null : time;
   let message: ConversationLogMessage | null = null;
   for (const entry of parseSessionLog(host, JSON.stringify(row)).entries) {
     if (entry.kind !== 'message' || (entry.role !== 'assistant' && entry.role !== 'user')) continue;
     const parts = entry.parts.filter(part => visiblePart(part, entry.role === 'assistant'));
     if (!parts.length) continue;
     check(message === null);
-    message = { kind: entry.kind, role: entry.role, parts };
+    message = { kind: entry.kind, role: entry.role, parts, at };
   }
   return message;
 }
