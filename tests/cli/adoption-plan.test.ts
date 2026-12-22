@@ -619,10 +619,14 @@ This repo keeps workflow facts and runtime artifacts locally under \`.ai/\`.
 Use \`rh docs show ${docId}\` for the full generic runtime guide.
 `;
       write("docs/reference-configs/design-options.md", stub("design-options").replaceAll("\n", "\r\n"));
-      const map = { version: 1, root_context_files: ["CLAUDE.md", "AGENTS.md"], discoverable_contexts: [{ path: "src/AGENTS.md", purpose: "capability-contract", char_budget: 4000 }] };
+      const map = { version: 1, root_context_files: ["CLAUDE.md", "AGENTS.md"], discoverable_contexts: [
+        { path: "src/AGENTS.md", purpose: "capability-contract", char_budget: 4000 },
+        { path: "tasks/workstreams/**/*.md", purpose: "capability-workstream", char_budget: 1200 },
+        { path: "docs/reference-configs/*.md", purpose: "deep-doc", char_budget: 900 },
+      ], budgets: { root_total_chars: 12000, per_discoverable_file_chars: 1200 } };
       const generatedMap = `${JSON.stringify(map)}\n`;
       write(".ai/context/context-map.json", generatedMap);
-      const manifest = { version: 1, project: "fixture", mode: "repo-contract-external-knowledge", entries: [] };
+      const manifest = { version: 1, project: "fixture", mode: "repo-contract-external-knowledge", default_brain_path: "brain/fixture/*", entries: [] };
       write(".ai/harness/brain-manifest.json", `${JSON.stringify(manifest)}\n`);
       write(".ai/harness/runs/.gitkeep", "");
       const kept = {
@@ -655,10 +659,13 @@ Use \`rh docs show ${docId}\` for the full generic runtime guide.
       for (const [path, content] of [
         [".ai/context/context-map.json", { ...map, discoverable_contexts: [{ ...entry, purpose: "team-runbook" }] }],
         [".ai/context/context-map.json", { ...map, discoverable_contexts: [{ ...entry, owner_note: "ask Kim" }] }],
+        [".ai/context/context-map.json", { ...map, discoverable_contexts: [{ ...entry, path: "docs/team-runbook.md", purpose: "deep-doc" }] }],
+        [".ai/context/context-map.json", { ...map, budgets: { ...map.budgets, team_chars: 1 } }],
         [".ai/context/context-map.json", { ...map, root_context_files: ["CLAUDE.md", "docs/team-rules.md"] }],
         [".ai/context/context-map.json", { ...map, owner_notes: "keep" }],
         [".ai/harness/brain-manifest.json", { ...manifest, notes: "keep" }],
         [".ai/harness/brain-manifest.json", { ...manifest, rules: ["our own rule"] }],
+        [".ai/harness/brain-manifest.json", { ...manifest, default_brain_path: "vault/team-notes" }],
       ] as const) {
         write(path, `${JSON.stringify(content)}\n`);
         commitAll();

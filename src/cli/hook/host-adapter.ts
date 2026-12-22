@@ -156,7 +156,8 @@ export function antigravityEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEn
 }
 
 type AntigravityRepository =
-  | { readonly status: 'opted-in' | 'former-marker'; readonly cwd: string; readonly repoRoot: string }
+  | { readonly status: 'opted-in'; readonly cwd: string; readonly repoRoot: string }
+  | { readonly status: 'former-marker'; readonly repoRoot: string }
   | { readonly status: 'not-in-git-repo' | 'non-opt-in'; readonly repoRoot: string | null };
 
 function canonicalDirectory(value: unknown, label: string): string {
@@ -193,7 +194,10 @@ function findAntigravityRepository(dir: string): { readonly status: 'opted-in' |
   }
 }
 
-/** Resolve the one repository with a marker across `cwd` and `workspacePaths`, keeping the canonical command `cwd`. */
+/**
+ * Resolve the opted-in repository across `cwd` and `workspacePaths`, keeping the canonical command `cwd`. A repository
+ * with only the former marker comes first: a tool call can reach each folder, and no policy guards that one.
+ */
 export function resolveAntigravityRepository(payload: HookPayload): AntigravityRepository {
   const rawCwd = payloadValue(payload, 'cwd');
   const rawWorkspaces = payloadValue(payload, 'workspace_paths');
@@ -214,16 +218,17 @@ export function resolveAntigravityRepository(payload: HookPayload): AntigravityR
       }
     }
   }
-  const marked = new Map<string, 'opted-in' | 'former-marker'>();
+  const optedIn = new Set<string>();
   let nonOptInRoot: string | null = null;
   for (const dir of candidates) {
     const found = findAntigravityRepository(dir);
-    if (found.status === 'opted-in' || found.status === 'former-marker') marked.set(found.repoRoot, found.status);
+    if (found.status === 'former-marker') return { status: 'former-marker', repoRoot: found.repoRoot };
+    if (found.status === 'opted-in') optedIn.add(found.repoRoot);
     else if (found.status === 'non-opt-in' && nonOptInRoot === null) nonOptInRoot = found.repoRoot;
   }
-  if (marked.size > 1) throw new HookPayloadError('multiple opted-in repositories in workspacePaths');
-  const [match] = marked;
-  if (match) return { status: match[1], cwd, repoRoot: match[0] };
+  if (optedIn.size > 1) throw new HookPayloadError('multiple opted-in repositories in workspacePaths');
+  const [repoRoot] = optedIn;
+  if (repoRoot !== undefined) return { status: 'opted-in', cwd, repoRoot };
   if (nonOptInRoot !== null) return { status: 'non-opt-in', repoRoot: nonOptInRoot };
   return { status: 'not-in-git-repo', repoRoot: null };
 }

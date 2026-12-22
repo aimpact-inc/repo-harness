@@ -311,9 +311,15 @@ describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () =>
     mkdirSync(plain);
     initGitRepo(plain);
     const toolCall = { name: 'run_command', args: { CommandLine: 'echo okay' } };
-    for (const input of [{ cwd: f.cwd, toolCall }, { cwd: plain, workspacePaths: [plain, f.repo], toolCall }]) {
-      const refused = f.run('PreToolUse', 'bash', input);
-      expect(JSON.parse(refused.stdout)).toMatchObject({ decision: 'deny', reason: expect.stringContaining('Run: rh init --repo ') });
+    const optedIn = join(f.root, 'opted-in');
+    mkdirSync(join(optedIn, '.ai/harness'), { recursive: true });
+    initGitRepo(optedIn);
+    writeFileSync(join(optedIn, '.ai/harness/policy.json'), '{}\n');
+    for (const input of [{ cwd: f.cwd, toolCall }, { cwd: plain, workspacePaths: [plain, f.repo], toolCall }, { cwd: optedIn, workspacePaths: [optedIn, f.repo], toolCall }]) {
+      const refused = JSON.parse(f.run('PreToolUse', 'bash', input).stdout);
+      expect(refused.decision).toBe('deny');
+      expect(refused.reason).toContain('Run: rh init --repo ');
+      expect(refused.reason).toContain(realpathSync(f.repo));
     }
     const stop = f.run('Stop', 'default', { cwd: f.cwd, executionNum: 0 });
     expect([stop.status, stop.stdout]).toEqual([0, '']);
