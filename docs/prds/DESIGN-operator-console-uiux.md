@@ -95,7 +95,11 @@ Data: host session logs through per-host adapters (PRD «Rendering»). The input
   - Orchestrator text.
   - Tool calls folded into one line (「3 次工具调用」) with the commands in the summary form of D2. A press opens them.
   - A page card (ArtifactCard), a question card (DecisionPrompt), an authorization card (PermissionGate, points to the pane).
-  - A worker report quotes its thread (「#4352 收发信和叫醒」). A press on the quote opens that thread in the right pane.
+  - A worker report is an entry of its own and quotes its thread (「#4352 收发信和叫醒」). A press on the quote opens that thread in the right pane.
+    - The entry comes from the mailbox record, at the time of the letter. A host log does not name the letter, and the text of a message is never the source of a quote.
+    - The title shows when the board of a live seat names it. Without it, the quote has the number alone.
+    - When the thread is not in the read (its seat is closed, or its session is not known), the quote is text without a press.
+    - The words of the report stay in the mailbox.
 - **Hover toolbar on a message.** Quote reply and copy. Copy shows 「已复制」 for about 1.8 s. It also shows while the keyboard focus is in it. Time and pin wait for data (§10).
 - **Quote reply.** A bar over the input: 「回复 <who>：<first 40 characters>…」 and a close button. The orchestrator gets the first 200 characters as a quoted first line.
 - **Input.** Placeholder 「发给总控」. Under it, one line: 「要它合并或动权限，到总控窗口里说」.
@@ -193,7 +197,7 @@ The static views in this change render from small view models. Each live source 
 | `HomeView` | `desktop/app/features/home/home-view.ts` | `BbsHomeV1` (B2) for the waits, the seats, the repository states and the next check. Dev Activity for 今天合并, 最近合并, the pull request titles and the 「doing」 line. The question cards of the Operator for the choices. `home-live.ts` joins them | Worker tiles, running-worker count (the BBS counts active seats), stuck count, child progress of a parent, wait ages, plan reviews |
 | `OfficeView` | `desktop/app/features/board/office-view.ts`, live mapping in `office-live.ts` | Parents, seats, the parent board, question cards and `BbsHomeV1` | Wake state, desk plan steps, mailbox lines, gatekeeper presence, review waits, batch capacity |
 | `EnvironmentView` | `desktop/app/features/environment/environment-view.ts` | `SetupSnapshotV2`, runtime detection, seats, Bot access | Per host: sign-in state, wake method and latency (from the A0 host matrix), how it reads mail, its MCP servers. The size of the reclaimable worktrees |
-| Thread list | `desktop/app/features/conversation/thread-list.ts` | The conversation read (host session logs), the board seats for the state and the PR, the parent boards for the titles, the question cards, the pages, Dev Activity for the CI state. `thread-facts.ts` reads them | Message times, a pin, 「总控已读」, the thread that a worker report quotes, a route for a message to a worker |
+| Thread list | `desktop/app/features/conversation/thread-list.ts` | The conversation read (host session logs), the board seats for the state and the PR, the parent boards for the titles, the question cards, the pages, Dev Activity for the CI state. `thread-facts.ts` reads them. The mailbox record gives the thread that a worker report quotes; the conversation read carries it | Message times, a pin, 「总控已读」, the words of a worker report, a route for a message to a worker |
 
 `homeViewFromBbs` maps what the BBS gives today and leaves the rest empty. An empty field is not drawn. It is never filled with a guess. A total is known only when every repository on the page is fresh and measured its own count; otherwise the total is unknown and the status sentence says so. A repository is idle only when its waits and its work are both measured as zero; unmeasured counts show 「还没报上来」.
 
