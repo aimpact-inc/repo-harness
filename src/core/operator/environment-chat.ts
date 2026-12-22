@@ -1,3 +1,4 @@
+import { MODEL_FAMILY_LABELS } from '../board/seats-settings';
 import { hasUnredactedSecret, replaceSecrets } from '../security/secret-patterns';
 import { restrictedClaudeLaunchArgs } from './restricted-claude-launch';
 
@@ -33,6 +34,15 @@ export function isEnvironmentChatRuntimeId(value: string): value is EnvironmentC
   return (ENVIRONMENT_CHAT_RUNTIME_IDS as readonly string[]).includes(value);
 }
 
+/** The models that a new chat can name, with their labels. A chat without a model uses the runtime default. */
+export const ENVIRONMENT_CHAT_MODELS: Readonly<Record<EnvironmentChatRuntimeId, Readonly<Record<string, string>>>> = Object.freeze({
+  claude: MODEL_FAMILY_LABELS,
+});
+
+export function isEnvironmentChatModel(runtime: string, model: unknown): model is string {
+  return isEnvironmentChatRuntimeId(runtime) && typeof model === 'string' && Object.hasOwn(ENVIRONMENT_CHAT_MODELS[runtime], model);
+}
+
 /** The name of the served MCP server; claude names its tools `mcp__<name>__<tool>`. */
 export const ENVIRONMENT_CHAT_MCP_SERVER = 'rh_environment' as const;
 
@@ -61,25 +71,29 @@ export interface EnvironmentChatMessageRequestV1 {
   readonly session_id: string | null;
   /** Set only when a new session opens. */
   readonly runtime: string | null;
+  /** The model of a new session; null uses the runtime default. */
+  readonly model: string | null;
   readonly text: string;
   readonly source: EnvironmentChatSource;
   /** The setup check that the prefill came from; set only for `repair_prefill`. */
   readonly action_id: string | null;
 }
 
-const MESSAGE_FIELDS = new Set(['session_id', 'runtime', 'text', 'source', 'action_id']);
+const MESSAGE_FIELDS = new Set(['session_id', 'runtime', 'model', 'text', 'source', 'action_id']);
 
 /**
  * The closed message decoder. It throws on an unknown field, on a request that
- * names both or neither of `session_id` and `runtime`, and on an `action_id`
- * that does not match the source. The text length is a separate 422 rule.
+ * names both or neither of `session_id` and `runtime`, on a `model` that the
+ * named runtime does not list, and on an `action_id` that does not match the
+ * source. The text length is a separate 422 rule.
  */
 export function decodeEnvironmentChatMessageRequest(fields: Readonly<Record<string, unknown>>): EnvironmentChatMessageRequestV1 {
   for (const key of Object.keys(fields)) if (!MESSAGE_FIELDS.has(key)) throw new Error('environment_chat_request_invalid');
-  const { session_id: sessionId, runtime, text, source, action_id: actionId } = fields;
+  const { session_id: sessionId, runtime, model, text, source, action_id: actionId } = fields;
   if ((sessionId === undefined) === (runtime === undefined)) throw new Error('environment_chat_request_invalid');
   if (sessionId !== undefined && !isEnvironmentChatSessionId(sessionId)) throw new Error('environment_chat_request_invalid');
   if (runtime !== undefined && (typeof runtime !== 'string' || !RUNTIME_ID.test(runtime))) throw new Error('environment_chat_request_invalid');
+  if (model !== undefined && (runtime === undefined || !isEnvironmentChatModel(runtime, model))) throw new Error('environment_chat_request_invalid');
   if (typeof text !== 'string' || text.trim().length === 0 || CONTROL.test(text)) throw new Error('environment_chat_request_invalid');
   if (source !== 'typed' && source !== 'repair_prefill') throw new Error('environment_chat_request_invalid');
   if (source === 'repair_prefill' ? typeof actionId !== 'string' || !ACTION_ID.test(actionId) : actionId !== undefined) {
@@ -88,6 +102,7 @@ export function decodeEnvironmentChatMessageRequest(fields: Readonly<Record<stri
   return Object.freeze({
     session_id: sessionId ?? null,
     runtime: runtime ?? null,
+    model: model ?? null,
     text,
     source,
     action_id: source === 'repair_prefill' ? actionId as string : null,

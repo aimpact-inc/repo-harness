@@ -825,12 +825,16 @@ describe("Environment chat headless UI", () => {
     expect(app.texts()).toContain(translate("en", "environment.chat.blocked.not_restrictable"));
     expect(app.texts()).toContain(translate("en", "seats.runtime.agy"));
     await app.press("id:environment-chat-runtime-claude");
+    await app.press("id:environment-chat-model");
+    await app.waitFor("id:environment-chat-model-haiku");
+    await app.press("id:environment-chat-model-haiku");
     expect(app.shows("id:environment-chat-abort")).toBe(false);
 
     await app.press("id:environment-chat-send");
     await app.waitFor("id:environment-chat-turn-22222222-2222-4222-8222-222222222222");
     expect(app.texts()).toContain("posts:1");
-    expect(app.texts()).toContain("last:repair_prefill:status.adapter.claude:claude");
+    expect(app.texts()).toContain("last:repair_prefill:status.adapter.claude:claude:haiku");
+    expect(app.accessibility("id:environment-chat-model")?.disabled).toBe(true);
     expect(app.texts()).toContain("draft:");
     await app.waitFor("id:environment-chat-abort");
     expect(app.texts()).toContain(translate("en", "environment.chat.tool.write"));

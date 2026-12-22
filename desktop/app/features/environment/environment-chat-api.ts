@@ -15,6 +15,7 @@ import {
   decodeEnvironmentChatView,
   ENVIRONMENT_CHAT_RUNTIME_IDS,
   ENVIRONMENT_CHAT_TEXT_MAX_CHARS,
+  isEnvironmentChatModel,
   isEnvironmentChatRuntimeId,
   type EnvironmentChatAcceptedV1,
   type EnvironmentChatRecheckState,
@@ -35,6 +36,7 @@ export interface EnvironmentChatMessagePost {
   readonly request_id: string;
   readonly session_id?: string;
   readonly runtime?: string;
+  readonly model?: string;
   readonly text: string;
   readonly source: EnvironmentChatSource;
   readonly action_id?: string;
@@ -170,6 +172,8 @@ export interface EnvironmentChatController {
   /** The setup check of the prefill; Send carries its `action_id` while it is set. */
   readonly repair: Accessor<EnvironmentChatRepair | null>;
   readonly runtime: Accessor<EnvironmentChatRuntimeId | null>;
+  /** The model that the next new session names; null uses the runtime default. */
+  readonly model: Accessor<string | null>;
   readonly sessionId: Accessor<string | null>;
   readonly view: Accessor<EnvironmentChatViewRead | null>;
   readonly sending: Accessor<boolean>;
@@ -179,6 +183,7 @@ export interface EnvironmentChatController {
   readonly setOpen: (open: boolean) => void;
   readonly setDraft: (text: string) => void;
   readonly setRuntime: (runtime: string) => void;
+  readonly setModel: (model: string | null) => void;
   readonly draftNote: Accessor<EnvironmentChatDraftNote | null>;
   /** Opens the drawer with the repair message in the input. A text that the owner wrote stays. Nothing is sent. */
   readonly prefill: (text: string, repair: EnvironmentChatRepair) => void;
@@ -207,6 +212,12 @@ export function createEnvironmentChat(
     const list = runtimes().flatMap((entry) => (entry.blocked === null ? [entry.id] : []));
     const choice = picked();
     return choice !== null && list.includes(choice) ? choice : (list[0] ?? null);
+  };
+  const pickedModel = signal<string | null>(null);
+  const model = (): string | null => {
+    const rt = runtime();
+    const choice = pickedModel();
+    return rt !== null && isEnvironmentChatModel(rt, choice) ? choice : null;
   };
   const sessionId = signal<string | null>(null);
   const view = signal<EnvironmentChatViewRead | null>(null);
@@ -275,6 +286,7 @@ export function createEnvironmentChat(
     const text = environmentChatOutgoingText(draft());
     const sid = sessionId();
     const rt = runtime();
+    const chosen = model();
     if (inFlight || text === "" || environmentChatTextTooLongForSend(text)) return;
     if (sid === null && rt === null) return;
     const action = repair();
@@ -285,7 +297,9 @@ export function createEnvironmentChat(
     });
     const body: EnvironmentChatMessagePost = {
       request_id: OperatorHost.randomUuid(),
-      ...(sid === null ? { runtime: rt as string } : { session_id: sid }),
+      ...(sid === null
+        ? { runtime: rt as string, ...(chosen === null ? {} : { model: chosen }) }
+        : { session_id: sid }),
       text,
       source: action === null ? "typed" : "repair_prefill",
       ...(action === null ? {} : { action_id: action.action_id }),
@@ -346,6 +360,7 @@ export function createEnvironmentChat(
     draftNote,
     repair,
     runtime,
+    model,
     sessionId,
     view,
     sending,
@@ -356,6 +371,9 @@ export function createEnvironmentChat(
     setDraft,
     setRuntime: (next) => {
       if (sessionId() === null && isEnvironmentChatRuntimeId(next)) picked.set(next);
+    },
+    setModel: (next) => {
+      if (sessionId() === null) pickedModel.set(next);
     },
     prefill: (text, next) => {
       batch(() => {
