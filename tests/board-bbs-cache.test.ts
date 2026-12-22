@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BOARD_KIND, BOARD_PROTOCOL, type BoardItemV1, type BoardV1 } from '../src/core/board/board-contract';
 import { observeBbs, type BbsObservationV1 } from '../src/core/board/bbs';
-import { MAX_PARENTS } from '../src/core/board/bbs/contract';
+import { BBS_PROTOCOL, MAX_PARENTS } from '../src/core/board/bbs/contract';
 import { ORCHESTRATOR_THREAD_ID } from '../src/core/board/mailbox';
 import { openBbsCache, type BbsCache, type BbsObserver } from '../src/effects/board/bbs-cache';
 import { mailboxClientRequestAsync } from '../src/effects/board/mailbox-client';
@@ -285,6 +285,29 @@ test('a refused observation or a failed write keeps the last valid rows and mark
   expect(cache.context('101').freshness).toBe('stale');
 });
 
+test('a file of an earlier protocol counts as absent, and the next observation replaces it', async () => {
+  const f = fixture();
+  const path = f.checkout('one');
+  const first = f.open();
+  const before = await admit(first, path);
+  await before.publish(observation(before, 2));
+  const { cursor } = first.context('101');
+  const old = JSON.parse(readFileSync(f.file, 'utf8'));
+  // The rows of protocol 1 had no time, so this version cannot read them.
+  const bytes = JSON.stringify({ protocol: 1, repositories: old.repositories.map((row: { journal: object }) =>
+    ({ ...row, journal: { ...row.journal, protocol: 1, base: [{ kind: 'wait' }] } })) });
+  writeFileSync(f.file, bytes);
+
+  const cache = f.open();
+  expect(cache.readScope().observed).toEqual([]);
+  expect(() => cache.home(['101'])).toThrow('bbs_not_observed');
+  expect(readFileSync(f.file, 'utf8')).toBe(bytes);
+  const observer = await admit(cache, path);
+  await observer.publish(observation(observer, 2));
+  expect(() => cache.context('101', cursor)).toThrow('bbs_cursor_expired');
+  expect(f.open().home(['101']).repositories[0]).toMatchObject({ freshness: 'stale', open_issues: 2 });
+});
+
 test('a corrupt journal refuses to open and keeps its bytes', async () => {
   const f = fixture();
   const cache = f.open();
@@ -292,7 +315,7 @@ test('a corrupt journal refuses to open and keeps its bytes', async () => {
   await observer.publish(observation(observer, 2));
   const skipped = JSON.parse(readFileSync(f.file, 'utf8'));
   skipped.repositories[0].journal.events.shift();
-  for (const bytes of ['{', JSON.stringify(skipped)]) {
+  for (const bytes of ['{', JSON.stringify(skipped), JSON.stringify({ protocol: BBS_PROTOCOL + 1, repositories: [] })]) {
     writeFileSync(f.file, bytes);
     expect(() => f.open()).toThrow('bbs_cache_invalid');
     expect(readFileSync(f.file, 'utf8')).toBe(bytes);

@@ -5,6 +5,9 @@ import type { OwnerInboxCategory, OwnerInboxItemV1, OwnerInboxTargetKind } from 
 import { AUTOPILOT_PARK_CATEGORIES } from '../autopilot';
 import type { BoardV1 } from '../board-contract';
 
+/** The version of a stored journal and of the file that holds the journals. Raise it when a stored row changes. */
+export const BBS_PROTOCOL = 2;
+
 export type BbsFreshness = 'fresh' | 'stale' | 'unknown';
 
 export interface BbsCountsV1 {
@@ -16,7 +19,7 @@ export interface BbsCountsV1 {
 /** Membership and body availability are independent. Null tags mean that the body was unavailable. */
 export interface BbsParentFactsV1 {
   readonly issues: readonly { readonly issue: number; readonly tags: readonly string[] | null }[];
-  readonly owner_waits: readonly Pick<OwnerInboxItemV1, 'parent' | 'target_kind' | 'target_number' | 'category' | 'url'>[];
+  readonly owner_waits: readonly Pick<OwnerInboxItemV1, 'parent' | 'target_kind' | 'target_number' | 'category' | 'url' | 'created_at'>[];
   readonly waits_complete: boolean;
   readonly issues_complete: boolean;
   readonly merges_complete: boolean;
@@ -32,7 +35,7 @@ export interface BbsObservationV1 {
   readonly counts: BbsCountsV1 | null;
   readonly next_check_at: string | null;
   /** A complete repository observation, or null when the question store was unavailable. */
-  readonly questions: readonly Pick<AskQuestionV1, 'repository_id' | 'question_id' | 'issue' | 'boundary' | 'state'>[] | null;
+  readonly questions: readonly Pick<AskQuestionV1, 'repository_id' | 'question_id' | 'issue' | 'boundary' | 'state' | 'created_at'>[] | null;
 }
 
 export interface BbsParentV1 {
@@ -49,6 +52,8 @@ export interface BbsWaitV1 {
   readonly target_number: number | null;
   readonly category: OwnerInboxCategory | QuestionBoundaryV1;
   readonly id: string;
+  /** The time in the source record of the wait, never the time of a read. It is not a part of the id. */
+  readonly created_at: string;
 }
 
 export interface BbsMergeV1 {
@@ -73,7 +78,7 @@ export interface BbsEventV1 {
 }
 
 export interface BbsJournalV1 {
-  readonly protocol: 1;
+  readonly protocol: typeof BBS_PROTOCOL;
   readonly repository_id: string;
   readonly epoch: string;
   readonly floor: number;
@@ -221,7 +226,7 @@ export function readRow(value: unknown): BbsRowV1 {
       return { kind, repository_id: repository(v.repository_id), parent: positive(v.parent), pr: positive(v.pr), merged_at: timestamp(v.merged_at) };
     }
     case 'wait': {
-      const v = fields('target_kind', 'target_number', 'category', 'id');
+      const v = fields('target_kind', 'target_number', 'category', 'id', 'created_at');
       const target_kind = d.oneOf(v.target_kind, ['parent', 'issue', 'pull_request', 'question'] as const, 'target');
       const parent = d.nullable(v.parent, positive);
       const target_number = d.nullable(v.target_number, positive);
@@ -229,7 +234,8 @@ export function readRow(value: unknown): BbsRowV1 {
         || (target_kind === 'parent' && parent !== target_number)) invalid();
       const category = target_kind === 'question' ? d.oneOf(v.category, QUESTION_BOUNDARIES, 'boundary')
         : d.oneOf(v.category, ownerCategories, 'category');
-      return { kind, repository_id: repository(v.repository_id), parent, target_kind, target_number, category, id: digest(v.id) };
+      return { kind, repository_id: repository(v.repository_id), parent, target_kind, target_number, category, id: digest(v.id),
+        created_at: timestamp(v.created_at) ?? invalid() };
     }
     default: return invalid();
   }

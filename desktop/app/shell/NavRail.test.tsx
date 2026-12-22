@@ -157,7 +157,10 @@ describe("Sidebar", () => {
   test("a new wait is announced one time, and what waited at the first report of a repository is not", async () => {
     const [first, second] = HOME_BOARD.repositories as [BbsHomeV1["repositories"][number], BbsHomeV1["repositories"][number]];
     const [deploy, question] = HOME_BOARD.owner_waits as [BbsHomeV1["owner_waits"][number], BbsHomeV1["owner_waits"][number]];
-    const release = { ...deploy, target_number: 126, category: "release_set_go", id: "c".repeat(64) } as const;
+    // The question on #214 is older than the release, so the notification of both names the question.
+    const release = {
+      ...deploy, target_number: 126, category: "release_set_go", id: "c".repeat(64), created_at: "2026-12-20T03:10:00.000Z",
+    } as const;
     const unread = { ...question, repository_id: "42", target_number: 214, id: "d".repeat(64) };
     const card = questionCard(createAskQuestion({
       question_id: "ask-215", repository_id: "77", thread_id: "thread", issue: 215, question: "Which server first?",

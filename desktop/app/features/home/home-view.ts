@@ -26,8 +26,10 @@ interface WaitBase {
   /** The registry id of the repository, for the actions of the row. */
   readonly repository: string;
   readonly title: string;
-  /** Repository, issue or PR, and age, as one line. */
+  /** Repository and issue or PR, as one line. */
   readonly context: string;
+  /** How long the wait stands. Null when its observation is not fresh. */
+  readonly age: string | null;
   /** Freshness of the observation that reported this wait. */
   readonly freshness: HomeFreshness;
 }
@@ -125,13 +127,17 @@ export interface HomeView {
   readonly unreported: readonly { readonly id: string; readonly name: string }[];
 }
 
+/** Whether every registered repository reported its count. Without one, a wait that no list shows can stand, also an older one. */
+export const allWaitsKnown = ({ waiting, unreported }: Pick<HomeView, "waiting" | "unreported">): boolean =>
+  waiting !== null && unreported.length === 0;
+
 /**
  * The number of waits, as the sidebar and the Dock show it: "" for a known zero, null when nothing is known to wait but
  * a repository has not reported its count. While one has not, the known waits are "2+".
  */
 export function waitingLabel({ waiting, waits, unreported }: Pick<HomeView, "waiting" | "waits" | "unreported">): string | null {
   const count = waiting ?? waits.length;
-  if (waiting === null || unreported.length > 0) return count > 0 ? `${count}+` : null;
+  if (!allWaitsKnown({ waiting, unreported })) return count > 0 ? `${count}+` : null;
   return count > 0 ? String(count) : "";
 }
 
@@ -139,6 +145,9 @@ export interface HomeViewFormat {
   /** The card of a question wait, or null when it is not read. */
   readonly question: (wait: BbsWaitV1) => QuestionCardV1 | null;
   readonly time: (iso: string | null) => string | null;
+  readonly age: (iso: string) => string;
+  /** The line under the number of waits. */
+  readonly oldest: (iso: string) => string;
   readonly past: (iso: string | null) => boolean;
   readonly waitTitle: (wait: BbsWaitV1) => string;
   readonly waitContext: (wait: BbsWaitV1, repository: string) => string;
@@ -149,9 +158,8 @@ const FRESHNESS: Readonly<Record<BbsFreshness, HomeFreshness>> = { fresh: "fresh
 
 /**
  * Maps the BBS home read into the Home model. It keeps only what the BBS says.
- * The BBS has no worker tiles, doing line, stuck count, running-worker count or wait ages, so those stay empty.
- * Merges stay empty too: Dev Activity owns them (`liveHomeView`). Waits keep the BBS order (repository, parent,
- * subject), not age.
+ * The BBS has no worker tiles, doing line, stuck count or running-worker count, so those stay empty.
+ * Merges stay empty too: Dev Activity owns them (`liveHomeView`). Waits keep the BBS order, the oldest first.
  * An empty field is not drawn; it is never filled with a guess.
  */
 export function homeViewFromBbs(
@@ -175,6 +183,7 @@ export function homeViewFromBbs(
       // Two parents of one repository can report the same item.
       id: `${wait.repository_id}-${wait.parent ?? 0}-${wait.id}`, repository: repo.id,
       title: card?.question ?? format.waitTitle(wait), context: format.waitContext(wait, repo.name), freshness: repo.freshness,
+      age: repo.freshness === "fresh" ? format.age(wait.created_at) : null,
     };
     if (wait.target_kind === "question" && wait.category === "ordinary" && (card?.answerable_by_card ?? true)) {
       const answer = card?.choices.find(choice => choice.id === card.selected_choice_id)?.label ?? null;
@@ -216,6 +225,11 @@ export function homeViewFromBbs(
     return sum;
   };
   const waiting = total(card => card.owner_waits);
+  const unreported = registry
+    .filter(repo => !cards.some(card => card.operator_repository_id === repo.repository_id))
+    .map(repo => ({ id: repo.repository_id, name: registeredLabel(registry, repo.repository_id) }));
+  const oldest = allWaitsKnown({ waiting, unreported })
+    ? home.owner_waits.find(wait => byRepo.has(wait.repository_id)) : undefined;
   const seats = total(card => card.active_assignments);
   // The aggregate schedule may belong to a repository that the registry filter removed.
   const scoped = cards.length === home.repositories.length;
@@ -227,15 +241,13 @@ export function homeViewFromBbs(
     waiting,
     running: null,
     stats: [
-      { id: "waits", value: waiting, detail: null },
+      { id: "waits", value: waiting, detail: oldest ? format.oldest(oldest.created_at) : null },
       { id: "seats", value: seats, detail: null },
     ],
     waits,
     nextCheck: next === null ? null : { at: next, past: format.past(home.next_check_at), cadence: null, plan: null },
     merges: [],
     repositories,
-    unreported: registry
-      .filter(repo => !cards.some(card => card.operator_repository_id === repo.repository_id))
-      .map(repo => ({ id: repo.repository_id, name: registeredLabel(registry, repo.repository_id) })),
+    unreported,
   };
 }

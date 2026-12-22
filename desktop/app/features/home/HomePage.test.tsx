@@ -53,6 +53,40 @@ describe("Home on live reads", () => {
     await app.waitFor(`text:#board/office/${FIRST}`);
   });
 
+  test("shows the oldest wait of all repositories first with its age, and a stale or failed read shows no age", async () => {
+    const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    const [deploy, question] = HOME_BOARD.owner_waits;
+    const waits = [{ ...deploy!, created_at: ago(40.5) }, { ...question!, created_at: ago(190) }];
+    const stale = { ...HOME_BOARD, owner_waits: waits };
+    const fresh = {
+      ...HOME_BOARD, status: "2 repositories, 2 owner waits", owner_waits: waits,
+      repositories: HOME_BOARD.repositories.map(card => (
+        { ...card, freshness: "fresh", owner_waits: 1, parents: card.parents.map(parent => ({ ...parent, freshness: "fresh" })) }
+      )),
+    };
+    const replies = [ok(stale), refused(503, "supervisor_not_running"), ok(fresh)];
+    const app = await openHome(() => replies.shift()!);
+    const top = (id: string) => app.layout(`id:home-wait-${id}`)!.y;
+    await app.waitFor("text:repo-harness · Ship the console · 40m ago");
+    expect(top(QUESTION)).toBeLessThan(top(DEPLOY));
+    expect(app.shows(`id:home-wait-${QUESTION} >> text:repo-harness-page`)).toBe(true);
+    expect(app.shows(`id:home-stat-waits >> text:${translate("en", "home.stat.known", { count: 2 })}`)).toBe(true);
+    expect(said(app)).not.toContain("3h ago");
+
+    await app.press("id:refresh");
+    await app.waitFor(`text:${translate("en", "home.problem.service")}`);
+    expect(said(app)).not.toContain(" ago");
+    expect(app.texts()).not.toContain("0");
+
+    await app.press("id:refresh");
+    await app.waitFor("id:home-stat-waits >> text:Oldest 3h ago");
+    await app.press("id:zh");
+    expect(app.shows("id:home-stat-waits >> text:最早一件 3 小时前")).toBe(true);
+    expect(app.shows(`id:home-wait-${QUESTION} >> text:repo-harness-page · 3 小时前`)).toBe(true);
+    expect(app.shows(`id:home-wait-${DEPLOY} >> text:repo-harness · Ship the console · 40 分钟前`)).toBe(true);
+    expect(top(QUESTION)).toBeLessThan(top(DEPLOY));
+  });
+
   test("every action is reached by keyboard in reading order, with a visible ring", async () => {
     const app = await openHome(() => ok(HOME_BOARD));
     await app.waitFor(`id:home-wait-${DEPLOY}`);

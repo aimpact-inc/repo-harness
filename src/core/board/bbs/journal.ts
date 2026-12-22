@@ -2,7 +2,7 @@ import { fromMarkdown } from 'mdast-util-from-markdown';
 import { canonicalize } from '../../evidence/canonical-json';
 import { sha256Hex } from '../../evidence/sha256';
 import {
-  BbsError, bounded, count, d, epochId, freshness, invalid, list, MAX_EVENTS, MAX_PARENTS, MAX_ROWS, MAX_TAGS,
+  BBS_PROTOCOL, BbsError, bounded, count, d, epochId, freshness, invalid, list, MAX_EVENTS, MAX_PARENTS, MAX_ROWS, MAX_TAGS,
   operatorId, positive, readParents, readRow, repository, rowKey, timestamp,
   type BbsEventV1, type BbsJournalV1, type BbsObservationV1, type BbsParentV1, type BbsRowV1,
 } from './contract';
@@ -37,7 +37,7 @@ export function tagHashes(tags: readonly string[]): string[] {
 }
 
 export function createBbsJournal(repository_id: string, epoch: string): BbsJournalV1 {
-  return { protocol: 1, repository_id: repository(repository_id), epoch: epochId(epoch), floor: 0,
+  return { protocol: BBS_PROTOCOL, repository_id: repository(repository_id), epoch: epochId(epoch), floor: 0,
     base: [], events: [], operator_repository_id: null, parents: [] };
 }
 
@@ -69,7 +69,7 @@ function same(a: BbsRowV1 | undefined, b: BbsRowV1): boolean {
 
 export function decodeBbsJournal(value: unknown, repository_id: string): BbsJournalV1 {
   const v = d.obj(value, ['protocol', 'repository_id', 'epoch', 'floor', 'base', 'events', 'operator_repository_id', 'parents'], 'journal');
-  if (v.protocol !== 1 || v.repository_id !== repository(repository_id)) invalid();
+  if (v.protocol !== BBS_PROTOCOL || v.repository_id !== repository(repository_id)) invalid();
   const floor = count(v.floor);
   const parents = readParents(v.parents);
   const operator_repository_id = d.nullable(v.operator_repository_id, operatorId);
@@ -102,7 +102,7 @@ export function decodeBbsJournal(value: unknown, repository_id: string): BbsJour
     || (parents.length === 0 && (floor !== 0 || events.length !== 0))
     || (parents.length > 0 && watches.size !== parents.length + 1)
     || rows.size > MAX_ROWS) invalid();
-  return { protocol: 1, repository_id, epoch: epochId(v.epoch), floor, base, events, operator_repository_id, parents };
+  return { protocol: BBS_PROTOCOL, repository_id, epoch: epochId(v.epoch), floor, base, events, operator_repository_id, parents };
 }
 
 function projectObservation(input: BbsObservationV1, previous: ReadonlyMap<string, BbsRowV1>): Map<string, BbsRowV1> {
@@ -140,8 +140,8 @@ function projectObservation(input: BbsObservationV1, previous: ReadonlyMap<strin
     }
     for (const wait of bounded(facts?.owner_waits ?? [], MAX_ROWS)) {
       if (wait.parent !== parent) invalid();
-      const { target_kind, target_number, category } = wait;
-      put({ kind: 'wait', repository_id, parent, target_kind, target_number, category,
+      const { target_kind, target_number, category, created_at } = wait;
+      put({ kind: 'wait', repository_id, parent, target_kind, target_number, category, created_at,
         id: sha256Hex(canonicalize([target_kind, target_number, category, wait.url])) });
     }
   }
@@ -151,7 +151,7 @@ function projectObservation(input: BbsObservationV1, previous: ReadonlyMap<strin
     if (question.repository_id !== repository_id) invalid();
     if (question.state !== 'open') continue;
     put({ kind: 'wait', repository_id, parent: null, target_kind: 'question', target_number: question.issue,
-      category: question.boundary, id: sha256Hex(question.question_id) });
+      category: question.boundary, id: sha256Hex(question.question_id), created_at: question.created_at });
   }
   // Only the owner of a complete set can prove absence. A sibling parent never replaces this set.
   for (const [key, row] of previous) {

@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, tru
 import { dirname, join } from 'node:path';
 import { composeOrchestratorHandoff, createSupervisorRestart } from '../../src/cli/commands/board/orchestrator-restart';
 import { bbsContext, type BbsJournalV1, type BbsRowV1 } from '../../src/core/board/bbs';
+import { BBS_PROTOCOL } from '../../src/core/board/bbs/contract';
 import { ORCHESTRATOR_THREAD_ID } from '../../src/core/board/mailbox';
 import type { MailboxHost } from '../../src/core/board/mailbox-wake';
 import type { ExecutionSlotReader } from '../../src/core/board/seats-dispatch/execution-slots';
@@ -571,15 +572,17 @@ describe('orchestrator restart of the Supervisor', () => {
   const binding: OrchestratorBinding = { repository_id: '42', assignment_id: 'a1', session_id: 's1', host: 'claude', hc_address: 't5', queued_mail: false };
   const watch = (parent: number, waits_complete = true): BbsRowV1 => ({ kind: 'watch', repository_id: '42', parent, next_check_at: null, issues_complete: true, waits_complete, merges_complete: true });
   const local: BbsRowV1 = { kind: 'local', repository_id: '42', parent: null, unread: 0, active_assignments: 1, held_slots: 0, questions_observed: true };
-  const journal = (base: readonly BbsRowV1[], patch: Partial<BbsJournalV1> = {}): BbsJournalV1 => ({ protocol: 1, repository_id: '42', epoch: 'e1', floor: 7, base, events: [],
+  const journal = (base: readonly BbsRowV1[], patch: Partial<BbsJournalV1> = {}): BbsJournalV1 => ({ protocol: BBS_PROTOCOL, repository_id: '42', epoch: 'e1', floor: 7, base, events: [],
     operator_repository_id: null, parents: [{ parent: 10, observed_at: '2026-12-20T00:00:00.000Z', freshness: 'fresh' }], ...patch });
   const compose = (value: BbsJournalV1) => composeOrchestratorHandoff(binding, (_id, since) => bbsContext(value, since));
 
   test('the handoff holds every page of the view, its resume cursor and the waits of the owner', () => {
     const issues = Array.from({ length: 40 }, (_, index): BbsRowV1 => ({ kind: 'issue', repository_id: '42', parent: 10, issue: 100 + index, tag_hashes: [] }));
     const handoff = compose(journal([local, watch(10), ...issues, watch(20),
-      { kind: 'wait', repository_id: '42', parent: 20, target_kind: 'pull_request', target_number: 31, category: 'blocking_hold', id: 'b'.repeat(64) },
-      { kind: 'wait', repository_id: '42', parent: null, target_kind: 'question', target_number: 45, category: 'ordinary', id: 'c'.repeat(64) }]))!;
+      { kind: 'wait', repository_id: '42', parent: 20, target_kind: 'pull_request', target_number: 31, category: 'blocking_hold', id: 'b'.repeat(64),
+        created_at: '2026-12-20T00:00:00.000Z' },
+      { kind: 'wait', repository_id: '42', parent: null, target_kind: 'question', target_number: 45, category: 'ordinary', id: 'c'.repeat(64),
+        created_at: '2026-12-20T01:00:00.000Z' }]))!;
     expect(missingHandoffSections(handoff)).toEqual([]);
     expect(handoff).toContain('- Watched parents: #10, #20\n- View: fresh, cursor `v1.42.e1.7`\n- Previous session: `s1`, mailbox assignment `a1`');
     expect(handoff.split('## Open blockers\n\n')[1]!.split('\n\n')[0]).toBe('- rh ask question on issue #45 waits on the owner (ordinary)\n- Parent #20: pull_request #31 waits on the owner (blocking_hold)');

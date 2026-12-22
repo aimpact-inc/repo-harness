@@ -5,7 +5,7 @@ import {
   BbsError, bbsContext, bbsHome, bbsMatch, createBbsJournal, decodeBbsJournal, observeBbs,
   type BbsJournalV1, type BbsObservationV1,
 } from '../../core/board/bbs';
-import { d, digest, list, MAX_REPOSITORIES, repository } from '../../core/board/bbs/contract';
+import { BBS_PROTOCOL, d, digest, list, MAX_REPOSITORIES, positive, repository } from '../../core/board/bbs/contract';
 import { githubRemoteRepository } from '../../core/board/source';
 import { canonicalize } from '../../core/evidence/canonical-json';
 import { sha256Hex } from '../../core/evidence/sha256';
@@ -112,7 +112,9 @@ function stale(journal: BbsJournalV1, parent?: number): BbsJournalV1 {
 function decodeRows(bytes: Buffer): Map<string, Row> {
   if (bytes.length > MAX_FILE_BYTES) throw new BbsError('bbs_limit');
   const file = d.obj(JSON.parse(bytes.toString('utf8')), ['protocol', 'repositories'], 'cache');
-  if (file.protocol !== 1) throw new BbsError('bbs_invalid');
+  // The Supervisor builds every journal again from its sources, so a file of an earlier protocol counts as absent.
+  if (positive(file.protocol) < BBS_PROTOCOL) return new Map();
+  if (file.protocol !== BBS_PROTOCOL) throw new BbsError('bbs_invalid');
   const rows = new Map<string, Row>();
   const operators = new Set<string>();
   for (const raw of list(file.repositories, MAX_REPOSITORIES)) {
@@ -293,7 +295,7 @@ export function openBbsCache(input: {
     const next = new Map([...rows].filter(([, row]) =>
       registered.has(row.operator_repository_id) && row.operator_repository_id !== operator_repository_id));
     next.set(repository_id, { ...identity, journal });
-    const bytes = Buffer.from(JSON.stringify({ protocol: 1, repositories: [...next.values()].map(row => ({
+    const bytes = Buffer.from(JSON.stringify({ protocol: BBS_PROTOCOL, repositories: [...next.values()].map(row => ({
       repository_id: row.repository_id, registration_id: row.registration_id, checkout: row.checkout, journal: row.journal,
     })) }), 'utf8');
     if (next.size > MAX_REPOSITORIES || bytes.length > MAX_FILE_BYTES) throw new BbsError('bbs_limit');

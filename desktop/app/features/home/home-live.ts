@@ -4,9 +4,9 @@ import type { DevActivityPullRequest, DevActivitySnapshotV2 } from "@rh/core/dev
 import { sha256Hex } from "@rh/core/evidence/sha256";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import type { BbsHomeRead } from "../../api/client";
-import { localTimeWords, registeredLabel, repositoryById, truncatedCategories } from "../../api/reads";
+import { ageWords, localTimeWords, registeredLabel, repositoryById, truncatedCategories } from "../../api/reads";
 import { t } from "../../i18n";
-import { homeViewFromBbs, type HomeGap, type HomeMerge, type HomeStat, type HomeView } from "./home-view";
+import { allWaitsKnown, homeViewFromBbs, type HomeGap, type HomeMerge, type HomeStat, type HomeView } from "./home-view";
 import { waitItem, waitPaneWords, waitPhrase } from "./wait-words";
 
 export type HomeRead =
@@ -125,6 +125,8 @@ export function liveHomeView(source: HomeSources): HomeView {
   const view = homeViewFromBbs(home, registry, {
     question,
     time,
+    age: iso => t("home.age", { age: ageWords(iso, now) }),
+    oldest: iso => t("home.stat.oldest", { age: ageWords(iso, now) }),
     past: iso => iso !== null && Date.parse(iso) <= now,
     waitTitle: waitPhrase,
     waitContext: (wait, repository) => {
@@ -135,9 +137,9 @@ export function liveHomeView(source: HomeSources): HomeView {
     },
     paneWords: waitPaneWords,
   });
-  const known = view.waiting === null && view.waits.length ? t("home.stat.known", { count: view.waits.length }) : null;
+  const known = !allWaitsKnown(view) && view.waits.length ? t("home.stat.known", { count: view.waits.length }) : null;
   const stats: HomeStat[] = [
-    ...view.stats.map(stat => (stat.id === "waits" ? { ...stat, detail: known } : stat)),
+    ...view.stats.map(stat => (stat.id === "waits" ? { ...stat, detail: known ?? stat.detail } : stat)),
     {
       id: "merged", value: activity?.today ?? null,
       detail: activity?.today ? t("home.stat.repositories", { count: activity.todayRepositories }) : null,

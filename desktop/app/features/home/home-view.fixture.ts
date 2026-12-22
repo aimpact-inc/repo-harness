@@ -13,23 +13,23 @@ export const HOME_VIEW_SAMPLE: HomeView = {
     { id: "merged", value: 5, detail: "3 个仓库" },
     { id: "stuck", value: 1, detail: "byok-sdk #188 · 32 分钟没进展" },
   ],
-  // Oldest first. The live BBS has no wait ages yet, so only this sample can be ordered by age.
+  // Oldest first, as the BBS gives them.
   waits: [
     {
       id: "plan-r3", repository: "aiphabee", kind: "review", freshness: "fresh",
       title: "aiphabee 首页改版计划 r3",
-      context: "aiphabee · 守门人已签 · 比 r2 多 2 个 issue · 1 小时前",
+      context: "aiphabee · 守门人已签 · 比 r2 多 2 个 issue", age: "1 小时前",
     },
     {
       id: "pr-4349", repository: "repo-harness", kind: "authorization", freshness: "fresh",
       title: "合并 PR #4349 · 席位信箱 PRD",
-      context: "repo-harness · CI 通过 · 40 分钟前",
+      context: "repo-harness · CI 通过", age: "40 分钟前",
       words: "在总控窗口里说「合并 #4349」",
     },
     {
       id: "q-21", repository: "repo-harness", kind: "question", question_id: "q-21", freshness: "fresh",
       title: "agy 先测共享 server，还是每个席位起私有 server？",
-      context: "repo-harness #4350 · 14 分钟前",
+      context: "repo-harness #4350", age: "14 分钟前",
       choices: [{ id: "shared", label: "共享 server" }, { id: "private", label: "每席私有 server" }],
       answer: null,
     },

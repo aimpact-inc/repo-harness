@@ -40,6 +40,7 @@ export function projectParentFacts(read: {
     issues: openIssues.map(({ number }) => ({ issue: number, tags: issueTags(bodies.get(number)) })),
     owner_waits: inbox.items.map(item => ({
       parent: item.parent, target_kind: item.target_kind, target_number: item.target_number, category: item.category, url: item.url,
+      created_at: item.created_at,
     })),
     waits_complete: complete && (threads.length === 0
       || (board.plan.status !== 'unavailable' && threads.every(thread => !thread.comments.truncated))),
