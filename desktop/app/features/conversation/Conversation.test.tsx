@@ -299,7 +299,8 @@ describe("Repository conversation", () => {
     expect(app.shows(button("#811"))).toBe(false);
     // This reply only talks about threads. #813 is in the read, but no report of it came.
     expect(app.texts().join("\n")).toContain("#813 正在核对窄窗口布局");
-    expect(app.shows(button("#813 窄窗口布局"))).toBe(false);
+    expect(app.count(inPane("role:button[/#812/]"))).toBe(1);
+    expect(app.count(inPane("role:button[/#813/]"))).toBe(0);
 
     await app.press(`id:conversation-${live.id}`);
     await app.waitFor("id:conversation-worker-thread");
