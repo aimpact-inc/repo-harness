@@ -1026,9 +1026,9 @@ describe('seat settings contract without transport', () => {
     writeFileSync(join(dir, 'config.json'), JSON.stringify({
       agents,
       seat_overrides: {
-        'worker-deep': { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'medium', authorized_at: '2026-12-08T12:00:00.000Z', instruction: 'Astra deep' },
-        'worker-neon-deep': { runtime: 'claude', model: 'opus', effort: 'high', authorized_at: '2026-12-08T12:00:00.000Z', instruction: 'Opus neon deep' },
-        'worker-light': { runtime: 'codex', model: 'gpt-6.2-sol', effort: 'high', authorized_at: '2026-12-08T12:00:00.000Z', instruction: 'Sol light' },
+        'worker-deep': { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'medium', authorized_at: '2026-12-08T12:00:00.000Z' },
+        'worker-neon-deep': { runtime: 'claude', model: 'opus', effort: 'high', authorized_at: '2026-12-08T12:00:00.000Z' },
+        'worker-light': { runtime: 'codex', model: 'gpt-6.2-sol', effort: 'high', authorized_at: '2026-12-08T12:00:00.000Z' },
       },
     }));
     const withOverrides = await readSeatsSettings(env);
@@ -1045,7 +1045,7 @@ describe('seat settings contract without transport', () => {
     writeFileSync(join(dir, 'config.json'), JSON.stringify({
       agents: ALL_PANE_AGENTS,
       seat_overrides: {
-        'worker-deep': { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'medium', authorized_at: '2026-12-08T12:00:00.000Z', instruction: 'Astra deep' },
+        'worker-deep': { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'medium', authorized_at: '2026-12-08T12:00:00.000Z' },
       },
     }));
     const legacyDeepSettings = await readSeatsSettings(env);
@@ -1065,8 +1065,8 @@ describe('seat settings contract without transport', () => {
     writeFileSync(join(dir, 'config.json'), JSON.stringify({
       agents,
       seat_overrides: {
-        'worker-neon-deep': { runtime: 'codex', model: 'gpt-6.2-sol', effort: 'high', authorized_at: '2026-12-08T12:00:00.000Z', instruction: 'Sol neon deep' },
-        'worker-light': { runtime: 'codex', model: 'gpt-6.2-sol', effort: 'high', authorized_at: '2026-12-08T12:00:00.000Z', instruction: 'Sol light' },
+        'worker-neon-deep': { runtime: 'codex', model: 'gpt-6.2-sol', effort: 'high', authorized_at: '2026-12-08T12:00:00.000Z' },
+        'worker-light': { runtime: 'codex', model: 'gpt-6.2-sol', effort: 'high', authorized_at: '2026-12-08T12:00:00.000Z' },
       },
     }));
     const withNonTierSDeep = await readSeatsSettings(env);
@@ -1079,8 +1079,8 @@ describe('seat settings contract without transport', () => {
     writeFileSync(join(dir, 'config.json'), JSON.stringify({
       agents,
       seat_overrides: {
-        'worker-neon-deep': { runtime: 'claude', model: 'opus', effort: 'high', active: false, authorized_at: '2026-12-08T12:00:00.000Z', instruction: 'Inactive' },
-        'worker-light': { runtime: 'codex', model: 'gpt-6.2-sol', effort: 'high', active: false, authorized_at: '2026-12-08T12:00:00.000Z', instruction: 'Inactive' },
+        'worker-neon-deep': { runtime: 'claude', model: 'opus', effort: 'high', active: false, authorized_at: '2026-12-08T12:00:00.000Z' },
+        'worker-light': { runtime: 'codex', model: 'gpt-6.2-sol', effort: 'high', active: false, authorized_at: '2026-12-08T12:00:00.000Z' },
       },
     }));
     const withInactive = await readSeatsSettings(env);
@@ -1095,7 +1095,7 @@ describe('seat settings routes', () => {
     const worker = { ...PI_GEMINI_SEATS.worker, runtime: 'pi' as const, model: forbidden };
     const override = {
       runtime: 'pi', model: forbidden, effort: 'high',
-      authorized_at: '2026-11-27T15:30:00.000Z', instruction: 'Use the stored route',
+      authorized_at: '2026-11-27T15:30:00.000Z',
     };
     const harness = await startHarness({
       agents: PANE_AGENTS,
@@ -1323,7 +1323,7 @@ describe('seat settings routes', () => {
       fetch(`${harness.server.url}/api/v1/settings/seats/overrides`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Repo-Harness-Write-Token': harness.writeToken },
-        body: JSON.stringify({ request_id: randomUUID(), expected_revision, seat, runtime, model, effort, instruction: 'Owner override', owner_approved: true }),
+        body: JSON.stringify({ request_id: randomUUID(), expected_revision, seat, runtime, model, effort, owner_approved: true }),
       });
     const first = await setOverride(rev1, 'worker', 'pi', 'google-ai-ultra/gemini-4-neon', 'high');
     expect(first.status).toBe(200);
@@ -1814,7 +1814,6 @@ ${catalog}`, { mode: 0o755 });
     const harness = await startHarness(rawConfig);
     const env = { HOME: harness.home };
     const overrideModel = 'example-provider/custom-model';
-    const instruction = 'Owner authorized custom provider for worker-opus';
     const sendOverride = (path: '/api/v1/settings/seats/overrides' | '/api/v1/settings/seats/overrides/revoke', body: Record<string, unknown>) =>
       fetch(`${harness.server.url}${path}`, {
         method: 'POST',
@@ -1838,13 +1837,11 @@ ${catalog}`, { mode: 0o755 });
       runtime: 'pi',
       model: overrideModel,
       effort: 'high',
-      instruction,
       owner_approved: true,
     });
     expect(setRes.status).toBe(200);
     const setText = await setRes.text();
     expect(setText).not.toContain(overrideModel);
-    expect(setText).not.toContain(instruction);
     expect(readFileSync(operatorAuditPath({ REPO_HARNESS_HOME: harness.harnessHome }), 'utf8')).not.toContain(overrideModel);
     const setBody = JSON.parse(setText) as { config_revision: string; seat: string; active: boolean; authorized_at: string; changed_keys: string[] };
     expect(setBody).toMatchObject({ seat: 'worker-opus', active: true, changed_keys: ['seat_overrides.worker-opus'] });
@@ -1853,7 +1850,7 @@ ${catalog}`, { mode: 0o755 });
     // GET overrides shows the record; GET /api/v1/settings/seats preserves the valid base catalog route; resolver overlays the override.
     const activeOverrides = decodeSeatOverridesResponse(await (await fetch(`${harness.server.url}/api/v1/settings/seats/overrides`)).json());
     expect(activeOverrides.overrides['worker-opus']).toEqual({
-      runtime: 'pi', model: overrideModel, effort: 'high', authorized_at: setBody.authorized_at, instruction,
+      runtime: 'pi', model: overrideModel, effort: 'high', authorized_at: setBody.authorized_at,
     });
     expect((await seats(harness)).config['worker-opus']).toMatchObject({ runtime: 'claude', model: 'opus' });
     const resolved = readSeatsConfiguration(env);
@@ -1875,7 +1872,6 @@ ${catalog}`, { mode: 0o755 });
       runtime: 'codex',
       model: 'custom-model',
       effort: 'medium',
-      instruction: 'Owner authorized codex for worker-light',
       owner_approved: true,
     });
     expect(lightSet.status).toBe(200);
@@ -1928,12 +1924,10 @@ ${catalog}`, { mode: 0o755 });
       headers: { 'Content-Type': 'application/json', 'X-Repo-Harness-Write-Token': harness.writeToken },
       body: JSON.stringify({ request_id: randomUUID(), expected_revision: revision, ...body }),
     });
-    const base = { seat: 'worker-opus', runtime: 'pi', model: 'example-provider/custom-model', effort: 'high', instruction: 'Owner approved', owner_approved: true };
+    const base = { seat: 'worker-opus', runtime: 'pi', model: 'example-provider/custom-model', effort: 'high', owner_approved: true };
 
     const cases: readonly (readonly [string, Record<string, unknown>, number, string])[] = [
       ['owner_approved false', { ...base, owner_approved: false }, 422, 'owner_approval_required'],
-      ['blank instruction', { ...base, instruction: '   ' }, 422, 'seat_override_instruction_invalid'],
-      ['newline instruction', { ...base, instruction: 'line1\nline2' }, 422, 'seat_override_instruction_invalid'],
       ['disabled runtime', { ...base, runtime: 'agy', model: 'custom-model', effort: null }, 422, 'seat_runtime_not_enabled'],
       ['bad pi model shape', { ...base, model: 'no-slash' }, 422, 'seat_model_invalid'],
       ['retired native Terra', { ...base, runtime: 'codex', model: 'gpt-6.1-terra' }, 422, 'seat_model_retired'],
@@ -1970,11 +1964,10 @@ ${catalog}`, { mode: 0o755 });
       headers: { 'Content-Type': 'application/json', 'X-Repo-Harness-Write-Token': harness.writeToken },
       body: JSON.stringify({ request_id: randomUUID(), expected_revision: revision, ...body }),
     });
-    const base = { seat: 'worker-opus', runtime: 'codex', model: 'custom-model', effort: 'high', instruction: 'Owner approved', owner_approved: true };
+    const base = { seat: 'worker-opus', runtime: 'codex', model: 'custom-model', effort: 'high', owner_approved: true };
     const hexEffortToken = 'deadbeefdeadbeefdeadbeefdeadbeef';
     const rawEffortToken = 'sk-secret-effort-token!';
     const rawModelToken = 'sk-secret-model-token';
-    const rawInstructionToken = 'sk-secret-line1\nline2';
 
     const effortHexRes = await sendSet({ ...base, effort: hexEffortToken });
     const effortHexText = await effortHexRes.text();
@@ -1992,13 +1985,9 @@ ${catalog}`, { mode: 0o755 });
     const modelText = await modelRes.text();
     expect([modelRes.status, JSON.parse(modelText).error.code]).toEqual([422, 'seat_model_invalid']);
 
-    const instructionRes = await sendSet({ ...base, instruction: rawInstructionToken });
-    const instructionText = await instructionRes.text();
-    expect([instructionRes.status, JSON.parse(instructionText).error.code]).toEqual([422, 'seat_override_instruction_invalid']);
-
     const auditText = readFileSync(operatorAuditPath({ REPO_HARNESS_HOME: harness.harnessHome }), 'utf8');
-    const combined = [effortHexText, effortRawText, modelText, instructionText, auditText].join('\n');
-    for (const secret of [hexEffortToken, rawEffortToken, rawModelToken, 'sk-secret-line1']) {
+    const combined = [effortHexText, effortRawText, modelText, auditText].join('\n');
+    for (const secret of [hexEffortToken, rawEffortToken, rawModelToken]) {
       expect(combined).not.toContain(secret);
     }
     expect(sha256(harness.configPath)).toBe(revision);
@@ -2046,12 +2035,12 @@ ${catalog}`, { mode: 0o755 });
     // Rejected branches: target runtime cannot enforce base restrictions (422 with next_action, nothing written).
     const rev0 = (await seats(harness)).config.revision;
     const rejectedCases: readonly (readonly [string, Record<string, unknown>, string])[] = [
-      ['claude shell-off -> agy', { seat: 'worker-opus', runtime: 'agy', model: 'gemini-4-neon-high', effort: null, instruction: 'Try agy without shell' }, 'seat_tool_not_allowed'],
-      ['claude shell-off -> codex', { seat: 'worker-opus', runtime: 'codex', model: 'custom-model', effort: 'high', instruction: 'Try codex without shell' }, 'seat_tool_not_allowed'],
-      ['claude shell-off -> pi', { seat: 'worker-opus', runtime: 'pi', model: 'example-provider/custom-model', effort: 'high', instruction: 'Try pi without shell' }, 'seat_tool_not_allowed'],
-      ['claude empty fleet -> codex', { seat: 'reviewer', runtime: 'codex', model: 'custom-model', effort: 'high', instruction: 'Try codex on reviewer' }, 'seat_fleet_not_allowed'],
-      ['claude empty fleet -> pi', { seat: 'reviewer', runtime: 'pi', model: 'example-provider/custom-model', effort: 'high', instruction: 'Try pi on reviewer' }, 'seat_fleet_not_allowed'],
-      ['non-review edit-off -> pi', { seat: 'orchestrator', runtime: 'pi', model: 'example-provider/custom-model', effort: 'high', instruction: 'Try pi on orchestrator' }, 'seat_tool_not_allowed'],
+      ['claude shell-off -> agy', { seat: 'worker-opus', runtime: 'agy', model: 'gemini-4-neon-high', effort: null }, 'seat_tool_not_allowed'],
+      ['claude shell-off -> codex', { seat: 'worker-opus', runtime: 'codex', model: 'custom-model', effort: 'high' }, 'seat_tool_not_allowed'],
+      ['claude shell-off -> pi', { seat: 'worker-opus', runtime: 'pi', model: 'example-provider/custom-model', effort: 'high' }, 'seat_tool_not_allowed'],
+      ['claude empty fleet -> codex', { seat: 'reviewer', runtime: 'codex', model: 'custom-model', effort: 'high' }, 'seat_fleet_not_allowed'],
+      ['claude empty fleet -> pi', { seat: 'reviewer', runtime: 'pi', model: 'example-provider/custom-model', effort: 'high' }, 'seat_fleet_not_allowed'],
+      ['non-review edit-off -> pi', { seat: 'orchestrator', runtime: 'pi', model: 'example-provider/custom-model', effort: 'high' }, 'seat_tool_not_allowed'],
     ];
     for (const [label, body, code] of rejectedCases) {
       const response = await sendSet(rev0, body);
@@ -2062,7 +2051,7 @@ ${catalog}`, { mode: 0o755 });
 
     // Kept branches: enforced restrictions remain enforced without widening base tools or fleet.
     const claudeSameRes = await sendSet(rev0, {
-      seat: 'worker-opus', runtime: 'claude', model: 'sonnet', effort: 'high', instruction: 'Keep claude shell-off',
+      seat: 'worker-opus', runtime: 'claude', model: 'sonnet', effort: 'high',
     });
     expect(claudeSameRes.status).toBe(200);
     const rev1 = (await claudeSameRes.json()).config_revision as string;
@@ -2072,7 +2061,7 @@ ${catalog}`, { mode: 0o755 });
 
     // Pi base without shell -> codex preserves exact base tools and fleet without adding shell.
     const codexPiBaseRes = await sendSet(rev1, {
-      seat: 'worker-deep', runtime: 'codex', model: 'custom-model', effort: 'high', instruction: 'Use codex without adding shell',
+      seat: 'worker-deep', runtime: 'codex', model: 'custom-model', effort: 'high',
     });
     expect(codexPiBaseRes.status).toBe(200);
     const rev2 = (await codexPiBaseRes.json()).config_revision as string;
@@ -2082,7 +2071,7 @@ ${catalog}`, { mode: 0o755 });
 
     // Claude orchestrator (edit off, shell on, explorer fleet) -> codex keeps edit off via read-only sandbox.
     const orchCodexRes = await sendSet(rev2, {
-      seat: 'orchestrator', runtime: 'codex', model: 'custom-model', effort: 'high', instruction: 'Use codex on orchestrator',
+      seat: 'orchestrator', runtime: 'codex', model: 'custom-model', effort: 'high',
     });
     expect(orchCodexRes.status).toBe(200);
     const rev3 = (await orchCodexRes.json()).config_revision as string;
@@ -2090,14 +2079,14 @@ ${catalog}`, { mode: 0o755 });
 
     // Claude council (edit off, shell on, explorer fleet) -> pi keeps --exclude-tools edit,write.
     const councilPiRes = await sendSet(rev3, {
-      seat: 'council', runtime: 'pi', model: 'example-provider/custom-model', effort: 'low', instruction: 'Use pi on council',
+      seat: 'council', runtime: 'pi', model: 'example-provider/custom-model', effort: 'low',
     });
     expect(councilPiRes.status).toBe(200);
     const rev4 = (await councilPiRes.json()).config_revision as string;
 
     // Agy override on a seat covering agy requirements narrows fleet to [] and adds no missing tool (gh stays off).
     const agyRes = await sendSet(rev4, {
-      seat: 'worker', runtime: 'agy', model: 'gemini-4-neon-high', effort: null, instruction: 'Use agy on worker without gh',
+      seat: 'worker', runtime: 'agy', model: 'gemini-4-neon-high', effort: null,
     });
     expect(agyRes.status).toBe(200);
     const rev5 = (await agyRes.json()).config_revision as string;
@@ -2124,7 +2113,7 @@ ${catalog}`, { mode: 0o755 });
         agents: PANE_AGENTS,
         seats: baseSeats,
         seat_overrides: {
-          [seatId]: { runtime, model, effort: 'high', authorized_at: '2026-11-27T15:30:00.000Z', instruction: 'Tampered override' },
+          [seatId]: { runtime, model, effort: 'high', authorized_at: '2026-11-27T15:30:00.000Z' },
         },
       }));
       expect(() => readSeatsConfiguration(env)).toThrow();

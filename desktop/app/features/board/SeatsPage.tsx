@@ -8,7 +8,6 @@ import {
   type QuotaWindowState,
 } from "@rh/core/board/seats-dispatch/quota";
 import {
-  SEAT_OVERRIDE_INSTRUCTION_MAX_LENGTH,
   type SeatRouteOverrideV1,
 } from "@rh/core/board/seats-dispatch/seat-overrides";
 import { agySeatLimits, buildSeatLaunch, type SeatLimitLevel } from "@rh/core/board/seats-dispatch/seat-launch";
@@ -327,7 +326,6 @@ function SeatOverrideDialog(props: {
   const runtime = signal<SeatRuntime>(initial.runtime);
   const model = signal<string>(initial.model ?? "");
   const effort = signal<string | null>(initial.effort);
-  const instruction = signal<string>(props.current?.instruction ?? "");
   const submitting = signal(false);
   const failure = signal<OperatorWriteFailure | null>(null);
 
@@ -356,7 +354,7 @@ function SeatOverrideDialog(props: {
   ]);
 
   const handleConfirm = async () => {
-    if (submitting() || instruction().trim().length === 0) return;
+    if (submitting()) return;
     submitting.set(true);
     failure.set(null);
     const outcome = await props.overrides.authorize({
@@ -365,7 +363,6 @@ function SeatOverrideDialog(props: {
       runtime: runtime(),
       model: trimmedModel(),
       effort: effort(),
-      instruction: instruction().trim(),
       owner_approved: true,
     });
     submitting.set(false);
@@ -450,21 +447,6 @@ function SeatOverrideDialog(props: {
           />
         </View>
 
-        <View class="gap-1">
-          <Text class="text-xs text-muted-foreground">
-            {t("seats.override.instruction")}
-          </Text>
-          <Input
-            value={instruction()}
-            disabled={submitting()}
-            placeholder={t("seats.override.instructionPlaceholder")}
-            onChange={(e) => {
-              failure.set(null);
-              instruction.set(e.value.slice(0, SEAT_OVERRIDE_INSTRUCTION_MAX_LENGTH));
-            }}
-          />
-        </View>
-
         <If when={failure()}>
           {(f) => (
             <Alert variant="destructive">
@@ -495,7 +477,6 @@ function SeatOverrideDialog(props: {
         <Button
           size="sm"
           loading={submitting()}
-          disabled={instruction().trim().length === 0}
           onPress={() => {
             void handleConfirm();
           }}

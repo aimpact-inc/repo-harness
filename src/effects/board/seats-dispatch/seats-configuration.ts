@@ -13,7 +13,6 @@ import {
   decodeSeatOverrideResult,
   decodeSeatOverrides,
   effectiveSeatsInvalidMessage,
-  normalizeOverrideInstruction,
   overrideModelShapeValid,
   seatOverridesInvalidMessage,
   type SeatOverrideRevokeRequestV1,
@@ -60,7 +59,6 @@ export type SeatsConfigurationErrorCode =
   | 'revision_conflict'
   | AgySeatSettingsError['code']
   | 'owner_approval_required'
-  | 'seat_override_instruction_invalid'
   | 'seat_not_configured'
   | 'seat_id_invalid'
   | 'seat_already_exists'
@@ -747,7 +745,7 @@ export async function applySeatsSettings(
   }
 }
 
-function validateOverrideRouteInput(request: SeatOverrideSetRequestV1): string {
+function validateOverrideRouteInput(request: SeatOverrideSetRequestV1): void {
   if (!isSeatId(request.seat)) {
     throw new SeatsConfigurationError('config_invalid', 'The seat_overrides seat is not valid.');
   }
@@ -759,10 +757,6 @@ function validateOverrideRouteInput(request: SeatOverrideSetRequestV1): string {
   }
   if (request.owner_approved !== true) {
     throw new SeatsConfigurationError('owner_approval_required', 'Explicit owner approval is required to authorize a seat route override.');
-  }
-  const instruction = normalizeOverrideInstruction(request.instruction);
-  if (instruction === null) {
-    throw new SeatsConfigurationError('seat_override_instruction_invalid', 'Provide a single-line owner instruction between 1 and 280 characters.');
   }
   const modelValid = request.runtime === 'agy'
     ? seatModelShapeValid('agy', request.model)
@@ -780,7 +774,6 @@ function validateOverrideRouteInput(request: SeatOverrideSetRequestV1): string {
       `The effort at seat_overrides.${request.seat}.effort is not valid for agy. Allowed values: ${EFFORT_LEVELS.join(', ')}.`,
     );
   }
-  return instruction;
 }
 
 /**
@@ -792,7 +785,7 @@ export async function applySeatOverride(
   env: NodeJS.ProcessEnv = process.env,
   now: Date = new Date(),
 ): Promise<SeatOverrideResultV1> {
-  const instruction = validateOverrideRouteInput(request);
+  validateOverrideRouteInput(request);
   try {
     const needsAgyCatalog = request.runtime === 'agy' && request.effort !== null
       && readSeatsConfigurationForEditing(env).enabled_runtimes.includes(seatHostId('agy'));
@@ -818,7 +811,6 @@ export async function applySeatOverride(
         model: request.model,
         effort: request.effort,
         authorized_at: now.toISOString(),
-        instruction,
       };
       const nextOverrides = decodeSeatOverridesForEditing({ ...currentOverrides, [request.seat]: override });
       decodeEffectiveSeatsWithBase({ ...config, seat_overrides: nextOverrides }, base);

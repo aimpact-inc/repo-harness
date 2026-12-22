@@ -5,7 +5,6 @@ import { decodeSeatPool } from "@rh/core/board/seats-dispatch/seat-pool";
 import {
   decodeSeatOverrideResult,
   decodeSeatOverridesResponse,
-  normalizeOverrideInstruction,
   seatOverrideIds,
   type SeatOverrideResultV1,
   type SeatOverrideRevokeRequestV1,
@@ -243,10 +242,8 @@ export function createSeatOverridesController(
     return outcome;
   };
 
-  const authorize = (request: SeatOverrideSetRequestV1) => {
-    const instruction =
-      normalizeOverrideInstruction(request.instruction) ?? request.instruction.trim();
-    return runWrite(
+  const authorize = (request: SeatOverrideSetRequestV1) =>
+    runWrite(
       `set:${JSON.stringify(request)}`,
       (request_id) => postSeatOverride({ request_id, ...request }),
       (previous, value) => ({
@@ -256,11 +253,9 @@ export function createSeatOverridesController(
           model: request.model,
           effort: request.effort,
           authorized_at: value.authorized_at ?? new Date().toISOString(),
-          instruction,
         },
       }),
     );
-  };
 
   const revoke = (request: SeatOverrideRevokeRequestV1) =>
     runWrite(

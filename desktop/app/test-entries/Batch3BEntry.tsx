@@ -244,7 +244,6 @@ const SAMPLE_OVERRIDES: SeatOverridesResponseV1 = {
       model: "opus",
       effort: "high",
       authorized_at: "2026-12-04T09:00:00.000Z",
-      instruction: "Use Opus for dispatch this week",
     },
   },
 };

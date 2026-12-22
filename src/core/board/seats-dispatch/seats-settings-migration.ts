@@ -56,6 +56,20 @@ export function stripRetiredAdvisorSeat(record: Record<string, unknown>): Record
   return kept;
 }
 
+/** A route change needs no note. `rh update` drops a stored one from each `seat_overrides` entry; a read refuses it. */
+export function hasRetiredOverrideNote(override: unknown): override is Record<string, unknown> {
+  return isRecord(override) && Object.hasOwn(override, 'instruction');
+}
+
+export function stripRetiredOverrideNotes(overrides: Record<string, unknown>): Record<string, unknown> {
+  if (!Object.values(overrides).some(hasRetiredOverrideNote)) return overrides;
+  return Object.fromEntries(Object.entries(overrides).map(([id, override]) => {
+    if (!hasRetiredOverrideNote(override)) return [id, override];
+    const { instruction: _instruction, ...kept } = override;
+    return [id, kept];
+  }));
+}
+
 export const requireCurrentAgyRoute: ReplaceLegacyAgyRoute = (model, field) => {
   if (isRetiredGeminiPiProvider(model)) throw new SeatsConfigMigrationRequiredError(field, retiredGeminiPiReason(model));
   return model;

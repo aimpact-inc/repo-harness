@@ -4435,7 +4435,7 @@ test("rh seats use selects a catalog or Settings-authorized gatekeeper route and
     const env = { ...process.env, HOME: home, REPO_HARNESS_GH_BIN: gh, REPO_HARNESS_SEAT: 'orchestrator' };
     const use = (entry: string) => spawnSync(process.execPath, [CLI, 'seats', 'use', 'gatekeeper', entry, '--issue', '3925'], { env, encoding: 'utf8' });
     const config = JSON.parse(readFileSync(configPath, 'utf8'));
-    const owner = { runtime: 'pi', model: 'example-provider/private-model', effort: 'high', authorized_at: '2026-11-27T15:30:00.000Z', instruction: 'Authorize this route' };
+    const owner = { runtime: 'pi', model: 'example-provider/private-model', effort: 'high', authorized_at: '2026-11-27T15:30:00.000Z' };
     const agents = { enabled: ['claude', 'codex', 'pi'], uses: { review: [] } };
     const before = JSON.stringify({ ...config, agents, seat_overrides: { gatekeeper: owner } });
     writeFileSync(configPath, before);
@@ -4474,7 +4474,7 @@ describe("rh seats overrides (#3641)", () => {
       const path = join(home, ".repo-harness", "config.json");
       const override = {
         runtime: "pi", model: "magpie/agy-cli/gemini-4-carbon", effort: "medium",
-        authorized_at: "2026-11-27T15:30:00.000Z", instruction: "Use Carbon for the orchestrator",
+        authorized_at: "2026-11-27T15:30:00.000Z",
       };
       const seats = { ...PI_ULTRA_SEATS, orchestrator,
         worker: { ...PI_ULTRA_SEATS.worker, runtime: "pi" as const, model: "antigravity-acp/gemini-4-neon" },
@@ -4536,7 +4536,6 @@ describe("rh seats overrides (#3641)", () => {
             model: "example-provider/custom-model",
             effort: "high",
             authorized_at: authorizedAt,
-            instruction: "Owner authorized custom provider",
           },
         },
       }));
@@ -4613,7 +4612,6 @@ describe("rh seats overrides (#3641)", () => {
             model: "gpt-6.2-sol",
             effort: "low",
             authorized_at: authorizedAt,
-            instruction: "Owner authorized codex for council",
           },
         },
       }));
@@ -4665,9 +4663,8 @@ describe("rh seats overrides (#3641)", () => {
 
 describe("advisor seat migration, cross-host edit scope, pointer handoff, and brief (#3797, #4357)", () => {
 
-  test("rh update drops a stored advisor seat and its override once, and a read before that names rh update", () => {
-    const override = { runtime: "pi", model: "google-ai-ultra/gemini-4-carbon", effort: "medium", authorized_at: "2026-11-27T15:30:00.000Z", instruction: "Use Carbon" };
-    const other = { ...override, instruction: "Keep this route" };
+  test("rh update drops a stored advisor seat, its override and a retired override note once, and a read before that names rh update", () => {
+    const override = { runtime: "pi", model: "google-ai-ultra/gemini-4-carbon", effort: "medium", authorized_at: "2026-11-27T15:30:00.000Z" };
     withHome(undefined, home => {
       const path = join(home, ".repo-harness", "config.json");
       mkdirSync(dirname(path), { recursive: true });
@@ -4677,11 +4674,12 @@ describe("advisor seat migration, cross-host edit scope, pointer handoff, and br
         { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: ["gh", "mcp", "net", "read", "shell"], fleet: ["deep-reasoner", "explorer"] },
         { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["gh", "mcp", "net", "read", "shell"], fleet: ["deep-reasoner", "explorer"] },
       ]) {
-        const kept = { seats: DEFAULT_SEATS_CONFIG, seat_overrides: { gatekeeper: other }, other: true };
+        const kept = { seats: DEFAULT_SEATS_CONFIG, seat_overrides: { gatekeeper: override }, other: true };
         for (const stored of [
           { ...kept, seats: { ...DEFAULT_SEATS_CONFIG, advisor } },
           { ...kept, seat_overrides: { ...kept.seat_overrides, advisor: override } },
           { ...kept, seats: { ...DEFAULT_SEATS_CONFIG, advisor }, seat_overrides: { ...kept.seat_overrides, advisor: override } },
+          { ...kept, seat_overrides: { gatekeeper: { ...override, instruction: "Keep this route" } } },
         ]) {
           writeFileSync(path, JSON.stringify(stored));
           const refused = argv(home, "orchestrator", "--json");
@@ -4978,7 +4976,6 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
       model: "gpt-6.3-astra",
       effort: "medium",
       authorized_at: "2026-12-08T12:00:00.000Z",
-      instruction: "Authorize Astra for worker-deep",
     };
     const overrideOnlyDeep = decodeEffectiveSeats({ seat_overrides: { "worker-deep": astraDeepOverride } });
     expect(overrideOnlyDeep.seats["worker-deep"]).toMatchObject({
@@ -5000,14 +4997,12 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
       model: "opus",
       effort: "high",
       authorized_at: "2026-12-08T12:00:00.000Z",
-      instruction: "Authorize Claude Opus for worker-neon-deep",
     };
     const solLightOverride = {
       runtime: "codex" as const,
       model: "gpt-6.2-sol",
       effort: "high",
       authorized_at: "2026-12-08T12:00:00.000Z",
-      instruction: "Authorize Codex Sol for worker-light",
     };
     const claudeCodexProbes = [claudeOk, codexOk, emptySeatPoolProbe("agy", "not_installed"), emptySeatPoolProbe("pi", "not_installed")] as const;
     const activeOverrides = { "worker-neon-deep": opusNeonDeepOverride, "worker-light": solLightOverride };
@@ -5035,7 +5030,6 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
       model: "gpt-6.2-sol",
       effort: "high",
       authorized_at: "2026-12-08T12:00:00.000Z",
-      instruction: "Authorize Codex Sol for worker-neon-deep",
     };
     const nonTierSDeepDefaults = resolveDefaultSeats(claudeCodexProbes, {
       enabledRuntimes: ["claude", "codex"],
@@ -5298,7 +5292,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
         writeFileSync(join(home, ".repo-harness", "config.json"), JSON.stringify({
           agents: { enabled: ["claude", "pi"], uses: { review: [] } },
           seat_overrides: {
-            "worker-neon": { runtime: "claude", model: "sonnet", effort: "high", authorized_at: "2026-12-06T00:00:00.000Z", instruction: "Use Claude worker-neon" },
+            "worker-neon": { runtime: "claude", model: "sonnet", effort: "high", authorized_at: "2026-12-06T00:00:00.000Z" },
           },
         }));
         const overriddenNeon = runIsolated(["argv", "worker-neon", "--json"]);

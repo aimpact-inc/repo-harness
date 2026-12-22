@@ -2138,7 +2138,6 @@ function checkpoint(step: string) {
             model: 'magpie/auto/claude-opus-5-5',
             effort: 'high',
             authorized_at: '2026-12-07T00:00:00.000Z',
-            instruction: 'Retained local override',
           },
         },
       }, null, 2)}\n`;

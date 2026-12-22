@@ -53,7 +53,7 @@ test('honors active overrides and excludes unresolved default seats', () => {
   const snapshot = { ...configuration, unavailable_defaults };
   expect(planCosignSeat({ ...input, configuration: snapshot })).toEqual(refused);
   const gatekeeper = {
-    runtime: 'pi', model: PI_ASTRA_MODEL, effort: 'medium', authorized_at: '2026-12-19T00:00:00Z', instruction: 'Use Pi.',
+    runtime: 'pi', model: PI_ASTRA_MODEL, effort: 'medium', authorized_at: '2026-12-19T00:00:00Z',
   };
   const resolved = decodeEffectiveSeatsWithBase({ seat_overrides: { gatekeeper } }, seats);
   expect(planCosignSeat({ ...input, configuration: { ...snapshot, ...resolved } })).toMatchObject({

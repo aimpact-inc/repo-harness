@@ -392,7 +392,7 @@ test('update keeps one exact configuration backup for update migrations, skips u
         const seats = kind === 'both' || kind === 'backup-failure'
           ? { ...PI_ACP_SEATS, routing, 'gatekeeper-fallback': undefined } : { ...PI_ACP_SEATS, routing };
         const neon = kind === 'both' ? { ...seats['worker-neon'], model: 'magpie/agy-cli/gemini-4-neon' } : seats['worker-neon'];
-        const override = { runtime: 'pi', effort: 'medium', authorized_at: '2026-11-17T00:00:00.000Z', instruction: 'Use Carbon' };
+        const override = { runtime: 'pi', effort: 'medium', authorized_at: '2026-11-17T00:00:00.000Z' };
         const currentAgents = { enabled: ['claude', 'codex'], uses: { review: ['codex'] } };
         const original = Buffer.from(`${JSON.stringify({ seats: { ...seats, 'worker-neon': neon },
           ...(kind === 'threshold-only' || kind === 'malformed-docs' ? { agents: {
