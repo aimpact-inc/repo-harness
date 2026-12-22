@@ -305,7 +305,7 @@ export function panePrefix(cwd: string, env: NodeJS.ProcessEnv): string {
 /** The label and pane name options that `seats argv` and `seats launch` share. */
 export function withSeatLabelOptions(command: Command): Command {
   return command
-    .argument('<seat>', `${LAUNCH_ROLE_SEAT_IDS.join('|')}|worker-<name>`)
+    .argument('<seat>', `${LAUNCH_ROLE_SEAT_IDS.join('|')}|worker-<model>-<effort>`)
     .option('--repository-id <id>', 'GitHub numeric repository id; the argv then labels its own terminal before the agent starts')
     .option('--issue <n>', 'Issue number for the seat labels')
     .option('--pr <n>', 'PR number for the seat labels')

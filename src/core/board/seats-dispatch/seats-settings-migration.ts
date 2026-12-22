@@ -67,7 +67,7 @@ export const requireCurrentPiRoutes: ReplacePiRoute = (model, field) => {
 
 export const RETIRED_SEAT_FLEET_ROLES = Object.freeze(['deep-worker', 'fast-worker', 'gatekeeper', 'root-cause-prover'] as const);
 
-const isWorkerKey = (id: string): boolean => id === 'worker' || id.startsWith('worker-');
+export const isWorkerKey = (id: string): boolean => id === 'worker' || id.startsWith('worker-');
 const isReviewKey = (id: string): boolean => id === 'reviewer' || id.startsWith('gatekeeper');
 
 /** A sub-agent that a stored seat can still name and that its seat can no longer call. */

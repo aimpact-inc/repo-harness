@@ -560,6 +560,8 @@ export interface ApplySeatsSettingsOptions {
   readonly platform?: string;
   /** A CLI set edits one seat at a time and can leave other blocked routes for repair. */
   readonly edit_seat?: SeatId;
+  /** Check only these seats of a complete section. The caller did not change the other ones, and a host with one provider cannot run each default role seat. */
+  readonly check_seats?: readonly SeatId[];
   /** Enforce seat model catalog membership on these seats (used by the CLI writes). */
   readonly require_catalog_models?: readonly SeatId[];
   /** Optional test override for live terminal lookup by seat id. */
@@ -657,7 +659,7 @@ export async function applySeatsSettings(
       if (pool !== undefined && selection !== undefined) {
         checkSeat(selection.seat, pool.next, enabled);
       } else {
-        for (const id of options.edit_seat === undefined ? seatIds : [options.edit_seat]) {
+        for (const id of options.edit_seat === undefined ? options.check_seats ?? seatIds : [options.edit_seat]) {
           const seat = getSeatConfig(requested, id);
           if (seat !== null) checkSeat(id, seat, enabled, requireCatalog.has(id));
         }

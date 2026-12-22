@@ -4788,6 +4788,18 @@ describe("rh seats tiers (#4469)", () => {
     ]);
   }));
 
+  test("a host with one provider and no stored seats writes its lists, and a worker on a disabled runtime is refused", withTiers((f, { configPath, file, write }) => {
+    writeFileSync(configPath, JSON.stringify({ agents: { enabled: ["claude"], uses: { review: [] } } }));
+    const opus = [tiersEntry("opus", 1, "claude", "high")];
+    write({ deep: opus, normal: [tiersEntry("gpt-6.3-astra", 1, "codex", "medium")], fast: [], frontend: [] });
+    const refused = f.run(["tiers", "--file", file]);
+    expect(childJson(refused, "stderr")).toMatchObject({ error: "seat_runtime_not_enabled", message: expect.stringContaining("worker-astra-medium") });
+    write({ deep: opus, normal: [], fast: [], frontend: [] });
+    const result = f.run(["tiers", "--file", file, "--json"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(Object.keys(JSON.parse(readFileSync(configPath, "utf8")).seats.workers)).toEqual(["worker-opus-high"]);
+  }));
+
   test("--dry-run prints the lists before and after and writes nothing", withTiers((f, { configPath, file, write }) => {
     const before = readFileSync(configPath, "utf8");
     write({ deep: [], normal: [], fast: [tiersEntry("gemini-helium-xhigh", 1, "agy", "xhigh")], frontend: [] });

@@ -245,6 +245,15 @@ test('update turns an active owner override of a retired worker into the route o
     expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toBe(true);
     expect(JSON.parse(readFileSync(path, 'utf8')).seats.workers['worker-pi-neon-high']).toMatchObject({ model: 'google-ai-ultra/gemini-4-neon' });
   });
+  // Only an owner route could use a Claude model through Pi, so the update stops and names the seat.
+  const ownerOnly = { ...override, runtime: 'pi', model: 'magpie/auto/claude-opus-5-5' };
+  withSeatsHome({ seats: retiredSeats(), seat_overrides: { 'worker-opus': ownerOnly } }, (path, env) => {
+    const before = readFileSync(path, 'utf8');
+    expect(() => migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toThrow(expect.objectContaining({
+      code: 'seats_config_migration_blocked', message: expect.stringContaining('worker seat worker-opus uses a model that a worker seat cannot have'),
+    }));
+    expect(readFileSync(path, 'utf8')).toBe(before);
+  });
 });
 
 test('update removes stored routing mode and hyper values once and fills a null gatekeeper-fallback and the credit mode keys', () => {

@@ -272,7 +272,7 @@ export async function applySeatTiers(options: SeatTiersOptions, env: NodeJS.Proc
   const [previousIds, nextIds] = [workerSeatIds(base_seats), workerSeatIds(next)];
   const added = nextIds.filter(id => !previousIds.includes(id));
   const dryRun = options.dryRun === true;
-  const result = await applySeatsSettings({ expected_revision: options.expectedRevision ?? revision, seats: next }, env, { dry_run: dryRun });
+  const result = await applySeatsSettings({ expected_revision: options.expectedRevision ?? revision, seats: next }, env, { dry_run: dryRun, check_seats: nextIds });
   return { dry_run: dryRun, before, after: seatTiers(next), added, removed: previousIds.filter(id => !nextIds.includes(id)), changed_keys: result.changed_keys, config_revision: result.config_revision };
 }
 
@@ -447,7 +447,8 @@ export function buildSeatsCommand(): Command {
         const env = process.env;
         const output = await applySeatTiers(options, env);
         if (options.file !== undefined && !output.dry_run) {
-          try { storeTierModels(usableWorkerModels(readSeatPoolCache(env)?.report ?? refreshSeatPool(env).report), env); }
+          const cache = readSeatPoolCache(env);
+          try { storeTierModels(usableWorkerModels(cache?.status === 'ready' ? cache.report : refreshSeatPool(env).report), env); }
           catch { process.stderr.write('seat_tier_models_write_failed: rh setup check cannot tell when the usable models change.\n'); }
         }
         const { before, after, added, removed, changed_keys, config_revision } = output;

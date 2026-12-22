@@ -1,6 +1,6 @@
 import { decodeEffectiveSeats } from '../../../core/board/seats-dispatch/seat-overrides';
-import { DEFAULT_SEATS_CONFIG, decodeSeatsConfig } from '../../../core/board/seats-settings';
-import { SEATS_CONFIG_UPDATE_ACTION, SeatsConfigMigrationBlockedError, migratePiRoute, migrateStoredOverrides, migrateStoredSeats, type WorkerSeatRename } from '../../../core/board/seats-dispatch/seats-settings-migration';
+import { DEFAULT_SEATS_CONFIG, decodeSeatsConfig, seatModelShapeValid, type SeatsConfigV1 } from '../../../core/board/seats-settings';
+import { SEATS_CONFIG_UPDATE_ACTION, SeatsConfigMigrationBlockedError, isWorkerKey, migratePiRoute, migrateStoredOverrides, migrateStoredSeats, type WorkerSeatRename } from '../../../core/board/seats-dispatch/seats-settings-migration';
 import { isRecord } from '../../../core/evidence/is-record';
 import { renderJsonObjectUpdate } from '../../../core/evidence/json-object-update';
 import { mutateGlobalConfiguration } from '../../configuration/global-configuration';
@@ -12,6 +12,16 @@ function assertNoLiveRenamedWorker(renames: readonly WorkerSeatRename[], live: (
   const terminals = renames.flatMap(({ from }) => live(from).map(address => `${from} (${address})`));
   if (terminals.length > 0) {
     throw new SeatsConfigMigrationBlockedError(`The worker seats get new ids, and these worker terminals still use an old id: ${terminals.join(', ')}. Let them finish or close them, then run ${SEATS_CONFIG_UPDATE_ACTION} again.`);
+  }
+}
+
+/** A worker seat has no owner route any more, so a model that only an owner route may use has no place in the new section. */
+function assertWorkerRoutesMove(overrides: Record<string, unknown>, workers: SeatsConfigV1['workers'], renames: readonly WorkerSeatRename[]): void {
+  for (const [id, override] of Object.entries(overrides)) {
+    if (!isWorkerKey(id) || !isRecord(override) || override.active === false) continue;
+    const seat = workers[renames.find(({ from }) => from === id)?.to ?? id];
+    if (seat === undefined || seat.model === null || seatModelShapeValid(seat.runtime, seat.model)) continue;
+    throw new SeatsConfigMigrationBlockedError(`The owner route of the stored worker seat ${id} uses a model that a worker seat cannot have. Select another route with rh seats use ${id} <pool-entry>, then run ${SEATS_CONFIG_UPDATE_ACTION} again.`);
   }
 }
 
@@ -29,7 +39,9 @@ export function migrateSeatsConfiguration(env: NodeJS.ProcessEnv, runtimeLock?: 
       decodeSeatsConfig(section, true);
       return { value: false };
     }
-    checkSeatRoutingModels(decodeEffectiveSeats(next, true).seats.routing);
+    const { seats } = decodeEffectiveSeats(next, true);
+    checkSeatRoutingModels(seats.routing);
+    assertWorkerRoutesMove(stored, seats.workers, renames);
     assertNoLiveRenamedWorker(renames, live);
     return { config: next, value: true };
   }, { runtimeLock, beforeWrite, render: renderJsonObjectUpdate }).value;
