@@ -1,6 +1,6 @@
 # Live mailbox round trip on a Claude seat and an agy seat
 
-These steps give the measured values that [#4459](https://github.com/aimpact-inc/repo-harness/issues/4459) needs for the [A0 matrix](seat-mailbox-a0.md). No live run has used them yet. A [rehearsal with scripted seats](#rehearsal) passed on 2026-12-22.
+These steps give the measured values that [#4459](https://github.com/aimpact-inc/repo-harness/issues/4459) needs for the [A0 matrix](seat-mailbox-a0.md). A [rehearsal with scripted seats](#rehearsal) passed on 2026-12-22. One live run for each host followed on the same day: see the [results](seat-mailbox-a0.md#live-round-trip-on-claude-and-agy).
 
 One run per host. Run Claude first, then agy. Each host uses at most four model turns: one for the launch and one for each case.
 
@@ -12,7 +12,7 @@ Do not start if a check fails.
 |---|---|---|
 | Release | `rh --version` | `0.44.0` or later. The hook of 0.43.0 has no `bind_session`. |
 | Hook | `grep -c bind_session "$(dirname "$(readlink -f "$(command -v repo-harness-hook)")")/hook-entry.js"` | `1` or more |
-| Host versions | `claude --version`, `agy --version` | Record them. The matrix has 2.1.353 and 1.6.1. |
+| Host versions | `claude --version`, `agy --version` | Record them. The live run of 2026-12-22 used 2.1.355 and 1.6.2. |
 | agy server | `agy server status` | `Status: inactive`. In shared mode the tools run outside the seat sandbox. Check it again after the agy launch and during R1. |
 | Worker seats | `rh seats tiers --json` | One Claude worker and one agy worker. Use the one with the lowest effort. |
 | Orchestrator | The query below | `0`. The sender takes the orchestrator address of this repository, and a live orchestrator would lose its key and its queued mail. |
@@ -74,7 +74,7 @@ rh mail send --repository-id 1186405141 --thread-id <thread> --role worker --pur
 | R3 replacement | Claude: `SEND r3 Report the version in package.json. Acknowledge this message. && hc keys <t> / c l e a r enter`<br>agy: the same line with `/ n e w enter` | One turn, in the new session. `r3` is `acknowledged` and has one report. |
 
 - **R2:** send the line while `hc get <t>` shows `working` for R1. This is the only case that does not wait for the end of the turn before it. The seat can handle both messages in the R1 turn. If not, one more turn starts after the R1 turn ends, with one wake for both. Record which one occurs. If R1 ends before the line goes out, record that R2 tested only the 0.8 s window in which the Supervisor collects messages.
-- **R3 on agy:** first type `/` in the pane and confirm that the menu shows `/new`. If it does not, remove the `/` and skip the case, because agy would send the text to the model.
+- **R3 on agy:** first type `/` in the pane and `new`, and confirm that the first line of the menu is `/clear (new)`. Then remove the text. If the menu does not show it, skip the case, because agy would send the text to the model.
 
 After each case, run `rh mail read` in the sender, and acknowledge each report with `rh mail ack <message-id>`. Then read the rows:
 
