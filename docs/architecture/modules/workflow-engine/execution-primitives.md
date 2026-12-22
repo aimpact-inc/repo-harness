@@ -1,6 +1,6 @@
 # workflow-engine/execution-primitives 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-execution-primitives" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:47b547dc69bf17069f59f174f339739801ccb023d375c554b4b75eebda546f0c" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-execution-primitives" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:8c328ded71347749645e21fc90d13b170686a28a4dffbb870be5ae1f521f1fe1" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.workflow-engine.execution-primitives`(kind `capability`)
 > **Matched Prefixes**:`src/effects/process-runner.ts`、`src/effects/process-supervisor.ts`、`src/effects/process-group-launcher.ts`、`src/effects/process-group-termination.ts`、`src/effects/process-group-registry.ts`、`src/effects/expensive-run-lock.ts`、`src/effects/readonly-observation.ts`、`src/effects/atomic-append.ts`、`src/effects/locking/**`、`src/effects/git/**`
@@ -82,9 +82,10 @@ flowchart LR
 入向關係:
 
 - `depends-on` ← `component.acceptance-review.primary-cli` — Supply native Antigravity session access to the review collector at the CLI boundary.
-- `calls` ← `component.acceptance-review.primary` — Read hc board ports for review collection and hold publication directory locks
+- `depends-on` ← `component.acceptance-review.primary-core` — Refuse secrets and private text in a cosign document with the shared review input redaction and public text checks.
+- `calls` ← `component.acceptance-review.primary` — Read hc board ports and hold publication directory locks. Check private cosign files and lock each subject for exclusive creation.
 - `depends-on` ← `capability.public-surface.adoption` — Run bounded processes for adoption and file transactions.
-- `depends-on` ← `capability.organization.board` — Build the seat launch from the pane prefix, the hc terminal labels, the repository registry and the Git common directory. Read the Git runner, the hc pin, the repo-harness home and the secret token rules for the board.
+- `depends-on` ← `capability.organization.board` — Build the seat launch from the pane prefix, the hc terminal labels, the repository registry and the Git common directory. Read the Git runner, the hc pin, the repo-harness home and the secret token rules for the board. Redact review and dispatch input with the shared review input rules. Reuse private session file operations for cosign.
 - `calls` ← `component.contract-assets.contract-worktree-lifecycle` — Resolve the configured Git binary for worktree lifecycle commands
 - `calls` ← `component.contract-assets.planning-helpers` — Run each helper as a bounded child process
 - `calls` ← `component.contract-assets.template-projection` — Run init steps as bounded child processes
@@ -168,7 +169,7 @@ flowchart LR
 | `component.execution-primitives.cli-layer` | Execution Primitives (cli) | `1–2` 個文件 / `50–100` 行 | 未宣告 |
 | `component.execution-primitives.command-environment` | Command Runtime Environment Registry | `1–2` 個文件 / `100–200` 行 | 未宣告 |
 | `component.execution-primitives.github-command` | GitHub CLI Transport | `1–2` 個文件 / `50–100` 行 | 未宣告 |
-| `component.execution-primitives.hc-client` | hc Client | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
+| `component.execution-primitives.hc-client` | hc Client | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.execution-primitives.host-roots` | Host Root Resolution | `2–5` 個文件 / `100–200` 行 | 未宣告 |
 | `component.execution-primitives.notify-read` | Notify Read Contract | `1–2` 個文件 / `100–200` 行 | 未宣告 |
 | `component.execution-primitives.notify-read-core` | Notify Read Contract (core) | `1–2` 個文件 / `50–100` 行 | 未宣告 |
