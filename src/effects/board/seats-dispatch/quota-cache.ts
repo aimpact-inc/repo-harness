@@ -3,12 +3,17 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFi
 import { dirname, join, resolve } from 'node:path';
 import {
   CLAUDE_QUOTA_CAPTURE_PATH,
+  decodeQuotaDayStarts,
   decodeQuotaReport,
   QUOTA_CACHE_PATH,
+  QUOTA_DAY_START_PATH,
   QUOTA_STALE_MS,
+  quotaDayStarts,
   type QuotaAccount,
   type QuotaAccountReport,
   type QuotaCacheEntryMeta,
+  type QuotaDayStarts,
+  type QuotaReading,
   type QuotaReport,
 } from '../../../core/board/seats-dispatch/quota';
 import { sha256Prefixed } from '../../../core/evidence/sha256';
@@ -79,7 +84,7 @@ function checkQuotaCacheDirectories(path: string, create: boolean): void {
   }
 }
 
-function readQuotaCacheFile(path: string): QuotaReport {
+function readQuotaFile<T>(path: string, decode: (value: unknown) => T): T {
   if (!lstatSync(path).isFile()) throw new Error('quota_cache_invalid_path');
   const fd = retryWindowsSharingRace(() =>
     openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)));
@@ -88,11 +93,44 @@ function readQuotaCacheFile(path: string): QuotaReport {
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > QUOTA_CACHE_FILE_LIMIT) {
       throw new Error('quota_cache_invalid_path');
     }
-    const report = decodeQuotaReport(JSON.parse(readFileSync(fd, 'utf8')));
-    if (!Number.isFinite(Date.parse(report.read_at))) throw new Error('quota_cache_invalid_timestamp');
-    return report;
+    return decode(JSON.parse(readFileSync(fd, 'utf8')));
   } finally {
     closeSync(fd);
+  }
+}
+
+function readQuotaCacheFile(path: string): QuotaReport {
+  const report = readQuotaFile(path, decodeQuotaReport);
+  if (!Number.isFinite(Date.parse(report.read_at))) throw new Error('quota_cache_invalid_timestamp');
+  return report;
+}
+
+function readQuotaDayStarts(path: string): QuotaDayStarts {
+  try {
+    checkQuotaCacheDirectories(path, false);
+    return readQuotaFile(path, decodeQuotaDayStarts);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    throw error;
+  }
+}
+
+/** Keep the first reading of the present day for each account, under the cache lock so that parallel reads keep the same one. */
+export function recordQuotaDayStarts(readings: readonly QuotaReading[], env: NodeJS.ProcessEnv, nowMs: number): QuotaDayStarts {
+  const path = join(requireHome(env), ...QUOTA_DAY_START_PATH);
+  let stored: QuotaDayStarts = {};
+  try {
+    stored = readQuotaDayStarts(path);
+    if (quotaDayStarts(readings, stored, nowMs) === stored) return stored;
+    checkQuotaCacheDirectories(path, true);
+    return withExclusiveDirectoryLock(realpathSync(dirname(path)), 'report.lock', () => {
+      const merged = quotaDayStarts(readings, readQuotaDayStarts(path), nowMs);
+      publishFileByRename(path, Buffer.from(`${JSON.stringify(merged)}\n`), `${path}.tmp-${randomUUID()}`);
+      return merged;
+    }, { reclaimStaleOwner: true });
+  } catch {
+    // Preserve unowned files and keep quota reads available; this read then starts the day.
+    return quotaDayStarts(readings, stored, nowMs);
   }
 }
 

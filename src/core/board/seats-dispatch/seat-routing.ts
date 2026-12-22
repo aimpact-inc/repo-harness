@@ -1,4 +1,4 @@
-import { accountCoveredByCredits, fiveHourQuotaState, weeklyQuotaPace, weeklyQuotaState, weeklyRemainingPercent, type QuotaAccount, type QuotaAccountReport, type QuotaState, type QuotaWindowState } from './quota';
+import { weeklyQuotaPace, weeklyRemainingAtMost, weeklyRemainingPercent, type QuotaAccount, type QuotaAccountReport, type QuotaDayShare, type QuotaState } from './quota';
 import { modelFamily } from '../../review/model-family';
 import { catalogSeatAccount } from '../model-catalog';
 import { SHIPPED_MODEL_IDS } from '../recommended-models';
@@ -25,9 +25,7 @@ interface AccountQuota {
   readonly state: QuotaState;
   readonly remaining: number | null;
   readonly pace?: number | null;
-  readonly weekly_state?: QuotaState;
-  readonly five_hour_state?: QuotaWindowState;
-  readonly credits_covered?: boolean;
+  readonly day?: QuotaDayShare;
 }
 export type RunningWorkersByAccount = Readonly<Partial<Record<QuotaAccount, number>>>;
 export interface SeatAccountQuotas {
@@ -54,23 +52,21 @@ function codexCreditMode(account: QuotaAccountReport | undefined, routing: SeatR
   return Number.isFinite(balance) && balance >= routing.codex_credit_floor ? routing.codex_credit_mode : 'off';
 }
 
-/** Modes depend on weekly remaining quota, never on pace or elapsed week time. Claude saving wins over hyper below its own threshold. */
+/** Modes depend on weekly remaining quota, never on pace or elapsed week time. Claude saving wins over hyper below its own threshold, also on a stale reading. */
 export function seatAccountQuotas(accounts: readonly QuotaAccountReport[], routing: SeatRoutingV1): SeatAccountQuotas {
   const quota = (id: QuotaAccount): AccountQuota => {
     const account = accounts.find(account => account.account === id);
-    const covered = accountCoveredByCredits(account);
     return {
       state: account?.state ?? 'unknown',
       remaining: weeklyRemainingPercent(account),
       pace: weeklyQuotaPace(account),
-      weekly_state: weeklyQuotaState(account),
-      five_hour_state: fiveHourQuotaState(account),
-      ...(covered ? { credits_covered: true } : {}),
+      ...(account?.day === undefined ? {} : { day: account.day }),
     };
   };
   const claude = quota('claude'), chatgpt = quota('chatgpt');
+  const claudeAtMost = weeklyRemainingAtMost(accounts.find(account => account.account === 'claude'));
   return {
-    claude: { ...claude, mode: claude.remaining === null ? 'unknown' : claude.remaining < routing.claude_saving_below_remaining ? 'saving'
+    claude: { ...claude, mode: claudeAtMost !== null && claudeAtMost < routing.claude_saving_below_remaining ? 'saving' : claude.remaining === null ? 'unknown'
       : claude.remaining >= routing.claude_hyper_at_or_above_remaining ? 'hyper' : 'normal' },
     chatgpt: { ...chatgpt, credits: codexCreditMode(accounts.find(account => account.account === 'chatgpt'), routing),
       mode: chatgpt.remaining === null ? 'unknown' : 'normal' },
@@ -150,7 +146,7 @@ export function formatSeatModes(seats: SeatsConfigV1, quota: SeatAccountQuotas):
   const weekly = (account: AccountQuota): string => account.remaining === null ? 'weekly quota unavailable' : `${account.remaining}% left`;
   const bounds = { saving: ` < ${saving}%`, hyper: ` >= ${hyper}%`, normal: ` >= ${saving}% and < ${hyper}%`, unknown: '' }[quota.claude.mode];
   return [
-    `claude mode: ${quota.claude.mode} (${weekly(quota.claude)}${bounds})`,
+    `claude mode: ${quota.claude.mode} (${quota.claude.mode === 'saving' && quota.claude.remaining === null ? 'old weekly reading' : weekly(quota.claude)}${bounds})`,
     `codex mode: ${quota.chatgpt.mode} (${weekly(quota.chatgpt)})`,
   ].join('\n');
 }
@@ -200,30 +196,20 @@ export type SeatModelCheck = (id: SeatId, seat: SeatConfigV1) => string | null;
 export type SeatPoolFallback = (id: SeatId, seat: SeatConfigV1, accept: (candidate: SeatConfigV1) => boolean) => SeatConfigV1 | undefined;
 
 interface WorkerRankKey {
-  /** 0 = healthy metered (`surplus`/`normal`), 1 = `tight`/on credits, 2 = no quota account, 3 = `unknown`, 4 = GLM. */
-  readonly tier: 0 | 1 | 2 | 3 | 4;
-  /** Running workers on the account; weekly `surplus` gets a `-1` offset so surplus leads at equal load while still spreading across waves. */
+  /** 0 = the account has share left today, 1 = every other seat, 2 = GLM. */
+  readonly group: 0 | 1 | 2;
+  /** 1 is first. It is the position in the route list. */
+  readonly priority: number;
+  /** Running workers on the account. */
   readonly load: number;
   /** Weekly pace (`used - elapsed`), lower is better; `0` when unmeasured. */
   readonly pace: number;
-  readonly index: number;
 }
 
-/** True when a worker seat's 5-hour window is tight or exhausted without Codex credits covering usage (#3972). */
-function workerFiveHourBlock(id: SeatId, seat: SeatConfigV1, quota: SeatAccountQuotas): 'tight' | 'exhausted' | null {
+/** The part of today's share that the account has left, or 0. A seat without a quota account or on credits has no share. */
+function shareLeft(id: SeatId, seat: SeatConfigV1, quota: SeatAccountQuotas): number {
   const account = seatAccount(seat);
-  if (account === null || seatOnCredits(id, seat, quota) || quota[account].credits_covered === true) return null;
-  const state = quota[account].five_hour_state;
-  return state === 'tight' || state === 'exhausted' ? state : null;
-}
-
-/** Effective state for worker ranking: a healthy 5-hour window (`normal`) does not hide weekly `surplus`. */
-function workerRankState(id: SeatId, seat: SeatConfigV1, quota: SeatAccountQuotas): QuotaState | null {
-  const state = seatState(id, seat, quota);
-  if (state !== 'normal') return state;
-  const account = seatAccount(seat);
-  if (account !== null && quota[account].credits_covered !== true && quota[account].weekly_state === 'surplus') return 'surplus';
-  return state;
+  return account === null || seatOnCredits(id, seat, quota) ? 0 : quota[account].day?.left_percent ?? 0;
 }
 
 function workerExcludedReason(id: SeatId, seat: SeatConfigV1, quota: SeatAccountQuotas, modelBlock: string | null): string | null {
@@ -232,13 +218,11 @@ function workerExcludedReason(id: SeatId, seat: SeatConfigV1, quota: SeatAccount
   if (account === null) return null;
   const reserved = account === 'claude' && claudeReserved(quota);
   if (seatState(id, seat, quota) === 'exhausted') return accountText(id, seat, quota);
-  const fiveHour = workerFiveHourBlock(id, seat, quota);
-  if (fiveHour !== null) return `${account} 5h ${fiveHour}${reserved ? ', reserved for the orchestrator' : ''}`;
   if (reserved) return accountText(id, seat, quota);
   return null;
 }
 
-/** True when a worker seat passes quota eligibility (not exhausted, not reserved Claude, not 5-hour tight or exhausted). */
+/** True when a worker seat passes the quota gates: the account is not exhausted, and Claude is not reserved. */
 export function workerQuotaEligible(id: SeatId, seat: SeatConfigV1, quota: SeatAccountQuotas): boolean {
   return workerExcludedReason(id, seat, quota, null) === null;
 }
@@ -248,35 +232,21 @@ function workerRankKey(
   seat: SeatConfigV1,
   quota: SeatAccountQuotas,
   runningWorkers: RunningWorkersByAccount,
-  index: number,
+  priority: number,
 ): WorkerRankKey {
-  // Owner rule: GLM runs only when no other seat of the route is eligible, also when their quota is unknown.
-  if (seat.model !== null && modelFamily(seat.model) === 'zhipu') return { tier: 4, load: 0, pace: 0, index };
   const account = seatAccount(seat);
-  const state = workerRankState(id, seat, quota);
-  const running = account === null ? 0 : Math.max(0, runningWorkers[account] ?? 0);
-  if (state === 'surplus' || state === 'normal') {
-    const pace = account === null ? 0 : (quota[account].pace ?? 0);
-    return { tier: 0, load: running - (state === 'surplus' ? 1 : 0), pace, index };
-  }
-  if (state === 'tight') {
-    const pace = account === null ? 0 : (quota[account].pace ?? 0);
-    return { tier: 1, load: running, pace, index };
-  }
-  if (state === null) return { tier: 2, load: 0, pace: 0, index };
-  return { tier: 3, load: running, pace: 0, index };
+  const load = account === null ? 0 : Math.max(0, runningWorkers[account] ?? 0);
+  const pace = account === null ? 0 : quota[account].pace ?? 0;
+  // Owner rule: GLM runs only when no other seat of the route is eligible.
+  const group = seat.model !== null && modelFamily(seat.model) === 'zhipu' ? 2 : shareLeft(id, seat, quota) > 0 ? 0 : 1;
+  return { group, priority, load, pace };
 }
 
 function compareWorkerRank(left: WorkerRankKey, right: WorkerRankKey): number {
-  return left.tier - right.tier || left.load - right.load || left.pace - right.pace || left.index - right.index;
+  return left.group - right.group || left.priority - right.priority || left.load - right.load || left.pace - right.pace;
 }
 
-/**
- * Rank eligible worker pool fallback candidates for a single blocked seat (#3925, #3972).
- * Known metered accounts rank by the shared quota key (`surplus > normal > tight`, running workers,
- * weekly pace); candidates without quota data (`unknown` or unmetered) stay in configured pool order
- * so an unknown subscription account is not downgraded to a Flash API entry.
- */
+/** Rank the pool candidates of one blocked seat with the key of the route itself; the pool order is the priority (#3925). */
 export function rankWorkerPoolFallback(
   id: SeatId,
   candidates: readonly SeatConfigV1[],
@@ -284,11 +254,7 @@ export function rankWorkerPoolFallback(
   runningWorkers: RunningWorkersByAccount = {},
 ): SeatConfigV1[] {
   return candidates
-    .map((seat, index) => {
-      const rank = workerRankKey(id, seat, quota, runningWorkers, index);
-      const poolRank: WorkerRankKey = rank.tier <= 1 ? rank : { tier: 2, load: 0, pace: 0, index };
-      return { seat, rank: poolRank };
-    })
+    .map((seat, index) => ({ seat, rank: workerRankKey(id, seat, quota, runningWorkers, index + 1) }))
     .sort((left, right) => compareWorkerRank(left.rank, right.rank))
     .map(entry => entry.seat);
 }
@@ -298,38 +264,33 @@ function formatPace(pace: number): string {
   return `pace ${value > 0 ? '+' : ''}${value}`;
 }
 
+/** Name the account, and whether its share of today or the priority of the seat selected it. */
 function workerSelectedSuffix(
   id: SeatId,
   seat: SeatConfigV1,
   quota: SeatAccountQuotas,
+  { group, priority }: WorkerRankKey,
   runningWorkers: RunningWorkersByAccount | undefined,
   overrides?: SeatOverridesV1,
 ): string {
   const account = seatAccount(seat);
-  if (account === null) return overrides?.[id] !== undefined ? '; quota untracked' : '; no quota data';
-  // Only dispatch knows the running workers; a route line without counts (rh quota) shows none.
-  const running = runningWorkers === undefined ? null : `${Math.max(0, runningWorkers[account] ?? 0)} running`;
-  if (seatOnCredits(id, seat, quota)) {
-    const pace = quota[account].pace ?? null;
-    const parts = [`${account} ${quota[account].state}`, 'on credits'];
-    if (pace !== null) parts.push(formatPace(pace));
-    if (running !== null) parts.push(running);
-    return `; ${parts.join(', ')}`;
-  }
-  const rankState = workerRankState(id, seat, quota) ?? quota[account].state;
-  const parts = [`${account} ${rankState}`];
-  const pace = rankState === 'unknown' ? null : (quota[account].pace ?? null);
+  const rule = group === 0 ? `share left today ${shareLeft(id, seat, quota)}%, priority ${priority}` : `by priority ${priority}`;
+  if (account === null) return `; ${overrides?.[id] !== undefined ? 'quota untracked' : 'no quota data'}, ${rule}`;
+  const parts = [`${account} ${quota[account].state}`];
+  if (seatOnCredits(id, seat, quota)) parts.push('on credits');
+  parts.push(rule);
+  const pace = quota[account].pace ?? null;
   if (pace !== null) parts.push(formatPace(pace));
-  if (running !== null) parts.push(running);
+  // Only dispatch knows the running workers; a route line without counts (rh quota) shows none.
+  if (runningWorkers !== undefined) parts.push(`${Math.max(0, runningWorkers[account] ?? 0)} running`);
   return `; ${parts.join(', ')}`;
 }
 
 /**
  * The seat for one task class: the one source of the `route` line and of dispatch.
- * Evaluates only the user's seat specs in `seats.routing[task]` (#3958), excludes exhausted,
- * reserved Claude, and 5-hour tight/exhausted accounts, and ranks eligible candidates by
- * quota state (`surplus > normal > tight > no quota data > unknown`), running workers per account,
- * and weekly pace (#3972).
+ * Evaluates only the user's seat specs in `seats.routing[task]` (#3958), excludes exhausted accounts and reserved Claude,
+ * and puts the seats whose account has share left today first, so that the weekly quota is used before its reset. The
+ * priority decides next, then the running workers of the account and its weekly pace.
  */
 export function selectSeatRoute(task: RoutingClass, seats: SeatsConfigV1, quota: SeatAccountQuotas, allow: (seat: SeatConfigV1) => boolean = () => true,
   modelBlock: SeatModelCheck = (_id, seat) => unavailablePiSeat(seat, seats.routing), overrides?: SeatOverridesV1, fallback?: SeatPoolFallback,
@@ -348,12 +309,11 @@ export function selectSeatRoute(task: RoutingClass, seats: SeatsConfigV1, quota:
       ? 'model is not eligible for frontend routing' : blocked;
     const excluded = workerExcludedReason(id, seat, quota, blockReason);
     const substitution = replacement === undefined ? undefined : seatSubstitution(id, configured, replacement, blocked!);
-    return [{ id, seat, excluded, substitution, index }];
+    return [{ id, seat, excluded, substitution, rank: workerRankKey(id, seat, quota, runningWorkers ?? {}, index + 1) }];
   });
   if (candidates.length === 0) return { id: null, line: `route ${task}: none (no seat in the route may take this task)` };
   const available = candidates
     .filter(candidate => candidate.excluded === null)
-    .map(candidate => ({ ...candidate, rank: workerRankKey(candidate.id, candidate.seat, quota, runningWorkers ?? {}, candidate.index) }))
     .sort((left, right) => compareWorkerRank(left.rank, right.rank));
   const selected = available[0];
   if (selected === undefined) {
@@ -364,7 +324,7 @@ export function selectSeatRoute(task: RoutingClass, seats: SeatsConfigV1, quota:
     return { id: null, line: `route ${task}: none (${reasons}${waiting})` };
   }
   const isOverridden = selected.substitution === undefined && overrides?.[selected.id] !== undefined;
-  const suffix = workerSelectedSuffix(selected.id, selected.seat, quota, runningWorkers, isOverridden ? overrides : undefined);
+  const suffix = workerSelectedSuffix(selected.id, selected.seat, quota, selected.rank, runningWorkers, isOverridden ? overrides : undefined);
   const skipped = candidates
     .filter(candidate => candidate.excluded !== null)
     .map(candidate => `; skipped ${candidate.id}: ${candidate.excluded}`)
@@ -426,7 +386,7 @@ export function reviewSeatRoute(id: 'gatekeeper-light' | 'reviewer', seats: Seat
 
 const EXPLORER_FIELD = 'seats.routing.low_quota_explorer.model';
 
-/** Worker routes rank by quota state, pace and running workers (#3972); the saving threshold reserves Claude. */
+/** One line for each worker route and review seat; the saving threshold reserves Claude. */
 export function formatSeatRoutes(
   seats: SeatsConfigV1,
   quota: SeatAccountQuotas,

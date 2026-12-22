@@ -29,9 +29,12 @@ import {
   formatQuotaReport,
   googleAiUltraQuotaReading,
   parseCalendarInstant,
+  quotaDayStarts,
   QUOTA_CACHE_TTL_MS,
+  QUOTA_DAY_START_PATH,
   QUOTA_STALE_MS,
   unknownQuotaReading,
+  type QuotaDayStarts,
   type QuotaReport,
 } from '../../src/core/board/seats-dispatch/quota';
 import { applySeatOverrides, type SeatOverridesV1 } from '../../src/core/board/seats-dispatch/seat-overrides';
@@ -41,7 +44,7 @@ import { AGY_HELIUM_VARIANTS, LOGICAL_MODEL_IDS, MODEL_CATALOG, catalogEntry, ca
 import { SEAT_RECOMMENDED_MODELS, SHIPPED_MODEL_IDS } from '../../src/core/board/recommended-models';
 import { SEAT_POOL_REASONS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe, seatRuntimeBlock, type SeatPoolProbe } from '../../src/core/board/seats-dispatch/seat-pool';
 import { isSeatSandboxSupportedPlatform } from '../../src/core/security/seat-sandbox';
-import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET, decodeSeatsConfig, defaultSeatsConfig, seatModelShapeValid, type CodexCreditMode, type SeatConfigV1 } from '../../src/core/board/seats-settings';
+import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET, decodeSeatsConfig, defaultSeatsConfig, seatModelShapeValid, type CodexCreditMode, type SeatConfigV1, type SeatRoutingV1 } from '../../src/core/board/seats-settings';
 import { agyCatalogScript, type AgyCatalogFixture } from '../helpers/agy-cli-fixture';
 import { removeLaunchHomes } from '../helpers/mailbox-service-fixture';
 
@@ -153,7 +156,7 @@ describe('seat quota routing', () => {
   test.each([
     [80, 'normal', 'worker-opus', false],
     [81, 'saving', 'worker-neon', true],
-    [95, 'saving', 'worker-neon', true],
+    [98, 'saving', 'worker-neon', true],
   ] as const)('Claude %s%% used derives %s', (used, mode, frontend, reserved) => {
     const seats = { ...FIXED_SEATS, orchestrator: { ...FIXED_SEATS.orchestrator, model: 'sonnet', effort: 'low' } };
     const account = claude({ seven_day: week(used, 84) });
@@ -171,7 +174,7 @@ describe('seat quota routing', () => {
     expect(lines.some(line => line.includes('fallback'))).toBe(false);
   });
 
-  test.each([81, 95])('native Antigravity stays unknown and unreserved while Claude is at %s%% used', used => {
+  test.each([81, 98])('native Antigravity stays unknown and unreserved while Claude is at %s%% used', used => {
     const seats = { ...FIXED_SEATS,
       'worker-neon': NATIVE_SEATS_PRESET['worker-neon'], 'worker-neon-deep': NATIVE_SEATS_PRESET['worker-neon-deep'] };
     const agyUnknown = classifyQuotaReading(unknownQuotaReading('agy_gemini', AGY_QUOTA_DISABLED_REASON), NOW);
@@ -182,7 +185,7 @@ describe('seat quota routing', () => {
       rateLimits: { primary: { usedPercent: 100, windowDurationMins: 10080, resetsAt: (NOW + 84 * HOUR) / 1000 } },
     }, new Date(NOW).toISOString()), NOW);
     const withCodex = seatAccountQuotas([claude({ seven_day: week(used, 84) }), agyUnknown, codexNormal], seats.routing);
-    expect(withCodex.agy_gemini).toEqual({ state: 'unknown', remaining: null, pace: null, weekly_state: 'unknown', five_hour_state: 'absent' });
+    expect(withCodex.agy_gemini).toEqual({ state: 'unknown', remaining: null, pace: null });
     // Known-state eligible seats precede unknown-state native agy seats; *_deep excludes worker (gpt-6.3-astra) and routes to Tier-S worker-neon-deep.
     expect(selectSeatRoute('important_deep', seats, withCodex).id).toBe('worker-neon-deep');
     expect(selectSeatRoute('important_fast', seats, withCodex).id).toBe('worker');
@@ -202,9 +205,9 @@ describe('seat quota routing', () => {
     const nativeAgy = classifyQuotaReading(unknownQuotaReading('agy_gemini', AGY_QUOTA_DISABLED_REASON), NOW);
     const withClaude = (used: number) => seatAccountQuotas([nativeAgy, claude({ seven_day: week(used, 84) })], seats.routing);
     expect(selectSeatRoute('frontend', seats, withClaude(10)).id).toBe('worker-opus');
-    expect(selectSeatRoute('frontend', seats, withClaude(95))).toMatchObject({ id: 'worker-neon', seat: seats['worker-neon'] });
+    expect(selectSeatRoute('frontend', seats, withClaude(98))).toMatchObject({ id: 'worker-neon', seat: seats['worker-neon'] });
     const unavailable = { ...seats, routing: { ...seats.routing, unavailable_pi_providers: ['google-ai-ultra'] } };
-    expect(selectSeatRoute('frontend', unavailable, withClaude(95)).id).toBeNull();
+    expect(selectSeatRoute('frontend', unavailable, withClaude(98)).id).toBeNull();
   });
 
   test('left-to-right routing evaluates routes without jumping to worker-light and reports missing seats', () => {
@@ -212,8 +215,8 @@ describe('seat quota routing', () => {
       routing: { ...FIXED_SEATS.routing, important_fast: ['worker-opus', 'worker-neon', 'worker'] as const, simple_fast: ['worker'] as const } };
     const quota = seatAccountQuotas([claude({ seven_day: week(81, 84) })], seats.routing);
     const lines = formatSeatRoutes(seats, quota).split('\n');
-    expect(lines).toContain('route important_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini unknown); skipped worker-opus: claude tight, reserved for the orchestrator');
-    expect(lines).toContain('route important_fast: worker-neon (agy gemini-4-neon-high; agy_gemini unknown); skipped worker-opus: claude tight, reserved for the orchestrator');
+    expect(lines).toContain('route important_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini unknown, by priority 2); skipped worker-opus: claude tight, reserved for the orchestrator');
+    expect(lines).toContain('route important_fast: worker-neon (agy gemini-4-neon-high; agy_gemini unknown, by priority 2); skipped worker-opus: claude tight, reserved for the orchestrator');
     const claudeOnly = { ...seats, routing: { ...seats.routing, frontend: ['worker-opus'] as const } };
     expect(selectSeatRoute('frontend', claudeOnly, quota).line)
       .toBe('route frontend: none (claude tight, reserved for the orchestrator; frontend waits for claude)');
@@ -224,8 +227,8 @@ describe('seat quota routing', () => {
     const seats = { ...FIXED_SEATS, 'worker-opus': pi, 'worker-light': null,
       routing: { ...FIXED_SEATS.routing, important_fast: ['worker-opus', 'worker-neon', 'worker'] as const, simple_fast: ['worker'] as const } };
     const lines = formatSeatRoutes(seats, seatAccountQuotas([claude({ seven_day: week(95, 84) })], seats.routing)).split('\n');
-    expect(lines).toContain('route important_deep: worker-opus (pi seats.worker-opus.model high; no quota data)');
-    expect(lines).toContain('route important_fast: worker-opus (pi seats.worker-opus.model high; no quota data)');
+    expect(lines).toContain('route important_deep: worker-opus (pi seats.worker-opus.model high; no quota data, by priority 1)');
+    expect(lines).toContain('route important_fast: worker-opus (pi seats.worker-opus.model high; no quota data, by priority 1)');
   });
 
   test('routing skips a Pi seat on an owner-listed unavailable provider and names it (#2769)', () => {
@@ -235,7 +238,7 @@ describe('seat quota routing', () => {
         important_deep: ['worker-opus', 'worker-deep'] as const, important_fast: ['worker-light'] as const } };
     const lines = formatSeatRoutes(seats, seatAccountQuotas([claude({ seven_day: week(95, 84) })], seats.routing)).split('\n');
     expect(lines.filter(line => line.startsWith('route important_'))).toEqual([
-      'route important_deep: worker-deep (codex gpt-6.3-astra medium; chatgpt unknown); skipped worker-opus: pi provider magpie/zcode unavailable',
+      'route important_deep: worker-deep (codex gpt-6.3-astra medium; chatgpt unknown, by priority 2); skipped worker-opus: pi provider magpie/zcode unavailable',
       'route important_fast: none (pi provider magpie/zcode unavailable)',
     ]);
   });
@@ -249,7 +252,7 @@ describe('seat quota routing', () => {
     const unknown = 'pi default provider unknown: give the seat an explicit model or empty seats.routing.unavailable_pi_providers';
     const lines = formatSeatRoutes(seats, seatAccountQuotas([claude({ seven_day: week(10, 84) })], seats.routing)).split('\n');
     expect(lines.filter(line => /^(route simple_|gatekeeper:|reviewer:)/u.test(line))).toEqual([
-      'route simple_deep: worker-neon-deep (pi seats.worker-neon-deep.model; no quota data)',
+      'route simple_deep: worker-neon-deep (pi seats.worker-neon-deep.model; no quota data, by priority 1)',
       `route simple_fast: none (${unknown})`,
       `gatekeeper: none (${unknown})`, `reviewer: none (${unknown})`,
     ]);
@@ -381,9 +384,9 @@ describe('seat quota routing', () => {
   });
 
   test('owner seat overrides distinguish mapped quota accounts from untracked custom providers (#3641)', () => {
-    const claudeExhausted = claude({ seven_day: week(97, 84) });
+    const claudeExhausted = claude({ seven_day: week(99, 84) });
     const codexExhausted = classifyQuotaReading(decodeCodexRateLimitsResult({ rateLimits: {
-      primary: { usedPercent: 97, windowDurationMins: 10080, resetsAt: (NOW + 84 * HOUR) / 1000 },
+      primary: { usedPercent: 99, windowDurationMins: 10080, resetsAt: (NOW + 84 * HOUR) / 1000 },
     } }, new Date(NOW).toISOString()), NOW);
     const agyUnknown = classifyQuotaReading(unknownQuotaReading('agy_gemini', AGY_QUOTA_DISABLED_REASON), NOW);
 
@@ -397,7 +400,7 @@ describe('seat quota routing', () => {
     const mappedSeats = applySeatOverrides(FIXED_SEATS, mappedOverrides);
     expect(seatAccount(mappedSeats['worker-opus'])).toBe('agy_gemini');
     const mappedRoutes = formatSeatRoutes(mappedSeats, seatAccountQuotas([claudeExhausted, agyUnknown], mappedSeats.routing), mappedOverrides);
-    expect(mappedRoutes).toContain('route frontend: worker-opus (agy gemini-4-neon-high; owner override; agy_gemini unknown)');
+    expect(mappedRoutes).toContain('route frontend: worker-opus (agy gemini-4-neon-high; owner override; agy_gemini unknown, by priority 1)');
 
     // Group B: unmapped custom provider reports quota untracked, borrows no other provider quota, and triggers no automatic fallback.
     const unmappedOverrides: SeatOverridesV1 = {
@@ -415,7 +418,7 @@ describe('seat quota routing', () => {
     expect(seatAccount(unmappedSeats['worker-opus'])).toBeNull();
     const unmappedQuota = seatAccountQuotas([claudeExhausted, codexExhausted], unmappedSeats.routing);
     const unmappedRoutes = formatSeatRoutes(unmappedSeats, unmappedQuota, unmappedOverrides);
-    expect(unmappedRoutes).toContain('route frontend: worker-opus (pi seats.worker-opus.model high; owner override; quota untracked)');
+    expect(unmappedRoutes).toContain('route frontend: worker-opus (pi seats.worker-opus.model high; owner override; quota untracked, by priority 1)');
     expect(unmappedRoutes).toContain('gatekeeper: gatekeeper (pi seats.gatekeeper.model high; owner override; quota untracked)');
     // Model family stays independent of provider overrides.
     expect(modelFamily('example-provider/custom-model')).toBeNull();
@@ -423,29 +426,29 @@ describe('seat quota routing', () => {
   });
 
   test('unknown weekly quota has no derived mode; short-window exhaustion still stops Claude', () => {
-    const quota = seatAccountQuotas([claude({ five_hour: week(97, 2) })], FIXED_SEATS.routing);
+    const quota = seatAccountQuotas([claude({ five_hour: week(99, 2) })], FIXED_SEATS.routing);
     expect(quota.claude).toMatchObject({ mode: 'unknown', state: 'exhausted', remaining: null });
     expect(formatSeatModes(FIXED_SEATS, quota)).toBe('claude mode: unknown (weekly quota unavailable)\ncodex mode: unknown (weekly quota unavailable)');
-    expect(formatSeatRoutes(FIXED_SEATS, quota)).toContain('route frontend: worker-neon (agy gemini-4-neon-high; agy_gemini unknown); skipped worker-opus: claude exhausted, reserved for the orchestrator');
+    expect(formatSeatRoutes(FIXED_SEATS, quota)).toContain('route frontend: worker-neon (agy gemini-4-neon-high; agy_gemini unknown, by priority 2); skipped worker-opus: claude exhausted, reserved for the orchestrator');
     const missing = seatAccountQuotas([], FIXED_SEATS.routing);
-    expect(formatSeatRoutes(FIXED_SEATS, missing)).toContain('worker-opus (claude opus high; claude unknown)');
+    expect(formatSeatRoutes(FIXED_SEATS, missing)).toContain('worker-opus (claude opus high; claude unknown, by priority 1)');
   });
 
   test('configured thresholds decide modes while other windows keep their exhaustion stop', () => {
     const seats = { ...FIXED_SEATS, routing: { ...FIXED_SEATS.routing,
       claude_saving_below_remaining: 60, claude_hyper_at_or_above_remaining: 40 } };
-    const accounts = [claude({ seven_day: week(50, 84), five_hour: week(95, 2) }),
+    const accounts = [claude({ seven_day: week(50, 84), five_hour: week(98, 2) }),
       classifyQuotaReading(decodeCodexRateLimitsResult({ rateLimits: {
         primary: { usedPercent: 40, windowDurationMins: 10080, resetsAt: (NOW + 84 * HOUR) / 1000 },
       } }, new Date(NOW).toISOString()), NOW)];
     const quota = seatAccountQuotas(accounts, seats.routing);
     // Saving wins below its own threshold, also at or above the Claude hyper threshold.
     expect(formatSeatModes(seats, quota)).toBe('claude mode: saving (50% left < 60%)\ncodex mode: normal (60% left)');
-    expect(formatSeatRoutes(seats, quota)).toContain('route frontend: worker-neon (agy gemini-4-neon-high; agy_gemini unknown); skipped worker-opus: claude exhausted, reserved for the orchestrator');
+    expect(formatSeatRoutes(seats, quota)).toContain('route frontend: worker-neon (agy gemini-4-neon-high; agy_gemini unknown, by priority 2); skipped worker-opus: claude exhausted, reserved for the orchestrator');
   });
 
   test.each([
-    [undefined, 10, 'worker-deep'], [undefined, 97, 'worker-opus'], [30, 97, 'worker-opus'], [undefined, 80, 'worker-deep'],
+    [undefined, 10, 'worker-deep'], [undefined, 98, 'worker-opus'], [30, 98, 'worker-opus'], [undefined, 80, 'worker-deep'],
   ])('ordered routing with Claude used %s and Codex used %s selects %s', (used, codexUsed, selected) => {
     const seats = { ...FIXED_SEATS, 'worker-deep': FIXED_SEATS.worker,
       routing: { ...FIXED_SEATS.routing, important_deep: ['worker-opus', 'worker-deep'] as const } };
@@ -455,7 +458,7 @@ describe('seat quota routing', () => {
       } }, new Date(NOW).toISOString()), NOW)];
     const routes = formatSeatRoutes(seats, seatAccountQuotas(accounts, seats.routing));
     expect(routes).toContain(`route important_deep: ${selected} (`);
-    if (codexUsed >= 95) expect(routes).toContain('gatekeeper: none (chatgpt exhausted)');
+    if (codexUsed >= 98) expect(routes).toContain('gatekeeper: none (chatgpt exhausted)');
   });
 
   test('an exhausted gatekeeper account routes the gatekeeper to a configured fallback; a normal account keeps the gatekeeper', () => {
@@ -468,16 +471,16 @@ describe('seat quota routing', () => {
       const quota = seatAccountQuotas([codex(codexUsed), claude({ seven_day: week(claudeUsed, 84) })], seats.routing);
       return formatSeatRoutes(seats, quota).split('\n').find(entry => entry.startsWith('gatekeeper:'));
     };
-    expect(line(pi, 97)).toBe('gatekeeper: gatekeeper-fallback (pi magpie/group/deepseek-v4.1-flash; gatekeeper: chatgpt exhausted)');
-    expect(line(null, 97)).toBe('gatekeeper: none (chatgpt exhausted)');
-    expect(line(FIXED_SEATS.reviewer, 97, 97)).toBe('gatekeeper: none (chatgpt exhausted; gatekeeper-fallback: claude exhausted, reserved for the orchestrator)');
+    expect(line(pi, 98)).toBe('gatekeeper: gatekeeper-fallback (pi magpie/group/deepseek-v4.1-flash; gatekeeper: chatgpt exhausted)');
+    expect(line(null, 98)).toBe('gatekeeper: none (chatgpt exhausted)');
+    expect(line(FIXED_SEATS.reviewer, 98, 98)).toBe('gatekeeper: none (chatgpt exhausted; gatekeeper-fallback: claude exhausted, reserved for the orchestrator)');
     expect(line(pi, 40)).toBe(line(null, 40));
     const routes = formatSeatRoutes(FIXED_SEATS, seatAccountQuotas([codex(10)], FIXED_SEATS.routing)).split('\n');
     expect(routes.some(entry => entry.startsWith('gatekeeper-deep:'))).toBe(false);
   });
 
   test('the credit mode admits the seats it names on an exhausted ChatGPT account with credits at or above the floor', () => {
-    const codex = (credits: { hasCredits: boolean; unlimited: boolean; balance: string | null } | null, reached: string | null = null, used = 95) => classifyQuotaReading(decodeCodexRateLimitsResult({ rateLimits: {
+    const codex = (credits: { hasCredits: boolean; unlimited: boolean; balance: string | null } | null, reached: string | null = null, used = 98) => classifyQuotaReading(decodeCodexRateLimitsResult({ rateLimits: {
       primary: { usedPercent: used, windowDurationMins: 10080, resetsAt: (NOW + 84 * HOUR) / 1000 }, credits, rateLimitReachedType: reached,
     } }, new Date(NOW).toISOString()), NOW);
     const funded = { hasCredits: true, unlimited: false, balance: '34410.83' };
@@ -485,13 +488,13 @@ describe('seat quota routing', () => {
       routing: { ...FIXED_SEATS.routing, important_deep: ['worker-opus', 'worker-deep'] as const, simple_fast: ['worker'] as const } };
     const routes = (account: ReturnType<typeof codex>, codex_credit_mode: CodexCreditMode, codex_credit_floor = 0) =>
       formatSeatRoutes(seats, seatAccountQuotas([account], { ...seats.routing, codex_credit_mode, codex_credit_floor }));
-    const writer = 'route important_deep: worker-deep (codex gpt-6.3-astra medium; chatgpt exhausted, on credits, pace +45)';
+    const writer = 'route simple_fast: worker (codex gpt-6.3-astra medium; chatgpt exhausted, on credits, by priority 1, pace +48)';
     const gatekeeper = 'gatekeeper: gatekeeper (codex gpt-6.3-astra high; chatgpt exhausted, on credits)';
-    expect(routes(codex(funded), 'off')).toContain('route important_deep: worker-opus (claude opus high; claude unknown); skipped worker-deep: chatgpt exhausted');
+    expect(routes(codex(funded), 'off')).toContain('route important_deep: worker-opus (claude opus high; claude unknown, by priority 1); skipped worker-deep: chatgpt exhausted');
     expect(routes(codex(funded), 'off')).toContain('gatekeeper: none (chatgpt exhausted)');
     const review = routes(codex(funded), 'review');
     expect(review).toContain(gatekeeper);
-    expect(review).toContain('route important_deep: worker-opus (claude opus high; claude unknown); skipped worker-deep: chatgpt exhausted');
+    expect(review).toContain('route important_deep: worker-opus (claude opus high; claude unknown, by priority 1); skipped worker-deep: chatgpt exhausted');
     expect(review).toContain('route simple_fast: none (chatgpt exhausted)');
     for (const line of [writer, gatekeeper]) expect(routes(codex(funded), 'all'), line).toContain(line);
     expect(routes(codex(funded, 'rate_limit_reached'), 'review')).toContain(gatekeeper);
@@ -505,195 +508,59 @@ describe('seat quota routing', () => {
       .toMatchObject({ state: 'exhausted', credits: 'review' });
   });
 
-  test('ranks worker candidates by quota state (surplus > normal > tight), weekly pace, and running workers without remaining/hours distortion (#3972)', () => {
+  test('a seat whose account has share left today goes first, then the route order decides; credits, a missing reading and no account give no share', () => {
+    const deepseek: SeatConfigV1 = { runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash', advisor_model: null, effort: 'high', tools: FIXED_SEATS.worker.tools, fleet: [] };
+    const seats = { ...FIXED_SEATS, 'worker-deep': FIXED_SEATS.worker, 'worker-light': PI_GEMINI_SEATS['worker-light'], custom: { 'worker-deepseek': deepseek },
+      routing: { ...FIXED_SEATS.routing, important_deep: ['worker-opus', 'worker-deep', 'worker-neon-deep'] as const,
+        simple_fast: ['worker-deepseek', 'worker-light', 'worker-neon'] as const } };
     const observedAt = new Date(NOW).toISOString();
-    const codexAccount = (weeklyUsed: number, weeklyResetHours: number, fiveHourUsed = 10, fiveHourResetHours = 4, exhaustionLine?: number) =>
-      classifyQuotaReading(decodeCodexRateLimitsResult({
-        rateLimits: {
-          primary: { usedPercent: fiveHourUsed, windowDurationMins: 300, resetsAt: Math.round((NOW + fiveHourResetHours * HOUR) / 1000) },
-          secondary: { usedPercent: weeklyUsed, windowDurationMins: 10_080, resetsAt: Math.round((NOW + weeklyResetHours * HOUR) / 1000) },
-        },
-      }, observedAt), NOW, exhaustionLine);
-    const agyUsage = (geminiRem: number, geminiHours: number, otherRem: number, otherHours: number, gemini5hRem = 95, other5hRem = 100) => {
-      const rows = [
-        `Gemini Models\tWeekly Limit Remaining\t${geminiRem}%\t${new Date(NOW + geminiHours * HOUR).toISOString()}`,
-        `Gemini Models\tFive Hour Limit Remaining\t${gemini5hRem}%\t${new Date(NOW + 4 * HOUR).toISOString()}`,
-        `Claude and GPT models\tWeekly Limit Remaining\t${otherRem}%\t${new Date(NOW + otherHours * HOUR).toISOString()}`,
-        `Claude and GPT models\tFive Hour Limit Remaining\t${other5hRem}%\t1970-01-01T00:00:00Z`,
-      ].join('\n');
-      return Object.values(decodeAgyUsage(rows, observedAt)!).map(reading => classifyQuotaReading(reading, NOW));
-    };
+    // 84 h before the reset, the present day started 12 h ago and is the fourth last.
+    const start = (used: number) => ({ resets_at: new Date(NOW + 84 * HOUR).toISOString(), observed_at: new Date(NOW - 11 * HOUR).toISOString(), used_percent: used });
+    const account = (id: 'claude' | 'chatgpt' | 'agy_gemini', used: number, startUsed: number, fiveHourUsed = 10) => classifyQuotaReading(
+      id === 'claude' ? decodeClaudeQuotaCapture({ observed_at: observedAt, rate_limits: { five_hour: week(fiveHourUsed, 2), seven_day: week(used, 84) } })
+        : id === 'chatgpt' ? decodeCodexRateLimitsResult({ rateLimits: {
+          primary: { usedPercent: fiveHourUsed, windowDurationMins: 300, resetsAt: (NOW + 2 * HOUR) / 1000 },
+          secondary: { usedPercent: used, windowDurationMins: 10_080, resetsAt: (NOW + 84 * HOUR) / 1000 },
+          credits: { hasCredits: true, unlimited: false, balance: '50.00' } } }, observedAt)
+          : decodeAgyUsage(`Gemini Models\tWeekly Limit Remaining\t${100 - used}%\t${start(0).resets_at}`, observedAt)!.agy_gemini,
+      NOW, undefined, start(startUsed));
+    const route = (task: 'important_deep' | 'simple_fast', accounts: ReturnType<typeof classifyQuotaReading>[], routing: SeatRoutingV1 = seats.routing) =>
+      selectSeatRoute(task, { ...seats, routing }, seatAccountQuotas(accounts, routing));
 
-    // Plan's 3-account example using user-configured custom + built-in seats (list order puts tight first, surplus last).
-    // Codex has weekly surplus (-64.3) with a healthy normal 5h window; agy_gemini is normal (-16); agy_other is tight (12% left, +38).
-    const workerAgyClaude: SeatConfigV1 = {
-      runtime: 'agy', model: 'claude-opus-5-5-high', advisor_model: null, effort: null,
-      tools: ['edit', 'gh', 'net', 'read', 'shell'], fleet: [],
-    };
-    const seats = {
-      ...NATIVE_SEATS_PRESET,
-      'worker-deep': NATIVE_SEATS_PRESET.worker,
-      custom: { 'worker-agy-claude': workerAgyClaude },
-      routing: {
-        ...NATIVE_SEATS_PRESET.routing,
-        important_deep: ['worker-agy-claude', 'worker-neon-deep', 'worker-deep'] as const,
-      },
-    };
-    const threeAccountQuota = seatAccountQuotas(
-      [codexAccount(25, 18), ...agyUsage(66, 84, 12, 84)],
-      seats.routing,
-    );
-    expect(threeAccountQuota.chatgpt).toMatchObject({ state: 'normal', weekly_state: 'surplus', five_hour_state: 'normal', pace: -64.3 });
-    expect(threeAccountQuota.agy_gemini).toMatchObject({ state: 'normal', weekly_state: 'normal', pace: -16 });
-    expect(threeAccountQuota.agy_other).toMatchObject({ state: 'tight', weekly_state: 'tight', pace: 38 });
-
-    const first = selectSeatRoute('important_deep', seats, threeAccountQuota);
-    expect(first).toMatchObject({
-      id: 'worker-deep',
-      line: 'route important_deep: worker-deep (codex gpt-6.3-astra medium; chatgpt surplus, pace -64.3)',
-    });
-    const withoutCodex = { ...seats, routing: { ...seats.routing, important_deep: ['worker-agy-claude', 'worker-neon-deep'] as const } };
-    expect(selectSeatRoute('important_deep', withoutCodex, threeAccountQuota)).toMatchObject({
-      id: 'worker-neon-deep',
-      line: 'route important_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini normal, pace -16)',
-    });
-    const onlyTight = { ...seats, routing: { ...seats.routing, important_deep: ['worker-agy-claude'] as const } };
-    expect(selectSeatRoute('important_deep', onlyTight, threeAccountQuota)).toMatchObject({
-      id: 'worker-agy-claude',
-      line: 'route important_deep: worker-agy-claude (agy claude-opus-5-5-high; agy_other tight, pace +38)',
-    });
-
-    // Running workers subtract headroom: 2 running on surplus chatgpt (effective load 1) yields to 0 running on normal agy_gemini (load 0),
-    // while keeping tight agy_other behind healthy accounts.
-    expect(selectSeatRoute('important_deep', seats, threeAccountQuota, undefined, undefined, undefined, undefined, { chatgpt: 2 })).toMatchObject({
-      id: 'worker-neon-deep',
-      line: 'route important_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini normal, pace -16, 0 running)',
-    });
-
-    // Near-reset near-empty case (2% left, 6 minutes to reset) must NOT rank first:
-    // at default line 95 it is exhausted; at line 100 it is tight (pace -1.9), behind 70% left 10h (surplus, -64) and 70% left 84h (normal, -20).
-    const nearResetSeats = {
-      ...NATIVE_SEATS_PRESET,
-      'worker-deep': NATIVE_SEATS_PRESET.worker,
-      routing: { ...NATIVE_SEATS_PRESET.routing, important_deep: ['worker-opus', 'worker-neon-deep', 'worker-deep'] as const },
-    };
-    const nearEmptyLine100 = classifyQuotaReading(
-      decodeClaudeQuotaCapture({ observed_at: observedAt, rate_limits: { seven_day: week(98, 0.1) } }),
-      NOW,
-      100,
-    );
-    const healthySurplus = codexAccount(30, 10, 10, 4, 100);
-    const healthyNormal = agyUsage(70, 84, 70, 84)[0]!;
-    const line100Routing = { ...nearResetSeats.routing, exhausted_at_or_above_used: 100 };
-    expect(selectSeatRoute('important_deep', nearResetSeats, seatAccountQuotas([nearEmptyLine100, healthySurplus, healthyNormal], line100Routing)).id).toBe('worker-deep');
-    expect(selectSeatRoute('important_deep', { ...nearResetSeats, routing: { ...line100Routing, important_deep: ['worker-opus', 'worker-neon-deep'] as const } },
-      seatAccountQuotas([nearEmptyLine100, healthyNormal], line100Routing)).id).toBe('worker-neon-deep');
-
-    // Even when 16% left at 6 min to reset stays normal (pace -15.9), 70% left at 84h (normal, pace -20) still outranks it.
-    const almostEmptyNormal = claude({ seven_day: week(84, 0.1) });
-    expect(selectSeatRoute('important_deep', { ...nearResetSeats, routing: { ...nearResetSeats.routing, important_deep: ['worker-opus', 'worker-neon-deep'] as const } },
-      seatAccountQuotas([almostEmptyNormal, healthyNormal], nearResetSeats.routing)).id).toBe('worker-neon-deep');
+    // Claude and ChatGPT used their share of 10% today; Neon did not.
+    const spent = [account('claude', 70, 60), account('chatgpt', 71, 60)];
+    expect(route('important_deep', [...spent, account('agy_gemini', 63, 60)]).line)
+      .toBe('route important_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini normal, share left today 7%, priority 3, pace +13)');
+    expect(route('important_deep', [...spent, account('agy_gemini', 70, 60)]).line)
+      .toBe('route important_deep: worker-opus (claude opus high; claude tight, by priority 1, pace +20)');
+    // The seat without an account is first in the list, and waits while Gemini has share left.
+    expect(route('simple_fast', [account('agy_gemini', 63, 60)]).id).toBe('worker-neon');
+    expect(route('simple_fast', [account('agy_gemini', 70, 60)]).line)
+      .toBe('route simple_fast: worker-deepseek (pi magpie/group/deepseek-v4.1-flash high; no quota data, by priority 1)');
+    // GLM waits behind every other seat of the route (#4467).
+    const glmFirst = { ...seats.routing, simple_fast: ['worker-light', 'worker-neon'] as const };
+    expect(route('simple_fast', [], glmFirst).id).toBe('worker-neon');
+    // A tight 5-hour window is no gate. An exhausted one stops the account, and credits do not give it a share.
+    expect(route('important_deep', [account('claude', 61, 60, 90)]).id).toBe('worker-opus');
+    expect(route('important_deep', [account('claude', 61, 60, 98), account('chatgpt', 71, 60)]).line).toContain('skipped worker-opus: claude exhausted');
+    const credits = { ...seats.routing, codex_credit_mode: 'all' as const, important_deep: ['worker-deep', 'worker-neon-deep'] as const };
+    expect(route('important_deep', [account('chatgpt', 98, 60), account('agy_gemini', 63, 60)], credits).id).toBe('worker-neon-deep');
+    expect(route('important_deep', [account('chatgpt', 98, 60), account('agy_gemini', 70, 60)], credits).id).toBe('worker-deep');
+    // The candidates of a blocked seat use the same rule.
+    const quota = seatAccountQuotas([...spent, account('agy_gemini', 63, 60)], seats.routing);
+    expect(rankWorkerPoolFallback('worker-opus', [FIXED_SEATS.worker, FIXED_SEATS['worker-neon']], quota)[0]).toEqual(FIXED_SEATS['worker-neon']);
+    expect(rankWorkerPoolFallback('worker-opus', [FIXED_SEATS.worker, deepseek], quota)[0]).toEqual(FIXED_SEATS.worker);
   });
 
-  test('excludes 5-hour tight or exhausted accounts unless Codex credits cover usage, tiers no-quota-data seats below known accounts, and ranks pool fallback substitutes (#3972)', () => {
-    const observedAt = new Date(NOW).toISOString();
-    const codexWith5h = (fiveHourUsed: number, fiveHourHours: number, weeklyUsed: number, weeklyHours: number, creditRouting?: { codex_credit_mode: CodexCreditMode; codex_credit_floor: number }) => {
-      const reading = decodeCodexRateLimitsResult({
-        rateLimits: {
-          primary: { usedPercent: fiveHourUsed, windowDurationMins: 300, resetsAt: Math.round((NOW + fiveHourHours * HOUR) / 1000) },
-          secondary: { usedPercent: weeklyUsed, windowDurationMins: 10_080, resetsAt: Math.round((NOW + weeklyHours * HOUR) / 1000) },
-          credits: { hasCredits: true, unlimited: false, balance: '50.00' },
-        },
-      }, observedAt);
-      if (creditRouting !== undefined) reading.credit_routing = creditRouting;
-      return classifyQuotaReading(reading, NOW);
-    };
-    const agyNormal = Object.values(decodeAgyUsage([
-      `Gemini Models\tWeekly Limit Remaining\t65%\t${new Date(NOW + 84 * HOUR).toISOString()}`,
-      `Gemini Models\tFive Hour Limit Remaining\t90%\t${new Date(NOW + 4 * HOUR).toISOString()}`,
-      `Claude and GPT models\tWeekly Limit Remaining\t50%\t${new Date(NOW + 84 * HOUR).toISOString()}`,
-      `Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z`,
-    ].join('\n'), observedAt)!).map(reading => classifyQuotaReading(reading, NOW));
-
-    const seats = {
-      ...NATIVE_SEATS_PRESET,
-      'worker-deep': NATIVE_SEATS_PRESET.worker,
-      routing: { ...NATIVE_SEATS_PRESET.routing, simple_deep: ['worker-deep', 'worker-neon-deep'] as const },
-    };
-
-    // Weekly surplus (-64.3) with 5h tight (88% used -> <15% headroom) is excluded in favor of agy_gemini normal.
-    const fiveHourHeadroomTight = seatAccountQuotas([codexWith5h(88, 2, 25, 18), ...agyNormal], seats.routing);
-    expect(selectSeatRoute('simple_deep', seats, fiveHourHeadroomTight)).toMatchObject({
-      id: 'worker-neon-deep',
-      line: 'route simple_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini normal, pace -15); skipped worker-deep: chatgpt 5h tight',
-    });
-
-    // Pace-driven 5h tight (40% used at 10% elapsed -> pace +30 > 15) is also excluded, returning none when sole candidate.
-    const fiveHourPaceTight = seatAccountQuotas([codexWith5h(40, 4.5, 25, 18)], seats.routing);
-    const codexOnly = { ...seats, routing: { ...seats.routing, simple_deep: ['worker-deep'] as const } };
-    expect(selectSeatRoute('simple_deep', codexOnly, fiveHourPaceTight)).toEqual({
-      id: null,
-      line: 'route simple_deep: none (chatgpt 5h tight)',
-    });
-
-    // When Codex credits cover usage (`codex_credit_mode: 'all'`), a tight or exhausted 5h window does not exclude ChatGPT.
-    const allCreditsRouting = { ...seats.routing, codex_credit_mode: 'all' as const, codex_credit_floor: 10 };
-    const creditCovered = seatAccountQuotas([codexWith5h(97, 2, 25, 18, allCreditsRouting)], allCreditsRouting);
-    expect(selectSeatRoute('simple_deep', { ...codexOnly, routing: { ...allCreditsRouting, simple_deep: ['worker-deep'] as const } }, creditCovered).id).toBe('worker-deep');
-
-    // Accounts with no quota data (DeepSeek, google-ai-ultra) rank below known surplus/normal; an unmetered DeepSeek
-    // seat ranks above an unknown metered account (google-ai-ultra), and GLM ranks after both.
-    const workerDeepseek: SeatConfigV1 = {
-      runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash', advisor_model: null, effort: null,
-      tools: FIXED_SEATS.worker.tools, fleet: [],
-    };
-    const workerUltra: SeatConfigV1 = {
-      runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', advisor_model: null, effort: 'high',
-      tools: FIXED_SEATS.worker.tools, fleet: [],
-    };
-    const mixedSeats = {
-      ...FIXED_SEATS,
-      'worker-light': PI_GEMINI_SEATS['worker-light'],
-      custom: { 'worker-ds': workerDeepseek, 'worker-ultra': workerUltra },
-      routing: {
-        ...FIXED_SEATS.routing,
-        simple_fast: ['worker-light', 'worker-ds', 'worker-ultra', 'worker'] as const,
-      },
-    };
-    const codexNormal = seatAccountQuotas([codexWith5h(10, 4, 30, 84)], mixedSeats.routing);
-    expect(selectSeatRoute('simple_fast', mixedSeats, codexNormal)).toMatchObject({
-      id: 'worker',
-      line: 'route simple_fast: worker (codex gpt-6.3-astra medium; chatgpt normal, pace -20)',
-    });
-    // Exclude chatgpt via 5h tight -> DeepSeek (unmetered) beats google-ai-ultra (unknown) and the GLM seat that the list names first.
-    const codex5hTight = seatAccountQuotas([codexWith5h(88, 2, 30, 84)], mixedSeats.routing);
-    expect(selectSeatRoute('simple_fast', mixedSeats, codex5hTight).id).toBe('worker-ds');
-    // GLM waits behind a seat whose quota is unknown (#4467).
-    const glmAndUltra = { ...mixedSeats, routing: { ...mixedSeats.routing, simple_fast: ['worker-light', 'worker-ultra', 'worker'] as const } };
-    expect(selectSeatRoute('simple_fast', glmAndUltra, codex5hTight)).toMatchObject({
-      id: 'worker-ultra',
-      line: 'route simple_fast: worker-ultra (pi google-ai-ultra/gemini-4-neon high; google_ai_ultra unknown); skipped worker: chatgpt 5h tight',
-    });
-    // GLM runs when no other seat of the route is eligible.
-    const glmOnly = { ...mixedSeats, routing: { ...mixedSeats.routing, simple_fast: ['worker', 'worker-light'] as const } };
-    expect(selectSeatRoute('simple_fast', glmOnly, codex5hTight)).toMatchObject({
-      id: 'worker-light',
-      line: 'route simple_fast: worker-light (pi zai/glm-5.3-flash; no quota data); skipped worker: chatgpt 5h tight',
-    });
-
-    // Pool fallback ranks known surplus ahead of tight, excludes 5h-tight candidates via workerQuotaEligible,
-    // and keeps pool order when quota is unknown so subscription seats do not downgrade to Flash API.
-    const pool = [workerAgyClaudePool(), NATIVE_SEATS_PRESET.worker, mixedSeats['worker-light']];
-    const knownFallbackQuota = seatAccountQuotas([codexWith5h(10, 4, 25, 18), ...agyNormal], mixedSeats.routing);
-    expect(rankWorkerPoolFallback('worker-opus', pool, knownFallbackQuota)[0]).toEqual(NATIVE_SEATS_PRESET.worker);
-    expect(workerQuotaEligible('worker-opus', NATIVE_SEATS_PRESET.worker, fiveHourHeadroomTight)).toBe(false);
-    const unknownFallbackQuota = seatAccountQuotas([], mixedSeats.routing);
-    expect(rankWorkerPoolFallback('worker-opus', [NATIVE_SEATS_PRESET.worker, mixedSeats['worker-light']], unknownFallbackQuota)[0])
-      .toEqual(NATIVE_SEATS_PRESET.worker);
-
-    function workerAgyClaudePool(): SeatConfigV1 {
-      return { runtime: 'agy', model: 'claude-opus-5-5-high', advisor_model: null, effort: null, tools: ['edit', 'gh', 'net', 'read', 'shell'], fleet: [] };
-    }
+  test('a stale Claude reading keeps its share and its reserve until the reset that it names', () => {
+    const reading = (used: number, resetsInHours: number) => claude({ seven_day: week(used, resetsInHours) }, new Date(NOW - 3 * HOUR).toISOString());
+    expect(reading(60, 84)).toMatchObject({ state: 'unknown', day: { share_percent: 10, left_percent: 10 } });
+    expect(selectSeatRoute('important_deep', FIXED_SEATS, seatAccountQuotas([reading(60, 84)], FIXED_SEATS.routing)).id).toBe('worker-opus');
+    const reserved = seatAccountQuotas([reading(85, 84)], FIXED_SEATS.routing);
+    expect(formatSeatModes(FIXED_SEATS, reserved)).toStartWith('claude mode: saving (old weekly reading < 20%)');
+    const past = reading(85, -1);
+    expect(past.day).toBeUndefined();
+    expect(seatAccountQuotas([past], FIXED_SEATS.routing).claude.mode).toBe('unknown');
   });
 });
 
@@ -720,6 +587,7 @@ describe('quota classification', () => {
       ['accounts.0.windows.0.window_minutes', '300'], ['accounts.0.windows.0.used_percent', NaN],
       ['accounts.0.windows.0.resets_at', 1], ['accounts.0.windows.0.elapsed_percent', false],
       ['accounts.0.windows.0.pace', Infinity], ['accounts.0.windows.0.state', 'other'], ['accounts.0.windows.0.reason', {}],
+      ['accounts.1.day', null], ['accounts.1.day.share_percent', '1'], ['accounts.1.day.left_percent', NaN], ['accounts.1.day.next_at', 1],
       ['accounts.1.codex', undefined], ['accounts.1.codex.plan_type', 1], ['accounts.1.codex.credits', []],
       ['accounts.1.codex.credits.has_credits', 'yes'], ['accounts.1.codex.credits.unlimited', 0],
       ['accounts.1.codex.credits.balance', 12], ['accounts.1.codex.rate_limit_reached_type', false],
@@ -731,9 +599,9 @@ describe('quota classification', () => {
       at(value, keys)[key] = invalid;
       expect(() => decodeQuotaReport(value), path).toThrow();
     }
-    for (const path of ['', 'accounts.0', 'accounts.0.windows.0', 'accounts.1.codex', 'accounts.1.codex.credits']) {
+    for (const path of ['', 'accounts.0', 'accounts.0.windows.0', 'accounts.1.day', 'accounts.1.codex', 'accounts.1.codex.credits']) {
       const keys = path ? path.split('.') : [];
-      const fields = Object.keys(at(report, keys));
+      const fields = Object.keys(at(report, keys)).filter(key => key !== 'day');
       for (const key of [...fields, 'extra']) {
         const value = structuredClone(report), row = at(value, keys);
         if (key === 'extra') row.extra = true; else delete row[key];
@@ -796,7 +664,7 @@ describe('quota classification', () => {
   test.each([
     // [case, seven_day used, hours to reset, window state, account state] — elapsed at 84 h is 50%.
     // five_hour is absent, so the account state is the seven_day state.
-    ['used at 95 is exhausted', 95, 84, 'exhausted', 'exhausted'],
+    ['used at 98 is exhausted', 98, 84, 'exhausted', 'exhausted'],
     ['headroom under 15 is tight', 86, 160, 'tight', 'tight'],
     ['pace over +15 is tight', 66, 84, 'tight', 'tight'],
     ['pace +15 exactly is normal', 65, 84, 'normal', 'normal'],
@@ -810,10 +678,10 @@ describe('quota classification', () => {
 
   test.each([
     // [case, window used, hours to reset, exhaustion line, window state, account state] — elapsed at 84 h is 50%.
-    // The pace is used - 50, so a 95% window is over +15 and reads tight below a line of 100.
-    ['the default line is 95', 95, 84, undefined, 'exhausted', 'exhausted'],
-    ['94% used stays below the default line', 94, 84, undefined, 'tight', 'tight'],
-    ['a 95% window is tight at a line of 100', 95, 84, 100, 'tight', 'tight'],
+    // The pace is used - 50, so a 98% window is over +15 and reads tight below a line of 100.
+    ['the default line is 98', 98, 84, undefined, 'exhausted', 'exhausted'],
+    ['97% used stays below the default line', 97, 84, undefined, 'tight', 'tight'],
+    ['a 98% window is tight at a line of 100', 98, 84, 100, 'tight', 'tight'],
     ['a 100% window is exhausted at a line of 100', 100, 84, 100, 'exhausted', 'exhausted'],
     ['a 50% window is exhausted at the lowest line', 50, 84, 50, 'exhausted', 'exhausted'],
   ] as const)('the exhaustion line decides the state: %s', (_name, used, hours, line, windowState, accountState) => {
@@ -824,14 +692,14 @@ describe('quota classification', () => {
   });
 
   test.each([
-    ['positive balance covers an exhausted window', 97, '12.50', false, null, 'all', 0, 'normal', 'available credits cover usage'],
+    ['positive balance covers an exhausted window', 98, '12.50', false, null, 'all', 0, 'normal', 'available credits cover usage'],
     ['positive balance covers a tight window at the floor', 90, '12.50', false, null, 'all', 12.5, 'normal', 'available credits cover usage'],
-    ['unlimited credits cover usage at any floor', 97, null, true, 'rate_limit_reached', 'all', 1000, 'normal', 'unlimited credits cover usage'],
-    ['a provider limit still stops finite credits', 97, '12.50', false, 'rate_limit_reached', 'all', 0, 'exhausted', 'rate_limit_reached_type rate_limit_reached'],
-    ['zero balance does not cover usage', 97, '0', false, null, 'all', 0, 'exhausted', null],
-    ['a balance below the floor does not cover usage', 97, '12.50', false, null, 'all', 13, 'exhausted', null],
-    ['review mode leaves the account classification intact', 97, '12.50', false, null, 'review', 0, 'exhausted', null],
-    ['off mode leaves the account classification intact', 97, '12.50', false, null, 'off', 0, 'exhausted', null],
+    ['unlimited credits cover usage at any floor', 98, null, true, 'rate_limit_reached', 'all', 1000, 'normal', 'unlimited credits cover usage'],
+    ['a provider limit still stops finite credits', 98, '12.50', false, 'rate_limit_reached', 'all', 0, 'exhausted', 'rate_limit_reached_type rate_limit_reached'],
+    ['zero balance does not cover usage', 98, '0', false, null, 'all', 0, 'exhausted', null],
+    ['a balance below the floor does not cover usage', 98, '12.50', false, null, 'all', 13, 'exhausted', null],
+    ['review mode leaves the account classification intact', 98, '12.50', false, null, 'review', 0, 'exhausted', null],
+    ['off mode leaves the account classification intact', 98, '12.50', false, null, 'off', 0, 'exhausted', null],
   ] as const)('ChatGPT credit classification: %s', (_name, usedPercent, balance, unlimited, reached, mode, floor, state, reason) => {
     const reading = decodeCodexRateLimitsResult({ rateLimits: {
       primary: { usedPercent, windowDurationMins: 300, resetsAt: (NOW + 2 * HOUR) / 1000 },
@@ -840,9 +708,39 @@ describe('quota classification', () => {
     } }, new Date(NOW).toISOString());
     reading.credit_routing = { codex_credit_mode: mode, codex_credit_floor: floor };
     expect(classifyQuotaReading(reading, NOW)).toMatchObject({ state, reason, windows: [
-      { window: 'primary', state: usedPercent >= 95 ? 'exhausted' : 'tight', used_percent: usedPercent },
+      { window: 'primary', state: usedPercent >= 98 ? 'exhausted' : 'tight', used_percent: usedPercent },
       { window: 'secondary', state: 'normal' },
     ] });
+  });
+
+  test('the share of a day is the quota left at its start divided by the days left, and the first reading of the day is its start', () => {
+    const DAY = 24 * HOUR, resetMs = NOW + 7 * DAY;
+    let starts: QuotaDayStarts = {};
+    const read = (used: number, observedMs: number, nowMs = observedMs) => {
+      const reading = decodeClaudeQuotaCapture({ observed_at: new Date(observedMs).toISOString(), rate_limits: { seven_day: { used_percentage: used, resets_at: resetMs / 1000 } } });
+      starts = quotaDayStarts([reading], starts, nowMs);
+      return classifyQuotaReading(reading, nowMs, undefined, starts.claude).day;
+    };
+    // Five days are left. The use since the first reading of the day comes off the share.
+    expect(read(50, NOW + 2 * DAY)).toEqual({ share_percent: 10, left_percent: 10, next_at: new Date(NOW + 3 * DAY).toISOString() });
+    expect(read(56, NOW + 2.5 * DAY)).toMatchObject({ share_percent: 10, left_percent: 4 });
+    expect(read(61, NOW + 2.6 * DAY)).toMatchObject({ left_percent: 0 });
+    // The last reading of the day before is the start value until the new day has its own reading.
+    expect(read(61, NOW + 2.6 * DAY, NOW + 3.1 * DAY)).toMatchObject({ share_percent: 9.8, left_percent: 9.8 });
+    expect(starts.claude?.used_percent).toBe(50);
+    expect(read(64, NOW + 3.2 * DAY)).toMatchObject({ share_percent: 9, left_percent: 9 });
+    // The last day gets all that is left, and the reading ends with its week.
+    expect(read(70, NOW + 6.5 * DAY)).toEqual({ share_percent: 30, left_percent: 30, next_at: new Date(resetMs).toISOString() });
+    expect(read(70, NOW + 6.6 * DAY, resetMs)).toBeUndefined();
+    // Work of 20% a day, while another seat takes what the share does not cover, reaches the line on the last day only.
+    starts = {};
+    let used = 0;
+    const endOfDay = Array.from({ length: 7 }, (_, index) => {
+      for (let task = 0; task < 20; task += 1) if ((read(used, NOW + (index + 0.01 + task * 0.04) * DAY)?.left_percent ?? 0) > 0) used += 1;
+      return used;
+    });
+    expect(endOfDay.slice(0, 6).every(value => value < 98), String(endOfDay)).toBe(true);
+    expect(endOfDay[6]).toBeGreaterThanOrEqual(98);
   });
 
   test('a provider-reported limit is exhausted at any exhaustion line', () => {
@@ -853,7 +751,7 @@ describe('quota classification', () => {
   });
 
   test('the worst window wins and each failed field names its reason', () => {
-    const fiveHour = { used_percentage: 96, resets_at: (NOW + HOUR) / 1000 };
+    const fiveHour = { used_percentage: 98, resets_at: (NOW + HOUR) / 1000 };
     expect(claude({ five_hour: fiveHour, seven_day: week(60, 12) }).state).toBe('exhausted');
     expect(claude({ five_hour: { used_percentage: 10, resets_at: (NOW + 4 * HOUR) / 1000 }, seven_day: week(60, 12) }).state).toBe('normal');
     const cases: Array<[Record<string, unknown>, string]> = [
@@ -943,19 +841,19 @@ describe('quota classification', () => {
     const rows: Array<[string, ReturnType<typeof classifyQuotaReading>, string, string | null, Array<[string, string, string | null]>]> = [
       // [case, account report, account state, account reason, [window, state, reason]]
       ['claude weekly absent', claude({ five_hour: fiveHour(10) }), 'unknown', null, [['five_hour', 'normal', null], ['seven_day', 'unknown', 'seven_day absent']]],
-      ['claude weekly absent, five_hour exhausted', claude({ five_hour: fiveHour(96) }), 'exhausted', null, [['five_hour', 'exhausted', null], ['seven_day', 'unknown', 'seven_day absent']]],
+      ['claude weekly absent, five_hour exhausted', claude({ five_hour: fiveHour(98) }), 'exhausted', null, [['five_hour', 'exhausted', null], ['seven_day', 'unknown', 'seven_day absent']]],
       ['claude weekly absent, five_hour tight', claude({ five_hour: fiveHour(90) }), 'tight', null, [['five_hour', 'tight', null], ['seven_day', 'unknown', 'seven_day absent']]],
-      ['claude weekly malformed, five_hour exhausted', claude({ five_hour: fiveHour(96), seven_day: { used_percentage: 5 } }), 'exhausted', null, [['five_hour', 'exhausted', null], ['seven_day', 'unknown', 'seven_day.resets_at missing or not Unix seconds']]],
+      ['claude weekly malformed, five_hour exhausted', claude({ five_hour: fiveHour(98), seven_day: { used_percentage: 5 } }), 'exhausted', null, [['five_hour', 'exhausted', null], ['seven_day', 'unknown', 'seven_day.resets_at missing or not Unix seconds']]],
       ['claude weekly stale', claude({ seven_day: week(10, 84) }, stale), 'unknown', 'reading older than 30 min', [['five_hour', 'unknown', 'reading older than 30 min'], ['seven_day', 'unknown', 'reading older than 30 min']]],
       ['claude weekly malformed', claude({ five_hour: fiveHour(10), seven_day: { used_percentage: 5 } }), 'unknown', null, [['five_hour', 'normal', null], ['seven_day', 'unknown', 'seven_day.resets_at missing or not Unix seconds']]],
       ['claude non-weekly undefined', claude({ seven_day: week(10, 84) }), 'normal', null, [['five_hour', 'absent', 'five_hour absent'], ['seven_day', 'normal', null]]],
       ['claude non-weekly null', claude({ five_hour: null, seven_day: week(10, 84) }), 'normal', null, [['five_hour', 'absent', 'five_hour absent'], ['seven_day', 'normal', null]]],
       ['claude non-weekly malformed', claude({ five_hour: 'x', seven_day: week(10, 84) }), 'unknown', null, [['five_hour', 'unknown', 'five_hour is not an object'], ['seven_day', 'normal', null]]],
-      ['claude non-weekly valid', claude({ five_hour: fiveHour(96), seven_day: week(10, 84) }), 'exhausted', null, [['five_hour', 'exhausted', null], ['seven_day', 'normal', null]]],
+      ['claude non-weekly valid', claude({ five_hour: fiveHour(98), seven_day: week(10, 84) }), 'exhausted', null, [['five_hour', 'exhausted', null], ['seven_day', 'normal', null]]],
       ['codex weekly absent', codex({ primary: short, secondary: null }), 'unknown', 'no window of 10080 min', [['primary', 'normal', null], ['secondary', 'absent', 'secondary absent']]],
-      ['codex weekly absent, primary exhausted', codex({ primary: codexWindow(96, 300, 4), secondary: null }), 'exhausted', 'no window of 10080 min', [['primary', 'exhausted', null], ['secondary', 'absent', 'secondary absent']]],
+      ['codex weekly absent, primary exhausted', codex({ primary: codexWindow(98, 300, 4), secondary: null }), 'exhausted', 'no window of 10080 min', [['primary', 'exhausted', null], ['secondary', 'absent', 'secondary absent']]],
       ['codex weekly absent, primary tight', codex({ primary: codexWindow(90, 300, 4), secondary: null }), 'tight', 'no window of 10080 min', [['primary', 'tight', null], ['secondary', 'absent', 'secondary absent']]],
-      ['codex weekly malformed, primary exhausted', codex({ primary: codexWindow(96, 300, 4), secondary: { ...weekly, usedPercent: -1 } }), 'exhausted', null, [['primary', 'exhausted', null], ['secondary', 'unknown', 'secondary.usedPercent missing or not a non-negative integer']]],
+      ['codex weekly malformed, primary exhausted', codex({ primary: codexWindow(98, 300, 4), secondary: { ...weekly, usedPercent: -1 } }), 'exhausted', null, [['primary', 'exhausted', null], ['secondary', 'unknown', 'secondary.usedPercent missing or not a non-negative integer']]],
       ['codex weekly stale', codex({ primary: weekly, secondary: null }, stale), 'unknown', 'reading older than 30 min', [['primary', 'unknown', 'reading older than 30 min'], ['secondary', 'unknown', 'reading older than 30 min']]],
       ['codex weekly malformed', codex({ primary: { ...weekly, usedPercent: -1 }, secondary: null }), 'unknown', null, [['primary', 'unknown', 'primary.usedPercent missing or not a non-negative integer'], ['secondary', 'absent', 'secondary absent']]],
       ['codex non-weekly undefined', codex({ primary: weekly }), 'normal', null, [['primary', 'normal', null], ['secondary', 'absent', 'secondary absent']]],
@@ -968,7 +866,7 @@ describe('quota classification', () => {
     }
     const line = formatQuotaReport(buildQuotaReport([decodeCodexRateLimitsResult({ rateLimits: { primary: weekly, secondary: null } }, new Date(NOW).toISOString())], NOW));
     expect(line).toStartWith('chatgpt: normal | primary normal 5% used, pace +0.2, ');
-    expect(line).toContain('; secondary absent | read ');
+    expect(line).toContain('; secondary absent | share today 13.6%, 13.6% left, next day 2026-11-05T04:00:00.000Z | read ');
     expect(line).toEndWith(`read ${new Date(NOW).toISOString()} (0s ago)`);
 
     // Freshness age, stale marker, and window-level unknown reasons are visible in formatted quota output.
@@ -1019,9 +917,9 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     out({ id: message.id, result: { config: { model: 'gpt-6.2-sol' } } });
   } else if (message.method === 'account/rateLimits/read') {
     if (mode === 'error') return out({ id: message.id, error: { code: -32603, message: 'not logged in' } });
-    const primaryUsed = mode === 'primary-exhausted' ? 97 : 50;
+    const primaryUsed = mode === 'primary-exhausted' ? 98 : 50;
     const resetsAt = Math.floor(Date.now() / 1000) + 167 * 3600;
-    out({ id: message.id, result: { rateLimits: { primary: { usedPercent: primaryUsed, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 2 * 3600 }, secondary: { usedPercent: mode === 'exhausted' ? 95 : mode === '90-left' ? 10 : 1, windowDurationMins: 10080, resetsAt }, credits: { hasCredits: true, unlimited: false, balance: '34410.83' }, planType: 'pro', rateLimitReachedType: null } } });
+    out({ id: message.id, result: { rateLimits: { primary: { usedPercent: primaryUsed, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 2 * 3600 }, secondary: { usedPercent: mode === 'exhausted' ? 98 : mode === '90-left' ? 10 : 1, windowDurationMins: 10080, resetsAt }, credits: { hasCredits: true, unlimited: false, balance: '34410.83' }, planType: 'pro', rateLimitReachedType: null } } });
   }
 });
 `;
@@ -1090,7 +988,7 @@ process.exit(${exitCode});
   return log;
 }
 
-function magpieSubscription(nowMs: number, used = 97) {
+function magpieSubscription(nowMs: number, used = 98) {
   return {
     provider: 'codex', kind: 'subscription', name: 'private-magpie-name', user: 'private-magpie-user@example.invalid',
     readAt: new Date(nowMs).toISOString().replace('Z', '+00:00'),
@@ -1980,10 +1878,10 @@ ${agyCatalogScript('signed_out', '1.5.21')}`);
     ]);
     expect(text.stdout).not.toContain('agy_gemini weekly:');
     expect(text.stdout).not.toContain('agy_other weekly:');
-    expect(text.stdout).toContain('route simple_fast: worker (agy gemini-4-neon-high; agy_gemini unknown)');
+    expect(text.stdout).toContain('route simple_fast: worker (agy gemini-4-neon-high; agy_gemini unknown, by priority 1)');
     // rh quota passes no running-worker counts, so its route lines show none.
     expect(text.stdout.split('\n').filter(line => line.startsWith('route ') && line.includes('running'))).toEqual([]);
-    expect(text.stdout).toContain('route simple_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini unknown)');
+    expect(text.stdout).toContain('route simple_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini unknown, by priority 1)');
     const calls = readFileSync(f.agyLog, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     expect(calls).toEqual([{
       args: ['-p', '/usage'], cwd: expect.stringContaining('rh-agy-quota-'), files: [], stdinIgnored: true,
@@ -2084,6 +1982,25 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     expect(readFileSync(cacheFile, 'utf8')).toBe(unowned);
   });
 
+  test('the first reading of the day is kept in a 0600 file, so a later read shows what the day used, and an unowned file stays', async () => {
+    const f = fixture(null);
+    const clock = Date.parse('2026-12-05T10:00:00.000Z');
+    const read = async (used: number, minutes: number) => {
+      const nowMs = clock + minutes * 60_000;
+      writeFileSync(join(f.home, '.repo-harness', 'quota', 'claude.json'), JSON.stringify({ observed_at: new Date(nowMs).toISOString(),
+        rate_limits: { seven_day: { used_percentage: used, resets_at: clock / 1000 + 100 * 3600 } } }));
+      return (await readQuotaReport(f.env, 98, { now: () => nowMs })).accounts[0]?.day;
+    };
+    expect(await read(50, 0)).toMatchObject({ share_percent: 10, left_percent: 10 });
+    expect(await read(56, 5)).toMatchObject({ share_percent: 10, left_percent: 4 });
+    const starts = join(f.home, ...QUOTA_DAY_START_PATH);
+    if (process.platform !== 'win32') expect(statSync(starts).mode & 0o777).toBe(0o600);
+    expect(readFileSync(quotaCachePath(f.env), 'utf8')).not.toContain('left_percent');
+    writeFileSync(starts, '{"owner":"keep-me"}');
+    expect(await read(57, 10)).toMatchObject({ left_percent: 8.6 });
+    expect(readFileSync(starts, 'utf8')).toBe('{"owner":"keep-me"}');
+  });
+
   test('different CODEX_HOME gets a live read under the same HOME and a partial refresh preserves another provider TTL', async () => {
     const f = fixture(null, true);
     let clock = Date.parse('2026-12-05T10:00:00.000Z');
@@ -2175,7 +2092,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain('route simple_deep: none (Antigravity is disabled in Hosts; claude tight, reserved for the orchestrator)');
     expect(result.stdout).toContain('route important_deep: none (claude tight, reserved for the orchestrator; Antigravity is disabled in Hosts)');
-    expect(result.stdout).toContain('route important_fast: worker (codex gpt-6.3-astra medium; chatgpt normal, pace +9.4); skipped worker-neon: Antigravity is disabled in Hosts; skipped worker-opus: claude tight, reserved for the orchestrator');
+    expect(result.stdout).toContain('route important_fast: worker (codex gpt-6.3-astra medium; chatgpt normal, share left today 12.9%, priority 1, pace +9.4); skipped worker-neon: Antigravity is disabled in Hosts; skipped worker-opus: claude tight, reserved for the orchestrator');
     expect(result.stdout).toContain('route frontend: none (claude tight, reserved for the orchestrator; Antigravity is disabled in Hosts; frontend waits for claude or neon)');
     const json = quota(['--json'], f.env);
     expect(json.status, json.stderr).toBe(0);
@@ -2295,9 +2212,9 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     expect(decodeQuotaReport(JSON.parse(result.stdout)).accounts.map(account => account.account)).toEqual(['claude', 'chatgpt']);
     expect(existsSync(f.agyLog)).toBe(false);
   });
-  test('the stored exhaustion line decides whether a 95% window blocks the gatekeeper (#2909)', () => {
+  test('the stored exhaustion line decides whether a 98% window blocks the gatekeeper (#2909)', () => {
     const f = fixture('exhausted');
-    // An absent seats section reads as the defaults, so the host line is 95: this window is exhausted and refuses.
+    // An absent seats section reads as the defaults, so the host line is 98: this window is exhausted and refuses.
     expect((JSON.parse(quota(['--json'], f.env).stdout) as QuotaReport).accounts[1]).toMatchObject({ state: 'exhausted' });
     const blocked = seatsArgv(['gatekeeper', '--pr', '2262', '--json'], f.env);
     expect([blocked.status, JSON.parse(blocked.stderr).error]).toEqual([1, 'seat_quota_exhausted']);
@@ -2305,9 +2222,9 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats: { ...DEFAULT_SEATS_CONFIG, gatekeeper,
       routing: { ...DEFAULT_SEATS_CONFIG.routing, exhausted_at_or_above_used: 100 } } }));
     const report = JSON.parse(quota(['--json'], f.env).stdout) as QuotaReport;
-    // The same 95% weekly window is now tight: over the headroom and pace rules, below the exhaustion line.
+    // The same 98% weekly window is now tight: over the headroom and pace rules, below the exhaustion line.
     expect(report.accounts[1]?.state).toBe('tight');
-    expect(report.accounts[1]?.windows.find(window => window.window === 'secondary')).toMatchObject({ state: 'tight', used_percent: 95 });
+    expect(report.accounts[1]?.windows.find(window => window.window === 'secondary')).toMatchObject({ state: 'tight', used_percent: 98 });
     const launched = seatsArgv(['gatekeeper', '--pr', '2262', '--json'], f.env);
     expect(launched.status, launched.stderr).toBe(0);
     expect(JSON.parse(launched.stdout).argv).toContain('gpt-6.3-astra');
@@ -2324,7 +2241,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     } }));
     const resetsAt = Math.floor(Date.now() / 1000) + 2 * 3600;
     writeFileSync(join(f.home, '.repo-harness', 'quota', 'claude.json'), JSON.stringify({ observed_at: new Date().toISOString(), rate_limits: {
-      five_hour: { used_percentage: 97, resets_at: resetsAt }, seven_day: { used_percentage: 95, resets_at: resetsAt },
+      five_hour: { used_percentage: 99, resets_at: resetsAt }, seven_day: { used_percentage: 98, resets_at: resetsAt },
     } }));
     const result = quota(['--json'], f.env);
     expect(result.status, result.stderr).toBe(0);
@@ -2343,7 +2260,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     expect(text.status).toBe(0);
     const lines = text.stdout.trim().split('\n');
     expect(lines.slice(0, 2).map(line => line.split(' | ')[0])).toEqual(['claude: exhausted', 'chatgpt: normal']);
-    expect(lines.slice(2, 4)).toEqual(['claude mode: saving (5% left < 20%)', 'codex mode: normal (90% left)']);
+    expect(lines.slice(2, 4)).toEqual(['claude mode: saving (2% left < 20%)', 'codex mode: normal (90% left)']);
     for (const expected of ['route simple_fast: worker (codex gpt-6.3-astra medium',
       'route simple_deep: worker-deep (pi magpie/codex/gpt-6.2-sol medium',
       'gatekeeper: gatekeeper (codex gpt-6.3-astra high']) expect(text.stdout).toContain(expected);
@@ -2371,7 +2288,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       routing: { ...DEFAULT_SEATS_CONFIG.routing, codex_credit_mode: 'all', codex_credit_floor: 0 } } }));
     const result = quota([], f.env);
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain('chatgpt: normal | available credits cover usage | primary exhausted 97% used');
+    expect(result.stdout).toContain('chatgpt: normal | available credits cover usage | primary exhausted 98% used');
     expect(result.stdout).toContain('gatekeeper: gatekeeper (codex gpt-6.3-astra high; chatgpt normal)');
     expect(existsSync(magpieLog)).toBe(false);
   });
@@ -2388,7 +2305,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     expect(report.accounts[1]).toMatchObject({
       account: 'chatgpt', source: 'magpie_quota', state: 'normal', reason: 'available credits cover usage',
       observed_at: new Date(card.readAt).toISOString(),
-      windows: [{ window: 'weekly', used_percent: 97, resets_at: new Date(card.windows[0]!.resetsAt!).toISOString() }],
+      windows: [{ window: 'weekly', used_percent: 98, resets_at: new Date(card.windows[0]!.resetsAt!).toISOString() }],
       codex: { credits: { balance: '12.50', has_credits: true, unlimited: false } },
     });
     expect(JSON.parse(readFileSync(magpieLog, 'utf8'))).toEqual(['quota', 'codex', '--json']);
@@ -2428,14 +2345,14 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     const lines = () => quota([], f.env).stdout.trim().split('\n');
     const selected = (text: string[]) => text.filter(line => line.startsWith('gatekeeper:') || line.startsWith('route important_deep:'));
     expect(selected(lines())).toEqual([
-      'route important_deep: worker-opus (claude opus high; claude unknown); skipped worker-neon-deep: Antigravity is disabled in Hosts',
+      'route important_deep: worker-opus (claude opus high; claude unknown, by priority 1); skipped worker-neon-deep: Antigravity is disabled in Hosts',
       'gatekeeper: none (chatgpt exhausted)',
     ]);
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats: { ...FIXED_SEATS,
       routing: { ...FIXED_SEATS.routing, codex_credit_mode: 'review', codex_credit_floor: 2000 } } }));
     const granted = lines();
     expect(selected(granted)).toEqual([
-      'route important_deep: worker-opus (claude opus high; claude unknown); skipped worker-neon-deep: Antigravity is disabled in Hosts',
+      'route important_deep: worker-opus (claude opus high; claude unknown, by priority 1); skipped worker-neon-deep: Antigravity is disabled in Hosts',
       'gatekeeper: gatekeeper (codex gpt-6.3-astra high; chatgpt exhausted, on credits)',
     ]);
     expect(granted.find(line => line.startsWith('chatgpt:'))).toStartWith('chatgpt: exhausted');
@@ -2525,7 +2442,7 @@ process.exit(0);
     expect(text).toContain('agy_other: unknown');
 
     const routes = formatSeatRoutes(seats, seatAccountQuotas(report.accounts, seats.routing), undefined, ['antigravity', 'claude', 'codex', 'pi']);
-    expect(routes).toContain('route important_deep: worker-claude (agy claude-opus-5-5-high; agy_other unknown)');
+    expect(routes).toContain('route important_deep: worker-claude (agy claude-opus-5-5-high; agy_other unknown, by priority 1)');
 
     const pool = decodeSeatPool(buildSeatPool(seats, [
       emptySeatPoolProbe('claude', 'not_installed'),
