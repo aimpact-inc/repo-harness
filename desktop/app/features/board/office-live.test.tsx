@@ -8,7 +8,7 @@ import { boardRoom, boardRoomIsLoose, parseWorkspaceLocation, workspaceHash } fr
 import { translate, type OperatorMessageKey } from "../../i18n";
 import { OFFICE_ART, OFFICE_ART_PALETTE, type OfficeArtName } from "../../theme/office-art";
 import { buildingScene, seatDesks } from "./OfficeScenes";
-import { fitBadge, floorPlan } from "./office-layout";
+import { BUILDING_NEXT_CHECK, fitBadge, floorPlan } from "./office-layout";
 import {
   officeBuildingView,
   officeDeskPlan,
@@ -323,6 +323,11 @@ describe("the office pictures", () => {
     expect(cut.endsWith("…")).toBe(true);
     expect(cut.length).toBeLessThan(30);
     expect(fitBadge("席位信箱和原生叫醒", 80).length).toBeLessThan(6);
+    // A time is never cut, also on another day.
+    for (const locale of ["en", "zh"] as const) {
+      const check = translate(locale, "console.office.nextCheck", { time: "12-23 09:00" });
+      expect(fitBadge(check, BUILDING_NEXT_CHECK.width)).toBe(check);
+    }
   });
 
   test("every picture uses only colors of the palette", () => {
