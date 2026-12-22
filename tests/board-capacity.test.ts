@@ -18,6 +18,7 @@ import { CLAUDE_QUOTA_CAPTURE_PATH, QUOTA_PROTOCOL, type QuotaReport } from '../
 import { SEAT_MAILBOX_KEY_ENV } from '../src/core/board/seats-dispatch/seat-reset';
 import type { SeatPoolProbe } from '../src/core/board/seats-dispatch/seat-pool';
 import { DEFAULT_SEATS_CONFIG, type SeatsConfigV1 } from '../src/core/board/seats-settings';
+import { workerSeats } from './helpers/seat-config-fixture';
 import * as mailboxClient from '../src/effects/board/mailbox-client';
 import { mailboxServicePaths } from '../src/effects/board/mailbox-paths';
 import { takeSeatMailboxKey } from '../src/effects/seat-mailbox-key';
@@ -177,8 +178,10 @@ describe('capacity snapshot (#3976)', () => {
 
     const dirtySeats: SeatsConfigV1 = {
       ...DEFAULT_SEATS_CONFIG,
-      worker: { ...DEFAULT_SEATS_CONFIG.worker!, runtime: 'claude', model: 'sk-ant-api03-secret123' },
-      'worker-neon': { ...DEFAULT_SEATS_CONFIG['worker-neon']!, runtime: 'agy', model: 'gemini-4-neon-high' },
+      workers: workerSeats(
+        { runtime: 'claude', model: 'sk-ant-api03-secret123', effort: null },
+        { runtime: 'agy', model: 'gemini-4-neon-high', effort: null },
+      ),
     };
 
     const dirtyProbes: readonly SeatPoolProbe[] = [
@@ -341,7 +344,7 @@ describe('capacity snapshot (#3976)', () => {
     const inventory = (repositoryId?: string) => JSON.stringify({
       jsonrpc: '2.0', id: 1, result: { terminals: [{
         address, state: 'live', turn: 3, status: { state: 'idle' },
-        labels: { 'repo-harness.seat': 'worker', 'repo-harness.repository': repositoryId },
+        labels: { 'repo-harness.seat': 'worker-astra-medium', 'repo-harness.repository': repositoryId },
       }] },
     });
     writeFileSync(join(root, 'hc'), `#!/bin/sh
@@ -740,7 +743,7 @@ if (args[0] === 'connect') {
     cwd: '/Users/alice/private',
     status: { state: 'working', msg: 'SECRET TERMINAL TEXT' },
     status_ms: 1733392800000,
-    labels: { 'repo-harness.seat': 'worker-neon', 'repo-harness.issue': '3976', 'herdr.space': 'sp-1' },
+    labels: { 'repo-harness.seat': 'worker-neon-high', 'repo-harness.issue': '3976', 'herdr.space': 'sp-1' },
   });
   console.log(JSON.stringify({
     jsonrpc: '2.0',

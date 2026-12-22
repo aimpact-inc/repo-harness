@@ -1,4 +1,7 @@
+import { EFFORT_LEVELS } from '../../core/board/seat-model-ids';
 import { MODEL_FAMILY_LABELS } from '../../core/board/seats-settings';
+
+export { EFFORT_LEVELS };
 
 // Moved from the existing installer: one owner for logical persona parsing,
 // declared writability and the user's configured model/effort projections.
@@ -6,7 +9,6 @@ export const MANAGED_AGENTS = ['explorer', 'deep-reasoner', 'harness-evaluator']
 export const WRITABLE_AGENTS: ReadonlySet<string> = new Set(['harness-evaluator']);
 export interface ParsedRole { name: string | undefined; description: string | undefined; model: string | undefined; effort: string | undefined; body: string }
 export type RoleValidation = {ok: true; sourceDescription: string} | {ok: false; kind?: string; reason: string};
-export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"];
 
 export function parseRoleNameScalar(rawValue: unknown): string | undefined {
   if (typeof rawValue !== "string") return undefined;

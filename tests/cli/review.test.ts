@@ -1487,7 +1487,7 @@ test('collect writes Seat: gatekeeper or Seat: reviewer into acceptance claim an
     expect(bodies[0]).toContain(`Role: acceptor\nSeat: ${expectedSeat}\n`);
     expect(bodies[2]).toContain(`\nSeat: ${expectedSeat}\n`);
   }
-  const worker = seatFixture([receiptBlock(publishReceipt())], { seat: 'worker' });
+  const worker = seatFixture([receiptBlock(publishReceipt())], { seat: 'worker-opus-high' });
   const refused = await runCollect(worker, undefined, 'worker');
   expect(refused.status).toBe(2);
   expect(JSON.parse(refused.stdout)).toMatchObject({ ok: false, error: 'review_receipt_invalid', posted: [] });

@@ -6,7 +6,8 @@ import { parseReviewPacket, reviewPacket, REVIEW_LAUNCH_LINE } from '../../src/c
 import type { BoardPullRequestV1, BoardV1 } from '../../src/core/board/board-contract';
 import { buildQuotaReport } from '../../src/core/board/seats-dispatch/quota';
 import { emptySeatPoolProbe, type SeatPoolProbe } from '../../src/core/board/seats-dispatch/seat-pool';
-import { ASTRA_MODEL, DEFAULT_SEATS_CONFIG, PI_ASTRA_MODEL } from '../../src/core/board/seats-settings';
+import { ASTRA_MODEL, PI_ASTRA_MODEL } from '../../src/core/board/seat-model-ids';
+import { DEFAULT_SEATS_CONFIG } from '../../src/core/board/seats-settings';
 import { decodeIssueComments } from '../../src/core/board/source';
 import { sha256Prefixed } from '../../src/core/evidence/sha256';
 import { createCosignRequest, type CosignRequestV1 } from '../../src/core/review/cosign';

@@ -447,7 +447,14 @@ function doctorChecks(
     const source: InitHookCheckSource = entry.id === 'security-config' ? 'security' : 'doctor';
     let checkStatus: InitHookCheckStatus = entry.status;
 
-    if (entry.id === 'cli-update' && entry.status === 'warn') {
+    if (entry.id === 'seat-tiers' && entry.status === 'warn') {
+      checkStatus = 'needs_agent';
+      addAction(actions, {
+        id: 'seats.tiers', status: 'needs_agent', reason: entry.detail, requires_agent: true,
+        risk: 'The lists decide which subscription does each task. Follow repo-harness-setup references/seat-tiers.md, and write the lists only after the owner confirms them.',
+        command: 'rh seats pool --json', verification: verificationCommand(target, checkUpdates),
+      }, ['doctor.seat-tiers']);
+    } else if (entry.id === 'cli-update' && entry.status === 'warn') {
       const command = parseActionCommand(entry.detail);
       if (command) {
         checkStatus = 'needs_agent';

@@ -4,7 +4,6 @@ import {
 } from '../../../core/board/seats-dispatch/standalone-intake';
 import { bodyLinks, type BoardSeatTerminalReadV1 } from '../../../core/board/board-contract';
 import { readMergeHold, readParkedItem } from '../../../core/board/merge-hold';
-import type { SeatOverridesV1 } from '../../../core/board/seats-dispatch/seat-overrides';
 import type { SeatAccountQuotas } from '../../../core/board/seats-dispatch/seat-routing';
 import { isWorkerSeat, type SeatId, type SeatsConfigV1 } from '../../../core/board/seats-settings';
 import {
@@ -26,7 +25,6 @@ export interface ScanReadyStandaloneIssuesInput {
   readonly gh_runner?: (args: readonly string[]) => GhCallResult;
   readonly seats: SeatsConfigV1;
   readonly quota: SeatAccountQuotas;
-  readonly overrides?: SeatOverridesV1;
 }
 
 const RUN_LOCAL_LABEL = 'rh:run-local';
@@ -105,7 +103,7 @@ export function scanReadyStandaloneIssues(input: ScanReadyStandaloneIssuesInput)
       if (candidate.blocker_count === undefined) continue;
       const blockedBy = readBlockedBy(input, input.repository, candidate.number, candidate.blocker_count);
       if (classifyStandaloneCandidateMetadata({
-        ...metadata, blocked_by: blockedBy, seats: input.seats, quota: input.quota, overrides: input.overrides,
+        ...metadata, blocked_by: blockedBy, seats: input.seats, quota: input.quota,
       }) === 'ineligible') continue;
       if (readLinkedIssues().has(candidate.number)) continue;
       const thread = readIssueComments(input, input.repository, candidate.number);

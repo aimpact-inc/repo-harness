@@ -6,7 +6,7 @@ import { spawnSync } from "child_process";
 import { planAdoption } from "../src/effects/adoption/plan";
 import { applyAdoptionPlan } from "../src/effects/fs-transaction";
 import { MANAGED_PACKAGE_SCRIPTS, RETIRED_PACKAGE_SCRIPT_KEYS } from "../src/core/adoption/package-scripts";
-import { ROUTING_CLASSES, defaultSeatsConfig } from "../src/core/board/seats-settings";
+import { ROUTING_CLASSES } from "../src/core/board/seats-settings";
 import { dispatchInputRelativePath } from "../src/core/board/seats-dispatch/dispatch-input";
 
 const ROOT = join(import.meta.dir, "..");
@@ -32,16 +32,12 @@ function collectFiles(root: string, current = root): string[] {
 describe("issue-flow skill parity", () => {
   const skillRoot = join(ROOT, "assets/skills/repo-harness-issue-flow");
 
-  test("documents each default worker chain and omits retired routes", () => {
+  test("documents each worker list and omits retired routes", () => {
     const orchestrator = readFileSync(join(skillRoot, "references/orchestrator.md"), "utf-8");
-    const { routing } = defaultSeatsConfig();
-    for (const route of ROUTING_CLASSES) {
-      const chain = routing[route].map((seat) => `\`${seat}\``).join(" → ");
-      expect(orchestrator).toContain(`| \`${route}\` | ${chain} |`);
-    }
+    for (const route of ROUTING_CLASSES) expect(orchestrator).toContain(`\`${route}\``);
     for (const file of collectFiles(skillRoot).filter((path) => path.endsWith(".md"))) {
       const text = readFileSync(join(skillRoot, file), "utf-8");
-      expect(text).not.toMatch(/terra|worker-light.*important_fast/);
+      expect(text).not.toMatch(/terra|important_(deep|fast)|simple_(deep|fast)/);
     }
   });
 

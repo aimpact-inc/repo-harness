@@ -29,7 +29,7 @@ function workspace(): string {
 /** A worker that hc has reported idle for one hour. */
 const idleWorker = (address: string, issue = '45'): BoardSeatTerminalReadV1 => ({
   address, name: null, agent: 'codex', state: 'live', status: 'idle', status_kind: null, status_msg: null, status_ms: NOW - 3_600_000,
-  turn: 3, cwd: null, where: 'space / tab', agent_pid: 7, labels: { seat: 'worker', issue, parent: '9' },
+  turn: 3, cwd: null, where: 'space / tab', agent_pid: 7, labels: { seat: 'worker-opus-high', issue, parent: '9' },
 });
 
 function mailbox() {
@@ -176,7 +176,7 @@ const out = value => { console.log(JSON.stringify(value)); process.exit(0); };
 const terminal = (address, seat) => ({ address, name: null, state: 'live', turn: 3, cwd: ${JSON.stringify(root)}, pid: 1, reason: null, status: { state: 'idle' },
   foreground: { pid: 2, name: 'claude', argv: ['claude'], cwd: '/' }, labels: { 'repo-harness.seat': seat, 'repo-harness.repository': '${identity.repository}' } });
 if (cmd === 'ls') out({ terminals: [{ address: 't5', state: 'live' }], hidden_finished: 0, machines: [] });
-if (cmd === 'get') out(rest.at(-1) === 't5' ? terminal('t5', 'orchestrator') : terminal('t2', 'worker'));
+if (cmd === 'get') out(rest.at(-1) === 't5' ? terminal('t5', 'orchestrator') : terminal('t2', 'worker-opus-high'));
 if (cmd === 'wait') out({ ended: true, reason: 'status', status: 'idle', turn: 3 });
 if (cmd === 'keys' || cmd === 'send') { require('node:fs').appendFileSync(${JSON.stringify(log)}, rest.join(' ') + '\\n'); out({ status: null, turn: 4 }); }
 out({ started: null, turn: 4 });

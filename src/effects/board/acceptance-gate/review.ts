@@ -40,7 +40,7 @@ import { isRecord } from '../../../core/evidence/is-record';
 import { readRestReviewThreads, readReviewRows } from '../../publication/merge-readiness-reviews';
 import type { InstallProfile } from '../../../core/skill-surface/plugin-manifest';
 import { readRecordedInstallProfile } from '../../host-config/install-state';
-import { isWorkerSeat, seatHostId, unavailablePiSeat, type SeatConfigV1, type SeatId } from '../../../core/board/seats-settings';
+import { isWorkerSeat, seatHostId, unavailablePiSeat, type RoleSeatId, type SeatConfigV1, type SeatId } from '../../../core/board/seats-settings';
 import { seatModelBlock, seatPoolRoutes, unavailableDefaultSeatReason, type SeatPoolProbe } from '../../../core/board/seats-dispatch/seat-pool';
 import { modelFamily } from '../../../core/review/model-family';
 import { isReviewRuntimeId, type ReviewRuntimeId } from '../../../core/review/review-runtimes';
@@ -898,7 +898,7 @@ export function planReviewSeatPool(
     unavailableDefaultSeatReason(id, unavailable_defaults, overrides)
     ?? disabledAgySeat(seat, enabled_runtimes)
     ?? seatModelBlock(id, seat, seats, probes);
-  const substitutions = (id: SeatId, configured: SeatConfigV1, reason: string): SeatRouteV1[] =>
+  const substitutions = (id: RoleSeatId, configured: SeatConfigV1, reason: string): SeatRouteV1[] =>
     seatPoolRoutes(id, configured, configuration, probes, quota)
       .filter(seat => id !== 'gatekeeper-light' || enabled_runtimes.includes(seatHostId(seat.runtime)))
       .map(seat => ({ id, seat, line: `${id}: ${id}`, substitution: seatSubstitution(id, configured, seat, reason) }));

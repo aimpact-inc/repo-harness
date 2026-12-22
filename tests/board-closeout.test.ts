@@ -60,7 +60,7 @@ if [ "$stage fetch failed" = "${row.scenario}" ] || [ "${row.scenario}" = "provi
     const closed: string[] = [];
     const terminal = {
       address: 't1', name: null, agent: 'claude', state: 'live', status: 'done', status_kind: null, status_msg: null,
-      status_ms: null, turn: 1, cwd: root, foreground_cwd: root, where: null, agent_pid: null, labels: { seat: 'worker', pr: '21' },
+      status_ms: null, turn: 1, cwd: root, foreground_cwd: root, where: null, agent_pid: null, labels: { seat: 'worker-opus-high', pr: '21' },
     } as const;
     if (row.action === 'reap') {
       // The origin branch disappears between planning and the final terminal read.
@@ -116,7 +116,7 @@ if [ "$stage fetch failed" = "${row.scenario}" ] || [ "${row.scenario}" = "provi
     const result = await closeout;
     expect(readFileSync(acknowledged, 'utf8').trim().split('\n')).toEqual(stages);
     expect(closed).toEqual(row.keep === null ? ['t1'] : []);
-    expect(result.panes).toEqual([{ address: 't1', seat: 'worker', outcome: row.keep === null ? 'closed' : 'kept', reason: row.keep }]);
+    expect(result.panes).toEqual([{ address: 't1', seat: 'worker-opus-high', outcome: row.keep === null ? 'closed' : 'kept', reason: row.keep }]);
   } finally {
     clearInterval(timer);
     if (previousGit === undefined) delete process.env.REPO_HARNESS_GIT_BIN;

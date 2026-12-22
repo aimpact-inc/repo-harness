@@ -3,14 +3,10 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { A12_NO_PR_MS } from '../src/core/board/attention-constants';
-import { DispatchError, bundleRouteClass, nextDispatchUnit, planDispatch, type DispatchPlanV1 } from '../src/core/board/seats-dispatch/dispatch';
+import { DispatchError, SeatTiersMissingError, bundleRouteClass, nextDispatchUnit, planDispatch, type DispatchPlanV1 } from '../src/core/board/seats-dispatch/dispatch';
 import {
-  DEEP_EXECUTION_MODE_LINE,
   DISPATCH_INPUT_VERSION_MARKER,
   DISPATCH_TIME_CEILING_MINUTES,
-  FAST_A_EXECUTION_MODE_LINE,
-  FAST_B_EXECUTION_MODE_LINE,
-  dispatchExecutionBand,
   dispatchExecutionModeLine,
   dispatchInputRelativePath,
   extractAdrAppliesTo,
@@ -36,16 +32,16 @@ import { HerdrCoreError, type HcTerminal } from '../src/effects/terminal/herdr-c
 import { RH_LABEL } from '../src/effects/terminal/herdr-labels';
 import { classifyQuotaReading, decodeClaudeQuotaCapture } from '../src/core/board/seats-dispatch/quota';
 import { issueClaim } from '../src/core/board/protocol-comments';
-import { seatAccountQuotas, seatSubstitution, type SeatAccountQuotas, type SeatRouteV1 } from '../src/core/board/seats-dispatch/seat-routing';
-import { emptySeatPoolProbe, resolveDefaultSeats, seatModelBlock, unavailableDefaultSeatReason, type SeatPoolProbe } from '../src/core/board/seats-dispatch/seat-pool';
-import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET, decodeSeatsConfig, defaultSeatsConfig, getSeatConfig, isDeepSeatModelEligible, isRoutingClassSubstitutionEligible, unavailablePiSeat, type SeatRuntime } from '../src/core/board/seats-settings';
+import { seatAccountQuotas, type SeatAccountQuotas } from '../src/core/board/seats-dispatch/seat-routing';
+import { emptySeatPoolProbe, seatModelBlock, type SeatPoolProbe } from '../src/core/board/seats-dispatch/seat-pool';
+import { DEFAULT_SEATS_CONFIG, getSeatConfig, newWorkerSeat } from '../src/core/board/seats-settings';
 import type { BoardCommentV1, BoardParentReadV1, BoardSubIssueReadV1 } from '../src/core/board/source';
 import parentFixture from './fixtures/board/parent-1474.graphql.json';
 import { agyCatalogScript } from './helpers/agy-cli-fixture';
 import { boardGraphqlFixture, boardRestFixture, profileEnv } from './helpers/board-rest-fixture';
 import { removeLaunchHomes } from './helpers/mailbox-service-fixture';
 import { initGitRepo, run, tmpWorkspace, withTempRepo } from './helpers/repo-fixture';
-import { FIXED_SEATS } from './helpers/seat-config-fixture';
+import { FIXED_SEATS, routeList, workerSeats } from './helpers/seat-config-fixture';
 
 const NORMAL: SeatAccountQuotas = {
   claude: { state: 'normal', remaining: 80, mode: 'normal' },
@@ -67,7 +63,7 @@ const planBody = (limit: number, order: Order = ORDER) => `repo-harness plan\n\n
 
 function issue(number: number, extra: Partial<BoardSubIssueReadV1> = {}): BoardSubIssueReadV1 {
   return {
-    number, title: `issue ${number}`, url: '', state: 'open', labels: ['route:important_deep'], milestone: null,
+    number, title: `issue ${number}`, url: '', state: 'open', labels: ['route:deep'], milestone: null,
     comments: { truncated: false, comments: [] }, blocked_by: [], pull_request_candidates: [], ...extra,
   };
 }
@@ -149,7 +145,7 @@ function routeDispatchGh(labels: readonly string[], plan: string) {
 
 test('a ready issue dispatches to its route seat; every other state is skipped with its reason', () => {
   const plan = planDispatch({
-    seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [],
+    seats: FIXED_SEATS, quota: NORMAL, terminals: [],
     parent: read([
       issue(1),
       issue(2),
@@ -164,7 +160,7 @@ test('a ready issue dispatches to its route seat; every other state is skipped w
     ]),
   });
   expect(reasons(plan)).toEqual(['1:dispatch', '2:held', '3:blocked', '4:claimed', '5:kind_label_invalid', '6:closed', '7:dispatch', '8:not_sub_issue']);
-  expect(plan.decisions[0]).toMatchObject({ seat: 'worker-opus', route_class: 'important_deep' });
+  expect(plan.decisions[0]).toMatchObject({ seat: 'worker-opus-high', route_class: 'deep' });
 });
 
 test('a Claude Cloud claim blocks dispatch of its issue without holding a local seat or a bundle', () => {
@@ -174,7 +170,7 @@ test('a Claude Cloud claim blocks dispatch of its issue without holding a local 
   };
   const thread = withComments(cloud);
   const plan = planDispatch({
-    seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [],
+    seats: FIXED_SEATS, quota: NORMAL, terminals: [],
     parent: read([issue(1, thread), issue(3)], 4, [1, 3]),
   });
   expect(reasons(plan)).toEqual(['1:claimed', '3:dispatch']);
@@ -186,14 +182,14 @@ test.each([
   ['cloud claim from a non-seat account', { performed_via_github_app: { slug: 'claude' }, author_association: 'NONE' }],
 ] as const)('%s leaves the issue open for dispatch', (_name, fields) => {
   const thread = withComments({ ...comment('repo-harness issue claim\nSeat: cloud'), ...fields });
-  const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: read([issue(1, thread)], 4, [1]) });
+  const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: read([issue(1, thread)], 4, [1]) });
   expect(reasons(plan)).toEqual(['1:dispatch']);
 });
 
 test('a local claim status can close a cloud claim', () => {
   const cloud = { ...comment('repo-harness issue claim\nSeat: cloud'), performed_via_github_app: { slug: 'claude' } };
   const release = comment(`repo-harness issue claim status\nClaim: ${cloud.url}\nStatus: released`, '2026-11-09T11:00:00Z');
-  const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: read([issue(1, withComments(cloud, release))], 4, [1]) });
+  const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: read([issue(1, withComments(cloud, release))], 4, [1]) });
   expect(reasons(plan)).toEqual(['1:dispatch']);
 });
 
@@ -203,7 +199,7 @@ test('a cloud claim status cannot close a local claim', () => {
     ...comment(`repo-harness issue claim status\nClaim: ${claim.url}\nStatus: released`, '2026-11-09T11:00:00Z'),
     performed_via_github_app: { slug: 'claude' },
   };
-  const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: read([issue(1, withComments(claim, release))], 4, [1]) });
+  const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: read([issue(1, withComments(claim, release))], 4, [1]) });
   expect(reasons(plan)).toEqual(['1:claimed']);
 });
 
@@ -218,7 +214,7 @@ test('a REST cloud claim status closes only the cloud claim URL it names', () =>
     ], 'cloud issue thread');
   };
   const parent = read([issue(1, withComments(...comments(1))), issue(3, withComments(...comments(3)))], 4, [1, 3]);
-  const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent });
+  const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent });
   expect(reasons(plan)).toEqual(['1:dispatch', '3:claimed']);
   expect(issueClaim(parent.sub_issues[1]!.comments, 3).status).toBe('none');
 });
@@ -226,7 +222,7 @@ test('a REST cloud claim status closes only the cloud claim URL it names', () =>
 test('a typed park skips its unit and dispatch continues to the next ready unit', () => {
   const park = comment('repo-harness merge hold\nCategory: deployment_request\nNon-blocking: true\nReason: Approve production deployment.');
   const plan = planDispatch({
-    seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [],
+    seats: FIXED_SEATS, quota: NORMAL, terminals: [],
     parent: read([issue(1, withComments(park)), issue(3)], 4, [1, 3]),
   });
   expect(plan.decisions[0]).toEqual({ issue: 1, action: 'skip', reason: 'parked', detail: '[deployment_request] Approve production deployment.' });
@@ -247,7 +243,7 @@ test('dispatch reads the full REST issue thread when a park and a claim release 
     comment('Progress update', new Date(Date.parse(park.created_at) + (index + 1) * 1_000).toISOString()));
   const subIssue = {
     ...candidate,
-    labels: { pageInfo: { hasNextPage: false }, nodes: [{ name: 'route:important_deep' }] },
+    labels: { pageInfo: { hasNextPage: false }, nodes: [{ name: 'route:deep' }] },
     blockedBy: { pageInfo: { hasNextPage: false }, nodes: [] },
     comments: { nodes: [park, ...progress, claim, release].map(graphComment) },
   };
@@ -261,11 +257,14 @@ test('dispatch reads the full REST issue thread when a park and a claim release 
   const commentPages: string[] = [];
   const home = mkdtempSync(join(tmpdir(), 'dispatch-park-thread-'));
   try {
+    const env: NodeJS.ProcessEnv = { ...profileEnv(home, 'cloud'), PATH: home };
+    mkdirSync(join(env.HOME!, '.repo-harness'), { recursive: true });
+    writeFileSync(join(env.HOME!, '.repo-harness', 'config.json'), JSON.stringify({ seats: FIXED_SEATS }));
     const { plan } = await runDispatch({
       repo_root: home, repository: repository.nameWithOwner, parent: parent.number,
       host: { seatTerminals: () => ({ status: 'observed', terminals: [] }) } as unknown as Parameters<typeof runDispatch>[0]['host'],
       launch: async () => { throw new Error('dry run tried to launch a seat'); },
-      dry_run: true, bundle: null, env: { ...profileEnv(home, 'cloud'), PATH: home },
+      dry_run: true, bundle: null, env,
       gh_runner: args => {
         const endpoint = args.find(arg => arg.startsWith(`repos/${repository.nameWithOwner}/issues/${number}/comments?`));
         if (endpoint !== undefined) commentPages.push(endpoint);
@@ -292,14 +291,14 @@ test('dispatch skips an exhausted Claude account from a stale capture until rese
   const route = (at: number) => planDispatch({ seats, parent, terminals: [],
     quota: seatAccountQuotas([classifyQuotaReading(reading, at)], seats.routing),
   }).decisions[0];
-  expect(route(now)).toMatchObject({ action: 'dispatch', seat: 'worker-neon' });
-  expect(route(reset)).toMatchObject({ action: 'dispatch', seat: 'worker-opus' });
+  expect(route(now)).toMatchObject({ action: 'dispatch', seat: 'worker-neon-high' });
+  expect(route(reset)).toMatchObject({ action: 'dispatch', seat: 'worker-opus-high' });
 });
 
 test('early start dispatches an explicitly selected blocked bundle and records the override on each claim', async () => {
-  const labels = ['route:important_deep', 'tier:medium'];
+  const labels = ['route:deep', 'tier:medium'];
   const parent = read([issue(1, { labels }), issue(3, { labels, blocked_by: [{ number: 9, state: 'open' }] }), issue(9)], 4, [[3, 1]]);
-  const input = { seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent };
+  const input = { seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent };
   expect(reasons(planDispatch({ ...input, bundle: [1, 3] }))).toEqual(['3:blocked', '1:blocked']);
   expect(reasons(planDispatch({ ...input, earlyStart: true }))).toEqual(['3:blocked', '1:blocked']);
   const plan = planDispatch({ ...input, bundle: [1, 3], earlyStart: true });
@@ -310,14 +309,14 @@ test('early start dispatches an explicitly selected blocked bundle and records t
 });
 
 test('early start skips an entire bundle when an open blocker is parked', () => {
-  const labels = ['route:important_deep', 'tier:medium'];
+  const labels = ['route:deep', 'tier:medium'];
   const park = comment('repo-harness merge hold\nCategory: deployment_request\nNon-blocking: true\nReason: Approve production deployment.');
   const parent = read([
     issue(1, withComments(park)),
     issue(3, { labels, blocked_by: [{ number: 1, state: 'open' }] }),
     issue(4, { labels }),
   ], 4, [1, [3, 4]]);
-  const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent, bundle: [3, 4], earlyStart: true });
+  const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent, bundle: [3, 4], earlyStart: true });
   expect(reasons(plan)).toEqual(['3:blocked', '4:blocked']);
   expect(plan.decisions[0]).toMatchObject({ detail: 'blocked by parked issue #1' });
 });
@@ -333,9 +332,9 @@ test('the CLI refuses early start without --issues', () => {
 
 test('dispatch skips a signed-out worker and uses the next available seat in that route', () => {
   const seats = {
-    ...DEFAULT_SEATS_CONFIG,
-    'worker-deep': { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'codex' as const, model: 'gpt-6.2-sol' },
-    routing: { ...DEFAULT_SEATS_CONFIG.routing, important_deep: ['worker-opus', 'worker-neon-deep', 'worker-deep'] as const },
+    ...FIXED_SEATS,
+    workers: { ...FIXED_SEATS.workers, ...workerSeats({ runtime: 'codex', model: 'gpt-6.2-sol', effort: 'medium' }) },
+    routing: { ...FIXED_SEATS.routing, deep: routeList('worker-opus-high', 'worker-neon-xhigh', 'worker-codex-custom-e721d8fa-medium') },
   };
   const probes: SeatPoolProbe[] = [
     { ...emptySeatPoolProbe('claude', 'available'), sign_in: 'logged_out' },
@@ -343,26 +342,25 @@ test('dispatch skips a signed-out worker and uses the next available seat in tha
   ];
   const plan = planDispatch({ seats, quota: NORMAL, terminals: [], parent: read([issue(1), issue(3, { labels: ['route:frontend'] })]),
     modelBlock: (id, seat) => seatModelBlock(id, seat, seats, probes) });
-  expect(plan.decisions[0]).toMatchObject({ action: 'dispatch', seat: 'worker-deep',
-    route_line: expect.stringContaining('skipped worker-opus: claude: Runtime signed out. See seats.worker-opus.model.') });
+  expect(plan.decisions[0]).toMatchObject({ action: 'dispatch', seat: 'worker-codex-custom-e721d8fa-medium',
+    route_line: expect.stringContaining('skipped worker-opus-high: claude: Runtime signed out. See seats.workers.worker-opus-high.model.') });
   expect(plan.decisions.find(decision => decision.issue === 3)).toMatchObject({ action: 'skip', reason: 'no_route',
-    detail: expect.stringContaining('claude: Runtime signed out. See seats.worker-opus.model.') });
+    detail: expect.stringContaining('claude: Runtime signed out. See seats.workers.worker-opus-high.model.') });
 });
 
 test('dispatch skips a recommended worker model that the native catalog disables', () => {
-  const worker = { ...NATIVE_SEATS_PRESET.worker, model: 'gpt-6.3-astra' };
-  const seats = { ...DEFAULT_SEATS_CONFIG, worker, routing: { ...DEFAULT_SEATS_CONFIG.routing, simple_fast: ['worker'] as const } };
-  const probe: SeatPoolProbe = { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: worker.model, disabled: true }] };
-  const plan = planDispatch({ seats, quota: NORMAL, terminals: [], parent: read([issue(1, { labels: ['route:simple_fast'] })]),
+  const seats = { ...FIXED_SEATS, routing: { ...FIXED_SEATS.routing, fast: routeList('worker-astra-medium') } };
+  const probe: SeatPoolProbe = { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.3-astra', disabled: true }] };
+  const plan = planDispatch({ seats, quota: NORMAL, terminals: [], parent: read([issue(1, { labels: ['route:fast'] })]),
     modelBlock: (id, seat) => seatModelBlock(id, seat, seats, [probe]) });
   expect(plan.decisions[0]).toMatchObject({ action: 'skip', reason: 'no_route',
-    detail: expect.stringContaining('codex: Model disabled by the runtime. See seats.worker.model.') });
+    detail: expect.stringContaining('codex: Model disabled by the runtime. See seats.workers.worker-astra-medium.model.') });
 });
 
 test('the worker limit counts live seats of the parent and stops further dispatch', () => {
-  const live = (issueNumber: string) => ({ state: 'live' as const, labels: { seat: 'worker', issue: issueNumber, parent: '100' } });
+  const live = (issueNumber: string) => ({ state: 'live' as const, labels: { seat: 'worker-astra-medium', issue: issueNumber, parent: '100' } });
   const plan = planDispatch({
-    seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [live('50'), live('51'), { state: 'finished', labels: { seat: 'worker', issue: '52', parent: '100' } }],
+    seats: FIXED_SEATS, quota: NORMAL, terminals: [live('50'), live('51'), { state: 'finished', labels: { seat: 'worker-astra-medium', issue: '52', parent: '100' } }],
     parent: read([issue(1), issue(3), issue(4)], 3),
   });
   expect(plan.live_workers).toBe(2);
@@ -371,11 +369,11 @@ test('the worker limit counts live seats of the parent and stops further dispatc
 
 test('planDispatch counts busy workers against seat_limits.worker and all live workers against ISSUE_FLOW_LIVE_WORKER_LIMIT (#3761, #3831)', () => {
   const worker = (issueNumber: string, status?: string | null, parent = '100') =>
-    ({ state: 'live' as const, ...(status === undefined ? {} : { status }), labels: { seat: 'worker', issue: issueNumber, parent } });
+    ({ state: 'live' as const, ...(status === undefined ? {} : { status }), labels: { seat: 'worker-astra-medium', issue: issueNumber, parent } });
 
   // Plan limit 3 with three done/idle live workers: ready units start (and live_workers keeps all 3).
   const idleWaiting = planDispatch({
-    seats: DEFAULT_SEATS_CONFIG, quota: NORMAL,
+    seats: FIXED_SEATS, quota: NORMAL,
     terminals: [
       worker('50', 'done'),
       worker('51', 'idle'),
@@ -394,7 +392,7 @@ test('planDispatch counts busy workers against seat_limits.worker and all live w
 
   // Plan limit 3 with three working workers -> over_limit naming plan limit.
   const allWorking = planDispatch({
-    seats: DEFAULT_SEATS_CONFIG, quota: NORMAL,
+    seats: FIXED_SEATS, quota: NORMAL,
     terminals: [worker('50', 'working'), worker('51', 'working'), worker('52', 'working')],
     parent: read([issue(1)], 3),
   });
@@ -404,7 +402,7 @@ test('planDispatch counts busy workers against seat_limits.worker and all live w
 
   // Missing, null, unknown, blocked and error statuses all count as busy.
   const nonIdleBusy = planDispatch({
-    seats: DEFAULT_SEATS_CONFIG, quota: NORMAL,
+    seats: FIXED_SEATS, quota: NORMAL,
     terminals: [worker('50'), worker('51', null), worker('52', 'custom_word'), worker('53', 'blocked'), worker('54', 'error')],
     parent: read([issue(1)], 5),
   });
@@ -416,7 +414,7 @@ test('planDispatch counts busy workers against seat_limits.worker and all live w
   const waitingEight = Array.from({ length: ISSUE_FLOW_WORKER_LIMIT }, (_, idx) => worker(String(50 + idx), idx % 2 === 0 ? 'done' : 'idle'));
   const nineReadyOrder = [1, 3, 4, 5, 6, 7, 8, 9, 10];
   const eightWaitingFullTarget = planDispatch({
-    seats: DEFAULT_SEATS_CONFIG, quota: NORMAL,
+    seats: FIXED_SEATS, quota: NORMAL,
     terminals: waitingEight,
     parent: read(nineReadyOrder.map(n => issue(n)), ISSUE_FLOW_WORKER_LIMIT, nineReadyOrder),
   });
@@ -432,7 +430,7 @@ test('planDispatch counts busy workers against seat_limits.worker and all live w
 
   // Sixteen waiting live workers (2x busy target) -> over_limit naming ISSUE_FLOW_LIVE_WORKER_LIMIT.
   const sixteenDone = planDispatch({
-    seats: DEFAULT_SEATS_CONFIG, quota: NORMAL,
+    seats: FIXED_SEATS, quota: NORMAL,
     terminals: Array.from({ length: ISSUE_FLOW_LIVE_WORKER_LIMIT }, (_, idx) => worker(String(50 + idx), 'done')),
     parent: read([issue(1)], ISSUE_FLOW_WORKER_LIMIT),
   });
@@ -443,7 +441,7 @@ test('planDispatch counts busy workers against seat_limits.worker and all live w
 
   // Each new dispatch increments both busy and live: 14 done live workers with plan limit 5 allows 2 dispatches (live 14 -> 16), then stops on ISSUE_FLOW_LIVE_WORKER_LIMIT.
   const fourteenDone = planDispatch({
-    seats: DEFAULT_SEATS_CONFIG, quota: NORMAL,
+    seats: FIXED_SEATS, quota: NORMAL,
     terminals: Array.from({ length: ISSUE_FLOW_LIVE_WORKER_LIMIT - 2 }, (_, idx) => worker(String(50 + idx), 'done')),
     parent: read([issue(1), issue(3), issue(4)], 5),
   });
@@ -454,7 +452,7 @@ test('planDispatch counts busy workers against seat_limits.worker and all live w
 
   // An issue with a live done worker is still skipped as claimed.
   const doneClaimed = planDispatch({
-    seats: DEFAULT_SEATS_CONFIG, quota: NORMAL,
+    seats: FIXED_SEATS, quota: NORMAL,
     terminals: [worker('1', 'done')],
     parent: read([issue(1)], 5),
   });
@@ -463,7 +461,7 @@ test('planDispatch counts busy workers against seat_limits.worker and all live w
 
 test('a live seat that carries the issue label blocks a second dispatch, with or without the parent label', () => {
   const plan = planDispatch({
-    seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [{ state: 'live', labels: { seat: 'worker', issue: '1' } }],
+    seats: FIXED_SEATS, quota: NORMAL, terminals: [{ state: 'live', labels: { seat: 'worker-astra-medium', issue: '1' } }],
     parent: read([issue(1)]),
   });
   expect(reasons(plan)[0]).toBe('1:claimed');
@@ -472,18 +470,20 @@ test('a live seat that carries the issue label blocks a second dispatch, with or
 test('work that touches credentials never routes to a Pi seat', () => {
   const saving: SeatAccountQuotas = { ...NORMAL, claude: { state: 'normal', remaining: 5, mode: 'saving' } };
   const parent = (labels: string[]) => read([issue(1, { labels })]);
-  // With worker on Pi Magpie (important_fast), native agy worker-neon remains eligible for credentials work while Pi worker is excluded.
-  const magpieSeats = { ...FIXED_SEATS, worker: defaultSeatsConfig('magpie').worker };
-  const plain = planDispatch({ seats: magpieSeats, quota: saving, terminals: [], parent: parent(['route:important_fast']) });
-  const secretDefault = planDispatch({ seats: magpieSeats, quota: saving, terminals: [], parent: parent(['route:important_fast', 'touches:credentials']) });
-  expect(plain.decisions[0]).toMatchObject({ action: 'dispatch', seat: 'worker' });
-  expect(secretDefault.decisions[0]).toMatchObject({ action: 'dispatch', seat: 'worker-neon' });
-  // When worker-neon-deep is explicitly configured on Pi google-ai-ultra, credentials work never routes to any Pi seat.
+  // With the first normal seat on Pi Magpie, native agy worker-neon-high remains eligible for credentials work while the Pi seat is excluded.
+  const magpieSeats = { ...FIXED_SEATS, workers: { ...FIXED_SEATS.workers, ...workerSeats({ runtime: 'pi', model: 'magpie/codex/gpt-6.3-astra', effort: 'medium' }) },
+    routing: { ...FIXED_SEATS.routing, normal: routeList('worker-pi-astra-medium', 'worker-neon-high', 'worker-opus-high') } };
+  const plain = planDispatch({ seats: magpieSeats, quota: saving, terminals: [], parent: parent(['route:normal']) });
+  const secretDefault = planDispatch({ seats: magpieSeats, quota: saving, terminals: [], parent: parent(['route:normal', 'touches:credentials']) });
+  expect(plain.decisions[0]).toMatchObject({ action: 'dispatch', seat: 'worker-pi-astra-medium' });
+  expect(secretDefault.decisions[0]).toMatchObject({ action: 'dispatch', seat: 'worker-neon-high' });
+  // When a seat is configured on Pi google-ai-ultra, credentials work never routes to any Pi seat.
   const piNeonDeepSeats = {
     ...magpieSeats,
-    'worker-neon-deep': { ...magpieSeats.worker, runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-neon', effort: 'xhigh' },
+    workers: { ...magpieSeats.workers, ...workerSeats({ runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', effort: 'xhigh' }) },
+    routing: { ...magpieSeats.routing, deep: routeList('worker-opus-high', 'worker-pi-neon-xhigh') },
   };
-  const secretPi = planDispatch({ seats: piNeonDeepSeats, quota: saving, terminals: [], parent: parent(['route:important_deep', 'touches:credentials']) });
+  const secretPi = planDispatch({ seats: piNeonDeepSeats, quota: saving, terminals: [], parent: parent(['route:deep', 'touches:credentials']) });
   expect(secretPi.decisions[0]).toMatchObject({ action: 'skip', reason: 'no_route' });
 });
 
@@ -497,7 +497,7 @@ test('plan-free dispatch runs unblocked sub-issues in blocked-by order, supports
     ...base,
     parent: { ...base.parent, comments: { truncated: false, comments: [] } },
   };
-  const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: planFree });
+  const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: planFree });
   expect(plan.plan_comment_url).toBeNull();
   expect(plan.plan).toEqual({
     protocol: 3,
@@ -511,10 +511,10 @@ test('plan-free dispatch runs unblocked sub-issues in blocked-by order, supports
   expect(nextDispatchUnit(100, plan)).toEqual({ parent: 100, unit: null, reason: 'plan_absent' });
 
   // Singleton --issues succeeds without a plan; multi-issue bundle still refuses as not a plan unit.
-  const single = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], bundle: [10], parent: planFree });
+  const single = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], bundle: [10], parent: planFree });
   expect(reasons(single)).toEqual(['10:dispatch']);
   expect(single.plan_comment_url).toBeNull();
-  expect(() => planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], bundle: [10, 12], parent: planFree }))
+  expect(() => planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], bundle: [10, 12], parent: planFree }))
     .toThrow(new DispatchError('not a plan unit; post the plan again with rh board post plan'));
 
   // Truncated parent comments without a plan fail closed because unread comments may hold a real plan with holds or tighter limits.
@@ -522,7 +522,7 @@ test('plan-free dispatch runs unblocked sub-issues in blocked-by order, supports
     ...base,
     parent: { ...base.parent, comments: { truncated: true, comments: [] } },
   };
-  expect(() => planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: truncatedParent }))
+  expect(() => planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: truncatedParent }))
     .toThrow(new DispatchError('#100 has no plan comment in the comments that were read'));
 
   // Corrupt plan comments still fail closed.
@@ -530,7 +530,7 @@ test('plan-free dispatch runs unblocked sub-issues in blocked-by order, supports
     ...base,
     parent: { ...base.parent, comments: { truncated: false, comments: [comment('repo-harness plan\n```json\n{bad\n```')] } },
   };
-  expect(() => planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: corruptParent }))
+  expect(() => planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: corruptParent }))
     .toThrow(DispatchError);
 });
 
@@ -544,14 +544,14 @@ test('a closing status counts only for the claim it names, also within the same 
     // The release of claim A carries the timestamp of claim B.
     issue(1, withComments(claimA, claimB, released(claimA, '2026-11-09T11:00:00Z'))),
     issue(1, withComments(claimA, claimB, released(claimB, '2026-11-09T11:00:00Z'))),
-  ].map(sub => reasons(planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: read([sub]) }))[0]);
+  ].map(sub => reasons(planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: read([sub]) }))[0]);
   expect([delayed, tie, own]).toEqual(['1:claimed', '1:claimed', '1:dispatch']);
 });
 
 test('zero or several route labels, and an unknown route class, skip the issue', () => {
   const plan = planDispatch({
-    seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [],
-    parent: read([issue(1, { labels: [] }), issue(3, { labels: ['route:simple_fast', 'route:frontend'] }), issue(4, { labels: ['route:urgent'] })]),
+    seats: FIXED_SEATS, quota: NORMAL, terminals: [],
+    parent: read([issue(1, { labels: [] }), issue(3, { labels: ['route:fast', 'route:frontend'] }), issue(4, { labels: ['route:urgent'] })]),
   });
   expect(reasons(plan).filter((_, index) => index !== 1).slice(0, 3)).toEqual(['1:kind_label_invalid', '3:kind_label_invalid', '4:kind_label_invalid']);
 });
@@ -560,37 +560,37 @@ const medium = (route: string, extra: Partial<BoardSubIssueReadV1> = {}) => (num
 
 test('a bundle unit keeps its plan order, takes one seat and one route, and does not block on a blocker inside it', () => {
   const plan = planDispatch({
-    seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], bundle: [1, 4, 3],
-    parent: read([medium('route:simple_fast')(1), medium('route:important_deep', { blocked_by: [{ number: 4, state: 'open' }] })(3), medium('route:important_deep')(4)], 1, [[3, 4, 1], 5]),
+    seats: FIXED_SEATS, quota: NORMAL, terminals: [], bundle: [1, 4, 3],
+    parent: read([medium('route:fast')(1), medium('route:deep', { blocked_by: [{ number: 4, state: 'open' }] })(3), medium('route:deep')(4)], 1, [[3, 4, 1], 5]),
   });
   expect(reasons(plan)).toEqual(['3:dispatch', '4:dispatch', '1:dispatch']);
   expect(plan.units).toEqual([[3, 4, 1]]);
-  expect(new Set(plan.decisions.map(decision => decision.action === 'dispatch' && `${decision.seat} ${decision.route_class}`))).toEqual(new Set(['worker-opus important_deep']));
+  expect(new Set(plan.decisions.map(decision => decision.action === 'dispatch' && `${decision.seat} ${decision.route_class}`))).toEqual(new Set(['worker-opus-high deep']));
 });
 
 test('--issues selects one declared plan unit by its member set or exact open-member set (including singletons); every other set is refused with one error', () => {
-  const parent = read([101, 102, 103].map(medium('route:important_deep')), 4, [[101, 102], 103]);
-  const dispatch = (bundle: number[]) => planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], bundle, parent });
+  const parent = read([101, 102, 103].map(medium('route:deep')), 4, [[101, 102], 103]);
+  const dispatch = (bundle: number[]) => planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], bundle, parent });
   for (const bundle of [[101], [101, 101], [101, 103], [101, 102, 103], [101, 110]]) expect(() => dispatch(bundle)).toThrow(new DispatchError('not a plan unit; post the plan again with rh board post plan'));
   expect(reasons(dispatch([102, 101]))).toEqual(['101:dispatch', '102:dispatch']);
   expect(reasons(dispatch([103]))).toEqual(['103:dispatch']);
 
   // Partially closed bundle [101, 102] (#102 closed) accepts exact open-member set [101] and full [101, 102].
   const partialClosedParent = read([
-    medium('route:important_deep')(101),
-    medium('route:important_deep', { state: 'closed' })(102),
-    medium('route:important_deep')(103),
+    medium('route:deep')(101),
+    medium('route:deep', { state: 'closed' })(102),
+    medium('route:deep')(103),
   ], 4, [[101, 102], 103]);
-  const openSubsetPlan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], bundle: [101], parent: partialClosedParent });
+  const openSubsetPlan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], bundle: [101], parent: partialClosedParent });
   expect(openSubsetPlan.units).toEqual([[101]]);
   expect(reasons(openSubsetPlan)).toEqual(['101:dispatch', '102:closed']);
 
   // Fully closed bundle [101, 102] does not accept [101] via empty open-member set.
   const allClosedParent = read([
-    medium('route:important_deep', { state: 'closed' })(101),
-    medium('route:important_deep', { state: 'closed' })(102),
+    medium('route:deep', { state: 'closed' })(101),
+    medium('route:deep', { state: 'closed' })(102),
   ], 4, [[101, 102]]);
-  expect(() => planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], bundle: [101], parent: allClosedParent }))
+  expect(() => planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], bundle: [101], parent: allClosedParent }))
     .toThrow(new DispatchError('not a plan unit; post the plan again with rh board post plan'));
 });
 
@@ -636,7 +636,7 @@ test('rh board dispatch --issues accepts one singleton issue and still validates
                 title: `Issue #${num}`,
                 url: `https://github.com/Ancienttwo/repo-harness/issues/${num}`,
                 state: 'OPEN',
-                labels: { pageInfo: { hasNextPage: false }, nodes: [{ name: 'tier:medium' }, { name: 'route:important_deep' }] },
+                labels: { pageInfo: { hasNextPage: false }, nodes: [{ name: 'tier:medium' }, { name: 'route:deep' }] },
                 milestone: null,
                 comments: { pageInfo: { hasPreviousPage: false }, nodes: [] },
                 blockedBy: { pageInfo: { hasNextPage: false }, nodes: [] },
@@ -672,7 +672,11 @@ if (!reply) process.exit(2);
 process.stdout.write(reply.stdout);
 `, { mode: 0o755 });
 
+    const seatsHome = join(cwd, 'seats-home');
+    mkdirSync(join(seatsHome, '.repo-harness'), { recursive: true });
+    writeFileSync(join(seatsHome, '.repo-harness', 'config.json'), JSON.stringify({ seats: FIXED_SEATS }));
     const single = run(process.execPath, [cli, 'board', 'dispatch', '--parent', '1474', '--issues', '1499', '--dry-run'], cwd, {
+      HOME: seatsHome,
       REPO_HARNESS_GH_BIN: fakeGh,
       PATH: `${binDir}:${process.env.PATH ?? '/bin:/usr/bin'}`,
     });
@@ -682,6 +686,7 @@ process.stdout.write(reply.stdout);
     expect(single.stdout).not.toContain('#1494');
 
     const splitBundle = run(process.execPath, [cli, 'board', 'dispatch', '--parent', '1474', '--issues', '1491', '--dry-run'], cwd, {
+      HOME: seatsHome,
       REPO_HARNESS_GH_BIN: fakeGh,
       PATH: `${binDir}:${process.env.PATH ?? '/bin:/usr/bin'}`,
     });
@@ -707,42 +712,42 @@ process.stdout.write(reply.stdout);
 
 test('the plan dispatches each unit as one seat; a unit that is not ready in part starts nothing and takes no seat', () => {
   const units: Order = [[101, 102], 103, [104, 105], 106];
-  const plan = (subIssues: BoardSubIssueReadV1[], limit: number) => planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: read(subIssues, limit, units) });
-  const ready = plan([101, 102, 103, 104, 105, 106].map(medium('route:important_deep')), 2);
+  const plan = (subIssues: BoardSubIssueReadV1[], limit: number) => planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: read(subIssues, limit, units) });
+  const ready = plan([101, 102, 103, 104, 105, 106].map(medium('route:deep')), 2);
   expect(reasons(ready)).toEqual(['101:dispatch', '102:dispatch', '103:dispatch', '104:over_limit', '105:over_limit', '106:over_limit']);
   expect(ready.units).toEqual([[101, 102], [103]]);
   // #105 is claimed, so its unit skips as a whole and leaves the seat to #106.
-  const partial = plan([...[101, 102, 103, 104].map(medium('route:important_deep')), medium('route:important_deep', withComments(comment('repo-harness issue claim\nStatus: active')))(105), medium('route:important_deep')(106)], 3);
+  const partial = plan([...[101, 102, 103, 104].map(medium('route:deep')), medium('route:deep', withComments(comment('repo-harness issue claim\nStatus: active')))(105), medium('route:deep')(106)], 3);
   expect(reasons(partial)).toEqual(['101:dispatch', '102:dispatch', '103:dispatch', '104:claimed', '105:claimed', '106:dispatch']);
   expect(partial.decisions[3]).toMatchObject({ detail: expect.stringContaining('#105') });
   expect(partial.units).toEqual([[101, 102], [103], [106]]);
 });
 
 test('a bundle unit joins its route classes, allows unlabeled members as low, and skips mixed High, invalid tier, or frontend mixes without a seat', () => {
-  const unit = (first: BoardSubIssueReadV1, second: BoardSubIssueReadV1) => planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [],
-    parent: read([first, second, medium('route:simple_fast')(103)], 1, [[101, 102], 103]) });
-  const escalated = unit(medium('route:simple_deep')(101), medium('route:important_fast')(102));
-  expect(escalated.decisions.slice(0, 2).map(decision => decision.action === 'dispatch' && decision.route_class)).toEqual(['important_deep', 'important_deep']);
+  const unit = (first: BoardSubIssueReadV1, second: BoardSubIssueReadV1) => planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [],
+    parent: read([first, second, medium('route:fast')(103)], 1, [[101, 102], 103]) });
+  const escalated = unit(medium('route:deep')(101), medium('route:normal')(102));
+  expect(escalated.decisions.slice(0, 2).map(decision => decision.action === 'dispatch' && decision.route_class)).toEqual(['deep', 'deep']);
   // Unlabeled bundle members default to low and dispatch with other non-high members.
-  expect(reasons(unit(medium('route:simple_fast')(101), issue(102, { labels: ['route:simple_fast'] })))).toEqual(['101:dispatch', '102:dispatch', '103:over_limit']);
-  expect(reasons(unit(issue(101, { labels: ['route:simple_fast'] }), issue(102, { labels: ['route:simple_fast'] })))).toEqual(['101:dispatch', '102:dispatch', '103:over_limit']);
+  expect(reasons(unit(medium('route:fast')(101), issue(102, { labels: ['route:fast'] })))).toEqual(['101:dispatch', '102:dispatch', '103:over_limit']);
+  expect(reasons(unit(issue(101, { labels: ['route:fast'] }), issue(102, { labels: ['route:fast'] })))).toEqual(['101:dispatch', '102:dispatch', '103:over_limit']);
   for (const [first, second, reason] of [
-    [issue(101, { labels: ['route:simple_fast', 'tier:high'] }), medium('route:simple_fast')(102), 'tier_mixed'],
-    [issue(101, { labels: ['route:simple_fast', 'tier:high'] }), issue(102, { labels: ['route:simple_fast'] }), 'tier_mixed'],
-    [medium('route:simple_fast')(101), issue(102, { labels: ['route:simple_fast', 'tier:low', 'tier:medium'] }), 'tier_invalid'],
-    [medium('route:simple_fast')(101), issue(102, { labels: ['route:simple_fast', 'tier:urgent'] }), 'tier_invalid'],
-    [medium('route:frontend')(101), medium('route:simple_fast')(102), 'route_conflict'],
+    [issue(101, { labels: ['route:fast', 'tier:high'] }), medium('route:fast')(102), 'tier_mixed'],
+    [issue(101, { labels: ['route:fast', 'tier:high'] }), issue(102, { labels: ['route:fast'] }), 'tier_mixed'],
+    [medium('route:fast')(101), issue(102, { labels: ['route:fast', 'tier:low', 'tier:medium'] }), 'tier_invalid'],
+    [medium('route:fast')(101), issue(102, { labels: ['route:fast', 'tier:urgent'] }), 'tier_invalid'],
+    [medium('route:frontend')(101), medium('route:fast')(102), 'route_conflict'],
   ] as const) expect(reasons(unit(first, second))).toEqual([`101:${reason}`, `102:${reason}`, '103:dispatch']);
-  expect(unit(issue(101, { labels: ['route:simple_fast', 'tier:high'] }), issue(102, { labels: ['route:simple_fast'] })).decisions[0])
+  expect(unit(issue(101, { labels: ['route:fast', 'tier:high'] }), issue(102, { labels: ['route:fast'] })).decisions[0])
     .toMatchObject({ action: 'skip', reason: 'tier_mixed', detail: expect.stringContaining('unlabeled (low)') });
   expect(bundleRouteClass(['frontend', 'frontend'])).toEqual({ kind: 'frontend' });
-  expect(bundleRouteClass(['simple_fast', 'simple_fast'])).toEqual({ kind: 'simple_fast' });
+  expect(bundleRouteClass(['fast', 'fast'])).toEqual({ kind: 'fast' });
 });
 
 test('a unit is its open members: a closed member does not stop it and gets no claim or Closes line', async () => {
-  const parent = read([medium('route:important_deep')(101), medium('route:important_deep', { state: 'closed' })(102)], 2, [[101, 102]]);
+  const parent = read([medium('route:deep')(101), medium('route:deep', { state: 'closed' })(102)], 2, [[101, 102]]);
   for (const bundle of [undefined, [101, 102]]) {
-    const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent, ...(bundle === undefined ? {} : { bundle }) });
+    const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent, ...(bundle === undefined ? {} : { bundle }) });
     expect([reasons(plan), plan.units]).toEqual([['101:dispatch', '102:closed'], [[101]]]);
     const bodies: string[] = [];
     const tasks: string[] = [];
@@ -769,15 +774,15 @@ function ports(overrides: Partial<DispatchPorts> = {}) {
   return { calls, base };
 }
 const context = { repositoryId: '9', parent: 100, repo_root: '/repo', dry_run: false, model: (): string | null => 'opus' };
-const planOf = (labels: string[]): DispatchPlanV1 => planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: read([issue(1, { labels })]) });
+const planOf = (labels: string[]): DispatchPlanV1 => planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: read([issue(1, { labels })]) });
 
 test('execute starts the worktree, posts the claim, then opens the tab; a dry run writes nothing', async () => {
   const run = ports();
-  const started = await executeDispatch(planOf(['route:important_deep']), context, run.base);
+  const started = await executeDispatch(planOf(['route:deep']), context, run.base);
   expect(started.map(entry => entry.claim_url)).toEqual(['https://example.test/claim-1']);
   expect(run.calls).toEqual(['worktree 1', 'comment 1: repo-harness issue claim Status: active', 'tab /tmp/wt-1']);
   const dry = ports();
-  expect(await executeDispatch(planOf(['route:important_deep']), { ...context, dry_run: true }, dry.base)).toEqual([]);
+  expect(await executeDispatch(planOf(['route:deep']), { ...context, dry_run: true }, dry.base)).toEqual([]);
   expect(dry.calls).toEqual([]);
 });
 
@@ -786,7 +791,7 @@ test('dispatch writes the earliest active coordinator claim URL', async () => {
   const newer = comment('repo-harness issue claim\nStatus: active\nRole: coordinator', '2026-11-09T11:00:00Z');
   const released = comment('repo-harness issue claim\nStatus: active\nRole: coordinator', '2026-11-09T12:00:00Z');
   const status = comment(`repo-harness issue claim status\nClaim: ${released.url}\nStatus: released`, '2026-11-09T13:00:00Z');
-  const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: { ...parent, parent: { ...parent.parent, comments: { truncated: false, comments: [...parent.parent.comments.comments, newer, released, status] } } } });
+  const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: { ...parent, parent: { ...parent.parent, comments: { truncated: false, comments: [...parent.parent.comments.comments, newer, released, status] } } } });
   let body = '';
   const run = ports({ comment: (_issue, text) => { body = text; return 'claim'; } });
   await executeDispatch(plan, context, run.base);
@@ -796,18 +801,19 @@ test('dispatch writes the earliest active coordinator claim URL', async () => {
 test('the claim names the model from the context; a seat with no model writes no Model line', async () => {
   const bodies: string[] = [];
   const run = ports({ comment: (_issue, text) => { bodies.push(text); return 'claim'; } });
-  await executeDispatch(planOf(['route:important_deep']), context, run.base);
-  await executeDispatch(planOf(['route:important_deep']), { ...context, model: () => null }, run.base);
+  await executeDispatch(planOf(['route:deep']), context, run.base);
+  await executeDispatch(planOf(['route:deep']), { ...context, model: () => null }, run.base);
   expect(bodies.map(body => body.split('\n').filter(line => line.startsWith('Model: ')))).toEqual([['Model: opus'], []]);
   // A user-set id can be a pasted secret (#3250), even one whose last segment looks like a model family: the claim names the seat field, in the Model and the Dispatch reading lines.
   const secret = 'magpie/o3sk-live-0123456789';
-  const seats = { ...DEFAULT_SEATS_CONFIG, 'worker-opus': { ...DEFAULT_SEATS_CONFIG['worker-opus'], model: secret } };
-  await executeDispatch(planDispatch({ seats, quota: NORMAL, terminals: [], parent: read([issue(1, { labels: ['route:important_deep'] })]) }), { ...context, model: () => secret }, run.base);
-  expect(bodies[2]).not.toContain(secret);
-  expect(bodies[2]).toContain('\nModel: seats.worker-opus.model\n');
-  expect(bodies[2]).toContain('Dispatch reading: route important_deep: worker-opus (claude seats.worker-opus.model');
+  const seats = { ...FIXED_SEATS, workers: workerSeats({ runtime: 'claude', model: secret, effort: 'high' }),
+    routing: { ...FIXED_SEATS.routing, deep: routeList('worker-claude-custom-36cca214-high') } };
+  await executeDispatch(planDispatch({ seats, quota: NORMAL, terminals: [], parent: read([issue(1, { labels: ['route:deep'] })]) }), { ...context, model: () => secret }, run.base);
+  expect(bodies[2]).not.toContain('o3sk-live');
+  expect(bodies[2]).toContain('\nModel: seats.workers.worker-claude-custom-36cca214-high.model\n');
+  expect(bodies[2]).toContain('Dispatch reading: route deep: worker-claude-custom-36cca214-high (claude seats.workers.worker-claude-custom-36cca214-high.model');
   for (const model of ['gpt-6.2-sol', 'magpie/codex/gpt-6.2-sol']) {
-    await executeDispatch(planOf(['route:important_deep']), { ...context, model: () => model }, run.base);
+    await executeDispatch(planOf(['route:deep']), { ...context, model: () => model }, run.base);
     expect(bodies.at(-1)).toContain(`\nModel: ${model}\n`);
   }
 });
@@ -815,7 +821,7 @@ test('the claim names the model from the context; a seat with no model writes no
 test('dispatch refuses before any writes without an active coordinator claim', async () => {
   const parent = read([issue(1)]);
   const status = comment(`repo-harness issue claim status\nClaim: ${coordinator.url}\nStatus: released`);
-  const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: { ...parent, parent: { ...parent.parent, comments: { truncated: false, comments: [...parent.parent.comments.comments, status] } } } });
+  const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: { ...parent, parent: { ...parent.parent, comments: { truncated: false, comments: [...parent.parent.comments.comments, status] } } } });
   const run = ports();
   await expect(executeDispatch(plan, context, run.base)).rejects.toThrow(/no active coordinator claim/);
   expect(nextDispatchUnit(100, plan)).toEqual({ parent: 100, unit: null, reason: 'no_coordinator' });
@@ -826,7 +832,7 @@ test('a released successor does not reactivate its predecessor; dry run reports 
   const parent = read([issue(1)]);
   const successor = comment(`repo-harness issue claim\nStatus: active\nRole: coordinator\nPrior claim: ${coordinator.url}`, '2026-11-09T11:00:00Z');
   const status = comment(`repo-harness issue claim status\nClaim: ${successor.url}\nStatus: released`, '2026-11-09T12:00:00Z');
-  const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: { ...parent, parent: { ...parent.parent, comments: { truncated: true, comments: [...parent.parent.comments.comments, successor, status] } } } });
+  const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: { ...parent, parent: { ...parent.parent, comments: { truncated: true, comments: [...parent.parent.comments.comments, successor, status] } } } });
   const run = ports();
   for (const dry_run of [false, true]) {
     await expect(executeDispatch(plan, { ...context, dry_run }, run.base)).rejects.toThrow(/no active coordinator claim.*older parent comments were not read/);
@@ -838,7 +844,7 @@ test('coordinator ties use comment IDs and a handoff selects the successor', () 
   const parent = read([issue(1)]);
   const first = { ...coordinator, url: 'https://github.com/o/r/issues/100#issuecomment-9' };
   const second = { ...coordinator, url: 'https://github.com/o/r/issues/100#issuecomment-10' };
-  const selected = (claims: BoardCommentV1[]) => planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: { ...parent, parent: { ...parent.parent, comments: { truncated: false, comments: [comment(planBody(4)), ...claims] } } } }).coordinator;
+  const selected = (claims: BoardCommentV1[]) => planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: { ...parent, parent: { ...parent.parent, comments: { truncated: false, comments: [comment(planBody(4)), ...claims] } } } }).coordinator;
   expect(selected([second, first])).toBe(first.url);
   expect(selected([first, { ...second, body: `${second.body}\nPrior claim: ${first.url}` }])).toBe(second.url);
 });
@@ -846,7 +852,7 @@ test('coordinator ties use comment IDs and a handoff selects the successor', () 
 test('the packet carries the worker Authority line, and templates.md quotes the same text', async () => {
   const tasks: string[] = [];
   const run = ports({ placePane: placement => { if (placement.command === 'tab.new') tasks.push(String(placement.args.task)); } });
-  await executeDispatch(planOf(['route:important_deep']), context, run.base);
+  await executeDispatch(planOf(['route:deep']), context, run.base);
   expect(tasks).toHaveLength(1);
   expect(tasks[0]).toContain('report to the orchestrator with `rh mail send --repository-id \'9\' --role orchestrator --purpose report --body \'<message>\'` when done or blocked.');
   expect(tasks[0]).not.toContain('hc send');
@@ -859,19 +865,19 @@ test('the packet carries the worker Authority line, and templates.md quotes the 
 test('a tab failure before the request releases the claim; an ambiguous one keeps it and reports launch_unknown', async () => {
   const fail = (reason: 'missing' | 'timeout') => ports({ placePane: () => { throw new HerdrCoreError('herdr-app', reason); } });
   const before = fail('missing');
-  await expect(executeDispatch(planOf(['route:important_deep']), context, before.base)).rejects.toBeInstanceOf(HerdrCoreError);
+  await expect(executeDispatch(planOf(['route:deep']), context, before.base)).rejects.toBeInstanceOf(HerdrCoreError);
   expect(before.calls.at(-1)).toBe('comment 1: repo-harness issue claim status Status: released');
   const ambiguous = fail('timeout');
-  await expect(executeDispatch(planOf(['route:important_deep']), context, ambiguous.base)).rejects.toThrow(/launch_unknown for #1/);
+  await expect(executeDispatch(planOf(['route:deep']), context, ambiguous.base)).rejects.toThrow(/launch_unknown for #1/);
   expect(ambiguous.calls.some(call => call.includes('released'))).toBe(false);
 });
 
 test('a Claude seat in a repository that Claude Code has not trusted starts no claim and no tab; another runtime ignores the trust', async () => {
   const untrusted = ports({ claudeRepositoryRefusal: () => 'Claude Code has not trusted /repo.' });
-  await expect(executeDispatch(planOf(['route:important_deep']), context, untrusted.base)).rejects.toThrow('Claude Code has not trusted /repo. Nothing was started for #1.');
+  await expect(executeDispatch(planOf(['route:deep']), context, untrusted.base)).rejects.toThrow('Claude Code has not trusted /repo. Nothing was started for #1.');
   expect(untrusted.calls).toEqual(['worktree 1']);
   const codex = ports({ claudeRepositoryRefusal: () => 'untrusted', launch: async () => ({ argv: ['agent'], tab: null, runtime: 'codex' }) });
-  expect(await executeDispatch(planOf(['route:important_deep']), context, codex.base)).toHaveLength(1);
+  expect(await executeDispatch(planOf(['route:deep']), context, codex.base)).toHaveLength(1);
 });
 
 test('Claude Code trust is the primary checkout key, found from a linked worktree; rh writes it for a registered repository only (2.1.341 probe)', () => {
@@ -922,7 +928,7 @@ test('Claude Code trust is the primary checkout key, found from a linked worktre
 
 test('a credentials issue whose launch resolves to Pi starts no claim and no tab', async () => {
   const run = ports({ launch: async () => ({ argv: ['agent'], tab: null, runtime: 'pi' }) });
-  await expect(executeDispatch(planOf(['route:important_deep', 'touches:credentials']), context, run.base)).rejects.toThrow(/Pi seat/);
+  await expect(executeDispatch(planOf(['route:deep', 'touches:credentials']), context, run.base)).rejects.toThrow(/Pi seat/);
   expect(run.calls).toEqual(['worktree 1']);
 });
 
@@ -933,8 +939,8 @@ test('a seat comment gets the Seat line only when the seat env and the hc addres
 });
 
 test('the plan starts one worktree and one tab with a bundle claim on each issue of a unit; --issues starts only as a whole and releases every claim when the tab fails before the request', async () => {
-  const parent = read([1, 2, 3, 4, 5].map(medium('route:important_deep')), 2, [[1, 3], 5, [2, 4]]);
-  const bundlePlan = (bundle?: number[]) => planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent, ...(bundle === undefined ? {} : { bundle }) });
+  const parent = read([1, 2, 3, 4, 5].map(medium('route:deep')), 2, [[1, 3], 5, [2, 4]]);
+  const bundlePlan = (bundle?: number[]) => planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent, ...(bundle === undefined ? {} : { bundle }) });
   const bodies: string[] = [];
   const tasks: string[] = [];
   const run = ports({ comment: (issueNumber, body) => { bodies.push(body); run.calls.push(`comment ${issueNumber}`); return `https://example.test/claim-${issueNumber}`; },
@@ -959,7 +965,7 @@ test('executeDispatch passes -i <task> in argv and omits task when launching an 
     launch: async () => ({ argv: ['agy', '--model', 'gemini-4-neon-high'], tab: '#1', runtime: 'agy' }),
     placePane: placement => { if (placement.command === 'tab.new') tabs.push({ ...placement.args }); },
   });
-  await executeDispatch(planOf(['route:important_deep']), context, run.base);
+  await executeDispatch(planOf(['route:deep']), context, run.base);
   expect(tabs).toHaveLength(1);
   expect(tabs[0]!.task).toBeUndefined();
   expect((tabs[0]!.argv as string[]).slice(0, 4)).toEqual(['agy', '--model', 'gemini-4-neon-high', '-i']);
@@ -974,13 +980,13 @@ test('executeDispatch joins an existing <3-pane issue tab via hc.run with worktr
   });
   // Existing 2-pane #1 tab -> hc.run targeting tab tb1 in /tmp/wt-1 with -- <task> and no wrapper cd injection.
   const splitPlaced: HerdrSeatPlacement[] = [];
-  const labeledArgv = seatLoginShell(['/bin/sh', '-c', 'export PATH="${PATH:+$PATH:}${2:+$2:}${0%/*}"; "$0" "$1" seats label worker-opus --repository-id 9 --issue 1 --parent 100 && shift 2 && exec "$@"', 'bun', 'cli.ts', '', 'claude']);
+  const labeledArgv = seatLoginShell(['/bin/sh', '-c', 'export PATH="${PATH:+$PATH:}${2:+$2:}${0%/*}"; "$0" "$1" seats label worker-opus-high --repository-id 9 --issue 1 --parent 100 && shift 2 && exec "$@"', 'bun', 'cli.ts', '', 'claude']);
   const splitRun = ports({
     resolveSpace: () => ({ id: 's1', tabs: [tab('tb1', '#1', [['t1', 'p1'], ['t2', 'p2']])] }),
     launch: async () => ({ argv: labeledArgv, tab: '#1', runtime: 'claude' }),
     placePane: placement => { splitPlaced.push(placement); },
   });
-  await executeDispatch(planOf(['route:important_deep']), context, splitRun.base);
+  await executeDispatch(planOf(['route:deep']), context, splitRun.base);
   expect(splitPlaced).toHaveLength(1);
   expect(splitPlaced[0]).toMatchObject({ command: 'hc.run', space: 's1', tabId: 'tb1', pane: 'p2', folder: '/tmp/wt-1', tabName: '#1' });
   const splitArgv = (splitPlaced[0] as Extract<HerdrSeatPlacement, { command: 'hc.run' }>).argv;
@@ -997,9 +1003,9 @@ test('executeDispatch joins an existing <3-pane issue tab via hc.run with worktr
     launch: async () => ({ argv: ['agent'], tab: '#1', runtime: 'claude' }),
     placePane: placement => { overflowPlaced.push(placement); },
   });
-  await executeDispatch(planOf(['route:important_deep']), context, overflowRun.base);
+  await executeDispatch(planOf(['route:deep']), context, overflowRun.base);
   expect(overflowPlaced[0]).toMatchObject({ command: 'tab.new', args: { name: '#1 2', space: 's1', folder: '/tmp/wt-1' } });
-  expect(claimBodies[0]).toContain('Agent: worker-opus, session #1 2');
+  expect(claimBodies[0]).toContain('Agent: worker-opus-high, session #1 2');
 
   // Fail-closed split: HERDR_APP_NOT_SENT releases claim; timeout keeps claim as launch_unknown; resolveSpace failure posts no claim.
   const splitNotSent = ports({
@@ -1007,7 +1013,7 @@ test('executeDispatch joins an existing <3-pane issue tab via hc.run with worktr
     launch: async () => ({ argv: ['agent'], tab: '#1', runtime: 'claude' }),
     placePane: () => { throw new HerdrCoreError('hc', 'invalid_address'); },
   });
-  await expect(executeDispatch(planOf(['route:important_deep']), context, splitNotSent.base)).rejects.toBeInstanceOf(HerdrCoreError);
+  await expect(executeDispatch(planOf(['route:deep']), context, splitNotSent.base)).rejects.toBeInstanceOf(HerdrCoreError);
   expect(splitNotSent.calls.at(-1)).toBe('comment 1: repo-harness issue claim status Status: released');
 
   const splitUnknown = ports({
@@ -1015,7 +1021,7 @@ test('executeDispatch joins an existing <3-pane issue tab via hc.run with worktr
     launch: async () => ({ argv: ['agent'], tab: '#1', runtime: 'claude' }),
     placePane: () => { throw new HerdrCoreError('hc', 'timeout'); },
   });
-  await expect(executeDispatch(planOf(['route:important_deep']), context, splitUnknown.base)).rejects.toThrow(/launch_unknown for #1/);
+  await expect(executeDispatch(planOf(['route:deep']), context, splitUnknown.base)).rejects.toThrow(/launch_unknown for #1/);
   expect(splitUnknown.calls.some(call => call.includes('released'))).toBe(false);
 
   // The space resolves from the repository root before any worktree, then again from the worktree before the claim.
@@ -1028,11 +1034,11 @@ test('executeDispatch joins an existing <3-pane issue tab via hc.run with worktr
     },
     launch: async () => ({ argv: ['agent'], tab: '#1', runtime: 'claude' }),
   });
-  await expect(executeDispatch(planOf(['route:important_deep']), context, listFailed.base)).rejects.toBeInstanceOf(HerdrCoreError);
+  await expect(executeDispatch(planOf(['route:deep']), context, listFailed.base)).rejects.toBeInstanceOf(HerdrCoreError);
   expect(resolvedFolders).toEqual(['/repo', '/tmp/wt-1']);
   expect(listFailed.calls).toEqual(['worktree 1']);
   const firstReadFailed = ports({ resolveSpace: () => { throw new HerdrCoreError('herdr-app', 'failed', 2); } });
-  await expect(executeDispatch(planOf(['route:important_deep']), context, firstReadFailed.base)).rejects.toBeInstanceOf(HerdrCoreError);
+  await expect(executeDispatch(planOf(['route:deep']), context, firstReadFailed.base)).rejects.toBeInstanceOf(HerdrCoreError);
   expect(firstReadFailed.calls).toEqual([]);
 });
 
@@ -1065,36 +1071,36 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-he
       launch: async () => ({ argv: ['agy'], tab: '#100', runtime: 'agy' as const }),
       dry_run: true,
       bundle: null,
-      gh_runner: ghRunnerFor('route:simple_deep'),
+      gh_runner: ghRunnerFor('route:deep'),
       env,
     };
 
-    // Writable native agy worker-neon is probed and dispatched (not skipped as unknown / no_route).
+    // Writable native agy worker-neon-high is probed and dispatched (not skipped as unknown / no_route).
     const nativeOnly = {
-      ...NATIVE_SEATS_PRESET,
-      routing: { ...NATIVE_SEATS_PRESET.routing, simple_deep: ['worker-neon'] as const },
+      ...FIXED_SEATS,
+      routing: { ...FIXED_SEATS.routing, deep: routeList('worker-neon-high') },
     };
     const agents = { enabled: ['antigravity', 'claude', 'codex'], uses: { review: [] } };
     const configPath = join(home, '.repo-harness', 'config.json');
     writeFileSync(configPath, JSON.stringify({ agents, seats: nativeOnly }));
     const launch = mock(baseInput.launch);
-    const wave = { ...baseInput, launch, gh_runner: routeDispatchGh(Array(4).fill('route:simple_deep'), planBody(1, [2, [4, 3], 1])) };
+    const wave = { ...baseInput, launch, gh_runner: routeDispatchGh(Array(4).fill('route:deep'), planBody(1, [2, [4, 3], 1])) };
     const next = await readNextDispatch(wave);
     expect(next).toEqual({ parent: 100, unit: [4, 3] });
     const dry = await runDispatch(wave);
     expect(next.unit).toEqual(dry.plan.units[0]);
     expect(dry.started).toEqual([]);
     expect(launch).not.toHaveBeenCalled();
-    expect(await readNextDispatch({ ...baseInput, gh_runner: routeDispatchGh(['route:simple_deep'], 'Next #1') }))
+    expect(await readNextDispatch({ ...baseInput, gh_runner: routeDispatchGh(['route:deep'], 'Next #1') }))
       .toEqual({ parent: 100, unit: null, reason: 'plan_absent' });
     const writable = await runDispatch(baseInput);
-    expect(writable.plan.decisions[0]).toMatchObject({ action: 'dispatch', issue: 1, seat: 'worker-neon', route_class: 'simple_deep' });
+    expect(writable.plan.decisions[0]).toMatchObject({ action: 'dispatch', issue: 1, seat: 'worker-neon-high', route_class: 'deep' });
 
     // runDispatch passes hc status through to planDispatch: done workers use no busy slot, while working workers hit seat_limits.worker.
     const terminalWithStatus = (issueNumber: string, status: string) => ({
       address: `t${issueNumber}`, name: null, agent: 'claude', state: 'live' as const, status,
       status_kind: null, status_msg: null, status_ms: null, turn: 1, cwd: null, where: null, agent_pid: null,
-      labels: { seat: 'worker', issue: issueNumber, parent: '100' },
+      labels: { seat: 'worker-astra-medium', issue: issueNumber, parent: '100' },
     });
     const doneHost = {
       seatTerminals: () => ({ status: 'observed' as const, terminals: ['50', '51', '52', '53'].map(n => terminalWithStatus(n, 'done')) }),
@@ -1106,7 +1112,7 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-he
     for (const execution_slot of ['held', 'unknown'] as const) {
       const leased = { ...host, seatTerminals: () => ({ status: 'observed' as const,
         terminals: [{ ...terminalWithStatus('50', 'idle'), execution_slot }] }) };
-      const input = { ...baseInput, host: leased, gh_runner: routeDispatchGh(['route:simple_deep'], planBody(1, [1])) };
+      const input = { ...baseInput, host: leased, gh_runner: routeDispatchGh(['route:deep'], planBody(1, [1])) };
       expect(await readNextDispatch(input)).toEqual({ parent: 100, unit: null, reason: 'over_limit' });
       leaseDecisions.push({ execution_slot, decisions: reasons((await runDispatch(input)).plan) });
     }
@@ -1119,10 +1125,10 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-he
       action: 'skip', issue: 1, reason: 'over_limit', detail: '4 of 4 busy worker seats run (plan limit)',
     });
 
-    // Legacy read-only agy worker-neon (main@76675c2 shape) is skipped cleanly with actionable guidance.
+    // Legacy read-only agy worker-neon-high (main@76675c2 shape) is skipped cleanly with actionable guidance.
     const readonlyLegacy = {
       ...nativeOnly,
-      'worker-neon': { ...nativeOnly['worker-neon'], tools: ['net', 'read', 'shell'] as const },
+      workers: { ...nativeOnly.workers, 'worker-neon-high': { ...nativeOnly.workers['worker-neon-high']!, tools: ['net', 'read', 'shell'] as const } },
     };
     writeFileSync(configPath, JSON.stringify({ agents, seats: readonlyLegacy }));
     const skipped = await runDispatch(baseInput);
@@ -1130,30 +1136,15 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-he
       action: 'skip',
       issue: 1,
       reason: 'no_route',
-      detail: expect.stringContaining('worker-neon is configured read-only (missing edit)'),
+      detail: expect.stringContaining('worker-neon-high is configured read-only (missing edit)'),
     });
 
-    writeFileSync(configPath, JSON.stringify({
-      agents,
-      seats: { ...nativeOnly, routing: { ...nativeOnly.routing, frontend: ['worker-neon'] } },
-      seat_overrides: {
-        'worker-neon': {
-          runtime: 'agy', model: 'gemini-helium-xhigh', effort: null,
-          authorized_at: '2026-11-27T15:30:00.000Z',
-        },
-      },
-    }));
-    const overridden = await runDispatch({ ...baseInput, gh_runner: ghRunnerFor('route:frontend') });
-    expect(overridden.plan.decisions[0]).toMatchObject({
-      action: 'dispatch', issue: 1, seat: 'worker-neon', route_class: 'frontend',
-      route_line: expect.stringContaining('agy gemini-helium-xhigh; owner override'),
-    });
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
 });
 
-test.skipIf(process.platform === 'win32')('runDispatch excludes disabled Antigravity and considers available substitutes for the same seat', async () => {
+test.skipIf(process.platform === 'win32')('runDispatch excludes disabled Antigravity, takes the next seat of the list, and never swaps the model of the excluded seat', async () => {
   const home = mkdtempSync(join(tmpdir(), 'dispatch-agy-disabled-'));
   try {
     const bin = join(home, 'bin');
@@ -1188,9 +1179,8 @@ const args = process.argv.slice(2).join(' ');
 if (args === '-p /usage --output-format json') { console.log(${JSON.stringify(usagePayload)}); process.exit(0); }
 ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high', 'xhigh'] }], undefined, "process.exit(command === 'models' ? 0 : 93);")}
 `, { mode: 0o755 });
-    const magpie = defaultSeatsConfig('magpie');
-    const magpieSeats = { ...FIXED_SEATS, worker: magpie.worker, 'worker-light': magpie['worker-light'],
-      routing: { ...FIXED_SEATS.routing, important_fast: ['worker-neon', 'worker'] as const } };
+    const magpieSeats = { ...FIXED_SEATS, workers: { ...FIXED_SEATS.workers, ...workerSeats({ runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash', effort: null }) },
+      routing: { ...FIXED_SEATS.routing, normal: routeList('worker-neon-high', 'worker-deepseek-flash-default') } };
     const resetsAt = Math.floor(Date.now() / 1000) + 100 * 3600;
     writeFileSync(join(home, '.repo-harness', 'quota', 'claude.json'), JSON.stringify({
       observed_at: new Date().toISOString(),
@@ -1209,7 +1199,7 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high', 'xhigh'] }], undefi
     const allRoutesPlan = `repo-harness plan\n\n\`\`\`json\n${JSON.stringify({
       protocol: 3, kind: 'repo-harness.plan', merge_order: [1, 2, 3, 4], holds: [], seat_limits: { worker: 4 },
     })}\n\`\`\``;
-    const ghRunner = routeDispatchGh(['route:simple_deep', 'route:important_deep', 'route:important_fast', 'route:frontend'], allRoutesPlan);
+    const ghRunner = routeDispatchGh(['route:deep', 'route:deep', 'route:normal', 'route:frontend'], allRoutesPlan);
     const host = {
       seatTerminals: () => ({ status: 'observed' as const, terminals: [] }),
     } as unknown as Parameters<typeof runDispatch>[0]['host'];
@@ -1240,8 +1230,8 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high', 'xhigh'] }], undefi
       expect.objectContaining({
         action: 'dispatch',
         issue: 3,
-        seat: 'worker-neon',
-        route_class: 'important_fast',
+        seat: 'worker-deepseek-flash-default',
+        route_class: 'normal',
         route_line: expect.stringContaining('pi magpie/group/deepseek-v4.1-flash; no quota data'),
       }),
       expect.objectContaining({
@@ -1252,12 +1242,12 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high', 'xhigh'] }], undefi
       }),
     ]);
 
-    // Non-deep classes (important_fast) still substitute an available pool route for the disabled agy seat.
+    // A list with only the disabled agy seat starts nothing: no other model takes its place.
     writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
       agents: { enabled: ['claude', 'codex', 'pi'], uses: { review: [] } },
-      seats: { ...magpieSeats, routing: { ...magpieSeats.routing, important_fast: ['worker-neon'] } },
+      seats: { ...magpieSeats, routing: { ...magpieSeats.routing, normal: routeList('worker-neon-high') } },
     }));
-    const fastSubstituted = await runDispatch({
+    const notSubstituted = await runDispatch({
       repo_root: home,
       repository: 'o/r',
       parent: 100,
@@ -1265,19 +1255,13 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high', 'xhigh'] }], undefi
       launch: async () => ({ argv: ['pi'], tab: '#100', runtime: 'pi' as const }),
       dry_run: true,
       bundle: null,
-      gh_runner: routeDispatchGh(['route:important_fast'], `repo-harness plan\n\n\`\`\`json\n${JSON.stringify({
+      gh_runner: routeDispatchGh(['route:normal'], `repo-harness plan\n\n\`\`\`json\n${JSON.stringify({
         protocol: 3, kind: 'repo-harness.plan', merge_order: [1], holds: [], seat_limits: { worker: 4 },
       })}\n\`\`\``),
       env,
     });
-    expect(fastSubstituted.plan.decisions).toEqual([
-      expect.objectContaining({
-        action: 'dispatch',
-        issue: 1,
-        seat: 'worker-neon',
-        route_class: 'important_fast',
-        substitution: expect.objectContaining({ seat: 'worker-neon', configured: expect.stringMatching(/^agy /u), used: 'pi magpie/group/deepseek-v4.1-flash' }),
-      }),
+    expect(notSubstituted.plan.decisions).toEqual([
+      expect.objectContaining({ action: 'skip', issue: 1, reason: 'no_route', detail: expect.stringContaining('Antigravity is disabled in Hosts') }),
     ]);
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -1285,7 +1269,7 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high', 'xhigh'] }], undefi
 });
 
 test('executeDispatch checks Pi worker startup after placement: fails closed on early exit, keeps claims, and continues on started or unknown (#3759)', async () => {
-  const labels = { [RH_LABEL.repository]: '9', [RH_LABEL.seat]: 'worker-opus', [RH_LABEL.issue]: '1' };
+  const labels = { [RH_LABEL.repository]: '9', [RH_LABEL.seat]: 'worker-opus-high', [RH_LABEL.issue]: '1' };
   const mkTerm = (overrides: Partial<HcTerminal> = {}): HcTerminal => ({
     address: 't9', name: null, state: 'live', turn: 0, status: null, pid: 100, reason: null,
     labels, foreground: { pid: 101, name: 'zsh', argv: ['/bin/zsh', '-li'], cwd: '/tmp/wt-1' },
@@ -1324,13 +1308,13 @@ test('executeDispatch checks Pi worker startup after placement: fails closed on 
       placePane: () => ({ tab: 'tb1', terminal: 't9' }),
       piStartup: check.piStartup,
     });
-    const error = await executeDispatch(planOf(['route:important_deep']), { ...context, model: () => secretModel }, run.base).catch((err: unknown) => err);
+    const error = await executeDispatch(planOf(['route:deep']), { ...context, model: () => secretModel }, run.base).catch((err: unknown) => err);
     expect(error).toBeInstanceOf(DispatchError);
     const message = (error as Error).message;
     expect(message).toContain('launch_failed for #1');
-    expect(message).toContain('worker-opus');
+    expect(message).toContain('worker-opus-high');
     expect(message).toContain('t9');
-    expect(message).toContain('seats.worker-opus.model');
+    expect(message).toContain('seats.workers.worker-opus-high.model');
     expect(message).toContain('hc read t9');
     expect(message).toContain('close the pane');
     expect(message).toContain('release the claim or marker if there is one');
@@ -1347,7 +1331,7 @@ test('executeDispatch checks Pi worker startup after placement: fails closed on 
     placePane: () => ({ tab: 'tb1', terminal: 't9' }),
     piStartup: startedCheck.piStartup,
   });
-  expect((await executeDispatch(planOf(['route:important_deep']), context, startedRun.base)).map(entry => entry.issue)).toEqual([1]);
+  expect((await executeDispatch(planOf(['route:deep']), context, startedRun.base)).map(entry => entry.issue)).toEqual([1]);
   expect([startedCheck.calls, startedCheck.waits]).toEqual([1, []]);
 
   // Unknown outcome continues as on main.
@@ -1357,7 +1341,7 @@ test('executeDispatch checks Pi worker startup after placement: fails closed on 
     placePane: () => ({ tab: 'tb1', terminal: 't9' }),
     piStartup: unknownCheck.piStartup,
   });
-  expect((await executeDispatch(planOf(['route:important_deep']), context, unknownRun.base)).map(entry => entry.issue)).toEqual([1]);
+  expect((await executeDispatch(planOf(['route:deep']), context, unknownRun.base)).map(entry => entry.issue)).toEqual([1]);
 
   // Non-Pi runtime skips the check completely.
   const nonPiCheck = withClock([() => mkTerm()]);
@@ -1366,45 +1350,136 @@ test('executeDispatch checks Pi worker startup after placement: fails closed on 
     placePane: () => ({ tab: 'tb1', terminal: 't9' }),
     piStartup: nonPiCheck.piStartup,
   });
-  expect((await executeDispatch(planOf(['route:important_deep']), context, nonPiRun.base)).map(entry => entry.issue)).toEqual([1]);
+  expect((await executeDispatch(planOf(['route:deep']), context, nonPiRun.base)).map(entry => entry.issue)).toEqual([1]);
   expect(nonPiCheck.calls).toBe(0);
 });
 
-test('dispatch retries after a confirmed Pi provider exit and claims the actual replacement', async () => {
-  const configured = { ...FIXED_SEATS['worker-opus'], runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-neon' };
-  const used = { ...configured, runtime: 'codex' as const, model: 'gpt-6.2-sol' };
-  const route = { id: 'worker-opus', seat: configured, line: 'configured' } as const;
+test('dispatch starts the next entry of the list after a confirmed Pi provider exit and claims the replacement seat', async () => {
+  const seats = { ...FIXED_SEATS, workers: workerSeats({ runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', effort: 'high' }, { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'medium' }),
+    routing: { ...FIXED_SEATS.routing, deep: routeList('worker-pi-neon-high', 'worker-astra-medium') } };
+  const plan = planDispatch({ seats, quota: NORMAL, terminals: [], parent: read([issue(1)]) });
+  expect(plan.decisions[0]).toMatchObject({ action: 'dispatch', seat: 'worker-pi-neon-high' });
+  const replacement = { id: 'worker-astra-medium', line: 'route deep: worker-astra-medium (codex gpt-6.3-astra medium; chatgpt normal, by priority 2)' } as const;
   const comments: string[] = [];
-  const runtimes: string[] = [];
+  const launched: string[] = [];
   const run = ports({
     comment: (_issue, body) => { comments.push(body); return `https://example.test/claim-${comments.length}`; },
-    launch: async (_seat, _labels, _cwd, next) => {
-      if (next === undefined || next.id === null) throw new Error('Expected a planned seat');
-      runtimes.push(next.seat.runtime);
-      return { argv: [next.seat.runtime], tab: '#1', runtime: next.seat.runtime };
+    launch: async seat => {
+      launched.push(seat);
+      return { argv: [seat], tab: '#1', runtime: seat === 'worker-pi-neon-high' ? 'pi' : 'codex' };
     },
     placePane: () => ({ tab: 'tb1', terminal: 't9' }),
     piStartup: {
       readTerminal: () => ({ address: 't9', name: null, state: 'finished', turn: 0, status: null, pid: null, reason: 'exited', foreground: null,
-        labels: { [RH_LABEL.repository]: '9', [RH_LABEL.seat]: 'worker-opus', [RH_LABEL.issue]: '1' } }),
+        labels: { [RH_LABEL.repository]: '9', [RH_LABEL.seat]: 'worker-pi-neon-high', [RH_LABEL.issue]: '1' } }),
       readOutput: () => ({ text: 'Error: Unknown provider "google-ai-ultra"', complete: true, why: null }),
     },
   });
-  const result = await executeDispatch(planOf(['route:important_deep']), {
-    ...context, route: (): SeatRouteV1 => route,
-    alternatives: (_decision, _attempted, reason) => [{ ...route, seat: used, substitution: seatSubstitution(route.id, configured, used, reason) }],
+  const refused: ReadonlyMap<string, string>[] = [];
+  const result = await executeDispatch(plan, {
+    ...context, model: seat => (seat === 'worker-pi-neon-high' ? 'google-ai-ultra/gemini-4-neon' : 'gpt-6.3-astra'),
+    next: (_decision, reasons) => { refused.push(new Map(reasons)); return replacement; },
   }, run.base);
-  expect(runtimes).toEqual(['pi', 'codex']);
+  expect(launched).toEqual(['worker-pi-neon-high', 'worker-astra-medium']);
+  expect(refused).toEqual([new Map([['worker-pi-neon-high', 'Pi exited with unknown provider']])]);
   expect(run.calls.filter(call => call.startsWith('worktree'))).toEqual(['worktree 1']);
   expect(comments[1]).toContain('Claim: https://example.test/claim-1\nStatus: released');
-  expect(comments[2]).toContain('Runtime: codex\nModel: gpt-6.2-sol');
-  expect(comments[2]).toContain('Seat substitution: worker-opus | pi google-ai-ultra/gemini-4-neon high | codex gpt-6.2-sol high | Pi exited with unknown provider');
-  expect(result).toMatchObject([{ claim_url: 'https://example.test/claim-3', substitution: { seat: 'worker-opus', used: 'codex gpt-6.2-sol high' } }]);
+  expect(comments[2]).toContain('Agent: worker-astra-medium');
+  expect(comments[2]).toContain('Runtime: codex\nModel: gpt-6.3-astra');
+  expect(comments[2]).toContain(`Dispatch reading: ${replacement.line}`);
+  expect(comments.join('\n')).not.toContain('Seat substitution');
+  expect(result).toMatchObject([{ issue: 1, seat: 'worker-astra-medium', claim_url: 'https://example.test/claim-3' }]);
+});
+
+const providerRefused = (seat: string) => Object.assign(new Error(`The ${seat} seat cannot launch: its provider is unavailable.`), { code: 'seat_provider_unavailable' });
+const namedUnit = (labels: string[], seat: string, seats = FIXED_SEATS, quota = NORMAL) => planDispatch({
+  seats, quota, terminals: [], bundle: [1], choice: { seat: seat as 'worker-opus-high', reason: 'owner asked for this model' },
+  parent: read([issue(1, { labels })], 4, [1]),
+});
+
+test('a launch that the provider refuses starts the next entry of the same list, and the claim names that seat', async () => {
+  const plan = planOf(['route:deep']);
+  expect(plan.decisions[0]).toMatchObject({ action: 'dispatch', seat: 'worker-opus-high' });
+  const next = { id: 'worker-neon-xhigh', line: 'route deep: worker-neon-xhigh (agy gemini-4-neon-xhigh; agy_gemini unknown, priority 2)' } as const;
+  const comments: string[] = [];
+  const launched: string[] = [];
+  const refusals: [string, string][][] = [];
+  const run = ports({
+    comment: (_issue, body) => { comments.push(body); return 'https://example.test/claim-1'; },
+    launch: async seat => {
+      launched.push(seat);
+      if (seat === 'worker-opus-high') throw providerRefused(seat);
+      return { argv: ['agy'], tab: '#1', runtime: 'agy' };
+    },
+  });
+  const started = await executeDispatch(plan, { ...context, next: (_decision, refused) => { refusals.push([...refused]); return next; } }, run.base);
+  expect(launched).toEqual(['worker-opus-high', 'worker-neon-xhigh']);
+  expect(refusals).toEqual([[['worker-opus-high', 'seat_provider_unavailable']]]);
+  expect(run.calls.filter(call => call.startsWith('worktree'))).toEqual(['worktree 1']);
+  expect(comments).toHaveLength(1);
+  expect(comments[0]).toContain('Agent: worker-neon-xhigh, session #1');
+  expect(comments[0]).toContain(`Dispatch reading: ${next.line}`);
+  expect(started).toMatchObject([{ issue: 1, seat: 'worker-neon-xhigh' }]);
+});
+
+test('a named seat outside the list starts, and the claim records the choice, the selection and the reason', async () => {
+  const plan = namedUnit(['route:deep'], 'worker-helium-xhigh');
+  expect(FIXED_SEATS.routing.deep.map(entry => entry.seat)).not.toContain('worker-helium-xhigh');
+  expect(plan.decisions[0]).toMatchObject({ action: 'dispatch', seat: 'worker-helium-xhigh',
+    choice: { selected: 'worker-opus-high', reason: 'owner asked for this model' } });
+  const comments: string[] = [];
+  const launched: string[] = [];
+  const run = ports({
+    comment: (_issue, body) => { comments.push(body); return 'https://example.test/claim-1'; },
+    launch: async seat => { launched.push(seat); return { argv: ['agy'], tab: '#1', runtime: 'agy' }; },
+  });
+  await executeDispatch(plan, context, run.base);
+  expect(launched).toEqual(['worker-helium-xhigh']);
+  expect(comments[0]).toContain('Agent: worker-helium-xhigh, session #1');
+  expect(comments[0]).toContain('Seat choice: worker-helium-xhigh; the selection returned worker-opus-high; reason: owner asked for this model');
+});
+
+test('a named seat on an exhausted account is refused, and so is a named Pi seat for a credentials issue', () => {
+  const exhausted = namedUnit(['route:deep'], 'worker-astra-medium', FIXED_SEATS, { ...NORMAL, chatgpt: { state: 'exhausted', remaining: 0, mode: 'normal', credits: 'off' } });
+  expect(exhausted.decisions[0]).toMatchObject({ action: 'skip', reason: 'no_route', detail: expect.stringContaining('worker-astra-medium cannot start:') });
+  const withPi = { ...FIXED_SEATS, workers: { ...FIXED_SEATS.workers, ...workerSeats({ runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', effort: 'high' }) } };
+  const pi = namedUnit(['route:deep', 'touches:credentials'], 'worker-pi-neon-high', withPi);
+  expect(pi.decisions[0]).toMatchObject({ action: 'skip', reason: 'no_route', detail: expect.stringContaining('worker-pi-neon-high cannot start:') });
+  expect(namedUnit(['route:deep'], 'worker-pi-neon-high', withPi).decisions[0]).toMatchObject({ action: 'dispatch', seat: 'worker-pi-neon-high' });
+});
+
+test('a named seat whose provider refuses the launch is not replaced', async () => {
+  const plan = namedUnit(['route:deep'], 'worker-helium-xhigh');
+  const next = mock(() => ({ id: 'worker-opus-high', line: 'route deep: worker-opus-high' }) as const);
+  const launched: string[] = [];
+  const run = ports({ launch: async seat => { launched.push(seat); throw providerRefused(seat); } });
+  await expect(executeDispatch(plan, { ...context, next }, run.base)).rejects.toMatchObject({ code: 'seat_provider_unavailable' });
+  expect(next).not.toHaveBeenCalled();
+  expect(launched).toEqual(['worker-helium-xhigh']);
+  expect(run.calls).toEqual(['worktree 1']);
+});
+
+test('a section without any worker entry stops the dispatch, and one empty list refuses its issues with its name', () => {
+  const parent = read([issue(1, { labels: ['route:frontend'] })], 4, [1]);
+  expect(() => planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent })).toThrow(SeatTiersMissingError);
+  const noFrontend = { ...FIXED_SEATS, routing: { ...FIXED_SEATS.routing, frontend: [] } };
+  expect(planDispatch({ seats: noFrontend, quota: NORMAL, terminals: [], parent }).decisions[0]).toMatchObject({
+    action: 'skip', reason: 'no_route', detail: 'route frontend: none (seats.routing.frontend has no seat)',
+  });
+});
+
+test('seats of equal priority: the account with fewer running workers goes first', () => {
+  const seats = { ...FIXED_SEATS, routing: { ...FIXED_SEATS.routing, deep: [{ seat: 'worker-opus-high', priority: 1 }, { seat: 'worker-astra-medium', priority: 1 }] as const } };
+  const plan = (terminals: Parameters<typeof planDispatch>[0]['terminals']) =>
+    planDispatch({ seats, quota: NORMAL, terminals, parent: read([issue(1)], 4, [1]) }).decisions[0];
+  expect(plan([])).toMatchObject({ action: 'dispatch', seat: 'worker-opus-high' });
+  expect(plan([{ state: 'live', status: 'working', labels: { seat: 'worker-opus-high', issue: '50', parent: '999' } }]))
+    .toMatchObject({ action: 'dispatch', seat: 'worker-astra-medium' });
 });
 
 test('executeDispatch records dispatch telemetry per confirmed unit start before a later unit fails (#3828 R2)', async () => {
   const parent = read([1, 3].map(issueNumber => issue(issueNumber)), 2, [1, 3]);
-  const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent });
+  const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent });
   let placedUnits = 0;
   let recordedDispatches = 0;
   const runPorts = {
@@ -1454,14 +1529,15 @@ test.skipIf(process.platform === 'win32')('runDispatch starting three units prob
     }));
     const seats = {
       ...DEFAULT_SEATS_CONFIG,
-      worker: { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'codex' as const, model: 'gpt-6.2-sol', effort: 'medium' },
-      'worker-deep': { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'codex' as const, model: 'gpt-6.2-sol', effort: 'high' },
-      'worker-opus': { ...DEFAULT_SEATS_CONFIG['worker-opus'], runtime: 'claude' as const, model: 'opus', effort: 'high', fleet: [] },
+      workers: {
+        ...workerSeats({ runtime: 'codex', model: 'gpt-6.2-sol', effort: 'medium' }, { runtime: 'codex', model: 'gpt-6.2-sol', effort: 'high' }),
+        'worker-opus-high': { ...newWorkerSeat({ runtime: 'claude', model: 'opus', effort: 'high' }), fleet: [] },
+      },
       routing: {
         ...DEFAULT_SEATS_CONFIG.routing,
-        simple_deep: ['worker-deep'] as const,
-        important_deep: ['worker-opus'] as const,
-        simple_fast: ['worker'] as const,
+        deep: routeList('worker-codex-custom-e721d8fa-high'),
+        normal: routeList('worker-opus-high'),
+        fast: routeList('worker-codex-custom-e721d8fa-medium'),
       },
     };
     writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
@@ -1534,7 +1610,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       launch: (seat, labels, cwd, preflight) => seatLaunch(seat, labels, env, cwd, undefined, preflight),
       dry_run: false,
       bundle: null,
-      gh_runner: routeDispatchGh(['route:simple_deep', 'route:important_deep', 'route:simple_fast'], threeUnitPlan),
+      gh_runner: routeDispatchGh(['route:deep', 'route:normal', 'route:fast'], threeUnitPlan),
       ports: {
         claudeRepositoryRefusal: () => null,
         startWorktree: issueNumber => {
@@ -1557,9 +1633,9 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       env,
     });
     expect(result.started.map(entry => [entry.issue, entry.seat])).toEqual([
-      [1, 'worker-deep'],
-      [2, 'worker-opus'],
-      [3, 'worker'],
+      [1, 'worker-codex-custom-e721d8fa-high'],
+      [2, 'worker-opus-high'],
+      [3, 'worker-codex-custom-e721d8fa-medium'],
     ]);
     expect(placed).toHaveLength(3);
     const calls = readFileSync(logPath, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { id: string; call: string });
@@ -1572,29 +1648,21 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   }
 });
 
-test('planDispatch and executeDispatch pick a custom worker seat from seats.custom and track its occupancy (#3958)', async () => {
-  const workerClaude = {
-    runtime: 'agy' as const,
-    model: 'claude-opus-5-5-high',
-    advisor_model: null,
-    effort: null,
-    tools: ['edit', 'gh', 'net', 'read', 'shell'] as const,
-    fleet: [] as const,
-  };
+test('planDispatch and executeDispatch pick a worker seat on an agy Claude model and track its occupancy (#3958)', async () => {
   const customSeats = {
-    ...DEFAULT_SEATS_CONFIG,
-    custom: { 'worker-claude': workerClaude },
+    ...FIXED_SEATS,
+    workers: { ...FIXED_SEATS.workers, ...workerSeats({ runtime: 'agy', model: 'claude-opus-5-5-high', effort: null }) },
     routing: {
-      ...DEFAULT_SEATS_CONFIG.routing,
-      important_deep: ['worker-claude', 'worker-deep'] as const,
+      ...FIXED_SEATS.routing,
+      deep: routeList('worker-agy-opus-high', 'worker-astra-medium'),
     },
   };
   const plan = planDispatch({
     parent: read([
-      issue(1, { labels: ['route:important_deep', 'tier:medium'] }),
-      issue(3, { labels: ['route:important_deep', 'tier:medium'] }),
+      issue(1, { labels: ['route:deep', 'tier:medium'] }),
+      issue(3, { labels: ['route:deep', 'tier:medium'] }),
     ], 4, [1, 3]),
-    terminals: [{ state: 'live', status: 'working', labels: { seat: 'worker-claude', issue: '3', parent: '100' } }],
+    terminals: [{ state: 'live', status: 'working', labels: { seat: 'worker-agy-opus-high', issue: '3', parent: '100' } }],
     seats: customSeats,
     quota: { ...NORMAL, agy_other: { state: 'surplus', remaining: 80, pace: -40 } },
   });
@@ -1603,9 +1671,9 @@ test('planDispatch and executeDispatch pick a custom worker seat from seats.cust
     expect.objectContaining({
       issue: 1,
       action: 'dispatch',
-      route_class: 'important_deep',
-      seat: 'worker-claude',
-      route_line: expect.stringContaining('route important_deep: worker-claude (agy claude-opus-5-5-high'),
+      route_class: 'deep',
+      seat: 'worker-agy-opus-high',
+      route_line: expect.stringContaining('route deep: worker-agy-opus-high (agy claude-opus-5-5-high'),
     }),
     expect.objectContaining({
       issue: 3,
@@ -1616,7 +1684,7 @@ test('planDispatch and executeDispatch pick a custom worker seat from seats.cust
   const comments: { issue: number; body: string }[] = [];
   const started = await executeDispatch(plan, {
     repositoryId: '9', parent: 100, repo_root: '/repo', dry_run: false,
-    model: seat => (seat === 'worker-claude' ? 'claude-opus-5-5-high' : null),
+    model: seat => (seat === 'worker-agy-opus-high' ? 'claude-opus-5-5-high' : null),
   }, {
     claudeRepositoryRefusal: () => null,
     startWorktree: number => ({ path: `/tmp/wt-${number}`, branch: `feat/${number}` }),
@@ -1624,10 +1692,10 @@ test('planDispatch and executeDispatch pick a custom worker seat from seats.cust
     writeDispatchInputFile: (worktreePath, leadIssue) => `${worktreePath}/${dispatchInputRelativePath(leadIssue)}`,
     resolveSpace: () => ({ id: 's1', tabs: [] }),
     placePane: () => ({ tab: 'tb-1', terminal: 't1' }),
-    launch: async (seat) => ({ argv: ['agy', '--model', 'claude-opus-5-5-high'], tab: '#1', runtime: seat === 'worker-claude' ? 'agy' : 'pi' }),
+    launch: async (seat) => ({ argv: ['agy', '--model', 'claude-opus-5-5-high'], tab: '#1', runtime: seat === 'worker-agy-opus-high' ? 'agy' : 'pi' }),
   });
-  expect(started).toEqual([{ issue: 1, seat: 'worker-claude', worktree: '/tmp/wt-1', claim_url: 'https://github.com/o/r/issues/1#issuecomment-1' }]);
-  expect(comments[0]?.body).toContain('Agent: worker-claude, session #1');
+  expect(started).toMatchObject([{ issue: 1, seat: 'worker-agy-opus-high', worktree: '/tmp/wt-1', claim_url: 'https://github.com/o/r/issues/1#issuecomment-1' }]);
+  expect(comments[0]?.body).toContain('Agent: worker-agy-opus-high, session #1');
   expect(comments[0]?.body).toContain('Runtime: agy');
   expect(comments[0]?.body).toContain('Model: claude-opus-5-5-high');
 });
@@ -1647,7 +1715,8 @@ test.skipIf(process.platform === 'win32')('runDispatch refuses a Herdr space bou
     writeFileSync(join(bin, 'pi'), '#!/bin/sh\necho "0.1.0"\n', { mode: 0o755 });
     writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
       agents: { enabled: ['pi'], uses: { review: [] } },
-      seats: { ...DEFAULT_SEATS_CONFIG, routing: { ...DEFAULT_SEATS_CONFIG.routing, simple_fast: ['worker'] } },
+      seats: { ...DEFAULT_SEATS_CONFIG, workers: workerSeats({ runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash', effort: null }),
+        routing: { ...DEFAULT_SEATS_CONFIG.routing, fast: routeList('worker-deepseek-flash-default') } },
     }));
     const layout = {
       spaces: [
@@ -1671,7 +1740,7 @@ test.skipIf(process.platform === 'win32')('runDispatch refuses a Herdr space bou
       launch: async () => ({ argv: ['claude'], tab: '#1', runtime: 'claude' }),
       dry_run: false,
       bundle: null,
-      gh_runner: routeDispatchGh(['route:simple_fast'], planBody(4, [1])),
+      gh_runner: routeDispatchGh(['route:fast'], planBody(4, [1])),
       ports: { startWorktree, comment, placePane },
       env,
     });
@@ -1704,15 +1773,8 @@ test('planDispatch sends a wave to the seat with share left today, counts the bu
     google_ai_ultra: { state: 'unknown', remaining: null, pace: null },
     gemini_app: { state: 'unknown', remaining: null, pace: null },
   };
-  const waveSeats = {
-    ...NATIVE_SEATS_PRESET,
-    'worker-deep': NATIVE_SEATS_PRESET.worker,
-    routing: {
-      ...NATIVE_SEATS_PRESET.routing,
-      important_deep: ['worker-opus', 'worker-neon-deep', 'worker-deep'] as const,
-    },
-  };
-  const fiveIssues = [1, 3, 4, 5, 6].map(number => issue(number, { labels: ['route:important_deep', 'tier:medium'] }));
+  const waveSeats = FIXED_SEATS;
+  const fiveIssues = [1, 3, 4, 5, 6].map(number => issue(number, { labels: ['route:deep', 'tier:medium'] }));
   const wavePlan = planDispatch({
     seats: waveSeats,
     quota: waveQuota,
@@ -1720,7 +1782,7 @@ test('planDispatch sends a wave to the seat with share left today, counts the bu
     parent: read(fiveIssues, 5, [1, 3, 4, 5, 6]),
   });
   const dispatched = wavePlan.decisions.filter((decision): decision is Extract<typeof decision, { action: 'dispatch' }> => decision.action === 'dispatch');
-  expect(dispatched.map(decision => decision.seat)).toEqual(fiveIssues.map(() => 'worker-neon-deep'));
+  expect(dispatched.map(decision => decision.seat)).toEqual(fiveIssues.map(() => 'worker-neon-xhigh'));
 
   // Each issue claim logs one Dispatch reading reason line showing state, rule, pace, and running count at pick time.
   const claimBodies: string[] = [];
@@ -1734,27 +1796,27 @@ test('planDispatch sends a wave to the seat with share left today, counts the bu
     writeDispatchInputFile: (worktreePath, leadIssue) => `${worktreePath}/${dispatchInputRelativePath(leadIssue)}`,
     resolveSpace: () => ({ id: 's1', tabs: [] }),
     placePane: () => ({ tab: 'tb1', terminal: 't1' }),
-    launch: async (seat) => ({ argv: ['codex'], tab: '#1', runtime: seat === 'worker-neon-deep' ? 'agy' : 'codex' }),
+    launch: async (seat) => ({ argv: ['codex'], tab: '#1', runtime: seat === 'worker-neon-xhigh' ? 'agy' : 'codex' }),
   });
   expect(claimBodies.map(body => body.split('\n').find(line => line.startsWith('Dispatch reading:')))).toEqual([0, 1, 2, 3, 4].map(running =>
-    `Dispatch reading: route important_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini normal, share left today 5%, priority 2, pace -16, ${running} running)`));
+    `Dispatch reading: route deep: worker-neon-xhigh (agy gemini-4-neon-xhigh; agy_gemini normal, share left today 5%, priority 2, pace -16, ${running} running)`));
 
   // Existing live busy workers across parents count against their account; done/idle workers do not.
   const preloaded = planDispatch({
     seats: waveSeats,
     quota: waveQuota,
     terminals: [
-      { state: 'live', status: 'working', labels: { seat: 'worker-neon', issue: '50', parent: '100' } },
-      { state: 'live', status: 'working', labels: { seat: 'worker-neon-deep', issue: '51', parent: '999' } },
-      { state: 'live', status: 'done', labels: { seat: 'worker-neon-deep', issue: '52', parent: '100' } },
-      { state: 'live', status: 'idle', labels: { seat: 'worker-neon', issue: '53', parent: '100' } },
+      { state: 'live', status: 'working', labels: { seat: 'worker-neon-high', issue: '50', parent: '100' } },
+      { state: 'live', status: 'working', labels: { seat: 'worker-neon-xhigh', issue: '51', parent: '999' } },
+      { state: 'live', status: 'done', labels: { seat: 'worker-neon-xhigh', issue: '52', parent: '100' } },
+      { state: 'live', status: 'idle', labels: { seat: 'worker-neon-high', issue: '53', parent: '100' } },
     ],
-    parent: read([issue(1, { labels: ['route:important_deep', 'tier:medium'] })], 5, [1]),
+    parent: read([issue(1, { labels: ['route:deep', 'tier:medium'] })], 5, [1]),
   });
   expect(preloaded.decisions[0]).toMatchObject({
     action: 'dispatch',
-    seat: 'worker-neon-deep',
-    route_line: 'route important_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini normal, share left today 5%, priority 2, pace -16, 2 running)',
+    seat: 'worker-neon-xhigh',
+    route_line: 'route deep: worker-neon-xhigh (agy gemini-4-neon-xhigh; agy_gemini normal, share left today 5%, priority 2, pace -16, 2 running)',
   });
 });
 
@@ -1775,14 +1837,8 @@ test.skipIf(process.platform === 'win32')('runDispatch launches each unit of a w
       },
     }));
     const seats = {
-      ...NATIVE_SEATS_PRESET,
-      'worker-deep': NATIVE_SEATS_PRESET.worker,
-      'worker-neon-deep': null,
-      routing: {
-        ...NATIVE_SEATS_PRESET.routing,
-        important_deep: ['worker-opus', 'worker-deep'] as const,
-        simple_deep: ['worker-deep'] as const,
-      },
+      ...FIXED_SEATS,
+      routing: { ...FIXED_SEATS.routing, deep: routeList('worker-opus-high', 'worker-astra-medium') },
     };
     writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
       agents: { enabled: ['claude', 'codex'], uses: { review: [] } },
@@ -1822,19 +1878,19 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     const fiveUnitPlan = `repo-harness plan\n\n\`\`\`json\n${JSON.stringify({
       protocol: 3, kind: 'repo-harness.plan', merge_order: [1, 2, 3, 4, 5], holds: [], seat_limits: { worker: 5 },
     })}\n\`\`\``;
-    const launchedRoutes: Array<{ issue: string; seat: string; plannedSeat: string | null | undefined }> = [];
+    const launchedRoutes: Array<{ issue: string; seat: string; plannedSeat: string }> = [];
     const result = await runDispatch({
       repo_root: repo,
       repository: 'o/r',
       parent: 100,
       host: { seatTerminals: () => ({ status: 'observed', terminals: [] }) } as unknown as Parameters<typeof runDispatch>[0]['host'],
       launch: async (seat, labels, _cwd, preflight) => {
-        launchedRoutes.push({ issue: labels.issue, seat, plannedSeat: preflight.route?.id });
-        return { argv: [seat === 'worker-opus' ? 'claude' : 'codex'], tab: `#${labels.issue}`, runtime: seat === 'worker-opus' ? 'claude' : 'codex' };
+        launchedRoutes.push({ issue: labels.issue, seat, plannedSeat: preflight.routeClass });
+        return { argv: [seat === 'worker-opus-high' ? 'claude' : 'codex'], tab: `#${labels.issue}`, runtime: seat === 'worker-opus-high' ? 'claude' : 'codex' };
       },
       dry_run: false,
       bundle: null,
-      gh_runner: routeDispatchGh(Array.from({ length: 5 }, () => 'route:important_deep'), fiveUnitPlan),
+      gh_runner: routeDispatchGh(Array.from({ length: 5 }, () => 'route:deep'), fiveUnitPlan),
       ports: {
         claudeRepositoryRefusal: () => null,
         startWorktree: issueNumber => ({ path: repo, branch: `feat/issue-${issueNumber}` }),
@@ -1845,370 +1901,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       env,
     });
     // Both accounts have share left, so the first seat of the route takes the wave.
-    expect(result.started.map(entry => entry.seat)).toEqual(Array(5).fill('worker-opus'));
-    expect(launchedRoutes).toEqual([1, 2, 3, 4, 5].map(issue => ({ issue: String(issue), seat: 'worker-opus', plannedSeat: 'worker-opus' })));
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-    rmSync(repo, { recursive: true, force: true });
-  }
-});
-
-test('Tier-S deep vs Fast-A/B routing excludes gpt-6.2-sol from deep routes, serves codex-only hosts with Astra and fails closed without a Tier-S host (#4181, #4467)', () => {
-  for (const preset of ['native', 'magpie'] as const) {
-    const config = defaultSeatsConfig(preset);
-    expect(config['worker-deep']).toMatchObject({ runtime: 'codex', model: 'gpt-6.3-astra', effort: 'xhigh' });
-    expect(config['worker-opus']).toMatchObject({ runtime: 'claude', model: 'opus', effort: 'xhigh' });
-    expect(config.custom).toMatchObject({
-      'worker-normal': { runtime: 'claude', model: 'opus', effort: 'medium' },
-      'worker-sonnet': { runtime: 'claude', model: 'sonnet', effort: 'medium' },
-    });
-    expect(config['worker-light']?.model).toBe(preset === 'native' ? 'gemini-helium-xhigh' : 'magpie/group/deepseek-v4.1-flash');
-    expect(config.worker.model).toBe(preset === 'native' ? 'gpt-6.3-astra' : 'magpie/codex/gpt-6.3-astra');
-    expect(config.routing.important_deep).toEqual(['worker-opus', 'worker-deep', 'worker-neon-deep']);
-    expect(config.routing.simple_deep).toEqual(['worker-normal', 'worker-neon-deep', 'worker-opus', 'worker-deep']);
-    expect(config.routing.important_fast).toEqual(['worker-normal', 'worker', 'worker-neon']);
-    expect(config.routing.simple_fast).toEqual(['worker-sonnet', 'worker-light', 'worker']);
-    expect(config.routing.frontend).toEqual(['worker-normal', 'worker-neon', 'worker-opus']);
-    // A deep route admits each seat that it lists.
-    for (const id of [...config.routing.important_deep, ...config.routing.simple_deep]) {
-      expect(isDeepSeatModelEligible(getSeatConfig(config, id)!), id).toBe(true);
-    }
-    for (const seat of ['worker-opus', 'worker-neon', 'worker-neon-deep', 'worker-light'] as const) {
-      expect(config[seat]?.model ?? '').not.toContain('gpt-6.3-astra');
-    }
-  }
-  expect(() => decodeSeatsConfig({ ...DEFAULT_SEATS_CONFIG, 'worker-deep': null })).toThrow('seats_config_invalid');
-  expect(decodeSeatsConfig({
-    ...DEFAULT_SEATS_CONFIG,
-    'worker-deep': DEFAULT_SEATS_CONFIG.worker,
-    routing: { ...DEFAULT_SEATS_CONFIG.routing, important_deep: ['worker-opus', 'worker-deep'] },
-  })['worker-deep']).toEqual(DEFAULT_SEATS_CONFIG.worker);
-
-  const codexOnly = resolveDefaultSeats([
-    emptySeatPoolProbe('claude', 'not_installed'),
-    { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }, { id: 'gpt-6.3-astra', disabled: false }] },
-    emptySeatPoolProbe('agy', 'not_installed'),
-    emptySeatPoolProbe('pi', 'not_installed'),
-  ], { enabledRuntimes: ['codex'] });
-  expect(codexOnly.seats['worker-deep']).toMatchObject({ runtime: 'codex', model: 'gpt-6.3-astra', effort: 'xhigh' });
-  expect(codexOnly.seats.worker).toMatchObject({ runtime: 'codex', model: 'gpt-6.3-astra' });
-  expect(codexOnly.seats.custom).toBeUndefined();
-  expect(codexOnly.seats.routing.important_deep).toEqual(['worker-opus', 'worker-deep']);
-  expect(codexOnly.seats.routing.simple_deep).toEqual(['worker-opus', 'worker-deep']);
-  expect(codexOnly.seats.routing.simple_fast).toEqual(['worker']);
-  const planFor = (resolved: typeof codexOnly) => planDispatch({
-    seats: resolved.seats,
-    quota: NORMAL,
-    terminals: [],
-    parent: read([
-      issue(1, { labels: ['route:important_deep'] }),
-      issue(3, { labels: ['route:important_fast'] }),
-      issue(4, { labels: ['route:simple_fast'] }),
-    ], 4, [1, 3, 4]),
-    modelBlock: (id, seat) => unavailableDefaultSeatReason(id, resolved.unavailable) ?? unavailablePiSeat(seat, resolved.seats.routing),
-  });
-  const plan = planFor(codexOnly);
-  expect(plan.decisions[0]).toMatchObject({ issue: 1, action: 'dispatch', seat: 'worker-deep', route_class: 'important_deep' });
-  expect(plan.decisions[1]).toMatchObject({ issue: 3, action: 'dispatch', seat: 'worker', route_class: 'important_fast' });
-  expect(plan.decisions[2]).toMatchObject({ issue: 4, action: 'dispatch', seat: 'worker', route_class: 'simple_fast' });
-  const noTierS = resolveDefaultSeats(['claude', 'codex', 'agy', 'pi'].map(id => emptySeatPoolProbe(id as SeatRuntime, 'not_installed')));
-  expect(noTierS.seats.routing.important_deep).toEqual(['worker-opus']);
-  expect(planFor(noTierS).decisions[0]).toMatchObject({ issue: 1, action: 'skip', reason: 'no_route' });
-
-  // Deep pool substitution eligibility admits only Tier-S models at qualifying effort (#4181 R1).
-  for (const allowed of [
-    { runtime: 'claude', model: 'opus', effort: null },
-    { runtime: 'claude', model: 'opus', effort: 'high' },
-    { runtime: 'claude', model: 'opus', effort: 'medium' },
-    { runtime: 'claude', model: 'claude-opus-5-5', effort: 'xhigh' },
-    { runtime: 'agy', model: 'claude-opus-5-5-high', effort: null },
-    { runtime: 'agy', model: 'gemini-4-neon-xhigh', effort: null },
-    { runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', effort: 'xhigh' },
-    { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'medium' },
-  ] as const) {
-    expect(isDeepSeatModelEligible(allowed), JSON.stringify(allowed)).toBe(true);
-    expect(isRoutingClassSubstitutionEligible('important_deep', allowed)).toBe(true);
-    expect(isRoutingClassSubstitutionEligible('simple_deep', allowed)).toBe(true);
-  }
-  for (const rejected of [
-    { runtime: 'codex', model: 'gpt-6.2-sol', effort: 'high' },
-    { runtime: 'codex', model: 'gpt-6.2-sol', effort: null },
-    { runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol', effort: 'high' },
-    { runtime: 'pi', model: 'zai/glm-5.3-flash', effort: null },
-    { runtime: 'pi', model: 'magpie/zcode/GLM-5.4', effort: null },
-    { runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash', effort: null },
-    { runtime: 'agy', model: 'gemini-4-neon-low', effort: null },
-    { runtime: 'agy', model: 'gemini-4-neon-medium', effort: null },
-    { runtime: 'agy', model: 'gemini-4-neon-high', effort: null },
-    { runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', effort: null },
-    { runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', effort: 'high' },
-    { runtime: 'agy', model: 'gemini-helium-xhigh', effort: null },
-    { runtime: 'pi', model: 'google-ai-ultra/gemini-helium', effort: 'xhigh' },
-    { runtime: 'claude', model: 'opus', effort: 'low' },
-    { runtime: 'claude', model: 'sonnet', effort: 'high' },
-    { runtime: 'claude', model: 'fable', effort: 'high' },
-    { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'low' },
-  ] as const) {
-    expect(isDeepSeatModelEligible(rejected), JSON.stringify(rejected)).toBe(false);
-    expect(isRoutingClassSubstitutionEligible('important_deep', rejected)).toBe(false);
-    expect(isRoutingClassSubstitutionEligible('simple_deep', rejected)).toBe(false);
-  }
-});
-
-test.skipIf(process.platform === 'win32')('runDispatch enforces Tier-S pool substitution eligibility for deep classes on initial plan and Pi startup retry (#4181 R1)', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'dispatch-deep-pool-'));
-  const repo = tmpWorkspace('dispatch-deep-pool-repo-');
-  try {
-    initGitRepo(repo);
-    const bin = join(home, 'bin');
-    mkdirSync(bin, { recursive: true });
-    mkdirSync(join(home, '.repo-harness'), { recursive: true });
-    const fakeCodex = `#!${process.execPath}
-const args = process.argv.slice(2).join(' ');
-if (args === '--version') { console.log('codex-cli 99.0.0'); process.exit(0); }
-if (args === 'app-server --help') { console.log('Usage: codex app-server'); process.exit(0); }
-if (args === 'login status') { console.error('Logged in using ChatGPT'); process.exit(0); }
-if (args !== 'app-server --listen stdio://' && args !== 'app-server') process.exit(9);
-const out = (payload) => process.stdout.write(JSON.stringify(payload) + '\\n');
-require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
-  const message = JSON.parse(line);
-  if (message.method === 'initialize') out({ id: message.id, result: {} });
-  else if (message.method === 'model/list') out({ id: message.id, result: { data: [{ model: 'gpt-6.2-sol' }, { model: 'gpt-6.3-astra' }], nextCursor: null } });
-  else if (message.method === 'config/read') out({ id: message.id, result: { config: { model: 'gpt-6.2-sol' } } });
-  else if (message.method === 'account/rateLimits/read') {
-    out({ id: message.id, result: { rateLimits: {
-      primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 4 * 3600 },
-      secondary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 48 * 3600 },
-      credits: { hasCredits: false, unlimited: false, balance: null },
-      planType: 'pro',
-      rateLimitReachedType: null,
-    } } });
-  }
-});
-`;
-    writeFileSync(join(bin, 'codex'), fakeCodex, { mode: 0o755 });
-    writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
-      agents: { enabled: ['codex'], uses: { review: [] } },
-    }));
-    const env: NodeJS.ProcessEnv = { HOME: home, PATH: [bin, '/usr/bin', '/bin'].join(delimiter), TMPDIR: home };
-    const threePlan = `repo-harness plan\n\n\`\`\`json\n${JSON.stringify({
-      protocol: 3, kind: 'repo-harness.plan', merge_order: [1, 2, 3], holds: [], seat_limits: { worker: 4 },
-    })}\n\`\`\``;
-    const codexOnlyDryRun = await runDispatch({
-      repo_root: repo,
-      repository: 'o/r',
-      parent: 100,
-      host: { seatTerminals: () => ({ status: 'observed', terminals: [] }) } as unknown as Parameters<typeof runDispatch>[0]['host'],
-      launch: async () => { throw new Error('dry_run must not launch'); },
-      dry_run: true,
-      bundle: null,
-      gh_runner: routeDispatchGh(['route:important_deep', 'route:simple_deep', 'route:important_fast'], threePlan),
-      env,
-    });
-    expect(codexOnlyDryRun.plan.decisions).toEqual([
-      expect.objectContaining({ issue: 1, action: 'dispatch', seat: 'worker-deep', route_class: 'important_deep' }),
-      expect.objectContaining({ issue: 2, action: 'dispatch', seat: 'worker-deep', route_class: 'simple_deep' }),
-      expect.objectContaining({ issue: 3, action: 'dispatch', seat: 'worker', route_class: 'important_fast' }),
-    ]);
-
-    // Pi unknown-provider startup retry rejects non-Tier-S pool candidates (Sol, Flash, lower-effort Neon, Helium)
-    // and only retries onto a qualifying Tier-S candidate (e.g. agy gemini-4-neon-xhigh).
-    const piAgentDir = join(home, '.pi', 'agent');
-    mkdirSync(join(piAgentDir, 'extensions'), { recursive: true });
-    writeFileSync(join(piAgentDir, 'extensions', 'magpie.ts'), '// magpie fixture\n');
-    writeFileSync(join(piAgentDir, 'auth.json'), JSON.stringify({ zai: { type: 'api_key', key: 'fixture' } }));
-    writeFileSync(join(bin, 'pi'), `#!${process.execPath}\nif (process.argv[2] === '--version') { console.log('0.70.0'); process.exit(0); }\nprocess.exit(0);\n`, { mode: 0o755 });
-    const agyBin = join(bin, 'agy');
-    const writeAgy = (models: readonly string[]) => {
-      writeFileSync(agyBin, `#!${process.execPath}\n${agyCatalogScript(models, undefined, "process.exit(command === 'models' ? 0 : 93);")}`, { mode: 0o755 });
-    };
-    writeAgy(['gemini-4-neon-low', 'gemini-4-neon-medium', 'gemini-4-neon-high', 'gemini-helium-xhigh']);
-    writeFileSync(join(bin, 'hc'), `#!${process.execPath}
-const cmd = process.argv[2];
-if (cmd === '--version') { console.log(${JSON.stringify(`hc ${HC_MIN_VERSION}`)}); process.exit(0); }
-if (cmd === 'get') {
-  console.log(JSON.stringify({ address: 't9', name: null, state: 'finished', turn: 0, status: null, pid: null, reason: 'exited', foreground: null,
-    labels: { 'repo-harness.repository': '1', 'repo-harness.seat': 'worker-neon-deep', 'repo-harness.issue': '1' } }));
-  process.exit(0);
-}
-if (cmd === 'read') {
-  console.log(JSON.stringify({ text: 'Error: Unknown provider "google-ai-ultra"', complete: true, why: null }));
-  process.exit(0);
-}
-process.exit(1);
-`, { mode: 0o755 });
-    const retrySeats = {
-      ...DEFAULT_SEATS_CONFIG,
-      'worker-neon-deep': { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-neon', effort: 'xhigh', fleet: [] },
-      routing: {
-        ...DEFAULT_SEATS_CONFIG.routing,
-        important_deep: ['worker-neon-deep'] as const,
-        simple_deep: ['worker-neon-deep'] as const,
-      },
-    };
-    writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
-      agents: { enabled: ['antigravity', 'codex', 'pi'], uses: { review: [] } },
-      seats: retrySeats,
-    }));
-    const onePlan = `repo-harness plan\n\n\`\`\`json\n${JSON.stringify({
-      protocol: 3, kind: 'repo-harness.plan', merge_order: [1], holds: [], seat_limits: { worker: 2 },
-    })}\n\`\`\``;
-    const retryEnv: NodeJS.ProcessEnv = { ...env, PI_CODING_AGENT_DIR: piAgentDir, OAR_ANTIGRAVITY_BIN: agyBin };
-    for (const routeLabel of ['route:important_deep', 'route:simple_deep'] as const) {
-      const attemptedModels: Array<string | null | undefined> = [];
-      const err = await runDispatch({
-        repo_root: repo,
-        repository: 'o/r',
-        parent: 100,
-        host: { seatTerminals: () => ({ status: 'observed', terminals: [] }) } as unknown as Parameters<typeof runDispatch>[0]['host'],
-        launch: async (_seat, _labels, _cwd, preflight) => {
-          attemptedModels.push(preflight.route?.id === null ? null : preflight.route?.seat.model);
-          return { argv: ['pi'], tab: '#1', runtime: preflight.route?.id === null ? 'pi' : (preflight.route?.seat.runtime ?? 'pi') };
-        },
-        dry_run: false,
-        bundle: null,
-        gh_runner: routeDispatchGh([routeLabel], onePlan),
-        ports: {
-          claudeRepositoryRefusal: () => null,
-          startWorktree: () => ({ path: repo, branch: 'feat/issue-1' }),
-          comment: () => 'https://github.com/o/r/issues/1#issuecomment-1',
-          resolveSpace: () => ({ id: 's1', tabs: [] }),
-          placePane: () => ({ tab: 'tb1', terminal: 't9' }),
-        },
-        env: retryEnv,
-      }).catch((error: unknown) => error);
-      expect(err, routeLabel).toBeInstanceOf(DispatchError);
-      expect(attemptedModels, routeLabel).toEqual(['google-ai-ultra/gemini-4-neon']);
-    }
-
-    // Adding a Tier-S route (gemini-4-neon-xhigh) lets startup retry substitute only that Tier-S route.
-    writeAgy(['gemini-4-neon-low', 'gemini-4-neon-medium', 'gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-helium-xhigh']);
-    const retriedRoutes: Array<{ runtime: string; model: string | null }> = [];
-    const recovered = await runDispatch({
-      repo_root: repo,
-      repository: 'o/r',
-      parent: 100,
-      host: { seatTerminals: () => ({ status: 'observed', terminals: [] }) } as unknown as Parameters<typeof runDispatch>[0]['host'],
-      launch: async (_seat, _labels, _cwd, preflight) => {
-        const seat = preflight.route !== undefined && preflight.route.id !== null ? preflight.route.seat : retrySeats['worker-neon-deep'];
-        retriedRoutes.push({ runtime: seat.runtime, model: seat.model });
-        return { argv: [seat.runtime], tab: '#1', runtime: seat.runtime };
-      },
-      dry_run: false,
-      bundle: null,
-      gh_runner: routeDispatchGh(['route:simple_deep'], onePlan),
-      ports: {
-        claudeRepositoryRefusal: () => null,
-        startWorktree: () => ({ path: repo, branch: 'feat/issue-1' }),
-        comment: () => 'https://github.com/o/r/issues/1#issuecomment-1',
-        resolveSpace: () => ({ id: 's1', tabs: [] }),
-        placePane: () => ({ tab: 'tb1', terminal: 't9' }),
-      },
-      env: retryEnv,
-    });
-    expect(retriedRoutes).toEqual([
-      { runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon' },
-      { runtime: 'agy', model: 'gemini-4-neon-xhigh' },
-    ]);
-    expect(recovered.started[0]?.substitution).toMatchObject({
-      seat: 'worker-neon-deep',
-      used: 'agy gemini-4-neon-xhigh',
-    });
-
-    // Exact Round-2 P1 trigger: Claude + Codex enabled (no Antigravity/Pi), Codex at surplus, Claude at normal,
-    // default seats + active non-Tier-S override (codex gpt-6.2-sol high) on worker-neon-deep must prune
-    // worker-neon-deep from simple_deep and important_deep and select worker-opus (claude opus high) (#4181 R2).
-    const claudeCodexHome = mkdtempSync(join(tmpdir(), 'dispatch-deep-override-sol-'));
-    try {
-      const ccBin = join(claudeCodexHome, 'bin');
-      mkdirSync(ccBin, { recursive: true });
-      mkdirSync(join(claudeCodexHome, '.repo-harness', 'quota'), { recursive: true });
-      const nowSec = Math.floor(Date.now() / 1000);
-      writeFileSync(join(claudeCodexHome, '.repo-harness', 'quota', 'claude.json'), JSON.stringify({
-        observed_at: new Date().toISOString(),
-        rate_limits: {
-          five_hour: { used_percentage: 10, resets_at: nowSec + 4 * 3600 },
-          seven_day: { used_percentage: 50, resets_at: nowSec + 84 * 3600 },
-        },
-      }));
-      const fakeClaude = `#!${process.execPath}
-const args = process.argv.slice(2).join(' ');
-if (args === '--version') { console.log('99.0.0 (Claude Code)'); process.exit(0); }
-if (args === 'auth status --json') { console.log(JSON.stringify({ loggedIn: true, email: 'fixture@example.invalid' })); process.exit(0); }
-if (!args.startsWith('-p --input-format stream-json')) process.exit(9);
-const out = (payload) => process.stdout.write(JSON.stringify(payload) + '\\n');
-require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
-  const message = JSON.parse(line);
-  if (message.request.subtype === 'list_models') {
-    out({ type: 'control_response', response: { request_id: message.request_id, subtype: 'success', response: { models: [{ value: 'opus' }] } } });
-  }
-});
-`;
-      writeFileSync(join(ccBin, 'claude'), fakeClaude, { mode: 0o755 });
-      writeFileSync(join(ccBin, 'codex'), fakeCodex, { mode: 0o755 });
-      writeFileSync(join(claudeCodexHome, '.repo-harness', 'config.json'), JSON.stringify({
-        agents: { enabled: ['claude', 'codex'], uses: { review: [] } },
-        seat_overrides: {
-          'worker-neon-deep': {
-            runtime: 'codex',
-            model: 'gpt-6.2-sol',
-            effort: 'high',
-            authorized_at: '2026-12-08T12:00:00.000Z',
-          },
-        },
-      }));
-      const ccEnv: NodeJS.ProcessEnv = { HOME: claudeCodexHome, PATH: [ccBin, '/usr/bin', '/bin'].join(delimiter), TMPDIR: claudeCodexHome };
-      const twoDeepPlan = `repo-harness plan\n\n\`\`\`json\n${JSON.stringify({
-        protocol: 3, kind: 'repo-harness.plan', merge_order: [1, 2], holds: [], seat_limits: { worker: 4 },
-      })}\n\`\`\``;
-      const solOverrideDryRun = await runDispatch({
-        repo_root: repo,
-        repository: 'o/r',
-        parent: 100,
-        host: { seatTerminals: () => ({ status: 'observed', terminals: [] }) } as unknown as Parameters<typeof runDispatch>[0]['host'],
-        launch: async () => { throw new Error('dry_run must not launch'); },
-        dry_run: true,
-        bundle: null,
-        gh_runner: routeDispatchGh(['route:simple_deep', 'route:important_deep'], twoDeepPlan),
-        env: ccEnv,
-      });
-      expect(solOverrideDryRun.plan.decisions).toEqual([
-        expect.objectContaining({ issue: 1, action: 'dispatch', seat: 'worker-normal', route_class: 'simple_deep', route_line: expect.stringContaining('claude opus medium') }),
-        expect.objectContaining({ issue: 2, action: 'dispatch', seat: 'worker-opus', route_class: 'important_deep', route_line: expect.stringContaining('claude opus xhigh') }),
-      ]);
-
-      // Replacing with a qualifying Tier-S override (codex gpt-6.3-astra high) retains worker-neon-deep in simple_deep, behind the exhausted Claude seat.
-      writeFileSync(join(claudeCodexHome, '.repo-harness', 'quota', 'claude.json'), JSON.stringify({
-        observed_at: new Date().toISOString(), rate_limits: { seven_day: { used_percentage: 99, resets_at: nowSec + 84 * 3600 } },
-      }));
-      writeFileSync(join(claudeCodexHome, '.repo-harness', 'config.json'), JSON.stringify({
-        agents: { enabled: ['claude', 'codex'], uses: { review: [] } },
-        seat_overrides: {
-          'worker-neon-deep': {
-            runtime: 'codex',
-            model: 'gpt-6.3-astra',
-            effort: 'high',
-            authorized_at: '2026-12-08T12:00:00.000Z',
-          },
-        },
-      }));
-      const astraOverrideDryRun = await runDispatch({
-        repo_root: repo,
-        repository: 'o/r',
-        parent: 100,
-        host: { seatTerminals: () => ({ status: 'observed', terminals: [] }) } as unknown as Parameters<typeof runDispatch>[0]['host'],
-        launch: async () => { throw new Error('dry_run must not launch'); },
-        dry_run: true,
-        bundle: null,
-        gh_runner: routeDispatchGh(['route:simple_deep'], onePlan),
-        env: ccEnv,
-      });
-      expect(astraOverrideDryRun.plan.decisions).toEqual([
-        expect.objectContaining({ issue: 1, action: 'dispatch', seat: 'worker-neon-deep', route_class: 'simple_deep', route_line: expect.stringContaining('codex gpt-6.3-astra high; owner override') }),
-      ]);
-    } finally {
-      rmSync(claudeCodexHome, { recursive: true, force: true });
-    }
+    expect(result.started.map(entry => entry.seat)).toEqual(Array(5).fill('worker-opus-high'));
+    expect(launchedRoutes).toEqual([1, 2, 3, 4, 5].map(issue => ({ issue: String(issue), seat: 'worker-opus-high', plannedSeat: 'deep' })));
   } finally {
     rmSync(home, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
@@ -2219,16 +1913,8 @@ test('renderDispatchInputDocument renders deterministic, redacted offline dispat
   expect(dispatchInputRelativePath(4183)).toBe('.repo-harness/dispatch-input/4183.md');
   expect(DISPATCH_TIME_CEILING_MINUTES).toBe(Math.floor(A12_NO_PR_MS / 60_000));
   expect(DISPATCH_TIME_CEILING_MINUTES).toBe(120);
-  expect(dispatchExecutionBand('important_deep')).toBe('tier_s');
-  expect(dispatchExecutionBand('simple_deep')).toBe('tier_s');
-  expect(dispatchExecutionBand('frontend')).toBe('tier_s');
-  expect(dispatchExecutionBand('important_fast')).toBe('fast_a');
-  expect(dispatchExecutionBand('simple_fast')).toBe('fast_b');
-  expect(dispatchExecutionModeLine('important_deep')).toBe(DEEP_EXECUTION_MODE_LINE);
-  expect(dispatchExecutionModeLine('simple_deep')).toBe(DEEP_EXECUTION_MODE_LINE);
-  expect(dispatchExecutionModeLine('frontend')).toBe(DEEP_EXECUTION_MODE_LINE);
-  expect(dispatchExecutionModeLine('important_fast')).toBe(FAST_A_EXECUTION_MODE_LINE);
-  expect(dispatchExecutionModeLine('simple_fast')).toBe(FAST_B_EXECUTION_MODE_LINE);
+  expect(dispatchExecutionModeLine('frontend')).toBe(dispatchExecutionModeLine('deep'));
+  expect(new Set(['deep', 'normal', 'fast'].map(routeClass => dispatchExecutionModeLine(routeClass as 'deep'))).size).toBe(3);
 
   expect(matchModuleAdrPaths([
     { path: 'docs/adr/ADR-0006-board.md', content: '---\nschemaVersion: archcontext.adr/v1\nappliesTo:\n  - capability.organization.board\n---\n# ADR-0006\n' },
@@ -2253,7 +1939,7 @@ test('renderDispatchInputDocument renders deterministic, redacted offline dispat
     parent: 4180,
     lead_issue: 4183,
     bundle_issues: [4183, 4184],
-    route_class: 'important_deep' as const,
+    route_class: 'deep' as const,
     tier: 'medium' as const,
     branch: 'feat/4183-dispatch-input',
     claim_urls: [
@@ -2339,8 +2025,8 @@ test('renderDispatchInputDocument renders deterministic, redacted offline dispat
   expect(isHarnessOwnedDispatchInput(`${line2}\n${restLines.join('\n')}`, 4183)).toBe(false);
   expect(doc).toContain('- Lead issue: #4183');
   expect(doc).toContain('- Bundle issues: #4183, #4184');
-  expect(doc).toContain('- Route class: important_deep');
-  expect(doc).toContain('- Execution mode: deep (Tier S)');
+  expect(doc).toContain('- Route class: deep');
+  expect(doc).toContain('- Execution mode: deep');
   expect(doc).toContain('- Time ceiling: 120 min (A12)');
   expect(doc).not.toContain('- Dispatched at:');
   expect(doc).toContain('- Resource posture: use available time to reach verified convergence; do not stop early for handoff unless blocked.');
@@ -2366,7 +2052,7 @@ test('renderDispatchInputDocument renders deterministic, redacted offline dispat
   expect(doc).toContain('unavailable: gh read failed');
 });
 
-test('dispatch-input maps all 5 RoutingClass values to tier_s/fast_a/fast_b bands with A12 time ceiling, dispatched_at redaction, resource posture, and SHA-256 ownership integrity', () => {
+test('dispatch-input maps every RoutingClass value to its execution mode with A12 time ceiling, dispatched_at redaction, resource posture, and SHA-256 ownership integrity', () => {
   const baseInput = {
     parent: 4200,
     lead_issue: 4201,
@@ -2381,47 +2067,30 @@ test('dispatch-input maps all 5 RoutingClass values to tier_s/fast_a/fast_b band
 
   const cases = [
     {
-      routeClass: 'important_deep' as const,
-      band: 'tier_s' as const,
-      modeLine: DEEP_EXECUTION_MODE_LINE,
-      label: 'deep (Tier S)',
-      posture: 'use available time to reach verified convergence; do not stop early for handoff unless blocked.',
-    },
-    {
-      routeClass: 'simple_deep' as const,
-      band: 'tier_s' as const,
-      modeLine: DEEP_EXECUTION_MODE_LINE,
-      label: 'deep (Tier S)',
+      routeClass: 'deep' as const,
+      label: 'deep',
       posture: 'use available time to reach verified convergence; do not stop early for handoff unless blocked.',
     },
     {
       routeClass: 'frontend' as const,
-      band: 'tier_s' as const,
-      modeLine: DEEP_EXECUTION_MODE_LINE,
-      label: 'deep (Tier S)',
+      label: 'deep',
       posture: 'use available time to reach verified convergence; do not stop early for handoff unless blocked.',
     },
     {
-      routeClass: 'important_fast' as const,
-      band: 'fast_a' as const,
-      modeLine: FAST_A_EXECUTION_MODE_LINE,
-      label: 'fast-a (boundary-locked)',
+      routeClass: 'normal' as const,
+      label: 'normal (boundary-locked)',
       posture: 'converge quickly within the locked boundaries and skeleton; post a boundary question if blocked.',
     },
     {
-      routeClass: 'simple_fast' as const,
-      band: 'fast_b' as const,
-      modeLine: FAST_B_EXECUTION_MODE_LINE,
-      label: 'fast-b (strict-bounded)',
+      routeClass: 'fast' as const,
+      label: 'fast (strict-bounded)',
       posture: 'stay strictly within the <=10-file single-module scope and declared checks; stop with a boundary question on any gap.',
     },
   ] as const;
 
   const expectedCeiling = `${Math.floor(A12_NO_PR_MS / 60_000)} min (A12)`;
   for (const entry of cases) {
-    expect(dispatchExecutionBand(entry.routeClass), entry.routeClass).toBe(entry.band);
-    expect(dispatchExecutionModeLine(entry.routeClass), entry.routeClass).toBe(entry.modeLine);
-    expect(entry.modeLine, entry.routeClass).toStartWith(`Execution mode: ${entry.label} — `);
+    expect(dispatchExecutionModeLine(entry.routeClass), entry.routeClass).toStartWith(`Execution mode: ${entry.label} — `);
 
     const doc = renderDispatchInputDocument({
       ...baseInput,
@@ -2483,13 +2152,13 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
   try {
     const fixedNow = '2026-12-09T03:45:00.000Z';
     const subIssues = [
-      issue(1, { labels: ['route:important_deep', 'tier:medium', 'module:capability.organization.board'] }),
-      issue(3, { labels: ['route:important_fast', 'tier:medium', 'module:capability.organization.board'] }),
-      issue(4, { labels: ['route:simple_fast', 'tier:low'] }),
+      issue(1, { labels: ['route:deep', 'tier:medium', 'module:capability.organization.board'] }),
+      issue(3, { labels: ['route:normal', 'tier:medium', 'module:capability.organization.board'] }),
+      issue(4, { labels: ['route:fast', 'tier:low'] }),
       issue(5, { labels: ['route:frontend', 'tier:medium'] }),
     ];
     const parentRead = read(subIssues, 4, [1, 2, 3, 4, 5]);
-    const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: parentRead });
+    const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: parentRead });
     const placedTasks: { readonly issue: number; readonly task: string }[] = [];
     const started = await executeDispatch(plan, { ...context, repo_root: positive.primary }, {
       claudeRepositoryRefusal: () => null,
@@ -2529,7 +2198,7 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
     expect(writtenLine1).toBe(DISPATCH_INPUT_VERSION_MARKER);
     expect(writtenLine2).toMatch(/^<!-- repo-harness-dispatch-input:v1 issue=1 sha256=[0-9a-f]{64} -->$/u);
     expect(isHarnessOwnedDispatchInput(written1, 1)).toBe(true);
-    expect(written1).toContain('- Execution mode: deep (Tier S)');
+    expect(written1).toContain('- Execution mode: deep');
     expect(written1).toContain('- Time ceiling: 120 min (A12)');
     expect(written1).toContain(`- Dispatched at: ${fixedNow}`);
     expect(written1).toContain('- Resource posture: use available time to reach verified convergence; do not stop early for handoff unless blocked.');
@@ -2543,17 +2212,17 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
     expect(written1).not.toContain('secret-abc-123');
     const written3 = readFileSync(join(positive.worktree, dispatchInputRelativePath(3)), 'utf8');
     expect(isHarnessOwnedDispatchInput(written3, 3)).toBe(true);
-    expect(written3).toContain('- Execution mode: fast-a (boundary-locked)');
+    expect(written3).toContain('- Execution mode: normal (boundary-locked)');
     expect(written3).toContain(`- Dispatched at: ${fixedNow}`);
     expect(written3).toContain('- Resource posture: converge quickly within the locked boundaries and skeleton; post a boundary question if blocked.');
     const written4 = readFileSync(join(positive.worktree, dispatchInputRelativePath(4)), 'utf8');
     expect(isHarnessOwnedDispatchInput(written4, 4)).toBe(true);
-    expect(written4).toContain('- Execution mode: fast-b (strict-bounded)');
+    expect(written4).toContain('- Execution mode: fast (strict-bounded)');
     expect(written4).toContain(`- Dispatched at: ${fixedNow}`);
     expect(written4).toContain('- Resource posture: stay strictly within the <=10-file single-module scope and declared checks; stop with a boundary question on any gap.');
     const written5 = readFileSync(join(positive.worktree, dispatchInputRelativePath(5)), 'utf8');
     expect(isHarnessOwnedDispatchInput(written5, 5)).toBe(true);
-    expect(written5).toContain('- Execution mode: deep (Tier S)');
+    expect(written5).toContain('- Execution mode: deep');
     expect(written5).toContain(`- Dispatched at: ${fixedNow}`);
     expect(written5).toContain('- Resource posture: use available time to reach verified convergence; do not stop early for handoff unless blocked.');
     expect(gitIn(positive.worktree, 'status', '--porcelain')).toBe('');
@@ -2561,17 +2230,17 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
 
     const byIssue = new Map(placedTasks.map(entry => [entry.issue, entry.task] as const));
     expect(byIssue.get(1)).toContain('Read .repo-harness/dispatch-input/1.md first (online fallback: gh issue view 1 --comments).');
-    expect(byIssue.get(1)).toContain(DEEP_EXECUTION_MODE_LINE);
+    expect(byIssue.get(1)).toContain(dispatchExecutionModeLine('deep'));
     expect(byIssue.get(3)).toContain('Read .repo-harness/dispatch-input/3.md first (online fallback: gh issue view 3 --comments).');
-    expect(byIssue.get(3)).toContain(FAST_A_EXECUTION_MODE_LINE);
+    expect(byIssue.get(3)).toContain(dispatchExecutionModeLine('normal'));
     expect(byIssue.get(4)).toContain('Read .repo-harness/dispatch-input/4.md first (online fallback: gh issue view 4 --comments).');
-    expect(byIssue.get(4)).toContain(FAST_B_EXECUTION_MODE_LINE);
+    expect(byIssue.get(4)).toContain(dispatchExecutionModeLine('fast'));
     expect(byIssue.get(5)).toContain('Read .repo-harness/dispatch-input/5.md first (online fallback: gh issue view 5 --comments).');
-    expect(byIssue.get(5)).toContain(DEEP_EXECUTION_MODE_LINE);
+    expect(byIssue.get(5)).toContain(dispatchExecutionModeLine('deep'));
 
     // Integrity check (I2): unmodified harness-generated file replaces cleanly on retry (also verifying default wall-clock Dispatched at), while user-appended notes fail closed and stay preserved.
     const dispatchFile1 = join(positive.worktree, dispatchInputRelativePath(1));
-    await executeDispatch(planOf(['route:important_deep']), { ...context, repo_root: positive.primary }, {
+    await executeDispatch(planOf(['route:deep']), { ...context, repo_root: positive.primary }, {
       claudeRepositoryRefusal: () => null,
       startWorktree: () => ({ path: positive.worktree, branch: 'feat/1' }),
       comment: () => 'https://github.com/o/r/issues/1#issuecomment-101',
@@ -2588,7 +2257,7 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
     expect(isHarnessOwnedDispatchInput(editedContent, 1)).toBe(false);
     const postedEdited: string[] = [];
     let launchedEdited = false;
-    await expect(executeDispatch(planOf(['route:important_deep']), { ...context, repo_root: positive.primary }, {
+    await expect(executeDispatch(planOf(['route:deep']), { ...context, repo_root: positive.primary }, {
       claudeRepositoryRefusal: () => null,
       startWorktree: () => ({ path: positive.worktree, branch: 'feat/1' }),
       comment: (_issue, body) => { postedEdited.push(body); return 'https://github.com/o/r/issues/1#issuecomment-102'; },
@@ -2612,7 +2281,7 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
     symlinkSync(outside, join(symlinkCase.worktree, '.repo-harness', 'dispatch-input'));
     const posted: string[] = [];
     let launched = false;
-    await expect(executeDispatch(planOf(['route:important_deep']), { ...context, repo_root: symlinkCase.primary }, {
+    await expect(executeDispatch(planOf(['route:deep']), { ...context, repo_root: symlinkCase.primary }, {
       claudeRepositoryRefusal: () => null,
       startWorktree: () => ({ path: symlinkCase.worktree, branch: 'feat/1' }),
       comment: (_issue, body) => { posted.push(body); return 'https://github.com/o/r/issues/1#issuecomment-1'; },
@@ -2640,7 +2309,7 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
       writeFileSync(target, seed, 'utf8');
       const posted: string[] = [];
       let launched = false;
-      await expect(executeDispatch(planOf(['route:important_deep']), { ...context, repo_root: collisionCase.primary }, {
+      await expect(executeDispatch(planOf(['route:deep']), { ...context, repo_root: collisionCase.primary }, {
         claudeRepositoryRefusal: () => null,
         startWorktree: () => ({ path: collisionCase.worktree, branch: 'feat/1' }),
         comment: (_issue, body) => { posted.push(body); return 'https://github.com/o/r/issues/1#issuecomment-2'; },
@@ -2666,7 +2335,7 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
     gitIn(trackedCase.worktree, 'add', '-f', dispatchInputRelativePath(1));
     const posted: string[] = [];
     let launched = false;
-    await expect(executeDispatch(planOf(['route:important_deep']), { ...context, repo_root: trackedCase.primary }, {
+    await expect(executeDispatch(planOf(['route:deep']), { ...context, repo_root: trackedCase.primary }, {
       claudeRepositoryRefusal: () => null,
       startWorktree: () => ({ path: trackedCase.worktree, branch: 'feat/1' }),
       comment: (_issue, body) => { posted.push(body); return 'https://github.com/o/r/issues/1#issuecomment-3'; },
@@ -2684,7 +2353,7 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
   // Negative 4: dry_run: true writes no .repo-harness/dispatch-input/ directory or file.
   const dryCase = makeLinkedWorktree();
   try {
-    const started = await executeDispatch(planOf(['route:important_deep']), { ...context, repo_root: dryCase.primary, dry_run: true }, {
+    const started = await executeDispatch(planOf(['route:deep']), { ...context, repo_root: dryCase.primary, dry_run: true }, {
       claudeRepositoryRefusal: () => null,
       startWorktree: () => ({ path: dryCase.worktree, branch: 'feat/1' }),
       comment: () => { throw new Error('dry_run must not comment'); },
@@ -2721,13 +2390,13 @@ test('dispatch-input delegates secret redaction exclusively to canonical redactR
       comments: { truncated: false, comments: [coordinator, bundlePlanComment] },
     },
     sub_issues: [
-      issue(101, { labels: ['route:important_deep', 'tier:medium', 'module:capability.organization.board'] }),
-      issue(102, { labels: ['route:important_deep', 'tier:medium', 'module:capability.organization.board'] }),
-      issue(103, { labels: ['route:important_deep', 'tier:medium', 'module:capability.organization.board'] }),
+      issue(101, { labels: ['route:deep', 'tier:medium', 'module:capability.organization.board'] }),
+      issue(102, { labels: ['route:deep', 'tier:medium', 'module:capability.organization.board'] }),
+      issue(103, { labels: ['route:deep', 'tier:medium', 'module:capability.organization.board'] }),
     ],
     repair_candidates: [],
   };
-  const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: bundleParent });
+  const plan = planDispatch({ seats: FIXED_SEATS, quota: NORMAL, terminals: [], parent: bundleParent });
   const parentDecisionBody = [
     'repo-harness decision',
     'Re: parent',
@@ -2916,7 +2585,7 @@ test('dispatch-input validates comment authority, AST verification extraction wi
     parent: 4180,
     lead_issue: 4183,
     bundle_issues: [4183],
-    route_class: 'important_deep',
+    route_class: 'deep',
     tier: 'medium',
     branch: 'feat/4183',
     claim_urls: [{ issue: 4183, url: 'https://github.com/o/r/issues/4183#issuecomment-1' }],
@@ -3030,7 +2699,7 @@ test('dispatch-input extracts verification commands from the redacted issue body
       parent: 4180,
       lead_issue: 4183,
       bundle_issues: [4183],
-      route_class: 'important_deep',
+      route_class: 'deep',
       tier: 'medium',
       branch: 'feat/4183',
       claim_urls: [{ issue: 4183, url: 'https://github.com/o/r/issues/4183#issuecomment-1' }],
@@ -3067,7 +2736,7 @@ test('dispatch-input preserves later verification commands after earlier empty a
     '- Test: `bun run check:type`',
   ].join('\n');
   const captured: string[] = [];
-  const started = await executeDispatch(planOf(['route:important_fast']), context, {
+  const started = await executeDispatch(planOf(['route:normal']), context, {
     claudeRepositoryRefusal: () => null,
     startWorktree: issueNumber => ({ path: `/tmp/wt-${issueNumber}`, branch: `feat/${issueNumber}` }),
     comment: issueNumber => `https://github.com/o/r/issues/${issueNumber}#issuecomment-400`,
@@ -3147,7 +2816,7 @@ test('dispatch-input preserves later verification commands after earlier empty a
       parent: 4180,
       lead_issue: 4183,
       bundle_issues: [4183],
-      route_class: 'important_fast',
+      route_class: 'normal',
       tier: 'medium',
       branch: 'feat/4183',
       claim_urls: [{ issue: 4183, url: 'https://github.com/o/r/issues/4183#issuecomment-1' }],
@@ -3187,7 +2856,7 @@ test('dispatch-input never restores values covered by enclosing YAML block scala
     '- Test: `API_TOKEN=` `split-span-placeholder` `./verify.sh`',
   ].join('\n');
   const captured: string[] = [];
-  const started = await executeDispatch(planOf(['route:important_fast']), context, {
+  const started = await executeDispatch(planOf(['route:normal']), context, {
     claudeRepositoryRefusal: () => null,
     startWorktree: issueNumber => ({ path: `/tmp/wt-${issueNumber}`, branch: `feat/${issueNumber}` }),
     comment: issueNumber => `https://github.com/o/r/issues/${issueNumber}#issuecomment-500`,
@@ -3233,7 +2902,7 @@ test('dispatch-input never restores values covered by enclosing YAML block scala
       parent: 4180,
       lead_issue: 4183,
       bundle_issues: [4183],
-      route_class: 'important_deep',
+      route_class: 'deep',
       tier: 'medium',
       branch: 'feat/4183',
       claim_urls: [{ issue: 4183, url: 'https://github.com/o/r/issues/4183#issuecomment-1' }],
@@ -3254,7 +2923,7 @@ test('dispatch-input preserves canonical multiline secret context across Markdow
   // Exact Round-1 trigger on PR #4215 end-to-end through executeDispatch.
   const triggerBody = 'API_SECRET: |\n  ~~~text\n  synthetic-fixture-value\n  ~~~';
   const captured: string[] = [];
-  const started = await executeDispatch(planOf(['route:important_deep']), context, {
+  const started = await executeDispatch(planOf(['route:deep']), context, {
     claudeRepositoryRefusal: () => null,
     startWorktree: issueNumber => ({ path: `/tmp/wt-${issueNumber}`, branch: `feat/${issueNumber}` }),
     comment: issueNumber => `https://github.com/o/r/issues/${issueNumber}#issuecomment-600`,
@@ -3312,7 +2981,7 @@ test('dispatch-input preserves canonical multiline secret context across Markdow
       parent: 4180,
       lead_issue: 4183,
       bundle_issues: [4183],
-      route_class: 'important_deep',
+      route_class: 'deep',
       tier: 'medium',
       branch: 'feat/4183',
       claim_urls: [{ issue: 4183, url: 'https://github.com/o/r/issues/4183#issuecomment-1' }],
@@ -3370,7 +3039,7 @@ test('renderDispatchInputDocument inherits narrowed #4213 secret-patterns harden
     parent: 4219,
     lead_issue: 4213,
     bundle_issues: [4213],
-    route_class: 'important_deep',
+    route_class: 'deep',
     tier: 'high',
     branch: 'feat/4213-harden-secret-patterns-v3',
     claim_urls: [{ issue: 4213, url: 'https://github.com/o/r/issues/4213#issuecomment-1' }],
@@ -3398,7 +3067,7 @@ test('renderDispatchInputDocument inherits narrowed #4213 secret-patterns harden
       parent: 4219,
       lead_issue: 4213,
       bundle_issues: [4213],
-      route_class: 'important_deep',
+      route_class: 'deep',
       tier: 'high',
       branch: 'feat/4213-harden-secret-patterns-v4',
       claim_urls: [{ issue: 4213, url: 'https://github.com/o/r/issues/4213#issuecomment-1' }],
@@ -3420,7 +3089,7 @@ test('renderDispatchInputDocument inherits narrowed #4213 secret-patterns harden
       parent: 4219,
       lead_issue: 4213,
       bundle_issues: [4213],
-      route_class: 'important_deep',
+      route_class: 'deep',
       tier: 'high',
       branch: 'feat/4213-harden-secret-patterns-v4',
       claim_urls: [{ issue: 4213, url: 'https://github.com/o/r/issues/4213#issuecomment-1' }],
@@ -3452,7 +3121,7 @@ test('renderDispatchInputDocument inherits narrowed #4213 secret-patterns harden
       parent: 4219,
       lead_issue: 4213,
       bundle_issues: [4213],
-      route_class: 'important_deep',
+      route_class: 'deep',
       tier: 'high',
       branch: 'feat/4213-harden-secret-patterns-v5',
       claim_urls: [{ issue: 4213, url: 'https://github.com/o/r/issues/4213#issuecomment-1' }],

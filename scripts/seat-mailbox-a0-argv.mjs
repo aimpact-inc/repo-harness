@@ -3,10 +3,10 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const SEATS = { claude: 'worker-opus', codex: 'worker', pi: 'worker-light', agy: 'worker-neon' };
+const RUNTIMES = ['claude', 'codex', 'pi', 'agy'];
 const runtime = process.argv[2];
 const options = process.argv.slice(3);
-if (process.platform !== 'darwin' || !Object.hasOwn(SEATS, runtime)) {
+if (process.platform !== 'darwin' || !RUNTIMES.includes(runtime)) {
   throw new Error('This probe requires macOS and one of claude, codex, pi or agy.');
 }
 if (options.length > 0 && !(runtime === 'claude' && options.length === 1 && options[0] === '--startup')) {
@@ -38,9 +38,10 @@ const {
 
 const env = process.env;
 const cwd = process.cwd();
-const seat = SEATS[runtime];
 // Live quota collection can start agy even for a Codex or Pi argv request.
 const configuration = configuredSeats(env, []);
+const seat = Object.keys(configuration.seats.workers).find(id => configuration.seats.workers[id].runtime === runtime);
+if (seat === undefined) throw new Error(`No worker seat runs on ${runtime}.`);
 const report = readQuotaCache(env);
 const routing = configuration.seats.routing;
 let accounts = report?.accounts ?? [];
@@ -52,7 +53,6 @@ if (claudeStartup) {
 const quota = seatAccountQuotas(accounts, routing);
 const configured = effectiveSeatConfig(seat, configuration.seats, quota, configuration.overrides);
 if (configured === null) throw new Error(`The ${seat} seat is not configured.`);
-if (configured.runtime !== runtime) throw new Error(`The configured ${seat} runtime is ${configured.runtime}.`);
 
 if (runtime === 'codex' || runtime === 'pi' || claudeStartup) {
   const { launch } = await effectiveSeatLaunch(seat, {}, env, cwd, {

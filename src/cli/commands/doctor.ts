@@ -53,7 +53,10 @@ import { readNotifyInstallRecord, relayIsLive } from '../../effects/terminal/not
 import { NOTIFY_INSTALL_COMMAND, NOTIFY_START_COMMAND } from '../../core/decision/notify-relay-record';
 import { CLI_NAME, RETIRED_CLI_NAME } from '../../core/skill-surface/cli-name';
 import { decodeEffectiveSeats, describeEffectiveSeatsFailure } from '../../core/board/seats-dispatch/seat-overrides';
-import { configuredSeatsUseMagpie, SeatsConfigurationError } from '../../effects/board/seats-dispatch/seats-configuration';
+import { usableWorkerModels } from '../../core/board/seats-dispatch/seat-pool';
+import { ROUTING_CLASSES, type SeatRoutingV1 } from '../../core/board/seats-settings';
+import { configuredSeatsUseMagpie, readSeatPoolCache, readSeatsConfigurationForEditing, refreshSeatPool, SeatsConfigurationError } from '../../effects/board/seats-dispatch/seats-configuration';
+import { readTierModels } from '../../effects/board/seats-dispatch/seats-pool-store';
 import { MAGPIE_BASE_URL, MAGPIE_PORT, MAGPIE_PROVIDER } from '../../effects/review/magpie-endpoint';
 import { checkAntigravityGlobalRules, checkAntigravityHooks, checkAntigravitySkills } from '../installer/targets/antigravity';
 
@@ -719,6 +722,31 @@ export function checkSeats(env: NodeJS.ProcessEnv = process.env): DoctorCheckRes
   }
 }
 
+/**
+ * Whether dispatch has worker seats, and whether the usable models changed after the last write of the lists. It never
+ * changes the lists. With update checks on, it reads the models from the hosts; otherwise it uses the last stored pool.
+ */
+export function checkSeatTiers(env: NodeJS.ProcessEnv = process.env): DoctorCheckResult {
+  const id = 'seat-tiers';
+  const describe = 'Worker seats for the lists deep, normal, fast and frontend';
+  let routing: SeatRoutingV1;
+  try { ({ routing } = readSeatsConfigurationForEditing(env).base_seats); }
+  catch { return { id, describe, status: 'na', detail: 'The seats section is not valid. See the seats check.' }; }
+  const empty = ROUTING_CLASSES.filter(task => routing[task].length === 0);
+  const known = readTierModels(env);
+  // After a recorded write, an empty list is the owner's choice.
+  if (empty.length === ROUTING_CLASSES.length || (empty.length > 0 && known === null)) {
+    return { id, describe, status: 'warn', detail: `No worker seat in seats.routing: ${empty.join(', ')}. Dispatch refuses a task of an empty list.` };
+  }
+  const report = known === null ? undefined : env[UPDATE_CHECK_ENV] === '1' ? refreshSeatPool(env).report : readSeatPoolCache(env)?.report;
+  if (known === null || report === undefined) return { id, describe, status: 'ok', detail: 'The lists have worker seats.' };
+  const usable = usableWorkerModels(report);
+  const added = usable.filter(model => !known.includes(model));
+  const gone = known.filter(model => !usable.includes(model));
+  if (added.length + gone.length === 0) return { id, describe, status: 'ok', detail: `The usable models did not change after the last write of the lists (read ${report.collected_at}).` };
+  return { id, describe, status: 'warn', detail: `The usable models changed after the last write of the lists (read ${report.collected_at}). New: ${added.join(', ') || 'none'}. Gone: ${gone.join(', ') || 'none'}.` };
+}
+
 export function checkMagpie(port = MAGPIE_PORT, env: NodeJS.ProcessEnv = process.env): DoctorCheckResult {
   const result = { id: 'magpie', describe: 'magpie CLI and local gateway' };
   const guide = 'https://usemagpie.ai';
@@ -837,6 +865,7 @@ export function runDoctor(
   checks.push(checkCodexCliVersion());
   if (target === 'both') checks.push(...checkPiHost(process.env, cwd), checkRetiredPiExtension(), ...checkAgyHost());
   checks.push(cloud ? remoteOnlyCheck('seats', 'Configured seats section in ~/.repo-harness/config.json') : checkSeats());
+  if (!cloud) checks.push(checkSeatTiers());
   checks.push(cloud ? remoteOnlyCheck('magpie', 'magpie gateway for configured seats') : checkMagpie());
   checks.push(checkCliUpdate(target));
   for (const target of ALL_TARGETS) {

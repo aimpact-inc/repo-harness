@@ -46,8 +46,8 @@ import type {
 
 const CLAIM_STATUS_HEADER = 'repo-harness issue claim status';
 
-function seatSubstitutions(page: BoardCommentPageV1, header: string): { readonly seat_substitutions?: readonly SeatSubstitution[] } {
-  const changes = protocolComments(page, header).flatMap(comment => {
+function seatSubstitutions(page: BoardCommentPageV1): { readonly seat_substitutions?: readonly SeatSubstitution[] } {
+  const changes = protocolComments(page, REVIEW_START_HEADER).flatMap(comment => {
     const line = comment.body.split(/\r?\n/u).find(text => text.startsWith('Seat substitution: '));
     const change = line === undefined ? null : parseSeatSubstitution(line);
     return change === null ? [] : [change];
@@ -184,7 +184,7 @@ function projectBoardPullRequest(
     review_fail: reviewFail(read, parsed),
     review_records: reviewRecords(read, parsed),
     open_questions: openQuestions(read.comments),
-    ...seatSubstitutions(read.comments, REVIEW_START_HEADER),
+    ...seatSubstitutions(read.comments),
     merge_readiness: readiness?.readiness ?? null,
     merge_readiness_observed_at: readiness?.observed_at ?? null,
     tier,
@@ -219,7 +219,6 @@ function projectBoardItem(
     claim_status: claimStatus(issue),
     writer_completion: writerCompletion(issue.comments, issue.number),
     open_questions: openQuestions(issue.comments),
-    ...seatSubstitutions(issue.comments, 'repo-harness issue claim'),
     pull_requests: Object.freeze(pullRequests.filter(pr => pr.closes.includes(issue.number) || pr.refs.includes(issue.number)).map(pr => pr.number)),
     merge_hold: readMergeHold(holdComments?.get(issue.number) ?? issue.comments, false),
   });

@@ -8,7 +8,7 @@ import { run, tmpWorkspace } from './helpers/repo-fixture';
 import { boardGraphqlFixture, boardGraphqlPullFixture, boardRestFixture, boardRestPullFixture } from './helpers/board-rest-fixture';
 
 const scope = { mode: 'open', parent: null, truncated: false } as const;
-const labels = (module = 'billing', tier = 'medium', route = 'simple_fast'): string[] => [`module:${module}`, `tier:${tier}`, `route:${route}`];
+const labels = (module = 'billing', tier = 'medium', route = 'fast'): string[] => [`module:${module}`, `tier:${tier}`, `route:${route}`];
 const issue = (number: number, labels_: readonly string[] = labels(), blocked_by: readonly number[] = []): ClusterIssue => ({
   number, title: `Issue ${number}`, labels: labels_, blocked_by, in_flight: false,
 });
@@ -26,9 +26,9 @@ afterAll(() => {
 test('splits the mixed backlog into deterministic plan units and reports cross-module patterns', () => {
   const pattern = 'json-migration-released-rendering';
   const issues = [
-    issue(1, ['tier:medium', 'route:simple_fast']), issue(2, ['module:billing', 'tier:medium']),
-    issue(3, labels(), [7]), issue(4, labels('billing', 'medium', 'important_fast')),
-    issue(5, [...labels('billing', 'medium', 'simple_deep'), 'touches:credentials']), issue(6), issue(7),
+    issue(1, ['tier:medium', 'route:fast']), issue(2, ['module:billing', 'tier:medium']),
+    issue(3, labels(), [7]), issue(4, labels('billing', 'medium', 'normal')),
+    issue(5, [...labels('billing', 'medium', 'deep'), 'touches:credentials']), issue(6), issue(7),
     issue(8, labels(), [50, 6]), issue(9), issue(10, labels('billing', 'high'), [60]),
     issue(11, [...labels('storage', 'high'), `pattern:${pattern}`]),
     issue(12, [...labels('platform/tokens', 'high'), `pattern:${pattern}`]),
@@ -39,8 +39,8 @@ test('splits the mixed backlog into deterministic plan units and reports cross-m
     { issue: 2, title: 'Issue 2', missing: ['route'], errors: [] },
   ]);
   expect(result.module_bundles).toEqual([
-    { module: 'billing', tier_bucket: 'standard', route_class: 'important_deep', credentials: true, issues: [4, 5, 6, 7, 3], external_blockers: [] },
-    { module: 'billing', tier_bucket: 'standard', route_class: 'simple_fast', credentials: false, issues: [8, 9], external_blockers: [6, 50] },
+    { module: 'billing', tier_bucket: 'standard', route_class: 'deep', credentials: true, issues: [4, 5, 6, 7, 3], external_blockers: [] },
+    { module: 'billing', tier_bucket: 'standard', route_class: 'fast', credentials: false, issues: [8, 9], external_blockers: [6, 50] },
   ]);
   expect(result.orphans).toEqual([{ issue: 10, external_blockers: [60] }]);
   expect(result.pattern_groups).toEqual([{ pattern, issues: [11, 12], modules: ['platform/tokens', 'storage'], tier_buckets: ['high'] }]);
@@ -59,7 +59,7 @@ test('caps high units at two and keeps frontend separate from backend', () => {
   ];
   const result = clusterIssues({ issues, scope });
   expect(result.module_bundles.map(bundle => [bundle.tier_bucket, bundle.route_class, bundle.issues])).toEqual([
-    ['high', 'simple_fast', [1, 2]], ['standard', 'frontend', [4, 5]], ['standard', 'simple_fast', [6, 7]],
+    ['high', 'fast', [1, 2]], ['standard', 'frontend', [4, 5]], ['standard', 'fast', [6, 7]],
   ]);
   expect(result.orphans).toEqual([{ issue: 3, external_blockers: [] }]);
 });
@@ -99,16 +99,16 @@ test('omits an in-bucket cycle and a cycle between contracted units from the sug
 
 test('groups same-module issues by target-file overlap before slicing and guards cross-capability issues', () => {
   const issues: ClusterIssue[] = [
-    { ...issue(1, ['tier:medium', 'route:simple_fast']), body: 'Change: `src/effects/refactor/recommendations.ts:10-20`' },
+    { ...issue(1, ['tier:medium', 'route:fast']), body: 'Change: `src/effects/refactor/recommendations.ts:10-20`' },
     { ...issue(2, labels('runtime-harness/refactor-program')), target_files: ['src/effects/refactor/recommendations.ts'] },
-    { ...issue(3, labels('billing', 'medium', 'simple_fast')), target_files: ['src/a.ts'] },
-    { ...issue(4, labels('billing', 'medium', 'simple_fast')), target_files: ['src/b.ts'] },
-    { ...issue(5, labels('billing', 'medium', 'simple_fast')), target_files: ['src/a.ts'] },
-    { ...issue(6, labels('billing', 'medium', 'simple_fast')), target_files: ['src/b.ts'] },
-    { ...issue(7, labels('billing', 'high', 'simple_fast')), target_files: ['src/h.ts'] },
-    { ...issue(8, labels('billing', 'high', 'simple_fast')), target_files: ['src/h.ts'] },
-    { ...issue(9, labels('billing', 'high', 'simple_fast')), target_files: ['src/h.ts'] },
-    { ...issue(10, labels('organization/board', 'medium', 'simple_fast')), body: 'Touch `src/core/board/review.ts` and `src/operator-web/SeatsPage.tsx`.\n## Out of scope\n- `src/ignore/me.ts`' },
+    { ...issue(3, labels('billing', 'medium', 'fast')), target_files: ['src/a.ts'] },
+    { ...issue(4, labels('billing', 'medium', 'fast')), target_files: ['src/b.ts'] },
+    { ...issue(5, labels('billing', 'medium', 'fast')), target_files: ['src/a.ts'] },
+    { ...issue(6, labels('billing', 'medium', 'fast')), target_files: ['src/b.ts'] },
+    { ...issue(7, labels('billing', 'high', 'fast')), target_files: ['src/h.ts'] },
+    { ...issue(8, labels('billing', 'high', 'fast')), target_files: ['src/h.ts'] },
+    { ...issue(9, labels('billing', 'high', 'fast')), target_files: ['src/h.ts'] },
+    { ...issue(10, labels('organization/board', 'medium', 'fast')), body: 'Touch `src/core/board/review.ts` and `src/operator-web/SeatsPage.tsx`.\n## Out of scope\n- `src/ignore/me.ts`' },
   ];
   const result = clusterIssues({
     issues, scope, max_size: 2, ownership_status: 'observed',
@@ -139,23 +139,23 @@ test('groups same-module issues by target-file overlap before slicing and guards
 
 test('keeps transitively dependent overlapping issues separate when an intermediate touches another file', () => {
   const issues: ClusterIssue[] = [
-    { ...issue(1, labels('billing', 'medium', 'simple_fast')), target_files: ['src/a.ts'] },
-    { ...issue(2, labels('billing', 'medium', 'simple_fast'), [1]), target_files: ['src/b.ts'] },
-    { ...issue(3, labels('billing', 'medium', 'simple_fast'), [2]), target_files: ['src/a.ts'] },
+    { ...issue(1, labels('billing', 'medium', 'fast')), target_files: ['src/a.ts'] },
+    { ...issue(2, labels('billing', 'medium', 'fast'), [1]), target_files: ['src/b.ts'] },
+    { ...issue(3, labels('billing', 'medium', 'fast'), [2]), target_files: ['src/a.ts'] },
   ];
   const result = clusterIssues({ issues, scope, max_size: 2 });
   expect(result.cycles).toEqual([]);
   expect(result.module_bundles).toEqual([
-    { module: 'billing', tier_bucket: 'standard', route_class: 'simple_fast', credentials: false, issues: [1, 2], external_blockers: [] },
+    { module: 'billing', tier_bucket: 'standard', route_class: 'fast', credentials: false, issues: [1, 2], external_blockers: [] },
   ]);
   expect(result.orphans).toEqual([{ issue: 3, external_blockers: [2] }]);
   expect(result.suggested_merge_order).toEqual([[1, 2], 3]);
 
   const fourChain: ClusterIssue[] = [
-    { ...issue(1, labels('billing', 'medium', 'simple_fast')), target_files: ['src/a.ts'] },
-    { ...issue(2, labels('billing', 'medium', 'simple_fast'), [1]), target_files: ['src/b.ts'] },
-    { ...issue(3, labels('billing', 'medium', 'simple_fast'), [2]), target_files: ['src/b.ts'] },
-    { ...issue(4, labels('billing', 'medium', 'simple_fast'), [3]), target_files: ['src/a.ts'] },
+    { ...issue(1, labels('billing', 'medium', 'fast')), target_files: ['src/a.ts'] },
+    { ...issue(2, labels('billing', 'medium', 'fast'), [1]), target_files: ['src/b.ts'] },
+    { ...issue(3, labels('billing', 'medium', 'fast'), [2]), target_files: ['src/b.ts'] },
+    { ...issue(4, labels('billing', 'medium', 'fast'), [3]), target_files: ['src/a.ts'] },
   ];
   const fourResult = clusterIssues({ issues: fourChain, scope, max_size: 2 });
   expect(fourResult.cycles).toEqual([]);
@@ -284,16 +284,16 @@ test('collectBoardCluster batches existing paths in one pathOwners call and --in
   for (const node of nodes) {
     node.state = node.number === 1477 || node.number === 1478 ? 'OPEN' : 'CLOSED';
     node.comments = backward([]);
-    node.labels = forward(['tier:medium', 'route:simple_fast'].map(name => ({ name })));
+    node.labels = forward(['tier:medium', 'route:fast'].map(name => ({ name })));
   }
   nodes.find((n: { number: number }) => n.number === 1477).body = 'Change: `src/effects/refactor/recommendations.ts:10`, `src/missing.ts`';
   const issue1478 = nodes.find((n: { number: number }) => n.number === 1478);
-  issue1478.labels = forward(['module:organization/board', 'tier:medium', 'route:simple_fast'].map(name => ({ name })));
+  issue1478.labels = forward(['module:organization/board', 'tier:medium', 'route:fast'].map(name => ({ name })));
   issue1478.body = 'Touch `src/core/board/review.ts` and `src/operator-web/SeatsPage.tsx`';
   pulls.data.repository.pr1499.body = 'Refs #1474';
   const looseNodes = [
-    openIssue(1477, { labels: ['tier:medium', 'route:simple_fast'].map(name => ({ name })) }),
-    openIssue(2001, { labels: ['tier:medium', 'route:simple_fast'].map(name => ({ name })), body: 'See `src/effects/refactor/recommendations.ts`' }),
+    openIssue(1477, { labels: ['tier:medium', 'route:fast'].map(name => ({ name })) }),
+    openIssue(2001, { labels: ['tier:medium', 'route:fast'].map(name => ({ name })), body: 'See `src/effects/refactor/recommendations.ts`' }),
   ];
   let archctxCalls = 0;
   let requestedPaths: string[] = [];
@@ -331,7 +331,7 @@ test('collectBoardCluster batches existing paths in one pathOwners call and --in
   expect(result.scope).toEqual({ mode: 'parent', parent: 1474, include_loose: true, max_size: 5, truncated: false });
   expect(result.ownership_status).toBe('observed');
   expect(result.module_bundles).toEqual([{
-    module: 'runtime-harness/refactor-program', tier_bucket: 'standard', route_class: 'simple_fast',
+    module: 'runtime-harness/refactor-program', tier_bucket: 'standard', route_class: 'fast',
     credentials: false, issues: [1477, 2001], external_blockers: [], shared_files: ['src/effects/refactor/recommendations.ts'],
   }]);
   expect(result.orphans).toEqual([{ issue: 1478, external_blockers: [], cross_capability: ['organization/board', 'runtime-harness/operator'] }]);

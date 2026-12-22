@@ -8,6 +8,7 @@ import {
   type QuotaWindowState,
 } from "@rh/core/board/seats-dispatch/quota";
 import {
+  seatOverrideIds,
   type SeatRouteOverrideV1,
 } from "@rh/core/board/seats-dispatch/seat-overrides";
 import { agySeatLimits, buildSeatLaunch, type SeatLimitLevel } from "@rh/core/board/seats-dispatch/seat-launch";
@@ -19,25 +20,26 @@ import {
   CODEX_CREDIT_MODES,
   MODEL_FAMILY_LABELS,
   PI_SUB_AGENT_DEFAULTS,
+  ROLE_SEAT_IDS,
+  ROUTING_CLASSES,
   SEAT_SCAFFOLD_SUB_AGENTS,
   SEAT_TOOLS,
   allSeatIds,
   decodeSeatsSettingsRequest,
-  frontendSeatModelFamily,
   getSeatConfig,
-  isBuiltinSeatId,
   isClaudeOrNeonSeat,
   isCouncilSeat,
-  isCustomWorkerSeatId,
   isOptionalSeat,
   isReviewSeat,
+  isRoleSeatId,
   isSeatScaffoldSubAgent,
-  neonDeepSeatStarter,
+  isWorkerSeat,
   piSubAgentModel,
   seatHostId,
   seatRequiresEnabledHost,
+  workerSeatIds,
   type LaunchSeatId,
-  type RoutingClass,
+  type RoleSeatId,
   type SeatConfigV1,
   type SeatId,
   type SeatRuntime,
@@ -87,6 +89,7 @@ import {
   GATEKEEPER_FALLBACK_STARTER,
   agyEffortMenu,
   agyToolLocked,
+  byPriority,
   councilStarter,
   seatChanges,
   seatIdsOf,
@@ -94,7 +97,7 @@ import {
   setExplorer,
   setOptionalSeat,
   setPiSubAgentModel,
-  setRoute,
+  setPriority,
   setRoutingValue,
   setSeatAdvisorModel,
   setSeatEffort,
@@ -102,16 +105,11 @@ import {
   setSeatRole,
   setSeatRuntime,
   setSeatTool,
-  workerDeepStarter,
   type SeatOverridesController,
   type SeatsSettingsForm,
 } from "./seats-api";
 
-export type FormSeatId = "orchestrator" | "worker";
-export const ARGV: Readonly<Record<FormSeatId, string>> = {
-  orchestrator: "rh seats argv orchestrator --repository-id <repository-id>",
-  worker: "rh seats argv worker --repository-id <repository-id> --parent <n> --issue <n>",
-};
+export const ORCHESTRATOR_ARGV = "rh seats argv orchestrator --repository-id <repository-id>";
 
 const CLAUDE_FAMILIES = Object.keys(MODEL_FAMILY_LABELS);
 
@@ -217,17 +215,20 @@ export function QuotaWindow(props: {
   );
 }
 
-/** A built-in seat has its own texts. A custom seat shows its id and one shared description. */
+/** A role seat has its own texts. A worker seat shows its id, which states the model and the effort. */
 const seatText = (seat: SeatId, field: "title" | "short" | "duty" | "count"): string =>
-  isBuiltinSeatId(seat)
+  isRoleSeatId(seat)
     ? t(`seats.${seat}.${field}`)
     : field === "title" || field === "short"
       ? seat
-      : t(`seats.custom.${field}`);
+      : t(`seats.worker.${field}`);
+
+const routeText = (route: SeatRouteOverrideV1 | SeatConfigV1): string =>
+  `${route.runtime} · ${route.model ?? t("seats.model.hostDefault")} · ${route.effort ?? t("seats.effort.default")}`;
 
 function launchOf(seat: SeatId, runtime: SeatRuntime): string {
   if (seat === "orchestrator") {
-    return `herdr-app do tab.new --name "$(${ARGV.orchestrator} --json | jq -r .tab)" --space "$(rh seats space --cwd <repo> | jq -r .id)" --folder <repo> --argv "$(${ARGV.orchestrator})"`;
+    return `herdr-app do tab.new --name "$(${ORCHESTRATOR_ARGV} --json | jq -r .tab)" --space "$(rh seats space --cwd <repo> | jq -r .id)" --folder <repo> --argv "$(${ORCHESTRATOR_ARGV})"`;
   }
   if (isCouncilSeat(seat)) return "rh seats council --issue <n> --members fable,carbon";
   const reviewCommand = "rh board review --parent <n> --pr <n>";
@@ -237,7 +238,7 @@ function launchOf(seat: SeatId, runtime: SeatRuntime): string {
   }
   const argv = isReviewSeat(seat)
     ? `rh seats argv ${seat === "gatekeeper-fallback" ? "gatekeeper" : seat} --repository-id <repository-id> --pr <n>`
-    : ARGV.worker.replace("argv worker", `argv ${seat}`);
+    : `rh seats argv ${seat} --repository-id <repository-id> --parent <n> --issue <n>`;
   return `herdr-app do tab.new --name "$(${argv} --json | jq -r .tab)" --space "$(rh seats space --cwd <worktree> | jq -r .id)" --folder <worktree> --argv "$(${argv})" --task <packet>`;
 }
 
@@ -326,7 +327,7 @@ function CommandLine(props: { readonly command: string }) {
 }
 
 function SeatOverrideDialog(props: {
-  readonly seat: SeatId;
+  readonly seat: RoleSeatId;
   readonly base: SeatConfigV1;
   readonly current: SeatRouteOverrideV1 | undefined;
   readonly settings: SeatsSettingsV1;
@@ -345,7 +346,7 @@ function SeatOverrideDialog(props: {
     model().trim() === "" ? null : model().trim(),
   );
   const suggested = computed(() =>
-    props.settings.ranges.seats[props.seat]!.models
+    props.settings.ranges.seats[props.seat].models
       .filter((entry) => entry.runtime === runtime())
       .map((entry) => entry.model),
   );
@@ -396,9 +397,7 @@ function SeatOverrideDialog(props: {
       <DialogHeader>
         <DialogTitle>
           {t("seats.override.dialogTitle", {
-            seat: isBuiltinSeatId(props.seat)
-              ? `${seatText(props.seat, "short")} (${props.seat})`
-              : props.seat,
+            seat: `${seatText(props.seat, "short")} (${props.seat})`,
           })}
         </DialogTitle>
       </DialogHeader>
@@ -520,16 +519,8 @@ function SeatCard(props: {
 
   const recommendedOptional = computed(() => {
     const s = props.seat;
-    if (!isBuiltinSeatId(s)) return getSeatConfig(props.settings.config, s);
+    if (isWorkerSeat(s)) return getSeatConfig(props.settings.config, s);
     if (!isOptionalSeat(s)) return null;
-    if (s === "worker-light") return props.settings.defaults["worker-light"];
-    if (s === "worker-neon-deep") {
-      return neonDeepSeatStarter(
-        props.settings.ranges.runtimes.filter((r) => r.enabled).map((r) => seatHostId(r.id)),
-        props.form.draft()!["worker-neon"].runtime,
-      );
-    }
-    if (s === "worker-deep") return workerDeepStarter(props.settings.ranges);
     if (s === "council") return councilStarter(props.settings.ranges);
     return GATEKEEPER_FALLBACK_STARTER;
   });
@@ -538,7 +529,7 @@ function SeatCard(props: {
     <Card class="gap-0 p-0 overflow-hidden">
       <SeatHeader seat={props.seat} overridden={props.overridden} />
 
-      <If when={isOptionalSeat(props.seat) || isCustomWorkerSeatId(props.seat)}>
+      <If when={isOptionalSeat(props.seat) || isWorkerSeat(props.seat)}>
         <Row class="px-4 py-3 flex-row items-center justify-between gap-3">
           <Text class="text-sm text-muted-foreground">{t("seats.field.configured")}</Text>
           <Switch
@@ -549,7 +540,7 @@ function SeatCard(props: {
             accessibilityLabel={t("seats.field.configured")}
             onChange={(next) =>
               props.form.edit((cur) =>
-                isOptionalSeat(props.seat) || isCustomWorkerSeatId(props.seat)
+                isOptionalSeat(props.seat) || isWorkerSeat(props.seat)
                   ? setOptionalSeat(cur, props.seat, next ? recommendedOptional() : null)
                   : cur,
               )
@@ -560,7 +551,12 @@ function SeatCard(props: {
 
       <If when={configured()}>
         {(draft) => {
-          const range = () => props.settings.ranges.seats[props.seat]!;
+          const range = () =>
+            isRoleSeatId(props.seat)
+              ? props.settings.ranges.seats[props.seat]
+              : props.settings.ranges.worker;
+          /** The role seat whose route the form edits. The id of a worker seat states its route. */
+          const role = (): RoleSeatId | null => (isRoleSeatId(props.seat) ? props.seat : null);
           const runtime = () =>
             props.settings.ranges.runtimes.find((r) => r.id === draft().runtime)!;
           const agy = () => draft().runtime === "agy";
@@ -616,88 +612,107 @@ function SeatCard(props: {
 
           return (
             <View class="gap-0">
-              <Row class="px-4 py-3 gap-2">
-                <Text class="text-xs text-muted-foreground">{t("seats.field.runtime")}</Text>
-                <View class="flex-row flex-wrap items-center gap-2">
-                  <SegmentedButtons
-                    disabled={props.locked}
-                    value={draft().runtime as SeatRuntime}
-                    options={props.settings.ranges.runtimes
-                      .filter((e) => e.enabled)
-                      .map((e) => ({ value: e.id, label: t(`seats.runtime.${e.id}`) }))}
-                    onPick={(val) =>
-                      props.form.edit((cur) =>
-                        setSeatRuntime(cur, props.seat, val, props.settings.ranges),
-                      )
-                    }
-                  />
-                  <Each
-                    of={props.settings.ranges.runtimes.filter((e) => !e.enabled)}
-                    key={(e) => e.id}
-                  >
-                    {(entry) => (
-                      <InPlaceEnable runtime={entry().id} agents={props.agents} />
-                    )}
-                  </Each>
-                </View>
-                <If
-                  when={
-                    runtime().enabled &&
-                    props.seat === "orchestrator" &&
-                    !isClaudeOrNeonSeat(draft())
-                  }
-                >
-                  <Text class="text-xs text-muted-foreground">
-                    {t("seats.runtime.orchestratorMode")}
-                  </Text>
-                </If>
-              </Row>
+              <If
+                when={role()}
+                else={
+                  <Row class="px-4 py-3 gap-2">
+                    <Text class="text-xs text-muted-foreground">{t("seats.field.route")}</Text>
+                    <View class="flex-row flex-wrap items-center gap-2">
+                      <Text class="font-mono text-sm text-strong">{routeText(draft())}</Text>
+                      <If when={!runtime().enabled}>
+                        <InPlaceEnable runtime={draft().runtime} agents={props.agents} />
+                      </If>
+                    </View>
+                  </Row>
+                }
+              >
+                {(seat) => (
+                  <View>
+                      <Row class="px-4 py-3 gap-2">
+                        <Text class="text-xs text-muted-foreground">{t("seats.field.runtime")}</Text>
+                        <View class="flex-row flex-wrap items-center gap-2">
+                          <SegmentedButtons
+                            disabled={props.locked}
+                            value={draft().runtime as SeatRuntime}
+                            options={props.settings.ranges.runtimes
+                              .filter((e) => e.enabled)
+                              .map((e) => ({ value: e.id, label: t(`seats.runtime.${e.id}`) }))}
+                            onPick={(val) =>
+                              props.form.edit((cur) =>
+                                setSeatRuntime(cur, seat(), val, props.settings.ranges),
+                              )
+                            }
+                          />
+                          <Each
+                            of={props.settings.ranges.runtimes.filter((e) => !e.enabled)}
+                            key={(e) => e.id}
+                          >
+                            {(entry) => (
+                              <InPlaceEnable runtime={entry().id} agents={props.agents} />
+                            )}
+                          </Each>
+                        </View>
+                        <If
+                          when={
+                            runtime().enabled &&
+                            props.seat === "orchestrator" &&
+                            !isClaudeOrNeonSeat(draft())
+                          }
+                        >
+                          <Text class="text-xs text-muted-foreground">
+                            {t("seats.runtime.orchestratorMode")}
+                          </Text>
+                        </If>
+                      </Row>
 
-              <Row class="px-4 py-3 gap-2">
-                <Text class="text-xs text-muted-foreground">{t("seats.field.model")}</Text>
-                <View class="flex-row flex-wrap items-center gap-2">
-                  <SegmentedButtons
-                    disabled={props.locked}
-                    value={draft().model}
-                    options={modelOptions()}
-                    onPick={(val) =>
-                      props.form.edit((cur) =>
-                        setSeatModel(
-                          cur,
-                          props.seat,
-                          val,
-                          props.settings.ranges.agy_models,
-                          suggested().find((e) => e.model === val)?.effort,
-                        ),
-                      )
-                    }
-                  />
-                  <If when={!council()}>
-                    <Input
-                      size="sm"
-                      value={customModel()}
-                      mono
-                      class="w-48"
-                      disabled={props.locked}
-                      placeholder={t("seats.model.custom")}
-                      onChange={(e) => customModel.set(e.value)}
-                      onSubmit={() => {
-                        const v = customModel().trim();
-                        if (!v) return;
-                        customModel.set("");
-                        props.form.edit((cur) =>
-                          setSeatModel(
-                            cur,
-                            props.seat,
-                            v,
-                            props.settings.ranges.agy_models,
-                          ),
-                        );
-                      }}
-                    />
-                  </If>
-                </View>
-              </Row>
+                      <Row class="px-4 py-3 gap-2">
+                        <Text class="text-xs text-muted-foreground">{t("seats.field.model")}</Text>
+                        <View class="flex-row flex-wrap items-center gap-2">
+                          <SegmentedButtons
+                            disabled={props.locked}
+                            value={draft().model}
+                            options={modelOptions()}
+                            onPick={(val) =>
+                              props.form.edit((cur) =>
+                                setSeatModel(
+                                  cur,
+                                  seat(),
+                                  val,
+                                  props.settings.ranges.agy_models,
+                                  suggested().find((e) => e.model === val)?.effort,
+                                ),
+                              )
+                            }
+                          />
+                          <If when={!council()}>
+                            <Input
+                              size="sm"
+                              value={customModel()}
+                              mono
+                              class="w-48"
+                              disabled={props.locked}
+                              placeholder={t("seats.model.custom")}
+                              onChange={(e) => customModel.set(e.value)}
+                              onSubmit={() => {
+                                const v = customModel().trim();
+                                if (!v) return;
+                                customModel.set("");
+                                props.form.edit((cur) =>
+                                  setSeatModel(
+                                    cur,
+                                    seat(),
+                                    v,
+                                    props.settings.ranges.agy_models,
+                                  ),
+                                );
+                              }}
+                            />
+                          </If>
+                        </View>
+                      </Row>
+                  </View>
+                )}
+              </If>
 
               <If when={draft().runtime === "claude"}>
                 <Row class="px-4 py-3 gap-2">
@@ -718,17 +733,21 @@ function SeatCard(props: {
                 </Row>
               </If>
 
-              <Row class="px-4 py-3 gap-2">
-                <Text class="text-xs text-muted-foreground">{t("seats.field.effort")}</Text>
-                <SegmentedButtons
-                  disabled={props.locked}
-                  value={draft().effort}
-                  options={effortOptions()}
-                  onPick={(val) =>
-                    props.form.edit((cur) => setSeatEffort(cur, props.seat, val))
-                  }
-                />
-              </Row>
+              <If when={role()}>
+                {(seat) => (
+                  <Row class="px-4 py-3 gap-2">
+                    <Text class="text-xs text-muted-foreground">{t("seats.field.effort")}</Text>
+                    <SegmentedButtons
+                      disabled={props.locked}
+                      value={draft().effort}
+                      options={effortOptions()}
+                      onPick={(val) =>
+                        props.form.edit((cur) => setSeatEffort(cur, seat(), val))
+                      }
+                    />
+                  </Row>
+                )}
+              </If>
 
               <Row class="px-4 pt-3 pb-1">
                 <ItemHeader>{t("seats.tools.title")}</ItemHeader>
@@ -900,77 +919,55 @@ function RoutingEditor(props: {
         <CardTitle>{t("seats.routing.title")}</CardTitle>
       </CardHeader>
 
-      <Each of={props.settings.ranges.routing.classes} key={(c) => c}>
+      <Each of={ROUTING_CLASSES} key={(c) => c}>
         {(task) => {
-          const route = () => draft().routing[task()];
+          const entries = () => byPriority(draft().routing[task()]);
           const candidates = () =>
-            (task() === "frontend"
-              ? props.settings.ranges.routing.frontend_seats
-              : props.settings.ranges.routing.worker_seats
-            ).filter((id) => {
-              const s = getSeatConfig(draft(), id);
-              return (
-                s !== null &&
-                !route().includes(id) &&
-                (task() !== "frontend" || frontendSeatModelFamily(s) !== null)
-              );
-            });
-          const move = (from: number, to: number) =>
-            route().map((id, idx) =>
-              idx === from ? route()[to]! : idx === to ? route()[from]! : id,
-            );
+            workerSeatIds(draft()).filter((id) => !entries().some((entry) => entry.seat === id));
+          const set = (seat: WorkerSeatId, priority: number | null) =>
+            props.form.edit((cur) => setPriority(cur, task(), seat, priority));
 
           return (
             <Row class="px-4 py-3 gap-2">
               <Text class="text-xs text-muted-foreground">
                 {t(`seats.routing.${task()}`)}
               </Text>
-              <View class="flex-row flex-wrap items-center gap-2">
-                <Each of={route()} key={(id) => id}>
-                  {(id, index) => (
+              <If when={entries().length === 0}>
+                <Text class="text-sm text-muted-foreground">{t("seats.routing.empty")}</Text>
+              </If>
+              <View testID={`route-${task()}`} class="flex-row flex-wrap items-center gap-2">
+                <Each of={entries()} key={(entry) => entry.seat}>
+                  {(entry) => (
                     <Card variant="muted" size="xs" class="flex-row items-center gap-1 px-2 py-1">
                       <Text class="font-mono text-sm text-strong">
-                        {`${index() + 1}. ${id()}`}
+                        {`${entry().priority} · ${entry().seat}`}
                       </Text>
                       <Button
                         size="xs"
                         variant="ghost"
-                        disabled={props.locked || index() === 0}
-                        onPress={() =>
-                          props.form.edit((cur) =>
-                            setRoute(cur, task(), move(index(), index() - 1) as WorkerSeatId[]),
-                          )
-                        }
+                        accessibilityLabel={t("seats.routing.up", { seat: entry().seat })}
+                        disabled={props.locked || entry().priority === 1}
+                        onPress={() => set(entry().seat, entry().priority - 1)}
                       >
-                        ↑
+                        <Icon name="chevron-up" />
                       </Button>
                       <Button
                         size="xs"
                         variant="ghost"
-                        disabled={props.locked || index() === route().length - 1}
-                        onPress={() =>
-                          props.form.edit((cur) =>
-                            setRoute(cur, task(), move(index(), index() + 1) as WorkerSeatId[]),
-                          )
-                        }
+                        accessibilityLabel={t("seats.routing.down", { seat: entry().seat })}
+                        disabled={props.locked}
+                        onPress={() => set(entry().seat, entry().priority + 1)}
                       >
-                        ↓
+                        <Icon name="chevron-down" />
                       </Button>
                       <Button
                         size="xs"
                         variant="ghost"
-                        disabled={props.locked || route().length === 1}
-                        onPress={() =>
-                          props.form.edit((cur) =>
-                            setRoute(
-                              cur,
-                              task(),
-                              route().filter((s) => s !== id()) as WorkerSeatId[],
-                            ),
-                          )
-                        }
+                        accessibilityLabel={t("seats.routing.remove", { seat: entry().seat })}
+                        disabled={props.locked}
+                        onPress={() => set(entry().seat, null)}
                       >
-                        ✕
+                        <Icon name="x" />
                       </Button>
                     </Card>
                   )}
@@ -980,14 +977,12 @@ function RoutingEditor(props: {
                     <Button
                       size="sm"
                       variant="outline"
+                      accessibilityLabel={t("seats.routing.add", { seat: cand() })}
                       disabled={props.locked}
-                      onPress={() =>
-                        props.form.edit((cur) =>
-                          setRoute(cur, task(), [...route(), cand()] as WorkerSeatId[]),
-                        )
-                      }
+                      onPress={() => set(cand(), (entries().at(-1)?.priority ?? 0) + 1)}
                     >
-                      {`+ ${cand()}`}
+                      <Icon name="plus" />
+                      {cand()}
                     </Button>
                   )}
                 </Each>
@@ -1073,7 +1068,7 @@ export interface SeatsSectionProps {
 
 export function SeatsSection(props: SeatsSectionProps) {
   const selectedSeat = signal<SeatId>("orchestrator");
-  const overrideTarget = signal<SeatId | null>(null);
+  const overrideTarget = signal<RoleSeatId | null>(null);
 
   const view = props.form.view;
   const draft = props.form.draft;
@@ -1091,6 +1086,7 @@ export function SeatsSection(props: SeatsSectionProps) {
     const ov = props.overrides.view();
     return ov.kind === "ready" ? ov.response.overrides : {};
   });
+  const overriddenSeats = computed<readonly SeatId[]>(() => seatOverrideIds(activeOverrides()));
   const overrideRevision = computed(() => {
     const ov = props.overrides.view();
     return ov.kind === "ready"
@@ -1162,7 +1158,7 @@ export function SeatsSection(props: SeatsSectionProps) {
                   </Alert>
                 </Row>
               </If>
-              <Each of={allSeatIds(settings().config)} key={(id) => id}>
+              <Each of={ROLE_SEAT_IDS} key={(id) => id}>
                 {(id) => {
                   const baseCfg = () => getSeatConfig(settings().config, id());
                   const overrideCfg = () => activeOverrides()[id()];
@@ -1173,19 +1169,13 @@ export function SeatsSection(props: SeatsSectionProps) {
                         <ItemContent class="gap-0.5">
                           <ItemTitle>
                             {seatText(id(), "short")}
-                            <If when={isBuiltinSeatId(id())}>
-                              <Text class="font-mono text-xs text-muted-foreground">{id()}</Text>
-                            </If>
+                            <Text class="font-mono text-xs text-muted-foreground">{id()}</Text>
                             <If when={overrideCfg() !== undefined}>
                               <Badge variant="warning">{t("seats.override.badge")}</Badge>
                             </If>
                           </ItemTitle>
                           <Text class="font-mono text-xs text-muted-foreground">
-                            {eff() === null
-                              ? t("seats.routes.unconfigured")
-                              : `${eff()!.runtime} · ${eff()!.model ?? t("seats.model.hostDefault")} · ${
-                                  eff()!.effort ?? t("seats.effort.default")
-                                }`}
+                            {eff() === null ? t("seats.routes.unconfigured") : routeText(eff()!)}
                           </Text>
                         </ItemContent>
                         <ItemActions>
@@ -1249,7 +1239,7 @@ export function SeatsSection(props: SeatsSectionProps) {
                   setup={props.setup}
                   quota={props.quota}
                   locked={formLocked(props.form)}
-                  overridden={activeOverrides()[selectedSeat()] !== undefined}
+                  overridden={overriddenSeats().includes(selectedSeat())}
                 />
 
                 <Card class="gap-0 p-0 overflow-hidden">

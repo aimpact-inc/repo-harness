@@ -371,7 +371,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () =>
     const input = { cwd: f.cwd, toolCall: { name: 'ask_question', args: {} } };
     const run = (seat?: string) => f.run('PreToolUse', 'question', input, seat ? [`REPO_HARNESS_SEAT=${seat}`] : []);
     expectAntigravityDeny(run('orchestrator'), ORCHESTRATOR_QUESTION_DENIAL);
-    for (const seat of [undefined, 'worker']) {
+    for (const seat of [undefined, 'worker-astra-medium']) {
       const allowed = run(seat);
       expect([allowed.status, allowed.stdout, allowed.stderr]).toEqual([0, '', '']);
     }
@@ -383,10 +383,10 @@ describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () =>
     }, env);
     const denial = ANTIGRAVITY_SEAT_TOOL_DENIAL;
     for (const name of ['invoke_subagent', 'define_subagent', 'manage_subagents', 'run_workflow', 'swarm']) {
-      expectAntigravityDeny(run(name, { prompt: 'opaque-payload' }, 'REPO_HARNESS_SEAT=worker', 'REPO_HARNESS_SEAT_TOOLS=read,schedule'), denial);
+      expectAntigravityDeny(run(name, { prompt: 'opaque-payload' }, 'REPO_HARNESS_SEAT=worker-astra-medium', 'REPO_HARNESS_SEAT_TOOLS=read,schedule'), denial);
     }
     expectAntigravityDeny(
-      run('send_message', { prompt: 'opaque-payload' }, 'REPO_HARNESS_SEAT=worker', 'REPO_HARNESS_SEAT_TOOLS=read,schedule'),
+      run('send_message', { prompt: 'opaque-payload' }, 'REPO_HARNESS_SEAT=worker-astra-medium', 'REPO_HARNESS_SEAT_TOOLS=read,schedule'),
       ANTIGRAVITY_SEND_MESSAGE_DENIAL,
     );
     expectAntigravityDeny(run('invoke_subagent', { TypeName: 'research' }, 'REPO_HARNESS_SEAT='), denial);
@@ -396,14 +396,14 @@ describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () =>
     for (const args of [{ TypeName: 'self' }, { TypeName: 'browser' }, { TypeName: 'research', Workspace: 'branch' }, { TypeName: 'research', Workspace: 'share' }]) {
       expectAntigravityDeny(run('invoke_subagent', args, 'REPO_HARNESS_SEAT=orchestrator'), denial);
     }
-    expectAntigravityDeny(run('invoke_subagent', { TypeName: 'research' }, 'REPO_HARNESS_SEAT=worker-light'), denial);
+    expectAntigravityDeny(run('invoke_subagent', { TypeName: 'research' }, 'REPO_HARNESS_SEAT=worker-helium-xhigh', 'REPO_HARNESS_SEAT_ROUTE=fast'), denial);
     for (const allowed of [
       run('run_workflow', {}),
       run('send_message', {}),
       run('schedule', {}),
       run('invoke_subagent', { TypeName: 'research' }, 'REPO_HARNESS_SEAT=orchestrator'),
       run('invoke_subagent', { TypeName: 'research', Workspace: 'inherit' }, 'REPO_HARNESS_SEAT=orchestrator'),
-      run('invoke_subagent', { TypeName: 'research', Workspace: 'inherit' }, 'REPO_HARNESS_SEAT=worker-deep'),
+      run('invoke_subagent', { TypeName: 'research', Workspace: 'inherit' }, 'REPO_HARNESS_SEAT=worker-astra-xhigh', 'REPO_HARNESS_SEAT_ROUTE=deep'),
     ]) {
       expect([allowed.status, allowed.stdout, allowed.stderr]).toEqual([0, '', '']);
     }

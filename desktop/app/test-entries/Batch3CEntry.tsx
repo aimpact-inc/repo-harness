@@ -274,7 +274,7 @@ const SAMPLE_SEATS_DOC: BoardSeatsV1 = {
       where: "space / tab 2",
       branch: "feat/batch-3c",
       seat_status: "observed",
-      seat: "worker",
+      seat: "worker-opus-high",
       issue: 501,
       pr: 601,
       parent: "500",

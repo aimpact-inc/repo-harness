@@ -7,7 +7,10 @@ import { hashManagedTree } from '../../src/effects/managed-tree';
 import { sha256Prefixed } from '../../src/core/evidence/sha256';
 import { jsonFragment } from '../../src/core/host-config/json-fragment';
 import { openHostConfigGate } from '../../src/effects/host-config/gate';
-import { DEFAULT_SEATS_CONFIG } from '../../src/core/board/seats-settings';
+import { workerSeatId } from '../../src/core/board/worker-seat-id';
+import { DEFAULT_SEATS_CONFIG, newWorkerSeat } from '../../src/core/board/seats-settings';
+import { FIXED_SEATS, routeList, workerSeats } from '../helpers/seat-config-fixture';
+import { buildSeatPool, emptySeatPoolProbe, usableWorkerModels, type SeatPoolProbe } from '../../src/core/board/seats-dispatch/seat-pool';
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -20,6 +23,7 @@ import {
   checkCodexCliVersion,
   checkMagpie,
   checkRetiredPiExtension,
+  checkSeatTiers,
   checkSeats,
   checkSkillProjection,
   clearRegisteredChecks,
@@ -570,21 +574,18 @@ describe('magpie readiness', () => {
       const invocation = path.join(root, 'magpie-invoked');
       writePathCommand(root, fakeBin, magpieBinary, `#!/bin/sh\nprintf invoked > '${invocation}'\n`, `@echo invoked > "${invocation}"\r\n`);
       if (status !== 'ok') {
+        const solMedium = { runtime: 'codex', model: 'gpt-6.2-sol', effort: 'medium' } as const;
+        const solXhigh = { ...solMedium, effort: 'xhigh' } as const;
         const nonMagpie = { runtime: 'claude' as const, model: 'opus', advisor_model: null, effort: 'high', tools: DEFAULT_SEATS_CONFIG.gatekeeper.tools, fleet: [] };
         const seats = {
           ...DEFAULT_SEATS_CONFIG,
-          worker: { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'codex' as const, model: 'gpt-6.2-sol' },
-          'worker-deep': { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'codex' as const, model: 'gpt-6.2-sol' },
-          'worker-neon': { ...DEFAULT_SEATS_CONFIG['worker-neon'], runtime: 'claude' as const, model: 'opus' },
-          'worker-neon-deep': null,
-          'worker-light': null,
+          workers: workerSeats(solMedium, solXhigh, { runtime: 'claude', model: 'opus', effort: 'high' }),
           gatekeeper: nonMagpie,
           routing: {
             ...DEFAULT_SEATS_CONFIG.routing,
-            important_deep: ['worker-opus', 'worker-neon', 'worker-deep'],
-            simple_deep: ['worker-neon', 'worker-deep'],
-            important_fast: ['worker-opus', 'worker-neon', 'worker'],
-            simple_fast: ['worker'],
+            deep: routeList(workerSeatId(solXhigh), 'worker-opus-high'),
+            normal: routeList('worker-opus-high', workerSeatId(solMedium)),
+            fast: routeList(workerSeatId(solMedium)),
           },
         };
         const configDir = path.join(home, '.repo-harness');
@@ -670,10 +671,6 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
         fs.writeFileSync(codexScript, codexBody);
         writeExecutable(fixture.root, path.join(fixture.fakeBin, 'codex'), `#!/bin/sh\nexec '${process.execPath}' '${codexScript}' "$@"\n`);
       }
-      // The default worker-light takes DeepSeek on Pi+Magpie before GLM on Z.ai, with native Codex present or not.
-      const deepSeekFirst = await runMagpieCheck(fixture, port);
-      expect(JSON.parse(deepSeekFirst.stdout)).toMatchObject({ id: 'magpie', status: 'warn' });
-
       fs.rmSync(path.join(fixture.home, '.pi', 'agent', 'extensions', 'magpie.ts'));
       const withoutMagpie = await runMagpieCheck(fixture, port);
       expect(JSON.parse(withoutMagpie.stdout)).toMatchObject({
@@ -721,14 +718,14 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       if (config === 'directory') {
         fs.mkdirSync(configPath, { recursive: true }); // A directory at this path makes the config read fail.
       } else if (config === 'invalid' || config === 'seat') {
+        const magpieWorker = { runtime: 'pi', model: 'magpie/group/fixture', effort: null } as const;
         const seats = config === 'invalid' ? {} : {
           ...DEFAULT_SEATS_CONFIG,
-          'worker-light': null,
-          worker: { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'pi' as const, model: 'magpie/group/fixture', fleet: [] },
+          workers: workerSeats(magpieWorker),
           routing: {
             ...DEFAULT_SEATS_CONFIG.routing,
-            important_fast: ['worker-opus', 'worker-neon', 'worker'],
-            simple_fast: ['worker'],
+            normal: routeList(workerSeatId(magpieWorker)),
+            fast: routeList(workerSeatId(magpieWorker)),
           },
         };
         fs.mkdirSync(path.dirname(configPath), { recursive: true });
@@ -813,11 +810,11 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       expect(overrideResult.detail).toContain('remove seat_overrides.orchestrator from ~/.repo-harness/config.json');
       expect(overrideResult.detail).not.toContain('Revoke the orchestrator override in Settings');
 
-      // An owner-approved Pi worker override passes the owner model check, so the stored seats stay valid.
+      // A stored override of a worker seat needs the one-shot migration.
       fs.writeFileSync(configPath, JSON.stringify({
         seats: DEFAULT_SEATS_CONFIG,
         seat_overrides: {
-          worker: {
+          'worker-opus-high': {
             runtime: 'pi',
             model: 'magpie/auto/claude-opus-5-5',
             effort: 'high',
@@ -825,7 +822,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
           },
         },
       }));
-      expect(checkSeats(env)).toMatchObject({ id: 'seats', status: 'ok' });
+      expect(checkSeats(env)).toMatchObject({ id: 'seats', status: 'fail', detail: expect.stringContaining('seats_config_migration_required') });
 
       // Non-object seat_overrides must point at seat_overrides (never seats).
       fs.writeFileSync(configPath, JSON.stringify({ seat_overrides: 'bad' }));
@@ -858,22 +855,52 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       expect(badAgyOverride.detail).not.toContain('Revoke the orchestrator override in Settings');
 
       // A seats entry that the editing decoder also rejects does not offer `rh seats set`.
+      const badRoute = { runtime: 'agy', model: 'BAD MODEL', effort: null } as const;
+      const badId = workerSeatId(badRoute);
       fs.writeFileSync(configPath, JSON.stringify({
         seats: {
           ...DEFAULT_SEATS_CONFIG,
-          worker: {
-            ...DEFAULT_SEATS_CONFIG.worker,
-            runtime: 'agy',
-            model: 'BAD MODEL',
-          },
+          workers: { [badId]: newWorkerSeat(badRoute) },
         },
       }));
       const uneditableSeat = checkSeats(env);
       expect(uneditableSeat).toMatchObject({ id: 'seats', status: 'fail' });
       expect(uneditableSeat.detail).toContain('seat_model_invalid');
-      expect(uneditableSeat.detail).toContain('seats.worker.model');
-      expect(uneditableSeat.detail).toContain('Fix seats.worker.model in ~/.repo-harness/config.json');
+      expect(uneditableSeat.detail).toContain(`seats.workers.${badId}.model`);
+      expect(uneditableSeat.detail).toContain(`Fix seats.workers.${badId}.model in ~/.repo-harness/config.json`);
       expect(uneditableSeat.detail).not.toContain('rh seats set');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('seat tiers check warns for empty lists and for usable models that changed after the last write of the lists', () => {
+    const { root, home } = setupFakeEnvironment('repo-harness-doctor-seat-tiers');
+    const env = { HOME: home };
+    const directory = path.join(home, '.repo-harness');
+    try {
+      fs.mkdirSync(path.join(directory, 'seats'), { recursive: true });
+      expect(checkSeatTiers(env)).toMatchObject({ id: 'seat-tiers', status: 'warn', detail: expect.stringContaining('deep, normal, fast, frontend') });
+
+      fs.writeFileSync(path.join(directory, 'config.json'), JSON.stringify({ seats: { ...FIXED_SEATS, routing: { ...FIXED_SEATS.routing, frontend: [] } } }));
+      expect(checkSeatTiers(env)).toMatchObject({ status: 'warn', detail: expect.stringContaining('seats.routing: frontend') });
+
+      const probes: SeatPoolProbe[] = [
+        { id: 'claude', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'opus', disabled: false }] },
+        { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.3-astra', disabled: false }] },
+        emptySeatPoolProbe('agy', 'not_installed'),
+        emptySeatPoolProbe('pi', 'not_installed'),
+      ];
+      const report = buildSeatPool(FIXED_SEATS, probes, new Date().toISOString());
+      const usable = usableWorkerModels(report);
+      expect(usable.length).toBeGreaterThan(0);
+      fs.writeFileSync(path.join(directory, 'seats', 'pool.json'), JSON.stringify(report));
+      const record = (models: readonly string[]) => fs.writeFileSync(path.join(directory, 'seats', 'tier-models.json'), JSON.stringify({ protocol: 1, kind: 'seat_tier_models', models }));
+      record(usable);
+      expect(checkSeatTiers(env)).toMatchObject({ status: 'ok' });
+
+      record([...usable, 'claude retired-model']);
+      expect(checkSeatTiers(env)).toMatchObject({ status: 'warn', detail: expect.stringContaining('Gone: claude retired-model') });
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

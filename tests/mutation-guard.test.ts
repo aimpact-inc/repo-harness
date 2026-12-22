@@ -484,7 +484,7 @@ describe('safety hook: Bash host route', () => {
 
       // ReviewSearchScopeGuard blocks recursive search commands outside repoRoot for review seats only.
       const reviewEnv = { ...env, REPO_HARNESS_SEAT: 'reviewer' };
-      const workerEnv = { ...env, REPO_HARNESS_SEAT: 'worker' };
+      const workerEnv = { ...env, REPO_HARNESS_SEAT: 'worker-opus-high' };
       const searchRows: Array<[string | null, string, string?]> = [
         ['ReviewSearchScopeGuard', `grep -rln foo ${out}`],
         ['ReviewSearchScopeGuard', 'grep -rl foo ~/Library'],

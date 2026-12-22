@@ -1,82 +1,36 @@
 import { decodeEffectiveSeats } from '../../../core/board/seats-dispatch/seat-overrides';
-import {
-  DEFAULT_SEATS_CONFIG, INTRODUCED_ROUTING_DEFAULTS, ROUTING_CLASSES, decodeSeatsConfig, isBuiltinSeatId, isSeatId,
-  mapLegacyAgySeats, migrateLegacySeatsRecord, seatModelShapeValid, stripRetiredSeatFleetRoles,
-} from '../../../core/board/seats-settings';
-import { mapLegacyAgySeatModels, migrateAgyPiRoute, SeatsConfigMigrationRequiredError, stripRetiredAdvisorSeat, stripRetiredOverrideNotes } from '../../../core/board/seats-dispatch/seats-settings-migration';
+import { DEFAULT_SEATS_CONFIG, decodeSeatsConfig } from '../../../core/board/seats-settings';
+import { SEATS_CONFIG_UPDATE_ACTION, SeatsConfigMigrationBlockedError, migratePiRoute, migrateStoredOverrides, migrateStoredSeats, type WorkerSeatRename } from '../../../core/board/seats-dispatch/seats-settings-migration';
 import { isRecord } from '../../../core/evidence/is-record';
 import { renderJsonObjectUpdate } from '../../../core/evidence/json-object-update';
 import { mutateGlobalConfiguration } from '../../configuration/global-configuration';
 import type { RuntimeTransactionContext } from '../../locking/runtime-transaction-lock';
-import { EFFORT_LEVELS } from '../../terminal/task-role-profiles';
-import { checkSeatRoutingModels } from './seats-configuration';
+import { checkSeatRoutingModels, liveSeatTerminals } from './seats-configuration';
 
-function migrateSeatLayout(value: unknown): Record<string, unknown> | undefined {
-  try {
-    decodeSeatsConfig(value, true);
-    return isRecord(value) ? value : undefined;
-  } catch (error) {
-    if (!(error instanceof SeatsConfigMigrationRequiredError) || !isRecord(value)) throw error;
+/** The board reads a worker by its seat label, so a rename under a live terminal would hide that worker. */
+function assertNoLiveRenamedWorker(renames: readonly WorkerSeatRename[], live: (id: string) => readonly string[]): void {
+  const terminals = renames.flatMap(({ from }) => live(from).map(address => `${from} (${address})`));
+  if (terminals.length > 0) {
+    throw new SeatsConfigMigrationBlockedError(`The worker seats get new ids, and these worker terminals still use an old id: ${terminals.join(', ')}. Let them finish or close them, then run ${SEATS_CONFIG_UPDATE_ACTION} again.`);
   }
-  const { orchestrator: _orchestrator, worker: _worker, custom: _custom, ...introduced } = DEFAULT_SEATS_CONFIG;
-  const { record: legacyMigrated } = migrateLegacySeatsRecord(value);
-  const stored = stripRetiredSeatFleetRoles(legacyMigrated);
-  let routing = stored.routing;
-  if (typeof routing === 'object' && routing !== null && ('mode' in routing || 'hyper' in routing)) {
-    const row = routing as Record<string, unknown>;
-    const keys = [...ROUTING_CLASSES, 'mode', 'low_quota_explorer', 'hyper'];
-    const invalid = (): never => { throw new Error('seats_config_invalid'); };
-    if (keys.some(key => !Object.hasOwn(row, key)) || Object.keys(row).some(key => !keys.includes(key))
-      || (row.mode !== 'standard' && row.mode !== 'hyper')) invalid();
-    const hyper = row.hyper as Record<string, unknown> | null;
-    const targets = ['claude', 'advisor', 'codex'];
-    if (typeof hyper !== 'object' || hyper === null || Array.isArray(hyper)
-      || Object.keys(hyper).length !== targets.length || targets.some(key => !Object.hasOwn(hyper, key))) invalid();
-    for (const target of targets) {
-      const value = hyper![target] as Record<string, unknown> | null;
-      if (typeof value !== 'object' || value === null || Array.isArray(value) || Object.keys(value).length !== 2
-        || !Object.hasOwn(value, 'model') || !Object.hasOwn(value, 'effort')
-        || value.model !== null && !seatModelShapeValid(target === 'codex' ? 'codex' : 'claude', value.model)
-        || value.effort !== null && !EFFORT_LEVELS.includes(value.effort as string)) invalid();
-    }
-    const { mode: _mode, hyper: _hyper, ...kept } = row;
-    routing = { ...kept, claude_saving_below_remaining: DEFAULT_SEATS_CONFIG.routing.claude_saving_below_remaining };
-  }
-  if (typeof routing === 'object' && routing !== null && !Array.isArray(routing)) {
-    const {
-      codex_hyper_at_or_above_remaining: _codexHyper,
-      agy_saving_below_remaining: _agySaving,
-      ...kept
-    } = routing as Record<string, unknown>;
-    routing = { ...INTRODUCED_ROUTING_DEFAULTS, ...kept };
-  }
-  const base: Record<string, unknown> = { ...introduced, 'worker-deep': null, 'worker-neon-deep': null, 'worker-light': null, ...stored };
-  // Sections without routing use the current default chains without the optional and custom seats that they do not configure.
-  const legacyRoutingDefaults = {
-    ...introduced.routing,
-    ...Object.fromEntries(ROUTING_CLASSES.map(task => [
-      task,
-      introduced.routing[task].filter(id => isBuiltinSeatId(id) && base[id] !== null),
-    ])),
-  };
-  const effectiveRouting = routing ?? legacyRoutingDefaults;
-  return { ...base, routing: effectiveRouting };
 }
 
 /** Run only from update, under the global configuration transaction. */
-export function migrateSeatsConfiguration(env: NodeJS.ProcessEnv, runtimeLock?: RuntimeTransactionContext, beforeWrite?: (path: string, text: string) => void): boolean {
+export function migrateSeatsConfiguration(env: NodeJS.ProcessEnv, runtimeLock?: RuntimeTransactionContext, beforeWrite?: (path: string, text: string) => void,
+  live: (id: string) => readonly string[] = id => liveSeatTerminals(id, env)): boolean {
   return mutateGlobalConfiguration(env, config => {
-    const mappedSeats = isRecord(config.seats) ? mapLegacyAgySeats(config.seats, migrateAgyPiRoute) : config.seats;
-    const overrides = isRecord(config.seat_overrides) ? stripRetiredOverrideNotes(stripRetiredAdvisorSeat(config.seat_overrides)) : config.seat_overrides;
-    const mappedOverrides = isRecord(overrides)
-      ? mapLegacyAgySeatModels(overrides, 'seat_overrides', Object.keys(overrides).filter(isSeatId), migrateAgyPiRoute)
-      : overrides;
-    const seats = migrateSeatLayout(mappedSeats);
-    if (seats === config.seats && mappedOverrides === config.seat_overrides) return { value: false };
-    const next = { ...config, ...(seats === undefined ? {} : { seats }),
-      ...(mappedOverrides === undefined ? {} : { seat_overrides: mappedOverrides }) };
-    const resolved = decodeEffectiveSeats(next, true);
-    checkSeatRoutingModels(resolved.seats.routing);
-    return { config: seats === mappedSeats ? next : { ...next, seats: resolved.base_seats }, value: true };
+    const stored = isRecord(config.seat_overrides) ? config.seat_overrides : {};
+    const { section, renames } = isRecord(config.seats)
+      ? migrateStoredSeats(config.seats, stored, DEFAULT_SEATS_CONFIG, migratePiRoute) : { section: config.seats, renames: [] };
+    const overrides = isRecord(config.seat_overrides) ? migrateStoredOverrides(stored, migratePiRoute) : config.seat_overrides;
+    const next = { ...config, ...(section === undefined ? {} : { seats: section }), ...(overrides === undefined ? {} : { seat_overrides: overrides }) };
+    if (section === config.seats && overrides === config.seat_overrides) {
+      // An unchanged override is not checked here: a cloud host keeps one that its runtimes refuse.
+      decodeSeatsConfig(section, true);
+      return { value: false };
+    }
+    checkSeatRoutingModels(decodeEffectiveSeats(next, true).seats.routing);
+    assertNoLiveRenamedWorker(renames, live);
+    return { config: next, value: true };
   }, { runtimeLock, beforeWrite, render: renderJsonObjectUpdate }).value;
 }

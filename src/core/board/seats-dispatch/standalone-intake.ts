@@ -1,7 +1,6 @@
 import { isAutopilotParkCategory } from '../autopilot';
 import { CREDENTIALS_LABEL, ROUTE_LABEL_PREFIX } from './dispatch';
 import { tierOf } from '../tier';
-import type { SeatOverridesV1 } from './seat-overrides';
 import { selectSeatRoute, type SeatAccountQuotas } from './seat-routing';
 import { ROUTING_CLASSES, type SeatsConfigV1 } from '../seats-settings';
 import { issueClaim, type BoardCommentPageV1, type BoardIssueDependencyV1 } from '../source';
@@ -65,23 +64,21 @@ export function hasAvailableStandaloneSeatRoute(
   labels: readonly string[],
   seats: SeatsConfigV1,
   quota: SeatAccountQuotas,
-  overrides?: SeatOverridesV1,
 ): boolean {
   const routeNames = routeNamesOf(labels);
   if (routeNames.length > 1) return false;
   if (routeNames.length === 1) {
     const kind = ROUTING_CLASSES.find(candidate => candidate === routeNames[0]);
     if (kind === undefined) return false;
-    return selectSeatRoute(kind, seats, quota, undefined, undefined, overrides).id !== null;
+    return selectSeatRoute(kind, seats, quota).id !== null;
   }
-  return ROUTING_CLASSES.some(kind => selectSeatRoute(kind, seats, quota, undefined, undefined, overrides).id !== null);
+  return ROUTING_CLASSES.some(kind => selectSeatRoute(kind, seats, quota).id !== null);
 }
 
 export interface StandaloneCandidateMetadataInput extends StandaloneCandidateStructuralInput {
   readonly blocked_by: readonly BoardIssueDependencyV1[];
   readonly seats: SeatsConfigV1;
   readonly quota: SeatAccountQuotas;
-  readonly overrides?: SeatOverridesV1;
 }
 
 /**
@@ -93,7 +90,7 @@ export function classifyStandaloneCandidateMetadata(input: StandaloneCandidateMe
   if (input.blocked_by.some(blocker => blocker.state === 'open')) return 'ineligible';
   const routeNames = routeNamesOf(input.labels);
   if ((input.labels_truncated !== true || routeNames.length === 1)
-    && !hasAvailableStandaloneSeatRoute(input.labels, input.seats, input.quota, input.overrides)) {
+    && !hasAvailableStandaloneSeatRoute(input.labels, input.seats, input.quota)) {
     return 'ineligible';
   }
   return isTruncatedStandalone(input) ? 'unavailable' : 'eligible';

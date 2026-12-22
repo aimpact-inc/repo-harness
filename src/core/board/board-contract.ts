@@ -141,7 +141,6 @@ export interface BoardItemV1 {
   readonly blocked_by: BoardSubIssueReadV1['blocked_by'];
   readonly claim: IssueClaimV1;
   readonly claim_status: BoardClaimStatusV1;
-  readonly seat_substitutions?: readonly SeatSubstitution[];
   /** A ready or done status bound to the issue's latest writer claim and the PR and head it reports. */
   readonly writer_completion: WriterCompletionV1 | null;
   readonly open_questions: OpenQuestionsV1;

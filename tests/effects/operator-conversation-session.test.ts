@@ -57,7 +57,7 @@ function jsonl(...rows: unknown[]): string {
 
 /** The program that the seat launcher runs after its env prefix. */
 function launchedProgram(runtime: 'claude' | 'codex' | 'pi' | 'agy'): string {
-  const { argv } = buildSeatLaunch('worker', { runtime, model: runtime === 'agy' ? 'gemini-4-neon-high' : null, advisor_model: null,
+  const { argv } = buildSeatLaunch('worker-astra-medium', { runtime, model: runtime === 'agy' ? 'gemini-4-neon-high' : null, advisor_model: null,
     effort: null, tools: ['edit', 'gh', 'net', 'read', 'shell'], fleet: [] }, 'seats', [],
   { repositoryId: '42', agy: { executable: '/usr/local/bin/agy', cwd: '/' } });
   let index = 1;
@@ -82,7 +82,7 @@ function fixture(host: MailboxHost, role: 'worker' | 'orchestrator' = 'worker', 
   }
   const runtime = host === 'antigravity' ? 'agy' : host;
   const worker = role === 'worker';
-  const seat = worker && host === 'claude' ? 'worker-opus' : role;
+  const seat = worker ? host === 'claude' ? 'worker-opus-high' : 'worker-astra-medium' : role;
   const launch = { repositoryId: '42', parent: '10', ...item };
   const terminal = {
     state: 'live', address: 't8', name: null, turn: 18, cwd, pid: 200,

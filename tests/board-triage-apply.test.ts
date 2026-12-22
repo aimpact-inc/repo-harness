@@ -37,9 +37,9 @@ function baseManifest(overrides: Record<string, unknown> = {}) {
     baseline: 'main@2812605',
     supersedes: null,
     issues: [
-      { number: 101, module: 'organization/board', tier: 'medium', route: 'simple_fast', target_files: ['src/a.ts'] },
-      { number: 102, module: 'organization/board', tier: 'low', route: 'important_fast', target_files: ['src/a.ts'], pattern: 'clean-up' },
-      { number: 103, module: 'organization/board', tier: 'high', route: 'simple_deep', target_files: ['src/b.ts'], attach_to_parent: false },
+      { number: 101, module: 'organization/board', tier: 'medium', route: 'fast', target_files: ['src/a.ts'] },
+      { number: 102, module: 'organization/board', tier: 'low', route: 'normal', target_files: ['src/a.ts'], pattern: 'clean-up' },
+      { number: 103, module: 'organization/board', tier: 'high', route: 'deep', target_files: ['src/b.ts'], attach_to_parent: false },
     ],
     duplicates: [{ number: 104, canonical: 101, reason: 'covered by #101' }],
     merge_order: [[101, 102], 103],
@@ -64,8 +64,8 @@ test('planTriageApply validates all three ADR-0006 §6 red lines and rejects inv
 
   expect(() => decodeTriageManifest(baseManifest({
     issues: [
-      { number: 101, module: 'organization/board', tier: 'high', route: 'simple_deep' },
-      { number: 102, module: 'organization/board', tier: 'medium', route: 'simple_deep' },
+      { number: 101, module: 'organization/board', tier: 'high', route: 'deep' },
+      { number: 102, module: 'organization/board', tier: 'medium', route: 'deep' },
     ],
     duplicates: [],
     merge_order: [[101, 102]],
@@ -73,9 +73,9 @@ test('planTriageApply validates all three ADR-0006 §6 red lines and rejects inv
 
   expect(() => decodeTriageManifest(baseManifest({
     issues: [
-      { number: 101, module: 'organization/board', tier: 'high', route: 'simple_deep' },
-      { number: 102, module: 'organization/board', tier: 'high', route: 'simple_deep' },
-      { number: 103, module: 'organization/board', tier: 'high', route: 'simple_deep' },
+      { number: 101, module: 'organization/board', tier: 'high', route: 'deep' },
+      { number: 102, module: 'organization/board', tier: 'high', route: 'deep' },
+      { number: 103, module: 'organization/board', tier: 'high', route: 'deep' },
     ],
     duplicates: [],
     merge_order: [[101, 102, 103]],
@@ -84,7 +84,7 @@ test('planTriageApply validates all three ADR-0006 §6 red lines and rejects inv
   expect(() => decodeTriageManifest(baseManifest({
     issues: [
       { number: 101, module: 'organization/board', tier: 'medium', route: 'frontend' },
-      { number: 102, module: 'organization/board', tier: 'medium', route: 'simple_fast' },
+      { number: 102, module: 'organization/board', tier: 'medium', route: 'fast' },
     ],
     duplicates: [],
     merge_order: [[101, 102]],
@@ -92,8 +92,8 @@ test('planTriageApply validates all three ADR-0006 §6 red lines and rejects inv
 
   expect(() => decodeTriageManifest(baseManifest({
     issues: [
-      { number: 101, module: 'organization/board', tier: 'medium', route: 'simple_fast', target_files: ['src/shared.ts'] },
-      { number: 102, module: 'organization/board', tier: 'medium', route: 'simple_fast', target_files: ['src/shared.ts'] },
+      { number: 101, module: 'organization/board', tier: 'medium', route: 'fast', target_files: ['src/shared.ts'] },
+      { number: 102, module: 'organization/board', tier: 'medium', route: 'fast', target_files: ['src/shared.ts'] },
     ],
     duplicates: [],
     merge_order: [101, 102],
@@ -116,7 +116,7 @@ test('runTriageApply shares one operation list between --dry-run and apply, bind
       calls.push(`ids:${nums.join(',')}`);
       return new Map(nums.map(n => [n, {
         id: n + 10000,
-        labels: n === 101 ? ['enhancement', 'tier:low', 'route:simple_fast', 'pattern:old'] : [],
+        labels: n === 101 ? ['enhancement', 'tier:low', 'route:fast', 'pattern:old'] : [],
       }]));
     },
     set_labels: (_repo, issue, add, remove) => { calls.push(`labels:${issue}:+${add.join(',')}:-${remove.join(',')}`); },
@@ -144,9 +144,9 @@ test('runTriageApply shares one operation list between --dry-run and apply, bind
     'ids:101,102,103,3343',
     'labels:101:+module:organization/board,tier:medium:-pattern:old,tier:low',
     'sub:aimpact-inc/repo-harness#3343->10101',
-    'labels:102:+module:organization/board,tier:low,route:important_fast,pattern:clean-up:-',
+    'labels:102:+module:organization/board,tier:low,route:normal,pattern:clean-up:-',
     'sub:aimpact-inc/repo-harness#3343->10102',
-    'labels:103:+module:organization/board,tier:high,route:simple_deep:-',
+    'labels:103:+module:organization/board,tier:high,route:deep:-',
     'close:104:Duplicate of #101. covered by #101',
     'plan:aimpact-inc/repo-harness#3343:repo-harness plan',
   ]);
@@ -166,7 +166,7 @@ test('runTriageApply shares one operation list between --dry-run and apply, bind
       if (args.at(-1) === 'repos/other-org/other-repo/issues/101') {
         return { status: 0, stdout: JSON.stringify({ id: 10101, number: 101, state: 'open', title: 'Child', body: '',
           repository_url: 'https://api.github.com/repos/other-org/other-repo', html_url: 'https://github.com/other-org/other-repo/issues/101',
-          labels: ['enhancement', 'tier:low', 'route:simple_fast', 'pattern:old'].map(name => ({ name })),
+          labels: ['enhancement', 'tier:low', 'route:fast', 'pattern:old'].map(name => ({ name })),
           milestone: null, comments: 0, issue_dependencies_summary: { total_blocked_by: 0 }, sub_issues_summary: { total: 0 },
         }) };
       }
@@ -178,7 +178,7 @@ test('runTriageApply shares one operation list between --dry-run and apply, bind
     repo_root: process.cwd(),
     manifest: baseManifest({
       repository: 'other-org/other-repo',
-      issues: [{ number: 101, module: 'organization/board', tier: 'medium', route: 'important_fast', attach_to_parent: false }],
+      issues: [{ number: 101, module: 'organization/board', tier: 'medium', route: 'normal', attach_to_parent: false }],
       duplicates: [],
       merge_order: [101],
     }),
@@ -192,7 +192,7 @@ test('runTriageApply shares one operation list between --dry-run and apply, bind
     ['api', '--hostname', 'github.com', 'repos/other-org/other-repo/issues/101'],
     ['api', '--hostname', 'github.com', '--method', 'POST', 'repos/other-org/other-repo/issues/101/labels', '--input', '-'],
     ['api', '--hostname', 'github.com', '--method', 'DELETE', 'repos/other-org/other-repo/issues/101/labels/pattern%3Aold'],
-    ['api', '--hostname', 'github.com', '--method', 'DELETE', 'repos/other-org/other-repo/issues/101/labels/route%3Asimple_fast'],
+    ['api', '--hostname', 'github.com', '--method', 'DELETE', 'repos/other-org/other-repo/issues/101/labels/route%3Afast'],
     ['api', '--hostname', 'github.com', '--method', 'DELETE', 'repos/other-org/other-repo/issues/101/labels/tier%3Alow'],
     ['api', '--hostname', 'github.com', '--method', 'POST', 'repos/other-org/other-repo/issues/3343/comments', '--input', '-', '--jq', '.html_url'],
   ]);
@@ -245,15 +245,15 @@ test('triage-apply validates refactor_ids format, blocks cross-unit refactor_ids
   const recB = 'recommendation.abcdef0123456789';
 
   expect(() => decodeTriageManifest(baseManifest({
-    issues: [{ number: 101, module: 'organization/board', tier: 'medium', route: 'simple_fast', refactor_ids: ['bad-id'] }],
+    issues: [{ number: 101, module: 'organization/board', tier: 'medium', route: 'fast', refactor_ids: ['bad-id'] }],
     duplicates: [],
     merge_order: [101],
   }))).toThrow('recommendation.<16-hex>');
 
   expect(() => decodeTriageManifest(baseManifest({
     issues: [
-      { number: 101, module: 'organization/board', tier: 'medium', route: 'simple_fast', refactor_ids: [recA] },
-      { number: 102, module: 'organization/board', tier: 'medium', route: 'simple_fast', refactor_ids: [recA] },
+      { number: 101, module: 'organization/board', tier: 'medium', route: 'fast', refactor_ids: [recA] },
+      { number: 102, module: 'organization/board', tier: 'medium', route: 'fast', refactor_ids: [recA] },
     ],
     duplicates: [],
     merge_order: [101, 102],
@@ -264,7 +264,7 @@ test('triage-apply validates refactor_ids format, blocks cross-unit refactor_ids
     repo_root: process.cwd(),
     manifest: baseManifest({
       issues: [
-        { number: 101, module: 'organization/board', tier: 'medium', route: 'simple_fast', refactor_ids: [recB, recA] },
+        { number: 101, module: 'organization/board', tier: 'medium', route: 'fast', refactor_ids: [recB, recA] },
       ],
       duplicates: [],
       merge_order: [101],
@@ -319,7 +319,7 @@ test('triage defaults max_parallel_writers to 5 and uses auto-pilot target_paral
       number: 200 + idx,
       module: 'organization/board',
       tier: 'medium' as const,
-      route: 'simple_fast' as const,
+      route: 'fast' as const,
       target_files: [`src/file-${idx}.ts`],
     }));
     const raw: Record<string, unknown> = {

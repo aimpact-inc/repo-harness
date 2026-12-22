@@ -9,7 +9,6 @@ import type { SeatLaunchOverrideV1 } from '../../core/board/seats-dispatch/seat-
 import { SeatPaneNameError, seatPaneName, seatTabName } from '../../core/board/seats-dispatch/seat-pane-name';
 import {
   AgySeatSettingsError,
-  RETIRED_SEAT_FLEET_ROLES,
   allSeatIds,
   getSeatConfig,
   isCouncilSeat,
@@ -18,10 +17,11 @@ import {
   seatConfigField,
   seatHostId,
   unavailablePiSeat,
+  type RoutingClass,
   type SeatConfigV1,
   type SeatId,
 } from '../../core/board/seats-settings';
-import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-dispatch/seats-settings-migration';
+import { RETIRED_SEAT_FLEET_ROLES, SeatsConfigMigrationRequiredError } from '../../core/board/seats-dispatch/seats-settings-migration';
 import { shownModel, type SeatAccountQuotas, type SeatRouteV1 } from '../../core/board/seats-dispatch/seat-routing';
 import { ClaudeAgentTypesError, claudeHostAgentTypes } from '../../effects/board/seats-dispatch/claude-agent-types';
 import { resolveGitCommonDirectory } from '../../effects/git/common-directory';
@@ -105,7 +105,7 @@ export interface SeatLaunchPreflight {
   readonly probes?: readonly SeatPoolProbe[];
   readonly agyProbe?: AgyProbe;
   readonly quota?: SeatAccountQuotas;
-  readonly route?: SeatRouteV1;
+  readonly routeClass?: RoutingClass;
 }
 
 function sandboxHostForRuntime(runtime: SeatConfigV1['runtime']): SeatSandboxHost {
@@ -155,7 +155,6 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   readonly sandboxWrap: (innerArgv: readonly string[]) => readonly string[];
   readonly effective: SeatConfigV1; readonly effectiveId: SeatId; readonly modeKnown: boolean;
 }> {
-  planned ??= preflight?.route;
   const id = seatId(seat);
   const resolvedSeats = configuredSeats(env, preflight?.probes, preflight?.agyProbe);
   const { config, seats, overrides, unavailable_defaults, probes: resolvedProbes, agy_probe: resolvedAgyProbe } = resolvedSeats;
@@ -360,7 +359,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   const effectiveStartedAtMs = startedAtMs ?? (checkAvailability ? Date.now() : undefined);
   const launch = buildSeatLaunch(id, effective, config.seats === undefined ? 'defaults' : 'seats', agentTypes, {
     paneName: name ?? undefined, repositoryId: labels.repositoryId, piRoleDirectory, piHookExtension, piProviderExtension, piSubagentsExtension, claudeSaving, agy, extraUnsetEnv,
-    outerSeatbelt, sandboxEnv, codexReviewCwd, startedAtMs: effectiveStartedAtMs, unsetMailboxKey: labelSet === undefined, mailboxCliArgv: seatCliArgv(),
+    outerSeatbelt, sandboxEnv, codexReviewCwd, startedAtMs: effectiveStartedAtMs, routeClass: preflight?.routeClass, unsetMailboxKey: labelSet === undefined, mailboxCliArgv: seatCliArgv(),
     cosign: seatCosignMode(id, labels),
   });
   const argv = [...launch.argv];

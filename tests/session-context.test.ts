@@ -526,7 +526,7 @@ describe("orchestrator card", () => {
         expect(ids({}, { ok: true, result: { assignment: { ...assignment, ...fields } } })).toEqual(expected);
         expect(ids(label, { ok: true, result: { assignment: { ...assignment, ...fields } } })).toEqual(expected);
       }
-      for (const conflict of [{ REPO_HARNESS_SEAT: "worker" }, { REPO_HARNESS_SEAT_REPOSITORY: repository + "1" }]) {
+      for (const conflict of [{ REPO_HARNESS_SEAT: "worker-opus-high" }, { REPO_HARNESS_SEAT_REPOSITORY: repository + "1" }]) {
         expect(ids({ ...label, ...conflict }, { ok: true, result: { assignment } })).toEqual(expected);
       }
       for (const transcript_path of [null, "raw message", payload.transcript_path + "\nraw message"]) {

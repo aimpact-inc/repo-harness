@@ -1,4 +1,5 @@
 import { HC_LOCAL_ADDRESS } from '../../terminal/hc-address';
+import { seatConfigField, type SeatId } from '../seats-settings';
 
 /** Maximum time to observe initial startup of a newly placed labeled Pi seat. */
 export const PI_SEAT_STARTUP_TIMEOUT_MS = 10_000;
@@ -94,12 +95,12 @@ export function classifyPiSeatStartup(
  * Never includes model values, task text or terminal screen text.
  */
 export function piSeatStartupFailedMessage(input: {
-  readonly seat: string;
-  readonly modelSeat?: string;
+  readonly seat: SeatId;
+  readonly modelSeat?: SeatId;
   readonly terminal: string;
   readonly keep?: string;
 }): string {
-  const modelField = `seats.${input.modelSeat ?? input.seat}.model`;
+  const modelField = seatConfigField(input.modelSeat ?? input.seat, 'model');
   const kept = input.keep === undefined ? '' : ` ${input.keep}`;
   return `The ${input.seat} Pi seat exited right after launch in terminal ${input.terminal}. Check ${modelField}.${kept} Read \`hc read ${input.terminal}\`, close the pane, release the claim or marker if there is one, then retry.`;
 }

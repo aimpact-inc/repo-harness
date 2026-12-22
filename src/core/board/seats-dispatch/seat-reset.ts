@@ -17,6 +17,9 @@ export const SEAT_EFFORT_ENV = 'REPO_HARNESS_SEAT_EFFORT';
 /** The epoch-ms start timestamp of a live worker seat launch; Stop uses it for the non-blocking WorkerMeter advisory. */
 export const SEAT_STARTED_AT_ENV = 'REPO_HARNESS_SEAT_STARTED_AT';
 
+/** The route class of the dispatched task. `fast` work gets no sub-agent, also on a seat that serves other lists. */
+export const SEAT_ROUTE_ENV = 'REPO_HARNESS_SEAT_ROUTE';
+
 export interface SeatLaunchModel {
   readonly model: string | null;
   readonly effort: string | null;

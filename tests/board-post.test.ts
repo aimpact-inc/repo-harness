@@ -738,7 +738,7 @@ describe('rh board post', () => {
       coordinator: COORDINATOR,
       baseline: 'main@abc1234',
       supersedes: null,
-      issues: [{ number: 3797, module: 'organization/board', tier: 'high', route: 'important_deep', target_files: ['src/cli/commands/board.ts'], attach_to_parent: true }],
+      issues: [{ number: 3797, module: 'organization/board', tier: 'high', route: 'deep', target_files: ['src/cli/commands/board.ts'], attach_to_parent: true }],
       duplicates: [],
       merge_order: [3797],
       max_parallel_writers: 5,

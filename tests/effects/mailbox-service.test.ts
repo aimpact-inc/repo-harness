@@ -1170,7 +1170,7 @@ function writeHcConfig(path: string, config: Record<string, unknown>): void {
 function workerTerminalLabels(repository = 'repo'): Record<string, string> {
   return {
     'repo-harness.repository': repository,
-    'repo-harness.seat': 'worker',
+    'repo-harness.seat': 'worker-opus-high',
     'repo-harness.issue': '45',
   };
 }

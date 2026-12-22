@@ -1,6 +1,6 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { DispatchError, dispatchPlanComment, missingDispatchCoordinator, nextDispatchUnit, planDispatch, type DispatchDecisionV1, type DispatchPlanV1, type DispatchTerminalV1, type NextDispatchV1 } from '../../../core/board/seats-dispatch/dispatch';
+import { DispatchError, dispatchPlanComment, dispatchSeatAllowed, missingDispatchCoordinator, nextDispatchUnit, planDispatch, type DispatchDecisionV1, type DispatchPlanV1, type DispatchSeatChoiceV1, type DispatchTerminalV1, type NextDispatchV1 } from '../../../core/board/seats-dispatch/dispatch';
 import {
   dispatchExecutionModeLine,
   dispatchInputRelativePath,
@@ -15,12 +15,11 @@ import { tierOf, type BoardTier } from '../../../core/board/tier';
 import { piSeatStartupFailedMessage } from '../../../core/board/seats-dispatch/pi-seat-startup';
 import { seatReportCommand } from '../../../core/board/seats-dispatch/seat-launch-brief';
 import type { BoardHostPortsV1 } from '../../../core/board/board-contract';
-import { disabledAgySeat, effectiveSeatConfig, formatSeatSubstitution, isSeatProviderUnavailable, rankWorkerPoolFallback, seatAccountQuotas, seatSubstitution, selectSeatRoute, shownModel, workerQuotaEligible, type RunningWorkersByAccount, type SeatAccountQuotas, type SeatRouteV1 } from '../../../core/board/seats-dispatch/seat-routing';
-import { type SeatSubstitution } from '../../../core/board/board-contract';
-import { seatModelBlock, seatPoolRoutes, unavailableDefaultSeatReason, type SeatPoolProbe } from '../../../core/board/seats-dispatch/seat-pool';
+import { disabledAgySeat, effectiveSeatConfig, isSeatProviderUnavailable, seatAccountQuotas, selectSeatRoute, shownModel, type SeatAccountQuotas, type WorkerRouteV1 } from '../../../core/board/seats-dispatch/seat-routing';
+import { seatModelBlock, type SeatPoolProbe } from '../../../core/board/seats-dispatch/seat-pool';
 import { withSeatLine } from '../../../core/board/seats-dispatch/seat-line';
 import { renderBundleLine, type BoardCommentPageV1, type BoardParentReadV1 } from '../../../core/board/source';
-import { isRoutingClassSubstitutionEligible, isWorkerSeat, seatConfigField, seatHostId, type SeatConfigV1, type SeatId } from '../../../core/board/seats-settings';
+import { seatConfigField, seatHostId, type RoutingClass, type SeatConfigV1, type SeatId, type WorkerSeatId } from '../../../core/board/seats-settings';
 import { isPathInside } from '../../path-containment';
 import {
   HERDR_APP_NOT_SENT, HERDR_SPACE_MISSING_CODE, HerdrSpaceMissingError, buildHerdrSeatPlacement, executeHerdrSeatPlacement,
@@ -66,7 +65,7 @@ export interface DispatchLaunchPreflight {
   readonly probes: readonly SeatPoolProbe[];
   readonly agyProbe?: AgyProbe;
   readonly quota: SeatAccountQuotas;
-  readonly route?: SeatRouteV1;
+  readonly routeClass: RoutingClass;
 }
 
 /** What `seatLaunch` (the `seats argv` command) answers for one seat; the command layer owns it, so the caller passes it in. */
@@ -87,6 +86,7 @@ export interface DispatchInput {
   readonly dry_run: boolean;
   /** `--issues`: the issues that one seat and one pull request take; null dispatches the plan. */
   readonly bundle: readonly number[] | null;
+  readonly choice?: DispatchSeatChoiceV1;
   readonly earlyStart?: boolean;
   readonly gh_runner?: BoardCollectInput['gh_runner'];
   readonly ports?: Partial<Pick<DispatchPorts, 'startWorktree' | 'comment' | 'resolveSpace' | 'placePane' | 'readIssueDocument' | 'writeDispatchInputFile' | 'now' | 'claudeRepositoryRefusal'>>;
@@ -108,7 +108,7 @@ export interface DispatchPorts {
   readonly placePane: (placement: HerdrSeatPlacement) => Record<string, unknown> | void;
   /** Null when Claude Code trusts the primary checkout (written first for a registered repository); else the refusal. */
   readonly claudeRepositoryRefusal: () => string | null;
-  readonly launch: (seat: SeatId, labels: { readonly repositoryId: string; readonly issue: string; readonly parent: string }, cwd: string, route?: SeatRouteV1) =>
+  readonly launch: (seat: SeatId, labels: { readonly repositoryId: string; readonly issue: string; readonly parent: string }, cwd: string, routeClass: RoutingClass) =>
     Promise<{ readonly argv: readonly string[]; readonly tab: string | null; readonly runtime: SeatConfigV1['runtime'] }>;
   /** Optional wall-clock provider for deterministic `dispatched_at` metadata in dispatch-input files. */
   readonly now?: () => Date;
@@ -120,7 +120,7 @@ export interface DispatchPorts {
 
 export interface DispatchResultV1 {
   readonly plan: DispatchPlanV1;
-  readonly started: readonly { readonly issue: number; readonly seat: SeatId; readonly worktree: string; readonly claim_url: string; readonly substitution?: SeatSubstitution }[];
+  readonly started: readonly { readonly issue: number; readonly seat: SeatId; readonly route_line: string; readonly worktree: string; readonly claim_url: string }[];
 }
 
 function startWorktree(input: DispatchInput, issue: number): { readonly path: string; readonly branch: string } {
@@ -140,14 +140,17 @@ const issueList = (unit: readonly DispatchedV1[]): string => unit.map(decision =
 /** The claim's `Model:` text (#3250): a shipped id, or else the seat field, which writer attribution reads as no known family. */
 const claimModel = (seat: SeatId, model: string | null): string | null => (model === null ? null : shownModel(seatConfigField(seat, 'model'), model));
 
+/** The seat that starts now: the planned one, or the next entry of its list after a provider refused. */
+type StartRoute = Extract<WorkerRouteV1, { id: WorkerSeatId }>;
+
 /** The claim of one issue of a unit. A bundle claim carries the `Issues:` line that the board reads (`issueClaim`). */
-function claimBody(decision: DispatchedV1, unit: readonly DispatchedV1[], branch: string, tab: string | null, runtime: SeatConfigV1['runtime'], model: string | null, coordinator: string, substitution?: SeatSubstitution): string {
+function claimBody(decision: DispatchedV1, route: StartRoute, unit: readonly DispatchedV1[], branch: string, tab: string | null, runtime: SeatConfigV1['runtime'], model: string | null, coordinator: string): string {
   const bundle = unit.length > 1;
   return [
     'repo-harness issue claim',
     'Status: active',
     'Role: writer',
-    `Agent: ${decision.seat}, session ${tab ?? 'unnamed tab'}`,
+    `Agent: ${route.id}, session ${tab ?? 'unnamed tab'}`,
     `Runtime: ${runtime}`,
     ...(model === null ? [] : [`Model: ${model}`]),
     `Branch: ${branch}`,
@@ -155,8 +158,8 @@ function claimBody(decision: DispatchedV1, unit: readonly DispatchedV1[], branch
     bundle ? `Scope: issues ${issueList(unit)} as their bodies state them` : `Scope: issue #${decision.issue} as its body states it`,
     'Not in scope: anything the issue body does not name',
     `Coordinator: ${coordinator}`,
-    `Dispatch reading: ${decision.route_line}`,
-    ...(substitution === undefined ? [] : [formatSeatSubstitution(substitution)]),
+    `Dispatch reading: ${route.line}`,
+    ...(decision.choice === undefined ? [] : [`Seat choice: ${decision.seat}; the selection returned ${decision.choice.selected ?? 'no seat'}; reason: ${decision.choice.reason}`]),
   ].join('\n');
 }
 
@@ -253,9 +256,9 @@ function units(plan: DispatchPlanV1): DispatchedV1[][] {
  * (`seats argv`). A launch that failed before the request keeps no claim; one that may have created the tab keeps it and
  * stops, because a retry could start a second worker.
  */
-export async function executeDispatch(plan: DispatchPlanV1, context: { readonly repositoryId: string; readonly parent: number; readonly repo_root: string; readonly dry_run: boolean; readonly model: (seat: SeatId) => string | null;
-  readonly route?: (decision: DispatchedV1) => SeatRouteV1 | undefined;
-  readonly alternatives?: (decision: DispatchedV1, attempted: Extract<SeatRouteV1, { id: SeatId }>, reason: string) => readonly Extract<SeatRouteV1, { id: SeatId }>[];
+export async function executeDispatch(plan: DispatchPlanV1, context: { readonly repositoryId: string; readonly parent: number; readonly repo_root: string; readonly dry_run: boolean; readonly model: (seat: WorkerSeatId) => string | null;
+  /** The next entry of the list of the decision, without the seats whose provider refused the start. */
+  readonly next?: (decision: DispatchedV1, refused: ReadonlyMap<SeatId, string>) => WorkerRouteV1;
   readonly parent_comments?: BoardCommentPageV1 | null;
 }, ports: DispatchPorts): Promise<DispatchResultV1['started']> {
   const started: Array<DispatchResultV1['started'][number]> = [];
@@ -269,20 +272,18 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
     const lead = unit[0]!;
     const worktree = ports.startWorktree(lead.issue);
     const labels = { repositoryId: context.repositoryId, issue: String(lead.issue), parent: String(context.parent) };
-    const planned = context.route?.(lead);
-    let route = planned?.id === null ? undefined : planned;
-    let alternatives: readonly Extract<SeatRouteV1, { id: SeatId }>[] | undefined;
-    const nextRoute = (reason: string) => {
-      if (route === undefined) return undefined;
-      alternatives ??= context.alternatives?.(lead, route, reason) ?? [];
-      const [next, ...remaining] = alternatives;
-      alternatives = remaining;
-      return next;
+    let route: StartRoute = { id: lead.seat, line: lead.route_line };
+    const refused = new Map<SeatId, string>();
+    // A seat that the caller named has no replacement: the refusal goes back to the caller.
+    const nextRoute = (reason: string): StartRoute | undefined => {
+      if (lead.choice !== undefined || context.next === undefined) return undefined;
+      const next = context.next(lead, refused.set(route.id, reason));
+      return next.id === null ? undefined : next;
     };
     for (;;) {
       let launch: Awaited<ReturnType<DispatchPorts['launch']>>;
       try {
-        launch = await ports.launch(lead.seat, labels, worktree.path, route);
+        launch = await ports.launch(route.id, labels, worktree.path, lead.route_class);
       } catch (error) {
         const next = isSeatProviderUnavailable(error) ? nextRoute('seat_provider_unavailable') : undefined;
         if (next === undefined) throw error;
@@ -299,11 +300,11 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
       const preview = planHerdrPlacement({ tabs, baseTabName: launch.tab });
       const resolvedTab = preview.action === 'tab.new' ? preview.name : (preview.tabName ?? launch.tab);
       const claims: { readonly issue: number; readonly url: string }[] = [];
-      const model = claimModel(lead.seat, route === undefined ? context.model(lead.seat) : route.seat.model);
-      const substitution = route?.substitution;
+      const configuredModel = context.model(route.id);
+      const model = claimModel(route.id, configuredModel);
       try {
         for (const decision of unit) claims.push({ issue: decision.issue, url: ports.comment(decision.issue,
-          claimBody(decision, unit, worktree.branch, resolvedTab, launch.runtime, model, plan.coordinator!, substitution)) });
+          claimBody(decision, route, unit, worktree.branch, resolvedTab, launch.runtime, model, plan.coordinator!)) });
       } catch (error) {
         // No tab opened yet, so the claims of a bundle that posted only in part hold no seat.
         releaseClaims(ports, claims);
@@ -372,10 +373,10 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
       if (launch.runtime === 'pi') {
         const startup = await waitForPiSeatStartup({
           placement: placed,
-          expected: { repository: context.repositoryId, seat: lead.seat, issue: String(lead.issue) },
+          expected: { repository: context.repositoryId, seat: route.id, issue: String(lead.issue) },
         }, ports.piStartup);
         if (startup.status === 'exited') {
-          const next = context.alternatives !== undefined && route !== undefined && piExitedWithUnknownProvider(startup.terminal!, route.seat.model, ports.piStartup)
+          const next = piExitedWithUnknownProvider(startup.terminal!, configuredModel, ports.piStartup)
             ? nextRoute('Pi exited with unknown provider') : undefined;
           if (next !== undefined) {
             releaseClaims(ports, claims);
@@ -383,12 +384,12 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
             continue;
           }
           throw new DispatchError(`launch_failed for ${issueList(unit)}: ${piSeatStartupFailedMessage({
-            seat: lead.seat, terminal: startup.terminal!, keep: `The claims ${claims.map(claim => claim.url).join(' ')} stay.`,
+            seat: route.id, terminal: startup.terminal!, keep: `The claims ${claims.map(claim => claim.url).join(' ')} stay.`,
           })}`);
         }
       }
-      started.push(...unit.map((decision, index) => ({ issue: decision.issue, seat: decision.seat, worktree: worktree.path,
-        claim_url: claims[index]!.url, ...(substitution === undefined ? {} : { substitution }) })));
+      started.push(...unit.map((decision, index) => ({ issue: decision.issue, seat: route.id, route_line: route.line, worktree: worktree.path,
+        claim_url: claims[index]!.url })));
       break;
     }
     try {
@@ -408,44 +409,30 @@ function dispatchTerminals(input: DispatchRead, repositoryId: string) {
   return terminals.terminals;
 }
 
-async function prepareDispatch(input: DispatchRead & Pick<DispatchInput, 'bundle' | 'earlyStart'>,
+async function prepareDispatch(input: DispatchRead & Pick<DispatchInput, 'bundle' | 'choice' | 'earlyStart'>,
   parent: BoardParentReadV1, terminals: readonly DispatchTerminalV1[]) {
   const env = input.env ?? process.env;
   const { configuration, probes } = readSeatsConfigurationWithProbes(env);
-  const { seats, overrides, enabled_runtimes, unavailable_defaults } = configuration;
+  const { seats, enabled_runtimes } = configuration;
   const quota = seatAccountQuotas((await readQuotaReport(env, seats.routing.exhausted_at_or_above_used, { seatsConfiguration: configuration })).accounts, seats.routing);
   const modelBlock = (id: SeatId, seat: SeatConfigV1) =>
-    unavailableDefaultSeatReason(id, unavailable_defaults, overrides)
-    ?? disabledAgySeat(seat, enabled_runtimes)
-    ?? (isWorkerSeat(id) && seat.runtime === 'agy' && !seat.tools.includes('edit')
+    disabledAgySeat(seat, enabled_runtimes)
+    ?? (seat.runtime === 'agy' && !seat.tools.includes('edit')
       ? `agy: ${id} is configured read-only (missing edit). Enable edit for ${seatConfigField(id, 'tools')} in Settings.`
       : seatModelBlock(id, seat, seats, probes));
-  const plannedRoutes = new Map<number, SeatRouteV1>();
-  const plannedRunning = new Map<number, RunningWorkersByAccount>();
   const fullThreads = new Map<number, BoardCommentPageV1>();
   const plan = planDispatch({ parent, terminals,
-    seats, overrides, quota, earlyStart: input.earlyStart,
+    seats, quota, modelBlock, choice: input.choice, earlyStart: input.earlyStart,
     readIssueThread: (repository, number) => {
       const page = readIssueComments(input, repository, number);
       if (repository.toLowerCase() === parent.repository.name_with_owner.toLowerCase()) fullThreads.set(number, page);
       return page;
     },
-    route: (kind, credentials, runningWorkers, leadIssue) => {
-      const route = selectSeatRoute(kind, seats, quota, credentials ? seat => seat.runtime !== 'pi' : undefined,
-        modelBlock, overrides,
-        (id, seat, accept) => rankWorkerPoolFallback(
-          id,
-          seatPoolRoutes(id, seat, configuration, probes, quota).filter(accept),
-          quota,
-          runningWorkers,
-        )[0],
-        runningWorkers);
-      plannedRoutes.set(leadIssue, route);
-      plannedRunning.set(leadIssue, runningWorkers);
-      return route;
-    },
     ...(input.bundle === null ? {} : { bundle: input.bundle }) });
-  return { plan, configuration, probes, quota, plannedRoutes, plannedRunning, fullThreads };
+  const next = (decision: DispatchedV1, refused: ReadonlyMap<SeatId, string>): WorkerRouteV1 => selectSeatRoute(decision.route_class, seats, quota, {
+    allow: dispatchSeatAllowed(decision.credentials), modelBlock: (id, seat) => refused.get(id) ?? modelBlock(id, seat),
+  });
+  return { plan, configuration, probes, quota, next, fullThreads };
 }
 
 export async function readNextDispatch(input: DispatchRead): Promise<NextDispatchV1> {
@@ -464,8 +451,8 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
   const { parent, bodies } = readParent(input);
   const repositoryId = String(readRepositoryId(input));
   const terminals = dispatchTerminals(input, repositoryId);
-  const { plan, configuration, probes, quota, plannedRoutes, plannedRunning, fullThreads } = await prepareDispatch(input, parent, terminals);
-  const { seats, overrides } = configuration;
+  const { plan, configuration, probes, quota, next, fullThreads } = await prepareDispatch(input, parent, terminals);
+  const { seats } = configuration;
   const subIssuesByNumber = new Map(parent.sub_issues.map(issue => [issue.number, issue] as const));
   const defaultReadIssueDocument = (issueNumber: number): DispatchIssueDocumentV1 => {
     const sub = subIssuesByNumber.get(issueNumber);
@@ -495,19 +482,9 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
   };
   const started = await executeDispatch(plan, { repositoryId, parent: input.parent, repo_root: input.repo_root, dry_run: input.dry_run,
     // The same projection that `seatLaunch` uses for the argv, so the claim names the model that runs.
-    model: seat => effectiveSeatConfig(seat, seats, quota, overrides)?.model ?? null,
-    route: decision => plannedRoutes.get(decision.issue),
+    model: seat => effectiveSeatConfig(seat, seats, quota)?.model ?? null,
+    next,
     parent_comments: parent.parent.comments,
-    alternatives: (decision, attempted, reason) => {
-      const configured = effectiveSeatConfig(attempted.id, seats, quota, overrides)!;
-      const eligible = seatPoolRoutes(attempted.id, configured, configuration, probes, quota)
-        .filter(seat => (seat.runtime !== attempted.seat.runtime || seat.model !== attempted.seat.model)
-          && (!decision.credentials || seat.runtime !== 'pi')
-          && isRoutingClassSubstitutionEligible(decision.route_class, seat)
-          && workerQuotaEligible(attempted.id, seat, quota));
-      return rankWorkerPoolFallback(attempted.id, eligible, quota, plannedRunning.get(decision.issue))
-        .map(seat => ({ id: attempted.id, seat, line: attempted.line, substitution: seatSubstitution(attempted.id, configured, seat, reason) }));
-    },
   }, {
     startWorktree: input.ports?.startWorktree ?? (issue => startWorktree(input, issue)),
     comment: input.ports?.comment ?? ((issue, body) => runGhText(input, ['issue', 'comment', String(issue), '--body-file', '-'], withSeatLine(body, env))),
@@ -517,11 +494,11 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
     resolveSpace: input.ports?.resolveSpace ?? (folder => resolveRepositorySpace(folder, { env })),
     placePane: input.ports?.placePane ?? (placement => executeHerdrSeatPlacement(placement, { env })),
     claudeRepositoryRefusal: input.ports?.claudeRepositoryRefusal ?? (() => claudeRepositoryRefusal(input.repo_root, env)),
-    launch: (seat, labels, cwd, route) => input.launch(seat, labels, cwd, {
+    launch: (seat, labels, cwd, routeClass) => input.launch(seat, labels, cwd, {
       probes,
       ...(configuration.agy_probe === undefined ? {} : { agyProbe: configuration.agy_probe }),
       quota,
-      route,
+      routeClass,
     }),
     piStartup: { env },
     recordDispatch: input.dry_run ? undefined : () => recordBoardDispatch({ repo_root: input.repo_root }),

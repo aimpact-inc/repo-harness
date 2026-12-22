@@ -37,10 +37,10 @@ test.each([
       status_kind: null, status_msg: null, status_ms: null, turn: 1,
       cwd: repo, foreground_cwd: repo, where: null, agent_pid: null, labels,
     });
-    const closedWorker = { ...terminal('t10', 'done', { seat: 'worker', pr: '21' }), cwd: worktree, foreground_cwd: worktree };
+    const closedWorker = { ...terminal('t10', 'done', { seat: 'worker-opus-high', pr: '21' }), cwd: worktree, foreground_cwd: worktree };
     const otherSeats = [
-      ...Array.from({ length: remaining }, (_, index) => terminal(`t2${index}`, 'working', { seat: 'worker' })),
-      terminal('t30', 'idle', { seat: 'worker' }),
+      ...Array.from({ length: remaining }, (_, index) => terminal(`t2${index}`, 'working', { seat: 'worker-opus-high' })),
+      terminal('t30', 'idle', { seat: 'worker-opus-high' }),
       terminal('t31', 'working', { seat: 'gatekeeper' }),
     ];
     let terminals = [closedWorker, ...otherSeats];
@@ -67,7 +67,7 @@ test.each([
     });
 
     expect(result.panes).toEqual([{
-      address: 't10', seat: 'worker', outcome: held === 't10' ? 'kept' : 'closed', reason: held === 't10' ? 'execution_slot_held' : null,
+      address: 't10', seat: 'worker-opus-high', outcome: held === 't10' ? 'kept' : 'closed', reason: held === 't10' ? 'execution_slot_held' : null,
     }]);
     expect(terminals.some(row => row.address === 't10')).toBe(held === 't10');
     expect(existsSync(worktree)).toBe(held === 't10');

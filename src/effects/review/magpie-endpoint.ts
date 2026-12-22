@@ -1,4 +1,4 @@
-import { PI_CODEX_MODEL_PREFIX } from '../../core/board/seats-settings';
+import { PI_CODEX_MODEL_PREFIX } from '../../core/board/seat-model-ids';
 
 export const MAGPIE_BASE_URL = 'http://127.0.0.1:3425/v1';
 export const MAGPIE_PORT = Number(new URL(MAGPIE_BASE_URL).port);

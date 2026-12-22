@@ -180,7 +180,7 @@ test('an incomplete closeout continues after a restart, and a sent relay is not 
   });
   const worker: BoardTerminalV1 = {
     address: 't5', name: null, agent: 'codex', state: 'live', status: 'idle', status_kind: null, status_msg: null, status_ms: null,
-    turn: 1, where: null, branch: 'feat/9', seat_status: 'observed', seat: 'worker', issue: null, pr: 9,
+    turn: 1, where: null, branch: 'feat/9', seat_status: 'observed', seat: 'worker-opus-high', issue: null, pr: 9,
   };
   await start(env, 1)(board(1, [pullRequest(7), red], [worker]), attention(), new Date(T0));
   const after = board(1, [pullRequest(7, { state: 'merged' }), red], [worker]);
