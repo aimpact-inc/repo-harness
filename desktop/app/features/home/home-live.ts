@@ -92,8 +92,10 @@ function activityOf(source: HomeSources): Activity | null {
   const complete = registry.every(repo => {
     const row = repositoryById(activity, repo.repository_id);
     if (row === null) return false;
-    return row.github === null || row.sources.some(health => health.kind === "github"
-      && (health.status === "ok" || truncatedCategories(health)?.every(category => category !== "merged") === true));
+    // A failed read has no repository name either, so only the source tells it from a repository without GitHub.
+    return row.sources.some(health => health.kind === "github"
+      && (health.status === "ok" || health.status === "not_configured"
+        || truncatedCategories(health)?.every(category => category !== "merged") === true));
   });
   return {
     merged,
