@@ -10,7 +10,6 @@ import {
 } from '../board/cards';
 import { isRecord } from '../evidence/is-record';
 
-export const PAGE_STORE_DIR = '.repo-harness/artifacts' as const;
 export const PAGE_PUBLISH_DIR = 'docs/artifacts' as const;
 export const PAGE_MAX_BYTES = 512 * 1024;
 export const PAGE_MAX_VERSIONS = 50;
@@ -30,7 +29,6 @@ export type PageErrorCode =
   | 'page_not_found'
   | 'page_store_invalid'
   | 'page_store_unsafe'
-  | 'page_store_not_primary'
   | 'page_store_write_denied'
   | 'page_publish_invalid'
   | 'page_publish_foreign'
@@ -73,8 +71,9 @@ export function pageMetaFileName(version: number): string {
   return `v${String(parsePageVersion(version)).padStart(4, '0')}.json`;
 }
 
+/** The path in the page store. The store's own location differs on each machine. */
 export function pageRelativePath(name: string, version: number): string {
-  return `${PAGE_STORE_DIR}/${parsePageName(name)}/${pageVersionFileName(version)}`;
+  return `${parsePageName(name)}/${pageVersionFileName(version)}`;
 }
 
 export function pagePublishedPath(name: string): string {

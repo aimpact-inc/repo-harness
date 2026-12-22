@@ -292,9 +292,9 @@ rh page show <name> [--version <number>] [--json]
 rh page publish <name> [--version <number>] [--branch <name>] [--base <ref>] [--owner <node-id>] [--json]
 ```
 
-`rh page save` stores each version in `.repo-harness/artifacts/` in the primary
-checkout. Removing a linked worktree keeps the page. Git ignores the store.
-If the store has a different `.gitignore`, save stops and keeps that file.
+`rh page save` stores each version in `~/.repo-harness/repos/<key>/artifacts/`
+and writes nothing in the repository. Every worktree of one clone shares the
+store, so a page stays after its worktree is removed.
 Each version is one HTML file in a CSP shell with `script-src 'none'`.
 The limits are 512 KiB per version and 50 versions per page. Save refuses
 another version at the limit. `rh page show` writes the exact HTML bytes.

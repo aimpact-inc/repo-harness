@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import {
   existsSync,
@@ -25,7 +25,6 @@ import {
   PAGE_MAX_BYTES,
   PAGE_MAX_VERSIONS,
   PageError,
-  PAGE_STORE_DIR,
   parseClaudeArtifactFrames,
 } from '../src/core/operator/pages';
 import { createAskQuestion, questionCard } from '../src/core/board/attention-inbox/ask-question';
@@ -41,10 +40,21 @@ import { buildProgram } from '../src/cli/index';
 import { decodeOperatorPageVersion, decodeOperatorPages } from '../src/core/operator/pages-read';
 import { startOperatorServer } from '../src/effects/operator/server';
 import { repoHarnessRepoIdFor } from '../src/effects/repo-registry';
-import { registeredReposFixture, writeRegistry } from './helpers/registered-repos';
+import { resolveGitCommonDirectory } from '../src/effects/git/common-directory';
+import { hostConfigRepositoryKey } from '../src/effects/git/repository-identity';
+import { registeredReposFixture, writeRegistry, type RegisteredReposFixture } from './helpers/registered-repos';
 import { commitAll, initGitRepo, run, sandboxEnv, tmpWorkspace, writeShellExecutableFixture } from './helpers/repo-fixture';
 
 const roots: string[] = [];
+let fixture: RegisteredReposFixture;
+let env: NodeJS.ProcessEnv;
+
+beforeEach(() => {
+  const home = tmpWorkspace('page-home');
+  roots.push(home);
+  fixture = registeredReposFixture(home);
+  env = fixture.env;
+});
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -55,6 +65,11 @@ function repo(prefix: string): string {
   roots.push(root);
   initGitRepo(root);
   return root;
+}
+
+/** The page store of the clone, below the harness home of the test. */
+function storeOf(root: string): string {
+  return join(env.REPO_HARNESS_HOME!, 'repos', hostConfigRepositoryKey(resolveGitCommonDirectory(root)), 'artifacts');
 }
 
 function git(cwd: string, args: readonly string[]): string {
@@ -94,7 +109,7 @@ function fileToolFrames(name: 'Write' | 'Edit', path: string) {
   ];
 }
 
-function artifactSave(root: string, env: NodeJS.ProcessEnv, input: string, ...args: string[]) {
+function artifactSave(root: string, input: string, ...args: string[]) {
   return spawnSync(process.execPath, [CLI, 'page', 'save', ...args, '--claude-artifact-result', '--json'], {
     cwd: root, env: sandboxEnv(env), input, encoding: 'utf8',
   });
@@ -137,18 +152,18 @@ case "$*" in
   *) echo ${PR_URL} ;;
 esac
 `);
-  const env = {
-    ...registeredReposFixture(dir).env,
+  const publishEnv = {
+    ...env,
     GIT_ALLOW_PROTOCOL: 'ssh', GIT_SSH_COMMAND: `"${ssh}"`, GIT_SSH_VARIANT: 'ssh', PAGE_REMOTE: bare,
     REPO_HARNESS_GH_BIN: gh, PAGE_LOG: log, GH_REPO: 'fixture/elsewhere',
   };
-  const cli = (...args: string[]) => run(process.execPath, [CLI, 'page', ...args], root, env);
+  const cli = (...args: string[]) => run(process.execPath, [CLI, 'page', ...args], root, publishEnv);
   const publish = (...args: string[]): PublishedPageV1 => {
     const result = cli('publish', ...args, '--json');
     expect(result.status, result.stderr).toBe(0);
     return JSON.parse(result.stdout);
   };
-  return { bare, log, cli, publish, env };
+  return { bare, log, cli, publish };
 }
 
 const MODEL_ID = 'capability.runtime-harness.operator';
@@ -224,7 +239,7 @@ function sampleCards(): readonly CardV1[] {
     media_type: 'text/html',
     size_bytes: 100,
     sha256: 'a'.repeat(64),
-    path: '.repo-harness/artifacts/demo/v0001.html',
+    path: 'demo/v0001.html',
   };
   return [questionCard(question), permission, plan, diff, artifact];
 }
@@ -261,44 +276,43 @@ describe('card data format', () => {
 });
 
 describe('page store', () => {
-  test('a Claude Artifacts page and a host page share .repo-harness/artifacts with a CSP shell', () => {
+  test('a Claude Artifacts page and a host page share the store in the harness home and leave the repository as it was', () => {
     const root = repo('page-store-shared');
     const file = join(root, 'page.html');
     writeFileSync(file, '<h1>From Claude Artifacts</h1>');
     const { assistant, user } = artifactFrames(file);
-    const saved = artifactSave(root, registeredReposFixture(root).env, streamJson(assistant, user),
+    const saved = artifactSave(root, streamJson(assistant, user),
       'native-artifact', '--file', 'page.html', '--title', 'Native Artifacts');
     expect(saved.status, saved.stderr).toBe(0);
     const native: SavedPageV1 = JSON.parse(saved.stdout);
     expect(native.page.claude_artifact).toEqual({ url: SOURCE_URL, title: 'Page' });
     expect(native.card.claude_artifact).toEqual(native.page.claude_artifact);
-    const host = savePage(root, {
+    const host = savePage(env, root, {
       name: 'host-page',
       html: '<p>From a host without Artifacts</p>',
       now: () => '2026-12-19T00:00:00.000Z',
     });
-    expect(native.page.path).toBe(`${PAGE_STORE_DIR}/native-artifact/v0001.html`);
-    expect(host.page.path).toBe(`${PAGE_STORE_DIR}/host-page/v0001.html`);
+    expect(native.page.path).toBe('native-artifact/v0001.html');
+    expect(host.page.path).toBe('host-page/v0001.html');
     expect(host.page).not.toHaveProperty('claude_artifact');
     expect(host.card).not.toHaveProperty('claude_artifact');
-    const nativeFile = join(root, native.page.path);
-    const hostFile = join(root, host.page.path);
+    const nativeFile = join(storeOf(root), native.page.path);
+    const hostFile = join(storeOf(root), host.page.path);
     expect(existsSync(nativeFile)).toBe(true);
     expect(existsSync(hostFile)).toBe(true);
     const html = readFileSync(nativeFile, 'utf8');
     expect(html).toContain(`http-equiv="Content-Security-Policy" content="${PAGE_CSP}"`);
     expect(html).toContain('From Claude Artifacts');
-    expect(readFileSync(join(root, PAGE_STORE_DIR, '.gitignore'), 'utf8')).toBe('*\n');
-    expect(run('git', ['check-ignore', '-q', native.page.path], root).status).toBe(0);
-    expect(listPages(root).map(page => page.name)).toEqual(['host-page', 'native-artifact']);
+    expect(git(root, ['status', '--porcelain', '--ignored', '--untracked-files=all'])).toBe('?? page.html');
+    expect(listPages(env, root).map(page => page.name)).toEqual(['host-page', 'native-artifact']);
     expect(renderCardText(native.card)).toContain('Native Artifacts');
-    const stored = readPageVersion(root, 'native-artifact');
+    const stored = readPageVersion(env, root, 'native-artifact');
     expect(stored.page).toEqual(native.page);
     expect(stored.page.sha256).toBe(native.page.sha256);
     expect(stored.html).toBe(html);
   });
 
-  test('a page saved from a linked worktree stays in the primary checkout after worktree removal', () => {
+  test('a page saved from a linked worktree stays in the store of the clone after worktree removal', () => {
     const root = repo('page-store-primary');
     writeFileSync(join(root, 'README.md'), 'base\n');
     commitAll(root, 'base');
@@ -306,99 +320,67 @@ describe('page store', () => {
     roots.push(worktreeParent);
     const linked = join(worktreeParent, 'wt');
     expect(run('git', ['worktree', 'add', '-b', 'feature', linked], root).status).toBe(0);
-    savePage(linked, { name: 'kept-page', html: '<p>kept in primary</p>' });
-    expect(existsSync(join(root, PAGE_STORE_DIR, 'kept-page', 'v0001.html'))).toBe(true);
-    expect(existsSync(join(linked, PAGE_STORE_DIR, 'kept-page', 'v0001.html'))).toBe(false);
-    expect(readPageVersion(linked, 'kept-page').html).toContain('kept in primary');
+    savePage(env, linked, { name: 'kept-page', html: '<p>kept for the clone</p>' });
+    expect(existsSync(join(storeOf(root), 'kept-page', 'v0001.html'))).toBe(true);
+    expect(readPageVersion(env, linked, 'kept-page').html).toContain('kept for the clone');
     const removed = run('git', ['worktree', 'remove', linked], root);
     expect(removed.status).toBe(0);
     expect(existsSync(linked)).toBe(false);
-    expect(readPageVersion(root, 'kept-page').html).toContain('kept in primary');
-  });
-
-  test('a bare or separate git common directory is refused', () => {
-    const bare = tmpWorkspace('page-store-bare');
-    roots.push(bare);
-    expect(run('git', ['init', '--bare'], bare).status).toBe(0);
-    let bareCode: string | null = null;
-    try { savePage(bare, { name: 'page', html: '<p>x</p>' }); } catch (error) { bareCode = error instanceof PageError ? error.code : null; }
-    expect(bareCode).toBe('page_store_not_primary');
-
-    const container = tmpWorkspace('page-store-separate');
-    roots.push(container);
-    const work = join(container, 'work');
-    const gitdir = join(container, 'gitdir');
-    mkdirSync(work);
-    expect(run('git', ['init', '-b', 'main', '--separate-git-dir', gitdir], work).status).toBe(0);
-    let separateCode: string | null = null;
-    try { savePage(work, { name: 'page', html: '<p>x</p>' }); } catch (error) { separateCode = error instanceof PageError ? error.code : null; }
-    expect(separateCode).toBe('page_store_not_primary');
+    expect(readPageVersion(env, root, 'kept-page').html).toContain('kept for the clone');
   });
 
   test('versions stop at 50 and refuse the next one', () => {
     const root = repo('page-store-versions');
     for (let index = 1; index <= PAGE_MAX_VERSIONS; index++) {
-      const saved = savePage(root, { name: 'capped', html: `<p>${index}</p>` });
+      const saved = savePage(env, root, { name: 'capped', html: `<p>${index}</p>` });
       expect(saved.page.version).toBe(index);
     }
     let code: string | null = null;
     try {
-      savePage(root, { name: 'capped', html: '<p>51</p>' });
+      savePage(env, root, { name: 'capped', html: '<p>51</p>' });
     } catch (error) {
       code = error instanceof PageError ? error.code : null;
     }
     expect(code).toBe('page_version_limit');
-    expect(existsSync(join(root, PAGE_STORE_DIR, 'capped', 'v0051.html'))).toBe(false);
+    expect(existsSync(join(storeOf(root), 'capped', 'v0051.html'))).toBe(false);
   });
 
   test('a page over 512 KiB is refused without writing a version', () => {
     const root = repo('page-store-size');
     let code: string | null = null;
     try {
-      savePage(root, { name: 'huge', html: `<p>${'a'.repeat(PAGE_MAX_BYTES)}</p>` });
+      savePage(env, root, { name: 'huge', html: `<p>${'a'.repeat(PAGE_MAX_BYTES)}</p>` });
     } catch (error) {
       code = error instanceof PageError ? error.code : null;
     }
     expect(code).toBe('page_content_too_large');
-    expect(existsSync(join(root, PAGE_STORE_DIR, 'huge'))).toBe(false);
+    expect(existsSync(join(storeOf(root), 'huge'))).toBe(false);
   });
 
   test('page names stay lower-case inside the folder and never overwrite a foreign file', () => {
     const root = repo('page-store-safety');
     for (const name of ['../escape', 'nested/name', '.hidden', 'a..b', 'Case']) {
       let code: string | null = null;
-      try { savePage(root, { name, html: '<p>x</p>' }); } catch (error) { code = error instanceof PageError ? error.code : null; }
+      try { savePage(env, root, { name, html: '<p>x</p>' }); } catch (error) { code = error instanceof PageError ? error.code : null; }
       expect(code).toBe('page_name_invalid');
     }
-    const foreign = join(root, PAGE_STORE_DIR, 'demo', 'v0001.html');
-    mkdirSync(join(root, PAGE_STORE_DIR, 'demo'), { recursive: true });
+    const foreign = join(storeOf(root), 'demo', 'v0001.html');
+    mkdirSync(join(storeOf(root), 'demo'), { recursive: true });
     writeFileSync(foreign, 'user content');
-    const saved = savePage(root, { name: 'demo', html: '<p>rh page</p>' });
+    const saved = savePage(env, root, { name: 'demo', html: '<p>rh page</p>' });
     expect(saved.page.version).toBe(2);
     expect(readFileSync(foreign, 'utf8')).toBe('user content');
-    const paths = [saved.page.path, `${PAGE_STORE_DIR}/demo/v0002.json`];
-    expect(git(root, ['check-ignore', ...paths]).split('\n')).toEqual(paths);
-  });
-
-  test('save refuses a user-owned ignore file in an existing artifact directory', () => {
-    const root = repo('page-store-ignore');
-    mkdirSync(join(root, PAGE_STORE_DIR), { recursive: true });
-    const guard = join(root, PAGE_STORE_DIR, '.gitignore');
-    writeFileSync(guard, 'user-rule\n');
-    expect(() => savePage(root, { name: 'demo', html: '<p>rh</p>' })).toThrow(PageError);
-    expect(readFileSync(guard, 'utf8')).toBe('user-rule\n');
-    expect(existsSync(join(root, PAGE_STORE_DIR, 'demo'))).toBe(false);
   });
 
   test('a symlinked page folder is refused', () => {
     const root = repo('page-store-symlink');
     const outside = tmpWorkspace('page-store-outside');
     roots.push(outside);
-    mkdirSync(join(root, PAGE_STORE_DIR), { recursive: true });
-    symlinkSync(outside, join(root, PAGE_STORE_DIR, 'linked'));
+    mkdirSync(storeOf(root), { recursive: true });
+    symlinkSync(outside, join(storeOf(root), 'linked'));
     let code: string | null = null;
     try {
-      savePage(root, { name: 'linked', html: '<p>x</p>' });
+      savePage(env, root, { name: 'linked', html: '<p>x</p>' });
     } catch (error) {
       code = error instanceof PageError ? error.code : null;
     }
@@ -455,7 +437,6 @@ describe('rh page command and publish', () => {
 
   test('an edit after publication requires a confirmed update before the CLI saves the first version', () => {
     const root = repo('page-artifact-edit');
-    const { env } = registeredReposFixture(root);
     const file = join(root, 'page.html');
     writeFileSync(file, '<p>edited draft</p>');
     const first = artifactFrames('page.html', { version: 1 });
@@ -463,17 +444,17 @@ describe('rh page command and publish', () => {
     const edited = [
       ...fileToolFrames('Write', file), first.assistant, first.user, ...fileToolFrames('Edit', './page.html'),
     ];
-    const save = (...frames: unknown[]) => artifactSave(root, env,
+    const save = (...frames: unknown[]) => artifactSave(root,
       streamJson(...edited, ...frames, { type: 'result', subtype: 'success', is_error: false }), 'demo', '--file', 'page.html');
     const stale = save();
     expect(stale.status).toBe(1);
     expect(stale.stderr).toContain('page_artifact_invalid');
     expect(stale.stderr).not.toContain('private');
-    expect(existsSync(join(root, PAGE_STORE_DIR))).toBe(false);
+    expect(existsSync(storeOf(root))).toBe(false);
 
     const saved = save(update.assistant, update.user);
     expect(saved.status, saved.stderr).toBe(0);
-    const { page, html } = readPageVersion(root, 'demo', 1);
+    const { page, html } = readPageVersion(env, root, 'demo', 1);
     expect(page.claude_artifact).toEqual({ url: SOURCE_URL, title: 'Page', version: 2 });
     expect(html).toContain('<p>edited draft</p>');
     expect(html).not.toContain('private');
@@ -481,7 +462,6 @@ describe('rh page command and publish', () => {
 
   test('the CLI rejects missing or non-HTML files and never echoes private input', () => {
     const root = repo('page-artifact-refusal');
-    const { env } = registeredReposFixture(root);
     const file = join(root, 'private-missing.html');
     const { assistant, user } = artifactFrames(file);
     const frames = streamJson(assistant, user);
@@ -490,12 +470,12 @@ describe('rh page command and publish', () => {
     const binary = artifactFrames('private.html');
     writeFileSync(join(root, 'private.html'), new Uint8Array([0xff, 0xfe]));
     for (const result of [
-      artifactSave(root, env, frames, 'demo'),
-      artifactSave(root, env, frames, 'demo', '--file', '-'),
-      artifactSave(root, env, streamJson(other.assistant, other.user), 'demo', '--file', 'private.txt'),
-      artifactSave(root, env, streamJson(binary.assistant, binary.user), 'demo', '--file', 'private.html'),
-      artifactSave(root, env, frames, 'demo', '--file', file),
-      artifactSave(root, env, '{private-invalid-json', 'demo', '--file', file),
+      artifactSave(root, frames, 'demo'),
+      artifactSave(root, frames, 'demo', '--file', '-'),
+      artifactSave(root, streamJson(other.assistant, other.user), 'demo', '--file', 'private.txt'),
+      artifactSave(root, streamJson(binary.assistant, binary.user), 'demo', '--file', 'private.html'),
+      artifactSave(root, frames, 'demo', '--file', file),
+      artifactSave(root, '{private-invalid-json', 'demo', '--file', file),
     ]) {
       expect(result.status).toBe(1);
       expect(result.stdout).toBe('');
@@ -503,7 +483,7 @@ describe('rh page command and publish', () => {
       expect(result.stderr).not.toContain(root);
       expect(result.stderr).not.toContain('private');
     }
-    expect(existsSync(join(root, PAGE_STORE_DIR))).toBe(false);
+    expect(existsSync(storeOf(root))).toBe(false);
   });
 
   test('a mismatched result stops the CLI before any HTML read', async () => {
@@ -512,7 +492,7 @@ describe('rh page command and publish', () => {
     const { assistant, user } = artifactFrames('./page.html', { path: 'other.html' });
     const reads: string[] = [];
     const command = buildPageCommand({
-      cwd: root, stderr: () => {},
+      cwd: root, env, stderr: () => {},
       readFile: path => { reads.push(path); return streamJson(assistant, user); },
     });
     const previous = process.exitCode;
@@ -520,7 +500,7 @@ describe('rh page command and publish', () => {
       await command.parseAsync(['save', 'demo', '--file', 'page.html', '--claude-artifact-result'], { from: 'user' });
       expect(process.exitCode).toBe(1);
       expect(reads).toEqual(['-']);
-      expect(listPages(root)).toEqual([]);
+      expect(listPages(env, root)).toEqual([]);
     } finally {
       process.exitCode = previous ?? 0;
     }
@@ -531,15 +511,15 @@ describe('rh page command and publish', () => {
     writeModelNode(root);
     commitAll(root, 'base');
     const base = git(root, ['rev-parse', 'HEAD']);
-    const { bare, cli, publish, log, env } = publicationFixture(root, base);
+    const { bare, cli, publish, log } = publicationFixture(root, base);
     writeFileSync(join(root, 'draft.html'), '<h1>Demo 頁面</h1>\r\n');
     git(root, ['add', 'draft.html']);
     const { assistant, user } = artifactFrames(join(root, 'draft.html'), {
       title: 'private-title', audience: 'private-audience', version: 'private-version', extra: 'private-extra',
     });
-    const saved = artifactSave(root, env, streamJson(assistant, user), 'demo', '--file', 'draft.html', '--title', 'Demo Page');
+    const saved = artifactSave(root, streamJson(assistant, user), 'demo', '--file', 'draft.html', '--title', 'Demo Page');
     expect(saved.status, saved.stderr).toBe(0);
-    const bytes = readFileSync(join(root, JSON.parse(saved.stdout).page.path));
+    const bytes = readFileSync(join(storeOf(root), JSON.parse(saved.stdout).page.path));
     expect(bytes.toString('utf8')).toContain('<h1>Demo 頁面</h1>\r\n');
     const shown = cli('show', 'demo');
     expect(shown.status, shown.stderr).toBe(0);
@@ -588,7 +568,7 @@ describe('rh page command and publish', () => {
     writeFileSync(join(root, 'feature.txt'), 'feature only\n');
     writeFileSync(join(root, MODEL_NODE), readFileSync(join(root, MODEL_NODE), 'utf8') + 'feature_only: true\n');
     commitAll(root, 'feature');
-    savePage(root, { name: 'demo', html: '<p>feature branch</p>' });
+    savePage(env, root, { name: 'demo', html: '<p>feature branch</p>' });
     const published = publish('demo');
     expect(published.base_commit).toBe(base);
     expect(git(root, ['rev-parse', `${published.branch}^`])).toBe(base);
@@ -598,7 +578,7 @@ describe('rh page command and publish', () => {
     expect(model).not.toContain('feature_only');
     expect(model).toContain('    - docs/artifacts/**\n');
     expect(git(root, ['diff', '--numstat', `${base}..${published.branch}`, '--', MODEL_NODE])).toBe(`1\t0\t${MODEL_NODE}`);
-    savePage(root, { name: 'explicit', html: '<p>explicit base</p>' });
+    savePage(env, root, { name: 'explicit', html: '<p>explicit base</p>' });
     const explicit = publish('explicit', '--base', 'main');
     expect(explicit.base_commit).toBe(base);
     expect(git(root, ['rev-list', '--count', `${base}..${explicit.branch}`])).toBe('1');
@@ -614,7 +594,7 @@ describe('rh page command and publish', () => {
     const noBase = repo('page-publish-nobase');
     writeFileSync(join(noBase, 'README.md'), 'base\n');
     commitAll(noBase, 'base');
-    savePage(noBase, { name: 'demo', html: '<p>rh</p>' });
+    savePage(env, noBase, { name: 'demo', html: '<p>rh</p>' });
     const withoutTracking = publicationFixture(noBase);
     expect(withoutTracking.cli('publish', 'demo').stderr).toContain('page_publish_base_missing');
     const noBaseHead = git(noBase, ['rev-parse', 'HEAD']);
@@ -638,9 +618,9 @@ describe('rh page command and publish', () => {
     commitAll(root, 'base');
     const base = git(root, ['rev-parse', 'HEAD']);
     const { cli, publish } = publicationFixture(root, base);
-    savePage(root, { name: 'foreign', html: '<p>rh</p>' });
+    savePage(env, root, { name: 'foreign', html: '<p>rh</p>' });
     expect(cli('publish', 'foreign').stderr).toContain('page_publish_foreign');
-    savePage(root, { name: 'demo', html: '<p>rh</p>' });
+    savePage(env, root, { name: 'demo', html: '<p>rh</p>' });
     const existingOwner = publish('demo');
     expect(existingOwner.ownership).toEqual({
       node_path: '.archcontext/model/nodes/capability.other.yaml',
@@ -656,7 +636,7 @@ describe('rh page command and publish', () => {
     commitAll(root, 'base');
     const base = git(root, ['rev-parse', 'HEAD']);
     const { bare, log, cli } = publicationFixture(root, base);
-    savePage(root, { name: 'demo', html: '<p>rh</p>' });
+    savePage(env, root, { name: 'demo', html: '<p>rh</p>' });
     git(bare, ['branch', 'trunk', base]);
     git(bare, ['symbolic-ref', 'HEAD', 'refs/heads/trunk']);
     git(bare, ['branch', 'existing', base]);
@@ -680,7 +660,7 @@ describe('rh page command and publish', () => {
     commitAll(root, 'base');
     const base = git(root, ['rev-parse', 'HEAD']);
     const { bare, log, cli } = publicationFixture(root, base);
-    savePage(root, { name: 'demo', html: '<p>rh</p>' });
+    savePage(env, root, { name: 'demo', html: '<p>rh</p>' });
     for (const branch of ['fail-pr', 'wrong-url', 'fail-push']) {
       const pushFailed = branch === 'fail-push';
       if (pushFailed) writeFileSync(join(bare, 'reject'), '');
@@ -704,7 +684,7 @@ describe('rh page command and publish', () => {
     commitAll(root, 'base');
     const base = git(root, ['rev-parse', 'HEAD']);
     const { bare, log, cli } = publicationFixture(root, base);
-    savePage(root, { name: 'demo', html: '<p>rh</p>' });
+    savePage(env, root, { name: 'demo', html: '<p>rh</p>' });
     // The fixture creates this ref when the push connects, after ls-remote has returned.
     writeFileSync(join(bare, 'race'), `refs/heads/raced ${base}\n`);
     const result = cli('publish', 'demo', '--branch', 'raced', '--json');
@@ -730,6 +710,7 @@ describe('rh page command and publish', () => {
     let err = '';
     const command = buildPageCommand({
       cwd: root,
+      env,
       stdout: line => { out += `${line}\n`; },
       stderr: line => { err += `${line}\n`; },
     });
@@ -742,10 +723,9 @@ describe('rh page command and publish', () => {
 });
 
 describe('operator page read projection', () => {
-  test('saves only the final Artifact per stream and serves both local versions from the registered primary checkout', async () => {
+  test('saves only the final Artifact per stream and serves both local versions for the registered repository', async () => {
     const root = tmpWorkspace('page-read-server');
     roots.push(root);
-    const fixture = registeredReposFixture(root);
     const repoPath = join(root, 'repo');
     mkdirSync(repoPath);
     expect(run('git', ['init', '-b', 'main'], repoPath).status).toBe(0);
@@ -765,17 +745,17 @@ describe('operator page read projection', () => {
         ...(index === 0 ? [] : [...fileToolFrames('Edit', file), last.assistant, last.user]),
         { type: 'result', subtype: 'success', is_error: false },
       );
-      const saved = artifactSave(repoPath, fixture.env, input, 'demo', '--file', './page.html');
+      const saved = artifactSave(repoPath, input, 'demo', '--file', './page.html');
       expect(saved.status, saved.stderr).toBe(0);
       const { page, card }: SavedPageV1 = JSON.parse(saved.stdout);
       expect(page.version).toBe(index + 1);
       expect(page.title).toBe('demo');
       expect(page.claude_artifact).toEqual(source);
       expect(card.claude_artifact).toEqual(source);
-      const raw = readFileSync(join(repoPath, page.path.replace(/\.html$/u, '.json')), 'utf8');
+      const raw = readFileSync(join(storeOf(repoPath), page.path.replace(/\.html$/u, '.json')), 'utf8');
       expect(JSON.parse(raw)).toEqual(page);
       for (const value of [repoPath, 'discard', 'private-tool-output']) expect(raw).not.toContain(value);
-      const html = readFileSync(join(repoPath, page.path), 'utf8');
+      const html = readFileSync(join(storeOf(repoPath), page.path), 'utf8');
       expect(html).toContain(body);
       expect(html).not.toContain(source.title);
       const shown = run(process.execPath, [CLI, 'page', 'show', 'demo', '--version', String(index + 1), '--json'], repoPath, fixture.env);
@@ -784,7 +764,7 @@ describe('operator page read projection', () => {
     }
     const listed = run(process.execPath, [CLI, 'page', 'list', '--json'], repoPath, fixture.env);
     expect(listed.status, listed.stderr).toBe(0);
-    expect(JSON.parse(listed.stdout)).toEqual({ pages: listPages(repoPath) });
+    expect(JSON.parse(listed.stdout)).toEqual({ pages: listPages(env, repoPath) });
     expect(JSON.parse(listed.stdout).pages[0].latest.claude_artifact).toEqual(sources[1]);
     const id = repoHarnessRepoIdFor(repoPath);
     writeRegistry(fixture, [repoPath]);
@@ -807,7 +787,7 @@ describe('operator page read projection', () => {
       expect(versionResponse.status).toBe(200);
       const version = decodeOperatorPageVersion(await versionResponse.json());
       expect(version.page.version).toBe(1);
-      expect(version.html).toBe(readPageVersion(repoPath, 'demo', 1).html);
+      expect(version.html).toBe(readPageVersion(env, repoPath, 'demo', 1).html);
       expect(version.html).toContain('<h1>one</h1>');
       expect(version.page.claude_artifact).toEqual(sources[0]);
       expect(version.card.claude_artifact).toEqual(sources[0]);

@@ -211,7 +211,7 @@ The Supervisor is a plain program with no model. It comes from the existing watc
 ## Pages and cards
 
 - **Cards.** The host renders nsh-dev-ui from rh data; the agent gives data only. `rh ask` uses `DecisionPrompt`, authorization uses `PermissionGate`, plans use `PlanReview`, changes use `InlineTextDiff`, pages use `ArtifactCard`. The card data format lives in `src/core`. The CLI renders it as text.
-- **Pages.** A Claude host with an Artifacts tool uses native Artifacts; other hosts use `rh page`. Every page is stored through `rh page` in `.repo-harness/artifacts/`, which git ignores. `rh page publish` commits a page to `docs/artifacts/` through a PR and registers path ownership. The shell uses CSP. Each version is at most 512 KiB; at most 50 versions.
+- **Pages.** A Claude host with an Artifacts tool uses native Artifacts; other hosts use `rh page`. Every page is stored through `rh page` in `~/.repo-harness/repos/<key>/artifacts/`, outside the repository. `rh page publish` commits a page to `docs/artifacts/` through a PR and registers path ownership. The shell uses CSP. Each version is at most 512 KiB; at most 50 versions.
 
 ## Shared modules
 

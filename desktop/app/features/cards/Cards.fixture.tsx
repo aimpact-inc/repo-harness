@@ -81,7 +81,7 @@ const artifact: ArtifactCardV1 = {
   media_type: "text/html",
   size_bytes: 120,
   sha256: "a".repeat(64),
-  path: ".repo-harness/artifacts/demo/v0001.html",
+  path: "demo/v0001.html",
 };
 
 const artifactIndex = signal(0);

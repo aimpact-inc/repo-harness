@@ -21,7 +21,7 @@ function version(name: string, title: string, number: number, html: string): Pag
     title,
     size_bytes: new TextEncoder().encode(html).length,
     sha256: "a".repeat(64),
-    path: `.repo-harness/artifacts/${name}/v${String(number).padStart(4, "0")}.html`,
+    path: `${name}/v${String(number).padStart(4, "0")}.html`,
     created_at: "2026-12-19T00:00:00.000Z",
   };
 }
