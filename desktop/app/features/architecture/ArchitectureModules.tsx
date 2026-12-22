@@ -206,7 +206,8 @@ function TodayCommits(props: { readonly map: ArchitectureMapV1; readonly ids: Re
   );
 }
 
-function PullRequestImpact(props: {
+/** A plain function, not a component: a component body runs one time, so it would keep the first pull request. */
+function pullRequestImpact(props: {
   readonly map: ArchitectureMapV1;
   readonly pullRequest: number | null;
   readonly ids: ReadonlySet<string>;
@@ -369,12 +370,12 @@ function ModuleDetails(props: {
             : t("architecture.modules.impact.title", { number: props.pullRequest })
         }
       />
-      <PullRequestImpact
-        map={props.map}
-        pullRequest={props.pullRequest}
-        ids={ids()}
-        capability={props.node.id}
-      />
+      {pullRequestImpact({
+        map: props.map,
+        pullRequest: props.pullRequest,
+        ids: ids(),
+        capability: props.node.id,
+      })}
 
       <InspectorSectionHeading title={t("architecture.layer.tests")} />
       <If

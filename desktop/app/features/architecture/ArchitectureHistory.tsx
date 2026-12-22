@@ -439,7 +439,7 @@ function historyInspector(props: {
                     {(row) => (
                       <View class="flex-row items-center gap-1.5">
                         <Badge variant={RELATION_BADGE[row().diff]}>{row().diff === "added" ? "+" : "−"}</Badge>
-                        <Text class="text-sm text-foreground">
+                        <Text class="min-w-0 flex-1 text-sm text-foreground">
                           {endpoint(row().edge.source)} → {endpoint(row().edge.target)}
                         </Text>
                       </View>
