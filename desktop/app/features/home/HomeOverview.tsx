@@ -130,7 +130,9 @@ function WaitRow(props: { readonly wait: HomeWait; readonly actions: HomeOvervie
                 {t(FRESHNESS_LABEL[props.wait.freshness === "stale" ? "stale" : "unobserved"])}
               </Badge>
             </If>
-            <Text class="shrink text-xs text-muted-foreground">{props.wait.context}</Text>
+            <Text class="shrink text-xs text-muted-foreground">
+              {[props.wait.context, props.wait.age].filter(Boolean).join(" · ")}
+            </Text>
           </View>
           <If when={props.wait.kind === "authorization" ? props.wait.words : null}>
             {words => <Text class="text-sm text-foreground">{words()}</Text>}

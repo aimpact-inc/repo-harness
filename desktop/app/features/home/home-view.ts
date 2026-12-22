@@ -26,8 +26,10 @@ interface WaitBase {
   /** The registry id of the repository, for the actions of the row. */
   readonly repository: string;
   readonly title: string;
-  /** Repository, issue or PR, and age, as one line. */
+  /** Repository and issue or PR, as one line. */
   readonly context: string;
+  /** How long the wait stands. Null when its observation is not fresh. */
+  readonly age: string | null;
   /** Freshness of the observation that reported this wait. */
   readonly freshness: HomeFreshness;
 }
@@ -139,6 +141,9 @@ export interface HomeViewFormat {
   /** The card of a question wait, or null when it is not read. */
   readonly question: (wait: BbsWaitV1) => QuestionCardV1 | null;
   readonly time: (iso: string | null) => string | null;
+  readonly age: (iso: string) => string;
+  /** The line under the number of waits. */
+  readonly oldest: (iso: string) => string;
   readonly past: (iso: string | null) => boolean;
   readonly waitTitle: (wait: BbsWaitV1) => string;
   readonly waitContext: (wait: BbsWaitV1, repository: string) => string;
@@ -149,9 +154,8 @@ const FRESHNESS: Readonly<Record<BbsFreshness, HomeFreshness>> = { fresh: "fresh
 
 /**
  * Maps the BBS home read into the Home model. It keeps only what the BBS says.
- * The BBS has no worker tiles, doing line, stuck count, running-worker count or wait ages, so those stay empty.
- * Merges stay empty too: Dev Activity owns them (`liveHomeView`). Waits keep the BBS order (repository, parent,
- * subject), not age.
+ * The BBS has no worker tiles, doing line, stuck count or running-worker count, so those stay empty.
+ * Merges stay empty too: Dev Activity owns them (`liveHomeView`). Waits keep the BBS order, the oldest first.
  * An empty field is not drawn; it is never filled with a guess.
  */
 export function homeViewFromBbs(
@@ -175,6 +179,7 @@ export function homeViewFromBbs(
       // Two parents of one repository can report the same item.
       id: `${wait.repository_id}-${wait.parent ?? 0}-${wait.id}`, repository: repo.id,
       title: card?.question ?? format.waitTitle(wait), context: format.waitContext(wait, repo.name), freshness: repo.freshness,
+      age: repo.freshness === "fresh" ? format.age(wait.created_at) : null,
     };
     if (wait.target_kind === "question" && wait.category === "ordinary" && (card?.answerable_by_card ?? true)) {
       const answer = card?.choices.find(choice => choice.id === card.selected_choice_id)?.label ?? null;
@@ -216,6 +221,8 @@ export function homeViewFromBbs(
     return sum;
   };
   const waiting = total(card => card.owner_waits);
+  // With an unknown total, a repository that did not report can hold an older wait.
+  const oldest = waiting === null ? undefined : home.owner_waits.find(wait => byRepo.has(wait.repository_id));
   const seats = total(card => card.active_assignments);
   // The aggregate schedule may belong to a repository that the registry filter removed.
   const scoped = cards.length === home.repositories.length;
@@ -227,7 +234,7 @@ export function homeViewFromBbs(
     waiting,
     running: null,
     stats: [
-      { id: "waits", value: waiting, detail: null },
+      { id: "waits", value: waiting, detail: oldest ? format.oldest(oldest.created_at) : null },
       { id: "seats", value: seats, detail: null },
     ],
     waits,

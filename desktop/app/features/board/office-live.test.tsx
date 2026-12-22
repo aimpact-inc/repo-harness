@@ -66,7 +66,7 @@ const attentionOf = (parent: number, ...ready: readonly number[]) => ({
 }) as unknown as BoardAttentionV1;
 
 const wait = (target_kind: BbsWaitV1["target_kind"], target_number: number | null, category: BbsWaitV1["category"], parent: number | null): BbsWaitV1 =>
-  ({ kind: "wait", repository_id: "1", parent, target_kind, target_number, category, id: `${category}-${target_number}` });
+  ({ kind: "wait", repository_id: "1", parent, target_kind, target_number, category, id: `${category}-${target_number}`, created_at: AT });
 const homeOf = (waits: readonly BbsWaitV1[], more: object = {}): BbsHomeV1 => ({
   status: "", recent_merges: [], next_check_at: null, owner_waits: waits,
   repositories: [{
