@@ -1,6 +1,6 @@
 # verification/acceptance-review 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-verification-acceptance-review" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:6cff7f5023452f2c754f89ab92c86d7cce6794121753e435f1eaad491ec7d822" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-verification-acceptance-review" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:b223daab5e36c7c4d4f2eb37490ef372b6e59cd0bf28b48c892d74f01bb97321" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.verification.acceptance-review`(kind `capability`)
 > **Matched Prefixes**:`src/core/review/**`、`src/effects/review/**`、`src/cli/commands/review.ts`、`scripts/acceptance-receipt.ts`、`scripts/change-assessment.ts`、`src/effects/admission/admission-store.ts`、`src/effects/admission/admission-source.ts`、`src/effects/admission/issue-goal.ts`、`src/effects/admission/control-admission.ts`、`src/effects/github/issues.ts`、`src/effects/github/policy.ts`
@@ -53,14 +53,14 @@ flowchart LR
 
 - `reads` → `external.github` — Read the GitHub repository identity and the admitted issue goal through gh under the manual external_sources policy
 - `calls` → `capability.runtime-harness.hook-adapters` — Declare the review command environment and its local or both-host execution scope
-- `depends-on` → `capability.organization.board` — Read seat settings and board review sources for review collection and publication.
+- `depends-on` → `capability.organization.board` — Read seat settings and Board review sources for collection and publication. Reuse the Board proposal resolver, launch format, seat session record and private worktree input checks for cosign. Ask the Supervisor through the mailbox client to verify scope growth for a seat.
 - `depends-on` → `capability.organization.publication` — Read merge policy and required check coverage for acceptance receipts.
 - `calls` → `component.acceptance-review.primary` — Publish, collect, admit and revoke acceptance review receipts
 
 入向關係:
 
 - `depends-on` ← `component.architecture.module-view` — Plugin → core: apply the shared review finding rules in module review prompts
-- `depends-on` ← `capability.organization.board` — Resolve review model families for board review selection.
+- `depends-on` ← `capability.organization.board` — Resolve model families for review selection. Use the cosign contract and replay verified decision evidence during review planning.
 - `calls` ← `component.contract-assets.contract-worktree-lifecycle` — Locate the acceptance receipt and the protected Git runtime
 - `calls` ← `component.contract-assets.planning-helpers` — Read the acceptance policy for planning helpers
 - `depends-on` ← `capability.verification.evals-checks` — Test Acceptance Review behavior through its source modules.
@@ -79,12 +79,12 @@ flowchart LR
 
 - `component.acceptance-review.primary`:
   - `calls` → `capability.runtime-harness.evidence-ledger` — Canonicalize review records and load verification execution results
-  - `calls` → `capability.workflow-engine.execution-primitives` — Read hc board ports for review collection and hold publication directory locks
+  - `calls` → `capability.workflow-engine.execution-primitives` — Read hc board ports and hold publication directory locks. Check private cosign files and lock each subject for exclusive creation.
   - `reads` → `capability.workflow-engine.workflow-state` — Resolve the workflow profile and policy for change assessment and review publication
 - `component.acceptance-review.primary-cli`:
   - `depends-on` → `capability.workflow-engine.execution-primitives` — Supply native Antigravity session access to the review collector at the CLI boundary.
 - `component.acceptance-review.primary-core`:
-  - 無。
+  - `depends-on` → `capability.workflow-engine.execution-primitives` — Refuse secrets and private text in a cosign document with the shared review input redaction and public text checks.
 - `component.acceptance-review.primary-scripts`:
   - 無。
 
@@ -92,7 +92,7 @@ flowchart LR
 
 | 組件 | 名稱 | 規模量級 | 宣告入口 |
 | --- | --- | --- | --- |
-| `component.acceptance-review.primary` | Acceptance Review | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
+| `component.acceptance-review.primary` | Acceptance Review | `20–50` 個文件 / `5000–10000` 行 | 未宣告 |
 | `component.acceptance-review.primary-cli` | Acceptance Review (cli) | `1–2` 個文件 / `50–100` 行 | 未宣告 |
 | `component.acceptance-review.primary-core` | Acceptance Review (core) | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.acceptance-review.primary-scripts` | Acceptance Review (scripts) | `2–5` 個文件 / `200–500` 行 | 未宣告 |

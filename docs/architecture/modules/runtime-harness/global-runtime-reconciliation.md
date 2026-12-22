@@ -1,6 +1,6 @@
 # runtime-harness/global-runtime-reconciliation 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-global-runtime-reconciliation" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:217cdd5b3aab25c433695c34980f65801176dc1f55165005be51a9662bf33878" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-global-runtime-reconciliation" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:ba5313becefc1a967e73344dbf01d3a998cbb19b2f5d8a8b18a417328bdd3454" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.global-runtime-reconciliation`(kind `capability`)
 > **Matched Prefixes**:`package.json`、`bun.lock`、`scripts/check-managed-runtime.ts`、`scripts/sync-codex-installed-copies.sh`、`assets/reference-configs/external-tooling.md`、`docs/reference-configs/external-tooling.md`、`docs/reference-configs/install-profiles.md`、`src/effects/upgrade/**`、`src/effects/runtime/node-candidates.ts`、`src/effects/runtime/protected-helper-platform.ts`、`src/effects/skill-tree-integrity.ts`、`src/effects/configuration/**`、`src/core/release/**`、`src/effects/release/**`、`scripts/check-npm-release.sh`、`scripts/check-release-published.sh`、`scripts/check-tarball-install-smoke.sh`、`scripts/check-release-upgrade-rehearsal.sh`、`scripts/check-pi-package-smoke.ts`、`scripts/runtime-evidence-receipt.ts`、`install.sh`、`install.ps1`、`tsconfig.json`、`src/effects/runtime/node-runtime.ts`
@@ -122,7 +122,7 @@ flowchart LR
   - `calls` → `capability.public-surface.adoption` — Register the adoption-plan command and run the adoption plan for the setup check
   - `calls` → `component.architecture.archctx-closure` — Register the rh arch projection command
   - `calls` → `component.contract-assets.architecture-contracts` — Register the architecture providers after the contract version check
-  - `calls` → `capability.organization.board` — Register the board, seats and quota commands, and read the declared output bounds of the BBS commands for the command manifest
+  - `calls` → `capability.organization.board` — Register the board, seats and quota commands. Check the declared output bounds of the BBS, judgment and cosign commands against their renderers.
   - `calls` → `component.execution-primitives.cli-layer` — Register the bots command
   - `calls` → `component.global-runtime-reconciliation.cli-diagnostics` — Register the doctor and setup check commands and validate the shared CLI options
   - `calls` → `capability.workflow-engine.contract-assets` — Register the init and capability commands
@@ -173,7 +173,7 @@ flowchart LR
 
 | 組件 | 名稱 | 規模量級 | 宣告入口 |
 | --- | --- | --- | --- |
-| `component.global-runtime-reconciliation.cli-diagnostics` | CLI Diagnostics and Shared Options | `2–5` 個文件 / `2000–5000` 行 | 未宣告 |
+| `component.global-runtime-reconciliation.cli-diagnostics` | CLI Diagnostics and Shared Options | `2–5` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.global-runtime-reconciliation.cli-layer` | Global Runtime Reconciliation (cli) | `2–5` 個文件 / `50–100` 行 | 未宣告 |
 | `component.global-runtime-reconciliation.cli-root` | CLI Composition Root | `10–20` 個文件 / `2000–5000` 行 | `entrypoint.global-runtime-reconciliation.cli-root`、`entrypoint.global-runtime-reconciliation.cli-root-program` |
 | `component.global-runtime-reconciliation.global-configuration` | Global Configuration Store | `1–2` 個文件 / `100–200` 行 | 未宣告 |

@@ -1,5 +1,5 @@
 # public-surface/adoption 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-public-surface-adoption" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:ef0463bca9830093857dd4e620d2c078644f8968fd4797e905c5fe24676897b7" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-public-surface-adoption" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:82a7e6cd7a288627c611f6f37ceaf8bf4a28b3d14ab04673c51d0b900b1c32cb" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.public-surface.adoption`(kind `capability`)
 > **Matched Prefixes**:`src/core/adoption/**`、`src/effects/adoption/**`、`src/effects/fs-transaction.ts`、`src/cli/commands/adoption-plan.ts`、`src/cli/repo-adoption/**`
@@ -89,7 +89,7 @@ flowchart LR
 | `component.adoption.cli-layer` | Adoption (cli) | `2–5` 個文件 / `200–500` 行 | 未宣告 |
 | `component.adoption.effects-layer` | Adoption (effects) | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.adoption.primary` | Adoption Transaction | `10–20` 個文件 / `500–1000` 行 | 未宣告 |
-| `component.adoption.tests-layer` | Adoption (tests) | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
+| `component.adoption.tests-layer` | Adoption (tests) | `2–5` 個文件 / `2000–5000` 行 | 未宣告 |
 
 ## 2. P2:端到端數據流
 

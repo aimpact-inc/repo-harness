@@ -1,5 +1,5 @@
 # runtime-harness/hook-adapters 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-hook-adapters" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:ed6b6835678984c1b3a350dcc5732172671a76af20a99f002303eec3ad461261" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-hook-adapters" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:61ff585bfa33011f856b1fb30258837704d975d80fb295f4ecdfbd91280897f3" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.hook-adapters`(kind `capability`)
 > **Matched Prefixes**:`src/cli/hook/**`、`src/cli/installer/**`、`src/pi/**`、`src/effects/managed-tree.ts`、`src/cli/hook-entry.ts`、`src/effects/loop/**`、`src/effects/segmented-log.ts`、`src/effects/run-summary-retention.ts`、`src/cli/commands/install.ts`、`src/cli/commands/status.ts`、`src/cli/commands/security.ts`
@@ -107,7 +107,7 @@ flowchart LR
 
 - `deployed-on` → `process.hook` — Hook adapters run in the per-event hook process.
 - `depends-on` → `capability.verification.acceptance-review` — Read the diff fingerprint for mutation guards.
-- `depends-on` → `capability.organization.board` — Read seat reset state in lifecycle hook handlers, and record the input sequence of each orchestrator prompt.
+- `depends-on` → `capability.organization.board` — Read seat reset state and record the orchestrator input sequence. Pass the bound Codex session and transcript path to the Board session store for cosign verification.
 - `calls` → `component.hook-adapters.primary` — Dispatch a host hook route to its typed handler
 
 入向關係:
