@@ -15,7 +15,10 @@ describe("Desktop Pages workspace", () => {
     expect(text).toContain("2 versions");
     expect(text).toContain("Version 2");
     expect(text).toContain("Page source two");
-    expect(text).toContain("HTML source; the CSP shell disables scripts.");
+    expect(text).toContain("This is the source of the page. Its scripts do not run here.");
+    // The list and the card name the page; no third heading repeats it.
+    expect(app.texts().filter((line) => line === "Demo page").length).toBe(2);
+    expect(app.texts().filter((line) => line.endsWith("/demo/v0002.html")).length).toBe(1);
     expect(app.shows("id:page-claude-source-2")).toBe(true);
     expect(text).toContain("Claude Artifact source");
     expect(text).toContain(SOURCE_URL);

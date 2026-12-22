@@ -192,7 +192,7 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'console.env.unreadable': '读不到',
   'console.env.listJoin': '、',
   'console.env.change': '修改',
-  'console.env.runtimesUnread': '登录、唤醒、收信和每个 runtime 挂的 MCP 现在还读不到。',
+  'console.env.runtimesUnread': '登录、唤醒、收信和每个运行时挂的 MCP 现在还读不到。',
   'console.env.enabled': '启用',
   'console.env.host.ok': '正常',
   'console.env.host.attention': '要修',

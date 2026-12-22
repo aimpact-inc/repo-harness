@@ -111,6 +111,8 @@ export interface HomeView {
   readonly updated: string | null;
   /** Null when the waits and the repository states are read. With a gap they are unknown, never zero. */
   readonly gap: HomeGap | null;
+  /** The text of the questions is still on its way, so a title can still change. */
+  readonly reading: boolean;
   /** Null while any repository's count is unknown: a partial sum is never shown as the total. */
   readonly waiting: number | null;
   readonly running: number | null;
@@ -121,6 +123,16 @@ export interface HomeView {
   readonly repositories: readonly HomeRepository[];
   /** Registered repositories without an observation. The screen says so one time, not on each row. */
   readonly unreported: readonly { readonly id: string; readonly name: string }[];
+}
+
+/**
+ * The number of waits, as the sidebar and the Dock show it: "" for a known zero, null when nothing is known to wait but
+ * a repository has not reported its count. While one has not, the known waits are "2+".
+ */
+export function waitingLabel({ waiting, waits, unreported }: Pick<HomeView, "waiting" | "waits" | "unreported">): string | null {
+  const count = waiting ?? waits.length;
+  if (waiting === null || unreported.length > 0) return count > 0 ? `${count}+` : null;
+  return count > 0 ? String(count) : "";
 }
 
 export interface HomeViewFormat {
@@ -211,6 +223,7 @@ export function homeViewFromBbs(
   return {
     updated: null,
     gap: null,
+    reading: false,
     waiting,
     running: null,
     stats: [

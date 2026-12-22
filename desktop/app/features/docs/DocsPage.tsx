@@ -2,6 +2,7 @@ import { computed, effect, Scroll, signal, Text, View } from "nsh";
 import type { WorkspaceLocation } from "../../api/location";
 import { ageWords } from "../../api/reads";
 import type { DocsFileV2, DocsTreeV1 } from "@rh/core/operator/docs";
+import { CodeText } from "../../components/CodeText";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { resolvedColorScheme } from "../../theme/theme";
 import { FONT_DISPLAY } from "../../theme/fonts";
@@ -58,8 +59,10 @@ function DocsRefusal(props: {
 
   return (
     <Alert testID="docs-refusal" variant={isWaiting() ? "warning" : "destructive"}>
-      <AlertTitle>{t(`docs.reason.${props.read.reason}` as OperatorMessageKey)}</AlertTitle>
       <AlertDescription>
+        <CodeText class="text-sm font-medium text-foreground">
+          {t(`docs.reason.${props.read.reason}` as OperatorMessageKey)}
+        </CodeText>
         <If when={props.read.reason === "github_remote_missing" && props.read.detail}>
           {() => {
             const detail = (
@@ -82,7 +85,6 @@ function DocsRefusal(props: {
             );
           }}
         </If>
-        <Text class="font-mono text-xs text-muted-foreground">{props.read.reason}</Text>
       </AlertDescription>
     </Alert>
   );
@@ -534,7 +536,13 @@ export function DocsPage(props: DocsPageProps) {
                       </If>
                     </Scroll>
 
-                    <Scroll class="flex-1" contentClass="w-full p-6 gap-4 max-w-4xl">
+                    {/* Prose keeps a readable line length in the middle of a wide window; source code uses the full width. */}
+                    <Scroll
+                      class="flex-1"
+                      contentClass={
+                        MARKDOWN.test(effectivePath() ?? "") ? "w-full max-w-4xl self-center p-6 gap-4" : "w-full p-6 gap-4"
+                      }
+                    >
                       <If
                         when={effectivePath()}
                         else={

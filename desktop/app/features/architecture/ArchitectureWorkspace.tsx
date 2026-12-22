@@ -176,15 +176,11 @@ function ReadStatusBanner(props: {
         </If>
       }
     >
-      {(error) => (
-        <Alert testID="arch-read-error" variant="destructive">
-          <AlertTitle>
-            {t(props.read.value === null ? "architecture.failed" : "architecture.refreshFailed", {
-              code: error(),
-            })}
-          </AlertTitle>
-        </Alert>
-      )}
+      <Alert testID="arch-read-error" variant="destructive">
+        <AlertTitle>
+          {t(props.read.value === null ? "architecture.failed" : "architecture.refreshFailed")}
+        </AlertTitle>
+      </Alert>
     </If>
   );
 }
@@ -504,20 +500,24 @@ function RefactorDecisionsView(props: {
 }) {
   const activeCount = () =>
     props.value.counts.accepted + props.value.counts.acknowledged + props.value.counts.deferred;
+  const usedStatuses = () =>
+    ARCHITECTURE_REFACTOR_STATUS_ORDER.filter((status) => props.value.counts[status] > 0);
   const showRecommendationsHint = () =>
     !props.value.adopted || props.value.decisions.length === 0 || activeCount() > 0;
 
   return (
     <View testID="arch-refactor-view" class="gap-3">
-      <View class="flex-row flex-wrap gap-2">
-        <Each of={ARCHITECTURE_REFACTOR_STATUS_ORDER} key={(s) => s}>
-          {(status) => (
-            <Badge variant={REFACTOR_STATUS_BADGE[status()]}>
-              {`${t(`architecture.refactor.status.${status()}` as OperatorMessageKey)}: ${props.value.counts[status()]}`}
-            </Badge>
-          )}
-        </Each>
-      </View>
+      <If when={usedStatuses().length > 0}>
+        <View class="flex-row flex-wrap gap-2">
+          <Each of={usedStatuses()} key={(s) => s}>
+            {(status) => (
+              <Badge variant={REFACTOR_STATUS_BADGE[status()]}>
+                {`${t(`architecture.refactor.status.${status()}` as OperatorMessageKey)}: ${props.value.counts[status()]}`}
+              </Badge>
+            )}
+          </Each>
+        </View>
+      </If>
 
       <If when={showRecommendationsHint()}>
         <CommandLine

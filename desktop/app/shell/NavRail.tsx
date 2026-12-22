@@ -14,7 +14,7 @@ import { FONT_DISPLAY_BOLD } from "../theme/fonts";
 import { LAYOUT } from "../theme/tokens";
 import { BrandMark } from "../components/BrandMark";
 import { StatusMark, type StatusTone } from "../components/StatusMark";
-import type { HomeView } from "../features/home/home-view";
+import { waitingLabel, type HomeView } from "../features/home/home-view";
 import {
   Button,
   Icon,
@@ -121,14 +121,6 @@ export interface NavRailProps {
 export function NavRail(props: NavRailProps) {
   const isCollapsed = computed(() => props.rail.collapsed(props.store.location().workspace));
 
-  // The total is unknown while one repository has not reported, but the owner must still see the known waits.
-  const waits = computed(() => {
-    const { waiting, waits: known, unreported } = props.home;
-    const count = waiting ?? known.length;
-    if (count === 0) return null;
-    return waiting === null || unreported.length > 0 ? `${count}+` : String(count);
-  });
-
   /** The first problem in words and the page that has the way out of it, or that all is well. */
   const status = computed((): { readonly tone: StatusTone; readonly text: string; readonly page: SidebarWorkspace } => {
     const { gap, repositories } = props.home;
@@ -159,7 +151,7 @@ export function NavRail(props: NavRailProps) {
   const renderItem = (entry: (typeof WORKSPACES)[number]) => {
     const label = () => t(WORKSPACE_LABEL_KEY[entry.id]);
     const isActive = () => sidebarWorkspace(props.store.location().workspace) === entry.id;
-    const badge = () => (entry.id === "chat" ? waits() : null);
+    const badge = () => (entry.id === "chat" ? waitingLabel(props.home) : null);
     const button = () => (
       <SidebarMenuButton
         testID={`nav-item-${entry.id}`}

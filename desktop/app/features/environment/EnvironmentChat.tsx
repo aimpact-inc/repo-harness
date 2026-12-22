@@ -6,6 +6,7 @@ import {
   type EnvironmentChatTurnV1,
 } from "@rh/core/operator/environment-chat";
 import type { OperatorApiErrorV1, OperatorWriteFailure } from "../../api/write-result";
+import { refusalText } from "../../api/refusal-text";
 import { t, type OperatorMessageKey } from "../../i18n";
 import {
   Alert,
@@ -56,19 +57,17 @@ const NOTICE_CODES: readonly string[] = [
   "invalid_body",
 ];
 
-/** The reason and the next step of a refusal: a known code in the page's words, else the server's own. */
-function refusalText(error: OperatorApiErrorV1): string {
-  if (NOTICE_CODES.includes(error.code)) {
-    return t(`environment.chat.notice.${error.code}` as OperatorMessageKey);
-  }
-  return `${error.message} ${error.next_action}`.trim();
+function chatRefusal(error: OperatorApiErrorV1): string {
+  return NOTICE_CODES.includes(error.code)
+    ? t(`environment.chat.notice.${error.code}` as OperatorMessageKey)
+    : refusalText(error.code);
 }
 
 function failureText(failure: Exclude<OperatorWriteFailure, { readonly state: "reload_required" }>): string {
   if (failure.state !== "refused") {
     return t(`environment.chat.notice.${failure.state}` as OperatorMessageKey);
   }
-  return refusalText(failure.error);
+  return chatRefusal(failure.error);
 }
 
 function ToolRow(props: { readonly tool: EnvironmentChatToolV1 }) {
@@ -251,7 +250,7 @@ export function EnvironmentChat(props: EnvironmentChatProps) {
                 else={
                   <Text class="text-sm text-muted-foreground">
                     {read().state === "refused"
-                      ? refusalText((read() as Extract<EnvironmentChatViewRead, { state: "refused" }>).error)
+                      ? chatRefusal((read() as Extract<EnvironmentChatViewRead, { state: "refused" }>).error)
                       : t(`environment.chat.read.${read().state}` as OperatorMessageKey)}
                   </Text>
                 }

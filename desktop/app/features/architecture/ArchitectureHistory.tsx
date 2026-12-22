@@ -342,7 +342,7 @@ function MilestoneChips(props: {
   readonly skipped: number | null;
 }) {
   if (props.milestone.error) {
-    return <Badge variant="destructive">{props.milestone.error.code}</Badge>;
+    return <Badge variant="destructive">{t("architecture.history.error")}</Badge>;
   }
   const { delta } = props.milestone;
   if (delta.baseRev === null) {
@@ -396,7 +396,7 @@ function HistoryInspector(props: {
     return (
       <Card size="xs" class="w-80 shrink-0">
         <Alert variant="destructive">
-          <AlertTitle>{`${t("architecture.history.error")} ${props.milestone.error.code}`}</AlertTitle>
+          <AlertTitle>{t("architecture.history.error")}</AlertTitle>
           <If when={props.milestone.error.path}>
             {(path) => (
               <AlertDescription>
@@ -705,13 +705,12 @@ export function ArchitectureHistory(props: {
                 }
               >
                 <Alert variant="destructive">
-                  <AlertTitle>{t("architecture.failed", { code: shown().error! })}</AlertTitle>
+                  <AlertTitle>{t("architecture.failed")}</AlertTitle>
                 </Alert>
               </If>
             }
           >
             <Card testID="arch-history-shallow" size="sm" class="gap-2">
-              <Text class="font-mono text-xs text-muted-foreground">history-shallow-repository</Text>
               <Text class="text-sm text-foreground">{t("architecture.history.shallow")}</Text>
               <CommandLine command="git fetch --unshallow" />
             </Card>
@@ -723,7 +722,7 @@ export function ArchitectureHistory(props: {
             <If when={shown().error !== null}>
               <Alert variant="destructive">
                 <View class="flex-row items-center justify-between gap-2">
-                  <AlertTitle>{t("architecture.refreshFailed", { code: shown().error! })}</AlertTitle>
+                  <AlertTitle>{t("architecture.refreshFailed")}</AlertTitle>
                   <Button size="sm" variant="outline" onPress={() => manualRetry.update((n) => n + 1)}>
                     {t("architecture.history.retry")}
                   </Button>
@@ -791,7 +790,7 @@ export function ArchitectureHistory(props: {
                       </If>
                       <If when={shown().more.error !== null}>
                         <Text class="text-xs text-danger-text">
-                          {t("architecture.history.moreFailed", { code: shown().more.error! })}
+                          {t("architecture.history.moreFailed")}
                         </Text>
                       </If>
                     </Scroll>

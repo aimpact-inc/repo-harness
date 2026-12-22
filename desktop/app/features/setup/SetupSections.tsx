@@ -31,6 +31,7 @@ import type { EnvironmentChatRecheckState } from "@rh/core/operator/environment-
 import { CommandLine } from "../../components/CommandLine";
 import { ToolGroup } from "../../components/ToolGroup";
 import { RECHECK_BADGE } from "../environment/environment-chat-api";
+import { settingRefusalText } from "../../api/refusal-text";
 import { isOperatorMessageKey, t, type OperatorMessageKey } from "../../i18n";
 import type { SemanticTone } from "../../theme/tokens";
 import {
@@ -396,7 +397,7 @@ export function ReportingLanguageCard(props: {
 }) {
   const hosts = signal<readonly ReportingHost[]>(props.initialHosts ?? []);
   const save = signal<{ readonly host: SetupHost; readonly state: "saving" | "saved" } | null>(null);
-  const errorText = signal<string | null>(null);
+  const failure = signal<{ readonly title: OperatorMessageKey; readonly text: string } | null>(null);
 
   effect(() => {
     const o = props.origin;
@@ -407,12 +408,12 @@ export function ReportingLanguageCard(props: {
       .then((list) => {
         if (!ctrl.signal.aborted) {
           hosts.set(list);
-          errorText.set(null);
+          failure.set(null);
         }
       })
       .catch((err) => {
         if (!ctrl.signal.aborted) {
-          errorText.set(err instanceof Error ? err.message : String(err));
+          failure.set({ title: "language.readFailed", text: settingRefusalText(err instanceof Error ? err.message : "") });
         }
       });
     return () => ctrl.abort();
@@ -422,11 +423,11 @@ export function ReportingLanguageCard(props: {
     const preset = REPORTING_PRESETS.find((id) => id === value);
     if (!props.origin || preset === undefined || save()?.state === "saving") return;
     save.set({ host, state: "saving" });
-    errorText.set(null);
+    failure.set(null);
     const res = await writeReportingLanguage(host, preset, OperatorHost.randomUuid());
     if (!res.ok) {
       save.set(null);
-      errorText.set(`${hostName(host)}: ${res.message}${res.nextAction ? ` ${res.nextAction}` : ""}`);
+      failure.set({ title: "settings.refused.title", text: `${hostName(host)}: ${settingRefusalText(res.code)}` });
       return;
     }
     save.set({ host, state: "saved" });
@@ -472,11 +473,11 @@ export function ReportingLanguageCard(props: {
           )}
         </Each>
       </ItemGroup>
-      <If when={errorText()}>
-        {(err) => (
+      <If when={failure()}>
+        {(shown) => (
           <Alert testID="reporting-language-error" variant="destructive" live>
-            <AlertTitle>{t("settings.refused.title")}</AlertTitle>
-            <AlertDescription>{err()}</AlertDescription>
+            <AlertTitle>{t(shown().title)}</AlertTitle>
+            <AlertDescription>{shown().text}</AlertDescription>
           </Alert>
         )}
       </If>
