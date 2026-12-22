@@ -20,17 +20,22 @@ Do these steps in this order on each host.
 
 ## Acceptance environment
 
-Run the upgrade rehearsal on a disposable GitHub-hosted runner. The rehearsal serves a locally packed candidate to the published parent through a loopback registry. It checks the CLI version and the managed archctx link.
+Run the upgrade rehearsal on a disposable GitHub-hosted runner. The rehearsal serves a locally packed candidate to the published parent through a loopback registry. It checks the CLI version and the managed archctx link. Lane `release-rehearsal` of `probe.yml` runs it on Ubuntu and macOS.
 
-@REHEARSAL@
+The release PR has the run links, the tested revision, the line `[rehearsal] OK: 0.43.0 -> 0.44.0` and the line `TARBALL SERVED repo-harness 0.44.0`.
 
 ## Verification
 
-@VERIFICATION@
+- A full daily run of `CI` on `main` runs all tests, the expensive release cases, the package install smoke and the architecture freshness check. Run it on the source commit before the merge, and on the release commit before the publish. The release PR has the links.
+- `bun scripts/check-released-managed-values.ts` matches 126 release entries, including the candidate.
+- `bun scripts/check-changelog-released-sections.ts --base origin/main` keeps the bytes of the 150 earlier sections.
+- The seat migration ran on a copy of a real 0.43.0 configuration. It moved 12 worker seats and the four lists, and it wrote no other file.
+- The consumer architecture smoke is the test "a registry consumer without code facts or a projection manifest gets one architecture line (#850)" in `tests/hook-runtime.test.ts`.
+- Five changelog entries were corrected in this preparation, because a later change of the same release replaced what they said: #4340, #4354, #4357, #4368 and #4388. The upgrade entries of #4482 and #4483 are now one entry.
 
 ## Not verified
 
-- No live model has completed a mailbox round trip on a Claude seat or an agy seat. The owner approved one run on each after this release is installed (#4459). Both hosts use the Herdr `[rh-wake]` fallback.
+- A complete live mailbox round trip is not proved on a Claude seat or an agy seat. The owner approved one run on each after this release is installed (#4459). Both hosts use the Herdr `[rh-wake]` fallback.
 - No product path delivers a waiting message to an agy seat that was started again. The message becomes `superseded` (#4459).
 
 ## Owner steps
