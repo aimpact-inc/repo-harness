@@ -394,7 +394,7 @@ function HistoryInspector(props: {
 }) {
   if (props.milestone.error) {
     return (
-      <Card size="xs" class="w-80 shrink-0">
+      <Card size="xs" class="w-60 shrink-0 xl:w-80">
         <Alert variant="destructive">
           <AlertTitle>{t("architecture.history.error")}</AlertTitle>
           <If when={props.milestone.error.path}>
@@ -416,7 +416,7 @@ function HistoryInspector(props: {
   const endpoint = (id: string) => props.shape!.capabilities.get(id)?.name ?? id;
 
   return (
-    <Card size="xs" class="w-80 shrink-0">
+    <Card size="xs" class="w-60 shrink-0 xl:w-80">
       <Scroll testID="arch-history-inspector" class="flex-1" contentClass="gap-2.5">
         <If when={node}>
           {(cap) => (
@@ -737,7 +737,7 @@ export function ArchitectureHistory(props: {
               {(milestone) => (
                 <View class="flex-1 flex-row gap-3 min-h-0">
                   {/* Left Timeline Rail */}
-                  <Card size="xs" class="w-72 shrink-0">
+                  <Card size="xs" class="w-56 shrink-0 xl:w-72">
                     <Scroll testID="arch-history-timeline" class="flex-1" contentClass="gap-1">
                       <If when={tl().total === 0}>
                         <Text class="text-xs text-muted-foreground">{t("architecture.history.empty")}</Text>
