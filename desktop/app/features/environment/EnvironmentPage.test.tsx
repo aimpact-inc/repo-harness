@@ -38,11 +38,45 @@ describe("Environment page", () => {
     expect(app.texts()).toContain("2 managed hooks differ");
   });
 
+  test("a row names its problem in the owner's words and keeps the service title for the details", async () => {
+    const title = "Host architecture projection configuration";
+    const unknown = "Runtime capability: from_a_newer_service";
+    const setup = decodeSetupSnapshot({
+      projection_version: "repo-harness.setup.v2", status: "ready", reason: null, collected_at: "2026-12-21T00:00:00.000Z",
+      setup_status: "attention", summary: { ok: 0, warn: 2, fail: 0, na: 0, needs_agent: 0 },
+      checks: [
+        { id: "doctor.architecture-projection", status: "warn", title, detail: "unreadable", command: null },
+        { id: "runtime.from_a_newer_service", status: "warn", title: unknown, detail: "missing", command: null },
+      ],
+      hosts: ["claude", "codex", "pi", "antigravity"].map((host) => ({
+        host, reported: false, adapter_check: null, detected: null, adapter: null, cli_version: null,
+        ...(host === "pi" ? { package_check: null } : {}),
+      })),
+      skills: [], skill_roots: [], install_selection: null, hooks: [], hook_usage: null, fleet: [],
+    });
+    const app = await open("../conversation/Conversation.fixture.tsx", {
+      platform: "macos", width: 1440, height: 900, clock: { time: Date.UTC(2026, 11, 21) },
+      network: { "*/api/v1/setup": { body: setup } },
+    });
+    await app.press("id:nav-item-environment");
+    await app.waitFor("id:check-details-doctor.architecture-projection");
+    expect(app.texts()).toContain(translate("en", "setup.checkTitle.doctor.architecture-projection"));
+    expect(app.texts()).toContain(translate("en", "setup.check.unnamed"));
+    expect(app.texts()).not.toContain(title);
+    expect(app.texts()).not.toContain(unknown);
+    await app.press("id:check-details-runtime.from_a_newer_service");
+    expect(app.texts()).toContain(unknown);
+    expect(app.texts()).not.toContain(title);
+  });
+
   test("another repair replaces the filled text but keeps text that the owner wrote", async () => {
     const app = await openPage();
     await app.press(`id:check-repair-${CLAUDE}`);
     expect(app.texts()).toContain(translate("en", "console.env.prefilled"));
     await app.press(`id:check-repair-${CODEX}`);
+    // The row and the badge of the chat name the check with the same words.
+    const named = translate("en", "setup.checkTitle.status.adapter.codex");
+    expect(app.texts().filter((line) => line === named).length).toBe(2);
     expect(draft(app)).toContain("Codex hooks drift");
     expect(draft(app)).not.toContain("Claude hooks drift");
 
@@ -63,6 +97,9 @@ describe("Environment page", () => {
     expect(texts).toContain(translate("en", "console.env.host.unused"));
     expect(texts).not.toContain(translate("en", "setup.host.notDetected"));
     expect(texts).toContain(translate("en", "console.env.runtimesUnread"));
+    await app.press("id:environment-open-hooks");
+    expect(app.texts()).toContain(translate("en", "console.env.hooks.none"));
+    expect(app.texts()).not.toContain(translate("en", "setup.host.notDetected"));
   });
 
   test("values that no read gave say so, and the page offers no delete command", async () => {

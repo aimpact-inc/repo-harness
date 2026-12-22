@@ -384,7 +384,8 @@ function MilestoneChips(props: {
   );
 }
 
-function HistoryInspector(props: {
+/** A plain function, not a component: a component body runs one time, so it would keep the first milestone and node. */
+function historyInspector(props: {
   readonly milestone: HistoryMilestone;
   readonly shape: HistoryShape | null;
   readonly marks: Marks | null;
@@ -394,7 +395,7 @@ function HistoryInspector(props: {
 }) {
   if (props.milestone.error) {
     return (
-      <Card size="xs" class="w-80 shrink-0">
+      <Card size="xs" class="w-60 shrink-0 xl:w-80">
         <Alert variant="destructive">
           <AlertTitle>{t("architecture.history.error")}</AlertTitle>
           <If when={props.milestone.error.path}>
@@ -416,7 +417,7 @@ function HistoryInspector(props: {
   const endpoint = (id: string) => props.shape!.capabilities.get(id)?.name ?? id;
 
   return (
-    <Card size="xs" class="w-80 shrink-0">
+    <Card size="xs" class="w-60 shrink-0 xl:w-80">
       <Scroll testID="arch-history-inspector" class="flex-1" contentClass="gap-2.5">
         <If when={node}>
           {(cap) => (
@@ -438,7 +439,7 @@ function HistoryInspector(props: {
                     {(row) => (
                       <View class="flex-row items-center gap-1.5">
                         <Badge variant={RELATION_BADGE[row().diff]}>{row().diff === "added" ? "+" : "−"}</Badge>
-                        <Text class="text-sm text-foreground">
+                        <Text class="min-w-0 flex-1 text-sm text-foreground">
                           {endpoint(row().edge.source)} → {endpoint(row().edge.target)}
                         </Text>
                       </View>
@@ -737,7 +738,7 @@ export function ArchitectureHistory(props: {
               {(milestone) => (
                 <View class="flex-1 flex-row gap-3 min-h-0">
                   {/* Left Timeline Rail */}
-                  <Card size="xs" class="w-72 shrink-0">
+                  <Card size="xs" class="w-56 shrink-0 xl:w-72">
                     <Scroll testID="arch-history-timeline" class="flex-1" contentClass="gap-1">
                       <If when={tl().total === 0}>
                         <Text class="text-xs text-muted-foreground">{t("architecture.history.empty")}</Text>
@@ -823,14 +824,14 @@ export function ArchitectureHistory(props: {
                   </If>
 
                   {/* Right Inspector */}
-                  <HistoryInspector
-                    milestone={milestone()}
-                    shape={shape()}
-                    marks={marks()}
-                    skipped={skipped()}
-                    selected={selectedCap()}
-                    github={props.github}
-                  />
+                  {historyInspector({
+                    milestone: milestone(),
+                    shape: shape(),
+                    marks: marks(),
+                    skipped: skipped(),
+                    selected: selectedCap(),
+                    github: props.github,
+                  })}
                 </View>
               )}
             </If>

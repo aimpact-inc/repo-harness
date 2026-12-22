@@ -79,6 +79,13 @@ export function addToDraft(repositoryId: string, text: string): boolean {
 
 export type ConversationProblem = Exclude<ConversationRead, { readonly state: "ok" }>;
 
+/**
+ * The service has no grant after this answer. A timed read can never get a new one, so it would only answer that the
+ * access ended and hide the real cause. Only the user can connect again.
+ */
+export const conversationStopped = (answer: ConversationRead): boolean =>
+  answer.state === "ended" || (answer.state === "refused" && answer.refusal.code === "conversation_unavailable");
+
 export interface ConversationController {
   readonly conversation: Accessor<OperatorConversationV1 | null>;
   readonly problem: Accessor<ConversationProblem | null>;
@@ -139,7 +146,7 @@ export function createConversation(selected: Accessor<string | null>): Conversat
       void readConversation(repository, mode).then((answer) => {
         if (!live) return;
         clearTimeout(lag);
-        if (answer.state === "ended") live = false;
+        if (conversationStopped(answer)) live = false;
         batch(() => settle(started.request, answer));
         if (live) next = setTimeout(() => read(repository, "refresh"), REFRESH_MS);
       });

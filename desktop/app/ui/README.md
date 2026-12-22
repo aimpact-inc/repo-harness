@@ -13,7 +13,7 @@ resolve the same NSH Design commit as Dev UI.
 | --- | --- | --- | --- |
 | Behavior | `nsh/base` (NSH) | — | Focus, keyboard, accessibility, overlays, anchoring. Unstyled. |
 | Kit | `app/ui/` | `nsh-design`, `nsh`, `nsh/base`, its own files | Every color, radius, size and motion class. No app import, no i18n, no store. |
-| App components | `app/components/` | the kit, `nsh`, the app | App-only pieces composed from the kit: `BrandMark`, `Mascot`. |
+| App components | `app/components/` | the kit, `nsh`, the app | App-only pieces composed from the kit, such as `BrandMark`. |
 | Screens | `app/shell/`, `app/features/`, `app/desktop/` | the kit, app components, `nsh` layout (`View`, `Text`, `Scroll`, `List`) | Layout classes only (`flex-*`, `gap-*`, `p-*`, `w-*`) and the semantic text colors. No `nsh/base` control (window chrome `TitleBar` excepted), no hex, no arbitrary `-[…]` class. |
 
 `bun run check:ui` (`scripts/check-ui.mjs`, the desktop CI's first step) holds the screen rules for every screen. It

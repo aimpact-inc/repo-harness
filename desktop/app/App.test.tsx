@@ -745,6 +745,8 @@ describe("Batch 3B workspaces headless UI", () => {
     await app.press("id:switch-board-office-room");
     expect(app.shows("id:board-office-room")).toBe(false);
     expect(app.texts().filter((text) => text === banner)).toHaveLength(1);
+    // A room that cannot be read still has the way back.
+    expect(app.shows("id:office-back")).toBe(true);
 
     await app.press("id:toggle-seats-unavailable");
     expect(app.shows("id:board-office-room")).toBe(true);
@@ -970,33 +972,42 @@ describe("Batch 3C pure helpers", () => {
     expect(officeCardRank(card)).toBe(2);
 
     // The building lights the parent's room and seats its busy worker; nothing is drawn without a read.
+    const wait = {
+      id: "w", repositoryId: REPO_ID, repository: "repo-harness", parent: 500, questionIssue: null, questionDigest: null, item: "#501", title: "#501 waits", words: null,
+    };
     const building = officeBuildingView({
       repositories: [
         { id: REPO_ID, name: "repo-harness", view },
         { id: "repo_fedcba9876543210", name: "byok-sdk", view: { kind: "loading" } },
       ],
-      waits: [{ id: "w", repositoryId: REPO_ID, parent: 500, kind: "question", target: "repo-harness #501", questionIssue: null }],
+      waits: [wait],
       waitsKnown: true,
+      nextCheck: null,
       age: () => "now",
     });
-    expect(building.rooms).toEqual([{
-      id: `${REPO_ID}:500`, floor: 0, room: 0, repository: "repo-harness", title: "#500 Test", waiting: true, workers: ["claude"],
-    }]);
-    expect(building.empty).toEqual([{ floor: 1, repository: "byok-sdk" }]);
+    expect(building.floors).toEqual([
+      {
+        id: `${REPO_ID}:repository`, repository: "repo-harness", state: "lit", waiting: false,
+        rooms: [{ id: `${REPO_ID}:500`, title: "#500 Test", waiting: true, workers: [{ family: "claude", state: "working" }] }],
+      },
+      { id: "repo_fedcba9876543210:repository", repository: "byok-sdk", state: "reading", waiting: false, rooms: [] },
+    ]);
     expect(building.busy).toBe(1);
+    expect(building.partial).toBe(true);
     expect(building.waiting).toBe(1);
-    expect(building.queue).toEqual([{ id: "w", kind: "question", target: "repo-harness #501" }]);
-    expect(officeRoomAddress(building.rooms[0]!.id)).toEqual({ repositoryId: REPO_ID, parent: 500 });
+    expect(building.queue).toEqual([{ id: "w", title: "#501 waits", repository: "repo-harness" }]);
+    expect(officeRoomAddress(building.floors[0]!.rooms[0]!.id)).toEqual({ repositoryId: REPO_ID, room: 500 });
 
     // The BBS names no parent for a question card: it belongs to the room whose board holds its issue.
-    const question = { id: "q", repositoryId: REPO_ID, parent: null, kind: "question" as const, target: "repo-harness #501", questionIssue: 501 };
-    expect(officeWaitInRoom(question, REPO_ID, 500, new Set([501]))).toBe(true);
-    expect(officeWaitInRoom(question, REPO_ID, 500, new Set([502]))).toBe(false);
-    expect(officeWaitInRoom(question, "repo_fedcba9876543210", 500, new Set([501]))).toBe(false);
-    expect(officeWaitInRoom({ ...question, questionIssue: null }, REPO_ID, null, new Set())).toBe(true);
+    const question = { ...wait, id: "q", parent: null, questionIssue: 501 };
+    const holding = (issue: number) => ({ seats: null, boards: [{ ...board, items: [{ number: issue }] } as unknown as BoardV1] });
+    expect(officeWaitInRoom(question, REPO_ID, 500, holding(501))).toBe(true);
+    expect(officeWaitInRoom(question, REPO_ID, 500, holding(502))).toBe(false);
+    expect(officeWaitInRoom(question, "repo_fedcba9876543210", 500, holding(501))).toBe(false);
+    expect(officeWaitInRoom({ ...question, questionIssue: null }, REPO_ID, null, holding(501))).toBe(true);
     // With no parent at work the repository has one room, and it keeps the question even with no board to place it.
-    expect(officeWaitInRoom(question, REPO_ID, null, new Set())).toBe(true);
-    expect(officeWaitInRoom({ ...question, questionIssue: null }, REPO_ID, 500, new Set())).toBe(false);
+    expect(officeWaitInRoom(question, REPO_ID, null, { seats: null, boards: [] })).toBe(true);
+    expect(officeWaitInRoom({ ...question, questionIssue: null }, REPO_ID, 500, { seats: null, boards: [] })).toBe(false);
 
     // Two busy parents of one repository share the top floor; a parent-less question lights the room whose board holds its issue.
     const second = { number: 600, title: "Second", url: "https://github.com/aimpact-inc/repo-harness/issues/600", updated_at: "2026-12-04T09:00:00.000Z", sub_issues: { total: 1, completed: 0 } };
@@ -1005,18 +1016,19 @@ describe("Batch 3C pure helpers", () => {
     const boardOf600 = { ...board, parent: { ...board.parent, number: 600, title: "Second" }, items: [{ number: 601 }] } as unknown as BoardV1;
     const twoRooms = (boards: ReadonlyMap<number, { state: "ok"; board: BoardV1 }>) => officeBuildingView({
       repositories: [{ id: REPO_ID, name: "repo-harness", view: { kind: "ready", parents: { kind: "ready", list: twoParents! }, seats: twoSeats, boards } }],
-      waits: [{ ...question, target: "repo-harness #601", questionIssue: 601 }],
+      waits: [{ ...question, questionIssue: 601 }],
       waitsKnown: true,
+      nextCheck: null,
       age: () => "now",
-    }).rooms.map(entry => [entry.id, entry.waiting]);
+    }).floors[0]!.rooms.map(entry => [entry.id, entry.waiting]);
     expect(twoRooms(new Map([[500, { state: "ok", board }], [600, { state: "ok", board: boardOf600 }]]))).toEqual([
-      [`${REPO_ID}:500`, false],
       [`${REPO_ID}:600`, true],
+      [`${REPO_ID}:500`, false],
     ]);
     // While the second board is not read, its room may hold the question: it shows the wait, not "nothing waits".
     expect(twoRooms(new Map([[500, { state: "ok", board }]]))).toEqual([
-      [`${REPO_ID}:500`, false],
       [`${REPO_ID}:600`, true],
+      [`${REPO_ID}:500`, false],
     ]);
     expect(officeParents(twoParents!, twoSeats)).toEqual([500, 600]);
 
@@ -1033,21 +1045,22 @@ describe("Batch 3C pure helpers", () => {
     expect(officeWaitsKnown(home("fresh", null), [REPO_ID])).toBe(false);
     expect(officeWaitsKnown(home("fresh", 0), [REPO_ID, "repo_fedcba9876543210"])).toBe(false);
     expect(officeWaitsKnown(home("fresh", 0), [REPO_ID])).toBe(true);
-    const unread = officeBuildingView({ repositories: [{ id: REPO_ID, name: "repo-harness", view }], waits: [], waitsKnown: false, age: () => "now" });
+    const unread = officeBuildingView({ repositories: [{ id: REPO_ID, name: "repo-harness", view }], waits: [], waitsKnown: false, nextCheck: null, age: () => "now" });
     expect(unread.waiting).toBeNull();
-    const none = officeBuildingView({ repositories: [{ id: REPO_ID, name: "repo-harness", view }], waits: [], waitsKnown: true, age: () => "now" });
+    const none = officeBuildingView({ repositories: [{ id: REPO_ID, name: "repo-harness", view }], waits: [], waitsKnown: true, nextCheck: null, age: () => "now" });
     expect(none.waiting).toBe(0);
 
     // The room keeps only what the reads say: no orchestrator seat, so no orchestrator; no plan steps.
     const room2 = officeRoomView({
-      repository: "repo-harness", parent: 500, parentTitle: "Test", seats: seatsDoc, active: { board, attention },
-      questions: [], waits: [], waitsKnown: false, nextCheck: null, age: () => "now", clock: (iso) => iso,
+      repository: "repo-harness", parent: 500, parents: view.parents.kind === "ready" ? view.parents.list : null, seats: seatsDoc,
+      active: { board, attention }, questions: [], waits: [], waitsKnown: false, unread: null, plans: new Map(), nextCheck: null,
+      age: () => "now",
     });
     expect(room2.waiting).toBeNull();
     expect(room2.title).toBe("#500 Test");
     expect(room2.desks.map((desk) => [desk.family, desk.tag, desk.state, desk.plan.length])).toEqual([["claude", "Claude", "working", 0]]);
     expect(room2.things).toEqual([]);
-    expect(room2.gatekeeperPresent).toBe(false);
+    expect([room2.orchestrator, room2.gatekeeper]).toEqual([null, null]);
   });
 
   test("architecture layout, sceneSvg and historyShape work end-to-end", () => {
@@ -1166,7 +1179,32 @@ describe("Batch 3C headless native views", () => {
   });
 
   test("the live office draws the building and a room from the reads, and drafts a boss command", async () => {
-    const app = await open("./test-entries/Batch3CEntry.tsx", { width: 1440, height: 900 });
+    const routes: string[] = [];
+    const thread = (issue: number | null, digit: string, plan: object | null) => ({
+      thread_id: `thread_${digit.repeat(32)}`, binding: `binding_${digit.repeat(64)}`, issue, host: "codex",
+      availability: { state: "available", source: "log" }, messages: [], source_truncated: false, omitted_messages: 0, activity: [], plan,
+    });
+    const app = await open("./test-entries/Batch3CEntry.tsx", {
+      width: 1440,
+      height: 900,
+      modules: {
+        "repo-harness-native": {
+          "OperatorHost.randomUuid": "request",
+          "OperatorHost.postWrite": (path: string) => {
+            const route = path.split("/").at(-1)!;
+            routes.push(route);
+            const body = route === "close" ? { status: "closed" } : {
+              protocol: 1, kind: "operator_conversation", repository_id: REPO_ID, orchestrator: thread(null, "a", null),
+              workers: [thread(501, "b", {
+                message_id: "m1", omitted_steps: 0,
+                steps: [{ text: "Port the room", status: "completed" }, { text: "Port the building", status: "in_progress" }],
+              })],
+            };
+            return { status: 200, body: JSON.stringify(body) };
+          },
+        },
+      },
+    });
     await app.press("id:switch-office-overview");
     expect(app.shows("id:board-office-overview")).toBe(true);
     expect(app.shows("id:office-building-art")).toBe(true);
@@ -1177,12 +1215,19 @@ describe("Batch 3C headless native views", () => {
     expect(app.shows("id:board-office-room")).toBe(true);
     expect(app.shows("id:office-room-art")).toBe(true);
     expect(app.shows("id:office-desk-t-w1")).toBe(true);
+    expect(app.texts()).toContain(`Claude · ${translate("en", "console.office.orchestrator")}`);
     // The orchestrator seat of parent #500 is live, so the room draws it and its inspector opens the conversation.
     await app.press("id:office-thing-orchestrator");
     expect(app.accessibility("id:office-thing-orchestrator")?.selected).toBe(true);
     expect(app.shows("id:office-open-conversation")).toBe(true);
+    // Nothing opened the conversation yet: only the press on a desk may read the worker's plan.
+    expect(routes).toEqual([]);
     await app.press("id:office-desk-t-w1");
     expect(app.texts().join("\n")).toContain("Porting native UI");
+    await app.waitFor("id:office-plan");
+    expect(app.texts().join("\n")).toContain("Port the building");
+    expect(app.texts().join("\n")).toMatch(/Updated \d+s ago/u);
+    expect(routes).toEqual(["read", "close"]);
 
     // A boss command goes into the conversation draft; the owner sends it there.
     expect(app.shows("id:office-conversation-opened")).toBe(false);
