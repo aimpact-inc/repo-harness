@@ -2,7 +2,7 @@
 
 ## Release scope
 
-- Prepare the npm package `repo-harness@0.44.0`. The previous release is `v0.43.0` at `@PARENT_SHA@`. The source before this preparation is `@SOURCE_SHA@`.
+- Prepare the npm package `repo-harness@0.44.0`. The previous release is `v0.43.0` at `9c69ae4584758cca0b328d036640722746a7b83f`. The source before this preparation is `c0fb6b7bcfdcf3ac9e18fa832f77802d04144ff2`.
 - The minor release adds the seat mailbox and its Supervisor, worker seats named by model with four priority lists, and the Desktop console with Home, Office, Conversation, Pages and Environment on live reads. It removes the advisor seat, `rh review round` and the OAR package. See [the changelog](../../docs/CHANGELOG.md) for the full list.
 - The archctx and archctx-contracts pins stay at 0.21.3. The type packages and the bootstrap use Bun 1.5.0.
 - This change prepares the release. Publication and the Git tag remain owner actions.
