@@ -10,7 +10,7 @@ import {
   primaryPullRequest,
 } from "@rh/core/board/pull-requests";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { CommandLine, CopyButton } from "../../components/CommandLine";
+import { CopyButton } from "../../components/CommandLine";
 import { ExternalLink } from "../../components/ExternalLink";
 import {
   Badge,
@@ -314,11 +314,6 @@ export function TaskDrawer(props: TaskDrawerProps) {
 
               <View class="gap-2">
                 <ExternalLink href={pr()?.url ?? item().url} label={t("board.drawer.openGitHub")} />
-                <If when={pr()?.state === "open" && pr()?.merge_readiness?.ready === true}>
-                  <CommandLine
-                    command={`gh pr merge ${pr()!.url} --squash --match-head-commit ${pr()!.head_sha}`}
-                  />
-                </If>
               </View>
 
               <Separator />
@@ -399,7 +394,7 @@ export function TaskDrawer(props: TaskDrawerProps) {
             disabled={props.order.length < 2}
             onPress={() => stepItem(-1)}
           >
-            Prev
+            {t("drawer.previous")}
           </Button>
           <Button
             size="sm"
@@ -407,7 +402,7 @@ export function TaskDrawer(props: TaskDrawerProps) {
             disabled={props.order.length < 2}
             onPress={() => stepItem(1)}
           >
-            Next
+            {t("drawer.next")}
           </Button>
           <Button size="sm" variant="secondary" onPress={close}>
             {t("drawer.close")}
