@@ -384,7 +384,8 @@ function MilestoneChips(props: {
   );
 }
 
-function HistoryInspector(props: {
+/** A plain function, not a component: a component body runs one time, so it would keep the first milestone and node. */
+function historyInspector(props: {
   readonly milestone: HistoryMilestone;
   readonly shape: HistoryShape | null;
   readonly marks: Marks | null;
@@ -823,14 +824,14 @@ export function ArchitectureHistory(props: {
                   </If>
 
                   {/* Right Inspector */}
-                  <HistoryInspector
-                    milestone={milestone()}
-                    shape={shape()}
-                    marks={marks()}
-                    skipped={skipped()}
-                    selected={selectedCap()}
-                    github={props.github}
-                  />
+                  {historyInspector({
+                    milestone: milestone(),
+                    shape: shape(),
+                    marks: marks(),
+                    skipped: skipped(),
+                    selected: selectedCap(),
+                    github: props.github,
+                  })}
                 </View>
               )}
             </If>

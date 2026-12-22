@@ -362,7 +362,8 @@ function pullRequestImpactGapText(
     : t(`architecture.layer.pull_requests.pr.${impact.reason}` as OperatorMessageKey);
 }
 
-function LayerSummary(props: {
+/** A plain function, not a component: a component body runs one time, so its choice would keep the first layer. */
+function layerSummary(props: {
   readonly map: ArchitectureMapV1;
   readonly view: ArchitectureBaseMap;
   readonly layer: MapLayerId;
@@ -709,13 +710,13 @@ export function ArchitectureMap(props: {
           const side = (
             <View class="gap-2">
               <MapGaps map={m()} />
-              <LayerSummary
-                map={m()}
-                view={activeView()}
-                layer={layer()}
-                pullRequest={pullRequest()}
-                onPullRequest={(num) => picked.set(num)}
-              />
+              {layerSummary({
+                map: m(),
+                view: activeView(),
+                layer: layer(),
+                pullRequest: pullRequest(),
+                onPullRequest: (num) => picked.set(num),
+              })}
               <If when={layer() === "decisions" ? props.decisions : undefined}>
                 {(decisions) => decisions()()}
               </If>
