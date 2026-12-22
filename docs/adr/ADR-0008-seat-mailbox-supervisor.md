@@ -337,6 +337,18 @@ recognizes, and host or session ids do not reach the renderer. The filter uses
 patterns and known values. It cannot prove that free prose holds no secret, so
 the read stays local, has a size limit and is not cached.
 
+A worker report is mail. It is never a message of a host log: the wake and the
+inbox lines are host-written input, and the body is only the result of a mailbox
+read by the orchestrator. The conversation therefore shows each report as an
+entry of its own, with one rule for all hosts. The conversation grant can list
+the worker reports of the exact current orchestrator session: the message id,
+the thread of the sender and the time of storage. The service returns no body.
+Supervisor notices, gatekeeper results, feedback and withdrawn reports are not
+in the list. The Operator turns the ids into opaque ids, and it uses the time
+only to put the entry between the timed rows of the log. The Desktop gets the
+public thread id and the issue number. No thread comes from message text. A pane
+and a log with an untimed row show no report.
+
 Feedback names the assignment and session that the user saw. The service
 refuses it when either is no longer current. A `busy` or `audit_unavailable`
 refusal happens before execution, and a restart refusal stores no message.
