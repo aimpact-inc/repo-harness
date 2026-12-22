@@ -51,6 +51,8 @@ export interface OfficeDesk {
   readonly agent: string | null;
   readonly status: string | null;
   readonly status_msg: string | null;
+  /** The mailbox runs a turn in this seat, whatever word its terminal reports. */
+  readonly held: boolean;
   readonly state: DeskState;
   readonly issue: number | null;
   readonly pr: number | null;
@@ -139,6 +141,7 @@ function desk(board: BoardV1 | null, terminal: BoardSeatTerminal): OfficeDesk {
     agent: terminal.agent,
     status: terminal.status,
     status_msg: terminal.status_msg,
+    held: terminal.execution_slot === "held",
     state,
     issue: terminal.issue,
     pr: pr?.number ?? terminal.pr,
@@ -389,15 +392,13 @@ export function createOfficeOverviewLoader(
     if (initialViews) return;
     if (!o || ids.length === 0) return;
 
-    let live = true;
-    let ctrl: AbortController | null = null;
-    const poll = async () => {
-      ctrl?.abort();
-      ctrl = new AbortController();
-      const sig = ctrl.signal;
+    const ctrl = new AbortController();
+    const sig = ctrl.signal;
+    let next: ReturnType<typeof setTimeout> | undefined;
+    const read = async () => {
       for (const id of ids) {
         const res: BoardParentsRead = await fetchBoardParents(o, id, sig);
-        if (!live || sig.aborted) return;
+        if (sig.aborted) return;
         const next = new Map(parents());
         next.set(
           id,
@@ -409,7 +410,7 @@ export function createOfficeOverviewLoader(
       }
       for (const id of ids) {
         const res: BoardSeatsRead = await fetchBoardSeats(o, id, sig);
-        if (!live || sig.aborted) return;
+        if (sig.aborted) return;
         const next = new Map(seats());
         next.set(
           id,
@@ -430,19 +431,22 @@ export function createOfficeOverviewLoader(
         const ap = activeParent(pv.list, sv.seats);
         if (ap === null) continue;
         const read = await fetchBoard(o, { repository_id: id, parent: ap }, sig);
-        if (!live || sig.aborted) return;
+        if (sig.aborted) return;
         const next = new Map(boards());
         next.set(id, { parent: ap, read });
         boards.set(next);
       }
     };
 
+    // The next round starts after this one ends. A fixed clock would cut a slow round and never reach the last repository.
+    const poll = async () => {
+      await read();
+      if (!sig.aborted) next = setTimeout(() => void poll(), BOARD_CACHE_POLL_MS);
+    };
     void poll();
-    const timer = setInterval(() => void poll(), BOARD_CACHE_POLL_MS);
     return () => {
-      live = false;
-      ctrl?.abort();
-      clearInterval(timer);
+      ctrl.abort();
+      clearTimeout(next);
     };
   });
 

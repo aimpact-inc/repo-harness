@@ -13,12 +13,17 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "assets" / "office"
 TARGET = ROOT / "app" / "theme" / "office-art.ts"
-NAMES = ["room", "building", "claude", "claude-headset", "codex", "pi", "cat", "cat-standing"]
+NAMES = ["room", "building", "claude", "claude-headset", "codex", "pi", "cat", "cat-standing",
+         "boss", "bug", "sign", "ring", "lamp-on", "alert-dot", "door-lamp", "room-lamp"]
 # Pictures cut from building.png, so the app can light floors and seat workers from live data.
-DERIVED = ["floor-lit", "floor-dark", "desk-claude", "desk-codex", "desk-pi", "desk-cat"]
+DERIVED = ["wall", "floor-lit", "floor-dark", "asleep", "desk-claude", "desk-codex", "desk-pi", "desk-cat"]
 FLOOR_X, FLOOR_W, FLOOR_H = 102, 372, 56
 FLOOR_Y = [74, 138, 202, 266, 330, 394]
 SLOT_W = 40
+# The wall between the two rooms that building.png draws on its top floor. The app puts it on each floor with two rooms.
+WALL_X, WALL_Y, WALL_W, WALL_H = 344, 72, 6, 60
+# The sleeping carrot of a drawn dark floor, inside the floor, and the width of one wall panel.
+CARROT_X, CARROT_W, PANEL_W = 160, 48, 24
 # Which drawn floor and desk slot holds each worker in building.png.
 DESK_SOURCE = {"desk-codex": (0, 0), "desk-claude": (0, 1), "desk-pi": (0, 3), "desk-cat": (3, 0)}
 DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
@@ -64,8 +69,29 @@ def floor(image: Image.Image, index: int) -> Image.Image:
     return image.crop((FLOOR_X, y, FLOOR_X + FLOOR_W, y + FLOOR_H))
 
 
+def part_wall(building: Image.Image) -> Image.Image:
+    """Cuts the wall out of the top floor of `building`, which then has one full-width room, as the floor below."""
+    wall = building.crop((WALL_X, WALL_Y, WALL_X + WALL_W, WALL_Y + WALL_H))
+    below = WALL_Y + FLOOR_Y[1] - FLOOR_Y[0]
+    building.paste(building.crop((WALL_X, below, WALL_X + WALL_W, below + WALL_H)), (WALL_X, WALL_Y))
+    return wall
+
+
+def part_carrot(dark: Image.Image) -> Image.Image:
+    """Cuts the sleeping carrot out of a dark floor: the wall panels to its left are the same without it."""
+    clean = dark.crop((CARROT_X - 2 * PANEL_W, 0, CARROT_X - 2 * PANEL_W + CARROT_W, FLOOR_H))
+    carrot = dark.crop((CARROT_X, 0, CARROT_X + CARROT_W, FLOOR_H))
+    cp, bare = carrot.load(), clean.load()
+    for y in range(FLOOR_H):
+        for x in range(CARROT_W):
+            if cp[x, y] == bare[x, y]:
+                cp[x, y] = (0, 0, 0, 0)
+    dark.paste(clean, (CARROT_X, 0))
+    return carrot
+
+
 def derived(building: Image.Image) -> dict:
-    """An empty lit floor, a dark floor, and each worker at a desk with everything but the worker transparent."""
+    """The wall between two rooms, an empty lit floor, a dark floor, the sleeping carrot, and each worker at a desk with everything but the worker transparent."""
     lit = floor(building, 2)
     # Slot 0 of every drawn floor has a worker. Rebuild it from slot 1: desk pixels from slot 1, wall pixels
     # from slot 0's own top row, because the wall stripes depend on x only.
@@ -75,7 +101,8 @@ def derived(building: Image.Image) -> dict:
             source = px[x + SLOT_W, y]
             wall = px[x + SLOT_W, 0]
             px[x, y] = px[x, 0] if source == wall and y < 44 else source
-    out = {"floor-lit": lit, "floor-dark": floor(building, 4)}
+    dark = floor(building, 4)
+    out = {"wall": part_wall(building), "floor-lit": lit, "floor-dark": dark, "asleep": part_carrot(dark)}
     empty = lit.load()
     # Wall stripes, lamp glow and steam differ between floors too; only the worker and its screen are kept.
     backdrop = {empty[x, y] for x in range(FLOOR_W) for y in range(14)}

@@ -108,27 +108,30 @@ The office shows the same facts as Home as a place. It never shows a fact that i
 
 ### 7.1 Building (all repositories)
 
-- One building is this machine. One floor is one repository. One room is one parent. A floor with ad hoc issues has a 「零散 issue」 room. A repository with nothing running has a dark floor.
-- A lit room has a worker at work. A red lamp means something waits on the owner. The lobby has the mailbox and the postman.
-- The right column lists 「等你」 with one row per item, the same rows as Home.
-- The header shows 「等你 3」, 「在忙 6」, 「卡住 1」 and the read time.
-- Each room shows its name; the first room of a floor also shows the repository. A press on a room opens it when the room has a view.
+- One building is this machine. One floor is one repository. One room is one parent. A floor with ad hoc issues has a 「零散 issue」 room. A repository with nothing running has a dark floor with a sleeping carrot.
+- A floor has one full room, or two rooms with a wall between them. The page names the rooms and repositories without a place under the picture. No running work is hidden.
+- A repository that is not read yet, or that cannot be read, has a dark floor without the carrot and says so (「还在看…」, 「读不到」). The counts in the header are then 「在忙 6+」, never a total.
+- A lit room has a worker at work. A red lamp means something waits on the owner. A 「?」 sign stands at a desk that asks, and the bug at a desk that is stuck. The lobby has the mailbox, the postman and the time of the next check.
+- The right column lists 「等你」 with one row per item, in the same words as Home.
+- The header shows 「等你 3」, 「在忙 6」, 「卡住 1」 and the time of the oldest read.
+- Each room shows its name; the first room of a floor also shows the repository. A long name is cut to its room. A press on any floor or room opens it.
 
 ### 7.2 Room (one parent)
 
 - Room scene 576×360 px, drawn at integer scale. Characters are about 26×30 px.
-- **Desks.** One desk per assignment, each with a visible name tag («Codex #4350»). The worker at the desk shows its state:
-  - working: types, the monitor is lit;
-  - waits on the owner: holds up a 「?」 sign;
-  - stuck: smoke over the desk and the bug sprite;
-  - just woken: a yellow lamp.
-- **Orchestrator.** Its own desk with a headset. When it replies, a letter goes to the mailbox and the postman carries it to the worker.
-- **Gatekeeper.** Comes in only to sign a new plan, stamps it, and leaves.
-- **Red phone.** An authorization waits. Its inspector says where to type the owner's words.
-- **Acceptance bench and batch.** The donkey carries the accepted batch («这一批已验收 2 个，还能驮 4 个»).
-- **Door.** The boss (the owner) stands at the door with the count of waits.
+- **Desks.** One desk per seat, each with a visible name tag («Codex #4350»). The picture has eight desks. With more seats, those that wait or are stuck come first, and the page names the rest under the picture. The desk shows the state:
+  - a turn runs: the desk lamp is lit;
+  - waits on the owner: a 「?」 sign, an orange tag and a lit lamp;
+  - stuck: the bug sprite, a red tag and no light;
+  - woken by a letter: the lamp is lit and the inspector says so;
+  - no turn runs: the lamp is off.
+- **Orchestrator.** Its own desk, the look of its own agent family and the tag 「Claude · 总控」. A Claude orchestrator wears a headset. The count at the mailbox is the number of letters that nobody has opened.
+- **Gatekeeper.** Stands at the whiteboard with the tag 「agy · 守门人」 only while its review runs.
+- **Red phone.** It rings only for the owner's own words: a merge when the orchestrator may not merge by itself, or a wait that no card can answer. Its inspector says what to say and opens the orchestrator window. When the window does not open, it says why.
+- **Acceptance bench and batch.** The donkey carries the accepted batch («这一批已验收 2 个»).
+- **Door.** While something waits, the lamp over the door is red and the boss (the owner) stands there. The inspector lists the waits.
 - **Boss commands.** 「大棒」, 「萝卜」, 「排雷」, 「收放」 send an ordinary message to the orchestrator through the mailbox.
-- **Inspector.** A press on any desk or object opens a side panel: title, what it does now, the plan checklist (for a worker), facts as label and value rows, and one action (「打开对话」 or 「打开总控窗口」). A question shows its choices in place.
+- **Inspector.** A press on any desk or object opens a side panel: title, what it does now, the plan checklist (for a worker, read when the owner presses the desk), facts as label and value rows, and one action (「打开对话」 or 「打开总控窗口」). A question shows its choices in place.
 
 ### 7.3 Cast
 
@@ -147,7 +150,7 @@ Each worker also has a letter tile in its family colour for lists (C, Cx, Pi, ag
 
 ### 7.4 Motion
 
-Frames step on a fixed clock (250 ms in a room, 400 ms in the building). Reduced motion pins every scene to frame 0 and shows end states.
+Only the signs that call the owner move: the red lamps, the 「?」 sign and the ringing phone blink on one 600 ms clock. Reduced motion keeps them on and still.
 
 ## 8. Cards
 
@@ -191,13 +194,15 @@ The static views in this change render from small view models. Each live source 
 | View model | File | Live source | Fields the live source does not give yet |
 | --- | --- | --- | --- |
 | `HomeView` | `desktop/app/features/home/home-view.ts` | `BbsHomeV1` (B2) for the waits, the seats, the repository states and the next check. Dev Activity for 今天合并, 最近合并, the pull request titles and the 「doing」 line. The question cards of the Operator for the choices. `home-live.ts` joins them | Worker tiles, running-worker count (the BBS counts active seats), stuck count, child progress of a parent, wait ages, plan reviews |
-| `OfficeView` | `desktop/app/features/board/office-view.ts`, live mapping in `office-live.ts` | Parents, seats, the parent board, question cards and `BbsHomeV1` | Wake state, desk plan steps, mailbox lines, gatekeeper presence, review waits, batch capacity |
+| `OfficeView` | `desktop/app/features/board/office-view.ts`, live mapping in `office-live.ts` | Parents, seats, the parent board, question cards and `BbsHomeV1`. The conversation read gives the plan of one desk after a press on it | The time of a wake, the lines of the mailbox, plan reviews that wait on the owner, batch capacity |
 | `EnvironmentView` | `desktop/app/features/environment/environment-view.ts` | `SetupSnapshotV2`, runtime detection, seats, Bot access | Per host: sign-in state, wake method and latency (from the A0 host matrix), how it reads mail, its MCP servers. The size of the reclaimable worktrees |
 | Thread list | `desktop/app/features/conversation/thread-list.ts` | The conversation read (host session logs), the board seats for the state and the PR, the parent boards for the titles, the question cards, the pages, Dev Activity for the CI state. `thread-facts.ts` reads them | Message times, a pin, 「总控已读」, the thread that a worker report quotes, a route for a message to a worker |
 
 `homeViewFromBbs` maps what the BBS gives today and leaves the rest empty. An empty field is not drawn. It is never filled with a guess. A total is known only when every repository on the page is fresh and measured its own count; otherwise the total is unknown and the status sentence says so. A repository is idle only when its waits and its work are both measured as zero; unmeasured counts show 「还没报上来」.
 
-The Progress office page draws the building from data. Each of the six floors is one repository, busy repositories first; repositories past six show by name under the picture. A room is lit only for a parent with live seats, and each busy worker sits at a desk as its agent. `build-office-art.py` cuts the lit floor, the dark floor and the four desk workers from `building.png`. The room shows only what the reads give: a desk per seat of the parent, the orchestrator only when its seat is live, and the phone, bench, batch and door only when the board or the BBS names something for them. A boss button puts its command, with the parent number, into the repository's conversation draft and opens the conversation; the owner confirms the orchestrator and presses Send, so the command reaches the orchestrator as an ordinary mailbox message. A wait count shows only when the BBS read succeeded and every repository on the page is fresh and measured; otherwise the count is unknown and is not drawn.
+The Progress office page draws the building from data. Each of the six floors is one repository: those with work first, then those that are not read, then the sleeping ones. A room comes from the live seats, so a failed parent list or a parent that the list does not name hides no worker. `build-office-art.py` cuts the lit floor, the dark floor, the sleeping carrot, the wall and the four desk workers from `building.png`. `pixel-paint.ts` gives the rectangles of a scene, with each edge on a device pixel. The room shows only what the reads give: a desk per seat of the parent, the orchestrator only when its seat is live, and the phone, mailbox, bench, batch and door only when the board or the BBS names something for them. `#board/office/<repository>/loose` is the room for the work that names no parent.
+
+A seat works only when hc says `working` or the mailbox holds its execution slot. An unknown slot or a missing word proves no work. The desk plan needs the conversation grant, so only a press on the desk reads it. It shows only when exactly one worker thread has the issue and the agent of that desk. A boss button puts its command, with the parent number, into the repository's conversation draft and opens the conversation; the owner confirms the orchestrator and presses Send, so the command reaches the orchestrator as an ordinary mailbox message. A wait count shows as a total only when the BBS read succeeded and every repository on the page is fresh and measured. Otherwise the known waits show as 「2+」, and a known zero does not show.
 
 ## 11. Visual system
 
@@ -220,7 +225,10 @@ The Progress office page draws the building from data. Each of the six floors is
 | # | Canvas | Code today | Plan |
 | --- | --- | --- | --- |
 | V3 | Home repository card shows worker tiles and a doing line | `BbsHomeV1` has counts only | Extend the BBS projection; until then the card shows counts |
-| V4 | Office room shows per-desk plans | Parent board has no plan per assignment | Read from the worker thread (#4358) |
+| V4 | Mailbox inspector lists the last letters | The BBS gives only the count of unopened letters | Extend the BBS projection; until then the mailbox shows the count |
+| V7 | The donkey says how many more PRs the batch can carry | No source has a batch capacity | Not drawn |
+| V8 | A new plan that waits for the owner's review is in the queue | No wait category names a plan review | Not drawn |
+| V9 | Letters fly between the orchestrator, the postman and the desks | No read gives the moment of a letter or a wake | Not drawn |
 | V5 | Environment runtime card shows wake method and latency | Setup snapshot has no wake data | Take from the A0 host matrix (#4350) |
 | V6 | Advisor dialog and boss confirm on the old office boards | Advisor is removed in #4357 | Boss commands become ordinary mailbox messages |
 
@@ -233,7 +241,10 @@ Scenario id format: `UX-console-v3-<page>-<P|N|F><n>`. P is positive, N is a non
 - **UX-console-v3-HOME-N1.** Given an authorization wait, then the row has 「打开总控窗口」 and no approve or merge button.
 - **UX-console-v3-HOME-F1.** Given a failed or stale BBS read, then Home says 「过期」 or why the read failed and shows no zero counts.
 - **UX-console-v3-OFFICE-P1.** Given three repositories with one active parent each, when Progress opens, then the building has three lit rooms on three floors and one red lamp per waiting room.
-- **UX-console-v3-OFFICE-P2.** Given a worker that waits on a question, when the owner presses its desk, then the inspector shows the question with its choices and the plan checklist.
+- **UX-console-v3-OFFICE-P2.** Given a worker that waits on a question, when the owner presses its desk, then the inspector shows the question with its choices, and the plan checklist when the worker thread has one.
+- **UX-console-v3-OFFICE-P3.** Given a repository with three active parents, when Progress opens, then two rooms show on its floor and the third one is named under the picture.
+- **UX-console-v3-OFFICE-F1.** Given a repository that cannot be read, then its floor says 「读不到」, no carrot sleeps there and the counts show as 「N+」.
+- **UX-console-v3-OFFICE-N2.** Given a repository where the orchestrator may merge, then an accepted PR does not ring the phone.
 - **UX-console-v3-OFFICE-N1.** The office shows no fact that the inspector or Home does not also say in words.
 - **UX-console-v3-ENV-P1.** Given a setup problem, when the owner presses 「让 agent 修」, then the drawer opens with the message filled in and nothing is sent.
 - **UX-console-v3-ENV-N1.** The environment chat has no tool that writes a code repository.

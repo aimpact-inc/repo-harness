@@ -75,19 +75,28 @@ export function boardPlace(item: string | null): BoardPlace | null {
   };
 }
 
+/** `office/<repo>/loose`: the room for the work of a repository that names no parent. */
+const LOOSE_SEGMENT = "loose";
+
 export function boardRoom(item: string | null): string | null {
   if (item === null) return null;
-  const [office, repository, ...rest] = item.split("/");
+  const [office, repository, loose, ...rest] = item.split("/");
   return office === OFFICE_SEGMENT &&
     repository !== undefined &&
+    (loose === undefined || loose === LOOSE_SEGMENT) &&
     rest.length === 0 &&
     REGISTERED_REPOSITORY_ID.test(repository)
     ? repository
     : null;
 }
 
-export function boardRoomLocation(repository_id: string): WorkspaceLocation {
-  return { workspace: "board", module: null, item: `${OFFICE_SEGMENT}/${repository_id}` };
+/** Whether the address names the room for work without a parent, also while a parent of the repository has work. */
+export const boardRoomIsLoose = (item: string | null): boolean =>
+  boardRoom(item) !== null && item!.split("/")[2] === LOOSE_SEGMENT;
+
+export function boardRoomLocation(repository_id: string, room?: "loose"): WorkspaceLocation {
+  const item = [OFFICE_SEGMENT, repository_id, ...(room === "loose" ? [LOOSE_SEGMENT] : [])].join("/");
+  return { workspace: "board", module: null, item };
 }
 
 export function boardLocation(place: BoardPlace): WorkspaceLocation {
@@ -148,7 +157,7 @@ export function parseWorkspaceLocation(fragment: string): WorkspaceLocation {
     if (parameter === OFFICE_SEGMENT && rest.length === 0) return boardHomeLocation("office");
     const item = [parameter, ...rest].join("/");
     const room = boardRoom(item);
-    if (room !== null) return boardRoomLocation(room);
+    if (room !== null) return boardRoomLocation(room, boardRoomIsLoose(item) ? "loose" : undefined);
     const place = boardPlace(item);
     return place === null ? DEFAULT_LOCATION : boardLocation(place);
   }

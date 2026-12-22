@@ -5,8 +5,9 @@ import { sha256Hex } from "@rh/core/evidence/sha256";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import type { BbsHomeRead } from "../../api/client";
 import { localTimeWords, registeredLabel, repositoryById, truncatedCategories } from "../../api/reads";
-import { t, type OperatorMessageKey } from "../../i18n";
+import { t } from "../../i18n";
 import { homeViewFromBbs, type HomeGap, type HomeMerge, type HomeStat, type HomeView } from "./home-view";
+import { waitItem, waitPaneWords, waitPhrase } from "./wait-words";
 
 export type HomeRead =
   | { readonly state: "loading" }
@@ -59,25 +60,6 @@ function gapOf(source: HomeSources): HomeGap | null {
   if (!source.registry.length) return source.registryRead ? problem("none") : { kind: "loading" };
   if (source.read.state === "loading") return { kind: "loading" };
   return source.read.state === "refused" ? problem(REFUSAL[source.read.code] ?? "failed") : null;
-}
-
-const WORDS: Readonly<Record<BbsWaitV1["category"], "answer" | "risk" | "scope" | "release" | "deploy" | "hold">> = {
-  ordinary: "answer",
-  owner_question: "answer",
-  i1: "risk",
-  i2: "risk",
-  high_security_uncertain: "risk",
-  wider_scope: "scope",
-  release: "release",
-  release_set_go: "release",
-  deployment: "deploy",
-  deployment_request: "deploy",
-  blocking_hold: "hold",
-};
-
-function waitItem(wait: BbsWaitV1): string {
-  if (wait.target_number === null) return t("home.item.repository");
-  return wait.target_kind === "pull_request" ? `PR #${wait.target_number}` : `#${wait.target_number}`;
 }
 
 type MergedPull = DevActivityPullRequest & { readonly merged_at: string };
@@ -138,19 +120,18 @@ export function liveHomeView(source: HomeSources): HomeView {
     rows.map(card => [`${id}:${sha256Hex(card.question_id)}`, card] as const)));
   const question = (wait: BbsWaitV1) =>
     wait.target_kind === "question" ? cards.get(`${operatorIds.get(wait.repository_id)}:${wait.id}`) ?? null : null;
-  const phrase = (wait: BbsWaitV1) => t(`home.wait.${wait.category}`, { item: waitItem(wait) });
   const view = homeViewFromBbs(home, registry, {
     question,
     time,
     past: iso => iso !== null && Date.parse(iso) <= now,
-    waitTitle: phrase,
+    waitTitle: waitPhrase,
     waitContext: (wait, repository) => {
       const title = wait.target_kind === "pull_request" && wait.target_number !== null
         ? activity?.pull(operatorIds.get(wait.repository_id) ?? "", wait.target_number)?.title : null;
-      const about = question(wait) === null ? title : wait.category === "ordinary" ? waitItem(wait) : phrase(wait);
+      const about = question(wait) === null ? title : wait.category === "ordinary" ? waitItem(wait) : waitPhrase(wait);
       return [repository, about].filter(Boolean).join(" · ");
     },
-    paneWords: wait => t(`home.pane.${WORDS[wait.category]}` as OperatorMessageKey, { item: waitItem(wait) }),
+    paneWords: waitPaneWords,
   });
   const known = view.waiting === null && view.waits.length ? t("home.stat.known", { count: view.waits.length }) : null;
   const stats: HomeStat[] = [

@@ -22,8 +22,15 @@ mount(() => (
             last.set(`answer:${desk}:${choice}`);
             return true;
           }}
-          onOpenPane={() => last.set("pane")}
-          onBoss={(command) => last.set(`boss:${command}`)}
+          onOpenPane={async () => {
+            last.set("pane");
+            return "The window did not open.";
+          }}
+          onPickDesk={(desk) => last.set(`desk:${desk}`)}
+          onBoss={(command) => {
+            last.set(`boss:${command}`);
+            return command === "pace" ? "The last message is still on its way." : null;
+          }}
         />
       )}</If>
       <Text testID="office-last">{last()}</Text>
