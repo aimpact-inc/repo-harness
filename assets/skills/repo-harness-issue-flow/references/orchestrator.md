@@ -82,13 +82,13 @@ Default worker chains (`seats.routing`):
 
 | Route class | Default chain |
 |---|---|
-| `important_deep` | `worker-opus` → `worker-neon-deep` |
-| `simple_deep` | `worker-neon-deep` → `worker-opus` |
-| `important_fast` | `worker` → `worker-neon` → `worker-opus` |
-| `simple_fast` | `worker-light` → `worker` |
-| `frontend` | `worker-opus` → `worker-neon` |
+| `important_deep` | `worker-opus` → `worker-deep` → `worker-neon-deep` |
+| `simple_deep` | `worker-normal` → `worker-neon-deep` → `worker-opus` → `worker-deep` |
+| `important_fast` | `worker-normal` → `worker` → `worker-neon` |
+| `simple_fast` | `worker-sonnet` → `worker-light` → `worker` |
+| `frontend` | `worker-normal` → `worker-neon` → `worker-opus` |
 
-(`worker-deep` is opt-in with an explicit Tier S model; record the route line in `Dispatch reading:`.)
+Quota state ranks before list order. Record the route line in `Dispatch reading:`.
 
 ## 8. Follow up
 

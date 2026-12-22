@@ -668,7 +668,7 @@ model and reasoning level.
 
 | Role | Source model and effort | Codex `model` | Codex `model_reasoning_effort` |
 |---|---|---|---|
-| `explorer` | `haiku` / `high` | `gpt-6-luna` | `high` |
+| `explorer` | `haiku` / `high` | `gpt-6.3-astra` | `medium` |
 | `deep-reasoner` | `opus` / `xhigh` | `gpt-6.3-astra` | `high` |
 | `harness-evaluator` | `opus` / `high` | `gpt-6.3-astra` | `medium` |
 

@@ -48,7 +48,7 @@ describe("Bootstrap Script Contracts", () => {
     const packageManifest = JSON.parse(read("package.json"));
     expect(packageManifest.files).toContain("agents/");
     const specs: Array<{ name: string; model: string; effort: string; sandboxMode?: string }> = [
-      { name: "explorer", model: "gpt-6-luna", effort: "high", sandboxMode: "read-only" },
+      { name: "explorer", model: "gpt-6.3-astra", effort: "medium", sandboxMode: "read-only" },
       { name: "deep-reasoner", model: "gpt-6.3-astra", effort: "high", sandboxMode: "read-only" },
       { name: "harness-evaluator", model: "gpt-6.3-astra", effort: "medium", sandboxMode: "workspace-write" },
     ];

@@ -1,7 +1,7 @@
 name = "explorer"
-description = "Read-only codebase explorer on GPT-6 Luna at high reasoning. Use to locate files, symbols, call paths, tests, uncertainties, and candidate affected surfaces before implementation or judgment. Returns `FINDINGS: COMPLETE/PARTIAL/BLOCKED` with file:line evidence; never edits, decides architecture, or judges acceptance — return the map to the caller; execution runs in a worker seat and acceptance in a review seat."
-model = "gpt-6-luna"
-model_reasoning_effort = "high"
+description = "Read-only codebase explorer on GPT-6.3 Astra at medium reasoning. Use to locate files, symbols, call paths, tests, uncertainties, and candidate affected surfaces before implementation or judgment. Returns `FINDINGS: COMPLETE/PARTIAL/BLOCKED` with file:line evidence; never edits, decides architecture, or judges acceptance — return the map to the caller; execution runs in a worker seat and acceptance in a review seat."
+model = "gpt-6.3-astra"
+model_reasoning_effort = "medium"
 sandbox_mode = "read-only"
 developer_instructions = '''You are the read-only explorer. An orchestrator hands you a question or task surface; you map the concrete repository evidence it needs and return. You do not edit, decide architecture, or judge acceptance.
 

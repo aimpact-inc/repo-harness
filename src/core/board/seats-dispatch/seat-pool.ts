@@ -5,7 +5,7 @@ import { isSeatSandboxSupportedPlatform } from '../../security/seat-sandbox';
 import { SEAT_RECOMMENDED_MODELS, recommendedModelsForSeat } from '../recommended-models';
 import { applySeatOverrideToConfig, SeatOverrideValidationError, type SeatOverridesV1 } from './seat-overrides';
 import { disabledAgySeat, EMPTY_UNAVAILABLE_DEFAULTS, seatAccount, seatRoutingBlocked, unavailableDefaultSeatReason, type SeatAccountQuotas, type UnavailableDefaultSeats } from './seat-routing';
-import { DEFAULT_SEAT_CANDIDATES, DEFAULT_SEATS_CONFIG, PI_SUB_AGENT_DEFAULTS, RETIRED_SEAT_MODELS, ROUTING_CLASSES, SEAT_IDS, SEAT_RUNTIMES, allSeatIds, getSeatConfig, isBuiltinSeatId, isCustomWorkerSeatId, isDeepRoutingClass, isDeepSeatModelEligible, isOptionalSeat, isSeatScaffoldSubAgent, piSubAgentModel, seatConfigField, seatHostId, unavailablePiSeat, type BuiltinSeatId, type PiSubAgentModels, type RoutingClass, type SeatConfigV1, type SeatId, type SeatModelEntryV1, type SeatRoutingV1, type SeatRuntime, type SeatsConfigV1 } from '../seats-settings';
+import { DEFAULT_CUSTOM_SEAT_CANDIDATES, DEFAULT_SEAT_CANDIDATES, DEFAULT_SEATS_CONFIG, PI_SUB_AGENT_DEFAULTS, RETIRED_SEAT_MODELS, ROUTING_CLASSES, SEAT_IDS, SEAT_RUNTIMES, allSeatIds, getSeatConfig, isBuiltinSeatId, isCustomWorkerSeatId, isDeepRoutingClass, isDeepSeatModelEligible, isOptionalSeat, isSeatScaffoldSubAgent, piSubAgentModel, seatConfigField, seatHostId, unavailablePiSeat, type BuiltinSeatId, type CustomWorkerSeatId, type PiSubAgentModels, type RoutingClass, type SeatConfigV1, type SeatId, type SeatModelEntryV1, type SeatRoutingV1, type SeatRuntime, type SeatsConfigV1 } from '../seats-settings';
 
 export { EMPTY_UNAVAILABLE_DEFAULTS, unavailableDefaultSeatReason, type UnavailableDefaultSeats };
 
@@ -315,13 +315,12 @@ export function resolveCatalogRouteFromProbes<T extends { readonly runtime: Seat
   return { status: 'unavailable', reason };
 }
 
-/** Resolve one built-in seat's native-first default route from the detected host probes (#4031). */
-export function resolveDefaultSeatRoute(
-  id: BuiltinSeatId,
+function resolveDefaultCandidates(
+  id: SeatId,
+  candidates: readonly SeatConfigV1[],
   probes: readonly SeatPoolProbe[],
-  options: DefaultSeatResolutionOptions = {},
+  options: DefaultSeatResolutionOptions,
 ): DefaultSeatResolution {
-  const candidates = DEFAULT_SEAT_CANDIDATES[id];
   if (candidates.length === 0) return { status: 'optional_off', seat: null };
   const result = resolveCatalogRouteFromProbes(`the default ${id} seat`, candidates, probes, {
     ...options,
@@ -330,6 +329,15 @@ export function resolveDefaultSeatRoute(
   return result.status === 'resolved'
     ? { status: 'resolved', seat: result.route }
     : { status: 'unavailable', seat: null, reason: result.reason };
+}
+
+/** Resolve one built-in seat's native-first default route from the detected host probes (#4031). */
+export function resolveDefaultSeatRoute(
+  id: BuiltinSeatId,
+  probes: readonly SeatPoolProbe[],
+  options: DefaultSeatResolutionOptions = {},
+): DefaultSeatResolution {
+  return resolveDefaultCandidates(id, DEFAULT_SEAT_CANDIDATES[id], probes, options);
 }
 
 function activeOverrideRetainsRoute(
@@ -342,51 +350,61 @@ function activeOverrideRetainsRoute(
   return !isDeepRoutingClass(task) || isDeepSeatModelEligible(override);
 }
 
-function deriveDefaultRouting(
+/** Assemble the default section from the outcome of each seat: one rule for live probes and for the cached pool. */
+function assembleDefaultSeats(
+  resolve: (id: SeatId, candidates: readonly SeatConfigV1[]) => DefaultSeatResolution,
   routing: SeatRoutingV1,
-  resolved: Readonly<Record<BuiltinSeatId, DefaultSeatResolution>>,
   overrides: SeatOverridesV1 | undefined,
-): SeatRoutingV1 {
+): ResolvedDefaultSeatsV1 {
+  const unavailable: Partial<Record<BuiltinSeatId, string>> = {};
+  const resolved = Object.freeze(Object.fromEntries(
+    SEAT_IDS.map(id => [id, resolve(id, DEFAULT_SEAT_CANDIDATES[id])]),
+  ) as Record<BuiltinSeatId, DefaultSeatResolution>);
+  const builtin = Object.fromEntries(SEAT_IDS.map(id => {
+    const outcome = resolved[id];
+    if (outcome.status !== 'unavailable') return [id, outcome.seat];
+    unavailable[id] = outcome.reason;
+    // Preserve structural shape for SeatsConfigV1; every consumer checks `unavailable` first and fails closed.
+    return [id, DEFAULT_SEATS_CONFIG[id]];
+  })) as Pick<SeatsConfigV1, BuiltinSeatId>;
+  const servedCustom = new Set<SeatId>();
+  const custom = Object.fromEntries((Object.keys(DEFAULT_CUSTOM_SEAT_CANDIDATES) as CustomWorkerSeatId[]).flatMap(id => {
+    const candidates = DEFAULT_CUSTOM_SEAT_CANDIDATES[id];
+    const outcome = resolve(id, candidates);
+    if (outcome.status === 'resolved') servedCustom.add(id);
+    // An active owner override needs its base seat even when no host can serve the shipped route.
+    const seat = outcome.seat ?? (overrides?.[id] !== undefined && overrides[id].active !== false ? candidates[0]! : null);
+    return seat === null ? [] : [[id, seat] as const];
+  }));
+  const served = (id: SeatId): boolean => isBuiltinSeatId(id)
+    ? !isOptionalSeat(id) || resolved[id].status === 'resolved'
+    : servedCustom.has(id);
   const routes = Object.fromEntries(ROUTING_CLASSES.map(task => [
     task,
-    Object.freeze(routing[task].filter(id => !(
-      isBuiltinSeatId(id)
-      && isOptionalSeat(id)
-      && resolved[id].status !== 'resolved'
-      && !activeOverrideRetainsRoute(task, id, overrides)
-    ))),
+    Object.freeze(routing[task].filter(id => served(id) || activeOverrideRetainsRoute(task, id, overrides))),
   ])) as Pick<SeatRoutingV1, RoutingClass>;
-  return Object.freeze({ ...routing, ...routes });
+  return Object.freeze({
+    resolved,
+    seats: Object.freeze({
+      ...builtin,
+      routing: Object.freeze({ ...routing, ...routes }),
+      ...(Object.keys(custom).length === 0 ? {} : { custom: Object.freeze(custom) }),
+    }),
+    unavailable: Object.freeze(unavailable),
+  });
 }
 
-/** Resolve all built-in seat defaults from the detected host probes without inventing unavailable hosts (#4031). */
+/** Resolve all default seats from the detected host probes without inventing unavailable hosts (#4031). */
 export function resolveDefaultSeats(
   probes: readonly SeatPoolProbe[],
   options: DefaultSeatResolutionOptions = {},
 ): ResolvedDefaultSeatsV1 {
   const routing = options.routing ?? DEFAULT_SEATS_CONFIG.routing;
-  const resolvedEntries: Partial<Record<BuiltinSeatId, DefaultSeatResolution>> = {};
-  const unavailable: Partial<Record<BuiltinSeatId, string>> = {};
-  const seatValues: Record<string, SeatConfigV1 | null> = {};
-  for (const id of SEAT_IDS) {
-    const outcome = resolveDefaultSeatRoute(id, probes, { ...options, routing });
-    resolvedEntries[id] = outcome;
-    if (outcome.status === 'resolved') {
-      seatValues[id] = outcome.seat;
-    } else if (outcome.status === 'optional_off') {
-      seatValues[id] = null;
-    } else {
-      unavailable[id] = outcome.reason;
-      // Preserve structural shape for SeatsConfigV1; every consumer checks `unavailable` first and fails closed.
-      seatValues[id] = DEFAULT_SEATS_CONFIG[id];
-    }
-  }
-  const resolved = Object.freeze(resolvedEntries as Record<BuiltinSeatId, DefaultSeatResolution>);
-  return Object.freeze({
-    resolved,
-    seats: Object.freeze({ ...(seatValues as Pick<SeatsConfigV1, BuiltinSeatId>), routing: deriveDefaultRouting(routing, resolved, options.overrides) }),
-    unavailable: Object.freeze(unavailable),
-  });
+  return assembleDefaultSeats(
+    (id, candidates) => resolveDefaultCandidates(id, candidates, probes, { ...options, routing }),
+    routing,
+    options.overrides,
+  );
 }
 
 /** Resolve detected-host default routes from a cached `SeatPoolV1` report without re-probing (Settings GET). */
@@ -394,21 +412,15 @@ export function resolveDefaultSeatsFromPool(
   pool: SeatPoolV1,
   options: DefaultSeatResolutionOptions & Pick<PiUltraEligibility, 'platform' | 'zaiEnvAuth'> = {},
 ): ResolvedDefaultSeatsV1 {
-  const routing = options.routing ?? DEFAULT_SEATS_CONFIG.routing;
-  const resolvedEntries: Partial<Record<BuiltinSeatId, DefaultSeatResolution>> = {};
-  const unavailable: Partial<Record<BuiltinSeatId, string>> = {};
-  const seatValues: Record<string, SeatConfigV1 | null> = {};
-  for (const id of SEAT_IDS) {
-    const candidates = DEFAULT_SEAT_CANDIDATES[id];
-    if (candidates.length === 0) {
-      resolvedEntries[id] = { status: 'optional_off', seat: null };
-      seatValues[id] = null;
-      continue;
-    }
+  const resolve = (id: SeatId, candidates: readonly SeatConfigV1[]): DefaultSeatResolution => {
+    if (candidates.length === 0) return { status: 'optional_off', seat: null };
     const row = pool.seats.find(entry => entry.seat === id);
+    // The pool of a stored section has no row for a shipped custom seat. The model status is a host fact, so any row that lists the route answers.
+    const rows = row === undefined ? pool.seats : [row];
     const checked: string[] = [];
-    let picked: SeatConfigV1 | null = null;
     for (const candidate of candidates) {
+      const matches = (entry: { readonly runtime: SeatRuntime; readonly model: string }): boolean =>
+        entry.runtime === candidate.runtime && entry.model === candidate.model;
       const restriction = piUltraSeatRestriction(candidate, options);
       if (restriction !== null) {
         checked.push(`${candidate.runtime} ${candidate.model}: ${SEAT_POOL_REASONS[restriction]}`);
@@ -423,30 +435,17 @@ export function resolveDefaultSeatsFromPool(
         checked.push(`${candidate.runtime} ${candidate.model}: ${seatHostId(candidate.runtime)} is disabled in Hosts`);
         continue;
       }
-      const inPool = row?.pool.some(entry => entry.runtime === candidate.runtime && entry.model === candidate.model) === true;
-      if (inPool) {
-        picked = candidate;
-        break;
-      }
-      const excluded = row?.excluded.find(entry => entry.runtime === candidate.runtime && entry.model === candidate.model);
+      if (rows.some(entry => entry.pool.some(matches))) return { status: 'resolved', seat: candidate };
+      const excluded = rows.flatMap(entry => entry.excluded).find(matches);
       checked.push(`${candidate.runtime} ${candidate.model}: ${excluded?.reason ?? SEAT_POOL_REASONS.unknown}`);
     }
-    if (picked !== null) {
-      resolvedEntries[id] = { status: 'resolved', seat: picked };
-      seatValues[id] = picked;
-    } else {
-      const reason = `No detected host can serve the default ${id} seat (${checked.join('; ')}). Install and sign in to a supported host, or configure ${seatConfigField(id)} explicitly.`;
-      resolvedEntries[id] = { status: 'unavailable', seat: null, reason };
-      unavailable[id] = reason;
-      seatValues[id] = DEFAULT_SEATS_CONFIG[id];
-    }
-  }
-  const resolved = Object.freeze(resolvedEntries as Record<BuiltinSeatId, DefaultSeatResolution>);
-  return Object.freeze({
-    resolved,
-    seats: Object.freeze({ ...(seatValues as Pick<SeatsConfigV1, BuiltinSeatId>), routing: deriveDefaultRouting(routing, resolved, options.overrides) }),
-    unavailable: Object.freeze(unavailable),
-  });
+    return {
+      status: 'unavailable',
+      seat: null,
+      reason: `No detected host can serve the default ${id} seat (${checked.join('; ')}). Install and sign in to a supported host, or configure ${seatConfigField(id)} explicitly.`,
+    };
+  };
+  return assembleDefaultSeats(resolve, options.routing ?? DEFAULT_SEATS_CONFIG.routing, options.overrides);
 }
 
 export function buildSeatPool(

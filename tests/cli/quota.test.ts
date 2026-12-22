@@ -15,6 +15,7 @@ import { RH_LABEL } from '../../src/effects/terminal/herdr-labels';
 import { seatTabLaunch } from '../../src/cli/commands/seats-launch';
 import { SeatProviderUnavailableError, seatLaunch, seatResetLaunch } from '../../src/cli/commands/seats';
 import { commitAll, initGitRepo } from '../helpers/repo-fixture';
+import { FIXED_SEATS } from '../helpers/seat-config-fixture';
 import {
   AGY_QUOTA_DISABLED_REASON,
   buildQuotaReport,
@@ -144,7 +145,7 @@ describe('seat quota routing', () => {
       ] });
       expect(accountExhaustedResetAt(account, NOW)).toBe(resetsAt);
     }
-    const seats = DEFAULT_SEATS_CONFIG;
+    const seats = FIXED_SEATS;
     const quota = seatAccountQuotas([claude({ seven_day: week(90, 84) }), ...report.accounts], seats.routing);
     expect(selectSeatRoute('frontend', seats, quota).id).toBeNull();
   });
@@ -154,7 +155,7 @@ describe('seat quota routing', () => {
     [81, 'saving', 'worker-neon', true],
     [95, 'saving', 'worker-neon', true],
   ] as const)('Claude %s%% used derives %s', (used, mode, frontend, reserved) => {
-    const seats = { ...DEFAULT_SEATS_CONFIG, orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, model: 'sonnet', effort: 'low' } };
+    const seats = { ...FIXED_SEATS, orchestrator: { ...FIXED_SEATS.orchestrator, model: 'sonnet', effort: 'low' } };
     const account = claude({ seven_day: week(used, 84) });
     const quota = seatAccountQuotas([account], seats.routing);
     // All three readings are pace-based tight or exhausted. Only the remaining threshold reserves Claude.
@@ -171,7 +172,7 @@ describe('seat quota routing', () => {
   });
 
   test.each([81, 95])('native Antigravity stays unknown and unreserved while Claude is at %s%% used', used => {
-    const seats = { ...DEFAULT_SEATS_CONFIG,
+    const seats = { ...FIXED_SEATS,
       'worker-neon': NATIVE_SEATS_PRESET['worker-neon'], 'worker-neon-deep': NATIVE_SEATS_PRESET['worker-neon-deep'] };
     const agyUnknown = classifyQuotaReading(unknownQuotaReading('agy_gemini', AGY_QUOTA_DISABLED_REASON), NOW);
     const codexNormal = classifyQuotaReading(decodeCodexRateLimitsResult({
@@ -207,8 +208,8 @@ describe('seat quota routing', () => {
   });
 
   test('left-to-right routing evaluates routes without jumping to worker-light and reports missing seats', () => {
-    const seats = { ...DEFAULT_SEATS_CONFIG, 'worker-light': null,
-      routing: { ...DEFAULT_SEATS_CONFIG.routing, important_fast: ['worker-opus', 'worker-neon', 'worker'] as const, simple_fast: ['worker'] as const } };
+    const seats = { ...FIXED_SEATS, 'worker-light': null,
+      routing: { ...FIXED_SEATS.routing, important_fast: ['worker-opus', 'worker-neon', 'worker'] as const, simple_fast: ['worker'] as const } };
     const quota = seatAccountQuotas([claude({ seven_day: week(81, 84) })], seats.routing);
     const lines = formatSeatRoutes(seats, quota).split('\n');
     expect(lines).toContain('route important_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini unknown); skipped worker-opus: claude tight, reserved for the orchestrator');
@@ -220,8 +221,8 @@ describe('seat quota routing', () => {
 
   test('saving reads an important route without a Claude-account seat as stored (#2679)', () => {
     const pi: SeatConfigV1 = { ...PI_GEMINI_SEATS['worker-light'], model: 'example-provider/custom-model', effort: 'high' };
-    const seats = { ...DEFAULT_SEATS_CONFIG, 'worker-opus': pi, 'worker-light': null,
-      routing: { ...DEFAULT_SEATS_CONFIG.routing, important_fast: ['worker-opus', 'worker-neon', 'worker'] as const, simple_fast: ['worker'] as const } };
+    const seats = { ...FIXED_SEATS, 'worker-opus': pi, 'worker-light': null,
+      routing: { ...FIXED_SEATS.routing, important_fast: ['worker-opus', 'worker-neon', 'worker'] as const, simple_fast: ['worker'] as const } };
     const lines = formatSeatRoutes(seats, seatAccountQuotas([claude({ seven_day: week(95, 84) })], seats.routing)).split('\n');
     expect(lines).toContain('route important_deep: worker-opus (pi seats.worker-opus.model high; no quota data)');
     expect(lines).toContain('route important_fast: worker-opus (pi seats.worker-opus.model high; no quota data)');
@@ -229,8 +230,8 @@ describe('seat quota routing', () => {
 
   test('routing skips a Pi seat on an owner-listed unavailable provider and names it (#2769)', () => {
     const pi: SeatConfigV1 = { ...PI_GEMINI_SEATS['worker-light'], model: 'magpie/zcode/GLM-5.4', effort: 'high' };
-    const seats = { ...DEFAULT_SEATS_CONFIG, 'worker-deep': DEFAULT_SEATS_CONFIG.worker, 'worker-opus': pi, 'worker-light': pi,
-      routing: { ...DEFAULT_SEATS_CONFIG.routing, unavailable_pi_providers: ['magpie/zcode'],
+    const seats = { ...FIXED_SEATS, 'worker-deep': FIXED_SEATS.worker, 'worker-opus': pi, 'worker-light': pi,
+      routing: { ...FIXED_SEATS.routing, unavailable_pi_providers: ['magpie/zcode'],
         important_deep: ['worker-opus', 'worker-deep'] as const, important_fast: ['worker-light'] as const } };
     const lines = formatSeatRoutes(seats, seatAccountQuotas([claude({ seven_day: week(95, 84) })], seats.routing)).split('\n');
     expect(lines.filter(line => line.startsWith('route important_'))).toEqual([
@@ -241,10 +242,10 @@ describe('seat quota routing', () => {
 
   test('a listed provider matches only at a / boundary, and a Pi seat without a model is unavailable while the list is set (#2769)', () => {
     const pi = (model: string | null): SeatConfigV1 => ({ ...PI_GEMINI_SEATS['worker-light'], model });
-    const review = { ...pi(null), tools: DEFAULT_SEATS_CONFIG.reviewer.tools };
-    const seats = { ...DEFAULT_SEATS_CONFIG, 'worker-deep': pi('magpie/cursorx/m'), 'worker-neon-deep': pi('magpie/cursorx/m'), worker: pi(null), 'worker-light': pi(null),
+    const review = { ...pi(null), tools: FIXED_SEATS.reviewer.tools };
+    const seats = { ...FIXED_SEATS, 'worker-deep': pi('magpie/cursorx/m'), 'worker-neon-deep': pi('magpie/cursorx/m'), worker: pi(null), 'worker-light': pi(null),
       gatekeeper: review, reviewer: review,
-      routing: { ...DEFAULT_SEATS_CONFIG.routing, simple_deep: ['worker-neon-deep', 'worker-deep'] as const, unavailable_pi_providers: ['magpie/cursor'] } };
+      routing: { ...FIXED_SEATS.routing, simple_deep: ['worker-neon-deep', 'worker-deep'] as const, unavailable_pi_providers: ['magpie/cursor'] } };
     const unknown = 'pi default provider unknown: give the seat an explicit model or empty seats.routing.unavailable_pi_providers';
     const lines = formatSeatRoutes(seats, seatAccountQuotas([claude({ seven_day: week(10, 84) })], seats.routing)).split('\n');
     expect(lines.filter(line => /^(route simple_|gatekeeper:|reviewer:)/u.test(line))).toEqual([
@@ -260,10 +261,10 @@ describe('seat quota routing', () => {
     const account = classifyQuotaReading(decodeCodexRateLimitsResult({ rateLimits: {
       primary: { usedPercent: used, windowDurationMins: 10080, resetsAt: (NOW + 84 * HOUR) / 1000 },
     } }, new Date(NOW).toISOString()), NOW);
-    const seats = { ...DEFAULT_SEATS_CONFIG,
-      orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, runtime: 'pi' as const, model: 'magpie/codex/gpt-6-astra', effort: null },
-      reviewer: { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: 'pi' as const, model: 'magpie/codex/gpt-6.1-sol', effort: 'medium' },
-      routing: { ...DEFAULT_SEATS_CONFIG.routing, simple_fast: ['worker'] as const } };
+    const seats = { ...FIXED_SEATS,
+      orchestrator: { ...FIXED_SEATS.orchestrator, runtime: 'pi' as const, model: 'magpie/codex/gpt-6-astra', effort: null },
+      reviewer: { ...FIXED_SEATS.reviewer, runtime: 'pi' as const, model: 'magpie/codex/gpt-6.1-sol', effort: 'medium' },
+      routing: { ...FIXED_SEATS.routing, simple_fast: ['worker'] as const } };
     const quota = seatAccountQuotas([account], seats.routing);
     expect(quota.chatgpt.mode).toBe('normal');
     for (const id of ['worker', 'worker-deep', 'worker-light', 'gatekeeper', 'reviewer', 'orchestrator'] as const)
@@ -276,7 +277,7 @@ describe('seat quota routing', () => {
     [50, 'hyper', 'claude mode: hyper (50% left >= 50%)'],
     [49, 'normal', 'claude mode: normal (49% left >= 20% and < 50%)'],
   ] as const)('Claude %s%% left derives %s and keeps the configured seats (#2633)', (left, mode, modeLine) => {
-    const seats = { ...DEFAULT_SEATS_CONFIG, orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, model: 'fable' } };
+    const seats = { ...FIXED_SEATS, orchestrator: { ...FIXED_SEATS.orchestrator, model: 'fable' } };
     const quota = seatAccountQuotas([claude({ seven_day: week(100 - left, 84) })], seats.routing);
     expect(quota.claude.mode).toBe(mode);
     expect(formatSeatModes(seats, quota).split('\n')[0]).toBe(modeLine);
@@ -286,8 +287,8 @@ describe('seat quota routing', () => {
   });
 
   test.each([10, 81])('native agy and google-ai-ultra Carbon orchestrators keep their configured model when agy_gemini is unknown (Claude %s%% used)', (claudeUsed) => {
-    const orchestrator = { ...DEFAULT_SEATS_CONFIG.orchestrator, runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-carbon', effort: 'medium' };
-    const seats = { ...DEFAULT_SEATS_CONFIG, orchestrator };
+    const orchestrator = { ...FIXED_SEATS.orchestrator, runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-carbon', effort: 'medium' };
+    const seats = { ...FIXED_SEATS, orchestrator };
     const gemini = classifyQuotaReading(unknownQuotaReading('agy_gemini', AGY_QUOTA_DISABLED_REASON), NOW);
     const quota = seatAccountQuotas([gemini, claude({ seven_day: week(claudeUsed, 84) })], seats.routing);
     expect(effectiveSeatConfig('orchestrator', seats, quota)).toEqual(orchestrator);
@@ -319,6 +320,11 @@ describe('seat quota routing', () => {
     expect(DEFAULT_SEATS_CONFIG.worker).toMatchObject({ runtime: 'codex', model: 'gpt-6.3-astra', effort: 'medium' });
     expect(NATIVE_SEATS_PRESET.worker).toMatchObject({ runtime: 'codex', model: 'gpt-6.3-astra', effort: 'medium' });
     const recommended = Object.values(SEAT_RECOMMENDED_MODELS).flat().map(entry => entry.model);
+    // The list order is the fallback order of routes without quota data, so no other model follows a GLM one.
+    for (const [seat, entries] of Object.entries(SEAT_RECOMMENDED_MODELS)) {
+      const glm = entries.map(entry => /glm/iu.test(entry.model));
+      expect(glm, seat).toEqual([...glm].sort());
+    }
     for (const historical of ['gpt-6.1-terra', 'magpie/codex/gpt-6.1-terra', 'gpt-6.2-sol', 'magpie/codex/gpt-6.2-sol']) {
       expect(catalogModelIds().has(historical)).toBe(false);
       expect(recommended).not.toContain(historical);
@@ -348,10 +354,13 @@ describe('seat quota routing', () => {
     expect(isCatalogModelPermittedOnSeat('council', catalogEntry('neon', 'google-ai-ultra'))).toBe(false);
     expect(isCatalogModelPermittedOnSeat('council', catalogEntry('opus', 'native'))).toBe(false);
     expect(isCatalogModelPermittedOnSeat('worker-light', catalogEntry('helium', 'native'))).toBe(true);
+    for (const [id, permitted] of [['worker-light', true], ['worker-sonnet', true], ['worker', false], ['worker-deep', false], ['gatekeeper', false]] as const) {
+      expect(isCatalogModelPermittedOnSeat(id, catalogEntry('sonnet', 'native')), id).toBe(permitted);
+    }
     expect(resolveCatalogRoute('deepseek-v4.1-flash', 'magpie')?.effort).toBe('high');
     expect(isCatalogModelPermittedOnSeat('worker-neon-deep', catalogEntry('neon', 'google-ai-ultra'))).toBe(true);
     expect(isCatalogModelPermittedOnSeat('reviewer', catalogEntry('glm-5.4', 'magpie'))).toBe(true);
-    expect(MODEL_CATALOG.astra.planes).toEqual(['council', 'deep-reasoner', 'harness-evaluator']);
+    expect(MODEL_CATALOG.astra.planes).toEqual(['council', 'explorer', 'deep-reasoner', 'harness-evaluator']);
     expect(MODEL_CATALOG.opus.magpie).toBeNull();
     expect(MODEL_CATALOG.opus.native).toEqual({ runtime: 'claude', model: 'opus', effort: 'high' });
     // Native-route Pi model validation (#3970).
@@ -385,7 +394,7 @@ describe('seat quota routing', () => {
         authorized_at: '2026-11-27T15:30:00.000Z',
       },
     };
-    const mappedSeats = applySeatOverrides(DEFAULT_SEATS_CONFIG, mappedOverrides);
+    const mappedSeats = applySeatOverrides(FIXED_SEATS, mappedOverrides);
     expect(seatAccount(mappedSeats['worker-opus'])).toBe('agy_gemini');
     const mappedRoutes = formatSeatRoutes(mappedSeats, seatAccountQuotas([claudeExhausted, agyUnknown], mappedSeats.routing), mappedOverrides);
     expect(mappedRoutes).toContain('route frontend: worker-opus (agy gemini-4-neon-high; owner override; agy_gemini unknown)');
@@ -401,7 +410,7 @@ describe('seat quota routing', () => {
         authorized_at: '2026-11-27T15:30:00.000Z',
       },
     };
-    const withFallback = { ...DEFAULT_SEATS_CONFIG, 'gatekeeper-fallback': DEFAULT_SEATS_CONFIG['worker-light'] };
+    const withFallback = { ...FIXED_SEATS, 'gatekeeper-fallback': FIXED_SEATS['worker-light'] };
     const unmappedSeats = applySeatOverrides(withFallback, unmappedOverrides);
     expect(seatAccount(unmappedSeats['worker-opus'])).toBeNull();
     const unmappedQuota = seatAccountQuotas([claudeExhausted, codexExhausted], unmappedSeats.routing);
@@ -414,16 +423,16 @@ describe('seat quota routing', () => {
   });
 
   test('unknown weekly quota has no derived mode; short-window exhaustion still stops Claude', () => {
-    const quota = seatAccountQuotas([claude({ five_hour: week(97, 2) })], DEFAULT_SEATS_CONFIG.routing);
+    const quota = seatAccountQuotas([claude({ five_hour: week(97, 2) })], FIXED_SEATS.routing);
     expect(quota.claude).toMatchObject({ mode: 'unknown', state: 'exhausted', remaining: null });
-    expect(formatSeatModes(DEFAULT_SEATS_CONFIG, quota)).toBe('claude mode: unknown (weekly quota unavailable)\ncodex mode: unknown (weekly quota unavailable)');
-    expect(formatSeatRoutes(DEFAULT_SEATS_CONFIG, quota)).toContain('route frontend: worker-neon (agy gemini-4-neon-high; agy_gemini unknown); skipped worker-opus: claude exhausted, reserved for the orchestrator');
-    const missing = seatAccountQuotas([], DEFAULT_SEATS_CONFIG.routing);
-    expect(formatSeatRoutes(DEFAULT_SEATS_CONFIG, missing)).toContain('worker-opus (claude opus high; claude unknown)');
+    expect(formatSeatModes(FIXED_SEATS, quota)).toBe('claude mode: unknown (weekly quota unavailable)\ncodex mode: unknown (weekly quota unavailable)');
+    expect(formatSeatRoutes(FIXED_SEATS, quota)).toContain('route frontend: worker-neon (agy gemini-4-neon-high; agy_gemini unknown); skipped worker-opus: claude exhausted, reserved for the orchestrator');
+    const missing = seatAccountQuotas([], FIXED_SEATS.routing);
+    expect(formatSeatRoutes(FIXED_SEATS, missing)).toContain('worker-opus (claude opus high; claude unknown)');
   });
 
   test('configured thresholds decide modes while other windows keep their exhaustion stop', () => {
-    const seats = { ...DEFAULT_SEATS_CONFIG, routing: { ...DEFAULT_SEATS_CONFIG.routing,
+    const seats = { ...FIXED_SEATS, routing: { ...FIXED_SEATS.routing,
       claude_saving_below_remaining: 60, claude_hyper_at_or_above_remaining: 40 } };
     const accounts = [claude({ seven_day: week(50, 84), five_hour: week(95, 2) }),
       classifyQuotaReading(decodeCodexRateLimitsResult({ rateLimits: {
@@ -438,8 +447,8 @@ describe('seat quota routing', () => {
   test.each([
     [undefined, 10, 'worker-deep'], [undefined, 97, 'worker-opus'], [30, 97, 'worker-opus'], [undefined, 80, 'worker-deep'],
   ])('ordered routing with Claude used %s and Codex used %s selects %s', (used, codexUsed, selected) => {
-    const seats = { ...DEFAULT_SEATS_CONFIG, 'worker-deep': DEFAULT_SEATS_CONFIG.worker,
-      routing: { ...DEFAULT_SEATS_CONFIG.routing, important_deep: ['worker-opus', 'worker-deep'] as const } };
+    const seats = { ...FIXED_SEATS, 'worker-deep': FIXED_SEATS.worker,
+      routing: { ...FIXED_SEATS.routing, important_deep: ['worker-opus', 'worker-deep'] as const } };
     const accounts = [claude(used === undefined ? {} : { seven_day: week(used, 84) }),
       classifyQuotaReading(decodeCodexRateLimitsResult({ rateLimits: {
         primary: { usedPercent: codexUsed, windowDurationMins: 10080, resetsAt: (NOW + 84 * HOUR) / 1000 },
@@ -453,17 +462,17 @@ describe('seat quota routing', () => {
     const codex = (used: number) => classifyQuotaReading(decodeCodexRateLimitsResult({ rateLimits: {
       primary: { usedPercent: used, windowDurationMins: 10080, resetsAt: (NOW + 84 * HOUR) / 1000 },
     } }, new Date(NOW).toISOString()), NOW);
-    const pi: SeatConfigV1 = { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash', effort: null };
+    const pi: SeatConfigV1 = { ...FIXED_SEATS.gatekeeper, runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash', effort: null };
     const line = (fallback: SeatConfigV1 | null, codexUsed: number, claudeUsed = 10) => {
-      const seats = { ...DEFAULT_SEATS_CONFIG, 'gatekeeper-fallback': fallback };
+      const seats = { ...FIXED_SEATS, 'gatekeeper-fallback': fallback };
       const quota = seatAccountQuotas([codex(codexUsed), claude({ seven_day: week(claudeUsed, 84) })], seats.routing);
       return formatSeatRoutes(seats, quota).split('\n').find(entry => entry.startsWith('gatekeeper:'));
     };
     expect(line(pi, 97)).toBe('gatekeeper: gatekeeper-fallback (pi magpie/group/deepseek-v4.1-flash; gatekeeper: chatgpt exhausted)');
     expect(line(null, 97)).toBe('gatekeeper: none (chatgpt exhausted)');
-    expect(line(DEFAULT_SEATS_CONFIG.reviewer, 97, 97)).toBe('gatekeeper: none (chatgpt exhausted; gatekeeper-fallback: claude exhausted, reserved for the orchestrator)');
+    expect(line(FIXED_SEATS.reviewer, 97, 97)).toBe('gatekeeper: none (chatgpt exhausted; gatekeeper-fallback: claude exhausted, reserved for the orchestrator)');
     expect(line(pi, 40)).toBe(line(null, 40));
-    const routes = formatSeatRoutes(DEFAULT_SEATS_CONFIG, seatAccountQuotas([codex(10)], DEFAULT_SEATS_CONFIG.routing)).split('\n');
+    const routes = formatSeatRoutes(FIXED_SEATS, seatAccountQuotas([codex(10)], FIXED_SEATS.routing)).split('\n');
     expect(routes.some(entry => entry.startsWith('gatekeeper-deep:'))).toBe(false);
   });
 
@@ -472,8 +481,8 @@ describe('seat quota routing', () => {
       primary: { usedPercent: used, windowDurationMins: 10080, resetsAt: (NOW + 84 * HOUR) / 1000 }, credits, rateLimitReachedType: reached,
     } }, new Date(NOW).toISOString()), NOW);
     const funded = { hasCredits: true, unlimited: false, balance: '34410.83' };
-    const seats = { ...DEFAULT_SEATS_CONFIG, 'worker-deep': DEFAULT_SEATS_CONFIG.worker,
-      routing: { ...DEFAULT_SEATS_CONFIG.routing, important_deep: ['worker-opus', 'worker-deep'] as const, simple_fast: ['worker'] as const } };
+    const seats = { ...FIXED_SEATS, 'worker-deep': FIXED_SEATS.worker,
+      routing: { ...FIXED_SEATS.routing, important_deep: ['worker-opus', 'worker-deep'] as const, simple_fast: ['worker'] as const } };
     const routes = (account: ReturnType<typeof codex>, codex_credit_mode: CodexCreditMode, codex_credit_floor = 0) =>
       formatSeatRoutes(seats, seatAccountQuotas([account], { ...seats.routing, codex_credit_mode, codex_credit_floor }));
     const writer = 'route important_deep: worker-deep (codex gpt-6.3-astra medium; chatgpt exhausted, on credits, pace +45)';
@@ -632,22 +641,22 @@ describe('seat quota routing', () => {
     const creditCovered = seatAccountQuotas([codexWith5h(97, 2, 25, 18, allCreditsRouting)], allCreditsRouting);
     expect(selectSeatRoute('simple_deep', { ...codexOnly, routing: { ...allCreditsRouting, simple_deep: ['worker-deep'] as const } }, creditCovered).id).toBe('worker-deep');
 
-    // Accounts with no quota data (GLM, DeepSeek, google-ai-ultra) rank below known surplus/normal;
-    // unmetered API seats (GLM/DeepSeek) rank above unknown metered accounts (google-ai-ultra).
+    // Accounts with no quota data (DeepSeek, google-ai-ultra) rank below known surplus/normal; an unmetered DeepSeek
+    // seat ranks above an unknown metered account (google-ai-ultra), and GLM ranks after both.
     const workerDeepseek: SeatConfigV1 = {
       runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash', advisor_model: null, effort: null,
-      tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: [],
+      tools: FIXED_SEATS.worker.tools, fleet: [],
     };
     const workerUltra: SeatConfigV1 = {
       runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', advisor_model: null, effort: 'high',
-      tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: [],
+      tools: FIXED_SEATS.worker.tools, fleet: [],
     };
     const mixedSeats = {
-      ...DEFAULT_SEATS_CONFIG,
+      ...FIXED_SEATS,
       'worker-light': PI_GEMINI_SEATS['worker-light'],
       custom: { 'worker-ds': workerDeepseek, 'worker-ultra': workerUltra },
       routing: {
-        ...DEFAULT_SEATS_CONFIG.routing,
+        ...FIXED_SEATS.routing,
         simple_fast: ['worker-light', 'worker-ds', 'worker-ultra', 'worker'] as const,
       },
     };
@@ -656,20 +665,20 @@ describe('seat quota routing', () => {
       id: 'worker',
       line: 'route simple_fast: worker (codex gpt-6.3-astra medium; chatgpt normal, pace -20)',
     });
-    // Exclude chatgpt via 5h tight -> GLM (worker-light, unmetered) wins ahead of DeepSeek (list tiebreak) and google-ai-ultra (unknown).
+    // Exclude chatgpt via 5h tight -> DeepSeek (unmetered) beats google-ai-ultra (unknown) and the GLM seat that the list names first.
     const codex5hTight = seatAccountQuotas([codexWith5h(88, 2, 30, 84)], mixedSeats.routing);
-    expect(selectSeatRoute('simple_fast', mixedSeats, codex5hTight)).toMatchObject({
-      id: 'worker-light',
-      line: 'route simple_fast: worker-light (pi zai/glm-5.3-flash; no quota data); skipped worker: chatgpt 5h tight',
-    });
-    // Remove GLM -> DeepSeek (unmetered) beats google-ai-ultra (unknown).
-    const withoutGlm = { ...mixedSeats, routing: { ...mixedSeats.routing, simple_fast: ['worker-ultra', 'worker-ds', 'worker'] as const } };
-    expect(selectSeatRoute('simple_fast', withoutGlm, codex5hTight).id).toBe('worker-ds');
-    // Only google-ai-ultra + blocked chatgpt -> google-ai-ultra selected.
-    const ultraOnly = { ...mixedSeats, routing: { ...mixedSeats.routing, simple_fast: ['worker-ultra', 'worker'] as const } };
-    expect(selectSeatRoute('simple_fast', ultraOnly, codex5hTight)).toMatchObject({
+    expect(selectSeatRoute('simple_fast', mixedSeats, codex5hTight).id).toBe('worker-ds');
+    // GLM waits behind a seat whose quota is unknown (#4467).
+    const glmAndUltra = { ...mixedSeats, routing: { ...mixedSeats.routing, simple_fast: ['worker-light', 'worker-ultra', 'worker'] as const } };
+    expect(selectSeatRoute('simple_fast', glmAndUltra, codex5hTight)).toMatchObject({
       id: 'worker-ultra',
       line: 'route simple_fast: worker-ultra (pi google-ai-ultra/gemini-4-neon high; google_ai_ultra unknown); skipped worker: chatgpt 5h tight',
+    });
+    // GLM runs when no other seat of the route is eligible.
+    const glmOnly = { ...mixedSeats, routing: { ...mixedSeats.routing, simple_fast: ['worker', 'worker-light'] as const } };
+    expect(selectSeatRoute('simple_fast', glmOnly, codex5hTight)).toMatchObject({
+      id: 'worker-light',
+      line: 'route simple_fast: worker-light (pi zai/glm-5.3-flash; no quota data); skipped worker: chatgpt 5h tight',
     });
 
     // Pool fallback ranks known surplus ahead of tight, excludes 5h-tight candidates via workerQuotaEligible,
@@ -1102,7 +1111,7 @@ function seatsArgv(args: string[], env: Record<string, string>) {
 }
 
 function configureAgySeats(home: string): void {
-  const base = NATIVE_SEATS_PRESET;
+  const base = FIXED_SEATS;
   const worker = base['worker-neon'];
   const workerDeep = { ...worker, model: 'claude-opus-5-5-high' };
   writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
@@ -1201,8 +1210,8 @@ process.exit(1);
     const pool = decodeSeatPool(JSON.parse(result.stdout));
     expect(pool.runtimes.find(entry => entry.id === 'pi')).toEqual({ id: 'pi', installation: 'available', sign_in: 'not_checked', models: 'not_checked' });
     expect(pool.seats.find(row => row.seat === 'worker')?.pool).toMatchObject([
-      { model: 'zai/glm-5.3-flash', status: 'available' },
       { model: 'magpie/codex/gpt-6.3-astra', account: 'chatgpt', status: 'available' },
+      { model: 'zai/glm-5.3-flash', status: 'available' },
     ]);
     const ultraSupported = isSeatSandboxSupportedPlatform(process.platform);
     expect(pool.seats.find(row => row.seat === 'worker')?.excluded).toEqual(expect.arrayContaining([
@@ -1289,11 +1298,11 @@ process.exit(1);
       ['gemini-4-neon-low', 'not_installed'], ['gemini-4-neon-medium', 'not_installed'],
       ['gemini-4-neon-high', 'not_installed'], ['gemini-4-neon-xhigh', 'not_installed'],
       ['google-ai-ultra/gemini-4-neon', 'not_installed'],
-      ['zai/glm-5.3-flash', 'not_installed'], ['magpie/group/deepseek-v4.1-flash', 'not_installed'],
-      ...['low', 'medium', 'high', 'xhigh'].map(effort => [`gemini-helium-${effort}`, 'not_installed']),
-      ['google-ai-ultra/gemini-helium', 'not_installed'],
       ['gpt-6.3-astra', 'not_listed'],
       ['magpie/codex/gpt-6.3-astra', 'not_installed'],
+      ...['low', 'medium', 'high', 'xhigh'].map(effort => [`gemini-helium-${effort}`, 'not_installed']),
+      ['google-ai-ultra/gemini-helium', 'not_installed'],
+      ['magpie/group/deepseek-v4.1-flash', 'not_installed'], ['zai/glm-5.3-flash', 'not_installed'],
     ]);
     const reviewer = report.seats.find(entry => entry.seat === 'reviewer')!;
     expect(reviewer.pool.map(entry => [entry.runtime, entry.model, entry.account])).toEqual([['claude', 'opus', 'claude']]);
@@ -2152,7 +2161,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     const f = fixture('90-left', true);
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({
       agents: { enabled: ['claude', 'codex', 'pi'], uses: { review: [] } },
-      seats: DEFAULT_SEATS_CONFIG,
+      seats: FIXED_SEATS,
     }));
     const nowSec = Math.floor(Date.now() / 1000);
     writeFileSync(join(f.home, '.repo-harness', 'quota', 'claude.json'), JSON.stringify({
@@ -2415,15 +2424,15 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
 
   test('the stored review credit mode routes the gatekeeper on credits and keeps the account line exhausted', () => {
     const f = fixture('exhausted');
-    writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats: DEFAULT_SEATS_CONFIG }));
+    writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats: FIXED_SEATS }));
     const lines = () => quota([], f.env).stdout.trim().split('\n');
     const selected = (text: string[]) => text.filter(line => line.startsWith('gatekeeper:') || line.startsWith('route important_deep:'));
     expect(selected(lines())).toEqual([
       'route important_deep: worker-opus (claude opus high; claude unknown); skipped worker-neon-deep: Antigravity is disabled in Hosts',
       'gatekeeper: none (chatgpt exhausted)',
     ]);
-    writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats: { ...DEFAULT_SEATS_CONFIG,
-      routing: { ...DEFAULT_SEATS_CONFIG.routing, codex_credit_mode: 'review', codex_credit_floor: 2000 } } }));
+    writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats: { ...FIXED_SEATS,
+      routing: { ...FIXED_SEATS.routing, codex_credit_mode: 'review', codex_credit_floor: 2000 } } }));
     const granted = lines();
     expect(selected(granted)).toEqual([
       'route important_deep: worker-opus (claude opus high; claude unknown); skipped worker-neon-deep: Antigravity is disabled in Hosts',
@@ -2477,11 +2486,15 @@ process.exit(0);
     expect(pool.seats.find(row => row.seat === 'worker-light')?.excluded).toContainEqual(expect.objectContaining({ model: 'zai/glm-5.3-flash', status: 'signed_out' }));
     expect(pool.seats.find(row => row.seat === 'reviewer')?.configured).toMatchObject({ in_pool: false, reason: 'no_model' });
 
-    // Once Pi confirms Z.ai authentication, worker-light selects zai/glm-5.3-flash.
+    // GLM is the last fallback: worker-light keeps DeepSeek when Z.ai signs in and takes GLM only without magpie.
     writeZaiPi(true);
     const zaiReady = quota([], f.env);
     expect(zaiReady.status, zaiReady.stderr).toBe(0);
-    expect(zaiReady.stdout).toContain('route simple_fast: worker-light (pi zai/glm-5.3-flash;');
+    expect(zaiReady.stdout).toContain('route simple_fast: worker-light (pi magpie/group/deepseek-v4.1-flash high;');
+    rmSync(join(f.home, '.pi', 'agent', 'extensions', 'magpie.ts'));
+    const zaiOnly = quota([], f.env);
+    expect(zaiOnly.status, zaiOnly.stderr).toBe(0);
+    expect(zaiOnly.stdout).toContain('route simple_fast: worker-light (pi zai/glm-5.3-flash;');
   });
 
   test('a custom agy Claude worker seat adds its agy_other quota row, routes important_deep, and enters the seat pool (#3958)', () => {
@@ -2495,10 +2508,10 @@ process.exit(0);
       fleet: [] as const,
     };
     const seats = {
-      ...DEFAULT_SEATS_CONFIG,
+      ...FIXED_SEATS,
       custom: { 'worker-claude': workerClaude },
       routing: {
-        ...DEFAULT_SEATS_CONFIG.routing,
+        ...FIXED_SEATS.routing,
         important_deep: ['worker-claude', 'worker-opus'] as const,
       },
     };

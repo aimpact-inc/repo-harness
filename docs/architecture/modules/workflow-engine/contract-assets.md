@@ -530,8 +530,8 @@ template-projection 标记为可扩展。`assets/templates/helpers/` 现在只�
   mutation. Helper-path resolution supports only the declared source-checkout
   and packaged-helper layouts; target-repo cwd never becomes an authority.
 - The four managed roles are explorer, deep-reasoner, fast-worker, and
-  gatekeeper. Claude receives source bytes; Codex receives the Sol/Luna family
-  projection with unchanged effort strings. Gatekeeper remains read-only in
+  gatekeeper. Claude receives source bytes; Codex receives the model and
+  effort that `CATALOG_AGENT_TARGET_OVERRIDES` names for each role. Gatekeeper remains read-only in
   both sandbox and prompt semantics.
 - The first 10x failure would be publishing helpers without their fleet source.
   Tarball-content checks, temporary-HOME package smoke, helper parity, and

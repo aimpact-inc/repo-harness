@@ -1,4 +1,5 @@
 import { accountCoveredByCredits, fiveHourQuotaState, weeklyQuotaPace, weeklyQuotaState, weeklyRemainingPercent, type QuotaAccount, type QuotaAccountReport, type QuotaState, type QuotaWindowState } from './quota';
+import { modelFamily } from '../../review/model-family';
 import { catalogSeatAccount } from '../model-catalog';
 import { SHIPPED_MODEL_IDS } from '../recommended-models';
 import type { SeatOverridesV1 } from './seat-overrides';
@@ -199,8 +200,8 @@ export type SeatModelCheck = (id: SeatId, seat: SeatConfigV1) => string | null;
 export type SeatPoolFallback = (id: SeatId, seat: SeatConfigV1, accept: (candidate: SeatConfigV1) => boolean) => SeatConfigV1 | undefined;
 
 interface WorkerRankKey {
-  /** 0 = healthy metered (`surplus`/`normal`), 1 = `tight`/on credits, 2 = no quota account, 3 = `unknown`. */
-  readonly tier: 0 | 1 | 2 | 3;
+  /** 0 = healthy metered (`surplus`/`normal`), 1 = `tight`/on credits, 2 = no quota account, 3 = `unknown`, 4 = GLM. */
+  readonly tier: 0 | 1 | 2 | 3 | 4;
   /** Running workers on the account; weekly `surplus` gets a `-1` offset so surplus leads at equal load while still spreading across waves. */
   readonly load: number;
   /** Weekly pace (`used - elapsed`), lower is better; `0` when unmeasured. */
@@ -249,6 +250,8 @@ function workerRankKey(
   runningWorkers: RunningWorkersByAccount,
   index: number,
 ): WorkerRankKey {
+  // Owner rule: GLM runs only when no other seat of the route is eligible, also when their quota is unknown.
+  if (seat.model !== null && modelFamily(seat.model) === 'zhipu') return { tier: 4, load: 0, pace: 0, index };
   const account = seatAccount(seat);
   const state = workerRankState(id, seat, quota);
   const running = account === null ? 0 : Math.max(0, runningWorkers[account] ?? 0);

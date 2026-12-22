@@ -156,7 +156,7 @@ export const isDeepRoutingClass = (task: RoutingClass): boolean =>
 export function isDeepSeatModelEligible(seat: Pick<SeatConfigV1, 'runtime' | 'model' | 'effort'>): boolean {
   if (seat.runtime === 'claude') {
     return (seat.model === 'opus' || seat.model?.startsWith('claude-opus-') === true)
-      && (seat.effort === null || seat.effort === 'high' || seat.effort === 'xhigh');
+      && (seat.effort === null || seat.effort === 'medium' || seat.effort === 'high' || seat.effort === 'xhigh');
   }
   if (seat.runtime === 'agy') {
     if (seat.model === AGY_OPUS_HIGH_MODEL) return seat.effort === null || seat.effort === 'high' || seat.effort === 'xhigh';
@@ -272,10 +272,11 @@ export const SEAT_SCAFFOLD_SUB_AGENTS = Object.freeze(['deep-reasoner', 'explore
 export type SeatScaffoldSubAgent = typeof SEAT_SCAFFOLD_SUB_AGENTS[number];
 export type PiSubAgentModels = Readonly<Partial<Record<SeatScaffoldSubAgent, string>>>;
 
-const WORKER_LIGHT_MODEL = 'zai/glm-5.3-flash';
+const GLM_FLASH_MODEL = 'zai/glm-5.3-flash';
 export const PI_SUB_AGENT_DEFAULTS = Object.freeze({
   'deep-reasoner': Object.freeze({ model: PI_ASTRA_MODEL, thinking: 'high' }),
-  explorer: Object.freeze({ model: WORKER_LIGHT_MODEL, thinking: 'high' }),
+  // The Google AI Ultra sandbox passes only the Z.ai key to a sub-agent, so a Magpie model cannot be this default.
+  explorer: Object.freeze({ model: GLM_FLASH_MODEL, thinking: 'high' }),
 }) satisfies Readonly<Record<SeatScaffoldSubAgent, { model: string; thinking: string }>>;
 
 export function piSubAgentModel(role: SeatScaffoldSubAgent, overrides?: PiSubAgentModels): string {
@@ -353,11 +354,11 @@ const DEFAULT_ROUTING: SeatRoutingV1 = Object.freeze({
   exhausted_at_or_above_used: DEFAULT_EXHAUSTED_AT_OR_ABOVE_USED,
   codex_credit_mode: 'off',
   codex_credit_floor: 0,
-  important_deep: Object.freeze(['worker-opus', 'worker-neon-deep'] as const),
-  important_fast: Object.freeze(['worker', 'worker-neon', 'worker-opus'] as const),
-  simple_deep: Object.freeze(['worker-neon-deep', 'worker-opus'] as const),
-  simple_fast: Object.freeze(['worker-light', 'worker'] as const),
-  frontend: Object.freeze(['worker-opus', 'worker-neon'] as const),
+  important_deep: Object.freeze(['worker-opus', 'worker-deep', 'worker-neon-deep'] as const),
+  important_fast: Object.freeze(['worker-normal', 'worker', 'worker-neon'] as const),
+  simple_deep: Object.freeze(['worker-normal', 'worker-neon-deep', 'worker-opus', 'worker-deep'] as const),
+  simple_fast: Object.freeze(['worker-sonnet', 'worker-light', 'worker'] as const),
+  frontend: Object.freeze(['worker-normal', 'worker-neon', 'worker-opus'] as const),
   low_quota_explorer: Object.freeze({ model: 'haiku', effort: 'high' }),
   unavailable_pi_providers: Object.freeze([]),
 });
@@ -382,9 +383,11 @@ export const DEFAULT_SEAT_CANDIDATES: Readonly<Record<BuiltinSeatId, readonly Se
     Object.freeze({ runtime: 'codex', model: ASTRA_MODEL, advisor_model: null, effort: 'medium', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
     Object.freeze({ runtime: 'pi', model: PI_ASTRA_MODEL, advisor_model: null, effort: 'medium', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
   ]),
-  'worker-deep': Object.freeze([]),
+  'worker-deep': Object.freeze([
+    Object.freeze({ runtime: 'codex', model: ASTRA_MODEL, advisor_model: null, effort: 'xhigh', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
+  ]),
   'worker-opus': Object.freeze([
-    Object.freeze({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
+    Object.freeze({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'xhigh', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
     Object.freeze({ runtime: 'agy', model: AGY_OPUS_HIGH_MODEL, advisor_model: null, effort: null, tools: AGY_WORKER_SEAT_TOOLS, fleet: EMPTY_FLEET }),
   ]),
   'worker-neon': Object.freeze([
@@ -398,8 +401,8 @@ export const DEFAULT_SEAT_CANDIDATES: Readonly<Record<BuiltinSeatId, readonly Se
   'worker-light': Object.freeze([
     Object.freeze({ runtime: 'agy', model: AGY_HELIUM_XHIGH_MODEL, advisor_model: null, effort: null, tools: AGY_WORKER_SEAT_TOOLS, fleet: EMPTY_FLEET }),
     Object.freeze({ runtime: 'pi', model: PI_GOOGLE_AI_ULTRA_MODELS.helium, advisor_model: null, effort: 'xhigh', tools: WORKER_TOOLS, fleet: EMPTY_FLEET }),
-    Object.freeze({ runtime: 'pi', model: WORKER_LIGHT_MODEL, advisor_model: null, effort: null, tools: WORKER_TOOLS, fleet: EMPTY_FLEET }),
     Object.freeze({ runtime: 'pi', model: MAGPIE_DEEPSEEK_FLASH_MODEL, advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EMPTY_FLEET }),
+    Object.freeze({ runtime: 'pi', model: GLM_FLASH_MODEL, advisor_model: null, effort: null, tools: WORKER_TOOLS, fleet: EMPTY_FLEET }),
   ]),
   gatekeeper: Object.freeze([
     Object.freeze({ runtime: 'codex', model: ASTRA_MODEL, advisor_model: null, effort: 'high', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
@@ -410,10 +413,24 @@ export const DEFAULT_SEAT_CANDIDATES: Readonly<Record<BuiltinSeatId, readonly Se
     GATEKEEPER_LIGHT_DEFAULT,
     Object.freeze({ runtime: 'agy', model: AGY_HELIUM_XHIGH_MODEL, advisor_model: null, effort: null, tools: AGY_READONLY_SEAT_TOOLS, fleet: EMPTY_FLEET }),
     Object.freeze({ runtime: 'pi', model: PI_GOOGLE_AI_ULTRA_MODELS.helium, advisor_model: null, effort: 'xhigh', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
-    Object.freeze({ runtime: 'pi', model: WORKER_LIGHT_MODEL, advisor_model: null, effort: null, tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
+    Object.freeze({ runtime: 'pi', model: GLM_FLASH_MODEL, advisor_model: null, effort: null, tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
   ]),
   reviewer: Object.freeze([
     Object.freeze({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
+  ]),
+});
+
+/**
+ * Worker seats that the defaults ship under `seats.custom`: the owner can edit or remove each one, and a stored section
+ * never gains one. The defaults leave out a seat that no detected host can serve, so its candidates must stay on a runtime
+ * that a built-in default already uses; otherwise an unused seat would block the owner from disabling that host.
+ */
+export const DEFAULT_CUSTOM_SEAT_CANDIDATES: Readonly<Record<CustomWorkerSeatId, readonly SeatConfigV1[]>> = Object.freeze({
+  'worker-normal': Object.freeze([
+    Object.freeze({ runtime: 'claude', model: 'opus', advisor_model: null, effort: 'medium', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
+  ]),
+  'worker-sonnet': Object.freeze([
+    Object.freeze({ runtime: 'claude', model: 'sonnet', advisor_model: null, effort: 'medium', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
   ]),
 });
 
@@ -424,38 +441,16 @@ export function neonDeepSeatStarter(enabledHosts: readonly string[], preferredRu
   return runtime === undefined ? null : NEON_DEEP_STARTERS[runtime];
 }
 
+/** `native` takes the first candidate of each seat. `magpie` prefers the Magpie candidate of a seat that has one. */
 export function defaultSeatsConfig(preset: 'native' | 'magpie' = 'native'): SeatsConfigV1 {
-  if (preset === 'native') {
-    return Object.freeze({
-      orchestrator: DEFAULT_SEAT_CANDIDATES.orchestrator[0]!,
-      council: null,
-      worker: DEFAULT_SEAT_CANDIDATES.worker[0]!,
-      'worker-deep': null,
-      'worker-opus': DEFAULT_SEAT_CANDIDATES['worker-opus'][0]!,
-      'worker-neon': DEFAULT_SEAT_CANDIDATES['worker-neon'][0]!,
-      'worker-neon-deep': DEFAULT_SEAT_CANDIDATES['worker-neon-deep'][0]!,
-      'worker-light': DEFAULT_SEAT_CANDIDATES['worker-light'][0]!,
-      gatekeeper: DEFAULT_SEAT_CANDIDATES.gatekeeper[0]!,
-      'gatekeeper-fallback': null,
-      'gatekeeper-light': DEFAULT_SEAT_CANDIDATES['gatekeeper-light'][0]!,
-      reviewer: DEFAULT_SEAT_CANDIDATES.reviewer[0]!,
-      routing: DEFAULT_ROUTING,
-    });
-  }
+  const starter = (candidates: readonly SeatConfigV1[]): SeatConfigV1 | null =>
+    (preset === 'magpie' ? candidates.find(candidate => candidate.model?.startsWith('magpie/')) : undefined) ?? candidates[0] ?? null;
+  // SAFETY: only the optional seats have an empty candidate list, so each required seat gets a starter.
+  const builtin = Object.fromEntries(SEAT_IDS.map(id => [id, starter(DEFAULT_SEAT_CANDIDATES[id])])) as Pick<SeatsConfigV1, BuiltinSeatId>;
   return Object.freeze({
-    orchestrator: DEFAULT_SEAT_CANDIDATES.orchestrator[0]!,
-    council: null,
-    worker: DEFAULT_SEAT_CANDIDATES.worker[1]!,
-    'worker-deep': null,
-    'worker-opus': DEFAULT_SEAT_CANDIDATES['worker-opus'][0]!,
-    'worker-neon': DEFAULT_SEAT_CANDIDATES['worker-neon'][0]!,
-    'worker-neon-deep': DEFAULT_SEAT_CANDIDATES['worker-neon-deep'][0]!,
-    'worker-light': DEFAULT_SEAT_CANDIDATES['worker-light'][2]!,
-    gatekeeper: DEFAULT_SEAT_CANDIDATES.gatekeeper[1]!,
-    'gatekeeper-fallback': null,
-    'gatekeeper-light': DEFAULT_SEAT_CANDIDATES['gatekeeper-light'][0]!,
-    reviewer: DEFAULT_SEAT_CANDIDATES.reviewer[0]!,
+    ...builtin,
     routing: DEFAULT_ROUTING,
+    custom: Object.freeze(Object.fromEntries(Object.entries(DEFAULT_CUSTOM_SEAT_CANDIDATES).map(([id, candidates]) => [id, candidates[0]!]))),
   });
 }
 

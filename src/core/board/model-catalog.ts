@@ -5,13 +5,13 @@ import { PI_GOOGLE_AI_ULTRA_MODELS, PI_GOOGLE_AI_ULTRA_PREFIX } from './google-a
 export const LOGICAL_MODEL_IDS = [
   'opus',
   'agy-opus',
+  'sonnet',
   'fable',
   'haiku',
   'carbon',
   'neon',
   'helium',
   'astra',
-  'luna',
   'glm-5.3-flash',
   'glm-5.4',
   'deepseek-v4.1-flash',
@@ -81,6 +81,15 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     magpie: null,
     planes: WORKER_SEAT_IDS,
   }),
+  sonnet: defineModel({
+    id: 'sonnet',
+    family: 'anthropic',
+    account: 'claude',
+    native: route('claude', 'sonnet', 'medium'),
+    'google-ai-ultra': null,
+    magpie: null,
+    planes: ['worker-light'],
+  }),
   fable: defineModel({
     id: 'fable',
     family: 'anthropic',
@@ -134,16 +143,7 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     'google-ai-ultra': null,
     magpie: route('pi', PI_ASTRA_MODEL, 'high'),
     // The seat rule also admits review seats and runtime-specific worker routes.
-    planes: ['council', 'deep-reasoner', 'harness-evaluator'],
-  }),
-  luna: defineModel({
-    id: 'luna',
-    family: 'openai',
-    account: 'chatgpt',
-    native: route('codex', 'gpt-6-luna', 'high'),
-    'google-ai-ultra': null,
-    magpie: route('pi', `${PI_CODEX_MODEL_PREFIX}gpt-6-luna`, 'high'),
-    planes: ['explorer'],
+    planes: ['council', 'explorer', 'deep-reasoner', 'harness-evaluator'],
   }),
   'glm-5.3-flash': defineModel({
     id: 'glm-5.3-flash',
@@ -206,34 +206,25 @@ export const AGY_HELIUM_VARIANTS: readonly SeatModelEntryV1[] = Object.freeze([
   AGY_HELIUM_ENTRY,
 ]);
 
-const OPENAI_CODEX_TARGET_LABELS = Object.freeze({
-  luna: 'GPT-6 Luna',
-  astra: 'GPT-6.3 Astra',
-});
-
 export interface AgentTargetOverride {
   readonly model: string;
   readonly effort: string;
   readonly targetDescription: string;
 }
 
-function codexTargetOverride(id: keyof typeof OPENAI_CODEX_TARGET_LABELS, effort: string): AgentTargetOverride {
-  const native = resolveCatalogRoute(id, 'native');
-  if (native === null || native.runtime !== 'codex') throw new Error(`Missing native codex route for ${id}`);
-  return Object.freeze({
-    model: native.model,
-    effort,
-    targetDescription: `${OPENAI_CODEX_TARGET_LABELS[id]} at ${effort} reasoning`,
-  });
-}
+const astraTargetOverride = (effort: string): AgentTargetOverride => Object.freeze({
+  model: ASTRA_MODEL,
+  effort,
+  targetDescription: `GPT-6.3 Astra at ${effort} reasoning`,
+});
 
 // Per-agent Codex target overrides — the only model/effort remaps in the fleet.
 // Every role carries an explicit target so Codex model/effort never drift with
 // the Claude-side family default.
 export const CATALOG_AGENT_TARGET_OVERRIDES: Readonly<Record<string, AgentTargetOverride>> = Object.freeze({
-  explorer: codexTargetOverride('luna', 'high'),
-  'deep-reasoner': codexTargetOverride('astra', 'high'),
-  'harness-evaluator': codexTargetOverride('astra', 'medium'),
+  explorer: astraTargetOverride('medium'),
+  'deep-reasoner': astraTargetOverride('high'),
+  'harness-evaluator': astraTargetOverride('medium'),
 });
 
 /** Check whether a model ID matches a known logical model entry in the catalog. */
