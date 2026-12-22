@@ -2,6 +2,20 @@
 
 All notable changes to this skill are documented here.
 
+## [0.44.1] - 2026-12-23
+
+### Fixed
+
+- `rh update` no longer stops with `drift` on an agent file that rh wrote and the user did not change, after a macOS restart gave the volume a new device number. The same check no longer refuses rh's own Skills in the external Skill setup and in `rh upgrade`. A file that the user changed still gives `drift`. (#4492)
+
+### Documentation
+
+- The seat mailbox matrix has the result of one live run on Claude and on agy: a message round trip, two messages in a row and a message during a session replacement. No product path keeps a message in the queue during an agy relaunch. (#4459)
+
+### Upgrade
+
+- If `rh update --version 0.44.0` stopped with `install agent fleet` and `drift` on a file that you did not change, run `rh update --version 0.44.1`. The option `--force` is not necessary. (#4492)
+
 ## [0.44.0] - 2026-12-23
 
 ### Breaking
