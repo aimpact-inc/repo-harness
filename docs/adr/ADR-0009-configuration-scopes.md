@@ -82,7 +82,7 @@ reader and writer, so `REPO_HARNESS_HOME` moves all of it.
 | `.ai/harness/policy.json`: `publication`, `rules`, `review`, `worktree_strategy`, `security.reviewed_findings`, `internal_pr_authors`, `context.capability_source`, `documentation.language`, `project_profile`, `operations.deploy_sql`, `external_sources`, `minimum_harness_version` | Stays tracked | Read at a git ref, or the same for every clone. |
 | `.ai/harness/policy.json`: `external_tooling.agent_fleet`, `information_lifecycle.retention` | `repos/<key>/config.json` | They set what one machine installs and how long it keeps files. |
 | `.ai/harness/policy.json`: `tasks.research_dir`, `context.map_file`, `harness.runs_dir`, `planning.pending_orchestration_file` | Removed | All 12 registered policies hold the default or no value, and other writers hard-code the same paths. |
-| `.ai/harness/workflow-contract.json` | No writer; removed one release later | `policy.json` is the opt-in marker and holds `minimum_harness_version`. The installed hooks of an earlier release test the old file and exit without a guard when it is absent. The edit and shell guards refuse a repository that has only the old file and name `rh init --repo <path>`, because a package update changes the hook before any command can migrate the repository. |
+| `.ai/harness/workflow-contract.json` | `rh init` writes it when absent for one more release; then removed | `policy.json` is the opt-in marker and holds `minimum_harness_version`. The installed hooks of an earlier release test the old file and exit without a guard when it is absent, also on the host of a teammate who did not update. The edit and shell guards refuse a repository that has only the old file and name `rh init --repo <path>`, because a package update changes the hook before any command can migrate the repository. |
 | `.ai/context/capabilities.json` | Stays tracked, only for `capability_source: registry` | The capability authority of repositories without archctx. |
 | `.ai/context/context-map.json`, `.ai/harness/brain-manifest.json` | Removed | No reader. The capability authority holds the same data. |
 | `.ai/context/capability-source-map.json` | Not written by `init` | `rh capability context sync` makes it with the first entry. |
@@ -118,7 +118,7 @@ Order:
 5. Move runs, checks, failures and evidence. CI writes JUnit files to its own
    temporary directory.
 6. Move the two local policy sections.
-7. One release after slice 2 ships, remove `.ai/harness/workflow-contract.json` and the hook refusal.
+7. One release after slice 2 ships, remove `.ai/harness/workflow-contract.json`, its writer in `rh init` and the hook refusal.
 
 Slices 3 and 4 touch files that the Supervisor work
 ([ADR-0008](ADR-0008-seat-mailbox-supervisor.md)) changes. Start each one after

@@ -158,8 +158,7 @@ export function runHook(opts: RunHookOptions): RunHookResult {
     });
     return { exitCode, reason, ...(repoRoot ? { repoRoot } : {}) };
   };
-  const refuseFormerMarker = (root: string | null): RunHookResult | null => {
-    if (root === null || !fs.existsSync(path.join(root, FORMER_OPT_IN_MARKER_PATH))) return null;
+  const refuseFormerMarker = (root: string): RunHookResult => {
     const message = formerMarkerRefusal(root);
     // Only an admission route denies. Exit 2 on a session or turn event would trap the user.
     return early(route?.failClosed ? 2 : 1, 'former-marker', root, `${HOOK_COMMAND_NAME}: ${message}\n`,
@@ -177,7 +176,8 @@ export function runHook(opts: RunHookOptions): RunHookResult {
     }
     try {
       const repository = resolveAntigravityRepository(payload);
-      if (repository.status !== 'opted-in') return refuseFormerMarker(repository.repoRoot) ?? early(0, repository.status, repository.repoRoot);
+      if (repository.status === 'former-marker') return refuseFormerMarker(repository.repoRoot);
+      if (repository.status !== 'opted-in') return early(0, repository.status, repository.repoRoot);
       repoRoot = repository.repoRoot;
       payload = { ...payload, cwd: repository.cwd };
     } catch {
@@ -186,7 +186,9 @@ export function runHook(opts: RunHookOptions): RunHookResult {
   } else {
     const resolved = resolveHookRepoRoot(opts.cwd ?? process.cwd(), env);
     if (!resolved) return early(0, 'not-in-git-repo', null);
-    if (!isOptIn(resolved)) return refuseFormerMarker(resolved) ?? early(0, 'non-opt-in', resolved);
+    if (!isOptIn(resolved)) {
+      return fs.existsSync(path.join(resolved, FORMER_OPT_IN_MARKER_PATH)) ? refuseFormerMarker(resolved) : early(0, 'non-opt-in', resolved);
+    }
     repoRoot = resolved;
   }
   const repair = `Run rh install --target ${host} --location global.`;

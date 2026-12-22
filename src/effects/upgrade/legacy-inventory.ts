@@ -354,22 +354,43 @@ function classify(
   return { ownership: 'unowned', proof: null, reason: fingerprints.length > 0 ? 'Current bytes do not match the declared retired generated asset.' : 'No ownership proof.' };
 }
 
-const GENERATED_CONTEXT_PURPOSES: readonly unknown[] = ['capability-contract', 'capability-workstream', 'deep-doc'];
+const GENERATED_CONTEXT_PURPOSES = ['capability-contract', 'capability-workstream', 'deep-doc'];
+const GENERATED_CONTEXT_MAP_KEYS = ['version', 'profile', 'root_context_files', 'discoverable_contexts', 'budgets', 'functional_block_selector', 'lsp_profiles'];
+const GENERATED_CONTEXT_ENTRY_KEYS = ['path', 'priority', 'char_budget', 'purpose', 'capability_id', 'functional_block', 'matched_prefix', 'architecture_domain',
+  'architecture_capability', 'target_agent', 'lsp_profile', 'doc_scope', 'verification_hint'];
+const GENERATED_ROOT_CONTEXT_FILES = ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md', 'docs/spec.md', 'tasks/current.md', 'tasks/todo.md', 'tasks/todos.md', 'tasks/lessons.md',
+  '.ai/context/capabilities.json', '.ai/harness/policy.json'];
+const GENERATED_BRAIN_MANIFEST_KEYS = ['version', 'project', 'mode', 'default_brain_path', 'legacy_paths', 'rules', 'entries'];
+const GENERATED_BRAIN_RULES = [
+  'repo-local contracts, hooks, scripts, checks, and evidence remain authoritative',
+  'default brain stores long-lived explanations, runbooks, decisions, references, and patterns',
+  'external brain sync is manual opt-in; hooks and workflow checks do not read, write, or validate external vault state',
+  'hook runtime may sync explicitly opted-in repo-to-brain entries only; it must not query gbrain, MCP, or unregistered default brain paths',
+];
 
-/** The files of a `generated_shape` action, whose released bytes differ per repository. Each test accepts only entries that rh generated. */
+function allIn(values: unknown, released: readonly string[]): boolean {
+  return Array.isArray(values) && values.every((value) => released.includes(value));
+}
+
+/**
+ * The files of a `generated_shape` action, whose released bytes differ per repository. Each test accepts only the keys and
+ * the list values that a release wrote, so one hand-written key, entry or value keeps the file.
+ */
 const GENERATED_SHAPES: Readonly<Record<string, (text: string) => boolean>> = {
   '.ai/context/context-map.json': (text) => {
     const map = parseRecord(text);
-    return Array.isArray(map?.discoverable_contexts) && map.discoverable_contexts.every((entry) =>
-      isRecord(entry) && GENERATED_CONTEXT_PURPOSES.includes(entry.purpose) && typeof entry.char_budget === 'number');
+    return map !== null && allIn(Object.keys(map), GENERATED_CONTEXT_MAP_KEYS) && allIn(map.root_context_files, GENERATED_ROOT_CONTEXT_FILES)
+      && Array.isArray(map.discoverable_contexts) && map.discoverable_contexts.every((entry) => isRecord(entry)
+        && allIn(Object.keys(entry), GENERATED_CONTEXT_ENTRY_KEYS) && allIn([entry.purpose], GENERATED_CONTEXT_PURPOSES) && typeof entry.char_budget === 'number');
   },
   '.ai/context/capability-source-map.json': (text) => {
     const map = parseRecord(text);
-    return map !== null && (map.capabilities === undefined || (isRecord(map.capabilities) && Object.keys(map.capabilities).length === 0));
+    return map !== null && allIn(Object.keys(map), ['version', 'capabilities']) && isRecord(map.capabilities) && Object.keys(map.capabilities).length === 0;
   },
   '.ai/harness/brain-manifest.json': (text) => {
     const manifest = parseRecord(text);
-    return manifest?.mode === 'repo-contract-external-knowledge' && Array.isArray(manifest.entries) && manifest.entries.length === 0;
+    return manifest?.mode === 'repo-contract-external-knowledge' && allIn(Object.keys(manifest), GENERATED_BRAIN_MANIFEST_KEYS)
+      && allIn(manifest.rules ?? [], GENERATED_BRAIN_RULES) && Array.isArray(manifest.entries) && manifest.entries.length === 0;
   },
   'docs/spec.md': (text) => /^# Product Spec: [^\n]+\n\nDescribe the product intent, users, workflows, acceptance scenarios, and constraints before implementation\.\n$/.test(text),
 };
@@ -849,6 +870,14 @@ function unsafeLegacyPathHasEntry(path: string): boolean {
   }
 }
 
+/** A submodule or nested checkout between the root and the path is another repository, so its files are not leftovers of this one. */
+function insideNestedCheckout(root: string, path: string): boolean {
+  for (let directory = dirname(path); directory !== root && directory !== dirname(directory); directory = dirname(directory)) {
+    if (existsSync(join(directory, '.git'))) return true;
+  }
+  return false;
+}
+
 /** Read-only inventory. Shipped retirement records define candidates and ownership proof. */
 export function planLegacyLeftovers(options: LegacyInventoryOptions): { items: LeftoverItem[] } {
   const actions = actionsOf();
@@ -862,6 +891,7 @@ export function planLegacyLeftovers(options: LegacyInventoryOptions): { items: L
   const projectEnabled = options.scope !== 'global' && !isRepoHarnessSourceCheckout(options.cwd);
   // A hook command's position is part of its key: two equal commands are two removals.
   const add = (item: LeftoverItem, position = ''): void => {
+    if (item.location === 'project' && insideNestedCheckout(resolve(options.cwd), item.path)) return;
     const key = `${item.location}:${item.path}:${item.surface}:${item.hookEvent ?? ''}:${item.hookCommand ?? ''}:${position}`;
     const old = items.get(key);
     if (!old || item.retiredBy === 'current-package-skill' || (old.action === 'report' && item.action !== 'report')) items.set(key, item);

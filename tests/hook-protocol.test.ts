@@ -304,6 +304,21 @@ describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () =>
     expectAntigravityDeny(f.run('PreToolUse', 'bash', { cwd: link, toolCall }), 'rh hook failed: bash (repo-lookup-failed); the call is refused');
   }));
 
+  test('a repository with only the former marker is refused by name from cwd and from a second workspace folder', () => withAntigravityFixture(f => {
+    rmSync(join(f.repo, '.ai/harness/policy.json'));
+    writeFileSync(join(f.repo, '.ai/harness/workflow-contract.json'), '{}\n');
+    const plain = join(f.root, 'plain');
+    mkdirSync(plain);
+    initGitRepo(plain);
+    const toolCall = { name: 'run_command', args: { CommandLine: 'echo okay' } };
+    for (const input of [{ cwd: f.cwd, toolCall }, { cwd: plain, workspacePaths: [plain, f.repo], toolCall }]) {
+      const refused = f.run('PreToolUse', 'bash', input);
+      expect(JSON.parse(refused.stdout)).toMatchObject({ decision: 'deny', reason: expect.stringContaining('Run: rh init --repo ') });
+    }
+    const stop = f.run('Stop', 'default', { cwd: f.cwd, executionNum: 0 });
+    expect([stop.status, stop.stdout]).toEqual([0, '']);
+  }));
+
   test('blocks malformed guard arguments and relative edit paths before dispatch', () => withAntigravityFixture(f => {
     const rows = [
       ['bash', 'run_command', {}], ['bash', 'run_command', { CommandLine: 3 }],

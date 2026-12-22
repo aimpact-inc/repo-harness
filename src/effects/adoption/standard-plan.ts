@@ -8,6 +8,7 @@ import type { AdoptionOperation, AdoptionWarning, WriteFileOperation } from "../
 import { makeOperationId } from "../../core/adoption/operations";
 import { gitignoreManagedBlockOperation, ignoreBlockProof } from "./gitignore-plan";
 import { upsertManagedBlock } from "../../core/adoption/managed-block";
+import { FORMER_OPT_IN_MARKER_PATH, minimumHarnessVersionOf } from "../../core/adoption/minimum-harness-version";
 import { planLegacyLeftovers } from "../upgrade/legacy-inventory";
 import { runGit } from "../git/run-git";
 import { pruneUnknownPolicyKeys } from "../../core/workflow/policy-schema";
@@ -17,6 +18,9 @@ import { isReleasedPackageScript } from "../upgrade/released-values";
 
 const ASSET_ROOT = join(import.meta.dir, "..", "..", "..", "assets");
 const TEMPLATE_ROOT = join(ASSET_ROOT, "templates");
+
+/** The hooks that release 0.43.0 and earlier installed guard only a repository that has this file. Removed with `FORMER_OPT_IN_MARKER_PATH`. */
+const FORMER_OPT_IN_MARKER = `${JSON.stringify({ kind: "repo-harness.workflow-contract-marker", protocol: 1 }, null, 2)}\n`;
 
 type JsonObject = Record<string, unknown>;
 
@@ -290,10 +294,12 @@ export function planStandardAdoption(opts: StandardPlanOptions): { operations: A
   // The schema lists every key that a reader uses. Any other key leaves, so a
   // retired key needs no retirement rule; a schema key keeps its value.
   const { policy, removed: unknownKeys } = pruneUnknownPolicyKeys(merged);
+  minimumHarnessVersionOf(policy);
   const policyRaw = fileContent(opts.repoRoot, ".ai/harness/policy.json");
   const policyText = policyRaw === undefined ? jsonContent(policy) : renderJsonObjectUpdate(policyRaw, policy);
 
   operations.push(writeOperation(opts.repoRoot, ".ai/harness/policy.json", policyText, "Merge harness policy defaults and remove policy keys that no reader uses", { risk: "medium" }));
+  operations.push(writeOperation(opts.repoRoot, FORMER_OPT_IN_MARKER_PATH, FORMER_OPT_IN_MARKER, "Keep the installed hooks of an earlier release active", { ifMissing: true }));
 
   const gitignore = fileContent(opts.repoRoot, ".gitignore") ?? "";
   const gitignoreOperation = gitignoreManagedBlockOperation(opts.repoRoot, "planned");

@@ -1,6 +1,7 @@
 import { lstatSync, realpathSync, statSync } from 'fs';
 import { dirname, isAbsolute, join } from 'path';
 import { CMD_MANAGED_HOOK_PREFIX } from '../../core/adoption/managed-hook-config';
+import { FORMER_OPT_IN_MARKER_PATH } from '../../core/adoption/minimum-harness-version';
 import { POLICY_PATH } from '../../core/workflow/policy-schema';
 import { shellQuote } from '../../core/shell-quote';
 import { ANTIGRAVITY_BRAIN_ROOTS } from '../../effects/board/antigravity-transcript';
@@ -155,7 +156,7 @@ export function antigravityEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEn
 }
 
 type AntigravityRepository =
-  | { readonly status: 'opted-in'; readonly cwd: string; readonly repoRoot: string }
+  | { readonly status: 'opted-in' | 'former-marker'; readonly cwd: string; readonly repoRoot: string }
   | { readonly status: 'not-in-git-repo' | 'non-opt-in'; readonly repoRoot: string | null };
 
 function canonicalDirectory(value: unknown, label: string): string {
@@ -180,20 +181,19 @@ function existingWorkspace(entry: unknown): string | null {
   }
 }
 
-function findAntigravityRepository(dir: string): { readonly status: 'opted-in' | 'non-opt-in'; readonly repoRoot: string } | { readonly status: 'not-in-git-repo'; readonly repoRoot: null } {
+function findAntigravityRepository(dir: string): { readonly status: 'opted-in' | 'former-marker' | 'non-opt-in'; readonly repoRoot: string } | { readonly status: 'not-in-git-repo'; readonly repoRoot: null } {
   for (let current = dir; ; current = dirname(current)) {
     const git = lstatSync(join(current, '.git'), { throwIfNoEntry: false });
     if (git) {
       if (!git.isDirectory() && !git.isFile()) throw new HookPayloadError('invalid .git entry');
-      return lstatSync(join(current, POLICY_PATH), { throwIfNoEntry: false })
-        ? { status: 'opted-in', repoRoot: current }
-        : { status: 'non-opt-in', repoRoot: current };
+      const has = (marker: string) => lstatSync(join(current, marker), { throwIfNoEntry: false }) !== undefined;
+      return { status: has(POLICY_PATH) ? 'opted-in' : has(FORMER_OPT_IN_MARKER_PATH) ? 'former-marker' : 'non-opt-in', repoRoot: current };
     }
     if (dirname(current) === current) return { status: 'not-in-git-repo', repoRoot: null };
   }
 }
 
-/** Resolve the opted-in repository across `cwd` and `workspacePaths`, keeping the canonical command `cwd`. */
+/** Resolve the one repository with a marker across `cwd` and `workspacePaths`, keeping the canonical command `cwd`. */
 export function resolveAntigravityRepository(payload: HookPayload): AntigravityRepository {
   const rawCwd = payloadValue(payload, 'cwd');
   const rawWorkspaces = payloadValue(payload, 'workspace_paths');
@@ -214,16 +214,16 @@ export function resolveAntigravityRepository(payload: HookPayload): AntigravityR
       }
     }
   }
-  const optedIn = new Set<string>();
+  const marked = new Map<string, 'opted-in' | 'former-marker'>();
   let nonOptInRoot: string | null = null;
   for (const dir of candidates) {
     const found = findAntigravityRepository(dir);
-    if (found.status === 'opted-in') optedIn.add(found.repoRoot);
+    if (found.status === 'opted-in' || found.status === 'former-marker') marked.set(found.repoRoot, found.status);
     else if (found.status === 'non-opt-in' && nonOptInRoot === null) nonOptInRoot = found.repoRoot;
   }
-  if (optedIn.size > 1) throw new HookPayloadError('multiple opted-in repositories in workspacePaths');
-  const [repoRoot] = optedIn;
-  if (repoRoot !== undefined) return { status: 'opted-in', cwd, repoRoot };
+  if (marked.size > 1) throw new HookPayloadError('multiple opted-in repositories in workspacePaths');
+  const [match] = marked;
+  if (match) return { status: match[1], cwd, repoRoot: match[0] };
   if (nonOptInRoot !== null) return { status: 'non-opt-in', repoRoot: nonOptInRoot };
   return { status: 'not-in-git-repo', repoRoot: null };
 }
@@ -234,6 +234,7 @@ function renderAntigravity(outcome: HookOutcome): ReturnType<HostAdapter['render
     return { stdout: '', stderr: 'repo-harness-hook: invalid Antigravity route\n', exitCode: outcome.exitCode };
   }
   if (isAntigravityGuard(outcome)) {
+    if (outcome.reason === 'former-marker') return emit({ decision: 'deny', reason: outcome.diagnostics.trimEnd() });
     if ((outcome.reason === 'invalid-payload' || outcome.reason === 'seat-edit-scope' || outcome.reason === 'seat-tool-scope') && outcome.permission?.decision === 'deny') {
       return emit({ decision: 'deny', reason: outcome.permission.reason });
     }

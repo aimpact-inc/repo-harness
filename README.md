@@ -85,7 +85,9 @@ your-repo/
 ├── AGENTS.md · CLAUDE.md · GEMINI.md   # agent rules, one standalone file per host
 ├── .ai/
 │   ├── context/capabilities.json       # capability registry, only without archctx
-│   └── harness/policy.json             # repository policy; it also opts the repo in
+│   └── harness/
+│       ├── policy.json                 # repository policy; it also opts the repo in
+│       └── workflow-contract.json      # former marker, for hooks of 0.43.0 and earlier
 └── .gitignore                          # one managed block appended
 ```
 
