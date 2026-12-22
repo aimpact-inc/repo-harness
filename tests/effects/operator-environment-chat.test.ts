@@ -66,7 +66,8 @@ describe('environment chat contract', () => {
   test('the message decoder is closed and binds action_id to the repair prefill', () => {
     const sessionId = randomUUID();
     expect(decodeEnvironmentChatMessageRequest({ runtime: 'claude', text: 'fix it', source: 'typed' }))
-      .toEqual({ session_id: null, runtime: 'claude', text: 'fix it', source: 'typed', action_id: null });
+      .toEqual({ session_id: null, runtime: 'claude', model: null, text: 'fix it', source: 'typed', action_id: null });
+    expect(decodeEnvironmentChatMessageRequest({ runtime: 'claude', model: 'haiku', text: 'fix it', source: 'typed' }).model).toBe('haiku');
     expect(decodeEnvironmentChatMessageRequest({ session_id: sessionId, text: 'go', source: 'repair_prefill', action_id: REPAIR.id }).action_id).toBe(REPAIR.id);
     for (const fields of [
       { text: 'x', source: 'typed' },
@@ -78,6 +79,8 @@ describe('environment chat contract', () => {
       { runtime: 'claude', text: 'x', source: 'auto' },
       { runtime: 'claude', text: 'x', source: 'typed', extra: 1 },
       { session_id: 'not-a-uuid', text: 'x', source: 'typed' },
+      { runtime: 'claude', model: '--dangerously-skip-permissions', text: 'x', source: 'typed' },
+      { session_id: sessionId, model: 'haiku', text: 'x', source: 'typed' },
     ]) expect(() => decodeEnvironmentChatMessageRequest(fields)).toThrow('environment_chat_request_invalid');
   });
 
@@ -608,7 +611,8 @@ describe('environment chat routes', () => {
     const h = directChat(({ input, say }) => say(input));
     let chat = h.host();
     const start = async (session_id: string | null, text: string) => {
-      const accepted = await chat.start({ session_id, text, runtime: session_id === null ? 'claude' : null, source: 'typed', action_id: null });
+      const opens = session_id === null;
+      const accepted = await chat.start({ session_id, text, runtime: opens ? 'claude' : null, model: opens ? 'haiku' : null, source: 'typed', action_id: null });
       await chat.settled();
       return chat.view(accepted.session_id)!;
     };
@@ -618,6 +622,7 @@ describe('environment chat routes', () => {
     expect(args.slice(args.indexOf('--tools'), args.indexOf('--tools') + 2)).toEqual(['--tools', '']);
     expect(args.slice(args.indexOf('--setting-sources'), args.indexOf('--setting-sources') + 2)).toEqual(['--setting-sources', 'project,local']);
     expect(args).toContain('--strict-mcp-config');
+    expect(args).toContain('--model=haiku');
     expect(args).not.toContain('--bare');
     expect(launch).toMatchObject({
       home: h.home, config: join(h.home, 'custom-claude'),
@@ -644,6 +649,7 @@ describe('environment chat routes', () => {
       ['one', 'completed'], ['two', 'completed'], ['three', 'completed'],
     ]);
     expect(h.launches()[1]?.args).toContain(`--resume=${nativeId}`);
+    expect(h.launches()[1]?.args).toContain('--model=haiku');
   });
 
   test.each([['abort', 'aborted'], ['timeout', 'failed']] as const)('%s ends the turn and terminates the process tree', async (operation, state) => {
@@ -655,7 +661,7 @@ describe('environment chat routes', () => {
     }, operation === 'timeout' ? 1000 : undefined);
     const chat = host();
     try {
-      const accepted = await chat.start({ runtime: 'claude', text: 'hold process tree', source: 'typed', session_id: null, action_id: null });
+      const accepted = await chat.start({ runtime: 'claude', model: null, text: 'hold process tree', source: 'typed', session_id: null, action_id: null });
       const { pid, childPid } = await running.promise;
       if (operation === 'abort') chat.abort(accepted.session_id);
       await chat.settled();

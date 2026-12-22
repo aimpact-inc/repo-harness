@@ -98,6 +98,7 @@ export function environmentChatMessagesWriteRoute(input: EnvironmentChatRouteInp
           const started = await hostCall(() => input.host().start({
             session_id: request.session_id,
             runtime: request.runtime !== null && isEnvironmentChatRuntimeId(request.runtime) ? request.runtime : null,
+            model: request.model,
             text: request.text,
             source: request.source,
             action_id: request.action_id,

@@ -1,5 +1,6 @@
 import { Scroll, signal, Text, View } from "nsh";
 import {
+  ENVIRONMENT_CHAT_MODELS,
   ENVIRONMENT_CHAT_TEXT_MAX_CHARS,
   type EnvironmentChatToolV1,
   type EnvironmentChatTurnState,
@@ -163,6 +164,14 @@ export function EnvironmentChat(props: EnvironmentChatProps) {
     const id = current();
     return id === null ? t("environment.chat.runtime") : runtimeName(id);
   };
+  /** The model labels of the current runtime. */
+  const modelLabels = (): Readonly<Record<string, string>> => {
+    const id = current();
+    return id === null ? {} : ENVIRONMENT_CHAT_MODELS[id];
+  };
+  const models = (): readonly (string | null)[] => [null, ...Object.keys(modelLabels())];
+  const modelName = (id: string | null) =>
+    id === null ? t("environment.chat.model.default") : (modelLabels()[id] ?? id);
   const running = () => view()?.active_turn != null;
   const tooLong = () => environmentChatTextTooLongForSend(chat.draft());
   const canSend = () =>
@@ -195,35 +204,64 @@ export function EnvironmentChat(props: EnvironmentChatProps) {
 
       <SheetContent>
         <View class="flex-row items-center justify-between gap-2">
-          <DropdownMenu
-            align="start"
-            trigger={
-              <Button
-                testID="environment-chat-runtime"
-                size="sm"
-                variant="outline"
-                disabled={chat.sessionId() !== null}
-                accessibilityLabel={`${t("environment.chat.runtime")} ${currentName()}`}
-              >
-                {currentName()}
-                <Icon name="chevron-down" class="text-muted-foreground" />
-              </Button>
-            }
-          >
-            <Each of={chat.runtimes()} key={(choice) => choice.id}>
-              {(choice) => (
-                <DropdownMenuItem
-                  testID={`environment-chat-runtime-${choice().id}`}
-                  disabled={choice().blocked !== null}
-                  description={choice().blocked === null ? undefined : t(`environment.chat.blocked.${choice().blocked!}`)}
-                  trailingIcon={choice().id === current() ? "check" : undefined}
-                  onSelect={() => chat.setRuntime(choice().id)}
+          <View class="flex-row items-center gap-2">
+            <DropdownMenu
+              align="start"
+              trigger={
+                <Button
+                  testID="environment-chat-runtime"
+                  size="sm"
+                  variant="outline"
+                  disabled={chat.sessionId() !== null}
+                  accessibilityLabel={`${t("environment.chat.runtime")} ${currentName()}`}
                 >
-                  {runtimeName(choice().id)}
-                </DropdownMenuItem>
-              )}
-            </Each>
-          </DropdownMenu>
+                  {currentName()}
+                  <Icon name="chevron-down" class="text-muted-foreground" />
+                </Button>
+              }
+            >
+              <Each of={chat.runtimes()} key={(choice) => choice.id}>
+                {(choice) => (
+                  <DropdownMenuItem
+                    testID={`environment-chat-runtime-${choice().id}`}
+                    disabled={choice().blocked !== null}
+                    description={choice().blocked === null ? undefined : t(`environment.chat.blocked.${choice().blocked!}`)}
+                    trailingIcon={choice().id === current() ? "check" : undefined}
+                    onSelect={() => chat.setRuntime(choice().id)}
+                  >
+                    {runtimeName(choice().id)}
+                  </DropdownMenuItem>
+                )}
+              </Each>
+            </DropdownMenu>
+            <DropdownMenu
+              align="start"
+              trigger={
+                <Button
+                  testID="environment-chat-model"
+                  size="sm"
+                  variant="outline"
+                  disabled={chat.sessionId() !== null || current() === null}
+                  accessibilityLabel={`${t("environment.chat.model")} ${modelName(chat.model())}`}
+                >
+                  {modelName(chat.model())}
+                  <Icon name="chevron-down" class="text-muted-foreground" />
+                </Button>
+              }
+            >
+              <Each of={models()} key={(id) => id ?? "default"}>
+                {(id) => (
+                  <DropdownMenuItem
+                    testID={`environment-chat-model-${id() ?? "default"}`}
+                    trailingIcon={id() === chat.model() ? "check" : undefined}
+                    onSelect={() => chat.setModel(id())}
+                  >
+                    {modelName(id())}
+                  </DropdownMenuItem>
+                )}
+              </Each>
+            </DropdownMenu>
+          </View>
           <If when={chat.sessionId() !== null}>
             <Button
               testID="environment-chat-restart"

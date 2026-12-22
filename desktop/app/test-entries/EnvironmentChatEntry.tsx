@@ -199,7 +199,7 @@ function EnvironmentChatTestRoot() {
     const post = list[list.length - 1];
     return post === undefined
       ? "none"
-      : `${post.source}:${post.action_id ?? "none"}:${post.runtime ?? post.session_id ?? "none"}`;
+      : `${post.source}:${post.action_id ?? "none"}:${post.runtime ?? post.session_id ?? "none"}${post.model === undefined ? "" : `:${post.model}`}`;
   };
 
   return (
