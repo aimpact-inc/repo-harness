@@ -61,7 +61,7 @@ const GIT_PROBE_SCRIPTS = {
 } as const;
 
 async function fixture(options: {
-  optIn?: boolean;
+  optIn?: boolean | 'former-marker';
   gitRepo?: boolean;
   probe?: () => Promise<PiCapability>;
   bridge?: (env: NodeJS.ProcessEnv) => ObservedBridge;
@@ -89,7 +89,7 @@ async function fixture(options: {
   writeFileSync(join(root, '.gitignore'), '.ai/harness/state/\n.ai/harness/runs/\n.ai/harness/handoff/\n');
   if (options.optIn !== false) {
     mkdirSync(join(root, '.ai/harness'), { recursive: true });
-    writeFileSync(join(root, '.ai/harness/policy.json'), '{}\n');
+    writeFileSync(join(root, '.ai/harness', options.optIn === 'former-marker' ? 'workflow-contract.json' : 'policy.json'), '{}\n');
   }
   if (options.gitRepo !== false) commitAll(root, 'SDK fixture');
   const bin = join(home, 'bin');
@@ -450,6 +450,16 @@ describe('Pi real SDK with scripted provider fixture', () => {
       expect(probes).toBe(0);
       expect(f.bridges.flatMap(bridge => bridge.requests)).toHaveLength(0);
       expect(customMessages(f.session)).toHaveLength(0);
+    } finally { await f.close(); }
+  });
+
+  test('a repository with only the former marker refuses mutations and names rh init', async () => {
+    const f = await fixture({ optIn: 'former-marker' });
+    try {
+      const refused = await f.tool('write', { path: 'normal.txt', content: 'unguarded write' });
+      expect(refused.isError).toBe(true);
+      expect(JSON.stringify(refused)).toContain('rh init --repo');
+      expect(readFileSync(join(f.root, 'normal.txt'), 'utf8')).toBe('original\n');
     } finally { await f.close(); }
   });
 

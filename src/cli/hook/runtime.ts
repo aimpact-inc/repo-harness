@@ -161,7 +161,9 @@ export function runHook(opts: RunHookOptions): RunHookResult {
   const refuseFormerMarker = (root: string | null): RunHookResult | null => {
     if (root === null || !fs.existsSync(path.join(root, FORMER_OPT_IN_MARKER_PATH))) return null;
     const message = formerMarkerRefusal(root);
-    return early(2, 'former-marker', root, `${HOOK_COMMAND_NAME}: ${message}\n`, { decision: 'deny', reason: message });
+    // Only an admission route denies. Exit 2 on a session or turn event would trap the user.
+    return early(route?.failClosed ? 2 : 1, 'former-marker', root, `${HOOK_COMMAND_NAME}: ${message}\n`,
+      route?.failClosed ? { decision: 'deny', reason: message } : undefined);
   };
 
   let repoRoot: string;

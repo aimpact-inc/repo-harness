@@ -210,6 +210,10 @@ describe('typed hook runtime', () => {
       writeFileSync(join(root, '.ai/harness/workflow-contract.json'), '{}\n');
       const refused = runHook({ event: 'PreToolUse', routeId: 'edit', cwd: root, input: JSON.stringify({ tool_input: { file_path: 'README.md' } }), env: env(root) });
       expect(refused).toMatchObject({ exitCode: 2, reason: 'former-marker' });
+      // Exit 2 on a session or turn event would trap the user, so these events only report.
+      for (const [event, routeId] of [['SessionStart', 'default'], ['UserPromptSubmit', 'inbox'], ['Stop', 'default']] as const) {
+        expect(runHook({ event, routeId, cwd: root, input: '{}', env: env(root) })).toMatchObject({ exitCode: 1, reason: 'former-marker' });
+      }
     } finally { clean(root); }
   }, 30_000);
 
