@@ -1,4 +1,4 @@
-import { computed, effect, signal, Text, View, type JSX } from "nsh";
+import { computed, effect, signal, Text, View } from "nsh";
 import { OperatorHost } from "repo-harness-native";
 import {
   ageWords,
@@ -6,45 +6,18 @@ import {
   writeReportingLanguage,
   type ReportingHost,
 } from "../../api/reads";
-import skillManifest from "@rh/assets/skill-commands/manifest.json";
-import type { QuotaReport, QuotaAccountReport } from "@rh/core/board/seats-dispatch/quota";
-import {
-  isSurfaceOwner,
-  SKILL_TIERS,
-  skillTierForOwner,
-  type SkillTier,
-} from "@rh/core/skill-surface/plugin-manifest";
-import {
-  SETUP_HOSTS,
-  type SetupCheck,
-  type SetupCheckStatus,
-  type SetupFleetRole,
-  type SetupHookMismatch,
-  type SetupHost,
-  type SetupHostFacts,
-  type SetupInstallSelection,
-  type SetupSkill,
-  type SetupSnapshotV2,
-} from "@rh/core/setup/types";
+import type { SetupHost, SetupSnapshotV2 } from "@rh/core/setup/types";
 import { REPORTING_LANGUAGES, REPORTING_PRESETS } from "@rh/core/host-config/reporting-languages";
-import type { EnvironmentChatRecheckState } from "@rh/core/operator/environment-chat";
 import { CommandLine } from "../../components/CommandLine";
-import { ToolGroup } from "../../components/ToolGroup";
-import { RECHECK_BADGE } from "../environment/environment-chat-api";
+import { HostMatrixHead, HostMatrixRow } from "../../components/HostMatrix";
 import { settingRefusalText } from "../../api/refusal-text";
-import { isOperatorMessageKey, t, type OperatorMessageKey } from "../../i18n";
-import type { SemanticTone } from "../../theme/tokens";
+import { t, type OperatorMessageKey } from "../../i18n";
 import {
   Alert,
   AlertDescription,
   AlertTitle,
-  Badge,
   Button,
   Card,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-  Collapsible,
   Empty,
   EmptyContent,
   EmptyDescription,
@@ -58,7 +31,6 @@ import {
   ItemGroup,
   ItemTitle,
   Select,
-  Separator,
   Spinner,
   type IconName,
 } from "../../ui";
@@ -68,242 +40,8 @@ import {
   QuotaWindow,
   QUOTA_TONE,
 } from "../board/SeatsPage";
-import {
-  hostSentence,
-  orderSkills,
-  SETUP_CHECK_COMMAND,
-  SKILL_UPDATE_COMMAND,
-  skillAbnormal,
-  skillCell,
-  type SkillCell,
-} from "./setup-api";
-
-const CHECK_TONE: Readonly<Record<SetupCheckStatus, SemanticTone>> = {
-  ok: "ok",
-  warn: "warning",
-  fail: "danger",
-  needs_agent: "warning",
-  na: "neutral",
-};
-
-const SKILL_CELL: Readonly<
-  Record<SkillCell, { readonly key: OperatorMessageKey; readonly tone: SemanticTone }>
-> = {
-  "ok link": { key: "setup.skillState.okLink", tone: "ok" },
-  "ok copy": { key: "setup.skillState.okCopy", tone: "ok" },
-  drift: { key: "setup.skillState.drift", tone: "warning" },
-  missing: { key: "setup.skillState.missing", tone: "warning" },
-  "stale copy": { key: "setup.skillState.staleCopy", tone: "warning" },
-  "dangling link": { key: "setup.skillState.danglingLink", tone: "danger" },
-  "wrong link": { key: "setup.skillState.wrongLink", tone: "danger" },
-  "invalid path type": { key: "setup.skillState.invalidPathType", tone: "danger" },
-  "source missing": { key: "setup.skillState.sourceMissing", tone: "danger" },
-  "unowned real directory": {
-    key: "setup.skillState.unownedRealDirectory",
-    tone: "danger",
-  },
-  not_supported: { key: "setup.skillState.notSupported", tone: "neutral" },
-  not_installed: { key: "setup.skillState.notInstalled", tone: "unknown" },
-  not_judged: { key: "setup.skillState.notJudged", tone: "unknown" },
-};
-
-const SKILL_PROJECTION_CHECK = "doctor.skill-projection";
-const skillOwners = new Map(skillManifest.packages.map((pkg) => [pkg.name, pkg.owner]));
-
-const hostName = (host: SetupHost) => t(`setup.host.${host}`);
-
-function mismatchText(mismatch: SetupHookMismatch): string {
-  const kind =
-    mismatch.kind === "field-mismatch"
-      ? t("setup.mismatch.field", {
-          field: mismatch.field ?? t("setup.mismatch.someField"),
-        })
-      : t(`setup.mismatch.${mismatch.kind}`);
-  return `${mismatch.event} · ${mismatch.route_id ?? t("setup.mismatch.unnamed")} · ${kind}`;
-}
-
-export function hostSentenceText(facts: SetupHostFacts): string {
-  const sentence = hostSentence(facts);
-  switch (sentence.kind) {
-    case "package":
-      return t(`setup.host.piPackage.${sentence.status}`);
-    case "not_reported":
-      return t("setup.host.notReported", { host: hostName(facts.host) });
-    case "not_detected":
-      return t("setup.host.notDetected");
-    case "not_inspected":
-      return t("setup.host.notInspected");
-    case "not_configured":
-      return t("setup.host.notConfigured", {
-        managed: sentence.managed,
-        expected: sentence.expected,
-      });
-    case "connected": {
-      const parts = [
-        t("setup.host.connected", {
-          managed: sentence.managed,
-          expected: sentence.expected,
-        }),
-      ];
-      if (sentence.mismatches > 0) {
-        parts.push(
-          sentence.mismatches === 1
-            ? t("setup.host.mismatchOne")
-            : t("setup.host.mismatches", { count: sentence.mismatches }),
-        );
-      } else if (sentence.projection === null) {
-        parts.push(t("setup.host.notCompared"));
-      }
-      return parts.join(" · ");
-    }
-  }
-}
-
-function hostTone(facts: SetupHostFacts): SemanticTone {
-  if (facts.host === "pi") {
-    return facts.package_check === null ? "neutral" : CHECK_TONE[facts.package_check];
-  }
-  return facts.adapter_check === null ? "neutral" : CHECK_TONE[facts.adapter_check];
-}
-
-// A status mark is a Lucide icon in the status's text step, so it holds 4.5:1 beside its words.
-const TONE_MARK: Readonly<Record<SemanticTone, { readonly icon: IconName; readonly class: string }>> = {
-  ok: { icon: "circle-check", class: "text-success-text" },
-  warning: { icon: "triangle-alert", class: "text-warning-text" },
-  danger: { icon: "circle-x", class: "text-danger-text" },
-  neutral: { icon: "minus", class: "text-muted-foreground" },
-  unknown: { icon: "circle-alert", class: "text-muted-foreground" },
-  info: { icon: "info", class: "text-info-text" },
-  codex: { icon: "info", class: "text-info-text" },
-  accent: { icon: "info", class: "text-brand-text" },
-  claude: { icon: "info", class: "text-brand-text" },
-};
-
-function StatusMark(props: { readonly tone: SemanticTone }) {
-  return <Icon name={TONE_MARK[props.tone].icon} class={`size-3.5 ${TONE_MARK[props.tone].class}`} />;
-}
-
-/** A list row under a hairline rule. */
-function Row(props: { readonly class?: string; readonly children?: JSX.Element }) {
-  return (
-    <View>
-      <Separator />
-      <View class={props.class}>{props.children}</View>
-    </View>
-  );
-}
-
-function SectionHeading(props: {
-  readonly title: string;
-  readonly subtitle?: string;
-  readonly right?: JSX.Element;
-}) {
-  return (
-    <CardHeader class="flex-row items-center justify-between gap-3">
-      <View class="flex-1 min-w-0 gap-1.5">
-        <CardTitle>{props.title}</CardTitle>
-        <If when={props.subtitle}>{(sub) => <CardDescription>{sub()}</CardDescription>}</If>
-      </View>
-      {props.right}
-    </CardHeader>
-  );
-}
-
-/** The repair entry of the environment chat on a check row, and the newest recheck of that check. */
-export interface CheckRepair {
-  readonly onRepair: (check: SetupCheck) => void;
-  readonly recheck: (checkId: string) => EnvironmentChatRecheckState | null;
-  /** The recheck passed after the shown snapshot was collected, so the row's own status is out of date. */
-  readonly fixed: (checkId: string) => boolean;
-}
-
-/** A check in the owner's words when its id has them; its own title then stands under it. */
-export function CheckRow(props: { readonly check: SetupCheck; readonly repair?: CheckRepair }) {
-  const open = signal(false);
-  const recheck = () => props.repair?.recheck(props.check.id) ?? null;
-  const fixed = () => props.repair?.fixed(props.check.id) ?? false;
-  const words = () => {
-    const key = `setup.checkTitle.${props.check.id}`;
-    return isOperatorMessageKey(key) ? t(key) : null;
-  };
-  const askable = () => (props.check.status === "needs_agent" && !fixed() ? props.repair : undefined);
-  return (
-    <Row class="py-2.5">
-      <Collapsible
-        open={open()}
-        class="gap-1.5"
-        trigger={
-          <View class="gap-1.5">
-            <View class="flex-row flex-wrap items-center gap-2">
-              <StatusMark tone={fixed() ? "ok" : CHECK_TONE[props.check.status]} />
-              <Text class="flex-1 min-w-60 text-sm font-medium text-strong">{words() ?? props.check.title}</Text>
-              <If
-                when={recheck()}
-                else={
-                  <If when={askable() === undefined}>
-                    <Text class="text-xs text-muted-foreground">
-                      {t(`setup.check.status.${props.check.status}`)}
-                    </Text>
-                  </If>
-                }
-              >
-                {(state) => (
-                  <View>
-                    <Badge testID={`check-recheck-${props.check.id}`} variant={RECHECK_BADGE[state()]}>
-                      {t(`environment.chat.recheck.${state()}` as OperatorMessageKey)}
-                    </Badge>
-                  </View>
-                )}
-              </If>
-              <If when={askable()}>
-                {(repair) => (
-                  <Button
-                    testID={`check-repair-${props.check.id}`}
-                    size="sm"
-                    variant="outline"
-                    onPress={() => repair().onRepair(props.check)}
-                  >
-                    <Icon name="bot" />
-                    {t("environment.chat.repair")}
-                  </Button>
-                )}
-              </If>
-              <Button
-                testID={`check-details-${props.check.id}`}
-                size="sm"
-                variant="ghost"
-                expanded={open()}
-                onPress={() => open.set(!open())}
-              >
-                <Icon name={open() ? "chevron-down" : "chevron-right"} class="text-muted-foreground" />
-                {t("setup.check.details")}
-              </Button>
-            </View>
-            <If when={askable() === undefined && !fixed() ? props.check.command : null}>
-              {(command) => (
-                <View class="pl-6">
-                  <CommandLine command={command()} />
-                </View>
-              )}
-            </If>
-          </View>
-        }
-      >
-        <View class="pl-6 gap-1.5">
-          <If when={words() !== null}>
-            <Text class="text-xs text-muted-foreground">{props.check.title}</Text>
-          </If>
-          <Card variant="muted" size="xs">
-            <Text class="font-mono text-xs text-foreground">{props.check.detail}</Text>
-          </Card>
-          <If when={askable() !== undefined ? props.check.command : null}>
-            {(command) => <CommandLine command={command()} />}
-          </If>
-        </View>
-      </Collapsible>
-    </Row>
-  );
-}
+import { hostName, Row, SectionHeading, StatusMark } from "./SetupParts";
+import { fleetHosts, SETUP_CHECK_COMMAND } from "./setup-api";
 
 export function readySetup(snapshot: SetupSnapshotV2 | null): SetupSnapshotV2 | null {
   return snapshot && snapshot.status !== "unavailable" ? snapshot : null;
@@ -576,479 +314,61 @@ export function QuotaSectionCard(props: { readonly quota: QuotaController }) {
   );
 }
 
-/** The subagent roles that each host installed. */
+const FLEET_PURPOSE: Readonly<Record<string, OperatorMessageKey>> = {
+  "deep-reasoner": "setup.fleet.purpose.deepReasoner",
+  explorer: "setup.fleet.purpose.explorer",
+  "harness-evaluator": "setup.fleet.purpose.harnessEvaluator",
+};
+
+/** The subagent roles that repo-harness installs, with the hosts that report them. */
 export function FleetCard(props: { readonly setup: SetupSnapshotV2 | null }) {
   return (
     <If when={props.setup}>
-      {(s) => (
-        <Card size="sm">
-          <SectionHeading
-            title={t("setup.fleet.title")}
-            right={<Badge variant="secondary">{String(s().fleet.length)}</Badge>}
-          />
-          <If
-            when={s().fleet.length > 0}
-            else={
-              <Text class="text-sm text-muted-foreground">
-                {t("setup.fleet.empty")}
-              </Text>
-            }
-          >
-            <View>
-              <Each of={s().fleet} key={(r) => r.name}>
-                {(role) => (
-                  <Row class="px-3 py-2.5 gap-1.5">
-                    <View class="flex-row flex-wrap items-center justify-between gap-2">
-                      <View class="flex-row items-center gap-2">
-                        <Text class="font-mono text-sm font-medium text-strong">
-                          {role().name}
-                        </Text>
-                        <Text class="text-xs text-muted-foreground">
-                          {`${role().model ?? t("setup.unknown")} · ${
-                            role().effort ?? t("setup.unknown")
-                          }`}
-                        </Text>
-                      </View>
-                      <View class="flex-row flex-wrap items-center gap-2.5">
-                        {SETUP_HOSTS.map((h) => {
-                          const st = () => role().hosts[h];
-                          return (
-                            <View class="flex-row items-center gap-1">
-                              <StatusMark
-                                tone={
-                                  st() === null
-                                    ? "neutral"
-                                    : st() === "installed"
-                                      ? "ok"
-                                      : "warning"
-                                }
-                              />
-                              <Text class="text-xs text-muted-foreground">
-                                {`${hostName(h)}: ${t(
-                                  st() === null
-                                    ? "setup.fleet.notReported"
-                                    : `setup.fleet.${st()!}`,
-                                )}`}
-                              </Text>
-                            </View>
-                          );
-                        })}
-                      </View>
-                    </View>
-                    <Text class="text-xs text-muted-foreground">
-                      {role().description ?? t("setup.fleet.noDescription")}
-                    </Text>
-                  </Row>
-                )}
-              </Each>
-            </View>
-          </If>
-        </Card>
-      )}
-    </If>
-  );
-}
-
-/** Each skill's state on each host, other skills in the host roots and the skill catalog. */
-export function SkillsSection(props: { readonly setup: SetupSnapshotV2 | null; readonly repair?: CheckRepair }) {
-  return (
-    <View class="gap-5">
-      <If when={props.setup}>
-        {(s) => {
-          const skills = () => orderSkills(s().skills);
-          const abnormal = () => skills().filter(skillAbnormal).length;
-          const projection = () =>
-            s().checks.find((c) => c.id === SKILL_PROJECTION_CHECK) ?? null;
-
-          const groupedByTier = () => {
-            const groups = new Map<SkillTier | null, SetupSkill[]>();
-            for (const sk of skills()) {
-              const owner = skillOwners.get(sk.name);
-              const tier = isSurfaceOwner(owner) ? skillTierForOwner(owner) : null;
-              const g = groups.get(tier) ?? [];
-              g.push(sk);
-              groups.set(tier, g);
-            }
-            return [...SKILL_TIERS, null]
-              .map((tier) => ({ tier, rows: groups.get(tier) ?? [] }))
-              .filter((g) => g.rows.length > 0);
-          };
-
-          return (
-            <View class="gap-4">
-              <Card size="sm">
-                <SectionHeading
-                  title={t("setup.skills.title")}
-                  right={
-                    <View class="flex-row items-center gap-2">
-                      <Badge variant="secondary">{String(skills().length)}</Badge>
-                      <If when={skills().length > 0}>
-                        <StatusMark tone={abnormal() > 0 ? "warning" : "ok"} />
-                        <Text class="text-xs text-muted-foreground">
-                          {abnormal() === 0
-                            ? t("setup.skills.allOk")
-                            : t("setup.skills.abnormal", { count: abnormal() })}
-                        </Text>
-                      </If>
-                    </View>
-                  }
-                />
-
-                <If when={projection()}>
-                  {(proj) => (
-                    <View>
-                      <CheckRow check={proj()} repair={props.repair} />
-                    </View>
-                  )}
-                </If>
-
-                <If when={abnormal() > 0 && s().install_selection !== null}>
-                  <View class="gap-1.5">
-                    <Text class="text-sm text-foreground">
-                      {t("setup.skills.repair", {
-                        selection:
-                          s().install_selection === "all"
-                            ? t("setup.skills.selectionAll")
-                            : (s().install_selection as string[]).length === 0
-                              ? t("setup.skills.selectionCore")
-                              : (s().install_selection as string[]).join(", "),
-                      })}
-                    </Text>
-                    <CommandLine command={SKILL_UPDATE_COMMAND} />
-                  </View>
-                </If>
-
-                <If
-                  when={skills().length > 0}
-                  else={
-                    <Text class="text-sm text-muted-foreground">
-                      {t("setup.skills.empty")}
-                    </Text>
-                  }
-                >
-                  <View class="gap-3">
-                    <Each
-                      of={groupedByTier()}
-                      key={(g) => g.tier ?? "unknown"}
-                    >
-                      {(group) => (
-                        <View class="gap-1.5">
-                          <Text class="text-sm font-semibold text-strong">
-                            {t(
-                              group().tier === null
-                                ? "setup.skills.unknownTier"
-                                : `skills.tier.${group().tier!}`,
-                            )}
-                          </Text>
-                          <View>
-                            <Each of={group().rows} key={(sk) => sk.name}>
-                              {(skill) => (
-                                <Row class="px-3 py-2.5 gap-1.5">
-                                  <View class="flex-row flex-wrap items-center justify-between gap-2">
-                                    <Text class="font-mono text-sm font-medium text-strong">
-                                      {skill().name}
-                                    </Text>
-                                    <View class="flex-row flex-wrap items-center gap-3">
-                                      {SETUP_HOSTS.map((h) => {
-                                        const c = () => skillCell(skill(), h);
-                                        const info = () => SKILL_CELL[c()];
-                                        return (
-                                          <View class="flex-row items-center gap-1">
-                                            <StatusMark tone={info().tone} />
-                                            <Text class="text-xs text-muted-foreground">
-                                              {`${hostName(h)}: ${t(info().key)}`}
-                                            </Text>
-                                          </View>
-                                        );
-                                      })}
-                                    </View>
-                                  </View>
-                                  <Text class="text-xs text-muted-foreground">
-                                    {skill().summary ?? t("setup.skills.noSummary")}
-                                  </Text>
-                                </Row>
-                              )}
-                            </Each>
-                          </View>
-                        </View>
-                      )}
-                    </Each>
-                  </View>
-                </If>
-              </Card>
-
-              <Card size="sm">
-                <SectionHeading
-                  title={t("setup.skills.other")}
-                  right={
-                    <Badge variant="secondary">
-                      {String(
-                        s().skill_roots.reduce(
-                          (sum, r) => sum + (r.other_skills?.length ?? 0),
-                          0,
-                        ),
-                      )}
-                    </Badge>
-                  }
-                />
-                <If
-                  when={s().skill_roots.length > 0}
-                  else={
-                    <Text class="text-sm text-muted-foreground">
-                      {t("setup.skills.otherUnknown")}
-                    </Text>
-                  }
-                >
-                  <View class="gap-3">
-                    <Text class="text-xs text-muted-foreground">
-                      {t("setup.skills.otherNote")}
-                    </Text>
-                    <Each of={s().skill_roots} key={(r) => r.host}>
-                      {(root) => (
-                        <View class="gap-1.5">
-                          <View class="flex-row flex-wrap items-center gap-2">
-                            <Text class="text-sm font-semibold text-strong">
-                              {hostName(root().host)}
-                            </Text>
-                            <Text class="font-mono text-xs text-muted-foreground">
-                              {root().root}
-                            </Text>
-                          </View>
-                          <If
-                            when={
-                              root().other_skills !== null &&
-                              root().other_skills!.length > 0
-                            }
-                            else={
-                              <Text class="text-xs text-muted-foreground">
-                                {t(
-                                  root().other_skills === null
-                                    ? "setup.skills.rootMissing"
-                                    : "setup.skills.noOther",
-                                )}
-                              </Text>
-                            }
-                          >
-                            <View>
-                              <Each
-                                of={root().other_skills ?? []}
-                                key={(name) => name}
-                              >
-                                {(name) => (
-                                  <Row class="px-3 py-2 flex-row flex-wrap items-center gap-3">
-                                    <Text class="font-mono text-sm text-strong w-52">
-                                      {name()}
-                                    </Text>
-                                    <Text class="font-mono text-xs text-muted-foreground">
-                                      {`${root().root}/${name()}`}
-                                    </Text>
-                                  </Row>
-                                )}
-                              </Each>
-                            </View>
-                          </If>
-                        </View>
-                      )}
-                    </Each>
-                  </View>
-                </If>
-              </Card>
-            </View>
-          );
-        }}
-      </If>
-
-      <ToolGroup kind="skill" />
-    </View>
-  );
-}
-
-/** The managed hook entries on each host, the hook routes and their use. */
-export function HooksSection(props: { readonly setup: SetupSnapshotV2 | null }) {
-  return (
-    <If when={props.setup}>
-      {(s) => (
-        <View class="gap-4">
-          <Card size="sm">
-            <SectionHeading title={t("setup.hooks.managed")} />
-            <View>
-              <Each of={s().hosts} key={(h) => h.host}>
-                {(facts) => (
-                  <Row class="px-3 py-2.5 gap-1">
-                    <View class="flex-row flex-wrap items-center gap-2">
-                      <Text class="text-sm font-medium text-strong w-40">
-                        {hostName(facts().host)}
-                      </Text>
-                      <StatusMark tone={hostTone(facts())} />
-                      <Text class="text-sm text-foreground">
-                        {hostSentenceText(facts())}
-                      </Text>
-                    </View>
-                    <If when={(facts().adapter?.mismatches.length ?? 0) > 0}>
-                      <View class="pl-4 gap-0.5">
-                        <Each
-                          of={facts().adapter?.mismatches ?? []}
-                          key={(m) => `${m.event}:${m.route_id ?? ""}:${m.kind}`}
-                        >
-                          {(m) => (
-                            <Text class="font-mono text-xs text-muted-foreground">
-                              {mismatchText(m())}
-                            </Text>
-                          )}
-                        </Each>
-                      </View>
-                    </If>
-                  </Row>
-                )}
-              </Each>
-            </View>
-          </Card>
-
-          <Card size="sm">
-            <SectionHeading title={t("setup.hooks.usage")} />
+      {(setup) => {
+        const hosts = () => fleetHosts(setup().fleet);
+        return (
+          <Card testID="fleet-card" size="sm">
+            <SectionHeading title={t("setup.fleet.title")} subtitle={t("setup.fleet.lead")} />
             <If
-              when={s().hook_usage}
-              else={
-                <Text class="text-sm text-muted-foreground">
-                  {t("setup.hooks.usageUnknown")}
-                </Text>
-              }
+              when={setup().fleet.length > 0}
+              else={<Text class="text-sm text-muted-foreground">{t("setup.fleet.empty")}</Text>}
             >
-              {(usage) => (
-                <View class="gap-3">
-                  <Text class="text-xs text-muted-foreground">
-                    {t("setup.hooks.usageScope", { hours: usage().window_hours })}
-                  </Text>
-                  <If
-                    when={usage().routes.length > 0}
-                    else={
-                      <Text class="text-sm text-muted-foreground">
-                        {t("setup.hooks.noCalls")}
-                      </Text>
-                    }
-                  >
-                    <View class="gap-1.5">
-                      <Each
-                        of={usage().routes}
-                        key={(r) => `${r.host}:${r.event}:${r.route_id}`}
-                      >
-                        {(row) => (
-                          <Row class="flex-row flex-wrap items-center justify-between gap-2 py-1">
-                            <Text class="font-mono text-sm text-strong">
-                              {`${row().event}.${row().route_id} · ${hostName(row().host)}`}
-                            </Text>
-                            <Text class="text-xs text-muted-foreground">
-                              {t(
-                                row().calls === 1
-                                  ? "setup.hooks.countsOne"
-                                  : "setup.hooks.counts",
-                                { calls: row().calls, blocked: row().blocked },
-                              )}
-                            </Text>
-                          </Row>
-                        )}
-                      </Each>
-                    </View>
-                  </If>
-
-                  <Text class="text-sm font-medium text-strong">
-                    {t("setup.hooks.denials")}
-                  </Text>
-                  <If
-                    when={usage().recent_denials.length > 0}
-                    else={
-                      <Text class="text-sm text-muted-foreground">
-                        {t("setup.hooks.noDenials")}
-                      </Text>
-                    }
-                  >
-                    <View class="gap-2">
-                      <Each
-                        of={usage().recent_denials}
-                        key={(d) => `${d.at}:${d.guard}`}
-                      >
-                        {(denial) => (
-                          <Row class="py-1.5 gap-0.5">
-                            <Text class="text-xs text-muted-foreground">
-                              {`${denial().at} · ${denial().guard}`}
-                            </Text>
-                            <Text class="text-sm text-foreground">
-                              {denial().reason}
-                            </Text>
-                          </Row>
-                        )}
-                      </Each>
-                    </View>
-                  </If>
+              <View class="gap-1.5">
+                <HostMatrixHead hosts={hosts()} />
+                <View>
+                  <Each of={setup().fleet} key={(role) => role.name}>
+                    {(role) => {
+                      const purpose = () => FLEET_PURPOSE[role().name];
+                      const missing = () => hosts().filter((host) => role().hosts[host] === "missing");
+                      return (
+                        <HostMatrixRow
+                          name={role().name}
+                          tag={`${role().model ?? t("setup.unknown")} · ${role().effort ?? t("setup.unknown")}`}
+                          detail={purpose() ? t(purpose()!) : (role().description ?? t("setup.fleet.noDescription"))}
+                          problems={
+                            missing().length > 0
+                              ? [`${missing().map(hostName).join(", ")}: ${t("setup.fleet.missing")}`]
+                              : []
+                          }
+                          hosts={hosts()}
+                          cell={(host) => {
+                            const state = role().hosts[host];
+                            if (state === null) return { tone: "muted", label: t("setup.fleet.notReported") };
+                            return {
+                              tone: state === "installed" ? "success" : "warning",
+                              label: t(`setup.fleet.${state}`),
+                            };
+                          }}
+                        />
+                      );
+                    }}
+                  </Each>
                 </View>
-              )}
-            </If>
-          </Card>
-
-          <Card size="sm">
-            <SectionHeading
-              title={t("setup.hooks.routes")}
-              right={
-                <Badge variant="secondary">
-                  {String(s().hooks.reduce((sum, ev) => sum + ev.routes.length, 0))}
-                </Badge>
-              }
-            />
-            <If
-              when={s().hooks.length > 0}
-              else={
-                <Text class="text-sm text-muted-foreground">
-                  {t("setup.hooks.empty")}
-                </Text>
-              }
-            >
-              <View class="gap-3">
-                <Each of={s().hooks} key={(ev) => ev.event}>
-                  {(event) => (
-                    <View class="gap-1.5">
-                      <View class="flex-row items-center gap-2">
-                        <Text class="font-mono text-sm font-semibold text-strong">
-                          {event().event}
-                        </Text>
-                        <Badge variant="secondary">{String(event().routes.length)}</Badge>
-                      </View>
-                      <View>
-                        <Each of={event().routes} key={(r) => r.route_id}>
-                          {(route) => (
-                            <Row class="px-3 py-2 gap-1">
-                              <View class="flex-row flex-wrap items-center justify-between gap-2">
-                                <Text class="font-mono text-sm text-strong">
-                                  {route().route_id}
-                                </Text>
-                                <View class="flex-row flex-wrap items-center gap-2.5">
-                                  {SETUP_HOSTS.map((h) => (
-                                    <Badge
-                                      variant={route().hosts.includes(h) ? "success" : "secondary"}
-                                    >
-                                      {`${hostName(h)}: ${t(
-                                        route().hosts.includes(h)
-                                          ? "setup.hooks.supported"
-                                          : "setup.hooks.unsupported",
-                                      )}`}
-                                    </Badge>
-                                  ))}
-                                </View>
-                              </View>
-                              <Text class="text-xs text-muted-foreground">
-                                {route().matcher ?? t("setup.hooks.allTools")}
-                              </Text>
-                            </Row>
-                          )}
-                        </Each>
-                      </View>
-                    </View>
-                  )}
-                </Each>
               </View>
             </If>
           </Card>
-        </View>
-      )}
+        );
+      }}
     </If>
   );
 }

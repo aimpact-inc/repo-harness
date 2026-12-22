@@ -12,7 +12,6 @@ import { SHA256_PREFIXED_PATTERN } from '../evidence/sha256-pattern';
 export type BotAccessUnavailable<Reason extends string> = { readonly state: 'unavailable'; readonly reason: Reason };
 
 export interface McpDoctorProjection {
-  readonly status: 'ready_local' | 'ready_user' | 'not_adopted';
   readonly package_version: string | null;
   readonly config_version_ok: boolean;
   readonly capabilities: {
@@ -125,11 +124,9 @@ export function projectBots(directory: BotDirectory & { readonly state: 'ok' }):
 export function projectMcpDoctor(value: unknown): McpDoctorProjection {
   const report = object(value);
   const mcp = object(report?.mcp);
-  const status = one(report?.status, ['ready_local', 'ready_user', 'not_adopted'] as const);
-  if (!report || !mcp || status === null) throw new Error('mcp_doctor_invalid');
+  if (!mcp) throw new Error('mcp_doctor_invalid');
   const permissions = object(mcp.permissions), capabilities = object(mcp.capabilities);
   return {
-    status,
     package_version: text(mcp.packageVersion, VERSION_TEXT),
     config_version_ok: flag(mcp.configVersionOk),
     capabilities: {
@@ -230,9 +227,8 @@ export function decodeBotAccessSnapshot(value: unknown): BotAccessSnapshotV1 {
 
   const mcp = section(v.mcp, 'mcp', ['doctor'], ['mcp_doctor_failed', 'mcp_doctor_timeout', 'mcp_doctor_invalid']);
   if (mcp.doctor !== undefined) {
-    const d = obj(mcp.doctor, ['status', 'package_version', 'config_version_ok', 'capabilities', 'registered_repo_count',
+    const d = obj(mcp.doctor, ['package_version', 'config_version_ok', 'capabilities', 'registered_repo_count',
       'allowed_root_count', 'unsafe_allowed_root_count', 'legacy_full_disk_read'], 'doctor');
-    oneOf(d.status, ['ready_local', 'ready_user', 'not_adopted'] as const, 'doctor status');
     nullable(d.package_version, x => match(x, VERSION_TEXT, 'doctor package_version'));
     for (const key of ['config_version_ok', 'legacy_full_disk_read'] as const) bool(d[key], `doctor ${key}`);
     for (const key of ['registered_repo_count', 'allowed_root_count', 'unsafe_allowed_root_count'] as const) whole(d[key], `doctor ${key}`);

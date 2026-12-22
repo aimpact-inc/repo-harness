@@ -91,6 +91,8 @@ export function botLabel(snapshot: BotAccessSnapshotV1, bot: BotAttribution): Bo
   return { kind: "registered", name: record?.name ?? bot.bot_id };
 }
 
+/** What an MCP client runs over stdio; one server answers for every registered repository. */
+export const MCP_SERVE_COMMAND = "rh mcp serve";
 export const MCP_DOCTOR_COMMAND = "rh mcp doctor";
 export const MCP_ACCESS_COMMAND =
   "rh mcp access set --repo <repo-path> --mode read_only|read_write";
