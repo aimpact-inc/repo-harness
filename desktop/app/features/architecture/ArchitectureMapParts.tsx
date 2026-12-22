@@ -224,8 +224,6 @@ export function LayerFacts(props: {
   readonly nodeId: string;
   readonly names: ReadonlyMap<string, string>;
 }) {
-  if (props.layer === "violations") return null;
-
   const facts = (): Fact[] => {
     const out: Fact[] = [];
     const { changes, pull_requests: pullRequests, tests, decisions } = props.map.layers;
@@ -308,18 +306,21 @@ export function LayerFacts(props: {
     return out;
   };
 
+  // The inspector has its own violations section.
   return (
-    <View class="gap-1.5">
-      <InspectorSectionHeading
-        title={t(`architecture.layer.${props.layer}` as OperatorMessageKey)}
-      />
-      <If
-        when={facts().length > 0}
-        else={<Text class="text-xs text-muted-foreground">{t("architecture.layer.node.none")}</Text>}
-      >
-        <FactList facts={facts()} layer={props.layer} />
-      </If>
-    </View>
+    <If when={props.layer !== "violations"}>
+      <View class="gap-1.5">
+        <InspectorSectionHeading
+          title={t(`architecture.layer.${props.layer}` as OperatorMessageKey)}
+        />
+        <If
+          when={facts().length > 0}
+          else={<Text class="text-xs text-muted-foreground">{t("architecture.layer.node.none")}</Text>}
+        >
+          <FactList facts={facts()} layer={props.layer} />
+        </If>
+      </View>
+    </If>
   );
 }
 

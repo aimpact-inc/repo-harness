@@ -637,6 +637,25 @@ describe("Repository conversation", () => {
     expect(bodies("read")).toHaveLength(reads);
   });
 
+  test("a stopped message service keeps its own cause on the page until the user connects again", async () => {
+    // The service drops the grant with this refusal, and a timed read without a grant gets 403.
+    let running = false;
+    const { app, clock, bodies } = await openConversation({
+      read: ({ mode }) =>
+        running ? ok(page(FIRST)) : mode === "open" ? refuse(503, "conversation_unavailable") : refuse(403, "conversation_access_ended"),
+    });
+    await app.waitFor("id:conversation-problem-refused");
+    await clock.runFor(5_000);
+    expect(app.shows("id:conversation-problem-ended")).toBe(false);
+    expect(app.texts().join("\n")).toContain(en("conversation.refused.service"));
+    expect(app.texts().join("\n")).not.toContain(en("conversation.problem.retry"));
+    expect(bodies("read")).toEqual([{ repository_id: FIRST, mode: "open" }]);
+
+    running = true;
+    await app.press("id:conversation-reconnect");
+    await app.waitFor("text:Plan the next wave.");
+  });
+
   test("takes the page away on every failed answer and keeps the draft unsent", async () => {
     let answer = ok(page(FIRST));
     const { app, clock, bodies } = await openConversation({ read: () => answer });
@@ -647,7 +666,7 @@ describe("Repository conversation", () => {
     for (const [problem, failed] of [
       ["unreachable", refuse(502, "write_request_failed")],
       ["unreadable", ok({ ...page(FIRST), extra: true })],
-      ["refused", refuse(503, "conversation_unavailable")],
+      ["refused", refuse(503, "busy")],
     ] as const) {
       answer = failed;
       await app.waitFor(`id:conversation-problem-${problem}`);

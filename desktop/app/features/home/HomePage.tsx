@@ -3,7 +3,7 @@ import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import { boardRoomLocation, type WorkspaceLocation } from "../../api/location";
 import { registeredLabel } from "../../api/reads";
 import { t } from "../../i18n";
-import { closeConversation, focusOrchestrator, readConversation } from "../conversation/conversation-api";
+import { openOrchestrator } from "../conversation/conversation-api";
 import { answerQuestion } from "../questions/questions-api";
 import { HomeOverview, type HomeAnswer } from "./HomeOverview";
 import type { HomeView, HomeWait } from "./home-view";
@@ -13,21 +13,6 @@ export interface HomePageProps {
   readonly repositories: readonly OperatorRepositoryV1[];
   readonly onNavigate: (next: WorkspaceLocation) => void;
   readonly onOpenChat: () => void;
-}
-
-/** Opens the orchestrator's Herdr pane. The focus call needs a binding, and only a conversation read gives one. */
-async function openOrchestrator(repositoryId: string, repository: string): Promise<string | null> {
-  const read = await readConversation(repositoryId, "open");
-  try {
-    if (read.state !== "ok") return t("home.open.failed", { repository });
-    const { orchestrator } = read.conversation;
-    if (orchestrator === null) return t("home.open.none", { repository });
-    const result = await focusOrchestrator({ repository_id: repositoryId, binding: orchestrator.binding });
-    if (result.state === "done") return null;
-    return result.state === "refused" ? t("home.open.failed", { repository }) : t("home.open.unknown");
-  } finally {
-    void closeConversation(repositoryId);
-  }
 }
 
 async function answerWait(wait: HomeWait, choiceId: string): Promise<HomeAnswer> {

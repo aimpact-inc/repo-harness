@@ -22,7 +22,6 @@ import {
   type BoardSeatsV1,
 } from "@rh/core/board/board-snapshot/parents";
 import { planOrderIssues } from "@rh/core/board/plan-block";
-import { BUILDING_ROOMS_PER_FLOOR } from "./office-layout";
 import {
   BOARD_CACHE_POLL_MS,
   fetchBoard,
@@ -52,6 +51,8 @@ export interface OfficeDesk {
   readonly agent: string | null;
   readonly status: string | null;
   readonly status_msg: string | null;
+  /** The mailbox runs a turn in this seat, whatever word its terminal reports. */
+  readonly held: boolean;
   readonly state: DeskState;
   readonly issue: number | null;
   readonly pr: number | null;
@@ -140,6 +141,7 @@ function desk(board: BoardV1 | null, terminal: BoardSeatTerminal): OfficeDesk {
     agent: terminal.agent,
     status: terminal.status,
     status_msg: terminal.status_msg,
+    held: terminal.execution_slot === "held",
     state,
     issue: terminal.issue,
     pr: pr?.number ?? terminal.pr,
@@ -248,12 +250,18 @@ export function activeParent(list: BoardParentsV1, seats: BoardSeatsV1): number 
   return joinBoardParents(list, seats).active_parent;
 }
 
-/** The busy parents of a repository, first the active one, as many as one floor of the building has rooms. */
-export function officeParents(list: BoardParentsV1, seats: BoardSeatsV1): number[] {
-  return joinBoardParents(list, seats).parents
-    .filter(parent => parent.seats > 0)
-    .slice(0, BUILDING_ROOMS_PER_FLOOR)
-    .map(parent => parent.number);
+const PARENT = /^[1-9][0-9]{0,9}$/u;
+
+/** The parent that a seat's label names. A label that is no issue number names none. */
+export const parentNumber = (parent: string | null): number | null =>
+  (parent !== null && PARENT.test(parent) ? Number(parent) : null);
+
+/** The parents with a live seat, first the active one: the listed ones in list order, then the ones that the list does not name. */
+export function officeParents(list: BoardParentsV1 | null, seats: BoardSeatsV1): readonly number[] {
+  const live = new Set(seats.seats.flatMap(seat =>
+    (seat.seat_status === "observed" && seat.state === "live" ? parentNumber(seat.parent) ?? [] : [])));
+  const listed = list === null ? [] : joinBoardParents(list, seats).parents.map(parent => parent.number).filter(number => live.has(number));
+  return [...new Set([...listed, ...[...live].sort((left, right) => right - left)])];
 }
 
 export const officeLit = (
@@ -398,15 +406,13 @@ export function createOfficeOverviewLoader(
     if (initialViews) return;
     if (!o || ids.length === 0) return;
 
-    let live = true;
-    let ctrl: AbortController | null = null;
-    const poll = async () => {
-      ctrl?.abort();
-      ctrl = new AbortController();
-      const sig = ctrl.signal;
+    const ctrl = new AbortController();
+    const sig = ctrl.signal;
+    let next: ReturnType<typeof setTimeout> | undefined;
+    const read = async () => {
       for (const id of ids) {
         const res: BoardParentsRead = await fetchBoardParents(o, id, sig);
-        if (!live || sig.aborted) return;
+        if (sig.aborted) return;
         const next = new Map(parents());
         next.set(
           id,
@@ -418,7 +424,7 @@ export function createOfficeOverviewLoader(
       }
       for (const id of ids) {
         const res: BoardSeatsRead = await fetchBoardSeats(o, id, sig);
-        if (!live || sig.aborted) return;
+        if (sig.aborted) return;
         const next = new Map(seats());
         next.set(
           id,
@@ -435,32 +441,32 @@ export function createOfficeOverviewLoader(
       for (const id of ids) {
         const pv = pMap.get(id);
         const sv = sMap.get(id);
-        if (pv?.kind !== "ready" || sv?.kind !== "ready") continue;
-        // Every parent that can get a room on the building: the busy parents, at most one floor's rooms.
-        const working = officeParents(pv.list, sv.seats);
-        const reads = new Map<number, BoardRead>();
+        if (sv?.kind !== "ready") continue;
+        // Every parent with a room, so that each room gets its titles and its question waits.
+        const working = officeParents(pv?.kind === "ready" ? pv.list : null, sv.seats);
+        const keep = (reads: Iterable<readonly [number, BoardRead]>) => {
+          const next = new Map(boards());
+          next.set(id, new Map([...reads].filter(([number]) => working.includes(number))));
+          boards.set(next);
+        };
+        keep(boards().get(id) ?? []);
         for (const parent of working) {
           const read = await fetchBoard(o, { repository_id: id, parent }, sig);
-          if (!live || sig.aborted) return;
-          reads.set(parent, read);
-          const next = new Map(boards());
-          next.set(id, new Map([...(next.get(id) ?? []), ...reads].filter(([number]) => working.includes(number))));
-          boards.set(next);
-        }
-        if (working.length === 0) {
-          const next = new Map(boards());
-          next.delete(id);
-          boards.set(next);
+          if (sig.aborted) return;
+          keep([...(boards().get(id) ?? []), [parent, read]]);
         }
       }
     };
 
+    // The next round starts after this one ends. A fixed clock would cut a slow round and never reach the last repository.
+    const poll = async () => {
+      await read();
+      if (!sig.aborted) next = setTimeout(() => void poll(), BOARD_CACHE_POLL_MS);
+    };
     void poll();
-    const timer = setInterval(() => void poll(), BOARD_CACHE_POLL_MS);
     return () => {
-      live = false;
-      ctrl?.abort();
-      clearInterval(timer);
+      ctrl.abort();
+      clearTimeout(next);
     };
   });
 
