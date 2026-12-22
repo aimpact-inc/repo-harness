@@ -23,6 +23,7 @@ import {
   officeRoomView,
   officeWaits,
   officeWaitsKnown,
+  officeWaitInRoom,
   type OfficeWait,
 } from "./office-live";
 import {
@@ -175,8 +176,8 @@ export function OfficeRoomLive(props: OfficeRoomLiveProps) {
 
   const waits = computed(() => (props.bbs === null
     ? []
-    : officeWaits(props.bbs, names(props.repositories)).filter(wait =>
-      wait.repositoryId === props.repositoryId && wait.parent === props.parent)));
+    : officeWaits(props.bbs, names(props.repositories)).filter(wait => officeWaitInRoom(
+      wait, props.repositoryId, props.parent, new Set(props.active?.board.items.map(item => item.number) ?? [])))));
   const view = computed(() => (props.seats === null ? null : officeRoomView({
     repository: props.repository,
     parent: props.parent,

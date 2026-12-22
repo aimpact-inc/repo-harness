@@ -49,7 +49,21 @@ export interface OfficeWait {
   readonly parent: number | null;
   readonly kind: OfficeQueueItem["kind"];
   readonly target: string;
+  /** The issue of a question card. The BBS names no parent for a question, so its room is the parent board that holds the issue. */
+  readonly questionIssue: number | null;
 }
+
+/** Whether a wait belongs to one parent's room: its parent, or a question on an issue of that parent's board. */
+export function officeWaitInRoom(wait: OfficeWait, repositoryId: string, parent: number | null, issues: ReadonlySet<number>): boolean {
+  if (wait.repositoryId !== repositoryId) return false;
+  if (wait.parent !== null) return wait.parent === parent;
+  return wait.questionIssue === null ? parent === null : issues.has(wait.questionIssue);
+}
+
+const boardIssues = (view: OfficeRepositoryView, parent: number): ReadonlySet<number> =>
+  view.kind === "ready" && view.board?.state === "ok" && view.board.board.parent.number === parent
+    ? new Set(view.board.board.items.map(item => item.number))
+    : new Set();
 
 export interface OfficeLiveRepository {
   readonly id: string;
@@ -85,6 +99,7 @@ export function officeWaits(home: BbsHomeV1, names: ReadonlyMap<string, string>)
       parent: wait.parent,
       kind: wait.target_kind === "question" && wait.category === "ordinary" ? "question" : "authorization",
       target: number === null ? name : `${name} #${number}`,
+      questionIssue: wait.target_kind === "question" ? wait.target_number : null,
     }];
   });
 }
@@ -148,7 +163,8 @@ export function officeBuildingView(input: {
         room,
         repository: repository.name,
         title: `#${parent.number} ${parent.title}`,
-        waiting: input.waits.some(wait => wait.repositoryId === repository.id && wait.parent === parent.number),
+        waiting: input.waits.some(wait =>
+          officeWaitInRoom(wait, repository.id, parent.number, boardIssues(view, parent.number))),
         workers: busyWorkers(view.seats, String(parent.number)).flatMap(seat => workerFamily(seat.agent) ?? []),
       });
     }

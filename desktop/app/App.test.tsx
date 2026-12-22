@@ -28,7 +28,7 @@ import { layoutModules } from "./features/architecture/architecture-modules-layo
 import { sceneSvg } from "./features/architecture/architecture-scene";
 import { itemStage } from "./features/board/board-api";
 import { officeCard, officeCardRank, officeLit, officeRoom, type OfficeRepositoryView } from "./features/board/office-model";
-import { officeBuildingView, officeRoomAddress, officeRoomView, officeWaitsKnown } from "./features/board/office-live";
+import { officeBuildingView, officeRoomAddress, officeRoomView, officeWaitInRoom, officeWaitsKnown } from "./features/board/office-live";
 import type { BbsHomeV1 } from "@rh/core/board/bbs";
 import { officeSetupRows } from "./features/board/OfficeSetupChecklist";
 import { setOptionalSeat, setSeatRuntime, workerDeepStarter } from "./features/board/seats-api";
@@ -987,7 +987,7 @@ describe("Batch 3C pure helpers", () => {
         { id: REPO_ID, name: "repo-harness", view },
         { id: "repo_fedcba9876543210", name: "byok-sdk", view: { kind: "loading" } },
       ],
-      waits: [{ id: "w", repositoryId: REPO_ID, parent: 500, kind: "question", target: "repo-harness #501" }],
+      waits: [{ id: "w", repositoryId: REPO_ID, parent: 500, kind: "question", target: "repo-harness #501", questionIssue: null }],
       waitsKnown: true,
       age: () => "now",
     });
@@ -999,6 +999,13 @@ describe("Batch 3C pure helpers", () => {
     expect(building.waiting).toBe(1);
     expect(building.queue).toEqual([{ id: "w", kind: "question", target: "repo-harness #501" }]);
     expect(officeRoomAddress(building.rooms[0]!.id)).toEqual({ repositoryId: REPO_ID, parent: 500 });
+
+    // The BBS names no parent for a question card: it belongs to the room whose board holds its issue.
+    const question = { id: "q", repositoryId: REPO_ID, parent: null, kind: "question" as const, target: "repo-harness #501", questionIssue: 501 };
+    expect(officeWaitInRoom(question, REPO_ID, 500, new Set([501]))).toBe(true);
+    expect(officeWaitInRoom(question, REPO_ID, 500, new Set([502]))).toBe(false);
+    expect(officeWaitInRoom(question, "repo_fedcba9876543210", 500, new Set([501]))).toBe(false);
+    expect(officeWaitInRoom({ ...question, questionIssue: null }, REPO_ID, null, new Set())).toBe(true);
 
     // A failed, stale or unmeasured BBS read is unknown, never zero; a fresh read with no waits is zero.
     const home = (freshness: "fresh" | "stale", waits: number | null): BbsHomeV1 => ({
