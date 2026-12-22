@@ -94,6 +94,9 @@ describe("Environment page", () => {
     expect(texts).toContain(translate("en", "console.env.host.unused"));
     expect(texts).not.toContain(translate("en", "setup.host.notDetected"));
     expect(texts).toContain(translate("en", "console.env.runtimesUnread"));
+    await app.press("id:environment-open-hooks");
+    expect(app.texts()).toContain(translate("en", "console.env.hooks.none"));
+    expect(app.texts()).not.toContain(translate("en", "setup.host.notDetected"));
   });
 
   test("values that no read gave say so, and the page offers no delete command", async () => {
