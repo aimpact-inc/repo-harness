@@ -49,17 +49,17 @@ import {
   seatRows,
   type EnvironmentDetail,
 } from "./environment-view";
+import { HooksSection } from "../setup/HooksSection";
+import type { CheckRepair } from "../setup/SetupParts";
 import {
   FleetCard,
-  HooksSection,
   QuotaSectionCard,
   readySetup,
   ReportingLanguageCard,
   SetupFreshness,
   SetupNotice,
-  SkillsSection,
-  type CheckRepair,
 } from "../setup/SetupSections";
+import { SkillsSection } from "../setup/SkillsSection";
 
 export interface EnvironmentPageProps {
   readonly snapshot: SetupSnapshotV2 | null;

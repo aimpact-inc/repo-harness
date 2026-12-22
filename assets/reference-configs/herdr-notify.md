@@ -120,7 +120,7 @@ Users and agents (when the user asks) can add, change, and remove seats from the
 
 Use `--dry-run` to validate and print the before/after seat lines without writing; without `--dry-run`, the command prints the before/after lines, `changed_keys`, and the new revision. CLI `add` and `set` refuse built-in ids on `add`, invalid seat id patterns, out-of-catalog models, disabled runtimes, invalid tools or fleet roles, and stale revisions.
 
-Pi seats refuse Claude and Google model families through third-party providers. Pi's own `google-ai-ultra/*` provider is allowed. An owner-approved seat route override (`seat_overrides`, with `authorized_at` and the owner's instruction) checks a Pi model by shape only, so the owner can allow one route that this rule refuses.
+Pi seats refuse Claude and Google model families through third-party providers. Pi's own `google-ai-ultra/*` provider is allowed. An owner-approved seat route override (`seat_overrides`, with `authorized_at`) checks a Pi model by shape only, so the owner can allow one route that this rule refuses.
 
 `gatekeeper` and `reviewer` need `--pr <n>` and `--repository-id <id>` because `rh review collect` finds the seat by its `repo-harness.seat` label. Their pane names are `<prefix>-gk-<pr>` and `<prefix>-rv-<pr>`. Review seats report a read-only verdict first and do not edit, commit, push or write to GitHub.
 

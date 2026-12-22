@@ -1,0 +1,201 @@
+import { signal, Text, View } from "nsh";
+import skillManifest from "@rh/assets/skill-commands/manifest.json";
+import {
+  isSurfaceOwner,
+  SKILL_TIERS,
+  skillTierForOwner,
+  type SkillTier,
+} from "@rh/core/skill-surface/plugin-manifest";
+import type { SetupHost, SetupHostSkillRoot, SetupSkill, SetupSnapshotV2 } from "@rh/core/setup/types";
+import { HostMatrixHead, HostMatrixRow } from "../../components/HostMatrix";
+import { StatusMark, type StatusTone } from "../../components/StatusMark";
+import { ToolGroup } from "../../components/ToolGroup";
+import { t, type OperatorMessageKey } from "../../i18n";
+import { Badge, Card, Collapsible, CollapsibleTrigger } from "../../ui";
+import { CheckRow, hostName, Row, SectionHeading, type CheckRepair } from "./SetupParts";
+import { judgedSkillHosts, orderSkills, skillAbnormal, skillCell, type SkillCell } from "./setup-api";
+
+const SKILL_CELL: Readonly<
+  Record<SkillCell, { readonly key: OperatorMessageKey; readonly tone: StatusTone }>
+> = {
+  "ok link": { key: "setup.skillState.okLink", tone: "success" },
+  "ok copy": { key: "setup.skillState.okCopy", tone: "success" },
+  drift: { key: "setup.skillState.drift", tone: "warning" },
+  missing: { key: "setup.skillState.missing", tone: "warning" },
+  "stale copy": { key: "setup.skillState.staleCopy", tone: "warning" },
+  "dangling link": { key: "setup.skillState.danglingLink", tone: "destructive" },
+  "wrong link": { key: "setup.skillState.wrongLink", tone: "destructive" },
+  "invalid path type": { key: "setup.skillState.invalidPathType", tone: "destructive" },
+  "source missing": { key: "setup.skillState.sourceMissing", tone: "destructive" },
+  "unowned real directory": { key: "setup.skillState.unownedRealDirectory", tone: "destructive" },
+  not_supported: { key: "setup.skillState.notSupported", tone: "muted" },
+  not_installed: { key: "setup.skillState.notInstalled", tone: "muted" },
+  not_judged: { key: "setup.skillState.notJudged", tone: "muted" },
+};
+
+/** The checks that judge the installed skills; each carries its own repair command. */
+const SKILL_CHECKS = ["doctor.skill-projection", "doctor.antigravity-skills"];
+const skillOwners = new Map(skillManifest.packages.map((pkg) => [pkg.name, pkg.owner]));
+
+/** The abnormal states of one skill in words, hosts in the same state on one line. */
+function problemsOf(skill: SetupSkill, hosts: readonly SetupHost[]): readonly string[] {
+  const byState = new Map<SkillCell, SetupHost[]>();
+  for (const host of hosts) {
+    const row = skill.hosts[host];
+    if (row === null || row.ok) continue;
+    const cell = skillCell(skill, host);
+    byState.set(cell, [...(byState.get(cell) ?? []), host]);
+  }
+  return [...byState].map(
+    ([cell, names]) => `${names.map(hostName).join(", ")}: ${t(SKILL_CELL[cell].key)}`,
+  );
+}
+
+function tiersOf(skills: readonly SetupSkill[]) {
+  const groups = new Map<SkillTier | null, SetupSkill[]>();
+  for (const skill of skills) {
+    const owner = skillOwners.get(skill.name);
+    const tier = isSurfaceOwner(owner) ? skillTierForOwner(owner) : null;
+    groups.set(tier, [...(groups.get(tier) ?? []), skill]);
+  }
+  return [...SKILL_TIERS, null]
+    .map((tier) => ({ tier, rows: groups.get(tier) ?? [] }))
+    .filter((group) => group.rows.length > 0);
+}
+
+/** One host's skill root; the names of the skills that repo-harness did not install show on demand. */
+function OtherSkills(props: { readonly root: SetupHostSkillRoot }) {
+  const open = signal(false);
+  const names = () => props.root.other_skills ?? [];
+  return (
+    <Row class="px-3 py-2">
+      <Collapsible
+        open={open()}
+        trigger={
+          <View class="flex-row flex-wrap items-center gap-2">
+            <Text class="text-sm font-medium text-strong w-24">{hostName(props.root.host)}</Text>
+            <Text class="flex-1 min-w-0 font-mono text-xs text-muted-foreground line-clamp-1">{props.root.root}</Text>
+            <If
+              when={names().length > 0}
+              else={
+                <Text class="text-xs text-muted-foreground">
+                  {t(props.root.other_skills === null ? "setup.skills.rootMissing" : "setup.skills.noOther")}
+                </Text>
+              }
+            >
+              <CollapsibleTrigger
+                testID={`other-skills-${props.root.host}`}
+                open={open()}
+                onOpenChange={(next) => open.set(next)}
+              >
+                {t("setup.skills.otherCount", { count: names().length })}
+              </CollapsibleTrigger>
+            </If>
+          </View>
+        }
+      >
+        <View class="flex-row flex-wrap gap-1.5 pt-2">
+          <Each of={names()} key={(name) => name}>
+            {(name) => <Badge variant="outline">{name()}</Badge>}
+          </Each>
+        </View>
+      </Collapsible>
+    </Row>
+  );
+}
+
+/** The repo-harness skills on each host, the other skills in the host roots and the recommended skills. */
+export function SkillsSection(props: { readonly setup: SetupSnapshotV2 | null; readonly repair?: CheckRepair }) {
+  return (
+    <View class="gap-4">
+      <If when={props.setup}>
+        {(setup) => {
+          const skills = () => orderSkills(setup().skills);
+          const hosts = () => judgedSkillHosts(skills());
+          const abnormal = () => skills().filter(skillAbnormal).length;
+          return (
+            <View class="gap-4">
+              <Card size="sm">
+                <SectionHeading
+                  title={t("setup.skills.title")}
+                  right={
+                    <If when={skills().length > 0}>
+                      <View class="flex-row items-center gap-1.5">
+                        <StatusMark tone={abnormal() > 0 ? "warning" : "success"} />
+                        <Text class="text-xs text-muted-foreground">
+                          {abnormal() === 0
+                            ? t("setup.skills.allOk", { count: skills().length })
+                            : t("setup.skills.abnormal", { count: abnormal(), total: skills().length })}
+                        </Text>
+                      </View>
+                    </If>
+                  }
+                />
+                <View>
+                  <Each
+                    of={setup().checks.filter((check) => SKILL_CHECKS.includes(check.id))}
+                    key={(check) => check.id}
+                  >
+                    {(check) => <CheckRow check={check()} repair={props.repair} />}
+                  </Each>
+                </View>
+                <If
+                  when={skills().length > 0}
+                  else={<Text class="text-sm text-muted-foreground">{t("setup.skills.empty")}</Text>}
+                >
+                  <View class="gap-3">
+                    <Each of={tiersOf(skills())} key={(group) => group.tier ?? "unknown"}>
+                      {(group) => (
+                        <View class="gap-1.5">
+                          <HostMatrixHead
+                            title={t(
+                              group().tier === null ? "setup.skills.unknownTier" : `skills.tier.${group().tier!}`,
+                            )}
+                            hosts={hosts()}
+                          />
+                          <View>
+                            <Each of={group().rows} key={(skill) => skill.name}>
+                              {(skill) => (
+                                <HostMatrixRow
+                                  testID={`skill-row-${skill().name}`}
+                                  name={skill().name}
+                                  detail={skill().summary ?? undefined}
+                                  problems={problemsOf(skill(), hosts())}
+                                  hosts={hosts()}
+                                  cell={(host) => {
+                                    const state = SKILL_CELL[skillCell(skill(), host)];
+                                    return { tone: state.tone, label: t(state.key) };
+                                  }}
+                                />
+                              )}
+                            </Each>
+                          </View>
+                        </View>
+                      )}
+                    </Each>
+                  </View>
+                </If>
+              </Card>
+
+              <Card size="sm">
+                <SectionHeading title={t("setup.skills.other")} subtitle={t("setup.skills.otherNote")} />
+                <If
+                  when={setup().skill_roots.length > 0}
+                  else={<Text class="text-sm text-muted-foreground">{t("setup.skills.otherUnknown")}</Text>}
+                >
+                  <View>
+                    <Each of={setup().skill_roots} key={(root) => root.host}>
+                      {(root) => <OtherSkills root={root()} />}
+                    </Each>
+                  </View>
+                </If>
+              </Card>
+            </View>
+          );
+        }}
+      </If>
+
+      <ToolGroup kind="skill" />
+    </View>
+  );
+}

@@ -21,7 +21,7 @@ import {
   type BadgeVariant,
 } from "../../ui";
 import { orderChecks } from "../setup/setup-api";
-import { CheckRow, hostSentenceText, type CheckRepair } from "../setup/SetupSections";
+import { CheckRow, hostSentenceText, type CheckRepair } from "../setup/SetupParts";
 import type { AgentsSettingsForm } from "../settings/settings-api";
 import { AgentSettings, HostRuntimeControls, installedRuntime } from "./AgentSettings";
 import {

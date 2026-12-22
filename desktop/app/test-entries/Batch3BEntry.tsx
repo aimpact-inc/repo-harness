@@ -293,7 +293,6 @@ const SAMPLE_BOT_ACCESS: BotAccessSnapshotV1 = {
   mcp: {
     state: "ok",
     doctor: {
-      status: "ready_local",
       package_version: "0.40.0",
       config_version_ok: true,
       capabilities: {
