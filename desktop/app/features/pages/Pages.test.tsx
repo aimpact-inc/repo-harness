@@ -28,6 +28,9 @@ describe("Desktop Pages workspace", () => {
     await app.waitFor("id:page-source-1");
     const otherText = app.texts().join("\n");
     expect(otherText).toContain("Other page source");
+    // The card names the chosen page, and only the list still names the first one.
+    expect(app.texts().filter((line) => line === "Other page").length).toBe(2);
+    expect(app.texts().filter((line) => line === "Demo page").length).toBe(1);
     expect(app.shows("id:page-claude-source-1")).toBe(false);
     expect(otherText).not.toContain("Claude Artifact source");
     expect(otherText).not.toContain(SOURCE_URL);
