@@ -90,7 +90,7 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Refresh | `Button` `loading`: a `Spinner` replaces the icon while the reads run | The spinner stops turning |
 | Language and theme switch | Instant re-render of the copy and tokens | Identical |
 
-### Progress motion inventory (`app/features/board/`: `BoardPage`, `BoardOffice`, `TaskDrawer`, `OfficeSetupChecklist`)
+### Progress motion inventory (`app/features/board/`: `BoardPage`, `OfficeLive`, `OfficeScenes`, `TaskDrawer`, `OfficeSetupChecklist`)
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
@@ -101,13 +101,10 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Task drawer open and close | `Sheet` on `ModalLayer`: the layer fades (`dialogAnimation()`) | No fade (`animation="none"`) |
 | Prev / Next in the drawer | Instant swap of the drawer content | Identical |
 | Copy (branch, SHA, command) | `Button` `motion.press`; the label swaps to `Copied` / `Copy failed` for 1.8 s | Scale clamps to `1`, no transition; the label swap stays |
-| Office overview mini rooms and boss portrait | `PixelSceneCanvas` frames on a 400 ms clock | Frame pinned to `0`: the scenes stand still |
-| Office room scene and sprites | `PixelSceneCanvas` frames on a 250 ms clock | Frame pinned to `0`: the scene stands still |
-| Loading repository card | `Skeleton` pulses (`animate-pulse` on `bg-accent`) until the overview reads | Still block, no pulse |
-| Repository card hover and press | `Item` (`outline`, `warning` while it waits on the user) `motion.color` | `motion-reduce:transition-none` |
+| Office building and room pictures | `PixelScene` and `PixelArt` redraw on the next read: rooms light, workers sit down or leave | Identical (no frames, no clock) |
+| Room badges over the building | `Badge` `overPicture` (`warning` while the room waits on the user) | Identical |
 | Scene hit area hover, focus and pick | `Button` `overlay`: `motion.color` on the ring (hover: a `foreground` border in a `card` halo; `primary` selected); no fill, no press scale | `motion-reduce:transition-none` |
-| Legend, `Open the conversation`, crumb | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
-| Legend dialog | `Dialog` on `ModalLayer`: the layer fades | No fade |
+| Boss command buttons, `Open conversation`, `All repositories` | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
 | Seat meter | `Progress`: instant value change | Identical |
 
 ### Conversation motion inventory (`app/features/conversation/`: `ConversationPage`, `ConversationView`, `ThreadsPane`, `ConversationThread`)

@@ -1,5 +1,5 @@
 import "../theme/fonts";
-import { mount, signal, View } from "nsh";
+import { mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { Button } from "../ui";
 import type { BoardAttentionV1 } from "@rh/core/board/attention";
@@ -16,8 +16,8 @@ import {
   type ArchitectureConditionalReader,
   type ArchitectureMapReader,
 } from "../features/architecture/architecture-api";
-import { BoardOfficeOverview, BoardOfficeRoom } from "../features/board/BoardOffice";
-import { officeRoom, officeRepositoryView, type OfficeRepositoryView } from "../features/board/office-model";
+import { OfficeOverviewLive, OfficeRoomLive } from "../features/board/OfficeLive";
+import type { OfficeRepositoryView } from "../features/board/office-model";
 import type { OfficeSetupReads } from "../features/board/OfficeSetupChecklist";
 import { DocsPage } from "../features/docs/DocsPage";
 
@@ -608,7 +608,7 @@ function Batch3CTestRoot() {
   const docsPath = signal<string | null>("docs/README.md");
   const moduleId = signal<string | null>(null);
   const pendingModuleId = signal<string | null>(null);
-  const sampleRoom = officeRoom(SAMPLE_SEATS_DOC, { board: SAMPLE_BOARD, attention: SAMPLE_ATTENTION });
+  const conversationOpened = signal(false);
 
   return (
     <View testID="batch3c-root" class="flex-1 bg-background p-4 gap-3">
@@ -731,10 +731,11 @@ function Batch3CTestRoot() {
       </If>
 
       <If when={tab() === "office-overview"}>
-        <BoardOfficeOverview
+        <OfficeOverviewLive
           repositories={[{ id: REPO_ID, label: "repo-harness" }]}
           origin="http://127.0.0.1:43123"
           refreshTick={0}
+          bbs={null}
           setup={SAMPLE_SETUP}
           initialViews={SAMPLE_OFFICE_VIEWS}
           onOpen={() => {}}
@@ -742,16 +743,27 @@ function Batch3CTestRoot() {
       </If>
 
       <If when={tab() === "office-room"}>
-        <BoardOfficeRoom
-          repository="aimpact-inc/repo-harness"
+        <OfficeRoomLive
+          repository="repo-harness"
           repositoryId={REPO_ID}
+          repositories={[{ id: REPO_ID, label: "repo-harness" }]}
           parent={500}
-          defaultBranch="main"
-          room={sampleRoom}
+          parentTitle="Native NSH Console"
+          seats={SAMPLE_SEATS_DOC}
+          active={{ board: SAMPLE_BOARD, attention: SAMPLE_ATTENTION }}
           reading={false}
-          place={null}
+          bbs={null}
+          origin="http://127.0.0.1:43123"
+          refreshTick={0}
+          setupRows={[]}
+          showSetup={false}
           onOpen={() => {}}
+          onOpenConversation={() => conversationOpened.set(true)}
+          initialQuestions={[]}
         />
+        <If when={conversationOpened()}>
+          <Text testID="office-conversation-opened">conversation</Text>
+        </If>
       </If>
 
       <If when={tab() === "arch"}>

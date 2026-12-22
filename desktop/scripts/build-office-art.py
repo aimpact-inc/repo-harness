@@ -14,6 +14,13 @@ ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "assets" / "office"
 TARGET = ROOT / "app" / "theme" / "office-art.ts"
 NAMES = ["room", "building", "claude", "claude-headset", "codex", "pi", "cat", "cat-standing"]
+# Pictures cut from building.png, so the app can light floors and seat workers from live data.
+DERIVED = ["floor-lit", "floor-dark", "desk-claude", "desk-codex", "desk-pi", "desk-cat"]
+FLOOR_X, FLOOR_W, FLOOR_H = 102, 372, 56
+FLOOR_Y = [74, 138, 202, 266, 330, 394]
+SLOT_W = 40
+# Which drawn floor and desk slot holds each worker in building.png.
+DESK_SOURCE = {"desk-codex": (0, 0), "desk-claude": (0, 1), "desk-pi": (0, 3), "desk-cat": (3, 0)}
 DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
 
 
@@ -52,11 +59,48 @@ def rects(image: Image.Image, palette: dict) -> list:
     return out
 
 
+def floor(image: Image.Image, index: int) -> Image.Image:
+    y = FLOOR_Y[index]
+    return image.crop((FLOOR_X, y, FLOOR_X + FLOOR_W, y + FLOOR_H))
+
+
+def derived(building: Image.Image) -> dict:
+    """An empty lit floor, a dark floor, and each worker at a desk with everything but the worker transparent."""
+    lit = floor(building, 2)
+    # Slot 0 of every drawn floor has a worker. Rebuild it from slot 1: desk pixels from slot 1, wall pixels
+    # from slot 0's own top row, because the wall stripes depend on x only.
+    px = lit.load()
+    for y in range(FLOOR_H):
+        for x in range(SLOT_W):
+            source = px[x + SLOT_W, y]
+            wall = px[x + SLOT_W, 0]
+            px[x, y] = px[x, 0] if source == wall and y < 44 else source
+    out = {"floor-lit": lit, "floor-dark": floor(building, 4)}
+    empty = lit.load()
+    # Wall stripes, lamp glow and steam differ between floors too; only the worker and its screen are kept.
+    backdrop = {empty[x, y] for x in range(FLOOR_W) for y in range(14)}
+    for name, (index, slot) in DESK_SOURCE.items():
+        drawn = floor(building, index).load()
+        tile = Image.new("RGBA", (SLOT_W, FLOOR_H), (0, 0, 0, 0))
+        tp = tile.load()
+        for y in range(FLOOR_H):
+            for x in range(SLOT_W):
+                at = slot * SLOT_W + x
+                # Steam floats above the screen (x >= 32, y < 24); a worker also covers the closed laptop.
+                inside = y >= 16 and x >= 12 and not (x >= 32 and y < 24)
+                if inside and drawn[at, y] != empty[at, y] and (drawn[at, y] not in backdrop or empty[at, y] not in backdrop):
+                    tp[x, y] = drawn[at, y]
+        out[name] = tile
+    return out
+
+
 def main() -> None:
     palette: dict = {}
     pictures = []
-    for name in NAMES:
-        image = Image.open(SOURCE / f"{name}.png").convert("RGBA")
+    images = {name: Image.open(SOURCE / f"{name}.png").convert("RGBA") for name in NAMES}
+    images.update(derived(images["building"]))
+    for name in [*NAMES, *DERIVED]:
+        image = images[name]
         packed = "".join(b36(x) + b36(y) + b36(w) + b36(h) + b36(c) for x, y, w, h, c in rects(image, palette))
         pictures.append((name, image.size, packed))
     colors = ", ".join(f'"#{r:02X}{g:02X}{b:02X}"' for (r, g, b), _ in sorted(palette.items(), key=lambda item: item[1]))
@@ -65,8 +109,8 @@ def main() -> None:
         "// Each picture is a run of 10-character rectangles: x, y, width, height and palette index, two base-36 digits each.",
         "",
         "export type OfficeArtName =",
-        *[f'  | "{name}"' for name in NAMES[:-1]],
-        f'  | "{NAMES[-1]}";',
+        *[f'  | "{name}"' for name in [*NAMES, *DERIVED][:-1]],
+        f'  | "{DERIVED[-1]}";',
         "",
         "export interface OfficeArtPicture {",
         "  readonly width: number;",

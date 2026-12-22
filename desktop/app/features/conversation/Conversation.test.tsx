@@ -706,8 +706,8 @@ describe("Repository conversation", () => {
     await app.waitUntil(() => shown()[1] === en("nav.docs"));
     expect(shown()[0]).toBe("repo-harness");
     await openLink(`board/office/${SECOND}`);
-    await app.waitFor("id:office-hit-orchestrator");
-    await app.press("id:office-hit-orchestrator");
+    await app.waitFor("id:office-thing-orchestrator");
+    await app.press("id:office-thing-orchestrator");
     await app.press("id:office-open-conversation");
     await app.waitFor("text:Plan the next wave.");
     expect(shown()).toEqual(["repo-harness-page", en("nav.chat")]);
@@ -721,8 +721,8 @@ describe("Repository conversation", () => {
     expect(bodies("read").every((body) => body.repository_id === SECOND)).toBe(true);
 
     await openLink("board/office/repo_aaaaaaaaaaaaaaaa");
-    await app.waitFor("id:office-hit-orchestrator");
-    await app.press("id:office-hit-orchestrator");
+    await app.waitFor("id:office-thing-orchestrator");
+    await app.press("id:office-thing-orchestrator");
     expect(app.shows("id:office-open-conversation")).toBe(false);
   });
 });

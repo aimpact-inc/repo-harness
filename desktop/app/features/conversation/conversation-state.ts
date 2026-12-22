@@ -65,6 +65,18 @@ const composers = signal<Readonly<Record<string, Composer>>>({});
 const writeComposer = (repositoryId: string, next: Composer) =>
   composers.update((all) => ({ ...all, [repositoryId]: next }));
 
+/**
+ * Puts text into a repository's draft without sending it, for example an office boss command. The text has no binding,
+ * so the user confirms the orchestrator that gets it, then presses Send. Text already in the draft stays, above it.
+ * A draft whose send is running or unknown does not change. Returns whether the draft took the text.
+ */
+export function addToDraft(repositoryId: string, text: string): boolean {
+  const draft = composers()[repositoryId] ?? EMPTY;
+  if (draft.send.state === "running" || draft.send.state === "unknown") return false;
+  writeComposer(repositoryId, { ...draft, binding: null, text: draft.text === "" ? text : `${draft.text}\n\n${text}`, send: IDLE });
+  return true;
+}
+
 export type ConversationProblem = Exclude<ConversationRead, { readonly state: "ok" }>;
 
 export interface ConversationController {

@@ -17,6 +17,9 @@ import type { BoardItemV1, BoardPullRequestV1, BoardV1 } from "@rh/core/board/bo
 import { joinBoardParents, type BoardParentV1 } from "@rh/core/board/board-snapshot/parents";
 import { primaryPullRequest } from "@rh/core/board/pull-requests";
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
+import type { BbsHomeV1 } from "@rh/core/board/bbs";
+import type { QuestionCardV1 } from "@rh/core/board/attention-inbox/ask-question";
+import { fetchBbsHome } from "../../api/client";
 import type { DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import { t, type OperatorMessageKey } from "../../i18n";
@@ -73,7 +76,7 @@ import {
   type BoardSeatsRead,
   type BoardStage,
 } from "./board-api";
-import { BoardOfficeOverview, BoardOfficeRoom } from "./BoardOffice";
+import { OfficeOverviewLive, OfficeRoomLive } from "./OfficeLive";
 import { activeParent, officeLit, officeRoom, type OfficeRepositoryView } from "./office-model";
 import {
   OfficeSetupChecklist,
@@ -179,6 +182,10 @@ export interface BoardPageProps {
   readonly initialBoard?: BoardRead;
   readonly initialBotAccess?: BotAccessSnapshotV1;
   readonly initialOfficeViews?: ReadonlyMap<string, OfficeRepositoryView>;
+  /** The BBS home read that names what waits for the owner; `null` reads none. */
+  readonly initialBbs?: BbsHomeV1 | null;
+  readonly readBbsHome?: typeof fetchBbsHome;
+  readonly initialQuestions?: readonly QuestionCardV1[];
 }
 
 export function BoardPage(props: BoardPageProps) {
@@ -314,6 +321,31 @@ export function BoardPage(props: BoardPageProps) {
     return () => ctrl.abort();
   });
 
+  // What waits for the owner, from the BBS home read. A failed read keeps nothing, so no stale wait is shown.
+  const bbs = signal<BbsHomeV1 | null>(props.initialBbs ?? null);
+  effect(() => {
+    const _tick = props.refreshTick;
+    if (layout() !== "office" || props.initialBbs !== undefined || !props.origin) return;
+    const read = props.readBbsHome ?? fetchBbsHome;
+    let live = true;
+    const run = () => {
+      void read().then(
+        (home) => {
+          if (live) bbs.set(home.state === "ok" ? home.home : null);
+        },
+        () => {
+          if (live) bbs.set(null);
+        },
+      );
+    };
+    run();
+    const timer = setInterval(run, BOARD_CACHE_POLL_MS);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  });
+
   // TaskDrawer reads the active board and attention.
   const activeBoard = computed<BoardV1 | null>(() => {
     if (props.initialBoard?.state === "ok") return props.initialBoard.board;
@@ -375,12 +407,13 @@ export function BoardPage(props: BoardPageProps) {
 
       <If when={layout() === "office"}>
         <If
-          when={room()}
+          when={room() ?? place()?.repository_id ?? null}
           else={
-            <BoardOfficeOverview
+            <OfficeOverviewLive
               repositories={repoOptions()}
               origin={props.origin}
               refreshTick={props.refreshTick}
+              bbs={bbs()}
               setup={{
                 repositories: props.repositories,
                 repositoriesError: props.repositoriesError,
@@ -403,12 +436,6 @@ export function BoardPage(props: BoardPageProps) {
               const open = props.onOpenConversation;
               return open === undefined || roomRepo() === undefined ? undefined : () => open(roomRepoId());
             };
-            const devRepo = () =>
-              props.devActivity?.repositories.find(
-                (r) => r.repository_id === roomRepoId(),
-              );
-            const defaultBranch = () => devRepo()?.default_branch ?? null;
-            const cs = () => curSeats();
             const emptySeats = {
               protocol: 1 as const,
               kind: "repo-harness.board-seats" as const,
@@ -417,17 +444,21 @@ export function BoardPage(props: BoardPageProps) {
               seats: [],
             };
             const seatDoc = () => {
-              const s = cs();
+              const s = curSeats();
               return s?.state === "ok" ? s.seats : emptySeats;
             };
-            const roomModel = computed(() =>
-              officeRoom(
-                seatDoc(),
-                activeBoard() && activeAttention()
-                  ? { board: activeBoard()!, attention: activeAttention()! }
-                  : null,
-              ),
-            );
+            const active = () =>
+              activeBoard() && activeAttention()
+                ? { board: activeBoard()!, attention: activeAttention()! }
+                : null;
+            const roomModel = computed(() => officeRoom(seatDoc(), active()));
+            const parentTitle = () => {
+              const list = curParents();
+              const number = officeRoomParent();
+              return list?.state === "ok" && number !== null
+                ? list.list.parents.find((parent) => parent.number === number)?.title ?? null
+                : null;
+            };
             const reading = () =>
               officeRoomParent() !== null &&
               activeBoard() === null &&
@@ -465,18 +496,23 @@ export function BoardPage(props: BoardPageProps) {
                 <If
                   when={seatsUnavailable()}
                   else={
-                    <BoardOfficeRoom
-                      repository={repoName()}
+                    <OfficeRoomLive
                       repositoryId={roomRepoId()}
+                      repository={repoName()}
+                      repositories={repoOptions()}
                       parent={officeRoomParent()}
-                      defaultBranch={defaultBranch()}
-                      room={roomModel()}
+                      parentTitle={parentTitle()}
+                      seats={curSeats()?.state === "ok" ? (curSeats() as Extract<BoardSeatsRead, { state: "ok" }>).seats : null}
+                      active={active()}
                       reading={reading()}
-                      place={place()}
+                      bbs={bbs()}
+                      origin={props.origin}
+                      refreshTick={props.refreshTick}
                       setupRows={setupRowsList()}
                       showSetup={!officeLit(roomModel()) || officeToolingFails(setupRowsList())}
                       onOpen={props.onOpen}
                       onOpenConversation={openConversation()}
+                      initialQuestions={props.initialQuestions}
                     />
                   }
                 >

@@ -27,6 +27,8 @@ export const en = {
 
 
   'drawer.close': 'Close details',
+  'drawer.previous': 'Previous',
+  'drawer.next': 'Next',
 } as const;
 
 export const zh: Readonly<Record<keyof typeof en, string>> = {
@@ -58,4 +60,6 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
 
 
   'drawer.close': '关闭详情',
+  'drawer.previous': '上一个',
+  'drawer.next': '下一个',
 };
