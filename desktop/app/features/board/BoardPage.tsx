@@ -5,6 +5,7 @@ import {
   boardLocation,
   boardPlace,
   boardRoom,
+  boardRoomIsLoose,
   type BoardLayout,
   type BoardPlace,
   type WorkspaceLocation,
@@ -76,7 +77,7 @@ import {
   type BoardSeatsRead,
   type BoardStage,
 } from "./board-api";
-import { OfficeOverviewLive, OfficeRoomLive } from "./OfficeLive";
+import { OfficeBack, OfficeOverviewLive, OfficeRoomLive } from "./OfficeLive";
 import { activeParent, officeLit, officeRoom, type OfficeRepositoryView } from "./office-model";
 import {
   OfficeSetupChecklist,
@@ -266,6 +267,7 @@ export function BoardPage(props: BoardPageProps) {
   const officeRoomParent = computed<number | null>(() => {
     const p = place();
     if (p) return p.parent;
+    if (boardRoomIsLoose(props.locationItem)) return null;
     const cp = curParents();
     const cs = curSeats();
     if (cp?.state === "ok" && cs?.state === "ok") {
@@ -452,21 +454,19 @@ export function BoardPage(props: BoardPageProps) {
                 ? { board: activeBoard()!, attention: activeAttention()! }
                 : null;
             const roomModel = computed(() => officeRoom(seatDoc(), active()));
-            const parentTitle = () => {
+            const parentList = () => {
               const list = curParents();
-              const number = officeRoomParent();
-              return list?.state === "ok" && number !== null
-                ? list.list.parents.find((parent) => parent.number === number)?.title ?? null
-                : null;
+              return list?.state === "ok" ? list.list : null;
+            };
+            // Why the board of the room's parent is not there. Without a word, the desks would only lack their titles.
+            const boardProblem = () => {
+              if (officeRoomParent() === null) return null;
+              const cur = boardRead();
+              const read = props.initialBoard ?? (cur?.key === `${roomRepoId()}#${officeRoomParent()}` ? cur.read : null);
+              return read?.state === "unavailable" ? read.reason : null;
             };
             const reading = () =>
-              officeRoomParent() !== null &&
-              activeBoard() === null &&
-              !(
-                props.initialBoard?.state === "unavailable" ||
-                (boardRead()?.key === `${roomRepoId()}#${officeRoomParent()}` &&
-                  boardRead()?.read.state === "unavailable")
-              );
+              officeRoomParent() !== null && activeBoard() === null && boardProblem() === null;
             const setupRowsList = computed(() =>
               officeSetupRows(
                 {
@@ -501,10 +501,11 @@ export function BoardPage(props: BoardPageProps) {
                       repository={repoName()}
                       repositories={repoOptions()}
                       parent={officeRoomParent()}
-                      parentTitle={parentTitle()}
+                      parents={parentList()}
                       seats={curSeats()?.state === "ok" ? (curSeats() as Extract<BoardSeatsRead, { state: "ok" }>).seats : null}
                       active={active()}
                       reading={reading()}
+                      problem={boardProblem()}
                       bbs={bbs()}
                       origin={props.origin}
                       refreshTick={props.refreshTick}
@@ -516,7 +517,12 @@ export function BoardPage(props: BoardPageProps) {
                     />
                   }
                 >
-                  {(reason) => <SeatsUnavailableBanner reason={reason()} />}
+                  {(reason) => (
+                    <View class="gap-4">
+                      <OfficeBack onBack={() => props.onOpen(boardHomeLocation("office"))} />
+                      <SeatsUnavailableBanner reason={reason()} />
+                    </View>
+                  )}
                 </If>
 
                 <If

@@ -1,7 +1,7 @@
-import { computed, effect, signal, View } from "nsh";
+import { cleanup, computed, effect, signal, Text, View } from "nsh";
 import type { BoardAttentionV1 } from "@rh/core/board/attention";
 import type { BoardV1 } from "@rh/core/board/board-contract";
-import type { BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
+import type { BoardParentsV1, BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
 import type { BbsHomeV1 } from "@rh/core/board/bbs";
 import type { QuestionCardV1 } from "@rh/core/board/attention-inbox/ask-question";
 import {
@@ -10,21 +10,29 @@ import {
   boardRoomLocation,
   type WorkspaceLocation,
 } from "../../api/location";
-import { ageWords } from "../../api/reads";
+import { ageWords, localTimeWords } from "../../api/reads";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { Button, Icon, Spinner } from "../../ui";
 import { fetchQuestions, answerQuestion } from "../questions/questions-api";
-import { BOARD_CACHE_POLL_MS, type BoardRepositoryOption } from "./board-api";
+import { BOARD_CACHE_POLL_MS, type BoardReason, type BoardRepositoryOption } from "./board-api";
+import { openOrchestrator, useConversation } from "../conversation/conversation-api";
 import { addToDraft } from "../conversation/conversation-state";
 import {
   officeBuildingView,
+  officeDeskPlan,
   officeNextCheck,
   officeRoomAddress,
   officeRoomView,
+  officeUnread,
+  officeWaitFacts,
+  officeWaitInRoom,
+  officeWaitParent,
   officeWaits,
   officeWaitsKnown,
-  officeWaitInRoom,
+  workerFamily,
+  type OfficeReadPlan,
   type OfficeWait,
+  type OfficeWaitFacts,
 } from "./office-live";
 import {
   createOfficeOverviewLoader,
@@ -48,21 +56,35 @@ const BOSS: Readonly<Record<string, OperatorMessageKey>> = {
   pace: "console.office.boss.text.pace",
 };
 
-function clock(iso: string): string {
-  const at = new Date(iso);
-  return Number.isNaN(at.getTime())
-    ? iso
-    : `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
-}
-
 function names(repositories: readonly BoardRepositoryOption[]): ReadonlyMap<string, string> {
   return new Map(repositories.map(repository => [repository.id, repository.label]));
 }
 
-function waitPlace(wait: OfficeWait): WorkspaceLocation {
-  return wait.parent === null
-    ? boardRoomLocation(wait.repositoryId)
-    : boardLocation({ repository_id: wait.repositoryId, parent: wait.parent, issue: null, layout: "office" });
+const parentRoom = (repositoryId: string, parent: number): WorkspaceLocation =>
+  boardLocation({ repository_id: repositoryId, parent, issue: null, layout: "office" });
+
+function waitPlace(wait: OfficeWait, facts: OfficeWaitFacts): WorkspaceLocation {
+  const parent = officeWaitParent(wait, facts);
+  if (parent === undefined) return boardRoomLocation(wait.repositoryId);
+  return parent === null ? boardRoomLocation(wait.repositoryId, "loose") : parentRoom(wait.repositoryId, parent);
+}
+
+function nextCheckWords(bbs: BbsHomeV1 | null, repositoryIds: readonly string[], now: number): string | null {
+  const at = officeNextCheck(bbs, repositoryIds, now);
+  return at === null ? null : localTimeWords(at, now);
+}
+
+/** When a read or a start was, for example "3 分钟前". */
+const agoWords = (iso: string, now: number) => t("bots.ago", { age: ageWords(iso, now) });
+
+/** The way back to the building, also from a room that cannot be read. */
+export function OfficeBack(props: { readonly onBack: () => void }) {
+  return (
+    <Button size="sm" variant="ghost" class="self-start" testID="office-back" onPress={() => props.onBack()}>
+      <Icon name="chevron-left" />
+      {t("console.office.back")}
+    </Button>
+  );
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -94,7 +116,8 @@ export function OfficeOverviewLive(props: OfficeOverviewLiveProps) {
     repositories: entries().map(entry => ({ id: entry.repository.id, name: entry.repository.label, view: entry.view })),
     waits: waits(),
     waitsKnown: officeWaitsKnown(props.bbs, props.repositories.map(repository => repository.id)),
-    age: iso => ageWords(iso, Date.now()),
+    nextCheck: nextCheckWords(props.bbs, props.repositories.map(repository => repository.id), Date.now()),
+    age: iso => agoWords(iso, Date.now()),
   }));
   const checklist = computed(() => officeSetupRows(props.setup, null, entries()));
   const noRoomLit = computed(() =>
@@ -105,13 +128,15 @@ export function OfficeOverviewLive(props: OfficeOverviewLiveProps) {
         view={building()}
         onOpenRoom={id => {
           const address = officeRoomAddress(id);
-          if (address) {
-            props.onOpen(boardLocation({ repository_id: address.repositoryId, parent: address.parent, issue: null, layout: "office" }));
-          }
+          if (address === null) return;
+          const { repositoryId, room } = address;
+          props.onOpen(typeof room === "number"
+            ? parentRoom(repositoryId, room)
+            : boardRoomLocation(repositoryId, room === "loose" ? "loose" : undefined));
         }}
         onOpenWait={id => {
           const wait = waits().find(entry => entry.id === id);
-          if (wait) props.onOpen(waitPlace(wait));
+          if (wait) props.onOpen(waitPlace(wait, officeWaitFacts(officeRepositoryView(views(), wait.repositoryId))));
         }}
       />
       <If when={noRoomLit() || officeToolingFails(checklist())}>
@@ -129,11 +154,13 @@ export interface OfficeRoomLiveProps {
   readonly repository: string;
   readonly repositories: readonly BoardRepositoryOption[];
   readonly parent: number | null;
-  readonly parentTitle: string | null;
+  readonly parents: BoardParentsV1 | null;
   /** Null until the seats are read. */
   readonly seats: BoardSeatsV1 | null;
   readonly active: { readonly board: BoardV1; readonly attention: BoardAttentionV1 } | null;
   readonly reading: boolean;
+  /** Why the parent's board was not read. The seats still show, without titles. */
+  readonly problem: BoardReason | null;
   readonly bbs: BbsHomeV1 | null;
   readonly origin: string | null;
   readonly refreshTick: number;
@@ -144,10 +171,20 @@ export interface OfficeRoomLiveProps {
   readonly initialQuestions?: readonly QuestionCardV1[];
 }
 
+/** Another room is another scene: an answer, a pick or a question of one repository never shows in the next one. */
 export function OfficeRoomLive(props: OfficeRoomLiveProps) {
+  return (
+    <Each of={[`${props.repositoryId}:${props.parent ?? "loose"}`]} key={room => room}>
+      {() => <OfficeRoom {...props} />}
+    </Each>
+  );
+}
+
+function OfficeRoom(props: OfficeRoomLiveProps) {
   const questions = signal<readonly QuestionCardV1[]>(props.initialQuestions ?? []);
   const reread = signal(0);
   const now = signal(Date.now());
+  const plans = signal<ReadonlyMap<string, OfficeReadPlan>>(new Map());
 
   effect(() => {
     const origin = props.origin;
@@ -177,30 +214,46 @@ export function OfficeRoomLive(props: OfficeRoomLiveProps) {
   const waits = computed(() => (props.bbs === null
     ? []
     : officeWaits(props.bbs, names(props.repositories)).filter(wait => officeWaitInRoom(
-      wait, props.repositoryId, props.parent, new Set(props.active?.board.items.map(item => item.number) ?? [])))));
+      wait, props.repositoryId, props.parent, { seats: props.seats, boards: props.active === null ? [] : [props.active.board] }))));
   const view = computed(() => (props.seats === null ? null : officeRoomView({
     repository: props.repository,
     parent: props.parent,
-    parentTitle: props.parentTitle,
+    parents: props.parents,
     seats: props.seats!,
     active: props.active,
     questions: questions(),
     waits: waits(),
     waitsKnown: officeWaitsKnown(props.bbs, [props.repositoryId]),
-    nextCheck: officeNextCheck(props.bbs, props.repositoryId),
-    age: iso => ageWords(iso, now()),
-    clock,
+    unread: officeUnread(props.bbs, props.repositoryId),
+    plans: plans(),
+    nextCheck: nextCheckWords(props.bbs, [props.repositoryId], now()),
+    age: iso => agoWords(iso, now()),
   })));
   const back = () => props.onOpen(boardHomeLocation("office"));
+  let live = true;
+  cleanup(() => {
+    live = false;
+  });
+  /** Reads the plan of the worker at one desk. The read needs a user action, so only a press on the desk starts it. */
+  const readPlan = (deskId: string) => {
+    const seat = props.seats?.seats.find(row => row.address === deskId);
+    if (seat?.seat_status !== "observed" || seat.issue === null || props.onOpenConversation === undefined) return;
+    const desk = { issue: seat.issue, family: workerFamily(seat.agent) };
+    void useConversation(props.repositoryId, read => {
+      const steps = read.state === "ok" ? officeDeskPlan(desk, read.conversation.workers) : null;
+      if (!live) return;
+      const next = new Map(plans());
+      if (steps === null) next.delete(deskId);
+      else next.set(deskId, { steps, at: new Date().toISOString() });
+      plans.set(next);
+    });
+  };
 
   return (
     <View testID="board-office-room" class="gap-4">
       <If when={view()} else={
         <View class="gap-4">
-          <Button size="sm" variant="ghost" class="self-start" onPress={back}>
-            <Icon name="chevron-left" />
-            {t("console.office.back")}
-          </Button>
+          <OfficeBack onBack={back} />
           <Spinner label={t("console.office.reading")} />
         </View>
       }>
@@ -209,7 +262,9 @@ export function OfficeRoomLive(props: OfficeRoomLiveProps) {
             view={room()}
             onBack={back}
             onOpenChat={props.onOpenConversation === undefined ? undefined : () => props.onOpenConversation?.()}
-            onOpenPane={props.onOpenConversation === undefined ? undefined : () => props.onOpenConversation?.()}
+            onOpenPane={props.onOpenConversation === undefined ? undefined
+              : () => openOrchestrator(props.repositoryId, props.repository)}
+            onPickDesk={readPlan}
             onAnswer={async (deskId, choiceId) => {
               const question = room().desks.find(desk => desk.id === deskId)?.question;
               if (!question) return false;
@@ -222,8 +277,10 @@ export function OfficeRoomLive(props: OfficeRoomLiveProps) {
             onBoss={id => {
               const key = BOSS[id];
               const open = props.onOpenConversation;
-              if (key === undefined || open === undefined || props.parent === null) return;
-              if (addToDraft(props.repositoryId, t(key, { parent: props.parent }))) open();
+              if (key === undefined || open === undefined || props.parent === null) return null;
+              if (!addToDraft(props.repositoryId, t(key, { parent: props.parent }))) return t("console.office.boss.busy");
+              open();
+              return null;
             }}
             canBoss={id => BOSS[id] !== undefined && props.parent !== null && props.onOpenConversation !== undefined}
           />
@@ -232,6 +289,11 @@ export function OfficeRoomLive(props: OfficeRoomLiveProps) {
       <If when={props.reading && view() !== null}>
         <Spinner label={t("console.office.reading")} />
       </If>
+      <If when={view() !== null ? props.problem : null}>{reason => (
+        <Text testID="office-board-problem" class="text-sm text-muted-foreground">
+          {t(`board.reason.${reason()}` as OperatorMessageKey)}
+        </Text>
+      )}</If>
       <If when={props.showSetup}>
         <OfficeSetupChecklist rows={props.setupRows} />
       </If>

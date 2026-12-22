@@ -748,10 +748,11 @@ function Batch3CTestRoot() {
           repositoryId={REPO_ID}
           repositories={[{ id: REPO_ID, label: "repo-harness" }]}
           parent={500}
-          parentTitle="Native NSH Console"
+          parents={SAMPLE_PARENTS_LIST}
           seats={SAMPLE_SEATS_DOC}
           active={{ board: SAMPLE_BOARD, attention: SAMPLE_ATTENTION }}
           reading={false}
+          problem={null}
           bbs={null}
           origin="http://127.0.0.1:43123"
           refreshTick={0}
