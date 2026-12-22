@@ -206,25 +206,33 @@ export const AGY_HELIUM_VARIANTS: readonly SeatModelEntryV1[] = Object.freeze([
   AGY_HELIUM_ENTRY,
 ]);
 
+const OPENAI_CODEX_TARGET_LABELS = Object.freeze({
+  astra: 'GPT-6.3 Astra',
+});
+
 export interface AgentTargetOverride {
   readonly model: string;
   readonly effort: string;
   readonly targetDescription: string;
 }
 
-const astraTargetOverride = (effort: string): AgentTargetOverride => Object.freeze({
-  model: ASTRA_MODEL,
-  effort,
-  targetDescription: `GPT-6.3 Astra at ${effort} reasoning`,
-});
+function codexTargetOverride(id: keyof typeof OPENAI_CODEX_TARGET_LABELS, effort: string): AgentTargetOverride {
+  const native = resolveCatalogRoute(id, 'native');
+  if (native === null || native.runtime !== 'codex') throw new Error(`Missing native codex route for ${id}`);
+  return Object.freeze({
+    model: native.model,
+    effort,
+    targetDescription: `${OPENAI_CODEX_TARGET_LABELS[id]} at ${effort} reasoning`,
+  });
+}
 
 // Per-agent Codex target overrides — the only model/effort remaps in the fleet.
 // Every role carries an explicit target so Codex model/effort never drift with
 // the Claude-side family default.
 export const CATALOG_AGENT_TARGET_OVERRIDES: Readonly<Record<string, AgentTargetOverride>> = Object.freeze({
-  explorer: astraTargetOverride('medium'),
-  'deep-reasoner': astraTargetOverride('high'),
-  'harness-evaluator': astraTargetOverride('medium'),
+  explorer: codexTargetOverride('astra', 'medium'),
+  'deep-reasoner': codexTargetOverride('astra', 'high'),
+  'harness-evaluator': codexTargetOverride('astra', 'medium'),
 });
 
 /** Check whether a model ID matches a known logical model entry in the catalog. */
