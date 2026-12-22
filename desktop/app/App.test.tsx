@@ -822,6 +822,17 @@ describe("Environment chat headless UI", () => {
     expect(app.texts()).toContain("last:repair_prefill:status.adapter.claude:11111111-1111-4111-8111-111111111111");
     expect(app.texts()).toContain(`draft:${prefill}`);
   });
+
+  test("settings that the app cannot read show the version mismatch and no empty runtime menu", async () => {
+    const app = await open("./test-entries/EnvironmentChatEntry.tsx", { width: 1280, height: 860 });
+    await app.press("id:probe-unreadable-settings");
+    await app.press("id:check-repair-status.adapter.claude");
+    expect(app.shows("id:environment-chat-settings-failure")).toBe(true);
+    expect(app.texts()).toContain(translate("en", "settings.reason.settings_invalid"));
+    expect(app.texts()).not.toContain(translate("en", "environment.chat.noRuntime"));
+    expect(app.accessibility("id:environment-chat-runtime")?.disabled).toBe(true);
+    expect(app.accessibility("id:environment-chat-send")?.disabled).toBe(true);
+  });
 });
 
 describe("Environment chat polling", () => {

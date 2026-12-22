@@ -30,6 +30,7 @@ import {
   Spinner,
   type BadgeVariant,
 } from "../../ui";
+import type { AgentsSettingsForm } from "../settings/settings-api";
 import {
   environmentChatTextTooLongForSend,
   RECHECK_BADGE,
@@ -143,6 +144,8 @@ function TurnRow(props: { readonly turn: EnvironmentChatTurnV1 }) {
 
 export interface EnvironmentChatProps {
   readonly chat: EnvironmentChatController;
+  /** The settings that the runtime menu comes from. */
+  readonly agentsForm: AgentsSettingsForm;
 }
 
 /**
@@ -172,6 +175,11 @@ export function EnvironmentChat(props: EnvironmentChatProps) {
   const models = (): readonly (string | null)[] => [null, ...Object.keys(modelLabels())];
   const modelName = (id: string | null) =>
     id === null ? t("environment.chat.model.default") : (modelLabels()[id] ?? id);
+  /** Settings that cannot be read say nothing about which runtimes are enabled. */
+  const settingsFailure = () => {
+    const settings = props.agentsForm.view();
+    return settings.kind === "unavailable" ? settings.reason : null;
+  };
   const running = () => view()?.active_turn != null;
   const tooLong = () => environmentChatTextTooLongForSend(chat.draft());
   const canSend = () =>
@@ -212,7 +220,7 @@ export function EnvironmentChat(props: EnvironmentChatProps) {
                   testID="environment-chat-runtime"
                   size="sm"
                   variant="outline"
-                  disabled={chat.sessionId() !== null}
+                  disabled={chat.sessionId() !== null || chat.runtimes().length === 0}
                   accessibilityLabel={`${t("environment.chat.runtime")} ${currentName()}`}
                 >
                   {currentName()}
@@ -274,10 +282,18 @@ export function EnvironmentChat(props: EnvironmentChatProps) {
             </Button>
           </If>
         </View>
-        <If when={current() === null}>
+        <If when={current() === null && props.agentsForm.view().kind === "ready"}>
           <Alert variant="warning">
             <AlertTitle>{t("environment.chat.noRuntime")}</AlertTitle>
           </Alert>
+        </If>
+        <If when={current() === null ? settingsFailure() : null}>
+          {(reason) => (
+            <Alert testID="environment-chat-settings-failure" variant="destructive">
+              <AlertTitle>{t("settings.failed.title")}</AlertTitle>
+              <AlertDescription>{t(`settings.reason.${reason()}`)}</AlertDescription>
+            </Alert>
+          )}
         </If>
 
         <Scroll class="flex-1" contentClass="gap-4 py-2">
