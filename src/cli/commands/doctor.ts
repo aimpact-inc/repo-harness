@@ -21,7 +21,7 @@ import { REMOTE_ONLY_GUIDANCE } from '../installer/command-environment';
 import { installSelectionCommand, type PluginId, type PluginSelection } from '../../core/skill-surface/plugin-manifest';
 import { hashManagedTree, installedCopyTreeOptions } from '../../effects/managed-tree';
 import { parseSkillSurfaceCatalog } from '../../core/skill-surface/catalog';
-import type { SkillProjectionState } from '../../core/skill-surface/projection-state';
+import type { SkillProjectionRow, SkillProjectionState } from '../../core/skill-surface/projection-state';
 import { MIN_PI_VERSION, PI_UPGRADE_HINT, piVersionSupported, type PiCapability, type PiHostUnavailableCode } from '../../pi/compat';
 import { piPackagePresent } from '../installer/pi-package';
 import { piExecutable, piExecutableIssue, type PiResolutionOptions } from '../../effects/pi-executable';
@@ -70,22 +70,13 @@ export interface DoctorCheckResult {
   describe: string;
   status: CheckStatus;
   detail: string;
-  /** `skill-projection` only: the typed per-skill judgments that `detail` is generated from. */
-  skills?: SkillProjectionRow[];
+  /** `skill-projection` and `antigravity-skills` only: the typed per-skill judgments that `detail` is generated from. */
+  skills?: readonly SkillProjectionRow[];
   /** Parsed host CLI version when measured. */
   version?: string;
   /** `install-profile` only: the commands that fail closed on this host's profile. */
   remote_only?: readonly string[];
   capability?: { state: PiCapability['state']; code?: PiHostUnavailableCode };
-}
-
-/** One per-skill judgment of the skill projection check. Paths stay in the CLI text only. */
-export interface SkillProjectionRow {
-  host: SkillProjection['host'];
-  name: string;
-  state: SkillProjectionState;
-  /** No problem for this skill: an ok state and no install ledger drift. */
-  ok: boolean;
 }
 
 export interface DoctorCheck {
@@ -594,7 +585,7 @@ export function checkSkillProjection(target: DoctorTarget = 'both', env: NodeJS.
         details.push(`${projection.destination}: na; not in the install ledger`);
         continue;
       }
-      const ledgerDrift = record !== null && !pathRecordIsCurrent(pathRecordKey(env, projection.destination), record);
+      const ledgerDrift = record !== null && !pathRecordIsCurrent(pathRecordKey(env, projection.destination), record, 'refresh');
       const judgment: SkillProjectionJudgment = {
         row: { host: projection.host, name: projection.name, state, ok: state.startsWith('ok ') && !ledgerDrift },
         projection,

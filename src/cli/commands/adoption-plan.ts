@@ -1,7 +1,7 @@
 import { join, resolve } from "path";
 import { shellQuote } from "../../core/shell-quote";
 import type { AdoptionMode } from "../../core/adoption/modes";
-import type { AdoptionPlan } from "../../core/adoption/operations";
+import type { AdoptionPlan, AdoptionWarning } from "../../core/adoption/operations";
 import { planAdoption } from "../../effects/adoption/plan";
 import { ReviewBaseUnresolvedError } from "../../effects/adoption/standard-plan";
 import { renderAdoptionPlanJson, renderAdoptionPlanObject, renderAdoptionPlanText } from "../../core/adoption/render";
@@ -119,6 +119,11 @@ export function runAdoptionPlan(opts: RunAdoptionPlanOptions): RunAdoptionPlanRe
   return { exitCode: 0, output: `${renderAdoptionPlanText(plan)}${strips.map((path) => `[init-plan] hook cleanup: ${path} (undo: ${restore})\n`).join("")}` };
 }
 
+/** What the plan removed from or kept in a user file. */
+export function reportWarnings(report: AdoptionApplyReport): readonly AdoptionWarning[] {
+  return (report.plan.warnings as readonly AdoptionWarning[] | undefined) ?? [];
+}
+
 export function renderApplyReport(report: AdoptionApplyReport, json = false): string {
   if (json) return `${JSON.stringify(report, null, 2)}\n`;
   const lines = [
@@ -133,6 +138,7 @@ export function renderApplyReport(report: AdoptionApplyReport, json = false): st
       return acc;
     }, {});
     for (const [status, count] of Object.entries(counts).sort()) lines.push(`[init] ${status}: ${count}`);
+    if (report.apply.ok) for (const warning of reportWarnings(report)) lines.push(`[init] warning(${warning.risk}): ${warning.message}`);
     // The repository ledger keeps each replaced file; a failed run rolls back by itself.
     if (report.apply.restore) lines.push(`[init] undo: ${report.apply.restore}`);
     for (const result of report.apply.results.filter((entry) => entry.kept && entry.kind === "gitUntrack")) lines.push(`[init] kept: ${result.path} - ${result.kept}`);

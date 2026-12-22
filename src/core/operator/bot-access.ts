@@ -56,7 +56,7 @@ export interface RegistryRepoProjection {
   readonly repo_id: string;
   readonly label: string | null;
   readonly access_mode: 'read_only' | 'read_write';
-  readonly last_audit: { readonly state: 'ok'; readonly entry: McpAuditProjection } | { readonly state: 'missing' } | BotAccessUnavailable<'audit_unreadable'>;
+  readonly last_audit: { readonly state: 'ok'; readonly entry: McpAuditProjection } | { readonly state: 'missing' } | BotAccessUnavailable<'audit_unreadable' | 'repository_missing'>;
 }
 
 export type HcTerminalStatus = 'idle' | 'working' | 'blocked' | 'done' | 'error' | 'unknown';
@@ -249,7 +249,7 @@ export function decodeBotAccessSnapshot(value: unknown): BotAccessSnapshotV1 {
       match(repo.repo_id, REPO_ID_TEXT, 'repo_id');
       nullable(repo.label, x => match(x, NAME_TEXT, 'repo label'));
       oneOf(repo.access_mode, ['read_only', 'read_write'] as const, 'repo access_mode');
-      const audit = section(repo.last_audit, 'last_audit', ['entry'], ['audit_unreadable'], ['missing']);
+      const audit = section(repo.last_audit, 'last_audit', ['entry'], ['audit_unreadable', 'repository_missing'], ['missing']);
       if (audit.entry !== undefined) {
         const entry = obj(audit.entry, ['at', 'tool', 'status', 'bot'], 'audit entry');
         match(entry.at, ISO_TIME, 'audit at');

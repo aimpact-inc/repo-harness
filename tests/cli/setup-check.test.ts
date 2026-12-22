@@ -239,6 +239,8 @@ describe('setup check command', () => {
       writeFileSync(join(repo, library), readUpgradeFixture('upgrade-v0.10-project', library));
       const run = (homeDir = home) => runInitHook(CLI_PORTS.doctor, { cwd: repo, env: { ...process.env, HOME: homeDir },
         statusReport: baseStatusReport(), doctorReport: baseDoctorReport(), toolingReport: baseToolingReport() });
+      expect(run().leftovers).toEqual({ total: 0, removable: 0 }); // Outside a git repository cwd is no project.
+      initGitRepo(repo);
       expect(run().leftovers).toEqual({ total: 1, removable: 0 });
 
       const contentHash = `sha256:${new Bun.CryptoHasher('sha256').update(readFileSync(join(repo, library))).digest('hex')}`;

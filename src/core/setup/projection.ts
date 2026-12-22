@@ -24,7 +24,7 @@ import {
   type SetupSnapshotV2,
   type SetupSummary,
 } from './types';
-import type { SkillProjectionState } from '../skill-surface/projection-state';
+import type { SkillProjectionRow } from '../skill-surface/projection-state';
 
 export interface SetupRawCheck {
   readonly id: string;
@@ -45,13 +45,6 @@ export interface SetupRawAdapter {
     readonly error?: string;
     readonly mismatches: readonly { readonly kind: SetupHookMismatch['kind']; readonly event: string; readonly routeId?: string; readonly field?: SetupHookMismatch['field'] }[];
   };
-}
-
-export interface SetupRawSkillRow {
-  readonly host: SetupHost;
-  readonly name: string;
-  readonly state: SkillProjectionState;
-  readonly ok: boolean;
 }
 
 /** One catalog package: its summary and the hosts it supports. */
@@ -94,8 +87,7 @@ export interface SetupProjectionInput {
   readonly check_commands: ReadonlyMap<string, string | undefined>;
   readonly adapters: readonly SetupRawAdapter[];
   readonly cli_versions: Partial<Record<SetupHost, string>>;
-  /** Null when the skill projection check produced no judgments. */
-  readonly skill_rows: readonly SetupRawSkillRow[] | null;
+  readonly skill_rows: readonly SkillProjectionRow[];
   /** Catalog packages by name; null when the catalog is unreadable. */
   readonly skill_catalog: ReadonlyMap<string, SetupRawCatalogPackage> | null;
   /** The HOME that the skill roots are under. */
@@ -158,7 +150,7 @@ function hostFacts(host: SetupHost, input: SetupProjectionInput, checks: Readonl
 
 function skills(input: SetupProjectionInput): SetupSkill[] {
   const byName = new Map<string, { -readonly [H in SetupHost]: SetupSkill['hosts'][H] }>();
-  for (const row of input.skill_rows ?? []) {
+  for (const row of input.skill_rows) {
     const hosts = byName.get(row.name) ?? { claude: null, codex: null, pi: null, antigravity: null };
     hosts[row.host] = { state: row.state, ok: row.ok };
     byName.set(row.name, hosts);

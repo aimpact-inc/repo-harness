@@ -119,7 +119,6 @@ function makeFixture(): string {
         version: 1,
         context: {
           capability_source: "archcontext",
-          map_file: ".ai/context/context-map.json",
         },
       },
       null,

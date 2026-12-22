@@ -5,8 +5,7 @@
  * The map is an append-only projection with no runtime reader, so drift is
  * invisible until an agent loads the wrong local contract. This check derives
  * every fact from an existing authority -- archcontext capability nodes for
- * ids, prefixes, and declared contract files; the harness policy for the map
- * path; disk for contract existence -- and never re-derives them locally.
+ * ids, prefixes, and declared contract files; disk for contract existence -- and never re-derives them locally.
  *
  * `--write` performs the one-shot repair of the `capability-contract` subset
  * from the same authorities and fails closed rather than guessing.
@@ -16,7 +15,7 @@ import { basename, join, relative, resolve } from "path";
 import { archcontextNodeId } from "../src/core/capabilities/registry";
 import { readRegistry, type Capability, type CapabilityRegistry } from "./capability-resolver";
 
-const HARNESS_POLICY = ".ai/harness/policy.json";
+const CONTEXT_MAP = ".ai/context/context-map.json";
 const CONTRACT_MARKER = "BEGIN ARCHITECTURE CONTRACT";
 const CONTRACT_FILE_NAMES = ["CLAUDE.md", "AGENTS.md"] as const;
 const SKIPPED_DIRECTORIES = new Set([".git", "node_modules", "dist", "_ref", "_ops"]);
@@ -75,19 +74,6 @@ function readJson(absolutePath: string, label: string): unknown {
   } catch (error) {
     throw new FailClosedError(`cannot parse ${label}: ${(error as Error).message}`);
   }
-}
-
-function contextMapPath(repo: string): string {
-  const policyPath = resolve(repo, HARNESS_POLICY);
-  if (!existsSync(policyPath)) {
-    throw new FailClosedError(`missing harness policy: ${HARNESS_POLICY}`);
-  }
-  const policy = readJson(policyPath, HARNESS_POLICY);
-  const mapFile = isRecord(policy) && isRecord(policy.context) ? policy.context.map_file : undefined;
-  if (typeof mapFile !== "string" || mapFile.trim() === "") {
-    throw new FailClosedError(`${HARNESS_POLICY}#context.map_file must name the context map`);
-  }
-  return mapFile.trim();
 }
 
 /** Non-root contract files on disk, in stable path order. */
@@ -275,24 +261,23 @@ function main(): void {
   const args = parseArgs(process.argv.slice(2));
   const repo = args.repo;
 
-  const mapFile = contextMapPath(repo);
-  const mapPath = resolve(repo, mapFile);
-  if (!existsSync(mapPath)) throw new FailClosedError(`missing context map: ${mapFile}`);
-  const map = readJson(mapPath, mapFile);
-  if (!isRecord(map)) throw new FailClosedError(`${mapFile} must be a JSON object`);
+  const mapPath = resolve(repo, CONTEXT_MAP);
+  if (!existsSync(mapPath)) throw new FailClosedError(`missing context map: ${CONTEXT_MAP}`);
+  const map = readJson(mapPath, CONTEXT_MAP);
+  if (!isRecord(map)) throw new FailClosedError(`${CONTEXT_MAP} must be a JSON object`);
   if (!Array.isArray(map.discoverable_contexts)) {
-    throw new FailClosedError(`${mapFile}#discoverable_contexts must be an array`);
+    throw new FailClosedError(`${CONTEXT_MAP}#discoverable_contexts must be an array`);
   }
   if (
     !Array.isArray(map.root_context_files)
     || map.root_context_files.length === 0
     || map.root_context_files.some((value) => typeof value !== "string")
   ) {
-    throw new FailClosedError(`${mapFile}#root_context_files must be a non-empty array of paths`);
+    throw new FailClosedError(`${CONTEXT_MAP}#root_context_files must be a non-empty array of paths`);
   }
   const entries = map.discoverable_contexts.filter(isRecord);
   if (entries.length !== map.discoverable_contexts.length) {
-    throw new FailClosedError(`${mapFile}#discoverable_contexts entries must be objects`);
+    throw new FailClosedError(`${CONTEXT_MAP}#discoverable_contexts entries must be objects`);
   }
   const rootContextFiles = new Set(map.root_context_files as string[]);
 
@@ -313,7 +298,7 @@ function main(): void {
     writeFileSync(mapPath, `${JSON.stringify(map, null, 2)}\n`);
     for (const item of removed) console.log(`${LOG_PREFIX} removed ${item}`);
     console.log(
-      `${LOG_PREFIX} rewrote ${mapFile} before ${entries.length} entries / ${beforeContracts} capability-contract,`
+      `${LOG_PREFIX} rewrote ${CONTEXT_MAP} before ${entries.length} entries / ${beforeContracts} capability-contract,`
         + ` after ${nextEntries.length} entries / ${afterContracts} capability-contract`,
     );
     return;
@@ -323,14 +308,14 @@ function main(): void {
   if (findings.length > 0) {
     for (const finding of findings) console.error(`${LOG_PREFIX} ${finding}`);
     console.error(
-      `${LOG_PREFIX} ${findings.length} finding(s) in ${mapFile};`
+      `${LOG_PREFIX} ${findings.length} finding(s) in ${CONTEXT_MAP};`
         + " repair with bun scripts/check-context-map.ts --write",
     );
     process.exit(1);
   }
   const contractCount = entries.filter((entry) => entry.purpose === CONTRACT_PURPOSE).length;
   console.log(
-    `${LOG_PREFIX} OK ${mapFile} (${contractCount} capability-contract entries, ${entries.length} total)`,
+    `${LOG_PREFIX} OK ${CONTEXT_MAP} (${contractCount} capability-contract entries, ${entries.length} total)`,
   );
 }
 

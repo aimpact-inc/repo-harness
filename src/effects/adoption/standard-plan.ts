@@ -285,9 +285,7 @@ function branchKeysFor(opts: StandardPlanOptions, policyCurrent: JsonObject | un
 }
 
 /**
- * A new policy holds only the keys that need a repository value. A reader with
- * a package default (`tasks.research_dir`, `context.map_file`, `harness.runs_dir`)
- * gets no key.
+ * A new policy holds only the keys that need a repository value.
  */
 export function defaultPolicy(documentationLanguage: string, branchKeys: JsonObject = {}): JsonObject {
   return {

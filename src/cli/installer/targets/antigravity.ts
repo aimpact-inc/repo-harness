@@ -11,6 +11,7 @@ import { shellQuote } from '../../../core/shell-quote';
 import { facadesForSelection, hostSkillPlacements, parseSkillSurfaceCatalog } from '../../../core/skill-surface/catalog';
 import type { HostConfigLedger } from '../../../core/host-config/types';
 import type { PluginId, SurfaceOwner } from '../../../core/skill-surface/plugin-manifest';
+import type { SkillProjectionRow } from '../../../core/skill-surface/projection-state';
 import {
   ANTIGRAVITY_HOOK_SELECTOR,
   AntigravityHooksPathError,
@@ -188,6 +189,8 @@ interface AntigravityCheck {
   readonly describe: string;
   readonly status: 'ok' | 'warn' | 'fail' | 'na';
   readonly detail: string;
+  /** `antigravity-skills` only: the typed per-skill judgments that `detail` is generated from. */
+  readonly skills?: readonly SkillProjectionRow[];
 }
 
 const PROTECTED_PROBE_TARGETS = ['/etc/hosts', '/bin/sh'] as const;
@@ -413,19 +416,27 @@ export function checkAntigravitySkills(env: NodeJS.ProcessEnv = process.env): An
     const projections = expectedAntigravitySkillProjections(antigravitySourceRoot(env), requireHome(env), antigravityPlugins(env));
     const failures: string[] = [];
     const unmanaged: string[] = [];
+    const skills: SkillProjectionRow[] = [];
+    const judge = (name: string, state: SkillProjectionRow['state'], ok: boolean): void => {
+      skills.push({ host: 'antigravity', name, state, ok });
+    };
     for (const projection of projections) {
       const stat = lstatSync(projection.destination, { throwIfNoEntry: false });
       if (!stat) {
+        judge(projection.name, 'missing', false);
         failures.push(`${projection.name}: missing`);
         continue;
       }
       if (!skillLinkMatches(projection.destination, projection.source)) {
+        judge(projection.name, 'wrong link', false);
         failures.push(`${projection.name}: stale or wrong target`);
         continue;
       }
       const key = pathRecordKey(env, projection.destination);
       const record = ledgerPaths[key];
-      if (!ownsPathEntry(record, projection.owner, key)) {
+      const owned = ownsPathEntry(record, projection.owner, key, 'refresh');
+      judge(projection.name, 'ok link', owned);
+      if (!owned) {
         if (!record || record.owner !== projection.owner || record.kind === 'user_managed') {
           unmanaged.push(`${projection.name}: matching-but-unmanaged`);
         } else {
@@ -440,7 +451,7 @@ export function checkAntigravitySkills(env: NodeJS.ProcessEnv = process.env): An
       const remediation = unmanaged.length > 0
         ? 'Move unmanaged entries aside and run rh update --target antigravity.'
         : 'Run rh update --target antigravity.';
-      return { id, describe, status: 'fail', detail: `${issues.length} skill projection issue(s): ${sample}${extra}. ${remediation}` };
+      return { id, describe, status: 'fail', detail: `${issues.length} skill projection issue(s): ${sample}${extra}. ${remediation}`, skills };
     }
     if (unmanaged.length > 0) {
       const sample = unmanaged.slice(0, 5).join(', ');
@@ -448,9 +459,10 @@ export function checkAntigravitySkills(env: NodeJS.ProcessEnv = process.env): An
       return {
         id, describe, status: 'warn',
         detail: `${unmanaged.length} skill symlink(s) matching-but-unmanaged (not recorded in ledger): ${sample}${extra}. Move them aside and run rh install --target antigravity to let rh manage them.`,
+        skills,
       };
     }
-    return { id, describe, status: 'ok', detail: `${projections.length} skill symlink(s) current in ${skillsDir}` };
+    return { id, describe, status: 'ok', detail: `${projections.length} skill symlink(s) current in ${skillsDir}`, skills };
   } catch (error) {
     return { id, describe, status: 'fail', detail: String((error as Error).message) };
   }

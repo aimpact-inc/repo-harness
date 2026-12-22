@@ -129,8 +129,10 @@ async function newestAuditRow(path: string, directory: BotDirectory): Promise<Mc
  * the repository.
  */
 async function lastAudit(repoPath: string, bots: BotDirectory): Promise<RegistryRepoProjection['last_audit']> {
+  let root;
+  try { root = await realpath(repoPath); }
+  catch (error) { return { state: 'unavailable', reason: (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'repository_missing' : 'audit_unreadable' }; }
   try {
-    const root = await realpath(repoPath);
     const active = join(root, MCP_AUDIT_LOG_RELATIVE_PATH);
     const directory = dirname(active);
     try { if (await realpath(directory) !== directory) return { state: 'unavailable', reason: 'audit_unreadable' }; }

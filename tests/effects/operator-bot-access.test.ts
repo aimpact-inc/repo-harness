@@ -99,7 +99,7 @@ describe('Bot access collector', () => {
       const snapshot = await collectBotAccess({ env: f.env, now: () => NOW, run_command: run,
         read_notify: () => { notifyCalls.push('read'); return notifyOk(); } });
 
-      expect(snapshot.mcp).toMatchObject({ state: 'ok', doctor: { status: 'ready_user', registered_repo_count: 1, allowed_root_count: 1, unsafe_allowed_root_count: 1 } });
+      expect(snapshot.mcp).toMatchObject({ state: 'ok', doctor: { status: 'ready_user', config_version_ok: true, registered_repo_count: 1, allowed_root_count: 1, unsafe_allowed_root_count: 1 } });
       expect(snapshot.bots).toEqual({ state: 'ok', bots: [
         { bot_id: 'hermes', name: 'Hermes', host: 'Hermes', slack_bot_id: 'B012ABC', herdr_agent: 'hermes' },
       ] });
@@ -147,6 +147,8 @@ describe('Bot access collector', () => {
       expect(result.ok).toBe(true);
       const doctor = projectMcpDoctor(JSON.parse((result as { stdout: string }).stdout));
       expect(doctor.status).toBe('not_adopted');
+      // The fixture home has no MCP config file, and that file is optional.
+      expect(doctor.config_version_ok).toBe(true);
       expect(doctor.registered_repo_count).toBe(0);
       expectNoLeak(doctor, f.root);
       expect(readdirSync(f.home).sort()).toEqual(before);
@@ -192,6 +194,10 @@ describe('Bot access collector', () => {
       expect(snapshot.registry.state === 'ok' && snapshot.registry.repos[0]!.last_audit).toEqual({ state: 'unavailable', reason: 'audit_unreadable' });
       expect(JSON.stringify(snapshot)).not.toContain('outside_tool');
       expectNoLeak(snapshot, f.root);
+      rmSync(f.repo, { recursive: true });
+      const gone = await collectBotAccess({ env: f.env, now: () => NOW, run_command: run, read_notify: notifyOk });
+      expect(gone.registry.state === 'ok' && gone.registry.repos[0]!.last_audit).toEqual({ state: 'unavailable', reason: 'repository_missing' });
+      expect(decodeBotAccessSnapshot(gone)).toEqual(gone);
 
       writeFileSync(join(f.home, 'registered-repos.json'), '{"version":1}');
       const invalid = await collectBotAccess({ env: f.env, now: () => NOW, run_command: run, read_notify: notifyOk });

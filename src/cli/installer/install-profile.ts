@@ -1655,7 +1655,7 @@ export function installStateStatus(
   // installation. Ownership is required before removal, not before
   // truthful presence can be reported.
   const ownership = Object.entries(records).map(([path, record]): OwnershipEntry => ({
-    path, owner: record.owner, host: record.host, kind: record.kind, type: record.committed.type, current: pathRecordIsCurrent(path, record),
+    path, owner: record.owner, host: record.host, kind: record.kind, type: record.committed.type, current: pathRecordIsCurrent(path, record, 'refresh'),
   }));
   const piDrift = piExecutable(env) === null || !enabledPlugins(state).includes('pi') ? [] : ownedPiPackages(env).filter((source) => {
     try { return !piPackagePresent(source, env); } catch { return true; }

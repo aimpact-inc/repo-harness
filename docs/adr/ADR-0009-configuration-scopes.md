@@ -1,0 +1,133 @@
+---
+schemaVersion: archcontext.adr/v1
+title: Repository settings and state live under the harness home, not in the repository
+decidedAt: 2026-12-22
+appliesTo:
+  - capability.workflow-engine.workflow-state
+  - capability.workflow-engine.contract-assets
+  - capability.public-surface.adoption
+  - capability.runtime-harness.global-runtime-reconciliation
+---
+
+# ADR-0009: Repository settings and state live under the harness home, not in the repository
+
+## Context
+
+A standard `rh init` of an empty repository plans 62 operations: 27 directories,
+34 files and one `.gitignore` block. Fourteen of the files are empty
+placeholders. The checkout then also collects run records, evidence and logs. The
+primary checkout of this repository holds 151 MB under `.ai/`.
+
+The local state of one repository is in five places:
+
+- `<repo>/.ai/harness/`
+- `<repo>/.repo-harness/`
+- `<git common dir>/repo-harness/`
+- `~/.repo-harness/config/repos/<key>/` and `~/.repo-harness/gates/<key>/`
+- `~/.repo-harness/{lifecycle,board,projection-writer,operator}/`, each with its
+  own repository key
+
+A person cannot tell which file owns a setting, and no single directory shows or
+removes what repo-harness knows about one repository.
+
+## Decision
+
+### Three scopes
+
+| Scope | Location | Holds |
+| --- | --- | --- |
+| Global | `~/.repo-harness/config.json` | Settings of the person and the machine: seats, agents, security, architecture provider. |
+| Repository, local | `~/.repo-harness/repos/<key>/` | Settings and state of one repository on this machine. |
+| Repository, tracked | `<repo>/.ai/harness/policy.json` | Only facts that the team shares and that a reader takes at a git ref. |
+
+Each key has one scope. No scope overlays another, and no reader falls back from
+one scope to another.
+
+A key belongs in the tracked file only when one of these is true:
+
+- CI or the merge executor reads it at a base commit, so a pull request cannot
+  change the rule that measures it.
+- Two clones of the repository must give the same answer.
+
+Everything else goes to the local repository scope, or to the global scope when it
+does not change between repositories.
+
+### Repository directory
+
+`<key>` is `hostConfigRepositoryKey`: the SHA-256 of the git common directory. All
+worktrees of one clone share it, and the managed-entry ledger already uses it.
+
+```text
+~/.repo-harness/repos/<key>/
+  config.json                  local settings of this repository
+  ledger.json                  managed host entries, from config/repos/<key>/
+  state/                       autopilot, last dispatch, digest and timer state
+  artifacts/                   operator pages and seat input files
+  worktrees/<worktree key>/    runs, evidence, checks, failures, gates
+```
+
+`<worktree key>` is `gatesDirectoryName`: the SHA-256 of the worktree root. The
+evidence log stays one log for each worktree, as
+[ADR-0004](ADR-0004-test-budget-result-contract.md) requires.
+
+A seat sandbox can write `state/`, `artifacts/` and its own worktree directory of
+its own repository. It cannot write `config.json` or `ledger.json`, or the
+directory of another repository. `repoHarnessHome` resolves the root for every
+reader and writer, so `REPO_HARNESS_HOME` moves all of it.
+
+### Placement of the current files
+
+| Current path | Target | Reason |
+| --- | --- | --- |
+| `.ai/harness/policy.json`: `publication`, `rules`, `review`, `worktree_strategy`, `security.reviewed_findings`, `internal_pr_authors`, `context.capability_source`, `documentation.language`, `project_profile`, `operations.deploy_sql`, `external_sources` | Stays tracked | Read at a git ref, or the same for every clone. |
+| `.ai/harness/policy.json`: `external_tooling.agent_fleet`, `information_lifecycle.retention` | `repos/<key>/config.json` | They set what one machine installs and how long it keeps files. |
+| `.ai/harness/policy.json`: `tasks.research_dir`, `context.map_file`, `harness.runs_dir`, `planning.pending_orchestration_file` | Removed | All 12 registered policies hold the default or no value, and other writers hard-code the same paths. |
+| `.ai/harness/workflow-contract.json` | Stays tracked until the last slice, then `policy.json` is the opt-in marker | Each managed hook command tests this path before it starts. |
+| `.ai/context/capabilities.json` | Stays tracked, only for `capability_source: registry` | The capability authority of repositories without archctx. |
+| `.ai/context/context-map.json`, `.ai/context/capability-source-map.json` | Removed after their last reader | Projections of the capability authority. |
+| `.ai/harness/{runs,evidence,checks,failures,events.jsonl}` | `repos/<key>/worktrees/<worktree key>/` | Local run state. |
+| `.ai/harness/{planning,delegation,security,worktrees}/.gitkeep` | Removed | A writer makes its own directory. |
+| `.repo-harness/artifacts`, `.repo-harness/<seat input>` | `repos/<key>/artifacts/` | Local files. `rh` creates no `.repo-harness/` in a repository. |
+| `<git common dir>/repo-harness/*` | `repos/<key>/state/` | One place for local state. |
+| `~/.repo-harness/config/repos/<key>`, `~/.repo-harness/gates/<key>` | `repos/<key>/` | One directory for each repository. |
+| `docs/reference-configs/*.md` copies, `deploy/**` and `docs/**` placeholders | Not written by `init` | The package holds the reference documents. A project makes a directory when it has content for it. |
+
+After the last slice, `rh init` writes the managed blocks of the root context
+files and `.gitignore`, `policy.json`, and `capabilities.json` for a registry
+repository. It makes no other file in the repository.
+
+### Migration
+
+Each slice moves one row group. The slice changes the writer and all readers
+together and removes the old path. `rh init` and `rh upgrade --registered --apply`
+move the existing files of a repository one time. They refuse a file that does not
+match its recorded identity or a released value, and report that file. `rh update`
+changes no repository; it reports the repositories that have pending changes.
+No release reads two locations.
+
+Order:
+
+1. Remove the four relocatable path keys from the policy schema.
+2. Stop writing placeholders and reference copies. `rh upgrade` removes only bytes
+   that a release wrote.
+3. Add `repos/<key>/` with its sandbox grant. Move the ledger, the gates and the
+   git common directory state.
+4. Move `.repo-harness/` pages and seat input files.
+5. Move runs, checks, failures and evidence. CI writes JUnit files to its own
+   temporary directory.
+6. Move the two local policy sections and make `policy.json` the opt-in marker.
+
+Slices 3 and 4 touch files that the Supervisor work
+([ADR-0008](ADR-0008-seat-mailbox-supervisor.md)) changes. Start each one after
+the open Supervisor change on the same files is merged.
+
+## Consequences
+
+- The Environment page can show a repository from one directory, and unregistering
+  a repository can name everything that stays on the machine.
+- A new clone, or a clone moved to another path, has a new key and starts with
+  empty local settings. The tracked policy still applies.
+- A worktree removal no longer removes its run records. Retention must also
+  delete the directories of worktrees that git no longer lists.
+- A tool that reads `.ai/harness/runs` directly must use the `rh` command that
+  prints the path.

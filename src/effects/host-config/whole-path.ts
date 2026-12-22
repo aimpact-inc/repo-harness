@@ -48,7 +48,10 @@ export function isEntryIdentity(value: unknown): value is string {
 
 export type EntryIdentityMatch = 'exact' | 'refresh';
 
-/** APFS can assign a new device number at mount. Only a Darwin record refresh can ignore it. */
+/**
+ * APFS can assign a new device number at mount, so each reboot can change it. On Darwin a record refresh and a read-only
+ * report use `refresh`, which ignores it. A removal or a revert uses `exact`.
+ */
 export function matchesRecordedEntryIdentity(observed: string | null, recorded: string | undefined, match: EntryIdentityMatch = 'exact'): boolean {
   const key = recordedEntryKey(recorded);
   return key !== undefined && (match === 'refresh' && process.platform === 'darwin'

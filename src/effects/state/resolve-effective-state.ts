@@ -32,7 +32,7 @@ import {
 } from './collect-state-inputs';
 import { gitExecFileSync } from '../git/runner';
 import { POLICY_PATH } from '../../core/workflow/policy-schema';
-import { capabilitySourceMode, policyPath, policyReviewBase, readWorkflowPolicy, type WorkflowPolicy } from './state-policy';
+import { capabilitySourceMode, policyReviewBase, readWorkflowPolicy, type WorkflowPolicy } from './state-policy';
 import {
   capabilityAuthorityHash,
   capabilityAuthoritySourcePaths,
@@ -48,8 +48,6 @@ export {
   policyReviewBase,
   readWorkflowPolicy,
   readWorkflowPolicyDocument,
-  resolveHarnessPaths,
-  type HarnessPaths,
   type WorkflowPolicy,
 } from './state-policy';
 export {
@@ -64,6 +62,7 @@ export {
 } from './state-capability-ownership';
 
 const ACTIVE_WORKTREE_MARKER = '.ai/harness/active-worktree';
+const PENDING_ORCHESTRATION_FILE = '.ai/harness/planning/pending.json';
 // profile_reasons names at most this many unowned paths; the count reason carries the total.
 const UNOWNED_PATH_REASON_LIMIT = 20;
 
@@ -71,16 +70,11 @@ export interface EffectiveStatePublicationEffects {
   readonly version?: StateVersionWriteEffects;
 }
 
-function pendingState(cwd: string, nowMs: number, policy: WorkflowPolicy): 'none' | 'fresh' | 'stale' {
-  const pendingPath = policyPath(
-    policy,
-    'planning.pending_orchestration_file',
-    '.ai/harness/planning/pending.json',
-  );
-  if (!fileExists(cwd, pendingPath)) return 'none';
+function pendingState(cwd: string, nowMs: number): 'none' | 'fresh' | 'stale' {
+  if (!fileExists(cwd, PENDING_ORCHESTRATION_FILE)) return 'none';
   let stat;
   try {
-    stat = statSync(repoPath(cwd, pendingPath));
+    stat = statSync(repoPath(cwd, PENDING_ORCHESTRATION_FILE));
     if (stat.size <= 0) return 'none';
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'none';
@@ -122,7 +116,7 @@ function collectStateSnapshotFacts(
 ): StateSnapshotCompatibilityFacts {
   return {
     spec: fileExists(cwd, 'docs/spec.md') ? 'present' : 'missing',
-    pending: pendingState(cwd, nowMs, readWorkflowPolicy(cwd)),
+    pending: pendingState(cwd, nowMs),
   };
 }
 

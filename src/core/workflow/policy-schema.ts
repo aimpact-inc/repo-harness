@@ -16,17 +16,14 @@ export type PolicyKeyTree = {
 };
 
 export const WORKFLOW_POLICY_KEYS = {
-  tasks: { research_dir: true },
   external_sources: {},
   operations: { deploy_sql: {} },
-  context: { map_file: true, capability_source: true },
-  harness: { runs_dir: true },
+  context: { capability_source: true },
   information_lifecycle: {
     retention: {},
   },
   documentation: { language: true },
   project_profile: { users: true, confirmed_on: true },
-  planning: { pending_orchestration_file: true },
   worktree_strategy: {
     base_branch: true,
     review_base: true,

@@ -20,7 +20,7 @@ import { OperatorWriteRefusal } from './write-run';
 export const OPERATOR_SETTINGS_AGENTS_PATH = '/api/v1/settings/agents' as const;
 export const OPERATOR_SETTINGS_AGENTS_ROUTE = /^\/api\/v1\/settings\/agents$/u;
 
-const CONFIG_ACTION = 'Fix the agents section of ~/.repo-harness/config.json, then reload the page.';
+const CONFIG_ACTION = `Another repo-harness version may have written the agents section of ~/.repo-harness/config.json. Run ${SEATS_CONFIG_UPDATE_ACTION}, then reload the page.`;
 
 export const AGENTS_CONFIGURATION_FAILURES: Readonly<Record<AgentsConfigurationErrorCode, { readonly status: number; readonly next_action: string }>> = Object.freeze({
   busy: { status: 503, next_action: 'Wait for the runtime transaction to end, then send the change with a new request_id.' },

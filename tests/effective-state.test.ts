@@ -489,16 +489,6 @@ describe('effective state resolver', () => {
         policy: { worktree_strategy: 42 },
         resolve: resolveFixtureState,
       },
-      {
-        name: 'unsafe pending orchestration path',
-        policy: { planning: { pending_orchestration_file: '../../outside' } },
-        resolve: buildStateSnapshot,
-      },
-      {
-        name: 'win32 traversal pending orchestration path',
-        policy: { planning: { pending_orchestration_file: '.ai/harness/planning/..\\..\\outside.json' } },
-        resolve: buildStateSnapshot,
-      },
     ] as const) {
       test(`parseable malformed policy fails closed: ${malformed.name}`, () => {
         withRepo((cwd) => {
@@ -885,11 +875,9 @@ describe('effective state resolver', () => {
 describe('policy schema: one key tree and one decoder', () => {
   test('a policy that holds only tree keys reports no unknown key', () => {
     const policy = {
-      tasks: { research_dir: 'docs/researches' },
-      context: { map_file: '.ai/context/context-map.json', capability_source: 'registry' },
+      context: { capability_source: 'registry' },
       worktree_strategy: { base_branch: 'main', merge_back: { target: 'main' } },
       publication: { acceptance_merge: 'on' },
-      planning: { pending_orchestration_file: '.ai/harness/planning/pending.json' },
       external_tooling: { agent_fleet: { managed_agents: ['explorer'], install_mode: 'auto-install-on-init' } },
     };
     expect(unknownPolicyKeys(policy)).toEqual([]);
@@ -898,14 +886,20 @@ describe('policy schema: one key tree and one decoder', () => {
   test('reports a dotted path for a key outside the tree', () => {
     expect(unknownPolicyKeys({
       agentic_development: { routing: { design_plan: 'parent-agent:geju' } },
-      tasks: { research_dir: 'docs/researches', lessons_file: 'tasks/lessons.md' },
+      tasks: { research_dir: 'docs/researches' },
+      context: { map_file: '.ai/context/context-map.json', capability_source: 'registry' },
+      harness: { runs_dir: '.ai/harness/runs' },
+      planning: { pending_orchestration_file: '.ai/harness/planning/pending.json' },
       legacy: { flag: true, list: [1], empty: {} },
     })).toEqual([
       'agentic_development.routing.design_plan',
+      'context.map_file',
+      'harness.runs_dir',
       'legacy.empty',
       'legacy.flag',
       'legacy.list',
-      'tasks.lessons_file',
+      'planning.pending_orchestration_file',
+      'tasks.research_dir',
     ]);
   });
 
@@ -940,7 +934,7 @@ describe('policy schema: one key tree and one decoder', () => {
   test('a reader takes only a schema path: value, absent key, absent file and non-object parent', () => {
     const document = decodeWorkflowPolicy('{"context":{"capability_source":"archcontext"},"worktree_strategy":5}');
     expect(policyValue(document, 'context.capability_source')).toBe('archcontext');
-    expect(policyValue(document, 'context.map_file')).toBe(POLICY_ABSENT);
+    expect(policyValue(document, 'review.i3_paths')).toBe(POLICY_ABSENT);
     expect(policyValue(decodeWorkflowPolicy(null), 'context.capability_source')).toBe(POLICY_ABSENT);
     expect(() => policyValue(document, 'worktree_strategy.review_base'))
       .toThrow('invalid workflow policy field .worktree_strategy.review_base: non-object parent');

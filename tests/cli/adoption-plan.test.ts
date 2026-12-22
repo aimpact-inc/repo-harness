@@ -518,6 +518,7 @@ describe("canonical adoption plan", () => {
       expect(runAdoptionPlan({ repo, mode: "standard", explicitRepo: true, env }).output).toContain(`[init-plan] hook cleanup: .claude/settings.json (undo: rh config restore --repo ${shellQuote(repo)})`);
       const init = runAdoptionApply({ repo, mode: "standard", explicitRepo: true, env }).report;
       expect(init.ok, JSON.stringify(init.errors)).toBe(true);
+      expect(renderApplyReport(init)).toContain(`[init] warning(medium): Preserving ${modifiedPath}: `);
       expect(init.hookCleanup?.paths).toEqual([".claude/settings.json", ".codex/hooks.json"]);
       expect(renderApplyReport(init)).toContain(`[init] hook cleanup: .codex/hooks.json (undo: rh config restore --repo ${shellQuote(repo)})`);
       for (const path of retirement.paths) {

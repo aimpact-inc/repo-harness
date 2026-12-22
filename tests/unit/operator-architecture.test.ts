@@ -502,6 +502,16 @@ describe('architecture map', () => {
         .toEqual({ id: 'repo_0123456789abcdef', ok: false, reason: 'archctx_error', code: 'AC_SCHEMA_INVALID', reason_code: 'native-context-model-invalid' });
       expect(collectArchitectureMap('repo_0123456789abcdef', join(root, 'gone'),'2026-10-27T09:00:00.000Z', '2026-10-27T00:00:00.000Z', pending))
         .toEqual({ id: 'repo_0123456789abcdef', ok: false, reason: 'model_unavailable' });
+      // An archctx child that dies before it answers is an install fault, not a fault of the repository.
+      const nodeOptions = process.env.NODE_OPTIONS;
+      process.env.NODE_OPTIONS = `--require ${join(root, 'missing-module.cjs')}`;
+      try {
+        expect(collectArchitectureMap('repo_0123456789abcdef', root, '2026-10-27T09:00:00.000Z', '2026-10-27T00:00:00.000Z', pending))
+          .toEqual({ id: 'repo_0123456789abcdef', ok: false, reason: 'archctx_failed' });
+      } finally {
+        if (nodeOptions === undefined) delete process.env.NODE_OPTIONS;
+        else process.env.NODE_OPTIONS = nodeOptions;
+      }
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 

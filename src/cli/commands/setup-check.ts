@@ -954,8 +954,10 @@ export function buildSetupCheck(ports: DoctorPorts, opts: InitHookOptions = {}):
   ];
 
   // Same planner as `upgrade`: items a current operator keep decision covers are not leftovers.
+  // Outside a git repository cwd is no project. A Finder launch has cwd `/`, and a project scan there walks every disk.
+  const repoRoot = resolveRepoRoot(cwd);
   let decisions: UpgradeDecision[] = [];
-  try { decisions = readUpgradeDecisions(cwd); } catch (error) {
+  try { if (repoRoot !== null) decisions = readUpgradeDecisions(repoRoot); } catch (error) {
     checks.push({
       id: 'legacy.upgrade-decisions',
       title: 'Operator upgrade decisions',
@@ -968,7 +970,7 @@ export function buildSetupCheck(ports: DoctorPorts, opts: InitHookOptions = {}):
   // The install-state action above already reports an unreadable ledger; leftovers need it to classify ownership.
   const legacyItems = statusReport.installState.recorded === 'invalid'
     ? []
-    : planUpgrade({ scope: 'all', cwd, home, packageRoot: REPO_ROOT, installOwnership: installOwnershipReader({ ...process.env, ...opts.env, HOME: home }) }, decisions).items;
+    : planUpgrade({ scope: repoRoot === null ? 'global' : 'all', cwd: repoRoot ?? cwd, home, packageRoot: REPO_ROOT, installOwnership: installOwnershipReader({ ...process.env, ...opts.env, HOME: home }) }, decisions).items;
   const summary = summarize(checks);
   const report: InitHookReport = {
     version: 1,

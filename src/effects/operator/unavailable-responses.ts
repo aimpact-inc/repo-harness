@@ -12,8 +12,12 @@ export const ARCHITECTURE_MAP_UNAVAILABLE: Readonly<Record<ArchitectureMapUnavai
   registry_unavailable: { status: 503, message: 'The repository registry is unreadable.', next_action: OPERATOR_REGISTRY_ACTION },
   repository_not_found: { status: 404, message: 'No registered repository has this id.', next_action: OPERATOR_ADOPT_ACTION },
   model_unavailable: {
-    status: 503, message: 'The committed architecture model could not be read, and archctx gave no error code.',
+    status: 503, message: 'The registered path has no commit to read.',
     next_action: 'Check that the registered path is a git checkout with a commit. `rh fleet prune` lists registrations whose path is gone.',
+  },
+  archctx_failed: {
+    status: 503, message: 'archctx gave no result. The repo-harness that runs this app has a damaged archctx install.',
+    next_action: 'Run `rh update`. If the app runs from a repo-harness checkout, run `bun install` there.',
   },
   archctx_error: {
     status: 503, message: 'archctx refused to read the committed architecture model.',
