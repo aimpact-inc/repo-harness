@@ -45,12 +45,12 @@ describe("Environment overview values", () => {
     const seat = (runtime: string, model: string | null) => ({ runtime, model, effort: "high" });
     const empty = Object.fromEntries(WORKER_SEAT_IDS.map((id) => [id, null]));
     const settings = {
-      config: { ...empty, orchestrator: seat("claude", "opus"), worker: seat("codex", null), "worker-opus": seat("claude", "opus"), gatekeeper: null },
+      config: { ...empty, orchestrator: seat("claude", "opus"), worker: seat("codex", null), "worker-opus": seat("claude", "opus"), gatekeeper: null, custom: { "worker-normal": seat("claude", "opus") } },
     } as unknown as SeatsSettingsV1;
     const values = seatRows(settings, { orchestrator: { runtime: "codex", model: "astra", effort: null } }).map((row) => row.value);
     expect(values[0]).toBe("Codex · astra");
     expect(values[1]).toBe(translate("en", "console.env.seat.more", {
-      route: `Codex · ${translate("en", "seats.model.hostDefault")} · high`, count: 1,
+      route: `Codex · ${translate("en", "seats.model.hostDefault")} · high`, count: 2,
     }));
     expect(values[2]).toBe(translate("en", "console.env.seat.none"));
   });

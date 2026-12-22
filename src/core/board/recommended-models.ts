@@ -17,6 +17,7 @@ import { DEFAULT_SEATS_CONFIG, PI_CODEX_MODEL_PREFIX, RETIRED_SEAT_MODELS, SEAT_
 export const AGENT_TARGET_OVERRIDES: Record<string, AgentTargetOverride> = { ...CATALOG_AGENT_TARGET_OVERRIDES };
 
 const OPUS = catalogEntry('opus', 'native');
+const SONNET = Object.freeze({ ...catalogEntry('sonnet', 'native'), effort: 'medium' });
 const FABLE = catalogEntry('fable', 'native');
 const NEON = catalogEntry('neon', 'google-ai-ultra');
 const CARBON = catalogEntry('carbon', 'google-ai-ultra');
@@ -36,32 +37,19 @@ export function agySeatStarter(seat: SeatId): SeatModelEntryV1 {
   return AGY_NEON_HIGH_ENTRY;
 }
 
-const WORKER = Object.freeze([
-  OPUS,
-  catalogEntry('agy-opus', 'native'),
-  ...AGY_NEON_VARIANTS,
-  NEON,
-  GLM_FLASH,
-  DEEPSEEK_FLASH,
-  ...AGY_HELIUM_VARIANTS,
-  PI_HELIUM,
-]);
+// The order is the fallback order of candidates without quota data (`rankWorkerPoolFallback`), so GLM stays last in each list.
+const FLASH = [...AGY_HELIUM_VARIANTS, PI_HELIUM, DEEPSEEK_FLASH];
+const CODING = [OPUS, catalogEntry('agy-opus', 'native'), ...AGY_NEON_VARIANTS, NEON];
+const WORKER = Object.freeze([...CODING, ...FLASH, GLM_FLASH]);
 const NATIVE_ASTRA_WORKER = Object.freeze({ ...ASTRA, effort: 'medium' });
-const BACKEND_WORKER = Object.freeze([...WORKER, NATIVE_ASTRA_WORKER, Object.freeze({ ...PI_ASTRA, effort: 'medium' })]);
+const BACKEND_WORKER = Object.freeze([...CODING, NATIVE_ASTRA_WORKER, Object.freeze({ ...PI_ASTRA, effort: 'medium' }), ...FLASH, GLM_FLASH]);
 const PI_NEON_DEEP = Object.freeze({ ...NEON, effort: 'xhigh' });
 const DEEP_WORKER = Object.freeze([OPUS, AGY_NEON_XHIGH_ENTRY, PI_NEON_DEEP, ASTRA]);
-const REVIEW = Object.freeze([
-  ASTRA,
-  PI_ASTRA,
-  OPUS,
-  GLM_FLASH,
-  DEEPSEEK_FLASH,
-  ...AGY_HELIUM_VARIANTS,
-  PI_HELIUM,
-]);
+const REVIEW_LEAD = [ASTRA, PI_ASTRA, OPUS];
+const REVIEW = Object.freeze([...REVIEW_LEAD, ...FLASH, GLM_FLASH]);
 
-const LIGHT_WORKER = Object.freeze([...WORKER, GLM_5_4]);
-export const CUSTOM_WORKER_RECOMMENDED_MODELS: readonly SeatModelEntryV1[] = Object.freeze([...LIGHT_WORKER, NATIVE_ASTRA_WORKER]);
+const LIGHT_WORKER = Object.freeze([SONNET, ...WORKER, GLM_5_4]);
+export const CUSTOM_WORKER_RECOMMENDED_MODELS: readonly SeatModelEntryV1[] = Object.freeze([SONNET, ...CODING, NATIVE_ASTRA_WORKER, ...FLASH, GLM_FLASH, GLM_5_4]);
 
 /**
  * The models that rh recommends for each seat kind, derived from `model-catalog.ts` (ADR-0006 §1).
@@ -77,7 +65,7 @@ export const SEAT_RECOMMENDED_MODELS: Readonly<Record<BuiltinSeatId, readonly Se
   'worker-neon': WORKER,
   'worker-neon-deep': WORKER,
   'worker-light': LIGHT_WORKER,
-  gatekeeper: Object.freeze([...REVIEW, AGY_COUNCIL_STARTER]),
+  gatekeeper: Object.freeze([...REVIEW_LEAD, AGY_COUNCIL_STARTER, ...FLASH, GLM_FLASH]),
   'gatekeeper-fallback': REVIEW,
   'gatekeeper-light': REVIEW,
   reviewer: Object.freeze([...REVIEW, GLM_5_4]),

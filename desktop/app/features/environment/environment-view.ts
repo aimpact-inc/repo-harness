@@ -1,8 +1,10 @@
 import type { EnvironmentChatRecheckState, EnvironmentChatViewV1 } from "@rh/core/operator/environment-chat";
 import {
-  WORKER_SEAT_IDS,
-  type BuiltinSeatId,
+  allSeatIds,
+  getSeatConfig,
+  isWorkerSeat,
   type SeatConfigV1,
+  type SeatId,
   type SeatsSettingsV1,
 } from "@rh/core/board/seats-settings";
 import type { SetupCheck, SetupHost, SetupHostFacts, SetupSnapshotV2 } from "@rh/core/setup/types";
@@ -112,10 +114,12 @@ function seatRoute(seat: SeatRoute | null): string {
 /** The orchestrator, the workers and the gatekeeper, each in one line with its temporary change. */
 export function seatRows(
   settings: SeatsSettingsV1,
-  overrides: Readonly<Partial<Record<BuiltinSeatId, SeatRoute>>>,
+  overrides: Readonly<Partial<Record<SeatId, SeatRoute>>>,
 ): readonly EnvironmentRow[] {
-  const seat = (id: BuiltinSeatId) => overrides[id] ?? settings.config[id];
-  const others = WORKER_SEAT_IDS.filter((id) => id !== "worker" && seat(id) !== null).length;
+  const seat = (id: SeatId) => overrides[id] ?? getSeatConfig(settings.config, id);
+  const others = allSeatIds(settings.config).filter(
+    (id) => id !== "worker" && isWorkerSeat(id) && seat(id) !== null,
+  ).length;
   const worker = seatRoute(seat("worker"));
   const row = (id: string, label: string, value: string): EnvironmentRow => ({
     id, tone: null, label, value, detail: "seats",

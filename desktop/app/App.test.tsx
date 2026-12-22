@@ -31,7 +31,14 @@ import { officeCard, officeCardRank, officeLit, officeParents, officeRoom, type 
 import { officeBuildingView, officeRoomAddress, officeRoomView, officeWaitInRoom, officeWaitsKnown } from "./features/board/office-live";
 import type { BbsHomeV1 } from "@rh/core/board/bbs";
 import { officeSetupRows } from "./features/board/OfficeSetupChecklist";
-import { setOptionalSeat, setSeatRuntime, workerDeepStarter } from "./features/board/seats-api";
+import {
+  sameSeats,
+  seatChanges,
+  setOptionalSeat,
+  setSeatEffort,
+  setSeatRuntime,
+  workerDeepStarter,
+} from "./features/board/seats-api";
 import {
   directoryTree,
   docsLink,
@@ -489,10 +496,11 @@ describe("Batch 3B pure helpers", () => {
     const next = setSeatRuntime(DEFAULT_SEATS_CONFIG, "worker", "codex", ranges);
     expect(next.worker.runtime).toBe("codex");
     expect(next.worker.tools).toContain("shell");
-    expect(DEFAULT_SEATS_CONFIG["worker-deep"]).toBeNull();
     expect(isOptionalSeat("worker-deep")).toBe(true);
+    expect(workerDeepStarter(ranges)).toMatchObject({ runtime: "codex", model: "gpt-6.3-astra", effort: "xhigh" });
     const starter = workerDeepStarter({
       ...ranges,
+      runtimes: [{ id: "claude", enabled: true, effort: true, fleet: true }],
       seats: {
         ...ranges.seats,
         "worker-deep": {
@@ -541,6 +549,14 @@ describe("Batch 3B pure helpers", () => {
     expect(cleared.routing.important_deep).toEqual(["worker-opus"]);
     expect(translate("en", "seats.worker.duty")).toContain("Fast Tier A");
     expect(translate("en", "seats.worker-deep.duty")).toContain("Optional Tier-S");
+    // A custom seat edits, turns off and counts as a change like a built-in one.
+    const moved = setSeatEffort(DEFAULT_SEATS_CONFIG, "worker-normal", "high");
+    expect(moved.custom?.["worker-normal"]).toMatchObject({ model: "opus", effort: "high" });
+    expect(seatChanges(DEFAULT_SEATS_CONFIG, moved)).toBe(1);
+    const withoutNormal = setOptionalSeat(DEFAULT_SEATS_CONFIG, "worker-normal", null);
+    expect(Object.keys(withoutNormal.custom ?? {})).toEqual(["worker-sonnet"]);
+    expect(withoutNormal.routing.important_fast).toEqual(["worker", "worker-neon"]);
+    expect(sameSeats(DEFAULT_SEATS_CONFIG, withoutNormal)).toBe(false);
     expect(translate("en", "seats.worker-light.duty")).toContain("Fast Tier B");
     expect(translate("zh", "seats.worker-deep.count")).toContain("可不配");
   });
@@ -667,6 +683,10 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(app.texts()).toContain(translate("en", "seats.override.revoke"));
     expect(app.texts()).toContain(translate("en", "seats.tools.rule.gh"));
     expect(app.accessibility("id:save-seats-settings")?.disabled).toBe(true);
+    // The shipped custom worker opens in the same editor as a built-in seat.
+    expect(app.texts()).not.toContain(translate("en", "seats.custom.duty"));
+    await app.press("id:seat-picker >> role:button[worker-normal]");
+    expect(app.texts()).toContain(translate("en", "seats.custom.duty"));
     expect(app.texts()).toContain(
       translate("en", "seats.savebar.notEnabled", {
         seats: ["worker-neon", "worker-neon-deep", "worker-light"].map((id) => translate("en", `seats.${id}.short` as never)).join(", "),

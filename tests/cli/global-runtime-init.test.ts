@@ -213,7 +213,8 @@ test('update renames retired seats, remaps routing, strips disallowed fleet role
     expect(parsed.seats.routing).toEqual({ ...DEFAULT_SEATS_CONFIG.routing,
       important_deep: ['worker-opus', 'worker-neon', 'worker-deep'],
       important_fast: ['worker-opus', 'worker-neon', 'worker', 'worker-light'],
-      simple_deep: ['worker-neon', 'worker-deep'] });
+      simple_deep: ['worker-neon', 'worker-deep'],
+      frontend: ['worker-opus', 'worker-neon'] });
     expect(parsed.seats.pi_sub_agent_models).toEqual({ explorer: 'custom/model' });
     expect(migrateSeatsConfiguration(env)).toBe(false);
     expect(readFileSync(path, 'utf8')).toBe(migrated);
@@ -232,9 +233,12 @@ test('update renames retired seats, remaps routing, strips disallowed fleet role
     expect(backfilled.routing).toEqual({
       ...DEFAULT_SEATS_CONFIG.routing,
       important_deep: ['worker-opus'],
+      important_fast: ['worker', 'worker-neon'],
       simple_deep: ['worker-opus'],
       simple_fast: ['worker'],
+      frontend: ['worker-neon', 'worker-opus'],
     });
+    expect(backfilled.custom).toBeUndefined();
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 

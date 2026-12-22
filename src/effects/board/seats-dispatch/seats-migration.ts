@@ -18,7 +18,7 @@ function migrateSeatLayout(value: unknown): Record<string, unknown> | undefined 
   } catch (error) {
     if (!(error instanceof SeatsConfigMigrationRequiredError) || !isRecord(value)) throw error;
   }
-  const { orchestrator: _orchestrator, worker: _worker, ...introduced } = DEFAULT_SEATS_CONFIG;
+  const { orchestrator: _orchestrator, worker: _worker, custom: _custom, ...introduced } = DEFAULT_SEATS_CONFIG;
   const { record: legacyMigrated } = migrateLegacySeatsRecord(value);
   const stored = stripRetiredSeatFleetRoles(legacyMigrated);
   let routing = stored.routing;
@@ -50,13 +50,13 @@ function migrateSeatLayout(value: unknown): Record<string, unknown> | undefined 
     } = routing as Record<string, unknown>;
     routing = { ...INTRODUCED_ROUTING_DEFAULTS, ...kept };
   }
-  const base: Record<string, unknown> = { ...introduced, 'worker-neon-deep': null, 'worker-light': null, ...stored };
-  // Sections without routing use the current default chains with any unconfigured optional seats filtered out.
+  const base: Record<string, unknown> = { ...introduced, 'worker-deep': null, 'worker-neon-deep': null, 'worker-light': null, ...stored };
+  // Sections without routing use the current default chains without the optional and custom seats that they do not configure.
   const legacyRoutingDefaults = {
     ...introduced.routing,
     ...Object.fromEntries(ROUTING_CLASSES.map(task => [
       task,
-      introduced.routing[task].filter(id => !isBuiltinSeatId(id) || base[id] !== null),
+      introduced.routing[task].filter(id => isBuiltinSeatId(id) && base[id] !== null),
     ])),
   };
   const effectiveRouting = routing ?? legacyRoutingDefaults;

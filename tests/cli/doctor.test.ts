@@ -620,7 +620,7 @@ describe('magpie readiness', () => {
     }
   });
 
-  test('warns when absent seats resolve to Pi+Magpie without Codex, and reports na once native Codex is detected (#4031)', async () => {
+  test('warns while absent seats resolve to Pi+Magpie, and reports na once no default seat needs magpie (#4031)', async () => {
     const fixture = setupFakeEnvironment('repo-harness-doctor-magpie-detected');
     const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => Response.json({ name: 'magpie' }) });
     const port = server.port!;
@@ -628,17 +628,10 @@ describe('magpie readiness', () => {
       await server.stop(true);
       fs.mkdirSync(path.join(fixture.home, '.pi', 'agent', 'extensions'), { recursive: true });
       fs.writeFileSync(path.join(fixture.home, '.pi', 'agent', 'extensions', 'magpie.ts'), '');
-      const zaiStateFile = path.join(fixture.root, 'zai-state.txt');
-      fs.writeFileSync(zaiStateFile, 'ready');
       const piBody = `
-const fs = require('node:fs');
 const args = process.argv.slice(2).join(' ');
 if (args === 'list') { console.log('No packages installed.'); process.exit(0); }
-if (args === 'auth check --provider zai --json --no-refresh') {
-  const ready = fs.readFileSync(${JSON.stringify(zaiStateFile)}, 'utf8').trim() === 'ready';
-  console.log(JSON.stringify(ready ? { status: 'ready', provider: 'zai', authType: 'api_key' } : { status: 'not_ready', provider: 'zai', reason: 'credentials_not_configured' }));
-  process.exit(ready ? 0 : 1);
-}
+if (args === 'auth check --provider zai --json --no-refresh') console.log(JSON.stringify({ status: 'ready', provider: 'zai', authType: 'api_key' }));
 process.exit(0);
 `;
       if (process.platform === 'win32') {
@@ -677,17 +670,17 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
         fs.writeFileSync(codexScript, codexBody);
         writeExecutable(fixture.root, path.join(fixture.fakeBin, 'codex'), `#!/bin/sh\nexec '${process.execPath}' '${codexScript}' "$@"\n`);
       }
-      const nativeFirst = await runMagpieCheck(fixture, port);
-      expect(JSON.parse(nativeFirst.stdout)).toMatchObject({
+      // The default worker-light takes DeepSeek on Pi+Magpie before GLM on Z.ai, with native Codex present or not.
+      const deepSeekFirst = await runMagpieCheck(fixture, port);
+      expect(JSON.parse(deepSeekFirst.stdout)).toMatchObject({ id: 'magpie', status: 'warn' });
+
+      fs.rmSync(path.join(fixture.home, '.pi', 'agent', 'extensions', 'magpie.ts'));
+      const withoutMagpie = await runMagpieCheck(fixture, port);
+      expect(JSON.parse(withoutMagpie.stdout)).toMatchObject({
         id: 'magpie',
         status: 'na',
         detail: 'No configured seat uses magpie.',
       });
-
-      // Without Z.ai auth, default worker-light falls through to Pi+Magpie even when native Codex is present.
-      fs.writeFileSync(zaiStateFile, 'not_ready');
-      const unauthZai = await runMagpieCheck(fixture, port);
-      expect(JSON.parse(unauthZai.stdout)).toMatchObject({ id: 'magpie', status: 'warn' });
     } finally {
       fs.rmSync(fixture.root, { recursive: true, force: true });
     }

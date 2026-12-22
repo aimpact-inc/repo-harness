@@ -38,13 +38,14 @@ import { classifyQuotaReading, decodeClaudeQuotaCapture } from '../src/core/boar
 import { issueClaim } from '../src/core/board/protocol-comments';
 import { seatAccountQuotas, seatSubstitution, type SeatAccountQuotas, type SeatRouteV1 } from '../src/core/board/seats-dispatch/seat-routing';
 import { emptySeatPoolProbe, resolveDefaultSeats, seatModelBlock, unavailableDefaultSeatReason, type SeatPoolProbe } from '../src/core/board/seats-dispatch/seat-pool';
-import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET, decodeSeatsConfig, defaultSeatsConfig, getSeatConfig, isDeepSeatModelEligible, isRoutingClassSubstitutionEligible, unavailablePiSeat } from '../src/core/board/seats-settings';
+import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET, decodeSeatsConfig, defaultSeatsConfig, getSeatConfig, isDeepSeatModelEligible, isRoutingClassSubstitutionEligible, unavailablePiSeat, type SeatRuntime } from '../src/core/board/seats-settings';
 import type { BoardCommentV1, BoardParentReadV1, BoardSubIssueReadV1 } from '../src/core/board/source';
 import parentFixture from './fixtures/board/parent-1474.graphql.json';
 import { agyCatalogScript } from './helpers/agy-cli-fixture';
 import { boardGraphqlFixture, boardRestFixture, profileEnv } from './helpers/board-rest-fixture';
 import { removeLaunchHomes } from './helpers/mailbox-service-fixture';
 import { initGitRepo, run, tmpWorkspace, withTempRepo } from './helpers/repo-fixture';
+import { FIXED_SEATS } from './helpers/seat-config-fixture';
 
 const NORMAL: SeatAccountQuotas = {
   claude: { state: 'normal', remaining: 80, mode: 'normal' },
@@ -286,7 +287,7 @@ test('dispatch skips an exhausted Claude account from a stale capture until rese
     five_hour: { used_percentage: 100, resets_at: reset / 1000 },
     seven_day: { used_percentage: 40, resets_at: (now + 24 * 3_600_000) / 1000 },
   } });
-  const seats = DEFAULT_SEATS_CONFIG;
+  const seats = FIXED_SEATS;
   const parent = read([issue(1, { labels: ['route:frontend'] })]);
   const route = (at: number) => planDispatch({ seats, parent, terminals: [],
     quota: seatAccountQuotas([classifyQuotaReading(reading, at)], seats.routing),
@@ -472,7 +473,7 @@ test('work that touches credentials never routes to a Pi seat', () => {
   const saving: SeatAccountQuotas = { ...NORMAL, claude: { state: 'normal', remaining: 5, mode: 'saving' } };
   const parent = (labels: string[]) => read([issue(1, { labels })]);
   // With worker on Pi Magpie (important_fast), native agy worker-neon remains eligible for credentials work while Pi worker is excluded.
-  const magpieSeats = defaultSeatsConfig('magpie');
+  const magpieSeats = { ...FIXED_SEATS, worker: defaultSeatsConfig('magpie').worker };
   const plain = planDispatch({ seats: magpieSeats, quota: saving, terminals: [], parent: parent(['route:important_fast']) });
   const secretDefault = planDispatch({ seats: magpieSeats, quota: saving, terminals: [], parent: parent(['route:important_fast', 'touches:credentials']) });
   expect(plain.decisions[0]).toMatchObject({ action: 'dispatch', seat: 'worker' });
@@ -1187,6 +1188,8 @@ const args = process.argv.slice(2).join(' ');
 if (args === '-p /usage --output-format json') { console.log(${JSON.stringify(usagePayload)}); process.exit(0); }
 ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high', 'xhigh'] }], undefined, "process.exit(command === 'models' ? 0 : 93);")}
 `, { mode: 0o755 });
+    const magpie = defaultSeatsConfig('magpie');
+    const magpieSeats = { ...FIXED_SEATS, worker: magpie.worker, 'worker-light': magpie['worker-light'] };
     const resetsAt = Math.floor(Date.now() / 1000) + 100 * 3600;
     writeFileSync(join(home, '.repo-harness', 'quota', 'claude.json'), JSON.stringify({
       observed_at: new Date().toISOString(),
@@ -1194,7 +1197,7 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high', 'xhigh'] }], undefi
     }));
     writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
       agents: { enabled: ['claude', 'codex', 'pi'], uses: { review: [] } },
-      seats: defaultSeatsConfig('magpie'),
+      seats: magpieSeats,
     }));
     const env: NodeJS.ProcessEnv = {
       HOME: home,
@@ -1249,7 +1252,6 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high', 'xhigh'] }], undefi
     ]);
 
     // Non-deep classes (important_fast) still substitute an available pool route for the disabled agy seat.
-    const magpieSeats = defaultSeatsConfig('magpie');
     writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
       agents: { enabled: ['claude', 'codex', 'pi'], uses: { review: [] } },
       seats: { ...magpieSeats, routing: { ...magpieSeats.routing, important_fast: ['worker-neon'] } },
@@ -1368,7 +1370,7 @@ test('executeDispatch checks Pi worker startup after placement: fails closed on 
 });
 
 test('dispatch retries after a confirmed Pi provider exit and claims the actual replacement', async () => {
-  const configured = { ...DEFAULT_SEATS_CONFIG['worker-opus'], runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-neon' };
+  const configured = { ...FIXED_SEATS['worker-opus'], runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-neon' };
   const used = { ...configured, runtime: 'codex' as const, model: 'gpt-6.2-sol' };
   const route = { id: 'worker-opus', seat: configured, line: 'configured' } as const;
   const comments: string[] = [];
@@ -1873,24 +1875,31 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   }
 });
 
-test('Tier-S deep vs Fast-A/B routing excludes gpt-6.2-sol from deep routes and fails closed on codex-only hosts (#4181)', () => {
+test('Tier-S deep vs Fast-A/B routing excludes gpt-6.2-sol from deep routes, serves codex-only hosts with Astra and fails closed without a Tier-S host (#4181, #4467)', () => {
   for (const preset of ['native', 'magpie'] as const) {
     const config = defaultSeatsConfig(preset);
-    expect(config['worker-deep']).toBeNull();
+    expect(config['worker-deep']).toMatchObject({ runtime: 'codex', model: 'gpt-6.3-astra', effort: 'xhigh' });
+    expect(config['worker-opus']).toMatchObject({ runtime: 'claude', model: 'opus', effort: 'xhigh' });
+    expect(config.custom).toMatchObject({
+      'worker-normal': { runtime: 'claude', model: 'opus', effort: 'medium' },
+      'worker-sonnet': { runtime: 'claude', model: 'sonnet', effort: 'medium' },
+    });
+    expect(config['worker-light']?.model).toBe(preset === 'native' ? 'gemini-helium-xhigh' : 'magpie/group/deepseek-v4.1-flash');
     expect(config.worker.model).toBe(preset === 'native' ? 'gpt-6.3-astra' : 'magpie/codex/gpt-6.3-astra');
-    expect(config.routing.important_deep).toEqual(['worker-opus', 'worker-neon-deep']);
-    expect(config.routing.simple_deep).toEqual(['worker-neon-deep', 'worker-opus']);
-    expect(config.routing.important_fast).toEqual(['worker', 'worker-neon', 'worker-opus']);
-    expect(config.routing.simple_fast).toEqual(['worker-light', 'worker']);
-    expect(config.routing.frontend).toEqual(['worker-opus', 'worker-neon']);
-    for (const seat of ['worker-deep', 'worker-opus', 'worker-neon', 'worker-neon-deep', 'worker-light'] as const) {
+    expect(config.routing.important_deep).toEqual(['worker-opus', 'worker-deep', 'worker-neon-deep']);
+    expect(config.routing.simple_deep).toEqual(['worker-normal', 'worker-neon-deep', 'worker-opus', 'worker-deep']);
+    expect(config.routing.important_fast).toEqual(['worker-normal', 'worker', 'worker-neon']);
+    expect(config.routing.simple_fast).toEqual(['worker-sonnet', 'worker-light', 'worker']);
+    expect(config.routing.frontend).toEqual(['worker-normal', 'worker-neon', 'worker-opus']);
+    // A deep route admits each seat that it lists.
+    for (const id of [...config.routing.important_deep, ...config.routing.simple_deep]) {
+      expect(isDeepSeatModelEligible(getSeatConfig(config, id)!), id).toBe(true);
+    }
+    for (const seat of ['worker-opus', 'worker-neon', 'worker-neon-deep', 'worker-light'] as const) {
       expect(config[seat]?.model ?? '').not.toContain('gpt-6.3-astra');
     }
   }
-  expect(() => decodeSeatsConfig({
-    ...DEFAULT_SEATS_CONFIG,
-    routing: { ...DEFAULT_SEATS_CONFIG.routing, important_deep: ['worker-opus', 'worker-deep'] },
-  })).toThrow('seats_config_invalid');
+  expect(() => decodeSeatsConfig({ ...DEFAULT_SEATS_CONFIG, 'worker-deep': null })).toThrow('seats_config_invalid');
   expect(decodeSeatsConfig({
     ...DEFAULT_SEATS_CONFIG,
     'worker-deep': DEFAULT_SEATS_CONFIG.worker,
@@ -1903,13 +1912,14 @@ test('Tier-S deep vs Fast-A/B routing excludes gpt-6.2-sol from deep routes and 
     emptySeatPoolProbe('agy', 'not_installed'),
     emptySeatPoolProbe('pi', 'not_installed'),
   ], { enabledRuntimes: ['codex'] });
-  expect(codexOnly.seats['worker-deep']).toBeNull();
+  expect(codexOnly.seats['worker-deep']).toMatchObject({ runtime: 'codex', model: 'gpt-6.3-astra', effort: 'xhigh' });
   expect(codexOnly.seats.worker).toMatchObject({ runtime: 'codex', model: 'gpt-6.3-astra' });
-  expect(codexOnly.seats.routing.important_deep).toEqual(['worker-opus']);
-  expect(codexOnly.seats.routing.simple_deep).toEqual(['worker-opus']);
+  expect(codexOnly.seats.custom).toBeUndefined();
+  expect(codexOnly.seats.routing.important_deep).toEqual(['worker-opus', 'worker-deep']);
+  expect(codexOnly.seats.routing.simple_deep).toEqual(['worker-opus', 'worker-deep']);
   expect(codexOnly.seats.routing.simple_fast).toEqual(['worker']);
-  const plan = planDispatch({
-    seats: codexOnly.seats,
+  const planFor = (resolved: typeof codexOnly) => planDispatch({
+    seats: resolved.seats,
     quota: NORMAL,
     terminals: [],
     parent: read([
@@ -1917,16 +1927,21 @@ test('Tier-S deep vs Fast-A/B routing excludes gpt-6.2-sol from deep routes and 
       issue(3, { labels: ['route:important_fast'] }),
       issue(4, { labels: ['route:simple_fast'] }),
     ], 4, [1, 3, 4]),
-    modelBlock: (id, seat) => unavailableDefaultSeatReason(id, codexOnly.unavailable) ?? unavailablePiSeat(seat, codexOnly.seats.routing),
+    modelBlock: (id, seat) => unavailableDefaultSeatReason(id, resolved.unavailable) ?? unavailablePiSeat(seat, resolved.seats.routing),
   });
-  expect(plan.decisions[0]).toMatchObject({ issue: 1, action: 'skip', reason: 'no_route' });
+  const plan = planFor(codexOnly);
+  expect(plan.decisions[0]).toMatchObject({ issue: 1, action: 'dispatch', seat: 'worker-deep', route_class: 'important_deep' });
   expect(plan.decisions[1]).toMatchObject({ issue: 3, action: 'dispatch', seat: 'worker', route_class: 'important_fast' });
   expect(plan.decisions[2]).toMatchObject({ issue: 4, action: 'dispatch', seat: 'worker', route_class: 'simple_fast' });
+  const noTierS = resolveDefaultSeats(['claude', 'codex', 'agy', 'pi'].map(id => emptySeatPoolProbe(id as SeatRuntime, 'not_installed')));
+  expect(noTierS.seats.routing.important_deep).toEqual(['worker-opus']);
+  expect(planFor(noTierS).decisions[0]).toMatchObject({ issue: 1, action: 'skip', reason: 'no_route' });
 
   // Deep pool substitution eligibility admits only Tier-S models at qualifying effort (#4181 R1).
   for (const allowed of [
     { runtime: 'claude', model: 'opus', effort: null },
     { runtime: 'claude', model: 'opus', effort: 'high' },
+    { runtime: 'claude', model: 'opus', effort: 'medium' },
     { runtime: 'claude', model: 'claude-opus-5-5', effort: 'xhigh' },
     { runtime: 'agy', model: 'claude-opus-5-5-high', effort: null },
     { runtime: 'agy', model: 'gemini-4-neon-xhigh', effort: null },
@@ -1951,7 +1966,8 @@ test('Tier-S deep vs Fast-A/B routing excludes gpt-6.2-sol from deep routes and 
     { runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', effort: 'high' },
     { runtime: 'agy', model: 'gemini-helium-xhigh', effort: null },
     { runtime: 'pi', model: 'google-ai-ultra/gemini-helium', effort: 'xhigh' },
-    { runtime: 'claude', model: 'opus', effort: 'medium' },
+    { runtime: 'claude', model: 'opus', effort: 'low' },
+    { runtime: 'claude', model: 'sonnet', effort: 'high' },
     { runtime: 'claude', model: 'fable', effort: 'high' },
     { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'low' },
   ] as const) {
@@ -2012,8 +2028,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       env,
     });
     expect(codexOnlyDryRun.plan.decisions).toEqual([
-      expect.objectContaining({ issue: 1, action: 'skip', reason: 'no_route' }),
-      expect.objectContaining({ issue: 2, action: 'skip', reason: 'no_route' }),
+      expect.objectContaining({ issue: 1, action: 'dispatch', seat: 'worker-deep', route_class: 'important_deep' }),
+      expect.objectContaining({ issue: 2, action: 'dispatch', seat: 'worker-deep', route_class: 'simple_deep' }),
       expect.objectContaining({ issue: 3, action: 'dispatch', seat: 'worker', route_class: 'important_fast' }),
     ]);
 
@@ -2179,23 +2195,23 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
         env: ccEnv,
       });
       expect(solOverrideDryRun.plan.decisions).toEqual([
-        expect.objectContaining({ issue: 1, action: 'dispatch', seat: 'worker-opus', route_class: 'simple_deep', route_line: expect.stringContaining('claude opus high') }),
-        expect.objectContaining({ issue: 2, action: 'dispatch', seat: 'worker-opus', route_class: 'important_deep', route_line: expect.stringContaining('claude opus high') }),
+        expect.objectContaining({ issue: 1, action: 'dispatch', seat: 'worker-deep', route_class: 'simple_deep', route_line: expect.stringContaining('codex gpt-6.3-astra xhigh') }),
+        expect.objectContaining({ issue: 2, action: 'dispatch', seat: 'worker-opus', route_class: 'important_deep', route_line: expect.stringContaining('claude opus xhigh') }),
       ]);
 
-      // Replacing with a qualifying Tier-S override (claude opus high) retains worker-neon-deep in simple_deep.
+      // Replacing with a qualifying Tier-S override (codex gpt-6.3-astra high) retains worker-neon-deep in simple_deep.
       writeFileSync(join(claudeCodexHome, '.repo-harness', 'config.json'), JSON.stringify({
         agents: { enabled: ['claude', 'codex'], uses: { review: [] } },
         seat_overrides: {
           'worker-neon-deep': {
-            runtime: 'claude',
-            model: 'opus',
+            runtime: 'codex',
+            model: 'gpt-6.3-astra',
             effort: 'high',
             authorized_at: '2026-12-08T12:00:00.000Z',
           },
         },
       }));
-      const opusOverrideDryRun = await runDispatch({
+      const astraOverrideDryRun = await runDispatch({
         repo_root: repo,
         repository: 'o/r',
         parent: 100,
@@ -2206,8 +2222,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
         gh_runner: routeDispatchGh(['route:simple_deep'], onePlan),
         env: ccEnv,
       });
-      expect(opusOverrideDryRun.plan.decisions).toEqual([
-        expect.objectContaining({ issue: 1, action: 'dispatch', seat: 'worker-neon-deep', route_class: 'simple_deep', route_line: expect.stringContaining('claude opus high; owner override') }),
+      expect(astraOverrideDryRun.plan.decisions).toEqual([
+        expect.objectContaining({ issue: 1, action: 'dispatch', seat: 'worker-neon-deep', route_class: 'simple_deep', route_line: expect.stringContaining('codex gpt-6.3-astra high; owner override') }),
       ]);
     } finally {
       rmSync(claudeCodexHome, { recursive: true, force: true });

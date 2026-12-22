@@ -44,7 +44,7 @@ At `main@8d7017ea6682ca840a84163f1d96c75675c80b54`, model metadata, transport fl
 - **Execution plane (`worker-opus`, `worker-neon`, `worker-neon-deep`, `worker-deep`, `worker`, `worker-light`):**
   - `ROUTING_CLASSES = ['important_deep', 'important_fast', 'simple_deep', 'simple_fast', 'frontend']` evaluate configured candidate seats strictly left-to-right after filtering disabled, reserved, or quota-exhausted seats.
   - `FRONTEND_SEAT_IDS = ['worker-opus', 'worker-neon']` keeps UI/UX routing resilient across two vendor families.
-  - Tier-S `*_deep` routes admit only seats verified for self-directed meta-planning (`worker-opus`, `worker-neon-deep`, or an explicit owner-opted-in `worker-deep`) and fail closed with `no_route` rather than silently downgrading to a fast-execution seat.
+  - Tier-S `*_deep` routes admit only seats verified for self-directed meta-planning (`worker-opus`, `worker-normal`, `worker-neon-deep` and `worker-deep` on their default models) and fail closed with `no_route` rather than silently downgrading to a fast-execution seat.
   - Fast execution separates Fast Tier A (`important_fast`, excluding `worker-light`) from Fast Tier B (`simple_fast`, bounded `<=10`-file non-credential tasks).
 - **Acceptance plane (`gatekeeper`, `gatekeeper-fallback`, `gatekeeper-light`, `reviewer`):** `gatekeeper-fallback` and `gatekeeper-light` launch under the effective `gatekeeper` acceptance row; `reviewer` provides the complementary cross-family acceptor and the second parallel row for Dual High (`I1/I2/I3`) PRs.
 
@@ -70,7 +70,7 @@ Per-runtime sub-agent profiles (`explorer`, `deep-reasoner`, `harness-evaluator`
 ## Consequences
 
 - Concrete model upgrades, provider additions, or transport retirements touch `src/core/board/model-catalog.ts`, `seats-settings.ts`, and one-shot `seats-settings-migration.ts` rules without creating dual-source drift against ADR tables.
-- Claude Max quota is preserved for `orchestrator`, `worker-opus`, `reviewer`, and `council`; non-Anthropic Medium reviews default to `gatekeeper`.
+- Claude Max quota serves `orchestrator`, `reviewer`, `council` and the three Claude worker tiers (`worker-opus`, `worker-normal`, `worker-sonnet`). Below `claude_saving_below_remaining` it is reserved for `orchestrator`. Non-Anthropic Medium reviews default to `gatekeeper`.
 - Tier-S `*_deep` work fails closed (`no_route`) when no Tier-S seat is available instead of silently degrading onto bounded fast models.
 - Legacy `~/.repo-harness/config.json#seats` schemas fail closed with `SeatsConfigMigrationRequiredError` until migrated via one-shot `rh update`.
 
@@ -79,3 +79,4 @@ Per-runtime sub-agent profiles (`explorer`, `deep-reasoner`, `harness-evaluator`
 - **2026-12-09 (`#4198`) — Sol for Deep work:** Open-ended planning required capabilities that bounded execution did not. The team removed `gpt-6.2-sol` from Deep routing, retained it for bounded work, and excluded light workers from important Fast tasks. Dispatch reports `no_route` if no eligible Tier-S seat is available.
 - **2026-12-11 (`#4265`) — Antigravity ACP on Pi:** The owner retired this provider because of account suspension risk. Pi moved to the Google AI Ultra provider. The native `agy` route stayed available.
 - **2026-12-13 (`#4307`) — Sol on worker and gatekeeper:** The owner reported poor work quality on these two seats and chose Astra instead. Other review seats and selected sub-agents retained Sol. The feedback applied to the two named roles.
+- **2026-12-22 (`#4467`) — Sonnet ban, opt-in `worker-deep`, and Luna:** The owner refreshed the default routes for the current model lines. Sonnet 5.6 `medium` scored above Opus 5.5 `high` on FrontierCode 2.0 at a quarter of its cost, so the Sonnet ban of `#3352` no longer saves spend on bounded work. Opus 5.6 scored 56.0% at `medium` and 57.6% at `xhigh`, so Opus `medium` counts as Tier-S. Astra 6.3 is the only GPT model that the owner recommends: `worker-deep` ships on it, and the Codex `explorer` role moved to it from Luna. GLM models stay as the last fallback, in each candidate list and in the rank of a route's seats. The two new Claude tiers ship as `seats.custom` entries, so they need no new built-in id and no migration.

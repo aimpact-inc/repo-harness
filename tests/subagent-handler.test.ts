@@ -730,7 +730,7 @@ describe('typed subagent hook handlers', () => {
       const home = tempDir();
       try {
         seedActiveContract(repoRoot);
-        const stack = composedChildStack(repoRoot, 'explorer', 'gpt-6-luna', codexEnv({ HOME: home }));
+        const stack = composedChildStack(repoRoot, 'explorer', 'gpt-6.3-astra', codexEnv({ HOME: home }));
         expect(stack.startContext).toContain('[repo-harness:native-role-routing] verified');
         expect(occurrences(stack.composed, BOUNDARY_MARKER)).toBe(0);
         expect(occurrences(stack.composed, BOUNDARY_SENTENCE)).toBe(0);
@@ -763,7 +763,7 @@ describe('typed subagent hook handlers', () => {
     test('no active contract: verified read-only child has no write boundary or fabricated contract', () => {
       const repoRoot=tempRepo(), home=tempDir();
       try {
-        const stack=composedChildStack(repoRoot,'explorer','gpt-6-luna',codexEnv({HOME:home}));
+        const stack=composedChildStack(repoRoot,'explorer','gpt-6.3-astra',codexEnv({HOME:home}));
         expect(occurrences(stack.composed,BOUNDARY_MARKER)).toBe(0);
         expect(stack.startContext).toContain('Read-only scope:');
         expect(stack.startContext).not.toContain('Read the active repo-harness contract');

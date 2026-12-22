@@ -19,14 +19,16 @@ import {
   CODEX_CREDIT_MODES,
   MODEL_FAMILY_LABELS,
   PI_SUB_AGENT_DEFAULTS,
-  SEAT_IDS,
   SEAT_SCAFFOLD_SUB_AGENTS,
   SEAT_TOOLS,
+  allSeatIds,
   decodeSeatsSettingsRequest,
   frontendSeatModelFamily,
   getSeatConfig,
+  isBuiltinSeatId,
   isClaudeOrNeonSeat,
   isCouncilSeat,
+  isCustomWorkerSeatId,
   isOptionalSeat,
   isReviewSeat,
   isSeatScaffoldSubAgent,
@@ -34,10 +36,10 @@ import {
   piSubAgentModel,
   seatHostId,
   seatRequiresEnabledHost,
-  type BuiltinSeatId,
-  type OptionalSeatId,
+  type LaunchSeatId,
   type RoutingClass,
   type SeatConfigV1,
+  type SeatId,
   type SeatRuntime,
   type SeatsConfigV1,
   type SeatsSettingsV1,
@@ -87,6 +89,8 @@ import {
   agyToolLocked,
   councilStarter,
   seatChanges,
+  seatIdsOf,
+  seatsDraftOf,
   setExplorer,
   setOptionalSeat,
   setPiSubAgentModel,
@@ -213,7 +217,15 @@ export function QuotaWindow(props: {
   );
 }
 
-function launchOf(seat: BuiltinSeatId, runtime: SeatRuntime): string {
+/** A built-in seat has its own texts. A custom seat shows its id and one shared description. */
+const seatText = (seat: SeatId, field: "title" | "short" | "duty" | "count"): string =>
+  isBuiltinSeatId(seat)
+    ? t(`seats.${seat}.${field}`)
+    : field === "title" || field === "short"
+      ? seat
+      : t(`seats.custom.${field}`);
+
+function launchOf(seat: SeatId, runtime: SeatRuntime): string {
   if (seat === "orchestrator") {
     return `herdr-app do tab.new --name "$(${ARGV.orchestrator} --json | jq -r .tab)" --space "$(rh seats space --cwd <repo> | jq -r .id)" --folder <repo> --argv "$(${ARGV.orchestrator})"`;
   }
@@ -262,7 +274,7 @@ function InPlaceEnable(props: {
 }
 
 function SeatHeader(props: {
-  readonly seat: BuiltinSeatId;
+  readonly seat: SeatId;
   readonly overridden?: boolean;
 }) {
   return (
@@ -271,14 +283,14 @@ function SeatHeader(props: {
         <Text class="text-sm font-semibold text-strong">{props.seat[0]!.toUpperCase()}</Text>
       </ItemMedia>
       <ItemContent class="gap-0.5">
-        <ItemTitle>{t(`seats.${props.seat}.title`)}</ItemTitle>
-        <Text class="text-xs text-muted-foreground">{t(`seats.${props.seat}.duty`)}</Text>
+        <ItemTitle>{seatText(props.seat, "title")}</ItemTitle>
+        <Text class="text-xs text-muted-foreground">{seatText(props.seat, "duty")}</Text>
       </ItemContent>
       <ItemActions>
         <If when={props.overridden}>
           <Badge variant="warning">{t("seats.override.badge")}</Badge>
         </If>
-        <Badge variant="secondary">{t(`seats.${props.seat}.count`)}</Badge>
+        <Badge variant="secondary">{seatText(props.seat, "count")}</Badge>
       </ItemActions>
     </Item>
   );
@@ -314,7 +326,7 @@ function CommandLine(props: { readonly command: string }) {
 }
 
 function SeatOverrideDialog(props: {
-  readonly seat: BuiltinSeatId;
+  readonly seat: SeatId;
   readonly base: SeatConfigV1;
   readonly current: SeatRouteOverrideV1 | undefined;
   readonly settings: SeatsSettingsV1;
@@ -333,7 +345,7 @@ function SeatOverrideDialog(props: {
     model().trim() === "" ? null : model().trim(),
   );
   const suggested = computed(() =>
-    props.settings.ranges.seats[props.seat].models
+    props.settings.ranges.seats[props.seat]!.models
       .filter((entry) => entry.runtime === runtime())
       .map((entry) => entry.model),
   );
@@ -384,7 +396,9 @@ function SeatOverrideDialog(props: {
       <DialogHeader>
         <DialogTitle>
           {t("seats.override.dialogTitle", {
-            seat: `${t(`seats.${props.seat}.short`)} (${props.seat})`,
+            seat: isBuiltinSeatId(props.seat)
+              ? `${seatText(props.seat, "short")} (${props.seat})`
+              : props.seat,
           })}
         </DialogTitle>
       </DialogHeader>
@@ -489,7 +503,7 @@ function SeatOverrideDialog(props: {
 }
 
 function SeatCard(props: {
-  readonly seat: BuiltinSeatId;
+  readonly seat: SeatId;
   readonly form: SeatsSettingsForm;
   readonly agents: AgentsSettingsForm;
   readonly settings: SeatsSettingsV1;
@@ -499,10 +513,14 @@ function SeatCard(props: {
   readonly overridden: boolean;
 }) {
   const customModel = signal("");
-  const configured = computed(() => props.form.draft()?.[props.seat] ?? null);
+  const configured = computed(() => {
+    const draft = props.form.draft();
+    return draft === null ? null : getSeatConfig(draft, props.seat);
+  });
 
   const recommendedOptional = computed(() => {
     const s = props.seat;
+    if (!isBuiltinSeatId(s)) return getSeatConfig(props.settings.config, s);
     if (!isOptionalSeat(s)) return null;
     if (s === "worker-light") return props.settings.defaults["worker-light"];
     if (s === "worker-neon-deep") {
@@ -520,7 +538,7 @@ function SeatCard(props: {
     <Card class="gap-0 p-0 overflow-hidden">
       <SeatHeader seat={props.seat} overridden={props.overridden} />
 
-      <If when={isOptionalSeat(props.seat)}>
+      <If when={isOptionalSeat(props.seat) || isCustomWorkerSeatId(props.seat)}>
         <Row class="px-4 py-3 flex-row items-center justify-between gap-3">
           <Text class="text-sm text-muted-foreground">{t("seats.field.configured")}</Text>
           <Switch
@@ -531,11 +549,9 @@ function SeatCard(props: {
             accessibilityLabel={t("seats.field.configured")}
             onChange={(next) =>
               props.form.edit((cur) =>
-                setOptionalSeat(
-                  cur,
-                  props.seat as OptionalSeatId,
-                  next ? recommendedOptional() : null,
-                ),
+                isOptionalSeat(props.seat) || isCustomWorkerSeatId(props.seat)
+                  ? setOptionalSeat(cur, props.seat, next ? recommendedOptional() : null)
+                  : cur,
               )
             }
           />
@@ -544,7 +560,7 @@ function SeatCard(props: {
 
       <If when={configured()}>
         {(draft) => {
-          const range = () => props.settings.ranges.seats[props.seat];
+          const range = () => props.settings.ranges.seats[props.seat]!;
           const runtime = () =>
             props.settings.ranges.runtimes.find((r) => r.id === draft().runtime)!;
           const agy = () => draft().runtime === "agy";
@@ -582,7 +598,7 @@ function SeatCard(props: {
           ];
 
           const limits = () => {
-            const launchSeat =
+            const launchSeat: LaunchSeatId =
               props.seat === "gatekeeper-fallback" ? "gatekeeper" : props.seat;
             return agy()
               ? agySeatLimits(launchSeat, draft())
@@ -872,9 +888,10 @@ function RoutingEditor(props: {
     );
   });
   const onCredits = computed(() =>
-    SEAT_IDS.filter(
-      (id) => draft()[id] !== null && seatOnCredits(id, draft()[id]!, accounts()),
-    ),
+    allSeatIds(draft()).filter((id) => {
+      const seat = getSeatConfig(draft(), id);
+      return seat !== null && seatOnCredits(id, seat, accounts());
+    }),
   );
 
   return (
@@ -1055,8 +1072,8 @@ export interface SeatsSectionProps {
 }
 
 export function SeatsSection(props: SeatsSectionProps) {
-  const selectedSeat = signal<BuiltinSeatId>("orchestrator");
-  const overrideTarget = signal<BuiltinSeatId | null>(null);
+  const selectedSeat = signal<SeatId>("orchestrator");
+  const overrideTarget = signal<SeatId | null>(null);
 
   const view = props.form.view;
   const draft = props.form.draft;
@@ -1105,8 +1122,8 @@ export function SeatsSection(props: SeatsSectionProps) {
       .filter((entry) => !entry.enabled)
       .map((entry) => ({
         runtime: entry.id,
-        seats: SEAT_IDS.filter((id) => {
-          const cfg = d[id];
+        seats: allSeatIds(d).filter((id) => {
+          const cfg = getSeatConfig(d, id);
           return cfg !== null && cfg.runtime === entry.id && seatRequiresEnabledHost(id, cfg);
         }),
       }))
@@ -1145,9 +1162,9 @@ export function SeatsSection(props: SeatsSectionProps) {
                   </Alert>
                 </Row>
               </If>
-              <Each of={SEAT_IDS} key={(id) => id}>
+              <Each of={allSeatIds(settings().config)} key={(id) => id}>
                 {(id) => {
-                  const baseCfg = () => settings().config[id()];
+                  const baseCfg = () => getSeatConfig(settings().config, id());
                   const overrideCfg = () => activeOverrides()[id()];
                   const eff = () => overrideCfg() ?? baseCfg();
                   return (
@@ -1155,8 +1172,10 @@ export function SeatsSection(props: SeatsSectionProps) {
                       <Item size="sm" class="py-2.5">
                         <ItemContent class="gap-0.5">
                           <ItemTitle>
-                            {t(`seats.${id()}.short`)}
-                            <Text class="font-mono text-xs text-muted-foreground">{id()}</Text>
+                            {seatText(id(), "short")}
+                            <If when={isBuiltinSeatId(id())}>
+                              <Text class="font-mono text-xs text-muted-foreground">{id()}</Text>
+                            </If>
                             <If when={overrideCfg() !== undefined}>
                               <Badge variant="warning">{t("seats.override.badge")}</Badge>
                             </If>
@@ -1212,11 +1231,12 @@ export function SeatsSection(props: SeatsSectionProps) {
             <If when={draft()}>
               <View class="gap-4">
                 <SegmentedButtons
+                  testID="seat-picker"
                   disabled={false}
                   value={selectedSeat()}
-                  options={SEAT_IDS.map((id) => ({
+                  options={seatIdsOf(seatsDraftOf(settings().config), draft()!).map((id) => ({
                     value: id,
-                    label: t(`seats.${id}.short`),
+                    label: seatText(id, "short"),
                   }))}
                   onPick={(s) => selectedSeat.set(s)}
                 />
@@ -1279,7 +1299,7 @@ export function SeatsSection(props: SeatsSectionProps) {
                   {[
                     ...notEnabled().map(({ seats, runtime }) =>
                       t("seats.savebar.notEnabled", {
-                        seats: seats.map((id) => t(`seats.${id}.short`)).join(t("seats.savebar.separator")),
+                        seats: seats.map((id) => seatText(id, "short")).join(t("seats.savebar.separator")),
                         runtime: t(`seats.runtime.${runtime}`),
                       }),
                     ),
@@ -1324,10 +1344,10 @@ export function SeatsSection(props: SeatsSectionProps) {
             </Card>
             <Text class="text-xs text-muted-foreground">{t("seats.footnote")}</Text>
 
-            <If when={overrideTarget() !== null && settings().config[overrideTarget()!] !== null}>
+            <If when={overrideTarget() !== null && getSeatConfig(settings().config, overrideTarget()!) !== null}>
               <SeatOverrideDialog
                 seat={overrideTarget()!}
-                base={settings().config[overrideTarget()!]!}
+                base={getSeatConfig(settings().config, overrideTarget()!)!}
                 current={activeOverrides()[overrideTarget()!]}
                 settings={settings()}
                 expectedRevision={overrideRevision()}

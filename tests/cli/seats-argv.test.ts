@@ -38,6 +38,7 @@ import { openHostConfigGate } from "../../src/effects/host-config/gate";
 import { observeEntryIdentity } from "../../src/effects/host-config/whole-path";
 import { seedGlobalPackageFixture } from "../helpers/install-ownership";
 import { agyCatalogScript, type AgyCatalogFixture } from "../helpers/agy-cli-fixture";
+import { FIXED_SEATS } from "../helpers/seat-config-fixture";
 import { removeLaunchHomes, startLaunchedMailboxService } from "../helpers/mailbox-service-fixture";
 
 const CLI = join(import.meta.dir, "..", "..", "src/cli/index.ts");
@@ -1565,7 +1566,7 @@ describe("rh seats argv", () => {
       const exhausted = argv(home, "worker", "--json");
       expect([exhausted.status, childJson(exhausted, "stderr").error]).toEqual([1, "seat_quota_exhausted"]);
     });
-    const seats = { ...DEFAULT_SEATS_CONFIG, worker };
+    const seats = { ...FIXED_SEATS, worker };
     expect(formatSeatRoutes(seats, seatAccountQuotas([], seats.routing))).toContain("route simple_fast: worker-light (agy gemini-helium-xhigh; agy_gemini unknown)");
     // The rh quota routes show only a shipped recommended id; any other id, such as a pasted secret, shows as its seat field (#3250).
     const pasted = { ...seats, worker: { ...worker, model: "magpie/o3sk-live-0123456789" }, gatekeeper: { ...seats.gatekeeper, runtime: "codex" as const, model: "o3sk-live-0123456789" },
@@ -4842,7 +4843,7 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
     expect(childJson(removed)).toMatchObject({
       ok: true, action: "remove", seat: "worker-claude", changed_keys: ["seats.custom.worker-claude"],
     });
-    expect(JSON.parse(readFileSync(configPath, "utf8")).seats.custom).toBeUndefined();
+    expect(Object.keys(JSON.parse(readFileSync(configPath, "utf8")).seats.custom)).toEqual(["worker-normal", "worker-sonnet"]);
   }));
 
   test("rh seats add/set/remove refuse built-in id, bad pattern, out-of-catalog model, and stale revision without changing config", withAgySeat(f => {
@@ -4871,7 +4872,7 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
   test("resolveDefaultSeats resolves native-first routes from detected hosts and fails closed without inventing hosts (#4031)", () => {
     const claudeOk: SeatPoolProbe = {
       id: "claude", installation: "available", sign_in: "logged_in", models: "ok",
-      listed: [{ id: "opus", disabled: false }, { id: "fable", disabled: false }],
+      listed: [{ id: "opus", disabled: false }, { id: "sonnet", disabled: false }, { id: "fable", disabled: false }],
     };
     const codexOk: SeatPoolProbe = {
       id: "codex", installation: "available", sign_in: "logged_in", models: "ok",
@@ -4927,14 +4928,15 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
       enabledRuntimes: ["claude", "codex"],
     });
     expect(claudeCodex.seats.worker).toMatchObject({ runtime: "codex", model: "gpt-6.3-astra" });
-    expect(claudeCodex.seats["worker-deep"]).toBeNull();
-    expect(claudeCodex.seats.routing.important_deep).toEqual(["worker-opus"]);
-    expect(claudeCodex.seats.routing.simple_deep).toEqual(["worker-opus"]);
-    expect(claudeCodex.seats.routing.simple_fast).toEqual(["worker"]);
+    expect(claudeCodex.seats["worker-deep"]).toMatchObject({ runtime: "codex", model: "gpt-6.3-astra", effort: "xhigh" });
+    expect(claudeCodex.seats.custom).toMatchObject({ "worker-normal": { model: "opus", effort: "medium" }, "worker-sonnet": { model: "sonnet", effort: "medium" } });
+    expect(claudeCodex.seats.routing.important_deep).toEqual(["worker-opus", "worker-deep"]);
+    expect(claudeCodex.seats.routing.simple_deep).toEqual(["worker-normal", "worker-opus", "worker-deep"]);
+    expect(claudeCodex.seats.routing.simple_fast).toEqual(["worker-sonnet", "worker"]);
     expect(claudeCodex.unavailable["worker-neon"]).toContain("Antigravity is disabled in Hosts");
     expect(claudeCodex.unavailable["worker-light"]).toContain("No detected host can serve");
 
-    // Pi + Magpie only -> Codex seats route via Magpie, worker-light via zai; Claude & Antigravity never route via Magpie.
+    // Pi + Magpie only -> Codex seats and worker-light route via Magpie, GLM waits as the last candidate; Claude & Antigravity never route via Magpie.
     const piOnly = resolveDefaultSeats([
       emptySeatPoolProbe("claude", "not_installed"),
       emptySeatPoolProbe("codex", "not_installed"),
@@ -4942,12 +4944,13 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
       piMagpieOnly,
     ], { enabledRuntimes: [] });
     expect(piOnly.seats.worker).toMatchObject({ runtime: "pi", model: "magpie/codex/gpt-6.3-astra" });
-    expect(piOnly.seats["worker-deep"]).toBeNull();
-    expect(piOnly.resolved["worker-deep"]).toEqual({ status: "optional_off", seat: null });
+    expect(piOnly.seats.custom).toBeUndefined();
+    expect(piOnly.seats.routing.important_deep).toEqual(["worker-opus"]);
+    expect(piOnly.seats.routing.simple_fast).toEqual(["worker-light", "worker"]);
     expect(piOnly.seats.gatekeeper).toMatchObject({ runtime: "pi", model: "magpie/codex/gpt-6.3-astra" });
-    expect(piOnly.seats["worker-light"]).toMatchObject({ runtime: "pi", model: "zai/glm-5.3-flash" });
+    expect(piOnly.seats["worker-light"]).toMatchObject({ runtime: "pi", model: "magpie/group/deepseek-v4.1-flash" });
     expect(piOnly.seats["gatekeeper-light"]).toMatchObject({ runtime: "pi", model: "magpie/group/deepseek-v4.1-flash" });
-    for (const id of ["orchestrator", "worker-opus", "worker-neon", "worker-neon-deep", "reviewer"] as const) {
+    for (const id of ["orchestrator", "worker-deep", "worker-opus", "worker-neon", "worker-neon-deep", "reviewer"] as const) {
       expect(piOnly.unavailable[id], id).toContain("No detected host can serve");
       expect(piOnly.unavailable[id], id).not.toContain("magpie");
     }
@@ -4959,17 +4962,16 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
       { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", effort: "xhigh" },
       { runtime: "codex", model: "gpt-6.3-astra" },
     ]);
-    const storedSolDeep = decodeSeatsConfig({ ...DEFAULT_SEATS_CONFIG, "worker-deep": { ...DEFAULT_SEATS_CONFIG.worker, model: "gpt-6.2-sol", effort: "high" } });
+    const storedSolDeep = decodeSeatsConfig({ ...FIXED_SEATS, "worker-deep": { ...DEFAULT_SEATS_CONFIG.worker, model: "gpt-6.2-sol", effort: "high" } });
     const solDeepPool = buildSeatPool(storedSolDeep, [claudeOk, codexOk, emptySeatPoolProbe("agy", "not_installed"), emptySeatPoolProbe("pi", "not_installed")], "2026-12-09T00:00:00.000Z");
     expect(solDeepPool.seats.find(row => row.seat === "worker-deep")?.configured).toEqual({
       field: "seats.worker-deep.model", table_entry: false, in_pool: false, reason: "outside_recommendations",
     });
     const fromPool = resolveDefaultSeatsFromPool(solDeepPool, { enabledRuntimes: ["claude", "codex"] });
-    expect(fromPool.seats["worker-deep"]).toBeNull();
-    expect(fromPool.seats.routing.important_deep).toEqual(["worker-opus"]);
-    expect(fromPool.seats.routing.simple_fast).toEqual(["worker"]);
+    // The cached pool of a stored section without custom seats still gives the same defaults as the live probes.
+    expect(fromPool.seats).toEqual(claudeCodex.seats);
 
-    // Existing active owner override on worker-deep with absent seats decodes cleanly against prior base defaults,
+    // Existing active owner override on worker-deep with absent seats decodes cleanly against the shipped seat,
     // while an explicit seats["worker-deep"]: null with an active override still fails closed (#4181 R1).
     const astraDeepOverride = {
       runtime: "codex" as const,
@@ -4986,7 +4988,7 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
       fleet: DEFAULT_SEATS_CONFIG.worker.fleet,
     });
     expect(() => decodeEffectiveSeats({
-      seats: { ...DEFAULT_SEATS_CONFIG, "worker-deep": null },
+      seats: FIXED_SEATS,
       seat_overrides: { "worker-deep": astraDeepOverride },
     })).toThrow("seat_overrides_invalid");
 
@@ -5010,9 +5012,9 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
       enabledRuntimes: ["claude", "codex"],
       overrides: activeOverrides,
     });
-    expect(overriddenDefaults.seats.routing.important_deep).toEqual(["worker-opus", "worker-neon-deep"]);
-    expect(overriddenDefaults.seats.routing.simple_deep).toEqual(["worker-neon-deep", "worker-opus"]);
-    expect(overriddenDefaults.seats.routing.simple_fast).toEqual(["worker-light", "worker"]);
+    expect(overriddenDefaults.seats.routing.important_deep).toEqual(["worker-opus", "worker-deep", "worker-neon-deep"]);
+    expect(overriddenDefaults.seats.routing.simple_deep).toEqual(["worker-normal", "worker-neon-deep", "worker-opus", "worker-deep"]);
+    expect(overriddenDefaults.seats.routing.simple_fast).toEqual(["worker-sonnet", "worker-light", "worker"]);
     const inactiveDefaults = resolveDefaultSeats(claudeCodexProbes, {
       enabledRuntimes: ["claude", "codex"],
       overrides: {
@@ -5020,9 +5022,7 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
         "worker-light": { ...solLightOverride, active: false },
       },
     });
-    expect(inactiveDefaults.seats.routing.important_deep).toEqual(["worker-opus"]);
-    expect(inactiveDefaults.seats.routing.simple_deep).toEqual(["worker-opus"]);
-    expect(inactiveDefaults.seats.routing.simple_fast).toEqual(["worker"]);
+    expect(inactiveDefaults.seats.routing).toEqual(claudeCodex.seats.routing);
     // Non-Tier-S active overrides (e.g. codex gpt-6.2-sol or reduced-effort Opus) do NOT keep unavailable
     // optional seats in derived deep chains, while non-deep overrides (worker-light) still stay (#4181 R2).
     const solNeonDeepOverride = {
@@ -5035,28 +5035,25 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
       enabledRuntimes: ["claude", "codex"],
       overrides: { "worker-neon-deep": solNeonDeepOverride, "worker-light": solLightOverride },
     });
-    expect(nonTierSDeepDefaults.seats.routing.important_deep).toEqual(["worker-opus"]);
-    expect(nonTierSDeepDefaults.seats.routing.simple_deep).toEqual(["worker-opus"]);
-    expect(nonTierSDeepDefaults.seats.routing.simple_fast).toEqual(["worker-light", "worker"]);
+    expect(nonTierSDeepDefaults.seats.routing.important_deep).toEqual(["worker-opus", "worker-deep"]);
+    expect(nonTierSDeepDefaults.seats.routing.simple_deep).toEqual(["worker-normal", "worker-opus", "worker-deep"]);
+    expect(nonTierSDeepDefaults.seats.routing.simple_fast).toEqual(["worker-sonnet", "worker-light", "worker"]);
     const reducedEffortOpusDefaults = resolveDefaultSeats(claudeCodexProbes, {
       enabledRuntimes: ["claude", "codex"],
-      overrides: { "worker-neon-deep": { ...opusNeonDeepOverride, effort: "medium" } },
+      overrides: { "worker-neon-deep": { ...opusNeonDeepOverride, effort: "low" } },
     });
-    expect(reducedEffortOpusDefaults.seats.routing.important_deep).toEqual(["worker-opus"]);
-    expect(reducedEffortOpusDefaults.seats.routing.simple_deep).toEqual(["worker-opus"]);
+    expect(reducedEffortOpusDefaults.seats.routing.important_deep).toEqual(["worker-opus", "worker-deep"]);
+    expect(reducedEffortOpusDefaults.seats.routing.simple_deep).toEqual(["worker-normal", "worker-opus", "worker-deep"]);
     const cachedWithOverrides = resolveDefaultSeatsFromPool(solDeepPool, {
       enabledRuntimes: ["claude", "codex"],
       overrides: activeOverrides,
     });
-    expect(cachedWithOverrides.seats.routing.simple_deep).toEqual(["worker-neon-deep", "worker-opus"]);
-    expect(cachedWithOverrides.seats.routing.simple_fast).toEqual(["worker-light", "worker"]);
+    expect(cachedWithOverrides.seats.routing).toEqual(overriddenDefaults.seats.routing);
     const cachedWithSolDeepOverride = resolveDefaultSeatsFromPool(solDeepPool, {
       enabledRuntimes: ["claude", "codex"],
       overrides: { "worker-neon-deep": solNeonDeepOverride, "worker-light": solLightOverride },
     });
-    expect(cachedWithSolDeepOverride.seats.routing.important_deep).toEqual(["worker-opus"]);
-    expect(cachedWithSolDeepOverride.seats.routing.simple_deep).toEqual(["worker-opus"]);
-    expect(cachedWithSolDeepOverride.seats.routing.simple_fast).toEqual(["worker-light", "worker"]);
+    expect(cachedWithSolDeepOverride.seats.routing).toEqual(nonTierSDeepDefaults.seats.routing);
 
     // End-to-end readSeatsConfiguration (quota path) + rh seats argv worker/worker-deep on override-only default configs (#4181 R1).
     const overrideHome = mkdtempSync(join(tmpdir(), "seats-default-overrides-"));
@@ -5068,11 +5065,10 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
       }));
       const read = readSeatsConfiguration({ HOME: overrideHome }, { probes: claudeCodexProbes });
       expect(read.seats["worker-deep"]).toMatchObject({ runtime: "codex", model: "gpt-6.3-astra", effort: "medium" });
-      expect(read.seats.routing.simple_deep).toEqual(["worker-neon-deep", "worker-opus"]);
-      expect(read.seats.routing.simple_fast).toEqual(["worker-light", "worker"]);
+      expect(read.seats.routing).toEqual(overriddenDefaults.seats.routing);
       const quotas = seatAccountQuotas([], read.seats.routing);
-      expect(selectSeatRoute("simple_deep", read.seats, quotas, undefined, undefined, read.overrides).id).toBe("worker-neon-deep");
-      expect(selectSeatRoute("simple_fast", read.seats, quotas, undefined, undefined, read.overrides).id).toBe("worker-light");
+      expect(selectSeatRoute("simple_deep", read.seats, quotas, undefined, undefined, read.overrides).id).toBe("worker-normal");
+      expect(selectSeatRoute("simple_fast", read.seats, quotas, undefined, undefined, read.overrides).id).toBe("worker-sonnet");
       const codexBin = join(overrideHome, "bin");
       mkdirSync(codexBin, { recursive: true });
       writeFileSync(join(codexBin, "codex"), `#!${process.execPath}
@@ -5139,13 +5135,21 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       emptySeatPoolProbe("pi", "not_installed"),
     ], { enabledRuntimes: [] });
     for (const id of SEAT_IDS) {
-      if (id === "council" || id === "gatekeeper-fallback" || id === "worker-deep") {
+      if (id === "council" || id === "gatekeeper-fallback") {
         expect(none.resolved[id]).toEqual({ status: "optional_off", seat: null });
       } else {
         expect(none.resolved[id].status, id).toBe("unavailable");
         expect(none.unavailable[id], id).toContain(`the default ${id} seat`);
       }
     }
+    expect(none.seats.custom).toBeUndefined();
+    // An active override keeps the base of a custom seat that no host can serve.
+    const overriddenCustom = resolveDefaultSeats([codexOk], {
+      enabledRuntimes: ["codex"],
+      overrides: { "worker-normal": { ...astraDeepOverride, effort: "medium" } },
+    });
+    expect(Object.keys(overriddenCustom.seats.custom ?? {})).toEqual(["worker-normal"]);
+    expect(overriddenCustom.seats.routing.simple_deep).toEqual(["worker-normal", "worker-opus", "worker-deep"]);
   });
 
   test("seats argv, launch, and council resolve absent seats from detected hosts, fail closed with no hosts, and keep saved seats (#4031)", () => {
@@ -5238,20 +5242,22 @@ console.log(JSON.stringify({ terminals: [] }));
           "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-mcp",
         ]));
 
-        // Unauthenticated Z.ai skips zai/glm-5.3-flash and falls through to Pi+Magpie.
-        const piLightMagpie = runIsolated(["argv", "worker-light", "--json"]);
-        expect(piLightMagpie.status, piLightMagpie.stderr).toBe(0);
-        expect(childJson(piLightMagpie)).toMatchObject({ source: "defaults", runtime: "pi" });
-        expect(childJson(piLightMagpie).argv).toContain("group/deepseek-v4.1-flash");
+        // Pi+Magpie serves worker-light with DeepSeek, also when Pi confirms Z.ai auth.
+        for (const zaiReady of [false, true]) {
+          writeFakePi({ zaiReady });
+          const piLightMagpie = runIsolated(["argv", "worker-light", "--json"]);
+          expect(piLightMagpie.status, piLightMagpie.stderr).toBe(0);
+          expect(childJson(piLightMagpie)).toMatchObject({ source: "defaults", runtime: "pi" });
+          expect(childJson(piLightMagpie).argv).toContain("group/deepseek-v4.1-flash");
+        }
 
-        // Once Pi confirms Z.ai auth, worker-light selects zai/glm-5.3-flash.
-        writeFakePi({ zaiReady: true });
+        // Without Magpie, worker-light takes the last candidate zai/glm-5.3-flash.
+        rmSync(magpieExtension, { force: true });
         const piLightZai = runIsolated(["argv", "worker-light", "--json"]);
         expect(piLightZai.status, piLightZai.stderr).toBe(0);
         expect(childJson(piLightZai).argv).toContain("glm-5.3-flash");
 
         // Pi with neither Z.ai auth nor Magpie fails closed on worker-light.
-        rmSync(magpieExtension, { force: true });
         writeFakePi({ zaiReady: false });
         const piLightMissing = runIsolated(["argv", "worker-light", "--json"]);
         expect([piLightMissing.status, childJson(piLightMissing, "stderr").error]).toEqual([1, "seat_provider_unavailable"]);
@@ -5421,11 +5427,11 @@ process.exit(0);
         };
 
         // `rh seats add` on unsaved Seats preserves the detected Pi worker-light route.
-        const added = runIsolated(["add", "worker-extra", "--runtime", "claude", "--model", "opus", "--json"]);
+        const added = runIsolated(["add", "worker-extra", "--runtime", "claude", "--model", "sonnet", "--json"]);
         expect(added.status, added.stderr).toBe(0);
         const afterAdd = JSON.parse(readFileSync(configPath, "utf8")).seats;
         expect(afterAdd["worker-light"]).toMatchObject({ runtime: "pi", model: "google-ai-ultra/gemini-helium" });
-        expect(afterAdd.custom["worker-extra"]).toMatchObject({ runtime: "claude", model: "opus" });
+        expect(afterAdd.custom["worker-extra"]).toMatchObject({ runtime: "claude", model: "sonnet" });
 
         const lightArgv = runIsolated(["argv", "worker-light", "--json"]);
         expect(lightArgv.status, lightArgv.stderr).toBe(0);

@@ -7,7 +7,7 @@ import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
 import type { SetupSnapshotV2 } from "@rh/core/setup/types";
 import type { AgentsSettingsV2 } from "@rh/core/board/seats-dispatch/agents-settings";
-import { DEFAULT_SEATS_CONFIG, SEAT_IDS, type SeatsSettingsV1 } from "@rh/core/board/seats-settings";
+import { DEFAULT_SEATS_CONFIG, allSeatIds, type SeatsSettingsV1 } from "@rh/core/board/seats-settings";
 import type { SeatOverridesResponseV1 } from "@rh/core/board/seats-dispatch/seat-overrides";
 import type { QuotaReport } from "@rh/core/board/seats-dispatch/quota";
 import { BOARD_PROTOCOL, type BoardV1 } from "@rh/core/board/board-contract";
@@ -200,7 +200,7 @@ const SAMPLE_AGENTS_SETTINGS: AgentsSettingsV2 = {
 };
 
 const ALL_SEAT_RANGES = Object.fromEntries(
-  SEAT_IDS.map((id) => [
+  allSeatIds(DEFAULT_SEATS_CONFIG).map((id) => [
     id,
     {
       models: [{ runtime: "claude" as const, model: "opus" }],
@@ -228,8 +228,17 @@ const SAMPLE_SEATS_SETTINGS: SeatsSettingsV1 = {
     seats: ALL_SEAT_RANGES,
     routing: {
       classes: ["important_deep", "important_fast", "simple_deep", "simple_fast", "frontend"],
-      worker_seats: ["worker", "worker-deep", "worker-opus", "worker-neon", "worker-neon-deep", "worker-light"],
-      frontend_seats: ["worker-opus", "worker-neon"],
+      worker_seats: [
+        "worker",
+        "worker-deep",
+        "worker-opus",
+        "worker-neon",
+        "worker-neon-deep",
+        "worker-light",
+        "worker-normal",
+        "worker-sonnet",
+      ],
+      frontend_seats: ["worker-opus", "worker-neon", "worker-normal", "worker-sonnet"],
     },
   },
 };

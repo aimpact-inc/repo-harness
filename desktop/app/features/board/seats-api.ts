@@ -19,17 +19,19 @@ import {
   DEFAULT_SEATS_CONFIG,
   ROUTING_CLASSES,
   ROUTING_KEYS,
-  SEAT_IDS,
   SEAT_SCAFFOLD_SUB_AGENTS,
   WORKER_TOOLS,
   agyEffortValid,
   agySeatTools,
+  allSeatIds,
   decodeSeatsSettings,
   decodeSeatsSettingsResult,
+  getSeatConfig,
   isAgyToolsValid,
   isWorkerSeat,
   seatTakesFleet,
-  type BuiltinSeatId,
+  withSeatConfig,
+  type CustomWorkerSeatId,
   type OptionalSeatId,
   type RoutingClass,
   type SeatConfigV1,
@@ -295,14 +297,19 @@ const changedSectionFields = (base: SeatsConfigV1, draft: SeatsConfigV1): number
     (role) => base.pi_sub_agent_models?.[role] !== draft.pi_sub_agent_models?.[role],
   ).length;
 
+/** The seats of both sections, so a custom seat that only one side has counts as a change. */
+export const seatIdsOf = (left: SeatsConfigV1, right: SeatsConfigV1): readonly SeatId[] => [
+  ...new Set([...allSeatIds(left), ...allSeatIds(right)]),
+];
+
 export const sameSeats = (left: SeatsConfigV1, right: SeatsConfigV1): boolean =>
-  SEAT_IDS.every((id) => sameSeat(left[id], right[id])) &&
+  seatIdsOf(left, right).every((id) => sameSeat(getSeatConfig(left, id), getSeatConfig(right, id))) &&
   changedSectionFields(left, right) === 0;
 
 export function seatChanges(base: SeatsConfigV1, draft: SeatsConfigV1): number {
-  return SEAT_IDS.reduce((count, id) => {
-    const before = base[id];
-    const after = draft[id];
+  return seatIdsOf(base, draft).reduce((count, id) => {
+    const before = getSeatConfig(base, id);
+    const after = getSeatConfig(draft, id);
     return (
       count +
       (before === null || after === null
@@ -350,21 +357,18 @@ const toggled = <T extends string>(items: readonly T[], item: T, on: boolean): r
 
 const patch = (
   draft: SeatsConfigV1,
-  seat: BuiltinSeatId,
+  seat: SeatId,
   change: Partial<SeatConfigV1>,
-): SeatsConfigV1 => ({
-  ...draft,
-  [seat]: { ...draft[seat]!, ...change },
-});
+): SeatsConfigV1 => withSeatConfig(draft, seat, { ...getSeatConfig(draft, seat)!, ...change });
 
 export function setSeatRuntime(
   draft: SeatsConfigV1,
-  seat: BuiltinSeatId,
+  seat: SeatId,
   runtime: SeatRuntime,
   ranges: SeatsSettingsV1["ranges"],
 ): SeatsConfigV1 {
   const range = ranges.runtimes.find((entry) => entry.id === runtime)!;
-  const current = draft[seat]!;
+  const current = getSeatConfig(draft, seat)!;
   if (current.runtime === runtime) return draft;
   if (runtime === "agy") {
     return patch(draft, seat, {
@@ -375,7 +379,7 @@ export function setSeatRuntime(
       tools: agySeatTools(seat),
     });
   }
-  const model = ranges.seats[seat].models.some(
+  const model = ranges.seats[seat]!.models.some(
     (entry) => entry.runtime === runtime && entry.model === current.model,
   )
     ? current.model
@@ -388,7 +392,7 @@ export function setSeatRuntime(
     advisor_model: runtime === "claude" ? current.advisor_model : null,
     effort: range.effort ? current.effort : null,
     fleet: range.fleet
-      ? current.fleet.filter((role) => ranges.seats[seat].fleet.includes(role))
+      ? current.fleet.filter((role) => ranges.seats[seat]!.fleet.includes(role))
       : [],
     tools: runtime === "codex" ? toggled(current.tools, "shell", true) : current.tools,
   });
@@ -408,13 +412,13 @@ export function agyEffortMenu(
 
 export function setSeatModel(
   draft: SeatsConfigV1,
-  seat: BuiltinSeatId,
+  seat: SeatId,
   model: string | null,
   agyModels: SeatsSettingsV1["ranges"]["agy_models"],
   recommendedEffort?: string,
 ): SeatsConfigV1 {
   if (recommendedEffort !== undefined) return patch(draft, seat, { model, effort: recommendedEffort });
-  const current = draft[seat]!;
+  const current = getSeatConfig(draft, seat)!;
   if (current.runtime !== "agy" || current.effort === null || current.model === model) {
     return patch(draft, seat, { model });
   }
@@ -426,22 +430,22 @@ export function setSeatModel(
 
 export const setSeatAdvisorModel = (
   draft: SeatsConfigV1,
-  seat: BuiltinSeatId,
+  seat: SeatId,
   advisor_model: string | null,
 ): SeatsConfigV1 => patch(draft, seat, { advisor_model });
 
 export const setSeatEffort = (
   draft: SeatsConfigV1,
-  seat: BuiltinSeatId,
+  seat: SeatId,
   effort: string | null,
 ): SeatsConfigV1 => patch(draft, seat, { effort });
 
 export const setSeatTool = (
   draft: SeatsConfigV1,
-  seat: BuiltinSeatId,
+  seat: SeatId,
   tool: SeatTool,
   on: boolean,
-): SeatsConfigV1 => patch(draft, seat, { tools: toggled(draft[seat]!.tools, tool, on) });
+): SeatsConfigV1 => patch(draft, seat, { tools: toggled(getSeatConfig(draft, seat)!.tools, tool, on) });
 
 export function agyToolLocked(
   seat: SeatId,
@@ -454,10 +458,10 @@ export function agyToolLocked(
 
 export const setSeatRole = (
   draft: SeatsConfigV1,
-  seat: BuiltinSeatId,
+  seat: SeatId,
   role: string,
   on: boolean,
-): SeatsConfigV1 => patch(draft, seat, { fleet: toggled(draft[seat]!.fleet, role, on) });
+): SeatsConfigV1 => patch(draft, seat, { fleet: toggled(getSeatConfig(draft, seat)!.fleet, role, on) });
 
 export function setPiSubAgentModel(
   draft: SeatsConfigV1,
@@ -471,14 +475,7 @@ export function setPiSubAgentModel(
   return Object.keys(models).length === 0 ? seats : { ...seats, pi_sub_agent_models: models };
 }
 
-export const GATEKEEPER_FALLBACK_STARTER: SeatConfigV1 = Object.freeze({
-  runtime: "pi",
-  model: DEFAULT_SEATS_CONFIG["worker-light"]!.model,
-  advisor_model: null,
-  effort: null,
-  tools: DEFAULT_SEATS_CONFIG.gatekeeper.tools,
-  fleet: [],
-});
+export const GATEKEEPER_FALLBACK_STARTER: SeatConfigV1 = DEFAULT_SEATS_CONFIG["gatekeeper-light"];
 
 export function councilStarter(ranges: SeatsSettingsV1["ranges"]): SeatConfigV1 | null {
   const recommended = ranges.seats.council.models.find((entry) =>
@@ -494,10 +491,13 @@ export function councilStarter(ranges: SeatsSettingsV1["ranges"]): SeatConfigV1 
   };
 }
 
+/** The shipped route when its host is enabled, else the first recommended route of an enabled host. */
 export function workerDeepStarter(ranges: SeatsSettingsV1["ranges"]): SeatConfigV1 | null {
-  const recommended = ranges.seats["worker-deep"].models.find((entry) =>
-    ranges.runtimes.some((runtime) => runtime.id === entry.runtime && runtime.enabled),
-  );
+  const enabled = (id: SeatRuntime) =>
+    ranges.runtimes.some((runtime) => runtime.id === id && runtime.enabled);
+  const shipped = DEFAULT_SEATS_CONFIG["worker-deep"];
+  if (shipped !== null && enabled(shipped.runtime)) return shipped;
+  const recommended = ranges.seats["worker-deep"].models.find((entry) => enabled(entry.runtime));
   if (recommended === undefined) return null;
   return {
     runtime: recommended.runtime,
@@ -509,16 +509,17 @@ export function workerDeepStarter(ranges: SeatsSettingsV1["ranges"]): SeatConfig
   };
 }
 
+/** Turn an optional or custom seat on or off. A seat that is off leaves each route. */
 export function setOptionalSeat(
   draft: SeatsConfigV1,
-  id: OptionalSeatId,
+  id: OptionalSeatId | CustomWorkerSeatId,
   seat: SeatConfigV1 | null,
 ): SeatsConfigV1 {
-  if (seat !== null) return { ...draft, [id]: seat };
+  if (seat !== null) return withSeatConfig(draft, id, seat);
   const routes = Object.fromEntries(
     ROUTING_CLASSES.map((task) => [task, draft.routing[task].filter((route) => route !== id)]),
   );
-  return { ...draft, [id]: null, routing: { ...draft.routing, ...routes } };
+  return { ...withSeatConfig(draft, id, null), routing: { ...draft.routing, ...routes } };
 }
 
 export const setRoute = (

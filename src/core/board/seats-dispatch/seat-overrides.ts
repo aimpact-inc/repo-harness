@@ -606,19 +606,11 @@ export function decodeEffectiveSeatsWithBase(
     Object.entries(pool_overrides).filter(([, route]) => route !== undefined && route.active !== false),
   ));
   const activeBuiltinOverrides = SEAT_IDS.filter(id => overrides[id] !== undefined);
-  const needsBasePatch = activeBuiltinOverrides.length > 0
-    && (overrideBase !== undefined || (config.seats === undefined && overrides['worker-deep'] !== undefined));
-  const resolvedBase: SeatsConfigV1 = !needsBasePatch
+  const resolvedBase: SeatsConfigV1 = overrideBase === undefined || activeBuiltinOverrides.length === 0
     ? base_seats
     : Object.freeze({
       ...base_seats,
-      ...Object.fromEntries(activeBuiltinOverrides.map((id): [BuiltinSeatId, SeatConfigV1 | null] => [
-        id,
-        // Preserve existing active `worker-deep` overrides saved against the pre-#4181 default layout when no `seats` section exists.
-        id === 'worker-deep' && config.seats === undefined
-          ? DEFAULT_SEATS_CONFIG.worker
-          : (overrideBase ?? base_seats)[id],
-      ])),
+      ...Object.fromEntries(activeBuiltinOverrides.map((id): [BuiltinSeatId, SeatConfigV1 | null] => [id, overrideBase[id]])),
     }) as SeatsConfigV1;
   const seats = applySeatOverrides(resolvedBase, overrides);
   return Object.freeze({ seats, base_seats: resolvedBase, overrides, pool_overrides });
