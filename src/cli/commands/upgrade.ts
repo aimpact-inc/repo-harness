@@ -160,7 +160,7 @@ export function planUpgrade(options: PlannerOptions, decisions: readonly Upgrade
     if (item.location !== 'global' || item.action !== 'refresh') return item;
     const record = owned(item.path);
     if (!record) return { ...item, action: 'report' as const, reason: 'No ledger record. Run rh update first. If the path stays unrecorded, move it to a backup directory before running rh install.' };
-    return record.kind !== 'user_managed' && pathRecordIsCurrent(item.path, record) ? item
+    return record.kind !== 'user_managed' && pathRecordIsCurrent(item.path, record, 'refresh') ? item
       : { ...item, action: 'report' as const, reason: 'The skill changed since rh recorded it. Preserve this path or move it to a backup directory before running rh update.' };
   });
   return applyUpgradeDecisions(supportedItems(items), decisions, options.cwd);
@@ -222,7 +222,7 @@ function refreshDirectory(
       || !planLegacyLeftovers(options).items.some(current => itemKey(current) === itemKey(item)
         && current.action === 'refresh' && removable(current))) return false;
     const record = options.installOwnership()(item.path);
-    if (!record || !pathRecordIsCurrent(item.path, record)) return false;
+    if (!record || !pathRecordIsCurrent(item.path, record, 'refresh')) return false;
     const owner = ownerForInstallPath(item.path, env);
     if (owner === null) throw new Error('no owner for refresh: ' + item.path);
     onMutation();

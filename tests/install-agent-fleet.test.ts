@@ -8,7 +8,7 @@ import { MANAGED_AGENTS, WRITABLE_AGENTS } from '../src/effects/terminal/task-ro
 import { installProfileHostMutationPaths } from "../src/cli/installer/install-profile";
 
 import { recordInstallOwnership } from "./helpers/install-ownership";
-import { pathRecordIsCurrent, pathRecordKey, readPathRecords } from "../src/effects/host-config/path-records";
+import { pathRecordIsCurrent, pathRecordKey, readPathRecords, writePathRecords } from "../src/effects/host-config/path-records";
 import { openHostConfigGate } from "../src/effects/host-config/gate";
 import { hostConfigPaths, putVault } from "../src/effects/host-config/store";
 import { observeEntryIdentity } from "../src/effects/host-config/whole-path";
@@ -238,6 +238,40 @@ describe("install-agent-fleet", () => {
       expect(fifth.status).not.toBe(0);
       expect(fifth.stdout).toContain("[fleet] claude/deep-reasoner.md: drift");
       expect(readFileSync(claudeTarget, "utf-8")).toBe(duplicateYamlIdentityEdit);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test.skipIf(process.platform !== "darwin")("a new device number does not turn an rh file into drift, and a user edit still does", () => {
+    const { root, home } = setupFakeHome("install-agent-fleet-device-number");
+    const env = { HOME: home };
+    const renumber = () => writePathRecords(env, Object.fromEntries(Object.entries(readPathRecords(env)).map(([key, record]) =>
+      [key, { ...record, identity: record.identity!.replace(/^\d+/u, (device) => String(BigInt(device) + 1n)) }])));
+    try {
+      expect(runInstaller(home, FLEET_SOURCE_DIR).status).toBe(0);
+      const older = join(home, ".codex/agents/explorer.toml");
+      const unchanged = join(home, ".claude/agents/explorer.md");
+      const shipped = readFileSync(older, "utf-8");
+      openHostConfigGate({ env }).writePaths([{ path: older, owner: "core", entry: { type: "file", bytes: Buffer.from(`${shipped}# earlier release\n`) } }]);
+      renumber();
+
+      const updated = runInstaller(home, FLEET_SOURCE_DIR);
+      expect(updated.status, `${updated.stdout}\n${updated.stderr}`).toBe(0);
+      expect(updated.stdout).toContain("[fleet] codex/explorer.toml: installed");
+      expect(updated.stdout).toContain("[fleet] claude/explorer.md: up-to-date");
+      expect(readFileSync(older, "utf-8")).toBe(shipped);
+      for (const path of [older, unchanged]) {
+        const key = pathRecordKey(env, path);
+        expect(pathRecordIsCurrent(key, readPathRecords(env)[key]!)).toBe(true);
+      }
+
+      renumber();
+      writeFileSync(older, `${shipped}# user edit\n`);
+      const edited = runInstaller(home, FLEET_SOURCE_DIR);
+      expect(edited.status).not.toBe(0);
+      expect(edited.stdout).toContain("[fleet] codex/explorer.toml: drift");
+      expect(readFileSync(older, "utf-8")).toBe(`${shipped}# user edit\n`);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

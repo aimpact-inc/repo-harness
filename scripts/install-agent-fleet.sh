@@ -281,12 +281,16 @@ function compareAndWrite(target, acceptedHash) {
 
   const owned = recordOf(targetPath);
   const current = owned?.owner === "core" && (owned.kind === "created" || owned.kind === "replaced") && owned.committed.type === "file"
-    && pathRecordIsCurrent(pathRecordKey(ENV, targetPath), owned);
+    && pathRecordIsCurrent(pathRecordKey(ENV, targetPath), owned, "refresh");
   const regular = isRegularFile(targetPath);
   const matchesCurrent = existing.equals(Buffer.from(content));
   const existingHash = sha256(existing);
 
-  if (matchesCurrent && (!force || current)) return "up-to-date";
+  if (matchesCurrent && (!force || current)) {
+    // The volume can have a new device number: the gate then records the new identity, which a later removal needs.
+    if (current && !pathRecordIsCurrent(pathRecordKey(ENV, targetPath), owned)) writeAgent(targetPath, content);
+    return "up-to-date";
+  }
 
   if (!force && !owned && !matchesCurrent && regular && isReleasedFleetFile(`${host}/${file}`, existing)) {
     try {

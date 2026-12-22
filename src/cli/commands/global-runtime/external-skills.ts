@@ -50,7 +50,7 @@ function stagedSkillWritable(path: string, env: NodeJS.ProcessEnv): boolean {
   if (!pathEntryExists(path)) return true;
   const key = pathRecordKey(env, path);
   const record = readPathRecords(env)[key];
-  return record !== undefined && record.kind !== 'user_managed' && record.owner === ownerForInstallPath(path, env) && pathRecordIsCurrent(key, record);
+  return record !== undefined && record.kind !== 'user_managed' && record.owner === ownerForInstallPath(path, env) && pathRecordIsCurrent(key, record, 'refresh');
 }
 
 /**
@@ -245,7 +245,7 @@ function preflightStagedSkillProjection(
     const key = pathRecordKey(environment, destination);
     const record = records[key];
     if (!record || record.kind === 'user_managed' || record.owner !== ownerForInstallPath(destination, environment)
-      || !pathRecordIsCurrent(key, record)) return { step, status: 'failed', detail: 'refusing to refresh unowned host skill ' + destination + '; preserve or move this path, then run: rh install --target ' + target };
+      || !pathRecordIsCurrent(key, record, 'refresh')) return { step, status: 'failed', detail: 'refusing to refresh unowned host skill ' + destination + '; preserve or move this path, then run: rh install --target ' + target };
   }
   return null;
 }
