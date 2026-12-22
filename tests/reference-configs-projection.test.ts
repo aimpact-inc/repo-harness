@@ -137,7 +137,9 @@ describe("change hazard list", () => {
     expect(section(flow, "### External PR flow")).toContain(`(${HAZARD_ANCHOR})`);
 
     const check = readFileSync(CHECK_REF, "utf-8");
-    expect(check).toContain(`(docs/reference-configs/${FLOW_DOC}${HAZARD_ANCHOR})`);
+    // A repository holds no copy of the flow document, so the shipped reference names the command and the section.
+    expect(check).toContain(`(\`rh docs show ${FLOW_DOC.replace(/\.md$/, "")}\`, Change hazards)`);
+    expect(flow).toMatch(/^#+ Change hazards$/m);
   });
 
   test("the external protocol keeps its stop behavior and holds no second list", () => {
