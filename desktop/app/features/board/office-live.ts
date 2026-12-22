@@ -1,6 +1,6 @@
 import type { BoardAttentionV1 } from "@rh/core/board/attention";
 import type { BoardV1 } from "@rh/core/board/board-contract";
-import { joinBoardParents, type BoardParentsSeatV1, type BoardParentsV1, type BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
+import type { BoardParentsSeatV1, BoardParentsV1, BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
 import type { BbsHomeV1 } from "@rh/core/board/bbs";
 import type { QuestionCardV1 } from "@rh/core/board/attention-inbox/ask-question";
 import { hcStatusClass } from "@rh/core/board/seats-dispatch/desk";
@@ -10,7 +10,7 @@ import { t, type OperatorMessageKey } from "../../i18n";
 import type { WorkerFamily } from "../home/home-view";
 import { waitItem, waitPaneWords, waitPhrase } from "../home/wait-words";
 import { BUILDING_FLOORS, BUILDING_ROOMS_PER_FLOOR } from "./office-layout";
-import { officeRoom, type OfficeDesk as SeatDesk, type OfficeRepositoryView } from "./office-model";
+import { officeParents, officeRoom, parentNumber, type OfficeDesk as SeatDesk, type OfficeRepositoryView } from "./office-model";
 import type {
   OfficeBuildingView,
   OfficeDesk,
@@ -124,11 +124,16 @@ export function officeWaits(home: BbsHomeV1, names: ReadonlyMap<string, string>)
   });
 }
 
-/** The reads that place a wait: the live seats, and the one board that is read. */
+/** The reads that place a wait: the live seats, and the boards that are read. */
 export interface OfficeWaitFacts {
   readonly seats: BoardSeatsV1 | null;
-  readonly board: BoardV1 | null;
+  readonly boards: readonly BoardV1[];
 }
+
+export const officeWaitFacts = (view: OfficeRepositoryView): OfficeWaitFacts =>
+  view.kind === "ready"
+    ? { seats: view.seats, boards: [...view.boards.values()].flatMap(read => (read.state === "ok" ? [read.board] : [])) }
+    : { seats: null, boards: [] };
 
 /** The parent whose room holds a wait. Null: the room for work with no parent. Undefined: no read places it. */
 export function officeWaitParent(wait: OfficeWait, facts: OfficeWaitFacts): number | null | undefined {
@@ -136,12 +141,19 @@ export function officeWaitParent(wait: OfficeWait, facts: OfficeWaitFacts): numb
   if (wait.questionIssue === null) return undefined;
   const seat = liveSeats(facts.seats).find(row => row.issue === wait.questionIssue && isWorkerSeat(row.seat));
   if (seat !== undefined) return parentNumber(seat.parent);
-  return facts.board?.items.some(item => item.number === wait.questionIssue) ? facts.board.parent.number : undefined;
+  return facts.boards.find(board => board.items.some(item => item.number === wait.questionIssue))?.parent.number;
 }
 
-/** Whether a wait belongs to one room. A wait that no read places shows in the room for work with no parent. */
-export const officeWaitInRoom = (wait: OfficeWait, repositoryId: string, parent: number | null, facts: OfficeWaitFacts): boolean =>
-  wait.repositoryId === repositoryId && (officeWaitParent(wait, facts) ?? null) === parent;
+/**
+ * Whether a wait belongs to one room. A wait that no read places shows in the room for work with no parent. A question of
+ * that kind also shows in a room whose board is not read, because it may be there: an unread board never means "nothing waits".
+ */
+export function officeWaitInRoom(wait: OfficeWait, repositoryId: string, parent: number | null, facts: OfficeWaitFacts): boolean {
+  if (wait.repositoryId !== repositoryId) return false;
+  const place = officeWaitParent(wait, facts);
+  if (place !== undefined) return place === parent;
+  return parent === null || (wait.questionIssue !== null && !facts.boards.some(board => board.parent.number === parent));
+}
 
 /**
  * Whether the BBS measured the waits of every one of these repositories: a fresh card with a count.
@@ -176,9 +188,6 @@ type LiveSeat = Extract<BoardParentsSeatV1, { readonly seat_status: "observed" }
 const liveSeats = (seats: BoardSeatsV1 | null): readonly LiveSeat[] =>
   (seats?.seats ?? []).flatMap(seat => (seat.seat_status === "observed" && seat.state === "live" ? [seat] : []));
 
-const PARENT = /^[1-9][0-9]{0,9}$/u;
-const parentNumber = (parent: string | null): number | null => (parent !== null && PARENT.test(parent) ? Number(parent) : null);
-
 /** `loose`: the work that names no parent. `repository`: whatever the repository's own address opens. */
 export interface OfficeRoomAddress {
   readonly repositoryId: string;
@@ -192,7 +201,8 @@ export function officeRoomAddress(id: string): OfficeRoomAddress | null {
   const room = id.slice(at + 1);
   if (at <= 0) return null;
   if (room === "loose" || room === "repository") return { repositoryId: id.slice(0, at), room };
-  return PARENT.test(room) ? { repositoryId: id.slice(0, at), room: Number(room) } : null;
+  const parent = parentNumber(room);
+  return parent === null ? null : { repositoryId: id.slice(0, at), room: parent };
 }
 
 /** The seats of one room: its own, and an orchestrator that names no parent, because it leads every room. */
@@ -208,13 +218,6 @@ const parentTitle = (number: number, list: BoardParentsV1 | null): string => {
   const title = list?.parents.find(parent => parent.number === number)?.title;
   return title === undefined ? `#${number}` : `#${number} ${title}`;
 };
-
-/** The parents with a live seat: the listed ones in list order, then the ones that the list does not name. */
-function liveParents(seats: BoardSeatsV1, list: BoardParentsV1 | null): readonly number[] {
-  const live = new Set(liveSeats(seats).flatMap(seat => parentNumber(seat.parent) ?? []));
-  const listed = list === null ? [] : joinBoardParents(list, seats).parents.map(parent => parent.number).filter(number => live.has(number));
-  return [...new Set([...listed, ...[...live].sort((left, right) => right - left)])];
-}
 
 export interface OfficeLiveRepository {
   readonly id: string;
@@ -246,17 +249,17 @@ function buildFloor(repository: OfficeLiveRepository, all: readonly OfficeWait[]
   }
   const { seats } = view;
   const list = view.parents.kind === "ready" ? view.parents.list : null;
-  const board = view.board?.state === "ok" ? view.board.board : null;
-  const parents = liveParents(seats, list);
+  const parents = officeParents(list, seats);
   const loose = liveSeats(seats).some(seat => parentNumber(seat.parent) === null && seat.seat !== "orchestrator");
   const alone = parents.length === 0 && !loose && liveSeats(seats).length > 0;
-  const facts = { seats, board };
+  const facts = officeWaitFacts(view);
   const placed = new Set<string>();
   const rooms = [...parents, ...(loose || alone ? [null] : [])].map((parent): BuiltRoom => {
     const own = roomSeats(seats, parent);
     // The board attention does not change a desk, so the building does not need it.
-    const room = officeRoom(own, board !== null && board.parent.number === parent
-      ? { board, attention: { protocol: 2, kind: "repo-harness.board-attention", parent, observed_at: board.observed_at, findings: [], unevaluated: [] } }
+    const board = facts.boards.find(entry => entry.parent.number === parent);
+    const room = officeRoom(own, board !== undefined
+      ? { board, attention: { protocol: 2, kind: "repo-harness.board-attention", parent: board.parent.number, observed_at: board.observed_at, findings: [], unevaluated: [] } }
       : null);
     const inRoom = waits.filter(wait => officeWaitInRoom(wait, id, parent, facts));
     for (const wait of inRoom) placed.add(wait.id);

@@ -41,8 +41,8 @@ const parentsOf = (...rows: readonly (readonly [number, string])[]): BoardParent
   protocol: 5, kind: "repo-harness.board-parents", observed_at: AT, repository: "a/b",
   parents: rows.map(([number, title]) => ({ number, title, url: "", updated_at: AT, sub_issues: { total: 1, completed: 0 } })),
 });
-const ready = (seats: BoardSeatsV1, list: BoardParentsV1 | null, board: BoardV1 | null = null): OfficeRepositoryView => ({
-  kind: "ready", seats, board: board === null ? null : { state: "ok", board },
+const ready = (seats: BoardSeatsV1, list: BoardParentsV1 | null, ...boards: readonly BoardV1[]): OfficeRepositoryView => ({
+  kind: "ready", seats, boards: new Map(boards.map(board => [board.parent.number, { state: "ok" as const, board }])),
   parents: list === null ? { kind: "failed", reason: "parents_github_failed" } : { kind: "ready", list },
 });
 const repository = (n: number, view: OfficeRepositoryView): OfficeLiveRepository => ({ id: repo(n), name: `r${n}`, view });
@@ -145,10 +145,12 @@ describe("the office building", () => {
       [en("home.wait.ordinary", { item: "#21" }), "r1"], [en("home.wait.release", { item: "PR #7" }), "r1"],
       [en("home.wait.ordinary", { item: "#99" }), "r1"],
     ]);
-    const facts = { seats, board: null };
+    const facts = { seats, boards: [boardOf(10, [])] };
     expect(waits.map(entry => officeWaitParent(entry, facts))).toEqual([20, 10, undefined]);
     expect(officeWaitInRoom(waits[2]!, repo(1), null, facts)).toBe(true);
     expect(officeWaitInRoom(waits[2]!, repo(1), 10, facts)).toBe(false);
+    // The board of 20 is not read, so the question may be there.
+    expect(officeWaitInRoom(waits[2]!, repo(1), 20, facts)).toBe(true);
     expect(officeWaitInRoom(waits[0]!, repo(2), 20, facts)).toBe(false);
     const idle = building([repository(1, ready(seatsOf([]), parentsOf()))], waits);
     expect(idle.floors.map(floor => [floor.state, floor.waiting])).toEqual([["idle", true]]);

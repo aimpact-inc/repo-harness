@@ -314,7 +314,7 @@ const SAMPLE_OFFICE_VIEWS: ReadonlyMap<string, OfficeRepositoryView> = new Map([
       kind: "ready",
       parents: { kind: "ready", list: SAMPLE_PARENTS_LIST },
       seats: SAMPLE_SEATS_DOC,
-      board: { state: "ok", board: SAMPLE_BOARD },
+      boards: new Map([[SAMPLE_BOARD.parent.number, { state: "ok" as const, board: SAMPLE_BOARD }]]),
     },
   ],
 ]);

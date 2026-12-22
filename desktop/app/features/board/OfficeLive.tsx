@@ -24,6 +24,7 @@ import {
   officeRoomAddress,
   officeRoomView,
   officeUnread,
+  officeWaitFacts,
   officeWaitInRoom,
   officeWaitParent,
   officeWaits,
@@ -67,11 +68,6 @@ function waitPlace(wait: OfficeWait, facts: OfficeWaitFacts): WorkspaceLocation 
   if (parent === undefined) return boardRoomLocation(wait.repositoryId);
   return parent === null ? boardRoomLocation(wait.repositoryId, "loose") : parentRoom(wait.repositoryId, parent);
 }
-
-const waitFacts = (view: OfficeRepositoryView): OfficeWaitFacts =>
-  view.kind === "ready"
-    ? { seats: view.seats, board: view.board?.state === "ok" ? view.board.board : null }
-    : { seats: null, board: null };
 
 function nextCheckWords(bbs: BbsHomeV1 | null, repositoryIds: readonly string[], now: number): string | null {
   const at = officeNextCheck(bbs, repositoryIds, now);
@@ -137,7 +133,7 @@ export function OfficeOverviewLive(props: OfficeOverviewLiveProps) {
         }}
         onOpenWait={id => {
           const wait = waits().find(entry => entry.id === id);
-          if (wait) props.onOpen(waitPlace(wait, waitFacts(officeRepositoryView(views(), wait.repositoryId))));
+          if (wait) props.onOpen(waitPlace(wait, officeWaitFacts(officeRepositoryView(views(), wait.repositoryId))));
         }}
       />
       <If when={noRoomLit() || officeToolingFails(checklist())}>
@@ -215,7 +211,7 @@ function OfficeRoom(props: OfficeRoomLiveProps) {
   const waits = computed(() => (props.bbs === null
     ? []
     : officeWaits(props.bbs, names(props.repositories)).filter(wait => officeWaitInRoom(
-      wait, props.repositoryId, props.parent, { seats: props.seats, board: props.active?.board ?? null }))));
+      wait, props.repositoryId, props.parent, { seats: props.seats, boards: props.active === null ? [] : [props.active.board] }))));
   const view = computed(() => (props.seats === null ? null : officeRoomView({
     repository: props.repository,
     parent: props.parent,
