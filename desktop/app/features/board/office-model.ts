@@ -22,6 +22,7 @@ import {
   type BoardSeatsV1,
 } from "@rh/core/board/board-snapshot/parents";
 import { planOrderIssues } from "@rh/core/board/plan-block";
+import { BUILDING_ROOMS_PER_FLOOR } from "./office-layout";
 import {
   BOARD_CACHE_POLL_MS,
   fetchBoard,
@@ -247,6 +248,14 @@ export function activeParent(list: BoardParentsV1, seats: BoardSeatsV1): number 
   return joinBoardParents(list, seats).active_parent;
 }
 
+/** The busy parents of a repository, first the active one, as many as one floor of the building has rooms. */
+export function officeParents(list: BoardParentsV1, seats: BoardSeatsV1): number[] {
+  return joinBoardParents(list, seats).parents
+    .filter(parent => parent.seats > 0)
+    .slice(0, BUILDING_ROOMS_PER_FLOOR)
+    .map(parent => parent.number);
+}
+
 export const officeLit = (
   room: Pick<OfficeRoom, "orchestrator" | "desks">,
 ): boolean =>
@@ -259,7 +268,8 @@ export type OfficeRepositoryView =
       readonly kind: "ready";
       readonly parents: BoardParentsView;
       readonly seats: BoardSeatsV1;
-      readonly board: BoardRead | null;
+      /** Board reads of the parents at work, by parent number. A parent with no entry is not read yet. */
+      readonly boards: ReadonlyMap<number, BoardRead>;
     };
 
 const LOADING: OfficeRepositoryView = { kind: "loading" };
@@ -300,11 +310,12 @@ function cardRead(
   if (view.parents.kind === "failed") return { status: "unavailable", reason: view.parents.reason };
   if (view.parents.kind === "loading") return { status: "loading" };
   if (parent === null) return { status: "no_parent" };
-  if (view.board === null) return { status: "loading" };
-  if (view.board.state === "ok") return { status: "read", board: view.board.board };
-  return view.board.reason === "board_pending"
+  const board = view.boards.get(parent);
+  if (board === undefined) return { status: "loading" };
+  if (board.state === "ok") return { status: "read", board: board.board };
+  return board.reason === "board_pending"
     ? { status: "not_read" }
-    : { status: "unavailable", reason: view.board.reason };
+    : { status: "unavailable", reason: board.reason };
 }
 
 export function officeCard(
@@ -378,9 +389,7 @@ export function createOfficeOverviewLoader(
 ): Accessor<ReadonlyMap<string, OfficeRepositoryView>> {
   const parents = signal<ReadonlyMap<string, BoardParentsView>>(new Map());
   const seats = signal<ReadonlyMap<string, BoardSeatsView>>(new Map());
-  const boards = signal<ReadonlyMap<string, { readonly parent: number; readonly read: BoardRead }>>(
-    new Map(),
-  );
+  const boards = signal<ReadonlyMap<string, ReadonlyMap<number, BoardRead>>>(new Map());
 
   effect(() => {
     const o = origin();
@@ -427,13 +436,22 @@ export function createOfficeOverviewLoader(
         const pv = pMap.get(id);
         const sv = sMap.get(id);
         if (pv?.kind !== "ready" || sv?.kind !== "ready") continue;
-        const ap = activeParent(pv.list, sv.seats);
-        if (ap === null) continue;
-        const read = await fetchBoard(o, { repository_id: id, parent: ap }, sig);
-        if (!live || sig.aborted) return;
-        const next = new Map(boards());
-        next.set(id, { parent: ap, read });
-        boards.set(next);
+        // Every parent that can get a room on the building: the busy parents, at most one floor's rooms.
+        const working = officeParents(pv.list, sv.seats);
+        const reads = new Map<number, BoardRead>();
+        for (const parent of working) {
+          const read = await fetchBoard(o, { repository_id: id, parent }, sig);
+          if (!live || sig.aborted) return;
+          reads.set(parent, read);
+          const next = new Map(boards());
+          next.set(id, new Map([...(next.get(id) ?? []), ...reads].filter(([number]) => working.includes(number))));
+          boards.set(next);
+        }
+        if (working.length === 0) {
+          const next = new Map(boards());
+          next.delete(id);
+          boards.set(next);
+        }
       }
     };
 
@@ -457,15 +475,13 @@ export function createOfficeOverviewLoader(
         const document = sMap.get(id);
         if (document?.kind === "failed") return [id, document];
         if (document?.kind !== "ready") return [id, LOADING];
-        const parent = list?.kind === "ready" ? activeParent(list.list, document.seats) : null;
-        const board = bMap.get(id);
         return [
           id,
           {
             kind: "ready",
             seats: document.seats,
             parents: list ?? { kind: "loading" },
-            board: board?.parent === parent ? board.read : null,
+            boards: bMap.get(id) ?? new Map(),
           },
         ];
       }),

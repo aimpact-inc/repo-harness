@@ -60,10 +60,26 @@ export function officeWaitInRoom(wait: OfficeWait, repositoryId: string, parent:
   return wait.questionIssue === null ? parent === null : issues.has(wait.questionIssue);
 }
 
-const boardIssues = (view: OfficeRepositoryView, parent: number): ReadonlySet<number> =>
-  view.kind === "ready" && view.board?.state === "ok" && view.board.board.parent.number === parent
-    ? new Set(view.board.board.items.map(item => item.number))
-    : new Set();
+/** The issues on one parent's board, or null while that board is not read. */
+const boardIssues = (view: OfficeRepositoryView, parent: number): ReadonlySet<number> | null => {
+  const read = view.kind === "ready" ? view.boards.get(parent) : undefined;
+  return read?.state === "ok" ? new Set(read.board.items.map(item => item.number)) : null;
+};
+
+/**
+ * Whether a room shows a wait. A question that no read board of the repository holds may be this room's
+ * while its board is not read, so it counts here: an unread board is never "nothing waits".
+ */
+function roomWaiting(waits: readonly OfficeWait[], view: OfficeRepositoryView, repositoryId: string, parent: number): boolean {
+  const issues = boardIssues(view, parent);
+  if (issues !== null) return waits.some(wait => officeWaitInRoom(wait, repositoryId, parent, issues));
+  const placed = view.kind === "ready"
+    ? [...view.boards.values()].flatMap(read => read.state === "ok" ? read.board.items.map(item => item.number) : [])
+    : [];
+  return waits.some(wait => wait.repositoryId === repositoryId && (wait.parent === null
+    ? wait.questionIssue !== null && !placed.includes(wait.questionIssue)
+    : wait.parent === parent));
+}
 
 export interface OfficeLiveRepository {
   readonly id: string;
@@ -163,8 +179,7 @@ export function officeBuildingView(input: {
         room,
         repository: repository.name,
         title: `#${parent.number} ${parent.title}`,
-        waiting: input.waits.some(wait =>
-          officeWaitInRoom(wait, repository.id, parent.number, boardIssues(view, parent.number))),
+        waiting: roomWaiting(input.waits, view, repository.id, parent.number),
         workers: busyWorkers(view.seats, String(parent.number)).flatMap(seat => workerFamily(seat.agent) ?? []),
       });
     }

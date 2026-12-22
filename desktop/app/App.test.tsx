@@ -27,7 +27,7 @@ import { layoutArchitectureMap } from "./features/architecture/architecture-map-
 import { layoutModules } from "./features/architecture/architecture-modules-layout";
 import { sceneSvg } from "./features/architecture/architecture-scene";
 import { itemStage } from "./features/board/board-api";
-import { officeCard, officeCardRank, officeLit, officeRoom, type OfficeRepositoryView } from "./features/board/office-model";
+import { officeCard, officeCardRank, officeLit, officeParents, officeRoom, type OfficeRepositoryView } from "./features/board/office-model";
 import { officeBuildingView, officeRoomAddress, officeRoomView, officeWaitInRoom, officeWaitsKnown } from "./features/board/office-live";
 import type { BbsHomeV1 } from "@rh/core/board/bbs";
 import { officeSetupRows } from "./features/board/OfficeSetupChecklist";
@@ -976,7 +976,7 @@ describe("Batch 3C pure helpers", () => {
         },
       },
       seats: seatsDoc,
-      board: { state: "ok", board },
+      boards: new Map([[500, { state: "ok" as const, board }]]),
     };
     const card = officeCard(view);
     expect(officeCardRank(card)).toBe(2);
@@ -1006,6 +1006,28 @@ describe("Batch 3C pure helpers", () => {
     expect(officeWaitInRoom(question, REPO_ID, 500, new Set([502]))).toBe(false);
     expect(officeWaitInRoom(question, "repo_fedcba9876543210", 500, new Set([501]))).toBe(false);
     expect(officeWaitInRoom({ ...question, questionIssue: null }, REPO_ID, null, new Set())).toBe(true);
+
+    // Two busy parents of one repository share the top floor; a parent-less question lights the room whose board holds its issue.
+    const second = { number: 600, title: "Second", url: "https://github.com/aimpact-inc/repo-harness/issues/600", updated_at: "2026-12-04T09:00:00.000Z", sub_issues: { total: 1, completed: 0 } };
+    const twoParents = view.parents.kind === "ready" ? { ...view.parents.list, parents: [...view.parents.list.parents, second] } : null;
+    const twoSeats = { ...seatsDoc, seats: [...seatsDoc.seats, { ...seatsDoc.seats[0]!, address: "w2", name: "worker-2", parent: "600" }] };
+    const boardOf600 = { ...board, parent: { ...board.parent, number: 600, title: "Second" }, items: [{ number: 601 }] } as unknown as BoardV1;
+    const twoRooms = (boards: ReadonlyMap<number, { state: "ok"; board: BoardV1 }>) => officeBuildingView({
+      repositories: [{ id: REPO_ID, name: "repo-harness", view: { kind: "ready", parents: { kind: "ready", list: twoParents! }, seats: twoSeats, boards } }],
+      waits: [question],
+      waitsKnown: true,
+      age: () => "now",
+    }).rooms.map(entry => [entry.id, entry.waiting]);
+    expect(twoRooms(new Map([[500, { state: "ok", board }], [600, { state: "ok", board: boardOf600 }]]))).toEqual([
+      [`${REPO_ID}:500`, false],
+      [`${REPO_ID}:600`, true],
+    ]);
+    // While the second board is not read, its room may hold the question: it shows the wait, not "nothing waits".
+    expect(twoRooms(new Map([[500, { state: "ok", board }]]))).toEqual([
+      [`${REPO_ID}:500`, false],
+      [`${REPO_ID}:600`, true],
+    ]);
+    expect(officeParents(twoParents!, twoSeats)).toEqual([500, 600]);
 
     // A failed, stale or unmeasured BBS read is unknown, never zero; a fresh read with no waits is zero.
     const home = (freshness: "fresh" | "stale", waits: number | null): BbsHomeV1 => ({
