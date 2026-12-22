@@ -121,14 +121,16 @@ describe("liveHomeView joins Dev Activity", () => {
 
   test("the merged count is unknown when a registered repository has no complete list of merges", () => {
     const activity = homeActivity(NOW);
-    const health = (status: "ok" | "unavailable", reason: string | null) => ({
+    const health = (status: "unavailable" | "not_configured", reason: string, github = activity.repositories[0]!.github) => ({
       ...activity,
       repositories: activity.repositories.map((repo, index) => (
-        index ? repo : { ...repo, sources: repo.sources.map(source => ({ ...source, status, reason })) }
+        index ? repo : { ...repo, github, sources: repo.sources.map(source => ({ ...source, status, reason })) }
       )),
     });
     expect(merged(null)).toBe(null);
-    expect(merged(health("unavailable", "gh_failed"))).toBe(null);
+    // Only a list that is too long keeps the GitHub name of a repository.
+    expect(merged(health("unavailable", "gh_failed", null))).toBe(null);
+    expect(merged(health("not_configured", "no_github_remote", null))).toBe(2);
     expect(merged(health("unavailable", "github_truncated_merged"))).toBe(null);
     expect(merged(health("unavailable", "github_truncated_open"))).toBe(2);
     expect(merged({ ...activity, repositories: activity.repositories.slice(1) })).toBe(null);
