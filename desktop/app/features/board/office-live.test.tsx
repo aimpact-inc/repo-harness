@@ -34,7 +34,7 @@ type ObservedSeat = Extract<BoardParentsSeatV1, { readonly seat_status: "observe
 
 const seat = (address: string, more: Partial<ObservedSeat> = {}): BoardParentsSeatV1 => ({
   address, name: null, agent: "codex", state: "live", status: "working", status_kind: "working", status_msg: null, status_ms: 1,
-  turn: 1, where: null, branch: null, seat_status: "observed", seat: "worker", issue: null, pr: null, parent: null, ...more,
+  turn: 1, where: null, branch: null, seat_status: "observed", seat: "worker-astra-medium", issue: null, pr: null, parent: null, ...more,
 });
 const seatsOf = (seats: readonly BoardParentsSeatV1[], observed_at = AT): BoardSeatsV1 =>
   ({ protocol: 1, kind: "repo-harness.board-seats", observed_at, repository_id: "1", seats });
