@@ -124,14 +124,14 @@ export interface CheckRepair {
   readonly fixed: (checkId: string) => boolean;
 }
 
-/** A check in the owner's words when its id has them; its own title then stands under it. */
+/** A check in the owner's words. The service's own title is for a technical reader, so it stands in the details only. */
 export function CheckRow(props: { readonly check: SetupCheck; readonly repair?: CheckRepair }) {
   const open = signal(false);
   const recheck = () => props.repair?.recheck(props.check.id) ?? null;
   const fixed = () => props.repair?.fixed(props.check.id) ?? false;
   const words = () => {
     const key = `setup.checkTitle.${props.check.id}`;
-    return isOperatorMessageKey(key) ? t(key) : null;
+    return t(isOperatorMessageKey(key) ? key : "setup.check.unnamed");
   };
   const askable = () => (props.check.status === "needs_agent" && !fixed() ? props.repair : undefined);
   return (
@@ -143,7 +143,7 @@ export function CheckRow(props: { readonly check: SetupCheck; readonly repair?: 
           <View class="gap-1.5">
             <View class="flex-row flex-wrap items-center gap-2">
               <StatusMark tone={fixed() ? "ok" : CHECK_TONE[props.check.status]} />
-              <Text class="flex-1 min-w-60 text-sm font-medium text-strong">{words() ?? props.check.title}</Text>
+              <Text class="flex-1 min-w-60 text-sm font-medium text-strong">{words()}</Text>
               <If
                 when={recheck()}
                 else={
@@ -197,9 +197,7 @@ export function CheckRow(props: { readonly check: SetupCheck; readonly repair?: 
         }
       >
         <View class="pl-6 gap-1.5">
-          <If when={words() !== null}>
-            <Text class="text-xs text-muted-foreground">{props.check.title}</Text>
-          </If>
+          <Text class="text-xs text-muted-foreground">{props.check.title}</Text>
           <Card variant="muted" size="xs">
             <Text class="font-mono text-xs text-foreground">{props.check.detail}</Text>
           </Card>
