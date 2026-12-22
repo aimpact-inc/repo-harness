@@ -1006,6 +1006,9 @@ describe("Batch 3C pure helpers", () => {
     expect(officeWaitInRoom(question, REPO_ID, 500, new Set([502]))).toBe(false);
     expect(officeWaitInRoom(question, "repo_fedcba9876543210", 500, new Set([501]))).toBe(false);
     expect(officeWaitInRoom({ ...question, questionIssue: null }, REPO_ID, null, new Set())).toBe(true);
+    // With no parent at work the repository has one room, and it keeps the question even with no board to place it.
+    expect(officeWaitInRoom(question, REPO_ID, null, new Set())).toBe(true);
+    expect(officeWaitInRoom({ ...question, questionIssue: null }, REPO_ID, 500, new Set())).toBe(false);
 
     // Two busy parents of one repository share the top floor; a parent-less question lights the room whose board holds its issue.
     const second = { number: 600, title: "Second", url: "https://github.com/aimpact-inc/repo-harness/issues/600", updated_at: "2026-12-04T09:00:00.000Z", sub_issues: { total: 1, completed: 0 } };

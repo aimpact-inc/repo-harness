@@ -53,11 +53,15 @@ export interface OfficeWait {
   readonly questionIssue: number | null;
 }
 
-/** Whether a wait belongs to one parent's room: its parent, or a question on an issue of that parent's board. */
+/**
+ * Whether a wait belongs to one parent's room: its parent, or a question on an issue of that parent's board.
+ * The room of a repository with no parent at work (parent null) is its only room, so it holds every wait that names no parent.
+ */
 export function officeWaitInRoom(wait: OfficeWait, repositoryId: string, parent: number | null, issues: ReadonlySet<number>): boolean {
   if (wait.repositoryId !== repositoryId) return false;
   if (wait.parent !== null) return wait.parent === parent;
-  return wait.questionIssue === null ? parent === null : issues.has(wait.questionIssue);
+  if (parent === null) return true;
+  return wait.questionIssue !== null && issues.has(wait.questionIssue);
 }
 
 /** The issues on one parent's board, or null while that board is not read. */
