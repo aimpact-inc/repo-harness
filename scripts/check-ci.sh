@@ -352,10 +352,10 @@ if [[ "$lane" == all || "$lane" == governance ]]; then
   bun src/cli/index.ts init --repo . --dry-run >/dev/null
 fi
 
-# Daily lane: a render difference that the writer has not published within the
-# lag bound fails, and so does an incomplete check. A younger difference only
-# warns. The daily report routes the failure to the
-# upstream rolling writer. ARCHITECTURE_SUMMARY names the file for that report;
+# Daily lane: a render difference or a human action means that the rolling writer
+# has not published yet. It is no defect of main, so the lane warns and passes.
+# The daily report opens the reminder issue from the summary (scripts/report-ci.ts).
+# An incomplete check fails. ARCHITECTURE_SUMMARY names the file for that report;
 # the job writes no summary when the check or its freshness input gave no result.
 # A dead or missing archimap module document link also fails; the summary keeps
 # its lists in archimapLinks (null when the link check gave no result).
@@ -385,7 +385,8 @@ if [[ "$lane" == all || "$lane" == architecture ]]; then
   case "$arch_freshness" in
     fresh) ;;
     lag) warn "Architecture projection lag" "The render differs, and the oldest unpublished main commit ($unpublished_since) is younger than 3 h. The rolling writer publishes it." ;;
-    stale) echo "[ci] Architecture render differs, and the oldest unpublished main commit ($unpublished_since) is 3 h or older. Inspect archctx writer status and the rolling PR." >&2; exit 1 ;;
+    stale) warn "Architecture projection stale" "The render differs, and the oldest unpublished main commit ($unpublished_since) is 3 h or older. Inspect archctx writer status and the rolling PR." ;;
+    human-action) warn "Architecture projection needs action" "The render check reports a human action. The daily report names it in the reminder issue." ;;
     *) if [[ "$arch_input_failed" == true ]]; then echo "[ci] The oldest unpublished main commit could not be read. Read the git or ownership error above." >&2; exit 1; fi
        echo "[ci] Architecture check is incomplete${arch_freshness:+ ($arch_freshness)}. Inspect the reported human action or provider error." >&2; exit 1 ;;
   esac

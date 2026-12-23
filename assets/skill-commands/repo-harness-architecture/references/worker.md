@@ -31,7 +31,7 @@ under a process supervisor. `follow` keeps that checkout at `origin/main`, skips
 intermediate `main` commits inside its daily publish window (default `02:00`
 local time, overridden via `REPO_HARNESS_PROJECTION_PUBLISH_TIME` or
 `REPO_HARNESS_PROJECTION_PUBLISH_INTERVAL`), and bypasses that window when the
-architecture freshness gate would fail. `follow` does not publish while it
+oldest unpublished main commit is 3 h or older. `follow` does not publish while it
 cannot update. `rh arch projection publish status` with the same
 `ARCHCONTEXT_STATE_DIR` reports the last run; another state dir reports an empty
 state. The writer pushes only the `archctx/projection` branch and opens or

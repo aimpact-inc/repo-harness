@@ -1421,17 +1421,19 @@ describe('architecture lanes', () => {
   const equivalent = { status: 'planned', renderEquivalent: true, differingPaths: [], differingTargets: [], humanActions: [] };
   const differs = { status: 'planned', renderEquivalent: false, differingPaths: ['docs/architecture/a.md'], differingTargets: [{ targetId: 'projection_target.a', layoutChanged: false }], humanActions: [] };
   const humanAction = { status: 'human-action-required', renderEquivalent: null, differingPaths: [], differingTargets: [], humanActions: [{ reasonCode: 'unprovable-required-flow' }] };
+  const incomplete = { status: 'planned-partial', renderEquivalent: null, differingPaths: [], differingTargets: [], humanActions: [] };
   // M is the newest commit that changes the manifest. The first commit after M that changes a render input, else M, dates the unpublished difference.
   const afterM = (hoursAgo: number) => [{ manifest: true, hoursAgo: 30 }, { manifest: false, hoursAgo }, { manifest: false, hoursAgo: 0.1 }];
   const onlyM = (hoursAgo: number) => [{ manifest: false, hoursAgo: 30 }, { manifest: true, hoursAgo }];
   test.each([
     ['no difference', equivalent, afterM(30), undefined, 30, 'fresh', 0],
     ['difference, input commit after M younger than 3 h', differs, afterM(1), 1, 1, 'lag', 0],
-    ['difference, input commit after M older than 3 h', differs, afterM(4), 1, 4, 'stale', 1],
-    ['difference, no commit after M changes an input', differs, afterM(1), 0, 30, 'stale', 1],
+    ['difference, input commit after M older than 3 h', differs, afterM(4), 1, 4, 'stale', 0],
+    ['difference, no commit after M changes an input', differs, afterM(1), 0, 30, 'stale', 0],
     ['difference, no commit after M, M younger than 3 h', differs, onlyM(1), 1, 1, 'lag', 0],
-    ['difference, no commit after M, M older than 3 h', differs, onlyM(4), 1, 4, 'stale', 1],
-    ['human action', humanAction, afterM(1), undefined, 30, 'human-action', 1],
+    ['difference, no commit after M, M older than 3 h', differs, onlyM(4), 1, 4, 'stale', 0],
+    ['human action', humanAction, afterM(1), undefined, 30, 'human-action', 0],
+    ['incomplete check', incomplete, afterM(1), undefined, 30, 'incomplete', 1],
   ] as const)('daily classifies %s from the git history and saves the writer repair summary', (_name, summary, history, clockStart, sinceHours, freshness, exit) => {
     const result = runLane(['architecture'], { check: JSON.stringify(summary), checkExit: summary.renderEquivalent === true ? 0 : 1, summary: true, history: [...history], clockStart });
     expect(result.status, result.stderr).toBe(exit);
@@ -1439,7 +1441,7 @@ describe('architecture lanes', () => {
     expect(result.debtArgs).toBeNull();
     expect(result.summary).toMatchObject({ ...summary, freshness, archimapLinks: { dead: [], missing: [] } });
     expect(Math.round((Date.now() - Date.parse(result.summary.unpublishedSince)) / 3_600_000)).toBe(sinceHours);
-    expect(warnings(result.stdout).length).toBe(freshness === 'lag' ? 1 : 0);
+    expect(warnings(result.stdout).length).toBe(['lag', 'stale', 'human-action'].includes(freshness) ? 1 : 0);
     expect(result.stdout).not.toContain('[ci] typecheck');
   });
 
