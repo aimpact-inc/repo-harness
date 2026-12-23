@@ -38,19 +38,7 @@ export function decodeRequiredContexts(body: unknown, base: string): BoardRequir
   return { status: 'observed', contexts: Object.freeze([...contexts as string[]]) };
 }
 
-export function dailyRun(input: GhInput, repository: string, branch: string): BoardDailyRunInputV1 {
-  let body: unknown;
-  try {
-    body = readGhJson(input, ['api', '--hostname', 'github.com',
-      `repos/${repository}/actions/workflows/ci.yml/runs?event=schedule&status=completed&per_page=1&branch=${encodeURIComponent(branch)}`]);
-  } catch (error) {
-    if (error instanceof BoardCollectError && !(error instanceof GhOutputLimitError)) return { status: 'unavailable', reason: 'github_unavailable' };
-    throw error;
-  }
-  return decodeDailyRun(body, branch);
-}
-
-export async function dailyRunAsync(gh: LeafGhAsync, repository: string, branch: string): Promise<BoardDailyRunInputV1> {
+export async function dailyRun(gh: LeafGhAsync, repository: string, branch: string): Promise<BoardDailyRunInputV1> {
   let body: unknown;
   try {
     body = await readGhJsonWith(gh, ['api', '--hostname', 'github.com',
@@ -79,19 +67,7 @@ function decodeBaseProtection(body: unknown, base: string): BaseProtectionReadV1
  * readiness also makes. GitHub is the only authority for the names, so a failed read or a missing, empty or non-string list is
  * `unavailable`, never a default name.
  */
-export function readBaseProtection(input: GhInput, repository: string, base: string): BaseProtectionReadV1 {
-  let body: unknown;
-  try {
-    body = readGhJson(input, ['api', '--hostname', 'github.com', `repos/${repository}/branches/${encodeURIComponent(base)}/protection`]);
-  } catch (error) {
-    // Every failed protection read, an output-limit one included, is the board state `unavailable`; the message keeps the cause.
-    if (error instanceof BoardCollectError) return { contexts: { status: 'unavailable', reason: error.message } };
-    throw error;
-  }
-  return decodeBaseProtection(body, base);
-}
-
-export async function readBaseProtectionAsync(gh: LeafGhAsync, repository: string, base: string): Promise<BaseProtectionReadV1> {
+export async function readBaseProtection(gh: LeafGhAsync, repository: string, base: string): Promise<BaseProtectionReadV1> {
   let body: unknown;
   try {
     body = await readGhJsonWith(gh, ['api', '--hostname', 'github.com', `repos/${repository}/branches/${encodeURIComponent(base)}/protection`]);
@@ -101,16 +77,6 @@ export async function readBaseProtectionAsync(gh: LeafGhAsync, repository: strin
   }
   return decodeBaseProtection(body, base);
 }
-
-export function requiredContexts(input: GhInput, repository: string, base: string): BoardRequiredContextsV1 {
-  return readBaseProtection(input, repository, base).contexts;
-}
-
-export async function requiredContextsAsync(gh: LeafGhAsync, repository: string, base: string): Promise<BoardRequiredContextsV1> {
-  return (await readBaseProtectionAsync(gh, repository, base)).contexts;
-}
-
-
 
 const RETRO_RUN_PAGE = 100;
 const CI_RUN_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._:/()-]{0,127}$/u;
@@ -193,15 +159,7 @@ function parseIssueBodyResult(number: number, result: GhCallResult): BoardIssueB
 }
 
 /** Read one closed issue body via REST; any HTTP, parse, or field failure records `unavailable` explicitly. */
-export function readIssueBody(
-  runGh: (args: readonly string[]) => GhCallResult,
-  repository: string,
-  number: number,
-): BoardIssueBodyStateV1 {
-  return parseIssueBodyResult(number, runGh(['api', '--hostname', 'github.com', `repos/${repository}/issues/${number}`]));
-}
-
-export async function readIssueBodyAsync(gh: LeafGhAsync, repository: string, number: number): Promise<BoardIssueBodyStateV1> {
+export async function readIssueBody(gh: LeafGhAsync, repository: string, number: number): Promise<BoardIssueBodyStateV1> {
   return parseIssueBodyResult(number, await gh(['api', '--hostname', 'github.com', `repos/${repository}/issues/${number}`]));
 }
 
@@ -221,31 +179,7 @@ function externalBlockerSeeds(
 }
 
 /** Resolve the live graph from the issues of open PRs. An external vertex is read once per board. */
-export function readExternalBlockers(
-  parent: BoardParentReadV1,
-  prs: readonly BoardPullRequestReadV1[],
-  readBlocker: (repository: string, number: number) => Pick<BoardSubIssueReadV1, 'state' | 'blocked_by' | 'comments'>,
-): readonly BoardExternalBlockerV1[] {
-  const repository = parent.repository.name_with_owner;
-  const { items, seeds } = externalBlockerSeeds(parent, prs);
-  const external = new Map<string, BoardExternalBlockerV1>();
-  reachableOpenBlockers(repository, seeds, ref => {
-    const local = ref.repository.toLowerCase() === repository.toLowerCase() ? items.get(ref.number) : undefined;
-    if (local !== undefined) return local;
-    const key = blockerKey(ref);
-    const known = external.get(key);
-    if (known !== undefined) return known;
-    const read = readBlocker(ref.repository, ref.number);
-    const blocker = { ...ref, state: read.state, blocked_by: read.blocked_by,
-      parked: read.state === 'open' && readParkedItem('issue', ref.number, read.comments) !== null };
-    external.set(key, blocker);
-    return blocker;
-  });
-  return [...external.values()];
-}
-
-/** Async counterpart of `readExternalBlockers`: reads each wave of unseen external vertices concurrently. */
-export async function readExternalBlockersAsync(
+export async function readExternalBlockers(
   parent: BoardParentReadV1,
   prs: readonly BoardPullRequestReadV1[],
   readBlocker: (repository: string, number: number) => Promise<Pick<BoardSubIssueReadV1, 'state' | 'blocked_by' | 'comments'>>,

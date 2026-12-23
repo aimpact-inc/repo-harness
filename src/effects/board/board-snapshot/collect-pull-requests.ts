@@ -33,23 +33,16 @@ import {
   allSettledOrThrow,
   createConcurrencyLimiter,
   mapConcurrent,
-  readGhJson,
   readGhJsonWith,
   readRestListAsync,
   readRestObjectList,
-  readRestObjectListAsync,
-  runGh,
   runGhAsync,
   type GhAsyncInput,
   type GhCallResult,
-  type GhInput,
   type LeafGhAsync,
 } from '../collect-gh';
 import {
-  readCommitChecks,
-  readCommitStatuses,
   readKnownIssueComments,
-  readKnownIssueCommentsAsync,
 } from '../github-reads';
 import {
   GRAPHQL_COMMENT_MAX_PAGES,
@@ -58,13 +51,10 @@ import {
   PR_COMMENTS_QUERY,
   PR_ROLLUP_QUERY,
   PULL_REQUEST_GROUP,
-  followCursorAsync,
-  followCursorSync,
+  followCursor,
   hydratePullRequestCommentProvenance,
-  hydratePullRequestCommentProvenanceAsync,
   pullRequestsQuery,
   runGraphql,
-  runGraphqlAsync,
 } from '../collect-graphql';
 import { closedPullRequestKey, type KeyedSources } from './keyed-sources';
 
@@ -76,14 +66,9 @@ function decodeWorkflowMap(rows: readonly unknown[]): ReadonlyMap<number, string
 }
 
 /** The workflow names of the repository by workflow id, read once per board read on first use. */
-function workflowNameReader(input: GhInput, repository: string): () => ReadonlyMap<number, string> {
-  let names: ReadonlyMap<number, string> | undefined;
-  return () => names ??= decodeWorkflowMap(readRestObjectList(input, `repos/${repository}/actions/workflows?per_page=100`, 'workflows'));
-}
-
-function workflowNameReaderAsync(gh: LeafGhAsync, repository: string): () => Promise<ReadonlyMap<number, string>> {
+function workflowNameReader(gh: LeafGhAsync, repository: string): () => Promise<ReadonlyMap<number, string>> {
   let pending: Promise<ReadonlyMap<number, string>> | undefined;
-  return () => pending ??= readRestObjectListAsync(gh, `repos/${repository}/actions/workflows?per_page=100`, 'workflows').then(decodeWorkflowMap);
+  return () => pending ??= readRestObjectList(gh, `repos/${repository}/actions/workflows?per_page=100`, 'workflows').then(decodeWorkflowMap);
 }
 
 function assembleRollup(
@@ -97,21 +82,7 @@ function assembleRollup(
   }), ...statuses];
 }
 
-function readRestRollup(input: GhInput, repository: string, headSha: string, workflowNames: () => ReadonlyMap<number, string>): readonly BoardRollupContextV1[] {
-  const checks = readCommitChecks(input, repository, headSha);
-  const workflows = checks.some(check => check.actions)
-    ? new Map(readRestObjectList(input, `repos/${repository}/actions/runs?head_sha=${headSha}&per_page=100`, 'workflow_runs')
-      .map(row => {
-        const run = decodeRestWorkflowRun(row, headSha);
-        const name = workflowNames().get(run.workflow_id);
-        if (name === undefined) throw new BoardSourceError(`Actions workflow ${run.workflow_id} of ${headSha} is not in the workflow list`);
-        return [run.suite_id, { name, event: run.event }] as const;
-      }))
-    : new Map<number, { readonly name: string; readonly event: string }>();
-  return assembleRollup(checks, workflows, readCommitStatuses(input, repository, headSha));
-}
-
-async function readRestRollupAsync(
+async function readRestRollup(
   gh: LeafGhAsync,
   repository: string,
   headSha: string,
@@ -119,7 +90,7 @@ async function readRestRollupAsync(
 ): Promise<readonly BoardRollupContextV1[]> {
   const commit = `repos/${repository}/commits/${headSha}`;
   const [rawChecks, rawStatuses] = await allSettledOrThrow([
-    readRestObjectListAsync(gh, `${commit}/check-runs?filter=all&per_page=100`, 'check_runs'),
+    readRestObjectList(gh, `${commit}/check-runs?filter=all&per_page=100`, 'check_runs'),
     readRestListAsync(gh, `${commit}/statuses`),
   ]);
   const checks = rawChecks.map(row => decodeRestCheckRun(row, headSha));
@@ -133,12 +104,12 @@ export async function readRestCheckRunRollup(
   repository: string,
   headSha: string,
   checks: readonly ReturnType<typeof decodeRestCheckRun>[],
-  workflowNames = workflowNameReaderAsync(gh, repository),
+  workflowNames = workflowNameReader(gh, repository),
 ): Promise<readonly BoardRollupContextV1[]> {
   let workflows = new Map<number, { readonly name: string; readonly event: string }>();
   if (checks.some(check => check.actions)) {
     const [rawRuns, names] = await allSettledOrThrow([
-      readRestObjectListAsync(gh, `repos/${repository}/actions/runs?head_sha=${headSha}&per_page=100`, 'workflow_runs'),
+      readRestObjectList(gh, `repos/${repository}/actions/runs?head_sha=${headSha}&per_page=100`, 'workflow_runs'),
       workflowNames(),
     ]);
     workflows = new Map(rawRuns.map(row => {
@@ -171,17 +142,7 @@ function appendPullRequestFilesPage(files: Map<string, BoardPullRequestFileV1>, 
 }
 
 /** The file list feeds both scope and rename evidence. */
-function pagedPullRequestFiles(input: GhInput, repository: string, number: number, count: number): readonly BoardPullRequestFileV1[] | null {
-  if (count > BOARD_PULL_REQUEST_FILE_LIMIT) return null;
-  const files = new Map<string, BoardPullRequestFileV1>();
-  for (let page = 1; page <= Math.ceil(count / PULL_REQUEST_FILE_PAGE); page += 1) {
-    const result = runGh(input, ['api', '--hostname', 'github.com', `repos/${repository}/pulls/${number}/files?per_page=${PULL_REQUEST_FILE_PAGE}&page=${page}`]);
-    if (!appendPullRequestFilesPage(files, result)) return null;
-  }
-  return files.size === count ? [...files.values()] : null;
-}
-
-async function pagedPullRequestFilesAsync(gh: LeafGhAsync, repository: string, number: number, count: number): Promise<readonly BoardPullRequestFileV1[] | null> {
+async function pagedPullRequestFiles(gh: LeafGhAsync, repository: string, number: number, count: number): Promise<readonly BoardPullRequestFileV1[] | null> {
   if (count > BOARD_PULL_REQUEST_FILE_LIMIT) return null;
   const pageCount = Math.ceil(count / PULL_REQUEST_FILE_PAGE);
   if (pageCount === 0) return [];
@@ -194,19 +155,9 @@ async function pagedPullRequestFilesAsync(gh: LeafGhAsync, repository: string, n
   return files.size === count ? [...files.values()] : null;
 }
 
-function readPullRequestComments(input: GhInput, repository: string, number: number, count: number): BoardCommentPageV1 {
+async function readPullRequestComments(gh: LeafGhAsync, repository: string, number: number, count: number): Promise<BoardCommentPageV1> {
   try {
-    const thread = readKnownIssueComments(input, repository, number, count);
-    return { truncated: thread.comments.length < count, comments: thread.comments };
-  } catch (error) {
-    if (!(error instanceof BoardCollectError) || error instanceof GhOutputLimitError) throw error;
-    return { truncated: true, comments: [] };
-  }
-}
-
-async function readPullRequestCommentsAsync(gh: LeafGhAsync, repository: string, number: number, count: number): Promise<BoardCommentPageV1> {
-  try {
-    const thread = await readKnownIssueCommentsAsync(gh, repository, number, count);
+    const thread = await readKnownIssueComments(gh, repository, number, count);
     return { truncated: thread.comments.length < count, comments: thread.comments };
   } catch (error) {
     if (!(error instanceof BoardCollectError) || error instanceof GhOutputLimitError) throw error;
@@ -289,76 +240,7 @@ function decodePrCommentPage(data: unknown, label: string): BoardCommentPageV1 {
   return decodeGraphqlComments(prNode.comments, `${label}.comments`);
 }
 
-function completeGraphqlPrSync(
-  input: GhInput,
-  owner: string,
-  name: string,
-  entry: GraphqlPullRequestDecoded,
-): BoardPullRequestReadV1 {
-  const repository = `${owner}/${name}`;
-  const { pr } = entry;
-  const get = (path: string) => readGhJson(input, ['api', '--hostname', 'github.com', `repos/${repository}/${path}`]);
-
-  let details = entry.inline_file_details;
-  if (entry.needs_rest_files) {
-    details = pagedPullRequestFiles(input, repository, pr.number, pr.changed_files);
-    if (details !== null && details.length > 0 && pr.state !== 'merged') {
-      assertPullRequestHeadPinned(pr.number, pr, decodeRestPullRequest(get(`pulls/${pr.number}`), repository, pr.number));
-    }
-  }
-
-  let comments: BoardCommentPageV1;
-  if (entry.comments_start_cursor === null) {
-    comments = entry.comments;
-  } else {
-    try {
-      const firstExtra = runGraphql(input, PR_COMMENTS_QUERY, [
-        { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'number', value: pr.number, typed: true }, { key: 'before', value: entry.comments_start_cursor },
-      ]);
-      const extraPages = followCursorSync(
-        firstExtra,
-        prCommentsPreviousCursor,
-        cursor => runGraphql(input, PR_COMMENTS_QUERY, [
-          { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'number', value: pr.number, typed: true }, { key: 'before', value: cursor },
-        ]),
-        `PR #${pr.number} comments`,
-        GRAPHQL_COMMENT_PAGE_SIZE,
-        GRAPHQL_COMMENT_MAX_PAGES,
-      );
-      comments = assembleCommentPages(
-        [entry.comments, ...extraPages.map((page, index) => decodePrCommentPage(page, `PR #${pr.number} comment page ${index + 1}`))],
-        undefined,
-        `PR #${pr.number}`,
-      );
-    } catch (error) {
-      if (!(error instanceof BoardCollectError) || error instanceof GhOutputLimitError) throw error;
-      comments = { truncated: true, comments: entry.comments.comments };
-    }
-  }
-  comments = hydratePullRequestCommentProvenance(input, repository, pr.number, comments);
-
-  let rollup = entry.rollup;
-  if (entry.rollup_end_cursor !== null) {
-    const firstExtra = runGraphql(input, PR_ROLLUP_QUERY, [
-      { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'oid', value: pr.head_sha }, { key: 'after', value: entry.rollup_end_cursor },
-    ]);
-    const extraPages = followCursorSync(
-      firstExtra,
-      (page, at) => prRollupNextCursor(page, at, pr.head_sha),
-      cursor => runGraphql(input, PR_ROLLUP_QUERY, [
-        { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'oid', value: pr.head_sha }, { key: 'after', value: cursor },
-      ]),
-      `PR #${pr.number} statusCheckRollup`,
-      100,
-      GRAPHQL_CONNECTION_MAX_PAGES,
-    );
-    rollup = [...rollup, ...extraPages.flatMap((page, index) => decodeGraphqlPrRollupPage(page, pr.head_sha, `PR #${pr.number} rollup page ${index + 1}`))];
-  }
-
-  return assemblePullRequestRead(pr.number, pr, entry.head_committed_at, details, comments, rollup);
-}
-
-async function completeGraphqlPrAsync(
+async function completeGraphqlPr(
   gh: LeafGhAsync,
   owner: string,
   name: string,
@@ -370,7 +252,7 @@ async function completeGraphqlPrAsync(
 
   const filesTask = async (): Promise<readonly BoardPullRequestFileV1[] | null> => {
     if (!entry.needs_rest_files) return entry.inline_file_details;
-    const details = await pagedPullRequestFilesAsync(gh, repository, pr.number, pr.changed_files);
+    const details = await pagedPullRequestFiles(gh, repository, pr.number, pr.changed_files);
     if (details !== null && details.length > 0 && pr.state !== 'merged') {
       assertPullRequestHeadPinned(pr.number, pr, decodeRestPullRequest(await get(`pulls/${pr.number}`), repository, pr.number));
     }
@@ -383,13 +265,13 @@ async function completeGraphqlPrAsync(
       page = entry.comments;
     } else {
       try {
-        const firstExtra = await runGraphqlAsync(gh, PR_COMMENTS_QUERY, [
+        const firstExtra = await runGraphql(gh, PR_COMMENTS_QUERY, [
           { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'number', value: pr.number, typed: true }, { key: 'before', value: entry.comments_start_cursor },
         ]);
-        const extraPages = await followCursorAsync(
+        const extraPages = await followCursor(
           firstExtra,
           prCommentsPreviousCursor,
-          cursor => runGraphqlAsync(gh, PR_COMMENTS_QUERY, [
+          cursor => runGraphql(gh, PR_COMMENTS_QUERY, [
             { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'number', value: pr.number, typed: true }, { key: 'before', value: cursor },
           ]),
           `PR #${pr.number} comments`,
@@ -406,18 +288,18 @@ async function completeGraphqlPrAsync(
         page = { truncated: true, comments: entry.comments.comments };
       }
     }
-    return hydratePullRequestCommentProvenanceAsync(gh, repository, pr.number, page);
+    return hydratePullRequestCommentProvenance(gh, repository, pr.number, page);
   };
 
   const rollupTask = async (): Promise<readonly BoardRollupContextV1[]> => {
     if (entry.rollup_end_cursor === null) return entry.rollup;
-    const firstExtra = await runGraphqlAsync(gh, PR_ROLLUP_QUERY, [
+    const firstExtra = await runGraphql(gh, PR_ROLLUP_QUERY, [
       { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'oid', value: pr.head_sha }, { key: 'after', value: entry.rollup_end_cursor },
     ]);
-    const extraPages = await followCursorAsync(
+    const extraPages = await followCursor(
       firstExtra,
       (page, at) => prRollupNextCursor(page, at, pr.head_sha),
-      cursor => runGraphqlAsync(gh, PR_ROLLUP_QUERY, [
+      cursor => runGraphql(gh, PR_ROLLUP_QUERY, [
         { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'oid', value: pr.head_sha }, { key: 'after', value: cursor },
       ]),
       `PR #${pr.number} statusCheckRollup`,
@@ -429,61 +311,6 @@ async function completeGraphqlPrAsync(
 
   const [details, comments, rollup] = await allSettledOrThrow([filesTask(), commentsTask(), rollupTask()]);
   return assemblePullRequestRead(pr.number, pr, entry.head_committed_at, details, comments, rollup);
-}
-
-/** Read one metadata record per cross-referenced PR: GraphQL batched on `local`, REST on `cloud`, with no cross-path fallback. */
-export function readPullRequests(
-  input: GhInput,
-  owner: string,
-  name: string,
-  numbers: readonly number[],
-  options?: ReadPullRequestsOptions,
-): BoardPullRequestReadV1[] {
-  const repository = `${owner}/${name}`;
-  const profile = options?.profile ?? readRecordedInstallProfile(options?.env ?? input.env);
-  if (profile === 'local') {
-    const resolved = new Map<number, BoardPullRequestReadV1>();
-    const uncached: number[] = [];
-    for (const number of numbers) {
-      const cached = cachedClosedPullRequest(repository, number, options);
-      if (cached !== undefined) resolved.set(number, cached);
-      else uncached.push(number);
-    }
-    for (const group of chunkNumbers(uncached, PULL_REQUEST_GROUP)) {
-      const data = runGraphql(input, pullRequestsQuery(group), [{ key: 'owner', value: owner }, { key: 'name', value: name }]);
-      for (const decoded of decodeGraphqlPullRequestsBatch(data, group)) {
-        const read = completeGraphqlPrSync(input, owner, name, decoded);
-        options?.sources?.setPullRequest(repository, read, options.now?.() ?? new Date());
-        resolved.set(read.number, read);
-      }
-    }
-    return numbers.map(number => resolved.get(number)!);
-  }
-  const get = (path: string) => readGhJson(input, ['api', '--hostname', 'github.com', `repos/${repository}/${path}`]);
-  const rollups = new Map<string, readonly BoardRollupContextV1[]>();
-  const headCommits = new Map<string, string>();
-  const workflowNames = workflowNameReader(input, repository);
-  return numbers.map(number => {
-    const cached = cachedClosedPullRequest(repository, number, options);
-    if (cached !== undefined) return cached;
-    const target = () => decodeRestPullRequest(get(`pulls/${number}`), repository, number);
-    const pr = target();
-    let headCommittedAt = headCommits.get(pr.head_sha);
-    if (headCommittedAt === undefined) {
-      headCommittedAt = decodeRestHeadCommit(get(`git/commits/${pr.head_sha}`), pr.head_sha);
-      headCommits.set(pr.head_sha, headCommittedAt);
-    }
-    const details = pagedPullRequestFiles(input, repository, number, pr.changed_files);
-    if (details !== null && details.length > 0 && pr.state !== 'merged') {
-      assertPullRequestHeadPinned(number, pr, target());
-    }
-    const comments = readPullRequestComments(input, repository, number, pr.comment_count);
-    const rollup = rollups.get(pr.head_sha) ?? readRestRollup(input, repository, pr.head_sha, workflowNames);
-    rollups.set(pr.head_sha, rollup);
-    const read = assemblePullRequestRead(number, pr, headCommittedAt, details, comments, rollup);
-    options?.sources?.setPullRequest(repository, read, options.now?.() ?? new Date());
-    return read;
-  });
 }
 
 export async function readPullRequestsWithRunner(
@@ -506,11 +333,11 @@ export async function readPullRequestsWithRunner(
     if (uncached.length > 0) {
       const chunks = chunkNumbers(uncached, PULL_REQUEST_GROUP);
       const decodedGroups = await mapConcurrent(chunks, BOARD_GH_CONCURRENCY, async group => {
-        const data = await runGraphqlAsync(gh, pullRequestsQuery(group), [{ key: 'owner', value: owner }, { key: 'name', value: name }]);
+        const data = await runGraphql(gh, pullRequestsQuery(group), [{ key: 'owner', value: owner }, { key: 'name', value: name }]);
         return decodeGraphqlPullRequestsBatch(data, group);
       });
       const completed = await mapConcurrent(decodedGroups.flat(), BOARD_GH_CONCURRENCY, async decoded => {
-        const read = await completeGraphqlPrAsync(gh, owner, name, decoded);
+        const read = await completeGraphqlPr(gh, owner, name, decoded);
         options?.sources?.setPullRequest(repository, read, options.now?.() ?? new Date());
         return read;
       });
@@ -521,11 +348,11 @@ export async function readPullRequestsWithRunner(
   const get = (path: string) => readGhJsonWith(gh, ['api', '--hostname', 'github.com', `repos/${repository}/${path}`]);
   const rollups = new Map<string, Promise<readonly BoardRollupContextV1[]>>();
   const headCommits = new Map<string, Promise<string>>();
-  const workflowNames = workflowNameReaderAsync(gh, repository);
+  const workflowNames = workflowNameReader(gh, repository);
   const rollupFor = (headSha: string): Promise<readonly BoardRollupContextV1[]> => {
     let pending = rollups.get(headSha);
     if (pending === undefined) {
-      pending = readRestRollupAsync(gh, repository, headSha, workflowNames);
+      pending = readRestRollup(gh, repository, headSha, workflowNames);
       rollups.set(headSha, pending);
     }
     return pending;
@@ -544,7 +371,7 @@ export async function readPullRequestsWithRunner(
     const target = async () => decodeRestPullRequest(await get(`pulls/${number}`), repository, number);
     const pr = await target();
     const filesAndPin = async (): Promise<readonly BoardPullRequestFileV1[] | null> => {
-      const details = await pagedPullRequestFilesAsync(gh, repository, number, pr.changed_files);
+      const details = await pagedPullRequestFiles(gh, repository, number, pr.changed_files);
       if (details !== null && details.length > 0 && pr.state !== 'merged') {
         assertPullRequestHeadPinned(number, pr, await target());
       }
@@ -553,7 +380,7 @@ export async function readPullRequestsWithRunner(
     const [headCommittedAt, details, comments, rollup] = await allSettledOrThrow([
       headCommitFor(pr.head_sha),
       filesAndPin(),
-      readPullRequestCommentsAsync(gh, repository, number, pr.comment_count),
+      readPullRequestComments(gh, repository, number, pr.comment_count),
       rollupFor(pr.head_sha),
     ]);
     const read = assemblePullRequestRead(number, pr, headCommittedAt, details, comments, rollup);
@@ -562,8 +389,8 @@ export async function readPullRequestsWithRunner(
   });
 }
 
-/** Async counterpart of `readPullRequests`: reads PRs with bounded concurrency and reuses stored closed/merged reads. */
-export async function readPullRequestsAsync(
+/** Read one metadata record per cross-referenced PR: GraphQL batched on `local`, REST on `cloud`, with no cross-path fallback. */
+export async function readPullRequests(
   input: GhAsyncInput,
   owner: string,
   name: string,

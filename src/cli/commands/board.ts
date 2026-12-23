@@ -9,7 +9,7 @@ import { evaluateBoardAttention, renderAttentionText } from '../../core/board/at
 import type { AttentionHostPortsV1 } from '../../core/board/attention-inbox/attention-delivery';
 import type { BoardReapHostPortsV1 } from '../../core/board/board-contract';
 import { BoardSourceError } from '../../core/board/source';
-import { collectBoardAsync } from '../../effects/board/collect';
+import { collectBoard } from '../../effects/board/collect';
 import { BoardCollectError } from '../../effects/board/collect-gh';
 import { readRepositoryId } from '../../effects/board/github-reads';
 import { renderDependencyMigrationPlan } from '../../core/board/board-snapshot/dependency-migration';
@@ -83,7 +83,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
     .option('--json', 'Output JSON: the repo-harness.board document, or with attention the repo-harness.board-attention document')
     .action(guarded(async (options: BoardOptions) => {
       if (options.json !== true) throw new BoardCollectError('board prints JSON only; pass --json');
-      process.stdout.write(`${JSON.stringify(await collectBoardAsync({ repo_root: process.cwd(), parent: parentNumber(options), host }))}\n`);
+      process.stdout.write(`${JSON.stringify(await collectBoard({ repo_root: process.cwd(), parent: parentNumber(options), host }))}\n`);
     }));
   registerBoardContext(board);
   registerBoardJudgment(board, host);
@@ -91,7 +91,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
   declareCommandEnvironment(board.command('read'), 'both')
     .description('Read one parent issue board without mutating state (takes --parent and --json)')
     .action((_options: BoardOptions, command: Command) => guarded(async (options: BoardOptions) => {
-      const boardRead = await collectBoardAsync({ repo_root: process.cwd(), parent: parentNumber(options), host });
+      const boardRead = await collectBoard({ repo_root: process.cwd(), parent: parentNumber(options), host });
       process.stdout.write(options.json === true ? `${JSON.stringify(boardRead)}\n` : renderBoardText(boardRead));
     })(command.optsWithGlobals<BoardOptions>()));
   const attention = declareCommandEnvironment(board.command('attention'), 'local')
@@ -105,7 +105,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
         if (options.watch === true) return watchAttention(options, attentionHost, CLI_ENTRY);
         if (options.deliver === true) throw new AttentionWatchError('--deliver needs --watch');
         if (options.review === true) throw new AttentionWatchError('--review needs --watch');
-        const attention = evaluateBoardAttention(await collectBoardAsync({ repo_root: process.cwd(), parent: parentNumber(options), host }));
+        const attention = evaluateBoardAttention(await collectBoard({ repo_root: process.cwd(), parent: parentNumber(options), host }));
         process.stdout.write(options.json === true ? `${JSON.stringify(attention)}\n` : renderAttentionText(attention));
       })(options);
     });
@@ -149,7 +149,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
     .option('--open', 'Scan loose open issues of this repository')
     .option('--include-loose', 'With --parent: combine unclaimed parent sub-issues with loose open issues')
     .option('--max-size <n>', 'Maximum size of a standard-tier bundle', String(DEFAULT_CLUSTER_MAX_SIZE))
-    .action((_options: ClusterOptions, command: Command) => guarded((options: ClusterOptions) => {
+    .action((_options: ClusterOptions, command: Command) => guarded(async (options: ClusterOptions) => {
       if (options.json !== true) throw new BoardCollectError('board cluster prints JSON only; pass --json');
       if ((options.open === true) === (options.parent !== undefined)) throw new BoardCollectError('board cluster takes exactly one of --open and --parent <issue number>');
       if (options.includeLoose === true && options.parent === undefined) throw new BoardCollectError('--include-loose requires --parent <issue number>');
@@ -157,7 +157,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
       if (!/^[1-9][0-9]*$/u.test(options.maxSize) || !Number.isSafeInteger(max_size)) throw new BoardCollectError('--max-size must be a positive integer');
       const parent = options.open === true ? null : parentNumber(options);
       if (parent !== null && !Number.isSafeInteger(parent)) throw new BoardCollectError('--parent must be an issue number');
-      process.stdout.write(`${JSON.stringify(collectBoardCluster({ repo_root: process.cwd(), parent, max_size, include_loose: options.includeLoose === true }))}\n`);
+      process.stdout.write(`${JSON.stringify(await collectBoardCluster({ repo_root: process.cwd(), parent, max_size, include_loose: options.includeLoose === true }))}\n`);
     })(command.optsWithGlobals<ClusterOptions>()));
   declareCommandEnvironment(board.command('triage-check'), 'both')
     .description('Validate a triage bundle manifest offline against ADR-0006 §6 split red lines without writing to GitHub')
@@ -191,9 +191,9 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
   declareCommandEnvironment(board.command('retro'), 'both')
     .description('Read-only retro of one parent (--parent) or of a window (--since 48h|14d): merged pull requests, their Actions runs and the lifecycle index; prints JSON')
     .option('--since <duration>', 'The window that ends now, in hours or days, such as 48h or 14d')
-    .action((_options: { since?: string }, command: Command) => guarded((options: BoardOptions & { since?: string }) => {
+    .action((_options: { since?: string }, command: Command) => guarded(async (options: BoardOptions & { since?: string }) => {
       if (options.json !== true) throw new BoardCollectError('board retro prints JSON only; pass --json');
-      process.stdout.write(`${JSON.stringify(collectRetro(options, process.env))}\n`);
+      process.stdout.write(`${JSON.stringify(await collectRetro(options, process.env))}\n`);
     })(command.optsWithGlobals()));
   declareCommandEnvironment(board.command('closeout'), 'local')
     .description('After a merge, in the primary checkout: close each seat terminal of the pull request whose checkout is clean and pushed, then remove its merged worktree; prints JSON, exit 1 when anything is kept')

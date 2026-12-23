@@ -108,7 +108,7 @@ export function registerReviewAndMerge(board: Command, host: BoardReapHostPortsV
         if (all && options.pr !== undefined) throw new BoardCollectError('--all cannot be combined with --pr');
         const pr = options.pr === undefined ? null : Number(options.pr);
         const parent = parentNumber(command.optsWithGlobals<BoardOptions>());
-        const result = runBoardMerge({ repo_root: process.cwd(), parent, host, pr, all, dry_run: options.dryRun === true });
+        const result = await runBoardMerge({ repo_root: process.cwd(), parent, host, pr, all, dry_run: options.dryRun === true });
         process.stdout.write(mergeText(result, pr, options.dryRun === true, all));
         if (result.exit_code === 5 && notify !== undefined && result.target !== null) {
           const message = result.merge !== null && 'message' in result.merge ? result.merge.message : 'merge outcome unknown';

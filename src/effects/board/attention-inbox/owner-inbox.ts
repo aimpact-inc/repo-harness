@@ -109,7 +109,7 @@ export interface OwnerDigestRunInput extends OwnerInboxCollectInput {
   /** Optional cheap notify-config precheck before `readInbox()` on live sends; returning `false` yields `not_configured` with zero GitHub reads. */
   readonly is_notify_configured?: (env: NodeJS.ProcessEnv) => boolean;
   /** Effect seam for tests: provide an already-collected inbox directly. */
-  readonly collect_inbox?: () => OwnerInboxV1;
+  readonly collect_inbox?: () => OwnerInboxV1 | Promise<OwnerInboxV1>;
   /** Runs a due digest after the checks that need no lock and no GitHub read. The Supervisor gives a thread. */
   readonly run_due?: (at: Date) => Promise<OwnerDigestResultV1>;
 }
@@ -228,7 +228,7 @@ function threadNumbersToRead(board: BoardV1): number[] {
  * open child issues, and open linked PRs so active holds, parks, and `repo-harness release set go`
  * records are always projected from GitHub comments even when no merge hold exists.
  */
-export function collectOwnerInbox(input: OwnerInboxCollectInput): OwnerInboxV1 {
+export async function collectOwnerInbox(input: OwnerInboxCollectInput): Promise<OwnerInboxV1> {
   const now = input.now ?? (() => new Date());
   const observedAt = now().toISOString();
   const readParents = (): BoardParentsV1 => {
@@ -264,7 +264,7 @@ export function collectOwnerInbox(input: OwnerInboxCollectInput): OwnerInboxV1 {
     for (const parentEntry of parentsDoc.parents) {
       const board = input.collect_board
         ? input.collect_board(parentEntry.number, parentsDoc.repository)
-        : collectBoard({
+        : await collectBoard({
             repo_root: input.repo_root,
             repository: parentsDoc.repository,
             parent: parentEntry.number,
@@ -313,7 +313,7 @@ export async function runOwnerInboxDigest(input: OwnerDigestRunInput): Promise<O
   const commonDir = await resolveGitCommonDirectoryAsync(input.repo_root, undefined, undefined, input.env)
     .catch(error => { throw commonDirFailure(input.repo_root, error); });
   const statePath = join(commonDir, OWNER_DIGEST_STATE_RELATIVE_PATH);
-  const readInbox = (): OwnerInboxV1 => (
+  const readInbox = async (): Promise<OwnerInboxV1> => (
     input.collect_inbox
       ? input.collect_inbox()
       : collectOwnerInbox({ ...input, now: () => effectiveNow })
@@ -345,7 +345,7 @@ export async function runOwnerInboxDigest(input: OwnerDigestRunInput): Promise<O
     if (input.dry_run !== true && (input.notify === undefined || input.is_notify_configured?.(effectiveEnv) === false)) {
       return makeResult('not_configured', slot, null, null, current.state.last_sent_slot);
     }
-    const inbox = readInbox();
+    const inbox = await readInbox();
     const text = formatOwnerInboxDigest(inbox);
     if (text === null) return makeResult('skipped_empty', slot, inbox, null, current.state.last_sent_slot);
     if (input.dry_run === true) return makeResult('dry_run', slot, inbox, text, current.state.last_sent_slot);

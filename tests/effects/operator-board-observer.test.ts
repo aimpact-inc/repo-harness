@@ -475,7 +475,7 @@ test('board facts: each cycle removes the board documents and worker stores that
   } finally { await server.close(); rmSync(home, { recursive: true, force: true }); }
   // The worker side of `retain`: only the listed stores stay.
   const stores = new Map([['repo-a#1474', createKeyedSources()], ['repo-a#1651', createKeyedSources()]]);
-  expect(answerBoardWorkerRequest({ id: 7, kind: 'retain', keys: ['repo-a#1474'] }, stores, {} as never)).toEqual({ id: 7, ok: true, value: null });
+  expect(await answerBoardWorkerRequest({ id: 7, kind: 'retain', keys: ['repo-a#1474'] }, stores, {} as never)).toEqual({ id: 7, ok: true, value: null });
   expect([...stores.keys()]).toEqual(['repo-a#1474']);
 });
 

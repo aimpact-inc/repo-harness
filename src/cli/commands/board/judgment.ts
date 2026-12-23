@@ -69,7 +69,7 @@ async function query(command: Command, host: BoardHostPortsV1): Promise<void> {
     if (command.name() === 'next') return answer(await readNextDispatch(input), json);
     const pr = parseIssueRef(options.pr ?? '');
     if (!pr || pr.repository !== null) return refuse('invalid_pr', 'Pass --pr with one local pull request number.');
-    const decision = readBoardMergeDecision(input, pr.number);
+    const decision = await readBoardMergeDecision(input, pr.number);
     if (!decision) return refuse('pr_not_found', 'This parent has no such open pull request.');
     answer(decision, json);
   } catch (error) {

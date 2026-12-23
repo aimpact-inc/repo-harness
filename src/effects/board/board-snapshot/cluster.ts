@@ -17,8 +17,8 @@ import {
   type BoardSubIssueReadV1,
 } from '../../../core/board/source';
 import { normalizeCapabilityPath } from '../../../core/capabilities/registry';
-import { BoardCollectError, type GhInput } from '../collect-gh';
-import { readBlockedBy, readIssueComments, readOpenPullRequests } from '../github-reads';
+import { BOARD_GH_CONCURRENCY, BoardCollectError, mapConcurrent, runGhAsync, type GhInput, type LeafGhAsync } from '../collect-gh';
+import { readBlockedBy, readIssueCommentsAsync, readOpenPullRequests } from '../github-reads';
 import { readParent } from '../collect-parent';
 import { readPullRequests } from './collect-pull-requests';
 import { readBoardOpenIssues } from './parents';
@@ -51,7 +51,7 @@ function projectIssue(issue: ClusterSourceIssue, linked: ReadonlySet<number>): C
   };
 }
 
-function collectOpen(input: GhInput): { issues: ClusterIssue[]; truncated: boolean } {
+async function collectOpen(input: GhInput): Promise<{ issues: ClusterIssue[]; truncated: boolean }> {
   const { issues: read } = readBoardOpenIssues(input);
   const repository = read.repository.name_with_owner;
   const linked = new Set<number>();
@@ -60,25 +60,26 @@ function collectOpen(input: GhInput): { issues: ClusterIssue[]; truncated: boole
   if (candidates.length > 0) {
     for (const pr of readOpenPullRequests(input, repository)) addLinkedIssues(linked, repository, pr.body);
   }
-  const issues = candidates.map(issue => {
+  const gh: LeafGhAsync = args => runGhAsync(input, args);
+  const issues = await mapConcurrent(candidates, BOARD_GH_CONCURRENCY, async issue => {
     if (issue.blocker_count === undefined || issue.labels === undefined || issue.body === undefined) {
       throw new BoardSourceError(`issue #${issue.number} metadata is incomplete`);
     }
     return projectIssue({ ...issue, body: issue.body, labels: issue.labels,
-      blocked_by: readBlockedBy(input, repository, issue.number, issue.blocker_count),
-      comments: readIssueComments(input, repository, issue.number),
+      blocked_by: await readBlockedBy(gh, repository, issue.number, issue.blocker_count),
+      comments: await readIssueCommentsAsync(gh, repository, issue.number),
     }, linked);
   });
   return { issues, truncated: ordered.length > OPEN_ISSUE_LIMIT };
 }
 
-function collectParentIssues(input: GhInput & { readonly parent: number }): ClusterIssue[] {
-  const { parent, bodies } = readParent(input);
+async function collectParentIssues(input: GhInput & { readonly parent: number }): Promise<ClusterIssue[]> {
+  const { parent, bodies } = await readParent(input);
   const repository = parent.repository.name_with_owner;
   const [owner, name] = repository.split('/') as [string, string];
   const candidates = [...new Set(parent.sub_issues.flatMap(issue => issue.pull_request_candidates))];
   const linked = new Set<number>();
-  for (const pr of readPullRequests(input, owner, name, candidates)) {
+  for (const pr of await readPullRequests(input, owner, name, candidates)) {
     if (pr.state === 'open') addLinkedIssues(linked, repository, pr.body);
   }
   return parent.sub_issues
@@ -122,26 +123,26 @@ function resolveClusterPathOwners(
   return { ownership_status: 'observed', path_owners: resolvedOwners };
 }
 
-export function collectBoardCluster(input: GhInput & {
+export async function collectBoardCluster(input: GhInput & {
   readonly parent: number | null;
   readonly max_size?: number;
   readonly include_loose?: boolean;
   readonly archctx?: ArchctxProviderOptions;
-}): BoardClusterV1 {
+}): Promise<BoardClusterV1> {
   const { parent: parentNumber, max_size, include_loose = false, archctx } = input;
   if (parentNumber === null && include_loose) {
     throw new BoardCollectError('--include-loose requires --parent <issue number>');
   }
   if (parentNumber === null) {
-    const { issues, truncated } = collectOpen(input);
+    const { issues, truncated } = await collectOpen(input);
     const { ownership_status, path_owners } = resolveClusterPathOwners(input.repo_root, issues, archctx);
     return clusterIssues({ issues, max_size, scope: { mode: 'open', parent: null, truncated }, ownership_status, path_owners });
   }
-  const parentIssues = collectParentIssues({ ...input, parent: parentNumber });
+  const parentIssues = await collectParentIssues({ ...input, parent: parentNumber });
   let issues = parentIssues;
   let truncated = false;
   if (include_loose) {
-    const open = collectOpen(input);
+    const open = await collectOpen(input);
     truncated = open.truncated;
     const seen = new Set(parentIssues.map(issue => issue.number));
     issues = [...parentIssues, ...open.issues.filter(issue => !seen.has(issue.number))];

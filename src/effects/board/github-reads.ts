@@ -7,9 +7,7 @@ import {
   decodeRestOpenPullRequest,
   type BoardCommentPageV1,
   type BoardCommentV1,
-  type BoardRollupContextV1,
 } from '../../core/board/source';
-import { decodeRestCheckRun, decodeRestStatus } from '../../core/board/source-pull-request';
 import { sha256Hex } from '../../core/evidence/sha256';
 import { gitExecFile, gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import {
@@ -23,7 +21,6 @@ import {
   readGhJsonWith,
   readRestList,
   readRestListAsync,
-  readRestObjectList,
   type GhAsyncInput,
   type GhInput,
   type LeafGhAsync,
@@ -107,47 +104,38 @@ async function readAbortableRepositoryId(input: LocalRepositoryInput, env: NodeJ
 // A page of 20 comment bodies fits under the gh stdout limit even with JSON escaping.
 const ISSUE_COMMENT_PAGE_SIZE = 20;
 
-/** The issues endpoint reads both issue and PR threads in oldest-first order. */
-export function readIssueComments(input: GhInput, repository: string, number: number, limit?: number): BoardCommentPageV1 {
+/** Yields each page request and takes its rows. The issues endpoint reads both issue and PR threads in oldest-first order. */
+function* issueCommentPages(repository: string, number: number, limit?: number): Generator<readonly string[], BoardCommentPageV1, unknown> {
   const subject = `repos/${repository}/issues/${number}/comments`;
   const comments: BoardCommentV1[] = [];
   for (let page = 1; ; page += 1) {
     const endpoint = `${subject}?per_page=${ISSUE_COMMENT_PAGE_SIZE}&page=${page}`;
-    const batch = decodeIssueComments(readGhJson(input, ['api', '--hostname', 'github.com', endpoint]), endpoint);
+    const batch = decodeIssueComments(yield ['api', '--hostname', 'github.com', endpoint], endpoint);
     comments.push(...batch);
     if (limit !== undefined && comments.length > limit) throw new BoardSourceError(`#${number} has more than ${limit} comments`);
     if (batch.length < ISSUE_COMMENT_PAGE_SIZE) return { truncated: false, comments };
   }
 }
 
-export function readKnownIssueComments(input: GhInput, repository: string, number: number, count: number, limit?: number): BoardCommentPageV1 {
-  return count === 0 ? { truncated: false, comments: [] } : readIssueComments(input, repository, number, limit);
+export function readIssueComments(input: GhInput, repository: string, number: number, limit?: number): BoardCommentPageV1 {
+  const pages = issueCommentPages(repository, number, limit);
+  let step = pages.next();
+  while (!step.done) step = pages.next(readGhJson(input, step.value));
+  return step.value;
 }
 
 export async function readIssueCommentsAsync(gh: LeafGhAsync, repository: string, number: number, limit?: number): Promise<BoardCommentPageV1> {
-  const subject = `repos/${repository}/issues/${number}/comments`;
-  const comments: BoardCommentV1[] = [];
-  for (let page = 1; ; page += 1) {
-    const endpoint = `${subject}?per_page=${ISSUE_COMMENT_PAGE_SIZE}&page=${page}`;
-    const batch = decodeIssueComments(await readGhJsonWith(gh, ['api', '--hostname', 'github.com', endpoint]), endpoint);
-    comments.push(...batch);
-    if (limit !== undefined && comments.length > limit) throw new BoardSourceError(`#${number} has more than ${limit} comments`);
-    if (batch.length < ISSUE_COMMENT_PAGE_SIZE) return { truncated: false, comments };
-  }
+  const pages = issueCommentPages(repository, number, limit);
+  let step = pages.next();
+  while (!step.done) step = pages.next(await readGhJsonWith(gh, step.value));
+  return step.value;
 }
 
-export async function readKnownIssueCommentsAsync(gh: LeafGhAsync, repository: string, number: number, count: number, limit?: number): Promise<BoardCommentPageV1> {
+export async function readKnownIssueComments(gh: LeafGhAsync, repository: string, number: number, count: number, limit?: number): Promise<BoardCommentPageV1> {
   return count === 0 ? { truncated: false, comments: [] } : readIssueCommentsAsync(gh, repository, number, limit);
 }
 
-export function readBlockedBy(input: GhInput, repository: string, number: number, count: number) {
-  if (count === 0) return [];
-  const blockedBy = decodeRestBlockedBy(readRestList(input, `repos/${repository}/issues/${number}/dependencies/blocked_by`), repository);
-  if (blockedBy.length !== count) throw new BoardSourceError(`#${number} blocked-by links do not match the issue count`);
-  return blockedBy;
-}
-
-export async function readBlockedByAsync(gh: LeafGhAsync, repository: string, number: number, count: number) {
+export async function readBlockedBy(gh: LeafGhAsync, repository: string, number: number, count: number) {
   if (count === 0) return [];
   const blockedBy = decodeRestBlockedBy(await readRestListAsync(gh, `repos/${repository}/issues/${number}/dependencies/blocked_by`), repository);
   if (blockedBy.length !== count) throw new BoardSourceError(`#${number} blocked-by links do not match the issue count`);
@@ -180,13 +168,4 @@ export function readOpenPullRequests(input: GhInput, repository: string) {
     if (rows.length < OPEN_PR_PAGE_SIZE) return [...byNumber.values()];
   }
   throw new BoardSourceError(`${path} has more than ${MAX_OPEN_PR_PAGES} pages`);
-}
-
-export function readCommitChecks(input: GhInput, repository: string, headSha: string, filter: 'all' | 'latest' = 'all'): ReturnType<typeof decodeRestCheckRun>[] {
-  return readRestObjectList(input, `repos/${repository}/commits/${headSha}/check-runs?filter=${filter}&per_page=100`, 'check_runs')
-    .map(row => decodeRestCheckRun(row, headSha));
-}
-
-export function readCommitStatuses(input: GhInput, repository: string, headSha: string): BoardRollupContextV1[] {
-  return readRestList(input, `repos/${repository}/commits/${headSha}/statuses`).map(decodeRestStatus);
 }

@@ -1261,7 +1261,7 @@ console.log(JSON.stringify(reply));
     expect(errAttempts).toBe(2);
   });
 
-  test('collectOwnerInbox reads release-set GO records on open child issues and open PRs without a merge hold', () => {
+  test('collectOwnerInbox reads release-set GO records on open child issues and open PRs without a merge hold', async () => {
     const observedAt = '2026-12-03T01:00:00.000Z';
     const childComments = page([
       comment(105, 5001, '2026-12-02T14:00:00.000Z', `${RELEASE_SET_GO_HEADER}\nReason: Ship issue #105 in v0.39.0.`),
@@ -1281,7 +1281,7 @@ console.log(JSON.stringify(reply));
       [105, childComments],
       [205, prComments],
     ]);
-    const inbox = collectOwnerInbox({
+    const inbox = await collectOwnerInbox({
       repo_root: createTempGitRepo(),
       host: unusedHost,
       now: () => new Date(observedAt),
@@ -1676,7 +1676,7 @@ describe('human-channel immediate push gating and urgent producers', () => {
       events.push(event);
       return { status: 'sent', succeeded_channels: ['webhook', 'slack'], failed_channels: [] };
     };
-    const boardMergeSpy = spyOn(boardMergeModule, 'runBoardMerge').mockReturnValue({
+    const boardMergeSpy = spyOn(boardMergeModule, 'runBoardMerge').mockResolvedValue({
       repository: REPO,
       decisions: [{ pr: 401, eligible: true }],
       target: 401,

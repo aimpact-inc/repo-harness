@@ -14,7 +14,7 @@ import { createOwnerQuestionDefaultRunner, gitHubOwnerQuestionDefaultPorts } fro
 import { runBoardReap } from '../../../effects/board/attention-inbox/reap';
 import { createKeyedSources } from '../../../effects/board/board-snapshot/keyed-sources';
 import { recordLifecycleEvents } from '../../../effects/board/board-snapshot/lifecycle-index';
-import { collectBoardObservationAsync } from '../../../effects/board/collect';
+import { collectBoardObservation } from '../../../effects/board/collect';
 import { runGhTextAsync } from '../../../effects/board/collect-gh';
 import { withExecutionSlots } from '../../../effects/board/execution-slots';
 import type { SupervisorBoardOptions } from '../../../effects/board/mailbox-daemon';
@@ -121,7 +121,7 @@ export function supervisorComposition(
     };
     const sources = createKeyedSources();
     const read = supervisorObservationCollector(scope, signal,
-      () => collectBoardObservationAsync({ repo_root: repoRoot, parent, host, env }, sources), observe);
+      () => collectBoardObservation({ repo_root: repoRoot, parent, host, env }, sources), observe);
     return {
       review,
       review_collect: reviewCollect,

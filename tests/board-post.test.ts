@@ -776,7 +776,7 @@ describe('rh board post', () => {
     } as unknown as BoardV1;
 
     let currentBoard: BoardV1 = baseBoard;
-    const collectSpy = spyOn(collectModule, 'collectBoardAsync').mockImplementation(async () => currentBoard);
+    const collectSpy = spyOn(collectModule, 'collectBoard').mockImplementation(async () => currentBoard);
     try {
       const runRead = async (args: readonly string[]) => {
         const stdout: string[] = [];
