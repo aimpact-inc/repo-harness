@@ -699,6 +699,22 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
     expect(summary).not.toContain('\n::notice::spoof');
   });
 
+  test('reads division after a non-null assertion as an operator, not as the start of a regex', () => {
+    const repo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({ rules: { CodeBoundaries: { enabled: true, pure_roots: ['src/core'] } } }),
+      'src/core/ratio.ts': [
+        'export const ratio = (a: number | null, b: number) => a! / b;',
+        'export const load = () => import("node:fs"); // a / b',
+        '',
+      ].join('\n'),
+    });
+    const run = runCli(repo, ['CodeBoundaries', '--json']);
+    expect(run.status).toBe(1);
+    expect(JSON.parse(run.stdout.trim()).violations).toMatchObject([
+      { code: 'PURE_ROOT_FORBIDDEN_IMPORT', file: 'src/core/ratio.ts', line: 2 },
+    ]);
+  });
+
   test('handles Unicode params, contextual class/object method names, named expressions, TSX generic types, receiver-qualified lines, shadowed require, and reassigned sinks', () => {
     const cleanRepo = createRepo({
       '.ai/harness/policy.json': JSON.stringify({

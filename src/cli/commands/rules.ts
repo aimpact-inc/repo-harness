@@ -55,7 +55,6 @@ import {
   renderCommentHygieneSummary,
 } from '../../core/ci/comment-hygiene';
 import { RULES } from '../../core/ci/rules';
-import { runCodeBoundariesCheck, runStateBoundariesCheck } from '../../effects/rules/code-boundaries';
 import { describeRuleProposals, type RuleProposalReport } from '../../core/ci/rule-proposals';
 import { collectRulesProposals, RulesProposalsError } from '../../effects/rules/proposals';
 import { POLICY_PATH, decodeWorkflowPolicy } from '../../core/workflow/policy-schema';
@@ -501,6 +500,9 @@ function statusRefusal(code: string, message: string): void {
   process.exitCode = 1;
 }
 
+/** The boundary rules load a native parser, so no other command loads them. */
+const loadBoundaryRules = () => import('../../effects/rules/code-boundaries');
+
 export function buildRulesCommand(loadTierAuthority: () => Promise<TierCheckAuthority>): Command {
   const rules = declareCommandEnvironment(new Command('rules'), 'both').description('Run a repository rule check');
   rules
@@ -550,7 +552,7 @@ export function buildRulesCommand(loadTierAuthority: () => Promise<TierCheckAuth
         return;
       }
       if (rule === RULES.CodeBoundaries.id) {
-        const { result, lines } = runCodeBoundariesCheck({ cwd: options.repo ?? process.cwd() });
+        const { result, lines } = (await loadBoundaryRules()).runCodeBoundariesCheck({ cwd: options.repo ?? process.cwd() });
         const document = JSON.stringify(result);
         if (options.json) {
           process.stdout.write(`${document}\n`);
@@ -563,7 +565,7 @@ export function buildRulesCommand(loadTierAuthority: () => Promise<TierCheckAuth
         return;
       }
       if (rule === RULES.StateBoundaries.id) {
-        const { result, lines } = await runStateBoundariesCheck({
+        const { result, lines } = await (await loadBoundaryRules()).runStateBoundariesCheck({
           cwd: options.repo ?? process.cwd(),
           tierAuthority: await loadTierAuthority(),
         });
