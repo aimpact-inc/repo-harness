@@ -480,7 +480,7 @@ const isPiProvider = (value: unknown): value is string => typeof value === 'stri
  * seat model at a `/` boundary. While the list is non-empty, a Pi seat without a model is unavailable too: Pi then picks
  * its own host default provider, and routing does not read Pi settings as a second authority for that provider.
  */
-export function unavailablePiSeat(seat: { readonly runtime: SeatRuntime; readonly model: string | null }, routing: SeatRoutingV1): string | null {
+export function unavailablePiSeat(seat: { readonly runtime: SeatRuntime; readonly model: string | null }, routing: Pick<SeatRoutingV1, 'unavailable_pi_providers'>): string | null {
   if (seat.runtime !== 'pi' || routing.unavailable_pi_providers.length === 0) return null;
   const model = seat.model;
   if (model === null) return 'pi default provider unknown: give the seat an explicit model or empty seats.routing.unavailable_pi_providers';

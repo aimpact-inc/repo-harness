@@ -1,6 +1,6 @@
 import { applySeatOverrideToConfig, decodeEffectiveSeats, SeatOverrideValidationError, type SeatRouteOverrideV1 } from '../../../core/board/seats-dispatch/seat-overrides';
-import { DEFAULT_SEAT_CANDIDATES, DEFAULT_SEATS_CONFIG, decodeSeatsConfig, seatHostId, seatModelShapeValid, type PiSubAgentModels, type SeatConfigV1, type SeatsConfigV1 } from '../../../core/board/seats-settings';
-import { SEATS_CONFIG_UPDATE_ACTION, SeatsConfigMigrationBlockedError, isRetiredFleetRole, isWorkerKey, migrateRoute, migrateStoredOverrides, migrateStoredSeats, type NoteChange, type ReplaceRoute, type WorkerSeatRename } from '../../../core/board/seats-dispatch/seats-settings-migration';
+import { DEFAULT_SEAT_CANDIDATES, DEFAULT_SEATS_CONFIG, decodeSeatsConfig, seatHostId, seatModelShapeValid, unavailablePiSeat, type PiSubAgentModels, type SeatConfigV1, type SeatsConfigV1 } from '../../../core/board/seats-settings';
+import { SEATS_CONFIG_UPDATE_ACTION, SeatsConfigMigrationBlockedError, isRetiredFleetRole, isRetiredGeminiPiProvider, isWorkerKey, migrateRoute, migrateStoredOverrides, migrateStoredSeats, type NoteChange, type ReplaceRoute, type WorkerSeatRename } from '../../../core/board/seats-dispatch/seats-settings-migration';
 import { SEAT_POOL_REASONS, piUltraSeatRestriction } from '../../../core/board/seats-dispatch/seat-pool';
 import { isRetiredSeatModel } from '../../../core/board/seat-model-ids';
 import { isRecord } from '../../../core/evidence/is-record';
@@ -57,14 +57,21 @@ function orchestratorDefault(config: Record<string, unknown>, section: Record<st
   if (!Array.isArray(stored.tools) || !Array.isArray(stored.fleet)) return { seat: candidates[0]!, fits: true };
   const { tools, fleet } = { ...stored, fleet: stored.fleet.filter(role => !isRetiredFleetRole('orchestrator', role)) } as unknown as SeatConfigV1;
   const piSubAgentModels = isRecord(section.pi_sub_agent_models) ? section.pi_sub_agent_models as PiSubAgentModels : undefined;
+  const off = isRecord(section.routing) && Array.isArray(section.routing.unavailable_pi_providers) ? section.routing.unavailable_pi_providers : [];
+  const unavailable_pi_providers = off.filter((provider): provider is string => typeof provider === 'string')
+    .map(provider => isRetiredGeminiPiProvider(provider) ? migrateRoute(provider, 'seats.routing.unavailable_pi_providers') : provider);
   const routes = candidates.map(seat => {
     const launched = withOwnerRoute({ ...seat, tools, fleet }, override);
-    return { seat, fits: launched !== null, restriction: piUltraSeatRestriction(launched ?? { ...seat, fleet }, { ...host, piSubAgentModels }) };
+    const launch = launched ?? { ...seat, fleet };
+    const restriction = piUltraSeatRestriction(launch, { ...host, piSubAgentModels });
+    // Another sub-agent list does not help a seat that is blocked.
+    const blocked = restriction === 'pi_ultra_sandbox_required' ? SEAT_POOL_REASONS[restriction] : unavailablePiSeat(launch, { unavailable_pi_providers });
+    return { seat, fits: launched !== null, restriction, blocked };
   });
-  const { seat, fits, restriction } = routes.find(route => route.fits && route.restriction !== 'pi_ultra_sandbox_required') ?? routes.find(route => route.fits) ?? routes[0]!;
+  const { seat, fits, restriction, blocked } = routes.find(route => route.fits && route.blocked === null) ?? routes.find(route => route.fits) ?? routes[0]!;
   if (!isOn(seat)) note(`No host that is on has a default route for the orchestrator seat. Its saved route now uses ${seat.runtime}, which is off. Turn that host on, or select another route.`);
-  if (restriction === 'pi_ultra_sandbox_required') note(`The orchestrator seat cannot start on this computer. ${SEAT_POOL_REASONS[restriction]}. Select another route.`);
-  if (restriction !== 'pi_ultra_fleet_unsupported') return { seat, fits };
+  if (blocked !== null) note(`The orchestrator seat cannot start: ${blocked}. Select another route.`);
+  if (blocked !== null || restriction === null) return { seat, fits };
   note(`seats.orchestrator.fleet: ${fleet.join(', ')} is removed. ${SEAT_POOL_REASONS[restriction]}.`);
   return { seat, fits, fleet: [] };
 }
