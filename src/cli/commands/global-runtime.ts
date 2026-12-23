@@ -23,7 +23,7 @@ import { projectAvailableAntigravitySkills, refreshAntigravityRuntime } from './
 import { BUN_BOOTSTRAP_STEP, bindBunRuntimeEnv, ensureSupportedBunRuntime, resolveBunExecutable } from './global-runtime/bun-runtime';
 import { reconcileWithInstalledCandidate } from './global-runtime/candidate-handoff';
 import { installCli } from './global-runtime/cli-install';
-import { MIGRATE_AUTOPILOT_STEP, migrateAutopilotStates, removeBrainRootConfiguration, removeDocsHostConfiguration, verifySeatsConfiguration, writeUpdateBackup } from './global-runtime/configuration';
+import { MIGRATE_AUTOPILOT_STEP, MIGRATE_SEATS_STEP, migrateAutopilotStates, removeBrainRootConfiguration, removeDocsHostConfiguration, verifySeatsConfiguration, writeUpdateBackup } from './global-runtime/configuration';
 import { installExternalSkillGroup, installMermaidSkill } from './global-runtime/external-skills';
 import { HERDR_CORE_STEP, ensureHerdrCore } from './global-runtime/herdr-core';
 import { GLOBAL_RULES_REFRESH_STEP, configureProtectedHelperPlatform, installAgentFleet, syncRuntimeSkill, writeRuntimeIgnoreRules } from './global-runtime/host-setup';
@@ -156,13 +156,12 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
       backupPath = writeUpdateBackup(path, text);
       steps.push({ step: 'back up global configuration', status: 'ok', detail: `Saved the configuration before update migrations to ${backupPath}.` });
     };
-    const step = 'migrate seats configuration';
     try {
       const replaced: string[] = [];
       const migrated = migrateSeatsConfiguration(env, opts.runtimeLock, beforeWrite, undefined, change => replaced.push(change));
-      steps.push({ step, status: migrated ? 'ok' : 'skipped', detail: migrated ? ['Wrote the migrated seat configuration.', ...replaced].join(' ') : 'No seats migration required.' });
+      steps.push({ step: MIGRATE_SEATS_STEP, status: migrated ? 'ok' : 'skipped', detail: migrated ? ['Wrote the migrated seat configuration.', ...replaced].join(' ') : 'No seats migration required.' });
     } catch (error) {
-      steps.push({ step, status: 'failed', detail: error instanceof Error ? error.message : String(error) });
+      steps.push({ step: MIGRATE_SEATS_STEP, status: 'failed', detail: error instanceof Error ? error.message : String(error) });
       return finalizeRuntimeResult(steps);
     }
     const docsStep = 'remove retired docs host settings';

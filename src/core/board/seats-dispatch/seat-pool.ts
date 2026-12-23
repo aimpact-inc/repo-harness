@@ -6,6 +6,7 @@ import { SEAT_RECOMMENDED_MODELS, WORKER_MODELS, checkedModelsForSeat, isWorkerM
 import { EFFORT_LEVELS, splitAgyModel } from '../seat-model-ids';
 import { applySeatOverrideToConfig, SeatOverrideValidationError, type SeatOverridesV1 } from './seat-overrides';
 import { disabledAgySeat, EMPTY_UNAVAILABLE_DEFAULTS, seatAccount, seatRoutingBlocked, unavailableDefaultSeatReason, type SeatAccountQuotas, type UnavailableDefaultSeats } from './seat-routing';
+import { isRetiredSeatModel } from '../seat-model-ids';
 import { DEFAULT_SEAT_CANDIDATES, DEFAULT_SEATS_CONFIG, PI_SUB_AGENT_DEFAULTS, ROLE_SEAT_IDS, SEAT_RUNTIMES, getSeatConfig, isSeatScaffoldSubAgent, isWorkerSeat, piSubAgentModel, seatConfigField, seatHostId, seatModelShapeValid, unavailablePiSeat, workerSeatIds, type PiSubAgentModels, type RoleSeatId, type SeatConfigV1, type SeatId, type SeatModelEntryV1, type SeatRoutingV1, type SeatRuntime, type SeatsConfigV1, type WorkerSeatId } from '../seats-settings';
 
 export { EMPTY_UNAVAILABLE_DEFAULTS, unavailableDefaultSeatReason, type UnavailableDefaultSeats };
@@ -440,7 +441,7 @@ export function buildSeatPool(
 ): SeatPoolV1 {
   const known = WORKER_MODELS.map(entry => workerModel(entry, modelStatus(entry, runtimeProbe(probes, entry.runtime), seats.routing, true, seats.pi_sub_agent_models), true));
   const checkedIds = new Map(SEAT_RUNTIMES.map(id => [id, catalogProbeModelIds(id)]));
-  const unknown = probes.flatMap(probe => probe.listed.filter(item => !item.disabled && !checkedIds.get(probe.id)!.has(item.id))
+  const unknown = probes.flatMap(probe => probe.listed.filter(item => !item.disabled && !isRetiredSeatModel(item.id) && !checkedIds.get(probe.id)!.has(item.id))
     .map(item => workerModel({ runtime: probe.id, model: item.id }, 'available', false)));
   return {
     protocol: 2, kind: SEAT_POOL_KIND, collected_at: collectedAt, runtimes: SEAT_RUNTIMES.map(id => publicRuntime(runtimeProbe(probes, id))),

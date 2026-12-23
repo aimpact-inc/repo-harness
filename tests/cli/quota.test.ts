@@ -1016,7 +1016,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       }
       if (mode === 'paginated' && message.params.cursor !== 'next') process.exit(9);
       out({ id: message.id, result: { data: [
-        { model: 'gpt-6.2-sol' }, { model: 'gpt-6.3-astra', hidden: true },
+        { model: 'gpt-6.2-sol' }, { model: 'private-codex-id' }, { model: 'gpt-6.3-astra', hidden: true },
       ], nextCursor: null } });
       break;
     }
@@ -1150,7 +1150,8 @@ process.exit(1);
       ['codex', 'gpt-6.3-astra', 'not_listed', true],
       ...['google-ai-ultra/gemini-4-carbon', 'google-ai-ultra/gemini-4-neon', 'google-ai-ultra/gemini-helium', 'magpie/codex/gpt-6.3-astra',
         'magpie/group/deepseek-v4.1-flash', 'magpie/zcode/GLM-5.4', 'zai/glm-5.3-flash'].map(model => ['pi', model, 'not_installed', true]),
-      ['claude', 'private-free-id', 'available', false], ['codex', 'gpt-6.2-sol', 'available', false],
+      // Codex still lists the retired GPT-6.2 Sol. The pool does not offer it.
+      ['claude', 'private-free-id', 'available', false], ['codex', 'private-codex-id', 'available', false],
     ]);
     expect(report.models.find(entry => entry.model === 'opus')).toMatchObject({ account: 'claude' });
     const reviewer = report.seats.find(entry => entry.seat === 'reviewer')!;

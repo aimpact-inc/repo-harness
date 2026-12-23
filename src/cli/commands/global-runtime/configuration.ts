@@ -14,6 +14,7 @@ import { readRepoHarnessRegistryStrictSnapshot } from '../../../effects/repo-reg
 import type { GlobalRuntimeStep } from './types';
 
 export const VERIFY_SEATS_CONFIG_STEP = 'verify seats configuration';
+export const MIGRATE_SEATS_STEP = 'migrate seats configuration';
 export const MIGRATE_AUTOPILOT_STEP = 'migrate auto-pilot state';
 
 /**
