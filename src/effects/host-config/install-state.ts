@@ -78,8 +78,11 @@ export class InstallStateError extends Error {
   }
 }
 
+/** The install state's name in `~/.repo-harness`. */
+export const INSTALL_STATE_FILE = 'install-state.json';
+
 export function installProfileStatePath(env: NodeJS.ProcessEnv = process.env): string {
-  return join(requireHome(env), '.repo-harness', 'install-state.json');
+  return join(requireHome(env), '.repo-harness', INSTALL_STATE_FILE);
 }
 
 export function enabledPlugins(state: Pick<RecordedInstallState, 'plugins'>): readonly PluginId[] {

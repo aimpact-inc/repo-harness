@@ -1,7 +1,7 @@
 import { test, expect } from 'bun:test';
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync, existsSync, symlinkSync, lstatSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { version as PACKAGE_VERSION } from '../../package.json';
 import { configurationReceiptPath } from '../../src/cli/installer/configuration-ownership';
 import { assertDirectUpgrade } from '../../src/cli/installer/host-state';
@@ -226,18 +226,20 @@ test('the hook adoption fails closed on an rh command inside a user hook entry',
 
 test('the upgrade floor refuses a host that still has an ownership store of an older release', () => {
   const change = { path: '/x', selector: 'statusLine', before: null, installed: '1' };
+  const receipt = 'holds ownership records that the host-config ledger replaced';
   for (const [file, content, refused] of [
-    ['configuration-restore.json', { protocol: 1, changes: [{ ...change, active: true }] }, true],
-    ['configuration-restore.json', { protocol: 1, changes: [], pending: { id: 'x', before: [] } }, true],
-    ['agent-fleet-user-managed.json', { protocol: 1, files: [] }, true],
-    ['configuration-restore.json', { protocol: 1, changes: [{ ...change, active: false }] }, false],
+    ['configuration-restore.json', { protocol: 1, changes: [{ ...change, active: true }] }, receipt],
+    ['configuration-restore.json', { protocol: 1, changes: [], pending: { id: 'x', before: [] } }, receipt],
+    ['agent-fleet-user-managed.json', { protocol: 1, files: [] }, receipt],
+    ['config/ledger.json', { protocol: 4 }, 'is protocol 4'],
+    ['configuration-restore.json', { protocol: 1, changes: [{ ...change, active: false }] }, null],
   ] as const) fixture((home, env) => {
     const path = join(home, '.repo-harness', file);
-    mkdirSync(join(home, '.repo-harness'));
+    mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, JSON.stringify(content));
-    if (!refused) return expect(() => assertDirectUpgrade(env)).not.toThrow();
+    if (refused === null) return expect(() => assertDirectUpgrade(env)).not.toThrow();
     // This host has no install state, so the bridge release first records one.
-    expect(() => assertDirectUpgrade(env)).toThrow(`${path} holds ownership records that the host-config ledger replaced, so this installation is older than 0.38.0. repo-harness ${PACKAGE_VERSION} changed nothing. `
+    expect(() => assertDirectUpgrade(env)).toThrow(`${path} ${refused}, so this installation is older than 0.38.0. repo-harness ${PACKAGE_VERSION} changed nothing. `
       + `First run: bun add -g repo-harness@0.40.2 --no-cache && rh install --no-cli && rh update --version 0.40.2. Then run: bun add -g repo-harness@${PACKAGE_VERSION} --no-cache && rh update`);
   });
   fixture((home, env) => {

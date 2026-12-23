@@ -1,4 +1,4 @@
-import { closeSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { version as PACKAGE_VERSION } from '../../../package.json';
@@ -17,6 +17,7 @@ import {
   type Sha256,
 } from '../../core/host-config/types';
 import { publishFileByRename, retryWindowsSharingRace } from '../atomic-append';
+import { INSTALL_STATE_FILE } from './install-state';
 import { isEntryIdentity, matchesRecordedEntryIdentity, observeEntryIdentity } from './whole-path';
 import { ensureSelfIgnoringDirectory } from '../self-ignoring-directory';
 import { globalConfigurationPath } from '../configuration/global-configuration';
@@ -214,7 +215,7 @@ export function readLedger(paths: HostConfigPaths): HostConfigLedger {
   const { observation, bytes } = observeFile(paths.ledger);
   if (!observation.existed) return EMPTY_LEDGER;
   if (bytes === null) throw invalidState(`the ledger is not a regular file: ${paths.ledger}`);
-  return parseLedger(bytes, paths.ledger);
+  return parseLedger(bytes, paths.ledger, existsSync(join(paths.harness, INSTALL_STATE_FILE)));
 }
 
 function parseJson(bytes: Buffer, label: string): unknown {
@@ -247,12 +248,15 @@ function validTools(value: Record<string, unknown>): boolean {
   return new Set(keys).size === keys.length && keys.every((key) => !taken.has(key));
 }
 
-/** The ledger in `bytes`, also a copy of it; `label` names the file in an error. A ledger from before the direct-upgrade floor is refused. */
-export function parseLedger(bytes: Buffer, label: string): HostConfigLedger {
+/**
+ * The ledger in `bytes`, also a copy of it; `label` names the file in an error. A ledger from before the direct-upgrade floor is
+ * refused; without an install state, the printed upgrade first makes one.
+ */
+export function parseLedger(bytes: Buffer, label: string, hasInstallState = true): HostConfigLedger {
   const value = parseJson(bytes, label);
   const protocol = isObject(value) ? value.protocol : undefined;
   if (typeof protocol === 'number' && protocol >= 1 && protocol < HOST_CONFIG_LEDGER_PROTOCOL) {
-    throw invalidState(upgradeFloorRefusal(`the ledger ${label} is protocol ${protocol}`, PACKAGE_VERSION));
+    throw invalidState(upgradeFloorRefusal(`the ledger ${label} is protocol ${protocol}`, PACKAGE_VERSION, hasInstallState));
   }
   const valid = isObject(value) && value.protocol === HOST_CONFIG_LEDGER_PROTOCOL && validTextRecords(value) && validDirectoryIdentities(value)
     && validPathRecords(value) && validRetirement(value) && validTools(value) && validCodegraphRetired(value);
