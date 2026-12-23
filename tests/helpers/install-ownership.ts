@@ -11,7 +11,7 @@ import type { InstallProfile, PluginId, PluginSelection } from '../../src/core/s
 import { pathRecordHost, pathRecordKey, writePathRecords } from '../../src/effects/host-config/path-records';
 import { observeEntryIdentity, pathRecordEntry } from '../../src/effects/host-config/whole-path';
 import { openHostConfigGate } from '../../src/effects/host-config/gate';
-import { hostConfigPaths } from '../../src/effects/host-config/store';
+import { hostConfigPaths, repositoryLedgerLayout } from '../../src/effects/host-config/store';
 import { hashManagedTree } from '../../src/effects/managed-tree';
 import { piAgentDir } from '../../src/effects/pi-agent-dir';
 
@@ -127,6 +127,11 @@ export const PRE_FLOOR_HOSTS: Readonly<Record<string, (env: NodeJS.ProcessEnv) =
   'a protocol 4 ledger': (env) => {
     recordPluginSelection(env, ['architecture']);
     writeStore(hostConfigPaths(env).ledger, { protocol: 4, files: {}, fragments: [], directories: [], paths: {}, retired: [], recovery: [], tools: {} });
+  },
+  'a protocol 4 repository ledger': (env) => {
+    recordPluginSelection(env, ['architecture']);
+    writeStore(repositoryLedgerLayout(hostConfigPaths(env).harness, 'a'.repeat(64)).ledger,
+      { protocol: 4, files: {}, fragments: [], directories: [], paths: {}, retired: [], recovery: [], tools: {} });
   },
   'an agent fleet receipt': (env) => {
     recordPluginSelection(env, ['architecture']);

@@ -892,11 +892,11 @@ describe('install command (Phase 1B)', () => {
       fs.writeFileSync(hooksPath, '{"theme":"user-owned","hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"user hook"}]}]}}\n');
       const files = () => Object.fromEntries(['.repo-harness', '.codex', '.claude'].flatMap((root) => {
         const absolute = path.join(home, root);
-        return fs.existsSync(absolute) ? fs.readdirSync(absolute, { recursive: true }).map(String).filter((file) => fs.statSync(path.join(absolute, file)).isFile())
-          .map((file) => [path.join(root, file), fs.readFileSync(path.join(absolute, file), 'utf8')]) : [];
+        return fs.existsSync(absolute) ? fs.readdirSync(absolute, { recursive: true }).map(String)
+          .map((file) => [path.join(root, file), fs.statSync(path.join(absolute, file)).isFile() ? fs.readFileSync(path.join(absolute, file), 'utf8') : null]) : [];
       }));
       const before = files();
-      for (const args of [['install', '--target', 'codex', '--location', 'global'], ['install', '--no-cli']]) {
+      for (const args of [['install', '--target', 'codex', '--location', 'global'], ['install', '--no-cli'], ['update', '--target', 'antigravity']]) {
         const result = spawnSync(process.execPath, [CLI, ...args], { cwd: ROOT, env, encoding: 'utf-8' });
         expect(result.status, args.join(' ')).not.toBe(0);
         for (const command of FLOOR_COMMANDS) expect(`${result.stdout}\n${result.stderr}`, args.join(' ')).toContain(command);

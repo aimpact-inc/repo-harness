@@ -1,14 +1,13 @@
 import { Command } from 'commander';
 import { declareCommandEnvironment } from '../installer/command-environment';
 import { resolve } from 'node:path';
-import { globalRuntimeScope, withRuntimeTransactionLock } from '../../effects/locking/runtime-transaction-lock';
 import { openHostConfigGate, planPathRevert, resolveUserConfigFile } from '../../effects/host-config/gate';
 import { repositoryConfigPaths, repositoryRestorePlan, resolveHostConfigRepository, revertRepositoryPaths } from '../../effects/host-config/repository';
 import { HostConfigError } from '../../core/host-config/types';
 import { isPathInside } from '../../effects/path-containment';
 import { collectRetired, configDiff, configStatus, type ConfigStatus, type FragmentDiff, type GcResult } from '../../effects/host-config/inspect';
 import { hostConfigPaths, hostPathKey, observeFile, readLedger } from '../../effects/host-config/store';
-import { assertDirectUpgrade, prepareHostState } from '../installer/host-state';
+import { assertDirectUpgrade, prepareHostState, withHostStateLock } from '../installer/host-state';
 import { exitCodeOf, revertItem, type UninstallItem } from '../installer/uninstall';
 
 /**
@@ -82,7 +81,7 @@ export function runConfigRestore(env: NodeJS.ProcessEnv, path: string | undefine
       if (!entries.length) return [{ path: target, action: 'note', reason: options.owner === undefined ? 'rh has no record of this file' : `rh records no fragment of ${options.owner} in this file` }];
       return [...entries.map(revertItem), ...others.map((entry): UninstallItem => ({ path: target, action: 'kept', reason: `${entry.selector}: owned by ${entry.owner}` }))];
     };
-    return finishRestore(options.dryRun ? (assertDirectUpgrade(env), revert()) : withRuntimeTransactionLock(globalRuntimeScope(env), () => { prepareHostState(env); return revert(); }), options.dryRun === true);
+    return finishRestore(options.dryRun ? (assertDirectUpgrade(env), revert()) : withHostStateLock(env, () => { prepareHostState(env); return revert(); }), options.dryRun === true);
   } catch (error) { return failure(error); }
 }
 
@@ -94,26 +93,27 @@ function finishRestore(items: readonly UninstallItem[], dryRun: boolean): Config
 /**
  * `--repo`: the records of one repository ledger under the selected worktree
  * root (D5, D6), or the one record at `path`. The dry run and the apply share
- * one read-only plan; the apply plans again under the runtime lock. It never reads
- * the user ledger. A record that
+ * one read-only plan; the apply plans again under the runtime lock. Both check the
+ * upgrade floor first; neither uses a record of the user ledger. A record that
  * the target rule or the staging check refuses stays, with its reason.
  */
 function restoreRepository(env: NodeJS.ProcessEnv, repo: string, path: string | undefined, options: { readonly owner?: string; readonly dryRun?: boolean }): UninstallItem[] {
   const repository = resolveHostConfigRepository(repo);
   const only = path === undefined ? undefined : hostPathKey(repositoryConfigPaths(env, repository), path);
   const run = (): UninstallItem[] => {
+    assertDirectUpgrade(env);
     const plan = repositoryRestorePlan(env, repository, { only, owner: options.owner });
     const entries = options.dryRun ? plan.entries : revertRepositoryPaths(env, repository, plan);
     return [...entries.map(revertItem), ...plan.refused.map((entry): UninstallItem => ({ path: entry.path, action: 'kept', reason: entry.reason })),
       ...plan.directories.map((directory): UninstallItem => ({ path: directory, action: 'note', reason: 'rh created this directory; it goes when it is empty' }))];
   };
-  return options.dryRun ? run() : withRuntimeTransactionLock(globalRuntimeScope(env), run);
+  return options.dryRun ? run() : withHostStateLock(env, run);
 }
 
 export function runConfigGc(env: NodeJS.ProcessEnv, options: { readonly dryRun?: boolean; readonly now?: Date } = {}): ConfigCommandResult {
   try {
     const run = (): GcResult => collectRetired(env, options);
-    const result = options.dryRun ? (assertDirectUpgrade(env), run()) : withRuntimeTransactionLock(globalRuntimeScope(env), () => { prepareHostState(env); return run(); });
+    const result = options.dryRun ? (assertDirectUpgrade(env), run()) : withHostStateLock(env, () => { prepareHostState(env); return run(); });
     const verb = options.dryRun ? 'would delete' : 'deleted';
     return { exitCode: result.changed.length ? 1 : 0, json: result,
       lines: [...result.deleted.map((path) => `[gc] ${verb} ${path}`),

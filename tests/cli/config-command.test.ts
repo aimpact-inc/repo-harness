@@ -106,10 +106,15 @@ test('status lists hashes and states with no value, names an unknown baseline an
 test.each(Object.keys(PRE_FLOOR_HOSTS))('%s: config restore and gc change nothing and name both upgrade commands (#4505)', (name) => {
   const f = fixture();
   writeFileSync(f.path, '{"numStartups":1}\n');
+  // The repository has a current ledger, so only the check of the host stops its restore.
+  const repo = join(f.home, 'repo');
+  expect(spawnSync('git', ['init', '-q', repo], { env: f.env }).status).toBe(0);
+  const recorded = join(repo, 'recorded.txt');
+  openRepositoryGate(f.env, resolveHostConfigRepository(repo)).writePaths([{ path: recorded, owner: 'core', entry: { type: 'file', bytes: Buffer.from('rh\n') } }]);
   PRE_FLOOR_HOSTS[name]!(f.env);
-  const files = () => readdirSync(f.home, { recursive: true }).map(String).sort().filter((entry) => lstatSync(join(f.home, entry)).isFile()).map((entry) => [entry, readFileSync(join(f.home, entry), 'utf8')]);
+  const files = () => readdirSync(f.home, { recursive: true }).map(String).sort().map((entry) => [entry, lstatSync(join(f.home, entry)).isFile() ? readFileSync(join(f.home, entry), 'utf8') : null]);
   const before = files();
-  for (const dryRun of [true, false]) for (const result of [runConfigRestore(f.env, f.path, { dryRun }), runConfigGc(f.env, { dryRun })]) {
+  for (const dryRun of [true, false]) for (const result of [runConfigRestore(f.env, f.path, { dryRun }), runConfigRestore(f.env, undefined, { repo, dryRun }), runConfigGc(f.env, { dryRun })]) {
     expect(result.exitCode).toBe(2);
     for (const command of FLOOR_COMMANDS) expect(result.lines.join('\n')).toContain(command);
     expect(files()).toEqual(before);

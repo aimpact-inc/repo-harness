@@ -10,13 +10,13 @@ import { buildStrategyCommand } from './commands/strategy';
 import { seatMailboxKey, takeSeatMailboxKey } from '../effects/seat-mailbox-key';
 import { mailboxClientRequest } from '../effects/board/mailbox-client';
 import { CLI_NAME } from '../core/skill-surface/cli-name';
-import { globalRuntimeScope, withRuntimeTransactionLock, type RuntimeTransactionContext } from '../effects/locking/runtime-transaction-lock';
+import type { RuntimeTransactionContext } from '../effects/locking/runtime-transaction-lock';
 import { hostConfigPaths } from '../effects/host-config/store';
 import { Command, CommanderError } from 'commander';
 import { resolve } from 'path';
 import { assertOverridesCarried, formatHostConfigPreview, hasRecordedAntigravityState, previewHostConfig, resolveOverrides, runInstall, runUninstall, type InstallCommandOptions, type InstallCommandResult } from './commands/install';
 import { adapterCodegraphGateHosts, assertCodegraphRetirementGate, recordFreshHostCodegraphMarkers, runtimeCodegraphGateHosts } from './installer/codegraph-retirement';
-import { prepareHostState } from './installer/host-state';
+import { prepareHostState, withHostStateLock } from './installer/host-state';
 import { PLUGIN_IDS, type PluginId } from '../core/skill-surface/plugin-manifest';
 import { writeAllSync } from '../effects/write-all-sync';
 import { runInit } from './commands/init';
@@ -198,7 +198,7 @@ export function buildProgram(): Command {
       const env = process.env;
       // Adapter-only installs validate the install-state protocol under the runtime lock.
       const installAdapters = (adapterOptions: Pick<InstallCommandOptions, 'reportLanguage' | 'syncSkill' | 'hooks' | 'updateMode'> = {}) =>
-        withRuntimeTransactionLock(globalRuntimeScope(env), runtimeLock => {
+        withHostStateLock(env, runtimeLock => {
           const installAntigravity = () => installAntigravityRuntime(env, runtimeLock, adapterOptions);
           assertAdapterInstallProfile(env);
           assertCodegraphRetirementGate(env, adapterCodegraphGateHosts(target));
@@ -385,7 +385,7 @@ export function buildProgram(): Command {
           else for (const line of formatHostConfigPreview(hostConfig)) console.log(line);
           process.exit(hostConfig.unplanned.length ? 1 : 0);
         }
-        const result = withRuntimeTransactionLock(globalRuntimeScope(env), runtimeLock => {
+        const result = withHostStateLock(env, runtimeLock => {
           const profile = readInstallState(env)?.profile ?? 'local';
           const hooks = adapterOptions.hooks && profile === 'local';
           const refreshAdapters = (transaction: string) => hasRecordedAntigravityState(env, false)

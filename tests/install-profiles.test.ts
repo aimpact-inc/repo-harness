@@ -376,7 +376,7 @@ describe('install selection', () => {
     writePath(join(env.HOME!, '.codex', 'agents', 'explorer.toml'), '# mine\n');
     const files = () => ['.repo-harness', '.codex', '.claude'].filter((root) => existsSync(join(env.HOME!, root))).flatMap((root) =>
       readdirSync(join(env.HOME!, root), { recursive: true }).map((file) => join(env.HOME!, root, String(file))))
-      .filter((file) => lstatSync(file).isFile()).sort().map((file) => [file, readFileSync(file, 'utf8')]);
+      .sort().map((file) => [file, lstatSync(file).isFile() ? readFileSync(file, 'utf8') : null]);
     const before = files();
     const update = spawnSync(process.execPath, [CLI, 'update', '--no-cli', '--json'], { cwd: ROOT, encoding: 'utf-8', env });
     expect(update.status).not.toBe(0);

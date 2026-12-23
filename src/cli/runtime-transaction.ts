@@ -3,7 +3,6 @@
  * projection, update refresh and their rollback. They load the architecture
  * and MCP plugin code lazily, so this module stays with the composition root.
  */
-import { globalRuntimeScope, withRuntimeTransactionLock } from '../effects/locking/runtime-transaction-lock';
 import { randomBytes } from 'crypto';
 import { existsSync, lstatSync } from 'fs';
 import { createInterface } from 'readline/promises';
@@ -11,7 +10,7 @@ import { assertOverridesCarried, formatHostConfigPreview, previewHostConfig, res
 import { planPiPackage } from './installer/pi-package';
 import { retireClaudeHookAdapters } from './installer/install-profile';
 import { assertCodegraphRetirementGate, recordFreshHostCodegraphMarkers, recordedCodegraphRetirementHosts, runtimeCodegraphGateHosts } from './installer/codegraph-retirement';
-import { prepareHostState } from './installer/host-state';
+import { prepareHostState, withHostStateLock } from './installer/host-state';
 import { adoptReleasedHooks } from './installer/released-hook-adoption';
 import { requireHome } from '../effects/repo-harness-home';
 import { parsePluginList, selectionLabel, type PluginId, type PluginSelection } from '../core/skill-surface/plugin-manifest';
@@ -130,7 +129,7 @@ export function runTransactionalSelectionProjection(
   const transactionEnv = runtimeHostTransactionEnv(options.env);
   // An invalid XDG_STATE_HOME must fail before the lock creates transaction state.
   providerSkillLock(transactionEnv.HOME!, transactionEnv);
-  return withRuntimeTransactionLock(globalRuntimeScope(transactionEnv), (lock) => {
+  return withHostStateLock(transactionEnv, (lock) => {
     const profile = options.profile ?? readInstallState(transactionEnv)?.profile ?? 'local';
     if (profile === 'cloud') retireClaudeHookAdapters(transactionEnv, true);
     // The preparation and the hook adoption commit on their own before the snapshot, so a rollback keeps them.
@@ -230,7 +229,7 @@ export function runTransactionalRuntimeRefresh(
   const transactionEnv = runtimeHostTransactionEnv(options.env);
   // An invalid XDG_STATE_HOME must fail before the lock creates transaction state.
   providerSkillLock(transactionEnv.HOME!, transactionEnv);
-  return withRuntimeTransactionLock(globalRuntimeScope(transactionEnv), (lock) => {
+  return withHostStateLock(transactionEnv, (lock) => {
     const profile = options.profile ?? readInstallState(transactionEnv)?.profile ?? 'local';
     if (profile === 'cloud') retireClaudeHookAdapters(transactionEnv, true);
     // The preparation and the hook adoption commit on their own before the snapshot, so a rollback keeps them.
