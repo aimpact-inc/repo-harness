@@ -5,8 +5,7 @@ use crate::contract::{
     rh_command,
 };
 use crate::state::{ChildProcess, runtime};
-use nsh_core::file_dialog::{FileFilter, OpenDialog, SaveDialog};
-use nsh_core::prelude::{data_dir, pick_paths, pick_save_path, JsObject};
+use nsh_core::prelude::{data_dir, file_dialog, FileFilter, JsObject};
 use serde_json::{json, Value};
 use std::io::{self, Read};
 #[cfg(target_os = "linux")]
@@ -181,16 +180,16 @@ pub async fn choose_editor() -> NativeActionResult {
         Err(err) => return err,
     };
 
-    let dialog = OpenDialog::files().title("Choose Editor").button_label("Choose");
+    let dialog = file_dialog().title("Choose Editor").button_label("Choose");
     #[cfg(target_os = "macos")]
     let dialog = dialog.directory("/Applications").filter(FileFilter::new("Applications", ["app"]));
     #[cfg(windows)]
     let dialog = dialog.directory(r"C:\Program Files").filter(FileFilter::new("Executables", ["exe"]));
-    let picked = pick_paths(dialog).await;
+    let picked = dialog.open_file().await;
 
     let path = match picked {
-        Ok(Some(paths)) if !paths.is_empty() => paths[0].to_string_lossy().into_owned(),
-        Ok(_) => return NativeActionResult::cancelled(),
+        Ok(Some(path)) => path.to_string_lossy().into_owned(),
+        Ok(None) => return NativeActionResult::cancelled(),
         Err(err) => {
             return NativeActionResult::err(
                 "open_failed",
@@ -221,12 +220,11 @@ pub async fn save_svg_file(default_name: String, svg_content: String) -> NativeA
     } else {
         default_name
     };
-    let picked = pick_save_path(
-        SaveDialog::new()
-            .file_name(file_name)
-            .filter(FileFilter::new("SVG", ["svg"])),
-    )
-    .await;
+    let picked = file_dialog()
+        .file_name(file_name)
+        .filter(FileFilter::new("SVG", ["svg"]))
+        .save_file()
+        .await;
 
     let dest = match picked {
         Ok(Some(path)) => path,
