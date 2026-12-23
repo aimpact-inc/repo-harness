@@ -428,6 +428,14 @@ bun add -g repo-harness@0.40.2 --no-cache && rh update --version 0.40.2
 bun add -g repo-harness@<version> --no-cache && rh update
 ```
 
+On a host with no install state, for example one that has only an old repository
+ledger, the first command has one more step, because `rh update` of 0.40.2 needs a
+recorded installation:
+
+```bash
+bun add -g repo-harness@0.40.2 --no-cache && rh install --no-cli && rh update --version 0.40.2
+```
+
 0.40.2 is the bridge because it reads the older records and also retires the
 CodeGraph host configuration, which hosts from 0.38.0 to 0.40.1 need too. It
 does not read a protocol 1 or 2 state, so the message puts these steps first:

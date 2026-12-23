@@ -917,6 +917,56 @@ describe('install command (Phase 1B)', () => {
     });
   }, 60_000);
 
+  for (const command of ['install', 'uninstall']) {
+    for (const target of ['codex', 'claude', 'both']) {
+      test(`CLI ${command} --target ${target} rejects local before any configuration read or write`, () => {
+        withTempHome('repo-harness-install', (home) => {
+          const repo = path.join(home, 'project');
+          fs.mkdirSync(repo);
+          const files = {
+            '.claude/settings.json': '{"theme":"user"}\n',
+            '.codex/hooks.json': '{"hooks":{}}\n',
+            [path.relative(home, installStateFixturePath({ HOME: home }))]: 'invalid profile state\n',
+            'project/.claude/settings.json': '{"permissions":{"allow":["user"]}}\n',
+          };
+          for (const [relativePath, content] of Object.entries(files)) {
+            const filePath = path.join(home, relativePath);
+            fs.mkdirSync(path.dirname(filePath), { recursive: true });
+            fs.writeFileSync(filePath, content);
+          }
+          const before = fs.readdirSync(home, { recursive: true }).sort();
+          const result = spawnSync(process.execPath, [CLI, command, '--target', target, '--location', 'local'], {
+            cwd: repo,
+            env: { ...process.env, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' },
+            encoding: 'utf-8',
+          });
+          expect(result.status, result.stderr).toBe(2);
+          expect(result.stderr).toContain('invalid --location "local" (expected: global)');
+          expect(fs.readdirSync(home, { recursive: true }).sort()).toEqual(before);
+          for (const [relativePath, content] of Object.entries(files)) {
+            expect(fs.readFileSync(path.join(home, relativePath), 'utf8')).toBe(content);
+          }
+        });
+      }, 30_000);
+    }
+  }
+
+  for (const target of ['codex', 'claude', 'both']) {
+    test(`CLI install --target ${target} --location global --dry-run refuses before any host write`, () => {
+      withTempHome('repo-harness-install', (home) => {
+        const before = fs.readdirSync(home, { recursive: true }).sort();
+        const result = spawnSync(process.execPath, [CLI, 'install', '--target', target, '--location', 'global', '--dry-run'], {
+          cwd: ROOT,
+          env: { ...process.env, HOME: home, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' },
+          encoding: 'utf-8',
+        });
+        expect(result.status, result.stderr).toBe(1);
+        expect(result.stderr).toContain('--dry-run cannot be combined with --location');
+        expect(fs.readdirSync(home, { recursive: true }).sort()).toEqual(before);
+      });
+    }, 30_000);
+  }
+
   test('codex --location global creates ~/.codex/hooks.json with 5 matcher-grouped entries', () => {
     withTempHome('repo-harness-install', (home) => {
       const result = runInstall({ target: 'codex', location: 'global' });
