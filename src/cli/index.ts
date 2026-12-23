@@ -144,7 +144,7 @@ function runTargetedAntigravityUpdate(
 ): InstallCommandResult {
   assertCodegraphRetirementGate(env, 'antigravity', { profile });
   prepareHostState(env);
-  const retirement = planAntigravitySeatAgentUpdate('antigravity', env, false);
+  const retirement = planAntigravitySeatAgentUpdate('antigravity', env);
   try {
     const { adapters, cleanup, waza } = withHostConfigTransaction(env, undefined, transaction => {
       const cleanup = retirement && applyAntigravitySeatAgentRetirement(retirement, env, transaction);
@@ -371,10 +371,10 @@ export function buildProgram(): Command {
         if (rawOpts.dryRun) {
           const planningProfile = readInstallState(env)?.profile ?? 'local';
           assertCodegraphRetirementGate(env, target, { profile: planningProfile });
-          const selected = hasRecordedAntigravityState(env, true);
+          const selected = hasRecordedAntigravityState(env);
           const hooks = adapterOptions.hooks && planningProfile !== 'cloud';
           const adapters = previewHostConfig(selected ? target : null, [], env, { ...adapterOptions, hooks });
-          const retirement = planAntigravitySeatAgentUpdate(target, env, true);
+          const retirement = planAntigravitySeatAgentUpdate(target, env);
           const waza = previewWazaHostConfigRetirement(env, target);
           const hostConfig = {
             ...adapters,
@@ -388,7 +388,7 @@ export function buildProgram(): Command {
         const result = withHostStateLock(env, runtimeLock => {
           const profile = readInstallState(env)?.profile ?? 'local';
           const hooks = adapterOptions.hooks && profile === 'local';
-          const refreshAdapters = (transaction: string) => hasRecordedAntigravityState(env, false)
+          const refreshAdapters = (transaction: string) => hasRecordedAntigravityState(env)
             ? runInstall({ target, location: 'global', ...adapterOptions, hooks, transaction })
             : { exitCode: 0, lines: ['[antigravity] no recorded hook member; run rh install --target antigravity to install it'] };
           return runTargetedAntigravityUpdate(env, runtimeLock, refreshAdapters, profile);
@@ -412,7 +412,7 @@ export function buildProgram(): Command {
       if (rawOpts.dryRun === true) {
         assertCodegraphRetirementGate(process.env, runtimeCodegraphGateHosts(target), { profile: cloud ? 'cloud' : 'local' });
         const adapters = previewHostConfig(hostAdapters, overrides, process.env);
-        const retirement = planAntigravitySeatAgentUpdate(target, process.env, true);
+        const retirement = planAntigravitySeatAgentUpdate(target, process.env);
         const waza = previewWazaHostConfigRetirement(process.env, target);
         const hostConfig = {
           ...adapters,

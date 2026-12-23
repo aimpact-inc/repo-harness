@@ -121,7 +121,7 @@ The installed-contract resolver statements in earlier dated closeouts are histor
 按危险度排序：
 
 1. **selector 解析的双实现漂移**。python3 与 node 两条分支各写一遍嵌套取值。今天语义一致，但只要有人给 node 分支加一个数组索引语法而忘了 python3 分支，行为就会随机器而变。
-2. **drift 探测的硬编码常量**。`generatedClaudeHookPaths`（`inspect-project-state.ts:121-128`）与 `ignoredReferenceOrSecretPaths`（`:129-132`）是 TS 里的字面量，不来自契约。契约里已有对应的 `legacy-claude-hook-shims` / `reference-and-secret-surfaces-preserve` 动作，两边同时改才不漂移。第 4 条不变量在这两处还没有真正兑现。
+2. **drift 探测的硬编码常量**。`ignoredReferenceOrSecretPaths`（`inspect-project-state.ts`）是 TS 里的字面量，不来自契约。契约里已有对应的 `reference-and-secret-surfaces-preserve` 动作，两边同时改才不漂移。第 4 条不变量在这一处还没有真正兑现。
 3. **stack 分支的组合爆炸**。`init-project.sh` 的 5 个 stack 各自硬编码依赖列表。第 6 个 stack 的边际成本是线性的，但每个 stack 的依赖版本腐化是独立的，没有任何检查覆盖它们。
 
 ### 3.4 验证面
@@ -217,4 +217,4 @@ bun scripts/inspect-project-state.ts --repo . --format text
 ## Optimization Backlog
 
 
-- `generatedClaudeHookPaths` 与 `ignoredReferenceOrSecretPaths`（`scripts/inspect-project-state.ts:121-132`）应改为从契约的 `legacy-claude-hook-shims` 与 `reference-and-secret-surfaces-preserve` 动作读取（`assets/workflow-contract.v1.json:1241`、`:1597`）。
+- `ignoredReferenceOrSecretPaths`（`scripts/inspect-project-state.ts`）应改为从契约的 `reference-and-secret-surfaces-preserve` 动作读取。

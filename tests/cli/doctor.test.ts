@@ -1676,14 +1676,14 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
 });
 
 describe('doctor install profile', () => {
-  test('cloud doctor identifies a retained legacy Claude hook and its file', () => withTempHome('repo-harness-doctor-cloud-hooks', home => {
+  test('cloud doctor identifies a retained Claude hook and its file', () => withTempHome('repo-harness-doctor-cloud-hooks', home => {
     const env = { HOME: home, BUN_INSTALL: path.join(home, '.bun'), REPO_HARNESS_HOME: path.join(home, '.repo-harness') };
     recordPluginSelection(env, [], [], 'cloud');
     const settings = path.join(home, '.claude', 'settings.json');
     fs.mkdirSync(path.dirname(settings));
     fs.writeFileSync(settings, JSON.stringify({ hooks: { Stop: [{ hooks: [
       { type: 'command', command: 'echo user hook' },
-      { type: 'command', command: 'HOOK_HOST=claude repo-harness hook Stop --route default' },
+      { type: 'command', command: ': repo-harness-managed-hook-v1; repo-harness-hook Stop --route default' },
     ] }] } }));
 
     withEnv(env, () => {

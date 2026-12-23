@@ -1,55 +1,33 @@
-import { createHash } from 'crypto';
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
 import { dirname, join } from 'path';
+import { renderGlobalRulesBlock, type ReportingLanguage } from '../../src/cli/installer/global-context';
+import { hashManagedTree, OWNER_MARKER } from '../../src/effects/managed-tree';
+import release from '../fixtures/upgrade-v0.38.0-project.json';
 
-const FIXTURES = join(import.meta.dir, '../fixtures');
-export const UPGRADE_BLOBS = join(FIXTURES, 'upgrade-release-blobs');
-export type UpgradeFixture = 'upgrade-v0.10-project' | 'upgrade-v0.10-home' | 'upgrade-v0.19.5-home';
-interface Provenance {
-  fixture_path: string;
-  tag: string;
-  commit: string;
-  path: string;
-  blob_sha: string;
-  mode: number;
-}
+/** Path to bytes of each file that `rh init` of v0.38.0 wrote in an empty repository. */
+export const RELEASED_PROJECT: Readonly<Record<string, string>> = release.files;
 
-export function upgradeFixtureProvenance(name: UpgradeFixture): Provenance[] {
-  const entries: Provenance[] = JSON.parse(readFileSync(join(FIXTURES, name, 'provenance.json'), 'utf8'));
-  for (const entry of entries) {
-    if (!entry.fixture_path || entry.fixture_path.includes('\\')
-      || entry.fixture_path.split('/').some((part) => ['', '.', '..'].includes(part))
-      || !/^[a-f0-9]{40}$/.test(entry.blob_sha) || ![0o644, 0o755].includes(entry.mode)) {
-      throw new Error(`Invalid upgrade fixture entry in ${name}`);
-    }
+/** Write `files` below `root`. */
+export function writeTree(root: string, files: Readonly<Record<string, string>>): void {
+  for (const [path, bytes] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), bytes);
   }
-  return entries;
 }
 
-function readBlob(entry: Provenance) {
-  const bytes = readFileSync(join(UPGRADE_BLOBS, entry.blob_sha));
-  const actual = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
-  if (actual !== entry.blob_sha) throw new Error(`Upgrade fixture blob mismatch: ${entry.blob_sha}`);
-  return bytes;
+/** A skill copy of an older release, with the owner marker that the installer writes. */
+export function writeOlderSkill(path: string): void {
+  writeTree(path, { 'SKILL.md': '# Older release\n', 'references/guide.md': '# Older guide\n' });
+  writeFileSync(join(path, OWNER_MARKER), `${JSON.stringify({ owner: 'repo-harness', surface: 'command-facade', content_hash: hashManagedTree(path) })}\n`);
 }
 
-export function readUpgradeFixture(name: UpgradeFixture, path: string) {
-  const entry = upgradeFixtureProvenance(name).find((item) => item.fixture_path === path);
-  if (!entry) throw new Error(`Upgrade fixture file is missing: ${name}/${path}`);
-  return readBlob(entry);
-}
-
-/** Rebuild a file or tree from the release manifest. Keep its bytes and modes. */
-export function copyUpgradeFixture(name: UpgradeFixture, path: string, target: string): void {
-  const entries = upgradeFixtureProvenance(name).filter((entry) => !path
-    || entry.fixture_path === path || entry.fixture_path.startsWith(`${path}/`));
-  if (entries.length === 0) throw new Error(`Upgrade fixture path is missing: ${name}/${path}`);
-  for (const entry of entries) {
-    const relative = path ? entry.fixture_path.slice(path.length).replace(/^\//, '') : entry.fixture_path;
-    const destination = relative ? join(target, relative) : target;
-    const bytes = readBlob(entry);
-    mkdirSync(dirname(destination), { recursive: true });
-    writeFileSync(destination, bytes);
-    chmodSync(destination, entry.mode);
-  }
+/** The rules block that v0.41.0 wrote in a host rules file. */
+export function releasedRulesBlock(language: ReportingLanguage = { preset: 'en', instruction: 'Use English to report to user.' }): string {
+  const root = mkdtempSync(join(tmpdir(), 'released-rules-'));
+  try {
+    const template = readFileSync(join(import.meta.dir, '../fixtures/global-rules/released-v0.41.0-template.md'), 'utf8');
+    writeTree(root, { 'assets/reference-configs/global-working-rules.md': template });
+    return renderGlobalRulesBlock(root, language);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 }

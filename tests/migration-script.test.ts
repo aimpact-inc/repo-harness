@@ -5,6 +5,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { planAdoption } from "../src/effects/adoption/plan";
 import { applyAdoptionPlan } from "../src/effects/fs-transaction";
+import { RELEASED_PROJECT, writeTree } from "./helpers/upgrade-fixtures";
 
 describe("adoption migration cutover", () => {
   test("retired shell migration entrypoints are absent from canonical helper inventory", () => {
@@ -30,18 +31,16 @@ describe("adoption migration cutover", () => {
 
   test("known generated cleanup retains an explicit transaction backup", () => {
     const repo = mkdtempSync(join(tmpdir(), "adoption-cleanup-"));
-    const root = join(import.meta.dir, "..");
     try {
       expect(spawnSync("git", ["init", "-q"], { cwd: repo }).status).toBe(0);
-      mkdirSync(join(repo, "scripts"), { recursive: true });
-      const generated = readFileSync(join(root, "scripts/check-deploy-sql-order.sh"), "utf-8");
-      writeFileSync(join(repo, "scripts/check-deploy-sql-order.sh"), generated);
+      const path = "docs/reference-configs/heartbeat-triage.md";
+      writeTree(repo, { [path]: RELEASED_PROJECT[path]! });
       const apply = applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "standard", apply: true }), { record: "ledger", env: process.env });
       expect(apply.ok).toBe(true);
-      const removed = apply.results.find((result) => result.path === "scripts/check-deploy-sql-order.sh" && result.kind === "remove");
+      const removed = apply.results.find((result) => result.path === path && result.kind === "remove");
       expect(removed?.status).toBe("applied");
       expect(removed?.backupPath).toContain(".ai/harness/backups/fs-transaction/");
-      expect(existsSync(join(repo, "scripts/check-deploy-sql-order.sh"))).toBe(false);
+      expect(existsSync(join(repo, path))).toBe(false);
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }

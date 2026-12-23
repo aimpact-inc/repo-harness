@@ -93,33 +93,6 @@ describe("workflow contract manifest", () => {
     expect(contract.migrations.upgrade?.actionClasses).toContain("reconfigure");
     expect(contract.migrations.upgrade?.safety.removeOnlyOwnership).toBe("known_generated");
     expect(contract.migrations.upgrade?.actions.some((action) => action.action === "remove" && action.ownership === "known_generated")).toBe(true);
-    const retiredDrift = contract.migrations.upgrade?.actions.find((action) => action.id === "legacy-architecture-drift-helper");
-    expect(retiredDrift?.action).toBe("remove");
-    expect(retiredDrift?.ownership).toBe("known_generated");
-    expect(retiredDrift?.paths).toContain("assets/templates/helpers/architecture-drift.sh");
-    const legacyRootHelpers = contract.migrations.upgrade?.actions.find((action) => action.id === "legacy-root-helper-runtime");
-    expect(legacyRootHelpers?.action).toBe("remove");
-    expect(legacyRootHelpers?.ownership).toBe("known_generated");
-    expect(legacyRootHelpers?.cleanupMode).toBe("generated_helper");
-    expect(legacyRootHelpers?.paths).toContain("scripts/architecture-drift.sh");
-    expect(legacyRootHelpers?.paths).toContain("scripts/check-task-workflow.sh");
-    expect(legacyRootHelpers?.paths).toContain("scripts/architecture-queue.sh");
-    const queueScaffold = contract.migrations.upgrade?.actions.find((action) => action.id === "architecture-request-queue-scaffold");
-    expect(queueScaffold?.action).toBe("remove");
-    expect(queueScaffold?.cleanupMode).toBe("exact_fingerprint");
-    expect(queueScaffold?.paths).toEqual([".ai/harness/architecture/.gitkeep", ".ai/harness/architecture/events.jsonl", "docs/architecture/requests/.gitkeep"]);
-    const retiredScaffolds = contract.migrations.upgrade?.actions.find((action) => action.id === "retired-plan-task-scaffolds");
-    expect(retiredScaffolds?.action).toBe("remove");
-    expect(retiredScaffolds?.cleanupMode).toBe("exact_fingerprint");
-    expect(retiredScaffolds?.paths).toEqual([
-      "tasks/current.md",
-      ".claude/templates/plan.template.md",
-      ".claude/templates/sprint.template.md",
-      ".claude/templates/contract.template.md",
-      "tasks/workstreams/.gitkeep",
-      ".ai/harness/active-plan",
-    ]);
-    expect(contract.migrations.upgrade?.actions.some((action) => action.id === "stale-project-copies")).toBe(false);
   });
 
   test("helper descriptions should cover the helper inventory 1:1 with non-empty text", () => {
@@ -364,7 +337,7 @@ describe("state inspection and legacy doc migration", () => {
     }
   });
 
-  test("inspector should produce an upgrade plan for current-v1 repos with stale managed config", () => {
+  test("inspector should produce an upgrade plan for current-v1 repos with custom Claude hooks", () => {
     const repo = mkdtempSync(join(tmpdir(), "inspect-project-state-current-stale-"));
 
     try {
@@ -373,31 +346,13 @@ describe("state inspection and legacy doc migration", () => {
       mkdirSync(join(repo, ".ai", "harness"), { recursive: true });
       mkdirSync(join(repo, ".claude", "hooks"), { recursive: true });
       writeFileSync(join(repo, ".ai", "harness", "policy.json"), JSON.stringify({ version: 1 }, null, 2));
-      writeFileSync(join(repo, ".claude", "hooks", "run-hook.sh"), "#!/bin/bash\necho generated\n");
       writeFileSync(join(repo, ".claude", "hooks", "custom-bash.sh"), "#!/bin/bash\necho custom\n");
 
       const result = inspectRepo(repo);
       expect(result.mode).toBe("audit");
       expect(result.legacy_contract_version).toBe("current-v1");
-      expect(result.drift_signals).toContain("stale-generated-claude-hook-shims");
-      expect(result.upgrade_plan.map((item) => item.id)).toContain("legacy-claude-hook-shims");
       expect(result.upgrade_plan.map((item) => item.id)).toContain("custom-claude-hooks-preserve");
-      expect(result.upgrade_plan.find((item) => item.id === "legacy-claude-hook-shims")?.ownership).toBe("known_generated");
-    } finally {
-      rmSync(repo, { recursive: true, force: true });
-    }
-  });
-
-  test("inspector should prefer audit over skill-factory for initialized repos", () => {
-    const repo = mkdtempSync(join(tmpdir(), "inspect-project-state-audit-"));
-
-    try {
-      mkdirSync(join(repo, "plans"), { recursive: true });
-      mkdirSync(join(repo, "tasks"), { recursive: true });
-      mkdirSync(join(repo, ".claude", "skill-factory"), { recursive: true });
-
-      const result = inspectRepo(repo);
-      expect(result.mode).toBe("audit");
+      expect(result.upgrade_plan.find((item) => item.id === "custom-claude-hooks-preserve")?.ownership).toBe("user_authored");
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }

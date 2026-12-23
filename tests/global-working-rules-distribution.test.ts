@@ -19,6 +19,7 @@ import {
 import { REPORTING_PRESETS } from "../src/core/host-config/reporting-languages";
 import { AntigravityHooksPathError } from "../src/effects/host-config/gate";
 import { legacySections } from "../scripts/check-released-managed-values";
+import { releasedRulesBlock } from "./helpers/upgrade-fixtures";
 import { insertMarkedBlock, removeMarkedBlock } from "../src/core/host-config/marked-block";
 import { isReleasedGlobalRulesSection } from "../src/effects/upgrade/released-values";
 import { withTempRepo } from "./helpers/repo-fixture";
@@ -281,8 +282,7 @@ describe("global working rules distribution", () => {
     expect(inspectGlobalContext(content, ROOT).state).toBe("managed-stale");
     expect(planGlobalRulesAdoption(content, ROOT)).toBeNull();
     // A released block needs no template: a missing package root still proves it.
-    const released = readFileSync(join(ROOT, "tests/fixtures/global-rules/released-v0.23.1-en.md"), "utf-8");
-    expect(planGlobalRulesAdoption(released, join(ROOT, "missing-package-root"))).toMatchObject({ kind: "created", backup: null });
+    expect(planGlobalRulesAdoption(releasedRulesBlock(), join(ROOT, "missing-package-root"))).toMatchObject({ kind: "created", backup: null });
     const crlf = `user content\r\n\r\n${zhBlock().replace(/\n/g, "\r\n")}`;
     const removal = removeMarkedBlock(crlf, "global-working-rules");
     expect(crlf.slice(0, removal.at) + crlf.slice(removal.at + removal.removed.length)).toBe("user content\r\n");

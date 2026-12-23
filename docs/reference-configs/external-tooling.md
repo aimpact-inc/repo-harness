@@ -101,16 +101,12 @@ leftovers. `setup check` and a successful `update` print one
 count and the upgrade command. Update does not run cleanup.
 
 `upgrade --apply` also refreshes old owned copies of still-shipped skills from
-this package. It refreshes the contract template only when an old ownership
-hash matches. It keeps changed copies. It preserves legacy workflow-state
-libraries.
+this package. It keeps changed copies.
 Update continues to report counts only. This puts destructive changes and copy
 replacement under the same explicit, backed-up transaction.
 
-Old merge-gate state, v0.10.0 archives, and older backups are report-only by
-default. Use `upgrade --apply --include-state-artifacts` to select these artifacts
-for removal. This flag still requires ownership proof. Unknown artifacts stay.
-The third-party `codex@openai-codex` Claude plugin and user rule lines in
+The check knows the files that releases from 0.38.0 onward wrote. It does not
+list a leftover of an older release. The third-party `codex@openai-codex` Claude plugin and user rule lines in
 `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` are always report-only.
 
 Project items without ownership proof stay report-only. An operator records a

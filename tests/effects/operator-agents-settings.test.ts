@@ -35,6 +35,7 @@ import { acquireRuntimeTransactionLock, globalRuntimeScope } from '../../src/eff
 import { agyCatalogScript, type AgyCatalogFixture } from '../helpers/agy-cli-fixture';
 import { operatorAuditPath } from '../../src/effects/operator/write-audit';
 import { recordPluginSelection } from '../helpers/install-ownership';
+import { releasedRulesBlock } from '../helpers/upgrade-fixtures';
 
 const PROBE: AgentRuntimeProbeV1 = {
   protocol: 1,
@@ -127,9 +128,9 @@ describe('language settings routes', () => {
     mkdirSync(join(h.home, '.claude'), { recursive: true });
     mkdirSync(join(h.home, '.codex'), { recursive: true });
     writeFileSync(join(h.home, '.claude', 'CLAUDE.md'), renderGlobalRulesBlock(resolve(import.meta.dir, '../..'), { preset: 'custom', instruction: 'Report in French.' }));
-    writeFileSync(join(h.home, '.codex', 'AGENTS.md'), readFileSync(resolve(import.meta.dir, '../fixtures/global-rules/released-v0.23.1-en.md')));
+    writeFileSync(join(h.home, '.codex', 'AGENTS.md'), releasedRulesBlock());
     expect(await (await fetch(`${h.server.url}${reportPath}`)).json()).toEqual({ hosts: [
-      { host: 'claude', state: 'managed-current', preset: 'custom' }, { host: 'codex', state: 'managed-unrecorded', preset: null },
+      { host: 'claude', state: 'managed-current', preset: 'custom' }, { host: 'codex', state: 'managed-stale', preset: 'en' },
       ...notSetUp,
     ] });
     const claude = readFileSync(join(h.home, '.claude', 'CLAUDE.md'));

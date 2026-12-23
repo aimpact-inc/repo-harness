@@ -4,9 +4,7 @@ import { existsSync, lstatSync, readFileSync } from 'fs';
 import { basename, dirname, isAbsolute, join, normalize, sep } from 'path';
 import {
   MANAGED_TAG,
-  isRepoHarnessLegacyTypedHookCommand,
   isRepoHarnessManagedHookCommand,
-  retiredHookCommands,
 } from '../../core/adoption/managed-hook-config';
 import { claudeFragmentOwner } from '../../core/host-config/claude-config';
 import { jsonFragment, jsonFragmentValue, managedHookSelectors, removeJsonFragment } from '../../core/host-config/json-fragment';
@@ -50,7 +48,7 @@ const isObjectValue = (value: unknown): value is Record<string, unknown> => valu
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** A path as `shellQuote` quotes it; the group is the quoted text. */
 const QUOTED = String.raw`'((?:[^'\n]|'\\'')*)'`;
-/** `exec <Bun> <bundle>` as v0.26.6 and later wrote it, with the machine's resolved paths. */
+/** `exec <Bun> <bundle>`, with the machine's resolved paths. */
 const MACHINE_EXEC = `exec ${QUOTED} ${QUOTED}`;
 const TAGGED = `: ${MANAGED_TAG}; `;
 
@@ -69,27 +67,25 @@ function isReleasedPath(quoted: string, names: readonly string[], parent?: strin
   try { return lstatSync(path).isFile(); } catch { return false; }
 }
 
-/** True when the command is one that a release wrote with this tail: `exec repo-harness-hook` before v0.26.6, `MACHINE_EXEC` since. */
+/** True when the command is one that a release wrote with this tail. */
 function isReleasedExec(command: string, head: string, tail: string): boolean {
-  if (command === `${head}exec repo-harness-hook${tail}`) return true;
   const [, bun, bundle] = new RegExp(`^${escapeRegExp(head)}${MACHINE_EXEC}${escapeRegExp(tail)}$`).exec(command) ?? [];
   return bun !== undefined && isReleasedPath(bun, ['bun', 'bun.exe']) && isReleasedPath(bundle!, ['hook-entry.js'], 'dist');
 }
 
 /**
- * Every route that a release's route registry held, v0.10.0 to HEAD. The
+ * Every route that the route registry of a release since the upgrade floor held. The
  * event and route id of a selector come from the command itself, so they
  * prove nothing until they are one of these.
  */
 const RELEASED_ROUTES: ReadonlySet<string> = new Set([
-  'PostToolUse always', 'PostToolUse bash', 'PostToolUse edit', 'PreToolUse bash', 'PreToolUse edit', 'PreToolUse question', 'PreToolUse subagent', 'SessionStart default',
-  'Stop default', 'SubagentStart context', 'SubagentStop quality', 'UserPromptSubmit default', 'UserPromptSubmit delegation', 'UserPromptSubmit inbox',
+  'PreToolUse bash', 'PreToolUse edit', 'PreToolUse question', 'PreToolUse subagent', 'SessionStart default',
+  'Stop default', 'SubagentStart context', 'UserPromptSubmit inbox',
 ]);
 
 /**
  * True when the command is a tagged command that a release wrote for one
- * released route of a host: v0.10.0 to v0.22.x fell back to
- * `repo-harness hook`; v0.23.0 and later checked the opt-in marker first:
+ * released route of a host. It checks the opt-in marker first:
  * `workflow-contract.json`, then `policy.json` or the former marker.
  */
 const RELEASED_MARKER_TESTS: readonly string[] = [
@@ -100,8 +96,7 @@ const RELEASED_MARKER_TESTS: readonly string[] = [
 function isReleasedHookCommand(command: string, host: HookHost, event: string, routeId: string): boolean {
   if (!RELEASED_ROUTES.has(`${event} ${routeId}`)) return false;
   const tail = ` ${event} --route ${routeId}`;
-  return command === `${TAGGED}repo=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0; export HOOK_REPO_ROOT="$repo"; if command -v repo-harness-hook >/dev/null 2>&1; then HOOK_HOST=${host} exec repo-harness-hook${tail}; fi; command -v repo-harness >/dev/null 2>&1 || exit 0; HOOK_HOST=${host} exec repo-harness hook${tail}`
-    || RELEASED_MARKER_TESTS.some((test) => isReleasedExec(command,
+  return RELEASED_MARKER_TESTS.some((test) => isReleasedExec(command,
       `${TAGGED}repo=$(git rev-parse --show-toplevel 2>/dev/null) && ${test} || exit 0; export HOOK_REPO_ROOT="$repo"; HOOK_HOST=${host} `, tail));
 }
 
@@ -109,9 +104,7 @@ function isReleasedHookCommand(command: string, host: HookHost, event: string, r
  * True when a tagged hook entry has exactly the shape that the old writer
  * wrote, keys within {matcher, hooks} and one hook with keys within {type,
  * command, timeout}, type `command`, and its command is one that a release
- * wrote for the selector's route on this host. `managedHookSelectors` already
- * proved that an untagged command is a legacy typed or retired command, each
- * an exact text. A user's segment anywhere in a tagged command fails the
+ * wrote for the selector's route on this host. A user's segment anywhere in a tagged command fails the
  * proof (I1, #3237).
  */
 function isReleasedHookEntry(selector: string, value: unknown, host: HookHost): boolean {
@@ -121,13 +114,12 @@ function isReleasedHookEntry(selector: string, value: unknown, host: HookHost): 
   const hook = hooks[0];
   if (!isObjectValue(hook) || !ONLY(hook, ['type', 'command', 'timeout']) || hook.type !== 'command' || typeof hook.command !== 'string'
     || (hook.timeout !== undefined && typeof hook.timeout !== 'number')) return false;
-  if (isRepoHarnessLegacyTypedHookCommand(hook.command) || retiredHookCommands().has(hook.command)) return true;
   if (!hook.command.startsWith(TAGGED)) return false;
   const [, event, routeId] = /^hooks\.([^.[\]]+)\[([^[\]]+)\]$/.exec(selector) ?? [];
   return event !== undefined && isReleasedHookCommand(hook.command, host, event, routeId!);
 }
 
-/** True when the status line is one that a release wrote: v0.26.2 and later, with the same `exec` as the hook commands. */
+/** True when the status line is one that a release wrote: with the same `exec` as the hook commands. */
 function isReleasedStatusLine(value: unknown): boolean {
   return isObjectValue(value) && ONLY(value, ['type', 'command']) && value.type === 'command' && typeof value.command === 'string'
     && isReleasedExec(value.command, TAGGED, ' statusline');

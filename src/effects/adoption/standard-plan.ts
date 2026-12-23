@@ -13,7 +13,7 @@ import { planLegacyLeftovers } from "../upgrade/legacy-inventory";
 import { runGit } from "../git/run-git";
 import { pruneUnknownPolicyKeys } from "../../core/workflow/policy-schema";
 import { withoutRepositorySelectingGitEnv } from "../git/runner";
-import { MANAGED_PACKAGE_SCRIPTS, RETIRED_PACKAGE_SCRIPT_KEYS } from "../../core/adoption/package-scripts";
+import { MANAGED_PACKAGE_SCRIPTS } from "../../core/adoption/package-scripts";
 import { isReleasedPackageScript } from "../upgrade/released-values";
 
 const ASSET_ROOT = join(import.meta.dir, "..", "..", "..", "assets");
@@ -243,12 +243,8 @@ function addLegacyCleanup(repoRoot: string, operations: AdoptionOperation[]): Ad
   const warnings: AdoptionWarning[] = [];
   for (const item of plan.items) {
     const path = relative(resolve(repoRoot), item.path).split(sep).join("/");
-    // The repository hook strip is a host-config gate write after the transaction (#2854): its file copy stays out of the working tree.
-    if (item.action === "strip-entry") continue;
     if (item.action === "report") {
-      if (item.surface === "hook-entry") {
-        warnings.push({ code: "hook-settings-not-editable", message: `Preserving ${path}: ${item.reason}`, risk: "medium" });
-      } else if (item.reason === "Current bytes do not match the declared retired generated asset.") {
+      if (item.reason === "Current bytes do not match the declared retired generated asset.") {
         warnings.push({ code: "known-generated-fingerprint-mismatch", message: `Preserving ${path}: current bytes do not match the declared retired generated asset`, risk: "medium" });
       }
       continue;
@@ -266,11 +262,6 @@ function addPackageOperation(repoRoot: string, operations: AdoptionOperation[]):
   if (!current) return [];
   const scripts = isObject(current.scripts) ? { ...current.scripts } : {};
   const kept: string[] = [];
-  for (const key of RETIRED_PACKAGE_SCRIPT_KEYS) {
-    if (!Object.hasOwn(scripts, key)) continue;
-    if (isReleasedPackageScript(key, scripts[key])) delete scripts[key];
-    else kept.push(`${key}: ${JSON.stringify(scripts[key])}`);
-  }
   for (const [key, value] of Object.entries(MANAGED_PACKAGE_SCRIPTS)) {
     if (!Object.hasOwn(scripts, key) || scripts[key] === value || isReleasedPackageScript(key, scripts[key])) scripts[key] = value;
     else kept.push(`${key}: ${JSON.stringify(scripts[key])} (current value: ${JSON.stringify(value)})`);

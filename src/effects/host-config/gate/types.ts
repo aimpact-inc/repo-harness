@@ -3,7 +3,6 @@ import {
   type FileBaseline,
   type FileFormat,
   type FileRecord,
-  type FragmentEdit,
   type FragmentRecord,
   type FragmentRequest,
   type HostConfigBackupPolicy,
@@ -269,16 +268,6 @@ export interface HostConfigGate {
    * already has a record keeps it (`recorded`), so an adoption can run again.
    */
   adopt(path: string, adoption: HostConfigAdoption): 'adopted' | 'recorded';
-  /**
-   * Take out text that no fragment record names (a hook entry that an earlier
-   * rh version wrote) from a file that hashes to `expectedSha256`. Each removal
-   * gets the content after the removals before it and must return a pure
-   * deletion of text in it. The file before goes to the vault as the record's
-   * `external_backup`, and no fragment record is added: a revert never puts
-   * the removed text back. The hash of the written file, or null when the
-   * removals change nothing.
-   */
-  removeUnrecordedText(path: string, expectedSha256: Sha256, removals: readonly ((content: string) => FragmentEdit)[]): Sha256 | null;
   /** The fragment records of one path, its links followed. */
   recorded(path: string): readonly FragmentRecord[];
   /**

@@ -65,7 +65,7 @@ import { hashManagedTree } from '../src/effects/managed-tree';
 import { HostConfigError, type PathRecord } from '../src/core/host-config/types';
 import { buildManagedHooks } from '../src/cli/installer/managed-entries';
 import { runUserUninstall } from '../src/cli/installer/uninstall';
-import { copyUpgradeFixture } from './helpers/upgrade-fixtures';
+import { writeOlderSkill, writeTree } from './helpers/upgrade-fixtures';
 import { writeFakeHc } from './helpers/fake-hc';
 import { writeBunWrapper, writeShellExecutableFixture } from './helpers/repo-fixture';
 import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
@@ -306,7 +306,7 @@ describe('install selection', () => {
   test('one managed tree hash matches the actual copy projection with embedded Git metadata', () => withHome((env) => {
     const source = join(env.HOME!, 'release-skill');
     const copied = join(env.HOME!, 'copied-skill');
-    copyUpgradeFixture('upgrade-v0.19.5-home', '.codex/skills/repo-harness-cross-review', source);
+    writeOlderSkill(source);
     expect(spawnSync('git', ['init', '-q', source], { env }).status).toBe(0);
     const contract = JSON.parse(readFileSync(join(ROOT, 'assets/workflow-contract.v1.json'), 'utf8'));
     cpSync(stageInstalledSkillCopy(source, 'canonical-skill', env.HOME!, contract), copied, { recursive: true });
@@ -344,7 +344,7 @@ describe('install selection', () => {
   test('refresh retains a markerless owned directory record under its owner and writes the records in key order', () => withHome((env) => {
     const path = join(env.HOME!, '.codex/skills/repo-harness-cross-review');
     const fleet = join(env.HOME!, '.codex/agents/explorer.toml');
-    copyUpgradeFixture('upgrade-v0.19.5-home', '.codex/skills/repo-harness-cross-review', path);
+    writeTree(path, { 'SKILL.md': '# Older release\n' });
     writePath(fleet, '# managed\n');
     const previousHash = hashManagedTree(path);
     recordInstallOwnership([path, fleet], env);

@@ -222,7 +222,7 @@ function stagedProjectionRoots(home: string, target: StagedSkillTarget, piSelect
   const hosts = target === 'antigravity' ? [] : hostIds(target);
   const roots = hosts.map((host) => hostSkillRoot(home, host, env));
   if (target === 'both' && piSelected) roots.push(hostSkillRoot(home, 'pi', env));
-  if (target === 'antigravity' || hasRecordedAntigravityState(env, false)) {
+  if (target === 'antigravity' || hasRecordedAntigravityState(env)) {
     checkAntigravityPath(antigravitySkillsDirHostPath(env), 'directory');
     roots.push(antigravitySkillRoot(home));
   }

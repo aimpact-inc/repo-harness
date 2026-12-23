@@ -446,7 +446,7 @@ function refreshInWorktree(path: string, worktree: string, base: RefreshBase, ow
   const applied = applyAdoptionPlan({ ...planned.plan, apply: true }, { record: 'commit', env });
   const init = initApplyResult(applied.ok, planned.plan.summary.plannedTotal, planned.plan.warnings, applied, []);
   if (!init.ok) return { path, status: 'failed', init, error: `init refresh failed: ${init.errors?.join('; ') || 'not ok'}` };
-  const upgrade = runUpgrade({ cwd: worktree, callerCwd, scope: 'project', apply: true, env, legacyWorktreeCleanup: false, repositoryHookRecord: 'commit' });
+  const upgrade = runUpgrade({ cwd: worktree, callerCwd, scope: 'project', apply: true, env, legacyWorktreeCleanup: false });
   if (upgrade.error) return { path, status: 'failed', init, upgrade, error: `project upgrade failed: ${upgrade.error}` };
 
   const step = (args: readonly string[]): string => {

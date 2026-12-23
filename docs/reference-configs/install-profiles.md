@@ -307,7 +307,8 @@ not read or write a vault.
 reporting language, so later runs need no input. Repo-harness rules are
 replaced: the managed block and any unmarked `# Global Working Rules` copy with
 the sections that repo-harness shipped. All other sections are user rules and
-stay unchanged. A file without a recorded language needs the language once:
+stay unchanged. An edited managed block also stays. A file without the managed
+block needs the language once:
 
 ```bash
 rh update --report-language zh-CN
@@ -319,9 +320,7 @@ The Environment page of the desktop app sets the language of each host
 separately.
 
 Without it, the run continues. The file is not written, and the rules step
-reports it as `skipped` with this command. An older CLI that updates to this
-version has no flag, so the first update reports the file; the next
-`rh update --report-language <language>` refreshes it. A file
+reports it as `skipped` with this command. A file
 with unbalanced markers, a symlink, or a file that is not a regular file is
 also skipped with the next action. A file without rules is written only when
 the flag is given. The files are part of the install transaction backup.
@@ -429,6 +428,14 @@ bun add -g repo-harness@0.40.2 --no-cache && rh update --version 0.40.2
 bun add -g repo-harness@<version> --no-cache && rh update
 ```
 
+On a host with no install state, for example one that has only an old repository
+ledger, the first command has one more step, because `rh update` of 0.40.2 needs a
+recorded installation:
+
+```bash
+bun add -g repo-harness@0.40.2 --no-cache && rh install --no-cli && rh update --version 0.40.2
+```
+
 0.40.2 is the bridge because it reads the older records and also retires the
 CodeGraph host configuration, which hosts from 0.38.0 to 0.40.1 need too. It
 does not read a protocol 1 or 2 state, so the message puts these steps first:
@@ -446,7 +453,9 @@ adapter-only installation of 0.37.x has the same protocol 5 ledger as 0.38.0, so
 the check cannot refuse it, and this release treats it as current.
 
 A repository records no version, so `rh upgrade` cannot refuse an old
-repository. It keeps and reports each file that it does not recognise.
+repository. It leaves each leftover of a release before 0.38.0 in place and does
+not list it. To clean such repositories, preview and apply `rh upgrade
+--registered` with 0.44.1 before you update to a later release.
 
 A source `git revert` does not restore a user's ledger.
 

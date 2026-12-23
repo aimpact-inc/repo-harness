@@ -4,7 +4,6 @@ import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mk
 import { tmpdir } from 'os';
 import { basename, dirname, join, relative } from 'path';
 import { formatUpgradeResult, installOwnershipReader, runUpgrade, runUpgradeDecide, UPGRADE_AUDIT_MAX_RECORDS } from '../../src/cli/commands/upgrade';
-import { runConfigRestore } from '../../src/cli/commands/config';
 import { runAdoptionApply } from '../../src/cli/commands/adoption-plan';
 import { LEGACY_WORKTREE_PROVIDER_DEFERRED, runLegacyWorktreeCleanup } from '../../src/effects/upgrade/legacy-worktree-cleanup';
 import { localMergeMode, planManagedWorktreeSweep, sweepManagedWorktrees, type WorktreeSweepPlan } from '../../src/effects/state/coordination-worktree-topology';
@@ -19,7 +18,7 @@ import { hashManagedTree } from '../../src/effects/managed-tree';
 import { applyGlobalContextRefresh, preflightGlobalContextRefresh } from '../../src/cli/installer/global-context';
 import expectedReleaseInventory from './upgrade.expected.json';
 import workflowContract from '../../assets/workflow-contract.v1.json';
-import { copyUpgradeFixture, readUpgradeFixture, upgradeFixtureProvenance as provenance, UPGRADE_BLOBS, type UpgradeFixture } from '../helpers/upgrade-fixtures';
+import { RELEASED_PROJECT, writeOlderSkill, writeTree } from '../helpers/upgrade-fixtures';
 import { formatRegisteredUpgradeResult, runRegisteredUpgrade, type RegisteredRepoResult } from '../../src/cli/commands/upgrade-registered';
 import { adoptedRepo, commitAll, git, registeredReposFixture, worktreeSnapshot, writeRegistry, type RegisteredReposFixture } from '../helpers/registered-repos';
 // The sweep's process inventory is a fixture input: Linux CI cannot prove that /proc lists every process.
@@ -30,15 +29,7 @@ import type { PathRecord } from '../../src/core/host-config/types';
 import { ownedPath, pathRecordHost, pathRecordKey, readPathRecords } from '../../src/effects/host-config/path-records';
 
 const ROOT = join(import.meta.dir, '../..');
-const FIXTURES = join(ROOT, 'tests/fixtures');
 const CLI = join(ROOT, 'src/cli/index.ts');
-function seed(name: UpgradeFixture, target: string): void {
-  for (const entry of provenance(name)) {
-    if (entry.fixture_path.startsWith('release-source/')) continue;
-    const dest = join(target, entry.fixture_path);
-    copyUpgradeFixture(name, entry.fixture_path, dest);
-  }
-}
 /** Include all file bytes and links. Never follow a link into another tree. */
 function tree(root: string): Record<string, string> {
   const result: Record<string, string> = {};
@@ -61,40 +52,16 @@ function sandbox(run: (opts: { cwd: string; home: string; packageRoot: string })
   const home = join(root, 'home');
   mkdirSync(cwd); mkdirSync(home);
   expect(spawnSync('git', ['init', '-q', cwd]).status).toBe(0);
-  if (fixtures) { seed('upgrade-v0.10-project', cwd); seed('upgrade-v0.10-home', home); }
+  if (fixtures) seedRelease(cwd, home);
   try { run({ cwd, home, packageRoot: ROOT }); }
   finally { rmSync(root, { recursive: true, force: true }); }
 }
 function put(path: string, content: string): void { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, content); }
-/**
- * The v0.10 installer selects facades with `profile_facades | grep -Fxq` under pipefail. Bash writes one line per
- * write(), so a grep that exits on an early match can make the next write raise SIGPIPE and drop the facade (#2374).
- * This grep reads all of stdin before the real grep runs. It changes only the pipe timing, not the selection.
- */
-function drainingGrepDir(home: string): string {
-  const realGrep = Bun.which('grep');
-  if (!realGrep) throw new Error('grep is required to run the v0.10 installer');
-  const dir = join(dirname(home), 'draining-grep-bin');
-  put(join(dir, 'grep'), `#!/bin/sh
-operands=0
-for arg in "$@"; do case "$arg" in -*) ;; *) operands=$((operands + 1)) ;; esac; done
-[ "$operands" -gt 1 ] && exec '${realGrep}' "$@"
-input=$(mktemp) || exit 2
-cat >"$input"
-'${realGrep}' "$@" <"$input"
-status=$?
-rm -f "$input"
-exit "$status"
-`);
-  chmodSync(join(dir, 'grep'), 0o755);
-  return dir;
-}
-const projectHook = '.ai/hooks/prompt-guard.sh';
-/** A released hook without a shim path, matcher Edit|Write and timeout 30, read from the manifest that the cleanup reads. */
-const RELEASED_HOOK = (JSON.parse(readFileSync(join(ROOT, 'assets/released-managed-values.v1.json'), 'utf8')) as {
-  hookRenderings: { entries: { event: string; block: Record<string, unknown>; hook: Record<string, unknown> }[] };
-}).hookRenderings.entries.find(({ block, hook }) => block.matcher === 'Edit|Write' && hook.timeout === 30 && !String(hook.command).includes('{{shim}}'))!;
-const CUSTOMIZED_HOOK = 'A repo-harness hook differs from every hook that a release wrote; preserve current bytes.';
+/** A retired file that 0.38.0 wrote in a repository, and a facade that 0.38.0 installed on a host and 0.44.0 retired. */
+const RETIRED_DOC = 'docs/reference-configs/heartbeat-triage.md';
+const RETIRED_SKILL = '.claude/skills/repo-harness-advisor';
+const OLDER_SKILL = '.codex/skills/repo-harness-cross-review';
+const rootTemplate = readFileSync(join(ROOT, 'assets/templates/root-context.md'), 'utf8');
 const ownership = (opts: { home: string }) => installOwnershipReader({ ...process.env, HOME: opts.home });
 /** The state of an older package: every plugin record carries that older version. */
 function priorState(version: string) {
@@ -111,37 +78,20 @@ function seedRecord(home: string, path: string, record: Pick<PathRecord, 'owner'
   return full;
 }
 
-describe('upgrade with real release bytes', () => {
-  test('every fixture file has release provenance and its recorded Git blob identity', () => {
-    const listedBlobs = new Set<string>();
-    for (const name of ['upgrade-v0.10-project', 'upgrade-v0.10-home', 'upgrade-v0.19.5-home'] as const) {
-      const listed = new Set<string>();
-      for (const entry of provenance(name)) {
-        expect(entry.tag).toMatch(/^v0\./);
-        expect(entry.commit).toMatch(/^[a-f0-9]{40}$/);
-        expect(entry.path.length).toBeGreaterThan(0);
-        const file = join(UPGRADE_BLOBS, entry.blob_sha);
-        const result = spawnSync('git', ['hash-object', '--no-filters', file], { encoding: 'utf8' });
-        expect(result.status).toBe(0);
-        expect(result.stdout.trim()).toBe(entry.blob_sha);
-        listed.add(entry.fixture_path);
-        listedBlobs.add(entry.blob_sha);
-      }
-      expect(readdirSync(join(FIXTURES, name))).toEqual(['provenance.json']);
-      sandbox(({ home }) => {
-        copyUpgradeFixture(name, '', home);
-        for (const [path, bytes] of Object.entries(tree(home))) {
-          if (bytes !== 'directory') expect(listed.has(path)).toBe(true);
-        }
-        for (const entry of provenance(name)) {
-          expect(readFileSync(join(home, entry.fixture_path))).toEqual(readUpgradeFixture(name, entry.fixture_path));
-          expect(lstatSync(join(home, entry.fixture_path)).mode & 0o777).toBe(entry.mode);
-        }
-      }, false);
-    }
-    expect(readdirSync(UPGRADE_BLOBS).sort()).toEqual([...listedBlobs].sort());
-  });
+/** A committed repository of 0.38.0, and a host with one retired and one older skill that the ledger records. */
+function seedRelease(cwd: string, home: string): void {
+  writeTree(cwd, RELEASED_PROJECT);
+  const identity = ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false'];
+  for (const args of [['add', '-Af'], [...identity, 'commit', '-qm', 'adopt']]) expect(spawnSync('git', args, { cwd }).status).toBe(0);
+  put(installStateFixturePath({ HOME: home }), JSON.stringify(priorState('0.38.0')));
+  for (const [name, owner] of [[RETIRED_SKILL, 'peer-runtime'], [OLDER_SKILL, 'cross-review']] as const) {
+    const path = join(home, name);
+    writeOlderSkill(path);
+    seedRecord(home, path, { owner, committed: { type: 'directory', sha256: hashManagedTree(path) } });
+  }
+}
 
+describe('upgrade with real release bytes', () => {
   test('CLI check returns structured ownership and writes no bytes or directories', () => sandbox((opts) => {
     const beforeHome = tree(opts.home); const beforeRepo = tree(opts.cwd);
     const result = spawnSync(process.execPath, [CLI, 'upgrade', '--json'], {
@@ -149,126 +99,29 @@ describe('upgrade with real release bytes', () => {
     });
     expect(result.status).toBe(1);
     const { items } = JSON.parse(result.stdout);
-    expect(items.length).toBeGreaterThan(0);
     expect(items.map((item: Record<string, string>) => [item.location, item.surface,
-      relative(item.location === 'global' ? opts.home : opts.cwd, item.path!), item.retiredBy,
-      item.ownership, item.proof, item.action, item.hookEvent ?? null, item.hookCommand ?? null,
+      relative(item.location === 'global' ? opts.home : opts.cwd, item.path!), item.retiredBy, item.ownership, item.proof, item.action,
     ])).toEqual(expectedReleaseInventory);
-    expect(items).toContainEqual(expect.objectContaining({
-      location: 'project', surface: 'file', path: join(opts.cwd, projectHook),
-      ownership: 'owned-clean', proof: 'historical-fingerprint', action: 'remove',
-    }));
-    expect(items).toContainEqual(expect.objectContaining({
-      location: 'global', path: join(opts.home, '.repo-harness/hook-shim.sh'),
-      ownership: 'owned-clean', proof: 'historical-fingerprint', action: 'remove',
-    }));
     expect(tree(opts.home)).toEqual(beforeHome); expect(tree(opts.cwd)).toEqual(beforeRepo);
   }));
 
-  test('check classifies a fixed release subset with a golden ownership report', () => sandbox((opts) => {
-    for (const path of [projectHook, 'scripts/capture-plan.sh']) {
-      put(join(opts.cwd, path), readUpgradeFixture('upgrade-v0.10-project', path).toString('utf8'));
-    }
-    seed('upgrade-v0.19.5-home', opts.home);
-    const items = planLegacyLeftovers({ ...opts, scope: 'all', installOwnership: ownership(opts) }).items;
-    const targets = [join(opts.cwd, projectHook), join(opts.cwd, 'scripts/capture-plan.sh'), join(opts.home, '.codex/skills/claude-plan'), join(opts.home, '.codex/skills/repo-harness-cross-review')];
-    expect(items.filter((item) => targets.includes(item.path)).map(({ path, ownership, proof, action }) => ({ path, ownership, proof, action })).sort((a, b) => a.path.localeCompare(b.path))).toEqual(targets.map((path) => ({ path, ownership: 'owned-clean' as const, proof: 'historical-fingerprint' as const, action: path.endsWith('/repo-harness-cross-review') ? 'refresh' as const : 'remove' as const })).sort((a, b) => a.path.localeCompare(b.path)));
-  }, false));
-
-  test('apply preserves modified surfaces, user files, docs and sibling hook keys', () => sandbox((opts) => {
-    seed('upgrade-v0.19.5-home', opts.home);
-    const modified = [join(opts.cwd, projectHook), join(opts.home, '.repo-harness/hook-shim.sh'), join(opts.home, '.codex/skills/claude-plan/SKILL.md')];
-    for (const path of modified) writeFileSync(path, `${readFileSync(path, 'utf8')}\nuser edit\n`);
-    const custom = join(opts.cwd, 'scripts/custom-owner-hook.sh'); put(custom, 'user script\n');
-    const doc = join(opts.cwd, 'AGENTS.md'); put(doc, 'Run .ai/hooks/prompt-guard.sh for old setup.\n');
-    const settingsPath = join(opts.home, '.claude/settings.json');
-    const settings = JSON.parse(readFileSync(settingsPath, 'utf8'));
-    settings.hooks.Stop ??= [];
-    settings.hooks.Stop.push({ matcher: 'user', hooks: [{ type: 'command', command: 'echo user hook' }] });
-    const config = { first: 'preserve', ...settings, last: { enabled: true } };
-    writeFileSync(settingsPath, JSON.stringify(config, null, 2));
-    chmodSync(settingsPath, 0o600);
+  test('apply preserves modified surfaces, user files and docs, and leftovers of releases before the floor', () => sandbox((opts) => {
+    const skill = join(opts.home, OLDER_SKILL, 'SKILL.md');
+    const modified = [join(opts.cwd, RETIRED_DOC), join(opts.cwd, 'AGENTS.md'), join(opts.cwd, 'tasks/lessons.md'), skill];
+    for (const path of modified) appendFileSync(path, '\nuser edit\n');
+    appendFileSync(join(opts.cwd, 'AGENTS.md'), `Read ${RETIRED_DOC}.\n`);
+    // The upgrade no longer names what a release before 0.38.0 wrote: it neither edits nor lists these files.
+    const older = { '.ai/hooks/prompt-guard.sh': '#!/bin/bash\n', 'scripts/capture-plan.sh': '#!/bin/bash\n', 'scripts/custom-owner-hook.sh': 'user script\n',
+      '.claude/settings.json': JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'bash .ai/hooks/run-hook.sh stop-orchestrator.sh' }] }] } }) };
+    writeTree(opts.cwd, older); writeTree(opts.home, older);
+    const before = [...modified, ...[opts.cwd, opts.home].flatMap((root) => Object.keys(older).map((path) => join(root, path)))].map((path) => [path, readFileSync(path, 'utf8')]);
     const result = runUpgrade({ ...opts, apply: true });
-    expect(result.exitCode).toBe(0); expect(result.removedPaths.length).toBeGreaterThan(0);
-    for (const path of modified) expect(readFileSync(path, 'utf8')).toContain('user edit');
-    expect(readFileSync(custom, 'utf8')).toBe('user script\n');
-    expect(readFileSync(doc, 'utf8')).toContain('prompt-guard.sh');
-    expect(result.items.find((item) => item.path === doc)?.action).toBe('report');
-    expect(lstatSync(settingsPath).mode & 0o777).toBe(0o600);
-    const next = JSON.parse(readFileSync(settingsPath, 'utf8'));
-    expect(Object.keys(next)).toEqual(Object.keys(config));
-    expect(next.hooks.Stop).toContainEqual({ matcher: 'user', hooks: [{ type: 'command', command: 'echo user hook' }] });
-    expect(next.first).toBe('preserve'); expect(next.last).toEqual({ enabled: true });
-    expect(existsSync(join(opts.home, '.codex/skills/repo-harness-cross-review/SKILL.md'))).toBe(true);
-    expect(readFileSync(join(opts.home, '.codex/skills/repo-harness-cross-review/SKILL.md'), 'utf8')).toBe(readUpgradeFixture('upgrade-v0.19.5-home', '.codex/skills/repo-harness-cross-review/SKILL.md').toString());
-    expect(existsSync(join(opts.home, '.codex/skills/repo-harness-cross-review/references/codex-plugin-mode.md'))).toBe(true);
-    expect(result.items.some((item) => item.ownership !== 'owned-clean' && item.action === 'report')).toBe(true);
-  }));
-
-  test('global cleanup keeps user commands that contain retired hook paths', () => sandbox((opts) => {
-    const shim = join(opts.home, '.repo-harness/hook-shim.sh');
-    const userCommands = [
-      'echo .ai/hooks/run-hook.sh',
-      'echo .claude/hooks/run-hook.sh',
-      `echo ${shim}`,
-      `${shim} --user-option`,
-      `bash "${shim}"`,
-      'repo-harness hook Stop --route user',
-    ];
-    // The user's own layout: a tab or four-space indent, and a member with its own spacing.
-    const layout = (indent: string, value: Record<string, unknown>) => `{\n${indent}"custom" :  [1,2],${JSON.stringify(value, null, indent).slice(1)}`;
-    const indents: Record<string, string> = { '.claude/settings.json': '\t', '.codex/hooks.json': '    ' };
-    const before: Record<string, string> = {};
-    for (const name of ['.claude/settings.json', '.codex/hooks.json']) {
-      const path = join(opts.home, name);
-      const settings = JSON.parse(readFileSync(path, 'utf8'));
-      const userHooks = userCommands.map((command) => ({ type: 'command', command }));
-      settings.hooks.Stop = [{ matcher: 'user', hooks: userHooks }, { hooks: [{ type: 'command', command: `bash ${shim} stop-orchestrator.sh`, timeout: 30 }] }];
-      before[name] = layout(indents[name]!, settings);
-      writeFileSync(path, before[name]);
+    expect(result.exitCode, result.error).toBe(0); expect(result.removedPaths.length).toBeGreaterThan(0);
+    expect(before.map(([path]) => [path, readFileSync(path!, 'utf8')])).toEqual(before);
+    expect(result.items.filter((item) => Object.keys(older).some((path) => item.path.endsWith(path)))).toEqual([]);
+    for (const path of [join(opts.cwd, RETIRED_DOC), join(opts.cwd, 'AGENTS.md'), dirname(skill)]) {
+      expect(result.items.find((item) => item.path === path)?.action, path).toBe('report');
     }
-    const plan = planLegacyLeftovers({ ...opts, scope: 'global', installOwnership: ownership(opts) });
-    expect(plan.items.filter((item) => userCommands.includes(item.hookCommand!))).toEqual([]);
-    expect(plan.items.filter((item) => item.hookCommand === `bash ${shim} stop-orchestrator.sh`)).toHaveLength(2);
-    expect(plan.items.some((item) => item.hookEvent === 'SessionStart')).toBe(true);
-    const result = runUpgrade({ ...opts, scope: 'global', apply: true });
-    expect(result.exitCode).toBe(0);
-    const sha = (text: string) => `sha256:${new Bun.CryptoHasher('sha256').update(text).digest('hex')}`;
-    const ledger = JSON.parse(readFileSync(join(opts.home, '.repo-harness/config/ledger.json'), 'utf8'));
-    for (const name of ['.claude/settings.json', '.codex/hooks.json']) {
-      const after = readFileSync(join(opts.home, name), 'utf8');
-      const settings = JSON.parse(after);
-      expect(settings.hooks.Stop).toEqual([{
-        matcher: 'user', hooks: userCommands.map((command) => ({ type: 'command', command })),
-      }]);
-      expect(settings.hooks.SessionStart).toBeUndefined();
-      // Text edits: only the legacy commands and the containers that they emptied go.
-      const { custom: _custom, ...rest } = settings;
-      expect(after).toBe(layout(indents[name]!, rest));
-      expect(ledger.files[join(opts.home, name)]).toEqual({ kind: 'text_block', baseline: { state: 'unknown' }, committed: { type: 'file', sha256: sha(after) },
-        backup: null, external_backup: sha(before[name]!), external_change: false });
-    }
-    expect(ledger.fragments).toEqual([]);
-
-    // A repository hook file gets the same text edits through the repository gate: its ledger keeps the file before, outside the worktree.
-    const project = join(opts.cwd, '.claude/settings.json');
-    const legacy = JSON.parse(readFileSync(project, 'utf8')).hooks.Stop[0].hooks[0];
-    const user = { type: 'command', command: 'echo project user' };
-    // Each copy of a released command is its own removal.
-    const projectBefore = layout('\t', { hooks: { Stop: [{ hooks: [legacy, user] }, { hooks: [legacy] }], Empty: [] } });
-    writeFileSync(project, projectBefore);
-    expect(runUpgrade({ ...opts, scope: 'project' }).items.filter((item) => item.hookCommand === legacy.command)).toHaveLength(2);
-    const applied = runUpgrade({ ...opts, scope: 'project', apply: true });
-    expect(applied.exitCode).toBe(0);
-    expect(applied.removedPaths).toContain(project);
-    expect(readFileSync(project, 'utf8')).toBe(layout('\t', { hooks: { Stop: [{ hooks: [user] }], Empty: [] } }));
-    const backups = join(opts.cwd, '.ai/harness/backups');
-    const copies = existsSync(backups) ? readdirSync(backups, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8')) : [];
-    expect(copies).not.toContain(projectBefore);
-    const repos = join(opts.home, '.repo-harness/config/repos');
-    expect(JSON.parse(readFileSync(join(repos, readdirSync(repos)[0]!, 'ledger.json'), 'utf8')).paths[project]).toMatchObject({ kind: 'replaced', host: 'claude', baseline: { sha256: sha(projectBefore) } });
-    expect(runConfigRestore({ HOME: opts.home }, project, { repo: opts.cwd }).exitCode).toBe(0);
-    expect(readFileSync(project, 'utf8')).toBe(projectBefore);
   }));
 
   test('the cleanup audit log keeps only the newest records', () => sandbox((opts) => {
@@ -286,113 +139,24 @@ describe('upgrade with real release bytes', () => {
     expect(records.at(-1).removed_paths).toEqual(result.removedPaths);
   }));
 
-  test.each(['default', 'custom', 'custom-trailing-slash', 'custom-relative'])('global cleanup removes real installer shim commands from %s REPO_HARNESS_HOME', (kind) => sandbox((opts) => {
-    const base = join(opts.home, kind === 'default' ? '.repo-harness' : 'custom-runtime');
-    const harnessHome = kind === 'custom-trailing-slash' ? `${base}/` : kind === 'custom-relative' ? 'custom-runtime' : base;
-    const shim = `${harnessHome}/hook-shim.sh`;
-    const installer = join(opts.home, 'v0.10-installer/scripts/repo-harness.sh');
-    copyUpgradeFixture('upgrade-v0.10-home', 'release-source/scripts/repo-harness.sh', installer);
-    const generated = spawnSync('bash', ['-c', 'source "$1" help >/dev/null; build_hooks_json', 'release-installer', installer], {
-      env: { ...process.env, HOME: opts.home, REPO_HARNESS_HOME: harnessHome }, encoding: 'utf8',
-    });
-    expect(generated.status, generated.stderr).toBe(0);
-    const hooks: Record<string, { hooks: { type: string; command: string }[] }[]> = JSON.parse(generated.stdout);
-    const legacy = Object.values(hooks).flatMap((blocks) => blocks.flatMap((block) => block.hooks.map((hook) => hook.command)));
-    expect(legacy).toHaveLength(11);
-    expect(legacy).toContain(`bash ${shim} session-start-context.sh`);
-    const user = [
-      `echo ${legacy[0]}`,
-      `${legacy[0]} --user-option`,
-      `bash ${shim} user-owner.sh`,
-      ': repo-harness-managed-hook-v1; repo-harness-hook Stop --route default',
-    ].map((command) => ({ type: 'command', command }));
-    for (const name of ['.claude/settings.json', '.codex/hooks.json']) {
-      put(join(opts.home, name), JSON.stringify({ owner: 'user', hooks: {
-        ...hooks, Stop: [...hooks.Stop, { matcher: 'user', hooks: user }],
-      } }));
-    }
-    const env = { REPO_HARNESS_HOME: harnessHome };
-    const plan = runUpgrade({ ...opts, env, scope: 'global' });
-    expect(plan.items.filter((item) => legacy.includes(item.hookCommand!))).toHaveLength(22);
-    expect(plan.items.filter((item) => user.some((hook) => hook.command === item.hookCommand))).toEqual([]);
-    const result = runUpgrade({ ...opts, env, scope: 'global', apply: true });
-    expect(result.exitCode).toBe(0);
-    for (const name of ['.claude/settings.json', '.codex/hooks.json']) {
-      expect(JSON.parse(readFileSync(join(opts.home, name), 'utf8'))).toEqual({
-        owner: 'user', hooks: { Stop: [{ matcher: 'user', hooks: user }] },
-      });
-    }
-  }));
-
-  test('global cleanup removes four early installer shim hooks and keeps user mentions', () => sandbox((opts) => {
-    const release = spawnSync('git', ['show', 'v0.1.2:scripts/repo-harness.sh'], { cwd: ROOT, encoding: 'utf8' });
-    expect(release.status, release.stderr).toBe(0);
-    const installer = join(opts.home, 'release-source/scripts/repo-harness.sh');
-    put(installer, release.stdout);
-    const generated = spawnSync('bash', ['-c', 'source "$1" help >/dev/null; build_hooks_json', 'early-release-installer', installer], {
-      env: { ...process.env, HOME: opts.home }, encoding: 'utf8',
-    });
-    expect(generated.status, generated.stderr).toBe(0);
-    const hooks: Record<string, { hooks: { type: string; command: string }[] }[]> = JSON.parse(generated.stdout);
-    const names = ['trace-event.sh', 'context-pressure-hook.sh', 'autoresearch-advisory.sh', 'finalize-handoff.sh'];
-    const legacy = Object.values(hooks).flatMap((blocks) => blocks.flatMap((block) => block.hooks.map((hook) => hook.command)));
-    const early = legacy.filter((command) => names.some((name) => command.endsWith(` ${name}`)));
-    expect([...new Set(early)].sort()).toEqual(names.map((name) => `bash ${opts.home}/.repo-harness/hook-shim.sh ${name}`).sort());
-    const user = [...new Set(early)].flatMap((command) => [`echo ${command}`, `${command} --user-option`])
-      .map((command) => ({ type: 'command', command }));
-    for (const name of ['.claude/settings.json', '.codex/hooks.json']) {
-      put(join(opts.home, name), JSON.stringify({ owner: 'user', hooks: {
-        ...hooks, Stop: [...hooks.Stop, { matcher: 'user', hooks: user }],
-      } }));
-    }
-    const plan = runUpgrade({ ...opts, scope: 'global' });
-    expect(plan.items.filter((item) => early.includes(item.hookCommand!))).toHaveLength(early.length * 2);
-    expect(plan.items.filter((item) => user.some((hook) => hook.command === item.hookCommand))).toEqual([]);
-    expect(runUpgrade({ ...opts, scope: 'global', apply: true }).exitCode).toBe(0);
-    for (const name of ['.claude/settings.json', '.codex/hooks.json']) {
-      expect(JSON.parse(readFileSync(join(opts.home, name), 'utf8'))).toEqual({
-        owner: 'user', hooks: { Stop: [{ matcher: 'user', hooks: user }] },
-      });
-    }
-  }));
-
-  test('global cleanup reports legacy typed commands that no release wrote and keeps their file', () => sandbox((opts) => {
-    const legacy = [
-      'HOOK_HOST=codex repo-harness hook PreToolUse --route edit',
-      'HOOK_HOST=claude repo-harness hook SessionStart --route default',
-      'repo-harness hook Stop --route quality',
-    ];
-    const user = [
-      ...legacy.flatMap((command) => [`echo ${command}`, `${command}; echo user`, `${command}\n`]),
-      'repo-harness hook Stop --route user',
-      'HOOK_HOST=other repo-harness hook Stop --route quality',
-      'HOOK_HOST=codex repo-harness hook Unknown --route default',
-    ].map((command) => ({ type: 'command', command }));
-    const [claude, codex] = ['.claude/settings.json', '.codex/hooks.json'].map((name) => join(opts.home, name));
-    // No release tag rendered the bare typed form, so a file that holds it is reported; look-alike user commands are not rh's.
-    const typed = JSON.stringify({ hooks: { Stop: [{ hooks: [...legacy.map((command) => ({ type: 'command', command })), ...user] }] } });
-    const userOnly = JSON.stringify({ hooks: { Stop: [{ matcher: 'mixed', hooks: user }] } });
-    put(claude!, typed);
-    put(codex!, userOnly);
-    const plan = runUpgrade({ ...opts, scope: 'global' });
-    expect(plan.items.filter((item) => item.path === claude)).toEqual([expect.objectContaining({ action: 'report', reason: CUSTOMIZED_HOOK })]);
-    expect(plan.items.filter((item) => item.path === codex)).toEqual([]);
-    expect(runUpgrade({ ...opts, scope: 'global', apply: true }).exitCode).toBe(0);
-    expect([readFileSync(claude!, 'utf8'), readFileSync(codex!, 'utf8')]).toEqual([typed, userOnly]);
-  }, false));
-
-  test('a second apply removes nothing and changes no bytes', () => sandbox((opts) => {
-    expect(runUpgrade({ ...opts, apply: true }).exitCode).toBe(0);
+  test('apply removes or refreshes each leftover of a 0.38.0 repository, and a second apply changes no bytes', () => sandbox((opts) => {
+    const planned = planLegacyLeftovers({ ...opts, scope: 'project', installOwnership: ownership(opts) }).items;
+    const result = runUpgrade({ ...opts, apply: true });
+    expect(result.exitCode, result.error).toBe(0);
+    for (const item of planned) expect(item.action === 'refresh' ? readFileSync(item.path, 'utf8') === rootTemplate : !existsSync(item.path), item.path).toBe(true);
+    // init keeps the first four current, and 0.38.0 wrote another spec text than the seed that the upgrade removes.
+    const kept = Object.keys(RELEASED_PROJECT).filter((path) => existsSync(join(opts.cwd, path)));
+    expect(kept).toEqual(['.ai/context/capabilities.json', '.ai/harness/policy.json', '.ai/harness/workflow-contract.json', '.gitignore', 'AGENTS.md', 'CLAUDE.md', 'docs/spec.md']);
     const beforeHome = tree(opts.home); const beforeRepo = tree(opts.cwd);
     const second = runUpgrade({ ...opts, apply: true });
-    expect(second.exitCode).toBe(0); expect(second.removedPaths).toEqual([]);
+    expect(second.exitCode).toBe(0); expect([...second.removedPaths, ...second.refreshedPaths]).toEqual([]);
     expect(tree(opts.home)).toEqual(beforeHome); expect(tree(opts.cwd)).toEqual(beforeRepo);
   }));
 
-  test('global backups restore exact pre-apply target bytes, a completed run deletes its project copies, and repository hook files come back by restore --repo', () => sandbox((opts) => {
-    // Project files other than hook files hold proved rh bytes; a completed run keeps no copy of them (#2903).
+  test('global backups restore exact pre-apply target bytes, and a completed run deletes its project copies', () => sandbox((opts) => {
+    // Project files hold proved rh bytes; a completed run keeps no copy of them (#2903).
     const originals = new Map(planLegacyLeftovers({ ...opts, scope: 'all', installOwnership: ownership(opts) }).items
-      .filter((item) => item.action !== 'report' && (item.location === 'global' || item.surface === 'hook-entry'))
+      .filter((item) => item.action === 'remove' && item.location === 'global')
       .map((item) => [item.path, lstatSync(item.path).isDirectory() ? tree(item.path) : readFileSync(item.path).toString('base64')]));
     const result = runUpgrade({ ...opts, apply: true });
     expect(result.exitCode).toBe(0); expect(result.backupPath).toBeDefined();
@@ -409,12 +173,12 @@ describe('upgrade with real release bytes', () => {
       rmSync(snapshot.path, { recursive: true, force: true });
       cpSync(snapshot.backup_path, snapshot.path, { recursive: true, verbatimSymlinks: true });
     }
-    expect(runConfigRestore({ HOME: opts.home }, undefined, { repo: opts.cwd }).exitCode).toBe(0);
+    expect(originals.size).toBe(1);
     for (const [path, bytes] of originals) expect(typeof bytes === 'string' ? readFileSync(path).toString('base64') : tree(path)).toEqual(bytes);
   }));
 
   test('TOCTOU edit after backup stays and appears as a report', () => sandbox((opts) => {
-    const target = join(opts.cwd, projectHook);
+    const target = join(opts.cwd, RETIRED_DOC);
     const result = runUpgrade({ ...opts, scope: 'project', apply: true }, { beforeRemove(item) { if (item.path === target) writeFileSync(target, 'concurrent user edit\n'); } });
     expect(result.exitCode).toBe(0); expect(readFileSync(target, 'utf8')).toBe('concurrent user edit\n');
     expect(result.items.find((item) => item.path === target)?.action).toBe('report');
@@ -439,243 +203,24 @@ describe('upgrade with real release bytes', () => {
     for (const [path, content] of Object.entries(before)) expect(tree(opts.cwd)[path]).toBe(content);
   }));
 
-  test('a global hook rollback restores only the files that the gate wrote, and their ledger records', () => sandbox((opts) => {
-    const names = ['.claude/settings.json', '.codex/hooks.json'].map((name) => join(opts.home, name));
-    const original = JSON.stringify({ hooks: { [RELEASED_HOOK.event]: [{ ...RELEASED_HOOK.block, hooks: [RELEASED_HOOK.hook, { command: 'echo user' }] }] } });
-    for (const name of names) put(name, original);
-    const config = join(opts.home, '.repo-harness/config');
-    mkdirSync(join(config, 'vault'), { recursive: true });
-    const identity = () => names.map((name) => ({ ino: statSync(name).ino, bytes: readFileSync(name, 'utf8') }));
-    const before = identity();
-    const lastAudit = () => JSON.parse(readFileSync(join(opts.home, '.repo-harness/upgrade-cleanup.log.jsonl'), 'utf8').trim().split('\n').at(-1)!);
-
-    // The gate cannot publish its records, so it writes no hook file and the rollback touches none.
-    try {
-      const refused = runUpgrade({ ...opts, scope: 'global', apply: true }, { beforeRemove() { chmodSync(config, 0o500); } });
-      expect(refused.exitCode).toBe(1);
-    } finally { chmodSync(config, 0o700); }
-    expect(identity()).toEqual(before);
-    expect(lastAudit().attempted_paths).toEqual([]);
-
-    // A failure after the first gate write: that file and its ledger record go back; the second file was never written.
-    const failed = runUpgrade({ ...opts, scope: 'global', apply: true }, { beforeRemove(item) { if (item.path === names[1]) throw new Error('injected'); } });
-    expect(failed.exitCode).toBe(1);
-    expect(lastAudit().rolled_back_paths).toEqual([names[0]]);
-    expect(identity().map(({ bytes }) => bytes)).toEqual([original, original]);
-    expect(identity()[1]).toEqual(before[1]);
-    expect(existsSync(join(config, 'ledger.json'))).toBe(false);
-
-    // A file that changed after the gate wrote it keeps the new bytes, and the ledger keeps its cleanup record.
-    const sha = (text: string) => `sha256:${new Bun.CryptoHasher('sha256').update(text).digest('hex')}`;
-    const recorded = () => JSON.parse(readFileSync(join(config, 'ledger.json'), 'utf8')).files[names[0]!]?.committed.sha256;
-    let cleaned = '';
-    const changed = runUpgrade({ ...opts, scope: 'global', apply: true }, { beforeRemove(item) {
-      if (item.path !== names[1]) return;
-      cleaned = readFileSync(names[0]!, 'utf8');
-      writeFileSync(names[0]!, '{"user":"edit"}');
-      throw new Error('injected');
-    } });
-    expect({ exitCode: changed.exitCode, rolledBack: lastAudit().rolled_back_paths, file: readFileSync(names[0]!, 'utf8'), record: recorded() })
-      .toEqual({ exitCode: 1, rolledBack: [], file: '{"user":"edit"}', record: sha(cleaned) });
-    expect(changed.error).toContain(`${names[0]}: the target changed before the write: ${names[0]}; the ledger keeps the cleanup record, and the file before the cleanup is kept at`);
-
-    // The file goes back first; when the ledger rollback then fails, the error says so and the record stays ahead of the file.
-    rmSync(join(config, 'ledger.json'));
-    writeFileSync(names[0]!, original);
-    try {
-      const unresolved = runUpgrade({ ...opts, scope: 'global', apply: true }, { beforeRemove(item) {
-        if (item.path !== names[1]) return;
-        chmodSync(config, 0o500);
-        throw new Error('injected');
-      } });
-      expect(unresolved.error).toContain('host configuration rollback');
-    } finally { chmodSync(config, 0o700); }
-    expect({ file: readFileSync(names[0]!, 'utf8'), record: recorded() }).toEqual({ file: original, record: sha(cleaned) });
-  }, false));
-
-  // Exact bytes of assets/templates/root-context.md at v0.37.3.
-  const RELEASED_ROOT_CONTEXT = `# Repo Agent Context
-
-This is the root routing contract for Claude Code and Codex. Load this before task-local artifacts.
-
-## Workflow
-- Multi-agent work follows the \`repo-harness-issue-flow\` skill (\`~/.claude/skills/repo-harness-issue-flow/\` or \`~/.codex/skills/repo-harness-issue-flow/\`): roles, claims, handoff, dispatch, acceptance and merge.
-- \`docs/architecture/archimap.html\` is the single architecture entry when the architecture projection writes it. Change boundaries only through \`repo-harness-architecture\`; do not hand-write other architecture docs.
-- Keep four hard boundaries: main publication, deletion, credentials/permissions, and release/production operations.
-- Only when the current task explicitly authorizes main publication, and \`publication.acceptance_merge\` is \`on\` in the policy on the PR base, is publication allowed; the skill defines who merges. Push/tag need task authorization. Deletion, credentials/permissions and release/production need user approval. An explicit no-merge instruction always wins.
-- The diff's Review by risk tier (\`docs/reference-configs/agentic-development-flow.md#review-by-risk\`) selects independent review; the skill defines the reviewers and their model families. Changing implementation and test assertions together does not raise the tier.
-- Create task worktrees only at \`/tmp/<repo>-wt-<slug>\` (Windows: the OS temp directory) with \`rh worktrees start --issue <number>\`, or \`git worktree add\` with that path. Never create one beside the main checkout (\`../\`). Commit or push before a reboot or a tmp cleanup. Closeout and sweep remove only merged, clean and unowned worktrees; to keep one, give it an unmerged commit, keep it dirty, or mark or lock it.
-- For non-trivial work, follow the global Progressive Due Diligence rule (P1 map, P2 trace, P3 decision) before design decisions or code edits.
-- Read \`tasks/lessons.md\` at session start and apply its active lessons. Current repo state and evidence override a lesson.
-- Ordinary tasks use the PR description: goal, scope, changes, verification, risk and rollback. No plan, contract, review, notes or approval artifact is mandatory. Record a one-time decision in the issue.
-- Read the current request and repo-local agent context, work on a branch, make bounded commits, verify once, then report the PR outcome. Finish the main task first. Fix a small problem found on the way directly; for a large problem, open a GitHub issue before you work on it.
-- GitHub operations (PRs, reviews, merges, labels, releases, comments) go only through the gh/git CLI or the GitHub API. Never use simulated browser clicks on github.com: the account can be banned.
-
-## Code Optimization Principles
-- Identify observable conditions, controllable inputs, the invariant and the actual pressure point before changing structure.
-- Keep one source of truth for each datum; other representations are deterministic projections with drift checks.
-- Do not add steady-state compatibility code, dual authority, semantic fallbacks, aliases or shadow parsers; one-shot migrations fail closed and remove the retired path.
-- Share components only for observed reuse or a cross-module invariant. Do not convert a single-package repository into a workspace without an independently meaningful consumer boundary.
-- Prefer platform/standard-library features, then installed dependencies, and the smallest direct implementation; shrink obsolete code before adding layers.
-- Never satisfy a requirement with a substitute that only looks compliant; say what cannot be done and flag the deviation in the PR.
-
-## Testing
-- Run the repository type check and the affected tests once after the implementation is stable.
-- Prefer a focused failing regression before a bug fix. For other work, select tests by observable risk and owning runtime boundary, including error and recovery paths.
-- Use \`bun run test:files <affected tests> --timeout 60000 --max-concurrency 1\`; extend existing coverage before creating a new test file.
-- Report added test lines, added product lines and added test files in the PR as data; the report blocks no merge.
-- Never modify or delete a test assertion to make a test pass; justify every necessary test change item by item in the PR.
-- Report failed, timed-out, incomplete or omitted coverage explicitly; do not manufacture receipts.
-
-## Writing
-- Write human-facing documents in the language set by \`.ai/harness/policy.json#documentation.language\`; keep section headers, field keys and technical terms in English.
-- Write output text in a plain technical style: short sentences, one idea per sentence, active voice. For \`en\`, follow ASD-STE100 Simplified Technical English. For \`zh-CN\`, write plain Chinese (简明中文) with the same rules and keep technical terms in English. For \`follow-user\`, use the user's language with the same rules.
-- Prefer high information density: evidence first, mechanism and business effect second. Delete process commentary, repeated summaries and transitions that exist only for completeness.
-- A conclusion must add a cause, mechanism, constraint, testable prediction or business effect.
-
-## UI
-- Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.
-`;
-
-  const RETIRED_RC_FIXTURE = join(FIXTURES, 'retired-flow-reference-configs');
-  const RETIRED_RC_DOCS = [
-    'handoff-protocol.md', 'workflow-orchestration.md', 'development-protocol.md',
-    'sprint-contracts.md', 'contract-brief-example.md', 'contract-brief-example-bugfix.md',
-  ];
-  const retiredRcPaths = () => [
-    'CLAUDE.md', 'AGENTS.md',
-    ...RETIRED_RC_DOCS.map((name) => `docs/reference-configs/${name}`),
-    'docs/architecture/snapshots/.gitkeep', 'docs/architecture/domains/.gitkeep',
-  ];
-
-  test('retired flow reference configs migrate by exact fingerprint while user edits and populated directories stay', () => sandbox((opts) => {
-    cpSync(RETIRED_RC_FIXTURE, opts.cwd, { recursive: true });
-    const modified = join(opts.cwd, 'docs/reference-configs/sprint-contracts.md');
-    writeFileSync(modified, `${readFileSync(modified, 'utf8')}user edit\n`);
-    put(join(opts.cwd, 'docs/architecture/snapshots/user-note.md'), '# User snapshot\n');
-    const rootTemplate = readFileSync(join(ROOT, 'assets/templates/root-context.md'), 'utf8');
-    const rootHash = legacyPathSnapshot(join(ROOT, 'assets/templates/root-context.md'))?.contentHash;
-    const rootFingerprints = workflowContract.migrations.upgrade.actions.find((action) => action.id === 'retired-flow-root-context')?.fingerprints;
-    expect([rootFingerprints?.['CLAUDE.md'], rootFingerprints?.['AGENTS.md'], rootFingerprints?.['GEMINI.md']]).toEqual([rootHash, rootHash, rootHash]);
-
+  test('a released root context refreshes, and an edited one stays', () => sandbox((opts) => {
+    const [clean, edited] = [join(opts.cwd, 'CLAUDE.md'), join(opts.cwd, 'AGENTS.md')];
+    const released = readFileSync(clean, 'utf8');
+    appendFileSync(edited, 'user edit\n');
+    const rootHash = legacyPathSnapshot(join(ROOT, 'assets/templates/root-context.md'))?.contentHash ?? '';
+    const fingerprints = workflowContract.migrations.upgrade.actions.find((action) => action.id === 'retired-flow-root-context')?.fingerprints as Record<string, string> | undefined;
+    expect(fingerprints).toEqual({ 'CLAUDE.md': rootHash, 'AGENTS.md': rootHash, 'GEMINI.md': rootHash });
     const check = runUpgrade({ ...opts, scope: 'project' });
-    for (const name of RETIRED_RC_DOCS.filter((name) => name !== 'sprint-contracts.md')) {
-      expect(check.items.find((item) => item.path === join(opts.cwd, 'docs/reference-configs', name))).toEqual(expect.objectContaining({
-        action: 'remove', ownership: 'owned-clean', proof: 'historical-fingerprint',
-      }));
-    }
-    expect(check.items.find((item) => item.path === modified)).toEqual(expect.objectContaining({
-      action: 'report', ownership: 'unowned', proof: null,
-    }));
-    expect(check.items.find((item) => item.path === join(opts.cwd, 'docs/architecture/snapshots/.gitkeep'))).toEqual(expect.objectContaining({
-      action: 'report', ownership: 'owned-clean', proof: 'historical-fingerprint',
-    }));
-    expect(check.items.find((item) => item.path === join(opts.cwd, 'docs/architecture/domains/.gitkeep'))).toEqual(expect.objectContaining({
-      action: 'remove', ownership: 'owned-clean', proof: 'historical-fingerprint',
-    }));
-    for (const name of ['CLAUDE.md', 'AGENTS.md']) {
-      expect(check.items.find((item) => item.path === join(opts.cwd, name))).toEqual(expect.objectContaining({
-        action: 'refresh', ownership: 'owned-clean', proof: 'historical-fingerprint',
-      }));
-    }
-
+    expect(check.items.find((item) => item.path === clean)).toMatchObject({ action: 'refresh', ownership: 'owned-clean', proof: 'historical-fingerprint' });
     const result = runUpgrade({ ...opts, scope: 'project', apply: true });
     expect(result.exitCode, result.error).toBe(0);
-    for (const name of RETIRED_RC_DOCS.filter((name) => name !== 'sprint-contracts.md')) {
-      expect(existsSync(join(opts.cwd, 'docs/reference-configs', name))).toBe(false);
-      expect(result.removedPaths).toContain(join(opts.cwd, 'docs/reference-configs', name));
-    }
-    expect(readFileSync(modified, 'utf8')).toContain('user edit');
-    expect(result.removedPaths).not.toContain(modified);
-    expect(existsSync(join(opts.cwd, 'docs/architecture/snapshots/.gitkeep'))).toBe(true);
-    expect(existsSync(join(opts.cwd, 'docs/architecture/domains/.gitkeep'))).toBe(false);
-    expect(readFileSync(join(opts.cwd, 'docs/architecture/snapshots/user-note.md'), 'utf8')).toBe('# User snapshot\n');
-    for (const name of ['CLAUDE.md', 'AGENTS.md']) {
-      expect(readFileSync(join(opts.cwd, name), 'utf8')).toBe(rootTemplate);
-      expect(result.refreshedPaths).toContain(join(opts.cwd, name));
-    }
-
-    const cleanRoot = join(opts.cwd, 'CLAUDE.md');
-    const editedRoot = join(opts.cwd, 'AGENTS.md');
-    put(cleanRoot, RELEASED_ROOT_CONTEXT);
-    expect(legacyPathSnapshot(cleanRoot)?.contentHash).toBe('sha256:20f383d999c7f3eff2cb4a0abd94c272ee18b7604ba70a7722b91e2aaf3a87c9');
-    put(editedRoot, RELEASED_ROOT_CONTEXT + 'user edit\n');
-    const v0373Refreshed = runUpgrade({ ...opts, scope: 'project', apply: true });
-    expect(v0373Refreshed.exitCode, v0373Refreshed.error).toBe(0);
-    expect(v0373Refreshed.refreshedPaths).toContain(cleanRoot);
-    expect(readFileSync(cleanRoot, 'utf8')).toBe(rootTemplate);
-    expect(v0373Refreshed.refreshedPaths).not.toContain(editedRoot);
-    expect(readFileSync(editedRoot, 'utf8')).toBe(RELEASED_ROOT_CONTEXT + 'user edit\n');
-
-    // The 0.34 root context capped the test volume; an unchanged copy refreshes.
-    const v034Template = RELEASED_ROOT_CONTEXT.replace(
-      '- Report added test lines, added product lines and added test files in the PR as data; the report blocks no merge.',
-      '- Test budget per PR: added test lines divided by added product lines must not exceed 2:1, and the PR adds at most one test file.',
-    );
-    put(cleanRoot, v034Template);
-    expect(legacyPathSnapshot(cleanRoot)?.contentHash).toBe('sha256:3d6741b137951bd51e3957edd93be78b59d0a1c8063acb2d72b97045ca17955e');
-    const v034Refreshed = runUpgrade({ ...opts, scope: 'project', apply: true });
-    expect(v034Refreshed.exitCode, v034Refreshed.error).toBe(0);
-    expect(v034Refreshed.refreshedPaths).toContain(cleanRoot);
-    expect(readFileSync(cleanRoot, 'utf8')).toBe(rootTemplate);
-
-    const previousTemplate = v034Template.replace(
-      "- Write output text in a plain technical style: short sentences, one idea per sentence, active voice. For `en`, follow ASD-STE100 Simplified Technical English. For `zh-CN`, write plain Chinese (简明中文) with the same rules and keep technical terms in English. For `follow-user`, use the user's language with the same rules.",
-      '- Write output text in ASD-STE100 Simplified Technical English: short sentences, one idea per sentence, active voice.',
-    ).replace('`rh worktrees start', '`repo-harness run contract-worktree start');
-    put(cleanRoot, previousTemplate);
-    expect(legacyPathSnapshot(cleanRoot)?.contentHash).toBe('sha256:58b9816cad7ffe1ba2380b15b3c5c41ab0ab862696763c618037bc904f93c026');
-    put(editedRoot, `${previousTemplate}user edit\n`);
-    const refreshed = runUpgrade({ ...opts, scope: 'project', apply: true });
-    expect(refreshed.exitCode, refreshed.error).toBe(0);
-    expect(refreshed.refreshedPaths).toContain(cleanRoot);
-    expect(readFileSync(cleanRoot, 'utf8')).toBe(rootTemplate);
-    expect(refreshed.refreshedPaths).not.toContain(editedRoot);
-    expect(readFileSync(editedRoot, 'utf8')).toBe(`${previousTemplate}user edit\n`);
-
-    // The 0.33 root context named the helper id that is now internal.
-    const helperTemplate = v034Template.replace('`rh worktrees start', '`rh run contract-worktree start');
-    put(cleanRoot, helperTemplate);
-    expect(legacyPathSnapshot(cleanRoot)?.contentHash).toBe('sha256:5ec6c523a550df4dc3e36d1bbfa8470fa3dd48e494a1b8c5de52b9bd6276f5a1');
-    const helperRefreshed = runUpgrade({ ...opts, scope: 'project', apply: true });
-    expect(helperRefreshed.exitCode, helperRefreshed.error).toBe(0);
-    expect(helperRefreshed.refreshedPaths).toContain(cleanRoot);
-    expect(readFileSync(cleanRoot, 'utf8')).toBe(rootTemplate);
-  }));
-
-  test('every byte-identical retired reference config is removed once and the migration is idempotent', () => sandbox((opts) => {
-    cpSync(RETIRED_RC_FIXTURE, opts.cwd, { recursive: true });
-    const result = runUpgrade({ ...opts, scope: 'project', apply: true });
-    expect(result.exitCode, result.error).toBe(0);
-    for (const path of retiredRcPaths()) {
-      expect(result.removedPaths.includes(join(opts.cwd, path)) || result.refreshedPaths.includes(join(opts.cwd, path)), path).toBe(true);
-      if (path.endsWith('.md') && path.includes('reference-configs')) expect(existsSync(join(opts.cwd, path)), path).toBe(false);
-    }
-    for (const path of ['docs/architecture/snapshots/.gitkeep', 'docs/architecture/domains/.gitkeep']) {
-      expect(existsSync(join(opts.cwd, path))).toBe(false);
-    }
-    const before = tree(opts.cwd);
-    const second = runUpgrade({ ...opts, scope: 'project', apply: true });
-    expect(second.exitCode).toBe(0);
-    expect(second.removedPaths).toEqual([]);
-    expect(second.refreshedPaths).toEqual([]);
-    expect(tree(opts.cwd)).toEqual(before);
+    expect(result.refreshedPaths).toEqual([clean]);
+    expect([readFileSync(clean, 'utf8'), readFileSync(edited, 'utf8')]).toEqual([rootTemplate, `${released}user edit\n`]);
   }));
 
   test('retired heartbeat-triage stub and empty triage placeholder remove cleanly while user edits and populated triage stay', () => sandbox((opts) => {
-    const stub = [
-      '<!-- repo-harness: reference-config-stub v1 -->',
-      '# repo-harness Reference: heartbeat-triage',
-      '',
-      '> **Runtime Docs**: user-level repo-harness reference',
-      '> **Doc ID**: heartbeat-triage',
-      '> **Source Command**: `rh docs path heartbeat-triage`',
-      '',
-      'This repo keeps workflow facts and runtime artifacts locally under `.ai/`.',
-      'Use `rh docs show heartbeat-triage` for the full generic runtime guide.',
-      '',
-    ].join('\n');
-    const docPath = join(opts.cwd, 'docs/reference-configs/heartbeat-triage.md');
+    const stub = RELEASED_PROJECT[RETIRED_DOC]!;
+    const docPath = join(opts.cwd, RETIRED_DOC);
     const keepPath = join(opts.cwd, '.ai/harness/triage/.gitkeep');
     const inboxPath = join(opts.cwd, '.ai/harness/triage/inbox.md');
     put(docPath, stub);
@@ -706,7 +251,6 @@ This is the root routing contract for Claude Code and Codex. Load this before ta
   }, false));
 
   test('an injected migration failure restores every original byte and leaves a usable rollback manifest', () => sandbox((opts) => {
-    cpSync(RETIRED_RC_FIXTURE, opts.cwd, { recursive: true });
     const before = tree(opts.cwd);
     let calls = 0;
     const result = runUpgrade({ ...opts, scope: 'project', apply: true }, { beforeRemove() {
@@ -716,40 +260,15 @@ This is the root routing contract for Claude Code and Codex. Load this before ta
     expect(calls).toBe(3);
     expect(result.exitCode).toBe(1);
     expect(result.error).toContain('injected migration failure');
-    const afterFailure = tree(opts.cwd);
-    for (const path of retiredRcPaths()) expect(afterFailure[path], path).toBe(before[path]);
+    expect(tree(opts.cwd)).toMatchObject(before);
   }));
 
   test('minimal project mode cleans real retired bytes and the source checkout stays a no-op', () => sandbox((opts) => {
     put(join(opts.cwd, '.ai/harness/policy.json'), '{"mode":"minimal"}\n');
     const result = runUpgrade({ ...opts, scope: 'project', apply: true });
-    expect(result.exitCode).toBe(0); expect(existsSync(join(opts.cwd, projectHook))).toBe(false);
+    expect(result.exitCode).toBe(0); expect(existsSync(join(opts.cwd, RETIRED_DOC))).toBe(false);
     expect(runUpgrade({ ...opts, cwd: ROOT, scope: 'project', apply: true }).items).toEqual([]);
   }));
-
-  test('retired task artifact projections are removed only when their bytes are proven', () => sandbox((opts) => {
-    // Rendered bytes of the deferredGoalLedger adoption template that init shipped before this retirement.
-    const ledger = ['# Deferred Goal Ledger', '', '> **Status**: Backlog', '> **Updated**: (initial)',
-      '> **Scope**: Medium/long-term goals deferred from active plan execution', '',
-      "Current plan tasks live in the active plan's `## Task Breakdown`.",
-      'Do not duplicate that execution checklist here. Record only work intentionally deferred beyond this slice, with the tradeoff and revisit trigger.',
-      '', '## Deferred Goals', '', '| Goal | Why Deferred | Tradeoff | Revisit Trigger |', '|------|--------------|----------|-----------------|',
-      '| (none) | No deferred medium/long-term goal recorded yet. | Keep the first sprint bounded. | Add a row when a real follow-up is postponed. |', ''].join('\n');
-    const proven = ['tasks/notes/.gitkeep', 'tasks/todos.md'];
-    put(join(opts.cwd, 'tasks/notes/.gitkeep'), '');
-    put(join(opts.cwd, 'tasks/todos.md'), ledger);
-    put(join(opts.cwd, 'tasks/reviews/.gitkeep'), 'user note\n');
-    put(join(opts.cwd, '.claude/templates/review.template.md'), '# Team review\n');
-    const result = runUpgrade({ ...opts, scope: 'project', apply: true });
-    expect(result.exitCode).toBe(0);
-    expect([...result.removedPaths].sort()).toEqual(proven.map((path) => join(opts.cwd, path)).sort());
-    for (const path of proven) expect(existsSync(join(opts.cwd, path))).toBe(false);
-    expect(readFileSync(join(opts.cwd, 'tasks/reviews/.gitkeep'), 'utf8')).toBe('user note\n');
-    expect(readFileSync(join(opts.cwd, '.claude/templates/review.template.md'), 'utf8')).toBe('# Team review\n');
-    for (const path of ['tasks/reviews/.gitkeep', '.claude/templates/review.template.md']) {
-      expect(result.items).toContainEqual(expect.objectContaining({ path: join(opts.cwd, path), ownership: 'unowned', action: 'report' }));
-    }
-  }, false));
 
   test('the retired advisor skill goes with its recorded copy, and an edited copy or a user skill stays', () => sandbox((opts) => {
     const skill = (host: string) => join(opts.home, host, 'skills/repo-harness-advisor');
@@ -779,158 +298,23 @@ This is the root routing contract for Claude Code and Codex. Load this before ta
     expect(result.items.find((item) => item.path === unowned)?.ownership).toBe('unowned');
   }, false));
 
-  test('symlinked parents never grant ownership for matching release bytes', () => sandbox((opts) => {
-    const external = join(opts.home, 'user-hooks'); mkdirSync(external);
-    put(join(external, 'prompt-guard.sh'), readUpgradeFixture('upgrade-v0.10-project', projectHook).toString('utf8'));
-    mkdirSync(join(opts.cwd, '.ai')); symlinkSync(external, join(opts.cwd, '.ai/hooks'));
+  test.each(['a directory outside the repository', 'a target that cannot resolve'])('a symlinked parent grants no ownership: %s', (kind) => sandbox((opts) => {
+    const external = join(opts.home, 'user-docs');
+    writeTree(external, { [basename(RETIRED_DOC)]: RELEASED_PROJECT[RETIRED_DOC]! });
+    mkdirSync(join(opts.cwd, 'docs')); symlinkSync(kind.startsWith('a directory') ? external : '0'.repeat(256), join(opts.cwd, dirname(RETIRED_DOC)));
     const before = tree(external);
     const result = runUpgrade({ ...opts, scope: 'project', apply: true });
+    expect(result.exitCode, result.error).toBe(0);
     expect(result.removedPaths).toEqual([]);
-    expect(result.items.filter((item) => item.path === join(opts.cwd, projectHook))).toEqual([expect.objectContaining({
-      ownership: 'unowned', proof: null, action: 'report',
-    })]);
-    expect(result.items.some((item) => item.path === join(opts.cwd, '.ai/hooks/anti-simplification.sh'))).toBe(false);
+    expect(result.items).toEqual([expect.objectContaining({ path: join(opts.cwd, RETIRED_DOC), ownership: 'unowned', proof: null, action: 'report' })]);
     expect(tree(external)).toEqual(before);
   }, false));
 
-  test('retired paths behind a live package skill link produce no row while real and external entries stay reported', () => sandbox((opts) => {
-    const packageSkill = join(opts.packageRoot, 'assets/skills/repo-harness-cross-review');
-    const claudeSkill = join(opts.home, '.claude/skills/repo-harness-cross-review');
-    const codexSkill = join(opts.home, '.codex/skills/repo-harness-cross-review');
-    mkdirSync(dirname(claudeSkill), { recursive: true });
-    mkdirSync(dirname(codexSkill), { recursive: true });
-    symlinkSync(packageSkill, claudeSkill);
-    symlinkSync(packageSkill, codexSkill);
-    expect(runUpgrade({ ...opts, scope: 'global' }).items).toEqual([]);
-
-    // A real directory at the same skill path with a real retired reference still reports that path.
-    rmSync(claudeSkill);
-    const realRetired = join(claudeSkill, 'references/claude-mode.md');
-    put(realRetired, '# retired reference\n');
-    const withReal = runUpgrade({ ...opts, scope: 'global' });
-    expect(withReal.items.filter((item) => item.path === realRetired)).toHaveLength(1);
-    expect(withReal.items.some((item) => item.path === join(claudeSkill, 'references/codex-plugin-mode.md'))).toBe(false);
-
-    // An external symlinked skill directory reports only entries that exist behind it and never removes them.
-    rmSync(codexSkill);
-    const externalSkill = join(opts.home, 'external-cross-review');
-    put(join(externalSkill, 'references/claude-mode.md'), '# external reference\n');
-    symlinkSync(externalSkill, codexSkill);
-    const externalBefore = tree(externalSkill);
-    const withExternal = runUpgrade({ ...opts, scope: 'global', apply: true });
-    expect(withExternal.items.filter((item) => item.path === join(codexSkill, 'references/claude-mode.md'))).toEqual([expect.objectContaining({
-      ownership: 'unowned', proof: null, action: 'report',
-    })]);
-    expect(withExternal.items.some((item) => item.path === join(codexSkill, 'references/codex-plugin-mode.md'))).toBe(false);
-    expect(tree(externalSkill)).toEqual(externalBefore);
-  }, false));
-
-  test('an unresolvable symlink target reports the retired path without aborting upgrade', () => sandbox((opts) => {
-    mkdirSync(join(opts.cwd, '.ai'));
-    symlinkSync('0'.repeat(256), join(opts.cwd, '.ai/hooks'));
-    const preview = runUpgrade({ ...opts, scope: 'project' });
-    expect(preview.error).toBeUndefined();
-    expect(preview.items.filter((item) => item.path === join(opts.cwd, projectHook))).toEqual([expect.objectContaining({
-      ownership: 'unowned', proof: null, action: 'report',
-    })]);
-    const applied = runUpgrade({ ...opts, scope: 'project', apply: true });
-    expect(applied.exitCode, applied.error).toBe(0);
-    expect(applied.removedPaths).toEqual([]);
-
-    const codexSkill = join(opts.home, '.codex/skills/repo-harness-cross-review');
-    mkdirSync(dirname(codexSkill), { recursive: true });
-    symlinkSync('0'.repeat(256), codexSkill);
-    const globalPreview = runUpgrade({ ...opts, scope: 'global' });
-    expect(globalPreview.error).toBeUndefined();
-    expect(globalPreview.items.filter((item) => item.path === join(codexSkill, 'references/claude-mode.md'))).toEqual([expect.objectContaining({
-      ownership: 'unowned', proof: null, action: 'report',
-    })]);
-  }, false));
-
-  test('a skill symlink that traverses through a package alias to an external directory still reports external leftovers', () => sandbox((opts) => {
-    const fakePackage = join(dirname(opts.home), 'fake-package');
-    cpSync(join(ROOT, 'assets/skill-commands/manifest.json'), join(fakePackage, 'assets/skill-commands/manifest.json'));
-    cpSync(join(ROOT, 'package.json'), join(fakePackage, 'package.json'));
-    put(join(fakePackage, 'assets/skills/repo-harness-cross-review/SKILL.md'), '# package skill\n');
-
-    const externalRoot = join(dirname(opts.home), 'external-root');
-    const externalNested = join(externalRoot, 'nested');
-    mkdirSync(externalNested, { recursive: true });
-    const externalSkill = join(externalRoot, 'assets/skills/repo-harness-cross-review');
-    put(join(externalSkill, 'references/claude-mode.md'), '# external retired reference\n');
-
-    symlinkSync(externalNested, join(fakePackage, 'alias'));
-    const codexSkill = join(opts.home, '.codex/skills/repo-harness-cross-review');
-    mkdirSync(dirname(codexSkill), { recursive: true });
-    // Raw path with '..' after a symlink: lexical resolve collapses alias/.. into fakePackage,
-    // while OS resolution follows alias -> externalRoot/nested and then '..' -> externalRoot.
-    symlinkSync(`${fakePackage}/alias/../assets/skills/repo-harness-cross-review`, codexSkill);
-
-    const externalBefore = tree(externalSkill);
-    const plan = planLegacyLeftovers({
-      scope: 'global', cwd: opts.cwd, home: opts.home, packageRoot: fakePackage, installOwnership: ownership(opts),
-    });
-    expect(plan.items.filter((item) => item.path === join(codexSkill, 'references/claude-mode.md'))).toEqual([expect.objectContaining({
-      ownership: 'unowned', proof: null, action: 'report',
-    })]);
-    expect(plan.items.some((item) => item.path === join(codexSkill, 'references/codex-plugin-mode.md'))).toBe(false);
-    expect(tree(externalSkill)).toEqual(externalBefore);
-  }, false));
-
-  test('current global typed adapters stay while a released legacy hook is removed', () => sandbox((opts) => {
-    const path = join(opts.home, '.codex/hooks.json');
-    const current = ': repo-harness-managed-hook-v1; repo-harness-hook SessionStart --route context';
-    const user = 'echo repo-harness';
-    const { event, block, hook } = RELEASED_HOOK;
-    put(path, JSON.stringify({ hooks: { [event]: [{ ...block, hooks: [{ command: current }, hook, { command: user }] }] } }));
-    const result = runUpgrade({ ...opts, scope: 'global', apply: true });
-    expect(result.exitCode).toBe(0);
-    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ hooks: { [event]: [{ ...block, hooks: [{ command: current }, { command: user }] }] } });
-
-    // Only an exact released hook goes. A customized matcher, timeout, command field or hook entry field keeps the file;
-    // so does a file that the text edits cannot place (a repeated event, command or timeout key, which JSON.parse reads
-    // as its last value) or read (a Latin-1 byte in a user string). Each file keeps its bytes and the ledger stays.
-    const entry = (fields: Record<string, unknown>, hooks: string) => `${JSON.stringify(fields).slice(0, -1)}${Object.keys(fields).length ? ',' : ''}"hooks":[${hooks}]}`;
-    const released = JSON.stringify(hook);
-    const file = (entries: string) => `{"hooks":{${JSON.stringify(event)}:[${entries}]}}`;
-    const kept: [Buffer, string][] = [
-      [Buffer.from(file(entry({ ...block, matcher: 'Edit|NotebookEdit' }, released))), CUSTOMIZED_HOOK],
-      [Buffer.from(file(entry(block, JSON.stringify({ ...hook, timeout: 120 })))), CUSTOMIZED_HOOK],
-      [Buffer.from(file(entry(block, JSON.stringify({ ...hook, statusMessage: 'mine' })))), CUSTOMIZED_HOOK],
-      [Buffer.from(file(entry({ ...block, note: 'mine' }, released))), CUSTOMIZED_HOOK],
-      [Buffer.from(`{"hooks":{${JSON.stringify(event)}:[],${file(entry(block, released)).slice(10)}`), 'Invalid hook settings; preserve current bytes.'],
-      [Buffer.from(file(entry(block, `{"command":"echo user",${released.slice(1)}`))), 'Invalid hook settings; preserve current bytes.'],
-      [Buffer.from(file(entry(block, `{"timeout":120,${released.slice(1)}`))), 'Invalid hook settings; preserve current bytes.'],
-      [Buffer.concat([Buffer.from('{"note":"caf'), Buffer.from([0xe9]), Buffer.from(`",${file(entry(block, released)).slice(1)}`)]), 'Invalid hook settings; preserve current bytes.'],
-    ];
-    const ledgerPath = join(opts.home, '.repo-harness/config/ledger.json');
-    for (const [scope, target] of [['global', path], ['project', join(opts.cwd, '.claude/settings.json')]] as const) {
-      for (const [bytes, reason] of kept) {
-        put(target, ''); writeFileSync(target, bytes);
-        const ledger = readFileSync(ledgerPath);
-        const reported = runUpgrade({ ...opts, scope, apply: true });
-        expect(reported.items.filter((item) => item.path === target)).toEqual([expect.objectContaining({ action: 'report', reason })]);
-        expect({ file: readFileSync(target).toString('base64'), ledger: readFileSync(ledgerPath).toString('base64') }).toEqual({ file: bytes.toString('base64'), ledger: ledger.toString('base64') });
-      }
-      // The exact released hook goes, with the containers that it empties.
-      writeFileSync(target, file(entry(block, released)));
-      expect(runUpgrade({ ...opts, scope, apply: true }).exitCode).toBe(0);
-      expect(readFileSync(target, 'utf8')).toBe('{}');
-    }
-    // A directory at the hook path, and a hook path below a directory that rh cannot search, are reported; the inventory goes on.
-    rmSync(path); mkdirSync(path);
-    const reportedPath = (reason: string) => expect(planLegacyLeftovers({ ...opts, scope: 'global', installOwnership: () => () => null }).items
-      .filter((item) => item.path === path)).toEqual([expect.objectContaining({ action: 'report', reason })]);
-    reportedPath('Invalid hook settings; preserve current bytes.');
-    chmodSync(dirname(path), 0o000);
-    try { reportedPath('Hook path has a protected symlink ancestor or an entry that rh cannot inspect.'); } finally { chmodSync(dirname(path), 0o755); }
-  }, false));
-
   test('unrecorded historical copies are reported and both clean and edited bytes stay', () => sandbox((opts) => {
-    seed('upgrade-v0.19.5-home', opts.home);
     const clean = join(opts.home, '.claude/skills/repo-harness-cross-review');
     const edited = join(opts.home, '.codex/skills/repo-harness-cross-review');
-    writeFileSync(join(edited, 'SKILL.md'), `${readFileSync(join(edited, 'SKILL.md'), 'utf8')}\nuser edit\n`);
+    for (const path of [clean, edited]) writeOlderSkill(path);
+    appendFileSync(join(edited, 'SKILL.md'), 'user edit\n');
     const cleanBefore = tree(clean);
     const editedBefore = tree(edited);
     const check = runUpgrade({ ...opts, scope: 'global' });
@@ -950,80 +334,11 @@ This is the root routing contract for Claude Code and Codex. Load this before ta
     expect(tree(opts.home)).toEqual(before);
   }, false));
 
-  test('real v0.10 installer markers are reported without granting a refresh', () => sandbox((opts) => {
-    const source = join(opts.home, 'release-source'); mkdirSync(join(source, 'assets/skill-commands'), { recursive: true });
-    copyUpgradeFixture('upgrade-v0.10-home', 'release-source/SKILL.md', join(source, 'SKILL.md'));
-    for (const name of ['repo-harness-plan', 'repo-harness-handoff', 'repo-harness-gptpro', 'repo-harness-check']) {
-      copyUpgradeFixture('upgrade-v0.10-home', `.codex/skills/${name}`, join(source, 'assets/skill-commands', name));
-    }
-    // The old installer must stay outside the source tree it copies and hashes.
-    const installerRoot = join(opts.home, 'release-installer');
-    copyUpgradeFixture('upgrade-v0.10-home', 'release-source', installerRoot);
-    const installerPath = join(installerRoot, 'scripts/sync-codex-installed-copies.sh');
-    const installer = spawnSync('bash', [installerPath], {
-      env: { ...process.env, PATH: `${drainingGrepDir(opts.home)}:${process.env.PATH}`, HOME: opts.home, AGENTIC_DEV_SOURCE_ROOT: source, CODEX_SKILLS_ROOT: join(opts.home, '.codex/skills'), CLAUDE_SKILLS_ROOT: '', REPO_HARNESS_INSTALL_PROFILE: 'strict', AGENTIC_DEV_LINK_INSTALLED_COPIES: '0', BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' }, encoding: 'utf8', timeout: 60000,
-    });
-    const installerOutput = JSON.stringify({
-      status: installer.status, signal: installer.signal, error: installer.error?.message ?? null, stdout: installer.stdout, stderr: installer.stderr,
-    });
-    expect(installer.status, installerOutput).toBe(0);
-    const installed = join(opts.home, '.codex/skills/repo-harness-check');
-    expect(existsSync(join(installed, '.repo-harness-owner.json')), installerOutput).toBe(true);
-    const item = runUpgrade({ ...opts, scope: 'global' }).items.find((item) => item.path === installed);
-    expect(item?.proof).toBe('owner-marker'); expect(item?.action).toBe('report');
-    const before = tree(installed);
-    const router = join(opts.home, '.codex/skills/repo-harness');
-    const routerBefore = tree(router);
-    const result = runUpgrade({ ...opts, scope: 'global', apply: true });
-    expect(result.exitCode).toBe(0); expect(result.refreshedPaths).not.toContain(installed);
-    expect(result.refreshedPaths, JSON.stringify(result.items.find((item) => item.path === router))).not.toContain(router);
-    expect(tree(installed)).toEqual(before);
-    expect(tree(router)).toEqual(routerBefore);
-    expect(result.status).toBe('partial');
-    expect(ownedPath({ HOME: opts.home }, installed)).toBeNull();
-    expect(existsSync(join(router, '.git'))).toBe(false);
-    expect(existsSync(join(router, 'node_modules'))).toBe(false);
-  }, false));
-
-  test('retired plan and task scaffolds are removed only when their bytes are proven', () => sandbox((opts) => {
-    const helper = '.ai/hooks/lib/workflow-state.sh';
-    cpSync(join(FIXTURES, 'retired-plan-task-scaffolds'), opts.cwd, { recursive: true });
-    const modified = '.claude/templates/plan.template.md';
-    writeFileSync(join(opts.cwd, modified), `${readFileSync(join(opts.cwd, modified), 'utf8')}user edit\n`);
-    const proven = [
-      'tasks/current.md',
-      '.claude/templates/sprint.template.md',
-      '.claude/templates/contract.template.md',
-      'tasks/workstreams/.gitkeep',
-      '.ai/harness/active-plan',
-    ];
-    const check = runUpgrade({ ...opts, scope: 'project' });
-    for (const path of proven) {
-      expect(check.items.find((item) => item.path === join(opts.cwd, path)), path).toEqual(expect.objectContaining({
-        ownership: 'owned-clean', proof: 'historical-fingerprint', action: 'remove',
-      }));
-    }
-    expect(check.items.find((item) => item.path === join(opts.cwd, modified))).toEqual(expect.objectContaining({
-      ownership: 'unowned', proof: null, action: 'report',
-    }));
-    expect(check.items.find((item) => item.path === join(opts.cwd, helper))).toEqual(expect.objectContaining({ action: 'report', ownership: 'unowned', proof: null }));
-    const result = runUpgrade({ ...opts, scope: 'project', apply: true });
-    expect(result.exitCode).toBe(0);
-    for (const path of proven) expect(result.removedPaths, path).toContain(join(opts.cwd, path));
-    expect(result.removedPaths).not.toContain(join(opts.cwd, modified));
-    for (const path of proven) expect(existsSync(join(opts.cwd, path))).toBe(false);
-    expect(readFileSync(join(opts.cwd, modified), 'utf8')).toContain('user edit');
-    expect(readFileSync(join(opts.cwd, helper), 'utf8')).toBe(readUpgradeFixture('upgrade-v0.10-project', helper).toString('utf8'));
-    const before = tree(opts.cwd);
-    const kept = runUpgrade({ ...opts, scope: 'project', apply: true });
-    expect(kept.removedPaths).toEqual([]); expect(tree(opts.cwd)).toEqual(before);
-  }));
-
   test.each(Object.keys(PRE_FLOOR_HOSTS))('%s: rh upgrade changes nothing and names both upgrade commands (#4505)', (name) => sandbox(opts => {
     const env = { ...process.env, HOME: opts.home, BUN_INSTALL: join(opts.home, '.bun') };
     PRE_FLOOR_HOSTS[name]!(env);
     const path = join(opts.home, '.codex/skills/repo-harness-cross-review');
-    copyUpgradeFixture('upgrade-v0.19.5-home', '.codex/skills/repo-harness-cross-review', path);
+    writeOlderSkill(path);
     const before = tree(opts.home);
     const refused = runUpgrade({ ...opts, env, scope: 'global', apply: true });
     expect(refused.exitCode).toBe(1);
@@ -1033,7 +348,7 @@ This is the root routing contract for Claude Code and Codex. Load this before ta
 
   test('a gate refusal during legacy staging keeps a new marker directory', () => sandbox(opts => {
     const path = join(opts.home, '.codex/skills/repo-harness-cross-review');
-    copyUpgradeFixture('upgrade-v0.19.5-home', '.codex/skills/repo-harness-cross-review', path);
+    writeOlderSkill(path);
     seedRecord(opts.home, path, { owner: 'cross-review', committed: { type: 'directory', sha256: hashManagedTree(path) } });
     let edited: ReturnType<typeof tree> | undefined;
     const result = runUpgrade({ ...opts, scope: 'global', apply: true }, { afterStage(item) {
@@ -1051,10 +366,10 @@ This is the root routing contract for Claude Code and Codex. Load this before ta
 
   test('legacy refresh rollback keeps a skill edited before a later cleanup fails', () => sandbox(opts => {
     const path = join(opts.home, '.codex/skills/repo-harness-cross-review');
-    copyUpgradeFixture('upgrade-v0.19.5-home', '.codex/skills/repo-harness-cross-review', path);
+    writeOlderSkill(path);
     seedRecord(opts.home, path, { owner: 'cross-review', committed: { type: 'directory', sha256: hashManagedTree(path) } });
-    const hook = join(opts.cwd, projectHook);
-    put(hook, readUpgradeFixture('upgrade-v0.10-project', projectHook).toString());
+    const hook = join(opts.cwd, RETIRED_DOC);
+    put(hook, RELEASED_PROJECT[RETIRED_DOC]!);
     let edited: ReturnType<typeof tree> | undefined;
     const result = runUpgrade({ ...opts, apply: true }, { beforeRemove(item) {
       if (item.path !== hook) return;
@@ -1072,7 +387,7 @@ This is the root routing contract for Claude Code and Codex. Load this before ta
 
   test.each(['drafts', '.repo-harness-owner.json'])('a changed skill entry is reported before a legacy backup: %s', entry => sandbox(opts => {
     const path = join(opts.home, '.codex/skills/repo-harness-cross-review');
-    copyUpgradeFixture('upgrade-v0.19.5-home', '.codex/skills/repo-harness-cross-review', path);
+    writeOlderSkill(path);
     seedRecord(opts.home, path, { owner: 'cross-review', committed: { type: 'directory', sha256: hashManagedTree(path) } });
     rmSync(join(path, entry), { force: true }); mkdirSync(join(path, entry));
     if (entry !== 'drafts') put(join(path, entry, 'keep.txt'), 'user marker bytes\n');
@@ -1087,13 +402,8 @@ This is the root routing contract for Claude Code and Codex. Load this before ta
   }, false));
 
   test('manifest-owned refresh updates its receipt and leaves only legacy cleanup backups', () => sandbox((opts) => {
-    seed('upgrade-v0.19.5-home', opts.home);
-    const path = join(opts.home, '.codex/skills/repo-harness-cross-review');
+    const path = join(opts.home, OLDER_SKILL);
     const statePath = installStateFixturePath({ HOME: opts.home });
-    const oldHash = hashManagedTree(path);
-    const state = priorState('0.38.0');
-    put(statePath, JSON.stringify(state));
-    seedRecord(opts.home, path, { owner: 'cross-review', committed: { type: 'directory', sha256: oldHash } });
     const result = runUpgrade({ ...opts, scope: 'global', apply: true });
     expect(result.exitCode, result.error).toBe(0); expect(result.refreshedPaths).toContain(path);
     const current = readInstallState({ ...process.env, HOME: opts.home });
@@ -1103,7 +413,7 @@ This is the root routing contract for Claude Code and Codex. Load this before ta
     expect(snapshots.some(snapshot => [path, statePath, join(opts.home, '.repo-harness/config/ledger.json')].includes(snapshot.path))).toBe(false);
     expect(readdirSync(join(opts.home, '.repo-harness/transactions')).sort()).toEqual(['.gitignore', basename(result.backupPath!)]);
     expect(runUpgrade({ ...opts, scope: 'global' }).items.some((item) => item.path === path)).toBe(false);
-  }, false));
+  }));
 
   test('manifest-owned old-package link refresh retargets the link and keeps a symlink receipt', () => sandbox((opts) => {
     const path = join(opts.home, '.codex/skills/repo-harness-cross-review');
@@ -1137,43 +447,6 @@ This is the root routing contract for Claude Code and Codex. Load this before ta
     expect(tree(opts.home)).toEqual(before);
   }, false));
 
-  test('state artifact removal needs apply, explicit flag, and an ownership proof', () => sandbox((opts) => {
-    const state = join(opts.home, '.repo-harness');
-    const gate = join(state, 'gates/project/merge-gate.latest.json');
-    const archive = join(state, 'packages/repo-harness-0.10.0-local.tgz');
-    const backup = join(state, 'backups/pre-0.19.5-skills-local');
-    const kept = [join(state, 'gates/linked/merge-gate.latest.json'), join(state, 'packages/repo-harness-0.10.0-linked.tgz'),
-      join(state, 'gates/directory/merge-gate.latest.json'), join(state, 'backups/pre-0.19.5-user')];
-    put(gate, '{"status":"complete"}\n');
-    mkdirSync(dirname(archive), { recursive: true });
-    const archiveSource = join(opts.cwd, 'archive-source');
-    copyUpgradeFixture('upgrade-v0.19.5-home', '.codex/skills/repo-harness-cross-review', join(archiveSource, 'repo-harness-cross-review'));
-    expect(spawnSync('tar', ['-czf', archive, '-C', archiveSource, 'repo-harness-cross-review']).status).toBe(0);
-    cpSync(join(archiveSource, 'repo-harness-cross-review'), backup, { recursive: true });
-    put(join(opts.cwd, 'link-target'), '{"status":"user"}\n');
-    for (const link of kept.slice(0, 2)) { mkdirSync(dirname(link), { recursive: true }); symlinkSync(join(opts.cwd, 'link-target'), link); }
-    put(join(kept[2]!, 'note'), 'user\n'); cpSync(backup, kept[3]!, { recursive: true });
-    // The retired gate and archive paths predate the manifest. A valid install state cannot hold a
-    // receipt for a state-root backup, so the backup has no ownership proof.
-    put(installStateFixturePath({ HOME: opts.home }), JSON.stringify(priorState('0.38.0')));
-    const before = tree(opts.home);
-    const check = runUpgrade({ ...opts, scope: 'global', includeStateArtifacts: true });
-    for (const path of [gate, archive]) expect(check.items.find((item) => item.path === path)).toMatchObject({ ownership: 'owned-clean',
-      proof: 'state-root-retired-path', action: 'report', reason: 'State artifact cleanup needs --include-state-artifacts.' });
-    expect(check.items.find((item) => item.path === backup)?.action).toBe('report');
-    expect(tree(opts.home)).toEqual(before);
-    expect(runUpgrade({ ...opts, scope: 'global', apply: true }).removedPaths).toEqual([]);
-    expect(tree(opts.home)).toEqual(before);
-    const applied = runUpgrade({ ...opts, scope: 'global', apply: true, includeStateArtifacts: true });
-    expect(applied.exitCode, applied.error).toBe(0);
-    expect([...applied.removedPaths].sort()).toEqual([archive, gate].sort());
-    for (const path of [gate, archive]) expect(existsSync(path)).toBe(false);
-    expect(applied.items.find((item) => item.path === backup)).toMatchObject({ ownership: 'unowned', action: 'report' });
-    expect(existsSync(backup)).toBe(true);
-    expect(Object.values(tree(applied.backupPath!))).toContain(Buffer.from('{"status":"complete"}\n').toString('base64'));
-    for (const path of kept) expect([existsSync(path), applied.items.find((item) => item.path === path)]).toMatchObject([true, { ownership: 'unowned', action: 'report' }]);
-  }, false));
-
   test('a global rules refresh adds no upgrade leftover', () => sandbox((opts) => {
     put(join(opts.home, '.codex/AGENTS.md'), '# Notes\n');
     const refresh = applyGlobalContextRefresh(preflightGlobalContextRefresh(ROOT, opts.home, ['codex'], 'en'), opts.home);
@@ -1191,7 +464,7 @@ This is the root routing contract for Claude Code and Codex. Load this before ta
     const docs = [join(opts.home, '.claude/CLAUDE.md'), join(opts.home, '.codex/AGENTS.md')];
     for (const path of docs) put(path, 'Use codex@openai-codex and scripts/capture-plan.sh.\n');
     const before = tree(opts.home);
-    const result = runUpgrade({ ...opts, scope: 'global', apply: true, includeStateArtifacts: true });
+    const result = runUpgrade({ ...opts, scope: 'global', apply: true });
     expect(result.exitCode).toBe(0); expect(result.removedPaths).toEqual([]); expect(result.refreshedPaths).toEqual([]);
     for (const path of [plugin, ...docs]) expect(result.items.find((item) => item.path === path)?.action).toBe('report');
     expect(tree(opts.home)).toEqual(before);
@@ -1204,50 +477,7 @@ test('upgrade has no worktree template migration option', () => {
   expect(result.stderr).toContain("unknown option '--migrate-worktree-template'");
 });
 
-describe('legacy workflow-state upgrade report', () => {
-  for (const edited of [false, true]) {
-    test(`check and apply report and preserve ${edited ? 'edited' : 'historical'} library bytes`, () => sandbox((opts) => {
-      const path = join(opts.cwd, '.ai/hooks/lib/workflow-state.sh');
-      const bytes = readUpgradeFixture('upgrade-v0.10-project', '.ai/hooks/lib/workflow-state.sh').toString('utf8') + (edited ? '\n# Local operator changes\n' : '');
-      put(path, bytes); chmodSync(path, 0o755);
-      const beforeRepo = tree(opts.cwd); const beforeHome = tree(opts.home);
-      const check = runUpgrade({ ...opts, scope: 'project' });
-      expect(check.exitCode).toBe(1);
-      expect(check.items).toHaveLength(1);
-      expect(check.items[0]).toEqual(expect.objectContaining({ path, action: 'report', ownership: 'unowned', proof: null }));
-      expect(check.items[0]?.reason).toContain('rh run <helper>');
-      expect(check.items[0]?.reason).not.toContain('hook-lib');
-      expect(check.items[0]?.reason).toContain('back up');
-      expect(check.items[0]?.reason).toContain('review local edits');
-      const apply = runUpgrade({ ...opts, scope: 'project', apply: true });
-      expect(apply.exitCode).toBe(0);
-      expect(apply.keptPaths).toContain(path);
-      expect(apply.removedPaths).toEqual([]); expect(apply.refreshedPaths).toEqual([]);
-      expect(apply.transactionId).toBeUndefined();
-      expect(readFileSync(path, 'utf8')).toBe(bytes);
-      expect(lstatSync(path).mode & 0o777).toBe(0o755);
-      expect(tree(opts.cwd)).toEqual(beforeRepo); expect(tree(opts.home)).toEqual(beforeHome);
-      expect(runUpgrade({ ...opts, scope: 'global' }).items).toEqual([]);
-    }, false));
-  }
-
-  test('CLI text and JSON both give manual migration steps from a nested cwd', () => sandbox((opts) => {
-    const path = join(opts.cwd, '.ai/hooks/lib/workflow-state.sh');
-    const bytes = readUpgradeFixture('upgrade-v0.10-project', '.ai/hooks/lib/workflow-state.sh');
-    put(path, bytes.toString('utf8'));
-    const invoke = (args: string[]) => spawnSync(process.execPath, [CLI, 'upgrade', '--scope', 'project', ...args], {
-      cwd: dirname(path), env: { ...process.env, HOME: opts.home }, encoding: 'utf8', timeout: 60000,
-    });
-    const text = invoke([]); const json = invoke(['--json']);
-    expect(text.status, text.stderr).toBe(1); expect(json.status, json.stderr).toBe(1);
-    expect(text.stdout).toContain(path); expect(text.stdout).toContain('rh run <helper>');
-    const { items } = JSON.parse(json.stdout);
-    expect(items).toHaveLength(1);
-    expect(items[0]).toEqual(expect.objectContaining({ path, action: 'report' }));
-    expect(items[0].reason).toContain('manual removal');
-    expect(readFileSync(path)).toEqual(bytes);
-  }, false));
-
+describe('package script and project text reports', () => {
   test('package scripts that call a helper outside the public registry are report-only', () => sandbox((opts) => {
     const path = join(opts.cwd, 'package.json');
     const bytes = `${JSON.stringify({ name: 'fixture', scripts: {
@@ -1264,8 +494,6 @@ describe('legacy workflow-state upgrade report', () => {
       'board:inline': 'FOO=1 repo-harness board seats',
       'cli:version': 'time -p repo-harness --version',
       'check:deploy-sql': 'sudo repo-harness run check-deploy-sql-order --verbose',
-      'check:brain': 'repo-harness brain check',
-      'sync:brain': 'rh brain sync',
       test: 'bun test',
       ...Object.fromEntries(RETIRED_CLI_LINES.calls.map((line, index) => [`call:${index}`, line])),
       ...Object.fromEntries(RETIRED_CLI_LINES.excluded.map((line, index) => [`excluded:${index}`, line])),
@@ -1282,8 +510,6 @@ describe('legacy workflow-state upgrade report', () => {
     expect(check.exitCode).toBe(1);
     RETIRED_CLI_LINES.calls.forEach((line, index) => expect(check.items[0]?.reason).toContain(`call:${index}: ${line} (the repo-harness command is now rh)`));
     RETIRED_CLI_LINES.excluded.forEach((_, index) => expect(check.items[0]?.reason).not.toContain(`excluded:${index}:`));
-    // init replaces a managed key only when its value is current or released, so the inventory reports an edited value.
-    for (const managed of ['check:brain:', 'sync:brain:']) expect(check.items[0]?.reason).not.toContain(managed);
     expect(check.items[0]?.reason).toContain('check:deploy-sql: sudo repo-harness run check-deploy-sql-order --verbose (the repo-harness command is now rh)');
     for (const key of ['worktree:old', 'worktree:file']) {
       expect(check.items[0]?.reason).toContain(`${key}: rh run contract-worktree`);
@@ -1301,7 +527,7 @@ describe('legacy workflow-state upgrade report', () => {
     const root = join(opts.cwd, 'CLAUDE.md');
     put(policy, `${JSON.stringify({ information_lifecycle: { external_knowledge: { sync_script: 'repo-harness brain sync' } } }, null, 2)}\n`);
     put(root, `${[...RETIRED_CLI_LINES.calls, RETIRED_CLI_LINES.prose, ...RETIRED_CLI_LINES.excluded].join('\n')}\n`);
-    put(join(opts.cwd, 'package.json'), `${JSON.stringify({ name: 'fixture', scripts: { 'check:brain': 'repo-harness brain check' } })}\n`);
+    put(join(opts.cwd, 'package.json'), `${JSON.stringify({ name: 'fixture', scripts: { 'check:deploy-sql': 'rh run check-deploy-sql-order' } })}\n`);
     const before = tree(opts.cwd);
     const check = runUpgrade({ ...opts, scope: 'project' });
     const named = Array.from({ length: RETIRED_CLI_LINES.calls.length + 1 }, (_, index) => index + 1).join(', ');
@@ -1320,17 +546,14 @@ describe('legacy workflow-state upgrade report', () => {
   test('a managed package script with a value that no release wrote gets an advisory notice and stays', () => sandbox((opts) => {
     const path = join(opts.cwd, 'package.json');
     const bytes = `${JSON.stringify({ name: 'fixture', scripts: {
-      'check:brain': 'repo-harness brain check',
-      'sync:brain': 'rh brain sync',
       'check:deploy-sql': 'echo local-check',
       'check:context-files': 42,
-      'check:brain-manifest': 'echo manifest',
     } }, null, 2)}\n`;
     put(path, bytes);
     const check = runUpgrade({ ...opts, scope: 'project' });
     expect(check.items).toEqual([expect.objectContaining({ path, retiredBy: 'customized-managed-value', action: 'report', advisory: true,
       reason: 'Package scripts that init manages differ from every released value; init and upgrade keep them: '
-        + 'check:deploy-sql: "echo local-check"; check:context-files: 42; check:brain-manifest: "echo manifest"' })]);
+        + 'check:deploy-sql: "echo local-check"; check:context-files: 42' })]);
     expect(check.exitCode).toBe(0);
     expect(runUpgradeDecide({ ...opts, decision: 'remove', paths: ['package.json'] }).rejected.map((rejection) => rejection.path)).toEqual(['package.json']);
     runUpgrade({ ...opts, scope: 'project', apply: true });
@@ -1361,33 +584,28 @@ describe('legacy workflow-state upgrade report', () => {
     expect(readFileSync(path, 'utf8')).toBe(bytes);
   }, false));
 
-  test('leaf links are report-only and a symlink parent is never followed', () => sandbox((opts) => {
-    const target = join(opts.home, 'operator-library.sh'); put(target, '# Outside operator file\n');
-    const libDir = join(opts.cwd, '.ai/hooks/lib'); mkdirSync(libDir, { recursive: true });
-    const path = join(libDir, 'workflow-state.sh'); symlinkSync(target, path);
-    const check = runUpgrade({ ...opts, scope: 'project' });
-    expect(check.items).toContainEqual(expect.objectContaining({ path, surface: 'symlink', action: 'report' }));
+  test('a leaf link at a retired path is report-only', () => sandbox((opts) => {
+    const target = join(opts.home, 'operator-doc.md'); put(target, RELEASED_PROJECT[RETIRED_DOC]!);
+    const path = join(opts.cwd, RETIRED_DOC); mkdirSync(dirname(path), { recursive: true }); symlinkSync(target, path);
+    expect(runUpgrade({ ...opts, scope: 'project' }).items).toContainEqual(expect.objectContaining({ path, surface: 'symlink', action: 'report' }));
     expect(runUpgrade({ ...opts, scope: 'project', apply: true }).keptPaths).toContain(path);
-    expect(readlinkSync(path)).toBe(target); expect(readFileSync(target, 'utf8')).toBe('# Outside operator file\n');
-    rmSync(libDir, { recursive: true }); symlinkSync(opts.home, libDir, 'dir');
-    put(join(opts.home, 'workflow-state.sh'), '# Library outside the repo\n');
-    expect(runUpgrade({ ...opts, scope: 'project', apply: true }).items.some((item) => item.path === path)).toBe(false);
-    expect(readFileSync(join(opts.home, 'workflow-state.sh'), 'utf8')).toBe('# Library outside the repo\n');
+    expect(readlinkSync(path)).toBe(target); expect(readFileSync(target, 'utf8')).toBe(RELEASED_PROJECT[RETIRED_DOC]!);
   }, false));
 });
 
 describe('upgrade operator decisions', () => {
   const decisionsFile = '.ai/harness/upgrade-decisions.json';
-  const library = '.ai/hooks/lib/workflow-state.sh';
-  const libraryBytes = () => readUpgradeFixture('upgrade-v0.10-project', library).toString('utf8');
+  /** A retired placeholder with the operator's own bytes: a report item that has no ownership proof. */
+  const placeholder = '.ai/harness/triage/.gitkeep';
+  const placeholderBytes = 'Operator triage note.\n';
   const sha = (path: string) => `sha256:${new Bun.CryptoHasher('sha256').update(readFileSync(path)).digest('hex')}`;
   const writeDecisions = (cwd: string, decisions: unknown) => put(join(cwd, decisionsFile), JSON.stringify({ version: 1, decisions }));
   const readDecisions = (cwd: string) => JSON.parse(readFileSync(join(cwd, decisionsFile), 'utf8'));
 
   test('keep removes the item from the pending list and exit code until the bytes change', () => sandbox((opts) => {
-    const path = join(opts.cwd, library);
-    put(path, libraryBytes());
-    writeDecisions(opts.cwd, [{ path: library, decision: 'keep', contentHash: sha(path) }]);
+    const path = join(opts.cwd, placeholder);
+    put(path, placeholderBytes);
+    writeDecisions(opts.cwd, [{ path: placeholder, decision: 'keep', contentHash: sha(path) }]);
     const check = runUpgrade({ ...opts, scope: 'project' });
     expect(check.exitCode, check.error).toBe(0);
     expect(check.items).toEqual([]);
@@ -1399,7 +617,7 @@ describe('upgrade operator decisions', () => {
     expect(apply.operatorKept.map((item) => item.path)).toEqual([path]);
     expect(tree(opts.cwd)).toEqual(before);
 
-    writeFileSync(path, `${libraryBytes()}\n# edited after the decision\n`);
+    writeFileSync(path, `${placeholderBytes}\n# edited after the decision\n`);
     const stale = runUpgrade({ ...opts, scope: 'project' });
     expect(stale.exitCode).toBe(1);
     expect(stale.operatorKept).toEqual([]);
@@ -1408,11 +626,11 @@ describe('upgrade operator decisions', () => {
   }, false));
 
   test('remove deletes a regular file that the operator decided to remove', () => sandbox((opts) => {
-    const path = join(opts.cwd, library);
-    put(path, libraryBytes());
-    const decided = runUpgradeDecide({ ...opts, decision: 'remove', paths: [library] });
+    const path = join(opts.cwd, placeholder);
+    put(path, placeholderBytes);
+    const decided = runUpgradeDecide({ ...opts, decision: 'remove', paths: [placeholder] });
     expect(decided.exitCode, decided.error).toBe(0);
-    expect(readDecisions(opts.cwd)).toEqual({ version: 1, decisions: [{ path: library, decision: 'remove', contentHash: sha(path) }] });
+    expect(readDecisions(opts.cwd)).toEqual({ version: 1, decisions: [{ path: placeholder, decision: 'remove', contentHash: sha(path) }] });
     const check = runUpgrade({ ...opts, scope: 'project' });
     expect(check.exitCode).toBe(1);
     expect(check.items).toEqual([expect.objectContaining({ path, action: 'remove', ownership: 'unowned', operatorDecision: { decision: 'remove', status: 'applied' } })]);
@@ -1425,23 +643,23 @@ describe('upgrade operator decisions', () => {
   }, false));
 
   test('remove is rejected for a directory and for a document that refers to a retired path', () => sandbox((opts) => {
-    const directory = join(opts.cwd, library);
-    put(join(directory, 'nested.sh'), '# operator directory\n');
+    const directory = join(opts.cwd, placeholder);
+    put(join(directory, 'nested.md'), '# operator directory\n');
     const doc = join(opts.cwd, 'CLAUDE.md');
-    put(doc, `Run ${projectHook} for the old setup.\n`);
+    put(doc, `Read ${RETIRED_DOC} first.\n`);
     const items = runUpgrade({ ...opts, scope: 'project' }).items;
     expect(items.find((item) => item.path === directory)).toEqual(expect.objectContaining({ surface: 'directory', action: 'report' }));
     expect(items.find((item) => item.path === doc)).toEqual(expect.objectContaining({ retiredBy: 'retired-script-reference', action: 'report' }));
 
-    const decided = runUpgradeDecide({ ...opts, decision: 'remove', paths: [library, 'CLAUDE.md'] });
+    const decided = runUpgradeDecide({ ...opts, decision: 'remove', paths: [placeholder, 'CLAUDE.md'] });
     expect(decided.exitCode).toBe(1);
-    expect(decided.rejected.map((rejection) => rejection.path)).toEqual([library, 'CLAUDE.md']);
+    expect(decided.rejected.map((rejection) => rejection.path)).toEqual([placeholder, 'CLAUDE.md']);
     expect(decided.rejected[0]?.reason).toContain('regular file');
     expect(decided.rejected[1]?.reason).toContain('retired path');
     expect(existsSync(join(opts.cwd, decisionsFile))).toBe(false);
 
     writeDecisions(opts.cwd, [
-      { path: library, decision: 'remove', contentHash: hashManagedTree(directory) },
+      { path: placeholder, decision: 'remove', contentHash: hashManagedTree(directory) },
       { path: 'CLAUDE.md', decision: 'remove', contentHash: sha(doc) },
     ]);
     const before = tree(opts.cwd);
@@ -1456,21 +674,21 @@ describe('upgrade operator decisions', () => {
     expect(tree(opts.cwd)).toEqual(before);
     expect(runUpgrade({ ...opts, scope: 'project' }).exitCode).toBe(1);
 
-    expect(runUpgradeDecide({ ...opts, decision: 'keep', paths: [library, 'CLAUDE.md'] }).exitCode).toBe(0);
+    expect(runUpgradeDecide({ ...opts, decision: 'keep', paths: [placeholder, 'CLAUDE.md'] }).exitCode).toBe(0);
     const kept = runUpgrade({ ...opts, scope: 'project' });
     expect(kept.exitCode, kept.error).toBe(0);
     expect(kept.operatorKept.map((item) => item.path).sort()).toEqual([directory, doc].sort());
   }, false));
 
-  test('a retired generated handoff packet accepts remove, and an edit after the decision keeps it', () => sandbox((opts) => {
+  test('a retired handoff packet accepts remove, and an edit after the decision keeps it', () => sandbox((opts) => {
     const packet = '.ai/harness/handoff/resume.md';
     const path = join(opts.cwd, packet);
-    const bytes = `# Codex Resume Packet\n<!-- generated-by: repo-harness codex-handoff-resume v1 -->\n\nRead ${projectHook} first.\n`;
+    const bytes = `# Codex Resume Packet\n\nContinue the task.\n`;
     put(path, bytes);
-    put(join(opts.cwd, 'CLAUDE.md'), `Run ${projectHook} for the old setup.\n`);
-    // The marker classifies the file only; without a decision upgrade never removes it.
+    put(join(opts.cwd, 'CLAUDE.md'), `Read ${RETIRED_DOC} first.\n`);
+    // Without a decision, the upgrade never removes runtime state.
     expect(runUpgrade({ ...opts, scope: 'project' }).items.find((item) => item.path === path)).toEqual(expect.objectContaining({
-      retiredBy: 'retired-generated-artifact', ownership: 'unowned', proof: null, action: 'report',
+      retiredBy: 'retired-runtime-ignore-rule', ownership: 'unowned', proof: null, action: 'report',
     }));
 
     const decided = runUpgradeDecide({ ...opts, decision: 'remove', paths: [packet, 'CLAUDE.md'] });
@@ -1499,18 +717,18 @@ describe('upgrade operator decisions', () => {
 
   const invalidFiles: readonly [string, (cwd: string, hash: string) => void][] = [
     ['not JSON', (cwd) => put(join(cwd, decisionsFile), '{"version":1,')],
-    ['an unknown version', (cwd, contentHash) => put(join(cwd, decisionsFile), JSON.stringify({ version: 2, decisions: [{ path: library, decision: 'keep', contentHash }] }))],
+    ['an unknown version', (cwd, contentHash) => put(join(cwd, decisionsFile), JSON.stringify({ version: 2, decisions: [{ path: placeholder, decision: 'keep', contentHash }] }))],
     ['an extra top-level key', (cwd) => put(join(cwd, decisionsFile), JSON.stringify({ version: 1, decisions: [], note: 'x' }))],
-    ['an unknown decision', (cwd, contentHash) => writeDecisions(cwd, [{ path: library, decision: 'ignore', contentHash }])],
-    ['a malformed hash', (cwd) => writeDecisions(cwd, [{ path: library, decision: 'keep', contentHash: 'sha256:abc' }])],
+    ['an unknown decision', (cwd, contentHash) => writeDecisions(cwd, [{ path: placeholder, decision: 'ignore', contentHash }])],
+    ['a malformed hash', (cwd) => writeDecisions(cwd, [{ path: placeholder, decision: 'keep', contentHash: 'sha256:abc' }])],
     ['a path outside the repository', (cwd, contentHash) => writeDecisions(cwd, [{ path: '../outside', decision: 'keep', contentHash }])],
-    ['a duplicate path', (cwd, contentHash) => writeDecisions(cwd, [{ path: library, decision: 'keep', contentHash }, { path: library, decision: 'remove', contentHash }])],
+    ['a duplicate path', (cwd, contentHash) => writeDecisions(cwd, [{ path: placeholder, decision: 'keep', contentHash }, { path: placeholder, decision: 'remove', contentHash }])],
     ['a directory at the decision path', (cwd) => mkdirSync(join(cwd, decisionsFile), { recursive: true })],
   ];
   for (const [name, write] of invalidFiles) {
     test(`a decision file with ${name} fails closed`, () => sandbox((opts) => {
-      const path = join(opts.cwd, library);
-      put(path, libraryBytes());
+      const path = join(opts.cwd, placeholder);
+      put(path, placeholderBytes);
       write(opts.cwd, sha(path));
       const before = tree(opts.cwd);
       for (const apply of [false, true]) {
@@ -1519,7 +737,7 @@ describe('upgrade operator decisions', () => {
         expect(result.error).toContain('invalid upgrade decision file');
         expect(result.items).toEqual([]);
       }
-      const decided = runUpgradeDecide({ ...opts, decision: 'keep', paths: [library] });
+      const decided = runUpgradeDecide({ ...opts, decision: 'keep', paths: [placeholder] });
       expect(decided.exitCode).toBe(1);
       expect(decided.error).toContain('invalid upgrade decision file');
       expect(tree(opts.cwd)).toEqual(before);
@@ -1527,55 +745,55 @@ describe('upgrade operator decisions', () => {
   }
 
   test('decide rejects paths that are not report items and rewrites an existing entry in path order', () => sandbox((opts) => {
-    const path = join(opts.cwd, library);
-    put(path, libraryBytes());
-    put(join(opts.cwd, 'CLAUDE.md'), `Run ${projectHook} for the old setup.\n`);
+    const path = join(opts.cwd, placeholder);
+    put(path, placeholderBytes);
+    put(join(opts.cwd, 'CLAUDE.md'), `Read ${RETIRED_DOC} first.\n`);
     put(join(opts.cwd, 'README.md'), '# User readme\n');
 
-    const rejected = runUpgradeDecide({ ...opts, decision: 'keep', paths: ['README.md', library, '../outside.md'] });
+    const rejected = runUpgradeDecide({ ...opts, decision: 'keep', paths: ['README.md', placeholder, '../outside.md'] });
     expect(rejected.exitCode).toBe(1);
     expect(rejected.rejected).toEqual([
       { path: 'README.md', reason: 'Path is not a current project upgrade report item.' },
       { path: '../outside.md', reason: 'Path is outside the repository.' },
     ]);
     // Each path is judged alone, so the valid path in the batch is written.
-    expect(rejected.recorded).toEqual([{ path: library, decision: 'keep', contentHash: sha(path) }]);
+    expect(rejected.recorded).toEqual([{ path: placeholder, decision: 'keep', contentHash: sha(path) }]);
     expect(readDecisions(opts.cwd).decisions).toEqual(rejected.recorded);
 
     expect(runUpgradeDecide({ ...opts, decision: 'keep', paths: ['CLAUDE.md'] }).exitCode).toBe(0);
-    expect(runUpgradeDecide({ ...opts, decision: 'keep', paths: [library] }).exitCode).toBe(0);
+    expect(runUpgradeDecide({ ...opts, decision: 'keep', paths: [placeholder] }).exitCode).toBe(0);
     const firstHash = sha(path);
     expect(readDecisions(opts.cwd).decisions).toEqual([
-      { path: library, decision: 'keep', contentHash: firstHash },
+      { path: placeholder, decision: 'keep', contentHash: firstHash },
       { path: 'CLAUDE.md', decision: 'keep', contentHash: sha(join(opts.cwd, 'CLAUDE.md')) },
     ]);
 
-    writeFileSync(path, `${libraryBytes()}\n# edited\n`);
+    writeFileSync(path, `${placeholderBytes}\n# edited\n`);
     expect(runUpgrade({ ...opts, scope: 'project' }).items[0]?.operatorDecision?.status).toBe('stale');
-    const rewritten = runUpgradeDecide({ ...opts, decision: 'remove', paths: [library] });
+    const rewritten = runUpgradeDecide({ ...opts, decision: 'remove', paths: [placeholder] });
     expect(rewritten.exitCode, rewritten.error).toBe(0);
     const decisions = readDecisions(opts.cwd).decisions;
-    expect(decisions.map((entry: { path: string }) => entry.path)).toEqual([library, 'CLAUDE.md']);
-    expect(decisions[0]).toEqual({ path: library, decision: 'remove', contentHash: sha(path) });
+    expect(decisions.map((entry: { path: string }) => entry.path)).toEqual([placeholder, 'CLAUDE.md']);
+    expect(decisions[0]).toEqual({ path: placeholder, decision: 'remove', contentHash: sha(path) });
     expect(decisions[0].contentHash).not.toBe(firstHash);
     expect(existsSync(path)).toBe(true);
   }, false));
 
   test('CLI decide from a nested cwd records keep and the project check exits 0', () => sandbox((opts) => {
-    const path = join(opts.cwd, library);
-    put(path, libraryBytes());
+    const path = join(opts.cwd, placeholder);
+    put(path, placeholderBytes);
     const invoke = (args: string[]) => spawnSync(process.execPath, [CLI, 'upgrade', ...args], {
       cwd: dirname(path), env: { ...process.env, HOME: opts.home }, encoding: 'utf8', timeout: 60000,
     });
-    const decided = invoke(['decide', '--keep', 'workflow-state.sh', '--json']);
+    const decided = invoke(['decide', '--keep', '.gitkeep', '--json']);
     expect(decided.status, decided.stderr).toBe(0);
-    expect(JSON.parse(decided.stdout).recorded).toEqual([{ path: library, decision: 'keep', contentHash: sha(path) }]);
-    expect(invoke(['decide', 'workflow-state.sh']).status).toBe(2);
+    expect(JSON.parse(decided.stdout).recorded).toEqual([{ path: placeholder, decision: 'keep', contentHash: sha(path) }]);
+    expect(invoke(['decide', '.gitkeep']).status).toBe(2);
     const check = invoke(['--scope', 'project', '--json']);
     expect(check.status, check.stderr).toBe(0);
     const checked = JSON.parse(check.stdout);
     expect(checked.items).toEqual([]);
-    expect(checked.operatorKept.map((item: { path: string }) => item.path)).toEqual([expect.stringMatching(/\.ai\/hooks\/lib\/workflow-state\.sh$/)]);
+    expect(checked.operatorKept.map((item: { path: string }) => item.path)).toEqual([expect.stringMatching(/\.ai\/harness\/triage\/\.gitkeep$/)]);
     const text = invoke(['--scope', 'project']);
     expect(text.status).toBe(0);
     expect(text.stdout).toContain(`Operator kept (${decisionsFile}):`);
@@ -2231,21 +1449,10 @@ describe('legacy sibling worktree cleanup', () => {
   }));
 });
 
-// The real v0.10 writer supplies the old payload. A current ledger record models
-// gate ownership before these source-projection checks.
 function projectionSandbox(run: (opts: { cwd: string; home: string; packageRoot: string }, router: string) => void): void {
   sandbox((opts) => {
-    const oldSource = join(opts.home, 'old-source');
-    copyUpgradeFixture('upgrade-v0.10-home', 'release-source/SKILL.md', join(oldSource, 'SKILL.md'));
-    const oldInstaller = join(opts.home, 'old-installer');
-    copyUpgradeFixture('upgrade-v0.10-home', 'release-source', oldInstaller);
-    const installed = spawnSync('bash', [join(oldInstaller, 'scripts/sync-codex-installed-copies.sh')], {
-      env: { ...process.env, HOME: opts.home, AGENTIC_DEV_SOURCE_ROOT: oldSource,
-        CODEX_SKILLS_ROOT: join(opts.home, '.codex/skills'), CLAUDE_SKILLS_ROOT: '',
-        REPO_HARNESS_INSTALL_PROFILE: 'strict', AGENTIC_DEV_LINK_INSTALLED_COPIES: '0' }, encoding: 'utf8',
-    });
-    expect(installed.status, installed.stderr).toBe(0);
     const router = join(opts.home, '.codex/skills/repo-harness');
+    writeOlderSkill(router);
     seedRecord(opts.home, router, { owner: 'core', committed: { type: 'directory', sha256: hashManagedTree(router) } });
     const packageRoot = join(opts.home, 'active-source');
     mkdirSync(packageRoot);
@@ -2305,8 +1512,8 @@ describe('upgrade copy projection fences', () => {
 test('a non-root provider uses its declared surface for hashing and real staging', async () => {
   const { hashUpgradeSource } = await import('../../src/effects/upgrade/legacy-inventory');
   projectionSandbox((opts) => {
-    seed('upgrade-v0.19.5-home', opts.home);
     const provider = join(opts.home, '.codex/skills/repo-harness-cross-review');
+    writeOlderSkill(provider);
     seedRecord(opts.home, provider, { owner: 'cross-review', committed: { type: 'directory', sha256: hashManagedTree(provider) } });
     const source = join(opts.packageRoot, 'assets/skills/repo-harness-cross-review');
     put(join(source, 'examples/outside-projection.md'), 'source example outside canonical includes\n');
@@ -2705,10 +1912,6 @@ describe('upgrade --registered', () => {
   test('--pr refreshes in a temporary worktree, pushes one commit, opens one PR and leaves the checkout alone', () => registeredSandbox((f) => {
     const { env, withOrigin } = prFixture(f);
     const dirty = staleRepo(f, 'dirty');
-    // A legacy repo-local hook beside a user hook: the refresh commit strips it, and the commit is its only record (#2854 D7).
-    const legacyHook = 'repo=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0; HOOK_REPO_ROOT="$repo" bash "$repo/.ai/hooks/run-hook.sh" prompt-guard.sh';
-    put(join(dirty, '.claude/settings.json'), `${JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: legacyHook }] }] }, permissions: { allow: ['Bash(git status:*)'] } }, null, 2)}\n`);
-    commitAll(f, dirty, 'legacy hook');
     const dirtyRemote = withOrigin(dirty);
     git(f, dirty, 'checkout', '-q', '-b', 'topic');
     writeFileSync(join(dirty, 'untracked.txt'), 'operator work\n');
@@ -2743,8 +1946,7 @@ describe('upgrade --registered', () => {
     const committed = git(f, dirtyRemote, 'diff', '--name-only', 'main', 'repo-harness/refresh').split('\n');
     expect(committed).toContain('CLAUDE.md');
     expect(committed.filter((path) => path.startsWith('.ai/harness/backups/'))).toEqual([]);
-    const refreshedHooks = git(f, dirtyRemote, 'show', 'repo-harness/refresh:.claude/settings.json');
-    expect([refreshedHooks.includes('run-hook.sh'), refreshedHooks.includes('permissions'), existsSync(join(f.env.HOME!, '.repo-harness/config/repos'))]).toEqual([false, true, false]);
+    expect(existsSync(join(f.env.HOME!, '.repo-harness/config/repos'))).toBe(false);
     expect({ status: status(dirty), files: worktreeSnapshot(dirty), head: git(f, dirty, 'rev-parse', 'HEAD'), branches: git(f, dirty, 'branch', '--list') }).toEqual(before);
     const worktree = join(f.env.REPO_HARNESS_WORKTREE_ROOT!, 'harness-refresh.dirty');
     expect(existsSync(worktree)).toBe(false);

@@ -207,7 +207,7 @@ function antigravityStatus(): StatusReport['targets'][number] {
     installed: false, alreadyConfigured: false, managedEntryCount: 0, expectedEntryCount };
   const env = process.env;
   try {
-    const recorded = hasRecordedAntigravityState(env, true);
+    const recorded = hasRecordedAntigravityState(env);
     const { path, exists, value } = readAntigravityHooks(env);
     const installed = exists || recorded;
     if (!recorded && value === undefined) return { ...target, installed, configPath: path };

@@ -573,9 +573,6 @@ function globalRulesChecks(
             ? `legacy repo-harness sections outside the markers at ${filePath}; run \`rh update\``
             : `managed block is stale at ${filePath}; run \`rh update\``);
         break;
-      case 'managed-unrecorded':
-        check('warn', `managed block has no recorded reporting language at ${filePath}; run ${flagCommand}`);
-        break;
       case 'legacy-unmanaged':
         check('warn', `legacy repo-harness rules without markers at ${filePath}; run ${flagCommand}`);
         break;
@@ -879,10 +876,9 @@ function legacyChecks(cwd: string, home: string, target: InitHookTarget, checkUp
       status: 'needs_agent',
       reason: userLevelAdapter
         ? 'Repo-local host adapter configs are retired. A candidate is, or cannot be resolved apart from, a user-level adapter; review the targets manually.'
-        : 'Repo-local host adapter configs are retired; user-level adapters should own runtime routing. Review each target, then run rh init to remove its repo-harness hook commands.',
-      command: userLevelAdapter ? undefined : 'rh init',
+        : 'Repo-local host adapter configs are retired; user-level adapters own runtime routing. Delete the repo-harness hook commands of each target by hand.',
       requires_agent: true,
-      risk: 'These files may contain user-owned historical config; review the targets before cleanup. rh init also refreshes the repo-local harness.',
+      risk: 'These files may contain user-owned historical config; review the targets before cleanup.',
       targets: present,
       verification: verificationCommand(target, checkUpdates),
     }, presentChecks);

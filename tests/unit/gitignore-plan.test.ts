@@ -15,6 +15,7 @@ import {
   userExcludesFilePath,
 } from "../../src/effects/adoption/gitignore-plan";
 import { upsertManagedBlock } from "../../src/core/adoption/managed-block";
+import { RELEASED_PROJECT } from "../helpers/upgrade-fixtures";
 
 // A repository root without files: no retired runtime rule is kept.
 const ABSENT_REPO = join(tmpdir(), "gitignore-plan-absent-repo");
@@ -52,64 +53,17 @@ describe("gitignore managed block .repo-harness rule", () => {
     expect(fromCrlf.content).not.toContain("\r\n");
     expect(upsertManagedBlock(fromCrlf.content!, crlfOperation, ignoreBlockProof(operation))).toMatchObject({ ok: true, changed: false });
   });
-  test("init replaces a released legacy-marker block in place and keeps an edited one", () => {
+  test("init replaces a released block in place and keeps an edited legacy-marker block", () => {
     const operation = gitignoreManagedBlockOperation(ABSENT_REPO, "planned");
     const ensure = (text: string) => upsertManagedBlock(text, operation, ignoreBlockProof(operation));
     const current = `# BEGIN: repo-harness generated-runtime\n${GITIGNORE_MANAGED_BLOCK_CONTENT}\n# END: repo-harness generated-runtime`;
-    // The v0.1.5 bash block, a released value in assets/released-managed-values.v1.json.
-      const released = [
-        "# BEGIN: claude-runtime-temp (managed by repo-harness)",
-        ".claude/settings.local.json",
-        ".claude/.atomic_pending",
-        ".claude/.session-id",
-        ".claude/.trace.jsonl",
-        ".claude/.tool-call-count",
-        ".claude/.session-handoff.md",
-        ".claude/.task-state.json",
-        ".claude/.task-handoff.md",
-        ".claude/.context-pressure/",
-        ".claude/.codegraph-state/",
-        ".claude/*.tmp",
-        ".claude/*.bak",
-        ".claude/*.bak.*",
-        ".claude/*.backup-*",
-        ".ai/harness/checks/latest.json",
-        ".ai/harness/checks/post-bash-latest.json",
-        ".ai/harness/events.jsonl",
-        ".ai/harness/failures/latest.jsonl",
-        ".ai/harness/handoff/current.md",
-        ".ai/harness/handoff/resume.md",
-        ".ai/harness/context-budget/latest.json",
-        ".ai/harness/capability-context/",
-        ".ai/harness/planning/*",
-        "!.ai/harness/planning/.gitkeep",
-        ".ai/harness/architecture/events.jsonl",
-        ".ai/harness/active-plan",
-        ".ai/harness/active-worktree",
-        ".ai/harness/worktrees/",
-        ".ai/harness/runs/",
-        ".codex/*",
-        ".claude/.active-plan",
-        "# END: claude-runtime-temp",
-      ].join("\n");
-    expect(ensure(`before/\n${released}\nafter/\n`)).toMatchObject({ ok: true, changed: true, content: `before/\n${current}\nafter/\n` });
-
     const edited = "before/\n# BEGIN: claude-runtime-temp (managed by repo-harness)\nstale-entry/\n# END: claude-runtime-temp\nafter/\n";
     expect(ensure(edited)).toMatchObject({ ok: true, changed: false, kept: "# BEGIN: claude-runtime-temp (managed by repo-harness)", content: edited });
 
-    // A released v0.32.0 block with a retired-rule section, in a CRLF file, is replaced and keeps CRLF.
-    const refactorDecisionsAllowlist = [
-      "!.archcontext/refactor-decisions/",
-      ".archcontext/refactor-decisions/*",
-      "!.archcontext/refactor-decisions/recommendation.[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].json",
-      ".archcontext/refactor-decisions/*/",
-      "",
-    ].join("\n");
-    const releasedV032Base = GITIGNORE_MANAGED_BLOCK_CONTENT
-      .replace(refactorDecisionsAllowlist, "")
-      .replace("!.archcontext/projections/\n", "!.archcontext/projections/\n.codegraph/\n.claude/.codegraph-state/\n");
-    const retiredSection = ["", "# Retired runtime state that still exists; repo-harness upgrade lists these files", ".claude/.session-id", "tasks/current.md"];
-    const releasedRetired = ["# BEGIN: repo-harness generated-runtime", releasedV032Base, ...retiredSection, "# END: repo-harness generated-runtime"].join("\n");
+    // A released v0.38.0 block with a retired-rule section, in a CRLF file, is replaced and keeps CRLF.
+    const retiredSection = ["", "# Retired runtime state that still exists; rh upgrade lists these files", ".claude/.session-id", "tasks/current.md"];
+    const end = "\n# END: repo-harness generated-runtime";
+    const releasedRetired = RELEASED_PROJECT[".gitignore"]!.trimEnd().replace(end, `\n${retiredSection.join("\n")}${end}`);
     expect(ensure(`before/\n${releasedRetired}\nafter/\n`.replaceAll("\n", "\r\n")))
       .toMatchObject({ ok: true, changed: true, content: `before/\n${current}\nafter/\n`.replaceAll("\n", "\r\n") });
   });

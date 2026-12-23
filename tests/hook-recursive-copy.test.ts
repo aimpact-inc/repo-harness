@@ -1,7 +1,6 @@
-import { readUpgradeFixture } from './helpers/upgrade-fixtures';
 import { spawnSync } from 'child_process';
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { planAdoption } from "../src/effects/adoption/plan";
@@ -44,34 +43,3 @@ describe("adoption hook projection", () => {
     }
   });
 });
-
-for (const mode of ['minimal', 'standard'] as const) {
-  test(`${mode} adoption omits the library write and keeps a legacy library callable`, () => {
-    const repo = mkdtempSync(join(tmpdir(), 'workflow-state-legacy-adoption-'));
-    try {
-      expect(spawnSync('git', ['init', '-q'], { cwd: repo }).status).toBe(0);
-      const legacy = readUpgradeFixture('upgrade-v0.10-project', '.ai/hooks/lib/workflow-state.sh').toString('utf8');
-      mkdirSync(join(repo, '.ai/hooks/lib'), { recursive: true });
-      writeFileSync(join(repo, '.ai/hooks/lib/workflow-state.sh'), legacy);
-      const plan = planAdoption({ repoRoot: repo, mode, apply: true });
-      expect(plan.operations.some((op) => op.path === '.ai/hooks/lib/workflow-state.sh')).toBe(false);
-      expect(applyAdoptionPlan(plan, { record: "ledger", env: process.env }).ok).toBe(true);
-      expect(readFileSync(join(repo, '.ai/hooks/lib/workflow-state.sh'), 'utf8')).toBe(legacy);
-      const result = spawnSync('bash', ['-c', 'source .ai/hooks/lib/workflow-state.sh; workflow_failure_log_file'], { cwd: repo, encoding: 'utf8' });
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout).toBe('.ai/harness/failures/latest.jsonl');
-      mkdirSync(join(repo, 'scripts'), { recursive: true });
-      writeFileSync(join(repo, 'scripts/prepare-handoff.sh'), readUpgradeFixture('upgrade-v0.10-project', 'scripts/prepare-handoff.sh'));
-      const oldCaller = spawnSync('bash', ['scripts/prepare-handoff.sh', '--status'], { cwd: repo, encoding: 'utf8' });
-      expect(oldCaller.status, oldCaller.stderr).toBe(0);
-      expect(oldCaller.stdout).toContain('Active plan:');
-      expect(oldCaller.stdout).toContain('Handoff:');
-      const edited = legacy + '\n# Local operator edit\n';
-      writeFileSync(join(repo, '.ai/hooks/lib/workflow-state.sh'), edited);
-      expect(applyAdoptionPlan(planAdoption({ repoRoot: repo, mode, apply: true }), { record: "ledger", env: process.env }).ok).toBe(true);
-      expect(readFileSync(join(repo, '.ai/hooks/lib/workflow-state.sh'), 'utf8')).toBe(edited);
-    } finally {
-      rmSync(repo, { recursive: true, force: true });
-    }
-  });
-}
