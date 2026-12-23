@@ -1,5 +1,5 @@
 /** Parses a source file with oxc and maps its tree to the `source-ast.ts` shape. */
-import { parseSync, visitorKeys, type Argument, type ArrayAssignmentTarget, type AssignmentTarget, type AssignmentTargetMaybeDefault, type BindingPattern, type Class, type Decorator, type Expression, type Function as OxcFunction, type JSXElement, type JSXFragment, type ModuleExportName, type ObjectAssignmentTarget, type ParamPattern, type ParseResult, type PropertyKey, type Span, type Statement, type Directive, type StringLiteral, type TemplateElement, type TSImportType, type TSImportTypeQualifier, type TSSignature, type TSType, type TSTypeName, type VariableDeclaration } from 'oxc-parser';
+import { parseSync, visitorKeys, type Argument, type ArrayAssignmentTarget, type AssignmentTarget, type AssignmentTargetMaybeDefault, type BindingPattern, type Class, type Decorator, type Expression, type Function as OxcFunction, type JSXElement, type JSXFragment, type JSXIdentifier, type JSXMemberExpression, type ModuleExportName, type ObjectAssignmentTarget, type ParamPattern, type ParseResult, type PropertyKey, type Span, type Statement, type Directive, type StringLiteral, type TemplateElement, type TSImportType, type TSImportTypeQualifier, type TSSignature, type TSType, type TSTypeName, type VariableDeclaration } from 'oxc-parser';
 import {
   linkParents,
   type AstArrayBindingPattern,
@@ -40,6 +40,8 @@ export class SourceSyntaxError extends Error {
 const parserLanguage = (fileName: string): 'ts' | 'tsx' | 'jsx' => fileName.endsWith('.tsx') ? 'tsx' : /\.[cm]?ts$/u.test(fileName) ? 'ts' : 'jsx';
 /** A `.js` file can be a module or a CommonJS script. */
 const parserSourceTypes = (fileName: string): readonly ('module' | 'commonjs' | 'unambiguous')[] => /\.c[jt]s$/u.test(fileName) ? ['commonjs'] : /\.jsx?$/u.test(fileName) ? ['unambiguous', 'commonjs'] : ['module'];
+/** The JSX factory gets such a name as a string, not as a reference. */
+const INTRINSIC_JSX_NAME = /^[a-z]|-/u;
 /** Bun accepts `>` and `}` in JSX text. The JSX grammar, and thus the parser, does not. */
 const JSX_TEXT_ERROR = /^Unexpected token\. Did you mean `\{'[>}]'\}`/u;
 
@@ -296,10 +298,17 @@ export function parseSourceAst(fileName: string, text: string): AstSourceFile {
     }),
     ...loc(node),
   });
+  /** A component name is a runtime reference: `<Bun.spawn />` passes `Bun.spawn` to the JSX factory. */
+  const jsxComponent = (node: JSXIdentifier | JSXMemberExpression): AstExpression => {
+    if (node.type === 'JSXMemberExpression') return { kind: 'PropertyAccessExpression', expression: jsxComponent(node.object), name: identifier(node.property, node.property.name), ...loc(node) };
+    return node.name === 'this' ? { kind: 'KeywordLiteral', keyword: 'this', ...loc(node) } : identifier(node, node.name);
+  };
   const jsx = (node: JSXElement | JSXFragment): AstJsxElement => {
     const children: AstExpression[] = [];
     const add = (child: Expression | { readonly type: 'JSXEmptyExpression' }): void => { if (child.type !== 'JSXEmptyExpression') children.push(expression(child)); };
     if (node.type === 'JSXElement') {
+      const { name } = node.openingElement;
+      if (name.type === 'JSXMemberExpression' || (name.type === 'JSXIdentifier' && !INTRINSIC_JSX_NAME.test(name.name))) children.push(jsxComponent(name));
       for (const attribute of node.openingElement.attributes) {
         if (attribute.type === 'JSXSpreadAttribute') add(attribute.argument);
         else if (attribute.value?.type === 'JSXExpressionContainer') add(attribute.value.expression);

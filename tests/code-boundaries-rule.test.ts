@@ -535,6 +535,12 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
         },
       }),
       'src/core/example.tsx': 'export const Example = () => <code>Bun.spawn()</code>;\n',
+      'src/core/tag.tsx': [
+        'export const Local = ({ Bun }: { Bun: { spawn: () => null } }) => <Bun.spawn />;',
+        'export const intrinsic = <spawn cmd="ls" />;',
+        'export const Tag = () => <Bun.spawn cmd={["echo", "ok"]} />;',
+        '',
+      ].join('\n'),
       'src/core/regex.ts': 'export const ok = (x: boolean, y: string) => { if (x) /Bun.spawn()/.test(y); while (false) /execSync()/.test(y); };\n',
       'src/core/apo.tsx': "export const Apo = (cond: boolean) => <p>don't {cond ? <code>Bun.spawn()</code> : <span>{Bun.spawn(['ls'])}</span>}</p>;\n",
       'src/core/escaped.tsx': [
@@ -560,6 +566,7 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
       { code: 'FORBIDDEN_IMPORT', file: 'src/core/escaped.tsx', line: 2 },
       { code: 'FORBIDDEN_IMPORT', file: 'src/core/escaped.tsx', line: 3 },
       { code: 'FORBIDDEN_IMPORT', file: 'src/core/escaped.tsx', line: 4 },
+      { code: 'PURE_ROOT_FORBIDDEN_IMPORT', file: 'src/core/tag.tsx', line: 3 },
     ]);
   });
 
