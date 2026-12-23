@@ -12,6 +12,7 @@ import { HERDR_SKILL_STEP } from '../../src/cli/commands/herdr-skill';
 import { migrateSeatsConfiguration } from '../../src/effects/board/seats-dispatch/seats-migration';
 import { DEFAULT_SEAT_CANDIDATES, DEFAULT_SEATS_CONFIG, decodeSeatsConfig, newWorkerSeat, type SeatsConfigV1 } from '../../src/core/board/seats-settings';
 import { SeatsConfigMigrationRequiredError } from '../../src/core/board/seats-dispatch/seats-settings-migration';
+import { piUltraSeatRestriction } from '../../src/core/board/seats-dispatch/seat-pool';
 import { buildSeatLaunch } from '../../src/core/board/seats-dispatch/seat-launch';
 import { writePiFleetRoles } from '../../src/effects/board/seats-dispatch/pi-fleet-roles';
 import { applySeatsSettings, readSeatsConfiguration } from '../../src/effects/board/seats-dispatch/seats-configuration';
@@ -424,21 +425,31 @@ test('update names each retired worker whose settings the merged worker does not
 });
 
 test.each([
-  { name: 'Claude is on', enabled: ['claude', 'codex', 'pi'], fleet: ['explorer'], override: 'codex', seat: 'claude', kept: true },
-  { name: 'only Pi can lead', enabled: ['codex', 'pi'], fleet: ['explorer'], override: null, seat: 'pi', kept: true },
-  { name: 'the owner route fits only the Pi seat', enabled: ['claude', 'codex', 'pi'], fleet: [], override: 'codex', seat: 'pi', kept: true },
-  { name: 'the owner route fits no seat', enabled: ['claude', 'codex'], fleet: [], override: 'codex', seat: 'claude', kept: false },
-])('update moves a retired orchestrator seat to a route that can start: $name', ({ enabled, fleet, override, seat, kept }) => {
+  { name: 'Claude is on', enabled: ['claude', 'codex', 'pi'], fleet: ['explorer'], override: 'codex', seat: 'claude', left: ['explorer'], kept: true },
+  { name: 'only Pi can lead', enabled: ['codex', 'pi'], fleet: ['explorer'], zai: 'test-key', override: null, seat: 'pi', left: ['explorer'], kept: true },
+  { name: 'Pi cannot start the explorer without a key', enabled: ['codex', 'pi'], fleet: ['explorer'], override: null, seat: 'pi', left: [], kept: true, note: 'seats.orchestrator.fleet: explorer is removed.' },
+  { name: 'Pi cannot start the explorer on another model', enabled: ['codex', 'pi'], fleet: ['explorer'], zai: 'test-key', explorer: 'magpie/other/model', override: null, seat: 'pi', left: [], kept: true, note: 'seats.orchestrator.fleet: explorer is removed.' },
+  { name: 'the owner route fits only the Pi seat', enabled: ['claude', 'codex', 'pi'], fleet: [], override: 'codex', seat: 'pi', left: [], kept: true },
+  { name: 'the active owner route can start the explorer', enabled: ['codex', 'pi'], fleet: ['explorer'], override: 'codex', seat: 'pi', left: ['explorer'], kept: true },
+  { name: 'only a retired sub-agent is stored', enabled: ['claude', 'codex', 'pi'], fleet: ['gatekeeper'], override: 'codex', seat: 'pi', left: [], kept: true },
+  { name: 'the owner route fits no seat', enabled: ['claude', 'codex'], fleet: ['gatekeeper'], override: 'codex', seat: 'claude', left: [], kept: false, note: 'seat_overrides.orchestrator is removed' },
+  { name: 'no host that is on can lead', enabled: ['codex'], fleet: ['explorer'], override: null, seat: 'claude', left: ['explorer'], kept: true, note: 'No host that is on has a default route for the orchestrator seat. It now uses claude, which is off.' },
+])('update moves a retired orchestrator seat to a route that can start: $name', ({ enabled, fleet, zai, explorer, override, seat, left, kept, note }) => {
   const target = DEFAULT_SEAT_CANDIDATES.orchestrator.find(({ runtime }) => runtime === seat)!;
   const orchestrator = { ...DEFAULT_SEATS_CONFIG.orchestrator, runtime: 'codex', model: 'gpt-6.2-sol', fleet };
+  const seats = { ...DEFAULT_SEATS_CONFIG, orchestrator, ...(explorer === undefined ? {} : { pi_sub_agent_models: { explorer } }) };
   const seat_overrides = override === null ? {} : { orchestrator: { runtime: override, model: 'private-model', effort: 'high', authorized_at: '2026-12-01T00:00:00.000Z' } };
-  withSeatsHome({ agents: { enabled, uses: { review: [], docs: [] } }, seats: { ...DEFAULT_SEATS_CONFIG, orchestrator }, seat_overrides }, (path, env) => {
+  withSeatsHome({ agents: { enabled, uses: { review: [] } }, seats, seat_overrides }, (path, home) => {
+    const env = { ...home, ...(zai === undefined ? {} : { ZAI_API_KEY: zai }) };
     const changes: string[] = [];
     expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS, change => changes.push(change))).toBe(true);
     const migrated = JSON.parse(readFileSync(path, 'utf8'));
-    expect(migrated.seats.orchestrator).toEqual({ ...target, fleet });
+    expect(migrated.seats.orchestrator).toEqual({ ...target, fleet: left });
     expect(migrated.seat_overrides).toEqual(kept ? seat_overrides : {});
-    expect(changes.some(change => change.startsWith('seat_overrides.orchestrator is removed'))).toBe(!kept);
+    const special = changes.filter(change => /^(seat_overrides\.orchestrator is|seats\.orchestrator\.fleet|No host)/u.test(change));
+    expect(special).toEqual(note === undefined ? [] : [expect.stringContaining(note)]);
+    const { seats: read } = readSeatsConfiguration(env);
+    expect(piUltraSeatRestriction(read.orchestrator, { zaiEnvAuth: zai !== undefined, piSubAgentModels: read.pi_sub_agent_models })).toBeNull();
     expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toBe(false);
   });
 });
