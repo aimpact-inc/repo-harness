@@ -51,10 +51,10 @@ use. `rh config diff <path>` prints rh's fragments of one file by hash;
 `--show-values` adds only text that the ledger proves rh wrote, and prints any other
 value as `<user value, N bytes, sha256:...>`. `rh config restore <path> [--owner
 <id>]` reverts one file, or one owner's fragments, with the same actions and exit
-codes as uninstall. `rh init` and `rh upgrade` strip retired rh hooks from a
-repository's `.claude/settings.json` and `.codex/hooks.json` through a repository
-ledger in `~/.repo-harness/config/repos/<key>/`, one per clone; it keeps the whole
-file before the strip, and no copy goes into the working tree. `rh config restore
+codes as uninstall. `rh init` and `rh upgrade` record the repository files that they
+write in a repository ledger in `~/.repo-harness/config/repos/<key>/`, one per clone.
+They do not edit hooks in a repository's `.claude/settings.json` or
+`.codex/hooks.json`; `rh setup check` reports a file that still holds rh hook commands. `rh config restore
 [<path>] --repo <dir>`, with `<dir>` the worktree root that holds `.git`, puts back
 the recorded files of that worktree while each still holds the bytes that rh wrote. A
 file below a link or below a nested checkout stays, with its reason. Copies of user

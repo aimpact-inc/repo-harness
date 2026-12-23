@@ -453,6 +453,22 @@
           "summary": "Never migrate, delete, or vendor ignored external references, private operations state, secrets, or local environment values."
         },
         {
+          "id": "retired-skill-references",
+          "signal": "retired-skill-references",
+          "action": "remove",
+          "risk": "medium",
+          "ownership": "known_generated",
+          "location": "global",
+          "surface": "file",
+          "paths": [
+            ".claude/skills/repo-harness-cross-review/references/generic-review.md",
+            ".codex/skills/repo-harness-cross-review/references/generic-review.md",
+            ".agents/skills/repo-harness-cross-review/references/generic-review.md"
+          ],
+          "retiredBy": "d8632d9f",
+          "summary": "Report the retired reference in a cross-review skill copy that cannot refresh. It has no fingerprint, so rh never removes the file alone."
+        },
+        {
           "id": "retired-skill-facades",
           "signal": "retired-skill-facades",
           "action": "remove",

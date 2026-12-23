@@ -25,7 +25,6 @@ const REPORTING_HOST_STATES = [
   "no-rules",
   "legacy-unmanaged",
   "unbalanced",
-  "managed-unrecorded",
   "managed-stale",
   "managed-current",
   "unreadable",
