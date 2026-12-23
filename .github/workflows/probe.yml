@@ -9,10 +9,10 @@ on:
       runner:
         description: Runner system
         type: choice
-        options: [ubuntu-latest, macos-latest, windows-latest]
+        options: [ubuntu-latest, macos-15-intel, windows-latest]
         default: ubuntu-latest
       lane:
-        description: home-isolation runs each file as Test HOME isolation does; affected-shard runs one shard as Affected tests does (ubuntu-latest only); release-rehearsal upgrades the published parent to this head (ubuntu-latest and macos-latest, ignores files, shard and repeat)
+        description: home-isolation runs each file as Test HOME isolation does; affected-shard runs one shard as Affected tests does (ubuntu-latest only); release-rehearsal upgrades the published parent to this head (ubuntu-latest and macos-15-intel, ignores files, shard and repeat)
         type: choice
         options: [home-isolation, affected-shard, release-rehearsal]
         default: home-isolation
@@ -54,7 +54,7 @@ jobs:
         run: |
           # release-rehearsal ignores files, shard and repeat.
           if [[ "$PROBE_LANE" == release-rehearsal ]]; then
-            if [[ "$PROBE_RUNNER" == windows-latest ]]; then echo "::error::release-rehearsal runs only on ubuntu-latest and macos-latest"; exit 1; fi
+            if [[ "$PROBE_RUNNER" == windows-latest ]]; then echo "::error::release-rehearsal runs only on ubuntu-latest and macos-15-intel"; exit 1; fi
             exit 0
           fi
           # The file steps read one line; a second line would drop files without an error.

@@ -721,7 +721,7 @@ describe('single affected verification and daily fallback', () => {
       'tests/preload-home-isolation.test.ts',
       'tests/unit/trusted-gh-executable.test.ts',
     ]);
-    expect(jobs['mcp-path-matrix'].strategy.matrix.os).toEqual(['macos-latest', 'windows-latest']);
+    expect(jobs['mcp-path-matrix'].strategy.matrix.os).toEqual(['macos-15-intel', 'windows-latest']);
   });
 
   test('real aggregate shell rejects failure, cancellation, omission, draft PRs and invalid coverage', () => {
