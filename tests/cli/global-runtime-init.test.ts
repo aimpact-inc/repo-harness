@@ -433,8 +433,10 @@ test.each([
   { name: 'the active owner route can start the explorer', enabled: ['codex', 'pi'], fleet: ['explorer'], override: 'codex', seat: 'pi', left: ['explorer'], kept: true },
   { name: 'only a retired sub-agent is stored', enabled: ['claude', 'codex', 'pi'], fleet: ['gatekeeper'], override: 'codex', seat: 'pi', left: [], kept: true },
   { name: 'the owner route fits no seat', enabled: ['claude', 'codex'], fleet: ['gatekeeper'], override: 'codex', seat: 'claude', left: [], kept: false, note: 'seat_overrides.orchestrator is removed' },
-  { name: 'no host that is on can lead', enabled: ['codex'], fleet: ['explorer'], override: null, seat: 'claude', left: ['explorer'], kept: true, note: 'No host that is on has a default route for the orchestrator seat. It now uses claude, which is off.' },
-])('update moves a retired orchestrator seat to a route that can start: $name', ({ enabled, fleet, zai, explorer, override, seat, left, kept, note }) => {
+  { name: 'no host that is on can lead, and the owner route fits only the Pi seat', enabled: ['codex'], fleet: [], override: 'codex', seat: 'pi', left: [], kept: true, note: 'Its saved route now uses pi, which is off.' },
+  { name: 'Pi cannot start on Windows', enabled: ['codex', 'pi'], fleet: ['explorer'], platform: 'win32', override: null, seat: 'pi', left: ['explorer'], kept: true, note: 'The orchestrator seat cannot start on this computer.' },
+  { name: 'no host that is on can lead', enabled: ['codex'], fleet: ['explorer'], override: null, seat: 'claude', left: ['explorer'], kept: true, note: 'No host that is on has a default route for the orchestrator seat. Its saved route now uses claude, which is off.' },
+])('update moves a retired orchestrator seat to a route that can start: $name', ({ enabled, fleet, zai, platform = 'linux', explorer, override, seat, left, kept, note }) => {
   const target = DEFAULT_SEAT_CANDIDATES.orchestrator.find(({ runtime }) => runtime === seat)!;
   const orchestrator = { ...DEFAULT_SEATS_CONFIG.orchestrator, runtime: 'codex', model: 'gpt-6.2-sol', fleet };
   const seats = { ...DEFAULT_SEATS_CONFIG, orchestrator, ...(explorer === undefined ? {} : { pi_sub_agent_models: { explorer } }) };
@@ -442,14 +444,14 @@ test.each([
   withSeatsHome({ agents: { enabled, uses: { review: [] } }, seats, seat_overrides }, (path, home) => {
     const env = { ...home, ...(zai === undefined ? {} : { ZAI_API_KEY: zai }) };
     const changes: string[] = [];
-    expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS, change => changes.push(change))).toBe(true);
+    expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS, change => changes.push(change), platform)).toBe(true);
     const migrated = JSON.parse(readFileSync(path, 'utf8'));
     expect(migrated.seats.orchestrator).toEqual({ ...target, fleet: left });
     expect(migrated.seat_overrides).toEqual(kept ? seat_overrides : {});
-    const special = changes.filter(change => /^(seat_overrides\.orchestrator is|seats\.orchestrator\.fleet|No host)/u.test(change));
+    const special = changes.filter(change => /^(seat_overrides\.orchestrator is|seats\.orchestrator\.fleet|No host|The orchestrator seat)/u.test(change));
     expect(special).toEqual(note === undefined ? [] : [expect.stringContaining(note)]);
     const { seats: read } = readSeatsConfiguration(env);
-    expect(piUltraSeatRestriction(read.orchestrator, { zaiEnvAuth: zai !== undefined, piSubAgentModels: read.pi_sub_agent_models })).toBeNull();
+    if (platform !== 'win32') expect(piUltraSeatRestriction(read.orchestrator, { zaiEnvAuth: zai !== undefined, piSubAgentModels: read.pi_sub_agent_models })).toBeNull();
     expect(migrateSeatsConfiguration(env, undefined, undefined, NO_TERMINALS)).toBe(false);
   });
 });

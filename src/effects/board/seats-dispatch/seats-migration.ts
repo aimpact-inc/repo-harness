@@ -46,30 +46,33 @@ interface OrchestratorMove {
   readonly fleet?: SeatConfigV1['fleet'];
 }
 
-/** The default route for a retired orchestrator model: a host that is on, and one that can hold the owner route where possible. */
-function orchestratorDefault(config: Record<string, unknown>, section: Record<string, unknown>, stored: Record<string, unknown>, override: unknown, env: NodeJS.ProcessEnv, note: NoteChange): OrchestratorMove {
+/** The default route for a retired orchestrator model: a host that is on, and one that can hold the owner route and start here where possible. */
+function orchestratorDefault(config: Record<string, unknown>, section: Record<string, unknown>, stored: Record<string, unknown>, override: unknown, host: { readonly zaiEnvAuth: boolean; readonly platform: string }, note: NoteChange): OrchestratorMove {
   // A later update step removes the retired docs settings from this section, so the full decoder can still refuse it here.
   const enabled: readonly unknown[] = isRecord(config.agents) && Array.isArray(config.agents.enabled) ? config.agents.enabled : enabledRuntimesOf({});
+  const isOn = ({ runtime }: SeatConfigV1): boolean => enabled.includes(seatHostId(runtime));
   const all = DEFAULT_SEAT_CANDIDATES.orchestrator;
-  const on = all.filter(({ runtime }) => enabled.includes(seatHostId(runtime)));
-  const candidates = on.length > 0 ? on : all;
-  if (on.length === 0) note(`No host that is on has a default route for the orchestrator seat. It now uses ${all[0]!.runtime}, which is off. Turn that host on, or select another route.`);
+  const candidates = all.some(isOn) ? all.filter(isOn) : all;
   // A malformed seat gets its error from the decoder.
   if (!Array.isArray(stored.tools) || !Array.isArray(stored.fleet)) return { seat: candidates[0]!, fits: true };
   const { tools, fleet } = { ...stored, fleet: stored.fleet.filter(role => !isRetiredFleetRole('orchestrator', role)) } as unknown as SeatConfigV1;
-  const fitting = candidates.find(candidate => withOwnerRoute({ ...candidate, tools, fleet }, override) !== null);
-  const seat = fitting ?? candidates[0]!;
-  const restriction = piUltraSeatRestriction(withOwnerRoute({ ...seat, tools, fleet }, override) ?? { ...seat, fleet }, { zaiEnvAuth: hasInheritedZaiKey(env),
-    piSubAgentModels: isRecord(section.pi_sub_agent_models) ? section.pi_sub_agent_models as PiSubAgentModels : undefined });
-  if (restriction === null) return { seat, fits: fitting !== undefined };
+  const piSubAgentModels = isRecord(section.pi_sub_agent_models) ? section.pi_sub_agent_models as PiSubAgentModels : undefined;
+  const routes = candidates.map(seat => {
+    const launched = withOwnerRoute({ ...seat, tools, fleet }, override);
+    return { seat, fits: launched !== null, restriction: piUltraSeatRestriction(launched ?? { ...seat, fleet }, { ...host, piSubAgentModels }) };
+  });
+  const { seat, fits, restriction } = routes.find(route => route.fits && route.restriction !== 'pi_ultra_sandbox_required') ?? routes.find(route => route.fits) ?? routes[0]!;
+  if (!isOn(seat)) note(`No host that is on has a default route for the orchestrator seat. Its saved route now uses ${seat.runtime}, which is off. Turn that host on, or select another route.`);
+  if (restriction === 'pi_ultra_sandbox_required') note(`The orchestrator seat cannot start on this computer. ${SEAT_POOL_REASONS[restriction]}. Select another route.`);
+  if (restriction !== 'pi_ultra_fleet_unsupported') return { seat, fits };
   note(`seats.orchestrator.fleet: ${fleet.join(', ')} is removed. ${SEAT_POOL_REASONS[restriction]}.`);
-  return { seat, fits: fitting !== undefined, fleet: [] };
+  return { seat, fits, fleet: [] };
 }
 
 /** Run only from update, under the global configuration transaction. */
 export function migrateSeatsConfiguration(env: NodeJS.ProcessEnv, runtimeLock?: RuntimeTransactionContext, beforeWrite?: (path: string, text: string) => void,
   live: (id: string) => readonly string[] = id => liveSeatTerminals(id, env),
-  onReplace: (change: string) => void = () => {}): boolean {
+  onReplace: (change: string) => void = () => {}, platform: string = process.platform): boolean {
   const replace: ReplaceRoute = (model, field, replacement) => {
     const current = migrateRoute(model, field, replacement);
     if (current !== model) onReplace(`${field}: ${model} is now ${current}.`);
@@ -79,7 +82,7 @@ export function migrateSeatsConfiguration(env: NodeJS.ProcessEnv, runtimeLock?: 
     const saved = isRecord(config.seat_overrides) ? config.seat_overrides : {};
     const lead = isRecord(config.seats) && isRecord(config.seats.orchestrator) ? config.seats.orchestrator : undefined;
     const move: OrchestratorMove = isRecord(config.seats) && lead !== undefined && isRetiredSeatModel(lead.model as string)
-      ? orchestratorDefault(config, config.seats, lead, saved.orchestrator, env, onReplace) : { seat: DEFAULT_SEATS_CONFIG.orchestrator, fits: true };
+      ? orchestratorDefault(config, config.seats, lead, saved.orchestrator, { zaiEnvAuth: hasInheritedZaiKey(env), platform }, onReplace) : { seat: DEFAULT_SEATS_CONFIG.orchestrator, fits: true };
     const stored = move.fits ? saved : Object.fromEntries(Object.entries(saved).filter(([id]) => id !== 'orchestrator'));
     if (!move.fits) onReplace('seat_overrides.orchestrator is removed, because the new route of the orchestrator seat cannot enforce its limits there.');
     const seatsIn = move.fleet === undefined ? config.seats : { ...config.seats as Record<string, unknown>, orchestrator: { ...lead, fleet: move.fleet } };
