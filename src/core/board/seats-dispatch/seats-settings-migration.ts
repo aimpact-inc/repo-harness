@@ -48,6 +48,8 @@ function retiredGeminiPiReason(model: string): string | undefined {
 
 /** `replacement` is the model in place of a retired one, when the seat cannot take the one in `RETIRED_SEAT_MODELS`. */
 export type ReplaceRoute = (model: string, field: string, replacement?: string | null) => string;
+/** Takes one sentence for the user about a change that is not a model id. */
+export type NoteChange = (change: string) => void;
 
 export const migrateRoute: ReplaceRoute = (model, field, replacement) => {
   const current = RETIRED_SEAT_MODELS.get(model);
@@ -125,23 +127,34 @@ function mapSectionSeats(section: Record<string, unknown>, map: (seat: Record<st
 
 function replaceSeatRoute(seat: Record<string, unknown>, field: string, replace: ReplaceRoute): Record<string, unknown> {
   if ((seat.runtime !== 'pi' && seat.runtime !== 'codex') || typeof seat.model !== 'string' || seat.model === RETIRED_AGY_PI_PROVIDER) return seat;
+  // A retired Gemini provider is a Pi route. The same text on a Codex seat is a custom model id.
+  if (seat.runtime === 'codex' && !RETIRED_SEAT_MODELS.has(seat.model)) return seat;
   const model = replace(seat.model, `${field}.model`);
   return model === seat.model ? seat : { ...seat, model };
 }
 
 /** The orchestrator seat cannot run Astra, so a retired model there gets the default route. */
-function replaceOrchestratorRoute(seat: Record<string, unknown>, field: string, replace: ReplaceRoute, { runtime, model, effort }: SeatConfigV1): Record<string, unknown> {
-  return typeof seat.model === 'string' && RETIRED_SEAT_MODELS.has(seat.model)
-    ? { ...seat, runtime, model: replace(seat.model, `${field}.model`, model), effort } : replaceSeatRoute(seat, field, replace);
+function replaceOrchestratorRoute(seat: Record<string, unknown>, field: string, replace: ReplaceRoute, note: NoteChange, { runtime, model, effort }: SeatConfigV1): Record<string, unknown> {
+  if (typeof seat.model !== 'string' || !RETIRED_SEAT_MODELS.has(seat.model)) return replaceSeatRoute(seat, field, replace);
+  const next = { ...seat, runtime, model: replace(seat.model, `${field}.model`, model), effort };
+  if (seat.runtime !== runtime) note(`${field}.runtime: ${seat.runtime} is now ${runtime}.`);
+  if (seat.effort !== effort) note(`${field}.effort: ${seat.effort ?? 'the model default'} is now ${effort ?? 'the model default'}.`);
+  return next;
 }
 
-function replaceRoutes(section: Record<string, unknown>, replace: ReplaceRoute, defaults: SeatsConfigV1): Record<string, unknown> {
-  let next = mapSectionSeats(section, (seat, id, field) => id === 'orchestrator' ? replaceOrchestratorRoute(seat, field, replace, defaults.orchestrator) : replaceSeatRoute(seat, field, replace));
+function replaceRoutes(section: Record<string, unknown>, replace: ReplaceRoute, note: NoteChange, defaults: SeatsConfigV1): Record<string, unknown> {
+  let next = mapSectionSeats(section, (seat, id, field) => id === 'orchestrator' ? replaceOrchestratorRoute(seat, field, replace, note, defaults.orchestrator) : replaceSeatRoute(seat, field, replace));
   if (isRecord(next.pi_sub_agent_models)) {
     const entries = Object.entries(next.pi_sub_agent_models);
     const mapped = entries.map(([role, model]) => [role, typeof model !== 'string' || model === RETIRED_AGY_PI_PROVIDER ? model
       : replace(model, `seats.pi_sub_agent_models.${role}`)] as const);
     if (mapped.some(([, model], index) => model !== entries[index]![1])) next = { ...next, pi_sub_agent_models: Object.fromEntries(mapped) };
+  }
+  const explorer = isRecord(next.routing) ? next.routing.low_quota_explorer : undefined;
+  if (isRecord(explorer) && typeof explorer.model === 'string' && RETIRED_SEAT_MODELS.has(explorer.model)) {
+    // The explorer is a Claude sub-agent, so it gets its default model.
+    const model = replace(explorer.model, 'seats.routing.low_quota_explorer.model', defaults.routing.low_quota_explorer.model);
+    next = { ...next, routing: { ...next.routing as Record<string, unknown>, low_quota_explorer: { ...explorer, model } } };
   }
   const routing = next.routing;
   if (isRecord(routing) && Array.isArray(routing.unavailable_pi_providers) && routing.unavailable_pi_providers.some(isRetiredGeminiPiProvider)) {
@@ -264,8 +277,8 @@ function migrateWorkers(section: Record<string, unknown>, overrides: Record<stri
     renames: [...ids].filter(([from, to]) => from !== to).map(([from, to]) => ({ from, to })) };
 }
 
-/** The id of a worker states its model, so a replaced model changes the id. A worker that already has the new id stays. A list that names both keeps one entry with the better priority. */
-function renameReplacedWorkers(section: Record<string, unknown>, stored: Record<string, unknown>): { section: Record<string, unknown>; renames: readonly WorkerSeatRename[] } {
+/** The id of a worker states its model, so a replaced model changes the id. The first worker with the new id keeps its settings, and a note names each other one that had different settings. A list that names both keeps one entry with the better priority. */
+function renameReplacedWorkers(section: Record<string, unknown>, stored: Record<string, unknown>, note: NoteChange): { section: Record<string, unknown>; renames: readonly WorkerSeatRename[] } {
   if (section.workers === stored.workers || !isRecord(section.workers) || !isRecord(stored.workers)) return { section, renames: [] };
   const workers = { ...section.workers };
   const ids = new Map<string, string>();
@@ -275,7 +288,9 @@ function renameReplacedWorkers(section: Record<string, unknown>, stored: Record<
     if (next === id) continue;
     ids.set(id, next);
     delete workers[id];
-    workers[next] ??= seat;
+    const same = workers[next];
+    if (same === undefined) workers[next] = seat;
+    else if (seatContent(same as Record<string, unknown>) !== seatContent(seat)) note(`Worker seat ${id} had other settings than ${next}. ${next} keeps its own tools and sub-agents.`);
   }
   if (ids.size === 0) return { section, renames: [] };
   const routing = isRecord(section.routing) ? Object.fromEntries(Object.entries(section.routing).map(([key, list]) => {
@@ -294,8 +309,8 @@ function renameReplacedWorkers(section: Record<string, unknown>, stored: Record<
  * Migrate a stored section to the current shape. The result holds the input itself when the section is current, and the
  * caller must decode it before use. A role seat that the section does not name gets its default.
  */
-export function migrateStoredSeats(stored: Record<string, unknown>, overrides: Record<string, unknown>, defaults: SeatsConfigV1, replace: ReplaceRoute): { section: Record<string, unknown>; renames: readonly WorkerSeatRename[] } {
-  const { section: renamed, renames } = renameReplacedWorkers(replaceRoutes(stored, replace, defaults), stored);
+export function migrateStoredSeats(stored: Record<string, unknown>, overrides: Record<string, unknown>, defaults: SeatsConfigV1, replace: ReplaceRoute, note: NoteChange = () => {}): { section: Record<string, unknown>; renames: readonly WorkerSeatRename[] } {
+  const { section: renamed, renames } = renameReplacedWorkers(replaceRoutes(stored, replace, note, defaults), stored, note);
   const routed = renameRetiredSeats(renamed);
   const cleaned = mapSectionSeats(routed, (seat, id) => Array.isArray(seat.fleet) && seat.fleet.some(role => isRetiredFleetRole(id, role))
     ? { ...seat, fleet: seat.fleet.filter(role => !isRetiredFleetRole(id, role)) } : seat);
