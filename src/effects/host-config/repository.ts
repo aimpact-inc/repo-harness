@@ -9,7 +9,7 @@ import { isPathInside } from '../path-containment';
 import { selfIgnoringRefusal } from '../self-ignoring-directory';
 import { openRepositoryHostConfigGate, planPathRevertEntry, rollbackHostConfigTransaction, type HostConfigRepositoryGate, type HostConfigRevertEntry, type HostConfigRollbackResult } from './gate';
 import { pathRecordEntry } from './whole-path';
-import { hostConfigPaths, migrateLedgerSchema, observeFile, readProjectedLedger, repositoryLedgerLayout, repositoryLedgers, type HostConfigPaths } from './store';
+import { hostConfigPaths, observeFile, readLedger, repositoryLedgerLayout, repositoryLedgers, type HostConfigPaths } from './store';
 
 /**
  * The repository scope of the host-config gate (#2854): files that rh writes
@@ -56,7 +56,7 @@ export function recordedRepositories(env: NodeJS.ProcessEnv, refused: (path: str
   for (const paths of repositoryLedgers(env)) {
     const roots = new Set<string>();
     try {
-      for (const key of Object.keys(readProjectedLedger(paths).paths)) {
+      for (const key of Object.keys(readLedger(paths).paths)) {
         // Also false below a file that replaced a recorded directory, where `lstat` throws ENOTDIR.
         if (!existsSync(key)) continue;
         let root = dirname(key);
@@ -147,11 +147,8 @@ export function withRepositoryStaging<T>(worktree: string, run: (stage: (target:
 export function openRepositoryGate(env: NodeJS.ProcessEnv, repository: HostConfigRepository, options: { readonly transaction?: string } = {}): HostConfigRepositoryGate {
   const { worktree } = repository;
   const paths = repositoryConfigPaths(env, repository);
-  // `rh init` and `rh config restore --repo` run no user-level migration, so each repository write moves an older ledger first.
-  const call = <T>(run: (gate: HostConfigRepositoryGate) => T): T => withRepositoryStaging(worktree, (stage) => {
-    migrateLedgerSchema(paths);
-    return run(openRepositoryHostConfigGate(env, paths, { worktree, refusal: (target) => repositoryTargetRefusal(worktree, target), stage, transaction: options.transaction }));
-  });
+  const call = <T>(run: (gate: HostConfigRepositoryGate) => T): T => withRepositoryStaging(worktree, (stage) =>
+    run(openRepositoryHostConfigGate(env, paths, { worktree, refusal: (target) => repositoryTargetRefusal(worktree, target), stage, transaction: options.transaction })));
   return {
     writePaths: (writes) => call((gate) => gate.writePaths(writes)),
     createDirectories: (directories) => call((gate) => gate.createDirectories(directories)),
@@ -172,7 +169,6 @@ export interface RepositoryWriteRun {
  */
 export function openRepositoryWriteRun(env: NodeJS.ProcessEnv, repository: HostConfigRepository, transaction: string): RepositoryWriteRun {
   const paths = repositoryConfigPaths(env, repository);
-  migrateLedgerSchema(paths);
   const snapshot = observeFile(paths.ledger).bytes;
   return {
     gate: openRepositoryGate(env, repository, { transaction }),
@@ -200,7 +196,7 @@ export function repositoryRestorePlan(env: NodeJS.ProcessEnv, repository: HostCo
   const unrecorded = (where: string) => new HostConfigError('host_config_repository_unrecorded', `rh records no repository file ${where}`);
   if (!observeFile(paths.ledger).observation.existed) throw unrecorded(`for ${repository.worktree}`);
   // A read-only plan: an older ledger reads as the move leaves it; the apply moves it under the lock first.
-  const ledger = readProjectedLedger(paths);
+  const ledger = readLedger(paths);
   const records = ledger.paths;
   let keys = Object.keys(records).filter((key) => isPathInside(repository.worktree, key) && (options.owner === undefined || records[key]!.owner === options.owner));
   if (options.only !== undefined) {

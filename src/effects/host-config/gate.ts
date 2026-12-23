@@ -1,4 +1,4 @@
-import { closeSync, constants, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -13,7 +13,6 @@ import { isMarkedBlockSelector } from '../../core/host-config/marked-block';
 import { isSharedTextFile, withoutWrittenText } from '../../core/host-config/shared-text';
 import { hostConfigRepositoryKey } from '../git/repository-identity';
 import {
-  HOST_CONFIG_LEDGER_PROTOCOL,
   HostConfigError,
   expectedFromCommitted,
   sameExpected,
@@ -49,12 +48,11 @@ import {
   hostConfigPaths,
   missingDirectories,
   observeFile,
-  parseSnapshotLedger,
+  parseLedger,
   hostPathKey,
   pathRecordOf,
   putVault,
   readLedger,
-  readProjectedLedger,
   readVault,
   vaultPath,
   removeCreatedDirectories,
@@ -814,12 +812,11 @@ function planWholePaths(
   admit: WholePathAdmit,
   paths: HostConfigPaths,
   writes: readonly HostConfigPathWrite[],
-  read: LedgerReader,
   antigravity?: AntigravityGuardedPaths,
   env?: NodeJS.ProcessEnv,
 ): HostConfigPathPlan {
   if (writes.length === 0) return { entries: [], refusals: [] };
-  const ledger = read(paths);
+  const ledger = readLedger(paths);
   const admitted: Array<{ write: HostConfigPathWrite; key: string; host: PathRecord['host'] }> = [];
   const refusals: Error[] = [];
   const seenRefusals = new Set<string>();
@@ -1186,8 +1183,8 @@ function addUserPathEntry(paths: HostConfigPaths, tool: ToolId, entry: string, p
   return 'added';
 }
 
-function releaseAbsentTools(paths: HostConfigPaths, port: (() => UserPathPort) | null, dryRun: boolean, read: LedgerReader): HostConfigToolRevertEntry[] {
-  const ledger = read(paths);
+function releaseAbsentTools(paths: HostConfigPaths, port: (() => UserPathPort) | null, dryRun: boolean): HostConfigToolRevertEntry[] {
+  const ledger = readLedger(paths);
   const tools = { ...ledger.tools };
   const released: HostConfigToolRevertEntry[] = [];
   let user: UserPathPort | null = null;
@@ -1251,10 +1248,6 @@ function keepUserPaths(env: NodeJS.ProcessEnv, paths: HostConfigPaths, owner: st
   writeLedger(paths, { ...ledger, paths: records });
 }
 
-function replacedPathAdoption(transaction: string, key: string): string {
-  return join(transaction, 'host-config-path-adoptions', sha256Hex(key));
-}
-
 function identityRefreshMarker(transaction: string, key: string): string {
   return join(transaction, 'host-config-path-identity-refreshes', sha256Hex(key));
 }
@@ -1269,29 +1262,9 @@ function recordIdentityRefresh(transaction: string, key: string, record: PathRec
   syncDirectoryDurably(transaction);
 }
 
-function adoptReplacedPath(env: NodeJS.ProcessEnv, paths: HostConfigPaths, path: string, owner: string, backup: Buffer, transaction?: string): void {
-  const ledger = readLedger(paths);
-  const { key, host } = admitWholePath(env, paths, ledger, path);
-  const previous = ledger.paths[key];
-  const committed = observePathEntry(key);
-  if (committed?.type !== 'file') throw new HostConfigError('host_config_invalid_state', `only a file can have replaced a user file: ${path}`);
-  if (previous && !(previous.kind === 'created' && ownsPathEntry(previous, owner, key))) throw refusal(path, previous, owner, key, false);
-  // Only a current record proves the entry. A copy with no record can be a file that the user put back after a revert
-  // released its record, so its record stays unproved and a revert keeps the file (#3266).
-  const identity = previous ? observeEntryIdentity(key) : null;
-  const record: PathRecord = { owner, host, kind: 'replaced', baseline: previous?.baseline ?? { state: 'unknown' }, committed, backup: putVault(paths, backup), ...(identity !== null ? { identity } : {}) };
-  if (transaction !== undefined) {
-    const marker = replacedPathAdoption(transaction, key);
-    ensurePrivateDirectory(dirname(marker));
-    writeFileSync(marker, sha256Hex(JSON.stringify(record)), { mode: 0o600, flag: 'wx' });
-  }
-  writeLedger(paths, { ...ledger, paths: { ...ledger.paths, [key]: record } });
-}
-
 /**
- * The undo that a path record gets now, with no write: a caller that plans
- * from records that the ledger does not hold yet (a dry-run migration) uses
- * the same rule as `revertPaths`.
+ * The undo that a path record gets now, with no write, by the same rule as
+ * `revertPaths`.
  */
 export function planPathRevert(key: string, record: PathRecord): HostConfigRevertEntry['action'] {
   if (record.kind === 'user_managed') return 'released';
@@ -1707,7 +1680,7 @@ export function planFileRevert(input: FileRevertInput): FileRevertPlan {
  * A whole-file restore needs a backup that is the file before rh: an
  * `overrides-only` file takes its backup at the first override, after rh may
  * have added to it, so it goes by the per-fragment rule. An unknown baseline
- * keeps the backup as the restore target (a migration's adopted state).
+ * keeps the backup as the restore target (an adopted state).
  */
 function backupIsBaseline(input: FileRevertInput): boolean {
   const baseline = input.baseline;
@@ -1790,7 +1763,7 @@ function requestedPresent(path: string): boolean {
 
 /**
  * The revert of the file that `adopt` would record now, with no write: a dry
- * run before a migration observes the file as `revert` does after it (links
+ * run before an adoption observes the file as `revert` does after it (links
  * followed, then lstat) and plans by the same rule, also for an absent file.
  */
 export function planAdoptedRevert(env: NodeJS.ProcessEnv, path: string, adoption: HostConfigAdoption): HostConfigRevertEntry {
@@ -1830,12 +1803,12 @@ function planPiRulesContainerRevert(path: HostPath, record: FileRecord, committe
  * after all files, only in an unfiltered revert; a directory that still holds
  * content keeps its record for a later revert.
  */
-function revertFiles(paths: HostConfigPaths, only: readonly string[] | undefined, options: HostConfigRevertOptions, read: LedgerReader,
+function revertFiles(paths: HostConfigPaths, only: readonly string[] | undefined, options: HostConfigRevertOptions,
   user?: UserConfigFiles): HostConfigRevertEntry[] {
   const dryRun = options.dryRun === true;
   const filter: RevertFilter = { owner: options.owner, selectors: options.selectors };
   const filtered = filter.owner !== undefined || filter.selectors !== undefined;
-  const ledger = read(paths);
+  const ledger = readLedger(paths);
   const report: HostConfigRevertEntry[] = [];
   const steps: RevertStep[] = [];
   const targets = only ? only.map((path) => user ? user.resolveFile(path) : resolveHostPath(paths, path)) : (Object.keys(ledger.files) as HostPath[]);
@@ -2008,7 +1981,7 @@ export function rollbackHostConfigTransaction(paths: HostConfigPaths, snapshot: 
   readonly piRules?: HostPath;
 } = {}): HostConfigRollbackResult {
   const unresolved: string[] = [];
-  const before = snapshot === null ? EMPTY_LEDGER : parseSnapshotLedger(snapshot, `${paths.ledger} (transaction snapshot)`);
+  const before = snapshot === null ? EMPTY_LEDGER : parseLedger(snapshot, `${paths.ledger} (transaction snapshot)`);
   const now = readLedger(paths);
   const snapshotted = restoreHostConfigFiles(paths, transaction, unresolved);
   const releasedFiles = new Set(Object.keys(before.files).filter(path => !now.files[path] && !snapshotted.has(path)));
@@ -2046,7 +2019,7 @@ export function rollbackHostConfigTransaction(paths: HostConfigPaths, snapshot: 
     const source = previous && record.external_backup !== previous.external_backup ? record.external_backup : record.backup;
     const backup = source ? decode(readVault(paths, source), path) : null;
     // A whole-file copy that this transaction took holds every byte that its later writes changed, also outside the
-    // fragments (a legacy migration): the file goes back to it, and only a fragment that it still shows as written,
+    // fragments: the file goes back to it, and only a fragment that it still shows as written,
     // by an earlier write of this transaction, gets its own edit.
     const copy = !previous || record.backup !== previous.backup ? record.backup
       : record.external_backup !== previous.external_backup ? record.external_backup ?? null : null;
@@ -2101,22 +2074,10 @@ export function rollbackHostConfigTransaction(paths: HostConfigPaths, snapshot: 
   }, [...before.directories, ...kept], nextIdentities);
   // No ledger before the transaction and no record left: the ledger file goes, as it was.
   if (snapshot === null && JSON.stringify(restored) === JSON.stringify(EMPTY_LEDGER)) rmSync(paths.ledger, { force: true });
-  // A clean rollback puts the snapshot back as it was: a parent of an older protocol reads its ledger again. A protocol 4
-  // snapshot cannot hold the identities that the live move added, so they alone do not keep a protocol 5 ledger (#3266).
-  else if (snapshot !== null && (JSON.stringify(restored) === JSON.stringify(before)
-    || (!unresolved.length && snapshotProtocol(snapshot) !== HOST_CONFIG_LEDGER_PROTOCOL && JSON.stringify(withoutIdentities(restored)) === JSON.stringify(before)))) writeLedgerBytes(paths, snapshot);
+  // A clean rollback puts the snapshot back byte for byte.
+  else if (snapshot !== null && JSON.stringify(restored) === JSON.stringify(before)) writeLedgerBytes(paths, snapshot);
   else writeLedger(paths, restored);
   return { unresolved };
-}
-
-/** The protocol that a snapshot was written with; `parseSnapshotLedger` already checked its shape. */
-function snapshotProtocol(snapshot: Buffer): unknown {
-  return (JSON.parse(snapshot.toString('utf8')) as { protocol?: unknown }).protocol;
-}
-
-function withoutIdentities(ledger: HostConfigLedger): HostConfigLedger {
-  const { directory_identities: _directoryIdentities, ...rest } = ledger;
-  return { ...rest, paths: Object.fromEntries(Object.entries(ledger.paths).map(([key, { identity: _identity, ...record }]) => [key, record])) };
 }
 
 /**
@@ -2180,10 +2141,6 @@ function rollbackWholePaths(paths: HostConfigPaths, before: HostConfigLedger, no
       }
       continue;
     }
-    const marker = replacedPathAdoption(transaction, key);
-    const adopted = lstatSync(marker, { throwIfNoEntry: false })?.isFile() ? readFileSync(marker, 'utf8') : null;
-    // The imported record alone changed no live entry. A later force that backed up the live file changes the record.
-    if (!preimage && adopted !== null && (!current || adopted === sha256Hex(JSON.stringify(current)))) continue;
     if (!preimage && old && current && old.identity !== current.identity) {
       const refreshed = observeFile(identityRefreshMarker(transaction, key)).bytes?.toString('utf8');
       // The snapshot already holds the prior record. A record-only refresh leaves the entry in place.
@@ -2191,7 +2148,7 @@ function rollbackWholePaths(paths: HostConfigPaths, before: HostConfigLedger, no
     }
     if (old && current && !preimage
       && (JSON.stringify(old) === JSON.stringify(current) || (old.identity === undefined && sameApartFromIdentity(old, current)))) {
-      // A protocol 4 snapshot has no identities: the record keeps the one that the move of the live ledger gave it.
+      // A record that only gained its identity keeps it.
       records[key] = current;
       continue;
     }
@@ -2221,7 +2178,7 @@ function rollbackWholePaths(paths: HostConfigPaths, before: HostConfigLedger, no
       continue;
     }
     if (!pathRecordIsCurrent(key, current)) { records[key] = current; unresolved.push(key); continue; }
-    if (current.kind === 'replaced' && current.backup !== old?.backup && !(adopted !== null && preimage)) {
+    if (current.kind === 'replaced' && current.backup !== old?.backup) {
       const committed = current.committed as Extract<PathCommitted, { type: 'file' }>;
       replaceTarget(at as HostPath, readVault(paths, current.backup!), { existed: true, sha256: committed.sha256 }, stage?.(at));
     } else if (!old && !preimage) removePathEntry(at);
@@ -2244,17 +2201,15 @@ function restoredRecord(record: PathRecord, entry: string): PathRecord {
   return record.kind === 'user_managed' || 'proof' in record.committed || identity === null ? record : { ...record, identity };
 }
 
-type LedgerReader = (paths: HostConfigPaths) => HostConfigLedger;
-
 /**
  * The one recorded marked block of the file goes, with no check of its text.
  * The recovery copy and its record reach the vault and the ledger before the
  * write; a failed write puts the other records back and keeps the copy.
  */
-function removeEditedBlock(paths: HostConfigPaths, target: string, dryRun: boolean, read: LedgerReader,
+function removeEditedBlock(paths: HostConfigPaths, target: string, dryRun: boolean,
   resolveFile: (target: string) => HostPath = (entry) => resolveHostPath(paths, entry)): HostConfigBlockRemoval {
   const path = dryRun ? resolveFile(target) : admitPaths(paths, [target], resolveFile)[0]!;
-  const ledger = read(paths);
+  const ledger = readLedger(paths);
   refuseRecordedPaths(ledger, [path]);
   const record = ledger.files[path];
   const blocks = ledger.fragments.filter((entry) => entry.file === path && isMarkedBlockSelector(entry.selector));
@@ -2321,7 +2276,6 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
   const env = options.env ?? process.env;
   const paths = hostConfigPaths(env);
   const preview = options.preview === true;
-  const read: LedgerReader = preview ? readProjectedLedger : readLedger;
   const antigravity = antigravityGuardedPaths(env, paths);
   const user = userConfigFiles(env, paths, antigravity);
   const { resolveFile } = user;
@@ -2329,18 +2283,18 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
   const scope = { admit: admitUserFiles };
   const recorded = (path: string) => {
     const resolved = resolveFile(path);
-    return read(paths).fragments.filter((entry) => entry.file === resolved);
+    return readLedger(paths).fragments.filter((entry) => entry.file === resolved);
   };
   const planPaths = (writes: readonly HostConfigPathWrite[]) =>
-    planWholePaths((ledger, path) => admitUserWrite(env, paths, ledger, path), paths, writes, read, antigravity, env);
+    planWholePaths((ledger, path) => admitUserWrite(env, paths, ledger, path), paths, writes, antigravity, env);
   if (preview) {
     return {
       apply: refusePreview, planPaths, writePaths: refusePreview, delegate: refusePreview, revertPaths: refusePreview, addUserPathEntry: refusePreview,
       cleanupAntigravityAgentDirectories: refusePreview,
-      releaseAbsentTools: (port) => releaseAbsentTools(paths, port, true, read),
-      keepUserPaths: refusePreview, adoptReplacedPath: refusePreview, adopt: refusePreview, removeUnrecordedText: refusePreview,
-      revert: (only, revertOptions) => revertFiles(paths, only, { ...revertOptions, dryRun: true }, read, user),
-      removeEditedBlock: (path) => removeEditedBlock(paths, path, true, read, resolveFile),
+      releaseAbsentTools: (port) => releaseAbsentTools(paths, port, true),
+      keepUserPaths: refusePreview, adopt: refusePreview, removeUnrecordedText: refusePreview,
+      revert: (only, revertOptions) => revertFiles(paths, only, { ...revertOptions, dryRun: true }, user),
+      removeEditedBlock: (path) => removeEditedBlock(paths, path, true, resolveFile),
       recordCodegraphRetired: refusePreview,
       recorded,
     };
@@ -2351,7 +2305,7 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
     writePaths: (writes, pathOptions) => writeWholePaths((ledger, path) => admitUserWrite(env, paths, ledger, path), paths, writes, pathOptions ?? {}, antigravity, env),
     delegate: (declared, run, pathOptions) => delegateWrites(env, paths, declared, run, pathOptions ?? {}),
     addUserPathEntry: (tool, entry, port) => addUserPathEntry(paths, tool, entry, port),
-    releaseAbsentTools: (port, releaseOptions) => releaseAbsentTools(paths, port, releaseOptions?.dryRun === true, read),
+    releaseAbsentTools: (port, releaseOptions) => releaseAbsentTools(paths, port, releaseOptions?.dryRun === true),
     revertPaths: (only, revertOptions) => revertWholePaths(paths, only, revertOptions ?? {}, antigravity),
     cleanupAntigravityAgentDirectories: (directories) => {
       if (directories.length === 0) return;
@@ -2362,12 +2316,11 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
       cleanupCreatedDirectories(paths, ledger, attempted, antigravity);
     },
     keepUserPaths: (owner, scope, kept) => keepUserPaths(env, paths, owner, scope, kept),
-    adoptReplacedPath: (path, owner, backup, transaction) => adoptReplacedPath(env, paths, path, owner, backup, transaction),
-    revert: (only, revertOptions) => revertFiles(paths, only, revertOptions ?? {}, read, user),
+    revert: (only, revertOptions) => revertFiles(paths, only, revertOptions ?? {}, user),
     adopt: (path, adoption) => adoptFile(paths, path, adoption, scope),
     removeUnrecordedText: (path, expectedSha256, removals) => removeUnrecordedText(paths, path, expectedSha256, removals),
     recorded,
-    removeEditedBlock: (path, removeOptions) => removeEditedBlock(paths, path, removeOptions?.dryRun === true, read, resolveFile),
+    removeEditedBlock: (path, removeOptions) => removeEditedBlock(paths, path, removeOptions?.dryRun === true, resolveFile),
     recordCodegraphRetired: (host, release, recordOptions) => recordCodegraphRetired(paths, host, release, recordOptions),
   };
 }
@@ -2394,7 +2347,7 @@ function admitRepositoryPath(env: NodeJS.ProcessEnv, paths: HostConfigPaths, sco
     throw new HostConfigError('host_config_invalid_path', `rh records no repository file in ${REPOSITORY_UNRECORDED.join(', ')} or outside the worktree ${scope.worktree}: ${path}`);
   }
   const host = REPOSITORY_HOSTS[rel.split('/')[0]!] ?? 'repository';
-  const user = readProjectedLedger(hostConfigPaths(env));
+  const user = readLedger(hostConfigPaths(env));
   if (user.files[key] || pathRecordOf(user, key as HostPath) !== null) {
     throw new HostConfigError('host_config_invalid_state', `the user-level ledger records this file, so rh does not record it for the repository: ${path}`);
   }
@@ -2457,7 +2410,7 @@ function admitRepositoryExclude(env: NodeJS.ProcessEnv, paths: HostConfigPaths, 
   if (hostConfigRepositoryKey(common) !== basename(paths.root)) refuse(`the repository ledger ${paths.ledger} is not the ledger of ${common}`);
   for (const part of [info, target]) if (lstatSync(part, { throwIfNoEntry: false })?.isSymbolicLink()) refuse(`${part} is a link`);
   const path = resolveHostPath(paths, target);
-  const user = readProjectedLedger(hostConfigPaths(env));
+  const user = readLedger(hostConfigPaths(env));
   if (user.files[path] || pathRecordOf(user, path) !== null) {
     throw new HostConfigError('host_config_invalid_state', `the user-level ledger records this file, so rh does not record it for the repository: ${target}`);
   }
@@ -2481,11 +2434,9 @@ export function openRepositoryFileGate(env: NodeJS.ProcessEnv, paths: HostConfig
     apply: (changes) => applyChanges(paths, changes, scope),
     adopt: (path, adoption) => adoptFile(paths, path, adoption, scope),
     revert: (options) => {
-      // A dry run reads an older ledger as the move leaves it; a revert reads only the current protocol.
-      const read = options?.dryRun === true ? readProjectedLedger : readLedger;
-      const keys = Object.keys(read(paths).files);
+      const keys = Object.keys(readLedger(paths).files);
       for (const key of keys) admitRepositoryExclude(env, paths, key);
-      return keys.length ? revertFiles(paths, keys, { dryRun: options?.dryRun === true }, read) : [];
+      return keys.length ? revertFiles(paths, keys, { dryRun: options?.dryRun === true }) : [];
     },
     recorded: (path) => {
       const resolved = admitRepositoryExclude(env, paths, path);

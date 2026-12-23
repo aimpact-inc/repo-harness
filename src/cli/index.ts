@@ -10,12 +10,13 @@ import { buildStrategyCommand } from './commands/strategy';
 import { seatMailboxKey, takeSeatMailboxKey } from '../effects/seat-mailbox-key';
 import { mailboxClientRequest } from '../effects/board/mailbox-client';
 import { CLI_NAME } from '../core/skill-surface/cli-name';
-import { globalRuntimeScope, withRuntimeTransactionLock, type RuntimeTransactionContext } from '../effects/locking/runtime-transaction-lock';
+import type { RuntimeTransactionContext } from '../effects/locking/runtime-transaction-lock';
 import { hostConfigPaths } from '../effects/host-config/store';
 import { Command, CommanderError } from 'commander';
 import { resolve } from 'path';
 import { assertOverridesCarried, formatHostConfigPreview, hasRecordedAntigravityState, previewHostConfig, resolveOverrides, runInstall, runUninstall, type InstallCommandOptions, type InstallCommandResult } from './commands/install';
-import { adapterCodegraphGateHosts, assertCodegraphRetirementGate, migrateInstallState, recordFreshHostCodegraphMarkers, runtimeCodegraphGateHosts } from './installer/install-state-migration';
+import { adapterCodegraphGateHosts, assertCodegraphRetirementGate, recordFreshHostCodegraphMarkers, runtimeCodegraphGateHosts } from './installer/codegraph-retirement';
+import { prepareHostState, withHostStateLock } from './installer/host-state';
 import { PLUGIN_IDS, type PluginId } from '../core/skill-surface/plugin-manifest';
 import { writeAllSync } from '../effects/write-all-sync';
 import { runInit } from './commands/init';
@@ -76,7 +77,7 @@ import { antigravitySeatAgentUpdateItems, applyAntigravitySeatAgentRetirement, p
 import { runAdoptionPlan } from './commands/adoption-plan';
 import { buildCommandsCommand, recordCommandPlugin } from './commands/commands';
 import { assertAdapterTarget, assertTarget, assertLocation, assertAdoptionMode } from './commands/validators';
-import { installStateForPlanning, registerArchitecturePlugin, runGlobalRuntimeBootstrap, runTransactionalRuntimeRefresh, runTransactionalSelectionProjection, type GlobalRuntimeCommandOptions } from './runtime-transaction';
+import { registerArchitecturePlugin, runGlobalRuntimeBootstrap, runTransactionalRuntimeRefresh, runTransactionalSelectionProjection, type GlobalRuntimeCommandOptions } from './runtime-transaction';
 import { runCandidateRuntimeReconciliation } from './candidate-runtime-reconciliation';
 
 // The recorded selection, read once per process. Core reaches the architecture code only through the ports.
@@ -130,7 +131,7 @@ class TargetedAdapterFailure extends Error {
 }
 
 function assertAdapterInstallProfile(env: NodeJS.ProcessEnv): void {
-  if (installStateForPlanning(env)?.profile === 'cloud') {
+  if (readInstallState(env)?.profile === 'cloud') {
     throw new Error('The cloud profile has no hook adapters. Run rh install --profile local to install hooks.');
   }
 }
@@ -142,7 +143,7 @@ function runTargetedAntigravityUpdate(
   profile: InstallProfile,
 ): InstallCommandResult {
   assertCodegraphRetirementGate(env, 'antigravity', { profile });
-  migrateInstallState(env, undefined, profile);
+  prepareHostState(env);
   const retirement = planAntigravitySeatAgentUpdate('antigravity', env, false);
   try {
     const { adapters, cleanup, waza } = withHostConfigTransaction(env, undefined, transaction => {
@@ -197,12 +198,11 @@ export function buildProgram(): Command {
       const env = process.env;
       // Adapter-only installs validate the install-state protocol under the runtime lock.
       const installAdapters = (adapterOptions: Pick<InstallCommandOptions, 'reportLanguage' | 'syncSkill' | 'hooks' | 'updateMode'> = {}) =>
-        withRuntimeTransactionLock(globalRuntimeScope(env), runtimeLock => {
+        withHostStateLock(env, runtimeLock => {
           const installAntigravity = () => installAntigravityRuntime(env, runtimeLock, adapterOptions);
           assertAdapterInstallProfile(env);
           assertCodegraphRetirementGate(env, adapterCodegraphGateHosts(target));
-          migrateInstallState(env);
-          readInstallState(env);
+          prepareHostState(env);
           if (target === 'antigravity') return installAntigravity();
           return withHostConfigTransaction(env, undefined, () => {
             const installed = runInstall({ target, location: location ?? 'global' });
@@ -251,7 +251,7 @@ export function buildProgram(): Command {
         process.exit(state ? 0 : 1);
       }
       if (rawOpts.rollback === true) {
-        const current = installStateForPlanning(process.env);
+        const current = readInstallState(process.env);
         if (!current?.previous) throw new Error('no previous install transaction to roll back');
         const plugins = enabledPlugins(current.previous);
         const transaction = runTransactionalSelectionProjection({ selection: current.previous.selection, run: plugins, record: plugins }, {
@@ -369,7 +369,7 @@ export function buildProgram(): Command {
         const env = process.env;
         const adapterOptions = { reportLanguage, syncSkill: rawOpts.syncSkill, updateMode: true, hooks: rawOpts.hooks !== false };
         if (rawOpts.dryRun) {
-          const planningProfile = installStateForPlanning(env)?.profile ?? 'local';
+          const planningProfile = readInstallState(env)?.profile ?? 'local';
           assertCodegraphRetirementGate(env, target, { profile: planningProfile });
           const selected = hasRecordedAntigravityState(env, true);
           const hooks = adapterOptions.hooks && planningProfile !== 'cloud';
@@ -385,8 +385,8 @@ export function buildProgram(): Command {
           else for (const line of formatHostConfigPreview(hostConfig)) console.log(line);
           process.exit(hostConfig.unplanned.length ? 1 : 0);
         }
-        const result = withRuntimeTransactionLock(globalRuntimeScope(env), runtimeLock => {
-          const profile = installStateForPlanning(env)?.profile ?? 'local';
+        const result = withHostStateLock(env, runtimeLock => {
+          const profile = readInstallState(env)?.profile ?? 'local';
           const hooks = adapterOptions.hooks && profile === 'local';
           const refreshAdapters = (transaction: string) => hasRecordedAntigravityState(env, false)
             ? runInstall({ target, location: 'global', ...adapterOptions, hooks, transaction })
@@ -405,7 +405,7 @@ export function buildProgram(): Command {
         console.error(`rh update: invalid --report-language (expected: ${REPORT_LANGUAGE_FLAG_VALUES.join(', ')})`);
         process.exit(2);
       }
-      const cloud = installStateForPlanning(process.env)?.profile === 'cloud';
+      const cloud = readInstallState(process.env)?.profile === 'cloud';
       const hostAdapters = cloud || rawOpts.hooks === false ? null : target;
       const overrides = resolveOverrides(rawOpts.override, process.env);
       assertOverridesCarried(hostAdapters, overrides, process.env);

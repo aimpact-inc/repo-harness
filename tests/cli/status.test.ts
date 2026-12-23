@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { installStateFixturePath, withTempHome } from '../helpers/install-ownership';
+import { FLOOR_COMMANDS, installStateFixturePath, PRE_FLOOR_HOSTS, withTempHome } from '../helpers/install-ownership';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -410,55 +410,12 @@ describe('status command (Phase 1C)', () => {
     });
   });
 
-  test('installState names the next step for protocol 1, 2 and 3 states', () => {
+  test.each(Object.keys(PRE_FLOOR_HOSTS).filter((name) => name.includes('install state')))('installState names both upgrade commands for %s (#4505)', (name) => {
     withTempHome('repo-harness-status', () => {
-      const statePath = installStateFixturePath(process.env);
-      fs.mkdirSync(path.dirname(statePath), { recursive: true });
-      fs.writeFileSync(statePath, JSON.stringify({
-        protocol: 1,
-        profile: 'standard',
-        components: [
-          'cli',
-          'effective-state',
-          'scope-worktree-check-guards',
-          'handoff',
-          'host-adapters',
-          'adaptive-workflow',
-          'codegraph-conditional',
-        ],
-        transaction_id: 'legacy-standard',
-        applied_at: '2026-07-14T00:00:00.000Z',
-        ownership_manifest: [],
-        previous: null,
-      }));
-
-      const r = runStatus();
-      expect(r.installState).toMatchObject({
-        recorded: 'invalid',
-        code: 'install_state_protocol_retired',
-      });
-
-      fs.writeFileSync(statePath, JSON.stringify({
-        protocol: 2,
-        profile: 'full',
-        components: [],
-        transaction_id: 'legacy-full',
-        applied_at: '2026-07-14T00:00:00.000Z',
-        ownership_manifest: [],
-        previous: null,
-      }));
-      const retired = runStatus();
-      expect(retired.installState).toMatchObject({
-        recorded: 'invalid',
-        code: 'install_state_protocol_retired',
-      });
-      expect(formatStatus(retired, false)).toContain('bun add -g repo-harness@0.25.4 --no-cache && repo-harness update --version 0.25.4');
-
-      // Protocol 3 kept host path ownership in its manifest; a reader names the update that moves it to the ledger.
-      fs.writeFileSync(statePath, JSON.stringify({ protocol: 3, ...versions([]), selection: [], transaction_id: 'legacy-3', applied_at: '2026-07-14T00:00:00.000Z', ownership_manifest: [], previous: null }));
-      const protocol3 = runStatus();
-      expect(protocol3.installState).toMatchObject({ recorded: 'invalid', code: 'install_state_protocol_retired' });
-      expect(formatStatus(protocol3, false)).toContain('Run: rh update');
+      PRE_FLOOR_HOSTS[name]!(process.env);
+      const status = runStatus();
+      expect(status.installState).toMatchObject({ recorded: 'invalid', code: 'install_state_protocol_retired' });
+      for (const command of FLOOR_COMMANDS) expect(formatStatus(status, false)).toContain(command);
     });
   });
 

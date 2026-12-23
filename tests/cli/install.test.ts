@@ -1,13 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import { writeFakeHc } from '../helpers/fake-hc';
-import { installStateFixturePath, recordLegacyInstallOwnership, recordPluginSelection, seedGlobalPackageFixture, withTempHome } from '../helpers/install-ownership';
+import { FLOOR_COMMANDS, installStateFixturePath, PRE_FLOOR_HOSTS, recordPluginSelection, seedGlobalPackageFixture, withTempHome } from '../helpers/install-ownership';
 import * as fs from 'fs';
 import * as path from 'path';
 import { spawnSync, type SpawnSyncReturns } from 'child_process';
 import { previewHostConfig, resolveOverrides, runInstall, runUninstall } from '../../src/cli/commands/install';
 import { NO_OVERRIDES } from '../../src/core/host-config/override';
 import { jsonFragment } from '../../src/core/host-config/json-fragment';
-import { sha256Prefixed } from '../../src/core/evidence/sha256';
 import { routesForHost } from '../../src/cli/hook/route-registry';
 import { CLAUDE_STATUS_LINE_PIPE, claudeTarget } from '../../src/cli/installer/targets/claude';
 import type { Location } from '../../src/cli/installer/types';
@@ -20,8 +19,8 @@ import { runTransactionalRuntimeRefresh } from '../../src/cli/runtime-transactio
 import { observeEntryIdentity } from '../../src/effects/host-config/whole-path';
 import { antigravityHookCommands, checkAntigravitySkills, hasRecordedAntigravityState } from '../../src/cli/installer/targets/antigravity';
 import { isRepoHarnessManagedHookCommand, MANAGED_TAG } from '../../src/core/adoption/managed-hook-config';
-import { planJsonConfigMigration } from '../../src/cli/installer/json-config-migration';
-import { buildAntigravityHooks, buildHookCommand, buildManagedHooks, canonicalManagedHookProjection, compareManagedHookProjection, hookSelector, managedStatusLine } from '../../src/cli/installer/managed-entries';
+import { planReleasedHookAdoption } from '../../src/cli/installer/released-hook-adoption';
+import { buildAntigravityHooks, buildHookCommand, buildManagedHooks, compareManagedHookProjection, hookSelector, managedStatusLine } from '../../src/cli/installer/managed-entries';
 import { runUserUninstall } from '../../src/cli/installer/uninstall';
 
 const ROOT = path.join(import.meta.dir, '..', '..');
@@ -863,10 +862,10 @@ describe('install command (Phase 1B)', () => {
     });
   }, 60_000);
 
-  test('install --dry-run on a protocol 3 state lists the host-config items of every override and writes nothing', () => {
+  test('install --dry-run lists the host-config items of every override and writes nothing', () => {
     withTempHome('repo-harness-install', (home) => {
       const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' };
-      recordLegacyInstallOwnership([], env);
+      recordPluginSelection(env, ['architecture']);
       const settings = path.join(home, '.claude/settings.json');
       fs.mkdirSync(path.dirname(settings), { recursive: true });
       fs.writeFileSync(settings, '{"statusLine":{"type":"command","command":"user-line"}}\n');
@@ -884,107 +883,27 @@ describe('install command (Phase 1B)', () => {
     });
   }, 30_000);
 
-  test('adapter-only install rejects protocol-1 state before mutating host config', () => {
+  test.each(Object.keys(PRE_FLOOR_HOSTS))('%s: an adapter-only install and a full install change nothing and name both upgrade commands (#4505)', (name) => {
     withTempHome('repo-harness-install', (home) => {
-      const statePath = installStateFixturePath({ HOME: home });
+      const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, BUN_INSTALL: path.join(home, '.bun'), BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' };
+      PRE_FLOOR_HOSTS[name]!(env);
       const hooksPath = path.join(home, '.codex', 'hooks.json');
-      fs.mkdirSync(path.dirname(statePath), { recursive: true });
       fs.mkdirSync(path.dirname(hooksPath), { recursive: true });
-      fs.writeFileSync(statePath, `${JSON.stringify({
-        protocol: 1,
-        profile: 'standard',
-        components: [
-          'cli',
-          'effective-state',
-          'scope-worktree-check-guards',
-          'handoff',
-          'host-adapters',
-          'adaptive-workflow',
-          'codegraph-conditional',
-        ],
-        transaction_id: 'legacy-standard',
-        applied_at: '2026-07-14T00:00:00.000Z',
-        ownership_manifest: [],
-        previous: null,
-      }, null, 2)}\n`);
-      fs.writeFileSync(hooksPath, `${JSON.stringify({
-        theme: 'user-owned',
-        hooks: {
-          PreToolUse: [{ hooks: [{ type: 'command', command: 'user hook' }] }],
-        },
-      }, null, 2)}\n`);
-      const stateBefore = fs.readFileSync(statePath);
-      const hooksBefore = fs.readFileSync(hooksPath);
-
-      const result = spawnSync(process.execPath, [
-        CLI,
-        'install',
-        '--target',
-        'codex',
-        '--location',
-        'global',
-      ], {
-        cwd: ROOT,
-        env: { ...process.env, HOME: home, BUN_INSTALL: path.join(home, '.bun') },
-        encoding: 'utf-8',
-      });
-
-      expect(result.status).not.toBe(0);
-      expect(`${result.stdout}\n${result.stderr}`).toContain('0.25.x bridge');
-      expect(fs.readFileSync(statePath)).toEqual(stateBefore);
-      expect(fs.readFileSync(hooksPath)).toEqual(hooksBefore);
+      fs.writeFileSync(hooksPath, '{"theme":"user-owned","hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"user hook"}]}]}}\n');
+      const files = () => Object.fromEntries(['.repo-harness', '.codex', '.claude'].flatMap((root) => {
+        const absolute = path.join(home, root);
+        return fs.existsSync(absolute) ? fs.readdirSync(absolute, { recursive: true }).map(String)
+          .map((file) => [path.join(root, file), fs.statSync(path.join(absolute, file)).isFile() ? fs.readFileSync(path.join(absolute, file), 'utf8') : null]) : [];
+      }));
+      const before = files();
+      for (const args of [['install', '--target', 'codex', '--location', 'global'], ['install', '--no-cli'], ['update', '--target', 'antigravity']]) {
+        const result = spawnSync(process.execPath, [CLI, ...args], { cwd: ROOT, env, encoding: 'utf-8' });
+        expect(result.status, args.join(' ')).not.toBe(0);
+        for (const command of FLOOR_COMMANDS) expect(`${result.stdout}\n${result.stderr}`, args.join(' ')).toContain(command);
+        expect(files(), args.join(' ')).toEqual(before);
+      }
     });
-  }, 30_000);
-
-  for (const command of ['install', 'uninstall']) {
-    for (const target of ['codex', 'claude', 'both']) {
-      test(`CLI ${command} --target ${target} rejects local before any configuration read or write`, () => {
-        withTempHome('repo-harness-install', (home) => {
-          const repo = path.join(home, 'project');
-          fs.mkdirSync(repo);
-          const files = {
-            '.claude/settings.json': '{"theme":"user"}\n',
-            '.codex/hooks.json': '{"hooks":{}}\n',
-            [path.relative(home, installStateFixturePath({ HOME: home }))]: 'invalid profile state\n',
-            'project/.claude/settings.json': '{"permissions":{"allow":["user"]}}\n',
-          };
-          for (const [relativePath, content] of Object.entries(files)) {
-            const filePath = path.join(home, relativePath);
-            fs.mkdirSync(path.dirname(filePath), { recursive: true });
-            fs.writeFileSync(filePath, content);
-          }
-          const before = fs.readdirSync(home, { recursive: true }).sort();
-          const result = spawnSync(process.execPath, [CLI, command, '--target', target, '--location', 'local'], {
-            cwd: repo,
-            env: { ...process.env, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' },
-            encoding: 'utf-8',
-          });
-          expect(result.status, result.stderr).toBe(2);
-          expect(result.stderr).toContain('invalid --location "local" (expected: global)');
-          expect(fs.readdirSync(home, { recursive: true }).sort()).toEqual(before);
-          for (const [relativePath, content] of Object.entries(files)) {
-            expect(fs.readFileSync(path.join(home, relativePath), 'utf8')).toBe(content);
-          }
-        });
-      }, 30_000);
-    }
-  }
-
-  for (const target of ['codex', 'claude', 'both']) {
-    test(`CLI install --target ${target} --location global --dry-run refuses before any host write`, () => {
-      withTempHome('repo-harness-install', (home) => {
-        const before = fs.readdirSync(home, { recursive: true }).sort();
-        const result = spawnSync(process.execPath, [CLI, 'install', '--target', target, '--location', 'global', '--dry-run'], {
-          cwd: ROOT,
-          env: { ...process.env, HOME: home, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' },
-          encoding: 'utf-8',
-        });
-        expect(result.status, result.stderr).toBe(1);
-        expect(result.stderr).toContain('--dry-run cannot be combined with --location');
-        expect(fs.readdirSync(home, { recursive: true }).sort()).toEqual(before);
-      });
-    }, 30_000);
-  }
+  }, 60_000);
 
   test('codex --location global creates ~/.codex/hooks.json with 5 matcher-grouped entries', () => {
     withTempHome('repo-harness-install', (home) => {
@@ -1476,91 +1395,6 @@ describe('cloud hook adapters', () => {
     expect(fs.readFileSync(settings, 'utf8')).toBe(original);
   }));
 
-  function recordLegacyClaudeProjection(env: NodeJS.ProcessEnv, settings: string, hooks: unknown): void {
-    recordLegacyInstallOwnership([], env);
-    const statePath = installStateFixturePath(env);
-    const legacy = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-    legacy.ownership_manifest.push({
-      owner: 'core', path: settings, type: 'managed-file', authority: 'repo-harness-install-transaction',
-      removal: 'managed-surfaces-only', symlink_target: null, managed_marker: MANAGED_TAG,
-      content_hash: sha256Prefixed(JSON.stringify(canonicalManagedHookProjection(hooks))),
-    });
-    fs.writeFileSync(statePath, JSON.stringify(legacy));
-  }
-
-  test('cloud switch leaves restored Stop bytes unchanged when only a protocol-3 manifest points to them', () => withProfileHome((env, rh) => {
-    const settings = path.join(env.HOME!, '.claude', 'settings.json');
-    const stop = { hooks: [{ type: 'command', command: 'HOOK_HOST=claude repo-harness hook Stop --route default' }] };
-    const hooks = { Stop: [stop] };
-    const original = `${JSON.stringify({ theme: 'dark', hooks }, null, 2)}\n`;
-    fs.mkdirSync(path.dirname(settings));
-    fs.writeFileSync(settings, original);
-    // The old Codex-only install recorded the Claude projection it found in the live file.
-    recordLegacyClaudeProjection(env, settings, hooks);
-
-    const preview = rh(...installArgs, 'cloud', '--dry-run', '--json');
-    expect(preview.status, preview.stdout + preview.stderr).toBe(0);
-    expect(JSON.parse(preview.stdout).host_config.items).toEqual([]);
-
-    const cloud = rh(...installArgs, 'cloud');
-    expect(cloud.status, cloud.stdout + cloud.stderr).toBe(0);
-    expect(fs.readFileSync(settings, 'utf8')).toBe(original);
-    expect(JSON.parse(fs.readFileSync(installStateFixturePath(env), 'utf8'))).toMatchObject({ protocol: 5, profile: 'cloud' });
-  }));
-
-  test('cloud switch keeps a shared legacy hook block and retires a separate receipt-proven hook', () => withProfileHome((env, rh) => {
-    const settings = path.join(env.HOME!, '.claude', 'settings.json');
-    const stop = { hooks: [{ type: 'command', command: 'HOOK_HOST=claude repo-harness hook Stop --route default' }] };
-    const mixed = { hooks: [...stop.hooks, { type: 'command', command: 'echo user hook' }] };
-    const independent = { hooks: [{ type: 'command', command: 'HOOK_HOST=claude repo-harness hook PreToolUse --route bash' }] };
-    fs.mkdirSync(path.dirname(settings));
-    const original = JSON.stringify({ hooks: { Stop: [mixed], PreToolUse: [independent] } });
-    fs.writeFileSync(settings, original);
-    recordLegacyClaudeProjection(env, settings, { Stop: [stop], PreToolUse: [independent] });
-    fs.writeFileSync(path.join(path.dirname(installStateFixturePath(env)), 'configuration-restore.json'), JSON.stringify({
-      protocol: 1, changes: [
-        { path: settings, selector: 'hooks.Stop[default]', before: null, installed: JSON.stringify(stop), active: true },
-        { path: settings, selector: 'hooks.PreToolUse[bash]', before: null, installed: JSON.stringify(independent), active: true },
-      ],
-    }));
-
-    const preview = rh(...installArgs, 'cloud', '--dry-run', '--json');
-    expect(preview.status, preview.stdout + preview.stderr).toBe(0);
-    expect(JSON.parse(preview.stdout).host_config.items).toEqual([
-      { path: settings, selector: 'hooks.PreToolUse[bash]', action: 'remove' },
-    ]);
-    expect(fs.readFileSync(settings, 'utf8')).toBe(original);
-
-    const cloud = rh(...installArgs, 'cloud');
-    expect(cloud.status, cloud.stdout + cloud.stderr).toBe(0);
-    expect(fs.readFileSync(settings, 'utf8')).toBe(JSON.stringify({ hooks: { Stop: [mixed], PreToolUse: [] } }));
-  }));
-
-  test('cloud switch retires a receipt-proven status line', () => withProfileHome((env, rh) => {
-    const settings = path.join(env.HOME!, '.claude', 'settings.json');
-    const statusLine = { type: 'command', command: `: ${MANAGED_TAG}; exec repo-harness-hook statusline` };
-    const original = `${JSON.stringify({ theme: 'dark', statusLine }, null, 2)}\n`;
-    fs.mkdirSync(path.dirname(settings));
-    fs.writeFileSync(settings, original);
-    const statePath = installStateFixturePath(env);
-    fs.mkdirSync(path.dirname(statePath), { recursive: true });
-    fs.writeFileSync(path.join(path.dirname(statePath), 'configuration-restore.json'), JSON.stringify({
-      protocol: 1, changes: [{ path: settings, selector: 'statusLine', before: null, installed: JSON.stringify(statusLine), active: true }],
-    }));
-
-    const preview = rh(...installArgs, 'cloud', '--dry-run', '--json');
-    expect(preview.status, preview.stdout + preview.stderr).toBe(0);
-    expect(JSON.parse(preview.stdout).host_config.items).toEqual([
-      { path: settings, selector: 'statusLine', action: 'remove' },
-    ]);
-    expect(fs.readFileSync(settings, 'utf8')).toBe(original);
-
-    const cloud = rh(...installArgs, 'cloud');
-    expect(cloud.status, cloud.stdout + cloud.stderr).toBe(0);
-    expect(JSON.parse(fs.readFileSync(settings, 'utf8'))).toEqual({ theme: 'dark' });
-    expect(JSON.parse(fs.readFileSync(statePath, 'utf8'))).toMatchObject({ protocol: 5, profile: 'cloud' });
-  }));
-
   test('cloud previews and apply report intact hook removal alongside a kept edited status line', () => withProfileHome((env, rh) => {
     const settings = path.join(env.HOME!, '.claude', 'settings.json');
     const stop = 'hooks.Stop[default]';
@@ -1808,14 +1642,14 @@ describe('Windows native hook rendering (#3939)', () => {
       expect(runUninstall({ target: 'codex', location: 'global' }).exitCode).toBe(0);
       expect(fs.existsSync(codexPath)).toBe(false);
 
-      // Unproved PowerShell-tagged entries in pre-ledger files fail closed in legacy migration (I1).
+      // Unproved PowerShell-tagged entries that no record covers fail closed in the hook adoption (I1).
       fs.mkdirSync(path.dirname(codexPath), { recursive: true });
       fs.writeFileSync(codexPath, JSON.stringify({
         hooks: { PreToolUse: [{ matcher: 'Edit|Write', hooks: [{ type: 'command', command: '<# repo-harness-managed-hook-v1 #> evil PreToolUse --route edit', timeout: 30 }] }] },
       }));
-      const migration = planJsonConfigMigration(process.env, [codexPath]);
-      expect(migration?.files[0]?.adoption.externalChange).toBe(true);
-      expect(migration?.files[0]?.adoption.fragments[0]).toMatchObject({ selector: 'hooks.PreToolUse[edit]', inserted: '' });
+      const [planned] = planReleasedHookAdoption(process.env, [codexPath]);
+      expect(planned?.adoption.externalChange).toBe(true);
+      expect(planned?.adoption.fragments[0]).toMatchObject({ selector: 'hooks.PreToolUse[edit]', inserted: '' });
 
       // Claude on Windows keeps POSIX sh (Git Bash); POSIX rendering for both hosts is unchanged.
       const claudeInstall = runInstall({ target: 'claude', location: 'global', platform: 'win32' });

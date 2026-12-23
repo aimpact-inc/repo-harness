@@ -6,18 +6,17 @@ import { fileURLToPath } from 'url';
 import { shellQuote } from '../../core/shell-quote';
 import { createHash } from 'crypto';
 import { hostSkillRoot, providerSkillLock, type ProviderSkillLock } from '../../effects/host-skill-roots';
-import { piPackageEntry, piPackageRemoval, recordedPiPackages, removePiPackage } from './pi-package';
+import { piPackageRemoval, recordedPiPackages, removePiPackage } from './pi-package';
 import { globalContextPath, globalRuntimeContextHosts, inspectUnrecordedGlobalRules, previewGlobalRulesAdoptedRevert, type GlobalContextHost } from './global-context';
 import { legacyRepositoryExcludesPath } from './repository-excludes';
-import { isHistoricalRetiredAgentRecord, readInstallState, retiredAgentRecordCheck, withHostConfigTransaction } from './install-profile';
+import { readInstallState, retiredAgentRecordCheck, withHostConfigTransaction } from './install-profile';
 import { applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentRetirement } from './targets/antigravity';
-import { installStatePendingMigration, migrateInstallState, planInstallStateMigration } from './install-state-migration';
+import { assertDirectUpgrade, prepareHostState } from './host-state';
 import type { PathRecord } from '../../core/host-config/types';
-import { antigravityDirMatches, partitionPathRecords, pathRecordRoot, pathRecordsDigest, readPathRecords, writePathRecords, type PathRecords } from '../../effects/host-config/path-records';
+import { antigravityDirMatches, pathRecordRoot, pathRecordsDigest, readPathRecords, writePathRecords, type PathRecords } from '../../effects/host-config/path-records';
 import { InstallStateError, installProfileStatePath } from '../../effects/host-config/install-state';
-import { assertConfigurationPath, codegraphRetirementRecoveryCommand, configurationReceiptPath, hostConfigurationRoot, writePrivateConfiguration } from './configuration-ownership';
-import { migrateCodexConfigRecords, planCodexConfigMigration, previewAdoptedRevert } from './codex-config-migration';
-import { migrateJsonConfigRecords, planJsonConfigMigration, previewJsonAdoptedRevert } from './json-config-migration';
+import { assertConfigurationPath, configurationReceiptPath, hostConfigurationRoot, writePrivateConfiguration } from './configuration-ownership';
+import { adoptReleasedHooks, planReleasedHookAdoption } from './released-hook-adoption';
 import { UNVERIFIED_INSTALLER_RANGES } from '../../effects/host-config/delegated';
 import {
   antigravityAgentsDirHostPath,
@@ -31,6 +30,7 @@ import {
   checkAntigravityRecordPath,
   openHostConfigGate,
   openRepositoryFileGate,
+  planAdoptedRevert,
   planPathRevertEntry,
   piGlobalRulesHostPath,
   resolveUserConfigFile,
@@ -41,7 +41,7 @@ import {
   type HostConfigRevertEntry,
   type HostConfigToolRevertEntry,
 } from '../../effects/host-config/gate';
-import { hostConfigPaths, projectedLedgerPaths, readLedger, readProjectedLedger, repositoryLedgers } from '../../effects/host-config/store';
+import { hostConfigPaths, readLedger, repositoryLedgers } from '../../effects/host-config/store';
 import { isPathInside } from '../../effects/path-containment';
 import { recordedRepositories, repositoryRestorePlan, revertRepositoryPaths, type HostConfigRepository, type RepositoryRestorePlan } from '../../effects/host-config/repository';
 import { planToolRemoval, removeTools, windowsPowershellPath, windowsUserPathPort, type ToolRemovalEntry } from '../../effects/host-config/tools';
@@ -110,9 +110,7 @@ export function runUserUninstall(opts: UninstallOptions): UninstallResult {
   if (opts.dryRun) return runUserUninstallLocked(opts);
   // Reject invalid authority without creating a lock directory. Read it again
   // under the lock before planning any mutation, since another writer can run here.
-  // A protocol 3 state is read after its migration under the lock; an older
-  // ledger is read as its schema move under the lock will leave it.
-  try { if (!installStatePendingMigration(opts.env ?? process.env)) readUninstallState({ ...opts, dryRun: true }); }
+  try { readUninstallState({ ...opts, dryRun: true }); }
   catch (error) {
     return uninstallResult([failedRead(error, configurationReceiptPath(hostConfigurationRoot(opts.env)))], false);
   }
@@ -132,9 +130,9 @@ function selectUninstallRecords(state: ReturnType<typeof readInstallState>, raw:
 }
 
 /**
- * Before the migrations run (a dry run, or the check before the lock), they
- * are planned in memory. A target leaves the files of the other host and their
- * old records as they are, also when a migration would reject such a file.
+ * Before the hook adoption runs (a dry run, or the check before the lock), it
+ * is planned in memory. A target leaves the files of the other host as they
+ * are, also when the adoption would reject such a file.
  */
 function readUninstallState(opts: UninstallOptions) {
   const env = opts.env ?? process.env;
@@ -142,20 +140,13 @@ function readUninstallState(opts: UninstallOptions) {
   assertConfigurationPath(installProfileStatePath(env), home);
   const lock = providerSkillLock(home, env);
   const files = hostConfigFiles(home, opts.target);
-  const codexMigration = files.codex ? planCodexConfigMigration(env, { allowUnmigratedCodegraph: true }) : null;
-  const jsonMigration = files.json.length ? planJsonConfigMigration(env, files.json, { allowUnmigratedCodegraph: true }) : null;
-  // A dry run sees both legacy state and a standalone fleet receipt as the migration would leave them.
-  const projected = opts.dryRun ? planInstallStateMigration(env) : null;
-  const state = projected?.state ?? readInstallState(env);
-  const rawRecords = projected ? projected.records : opts.dryRun
-    ? partitionPathRecords(env, projectedLedgerPaths(hostConfigPaths(env), isHistoricalRetiredAgentRecord)).records
-    : readPathRecords(env);
-  const records = selectUninstallRecords(state, rawRecords);
-  // Only an install-state migration supplies Pi package claims. A fleet receipt leaves the Pi ledger in force.
+  assertDirectUpgrade(env);
+  const hookAdoption = planReleasedHookAdoption(env, files.json);
+  const state = readInstallState(env);
+  const records = selectUninstallRecords(state, readPathRecords(env));
   const piPackages: ReadonlyMap<string, string> = opts.target !== 'both' ? new Map()
-    : projected?.state ? new Map(projected.piPackages.flatMap((source) => { const text = piPackageEntry(source, env); return text === null ? [] : [[source, text] as const]; }))
     : recordedPiPackages(env, openHostConfigGate({ env, preview: opts.dryRun === true }));
-  return { state, records, piPackages, lock, files, codexMigration, jsonMigration };
+  return { state, records, piPackages, lock, files, hookAdoption };
 }
 
 const REVERT_REASONS: Readonly<Record<HostConfigRevertEntry['action'], string>> = {
@@ -227,7 +218,7 @@ const TOOL_REMOVAL_ITEMS: Readonly<Record<ToolRemovalEntry['action'], { readonly
 
 function planTools(env: NodeJS.ProcessEnv, gate: HostConfigGate, opts: UninstallOptions): ToolPlan {
   const paths = hostConfigPaths(env);
-  const ledger = (opts.dryRun ? readProjectedLedger : readLedger)(paths);
+  const ledger = readLedger(paths);
   const tools = Object.entries(ledger.tools) as [ToolId, ToolRecord][];
   if (!tools.length) return { items: [], released: [], removal: [] };
   if (opts.withTools) {
@@ -345,27 +336,20 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
   let records: PathRecords = {};
   let piPackages: ReadonlyMap<string, string> = new Map();
   let files: ReturnType<typeof hostConfigFiles>;
-  let codexMigration: ReturnType<typeof planCodexConfigMigration>;
-  let jsonMigration: ReturnType<typeof planJsonConfigMigration>;
+  let hookAdoption: ReturnType<typeof planReleasedHookAdoption>;
   try {
-    if (!opts.dryRun) migrateInstallState(env);
-    const targets = hostConfigFiles(home, opts.target);
-    if (!opts.dryRun && targets.codex) migrateCodexConfigRecords(env, { allowUnmigratedCodegraph: true });
-    if (!opts.dryRun && targets.json.length) migrateJsonConfigRecords(env, targets.json, { allowUnmigratedCodegraph: true });
-    ({ state, records, piPackages, lock, files, codexMigration, jsonMigration } = readUninstallState(opts));
+    if (!opts.dryRun) {
+      prepareHostState(env);
+      adoptReleasedHooks(env, hostConfigFiles(home, opts.target).json);
+    }
+    ({ state, records, piPackages, lock, files, hookAdoption } = readUninstallState(opts));
   } catch (error) { items.push(failedRead(error, configurationReceiptPath(home))); return result(); }
-  for (const entry of [...(codexMigration?.unmigratedCodegraph ?? []), ...(jsonMigration?.unmigratedCodegraph ?? [])]) {
-    unresolved(
-      entry.path,
-      `unmigrated legacy CodeGraph receipt (${entry.selector}) kept untouched; run: ${codegraphRetirementRecoveryCommand([entry.host], state !== null)} to clean it up, then rerun rh uninstall`,
-    );
-  }
 
   const gate = openHostConfigGate({ env, preview: opts.dryRun === true });
   // The Skills CLI lock is a staging file: its recorded entries go with a full uninstall only.
   const hostPaths = [...(files.codex ? [files.codex] : []), ...files.json, ...(opts.target === 'both' && gate.recorded(lock.path).length ? [lock.path] : [])];
   const paths = hostConfigPaths(env);
-  const currentLedger = (opts.dryRun ? readProjectedLedger : readLedger)(paths);
+  const currentLedger = readLedger(paths);
   const antigravityMcp = antigravityMcpConfigHostPath(env, paths);
   const includeAntigravityMcp = (opts.target === 'antigravity' || opts.target === 'both') && Boolean(currentLedger.files[antigravityMcp]);
   const antigravityChecks: [string, 'regular file' | 'directory'][] = [];
@@ -423,7 +407,7 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
         const unrecorded = inspectUnrecordedGlobalRules(contextPath, SOURCE_ROOT);
         if (unrecorded.kind === 'none') continue;
         if (unrecorded.kind === 'preserved') { unresolved(contextPath, unrecorded.reason); continue; }
-        // The one-shot migration: a dry run plans it in memory.
+        // A dry run plans the adoption in memory.
         if (opts.dryRun) rulesAdoptions.set(contextPath, unrecorded.adoption);
         else gate.adopt(contextPath, unrecorded.adoption);
       }
@@ -446,9 +430,8 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
   const previewOf = (path: string): readonly HostConfigRevertEntry[] => {
     const rules = rulesAdoptions.get(path);
     if (rules) return [previewGlobalRulesAdoptedRevert(path, rules)];
-    if (path === files.codex && codexMigration?.adoption) return previewAdoptedRevert(env, codexMigration);
-    const planned = jsonMigration?.files.find((file) => file.path === path);
-    return planned ? previewJsonAdoptedRevert({ ...jsonMigration!, files: [planned] }) : gate.revert([path], { dryRun: true });
+    const planned = hookAdoption.find((file) => file.path === path);
+    return planned ? [planAdoptedRevert(env, planned.path, planned.adoption)] : gate.revert([path], { dryRun: true });
   };
   let hostRevert: readonly HostConfigRevertEntry[] = [];
   for (const path of hostPaths) {
@@ -499,7 +482,6 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
       recordRoots.set(key, root);
       // A record may own the final symlink, but never a symlinked parent directory.
       assertConfigurationPath(dirname(key), surfaceRoot(key));
-      // The records of a dry-run migration are not in the ledger yet, so the plan reads them from `records`.
       const entry = planPathRevertEntry(hostConfigPaths(env), key, record, isRetiredAgent(key, record));
       const { action } = entry;
       if (action === 'kept_edited') { items.push(revertItem(entry)); continue; }
@@ -533,7 +515,7 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
     else for (const ledger of repositoryLedgers(env)) {
       let files: string[] = [ledger.ledger];
       try {
-        files = Object.keys((opts.dryRun ? readProjectedLedger : readLedger)(ledger).files);
+        files = Object.keys(readLedger(ledger).files);
         if (!files.length) continue;
         const gate = openRepositoryFileGate(env, ledger);
         const preview = gate.revert({ dryRun: true });

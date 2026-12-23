@@ -124,15 +124,14 @@ const { pathRecordIsCurrent, pathRecordKey, readPathRecords } = require(
 );
 const { openHostConfigGate } = require(path.join(SOURCE_DIR, "../../src/effects/host-config/gate.ts"));
 const { hostConfigPaths } = require(path.join(SOURCE_DIR, "../../src/effects/host-config/store.ts"));
-const { migrateReplacedAgents } = require(path.join(SOURCE_DIR, "../../src/cli/installer/replaced-agents-migration.ts"));
 const { isReleasedFleetFile } = require(path.join(SOURCE_DIR, "../../src/effects/upgrade/released-values.ts"));
 const ENV = { ...process.env, HOME };
 // The state check fails closed on a state that this package no longer reads.
 readInstallState(ENV);
 const gate = openHostConfigGate({ env: ENV });
 // A fleet file that the user keeps is a `user_managed` path record; one that rh wrote is `created`, or `replaced`
-// when it replaced a user file that the vault keeps. Read again after the one-shot migration below.
-let records = readPathRecords(ENV);
+// when it replaced a user file that the vault keeps.
+const records = readPathRecords(ENV);
 const recordOf = (targetPath) => records[pathRecordKey(ENV, targetPath)];
 
 // A generated persona carries role identity only. The anti-extras execution
@@ -407,12 +406,6 @@ const targets = prepared.flatMap(({ agent, source, parsed, mapped }) => {
     },
   ];
 });
-for (const { path: targetPath, copy, proved } of migrateReplacedAgents(ENV, targets, process.env.REPO_HARNESS_RUNTIME_TRANSACTION)) {
-  console.log(`[fleet] ${targetPath}: the user file in ${copy} is now in the rh vault; ${proved ? "rh uninstall puts it back"
-    : "no record proves that rh wrote the file there now, so rh uninstall keeps it and names the vault copy"}`);
-}
-records = readPathRecords(ENV);
-
 if (acceptUserManaged) {
   const acceptedFiles = [];
   let invalid = false;

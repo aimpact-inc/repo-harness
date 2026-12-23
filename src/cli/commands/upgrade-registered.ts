@@ -5,6 +5,7 @@ import { basename, join } from 'path';
 import { readWorkflowPolicyDocument } from '../../effects/state/resolve-effective-state';
 import { POLICY_ABSENT, isPolicyObject, policyValue } from '../../core/workflow/policy-schema';
 import { shellQuote } from '../../core/shell-quote';
+import { assertDirectUpgrade } from '../installer/host-state';
 import { formatJson } from '../installer/shared';
 import { githubRemoteRepository } from '../../core/board/source';
 import { managedWorktreeRoot } from '../../effects/git/managed-worktree';
@@ -574,6 +575,8 @@ export function runRegisteredUpgrade(opts: RegisteredUpgradeOptions = {}): Regis
   try {
     if (pr && !apply) throw new Error('--pr needs --apply; the preview reports which repos --pr can refresh');
     assertRegistryRevisionFence({ apply, expectedRevision: opts.expectedRevision });
+    // Each repository refresh writes before its own upgrade step can check the host.
+    assertDirectUpgrade(env);
     const snapshot = readRepoHarnessRegistryStrictSnapshot({ env, adoptedOnly: false });
     const callerCwd = opts.callerCwd ?? process.cwd();
     const plans = snapshot.repos.map((repo) => planRepo(repo.path, env, callerCwd));

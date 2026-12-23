@@ -10,8 +10,6 @@ import { LEGACY_WORKTREE_PROVIDER_DEFERRED, runLegacyWorktreeCleanup } from '../
 import { localMergeMode, planManagedWorktreeSweep, sweepManagedWorktrees, type WorktreeSweepPlan } from '../../src/effects/state/coordination-worktree-topology';
 import { taskWorkspaceKey } from '../../src/effects/git/repository-identity';
 import { legacyPathSnapshot, planLegacyLeftovers } from '../../src/effects/upgrade/legacy-inventory';
-import { migrateInstallState } from '../../src/cli/installer/install-state-migration';
-import { globalRuntimeScope, withRuntimeTransactionLock } from '../../src/effects/locking/runtime-transaction-lock';
 import { readInstallState, withHostConfigTransaction } from '../../src/cli/installer/install-profile';
 import { stageInstalledSkillCopy } from '../../src/cli/installer/skill-sync';
 import { openHostConfigGate } from '../../src/effects/host-config/gate';
@@ -27,7 +25,7 @@ import { adoptedRepo, commitAll, git, registeredReposFixture, worktreeSnapshot, 
 // The sweep's process inventory is a fixture input: Linux CI cannot prove that /proc lists every process.
 import { setControlledWorktreeProcesses } from '../helpers/controlled-worktree-processes';
 import type { WorktreeProcess } from '../../src/effects/git/worktree-processes';
-import { installStateFixturePath, recordLegacyInstallOwnership, RETIRED_CLI_LINES, seedPathRecords } from '../helpers/install-ownership';
+import { FLOOR_COMMANDS, installStateFixturePath, PRE_FLOOR_HOSTS, RETIRED_CLI_LINES, seedPathRecords } from '../helpers/install-ownership';
 import type { PathRecord } from '../../src/core/host-config/types';
 import { ownedPath, pathRecordHost, pathRecordKey, readPathRecords } from '../../src/effects/host-config/path-records';
 
@@ -98,7 +96,7 @@ const RELEASED_HOOK = (JSON.parse(readFileSync(join(ROOT, 'assets/released-manag
 }).hookRenderings.entries.find(({ block, hook }) => block.matcher === 'Edit|Write' && hook.timeout === 30 && !String(hook.command).includes('{{shim}}'))!;
 const CUSTOMIZED_HOOK = 'A repo-harness hook differs from every hook that a release wrote; preserve current bytes.';
 const ownership = (opts: { home: string }) => installOwnershipReader({ ...process.env, HOME: opts.home });
-/** A protocol 3 state written by an older package: every plugin record carries that older version. */
+/** The state of an older package: every plugin record carries that older version. */
 function priorState(version: string) {
   const plugins = hardDependencyPluginIds().filter((id) => id !== 'pi');
   return { protocol: 5, core: { version }, plugins: plugins.map((id) => ({ id, version })), selection: 'all',
@@ -771,7 +769,7 @@ This is the root routing contract for Claude Code and Codex. Load this before ta
     const root = join(opts.home, '.codex/skills'); mkdirSync(root, { recursive: true });
     const owned = join(root, 'repo-harness-old-owned'); const unowned = join(root, 'old-user');
     const target = join(opts.home, 'old-package/missing-skill'); symlinkSync(target, owned); symlinkSync(target, unowned);
-    put(installStateFixturePath({ HOME: opts.home }), JSON.stringify(priorState('0.19.5')));
+    put(installStateFixturePath({ HOME: opts.home }), JSON.stringify(priorState('0.38.0')));
     seedRecord(opts.home, owned, { owner: 'core', committed: { type: 'symlink', target } });
     const preview = runUpgrade({ ...opts, scope: 'global' });
     expect(preview.items.find(item => item.path === owned)?.action).toBe('remove');
@@ -1021,23 +1019,16 @@ This is the root routing contract for Claude Code and Codex. Load this before ta
     expect(kept.removedPaths).toEqual([]); expect(tree(opts.cwd)).toEqual(before);
   }));
 
-  test('the 0.34.0 protocol 3 manifest moves to the gate before a shipped skill refresh', () => sandbox(opts => {
+  test.each(Object.keys(PRE_FLOOR_HOSTS))('%s: rh upgrade changes nothing and names both upgrade commands (#4505)', (name) => sandbox(opts => {
     const env = { ...process.env, HOME: opts.home, BUN_INSTALL: join(opts.home, '.bun') };
+    PRE_FLOOR_HOSTS[name]!(env);
     const path = join(opts.home, '.codex/skills/repo-harness-cross-review');
     copyUpgradeFixture('upgrade-v0.19.5-home', '.codex/skills/repo-harness-cross-review', path);
-    recordLegacyInstallOwnership([path], env);
     const before = tree(opts.home);
     const refused = runUpgrade({ ...opts, env, scope: 'global', apply: true });
     expect(refused.exitCode).toBe(1);
-    expect(refused.error).toContain('rh update');
+    for (const command of FLOOR_COMMANDS) expect(refused.error).toContain(command);
     expect(tree(opts.home)).toEqual(before);
-    withRuntimeTransactionLock(globalRuntimeScope(env), () => migrateInstallState(env));
-    expect(readInstallState(env)?.protocol).toBe(5);
-    expect(ownedPath(env, path)?.committed.type).toBe('directory');
-    const refreshed = runUpgrade({ ...opts, env, scope: 'global', apply: true });
-    expect(refreshed.exitCode, refreshed.error).toBe(0);
-    expect(refreshed.refreshedPaths).toContain(path);
-    expect(ownedPath(env, path)?.committed).toEqual({ type: 'directory', sha256: hashManagedTree(path) });
   }, false));
 
   test('a gate refusal during legacy staging keeps a new marker directory', () => sandbox(opts => {
@@ -1100,7 +1091,7 @@ This is the root routing contract for Claude Code and Codex. Load this before ta
     const path = join(opts.home, '.codex/skills/repo-harness-cross-review');
     const statePath = installStateFixturePath({ HOME: opts.home });
     const oldHash = hashManagedTree(path);
-    const state = priorState('0.19.5');
+    const state = priorState('0.38.0');
     put(statePath, JSON.stringify(state));
     seedRecord(opts.home, path, { owner: 'cross-review', committed: { type: 'directory', sha256: oldHash } });
     const result = runUpgrade({ ...opts, scope: 'global', apply: true });
@@ -1122,7 +1113,7 @@ This is the root routing contract for Claude Code and Codex. Load this before ta
     put(join(oldSource, 'SKILL.md'), '# old package\n');
     mkdirSync(dirname(path), { recursive: true });
     symlinkSync(oldSource, path);
-    const state = priorState('0.19.5');
+    const state = priorState('0.38.0');
     put(statePath, JSON.stringify(state));
     const receipt = seedRecord(opts.home, path, { owner: 'cross-review', committed: { type: 'symlink', target: oldSource } });
     expect(runUpgrade({ ...opts, scope: 'global' }).items.find((item) => item.path === path)?.action).toBe('refresh');
@@ -1164,7 +1155,7 @@ This is the root routing contract for Claude Code and Codex. Load this before ta
     put(join(kept[2]!, 'note'), 'user\n'); cpSync(backup, kept[3]!, { recursive: true });
     // The retired gate and archive paths predate the manifest. A valid install state cannot hold a
     // receipt for a state-root backup, so the backup has no ownership proof.
-    put(installStateFixturePath({ HOME: opts.home }), JSON.stringify(priorState('0.19.5')));
+    put(installStateFixturePath({ HOME: opts.home }), JSON.stringify(priorState('0.38.0')));
     const before = tree(opts.home);
     const check = runUpgrade({ ...opts, scope: 'global', includeStateArtifacts: true });
     for (const path of [gate, archive]) expect(check.items.find((item) => item.path === path)).toMatchObject({ ownership: 'owned-clean',
@@ -2573,6 +2564,20 @@ describe('upgrade --registered', () => {
     expect(cli(f, '--registered', '--scope', 'global').status).toBe(2);
     expect(worktreeSnapshot(stale)).toEqual(before);
   }), 120_000);
+
+  test.each(Object.keys(PRE_FLOOR_HOSTS))('%s: preview, apply and --pr change no repo and name both upgrade commands (#4505)', (name) => registeredSandbox((f) => {
+    const repo = staleRepo(f, 'stale');
+    writeRegistry(f, [repo]);
+    const revision = runRegisteredUpgrade({ env: f.env, callerCwd: f.root }).revision!;
+    PRE_FLOOR_HOSTS[name]!(f.env);
+    const before = worktreeSnapshot(repo);
+    for (const options of [{}, { apply: true, expectedRevision: revision }, { apply: true, pr: true, expectedRevision: revision }]) {
+      const result = runRegisteredUpgrade({ ...options, env: f.env, callerCwd: f.root });
+      expect(result).toMatchObject({ revision: null, exitCode: 2, repos: [] });
+      for (const command of FLOOR_COMMANDS) expect(result.error).toContain(command);
+      expect(worktreeSnapshot(repo)).toEqual(before);
+    }
+  }));
 
   test('apply re-checks each repo, isolates a failing repo and never commits', () => registeredSandbox((f) => {
     const stale = staleRepo(f, 'stale');
