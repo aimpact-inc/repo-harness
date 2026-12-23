@@ -103,7 +103,7 @@ function sinceStart(value: string, now: Date): string {
 }
 
 /** `rh board retro`: one read of GitHub and the lifecycle index, no write. Exactly one of `--parent` and `--since` selects the scope. */
-export function collectRetro(options: BoardOptions & { readonly since?: string }, env: NodeJS.ProcessEnv): ReturnType<typeof projectBoardRetro> {
+export async function collectRetro(options: BoardOptions & { readonly since?: string }, env: NodeJS.ProcessEnv): Promise<ReturnType<typeof projectBoardRetro>> {
   if ((options.parent === undefined) === (options.since === undefined)) throw new BoardCollectError('board retro takes exactly one of --parent <issue number> and --since <duration>');
   const repo_root = process.cwd();
   const now = new Date();
@@ -125,10 +125,10 @@ export function collectRetro(options: BoardOptions & { readonly since?: string }
       };
     });
   if (options.since === undefined) {
-    const { parent } = readParent({ repo_root, parent: parentNumber(options) });
+    const { parent } = await readParent({ repo_root, parent: parentNumber(options) });
     const [owner, name] = parent.repository.name_with_owner.split('/') as [string, string];
     const candidates = [...new Set(parent.sub_issues.flatMap(issue => issue.pull_request_candidates))].sort((left, right) => left - right);
-    const linked = linkedPullRequests(parent, readPullRequests({ repo_root }, owner, name, candidates));
+    const linked = linkedPullRequests(parent, await readPullRequests({ repo_root }, owner, name, candidates));
     const issues = new Set(parent.sub_issues.map(issue => issue.number));
     const closedSubIssues = new Set(parent.sub_issues.filter(issue => issue.state === 'closed').map(issue => issue.number));
     const prs = new Set(linked.map(read => read.number));
@@ -151,7 +151,7 @@ export function collectRetro(options: BoardOptions & { readonly since?: string }
   return projectBoardRetro({
     observed_at: now.toISOString(), repository_id: repositoryId, scope: { since },
     closed_issues: closedListed.length,
-    pull_requests: pullRequests(repository, readPullRequests({ repo_root }, owner, name, merged), () => true, issue => closedSet.has(issue)),
+    pull_requests: pullRequests(repository, await readPullRequests({ repo_root }, owner, name, merged), () => true, issue => closedSet.has(issue)),
     events: events.filter(event => Date.parse(event.at) >= Date.parse(since)),
   });
 }

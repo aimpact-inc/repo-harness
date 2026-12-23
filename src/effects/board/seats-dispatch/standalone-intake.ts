@@ -13,8 +13,8 @@ import {
   issueClaim,
   type BoardOpenIssueSummaryV1,
 } from '../../../core/board/source';
-import { BoardCollectError, isRetryableRead, type GhCallResult } from '../collect-gh';
-import { readBlockedBy, readIssueComments, readIssueLabelers, readOpenPullRequests } from '../github-reads';
+import { BoardCollectError, isRetryableRead, runGhAsync, type GhCallResult, type LeafGhAsync } from '../collect-gh';
+import { readBlockedBy, readIssueCommentsAsync, readIssueLabelers, readOpenPullRequests } from '../github-reads';
 import { readCollaboratorWritePermission } from '../collaborator-permission';
 
 export interface ScanReadyStandaloneIssuesInput {
@@ -63,7 +63,8 @@ function standaloneIntakeAuthority(input: ScanReadyStandaloneIssuesInput, onFail
  * Truncated edges or unreadable comments fail closed per candidate without hiding others.
  * `unread` reports that a candidate failed on a read that a later scan can complete.
  */
-export function scanReadyStandaloneIssues(input: ScanReadyStandaloneIssuesInput): { readonly issues: readonly number[]; readonly unread: boolean } {
+export async function scanReadyStandaloneIssues(input: ScanReadyStandaloneIssuesInput): Promise<{ readonly issues: readonly number[]; readonly unread: boolean }> {
+  const gh: LeafGhAsync = args => runGhAsync(input, args);
   let unread = false;
   const onFailure = (error: unknown) => { if (isRetryableRead(error)) unread = true; };
   const candidates = input.open_issues.filter(issue => issue.sub_issues.total === 0 && issue.parent_number == null);
@@ -101,12 +102,12 @@ export function scanReadyStandaloneIssues(input: ScanReadyStandaloneIssuesInput)
     if (classifyStandaloneCandidateStructural(metadata) === 'ineligible' || !hasIntakeAuthority(candidate, candidate.labels)) continue;
     try {
       if (candidate.blocker_count === undefined) continue;
-      const blockedBy = readBlockedBy(input, input.repository, candidate.number, candidate.blocker_count);
+      const blockedBy = await readBlockedBy(gh, input.repository, candidate.number, candidate.blocker_count);
       if (classifyStandaloneCandidateMetadata({
         ...metadata, blocked_by: blockedBy, seats: input.seats, quota: input.quota,
       }) === 'ineligible') continue;
       if (readLinkedIssues().has(candidate.number)) continue;
-      const thread = readIssueComments(input, input.repository, candidate.number);
+      const thread = await readIssueCommentsAsync(gh, input.repository, candidate.number);
       const parked = readParkedItem('issue', candidate.number, thread) !== null
         || readMergeHold(thread, false).status !== 'none';
       if (parked || issueClaim(thread, candidate.number).status !== 'none' || activeCloudIssueClaim(thread) !== null) continue;

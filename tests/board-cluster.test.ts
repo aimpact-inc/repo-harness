@@ -192,14 +192,14 @@ function readOpenCluster(args: readonly string[], pages: readonly unknown[][], p
   throw new Error('unexpected gh call ' + path);
 }
 
-test('--open projects a bounded read-only scan and reports a truncated scope', () => {
+test('--open projects a bounded read-only scan and reports a truncated scope', async () => {
   const checkout = workspace('board-cluster-checkout');
   const tracked = join(checkout, 'README.md');
   writeFileSync(tracked, 'unchanged\n');
   const parent_issue_url = `https://api.github.com/repos/${repository}/issues/99`;
   const pages = [[openIssue(1), openIssue(2, { issue_dependencies_summary: { total_blocked_by: 2 } }),
     openIssue(3), openIssue(4, { parent_issue_url })], [openIssue(5), ...Array.from({ length: 500 }, (_, index) => openIssue(index + 6, { parent_issue_url }))]];
-  const result = collectBoardCluster({ repo_root: checkout, parent: null,
+  const result = await collectBoardCluster({ repo_root: checkout, parent: null,
     gh_runner: args => readOpenCluster(args, pages, ['Closes #5']),
   });
   expect(result.scope).toEqual({ ...scope, max_size: 5, truncated: true });
@@ -210,20 +210,20 @@ test('--open projects a bounded read-only scan and reports a truncated scope', (
   expect(readFileSync(tracked, 'utf8')).toBe('unchanged\n');
 });
 
-test('--open skips a batch parent before it reads comment evidence', () => {
+test('--open skips a batch parent before it reads comment evidence', async () => {
   const batchParent = openIssue(1, { sub_issues_summary: { total: 2, completed: 0 } });
-  const result = collectBoardCluster({ repo_root: workspace('board-cluster-open'), parent: null, gh_runner: args => {
+  const result = await collectBoardCluster({ repo_root: workspace('board-cluster-open'), parent: null, gh_runner: args => {
     expect(args.join(' ')).not.toContain('issues/1/comments');
     return readOpenCluster(args, [[batchParent, openIssue(2)]]);
   } });
   expect(result.suggested_merge_order).toEqual([2]);
 });
 
-test('--open paginates open PRs one bounded page at a time without --paginate --slurp', () => {
+test('--open paginates open PRs one bounded page at a time without --paginate --slurp', async () => {
   const prCalls: string[][] = [];
   const page1 = Array.from({ length: 100 }, (_, index) => openPr(index === 0 ? 'Closes #1' : '', 1000 + index));
   const page2 = [openPr('Closes #1', 1000), openPr('Refs #2', 2000)];
-  const result = collectBoardCluster({
+  const result = await collectBoardCluster({
     repo_root: workspace('board-cluster-pr-pages'),
     parent: null,
     gh_runner: args => {
@@ -247,7 +247,7 @@ test('--open paginates open PRs one bounded page at a time without --paginate --
   expect(result.in_flight).toEqual([1, 2, 3]);
 });
 
-test('--parent reuses the board read for open sub-issues, claims and PR body links', () => {
+test('--parent reuses the board read for open sub-issues, claims and PR body links', async () => {
   const checkout = workspace('board-cluster-parent');
   const fixture = (name: string) => JSON.parse(readFileSync(join(import.meta.dir, 'fixtures/board', name), 'utf8'));
   const board = fixture('parent-1474.graphql.json');
@@ -257,7 +257,7 @@ test('--parent reuses the board read for open sub-issues, claims and PR body lin
   nodes.find((node: { number: number }) => node.number === 1479).comments = backward([]);
   nodes.find((node: { number: number }) => node.number === 1480).state = 'CLOSED';
   pulls.data.repository.pr1499.body = 'Refs #1474';
-  const result = collectBoardCluster({ repo_root: checkout, parent: 1474, gh_runner: args => {
+  const result = await collectBoardCluster({ repo_root: checkout, parent: 1474, gh_runner: args => {
     const parent = boardGraphqlFixture(args, [board], [], pulls.data.repository)
       ?? boardGraphqlPullFixture(args, pulls.data.repository)
       ?? boardRestFixture(args, [board])
@@ -272,7 +272,7 @@ test('--parent reuses the board read for open sub-issues, claims and PR body lin
   expect(readdirSync(checkout)).toEqual([]);
 });
 
-test('collectBoardCluster batches existing paths in one pathOwners call and --include-loose deduplicates', () => {
+test('collectBoardCluster batches existing paths in one pathOwners call and --include-loose deduplicates', async () => {
   const checkout = workspace('board-cluster-resolve');
   for (const rel of ['src/effects/refactor/recommendations.ts', 'src/core/board/review.ts', 'src/operator-web/SeatsPage.tsx']) {
     mkdirSync(join(checkout, rel, '..'), { recursive: true });
@@ -302,7 +302,7 @@ test('collectBoardCluster batches existing paths in one pathOwners call and --in
     'src/core/board/review.ts': 'capability.organization.board',
     'src/operator-web/SeatsPage.tsx': 'capability.runtime-harness.operator',
   };
-  const result = collectBoardCluster({
+  const result = await collectBoardCluster({
     repo_root: checkout, parent: 1474, include_loose: true,
     gh_runner: args => {
       const parent = boardGraphqlFixture(args, [board], [], pulls.data.repository)
@@ -336,7 +336,7 @@ test('collectBoardCluster batches existing paths in one pathOwners call and --in
   }]);
   expect(result.orphans).toEqual([{ issue: 1478, external_blockers: [], cross_capability: ['organization/board', 'runtime-harness/operator'] }]);
 
-  const degraded = collectBoardCluster({
+  const degraded = await collectBoardCluster({
     repo_root: checkout, parent: 1474,
     gh_runner: args => {
       const parent = boardGraphqlFixture(args, [board], [], pulls.data.repository)

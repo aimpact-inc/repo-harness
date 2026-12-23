@@ -439,7 +439,7 @@ async function prepareDispatch(input: DispatchRead & Pick<DispatchInput, 'bundle
 }
 
 export async function readNextDispatch(input: DispatchRead): Promise<NextDispatchV1> {
-  const { parent } = readParent(input);
+  const { parent } = await readParent(input);
   if (dispatchPlanComment(parent) === null) {
     return { parent: input.parent, unit: null, reason: parent.parent.comments.truncated ? 'plan_unavailable' : 'plan_absent' };
   }
@@ -451,7 +451,7 @@ export async function readNextDispatch(input: DispatchRead): Promise<NextDispatc
 /** Plan the dispatch of one parent and, unless `dry_run`, execute it. */
 export async function runDispatch(input: DispatchInput): Promise<DispatchResultV1> {
   const env = input.env ?? process.env;
-  const { parent, bodies } = readParent(input);
+  const { parent, bodies } = await readParent(input);
   const repositoryId = String(readRepositoryId(input));
   const terminals = dispatchTerminals(input, repositoryId);
   const { plan, configuration, probes, quota, next, fullThreads } = await prepareDispatch(input, parent, terminals);

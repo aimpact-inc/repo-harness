@@ -102,7 +102,7 @@ export async function runBoardCosign(input: BoardCosignInput, ports: BoardCosign
   const result = await withReviewLock(repository_id, async (lock): Promise<BoardCosignResultV1> => {
     confirmCaller();
     // The qualified read also keeps a board whose items are in more than one repository.
-    const board = (ports.collectBoard ?? collectBoard)({ ...gh, host, parent, parent_repository });
+    const board = await (ports.collectBoard ?? collectBoard)({ ...gh, host, parent, parent_repository });
     const pull = board.pull_requests.find(row => row.number === pr);
     const selected_parent = { parent: board.parent.number, parent_repository: board.parent.repository ?? board.repository };
     if (!sameCosignParent(selected_parent, { parent, parent_repository }) || board.parent.state !== 'open' || !pull) {

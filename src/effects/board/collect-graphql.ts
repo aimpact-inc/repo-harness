@@ -4,9 +4,7 @@ import { applyCommentProvenance, decodeRestCommentProvenance } from '../../core/
 import {
   BoardCollectError,
   GhOutputLimitError,
-  readGhJson,
   readGhJsonWith,
-  type GhInput,
   type LeafGhAsync,
 } from './collect-gh';
 
@@ -179,36 +177,12 @@ function unwrapGraphqlData(response: unknown): unknown {
   return (response as { data?: unknown }).data;
 }
 
-export function runGraphql(input: GhInput, query: string, vars: readonly GraphqlVarSpec[]): unknown {
-  return unwrapGraphqlData(readGhJson(input, graphqlArgs(query, vars)));
-}
-
-export async function runGraphqlAsync(gh: LeafGhAsync, query: string, vars: readonly GraphqlVarSpec[]): Promise<unknown> {
+export async function runGraphql(gh: LeafGhAsync, query: string, vars: readonly GraphqlVarSpec[]): Promise<unknown> {
   return unwrapGraphqlData(await readGhJsonWith(gh, graphqlArgs(query, vars)));
 }
 
-/** Follow a GraphQL cursor synchronously from `first`, failing closed on repeated cursors or > `cap` pages. */
-export function followCursorSync(
-  first: unknown,
-  cursor: (data: unknown, at: number) => string | null,
-  read: (nextCursor: string) => unknown,
-  connection: string,
-  size: number,
-  cap: number,
-): unknown[] {
-  const pages = [first];
-  const seen = new Set<string>();
-  for (let next = cursor(first, 0); next !== null; next = cursor(pages.at(-1), pages.length - 1)) {
-    if (seen.has(next)) throw new BoardSourceError(`${connection} cursor ${next} repeats`);
-    if (pages.length >= cap) throw new BoardSourceError(`${connection} has more than ${cap} pages of ${size}`);
-    seen.add(next);
-    pages.push(read(next));
-  }
-  return pages;
-}
-
-/** Follow a GraphQL cursor asynchronously from `first`, failing closed on repeated cursors or > `cap` pages. */
-export async function followCursorAsync(
+/** Follow a GraphQL cursor from `first`, failing closed on repeated cursors or > `cap` pages. */
+export async function followCursor(
   first: unknown,
   cursor: (data: unknown, at: number) => string | null,
   read: (nextCursor: string) => Promise<unknown>,
@@ -242,24 +216,7 @@ function provenanceArgs(repository: string, number: number, page: number): strin
  * Hydrate REST `performed_via_github_app` for a GraphQL thread ONLY when at least
  * one comment matches `commentNeedsAppProvenance`. Zero REST calls otherwise.
  */
-export function hydrateCommentProvenance(
-  input: GhInput,
-  repository: string,
-  number: number,
-  thread: BoardCommentPageV1,
-): BoardCommentPageV1 {
-  if (!thread.comments.some(commentNeedsAppProvenance)) return thread;
-  const map = new Map<string, { readonly slug: string } | null | undefined>();
-  for (let page = 1; ; page += 1) {
-    const endpoint = `repos/${repository}/issues/${number}/comments?per_page=${PROVENANCE_PAGE_SIZE}&page=${page}`;
-    const rows = decodeRestCommentProvenance(readGhJson(input, provenanceArgs(repository, number, page)), endpoint);
-    for (const row of rows) map.set(row.url, row.performed_via_github_app);
-    if (rows.length < PROVENANCE_PAGE_SIZE) break;
-  }
-  return applyCommentProvenance(thread, map, `#${number}`);
-}
-
-export async function hydrateCommentProvenanceAsync(
+export async function hydrateCommentProvenance(
   gh: LeafGhAsync,
   repository: string,
   number: number,
@@ -277,28 +234,14 @@ export async function hydrateCommentProvenanceAsync(
 }
 
 /** PR counterpart: non-output-limit collection failures degrade to `{ truncated: true, comments: [] }`, matching REST `readPullRequestComments`. */
-export function hydratePullRequestCommentProvenance(
-  input: GhInput,
-  repository: string,
-  number: number,
-  thread: BoardCommentPageV1,
-): BoardCommentPageV1 {
-  try {
-    return hydrateCommentProvenance(input, repository, number, thread);
-  } catch (error) {
-    if (!(error instanceof BoardCollectError) || error instanceof GhOutputLimitError) throw error;
-    return { truncated: true, comments: [] };
-  }
-}
-
-export async function hydratePullRequestCommentProvenanceAsync(
+export async function hydratePullRequestCommentProvenance(
   gh: LeafGhAsync,
   repository: string,
   number: number,
   thread: BoardCommentPageV1,
 ): Promise<BoardCommentPageV1> {
   try {
-    return await hydrateCommentProvenanceAsync(gh, repository, number, thread);
+    return await hydrateCommentProvenance(gh, repository, number, thread);
   } catch (error) {
     if (!(error instanceof BoardCollectError) || error instanceof GhOutputLimitError) throw error;
     return { truncated: true, comments: [] };

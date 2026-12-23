@@ -28,7 +28,6 @@ import {
   createConcurrencyLimiter,
   isBufferLimitError,
   mapConcurrent,
-  readGhJson,
   readGhJsonWith,
   runGh,
   runGhAsync,
@@ -37,22 +36,19 @@ import {
   type GhInput,
   type LeafGhAsync,
 } from './collect-gh';
-import { dailyRun, dailyRunAsync, readBaseProtection, readBaseProtectionAsync, readExternalBlockers, readExternalBlockersAsync, readIssueBody, readIssueBodyAsync, type BaseProtectionReadV1 } from './board-snapshot/collect-github';
-import { readBlockedBy, readBlockedByAsync, readKnownIssueComments, readKnownIssueCommentsAsync } from './github-reads';
-import { readParent, readParentWithRunner } from './collect-parent';
-import { readPullRequests, readPullRequestsWithRunner } from './board-snapshot/collect-pull-requests';
+import { dailyRun, readBaseProtection, readExternalBlockers, readIssueBody, type BaseProtectionReadV1 } from './board-snapshot/collect-github';
+import { readBlockedBy, readKnownIssueComments } from './github-reads';
+import { readParentWithRunner } from './collect-parent';
+import { readPullRequestsWithRunner } from './board-snapshot/collect-pull-requests';
 import {
   acceptanceMerge,
   boardReadinessTransport,
   defaultBranchPolicy,
-  defaultBranchPolicyAsync,
   fixDeltaFiles,
-  fixDeltaFilesAsync,
   generatedArtifactPaths,
   i3Paths,
   reviewScopeLineLimit,
   tierEvidence,
-  tierEvidenceAsync,
 } from './acceptance-gate/collect-review-evidence';
 import { execution, seatBranch, tooling } from './board-snapshot/collect-seat-observations';
 import { createKeyedSources, readinessKey, type KeyedSources } from './board-snapshot/keyed-sources';
@@ -122,13 +118,8 @@ export function pathOwners(
 }
 
 /** One board read through a fresh keyed source store: the path of every act. */
-export function collectBoard(input: BoardCollectInput): BoardV1 {
-  return collectBoardThrough(input, createKeyedSources());
-}
-
-/** Async board read through a fresh keyed source store with bounded concurrent `gh` calls. */
-export async function collectBoardAsync(input: BoardCollectAsyncInput): Promise<BoardV1> {
-  return collectBoardThroughAsync(input);
+export async function collectBoard(input: BoardCollectAsyncInput): Promise<BoardV1> {
+  return collectBoardThrough(input);
 }
 
 /** The carry hops, the round-3 hops and the hop since the newest reviewed head (`reviewedFixHop`, read whatever the carry), once each. */
@@ -288,9 +279,9 @@ function finalizeBoard(args: {
   readonly input: Pick<BoardCollectInput, 'repo_root' | 'parent' | 'archctx' | 'host'>;
   readonly observedAt: string;
   readonly parent: BoardParentReadV1;
-  readonly policy: ReturnType<typeof defaultBranchPolicy>;
+  readonly policy: Awaited<ReturnType<typeof defaultBranchPolicy>>;
   readonly autopilot: ReturnType<typeof readAutopilotStateIfGitRepo> extends { state: infer S } | null ? S | null : never;
-  readonly externalBlockers: ReturnType<typeof readExternalBlockers>;
+  readonly externalBlockers: Awaited<ReturnType<typeof readExternalBlockers>>;
   readonly reviewEvidence: BoardReviewEvidenceV1;
   readonly scopeLineLimit: number | null;
   readonly i3: readonly string[] | null;
@@ -334,61 +325,9 @@ function finalizeBoard(args: {
   });
 }
 
-/** One board read through `sources`. Only the attention watcher keeps a store across reads. */
-export function collectBoardThrough(input: BoardCollectInput, sources: KeyedSources): BoardV1 {
-  const profile = readRecordedInstallProfile(input.env);
-  const autopilot = readAutopilotStateIfGitRepo(input.repo_root)?.state ?? null;
-  const autopilotEnabled = autopilot !== null && isAutopilotEnabled(autopilot);
-  const { parent, observed_at: observedAt, candidate_meta: candidateMeta, repository_rest_seed: repositoryRestSeed } = readParent({ ...input, profile });
-  const repository = parent.repository.name_with_owner;
-  const [owner, name] = repository.split('/') as [string, string];
-  const candidates = [...new Set(parent.sub_issues.flatMap(issue => issue.pull_request_candidates))].sort((left, right) => left - right);
-  const reads = readPullRequests(input, owner, name, candidates, { sources, candidate_meta: candidateMeta, now: input.now, profile });
-  const linked = linkedPullRequests(parent, reads);
-  const open = linked.filter(read => read.state === 'open');
-  const externalBlockers = autopilotEnabled && planFromComments(parent.parent.comments).status === 'observed'
-    ? readExternalBlockers(parent, open, (repo, number) => {
-      const read = decodeRestIssue(readGhJson(input, ['api', '--hostname', 'github.com', `repos/${repo}/issues/${number}`]), repo, number);
-      return { state: read.issue.state, blocked_by: readBlockedBy(input, repo, number, read.blocker_count),
-        comments: readKnownIssueComments(input, repo, number, read.issue.state === 'open' ? read.comment_count : 0) };
-    }) : [];
-  const gh = (args: readonly string[]) => runGh(input, args);
-  const baseProtections = new Map([...new Set(linked.map(read => read.base_ref))].map(base => [base, readBaseProtection(input, repository, base)] as const));
-  const requiredContextsMap = new Map([...baseProtections].map(([base, entry]) => [base, entry.contexts] as const));
-  const readiness = collectOpenReadiness(input, gh, sources, openReadinessJobs(parent, open, reads, baseProtections), repositoryRestSeed);
-  const policy = defaultBranchPolicy(gh, repository, parent.repository.default_branch);
-  const i3 = i3Paths(policy);
-  const scopeLineLimit = reviewScopeLineLimit(policy);
-  const generatedPaths = generatedArtifactPaths(policy);
-  const evidence = new Map(open.map(read => [read.number, tierEvidence(gh, repository, read, i3, autopilotEnabled)] as const));
-  const pullRequests = reads;
-  for (const read of pullRequests) {
-    if (read.state !== 'open') continue;
-    const hops = fixDeltaHopsFor(read);
-    if (hops.length === 0) continue;
-    const current = evidence.get(read.number);
-    if (current === undefined) continue;
-    const collectedHops = hops.map(hop => ({ from: hop.from, to: hop.to, files: fixDeltaFiles(gh, repository, hop.from, hop.to) }));
-    evidence.set(read.number, {
-      ...current,
-      fix_delta_files: collectedHops.length === 1 ? collectedHops[0]!.files : undefined,
-      fix_delta_hops: collectedHops,
-    });
-  }
-  const reviewEvidence: BoardReviewEvidenceV1 = { i3_paths: i3, pull_requests: evidence };
-  const autopilotGate: AutopilotMergeGateV1 | undefined = autopilotEnabled && autopilot !== null ? { low_tier_skip: autopilot.low_tier_skip } : undefined;
-  const neededIssueNumbers = neededIssueNumbersFor(repository, parent, open, pullRequests, requiredContextsMap, evidence, reviewEvidence, autopilotGate);
-  const issueBodies = freezeIssueBodies(neededIssueNumbers.map(issueNumber => [issueNumber, readIssueBody(gh, repository, issueNumber)] as const));
-  return finalizeBoard({
-    input, observedAt, parent, policy, autopilot, externalBlockers, reviewEvidence, scopeLineLimit, i3, generatedPaths,
-    issueBodies, pullRequests, linked, readiness, requiredContextsMap, evidence,
-    daily: dailyRun(input, repository, parent.repository.default_branch),
-  });
-}
-
-/** Async counterpart of `collectBoardThrough`: runs independent `gh` reads with bounded concurrency and reuses stored closed/merged PRs. */
-export async function collectBoardThroughAsync(input: BoardCollectAsyncInput, resident?: KeyedSources): Promise<BoardV1> {
-  return (await readBoardAsync(input, resident)).board;
+/** One board read. It runs independent `gh` reads with bounded concurrency. A caller that keeps `resident` across reads reuses stored answers. */
+export async function collectBoardThrough(input: BoardCollectAsyncInput, resident?: KeyedSources): Promise<BoardV1> {
+  return (await readBoard(input, resident)).board;
 }
 
 export interface BoardObservationV1 {
@@ -398,16 +337,16 @@ export interface BoardObservationV1 {
   readonly facts: BbsParentFactsV1 | null;
 }
 
-/** One `collectBoardThroughAsync` read with the facts of its parent. It runs no other `gh` call. */
-export async function collectBoardObservationAsync(
+/** One `collectBoardThrough` read with the facts of its parent. It runs no other `gh` call. */
+export async function collectBoardObservation(
   input: BoardCollectAsyncInput,
   resident?: KeyedSources,
 ): Promise<BoardObservationV1> {
-  const read = await readBoardAsync(input, resident);
+  const read = await readBoard(input, resident);
   return { repository_id: read.parent.repository.database_id, board: read.board, facts: projectParentFacts(read) };
 }
 
-async function readBoardAsync(input: BoardCollectAsyncInput, resident: KeyedSources | undefined) {
+async function readBoard(input: BoardCollectAsyncInput, resident: KeyedSources | undefined) {
   const sources = resident ?? createKeyedSources();
   const profile = readRecordedInstallProfile(input.env);
   const autopilot = readAutopilotStateIfGitRepo(input.repo_root)?.state ?? null;
@@ -426,18 +365,18 @@ async function readBoardAsync(input: BoardCollectAsyncInput, resident: KeyedSour
   const uniqueBaseRefs = [...new Set(linked.map(read => read.base_ref))];
   const [externalBlockers, policy, baseProtectionEntries, daily] = await allSettledOrThrow([
     autopilotEnabled && planFromComments(parent.parent.comments).status === 'observed'
-      ? readExternalBlockersAsync(parent, open, async (repo, number) => {
+      ? readExternalBlockers(parent, open, async (repo, number) => {
         const read = decodeRestIssue(await readGhJsonWith(gh, ['api', '--hostname', 'github.com', `repos/${repo}/issues/${number}`]), repo, number);
         const [blocked_by, comments] = await allSettledOrThrow([
-          readBlockedByAsync(gh, repo, number, read.blocker_count),
-          readKnownIssueCommentsAsync(gh, repo, number, read.issue.state === 'open' ? read.comment_count : 0),
+          readBlockedBy(gh, repo, number, read.blocker_count),
+          readKnownIssueComments(gh, repo, number, read.issue.state === 'open' ? read.comment_count : 0),
         ]);
         return { state: read.issue.state, blocked_by, comments };
       })
       : Promise.resolve([]),
-    defaultBranchPolicyAsync(gh, repository, parent.repository.default_branch),
-    mapConcurrent(uniqueBaseRefs, BOARD_GH_CONCURRENCY, async base => [base, await readBaseProtectionAsync(gh, repository, base)] as const),
-    dailyRunAsync(gh, repository, parent.repository.default_branch),
+    defaultBranchPolicy(gh, repository, parent.repository.default_branch),
+    mapConcurrent(uniqueBaseRefs, BOARD_GH_CONCURRENCY, async base => [base, await readBaseProtection(gh, repository, base)] as const),
+    dailyRun(gh, repository, parent.repository.default_branch),
   ]);
   const i3 = i3Paths(policy);
   const scopeLineLimit = reviewScopeLineLimit(policy);
@@ -445,10 +384,10 @@ async function readBoardAsync(input: BoardCollectAsyncInput, resident: KeyedSour
   const evidenceEntries = await mapConcurrent(open, BOARD_GH_CONCURRENCY, async read => {
     const hops = fixDeltaHopsFor(read);
     const [baseEvidence, collectedHops] = await allSettledOrThrow([
-      tierEvidenceAsync(gh, repository, read, i3, autopilotEnabled),
+      tierEvidence(gh, repository, read, i3, autopilotEnabled),
       hops.length === 0
         ? Promise.resolve(null)
-        : allSettledOrThrow(hops.map(async hop => ({ from: hop.from, to: hop.to, files: await fixDeltaFilesAsync(gh, repository, hop.from, hop.to) }))),
+        : allSettledOrThrow(hops.map(async hop => ({ from: hop.from, to: hop.to, files: await fixDeltaFiles(gh, repository, hop.from, hop.to) }))),
     ]);
     if (collectedHops === null) return [read.number, baseEvidence] as const;
     return [read.number, {
@@ -464,7 +403,7 @@ async function readBoardAsync(input: BoardCollectAsyncInput, resident: KeyedSour
   const autopilotGate: AutopilotMergeGateV1 | undefined = autopilotEnabled && autopilot !== null ? { low_tier_skip: autopilot.low_tier_skip } : undefined;
   const neededIssueNumbers = neededIssueNumbersFor(repository, parent, open, reads, requiredContextsMap, evidence, reviewEvidence, autopilotGate);
   const issueBodyEntries = await mapConcurrent(neededIssueNumbers, BOARD_GH_CONCURRENCY, async issueNumber =>
-    [issueNumber, await readIssueBodyAsync(gh, repository, issueNumber)] as const);
+    [issueNumber, await readIssueBody(gh, repository, issueNumber)] as const);
   const issueBodies = freezeIssueBodies(issueBodyEntries);
   const syncGh = (args: readonly string[]): GhCallResult => {
     if (input.gh_runner === undefined) return runGh({ repo_root: input.repo_root, gh_bin: input.gh_bin, timeout_ms: input.timeout_ms, env: input.env }, args);

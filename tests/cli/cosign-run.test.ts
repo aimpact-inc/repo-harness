@@ -12,7 +12,7 @@ import { DEFAULT_SEATS_CONFIG } from '../../src/core/board/seats-settings';
 import { decodeIssueComments } from '../../src/core/board/source';
 import { cosignSubjectDigest, type CosignActorV1 } from '../../src/core/review/cosign';
 import { withReviewLock } from '../../src/effects/board/acceptance-gate/review';
-import type { BoardCollectInput } from '../../src/effects/board/collect';
+import type { BoardCollectAsyncInput } from '../../src/effects/board/collect';
 import * as mailbox from '../../src/effects/board/mailbox-client';
 import * as quota from '../../src/effects/board/quota';
 import * as native from '../../src/effects/review/cosign-initiator';
@@ -109,7 +109,7 @@ function fixture(gatekeeper: 'codex' | 'pi' = 'codex') {
   const thread = [proposal, evidence];
   const reads: string[] = [], markers: string[] = [], launches: string[] = [], placements: string[] = [];
   const lock = join(state, 'board/review-start-101.lock');
-  const collectBoard = mock((_input: BoardCollectInput) => {
+  const collectBoard = mock(async (_input: BoardCollectAsyncInput) => {
     expect(existsSync(lock)).toBe(true);
     return board;
   });

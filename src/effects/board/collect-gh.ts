@@ -242,14 +242,17 @@ function decodeRestListPages(pages: unknown, path: string, pageLimit?: number): 
   return pages.flat();
 }
 
+const restListArgs = (path: string, perPage: number): readonly string[] =>
+  ['api', '--hostname', 'github.com', `${path}${path.includes('?') ? '&' : '?'}per_page=${perPage}`, '--paginate', '--slurp'];
+
 /** gh consumes the REST Link header and returns one array per page. */
 export function readRestList(input: GhInput, path: string, perPage = 100, pageLimit?: number): unknown[] {
-  const pages = readGhJson(input, ['api', '--hostname', 'github.com', `${path}${path.includes('?') ? '&' : '?'}per_page=${perPage}`, '--paginate', '--slurp']);
+  const pages = readGhJson(input, restListArgs(path, perPage));
   return decodeRestListPages(pages, path, pageLimit);
 }
 
 export async function readRestListAsync(gh: LeafGhAsync, path: string, perPage = 100, pageLimit?: number): Promise<unknown[]> {
-  const pages = await readGhJsonWith(gh, ['api', '--hostname', 'github.com', `${path}?per_page=${perPage}`, '--paginate', '--slurp']);
+  const pages = await readGhJsonWith(gh, restListArgs(path, perPage));
   return decodeRestListPages(pages, path, pageLimit);
 }
 
@@ -263,12 +266,7 @@ function decodeRestObjectListPages(pages: unknown, endpoint: string, key: string
   return rows;
 }
 
-export function readRestObjectList(input: GhInput, endpoint: string, key: string): unknown[] {
-  const pages = readGhJson(input, ['api', '--hostname', 'github.com', endpoint, '--paginate', '--slurp']);
-  return decodeRestObjectListPages(pages, endpoint, key);
-}
-
-export async function readRestObjectListAsync(gh: LeafGhAsync, endpoint: string, key: string): Promise<unknown[]> {
+export async function readRestObjectList(gh: LeafGhAsync, endpoint: string, key: string): Promise<unknown[]> {
   const pages = await readGhJsonWith(gh, ['api', '--hostname', 'github.com', endpoint, '--paginate', '--slurp']);
   return decodeRestObjectListPages(pages, endpoint, key);
 }

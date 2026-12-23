@@ -665,7 +665,7 @@ function standbyIntakeAuthority(path: string) {
   return undefined;
 }
 
-test('standalone intake requires REST write authority for the author and active labelers', () => {
+test('standalone intake requires REST write authority for the author and active labelers', async () => {
   const app = { slug: 'claude' };
   const request = 'rh:run-local';
   const cloudLabels = [...standbyLabels, request];
@@ -686,7 +686,7 @@ test('standalone intake requires REST write authority for the author and active 
     restIssue(58, standbyLabels, null),
     restIssue(59, cloudLabels, undefined, true),
   ]]);
-  const scan = scanReadyStandaloneIssues({
+  const scan = await scanReadyStandaloneIssues({
     repo_root: '/tmp/unused', repository: standbyRepo, terminals: [], open_issues: issues, seats: FIXED_SEATS, quota: standbyQuota(),
     gh_runner: args => {
       const path = args[3]!;
@@ -720,7 +720,7 @@ test('standalone intake requires REST write authority for the author and active 
   expect(scan).toEqual({ issues: [51, 54], unread: true });
 });
 
-test('scanReadyStandaloneIssues reuses issue metadata, isolates per-candidate REST failures and reports one that can pass later (#3833)', () => {
+test('scanReadyStandaloneIssues reuses issue metadata, isolates per-candidate REST failures and reports one that can pass later (#3833)', async () => {
   const detailCalls: number[] = [];
   let failure = 'gh: Not Found (HTTP 404)';
   const scan = () => scanReadyStandaloneIssues({
@@ -741,10 +741,10 @@ test('scanReadyStandaloneIssues reuses issue metadata, isolates per-candidate RE
       return { status: 0, stdout: '[]' };
     },
   });
-  expect(scan()).toEqual({ issues: [10, 1200], unread: false });
+  expect(await scan()).toEqual({ issues: [10, 1200], unread: false });
   expect(detailCalls).toEqual([10, 12, 15, 1200]);
   failure = 'gh: Bad Gateway (HTTP 502)';
-  expect(scan()).toEqual({ issues: [10, 1200], unread: true });
+  expect(await scan()).toEqual({ issues: [10, 1200], unread: true });
 });
 
 test('readReadyWork finds the first active parent with a ready unit and the standalone issues from one seat and quota read (#3833, #4031)', async () => {
@@ -903,18 +903,18 @@ test('capacity notices report each freed slot once for a repository, wait for a 
   expect(sent).toHaveLength(5);
 });
 
-test('scanReadyStandaloneIssues excludes blocked, claimed and unreadable issues, and reads the open pull requests once (#3833)', () => {
+test('scanReadyStandaloneIssues excludes blocked, claimed and unreadable issues, and reads the open pull requests once (#3833)', async () => {
   const scan = (open_issues: Parameters<typeof scanReadyStandaloneIssues>[0]['open_issues'], reply: (path: string) => { status: number; stdout: string; stderr?: string }, terminals: BoardSeatTerminalReadV1[] = []) => scanReadyStandaloneIssues({
     repo_root: '/tmp/unused', repository: standbyRepo, open_issues, terminals, seats: FIXED_SEATS, quota: standbyQuota(),
     gh_runner: args => standbyIntakeAuthority(args[3]!) ?? reply(args[3]!),
   });
-  expect(scan([standbyIssue(21), standbyIssue(22, 1), standbyIssue(23, 1)], path => {
+  expect(await scan([standbyIssue(21), standbyIssue(22, 1), standbyIssue(23, 1)], path => {
     if (path.includes('issues/22/dependencies/')) return ghJsonResponse([[standbyBlocker(21)]]);
     if (path.includes('issues/23/dependencies/')) return ghJsonResponse([[standbyBlocker(99, 'other/repo')]]);
     return ghJsonResponse([]);
   })).toEqual({ issues: [21], unread: false });
 
-  expect(scan([standbyIssue(21), { ...standbyIssue(24), blocker_count: undefined }, standbyIssue(25, 1), standbyIssue(26), standbyIssue(29),
+  expect(await scan([standbyIssue(21), { ...standbyIssue(24), blocker_count: undefined }, standbyIssue(25, 1), standbyIssue(26), standbyIssue(29),
     standbyIssue(30, 1, ['status:deferred']), standbyIssue(31, 0, ['status:deferred'])], path => {
     if (path.includes('issues/25/dependencies/')) return ghJsonResponse([[]]);
     if (path.includes('issues/26/comments')) return { status: 1, stdout: '', stderr: 'HTTP 502 comment read' };
@@ -922,7 +922,7 @@ test('scanReadyStandaloneIssues excludes blocked, claimed and unreadable issues,
   }, [{ ...fakeSeatTerminal('tw-29', 'working', 'worker-astra-medium'), labels: { seat: 'worker-astra-medium', issue: '29' } }])).toEqual({ issues: [21], unread: true });
 
   let openPrCalls = 0;
-  expect(scan([standbyIssue(41), standbyIssue(42), standbyIssue(43)], path => {
+  expect(await scan([standbyIssue(41), standbyIssue(42), standbyIssue(43)], path => {
     if (!path.includes('/pulls?')) throw new Error('unexpected GitHub request ' + path);
     openPrCalls += 1;
     return { status: 1, stdout: '', stderr: 'HTTP 502 open PR scan failed' };

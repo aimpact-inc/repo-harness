@@ -49,23 +49,23 @@ export async function readReadyWork(
   if (database_id !== repository_id) throw new BoardCollectError(`the checkout of repository ${repository_id} now reads ${repository}`);
   let unread = false;
   /** One parent or intake scan that fails does not hide the work of the others. */
-  const readyOrNone = <T>(scan: () => readonly T[]): readonly T[] => {
+  const readyOrNone = async <T>(scan: () => Promise<readonly T[]>): Promise<readonly T[]> => {
     try {
-      return scan();
+      return await scan();
     } catch (error) {
       if (!(error instanceof DispatchError || error instanceof BoardCollectError || error instanceof BoardSourceError)) throw error;
       unread ||= isRetryableRead(error);
       return [];
     }
   };
-  const standalone_issues = readyOrNone(() => {
-    const intake = scanReadyStandaloneIssues({ ...gh, repository, open_issues: read.issues.issues, terminals, seats, quota });
+  const standalone_issues = await readyOrNone(async () => {
+    const intake = await scanReadyStandaloneIssues({ ...gh, repository, open_issues: read.issues.issues, terminals, seats, quota });
     unread ||= intake.unread;
     return intake.issues;
   });
   for (const { number } of activeOpenParents(projectBoardParents(read).parents, terminals)) {
-    const units = readyOrNone(() => planDispatch({
-      parent: readParent({ ...gh, repository, parent: number }).parent,
+    const units = await readyOrNone(async () => planDispatch({
+      parent: (await readParent({ ...gh, repository, parent: number })).parent,
       terminals, seats, quota,
       readIssueThread: (thread, issue) => readIssueComments(gh, thread, issue),
     }).units);

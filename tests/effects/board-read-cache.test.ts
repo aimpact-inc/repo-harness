@@ -10,7 +10,7 @@ import { askQuestionStorePath } from '../../src/effects/board/attention-inbox/as
 import { conditionalBoardReads } from '../../src/effects/board/board-read-cache';
 import { readPullRequestsWithRunner } from '../../src/effects/board/board-snapshot/collect-pull-requests';
 import { createKeyedSources, KEYED_SOURCE_MAX_AGE_MS } from '../../src/effects/board/board-snapshot/keyed-sources';
-import { collectBoardObservationAsync, collectBoardThroughAsync, type BoardCollectAsyncInput } from '../../src/effects/board/collect';
+import { collectBoardObservation, collectBoardThrough, type BoardCollectAsyncInput } from '../../src/effects/board/collect';
 import { BoardCollectError, readGhJsonWith, type GhCallResult } from '../../src/effects/board/collect-gh';
 import { startSupervisor } from '../../src/effects/board/mailbox-daemon';
 import { supervisorObservationCollector, type SupervisorParentObservation } from '../../src/effects/board/supervisor';
@@ -74,7 +74,7 @@ test('resident board reads revalidate each parent independently and observe Grap
   try {
     const gh = residentGh(root);
     const sources = createKeyedSources();
-    const read = (parent: number, at: number) => collectBoardThroughAsync({
+    const read = (parent: number, at: number) => collectBoardThrough({
       repo_root: root, gh_bin: gh, env: { HOME: root, PARENT: String(parent), TITLE: 'read-' + at },
       host, parent, now: () => new Date(at),
     }, sources);
@@ -212,7 +212,7 @@ else throw new Error('unexpected command');
 `, { mode: 0o755 });
     const gh = process.platform === 'win32' ? compileNativeTestExecutable(root, 'gh', script) : script;
     const sources = createKeyedSources();
-    const read = (at: number, updated = 1) => collectBoardThroughAsync({
+    const read = (at: number, updated = 1) => collectBoardThrough({
       repo_root: root, gh_bin: gh, env: { HOME: root, UPDATED: new Date(updated).toISOString() },
       parent: 11, host, timeout_ms: 3_000, now: () => new Date(at),
     }, sources);
@@ -373,7 +373,7 @@ test('a Supervisor observation adds tags and owner waits to the same board read 
         },
       },
     };
-    const observe = () => collectBoardObservationAsync(input);
+    const observe = () => collectBoardObservation(input);
 
     // The historical parent has a malformed plan. Check that source of uncertainty separately from PR pagination.
     const invalidPlan = await observe();
@@ -381,7 +381,7 @@ test('a Supervisor observation adds tags and owner waits to the same board read 
     expect(invalidPlan.facts?.waits_complete).toBe(false);
     issue.comments.nodes = [];
     calls.length = 0;
-    const board = await collectBoardThroughAsync(input);
+    const board = await collectBoardThrough(input);
     const boardCalls = calls.splice(0).sort();
     const observed = await observe();
     expect(observed.board).toEqual(board);

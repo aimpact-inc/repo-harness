@@ -158,8 +158,8 @@ function selectBoardMerge(board: BoardV1, requested: number | null) {
 }
 
 /** Query the current board once. Sequential merge planning would project changes to earlier units. */
-export function readBoardMergeDecision(input: BoardCollectInput, pr: number): BoardMergeDecisionV1 | undefined {
-  return selectBoardMerge(collectBoard(input), pr).chosen;
+export async function readBoardMergeDecision(input: BoardCollectInput, pr: number): Promise<BoardMergeDecisionV1 | undefined> {
+  return selectBoardMerge(await collectBoard(input), pr).chosen;
 }
 
 function runBoardMergeAll(input: BoardMergeInput, board: BoardV1): BoardMergeResultV1 {
@@ -205,9 +205,9 @@ function runBoardMergeAll(input: BoardMergeInput, board: BoardV1): BoardMergeRes
  * its own gates (base policy, branch protection, readiness, head and base pins),
  * so the board decision only narrows what it is asked to merge.
  */
-export function runBoardMerge(input: BoardMergeInput): BoardMergeResultV1 {
+export async function runBoardMerge(input: BoardMergeInput): Promise<BoardMergeResultV1> {
   if (input.all === true && input.pr !== null) throw new BoardCollectError('--all cannot be combined with --pr');
-  const board = input.board ?? collectBoard(input);
+  const board = input.board ?? await collectBoard(input);
   if (input.all === true) return runBoardMergeAll(input, board);
   const { decisions, pr } = selectBoardMerge(board, input.pr);
   if (pr === null) return { repository: board.repository, decisions, target: null, merge: null, exit_code: 4 };

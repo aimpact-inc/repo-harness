@@ -1,5 +1,5 @@
 // The resident board facts child of `operator serve` (#2155 D1). The board
-// collector runs gh, git, hc and archctx synchronously, so it runs here and
+// collector runs git, hc and archctx synchronously, so it runs here and
 // never in the server event loop. The board observer supervises this process:
 // it sends one request line, waits for the one answer line, and kills the
 // process group at the request deadline. A new process starts with empty
@@ -62,7 +62,7 @@ function readRateLimit(): GitHubRateLimit {
   return { remaining, limit };
 }
 
-export function answerBoardWorkerRequest(request: BoardWorkerRequest, stores: Map<string, KeyedSources>, host = boardHostPorts()): BoardWorkerAnswer {
+export async function answerBoardWorkerRequest(request: BoardWorkerRequest, stores: Map<string, KeyedSources>, host = boardHostPorts()): Promise<BoardWorkerAnswer> {
   const { id } = request;
   switch (request.kind) {
     case 'parents':
@@ -71,7 +71,7 @@ export function answerBoardWorkerRequest(request: BoardWorkerRequest, stores: Ma
     case 'board': {
       let sources = stores.get(request.key);
       if (sources === undefined) { sources = createKeyedSources(); stores.set(request.key, sources); }
-      try { return { id, ok: true, value: collectBoardThrough({ repo_root: request.repo_root, parent: request.parent, host }, sources) }; }
+      try { return { id, ok: true, value: await collectBoardThrough({ repo_root: request.repo_root, parent: request.parent, host }, sources) }; }
       catch (error) { return { id, ok: false, code: boardFailure(error) }; }
     }
     case 'rate_limit':
@@ -91,14 +91,14 @@ if (import.meta.main) {
   const reader = createInterface({ input: process.stdin, crlfDelay: Infinity });
   // The supervisor owns this process: a closed stdin means the server went away.
   reader.once('close', () => process.exit(0));
-  reader.on('line', line => {
+  reader.on('line', async line => {
     let request: BoardWorkerRequest;
     try {
       request = JSON.parse(line);
     } catch {
       process.exit(1);
     }
-    const answer = answerBoardWorkerRequest(request, stores, host);
+    const answer = await answerBoardWorkerRequest(request, stores, host);
     process.stdout.write(`${JSON.stringify(answer)}\n`);
   });
 }

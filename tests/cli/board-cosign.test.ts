@@ -522,7 +522,7 @@ test('the real runner reserves one seat that the same command then reads and col
   const launched: string[][] = [];
   const real = runner.runBoardCosign;
   spyOn(runner, 'runBoardCosign').mockImplementation(input => real(input, {
-    collectBoard: () => board,
+    collectBoard: async () => board,
     gh_runner: () => ({ status: 0, stdout: JSON.stringify({ id: Number(REPOSITORY_ID), full_name: REPOSITORY, default_branch: 'main' }) }),
     reviewPorts: { probeSeatPool: () => probes },
     standalonePorts: {

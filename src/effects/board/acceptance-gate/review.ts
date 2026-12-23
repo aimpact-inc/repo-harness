@@ -1081,7 +1081,7 @@ export async function runReview(input: ReviewInput): Promise<ReviewResultV1> {
   }
   const repositoryId = String(readRepositoryId(input));
   const result = await withReviewLock(repositoryId, async () => {
-    const board = collectBoard({
+    const board = await collectBoard({
       repo_root: input.repo_root,
       parent: input.parent,
       ...(input.parent_repository === undefined ? {} : { parent_repository: input.parent_repository }),

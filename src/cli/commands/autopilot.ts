@@ -120,7 +120,7 @@ export interface OwnerCommandPorts {
   readonly host?: BoardHostPortsV1;
   readonly notify?: OwnerDigestNotify;
   readonly isNotifyConfigured?: (env: NodeJS.ProcessEnv) => boolean;
-  readonly collectInbox?: (repoRoot: string, now: Date) => OwnerInboxV1;
+  readonly collectInbox?: (repoRoot: string, now: Date) => OwnerInboxV1 | Promise<OwnerInboxV1>;
   readonly runDigest?: (input: {
     readonly repo_root: string;
     readonly times?: readonly string[];
@@ -153,13 +153,13 @@ export function buildOwnerCommand(ports: OwnerCommandPorts = {}): Command {
   owner.command('inbox')
     .description('Show open owner-facing items across open batch parents (read-only)')
     .option('--json', 'Output JSON instead of human-readable text')
-    .action((options: { json?: boolean }) => {
+    .action(async (options: { json?: boolean }) => {
       try {
         const repoRoot = cwd();
         const at = now();
         const inbox = ports.collectInbox
-          ? ports.collectInbox(repoRoot, at)
-          : collectOwnerInbox({ repo_root: repoRoot, host: resolveHost(), now: () => at });
+          ? await ports.collectInbox(repoRoot, at)
+          : await collectOwnerInbox({ repo_root: repoRoot, host: resolveHost(), now: () => at });
         process.stdout.write(options.json === true ? `${JSON.stringify(inbox)}\n` : `${formatOwnerInboxText(inbox)}\n`);
       } catch (error) {
         handleOwnerInboxError(error);
