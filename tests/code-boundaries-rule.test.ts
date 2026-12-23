@@ -535,6 +535,12 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
         },
       }),
       'src/core/example.tsx': 'export const Example = () => <code>Bun.spawn()</code>;\n',
+      'src/core/tag.tsx': [
+        'export const Local = ({ Bun }: { Bun: { spawn: () => null } }) => <Bun.spawn />;',
+        'export const intrinsic = <spawn cmd="ls" />;',
+        'export const Tag = () => <Bun.spawn cmd={["echo", "ok"]} />;',
+        '',
+      ].join('\n'),
       'src/core/regex.ts': 'export const ok = (x: boolean, y: string) => { if (x) /Bun.spawn()/.test(y); while (false) /execSync()/.test(y); };\n',
       'src/core/apo.tsx': "export const Apo = (cond: boolean) => <p>don't {cond ? <code>Bun.spawn()</code> : <span>{Bun.spawn(['ls'])}</span>}</p>;\n",
       'src/core/escaped.tsx': [
@@ -560,6 +566,7 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
       { code: 'FORBIDDEN_IMPORT', file: 'src/core/escaped.tsx', line: 2 },
       { code: 'FORBIDDEN_IMPORT', file: 'src/core/escaped.tsx', line: 3 },
       { code: 'FORBIDDEN_IMPORT', file: 'src/core/escaped.tsx', line: 4 },
+      { code: 'PURE_ROOT_FORBIDDEN_IMPORT', file: 'src/core/tag.tsx', line: 3 },
     ]);
   });
 
@@ -697,6 +704,22 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
     expect(dataRow).toContain('src/ui/a\\|b\\`c.ts:2');
     expect(dataRow).toContain('\\n::notice::spoof');
     expect(summary).not.toContain('\n::notice::spoof');
+  });
+
+  test('reads division after a non-null assertion as an operator, not as the start of a regex', () => {
+    const repo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({ rules: { CodeBoundaries: { enabled: true, pure_roots: ['src/core'] } } }),
+      'src/core/ratio.ts': [
+        'export const ratio = (a: number | null, b: number) => a! / b;',
+        'export const load = () => import("node:fs"); // a / b',
+        '',
+      ].join('\n'),
+    });
+    const run = runCli(repo, ['CodeBoundaries', '--json']);
+    expect(run.status).toBe(1);
+    expect(JSON.parse(run.stdout.trim()).violations).toMatchObject([
+      { code: 'PURE_ROOT_FORBIDDEN_IMPORT', file: 'src/core/ratio.ts', line: 2 },
+    ]);
   });
 
   test('handles Unicode params, contextual class/object method names, named expressions, TSX generic types, receiver-qualified lines, shadowed require, and reassigned sinks', () => {

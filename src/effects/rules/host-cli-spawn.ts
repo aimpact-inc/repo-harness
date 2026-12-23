@@ -1,6 +1,6 @@
 /**
  * AST dataflow & type-provenance analyzer for `HOST_CLI_DIRECT_SPAWN`,
- * operating on `source-ast` AST nodes with zero `typescript` runtime dependency.
+ * operating on `source-ast` AST nodes.
  */
 import { dirname, relative, resolve } from 'node:path';
 import {

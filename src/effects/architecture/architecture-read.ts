@@ -5,6 +5,7 @@
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { REF_IMPACT_BATCH_REQUEST_SCHEMA_VERSION, NATIVE_CONTEXT_PROFILE, decodeContractDriftPacket, type ContractDriftPacketV1, type RefImpactBatchRequestV1, type RuntimeVerifyV1, architectureDocsProjectionManifestIssues, decodeArchitectureHistory, type ArchContextError, type ArchitectureDocsProjectionManifestV5, type ArchitectureHistory, type NativeContextExportV1 } from 'archctx-contracts';
 import { isRecord } from '../../core/evidence/is-record';
 import { capabilityRegistryFromNativeContext, type ArchcontextPathOwner } from '../../core/capabilities/registry';
@@ -18,6 +19,7 @@ import {
   type NodeTier,
   type StateBoundaryViolation,
   type TierCheckAuthority,
+  type TierCheckResolution,
   type TierOwner,
 } from '../../core/ci/state-boundaries';
 import { gitExecFileSync } from '../git/runner';
@@ -276,6 +278,8 @@ export function readArchVerification(
 
 const TIER_RESOLVE_TIMEOUT_MS = 30_000;
 
+export interface TierCheckRequest { readonly repoRoot: string; readonly endpoints: readonly string[] }
+
 /** Tiers come only from `extensions.harnessTier` and `extensions.harnessContract` in the native model. */
 function readNodeTiers(repoRoot: string): { readonly tiers: Map<string, NodeTier>; readonly modelViolations: StateBoundaryViolation[] } {
   const { model } = readArchitectureNativeContext(repoRoot, { kind: 'worktree' });
@@ -309,7 +313,7 @@ function readNodeTiers(repoRoot: string): { readonly tiers: Map<string, NodeTier
  * also needs the matched node (`stableId`), because a component can carry its
  * own tier. Both come from one package-local `archctx resolve` batch.
  */
-export const resolveTierCheckAuthority: TierCheckAuthority = async (repoRoot, endpoints) => {
+export function readTierCheckResolution({ repoRoot, endpoints }: TierCheckRequest): TierCheckResolution {
   const { tiers, modelViolations } = readNodeTiers(repoRoot);
   const resolved = resolveArchitecturePaths(repoRoot, endpoints, {}, TIER_RESOLVE_TIMEOUT_MS);
   if (!resolved.ok) throw new Error(`archctx resolve rejected the model: ${resolved.error.code}: ${resolved.error.message}`);
@@ -327,7 +331,16 @@ export const resolveTierCheckAuthority: TierCheckAuthority = async (repoRoot, en
     owners.set(path, { kind: 'owned', nodeId, capabilityId, candidates: result.candidates });
   });
   return { tiers, owners, modelViolations };
-};
+}
+
+/** The archctx reads block their thread, so they run in a worker while the caller parses. */
+export const resolveTierCheckAuthority: TierCheckAuthority = (repoRoot, endpoints) => new Promise((resolve, reject) => {
+  const workerData: TierCheckRequest = { repoRoot, endpoints };
+  const worker = new Worker(new URL('./tier-check-thread.ts', import.meta.url), { workerData, env: { ...process.env } });
+  worker.once('message', resolve);
+  worker.once('error', reject);
+  worker.once('exit', code => reject(new Error(`the tier check thread ended without a result (exit ${code})`)));
+});
 
 /**
  * Evaluates incremental ContractDriftPacketV1 (or green verification) over the
