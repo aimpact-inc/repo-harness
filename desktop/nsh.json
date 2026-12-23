@@ -59,8 +59,8 @@
     "repo-harness-native": {
       "path": "ext/repo-harness-native"
     },
-    "dev-ui": "^0.7.0",
-    "nsh-design": "^0.5.1"
+    "dev-ui": "^0.9.0",
+    "nsh-design": "^0.6.0"
   },
   "tailwind": {
     "fontFamily": {

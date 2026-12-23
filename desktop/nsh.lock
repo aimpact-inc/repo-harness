@@ -3,10 +3,10 @@
   "packages": [
     {
       "name": "dev-ui",
-      "version": "0.7.0",
+      "version": "0.9.0",
       "source": "crates.io",
-      "checksum": "sha256-605fa1c8a9e678f0be8c463a9ac238345e2dd36bf106e978f60c12acbb68451f",
-      "dir": "dev-ui/0.7.0",
+      "checksum": "sha256-dab5f93410c0fa5ee3f161e019898610d9b1f577a2fb2bbe01f1e0a4bd951852",
+      "dir": "dev-ui/0.9.0",
       "exports": {
         "dev-ui": "./src/index.ts",
         "dev-ui/catalog": "./src/catalog.tsx",
@@ -20,10 +20,10 @@
     },
     {
       "name": "nsh-design",
-      "version": "0.5.1",
+      "version": "0.6.0",
       "source": "crates.io",
-      "checksum": "sha256-ae00761be04fa432206cd27b03ba938aeba4d892a475672ff06270a4b81cfb0f",
-      "dir": "nsh-design/0.5.1",
+      "checksum": "sha256-d716a63e1cc6027eeae33758274cb3dc9e035f341682ac95bf5ddfd55b7c4f00",
+      "dir": "nsh-design/0.6.0",
       "module": "nsh-design/native",
       "exports": {
         "nsh-design": "./src/index.ts",

@@ -127,6 +127,7 @@ function ThreadList(props: ThreadsPaneProps & { readonly rows: readonly ThreadRo
       <If when={searchable()}>
         <Input
           testID="conversation-search"
+          autoCorrect={false}
           size="sm"
           placeholder={t("conversation.search")}
           accessibilityLabel={t("conversation.search")}

@@ -84,6 +84,7 @@ export function RepositoryList(props: RepositoryListProps) {
         <View class="flex-row items-center gap-1 pl-1">
           <Input
             testID="rail-repository-search"
+            autoCorrect={false}
             size="sm"
             class="flex-1 min-w-0"
             placeholder={t("rail.repositories.search")}
