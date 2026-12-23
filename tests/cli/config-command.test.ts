@@ -254,6 +254,8 @@ test('restore --repo keeps a record that the target rule refuses, in the dry run
   writeFileSync(file, 'user\n');
   const repository = resolveHostConfigRepository(repo);
   openRepositoryGate(f.env, repository).writePaths([{ path: file, owner: 'core', replace: true, entry: { type: 'file', bytes: Buffer.from('stripped\n') } }]);
+  // Finder leaves this file in a directory that a user opened.
+  writeFileSync(join(f.root, 'repos', '.DS_Store'), 'finder');
   writeFileSync(join(repo, '.claude', '.git'), 'gitdir: /elsewhere\n');
   const kept = `[kept] ${file}: ${join(repo, '.claude')} holds .git, so another checkout owns it`;
   const [preview, apply] = [runConfigRestore(f.env, undefined, { repo, dryRun: true }), runConfigRestore(f.env, undefined, { repo })];

@@ -290,6 +290,11 @@ export function writeLedgerBytes(paths: HostConfigPaths, bytes: Buffer): void {
   publishFileByRename(paths.ledger, bytes, `${paths.ledger}.${randomUUID()}.tmp`);
 }
 
+/** The directory name of one repository ledger. The parent directory can also hold files of the system, such as `.DS_Store`. */
+export function isRepositoryLedgerKey(name: string): boolean {
+  return /^[0-9a-f]{64}$/u.test(name);
+}
+
 /** The ledger and vault of one clone's repository scope (#2854), keyed by its Git common directory. */
 export function repositoryLedgerLayout(harness: string, key: string): HostConfigPaths {
   const root = join(harness, 'config', 'repos', key);
@@ -305,7 +310,7 @@ export function repositoryLedgers(env: NodeJS.ProcessEnv): HostConfigPaths[] {
   const { harness } = hostConfigPaths(env);
   const repos = join(harness, 'config', 'repos');
   if (!lstatSync(repos, { throwIfNoEntry: false })?.isDirectory()) return [];
-  return readdirSync(repos).sort().map((key) => repositoryLedgerLayout(harness, key)).filter((paths) => lstatSync(paths.ledger, { throwIfNoEntry: false }));
+  return readdirSync(repos).filter(isRepositoryLedgerKey).sort().map((key) => repositoryLedgerLayout(harness, key)).filter((paths) => lstatSync(paths.ledger, { throwIfNoEntry: false }));
 }
 
 // ---- vault --------------------------------------------------------------
