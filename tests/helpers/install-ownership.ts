@@ -5,11 +5,15 @@ import { versions } from '../../src/cli/installer/install-profile';
 import { installProfileStatePath } from '../../src/effects/host-config/install-state';
 import { bunGlobalPackageRoot } from '../../src/cli/installer/skill-projection';
 import { sha256Prefixed } from '../../src/core/evidence/sha256';
+import { jsonFragment } from '../../src/core/host-config/json-fragment';
 import type { PathRecord } from '../../src/core/host-config/types';
 import type { InstallProfile, PluginId, PluginSelection } from '../../src/core/skill-surface/plugin-manifest';
 import { pathRecordHost, pathRecordKey, writePathRecords } from '../../src/effects/host-config/path-records';
 import { observeEntryIdentity, pathRecordEntry } from '../../src/effects/host-config/whole-path';
+import { openHostConfigGate } from '../../src/effects/host-config/gate';
+import { hostConfigPaths, repositoryLedgerLayout } from '../../src/effects/host-config/store';
 import { hashManagedTree } from '../../src/effects/managed-tree';
+import { piAgentDir } from '../../src/effects/pi-agent-dir';
 
 /**
  * Install state resolves from HOME, or USERPROFILE when HOME is absent; a fixture write must never reach the real home.
@@ -97,25 +101,59 @@ export function seedPathRecords(env: NodeJS.ProcessEnv, records: Readonly<Record
   })));
 }
 
+/** Record the Pi settings entry of `source` under owner `pi`, as the ledger holds an entry that an earlier release wrote. */
+export function recordPiEntry(source: string, env: NodeJS.ProcessEnv): void {
+  const settings = join(piAgentDir(env.HOME!, env), 'settings.json');
+  const selector = `packages[${source}]`;
+  const content = readFileSync(settings, 'utf-8');
+  const range = jsonFragment.locate(content, selector)!;
+  openHostConfigGate({ env }).adopt(settings, { backup: null, externalChange: false,
+    fragments: [{ owner: 'pi', selector, kind: 'add', inserted: content.slice(range.start, range.end) }] });
+}
+
 /**
- * A protocol 3 state whose `ownership_manifest` records each path, as a release
- * before #2896 wrote it: the input of the one-shot migration.
+ * Each ownership store that only a release before the direct-upgrade floor (0.38.0) leaves on a host, with its writer.
+ * Every entry point must refuse each one before any write (#4505).
  */
-export function recordLegacyInstallOwnership(paths: string[], env: NodeJS.ProcessEnv): void {
-  const ownership_manifest = paths.map(path => {
-    const directory = lstatSync(path).isDirectory();
-    return {
-      owner: directory ? 'cross-review' : 'core', path,
-      authority: 'repo-harness-install-transaction', removal: 'managed-surfaces-only',
-      type: directory ? 'directory-copy' : 'managed-file',
-      managed_marker: directory ? 'transaction-created-directory' : 'transaction-created-file',
-      content_hash: directory ? hashManagedTree(path) : sha256Prefixed(readFileSync(path)), symlink_target: null,
-    };
-  });
-  const statePath = installStateFixturePath(env);
-  mkdirSync(dirname(statePath), { recursive: true });
-  writeFileSync(statePath, JSON.stringify({ protocol: 3, ...versions(['architecture', 'cross-review', 'mcp', 'operator', 'peer-runtime', 'platform', 'product', 'strategy-memory']), selection: 'all',
-    transaction_id: 'owned-upgrade-fixture', applied_at: new Date().toISOString(), ownership_manifest, previous: null }));
+export const PRE_FLOOR_HOSTS: Readonly<Record<string, (env: NodeJS.ProcessEnv) => void>> = {
+  ...Object.fromEntries([1, 2, 3, 4].map((protocol) => [`a protocol ${protocol} install state`, (env: NodeJS.ProcessEnv) =>
+    writeStore(installStateFixturePath(env), { protocol, ...versions(['architecture']), selection: ['architecture'], transaction_id: 'pre-floor',
+      applied_at: '2026-09-01T00:00:00.000Z', previous: null, ...(protocol === 4 ? { pi_packages: [] } : { ownership_manifest: [] }) })])),
+  'a protocol 5 install state of 0.37.5': (env) => {
+    recordPluginSelection(env, ['architecture']);
+    const path = installStateFixturePath(env);
+    writeFileSync(path, readFileSync(path, 'utf-8').replaceAll(`"${versions([]).core.version}"`, '"0.37.5"'));
+  },
+  'a protocol 4 ledger': (env) => {
+    recordPluginSelection(env, ['architecture']);
+    writeStore(hostConfigPaths(env).ledger, { protocol: 4, files: {}, fragments: [], directories: [], paths: {}, retired: [], recovery: [], tools: {} });
+  },
+  'a protocol 4 repository ledger': (env) => {
+    recordPluginSelection(env, ['architecture']);
+    writeStore(repositoryLedgerLayout(hostConfigPaths(env).harness, 'a'.repeat(64)).ledger,
+      { protocol: 4, files: {}, fragments: [], directories: [], paths: {}, retired: [], recovery: [], tools: {} });
+  },
+  'an agent fleet receipt': (env) => {
+    recordPluginSelection(env, ['architecture']);
+    writeStore(join(env.HOME!, '.repo-harness', 'agent-fleet-user-managed.json'), { protocol: 1, authority: 'user-managed-agent-fleet', files: [] });
+  },
+  'an active configuration receipt': (env) => {
+    recordPluginSelection(env, ['architecture']);
+    writeStore(join(env.HOME!, '.repo-harness', 'configuration-restore.json'), { protocol: 1, changes: [{ path: join(env.HOME!, '.codex', 'config.toml'),
+      selector: 'default_mode_request_user_input', before: null, installed: 'default_mode_request_user_input = true\n', active: true }] });
+  },
+  'an interrupted configuration receipt': (env) => {
+    recordPluginSelection(env, ['architecture']);
+    writeStore(join(env.HOME!, '.repo-harness', 'configuration-restore.json'), { protocol: 1, changes: [],
+      pending: { id: 'x', before: [{ path: join(env.HOME!, '.codex', 'config.toml'), selector: 'default_mode_request_user_input', value: null }] } });
+  },
+};
+/** What each refusal of a pre-floor host names: the bridge release first, then this release. */
+export const FLOOR_COMMANDS = ['bun add -g repo-harness@0.40.2 --no-cache && rh update --version 0.40.2', `bun add -g repo-harness@${versions([]).core.version} --no-cache && rh update`] as const;
+
+function writeStore(path: string, value: object): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify(value));
 }
 
 function writeInstallState(

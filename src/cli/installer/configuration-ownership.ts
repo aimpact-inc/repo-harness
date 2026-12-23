@@ -1,5 +1,6 @@
 import { parseJsonText } from '../../core/evidence/file-syntax';
 import { HostConfigError, type CodegraphRetirementHost } from '../../core/host-config/types';
+import { upgradeBridgeCommand } from '../../core/host-config/upgrade-floor';
 import { CLI_NAME } from '../../core/skill-surface/cli-name';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs';
 import { retryWindowsSharingRace } from '../../effects/atomic-append';
@@ -7,12 +8,6 @@ import { requireHome } from '../../effects/repo-harness-home';
 import { dirname, join, relative, resolve, sep } from 'path';
 import { randomUUID } from 'crypto';
 
-/** The receipt of earlier rh versions; only the one-shot migrations into the host-config ledger read it. */
-export interface ConfigurationReceipt {
-  protocol: 1;
-  changes: { path: string; selector: string; before: string | null; installed: string | null; active: boolean }[];
-  pending?: { id: string; before: Array<{ path: string; selector: string; value: string | null }> };
-}
 /**
  * The scope root owns the configuration files and their receipt: the account
  * home for host installs, or one repository root for project setup.
@@ -48,21 +43,12 @@ export function writePrivateConfiguration(path: string, content: string, root: s
   } finally { if (existsSync(temp)) unlinkSync(temp); }
 }
 
-/** The receipt file as JSON, unvalidated; null when it does not exist. */
+/** The receipt that releases before the host-config ledger wrote, unvalidated; null when it does not exist. */
 export function readRawConfigurationReceipt(root: string): unknown {
   const path = configurationReceiptPath(root);
   assertConfigurationPath(path, root);
   return existsSync(path) ? parseJsonText(readFileSync(path, 'utf8'), path) : null;
 }
-
-/** The migrations write back what is left of the receipt; the file goes with its last entry. */
-export function saveConfigurationReceipt(receipt: ConfigurationReceipt, root: string): void {
-  const path = configurationReceiptPath(root);
-  if (receipt.changes.length || receipt.pending) writePrivateConfiguration(path, `${JSON.stringify(receipt, null, 2)}\n`, root);
-  else { assertConfigurationPath(path, root); if (existsSync(path)) unlinkSync(path); }
-}
-
-export const CODEGRAPH_RETIREMENT_BRIDGE_VERSION = '0.40.2';
 
 export interface CodegraphRecoveryHints {
   /** Recorded host config files that are absent on disk and need `rh config restore <path>` on 0.40.2 before the bridge update can record the marker. */
@@ -81,15 +67,12 @@ export function codegraphRetirementRecoveryCommand(
   hasInstallState: boolean,
   hints: CodegraphRecoveryHints = {},
 ): string {
-  const install = `bun add -g repo-harness@${CODEGRAPH_RETIREMENT_BRIDGE_VERSION} --no-cache`;
   const restorePaths = [...new Set([...(hints.absentRestorePaths ?? []), ...(hints.danglingLinkPaths ?? [])])];
   const restoreSteps = restorePaths.map((path) => `${CLI_NAME} config restore ${formatShellPath(path)}`);
-  const bridge = hasInstallState
-    ? [`${CLI_NAME} update --version ${CODEGRAPH_RETIREMENT_BRIDGE_VERSION}`]
-    : hosts.length === 1 && hosts[0] === 'antigravity'
-      ? [`${CLI_NAME} update --target antigravity`]
-      : [`${CLI_NAME} install --no-cli`, `${CLI_NAME} update --version ${CODEGRAPH_RETIREMENT_BRIDGE_VERSION}`];
-  return [install, ...restoreSteps, ...bridge].join(' && ');
+  if (hasInstallState) return upgradeBridgeCommand(restoreSteps);
+  return hosts.length === 1 && hosts[0] === 'antigravity'
+    ? upgradeBridgeCommand(restoreSteps, `${CLI_NAME} update --target antigravity`)
+    : upgradeBridgeCommand([...restoreSteps, `${CLI_NAME} install --no-cli`]);
 }
 
 /** Actionable recovery phrase, including dangling-link repair instructions when applicable. */

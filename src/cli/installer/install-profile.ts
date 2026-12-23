@@ -2,13 +2,12 @@ import { globalConfigurationPath, mutateGlobalConfiguration, restoreGlobalConfig
 import { retryWindowsSharingRace } from '../../effects/atomic-append';
 import { bunGlobalPackageRoot, expectedSkillProjections } from './skill-projection';
 import { configurationReceiptPath } from './configuration-ownership';
-import { expectedOf, hostConfigPaths, hostConfigPathsAt, hostPathKey, observeFile, putVault, readLedger, readProjectedLedger, removeTarget, replaceTarget, resolveHostPath, writeLedger, type HostConfigPaths } from '../../effects/host-config/store';
+import { expectedOf, hostConfigPaths, hostConfigPathsAt, hostPathKey, observeFile, putVault, readLedger, removeTarget, replaceTarget, resolveHostPath, writeLedger, type HostConfigPaths } from '../../effects/host-config/store';
 import { ensureSelfIgnoringDirectory, isSelfIgnoreGuard, SELF_IGNORE_NAME } from '../../effects/self-ignoring-directory';
-import { antigravityAgentsDirHostPath, antigravitySkillsDirHostPath, canAdoptHostSymlink, openHostConfigGate, ownsPathEntry, piGlobalRulesHostPath, planFileRevert, planPathRevert, planPathRevertEntry, recordReleasedPathClaims, recoverRetiredPathWrites, rollbackHostConfigTransaction, type HostConfigAdoption, type HostConfigRevertEntry } from '../../effects/host-config/gate';
+import { antigravityAgentsDirHostPath, antigravitySkillsDirHostPath, canAdoptHostSymlink, openHostConfigGate, ownsPathEntry, piGlobalRulesHostPath, planPathRevert, planPathRevertEntry, recordReleasedPathClaims, recoverRetiredPathWrites, rollbackHostConfigTransaction, type HostConfigRevertEntry } from '../../effects/host-config/gate';
 import { snapshotHostConfigWrite, withHostConfigFileTransaction } from '../../effects/host-config/transaction-files';
 import { AGY_SEAT_AGENT_DIR_PATTERN } from '../../core/board/seats-dispatch/seat-launch';
-import { migrateCodexConfigRecords } from './codex-config-migration';
-import { migrateJsonConfigRecords, planJsonConfigMigration } from './json-config-migration';
+import { adoptReleasedHooks } from './released-hook-adoption';
 import { antigravityDirMatches, pathRecordIsCurrent, pathRecordKey, pathRecordsDigest, readPathRecords, readPathRecordSet, registerSupportedPathRecords, writePathRecords, type PathRecords } from '../../effects/host-config/path-records';
 import { fragmentHasOwnershipProof, HostConfigError, type FileRecord, type FragmentRecord, type HostPath, type PathCommitted, type PathRecord, type PathRecordHost, type PathRecordKind, type RetiredMaterial, type Sha256 } from '../../core/host-config/types';
 import type { TargetId } from './types';
@@ -18,7 +17,6 @@ import { exclusiveDirectoryLockOwnerLiveness, readExclusiveDirectoryLockOwner } 
 import { currentProcessStartTime } from '../../effects/locking/process-start-time';
 import { randomUUID } from 'crypto';
 import { windowsProtectedHelperConfigPath } from '../../effects/runtime/protected-helper-platform';
-import { isRecord } from '../../core/evidence/is-record';
 import {
   cpSync,
   chmodSync,
@@ -36,7 +34,7 @@ import {
   writeFileSync,
 } from 'fs';
 import { requireHome } from '../../effects/repo-harness-home';
-import { basename, dirname, join, posix, resolve, win32 } from 'path';
+import { basename, dirname, join, posix, win32 } from 'path';
 import {
   compareManagedHookProjection,
   type HookHost,
@@ -77,10 +75,6 @@ import { version as PACKAGE_VERSION } from '../../../package.json';
 import { pluginRepair } from './architecture-selection';
 import type { KeptPlugin, SkippedPlugin } from './selection-lines';
 import { RETIRED_CLI_NAME } from '../../core/skill-surface/cli-name';
-import {
-  keepMovedRepositoryLedgers, keepOlderParentCopy, lstatExists, movedLedgersKept, readOlderParentCopy,
-  restoreMovedRepositoryLedgers, restoreOlderParentFiles,
-} from './install-transaction-files';
 import {
   enabledPlugins,
   INSTALL_STATE_PROTOCOL,
@@ -205,16 +199,6 @@ function hostSkillRoots(home: string, env: NodeJS.ProcessEnv = process.env): rea
  */
 function selectedSkillHosts(plugins: readonly PluginId[]): readonly SkillHost[] {
   return SKILL_HOSTS.filter((host) => host !== 'pi' || plugins.includes('pi'));
-}
-
-/**
- * Discovery records every owner-marked repo-harness-* directory, including a
- * name that later leaves the catalog. The state reader accepts the same
- * bounded set, so a committed receipt stays readable until removal.
- */
-function isDiscoveredFacadePath(path: string, home: string, env: NodeJS.ProcessEnv): boolean {
-  const name = basename(path);
-  return name.startsWith(FACADE_NAME_PREFIX) && hostSkillRoots(home, env).some((root) => join(root, name) === path);
 }
 
 /**
@@ -411,13 +395,6 @@ export function recoverRetiredWazaRules(env: NodeJS.ProcessEnv, transaction?: st
   recoverRetiredPathWrites(hostConfigPaths(env), retiredWazaRuleKeys(env, 'both'), transaction);
 }
 
-const FLEET_RECEIPT = 'agent-fleet-user-managed.json';
-
-/** The fleet receipt of a release before #2896, which the one-shot migration moves into the ledger. */
-export function fleetReceiptPath(env: NodeJS.ProcessEnv): string {
-  return join(requireHome(env), '.repo-harness', FLEET_RECEIPT);
-}
-
 /** The path records that a producer edits, by key. */
 type RecordMap = Map<string, PathRecord>;
 
@@ -439,11 +416,6 @@ function carriedRecords(prior: PathRecords, kept: readonly PluginId[] = []): Rec
   return new Map(Object.entries(prior).filter(([key, record]) => (
     record.kind === 'user_managed' || record.kind === 'replaced' || (kept as readonly string[]).includes(record.owner) || pathRecordIsCurrent(key, record)
   )));
-}
-
-/** A Pi package source that an install may own: the Bun global package root, with the `pi` plugin enabled. */
-export function validPiPackage(source: string, env: NodeJS.ProcessEnv, plugins: readonly PluginId[]): boolean {
-  return plugins.includes('pi') && source === bunGlobalPackageRoot(env);
 }
 
 /**
@@ -672,13 +644,6 @@ export function planSkillSync(
   return { declared: [...declared.values()], retired };
 }
 
-/** Config adoption commits before the runtime snapshot, including a protocol 5 state with an older adapter. */
-export function migrateRuntimeHostConfig(env: NodeJS.ProcessEnv): void {
-  requireHome(env);
-  migrateCodexConfigRecords(env);
-  migrateJsonConfigRecords(env);
-}
-
 export function hostPathReplacementRefused(error: unknown): error is HostConfigError {
   return error instanceof HostConfigError && error.code === 'host_config_replacement_refused';
 }
@@ -710,6 +675,10 @@ const transactionLocks = new WeakMap<InstallHostTransaction, { context: RuntimeT
 const TRANSACTION_PREFIX = 'install-';
 /** The process that runs a transaction, in the lock owner's shape (PID and start time), and the paths that it snapshots by index. */
 const TRANSACTION_OWNER = 'owner.json';
+
+function lstatExists(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+}
 
 interface TransactionOwner {
   readonly pid: number;
@@ -962,73 +931,43 @@ export function commitInstallHostTransaction(transaction: InstallHostTransaction
   transactionLocks.delete(transaction);
 }
 
-/**
- * A parent of rh 0.34.0 writes no owner record and does not snapshot the
- * ledger, and it reads only the protocol 1 ledger that it left. Under such a
- * parent the candidate keeps the ledger before its migrations, which the
- * parent can read, and after them, which its rollback starts from: a rollback
- * to the earlier one would take out the records that the migration converted
- * from current entries, and remove those entries. The migration also moves
- * the fleet receipt into the ledger, and that parent does not snapshot the
- * receipt either, so it goes back with the earlier ledger.
- */
-function olderParentFiles(env: NodeJS.ProcessEnv): { readonly ledger: string; readonly 'fleet-receipt': string } {
-  return { ledger: hostConfigPaths(env).ledger, 'fleet-receipt': fleetReceiptPath(env) };
-}
-
-/** The candidate's one-shot migrations in its parent's transaction. A failed move must leave a ledger the parent can read. */
-export function migrateInParentTransaction(backupRoot: string, env: NodeJS.ProcessEnv, migrate: () => void): void {
-  if (readTransactionOwner(backupRoot) !== 'none') {
-    const ledger = hostConfigPaths(env).ledger as HostPath;
-    const before = observeFile(ledger);
-    expectedOf(before.observation, ledger);
-    try { keepMovedRepositoryLedgers(backupRoot, env, migrate); } catch (error) {
-      // These migrations adopt records without writing the entries they describe. Put the ledger bytes back directly.
-      try {
-        const after = observeFile(ledger);
-        const expected = expectedOf(after.observation, ledger);
-        if (before.bytes === null) {
-          if (expected.existed) removeTarget(ledger, expected);
-        } else if (!after.bytes?.equals(before.bytes)) replaceTarget(ledger, before.bytes, expected);
-      } catch (restore) {
-        const errors = [error, restore];
-        throw new AggregateError(errors, `restore after a failed migration failed: ${errors.map(item => item instanceof Error ? item.message : String(item)).join('; ')}`);
-      }
-      throw error;
+/** The candidate's host-state preparation in its parent's transaction. A failure puts back the ledger that the parent reads. */
+export function prepareInParentTransaction(env: NodeJS.ProcessEnv, prepare: () => void): void {
+  const ledger = hostConfigPaths(env).ledger as HostPath;
+  const before = observeFile(ledger);
+  expectedOf(before.observation, ledger);
+  try { prepare(); } catch (error) {
+    // The preparation adopts records without writing the entries they describe. Put the ledger bytes back directly.
+    try {
+      const after = observeFile(ledger);
+      const expected = expectedOf(after.observation, ledger);
+      if (before.bytes === null) {
+        if (expected.existed) removeTarget(ledger, expected);
+      } else if (!after.bytes?.equals(before.bytes)) replaceTarget(ledger, before.bytes, expected);
+    } catch (restore) {
+      const errors = [error, restore];
+      throw new AggregateError(errors, `restore after a failed preparation failed: ${errors.map(item => item instanceof Error ? item.message : String(item)).join('; ')}`);
     }
-    return;
-  }
-  for (const [name, path] of Object.entries(olderParentFiles(env))) keepOlderParentCopy(backupRoot, `${name}-before-migration`, path);
-  try { keepMovedRepositoryLedgers(backupRoot, env, migrate); } catch (error) {
-    try { restoreOlderParentFiles(backupRoot, olderParentFiles(env)); } catch (restore) { throw new AggregateError([error, restore], 'restore after a failed migration failed'); }
     throw error;
   }
-  keepOlderParentCopy(backupRoot, 'ledger-after-migration', hostConfigPaths(env).ledger);
 }
 
 /** Undo candidate host writes with the parent transaction's ledger snapshot. */
 export function rollbackRuntimeHostConfig(backupRoot: string, env: NodeJS.ProcessEnv): void {
   const owner = readTransactionOwner(backupRoot);
-  if (owner === 'invalid') throw new Error('runtime transaction has no valid owner; run rh update');
+  if (owner === 'none' || owner === 'invalid') throw new Error('runtime transaction has no valid owner; run rh update');
   const ledger = hostConfigPaths(env).ledger;
-  let snapshot: Buffer | null;
-  if (owner === 'none') snapshot = readOlderParentCopy(backupRoot, 'ledger-after-migration');
-  else {
-    const index = owner.paths.indexOf(ledger);
-    if (index < 0) throw new Error('runtime transaction has no ledger snapshot; run rh update');
-    const backup = join(backupRoot, String(index));
-    snapshot = lstatExists(backup) ? readFileSync(backup) : null;
-  }
+  const index = owner.paths.indexOf(ledger);
+  if (index < 0) throw new Error('runtime transaction has no ledger snapshot; run rh update');
+  const backup = join(backupRoot, String(index));
+  const snapshot = lstatExists(backup) ? readFileSync(backup) : null;
   let result: ReturnType<typeof rollbackHostConfigTransaction>;
   try {
     result = rollbackHostConfigTransaction(hostConfigPathsAt(dirname(dirname(ledger))), snapshot, backupRoot, { piRules: piGlobalRulesHostPath(env) });
   } catch (error) {
     throw new Error(`host configuration rollback failed (backup: ${backupRoot}): ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
-  const kept = restoreMovedRepositoryLedgers(backupRoot, env);
-  if (result.unresolved.length) throw new Error([`host configuration rollback unresolved (backup: ${backupRoot}): ${result.unresolved.join('; ')}`, ...(kept.length ? [movedLedgersKept(kept)] : [])].join('; '));
-  if (owner === 'none') restoreOlderParentFiles(backupRoot, olderParentFiles(env));
-  if (kept.length) throw new Error(movedLedgersKept(kept));
+  if (result.unresolved.length) throw new Error(`host configuration rollback unresolved (backup: ${backupRoot}): ${result.unresolved.join('; ')}`);
 }
 
 /** The lock entries of the removed staged skills go by the ledger's per-fragment rule: only an entry that rh recorded and that is intact. */
@@ -1104,50 +1043,13 @@ function isOwnedClaudeAdapter(record: FragmentRecord): boolean {
     && fragmentHasOwnershipProof(record);
 }
 
-/** Revert Claude adapters with a gate write or an exact configuration receipt as proof of ownership. */
+/** Revert the Claude adapters that the ledger proves as rh's. */
 export function retireClaudeHookAdapters(env: NodeJS.ProcessEnv, preview = false) {
   const path = join(requireHome(env), '.claude', 'settings.json');
-  const migrationOptions = { adoptHooks: 'receipt-only' } as const;
-  if (!preview) migrateJsonConfigRecords(env, [path], migrationOptions);
   const gate = openHostConfigGate({ env, preview });
   const own = gate.recorded(path).filter(isOwnedClaudeAdapter);
   const entries = gate.revert([path], { owner: 'core', selectors: own.map(entry => entry.selector), requireJsonObject: true });
-  const items = entries.flatMap(entry => retirementPreviewItems(entry, own));
-  const adoption = preview ? planJsonConfigMigration(env, [path], migrationOptions)?.files[0]?.adoption : undefined;
-  if (adoption) {
-    const adopted = previewAdoptedRetirement(env, path, adoption, isOwnedClaudeAdapter);
-    if (adopted) items.push(...adopted.items);
-  }
-  return { entries, items };
-}
-
-function previewAdoptedRetirement(
-  env: NodeJS.ProcessEnv,
-  path: string,
-  adopted: HostConfigAdoption,
-  select: (fragment: FragmentRecord) => boolean,
-): { readonly entry: HostConfigRevertEntry; readonly items: readonly HostFragmentRetirementPreviewItem[] } | null {
-  const resolved = resolveHostPath(hostConfigPaths(env), path);
-  const all: FragmentRecord[] = adopted.fragments.map((fragment) => ({ file: resolved, ...fragment }));
-  const own = all.filter(select);
-  if (!own.length) return null;
-  const { observation, bytes } = observeFile(resolved);
-  const requestedPresent = lstatSync(resolve(path), { throwIfNoEntry: false }) !== undefined;
-  const plan = planFileRevert({
-    path: resolved,
-    kind: adopted.kind ?? (adopted.backup === null ? 'created' : 'text_block'),
-    hasBackup: adopted.backup !== null,
-    externalChange: adopted.externalChange,
-    committed: true,
-    existed: observation.existed,
-    requestedPresent,
-    bytes,
-    backup: () => adopted.backup!,
-    own,
-    all,
-    filtered: true,
-  });
-  return { entry: plan.entry, items: retirementPreviewItems(plan.entry, own) };
+  return { entries, items: entries.flatMap(entry => retirementPreviewItems(entry, own)) };
 }
 
 const RETIRED_WAZA_LOCK_SELECTORS: ReadonlySet<string> = new Set(RETIRED_WAZA_SKILL_NAMES.map((name) => `skills.${name}`));
@@ -1216,7 +1118,7 @@ function wazaUnplannedTargets(target: WazaRetirementTarget): readonly TargetId[]
 
 /**
  * Read-only dry-run plan for the one-shot Waza host-surface retirement in
- * `rh update --dry-run`. Uses the same host scoping, projected ledger, and
+ * `rh update --dry-run`. Uses the same host scoping, ledger, and
  * path-revert planner as `retireWazaHostSurfaces` without mutating disk.
  */
 export function previewWazaHostConfigRetirement(
@@ -1226,9 +1128,9 @@ export function previewWazaHostConfigRetirement(
   const ledgerPaths = hostConfigPaths(env);
   const items: WazaRetirementPreviewItem[] = [];
   const unplanned: { target: TargetId; reason: string }[] = [];
-  let ledger: ReturnType<typeof readProjectedLedger>;
+  let ledger: ReturnType<typeof readLedger>;
   try {
-    ledger = readProjectedLedger(ledgerPaths, isHistoricalRetiredWazaRuleRecord);
+    ledger = readLedger(ledgerPaths);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     for (const entry of wazaUnplannedTargets(target)) unplanned.push({ target: entry, reason });
@@ -1419,85 +1321,10 @@ export function prepareInstallSelectionSwitch(
   transaction: string,
   profile: InstallProfile,
 ): readonly string[] {
-  migrateCodexConfigRecords(env);
   // Cloud hook retirement uses only ownership already in the ledger.
-  migrateJsonConfigRecords(env, profile === 'cloud' ? [join(requireHome(env), '.claude.json')] : undefined);
+  if (profile === 'local') adoptReleasedHooks(env);
   if (!readInstallState(env)) return [];
   return removeRetiredOwnedSurfaces(plugins, env, transaction);
-}
-
-function historicalRetiredWazaSurfaceMatch(raw: Record<string, unknown>, env: NodeJS.ProcessEnv): 'valid' | 'invalid' | 'none' {
-  if (typeof raw.path !== 'string') return 'none';
-  const home = requireHome(env);
-  const rulePaths = RETIRED_WAZA_RULE_FILES.flatMap((file) => [
-    join(home, '.claude', 'rules', file),
-    join(home, '.codex', 'rules', file),
-    join(home, '.agents', 'rules', file),
-  ]);
-  if (rulePaths.includes(raw.path)) {
-    return raw.owner === 'core' && raw.type === 'managed-file' && raw.managed_marker === 'transaction-created-file'
-      && typeof raw.content_hash === 'string' && /^sha256:[a-f0-9]{64}$/.test(raw.content_hash) && raw.symlink_target === null
-      ? 'valid' : 'invalid';
-  }
-  const stagedSkillPaths = RETIRED_WAZA_SKILL_NAMES.map((name) => join(stagedSkillRoot(home), name));
-  if (stagedSkillPaths.includes(raw.path)) {
-    return raw.owner === 'core' && (raw.type === 'symlink' || raw.type === 'directory-copy') ? 'valid' : 'invalid';
-  }
-  const piSkillPaths = RETIRED_WAZA_SKILL_NAMES.map((name) => join(hostSkillRoot(home, 'pi', env), name));
-  if (piSkillPaths.includes(raw.path)) {
-    return raw.owner === 'pi' && (raw.type === 'symlink' || raw.type === 'directory-copy') ? 'valid' : 'invalid';
-  }
-  const coreSkillRoots = new Set([
-    hostSkillRoot(home, 'claude', env),
-    join(home, '.claude', 'skills'),
-    hostSkillRoot(home, 'codex', env),
-    join(home, '.codex', 'skills'),
-    antigravitySkillRoot(home),
-  ]);
-  for (const root of coreSkillRoots) {
-    if (RETIRED_WAZA_SKILL_NAMES.some((name) => join(root, name) === raw.path)) {
-      return raw.owner === 'core' && (raw.type === 'symlink' || raw.type === 'directory-copy') ? 'valid' : 'invalid';
-    }
-  }
-  return 'none';
-}
-
-/** The path allowlist, type and hash shape of a protocol 3 ownership surface. */
-function validSurfaceShape(raw: Record<string, unknown>, env: NodeJS.ProcessEnv): boolean {
-  if (raw.type === 'pi-package') {
-    return raw.authority === 'repo-harness-install-transaction' && raw.removal === 'managed-surfaces-only'
-      && raw.path === bunGlobalPackageRoot(env) && raw.managed_marker === 'pi-package-source'
-      && raw.content_hash === null && raw.symlink_target === null;
-  }
-  const allowedPaths = new Set(installProfileHostMutationPaths(env));
-  const retired = retiredAgentFleetTargets(env).some(({ path }) => path === raw.path);
-  if (retired && !(raw.owner === 'core' && raw.type === 'managed-file' && raw.managed_marker === 'transaction-created-file'
-    && typeof raw.content_hash === 'string' && /^sha256:[a-f0-9]{64}$/.test(raw.content_hash))) return false;
-  const retiredWaza = historicalRetiredWazaSurfaceMatch(raw, env);
-  if (retiredWaza === 'invalid') return false;
-  return (
-    raw.authority === 'repo-harness-install-transaction'
-    && raw.removal === 'managed-surfaces-only'
-    && typeof raw.path === 'string'
-    && (retired || retiredWaza === 'valid' || allowedPaths.has(raw.path) || isDiscoveredFacadePath(raw.path, requireHome(env), env))
-    && ['directory-copy', 'symlink', 'managed-file'].includes(String(raw.type))
-    && (raw.content_hash === null || typeof raw.content_hash === 'string')
-    && (raw.managed_marker === null || typeof raw.managed_marker === 'string')
-    && (raw.symlink_target === null || typeof raw.symlink_target === 'string')
-    && (raw.type === 'symlink'
-      ? raw.symlink_target !== null && raw.content_hash === null && raw.managed_marker === null
-      : raw.symlink_target === null && typeof raw.content_hash === 'string' && typeof raw.managed_marker === 'string')
-  );
-}
-
-const SURFACE_KEYS = ['authority', 'content_hash', 'managed_marker', 'owner', 'path', 'removal', 'symlink_target', 'type'].join(',');
-
-/** The check of one protocol 3 `ownership_manifest` surface, for the one-shot migration (install-state-migration.ts) only. */
-export function isLegacyOwnershipSurface(raw: unknown, env: NodeJS.ProcessEnv, plugins: readonly PluginId[]): boolean {
-  if (!isRecord(raw) || Object.keys(raw).sort().join(',') !== SURFACE_KEYS) return false;
-  if (!isSurfaceOwner(raw.owner) || !ownerEnabled(raw.owner, plugins)) return false;
-  if (raw.type === 'pi-package' && raw.owner !== 'pi') return false;
-  return validSurfaceShape(raw, env);
 }
 
 export function readInstallState(env: NodeJS.ProcessEnv = process.env): InstallState | null {

@@ -39,12 +39,12 @@ import {
   beginInstallHostTransaction,
   commitInstallHostTransaction,
   rollbackInstallHostTransaction,
-  readInstallState,
   ownerForInstallPath,
   rollbackLegacyCleanupBackup,
   refreshInstallStateVersions,
   type InstallHostTransaction,
 } from '../installer/install-profile';
+import { assertDirectUpgrade } from '../installer/host-state';
 import { ownedPath, pathRecordIsCurrent, pathRecordKey, readPathRecords } from '../../effects/host-config/path-records';
 import { stageInstalledSkillCopy } from '../installer/skill-sync';
 import { openHostConfigGate, sameApartFromIdentity } from '../../effects/host-config/gate';
@@ -115,7 +115,7 @@ type PlannerOptions = Parameters<typeof planLegacyLeftovers>[0];
  */
 export function installOwnershipReader(env: NodeJS.ProcessEnv): () => OwnedPathLookup {
   return () => {
-    readInstallState(env);
+    assertDirectUpgrade(env);
     const records = readPathRecords(env);
     return (path) => {
       try { return ownedPath(env, path, records); } catch (error) {

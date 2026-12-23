@@ -94,14 +94,14 @@ source:
             - id: sink.hook-adapters.architecture-selection
               path: "src/effects/host-config/install-state.ts"
               symbol: "readRecordedInstallState"
-    - id: entrypoint.hook-adapters.codex-config-migration
-      path: "src/cli/installer/codex-config-migration.ts"
+    - id: entrypoint.hook-adapters.host-state
+      path: "src/cli/installer/host-state.ts"
       symbols:
-        - name: "migrateCodexConfigRecords"
+        - name: "prepareHostState"
           sinks:
-            - id: sink.hook-adapters.codex-config-migration
-              path: "src/cli/installer/codex-config-migration.ts"
-              symbol: "planCodexConfigMigration"
+            - id: sink.hook-adapters.host-state
+              path: "src/cli/installer/host-state.ts"
+              symbol: "assertDirectUpgrade"
     - id: entrypoint.hook-adapters.configuration-ownership
       path: "src/cli/installer/configuration-ownership.ts"
       symbols:
@@ -126,14 +126,14 @@ source:
             - id: sink.hook-adapters.install-profile
               path: "src/cli/installer/install-profile.ts"
               symbol: "beginInstallHostTransaction"
-    - id: entrypoint.hook-adapters.install-state-migration
-      path: "src/cli/installer/install-state-migration.ts"
+    - id: entrypoint.hook-adapters.codegraph-retirement
+      path: "src/cli/installer/codegraph-retirement.ts"
       symbols:
-        - name: "migrateInstallState"
+        - name: "assertCodegraphRetirementGate"
           sinks:
-            - id: sink.hook-adapters.install-state-migration
-              path: "src/effects/host-config/store.ts"
-              symbol: "migrateLedgerSchema"
+            - id: sink.hook-adapters.codegraph-retirement
+              path: "src/cli/installer/codegraph-retirement.ts"
+              symbol: "inspectHostCodegraphRetirement"
     - id: entrypoint.hook-adapters.install-state
       path: "src/effects/host-config/install-state.ts"
       symbols:
@@ -142,14 +142,14 @@ source:
             - id: sink.hook-adapters.install-state
               path: "src/effects/repo-harness-home.ts"
               symbol: "requireHome"
-    - id: entrypoint.hook-adapters.json-config-migration
-      path: "src/cli/installer/json-config-migration.ts"
+    - id: entrypoint.hook-adapters.released-hook-adoption
+      path: "src/cli/installer/released-hook-adoption.ts"
       symbols:
-        - name: "migrateJsonConfigRecords"
+        - name: "adoptReleasedHooks"
           sinks:
-            - id: sink.hook-adapters.json-config-migration
-              path: "src/cli/installer/json-config-migration.ts"
-              symbol: "planJsonConfigMigration"
+            - id: sink.hook-adapters.released-hook-adoption
+              path: "src/cli/installer/released-hook-adoption.ts"
+              symbol: "planReleasedHookAdoption"
     - id: entrypoint.hook-adapters.pi-package
       path: "src/cli/installer/pi-package.ts"
       symbols:

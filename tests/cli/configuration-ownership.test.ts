@@ -1,15 +1,13 @@
 import { test, expect } from 'bun:test';
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync, existsSync, symlinkSync, statSync, lstatSync } from 'fs';
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync, existsSync, symlinkSync, lstatSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { dirname, join } from 'path';
+import { version as PACKAGE_VERSION } from '../../package.json';
 import { configurationReceiptPath } from '../../src/cli/installer/configuration-ownership';
-import { migrateCodexConfigRecords, planCodexConfigMigration } from '../../src/cli/installer/codex-config-migration';
-import { migrateJsonConfigRecords, planJsonConfigMigration } from '../../src/cli/installer/json-config-migration';
-import { buildManagedHooks, canonicalManagedHookProjection, managedStatusLine } from '../../src/cli/installer/managed-entries';
-import { beginInstallHostTransaction, installProfileTransactionPaths, rollbackInstallHostTransaction, versions } from '../../src/cli/installer/install-profile';
-import { installProfileStatePath } from '../../src/effects/host-config/install-state';
-import { MANAGED_TAG } from '../../src/core/adoption/managed-hook-config';
-import { sha256Prefixed } from '../../src/core/evidence/sha256';
+import { assertDirectUpgrade } from '../../src/cli/installer/host-state';
+import { adoptReleasedHooks, planReleasedHookAdoption } from '../../src/cli/installer/released-hook-adoption';
+import { buildManagedHooks, managedStatusLine } from '../../src/cli/installer/managed-entries';
+import { beginInstallHostTransaction, installProfileTransactionPaths, rollbackInstallHostTransaction } from '../../src/cli/installer/install-profile';
 import { jsonFragment, removeJsonFragment } from '../../src/core/host-config/json-fragment';
 import { claudeTarget } from '../../src/cli/installer/targets/claude';
 import { runUserUninstall } from '../../src/cli/installer/uninstall';
@@ -106,23 +104,16 @@ test('the JSON migration adopts a tagged entry with the old writer shape, keeps 
     'a status line bundle path segment': ['statusLine', (data) => { data.statusLine.command = data.statusLine.command.replace("/dist/hook-entry.js'", `/${INLINE_TOKEN}/dist/hook-entry.js'`); }],
     // A path segment longer than a file name can be: its lookup fails, and the error would name the path.
     'an overlong Bun path segment': ['hooks.PreToolUse[edit]', (data) => { data.hooks.PreToolUse[0].hooks[0].command = data.hooks.PreToolUse[0].hooks[0].command.replace(/ exec '[^']*'/, ` exec '/opt/${INLINE_TOKEN.repeat(10)}/bun'`); }],
-    'a manifest hash mismatch': ['hooks.SessionStart[default], hooks.PreToolUse[edit], hooks.PreToolUse[subagent], hooks.PreToolUse[bash], hooks.PreToolUse[question], hooks.UserPromptSubmit[inbox], hooks.Stop[default]', (data) => { data.hooks.PreToolUse[0].hooks[0].timeout = 99; }, true],
   };
-  for (const [name, [kept, edit, hashed]] of Object.entries(rows)) withClaudeHome((home, settings) => {
+  for (const [name, [kept, edit]] of Object.entries(rows)) withClaudeHome((home, settings) => {
     const env = process.env;
     const hooks = buildManagedHooks('claude', env);
-    // A protocol 3 manifest that proves the hook hashes: the uninstall entry migrates it once.
-    if (hashed) mkdirSync(join(home, '.repo-harness'), { recursive: true });
-    if (hashed) writeFileSync(installProfileStatePath(env), JSON.stringify({ protocol: 3, ...versions([]), selection: [], transaction_id: 'seeded', applied_at: '2026-11-01T00:00:00.000Z', previous: null, ownership_manifest: [{
-      owner: 'core', path: settings, type: 'managed-file', authority: 'repo-harness-install-transaction', removal: 'managed-surfaces-only',
-      content_hash: sha256Prefixed(JSON.stringify(canonicalManagedHookProjection(hooks))), managed_marker: MANAGED_TAG, symlink_target: null,
-    }] }));
     const data = { theme: 'dark', statusLine: managedStatusLine(env), hooks: structuredClone(hooks) };
     edit(data);
     writeFileSync(settings, `${JSON.stringify(data, null, 2)}\n`);
     if (!kept) {
       // Adopted: the record keeps the adopted bytes as its preimage, and the install refresh names the changed field.
-      migrateJsonConfigRecords(env);
+      adoptReleasedHooks(env);
       expect(openHostConfigGate({ env }).recorded(settings).find((entry) => entry.selector === 'statusLine')!.preimage, name).toBe(`"statusLine": ${JSON.stringify(data.statusLine, null, 2).replaceAll('\n', '\n  ')}`);
       const installed = claudeTarget.install('global', {});
       const record = openHostConfigGate({ env }).recorded(settings).find((entry) => entry.selector === 'hooks.PreToolUse[edit]')!;
@@ -133,7 +124,7 @@ test('the JSON migration adopts a tagged entry with the old writer shape, keeps 
     }
     // An unproved fragment gets a record with no text: neither the uninstall preview nor ledger.json holds a copy of the edited value.
     expect(runUserUninstall({ target: 'claude', env, dryRun: true }).lines.join('\n').includes(INLINE_TOKEN), name).toBe(false);
-    migrateJsonConfigRecords(env);
+    adoptReleasedHooks(env);
     const records = openHostConfigGate({ env }).recorded(settings);
     for (const selector of kept.split(', ')) {
       const record = records.find((entry) => entry.selector === selector)!;
@@ -160,7 +151,7 @@ test('the JSON migration adopts a tagged entry with the old writer shape, keeps 
   });
 });
 
-test('a migrated or directly selected Codex override keeps its kind and its backup across a refresh, so revert restores the user setting', () => {
+test('an adopted or directly selected Codex override keeps its kind and its backup across a refresh, so revert restores the user setting', () => {
   for (const [selected, external] of [[false, false], [false, true], [true, false]]) fixture((home, env) => {
     const path = join(home, '.codex/config.toml');
     const userLine = 'default_mode_request_user_input = false\n';
@@ -172,9 +163,8 @@ test('a migrated or directly selected Codex override keeps its kind and its back
       gate.apply([{ path, fragments: [{ owner: 'core', selector: 'default_mode_request_user_input', kind: 'override', selected: true, strategy: tomlFragment, value: rhLine }] }]);
     } else {
       writeFileSync(path, `${rhLine}model = "user"\n`);
-      mkdirSync(join(home, '.repo-harness'));
-      writeFileSync(configurationReceiptPath(home), JSON.stringify({ protocol: 1, changes: [{ path, selector: 'default_mode_request_user_input', before: userLine, installed: rhLine, active: true }] }));
-      migrateCodexConfigRecords(env);
+      gate.adopt(path, { backup: Buffer.from(`${userLine}model = "user"\n`), kind: 'text_block', externalChange: false,
+        fragments: [{ owner: 'core', selector: 'default_mode_request_user_input', kind: 'override', inserted: rhLine }] });
     }
     const adopted = JSON.parse(readFileSync(join(home, '.repo-harness/config/ledger.json'), 'utf8')).files[realpathSync(path)].backup;
     if (external) writeFileSync(path, readFileSync(path, 'utf8').replace('model = "user"', 'model = "edited"'));
@@ -217,70 +207,53 @@ test('a failed install undoes its gate writes through linked host files outside 
   } finally { rmSync(outside, { recursive: true, force: true }); }
 }));
 
-test('the JSON migration proves a tagged hook only under a route that a release wrote', () => withClaudeHome((home, settings) => {
+test('the hook adoption proves a tagged hook only under a route that a release wrote', () => withClaudeHome((home, settings) => {
   // The route comes from the command itself, so a released template with another route proves nothing.
   const entry = buildManagedHooks('claude', process.env).Stop![0]!;
   entry.hooks[0]!.command = entry.hooks[0]!.command.replace(' Stop --route default', ' Stop --route quality');
   writeFileSync(settings, JSON.stringify({ hooks: { Stop: [entry] } }, null, 2));
-  expect(planJsonConfigMigration(process.env)!.files[0]!.adoption.fragments.map((fragment) => [fragment.selector, fragment.inserted])).toEqual([['hooks.Stop[quality]', '']]);
+  expect(planReleasedHookAdoption(process.env)[0]!.adoption.fragments.map((fragment) => [fragment.selector, fragment.inserted])).toEqual([['hooks.Stop[quality]', '']]);
 }));
 
-test('the JSON migration fails closed on an interrupted receipt entry and on an rh command inside a user hook entry', () => withClaudeHome((home, settings) => {
+test('the hook adoption fails closed on an rh command inside a user hook entry', () => withClaudeHome((home, settings) => {
   const env = process.env;
-  mkdirSync(join(home, '.repo-harness'));
-  writeFileSync(configurationReceiptPath(home), JSON.stringify({ protocol: 1, changes: [], pending: { id: 'x', before: [{ path: settings, selector: 'allowedTools.codegraph', value: null }] } }));
-  expect(() => planJsonConfigMigration(env)).toThrow(`interrupted configuration change (allowedTools.codegraph in ${settings}). Restore each fragment from its value in the "pending" block of ${configurationReceiptPath(home)}, then remove those entries from the block`);
-  rmSync(configurationReceiptPath(home));
   const managed = buildManagedHooks('claude', env).Stop![0]!.hooks[0]!;
   const original = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'user-stop-hook' }, managed] }] } });
   writeFileSync(settings, original);
-  expect(() => migrateJsonConfigRecords(env)).toThrow('a hook entry in Stop holds a repo-harness command together with other commands. Move that command into its own entry, or delete it, then run rh again');
+  expect(() => adoptReleasedHooks(env)).toThrow('a hook entry in Stop holds a repo-harness command together with other commands. Move that command into its own entry, or delete it, then run rh again');
   expect(readFileSync(settings, 'utf8')).toBe(original);
 }));
 
-test('refuses retired or invalid Codex receipt entries, fails closed on active CodeGraph receipts with 0.40.2 recovery, and skips inactive CodeGraph receipts', () => {
-  for (const [selector, installed] of [['mcp_servers.repo_harness', null], ['default_mode_request_user_input', 'x = [']]) fixture((home, env) => {
-    mkdirSync(join(home, '.repo-harness'));
-    writeFileSync(configurationReceiptPath(home), JSON.stringify({
-      protocol: 1,
-      changes: [{ path: join(home, '.codex/config.toml'), selector, before: null, installed, active: true }],
-    }));
-    expect(() => planCodexConfigMigration(env), String(selector)).toThrow(`invalid Codex configuration receipt entry: ${configurationReceiptPath(home)}`);
+test('the upgrade floor refuses a host that still has an ownership store of an older release', () => {
+  const change = { path: '/x', selector: 'statusLine', before: null, installed: '1' };
+  const receipt = 'holds ownership records that the host-config ledger replaced';
+  for (const [file, content, refused] of [
+    ['configuration-restore.json', { protocol: 1, changes: [{ ...change, active: true }] }, receipt],
+    ['configuration-restore.json', { protocol: 1, changes: [], pending: { id: 'x', before: [] } }, receipt],
+    ['agent-fleet-user-managed.json', { protocol: 1, files: [] }, receipt],
+    ['config/ledger.json', { protocol: 4 }, 'is protocol 4'],
+    ['configuration-restore.json', { protocol: 1, changes: [{ ...change, active: false }] }, null],
+  ] as const) fixture((home, env) => {
+    const path = join(home, '.repo-harness', file);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify(content));
+    if (refused === null) return expect(() => assertDirectUpgrade(env)).not.toThrow();
+    // This host has no install state, so the bridge release first records one.
+    expect(() => assertDirectUpgrade(env)).toThrow(`${path} ${refused}, so this installation is older than 0.38.0. repo-harness ${PACKAGE_VERSION} changed nothing. `
+      + `First run: bun add -g repo-harness@0.40.2 --no-cache && rh install --no-cli && rh update --version 0.40.2. Then run: bun add -g repo-harness@${PACKAGE_VERSION} --no-cache && rh update`);
   });
   fixture((home, env) => {
     mkdirSync(join(home, '.repo-harness'));
-    writeFileSync(configurationReceiptPath(home), JSON.stringify({
-      protocol: 1,
-      changes: [{ path: join(home, '.codex/config.toml'), selector: 'mcp_servers.codegraph', before: null, installed: '[mcp_servers.codegraph]\ncommand = "cg"\n', active: true }],
-    }));
-    expect(() => planCodexConfigMigration(env)).toThrow('bun add -g repo-harness@0.40.2 --no-cache');
-  });
-  fixture((home, env) => {
-    mkdirSync(join(home, '.repo-harness'));
-    writeFileSync(configurationReceiptPath(home), JSON.stringify({
-      protocol: 1,
-      changes: [{ path: join(home, '.codex/config.toml'), selector: 'mcp_servers.codegraph', before: null, installed: '[mcp_servers.codegraph]\ncommand = "cg"\n', active: false }],
-    }));
-    expect(planCodexConfigMigration(env)).toMatchObject({ adoption: null, receipt: { protocol: 1, changes: [] } });
+    writeFileSync(configurationReceiptPath(home), '{"protocol":2}');
+    expect(() => assertDirectUpgrade(env)).toThrow(`invalid configuration receipt: ${configurationReceiptPath(home)}`);
   });
 });
 
-test('the Codex migration names config.toml and its remedy when the file is not valid TOML, and never quotes the file', () => {
-  // The fake token is the text that Bun's parser quotes in its message (I1, #3164).
-  for (const broken of ['model = [\n', 'k = sk-FAKE-SECRET-12345\n']) fixture((home, env) => {
-    const path = join(home, '.codex/config.toml');
-    mkdirSync(join(home, '.codex'));
-    writeFileSync(path, broken);
-    mkdirSync(join(home, '.repo-harness'));
-    writeFileSync(configurationReceiptPath(home), JSON.stringify({ protocol: 1, changes: [{ path, selector: 'default_mode_request_user_input', before: null, installed: 'default_mode_request_user_input = true\n', active: true }] }));
-    expect(() => planCodexConfigMigration(env)).toThrow(new RegExp(`^${path.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}: the file is not valid TOML\\. Fix the TOML in that file, then run the command again$`));
-  });
-});
-test('refuses a receipt path symlink before the migration writes anything', () => fixture((home, env) => {
+test('refuses a receipt path symlink before any write', () => fixture((home, env) => {
   mkdirSync(join(home, '.repo-harness'));
   const victim = join(home, 'victim'); writeFileSync(victim, 'untouched');
   symlinkSync(victim, configurationReceiptPath(home));
-  expect(() => migrateJsonConfigRecords(env)).toThrow();
+  expect(() => assertDirectUpgrade(env)).toThrow();
   expect(readFileSync(victim, 'utf8')).toBe('untouched');
   expect(existsSync(join(home, '.repo-harness/config'))).toBe(false);
 }));

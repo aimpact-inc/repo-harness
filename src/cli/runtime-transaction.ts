@@ -3,15 +3,15 @@
  * projection, update refresh and their rollback. They load the architecture
  * and MCP plugin code lazily, so this module stays with the composition root.
  */
-import { globalRuntimeScope, withRuntimeTransactionLock } from '../effects/locking/runtime-transaction-lock';
-import { migrateCodexConfigRecords } from './installer/codex-config-migration';
 import { randomBytes } from 'crypto';
 import { existsSync, lstatSync } from 'fs';
 import { createInterface } from 'readline/promises';
 import { assertOverridesCarried, formatHostConfigPreview, previewHostConfig, resolveOverrides } from './commands/install';
 import { planPiPackage } from './installer/pi-package';
-import { migrateRuntimeHostConfig, retireClaudeHookAdapters } from './installer/install-profile';
-import { assertCodegraphRetirementGate, installStatePendingMigration, migrateInstallState, planInstallStateMigration, recordFreshHostCodegraphMarkers, recordedCodegraphRetirementHosts, runtimeCodegraphGateHosts } from './installer/install-state-migration';
+import { retireClaudeHookAdapters } from './installer/install-profile';
+import { assertCodegraphRetirementGate, recordFreshHostCodegraphMarkers, recordedCodegraphRetirementHosts, runtimeCodegraphGateHosts } from './installer/codegraph-retirement';
+import { prepareHostState, withHostStateLock } from './installer/host-state';
+import { adoptReleasedHooks } from './installer/released-hook-adoption';
 import { requireHome } from '../effects/repo-harness-home';
 import { parsePluginList, selectionLabel, type PluginId, type PluginSelection } from '../core/skill-surface/plugin-manifest';
 import { registerArchitecturePorts } from '../core/architecture/contracts';
@@ -22,7 +22,7 @@ import { sha256Prefixed } from '../core/evidence/sha256';
 import { windowsProtectedHelperConfigPath } from '../effects/runtime/protected-helper-platform';
 import { providerSkillLock } from '../effects/host-skill-roots';
 import { withHostConfigFileTransaction } from '../effects/host-config/transaction-files';
-import { hostConfigPaths, readLedger, readProjectedLedger } from '../effects/host-config/store';
+import { hostConfigPaths, readLedger } from '../effects/host-config/store';
 import { applyInstallSelection, assertArchitecturePolicySelection, beginInstallHostTransaction, commitInstallHostTransaction, planSkillSync, installProfileTransactionPaths, planInstallSelection, prepareInstallSelectionSwitch, readInstallState, requireInstallState, resolveRecordedSelection, rollbackInstallHostTransaction, withHostConfigTransaction, type InstallState, type SelectionResolution } from './installer/install-profile';
 import { commandPluginRepairLines, keptPluginLine, notAddedPluginLine, skippedPluginLine } from './installer/selection-lines';
 import { CLOUD_PROFILE_PLUGINS, enabledPlugins, parseInstallProfile, type InstallProfile } from '../effects/host-config/install-state';
@@ -129,13 +129,13 @@ export function runTransactionalSelectionProjection(
   const transactionEnv = runtimeHostTransactionEnv(options.env);
   // An invalid XDG_STATE_HOME must fail before the lock creates transaction state.
   providerSkillLock(transactionEnv.HOME!, transactionEnv);
-  return withRuntimeTransactionLock(globalRuntimeScope(transactionEnv), (lock) => {
-    const profile = options.profile ?? installStateForPlanning(transactionEnv)?.profile ?? 'local';
+  return withHostStateLock(transactionEnv, (lock) => {
+    const profile = options.profile ?? readInstallState(transactionEnv)?.profile ?? 'local';
     if (profile === 'cloud') retireClaudeHookAdapters(transactionEnv, true);
-    // The one-shot state migration commits on its own before the snapshot, so a rollback keeps it.
+    // The preparation and the hook adoption commit on their own before the snapshot, so a rollback keeps them.
     assertCodegraphRetirementGate(transactionEnv, runtimeCodegraphGateHosts(options.target ?? 'both'), { profile });
-    migrateInstallState(transactionEnv, undefined, profile);
-    if (profile === 'local' && options.hostAdapters !== false) migrateRuntimeHostConfig(transactionEnv);
+    prepareHostState(transactionEnv);
+    if (profile === 'local' && options.hostAdapters !== false) adoptReleasedHooks(transactionEnv);
     const transaction = beginInstallHostTransaction(runtimeHostMutationPaths(transactionEnv), transactionEnv, { runtimeLock: lock });
     const rollback = (cause: unknown) => rollbackRuntimeTransaction(transaction, cause);
     let result: GlobalRuntimeResult;
@@ -155,7 +155,6 @@ export function runTransactionalSelectionProjection(
     }
     try {
       commitState(transaction, result);
-      migrateCodexConfigRecords(transactionEnv);
       const state = requireInstallState(transactionEnv);
       commitInstallHostTransaction(transaction);
       return { result, state };
@@ -196,11 +195,6 @@ function runtimeHostTransactionEnv(env: NodeJS.ProcessEnv | undefined): NodeJS.P
   };
 }
 
-/** Read the state as the migration would leave it, before the transaction makes any writes. */
-export function installStateForPlanning(env: NodeJS.ProcessEnv): InstallState | null {
-  return (installStatePendingMigration(env) ? planInstallStateMigration(env)?.state : undefined) ?? readInstallState(env);
-}
-
 function runtimeHostMutationPaths(env: NodeJS.ProcessEnv): readonly string[] {
   const paths = [...installProfileTransactionPaths(env)];
   if (process.platform === 'win32') paths.push(windowsProtectedHelperConfigPath());
@@ -235,18 +229,18 @@ export function runTransactionalRuntimeRefresh(
   const transactionEnv = runtimeHostTransactionEnv(options.env);
   // An invalid XDG_STATE_HOME must fail before the lock creates transaction state.
   providerSkillLock(transactionEnv.HOME!, transactionEnv);
-  return withRuntimeTransactionLock(globalRuntimeScope(transactionEnv), (lock) => {
-    const profile = options.profile ?? installStateForPlanning(transactionEnv)?.profile ?? 'local';
+  return withHostStateLock(transactionEnv, (lock) => {
+    const profile = options.profile ?? readInstallState(transactionEnv)?.profile ?? 'local';
     if (profile === 'cloud') retireClaudeHookAdapters(transactionEnv, true);
-    // The one-shot state migration commits on its own before the snapshot, so a rollback keeps it.
+    // The preparation and the hook adoption commit on their own before the snapshot, so a rollback keeps them.
     const gateHosts = runtimeCodegraphGateHosts(options.target ?? 'both');
     assertCodegraphRetirementGate(transactionEnv, gateHosts, { profile });
     const ledgerPaths = hostConfigPaths(transactionEnv);
-    const recordedBeforeMigration = new Set(
-      recordedCodegraphRetirementHosts(transactionEnv, ledgerPaths, readProjectedLedger(ledgerPaths), gateHosts),
+    const recordedBefore = new Set(
+      recordedCodegraphRetirementHosts(transactionEnv, ledgerPaths, readLedger(ledgerPaths), gateHosts),
     );
-    const freshHostsBeforeMigration = gateHosts.filter((host) => !recordedBeforeMigration.has(host));
-    migrateInstallState(transactionEnv, undefined, profile);
+    const freshHosts = gateHosts.filter((host) => !recordedBefore.has(host));
+    prepareHostState(transactionEnv);
     let plugins: readonly PluginId[];
     // Null when the caller passes its own plugin set; then the recorded state does not change.
     let recordedSelection: { readonly state: InstallState; readonly resolved: SelectionResolution } | null = null;
@@ -262,12 +256,12 @@ export function runTransactionalRuntimeRefresh(
     assertArchitecturePolicySelection(options.cwd ?? process.cwd(), plugins, transactionEnv);
     preflight?.(transactionEnv, plugins);
     if (profile === 'local' && options.hostAdapters !== false) {
-      migrateRuntimeHostConfig(transactionEnv);
-      if (freshHostsBeforeMigration.length > 0 && recordedCodegraphRetirementHosts(transactionEnv, ledgerPaths, readLedger(ledgerPaths), freshHostsBeforeMigration, { includeLegacy: false }).length > 0) {
+      adoptReleasedHooks(transactionEnv);
+      if (freshHosts.length > 0 && recordedCodegraphRetirementHosts(transactionEnv, ledgerPaths, readLedger(ledgerPaths), freshHosts).length > 0) {
         withHostConfigTransaction(
           transactionEnv,
           undefined,
-          () => recordFreshHostCodegraphMarkers(transactionEnv, freshHostsBeforeMigration),
+          () => recordFreshHostCodegraphMarkers(transactionEnv, freshHosts),
           undefined,
           { runtimeLock: lock, snapshotPaths: [ledgerPaths.ledger] },
         );
@@ -306,7 +300,6 @@ export function runTransactionalRuntimeRefresh(
           }
           result = { ...result, lines: [...selectionLines(resolved), ...commandPluginRepairLines(state.selection), ...result.lines] };
         }
-        migrateCodexConfigRecords(transactionEnv);
       }
       commitInstallHostTransaction(transaction);
     } catch (error) {
@@ -356,7 +349,7 @@ export async function runGlobalRuntimeBootstrap(
   cmd?: OptionSourceLookup,
 ): Promise<never> {
   const target = assertTarget(rawOpts.target, 'install');
-  const current = installStateForPlanning(process.env);
+  const current = readInstallState(process.env);
   const profile = rawOpts.profile === undefined ? current?.profile ?? 'local' : parseInstallProfile(rawOpts.profile);
   assertCodegraphRetirementGate(process.env, runtimeCodegraphGateHosts(target), { profile });
   const hostAdapters = profile === 'cloud' || rawOpts.hooks === false ? null : target;

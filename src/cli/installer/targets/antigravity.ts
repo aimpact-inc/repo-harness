@@ -33,7 +33,7 @@ import {
   type HostConfigRevertEntry,
 } from '../../../effects/host-config/gate';
 import { antigravityDirMatches, partitionPathRecords, pathRecordKey, type PathRecords } from '../../../effects/host-config/path-records';
-import { hostConfigPaths, observeFile, readLedger, readProjectedLedger } from '../../../effects/host-config/store';
+import { hostConfigPaths, observeFile, readLedger } from '../../../effects/host-config/store';
 import { matchesRecordedEntryIdentity, observeEntryIdentity } from '../../../effects/host-config/whole-path';
 import { antigravitySkillRoot } from '../../../effects/host-skill-roots';
 import { requireHome } from '../../../effects/repo-harness-home';
@@ -47,7 +47,6 @@ import {
   preflightGlobalContextRefresh,
 } from '../global-context';
 import { antigravitySeatAgentRecords, defaultPluginSelection, readInstallState, unrecordedAntigravitySeatAgents } from '../install-profile';
-import { installStatePendingMigration, planInstallStateMigration } from '../install-state-migration';
 import { enabledPlugins } from '../../../effects/host-config/install-state';
 import { buildAntigravityHooks } from '../managed-entries';
 import { bunGlobalPackageRoot, skillLinkMatches } from '../skill-projection';
@@ -75,8 +74,7 @@ export function checkAntigravityAllPaths(env: NodeJS.ProcessEnv = process.env): 
 }
 
 function antigravityPlugins(env: NodeJS.ProcessEnv, preview = false): readonly PluginId[] {
-  const projected = preview && installStatePendingMigration(env) ? planInstallStateMigration(env)?.state : null;
-  const installed = projected ?? readInstallState(env);
+  const installed = readInstallState(env);
   return installed ? enabledPlugins(installed) : defaultPluginSelection('both', env).plugins;
 }
 
@@ -127,7 +125,7 @@ export function expectedAntigravitySkillProjections(
 
 function antigravityRecords(env: NodeJS.ProcessEnv, preview: boolean) {
   const paths = hostConfigPaths(env);
-  const ledger = (preview ? readProjectedLedger : readLedger)(paths);
+  const ledger = readLedger(paths);
   const hooksPath = antigravityHostPath(env, paths);
   const rulesPath = antigravityGlobalRulesHostPath(env, paths);
   const antigravityPaths = Object.entries(ledger.paths).filter(([, record]) => record.host === 'antigravity');
@@ -342,7 +340,7 @@ export function checkAntigravityGlobalRules(env: NodeJS.ProcessEnv = process.env
   let hasRecordedRules = false;
   let recordedText: string | null = null;
   try {
-    const ledger = readProjectedLedger(hostConfigPaths(env));
+    const ledger = readLedger(hostConfigPaths(env));
     hasRecordedRules = Boolean(ledger.files[rulesPath]);
     recordedText = ledger.fragments.find((entry) => entry.file === rulesPath && entry.selector === GLOBAL_RULES_SELECTOR)?.inserted ?? null;
   } catch {
@@ -399,9 +397,9 @@ export function checkAntigravitySkills(env: NodeJS.ProcessEnv = process.env): An
     return { id, describe, status: 'fail', detail };
   }
   const hooksPresent = antigravityHooksPresent(env);
-  let ledgerPaths: ReturnType<typeof readProjectedLedger>['paths'] = {};
+  let ledgerPaths: ReturnType<typeof readLedger>['paths'] = {};
   let ledgerError: string | null = null;
-  try { ledgerPaths = readProjectedLedger(hostConfigPaths(env)).paths; }
+  try { ledgerPaths = readLedger(hostConfigPaths(env)).paths; }
   catch (error) {
     ledgerError = error instanceof Error ? error.message : String(error);
   }
@@ -557,7 +555,7 @@ export function planAntigravitySkills(
     };
   });
 
-  const ledger = (preview ? readProjectedLedger : readLedger)(paths);
+  const ledger = readLedger(paths);
   const recorded = partitionPathRecords(env, ledger.paths).records;
   const expectedKeys = new Set(projections.map((projection) => pathRecordKey(env, projection.destination)));
   const independentSkills = new Set(catalog.packages
@@ -652,9 +650,8 @@ export function planAntigravitySeatAgentRetirement(
 export function planAntigravitySeatAgentUpdate(target: TargetId | 'both', env: NodeJS.ProcessEnv, preview: boolean): SeatAgentRetirementPlan | undefined {
   if (process.platform === 'win32' || (target !== 'both' && target !== 'antigravity')) return undefined;
   const paths = hostConfigPaths(env);
-  const ledger = (preview ? readProjectedLedger : readLedger)(paths);
-  const migration = preview ? planInstallStateMigration(env) : null;
-  return planAntigravitySeatAgentRetirement(env, ledger, migration?.records);
+  const ledger = readLedger(paths);
+  return planAntigravitySeatAgentRetirement(env, ledger);
 }
 
 export function antigravitySeatAgentUpdateItems(plan: SeatAgentRetirementPlan | undefined) {

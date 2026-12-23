@@ -73,7 +73,8 @@ readiness block. Open an agent in the repo and give it an issue.
 > **Upgrade from 0.40.1 or older:** go through 0.40.2 first.
 > `bun add -g repo-harness@0.40.2 --no-cache && rh update --version 0.40.2`,
 > then install the current release and run `rh update`. A host that skips
-> 0.40.2 stops before any write and prints its recovery steps.
+> 0.40.2 stops before any write and prints these steps. The current release
+> no longer reads the records of a release before 0.38.0.
 
 <details>
 <summary><b>What <code>init</code> adds to your repository</b></summary>

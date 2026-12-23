@@ -1,7 +1,9 @@
-import { closeSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, rmdirSync, unlinkSync, writeSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { version as PACKAGE_VERSION } from '../../../package.json';
 import { sha256Hex, sha256Prefixed } from '../../core/evidence/sha256';
+import { upgradeFloorRefusal } from '../../core/host-config/upgrade-floor';
 import {
   EMPTY_LEDGER,
   HOST_CONFIG_LEDGER_PROTOCOL,
@@ -15,7 +17,8 @@ import {
   type Sha256,
 } from '../../core/host-config/types';
 import { publishFileByRename, retryWindowsSharingRace } from '../atomic-append';
-import { adoptedIdentity, isEntryIdentity, matchesRecordedEntryIdentity, observeEntryIdentity } from './whole-path';
+import { INSTALL_STATE_FILE } from './install-state';
+import { isEntryIdentity, matchesRecordedEntryIdentity, observeEntryIdentity } from './whole-path';
 import { ensureSelfIgnoringDirectory } from '../self-ignoring-directory';
 import { globalConfigurationPath } from '../configuration/global-configuration';
 import { isPathInside } from '../path-containment';
@@ -212,7 +215,7 @@ export function readLedger(paths: HostConfigPaths): HostConfigLedger {
   const { observation, bytes } = observeFile(paths.ledger);
   if (!observation.existed) return EMPTY_LEDGER;
   if (bytes === null) throw invalidState(`the ledger is not a regular file: ${paths.ledger}`);
-  return parseLedger(bytes, paths.ledger);
+  return parseLedger(bytes, paths.ledger, hasInstallState(paths));
 }
 
 function parseJson(bytes: Buffer, label: string): unknown {
@@ -245,103 +248,35 @@ function validTools(value: Record<string, unknown>): boolean {
   return new Set(keys).size === keys.length && keys.every((key) => !taken.has(key));
 }
 
-/** A valid ledger of an older protocol in the current shape, records as they are; null for any other value. */
-function olderLedger(value: unknown): HostConfigLedger | null {
-  if (!isObject(value) || 'codegraph_retired' in value || !validTextRecords(value)) return null;
-  if (value.protocol === 4) {
-    return validPathRecords(value) && validRetirement(value) && validTools(value)
-      ? { ...(value as unknown as HostConfigLedger), protocol: HOST_CONFIG_LEDGER_PROTOCOL } : null;
+/** Refuses a ledger from before the direct-upgrade floor; without an install state, the printed upgrade first makes one. */
+function refuseOlderProtocol(value: unknown, label: string, hasInstallState: boolean): void {
+  const protocol = isObject(value) ? value.protocol : undefined;
+  if (typeof protocol === 'number' && protocol >= 1 && protocol < HOST_CONFIG_LEDGER_PROTOCOL) {
+    throw invalidState(upgradeFloorRefusal(`the ledger ${label} is protocol ${protocol}`, PACKAGE_VERSION, hasInstallState));
   }
-  if ('tools' in value) return null;
-  const { files, fragments, directories } = value as unknown as HostConfigLedger;
-  const moved = { protocol: HOST_CONFIG_LEDGER_PROTOCOL as typeof HOST_CONFIG_LEDGER_PROTOCOL, files, fragments, directories, tools: {} };
-  const empty = !('retired' in value) && !('recovery' in value);
-  if (value.protocol === 1 && empty && !('paths' in value)) return { ...moved, paths: {}, retired: [], recovery: [] };
-  if (value.protocol === 2 && empty && validPathRecords(value)) return { ...moved, paths: value.paths as HostConfigLedger['paths'], retired: [], recovery: [] };
-  if (value.protocol === 3 && validPathRecords(value) && validRetirement(value)) {
-    const { paths, retired, recovery } = value as unknown as HostConfigLedger;
-    return { ...moved, paths, retired, recovery };
-  }
-  return null;
 }
 
-type LegacyIdentityExclusion = (key: string, record: HostConfigLedger['paths'][string]) => boolean;
-
-/**
- * An older ledger as the schema move leaves it; null for any other value. The move of the live ledger, and its preview,
- * adopt each eligible claim whose entry holds what rh recorded (JD 7001045792). A transaction snapshot (`adopt` false)
- * keeps its records as they are, so a rollback never opens the adoption again.
- */
-function movedLedger(value: unknown, adopt: boolean, exclude?: LegacyIdentityExclusion): HostConfigLedger | null {
-  const older = olderLedger(value);
-  if (older === null || !adopt) return older;
-  const paths = Object.fromEntries(Object.entries(older.paths).map(([key, record]) => {
-    if (exclude?.(key, record)) {
-      const { identity: _identity, ...unproved } = record;
-      return [key, unproved];
-    }
-    const identity = record.kind === 'user_managed' || 'proof' in record.committed ? null : adoptedIdentity(key, record);
-    return [key, identity === null ? record : { ...record, identity }];
-  }));
-  return { ...older, paths };
+function hasInstallState(paths: HostConfigPaths): boolean {
+  return existsSync(join(paths.harness, INSTALL_STATE_FILE));
 }
 
-const RETIRED_PROTOCOLS: Readonly<Record<number, string>> = {
-  1: 'which has no path records', 2: 'which has no retirement records', 3: 'which has no tool records', 4: 'which has no entry identity',
-};
+/** The floor check of one ledger without its records: a ledger that is not readable stays for the reader that needs it. */
+export function assertLedgerFloor(paths: HostConfigPaths): void {
+  const { bytes } = observeFile(paths.ledger);
+  if (bytes === null) return;
+  let value: unknown;
+  try { value = JSON.parse(bytes.toString('utf8')); } catch { return; }
+  refuseOlderProtocol(value, paths.ledger, hasInstallState(paths));
+}
 
-/** The ledger in `bytes`, also a copy of it; `label` names the file in an error. An older protocol names the update step. */
-export function parseLedger(bytes: Buffer, label: string): HostConfigLedger {
+/** The ledger in `bytes`, also a copy of it; `label` names the file in an error. */
+export function parseLedger(bytes: Buffer, label: string, installed = true): HostConfigLedger {
   const value = parseJson(bytes, label);
-  const retired = isObject(value) && typeof value.protocol === 'number' ? RETIRED_PROTOCOLS[value.protocol] : undefined;
-  if (retired) throw invalidState(`the ledger is protocol ${String((value as Record<string, unknown>).protocol)}, ${retired}; run: rh update (${label})`);
+  refuseOlderProtocol(value, label, installed);
   const valid = isObject(value) && value.protocol === HOST_CONFIG_LEDGER_PROTOCOL && validTextRecords(value) && validDirectoryIdentities(value)
     && validPathRecords(value) && validRetirement(value) && validTools(value) && validCodegraphRetired(value);
   if (!valid) throw invalidState(`the ledger has an invalid shape: ${label}`);
   return value as unknown as HostConfigLedger;
-}
-
-/**
- * The one-shot move of an older ledger to protocol 5: a protocol 1 ledger
- * gets an empty `paths`, protocols 1 and 2 get empty `retired` and `recovery`,
- * protocols 1 to 3 get empty `tools`, and each path record that the entry
- * still proves gets its identity (`movedLedger`). A mutating entry runs it
- * under the runtime lock; a later run finds protocol 5.
- */
-export function migrateLedgerSchema(paths: HostConfigPaths, exclude?: LegacyIdentityExclusion): void {
-  const { observation, bytes } = observeFile(paths.ledger);
-  if (!observation.existed) return;
-  if (bytes === null) throw invalidState(`the ledger is not a regular file: ${paths.ledger}`);
-  const value = parseJson(bytes, paths.ledger);
-  if (!isObject(value) || typeof value.protocol !== 'number' || !RETIRED_PROTOCOLS[value.protocol]) return;
-  const moved = movedLedger(value, true, exclude);
-  if (!moved) throw invalidState(`the protocol ${String(value.protocol)} ledger has an invalid shape: ${paths.ledger}`);
-  writeLedger(paths, moved);
-}
-
-/**
- * The ledger as the schema move would leave it, read without moving it. Only a
- * dry run or a preview reads it; every other reader takes `readLedger`.
- */
-export function readProjectedLedger(paths: HostConfigPaths, exclude?: LegacyIdentityExclusion): HostConfigLedger {
-  const { observation, bytes } = observeFile(paths.ledger);
-  if (!observation.existed) return EMPTY_LEDGER;
-  if (bytes === null) throw invalidState(`the ledger is not a regular file: ${paths.ledger}`);
-  return movedLedger(parseJson(bytes, paths.ledger), true, exclude) ?? parseLedger(bytes, paths.ledger);
-}
-
-/**
- * A transaction's ledger snapshot: the parent took it before a candidate of
- * a newer package moved the ledger, so it can be an older protocol. It reads
- * as the move leaves it.
- */
-export function parseSnapshotLedger(bytes: Buffer, label: string): HostConfigLedger {
-  return movedLedger(parseJson(bytes, label), false) ?? parseLedger(bytes, label);
-}
-
-/** The path records of `readProjectedLedger`. */
-export function projectedLedgerPaths(paths: HostConfigPaths, exclude?: LegacyIdentityExclusion): HostConfigLedger['paths'] {
-  return readProjectedLedger(paths, exclude).paths;
 }
 
 export function writeLedger(paths: HostConfigPaths, ledger: HostConfigLedger, beforeWrite?: (bytes: Buffer) => void): void {
@@ -350,9 +285,14 @@ export function writeLedger(paths: HostConfigPaths, ledger: HostConfigLedger, be
   writeLedgerBytes(paths, bytes);
 }
 
-/** Put back a transaction's ledger snapshot byte for byte, in the protocol that its writer reads. */
+/** Put back a transaction's ledger snapshot byte for byte. */
 export function writeLedgerBytes(paths: HostConfigPaths, bytes: Buffer): void {
   publishFileByRename(paths.ledger, bytes, `${paths.ledger}.${randomUUID()}.tmp`);
+}
+
+/** The directory name of one repository ledger. The parent directory can also hold files of the system, such as `.DS_Store`. */
+export function isRepositoryLedgerKey(name: string): boolean {
+  return /^[0-9a-f]{64}$/u.test(name);
 }
 
 /** The ledger and vault of one clone's repository scope (#2854), keyed by its Git common directory. */
@@ -370,7 +310,7 @@ export function repositoryLedgers(env: NodeJS.ProcessEnv): HostConfigPaths[] {
   const { harness } = hostConfigPaths(env);
   const repos = join(harness, 'config', 'repos');
   if (!lstatSync(repos, { throwIfNoEntry: false })?.isDirectory()) return [];
-  return readdirSync(repos).sort().map((key) => repositoryLedgerLayout(harness, key)).filter((paths) => lstatSync(paths.ledger, { throwIfNoEntry: false }));
+  return readdirSync(repos).filter(isRepositoryLedgerKey).sort().map((key) => repositoryLedgerLayout(harness, key)).filter((paths) => lstatSync(paths.ledger, { throwIfNoEntry: false }));
 }
 
 // ---- vault --------------------------------------------------------------

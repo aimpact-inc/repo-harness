@@ -3437,57 +3437,6 @@ exit 0
     }
   }, 30_000);
 
-  test('CLI update refuses retired protocol-1 state before any write', () => {
-    const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-cli-update-legacy-profile-'));
-    const home = join(tmp, 'home');
-    const repo = join(tmp, 'repo');
-    const fakeBin = join(tmp, 'bin');
-    try {
-      mkdirSync(join(home, '.repo-harness'), { recursive: true });
-      mkdirSync(repo, { recursive: true });
-      mkdirSync(fakeBin, { recursive: true });
-      writeFileSync(installStateFixturePath({ HOME: home }), `${JSON.stringify({
-        protocol: 1,
-        profile: 'product-planning',
-        components: [
-          'cli', 'effective-state', 'scope-worktree-check-guards', 'handoff', 'host-adapters',
-          'adaptive-workflow', 'codegraph-conditional', 'planning-integrations',
-        ],
-        transaction_id: 'existing-planning-install',
-        applied_at: '2026-07-14T00:00:00.000Z',
-        ownership_manifest: [],
-        previous: null,
-      })}\n`);
-      writeExecutable(tmp, join(fakeBin, 'bun'), '#!/bin/bash\nif [[ "${1:-}" == "--version" ]]; then echo 1.4.0; fi\nexit 0\n');
-
-      const res = spawnSync(process.execPath, [
-        CLI,
-        'update',
-        '--no-cli',
-        '--no-sync-skill',
-        '--no-hooks',
-        '--no-external-skills',
-        '--json',
-      ], {
-        cwd: repo,
-        encoding: 'utf-8',
-        env: {
-          ...sanitizedChildEnv(home),
-          HOME: home,
-          BUN_INSTALL: join(home, '.bun'),
-          PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
-          REPO_HARNESS_BUN_EXECUTABLE: join(fakeBin, 'bun'),
-        },
-      });
-
-      expect(res.status).not.toBe(0);
-      expect(res.stderr).toContain('is protocol 1, which this package no longer reads');
-      expect(existsSync(join(home, '.repo-harness', 'config.json'))).toBe(false);
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  }, 30_000);
-
   test('CLI update --dry-run lists the local host-config items of the selection and starts no installer', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-cli-update-dry-run-'));
     const home = join(tmp, 'home');

@@ -638,14 +638,13 @@ does not claim a direct CodeGraph call from the bridge to `runHook`.
 ### Install profile 删除（2026-11-03，#1601）
 
 - P1：install profile `minimal|full` 已删除。安装面是 core 加插件，install state 是 protocol 3。`Route.minimalProfile` 已删除。全部 7 条 hook route 都属于 core，`buildManagedHooks` 为 Claude 与 Codex 投影 host 支持的每一条 route。`routesForHost` 给 Claude 6 条，给 Codex 与 Pi 各 5 条。
-- P2：`install-state-migration.ts` 是 protocol 2 的唯一读者。`repo-harness update` 在 install 事务内运行它；protocol 1 必须先用 0.25.x 桥接版本迁移。
 - P3：DSH 插件与 `dsh` 插件 id 已删除（2026-11-04，#1653，owner decision M45）。记录 `dsh` 的 install state 以 `install_state_invalid` 失败。
 
-### Protocol 2 一次性迁移删除（2026-11-04，#1607，0.26.0）
+### 直接升级下限 0.38.0（2026-12-23，#4505）
 
-- 0.26.0 删除 `install-state-migration.ts` 与 `update` 里的 protocol 2 → 3 一次性迁移。上一条记录的 P2 只对 0.25.4 成立。
-- protocol 2 现在以 `install_state_protocol_retired` 失败，写入前停止。错误给出 0.25.4 桥接：`bun add -g repo-harness@0.25.4 --no-cache && repo-harness update --version 0.25.4`，然后装回当前版本。protocol 1 的错误先给 0.25.3 步骤，再给同一个桥接。
-- `install_state_migration_required` 与 setup check 动作 `install-state.migrate` 已删除；退役协议的 state 得到 `install-state.repair`。
+- P1：`src/core/host-config/upgrade-floor.ts` 是下限与桥接版本的唯一来源。`src/cli/installer/host-state.ts` 的 `assertDirectUpgrade` 检查 install state、主机 ledger、fleet receipt 与 configuration receipt；每个持锁入口先运行 `prepareHostState`。
+- P2：protocol 1 到 4 的 state 或 ledger、0.38.0 之前的版本号、fleet receipt、未结清的 configuration receipt 都在写入前停止，并给出两条命令：先升级到 0.40.2，再装回当前版本。旧格式的读取与迁移代码已删除。
+- P3：桥接版本是 0.40.2，因为它既能读旧记录，也负责退役 CodeGraph 主机配置；0.38.0 到 0.40.1 的主机仍由 `codegraph-retirement.ts` 的检查引导到同一版本。
 
 ## 5. 验证面
 
