@@ -19,6 +19,7 @@ import {
   type SeatsSettingsV1,
 } from "@rh/core/board/seats-settings";
 import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
+import { conversationSeatRef } from "@rh/core/operator/conversation";
 import { TOOL_CATALOG } from "@rh/core/tools/catalog";
 import { formatDiagnosticsText } from "./desktop/StartupErrorView";
 import type { ArchitectureSelect } from "./features/architecture/ArchitectureMap";
@@ -1191,8 +1192,9 @@ describe("Batch 3C headless native views", () => {
 
   test("the live office draws the building and a room from the reads, and drafts a boss command", async () => {
     const routes: string[] = [];
-    const thread = (issue: number | null, digit: string, plan: object | null) => ({
-      thread_id: `thread_${digit.repeat(32)}`, binding: `binding_${digit.repeat(64)}`, issue, host: "codex",
+    const thread = (issue: number | null, address: string, digit: string, plan: object | null) => ({
+      thread_id: `thread_${digit.repeat(32)}`, binding: `binding_${digit.repeat(64)}`,
+      seat_ref: conversationSeatRef(REPO_ID, address), issue, host: "codex",
       availability: { state: "available", source: "log" }, messages: [], source_truncated: false, omitted_messages: 0, activity: [], plan,
     });
     const app = await open("./test-entries/Batch3CEntry.tsx", {
@@ -1205,8 +1207,8 @@ describe("Batch 3C headless native views", () => {
             const route = path.split("/").at(-1)!;
             routes.push(route);
             const body = route === "close" ? { status: "closed" } : {
-              protocol: 1, kind: "operator_conversation", repository_id: REPO_ID, orchestrator: thread(null, "a", null),
-              workers: [thread(501, "b", {
+              protocol: 2, kind: "operator_conversation", repository_id: REPO_ID, orchestrator: thread(null, "t-orch", "a", null),
+              workers: [thread(501, "t-w1", "b", {
                 message_id: "m1", omitted_steps: 0,
                 steps: [{ text: "Port the room", status: "completed" }, { text: "Port the building", status: "in_progress" }],
               })],

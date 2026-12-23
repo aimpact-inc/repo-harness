@@ -5,6 +5,7 @@ import type { BbsHomeV1, BbsWaitV1 } from "@rh/core/board/bbs";
 import { BOARD_PROTOCOL, type BoardV1 } from "@rh/core/board/board-contract";
 import type { BoardParentsSeatV1, BoardParentsV1, BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
 import { sha256Hex } from "@rh/core/evidence/sha256";
+import { conversationSeatRef } from "@rh/core/operator/conversation";
 import { boardRoom, boardRoomIsLoose, parseWorkspaceLocation, workspaceHash } from "../../api/location";
 import { translate, type OperatorMessageKey } from "../../i18n";
 import { OFFICE_ART, OFFICE_ART_PALETTE, type OfficeArtName } from "../../theme/office-art";
@@ -292,13 +293,13 @@ describe("the office room", () => {
     expect(seated.named.map(desk => desk.id)).toEqual(["d0", "d1"]);
   });
 
-  test("a plan shows only for the one thread with the desk's issue and agent", () => {
+  test("a desk shows only the plan of the thread in its own terminal", () => {
     const plan = { message_id: "m1", omitted_steps: 0, steps: [{ text: "Read", status: "completed" as const }, { text: "Write", status: "in_progress" as const }] };
-    const thread = { issue: 9, host: "codex" as const, plan };
-    expect(officeDeskPlan({ issue: 9, family: "codex" }, [thread])).toEqual([{ mark: "done", text: "Read" }, { mark: "now", text: "Write" }]);
-    expect(officeDeskPlan({ issue: 9, family: "claude" }, [thread])).toBeNull();
-    expect(officeDeskPlan({ issue: 9, family: "codex" }, [thread, thread])).toBeNull();
-    expect(officeDeskPlan({ issue: null, family: "codex" }, [{ ...thread, issue: null }])).toBeNull();
+    // Two workers of one agent on one issue: only the first recorded a plan.
+    const workers = [{ seat_ref: conversationSeatRef(repo(1), "t1"), plan }, { seat_ref: conversationSeatRef(repo(1), "t2"), plan: null }];
+    expect(officeDeskPlan(repo(1), "t1", workers)).toEqual([{ mark: "done", text: "Read" }, { mark: "now", text: "Write" }]);
+    expect(officeDeskPlan(repo(1), "t2", workers)).toBeNull();
+    expect(officeDeskPlan(repo(1), "t3", workers)).toBeNull();
   });
 
   test("the room for single issues has its own address", () => {

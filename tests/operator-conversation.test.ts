@@ -23,7 +23,7 @@ const partsOf = (projection: ConversationProjectionV1) => projection.messages.fl
 const thread = (projection: ConversationProjectionV1, id = 'orchestrator', source: 'log' | 'pane' = 'log'): ConversationThreadV1 => ({
   thread_id: conversationThreadId(REPOSITORY, id),
   binding: conversationBinding({ repository_id: REPOSITORY, registration: 'r1', assignment_id: `assignment-${id}`, session_id: 'session' }),
-  issue: id === 'orchestrator' ? null : 4358,
+  seat_ref: null, issue: id === 'orchestrator' ? null : 4358,
   host: 'claude', availability: { state: 'available', source }, ...projection,
 });
 const page = (orchestrator: ConversationThreadV1 | null, workers: readonly ConversationThreadV1[] = []) =>
@@ -408,7 +408,7 @@ describe('conversation page', () => {
       { ...valid, orchestrator: { ...main, messages: [], source_truncated: true, availability: { state: 'available', source: 'pane' } } },
       { ...valid, orchestrator: { ...main, messages: [], source_truncated: true, availability: { state: 'unavailable', reason: 'source_unavailable' } } },
       null, { ...valid, repository_id: '123456' }, { ...valid, root: '/Users/synthetic' }, { ...valid, workers: [main] },
-      { ...valid, orchestrator: { ...main, session_id: 'native' } }, { ...valid, orchestrator: { ...main, availability: { state: 'available', source: 'pane' } } },
+      { ...valid, orchestrator: { ...main, session_id: 'native' } }, { ...valid, orchestrator: { ...main, seat_ref: 't7k' } }, { ...valid, orchestrator: { ...main, availability: { state: 'available', source: 'pane' } } },
       { ...valid, orchestrator: { ...main, availability: { state: 'unavailable', reason: 'source_unavailable' } } },
       withText('/Users/synthetic/repo'), withText('API_KEY=SYNTHETIC'), withText('\x1b[31mred'),
       withDiff('values.yaml', '+db:\n[withheld]\n+    FUCHSIA'), withDiff('colors.txt', '+/FUCHSIA'), withDiff('.env', '+COLOR=FUCHSIA'),

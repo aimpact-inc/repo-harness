@@ -1,8 +1,7 @@
 import type { BoardParentsSeatV1 } from "@rh/core/board/board-snapshot/parents";
 import { hcStatusClass } from "@rh/core/board/seats-dispatch/desk";
-import { isWorkerSeat } from "@rh/core/board/seats-settings";
 import type { DevActivityPullRequest, DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
-import type { ConversationHost, ConversationThreadV1 } from "@rh/core/operator/conversation";
+import { conversationSeatRef, type ConversationHost, type ConversationThreadV1 } from "@rh/core/operator/conversation";
 import { ageWords } from "../../api/reads";
 import { t } from "../../i18n";
 import type { BadgeVariant } from "../../ui";
@@ -47,12 +46,6 @@ const isStuck = (seat: ThreadSeat | null) => ["blocked", "error"].includes(hcSta
 const isRunning = (seat: ThreadSeat) =>
   isStuck(seat) || hcStatusClass(seat.status) === "working" || seat.execution_slot === "held";
 
-/** A reviewer can hold a seat on the same issue, so only a worker seat speaks for the thread, the running one first. */
-function seatOf(seats: readonly ThreadSeat[] | null, issue: number | null): ThreadSeat | null {
-  const own = (seats ?? []).filter((seat) => issue !== null && seat.issue === issue && isWorkerSeat(seat.seat));
-  return own.find(isRunning) ?? own[0] ?? null;
-}
-
 function groupOf(seat: ThreadSeat | null, waits: boolean): ThreadGroupId {
   if (waits) return "waits";
   if (seat === null) return "unknown";
@@ -78,12 +71,16 @@ function doingOf(thread: ConversationThreadV1): string {
 
 /** The thread rows in group order from the conversation, the seats and the boards. Each group keeps the order of the service. */
 export function threadRows(source: ThreadListSources): readonly ThreadRow[] {
+  const { repositoryId } = source;
   const pulls = new Map((source.activity?.items ?? []).flatMap((item) =>
-    item.repository_id === source.repositoryId && item.pull_request !== null
+    item.repository_id === repositoryId && item.pull_request !== null
       ? [[item.pull_request.number, item.pull_request] as const] : []));
+  const seats = new Map(repositoryId === null ? [] : (source.seats ?? []).map((seat) =>
+    [conversationSeatRef(repositoryId, seat.address), seat] as const));
   const rows = source.threads.map((thread): ThreadRow => {
-    const { issue } = thread;
-    const seat = seatOf(source.seats, issue);
+    const { issue, seat_ref } = thread;
+    // Only the seat in the thread's own terminal speaks for it: another worker or a reviewer can have the same issue.
+    const seat = seat_ref === null ? null : seats.get(seat_ref) ?? null;
     const stuck = isStuck(seat);
     return {
       thread,

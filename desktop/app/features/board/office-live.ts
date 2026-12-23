@@ -6,7 +6,7 @@ import type { QuestionCardV1 } from "@rh/core/board/attention-inbox/ask-question
 import { hcStatusClass } from "@rh/core/board/seats-dispatch/desk";
 import { isReviewSeat, isWorkerSeat, type SeatId } from "@rh/core/board/seats-settings";
 import { sha256Hex } from "@rh/core/evidence/sha256";
-import type { ConversationHost, ConversationThreadV1 } from "@rh/core/operator/conversation";
+import { conversationSeatRef, type ConversationThreadV1 } from "@rh/core/operator/conversation";
 import { t, type OperatorMessageKey } from "../../i18n";
 import type { WorkerFamily } from "../home/home-view";
 import { waitItem, waitPaneWords, waitPhrase } from "../home/wait-words";
@@ -356,23 +356,17 @@ function person(seat: { readonly agent: string | null; readonly status: string |
   return { family, tag: who === null ? role : `${who} · ${role}`, stuck: isStuckStatus(seat.status) };
 }
 
-const HOST: Readonly<Record<WorkerFamily, ConversationHost>> = { claude: "claude", codex: "codex", pi: "pi", agy: "agy" };
 const MARK = { completed: "done", in_progress: "now", pending: "later" } as const;
 
-/**
- * The plan of the worker thread behind one desk. Null when no thread, or more than one, has the desk's issue and agent:
- * the office does not guess whose plan it is.
- */
+/** The plan of the worker thread in the terminal of one desk. Null when no thread runs there or it has no plan. */
 export function officeDeskPlan(
-  desk: { readonly issue: number | null; readonly family: WorkerFamily | null },
-  workers: readonly Pick<ConversationThreadV1, "issue" | "host" | "plan">[],
+  repositoryId: string,
+  address: string,
+  workers: readonly Pick<ConversationThreadV1, "seat_ref" | "plan">[],
 ): readonly OfficePlanStep[] | null {
-  const { issue, family } = desk;
-  if (issue === null || family === null) return null;
-  const own = workers.filter(thread => thread.issue === issue && thread.host === HOST[family]);
-  return own.length === 1 && own[0]!.plan !== null
-    ? own[0]!.plan.steps.map(step => ({ mark: MARK[step.status], text: step.text }))
-    : null;
+  const ref = conversationSeatRef(repositoryId, address);
+  const plan = workers.find(thread => thread.seat_ref === ref)?.plan ?? null;
+  return plan === null ? null : plan.steps.map(step => ({ mark: MARK[step.status], text: step.text }));
 }
 
 export interface OfficeReadPlan {

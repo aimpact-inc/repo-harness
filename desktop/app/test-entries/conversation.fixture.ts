@@ -1,7 +1,12 @@
 import { BOARD_PROTOCOL } from "@rh/core/board/board-contract";
 import { createAskQuestion, questionCard } from "@rh/core/board/attention-inbox/ask-question";
 import { artifactCardForPage, type PageVersionV1 } from "@rh/core/operator/pages";
-import type { ConversationMessageV1, ConversationThreadV1, OperatorConversationV1 } from "@rh/core/operator/conversation";
+import {
+  conversationSeatRef,
+  type ConversationMessageV1,
+  type ConversationThreadV1,
+  type OperatorConversationV1,
+} from "@rh/core/operator/conversation";
 
 const REPOSITORY_ID = "repo_0123456789abcdef";
 
@@ -19,6 +24,7 @@ const say = (id: string, role: "user" | "assistant", text: string): Conversation
 const ORCHESTRATOR: ConversationThreadV1 = {
   thread_id: `thread_${"0".repeat(32)}`,
   binding: `binding_${"0".repeat(64)}`,
+  seat_ref: conversationSeatRef(REPOSITORY_ID, "t800"),
   issue: null,
   host: "claude",
   availability: { state: "available", source: "log" },
@@ -84,6 +90,7 @@ const ORCHESTRATOR: ConversationThreadV1 = {
 const CODEX_WORKER: ConversationThreadV1 = {
   thread_id: `thread_${"1".repeat(32)}`,
   binding: `binding_${"1".repeat(64)}`,
+  seat_ref: conversationSeatRef(REPOSITORY_ID, "t812"),
   issue: 812,
   host: "codex",
   availability: { state: "available", source: "log" },
@@ -153,6 +160,7 @@ const CODEX_WORKER: ConversationThreadV1 = {
 const PI_WORKER: ConversationThreadV1 = {
   thread_id: `thread_${"2".repeat(32)}`,
   binding: `binding_${"2".repeat(64)}`,
+  seat_ref: conversationSeatRef(REPOSITORY_ID, "t813"),
   issue: 813,
   host: "pi",
   availability: { state: "available", source: "log" },
@@ -179,6 +187,7 @@ const PI_WORKER: ConversationThreadV1 = {
 const AGY_WORKER: ConversationThreadV1 = {
   thread_id: `thread_${"3".repeat(32)}`,
   binding: `binding_${"3".repeat(64)}`,
+  seat_ref: conversationSeatRef(REPOSITORY_ID, "t814"),
   issue: 814,
   host: "agy",
   availability: { state: "available", source: "pane" },
@@ -198,6 +207,7 @@ const AGY_WORKER: ConversationThreadV1 = {
 const UNBOUND_WORKER: ConversationThreadV1 = {
   thread_id: `thread_${"4".repeat(32)}`,
   binding: `binding_${"4".repeat(64)}`,
+  seat_ref: null,
   issue: 815,
   host: "claude",
   availability: { state: "unavailable", reason: "session_unbound" },
@@ -209,7 +219,7 @@ const UNBOUND_WORKER: ConversationThreadV1 = {
 };
 
 export const CONVERSATION: OperatorConversationV1 = {
-  protocol: 1,
+  protocol: 2,
   kind: "operator_conversation",
   repository_id: REPOSITORY_ID,
   orchestrator: ORCHESTRATOR,
