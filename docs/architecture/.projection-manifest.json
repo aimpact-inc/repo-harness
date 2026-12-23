@@ -750,7 +750,7 @@
     "projection_target.entity.capability-public-surface-adoption":
       {"type":"entity-summary","scope":{"kind":"entity","id":"capability.public-surface.adoption","entityKind":"capability"},"path":"docs/architecture/modules/public-surface/adoption.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:82a7e6cd7a288627c611f6f37ceaf8bf4a28b3d14ab04673c51d0b900b1c32cb"},
     "projection_target.entity.capability-public-surface-root-router":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.public-surface.root-router","entityKind":"capability"},"path":"docs/architecture/modules/public-surface/root-router.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:58249128e102da6ed97db56781ee72736e5f0e1abc0d8440ed8caf8adaf893d7"},
+      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.public-surface.root-router","entityKind":"capability"},"path":"docs/architecture/modules/public-surface/root-router.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:4832a2ea8ac2d96fc2fa6f64fb7b1f5ae5de3ca7c68a6f48b08b9a742c0afd8a"},
     "projection_target.entity.capability-public-surface-strategy-reflection":
       {"type":"entity-summary","scope":{"kind":"entity","id":"capability.public-surface.strategy-reflection","entityKind":"capability"},"path":"docs/architecture/modules/public-surface/strategy-reflection.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:123548625dd783425e1b1d56958985a816cbbdc7f71c9a5b41eb96f8056fe75e"},
     "projection_target.entity.capability-runtime-harness-architecture":
