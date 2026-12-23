@@ -1,14 +1,12 @@
 import { spawnSync } from 'node:child_process';
 import { writeFakeHc } from '../helpers/fake-hc';
-import { seedGlobalPackageFixture } from '../helpers/install-ownership';
+import { FLOOR_COMMANDS, PRE_FLOOR_HOSTS, seedGlobalPackageFixture } from '../helpers/install-ownership';
 import { afterEach, expect, test } from 'bun:test';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runConfigDiff, runConfigGc, runConfigRestore, runConfigStatus } from '../../src/cli/commands/config';
 import { configurationReceiptPath } from '../../src/cli/installer/configuration-ownership';
-import { migrateInstallState } from '../../src/cli/installer/install-state-migration';
-import { migrateInParentTransaction, rollbackRuntimeHostConfig } from '../../src/cli/installer/install-profile';
 import { runUserUninstall } from '../../src/cli/installer/uninstall';
 import { jsonFragment } from '../../src/core/host-config/json-fragment';
 import { openHostConfigGate } from '../../src/effects/host-config/gate';
@@ -103,12 +101,19 @@ test('status lists hashes and states with no value, names an unknown baseline an
   expect(status.lines).toContain(`[candidate] ${join(f.home, '.repo-harness', 'global-context-backups', 'CLAUDE.md.1.bak')}: an old global-context backup; rh does not use it as a baseline`);
   expect([existsSync(join(f.root, 'vault')), existsSync(join(f.home, '.repo-harness', 'transactions'))]).toEqual([false, false]);
 
-  // A ledger of an older protocol names the update step; a read-only call does not move it.
-  const { paths: _paths, retired: _retired, recovery: _recovery, tools: _tools, ...text } = f.ledger();
-  writeFileSync(f.ledgerPath, JSON.stringify({ ...text, protocol: 1 }));
-  const old = readFileSync(f.ledgerPath);
-  expect(runConfigStatus(f.env)).toMatchObject({ exitCode: 2, lines: [expect.stringContaining('which has no path records; run: rh update')] });
-  expect(readFileSync(f.ledgerPath)).toEqual(old);
+});
+
+test.each(Object.keys(PRE_FLOOR_HOSTS))('%s: config restore and gc change nothing and name both upgrade commands (#4505)', (name) => {
+  const f = fixture();
+  writeFileSync(f.path, '{"numStartups":1}\n');
+  PRE_FLOOR_HOSTS[name]!(f.env);
+  const files = () => readdirSync(f.home, { recursive: true }).map(String).sort().filter((entry) => lstatSync(join(f.home, entry)).isFile()).map((entry) => [entry, readFileSync(join(f.home, entry), 'utf8')]);
+  const before = files();
+  for (const dryRun of [true, false]) for (const result of [runConfigRestore(f.env, f.path, { dryRun }), runConfigGc(f.env, { dryRun })]) {
+    expect(result.exitCode).toBe(2);
+    for (const command of FLOOR_COMMANDS) expect(result.lines.join('\n')).toContain(command);
+    expect(files()).toEqual(before);
+  }
 });
 
 test('a fake token in a user value reaches no default output; --show-values prints only text that rh is proved to have written', () => {
@@ -213,9 +218,7 @@ test('gc keeps a retired copy whose entry is no longer the retired bytes, in the
   expect(f.ledger().retired.map((entry: { sha256: string }) => entry.sha256)).toEqual([edited, linked]);
 });
 
-// restore --repo (#2854): the dry run and the apply share one plan, so a record below a nested checkout is kept with the same
-// reason and exit code in both; the apply writes nothing there and leaves no staging copy. Without the nested checkout it restores.
-test('a protocol 4 repository ledger: the dry run projects it, rh update moves it, and restore --repo moves it when no update ran', () => {
+test('restore --repo refuses a protocol 4 repository ledger and changes nothing (#4505)', () => {
   const f = fixture();
   const repo = join(f.home, 'repo');
   const file = join(repo, '.claude', 'settings.json');
@@ -224,52 +227,19 @@ test('a protocol 4 repository ledger: the dry run projects it, rh update moves i
   writeFileSync(file, 'user\n');
   const repository = resolveHostConfigRepository(repo);
   openRepositoryGate(f.env, repository).writePaths([{ path: file, owner: 'core', replace: true, entry: { type: 'file', bytes: Buffer.from('stripped\n') } }]);
-  // The repository ledger as 0.35.2 writes it: protocol 4, records with no identity.
   const ledgerPath = repositoryConfigPaths(f.env, repository).ledger;
-  const ledger = JSON.parse(readFileSync(ledgerPath, 'utf8'));
-  for (const record of Object.values(ledger.paths) as Record<string, unknown>[]) delete record.identity;
-  const protocol4 = JSON.stringify({ ...ledger, protocol: 4 });
+  const protocol4 = JSON.stringify({ ...JSON.parse(readFileSync(ledgerPath, 'utf8')), protocol: 4 });
   writeFileSync(ledgerPath, protocol4);
-  const preview = runConfigRestore(f.env, undefined, { repo, dryRun: true });
-  expect([preview.exitCode, JSON.parse(readFileSync(ledgerPath, 'utf8')).protocol]).toEqual([0, 4]);
-  migrateInstallState(f.env);
-  expect(JSON.parse(readFileSync(ledgerPath, 'utf8')).protocol).toBe(5);
-  writeFileSync(ledgerPath, protocol4);
-  const restore = runConfigRestore(f.env, undefined, { repo });
-  expect([restore.exitCode, readFileSync(file, 'utf8')]).toEqual([0, 'user\n']);
-  expect(JSON.parse(readFileSync(ledgerPath, 'utf8')).protocol).toBe(5);
+  for (const dryRun of [true, false]) {
+    const refused = runConfigRestore(f.env, undefined, { repo, dryRun });
+    expect(refused.exitCode).toBe(2);
+    expect(refused.lines.join('\n')).toContain(`the ledger ${ledgerPath} is protocol 4`);
+    expect([readFileSync(ledgerPath, 'utf8'), readFileSync(file, 'utf8')]).toEqual([protocol4, 'stripped\n']);
+  }
 });
 
-test('a failed candidate puts back each repository ledger that holds only its move; a ledger that the run also wrote stays and is reported', () => {
-  const f = fixture();
-  const repositories = ['a', 'b'].map((name) => {
-    const repo = join(f.home, name);
-    const file = join(repo, '.claude', 'settings.json');
-    mkdirSync(join(repo, '.claude'), { recursive: true });
-    expect(Bun.spawnSync(['git', 'init', '-q', repo]).exitCode).toBe(0);
-    writeFileSync(file, 'user\n');
-    const repository = resolveHostConfigRepository(repo);
-    openRepositoryGate(f.env, repository).writePaths([{ path: file, owner: 'core', replace: true, entry: { type: 'file', bytes: Buffer.from('stripped\n') } }]);
-    const ledger = repositoryConfigPaths(f.env, repository).ledger;
-    const { paths, ...rest } = JSON.parse(readFileSync(ledger, 'utf8'));
-    const protocol4 = Buffer.from(JSON.stringify({ ...rest, protocol: 4, paths: Object.fromEntries(Object.entries(paths as Record<string, Record<string, unknown>>)
-      .map(([key, { identity: _identity, ...record }]) => [key, record])) }));
-    writeFileSync(ledger, protocol4);
-    return { repo, repository, ledger, protocol4 };
-  });
-  const [a, b] = [repositories[0]!, repositories[1]!];
-  // The parent's transaction directory: the candidate keeps its copies there, so they leave with the transaction.
-  const transaction = mkdtempSync(join(f.home, 'install-'));
-  migrateInParentTransaction(transaction, f.env, () => migrateInstallState(f.env));
-  expect([a, b].map(({ ledger }) => JSON.parse(readFileSync(ledger, 'utf8')).protocol)).toEqual([5, 5]);
-  expect(readdirSync(transaction).filter((name) => name.startsWith('repository-ledger-')).length).toBe(4);
-  // The failed candidate also writes repository b.
-  openRepositoryGate(f.env, b.repository).writePaths([{ path: join(b.repo, '.claude', 'other.json'), owner: 'core', entry: { type: 'file', bytes: Buffer.from('rh\n') } }]);
-  const written = readFileSync(b.ledger);
-  expect(() => rollbackRuntimeHostConfig(transaction, f.env)).toThrow(`these repository ledgers changed after their move, so they stay at the current protocol: ${b.ledger}; run rh update`);
-  expect([readFileSync(a.ledger).equals(a.protocol4), readFileSync(b.ledger).equals(written)]).toEqual([true, true]);
-});
-
+// restore --repo (#2854): the dry run and the apply share one plan, so a record below a nested checkout is kept with the same
+// reason and exit code in both; the apply writes nothing there and leaves no staging copy. Without the nested checkout it restores.
 test('restore --repo keeps a record that the target rule refuses, in the dry run as in the apply', () => {
   const f = fixture();
   const repo = join(f.home, 'repo');
@@ -298,35 +268,15 @@ test('restore --repo keeps a record that the target rule refuses, in the dry run
   expect([dryRun.exitCode, dryRun.lines[0], readFileSync(file, 'utf8'), readFileSync(copy, 'utf8')]).toEqual([1, line, 'rh\n', 'user\n']);
 });
 
-test('config restore scopes active legacy CodeGraph receipts to touched files while gc and unrelated restore pass', () => {
+test('an inactive configuration receipt does not block config restore or gc', () => {
   const f = fixture();
   writeFileSync(f.path, '{"numStartups":1}\n');
   f.add('core', 'extra', { ok: true });
-  const codexConfig = join(f.home, '.codex', 'config.toml');
-  mkdirSync(join(f.home, '.codex'), { recursive: true });
-  mkdirSync(join(f.home, '.repo-harness'), { recursive: true });
-  const content = 'model = "user"\n[mcp_servers.codegraph]\ncommand = "cg"\n';
-  writeFileSync(codexConfig, content);
   writeFileSync(configurationReceiptPath(f.home), JSON.stringify({
     protocol: 1,
-    changes: [{ path: codexConfig, selector: 'mcp_servers.codegraph', before: null, installed: '[mcp_servers.codegraph]\ncommand = "cg"\n', active: true }],
+    changes: [{ path: join(f.home, '.codex', 'config.toml'), selector: 'mcp_servers.codegraph', before: null, installed: '[mcp_servers.codegraph]\ncommand = "cg"\n', active: false }],
   }));
-
-  // Targeting codexConfig fails closed with 0.40.2 recovery; unrelated config restore and gc stay unblocked.
-  for (const dryRun of [true, false]) {
-    const blocked = runConfigRestore(f.env, codexConfig, { dryRun });
-    expect(blocked.exitCode, String(dryRun)).toBe(2);
-    expect(blocked.lines.join('\n')).toContain('bun add -g repo-harness@0.40.2 --no-cache');
-  }
-  expect(readFileSync(codexConfig, 'utf8')).toBe(content);
   expect([runConfigGc(f.env, { dryRun: true }).exitCode, runConfigGc(f.env).exitCode]).toEqual([0, 0]);
   expect([runConfigRestore(f.env, f.path, { dryRun: true }).exitCode, runConfigRestore(f.env, f.path).exitCode]).toEqual([0, 0]);
   expect(readFileSync(f.path, 'utf8')).toBe('{"numStartups":1}\n');
-
-  writeFileSync(configurationReceiptPath(f.home), JSON.stringify({
-    protocol: 1,
-    changes: [{ path: codexConfig, selector: 'mcp_servers.codegraph', before: null, installed: '[mcp_servers.codegraph]\ncommand = "cg"\n', active: false }],
-  }));
-  expect([runConfigRestore(f.env, codexConfig, { dryRun: true }).exitCode, runConfigRestore(f.env, codexConfig).exitCode]).toEqual([0, 0]);
-  expect([runConfigGc(f.env, { dryRun: true }).exitCode, runConfigGc(f.env).exitCode]).toEqual([0, 0]);
 });

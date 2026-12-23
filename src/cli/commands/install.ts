@@ -18,7 +18,7 @@ import type { DefaultTargetId, InstallOptions, Location, TargetId } from '../ins
 import type { ReportLanguageFlag } from '../installer/global-context';
 import { hasRecordedAntigravityState, recordedAntigravityHooks } from '../installer/targets/antigravity';
 import { ALL_TARGETS, getTarget, listTargetIds } from '../installer/targets/registry';
-import { planJsonConfigMigration } from '../installer/json-config-migration';
+import { planReleasedHookAdoption } from '../installer/released-hook-adoption';
 import { planFile } from '../../core/host-config/plan';
 import { NO_OVERRIDES, formatOverride, parseOverride, unmatchedOverrides, type OverrideSelection } from '../../core/host-config/override';
 import type { FragmentRecord, SkippedOverride } from '../../core/host-config/types';
@@ -148,11 +148,11 @@ export interface HostConfigPreview {
 
 const NOT_LISTED = ['Global Working Rules files'] as const;
 
-/** The records that the install plans against: the projected ledger, or for an unrecorded JSON file the adoption that the install runs first. */
+/** The records that the install plans against: the ledger, or for an unrecorded hook file the adoption that the install runs first. */
 function previewRecords(gate: HostConfigGate, env: NodeJS.ProcessEnv, requested: string, path: string, migrate: boolean): readonly FragmentRecord[] {
   const recorded = gate.recorded(requested);
   if (recorded.length || !migrate) return recorded;
-  const adoption = planJsonConfigMigration(env, [requested])?.files.find((file) => file.path === requested)?.adoption;
+  const adoption = planReleasedHookAdoption(env, [requested])[0]?.adoption;
   return (adoption?.fragments ?? []).map((fragment) => ({ file: path, ...fragment }));
 }
 
@@ -169,9 +169,8 @@ function previewFile(gate: HostConfigGate, env: NodeJS.ProcessEnv, change: HostC
 
 /**
  * The host-config items that the install would write or skip, from the same
- * requests and the same planner as the apply. It reads the ledger as the
- * schema move would leave it and writes nothing. A target that cannot be
- * planned is listed with the reason, never with a guessed value.
+ * requests and the same planner as the apply. It writes nothing. A target that
+ * cannot be planned is listed with the reason, never with a guessed value.
  */
 export function previewHostConfig(
   spec: AdapterTargetSpec | null,

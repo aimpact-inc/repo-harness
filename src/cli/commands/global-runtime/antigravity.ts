@@ -5,7 +5,7 @@ import { existsSync } from "fs";
 import { join } from "path";
 import { runInstall, type InstallCommandOptions, type InstallCommandResult } from "../install";
 import { withHostConfigTransaction } from "../../installer/install-profile";
-import { assertCodegraphRetirementGate, recordFreshHostCodegraphMarkers } from "../../installer/install-state-migration";
+import { assertCodegraphRetirementGate, recordFreshHostCodegraphMarkers } from "../../installer/codegraph-retirement";
 import { stagedSkillRoot } from "../../../effects/host-skill-roots";
 import { projectStagedSkills } from './external-skills';
 import { homeDir, loadSkillSurfaceCatalog, withProcessEnv } from './shared';

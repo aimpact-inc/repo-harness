@@ -7,15 +7,17 @@ import { realpathSync } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import { assertOverridesCarried } from './commands/install';
-import { migrateRuntimeHostConfig, retireClaudeHookAdapters } from './installer/install-profile';
-import { assertCodegraphRetirementGate, migrateInstallState, runtimeCodegraphGateHosts } from './installer/install-state-migration';
+import { readInstallState, retireClaudeHookAdapters } from './installer/install-profile';
+import { assertCodegraphRetirementGate, runtimeCodegraphGateHosts } from './installer/codegraph-retirement';
+import { prepareHostState } from './installer/host-state';
+import { adoptReleasedHooks } from './installer/released-hook-adoption';
 import { pathRecordsDigest, readPathRecords } from '../effects/host-config/path-records';
 import { GLOBAL_RULES_REFRESH_STEP, RETIRED_AGENT_FLEET_STEP, RETIRED_CLI_LINK_STEP, RETIRED_CLI_REFERENCES_STEP, RETIRED_WAZA_HOST_SURFACES_STEP, HERDR_CORE_STEP, runGlobalRuntimeSetup, type GlobalRuntimeResult } from './commands/global-runtime';
 import { MIGRATE_AUTOPILOT_STEP } from './commands/global-runtime/configuration';
 import { assertCandidateReconciliationReceipt, assertInstalledAdapterProjection, CANDIDATE_RECONCILIATION_PROTOCOL, CLOUD_MAINTENANCE_HANDOFF_ENV, STAGED_SKILLS_HANDOFF_ENV, candidatePackageIdentity, consumeCandidateReconciliationCapability, parseCandidateRequest, routeRegistryDigest, type CandidateReconciliationReceipt } from './commands/candidate-reconciliation';
-import { applyInstallSelection, rollbackRuntimeHostConfig, migrateInParentTransaction, requireInstallState, resolveRecordedSelection } from './installer/install-profile';
+import { applyInstallSelection, rollbackRuntimeHostConfig, prepareInParentTransaction, requireInstallState, resolveRecordedSelection } from './installer/install-profile';
 import { commandPluginRepairLines } from './installer/selection-lines';
-import { installStateForPlanning, mcpLocalConfigCheck, refusedPaths, registerArchitecturePlugin, selectionLines } from './runtime-transaction';
+import { mcpLocalConfigCheck, refusedPaths, registerArchitecturePlugin, selectionLines } from './runtime-transaction';
 
 function candidateSourceRoot(): string {
   return realpathSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..'));
@@ -58,7 +60,7 @@ export function runCandidateRuntimeReconciliation(
   // This package version owns the resolution: it knows the plugins that it ships.
   // The parent reads and writes no install state after this handoff: this commit owns
   // the whole state, including the Pi package and Pi skill-root receipts.
-  const profile = installStateForPlanning(env)?.profile ?? 'local';
+  const profile = readInstallState(env)?.profile ?? 'local';
   const hostMaintenance = request.host_adapters || (profile === 'cloud' && cloudMaintenanceTransaction === request.transaction_id);
   const complete = request.sync_skill && hostMaintenance;
   const hostAdapters = profile === 'local' && request.host_adapters;
@@ -66,10 +68,10 @@ export function runCandidateRuntimeReconciliation(
   assertOverridesCarried(hostAdapters ? request.target : null, request.overrides ?? [], env);
   assertCodegraphRetirementGate(env, runtimeCodegraphGateHosts(request.target), { profile });
   if (profile === 'cloud') retireClaudeHookAdapters(env, true);
-  // A released parent holds the lock; its transaction keeps the state, and the ledger keeps the records.
-  migrateInParentTransaction(request.transaction_backup_root, env, () => {
-    migrateInstallState(env, request.transaction_backup_root, profile);
-    if (hostAdapters) migrateRuntimeHostConfig(env);
+  // The parent holds the lock, and its transaction keeps the state and the ledger.
+  prepareInParentTransaction(env, () => {
+    prepareHostState(env, request.transaction_backup_root);
+    if (hostAdapters) adoptReleasedHooks(env);
   });
   const state = requireInstallState(env);
   const resolved = resolveRecordedSelection(state, request.target, env, { partial: !complete });

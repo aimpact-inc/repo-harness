@@ -1,5 +1,4 @@
-import { migrateCodexConfigRecords } from '../codex-config-migration';
-import { migrateJsonConfigRecords } from '../json-config-migration';
+import { adoptReleasedHooks } from '../released-hook-adoption';
 import { NO_OVERRIDES } from '../../../core/host-config/override';
 import { CODEX_CONFIG_FRAGMENTS, codexConfigValue, namingTomlFile, tomlFragment } from '../../../core/host-config/toml-fragment';
 import type { FragmentRequest } from '../../../core/host-config/types';
@@ -76,7 +75,6 @@ function keptLine(value: unknown): string {
 
 function ensureRequestUserInputToml(): WriteResult['files'][number] {
   const filePath = globalTomlConfigPath();
-  migrateCodexConfigRecords(process.env);
   const created = !fs.existsSync(filePath);
   const current = created ? '' : fs.readFileSync(filePath, 'utf-8');
   let request: FragmentRequest<string> | null;
@@ -128,7 +126,7 @@ class CodexTarget implements AgentTarget {
     const filePath = globalConfigPath();
     // An unresolved hook runtime stops the install before the first write.
     buildHookExecCommand(process.env);
-    migrateJsonConfigRecords(process.env);
+    adoptReleasedHooks(process.env);
     // A config.toml that rh cannot edit stops the install before any hook write.
     const tomlResult = ensureRequestUserInputToml();
     const created = !fs.existsSync(filePath);

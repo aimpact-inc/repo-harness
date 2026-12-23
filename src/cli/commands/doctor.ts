@@ -14,7 +14,7 @@ import {
 import { ownedPath, pathRecordIsCurrent, pathRecordKey, readPathRecords } from '../../effects/host-config/path-records';
 import { hostConfigPaths, readLedger } from '../../effects/host-config/store';
 import { formatCodegraphRecoveryAction } from '../installer/configuration-ownership';
-import { inspectHostCodegraphRetirement } from '../installer/install-state-migration';
+import { inspectHostCodegraphRetirement } from '../installer/codegraph-retirement';
 import { requireHome } from '../../effects/repo-harness-home';
 import { enabledPlugins, readRecordedInstallState, type InstallProfile } from '../../effects/host-config/install-state';
 import { REMOTE_ONLY_GUIDANCE } from '../installer/command-environment';

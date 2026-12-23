@@ -4,7 +4,7 @@ import { delimiter, dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { copyPackageRuntimeFixture, tmpWorkspace, writeBunWrapper } from '../helpers/repo-fixture';
-import { adoptPiPackage, installPiPackage, ownedPiPackages, piPackagePresent, planPiPackage, retirePiAntigravityAcpPackage } from '../../src/cli/installer/pi-package';
+import { installPiPackage, ownedPiPackages, piPackagePresent, planPiPackage, retirePiAntigravityAcpPackage } from '../../src/cli/installer/pi-package';
 import { installStateStatus, prepareInstallSelectionSwitch, readInstallState, versions } from '../../src/cli/installer/install-profile';
 import { ownedPath } from '../../src/effects/host-config/path-records';
 import { openHostConfigGate, rollbackHostConfigTransaction } from '../../src/effects/host-config/gate';
@@ -16,9 +16,8 @@ import { hostSkillRoot } from '../../src/effects/host-skill-roots';
 import { checkPiHost } from '../../src/cli/commands/doctor';
 import { dependencies } from '../../package.json';
 import { runTransactionalRuntimeRefresh } from '../../src/cli/runtime-transaction';
-import { installStateFixturePath, recordInstallOwnership, seedGlobalPackageFixture } from '../helpers/install-ownership';
+import { installStateFixturePath, recordInstallOwnership, recordPiEntry, seedGlobalPackageFixture } from '../helpers/install-ownership';
 import { runUserUninstall } from '../../src/cli/installer/uninstall';
-import { migrateInstallState } from '../../src/cli/installer/install-state-migration';
 import { bunGlobalPackageRoot } from '../../src/cli/installer/skill-projection';
 import { piAgentDir } from '../../src/effects/pi-agent-dir';
 import { PI_PACKAGE_BIN, piExecutable } from '../../src/effects/pi-executable';
@@ -245,39 +244,6 @@ describe('Pi package and skill installation', () => {
     expect(openHostConfigGate({ env }).revert([f.settings]).map(entry => entry.action)).toEqual(['text_removed']);
     expect(JSON.parse(readFileSync(f.settings, 'utf8'))).toEqual({ theme: 'user', packages: ['npm:other-package'] });
   }));
-
-  test('the one-shot move to protocol 5 records a protocol 4 Pi claim only while its entry is in the Pi settings', () => {
-    for (const present of [true, false]) fixture(f => {
-      recordPiSelection(f.env);
-      const path = installStateFixturePath(f.env);
-      const state = JSON.parse(readFileSync(path, 'utf8'));
-      writeFileSync(path, JSON.stringify({ ...state, protocol: 4, pi_packages: [f.source] }));
-      if (present) f.setPackages(['npm:other-package', relative(f.env.PI_CODING_AGENT_DIR, f.source)]);
-      migrateInstallState(f.env);
-      const moved = JSON.parse(readFileSync(path, 'utf8'));
-      expect([moved.protocol, 'pi_packages' in moved, ownedPiPackages(f.env)]).toEqual([5, false, present ? [f.source] : []]);
-      // Ownership probe P3: the moved claim is adopted text, a record only while the entry of this source is on disk.
-      expect(openHostConfigGate({ env: f.env }).recorded(join(f.env.PI_CODING_AGENT_DIR!, 'settings.json')).map((record) => record.preimage === record.inserted)).toEqual(present ? [true] : []);
-    });
-    // Pi switched off: only the previous snapshot holds the claim, and the user registers the package by hand later.
-    for (const protocol of [3, 4] as const) fixture(f => {
-      recordInstallOwnership([], f.env);
-      const path = installStateFixturePath(f.env);
-      const base = JSON.parse(readFileSync(path, 'utf8'));
-      const { previous: _none, ...fields } = base;
-      const piFields = { ...fields, ...versions(PI_FULL_PLUGINS), selection: PI_FULL_PLUGINS, protocol };
-      const claim = { owner: 'pi', authority: 'repo-harness-install-transaction', removal: 'managed-surfaces-only', path: f.source,
-        type: 'pi-package', content_hash: null, managed_marker: 'pi-package-source', symlink_target: null };
-      writeFileSync(path, JSON.stringify(protocol === 3
-        ? { ...base, protocol, ownership_manifest: [], previous: { ...piFields, ownership_manifest: [claim] } }
-        : { ...base, protocol, pi_packages: [], previous: { ...piFields, pi_packages: [f.source] } }));
-      f.setPackages(['npm:other-package', relative(f.env.PI_CODING_AGENT_DIR, f.source)]);
-      migrateInstallState(f.env);
-      expect(ownedPiPackages(f.env)).toEqual([]);
-      expect(runUserUninstall({ target: 'both', env: f.env }).exitCode).toBe(0);
-      expect([f.packages(), f.argv().filter(args => args[0] === 'remove')]).toEqual([['npm:other-package', relative(f.env.PI_CODING_AGENT_DIR, f.source)], []]);
-    });
-  });
 
   test('pre-existing relative Pi entry is present and is not installed again', () => fixture(f => {
     f.setPackages(['npm:other-package', relative(f.env.PI_CODING_AGENT_DIR, f.source)]);
@@ -557,12 +523,12 @@ describe('Pi package and skill installation', () => {
   test('the retirement removes the recorded antigravity-acp provider entry and releases an absent one', () => fixture(f => {
     const retired = 'npm:pi-antigravity-acp-provider@0.1.23';
     f.setPackages(['npm:other-package', retired]);
-    adoptPiPackage(retired, f.env);
+    recordPiEntry(retired, f.env);
     expect(ownedPiPackages(f.env)).toEqual([retired]);
     expect(retirePiAntigravityAcpPackage(f.env)).toMatchObject({ status: 'ok', source: retired });
     expect([f.packages(), ownedPiPackages(f.env)]).toEqual([['npm:other-package'], []]);
     f.setPackages(['npm:other-package', retired]);
-    adoptPiPackage(retired, f.env);
+    recordPiEntry(retired, f.env);
     f.setPackages(['npm:other-package']);
     expect(retirePiAntigravityAcpPackage(f.env)).toMatchObject({ status: 'ok', source: retired });
     expect(ownedPiPackages(f.env)).toEqual([]);

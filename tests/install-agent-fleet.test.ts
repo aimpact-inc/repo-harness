@@ -443,56 +443,6 @@ describe("install-agent-fleet", () => {
     }
   }, 30_000);
 
-  test("the replaced-agents copies of an older --force move to the vault once, also across a fleet change; a file that --force did not write stops the migration", () => {
-    const { root, home } = setupFakeHome("install-agent-fleet-replaced-agents");
-    try {
-      // An older fleet version wrote the file; this run imports the copy and then refreshes the file.
-      const older = join(root, "older");
-      cpSync(FLEET_SOURCE_DIR, older, { recursive: true });
-      writeFileSync(join(older, "explorer.md"), `${readFileSync(join(older, "explorer.md"), "utf8")}\nOlder role instruction.\n`);
-      expect(runInstaller(home, older).status).toBe(0);
-      const dir = join(home, ".repo-harness/replaced-agents");
-      const target = join(home, ".claude/agents/explorer.md");
-      const earliest = join(dir, "claude-explorer.md.2026-01-01T00-00-00-000Z-1.bak");
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, "claude-explorer.md.2026-01-02T00-00-00-000Z-2.bak"), "later\n");
-      writeFileSync(earliest, "original\n");
-      const migrated = runInstaller(home, FLEET_SOURCE_DIR);
-      expect(migrated.status).toBe(0);
-      expect(migrated.stdout).toContain(`[fleet] ${target}: the user file in ${earliest} is now in the rh vault`);
-      expect(migrated.stdout).toContain("[fleet] claude/explorer.md: installed");
-      expect(readPathRecords({ HOME: home })[pathRecordKey({ HOME: home }, target)]?.kind).toBe("replaced");
-      expect(runInstaller(home, FLEET_SOURCE_DIR).stdout).not.toContain("is now in the rh vault");
-      expect(openHostConfigGate({ env: { HOME: home } }).revertPaths([target]).map((entry) => entry.action)).toEqual(["restored"]);
-      expect(readFileSync(target, "utf8")).toBe("original\n");
-      writeFileSync(join(dir, "notes.txt"), "mine\n");
-      const stray = runInstaller(home, FLEET_SOURCE_DIR);
-      expect(stray.status).not.toBe(0);
-      expect(stray.stderr).toContain(`${join(dir, "notes.txt")} is not a fleet copy that rh wrote`);
-      expect(readFileSync(target, "utf8")).toBe("original\n");
-
-      // The revert released the record and the copies stay. A generated copy that the user puts back has no record:
-      // its import proves nothing, so the uninstall keeps the user's file and names the vault copy.
-      rmSync(join(dir, "notes.txt"));
-      const generated = readFileSync(join(FLEET_SOURCE_DIR, "explorer.md"), "utf8");
-      writeFileSync(target, generated);
-      const reinstalled = runInstaller(home, FLEET_SOURCE_DIR);
-      expect([reinstalled.status, reinstalled.stdout]).toEqual([0, expect.stringContaining(`[fleet] ${target}: the user file in ${earliest} is now in the rh vault; no record proves that rh wrote the file there now, so rh uninstall keeps it and names the vault copy`)]);
-      const [kept] = openHostConfigGate({ env: { HOME: home } }).revertPaths([target]);
-      expect({ action: kept?.action, code: kept?.code, file: readFileSync(target, "utf8") })
-        .toEqual({ action: "kept_edited", code: "host_config_identity_missing", file: generated });
-      expect(readFileSync(kept!.vault!, "utf8")).toBe("original\n");
-
-      const forced = runInstaller(home, FLEET_SOURCE_DIR, ["--force"]);
-      expect(forced.status, forced.stdout + forced.stderr).toBe(0);
-      expect(forced.stdout).toContain("[fleet] claude/explorer.md: replaced (backup:");
-      const [restored] = openHostConfigGate({ env: { HOME: home } }).revertPaths([target]);
-      expect([restored?.action, readFileSync(target, "utf8")]).toEqual(["restored", generated]);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  }, 30_000);
-
   test("--force does not write through an agent link: a link to a user file and a dangling link are refused per file; a record of an earlier release keeps its link", () => {
     const { root, home } = setupFakeHome("install-agent-fleet-linked");
     try {

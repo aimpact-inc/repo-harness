@@ -81,8 +81,7 @@ function treeEntriesAreCovered(path: string): boolean {
 /**
  * The entry at the key holds what rh recorded, by content only. For a linked
  * record the key must still be a link that names `link_target`, and that file
- * must hold `committed`. Ownership needs the identity too (`pathRecordProof`);
- * only the one-shot adoption (`adoptedIdentity`) reads content alone.
+ * must hold `committed`. Ownership needs the identity too (`pathRecordProof`).
  */
 export function pathRecordContentHolds(key: string, record: PathRecord): boolean {
   const stat = lstatSync(key, { throwIfNoEntry: false });
@@ -101,18 +100,6 @@ export function pathRecordContentHolds(key: string, record: PathRecord): boolean
   } catch {
     return false;
   }
-}
-
-/**
- * The one-shot adoption of a record that has no identity (JD 7001045792): the
- * identity of an entry that holds what rh recorded, observed before and after
- * its content check. Null when the content differs or the entry changed during
- * the check. Only the ledger move and the install-state migration call it.
- */
-export function adoptedIdentity(key: string, record: PathRecord): string | null {
-  const entry = pathRecordEntry(key, record);
-  const before = observeEntryIdentity(entry);
-  return before !== null && pathRecordContentHolds(key, record) && observeEntryIdentity(entry) === before ? before : null;
 }
 
 export interface WholePathLinkOps {

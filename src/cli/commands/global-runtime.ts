@@ -9,8 +9,9 @@ import { delimiter } from "path";
 import { applyGlobalContextRefresh, globalRuntimeContextHosts, preflightGlobalContextRefresh } from "../installer/global-context";
 import { syncCrossReviewSkills } from "./init";
 import { hasRecordedAntigravityState } from "../installer/targets/antigravity";
-import { withHostConfigTransaction, migrateRuntimeHostConfig, recoverRetiredAgentFleet, recoverRetiredWazaRules, requireInstallState, retireClaudeHookAdapters } from "../installer/install-profile";
-import { assertCodegraphRetirementGate, recordFreshHostCodegraphMarkers, runtimeCodegraphGateHosts } from "../installer/install-state-migration";
+import { withHostConfigTransaction, recoverRetiredAgentFleet, recoverRetiredWazaRules, requireInstallState, retireClaudeHookAdapters } from "../installer/install-profile";
+import { assertCodegraphRetirementGate, recordFreshHostCodegraphMarkers, runtimeCodegraphGateHosts } from "../installer/codegraph-retirement";
+import { adoptReleasedHooks } from "../installer/released-hook-adoption";
 import { enabledPlugins, readRecordedInstallState, type InstallProfile } from "../../effects/host-config/install-state";
 import { installSelectionCommand, ownerEnabled } from "../../core/skill-surface/plugin-manifest";
 import { REMOTE_ONLY_GUIDANCE } from "../installer/command-environment";
@@ -77,7 +78,7 @@ export function runGlobalRuntimeSetup(opts: GlobalRuntimeOptions = {}): GlobalRu
       if (profile === 'cloud') retireClaudeHookAdapters(env, true);
       recoverRetiredAgentFleet(env);
       recoverRetiredWazaRules(env);
-      if (profile === 'local' && opts.hostAdapters !== false) migrateRuntimeHostConfig(env);
+      if (profile === 'local' && opts.hostAdapters !== false) adoptReleasedHooks(env);
     });
   } catch (error) {
     if (error instanceof RuntimeSetupFailure) return error.result;

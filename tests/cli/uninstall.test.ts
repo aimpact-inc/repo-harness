@@ -1,7 +1,7 @@
 import { createHash } from 'crypto';
 import { retireWazaHostSurfaces, versions, withHostConfigTransaction } from '../../src/cli/installer/install-profile';
 import { beforeAll, test, expect } from 'bun:test';
-import { installStateFixturePath, recordLegacyInstallOwnership, recordPluginSelection, seedGlobalPackageFixture, seedPathRecords, withTempHome } from '../helpers/install-ownership';
+import { FLOOR_COMMANDS, installStateFixturePath, PRE_FLOOR_HOSTS, seedGlobalPackageFixture, seedPathRecords, withTempHome } from '../helpers/install-ownership';
 import { runInstall } from '../../src/cli/commands/install';
 import { ensureHerdrCore } from '../../src/cli/commands/global-runtime';
 import { HC_MIN_VERSION } from '../../src/core/terminal/herdr-pin';
@@ -16,8 +16,6 @@ import { tmpdir } from 'os';
 import { dirname, join, relative } from 'path';
 import { spawnSync } from 'child_process';
 import { runUserUninstall } from '../../src/cli/installer/uninstall';
-import { configurationReceiptPath } from '../../src/cli/installer/configuration-ownership';
-import { migrateCodexConfigRecords, planCodexConfigMigration } from '../../src/cli/installer/codex-config-migration';
 import { requestUserInputFragment } from '../../src/cli/installer/targets/codex';
 import { applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentRetirement } from '../../src/cli/installer/targets/antigravity';
 import { tomlFragment } from '../../src/core/host-config/toml-fragment';
@@ -43,9 +41,9 @@ function rhWritesInputMode(env: NodeJS.ProcessEnv, path: string) {
 function ledger(home: string) { return JSON.parse(readFileSync(join(home,'.repo-harness/config/ledger.json'),'utf8')); }
 function tree(home: string): string { return readdirSync(home, {recursive:true}).sort().map(String).map(p => {try{return `${p}:${readFileSync(join(home,p),'utf8')}`;}catch{return p;}}).join('\n'); }
 test('restores original config, preserves siblings and archives, dry run is byte-identical', () => fixture((home, env) => {
- // An earlier rh version recorded its Codex change in the receipt; the first uninstall migrates it to the ledger.
- put(home,'.codex/config.toml','default_mode_request_user_input = true\nmodel = "user"\n');
- put(home,'.repo-harness/configuration-restore.json',JSON.stringify({protocol:1,changes:[{path:join(home,'.codex/config.toml'),selector:'default_mode_request_user_input',before:'default_mode_request_user_input = false\n',installed:'default_mode_request_user_input = true\n',active:true}]}));
+ put(home,'.codex/config.toml','default_mode_request_user_input = false\nmodel = "user"\n');
+ openHostConfigGate({env}).apply([{path:join(home,'.codex/config.toml'),fragments:[requestUserInputFragment(readFileSync(join(home,'.codex/config.toml'),'utf8'),true)!]}]);
+ expect(readFileSync(join(home,'.codex/config.toml'),'utf8')).toBe('default_mode_request_user_input = true\nmodel = "user"\n');
  put(home,'.claude/settings.json',JSON.stringify({theme:'dark',hooks:{...buildManagedHooks('claude'),UserPromptSubmit:[{hooks:[{type:'command',command:'user-hook'}]}]}}));
  put(home,'.repo-harness/config.json',JSON.stringify({refactor_recommendations:{enabled:true},architecture:{projection_provider:'archctx',projection_apply:'manual'},custom:42}));
  put(home,'vault/archive.md','keep'); put(home,'.repo-harness/history/log','keep');
@@ -58,23 +56,19 @@ test('restores original config, preserves siblings and archives, dry run is byte
  expect(JSON.parse(readFileSync(join(home,'.repo-harness/config.json'),'utf8'))).toEqual({custom:42});
  expect(readFileSync(join(home,'vault/archive.md'),'utf8')).toBe('keep');
  expect(runUserUninstall({target:'both',env}).status).toBe('complete');
- expect({receipt:existsSync(configurationReceiptPath(home)),files:ledger(home).files}).toEqual({receipt:false,files:{}});
+ expect(ledger(home).files).toEqual({});
 }));
-test('an interrupted change in the receipt fails closed with its recovery step only for the target that owns its file', () => {
- // A pending entry of the other host stays in the receipt, byte for byte, and does not block this target.
- const rows=[{pending:['codex'],target:'both',status:'partial'},{pending:['codex'],target:'claude',status:'complete'},{pending:['claude'],target:'codex',status:'complete'},{pending:['codex','claude'],target:'claude',status:'partial'}] as const;
- for(const row of rows) fixture((home,env)=>{
-  const name=JSON.stringify(row);
-  const paths={codex:join(home,'.codex/config.toml'),claude:join(home,'.claude/settings.json')};
-  const selectors={codex:'default_mode_request_user_input',claude:'allowedTools.codegraph'};
-  put(home,'.codex/config.toml','default_mode_request_user_input = true\n');
-  put(home,'.repo-harness/configuration-restore.json',JSON.stringify({protocol:1,changes:[],pending:{id:'x',before:row.pending.map((host)=>({path:paths[host],selector:selectors[host],value:null}))}}));
-  const before=tree(home);const receipt=readFileSync(configurationReceiptPath(home),'utf8');const result=runUserUninstall({target:row.target,env});
-  expect(result.status,name).toBe(row.status);
-  expect(result.lines.join('\n').includes('from its value in the "pending" block'),name).toBe(row.status==='partial');
-  if(row.status==='partial') expect(tree(home),name).toBe(before); else expect(readFileSync(configurationReceiptPath(home),'utf8'),name).toBe(receipt);
- });
-});
+test.each(Object.keys(PRE_FLOOR_HOSTS))('%s: the dry run and the uninstall change nothing and name both upgrade commands (#4505)',(name)=>fixture((home,env)=>{
+ put(home,'.codex/hooks.json',JSON.stringify({hooks:buildManagedHooks('codex')}));
+ PRE_FLOOR_HOSTS[name]!(env);
+ const before=tree(home);
+ for(const dryRun of [true,false]) for(const target of ['both','claude'] as const){
+  const result=runUserUninstall({target,env,dryRun});
+  expect(result.exitCode,`${target} ${dryRun}`).not.toBe(0);
+  for(const command of FLOOR_COMMANDS) expect(result.lines.join('\n')).toContain(command);
+  expect(tree(home)).toBe(before);
+ }
+}));
 test('user edits are preserved and return partial, with the ledger record retained', () => fixture((home,env)=>{
  rhWritesInputMode(env,join(home,'.codex/config.toml'));
  put(home,'.codex/config.toml','default_mode_request_user_input = false\n');
@@ -149,45 +143,6 @@ test('a symlinked host root is followed: rh entries go from the linked hook file
  expect(runUserUninstall({target:'both',env}).exitCode).toBe(0);expect(Object.values(JSON.parse(readFileSync(join(home,'outside/hooks.json'),'utf8')).hooks).flat()).toEqual([]);expect(lstatSync(join(home,'.codex')).isSymbolicLink()).toBe(true);
 }));
 
-test('active legacy CodeGraph receipts never block other-host uninstall or prevent removing other managed surfaces, while inactive CodeGraph receipts complete cleanly',()=>fixture((home,env)=>{
- const claudePath=join(home,'.claude.json');
- const codexPath=join(home,'.codex/config.toml');
- const codexHooks=join(home,'.codex/hooks.json');
- const claudeContent=JSON.stringify({mcpServers:{codegraph:{command:'new'},user:{command:'keep'}},allowedTools:['user-tool','mcp__codegraph__*']});
- const codexContent='model = "user"\n[mcp_servers.codegraph]\ncommand = "cg"\n';
- put(home,'.claude.json',claudeContent);
- put(home,'.codex/config.toml',codexContent);
- put(home,'.codex/hooks.json',JSON.stringify({hooks:buildManagedHooks('codex')}));
- // Only a Codex active receipt exists: targeted Claude uninstall completes cleanly without touching Codex.
- put(home,'.repo-harness/configuration-restore.json',JSON.stringify({protocol:1,changes:[
-  {path:codexPath,selector:'mcp_servers.codegraph',before:null,installed:'[mcp_servers.codegraph]\ncommand = "cg"\n',active:true},
- ]}));
- expect(runUserUninstall({target:'claude',env,dryRun:true}).status).toBe('complete');
- expect(runUserUninstall({target:'claude',env}).status).toBe('complete');
- expect(readFileSync(codexPath,'utf8')).toBe(codexContent);
-
- // Codex uninstall keeps the active legacy CodeGraph receipt untouched as unresolved, but still removes managed hooks.
- const codexPreview=runUserUninstall({target:'codex',env,dryRun:true});
- expect(codexPreview.status).toBe('partial');
- expect(codexPreview.lines.join('\n')).toContain('bun add -g repo-harness@0.40.2 --no-cache');
- const codexApply=runUserUninstall({target:'codex',env});
- expect(codexApply.status).toBe('partial');
- expect(codexApply.lines.join('\n')).toContain('bun add -g repo-harness@0.40.2 --no-cache');
- expect(Object.values(JSON.parse(readFileSync(codexHooks,'utf8')).hooks).flat()).toEqual([]);
- expect(readFileSync(codexPath,'utf8')).toBe(codexContent);
-
- // Inactive CodeGraph receipts from earlier uninstalls do not block uninstall.
- put(home,'.repo-harness/configuration-restore.json',JSON.stringify({protocol:1,changes:[
-  {path:claudePath,selector:'mcpServers.codegraph',before:null,installed:JSON.stringify({command:'new'}),active:false},
-  {path:claudePath,selector:'allowedTools.codegraph',before:null,installed:JSON.stringify('mcp__codegraph__*'),active:false},
-  {path:codexPath,selector:'mcp_servers.codegraph',before:null,installed:'[mcp_servers.codegraph]\ncommand = "cg"\n',active:false},
- ]}));
- expect(runUserUninstall({target:'both',env,dryRun:true}).status).toBe('complete');
- expect(runUserUninstall({target:'both',env}).status).toBe('complete');
- expect(readFileSync(claudePath,'utf8')).toBe(claudeContent);
- expect(readFileSync(codexPath,'utf8')).toBe(codexContent);
-}));
-
 /** A protocol 5 state and a `created` core record of each path, as an install leaves them. */
 function profile(home: string, entries: readonly { path: string; committed: PathCommitted; kind?: 'user_managed' }[]) {
  const env={HOME:home};
@@ -196,11 +151,6 @@ function profile(home: string, entries: readonly { path: string; committed: Path
 }
 function ownedFile(path: string, content: string) { return {path,committed:{type:'file' as const,sha256:`sha256:${createHash('sha256').update(content).digest('hex')}`}}; }
 function ownedLink(path: string, target: string) { return {path,committed:{type:'symlink' as const,target}}; }
-/** A protocol 3 state with a manifest section record: the uninstall entry migrates it once. */
-function legacyProfile(home: string, path: string, content: string) {
- const entry={owner:'architecture',authority:'repo-harness-install-transaction',removal:'managed-surfaces-only',path,type:'managed-file',content_hash:`sha256:${createHash('sha256').update(content).digest('hex')}`,managed_marker:'codegraph-config-projection',symlink_target:null};
- put(home,relative(home,installStateFixturePath({HOME:home})),JSON.stringify({protocol:3,...versions(['architecture']),selection:['architecture'],transaction_id:'fixture',applied_at:new Date().toISOString(),ownership_manifest:[entry],previous:null}));
-}
 test('removes profile-owned rules, restores a file that rh replaced, and retires profile but preserves user files',()=>fixture((home,env)=>{
  const path=join(home,'.codex/rules/anti-patterns.md');put(home,'.codex/rules/anti-patterns.md','owned');put(home,'.codex/rules/user.md','user');
  profile(home,[ownedFile(path,'owned')]);
@@ -276,8 +226,10 @@ test('modified profile-owned rule remains retryable with ownership retained',()=
  const path=join(home,'.codex/rules/anti-patterns.md');put(home,'.codex/rules/anti-patterns.md','user-edited');profile(home,[ownedFile(path,'owned')]);
  expect(runUserUninstall({target:'both',env}).status).toBe('partial');expect(readFileSync(path,'utf8')).toBe('user-edited');expect(existsSync(join(home,'.repo-harness/install-state.json'))).toBe(true);
  expect(Object.keys(ledger(home).paths)).toEqual([pathRecordKey({HOME:home},path)]);
- const agent=join(home,'.claude/agents/explorer.md');put(home,'.claude/agents/explorer.md','fleet copy');
- openHostConfigGate({env}).adoptReplacedPath(agent,'core',Buffer.from('old user file'));
+ const agent=join(home,'.claude/agents/explorer.md');put(home,'.claude/agents/explorer.md','old user file');
+ openHostConfigGate({env}).writePaths([{path:agent,owner:'core',replace:true,entry:{type:'file',bytes:Buffer.from('fleet copy')}}]);
+ // A record that the bridge release moved from an older store has no identity.
+ const moved=ledger(home);delete moved.paths[pathRecordKey(env,agent)].identity;put(home,'.repo-harness/config/ledger.json',JSON.stringify(moved));
  const copy=join(home,'.repo-harness/config/vault',createHash('sha256').update('old user file').digest('hex'));
  for (const dryRun of [true,false]) {
   const result=runUserUninstall({target:'both',env,dryRun});
@@ -320,33 +272,6 @@ test('an uninstall keeps a personal file and a foreign skill that a path record 
  profile(home,[ownedFile(personal,'mine'),{path:foreign,committed:{type:'directory' as const,sha256:hashManagedTree(foreign)}}]);
  expect(runUserUninstall({target:'both',env}).status).toBe('complete');
  expect([readFileSync(personal,'utf8'),readFileSync(join(foreign,'SKILL.md'),'utf8')]).toEqual(['mine','mine']);
-}));
-// A protocol 4 state comes after the move that gave the ledger its path records, so it has no protocol 1 ledger.
-test.each([[3,1],[3,2],[4,2]])('a protocol %i install state with a protocol %i ledger: the dry run writes nothing and reports what the uninstall does',(stateProtocol,ledgerProtocol)=>fixture((home,env)=>{
- const rule=join(home,'.codex/agents/explorer.toml');put(home,'.codex/agents/explorer.toml','owned');
- rhWritesInputMode(env,join(home,'.codex/config.toml'));
- const lockPath=join(home,'.agents/.skill-lock.json');
- if(stateProtocol===3) recordLegacyInstallOwnership([rule],env);
- else {
-  // A protocol 4 staged skill whose Skills CLI lock stanza matches, as a lock restored from a backup does (GK-3222-3).
-  put(home,'source/SKILL.md','keep');mkdirSync(join(home,'.agents/skills'),{recursive:true});const staged=join(home,'.agents/skills/think');symlinkSync(join(home,'source'),staged);
-  put(home,'.agents/.skill-lock.json',`${JSON.stringify({version:3,skills:{think:{source:'tw93/Waza'},'user-skill':{source:'user/repo'}}},null,2)}\n`);
-  profile(home,[ownedFile(rule,'owned'),ownedLink(staged,join(home,'source'))]);
-  const state=installStateFixturePath(env);writeFileSync(state,JSON.stringify({...JSON.parse(readFileSync(state,'utf8')),protocol:4,pi_packages:[]}));
- }
- // The ledger as an earlier rh version left it.
- const {paths,retired:_retired,recovery:_recovery,tools:_tools,...text}=ledger(home);
- writeFileSync(join(home,'.repo-harness/config/ledger.json'),JSON.stringify(ledgerProtocol===1?{...text,protocol:1}:{...text,protocol:2,paths}));
- const before=tree(home);
- const dryRun=runUserUninstall({target:'both',dryRun:true,env});
- expect(dryRun.lines).toContain(`[reverted] ${pathRecordKey(env,rule)}: unchanged transaction-owned surface`);
- expect(tree(home)).toBe(before);
- const result=runUserUninstall({target:'both',env});
- expect({exitCode:dryRun.exitCode,items:dryRun.items}).toEqual({exitCode:result.exitCode,items:result.items});
- expect(result.exitCode,result.lines.join('\n')).toBe(0);
- // The protocol 4 state proves no stanza bytes: the move claims no lock stanza, and the uninstall leaves the lock as it was.
- if(stateProtocol===4) expect([dryRun.items.some((item)=>item.path===lockPath),openHostConfigGate({env}).recorded(lockPath),JSON.parse(readFileSync(lockPath,'utf8')).skills])
-  .toEqual([false,[],{think:{source:'tw93/Waza'},'user-skill':{source:'user/repo'}}]);
 }));
 const lockSkills=(lockPath:string)=>JSON.parse(readFileSync(lockPath,'utf8')).skills;
 test.each(['gone','edited'] as const)('ownership probes P1 and P2: a lock stanza that the Skills CLI wrote through the gate and that is %s now is never taken out by uninstall',(shape)=>fixture((home,env)=>{
@@ -539,12 +464,13 @@ test('uninstall retires a deleted rules file record without restoring the file',
  const {files,fragments}=ledger(home);
  expect({files,fragments}).toEqual({files:{},fragments:[]});
 }));
-test.each(['deleted','dangling link'] as const)('a %s config.toml with an active legacy receipt plans the same in the dry run and in the uninstall',(shape)=>fixture((home,env)=>{
+test.each(['deleted','dangling link'] as const)('a %s config.toml with a ledger record plans the same in the dry run and in the uninstall',(shape)=>fixture((home,env)=>{
  const path=join(home,'.codex/config.toml');
- put(home,'.repo-harness/configuration-restore.json',JSON.stringify({protocol:1,changes:[{path,selector:'default_mode_request_user_input',before:null,installed:'default_mode_request_user_input = true\n',active:true}]}));
  // A dangling link is still there, so its file is not absent: the records stay, in the preview as in the apply.
  const target=join(home,'dotfiles/config.toml');
- if(shape==='dangling link'){mkdirSync(join(home,'.codex'),{recursive:true});symlinkSync(target,path);}
+ if(shape==='dangling link'){put(home,'dotfiles/config.toml','');mkdirSync(join(home,'.codex'),{recursive:true});symlinkSync(target,path);}
+ rhWritesInputMode(env,path);
+ rmSync(shape==='deleted'?path:target);
  const dryRun=runUserUninstall({target:'codex',env,dryRun:true});
  expect(dryRun.lines).toContain(shape==='deleted'?`[note] ${path}: file already absent`:`[unresolved] ${target}: changed since rh wrote it; preserved: default_mode_request_user_input`);
  const result=runUserUninstall({target:'codex',env});
@@ -597,22 +523,6 @@ test.each([
  expect(result.lines).toContain(`[unresolved] ${join(home,path)}: ${name} was edited; preserved. Move your rules outside the markers, then delete the block.`);
 }));
 
-test('a protocol 3 manifest with codegraph-config-projection fails closed with 0.40.2 recovery in dry-run and apply without mutating host files',()=>fixture((home,env)=>{
- const path=join(home,'.codex/config.toml');
- const content='model = "user"\n[mcp_servers.codegraph]\ncommand = "cg"\n';
- put(home,'.codex/config.toml',content);
- legacyProfile(home,path,'[mcp_servers.codegraph]\ncommand = "cg"');
- const statePath=installStateFixturePath(env);
- const beforeHosts=hostTree(home);
- const beforeState=readFileSync(statePath,'utf8');
- for(const dryRun of [true,false]){
-  const result=runUserUninstall({target:'both',env,dryRun});
-  expect(result.exitCode,String(dryRun)).not.toBe(0);
-  expect(result.lines.join('\n'),String(dryRun)).toContain('bun add -g repo-harness@0.40.2 --no-cache');
- }
- expect(hostTree(home)).toBe(beforeHosts);
- expect(readFileSync(statePath,'utf8')).toBe(beforeState);
-}));
 test('a reverted record cannot delete a user same-value setting after no-op reinstall',()=>fixture((home,env)=>{
  const path=join(home,'.codex/config.toml');
  rhWritesInputMode(env,path);

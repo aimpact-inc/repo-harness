@@ -138,20 +138,19 @@ export interface HostConfigRevertEntry {
   readonly code?: 'host_config_restore_mismatch' | 'host_config_entry_replaced' | 'host_config_identity_missing' | 'host_config_entry_absent' | 'host_config_retired_link';
 }
 
-/** A fragment that an earlier rh version wrote, as its old record names it. */
+/** A fragment that rh wrote and that the ledger does not record. */
 export interface AdoptedFragment {
   readonly owner: string;
   readonly selector: string;
   readonly kind: FragmentRecord['kind'];
   readonly inserted: string;
   readonly preimage?: string;
-  readonly historical_ownership?: FragmentRecord['historical_ownership'];
 }
 
 /**
- * One-shot migration of a file that an earlier rh version wrote before the
- * ledger existed. `backup` is the file before rh, rebuilt from the old record.
- * The kind is `created` when `backup` is null, unless the migration names
+ * The adoption of a file that holds rh text and has no ledger record.
+ * `backup` is the file without that text. The kind is `created` when `backup`
+ * is null, unless the adoption names
  * `text_block` for a file that rh only added to and keeps no copy of.
  */
 export interface HostConfigAdoption {
@@ -174,11 +173,7 @@ export interface HostConfigRevertOptions {
 
 export interface HostConfigGateOptions {
   readonly env?: NodeJS.ProcessEnv;
-  /**
-   * A dry run or a preview: the gate reads the ledger as the schema move would
-   * leave it (`readProjectedLedger`), every revert is a dry run, and every
-   * other write is refused.
-   */
+  /** A dry run or a preview: every revert is a dry run, and every other write is refused. */
   readonly preview?: boolean;
 }
 
@@ -263,14 +258,6 @@ export interface HostConfigGate {
    */
   keepUserPaths(owner: string, scope: readonly string[], kept: readonly string[]): void;
   /**
-   * One-shot migration: rh's current file at `path` replaced the user file
-   * `backup` before the ledger had path records. The backup goes to the vault
-   * and the record becomes `replaced`. The path must have no record or a
-   * current `created` record of `owner`. The transaction records the import so that
-   * a rollback can undo it without replacing the live file.
-   */
-  adoptReplacedPath(path: string, owner: string, backup: Buffer, transaction?: string): void;
-  /**
    * Undo rh's recorded writes, for the named paths or for all; a path without
    * a record is not touched. With an owner or selector filter, only the
    * matching fragments go, by the per-fragment rule.
@@ -279,7 +266,7 @@ export interface HostConfigGate {
   /**
    * Record a file that has no record, with `baseline.state: unknown` and
    * `committed` set to the current file. It writes no host file. A path that
-   * already has a record keeps it (`recorded`), so a migration can run again.
+   * already has a record keeps it (`recorded`), so an adoption can run again.
    */
   adopt(path: string, adoption: HostConfigAdoption): 'adopted' | 'recorded';
   /**

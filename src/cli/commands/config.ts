@@ -7,8 +7,8 @@ import { repositoryConfigPaths, repositoryRestorePlan, resolveHostConfigReposito
 import { HostConfigError } from '../../core/host-config/types';
 import { isPathInside } from '../../effects/path-containment';
 import { collectRetired, configDiff, configStatus, type ConfigStatus, type FragmentDiff, type GcResult } from '../../effects/host-config/inspect';
-import { hostConfigPaths, hostPathKey, observeFile, readLedger, readProjectedLedger } from '../../effects/host-config/store';
-import { assertNoActiveLegacyCodegraphReceiptsForPaths, migrateInstallState, planInstallStateMigration } from '../installer/install-state-migration';
+import { hostConfigPaths, hostPathKey, observeFile, readLedger } from '../../effects/host-config/store';
+import { assertDirectUpgrade, prepareHostState } from '../installer/host-state';
 import { exitCodeOf, revertItem, type UninstallItem } from '../installer/uninstall';
 
 /**
@@ -67,8 +67,7 @@ export function runConfigDiff(env: NodeJS.ProcessEnv, path: string, options: { r
 
 /**
  * Revert one file through the gate, all of rh's fragments or one owner's.
- * The report and exit code follow `rh uninstall`. A dry run reads the ledger
- * as the schema move would leave it and takes no lock.
+ * The report and exit code follow `rh uninstall`. A dry run takes no lock.
  */
 export function runConfigRestore(env: NodeJS.ProcessEnv, path: string | undefined, options: { readonly owner?: string; readonly dryRun?: boolean; readonly repo?: string } = {}): ConfigCommandResult {
   try {
@@ -77,14 +76,13 @@ export function runConfigRestore(env: NodeJS.ProcessEnv, path: string | undefine
       if (path === undefined) throw new HostConfigError('host_config_invalid_path', 'name a file, or a repository with --repo');
       const paths = hostConfigPaths(env);
       const target = resolveUserConfigFile(env, path, paths);
-      assertNoActiveLegacyCodegraphReceiptsForPaths(env, [path, target]);
       const gate = openHostConfigGate({ env, preview: options.dryRun === true });
-      const others = options.owner === undefined ? [] : (options.dryRun ? readProjectedLedger : readLedger)(paths).fragments.filter((entry) => entry.file === target && entry.owner !== options.owner);
+      const others = options.owner === undefined ? [] : readLedger(paths).fragments.filter((entry) => entry.file === target && entry.owner !== options.owner);
       const entries = gate.revert([path], options.owner === undefined ? {} : { owner: options.owner });
       if (!entries.length) return [{ path: target, action: 'note', reason: options.owner === undefined ? 'rh has no record of this file' : `rh records no fragment of ${options.owner} in this file` }];
       return [...entries.map(revertItem), ...others.map((entry): UninstallItem => ({ path: target, action: 'kept', reason: `${entry.selector}: owned by ${entry.owner}` }))];
     };
-    return finishRestore(options.dryRun ? (planInstallStateMigration(env), revert()) : withRuntimeTransactionLock(globalRuntimeScope(env), () => { migrateInstallState(env); return revert(); }), options.dryRun === true);
+    return finishRestore(options.dryRun ? (assertDirectUpgrade(env), revert()) : withRuntimeTransactionLock(globalRuntimeScope(env), () => { prepareHostState(env); return revert(); }), options.dryRun === true);
   } catch (error) { return failure(error); }
 }
 
@@ -96,8 +94,8 @@ function finishRestore(items: readonly UninstallItem[], dryRun: boolean): Config
 /**
  * `--repo`: the records of one repository ledger under the selected worktree
  * root (D5, D6), or the one record at `path`. The dry run and the apply share
- * one read-only plan; the apply plans again under the runtime lock and runs no
- * user-level migration, since it never reads the user ledger. A record that
+ * one read-only plan; the apply plans again under the runtime lock. It never reads
+ * the user ledger. A record that
  * the target rule or the staging check refuses stays, with its reason.
  */
 function restoreRepository(env: NodeJS.ProcessEnv, repo: string, path: string | undefined, options: { readonly owner?: string; readonly dryRun?: boolean }): UninstallItem[] {
@@ -115,7 +113,7 @@ function restoreRepository(env: NodeJS.ProcessEnv, repo: string, path: string | 
 export function runConfigGc(env: NodeJS.ProcessEnv, options: { readonly dryRun?: boolean; readonly now?: Date } = {}): ConfigCommandResult {
   try {
     const run = (): GcResult => collectRetired(env, options);
-    const result = options.dryRun ? (planInstallStateMigration(env), run()) : withRuntimeTransactionLock(globalRuntimeScope(env), () => { migrateInstallState(env); return run(); });
+    const result = options.dryRun ? (assertDirectUpgrade(env), run()) : withRuntimeTransactionLock(globalRuntimeScope(env), () => { prepareHostState(env); return run(); });
     const verb = options.dryRun ? 'would delete' : 'deleted';
     return { exitCode: result.changed.length ? 1 : 0, json: result,
       lines: [...result.deleted.map((path) => `[gc] ${verb} ${path}`),

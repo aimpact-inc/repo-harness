@@ -2,7 +2,7 @@
 
 `rh install` is the host-runtime authority. It installs core and a
 selection of plugins, and records both in `~/.repo-harness/install-state.json`
-(install state protocol 3). Core is always installed. A plugin is installed
+(install state protocol 5). Core is always installed. A plugin is installed
 only when the selection includes it.
 
 ## Core and Plugins
@@ -350,16 +350,11 @@ unique. Each plugin version equals the core version. `selection` is required:
 `local`: releases before the cloud profile wrote none. The key does not change
 the protocol, because parents and candidates from 0.35.2 on hand off the same
 protocol 5 file and ignore the key. Any other shape fails
-with `install_state_invalid`. A protocol 3 or 4 state fails with
-`install_state_protocol_retired` and names `rh update`. Its one-shot move
-writes protocol 5. A protocol 4 `pi_packages` claim (or a protocol 3 Pi
-manifest surface) must name the Bun global package root with the `pi` plugin,
-else the move stops with `install_state_invalid_ownership`. The claim becomes a
-`pi` fragment record of `~/.pi/agent/settings.json` `packages[<entry>]` only
-while that entry is in the file; a claim with no entry gets no record.
+with `install_state_invalid`. An older protocol, or a version before 0.38.0,
+fails with `install_state_protocol_retired` (see "Oldest direct upgrade").
 
 Host path ownership lives in the host-config ledger
-(`~/.repo-harness/config/ledger.json`, protocol 3), not in the state. Each
+(`~/.repo-harness/config/ledger.json`, protocol 5), not in the state. Each
 path record has an `owner` (`core` or an enabled plugin), a `host` (`claude`,
 `codex`, `pi`, `staged` or `bin`, from the path before links are followed), a
 `kind` (`created`, or `user_managed` for a fleet file that the user keeps), a
@@ -372,16 +367,6 @@ records that are still current; a `user_managed` file is never removed.
 Pre-existing or changed external Skills stay untouched. Repository changes
 stay under the adoption transaction and Git rollback. Secrets and provider
 state are never included.
-
-An install, update, uninstall, or rollback moves a
-protocol 3 state once, under the runtime lock and before its transaction: a
-protocol 1 or 2 ledger becomes protocol 3 with every record kept (a protocol 1
-ledger gains an empty `paths` map, and both gain empty `retired` and `recovery`
-lists), the
-manifest's section records go to the host-file migrations, every other
-manifest surface becomes a `created` record, each
-`agent-fleet-user-managed.json` entry becomes a `user_managed` record, the
-receipt goes, and the state becomes protocol 4.
 
 The host-runtime transaction snapshots the install state and the external
 Skills registry before any write. The registry path follows the Skills CLI
@@ -417,9 +402,8 @@ global package.
 |---|---|---|
 | `install_state_missing` | `update` found no install state. | `rh install` |
 | `install_state_home_missing` | Neither `HOME` nor `USERPROFILE` is an absolute path, so a command that needs the install selection cannot read it. `--version` and `--help` still run. | Set `HOME` (or `USERPROFILE` on Windows) to an absolute path. |
-| `install_state_protocol_retired` | The state is protocol 1 or 2. | The bridge releases (see below). |
+| `install_state_protocol_retired` | A release before 0.38.0 wrote the state. | The bridge release (see "Oldest direct upgrade"). |
 | `install_state_invalid` | Malformed state, unknown plugin id, wrong version, or invalid `selection` or `profile`. | `rh install --state` |
-| `install_state_invalid_ownership` | A ledger entry has an unknown path, a malformed shape, or an owner that is not enabled. | `rh install --state` |
 | `install_plugin_unknown` | `--plugins` names an unknown id. | Use an id from the table above. |
 | `install_plugin_unavailable` | An explicit plugin is unavailable (no host program, or no host for its skills in the target), or `context.capability_source: archcontext` without `architecture`. | Install the host program, choose a target with its host, or drop the plugin. |
 | `remote_only` | A `local`-only command runs on the cloud profile. | Run the command on a local host with Herdr, for example through Remote Control. |
@@ -427,20 +411,30 @@ global package.
 | `command_environment_undeclared` | A command has no declared environment (`local`, `cloud`, or `both`). | Declare the command environment at its Commander registration site. |
 | `candidate_request_protocol_retired` | An older parent sent a protocol 1 candidate request. | `bun add -g repo-harness@<version> --no-cache && rh update` |
 
-## Retired Protocols
+## Oldest Direct Upgrade
 
-The package reads only protocol 3. The strict reader refuses a protocol 1
-or protocol 2 state with `install_state_protocol_retired`, and `install` and
-`update` stop before any write. The message names the bridge releases:
+0.38.0 is the oldest installation that this package upgrades directly. An
+installation is older when one of these is true:
 
-| State | Bridge |
-|---|---|
-| Protocol 2 (0.11.1 to 0.25.3) | 0.25.4, whose `update` migrates protocol 2 to 3 once: `bun add -g repo-harness@0.25.4 --no-cache && repo-harness update --version 0.25.4` |
-| Protocol 1 | 0.25.3 first: `bun add -g repo-harness@0.25.3 --no-cache`, then its protocol 1 migration (`repo-harness install --help` in 0.25.3 names it), then the protocol 2 bridge |
+- The install state is protocol 1 to 4, or its version is before 0.38.0.
+- A host-config or repository ledger is protocol 1 to 4.
+- `~/.repo-harness/agent-fleet-user-managed.json` exists.
+- `~/.repo-harness/configuration-restore.json` has an active or interrupted change.
 
-After the bridge, install the current package:
-`bun add -g repo-harness@<version> --no-cache && rh update`.
-`docs/CHANGELOG.md` (`[0.25.4]`, Upgrade) gives the protocol 2 to 3 mapping.
+`install`, `update`, `upgrade`, `uninstall`, `config restore` and `config gc`
+then stop before any write and print both commands:
+
+```bash
+bun add -g repo-harness@0.40.2 --no-cache && rh update --version 0.40.2
+bun add -g repo-harness@<version> --no-cache && rh update
+```
+
+0.40.2 is the bridge because it reads the older records and also retires the
+CodeGraph host configuration, which hosts from 0.38.0 to 0.40.1 need too. For a
+protocol 1 or 2 state, 0.40.2 stops and names the 0.25.x release to run first.
+
+A repository records no version, so `rh upgrade` cannot refuse an old
+repository. It keeps and reports each file that it does not recognise.
 
 A source `git revert` does not restore a user's ledger.
 

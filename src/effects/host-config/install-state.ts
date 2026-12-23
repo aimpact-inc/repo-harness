@@ -4,6 +4,7 @@ import { requireHome } from '../repo-harness-home';
 import { join } from 'path';
 import { version as PACKAGE_VERSION } from '../../../package.json';
 import { isRecord } from '../../core/evidence/is-record';
+import { beforeUpgradeFloor, upgradeFloorRefusal } from '../../core/host-config/upgrade-floor';
 import {
   INSTALL_PROFILES,
   isInstallProfile,
@@ -67,7 +68,6 @@ export type InstallStateErrorCode =
   | 'install_state_home_missing'
   | 'install_state_protocol_retired'
   | 'install_state_invalid'
-  | 'install_state_invalid_ownership'
   | 'install_plugin_unavailable';
 
 /** Typed failure of the install state or of a requested selection. Nothing is written before it is thrown. */
@@ -86,15 +86,16 @@ export function enabledPlugins(state: Pick<RecordedInstallState, 'plugins'>): re
   return state.plugins.map(plugin => plugin.id);
 }
 
+function retiredInstallState(path: string, evidence: string): InstallStateError {
+  return new InstallStateError('install_state_protocol_retired', path, upgradeFloorRefusal(evidence, PACKAGE_VERSION));
+}
+
 function invalidInstallState(path: string, detail: string): InstallStateError {
   return new InstallStateError('install_state_invalid', path, `install state ${detail}; inspect: rh install --state: ${path}`);
 }
 
-/** The one-shot migration throws it for a protocol 3 or 4 Pi package that fails its source check. */
-export function invalidOwnership(path: string): InstallStateError {
-  return new InstallStateError('install_state_invalid_ownership', path,
-    `install state has an invalid Pi package (not the Bun global package root, or the pi plugin is not enabled); inspect: rh install --state: ${path}`);
-}
+/** A package version; the floor check orders it, so any other text is an invalid state. */
+const RELEASE_VERSION = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/u;
 
 function parsePlugins(raw: unknown, coreVersion: string, path: string): readonly InstalledPlugin[] {
   if (!Array.isArray(raw)) throw invalidInstallState(path, 'has no plugins array');
@@ -122,63 +123,29 @@ function parseSelection(raw: unknown, ids: readonly PluginId[], path: string, la
   return ids;
 }
 
-/** 0.25.4 is the last release that reads protocol 2: its `update` migrates the state to protocol 3 (#1607). */
-const PROTOCOL_2_BRIDGE = 'bun add -g repo-harness@0.25.4 --no-cache && repo-harness update --version 0.25.4';
-const CURRENT_PACKAGE_UPDATE = `bun add -g repo-harness@${PACKAGE_VERSION} --no-cache && rh update`;
-
 function parseSnapshot(raw: unknown, path: string, label: string): RecordedInstallSnapshot {
-  return parseSnapshotFields(raw, path, label, INSTALL_STATE_PROTOCOL).fields;
-}
-
-/**
- * The fields that protocols 3, 4 and 5 share; `extra` is the raw object for
- * the fields that differ. Protocols 3 and 4 and a protocol 5 state without a
- * `profile` key predate the cloud profile, so they read as `local`.
- */
-function parseSnapshotFields(raw: unknown, path: string, label: string, protocol: 3 | 4 | typeof INSTALL_STATE_PROTOCOL):
-  { readonly fields: RecordedInstallSnapshot; readonly extra: Record<string, unknown> } {
   if (!isRecord(raw)) throw invalidInstallState(path, `${label} is not an object`);
-  if (raw.protocol === 1) {
-    throw new InstallStateError('install_state_protocol_retired', path,
-      `install state ${path} is protocol 1, which this package no longer reads. Migrate it with the 0.25.x bridge first: `
-      + 'bun add -g repo-harness@0.25.3 --no-cache, then run its protocol 1 migration (repo-harness install --help in 0.25.3 names it); '
-      + `then the protocol 2 bridge: ${PROTOCOL_2_BRIDGE}; then: ${CURRENT_PACKAGE_UPDATE}`);
+  if (typeof raw.protocol === 'number' && raw.protocol >= 1 && raw.protocol < INSTALL_STATE_PROTOCOL) {
+    throw retiredInstallState(path, `install state ${path} is protocol ${raw.protocol}`);
   }
-  if (raw.protocol === 2) {
-    throw new InstallStateError('install_state_protocol_retired', path,
-      `install state ${path} is protocol 2, which this package no longer reads. Migrate it with the 0.25.4 bridge first: `
-      + `${PROTOCOL_2_BRIDGE} (its update migrates protocol 2 to 3); then: ${CURRENT_PACKAGE_UPDATE}`);
-  }
-  if (raw.protocol === 3 && protocol !== 3) {
-    throw new InstallStateError('install_state_protocol_retired', path,
-      `install state ${path} is protocol 3, which keeps host path ownership in the retired ownership_manifest. Run: rh update `
-      + `(its install step moves the ownership records to the host-config ledger and writes protocol ${INSTALL_STATE_PROTOCOL})`);
-  }
-  if (raw.protocol === 4 && protocol !== 4) {
-    throw new InstallStateError('install_state_protocol_retired', path,
-      `install state ${path} is protocol 4, which keeps Pi package ownership in the retired pi_packages list. Run: rh update `
-      + `(it moves each Pi package entry that is still in the Pi settings to the host-config ledger and writes protocol ${INSTALL_STATE_PROTOCOL})`);
-  }
-  if (raw.protocol !== protocol) throw invalidInstallState(path, `${label} has unsupported protocol ${String(raw.protocol)}`);
-  if (!isRecord(raw.core) || Object.keys(raw.core).join(',') !== 'version' || typeof raw.core.version !== 'string' || !raw.core.version.trim()) {
+  if (raw.protocol !== INSTALL_STATE_PROTOCOL) throw invalidInstallState(path, `${label} has unsupported protocol ${String(raw.protocol)}`);
+  if (!isRecord(raw.core) || Object.keys(raw.core).join(',') !== 'version' || typeof raw.core.version !== 'string' || !RELEASE_VERSION.test(raw.core.version)) {
     throw invalidInstallState(path, `${label} has an invalid core version`);
   }
   const plugins = parsePlugins(raw.plugins, raw.core.version, path);
   const selection = parseSelection(raw.selection, plugins.map(plugin => plugin.id), path, label);
   if (typeof raw.transaction_id !== 'string' || typeof raw.applied_at !== 'string') throw invalidInstallState(path, `${label} has invalid metadata`);
-  const profile = protocol === INSTALL_STATE_PROTOCOL && 'profile' in raw ? raw.profile : 'local';
+  // A state without the key predates the cloud profile.
+  const profile = 'profile' in raw ? raw.profile : 'local';
   if (!isInstallProfile(profile)) throw invalidInstallState(path, `${label} has no valid profile (${INSTALL_PROFILES.join(' or ')})`);
   return {
-    fields: {
-      protocol: INSTALL_STATE_PROTOCOL,
-      core: { version: raw.core.version },
-      plugins,
-      selection,
-      profile,
-      transaction_id: raw.transaction_id,
-      applied_at: raw.applied_at,
-    },
-    extra: raw,
+    protocol: INSTALL_STATE_PROTOCOL,
+    core: { version: raw.core.version },
+    plugins,
+    selection,
+    profile,
+    transaction_id: raw.transaction_id,
+    applied_at: raw.applied_at,
   };
 }
 
@@ -189,48 +156,16 @@ function previousOf(raw: unknown, path: string): Record<string, unknown> | null 
   return previousRaw;
 }
 
-/** The strict protocol 5 reader. Protocols 1 to 4 fail closed with `install_state_protocol_retired`. */
+/**
+ * The strict protocol 5 reader. A state from before the direct-upgrade floor
+ * fails closed with `install_state_protocol_retired`. The previous state only
+ * records a switch, so its version is no evidence.
+ */
 export function parseRecordedInstallState(raw: unknown, path: string): RecordedInstallState {
   const current = parseSnapshot(raw, path, 'state');
+  if (beforeUpgradeFloor(current.core.version)) throw retiredInstallState(path, `install state ${path} records version ${current.core.version}`);
   const previous = previousOf(raw, path);
   return { ...current, previous: previous === null ? null : parseSnapshot(previous, path, 'previous state') };
-}
-
-/** A protocol 3 snapshot as the one-shot migration reads it: the shared fields, and its manifest unchecked. */
-export interface Protocol3Snapshot {
-  readonly fields: RecordedInstallSnapshot;
-  readonly manifest: readonly unknown[];
-}
-
-/** A protocol 4 snapshot as the one-shot migration reads it: the shared fields, and its Pi package claims. */
-export interface Protocol4Snapshot {
-  readonly fields: RecordedInstallSnapshot;
-  readonly pi_packages: readonly string[];
-}
-
-/** The protocol 4 reader of the one-shot migration (install-state-migration.ts); null for any other protocol. */
-export function parseProtocol4InstallState(raw: unknown, path: string): { readonly current: Protocol4Snapshot; readonly previous: Protocol4Snapshot | null } | null {
-  if (!isRecord(raw) || raw.protocol !== 4) return null;
-  const snapshot = (value: unknown, label: string): Protocol4Snapshot => {
-    const { fields, extra } = parseSnapshotFields(value, path, label, 4);
-    const sources = extra.pi_packages;
-    if (!Array.isArray(sources) || !sources.every((source) => typeof source === 'string') || new Set(sources).size !== sources.length) throw invalidOwnership(path);
-    return { fields, pi_packages: sources };
-  };
-  const previous = previousOf(raw, path);
-  return { current: snapshot(raw, 'state'), previous: previous === null ? null : snapshot(previous, 'previous state') };
-}
-
-/** The protocol 3 reader of the one-shot migration (install-state-migration.ts); null for any other protocol. */
-export function parseProtocol3InstallState(raw: unknown, path: string): { readonly current: Protocol3Snapshot; readonly previous: Protocol3Snapshot | null } | null {
-  if (!isRecord(raw) || raw.protocol !== 3) return null;
-  const snapshot = (value: unknown, label: string): Protocol3Snapshot => {
-    const { fields, extra } = parseSnapshotFields(value, path, label, 3);
-    if (!Array.isArray(extra.ownership_manifest)) throw invalidInstallState(path, `${label} has no ownership_manifest array`);
-    return { fields, manifest: extra.ownership_manifest };
-  };
-  const previous = previousOf(raw, path);
-  return { current: snapshot(raw, 'state'), previous: previous === null ? null : snapshot(previous, 'previous state') };
 }
 
 /** The raw JSON of a state file, such as a transaction's backup of it. */
@@ -258,23 +193,4 @@ export function readRecordedInstallState(env: NodeJS.ProcessEnv = process.env): 
 /** The recorded host profile at the HOME of `env`, defaulting to `local` when no install state exists. */
 export function readRecordedInstallProfile(env: NodeJS.ProcessEnv = process.env): InstallProfile {
   return readRecordedInstallState(env)?.profile ?? 'local';
-}
-
-/** The fields of a protocol 3 manifest surface that the host-file migrations (#2847, #2848) read. */
-export interface LegacyManifestSurface {
-  readonly path: string;
-  readonly managed_marker: string | null;
-  readonly content_hash: string | null;
-}
-
-function legacySurfaces(manifest: readonly unknown[]): LegacyManifestSurface[] {
-  return manifest.flatMap((raw) => isRecord(raw) && typeof raw.path === 'string'
-    ? [{ path: raw.path, managed_marker: typeof raw.managed_marker === 'string' ? raw.managed_marker : null, content_hash: typeof raw.content_hash === 'string' ? raw.content_hash : null }]
-    : []);
-}
-
-/** The manifest of a protocol 3 state, for the host-file migrations that run before the state migration; null for a later protocol or no state. */
-export function readLegacyManifest(env: NodeJS.ProcessEnv = process.env): { readonly current: readonly LegacyManifestSurface[]; readonly previous: readonly LegacyManifestSurface[] } | null {
-  const legacy = parseProtocol3InstallState(readRawInstallState(env), installProfileStatePath(env));
-  return legacy && { current: legacySurfaces(legacy.current.manifest), previous: legacySurfaces(legacy.previous?.manifest ?? []) };
 }

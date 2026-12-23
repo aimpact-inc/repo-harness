@@ -23,9 +23,8 @@ import {
   installProfileHostMutationPaths,
   installProfileTransactionPaths,
   installStateStatus,
-  migrateInParentTransaction,
-  migrateRuntimeHostConfig,
   planInstallSelection,
+  prepareInParentTransaction,
   prepareInstallSelectionSwitch,
   previewWazaHostConfigRetirement,
   readInstallState,
@@ -54,14 +53,13 @@ import { buildProgram } from '../src/cli/index';
 import { assertCommandRunsInEnvironment, RemoteOnlyCommandError } from '../src/cli/installer/command-environment';
 import { CANDIDATE_RECONCILE_STEP, type GlobalRuntimeOptions, type GlobalRuntimeResult } from '../src/cli/commands/global-runtime';
 import { CandidateRequestProtocolRetiredError, parseCandidateRequest } from '../src/cli/commands/candidate-reconciliation';
-import { adoptPiPackage, installPiPackage, ownedPiPackages } from '../src/cli/installer/pi-package';
-import { adapterCodegraphGateHosts, assertCodegraphRetirementGate, inspectHostCodegraphRetirement, migrateInstallState, recordFreshHostCodegraphMarkers, runtimeCodegraphGateHosts } from '../src/cli/installer/install-state-migration';
-import { configurationReceiptPath } from '../src/cli/installer/configuration-ownership';
+import { installPiPackage, ownedPiPackages } from '../src/cli/installer/pi-package';
+import { adapterCodegraphGateHosts, assertCodegraphRetirementGate, inspectHostCodegraphRetirement, recordFreshHostCodegraphMarkers, runtimeCodegraphGateHosts } from '../src/cli/installer/codegraph-retirement';
 import { withHostConfigFileTransaction } from '../src/effects/host-config/transaction-files';
 import { bunGlobalPackageRoot } from '../src/cli/installer/skill-projection';
 import { antigravitySkillRoot, hostSkillRoot, providerSkillLock, stagedSkillRoot } from '../src/effects/host-skill-roots';
 import { MANAGED_AGENTS } from '../src/effects/terminal/task-role-profiles';
-import { installStateFixturePath, recordInstallOwnership, recordPluginSelection, seedGlobalPackageFixture, seedPathRecords } from './helpers/install-ownership';
+import { FLOOR_COMMANDS, installStateFixturePath, PRE_FLOOR_HOSTS, recordInstallOwnership, recordPiEntry, recordPluginSelection, seedGlobalPackageFixture, seedPathRecords } from './helpers/install-ownership';
 import { hashManagedTree } from '../src/effects/managed-tree';
 import { HostConfigError, type PathRecord } from '../src/core/host-config/types';
 import { buildManagedHooks } from '../src/cli/installer/managed-entries';
@@ -100,8 +98,6 @@ const PLUGIN_SKILLS: Readonly<Partial<Record<PluginId, readonly (readonly ['code
 };
 const PROVIDER_SKILLS = ['repo-harness-cross-review', 'repo-harness-herdr-portal'];
 const FACADE_SOURCES = new Map(loadSkillSurfaceCatalog().packages.flatMap(pkg => (pkg.kind === 'facade' && pkg.source ? [[pkg.name, pkg.source] as const] : [])));
-const P2_MINIMAL = ['cli', 'effective-state', 'scope-worktree-check-guards', 'handoff', 'host-adapters', 'adaptive-workflow', 'codegraph-conditional'];
-const P2_FULL = [...P2_MINIMAL, 'planning-integrations', 'agent-fleet', 'verifier', 'cross-model-acceptance', 'release-deployment-gates'];
 
 /**
  * A scratch HOME, provider lock, runtime home and Bun root. PATH holds Bun and
@@ -375,40 +371,26 @@ describe('install selection', () => {
     expect(planInstallSelection('all', { run: ALL_PLUGINS, record: ALL_PLUGINS }, null, env).protocol).toBe(5);
   }));
 
-  test('protocol 1 and 2 refuse a state and a candidate request before any write, and name the bridges', () => {
-    const protocol2Bridge = 'bun add -g repo-harness@0.25.4 --no-cache && repo-harness update --version 0.25.4';
-    const rows = [
-      // The protocol 1 bridge continues through the protocol 2 bridge.
-      { protocol: 1, profile: 'standard', components: P2_MINIMAL, bridge: ['bun add -g repo-harness@0.25.3 --no-cache', `then the protocol 2 bridge: ${protocol2Bridge}`] },
-      { protocol: 2, profile: 'full', components: P2_FULL, bridge: [protocol2Bridge] },
-    ] as const;
-    for (const row of rows) withHome((env) => {
-      const statePath = installStateFixturePath(env);
-      writePath(statePath, `${JSON.stringify({
-        protocol: row.protocol,
-        profile: row.profile,
-        components: row.components,
-        transaction_id: `retired-protocol-${row.protocol}`,
-        applied_at: '2026-07-14T00:00:00.000Z',
-        ownership_manifest: [],
-        previous: null,
-      })}\n`);
-      const before = readFileSync(statePath);
-      expect(installStateCode(() => readInstallState(env)), `protocol ${row.protocol}`).toBe('install_state_protocol_retired');
-      for (const step of row.bridge) expect(() => readInstallState(env)).toThrow(step);
-      expect(() => readInstallState(env)).toThrow(`then: bun add -g repo-harness@${versions([]).core.version} --no-cache && rh update`);
-      const update = spawnSync(process.execPath, [CLI, 'update', '--no-cli', '--json'], { cwd: ROOT, encoding: 'utf-8', env });
-      expect(update.status).not.toBe(0);
-      expect(update.stderr).toContain(`is protocol ${row.protocol}, which this package no longer reads`);
-      expect(readFileSync(statePath)).toEqual(before);
-    });
+  test.each(Object.keys(PRE_FLOOR_HOSTS))('%s: rh update changes nothing and names both upgrade commands (#4505)', (name) => withHome((env) => {
+    PRE_FLOOR_HOSTS[name]!(env);
+    writePath(join(env.HOME!, '.codex', 'agents', 'explorer.toml'), '# mine\n');
+    const files = () => ['.repo-harness', '.codex', '.claude'].filter((root) => existsSync(join(env.HOME!, root))).flatMap((root) =>
+      readdirSync(join(env.HOME!, root), { recursive: true }).map((file) => join(env.HOME!, root, String(file))))
+      .filter((file) => lstatSync(file).isFile()).sort().map((file) => [file, readFileSync(file, 'utf8')]);
+    const before = files();
+    const update = spawnSync(process.execPath, [CLI, 'update', '--no-cli', '--json'], { cwd: ROOT, encoding: 'utf-8', env });
+    expect(update.status).not.toBe(0);
+    for (const command of FLOOR_COMMANDS) expect(update.stdout + update.stderr).toContain(command);
+    expect(files()).toEqual(before);
+  }), 60_000);
 
+  test('a protocol 1 candidate request is refused with the command of this release', () => {
     const request = Buffer.from(JSON.stringify({ protocol: 1, profile: 'full' }), 'utf-8').toString('base64url');
     // The candidate names its own release, whose command is rh.
     const current = versions([]).core.version;
     expect(() => parseCandidateRequest(request, current)).toThrow(CandidateRequestProtocolRetiredError);
     expect(() => parseCandidateRequest(request, current)).toThrow(`bun add -g repo-harness@${current} --no-cache && rh update`);
-  }, 60_000);
+  });
 
   test('fresh install dry-run selects all and skips the host plugins this host cannot run', () => withHome((env) => {
     const result = spawnSync(process.execPath, [CLI, 'install', '--dry-run', '--json'], {
@@ -1533,171 +1515,23 @@ describe('install selection', () => {
     expect(readLedger(hostConfigPaths(env)).fragments.map((f) => f.selector)).toEqual(['skills.think']);
   }));
 
-  test('protocol 3 to 5 migration accepts historical Waza rules and skills and rejects spoofed owners or types', () => withHome((base) => {
-    const env = withPi(base);
-    const home = env.HOME!;
-    const rule = join(home, '.codex', 'rules', 'anti-patterns.md');
-    const staged = join(stagedSkillRoot(home), 'think');
-    const codexLink = join(home, '.codex', 'skills', 'think');
-    const piLink = join(hostSkillRoot(home, 'pi', env), 'think');
-    writePath(rule, '# anti-patterns\n');
-    writePath(join(staged, 'SKILL.md'), '# think\n');
-    mkdirSync(dirname(codexLink), { recursive: true });
-    symlinkSync(staged, codexLink);
-    mkdirSync(dirname(piLink), { recursive: true });
-    symlinkSync(staged, piLink);
-
-    const surface = (overrides: Record<string, unknown>) => ({
-      authority: 'repo-harness-install-transaction',
-      removal: 'managed-surfaces-only',
-      content_hash: null,
-      managed_marker: null,
-      symlink_target: null,
-      ...overrides,
-    });
-    const validManifest = [
-      surface({ owner: 'core', path: rule, type: 'managed-file', managed_marker: 'transaction-created-file', content_hash: `sha256:${createHash('sha256').update(readFileSync(rule)).digest('hex')}` }),
-      surface({ owner: 'core', path: staged, type: 'directory-copy', managed_marker: 'transaction-created-directory', content_hash: hashManagedTree(staged) }),
-      surface({ owner: 'core', path: codexLink, type: 'symlink', symlink_target: staged }),
-      surface({ owner: 'pi', path: piLink, type: 'symlink', symlink_target: staged }),
-    ];
-
-    writePath(installStateFixturePath(env), JSON.stringify({
-      protocol: 3,
-      ...versions(['pi']),
-      selection: ['pi'],
-      transaction_id: 'legacy-waza-p3',
-      applied_at: '2026-09-01T00:00:00.000Z',
-      ownership_manifest: validManifest,
-      previous: null,
-    }));
-    migrateInstallState(env);
-    expect(readInstallState(env)?.protocol).toBe(5);
-    const recordSet = readPathRecordSet(env);
-    expect(recordSet.unsupported).toEqual([]);
-    expect(recordSet.records[pathRecordKey(env, rule)]?.owner).toBe('core');
-    expect(recordSet.records[pathRecordKey(env, rule)]?.identity).toBeUndefined();
-    expect(recordSet.records[pathRecordKey(env, staged)]?.owner).toBe('core');
-    expect(recordSet.records[pathRecordKey(env, codexLink)]?.owner).toBe('core');
-    expect(recordSet.records[pathRecordKey(env, piLink)]?.owner).toBe('pi');
-
-    // Spoofed owners/types fail closed with install_state_invalid_ownership.
-    for (const spoofed of [
-      surface({ owner: 'architecture', path: rule, type: 'managed-file', managed_marker: 'transaction-created-file', content_hash: `sha256:${createHash('sha256').update(readFileSync(rule)).digest('hex')}` }),
-      surface({ owner: 'core', path: piLink, type: 'symlink', symlink_target: staged }),
-      surface({ owner: 'core', path: codexLink, type: 'managed-file', managed_marker: 'transaction-created-file', content_hash: `sha256:${createHash('sha256').update('x').digest('hex')}` }),
-    ]) {
-      writePath(installStateFixturePath(env), JSON.stringify({
-        protocol: 3,
-        ...versions(['architecture', 'pi']),
-        selection: ['architecture', 'pi'],
-        transaction_id: 'legacy-waza-spoofed',
-        applied_at: '2026-09-01T00:00:00.000Z',
-        ownership_manifest: [spoofed],
-        previous: null,
-      }));
-      expect(() => migrateInstallState(env)).toThrow(InstallStateError);
-    }
+  test('the Waza retirement keeps a rule whose ledger record has no identity', () => withHome((env) => {
+    const rules = ['.claude', '.codex'].map((host) => join(env.HOME!, host, 'rules', 'anti-patterns.md'));
+    openHostConfigGate({ env }).writePaths(rules.map((path) => ({ path, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# anti\n') } })));
+    const paths = hostConfigPaths(env);
+    const ledger = readLedger(paths);
+    // The bridge release leaves a moved record without an identity when the file on disk can be a user's copy.
+    writeLedger(paths, { ...ledger, paths: Object.fromEntries(Object.entries(ledger.paths).map(([key, { identity: _identity, ...record }]) => [key, record])) });
+    expect(previewWazaHostConfigRetirement(env, 'both').items).toEqual(
+      rules.map((path) => ({ path: pathRecordKey(env, path), selector: 'waza-rule', action: 'host_config_user_value_kept' })),
+    );
+    const transaction = join(env.HOME!, 'tx-retire');
+    mkdirSync(transaction, { recursive: true });
+    expect(retireWazaHostSurfaces(env, transaction, 'both')).toEqual(
+      rules.map((path) => ({ path: pathRecordKey(env, path), action: 'kept_edited', code: 'host_config_identity_missing' })),
+    );
+    for (const path of rules) expect(readFileSync(path, 'utf8')).toBe('# anti\n');
   }));
-
-  test('legacy protocol 3 manifest and protocol 4 ledger migrations never adopt live inode identity onto retired Waza rules', () => {
-    // Protocol 3 manifest (v0.34.0-shaped): user replaces english.md with same bytes and new inode before upgrade.
-    withHome((env) => {
-      const home = env.HOME!;
-      const rules = [
-        join(home, '.claude', 'rules', 'english.md'),
-        join(home, '.codex', 'rules', 'english.md'),
-        join(home, '.agents', 'rules', 'english.md'),
-      ];
-      for (const path of rules) writePath(path, '# english\n');
-      // Copy-and-replace ~/.codex/rules/english.md so bytes match while inode is new.
-      const copy = join(home, '.codex', 'rules', 'english.md.copy');
-      writeFileSync(copy, readFileSync(rules[1]!));
-      rmSync(rules[1]!);
-      cpSync(copy, rules[1]!);
-      rmSync(copy);
-      const hash = `sha256:${createHash('sha256').update('# english\n').digest('hex')}`;
-      writePath(installStateFixturePath(env), JSON.stringify({
-        protocol: 3,
-        ...versions([]),
-        selection: [],
-        transaction_id: 'legacy-waza-p3-identity',
-        applied_at: '2026-08-01T00:00:00.000Z',
-        ownership_manifest: rules.map((path) => ({
-          owner: 'core',
-          path,
-          authority: 'repo-harness-install-transaction',
-          removal: 'managed-surfaces-only',
-          type: 'managed-file',
-          managed_marker: 'transaction-created-file',
-          content_hash: hash,
-          symlink_target: null,
-        })),
-        previous: null,
-      }));
-
-      migrateInstallState(env);
-      const ledger = readLedger(hostConfigPaths(env));
-      for (const path of rules) {
-        const key = pathRecordKey(env, path);
-        expect(ledger.paths[key]?.identity).toBeUndefined();
-      }
-      expect(previewWazaHostConfigRetirement(env, 'both').items).toEqual(
-        rules.map((path) => ({ path: pathRecordKey(env, path), selector: 'waza-rule', action: 'host_config_user_value_kept' })),
-      );
-      const tx = join(home, 'tx-p3-retire');
-      mkdirSync(tx, { recursive: true });
-      const retired = retireWazaHostSurfaces(env, tx, 'both');
-      expect(retired).toEqual(
-        rules.map((path) => ({ path: pathRecordKey(env, path), action: 'kept_edited', code: 'host_config_identity_missing' })),
-      );
-      for (const path of rules) {
-        expect(readFileSync(path, 'utf8')).toBe('# english\n');
-      }
-    });
-
-    // Protocol 4 ledger (v0.35.2-shaped): same-byte user-replaced rule must stay unproved and preserved.
-    withHome((env) => {
-      const home = env.HOME!;
-      const claudeRule = join(home, '.claude', 'rules', 'anti-patterns.md');
-      const codexRule = join(home, '.codex', 'rules', 'anti-patterns.md');
-      writePath(claudeRule, '# anti\n');
-      writePath(codexRule, '# anti\n');
-      const hash = `sha256:${createHash('sha256').update('# anti\n').digest('hex')}`;
-      const paths = hostConfigPaths(env);
-      writePath(paths.ledger, JSON.stringify({
-        protocol: 4,
-        files: {},
-        fragments: [],
-        directories: [],
-        paths: {
-          [pathRecordKey(env, claudeRule)]: { owner: 'core', host: 'claude', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'file', sha256: hash } },
-          [pathRecordKey(env, codexRule)]: { owner: 'core', host: 'codex', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'file', sha256: hash } },
-        },
-        retired: [],
-        recovery: [],
-        tools: {},
-      }));
-      // Dry-run preview against protocol 4 ledger also keeps them unproved.
-      expect(previewWazaHostConfigRetirement(env, 'both').items).toEqual([
-        { path: pathRecordKey(env, claudeRule), selector: 'waza-rule', action: 'host_config_user_value_kept' },
-        { path: pathRecordKey(env, codexRule), selector: 'waza-rule', action: 'host_config_user_value_kept' },
-      ]);
-
-      migrateInstallState(env);
-      expect(readLedger(paths).paths[pathRecordKey(env, claudeRule)]?.identity).toBeUndefined();
-      expect(readLedger(paths).paths[pathRecordKey(env, codexRule)]?.identity).toBeUndefined();
-      const tx = join(home, 'tx-p4-retire');
-      mkdirSync(tx, { recursive: true });
-      const retired = retireWazaHostSurfaces(env, tx, 'both');
-      expect(retired).toEqual([
-        { path: pathRecordKey(env, claudeRule), action: 'kept_edited', code: 'host_config_identity_missing' },
-        { path: pathRecordKey(env, codexRule), action: 'kept_edited', code: 'host_config_identity_missing' },
-      ]);
-      expect(readFileSync(claudeRule, 'utf8')).toBe('# anti\n');
-      expect(readFileSync(codexRule, 'utf8')).toBe('# anti\n');
-    });
-  });
 
   test('retireWazaHostSurfaces rollback restores pre-update ledger claims for edited and missing created Waza skills across all 5 roots and edited/missing created Waza rules without touching disk', () => withHome((base) => {
     const env = withPi(base);
@@ -2183,7 +2017,7 @@ describe('install selection', () => {
       }
     });
 
-    // 4. Symlinked ~/.claude.json -> ~/dotfiles/mcp_config.json stays classified as claude (never antigravity); absent/dangling recorded ~/.claude.json surfaces restore guidance; legacy non-CodeGraph state projects hosts before migration.
+    // 4. Symlinked ~/.claude.json -> ~/dotfiles/mcp_config.json stays classified as claude (never antigravity); absent/dangling recorded ~/.claude.json surfaces restore guidance.
     withHome((env) => {
       const home = env.HOME!;
       recordPluginSelection(env, ['architecture']);
@@ -2218,37 +2052,11 @@ describe('install selection', () => {
 
     withHome((env) => {
       const home = env.HOME!;
-      const fleet = join(home, '.codex', 'agents', 'explorer.toml');
-      writePath(fleet, '# fleet\n');
-      writePath(installStateFixturePath(env), JSON.stringify({
-        protocol: 3,
-        ...versions([]),
-        selection: [],
-        transaction_id: 'legacy-p3-no-cg',
-        applied_at: '2026-09-01T00:00:00.000Z',
-        previous: null,
-        ownership_manifest: [{
-          owner: 'core', path: fleet, authority: 'repo-harness-install-transaction', removal: 'managed-surfaces-only',
-          type: 'managed-file', managed_marker: 'transaction-created-file',
-          content_hash: `sha256:${createHash('sha256').update('# fleet\n').digest('hex')}`, symlink_target: null,
-        }],
-      }));
-      const stateBefore = readFileSync(installStateFixturePath(env));
-      expect(() => assertCodegraphRetirementGate(env, 'codex')).toThrow(/for host \(codex\).*0\.40\.2/);
-      expect(readFileSync(installStateFixturePath(env))).toEqual(stateBefore);
-      expect(existsSync(hostConfigPaths(env).ledger)).toBe(false);
-
-      // Active non-CodeGraph protocol-1 receipt also projects its host before migration; cloud profile allows unmarked non-CodeGraph hosts while still refusing intact CodeGraph records.
-      rmSync(installStateFixturePath(env));
-      const claudeSettings = join(home, '.claude', 'settings.json');
-      writePath(claudeSettings, '{"statusLine":{"type":"command","command":"echo hi"}}\n');
-      writePath(configurationReceiptPath(home), JSON.stringify({
-        protocol: 1,
-        changes: [{ path: claudeSettings, selector: 'statusLine', before: null, installed: JSON.stringify({ type: 'command', command: 'echo hi' }), active: true }],
-      }));
+      // The cloud profile waives the missing marker of a host without a CodeGraph record.
+      openHostConfigGate({ env }).apply([{ path: join(home, '.claude', 'settings.json'),
+        fragments: [{ owner: 'core', selector: 'statusLine', kind: 'add', strategy: jsonFragment, value: { type: 'command', command: 'echo hi' } }] }]);
       expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/for host \(claude\).*0\.40\.2/);
       expect(() => assertCodegraphRetirementGate(env, 'claude', { profile: 'cloud' })).not.toThrow();
-      expect(existsSync(hostConfigPaths(env).ledger)).toBe(false);
       // Even on cloud profile, a recorded CodeGraph fragment disables the missing-marker waiver and fails closed.
       const claudeJson = join(home, '.claude.json');
       writePath(claudeJson, '{"numStartups":1}\n');
@@ -2299,70 +2107,14 @@ describe('install selection', () => {
     });
   });
 
-  test('legacy protocol-3 CodeGraph manifests and active receipts fail closed with 0.40.2 recovery without touching user binaries, while inactive receipts pass', () => withHome((env) => {
-    const home = env.HOME!;
-    const bunRoot = env.BUN_INSTALL!;
-    const launcher = join(bunRoot, 'bin', 'codegraph');
-    const pkgDir = join(bunRoot, 'install', 'global', 'node_modules', '@colbymchenry', 'codegraph');
-    const pkgFile = join(pkgDir, 'package.json');
-    const codexConfig = join(home, '.codex', 'config.toml');
+  test('a CodeGraph binary of the user is never an install path of rh', () => withHome((env) => {
+    const launcher = join(env.BUN_INSTALL!, 'bin', 'codegraph');
+    const pkgDir = join(env.BUN_INSTALL!, 'install', 'global', 'node_modules', '@colbymchenry', 'codegraph');
     writePath(launcher, '#!/bin/sh\necho user-codegraph\n');
-    writePath(pkgFile, '{"name":"@colbymchenry/codegraph"}\n');
-    writePath(codexConfig, 'model = "user"\n[mcp_servers.codegraph]\ncommand = "cg"\n');
+    writePath(join(pkgDir, 'package.json'), '{"name":"@colbymchenry/codegraph"}\n');
     expect(ownerForInstallPath(launcher, env)).toBeNull();
     expect(installProfileHostMutationPaths(env)).not.toContain(launcher);
-    expect(installProfileTransactionPaths(env)).not.toContain(dirname(pkgFile));
-
-    const launcherHash = `sha256:${createHash('sha256').update(readFileSync(launcher)).digest('hex')}`;
-    const fileLauncherSurface = {
-      owner: 'architecture',
-      path: launcher,
-      authority: 'repo-harness-install-transaction',
-      removal: 'managed-surfaces-only',
-      type: 'managed-file',
-      managed_marker: 'transaction-created-file',
-      content_hash: launcherHash,
-      symlink_target: null,
-    };
-    const projectionSurface = {
-      owner: 'architecture',
-      path: codexConfig,
-      authority: 'repo-harness-install-transaction',
-      removal: 'managed-surfaces-only',
-      type: 'managed-file',
-      managed_marker: 'codegraph-config-projection',
-      content_hash: `sha256:${createHash('sha256').update('[mcp_servers.codegraph]\ncommand = "cg"').digest('hex')}`,
-      symlink_target: null,
-    };
-
-    for (const surface of [fileLauncherSurface, projectionSurface]) {
-      writePath(installStateFixturePath(env), JSON.stringify({
-        protocol: 3,
-        ...versions(['architecture']),
-        selection: ['architecture'],
-        transaction_id: 'legacy-0-34-0',
-        applied_at: '2026-08-01T00:00:00.000Z',
-        ownership_manifest: [surface],
-        previous: null,
-      }));
-      expect(() => migrateInstallState(env)).toThrow('bun add -g repo-harness@0.40.2 --no-cache');
-      expect(() => assertCodegraphRetirementGate(env, 'both')).toThrow('bun add -g repo-harness@0.40.2 --no-cache');
-    }
-    expect(readFileSync(launcher, 'utf8')).toBe('#!/bin/sh\necho user-codegraph\n');
-    expect(readFileSync(pkgFile, 'utf8')).toBe('{"name":"@colbymchenry/codegraph"}\n');
-    rmSync(installStateFixturePath(env));
-
-    // Active protocol-1 CodeGraph receipt fails closed; inactive receipt passes.
-    writePath(configurationReceiptPath(home), JSON.stringify({
-      protocol: 1,
-      changes: [{ path: codexConfig, selector: 'mcp_servers.codegraph', before: null, installed: '[mcp_servers.codegraph]\ncommand = "cg"\n', active: true }],
-    }));
-    expect(() => assertCodegraphRetirementGate(env, 'codex')).toThrow('bun add -g repo-harness@0.40.2 --no-cache');
-    writePath(configurationReceiptPath(home), JSON.stringify({
-      protocol: 1,
-      changes: [{ path: codexConfig, selector: 'mcp_servers.codegraph', before: null, installed: '[mcp_servers.codegraph]\ncommand = "cg"\n', active: false }],
-    }));
-    expect(() => assertCodegraphRetirementGate(env, 'codex')).not.toThrow();
+    expect(installProfileTransactionPaths(env)).not.toContain(pkgDir);
   }));
 
   test('a switch that drops a staged skill names a skills lock that is not valid JSON, keeps it and never quotes it', () => withHome((env) => {
@@ -2538,133 +2290,22 @@ describe('install selection', () => {
     });
   }, 60_000);
 
-  /**
-   * A release before #2896 on disk: a protocol 3 state whose manifest owns a skill copy, a fleet file and the Pi
-   * package, a fleet receipt for a file that the user keeps, and a protocol 1 ledger with a file, a fragment and
-   * a directory record. The update parent migrates it; the stub hands off to a candidate, so nothing else writes.
-   */
-  function withProtocol3Release(run: (fixture: { env: NodeJS.ProcessEnv; skill: string; fleet: string; kept: string; manifest: (paths: readonly string[]) => object[]; update: () => void }) => void): void {
-    withHome((base) => {
-      const env = withPi(base);
-      const home = env.HOME!;
-      const skill = join(home, '.codex', 'skills', 'repo-harness-cross-review');
-      const fleet = join(home, '.codex', 'agents', 'explorer.toml');
-      const kept = join(home, '.claude', 'agents', 'explorer.md');
-      writePath(join(skill, 'SKILL.md'), '# skill\n');
-      writePath(fleet, '# fleet\n');
-      writePath(kept, '# kept by the user\n');
-      const surface = (path: string) => ({ owner: path === skill ? 'cross-review' : 'core', path, authority: 'repo-harness-install-transaction', removal: 'managed-surfaces-only',
-        type: path === skill ? 'directory-copy' : 'managed-file', managed_marker: path === skill ? 'transaction-created-directory' : 'transaction-created-file',
-        content_hash: path === skill ? hashManagedTree(path) : `sha256:${createHash('sha256').update(readFileSync(path)).digest('hex')}`, symlink_target: null });
-      const piPackage = { owner: 'pi', path: bunGlobalPackageRoot(env)!, authority: 'repo-harness-install-transaction', removal: 'managed-surfaces-only',
-        type: 'pi-package', managed_marker: 'pi-package-source', content_hash: null, symlink_target: null };
-      const manifest = (paths: readonly string[]) => [...paths.map(surface), piPackage];
-      writePath(installStateFixturePath(env), JSON.stringify({ protocol: 3, ...versions(ALL_WITH_PI), selection: 'all', transaction_id: 'released', applied_at: '2026-11-01T00:00:00.000Z',
-        previous: null, ownership_manifest: manifest([skill, fleet]) }));
-      writePath(join(home, '.repo-harness', 'agent-fleet-user-managed.json'), JSON.stringify({ protocol: 1, authority: 'user-managed-agent-fleet', accepted_at: '2026-11-01T00:00:00.000Z',
-        files: [{ path: kept, sha256: `sha256:${createHash('sha256').update(readFileSync(kept)).digest('hex')}` }] }));
-      const tool = join(home, '.tool', 'tool.toml');
-      openHostConfigGate({ env }).apply([{ path: tool, fragments: [{ owner: 'core', selector: 'default_mode_request_user_input', kind: 'add', strategy: tomlFragment, value: 'default_mode_request_user_input = true\n' }] }]);
-      const { paths: _paths, retired: _retired, recovery: _recovery, tools: _tools, ...textRecords } = JSON.parse(readFileSync(hostConfigPaths(env).ledger, 'utf-8'));
-      writePath(hostConfigPaths(env).ledger, JSON.stringify({ ...textRecords, protocol: 1 }));
-      const update = () => expect(runTransactionalRuntimeRefresh({ env, cwd: home, target: 'both' },
-        (): GlobalRuntimeResult => ({ exitCode: 0, steps: [{ step: CANDIDATE_RECONCILE_STEP, status: 'ok' }], lines: [], stdout: '', stderr: '' })).exitCode).toBe(0);
-      run({ env, skill, fleet, kept, manifest, update });
-    });
-  }
-
-  test('the update entry moves a protocol 3 manifest, a fleet receipt and a protocol 1 ledger into path records once', () => withProtocol3Release(({ env, skill, fleet, kept, update }) => {
-    const ledgerPath = hostConfigPaths(env).ledger;
-    const textRecords = JSON.parse(readFileSync(ledgerPath, 'utf-8'));
-    const stateBefore = readFileSync(installStateFixturePath(env));
-    const ledgerBefore = readFileSync(ledgerPath);
-    expect(() => readPathRecords(env)).toThrow('run: rh update');
-    // Unmarked legacy protocol-3 + fleet-receipt hosts fail closed before migration writes anything.
-    expect(() => update()).toThrow(/for hosts \(codex, claude\).*bun add -g repo-harness@0\.40\.2 --no-cache/);
-    expect(readFileSync(installStateFixturePath(env))).toEqual(stateBefore);
-    expect(readFileSync(ledgerPath)).toEqual(ledgerBefore);
-    expect(existsSync(join(env.HOME!, '.repo-harness', 'agent-fleet-user-managed.json'))).toBe(true);
-
-    migrateInstallState(env);
-    const created = (path: string, owner: string, committed: object) => ({ owner, host: path === kept ? 'claude' : 'codex', kind: 'created', baseline: { state: 'unknown' }, committed });
-    const sha = (path: string) => `sha256:${createHash('sha256').update(readFileSync(path)).digest('hex')}`;
-    expect(readPathRecords(env) as object).toEqual({
-      // The one-shot move adopts each converted entry that still holds what the manifest recorded (JD 7001045792).
-      [pathRecordKey(env, fleet)]: { ...created(fleet, 'core', { type: 'file', sha256: sha(fleet) }), identity: observeEntryIdentity(fleet) },
-      [pathRecordKey(env, kept)]: { ...created(kept, 'core', { type: 'file', sha256: sha(kept) }), kind: 'user_managed' },
-      [pathRecordKey(env, skill)]: { ...created(skill, 'cross-review', { type: 'directory', sha256: hashManagedTree(skill) }), identity: observeEntryIdentity(skill) },
-    });
-    const { paths: _paths, ...migrated } = JSON.parse(readFileSync(ledgerPath, 'utf-8'));
-    expect(migrated).toEqual({ ...textRecords, protocol: 5, retired: [], recovery: [], tools: {} });
-    const state = JSON.parse(readFileSync(installStateFixturePath(env), 'utf-8'));
-    // The manifest claims the Pi package, but its entry is not in the Pi settings: no record.
-    expect([state.protocol, 'pi_packages' in state, 'ownership_manifest' in state, ownedPiPackages(env)]).toEqual([5, false, false, []]);
-    expect(existsSync(join(env.HOME!, '.repo-harness', 'agent-fleet-user-managed.json'))).toBe(false);
-
-    const markerTx = join(env.HOME!, 'tx-p3-markers');
-    mkdirSync(markerTx, { recursive: true });
-    withHostConfigFileTransaction(markerTx, () => {
-      const gate = openHostConfigGate({ env });
-      gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-      gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
-    });
-    const bytes = [ledgerPath, installStateFixturePath(env)].map(path => readFileSync(path));
-    update();
-    expect([ledgerPath, installStateFixturePath(env)].map(path => readFileSync(path))).toEqual(bytes);
-  }), 60_000);
-
-  test('under an rh 0.34.0 parent a failed candidate keeps the entries that its migration converted and puts back the files that the parent does not restore', () => withProtocol3Release(({ env, skill, fleet }) => {
-    const unrestored = [hostConfigPaths(env).ledger, join(env.HOME!, '.repo-harness', 'agent-fleet-user-managed.json')];
-    const parentBytes = unrestored.map(path => readFileSync(path));
-    const state = readFileSync(installStateFixturePath(env));
-    const migrate = () => { migrateInstallState(env); migrateRuntimeHostConfig(env); };
-    // A 0.34.0 parent's transaction directory holds no owner record, and it snapshots neither file.
-    const stopped = mkdtempSync(join(env.HOME!, 'install-'));
-    expect(() => migrateInParentTransaction(stopped, env, () => { migrate(); throw new Error('migration stopped'); })).toThrow('migration stopped');
-    expect(unrestored.map(path => readFileSync(path))).toEqual(parentBytes);
-    // The parent's rollback restores the state, which it snapshots; the next candidate migrates again.
-    writeFileSync(installStateFixturePath(env), state);
-
-    const failed = mkdtempSync(join(env.HOME!, 'install-'));
-    migrateInParentTransaction(failed, env, migrate);
-    expect([readPathRecords(env)[pathRecordKey(env, skill)]?.kind, existsSync(unrestored[1]!)]).toEqual(['created', false]);
-    const added = join(env.HOME!, '.codex', 'skills', 'repo-harness-candidate');
-    openHostConfigGate({ env }).writePaths([{ path: added, owner: 'core', entry: { type: 'symlink', target: skill } }], { transaction: failed });
-    rollbackRuntimeHostConfig(failed, env);
-    expect([existsSync(skill), existsSync(fleet), lstatSync(added, { throwIfNoEntry: false }), ...unrestored.map(path => readFileSync(path))])
-      .toEqual([true, true, undefined, ...parentBytes]);
-  }), 60_000);
-
-  test('under an rh 0.34.0 parent a migration that stops at a malformed fleet receipt puts the ledger back and leaves the receipt link as it is', () => withProtocol3Release(({ env }) => {
-    const ledger = hostConfigPaths(env).ledger;
-    const parentLedger = readFileSync(ledger);
-    const receipt = join(env.HOME!, '.repo-harness', 'agent-fleet-user-managed.json');
-    const target = join(env.HOME!, 'fleet-receipt.json');
-    writeFileSync(target, '{');
-    rmSync(receipt);
-    symlinkSync(target, receipt);
-    const backupRoot = mkdtempSync(join(env.HOME!, 'install-'));
-    expect(() => migrateInParentTransaction(backupRoot, env, () => { migrateInstallState(env); migrateRuntimeHostConfig(env); })).toThrow('the agent fleet receipt is malformed');
-    expect([readFileSync(ledger), lstatSync(receipt).isSymbolicLink(), readlinkSync(receipt), readFileSync(target, 'utf-8')]).toEqual([parentLedger, true, target, '{']);
-  }), 60_000);
-
-  test('a protocol 3 state restored over the ledger migrates again: its manifest replaces the created records, and user-managed records stay', () => withProtocol3Release(({ env, skill, fleet, kept, manifest, update }) => {
-    migrateInstallState(env);
-    const migrated = readPathRecords(env);
-    const markerTx = join(env.HOME!, 'tx-p3-restore-markers');
-    mkdirSync(markerTx, { recursive: true });
-    withHostConfigFileTransaction(markerTx, () => {
-      const gate = openHostConfigGate({ env });
-      gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-      gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
-    });
-    // A released parent's rollback restores its protocol 3 state, whose manifest no longer holds the fleet file, and not the ledger.
-    writePath(installStateFixturePath(env), JSON.stringify({ protocol: 3, ...versions(ALL_WITH_PI), selection: 'all', transaction_id: 'restored', applied_at: '2026-11-02T00:00:00.000Z',
-      previous: null, ownership_manifest: manifest([skill]) }));
-    update();
-    expect(readPathRecords(env)).toEqual({ [pathRecordKey(env, kept)]: migrated[pathRecordKey(env, kept)], [pathRecordKey(env, skill)]: migrated[pathRecordKey(env, skill)] });
-    expect(ownedPath(env, fleet)).toBeNull();
-  }), 60_000);
+  test('a failed candidate preparation puts back the ledger bytes of its parent, and a rollback needs an owned transaction', () => withHome((env) => {
+    const settings = join(env.HOME!, '.claude', 'settings.json');
+    writePath(settings, '{"statusLine":{"type":"command","command":"echo hi"}}\n');
+    const adopt = () => openHostConfigGate({ env }).adopt(settings, { backup: null, externalChange: false,
+      fragments: [{ owner: 'core', selector: 'statusLine', kind: 'add', inserted: '"statusLine":{"type":"command","command":"echo hi"}' }] });
+    const { ledger } = hostConfigPaths(env);
+    const fail = () => prepareInParentTransaction(env, () => { adopt(); throw new Error('preparation stopped'); });
+    expect(fail).toThrow('preparation stopped');
+    expect(existsSync(ledger)).toBe(false);
+    openHostConfigGate({ env }).writePaths([{ path: join(env.HOME!, '.codex', 'agents', 'explorer.toml'), owner: 'core', entry: { type: 'file', bytes: Buffer.from('rh') } }]);
+    const before = readFileSync(ledger);
+    expect(fail).toThrow('preparation stopped');
+    expect(readFileSync(ledger)).toEqual(before);
+    expect(() => rollbackRuntimeHostConfig(mkdtempSync(join(env.HOME!, 'install-')), env)).toThrow('runtime transaction has no valid owner');
+    expect(readFileSync(ledger)).toEqual(before);
+  }));
 
   test('after a candidate handoff the parent leaves the install state to the candidate', () => withHome((env) => {
     writeManagedHostSurfaces(env, ALL_PLUGINS);
@@ -2941,7 +2582,7 @@ describe('skill projection ownership', () => {
     const settings = join(env.HOME!, '.pi/agent/settings.json');
     const userSource = 'npm:pi-antigravity-acp-provider@0.0.1';
     writePath(settings, JSON.stringify({ packages: [recorded, userSource] }));
-    adoptPiPackage(recorded, env);
+    recordPiEntry(recorded, env);
     const transaction = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
     expect(prepareInstallSelectionSwitch([], env, transaction.backup_root, 'local')).toContain(recorded);
     commitInstallHostTransaction(transaction);

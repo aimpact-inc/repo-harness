@@ -9,10 +9,9 @@ import { copyPackageRuntimeFixture, writeShellExecutableFixture } from '../helpe
 import { startFakeHcRelease, writeFakeHc } from '../helpers/fake-hc';
 import { HC_MIN_VERSION } from '../../src/core/terminal/herdr-pin';
 import { DEFAULT_SEATS_CONFIG } from '../../src/core/board/seats-settings';
-import { installStateFixturePath, recordPluginSelection, seedGlobalPackageFixture } from '../helpers/install-ownership';
+import { FLOOR_COMMANDS, installStateFixturePath, PRE_FLOOR_HOSTS, recordPluginSelection, seedGlobalPackageFixture } from '../helpers/install-ownership';
 import { buildManagedHooks } from '../../src/cli/installer/managed-entries';
-import { beginInstallHostTransaction, commitInstallHostTransaction, readInstallState, retiredAgentRecordCheck, versions, rollbackInstallHostTransaction } from '../../src/cli/installer/install-profile';
-import { planInstallStateMigration, migrateInstallState } from '../../src/cli/installer/install-state-migration';
+import { beginInstallHostTransaction, commitInstallHostTransaction, readInstallState, versions, rollbackInstallHostTransaction } from '../../src/cli/installer/install-profile';
 import { runUserUninstall } from '../../src/cli/installer/uninstall';
 import {
   assertCandidateReconciliationReceipt,
@@ -39,7 +38,7 @@ import { tomlFragment } from '../../src/core/host-config/toml-fragment';
 import { RETIRED_WAZA_HOST_SURFACES_STEP, runGlobalRuntimeSetup } from '../../src/cli/commands/global-runtime';
 import { antigravitySkillRoot, hostSkillRoot, providerSkillLock, stagedSkillRoot } from '../../src/effects/host-skill-roots';
 import { pathRecordKey, readPathRecords } from '../../src/effects/host-config/path-records';
-import { hostConfigPaths, projectedLedgerPaths, readLedger, vaultPath, writeLedger } from '../../src/effects/host-config/store';
+import { hostConfigPaths, readLedger, vaultPath, writeLedger } from '../../src/effects/host-config/store';
 import { observeEntryIdentity } from '../../src/effects/host-config/whole-path';
 import { acquireExclusiveDirectoryLock } from '../../src/effects/locking/exclusive-directory-lock';
 
@@ -158,6 +157,9 @@ function writeCoreOnlyInstallState(home: string, profile: 'local' | 'cloud' = 'l
   }, null, 2)}\n`);
 }
 
+let floorCandidateIdentity: CandidatePackageIdentity | undefined;
+/** One candidate copy for the tests that only read it. */
+const floorCandidate = () => floorCandidateIdentity ??= fixtureCandidate();
 const candidateRoots: string[] = [];
 afterAll(() => { for (const root of candidateRoots) rmSync(root, { recursive: true, force: true }); });
 
@@ -735,103 +737,33 @@ describe('candidate-bound global runtime reconciliation', () => {
     }
   }, 60_000);
 
-  test.each(['current', 'previous'] as const)('candidate checks retired protocol 3 paths in the %s manifest and migrates a mixed fleet receipt', (snapshot) => {
-    const root = mkdtempSync(join(tmpdir(), 'repo-harness-legacy-fleet-'));
+  test.each(Object.keys(PRE_FLOOR_HOSTS))('%s: the candidate changes nothing and names both upgrade commands (#4505)', (name) => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-candidate-floor-')));
     const home = join(root, 'home');
-    const cwd = join(root, 'repo');
-    const candidate = fixtureCandidate(root);
     const env = { ...process.env, HOME: home, BUN_INSTALL: join(home, '.bun') };
     try {
-      mkdirSync(cwd, { recursive: true });
-      const agents = join(home, '.codex', 'agents');
-      mkdirSync(agents, { recursive: true });
-      mkdirSync(join(home, '.bun', 'bin'), { recursive: true });
-      writeExecutable(join(home, '.bun', 'bin', 'rh'), '#!/bin/sh\nexit 0\n');
-      writeCoreOnlyInstallState(home);
-      const statePath = installStateFixturePath(env);
-      const managed = join(agents, 'fast-worker.toml');
-      const retiredUser = join(agents, 'deep-worker.toml');
-      const explorer = join(agents, 'explorer.toml');
-      const previousBytes = Buffer.from('Legacy managed bytes\r\n');
-      const retiredUserBytes = Buffer.from([0x75, 0x00, 0xff, 0x0a]);
-      const explorerBytes = Buffer.from(`${readFileSync(join(ROOT, '.codex/agents/explorer.toml'), 'utf8')}\n# user instructions\n`);
-      writeFileSync(managed, previousBytes);
-      writeFileSync(retiredUser, retiredUserBytes);
-      writeFileSync(explorer, explorerBytes);
-      const managedIdentity = observeEntryIdentity(managed);
-      const legacyManifest = [{ path: managed, authority: 'repo-harness-install-transaction', owner: 'core', type: 'managed-file',
-        removal: 'managed-surfaces-only', managed_marker: 'transaction-created-file', content_hash: sha256Prefixed(previousBytes), symlink_target: null }];
-      const fields = { ...versions([]), selection: [], applied_at: '2026-09-04T00:00:00.000Z' };
-      writeFileSync(statePath, JSON.stringify({ protocol: 3, ...fields, transaction_id: 'legacy-current',
-        ownership_manifest: snapshot === 'current' ? legacyManifest : [], previous: snapshot === 'previous'
-          ? { protocol: 3, ...fields, transaction_id: 'legacy-previous', ownership_manifest: legacyManifest } : null }));
-      const fleetReceipt = join(home, '.repo-harness', 'agent-fleet-user-managed.json');
-      const receiptEntry = { path: retiredUser, sha256: sha256Prefixed(retiredUserBytes) };
-      const writeReceipt = (files: readonly { path: string; sha256: string }[]) => {
-        writeFileSync(fleetReceipt, JSON.stringify({ protocol: 1, authority: 'user-managed-agent-fleet', files }));
-      };
-      for (const files of [
-        [{ ...receiptEntry, sha256: 'invalid' }],
-        [receiptEntry, receiptEntry],
-        [{ ...receiptEntry, path: join(home, 'other', 'deep-worker.toml') }],
-      ]) {
-        writeReceipt(files);
-        expect(() => planInstallStateMigration(env)).toThrow('the agent fleet receipt is malformed');
-      }
-      writeReceipt([receiptEntry, { path: explorer, sha256: sha256Prefixed(explorerBytes) }]);
-
-      // Unmarked protocol-3 .codex manifest/receipt fails closed before mutating install state or fleet receipt.
-      const stateBefore = readFileSync(statePath);
-      const receiptBefore = readFileSync(fleetReceipt);
-      const blockedBackup = join(home, '.repo-harness', 'transactions', 'install-p3-blocked');
-      mkdirSync(blockedBackup, { recursive: true });
-      const blocked = runCandidateChild({
-        protocol: 3, parent_token: 'b'.repeat(64), candidate, cwd, target: 'codex', sync_skill: true,
+      PRE_FLOOR_HOSTS[name]!(env);
+      mkdirSync(join(home, '.codex', 'agents'), { recursive: true });
+      writeFileSync(join(home, '.codex', 'agents', 'explorer.toml'), '# mine\n');
+      const files = () => readdirSync(home, { recursive: true }).map(String).sort().filter((file) => /^\.(repo-harness|codex|claude)\b/.test(file) && !file.includes('transactions') && lstatSync(join(home, file)).isFile())
+        .map((file) => [file, readFileSync(join(home, file), 'utf8')]);
+      const before = files();
+      const backup = join(runtimeTransactionRoot(globalRuntimeScope(env)), 'install-floor');
+      mkdirSync(backup, { recursive: true });
+      const refused = runCandidateChild({
+        protocol: 3, parent_token: 'b'.repeat(64), candidate: floorCandidate(), cwd: root, target: 'both', sync_skill: true,
         host_adapters: true, external_skills: false, obsidian_skills: false, codegraph: false,
-        transaction_id: sha256Prefixed(blockedBackup), transaction_backup_root: blockedBackup,
+        transaction_id: sha256Prefixed(backup), transaction_backup_root: backup,
       }, env);
-      expect(blocked.status).not.toBe(0);
-      expect(String(blocked.stderr)).toContain('bun add -g repo-harness@0.40.2 --no-cache');
-      expect(readFileSync(statePath)).toEqual(stateBefore);
-      expect(readFileSync(fleetReceipt)).toEqual(receiptBefore);
-      rmSync(blockedBackup, { recursive: true, force: true });
-
-      const markerTx = join(root, 'tx-p3-codex-marker');
-      mkdirSync(markerTx, { recursive: true });
-      withHostConfigFileTransaction(markerTx, () => {
-        openHostConfigGate({ env }).recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-      });
-
-      for (let run = 0; run < 2; run += 1) {
-        const transaction = beginInstallHostTransaction([hostConfigPaths(env).ledger, statePath], env);
-        const result = runCandidateChild({
-          protocol: 3, parent_token: 'b'.repeat(64), candidate, cwd, target: 'codex', sync_skill: true,
-          host_adapters: true, external_skills: false, obsidian_skills: false, codegraph: false,
-          transaction_id: sha256Prefixed(transaction.backup_root), transaction_backup_root: transaction.backup_root,
-        }, env);
-        expect(result.status, String(result.stderr)).toBe(0);
-        expect(parseCandidateReceipt(String(result.stdout)).reconciliation_scope).toBe('complete');
-        commitInstallHostTransaction(transaction);
-        expect(readInstallState(env)?.protocol).toBe(5);
-        expect(existsSync(fleetReceipt)).toBe(false);
-        expect(readFileSync(retiredUser)).toEqual(retiredUserBytes);
-        expect(readFileSync(explorer)).toEqual(explorerBytes);
-        expect([readFileSync(managed), observeEntryIdentity(managed)]).toEqual([previousBytes, managedIdentity]);
-        if (snapshot === 'current' && run === 0) {
-          expect(String(result.stderr)).toContain(`${managed}: rh recorded no identity for it`);
-          expect(String(result.stderr)).toContain('Ownership record released.');
-        }
-        const records = readPathRecords(env);
-        expect(records[pathRecordKey(env, explorer)]?.kind).toBe('user_managed');
-        expect(records).not.toHaveProperty(pathRecordKey(env, managed));
-        expect(records).not.toHaveProperty(pathRecordKey(env, retiredUser));
-      }
+      expect(refused.status).not.toBe(0);
+      for (const command of FLOOR_COMMANDS) expect(String(refused.stderr)).toContain(command);
+      expect(files()).toEqual(before);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   }, 60_000);
 
-  test.each([2, 3, 4])('candidate preserves identical-byte retired files and the vault from a protocol %i ledger', (protocol) => {
+  test('candidate preserves identical-byte retired files and the vault of ledger records that have no identity', () => {
     const root = mkdtempSync(join(tmpdir(), 'repo-harness-retired-legacy-ledger-'));
     const home = join(root, 'home');
     const candidate = fixtureCandidate(root);
@@ -851,40 +783,20 @@ describe('candidate-bound global runtime reconciliation', () => {
       const paths = hostConfigPaths(env);
       const ledger = readLedger(paths);
       const records = Object.fromEntries(Object.entries(ledger.paths).map(([key, { identity: _identity, ...record }]) => [key, record]));
-      const { retired, recovery, tools, ...legacy } = ledger;
       const { backup } = records[replaced]!;
       const vault = vaultPath(paths, backup!);
-      writeFileSync(paths.ledger, JSON.stringify({ ...legacy, protocol, paths: records,
-        ...(protocol >= 3 ? { retired, recovery } : {}), ...(protocol === 4 ? { tools } : {}) }));
+      writeFileSync(paths.ledger, JSON.stringify({ ...ledger, paths: records }));
       for (const path of [created, replaced]) {
         rmSync(path);
         writeFileSync(path, userCopy);
       }
       const copyIdentities = [created, replaced].map(observeEntryIdentity);
-      const projected = projectedLedgerPaths(paths, retiredAgentRecordCheck(env));
-      expect([projected[created]?.identity, projected[replaced]?.identity]).toEqual([undefined, undefined]);
       const preview = runUserUninstall({ env, target: 'both', dryRun: true });
       expect(preview.items.filter(item => [created, replaced].includes(item.path))).toEqual([
         expect.objectContaining({ path: created, action: 'unresolved', reason: expect.stringContaining('rh recorded no identity') }),
         expect.objectContaining({ path: replaced, action: 'unresolved', reason: expect.stringContaining(vault) }),
       ]);
 
-      // Skipping 0.40.2 from an unmarked protocol 2/3/4 ledger fails closed before mutating files or ledger.
-      const legacyLedgerBytes = readFileSync(paths.ledger);
-      const blockedBackup = join(home, '.repo-harness', 'transactions', `install-legacy-p${protocol}-blocked`);
-      mkdirSync(blockedBackup, { recursive: true });
-      const blocked = runCandidateChild({
-        protocol: 3, parent_token: 'b'.repeat(64), candidate, cwd: root, target: 'codex', sync_skill: false,
-        host_adapters: true, external_skills: false, obsidian_skills: false, codegraph: false,
-        transaction_id: sha256Prefixed(blockedBackup), transaction_backup_root: blockedBackup,
-      }, env);
-      expect(blocked.status).not.toBe(0);
-      expect(String(blocked.stderr)).toContain('bun add -g repo-harness@0.40.2 --no-cache');
-      rmSync(blockedBackup, { recursive: true, force: true });
-      expect(readFileSync(paths.ledger)).toEqual(legacyLedgerBytes);
-
-      // Once migrated to protocol 5 with codegraph_retired.codex (as after passing through 0.40.2), candidate retirement preserves identical-byte retired files and the vault.
-      migrateInstallState(env);
       const markerTx = join(root, 'tx-legacy-codex-marker');
       mkdirSync(markerTx, { recursive: true });
       withHostConfigFileTransaction(markerTx, () => {
@@ -913,7 +825,7 @@ describe('candidate-bound global runtime reconciliation', () => {
     }
   }, 60_000);
 
-  test('gc before a host-root switch back leaves retired user copies unproved and adopts active fleet identity', () => {
+  test('gc before a host-root switch back leaves retired user copies unproved and keeps the active fleet identity', () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-retired-root-switch-')));
     const home = join(root, 'home');
     const candidate = fixtureCandidate(root);
@@ -938,9 +850,9 @@ describe('candidate-bound global runtime reconciliation', () => {
       gate.writePaths([{ path: explorer, owner: 'core', entry: { type: 'file', bytes: readFileSync(join(ROOT, 'agents/fleet/explorer.md')) } }]);
       const paths = hostConfigPaths(env);
       const ledger = readLedger(paths);
-      const legacyPaths = Object.fromEntries(Object.entries(ledger.paths).map(([key, { identity: _identity, ...record }]) => [key, record]));
+      const legacyPaths = Object.fromEntries(Object.entries(ledger.paths).map(([key, { identity, ...record }]) => [key, key === explorerKey ? { ...record, identity } : record]));
       const vault = vaultPath(paths, legacyPaths[replaced]!.backup!);
-      writeFileSync(paths.ledger, JSON.stringify({ ...ledger, protocol: 4, paths: legacyPaths }));
+      writeFileSync(paths.ledger, JSON.stringify({ ...ledger, paths: legacyPaths }));
       for (const path of [created, replaced]) {
         rmSync(path);
         writeFileSync(path, managed);
@@ -950,8 +862,8 @@ describe('candidate-bound global runtime reconciliation', () => {
       symlinkSync(secondRoot, host, 'dir');
       const gc = spawnSync(process.execPath, [CLI, 'config', 'gc', '--json'], { cwd: root, env, encoding: 'utf8' });
       expect(gc.status, gc.stderr + gc.stdout).toBe(0);
-      const migrated = readLedger(paths).paths;
-      expect([migrated[created], migrated[replaced], migrated[explorerKey]?.identity]).toEqual([
+      const kept = readLedger(paths).paths;
+      expect([kept[created], kept[replaced], kept[explorerKey]?.identity]).toEqual([
         legacyPaths[created], legacyPaths[replaced], observeEntryIdentity(explorer)!,
       ]);
 
@@ -1049,39 +961,6 @@ describe('candidate-bound global runtime reconciliation', () => {
     }
   }, 60_000);
 
-  test('uninstall previews a standalone fleet receipt with current install state', () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-retired-receipt-preview-')));
-    const home = join(root, 'home');
-    const env = { HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: '/usr/bin:/bin' };
-    try {
-      writeCoreOnlyInstallState(home);
-      const agent = join(home, '.codex', 'agents', 'fast-worker.toml');
-      const managed = Buffer.from('Fleet bytes the user adopted\n');
-      const original = Buffer.from('Earlier user bytes\r\n');
-      mkdirSync(join(agent, '..'), { recursive: true });
-      writeFileSync(agent, original);
-      openHostConfigGate({ env }).writePaths([{ path: agent, owner: 'core', replace: true, entry: { type: 'file', bytes: managed } }]);
-      const paths = hostConfigPaths(env);
-      const before = readLedger(paths).paths[agent]!;
-      const vault = vaultPath(paths, before.backup!);
-      const receipt = join(home, '.repo-harness', 'agent-fleet-user-managed.json');
-      writeFileSync(receipt, JSON.stringify({ protocol: 1, authority: 'user-managed-agent-fleet', files: [{ path: agent, sha256: sha256Prefixed(managed) }] }));
-      const preview = runUserUninstall({ env, target: 'both', dryRun: true });
-      const kept = { path: agent, action: 'unresolved' as const, reason: expect.stringContaining(vault) };
-      expect(preview.items).toContainEqual(kept);
-      expect(existsSync(receipt)).toBe(true);
-      expect(readLedger(paths).paths[agent]).toEqual(before);
-      const result = runUserUninstall({ env, target: 'both' });
-      expect(result.items).toContainEqual(kept);
-      expect(existsSync(receipt)).toBe(false);
-      expect(readLedger(paths).paths[agent]).toMatchObject({ kind: 'replaced', backup: before.backup });
-      expect(readLedger(paths).paths[agent]?.identity).toBeUndefined();
-      expect([readFileSync(agent), readFileSync(vault)]).toEqual([managed, original]);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
   const retirementCheckpoints = [
     { step: 'preimage copy', side: 'forward', file: 'managed', ledger: 'original' },
     { step: 'staged vault copy', side: 'forward', file: 'managed', ledger: 'original', replacedOnly: true },
@@ -1146,12 +1025,12 @@ function checkpoint(step: string) {
 `);
         const script = `
           import { beginInstallHostTransaction, commitInstallHostTransaction, retireAgentFleet, rollbackInstallHostTransaction } from './src/cli/installer/install-profile';
-          import { migrateInstallState } from './src/cli/installer/install-state-migration';
+          import { prepareHostState } from './src/cli/installer/host-state';
           import { hostConfigPaths } from './src/effects/host-config/store';
           import { globalRuntimeScope, withRuntimeTransactionLock } from './src/effects/locking/runtime-transaction-lock';
           const env = process.env;
           withRuntimeTransactionLock(globalRuntimeScope(env), () => {
-            migrateInstallState(env);
+            prepareHostState(env);
             const side = process.argv.at(-1);
             if (side === 'recover') return;
             const transaction = beginInstallHostTransaction([hostConfigPaths(env).ledger], env);
@@ -1226,8 +1105,8 @@ function checkpoint(step: string) {
     try {
       mkdirSync(repo, { recursive: true });
       mkdirSync(bin, { recursive: true });
-      copyRuntimeFixture(parentRoot, '0.17.0', 30);
-      copyRuntimeFixture(candidateRoot, '0.18.0', 150);
+      copyRuntimeFixture(parentRoot, '1.17.0', 30);
+      copyRuntimeFixture(candidateRoot, '1.18.0', 150);
       const globalPackagePath = join(home, '.bun', 'install', 'global', 'node_modules', 'repo-harness');
       mkdirSync(join(home, '.bun', 'install', 'global', 'node_modules'), { recursive: true });
       symlinkSync(parentRoot, globalPackagePath, 'dir');
@@ -1266,7 +1145,7 @@ function checkpoint(step: string) {
       const runtime = JSON.parse(result.stdout) as { steps: Array<{ step: string; status: string; detail?: string }> };
       expect(runtime.steps.find((step) => step.step === 'reconcile installed candidate runtime')).toMatchObject({
         status: 'ok',
-        detail: expect.stringContaining('candidate=0.18.0'),
+        detail: expect.stringContaining('candidate=1.18.0'),
       });
       const installed = JSON.parse(readFileSync(join(home, '.codex', 'hooks.json'), 'utf-8')) as {
         hooks: Record<string, Array<{ hooks: Array<{ timeout: number }> }>>;
@@ -1293,8 +1172,8 @@ function checkpoint(step: string) {
       try {
         mkdirSync(repo, { recursive: true });
         mkdirSync(bin, { recursive: true });
-        copyRuntimeFixture(parentRoot, '0.21.2', 30);
-        copyRuntimeFixture(candidateRoot, '0.22.1', 150);
+        copyRuntimeFixture(parentRoot, '1.21.2', 30);
+        copyRuntimeFixture(candidateRoot, '1.22.1', 150);
         if (scenario === 'parent-renderer') requireLegacyRenderer(parentRoot);
         if (scenario === 'candidate-renderer') requireLegacyRenderer(candidateRoot);
         const globalRoot = join(home, '.bun', 'install', 'global');
@@ -1304,11 +1183,11 @@ function checkpoint(step: string) {
         // The renderer check belongs to the architecture plugin.
         recordPluginSelection({ HOME: home });
         const globalManifest = join(globalRoot, 'package.json');
-        const oldManifest = JSON.stringify({ dependencies: { 'repo-harness': '^0.21.2' } });
+        const oldManifest = JSON.stringify({ dependencies: { 'repo-harness': '^1.21.2' } });
         writeFileSync(globalManifest, oldManifest);
         const cliBin = join(home, '.bun', 'bin', 'rh');
         mkdirSync(join(home, '.bun', 'bin'), { recursive: true });
-        const oldBin = '#!/bin/sh\necho 0.21.2\n';
+        const oldBin = '#!/bin/sh\necho 1.21.2\n';
         writeExecutable(cliBin, oldBin);
         const hookPath = join(home, '.codex', 'hooks.json');
         mkdirSync(join(home, '.codex'), { recursive: true });
@@ -1321,7 +1200,7 @@ function checkpoint(step: string) {
         const bunSource = readFileSync(join(bin, 'bun.fixture-body'), 'utf-8');
         writeShellExecutableFixture(root, join(bin, 'bun'), bunSource.replace(
           'if [[ "$1" == "add" && "$2" == "-g" ]]; then ',
-          `if [[ "$1" == "add" && "$2" == "-g" ]]; then printf '%s' '{"dependencies":{"repo-harness":"^0.22.1"}}' > "${globalManifest}"; printf '#!/bin/sh\\necho 0.22.1\\n' > "${cliBin}"; `,
+          `if [[ "$1" == "add" && "$2" == "-g" ]]; then printf '%s' '{"dependencies":{"repo-harness":"^1.22.1"}}' > "${globalManifest}"; printf '#!/bin/sh\\necho 1.22.1\\n' > "${cliBin}"; `,
         ));
         const env = {
           ...process.env, HOME: home, BUN_INSTALL: join(home, '.bun'),
@@ -1330,22 +1209,22 @@ function checkpoint(step: string) {
         };
         const args = ['update', '--target', 'codex', '--no-sync-skill', '--no-external-skills', '--json'];
         const result = spawnSync(process.execPath, [join(parentRoot, 'src', 'cli', 'index.ts'), ...args,
-          '--version', scenario === 'wrong-version' ? '0.22.2' : '0.22.1'], { cwd: repo, encoding: 'utf-8', env });
+          '--version', scenario === 'wrong-version' ? '1.22.2' : '1.22.1'], { cwd: repo, encoding: 'utf-8', env });
         const runtime = JSON.parse(result.stdout);
         const handoff = runtime.steps.find((step: { step: string }) => step.step === 'reconcile installed candidate runtime');
         const log = readFileSync(bunLog, 'utf-8');
         if (scenario === 'parent-renderer') {
           expect(result.status, `${result.stderr}\n${result.stdout}`).toBe(0);
           expect(handoff.status).toBe('ok');
-          expect(handoff.detail).toContain('candidate=0.22.1');
+          expect(handoff.detail).toContain('candidate=1.22.1');
           expect(runtime.steps.some((step: { step: string }) => step.step === 'verify managed runtime dependencies')).toBe(false);
           expect(realpathSync(globalPackage)).toBe(realpathSync(candidateRoot));
-          expect(JSON.parse(readFileSync(globalManifest, 'utf-8')).dependencies['repo-harness']).toBe('^0.22.1');
-          expect(readFileSync(cliBin, 'utf-8')).toContain('0.22.1');
+          expect(JSON.parse(readFileSync(globalManifest, 'utf-8')).dependencies['repo-harness']).toBe('^1.22.1');
+          expect(readFileSync(cliBin, 'utf-8')).toContain('1.22.1');
           expect(JSON.parse(readFileSync(hookPath, 'utf-8')).hooks.Stop[0].hooks[0].timeout).toBe(150);
           // The same parent verifier must still reject v5 without a handoff.
           const noCli = spawnSync(process.execPath, [join(parentRoot, 'src', 'cli', 'index.ts'), ...args,
-            '--version', '0.22.1', '--no-cli'], { cwd: repo, encoding: 'utf-8', env });
+            '--version', '1.22.1', '--no-cli'], { cwd: repo, encoding: 'utf-8', env });
           expect(noCli.status).toBe(1);
           expect(noCli.stdout).toContain('archctx architecture docs renderer mismatch');
         } else {
@@ -1354,7 +1233,7 @@ function checkpoint(step: string) {
           if (scenario === 'candidate-renderer') {
             expect(handoff.stderr).toContain('archctx architecture docs renderer mismatch');
           } else {
-            expect(handoff.detail).toContain('expected 0.22.2, got 0.22.1');
+            expect(handoff.detail).toContain('expected 1.22.2, got 1.22.1');
           }
           expect(realpathSync(globalPackage)).toBe(realpathSync(parentRoot));
           expect(readFileSync(globalManifest, 'utf-8')).toBe(oldManifest);
@@ -1363,7 +1242,7 @@ function checkpoint(step: string) {
           expect(readFileSync(statePath, 'utf-8')).toBe(oldState);
         }
         expect(log.includes('__reconcile-installed-runtime')).toBe(scenario !== 'wrong-version');
-        expect(log).toContain(`add -g repo-harness@${scenario === 'wrong-version' ? '0.22.2' : '0.22.1'} --no-cache`);
+        expect(log).toContain(`add -g repo-harness@${scenario === 'wrong-version' ? '1.22.2' : '1.22.1'} --no-cache`);
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
@@ -1381,8 +1260,8 @@ function checkpoint(step: string) {
     try {
       mkdirSync(repo, { recursive: true });
       mkdirSync(bin, { recursive: true });
-      copyRuntimeFixture(parentRoot, '0.17.0', 150);
-      copyRuntimeFixture(candidateRoot, '0.18.0', 150);
+      copyRuntimeFixture(parentRoot, '1.17.0', 150);
+      copyRuntimeFixture(candidateRoot, '1.18.0', 150);
       const globalPackagePath = join(home, '.bun', 'install', 'global', 'node_modules', 'repo-harness');
       mkdirSync(join(home, '.bun', 'install', 'global', 'node_modules'), { recursive: true });
       symlinkSync(parentRoot, globalPackagePath, 'dir');
@@ -1437,8 +1316,8 @@ function checkpoint(step: string) {
     try {
       mkdirSync(repo, { recursive: true });
       mkdirSync(bin, { recursive: true });
-      copyRuntimeFixture(legacyParentRoot, '0.17.0', 30, true);
-      copyRuntimeFixture(candidateRoot, '0.18.0', 150);
+      copyRuntimeFixture(legacyParentRoot, '1.17.0', 30, true);
+      copyRuntimeFixture(candidateRoot, '1.18.0', 150);
       const globalPackagePath = join(home, '.bun', 'install', 'global', 'node_modules', 'repo-harness');
       mkdirSync(join(home, '.bun', 'install', 'global', 'node_modules'), { recursive: true });
       symlinkSync(legacyParentRoot, globalPackagePath, 'dir');
@@ -1477,7 +1356,7 @@ function checkpoint(step: string) {
       expect(reconciledHooks.hooks.Stop?.[0]?.hooks[0]?.timeout).toBe(150);
       expect(JSON.parse(reconciled.stdout).steps.find((step: { step: string }) => step.step === 'reconcile installed candidate runtime')).toMatchObject({
         status: 'ok',
-        detail: expect.stringContaining('candidate=0.18.0'),
+        detail: expect.stringContaining('candidate=1.18.0'),
       });
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -1515,8 +1394,8 @@ function checkpoint(step: string) {
       + `elif [ "\${1:-}" = update ]; then printf '%s' "$3" > "${versionFile}"; else printf 'hc %s\\n' "$(cat "${versionFile}")"; fi\n`;
     try {
       for (const dir of [repo, bin, hcBin, pkg, release]) mkdirSync(dir, { recursive: true });
-      copyRuntimeFixture(parentRoot, '0.17.0', 30);
-      copyRuntimeFixture(candidateRoot, '0.18.0', 30);
+      copyRuntimeFixture(parentRoot, '1.17.0', 30);
+      copyRuntimeFixture(candidateRoot, '1.18.0', 30);
       writeFileSync(join(root, 'release-version'), HC_MIN_VERSION);
       writeExecutable(join(pkg, 'herdr-core'), fakeHc(join(root, 'release-version')));
       if (hcBefore !== null) {
@@ -1558,7 +1437,7 @@ function checkpoint(step: string) {
     }
   }, 60_000);
 
-  test.each(['repository ledger migration', 'fleet reconciliation'])('a 0.35.2 parent completes rollback after candidate %s fails', (failure) => {
+  test('a real 0.35.2 parent rolls back after the candidate refuses its host, and shows both upgrade commands (#4505)', () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-candidate-protocol4-')));
     const home = join(root, 'home');
     const repo = join(root, 'repo');
@@ -1578,57 +1457,31 @@ function checkpoint(step: string) {
       expect(extract.status, extract.stderr.toString()).toBe(0);
       symlinkSync(join(ROOT, 'node_modules'), join(parent, 'node_modules'), 'dir');
       symlinkSync(parent, globalPackage, 'dir');
-      copyRuntimeFixture(candidate, '0.36.0', 30);
+      copyRuntimeFixture(candidate, '1.36.0', 30);
       writeCoreOnlyInstallState(home);
       writeCandidateSwitchingBun(root, bun, join(root, 'bun.log'), globalPackage, candidate, undefined, true);
 
       const config = join(home, '.repo-harness', 'config');
-      mkdirSync(config, { recursive: true });
+      const agent = join(home, '.claude', 'agents', 'explorer.md');
+      for (const dir of [config, join(agent, '..')]) mkdirSync(dir, { recursive: true });
+      const bytes = readFileSync(join(candidate, 'agents', 'fleet', 'explorer.md'), 'utf8');
+      writeFileSync(agent, bytes);
+      const inode = lstatSync(agent).ino;
       const ledger = join(config, 'ledger.json');
-      const protocol4 = { ...EMPTY_LEDGER, protocol: 4, paths: {} as Record<string, unknown> };
-      const movedRepo = join(config, 'repos', 'a', 'ledger.json');
-      const repoBefore = JSON.stringify(protocol4);
-      let liveFiles: Array<{ path: string; bytes: string; identity?: number }> = [];
-      if (failure === 'repository ledger migration') {
-        const brokenRepo = join(config, 'repos', 'b', 'ledger.json');
-        for (const path of [movedRepo, brokenRepo]) mkdirSync(join(path, '..'), { recursive: true });
-        writeFileSync(movedRepo, repoBefore);
-        writeFileSync(brokenRepo, JSON.stringify({ ...protocol4, paths: null }));
-      } else {
-        const agents = join(home, '.claude', 'agents');
-        const backups = join(home, '.repo-harness', 'replaced-agents');
-        mkdirSync(agents, { recursive: true });
-        mkdirSync(backups, { recursive: true });
-        liveFiles = ['explorer', 'deep-reasoner', 'harness-evaluator'].map((name, index) => {
-          const file = `${name}.md`;
-          const path = join(agents, file);
-          const bytes = readFileSync(join(candidate, 'agents', 'fleet', file), 'utf8') + (index === 2 ? '\nprevious fleet version\n' : '');
-          writeFileSync(path, bytes);
-          writeFileSync(join(backups, `claude-${file}.2026-01-01T00-00-00-000Z-1.bak`), 'original user file\n');
-          if (index > 0) protocol4.paths[path] = { owner: 'core', host: 'claude', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'file', sha256: sha256Prefixed(bytes) } };
-          return { path, bytes, identity: index < 2 ? lstatSync(path).ino : undefined };
-        });
-        const codexAgents = join(home, '.codex', 'agents');
-        mkdirSync(codexAgents, { recursive: true });
-        writeFileSync(join(codexAgents, 'explorer.toml'), 'drift stops reconciliation\n');
-      }
+      const protocol4 = { ...EMPTY_LEDGER, protocol: 4, paths: { [agent]: { owner: 'core', host: 'claude', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'file', sha256: sha256Prefixed(bytes) } } } };
       const snapshot = Buffer.from(JSON.stringify(protocol4));
       writeFileSync(ledger, snapshot);
       const result = spawnSync(process.execPath, [join(parent, 'src', 'cli', 'index.ts'), 'update', '--target', 'claude', '--no-sync-skill', '--no-external-skills', '--no-codegraph', '--json'], {
         cwd: repo, encoding: 'utf8', env,
       });
       expect(result.status, result.stdout + result.stderr).toBe(1);
-      expect(result.stdout + result.stderr).toContain(failure === 'repository ledger migration'
-        ? 'the protocol 4 ledger has an invalid shape'
-        : 'bun add -g repo-harness@0.40.2 --no-cache');
+      const [bridge] = FLOOR_COMMANDS;
+      const output = JSON.stringify(JSON.parse(result.stdout));
+      for (const command of [bridge, 'bun add -g repo-harness@1.36.0 --no-cache && rh update']) expect(output).toContain(command);
       expect(readFileSync(ledger)).toEqual(snapshot);
       expect(realpathSync(globalPackage)).toBe(parent);
       expect(readdirSync(runtimeTransactionRoot(globalRuntimeScope(env))).filter((name) => name.startsWith('install-'))).toEqual([]);
-      if (failure === 'repository ledger migration') expect(readFileSync(movedRepo, 'utf8')).toBe(repoBefore);
-      for (const { path, bytes, identity } of liveFiles) {
-        expect(readFileSync(path, 'utf8')).toBe(bytes);
-        if (identity !== undefined) expect(lstatSync(path).ino).toBe(identity);
-      }
+      expect([readFileSync(agent, 'utf8'), lstatSync(agent).ino]).toEqual([bytes, inode]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

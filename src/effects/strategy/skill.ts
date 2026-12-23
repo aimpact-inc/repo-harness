@@ -6,7 +6,7 @@ import { parseSkillSurfaceCatalog } from '../../core/skill-surface/catalog';
 import { antigravitySkillRoot, hostSkillRoot, type SkillHost } from '../host-skill-roots';
 import { antigravitySkillsDirHostPath, checkAntigravityPath, openHostConfigGate, ownsPathEntry, type HostConfigPathWrite } from '../host-config/gate';
 import { pathRecordKey } from '../host-config/path-records';
-import { hostConfigPaths, readLedger, readProjectedLedger } from '../host-config/store';
+import { hostConfigPaths, readLedger } from '../host-config/store';
 import { globalRuntimeScope, withRuntimeTransactionLock } from '../locking/runtime-transaction-lock';
 
 const NAME = 'repo-harness-strategy';
@@ -44,7 +44,7 @@ function planAntigravityStrategySkill(opts: StrategySkillOptions, env: NodeJS.Pr
     return { destination, present, apply: () => gate.writePaths([write]).length > 0 };
   }
   const key = pathRecordKey(env, destination);
-  const record = (opts.dryRun ? readProjectedLedger : readLedger)(paths).paths[key];
+  const record = readLedger(paths).paths[key];
   if (present && !ownsPathEntry(record, write.owner, key)) throw new Error('Refusing unowned Skill destination');
   return { destination, present, apply: () => gate.revertPaths([destination]).some(entry => entry.action === 'removed') };
 }

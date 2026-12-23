@@ -247,8 +247,8 @@ export interface ToolRecord {
 /**
  * Protocol 2 added `paths` (#2896); protocol 3 adds `retired` and `recovery`
  * (#2851); protocol 4 adds `tools` (#2853); protocol 5 adds the path record
- * `identity` (#3266). `migrateLedgerSchema` moves an older ledger once at a
- * mutating entry.
+ * `identity` (#3266). Each release since the direct-upgrade floor writes
+ * protocol 5; an older ledger is refused.
  */
 export const HOST_CONFIG_LEDGER_PROTOCOL = 5;
 

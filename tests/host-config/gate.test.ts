@@ -28,7 +28,7 @@ import {
   type PathEntry,
   type WholePathLinkOps,
 } from '../../src/effects/host-config/whole-path';
-import { hostConfigPaths, hostConfigPathsAt, migrateLedgerSchema, parseLedger, putVault, readProjectedLedger, replaceTarget } from '../../src/effects/host-config/store';
+import { hostConfigPaths, hostConfigPathsAt, parseLedger, putVault, readLedger, replaceTarget } from '../../src/effects/host-config/store';
 import { withHostConfigFileTransaction } from '../../src/effects/host-config/transaction-files';
 import { hookRenderingKey, jsonFragment, removeJsonFragment, removeJsonHookCommand } from '../../src/core/host-config/json-fragment';
 import { sha256Prefixed } from '../../src/core/evidence/sha256';
@@ -68,7 +68,7 @@ const ownText: HostConfigStrategy<string> = { locate: () => null, apply: (conten
 const homes: string[] = [];
 afterEach(() => { for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true }); });
 
-test('an install-owned whole path refuses every gate operation and stays in the ledger; a protocol 1 or 2 ledger names rh update', () => {
+test('an install-owned whole path refuses every gate operation and stays in the ledger; a ledger from before the upgrade floor is refused and not written', () => {
   const f = fixture();
   const skill = join(f.home, '.claude', 'skills', 'owned');
   const inside = join(skill, 'SKILL.md');
@@ -90,24 +90,15 @@ test('an install-owned whole path refuses every gate operation and stays in the 
   f.gate().apply([f.change(f.b, 'on')]);
   expect(f.ledger().paths).toEqual(paths);
 
-  const { paths: _paths, retired: _retired, recovery: _recovery, tools: _tools, ...textRecords } = f.ledger();
-  const retirement = { retired: [{ sha256: `sha256:${'a'.repeat(64)}`, at: '2026-11-01T00:00:00.000Z' }], recovery: [] };
-  for (const [old, refusal, moved, kept] of [
-    [{ ...textRecords, protocol: 1 }, 'the ledger is protocol 1, which has no path records; run: rh update', {}, { retired: [], recovery: [] }],
-    [{ ...textRecords, protocol: 2, paths }, 'the ledger is protocol 2, which has no retirement records; run: rh update', paths, { retired: [], recovery: [] }],
-    [{ ...textRecords, protocol: 3, paths, ...retirement }, 'the ledger is protocol 3, which has no tool records; run: rh update', paths, retirement],
-    [{ ...textRecords, protocol: 4, paths, ...retirement, tools: {} }, 'the ledger is protocol 4, which has no entry identity; run: rh update', paths, retirement],
-  ] as const) {
-    writeFileSync(join(f.root, 'ledger.json'), JSON.stringify(old));
-    expect(() => f.gate().recorded(f.a)).toThrow(refusal);
-    // A preview reads the ledger as the move would leave it, and writes nothing.
-    expect(openHostConfigGate({ env: { HOME: f.home }, preview: true }).recorded(f.a)).toEqual(textRecords.fragments.filter((entry: { file: string }) => entry.file === f.a));
-    // The one-shot move keeps every record and adds the empty new maps; a second run writes nothing.
-    migrateLedgerSchema(hostConfigPaths({ HOME: f.home }));
-    expect(f.ledger()).toEqual({ ...textRecords, protocol: 5, paths: moved, ...kept, tools: {} });
-    const bytes = readFileSync(join(f.root, 'ledger.json'));
-    migrateLedgerSchema(hostConfigPaths({ HOME: f.home }));
-    expect(readFileSync(join(f.root, 'ledger.json'))).toEqual(bytes);
+  for (const protocol of [1, 2, 3, 4]) {
+    const old = JSON.stringify({ ...f.ledger(), protocol });
+    writeFileSync(join(f.root, 'ledger.json'), old);
+    for (const operation of [
+      () => f.gate().recorded(f.a),
+      () => openHostConfigGate({ env: { HOME: f.home }, preview: true }).recorded(f.a),
+      () => f.gate().apply([f.change(f.b, 'off')]),
+    ]) expect(operation).toThrow(`is protocol ${protocol}, so this installation is older than 0.38.0`);
+    expect(readFileSync(join(f.root, 'ledger.json'), 'utf8')).toBe(old);
   }
 });
 
@@ -840,36 +831,22 @@ test('a whole path is rh\'s only while it is the entry that rh wrote: a same-byt
   expect(f.gate().writePaths([w(same, 'rh2\n')])).toEqual([same]);
 });
 
-test('the protocol 5 move adopts each record that its entry still proves, once; a record with no identity is kept and reported on every run', () => {
+test('a record with no identity is kept and reported on every run', () => {
   const f = fixture();
   const rules = join(f.home, '.claude', 'rules');
-  const [proved, edited, added] = ['proved.md', 'edited.md', 'added.md'].map((name) => join(rules, name)) as [string, string, string];
-  const w = (path: string, text: string, replace = false) => ({ path, owner: 'core', entry: { type: 'file', bytes: Buffer.from(text) } as PathEntry, replace });
-  f.gate().writePaths([w(proved, 'rh\n'), w(edited, 'rh\n')]);
-  // A protocol 4 ledger: the records of 0.35 have no identity, and the user edited one file.
-  const { protocol: _protocol, ...current } = f.ledger();
-  const paths = Object.fromEntries(Object.entries(current.paths as Record<string, Record<string, unknown>>).map(([key, { identity: _identity, ...record }]) => [key, record]));
-  const protocol4 = Buffer.from(JSON.stringify({ ...current, protocol: 4, paths }));
-  writeFileSync(join(f.root, 'ledger.json'), protocol4);
-  writeFileSync(edited, 'rh\nuser\n');
-  const projected = readProjectedLedger(hostConfigPaths({ HOME: f.home })).paths;
-  migrateLedgerSchema(hostConfigPaths({ HOME: f.home }));
-  expect({ proved: f.ledger().paths[proved].identity, edited: f.ledger().paths[edited].identity, projected: projected[proved].identity })
-    .toEqual({ proved: observeEntryIdentity(proved)!, edited: undefined, projected: observeEntryIdentity(proved)! });
+  const edited = join(rules, 'edited.md');
+  const w = (path: string, text: string) => ({ path, owner: 'core', entry: { type: 'file', bytes: Buffer.from(text) } as PathEntry });
+  f.gate().writePaths([w(edited, 'rh\n')]);
+  const ledger = f.ledger();
+  delete ledger.paths[edited].identity;
+  writeFileSync(join(f.root, 'ledger.json'), JSON.stringify(ledger));
 
-  // The user puts rh's bytes back: with no identity the record proves nothing, on this run and the next.
-  writeFileSync(edited, 'rh\n');
+  // The file holds rh's bytes, but with no identity the record proves nothing, on this run and the next.
   for (let run = 0; run < 2; run += 1) {
     expect(() => f.gate().writePaths([w(edited, 'rh2\n')])).toThrow(`rh recorded no identity for it, so nothing proves that rh wrote it, so rh does not replace it: ${edited}. To let rh write it, run the command again with --force`);
     expect(f.gate().revertPaths([edited])).toEqual([{ path: edited, action: 'kept_edited', code: 'host_config_identity_missing' }]);
   }
   expect(readFileSync(edited, 'utf8')).toBe('rh\n');
-
-  // A clean rollback to the protocol 4 snapshot puts its bytes back, so a 0.35 parent reads its ledger again; the next move adopts again.
-  const transaction = mkdtempSync(join(f.home, 'tx-'));
-  f.gate().writePaths([w(added, 'rh\n')], { transaction });
-  expect(rollbackHostConfigTransaction(hostConfigPathsAt(join(f.home, '.repo-harness')), protocol4, transaction).unresolved).toEqual([]);
-  expect({ ledger: readFileSync(join(f.root, 'ledger.json')).equals(protocol4), added: existsSync(added) }).toEqual({ ledger: true, added: false });
 });
 
 test.skipIf(process.platform === 'win32')('a projected package skill link to a foreign target is refused', () => {
@@ -889,7 +866,7 @@ test.skipIf(process.platform === 'win32')('a projected package skill link to a f
   expect(gate.planPaths([write]).refusals).toHaveLength(1);
   expect(() => gate.writePaths([write])).toThrow(expect.objectContaining({ code: 'host_config_replacement_refused' }));
   expect(readlinkSync(path)).toBe(foreign);
-  expect(readProjectedLedger(hostConfigPaths({ HOME: f.home })).paths[path]).toBeUndefined();
+  expect(readLedger(hostConfigPaths({ HOME: f.home })).paths[path]).toBeUndefined();
 });
 
 test.skipIf(process.platform === 'win32')('a package link must resolve to the source for its projected skill name', () => {
@@ -906,7 +883,7 @@ test.skipIf(process.platform === 'win32')('a package link must resolve to the so
   expect(gate.planPaths([write]).refusals).toHaveLength(1);
   expect(() => gate.writePaths([write])).toThrow(expect.objectContaining({ code: 'host_config_replacement_refused' }));
   expect(readlinkSync(path)).toBe(other);
-  expect(readProjectedLedger(hostConfigPaths({ HOME: f.home })).paths[path]).toBeUndefined();
+  expect(readLedger(hostConfigPaths({ HOME: f.home })).paths[path]).toBeUndefined();
 });
 
 test.skipIf(process.platform === 'win32')('rollback restores a stale symlink record without replacing the link', () => {
@@ -955,18 +932,18 @@ test.skipIf(process.platform === 'win32').each(['same target', 'another target s
     else symlinkSync(currentTarget, path);
     const identity = observeEntryIdentity(path)!;
     const paths = hostConfigPaths({ HOME: f.home });
-    const before = readProjectedLedger(paths).paths[path];
+    const before = readLedger(paths).paths[path];
     expect(identity).not.toBe(before?.identity);
     const preview = gate.planPaths([write]);
-    expect(readProjectedLedger(paths).paths[path]).toEqual(before);
+    expect(readLedger(paths).paths[path]).toEqual(before);
     if (kind === 'same target') {
       expect(preview.refusals).toEqual([]);
       gate.writePaths([write]);
-      expect(readProjectedLedger(paths).paths[path]).toEqual({ ...before, identity });
+      expect(readLedger(paths).paths[path]).toEqual({ ...before, identity });
     } else {
       expect(preview.refusals).toHaveLength(1);
       expect(() => gate.writePaths([write])).toThrow(expect.objectContaining({ code: 'host_config_replacement_refused' }));
-      expect(readProjectedLedger(paths).paths[path]).toEqual(before);
+      expect(readLedger(paths).paths[path]).toEqual(before);
     }
     expect(observeEntryIdentity(path)).toBe(identity);
     if (kind === 'regular file') expect(readFileSync(path, 'utf8')).toBe(target);
@@ -1104,17 +1081,6 @@ test('a fragment already at its inverse loses its record with no write: a remove
   // The file changed after rh wrote it, so no baseline proof is claimed.
   expect(f.gate().revert([path])).toEqual([{ path, action: 'released' }]);
   expect([readFileSync(path, 'utf8'), statSync(path).mtimeMs, f.ledger().files, f.ledger().fragments]).toEqual(['{\n  "x": "user",\n  "later": true\n}\n', edited, {}, []]);
-});
-
-test('a rollback reads a ledger snapshot of an older protocol, which a parent took before a newer candidate moved the ledger', () => {
-  const f = fixture();
-  f.gate().apply([f.change(f.b, 'on')]);
-  const { retired: _retired, recovery: _recovery, tools: _tools, ...older } = f.ledger();
-  const snapshot = Buffer.from(JSON.stringify({ ...older, protocol: 2 }));
-  f.gate().apply([f.change(f.a, 'on')]);
-  expect(rollbackHostConfigTransaction(hostConfigPathsAt(join(f.home, '.repo-harness')), snapshot, mkdtempSync(join(f.home, 'tx-'))).unresolved).toEqual([]);
-  // A clean rollback leaves the snapshot's protocol 2 bytes, which the older parent reads.
-  expect([readFileSync(f.a, 'utf8'), readFileSync(join(f.root, 'ledger.json'))]).toEqual(['keep=1\n', snapshot]);
 });
 
 test('a delegated installer gets records for the declared fragments that it created only; a change outside them is reported, and no revert touches it', () => {
@@ -1993,11 +1959,8 @@ test('codegraph_retired ledger decoder rejects malformed markers and gate writes
     expect(() => parse({ ...base, codegraph_retired: bad }), JSON.stringify(bad)).toThrow('the ledger has an invalid shape');
   }
   // An older protocol ledger cannot smuggle a codegraph_retired key.
-  expect(() => parse({ ...base, protocol: 4, codegraph_retired: { codex: validMarker } })).toThrow('the ledger is protocol 4');
+  expect(() => parse({ ...base, protocol: 4, codegraph_retired: { codex: validMarker } })).toThrow('the ledger fixture is protocol 4');
   mkdirSync(f.root, { recursive: true });
-  writeFileSync(join(f.root, 'ledger.json'), JSON.stringify({ ...base, protocol: 4, codegraph_retired: { codex: validMarker } }));
-  expect(() => migrateLedgerSchema(paths)).toThrow('the protocol 4 ledger has an invalid shape');
-  rmSync(join(f.root, 'ledger.json'));
 
   // Writing outside an active file transaction or through a preview gate fails closed.
   expect(() => f.gate().recordCodegraphRetired('codex', '0.40.1')).toThrow('requires an active host-config file transaction');

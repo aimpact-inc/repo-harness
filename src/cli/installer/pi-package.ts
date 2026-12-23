@@ -9,7 +9,6 @@ import { piUserPackageSources, runPi } from '../../effects/pi-host-probe';
 import { decode, openHostConfigGate, type HostConfigGate } from '../../effects/host-config/gate';
 import { expectedOf, hostConfigPaths, observeFile, replaceTarget, resolveHostPath } from '../../effects/host-config/store';
 import { jsonFragment, removeJsonFragment } from '../../core/host-config/json-fragment';
-import { HostConfigError } from '../../core/host-config/types';
 import { MEASURED_INSTALLERS, type HostConfigFragmentDeclaration } from '../../effects/host-config/delegated';
 
 /** Pi keeps npm and Git sources verbatim in its settings and writes local sources relative to them (normalizePackageSourceForSettings). */
@@ -85,27 +84,6 @@ export function piPackageEntry(source: string, env: NodeJS.ProcessEnv = process.
   const content = readFileSync(settings, 'utf8');
   const range = jsonFragment.locate(content, piPackageSelector(source, env));
   return range ? content.slice(range.start, range.end) : null;
-}
-
-export function piPackageEntryPresent(source: string, env: NodeJS.ProcessEnv = process.env): boolean {
-  return piPackageEntry(source, env) !== null;
-}
-
-/**
- * The one-shot migration of a `pi_packages` claim of an older install state
- * (#2852): the entry that is in the Pi settings now becomes a `pi` record with
- * an unknown baseline, as adopted text (`preimage`): Pi wrote the bytes, and rh
- * cannot prove which version. A settings file that rh already records must already
- * hold that record; anything else stops the move.
- */
-export function adoptPiPackage(source: string, env: NodeJS.ProcessEnv = process.env): void {
-  const { path, owner, selectors: [selector] } = piDeclaration(source, env);
-  const inserted = piPackageEntry(source, env);
-  if (inserted === null) return;
-  const gate = openHostConfigGate({ env });
-  if (gate.recorded(path).some((record) => record.owner === owner && record.selector === selector)) return;
-  const adopted = gate.adopt(path, { kind: 'text_block', backup: null, fragments: [{ owner, selector: selector!, kind: 'add', inserted, preimage: inserted }], externalChange: false });
-  if (adopted === 'recorded') throw new HostConfigError('host_config_invalid_state', `rh records this Pi settings file without the Pi package entry that the install state claims, so rh does not move the claim: ${path}`);
 }
 
 export function planPiPackage(

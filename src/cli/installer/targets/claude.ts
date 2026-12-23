@@ -18,7 +18,7 @@ import { jsonFragment } from '../../../core/host-config/json-fragment';
 import { NO_OVERRIDES } from '../../../core/host-config/override';
 import type { FragmentRequest } from '../../../core/host-config/types';
 import type { HostConfigFileChange } from '../../../effects/host-config/gate';
-import { migrateJsonConfigRecords } from '../json-config-migration';
+import { adoptReleasedHooks } from '../released-hook-adoption';
 import type {
   AgentTarget,
   DetectionResult,
@@ -111,9 +111,9 @@ class ClaudeTarget implements AgentTarget {
   install(loc: Location, opts: InstallOptions): WriteResult {
     const filePath = userConfigPath(loc);
     const overrides = opts.overrides ?? NO_OVERRIDES;
-    // An unresolved hook runtime stops the install before the migration writes.
+    // An unresolved hook runtime stops the install before the adoption writes.
     buildHookExecCommand(process.env);
-    migrateJsonConfigRecords(process.env);
+    adoptReleasedHooks(process.env);
     const created = !fs.existsSync(filePath);
     const statusLine = statusLineFragment(readSettings(filePath), overridesOf(overrides, filePath, process.env));
     const result = applyManagedHooks(filePath, 'claude', [statusLine], process.env, overrides, opts.platform);
