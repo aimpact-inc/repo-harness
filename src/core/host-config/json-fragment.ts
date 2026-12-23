@@ -330,33 +330,6 @@ export function canonicalJson(value: unknown): string {
   return JSON.stringify(value);
 }
 
-/**
- * One hook command as a release rendered it: its event, its hook entry
- * without `hooks` (the matcher), and the command object.
- */
-export interface HookRendering {
-  readonly event: string;
-  readonly block: Readonly<Record<string, unknown>>;
-  readonly hook: Readonly<Record<string, unknown>>;
-}
-
-/** The canonical text of a hook rendering, which the planner and the removal compare. */
-export function hookRenderingKey(rendering: HookRendering): string {
-  return canonicalJson({ event: rendering.event, block: rendering.block, hook: rendering.hook });
-}
-
-/**
- * One command of a hook file, `hooks.<event>[block].hooks[index]`, with the
- * command text and the key of the released rendering that it must equal.
- */
-export interface HookCommandPosition {
-  readonly event: string;
-  readonly block: number;
-  readonly index: number;
-  readonly command: string;
-  readonly rendering: string;
-}
-
 function hasRepeatedKey(node: JsonNode): boolean {
   return node.type === 'object' && new Set(node.members.map(({ key }) => key)).size !== node.members.length;
 }
@@ -373,44 +346,6 @@ function sameHookValue(selector: string, left: string, right: string): boolean {
     const before = JSON.parse(left), after = JSON.parse(right);
     return !hasRepeatedKeyWithin(scan(left)) && !hasRepeatedKeyWithin(scan(right)) && isDeepStrictEqual(before, after);
   } catch { return false; }
-}
-
-/**
- * Takes one command out of a hook entry with its separator. The command
- * object and its hook entry without `hooks` must be JSON-equal to the planned
- * released rendering, and neither may set a key twice (`JSON.parse` reads
- * only the last value). The hook entry, the event array and the `hooks`
- * object go too when this removal empties them; a container that was empty
- * before is not touched. The position must hold the command, because each
- * removal moves the positions after it.
- */
-export function removeJsonHookCommand(content: string, position: HookCommandPosition): FragmentEdit {
-  const { event, block, index, command } = position;
-  const at = `hooks.${event}[${block}].hooks[${index}]`;
-  const document = root(content);
-  const hooks = document && memberNode(document, 'hooks');
-  const blocks = hooks && memberNode(hooks.value, event);
-  const entry = blocks?.value.type === 'array' ? blocks.value.elements[block] : undefined;
-  const commands = entry && memberNode(entry, 'hooks');
-  const target = commands?.value.type === 'array' ? commands.value.elements[index] : undefined;
-  const held = target && memberNode(target, 'command');
-  if (!held || JSON.parse(content.slice(held.value.start, held.value.end)) !== command) {
-    throw invalid(`${at} does not hold the planned command; rh writes nothing`);
-  }
-  const { hooks: _hooks, ...rest } = JSON.parse(content.slice(entry!.start, entry!.end)) as Record<string, unknown>;
-  const hook = JSON.parse(content.slice(target!.start, target!.end)) as Record<string, unknown>;
-  if (hasRepeatedKey(entry!) || hasRepeatedKey(target!) || hookRenderingKey({ event, block: rest, hook }) !== position.rendering) {
-    throw invalid(`${at} is not a hook that a released rh wrote; rh writes nothing`);
-  }
-  // Innermost first: the first container that keeps another item takes the removal.
-  const levels: [Container, number][] = [
-    [commands!.value as Container, index],
-    [blocks!.value as Container, block],
-    [hooks!.value as Container, (hooks!.value as Extract<JsonNode, { type: 'object' }>).members.indexOf(blocks!)],
-    [document!, document!.members.indexOf(hooks!)],
-  ];
-  const [container, item] = levels.find(([candidate]) => items(candidate).length > 1) ?? levels.at(-1)!;
-  return removeItem(content, container, item);
 }
 
 export function jsonDocumentIsEmpty(content: string): boolean {

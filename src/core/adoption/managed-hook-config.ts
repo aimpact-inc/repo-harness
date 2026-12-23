@@ -1,5 +1,3 @@
-import { loadWorkflowContractAsset } from './workflow-contract-asset';
-
 export interface RemovedManagedHook {
   readonly event: string;
   readonly command: string;
@@ -20,44 +18,14 @@ export const CMD_MANAGED_HOOK_PREFIX = `>NUL echo ${MANAGED_TAG} & `;
  * the route.
  */
 export const POWERSHELL_EXIT_SUFFIX = '; exit $LASTEXITCODE';
-const LEGACY_TYPED_MANAGED = /^(?:HOOK_HOST=(?:codex|claude) )?repo-harness hook (?:SessionStart|PreToolUse|PostToolUse|UserPromptSubmit|SubagentStart|SubagentStop|Stop) --route (?:default|edit|subagent|bash|always|delegation|context|quality)$/;
-
-let retiredCommands: ReadonlySet<string> | undefined;
-
-/** The contract asset is the sole inventory of retired template commands. */
-export function retiredHookCommands(): ReadonlySet<string> {
-  if (!retiredCommands) {
-    const contract = loadWorkflowContractAsset<{
-      migrations: { upgrade: { actions: readonly { surface?: string; commands?: readonly string[] }[] } };
-    }>();
-    retiredCommands = new Set(contract.migrations.upgrade.actions.flatMap((action) =>
-      action.surface === 'hook-entry' ? [...(action.commands ?? [])] : []));
-  }
-  return retiredCommands;
-}
-
-// Both project adoption and global cleanup share the full legacy typed form.
-export function isRepoHarnessLegacyTypedHookCommand(command: unknown): boolean {
-  return typeof command === 'string' && command.match(LEGACY_TYPED_MANAGED)?.[0] === command;
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-/**
- * The single ownership detector for repo-harness host-adapter commands.
- *
- * Legacy signatures exist only so an explicit installer/adoption/migrate
- * transaction can remove an old generated adapter. Host-event execution must
- * never consult this function or dispatch one of these command shapes.
- */
+/** The single ownership detector for repo-harness host-adapter commands: the marker that each writer puts first. */
 export function isRepoHarnessManagedHookCommand(command: unknown): command is string {
-  if (typeof command !== 'string') return false;
-  if (command.startsWith(`: ${MANAGED_TAG}; `) || command.startsWith(`<# ${MANAGED_TAG} #> `)
-    || command.startsWith(CMD_MANAGED_HOOK_PREFIX)) return true;
-  if (isRepoHarnessLegacyTypedHookCommand(command)) return true;
-  return retiredHookCommands().has(command);
+  return typeof command === 'string' && (command.startsWith(`: ${MANAGED_TAG}; `) || command.startsWith(`<# ${MANAGED_TAG} #> `)
+    || command.startsWith(CMD_MANAGED_HOOK_PREFIX));
 }
 
 /**

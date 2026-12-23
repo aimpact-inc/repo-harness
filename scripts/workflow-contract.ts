@@ -61,7 +61,7 @@ export type WorkflowContract = {
         ownership: "known_generated" | "managed_config" | "user_authored" | "user_local";
         paths: string[];
         targetPaths?: string[];
-        cleanupMode?: "always" | "generated_helper" | "exact_fingerprint" | "generated_shape";
+        cleanupMode?: "exact_fingerprint" | "generated_shape";
         fingerprints?: Record<string, string>;
         historicalFingerprints?: Record<string, string[]>;
         sourcePaths?: Record<string, string>;

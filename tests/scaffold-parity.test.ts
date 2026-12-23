@@ -5,7 +5,7 @@ import { join, relative } from "path";
 import { spawnSync } from "child_process";
 import { planAdoption } from "../src/effects/adoption/plan";
 import { applyAdoptionPlan } from "../src/effects/fs-transaction";
-import { MANAGED_PACKAGE_SCRIPTS, RETIRED_PACKAGE_SCRIPT_KEYS } from "../src/core/adoption/package-scripts";
+import { MANAGED_PACKAGE_SCRIPTS } from "../src/core/adoption/package-scripts";
 import { ROUTING_CLASSES } from "../src/core/board/seats-settings";
 import { dispatchInputRelativePath } from "../src/core/board/seats-dispatch/dispatch-input";
 
@@ -92,7 +92,7 @@ describe("scaffold assets", () => {
     try {
       expect(spawnSync("git", ["init", "-q", "-b", "main"], { cwd: repo }).status).toBe(0);
       // A stack generator writes package.json; rh init only edits an existing one.
-      writeFileSync(join(repo, "package.json"), `${JSON.stringify({ name: "demo", scripts: { "check:task-workflow": "repo-harness run check-task-workflow --strict" } }, null, 2)}\n`);
+      writeFileSync(join(repo, "package.json"), `${JSON.stringify({ name: "demo" }, null, 2)}\n`);
       expect(applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "standard", apply: true }), { record: "ledger", env: process.env }).ok).toBe(true);
 
       const gitignore = readFileSync(join(repo, ".gitignore"), "utf-8");
@@ -128,7 +128,6 @@ describe("scaffold assets", () => {
 
       const scripts = JSON.parse(readFileSync(join(repo, "package.json"), "utf-8")).scripts;
       expect(scripts).toEqual(MANAGED_PACKAGE_SCRIPTS);
-      for (const key of RETIRED_PACKAGE_SCRIPT_KEYS) expect(scripts[key]).toBeUndefined();
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }

@@ -268,7 +268,7 @@ export function runTransactionalRuntimeRefresh(
       }
     }
     if (plugins.includes('architecture')) registerArchitecturePlugin();
-    const retirement = options.updateMode ? planAntigravitySeatAgentUpdate(options.target ?? 'both', transactionEnv, false) : undefined;
+    const retirement = options.updateMode ? planAntigravitySeatAgentUpdate(options.target ?? 'both', transactionEnv) : undefined;
     const transaction = beginInstallHostTransaction(runtimeHostMutationPaths(transactionEnv), transactionEnv, { runtimeLock: lock });
     let result: GlobalRuntimeResult;
     let cleanup: (() => void) | undefined;

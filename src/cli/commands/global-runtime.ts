@@ -241,7 +241,7 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
     }
   }
 
-  const refreshAntigravity = updateMode && target === 'both' && hasRecordedAntigravityState(env, false);
+  const refreshAntigravity = updateMode && target === 'both' && hasRecordedAntigravityState(env);
   if (refreshAntigravity) {
     const antigravity = refreshAntigravityRuntime(env, { ...opts, hostAdapters });
     steps.push(antigravity);

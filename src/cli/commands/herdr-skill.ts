@@ -33,7 +33,7 @@ export function configureRequiredHerdrSkill(
     const content = renderHerdrSkill(manual.stdout);
     const hosts: readonly SkillHost[] = target === "both" ? SKILL_HOSTS.filter(host => includePi || host !== "pi")
       : target === "antigravity" ? [] : [target];
-    const antigravity = target === "antigravity" || hasRecordedAntigravityState(env, false);
+    const antigravity = target === "antigravity" || hasRecordedAntigravityState(env);
     withHostConfigTransaction(env, transaction, root => {
       if (antigravity) checkAntigravityPath(antigravitySkillsDirHostPath(env), "directory");
       const staged = mkdtempSync(join(root, 'herdr-'));

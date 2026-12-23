@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, lstatSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { legacySections } from '../../scripts/check-released-managed-values';
+import { releasedRulesBlock } from '../helpers/upgrade-fixtures';
 import { tmpdir } from 'os';
 import { delimiter, dirname, join, relative } from 'path';
 import { spawnSync } from 'child_process';
@@ -3820,14 +3821,9 @@ describe('Global Working Rules refresh during install and update', () => {
   const userBefore = '## Model Routing\n\nUse the orchestrator model.\n\n';
   const userBetween = '## Herdr 跨 harness 协作\n\n- Talk to the peer pane.\n\n';
   const userAfter = '## Disk hygiene on the Mac mini\n\n- Keep the disk clean.\n';
-  // A block that v0.23.1 wrote: it records no reporting language.
-  const releasedUnrecorded = readFileSync(join(ROOT, 'tests/fixtures/global-rules/released-v0.23.1-en.md'), 'utf8');
-  const releasedV0231 = new Map(legacySections(releasedUnrecorded.replace(/^<!--[\s\S]*?-->\n/gm, '')));
+  const releasedBlock = releasedRulesBlock();
   const releasedTemplate = readFileSync(join(ROOT, 'tests/fixtures/global-rules/released-v0.41.0-template.md'), 'utf8').replace(/\r\n/g, '\n');
-  const released = new Map([
-    ...legacySections(releasedTemplate.match(/```md\n([\s\S]*?)\n```/)![1]!),
-    ['## Progressive Due Diligence', releasedV0231.get('## Progressive Due Diligence')!],
-  ]);
+  const released = new Map(legacySections(releasedTemplate.match(/```md\n([\s\S]*?)\n```/)![1]!));
   const mixedLegacy = [
     userBefore,
     `${released.get('# Global Working Rules')}\n\n`,
@@ -3995,16 +3991,9 @@ describe('Global Working Rules refresh during install and update', () => {
     expect(readFileSync(join(outside, 'AGENTS.md'), 'utf8')).toBe(installed);
   }));
 
-  test('a restored v0.37.3 block without its ledger still syncs', () => withRulesRuntime(({ home, path, run }) => {
-    const relativeTemplate = 'assets/reference-configs/global-working-rules.md';
-    const release = spawnSync('git', ['show', `v0.37.3:${relativeTemplate}`], { cwd: ROOT });
-    expect(release.status, release.stderr.toString()).toBe(0);
-    const releaseRoot = join(home, 'released');
-    mkdirSync(dirname(join(releaseRoot, relativeTemplate)), { recursive: true });
-    writeFileSync(join(releaseRoot, relativeTemplate), release.stdout);
+  test('a released block with a custom instruction and no ledger record syncs', () => withRulesRuntime(({ path, run }) => {
     const language = { preset: 'custom', instruction: 'Report in French.' } as const;
-    const old = renderGlobalRulesBlock(releaseRoot, language);
-    const current = renderGlobalRulesBlock(ROOT, language);
+    const [old, current] = [releasedRulesBlock(language), renderGlobalRulesBlock(ROOT, language)];
     expect(old).not.toBe(current);
     writeFileSync(path, `${userBefore}${old}`);
 
@@ -4048,8 +4037,8 @@ describe('Global Working Rules refresh during install and update', () => {
     expect(lstatSync(claudePath).isSymbolicLink()).toBe(true);
   }));
 
-  test('setting the language installs missing, unmanaged and unrecorded rules through the existing merge', () => {
-    for (const current of [null, userBefore, mixedLegacy, releasedUnrecorded]) {
+  test('setting the language installs missing, unmanaged and released rules through the existing merge', () => {
+    for (const current of [null, userBefore, mixedLegacy, releasedBlock]) {
       withRulesRuntime(({ home, path }) => {
         if (current === null) rmSync(path, { force: true });
         else writeFileSync(path, current);
@@ -4062,9 +4051,9 @@ describe('Global Working Rules refresh during install and update', () => {
   });
 
   // An older parent CLI hands update to the candidate without a report language.
-  test('a candidate-style update without a language skips legacy and unrecorded files and exits 0', () => withRulesRuntime(({ home, path, run }) => {
+  test('a candidate-style update without a language skips a legacy file and a block that lost its language, and exits 0', () => withRulesRuntime(({ home, path, run }) => {
     const claudePath = join(home, '.claude', 'CLAUDE.md');
-    const unrecorded = releasedUnrecorded;
+    const unrecorded = releasedBlock.replace(/^<!-- repo-harness reporting-language: .*\n/m, '');
     mkdirSync(join(home, '.claude'), { recursive: true });
     writeFileSync(path, mixedLegacy);
     writeFileSync(claudePath, unrecorded);
@@ -4073,7 +4062,7 @@ describe('Global Working Rules refresh during install and update', () => {
     const step = rulesStep(result);
     expect(step?.status).toBe('skipped');
     expect(step?.detail).toContain(`skipped-legacy:${path} (legacy repo-harness rules without markers; run \`rh update --report-language follow|zh-CN|en\``);
-    expect(step?.detail).toContain(`skipped-unrecorded:${claudePath} (managed block has no recorded reporting language; run \`rh update --report-language follow|zh-CN|en\`)`);
+    expect(step?.detail).toContain(`skipped-edited:${claudePath} (${GLOBAL_RULES_EDITED})`);
     expect(readFileSync(path, 'utf-8')).toBe(mixedLegacy);
     expect(readFileSync(claudePath, 'utf-8')).toBe(unrecorded);
   }), 30_000);
@@ -4127,7 +4116,7 @@ describe('Global Working Rules refresh during install and update', () => {
     expect(readFileSync(path, 'utf-8')).toBe(expected);
 
     // A released block in CRLF is proved managed and refreshed in CRLF.
-    const stale = crlf(`${userBefore}${releasedUnrecorded}\n${userAfter}`);
+    const stale = crlf(`${userBefore}${releasedBlock}\n${userAfter}`);
     writeFileSync(path, stale);
     const refreshed = run('en');
     expect(rulesStep(refreshed)).toMatchObject({ status: 'ok', detail: `updated:${path}` });
@@ -4170,7 +4159,7 @@ describe('Global Working Rules refresh during install and update', () => {
     const env = { ...process.env, HOME: home, BUN_INSTALL: join(home, '.bun') };
     const claudePath = join(home, '.claude', 'CLAUDE.md');
     const target = join(home, 'dotfiles-CLAUDE.md');
-    const claude = `${userBefore}${releasedUnrecorded}`;
+    const claude = `${userBefore}${releasedBlock}`;
     mkdirSync(join(home, '.claude'), { recursive: true });
     writeFileSync(path, mixedLegacy);
     writeFileSync(target, claude);
@@ -4260,18 +4249,11 @@ describe('Global Working Rules refresh during install and update', () => {
     expect(readFileSync(path, 'utf-8')).toBe(mixedLegacy);
   }), 60_000);
 
-  test('an unrecorded block needs a flag, and install also runs the refresh', () => withRulesRuntime(({ path, run }) => {
-    const unrecorded = `${userBefore}${releasedUnrecorded}`;
-    writeFileSync(path, unrecorded);
-    const unsynced = run(undefined, false);
-    expect(unsynced.exitCode).toBe(0);
-    expect(rulesStep(unsynced)?.status).toBe('skipped');
-    expect(rulesStep(unsynced)?.detail).toContain('managed block has no recorded reporting language');
-    expect(readFileSync(path, 'utf-8')).toBe(unrecorded);
-
-    const recorded = run('en', false);
-    expect(recorded.exitCode).toBe(0);
-    expect(rulesStep(recorded)).toMatchObject({ status: 'ok', detail: `updated:${path}` });
+  test('install also refreshes a released block', () => withRulesRuntime(({ path, run }) => {
+    writeFileSync(path, `${userBefore}${releasedBlock}`);
+    const refreshed = run(undefined, false);
+    expect(refreshed.exitCode).toBe(0);
+    expect(rulesStep(refreshed)).toMatchObject({ status: 'ok', detail: `updated:${path}` });
     expect(readFileSync(path, 'utf-8'))
       .toBe(`${userBefore}${renderGlobalRulesBlock(ROOT, { preset: 'en', instruction: 'Use English to report to user.' })}`);
   }), 60_000);

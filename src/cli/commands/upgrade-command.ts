@@ -35,10 +35,8 @@ type UpgradeCommandOptions = UpgradeOptions & { json?: boolean; summaryLine?: bo
 
 function runRegisteredUpgradeCommand(opts: UpgradeCommandOptions, command: Command): void {
   // Each registered repo always runs at project scope; the global surfaces belong to plain `upgrade`.
-  const conflict = command.getOptionValueSource('scope') === 'cli' ? '--scope'
-    : opts.includeStateArtifacts === true ? '--include-state-artifacts' : undefined;
-  if (conflict) {
-    process.stderr.write(`rh upgrade --registered: ${conflict} is not supported; each registered repo runs at project scope\n`);
+  if (command.getOptionValueSource('scope') === 'cli') {
+    process.stderr.write(`rh upgrade --registered: --scope is not supported; each registered repo runs at project scope\n`);
     process.exitCode = 2;
     return;
   }
@@ -53,7 +51,6 @@ export function buildUpgradeCommand(): Command {
     .description('Check retired repo-harness surfaces and remove only verified owned copies')
     .option('--scope <scope>', 'project|global|all', 'all')
     .option('--apply', 'Back up and remove verified owned leftovers')
-    .option('--include-state-artifacts', 'Include proven owned obsolete state artifacts with --apply')
     .option('--registered', 'Preview init refresh and project upgrade for every registered repo; commits only with --pr')
     .option('--expected-revision <digest>', 'With --registered --apply: exact plan revision from the preview')
     .option('--pr', 'With --registered --apply: refresh each repo in a temporary worktree, push repo-harness/refresh and open or update its PR; never merges')

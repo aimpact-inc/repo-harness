@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'child_process';
 import {
   chmodSync,
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -15,13 +14,11 @@ import { tmpdir } from 'os';
 import { delimiter, join } from 'path';
 import { planAdoption } from '../../src/effects/adoption/plan';
 import { applyAdoptionPlan } from '../../src/effects/fs-transaction';
-import { stripRepositoryHookFiles } from '../../src/effects/upgrade/repository-hooks';
 import { HOOK_EVENT_TELEMETRY_PROTOCOL } from '../../src/cli/hook/event-telemetry';
 import { ROUTES, type HookEvent, type RouteId } from '../../src/cli/hook/route-registry';
 import { runHook } from '../../src/cli/hook/runtime';
 
 const ROOT = join(import.meta.dir, '..', '..');
-const LEGACY_FIXTURE = join(ROOT, 'tests/fixtures/hrd09-legacy-hook-runtime');
 const RETIRED_BASENAMES = [
   'run-hook.sh',
   'prompt-guard.sh',
@@ -59,7 +56,7 @@ function readEventRecords(repo: string): unknown[] {
 }
 
 describe('HRD-09 terminal runtime migration', () => {
-  test('one adoption transaction retires the exact Bash runtime and all current routes stay on one typed authority', () => {
+  test('all current routes stay on one typed authority in an adopted repository', () => {
     const repo = mkdtempSync(join(tmpdir(), 'hrd09-integrated-'));
     // HOME is isolated so no route reads the real ~/.claude or ~/.codex, and it
     // has to live outside `repo`: Bun writes its transpile cache under
@@ -68,25 +65,6 @@ describe('HRD-09 terminal runtime migration', () => {
     // Stop route past its budget.
     const home = mkdtempSync(join(tmpdir(), 'hrd09-home-'));
     try {
-      cpSync(join(LEGACY_FIXTURE, '.ai'), join(repo, '.ai'), { recursive: true });
-      cpSync(join(LEGACY_FIXTURE, 'scripts'), join(repo, 'scripts'), { recursive: true });
-      mkdirSync(join(repo, '.ai/hooks'), { recursive: true });
-      writeFileSync(join(repo, '.ai/hooks/custom-owner-hook.sh'), '#!/bin/sh\necho owner\n');
-      mkdirSync(join(repo, '.codex'), { recursive: true });
-      mkdirSync(join(repo, '.claude'), { recursive: true });
-      writeFileSync(join(repo, '.codex/hooks.json'), `${JSON.stringify({
-        hooks: {
-          PostToolUse: [{ matcher: 'Bash', hooks: [
-            { type: 'command', command: 'repo=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0; HOOK_HOST=codex HOOK_REPO_ROOT="$repo" bash "$repo/.ai/hooks/run-hook.sh" post-bash.sh' },
-            { type: 'command', command: 'bash scripts/custom-owner-hook.sh' },
-          ] }],
-        },
-        ownerField: true,
-      }, null, 2)}\n`);
-      writeFileSync(join(repo, '.claude/settings.json'), `${JSON.stringify({
-        hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'repo=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0; HOOK_REPO_ROOT="$repo" bash "$repo/.ai/hooks/run-hook.sh" prompt-guard.sh' }] }] },
-        permissions: { allow: ['Bash(git status:*)'] },
-      }, null, 2)}\n`);
       mkdirSync(join(repo, 'src'), { recursive: true });
       writeFileSync(join(repo, 'src/example.ts'), 'export const fixture = true;\n');
       writeFileSync(join(repo, 'README.md'), '# HRD-09 integrated fixture\n');
@@ -95,14 +73,12 @@ describe('HRD-09 terminal runtime migration', () => {
       execFileSync('git', ['config', 'user.name', 'Fixture'], { cwd: repo });
       execFileSync('git', ['config', 'user.email', 'fixture@example.com'], { cwd: repo });
       execFileSync('git', ['add', '.'], { cwd: repo });
-      execFileSync('git', ['commit', '-q', '-m', 'legacy fixture'], { cwd: repo });
+      execFileSync('git', ['commit', '-q', '-m', 'fixture'], { cwd: repo });
 
       const planned = planAdoption({ repoRoot: repo, mode: 'standard', apply: true });
       const applied = applyAdoptionPlan(planned, { record: 'ledger', env: { HOME: home } });
       expect(applied.ok).toBe(true);
       expect(applied.restore).toBe(`rh config restore --repo '${realpathSync(repo)}'`);
-      // Init strips the repository hook files after the transaction, through the repository gate.
-      expect(stripRepositoryHookFiles(repo, { env: { HOME: home }, record: 'ledger' })).toEqual(['.claude/settings.json', '.codex/hooks.json']);
       expect(planAdoption({ repoRoot: repo, mode: 'standard' }).summary.plannedTotal).toBe(0);
       // Adoption lands as a commit in practice. Committing it here keeps the
       // Stop route's git-derived architecture changed set at the realistic
@@ -110,19 +86,6 @@ describe('HRD-09 terminal runtime migration', () => {
       // transaction through the per-path cascade.
       execFileSync('git', ['add', '-A'], { cwd: repo });
       execFileSync('git', ['commit', '-q', '-m', 'adopt harness'], { cwd: repo });
-
-      const retirement = JSON.parse(readFileSync(join(ROOT, 'assets/workflow-contract.v1.json'), 'utf8'))
-        .migrations.upgrade.actions.find((action: { id?: string }) => action.id === 'legacy-hook-runtime-retirement') as { paths: string[] };
-      for (const path of retirement.paths) expect(existsSync(join(repo, path))).toBe(false);
-      expect(existsSync(join(repo, '.ai/hooks/custom-owner-hook.sh'))).toBe(true);
-      expect(existsSync(join(repo, '.ai/hooks/lib/workflow-state.sh'))).toBe(false);
-      const codexConfig = readFileSync(join(repo, '.codex/hooks.json'), 'utf8');
-      expect(codexConfig).not.toContain('run-hook.sh');
-      expect(codexConfig).toContain('custom-owner-hook.sh');
-      expect(codexConfig).toContain('ownerField');
-      const claudeConfig = readFileSync(join(repo, '.claude/settings.json'), 'utf8');
-      expect(claudeConfig).not.toContain('run-hook.sh');
-      expect(claudeConfig).toContain('permissions');
 
       const fakeBin = join(repo, '.test-bin');
       const providerLog = join(repo, '.provider-invocations');

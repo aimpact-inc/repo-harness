@@ -66,15 +66,8 @@ function detectMode(repo: string): Mode {
   const hasPlan = existsSync(join(repo, "plans"));
   const hasLegacyDocs =
     existsSync(join(repo, "docs", "plan.md")) || existsSync(join(repo, "docs", "TODO.md"));
-  const hasLegacySkillFactory =
-    existsSync(join(repo, ".claude", "skill-factory")) ||
-    existsSync(join(repo, "scripts", "skill-factory-check.sh")) ||
-    existsSync(join(repo, "scripts", "skill-factory-create.sh")) ||
-    existsSync(join(repo, ".ai", "hooks", "memory-intake.sh")) ||
-    existsSync(join(repo, ".ai", "hooks", "skill-factory-session-end.sh"));
-
   if (hasTasks && hasPlan) return "audit";
-  if (hasLegacyDocs || hasLegacySkillFactory) return "migrate";
+  if (hasLegacyDocs) return "migrate";
   if (!hasTasks && !hasPlan && !hasLegacyDocs) return "initialize";
   return "repair";
 }
@@ -95,14 +88,6 @@ export function inspectRepo(repo: string): InspectionResult {
     "Distill repeated corrections into tasks/lessons.md and hidden contracts into docs/researches/",
   ];
 
-  const generatedClaudeHookPaths = [
-    ".claude/hooks/run-hook.sh",
-    ".claude/hooks/finalize-handoff.sh",
-    ".claude/hooks/session-start-context.sh",
-    ".claude/hooks/hook-input.sh",
-    ".claude/hooks/lib/workflow-state.sh",
-    ".claude/hooks/lib/session-state.sh",
-  ];
   const ignoredReferenceOrSecretPaths = [
     "_ref",
     "_ops",
@@ -117,20 +102,8 @@ export function inspectRepo(repo: string): InspectionResult {
   if (existsSync(join(repo, "docs", "TODO.md"))) {
     driftSignals.push("legacy-docs-todo");
   }
-  if (
-    existsSync(join(repo, ".claude", "skill-factory")) ||
-    existsSync(join(repo, "scripts", "skill-factory-check.sh")) ||
-    existsSync(join(repo, "scripts", "skill-factory-create.sh")) ||
-    existsSync(join(repo, ".ai", "hooks", "memory-intake.sh")) ||
-    existsSync(join(repo, ".ai", "hooks", "skill-factory-session-end.sh"))
-  ) {
-    driftSignals.push("legacy-skill-factory-surface");
-  }
   if (existsSync(join(repo, "docs", "PROGRESS.md"))) {
     driftSignals.push("legacy-docs-progress");
-  }
-  if (hasAnyPath(repo, generatedClaudeHookPaths)) {
-    driftSignals.push("stale-generated-claude-hook-shims");
   }
   const rootClaudeFile = join(repo, "CLAUDE.md");
   const rootAgentsFile = join(repo, "AGENTS.md");
@@ -150,12 +123,6 @@ export function inspectRepo(repo: string): InspectionResult {
   }
   if (driftSignals.includes("legacy-docs-progress")) {
     requiredDecisions.push("Archive legacy docs/PROGRESS.md into research report or changelog surfaces");
-  }
-  if (driftSignals.includes("legacy-skill-factory-surface")) {
-    requiredDecisions.push("Remove repo-local Skill Factory and auto-memory surfaces");
-  }
-  if (driftSignals.includes("stale-generated-claude-hook-shims")) {
-    requiredDecisions.push("Remove manifest-owned generated .claude/hooks shims and keep .ai/hooks as source of truth");
   }
   if (driftSignals.includes("root-agent-context-divergent")) {
     requiredDecisions.push("Root CLAUDE.md and AGENTS.md have diverged; reconcile by hand — repo-harness never overwrites user-authored root files.");

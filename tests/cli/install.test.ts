@@ -19,6 +19,7 @@ import { runTransactionalRuntimeRefresh } from '../../src/cli/runtime-transactio
 import { observeEntryIdentity } from '../../src/effects/host-config/whole-path';
 import { antigravityHookCommands, checkAntigravitySkills, hasRecordedAntigravityState } from '../../src/cli/installer/targets/antigravity';
 import { isRepoHarnessManagedHookCommand, MANAGED_TAG } from '../../src/core/adoption/managed-hook-config';
+import { shellQuote } from '../../src/core/shell-quote';
 import { planReleasedHookAdoption } from '../../src/cli/installer/released-hook-adoption';
 import { buildAntigravityHooks, buildHookCommand, buildManagedHooks, compareManagedHookProjection, hookSelector, managedStatusLine } from '../../src/cli/installer/managed-entries';
 import { runUserUninstall } from '../../src/cli/installer/uninstall';
@@ -295,8 +296,7 @@ test.skipIf(process.platform === 'win32')('Default and targeted Antigravity upda
     expect(isSupported(agentFile, { ...recordedAgent, committed: { type: 'symlink', target: agentDir } })).toBe(false);
 
     // Agent records alone must not trigger Antigravity opt-in or false antigravity-skills doctor failures.
-    expect(hasRecordedAntigravityState(env, false)).toBe(false);
-    expect(hasRecordedAntigravityState(env, true)).toBe(false);
+    expect(hasRecordedAntigravityState(env)).toBe(false);
     expect(checkAntigravitySkills(env)).toMatchObject({ id: 'antigravity-skills', status: 'na' });
     const targeted = ['update', '--target', 'antigravity', '--no-cli'];
     const defaultUpdate = ['update', '--no-cli', '--no-hooks'];
@@ -729,7 +729,7 @@ describe('issue 698 host configuration ownership', () => {
     });
   });
 
-  test('issue 698 refuses a user hook entry that holds a retired rh command, and lookalike user commands are not rh\'s', () => {
+  test('issue 698 refuses a user hook entry that holds an rh command, and lookalike user commands are not rh\'s', () => {
     withTempHome('repo-harness-install', (home) => {
       const filePath = path.join(home, '.claude/settings.json');
       const commands = [
@@ -740,10 +740,10 @@ describe('issue 698 host configuration ownership', () => {
         'repo-harness hook SessionStart --route default; echo user',
         'repo=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0; export HOOK_REPO_ROOT="$repo"; echo repo-harness-hook exec repo-harness hook user',
       ];
-      const historical = 'repo=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0; HOOK_REPO_ROOT="$repo" bash "$repo/.ai/hooks/run-hook.sh" session-start-context.sh';
-      expect(isRepoHarnessManagedHookCommand(historical)).toBe(true);
+      const managed = olderRelease(home).hook('SessionStart', 'default').command;
+      expect(isRepoHarnessManagedHookCommand(managed)).toBe(true);
       expect(commands.filter((command) => isRepoHarnessManagedHookCommand(command))).toEqual([]);
-      const original = JSON.stringify({ theme: 'user', hooks: { SessionStart: [{ hooks: [...commands, historical].map(command => ({ type: 'command', command })) }] } });
+      const original = JSON.stringify({ theme: 'user', hooks: { SessionStart: [{ hooks: [...commands, managed].map(command => ({ type: 'command', command })) }] } });
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
       fs.writeFileSync(filePath, original);
       const install = runInstall({ target: 'claude', location: 'global' });
@@ -754,6 +754,18 @@ describe('issue 698 host configuration ownership', () => {
     });
   });
 });
+
+/** The Claude entries that a release from 0.38.0 onward wrote, with the paths of a package that stands apart from this one. */
+function olderRelease(home: string) {
+  const bundle = path.join(home, 'older-release', 'dist', 'hook-entry.js');
+  fs.mkdirSync(path.dirname(bundle), { recursive: true });
+  fs.writeFileSync(bundle, '');
+  const exec = `exec ${shellQuote(fs.realpathSync(process.execPath))} ${shellQuote(bundle)}`;
+  return {
+    hook: (event: string, route: string) => ({ type: 'command', command: `: ${MANAGED_TAG}; repo=$(git rev-parse --show-toplevel 2>/dev/null) && [ -f "$repo/.ai/harness/workflow-contract.json" ] || exit 0; export HOOK_REPO_ROOT="$repo"; HOOK_HOST=claude ${exec} ${event} --route ${route}` }),
+    statusLine: { type: 'command', command: `: ${MANAGED_TAG}; ${exec} statusline` },
+  };
+}
 
 function writeReadyOfficialCodexPluginCli(home: string): string {
   const pluginRoot = path.join(home, '.claude', 'plugins', 'cache', 'openai-codex', 'codex', '1.0.6');
@@ -1038,13 +1050,14 @@ describe('install command (Phase 1B)', () => {
   test.each([
     // [case, statusLine before install, statusLine the user sets after install, statusLine after uninstall]
     ['none exists', undefined, undefined, undefined],
-    ['an older tagged entry exists', { type: 'command', command: ': repo-harness-managed-hook-v1; exec repo-harness-hook statusline' }, undefined, undefined],
+    ['the entry of an older release exists', 'older', undefined, undefined],
     ['a user status line exists', { type: 'command', command: 'my-line' }, undefined, { type: 'command', command: 'my-line' }],
     ['the user edits the installed one', undefined, { type: 'command', command: 'my-line' }, { type: 'command', command: 'my-line' }],
-  ] as const)('claude statusLine when %s: install writes the tagged entry only into an empty or tagged slot, uninstall removes only a tagged one', (_name, existing, edit, remaining) => {
+  ] as const)('claude statusLine when %s: install writes the tagged entry only into an empty or tagged slot, uninstall removes only a tagged one', (_name, before, edit, remaining) => {
     withTempHome('repo-harness-install', (home) => {
+      const existing = before === 'older' ? olderRelease(home).statusLine : before;
       const filePath = path.join(home, '.claude/settings.json');
-      const userLine = existing !== undefined && !existing.command.startsWith(': repo-harness-managed-hook-v1; ');
+      const userLine = existing !== undefined && before !== 'older';
       if (existing) {
         fs.mkdirSync(path.dirname(filePath), { recursive: true });
         fs.writeFileSync(filePath, `${JSON.stringify({ statusLine: existing }, null, 2)}\n`);
@@ -1080,7 +1093,7 @@ describe('install command (Phase 1B)', () => {
     });
   });
 
-  test('claude install self-heals legacy Codex-only managed entries back to 7 hooks', () => {
+  test('claude install replaces the hooks of an older release, and a route that Claude no longer has goes', () => {
     withTempHome('repo-harness-install', (home) => {
       const filePath = path.join(home, '.claude/settings.json');
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -1088,15 +1101,8 @@ describe('install command (Phase 1B)', () => {
         filePath,
         `${JSON.stringify({
           hooks: {
-            UserPromptSubmit: [
-              { hooks: [{ type: 'command', command: 'HOOK_HOST=claude repo-harness hook UserPromptSubmit --route delegation' }] },
-            ],
-            SubagentStart: [
-              { hooks: [{ type: 'command', command: 'HOOK_HOST=claude repo-harness hook SubagentStart --route context' }] },
-            ],
-            SubagentStop: [
-              { hooks: [{ type: 'command', command: 'HOOK_HOST=claude repo-harness hook SubagentStop --route quality' }] },
-            ],
+            UserPromptSubmit: [{ hooks: [olderRelease(home).hook('UserPromptSubmit', 'inbox')] }],
+            SubagentStart: [{ hooks: [olderRelease(home).hook('SubagentStart', 'context')] }],
           },
         }, null, 2)}\n`,
       );
@@ -1107,8 +1113,8 @@ describe('install command (Phase 1B)', () => {
       const total = Object.values(data.hooks as Record<string, unknown[]>).flat().length;
       expect(total).toBe(7);
       expect(data.hooks.UserPromptSubmit.length).toBe(1);
-      // The migration does not prove that rh created the retired event arrays, so they stay, empty.
-      expect([data.hooks.SubagentStart, data.hooks.SubagentStop]).toEqual([[], []]);
+      // The adoption does not prove that rh created the event array, so it stays, empty.
+      expect(data.hooks.SubagentStart).toEqual([]);
     });
   });
 
@@ -1357,7 +1363,7 @@ describe('cloud hook adapters', () => {
 
   test('cloud install preserves an unrecorded Stop hook with a released command', () => withProfileHome((env, rh) => {
     const settings = path.join(env.HOME!, '.claude', 'settings.json');
-    const hook = { type: 'command', command: 'HOOK_HOST=claude repo-harness hook Stop --route default' };
+    const hook = olderRelease(env.HOME!).hook('Stop', 'default');
     const original = `${JSON.stringify({ hooks: { Stop: [{ hooks: [hook] }] } }, null, 2)}\n`;
     fs.mkdirSync(path.dirname(settings));
     fs.writeFileSync(settings, original);
@@ -1379,8 +1385,8 @@ describe('cloud hook adapters', () => {
 
   test('cloud switch preserves released Claude entries adopted during a Codex-only install', () => withProfileHome((env, rh) => {
     const settings = path.join(env.HOME!, '.claude', 'settings.json');
-    const hook = { type: 'command', command: 'HOOK_HOST=claude repo-harness hook Stop --route default' };
-    const statusLine = { type: 'command', command: `: ${MANAGED_TAG}; exec repo-harness-hook statusline` };
+    const { hook: released, statusLine } = olderRelease(env.HOME!);
+    const hook = released('Stop', 'default');
     const original = `${JSON.stringify({ hooks: { Stop: [{ hooks: [hook] }] }, statusLine }, null, 2)}\n`;
     fs.mkdirSync(path.dirname(settings));
     fs.writeFileSync(settings, original);

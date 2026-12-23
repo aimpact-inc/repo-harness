@@ -72,9 +72,8 @@ export function findRetiredCliCalls(env: NodeJS.ProcessEnv, target: InstallTarge
       return [];
     }
     // The refresh writes a proved rules block, so the scan skips its span. A block that the
-    // refresh keeps unwritten (edited, or without a recorded language) is user text.
-    const kept = globalRules.files.some((file) => file.path === path && file.outcome === 'skipped'
-      && (file.state === 'managed-stale' || file.state === 'managed-unrecorded'));
+    // refresh keeps unwritten is user text.
+    const kept = globalRules.files.some((file) => file.path === path && file.outcome === 'skipped' && file.state === 'managed-stale');
     let managed = false;
     return text.split('\n').flatMap((line, index) => {
       const skip = !kept && (managed || line.includes(GLOBAL_RULES_BEGIN));

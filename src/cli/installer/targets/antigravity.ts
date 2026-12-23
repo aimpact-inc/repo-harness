@@ -73,7 +73,7 @@ export function checkAntigravityAllPaths(env: NodeJS.ProcessEnv = process.env): 
   checkAntigravityPath(antigravitySkillsDirHostPath(env, paths), 'directory');
 }
 
-function antigravityPlugins(env: NodeJS.ProcessEnv, preview = false): readonly PluginId[] {
+function antigravityPlugins(env: NodeJS.ProcessEnv): readonly PluginId[] {
   const installed = readInstallState(env);
   return installed ? enabledPlugins(installed) : defaultPluginSelection('both', env).plugins;
 }
@@ -123,7 +123,7 @@ export function expectedAntigravitySkillProjections(
   return projections;
 }
 
-function antigravityRecords(env: NodeJS.ProcessEnv, preview: boolean) {
+function antigravityRecords(env: NodeJS.ProcessEnv) {
   const paths = hostConfigPaths(env);
   const ledger = readLedger(paths);
   const hooksPath = antigravityHostPath(env, paths);
@@ -138,16 +138,16 @@ function antigravityRecords(env: NodeJS.ProcessEnv, preview: boolean) {
   };
 }
 
-export function recordedAntigravityHooks(env: NodeJS.ProcessEnv, preview: boolean): boolean {
-  return antigravityRecords(env, preview).hooks;
+export function recordedAntigravityHooks(env: NodeJS.ProcessEnv): boolean {
+  return antigravityRecords(env).hooks;
 }
 
-export function recordedAntigravityRules(env: NodeJS.ProcessEnv, preview: boolean): boolean {
-  return antigravityRecords(env, preview).rules;
+export function recordedAntigravityRules(env: NodeJS.ProcessEnv): boolean {
+  return antigravityRecords(env).rules;
 }
 
-export function hasRecordedAntigravityState(env: NodeJS.ProcessEnv, preview: boolean): boolean {
-  const { hooks, rules, skills } = antigravityRecords(env, preview);
+export function hasRecordedAntigravityState(env: NodeJS.ProcessEnv): boolean {
+  const { hooks, rules, skills } = antigravityRecords(env);
   return hooks || rules || skills;
 }
 
@@ -369,7 +369,6 @@ export function checkAntigravityGlobalRules(env: NodeJS.ProcessEnv = process.env
         };
       case 'unbalanced':
         return { id, describe, status: 'fail', detail: `${rulesPath}: ${GLOBAL_RULES_UNBALANCED}` };
-      case 'managed-unrecorded':
       case 'legacy-unmanaged':
         return { id, describe, status: 'warn', detail: `${rulesPath} has ${inspection.state} rules. Run rh update --target antigravity --report-language follow|zh-CN|en.` };
       case 'no-rules':
@@ -478,12 +477,12 @@ function hookChange(path: string, content: string, env: NodeJS.ProcessEnv, platf
   };
 }
 
-function planAntigravityRules(env: NodeJS.ProcessEnv, opts: InstallOptions, preview: boolean) {
+function planAntigravityRules(env: NodeJS.ProcessEnv, opts: InstallOptions) {
   if (process.platform === 'win32') return null;
   const updateMode = opts.updateMode === true;
   const shouldSyncRules = !updateMode
-    || recordedAntigravityRules(env, preview)
-    || (recordedAntigravityHooks(env, preview) && opts.reportLanguage !== undefined);
+    || recordedAntigravityRules(env)
+    || (recordedAntigravityHooks(env) && opts.reportLanguage !== undefined);
   if (!shouldSyncRules) return null;
   const flag = updateMode ? opts.reportLanguage : (opts.reportLanguage ?? 'follow');
   return preflightGlobalContextRefresh(antigravitySourceRoot(env), requireHome(env), ['antigravity'], flag);
@@ -515,7 +514,7 @@ export function planAntigravitySkills(
   opts: InstallOptions,
   preview: boolean,
 ): AntigravitySkillsPlan {
-  if (process.platform === 'win32' || opts.syncSkill === false || (opts.updateMode && !hasRecordedAntigravityState(env, preview))) {
+  if (process.platform === 'win32' || opts.syncSkill === false || (opts.updateMode && !hasRecordedAntigravityState(env))) {
     return { projections: [], writes: [], retiredKeys: [], actions: [], refusals: [] };
   }
   const paths = hostConfigPaths(env);
@@ -534,7 +533,7 @@ export function planAntigravitySkills(
   const home = requireHome(env);
   const sourceRoot = antigravitySourceRoot(env);
   const catalog = readAntigravityCatalog(sourceRoot);
-  const projections = expectedAntigravitySkillProjections(sourceRoot, home, antigravityPlugins(env, preview), catalog);
+  const projections = expectedAntigravitySkillProjections(sourceRoot, home, antigravityPlugins(env), catalog);
   const writes: HostConfigPathWrite[] = projections.map((projection) => ({
     path: projection.destination,
     owner: projection.owner,
@@ -647,7 +646,7 @@ export function planAntigravitySeatAgentRetirement(
 }
 
 /** Agent retirement has its own selection. Agent records confer no adapter opt-in. */
-export function planAntigravitySeatAgentUpdate(target: TargetId | 'both', env: NodeJS.ProcessEnv, preview: boolean): SeatAgentRetirementPlan | undefined {
+export function planAntigravitySeatAgentUpdate(target: TargetId | 'both', env: NodeJS.ProcessEnv): SeatAgentRetirementPlan | undefined {
   if (process.platform === 'win32' || (target !== 'both' && target !== 'antigravity')) return undefined;
   const paths = hostConfigPaths(env);
   const ledger = readLedger(paths);
@@ -691,12 +690,12 @@ export const antigravityTarget: AgentTarget<'antigravity'> = {
   hostConfigChanges(_location, opts, env = process.env) {
     checkAntigravityAllPaths(env);
     const changes: HostConfigFileChange[] = [];
-    const includeHooks = opts.hooks !== false && (!opts.updateMode || recordedAntigravityHooks(env, true));
+    const includeHooks = opts.hooks !== false && (!opts.updateMode || recordedAntigravityHooks(env));
     if (includeHooks) {
       const { path, content } = readHooks(env);
       changes.push(hookChange(path, content, env, opts.platform));
     }
-    const rulesPlan = planAntigravityRules(env, opts, true);
+    const rulesPlan = planAntigravityRules(env, opts);
     if (rulesPlan) {
       const rulesChange = globalContextFileChange(rulesPlan.files[0]!, rulesPlan.sourceRoot, rulesPlan.files[0]!.recorded, { includeEditedSkip: true });
       if (rulesChange) changes.push(rulesChange);
@@ -718,13 +717,13 @@ export const antigravityTarget: AgentTarget<'antigravity'> = {
 
     const home = requireHome(env);
     const updateMode = opts.updateMode === true;
-    const hasHooks = updateMode ? recordedAntigravityHooks(env, false) : true;
+    const hasHooks = updateMode ? recordedAntigravityHooks(env) : true;
     const runHooks = opts.hooks !== false && hasHooks;
 
     // Preflight all three surfaces (hooks, global rules, skills) before writing any of them.
     const hooksInfo = runHooks ? readHooks(env) : null;
     const builtHookChange = hooksInfo ? hookChange(hooksInfo.path, hooksInfo.content, env, opts.platform) : null;
-    const rulesPlan = planAntigravityRules(env, opts, false);
+    const rulesPlan = planAntigravityRules(env, opts);
     const skillPlan = planAntigravitySkills(env, opts, false);
     if (skillPlan.refusals.length > 0) throw skillPlan.refusals[0]!;
 

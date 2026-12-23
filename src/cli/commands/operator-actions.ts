@@ -100,7 +100,7 @@ export function createOperatorLanguageSettings(
   const reportingHosts = (): GlobalContextHost[] => {
     const piSelected = readRecordedInstallState(env)?.plugins.some(({ id }) => id === 'pi') === true;
     const hosts: GlobalContextHost[] = [...globalRuntimeContextHosts('both', piSelected)];
-    if (recordedAntigravityRules(env, true) && existsSync(resolveUserConfigFile(env, antigravityGlobalRulesPath(env)))) {
+    if (recordedAntigravityRules(env) && existsSync(resolveUserConfigFile(env, antigravityGlobalRulesPath(env)))) {
       hosts.push('antigravity');
     }
     return hosts;

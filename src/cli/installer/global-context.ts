@@ -35,10 +35,6 @@ const GLOBAL_RULES_OWNER = MARKED_BLOCK_FRAGMENTS[GLOBAL_RULES_SELECTOR];
 export const { begin: GLOBAL_RULES_BEGIN, end: GLOBAL_RULES_END } = markedBlockMarkers(GLOBAL_RULES_SELECTOR);
 const GLOBAL_RULES_SELF_NOTE =
   '<!-- repo-harness manages this block; sync keeps an edited block unchanged. Keep personal rules outside the markers. -->';
-/** The self-note of v0.8.5 to v0.32.0; a released block with it still records its reporting language. */
-const RELEASED_GLOBAL_RULES_SELF_NOTE =
-  '<!-- repo-harness manages this block; edits inside are overwritten on sync. Keep personal rules outside the markers. -->';
-const isSelfNote = (line: string | undefined): boolean => line === GLOBAL_RULES_SELF_NOTE || line === RELEASED_GLOBAL_RULES_SELF_NOTE;
 const REPORTING_LANGUAGE_PREFIX = '<!-- repo-harness reporting-language: ';
 const REPORTING_LANGUAGE_SUFFIX = ' -->';
 const COMPLETION_SUMMARY_LABEL_EN = 'Next cut';
@@ -66,13 +62,12 @@ export function globalRuntimeContextHosts(target: 'codex' | 'claude' | 'both', p
   return piSelected ? GLOBAL_RUNTIME_CONTEXT_HOSTS : GLOBAL_RUNTIME_CONTEXT_HOSTS.filter(host => host !== 'pi');
 }
 
-/** One state per file. Only the two managed states with recorded inputs sync without a flag. */
+/** One state per file. Only a managed block with recorded inputs syncs without a flag. */
 export type GlobalContextState =
   | 'missing-file'
   | 'no-rules'
   | 'legacy-unmanaged'
   | 'unbalanced'
-  | 'managed-unrecorded'
   | 'managed-stale'
   | 'managed-current';
 
@@ -295,7 +290,7 @@ export interface MergedManagedBlock {
  */
 function managedBlockProved(block: string, sourceRoot: string): boolean {
   const lines = block.split('\n');
-  const language = isSelfNote(lines[1]) ? decodeReportingLanguage(lines[2]) : null;
+  const language = lines[1] === GLOBAL_RULES_SELF_NOTE ? decodeReportingLanguage(lines[2]) : null;
   // The released fingerprints need no template, so a released block is proved even when the template is unreadable.
   if (isReleasedGlobalRulesBlock(block, language?.preset === 'custom' ? language.instruction : null)) return true;
   return language !== null && block === renderGlobalRulesBlock(sourceRoot, language).trimEnd();
@@ -384,11 +379,11 @@ export function formatMigratedLegacy(path: string, merged: MergedManagedBlock): 
 
 export interface GlobalContextInspection {
   readonly state: GlobalContextState;
-  /** The recorded render inputs; present only for managed-stale and managed-current. */
+  /** The recorded render inputs of a managed block; null when the block lost its reporting-language line. */
   readonly language: ReportingLanguage | null;
   /** True when text outside the markers holds a legacy repo-harness span. */
   readonly legacySpan: boolean;
-  /** The sync with the recorded inputs; present with `language`. */
+  /** The sync with the recorded inputs; present for a managed block. */
   readonly synced: MergedManagedBlock | null;
 }
 
@@ -406,8 +401,9 @@ export function inspectGlobalContext(content: string | null, sourceRoot: string,
   if (layout.kind === 'unbalanced') return unsynced('unbalanced');
   if (layout.kind === 'none') return unsynced(legacySpan ? 'legacy-unmanaged' : 'no-rules');
   const blockLines = content.slice(layout.start, layout.end).split(/\r?\n/);
-  const language = isSelfNote(blockLines[1]) ? decodeReportingLanguage(blockLines[2]) : null;
-  if (language === null) return unsynced('managed-unrecorded');
+  const language = blockLines[1] === GLOBAL_RULES_SELF_NOTE ? decodeReportingLanguage(blockLines[2]) : null;
+  // Every released block records its inputs, so a block without them is edited.
+  if (language === null) return { ...unsynced('managed-stale'), synced: { content, status: 'kept-edited', replaced: [], kept: [], edited: [] } };
   const synced = mergeManagedBlock(content, renderGlobalRulesBlock(sourceRoot, language), sourceRoot, recorded);
   const current = synced.status !== 'kept-edited' && synced.content === content;
   return { state: current ? 'managed-current' : 'managed-stale', language, legacySpan, synced };
@@ -533,24 +529,20 @@ export function planGlobalContextFile(
   const plan = (outcome: GlobalContextFilePlan['outcome'], detail: string): GlobalContextFilePlan => (
     { path, state: inspection.state, outcome, current, recorded, block: null, legacy: false, detail }
   );
-  const write = (merged: MergedManagedBlock, block: string): GlobalContextFilePlan => merged.status === 'kept-edited'
+  const write = (merged: MergedManagedBlock, language: ReportingLanguage | null): GlobalContextFilePlan => merged.status === 'kept-edited' || language === null
     ? { ...plan('skipped', `skipped-edited:${path} (${GLOBAL_RULES_EDITED})`), edited: true }
-    : { ...plan('write', formatGlobalContextWrite(path, current, merged)), block, legacy: merged.replaced.length > 0 };
+    : { ...plan('write', formatGlobalContextWrite(path, current, merged)), block: renderGlobalRulesBlock(sourceRoot, language), legacy: merged.replaced.length > 0 };
   const withFlag = (): GlobalContextFilePlan => {
-    const block = renderGlobalRulesBlock(sourceRoot, reportLanguageFromFlag(flag!));
-    return write(mergeManagedBlock(current ?? '', block, sourceRoot, recorded), block);
+    const language = reportLanguageFromFlag(flag!);
+    return write(mergeManagedBlock(current ?? '', renderGlobalRulesBlock(sourceRoot, language), sourceRoot, recorded), language);
   };
   switch (inspection.state) {
     case 'managed-current':
       return plan('unchanged', formatGlobalContextWrite(path, current, inspection.synced!));
     case 'managed-stale':
-      return write(inspection.synced!, renderGlobalRulesBlock(sourceRoot, inspection.language!));
+      return write(inspection.synced!, inspection.language);
     case 'unbalanced':
       return plan('skipped', `skipped-unbalanced:${path} (${GLOBAL_RULES_UNBALANCED})`);
-    case 'managed-unrecorded':
-      return flag
-        ? withFlag()
-        : plan('skipped', `skipped-unrecorded:${path} (managed block has no recorded reporting language; ${GLOBAL_RULES_FLAG_HINT})`);
     case 'legacy-unmanaged':
       return flag
         ? withFlag()

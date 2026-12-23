@@ -1911,47 +1911,6 @@ function adoptFile(paths: HostConfigPaths, target: string, adoption: HostConfigA
   return 'adopted';
 }
 
-/**
- * A file with no record gets `text_block` with an unknown baseline and no
- * backup, so a revert releases it. A recorded file keeps its backup, which
- * may still hold the removed text, so it is marked `external_change` and a
- * revert takes out rh's fragments one by one instead of restoring that backup.
- */
-function removeUnrecordedText(paths: HostConfigPaths, target: string, expectedSha256: Sha256, removals: readonly ((content: string) => FragmentEdit)[]): Sha256 | null {
-  const [path] = admitPaths(paths, [target]) as [HostPath];
-  const ledger = readLedger(paths);
-  refuseRecordedPaths(ledger, [path]);
-  const { observation, bytes } = observeFile(path);
-  const preimage = expectedOf(observation, path);
-  if (!preimage.existed || preimage.sha256 !== expectedSha256) {
-    throw new HostConfigError('host_config_invalid_state', `the file changed since rh planned its removal, so rh writes nothing to it: ${path}`);
-  }
-  const content = decode(bytes, path);
-  let result = content;
-  for (const removal of removals) {
-    const edit = removal(result);
-    if (edit.inserted !== '' || result.slice(edit.at, edit.at + edit.removed.length) !== edit.removed) {
-      throw new HostConfigError('host_config_invalid_state', `a removal must only take out text that is in the file, so rh writes nothing to it: ${path}`);
-    }
-    result = result.slice(0, edit.at) + result.slice(edit.at + edit.removed.length);
-  }
-  if (result === content) return null;
-  const written = Buffer.from(result, 'utf8');
-  const committed: FileCommitted = { type: 'file', sha256: sha256Prefixed(written) };
-  const external_backup = putVault(paths, bytes!);
-  const previous = ledger.files[path];
-  const record: FileRecord = previous ? { ...previous, committed, external_backup, external_change: true }
-    : { kind: 'text_block', baseline: { state: 'unknown' }, committed, backup: null, external_backup, external_change: false };
-  writeLedger(paths, { ...ledger, files: { ...ledger.files, [path]: record } });
-  try {
-    replaceTarget(path, written, preimage);
-  } catch (error) {
-    writeLedger(paths, ledger);
-    throw error;
-  }
-  return committed.sha256;
-}
-
 const fragmentKey = (record: FragmentRecord): string => `${record.owner}\0${record.selector}`;
 
 /**
@@ -2292,7 +2251,7 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
       apply: refusePreview, planPaths, writePaths: refusePreview, delegate: refusePreview, revertPaths: refusePreview, addUserPathEntry: refusePreview,
       cleanupAntigravityAgentDirectories: refusePreview,
       releaseAbsentTools: (port) => releaseAbsentTools(paths, port, true),
-      keepUserPaths: refusePreview, adopt: refusePreview, removeUnrecordedText: refusePreview,
+      keepUserPaths: refusePreview, adopt: refusePreview,
       revert: (only, revertOptions) => revertFiles(paths, only, { ...revertOptions, dryRun: true }, user),
       removeEditedBlock: (path) => removeEditedBlock(paths, path, true, resolveFile),
       recordCodegraphRetired: refusePreview,
@@ -2318,7 +2277,6 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
     keepUserPaths: (owner, scope, kept) => keepUserPaths(env, paths, owner, scope, kept),
     revert: (only, revertOptions) => revertFiles(paths, only, revertOptions ?? {}, user),
     adopt: (path, adoption) => adoptFile(paths, path, adoption, scope),
-    removeUnrecordedText: (path, expectedSha256, removals) => removeUnrecordedText(paths, path, expectedSha256, removals),
     recorded,
     removeEditedBlock: (path, removeOptions) => removeEditedBlock(paths, path, removeOptions?.dryRun === true, resolveFile),
     recordCodegraphRetired: (host, release, recordOptions) => recordCodegraphRetired(paths, host, release, recordOptions),

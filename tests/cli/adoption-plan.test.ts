@@ -1,24 +1,22 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "fs";
+import { existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "fs";
 import { spawnSync } from "child_process";
 import { createHash } from "crypto";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { planAdoption } from "../../src/effects/adoption/plan";
 import { planLegacyLeftovers, RETIRED_RUNTIME_IGNORE_RULES } from "../../src/effects/upgrade/legacy-inventory";
-import { GITIGNORE_MANAGED_BLOCK_CONTENT } from "../../src/effects/adoption/gitignore-plan";
 import { isRepoHarnessSourceCheckout } from "../../src/effects/source-checkout";
 import { applyAdoptionPlan } from "../../src/effects/fs-transaction";
 import type { AdoptionOperation, AdoptionPlan } from "../../src/core/adoption/operations";
 import { planRepoAdoption, renderApplyReport, runAdoptionApply, runAdoptionPlan } from "../../src/cli/commands/adoption-plan";
 import { runConfigRestore } from "../../src/cli/commands/config";
 import { shellQuote } from "../../src/core/shell-quote";
-import { planRepositoryHookStrips } from "../../src/effects/upgrade/repository-hooks";
+import { RELEASED_PROJECT, writeTree } from "../helpers/upgrade-fixtures";
 
 const ROOT = join(import.meta.dir, "..", "..");
 const FS_TRANSACTION = join(ROOT, "src/effects/fs-transaction.ts");
 const CLI = join(ROOT, "src/cli/index.ts");
-const HRD09_LEGACY_FIXTURE = join(ROOT, "tests/fixtures/hrd09-legacy-hook-runtime");
 /** `rh init`: the repository ledger records each write (#2903). */
 const LEDGER = { record: "ledger" as const, env: process.env };
 
@@ -49,13 +47,8 @@ function planWith(repo: string, operations: readonly AdoptionOperation[]): Adopt
   return { ...planAdoption({ repoRoot: repo, mode: "minimal" }), apply: true, operations };
 }
 
-const COPIED_TEMPLATE_PATHS = [
-  "docs/prds/prd.template.md",
-  ".claude/templates/research.template.md",
-  ".claude/templates/spec.template.md",
-  ".claude/templates/design-brief.template.md",
-  ".ai/hooks/README.md",
-];
+/** A file that 0.38.0 wrote and that init retires. */
+const RETIRED_FILE = "docs/reference-configs/heartbeat-triage.md";
 
 function writeOperation(path: string, content: string): AdoptionOperation {
   return { id: `writeFile:${path}`, kind: "writeFile", path, content, reason: "test", risk: "low", status: "planned" };
@@ -145,33 +138,6 @@ describe("canonical adoption plan", () => {
       ]);
       expect(plan.operations.every((operation) => operation.rollback)).toBe(true);
       expect(plan.summary.requiresVerification).toBe(true);
-    } finally {
-      cleanup(repo);
-    }
-  });
-
-  test("init removes byte-equal copies of released templates and keeps an edited one", () => {
-    const repo = tempRepo();
-    try {
-      const sources: Record<string, string> = {
-        // Released template bytes included `> **Status**: Draft` (and before 0.33.0, `repo-harness docs show`).
-        "docs/prds/prd.template.md": readFileSync(join(ROOT, "assets/templates/prd.template.md"), "utf8").replace("> **Slug**:", "> **Status**: Draft\n> **Slug**:"),
-        ".claude/templates/research.template.md": readFileSync(join(ROOT, "assets/templates/research.template.md"), "utf8"),
-        ".claude/templates/spec.template.md": readFileSync(join(ROOT, "assets/templates/spec.template.md"), "utf8").replace("> **Last Updated**:", "> **Status**: Draft\n> **Last Updated**:"),
-        ".claude/templates/design-brief.template.md": readFileSync(join(ROOT, "assets/templates/design-brief.template.md"), "utf8")
-          .replace("> **Slug**:", "> **Status**: Draft\n> **Slug**:")
-          .replace("`rh docs show", "`repo-harness docs show"),
-        ".ai/hooks/README.md": "# Workflow Helpers\n\nHost events use the user-level `repo-harness-hook` typed runtime. Operator helpers run from the installed package: use `repo-harness run <helper>`. Init preserves legacy files under `.ai/hooks/lib/`. Run `repo-harness doctor` for migration guidance.\n",
-      };
-      for (const [path, content] of Object.entries(sources)) {
-        mkdirSync(dirname(join(repo, path)), { recursive: true });
-        writeFileSync(join(repo, path), content);
-      }
-      const removes = (plan: AdoptionPlan) => plan.operations.filter((op) => op.kind === "remove").map((op) => op.path);
-      expect(removes(planAdoption({ repoRoot: repo, mode: "standard" })).sort()).toEqual([...COPIED_TEMPLATE_PATHS].sort());
-      writeFileSync(join(repo, "docs/prds/prd.template.md"), `${sources["docs/prds/prd.template.md"]}\nTeam section\n`);
-      const edited = planAdoption({ repoRoot: repo, mode: "standard" });
-      expect(edited.operations.filter((op) => op.path === "docs/prds/prd.template.md")).toEqual([]);
     } finally {
       cleanup(repo);
     }
@@ -282,23 +248,14 @@ describe("canonical adoption plan", () => {
         mkdirSync(join(repo, dirname(path)), { recursive: true });
         writeFileSync(join(repo, path), "old runtime state\n");
       }
-      // The block as v0.32.0 rendered it: the released base block and a retired-rule section.
-      const refactorDecisionsAllowlist = [
-        "!.archcontext/refactor-decisions/",
-        ".archcontext/refactor-decisions/*",
-        "!.archcontext/refactor-decisions/recommendation.[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].json",
-        ".archcontext/refactor-decisions/*/",
-        "",
-      ].join("\n");
-      const releasedV032Base = GITIGNORE_MANAGED_BLOCK_CONTENT
-        .replace(refactorDecisionsAllowlist, "")
-        .replace("!.archcontext/projections/\n", "!.archcontext/projections/\n.codegraph/\n.claude/.codegraph-state/\n");
+      // The block as v0.38.0 rendered it: the released base block and a retired-rule section.
       const releasedRetired = [
         "",
-        "# Retired runtime state that still exists; repo-harness upgrade lists these files",
+        "# Retired runtime state that still exists; rh upgrade lists these files",
         ...RETIRED_RUNTIME_IGNORE_RULES.filter((rule) => ![".codegraph/", ".claude/.codegraph-state/", "tasks/.current.md.tmp.*"].includes(rule)),
       ];
-      writeFileSync(join(repo, ".gitignore"), ["# BEGIN: repo-harness generated-runtime", releasedV032Base, ...releasedRetired, "# END: repo-harness generated-runtime", ""].join("\n"));
+      const end = "\n# END: repo-harness generated-runtime";
+      writeFileSync(join(repo, ".gitignore"), RELEASED_PROJECT[".gitignore"]!.replace(end, `\n${releasedRetired.join("\n")}${end}`));
       const untracked = () => spawnSync("git", ["status", "--porcelain", "--untracked-files=all", "--", ...retired], { cwd: repo, encoding: "utf8" }).stdout;
       const refresh = () => expect(applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "standard", apply: true }), LEDGER).ok).toBe(true);
 
@@ -307,12 +264,11 @@ describe("canonical adoption plan", () => {
       const rulesWhilePresent = readFileSync(join(repo, ".gitignore"), "utf-8").split("\n");
       expect(rulesWhilePresent).toContain(".codegraph/");
       expect(rulesWhilePresent).toContain(".claude/.codegraph-state/");
-      // A file that a retirement action already lists keeps that item; every other file gets a runtime-rule item.
       const leftovers = planLegacyLeftovers({ scope: "project", cwd: repo, home: join(repo, "no-home"), packageRoot: ROOT, installOwnership: () => () => null }).items;
       for (const path of retired) {
         expect(leftovers.find((item) => item.path === join(repo, path))).toEqual(expect.objectContaining({ action: "report", ownership: "unowned" }));
       }
-      expect(leftovers.filter((item) => item.retiredBy === "retired-runtime-ignore-rule")).toHaveLength(9);
+      expect(leftovers.filter((item) => item.retiredBy === "retired-runtime-ignore-rule")).toHaveLength(retired.length);
 
       for (const path of retired) rmSync(join(repo, path));
       refresh();
@@ -381,14 +337,13 @@ describe("canonical adoption plan", () => {
     try {
       writeFileSync(join(repo, "package.json"), [
         "{", '\t"name": "fixture",', '    "scripts": {', '\t\t"test": "bun test",',
-        '        "check:task-workflow": "repo-harness run check-task-workflow --strict",',
-        '\t\t"check:context-files": "bash scripts/check-context-files.sh"', "\t}", "}", "",
+        '        "check:context-files": "rh run check-context-files"', "\t}", "}", "",
       ].join("\n"));
       const mixed = packageOperation();
       expect(mixed.content).toBe([
         "{", '\t"name": "fixture",', '    "scripts": {', '\t\t"test": "bun test",',
-        '\t\t"check:context-files": "rh run check-context-files",',
-        '\t\t"check:deploy-sql": "rh run check-deploy-sql-order"', "\t},", '    "private": true', "}", "",
+        '        "check:context-files": "rh run check-context-files",',
+        '        "check:deploy-sql": "rh run check-deploy-sql-order"', "\t},", '    "private": true', "}", "",
       ].join("\n"));
       writeFileSync(join(repo, "package.json"), mixed.content);
       expect(packageOperation().status).toBe("skipped");
@@ -418,126 +373,38 @@ describe("canonical adoption plan", () => {
     }
   });
 
-  test("standard apply removes the generated brain package scripts and keeps customized ones", () => {
-    const generated = tempRepo();
-    const customized = tempRepo();
+  test("standard apply keeps a customized managed package script and names it", () => {
+    const repo = tempRepo();
     try {
-      writeFileSync(join(generated, "package.json"), JSON.stringify({ name: "fixture", scripts: {
-        "check:brain": "rh brain check",
-        "check:brain-manifest": "repo-harness run check-brain-manifest",
-        "sync:brain": "repo-harness brain sync",
-        "sync:brain-docs": "repo-harness run sync-brain-docs --all",
-      } }, null, 2));
-      expect(applyAdoptionPlan(planAdoption({ repoRoot: generated, mode: "standard", apply: true }), LEDGER).ok).toBe(true);
-      const generatedScripts = JSON.parse(readFileSync(join(generated, "package.json"), "utf-8")).scripts;
-      expect(generatedScripts["check:brain-manifest"]).toBeUndefined();
-      expect(generatedScripts["sync:brain-docs"]).toBeUndefined();
-      expect(generatedScripts["check:brain"]).toBeUndefined();
-      expect(generatedScripts["sync:brain"]).toBeUndefined();
-
-      writeFileSync(join(customized, "package.json"), JSON.stringify({ name: "fixture", scripts: {
-        "check:brain-manifest": "repo-harness run check-brain-manifest",
-        "sync:brain-docs": "bun run custom-sync-brain.ts",
-        "check:deploy-sql": "bash my-sql-check.sh",
-      } }, null, 2));
-      const customizedPlan = planAdoption({ repoRoot: customized, mode: "standard", apply: true });
-      expect(customizedPlan.warnings.find((warning) => warning.code === "customized-managed-value")?.message)
-        .toBe('Preserving package.json scripts that differ from every released value: sync:brain-docs: "bun run custom-sync-brain.ts"; '
-          + 'check:deploy-sql: "bash my-sql-check.sh" (current value: "rh run check-deploy-sql-order")');
-      expect(applyAdoptionPlan(customizedPlan, LEDGER).ok).toBe(true);
-      const customizedScripts = JSON.parse(readFileSync(join(customized, "package.json"), "utf-8")).scripts;
-      expect(customizedScripts["check:brain-manifest"]).toBeUndefined();
-      expect(customizedScripts["sync:brain-docs"]).toBe("bun run custom-sync-brain.ts");
-      expect(customizedScripts["check:deploy-sql"]).toBe("bash my-sql-check.sh");
-      expect(customizedScripts["check:brain"]).toBeUndefined();
-      expect(customizedScripts["sync:brain"]).toBeUndefined();
+      const scripts = { "sync:brain": "bun run custom-sync-brain.ts", "check:deploy-sql": "bash my-sql-check.sh" };
+      writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture", scripts }, null, 2));
+      const plan = planAdoption({ repoRoot: repo, mode: "standard", apply: true });
+      expect(plan.warnings.find((warning) => warning.code === "customized-managed-value")?.message)
+        .toBe('Preserving package.json scripts that differ from every released value: check:deploy-sql: "bash my-sql-check.sh" (current value: "rh run check-deploy-sql-order")');
+      expect(applyAdoptionPlan(plan, LEDGER).ok).toBe(true);
+      expect(JSON.parse(readFileSync(join(repo, "package.json"), "utf-8")).scripts).toEqual({ ...scripts, "check:context-files": "rh run check-context-files" });
     } finally {
-      cleanup(generated);
-      cleanup(customized);
+      cleanup(repo);
     }
   });
 
-  test("init retires exact legacy runtime and strips managed adapters through the repository gate; rh config restore --repo puts the hook files back", () => {
+  test("init retires unchanged files of an older release and leaves host hook files; rh config restore --repo takes back what init wrote", () => {
     const repo = tempRepo();
     const home = tempDir();
     try {
-      cpSync(join(HRD09_LEGACY_FIXTURE, ".ai"), join(repo, ".ai"), { recursive: true });
-      cpSync(join(HRD09_LEGACY_FIXTURE, "scripts"), join(repo, "scripts"), { recursive: true });
-      const modifiedPath = ".ai/hooks/prompt-guard.sh";
-      writeFileSync(join(repo, modifiedPath), `${readFileSync(join(repo, modifiedPath), "utf8")}# owner modification\n`);
-      mkdirSync(join(repo, ".codex"), { recursive: true });
-      mkdirSync(join(repo, ".claude"), { recursive: true });
-      const codexBefore = {
-        hooks: {
-          PostToolUse: [{
-            matcher: "Bash",
-            hooks: [
-              { type: "command", command: 'repo=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0; HOOK_HOST=codex HOOK_REPO_ROOT="$repo" bash "$repo/.ai/hooks/run-hook.sh" post-bash.sh' },
-              { type: "command", command: "bash scripts/custom-hook.sh" },
-            ],
-          }],
-        },
-        ownerField: true,
-      };
-      const claudeBefore = {
-        hooks: {
-          UserPromptSubmit: [{ hooks: [{ type: "command", command: 'repo=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0; HOOK_REPO_ROOT="$repo" bash "$repo/.ai/hooks/run-hook.sh" prompt-guard.sh' }] }],
-        },
-        permissions: { allow: ["Bash(git status:*)"] },
-      };
-      writeFileSync(join(repo, ".codex/hooks.json"), `${JSON.stringify(codexBefore, null, 2)}\n`);
-      writeFileSync(join(repo, ".claude/settings.json"), `${JSON.stringify(claudeBefore, null, 2)}\n`);
-
-      const contract = JSON.parse(readFileSync(join(ROOT, "assets/workflow-contract.v1.json"), "utf8")) as {
-        migrations: { upgrade: { actions: Array<{ id: string; paths: string[]; fingerprints: Record<string, string> }> } };
-      };
-      const retirement = contract.migrations.upgrade.actions.find((action) => action.id === "legacy-hook-runtime-retirement");
-      if (!retirement) throw new Error("missing HRD-09 retirement action");
-      for (const path of retirement.paths) {
-        const fixtureBytes = readFileSync(join(HRD09_LEGACY_FIXTURE, path), "utf8");
-        const digest = `sha256:${createHash("sha256").update(fixtureBytes).digest("hex")}`;
-        expect(retirement.fingerprints[path]).toBe(digest);
-      }
-
-      expect(spawnSync("git", ["init", "-q"], { cwd: repo }).status).toBe(0);
-      expect(spawnSync("git", ["add", ".ai/hooks", "scripts", ".codex", ".claude"], { cwd: repo }).status).toBe(0);
-      const plan = planAdoption({ repoRoot: repo, mode: "standard", apply: true });
-      const scheduledRetirements = plan.operations
-        .filter((operation) => operation.kind === "remove" && retirement.paths.includes(operation.path))
-        .map((operation) => operation.path);
-      expect(scheduledRetirements).toHaveLength(retirement.paths.length - 1);
-      expect(scheduledRetirements).not.toContain(modifiedPath);
-      expect(plan.warnings.some((warning) => warning.code === "known-generated-fingerprint-mismatch" && warning.message.includes(modifiedPath))).toBe(true);
-
-      // The init path: the transaction, then the repository gate strips the hook files.
-      const hookFiles = [".codex/hooks.json", ".claude/settings.json"];
-      chmodSync(join(repo, ".codex/hooks.json"), 0o640);
-      const before = hookFiles.map((path) => ({ bytes: readFileSync(join(repo, path)), mode: statSync(join(repo, path)).mode & 0o777 }));
+      const [retired, modified] = [".ai/harness/runs/.gitkeep", RETIRED_FILE];
+      const hooks = { "UserPromptSubmit": [{ hooks: [{ type: "command", command: 'bash "$repo/.ai/hooks/run-hook.sh" prompt-guard.sh' }] }] };
+      const kept = { [modified]: `${RELEASED_PROJECT[modified]}owner modification\n`, ".claude/settings.json": JSON.stringify({ hooks }) };
+      writeTree(repo, { [retired]: RELEASED_PROJECT[retired]!, ...kept });
       const env = { HOME: home };
-      expect(runAdoptionPlan({ repo, mode: "standard", explicitRepo: true, env }).output).toContain(`[init-plan] hook cleanup: .claude/settings.json (undo: rh config restore --repo ${shellQuote(repo)})`);
       const init = runAdoptionApply({ repo, mode: "standard", explicitRepo: true, env }).report;
       expect(init.ok, JSON.stringify(init.errors)).toBe(true);
-      expect(renderApplyReport(init)).toContain(`[init] warning(medium): Preserving ${modifiedPath}: `);
-      expect(init.hookCleanup?.paths).toEqual([".claude/settings.json", ".codex/hooks.json"]);
-      expect(renderApplyReport(init)).toContain(`[init] hook cleanup: .codex/hooks.json (undo: rh config restore --repo ${shellQuote(repo)})`);
-      for (const path of retirement.paths) {
-        expect(existsSync(join(repo, path))).toBe(path === modifiedPath);
-      }
-      const codexAfter = readFileSync(join(repo, ".codex/hooks.json"), "utf8");
-      expect(codexAfter).not.toContain("repo-harness hook");
-      expect(codexAfter).not.toContain("run-hook.sh");
-      expect(codexAfter).toContain("custom-hook.sh");
-      expect(codexAfter).toContain("ownerField");
-      const claudeAfter = readFileSync(join(repo, ".claude/settings.json"), "utf8");
-      expect(claudeAfter).not.toContain("run-hook.sh");
-      expect(claudeAfter).toContain("permissions");
-      // No copy of the hook files before the strip is in the working tree; the repository ledger keeps them outside it.
-      const backups = join(repo, ".ai/harness/backups");
-      const copies = existsSync(backups) ? readdirSync(backups, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => readFileSync(join(entry.parentPath, entry.name))) : [];
-      for (const { bytes } of before) expect(copies.some((copy) => copy.equals(bytes))).toBe(false);
+      expect(renderApplyReport(init)).toContain(`[init] warning(medium): Preserving ${modified}: `);
+      expect(existsSync(join(repo, retired))).toBe(false);
+      for (const [path, bytes] of Object.entries(kept)) expect(readFileSync(join(repo, path), "utf8")).toBe(bytes);
       expect(readdirSync(join(home, ".repo-harness/config/repos"))).toHaveLength(1);
 
-      expect(runConfigRestore(env, join(repo, ".ai/hooks/prompt-guard.sh"), { repo }).lines).toEqual([`[config] rh records no repository file at ${join(repo, ".ai/hooks/prompt-guard.sh")}`]);
+      expect(runConfigRestore(env, join(repo, modified), { repo }).lines).toEqual([`[config] rh records no repository file at ${join(repo, modified)}`]);
       // The dry run lists what the apply reverts, created directories included (P6).
       const preview = runConfigRestore(env, undefined, { repo, dryRun: true });
       expect(preview.lines).toContain(`[note] ${join(realpathSync(repo), ".ai/context")}: rh created this directory; it goes when it is empty`);
@@ -545,7 +412,6 @@ describe("canonical adoption plan", () => {
       expect(restore.exitCode, restore.lines.join("\n")).toBe(0);
       expect(restore.lines.slice(0, -1)).toEqual(preview.lines.slice(0, -1));
       expect(existsSync(join(repo, ".ai/context"))).toBe(false);
-      hookFiles.forEach((path, index) => expect({ bytes: readFileSync(join(repo, path)), mode: statSync(join(repo, path)).mode & 0o777 }).toEqual(before[index]!));
       // Without a record in this worktree, a restore stops with a named error and writes nothing.
       expect(runConfigRestore(env, undefined, { repo }).lines).toEqual([`[config] rh records no repository file in ${realpathSync(repo)}`]);
       const other = tempRepo();
@@ -555,7 +421,8 @@ describe("canonical adoption plan", () => {
 
       // The same restore takes back every file that init created (#2903); a retired file holds proved rh bytes and has no undo.
       expect(existsSync(join(repo, ".ai/harness/policy.json"))).toBe(false);
-      for (const path of retirement.paths) expect(existsSync(join(repo, path))).toBe(path === modifiedPath);
+      expect(existsSync(join(repo, retired))).toBe(false);
+      for (const [path, bytes] of Object.entries(kept)) expect(readFileSync(join(repo, path), "utf8")).toBe(bytes);
       expect(stagedBackupPaths(repo)).toEqual([]);
     } finally {
       cleanup(repo);
@@ -625,8 +492,6 @@ Use \`rh docs show ${docId}\` for the full generic runtime guide.
       ], budgets: { root_total_chars: 12000, per_discoverable_file_chars: 1200 } };
       const generatedMap = `${JSON.stringify(map)}\n`;
       write(".ai/context/context-map.json", generatedMap);
-      const manifest = { version: 1, project: "fixture", mode: "repo-contract-external-knowledge", default_brain_path: "brain/fixture/*", entries: [] };
-      write(".ai/harness/brain-manifest.json", `${JSON.stringify(manifest)}\n`);
       write(".ai/harness/runs/.gitkeep", "");
       const kept = {
         // A stub marker alone is no proof.
@@ -647,7 +512,7 @@ Use \`rh docs show ${docId}\` for the full generic runtime guide.
 
       const plan = planAdoption({ repoRoot: repo, mode: "standard", apply: true });
       const removed = () => plan.operations.filter((operation) => operation.kind === "remove").map((operation) => operation.path).sort();
-      expect(removed()).toEqual([".ai/context/context-map.json", ".ai/harness/brain-manifest.json", ".ai/harness/runs/.gitkeep", "docs/reference-configs/design-options.md"]);
+      expect(removed()).toEqual([".ai/context/context-map.json", ".ai/harness/runs/.gitkeep", "docs/reference-configs/design-options.md"]);
       expect(applyAdoptionPlan(plan, LEDGER).ok).toBe(true);
       for (const [path, content] of Object.entries(kept)) expect(readFileSync(join(repo, path), "utf8")).toBe(content);
       expect(existsSync(join(repo, ".ai/context/capability-source-map.json"))).toBe(true);
@@ -662,9 +527,6 @@ Use \`rh docs show ${docId}\` for the full generic runtime guide.
         [".ai/context/context-map.json", { ...map, budgets: { ...map.budgets, team_chars: 1 } }],
         [".ai/context/context-map.json", { ...map, root_context_files: ["CLAUDE.md", "docs/team-rules.md"] }],
         [".ai/context/context-map.json", { ...map, owner_notes: "keep" }],
-        [".ai/harness/brain-manifest.json", { ...manifest, notes: "keep" }],
-        [".ai/harness/brain-manifest.json", { ...manifest, rules: ["our own rule"] }],
-        [".ai/harness/brain-manifest.json", { ...manifest, default_brain_path: "vault/team-notes" }],
       ] as const) {
         write(path, `${JSON.stringify(content)}\n`);
         commitAll();
@@ -688,48 +550,6 @@ Use \`rh docs show ${docId}\` for the full generic runtime guide.
       expect(plan.operations.some((operation) => operation.path === ".codex/hooks.json")).toBe(false);
       expect(applyAdoptionPlan(plan, LEDGER).ok).toBe(true);
       expect(readFileSync(join(repo, ".codex", "hooks.json"), "utf-8")).toContain("custom-hook.sh");
-    } finally {
-      cleanup(repo);
-    }
-  });
-
-  test("the hook cleanup plan removes only released hooks by text edits and keeps a file that it cannot edit exactly", () => {
-    const repo = tempRepo();
-    try {
-      mkdirSync(join(repo, ".claude"), { recursive: true });
-      mkdirSync(join(repo, ".codex"), { recursive: true });
-      // A released hook without a shim path, read from the manifest that the cleanup reads.
-      const renderings = (JSON.parse(readFileSync(join(ROOT, "assets/released-managed-values.v1.json"), "utf8")) as {
-        hookRenderings: { entries: { event: string; block: Record<string, unknown>; hook: Record<string, unknown> }[] };
-      }).hookRenderings.entries;
-      const { event, block, hook } = renderings.find((entry) => entry.block.matcher === "Edit|Write" && !String(entry.hook.command).includes("{{shim}}"))!;
-      const released = JSON.stringify(hook);
-      const entry = (fields: Record<string, unknown>, hooks: string) => `${JSON.stringify(fields).slice(0, -1)},"hooks":[${hooks}]}`;
-      // The user's own layout and a user command beside the released one.
-      const before = `{\n\t"custom" :  [1,2],\n\t"hooks": {\n\t\t${JSON.stringify(event)}: [\n\t\t\t${entry(block, `${released}, {"type":"command","command":"echo user"}`)}\n\t\t]\n\t}\n}\n`;
-      writeFileSync(join(repo, ".claude/settings.json"), before);
-      // A user field in the hook entry, a repeated command key (JSON.parse reads only the last value) and a Latin-1 byte.
-      const file = (entries: string) => `{"hooks":{${JSON.stringify(event)}:[${entries}]}}\n`;
-      const kept: [Buffer, string][] = [
-        [Buffer.from(file(entry({ ...block, note: "mine" }, released))), "A repo-harness hook differs from every hook that a release wrote; preserve current bytes."],
-        [Buffer.from(file(entry(block, `{"command":"echo user",${released.slice(1)}`))), "Invalid hook settings; preserve current bytes."],
-        [Buffer.concat([Buffer.from('{"note":"caf'), Buffer.from([0xe9]), Buffer.from(`",${file(entry(block, released)).slice(1)}`)]), "Invalid hook settings; preserve current bytes."],
-      ];
-      for (const [bytes, reason] of kept) {
-        writeFileSync(join(repo, ".codex/hooks.json"), bytes);
-        const plan = planAdoption({ repoRoot: repo, mode: "standard", apply: true });
-        expect(plan.operations.filter((operation) => operation.path === ".codex/hooks.json")).toEqual([]);
-        expect(plan.warnings).toContainEqual({ code: "hook-settings-not-editable", message: `Preserving .codex/hooks.json: ${reason}`, risk: "medium" });
-        expect(applyAdoptionPlan(plan, LEDGER).ok).toBe(true);
-        expect(readFileSync(join(repo, ".codex/hooks.json")).toString("base64")).toBe(bytes.toString("base64"));
-        expect(planRepositoryHookStrips(repo).map((strip) => [strip.path, strip.next.toString("utf8")])).toEqual([[".claude/settings.json", before.replace(`${released}, `, "")]]);
-      }
-
-      // The v0.1.2 Codex context-pressure hook goes; the user's own entry beside it keeps its bytes.
-      const pressure = renderings.find((entry) => String(entry.hook.command).includes("HOOK_HOST=codex") && String(entry.hook.command).endsWith("context-pressure-hook.sh"))!;
-      const sibling = '{"matcher":"Bash","note":"mine","hooks":[]}';
-      writeFileSync(join(repo, ".codex/hooks.json"), `{"hooks":{"${pressure.event}":[{"hooks":[${JSON.stringify(pressure.hook)}]},${sibling}]}}\n`);
-      expect(planRepositoryHookStrips(repo).find((strip) => strip.path === ".codex/hooks.json")?.next.toString("utf8")).toBe(`{"hooks":{"${pressure.event}":[${sibling}]}}\n`);
     } finally {
       cleanup(repo);
     }
@@ -793,8 +613,7 @@ Use \`rh docs show ${docId}\` for the full generic runtime guide.
   test("adoption writes the policy, keeps the former marker and stays undoable", () => {
     const repo = tempRepo();
     try {
-      // v0.19.5 commit 55bafc000ad0d4051bb443845ca9a51c4a2bf5dc, asset blob a7f59c40c2026c34920323f30ead61caca4bdc35.
-      const legacy = readFileSync(join(ROOT, "tests/fixtures/adoption/workflow-contract-v0.19.5.json"), "utf8");
+      const legacy = RELEASED_PROJECT[".ai/harness/workflow-contract.json"]!;
       mkdirSync(join(repo, ".ai", "harness"), { recursive: true });
       const marker = join(repo, ".ai/harness/workflow-contract.json");
       const policy = join(repo, ".ai/harness/policy.json");
@@ -1065,84 +884,79 @@ Use \`rh docs show ${docId}\` for the full generic runtime guide.
     }
   });
 
-  test("a successful run keeps a retired helper and its index entry when the index holds a staged user edit", () => {
+  test("a successful run keeps a retired file and its index entry when the index holds a staged user edit", () => {
     const repo = tempRepo();
     try {
-      mkdirSync(join(repo, "scripts"), { recursive: true });
-      const helper = "scripts/check-deploy-sql-order.sh";
-      const canonical = readFileSync(join(ROOT, "scripts", "check-deploy-sql-order.sh"), "utf-8");
-      writeFileSync(join(repo, helper), "#!/bin/sh\necho staged custom helper\n");
-      expect(spawnSync("git", ["add", helper], { cwd: repo }).status).toBe(0);
-      writeFileSync(join(repo, helper), canonical);
+      const released = RELEASED_PROJECT[RETIRED_FILE]!;
+      mkdirSync(dirname(join(repo, RETIRED_FILE)), { recursive: true });
+      writeFileSync(join(repo, RETIRED_FILE), "#!/bin/sh\necho staged custom file\n");
+      expect(spawnSync("git", ["add", RETIRED_FILE], { cwd: repo }).status).toBe(0);
+      writeFileSync(join(repo, RETIRED_FILE), released);
       const git = (...args: string[]) => spawnSync("git", args, { cwd: repo, encoding: "utf-8" }).stdout;
-      const stagedEntry = git("ls-files", "--stage", "--", helper);
+      const stagedEntry = git("ls-files", "--stage", "--", RETIRED_FILE);
 
       const apply = applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "standard", apply: true }), LEDGER);
       expect(apply.ok).toBe(true);
-      expect(apply.results.filter((result) => result.path === helper).map((result) => [result.kind, result.status, Boolean(result.kept)]))
+      expect(apply.results.filter((result) => result.path === RETIRED_FILE).map((result) => [result.kind, result.status, Boolean(result.kept)]))
         .toEqual([["remove", "skipped", true], ["gitUntrack", "skipped", true]]);
-      expect([git("ls-files", "--stage", "--", helper), git("show", `:${helper}`), readFileSync(join(repo, helper), "utf-8")])
-        .toEqual([stagedEntry, "#!/bin/sh\necho staged custom helper\n", canonical]);
+      expect([git("ls-files", "--stage", "--", RETIRED_FILE), git("show", `:${RETIRED_FILE}`), readFileSync(join(repo, RETIRED_FILE), "utf-8")])
+        .toEqual([stagedEntry, "#!/bin/sh\necho staged custom file\n", released]);
       const report = { protocol: 1, command: "init", repoRoot: repo, mode: "standard", ok: true, plan: {} } as const;
-      expect(renderApplyReport({ ...report, apply })).toContain(`[init] kept: ${helper} - the Git index holds other bytes than the retired rh file`);
+      expect(renderApplyReport({ ...report, apply })).toContain(`[init] kept: ${RETIRED_FILE} - the Git index holds other bytes than the retired rh file`);
     } finally {
       cleanup(repo);
     }
   }, 30_000);
 
-  test("a failed run puts back the untracked helper and its exact index entry", () => {
+  test("a failed run puts back the untracked file and its exact index entry", () => {
     const repo = tempRepo();
     try {
-      mkdirSync(join(repo, "scripts"), { recursive: true });
-      const helper = "scripts/check-deploy-sql-order.sh";
-      const canonical = readFileSync(join(ROOT, "scripts", "check-deploy-sql-order.sh"), "utf-8");
-      writeFileSync(join(repo, helper), canonical);
-      expect(spawnSync("git", ["add", helper], { cwd: repo }).status).toBe(0);
+      const released = RELEASED_PROJECT[RETIRED_FILE]!;
+      mkdirSync(dirname(join(repo, RETIRED_FILE)), { recursive: true });
+      writeFileSync(join(repo, RETIRED_FILE), released);
+      expect(spawnSync("git", ["add", RETIRED_FILE], { cwd: repo }).status).toBe(0);
       const git = (...args: string[]) => spawnSync("git", args, { cwd: repo, encoding: "utf-8" }).stdout;
-      const stagedEntry = git("ls-files", "--stage", "--", helper);
-      const stagedBytes = git("show", `:${helper}`);
+      const stagedEntry = git("ls-files", "--stage", "--", RETIRED_FILE);
+      const stagedBytes = git("show", `:${RETIRED_FILE}`);
 
       const plan = planAdoption({ repoRoot: repo, mode: "standard", apply: true });
       // The last write fails: its parent is a file that the run wrote just before it.
       const failing = { ...plan, operations: [...plan.operations, writeOperation("blocker", "file in the way\n"), writeOperation("blocker/nested.txt", "never written\n")] };
       const apply = applyAdoptionPlan(failing, LEDGER);
       expect(apply.ok).toBe(false);
-      expect(apply.results.find((result) => result.kind === "gitUntrack" && result.path === helper)?.status).toBe("applied");
+      expect(apply.results.find((result) => result.kind === "gitUntrack" && result.path === RETIRED_FILE)?.status).toBe("applied");
       expect(apply.rollback?.ok, JSON.stringify(apply.rollback?.results)).toBe(true);
-      expect(git("ls-files", "--stage", "--", helper)).toBe(stagedEntry);
-      expect(git("show", `:${helper}`)).toBe(stagedBytes);
-      expect(readFileSync(join(repo, helper), "utf-8")).toBe(canonical);
+      expect(git("ls-files", "--stage", "--", RETIRED_FILE)).toBe(stagedEntry);
+      expect(git("show", `:${RETIRED_FILE}`)).toBe(stagedBytes);
+      expect(readFileSync(join(repo, RETIRED_FILE), "utf-8")).toBe(released);
     } finally {
       cleanup(repo);
     }
   }, 30_000);
 
   describe("git untrack fail-closed boundaries", () => {
-    const helper = "scripts/check-deploy-sql-order.sh";
-
-    function helperRepo(): { repo: string; git: (...args: string[]) => ReturnType<typeof spawnSync> } {
+    function retiredRepo(): { repo: string; git: (...args: string[]) => ReturnType<typeof spawnSync> } {
       const repo = tempRepo();
-      mkdirSync(join(repo, "scripts"), { recursive: true });
-      writeFileSync(join(repo, helper), readFileSync(join(ROOT, "scripts", "check-deploy-sql-order.sh"), "utf-8"));
+      writeTree(repo, { [RETIRED_FILE]: RELEASED_PROJECT[RETIRED_FILE]! });
       const git = (...args: string[]) => spawnSync("git", args, { cwd: repo, encoding: "utf-8" });
       expect(git("init", "-q").status).toBe(0);
       return { repo, git };
     }
 
     function expectRefusedBeforeMutation(repo: string, git: (...args: string[]) => ReturnType<typeof spawnSync>, message: string): void {
-      const indexBefore = git("ls-files", "--stage", "--", helper).stdout;
+      const indexBefore = git("ls-files", "--stage", "--", RETIRED_FILE).stdout;
       const apply = applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "standard", apply: true }), LEDGER);
       expect(apply.ok).toBe(false);
-      expect(apply.results.find((result) => result.kind === "gitUntrack" && result.path === helper)?.error).toContain(message);
-      expect(existsSync(join(repo, helper))).toBe(true);
-      expect(git("ls-files", "--stage", "--", helper).stdout).toBe(indexBefore);
+      expect(apply.results.find((result) => result.kind === "gitUntrack" && result.path === RETIRED_FILE)?.error).toContain(message);
+      expect(existsSync(join(repo, RETIRED_FILE))).toBe(true);
+      expect(git("ls-files", "--stage", "--", RETIRED_FILE).stdout).toBe(indexBefore);
     }
 
     test("apply refuses an unmerged entry before any mutation", () => {
-      const { repo, git } = helperRepo();
+      const { repo, git } = retiredRepo();
       try {
-        const blob = String(git("hash-object", "-w", helper).stdout).trim();
-        const info = [1, 2, 3].map((stage) => `100644 ${blob} ${stage}\t${helper}\n`).join("");
+        const blob = String(git("hash-object", "-w", RETIRED_FILE).stdout).trim();
+        const info = [1, 2, 3].map((stage) => `100644 ${blob} ${stage}\t${RETIRED_FILE}\n`).join("");
         expect(spawnSync("git", ["update-index", "--index-info"], { cwd: repo, input: info }).status).toBe(0);
         expectRefusedBeforeMutation(repo, git, "unmerged");
       } finally {
@@ -1151,10 +965,10 @@ Use \`rh docs show ${docId}\` for the full generic runtime guide.
     }, 30_000);
 
     test("apply refuses an index entry that is not a regular file mode", () => {
-      const { repo, git } = helperRepo();
+      const { repo, git } = retiredRepo();
       try {
         const blob = String(spawnSync("git", ["hash-object", "-w", "--stdin"], { cwd: repo, input: "link-target", encoding: "utf-8" }).stdout).trim();
-        expect(git("update-index", "--add", "--cacheinfo", `120000,${blob},${helper}`).status).toBe(0);
+        expect(git("update-index", "--add", "--cacheinfo", `120000,${blob},${RETIRED_FILE}`).status).toBe(0);
         expectRefusedBeforeMutation(repo, git, "120000");
       } finally {
         cleanup(repo);

@@ -15,7 +15,7 @@ import type { StatusReport } from '../../src/cli/commands/status';
 import { codexTarget } from '../../src/cli/installer/targets/codex';
 import { planAdoption } from '../../src/effects/adoption/plan';
 import { applyAdoptionPlan } from '../../src/effects/fs-transaction';
-import { readUpgradeFixture } from '../helpers/upgrade-fixtures';
+import { RELEASED_PROJECT, writeTree } from '../helpers/upgrade-fixtures';
 import { renderGlobalRulesBlock } from '../../src/cli/installer/global-context';
 import { legacySections } from '../../scripts/check-released-managed-values';
 import { CLI_PORTS } from '../../src/cli/index';
@@ -219,32 +219,29 @@ describe('setup check command', () => {
 
   test('prints one leftover summary without listing or changing retired bytes', () => {
     withTempHome((home, repo) => {
-      const target = join(home, '.repo-harness/hook-shim.sh');
-      mkdirSync(join(home, '.repo-harness'), { recursive: true });
-      const original = readUpgradeFixture('upgrade-v0.10-home', '.repo-harness/hook-shim.sh').toString('utf8');
-      writeFileSync(target, original);
+      const target = '.ai/harness/runs/.gitkeep';
+      initGitRepo(repo);
+      writeTree(repo, { [target]: RELEASED_PROJECT[target]! });
       const report = runInitHook(CLI_PORTS.doctor, { cwd: repo, env: { ...process.env, HOME: home },
         statusReport: baseStatusReport(), doctorReport: baseDoctorReport(), toolingReport: baseToolingReport() });
       expect(formatInitHook(report)).toContain('1 leftovers (1 removable). Run: rh upgrade');
       expect(formatInitHook(report)).not.toContain(target);
-      expect(readFileSync(target, 'utf8')).toBe(original);
+      expect(readFileSync(join(repo, target), 'utf8')).toBe(RELEASED_PROJECT[target]!);
     });
   });
   test('leaves operator-kept project items out of the leftover count and warns on an invalid decision file', () => {
     withTempHome((home, repo) => {
-      const library = '.ai/hooks/lib/workflow-state.sh';
+      const packet = '.ai/harness/handoff/resume.md';
       const decisionsFile = join(repo, '.ai/harness/upgrade-decisions.json');
-      mkdirSync(join(repo, '.ai/hooks/lib'), { recursive: true });
-      mkdirSync(join(repo, '.ai/harness'), { recursive: true });
-      writeFileSync(join(repo, library), readUpgradeFixture('upgrade-v0.10-project', library));
+      writeTree(repo, { [packet]: '# Resume\n' });
       const run = (homeDir = home) => runInitHook(CLI_PORTS.doctor, { cwd: repo, env: { ...process.env, HOME: homeDir },
         statusReport: baseStatusReport(), doctorReport: baseDoctorReport(), toolingReport: baseToolingReport() });
       expect(run().leftovers).toEqual({ total: 0, removable: 0 }); // Outside a git repository cwd is no project.
       initGitRepo(repo);
       expect(run().leftovers).toEqual({ total: 1, removable: 0 });
 
-      const contentHash = `sha256:${new Bun.CryptoHasher('sha256').update(readFileSync(join(repo, library))).digest('hex')}`;
-      writeFileSync(decisionsFile, JSON.stringify({ version: 1, decisions: [{ path: library, decision: 'keep', contentHash }] }));
+      const contentHash = `sha256:${new Bun.CryptoHasher('sha256').update(readFileSync(join(repo, packet))).digest('hex')}`;
+      writeFileSync(decisionsFile, JSON.stringify({ version: 1, decisions: [{ path: packet, decision: 'keep', contentHash }] }));
       const kept = run();
       expect(kept.leftovers).toEqual({ total: 0, removable: 0 });
       expect(kept.checks.some((check) => check.id === 'legacy.upgrade-decisions')).toBe(false);
@@ -273,14 +270,13 @@ describe('setup check command', () => {
 
       writeFileSync(codex, JSON.stringify({ hooks: { Stop: [{ hooks: [
         { type: 'command', command: 'echo user' },
-        { type: 'command', command: 'repo-harness hook Stop --route default' },
+        { type: 'command', command: ': repo-harness-managed-hook-v1; repo-harness-hook Stop --route default' },
       ] }] } }));
       writeFileSync(claude, '{ broken');
       report = run();
       expect(report.checks.find((entry) => entry.id === 'legacy.project-codex-hooks')?.status).toBe('needs_agent');
       expect(report.checks.find((entry) => entry.id === 'legacy.project-claude-settings')?.detail).toContain('cannot inspect');
-      expect(report.agent_actions.find((entry) => entry.id === 'legacy.project-adapters.review')?.targets).toEqual([claude, codex]);
-      expect(report.agent_actions.find((entry) => entry.id === 'legacy.project-adapters.review')?.command).toBe('rh init');
+      expect(report.agent_actions.find((entry) => entry.id === 'legacy.project-adapters.review')).toMatchObject({ targets: [claude, codex], reason: expect.stringContaining('by hand') });
       expect(readFileSync(claude, 'utf8')).toBe('{ broken');
       // JSON.parse quotes an identifier-shaped token of the file; neither renderer prints it (I1, #3164).
       writeFileSync(claude, '{"env": sk_FAKE_SECRET_12345}');
@@ -440,12 +436,12 @@ describe('setup check command', () => {
         status: 'warn',
         detail: 'legacy repo-harness sections outside the markers',
       },
-      { name: 'unrecorded', content: unrecorded, status: 'warn', detail: '--report-language <follow|zh-CN|en>' },
+      { name: 'unrecorded', content: unrecorded, status: 'warn', detail: 'differs from every released block' },
       {
         name: 'invalid header',
         content: block.replace('"preset":"en"', '"preset":"zh-CN"'),
         status: 'warn',
-        detail: 'no recorded reporting language',
+        detail: 'differs from every released block',
       },
       { name: 'unbalanced', content: `${block}${block}`, status: 'fail', detail: 'unbalanced repo-harness markers' },
     ];

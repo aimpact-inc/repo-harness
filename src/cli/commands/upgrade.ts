@@ -8,8 +8,6 @@ import {
   isLegacyPathSafe,
   hashUpgradeSource,
   legacyPathSnapshot,
-  hookFileRemovals,
-  hookLocation,
   planLegacyLeftovers,
   type LeftoverItem,
 } from '../../effects/upgrade/legacy-inventory';
@@ -48,16 +46,14 @@ import { assertDirectUpgrade } from '../installer/host-state';
 import { ownedPath, pathRecordIsCurrent, pathRecordKey, readPathRecords } from '../../effects/host-config/path-records';
 import { stageInstalledSkillCopy } from '../installer/skill-sync';
 import { openHostConfigGate, sameApartFromIdentity } from '../../effects/host-config/gate';
-import { stripRepositoryHookFiles, type HookStripRecord } from '../../effects/upgrade/repository-hooks';
-import { hostConfigPaths, replaceTarget, resolveHostPath } from '../../effects/host-config/store';
+import { hostConfigPaths } from '../../effects/host-config/store';
 import type { OwnedPathLookup } from '../../effects/upgrade/legacy-inventory';
-import { HostConfigError, type Sha256 } from '../../core/host-config/types';
+import { HostConfigError } from '../../core/host-config/types';
 import {
   installProfileStatePath,
 } from '../../effects/host-config/install-state';
 import { globalRuntimeScope, withRuntimeTransactionLock, type RuntimeTransactionContext } from '../../effects/locking/runtime-transaction-lock';
 import { atomicWriteFileSync, formatJson } from '../installer/shared';
-import { removeJsonHookCommand, type HookCommandPosition } from '../../core/host-config/json-fragment';
 import { redactProcessOutput } from '../../effects/process-runner';
 import { gitExecFileSync } from '../../effects/git/runner';
 
@@ -73,11 +69,8 @@ export interface UpgradeOptions {
   readonly packageRoot?: string;
   readonly scope?: 'project' | 'global' | 'all';
   readonly apply?: boolean;
-  readonly includeStateArtifacts?: boolean;
   /** False skips the legacy sibling worktree check and removal. Default true. */
   readonly legacyWorktreeCleanup?: boolean;
-  /** Where a stripped repository hook file is recorded (#2854 D7). Default `ledger`. */
-  readonly repositoryHookRecord?: HookStripRecord;
   readonly env?: NodeJS.ProcessEnv;
 }
 
@@ -111,7 +104,7 @@ type PlannerOptions = Parameters<typeof planLegacyLeftovers>[0];
 
 /**
  * The ledger's path records classify leftovers; without an install state there is no install to own them.
- * A leftover inside `~/.repo-harness` (a hook shim, a state artifact) has no record key, so no record owns it.
+ * A path inside `~/.repo-harness` has no record key, so no record owns it.
  */
 export function installOwnershipReader(env: NodeJS.ProcessEnv): () => OwnedPathLookup {
   return () => {
@@ -126,30 +119,17 @@ export function installOwnershipReader(env: NodeJS.ProcessEnv): () => OwnedPathL
   };
 }
 
-/**
- * Puts back a hook file that the gate cleaned in this run. It runs before the
- * gate transaction rollback restores the ledger, which keeps the cleanup record
- * of a file that does not hold its backup again. A file that changed after the
- * cleanup keeps its bytes, and the error names the retained copy.
- */
-function restoreGateHookEdit(env: NodeJS.ProcessEnv, path: string, backupPath: string, written: Sha256): void {
-  try { replaceTarget(resolveHostPath(hostConfigPaths(env), path), readFileSync(backupPath), { existed: true, sha256: written }); }
-  catch (error) {
-    throw new Error(`${path}: ${error instanceof Error ? error.message : String(error)}; the ledger keeps the cleanup record, and the file before the cleanup is kept at ${backupPath}`);
-  }
-}
-
 function removable(item: LeftoverItem): boolean {
   return item.action !== 'report' && (item.ownership === 'owned-clean' || item.operatorDecision?.status === 'applied');
 }
 
 function itemKey(item: LeftoverItem): string {
-  return JSON.stringify([item.location, item.surface, item.path, item.hookEvent, item.hookCommand]);
+  return JSON.stringify([item.location, item.surface, item.path]);
 }
 
 function supportedItems(items: readonly LeftoverItem[]): LeftoverItem[] {
   return items.map((item) => item.location === 'project' && removable(item)
-    && item.surface !== 'hook-entry' && legacyPathSnapshot(item.path)?.kind !== 'file'
+    && legacyPathSnapshot(item.path)?.kind !== 'file'
     ? { ...item, action: 'report', reason: 'Project rollback supports regular files only.' }
     : item);
 }
@@ -267,7 +247,6 @@ function applyLocked(
   lockedProjectPaths: ReadonlySet<string>,
   runtimeLock: RuntimeTransactionContext,
   decisions: readonly UpgradeDecision[],
-  repositoryHookRecord: HookStripRecord,
 ): UpgradeResult {
   const planned = planUpgrade(options, decisions);
   const operatorKept = planned.operatorKept;
@@ -283,22 +262,17 @@ function applyLocked(
   if (candidates.length === 0) return { items, apply: true, exitCode: 0, removedPaths, refreshedPaths, keptPaths, operatorKept };
   const transactionId = randomUUID();
   const globalPaths = [...new Set(candidates.filter((item) => item.location === 'global').map((item) => item.path))];
-  // A repository hook file goes through the repository gate after the other targets, so no copy of it lands in the working tree.
-  const repositoryHooks = [...new Set(candidates.filter((item) => item.location === 'project' && item.surface === 'hook-entry').map((item) => item.path))];
-  const projectPaths = [...new Set(candidates.filter((item) => item.location === 'project' && item.surface !== 'hook-entry').map((item) => item.path))];
+  const projectPaths = [...new Set(candidates.filter((item) => item.location === 'project').map((item) => item.path))];
   const gateRefreshPaths = new Set(candidates.filter(item => item.location === 'global' && item.action === 'refresh').map(item => item.path));
-  const globalHookEdits = candidates.some(item => item.location === 'global' && item.surface === 'hook-entry');
   const earlierRecords = options.installOwnership();
   const statePath = installProfileStatePath(env);
-  // The gate writes path records during each refresh and a file record for each hook edit.
+  // The gate writes path records during each refresh.
   const ledgerPath = hostConfigPaths(env).ledger;
   const stateBefore = legacyPathSnapshot(statePath)?.contentHash ?? null;
   let hostBackup: InstallHostTransaction | undefined;
   let gateTransaction: InstallHostTransaction | undefined;
   let projectBackup: InstallHostTransaction | undefined;
   const mutatedPaths = new Set<string>();
-  // The hash that the gate wrote to each hook file: a rollback restores the file only while it still holds it.
-  const gateEdits = new Map<string, Sha256>();
   const rolledBackPaths: string[] = [];
   const auditPath = join(options.home, '.repo-harness', 'upgrade-cleanup.log.jsonl');
   let error: string | undefined;
@@ -320,7 +294,7 @@ function applyLocked(
     }
     if (!isLegacyPathSafe(options.home, auditPath, false)) throw new Error(`unsafe audit path: ${auditPath}`);
     const hostPaths = globalPaths.filter(path => !gateRefreshPaths.has(path));
-    if (gateRefreshPaths.size || globalHookEdits) gateTransaction = beginInstallHostTransaction([statePath, ledgerPath], env, { runtimeLock });
+    if (gateRefreshPaths.size) gateTransaction = beginInstallHostTransaction([statePath, ledgerPath], env, { runtimeLock });
     if (hostPaths.length > 0) hostBackup = beginLegacyCleanupBackup(hostPaths, env, runtimeLock);
     projectBackup = backupProject(options.cwd, projectPaths, transactionId);
     for (const path of [...globalPaths, ...projectPaths]) {
@@ -353,14 +327,6 @@ function applyLocked(
         directoryRefresh = lstatSync(targetItems[0]!.sourcePath!).isDirectory();
         if (!directoryRefresh) nextContent = readFileSync(targetItems[0]!.sourcePath!, 'utf-8');
       }
-      // A global hook file is a gate file: the gate removes the legacy commands and records the file.
-      let gateRemovals: readonly HookCommandPosition[] | undefined;
-      if (targetItems[0]!.surface === 'hook-entry') {
-        const hookFile = hookFileRemovals(readFileSync(path), path, hookLocation('global', options));
-        if ('refused' in hookFile) throw new Error(`hook settings can no longer be edited: ${path}`);
-        if (hookFile.removals.length === 0) continue;
-        gateRemovals = hookFile.removals;
-      }
       // Check the full target snapshot immediately before the destructive write.
       if (!targetItems.every((item) => unchanged(item, options))
         || (refreshing && !sourceUnchanged(targetItems[0]!, options))) {
@@ -377,14 +343,6 @@ function applyLocked(
           for (const item of targetItems) items[items.indexOf(item)] = { ...item, action: 'report', reason: 'Source or target changed during staging.' };
           continue;
         }
-      } else if (gateRemovals) {
-        // A refused gate write leaves the file as it is, so only a written file joins the rollback.
-        const written = openHostConfigGate({ env }).removeUnrecordedText(path, targetItems[0]!.expectedContentHash!,
-          gateRemovals.map((position) => (content: string) => removeJsonHookCommand(content, position)));
-        if (written === null) continue;
-        gateEdits.set(path, written);
-        mutatedPaths.add(path);
-        mutatedPaths.add(ledgerPath);
       } else {
         mutatedPaths.add(path);
         if (nextContent === undefined) rmSync(path, { recursive: true });
@@ -392,14 +350,6 @@ function applyLocked(
       }
       if (refreshing) refreshedPaths.push(path);
       else removedPaths.push(path);
-    }
-    if (repositoryHooks.length) {
-      const stripped = new Set(stripRepositoryHookFiles(options.cwd, { env, record: repositoryHookRecord, runtimeLock }).map((path) => join(options.cwd, path)));
-      for (const path of repositoryHooks) {
-        if (stripped.has(path)) { removedPaths.push(path); continue; }
-        keptPaths.push(path);
-        for (const item of candidates.filter((candidate) => candidate.path === path)) items[items.indexOf(item)] = { ...item, action: 'report', reason: 'Target changed before mutation.' };
-      }
     }
     if ([...gateRefreshPaths].some(path => refreshedPaths.includes(path))) {
       if ((legacyPathSnapshot(statePath)?.contentHash ?? null) !== stateBefore) throw new Error('install ownership state changed before refresh: ' + statePath);
@@ -419,9 +369,7 @@ function applyLocked(
           || !snapshot.backup_path || !isLegacyPathSafe(backup.backup_root, snapshot.backup_path)) {
           throw new Error(`unsafe rollback target or backup: ${snapshot.path}`);
         }
-        const written = gateEdits.get(snapshot.path);
-        if (written) restoreGateHookEdit(env, snapshot.path, snapshot.backup_path, written);
-        else rollbackLegacyCleanupBackup({ ...backup, snapshots: [snapshot] }, runtimeLock);
+        rollbackLegacyCleanupBackup({ ...backup, snapshots: [snapshot] }, runtimeLock);
         rolledBackPaths.push(snapshot.path);
         const removedIndex = removedPaths.indexOf(snapshot.path);
         if (removedIndex >= 0) removedPaths.splice(removedIndex, 1);
@@ -431,8 +379,6 @@ function applyLocked(
         error += `; ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`;
       }
     };
-    // Hook files first: the gate transaction rollback then keeps the record of each file that did not go back.
-    for (const snapshot of hostBackup?.snapshots ?? []) if (gateEdits.has(snapshot.path)) rollBack(hostBackup!, snapshot);
     if (gateTransaction) {
       try {
         // A state changed by another writer stays when this refresh never wrote it.
@@ -453,7 +399,7 @@ function applyLocked(
     for (const backup of [projectBackup, hostBackup]) {
       if (!backup) continue;
       for (const snapshot of [...backup.snapshots].reverse()) {
-        if (mutatedPaths.has(snapshot.path) && !gateEdits.has(snapshot.path)) rollBack(backup, snapshot);
+        if (mutatedPaths.has(snapshot.path)) rollBack(backup, snapshot);
       }
     }
     for (const item of candidates) {
@@ -485,10 +431,7 @@ export function runUpgrade(opts: UpgradeOptions = {}, dependencies: UpgradeDepen
     const home = resolve(opts.home ?? requireHome(opts.env ?? process.env));
     const packageRoot = resolve(opts.packageRoot ?? join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..'));
     const env: NodeJS.ProcessEnv = { ...process.env, ...opts.env, HOME: home };
-    const options: PlannerOptions = { scope, cwd, home, packageRoot, installOwnership: installOwnershipReader(env),
-      // Raw value on purpose: it matches the shim path the retired installer wrote verbatim, not a resolved home.
-      ...(env.REPO_HARNESS_HOME ? { repoHarnessHome: env.REPO_HARNESS_HOME } : {}),
-      ...(apply && opts.includeStateArtifacts === true ? { includeStateArtifacts: true } : {}) };
+    const options: PlannerOptions = { scope, cwd, home, packageRoot, installOwnership: installOwnershipReader(env) };
     // Read once: every later plan in this run uses the same decisions. An invalid file fails the run.
     const decisions = scope === 'global' ? [] : readUpgradeDecisions(cwd);
     const { items, operatorKept } = planUpgrade(options, decisions);
@@ -507,7 +450,7 @@ export function runUpgrade(opts: UpgradeOptions = {}, dependencies: UpgradeDepen
     return finish(withRuntimeTransactionLock(globalRuntimeScope(env), (lock) => {
       const underHostLock = planUpgrade(options, decisions).items;
       const paths = [...new Set(underHostLock.filter((item) => item.location === 'project' && removable(item)).map((item) => item.path))].sort();
-      return withProjectLocks(paths, () => applyLocked(options, env, dependencies, () => lock.assertOwned(), new Set(paths), lock, decisions, opts.repositoryHookRecord ?? 'ledger'));
+      return withProjectLocks(paths, () => applyLocked(options, env, dependencies, () => lock.assertOwned(), new Set(paths), lock, decisions));
     }));
   } catch (error) {
     return { items: [], apply, exitCode: 1, removedPaths: [], refreshedPaths: [], keptPaths: [], operatorKept: [], error: error instanceof Error ? error.message : String(error) };
