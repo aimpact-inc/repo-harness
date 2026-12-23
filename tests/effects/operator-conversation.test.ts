@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { launchMailboxAddress, seatLabels } from '../../src/cli/commands/seats-labels';
 import { SEAT_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
-import { decodeOperatorConversation, type ConversationLogMessage } from '../../src/core/operator/conversation';
+import { conversationSeatRef, decodeOperatorConversation, type ConversationLogMessage } from '../../src/core/operator/conversation';
 import type { MailboxClientResponse } from '../../src/effects/board/mailbox-client';
 import { createConversationReader } from '../../src/effects/board/mailbox-conversation';
 import { MailboxStore, type MailboxAssignmentTarget } from '../../src/effects/board/mailbox-store';
@@ -169,7 +169,7 @@ test('the authenticated read projects only the pinned log and visible pane and h
   expect(page.repository_id).toBe(repo);
   expect(page.orchestrator?.availability).toEqual({ state: 'available', source: 'log' });
   expect(page.orchestrator).toMatchObject({ source_truncated: true, omitted_messages: 0 });
-  expect(page.workers[0]).toMatchObject({ issue: 4358, host: 'agy', source_truncated: false, availability: { state: 'available', source: 'pane' } });
+  expect(page.workers[0]).toMatchObject({ issue: 4358, seat_ref: conversationSeatRef(repo, 't5'), host: 'agy', source_truncated: false, availability: { state: 'available', source: 'pane' } });
   expect(reply.content).toContain('visible update');
   expect(reply.content).toContain('worker update');
   for (const raw of [env.HOME!, 'hidden system row', 'hidden tool row', 'private reasoning', key, supervisor,

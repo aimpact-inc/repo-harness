@@ -14,7 +14,7 @@ import {
   type PublicFieldResult,
 } from './conversation-text';
 
-export const OPERATOR_CONVERSATION_PROTOCOL = 1 as const;
+export const OPERATOR_CONVERSATION_PROTOCOL = 2 as const;
 export const OPERATOR_CONVERSATION_KIND = 'operator_conversation' as const;
 
 export const CONVERSATION_MAX_BYTES = 1024 * 1024;
@@ -132,6 +132,8 @@ export interface ConversationProjectionV1 {
 
 export interface ConversationThreadV1 extends ConversationProjectionV1, ConversationThreadRefV1 {
   readonly binding: string;
+  /** `conversationSeatRef` of the terminal that runs the thread. Null: no terminal is bound. */
+  readonly seat_ref: string | null;
   readonly host: ConversationHost;
   readonly availability: ConversationAvailabilityV1;
 }
@@ -180,6 +182,14 @@ export function conversationReport(
 ): ConversationReportRecord {
   const id = `report_${sha256Hex(JSON.stringify(['report', repositoryId, record.message_id])).slice(0, 32)}`;
   return { at: record.at, report: { id, role: 'report', ...conversationThreadRef(repositoryId, record.thread_id) } };
+}
+
+/**
+ * Opaque. The Desktop makes the same value from the address of a board seat, so each thread finds its own terminal.
+ * An issue number cannot: more than one worker can have the same issue.
+ */
+export function conversationSeatRef(repositoryId: string, address: string): string {
+  return `seat_${sha256Hex(JSON.stringify(['seat', repositoryId, address])).slice(0, 32)}`;
 }
 
 /** Opaque. `registration` is the service's revision of the repository registration. */
@@ -638,9 +648,10 @@ function checkPart(value: unknown): void {
 
 function checkThread(value: unknown, worker: boolean): string {
   const thread = d.obj(value, [
-    'thread_id', 'binding', 'issue', 'host', 'availability', 'messages', 'source_truncated', 'omitted_messages', 'activity', 'plan',
+    'thread_id', 'binding', 'seat_ref', 'issue', 'host', 'availability', 'messages', 'source_truncated', 'omitted_messages', 'activity', 'plan',
   ], 'thread');
   d.match(thread.binding, /^binding_[0-9a-f]{64}$/u, 'binding');
+  d.nullable(thread.seat_ref, ref => d.match(ref, /^seat_[0-9a-f]{32}$/u, 'seat ref'));
   checkIssue(thread.issue);
   if (!worker && thread.issue !== null) invalid();
   d.oneOf(thread.host, SESSION_LOG_HOSTS, 'host');

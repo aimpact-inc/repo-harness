@@ -29,7 +29,6 @@ import {
   officeWaitParent,
   officeWaits,
   officeWaitsKnown,
-  workerFamily,
   type OfficeReadPlan,
   type OfficeWait,
   type OfficeWaitFacts,
@@ -238,9 +237,8 @@ function OfficeRoom(props: OfficeRoomLiveProps) {
   const readPlan = (deskId: string) => {
     const seat = props.seats?.seats.find(row => row.address === deskId);
     if (seat?.seat_status !== "observed" || seat.issue === null || props.onOpenConversation === undefined) return;
-    const desk = { issue: seat.issue, family: workerFamily(seat.agent) };
     void useConversation(props.repositoryId, read => {
-      const steps = read.state === "ok" ? officeDeskPlan(desk, read.conversation.workers) : null;
+      const steps = read.state === "ok" ? officeDeskPlan(props.repositoryId, deskId, read.conversation.workers) : null;
       if (!live) return;
       const next = new Map(plans());
       if (steps === null) next.delete(deskId);

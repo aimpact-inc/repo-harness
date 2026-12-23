@@ -5,8 +5,8 @@ import { canonicalize } from '../../core/evidence/canonical-json';
 import { decodeReaders } from '../../core/evidence/decode-readers';
 import { isRecord } from '../../core/evidence/is-record';
 import {
-  buildOperatorConversation, CONVERSATION_MAX_WORKERS, conversationBinding, conversationReport, conversationThreadBytes,
-  conversationThreadRef, projectConversationMessages, type ConversationReportRecord, type ConversationThreadV1,
+  buildOperatorConversation, CONVERSATION_MAX_WORKERS, conversationBinding, conversationReport, conversationSeatRef,
+  conversationThreadBytes, conversationThreadRef, projectConversationMessages, type ConversationReportRecord, type ConversationThreadV1,
   type OperatorConversationV1,
 } from '../../core/operator/conversation';
 import { mailboxClientRequestAsync } from '../board/mailbox-client';
@@ -291,13 +291,14 @@ export function createOperatorConversation(options: {
     ].filter((value): value is string => !!value);
     const threads: ConversationThreadV1[] = [];
     const readTarget = async (target: Target, isCurrent: () => Promise<boolean>): Promise<ConversationThreadV1> => {
-      const { seat, host } = target;
+      const { seat, host, hc_address } = target;
       const identity = {
         ...conversationThreadRef(view.id, seat.thread_id),
         binding: conversationBinding({
           repository_id: view.id, registration: canonicalize([view.registration.generation, view.nonce, target]),
           assignment_id: seat.assignment_id, session_id: seat.session_id,
         }),
+        seat_ref: hc_address === null ? null : conversationSeatRef(view.id, hc_address),
         host: host === 'antigravity' ? 'agy' as const : host,
       };
       const session = bound(target) ? await ports.readSession({

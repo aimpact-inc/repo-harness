@@ -163,7 +163,7 @@ describe("Home on live reads", () => {
       if (path === "/api/v1/home/bbs") return ok(HOME_BOARD);
       calls.push(`${path.split("/").at(-1)}:${(JSON.parse(body) as { binding?: string }).binding ?? ""}`);
       if (path.endsWith("/read")) {
-        return ok({ protocol: 1, kind: "operator_conversation", repository_id: FIRST, orchestrator, workers: [] });
+        return ok({ protocol: 2, kind: "operator_conversation", repository_id: FIRST, orchestrator, workers: [] });
       }
       return path.endsWith("/focus") ? ok({ status: "focused" }) : ok({ status: "closed" });
     });
@@ -174,7 +174,7 @@ describe("Home on live reads", () => {
     expect(calls).toEqual(["read:", "close:"]);
     const binding = `binding_${"c".repeat(64)}`;
     orchestrator = {
-      thread_id: `thread_${"d".repeat(32)}`, binding, issue: null, host: "claude",
+      thread_id: `thread_${"d".repeat(32)}`, binding, seat_ref: null, issue: null, host: "claude",
       availability: { state: "unavailable", reason: "session_unbound" },
       messages: [], source_truncated: false, omitted_messages: 0, activity: [], plan: null,
     };

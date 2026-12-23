@@ -1,12 +1,13 @@
 import { describe, expect, open, test } from "nsh/test";
 import {
+  conversationSeatRef,
   decodeOperatorConversation,
   type ConversationReportV1,
   type ConversationSpokenMessageV1,
   type ConversationThreadV1,
   type OperatorConversationV1,
 } from "@rh/core/operator/conversation";
-import type { BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
+import type { BoardParentsSeatV1, BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
 import { translate } from "../../i18n";
 import { answerQuestionFromCard, questionCard } from "@rh/core/board/attention-inbox/ask-question";
 import { CONVERSATION, OWNER_QUESTION, THREAD_REPLIES } from "../../test-entries/conversation.fixture";
@@ -44,6 +45,7 @@ const text = (id: string, body: string, role: ConversationSpokenMessageV1["role"
 const thread = (digit: string, changes: Partial<ConversationThreadV1> = {}): ConversationThreadV1 => ({
   thread_id: threadId(digit),
   binding: binding(digit),
+  seat_ref: null,
   issue: null,
   host: "claude",
   availability: { state: "available", source: "log" },
@@ -57,7 +59,7 @@ const thread = (digit: string, changes: Partial<ConversationThreadV1> = {}): Con
 
 const page = (repository_id: string, changes: Partial<OperatorConversationV1> = {}): OperatorConversationV1 =>
   decodeOperatorConversation({
-    protocol: 1,
+    protocol: 2,
     kind: "operator_conversation",
     repository_id,
     orchestrator: thread("a", { messages: [text("m1", "Plan the next wave.")] }),
@@ -285,6 +287,30 @@ describe("Repository conversation", () => {
     await app.press("id:conversation-back");
     await app.press("id:conversation-page-release-plan");
     await app.waitFor("id:pages-page");
+  });
+
+  test("two workers on one issue each show the state and the pull request of their own seat", async () => {
+    const seat = (address: string, more: object) => ({ ...SEATS.seats[0]!, address, issue: 501, ...more }) as BoardParentsSeatV1;
+    const claude = seat("t1", { seat: "worker-opus-high", status: "idle", status_kind: "idle", pr: 601 });
+    const agy = seat("t2", { seat: "worker-neon-high", agent: "agy", status: "working", status_kind: "working", pr: 602 });
+    const reviewer = seat("t3", { seat: "gatekeeper", status: "blocked", status_kind: "blocked", pr: 601 });
+    let seats = [reviewer, agy, claude];
+    const { app, clock } = await openConversation({
+      read: () => ok(page(FIRST, { workers: [
+        thread("5", { issue: 501, seat_ref: conversationSeatRef(FIRST, "t1") }),
+        thread("6", { issue: 501, seat_ref: conversationSeatRef(FIRST, "t2"), host: "agy" }),
+      ] })),
+    }, 900, () => ({ "board/seats": { ...SEATS, seats } }));
+    const row = (group: string, digit: string) => `id:conversation-group-${group} >> id:conversation-worker-${threadId(digit)}`;
+    await app.waitFor(row("running", "6"));
+    expect(app.shows(`${row("running", "6")} >> text:PR #602`)).toBe(true);
+    expect(app.shows(`${row("idle", "5")} >> text:PR #601`)).toBe(true);
+
+    seats = [reviewer, claude];
+    await clock.runFor(4000);
+    await app.waitFor(row("unknown", "6"));
+    expect(app.texts()).not.toContain("PR #602");
+    expect(app.shows(`${row("idle", "5")} >> text:PR #601`)).toBe(true);
   });
 
   test("a worker report quotes its thread, and only a thread of the read opens from it", async () => {
