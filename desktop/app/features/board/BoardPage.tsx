@@ -556,6 +556,7 @@ export function BoardPage(props: BoardPageProps) {
             <View class="flex-row flex-wrap items-center gap-2">
               <Input
                 testID="board-parents-filter"
+                autoCorrect={false}
                 class="w-60"
                 value={parentQuery()}
                 placeholder={t("board.parents.filterPlaceholder")}
@@ -785,6 +786,7 @@ export function BoardPage(props: BoardPageProps) {
                   </Tabs>
                   <Input
                     testID="board-search-input"
+                    autoCorrect={false}
                     class="w-64"
                     value={boardQuery()}
                     placeholder={t("board.searchPlaceholder")}

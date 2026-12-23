@@ -434,6 +434,7 @@ function SeatOverrideDialog(props: {
           <Input
             value={model()}
             mono
+            autoCorrect={false}
             disabled={submitting()}
             placeholder={
               runtime() === "pi"
@@ -689,6 +690,7 @@ function SeatCard(props: {
                               size="sm"
                               value={customModel()}
                               mono
+                              autoCorrect={false}
                               class="w-48"
                               disabled={props.locked}
                               placeholder={t("seats.model.custom")}
@@ -1254,6 +1256,7 @@ export function SeatsSection(props: SeatsSectionProps) {
                           size="sm"
                           class="flex-1 min-w-60"
                           mono
+                          autoCorrect={false}
                           disabled={formLocked(props.form)}
                           placeholder={PI_SUB_AGENT_DEFAULTS[role()].model}
                           value={draft()!.pi_sub_agent_models?.[role()] ?? ""}

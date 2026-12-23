@@ -1,4 +1,4 @@
-import { Text, View } from "nsh";
+import { platform, Text, View } from "nsh";
 import { MAILBOX_FEEDBACK_MAX_BYTES } from "@rh/core/board/mailbox";
 import { refusalText } from "../../api/refusal-text";
 import { t, type OperatorMessageKey } from "../../i18n";
@@ -207,6 +207,7 @@ function ComposerBox(props: ConversationViewProps) {
       <InputGroup invalid={invalid() !== null} disabled={held()}>
         <InputGroupTextarea
           testID="conversation-input"
+          autoCorrect={platform.os !== "windows"}
           value={props.composer.text}
           placeholder={t("conversation.field")}
           accessibilityLabel={t("conversation.field")}

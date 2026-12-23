@@ -64,6 +64,7 @@ export function NewProjectDialog(props: { readonly open: boolean; readonly onOpe
         <FieldLabel>{t("newProject.name")}</FieldLabel>
         <Input
           testID="new-project-name"
+          autoCorrect={false}
           mono
           value={name()}
           invalid={!validProjectName(name())}

@@ -1,4 +1,4 @@
-import { Scroll, signal, Text, View } from "nsh";
+import { platform, Scroll, signal, Text, View } from "nsh";
 import {
   ENVIRONMENT_CHAT_MODELS,
   ENVIRONMENT_CHAT_TEXT_MAX_CHARS,
@@ -359,6 +359,7 @@ export function EnvironmentChat(props: EnvironmentChatProps) {
         <InputGroup invalid={tooLong()} disabled={chat.sending()}>
           <InputGroupTextarea
             testID="environment-chat-input"
+            autoCorrect={platform.os !== "windows"}
             value={chat.draft()}
             autoFocus
             placeholder={t("environment.chat.field")}
