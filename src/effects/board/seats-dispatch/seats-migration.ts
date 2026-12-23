@@ -29,8 +29,8 @@ function assertWorkerRoutesMove(overrides: Record<string, unknown>, workers: Sea
 export function migrateSeatsConfiguration(env: NodeJS.ProcessEnv, runtimeLock?: RuntimeTransactionContext, beforeWrite?: (path: string, text: string) => void,
   live: (id: string) => readonly string[] = id => liveSeatTerminals(id, env),
   onReplace: (change: string) => void = () => {}): boolean {
-  const replace: ReplaceRoute = (model, field) => {
-    const current = migrateRoute(model, field);
+  const replace: ReplaceRoute = (model, field, replacement) => {
+    const current = migrateRoute(model, field, replacement);
     if (current !== model) onReplace(`${field}: ${model} is now ${current}.`);
     return current;
   };
@@ -49,6 +49,7 @@ export function migrateSeatsConfiguration(env: NodeJS.ProcessEnv, runtimeLock?: 
     checkSeatRoutingModels(seats.routing);
     assertWorkerRoutesMove(stored, seats.workers, renames);
     assertNoLiveRenamedWorker(renames, live);
+    for (const { from, to } of renames) onReplace(`Worker seat ${from} is now ${to}, also in its routes.`);
     return { config: next, value: true };
   }, { runtimeLock, beforeWrite, render: renderJsonObjectUpdate }).value;
 }

@@ -46,11 +46,12 @@ function retiredGeminiPiReason(model: string): string | undefined {
     : undefined;
 }
 
-export type ReplaceRoute = (model: string, field: string) => string;
+/** `replacement` is the model in place of a retired one, when the seat cannot take the one in `RETIRED_SEAT_MODELS`. */
+export type ReplaceRoute = (model: string, field: string, replacement?: string | null) => string;
 
-export const migrateRoute: ReplaceRoute = (model, field) => {
+export const migrateRoute: ReplaceRoute = (model, field, replacement) => {
   const current = RETIRED_SEAT_MODELS.get(model);
-  if (current !== undefined) return current;
+  if (current !== undefined) return replacement ?? current;
   if (RETIRED_GEMINI_PI_PROVIDERS.some(provider => model === provider)) return PI_GOOGLE_AI_ULTRA_PROVIDER;
   if (model === 'gemini-app/gemini-neon' || model === 'magpie/google/gemini-4-neon') return PI_GOOGLE_AI_ULTRA_MODELS.neon;
   const provider = RETIRED_GEMINI_PI_PROVIDERS.find(retired => model.startsWith(`${retired}/`));
@@ -128,8 +129,14 @@ function replaceSeatRoute(seat: Record<string, unknown>, field: string, replace:
   return model === seat.model ? seat : { ...seat, model };
 }
 
-function replaceRoutes(section: Record<string, unknown>, replace: ReplaceRoute): Record<string, unknown> {
-  let next = mapSectionSeats(section, (seat, _id, field) => replaceSeatRoute(seat, field, replace));
+/** The orchestrator seat cannot run Astra, so a retired model there gets the default route. */
+function replaceOrchestratorRoute(seat: Record<string, unknown>, field: string, replace: ReplaceRoute, { runtime, model, effort }: SeatConfigV1): Record<string, unknown> {
+  return typeof seat.model === 'string' && RETIRED_SEAT_MODELS.has(seat.model)
+    ? { ...seat, runtime, model: replace(seat.model, `${field}.model`, model), effort } : replaceSeatRoute(seat, field, replace);
+}
+
+function replaceRoutes(section: Record<string, unknown>, replace: ReplaceRoute, defaults: SeatsConfigV1): Record<string, unknown> {
+  let next = mapSectionSeats(section, (seat, id, field) => id === 'orchestrator' ? replaceOrchestratorRoute(seat, field, replace, defaults.orchestrator) : replaceSeatRoute(seat, field, replace));
   if (isRecord(next.pi_sub_agent_models)) {
     const entries = Object.entries(next.pi_sub_agent_models);
     const mapped = entries.map(([role, model]) => [role, typeof model !== 'string' || model === RETIRED_AGY_PI_PROVIDER ? model
@@ -257,7 +264,7 @@ function migrateWorkers(section: Record<string, unknown>, overrides: Record<stri
     renames: [...ids].filter(([from, to]) => from !== to).map(([from, to]) => ({ from, to })) };
 }
 
-/** The id of a worker states its model, so a replaced model changes the id. A worker that already has the new id stays, and takes the routes of the old one. */
+/** The id of a worker states its model, so a replaced model changes the id. A worker that already has the new id stays. A list that names both keeps one entry with the better priority. */
 function renameReplacedWorkers(section: Record<string, unknown>, stored: Record<string, unknown>): { section: Record<string, unknown>; renames: readonly WorkerSeatRename[] } {
   if (section.workers === stored.workers || !isRecord(section.workers) || !isRecord(stored.workers)) return { section, renames: [] };
   const workers = { ...section.workers };
@@ -274,7 +281,10 @@ function renameReplacedWorkers(section: Record<string, unknown>, stored: Record<
   const routing = isRecord(section.routing) ? Object.fromEntries(Object.entries(section.routing).map(([key, list]) => {
     if (!Object.hasOwn(TIER_SOURCES, key) || !Array.isArray(list)) return [key, list];
     const routes = list.map(entry => isRecord(entry) && ids.has(entry.seat as string) ? { ...entry, seat: ids.get(entry.seat as string) } : entry);
-    return [key, routes.filter((entry, index) => !isRecord(entry) || routes.findIndex(other => isRecord(other) && other.seat === entry.seat) === index)];
+    const replaced = new Set(ids.values());
+    return [key, routes.filter((entry, index) => !isRecord(entry) || !replaced.has(entry.seat as string)
+      || !routes.some((other, at) => isRecord(other) && other.seat === entry.seat
+        && ((other.priority as number) < (entry.priority as number) || (other.priority === entry.priority && at < index))))];
   })) : section.routing;
   return { section: { ...section, workers: Object.fromEntries(Object.entries(workers).sort(([a], [b]) => a < b ? -1 : 1)), ...(routing === undefined ? {} : { routing }) },
     renames: [...ids].map(([from, to]) => ({ from, to })) };
@@ -285,7 +295,7 @@ function renameReplacedWorkers(section: Record<string, unknown>, stored: Record<
  * caller must decode it before use. A role seat that the section does not name gets its default.
  */
 export function migrateStoredSeats(stored: Record<string, unknown>, overrides: Record<string, unknown>, defaults: SeatsConfigV1, replace: ReplaceRoute): { section: Record<string, unknown>; renames: readonly WorkerSeatRename[] } {
-  const { section: renamed, renames } = renameReplacedWorkers(replaceRoutes(stored, replace), stored);
+  const { section: renamed, renames } = renameReplacedWorkers(replaceRoutes(stored, replace, defaults), stored);
   const routed = renameRetiredSeats(renamed);
   const cleaned = mapSectionSeats(routed, (seat, id) => Array.isArray(seat.fleet) && seat.fleet.some(role => isRetiredFleetRole(id, role))
     ? { ...seat, fleet: seat.fleet.filter(role => !isRetiredFleetRole(id, role)) } : seat);
