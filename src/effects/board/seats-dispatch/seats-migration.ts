@@ -1,6 +1,6 @@
 import { decodeEffectiveSeats } from '../../../core/board/seats-dispatch/seat-overrides';
 import { DEFAULT_SEATS_CONFIG, decodeSeatsConfig, seatModelShapeValid, type SeatsConfigV1 } from '../../../core/board/seats-settings';
-import { SEATS_CONFIG_UPDATE_ACTION, SeatsConfigMigrationBlockedError, isWorkerKey, migratePiRoute, migrateStoredOverrides, migrateStoredSeats, type WorkerSeatRename } from '../../../core/board/seats-dispatch/seats-settings-migration';
+import { SEATS_CONFIG_UPDATE_ACTION, SeatsConfigMigrationBlockedError, isWorkerKey, migrateRoute, migrateStoredOverrides, migrateStoredSeats, type ReplaceRoute, type WorkerSeatRename } from '../../../core/board/seats-dispatch/seats-settings-migration';
 import { isRecord } from '../../../core/evidence/is-record';
 import { renderJsonObjectUpdate } from '../../../core/evidence/json-object-update';
 import { mutateGlobalConfiguration } from '../../configuration/global-configuration';
@@ -27,12 +27,18 @@ function assertWorkerRoutesMove(overrides: Record<string, unknown>, workers: Sea
 
 /** Run only from update, under the global configuration transaction. */
 export function migrateSeatsConfiguration(env: NodeJS.ProcessEnv, runtimeLock?: RuntimeTransactionContext, beforeWrite?: (path: string, text: string) => void,
-  live: (id: string) => readonly string[] = id => liveSeatTerminals(id, env)): boolean {
+  live: (id: string) => readonly string[] = id => liveSeatTerminals(id, env),
+  onReplace: (change: string) => void = () => {}): boolean {
+  const replace: ReplaceRoute = (model, field, replacement) => {
+    const current = migrateRoute(model, field, replacement);
+    if (current !== model) onReplace(`${field}: ${model} is now ${current}.`);
+    return current;
+  };
   return mutateGlobalConfiguration(env, config => {
     const stored = isRecord(config.seat_overrides) ? config.seat_overrides : {};
     const { section, renames } = isRecord(config.seats)
-      ? migrateStoredSeats(config.seats, stored, DEFAULT_SEATS_CONFIG, migratePiRoute) : { section: config.seats, renames: [] };
-    const overrides = isRecord(config.seat_overrides) ? migrateStoredOverrides(stored, migratePiRoute) : config.seat_overrides;
+      ? migrateStoredSeats(config.seats, stored, DEFAULT_SEATS_CONFIG, replace) : { section: config.seats, renames: [] };
+    const overrides = isRecord(config.seat_overrides) ? migrateStoredOverrides(stored, replace) : config.seat_overrides;
     const next = { ...config, ...(section === undefined ? {} : { seats: section }), ...(overrides === undefined ? {} : { seat_overrides: overrides }) };
     if (section === config.seats && overrides === config.seat_overrides) {
       // An unchanged override is not checked here: a cloud host keeps one that its runtimes refuse.
@@ -43,6 +49,7 @@ export function migrateSeatsConfiguration(env: NodeJS.ProcessEnv, runtimeLock?: 
     checkSeatRoutingModels(seats.routing);
     assertWorkerRoutesMove(stored, seats.workers, renames);
     assertNoLiveRenamedWorker(renames, live);
+    for (const { from, to } of renames) onReplace(`Worker seat ${from} is now ${to}, also in its routes.`);
     return { config: next, value: true };
   }, { runtimeLock, beforeWrite, render: renderJsonObjectUpdate }).value;
 }

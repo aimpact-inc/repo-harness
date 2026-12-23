@@ -1538,14 +1538,14 @@ test.skipIf(process.platform === 'win32')('runDispatch starting three units prob
     const seats = {
       ...DEFAULT_SEATS_CONFIG,
       workers: {
-        ...workerSeats({ runtime: 'codex', model: 'gpt-6.2-sol', effort: 'medium' }, { runtime: 'codex', model: 'gpt-6.2-sol', effort: 'high' }),
+        ...workerSeats({ runtime: 'codex', model: 'gpt-6.3-astra', effort: 'medium' }, { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'high' }),
         'worker-opus-high': { ...newWorkerSeat({ runtime: 'claude', model: 'opus', effort: 'high' }), fleet: [] },
       },
       routing: {
         ...DEFAULT_SEATS_CONFIG.routing,
-        deep: routeList('worker-codex-custom-e721d8fa-high'),
+        deep: routeList('worker-astra-high'),
         normal: routeList('worker-opus-high'),
-        fast: routeList('worker-codex-custom-e721d8fa-medium'),
+        fast: routeList('worker-astra-medium'),
       },
     };
     writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
@@ -1579,10 +1579,10 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     case 'initialized':
       break;
     case 'model/list':
-      out({ id: message.id, result: { data: [{ model: 'gpt-6.2-sol' }], nextCursor: null } });
+      out({ id: message.id, result: { data: [{ model: 'gpt-6.3-astra' }], nextCursor: null } });
       break;
     case 'config/read':
-      out({ id: message.id, result: { config: { model: 'gpt-6.2-sol' } } });
+      out({ id: message.id, result: { config: { model: 'gpt-6.3-astra' } } });
       break;
     case 'account/rateLimits/read':
       out({ id: message.id, result: { rateLimits: {
@@ -1641,9 +1641,9 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       env,
     });
     expect(result.started.map(entry => [entry.issue, entry.seat])).toEqual([
-      [1, 'worker-codex-custom-e721d8fa-high'],
+      [1, 'worker-astra-high'],
       [2, 'worker-opus-high'],
-      [3, 'worker-codex-custom-e721d8fa-medium'],
+      [3, 'worker-astra-medium'],
     ]);
     expect(placed).toHaveLength(3);
     const calls = readFileSync(logPath, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { id: string; call: string });
@@ -1659,9 +1659,9 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
       agents: { enabled: ['claude', 'codex'], uses: { review: [] } },
       seats: { ...seats, routing: { ...seats.routing, deep: [
-        { seat: 'worker-codex-custom-e721d8fa-high', priority: 1 },
+        { seat: 'worker-astra-high', priority: 1 },
         { seat: 'worker-opus-high', priority: 2 },
-        { seat: 'worker-codex-custom-e721d8fa-medium', priority: 2 },
+        { seat: 'worker-astra-medium', priority: 2 },
       ] } },
     }));
     const replaced = await runDispatch({
@@ -1670,7 +1670,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       parent: 100,
       host: { seatTerminals: () => ({ status: 'observed', terminals: [{ state: 'live', status: 'working', labels: { seat: 'worker-opus-high' } }] }) } as unknown as Parameters<typeof runDispatch>[0]['host'],
       launch: async seat => {
-        if (seat === 'worker-codex-custom-e721d8fa-high') throw providerRefused(seat);
+        if (seat === 'worker-astra-high') throw providerRefused(seat);
         return { argv: [seat], tab: '#1', runtime: 'codex' };
       },
       dry_run: false,
@@ -1687,7 +1687,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       },
       env,
     });
-    expect(replaced.started.map(entry => entry.seat)).toEqual(['worker-codex-custom-e721d8fa-medium']);
+    expect(replaced.started.map(entry => entry.seat)).toEqual(['worker-astra-medium']);
   } finally {
     rmSync(repo, { recursive: true, force: true });
     removeLaunchHomes([home]);

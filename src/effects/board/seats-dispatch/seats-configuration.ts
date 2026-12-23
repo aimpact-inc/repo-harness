@@ -23,11 +23,12 @@ import {
 } from '../../../core/board/seats-dispatch/seat-overrides';
 import {
   AgySeatSettingsError, DEFAULT_SEATS_CONFIG, SEAT_RUNTIMES, SEAT_SCAFFOLD_SUB_AGENTS,
-  agyEffortValid, allSeatIds, decodeSeatsConfig, getSeatConfig, isRetiredSeatModel, isRoleSeatId,
+  agyEffortValid, allSeatIds, decodeSeatsConfig, getSeatConfig, isRoleSeatId,
   retiredSeatModelField, seatConfigField, seatHostId, seatModelShapeValid, seatRequiresEnabledHost, seatTakesFleet, seatsConfigInvalidMessage, withSeatConfig, workerSeatIds,
   type AgyCatalogModel, type RoleSeatId, type SeatConfigV1, type SeatId, type SeatModelV1, type SeatRoutingV1, type SeatRuntime,
   type SeatsConfigV1, type SeatsRangesV1, type SeatsSettingsResultV1,
 } from '../../../core/board/seats-settings';
+import { isRetiredSeatModel } from '../../../core/board/seat-model-ids';
 import { SeatsConfigMigrationRequiredError } from '../../../core/board/seats-dispatch/seats-settings-migration';
 import { isRecord } from '../../../core/evidence/is-record';
 import { renderJsonObjectUpdate } from '../../../core/evidence/json-object-update';

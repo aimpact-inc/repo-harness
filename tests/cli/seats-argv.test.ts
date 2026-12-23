@@ -90,8 +90,8 @@ if (args === 'login status') { console.error('Logged in using ChatGPT'); process
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
   const message = JSON.parse(line);
   if (message.method === 'initialize') process.stdout.write(JSON.stringify({ id: message.id, result: {} }) + '\\n');
-  if (message.method === 'model/list') console.log(JSON.stringify({ id: message.id, result: { data: [{ model: 'gpt-6.1-terra' }], nextCursor: null } }));
-  if (message.method === 'config/read') console.log(JSON.stringify({ id: message.id, result: { config: { model: 'gpt-6.1-terra' } } }));
+  if (message.method === 'model/list') console.log(JSON.stringify({ id: message.id, result: { data: [{ model: 'gpt-6.3-astra' }], nextCursor: null } }));
+  if (message.method === 'config/read') console.log(JSON.stringify({ id: message.id, result: { config: { model: 'gpt-6.3-astra' } } }));
   if (message.method === 'account/rateLimits/read') process.stdout.write(JSON.stringify({ id: message.id, result: { rateLimits: {
     primary: { usedPercent: Number(require('node:fs').readFileSync(require('node:path').join(process.env.HOME, 'codex-used'), 'utf8')),
       windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 84 * 3600 },
@@ -753,7 +753,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "orchestrator", reposit
     const launchReview = (() => {
       if (configured === "gatekeeper-fallback") {
         f.configure({
-          gatekeeper: { runtime: "codex", model: "gpt-6.2-sol", advisor_model: null, effort: "high", tools: ["net", "read", "shell"], fleet: [] },
+          gatekeeper: { runtime: "codex", model: "gpt-6.3-astra", advisor_model: null, effort: "high", tools: ["net", "read", "shell"], fleet: [] },
           "gatekeeper-fallback": AGY_FALLBACK,
         });
         writeFileSync(join(f.home, "codex-used"), "98");
@@ -1115,7 +1115,7 @@ try {
     expect(claudeReviewer.brief).not.toContain(herdrRequirement);
 
     for (const reviewSeat of ["gatekeeper", "reviewer"] as const) {
-      const piReview = buildSeatLaunch(reviewSeat, { runtime: "pi", model: "magpie/codex/gpt-6.2-sol", advisor_model: null, effort: "high", tools: ["net", "read", "shell"], fleet: [] }, "seats", [], { piHookExtension: "/tmp/ext.ts" });
+      const piReview = buildSeatLaunch(reviewSeat, { runtime: "pi", model: "magpie/codex/gpt-6.3-astra", advisor_model: null, effort: "high", tools: ["net", "read", "shell"], fleet: [] }, "seats", [], { piHookExtension: "/tmp/ext.ts" });
       expect(piReview.argv, reviewSeat).toContain("--no-skills");
       expect(piReview.brief, reviewSeat).not.toContain(herdrRequirement);
     }
@@ -1331,7 +1331,7 @@ describe("rh seats argv", () => {
   });
 
   test("saving routes reject a Claude worker and keep a Pi worker; its launch is judged on its own account", () => {
-    const piWorker = { runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol', advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: [] } as const;
+    const piWorker = { runtime: 'pi', model: 'magpie/codex/gpt-6.3-astra', advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: [] } as const;
     for (const configured of [piWorker, { ...FIXED_SEATS.workers['worker-opus-high']!, fleet: [] }]) {
       const id = workerSeatId(configured);
       const seats = { ...DEFAULT_SEATS_CONFIG, ...workerMap(configured),
@@ -1351,7 +1351,7 @@ describe("rh seats argv", () => {
             launch: [result.status, result.stdout, result.stderr ? childJson(result, "stderr").error : null],
           }).toEqual({
             routes: configured.runtime === 'pi'
-              ? [`route deep: ${id} (pi magpie/codex/gpt-6.2-sol high; chatgpt unknown, by priority 1)`, `route normal: ${id} (pi magpie/codex/gpt-6.2-sol high; chatgpt unknown, by priority 1)`]
+              ? [`route deep: ${id} (pi magpie/codex/gpt-6.3-astra high; chatgpt unknown, by priority 1)`, `route normal: ${id} (pi magpie/codex/gpt-6.3-astra high; chatgpt unknown, by priority 1)`]
               : [`route deep: none (claude ${used === 98 ? 'exhausted' : 'normal'}, reserved for the orchestrator)`, `route normal: none (claude ${used === 98 ? 'exhausted' : 'normal'}, reserved for the orchestrator)`],
             launch: configured.runtime === 'pi' ? [0, expect.any(String), null]
               : [1, '', used === 98 ? 'seat_quota_exhausted' : 'seat_quota_reserved'],
@@ -1387,7 +1387,7 @@ describe("rh seats argv", () => {
   });
 
   test("gatekeeper and reviewer require a PR and launch read-only reviews; no command starts gatekeeper-deep or an advisor", () => {
-    const seats = { ...DEFAULT_SEATS_CONFIG, gatekeeper: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: "codex" as const, model: "gpt-6.2-sol" } };
+    const seats = { ...DEFAULT_SEATS_CONFIG, gatekeeper: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: "codex" as const, model: "gpt-6.3-astra" } };
     withHome(seats, home => withRepository(home, "rh", repo => {
       for (const [seat, role] of [["gatekeeper", "gk"], ["reviewer", "rv"]] as const) {
         const missing = argv(home, seat, "--json");
@@ -1424,7 +1424,7 @@ describe("rh seats argv", () => {
   });
 
   test.each(["claude", "codex", "pi"] as const)("a %s review seat states only the reply that its cosign collector accepts", runtime => {
-    const config = { runtime, model: runtime === "pi" ? "magpie/codex/gpt-6.2-sol" : null, advisor_model: null, effort: null, tools: ["net", "read", "shell"], fleet: [] } as const;
+    const config = { runtime, model: runtime === "pi" ? "magpie/codex/gpt-6.3-astra" : null, advisor_model: null, effort: null, tools: ["net", "read", "shell"], fleet: [] } as const;
     const options = { repositoryId: "1", ...(runtime === "pi" ? { piHookExtension: "/tmp/ext.ts" } : {}) };
     const ordinary = buildSeatLaunch("gatekeeper", config, "seats", [], options);
     const standalone = buildSeatLaunch("gatekeeper", config, "seats", [], { ...options, cosign: "standalone" });
@@ -1491,8 +1491,8 @@ describe("rh seats argv", () => {
   test("Codex review seats open a task checkout with untrusted project settings", () => {
     const seats = {
       ...DEFAULT_SEATS_CONFIG,
-      gatekeeper: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: "codex" as const, model: "gpt-6.2-sol" },
-      reviewer: { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: "codex" as const, model: "gpt-6.2-sol" },
+      gatekeeper: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: "codex" as const, model: "gpt-6.3-astra" },
+      reviewer: { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: "codex" as const, model: "gpt-6.3-astra" },
     };
     withHome(seats, home => withRepository(home, "rh", (repo, worktree) => {
       recordWorktree(repo, worktree, { creator: "contract", purpose: "reviewed task", task_id: "1925" });
@@ -1562,15 +1562,15 @@ describe("rh seats argv", () => {
   });
 
   test("a Pi GPT worker passes configured thinking and model, and draws on the ChatGPT account", () => {
-    const worker = { ...FIXED_SEATS.workers["worker-astra-medium"]!, runtime: "pi" as const, model: "magpie/codex/gpt-6.1-terra", fleet: [] };
+    const worker = { ...FIXED_SEATS.workers["worker-astra-medium"]!, runtime: "pi" as const, model: "magpie/codex/gpt-6.3-astra", fleet: [] };
     const id = workerSeatId(worker);
     withHome({ ...DEFAULT_SEATS_CONFIG, ...workerMap(worker) }, home => {
       writeFileSync(join(home, 'codex-used'), '51');
       clearQuotaCache(home);
-      expect(bare(launch(home, id).argv).slice(0, 8)).toEqual([`REPO_HARNESS_SEAT=${id}`, "pi", "--provider", "magpie", "--model", "codex/gpt-6.1-terra", "--thinking", "medium"]);
+      expect(bare(launch(home, id).argv).slice(0, 8)).toEqual([`REPO_HARNESS_SEAT=${id}`, "pi", "--provider", "magpie", "--model", "codex/gpt-6.3-astra", "--thinking", "medium"]);
       writeFileSync(join(home, 'codex-used'), '10');
       clearQuotaCache(home);
-      expect(bare(launch(home, id).argv).slice(0, 8)).toEqual([`REPO_HARNESS_SEAT=${id}`, "pi", "--provider", "magpie", "--model", "codex/gpt-6.1-terra", "--thinking", "medium"]);
+      expect(bare(launch(home, id).argv).slice(0, 8)).toEqual([`REPO_HARNESS_SEAT=${id}`, "pi", "--provider", "magpie", "--model", "codex/gpt-6.3-astra", "--thinking", "medium"]);
       writeFileSync(join(home, 'codex-used'), '98');
       clearQuotaCache(home);
       const exhausted = argv(home, id, "--json");
@@ -2062,7 +2062,7 @@ process.stdout.write(${JSON.stringify(list)});
     expect(values([...piWorker.argv], "--exclude-tools")).toEqual([]);
     expect(workerBare.some(arg => typeof arg === "string" && /^REPO_HARNESS_SEAT_(?:EDIT_SCOPE|TOOLS|MODEL|EFFORT|STARTED_AT)=/u.test(arg))).toBe(false);
 
-    const codexOrchestrator = buildSeatLaunch("orchestrator", { runtime: "codex", model: "gpt-6.2-sol", advisor_model: null, effort: "high", tools: ["read", "shell", "net", "gh"], fleet: [] }, "seats", [], { repositoryId: "12345" });
+    const codexOrchestrator = buildSeatLaunch("orchestrator", { runtime: "codex", model: "gpt-6.3-astra", advisor_model: null, effort: "high", tools: ["read", "shell", "net", "gh"], fleet: [] }, "seats", [], { repositoryId: "12345" });
     expect(bare([...codexOrchestrator.argv]).slice(0, 2)).toEqual(["REPO_HARNESS_SEAT_EDIT_SCOPE=none", "codex"]);
     expect(codexOrchestrator.brief).toContain("Do not call a blocking question tool");
   });
@@ -2119,13 +2119,13 @@ process.stdout.write(${JSON.stringify(list)});
   });
 
   test("quota preserves Codex models and Pi, changes Claude control-seat effort, and stops exhaustion", () => {
-    const codexWorker = { ...FIXED_SEATS.workers['worker-astra-medium']!, model: 'gpt-6.1-terra', effort: 'high' };
+    const codexWorker = { ...FIXED_SEATS.workers['worker-astra-medium']!, model: 'gpt-6.3-astra', effort: 'high' };
     const claudeWorker = { ...FIXED_SEATS.workers['worker-opus-high']!, model: 'sonnet', effort: 'medium' };
     const [codexId, claudeId] = [workerSeatId(codexWorker), workerSeatId(claudeWorker)];
     const seats = { ...DEFAULT_SEATS_CONFIG,
       orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, model: 'fable' },
       ...workerMap(codexWorker, claudeWorker, PI_WORKER_LIGHT),
-      gatekeeper: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'codex' as const, model: 'gpt-6.1-terra', effort: 'high' },
+      gatekeeper: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'codex' as const, model: 'gpt-6.3-astra', effort: 'high' },
     };
     withHome(seats, home => {
       writeFileSync(join(home, 'codex-used'), '10');
@@ -2320,7 +2320,7 @@ process.stdout.write(${JSON.stringify(list)});
 
   test("the schedule group changes no Codex or Pi worker argv", () => {
     for (const runtime of ["codex", "pi"] as const) {
-      const base = { ...FIXED_SEATS.workers["worker-astra-medium"]!, runtime, model: runtime === "pi" ? "magpie/codex/gpt-6-astra" : "gpt-6.1-terra", effort: null, fleet: [] };
+      const base = { ...FIXED_SEATS.workers["worker-astra-medium"]!, runtime, model: runtime === "pi" ? "magpie/codex/gpt-6-astra" : "gpt-6.3-astra", effort: null, fleet: [] };
       const id = workerSeatId(base);
       withHome({ ...DEFAULT_SEATS_CONFIG, ...workerMap({ ...base, tools: ["edit", "mcp", "net", "read", "shell"] }) }, home => {
         const withoutSchedule = launch(home, id).argv;
@@ -2362,7 +2362,7 @@ process.stdout.write(${JSON.stringify(list)});
   });
 
   test("the Codex argv holds only flags that Codex applies; the fleet goes into the launch instructions only", () => {
-    const codexWorker = { ...FIXED_SEATS.workers["worker-astra-medium"]!, model: "gpt-6.1-terra", tools: ["edit", "read", "shell"] } as const;
+    const codexWorker = { ...FIXED_SEATS.workers["worker-astra-medium"]!, model: "gpt-6.3-astra", tools: ["edit", "read", "shell"] } as const;
     const workerId = workerSeatId(codexWorker);
     const seats = { ...DEFAULT_SEATS_CONFIG, ...workerMap(codexWorker) };
     const handoff = "As a native Codex worker seat in a linked contract worktree, edit files and run checks only. Do not run `git fetch`, `git commit` or `git push`, and do not open a PR. Write the result under `.repo-harness/` in this worktree as one local file, bound to this assignment and a file digest. The file holds the commit subject and body draft, the PR title and body draft, the explicit file list, and the check evidence. Report only the relative path and SHA-256 digest through the authenticated assignment-bound report `rh mail send --repository-id \"$REPO_HARNESS_SEAT_REPOSITORY\" --role orchestrator --purpose report --body '<message>'`. The orchestrator verifies the digest and assignment before using the explicit paths, commits the worktree diff with that message and explicit paths only, pushes the branch and opens the PR. It is the head owner of record and pushes each fix round; no other agent pushes to that PR. You remain the content author and answer review threads through the orchestrator. Retain the local result until the orchestrator confirms receipt. Keep this no-git and no-PR boundary with no extra tool or authority.";
@@ -2373,7 +2373,7 @@ process.stdout.write(${JSON.stringify(list)});
       const args: string[] = childJson(result);
       const instructions = args.at(-1)!;
       expect(bare(args).slice(0, -1)).toEqual([
-        "codex", "-m", "gpt-6.1-terra", "-c", 'model_reasoning_effort="medium"', "-s", EXPECTED_CODEX_EDIT_SANDBOX,
+        "codex", "-m", "gpt-6.3-astra", "-c", 'model_reasoning_effort="medium"', "-s", EXPECTED_CODEX_EDIT_SANDBOX,
         ...(IS_DARWIN ? [] : ["-c", "sandbox_workspace_write.network_access=false"]),
         "-c", 'web_search="disabled"',
         "-c",
@@ -2399,7 +2399,7 @@ process.stdout.write(${JSON.stringify(list)});
   });
 
   test("without net, Codex disables web search; an MCP path keeps edit and net partial, and the fleet is always instructions only", () => {
-    const codexWorker = { ...FIXED_SEATS.workers["worker-astra-medium"]!, model: "gpt-6.1-terra", tools: ["edit", "read", "shell"] } as const;
+    const codexWorker = { ...FIXED_SEATS.workers["worker-astra-medium"]!, model: "gpt-6.3-astra", tools: ["edit", "read", "shell"] } as const;
     const seats = {
       ...DEFAULT_SEATS_CONFIG,
       orchestrator: { runtime: "codex", model: null, effort: null, tools: ["mcp", "read", "shell"], fleet: [] },
@@ -2425,7 +2425,7 @@ process.stdout.write(${JSON.stringify(list)});
   });
 
   test("a writable Codex seat enables sandbox network with net, and other seats keep net", () => {
-    const codexWorker = { ...FIXED_SEATS.workers["worker-astra-medium"]!, model: "gpt-6.1-terra" };
+    const codexWorker = { ...FIXED_SEATS.workers["worker-astra-medium"]!, model: "gpt-6.3-astra" };
     const codexId = workerSeatId(codexWorker);
     withHome({ ...DEFAULT_SEATS_CONFIG, ...workerMap(codexWorker) }, (home) => {
       const worker = launch(home, codexId);
@@ -2659,7 +2659,7 @@ process.stdout.write(${JSON.stringify(list)});
   });
 
   test("the pane name and the tab name come from the registry prefix of the primary checkout, one per role", () => {
-    const codexWorker = { ...FIXED_SEATS.workers["worker-astra-medium"]!, model: "gpt-6.1-terra" };
+    const codexWorker = { ...FIXED_SEATS.workers["worker-astra-medium"]!, model: "gpt-6.3-astra" };
     const workerId = workerSeatId(codexWorker);
     const seats = { ...DEFAULT_SEATS_CONFIG, ...workerMap(codexWorker) };
     withHome(seats, (home) => {
@@ -4637,7 +4637,7 @@ describe("rh seats overrides (#3641)", () => {
         seat_overrides: {
           council: {
             runtime: "codex",
-            model: "gpt-6.2-sol",
+            model: "gpt-6.3-astra",
             effort: "low",
             authorized_at: authorizedAt,
           },
@@ -4651,17 +4651,17 @@ describe("rh seats overrides (#3641)", () => {
         expect.objectContaining({
           member: "fable",
           runtime: "codex",
-          model: "gpt-6.2-sol",
+          model: "gpt-6.3-astra",
           ownerOverride: {
             seat: "council",
             runtime: "codex",
-            model: "gpt-6.2-sol",
+            model: "gpt-6.3-astra",
             effort: "low",
             authorized_at: authorizedAt,
           },
         }),
       ]);
-      expect(overridden.stderr).toContain(`owner override: codex gpt-6.2-sol low (authorized ${authorizedAt})`);
+      expect(overridden.stderr).toContain(`owner override: codex gpt-6.3-astra low (authorized ${authorizedAt})`);
       const conflict = runCouncil("--members", "astra", "--astra-runtime", "pi");
       expect(conflict.status).toBe(1);
       expect(childJson(conflict, "stderr").error).toBe("seat_runtime_unsupported");
@@ -4674,7 +4674,7 @@ describe("rh seats overrides (#3641)", () => {
       );
       expect(argvRun.status, argvRun.stderr).toBe(0);
       const args = childJson(argvRun).argv as string[];
-      expect(args.join(" ")).toContain("codex -m gpt-6.2-sol -c");
+      expect(args.join(" ")).toContain("codex -m gpt-6.3-astra -c");
       expect(args.join(" ")).toContain('model_reasoning_effort="low"');
 
       // Without an active override, council uses member catalog routing and prints no override metadata.
@@ -4726,7 +4726,7 @@ describe("advisor seat migration, cross-host edit scope, pointer handoff, and br
     for (const [label, config, options] of [
       ["claude", orchestrator, {}],
       ["pi", { ...orchestrator, runtime: "pi" as const, model: "google-ai-ultra/gemini-4-neon", effort: "xhigh" }, {}],
-      ["codex", { ...orchestrator, runtime: "codex" as const, model: "gpt-6.2-sol", fleet: [] }, {}],
+      ["codex", { ...orchestrator, runtime: "codex" as const, model: "gpt-6.3-astra", fleet: [] }, {}],
       ["agy", AGY_ORCHESTRATOR, { agy: { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" } }],
     ] as const) {
       expect(buildSeatLaunch("orchestrator", config, "seats", [], options).argv, `${label} unlabeled`).toContain("REPO_HARNESS_SEAT_EDIT_SCOPE=none");
@@ -4850,7 +4850,7 @@ describe("seat defaults, detected hosts and the OS seat sandbox (#4031, #4049)",
     };
     const codexOk: SeatPoolProbe = {
       id: "codex", installation: "available", sign_in: "logged_in", models: "ok",
-      listed: [{ id: "gpt-6.2-sol", disabled: false }, { id: "gpt-6.3-astra", disabled: false }],
+      listed: [{ id: "gpt-6.3-astra", disabled: false }],
     };
     const agyOk: SeatPoolProbe = {
       id: "agy", installation: "available", sign_in: "logged_in", models: "ok",
@@ -5148,8 +5148,8 @@ if (args === 'login status') { console.error('Logged in using ChatGPT'); process
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
   const msg = JSON.parse(line);
   if (msg.method === 'initialize') console.log(JSON.stringify({ id: msg.id, result: {} }));
-  if (msg.method === 'model/list') console.log(JSON.stringify({ id: msg.id, result: { data: [{ model: 'gpt-6.2-sol' }], nextCursor: null } }));
-  if (msg.method === 'config/read') console.log(JSON.stringify({ id: msg.id, result: { config: { model: 'gpt-6.2-sol' } } }));
+  if (msg.method === 'model/list') console.log(JSON.stringify({ id: msg.id, result: { data: [{ model: 'gpt-6.3-astra' }], nextCursor: null } }));
+  if (msg.method === 'config/read') console.log(JSON.stringify({ id: msg.id, result: { config: { model: 'gpt-6.3-astra' } } }));
 });
 `, { mode: 0o755 });
       writeFileSync(join(bin, "pi"), `#!${process.execPath}
@@ -5213,14 +5213,14 @@ process.exit(0);
   });
 
   test("OS seat sandbox wraps darwin/linux launches, keeps win32 unwrapped, composes Codex outer Seatbelt, and honors dry-run (#4049)", async () => {
-    const sandboxPiWorker = { runtime: "pi", model: "magpie/codex/gpt-6.2-sol", advisor_model: null, effort: "high", tools: WORKER_TOOLS, fleet: [] } as const;
-    const sandboxCodexWorker = { ...FIXED_SEATS.workers["worker-astra-medium"]!, model: "gpt-6.2-sol", effort: "high", tools: ["edit", "read", "shell"] } as const;
+    const sandboxPiWorker = { runtime: "pi", model: "magpie/codex/gpt-6.3-astra", advisor_model: null, effort: "high", tools: WORKER_TOOLS, fleet: [] } as const;
+    const sandboxCodexWorker = { ...FIXED_SEATS.workers["worker-astra-medium"]!, model: "gpt-6.3-astra", effort: "high", tools: ["edit", "read", "shell"] } as const;
     const [piWorkerId, codexWorkerId] = [workerSeatId(sandboxPiWorker), workerSeatId(sandboxCodexWorker)];
     const seats = {
       ...DEFAULT_SEATS_CONFIG,
       orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, runtime: "claude" as const, model: "opus", effort: "high" },
       ...workerMap(sandboxPiWorker, sandboxCodexWorker),
-      reviewer: { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: "codex" as const, model: "gpt-6.2-sol", effort: "high", tools: ["read", "shell"] as const },
+      reviewer: { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: "codex" as const, model: "gpt-6.3-astra", effort: "high", tools: ["read", "shell"] as const },
     };
     const providerUnavailable = (message: string) => new Error(message);
     const root = realpathSync(mkdtempSync(join(tmpdir(), "seats-sandbox-4049-")));
@@ -5526,7 +5526,7 @@ process.exit(0);
 describe("WorkerMeter seat env propagation and optional startedAtMs", () => {
   const claudeWorker = { runtime: "claude" as const, model: "opus", advisor_model: null, effort: "high", tools: WORKER_TOOLS, fleet: [] };
   const piWorker = { runtime: "pi" as const, model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "high", tools: WORKER_TOOLS, fleet: [] };
-  const codexWorker = { runtime: "codex" as const, model: "gpt-6.2-sol", advisor_model: null, effort: "high", tools: WORKER_TOOLS, fleet: [] };
+  const codexWorker = { runtime: "codex" as const, model: "gpt-6.3-astra", advisor_model: null, effort: "high", tools: WORKER_TOOLS, fleet: [] };
   const agyOpts = { agy: { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" } };
   const startedAtMs = 1_760_000_000_000;
 
