@@ -223,7 +223,7 @@ export function parseArchitectureSummary(text: string): ArchitectureSummary {
   if (typeof summary.status !== 'string' || !summary.status) throw new Error('Architecture summary status must be a string');
   if (!Array.isArray(summary.humanActions)) throw new Error('Architecture summary humanActions must be an array');
   if (summary.renderEquivalent !== null && typeof summary.renderEquivalent !== 'boolean') throw new Error('Architecture summary renderEquivalent must be boolean or null');
-  // check-ci.sh writes freshness from classifyArchitectureFreshness; the reporter only names it.
+  // check-ci.sh writes freshness from classifyArchitectureFreshness; the reporter names it and selects the reminder verdicts.
   if (typeof summary.freshness !== 'string' || !summary.freshness) throw new Error('Architecture summary freshness must be a string');
   if (typeof summary.unpublishedSince !== 'string' || !summary.unpublishedSince) throw new Error('Architecture summary unpublishedSince must be a string');
   const linkList = (field: 'dead' | 'missing') => strings(record(summary.archimapLinks, 'Architecture summary archimapLinks')[field], `archimapLinks.${field}`);
@@ -232,6 +232,9 @@ export function parseArchitectureSummary(text: string): ArchitectureSummary {
     freshness: summary.freshness, unpublishedSince: summary.unpublishedSince,
     archimapLinks: summary.archimapLinks === null ? null : { dead: linkList('dead'), missing: linkList('missing') } };
 }
+
+/** The writer has not published these verdicts yet. The daily lane passes, and the report opens the reminder issue. */
+const ARCHITECTURE_REMINDERS: ReadonlySet<string> = new Set(['stale', 'human-action']);
 
 /** A dead or missing link, or no link result, fails the daily architecture lane. */
 function linksBroken(summary: ArchitectureSummary): boolean {
@@ -290,7 +293,9 @@ export async function reportCI(repo: string, runId: number, api: GitHubAPI, arch
       if (!providerUnavailable(`Repair dispatch pending: ${identity}`, error)) report.errors.push(`Repair dispatch pending: ${identity}: ${message(error)}`);
     }
   };
+  let architectureReported = false;
   const architectureCause = (): { subject: string; body: string } => {
+    architectureReported = true;
     const lines: string[] = [];
     let summary: ArchitectureSummary | null = null;
     if (!architecture || architecture.summaryText === null) {
@@ -350,6 +355,13 @@ export async function reportCI(repo: string, runId: number, api: GitHubAPI, arch
       if (!providerUnavailable('Failure observation incomplete', error)) report.errors.push(`Failure observation incomplete: ${message(error)}`);
       await repair(`run-${run.id}`, 'Failed run/check observation was incomplete.');
     }
+  }
+  if (!architectureReported && architecture && architecture.summaryText !== null) {
+    try {
+      if (ARCHITECTURE_REMINDERS.has(parseArchitectureSummary(architecture.summaryText).freshness)) {
+        await repair(`job:${ARCHITECTURE_JOB}`, `${ARCHITECTURE_JOB}: the rolling writer has not published the current model.`, true, architectureCause());
+      }
+    } catch (error) { report.errors.push(`Architecture summary invalid: ${message(error)}`); }
   }
 
   // A provider 5xx on any merge read makes the merge section unavailable for this run: a partial read proves neither a boundary

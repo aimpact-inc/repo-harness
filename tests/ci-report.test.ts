@@ -676,6 +676,30 @@ test('a daily architecture failure opens a named repair issue with the summary, 
   expect(f.issues).toHaveLength(1);
 }));
 
+test.each(['stale', 'human-action'] as const)('a green daily run with the %s verdict opens one reminder issue and reuses it', freshness => fixture(async f => {
+  const input = { summaryText: JSON.stringify({ ...architectureSummary, freshness }), evidence: architectureEvidence };
+  const first = await reportCI('test/repo', 12, f.api, input);
+  expect(first).toMatchObject({ conclusion: 'success', errors: [] });
+  expect(first.repairs).toEqual([{ key: `ci-repair:job:${ARCHITECTURE_JOB}`, issue_url: 'https://github.com/test/repo/issues/1', delivery: 'created' }]);
+  expect(f.issues[0].title).toBe(`[CI repair] architecture ${freshness} (planned) @ ${f.after.slice(0, 12)}`);
+  expect(f.issues[0].body).toContain('the rolling writer has not published the current model');
+  expect((await reportCI('test/repo', 12, f.api, input)).repairs[0]?.delivery).toBe('reused');
+  expect(f.issues).toHaveLength(1);
+}));
+
+test.each(['fresh', 'lag'] as const)('a green daily run with the %s verdict opens no issue', freshness => fixture(async f => {
+  const report = await reportCI('test/repo', 12, f.api, { summaryText: JSON.stringify({ ...architectureSummary, freshness }), evidence: architectureEvidence });
+  expect(report).toMatchObject({ errors: [], repairs: [] });
+  expect(f.issues).toEqual([]);
+}));
+
+test('a failed test and a stale verdict in one run open two issues', () => fixture(async f => {
+  f.setConclusion('failure');
+  const report = await reportCI('test/repo', 12, f.api, { summaryText: JSON.stringify(architectureSummary), evidence: architectureEvidence });
+  expect(report.repairs.map(entry => entry.key)).toContain(`ci-repair:job:${ARCHITECTURE_JOB}`);
+  expect(f.issues).toHaveLength(2);
+}));
+
 test('a dead or missing archimap module link names the links and the refresh action in the repair issue', () => fixture(async f => {
   f.setConclusion('failure');
   const summary = { ...architectureSummary, renderEquivalent: true, differingPaths: [], freshness: 'fresh',

@@ -1037,7 +1037,7 @@ checkout, the install record and the running code all match main, `follow` check
 its publish window (default once per day at `02:00` local time, configured via
 `REPO_HARNESS_PROJECTION_PUBLISH_TIME` or
 `REPO_HARNESS_PROJECTION_PUBLISH_INTERVAL`) and runs one archctx `once`
-publication when due or when the architecture freshness gate would fail,
+publication when due or when the oldest unpublished main commit is 3 h or older,
 skipping intermediate `main` commits inside the window.
 `rh arch projection publish once` remains immediate with no window gate. When the fetch, the
 fast-forward or the install
@@ -1052,8 +1052,9 @@ internal retry loop. A main move after the writer's check, before either fetch,
 can render one newer commit with the older writer. The rolling PR's CI does not
 compare renders. The Daily architecture freshness lane runs render equivalence
 on main. When the published output differs from what current main renders, the
-lane warns while the oldest unpublished main commit is younger than 3 h, and
-fails after that. Of the first-parent commits after the newest commit that
+lane warns and passes. When the oldest unpublished main commit is 3 h or older,
+or when the render check reports a human action, the daily report also opens one
+reminder issue. Of the first-parent commits after the newest commit that
 changes the projection manifest (M), the oldest unpublished commit is the first
 one that changes an input of a differing target. archctx at HEAD is the input
 authority. Every target reads the archctx version in `package.json` and the
@@ -1068,8 +1069,8 @@ the oldest unpublished commit is M.
 A version mismatch that renders the same output is harmless. The next main move
 renders again with the new writer. The upstream fix is
 Ancienttwo/arch-context#504 (`--base-sha`). A projection that stays stale for
-3 h then fails the daily architecture freshness check on main, which opens a CI
-repair issue. A
+3 h then gets the reminder issue of the daily report. The daily run stays
+green, because this state is no defect of main. A
 local commit or a dirty file that blocks the fast-forward needs an operator
 repair. The installed package is not used for `follow`: releases lag main, and
 a long-running process does not reload a `rh update`. The operator supplies
@@ -1160,8 +1161,8 @@ repo-harness commands by the notice rule above. It then runs
 archctx `docs drift` manual-edit reason codes and warns only for paths changed
 in the PR. It does not parse generated markers. All advisory outcomes exit 0.
 The daily job runs `rh arch projection render-check --json`. It uses
-archctx `changes[].outputChanged`. Real render drift
-or an incomplete check fails. The repair issue contains differing paths and
+archctx `changes[].outputChanged`. An incomplete check fails. Real render drift
+warns, and the daily report opens the reminder issue. The issue contains differing paths and
 human actions, and routes repair to the writer or model owner. It does not ask
 a feature worker to apply and commit a manifest.
 
