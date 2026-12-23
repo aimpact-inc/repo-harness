@@ -314,6 +314,8 @@ describe('upgrade with real release bytes', () => {
     const clean = join(opts.home, '.claude/skills/repo-harness-cross-review');
     const edited = join(opts.home, '.codex/skills/repo-harness-cross-review');
     for (const path of [clean, edited]) writeOlderSkill(path);
+    const retired = join(edited, 'references/generic-review.md');
+    writeFileSync(retired, '# Retired reference\n');
     appendFileSync(join(edited, 'SKILL.md'), 'user edit\n');
     const cleanBefore = tree(clean);
     const editedBefore = tree(edited);
@@ -321,6 +323,7 @@ describe('upgrade with real release bytes', () => {
     expect(check.items.find((item) => item.path === clean)?.action).toBe('report');
     expect(check.items.find((item) => item.path === clean)?.reason).toContain('No ledger record');
     expect(check.items.find((item) => item.path === edited)?.action).toBe('report');
+    expect(check.items.find((item) => item.path === retired)?.action).toBe('report');
     expect(formatUpgradeResult(check)).toContain(clean);
     const result = runUpgrade({ ...opts, scope: 'global', apply: true });
     expect(result.exitCode).toBe(0); expect(result.refreshedPaths).not.toContain(clean);

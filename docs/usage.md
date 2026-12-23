@@ -185,14 +185,11 @@ libraries.
 Update continues to report counts only. This puts destructive changes and copy
 replacement under the same explicit, backed-up transaction.
 
-Old merge-gate state, v0.10.0 archives, and older backups are report-only by
-default. Use `upgrade --apply --include-state-artifacts` to select these artifacts
-for removal. This flag still requires ownership proof. Unknown artifacts stay.
 The third-party Claude plugin and user rule lines in
 `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` are always report-only.
 See [external tooling](reference-configs/external-tooling.md) for the plugin ID.
 
-Project cleanup supports regular files and host hook entries. Project
+Project cleanup supports regular files. Project
 directories and symlinks remain report-only. Global cleanup supports verified
 owned directories and links.
 
@@ -207,8 +204,9 @@ A failed project cleanup restores its files by itself; a completed one deletes
 its project copies. For global rollback, replace each target with its numbered snapshot at the
 original path in the backup manifest. Do not overlay directory contents.
 Restore symlinks verbatim. There is no `install --restore-transaction` command.
-Keep the backup until you verify the cleanup. Homes from the older v3.x–v5.x
-release line have no supported historical proof and remain report-only.
+Keep the backup until you verify the cleanup. `rh upgrade` knows the files of
+releases from 0.38.0 onward. See
+[install profiles](reference-configs/install-profiles.md) for an older installation.
 
 ## Long-running product loops
 

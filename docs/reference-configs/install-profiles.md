@@ -453,9 +453,12 @@ adapter-only installation of 0.37.x has the same protocol 5 ledger as 0.38.0, so
 the check cannot refuse it, and this release treats it as current.
 
 A repository records no version, so `rh upgrade` cannot refuse an old
-repository. It leaves each leftover of a release before 0.38.0 in place and does
-not list it. To clean such repositories, preview and apply `rh upgrade
---registered` with 0.44.1 before you update to a later release.
+repository. A leftover that only a release before 0.38.0 wrote stays in place, and
+`rh upgrade` does not list it. A file that 0.38.0 or later wrote with the same bytes
+is still a known leftover. To clean older repositories, preview and apply `rh upgrade
+--registered` with 0.44.1 before you update to a later release. That command skips a
+repository that has changed or untracked files or is not on its default branch, and
+names the reason. Clean that repository first, then run the command again.
 
 A source `git revert` does not restore a user's ledger.
 
