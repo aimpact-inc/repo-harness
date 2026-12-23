@@ -171,7 +171,7 @@
       "defaultLsp": "typescript-lsp",
       "defaultTemplateVariables": {
         "PROJECT_STRUCTURE_FILE": "assets/project-structures/nsh-app.txt",
-        "TECH_STACK_TABLE": "| Native app | NSH 0.10 (Rust core + TSX UI) for macOS, Windows, Linux, iOS, and Android |\\n| Toolchain | `nsh.json`, `nsh dev`, `nsh check`, `nsh test`, `nsh package --target <platform>`; pin the NSH version |\\n| Native code | Rust extensions under `ext/` |\\n| Backend | Shared Hono/API boundary or Supabase/Postgres |\\n| Mini programs | NSGo only for a WeChat/Douyin trial; its API is not stable |\\n| Non-default | No WebView shells (Tauri, Electron) and no Expo/React Native |"
+        "TECH_STACK_TABLE": "| Native app | NSH 0.11 (Rust core + TSX UI) for macOS, Windows, Linux, iOS, and Android |\\n| Toolchain | `nsh.json`, `nsh dev`, `nsh check`, `nsh test`, `nsh package --target <platform>`; pin the NSH version |\\n| Native code | Rust extensions under `ext/` |\\n| Backend | Shared Hono/API boundary or Supabase/Postgres |\\n| Mini programs | NSGo only for a WeChat/Douyin trial; its API is not stable |\\n| Non-default | No WebView shells (Tauri, Electron) and no Expo/React Native |"
       }
     },
     "G": {

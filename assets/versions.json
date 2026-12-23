@@ -30,7 +30,7 @@
     "fastapi": "0.167+"
   },
   "native": {
-    "nsh": "0.10.x"
+    "nsh": "0.11.x"
   },
   "frameworks": {
     "turborepo": "2.x"
