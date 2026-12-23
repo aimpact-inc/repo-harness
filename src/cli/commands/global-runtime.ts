@@ -44,10 +44,13 @@ export { HERDR_CORE_STEP, ensureHerdrCore } from './global-runtime/herdr-core';
 export type { HerdrCoreInstallInput, HerdrCoreInstallResult } from './global-runtime/herdr-core';
 export { installAntigravityRuntime } from './global-runtime/antigravity';
 
+/** Its detail carries the next step of a host, such as the Codex hook review. */
+export const HOST_ADAPTERS_STEP = 'install host adapters';
+
 function installHostAdapters(target: InstallTargetSpec, env: NodeJS.ProcessEnv | undefined, overrides: OverrideSelection | undefined): GlobalRuntimeStep {
   const installed = withProcessEnv(env, () => runInstall({ target, location: "global", overrides }));
   return {
-    step: "install host adapters",
+    step: HOST_ADAPTERS_STEP,
     status: installed.exitCode === 0 ? "ok" : "failed",
     detail: installed.lines.join("; "),
   };
@@ -226,7 +229,7 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
   else steps.push({ step: "sync repo-harness skill runtime", status: "skipped", detail: "disabled" });
 
   if (hostAdapters) steps.push(installHostAdapters(target, env, opts.overrides));
-  else steps.push({ step: "install host adapters", status: "skipped", detail: profile === 'cloud' ? 'cloud profile' : 'disabled' });
+  else steps.push({ step: HOST_ADAPTERS_STEP, status: "skipped", detail: profile === 'cloud' ? 'cloud profile' : 'disabled' });
 
   // One-shot migration strictly in `rh update`: remove unchanged rh-recorded Waza rule files
   // and release Waza skill/lock ledger ownership before Antigravity refresh projects skills.

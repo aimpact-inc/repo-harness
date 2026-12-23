@@ -1185,7 +1185,7 @@ describe('doctor command (Phase 1C)', () => {
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);
 
-  test('codex-trust-state reports n/a when ~/.codex/config.toml is missing', () => {
+  test('codex-trust-state reports n/a when Codex has no repo-harness hooks', () => {
     withTempHome('repo-harness-doctor', () => {
       const r = runDoctor(CLI_PORTS.doctor);
       const trust = r.checks.find((c) => c.id === 'codex-trust-state')!;
@@ -1285,16 +1285,54 @@ describe('doctor command (Phase 1C)', () => {
     }
   });
 
-  test('codex-trust-state counts user-level [hooks.state] lines when present', () => {
-    withTempHome('repo-harness-doctor', (home) => {
-      const configPath = path.join(home, '.codex/config.toml');
-      fs.mkdirSync(path.dirname(configPath), { recursive: true });
-      const content = `[features]\nhooks = true\n\n[hooks.state."${home}/.codex/hooks.json:pre_tool_use:0:0"]\ntrusted_hash = "sha256:a"\n\n[hooks.state."${home}/.codex/hooks.json:post_tool_use:0:0"]\ntrusted_hash = "sha256:b"\n\n[hooks.state."${home}/.codex/hooks.json:session_start:0:0"]\ntrusted_hash = "sha256:c"\n`;
-      fs.writeFileSync(configPath, content);
-      const r = runDoctor(CLI_PORTS.doctor);
-      const trust = r.checks.find((c) => c.id === 'codex-trust-state')!;
-      expect(trust.status).toBe('ok');
-      expect(trust.detail).toContain('3');
+  // An old hash in config.toml proves nothing: Codex skips a hook whose content changed after the user trusted it.
+  test.each([
+    { answer: 'trusted', trust: ['trusted'], status: 'ok', detail: 'Codex trusts 5 repo-harness hooks.' },
+    { answer: 'one changed and one new hook', trust: ['modified', 'untrusted', 'trusted'], status: 'warn',
+      detail: 'Codex skips 2 of 5 repo-harness hooks: sessionStart (modified), preToolUse (untrusted). Start interactive codex, enter /hooks' },
+    { answer: 'a disabled hook', trust: ['disabled', 'trusted'], status: 'warn', detail: 'Codex skips 1 of 5 repo-harness hooks: sessionStart (disabled).' },
+    { answer: 'fewer hooks than installed', trust: ['trusted'], drop: 1, status: 'warn', detail: 'Trust status unknown: Codex lists 4 of 5 repo-harness hooks.' },
+    { answer: 'no hook list', trust: null, status: 'warn', detail: 'Trust status unknown: Codex did not report the hook status.' },
+  ])('codex-trust-state follows the answer of Codex: $answer', ({ trust, drop = 0, status, detail }) => {
+    withTempHome('repo-harness-doctor-trust', home => {
+      const fakeBin = path.join(home, 'bin');
+      fs.mkdirSync(fakeBin);
+      const hooksFile = path.join(home, '.codex', 'hooks.json');
+      const hooks = buildManagedHooks('codex');
+      fs.mkdirSync(path.dirname(hooksFile), { recursive: true });
+      fs.writeFileSync(hooksFile, JSON.stringify({ hooks }));
+      const config = Object.keys(hooks).map(event => `[hooks.state."${hooksFile}:${event}:0:0"]\ntrusted_hash = "sha256:a"\n`).join('\n');
+      fs.writeFileSync(path.join(home, '.codex', 'config.toml'), config);
+      const rows = Object.entries(hooks).flatMap(([event, blocks]) => blocks.flatMap(block => block.hooks.map(hook => ({ event, command: hook.command }))));
+      const listed = rows.slice(drop).map(({ event, command }, index) => {
+        const state = trust?.[Math.min(index, trust.length - 1)];
+        return { eventName: event[0].toLowerCase() + event.slice(1), command, source: 'user', enabled: state !== 'disabled', trustStatus: state === 'disabled' ? 'trusted' : state };
+      });
+      const foreign = { eventName: 'Stop', command: 'echo mine', source: 'user', enabled: true, trustStatus: 'untrusted' };
+      const body = `
+const args = process.argv.slice(2).join(' ');
+if (args === '--version') { console.log('codex-cli 99.0.0'); process.exit(0); }
+if (args !== 'app-server --listen stdio://') process.exit(9);
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') console.log(JSON.stringify({ id: msg.id, result: {} }));
+  if (msg.method === 'hooks/list') console.log(JSON.stringify(${trust === null}
+    ? { id: msg.id, error: { code: -32601, message: 'method not found' } }
+    : { id: msg.id, result: { data: [{ cwd: msg.params.cwds[0], hooks: ${JSON.stringify([...listed, foreign])}, warnings: [], errors: [] }] } }));
+});
+`;
+      if (process.platform === 'win32') writeWindowsJsShim(fakeBin, 'codex', body);
+      else {
+        const script = path.join(home, 'fake-codex.cjs');
+        fs.writeFileSync(script, body);
+        writeExecutable(home, path.join(fakeBin, 'codex'), `#!/bin/sh\nexec '${process.execPath}' '${script}' "$@"\n`);
+      }
+      withEnv({ PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}` }, () => {
+        const result = runDoctor(CLI_PORTS.doctor).checks.find(check => check.id === 'codex-trust-state')!;
+        expect(result.status).toBe(status as never);
+        expect(result.detail).toContain(detail);
+      });
+      expect(fs.readFileSync(path.join(home, '.codex', 'config.toml'), 'utf8')).toBe(config);
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);
 
