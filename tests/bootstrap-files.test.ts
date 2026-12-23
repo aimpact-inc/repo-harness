@@ -187,7 +187,7 @@ describe("Bootstrap Script Contracts", () => {
     expect(workflow).toContain("mcp-path-matrix:");
     expect(workflow).toContain("MCP path matrix (${{ matrix.os }})");
     expect(workflow).toContain("ubuntu-latest");
-    expect(workflow).toContain("macos-latest");
+    expect(workflow).toContain("macos-15-intel");
     expect(workflow).toContain("windows-latest");
     expect(workflow).toContain("tests/cli/mcp-workspaces.test.ts");
     expect(workflow).toContain("tests/cli/mcp-reader-tools.test.ts");
