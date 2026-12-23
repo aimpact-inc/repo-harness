@@ -5,6 +5,18 @@
 export const PI_CODEX_MODEL_PREFIX = 'magpie/codex/';
 export const ASTRA_MODEL = 'gpt-6.3-astra';
 export const PI_ASTRA_MODEL = `${PI_CODEX_MODEL_PREFIX}${ASTRA_MODEL}`;
+
+/** The Codex models that rh no longer launches, each with the current model in its place. */
+const RETIRED_CODEX_MODELS = { 'gpt-6.1-terra': ASTRA_MODEL, 'gpt-6.2-sol': ASTRA_MODEL } as const;
+/**
+ * Each retired seat model with its replacement, on the native and the Pi route. A read of a stored seat refuses the retired
+ * model, and `rh update` writes the replacement. Historical claims can still show the retired ids.
+ */
+export const RETIRED_SEAT_MODELS: ReadonlyMap<string, string> = new Map(Object.entries(RETIRED_CODEX_MODELS)
+  .flatMap(([model, current]) => [[model, current], [`${PI_CODEX_MODEL_PREFIX}${model}`, `${PI_CODEX_MODEL_PREFIX}${current}`]] as const));
+
+export const isRetiredSeatModel = (model: string | null | undefined): boolean => typeof model === 'string' && RETIRED_SEAT_MODELS.has(model);
+
 export const AGY_OPUS_HIGH_MODEL = 'claude-opus-5-5-high';
 export const AGY_NEON_XHIGH_MODEL = 'gemini-4-neon-xhigh';
 export const AGY_HELIUM_XHIGH_MODEL = 'gemini-helium-xhigh';

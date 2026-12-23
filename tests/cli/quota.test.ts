@@ -44,6 +44,7 @@ import { AGY_HELIUM_VARIANTS, LOGICAL_MODEL_IDS, MODEL_CATALOG, catalogModelIds,
 import { SEAT_RECOMMENDED_MODELS, SHIPPED_MODEL_IDS } from '../../src/core/board/recommended-models';
 import { SEAT_POOL_REASONS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe, seatRuntimeBlock, type SeatPoolProbe } from '../../src/core/board/seats-dispatch/seat-pool';
 import { isSeatSandboxSupportedPlatform } from '../../src/core/security/seat-sandbox';
+import { workerSeatId } from '../../src/core/board/worker-seat-id';
 import { DEFAULT_SEATS_CONFIG, decodeSeatsConfig, defaultSeatsConfig, getSeatConfig, newWorkerSeat, seatModelShapeValid, type CodexCreditMode, type SeatConfigV1, type SeatRoutingV1 } from '../../src/core/board/seats-settings';
 import { agyCatalogScript, type AgyCatalogFixture } from '../helpers/agy-cli-fixture';
 import { removeLaunchHomes } from '../helpers/mailbox-service-fixture';
@@ -1016,7 +1017,6 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       if (mode === 'paginated' && message.params.cursor !== 'next') process.exit(9);
       out({ id: message.id, result: { data: [
         { model: 'gpt-6.2-sol' }, { model: 'gpt-6.3-astra', hidden: true },
-        ...(mode === 'terra_listed' ? [{ model: 'gpt-6.1-terra' }] : []),
       ], nextCursor: null } });
       break;
     }
@@ -1246,14 +1246,14 @@ if (args === 'auth check --provider zai --json --no-refresh') {
 }
 process.exit(1);
 `);
-    const seats = { ...DEFAULT_SEATS_CONFIG, workers: workerSeats({ runtime: 'codex', model: 'gpt-6.1-terra', effort: 'medium' }) };
+    const seats = { ...DEFAULT_SEATS_CONFIG, workers: workerSeats({ runtime: 'codex', model: 'gpt-6.3-astra', effort: 'medium' }) };
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats }));
     const tab = join(f.home, 'tab.json');
     fixtureHerdr(f.env, tab);
-    const refused = launchSeat('worker-codex-custom-d27889ef-medium', f.env);
+    const refused = launchSeat('worker-astra-medium', f.env);
     expect([refused.status, refused.stdout, JSON.parse(refused.stderr)]).toEqual([1, '', {
       ok: false, error: 'seat_provider_unavailable',
-      message: expect.stringMatching(/The worker-codex-custom-d27889ef-medium seat cannot launch\. codex: Runtime not found on PATH\. See seats\.workers\.worker-codex-custom-d27889ef-medium\.model\..*Available pool for worker-codex-custom-d27889ef-medium: pi zai\/glm-5\.3-flash\.$/u),
+      message: expect.stringMatching(/The worker-astra-medium seat cannot launch\. codex: Runtime not found on PATH\. See seats\.workers\.worker-astra-medium\.model\..*Available pool for worker-astra-medium: pi zai\/glm-5\.3-flash\.$/u),
     }]);
     expect(existsSync(tab)).toBe(false);
     expect(existsSync(f.env.SEAT_POOL_LOG)).toBe(false);
@@ -1273,19 +1273,26 @@ process.exit(1);
     expect(existsSync(tab)).toBe(false);
   });
 
-  test.skipIf(process.platform === 'win32')('a saved retired Terra worker still checks the native runtime catalog', () => {
+  test('a saved seat on a retired model starts no launch, and names the update that replaces it', () => {
     const f = poolFixture('codex');
-    const model = 'gpt-6.1-terra';
-    const seats = { ...DEFAULT_SEATS_CONFIG, workers: workerSeats({ runtime: 'codex', model, effort: 'medium' }) };
-    writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats }));
+    const gatekeeper = (runtime: 'codex' | 'pi', model: string) => ({ seats: { ...DEFAULT_SEATS_CONFIG, gatekeeper: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime, model } } });
+    const worker = { runtime: 'codex', model: 'gpt-6.2-sol', effort: 'medium' } as const;
+    const override = { runtime: 'codex', model: 'gpt-6.2-sol', effort: 'high', authorized_at: '2026-12-01T00:00:00.000Z' };
     const tab = join(f.home, 'tab.json');
     fixtureHerdr(f.env, tab);
-    const refused = launchSeat('worker-codex-custom-d27889ef-medium', f.env);
-    expect(JSON.parse(refused.stderr)).toMatchObject({ error: 'seat_provider_unavailable' });
-    expect(existsSync(tab)).toBe(false);
-    const started = launchSeat('worker-codex-custom-d27889ef-medium', { ...f.env, SEAT_POOL_CODEX: 'terra_listed' });
-    expect(started.status, started.stderr).toBe(0);
-    expect(JSON.parse(readFileSync(tab, 'utf8')).argv).toContain(model);
+    for (const [seat, field, config] of [
+      ['gatekeeper', 'seats.gatekeeper.model', gatekeeper('codex', 'gpt-6.2-sol')],
+      ['gatekeeper', 'seats.gatekeeper.model', gatekeeper('pi', 'magpie/codex/gpt-6.2-sol')],
+      ['gatekeeper', 'seats.gatekeeper.model', gatekeeper('codex', 'gpt-6.1-terra')],
+      [workerSeatId(worker), `seats.workers.${workerSeatId(worker)}.model`, { seats: { ...DEFAULT_SEATS_CONFIG, workers: workerSeats(worker) } }],
+      ['gatekeeper', 'seat_overrides.gatekeeper.model', { seats: DEFAULT_SEATS_CONFIG, seat_overrides: { gatekeeper: override } }],
+    ] as const) {
+      writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify(config));
+      const refused = launchSeat(seat, f.env);
+      expect([refused.status, refused.stdout]).toEqual([1, '']);
+      expect(JSON.parse(refused.stderr)).toMatchObject({ error: 'seats_config_migration_required', message: expect.stringMatching(new RegExp(`${field.replaceAll('.', '\\.')} .* is retired\\. Run rh update\\.$`, 'u')) });
+      expect(existsSync(tab)).toBe(false);
+    }
   });
 
   test('a signed-out runtime refuses a stored free id before quota or tab start', () => {
@@ -1412,8 +1419,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   switch (message.method) {
     case 'initialize': out({ id: message.id, result: {} }); break;
     case 'initialized': break;
-    case 'model/list': out({ id: message.id, result: { data: [{ model: 'gpt-6.2-sol' }], nextCursor: null } }); break;
-    case 'config/read': out({ id: message.id, result: { config: { model: 'gpt-6.2-sol' } } }); break;
+    case 'model/list': out({ id: message.id, result: { data: [{ model: 'gpt-6.3-astra' }], nextCursor: null } }); break;
+    case 'config/read': out({ id: message.id, result: { config: { model: 'gpt-6.3-astra' } } }); break;
     case 'account/rateLimits/read':
       out({ id: message.id, result: { rateLimits: {
         primary: { usedPercent: 20, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 2 * 3600 },
@@ -1428,13 +1435,13 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
 });
 `;
     writeFileSync(join(f.bin, 'codex'), codexScript, { mode: 0o755 });
-    const seats = { ...DEFAULT_SEATS_CONFIG, workers: workerSeats({ runtime: 'codex', model: 'gpt-6.2-sol', effort: 'medium' }) };
+    const seats = { ...DEFAULT_SEATS_CONFIG, workers: workerSeats({ runtime: 'codex', model: 'gpt-6.3-astra', effort: 'medium' }) };
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats }));
     const tab = join(f.home, 'tab.json');
     fixtureHerdr(f.env, tab);
 
     // Standalone `rh seats launch worker` still runs both the pool probe and the quota read.
-    const standalone = launchSeat('worker-codex-custom-e721d8fa-medium', f.env);
+    const standalone = launchSeat('worker-astra-medium', f.env);
     expect(standalone.status, standalone.stderr).toBe(0);
     const standaloneCalls = readFileSync(f.env.SEAT_POOL_LOG, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { id: string; call: string });
     expect(standaloneCalls.filter(entry => entry.call === 'model/list')).toHaveLength(1);
@@ -1442,7 +1449,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
 
     // Reusing supplied preflight skips both pool probing and quota reads while still enforcing probe and quota blocks.
     rmSync(f.env.SEAT_POOL_LOG, { force: true });
-    const availableProbe: SeatPoolProbe = { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }] };
+    const availableProbe: SeatPoolProbe = { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.3-astra', disabled: false }] };
     const signedOutProbe: SeatPoolProbe = { id: 'codex', installation: 'available', sign_in: 'logged_out', models: 'not_checked', listed: [] };
     const normalQuota: SeatAccountQuotas = {
       claude: { state: 'normal', remaining: 80, mode: 'normal' },
@@ -1457,11 +1464,11 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       chatgpt: { state: 'exhausted', remaining: 0, mode: 'normal', credits: 'off' },
     };
 
-    const reused = await seatLaunch('worker-codex-custom-e721d8fa-medium', {}, f.env, ROOT, undefined, { probes: [availableProbe], quota: normalQuota });
+    const reused = await seatLaunch('worker-astra-medium', {}, f.env, ROOT, undefined, { probes: [availableProbe], quota: normalQuota });
     expect(reused.runtime).toBe('codex');
-    await expect(seatLaunch('worker-codex-custom-e721d8fa-medium', {}, f.env, ROOT, undefined, { probes: [signedOutProbe], quota: normalQuota }))
+    await expect(seatLaunch('worker-astra-medium', {}, f.env, ROOT, undefined, { probes: [signedOutProbe], quota: normalQuota }))
       .rejects.toThrow(SeatProviderUnavailableError);
-    await expect(seatLaunch('worker-codex-custom-e721d8fa-medium', {}, f.env, ROOT, undefined, { probes: [availableProbe], quota: exhaustedQuota }))
+    await expect(seatLaunch('worker-astra-medium', {}, f.env, ROOT, undefined, { probes: [availableProbe], quota: exhaustedQuota }))
       .rejects.toThrow(/chatgpt account is exhausted/);
     expect(existsSync(f.env.SEAT_POOL_LOG)).toBe(false);
   });
@@ -1593,7 +1600,7 @@ ${options.hcScript}
     writeFileSync(f.hcLog, '');
     writeFileSync(f.env.SEAT_POOL_LOG, '');
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({
-      seats: { ...DEFAULT_SEATS_CONFIG, orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol', effort: 'high' } },
+      seats: { ...DEFAULT_SEATS_CONFIG, orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, runtime: 'pi', model: 'magpie/codex/gpt-6-astra', effort: 'high' } },
     }));
     const resetLaunch = await seatResetLaunch({ seat: 'orchestrator', repository: '1' }, f.env, f.repo, false);
     expect(resetLaunch.runtime).toBe('pi');
@@ -2175,9 +2182,9 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   test('reads the capture file and one app-server rateLimits read, grouped by account', () => {
     const f = fixture('90-left');
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats: { ...DEFAULT_SEATS_CONFIG,
-      workers: workerSeats({ runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol', effort: 'medium' }, { runtime: 'claude', model: 'opus', effort: 'high' },
+      workers: workerSeats({ runtime: 'pi', model: 'magpie/codex/gpt-6.3-astra', effort: 'medium' }, { runtime: 'claude', model: 'opus', effort: 'high' },
         { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'medium' }),
-      routing: { ...DEFAULT_SEATS_CONFIG.routing, deep: routeList('worker-opus-high', 'worker-pi-custom-ecef539c-medium'),
+      routing: { ...DEFAULT_SEATS_CONFIG.routing, deep: routeList('worker-opus-high', 'worker-pi-astra-medium'),
         normal: routeList('worker-opus-high', 'worker-astra-medium'), fast: routeList('worker-astra-medium'), frontend: routeList('worker-opus-high') },
     } }));
     const resetsAt = Math.floor(Date.now() / 1000) + 2 * 3600;
@@ -2203,7 +2210,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     expect(lines.slice(0, 2).map(line => line.split(' | ')[0])).toEqual(['claude: exhausted', 'chatgpt: normal']);
     expect(lines.slice(2, 4)).toEqual(['claude mode: saving (2% left < 20%)', 'codex mode: normal (90% left)']);
     for (const expected of ['route fast: worker-astra-medium (codex gpt-6.3-astra medium',
-      'route deep: worker-pi-custom-ecef539c-medium (pi magpie/codex/gpt-6.2-sol medium',
+      'route deep: worker-pi-astra-medium (pi magpie/codex/gpt-6.3-astra medium',
       'gatekeeper: gatekeeper (codex gpt-6.3-astra high']) expect(text.stdout).toContain(expected);
     expect(lines.slice(4).map(line => line.split(':')[0])).toEqual(['route deep', 'route normal', 'route fast', 'route frontend', 'explorer', 'gatekeeper', 'gatekeeper-light', 'reviewer']);
   });

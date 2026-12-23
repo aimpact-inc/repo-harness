@@ -8,13 +8,13 @@ import type { SeatPoolCacheV1 } from './seats-dispatch/seat-pool';
 import { isRecord } from '../evidence/is-record';
 import { PI_GOOGLE_AI_ULTRA_MODELS, PI_GOOGLE_AI_ULTRA_PREFIX } from './google-ai-ultra-models';
 import { modelFamily } from '../review/model-family';
-import { EFFORT_LEVELS, AGY_HELIUM_XHIGH_MODEL, AGY_NEON_XHIGH_MODEL, ASTRA_MODEL, GLM_FLASH_MODEL, MAGPIE_DEEPSEEK_FLASH_MODEL, PI_ASTRA_MODEL, PI_CODEX_MODEL_PREFIX, splitAgyModel } from './seat-model-ids';
+import { EFFORT_LEVELS, AGY_HELIUM_XHIGH_MODEL, AGY_NEON_XHIGH_MODEL, ASTRA_MODEL, GLM_FLASH_MODEL, MAGPIE_DEEPSEEK_FLASH_MODEL, PI_ASTRA_MODEL, PI_CODEX_MODEL_PREFIX, isRetiredSeatModel, splitAgyModel } from './seat-model-ids';
 import {
   isRetiredGeminiPiModel,
   isRetiredGeminiPiProvider,
   migrateStoredSeats,
   isRetiredFleetRole,
-  requireCurrentPiRoutes,
+  requireCurrentRoute,
   RETIRED_SECTION_KEYS,
   SeatsConfigMigrationBlockedError,
   SeatsConfigMigrationRequiredError,
@@ -103,17 +103,6 @@ export interface SeatConfigV1 {
   readonly effort: string | null;
   readonly tools: readonly SeatTool[];
   readonly fleet: readonly string[];
-}
-
-const RETIRED_CODEX_MODEL = 'gpt-6.1-terra';
-/** Saved and historical IDs retain their original routes. */
-export const RETIRED_SEAT_MODELS = [
-  { runtime: 'codex', model: RETIRED_CODEX_MODEL },
-  { runtime: 'pi', model: `${PI_CODEX_MODEL_PREFIX}${RETIRED_CODEX_MODEL}` },
-] as const satisfies readonly SeatModelEntryV1[];
-
-export function isRetiredSeatModel(model: string | null | undefined): boolean {
-  return RETIRED_SEAT_MODELS.some(entry => entry.model === model);
 }
 
 export const isPiCodexSeat = (seat: { readonly runtime: SeatRuntime; readonly model: string | null }): boolean =>
@@ -657,7 +646,7 @@ export function decodeSeatsConfig(value: unknown, forEditing = false): SeatsConf
   const stored = object(value, [...SECTION_KEYS, ...RETIRED_SECTION_KEYS], code, ['orchestrator']);
   let section: Record<string, unknown>;
   try {
-    ({ section } = migrateStoredSeats(stored, {}, DEFAULT_SEATS_CONFIG, requireCurrentPiRoutes));
+    ({ section } = migrateStoredSeats(stored, {}, DEFAULT_SEATS_CONFIG, requireCurrentRoute));
   } catch (error) {
     if (error instanceof SeatsConfigMigrationBlockedError) throw new SeatsConfigMigrationRequiredError();
     if (error instanceof Error && error.message.startsWith(`${code}: `)) invalid(code, error.message.slice(code.length + 2));

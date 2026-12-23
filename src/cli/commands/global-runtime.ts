@@ -154,8 +154,9 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
     };
     const step = 'migrate seats configuration';
     try {
-      const migrated = migrateSeatsConfiguration(env, opts.runtimeLock, beforeWrite);
-      steps.push({ step, status: migrated ? 'ok' : 'skipped', detail: migrated ? 'Wrote the migrated seat configuration.' : 'No seats migration required.' });
+      const replaced: string[] = [];
+      const migrated = migrateSeatsConfiguration(env, opts.runtimeLock, beforeWrite, undefined, change => replaced.push(change));
+      steps.push({ step, status: migrated ? 'ok' : 'skipped', detail: migrated ? ['Wrote the migrated seat configuration.', ...replaced].join(' ') : 'No seats migration required.' });
     } catch (error) {
       steps.push({ step, status: 'failed', detail: error instanceof Error ? error.message : String(error) });
       return finalizeRuntimeResult(steps);

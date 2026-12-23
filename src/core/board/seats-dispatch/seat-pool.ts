@@ -6,7 +6,7 @@ import { SEAT_RECOMMENDED_MODELS, WORKER_MODELS, checkedModelsForSeat, isWorkerM
 import { EFFORT_LEVELS, splitAgyModel } from '../seat-model-ids';
 import { applySeatOverrideToConfig, SeatOverrideValidationError, type SeatOverridesV1 } from './seat-overrides';
 import { disabledAgySeat, EMPTY_UNAVAILABLE_DEFAULTS, seatAccount, seatRoutingBlocked, unavailableDefaultSeatReason, type SeatAccountQuotas, type UnavailableDefaultSeats } from './seat-routing';
-import { DEFAULT_SEAT_CANDIDATES, DEFAULT_SEATS_CONFIG, PI_SUB_AGENT_DEFAULTS, RETIRED_SEAT_MODELS, ROLE_SEAT_IDS, SEAT_RUNTIMES, getSeatConfig, isSeatScaffoldSubAgent, isWorkerSeat, piSubAgentModel, seatConfigField, seatHostId, seatModelShapeValid, unavailablePiSeat, workerSeatIds, type PiSubAgentModels, type RoleSeatId, type SeatConfigV1, type SeatId, type SeatModelEntryV1, type SeatRoutingV1, type SeatRuntime, type SeatsConfigV1, type WorkerSeatId } from '../seats-settings';
+import { DEFAULT_SEAT_CANDIDATES, DEFAULT_SEATS_CONFIG, PI_SUB_AGENT_DEFAULTS, ROLE_SEAT_IDS, SEAT_RUNTIMES, getSeatConfig, isSeatScaffoldSubAgent, isWorkerSeat, piSubAgentModel, seatConfigField, seatHostId, seatModelShapeValid, unavailablePiSeat, workerSeatIds, type PiSubAgentModels, type RoleSeatId, type SeatConfigV1, type SeatId, type SeatModelEntryV1, type SeatRoutingV1, type SeatRuntime, type SeatsConfigV1, type WorkerSeatId } from '../seats-settings';
 
 export { EMPTY_UNAVAILABLE_DEFAULTS, unavailableDefaultSeatReason, type UnavailableDefaultSeats };
 
@@ -147,7 +147,7 @@ export function emptySeatPoolProbe(id: SeatRuntime, installation: SeatPoolRuntim
 }
 
 export function catalogProbeModelIds(runtime: SeatRuntime): ReadonlySet<string> {
-  return new Set([...Object.values(SEAT_RECOMMENDED_MODELS).flat(), ...WORKER_MODELS, ...RETIRED_SEAT_MODELS]
+  return new Set([...Object.values(SEAT_RECOMMENDED_MODELS).flat(), ...WORKER_MODELS]
     .filter(entry => entry.runtime === runtime).map(entry => entry.model));
 }
 
@@ -198,8 +198,7 @@ export function seatRuntimeBlock(id: SeatId, runtime: SeatRuntime, probes: reado
 export function seatModelBlock(id: SeatId, seat: SeatConfigV1, seats: SeatsConfigV1, probes: readonly SeatPoolProbe[]): string | null {
   const probe = runtimeProbe(probes, seat.runtime);
   const checked = checkedModelsForSeat(id).some(entry => entry.model === seat.model && entry.runtime === seat.runtime);
-  const retired = RETIRED_SEAT_MODELS.some(entry => entry.runtime === seat.runtime && entry.model === seat.model);
-  const status = modelStatus(seat, probe, seats.routing, checked || retired, seats.pi_sub_agent_models);
+  const status = modelStatus(seat, probe, seats.routing, checked, seats.pi_sub_agent_models);
   if (seat.runtime === 'pi') {
     if (status === 'provider_missing' && seat.model?.startsWith('magpie/')) return `${MAGPIE_MISSING} See ${seatConfigField(id, 'model')}.`;
     // An unverified configured Pi route can still start. It is never a pool candidate.
