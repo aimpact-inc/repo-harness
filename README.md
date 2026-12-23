@@ -340,7 +340,7 @@ route coverage of each host.
 | Host | Hook routes | Notes |
 | --- | --- | --- |
 | **Claude** | 7, via `~/.claude/settings.json` | Session context, edit, bash, subagent, question and Stop. No hooks on the cloud profile |
-| **Codex** | 5, via `~/.codex/hooks.json` | Session context, edit (`apply_patch`), subagent context and Stop. Mark the hooks file as trusted in Codex Settings |
+| **Codex** | 5, via `~/.codex/hooks.json` | Session context, edit (`apply_patch`), subagent context and Stop. Trust the hooks in Codex with `/hooks` |
 | **Antigravity** | 7, via `rh install --target antigravity` | Adds the seat tool-scope guard |
 | **Pi** | 6 | Optional. Registered when `pi` is on `PATH` |
 

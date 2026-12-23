@@ -18,8 +18,8 @@ The stable route tuple is the adapter contract. Handler identities are internal
 authority names and are not selected by installation location or host provider.
 The runtime checks that a route is installed for the host before a handler
 runs. Handlers do not check the host.
-Codex must trust `~/.codex/hooks.json` in Settings before it executes the
-adapter. All managed entries use a 30-second deadline.
+Codex runs a hook of `~/.codex/hooks.json` only after the user trusts it: start
+`codex`, enter `/hooks`, and review the hooks. All managed entries use a 30-second deadline.
 Stop has no deferred work: it publishes the evidence
 checkpoint, requests a seat handoff reset when a reset seat reaches the
 transcript size bound, and reports protected path changes. Stop does not run
@@ -45,8 +45,11 @@ This table is the one route inventory. It lists the 9 entries of `ROUTES` in `sr
 | `Stop.default` | session stop | Claude, Codex, Pi, Antigravity | `stop` | Publish the evidence checkpoint, request a seat handoff reset when a reset seat reaches the transcript size bound, and report protected path changes. |
 <!-- hook-routes:table:end -->
 
-After upgrading the package, reinstall the host adapters. Codex must trust the
-new command tuples once. Old adapters invoke removed routes and get exit 2.
+After upgrading the package, reinstall the host adapters. Codex skips a hook whose
+content changed until the user trusts it again. `rh update` prints this step when it
+changes the hooks, and `rh doctor` (`codex-trust-state`) asks Codex for the trust
+status of each repo-harness hook. rh never writes a trust entry.
+Old adapters invoke removed routes and get exit 2.
 `repo-harness hook` is removed. Use `repo-harness-hook` for direct hook calls.
 Doctor reports projection mismatch and a missing hook bin. The new runtime
 returns exit 2 for a removed tuple or an unsupported host route.

@@ -1477,7 +1477,7 @@ function checkpoint(step: string) {
       expect(reconciledHooks.hooks.Stop?.[0]?.hooks[0]?.timeout).toBe(150);
       expect(JSON.parse(reconciled.stdout).steps.find((step: { step: string }) => step.step === 'reconcile installed candidate runtime')).toMatchObject({
         status: 'ok',
-        detail: expect.stringContaining('candidate=0.18.0'),
+        detail: expect.stringMatching(/candidate=0\.18\.0[^]*install host adapters - [^]*enter \/hooks/),
       });
     } finally {
       rmSync(root, { recursive: true, force: true });

@@ -37,7 +37,7 @@ import {
 } from '../managed-entries';
 
 /** Codex asks for a trust review once per new (command, key) tuple. */
-const CODEX_HOOK_TRUST_STEP = 'Start interactive codex, enter /hooks, and review the hooks marked for review. Trust only the hooks you recognise.';
+export const CODEX_HOOK_TRUST_STEP = 'Start interactive codex, enter /hooks, and review the hooks marked for review. Trust only the hooks you recognise.';
 
 interface HooksFile {
   hooks?: HooksByEvent;

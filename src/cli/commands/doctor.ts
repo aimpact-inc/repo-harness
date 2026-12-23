@@ -2,7 +2,7 @@
  * `rh doctor` — read-only readiness diagnostics.
  *
  * Built-in checks: PATH resolution, CLI version, per-host install detection,
- * and Codex user-level trust state count.
+ * and the Codex trust status of the managed hooks.
  * Never mutates.
  */
 
@@ -28,6 +28,7 @@ import { piExecutable, piExecutableIssue, type PiResolutionOptions } from '../..
 import { PiProbeTimeoutError, piProviderAuthStatus, probeInstalledPi } from '../../effects/pi-host-probe';
 import { PI_GOOGLE_AI_ULTRA_LOGIN_COMMAND, PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../core/board/google-ai-ultra-models';
 import { piAgentDir } from '../../effects/pi-agent-dir';
+import { readCodexUserHooks } from '../../effects/board/codex-hook-trust';
 import { probeAgyVersion, probeCodexVersion } from '../../effects/board/seats-catalog';
 
 import * as fs from 'fs';
@@ -38,6 +39,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
+import { CODEX_HOOK_TRUST_STEP } from '../installer/targets/codex';
 import { ALL_TARGETS } from '../installer/targets/registry';
 import { CLI_VERSION, formatManagedHookProjectionMismatch, inspectManagedProjection, readRepoStatus, type StatusReport } from './status';
 import { compareVersions, readLatestPackageVersion } from './package-version';
@@ -60,7 +62,6 @@ import { readTierModels } from '../../effects/board/seats-dispatch/seats-pool-st
 import { MAGPIE_BASE_URL, MAGPIE_PORT, MAGPIE_PROVIDER } from '../../effects/review/magpie-endpoint';
 import { checkAntigravityGlobalRules, checkAntigravityHooks, checkAntigravitySkills } from '../installer/targets/antigravity';
 
-const TRUST_STATE_LINE = /^\[hooks\.state\."[^"]+\/\.codex\/hooks\.json:/;
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const MIN_CODEX_CLI_VERSION = '0.144.0';
 const UPDATE_CHECK_ENV = 'REPO_HARNESS_CHECK_UPDATES';
@@ -345,23 +346,34 @@ function checkCliUpdate(target: DoctorTarget): DoctorCheckResult {
   return { id, describe, status: 'ok', detail: `current=${CLI_VERSION}; latest=${latest.version}` };
 }
 
-function checkCloudClaudeHooks(file: string | undefined, inactive: DoctorCheckResult): DoctorCheckResult {
-  if (!file || !fs.existsSync(file)) return inactive;
-  try {
-    const settings = parseJsonText(fs.readFileSync(file, 'utf8'), file);
-    if (!isRecord(settings)) return { ...inactive, status: 'fail', detail: `${file}: the file is not a JSON object` };
-    const entries: string[] = [];
-    for (const [event, blocks] of Object.entries(isRecord(settings.hooks) ? settings.hooks : {})) {
-      if (!Array.isArray(blocks)) continue;
-      for (const [blockIndex, block] of blocks.entries()) {
-        if (!isRecord(block) || !Array.isArray(block.hooks)) continue;
-        for (const [index, hook] of block.hooks.entries()) {
-          if (isRecord(hook) && isRepoHarnessManagedHookCommand(hook.command)) {
-            entries.push(`hooks[${JSON.stringify(event)}][${blockIndex}].hooks[${index}]`);
-          }
+/** The JSON path of each managed hook in a host settings object. */
+function managedHookPaths(settings: Record<string, unknown>): string[] {
+  const entries: string[] = [];
+  for (const [event, blocks] of Object.entries(isRecord(settings.hooks) ? settings.hooks : {})) {
+    if (!Array.isArray(blocks)) continue;
+    for (const [blockIndex, block] of blocks.entries()) {
+      if (!isRecord(block) || !Array.isArray(block.hooks)) continue;
+      for (const [index, hook] of block.hooks.entries()) {
+        if (isRecord(hook) && isRepoHarnessManagedHookCommand(hook.command)) {
+          entries.push(`hooks[${JSON.stringify(event)}][${blockIndex}].hooks[${index}]`);
         }
       }
     }
+  }
+  return entries;
+}
+
+function readHostSettings(file: string): Record<string, unknown> {
+  const settings = parseJsonText(fs.readFileSync(file, 'utf8'), file);
+  if (!isRecord(settings)) throw new Error(`${file}: the file is not a JSON object`);
+  return settings;
+}
+
+function checkCloudClaudeHooks(file: string | undefined, inactive: DoctorCheckResult): DoctorCheckResult {
+  if (!file || !fs.existsSync(file)) return inactive;
+  try {
+    const settings = readHostSettings(file);
+    const entries = managedHookPaths(settings);
     if (isRecord(settings.statusLine) && isRepoHarnessManagedHookCommand(settings.statusLine.command)) entries.push('statusLine');
     if (!entries.length) return inactive;
     return {
@@ -424,36 +436,28 @@ function checkTargetInstall(
   return { id, describe, status: 'ok', detail: `installed at ${det.configPath}` };
 }
 
-function checkCodexTrustState(): DoctorCheckResult {
-  const id = 'codex-trust-state';
-  const describe = 'Codex user-level trust hash registration (~/.codex/config.toml)';
-  const configPath = path.join(homeDir(), '.codex', 'config.toml');
-  if (!fs.existsSync(configPath)) {
-    return { id, describe, status: 'na', detail: 'Codex config.toml not found' };
-  }
+/** Codex skips each user hook that it does not trust, so its own answer decides. rh reads the status and never writes trust. */
+function checkCodexTrustState(env: NodeJS.ProcessEnv = process.env): DoctorCheckResult {
+  const check = { id: 'codex-trust-state', describe: 'Codex trust status of the repo-harness hooks' };
+  let installed: number;
   try {
-    const raw = fs.readFileSync(configPath, 'utf-8');
-    let count = 0;
-    for (const line of raw.split('\n')) {
-      if (TRUST_STATE_LINE.test(line)) count++;
-    }
-    if (count === 0) {
-      return {
-        id,
-        describe,
-        status: 'warn',
-        detail: 'no user-level trust hashes registered (restart Codex and accept the trust prompt)',
-      };
-    }
-    return {
-      id,
-      describe,
-      status: 'ok',
-      detail: `${count} user-level trust hash entries`,
-    };
-  } catch (err) {
-    return { id, describe, status: 'fail', detail: `error reading config.toml: ${(err as Error).message}` };
+    const file = path.join(homeDir(), '.codex', 'hooks.json');
+    installed = fs.existsSync(file) ? managedHookPaths(readHostSettings(file)).length : 0;
+  } catch (error) {
+    return { ...check, status: 'fail', detail: (error as Error).message };
   }
+  if (installed === 0) return { ...check, status: 'na', detail: 'No repo-harness hooks are installed for Codex.' };
+  const codex = findCommandOnPath('codex', env);
+  if (codex === null) return { ...check, status: 'na', detail: 'codex not found on PATH' };
+  const listed = readCodexUserHooks(codex, env)?.filter(hook => isRepoHarnessManagedHookCommand(hook.command));
+  if (listed === undefined || listed.length < installed) {
+    const answer = listed === undefined ? 'Codex did not report the hook status' : `Codex lists ${listed.length} of ${installed} repo-harness hooks`;
+    return { ...check, status: 'warn', detail: `Trust status unknown: ${answer}. ${CODEX_HOOK_TRUST_STEP}` };
+  }
+  const skipped = listed.filter(hook => !hook.enabled || (hook.trust !== 'trusted' && hook.trust !== 'managed'));
+  if (skipped.length === 0) return { ...check, status: 'ok', detail: `Codex trusts ${listed.length} repo-harness hooks.` };
+  const names = skipped.map(hook => `${hook.event} (${hook.enabled ? hook.trust : 'disabled'})`).join(', ');
+  return { ...check, status: 'warn', detail: `Codex skips ${skipped.length} of ${listed.length} repo-harness hooks: ${names}. ${CODEX_HOOK_TRUST_STEP}` };
 }
 
 function checkSecurityConfig(report: SecurityScanReport): DoctorCheckResult {
