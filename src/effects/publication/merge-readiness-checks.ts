@@ -36,6 +36,9 @@ export interface CommitCheck extends ProviderCheck {
 const GITHUB_APP_URL = /^https:\/\/github\.com\/apps\/([A-Za-z0-9_.-]+)$/u;
 const GITHUB_APP_SLUG = /^[A-Za-z0-9_.-]+$/u;
 const MAX_COMMIT_STATUS_PAGES = 30;
+/** GitHub's default page size avoids HTTP 502 timeouts on large multi-attempt runs. */
+const ATTEMPT_JOBS_PER_PAGE = 30;
+const MAX_ATTEMPT_JOB_PAGES = 100;
 
 function positiveSafeIntOrNull(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null;
@@ -495,17 +498,59 @@ function attemptJob(value: unknown, reader: ProviderReader): AttemptJob {
   });
 }
 
-function attemptJobs(value: unknown, reader: ProviderReader): AttemptJob[] {
+interface AttemptJobsPage {
+  readonly total_count: number;
+  readonly jobs: readonly AttemptJob[];
+}
+
+function parseAttemptJobsPage(value: unknown, reader: ProviderReader): AttemptJobsPage {
   const page = reader.object(value, 'required check attempt jobs');
-  if (!Array.isArray(page.jobs) || !Number.isSafeInteger(page.total_count) || Number(page.total_count) < 1
-    || Number(page.total_count) >= 100) {
+  if (!Array.isArray(page.jobs) || !Number.isSafeInteger(page.total_count) || Number(page.total_count) < 1) {
     reader.fail('provider_data_incomplete', 'required check attempt jobs were not exhaustively observed');
   }
-  const jobs = page.jobs.map(entry => attemptJob(entry, reader));
-  if (jobs.length !== page.total_count) {
-    reader.fail('provider_data_incomplete', 'required check attempt jobs were not exhaustively observed');
+  return {
+    total_count: Number(page.total_count),
+    jobs: page.jobs.map(entry => attemptJob(entry, reader)),
+  };
+}
+
+function* attemptJobs(
+  runApiPath: string,
+  attempt: number,
+  reader: ProviderReader,
+): Generator<ProviderRequest, AttemptJob[], unknown> {
+  const jobs: AttemptJob[] = [];
+  const seenIds = new Set<number>();
+  let expectedTotal: number | null = null;
+  for (let page = 1; page <= MAX_ATTEMPT_JOB_PAGES; page++) {
+    const parsed = parseAttemptJobsPage(
+      yield { args: ['api', `${runApiPath}/attempts/${attempt}/jobs?per_page=${ATTEMPT_JOBS_PER_PAGE}&page=${page}`] },
+      reader,
+    );
+    if (expectedTotal === null) {
+      expectedTotal = parsed.total_count;
+      if (expectedTotal > ATTEMPT_JOBS_PER_PAGE * MAX_ATTEMPT_JOB_PAGES) {
+        reader.fail('provider_data_incomplete', 'required check attempt jobs were not exhaustively observed');
+      }
+    } else if (parsed.total_count !== expectedTotal) {
+      reader.fail('provider_data_incomplete', 'required check attempt jobs total_count changed during pagination');
+    }
+    if (parsed.jobs.length === 0) {
+      reader.fail('provider_data_incomplete', 'required check attempt jobs were not exhaustively observed');
+    }
+    for (const job of parsed.jobs) {
+      if (seenIds.has(job.id)) {
+        reader.fail('provider_data_incomplete', 'required check attempt jobs contained duplicate job identities');
+      }
+      seenIds.add(job.id);
+      jobs.push(job);
+    }
+    if (jobs.length > expectedTotal) {
+      reader.fail('provider_data_incomplete', 'required check attempt jobs were not exhaustively observed');
+    }
+    if (jobs.length === expectedTotal) return jobs;
   }
-  return jobs;
+  reader.fail('provider_data_incomplete', 'required check attempt jobs were not exhaustively observed');
 }
 
 interface AnnotationEvidence {
@@ -607,7 +652,7 @@ function* checkEvidence(
   if (run.run_attempt === 1 && (check.bucket === 'pass' || check.bucket === 'pending')) return null;
   const pages: AttemptJob[][] = [];
   for (let attempt = 1; attempt <= run.run_attempt; attempt++) {
-    pages.push(attemptJobs(yield { args: ['api', `${link.run_api_path}/attempts/${attempt}/jobs?per_page=100`] }, reader));
+    pages.push(yield* attemptJobs(link.run_api_path, attempt, reader));
   }
   const linked = pages.flat().find(job => job.id === link.job_id);
   if (!linked) reader.fail('provider_data_incomplete', 'required check job link does not resolve');
