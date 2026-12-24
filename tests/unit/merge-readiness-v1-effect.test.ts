@@ -867,7 +867,7 @@ function evidenceGh(scenario: EvidenceScenario): NonNullable<PublicationReadines
       }]);
     }
     if (path === 'repos/example/repo-harness/actions/runs/123') return { status: 0, stdout: JSON.stringify(run) };
-    if (path === 'repos/example/repo-harness/actions/runs/123/attempts/1/jobs?per_page=100') {
+    if (path === 'repos/example/repo-harness/actions/runs/123/attempts/1/jobs?per_page=30&page=1') {
       return { status: 0, stdout: JSON.stringify({ total_count: other?.job ? 4 : 3, jobs: [
         job(456, scenario === 'missing-previous-job' ? 'renamed summary job' : SUMMARY_JOB,
           other?.summary ?? (skipping ? 'skipped' : rerunning ? 'success' : 'failure'), SUMMARY_STEP),
@@ -876,7 +876,7 @@ function evidenceGh(scenario: EvidenceScenario): NonNullable<PublicationReadines
         ...other?.job ? [job(462, other.job, 'failure', 'Run job tests')] : [],
       ] }) };
     }
-    if (path === 'repos/example/repo-harness/actions/runs/123/attempts/2/jobs?per_page=100') {
+    if (path === 'repos/example/repo-harness/actions/runs/123/attempts/2/jobs?per_page=30&page=1') {
       return { status: 0, stdout: JSON.stringify({ total_count: 3, jobs: [
         job(789, SUMMARY_JOB, rerunning ? null : skippedRerun ? 'skipped' : 'success', SUMMARY_STEP),
         job(760, SHARD_ONE, 'success', SHARD_STEP),
@@ -1108,6 +1108,132 @@ test('a rerun whose preserved summary job is missing fails closed instead of inv
   const identity = observeProviderReadinessIdentity({ ...input, gh_runner });
   expect(() => observeProviderReadinessFacts(identity, receipt, { ...input, gh_runner }))
     .toThrow('did not preserve the failed job');
+});
+
+test.each([
+  ['70 jobs across 3 pages', 70, 3],
+  ['105 jobs across 4 pages (>= 100)', 105, 4],
+] as const)('attempt jobs paginate at per_page=30 and collect full evidence (%s)', (_label, totalJobs, expectedPages) => {
+  const source = fakeGh();
+  const makeJob = (id: number, name: string, conclusion: string, step: string, checkRun: string | null = null) => ({
+    id, name, status: 'completed', conclusion,
+    steps: [{ name: step, number: 1, status: 'completed', conclusion }],
+    check_run_url: checkRun,
+  });
+  const buildAttempt = (offset: number, failed: boolean) => Array.from({ length: totalJobs }, (_, index) => {
+    const id = offset + index + 1;
+    if (index === 40) {
+      return makeJob(id, SHARD_ONE, failed ? 'failure' : 'success', SHARD_STEP,
+        failed ? 'https://api.github.com/repos/example/repo-harness/check-runs/77' : null);
+    }
+    if (index === totalJobs - 1) {
+      return makeJob(id, SUMMARY_JOB, failed ? 'failure' : 'success', SUMMARY_STEP);
+    }
+    return makeJob(id, `extra-job-${index}`, 'success', 'Run');
+  });
+  const attempt1 = buildAttempt(1_000, true);
+  const attempt2 = buildAttempt(2_000, false);
+  const summaryJobAttempt2Id = attempt2[totalJobs - 1]!.id;
+  const attemptJobCalls: string[] = [];
+  const gh_runner: NonNullable<PublicationReadinessInput['gh_runner']> = (args) => {
+    const path = args[1] ?? '';
+    if (isCheckRead(args)) {
+      return checkReply([{
+        name: SUMMARY_JOB, bucket: 'pass',
+        link: `https://github.com/example/repo-harness/actions/runs/123/job/${summaryJobAttempt2Id}`,
+      }]);
+    }
+    if (path === 'repos/example/repo-harness/actions/runs/123') {
+      return { status: 0, stdout: JSON.stringify({
+        path: '.github/workflows/ci.yml', event: 'pull_request', head_sha: HEAD,
+        status: 'completed', conclusion: 'success', run_attempt: 2, workflow_id: 99,
+        pull_requests: [{ number: receipt.pr_number, head: { sha: HEAD }, base: { sha: BASE } }],
+      }) };
+    }
+    const pageMatch = /^repos\/example\/repo-harness\/actions\/runs\/123\/attempts\/([12])\/jobs\?per_page=30&page=(\d+)$/u.exec(path);
+    if (pageMatch) {
+      attemptJobCalls.push(path);
+      const list = pageMatch[1] === '1' ? attempt1 : attempt2;
+      const pageNum = Number(pageMatch[2]);
+      const start = (pageNum - 1) * 30;
+      return { status: 0, stdout: JSON.stringify({ total_count: list.length, jobs: list.slice(start, start + 30) }) };
+    }
+    if (path === 'repos/example/repo-harness/check-runs/77/annotations?per_page=100') {
+      return { status: 0, stdout: JSON.stringify([{ title: 'session-runtime > chunk boundary',
+        message: 'AssertionError: expected 200 but received 500' }]) };
+    }
+    if (path.startsWith('repos/example/repo-harness/contents/.github/workflows/ci.yml?ref=')) {
+      return { status: 0, stdout: JSON.stringify({ type: 'file', path: '.github/workflows/ci.yml',
+        encoding: 'base64', content: Buffer.from(workflowDefinition()).toString('base64') }) };
+    }
+    return source(args);
+  };
+  const verdict = collectPullRequestMergeReadiness({
+    ...input, gh_runner,
+    test_execution_reader: () => ({ status: 'available', executed: ['session-runtime > chunk boundary'], skipped: [] }),
+  });
+  expect(verdict.ready).toBe(true);
+  expect(verdict.blockers).toEqual([]);
+  expect(verdict.check_failures).toHaveLength(1);
+  expect(verdict.check_failures[0]).toMatchObject({
+    association: 'declared_needs',
+    failed: { run_id: 123, attempt: 1, job_id: attempt1[40]!.id, job_name: SHARD_ONE },
+    summary: { run_id: 123, attempt: 1, job_id: attempt1[totalJobs - 1]!.id, job_name: SUMMARY_JOB },
+    retry: { attempts: 2, outcome: 'failed_then_passed', revalidated: true, latest: { job_id: summaryJobAttempt2Id } },
+  });
+  const expectedCalls = [1, 2].flatMap(attempt =>
+    Array.from({ length: expectedPages }, (_, idx) =>
+      `repos/example/repo-harness/actions/runs/123/attempts/${attempt}/jobs?per_page=30&page=${idx + 1}`));
+  expect(attemptJobCalls).toEqual(expectedCalls);
+});
+
+test.each([
+  ['empty second page', 2, (page: number, job: (id: number) => Record<string, unknown>) => page === 1
+    ? { total_count: 70, jobs: Array.from({ length: 30 }, (_, idx) => job(100 + idx)) }
+    : { total_count: 70, jobs: [] }],
+  ['inconsistent total_count across pages', 2, (page: number, job: (id: number) => Record<string, unknown>) => page === 1
+    ? { total_count: 70, jobs: Array.from({ length: 30 }, (_, idx) => job(100 + idx)) }
+    : { total_count: 69, jobs: Array.from({ length: 30 }, (_, idx) => job(200 + idx)) }],
+  ['duplicate job ID across pages', 2, (page: number, job: (id: number) => Record<string, unknown>) => page === 1
+    ? { total_count: 35, jobs: Array.from({ length: 30 }, (_, idx) => job(100 + idx)) }
+    : { total_count: 35, jobs: [job(129), job(130), job(131), job(132), job(133)] }],
+  ['jobs exceeding total_count', 2, (page: number, job: (id: number) => Record<string, unknown>) => page === 1
+    ? { total_count: 35, jobs: Array.from({ length: 30 }, (_, idx) => job(100 + idx)) }
+    : { total_count: 35, jobs: Array.from({ length: 6 }, (_, idx) => job(200 + idx)) }],
+  ['total_count exceeding page cap', 1, (_page: number, job: (id: number) => Record<string, unknown>) => ({
+    total_count: 3001, jobs: Array.from({ length: 30 }, (_, idx) => job(100 + idx)),
+  })],
+] as const)('attempt jobs pagination fails closed with provider_data_incomplete on %s', (_label, expectedCalls, pageReply) => {
+  const source = fakeGh();
+  const makeJob = (id: number) => ({
+    id, name: id === 100 ? SUMMARY_JOB : `job-${id}`, status: 'completed', conclusion: 'failure',
+    steps: [{ name: SUMMARY_STEP, number: 1, status: 'completed', conclusion: 'failure' }],
+    check_run_url: null,
+  });
+  let attemptJobCalls = 0;
+  const gh_runner: NonNullable<PublicationReadinessInput['gh_runner']> = (args) => {
+    const path = args[1] ?? '';
+    if (isCheckRead(args)) {
+      return checkReply([{ name: SUMMARY_JOB, bucket: 'fail', link: 'https://github.com/example/repo-harness/actions/runs/123/job/100' }]);
+    }
+    if (path === 'repos/example/repo-harness/actions/runs/123') {
+      return { status: 0, stdout: JSON.stringify({
+        path: '.github/workflows/ci.yml', event: 'pull_request', head_sha: HEAD,
+        status: 'completed', conclusion: 'failure', run_attempt: 1, workflow_id: 99,
+        pull_requests: [{ number: receipt.pr_number, head: { sha: HEAD }, base: { sha: BASE } }],
+      }) };
+    }
+    const pageMatch = /^repos\/example\/repo-harness\/actions\/runs\/123\/attempts\/1\/jobs\?per_page=30&page=(\d+)$/u.exec(path);
+    if (pageMatch) {
+      attemptJobCalls += 1;
+      return { status: 0, stdout: JSON.stringify(pageReply(Number(pageMatch[1]), makeJob)) };
+    }
+    return source(args);
+  };
+  const verdict = collectPullRequestMergeReadiness({ ...input, gh_runner });
+  expect(verdict.ready).toBe(false);
+  expect(verdict.blockers.map(blocker => blocker.code)).toContain('provider_data_incomplete');
+  expect(attemptJobCalls).toBe(expectedCalls);
 });
 
 const MATRIX = 'build, typecheck, test (matrix)';
@@ -1460,7 +1586,7 @@ describe('Superseding same-workflow Actions check runs', () => {
           });
         }
       }
-      const jobsMatch = /^repos\/example\/repo-harness\/actions\/runs\/(\d+)\/attempts\/1\/jobs\?per_page=100$/u.exec(path);
+      const jobsMatch = /^repos\/example\/repo-harness\/actions\/runs\/(\d+)\/attempts\/1\/jobs\?per_page=30&page=1$/u.exec(path);
       if (jobsMatch) {
         const group = runsById.get(Number(jobsMatch[1]));
         if (group !== undefined) {
@@ -1776,10 +1902,10 @@ describe('Superseding same-workflow Actions check runs', () => {
               pull_requests: [{ number: receipt.pr_number, head: { sha: HEAD }, base: { sha: BASE } }],
             });
           }
-          if (path === 'repos/example/repo-harness/actions/runs/101/attempts/1/jobs?per_page=100') {
+          if (path === 'repos/example/repo-harness/actions/runs/101/attempts/1/jobs?per_page=30&page=1') {
             return json({ total_count: attempt1Jobs.length, jobs: attempt1Jobs });
           }
-          if (path === 'repos/example/repo-harness/actions/runs/101/attempts/2/jobs?per_page=100') {
+          if (path === 'repos/example/repo-harness/actions/runs/101/attempts/2/jobs?per_page=30&page=1') {
             return json({ total_count: attempt2Jobs.length, jobs: attempt2Jobs });
           }
           if (path.startsWith('repos/example/repo-harness/contents/.github/workflows/ci.yml?ref=')) {

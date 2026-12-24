@@ -142,7 +142,7 @@ const SHA = GIT_OID_SOURCE;
  * list can gain a pull request later.
  */
 const BY_SHA = [new RegExp(`/contents/[^?]+\\?ref=${SHA}$`, 'u'), new RegExp(`/git/commits/${SHA}$`, 'u'),
-  /\/pulls\/\d+$/u, /\/actions\/runs\/\d+\/attempts\/\d+\/jobs\?per_page=100$/u, /\/check-runs\/\d+\/annotations\?per_page=100$/u];
+  /\/pulls\/\d+$/u, /\/actions\/runs\/\d+\/attempts\/\d+\/jobs\?per_page=\d+&page=\d+$/u, /\/check-runs\/\d+\/annotations\?per_page=100$/u];
 /** The changed-file pages belong to the head and base of the pull request that reads them. */
 const FILE_PAGE = /\/pulls\/\d+\/files\?per_page=\d+&page=\d+$/u;
 
@@ -171,8 +171,11 @@ function stableContent(path: string, answer: GhAnswer): boolean {
   if (answer.status !== 0) return false;
   if (/\/pulls\/\d+$/u.test(path)) return json(answer.stdout)?.merged === true;
   if (path.includes('/attempts/')) {
-    const jobs = json(answer.stdout)?.jobs;
-    return Array.isArray(jobs) && jobs.every(job => typeof (job as { conclusion?: unknown } | null)?.conclusion === 'string');
+    const body = json(answer.stdout);
+    const jobs = body?.jobs;
+    // Cache only a complete single-page attempt: a partial page cannot prove later pages are final.
+    return Array.isArray(jobs) && jobs.length > 0 && body?.total_count === jobs.length
+      && jobs.every(job => typeof (job as { conclusion?: unknown } | null)?.conclusion === 'string');
   }
   return true;
 }

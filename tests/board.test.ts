@@ -955,6 +955,29 @@ test('keyed sources reuse an observed key until it changes or ages out, skip thr
   expect(readinessKey({ repository_id: 1, default_branch: 'main', read: baseRead, reads: [baseRead] })).not.toBeNull();
   expect(readinessKey({ repository_id: 1, default_branch: 'main', read: { ...baseRead, readiness_inputs: { ...baseRead.readiness_inputs, updated_at: null } }, reads: [baseRead] })).toBeNull();
   expect(readinessKey({ repository_id: 1, default_branch: 'main', read: { ...baseRead, readiness_inputs: { ...baseRead.readiness_inputs, review_comment_count: null } }, reads: [baseRead] })).toBeNull();
+
+  // Attempt-jobs transport cache stores only a complete single-page finished attempt, never a partial or empty page.
+  const attemptStore = createKeyedSources();
+  const pins = { head_sha: 'a'.repeat(40), base_sha: 'b'.repeat(40) };
+  const attemptCalls: string[] = [];
+  const runAttempt = attemptStore.transport(pins, REPLAY_NOW, (args) => {
+    attemptCalls.push(args[1]!);
+    if (args[1]!.includes('/runs/1/')) return { status: 0, stdout: JSON.stringify({ total_count: 1, jobs: [{ id: 1, conclusion: 'success' }] }) };
+    if (args[1]!.includes('/runs/2/')) return { status: 0, stdout: JSON.stringify({ total_count: 70, jobs: [{ id: 1, conclusion: 'success' }] }) };
+    return { status: 0, stdout: JSON.stringify({ total_count: 1, jobs: [] }) };
+  });
+  for (const runId of [1, 2, 3]) {
+    const args = ['api', `repos/o/r/actions/runs/${runId}/attempts/1/jobs?per_page=30&page=1`, '--hostname', 'github.com'];
+    runAttempt(args);
+    runAttempt(args);
+  }
+  expect(attemptCalls).toEqual([
+    'repos/o/r/actions/runs/1/attempts/1/jobs?per_page=30&page=1',
+    'repos/o/r/actions/runs/2/attempts/1/jobs?per_page=30&page=1',
+    'repos/o/r/actions/runs/2/attempts/1/jobs?per_page=30&page=1',
+    'repos/o/r/actions/runs/3/attempts/1/jobs?per_page=30&page=1',
+    'repos/o/r/actions/runs/3/attempts/1/jobs?per_page=30&page=1',
+  ]);
 });
 
 test('keyed sources reuse merged and closed PR reads when updated_at is unchanged and re-read on update, reopen, missing/conflicting updated_at, incomplete read or max age (#3892)', async () => {
@@ -3138,7 +3161,7 @@ test('board read: an optional readiness read over the gh stdout limit fails the 
         name: 'Required / CI', head_sha: args[1].split('/')[4], status: 'completed', conclusion: 'failure',
         app: { id: 15368, slug: 'github-actions' }, details_url: `https://github.com/${repository}/actions/runs/41/job/42`,
       }] }]) };
-      if (path === `repos/${repository}/actions/runs/41/attempts/1/jobs?per_page=100`) return { status: 0, stdout: JSON.stringify({ total_count: 1, jobs: [failedJob] }) };
+      if (path === `repos/${repository}/actions/runs/41/attempts/1/jobs?per_page=30&page=1`) return { status: 0, stdout: JSON.stringify({ total_count: 1, jobs: [failedJob] }) };
       if (path === `repos/${repository}/check-runs/77/annotations?per_page=100`) return annotations;
       return args.at(-1) === 'github.com' || args.includes(`github.com/${repository}`) ? readiness(args) : board(args);
     };
