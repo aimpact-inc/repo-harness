@@ -255,7 +255,14 @@ describe('update leftover summary', () => {
       process.env.HOME = join(root, 'home');
       process.env.REPO_HARNESS_HOME = join(root, 'home', '.repo-harness');
       delete process.env.REPO_HARNESS_BUN_EXECUTABLE;
-      expect(updateLeftoverSummary(join(root, 'cwd'), false)).toBe('0 leftovers (0 removable). Run: rh upgrade');
+      const cwd = join(root, 'cwd');
+      expect(updateLeftoverSummary(cwd, false)).toBe('0 leftovers (0 removable). Run: rh upgrade');
+      expect(spawnSync('git', ['init', '-q'], { cwd }).status).toBe(0);
+      const ignore = join(cwd, '.gitignore');
+      const edited = '# BEGIN: repo-harness generated-runtime\npersonal/\n# END: repo-harness generated-runtime\n';
+      writeFileSync(ignore, edited);
+      expect(updateLeftoverSummary(cwd, false)).toBe('Managed .gitignore block refresh pending; run rh upgrade --scope project --apply');
+      expect(readFileSync(ignore, 'utf8')).toBe(edited);
     } finally {
       for (const key of keys) {
         if (previous[key] === undefined) delete process.env[key];
@@ -281,6 +288,12 @@ describe('update leftover summary', () => {
       reason: 'Fixture leftover for the update summary line.',
     }));
     expect(formatUpgradeSummaryLine(checkResult({ items }))).toBe('400 leftovers (1 removable). Run: rh upgrade');
+  });
+
+  test('summary line omits raw ignore notices and reports only pending refreshes', () => {
+    const ignoreNotice = 'private/path\ntoken=abc';
+    expect(formatUpgradeSummaryLine(checkResult({ ignoreNotice }))).toBe('Managed .gitignore block refresh pending; run rh upgrade --scope project --apply');
+    expect(formatUpgradeSummaryLine(checkResult({ apply: true, exitCode: 0, ignoreNotice }))).toBe('0 leftovers (0 removable). Run: rh upgrade');
   });
 
   test('summary line reports a failed check as a warning with redacted error text', () => {

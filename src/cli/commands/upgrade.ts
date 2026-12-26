@@ -509,19 +509,21 @@ export function leftoverCheckWarning(reason: string): string {
 /**
  * The one line that `rh update` prints after an install. The package
  * that ran the check writes it, so an updater from an older release never
- * parses this release's result shape. Paths stay out of the line; only counts
- * and the redacted error appear.
+ * parses this release's result shape. Keep paths and raw notices out of the line.
  */
 export function formatUpgradeSummaryLine(result: UpgradeResult): string {
   if (result.error) return leftoverCheckWarning(redactProcessOutput(result.error.trim()));
-  const parts = [formatLegacyLeftoverSummary(result.items)];
+  const ignorePending = !result.apply && result.ignoreNotice !== undefined;
+  const parts = ignorePending && !result.items.length ? [] : [formatLegacyLeftoverSummary(result.items)];
+  if (ignorePending) parts.push('Managed .gitignore block refresh pending');
   const candidates = result.legacyWorktrees?.candidates ?? [];
   const deferred = candidates.filter((candidate) => candidate.verdict === 'deferred').length;
   const total = candidates.filter((candidate) => candidate.verdict === 'remove').length + deferred;
   if (total > 0) {
     const proof = deferred > 0 ? ` (${deferred} need${deferred === 1 ? 's' : ''} provider proof)` : '';
-    parts.push(`${total} legacy sibling worktree${total === 1 ? '' : 's'} can be removed${proof}; run rh upgrade --scope project --apply`);
+    parts.push(`${total} legacy sibling worktree${total === 1 ? '' : 's'} can be removed${proof}`);
   }
+  if (ignorePending || total > 0) parts.push('run rh upgrade --scope project --apply');
   return parts.join('; ');
 }
 
