@@ -44,7 +44,6 @@ export interface OfficeSetupReads {
 const HC_STATUS_COMMAND = "hc server status";
 const GH_STATUS_COMMAND = "gh auth status";
 const REGISTER_COMMAND = "rh init";
-const OPERATOR_COMMAND = "rh operator serve";
 const ADD_REMOTE_COMMAND = "git remote add origin <url>";
 const GITHUB_ID_COMMAND = "gh api repos/{owner}/{repo} --jq .id";
 /** `rh update` installs hc when it is missing and updates it to the pinned floor. */
@@ -183,7 +182,7 @@ export function officeSetupRows(
   // 3. repository
   let repoRow: OfficeSetupRow;
   if (reads.repositoriesError && reads.repositories.length === 0) {
-    repoRow = row("repository", "unknown", t("repositories.failed.body"), [OPERATOR_COMMAND]);
+    repoRow = row("repository", "unknown", t("repositories.failed.body"), []);
   } else if (reads.repositories.length === 0) {
     repoRow = row("repository", "missing", t("board.office.setup.repository.none"), [
       REGISTER_COMMAND,

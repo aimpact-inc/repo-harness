@@ -252,7 +252,7 @@ describe("Home on live reads", () => {
     expect(app.texts()).toContain("rh init");
     await app.press("id:offline");
     await app.waitFor(`text:${translate("en", "home.problem.offline")}`);
-    expect(app.texts()).toContain("rh operator serve");
+    expect(app.texts()).toContain(translate("en", "home.problem.offline.body"));
   });
 
   test("reads the board again in the background and keeps the page while it reads", async () => {

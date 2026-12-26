@@ -32,8 +32,6 @@ export interface HomeSources {
 type Problem = "offline" | "outdated" | "registry" | "none" | "service" | "key" | "agent" | "denied" | "ended" | "failed";
 
 const COMMAND: Partial<Record<Problem, string>> = {
-  offline: "rh operator serve",
-  outdated: "rh update",
   none: "rh init",
   service: "rh board supervisor",
   key: "rh board supervisor",
@@ -41,7 +39,6 @@ const COMMAND: Partial<Record<Problem, string>> = {
 
 const REFUSAL: Readonly<Record<string, Problem>> = {
   server_unavailable: "offline",
-  // An `rh` from before this read has no POST here.
   method_not_allowed: "outdated",
   supervisor_not_running: "service",
   supervisor_key_unreadable: "key",

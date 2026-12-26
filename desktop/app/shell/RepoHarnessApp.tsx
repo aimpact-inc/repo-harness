@@ -120,7 +120,7 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
           hostStatus.set({
             phase: "error",
             errorCode: "serve_start_failed",
-            nextAction: 'Run "rh operator serve --port 0" in Terminal to see why it does not start.',
+            nextAction: 'Restart Repo Harness Desktop. If the problem persists, reinstall the app.',
             detail: err instanceof Error ? err.message : String(err),
           });
         }

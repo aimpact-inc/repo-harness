@@ -1,13 +1,14 @@
 name: Desktop
 
-# The NSH desktop console in desktop/. Runs when desktop/, this workflow, or the root contracts/assets it imports change.
+# Desktop packages include the CLI from this checkout.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'desktop/**'
       - '.github/workflows/desktop.yml'
-      - 'src/core/**'
+      - 'src/**'
+      - 'bun.lock'
       - 'assets/herdr/github-events/bot-event.mjs'
       - 'assets/herdr/github-events/bot-event.d.mts'
       - 'assets/review-hazards.v1.json'
@@ -22,7 +23,8 @@ on:
     paths:
       - 'desktop/**'
       - '.github/workflows/desktop.yml'
-      - 'src/core/**'
+      - 'src/**'
+      - 'bun.lock'
       - 'assets/herdr/github-events/bot-event.mjs'
       - 'assets/herdr/github-events/bot-event.d.mts'
       - 'assets/review-hazards.v1.json'
@@ -83,10 +85,20 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - run: bun install --frozen-lockfile
+        working-directory: .
+      - run: bun install --frozen-lockfile
       - run: bun run check:ui
       - run: bun run typecheck
       - run: bun run test
       - run: bun run build
+      - name: Package macOS app
+        run: bun run package:macos --out "$RUNNER_TEMP/package"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: repo-harness-desktop-macos
+          path: ${{ runner.temp }}/package/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
 
   windows:
     name: Desktop / Windows
@@ -123,6 +135,8 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+        working-directory: .
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run test
@@ -173,6 +187,8 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      - run: bun install --frozen-lockfile
+        working-directory: .
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run test

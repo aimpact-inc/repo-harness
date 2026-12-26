@@ -29,8 +29,8 @@ const HANDSHAKE_LINE_MAX_BYTES: usize = 8_192;
 const SHELL_REPAIR: &str =
     r#"Check that "$SHELL -ilc true" finishes quickly in Terminal, then reopen the app."#;
 const SERVE_REPAIR: &str =
-    r#"Run "rh operator serve --port 0" in Terminal to see why it does not start."#;
-const UPDATE_REPAIR: &str = r#"Run "rh update", then reopen the app."#;
+    "Restart Repo Harness Desktop. If the problem persists, reinstall the app.";
+const UPDATE_REPAIR: &str = "Update Repo Harness Desktop, then reopen the app.";
 
 #[derive(Debug, Clone)]
 pub enum StartError {
@@ -500,7 +500,7 @@ fn verify_health(origin: &str) -> Result<String, StartError> {
         )),
         HealthCheck::ServerNewer { protocol, .. } => Err(StartError::new(
             "protocol_unsupported",
-            "Update Repo Harness Desktop so it matches the newer rh CLI.",
+            UPDATE_REPAIR,
             Some(format!(
                 "Desktop requires Operator Protocol {SUPPORTED_PROTOCOL}. The server reported {protocol}."
             )),
@@ -647,7 +647,7 @@ mod tests {
             ),
         ] {
             assert_eq!(status.error_code.as_deref(), Some(code));
-            assert!(status.next_action.unwrap().contains("rh update"));
+            assert!(status.next_action.unwrap().contains("Update Repo Harness Desktop"));
             assert!(status.detail.unwrap().contains("Operator Protocol 4"));
             assert!(status.origin.is_none());
         }

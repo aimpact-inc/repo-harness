@@ -2,44 +2,58 @@
 
 Native desktop app for the repo-harness Operator console, built with NSH v0.11.0 (`app/`, `nsh.json`) and a Rust host module (`ext/repo-harness-native`).
 
+## Install
+
+Install the macOS app or extract the entire Windows or Linux archive. Desktop includes Bun, the CLI and its production dependencies. Keep the application files together. A separate npm installation and `rh install` are unnecessary for startup. To update the bundled CLI, replace Desktop.
+
+Desktop shares repository registrations and settings with the standalone CLI. It respects an existing host profile and its operator selection. It does not install hooks, change the system PATH or update an npm installation. External tools such as Git, GitHub CLI, Herdr and agent clients still apply to the features that use them.
+
+For a terminal command such as `rh init`, use the included launcher from the target repository. On macOS, for example:
+
+```bash
+"/Applications/Repo Harness.app/Contents/Resources/rh/bin/rh" init
+```
+
+On Windows use `rh\bin\rh.cmd` under the extracted directory. On Linux use `rh/bin/rh`. The independent npm package remains available for a global `rh` command.
+
 ## How it starts
 
-1. Reads the login shell environment once through `$SHELL -ilc` with a UUID marker and `/usr/bin/env -0`. A Finder or Dock launch has only the system PATH, so the `rh` CLI and its tools come from this environment.
-2. Spawns `rh operator serve --port 0 --exit-on-stdin-close` with the captured environment and parses the single-line JSON handshake (`{"url":"http://127.0.0.1:<port>","write_token":"...","protocol":4}`).
-3. Verifies `GET /healthz` (`ok: true`, `service: "repo-harness-operator"`, `protocol: 4`, `version`). The console opens only for Operator Protocol 4. A Protocol 3 server prints a URL in place of the startup JSON, so the app refuses it at startup and instructs the user to run `rh update`.
+1. Reads the login shell environment once through `$SHELL -ilc` with a UUID marker and `/usr/bin/env -0`. This supplies the environment for external tools. The packaged host locates its own runtime relative to the executable.
+2. Uses the bundled CLI to start `rh operator serve --port 0 --exit-on-stdin-close` with the captured environment and parses the single-line JSON handshake (`{"url":"http://127.0.0.1:<port>","write_token":"...","protocol":4}`).
+3. Verifies `GET /healthz` (`ok: true`, `service: "repo-harness-operator"`, `protocol: 4`, `version`). The console opens only for Operator Protocol 4. A Protocol 3 server prints a URL in place of the startup JSON, so the app refuses it at startup and asks the user to update Desktop.
 4. Keeps `write_token` in Rust memory (`ext/repo-harness-native/src/state.rs`). TSX reads JSON APIs directly from `127.0.0.1` (`nsh.json` restricts network capability to loopback and `openUrl` to `http`/`https`) and sends writes through `OperatorHost.postWrite`, which injects `X-Repo-Harness-Write-Token`.
 5. Publishes host transitions (`starting`, `ready`, `error`, `serve_exited`, `stopped`) through a monotonic status sequence and `OperatorHost.waitStatus(after_seq)`.
 6. Closes the managed server cleanly when quitting (`Application.on("quit")`, component cleanup, `libc::atexit`, and `--exit-on-stdin-close` on crashes or `SIGKILL`).
 
 ## Develop
 
-Requires `nsh` v0.11.0, Rust (`edition = "2024"`, Rust >= 1.97), `bun`, and a Protocol 4 `rh` CLI on `PATH`:
+Use `nsh` v0.11.0, Rust 1.97 or later and Bun. The debug host runs the checkout with the developer’s Bun. From `desktop/`:
 
 ```bash
-bun install
+(cd .. && bun install --frozen-lockfile)
+bun install --frozen-lockfile
 bun run typecheck
 bun run test
 bun run start      # run with NSH dev host and hot reload
 bun run build      # compile TSX bundle into .nsh/out/
 ```
 
-Run the package command on the target OS. Packages go to `.nsh/out/` by default.
+Run the package command on the target OS and CPU. The scripts pack the checkout, install locked production dependencies, add Bun, sign the macOS app and create the final archive. Direct `nsh package` omits the CLI. Packages go to `.nsh/out/` by default. Use `--out` with a new directory for a repeat build.
 
 | OS | Command | Output |
 | --- | --- | --- |
-| macOS | `bun run package:macos` | Ad hoc signed `.app` bundle |
+| macOS | `bun run package:macos` | Ad hoc signed `.app` and `.tar.gz` archive |
 | Windows | `bun run package:windows` | `.zip` archive |
 | Linux | `bun run package:linux` | `.tar.gz` archive |
 
-To package for Apple silicon in a custom output folder, run this command.
+For example, on a Mac:
 
 ```bash
-nsh package --target macos --sign - --arch arm64 -o /tmp/rh-nsh-pkg
+bun run package:macos --out /tmp/rh-nsh-pkg
 ```
 
-## Host acceptance checks (coordinator)
+## Verify the package
 
-`bun run typecheck` and `bun run test` run Rust unit tests (`ext/repo-harness-native`) and headless NSH TSX suites without launching the packaged `.app` or spawning `rh`. Run host acceptance on a packaged `.app` with a disposable `HOME`:
+Each package build runs the bundled CLI with an empty home and a private PATH. It checks the Operator handshake, health, CLI version, shutdown on stdin close and the worktree command.
 
-- **D1 (Protocol 3 rejection)**: launch against a Protocol 3 `rh` binary and verify `StartupErrorView` displays `serve_url_invalid` / `protocol_unsupported` with diagnostics and zero orphan `rh` processes after quit.
-- **D2 (Protocol 4 live)**: launch against a Protocol 4 `rh` wrapper in an isolated `HOME` with a registered repository, verify child `rh operator serve --port 0 --exit-on-stdin-close`, navigate workspaces in Light and Dark themes, and verify the child server exits cleanly on quit.
+For a native smoke test, open the extracted app with a disposable home and no global CLI. Check the repository list. Verify that the child exits on quit. A missing runtime must direct the user to reinstall Desktop, even if a global `rh` is available.

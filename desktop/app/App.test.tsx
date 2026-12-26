@@ -258,11 +258,11 @@ describe("desktop diagnostics", () => {
     const diag = formatDiagnosticsText({
       phase: "error",
       errorCode: "cli_not_found",
-      nextAction: "Install rh",
+      nextAction: "Reinstall Repo Harness Desktop",
       detail: "missing binary",
     });
     expect(diag).toContain("code: cli_not_found");
-    expect(diag).toContain("next_action: Install rh");
+    expect(diag).toContain("next_action: Reinstall Repo Harness Desktop");
     expect(diag).toContain("detail: missing binary");
 
     expect(translate("en", "nav.docs")).toBe("Docs");
@@ -309,14 +309,14 @@ describe("NSH desktop shell rendering", () => {
     const allTexts = app.texts();
     expect(allTexts).toContain("Repo Harness could not start");
     expect(allTexts).toContain("cli_not_found");
-    expect(allTexts).toContain('Install rh so that "rh" runs in Terminal.');
-    expect(allTexts).toContain("rh is not on PATH");
+    expect(allTexts).toContain('Reinstall Repo Harness Desktop, then reopen the app.');
+    expect(allTexts).toContain("The bundled CLI or its runtime is missing.");
   });
 
-  test("shows the CLI update instructions before mounting the console for an older Operator Protocol", async () => {
+  test("shows the Desktop update instructions before mounting the console for an older Operator Protocol", async () => {
     const app = await open("./test-entries/OperatorProtocolErrorShell.tsx");
     const allTexts = app.texts();
-    expect(allTexts).toContain('Run "rh update", then reopen the app.');
+    expect(allTexts).toContain('Update Repo Harness Desktop, then reopen the app.');
     expect(allTexts).toContain("Desktop requires the Operator Protocol 4 startup handshake.");
     expect(app.shows("id:startup-error-view")).toBe(true);
     expect(app.shows("id:console-shell")).toBe(false);

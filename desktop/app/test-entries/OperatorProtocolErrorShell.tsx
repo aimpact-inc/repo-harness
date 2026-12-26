@@ -10,7 +10,7 @@ mount(() => (
       statusOverride={{
         phase: "error",
         errorCode: "serve_url_invalid",
-        nextAction: 'Run "rh update", then reopen the app.',
+        nextAction: 'Update Repo Harness Desktop, then reopen the app.',
         detail: "Desktop requires the Operator Protocol 4 startup handshake.",
       }}
     />

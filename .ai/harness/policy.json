@@ -51,5 +51,9 @@
         "packages/operator-web"
       ]
     }
+  },
+  "project_profile": {
+    "users": "seed",
+    "confirmed_on": "2026-12-26"
   }
 }

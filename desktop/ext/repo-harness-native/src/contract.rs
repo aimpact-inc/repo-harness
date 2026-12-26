@@ -4,7 +4,6 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
-#[cfg(any(windows, test))]
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -15,34 +14,8 @@ pub const DEEP_LINK_FRAGMENT_MAX_CHARS: usize = 2_048;
 const DEV_ACTIVITY_PROJECTION: &str = "repo-harness.dev-activity.v2";
 
 pub const CLI_NOT_FOUND: &str = "cli_not_found";
-#[cfg(unix)]
-pub const CLI_NOT_FOUND_ACTION: &str =
-    r#"Install rh so that "rh" runs in Terminal, then reopen the app."#;
-#[cfg(any(windows, test))]
-const WINDOWS_CLI_NOT_FOUND_ACTION: &str =
-    r#"Install rh so that "rh" runs in PowerShell, then reopen the app."#;
-#[cfg(windows)]
-pub const CLI_NOT_FOUND_ACTION: &str = WINDOWS_CLI_NOT_FOUND_ACTION;
-#[cfg(unix)]
-pub const CLI_NOT_FOUND_DETAIL: &str = "rh is not on the login shell PATH";
-#[cfg(windows)]
-pub const CLI_NOT_FOUND_DETAIL: &str = "rh.exe and rh.cmd are not on the app process PATH";
-
-#[cfg(any(windows, test))]
-fn resolve_windows_rh(
-    dirs: impl IntoIterator<Item = PathBuf>,
-    mut is_file: impl FnMut(&Path) -> bool,
-) -> io::Result<PathBuf> {
-    for dir in dirs {
-        for program in ["rh.exe", "rh.cmd"] {
-            let candidate = dir.join(program);
-            if is_file(&candidate) {
-                return Ok(candidate);
-            }
-        }
-    }
-    Err(io::Error::new(io::ErrorKind::NotFound, WINDOWS_CLI_NOT_FOUND_ACTION))
-}
+pub const CLI_NOT_FOUND_ACTION: &str = "Reinstall Repo Harness Desktop, then reopen the app.";
+pub const CLI_NOT_FOUND_DETAIL: &str = "The bundled CLI or its runtime is missing.";
 
 #[cfg(unix)]
 pub type RhEnvironment = HashMap<String, String>;
@@ -51,22 +24,42 @@ pub type RhEnvironment = HashMap<String, String>;
 #[derive(Clone)]
 pub struct RhEnvironment;
 
-#[cfg(unix)]
-pub fn rh_command(env: &RhEnvironment) -> io::Result<Command> {
-    let mut cmd = Command::new("rh");
-    cmd.env_clear().envs(env.iter());
-    Ok(cmd)
+#[cfg(any(not(debug_assertions), test))]
+fn bundled_cli(exe: &Path) -> io::Result<(PathBuf, PathBuf)> {
+    let dir = exe.parent().ok_or(io::ErrorKind::NotFound)?;
+    #[cfg(target_os = "macos")]
+    let dir = dir.parent().ok_or(io::ErrorKind::NotFound)?.join("Resources");
+    let root = dir.join("rh");
+    let bun = root.join("bin").join(format!("bun{}", std::env::consts::EXE_SUFFIX));
+    let entry = root.join("desktop/cli.ts");
+    if !bun.is_file() || !entry.is_file() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    Ok((bun, entry))
 }
 
-#[cfg(windows)]
-pub fn rh_command(_: &RhEnvironment) -> io::Result<Command> {
-    let path = std::env::var_os("PATH");
-    let dirs = path
-        .iter()
-        .flat_map(std::env::split_paths)
-        .filter_map(|dir| std::path::absolute(dir).ok());
-    let found = resolve_windows_rh(dirs, Path::is_file)?;
-    Ok(Command::new(found))
+pub fn rh_command(env: &RhEnvironment) -> io::Result<Command> {
+    #[cfg(not(debug_assertions))]
+    let (bun, entry) = bundled_cli(&std::env::current_exe()?)?;
+    #[cfg(debug_assertions)]
+    let (bun, entry) = (PathBuf::from("bun"), Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cli.ts"));
+    let mut cmd = Command::new(&bun);
+    #[cfg(unix)]
+    cmd.env_clear().envs(env.iter());
+    #[cfg(windows)]
+    let _ = env;
+    #[cfg(not(debug_assertions))]
+    {
+        #[cfg(unix)]
+        let path = env.get("PATH").map(String::as_str).unwrap_or_default();
+        #[cfg(windows)]
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let paths = bun.parent().map(Path::to_path_buf).into_iter().chain(std::env::split_paths(&path));
+        cmd.env("PATH", std::env::join_paths(paths).map_err(io::Error::other)?);
+    }
+    cmd.args(["--no-env-file", "--no-install", if cfg!(windows) { "--config=NUL" } else { "--config=/dev/null" }]);
+    cmd.arg(entry);
+    Ok(cmd)
 }
 
 #[cfg(unix)]
@@ -377,29 +370,9 @@ mod tests {
     }
 
     #[test]
-    fn windows_rh_resolution_checks_each_path_entry_exe_then_cmd() {
-        let dirs = [PathBuf::from("first"), PathBuf::from("second")];
-        let first_exe = dirs[0].join("rh.exe");
-        let first_cmd = dirs[0].join("rh.cmd");
-        let second_exe = dirs[1].join("rh.exe");
-        assert_eq!(
-            resolve_windows_rh(dirs.clone(), |_| true).unwrap(),
-            first_exe,
-        );
-        assert_eq!(
-            resolve_windows_rh(dirs, |candidate| candidate == first_cmd || candidate == second_exe).unwrap(),
-            first_cmd,
-        );
-    }
-
-    #[test]
-    fn windows_rh_resolution_returns_the_powershell_action_when_no_candidate_matches() {
-        let err = resolve_windows_rh([PathBuf::from("first")], |_| false).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::NotFound);
-        assert_eq!(
-            err.to_string(),
-            r#"Install rh so that "rh" runs in PowerShell, then reopen the app."#,
-        );
+    fn missing_bundle_refuses_a_cli_from_path() {
+        let exe = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()).join("bin/host");
+        assert_eq!(bundled_cli(&exe).unwrap_err().kind(), io::ErrorKind::NotFound);
     }
 
     #[test]
