@@ -13,11 +13,10 @@ import { planLegacyLeftovers } from "../upgrade/legacy-inventory";
 import { runGit } from "../git/run-git";
 import { pruneUnknownPolicyKeys } from "../../core/workflow/policy-schema";
 import { withoutRepositorySelectingGitEnv } from "../git/runner";
-import { MANAGED_PACKAGE_SCRIPTS } from "../../core/adoption/package-scripts";
-import { isReleasedPackageScript } from "../upgrade/released-values";
 
+/** First planned release with both global blocks. The 0.45.0 release tree predates them. */
+const GLOBAL_WORKFLOW_VERSION = "0.46.0";
 const ASSET_ROOT = join(import.meta.dir, "..", "..", "..", "assets");
-const TEMPLATE_ROOT = join(ASSET_ROOT, "templates");
 
 /** The hooks that release 0.43.0 and earlier installed guard only a repository that has this file. Removed with `FORMER_OPT_IN_MARKER_PATH`. */
 const FORMER_OPT_IN_MARKER = `${JSON.stringify({ kind: "repo-harness.workflow-contract-marker", protocol: 1 }, null, 2)}\n`;
@@ -28,6 +27,7 @@ export interface StandardPlanOptions {
   readonly repoRoot: string;
   readonly mode: AdoptionMode;
   readonly env?: NodeJS.ProcessEnv;
+  readonly requireGlobalWorkflow?: boolean;
 }
 
 function safePath(repoRoot: string, path: string): string {
@@ -233,13 +233,8 @@ export function defaultPolicy(documentationLanguage: string, branchKeys: JsonObj
   };
 }
 
-/** The downstream root context. assets/templates/root-context.md is its only source. */
-function rootContextContent(): string {
-  return readFileSync(join(TEMPLATE_ROOT, "root-context.md"), "utf-8");
-}
-
 function addLegacyCleanup(repoRoot: string, operations: AdoptionOperation[]): AdoptionWarning[] {
-  const plan = planLegacyLeftovers({ scope: "project", cwd: repoRoot, home: repoRoot, packageRoot: join(ASSET_ROOT, ".."), installOwnership: () => () => null });
+  const plan = planLegacyLeftovers({ scope: "project", skipRootContext: true, cwd: repoRoot, home: repoRoot, packageRoot: join(ASSET_ROOT, ".."), installOwnership: () => () => null });
   const warnings: AdoptionWarning[] = [];
   for (const item of plan.items) {
     const path = relative(resolve(repoRoot), item.path).split(sep).join("/");
@@ -255,25 +250,6 @@ function addLegacyCleanup(repoRoot: string, operations: AdoptionOperation[]): Ad
     operations.push(...retireOperations(repoRoot, path, "Remove known-generated retired workflow asset"));
   }
   return warnings;
-}
-
-function addPackageOperation(repoRoot: string, operations: AdoptionOperation[]): AdoptionWarning[] {
-  const current = jsonFile(repoRoot, "package.json");
-  if (!current) return [];
-  const scripts = isObject(current.scripts) ? { ...current.scripts } : {};
-  const kept: string[] = [];
-  for (const [key, value] of Object.entries(MANAGED_PACKAGE_SCRIPTS)) {
-    if (!Object.hasOwn(scripts, key) || scripts[key] === value || isReleasedPackageScript(key, scripts[key])) scripts[key] = value;
-    else kept.push(`${key}: ${JSON.stringify(scripts[key])} (current value: ${JSON.stringify(value)})`);
-  }
-  const raw = fileContent(repoRoot, "package.json")!;
-  const content = renderJsonObjectUpdate(raw, { ...current, private: current.private ?? true, scripts });
-  operations.push(writeOperation(repoRoot, "package.json", content, "Install canonical repo-harness workflow package scripts", { risk: "medium" }));
-  return kept.length === 0 ? [] : [{
-    code: "customized-managed-value",
-    message: `Preserving package.json scripts that differ from every released value: ${kept.join("; ")}`,
-    risk: "medium",
-  }];
 }
 
 export function planProjectIgnore(repoRoot: string, onlyExistingBlock = false) {
@@ -303,7 +279,10 @@ export function planStandardAdoption(opts: StandardPlanOptions): { operations: A
   // The schema lists every key that a reader uses. Any other key leaves, so a
   // retired key needs no retirement rule; a schema key keeps its value.
   const { policy, removed: unknownKeys } = pruneUnknownPolicyKeys(merged);
-  minimumHarnessVersionOf(policy);
+  const minimum = minimumHarnessVersionOf(policy);
+  if (opts.requireGlobalWorkflow && (minimum === null || Bun.semver.order(minimum, GLOBAL_WORKFLOW_VERSION) < 0)) {
+    policy.minimum_harness_version = GLOBAL_WORKFLOW_VERSION;
+  }
   const policyRaw = fileContent(opts.repoRoot, ".ai/harness/policy.json");
   const policyText = policyRaw === undefined ? jsonContent(policy) : renderJsonObjectUpdate(policyRaw, policy);
 
@@ -326,18 +305,10 @@ export function planStandardAdoption(opts: StandardPlanOptions): { operations: A
   if (capabilitySourceOf(policy) === "registry") {
     operations.push(writeOperation(opts.repoRoot, ".ai/context/capabilities.json", jsonContent(jsonFile(opts.repoRoot, ".ai/context/capabilities.json") ?? { version: 1, capabilities: [] }), "Install canonical empty capability registry when absent", { ifMissing: true }));
   }
-  for (const file of [
-    { path: "CLAUDE.md", content: rootContextContent() },
-    { path: "AGENTS.md", content: rootContextContent() },
-    { path: "GEMINI.md", content: rootContextContent() },
-  ]) operations.push(writeOperation(opts.repoRoot, file.path, file.content, "Install canonical root workflow context when absent", { ifMissing: true, risk: "medium" }));
-
-  const packageWarnings = addPackageOperation(opts.repoRoot, operations);
   const cleanupWarnings = addLegacyCleanup(opts.repoRoot, operations);
 
   const warnings: AdoptionWarning[] = [
     ...gitignoreWarnings,
-    ...packageWarnings,
     ...cleanupWarnings,
     ...unknownKeyWarnings,
     ...(opts.mode === "self-host"

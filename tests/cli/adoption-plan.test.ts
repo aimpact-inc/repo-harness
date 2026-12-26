@@ -116,7 +116,7 @@ describe("canonical adoption plan", () => {
     } finally { cleanup(repo); }
   });
 
-  test("rh init writes only the policy, registry, root context, scripts and ignore block", () => {
+  test("rh init writes only policy, the former marker, the registry and the ignore block", () => {
     const repo = tempRepo();
     try {
       const plan = planAdoption({ repoRoot: repo, mode: "standard" });
@@ -135,10 +135,6 @@ describe("canonical adoption plan", () => {
         "writeFile .ai/harness/workflow-contract.json",
         "appendManagedBlock .gitignore",
         "writeFile .ai/context/capabilities.json",
-        "writeFile CLAUDE.md",
-        "writeFile AGENTS.md",
-        "writeFile GEMINI.md",
-        "writeFile package.json",
       ]);
       expect(plan.operations.every((operation) => operation.rollback)).toBe(true);
       expect(plan.summary.requiresVerification).toBe(true);
@@ -178,38 +174,19 @@ describe("canonical adoption plan", () => {
     }
   });
 
-  test("standard apply installs state, hooks, templates, package scripts, and a recoverable manifest", () => {
+  test("standard apply leaves an empty repository with four workflow files and a recoverable transaction", () => {
     const repo = tempRepo();
     try {
-      writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture", scripts: {
-        test: "bun test",
-      } }, null, 2));
       const apply = applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "standard", apply: true }), LEDGER);
 
       expect(apply.ok).toBe(true);
       expect(JSON.parse(readFileSync(join(repo, '.ai/harness/policy.json'), 'utf8')).agent_runtime).toBeUndefined();
       expect(apply.restore).toBe(`rh config restore --repo ${shellQuote(realpathSync(repo))}`);
-      expect(readdirSync(repo).sort()).toEqual([".ai", ".git", ".gitignore", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "package.json"]);
+      expect(readdirSync(repo).sort()).toEqual([".ai", ".git", ".gitignore"]);
       // The hooks that release 0.43.0 installed guard only a repository with the former marker.
       expect(readdirSync(join(repo, ".ai/harness")).sort()).toEqual(["backups", "policy.json", "workflow-contract.json"]);
-      const scripts = JSON.parse(readFileSync(join(repo, "package.json"), "utf-8")).scripts;
-      expect(scripts["check:task-workflow"]).toBeUndefined();
-      expect(scripts.test).toBe("bun test");
-      expect(scripts["check:task-sync"]).toBeUndefined();
-      const rootTemplate = readFileSync(join(ROOT, "assets/templates/root-context.md"), "utf-8");
-      for (const name of ["AGENTS.md", "CLAUDE.md", "GEMINI.md"]) {
-        const context = readFileSync(join(repo, name), "utf-8");
-        expect(context).toBe(rootTemplate);
-        expect(context).toContain("「用 UI 说话」 (hard rule): a control is its icon, its name and its state.");
-        expect(context).toContain("Check each screen with all of its text covered.");
-        expect(context).toContain("repo-harness-issue-flow");
-        expect(context).toContain("docs/architecture/archimap.html");
-        expect(context).toContain("Ask the user only for credentials, tokens and secrets; release and production operations; and deletion that git cannot restore.");
-        expect(context).toContain("Review by risk");
-        expect(context).toContain("rh worktrees start --issue <number>");
-        expect(context).not.toContain("--plan <plan-file>");
-        expect(context).not.toContain("Write a plan before");
-      }
+      expect(readdirSync(join(repo, ".ai/context"))).toEqual(["capabilities.json"]);
+      expect(planAdoption({ repoRoot: repo }).summary.plannedTotal).toBe(0);
       // The evidence rule lives in the user-level runtime-state block, not the tracked block.
       expect(readFileSync(join(ROOT, "assets/templates/runtime-state.gitignore"), "utf-8")).toContain(".ai/harness/evidence/");
       expect(readFileSync(join(repo, ".gitignore"), "utf-8")).not.toContain(".ai/harness/evidence/");
@@ -383,65 +360,19 @@ describe("canonical adoption plan", () => {
     }
   });
 
-  test("standard plan rewrites only the changed package.json members and keeps the user's formatting", () => {
-    const repo = tempRepo();
-    const packageOperation = () => {
-      const operation = planAdoption({ repoRoot: repo, mode: "standard" }).operations.find((op) => op.path === "package.json");
-      if (!operation || operation.kind !== "writeFile") throw new Error("package.json operation missing");
-      return operation;
-    };
-    try {
-      writeFileSync(join(repo, "package.json"), [
-        "{", '\t"name": "fixture",', '    "scripts": {', '\t\t"test": "bun test",',
-        '        "check:context-files": "rh run check-context-files"', "\t}", "}", "",
-      ].join("\n"));
-      const mixed = packageOperation();
-      expect(mixed.content).toBe([
-        "{", '\t"name": "fixture",', '    "scripts": {', '\t\t"test": "bun test",',
-        '        "check:context-files": "rh run check-context-files",',
-        '        "check:deploy-sql": "rh run check-deploy-sql-order"', "\t},", '    "private": true', "}", "",
-      ].join("\n"));
-      writeFileSync(join(repo, "package.json"), mixed.content);
-      expect(packageOperation().status).toBe("skipped");
-
-      writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture" }));
-      expect(packageOperation().content).toBe(JSON.stringify({ name: "fixture", private: true, scripts: {
-        "check:context-files": "rh run check-context-files",
-        "check:deploy-sql": "rh run check-deploy-sql-order",
-      } }));
-    } finally {
-      cleanup(repo);
-    }
-  });
-
-  test("standard apply preserves a custom task workflow script", () => {
+  test.each([
+    '{"name":"publishable"}',
+    '{\r\n\t"private": false, "scripts": { "check:task-workflow": "bun run custom-workflow.ts" }\r\n}\r\n',
+    '{"private":true,"scripts":{"check:context-files":"rh run check-context-files","check:deploy-sql":"bash my-sql-check.sh","sync:brain":"local"}}\n',
+  ])("init preserves package bytes and never plans a script or private change (%#)", (bytes) => {
     const repo = tempRepo();
     try {
-      writeFileSync(join(repo, "package.json"), JSON.stringify({
-        name: "fixture", scripts: { "check:task-workflow": "bun run custom-workflow.ts" },
-      }));
-      const apply = applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "standard", apply: true }), LEDGER);
-      expect(apply.ok).toBe(true);
-      expect(JSON.parse(readFileSync(join(repo, "package.json"), "utf-8")).scripts["check:task-workflow"])
-        .toBe("bun run custom-workflow.ts");
-    } finally {
-      cleanup(repo);
-    }
-  });
-
-  test("standard apply keeps a customized managed package script and names it", () => {
-    const repo = tempRepo();
-    try {
-      const scripts = { "sync:brain": "bun run custom-sync-brain.ts", "check:deploy-sql": "bash my-sql-check.sh" };
-      writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture", scripts }, null, 2));
+      writeFileSync(join(repo, "package.json"), bytes);
       const plan = planAdoption({ repoRoot: repo, mode: "standard", apply: true });
-      expect(plan.warnings.find((warning) => warning.code === "customized-managed-value")?.message)
-        .toBe('Preserving package.json scripts that differ from every released value: check:deploy-sql: "bash my-sql-check.sh" (current value: "rh run check-deploy-sql-order")');
+      expect(plan.operations.some(operation => operation.path === "package.json")).toBe(false);
       expect(applyAdoptionPlan(plan, LEDGER).ok).toBe(true);
-      expect(JSON.parse(readFileSync(join(repo, "package.json"), "utf-8")).scripts).toEqual({ ...scripts, "check:context-files": "rh run check-context-files" });
-    } finally {
-      cleanup(repo);
-    }
+      expect(readFileSync(join(repo, "package.json"), "utf8")).toBe(bytes);
+    } finally { cleanup(repo); }
   });
 
   test("init retires unchanged files of an older release and leaves host hook files; rh config restore --repo takes back what init wrote", () => {
@@ -742,11 +673,11 @@ Use \`rh docs show ${docId}\` for the full generic runtime guide.
     const repo = tempRepo();
     try {
       const plan = planAdoption({ repoRoot: repo, mode: "standard", apply: true });
-      writeFileSync(join(repo, "CLAUDE.md"), "# User-authored after planning\n");
+      writeFileSync(join(repo, ".gitignore"), "# User-authored after planning\n");
       const apply = applyAdoptionPlan(plan, LEDGER);
       expect(apply.ok).toBe(false);
-      expect(apply.results.find((result) => result.path === "CLAUDE.md")?.error).toContain("created after planning");
-      expect(readFileSync(join(repo, "CLAUDE.md"), "utf-8")).toBe("# User-authored after planning\n");
+      expect(apply.results.find((result) => result.path === ".gitignore")?.error).toContain("created after planning");
+      expect(readFileSync(join(repo, ".gitignore"), "utf-8")).toBe("# User-authored after planning\n");
     } finally {
       cleanup(repo);
     }
@@ -1161,7 +1092,7 @@ describe("init command cutover", () => {
       expect(result.status).toBe(0);
       const payload = JSON.parse(result.stdout) as { apply: boolean; operations: unknown[] };
       expect(payload.apply).toBe(false);
-      expect(payload.operations.length).toBeGreaterThan(5);
+      expect(payload.operations).toHaveLength(4);
       expect(existsSync(join(repo, ".ai"))).toBe(false);
     } finally {
       cleanup(repo);
@@ -1337,20 +1268,21 @@ describe("documentation language policy datum", () => {
     }
   }, 60_000);
 
-  test("generated root context points at the policy field instead of copying its value", () => {
+  test("only upgrade can retire released root rules, even when HEAD holds each copy", () => {
     const repo = tempRepo();
     try {
-      const plan = planAdoption({ repoRoot: repo, mode: "standard" });
-      for (const path of ["CLAUDE.md", "AGENTS.md", "GEMINI.md"]) {
-        const operation = plan.operations.find((entry) => entry.path === path);
-        if (!operation || operation.kind !== "writeFile") throw new Error(`expected a writeFile operation for ${path}`);
-        expect(operation.content).toContain(
-          "- Write human-facing documents in the language set by `.ai/harness/policy.json#documentation.language`; keep section headers, field keys and technical terms in English.",
-        );
-        expect(operation.content).not.toContain("documentation.language: ");
+      const names = ["CLAUDE.md", "AGENTS.md", "GEMINI.md"];
+      const bytes = RELEASED_PROJECT["CLAUDE.md"]!;
+      for (const name of names) writeFileSync(join(repo, name), bytes);
+      for (const args of [["add", ...names], ["commit", "-qm", "released copies"]]) {
+        expect(spawnSync("git", args, { cwd: repo }).status).toBe(0);
       }
-    } finally {
-      cleanup(repo);
-    }
+      for (const mode of ["standard", "minimal"] as const) {
+        const plan = planAdoption({ repoRoot: repo, mode, apply: true });
+        expect(plan.operations.filter(op => names.includes(op.path ?? ""))).toEqual([]);
+        expect(applyAdoptionPlan(plan, LEDGER).ok).toBe(true);
+        for (const name of names) expect(readFileSync(join(repo, name), "utf8")).toBe(bytes);
+      }
+    } finally { cleanup(repo); }
   });
 });

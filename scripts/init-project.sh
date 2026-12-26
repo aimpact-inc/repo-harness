@@ -295,7 +295,7 @@ main() {
     echo "Next steps:"
     echo "  1. cd $PROJECT_NAME"
     echo "  2. Copy .env.example to .env and configure"
-    echo "  3. Run: rh init --repo . (writes .ai/harness/policy.json, the capability registry, CLAUDE.md, AGENTS.md, GEMINI.md, the package scripts and the .gitignore block; register each existing context block with rh capability register add)"
+    echo "  3. Run: rh init --repo . (writes .ai/harness/policy.json, the former marker, the selected capability registry and the .gitignore block. Register each existing context block with rh capability register add)"
     echo "  4. Run: $PKG_MANAGER run dev"
     echo "  5. Open a GitHub issue for the first feature, then run: rh worktrees start --issue <number>"
     echo ""

@@ -11,6 +11,7 @@ export interface PlanAdoptionOptions {
   readonly mode?: AdoptionMode;
   readonly apply?: boolean;
   readonly env?: NodeJS.ProcessEnv;
+  readonly requireGlobalWorkflow?: boolean;
 }
 
 /**
@@ -39,7 +40,7 @@ export function planAdoption(opts: PlanAdoptionOptions): AdoptionPlan {
       }],
     };
   }
-  const planned = planStandardAdoption({ repoRoot, mode, env: opts.env });
+  const planned = planStandardAdoption({ repoRoot, mode, env: opts.env, requireGlobalWorkflow: opts.requireGlobalWorkflow });
   const operations = planned.operations.map(withRollbackMetadata);
 
   return {

@@ -22,7 +22,7 @@ import {
 import { boundSweepSteps, planManagedWorktreeSweep, sweepManagedWorktrees, type WorktreeSweepPlan } from '../../effects/state/coordination-worktree-topology';
 import type { AdoptionWarning } from '../../core/adoption/operations';
 import { appliedWarnings, planRepoAdoption, reportWarnings, runAdoptionApply } from './adoption-plan';
-import { formatUpgradeResult, runUpgrade, type UpgradeResult } from './upgrade';
+import { formatUpgradeResult, requireRootRuleHosts, runUpgrade, type UpgradeResult } from './upgrade';
 
 /** Same budget as the sweep that `contract-worktree start` runs. */
 const SWEEP_DEADLINE_MS = 30_000;
@@ -238,7 +238,7 @@ function previewRepo(path: string, env: NodeJS.ProcessEnv, callerCwd: string, pl
   if (errors.length > 0) {
     return { path, status: 'failed', ...(init ? { init } : {}), upgrade, sweep, prRefresh, error: errors.join('; ') };
   }
-  // A preview upgrade exits 1 for every pending item: leftovers, a template rewrite and a removable or deferred legacy worktree.
+  // A preview upgrade exits 1 for every pending item: leftovers, an ignore block refresh and a removable or deferred legacy worktree.
   const sweepSteps = sweep && 'plan' in sweep ? boundSweepSteps(sweep.plan).steps.length : 0;
   return { path, status: 'ready', pending: init!.planned > 0 || upgrade.exitCode !== 0 || sweepSteps > 0, init, upgrade, sweep, prRefresh };
 }
@@ -269,6 +269,7 @@ function applyRepo(path: string, env: NodeJS.ProcessEnv, callerCwd: string, appr
   const classification = classifyRepo(path, env);
   if (!classification.ready) return skipped(path, classification);
 
+  requireRootRuleHosts(path, env);
   const adoption = runAdoptionApply({ repo: path, mode: 'standard', explicitRepo: true, env }).report;
   const plannedOperations = (adoption.plan as { summary?: { plannedTotal?: unknown } }).summary?.plannedTotal;
   const init = initApplyResult(adoption.ok, typeof plannedOperations === 'number' ? plannedOperations : 0, reportWarnings(adoption), adoption.apply, [
@@ -439,7 +440,8 @@ function publishRefreshPr(worktree: string, base: RefreshBase, title: string, pu
 
 /** The init refresh and the project upgrade in the worktree, then the commit, the push and the PR. */
 function refreshInWorktree(path: string, worktree: string, base: RefreshBase, owned: { oid: string }, env: NodeJS.ProcessEnv, callerCwd: string): RegisteredRepoResult {
-  const planned = planRepoAdoption({ repo: worktree, mode: 'standard', explicitRepo: true, env });
+  const requireGlobalWorkflow = requireRootRuleHosts(worktree, env);
+  const planned = planRepoAdoption({ repo: worktree, mode: 'standard', explicitRepo: true, env, requireGlobalWorkflow });
   if (planned.error) return { path, status: 'failed', error: `init plan failed: ${planned.error.code} - ${planned.error.message}` };
   // The repo is already registered; registration from the worktree path would be refused.
   // The refresh commit and its pull request are the record (D7): the worktree is removed after the run.

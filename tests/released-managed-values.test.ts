@@ -2,13 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import {
+  fingerprint,
   buildReleasedManagedValues,
   diffReleasedManagedValues,
   RELEASED_MANAGED_VALUES_PATH,
   renderReleasedManagedValues,
 } from "../scripts/check-released-managed-values";
 import { readReleasedManagedValues } from "../src/effects/upgrade/released-values";
-import { MANAGED_PACKAGE_SCRIPTS } from "../src/core/adoption/package-scripts";
+import { RELEASED_PROJECT } from "./helpers/upgrade-fixtures";
 import { commitAll, initGitRepo, run, tmpWorkspace } from "./helpers/repo-fixture";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
@@ -16,6 +17,13 @@ const REPO_ROOT = resolve(import.meta.dir, "..");
 const STANDARD_PLAN = "src/effects/adoption/standard-plan.ts";
 const PACKAGE_SCRIPTS = "src/core/adoption/package-scripts.ts";
 const RULES_TEMPLATE = "assets/reference-configs/global-working-rules.md";
+
+/** Pin a genuine writer from the supported range after its retirement from init. */
+function releasedPlan(): string {
+  const result = run("git", ["cat-file", "blob", `v0.38.0:${STANDARD_PLAN}`], REPO_ROOT);
+  expect(result.status).toBe(0);
+  return result.stdout;
+}
 
 function fileWriter(root: string) {
   return (path: string, text: string): void => {
@@ -48,7 +56,12 @@ describe("released managed values", () => {
   test("the committed list equals the list rebuilt from the release tags", () => {
     const built = buildReleasedManagedValues(REPO_ROOT);
     expect(built.releases[0]).toBe("v0.38.0");
-    for (const [key, value] of Object.entries(MANAGED_PACKAGE_SCRIPTS)) expect(built.packageScripts[key]).toContain(value);
+    expect(built.packageScripts["check:context-files"]).toContain("rh run check-context-files");
+    expect(built.packageScripts["check:deploy-sql"]).toContain("rh run check-deploy-sql-order");
+    const root = RELEASED_PROJECT["CLAUDE.md"]!;
+    expect(built.rootContext.files).toContain(fingerprint(root));
+    expect(built.rootContext.preambleLines).toContain(fingerprint(root.split("\n")[2]!));
+    expect(built.rootContext.legacySections["## Workflow"]).toContain(fingerprint(root.split("\n\n")[2]!));
     expect(built.fleet["claude/explorer.md"]?.length).toBeGreaterThan(0);
     expect(built.fleet["codex/explorer.toml"]?.length).toBeGreaterThan(0);
     for (const title of ["Sub-agent Delegation", "Peer Harness Collaboration", "Review Trigger Discipline"]) {
@@ -59,7 +72,9 @@ describe("released managed values", () => {
 
   test("the extractor reads the writers of the current tree as a release", () => {
     const head = buildReleasedManagedValues(REPO_ROOT, ["HEAD"]);
-    for (const [key, value] of Object.entries(MANAGED_PACKAGE_SCRIPTS)) expect(head.packageScripts[key]).toEqual([value]);
+    const retired = buildRelease({ [STANDARD_PLAN]: readFileSync(join(REPO_ROOT, STANDARD_PLAN), "utf8") });
+    expect(retired.packageScripts).toEqual({});
+    expect(retired.rootContext.files).toEqual([]);
     expect(head.projectGitignoreBlock.retiredSections.map((section) => section.header)).toEqual([
       "# Retired runtime state that still exists; rh upgrade lists these files",
     ]);
@@ -98,6 +113,7 @@ describe("released managed values", () => {
         [null, "ENOENT"],
         ["{", "invalid JSON"],
         [JSON.stringify({ ...valid, packageScripts: { ...valid.packageScripts, "check:brain": "repo-harness brain check" } }), "$.packageScripts.check:brain must be an array of strings"],
+        [JSON.stringify({ ...valid, rootContext: { ...valid.rootContext, legacySections: { "## Testing": ["bad"] } } }), "$.rootContext.legacySections.## Testing must be an array of sha256 fingerprints"],
         [JSON.stringify({ ...valid, globalRulesBlock: rulesWithoutSections }), "$.globalRulesBlock.legacySections must be an object"],
         [JSON.stringify({ ...valid, fleet: { ...valid.fleet, "claude/explorer.md": ["not-a-sha256"] } }), "$.fleet.claude/explorer.md must be an array of sha256 fingerprints"],
       ];
@@ -138,7 +154,7 @@ describe("released managed values", () => {
   }
 
   test("a renderer with an unknown source shape fails closed", () => {
-    const plan = { [STANDARD_PLAN]: readFileSync(join(REPO_ROOT, STANDARD_PLAN), "utf8") };
+    const plan = { [STANDARD_PLAN]: releasedPlan() };
     expect(buildRelease({ ...plan, [PACKAGE_SCRIPTS]: packageScriptsText() }).packageScripts).toEqual({ "check:brain": ["repo-harness brain check"] });
     expect(() => buildRelease(plan)).toThrow("v0.38.0: MANAGED_PACKAGE_SCRIPTS in src/core/adoption/package-scripts.ts not found");
     expect(() => buildRelease({ ...plan, [PACKAGE_SCRIPTS]: packageScriptsText().replace('"repo-harness brain check"', "BRAIN_CHECK") }))
@@ -234,7 +250,7 @@ describe("released managed values", () => {
     const outer = tmpWorkspace("released-managed-values-merge");
     const repoRoot = join(outer, "repo");
     const writeFile = fileWriter(repoRoot);
-    const standardPlanSource = readFileSync(join(REPO_ROOT, STANDARD_PLAN), "utf8");
+    const standardPlanSource = releasedPlan();
     try {
       mkdirSync(repoRoot, { recursive: true });
       initGitRepo(repoRoot);
@@ -312,7 +328,7 @@ describe("released managed values", () => {
   function setupSameVersionRepo(prefix: string) {
     const repoRoot = tmpWorkspace(prefix);
     const writeFile = fileWriter(repoRoot);
-    const standardPlanSource = readFileSync(join(REPO_ROOT, STANDARD_PLAN), "utf8");
+    const standardPlanSource = releasedPlan();
     try {
       initGitRepo(repoRoot);
       writeFile(RULES_TEMPLATE, RULES_BASE);

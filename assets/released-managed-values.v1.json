@@ -29,6 +29,41 @@
       "rh run check-deploy-sql-order"
     ]
   },
+  "rootContext": {
+    "files": [
+      "sha256:07d7bebc329e9d7cd07052d62a5cc04cd3d552baefe65ed36035625dfeaac78c",
+      "sha256:2c74f2f318a1387778a12e7e49c83922cc0d279f3e670334268683bf3241add5",
+      "sha256:95b15276f64f705978727026fc5e2a08833a58026994d7ed33bdc28e6ff58def",
+      "sha256:98f3e62ed7e4c6e2272f0263fd76a97ef149a9b6a573b3869099c0716403a2be"
+    ],
+    "preambleLines": [
+      "sha256:20ebb2e9c575b5c42711dbaf19a574fe4ab375f82ebbf09e4c5dd752bc939900",
+      "sha256:d179f8ba31d70a5c00e9b7b91761b1492562ab6addfd5780d9878dcd90ea1109",
+      "sha256:f3ee3f83a6a97a7b923083d9919f16621bec3e1461cccd626cdede6e744d6400"
+    ],
+    "legacySections": {
+      "## Code Optimization Principles": [
+        "sha256:919f371e48517cf8cd6767e1cef44f6e79e7579c96f712f0cdd238f8179ceb76"
+      ],
+      "## Testing": [
+        "sha256:e7270e42dbecc38c45863b03e5505fd94a50fa2b17af4eb0bb777fcf269e1c9b",
+        "sha256:f9b3ce9cf2b8feec9f818a161b5af936dcc908c612f437967dd8b0452f5c8c5f"
+      ],
+      "## UI": [
+        "sha256:5f52ffc73ae891b5f88f665a80c5c8e278a6e22de6edcdd7a992b280dbf3660c",
+        "sha256:66ec42c520277de873ddf83c7dcf4cd64630a9d221144277a6eedfacf2a74425"
+      ],
+      "## Workflow": [
+        "sha256:094870b03d29fa4334d2cd207de7b89757188c338a7e2c3661e59590b9423f55",
+        "sha256:511792ef6d89807542481c31eefd868f18360add1367c49e3965daa222830ed3",
+        "sha256:8b1a044328be183ff7316647ff17972906e4387ea3b624c9011c13711f66e050",
+        "sha256:ff3b33bf2adf40473b8fdff8ab4afc0857df423c1c3bcd942a14bedd59b14fce"
+      ],
+      "## Writing": [
+        "sha256:cb800e71eb4699707eb4ede361b8c5922eec0312bc6353732f9f3e8991225de3"
+      ]
+    }
+  },
   "referenceConfigs": {
     "agentic-development-flow": [
       "sha256:5266af52c9fe35d0c936e087d496f98e8ef57befd1d3fd050c76db4e35fea2af"

@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { cpSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync } from 'fs';
+import { chmodSync, cpSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync } from 'fs';
 import { requireHome } from '../../effects/repo-harness-home';
 import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
@@ -9,6 +9,7 @@ import {
   hashUpgradeSource,
   legacyPathSnapshot,
   planLegacyLeftovers,
+  rootContextRemovals,
   type LeftoverItem,
 } from '../../effects/upgrade/legacy-inventory';
 import {
@@ -48,17 +49,23 @@ import {
 import { assertDirectUpgrade } from '../installer/host-state';
 import { ownedPath, pathRecordIsCurrent, pathRecordKey, readPathRecords } from '../../effects/host-config/path-records';
 import { stageInstalledSkillCopy } from '../installer/skill-sync';
-import { openHostConfigGate, sameApartFromIdentity } from '../../effects/host-config/gate';
-import { hostConfigPaths } from '../../effects/host-config/store';
+import { decode, openHostConfigGate, piGlobalRulesHostPath, piRulesPrecedenceConflict, resolveUserConfigFile, sameApartFromIdentity } from '../../effects/host-config/gate';
+import { hostConfigPaths, observeFile, readLedger, readVault, removeTarget, replaceTarget, resolveHostPath, vaultPath } from '../../effects/host-config/store';
 import type { OwnedPathLookup } from '../../effects/upgrade/legacy-inventory';
 import { HostConfigError } from '../../core/host-config/types';
-import {
-  installProfileStatePath,
-} from '../../effects/host-config/install-state';
+import { installProfileStatePath, readRecordedInstallState } from '../../effects/host-config/install-state';
 import { globalRuntimeScope, withRuntimeTransactionLock, type RuntimeTransactionContext } from '../../effects/locking/runtime-transaction-lock';
 import { atomicWriteFileSync, formatJson } from '../installer/shared';
 import { redactProcessOutput } from '../../effects/process-runner';
-import { gitExecFileSync } from '../../effects/git/runner';
+import { gitExecFileSync, withoutRepositorySelectingGitEnv } from '../../effects/git/runner';
+import { HOST_RULES_SELECTORS, markedBlockLayout } from '../../core/host-config/marked-block';
+import { sha256Prefixed } from '../../core/evidence/sha256';
+import { recordBlockRecovery } from '../../effects/host-config/block-recovery';
+import { repositoryConfigPaths, repositoryTargetRefusal, resolveHostConfigRepository } from '../../effects/host-config/repository';
+import { withoutReleasedRootRules } from '../../effects/upgrade/released-values';
+import { recordedCodegraphRetirementHosts } from '../installer/codegraph-retirement';
+import { globalContextPath, globalRuntimeContextHosts, type GlobalContextHost } from '../installer/global-context';
+import { observeEntryIdentity } from '../../effects/host-config/whole-path';
 
 /** The audit file is rewritten whole on each cleanup, so it keeps the newest records only. */
 export const UPGRADE_AUDIT_MAX_RECORDS = 100;
@@ -243,6 +250,76 @@ function backupProject(cwd: string, paths: readonly string[], id: string): Insta
   return { protocol: 1, backup_root: backupRoot, snapshots };
 }
 
+/** Registered refresh writes init files first. Check its actual checkout before that write too. */
+export function requireRootRuleHosts(root: string, env: NodeJS.ProcessEnv, items = rootContextRemovals(root)): boolean {
+  if (!items.some(item => item.proof === 'released-root' && item.action !== 'report')) return false;
+  const missing: string[] = [];
+  try {
+    const state = readRecordedInstallState(env);
+    if (!state) throw new Error('no recorded installation');
+    const paths = hostConfigPaths(env);
+    const ledger = readLedger(paths);
+    const pi = state.plugins.some(plugin => plugin.id === 'pi') || Boolean(ledger.files[piGlobalRulesHostPath(env, paths)]);
+    const hosts = new Set<GlobalContextHost>(globalRuntimeContextHosts(state.profile === 'cloud' ? 'claude' : 'both', pi));
+    for (const host of recordedCodegraphRetirementHosts(env, paths, ledger, 'both')) hosts.add(host);
+    for (const host of hosts) {
+      const file = resolveUserConfigFile(env, globalContextPath(requireHome(env), host), paths);
+      const text = decode(observeFile(file).bytes, file);
+      if ((host === 'pi' && piRulesPrecedenceConflict(file)) ||
+        HOST_RULES_SELECTORS.some(selector => markedBlockLayout(text, selector).kind !== 'balanced')) missing.push(host);
+    }
+  } catch (error) {
+    missing.push((error as Error).message);
+  }
+  if (missing.length) throw new Error(`global_rules_missing: ${missing.join(', ')}. Check both blocks and run rh update --report-language <follow|zh-CN|en>.`);
+  return true;
+}
+
+interface RootRecovery {
+  readonly copy: string;
+  readonly identity: string;
+  readonly apply: () => void;
+  readonly restore: () => void;
+}
+
+/** Keep whole user documents out of the checkout's temporary cleanup snapshots. */
+function backUpRootContext(root: string, env: NodeJS.ProcessEnv, item: LeftoverItem): RootRecovery {
+  const repository = resolveHostConfigRepository(root);
+  const paths = repositoryConfigPaths(env, repository);
+  const path = resolveHostPath(paths, item.path);
+  const checkBoundary = () => {
+    if (path !== item.path || repositoryTargetRefusal(repository.worktree, path) || !isLegacyPathSafe(paths.harness, paths.vault, false)) {
+      throw new Error(`unsafe root context or vault path: ${item.path}`);
+    }
+  };
+  checkBoundary();
+  const { bytes } = observeFile(path);
+  if (!bytes || sha256Prefixed(bytes) !== item.expectedContentHash) throw new Error(`root context changed: ${path}`);
+  const hash = item.expectedContentHash;
+  const identity = observeEntryIdentity(path);
+  if (!identity) throw new Error(`missing root context: ${path}`);
+  const mode = lstatSync(path).mode & 0o777;
+  const remaining = withoutReleasedRootRules(bytes);
+  if (remaining === undefined) throw new Error(`root context has no released rules: ${path}`);
+  recordBlockRecovery(paths, path, bytes);
+  const expected = { existed: true, sha256: hash } as const;
+  return {
+    copy: vaultPath(paths, hash),
+    identity,
+    apply() {
+      checkBoundary();
+      readVault(paths, hash);
+      if (remaining === null) removeTarget(path, expected);
+      else replaceTarget(path, Buffer.from(remaining), expected);
+    },
+    restore() {
+      checkBoundary();
+      const after = remaining === null ? { existed: false } as const : { existed: true, sha256: sha256Prefixed(remaining) } as const;
+      replaceTarget(path, readVault(paths, hash), after, undefined, staged => chmodSync(staged, mode));
+    },
+  };
+}
+
 function applyLocked(
   options: PlannerOptions,
   env: NodeJS.ProcessEnv,
@@ -260,6 +337,7 @@ function applyLocked(
       : item
   ));
   const candidates = items.filter(removable);
+  requireRootRuleHosts(options.cwd, env, candidates);
   const removedPaths: string[] = [];
   const refreshedPaths: string[] = [];
   const keptPaths = [...new Set(items.filter((item) => !removable(item)).map((item) => item.path))];
@@ -276,6 +354,7 @@ function applyLocked(
   let hostBackup: InstallHostTransaction | undefined;
   let gateTransaction: InstallHostTransaction | undefined;
   let projectBackup: InstallHostTransaction | undefined;
+  const roots = new Map<string, RootRecovery>();
   const mutatedPaths = new Set<string>();
   const rolledBackPaths: string[] = [];
   const auditPath = join(options.home, '.repo-harness', 'upgrade-cleanup.log.jsonl');
@@ -300,21 +379,35 @@ function applyLocked(
     const hostPaths = globalPaths.filter(path => !gateRefreshPaths.has(path));
     if (gateRefreshPaths.size) gateTransaction = beginInstallHostTransaction([statePath, ledgerPath], env, { runtimeLock });
     if (hostPaths.length > 0) hostBackup = beginLegacyCleanupBackup(hostPaths, env, runtimeLock);
-    projectBackup = backupProject(options.cwd, projectPaths, transactionId);
+    for (const item of candidates) {
+      if (item.proof === 'released-root') roots.set(item.path, backUpRootContext(options.cwd, env, item));
+    }
+    projectBackup = backupProject(options.cwd, projectPaths.filter(path => !roots.has(path)), transactionId);
     for (const path of [...globalPaths, ...projectPaths]) {
       const targetItems = candidates.filter((item) => item.path === path);
       for (const item of targetItems) dependencies.beforeRemove?.(item);
       assertHostLock();
-      const fresh = planUpgrade(options, decisions).items;
+      const recovery = roots.get(path);
+      const fresh = planUpgrade(recovery ? options : { ...options, skipRootContext: true }, decisions).items;
       const eligible = targetItems.filter((item) => unchanged(item, options)
-        && (gateRefreshPaths.has(path) || backupMatches(item, item.location === 'global' ? hostBackup : projectBackup))
-        && fresh.some((current) => itemKey(current) === itemKey(item) && removable(current)));
+        && (recovery ? observeEntryIdentity(path) === recovery.identity
+          : gateRefreshPaths.has(path) || backupMatches(item, item.location === 'global' ? hostBackup : projectBackup))
+        && fresh.some((current) => itemKey(current) === itemKey(item) && current.action === item.action && removable(current)));
       if (eligible.length !== targetItems.length) {
         if (!keptPaths.includes(path)) keptPaths.push(path);
         for (const item of targetItems) {
           const index = items.indexOf(item);
           items[index] = { ...item, action: 'report', reason: 'Target changed after backup.' };
         }
+        continue;
+      }
+      if (recovery) {
+        const item = targetItems[0]!;
+        requireRootRuleHosts(options.cwd, env, targetItems);
+        recovery.apply();
+        mutatedPaths.add(path);
+        items[items.indexOf(item)] = { ...item, reason: `${item.reason} Vault copy: ${recovery.copy}` };
+        (item.action === 'remove' ? removedPaths : refreshedPaths).push(path);
         continue;
       }
       const root = targetItems[0]!.location === 'global' ? options.home : options.cwd;
@@ -400,6 +493,15 @@ function applyLocked(
         }
       } catch (recordError) { error += '; rollback records: ' + String((recordError as Error).message ?? recordError); }
     }
+    for (const [path, recovery] of roots) {
+      if (!mutatedPaths.has(path)) continue;
+      try {
+        recovery.restore();
+        rolledBackPaths.push(path);
+        const changed = removedPaths.includes(path) ? removedPaths : refreshedPaths;
+        changed.splice(changed.indexOf(path), 1);
+      } catch (rollbackError) { error += `; root rollback: ${(rollbackError as Error).message}`; }
+    }
     for (const backup of [projectBackup, hostBackup]) {
       if (!backup) continue;
       for (const snapshot of [...backup.snapshots].reverse()) {
@@ -429,7 +531,7 @@ export function runUpgrade(opts: UpgradeOptions = {}, dependencies: UpgradeDepen
     if (!['project', 'global', 'all'].includes(scope)) throw new Error(`invalid upgrade scope: ${scope}`);
     let cwd = resolve(opts.cwd ?? process.cwd());
     if (scope !== 'global') {
-      try { cwd = gitExecFileSync(['-C', cwd, 'rev-parse', '--show-toplevel'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); }
+      try { cwd = gitExecFileSync(['-C', cwd, 'rev-parse', '--show-toplevel'], { env: withoutRepositorySelectingGitEnv(), encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); }
       catch { if (scope === 'project') throw new Error('project upgrade needs a git repository'); scope = 'global'; }
     }
     const home = resolve(opts.home ?? requireHome(opts.env ?? process.env));
@@ -439,6 +541,7 @@ export function runUpgrade(opts: UpgradeOptions = {}, dependencies: UpgradeDepen
     // Read once: every later plan in this run uses the same decisions. An invalid file fails the run.
     const decisions = scope === 'global' ? [] : readUpgradeDecisions(cwd);
     const { items, operatorKept } = planUpgrade(options, decisions);
+    if (apply) requireRootRuleHosts(cwd, env, items);
     const ignore = scope !== 'global' && !isRepoHarnessSourceCheckout(cwd) && lstatSync(join(cwd, '.gitignore'), { throwIfNoEntry: false })?.isFile()
       ? planProjectIgnore(cwd, true) : undefined;
     if (ignore && !ignore.update.ok) throw new Error(ignore.update.error);

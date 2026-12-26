@@ -14,6 +14,7 @@ import { runUserUninstall } from '../../src/cli/installer/uninstall';
 import { formatUpgradeSummaryLine, type UpgradeResult } from '../../src/cli/commands/upgrade';
 import type { LeftoverItem } from '../../src/effects/upgrade/legacy-inventory';
 import type { LegacyWorktreeCandidate } from '../../src/effects/upgrade/legacy-worktree-cleanup';
+import { RELEASED_PROJECT } from '../helpers/upgrade-fixtures';
 import { adoptedRepo, commitAll, git, registeredReposFixture, worktreeSnapshot, writeRegistry, type RegisteredReposFixture } from '../helpers/registered-repos';
 import { renderManagedBlock } from '../../src/core/adoption/managed-block';
 import { runtimeStateIgnoreOperation } from '../../src/effects/adoption/gitignore-plan';
@@ -359,8 +360,8 @@ describe('update registered repo summary', () => {
     try {
       const current = adoptedRepo(f, 'current');
       const stale = adoptedRepo(f, 'stale');
-      rmSync(join(stale, 'CLAUDE.md'));
-      commitAll(f, stale, 'drop managed file');
+      writeFileSync(join(stale, 'CLAUDE.md'), RELEASED_PROJECT['CLAUDE.md']!);
+      commitAll(f, stale, 'keep released root rules');
       writeRegistry(f, [current, stale, join(root, 'missing')]);
       const registryBefore = readFileSync(f.registry, 'utf8');
       const before = [current, stale].map((repo) => [worktreeSnapshot(repo), git(f, repo, 'status', '--porcelain'), git(f, repo, 'rev-parse', 'HEAD')]);

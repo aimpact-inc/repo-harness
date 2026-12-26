@@ -5,7 +5,6 @@ import { join, relative } from "path";
 import { spawnSync } from "child_process";
 import { planAdoption } from "../src/effects/adoption/plan";
 import { applyAdoptionPlan } from "../src/effects/fs-transaction";
-import { MANAGED_PACKAGE_SCRIPTS } from "../src/core/adoption/package-scripts";
 import { ROUTING_CLASSES } from "../src/core/board/seats-settings";
 import { dispatchInputRelativePath } from "../src/core/board/seats-dispatch/dispatch-input";
 
@@ -52,11 +51,10 @@ describe("issue-flow skill parity", () => {
 });
 
 describe("scaffold assets", () => {
-  test("rh init writes the managed ignore block and package scripts", () => {
+  test("rh init writes the managed ignore block and keeps the scaffold package", () => {
     const repo = mkdtempSync(join(tmpdir(), "init-fresh-"));
     try {
       expect(spawnSync("git", ["init", "-q", "-b", "main"], { cwd: repo }).status).toBe(0);
-      // A stack generator writes package.json; rh init only edits an existing one.
       writeFileSync(join(repo, "package.json"), `${JSON.stringify({ name: "demo" }, null, 2)}\n`);
       expect(applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "standard", apply: true }), { record: "ledger", env: process.env }).ok).toBe(true);
 
@@ -91,8 +89,7 @@ describe("scaffold assets", () => {
       expect(gitignore).not.toContain("tasks/notes");
       expect(gitignore).not.toContain("docs/researches");
 
-      const scripts = JSON.parse(readFileSync(join(repo, "package.json"), "utf-8")).scripts;
-      expect(scripts).toEqual(MANAGED_PACKAGE_SCRIPTS);
+      expect(JSON.parse(readFileSync(join(repo, "package.json"), "utf-8"))).toEqual({ name: "demo" });
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }

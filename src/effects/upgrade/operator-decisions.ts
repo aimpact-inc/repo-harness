@@ -1,7 +1,7 @@
 import { FileSyntaxError, parseJsonText } from '../../core/evidence/file-syntax';
 import { readFileSync } from 'fs';
-import { join, relative, sep } from 'path';
-import { isLegacyPathSafe, legacyPathSnapshot, type LeftoverItem, type LegacyPathSnapshot } from './legacy-inventory';
+import { basename, join, relative, sep } from 'path';
+import { ROOT_CONTEXT_FILES, isLegacyPathSafe, legacyPathSnapshot, type LeftoverItem, type LegacyPathSnapshot } from './legacy-inventory';
 import { SHA256_PREFIXED_PATTERN } from '../../core/evidence/sha256-pattern';
 
 /** Tracked operator decisions for project upgrade items that have no ownership proof. */
@@ -96,6 +96,7 @@ export function upgradeDecisionRejection(
   if (snapshot?.contentHash === undefined) return 'A decision needs a file or directory with a content hash.';
   if (decision === 'remove' && (item.surface !== 'file' || snapshot.kind !== 'file')) return 'Remove is valid only for a regular file; use keep.';
   if (decision === 'remove' && item.retiredBy === 'retired-script-reference') return 'Remove is not valid for a document that refers to a retired path; use keep.';
+  if (decision === 'remove' && ROOT_CONTEXT_FILES.some(name => basename(item.path) === name)) return 'Only a verified upgrade can remove released root rules. Use keep.';
   if (decision === 'remove' && item.retiredBy === 'customized-managed-value') return 'Remove is not valid for package.json with a customized managed script; use keep.';
   return undefined;
 }
