@@ -24,7 +24,7 @@
 # request to registry.npmjs.org. The first update must fetch the tarball once.
 #
 # Not covered: the npm publish path and provenance, the external
-# skills, the `hc` binary, and the refusal cases of one release (for example a
+# skills, standalone `hc` upgrades, and the refusal cases of one release (for example a
 # stale mcp.local.json), which the release PR adds by hand. It needs network
 # access to registry.npmjs.org, and it fails when the candidate version is
 # already on npm: the rehearsal is only valid before the publish.
@@ -192,6 +192,11 @@ PARENT_CLI="$(bun -e 'console.log(Object.keys((await Bun.file(process.argv[1]).j
 [[ "$("$PARENT_CLI" --version)" == "$PARENT" ]] || fail "installed parent is not $PARENT"
 # Opt in so the parent creates the managed block in the user's CLAUDE.md.
 "$PARENT_CLI" install --no-cli --no-external-skills --report-language follow >"$WORK/install.log" 2>&1 || { cat "$WORK/install.log" >&2; fail "parent install failed"; }
+# The macOS runner omits ~/.local/bin. The parent adds it only inside its
+# install process, so each subsequent invocation needs it in this shell.
+if [[ "$RUNNER_OS" == macOS ]]; then
+  export PATH="$PATH:$HOME/.local/bin"
+fi
 # The parent's update to its own version, from npm, makes the managed archctx
 # link of the parent pin, as on a user machine that ran update once.
 PARENT_ARCHCTX_PIN="$(bun -e 'console.log((await Bun.file(process.argv[1]).json()).dependencies.archctx ?? "")' "$HOME/.bun/install/global/node_modules/repo-harness/package.json")"
