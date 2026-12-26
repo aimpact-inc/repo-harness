@@ -70,7 +70,7 @@ Source: <PRD or design link at pinned SHA>, requirement/scenario IDs <IDs>.
 
 ## Module and files
 - Change: <main files>
-- Tests to extend: <test files>
+- Tests: <boundary>, in <existing test file>
 
 ## Architecture slice
 Source: [<domain>/<capability>.md @ <sha>](https://github.com/<owner>/<repo>/blob/<sha>/docs/architecture/modules/<domain>/<capability>.md) §1.1.
@@ -96,8 +96,8 @@ flowchart LR
 - Early start: <allowed against <contract>, stacked draft until blocker merges | not allowed>
 
 ## Acceptance
-- <observable check> (<scenario ID>)
-- Negative: <what must NOT happen> (<scenario ID>)
+- <command or input> → <expected value, exit code or file state> (<scenario ID>)
+- Negative: <command or input> → <what must NOT happen> (<scenario ID>)
 - Verify: `<typecheck command>`; `<test command with files>`
 
 ## Out of scope
@@ -127,7 +127,7 @@ Run on `<sha>` (<os>, <runtime version>):
 - `<command>` — <N pass, 0 fail>
 
 ## Test changes
-<changed or removed assertions and why; "none" when none>
+<for each changed or removed assertion: old value → new value, and the Acceptance line or requirement; "none" when none>
 
 ## Risk and rollback
 Risk: <what could break first>. Rollback: `git revert --no-edit <squash-commit>` (default).

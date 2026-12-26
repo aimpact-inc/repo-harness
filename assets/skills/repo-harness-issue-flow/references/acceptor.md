@@ -20,7 +20,7 @@ Rules for every review:
 
 PRs open **ready** by default (`worker.md` §6). Round 1 and every subsequent round run on the **ready** PR with green `Required / CI` on that exact head (stacked consumer PRs stay draft until their producer merges and are reviewed once ready on `main`).
 
-Read the PR body, diff, issue, CI status, and author verification evidence. Never rerun a passing typecheck or test. Run a command (in a disposable HOME) only when evidence is missing/stale/failed, to prove a suspected defect, or for a named row in `agents/fleet/known-gaps.md`.
+Read the PR body, diff, issue, CI status, and author verification evidence. Read the changed and removed assertions first and compare them with the Acceptance lines of the issue. When an expected value changed and no requirement asks for it, rate the behavior by §3. Never rerun a passing typecheck or test. Run a command (in a disposable HOME) only when evidence is missing/stale/failed, to prove a suspected defect, or for a named row in `agents/fleet/known-gaps.md`.
 
 When a PR changes `.archcontext/**`, `docs/architecture/**`, `docs/adr/**`, or `tier:high` cross-module boundaries, check `rh arch verify --base <base-sha> --json` (never bare `archctx`): grade `findings` on active rules in scope under §3, note `unavailable` as an observation gap, and block on `error`. For bound `Refactor IDs:` or `.archcontext/refactor-decisions/`, verify `rh arch refactor verify <id> --json` (`disposition === "resolved"`, empty `blockingReasons`, matching `historicalReceipt.resolutionDigest`). Confirm modified `docs/adr/` files keep no superseded clauses.
 
