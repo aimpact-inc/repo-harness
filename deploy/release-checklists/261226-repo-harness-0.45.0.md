@@ -22,7 +22,11 @@ A host older than 0.38.0 goes to 0.40.2 first. `rh update` changes nothing there
 
 ## Acceptance environment
 
-Run the upgrade rehearsal on disposable GitHub-hosted runners: lane `release-rehearsal` of `probe.yml`, on `ubuntu-latest` and on `macos-15-intel`. The release PR has the run links, the tested revision, the line `[rehearsal] OK: 0.44.1 -> 0.45.0` and the line `TARBALL SERVED repo-harness 0.45.0`.
+The upgrade rehearsal ran at `4fbaf78a9ab8068f780fd319b6c4034251ecf846`. Later commits of the release PR change only this checklist.
+
+- Ubuntu, lane `release-rehearsal` of `probe.yml`: [pass](https://github.com/aimpact-inc/repo-harness/actions/runs/51917747403), with `TARBALL SERVED repo-harness 0.45.0` and `[rehearsal] OK: 0.44.1 -> 0.45.0`.
+- `macos-15-intel`, the same lane: [no result](https://github.com/aimpact-inc/repo-harness/actions/runs/51917749207). The image does not have `~/.local/bin` on `PATH`, so the parent 0.44.1 stopped at `ensure herdr-core` before the candidate started.
+- The owner's Mac, in a disposable HOME, with the packed candidate from a loopback registry: pass. `rh update --version 0.45.0` exited 0, `rh --version` gave 0.45.0, and `rh doctor` had 0 failures. Two worker seats on GPT-6.2 Sol moved to GPT-6.3 Astra at the same effort: one merged into an existing worker, one got a new id. A second update left the configuration, the install state and the hooks byte for byte the same. This is a hand-made run and it does not replace the lane.
 
 ## Verification
 
@@ -37,6 +41,7 @@ Run the upgrade rehearsal on disposable GitHub-hosted runners: lane `release-reh
 ## Not verified
 
 - The rehearsal updates a fresh machine. `rh update` failed on used hosts after 0.39.0, 0.39.1, 0.40.0 and 0.44.0, and the rehearsal did not find those failures. #4528 adds used-host states to it and is not in this release. After such a failure `rh update` goes back to the old version.
+- The disposable HOME on the Mac had no `codex`, `claude` or `pi`. The Codex hook trust check, the Pi package, the move of an orchestrator seat or an owner route, and the stop on a live worker terminal have only their unit tests.
 - The generated architecture documents of six modules are behind `main` (#4522). The npm package does not contain them.
 
 ## Owner steps
