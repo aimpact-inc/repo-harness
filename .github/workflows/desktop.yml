@@ -55,7 +55,7 @@ jobs:
   macos:
     name: Desktop / macOS
     runs-on: macos-15-intel
-    timeout-minutes: 50
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
