@@ -276,19 +276,24 @@ describe("Codex installed copy sync", () => {
         seedSyncOwnership([join(roots[1], "repo-harness-check")], env);
         const claudeKey = pathRecordKey(env, join(roots[1], "repo-harness-check"));
         const claudeRecord = readLedger(hostConfigPaths(env)).paths[claudeKey];
+        const stamp = (path: string) => ({ identity: observeEntryIdentity(path)!, mtime: lstatSync(path, { bigint: true }).mtimeNs });
+        const facades = roots.map(root => join(root, "repo-harness-check"));
+        const original = facades.map(stamp);
         const first = sync();
         expect(first.status, first.stderr).toBe(0);
-        const ledger = readFileSync(hostConfigPaths(env).ledger, "utf-8");
-        // The writer removes and re-creates each link, so the record follows the new link's identity and keeps every other field.
-        expect(readLedger(hostConfigPaths(env)).paths[claudeKey]).toEqual({ ...claudeRecord, identity: observeEntryIdentity(join(roots[1], "repo-harness-check"))! });
+        expect(facades.map(stamp)).toEqual(original);
+        expect(readLedger(hostConfigPaths(env)).paths[claudeKey]).toEqual(claudeRecord);
         const codexRecord = readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, join(roots[0], "repo-harness-check"))];
         expect(codexRecord?.committed).toEqual({ type: "symlink", target: facade });
+        expect(codexRecord?.identity).toBe(original[0].identity);
+        const { ledger } = hostConfigPaths(env);
+        const bytes = readFileSync(ledger);
+        const watched = [ledger, ...facades, ...roots.map(root => join(root, "repo-harness"))];
+        const before = watched.map(stamp);
         const second = sync();
         expect(second.status, second.stderr).toBe(0);
-        // A second run changes no record apart from the identities of the links that the writer re-created.
-        const withoutIdentity = (text: string) => Object.fromEntries(Object.entries(JSON.parse(text).paths as Record<string, Record<string, unknown>>)
-          .map(([key, { identity: _identity, ...record }]) => [key, record]));
-        expect(withoutIdentity(readFileSync(hostConfigPaths(env).ledger, "utf-8"))).toEqual(withoutIdentity(ledger));
+        expect(watched.map(stamp)).toEqual(before);
+        expect(readFileSync(ledger)).toEqual(bytes);
       } finally {
         rmSync(tmp, { recursive: true, force: true });
       }

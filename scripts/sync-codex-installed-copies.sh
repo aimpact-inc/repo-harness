@@ -12,7 +12,9 @@ case "${OSTYPE:-}" in
   msys*|cygwin*|win32*) RUNTIME_ROOT="$(cd "$_script_dir/.." && pwd -W)" ;;
   *) RUNTIME_ROOT="$(cd "$_script_dir/.." && pwd)" ;;
 esac
-if [[ -z "${REPO_HARNESS_SYNC_DECLARED_PATHS_FILE+x}" ]]; then
+if [[ "${1:-}" == "--check-current-links" ]]; then
+  REPO_HARNESS_SYNC_DECLARED_PATHS_FILE="$2"
+elif [[ -z "${REPO_HARNESS_SYNC_DECLARED_PATHS_FILE+x}" ]]; then
   case "${OSTYPE:-}" in
     msys*|cygwin*|win32*)
       if command -v cygpath >/dev/null 2>&1; then
@@ -231,6 +233,16 @@ remove_managed_dest() {
   elif [[ -e "$dest" ]]; then rm -rf "$dest"; fi
 }
 
+sync_link() {
+  local source="$1" dest="$2" target
+  if [[ -L "$dest" ]]; then
+    target="$(readlink "$dest")"
+    if [[ "$target" == "$source" ]]; then return 0; fi
+  fi
+  remove_managed_dest "$dest"
+  create_symlink_or_explain "$source" "$dest"
+}
+
 sync_copy() (
   local dest="$1"
   local source="${2:-$SOURCE_ROOT}"
@@ -256,8 +268,7 @@ sync_claude_alias_links() {
   mkdir -p "$CLAUDE_SKILLS_ROOT"
   local alias_dest
   alias_dest="$(join_path "$CLAUDE_SKILLS_ROOT" "repo-harness")"
-  remove_managed_dest "$alias_dest"
-  create_symlink_or_explain "$SOURCE_ROOT" "$alias_dest"
+  sync_link "$SOURCE_ROOT" "$alias_dest"
   echo "[sync-installed] Claude skill alias: $alias_dest -> $SOURCE_ROOT"
 }
 
@@ -392,8 +403,7 @@ sync_command_facades() {
     facade_selected_for_root "$root" "$name" || continue
     dest="$(join_path "$root" "$name")"
     if [[ "$mode" == "link" ]]; then
-      remove_managed_dest "$dest"
-      create_symlink_or_explain "$facade_src" "$dest"
+      sync_link "$facade_src" "$dest"
     else
       sync_copy "$dest" "$facade_src" command-facade
     fi
@@ -407,12 +417,16 @@ sync_command_facades() {
 preflight_skill_root "$CODEX_SKILLS_ROOT"
 preflight_skill_root "$CLAUDE_SKILLS_ROOT"
 preflight_skill_root "$PI_SKILLS_ROOT"
+if [[ "${1:-}" == "--check-current-links" ]]; then
+  [[ "$LINK_INSTALLED_COPIES" == "1" ]] || exit 1
+  echo "[sync-installed] OK"
+  exit 0
+fi
 
 canonical_dest="$(join_path "$CODEX_SKILLS_ROOT" "repo-harness")"
 if [[ "$LINK_INSTALLED_COPIES" == "1" ]]; then
   mkdir -p "$CODEX_SKILLS_ROOT"
-  remove_managed_dest "$canonical_dest"
-  create_symlink_or_explain "$SOURCE_ROOT" "$canonical_dest"
+  sync_link "$SOURCE_ROOT" "$canonical_dest"
   echo "[sync-installed] canonical skill link: $canonical_dest -> $SOURCE_ROOT"
 
   sync_command_facades "$CODEX_SKILLS_ROOT" link
@@ -421,8 +435,7 @@ if [[ "$LINK_INSTALLED_COPIES" == "1" ]]; then
   if [[ -n "$PI_SKILLS_ROOT" ]]; then
     pi_dest="$(join_path "$PI_SKILLS_ROOT" "repo-harness")"
     mkdir -p "$PI_SKILLS_ROOT"
-    remove_managed_dest "$pi_dest"
-    create_symlink_or_explain "$SOURCE_ROOT" "$pi_dest"
+    sync_link "$SOURCE_ROOT" "$pi_dest"
     sync_command_facades "$PI_SKILLS_ROOT" link
   fi
   echo "[sync-installed] OK"
