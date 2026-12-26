@@ -1,7 +1,7 @@
 import { createHash } from 'crypto';
 import { retireWazaHostSurfaces, versions, withHostConfigTransaction } from '../../src/cli/installer/install-profile';
 import { beforeAll, test, expect } from 'bun:test';
-import { FLOOR_COMMANDS, installStateFixturePath, PRE_FLOOR_HOSTS, seedGlobalPackageFixture, seedPathRecords, withTempHome } from '../helpers/install-ownership';
+import { FLOOR_COMMANDS, installStateFixturePath, PRE_FLOOR_HOSTS, recordPluginSelection, seedGlobalPackageFixture, seedPathRecords, withTempHome } from '../helpers/install-ownership';
 import { runInstall } from '../../src/cli/commands/install';
 import { ensureHerdrCore } from '../../src/cli/commands/global-runtime';
 import { HC_MIN_VERSION } from '../../src/core/terminal/herdr-pin';
@@ -442,6 +442,45 @@ test.skipIf(process.platform === 'win32')('Pi rules uninstall refuses a replacem
   expect(readFileSync(moved, 'utf8')).toBe(installed);
 }));
 
+for (const component of ['.pi', '.pi/agent', '.pi/agent/AGENTS.md']) {
+  for (const recorded of [false, true]) {
+    test.skipIf(process.platform === 'win32')(`Pi rules uninstall preserves a link at ${component} (recorded=${recorded})`, () => fixture((home, env) => {
+      recordPluginSelection(env, ['pi']);
+      const path = join(home, '.pi/agent/AGENTS.md');
+      const link = join(home, component);
+      const sibling = link + '-original';
+      const target = join(sibling, relative(link, path));
+      const install = () => applyGlobalContextRefresh(preflightGlobalContextRefresh(join(import.meta.dir, '../..'), home, ['pi'], 'en'), home);
+      if (recorded) expect(install().status).toBe('ok');
+      else put(home, '.pi/agent/AGENTS.md', `Personal rules\n\n${WORKFLOW_BLOCK}\n`);
+      const original = readFileSync(path, 'utf8');
+      renameSync(link, sibling);
+      symlinkSync(sibling, link, path === link ? 'file' : 'dir');
+      if (!recorded) expect(install().status).toBe('skipped');
+      for (const dryRun of [true, false]) {
+        const result = runUserUninstall({ target: 'both', env, dryRun });
+        expect(result.status, result.lines.join('\n')).toBe(recorded ? 'partial' : 'complete');
+        expect(result.items).toContainEqual(expect.objectContaining({ path, action: recorded ? 'unresolved' : 'kept' }));
+        expect(existsSync(installStateFixturePath(env))).toBe(dryRun || recorded);
+        expect(lstatSync(link).isSymbolicLink()).toBe(true);
+        expect(readFileSync(target, 'utf8')).toBe(original);
+        if (recorded) expect(ledger(home).files[path]).toBeDefined();
+      }
+    }));
+  }
+}
+
+test('Pi rules uninstall still refuses a directory in place of an unrecorded file', () => fixture((home, env) => {
+  recordPluginSelection(env, ['pi']);
+  const path = join(home, '.pi/agent/AGENTS.md');
+  mkdirSync(path, { recursive: true });
+  for (const dryRun of [true, false]) {
+    const result = runUserUninstall({ target: 'both', env, dryRun });
+    expect(result.items).toContainEqual(expect.objectContaining({ path, action: 'unresolved' }));
+    expect(existsSync(installStateFixturePath(env))).toBe(true);
+  }
+}));
+
 /** Every entry outside ~/.repo-harness and ~/.bun, with the bytes and mode of each file. */
 function hostSnapshot(home: string) {
  return readdirSync(home,{recursive:true}).map(String).filter((p)=>!/^\.(repo-harness|bun)([\\/]|$)/.test(p)).sort().map((p)=>{
@@ -533,10 +572,15 @@ test('uninstall takes out an edited rules block after a whole-file copy; the dry
  expect([refused.exitCode,readFileSync(path,'utf8'),copies()]).toEqual([1,unbalanced,kept]);
 }));
 test.each([
+ ['.pi/agent/AGENTS.md',`user-before\n${WORKFLOW_BLOCK.replace('# repo-harness Workflow', '# My edit')}\n`],
  ['.codex/AGENTS.md',`user-before\n${RULES_BLOCK}\n\n${WORKFLOW_BLOCK.replace('# repo-harness Workflow', '# My edit')}\n`],
  ['.claude/CLAUDE.md',`user-before\n${RULES_BLOCK.replace('## Reporting','- My own rule.\n\n## Reporting')}\n`],
 ])('an unrecorded edited block in %s is removed with a recovery copy',(path,content)=>fixture((home,env)=>{
+ if (path.startsWith('.pi/')) recordPluginSelection(env, ['pi']);
  put(home,path,content);
+ const preview=runUserUninstall({target:'both',env,dryRun:true});
+ expect(preview.items).toContainEqual(expect.objectContaining({path:join(home,path),action:'reverted'}));
+ expect(readFileSync(join(home,path),'utf8')).toBe(content);
  const result=runUserUninstall({target:'both',env});
  expect(result.exitCode).toBe(0);expect(readFileSync(join(home,path),'utf8')).toBe('user-before\n');
  expect(result.lines.join('\n')).toContain(`replaced-edited:${join(home,path)}`);

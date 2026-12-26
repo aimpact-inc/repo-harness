@@ -124,11 +124,11 @@ export function checkAntigravityPath(path: string, leafKind: 'regular file' | 'd
 }
 
 function checkUnlinkedHostPath(path: string, leafKind: 'regular file' | 'directory',
-  error: (entry: string, kind: 'regular file' | 'directory') => Error): void {
+  error: (entry: string, kind: 'regular file' | 'directory', linked: boolean) => Error): void {
   for (const entry of [dirname(dirname(path)), dirname(path), path]) {
     const stat = lstatSync(entry, { throwIfNoEntry: false });
     const expected = entry === path ? leafKind : 'directory';
-    if (stat && (expected === 'regular file' ? !stat.isFile() : !stat.isDirectory())) throw error(entry, expected);
+    if (stat && (expected === 'regular file' ? !stat.isFile() : !stat.isDirectory())) throw error(entry, expected, stat.isSymbolicLink());
   }
 }
 
@@ -346,9 +346,14 @@ function withDirectoryIdentities(
   return { ...ledger, directories, directory_identities: filtered };
 }
 
+export class PiRulesPathError extends HostConfigError {
+  constructor(entry: string, kind: 'regular file' | 'directory', readonly linked: boolean) {
+    super('host_config_invalid_path', `Pi Global Working Rules need a ${kind} at ${entry} without a symbolic link`);
+  }
+}
+
 function checkPiRulesPath(path: HostPath): void {
-  checkUnlinkedHostPath(path, 'regular file', (entry, kind) =>
-    new HostConfigError('host_config_invalid_path', `Pi Global Working Rules need a ${kind} at ${entry} without a symbolic link`));
+  checkUnlinkedHostPath(path, 'regular file', (entry, kind, linked) => new PiRulesPathError(entry, kind, linked));
 }
 
 function userConfigFiles(env: NodeJS.ProcessEnv, paths: HostConfigPaths, antigravity: AntigravityGuardedPaths) {
