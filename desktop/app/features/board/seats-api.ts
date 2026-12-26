@@ -22,6 +22,7 @@ import {
   agyEffortValid,
   agySeatTools,
   allSeatIds,
+  changedSeatFields,
   decodeSeatsSettings,
   decodeSeatsSettingsResult,
   getSeatConfig,
@@ -29,6 +30,7 @@ import {
   isWorkerSeat,
   seatTakesFleet,
   withSeatConfig,
+  withWorkerHarness,
   type OptionalSeatId,
   type RoleSeatId,
   type RouteEntryV1,
@@ -43,6 +45,7 @@ import {
   type SeatsConfigV1,
   type SeatsSettingsRequestV1,
   type SeatsSettingsV1,
+  type WorkerHarness,
   type WorkerSeatId,
 } from "@rh/core/board/seats-settings";
 import { agySeatStarter } from "@rh/core/board/recommended-models";
@@ -278,16 +281,6 @@ export function seatsDraftOf(config: SeatsSettingsV1["config"]): SeatsConfigV1 {
   return seats;
 }
 
-const sameSeat = (left: SeatConfigV1 | null, right: SeatConfigV1 | null): boolean =>
-  left === null || right === null
-    ? left === right
-    : left.runtime === right.runtime &&
-      left.model === right.model &&
-      left.effort === right.effort &&
-      left.advisor_model === right.advisor_model &&
-      left.tools.join() === right.tools.join() &&
-      left.fleet.join() === right.fleet.join();
-
 const changedSectionFields = (base: SeatsConfigV1, draft: SeatsConfigV1): number =>
   ROUTING_KEYS.filter(
     (field) => JSON.stringify(base.routing[field]) !== JSON.stringify(draft.routing[field]),
@@ -302,8 +295,7 @@ export const seatIdsOf = (left: SeatsConfigV1, right: SeatsConfigV1): readonly S
 ];
 
 export const sameSeats = (left: SeatsConfigV1, right: SeatsConfigV1): boolean =>
-  seatIdsOf(left, right).every((id) => sameSeat(getSeatConfig(left, id), getSeatConfig(right, id))) &&
-  changedSectionFields(left, right) === 0;
+  seatChanges(left, right) === 0;
 
 export function seatChanges(base: SeatsConfigV1, draft: SeatsConfigV1): number {
   return seatIdsOf(base, draft).reduce((count, id) => {
@@ -313,9 +305,7 @@ export function seatChanges(base: SeatsConfigV1, draft: SeatsConfigV1): number {
       count +
       (before === null || after === null
         ? Number(before !== after)
-        : (["runtime", "model", "advisor_model", "effort", "tools", "fleet"] as const).filter(
-            (field) => String(before[field]) !== String(after[field]),
-          ).length)
+        : changedSeatFields(before, after).length)
     );
   }, changedSectionFields(base, draft));
 }
@@ -438,6 +428,12 @@ export const setSeatEffort = (
   seat: RoleSeatId,
   effort: string | null,
 ): SeatsConfigV1 => patch(draft, seat, { effort });
+
+export const setSeatHarness = (
+  draft: SeatsConfigV1,
+  seat: WorkerSeatId,
+  harness: WorkerHarness | null,
+): SeatsConfigV1 => withSeatConfig(draft, seat, withWorkerHarness(draft.workers[seat]!, harness));
 
 export const setSeatTool = (
   draft: SeatsConfigV1,

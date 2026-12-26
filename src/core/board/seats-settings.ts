@@ -94,6 +94,10 @@ const TOKEN = /^[a-z0-9][a-z0-9.-]{0,63}$/u;
 const ROLE = /^[a-z][a-z0-9-]{0,63}$/u;
 const REVISION = /^(?:absent|sha256:[0-9a-f]{64})$/u;
 
+export const WORKER_HARNESSES = ['lean', 'guided'] as const;
+export type WorkerHarness = typeof WORKER_HARNESSES[number];
+export const isWorkerHarness = (value: unknown): value is WorkerHarness => WORKER_HARNESSES.some(item => item === value);
+
 /** One seat. A null `model` or `effort` means the host default. */
 export interface SeatConfigV1 {
   readonly runtime: SeatRuntime;
@@ -103,6 +107,19 @@ export interface SeatConfigV1 {
   readonly effort: string | null;
   readonly tools: readonly SeatTool[];
   readonly fleet: readonly string[];
+  /** Only workers can set this. An unset value stays absent until the owner chooses one. */
+  readonly harness?: WorkerHarness;
+}
+
+const SEAT_FIELDS = ['runtime', 'model', 'advisor_model', 'effort', 'tools', 'fleet', 'harness'] as const;
+export const changedSeatFields = (before: SeatConfigV1, after: SeatConfigV1): readonly (keyof SeatConfigV1)[] =>
+  SEAT_FIELDS.filter(field => JSON.stringify(before[field]) !== JSON.stringify(after[field]));
+
+export const workerHarness = (seat: SeatConfigV1): WorkerHarness => seat.harness ?? 'guided';
+
+export function withWorkerHarness(seat: SeatConfigV1, harness: WorkerHarness | null): SeatConfigV1 {
+  const { harness: _previous, ...rest } = seat;
+  return harness === null ? rest : { ...rest, harness };
 }
 
 export const isPiCodexSeat = (seat: { readonly runtime: SeatRuntime; readonly model: string | null }): boolean =>
@@ -520,7 +537,9 @@ function decodeSeat(id: SeatId, value: unknown, code: string, fromSettingsReques
   const at = (name: string | null): never => invalid(code, seatConfigField(id, name ?? undefined));
   // A helper refusal carries no field, so each call names the field it decodes.
   const field = <T>(name: string | null, decode: () => T): T => { try { return decode(); } catch { return at(name); } };
-  const record = field(null, () => object(value, ['runtime', 'model', 'advisor_model', 'effort', 'tools', 'fleet'], code, ['runtime', 'model', 'effort', 'tools', 'fleet']));
+  const record = field(null, () => object(value, SEAT_FIELDS, code, ['runtime', 'model', 'effort', 'tools', 'fleet']));
+  const harness = !Object.hasOwn(record, 'harness') ? undefined
+    : isWorkerSeat(id) && isWorkerHarness(record.harness) ? record.harness : at('harness');
   if (!SEAT_RUNTIMES.includes(record.runtime as SeatRuntime)) at('runtime');
   const runtime = record.runtime as SeatRuntime;
   const advisor = record.advisor_model === undefined ? null : field('advisor_model', () => nullableToken(record.advisor_model, code));
@@ -548,6 +567,7 @@ function decodeSeat(id: SeatId, value: unknown, code: string, fromSettingsReques
     effort: field('effort', () => nullableToken(record.effort, code)),
     tools,
     fleet,
+    ...(harness === undefined ? {} : { harness }),
   };
   if (seat.runtime === 'agy') checkAgySeat(id, seat);
   return seat;

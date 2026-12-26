@@ -110,21 +110,29 @@ All four review seats offer native Codex `gpt-6.3-astra` and Pi `magpie/codex/gp
 
 `seats.workers` holds all worker seats. The id of a worker seat is `worker-<model>-<effort>`, for example `worker-opus-xhigh`. rh derives the id from the runtime, the model and the effort, and the reader refuses a section where they differ. The model name has no version number. A model that is not in the catalog gives a code in place of its name, such as `worker-pi-custom-f2b04053-high`, because the id goes into GitHub comments and terminal labels. When the seat does not use the first path of the model in `model-catalog.ts`, the id names the path: `worker-neon-high` runs on `agy`, and `worker-pi-neon-high` runs on Pi. Each worker seat has the same tool range and can use the `explorer` sub-agent (none on `agy`; a new Google AI Ultra seat starts without it, because it needs `ZAI_API_KEY`). Review seats stay the fixed set (`gatekeeper`, `gatekeeper-fallback`, `gatekeeper-light`, `reviewer`).
 
-`rh seats tiers` prints the worker lists and the revision. `rh seats tiers --file <json> [--dry-run] [--expected-revision <rev>] [--json]` replaces all worker seats and the four lists. The file states the model routes, not the seat ids:
+Each worker can have a `harness` value. With `guided`, the start brief adds five steps for reading the code, tracing an input, making a change, asking a boundary question and stopping after three failed fixes. With `lean`, it adds no steps. A worker without a value runs as `guided`. `rh doctor` and `rh setup check` name these workers. Role seats cannot set this field.
+
+The harness applies in every list and with `--seat`. It changes only the brief. The seat id, routing, tier limits, tools and approvals stay the same. Dispatch records the value that the launch used in the writer claim.
+
+`rh seats tiers` prints the worker lists, harness choices and revision. `rh seats tiers --file <json> [--dry-run] [--expected-revision <rev>] [--json]` replaces all worker seats and the four lists. The file states the model routes, not the seat ids:
 
 ```json
 {
-  "deep": [{ "runtime": "claude", "model": "opus", "effort": "xhigh", "priority": 1 }],
+  "deep": [{ "runtime": "claude", "model": "opus", "effort": "xhigh", "priority": 1, "harness": "lean" }],
   "normal": [{ "runtime": "claude", "model": "opus", "effort": "medium", "priority": 1 }],
-  "fast": [{ "runtime": "agy", "model": "gemini-helium-xhigh", "effort": null, "priority": 1 }],
+  "fast": [{ "runtime": "agy", "model": "gemini-helium-xhigh", "effort": null, "priority": 1, "harness": "guided" }],
   "frontend": [],
-  "unrouted": [{ "runtime": "claude", "model": "sonnet", "effort": "medium" }]
+  "unrouted": [{ "runtime": "claude", "model": "sonnet", "effort": "medium", "harness": "lean" }]
 }
 ```
 
 State all four lists. A list can be empty; then dispatch refuses the tasks of that list. An `unrouted` seat starts only by its name. A seat that the file does not state is removed, but not while a live terminal uses it. A seat that stays keeps its tools, sub-agents and advisor model. The model must be in the catalog. The setup agent follows `repo-harness-setup` `references/seat-tiers.md`: it sorts the usable models, shows the owner the table and writes it after the owner confirms.
 
-`rh seats set <id>` updates a role seat, or the tools, sub-agents and advisor model of a worker seat. A different model or effort is a different worker seat, so `set` refuses it with `seat_route_fixed`. `rh seats use` selects a pool route for a role seat only. All these writes are revision-checked and atomic, and touch only `~/.repo-harness/config.json#seats`.
+Each entry, including one in `unrouted`, can set `harness`. If all entries for a seat omit the key, the seat keeps its stored value. Conflicting values for one seat cause `seat_tiers_invalid`. To change one seat, use Settings > Seats > Worker guidance or `rh seats set <worker-id> --harness lean|guided|none`. Use `none` to remove the key.
+
+`rh seats set <id>` also updates a role seat, or the tools, sub-agents and advisor model of a worker seat. A different model or effort is a different worker seat, so `set` refuses it with `seat_route_fixed`. `rh seats use` selects a pool route for a role seat only. All these writes are revision-checked and atomic, and touch only `~/.repo-harness/config.json#seats`.
+
+Update Desktop and the operator together. Older versions refuse a seat with the `harness` key. Before a rollback, run `rh seats set <worker-id> --harness none` for each worker.
 
 Pi seats refuse Claude and Google model families through third-party providers. Pi's own `google-ai-ultra/*` provider is allowed. An owner-approved seat route override (`seat_overrides`, with `authorized_at`) checks a Pi model by shape only, so the owner can allow one route that this rule refuses.
 

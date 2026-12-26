@@ -340,7 +340,14 @@ describe('host envelopes on the real hook entry (#678)', () => {
       const seat = { REPO_HARNESS_SEAT: 'orchestrator', REPO_HARNESS_SEAT_TOOLS: tools.join(',') };
       expect(run(seat)).toContain(wanted);
       const workerTools = ['edit', 'gh', 'net', 'read', 'shell'] as const;
-      const workerBrief = run({ REPO_HARNESS_SEAT: 'worker-neon-high', REPO_HARNESS_SEAT_TOOLS: workerTools.join(',') });
+      const worker = { REPO_HARNESS_SEAT: 'worker-neon-high', REPO_HARNESS_SEAT_TOOLS: workerTools.join(',') };
+      const workerBrief = run(worker);
+      const guided = '1. Before you edit, read the affected code.';
+      expect(workerBrief).toContain(guided);
+      expect(run({ ...worker, REPO_HARNESS_SEAT_HARNESS: 'guided' })).toContain(guided);
+      const lean = run({ ...worker, REPO_HARNESS_SEAT_HARNESS: 'lean' });
+      expect(lean).toContain('You are a worker seat.');
+      expect(lean).not.toContain(guided);
       expect(workerBrief).toContain('Do not call the native `send_message` tool; run `rh mail send` through `run_command`.');
       expect(workerBrief).toContain('Report completion or a blocker to the orchestrator with shell `rh mail send --repository-id "$REPO_HARNESS_SEAT_REPOSITORY" --role orchestrator --purpose report --body \'<message>\'`.');
       expect(workerBrief).toContain('Before push or handoff, run the required local checks once in your own worktree:');
@@ -357,6 +364,7 @@ describe('host envelopes on the real hook entry (#678)', () => {
         { ...seat, REPO_HARNESS_SEAT: 'gatekeeper-fallback' },
         { ...seat, REPO_HARNESS_SEAT_TOOLS: 'read, gh' },
         { ...seat, REPO_HARNESS_SEAT_TOOLS: '' },
+        { ...worker, REPO_HARNESS_SEAT_HARNESS: 'other' },
       ]) {
         const context = run(invalid);
         expect(context).toContain('[SeatBrief]');

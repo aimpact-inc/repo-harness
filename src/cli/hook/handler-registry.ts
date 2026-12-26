@@ -17,7 +17,8 @@ import { isRecord } from '../../core/evidence/is-record';
 import { ORCHESTRATOR_THREAD_ID } from '../../core/board/mailbox';
 import { isSeatSessionSource, SEAT_ENV, SEAT_REPOSITORY_ENV, SEAT_ROUTE_ENV, seatLaunchModel, seatResetIdentity, type SeatResetIdentity, type SeatSessionHost } from '../../core/board/seats-dispatch/seat-reset';
 import { agySeatBrief } from '../../core/board/seats-dispatch/seat-launch';
-import { SEAT_TOOLS, isLaunchSeatId, isWorkerSeat, type SeatTool } from '../../core/board/seats-settings';
+import { SEAT_HARNESS_ENV } from '../../core/board/seats-dispatch/seat-launch-runtimes';
+import { SEAT_TOOLS, isLaunchSeatId, isWorkerHarness, isWorkerSeat, type SeatTool } from '../../core/board/seats-settings';
 import { recordSeatResetSessionStarted, recordSeatSession } from '../../effects/board/seats-dispatch/seat-reset';
 import { AGY_REVIEW_LAUNCH_ENV, recordAgyReviewSession } from '../../effects/board/agy-review-session';
 import { mailboxClientRequest, type MailboxClientResponse } from '../../effects/board/mailbox-client';
@@ -146,8 +147,13 @@ function antigravitySeatBrief(context: HookHandlerContext, withCard: boolean): S
   if (tools === null) {
     return { ...section, content: '[SeatBrief] Invalid REPO_HARNESS_SEAT_TOOLS. Start the seat with rh seats launch.' };
   }
+  const harness = context.env[SEAT_HARNESS_ENV];
+  if (harness !== undefined && (!isWorkerSeat(seat) || !isWorkerHarness(harness))) {
+    return { ...section, content: `[SeatBrief] Invalid ${SEAT_HARNESS_ENV}. Start the seat with rh seats launch.` };
+  }
   return { ...section, content: agySeatBrief(seat, {
     runtime: 'agy', advisor_model: null, ...seatLaunchModel(context.env), tools, fleet: [],
+    ...(harness === undefined ? {} : { harness }),
   }, undefined, withCard) };
 }
 

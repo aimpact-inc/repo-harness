@@ -24,6 +24,7 @@ import {
   ROUTING_CLASSES,
   SEAT_SCAFFOLD_SUB_AGENTS,
   SEAT_TOOLS,
+  WORKER_HARNESSES,
   allSeatIds,
   decodeSeatsSettingsRequest,
   getSeatConfig,
@@ -101,6 +102,7 @@ import {
   setRoutingValue,
   setSeatAdvisorModel,
   setSeatEffort,
+  setSeatHarness,
   setSeatModel,
   setSeatRole,
   setSeatRuntime,
@@ -746,6 +748,23 @@ function SeatCard(props: {
                       onPick={(val) =>
                         props.form.edit((cur) => setSeatEffort(cur, seat(), val))
                       }
+                    />
+                  </Row>
+                )}
+              </If>
+
+              <If when={isWorkerSeat(props.seat) ? props.seat : null}>
+                {(seat) => (
+                  <Row class="px-4 py-3 gap-2">
+                    <Text class="text-xs text-muted-foreground">{t("seats.field.harness")}</Text>
+                    <SegmentedButtons
+                      disabled={props.locked}
+                      value={draft().harness ?? null}
+                      options={[
+                        { value: null, label: t("seats.harness.default") },
+                        ...WORKER_HARNESSES.map((value) => ({ value, label: t(`seats.harness.${value}`) })),
+                      ]}
+                      onPick={(val) => props.form.edit((cur) => setSeatHarness(cur, seat(), val))}
                     />
                   </Row>
                 )}

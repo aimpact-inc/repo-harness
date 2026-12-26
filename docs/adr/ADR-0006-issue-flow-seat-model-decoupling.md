@@ -48,6 +48,8 @@ At `main@8d7017ea6682ca840a84163f1d96c75675c80b54`, model metadata, transport fl
   - A blocked seat is replaced by the next entry of its list, never by a model that the list does not name. Dispatch refuses when the list is empty or no entry passes the gates.
   - `--seat <id> --reason <text>` starts another worker seat for one unit. The same gates apply, and the claim records the reason.
   - The product ships no worker seat. At setup an agent sorts the usable models into the lists, and the owner confirms them.
+  - The owner confirms one optional `harness` per worker seat. `guided` adds five process steps to the shared start brief. `lean` adds none. An unset seat runs as `guided` without a config write. A runtime can run models with different guidance needs, so the launch reads the seat choice directly.
+  - The harness stays with the seat across lists, explicit selection and retired-model updates. It has no effect on the seat id, routes, tier limits, grants or approvals. The writer claim records the value that the launch used.
 - **Acceptance plane (`gatekeeper`, `gatekeeper-fallback`, `gatekeeper-light`, `reviewer`):** `gatekeeper-fallback` and `gatekeeper-light` launch under the effective `gatekeeper` acceptance row; `reviewer` provides the complementary cross-family acceptor and the second parallel row for Dual High (`I1/I2/I3`) PRs.
 
 ### 3. Bounded sub-agent (`fleet`) grants

@@ -24,6 +24,7 @@ export const NATIVE_ROUTE_UNSET_ENV = ['ANTHROPIC_BASE_URL', ...AGY_GATEWAY_ENV_
 
 /** Env carrying the comma-separated granted seat tool groups for the seat brief hook section. */
 export const SEAT_TOOLS_ENV = 'REPO_HARNESS_SEAT_TOOLS';
+export const SEAT_HARNESS_ENV = 'REPO_HARNESS_SEAT_HARNESS';
 
 /** GitHub write commands that a missing `gh` group refuses. Other commands, such as `gh api`, still run. */
 export const GITHUB_WRITE_COMMANDS = [
@@ -106,7 +107,7 @@ function mailboxMcpConfig(cliArgv: readonly string[]): string {
 export function seatEnv(assignments: readonly string[], piExtraAgentDirsEnv: string, extraUnset: readonly string[] = [], unsetMailboxKey = true): string[] {
   const unsets = [
     SEAT_ENV, SEAT_REPOSITORY_ENV, ...(unsetMailboxKey ? [SEAT_MAILBOX_KEY_ENV] : []), SEAT_MODEL_ENV, SEAT_EFFORT_ENV, SEAT_STARTED_AT_ENV, SEAT_ROUTE_ENV,
-    SEAT_TOOLS_ENV, 'REPO_HARNESS_SEAT_EDIT_SCOPE', SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV,
+    SEAT_TOOLS_ENV, SEAT_HARNESS_ENV, 'REPO_HARNESS_SEAT_EDIT_SCOPE', SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV,
     piExtraAgentDirsEnv, AGY_DISABLE_AUTO_UPDATE_ENV,
     ...NATIVE_ROUTE_UNSET_ENV,
     ...SEAT_SANDBOX_SCRUB_ENV_KEYS,

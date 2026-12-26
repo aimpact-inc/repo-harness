@@ -157,6 +157,7 @@ Slot: PR-1b                     # only for a named PR slot
 Agent: <kind>, session <id>     # required
 Runtime: <claude|codex|pi>      # required on a writer claim
 Model: <model id>               # when seat config names a model
+Harness: <lean|guided>          # optional, the guidance used at worker launch
 Branch: <type>/<issue>-<slug>   # required
 Issues: #<a>, #<b>, #<c>        # on a bundle claim: every issue in the unit
 Scope: <what this claim covers> # required

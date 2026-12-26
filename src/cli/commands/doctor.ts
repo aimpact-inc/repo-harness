@@ -56,7 +56,7 @@ import { NOTIFY_INSTALL_COMMAND, NOTIFY_START_COMMAND } from '../../core/decisio
 import { CLI_NAME, RETIRED_CLI_NAME } from '../../core/skill-surface/cli-name';
 import { decodeEffectiveSeats, describeEffectiveSeatsFailure } from '../../core/board/seats-dispatch/seat-overrides';
 import { usableWorkerModels } from '../../core/board/seats-dispatch/seat-pool';
-import { ROUTING_CLASSES, type SeatRoutingV1 } from '../../core/board/seats-settings';
+import { ROUTING_CLASSES, workerSeatIds, type SeatsConfigV1 } from '../../core/board/seats-settings';
 import { configuredSeatsUseMagpie, readSeatPoolCache, readSeatsConfigurationForEditing, refreshSeatPool, SeatsConfigurationError } from '../../effects/board/seats-dispatch/seats-configuration';
 import { readTierModels } from '../../effects/board/seats-dispatch/seats-pool-store';
 import { MAGPIE_BASE_URL, MAGPIE_PORT, MAGPIE_PROVIDER } from '../../effects/review/magpie-endpoint';
@@ -733,22 +733,26 @@ export function checkSeats(env: NodeJS.ProcessEnv = process.env): DoctorCheckRes
 export function checkSeatTiers(env: NodeJS.ProcessEnv = process.env): DoctorCheckResult {
   const id = 'seat-tiers';
   const describe = 'Worker seats for the lists deep, normal, fast and frontend';
-  let routing: SeatRoutingV1;
-  try { ({ routing } = readSeatsConfigurationForEditing(env).base_seats); }
+  let seats: SeatsConfigV1;
+  try { seats = readSeatsConfigurationForEditing(env).base_seats; }
   catch { return { id, describe, status: 'na', detail: 'The seats section is not valid. See the seats check.' }; }
-  const empty = ROUTING_CLASSES.filter(task => routing[task].length === 0);
+  const missing = workerSeatIds(seats).filter(worker => seats.workers[worker]!.harness === undefined);
+  const result = (status: 'ok' | 'warn', detail: string): DoctorCheckResult => missing.length === 0
+    ? { id, describe, status, detail }
+    : { id, describe, status: 'warn', detail: `${detail} Workers without a harness choice run guided: ${missing.join(', ')}.` };
+  const empty = ROUTING_CLASSES.filter(task => seats.routing[task].length === 0);
   const known = readTierModels(env);
   // After a recorded write, an empty list is the owner's choice.
   if (empty.length === ROUTING_CLASSES.length || (empty.length > 0 && known === null)) {
-    return { id, describe, status: 'warn', detail: `No worker seat in seats.routing: ${empty.join(', ')}. Dispatch refuses a task of an empty list.` };
+    return result('warn', `No worker seat in seats.routing: ${empty.join(', ')}. Dispatch refuses a task of an empty list.`);
   }
   const report = known === null ? undefined : env[UPDATE_CHECK_ENV] === '1' ? refreshSeatPool(env).report : readSeatPoolCache(env)?.report;
-  if (known === null || report === undefined) return { id, describe, status: 'ok', detail: 'The lists have worker seats.' };
+  if (known === null || report === undefined) return result('ok', 'The lists have worker seats.');
   const usable = usableWorkerModels(report);
   const added = usable.filter(model => !known.includes(model));
   const gone = known.filter(model => !usable.includes(model));
-  if (added.length + gone.length === 0) return { id, describe, status: 'ok', detail: `The usable models did not change after the last write of the lists (read ${report.collected_at}).` };
-  return { id, describe, status: 'warn', detail: `The usable models changed after the last write of the lists (read ${report.collected_at}). New: ${added.join(', ') || 'none'}. Gone: ${gone.join(', ') || 'none'}.` };
+  if (added.length + gone.length === 0) return result('ok', `The usable models did not change after the last write of the lists (read ${report.collected_at}).`);
+  return result('warn', `The usable models changed after the last write of the lists (read ${report.collected_at}). New: ${added.join(', ') || 'none'}. Gone: ${gone.join(', ') || 'none'}.`);
 }
 
 export function checkMagpie(port = MAGPIE_PORT, env: NodeJS.ProcessEnv = process.env): DoctorCheckResult {

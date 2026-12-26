@@ -1,11 +1,11 @@
 // The launch of one seat in a Herdr pane (#1473): the argv for its runtime and
 // the seat brief. Each limit names what the host does with it, so the output
 // never claims a limit that the host cannot apply.
-import { AgySeatSettingsError, agyEffortValid, isWorkerSeat, seatConfigField, type LaunchSeatId, type RoutingClass, type SeatConfigV1, type SeatTool } from '../seats-settings';
+import { AgySeatSettingsError, agyEffortValid, isWorkerSeat, seatConfigField, workerHarness, type LaunchSeatId, type RoutingClass, type SeatConfigV1, type SeatTool, type WorkerHarness } from '../seats-settings';
 import { SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, SEAT_ROUTE_ENV, SEAT_STARTED_AT_ENV, isResetSeat } from './seat-reset';
 import type { CosignReviewV1 } from '../../review/cosign-mode';
 import { brief } from './seat-launch-brief';
-import { AGY_DISABLE_AUTO_UPDATE_ENV, GITHUB_WRITE_COMMANDS, SEAT_TOOLS_ENV, claudeLaunch, codexLaunch, isPositiveSafeInteger, piLaunch, seatEnv } from './seat-launch-runtimes';
+import { AGY_DISABLE_AUTO_UPDATE_ENV, GITHUB_WRITE_COMMANDS, SEAT_HARNESS_ENV, SEAT_TOOLS_ENV, claudeLaunch, codexLaunch, isPositiveSafeInteger, piLaunch, seatEnv } from './seat-launch-runtimes';
 
 /** `seats`: the stored section. `defaults`: no section, so `DEFAULT_SEATS_CONFIG`. */
 export type SeatLaunchSource = 'seats' | 'defaults';
@@ -31,6 +31,7 @@ export interface SeatLaunchV1 {
   readonly kind: 'seat_launch';
   readonly seat: LaunchSeatId;
   readonly runtime: SeatConfigV1['runtime'];
+  readonly harness?: WorkerHarness;
   readonly source: SeatLaunchSource;
   readonly argv: readonly string[];
   readonly brief: string;
@@ -206,6 +207,7 @@ function agyLaunch(
     env.push(`${SEAT_REPOSITORY_ENV}=${repositoryId}`, `${SEAT_MODEL_ENV}=${model}`);
     if (config.effort !== null) env.push(`${SEAT_EFFORT_ENV}=${config.effort}`);
   } else if (worker) {
+    env.push(`${SEAT_HARNESS_ENV}=${workerHarness(config)}`);
     if (repositoryId !== undefined) env.push(`${SEAT_REPOSITORY_ENV}=${repositoryId}`);
     if (isPositiveSafeInteger(startedAtMs)) env.push(`${SEAT_STARTED_AT_ENV}=${Math.trunc(startedAtMs)}`);
     if (routeClass !== undefined) env.push(`${SEAT_ROUTE_ENV}=${routeClass}`);
@@ -277,5 +279,9 @@ function runtimeLaunch(runtime: SeatConfigV1['runtime'], seat: LaunchSeatId, con
 }
 
 export function buildSeatLaunch(seat: LaunchSeatId, config: SeatConfigV1, source: SeatLaunchSource, claudeAgentTypes: readonly string[], options: SeatLaunchOptions = {}): SeatLaunchV1 {
-  return { protocol: 1, kind: 'seat_launch', seat, runtime: config.runtime, source, ...runtimeLaunch(config.runtime, seat, config, claudeAgentTypes, options) };
+  return {
+    protocol: 1, kind: 'seat_launch', seat, runtime: config.runtime, source,
+    ...(isWorkerSeat(seat) ? { harness: workerHarness(config) } : {}),
+    ...runtimeLaunch(config.runtime, seat, config, claudeAgentTypes, options),
+  };
 }

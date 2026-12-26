@@ -1,7 +1,7 @@
 import { SEAT_RECOMMENDED_MODELS, WORKER_MODELS } from '../../../core/board/recommended-models';
 import {
   ALLOWED_SEAT_FLEET_ROLES, COUNCIL_TOOLS, REVIEW_TOOLS, ROLE_SEAT_IDS, ROUTING_KEYS, SEAT_SCAFFOLD_SUB_AGENTS, SEAT_TOOLS, WORKER_FLEET,
-  allSeatIds, getSeatConfig, isRoleSeatId, seatConfigField,
+  allSeatIds, changedSeatFields, getSeatConfig, isRoleSeatId, seatConfigField,
   type RoleSeatId, type SeatId, type SeatRangeV1, type SeatRuntime, type SeatRuntimeRangeV1, type SeatsConfigV1, type SeatsRangesV1, type SeatTool,
 } from '../../../core/board/seats-settings';
 
@@ -32,13 +32,11 @@ export const RUNTIME_RANGES: Readonly<Record<SeatRuntime, Omit<SeatRuntimeRangeV
   agy: { effort: true, fleet: false },
 };
 
-const FIELDS = ['runtime', 'model', 'advisor_model', 'effort', 'tools', 'fleet'] as const;
-
 export function changedKeys(current: SeatsConfigV1, next: SeatsConfigV1): string[] {
   return [...new Set([...allSeatIds(current), ...allSeatIds(next)])].flatMap(id => {
     const before = getSeatConfig(current, id), after = getSeatConfig(next, id);
     if (before === null || after === null) return before === after ? [] : [seatConfigField(id)];
-    return FIELDS.filter(field => JSON.stringify(before[field]) !== JSON.stringify(after[field])).map(field => seatConfigField(id, field));
+    return changedSeatFields(before, after).map(field => seatConfigField(id, field));
   }).concat(ROUTING_KEYS
     .filter(field => JSON.stringify(current.routing[field]) !== JSON.stringify(next.routing[field]))
     .map(field => `seats.routing.${field}`), SEAT_SCAFFOLD_SUB_AGENTS

@@ -377,7 +377,7 @@ test('update replaces each retired seat model with the current one at the same e
     gatekeeper: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol' },
     // The name of a retired Pi provider is a custom model id on Codex.
     reviewer: { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: 'codex', model: 'antigravity-acp' },
-    workers: { ...workerSeats(custom, solPi, solTwin), [solId]: { ...newWorkerSeat(sol), tools }, 'worker-astra-medium': { ...newWorkerSeat(ASTRA_MEDIUM), tools } },
+    workers: { ...workerSeats(custom, solPi, solTwin), [solId]: { ...newWorkerSeat(sol), tools, harness: 'lean' }, 'worker-astra-medium': { ...newWorkerSeat(ASTRA_MEDIUM), tools } },
     pi_sub_agent_models: { explorer: 'magpie/codex/gpt-6.2-sol' },
     routing: { ...DEFAULT_SEATS_CONFIG.routing, low_quota_explorer: { model: 'gpt-6.2-sol', effort: 'low' }, deep: routeList(solId, customId), normal: routeList(solTwinId, 'worker-astra-medium', solPiId), fast: routeList(solTwinId),
       frontend: [{ seat: solTwinId, priority: 3 }, { seat: customId, priority: 2 }, { seat: 'worker-astra-medium', priority: 1 }] } };
@@ -393,7 +393,7 @@ test('update replaces each retired seat model with the current one at the same e
       orchestrator: { ...DEFAULT_SEATS_CONFIG.orchestrator, tools: ['read', 'shell'] },
       gatekeeper: { ...seats.gatekeeper, model: 'magpie/codex/gpt-6.3-astra' },
       // The Astra worker that the user already had keeps its own tools, and takes the routes of its Sol twin.
-      workers: { ...workerSeats(custom), 'worker-astra-high': { ...newWorkerSeat(sol), model: 'gpt-6.3-astra', tools }, 'worker-astra-medium': { ...newWorkerSeat(ASTRA_MEDIUM), tools },
+      workers: { ...workerSeats(custom), 'worker-astra-high': { ...newWorkerSeat(sol), model: 'gpt-6.3-astra', tools, harness: 'lean' }, 'worker-astra-medium': { ...newWorkerSeat(ASTRA_MEDIUM), tools },
         'worker-pi-astra-medium': { ...newWorkerSeat(solPi), model: 'magpie/codex/gpt-6.3-astra' } },
       pi_sub_agent_models: { explorer: 'magpie/codex/gpt-6.3-astra' },
       routing: { ...seats.routing, low_quota_explorer: { model: 'haiku', effort: 'low' }, deep: routeList('worker-astra-high', customId),

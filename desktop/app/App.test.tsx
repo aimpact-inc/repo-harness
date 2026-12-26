@@ -38,6 +38,7 @@ import {
   seatChanges,
   setOptionalSeat,
   setPriority,
+  setSeatHarness,
   setSeatRuntime,
   setSeatTool,
 } from "./features/board/seats-api";
@@ -501,6 +502,10 @@ describe("Batch 3B pure helpers", () => {
     const closed = setSeatTool(base, "worker-opus-high", "net", false);
     expect(closed.workers["worker-opus-high"]!.tools).not.toContain("net");
     expect(seatChanges(base, closed)).toBe(1);
+    const guided = setSeatHarness(base, "worker-opus-high", "guided");
+    expect(sameSeats(base, guided)).toBe(false);
+    expect(seatChanges(base, guided)).toBe(1);
+    expect(setSeatHarness(guided, "worker-opus-high", null)).toEqual(base);
 
     const added = setPriority(base, "deep", "worker-astra-medium", 2);
     expect(added.routing.deep).toEqual([{ seat: "worker-opus-high", priority: 1 }, { seat: "worker-astra-medium", priority: 2 }]);
@@ -639,9 +644,17 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(app.accessibility("id:save-seats-settings")?.disabled).toBe(true);
     // The id of a worker seat states its route, so its editor has no runtime, model or effort choice.
     expect(app.texts()).toContain(translate("en", "seats.field.effort"));
+    expect(app.texts()).not.toContain(translate("en", "seats.field.harness"));
     await app.press("id:seat-picker >> role:button[worker-opus-high]");
     expect(app.texts()).toContain("claude · opus · high");
     expect(app.texts()).not.toContain(translate("en", "seats.field.effort"));
+    expect(app.texts()).toContain(translate("en", "seats.field.harness"));
+    const lean = `role:button[${translate("en", "seats.harness.lean")}]`;
+    await app.press(lean);
+    expect(app.accessibility(lean)?.selected).toBe(true);
+    expect(app.texts()).toContain(`${translate("en", "seats.savebar.target")} · ${translate("en", "seats.savebar.dirty", { count: 1 })}`);
+    // The disabled Antigravity runtime still blocks a save after a guidance-only edit.
+    expect(app.accessibility("id:save-seats-settings")?.disabled).toBe(true);
     expect(app.texts()).toContain(translate("en", "seats.routing.empty"));
     await app.press(`id:route-fast >> role:button[${translate("en", "seats.routing.add", { seat: "worker-opus-high" })}]`);
     expect(app.texts()).not.toContain(translate("en", "seats.routing.empty"));

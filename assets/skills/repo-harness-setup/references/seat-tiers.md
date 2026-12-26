@@ -27,6 +27,22 @@ priority: 1 is first, and equal numbers are allowed. Dispatch first uses the
 accounts that have share of their weekly quota left today, then the priority. So
 the priority is the order for the time when no subscription has share left.
 
+## Worker guidance
+
+Propose one `harness` per worker seat, including seats in `unrouted`. Keep the
+owner's existing choices unless the owner confirms a change. The tier decides
+which work the seat gets. The harness controls only the start brief. Choose it
+for the model's ability to plan and check work. Pi can run models of either kind.
+
+| Example seats | Proposed harness | Reason |
+|---|---|---|
+| `worker-opus-*`, `worker-astra-*`, `worker-sonnet-medium` | `lean` | These models plan their own work. The brief needs no extra steps. |
+| `worker-neon-xhigh`, `worker-neon-high`, `worker-pi-neon-xhigh` | `lean` (tentative) | There are no comparison data. Propose `guided` if fix rounds increase. |
+| `worker-deepseek-flash-high`, `worker-pi-helium-xhigh`, `worker-helium-xhigh`, GLM seats | `guided` | These lighter models get explicit steps to trace, edit, ask and stop. |
+
+Use the same choice in every list that names the seat. A seat without a choice
+runs as `guided`. The `seat-tiers` check names it until the owner sets a value.
+
 ## Steps
 
 1. Read the models: `rh seats pool --json`. Use the entries of `models` with
@@ -45,23 +61,23 @@ the priority is the order for the time when no subscription has share left.
    - A model that the owner allows only as a fallback gets the largest number of
      its list. Do the same for GLM models, as the role seat lists do.
    - A list can stay empty when no model fits. Dispatch then refuses its tasks.
-4. Show the owner one table: list, priority, model, effort, quota account, and
-   one short reason for each entry. Add the models that you did not place. Ask
-   for one confirmation of the table.
+4. Show the owner one table with columns for list, priority, model, effort,
+   quota account, harness and reason. Explain each placement and harness choice.
+   Add the models that you did not place. Ask for one confirmation of the table.
 5. Write the table to a temporary JSON file. State all four lists. `effort` is
    `null` when the model id has the effort in it.
 
    ```json
    {
-     "deep": [{ "runtime": "claude", "model": "opus", "effort": "xhigh", "priority": 1 }],
-     "normal": [{ "runtime": "claude", "model": "opus", "effort": "medium", "priority": 1 }],
+     "deep": [{ "runtime": "claude", "model": "opus", "effort": "xhigh", "priority": 1, "harness": "lean" }],
+     "normal": [{ "runtime": "claude", "model": "opus", "effort": "medium", "priority": 1, "harness": "lean" }],
      "fast": [],
      "frontend": []
    }
    ```
 
 6. Preview: `rh seats tiers --file <json> --expected-revision <rev> --dry-run`.
-   Check `added` and `removed`. A worker seat that the file does not state is
+   Check `added`, `removed` and each harness choice. A worker seat that the file does not state is
    removed. To keep a seat that no list uses, put it in `unrouted`.
 7. Write: the same command without `--dry-run`. It also records the usable
    models, so `rh setup check --check-updates` can report a later change.

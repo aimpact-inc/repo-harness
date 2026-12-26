@@ -174,13 +174,13 @@ const EXPECTED_CODEX_RO_SANDBOX = IS_DARWIN ? "danger-full-access" : "read-only"
 const CLAUDE_TMP_ONLY_TEMP_ARGS = IS_DARWIN ? [`CLAUDE_CODE_TMPDIR=${realpathSync(tmpdir())}`] : [];
 /** `bare` checks and drops the OS sandbox wrapper, shared unset options, and sandbox env markers. */
 const UNSET_SEAT = ["env", "-u", "REPO_HARNESS_SEAT", "-u", "REPO_HARNESS_SEAT_REPOSITORY", "-u", "REPO_HARNESS_SEAT_MAILBOX_KEY", "-u", "REPO_HARNESS_SEAT_MODEL", "-u", "REPO_HARNESS_SEAT_EFFORT", "-u", "REPO_HARNESS_SEAT_STARTED_AT", "-u", "REPO_HARNESS_SEAT_ROUTE",
-  "-u", "REPO_HARNESS_SEAT_TOOLS", "-u", "REPO_HARNESS_SEAT_EDIT_SCOPE", "-u", "REPO_HARNESS_SEAT_SANDBOX", "-u", "REPO_HARNESS_SEAT_SANDBOX_POLICY",
+  "-u", "REPO_HARNESS_SEAT_TOOLS", "-u", "REPO_HARNESS_SEAT_HARNESS", "-u", "REPO_HARNESS_SEAT_EDIT_SCOPE", "-u", "REPO_HARNESS_SEAT_SANDBOX", "-u", "REPO_HARNESS_SEAT_SANDBOX_POLICY",
   "-u", "PI_SUBAGENT_EXTRA_AGENT_DIRS",
   "-u", "AGY_CLI_DISABLE_AUTO_UPDATE", "-u", "ANTHROPIC_BASE_URL", "-u", "AGY_LLM_GATEWAY_URL", "-u", "AGY_LLM_GATEWAY_API_KEY",
   "-u", "WEBHOOK_URL", "-u", "WEBHOOK_KEY", "-u", "SLACK_WEBHOOK_URL", "-u", "DISCORD_WEBHOOK_URL",
   "-u", "TELEGRAM_BOT_TOKEN", "-u", "TELEGRAM_CHAT_ID", "-u", "CLOUDFLARE_ACCOUNT_ID", "-u", "CLOUDFLARE_API_TOKEN", "-u", "OSC7577_TOKEN"];
 const UNSET_SEAT_WRAPPED = ["env", "-u", "REPO_HARNESS_SEAT", "-u", "REPO_HARNESS_SEAT_REPOSITORY", "-u", "REPO_HARNESS_SEAT_MODEL", "-u", "REPO_HARNESS_SEAT_EFFORT", "-u", "REPO_HARNESS_SEAT_STARTED_AT", "-u", "REPO_HARNESS_SEAT_ROUTE",
-  "-u", "REPO_HARNESS_SEAT_TOOLS", "-u", "REPO_HARNESS_SEAT_EDIT_SCOPE", "-u", "REPO_HARNESS_SEAT_SANDBOX", "-u", "REPO_HARNESS_SEAT_SANDBOX_POLICY",
+  "-u", "REPO_HARNESS_SEAT_TOOLS", "-u", "REPO_HARNESS_SEAT_HARNESS", "-u", "REPO_HARNESS_SEAT_EDIT_SCOPE", "-u", "REPO_HARNESS_SEAT_SANDBOX", "-u", "REPO_HARNESS_SEAT_SANDBOX_POLICY",
   "-u", "PI_SUBAGENT_EXTRA_AGENT_DIRS",
   "-u", "AGY_CLI_DISABLE_AUTO_UPDATE", "-u", "ANTHROPIC_BASE_URL", "-u", "AGY_LLM_GATEWAY_URL", "-u", "AGY_LLM_GATEWAY_API_KEY",
   "-u", "WEBHOOK_URL", "-u", "WEBHOOK_KEY", "-u", "SLACK_WEBHOOK_URL", "-u", "DISCORD_WEBHOOK_URL",
@@ -670,8 +670,8 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "orchestrator", reposit
     const worker = childJson(raw);
     const workerAgentArgs = stripSandboxEnv(agent(worker));
     expect(workerAgentArgs.slice(0, UNSET_SEAT_WRAPPED.length)).toEqual(UNSET_SEAT_WRAPPED);
-    expect(workerAgentArgs.slice(UNSET_SEAT_WRAPPED.length, UNSET_SEAT_WRAPPED.length + 6)).toEqual([
-      "REPO_HARNESS_SEAT=worker-neon-high", "REPO_HARNESS_SEAT_TOOLS=edit,gh,net,read,shell", "REPO_HARNESS_SEAT_EDIT_SCOPE=workspace", "REPO_HARNESS_SEAT_REPOSITORY=1186405141", AGY_NO_AUTO_UPDATE, f.agy,
+    expect(workerAgentArgs.slice(UNSET_SEAT_WRAPPED.length, UNSET_SEAT_WRAPPED.length + 7)).toEqual([
+      "REPO_HARNESS_SEAT=worker-neon-high", "REPO_HARNESS_SEAT_TOOLS=edit,gh,net,read,shell", "REPO_HARNESS_SEAT_EDIT_SCOPE=workspace", "REPO_HARNESS_SEAT_HARNESS=guided", "REPO_HARNESS_SEAT_REPOSITORY=1186405141", AGY_NO_AUTO_UPDATE, f.agy,
     ]);
     expect(worker.argv).toContain("--dangerously-skip-permissions");
     expect(worker.argv).not.toContain("--mode");
@@ -1361,15 +1361,39 @@ describe("rh seats argv", () => {
     }
   });
 
+  test("only the worker harness selects the five extra steps, independently of the runtime and list", () => {
+    for (const config of [FIXED_SEATS.workers["worker-opus-high"]!, FIXED_SEATS.workers["worker-astra-medium"]!, PI_WORKER_LIGHT, AGY_WORKER]) {
+      const id = workerSeatId(config);
+      const agy = { executable: "agy", cwd: "/tmp/repo" };
+      const lean = buildSeatLaunch(id, { ...config, harness: "lean" }, "seats", [], { agy, routeClass: "deep" });
+      const guided = buildSeatLaunch(id, { ...config, harness: "guided" }, "seats", [], { agy, routeClass: "deep" });
+      const unset = buildSeatLaunch(id, config, "seats", [], { agy, routeClass: "fast" });
+      expect([lean.harness, guided.harness, unset.harness]).toEqual(["lean", "guided", "guided"]);
+      expect(unset.brief).toBe(guided.brief);
+      const steps = guided.brief.split("\n\n").find(p => p.startsWith("1. Before you edit,"))!;
+      expect(steps.split("\n")).toHaveLength(5);
+      expect(steps).toContain("After three failed fixes for one problem, stop and report the evidence.");
+      expect(guided.brief.replace(steps + "\n\n", "")).toBe(lean.brief);
+      expect(guided.limits).toEqual(lean.limits);
+      if (config.runtime === "agy") {
+        expect(lean.argv).toContain("REPO_HARNESS_SEAT_HARNESS=lean");
+        expect(guided.argv).toEqual(lean.argv.map(arg => arg === "REPO_HARNESS_SEAT_HARNESS=lean" ? "REPO_HARNESS_SEAT_HARNESS=guided" : arg));
+      }
+    }
+  });
+
   test("every configured worker seat keeps its brief, labels and issue pane naming", () => {
     const piDefault = { runtime: 'pi', model: null, advisor_model: null, effort: null, tools: WORKER_TOOLS, fleet: [] } as const;
     const seats = { ...PI_ULTRA_SEATS, workers: { ...PI_ULTRA_SEATS.workers, ...workerMap(piDefault, FIXED_SEATS.workers['worker-astra-medium']!).workers } };
     withHome(seats, home => withRepository(home, "rh", repo => {
+      expect(existsSync(join(home, ".pi", "agent", "AGENTS.md"))).toBe(false);
       for (const seat of workerSeatIds(seats)) {
-        const result = run(registryEnv(home), [seat, "--repository-id", "1", "--issue", "1925", "--parent", "1924", "--json"], repo);
+        const result = run({ ...registryEnv(home), REPO_HARNESS_SEAT_HARNESS: "lean" }, [seat, "--repository-id", "1", "--issue", "1925", "--parent", "1924", "--json"], repo);
         expect(result.status, result.stderr).toBe(0);
         const value = childJson(result);
         expect(value.runtime).toBe(seats.workers[seat]?.runtime);
+        expect(value.harness).toBe("guided");
+        expect(value.brief).toContain("1. Before you edit, read the affected code.");
         if (seat === 'worker-pi-neon-xhigh') {
           const modelArgs = value.argv.indexOf('--provider');
           expect(value.argv.slice(modelArgs, modelArgs + 6)).toEqual(['--provider', 'google-ai-ultra', '--model', 'gemini-4-neon', '--thinking', 'xhigh']);
@@ -4806,10 +4830,39 @@ describe("rh seats tiers (#4469)", () => {
     const result = f.run(["tiers", "--file", file, "--dry-run"]);
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("dry-run (no changes written)");
-    expect(result.stdout).toContain("deep: worker-neon-high (1)\n");
+    expect(result.stdout).toContain("deep: worker-neon-high (1) harness=none\n");
     expect(result.stdout).toContain("deep: none\n");
     expect(result.stdout).toContain("removed: worker-neon-high");
     expect(readFileSync(configPath, "utf8")).toBe(before);
+  }));
+
+  test("the tiers file and set share one harness per worker, including unrouted seats", withTiers((f, { configPath, file, write }) => {
+    const id = "worker-neon-high";
+    const neon = tiersEntry("gemini-4-neon-high", 1);
+    const helium = { runtime: "agy", model: "gemini-helium-xhigh", effort: "xhigh" };
+    const lists = { deep: [neon], normal: [neon], fast: [], frontend: [], unrouted: [helium] };
+    write({ ...lists, normal: [{ ...neon, harness: "lean" }], unrouted: [{ ...helium, harness: "guided" }] });
+    const apply = () => childJson(f.run(["tiers", "--file", file, "--json"]));
+    expect(apply().after.deep[0].harness).toBe("lean");
+    write(lists);
+    expect(apply().changed_keys).toEqual([]);
+    const read = () => childJson(f.run(["tiers", "--json"])).tiers;
+    expect(read().unrouted[0].harness).toBe("guided");
+    const original = JSON.parse(readFileSync(configPath, "utf8")).seats;
+    for (const harness of ["guided", "lean", "none"]) {
+      const change = childJson(f.run(["set", id, "--harness", harness, "--json"]));
+      expect(change.changed_keys).toEqual([`seats.workers.${id}.harness`]);
+      const tiers = read();
+      expect(tiers.deep[0]).toEqual(tiers.normal[0]);
+      expect(tiers.deep[0].harness).toBe(harness === "none" ? undefined : harness);
+    }
+    const saved = JSON.parse(readFileSync(configPath, "utf8")).seats;
+    expect(saved.routing).toEqual(original.routing);
+    expect(Object.keys(saved.workers)).toEqual(Object.keys(original.workers));
+    expect(saved.workers[id]).not.toHaveProperty("harness");
+    for (const args of [[id, "other"], ["orchestrator", "lean"]] as const) {
+      expect(childJson(f.run(["set", args[0], "--harness", args[1]]), "stderr").error).toBe("config_invalid");
+    }
   }));
 
   test("a stale revision, a model outside the catalog, a seat twice in one list and a removed worker with a live terminal are refused without a write", withTiers((f, { configPath, file, write, hc }) => {
@@ -4824,6 +4877,8 @@ describe("rh seats tiers (#4469)", () => {
       ["a seat twice in one list", { ...lists, deep: [...keep, tiersEntry("gemini-4-neon-high", 2)] }, [], "seat_tiers_invalid", []],
       ["a removed worker with a live terminal", { ...lists, fast: [] }, [], "seat_in_use",
         [{ address: "t42", name: "rh-w-3958", state: "live", turn: 1, status: null, pid: 100, reason: null, labels: { "repo-harness.seat": "worker-helium-xhigh" }, foreground: null, agent: null }]],
+      ["conflicting harness choices", { ...lists, deep: [{ ...keep[0], harness: "lean" }], normal: [{ ...keep[0], harness: "guided" }] }, [], "seat_tiers_invalid", []],
+      ["unknown harness", { ...lists, fast: [{ ...lists.fast[0], harness: "heavy" }] }, [], "seat_tiers_invalid", []],
     ];
     const messages: string[] = [];
     for (const [label, tiers, args, code, terminals] of cases) {

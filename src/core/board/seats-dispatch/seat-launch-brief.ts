@@ -1,4 +1,4 @@
-import { isCouncilSeat, isReviewSeat, isWorkerSeat, type LaunchSeatId, type SeatConfigV1, type SeatTool } from '../seats-settings';
+import { isCouncilSeat, isReviewSeat, isWorkerSeat, workerHarness, type LaunchSeatId, type SeatConfigV1, type SeatTool } from '../seats-settings';
 import { ORCHESTRATOR_MERGE_RULE } from '../orchestrator-card';
 import type { CosignReviewV1 } from '../../review/cosign-mode';
 import type { SeatLimitV1 } from './seat-launch';
@@ -126,6 +126,14 @@ function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonl
   ];
 }
 
+const GUIDED_STEPS = [
+  '1. Before you edit, read the affected code. List its entry points, its callers and the owner of the rule.',
+  '2. Follow one real input to its output. For a bug, do this before you write the fix.',
+  '3. Make the smallest change at the owner of the rule.',
+  '4. When the issue does not answer a design question, send a boundary question. Do not guess.',
+  '5. After three failed fixes for one problem, stop and report the evidence.',
+].join('\n');
+
 const KEEP_YOURSELF = {
   common_commands: 'The host refuses only common commands for these limits. Keep them yourself.',
   instructions_only: 'These limits are instructions only; the host does not enforce them. Keep them yourself.',
@@ -145,6 +153,7 @@ export function brief(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonly 
   });
   return [
     ...roleParagraphs(seat, config, fleet, name, repositoryId, withCard, cosign),
+    ...(isWorkerSeat(seat) && workerHarness(config) === 'guided' ? [GUIDED_STEPS] : []),
     ...(isWorkerSeat(seat) || isCouncilSeat(seat)
       ? ['Batch independent read-only shell probes into one compound command and avoid re-reading outputs already in context.'] : []),
     ...kept,
