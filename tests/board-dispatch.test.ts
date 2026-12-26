@@ -25,6 +25,7 @@ import { WORKER_AUTHORITY, executeDispatch, readNextDispatch, runDispatch, type 
 import { claudeRepositoryRefusal } from '../src/effects/board/claude-repository-trust';
 import { withoutRepositorySelectingGitEnv } from '../src/effects/git/runner';
 import { seatLaunch } from '../src/cli/commands/seats';
+import { buildSeatLaunch } from '../src/core/board/seats-dispatch/seat-launch';
 import { registerRepoHarnessRepo, repoHarnessRepoIdFor } from '../src/effects/repo-registry';
 import { withSeatLine } from '../src/core/board/seats-dispatch/seat-line';
 import { seatLoginShell, type HerdrAppTab, type HerdrSeatPlacement } from '../src/effects/terminal/herdr-app';
@@ -1410,7 +1411,7 @@ test('a launch that the provider refuses starts the next entry of the same list,
     launch: async seat => {
       launched.push(seat);
       if (seat === 'worker-opus-high') throw providerRefused(seat);
-      return { argv: ['agy'], tab: '#1', runtime: 'agy' };
+      return { argv: ['agy'], tab: '#1', runtime: 'agy', harness: 'lean' };
     },
   });
   const startedBefore: string[][] = [];
@@ -1426,6 +1427,7 @@ test('a launch that the provider refuses starts the next entry of the same list,
   expect(run.calls.filter(call => call.startsWith('worktree'))).toEqual(['worktree 1', 'worktree 3']);
   expect(comments).toHaveLength(2);
   expect(comments[0]).toContain('Agent: worker-neon-xhigh, session #1');
+  expect(comments[0]).toContain('Harness: lean');
   expect(comments[0]).toContain(`Dispatch reading: ${next.line}`);
   expect(started).toMatchObject([{ issue: 1, seat: 'worker-neon-xhigh' }, { issue: 3, seat: 'worker-neon-xhigh' }]);
 });
@@ -1439,11 +1441,18 @@ test('a named seat outside the list starts, and the claim records the choice, th
   const launched: string[] = [];
   const run = ports({
     comment: (_issue, body) => { comments.push(body); return 'https://example.test/claim-1'; },
-    launch: async seat => { launched.push(seat); return { argv: ['agy'], tab: '#1', runtime: 'agy' }; },
+    launch: async (seat, _labels, cwd, routeClass) => {
+      launched.push(seat);
+      const launch = buildSeatLaunch('worker-helium-xhigh', { ...FIXED_SEATS.workers[seat]!, harness: 'guided' }, 'seats', [],
+        { agy: { executable: 'agy', cwd }, routeClass });
+      expect(launch.brief).toContain('1. Before you edit, read the affected code.');
+      return { ...launch, tab: '#1' };
+    },
   });
   await executeDispatch(plan, context, run.base);
   expect(launched).toEqual(['worker-helium-xhigh']);
   expect(comments[0]).toContain('Agent: worker-helium-xhigh, session #1');
+  expect(comments[0]).toContain('Harness: guided');
   expect(comments[0]).toContain('Seat choice: worker-helium-xhigh; the selection returned worker-opus-high; reason: owner asked for this model');
 });
 

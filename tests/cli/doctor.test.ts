@@ -897,6 +897,11 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       fs.writeFileSync(path.join(directory, 'seats', 'pool.json'), JSON.stringify(report));
       const record = (models: readonly string[]) => fs.writeFileSync(path.join(directory, 'seats', 'tier-models.json'), JSON.stringify({ protocol: 1, kind: 'seat_tier_models', models }));
       record(usable);
+      const missing = checkSeatTiers(env);
+      expect(missing.status).toBe('warn');
+      for (const id of Object.keys(FIXED_SEATS.workers)) expect(missing.detail).toContain(id);
+      const workers = Object.fromEntries(Object.entries(FIXED_SEATS.workers).map(([id, seat]) => [id, { ...seat, harness: 'guided' }]));
+      fs.writeFileSync(path.join(directory, 'config.json'), JSON.stringify({ seats: { ...FIXED_SEATS, workers, routing: { ...FIXED_SEATS.routing, frontend: [] } } }));
       expect(checkSeatTiers(env)).toMatchObject({ status: 'ok' });
 
       record([...usable, 'claude retired-model']);

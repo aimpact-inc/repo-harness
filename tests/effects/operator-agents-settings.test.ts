@@ -615,6 +615,30 @@ async function seats(harness: Harness): Promise<ReturnType<typeof decodeSeatsSet
 const filesUnder = (root: string): string[] => readdirSync(root, { recursive: true, encoding: 'utf8' }).sort();
 
 describe('seat settings contract without transport', () => {
+  test('an optional harness round-trips on workers only and leaves the stored route unchanged', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'seats-harness-'));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    mkdirSync(join(home, '.repo-harness'));
+    const worker = newWorkerSeat({ runtime: 'claude', model: 'opus', effort: 'high' });
+    const id = workerSeatId(worker);
+    const seats = { ...DEFAULT_SEATS_CONFIG, workers: only(worker), routing: { ...DEFAULT_SEATS_CONFIG.routing, deep: routeList(id) } };
+    expect(decodeSeatsConfig(seats)).toStrictEqual(seats);
+    writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({ agents: ALL_PANE_AGENTS, seats }));
+    const env = { HOME: home }, route = seatsSettingsWriteRoute(env);
+    const { revision } = (await readSeatsSettings(env)).config;
+    const next = { ...seats, workers: only({ ...worker, harness: 'lean' }) };
+    const saved = await route.decode({ expected_revision: revision, seats: next }, []).execute();
+    expect(saved).toMatchObject({ status: 200, body: { changed_keys: [`seats.workers.${id}.harness`] } });
+    expect((await readSeatsSettings(env)).config).toMatchObject(next);
+    for (const invalid of [
+      { ...seats, workers: { [id]: { ...worker, harness: 'unknown' } } },
+      { ...seats, reviewer: { ...seats.reviewer, harness: 'lean' } },
+    ]) {
+      expect(() => decodeSeatsConfig(invalid)).toThrow('seats_config_invalid');
+      expect(() => route.decode({ expected_revision: revision, seats: invalid }, [])).toThrow('seats_settings_request_invalid');
+    }
+  });
+
   test('Claude advisors use the Claude families, round-trip on save, and reject other runtimes and models', async () => {
     const home = mkdtempSync(join(tmpdir(), 'seats-advisor-'));
     cleanups.push(() => rmSync(home, { recursive: true, force: true }));

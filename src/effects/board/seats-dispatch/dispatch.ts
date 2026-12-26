@@ -14,6 +14,7 @@ import {
 import { tierOf, type BoardTier } from '../../../core/board/tier';
 import { piSeatStartupFailedMessage } from '../../../core/board/seats-dispatch/pi-seat-startup';
 import { seatReportCommand } from '../../../core/board/seats-dispatch/seat-launch-brief';
+import type { SeatLaunchV1 } from '../../../core/board/seats-dispatch/seat-launch';
 import type { BoardHostPortsV1 } from '../../../core/board/board-contract';
 import { disabledAgySeat, effectiveSeatConfig, isSeatProviderUnavailable, seatAccountQuotas, selectSeatRoute, shownModel, type SeatAccountQuotas, type WorkerRouteV1 } from '../../../core/board/seats-dispatch/seat-routing';
 import { seatModelBlock, type SeatPoolProbe } from '../../../core/board/seats-dispatch/seat-pool';
@@ -68,13 +69,15 @@ export interface DispatchLaunchPreflight {
   readonly routeClass: RoutingClass;
 }
 
+type DispatchLaunchResult = Pick<SeatLaunchV1, 'argv' | 'runtime' | 'harness'> & { readonly tab: string | null };
+
 /** What `seatLaunch` (the `seats argv` command) answers for one seat; the command layer owns it, so the caller passes it in. */
 export type DispatchLaunch = (
   seat: SeatId,
   labels: { readonly repositoryId: string; readonly issue: string; readonly parent: string },
   cwd: string,
   preflight: DispatchLaunchPreflight,
-) => Promise<{ readonly argv: readonly string[]; readonly tab: string | null; readonly runtime: SeatConfigV1['runtime'] }>;
+) => Promise<DispatchLaunchResult>;
 
 export interface DispatchInput {
   readonly repo_root: string;
@@ -109,7 +112,7 @@ export interface DispatchPorts {
   /** Null when Claude Code trusts the primary checkout (written first for a registered repository); else the refusal. */
   readonly claudeRepositoryRefusal: () => string | null;
   readonly launch: (seat: SeatId, labels: { readonly repositoryId: string; readonly issue: string; readonly parent: string }, cwd: string, routeClass: RoutingClass) =>
-    Promise<{ readonly argv: readonly string[]; readonly tab: string | null; readonly runtime: SeatConfigV1['runtime'] }>;
+    Promise<DispatchLaunchResult>;
   /** Optional wall-clock provider for deterministic `dispatched_at` metadata in dispatch-input files. */
   readonly now?: () => Date;
   /** Optional post-placement Pi startup check overrides. */
@@ -144,15 +147,16 @@ const claimModel = (seat: SeatId, model: string | null): string | null => (model
 type StartRoute = Extract<WorkerRouteV1, { id: WorkerSeatId }>;
 
 /** The claim of one issue of a unit. A bundle claim carries the `Issues:` line that the board reads (`issueClaim`). */
-function claimBody(decision: DispatchedV1, route: StartRoute, unit: readonly DispatchedV1[], branch: string, tab: string | null, runtime: SeatConfigV1['runtime'], model: string | null, coordinator: string): string {
+function claimBody(decision: DispatchedV1, route: StartRoute, unit: readonly DispatchedV1[], branch: string, tab: string | null, launch: DispatchLaunchResult, model: string | null, coordinator: string): string {
   const bundle = unit.length > 1;
   return [
     'repo-harness issue claim',
     'Status: active',
     'Role: writer',
     `Agent: ${route.id}, session ${tab ?? 'unnamed tab'}`,
-    `Runtime: ${runtime}`,
+    `Runtime: ${launch.runtime}`,
     ...(model === null ? [] : [`Model: ${model}`]),
+    ...(launch.harness === undefined ? [] : [`Harness: ${launch.harness}`]),
     `Branch: ${branch}`,
     ...(bundle ? [renderBundleLine(unit.map(entry => entry.issue))] : []),
     bundle ? `Scope: issues ${issueList(unit)} as their bodies state them` : `Scope: issue #${decision.issue} as its body states it`,
@@ -305,7 +309,7 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
       const model = claimModel(route.id, configuredModel);
       try {
         for (const decision of unit) claims.push({ issue: decision.issue, url: ports.comment(decision.issue,
-          claimBody(decision, route, unit, worktree.branch, resolvedTab, launch.runtime, model, plan.coordinator!)) });
+          claimBody(decision, route, unit, worktree.branch, resolvedTab, launch, model, plan.coordinator!)) });
       } catch (error) {
         // No tab opened yet, so the claims of a bundle that posted only in part hold no seat.
         releaseClaims(ports, claims);
