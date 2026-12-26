@@ -39,21 +39,31 @@ export function syncInstalledSkillCopies(sourceRoot: string, env: NodeJS.Process
   const manifest = join(packageRoot, 'assets/skill-commands/manifest.json');
   const catalog = parseSkillSurfaceCatalog(readFileSync(manifest, 'utf8'), { declared: true });
   if (catalog.status !== 'valid') throw new Error('invalid skill-surface catalog: ' + manifest);
-  const { declared, retired } = planSkillSync(plugins, env, catalog.catalog, packageRoot, profile);
   return withHostConfigTransaction(env, transaction, root => {
-    let result: ReturnType<typeof runProcess> | undefined;
-    openHostConfigGate({ env }).delegate(declared, () => {
-      if (declared.some(({ path }) => /[\r\n]/.test(path))) throw new Error('skill path contains a newline');
+    const { declared, retired, currentLinks } = planSkillSync(plugins, env, catalog.catalog, packageRoot, profile);
+    const gate = openHostConfigGate({ env });
+    if (declared.some(({ path }) => /[\r\n]/.test(path))) throw new Error('skill path contains a newline');
+    const run = (checkedLinks?: readonly { path: string }[]) => {
       const plan = mkdtempSync(join(root, 'skill-sync-'));
       const declaredFile = join(plan, 'declared-paths');
       const retiredFile = join(plan, 'retired-paths');
-      atomicWriteFileSync(declaredFile, declared.map(entry => entry.path).join('\n') + '\n', { mode: 0o600 });
+      atomicWriteFileSync(declaredFile, (checkedLinks ?? declared).map(entry => entry.path).join('\n') + '\n', { mode: 0o600 });
       atomicWriteFileSync(retiredFile, retired.join('\n') + '\n', { mode: 0o600 });
-      result = runProcess(env.REPO_HARNESS_SYNC_SHELL ?? resolvePlatformBashBin(), [script], { cwd: packageRoot, env: { ...env,
-        BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0', REPO_HARNESS_SOURCE_ROOT: packageRoot, REPO_HARNESS_SYNC_DECLARED_PATHS_FILE: declaredFile,
+      const args = checkedLinks ? [script, '--check-current-links', declaredFile] : [script];
+      const result = runProcess(env.REPO_HARNESS_SYNC_SHELL ?? resolvePlatformBashBin(), args, { cwd: packageRoot, env: { ...env,
+        BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0', REPO_HARNESS_SOURCE_ROOT: packageRoot,
+        REPO_HARNESS_SYNC_DECLARED_PATHS_FILE: checkedLinks ? undefined : declaredFile,
         REPO_HARNESS_SYNC_RETIRED_PATHS_FILE: retiredFile } });
       if (!result.ok) throw new Error(result.stderr || result.error || 'skill sync failed');
-    }, { transaction: root });
+      return result;
+    };
+    // Delegation publishes the ledger even when the writer leaves every link intact.
+    if (currentLinks?.length) {
+      const plan = gate.planPaths(currentLinks);
+      if (!plan.refusals.length && plan.entries.every(entry => entry.action === 'unchanged')) return run(plan.entries);
+    }
+    let result: ReturnType<typeof runProcess> | undefined;
+    gate.delegate(declared, () => { result = run(); }, { transaction: root });
     return result!;
   });
 }

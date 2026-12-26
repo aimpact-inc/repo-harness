@@ -4,7 +4,7 @@ import { bunGlobalPackageRoot, expectedSkillProjections } from './skill-projecti
 import { configurationReceiptPath } from './configuration-ownership';
 import { expectedOf, hostConfigPaths, hostConfigPathsAt, hostPathKey, observeFile, putVault, readLedger, removeTarget, replaceTarget, resolveHostPath, writeLedger, type HostConfigPaths } from '../../effects/host-config/store';
 import { ensureSelfIgnoringDirectory, isSelfIgnoreGuard, SELF_IGNORE_NAME } from '../../effects/self-ignoring-directory';
-import { antigravityAgentsDirHostPath, antigravitySkillsDirHostPath, canAdoptHostSymlink, openHostConfigGate, ownsPathEntry, piGlobalRulesHostPath, planPathRevert, planPathRevertEntry, recordReleasedPathClaims, recoverRetiredPathWrites, rollbackHostConfigTransaction, type HostConfigRevertEntry } from '../../effects/host-config/gate';
+import { antigravityAgentsDirHostPath, antigravitySkillsDirHostPath, canAdoptHostSymlink, openHostConfigGate, ownsPathEntry, piGlobalRulesHostPath, planPathRevert, planPathRevertEntry, recordReleasedPathClaims, recoverRetiredPathWrites, rollbackHostConfigTransaction, type HostConfigPathWrite, type HostConfigRevertEntry } from '../../effects/host-config/gate';
 import { snapshotHostConfigWrite, withHostConfigFileTransaction } from '../../effects/host-config/transaction-files';
 import { AGY_SEAT_AGENT_DIR_PATTERN } from '../../core/board/seats-dispatch/seat-launch';
 import { adoptReleasedHooks } from './released-hook-adoption';
@@ -604,6 +604,8 @@ export function planSkillSync(
   }
   const declared = new Map<string, { path: string; owner: SurfaceOwner; adopt?: string }>();
   const roots = syncSkillRoots(env, requireHome(env), plugins);
+  const linkMode = env.REPO_HARNESS_LINK_INSTALLED_COPIES || (roots.overridden ? '0' : '1');
+  let currentLinks: HostConfigPathWrite[] | undefined = linkMode === '1' ? [] : undefined;
   for (const root of effectiveSkillRoots(plugins, env)) {
     const host: SkillHost = root === roots.codex ? 'codex' : root === roots.claude ? 'claude' : 'pi';
     const names = new Set(repoHarnessSkills);
@@ -625,6 +627,11 @@ export function planSkillSync(
       if ((!entry || !record) && !projects) continue;
       const target = entry?.isSymbolicLink() ? readlinkSync(path) : undefined;
       const adopt = projects ? linkSources.get(name) : undefined;
+      // A restored link or a changed device number still needs ledger reconciliation.
+      if (currentLinks && adopt !== undefined) {
+        if (target !== adopt || !ownsPathEntry(record, owner, key, 'exact')) currentLinks = undefined;
+        else currentLinks.push({ path, owner, entry: { type: 'symlink', target } });
+      }
       if (!record && adopt !== undefined && target === adopt) {
         declared.set(key, { path, owner, adopt });
         continue;
@@ -641,7 +648,7 @@ export function planSkillSync(
     const host: SkillHost = root === roots.codex ? 'codex' : root === roots.claude ? 'claude' : 'pi';
     return lstatExists(path) && name.startsWith(FACADE_NAME_PREFIX) && !selectedForHost(host, name) && !providers[host].includes(name) && !integrations.has(name);
   }).map(entry => entry.path);
-  return { declared: [...declared.values()], retired };
+  return { declared: [...declared.values()], retired, currentLinks: retired.length ? undefined : currentLinks };
 }
 
 export function hostPathReplacementRefused(error: unknown): error is HostConfigError {
