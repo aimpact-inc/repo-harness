@@ -1,5 +1,5 @@
 # verification/evals-checks 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-verification-evals-checks" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:6bab813a93a2481a8841b843a3ede48c8f3eb6780ef32ef9778e26c4b9e81685" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-verification-evals-checks" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:cc842b71ad0d225497577d9201d5cc44e4aae7379877c109460f198d8bff92cb" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.verification.evals-checks`(kind `capability`)
 > **Matched Prefixes**:`tests/**`、`evals/**`、`scripts/run-skill-evals.ts`、`scripts/run-harness-profile-benchmark.ts`、`scripts/validate-harness-profile-benchmark.ts`、`scripts/verify-sprint.sh`、`scripts/check-agent-tooling.sh`、`bunfig.toml`、`.github/**`、`scripts/verification-plan.ts`、`scripts/check-ci.sh`、`scripts/host-test-queue.ts`、`scripts/check-protected-paths.ts`、`scripts/select-ci-coverage.ts`、`scripts/replay-ci-coverage.ts`、`scripts/report-ci.ts`、`scripts/check-archimap-links.ts`、`scripts/check-ledger-enforcement.ts`、`scripts/select-test-suite.ts`、`scripts/ci-documentation-consumers.ts`、`scripts/harness-trace-grade.sh`、`src/cli/commands/rules.ts`、`src/cli/commands/verify.ts`
@@ -122,7 +122,7 @@ flowchart LR
 | `component.evals-checks.evals-and-benchmarks-tests` | Evals And Benchmarks (tests) | `50–100` 個文件 / `10k–20k` 行 | 未宣告 |
 | `component.evals-checks.primary` | Verification Check Execution | `2–5` 個文件 / `200–500` 行 | 未宣告 |
 | `component.evals-checks.rules-cli` | Rule Check (cli) | `1–2` 個文件 / `500–1000` 行 | 未宣告 |
-| `component.evals-checks.rules-effects` | Rule Checks and Proposals | `2–5` 個文件 / `5000–10000` 行 | 未宣告 |
+| `component.evals-checks.rules-effects` | Rule Checks and Proposals | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.evals-checks.test-suite` | Test Suite | `500–1000` 個文件 / `200k–500k` 行 | 未宣告 |
 | `component.evals-checks.verify-cli` | Verification Commands (cli) | `1–2` 個文件 / `20–50` 行 | 未宣告 |
 | `component.evals-checks.workflow-gates` | Workflow Gates | `1–2` 個文件 / `1000–2000` 行 | 未宣告 |
