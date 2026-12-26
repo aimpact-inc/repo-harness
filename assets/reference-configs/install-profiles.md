@@ -302,17 +302,24 @@ not read or write a vault.
 
 ## Global Working Rules
 
-`install` and `update` refresh the managed Global Working Rules block in
-`~/.codex/AGENTS.md` and `~/.claude/CLAUDE.md`. The block records its
-reporting language. Sync overwrites edits inside a balanced marker pair.
-Keep your rules outside the markers. Outside the block, only unmarked
+`install` and `update` refresh [global-working-rules](global-working-rules.md)
+and [harness-workflow](harness-workflow.md) together in each selected file.
+Claude uses `~/.claude/CLAUDE.md`, Codex uses `~/.codex/AGENTS.md`, Pi uses
+`~/.pi/agent/AGENTS.md` and Antigravity uses `~/.gemini/config/AGENTS.md`.
+Only the first block records the reporting language. The workflow applies
+only with `.ai/harness/policy.json`. Repository instructions take precedence.
+
+Sync overwrites edits inside balanced markers. Uninstall removes both blocks.
+Keep your rules outside the markers. Outside the blocks, only unmarked
 sections that match a release can go. Before sync replaces an edited block
 or uninstall removes it, rh copies the whole file to the vault and records
 the copy in the ledger. The notice gives the copy path. A failed copy or
 unbalanced markers stop the write for that file.
 
 Sync reads the language from the block, then from the block in the ledger.
-If neither has a readable language, or the file has no block, set it once.
+If the file has no language, use `--report-language`. On an update without
+this flag, selected Pi uses the language recorded by Claude, then Codex.
+With no recorded language, Pi reports `skipped-not-opted-in`. Set a language once with
 
 ```bash
 rh update --report-language zh-CN
@@ -325,10 +332,11 @@ separately.
 
 Without a language the run continues. The rules step marks the file as
 `skipped` and gives the command above. A file without rules needs the
-flag to opt in. Claude and Codex follow user links to regular files.
+flag to opt in unless Pi can use a recorded language. Claude and Codex
+follow user links to regular files.
 Pi and Antigravity refuse links. The install transaction covers these files.
-`rh setup check` reports `ok` only when the block matches the
-current template.
+`rh setup check` names each selected host with missing or stale blocks.
+Both blocks must match their templates for an `ok` result.
 
 ## State File
 

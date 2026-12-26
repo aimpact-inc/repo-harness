@@ -31,6 +31,8 @@ irm https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.ps1 
 
 ¿Ya tienes Bun? Ejecuta `bunx -p repo-harness@latest rh install`.
 
+Ejecuta `rh update --report-language follow` para instalar `global-working-rules` y `harness-workflow` en los archivos de usuario de los hosts seleccionados. El segundo bloque solo se aplica en repositorios con `.ai/harness/policy.json`. Las reglas del repositorio tienen prioridad. Deja tus instrucciones fuera de los marcadores. Comprueba cada host con `rh setup check`.
+
 ## Primeros comandos
 
 En la raíz del repositorio de destino, primero previsualiza y luego aplica:

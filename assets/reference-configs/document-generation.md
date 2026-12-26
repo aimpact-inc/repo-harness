@@ -21,6 +21,16 @@ Create these only when the agent has concrete repo evidence or the user asks:
 - `docs/prds/*.prd.md`: upper-layer PRDs generated through `repo-harness-product`'s PRD mode from the repository's own `docs/prds/prd.template.md` when present, otherwise from `rh docs path prd.template`.
 - `docs/prds/DESIGN-*.md`: optional design briefs generated from the repository's own `.claude/templates/design-brief.template.md` when present, otherwise from `rh docs path design-brief.template`, when the task requests design work.
 
+## Writing
+
+- Write short sentences in the active voice. Give each sentence one idea.
+  For `en`, follow ASD-STE100 Simplified Technical English. For `zh-CN`, use
+  plain Chinese (简明中文). For `follow-user`, use the user's language.
+- Lead with evidence. Explain the mechanism and business effect next.
+  Cut process notes, repeated summaries and unnecessary transitions.
+- A conclusion must add a cause, mechanism, constraint, testable prediction
+  or business effect.
+
 ## Rules
 
 - Do not create empty business docs as placeholders.

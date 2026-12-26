@@ -34,7 +34,7 @@ import { resolveRepoRoot } from '../hook/runtime';
 import { openHostConfigGate, piRulesPrecedenceConflict, resolveUserConfigFile } from '../../effects/host-config/gate';
 import {
   GLOBAL_RULES_EDITED,
-  GLOBAL_RULES_SELECTOR,
+  globalContextRecords,
   GLOBAL_RULES_UNBALANCED,
   globalContextPath,
   globalRuntimeContextHosts,
@@ -528,7 +528,7 @@ function globalRulesChecks(
     const check = (status: InitHookCheckStatus, detail: string): void => {
       checks.push({
         id,
-        title: `${host === 'pi' ? 'Pi' : targetLabel(host)} user-level Global Working Rules`,
+        title: `${host === 'pi' ? 'Pi' : targetLabel(host)} user-level Global Working Rules and harness-workflow`,
         status,
         source: 'global-rules',
         detail,
@@ -557,8 +557,8 @@ function globalRulesChecks(
     }
     let inspection: GlobalContextInspection;
     try {
-      const recorded = openHostConfigGate({ env, preview: true }).recorded(filePath).find(record => record.selector === GLOBAL_RULES_SELECTOR);
-      inspection = inspectGlobalContext(content, sourceRoot, recorded?.inserted);
+      const records = openHostConfigGate({ env, preview: true }).recorded(filePath);
+      inspection = inspectGlobalContext(content, sourceRoot, globalContextRecords(records));
     } catch (error) {
       check('fail', `cannot render the current Global Working Rules template from ${sourceRoot} (${(error as Error).message}): ${filePath}`);
       continue;
@@ -566,16 +566,18 @@ function globalRulesChecks(
     const flagCommand = '`rh update --report-language <follow|zh-CN|en>`';
     switch (inspection.state) {
       case 'managed-current':
-        check('ok', `managed block matches the current template at ${filePath}`);
+        check('ok', `each managed block matches the current template at ${filePath}`);
         break;
       case 'managed-stale':
         check('warn', inspection.language === null
           ? `no readable reporting language at ${filePath}; run ${flagCommand}`
-          : inspection.synced?.editedBlock
-            ? `${GLOBAL_RULES_EDITED}: ${filePath}`
-            : inspection.legacySpan
-              ? `legacy repo-harness sections outside the markers at ${filePath}; run \`rh update\``
-              : `managed block is stale at ${filePath}; run \`rh update\``);
+          : inspection.synced?.editedSelectors.length
+            ? `${inspection.synced.editedSelectors.join(', ')}: ${GLOBAL_RULES_EDITED}: ${filePath}`
+            : inspection.missing.length
+              ? `missing ${inspection.missing.join(', ')} at ${filePath}; run \`rh update\``
+              : inspection.legacySpan
+                ? `legacy repo-harness sections outside the markers at ${filePath}; run \`rh update\``
+                : `managed block is stale at ${filePath}; run \`rh update\``);
         break;
       case 'legacy-unmanaged':
         check('warn', `legacy repo-harness rules without markers at ${filePath}; run ${flagCommand}`);
@@ -585,7 +587,7 @@ function globalRulesChecks(
         break;
       case 'no-rules':
       case 'missing-file':
-        check('needs_agent', `${exists ? 'not found in existing file' : 'file missing'}: ${filePath}`);
+        check('needs_agent', `${inspection.missing.join(', ')}: ${exists ? 'not found in existing file' : 'file missing'}: ${filePath}`);
         missing.push(filePath);
         missingChecks.push(id);
         break;
@@ -596,9 +598,9 @@ function globalRulesChecks(
     addAction(actions, {
       id: 'global-rules.insert',
       status: 'needs_agent',
-      reason: 'One or more user-level instruction files do not contain Global Working Rules.',
+      reason: 'One or more user-level instruction files lack global-working-rules or harness-workflow.',
       requires_agent: true,
-      risk: 'User-owned markdown; Agent must inspect first and insert only if absent, preserving existing content.',
+      risk: 'Keep personal text outside the markers. Run rh update --report-language <follow|zh-CN|en> to install both blocks.',
       targets: missing,
       verification: verificationCommand(target, checkUpdates),
     }, missingChecks);

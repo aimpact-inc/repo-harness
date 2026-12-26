@@ -124,6 +124,7 @@ test.skipIf(process.platform === 'win32')('Antigravity install --report-language
     expect(preview.items).toEqual(expect.arrayContaining([
       { path: hooks, selector: 'repo-harness', action: 'add' },
       { path: rules, selector: 'global-working-rules', action: 'add' },
+      { path: rules, selector: 'harness-workflow', action: 'add' },
       { path: path.join(skillsDir, 'repo-harness'), selector: 'symlink', action: 'create' },
       { path: path.join(skillsDir, 'repo-harness-check'), selector: 'symlink', action: 'create' },
       { path: path.join(skillsDir, 'repo-harness-issue-flow'), selector: 'symlink', action: 'create' },
@@ -150,6 +151,7 @@ test.skipIf(process.platform === 'win32')('Antigravity install --report-language
     const rulesContent = fs.readFileSync(rules, 'utf8');
     expect(rulesContent).toContain('# My Antigravity Notes\n\nKeep personal rules.');
     expect(rulesContent).toContain('<!-- BEGIN: repo-harness global-working-rules -->');
+    expect(rulesContent).toContain('<!-- BEGIN: repo-harness harness-workflow -->');
     expect(rulesContent).toContain('Use Chinese to report to user.');
     expect(rulesContent).toContain('下一刀');
     expect(fs.lstatSync(path.join(skillsDir, 'repo-harness')).isSymbolicLink()).toBe(true);
@@ -179,10 +181,11 @@ test.skipIf(process.platform === 'win32')('Antigravity install --report-language
     expect(idempotent.status, idempotent.stderr).toBe(0);
     expect(fs.readFileSync(rules, 'utf8')).toBe(rulesContent);
 
-    const edited = rulesContent.replace('Use Chinese to report to user.', 'Use Chinese to report to user. User edit.');
+    const edited = rulesContent.replace('Use Chinese to report to user.', 'Use Chinese to report to user. User edit.').replace('# repo-harness Workflow', '# My edit');
     fs.writeFileSync(rules, edited);
     const editedPreview = previewHostConfig('antigravity', NO_OVERRIDES, { ...process.env, HOME: home }, { updateMode: true });
     expect(editedPreview.items).toContainEqual({ path: rules, selector: 'global-working-rules', action: 'replace-edited' });
+    expect(editedPreview.items).toContainEqual({ path: rules, selector: 'harness-workflow', action: 'replace-edited' });
     expect(fs.readFileSync(rules, 'utf8')).toBe(edited);
     const update = antigravityCli(home, ['update', ...target, '--no-cli']);
     expect(update.status, update.stdout + update.stderr).toBe(0);
@@ -444,7 +447,7 @@ test.skipIf(process.platform === 'win32')('Antigravity install and preview both 
     expect(preview.status, preview.stdout + preview.stderr).toBe(0);
     const config = JSON.parse(preview.stdout).host_config;
     expect(config.unplanned).toEqual([]);
-    expect(config.items.map(({ selector }: { selector: string }) => selector)).toEqual(['repo-harness', 'global-working-rules']);
+    expect(config.items.map(({ selector }: { selector: string }) => selector)).toEqual(['repo-harness', 'global-working-rules', 'harness-workflow']);
     const applied = antigravityCli(home, args);
     expect(applied.status, applied.stdout + applied.stderr).toBe(0);
     expect(fs.readdirSync(skills).sort()).toEqual(['herdr', 'repo-harness-check']);

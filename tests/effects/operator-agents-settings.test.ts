@@ -28,7 +28,7 @@ import { buildQuotaReport, OPERATOR_QUOTA_PATH, unknownQuotaReading } from '../.
 import { probeAgentRuntimes, registryRuntimes } from '../../src/effects/setup/agent-runtime-probe';
 import { startOperatorServer, type OperatorServerHandle } from '../../src/effects/operator/server';
 import { repoHarnessRepoIdFor, canonicalRepoPath } from '../../src/effects/repo-registry';
-import { renderGlobalRulesBlock, setReportingLanguage } from '../../src/cli/installer/global-context';
+import { renderGlobalRulesBlock, renderHarnessWorkflowBlock, setReportingLanguage } from '../../src/cli/installer/global-context';
 import { createOperatorLanguageSettings } from '../../src/cli/commands/operator-actions';
 import { reportingLanguageWriteRoute } from '../../src/effects/operator/language-settings-route';
 import { acquireRuntimeTransactionLock, globalRuntimeScope } from '../../src/effects/locking/runtime-transaction-lock';
@@ -127,7 +127,7 @@ describe('language settings routes', () => {
     const h = await startHarness();
     mkdirSync(join(h.home, '.claude'), { recursive: true });
     mkdirSync(join(h.home, '.codex'), { recursive: true });
-    writeFileSync(join(h.home, '.claude', 'CLAUDE.md'), renderGlobalRulesBlock(resolve(import.meta.dir, '../..'), { preset: 'custom', instruction: 'Report in French.' }));
+    writeFileSync(join(h.home, '.claude', 'CLAUDE.md'), renderGlobalRulesBlock(resolve(import.meta.dir, '../..'), { preset: 'custom', instruction: 'Report in French.' }) + '\n' + renderHarnessWorkflowBlock(resolve(import.meta.dir, '../..')));
     writeFileSync(join(h.home, '.codex', 'AGENTS.md'), releasedRulesBlock());
     expect(await (await fetch(`${h.server.url}${reportPath}`)).json()).toEqual({ hosts: [
       { host: 'claude', state: 'managed-current', preset: 'custom' }, { host: 'codex', state: 'managed-stale', preset: 'en' },

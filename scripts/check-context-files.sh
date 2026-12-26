@@ -10,7 +10,7 @@ strict_hygiene=0
 usage() {
   cat <<USAGE_EOF
 Usage: scripts/check-context-files.sh [--max-bytes <positive-int>] [--max-lines <positive-int>] [--strict-hygiene]
-  --max-bytes       Maximum bytes per file or managed block (RH_CONTEXT_MAX_BYTES, default $default_max_bytes)
+  --max-bytes       Maximum bytes per file or managed block (RH_CONTEXT_MAX_BYTES, default $default_max_bytes, harness-workflow capped at 2048)
   --max-lines       Maximum newline count per file or managed block (RH_CONTEXT_MAX_LINES, default $default_max_lines)
   --strict-hygiene  Fail (exit 1) when prompt hygiene warnings are found (default: advisory only)
 USAGE_EOF
@@ -56,7 +56,8 @@ max_lines="${max_lines:-$(positive_limit RH_CONTEXT_MAX_LINES "${RH_CONTEXT_MAX_
 
 issues=0
 global_rules=assets/reference-configs/global-working-rules.md
-global_rules_closed=0
+workflow=assets/reference-configs/harness-workflow.md
+managed_files=()
 prune_expr=(
   \( -path './.git' -o -path './node_modules' -o -path './_ref' -o -path './_ops' \
      -o -path './.worktrees' -o -path './.claude/worktrees' \
@@ -76,7 +77,7 @@ skill_files="$(
     | sort
 )"
 
-if [[ -z "$files" && ! -f "$global_rules" && -z "$skill_files" ]]; then
+if [[ -z "$files" && ! -f "$global_rules" && ! -f "$workflow" && -z "$skill_files" ]]; then
   echo "[ContextScan] No AGENTS.md or CLAUDE.md files found."
   exit 0
 fi
@@ -89,9 +90,9 @@ exceeds_limit() {
 }
 
 check_size_budget() {
-  local path="$1" lines="$2" bytes="$3"
-  if exceeds_limit "$bytes" "$max_bytes" || exceeds_limit "$lines" "$max_lines"; then
-    echo "[ContextScan] size-budget: $path ($lines lines, $bytes bytes; limit $max_lines lines / $max_bytes bytes). Fix: move procedural detail to docs/reference-configs/ or push deterministic checks into code."
+  local path="$1" lines="$2" bytes="$3" byte_limit="${4:-$max_bytes}"
+  if exceeds_limit "$bytes" "$byte_limit" || exceeds_limit "$lines" "$max_lines"; then
+    echo "[ContextScan] size-budget: $path ($lines lines, $bytes bytes; limit $max_lines lines / $byte_limit bytes). Fix: move procedural detail to docs/reference-configs/ or push deterministic checks into code."
     issues=$((issues + 1))
   fi
 }
@@ -101,21 +102,24 @@ while IFS= read -r f && [[ -n "$f" ]]; do
   check_size_budget "$f" "$lines" "$bytes"
 done <<< "$files"
 
-if [[ -f "$global_rules" ]]; then
+for template in "$global_rules" "$workflow"; do
+  [[ -f "$template" ]] || continue
+  budget="$max_bytes"
+  if [[ "$template" == "$workflow" ]] && exceeds_limit "$budget" 2048; then budget=2048; fi
   if counts="$(awk '
     !in_block && /^```md\r?$/ { in_block = 1; next }
     in_block && /^```\r?$/ { closed = 1; exit }
     in_block { print }
     END { if (!closed) exit 1 }
-  ' "$global_rules" | wc -lc)"; then
-    global_rules_closed=1
+  ' "$template" | wc -lc)"; then
+    managed_files+=("$template")
     read -r lines bytes <<< "$counts"
-    check_size_budget "$global_rules (managed block)" "$lines" "$bytes"
+    check_size_budget "$template (managed block)" "$lines" "$bytes" "$budget"
   else
-    echo "[ContextScan] managed-block: $global_rules needs a closed md fence for the managed block."
+    echo "[ContextScan] managed-block: $template needs a closed md fence for the managed block."
     issues=$((issues + 1))
   fi
-fi
+done
 
 scan_pattern() {
   local label="$1"
@@ -273,8 +277,8 @@ hygiene_output="$(
   if [[ ${#hygiene_files[@]} -gt 0 ]]; then
     scan_hygiene 0 "${hygiene_files[@]}"
   fi
-  if [[ "$global_rules_closed" -eq 1 ]]; then
-    scan_hygiene 1 "$global_rules"
+  if [[ ${#managed_files[@]} -gt 0 ]]; then
+    scan_hygiene 1 "${managed_files[@]}"
   fi
 )"
 if [[ -n "$hygiene_output" ]]; then

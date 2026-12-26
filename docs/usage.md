@@ -173,6 +173,19 @@ rh uninstall           # remove owned configuration; preserve user changes/histo
 rh uninstall --with-repositories # also take back the files that rh wrote in each repository
 ```
 
+Run `rh update --report-language follow` to install both user-level blocks.
+`global-working-rules` holds the reporting language. `harness-workflow`
+applies only to repositories with `.ai/harness/policy.json`. Project rules
+take precedence. On update, selected Pi can use the language recorded by
+Claude or Codex. `rh setup check` identifies each host that needs repair.
+
+Keep personal text outside the markers. Update replaces each managed block.
+Uninstall removes both. Before either command removes edits inside a block,
+it copies the whole file to the vault and prints the path. A failed copy or
+unbalanced markers leave the file unchanged. For a cloud session, run
+`rh install --target claude --profile cloud --report-language follow`
+in the setup script. A reader without rh needs project instructions.
+
 `update` and `setup check` print one leftover count. `update` does not apply
 cleanup. Run `upgrade --json` for ownership and proof per item. Use
 `--scope project|global|all` to select the scan (default: `all`). Project scope
@@ -185,7 +198,7 @@ libraries.
 Update continues to report counts only. This puts destructive changes and copy
 replacement under the same explicit, backed-up transaction.
 
-The third-party Claude plugin and user rule lines in
+For `rh upgrade`, the third-party Claude plugin and personal rules outside the markers in
 `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` are always report-only.
 See [external tooling](reference-configs/external-tooling.md) for the plugin ID.
 

@@ -1,7 +1,7 @@
 import { createHash } from 'crypto';
 import { retireWazaHostSurfaces, versions, withHostConfigTransaction } from '../../src/cli/installer/install-profile';
 import { beforeAll, test, expect } from 'bun:test';
-import { FLOOR_COMMANDS, installStateFixturePath, PRE_FLOOR_HOSTS, seedGlobalPackageFixture, seedPathRecords, withTempHome } from '../helpers/install-ownership';
+import { FLOOR_COMMANDS, installStateFixturePath, PRE_FLOOR_HOSTS, recordPluginSelection, seedGlobalPackageFixture, seedPathRecords, withTempHome } from '../helpers/install-ownership';
 import { runInstall } from '../../src/cli/commands/install';
 import { ensureHerdrCore } from '../../src/cli/commands/global-runtime';
 import { HC_MIN_VERSION } from '../../src/core/terminal/herdr-pin';
@@ -24,7 +24,7 @@ import { hostConfigPathsAt } from '../../src/effects/host-config/store';
 import { observeEntryIdentity } from '../../src/effects/host-config/whole-path';
 import { openRepositoryGate, repositoryConfigPaths } from '../../src/effects/host-config/repository';
 import { buildManagedHooks } from '../../src/cli/installer/managed-entries';
-import { applyGlobalContextRefresh, preflightGlobalContextRefresh, renderGlobalRulesBlock } from '../../src/cli/installer/global-context';
+import { applyGlobalContextRefresh, preflightGlobalContextRefresh, renderGlobalRulesBlock, renderHarnessWorkflowBlock } from '../../src/cli/installer/global-context';
 const CLI = join(import.meta.dir, '../../src/cli/index.ts');
 beforeAll(() => { seedGlobalPackageFixture(); });
 function fixture(run: (home: string, env: NodeJS.ProcessEnv) => void) {
@@ -330,15 +330,31 @@ test.skipIf(process.platform==='win32'||process.getuid?.()===0)('a failed provid
  expect(Object.keys(JSON.parse(readFileSync(lockPath,'utf8')).skills).sort()).toEqual(['think','user-skill']);
 }));
 const RULES_BLOCK=renderGlobalRulesBlock(join(import.meta.dir,'../..'),{preset:'en',instruction:'Use English to report to user.'}).trimEnd();
+const WORKFLOW_BLOCK=renderHarnessWorkflowBlock(join(import.meta.dir,'../..')).trimEnd();
 test('managed context block cleanup keeps user prose',()=>fixture((home,env)=>{
  put(home,'.codex/AGENTS.md',`user-before\n${RULES_BLOCK}\nuser-after\n`);
  expect(runUserUninstall({target:'codex',env}).status).toBe('complete');expect(readFileSync(join(home,'.codex/AGENTS.md'),'utf8')).toBe('user-before\nuser-after\n');
+}));
+test('a restored workflow beside a recorded rules block needs recovery even with a partial ledger', () => fixture((home, env) => {
+  const path = join(home, '.codex/AGENTS.md');
+  put(home, '.codex/AGENTS.md', 'my text\n');
+  const gate = openHostConfigGate({ env });
+  const plan = preflightGlobalContextRefresh(join(import.meta.dir, '../..'), home, ['codex'], 'en');
+  expect(applyGlobalContextRefresh(plan, home).status).toBe('ok');
+  const edited = readFileSync(path, 'utf8').replace('# repo-harness Workflow', '# My edit');
+  gate.revert([path], { selectors: ['harness-workflow'] });
+  writeFileSync(path, edited);
+  expect(runUserUninstall({ target: 'codex', env, dryRun: true }).lines.join('\n')).toContain('would remove edited harness-workflow');
+  expect(readFileSync(path, 'utf8')).toBe(edited);
+  expect(runUserUninstall({ target: 'codex', env }).status).toBe('complete');
+  expect(readFileSync(path, 'utf8')).toBe('my text\n');
+  expect(readFileSync(join(home, '.repo-harness/config/vault', ledger(home).recovery[0].sha256.slice(7)), 'utf8')).toBe(edited);
 }));
 test('rules blocks revert to the original bytes, keep a later user line and back up an edited block, and a shared link is one file',()=>fixture((home,env)=>{
  const root=join(import.meta.dir,'../..');const claude=join(home,'.claude/CLAUDE.md');const codex=join(home,'.codex/AGENTS.md');
  const install=()=>expect(applyGlobalContextRefresh(preflightGlobalContextRefresh(root,home,['codex','claude'],'en'),home).status).toBe('ok');
  put(home,'.claude/CLAUDE.md','claude notes');put(home,'.codex/AGENTS.md','codex notes\n');
- install();expect(readFileSync(claude,'utf8')).toBe(`claude notes\n\n${RULES_BLOCK}`);
+ install();expect(readFileSync(claude,'utf8')).toBe(`claude notes\n\n${RULES_BLOCK}\n\n${WORKFLOW_BLOCK}`);
  const refresh=preflightGlobalContextRefresh(root,home,['claude','codex'],undefined);
  expect(refresh.files.map(({state,outcome})=>[state,outcome])).toEqual([['managed-current','unchanged'],['managed-current','unchanged']]);
  expect(applyGlobalContextRefresh(refresh,home).status).toBe('ok');
@@ -424,6 +440,45 @@ test.skipIf(process.platform === 'win32')('Pi rules uninstall refuses a replacem
   expect(result.items).toContainEqual(expect.objectContaining({ path, action: 'unresolved' }));
   expect(lstatSync(path).isSymbolicLink()).toBe(true);
   expect(readFileSync(moved, 'utf8')).toBe(installed);
+}));
+
+for (const component of ['.pi', '.pi/agent', '.pi/agent/AGENTS.md']) {
+  for (const recorded of [false, true]) {
+    test.skipIf(process.platform === 'win32')(`Pi rules uninstall preserves a link at ${component} (recorded=${recorded})`, () => fixture((home, env) => {
+      recordPluginSelection(env, ['pi']);
+      const path = join(home, '.pi/agent/AGENTS.md');
+      const link = join(home, component);
+      const sibling = link + '-original';
+      const target = join(sibling, relative(link, path));
+      const install = () => applyGlobalContextRefresh(preflightGlobalContextRefresh(join(import.meta.dir, '../..'), home, ['pi'], 'en'), home);
+      if (recorded) expect(install().status).toBe('ok');
+      else put(home, '.pi/agent/AGENTS.md', `Personal rules\n\n${WORKFLOW_BLOCK}\n`);
+      const original = readFileSync(path, 'utf8');
+      renameSync(link, sibling);
+      symlinkSync(sibling, link, path === link ? 'file' : 'dir');
+      if (!recorded) expect(install().status).toBe('skipped');
+      for (const dryRun of [true, false]) {
+        const result = runUserUninstall({ target: 'both', env, dryRun });
+        expect(result.status, result.lines.join('\n')).toBe(recorded ? 'partial' : 'complete');
+        expect(result.items).toContainEqual(expect.objectContaining({ path, action: recorded ? 'unresolved' : 'kept' }));
+        expect(existsSync(installStateFixturePath(env))).toBe(dryRun || recorded);
+        expect(lstatSync(link).isSymbolicLink()).toBe(true);
+        expect(readFileSync(target, 'utf8')).toBe(original);
+        if (recorded) expect(ledger(home).files[path]).toBeDefined();
+      }
+    }));
+  }
+}
+
+test('Pi rules uninstall still refuses a directory in place of an unrecorded file', () => fixture((home, env) => {
+  recordPluginSelection(env, ['pi']);
+  const path = join(home, '.pi/agent/AGENTS.md');
+  mkdirSync(path, { recursive: true });
+  for (const dryRun of [true, false]) {
+    const result = runUserUninstall({ target: 'both', env, dryRun });
+    expect(result.items).toContainEqual(expect.objectContaining({ path, action: 'unresolved' }));
+    expect(existsSync(installStateFixturePath(env))).toBe(true);
+  }
 }));
 
 /** Every entry outside ~/.repo-harness and ~/.bun, with the bytes and mode of each file. */
@@ -517,9 +572,15 @@ test('uninstall takes out an edited rules block after a whole-file copy; the dry
  expect([refused.exitCode,readFileSync(path,'utf8'),copies()]).toEqual([1,unbalanced,kept]);
 }));
 test.each([
+ ['.pi/agent/AGENTS.md',`user-before\n${WORKFLOW_BLOCK.replace('# repo-harness Workflow', '# My edit')}\n`],
+ ['.codex/AGENTS.md',`user-before\n${RULES_BLOCK}\n\n${WORKFLOW_BLOCK.replace('# repo-harness Workflow', '# My edit')}\n`],
  ['.claude/CLAUDE.md',`user-before\n${RULES_BLOCK.replace('## Reporting','- My own rule.\n\n## Reporting')}\n`],
 ])('an unrecorded edited block in %s is removed with a recovery copy',(path,content)=>fixture((home,env)=>{
+ if (path.startsWith('.pi/')) recordPluginSelection(env, ['pi']);
  put(home,path,content);
+ const preview=runUserUninstall({target:'both',env,dryRun:true});
+ expect(preview.items).toContainEqual(expect.objectContaining({path:join(home,path),action:'reverted'}));
+ expect(readFileSync(join(home,path),'utf8')).toBe(content);
  const result=runUserUninstall({target:'both',env});
  expect(result.exitCode).toBe(0);expect(readFileSync(join(home,path),'utf8')).toBe('user-before\n');
  expect(result.lines.join('\n')).toContain(`replaced-edited:${join(home,path)}`);

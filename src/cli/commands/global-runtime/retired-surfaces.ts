@@ -3,7 +3,8 @@ import { bunGlobalPackageRoot } from "../../installer/skill-projection";
 import { revertItem } from '../../installer/uninstall';
 import { existsSync, lstatSync, readFileSync, realpathSync, unlinkSync } from "fs";
 import { join } from "path";
-import { GLOBAL_RULES_BEGIN, GLOBAL_RULES_END, globalContextPath, type GlobalContextRefreshPlan } from "../../installer/global-context";
+import { HOST_RULES_SELECTORS, markedBlockLayout } from "../../../core/host-config/marked-block";
+import { globalContextPath, type GlobalContextRefreshPlan } from "../../installer/global-context";
 import { CLI_NAME, namesRetiredCli, RETIRED_CLI_NAME } from "../../../core/skill-surface/cli-name";
 import { shellQuote } from "../../../core/shell-quote";
 import type { InstallTargetSpec } from "../install";
@@ -71,14 +72,16 @@ export function findRetiredCliCalls(env: NodeJS.ProcessEnv, target: InstallTarge
       unread.push(`${path} (${(error as NodeJS.ErrnoException).code ?? 'unreadable'})`);
       return [];
     }
-    // The refresh writes a proved rules block, so the scan skips its span. A block that the
-    // refresh keeps unwritten is user text.
-    const kept = globalRules.files.some((file) => file.path === path && file.outcome === 'skipped' && file.state === 'managed-stale');
-    let managed = false;
+    // Mask only managed ranges. Preserve line numbers for the user's calls.
+    if (globalRules.files.some(file => file.path === path && file.outcome !== 'skipped')) {
+      for (const selector of HOST_RULES_SELECTORS) {
+        const layout = markedBlockLayout(text, selector);
+        if (layout.kind !== 'balanced') continue;
+        text = text.slice(0, layout.start) + text.slice(layout.start, layout.end).replace(/[^\n]/g, '') + text.slice(layout.end);
+      }
+    }
     return text.split('\n').flatMap((line, index) => {
-      const skip = !kept && (managed || line.includes(GLOBAL_RULES_BEGIN));
-      managed = skip && !line.includes(GLOBAL_RULES_END);
-      return !skip && namesRetiredCli(line) ? [`${path}:${index + 1}`] : [];
+      return namesRetiredCli(line) ? [`${path}:${index + 1}`] : [];
     });
   });
   const notRead = unread.length > 0 ? ` Not read: ${unread.join(', ')}.` : '';

@@ -1,19 +1,14 @@
 /**
- * The repo-harness managed Global Working Rules block in the user-level host
- * instruction files. All hosts use the same marked-block renderer.
- *
- * Init writes the block, install and update refresh it, setup check compares
- * it, and uninstall removes it. All of them use the markers and the render
- * here. The block records its own reporting-language inputs, so install and
- * update can render it again without a prompt. Markers define the managed
- * range. Only released sections may be removed outside that range.
+ * The reporting language belongs to Global Working Rules. Both host blocks
+ * share one file transaction, but each has its own marker range and record.
+ * Outside those ranges, only released legacy sections may be removed.
  */
 
 import { accessSync, constants, lstatSync, readFileSync, statSync, type Stats } from 'fs';
 import { join } from 'path';
-import { HostConfigError, type FragmentEdit, type HostConfigStrategy } from '../../core/host-config/types';
+import { HostConfigError, type FragmentEdit, type FragmentRecord, type HostConfigStrategy } from '../../core/host-config/types';
 import { REPORTING_LANGUAGES, REPORTING_PRESETS, type ReportingPreset } from '../../core/host-config/reporting-languages';
-import { insertMarkedBlock, markedBlock, markedBlockLayout, markedBlockMarkers, removeMarkedBlock, MARKED_BLOCK_FRAGMENTS } from '../../core/host-config/marked-block';
+import { HOST_RULES_SELECTORS, insertMarkedBlock, markedBlock, markedBlockLayout, markedBlockMarkers, removeMarkedBlock, MARKED_BLOCK_FRAGMENTS } from '../../core/host-config/marked-block';
 import {
   AntigravityHooksPathError,
   openHostConfigGate,
@@ -31,7 +26,8 @@ import { hostConfigPaths } from '../../effects/host-config/store';
 import { isReleasedGlobalRulesBlock, isReleasedGlobalRulesSection } from '../../effects/upgrade/released-values';
 
 export const GLOBAL_RULES_SELECTOR = 'global-working-rules';
-const GLOBAL_RULES_OWNER = MARKED_BLOCK_FRAGMENTS[GLOBAL_RULES_SELECTOR];
+export const WORKFLOW_SELECTOR = 'harness-workflow';
+type HostSelector = typeof HOST_RULES_SELECTORS[number];
 export const { begin: GLOBAL_RULES_BEGIN, end: GLOBAL_RULES_END } = markedBlockMarkers(GLOBAL_RULES_SELECTOR);
 const GLOBAL_RULES_SELF_NOTE =
   '<!-- repo-harness manages this block; sync overwrites edits inside the markers. Keep personal rules outside the markers. -->';
@@ -186,6 +182,14 @@ export function renderGlobalRulesBlock(sourceRoot: string, language: ReportingLa
   ].join('\n');
 }
 
+export function renderHarnessWorkflowBlock(sourceRoot: string): string {
+  const file = join(sourceRoot, 'assets', 'reference-configs', 'harness-workflow.md');
+  const template = readFileSync(file, 'utf8').replaceAll('\r\n', '\n').match(/^```md\n([\s\S]*?)\n```$/m)?.[1];
+  if (!template?.trim()) throw new Error(`${file} needs a nonempty md fence`);
+  const { begin, end } = markedBlockMarkers(WORKFLOW_SELECTOR);
+  return [begin, GLOBAL_RULES_SELF_NOTE, template, end, ''].join('\n');
+}
+
 function splitLines(text: string): string[] {
   return text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
 }
@@ -231,7 +235,17 @@ function scanLegacySpan(lines: readonly string[]): LegacyScan {
   // CommonMark: a fence closes only on the same character with at least the
   // opening length and nothing after it.
   let fence: { readonly char: string; readonly length: number } | null = null;
+  // A pasted legacy section inside the sibling block belongs to that
+  // selector. Only its own strategy may replace it after recovery.
+  const workflow = markedBlockLayout(lines.join(''), WORKFLOW_SELECTOR);
+  let offset = 0;
   lines.forEach((line, index) => {
+    offset += line.length;
+    if (workflow.kind === 'balanced' && offset > workflow.start && offset - line.length < workflow.end) {
+      close();
+      mode = 'keep';
+      return;
+    }
     const bare = line.replace(/\r?\n$/, '');
     const marker = bare.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
     let fenceLine = false;
@@ -311,7 +325,9 @@ export function mergeManagedBlock(current: string, renderedBlock: string, source
   const eol = current.includes('\r\n') ? '\r\n' : '\n';
   const block = eol === '\n' ? renderedBlock : renderedBlock.replace(/\r?\n/g, eol);
   const layout = markedBlockLayout(current, GLOBAL_RULES_SELECTOR);
-  if (layout.kind === 'unbalanced') return { content: current, status: 'blocked-unbalanced', replaced: [], kept: [], edited: [] };
+  if (layout.kind === 'unbalanced' || markedBlockLayout(current, WORKFLOW_SELECTOR).kind === 'unbalanced') {
+    return { content: current, status: 'blocked-unbalanced', replaced: [], kept: [], edited: [] };
+  }
   if (layout.kind === 'balanced') {
     const raw = current.slice(layout.start, layout.end);
     const editedBlock = raw !== block.trimEnd() && (recorded !== null ? raw !== recorded
@@ -365,50 +381,66 @@ export function formatMigratedLegacy(path: string, merged: MergedManagedBlock): 
   return `migrated-legacy:${path} (replaced: ${merged.replaced.join(', ')}; kept user sections: ${merged.kept.join(', ') || 'none'})`;
 }
 
-export interface GlobalContextInspection {
-  readonly state: GlobalContextState;
-  /** The language from the live block or its ledger text. */
-  readonly language: ReportingLanguage | null;
-  /** True when text outside the markers holds a legacy repo-harness span. */
-  readonly legacySpan: boolean;
-  /** The sync when the language is known. */
-  readonly synced: MergedManagedBlock | null;
+interface HostBlocks extends MergedManagedBlock {
+  readonly rules: string;
+  readonly workflow: string;
+  readonly editedSelectors: readonly HostSelector[];
 }
 
-/**
- * Classifies one file. `content` is null when the file does not exist. The
- * template is read only for a block with valid recorded inputs; a read error
- * there propagates to the caller. A balanced block with a legacy span outside
- * it is managed; the span makes a recorded block stale.
- */
-export function inspectGlobalContext(content: string | null, sourceRoot: string, recorded: GlobalRulesRecord = null): GlobalContextInspection {
-  if (content === null) return { state: 'missing-file', language: null, legacySpan: false, synced: null };
-  const layout = markedBlockLayout(content, GLOBAL_RULES_SELECTOR);
-  const legacySpan = hasLegacySpan(content);
-  const unsynced = (state: GlobalContextState): GlobalContextInspection => ({ state, language: null, legacySpan, synced: null });
-  if (layout.kind === 'unbalanced') return unsynced('unbalanced');
+type HostRecords = Partial<Record<HostSelector, string>>;
+
+export function globalContextRecords(records: readonly FragmentRecord[]): HostRecords {
+  return Object.fromEntries(records.map(record => [record.selector, record.inserted]));
+}
+
+function mergeHostBlocks(current: string, sourceRoot: string, language: ReportingLanguage, recorded: HostRecords): HostBlocks {
+  const rules = renderGlobalRulesBlock(sourceRoot, language);
+  const workflow = renderHarnessWorkflowBlock(sourceRoot).trimEnd();
+  const merged = mergeManagedBlock(current, rules, sourceRoot, recorded[GLOBAL_RULES_SELECTOR]);
+  const edit = markedBlock.apply(merged.content, WORKFLOW_SELECTOR, workflow);
+  const editedSelectors: HostSelector[] = merged.editedBlock ? [GLOBAL_RULES_SELECTOR] : [];
+  if (edit.removed && edit.removed !== edit.inserted && edit.removed !== recorded[WORKFLOW_SELECTOR]) {
+    editedSelectors.push(WORKFLOW_SELECTOR);
+  }
+  return { ...merged, content: applyEdit(merged.content, edit), rules, workflow, editedSelectors };
+}
+
+export interface GlobalContextInspection {
+  readonly state: GlobalContextState;
+  readonly language: ReportingLanguage | null;
+  readonly legacySpan: boolean;
+  readonly missing: readonly HostSelector[];
+  readonly synced: HostBlocks | null;
+}
+
+export function inspectGlobalContext(content: string | null, sourceRoot: string, recorded: HostRecords = {}): GlobalContextInspection {
+  const text = content ?? '';
+  const layout = markedBlockLayout(text, GLOBAL_RULES_SELECTOR);
+  const workflow = markedBlockLayout(text, WORKFLOW_SELECTOR);
+  const missing: HostSelector[] = [];
+  if (layout.kind === 'none') missing.push(GLOBAL_RULES_SELECTOR);
+  if (workflow.kind === 'none') missing.push(WORKFLOW_SELECTOR);
+  const legacySpan = hasLegacySpan(text);
+  const unsynced = (state: GlobalContextState): GlobalContextInspection => ({ state, language: null, legacySpan, missing, synced: null });
+  if (content === null) return unsynced('missing-file');
+  if (layout.kind === 'unbalanced' || workflow.kind === 'unbalanced') return unsynced('unbalanced');
   if (layout.kind === 'none') return unsynced(legacySpan ? 'legacy-unmanaged' : 'no-rules');
-  const language = blockLanguage(content.slice(layout.start, layout.end)) ?? (recorded && blockLanguage(recorded));
+  const language = blockLanguage(content.slice(layout.start, layout.end)) ?? blockLanguage(recorded[GLOBAL_RULES_SELECTOR] ?? '');
   if (!language) return unsynced('managed-stale');
-  const synced = mergeManagedBlock(content, renderGlobalRulesBlock(sourceRoot, language), sourceRoot, recorded);
-  const current = synced.content === content;
-  return { state: current ? 'managed-current' : 'managed-stale', language, legacySpan, synced };
+  const synced = mergeHostBlocks(content, sourceRoot, language, recorded);
+  return { state: synced.content === content ? 'managed-current' : 'managed-stale', language, legacySpan, missing, synced };
 }
 
 export interface GlobalContextFilePlan {
   readonly path: string;
   readonly state: GlobalContextState | 'unreadable' | 'conflict';
   readonly outcome: 'write' | 'unchanged' | 'skipped';
-  /** The file content at preflight; null when the file did not exist. */
   readonly current: string | null;
-  readonly recorded: GlobalRulesRecord;
-  /** The rendered block to write; set only when `outcome` is `write`. */
-  readonly block: string | null;
-  /** True when the write also takes out legacy sections outside the markers. */
-  readonly legacy: boolean;
+  readonly recorded: HostRecords;
+  /** The recorded input, before applying a flag or inheriting a language. */
+  readonly language: ReportingLanguage | null;
+  readonly synced: HostBlocks | null;
   readonly detail: string;
-  /** A write that requires a recovery copy. */
-  readonly edited?: true;
 }
 
 /**
@@ -472,28 +504,25 @@ function rulesGate(home: string): HostConfigGate {
   return openHostConfigGate({ env: { ...process.env, HOME: home } });
 }
 
-function recordedBlock(gate: HostConfigGate, path: string): GlobalRulesRecord {
-  return gate.recorded(path).find((record) => record.selector === GLOBAL_RULES_SELECTOR)?.inserted ?? null;
+function syncedFile(file: GlobalContextFilePlan, synced: HostBlocks): GlobalContextFilePlan {
+  return { ...file, synced, outcome: synced.content === file.current ? 'unchanged' : 'write',
+    detail: formatGlobalContextWrite(file.path, file.current, synced) };
 }
 
-/**
- * Plans one file for install or update. It is read-only. A valid recorded
- * header wins over the flag; without a header the flag supplies the inputs.
- * A file that cannot be synced is skipped with the next command; it never
- * stops the run, so an older parent CLI without the flag can still update.
- */
+/** A valid host header wins over the flag. The caller supplies a language for a selected Pi update only. */
 export function planGlobalContextFile(
   path: string,
   home: string,
   sourceRoot: string,
   flag: ReportLanguageFlag | undefined,
+  inherited?: ReportingLanguage | null,
 ): GlobalContextFilePlan {
-  const skipped = (state: 'unreadable' | 'conflict', current: string | null, detail: string): GlobalContextFilePlan => (
-    { path, state, outcome: 'skipped', current, recorded: null, block: null, legacy: false, detail }
+  const skipped = (state: GlobalContextFilePlan['state'], current: string | null, detail: string): GlobalContextFilePlan => (
+    { path, state, outcome: 'skipped', current, recorded: {}, language: null, synced: null, detail }
   );
   const env = { ...process.env, HOME: home };
   let current: string | null;
-  let recorded: GlobalRulesRecord;
+  let recorded: HostRecords;
   try {
     const target = resolveUserConfigFile(env, path);
     if (path === piGlobalRulesPathAt(home)) {
@@ -501,45 +530,27 @@ export function planGlobalContextFile(
       if (conflict !== null) return skipped('conflict', null, `skipped-pi-context:${conflict}`);
     }
     current = readGlobalContextFile(path);
-    recorded = recordedBlock(rulesGate(home), path);
+    recorded = globalContextRecords(rulesGate(home).recorded(path));
   } catch (error) {
     if (error instanceof AntigravityHooksPathError) throw error;
     return skipped('unreadable', null, `skipped-unreadable:${path} (${(error as Error).message}; make it a readable regular file to enable managed sync)`);
   }
-  let inspection: GlobalContextInspection;
   try {
-    inspection = inspectGlobalContext(current, sourceRoot, recorded);
+    const { state, language, synced } = inspectGlobalContext(current, sourceRoot, recorded);
+    if (state === 'unbalanced') return skipped(state, current, `skipped-unbalanced:${path} (${GLOBAL_RULES_UNBALANCED})`);
+    const file = { ...skipped(state, current, ''), recorded, language };
+    if (synced) return syncedFile(file, synced);
+    const selected = flag ? reportLanguageFromFlag(flag) : inherited;
+    if (selected) return syncedFile(file, mergeHostBlocks(current ?? '', sourceRoot, selected, recorded));
+    if (inherited === undefined && state === 'managed-stale') {
+      return { ...file, detail: `skipped-language:${path} (no readable reporting language in the block or ledger; ${GLOBAL_RULES_FLAG_HINT})` };
+    }
+    if (inherited === undefined && state === 'legacy-unmanaged') {
+      return { ...file, detail: `skipped-legacy:${path} (legacy repo-harness rules without markers; ${GLOBAL_RULES_FLAG_HINT}; user sections are kept)` };
+    }
+    return { ...file, detail: `skipped-not-opted-in:${path} (not opted in; ${GLOBAL_RULES_FLAG_HINT} to install the rules)` };
   } catch (error) {
-    return skipped('unreadable', current, `skipped-template:${path} (cannot render the Global Working Rules template: ${(error as Error).message}; reinstall repo-harness)`);
-  }
-  const plan = (outcome: GlobalContextFilePlan['outcome'], detail: string): GlobalContextFilePlan => (
-    { path, state: inspection.state, outcome, current, recorded, block: null, legacy: false, detail }
-  );
-  const write = (merged: MergedManagedBlock, language: ReportingLanguage): GlobalContextFilePlan => ({
-    ...plan('write', formatGlobalContextWrite(path, current, merged)), block: renderGlobalRulesBlock(sourceRoot, language),
-    legacy: merged.replaced.length > 0, edited: merged.editedBlock,
-  });
-  const withFlag = (): GlobalContextFilePlan => {
-    const language = reportLanguageFromFlag(flag!);
-    return write(mergeManagedBlock(current ?? '', renderGlobalRulesBlock(sourceRoot, language), sourceRoot, recorded), language);
-  };
-  switch (inspection.state) {
-    case 'managed-current':
-      return plan('unchanged', formatGlobalContextWrite(path, current, inspection.synced!));
-    case 'managed-stale':
-      if (inspection.language) return write(inspection.synced!, inspection.language);
-      return flag ? withFlag() : plan('skipped', `skipped-language:${path} (no readable reporting language in the block or ledger; ${GLOBAL_RULES_FLAG_HINT})`);
-    case 'unbalanced':
-      return plan('skipped', `skipped-unbalanced:${path} (${GLOBAL_RULES_UNBALANCED})`);
-    case 'legacy-unmanaged':
-      return flag
-        ? withFlag()
-        : plan('skipped', `skipped-legacy:${path} (legacy repo-harness rules without markers; ${GLOBAL_RULES_FLAG_HINT}; user sections are kept)`);
-    case 'no-rules':
-    case 'missing-file':
-      return flag
-        ? withFlag()
-        : plan('skipped', `skipped-not-opted-in:${path} (not opted in; ${GLOBAL_RULES_FLAG_HINT} to install the rules)`);
+    return skipped('unreadable', current, `skipped-template:${path} (cannot render the host rules: ${(error as Error).message}; reinstall repo-harness)`);
   }
 }
 
@@ -555,8 +566,17 @@ export function preflightGlobalContextRefresh(
   home: string,
   hosts: readonly GlobalContextHost[],
   flag: ReportLanguageFlag | undefined,
+  update = false,
 ): GlobalContextRefreshPlan {
-  return { sourceRoot, files: hosts.map((host) => planGlobalContextFile(globalContextPath(home, host), home, sourceRoot, flag)) };
+  const plans = new Map<GlobalContextHost, GlobalContextFilePlan>();
+  const plan = (host: GlobalContextHost, inherited?: ReportingLanguage | null) =>
+    plans.set(host, planGlobalContextFile(globalContextPath(home, host), home, sourceRoot, flag, inherited));
+  for (const host of hosts) if (host !== 'pi') plan(host);
+  if (hosts.includes('pi')) {
+    const inherited = update ? plans.get('claude')?.language ?? plans.get('codex')?.language ?? null : undefined;
+    plan('pi', inherited);
+  }
+  return { sourceRoot, files: hosts.map(host => plans.get(host)!) };
 }
 
 /** Explicit owner change: recorded presets do not override this request. */
@@ -569,13 +589,8 @@ export function setReportingLanguage(
   const plan = preflightGlobalContextRefresh(sourceRoot, home, hosts, preset);
   const refused = plan.files.find(file => file.outcome === 'skipped');
   if (refused) return { status: 'skipped', detail: refused.detail, changed_hosts: [] };
-  const block = renderGlobalRulesBlock(sourceRoot, reportLanguageFromFlag(preset));
-  const files = plan.files.map((file): GlobalContextFilePlan => {
-    const merged = mergeManagedBlock(file.current ?? '', block, sourceRoot, file.recorded);
-    const changed = merged.content !== file.current;
-    return { ...file, outcome: changed ? 'write' : 'unchanged', block: changed ? block : null, legacy: merged.replaced.length > 0,
-      detail: formatGlobalContextWrite(file.path, file.current, merged), edited: merged.editedBlock };
-  });
+  const language = reportLanguageFromFlag(preset);
+  const files = plan.files.map(file => syncedFile(file, mergeHostBlocks(file.current ?? '', sourceRoot, language, file.recorded)));
   const result = applyGlobalContextRefresh({ sourceRoot, files }, home);
   return { ...result, changed_hosts: result.status === 'ok' ? hosts.filter((_, index) => files[index]!.outcome === 'write') : [] };
 }
@@ -591,15 +606,14 @@ export interface GlobalContextRefresh {
  * `apply` makes the `mergeManagedBlock` decision on the bytes that the gate
  * read and returns one edit: a plain refresh replaces exactly the old block,
  * so the edit removes the recorded text; a legacy migration spans every
- * changed byte. A block that is now edited or unbalanced fails: the file
- * changed after preflight.
+ * changed byte. A file that changed after preflight needs a new plan.
  */
 function globalRulesStrategy(sourceRoot: string, file: GlobalContextFilePlan): HostConfigStrategy<string> {
   return {
     locate: markedBlock.locate,
     apply(content, selector, block) {
       if (content !== (file.current ?? '')) throw new HostConfigError('host_config_target_changed', `the ${selector} file changed after preflight; re-run`);
-      const merged = mergeManagedBlock(content, block, sourceRoot, file.recorded);
+      const merged = mergeManagedBlock(content, block, sourceRoot, file.recorded[GLOBAL_RULES_SELECTOR]);
       if (merged.status !== 'written') throw new HostConfigError('host_config_target_changed', `the ${selector} block changed after preflight; re-run`);
       const old = markedBlockLayout(content, selector);
       let prefix = 0;
@@ -624,22 +638,20 @@ export function globalContextFileChange(
   file: GlobalContextFilePlan,
   sourceRoot: string,
 ): HostConfigFileChange | null {
-  if (file.outcome === 'write' && file.block !== null) {
-    const kind = file.current !== null && markedBlockLayout(file.current, GLOBAL_RULES_SELECTOR).kind === 'balanced' ? 'refresh' : 'add';
-    return {
-      path: file.path,
-      backup: 'overrides-only',
-      editedBlock: file.edited,
-      fragments: [{
-        owner: GLOBAL_RULES_OWNER,
-        selector: GLOBAL_RULES_SELECTOR,
-        kind,
-        strategy: globalRulesStrategy(sourceRoot, file),
-        value: file.block,
-      }],
-    };
-  }
-  return null;
+  const { synced } = file;
+  if (file.outcome !== 'write' || !synced) return null;
+  return {
+    path: file.path,
+    backup: 'overrides-only',
+    editedSelectors: synced.editedSelectors,
+    fragments: HOST_RULES_SELECTORS.map(selector => ({
+      owner: MARKED_BLOCK_FRAGMENTS[selector],
+      selector,
+      kind: markedBlockLayout(file.current ?? '', selector).kind === 'balanced' ? 'refresh' : 'add',
+      strategy: selector === GLOBAL_RULES_SELECTOR ? globalRulesStrategy(sourceRoot, file) : markedBlock,
+      value: selector === GLOBAL_RULES_SELECTOR ? synced.rules : synced.workflow,
+    })),
+  };
 }
 
 /**
@@ -690,25 +702,32 @@ export function applyGlobalContextRefresh(plan: GlobalContextRefreshPlan, home: 
 }
 
 /**
- * One-shot migration (#2849): an rh version before the ledger wrote the block
- * with no record. A proved block becomes an `add` fragment; the file is
- * `created` when nothing but the block is in it. No whole-file copy is kept
- * (owner C1). Null for a file with no proved block.
+ * Released pre-ledger rules and the current workflow can prove their own
+ * bytes. For uninstall, an empty inserted value permits recovery and removal
+ * of an edited block without asserting that rh wrote its text.
  */
-export function planGlobalRulesAdoption(content: string | null, sourceRoot: string): HostConfigAdoption | null {
+export function planGlobalRulesAdoption(content: string | null, sourceRoot: string, uninstall = false): HostConfigAdoption | null {
   if (content === null) return null;
-  const layout = markedBlockLayout(content, GLOBAL_RULES_SELECTOR);
-  if (layout.kind !== 'balanced') return null;
-  const inserted = content.slice(layout.start, layout.end);
-  if (!managedBlockProved(inserted.replace(/\r\n/g, '\n'), sourceRoot)) return null;
-  const rest = applyEdit(content, removeMarkedBlock(content, GLOBAL_RULES_SELECTOR));
-  return {
-    kind: rest === '' ? 'created' : 'text_block',
-    backup: null,
-    // The preimage lets a failed install put back the block that it adopted and then refreshed.
-    fragments: [{ owner: GLOBAL_RULES_OWNER, selector: GLOBAL_RULES_SELECTOR, kind: 'add', inserted, preimage: inserted }],
-    externalChange: false,
-  };
+  const fragments: HostConfigAdoption['fragments'][number][] = [];
+  let rest = content;
+  let externalChange = false;
+  for (const selector of HOST_RULES_SELECTORS) {
+    const layout = markedBlockLayout(content, selector);
+    if (layout.kind === 'unbalanced') return null;
+    if (layout.kind === 'none') continue;
+    const inserted = content.slice(layout.start, layout.end);
+    const normalized = inserted.replaceAll('\r\n', '\n');
+    const proved = selector === GLOBAL_RULES_SELECTOR
+      ? managedBlockProved(normalized, sourceRoot)
+      : normalized === renderHarnessWorkflowBlock(sourceRoot).trimEnd();
+    if (!proved && !uninstall) continue;
+    externalChange ||= !proved;
+    fragments.push({ owner: MARKED_BLOCK_FRAGMENTS[selector], selector, kind: 'add',
+      inserted: proved ? inserted : '', ...(proved && { preimage: inserted }) });
+    rest = applyEdit(rest, removeMarkedBlock(rest, selector));
+  }
+  if (!fragments.length) return null;
+  return { kind: !externalChange && rest === '' ? 'created' : 'text_block', backup: null, fragments, externalChange };
 }
 
 /** Adopts the block of one rules file that the ledger does not hold yet; a recorded file keeps its record. */
@@ -726,15 +745,11 @@ export type UnrecordedGlobalRules =
 export function inspectUnrecordedGlobalRules(path: string, sourceRoot: string): UnrecordedGlobalRules {
   const content = readGlobalContextFile(path);
   if (content === null) return { kind: 'none' };
-  const layout = markedBlockLayout(content, GLOBAL_RULES_SELECTOR);
-  if (layout.kind === 'none') return { kind: 'none' };
-  if (layout.kind === 'unbalanced') return { kind: 'preserved', reason: 'unbalanced managed global rules; preserved' };
-  const adoption = planGlobalRulesAdoption(content, sourceRoot);
-  // An empty inserted value records the selector without claiming any user text as rh's.
-  return { kind: 'adopt', adoption: adoption ?? {
-    kind: 'text_block', backup: null, externalChange: true,
-    fragments: [{ owner: GLOBAL_RULES_OWNER, selector: GLOBAL_RULES_SELECTOR, kind: 'add', inserted: '' }],
-  } };
+  if (HOST_RULES_SELECTORS.some(selector => markedBlockLayout(content, selector).kind === 'unbalanced')) {
+    return { kind: 'preserved', reason: 'unbalanced managed global rules; preserved' };
+  }
+  const adoption = planGlobalRulesAdoption(content, sourceRoot, true);
+  return adoption ? { kind: 'adopt', adoption } : { kind: 'none' };
 }
 
 /** The revert of an adoption that a dry run has not written: the same plan as `revert` after the migration. */
@@ -745,5 +760,6 @@ export function previewGlobalRulesAdoptedRevert(path: string, adoption: HostConf
     path, kind: adoption.kind ?? 'text_block', hasBackup: false, externalChange: adoption.externalChange,
     committed: true, existed: true, bytes, backup: () => { throw new Error('an adopted rules file has no backup'); }, own: records, all: records, filtered: false,
   });
-  return adoption.externalChange ? { ...entry, recovery: blockRecovery(hostConfigPaths(env), bytes, [GLOBAL_RULES_SELECTOR]) } : entry;
+  const edited = records.filter(record => record.inserted === '').map(record => record.selector);
+  return edited.length ? { ...entry, recovery: blockRecovery(hostConfigPaths(env), bytes, edited) } : entry;
 }

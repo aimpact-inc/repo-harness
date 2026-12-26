@@ -147,7 +147,7 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
   // reported as skipped and never stops the run, because an older parent CLI
   // hands update to this candidate without --report-language. The process
   // that reaches the host-write section below applies this plan.
-  const globalRules = preflightGlobalContextRefresh(sourceRoot, homeDir(env), globalRuntimeContextHosts(target, piSelected), opts.reportLanguage);
+  const globalRules = preflightGlobalContextRefresh(sourceRoot, homeDir(env), globalRuntimeContextHosts(target, piSelected), opts.reportLanguage, updateMode);
 
   if (updateMode) {
     let backupPath: string | undefined;

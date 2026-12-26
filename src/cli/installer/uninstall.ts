@@ -34,6 +34,7 @@ import {
   planAdoptedRevert,
   planPathRevertEntry,
   piGlobalRulesHostPath,
+  PiRulesPathError,
   resolveUserConfigFile,
   userPathLabel,
   type HostConfigAdoption,
@@ -388,12 +389,13 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
     if (seatAgents.rootBlocked) return result();
   }
   if (includeAntigravityMcp) hostPaths.push(antigravityMcpConfigPath(env));
-  // The Global Working Rules files go by the ledger too. Two host paths that name one file are one revert.
+  // Both host blocks use the same ledger. Two host paths that name one file are one revert.
   const rulesAdoptions = new Map<string, HostConfigAdoption>();
   const resolvedHostPaths = new Set<string>();
   const includeAntigravityRules = opts.target === 'antigravity'
     || (opts.target === 'both' && Boolean(currentLedger.files[antigravityGlobalRulesHostPath(env)]));
-  const includePiRules = opts.target === 'both' && Boolean(currentLedger.files[piGlobalRulesHostPath(env, paths)]);
+  const piRulesRecorded = opts.target === 'both' && Boolean(currentLedger.files[piGlobalRulesHostPath(env, paths)]);
+  const includePiRules = piRulesRecorded || (opts.target === 'both' && state?.plugins.some(plugin => plugin.id === 'pi') === true);
   const rulesHosts: readonly GlobalContextHost[] = [
     ...(opts.target === 'antigravity' ? [] : globalRuntimeContextHosts(opts.target, includePiRules)),
     ...(includeAntigravityRules ? ['antigravity' as const] : []),
@@ -413,7 +415,12 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
         else gate.adopt(contextPath, unrecorded.adoption);
       }
       hostPaths.push(contextPath);
-    } catch (error) { unresolved(contextPath, String((error as Error).message)); }
+    } catch (error) {
+      // Selection alone does not claim a linked path that install skipped.
+      if (host === 'pi' && !piRulesRecorded && error instanceof PiRulesPathError && error.linked) {
+        items.push({ path: contextPath, action: 'kept', reason: 'Pi rules link has no install record' });
+      } else unresolved(contextPath, String((error as Error).message));
+    }
   }
   const previewOf = (path: string): readonly HostConfigRevertEntry[] => {
     const rules = rulesAdoptions.get(path);

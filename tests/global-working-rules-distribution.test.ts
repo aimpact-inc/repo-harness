@@ -12,12 +12,13 @@ import {
   planGlobalRulesAdoption,
   preflightGlobalContextRefresh,
   renderGlobalRulesBlock,
+  renderHarnessWorkflowBlock,
   SHIPPED_GLOBAL_RULES_H1,
   SHIPPED_GLOBAL_RULES_SECTIONS,
   type ReportingLanguagePreset,
 } from "../src/cli/installer/global-context";
 import { REPORTING_PRESETS } from "../src/core/host-config/reporting-languages";
-import { AntigravityHooksPathError } from "../src/effects/host-config/gate";
+import { AntigravityHooksPathError, openHostConfigGate } from "../src/effects/host-config/gate";
 import { legacySections } from "../scripts/check-released-managed-values";
 import { releasedRulesBlock } from "./helpers/upgrade-fixtures";
 import { insertMarkedBlock, removeMarkedBlock } from "../src/core/host-config/marked-block";
@@ -25,6 +26,7 @@ import { isReleasedGlobalRulesSection } from "../src/effects/upgrade/released-va
 import { withTempRepo } from "./helpers/repo-fixture";
 
 const ROOT = join(import.meta.dir, "..");
+const workflow = renderHarnessWorkflowBlock(ROOT);
 const TEMPLATE_PATH = "assets/reference-configs/global-working-rules.md";
 const ASSETS_TEMPLATE = join(ROOT, TEMPLATE_PATH);
 const MOVED_SECTIONS = ["Sub-agent Delegation", "Peer Harness Collaboration", "Review Trigger Discipline"];
@@ -111,7 +113,7 @@ describe("global working rules distribution", () => {
     const rendered = renderedManagedBlock("custom", instruction);
     expect(rendered.split("\n")).toContain(`- ${instruction}`);
     expect(countOccurrences(rendered, "# Global Working Rules")).toBe(1);
-    const inspection = inspectGlobalContext(rendered, ROOT);
+    const inspection = inspectGlobalContext(rendered + "\n" + workflow, ROOT);
     expect(inspection.state).toBe("managed-current");
     expect(inspection.language).toEqual({ preset: "custom", instruction });
     expect(mergeManagedBlock(rendered, renderGlobalRulesBlock(ROOT, inspection.language!), ROOT).content).toBe(rendered);
@@ -120,7 +122,7 @@ describe("global working rules distribution", () => {
   test("every reporting preset renders a block that decodes to the same preset", () => {
     for (const preset of REPORTING_PRESETS) {
       const block = renderGlobalRulesBlock(ROOT, { preset, instruction: languageInstruction(preset) });
-      expect(inspectGlobalContext(block, ROOT)).toMatchObject({ state: "managed-current", language: { preset } });
+      expect(inspectGlobalContext(block + "\n" + workflow, ROOT)).toMatchObject({ state: "managed-current", language: { preset } });
     }
   });
 
@@ -159,7 +161,7 @@ describe("global working rules distribution", () => {
     expect(codex).toContain(
       '<!-- repo-harness reporting-language: {"preset":"zh-CN","instruction":"Use Chinese to report to user."} -->',
     );
-    expect(inspectGlobalContext(codex, ROOT).state).toBe("managed-current");
+    expect(inspectGlobalContext(codex + "\n" + workflow, ROOT).state).toBe("managed-current");
   });
 
   test("refreshes the block without changing the user suffix or the final newline state", () => {
@@ -221,7 +223,7 @@ describe("global working rules distribution", () => {
       expect(plan.files[0]?.outcome).toBe("write");
       const applied = applyGlobalContextRefresh(plan, home);
       expect(applied.status).toBe("ok");
-      expect(readFileSync(target, "utf-8")).toBe(prefix + newBlock + suffix);
+      expect(readFileSync(target, "utf-8")).toBe(prefix + newBlock + suffix + "\n" + workflow);
       const ledger = JSON.parse(readFileSync(join(home, ".repo-harness/config/ledger.json"), "utf8"));
       expect(ledger.recovery).toHaveLength(edited ? 1 : 0);
       expect(countOccurrences(applied.detail, "replaced-edited:")).toBe(edited ? 1 : 0);
@@ -244,7 +246,7 @@ describe("global working rules distribution", () => {
       `migrated-legacy:${AGENTS_PATH} (replaced: Global Working Rules, ${MOVED_SECTIONS.join(", ")}; kept user sections: none)`,
     );
     expect(merged.content).toBe(zhBlock());
-    expect(inspectGlobalContext(merged.content, ROOT).state).toBe("managed-current");
+    expect(inspectGlobalContext(merged.content + "\n" + workflow, ROOT).state).toBe("managed-current");
 
     const edited = ["# Global Working Rules", "", "- Custom user-owned rule.", ""].join("\n");
     const kept = mergeManagedBlock(edited, zhBlock(), ROOT);
@@ -295,9 +297,56 @@ describe("global working rules distribution", () => {
     expect(merged.content).toBe(`${userBefore}${block}\n${userAfter}`);
     expect(merged.content).toContain(`- ${instruction}`);
     expect(merged.content).not.toContain('"instruction":"Report in French -->');
-    const inspection = inspectGlobalContext(merged.content, ROOT);
+    const inspection = inspectGlobalContext(merged.content + "\n" + workflow, ROOT);
     expect(inspection.state).toBe("managed-current");
     expect(inspection.language).toEqual({ preset: "custom", instruction });
+  });
+
+  test("a new workflow template refreshes all selected hosts through independent ledger fragments", () => {
+    withTempRepo("rh-workflow-update", (root) => {
+      const home = join(root, "home");
+      const hosts = ["claude", "codex", "pi", ...(process.platform === "win32" ? [] : ["antigravity"] as const)] as const;
+      const dir = join(root, "assets/reference-configs");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(root, TEMPLATE_PATH), readFileSync(ASSETS_TEMPLATE));
+      const template = "assets/reference-configs/harness-workflow.md";
+      writeFileSync(join(root, template), readFileSync(join(ROOT, template), "utf8").replaceAll("\r\n", "\n").replace("# repo-harness Workflow\n\nThese", "# Previous workflow\n\nThese"));
+      const gate = openHostConfigGate({ env: { HOME: home } });
+      expect(applyGlobalContextRefresh(preflightGlobalContextRefresh(root, home, hosts, "en"), home).status).toBe("ok");
+      const before = hosts.map(host => readFileSync(globalContextPath(home, host), "utf8"));
+      const plan = preflightGlobalContextRefresh(ROOT, home, hosts, undefined, true);
+      expect(plan.files.map(file => file.outcome)).toEqual(hosts.map(() => "write"));
+      const result = applyGlobalContextRefresh(plan, home);
+      expect(result.status).toBe("ok");
+      expect(result.detail).not.toContain("replaced-edited:");
+      hosts.forEach((host, i) => {
+        const path = globalContextPath(home, host);
+        expect(readFileSync(path, "utf8")).toBe(before[i]!.replace("# Previous workflow", "# repo-harness Workflow"));
+        expect(gate.recorded(path).map(record => record.selector).sort()).toEqual(["global-working-rules", "harness-workflow"]);
+      });
+    });
+  });
+
+  test("workflow recovery saves the whole file and preserves sibling bytes on refresh and filtered removal", () => {
+    withTempRepo("rh-workflow-recovery", (home) => {
+      const path = globalContextPath(home, "codex");
+      mkdirSync(join(home, ".codex"), { recursive: true });
+      const rules = zhBlock().replaceAll("\n", "\r\n");
+      const current = rules + "\r\n" + workflow.replaceAll("\n", "\r\n");
+      const edited = current.replace("# repo-harness Workflow", "# Mine");
+      writeFileSync(path, edited);
+      const plan = preflightGlobalContextRefresh(ROOT, home, ["codex"], undefined);
+      const result = applyGlobalContextRefresh(plan, home);
+      expect(result.status).toBe("ok");
+      expect(readFileSync(result.detail.match(/copy: ([^;]+);/)![1]!, "utf8")).toBe(edited);
+      expect(readFileSync(path, "utf8")).toBe(current);
+      writeFileSync(path, edited);
+      const gate = openHostConfigGate({ env: { HOME: home } });
+      const [removed] = gate.revert([path], { selectors: ["harness-workflow"] });
+      expect(removed!.recovery!.selectors).toEqual(["harness-workflow"]);
+      expect(readFileSync(removed!.recovery!.copy, "utf8")).toBe(edited);
+      expect(readFileSync(path, "utf8")).toBe(rules);
+    });
   });
 
   test.skipIf(process.platform === "win32")("antigravity host maps to ~/.gemini/config/AGENTS.md, syncs through the gate, and refuses symlinks", () => {

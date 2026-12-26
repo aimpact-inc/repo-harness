@@ -16,7 +16,7 @@ import { codexTarget } from '../../src/cli/installer/targets/codex';
 import { planAdoption } from '../../src/effects/adoption/plan';
 import { applyAdoptionPlan } from '../../src/effects/fs-transaction';
 import { RELEASED_PROJECT, writeTree } from '../helpers/upgrade-fixtures';
-import { renderGlobalRulesBlock } from '../../src/cli/installer/global-context';
+import { renderGlobalRulesBlock, renderHarnessWorkflowBlock } from '../../src/cli/installer/global-context';
 import { legacySections } from '../../scripts/check-released-managed-values';
 import { CLI_PORTS } from '../../src/cli/index';
 import { initGitRepo } from '../helpers/repo-fixture';
@@ -45,8 +45,8 @@ afterAll(() => {
 });
 
 /** A managed block that matches the current template, so the rules check is ok. */
-function currentRulesBlock(): string {
-  return renderGlobalRulesBlock(ROOT, { preset: 'en', instruction: 'Use English to report to user.' });
+function currentRulesBlock(root = ROOT): string {
+  return renderGlobalRulesBlock(root, { preset: 'en', instruction: 'Use English to report to user.' }) + '\n' + renderHarnessWorkflowBlock(root);
 }
 
 function withTempHome(fn: (home: string, repo: string) => void): void {
@@ -396,12 +396,13 @@ describe('setup check command', () => {
         toolingReport: baseToolingReport(),
       });
       expect(report.checks.find((entry) => entry.id === 'global-rules.codex')?.status).toBe('ok');
-      // A CRLF checkout of assets/reference-configs/global-working-rules.md (Windows default autocrlf) renders identically.
       const crlfSource = join(repo, 'crlf-source');
       mkdirSync(join(crlfSource, 'assets', 'reference-configs'), { recursive: true });
-      const raw = readFileSync(join(ROOT, 'assets', 'reference-configs', 'global-working-rules.md'), 'utf8');
-      writeFileSync(join(crlfSource, 'assets', 'reference-configs', 'global-working-rules.md'), raw.replace(/\r?\n/g, '\r\n'));
-      expect(renderGlobalRulesBlock(crlfSource, { preset: 'en', instruction: 'Use English to report to user.' })).toBe(currentRulesBlock());
+      for (const name of ['global-working-rules.md', 'harness-workflow.md']) {
+        const raw = readFileSync(join(ROOT, 'assets', 'reference-configs', name), 'utf8');
+        writeFileSync(join(crlfSource, 'assets', 'reference-configs', name), raw.replace(/\r?\n/g, '\r\n'));
+      }
+      expect(currentRulesBlock(crlfSource)).toBe(currentRulesBlock());
     });
   });
 
@@ -429,6 +430,9 @@ describe('setup check command', () => {
     const unrecorded = block.replace(/^<!-- repo-harness reporting-language: .*\n/m, '');
     const cases: Array<{ name: string; content: string; status: 'ok' | 'warn' | 'fail'; detail: string }> = [
       { name: 'current', content: `user notes\n\n${block}`, status: 'ok', detail: 'matches the current template' },
+      { name: 'missing workflow', content: block.replace(renderHarnessWorkflowBlock(ROOT), ''), status: 'warn', detail: 'missing harness-workflow' },
+      { name: 'edited workflow', content: block.replace('# repo-harness Workflow', '# Old workflow'), status: 'warn', detail: 'harness-workflow' },
+      { name: 'workflow marker only', content: '<!-- END: repo-harness harness-workflow -->', status: 'fail', detail: 'unbalanced' },
       { name: 'edited', content: block.replace('Rule 0:', 'Old rule 0:'), status: 'warn', detail: 'differs from every released block' },
       {
         name: 'legacy span beside a recorded block',
