@@ -748,7 +748,7 @@
     "projection_target.entity.capability-public-surface-action-commands":
       {"type":"entity-summary","scope":{"kind":"entity","id":"capability.public-surface.action-commands","entityKind":"capability"},"path":"docs/architecture/modules/public-surface/action-commands.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:bc07ab74f85bdd3bf5f0d620403fcebe83b50b0aee81de8d1287a323fec854fe"},
     "projection_target.entity.capability-public-surface-adoption":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.public-surface.adoption","entityKind":"capability"},"path":"docs/architecture/modules/public-surface/adoption.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:d3680157f12f493e44f1401d94e1e5c345e348dba08100c5689cbf803df359cf"},
+      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.public-surface.adoption","entityKind":"capability"},"path":"docs/architecture/modules/public-surface/adoption.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:a6c7db832a39040e2edf4d9412fe3c751e323d231418e16efed9b2230e22fe67"},
     "projection_target.entity.capability-public-surface-root-router":
       {"type":"entity-summary","scope":{"kind":"entity","id":"capability.public-surface.root-router","entityKind":"capability"},"path":"docs/architecture/modules/public-surface/root-router.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:4832a2ea8ac2d96fc2fa6f64fb7b1f5ae5de3ca7c68a6f48b08b9a742c0afd8a"},
     "projection_target.entity.capability-public-surface-strategy-reflection":
@@ -758,7 +758,7 @@
     "projection_target.entity.capability-runtime-harness-evidence-ledger":
       {"type":"entity-summary","scope":{"kind":"entity","id":"capability.runtime-harness.evidence-ledger","entityKind":"capability"},"path":"docs/architecture/modules/runtime-harness/evidence-ledger.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:ed38e42702e1e77123cb2f5b976d5a6ce4b4192bd4c151d8229a26fab543f38a"},
     "projection_target.entity.capability-runtime-harness-global-runtime-reconciliation":
-      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.runtime-harness.global-runtime-reconciliation","entityKind":"capability"},"path":"docs/architecture/modules/runtime-harness/global-runtime-reconciliation.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:4b956bfebfd3286c8b10638bbf45d6aaffb11d79699b0ccde0260c59ca5ca297"},
+      {"type":"entity-summary","scope":{"kind":"entity","id":"capability.runtime-harness.global-runtime-reconciliation","entityKind":"capability"},"path":"docs/architecture/modules/runtime-harness/global-runtime-reconciliation.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:4d3b1392f132151cf87e97cb3810005f315f59aa64465d33c8034aa30b6ef784"},
     "projection_target.entity.capability-runtime-harness-hook-adapters":
       {"type":"entity-summary","scope":{"kind":"entity","id":"capability.runtime-harness.hook-adapters","entityKind":"capability"},"path":"docs/architecture/modules/runtime-harness/hook-adapters.md","ownership":"mixed","format":"markdown","outputDigest":"sha256:17a74300cd8899fcd84117510e8c4b18378efb056d90ed3992325cafff5a9d51"},
     "projection_target.entity.capability-runtime-harness-mcp-sidecar":
