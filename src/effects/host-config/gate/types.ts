@@ -1,3 +1,4 @@
+import type { BlockRecovery } from '../block-recovery';
 import {
   type CodegraphRetirementHost,
   type FileBaseline,
@@ -19,6 +20,8 @@ import {
 import { type HostConfigFragmentDeclaration, type HostConfigUnattributedDiff } from '../delegated';
 
 export interface HostConfigFileChange {
+  /** A preview can distinguish a released pre-ledger block from an edit. */
+  readonly editedBlock?: boolean;
   readonly path: string;
   readonly fragments: readonly FragmentRequest[];
   /** An earlier rh version wrote this path before the ledger existed. */
@@ -28,6 +31,7 @@ export interface HostConfigFileChange {
 }
 
 export interface HostConfigApplyResult {
+  readonly notices?: readonly string[];
   readonly written: readonly string[];
   readonly skipped: readonly SkippedOverride[];
 }
@@ -107,6 +111,7 @@ export interface HostConfigPathOptions {
 
 
 export interface HostConfigRevertEntry {
+  readonly recovery?: BlockRecovery;
   readonly path: string;
   /**
    * `released`: the file already equals its backup (rh's fragments were its
@@ -174,13 +179,6 @@ export interface HostConfigGateOptions {
   readonly env?: NodeJS.ProcessEnv;
   /** A dry run or a preview: every revert is a dry run, and every other write is refused. */
   readonly preview?: boolean;
-}
-
-/** The result of `removeEditedBlock`: the vault path of the whole-file copy; null in a dry run. */
-export interface HostConfigBlockRemoval {
-  readonly path: string;
-  readonly selector: string;
-  readonly recovery: string | null;
 }
 
 export interface HostConfigPlannedPath {
@@ -270,12 +268,6 @@ export interface HostConfigGate {
   adopt(path: string, adoption: HostConfigAdoption): 'adopted' | 'recorded';
   /** The fragment records of one path, its links followed. */
   recorded(path: string): readonly FragmentRecord[];
-  /**
-   * The user's word to take out the one recorded marked block of `path`, also
-   * when the user edited it. The whole file goes to the vault as a recovery
-   * copy, recorded before the write; GC never deletes it.
-   */
-  removeEditedBlock(path: string, options?: { readonly dryRun?: boolean }): HostConfigBlockRemoval;
   /**
    * Record durable per-host proof in the ledger that the one-shot CodeGraph
    * host-config retirement ran for `host` in `release`. Requires an active

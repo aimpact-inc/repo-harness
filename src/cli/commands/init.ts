@@ -356,6 +356,9 @@ export function runInit(
     exitCode: failed ? 1 : 0,
     repoRoot,
     steps,
-    lines: steps.flatMap(renderStep),
+    lines: [
+      ...steps.flatMap(renderStep),
+      ...(adoptionApply?.report.apply?.ok ? adoptionApply.report.apply.results.flatMap(result => result.notice ? [result.notice] : []) : []),
+    ],
   };
 }

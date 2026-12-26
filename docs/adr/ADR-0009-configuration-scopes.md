@@ -103,7 +103,9 @@ for a registry repository. It makes no other file in the repository.
 Each slice moves one row group. The slice changes the writer and all readers
 together and removes the old path. `rh init` and `rh upgrade --registered --apply`
 move the existing files of a repository one time. They refuse a file that does not
-match its recorded identity or a released value, and report that file. `rh update`
+match its recorded identity or a released value, and report that file.
+After a copy to the vault, rh replaces or removes text between its own balanced
+markers without an identity match. `rh update`
 changes no repository; it reports the repositories that have pending changes.
 No release reads two locations.
 

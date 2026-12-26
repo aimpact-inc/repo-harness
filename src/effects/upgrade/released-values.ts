@@ -2,9 +2,7 @@
  * Exact proof that a value is managed: it equals a value that a release
  * rendered. `assets/released-managed-values.v1.json` is the only list;
  * `scripts/check-released-managed-values.ts` rebuilds it from the release tags.
- * Init, update and upgrade change or delete a managed value only with this
- * proof or when the value equals the current rendering; every other value is
- * kept and reported.
+ * For a marked block this proof decides whether a recovery copy is necessary.
  */
 import { FileSyntaxError, parseJsonText } from "../../core/evidence/file-syntax";
 import { readFileSync } from "fs";
@@ -20,10 +18,11 @@ interface ReleasedManagedValues {
   readonly packageScripts: Readonly<Record<string, readonly string[]>>;
   readonly referenceConfigs: Readonly<Record<string, Fingerprints>>;
   readonly projectGitignoreBlock: {
+    readonly lines: readonly string[];
     readonly blocks: Fingerprints;
     readonly retiredSections: ReadonlyArray<{ readonly header: string; readonly rules: readonly string[]; readonly bases: Fingerprints }>;
   };
-  readonly userExcludesBlock: { readonly blocks: Fingerprints };
+  readonly userExcludesBlock: { readonly blocks: Fingerprints; readonly lines: readonly string[] };
   readonly globalRulesBlock: {
     readonly blocks: Fingerprints;
     readonly customInstructionSentinel: string;
@@ -57,11 +56,13 @@ export function readReleasedManagedValues(file: string): ReleasedManagedValues {
   strings(root.releases, "$.releases");
   const project = object(root.projectGitignoreBlock, "$.projectGitignoreBlock");
   const sections = Array.isArray(project.retiredSections) ? project.retiredSections : fail("$.projectGitignoreBlock.retiredSections", "an array");
+  const excludes = object(root.userExcludesBlock, "$.userExcludesBlock");
   const rules = object(root.globalRulesBlock, "$.globalRulesBlock");
   return {
     packageScripts: lists(root.packageScripts, "$.packageScripts"),
     referenceConfigs: lists(root.referenceConfigs, "$.referenceConfigs", FINGERPRINT),
     projectGitignoreBlock: {
+      lines: strings(project.lines, "$.projectGitignoreBlock.lines"),
       blocks: strings(project.blocks, "$.projectGitignoreBlock.blocks", FINGERPRINT),
       retiredSections: sections.map((value, index) => {
         const path = `$.projectGitignoreBlock.retiredSections[${index}]`;
@@ -73,7 +74,10 @@ export function readReleasedManagedValues(file: string): ReleasedManagedValues {
         };
       }),
     },
-    userExcludesBlock: { blocks: strings(object(root.userExcludesBlock, "$.userExcludesBlock").blocks, "$.userExcludesBlock.blocks", FINGERPRINT) },
+    userExcludesBlock: {
+      blocks: strings(excludes.blocks, "$.userExcludesBlock.blocks", FINGERPRINT),
+      lines: strings(excludes.lines, "$.userExcludesBlock.lines"),
+    },
     globalRulesBlock: {
       blocks: strings(rules.blocks, "$.globalRulesBlock.blocks", FINGERPRINT),
       customInstructionSentinel: string(rules.customInstructionSentinel, "$.globalRulesBlock.customInstructionSentinel"),
@@ -169,4 +173,11 @@ export function isReleasedGlobalRulesSection(heading: string, text: string): boo
 /** A fleet file (`<host>/<file>`) whose exact bytes a release rendered. */
 export function isReleasedFleetFile(key: string, content: string | Buffer): boolean {
   return has(own(released().fleet, key), sha256Prefixed(content));
+}
+
+/** Ignore lines that a release wrote, including optional retired rules in project blocks. */
+export function releasedIgnoreLines(project: boolean): readonly string[] {
+  if (!project) return released().userExcludesBlock.lines;
+  const { lines, retiredSections } = released().projectGitignoreBlock;
+  return [...lines, ...retiredSections.flatMap(({ header, rules }) => [header, ...rules])];
 }

@@ -103,7 +103,15 @@ export function runAdoptionPlan(opts: RunAdoptionPlanOptions): RunAdoptionPlanRe
 
 /** What the plan removed from or kept in a user file. */
 export function reportWarnings(report: AdoptionApplyReport): readonly AdoptionWarning[] {
-  return (report.plan.warnings as readonly AdoptionWarning[] | undefined) ?? [];
+  const warnings = (report.plan.warnings as readonly AdoptionWarning[] | undefined) ?? [];
+  return report.apply ? appliedWarnings(warnings, report.apply) : warnings;
+}
+
+export function appliedWarnings(warnings: readonly AdoptionWarning[], apply: ApplyAdoptionPlanResult): AdoptionWarning[] {
+  return [
+    ...warnings.filter(warning => warning.code !== "replace-edited-block"),
+    ...apply.results.flatMap(result => result.notice ? [{ code: "replaced-edited", message: result.notice, risk: "medium" as const }] : []),
+  ];
 }
 
 export function renderApplyReport(report: AdoptionApplyReport, json = false): string {
@@ -186,7 +194,7 @@ export function runAdoptionApply(opts: RunAdoptionPlanOptions): RunAdoptionApply
     repoRoot: created.repoRoot,
     mode: opts.mode,
     ok,
-    plan: renderAdoptionPlanObject(plan),
+    plan: renderAdoptionPlanObject({ ...plan, warnings: plan.warnings.filter(warning => warning.code !== "replace-edited-block") }),
     apply,
     registration,
   };

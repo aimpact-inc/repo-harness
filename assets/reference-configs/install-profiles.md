@@ -304,11 +304,15 @@ not read or write a vault.
 
 `install` and `update` refresh the managed Global Working Rules block in
 `~/.codex/AGENTS.md` and `~/.claude/CLAUDE.md`. The block records its
-reporting language, so later runs need no input. Repo-harness rules are
-replaced: the managed block and any unmarked `# Global Working Rules` copy with
-the sections that repo-harness shipped. All other sections are user rules and
-stay unchanged. An edited managed block also stays. A file without the managed
-block needs the language once:
+reporting language. Sync overwrites edits inside a balanced marker pair.
+Keep your rules outside the markers. Outside the block, only unmarked
+sections that match a release can go. Before sync replaces an edited block
+or uninstall removes it, rh copies the whole file to the vault and records
+the copy in the ledger. The notice gives the copy path. A failed copy or
+unbalanced markers stop the write for that file.
+
+Sync reads the language from the block, then from the block in the ledger.
+If neither has a readable language, or the file has no block, set it once.
 
 ```bash
 rh update --report-language zh-CN
@@ -319,11 +323,10 @@ The values are `follow` (the language of the user) and the ids in
 The Environment page of the desktop app sets the language of each host
 separately.
 
-Without it, the run continues. The file is not written, and the rules step
-reports it as `skipped` with this command. A file
-with unbalanced markers, a symlink, or a file that is not a regular file is
-also skipped with the next action. A file without rules is written only when
-the flag is given. The files are part of the install transaction backup.
+Without a language the run continues. The rules step marks the file as
+`skipped` and gives the command above. A file without rules needs the
+flag to opt in. Claude and Codex follow user links to regular files.
+Pi and Antigravity refuse links. The install transaction covers these files.
 `rh setup check` reports `ok` only when the block matches the
 current template.
 

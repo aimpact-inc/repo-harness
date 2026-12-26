@@ -53,12 +53,12 @@ describe("gitignore managed block .repo-harness rule", () => {
     expect(fromCrlf.content).not.toContain("\r\n");
     expect(upsertManagedBlock(fromCrlf.content!, crlfOperation, ignoreBlockProof(operation))).toMatchObject({ ok: true, changed: false });
   });
-  test("init replaces a released block in place and keeps an edited legacy-marker block", () => {
+  test("init replaces a released block and identifies an edited legacy-marker block for recovery", () => {
     const operation = gitignoreManagedBlockOperation(ABSENT_REPO, "planned");
     const ensure = (text: string) => upsertManagedBlock(text, operation, ignoreBlockProof(operation));
     const current = `# BEGIN: repo-harness generated-runtime\n${GITIGNORE_MANAGED_BLOCK_CONTENT}\n# END: repo-harness generated-runtime`;
     const edited = "before/\n# BEGIN: claude-runtime-temp (managed by repo-harness)\nstale-entry/\n# END: claude-runtime-temp\nafter/\n";
-    expect(ensure(edited)).toMatchObject({ ok: true, changed: false, kept: "# BEGIN: claude-runtime-temp (managed by repo-harness)", content: edited });
+    expect(ensure(edited)).toMatchObject({ ok: true, changed: true, editedBlock: expect.stringContaining("stale-entry/"), content: `before/\n${current}\nafter/\n` });
 
     // A released v0.38.0 block with a retired-rule section, in a CRLF file, is replaced and keeps CRLF.
     const retiredSection = ["", "# Retired runtime state that still exists; rh upgrade lists these files", ".claude/.session-id", "tasks/current.md"];
@@ -73,6 +73,15 @@ describe("gitignore managed block .repo-harness rule", () => {
     const original = "before/\n# BEGIN: repo-harness generated-runtime\nstale-entry/\nuser-after/\n";
     expect(upsertManagedBlock(original, operation, ignoreBlockProof(operation)))
       .toMatchObject({ ok: false, changed: false, error: "managed block is missing end marker: # END: repo-harness generated-runtime" });
+  });
+
+  test("missing, repeated, reversed and mixed ignore markers cannot select a range", () => {
+    const operation = gitignoreManagedBlockOperation(ABSENT_REPO, "planned");
+    const begin = `# BEGIN: ${operation.marker}`, end = `# END: ${operation.marker}`;
+    const legacy = operation.legacyMarkers![0]!;
+    for (const lines of [[end], [end, begin], [begin, begin, end], [begin, end, end], [begin, end, legacy.begin, legacy.end], [begin, end + " notes"]]) {
+      expect(upsertManagedBlock(lines.join("\n"), operation, ignoreBlockProof(operation))).toMatchObject({ ok: false, changed: false });
+    }
   });
 
   test("tracked and runtime-state blocks together ignore every repo-local runtime path the CLI writes", () => {
@@ -173,10 +182,12 @@ describe("gitignore managed block .repo-harness rule", () => {
     expect(moved.filter((rule) => tracked.has(rule))).toEqual([]);
   });
 
-  test("removing a block between user lines leaves one blank line, and an edited block stays", () => {
+  test("removing a block between user lines leaves one blank line, and flags edited content for recovery", () => {
     const block = `# BEGIN: ${RUNTIME_STATE_IGNORE_MARKER}\n${RUNTIME_STATE_IGNORE_CONTENT}\n# END: ${RUNTIME_STATE_IGNORE_MARKER}\n`;
     expect(removeRuntimeStateIgnoreBlock(`# user\n*.orig\n\n${block}\nuser-tail/\n`)).toEqual({ status: "removed", content: "# user\n*.orig\n\nuser-tail/\n" });
-    expect(removeRuntimeStateIgnoreBlock(`# user\n${block.replace("\n# END:", "\nscratch-*/\n# END:")}`)).toEqual({ status: "edited" });
+    expect(removeRuntimeStateIgnoreBlock(`# user\n${block.replace("\n# END:", "\nscratch-*/\n# END:")}`)).toEqual({
+      status: "removed", content: "# user\n", editedBlock: expect.stringContaining("scratch-*/"),
+    });
   });
 
   test("the emitted operation carries the directory-level rule", () => {
@@ -200,7 +211,7 @@ describe("gitignore managed block .repo-harness rule", () => {
     const excludes = runtimeStateIgnoreOperation("/home/user/.config/git/ignore");
     const injected = [`# BEGIN: ${RUNTIME_STATE_IGNORE_MARKER}`, RUNTIME_STATE_IGNORE_CONTENT, "", header, "tasks/current.md", `# END: ${RUNTIME_STATE_IGNORE_MARKER}`].join("\n");
     expect(ignoreBlockProof(excludes)(injected)).toBe(false);
-    expect(upsertManagedBlock(`${injected}\n`, excludes, ignoreBlockProof(excludes))).toMatchObject({ changed: false, kept: `# BEGIN: ${RUNTIME_STATE_IGNORE_MARKER}` });
+    expect(upsertManagedBlock(`${injected}\n`, excludes, ignoreBlockProof(excludes))).toMatchObject({ changed: true, editedBlock: injected });
   });
 
   test("extra content is appended without disturbing the directory rule", () => {

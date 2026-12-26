@@ -436,12 +436,12 @@ describe('setup check command', () => {
         status: 'warn',
         detail: 'legacy repo-harness sections outside the markers',
       },
-      { name: 'unrecorded', content: unrecorded, status: 'warn', detail: 'differs from every released block' },
+      { name: 'unrecorded', content: unrecorded, status: 'warn', detail: '--report-language' },
       {
         name: 'invalid header',
         content: block.replace('"preset":"en"', '"preset":"zh-CN"'),
         status: 'warn',
-        detail: 'differs from every released block',
+        detail: '--report-language',
       },
       { name: 'unbalanced', content: `${block}${block}`, status: 'fail', detail: 'unbalanced repo-harness markers' },
     ];

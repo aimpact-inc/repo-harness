@@ -188,7 +188,7 @@ describe('language settings routes', () => {
     expect((await (await fetch(`${h.server.url}${reportPath}`)).json()).hosts).toContainEqual({ host: 'pi', state: 'managed-current', preset: 'en' });
   });
 
-  test('POST refuses an unrecorded block that no release rendered, and saves after the block is deleted', async () => {
+  test('POST sets the language of an unrecorded edited block after a whole-file recovery copy', async () => {
     const h = await startHarness();
     mkdirSync(join(h.home, '.claude'), { recursive: true });
     mkdirSync(join(h.home, '.codex'), { recursive: true });
@@ -196,13 +196,13 @@ describe('language settings routes', () => {
     writeFileSync(paths[0]!, renderGlobalRulesBlock(resolve(import.meta.dir, '../..'), { preset: 'custom', instruction: 'Report in French.' }));
     writeFileSync(paths[1]!, 'Personal rule.\n\n<!-- BEGIN: repo-harness global-working-rules -->\nunknown\n<!-- END: repo-harness global-working-rules -->\n');
     const before = paths.map(path => readFileSync(path, 'utf8'));
-    const refused = await send(h, reportPath, { host: 'codex', preset: 'en' });
-    expect([refused.status, (await refused.json()).error.code]).toEqual([409, 'report_language_edited']);
-    expect(paths.map(path => readFileSync(path, 'utf8'))).toEqual(before);
-    // The repair that the refusal names: delete the block with both markers, then save again.
-    writeFileSync(paths[1]!, 'Personal rule.\n');
     const saved = await send(h, reportPath, { host: 'codex', preset: 'en' });
-    expect([saved.status, await saved.json()]).toEqual([200, { changed_hosts: ['codex'] }]);
+    const body = await saved.json();
+    expect([saved.status, body.changed_hosts]).toEqual([200, ['codex']]);
+    expect(body.notice).toContain(`replaced-edited:${paths[1]}`);
+    expect(readFileSync(body.notice.match(/copy: ([^;]+);/)[1], 'utf8')).toBe(before[1]);
+    expect(readFileSync(paths[0]!, 'utf8')).toBe(before[0]);
+    expect(readFileSync(paths[1]!, 'utf8')).toContain('Use English to report to user.');
     expect(readFileSync(paths[1]!, 'utf8')).toStartWith('Personal rule.\n');
   });
 

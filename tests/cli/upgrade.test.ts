@@ -203,7 +203,7 @@ describe('upgrade with real release bytes', () => {
     for (const [path, content] of Object.entries(before)) expect(tree(opts.cwd)[path]).toBe(content);
   }));
 
-  test('a released root context refreshes, and an edited one stays', () => sandbox((opts) => {
+  test('a released root context and ignore block refresh, and an edited context stays', () => sandbox((opts) => {
     const [clean, edited] = [join(opts.cwd, 'CLAUDE.md'), join(opts.cwd, 'AGENTS.md')];
     const released = readFileSync(clean, 'utf8');
     appendFileSync(edited, 'user edit\n');
@@ -214,7 +214,8 @@ describe('upgrade with real release bytes', () => {
     expect(check.items.find((item) => item.path === clean)).toMatchObject({ action: 'refresh', ownership: 'owned-clean', proof: 'historical-fingerprint' });
     const result = runUpgrade({ ...opts, scope: 'project', apply: true });
     expect(result.exitCode, result.error).toBe(0);
-    expect(result.refreshedPaths).toEqual([clean]);
+    expect(result.refreshedPaths).toEqual([clean, join(opts.cwd, '.gitignore')]);
+    expect(result.ignoreNotice).toBeUndefined();
     expect([readFileSync(clean, 'utf8'), readFileSync(edited, 'utf8')]).toEqual([rootTemplate, `${released}user edit\n`]);
   }));
 

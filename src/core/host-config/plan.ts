@@ -1,3 +1,4 @@
+import { isMarkedBlockSelector, MARKED_BLOCK_FRAGMENTS, markedBlock } from './marked-block';
 import {
   HostConfigError,
   type FragmentEdit,
@@ -15,6 +16,8 @@ export interface PlannedFragment {
   /** The ownership of the bytes that this edit replaces. */
   readonly action: FragmentKind;
   readonly edit: FragmentEdit;
+  /** The exact marked range that needs a recovery copy before this edit. */
+  readonly editedBlock?: string;
   /** The active record of the same owner and selector, when this edit refreshes it. */
   readonly previous: FragmentRecord | null;
   /** The previous record's selector was absent. This edit starts a fresh claim. */
@@ -99,17 +102,19 @@ export function planFile(
     // An edit whose text is already in place still claims its fragment, so the ledger records the owner.
     checkEdit(file, result, request, edit);
     const previous = active.find((record) => record.owner === request.owner && record.selector === request.selector) ?? null;
-    // A refresh of text that rh never recorded would overwrite a user's value: it is an override.
-    if (request.kind === 'refresh' && !previous && request.selected !== true) {
+    const marked = isMarkedBlockSelector(request.selector) && request.owner === MARKED_BLOCK_FRAGMENTS[request.selector]
+      && request.strategy.locate === markedBlock.locate;
+    // The markers supply the authorization only for a range that the registered strategy can locate.
+    if (request.kind === 'refresh' && !marked && !previous && request.selected !== true) {
       skipped.push({ code: 'host_config_override_skipped', file, owner: request.owner, selector: request.selector });
       continue;
     }
-    const range = previous && request.strategy.locate(result, request.selector);
+    const range = marked ? markedBlock.locate(result, request.selector) : previous && request.strategy.locate(result, request.selector);
     const observed = range ? result.slice(range.start, range.end) : null;
     const sameValue = (a: string, b: string) => a === b || request.strategy.sameValue?.(request.selector, a, b) === true;
     const owned = previous !== null && observed !== null && sameValue(observed, previous.inserted);
     // A missing selector can be added. A present user value requires an explicit override.
-    if (previous && observed !== null && !owned && request.selected !== true) {
+    if (!marked && previous && observed !== null && !owned && request.selected !== true) {
       skipped.push({ code: 'host_config_user_value_kept', file, owner: request.owner, selector: request.selector });
       continue;
     }
@@ -120,7 +125,9 @@ export function planFile(
     const created = request.strategy.created?.(result, request.selector) ?? null;
     const action = edit.removed === '' ? 'add' : owned && observed === edit.removed ? 'refresh' : 'override';
     result = result.slice(0, edit.at) + edit.inserted + result.slice(edit.at + edit.removed.length);
-    planned.push({ owner: request.owner, selector: request.selector, kind: readded ? 'add' : request.kind, action, edit, previous, readded, created, strategy: request.strategy });
+    const editedBlock = marked && !owned && observed !== null && observed !== edit.inserted ? observed : undefined;
+    planned.push({ owner: request.owner, selector: request.selector, kind: readded || marked ? 'add' : request.kind,
+      action, edit, previous, readded, created, strategy: request.strategy, ...(editedBlock !== undefined && { editedBlock }) });
   }
 
   const fragments = planned.map(({ strategy, ...fragment }): PlannedFragment => {

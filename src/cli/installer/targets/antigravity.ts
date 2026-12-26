@@ -40,6 +40,7 @@ import { requireHome } from '../../../effects/repo-harness-home';
 import { ANTIGRAVITY_GUARD_DENIAL, antigravityHookMatcher } from '../../hook/host-adapter';
 import {
   GLOBAL_RULES_SELECTOR,
+  GLOBAL_RULES_EDITED,
   GLOBAL_RULES_UNBALANCED,
   applyGlobalContextRefresh,
   globalContextFileChange,
@@ -363,8 +364,9 @@ export function checkAntigravityGlobalRules(env: NodeJS.ProcessEnv = process.env
       case 'managed-stale':
         return {
           id, describe, status: 'warn',
-          detail: inspection.synced?.status === 'kept-edited'
-            ? `managed rules block in ${rulesPath} was edited; sync keeps it`
+          detail: inspection.language === null
+            ? `${rulesPath}: run rh update --target antigravity --report-language follow|zh-CN|en.`
+            : inspection.synced?.editedBlock ? `${rulesPath}: ${GLOBAL_RULES_EDITED}`
             : `managed rules block in ${rulesPath} is stale. Run rh update --target antigravity.`,
         };
       case 'unbalanced':
@@ -477,7 +479,7 @@ function hookChange(path: string, content: string, env: NodeJS.ProcessEnv, platf
   };
 }
 
-function planAntigravityRules(env: NodeJS.ProcessEnv, opts: InstallOptions) {
+export function planAntigravityRules(env: NodeJS.ProcessEnv, opts: InstallOptions) {
   if (process.platform === 'win32') return null;
   const updateMode = opts.updateMode === true;
   const shouldSyncRules = !updateMode
@@ -697,7 +699,7 @@ export const antigravityTarget: AgentTarget<'antigravity'> = {
     }
     const rulesPlan = planAntigravityRules(env, opts);
     if (rulesPlan) {
-      const rulesChange = globalContextFileChange(rulesPlan.files[0]!, rulesPlan.sourceRoot, rulesPlan.files[0]!.recorded, { includeEditedSkip: true });
+      const rulesChange = globalContextFileChange(rulesPlan.files[0]!, rulesPlan.sourceRoot);
       if (rulesChange) changes.push(rulesChange);
     }
     return changes;

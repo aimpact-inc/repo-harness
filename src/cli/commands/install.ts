@@ -15,8 +15,10 @@ import { runUserUninstall } from '../installer/uninstall';
 
 import { existsSync, readFileSync } from 'fs';
 import type { DefaultTargetId, InstallOptions, Location, TargetId } from '../installer/types';
-import type { ReportLanguageFlag } from '../installer/global-context';
-import { hasRecordedAntigravityState, recordedAntigravityHooks } from '../installer/targets/antigravity';
+import { globalRuntimeContextHosts, GLOBAL_RULES_SELECTOR, preflightGlobalContextRefresh, type ReportLanguageFlag } from '../installer/global-context';
+import { retireUserExcludesBlock, writeRepositoryExcludes } from '../installer/repository-excludes';
+import { defaultSourceRoot, homeDir } from './global-runtime/shared';
+import { hasRecordedAntigravityState, recordedAntigravityHooks, planAntigravityRules } from '../installer/targets/antigravity';
 import { ALL_TARGETS, getTarget, listTargetIds } from '../installer/targets/registry';
 import { planReleasedHookAdoption } from '../installer/released-hook-adoption';
 import { planFile } from '../../core/host-config/plan';
@@ -46,7 +48,6 @@ export interface UninstallCommandOptions {
   target: AdapterTargetSpec;
   location: Location;
   dryRun?: boolean;
-  removeEditedBlocks?: readonly string[];
   withTools?: boolean;
   withRepositories?: boolean;
 }
@@ -135,7 +136,7 @@ export function assertOverridesCarried(spec: InstallTargetSpec | null, overrides
 export interface HostConfigPreviewItem {
   readonly path: string;
   readonly selector: string;
-  readonly action: 'add' | 'refresh' | 'override' | 'create' | 'update' | 'remove' | 'record' | 'mark-external-change' | SkippedOverride['code'];
+  readonly action: 'replace-edited' | 'remove-edited' | 'add' | 'refresh' | 'override' | 'create' | 'update' | 'remove' | 'record' | 'mark-external-change' | SkippedOverride['code'];
 }
 
 export interface HostConfigPreview {
@@ -146,7 +147,29 @@ export interface HostConfigPreview {
   readonly notListed: readonly string[];
 }
 
-const NOT_LISTED = ['Global Working Rules files'] as const;
+export function previewRuntimeBlocks(target: InstallTargetSpec, piSelected: boolean, env: NodeJS.ProcessEnv,
+  update: boolean, flag?: ReportLanguageFlag): HostConfigPreviewItem[] {
+  const items: HostConfigPreviewItem[] = [];
+  const plan = preflightGlobalContextRefresh(defaultSourceRoot(), homeDir(env), globalRuntimeContextHosts(target, piSelected), flag);
+  const antigravity = update && target === 'both' && hasRecordedAntigravityState(env)
+    ? planAntigravityRules(env, { updateMode: true, reportLanguage: flag }) : null;
+  const seen = new Set<string>();
+  for (const file of [...plan.files, ...(antigravity?.files ?? [])]) {
+    if (!file.edited) continue;
+    const path = resolveUserConfigFile(env, file.path);
+    if (!seen.has(path)) items.push({ path, selector: GLOBAL_RULES_SELECTOR, action: 'replace-edited' });
+    seen.add(path);
+  }
+  const replaced: string[] = [];
+  const repositories = writeRepositoryExcludes(env, replaced);
+  for (const path of replaced) items.push({ path, selector: 'runtime-state', action: 'replace-edited' });
+  if (update) {
+    const removed: string[] = [];
+    retireUserExcludesBlock(env, repositories, removed);
+    for (const path of removed) items.push({ path, selector: 'runtime-state', action: 'remove-edited' });
+  }
+  return items;
+}
 
 /** The records that the install plans against: the ledger, or for an unrecorded hook file the adoption that the install runs first. */
 function previewRecords(gate: HostConfigGate, env: NodeJS.ProcessEnv, requested: string, path: string, migrate: boolean): readonly FragmentRecord[] {
@@ -162,7 +185,8 @@ function previewFile(gate: HostConfigGate, env: NodeJS.ProcessEnv, change: HostC
   const plan = planFile(path, content, change.fragments, previewRecords(gate, env, change.path, path, migrate));
   return [
     ...plan.fragments.filter((fragment) => fragment.edit.removed !== fragment.edit.inserted)
-      .map(({ selector, action }) => ({ path, selector, action })),
+      .map(({ selector, action, editedBlock }) => ({ path, selector,
+        action: editedBlock && change.editedBlock ? 'replace-edited' as const : action })),
     ...plan.skipped.map((skip) => ({ path, selector: skip.selector, action: skip.code })),
   ];
 }
@@ -197,7 +221,7 @@ export function previewHostConfig(
       unplanned.push({ target: target.id, reason: (error as Error).message });
     }
   }
-  return { items, unplanned, notListed: spec === 'antigravity' ? [] : NOT_LISTED };
+  return { items, unplanned, notListed: [] };
 }
 
 export function formatHostConfigPreview(preview: HostConfigPreview): string[] {

@@ -28,7 +28,7 @@ import { routeList, workerSeats } from '../helpers/seat-config-fixture';
 import { workerSeatId } from '../../src/core/board/worker-seat-id';
 import { HC_MIN_VERSION } from '../../src/core/terminal/herdr-pin';
 import { beginInstallHostTransaction, installProfileHostMutationPaths, installProfileTransactionPaths, installStateStatus, readInstallState, RETIRED_WAZA_RULE_FILES, rollbackInstallHostTransaction, versions } from '../../src/cli/installer/install-profile';
-import { applyGlobalContextRefresh, GLOBAL_RULES_EDITED, GLOBAL_RULES_END, inspectGlobalContext, preflightGlobalContextRefresh, renderGlobalRulesBlock, setReportingLanguage } from '../../src/cli/installer/global-context';
+import { applyGlobalContextRefresh, GLOBAL_RULES_END, inspectGlobalContext, preflightGlobalContextRefresh, renderGlobalRulesBlock, setReportingLanguage } from '../../src/cli/installer/global-context';
 import { CandidateRequestProtocolRetiredError, STAGED_SKILLS_HANDOFF_ENV, assertReceiptSelection, encodeCandidateRequest, parseCandidateReceipt, parseCandidateRequest, type CandidateReconciliationRequest } from '../../src/cli/commands/candidate-reconciliation';
 import type { PluginId } from '../../src/core/skill-surface/plugin-manifest';
 import { loadSkillSurfaceCatalog } from '../../src/core/skill-surface/bundled-catalog';
@@ -1818,13 +1818,13 @@ if [[ -n "$output" ]]; then printf '# refreshed rule\\n' > "$output"; else print
       expect(result.steps.find((step) => step.step === 'find repo-harness command calls in user files')?.detail).toBe(
         `${named} line(s) in files that you own name repo-harness; update does not change them. Change each line that calls it to rh: ${Array.from({ length: named }, (_, index) => `${agents}:${index + 1}`).join(', ')}.`);
       expect(readFileSync(agents, 'utf8')).toStartWith(userText);
-      // Update keeps an edited rules block, so the scan reads it as user text.
+      // A retired call in the managed range disappears before the scan.
       const call = RETIRED_CLI_LINES.calls[0]!;
       const editedBlock = managedBlock.replace(GLOBAL_RULES_END, `${call}\n${GLOBAL_RULES_END}`);
       writeFileSync(agents, editedBlock);
       expect(update({ plugins: FULL_PLUGINS }).steps.find((step) => step.step === 'find repo-harness command calls in user files')?.detail)
-        .toContain(`${agents}:${editedBlock.split('\n').indexOf(call) + 1}`);
-      expect(readFileSync(agents, 'utf8')).toBe(editedBlock);
+        .toBe('No user file names repo-harness.');
+      expect(readFileSync(agents, 'utf8')).toBe(managedBlock);
       // A file at the link path without the exact proof stays, with its removal command.
       writeFileSync(retiredLink, 'owner file');
       const retireDetail = () => update({ plugins: FULL_PLUGINS }).steps.find((step) => step.step === 'retire the repo-harness command link')?.detail;
@@ -3922,8 +3922,12 @@ describe('Global Working Rules refresh during install and update', () => {
 
     const edited = installed.replace(GLOBAL_RULES_END, `Personal rule.\n${GLOBAL_RULES_END}`);
     writeFileSync(path, edited);
-    expect(run('zh-CN', true, 'both', ['pi']).exitCode).toBe(0);
-    expect(readFileSync(path, 'utf8')).toBe(edited);
+    const update = run('zh-CN', true, 'both', ['pi']);
+    expect(update.exitCode).toBe(0);
+    expect(readFileSync(path, 'utf8')).toBe(installed);
+    const notice = rulesStep(update)!.detail!;
+    expect(notice).toContain(`replaced-edited:${path}`);
+    expect(readFileSync(notice.match(/copy: ([^;]+);/)![1]!, 'utf8')).toBe(edited);
   }), 60_000);
 
   test.each(['AGENTS.MD', 'CLAUDE.md', 'CLAUDE.MD'])('Pi install preserves the existing %s context', (name) => withRulesRuntime(({ home, run }) => {
@@ -4051,7 +4055,7 @@ describe('Global Working Rules refresh during install and update', () => {
   });
 
   // An older parent CLI hands update to the candidate without a report language.
-  test('a candidate-style update without a language skips a legacy file and a block that lost its language, and exits 0', () => withRulesRuntime(({ home, path, run }) => {
+  test('update needs a flag only when neither the block nor the ledger has a language', () => withRulesRuntime(({ home, path, run }) => {
     const claudePath = join(home, '.claude', 'CLAUDE.md');
     const unrecorded = releasedBlock.replace(/^<!-- repo-harness reporting-language: .*\n/m, '');
     mkdirSync(join(home, '.claude'), { recursive: true });
@@ -4062,9 +4066,21 @@ describe('Global Working Rules refresh during install and update', () => {
     const step = rulesStep(result);
     expect(step?.status).toBe('skipped');
     expect(step?.detail).toContain(`skipped-legacy:${path} (legacy repo-harness rules without markers; run \`rh update --report-language follow|zh-CN|en\``);
-    expect(step?.detail).toContain(`skipped-edited:${claudePath} (${GLOBAL_RULES_EDITED})`);
+    expect(step?.detail).toContain(`skipped-language:${claudePath} (no readable reporting language in the block or ledger; run \`rh update --report-language`);
     expect(readFileSync(path, 'utf-8')).toBe(mixedLegacy);
     expect(readFileSync(claudePath, 'utf-8')).toBe(unrecorded);
+    const repaired = run('zh-CN', true, 'both');
+    expect(rulesStep(repaired)?.detail).toContain(`replaced-edited:${claudePath}`);
+    const installed = readFileSync(claudePath, 'utf8');
+    expect(inspectGlobalContext(installed, ROOT).language?.preset).toBe('zh-CN');
+    const edited = ('before\n' + installed.replace(/^<!-- repo-harness reporting-language: .*\n/m, '') + 'after').replaceAll('\n', '\r\n');
+    writeFileSync(claudePath, edited);
+    const refresh = rulesStep(run(undefined, true, 'both'))!;
+    expect(refresh.detail?.split('replaced-edited:')).toHaveLength(2);
+    const copy = refresh.detail!.match(/copy: ([^;]+);/)![1]!;
+    expect(readFileSync(copy, 'utf8')).toBe(edited);
+    expect(readFileSync(claudePath, 'utf8')).toBe(('before\n' + installed + 'after').replaceAll('\n', '\r\n'));
+    expect(rulesStep(run(undefined, true, 'both'))?.detail).toContain(`unchanged:${claudePath}`);
   }), 30_000);
 
   test('a symlinked instruction file is followed: the target gets the block and the link stays', () => withRulesRuntime(({ home, path, run }) => {
@@ -4124,6 +4140,16 @@ describe('Global Working Rules refresh during install and update', () => {
     expect(rulesStep(run())).toMatchObject({ status: 'ok', detail: `unchanged:${path}` });
     expect(existsSync(backupDir(home))).toBe(false);
   }), 60_000);
+
+  test('an edited rules file stays byte-identical if the vault refuses its recovery copy', () => withRulesRuntime(({ home, path }) => {
+    const edited = releasedBlock.replace('Rule 0:', 'Private:');
+    writeFileSync(path, edited);
+    mkdirSync(vaultDir(home), { recursive: true });
+    writeFileSync(join(vaultDir(home), '.gitignore'), 'foreign guard\n');
+    const result = applyGlobalContextRefresh(preflightGlobalContextRefresh(ROOT, home, ['codex'], undefined), home);
+    expect(result.status).toBe('failed');
+    expect(readFileSync(path, 'utf8')).toBe(edited);
+  }));
 
   test('a file that changes between preflight and apply fails with the re-run message', () => withRulesRuntime(({ home, path }) => {
     writeFileSync(path, mixedLegacy);
@@ -4237,16 +4263,16 @@ describe('Global Working Rules refresh during install and update', () => {
     expect(rulesStep(again)).toMatchObject({ status: 'ok', detail: `unchanged:${path}` });
     expect(readFileSync(path, 'utf-8')).toBe(expected);
 
-    // An edited block is no released block: update keeps it, with or without a flag.
-    const edited = expected.replace('Rule 0:', 'Old rule 0:');
-    writeFileSync(path, edited);
-    expect(rulesStep(run('en'))).toMatchObject({ status: 'skipped', detail: `skipped-edited:${path} (${GLOBAL_RULES_EDITED})` });
-    expect(readFileSync(path, 'utf-8')).toBe(edited);
-
     // The migration took out text with no ledger record, so the vault holds the file before it and a revert puts it back.
-    writeFileSync(path, expected);
     expect(openHostConfigGate({ env: { ...process.env, HOME: home } }).revert([path])).toEqual([{ path, action: 'text_removed', baseline: 'proved' }]);
     expect(readFileSync(path, 'utf-8')).toBe(mixedLegacy);
+
+    const edited = expected.replace('Rule 0:', 'Old rule 0:');
+    writeFileSync(path, edited);
+    const refresh = rulesStep(run('en'));
+    expect(refresh).toMatchObject({ status: 'ok', detail: expect.stringContaining(`replaced-edited:${path}`) });
+    expect(readFileSync(refresh!.detail!.match(/copy: ([^;]+);/)![1]!, 'utf8')).toBe(edited);
+    expect(readFileSync(path, 'utf8')).toBe(expected);
   }), 60_000);
 
   test('install also refreshes a released block', () => withRulesRuntime(({ path, run }) => {

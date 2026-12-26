@@ -21,7 +21,7 @@ import {
 } from '../../effects/repo-registry';
 import { boundSweepSteps, planManagedWorktreeSweep, sweepManagedWorktrees, type WorktreeSweepPlan } from '../../effects/state/coordination-worktree-topology';
 import type { AdoptionWarning } from '../../core/adoption/operations';
-import { planRepoAdoption, reportWarnings, runAdoptionApply } from './adoption-plan';
+import { appliedWarnings, planRepoAdoption, reportWarnings, runAdoptionApply } from './adoption-plan';
 import { formatUpgradeResult, runUpgrade, type UpgradeResult } from './upgrade';
 
 /** Same budget as the sweep that `contract-worktree start` runs. */
@@ -444,7 +444,7 @@ function refreshInWorktree(path: string, worktree: string, base: RefreshBase, ow
   // The repo is already registered; registration from the worktree path would be refused.
   // The refresh commit and its pull request are the record (D7): the worktree is removed after the run.
   const applied = applyAdoptionPlan({ ...planned.plan, apply: true }, { record: 'commit', env });
-  const init = initApplyResult(applied.ok, planned.plan.summary.plannedTotal, planned.plan.warnings, applied, []);
+  const init = initApplyResult(applied.ok, planned.plan.summary.plannedTotal, appliedWarnings(planned.plan.warnings, applied), applied, []);
   if (!init.ok) return { path, status: 'failed', init, error: `init refresh failed: ${init.errors?.join('; ') || 'not ok'}` };
   const upgrade = runUpgrade({ cwd: worktree, callerCwd, scope: 'project', apply: true, env, legacyWorktreeCleanup: false });
   if (upgrade.error) return { path, status: 'failed', init, upgrade, error: `project upgrade failed: ${upgrade.error}` };

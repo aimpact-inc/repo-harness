@@ -31,7 +31,10 @@ import {
   type LegacyWorktreeOutcome,
 } from '../../effects/upgrade/legacy-worktree-cleanup';
 import { ensureCheckoutBackupDirectory, FS_TRANSACTION_BACKUP_ROOT } from '../../effects/checkout-filesystem';
-import { withTargetLock } from '../../effects/fs-transaction';
+import { isRepoHarnessSourceCheckout } from '../../effects/source-checkout';
+import { planProjectIgnore } from '../../effects/adoption/standard-plan';
+import { summarizeOperations } from '../../core/adoption/summary';
+import { applyAdoptionPlan, withTargetLock } from '../../effects/fs-transaction';
 import {
   beginLegacyCleanupBackup,
   beginInstallHostTransaction,
@@ -84,6 +87,7 @@ export interface UpgradeDependencies {
 }
 
 export interface UpgradeResult {
+  readonly ignoreNotice?: string;
   readonly status?: 'partial';
   readonly next?: string;
   readonly items: readonly LeftoverItem[];
@@ -435,11 +439,27 @@ export function runUpgrade(opts: UpgradeOptions = {}, dependencies: UpgradeDepen
     // Read once: every later plan in this run uses the same decisions. An invalid file fails the run.
     const decisions = scope === 'global' ? [] : readUpgradeDecisions(cwd);
     const { items, operatorKept } = planUpgrade(options, decisions);
+    const ignore = scope !== 'global' && !isRepoHarnessSourceCheckout(cwd) && lstatSync(join(cwd, '.gitignore'), { throwIfNoEntry: false })?.isFile()
+      ? planProjectIgnore(cwd, true) : undefined;
+    if (ignore && !ignore.update.ok) throw new Error(ignore.update.error);
     const emptyResult: UpgradeResult = { items, apply, exitCode: apply ? 0 : items.some((item) => item.advisory !== true || item.action !== 'report') ? 1 : 0,
       removedPaths: [], refreshedPaths: [], keptPaths: [...new Set(items.filter((item) => !removable(item)).map((item) => item.path))], operatorKept };
     const callerCwd = resolve(opts.callerCwd ?? process.cwd());
     // A failed leftover apply leaves the legacy worktrees in place and reports them.
     const finish = (result: UpgradeResult): UpgradeResult => {
+      if (ignore?.update.changed && !result.error) {
+        const path = join(cwd, '.gitignore');
+        if (apply) {
+          const operations = [ignore.operation];
+          const refreshed = applyAdoptionPlan({ protocol: 1, command: 'init', repoRoot: cwd, mode: 'minimal', apply,
+            operations, summary: summarizeOperations(operations), warnings: ignore.warnings }, { record: 'ledger', env });
+          if (!refreshed.ok) return { ...result, exitCode: 1, error: refreshed.results.find(entry => entry.error)?.error };
+          const notice = refreshed.results[0]?.notice;
+          result = { ...result, refreshedPaths: [...result.refreshedPaths, path], ...(notice && { ignoreNotice: notice }) };
+        } else {
+          result = { ...result, exitCode: 1, ignoreNotice: ignore.warnings[0]?.message ?? `would refresh ${ignore.operation.marker} in ${path}` };
+        }
+      }
       const owned = installOwnershipReader(env)();
       const unrecorded = result.items.some(item => item.location === 'global' && item.action === 'report' && item.sourcePath !== undefined && !owned(item.path));
       const outcome = withLegacyWorktrees(result, scope === 'global' || opts.legacyWorktreeCleanup === false ? undefined
@@ -470,6 +490,7 @@ export function formatUpgradeResult(result: UpgradeResult, asJson = false): stri
     for (const item of items) lines.push(`  ${item.path}: ${item.ownership}; proof=${item.proof ?? 'none'}; ${item.action}${item.reason ? `; ${item.reason}` : ''}`);
   }
   if (result.items.length === 0) lines.push('No leftovers.');
+  if (result.ignoreNotice) lines.push(result.ignoreNotice);
   if (result.operatorKept.length > 0) {
     lines.push(`Operator kept (${UPGRADE_DECISIONS_PATH}):`);
     for (const item of result.operatorKept) lines.push(`  ${item.path}`);
@@ -488,19 +509,21 @@ export function leftoverCheckWarning(reason: string): string {
 /**
  * The one line that `rh update` prints after an install. The package
  * that ran the check writes it, so an updater from an older release never
- * parses this release's result shape. Paths stay out of the line; only counts
- * and the redacted error appear.
+ * parses this release's result shape. Keep paths and raw notices out of the line.
  */
 export function formatUpgradeSummaryLine(result: UpgradeResult): string {
   if (result.error) return leftoverCheckWarning(redactProcessOutput(result.error.trim()));
-  const parts = [formatLegacyLeftoverSummary(result.items)];
+  const ignorePending = !result.apply && result.ignoreNotice !== undefined;
+  const parts = ignorePending && !result.items.length ? [] : [formatLegacyLeftoverSummary(result.items)];
+  if (ignorePending) parts.push('Managed .gitignore block refresh pending');
   const candidates = result.legacyWorktrees?.candidates ?? [];
   const deferred = candidates.filter((candidate) => candidate.verdict === 'deferred').length;
   const total = candidates.filter((candidate) => candidate.verdict === 'remove').length + deferred;
   if (total > 0) {
     const proof = deferred > 0 ? ` (${deferred} need${deferred === 1 ? 's' : ''} provider proof)` : '';
-    parts.push(`${total} legacy sibling worktree${total === 1 ? '' : 's'} can be removed${proof}; run rh upgrade --scope project --apply`);
+    parts.push(`${total} legacy sibling worktree${total === 1 ? '' : 's'} can be removed${proof}`);
   }
+  if (ignorePending || total > 0) parts.push('run rh upgrade --scope project --apply');
   return parts.join('; ');
 }
 

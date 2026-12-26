@@ -5,6 +5,7 @@ import { renderManagedBlock } from '../../core/adoption/managed-block';
 import { markedBlock, markedBlockLayout, MARKED_BLOCK_FRAGMENTS } from '../../core/host-config/marked-block';
 import { HostConfigError } from '../../core/host-config/types';
 import { removeRuntimeStateIgnoreBlock, runtimeStateIgnoreOperation, userExcludesFilePath } from '../../effects/adoption/gitignore-plan';
+import { blockRecovery, recordBlockRecovery, recoveryNotice, removedIgnoreLines } from '../../effects/host-config/block-recovery';
 import { decode, openRepositoryFileGate } from '../../effects/host-config/gate';
 import { repositoryConfigPaths, repositoryExcludePath, resolveHostConfigRepository, type HostConfigRepository } from '../../effects/host-config/repository';
 import { expectedOf, hostConfigPaths, legacyRepositoryExcludesPathAt, observeFile, replaceTarget, resolveHostPath } from '../../effects/host-config/store';
@@ -40,14 +41,12 @@ function runtimeStateBlock(): string {
 }
 
 /**
- * One-shot import (#3080). A block becomes a ledger record only with both
- * halves of the evidence: an entry that names exactly the exclude file that
- * its repository resolves to now, and block text that rh shipped. Every other
- * block stays unclaimed and is reported, so rh never removes it. Invalid JSON
+ * One-shot import. A matching repository and exclude path admit a balanced
+ * selector. An edited block gives no evidence of its contents. Invalid JSON
  * or a failed ledger write stops the step and keeps the file; a rerun finds
  * the records that it already wrote. The file goes after the last record.
  */
-function importLegacyLedger(env: NodeJS.ProcessEnv, lines: string[]): void {
+function importLegacyLedger(env: NodeJS.ProcessEnv, lines: string[], dryRun: boolean): void {
   const path = legacyRepositoryExcludesPath(env);
   const { observation, bytes } = observeFile(path);
   if (!observation.existed) return;
@@ -66,16 +65,19 @@ function importLegacyLedger(env: NodeJS.ProcessEnv, lines: string[]): void {
       const layout = markedBlockLayout(content, SELECTOR);
       if (layout.kind === 'none') continue;
       if (layout.kind === 'unbalanced') { unclaimed('unbalanced runtime-state markers'); continue; }
+      if (dryRun) continue;
       const inserted = content.slice(layout.start, layout.end);
       const block = inserted.replace(/\r\n/g, '\n');
-      if (block !== runtimeStateBlock() && !isReleasedUserExcludesBlock(block)) { unclaimed('the block was edited'); continue; }
-      gate.adopt(target, { kind: 'text_block', backup: null, externalChange: false, fragments: [{ owner: OWNER, selector: SELECTOR, kind: 'add', inserted, preimage: inserted }] });
+      const proved = block === runtimeStateBlock() || isReleasedUserExcludesBlock(block);
+      gate.adopt(target, { kind: 'text_block', backup: null, externalChange: !proved,
+        fragments: [{ owner: OWNER, selector: SELECTOR, kind: 'add', inserted: proved ? inserted : '', ...(proved && { preimage: inserted }) }] });
       lines.push(`${target}: imported`);
     } catch (error) {
       if (!(error instanceof HostConfigError)) throw error;
       unclaimed(error.message);
     }
   }
+  if (dryRun) return;
   snapshotHostConfigWrite(path, current, bytes, null);
   unlinkSync(path);
 }
@@ -106,7 +108,7 @@ function assertWriteTarget(path: string, env: NodeJS.ProcessEnv): void {
 
 /**
  * `incomplete` names each registered repository that does not hold a proved block (missing, not a
- * Git repository, or an edited block); `targets` holds the exclude files that rh wrote or proved.
+ * Git repository, or unbalanced markers); `targets` holds the exclude files that rh wrote or proved.
  */
 export interface RepositoryExcludesResult { readonly status: 'ok' | 'failed'; readonly detail: string; readonly incomplete: readonly string[]; readonly targets: readonly string[] }
 
@@ -116,16 +118,14 @@ export interface RepositoryExcludesResult { readonly status: 'ok' | 'failed'; re
  * uninstall finds every block that rh wrote. The one-shot import runs first.
  * Every caller holds the global runtime lock, so block updates are serialized.
  */
-export function writeRepositoryExcludes(env: NodeJS.ProcessEnv): RepositoryExcludesResult {
+export function writeRepositoryExcludes(env: NodeJS.ProcessEnv, preview?: string[]): RepositoryExcludesResult {
   const lines: string[] = [];
   const unavailable: string[] = [];
-  const edited: string[] = [];
   const owners = new Map<string, string>();
-  const incomplete = () => [...unavailable, ...edited.map((path) => `${path}: edited block`)];
-  const failed = (error: unknown) => ({ status: 'failed' as const, detail: [...lines, error instanceof Error ? error.message : String(error)].join('; '), incomplete: incomplete(), targets: [...owners.keys()] });
+  const failed = (error: unknown) => ({ status: 'failed' as const, detail: [...lines, error instanceof Error ? error.message : String(error)].join('; '), incomplete: unavailable, targets: [...owners.keys()] });
   let repos;
   try {
-    importLegacyLedger(env, lines);
+    importLegacyLedger(env, lines, preview !== undefined);
     repos = [...readRepoHarnessRegistryStrictSnapshot({ env }).repos].sort((a, b) => a.id.localeCompare(b.id));
   } catch (error) { return failed(error); }
   const block = runtimeStateBlock();
@@ -140,15 +140,24 @@ export function writeRepositoryExcludes(env: NodeJS.ProcessEnv): RepositoryExclu
     owners.set(path, repo.path);
     try {
       const gate = openRepositoryFileGate(env, repositoryConfigPaths(env, repository));
-      const content = existsSync(path) ? decode(readFileSync(path), path) : null;
-      const kind = content !== null && markedBlockLayout(content, SELECTOR).kind === 'balanced' ? 'refresh' : 'add';
-      // A block that the user deleted after rh recorded it comes back: the insert removes no user byte.
-      const selected = kind === 'add' && gate.recorded(path).length > 0;
-      const result = gate.apply([{ path, backup: 'overrides-only', fragments: [{ owner: OWNER, selector: SELECTOR, kind, strategy: markedBlock, value: block, ...(selected ? { selected } : {}) }] }]);
-      if (result.skipped.length) {
-        edited.push(path);
-        lines.push(`${path}: kept a block that rh cannot prove it wrote; delete it, then run rh update again to get the current one`);
-      } else lines.push(`${path}: ${result.written.length ? 'written' : 'current'}`);
+      const recorded = gate.recorded(path).find(entry => entry.selector === SELECTOR);
+      const content = decode(observeFile(path).bytes, path);
+      const range = markedBlock.locate(content, SELECTOR);
+      if (range) {
+        const inserted = content.slice(range.start, range.end);
+        const normalized = inserted.replaceAll('\r\n', '\n');
+        const proved = recorded ? recorded.inserted === inserted : normalized === block || isReleasedUserExcludesBlock(normalized);
+        if (preview && !proved && normalized !== block) preview.push(path);
+        if (!preview && proved && !recorded) {
+          gate.adopt(path, { kind: 'text_block', backup: null, externalChange: false,
+            fragments: [{ owner: OWNER, selector: SELECTOR, kind: 'add', inserted, preimage: inserted }] });
+        }
+      }
+      if (preview) continue;
+      const result = gate.apply([{ path, backup: 'overrides-only', fragments: [{
+        owner: OWNER, selector: SELECTOR, kind: range ? 'refresh' : 'add', strategy: markedBlock, value: block,
+      }] }]);
+      lines.push(...(result.notices ?? [`${path}: ${result.written.length ? 'written' : 'current'}`]));
     } catch (error) {
       // The file stays as it is: not UTF-8, unbalanced markers, or a target that the admission refuses.
       if (!(error instanceof HostConfigError)) return failed(error);
@@ -156,16 +165,16 @@ export function writeRepositoryExcludes(env: NodeJS.ProcessEnv): RepositoryExclu
     }
   }
   if (unavailable.length) lines.push(`unavailable registered repositories: ${unavailable.join(', ')}`);
-  return { status: 'ok', detail: lines.join('; ') || 'no adopted repository is registered', incomplete: incomplete(), targets: [...owners.keys()] };
+  return { status: 'ok', detail: lines.join('; ') || 'no adopted repository is registered', incomplete: unavailable, targets: [...owners.keys()] };
 }
 
 /**
  * One-shot migration (#2844): earlier releases wrote the runtime-state block to the user-level
  * Git excludes file. Update removes only that block, after every registered repository holds its
- * own proved block; a failed, unavailable or edited repository block keeps it, and so does a user-level
+ * own proved block; a failed or unavailable repository block keeps it, and so does a user-level
  * file that is itself a repository exclude target. User links are followed.
  */
-export function retireUserExcludesBlock(env: NodeJS.ProcessEnv, repositories: RepositoryExcludesResult): { status: 'ok' | 'skipped'; detail: string } {
+export function retireUserExcludesBlock(env: NodeJS.ProcessEnv, repositories: RepositoryExcludesResult, preview?: string[]): { status: 'ok' | 'skipped'; detail: string } {
   const excludes = userExcludesFilePath(env);
   if (!excludes.ok) return { status: 'skipped', detail: `user-level Git excludes file not resolved; nothing removed: ${excludes.error}` };
   const path = excludes.path;
@@ -187,10 +196,21 @@ export function retireUserExcludesBlock(env: NodeJS.ProcessEnv, repositories: Re
       return { status: 'skipped', detail: `${path}: kept the ${removal.status} runtime-state block; move your rules outside the markers, then delete the block` };
     }
     assertWriteTarget(target, env);
+    if (preview) {
+      if (removal.editedBlock) preview.push(path);
+      return { status: 'ok', detail: `would remove runtime-state from ${path}` };
+    }
+    let notice: string | undefined;
+    if (removal.editedBlock) {
+      const paths = hostConfigPaths(env);
+      recordBlockRecovery(paths, target, bytes);
+      const lines = removedIgnoreLines(Buffer.from(removal.editedBlock, 'latin1').toString('utf8'), false);
+      notice = recoveryNotice(path, blockRecovery(paths, bytes, [SELECTOR], lines));
+    }
     const result = Buffer.from(removal.content, 'latin1');
     snapshotHostConfigWrite(target, current, bytes, result);
     replaceTarget(target, result, current);
-    return { status: 'ok', detail: `${path}: removed the runtime-state block; each adopted repository holds it in .git/info/exclude` };
+    return { status: 'ok', detail: notice ?? `${path}: removed the runtime-state block; each adopted repository holds it in .git/info/exclude` };
   } catch (error) {
     return { status: 'skipped', detail: `${path}: kept the runtime-state block: ${error instanceof Error ? error.message : String(error)}` };
   }

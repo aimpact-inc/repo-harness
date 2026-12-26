@@ -105,7 +105,7 @@ test.skipIf(process.platform === 'win32')('adapter-only default install and loca
   });
 }, 30_000);
 
-test.skipIf(process.platform === 'win32')('Antigravity install --report-language zh-CN writes hooks, AGENTS.md, and skill symlinks; dry-run previews AGENTS.md; update preserves user edits', () => {
+test.skipIf(process.platform === 'win32')('Antigravity install --report-language zh-CN writes hooks, AGENTS.md, and skill symlinks; dry-run previews AGENTS.md; update archives edits inside the markers', () => {
   withTempHome('rh-antigravity-rules-skills', (home) => {
     const configDir = path.join(home, '.gemini', 'config');
     const hooks = path.join(configDir, 'hooks.json');
@@ -174,16 +174,21 @@ test.skipIf(process.platform === 'win32')('Antigravity install --report-language
     expect(idempotentDryRun.status, idempotentDryRun.stderr).toBe(0);
     expect(JSON.parse(idempotentDryRun.stdout).host_config).toEqual({ items: [], unplanned: [], notListed: [] });
 
-    // Re-running install/update preserves recorded zh-CN language and user edits inside markers.
+    // Re-running install/update keeps the recorded zh-CN language when the language line is damaged.
     const idempotent = antigravityCli(home, ['install', ...target]);
     expect(idempotent.status, idempotent.stderr).toBe(0);
     expect(fs.readFileSync(rules, 'utf8')).toBe(rulesContent);
 
     const edited = rulesContent.replace('Use Chinese to report to user.', 'Use Chinese to report to user. User edit.');
     fs.writeFileSync(rules, edited);
+    const editedPreview = previewHostConfig('antigravity', NO_OVERRIDES, { ...process.env, HOME: home }, { updateMode: true });
+    expect(editedPreview.items).toContainEqual({ path: rules, selector: 'global-working-rules', action: 'replace-edited' });
+    expect(fs.readFileSync(rules, 'utf8')).toBe(edited);
     const update = antigravityCli(home, ['update', ...target, '--no-cli']);
     expect(update.status, update.stdout + update.stderr).toBe(0);
-    expect(fs.readFileSync(rules, 'utf8')).toBe(edited);
+    expect(fs.readFileSync(rules, 'utf8')).toBe(rulesContent);
+    expect(update.stdout.split('replaced-edited:')).toHaveLength(2);
+    expect(fs.readFileSync(update.stdout.match(/copy: ([^;]+);/)![1]!, 'utf8')).toBe(edited);
   });
 }, 30_000);
 

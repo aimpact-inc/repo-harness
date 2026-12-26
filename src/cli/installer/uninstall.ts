@@ -1,3 +1,4 @@
+import { recoveryNotice } from '../../effects/host-config/block-recovery';
 import { globalConfigurationPath, mutateGlobalConfiguration } from '../../effects/configuration/global-configuration';
 import { globalRuntimeScope, withRuntimeTransactionContext, type RuntimeTransactionContext } from '../../effects/locking/runtime-transaction-lock';
 import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, rmdirSync, unlinkSync } from 'fs';
@@ -54,8 +55,6 @@ export interface UninstallOptions {
   dryRun?: boolean;
   env?: NodeJS.ProcessEnv;
   runtimeLock?: RuntimeTransactionContext;
-  /** Rules files whose recorded block goes also when the user edited it (`--remove-edited-block`); the whole file goes to the vault first. */
-  removeEditedBlocks?: readonly string[];
   /** `--with-tools`: also remove the removable shared tools that still hold what rh wrote. */
   withTools?: boolean;
   /** `--with-repositories`: also take back the files that rh wrote in each repository; without it they are only named. */
@@ -169,7 +168,11 @@ const KEPT_CODES: Readonly<Partial<Record<NonNullable<HostConfigRevertEntry['cod
 };
 
 /** The report item of one gate revert entry; `rh config restore` uses the same mapping. */
-export function revertItem(entry: HostConfigRevertEntry): UninstallItem {
+export function revertItem(entry: HostConfigRevertEntry, dryRun = false): UninstallItem {
+  if (entry.recovery && entry.action !== 'kept_edited') {
+    const reason = dryRun ? `would remove edited ${entry.recovery.selectors.join(', ')} after a whole-file copy` : recoveryNotice(entry.path, entry.recovery);
+    return { path: entry.path, action: 'reverted', reason };
+  }
   const action: UninstallAction = entry.action === 'kept_edited' ? 'unresolved' : entry.action === 'already_absent' ? 'note'
     : entry.action === 'failed' ? 'failed' : entry.baseline === 'proved' ? 'restored' : 'reverted';
   const reason = [(entry.code && KEPT_CODES[entry.code]) || REVERT_REASONS[entry.action], ...(entry.baseline === 'unknown' && action === 'reverted' ? [BASELINE_UNKNOWN] : []),
@@ -264,7 +267,7 @@ function planRepositories(env: NodeJS.ProcessEnv, opts: UninstallOptions): Repos
     // A worktree below this one gives its own lines.
     const refusedHere = plan.refused.filter(({ path }) => !repositories.some(({ worktree }) => worktree !== repository.worktree && isPathInside(repository.worktree, worktree) && isPathInside(worktree, path)));
     const present = plan.entries.filter((entry) => entry.action !== 'released' && entry.action !== 'already_absent').length + refusedHere.length;
-    if (opts.withRepositories) items.push(...plan.entries.map(revertItem), ...refusedHere.map((entry): UninstallItem => ({ path: entry.path, action: 'kept', reason: entry.reason })));
+    if (opts.withRepositories) items.push(...plan.entries.map(entry => revertItem(entry, opts.dryRun)), ...refusedHere.map((entry): UninstallItem => ({ path: entry.path, action: 'kept', reason: entry.reason })));
     else items.push({ path: repository.worktree, action: 'kept', reason: `rh wrote ${present} files in this repository; to take them back, run rh uninstall --with-repositories or rh config restore --repo ${shellQuote(repository.worktree)}` });
   }
   return { items, restores: opts.withRepositories ? restores : [] };
@@ -388,7 +391,6 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
   // The Global Working Rules files go by the ledger too. Two host paths that name one file are one revert.
   const rulesAdoptions = new Map<string, HostConfigAdoption>();
   const resolvedHostPaths = new Set<string>();
-  const globalContextPaths = new Set<string>();
   const includeAntigravityRules = opts.target === 'antigravity'
     || (opts.target === 'both' && Boolean(currentLedger.files[antigravityGlobalRulesHostPath(env)]));
   const includePiRules = opts.target === 'both' && Boolean(currentLedger.files[piGlobalRulesHostPath(env, paths)]);
@@ -398,7 +400,6 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
   ];
   for (const host of rulesHosts) {
     const contextPath = globalContextPath(home, host);
-    globalContextPaths.add(contextPath);
     try {
       const resolved = resolveUserConfigFile(env, contextPath);
       if (resolvedHostPaths.has(resolved)) continue;
@@ -414,22 +415,9 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
       hostPaths.push(contextPath);
     } catch (error) { unresolved(contextPath, String((error as Error).message)); }
   }
-  for (const named of opts.removeEditedBlocks ?? []) {
-    try {
-      const target = resolveUserConfigFile(env, named);
-      const rulesPath = [...globalContextPaths].find((path) => hostPaths.includes(path) && resolveUserConfigFile(env, path) === target);
-      if (!rulesPath) throw new Error('not a recorded rules file of this target; nothing removed');
-      const removal = gate.removeEditedBlock(rulesPath);
-      // The dry run cannot plan the revert of the file after the removal, so it leaves the file out.
-      if (opts.dryRun) hostPaths.splice(hostPaths.indexOf(rulesPath), 1);
-      items.push({ path: removal.path, action: 'reverted', reason: removal.recovery === null
-        ? `the ${removal.selector} block goes on your word; the whole file goes to the vault first`
-        : `the ${removal.selector} block went on your word; whole-file copy: ${removal.recovery}` });
-    } catch (error) { unresolved(named, String((error as Error).message)); }
-  }
   const previewOf = (path: string): readonly HostConfigRevertEntry[] => {
     const rules = rulesAdoptions.get(path);
-    if (rules) return [previewGlobalRulesAdoptedRevert(path, rules)];
+    if (rules) return [previewGlobalRulesAdoptedRevert(path, rules, env)];
     const planned = hookAdoption.find((file) => file.path === path);
     return planned ? [planAdoptedRevert(env, planned.path, planned.adoption)] : gate.revert([path], { dryRun: true });
   };
@@ -438,7 +426,7 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
     try {
       const preview = previewOf(path);
       hostRevert = [...hostRevert, ...preview];
-      for (const entry of preview) if (entry.action !== 'released') items.push(revertItem(entry));
+      for (const entry of preview) if (entry.action !== 'released') items.push(revertItem(entry, opts.dryRun));
     } catch (error) { unresolved(path, String((error as Error).message)); }
   }
   if (files.codex && existsSync(files.codex)) {
@@ -519,7 +507,7 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
         if (!files.length) continue;
         const gate = openRepositoryFileGate(env, ledger);
         const preview = gate.revert({ dryRun: true });
-        for (const entry of preview) if (entry.action !== 'released') items.push(revertItem(entry));
+        for (const entry of preview) if (entry.action !== 'released') items.push(revertItem(entry, opts.dryRun));
         repositoryReverts.push({ gate, preview, ledger: ledger.ledger });
       } catch (error) { unresolved(files.join(', '), `${String((error as Error).message)}; the block and its record stay`); }
     }
@@ -548,6 +536,17 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
   const repositories = planRepositories(env, opts);
   items.push(...repositories.items);
   const unfinished = [...repositories.restores];
+  // Only a completed revert can report a recovery path. A failed copy must not look like a successful removal.
+  const pendingCopies = new Set([...hostRevert, ...repositoryReverts.flatMap(entry => entry.preview),
+    ...unfinished.flatMap(({ plan }) => plan.entries)].filter(entry => entry.recovery && !opts.dryRun).map(entry => entry.path));
+  const applied = (entries: readonly HostConfigRevertEntry[], preview: readonly HostConfigRevertEntry[]): boolean => {
+    for (const entry of entries) {
+      if (!pendingCopies.delete(entry.path) && !entry.recovery) continue;
+      const index = items.findIndex(item => item.path === entry.path && item.action === 'reverted');
+      if (index !== -1) items[index] = revertItem(entry);
+    }
+    return sameRevert(entries, preview);
+  };
   /** After a failure the plan of a repository proves nothing: only a file that is gone is certain. */
   const withdrawPlanned = (plan: RepositoryRestorePlan): void => {
     for (const { path, action } of plan.entries) {
@@ -587,8 +586,8 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
         } else if (content === null) { if (existsSync(path)) unlinkSync(path); }
         else writePrivateConfiguration(path, content, surfaceRoot(path));
       }
-      if (hostPaths.length && !sameRevert(gate.revert(hostPaths), hostRevert)) throw new Error(`configuration changed after preview: ${hostPaths.join(', ')}`);
-      for (const { gate: repository, preview, ledger } of repositoryReverts) if (!sameRevert(repository.revert(), preview)) throw new Error(`configuration changed after preview: ${ledger}`);
+      if (hostPaths.length && !applied(gate.revert(hostPaths), hostRevert)) throw new Error(`configuration changed after preview: ${hostPaths.join(', ')}`);
+      for (const { gate: repository, preview, ledger } of repositoryReverts) if (!applied(repository.revert(), preview)) throw new Error(`configuration changed after preview: ${ledger}`);
       if (tools.released.length && JSON.stringify(gate.releaseAbsentTools(userPathPort(env, hostConfigPaths(env).harness))) !== JSON.stringify(tools.released)) {
         throw new Error(`configuration changed after preview: ${hostConfigPaths(env).ledger}`);
       }
@@ -603,7 +602,7 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
       while (unfinished.length) {
         const { repository, plan } = unfinished[0]!;
         // One repository that changed keeps its own records; it stops no other one.
-        try { if (!sameRevert(revertRepositoryPaths(env, repository, plan), plan.entries)) throw new Error('the repository changed after the preview'); }
+        try { if (!applied(revertRepositoryPaths(env, repository, plan), plan.entries)) throw new Error('the repository changed after the preview'); }
         catch (error) { withdrawPlanned(plan); unresolved(repository.worktree, (error as Error).message); }
         unfinished.shift();
       }
@@ -647,6 +646,10 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
         committed = true;
       }
     } catch (error) { for (const { plan } of unfinished) withdrawPlanned(plan); unresolved(home, `uninstall incomplete: ${String((error as Error).message)}`); }
+  }
+  for (const path of pendingCopies) {
+    const index = items.findIndex(item => item.path === path && item.action === 'reverted');
+    if (index !== -1) items[index] = { path, action: 'unresolved', reason: 'the block removal did not complete; check this file' };
   }
   if (seatAgents) items.push(...seatAgentUninstallItems(seatAgents, committed, directoriesSettled));
   if (committed && retireRecords) items.push({ path: statePath, action: 'reverted', reason: 'install state retired' });

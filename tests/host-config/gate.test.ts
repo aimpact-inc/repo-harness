@@ -1383,7 +1383,7 @@ test.each([
 });
 
 // The repository exclude file (#3080): one `text_block` record with an `add` runtime-state block in the ledger of its clone, no vault copy.
-// P1 a file that is gone releases its record; P2 an edited block stays; P6 a link below the common dir, or the exclude file of another
+// P1 a file that is gone releases its record; P2 an edited block goes to the vault; P6 a link below the common dir, or the exclude file of another
 // clone, is refused for the write and for the revert; D10 a file that the user ledger records stays with it.
 test.each([
   { label: 'written and reverted', change: 'none' },
@@ -1439,16 +1439,37 @@ test.each([
     expect({ bytes: readFileSync(exclude, 'utf8'), record: JSON.parse(readFileSync(paths.ledger, 'utf8')).files[exclude] }).toEqual({ bytes: `${user}\n${block}\n`, record: ledger.files[exclude] });
     return;
   }
-  const action = ({ none: 'text_removed', absent: 'already_absent', edited: 'kept_edited' } as const)[change];
+  const action = ({ none: 'text_removed', absent: 'already_absent', edited: 'text_removed' } as const)[change];
   expect(gate.revert({ dryRun: true }).map((entry) => entry.action)).toEqual([action]);
   expect(gate.revert().map((entry) => entry.action)).toEqual([action]);
   if (change === 'none') expect({ bytes: readFileSync(exclude, 'utf8'), files: JSON.parse(readFileSync(paths.ledger, 'utf8')).files }).toEqual({ bytes: user, files: {} });
-  if (change === 'edited') expect(readFileSync(exclude, 'utf8')).toContain('mine/');
+  if (change === 'edited') {
+    expect(readFileSync(exclude, 'utf8')).toBe(user);
+    const copy = JSON.parse(readFileSync(paths.ledger, 'utf8')).recovery[0];
+    expect(readFileSync(join(paths.vault, copy.sha256.slice(7)), 'utf8')).toContain('mine/');
+  }
   if (change === 'absent') {
     writeFileSync(exclude, `${user}\n${block}\n`);
     expect(gate.revert()).toEqual([]);
     expect(readFileSync(exclude, 'utf8')).toBe(`${user}\n${block}\n`);
   }
+});
+
+test('removing one edited marker pair preserves the other selector and the whole original file', () => {
+  const f = fixture();
+  const path = join(f.home, 'rules.md');
+  const selectors = ['global-working-rules', 'runtime-state'];
+  const values = ['<!-- BEGIN: repo-harness global-working-rules -->\nrules\n<!-- END: repo-harness global-working-rules -->',
+    '# BEGIN: repo-harness runtime-state\nignore/\n# END: repo-harness runtime-state'];
+  const gate = f.gate();
+  gate.apply([{ path, fragments: selectors.map((selector, i) => ({ selector, owner: 'core', kind: 'add', strategy: markedBlock, value: values[i] })) }]);
+  const edited = readFileSync(path, 'utf8').replace('\nrules\n', '\nedited\n');
+  writeFileSync(path, edited);
+  const [entry] = gate.revert([path], { selectors: [selectors[0]!] });
+  expect(entry?.recovery?.selectors).toEqual([selectors[0]]);
+  expect(readFileSync(entry!.recovery!.copy, 'utf8')).toBe(edited);
+  expect(readFileSync(path, 'utf8')).toContain(values[1]!);
+  expect(gate.recorded(path).map(record => record.selector)).toEqual([selectors[1]!]);
 });
 
 // Storage that holds user bytes ignores itself (#2854 P7, R2): a guard (`.gitignore` with `*`) goes into each vault and preimage

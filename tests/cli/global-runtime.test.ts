@@ -9,6 +9,7 @@ import { installStateStatus, readInstallState, RETIRED_WAZA_SKILL_NAMES } from '
 import { antigravitySkillRoot, hostSkillRoot, providerSkillLock, stagedSkillRoot } from '../../src/effects/host-skill-roots';
 import { pathRecordKey } from '../../src/effects/host-config/path-records';
 import { registerArchitecturePlugin } from '../../src/cli/runtime-transaction';
+import { previewRuntimeBlocks } from '../../src/cli/commands/install';
 import { runUserUninstall } from '../../src/cli/installer/uninstall';
 import { formatUpgradeSummaryLine, type UpgradeResult } from '../../src/cli/commands/upgrade';
 import type { LeftoverItem } from '../../src/effects/upgrade/legacy-inventory';
@@ -254,7 +255,14 @@ describe('update leftover summary', () => {
       process.env.HOME = join(root, 'home');
       process.env.REPO_HARNESS_HOME = join(root, 'home', '.repo-harness');
       delete process.env.REPO_HARNESS_BUN_EXECUTABLE;
-      expect(updateLeftoverSummary(join(root, 'cwd'), false)).toBe('0 leftovers (0 removable). Run: rh upgrade');
+      const cwd = join(root, 'cwd');
+      expect(updateLeftoverSummary(cwd, false)).toBe('0 leftovers (0 removable). Run: rh upgrade');
+      expect(spawnSync('git', ['init', '-q'], { cwd }).status).toBe(0);
+      const ignore = join(cwd, '.gitignore');
+      const edited = '# BEGIN: repo-harness generated-runtime\npersonal/\n# END: repo-harness generated-runtime\n';
+      writeFileSync(ignore, edited);
+      expect(updateLeftoverSummary(cwd, false)).toBe('Managed .gitignore block refresh pending; run rh upgrade --scope project --apply');
+      expect(readFileSync(ignore, 'utf8')).toBe(edited);
     } finally {
       for (const key of keys) {
         if (previous[key] === undefined) delete process.env[key];
@@ -280,6 +288,12 @@ describe('update leftover summary', () => {
       reason: 'Fixture leftover for the update summary line.',
     }));
     expect(formatUpgradeSummaryLine(checkResult({ items }))).toBe('400 leftovers (1 removable). Run: rh upgrade');
+  });
+
+  test('summary line omits raw ignore notices and reports only pending refreshes', () => {
+    const ignoreNotice = 'private/path\ntoken=abc';
+    expect(formatUpgradeSummaryLine(checkResult({ ignoreNotice }))).toBe('Managed .gitignore block refresh pending; run rh upgrade --scope project --apply');
+    expect(formatUpgradeSummaryLine(checkResult({ apply: true, exitCode: 0, ignoreNotice }))).toBe('0 leftovers (0 removable). Run: rh upgrade');
   });
 
   test('summary line reports a failed check as a warning with redacted error text', () => {
@@ -453,7 +467,7 @@ describe('runtime ignore rules step', () => {
     expect(readFileSync(exclude(other), 'utf8')).toBe(template);
     for (const path of [adopted, away]) expect(openRepositoryFileGate(f.env, repositoryConfigPaths(f.env, resolveHostConfigRepository(path))).recorded(exclude(path))).toHaveLength(1);
     expect(existsSync(join(f.env.HOME!, '.repo-harness', 'repository-excludes.json'))).toBe(false);
-    // P2: an edit inside a block keeps it, a line outside a block stays. P1: a deleted file releases its record. P6: a linked info/ keeps its block.
+    // P2: an edit inside a block goes to the vault, a line outside a block stays. P1: a deleted file releases its record. P6: a linked info/ keeps its block.
     writeFileSync(exclude(away), readFileSync(exclude(away), 'utf8').replace(`${BEGIN}\n`, `${BEGIN}\nscratch-*/\n`));
     writeFileSync(exclude(adopted), `${readFileSync(exclude(adopted), 'utf8')}later/\n`);
     rmSync(exclude(gone));
@@ -464,8 +478,8 @@ describe('runtime ignore rules step', () => {
     writeRegistry(f, []);
     const removal = runUserUninstall({ target: 'both', env: { ...f.env, ...hookEnv } });
     expect(readFileSync(exclude(adopted), 'utf8')).toBe(`${userBytes}later/\n`);
-    expect(removal.items).toContainEqual({ path: exclude(away), action: 'unresolved', reason: expect.stringContaining('changed since rh wrote it; preserved') });
-    expect(readFileSync(exclude(away), 'utf8')).toContain('scratch-*/');
+    expect(removal.items).toContainEqual({ path: exclude(away), action: 'reverted', reason: expect.stringContaining('scratch-*/') });
+    expect(readFileSync(exclude(away), 'utf8')).toBe(template);
     expect(removal.items).toContainEqual({ path: exclude(moved), action: 'unresolved', reason: expect.stringContaining(`${info} is a link`) });
     expect(readFileSync(exclude(moved), 'utf8')).toContain(OLD_BLOCK);
     // The outside change leaves whole-file ownership unproved: the file and its blank lines stay.
@@ -476,7 +490,32 @@ describe('runtime ignore rules step', () => {
     expect(readFileSync(exclude(gone), 'utf8')).toBe(`${template}\n${OLD_BLOCK}\n`);
   }));
 
-  test('update imports the blocks that an earlier release listed: only a listed block with shipped text becomes a record', () => withIgnoreFixture((f, update, repo) => {
+  test('preview and update cover edited repository and retired user blocks once and keep surrounding bytes', () => withIgnoreFixture((f, update, repo, userExcludes) => {
+    const adopted = repo('edited');
+    writeRegistry(f, [adopted]);
+    const path = exclude(adopted);
+    const edited = OLD_BLOCK.replace(`${BEGIN}\n`, `${BEGIN}\nmine/\nsecond/\n`);
+    const original = (`before\\ \n\n${edited}\nafter\\ `).replaceAll('\n', '\r\n');
+    writeFileSync(path, original);
+    writeFileSync(userExcludes, `*.log\n\n${edited}\n`);
+    const preview = previewRuntimeBlocks('both', false, f.env, true);
+    expect(preview).toContainEqual({ path, selector: 'runtime-state', action: 'replace-edited' });
+    expect(preview).toContainEqual({ path: userExcludes, selector: 'runtime-state', action: 'remove-edited' });
+    expect(readFileSync(path, 'utf8')).toBe(original);
+    const applied = update();
+    const notice = step(applied, 'write runtime ignore rules')!.detail!;
+    expect(notice.split('replaced-edited:')).toHaveLength(2);
+    expect(notice).toContain('"mine/", "second/"');
+    expect(readFileSync(notice.match(/copy: ([^;]+);/)![1]!, 'utf8')).toBe(original);
+    expect(readFileSync(path, 'utf8')).toBe(original.replace('mine/\r\nsecond/\r\n', ''));
+    expect(step(applied, RETIRE)?.detail).toContain(`replaced-edited:${userExcludes}`);
+    expect(readFileSync(userExcludes, 'utf8')).toBe('*.log\n');
+    const inode = lstatSync(path).ino;
+    expect(step(update(), 'write runtime ignore rules')!.detail).not.toContain('replaced-edited:');
+    expect(lstatSync(path).ino).toBe(inode);
+  }));
+
+  test('update imports the blocks that an earlier release listed: balanced blocks refresh and only edits need recovery', () => withIgnoreFixture((f, update, repo) => {
     const listed = repo('listed'), edited = repo('edited'), unlisted = repo('unlisted'), annotated = repo('annotated');
     writeRegistry(f, [listed, edited, unlisted, annotated]);
     const template = readFileSync(exclude(listed), 'utf8');
@@ -493,8 +532,9 @@ describe('runtime ignore rules step', () => {
     writeFileSync(list, JSON.stringify({ version: 1, entries: [listed, edited, annotated].map((path) => ({ repo_id: 'id', repo_path: path, exclude_path: exclude(path) })) }));
     const detail = step(update(), 'write runtime ignore rules')!.detail;
     expect(detail).toContain(`${exclude(listed)}: imported`);
-    expect(detail).toContain(`${exclude(edited)}: not imported (the block was edited)`);
-    expect(detail).toContain(`${exclude(unlisted)}: kept a block that rh cannot prove it wrote`);
+    expect(detail).toContain(`replaced-edited:${exclude(edited)}`);
+    expect(detail).toContain('mine/');
+    expect(detail).toContain(`${exclude(unlisted)}: current`);
     expect(detail).toContain(`${exclude(annotated)}: not imported (unbalanced runtime-state markers)`);
     expect(detail).toContain(`${exclude(annotated)}: unbalanced repo-harness runtime-state markers; preserving the file`);
     expect(existsSync(list)).toBe(false);
@@ -502,10 +542,10 @@ describe('runtime ignore rules step', () => {
     writeFileSync(exclude(listed), template);
     expect(step(update(), 'write runtime ignore rules')!.detail).toContain(`${exclude(listed)}: written`);
     runUserUninstall({ target: 'both', env: f.env });
-    expect([listed, edited, unlisted, annotated].map((path) => readFileSync(exclude(path), 'utf8'))).toEqual([template, `${template}\n${editedBlock}\n`, `${template}\n${OLD_BLOCK}\n`, annotatedBytes]);
+    expect([listed, edited, unlisted, annotated].map((path) => readFileSync(exclude(path), 'utf8'))).toEqual([template, template, template, annotatedBytes]);
   }));
 
-  test('update refuses a link below the common dir, a target in the rh home, a non-UTF-8 file and an unproved block, and keeps the user-level block', () => {
+  test('update refuses a link below the common dir, a target in the rh home, a non-UTF-8 file and reversed markers, and keeps the user-level block', () => {
     const link = (path: string, target: string) => { rmSync(path, { force: true }); symlinkSync(target, path); };
     const rows: { name: string; setup: (repo: string, f: RegisteredReposFixture, userExcludes: string) => string; init?: (f: RegisteredReposFixture) => string[]; reason: (repo: string) => string }[] = [
       { name: 'linked file', reason: (repo) => `${exclude(repo)} is a link`, setup: (repo, f) => { writeFileSync(join(f.root, 'shared'), '# shared\n'); link(exclude(repo), join(f.root, 'shared')); return join(f.root, 'shared'); } },
@@ -515,7 +555,7 @@ describe('runtime ignore rules step', () => {
         setup: (repo, f) => { renameSync(join(repo, '.git', 'info'), join(f.root, 'info')); symlinkSync(join(f.root, 'info'), join(repo, '.git', 'info')); return join(f.root, 'info', 'exclude'); } },
       { name: 'Git directory in the rh home', reason: () => 'rh does not write host configuration inside', init: f => ['--separate-git-dir', join(f.env.HOME!, '.repo-harness', 'gitdir')],
         setup: (_repo, f) => join(f.env.HOME!, '.repo-harness', 'gitdir', 'info', 'exclude') },
-      { name: 'edited repository block', reason: () => 'kept a block that rh cannot prove it wrote', setup: (repo) => { writeFileSync(exclude(repo), `${BEGIN}\ncustom-only/\n# END: repo-harness runtime-state\n`); return exclude(repo); } },
+      { name: 'reversed repository markers', reason: () => 'unbalanced repo-harness runtime-state markers', setup: (repo) => { writeFileSync(exclude(repo), `# END: repo-harness runtime-state\ncustom-only/\n${BEGIN}\n`); return exclude(repo); } },
       { name: 'non-UTF-8 file', reason: () => 'not UTF-8 text', setup: (repo) => { writeFileSync(exclude(repo), Buffer.from([0x6e, 0xff, 0x0a])); return exclude(repo); } },
       { name: 'repository exclude is the user-level file', reason: (repo) => `${exclude(repo)} is a link`, setup: (repo, _f, userExcludes) => { link(exclude(repo), userExcludes); return userExcludes; } },
     ];
