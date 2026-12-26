@@ -12,7 +12,7 @@ import { fileFormatOf, fragmentFormat, type FragmentFormat } from '../../core/ho
 import { blockRecovery, recoveryCopy, recoveryNotice, removedIgnoreLines } from './block-recovery';
 import { GITIGNORE_MANAGED_BLOCK_MARKER, projectIgnoreBlock } from '../../core/adoption/managed-block';
 import { isReleasedProjectIgnoreBlock } from '../upgrade/released-values';
-import { isMarkedBlockSelector, markedBlockLayout, removeBlockRange } from '../../core/host-config/marked-block';
+import { HOST_RULES_SELECTORS, isMarkedBlockSelector, MARKED_BLOCK_FRAGMENTS, markedBlockLayout, removeBlockRange } from '../../core/host-config/marked-block';
 import { isSharedTextFile, withoutWrittenText } from '../../core/host-config/shared-text';
 import { hostConfigRepositoryKey } from '../git/repository-identity';
 import {
@@ -1899,11 +1899,23 @@ function revertFiles(paths: HostConfigPaths, only: readonly string[] | undefined
     }
     if (!record) continue;
     const all = ledger.fragments.filter((entry) => entry.file === path);
+    let committed = isCommitted(record, current);
+    // An older host ledger can list only one block in a restored pair.
+    // An empty record lets the usual marker checks and recovery cover its
+    // sibling without claiming that the ledger proves the sibling's bytes.
+    if (user && !filtered && !fragmentOnly && bytes && HOST_RULES_SELECTORS.some(selector =>
+      all.some(entry => entry.selector === selector && entry.owner === MARKED_BLOCK_FRAGMENTS[selector]))) {
+      for (const selector of HOST_RULES_SELECTORS) {
+        if (all.some(entry => entry.selector === selector) || markedBlockLayout(decode(bytes, path), selector).kind === 'none') continue;
+        // The old file hash cannot authorize a whole-file revert of this pair.
+        committed = false;
+        all.push({ file: path, owner: MARKED_BLOCK_FRAGMENTS[selector], selector, kind: 'add', inserted: '' });
+      }
+    }
     const own = all.filter((entry) => matchesFilter(entry, filter) && (!fragmentOnly || (entry.kind === 'add'
       && (!isHooks || isAntigravityFragment(entry))
       && (!isMcp || (entry.owner === 'architecture' && entry.selector === 'mcpServers.codegraph')))));
     if ((filtered || fragmentOnly) && !own.length) continue;
-    const committed = isCommitted(record, current);
     const revert = planFileRevert({
       path, format: record.format, kind: record.kind, hasBackup: !fragmentOnly && record.backup !== null, externalChange: record.external_change, committed,
       existed: current.existed, requestedPresent: only !== undefined && requestedPresent(only[index]!), bytes, backup: () => readVault(paths, record.backup!), own, all,

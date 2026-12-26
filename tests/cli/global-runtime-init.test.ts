@@ -28,7 +28,7 @@ import { routeList, workerSeats } from '../helpers/seat-config-fixture';
 import { workerSeatId } from '../../src/core/board/worker-seat-id';
 import { HC_MIN_VERSION } from '../../src/core/terminal/herdr-pin';
 import { beginInstallHostTransaction, installProfileHostMutationPaths, installProfileTransactionPaths, installStateStatus, readInstallState, RETIRED_WAZA_RULE_FILES, rollbackInstallHostTransaction, versions } from '../../src/cli/installer/install-profile';
-import { applyGlobalContextRefresh, GLOBAL_RULES_END, inspectGlobalContext, preflightGlobalContextRefresh, renderGlobalRulesBlock, setReportingLanguage } from '../../src/cli/installer/global-context';
+import { applyGlobalContextRefresh, GLOBAL_RULES_END, inspectGlobalContext, preflightGlobalContextRefresh, renderGlobalRulesBlock, renderHarnessWorkflowBlock, setReportingLanguage } from '../../src/cli/installer/global-context';
 import { CandidateRequestProtocolRetiredError, STAGED_SKILLS_HANDOFF_ENV, assertReceiptSelection, encodeCandidateRequest, parseCandidateReceipt, parseCandidateRequest, type CandidateReconciliationRequest } from '../../src/cli/commands/candidate-reconciliation';
 import type { PluginId } from '../../src/core/skill-surface/plugin-manifest';
 import { loadSkillSurfaceCatalog } from '../../src/core/skill-surface/bundled-catalog';
@@ -813,7 +813,10 @@ function sanitizedChildEnv(home: string): NodeJS.ProcessEnv {
   return env;
 }
 
+const workflow = renderHarnessWorkflowBlock(ROOT);
 function setupFakeSource(root: string): void {
+  mkdirSync(join(root, 'assets', 'reference-configs'), { recursive: true });
+  copyFileSync(join(ROOT, 'assets/reference-configs/harness-workflow.md'), join(root, 'assets/reference-configs/harness-workflow.md'));
   mkdirSync(join(root, 'scripts'), { recursive: true });
   mkdirSync(join(root, 'assets', 'skills', 'repo-harness-cross-review'), { recursive: true });
   // installMermaidSkill()/syncCrossReviewSkills() now read
@@ -1824,7 +1827,7 @@ if [[ -n "$output" ]]; then printf '# refreshed rule\\n' > "$output"; else print
       writeFileSync(agents, editedBlock);
       expect(update({ plugins: FULL_PLUGINS }).steps.find((step) => step.step === 'find repo-harness command calls in user files')?.detail)
         .toBe('No user file names repo-harness.');
-      expect(readFileSync(agents, 'utf8')).toBe(managedBlock);
+      expect(readFileSync(agents, 'utf8')).toBe(`${managedBlock}\n${workflow}`);
       // A file at the link path without the exact proof stays, with its removal command.
       writeFileSync(retiredLink, 'owner file');
       const retireDetail = () => update({ plugins: FULL_PLUGINS }).steps.find((step) => step.step === 'retire the repo-harness command link')?.detail;
@@ -3906,8 +3909,10 @@ describe('Global Working Rules refresh during install and update', () => {
     expect(existsSync(join(home, '.pi'))).toBe(false);
     expect(run('en', false, 'codex', ['pi']).exitCode).toBe(0);
     expect(existsSync(path)).toBe(false);
+    expect(setReportingLanguage(home, ROOT, ['claude'], 'zh-CN').status).toBe('ok');
     expect(run(undefined, true, 'both', ['pi']).exitCode).toBe(0);
-    expect(existsSync(path)).toBe(false);
+    expect(readFileSync(path, 'utf8')).toBe(readFileSync(join(home, '.claude', 'CLAUDE.md'), 'utf8'));
+    expect(readFileSync(path, 'utf8')).toContain(workflow);
 
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, userBefore);
@@ -3928,6 +3933,17 @@ describe('Global Working Rules refresh during install and update', () => {
     const notice = rulesStep(update)!.detail!;
     expect(notice).toContain(`replaced-edited:${path}`);
     expect(readFileSync(notice.match(/copy: ([^;]+);/)![1]!, 'utf8')).toBe(edited);
+  }), 60_000);
+
+  test('a selected Pi update needs a recorded language and preserves a custom Codex instruction', () => withRulesRuntime(({ home, path, run }) => {
+    const pi = join(home, '.pi', 'agent', 'AGENTS.md');
+    const update = () => rulesStep(run(undefined, true, 'both', ['pi']));
+    expect(update()?.detail).toContain(`skipped-not-opted-in:${pi}`);
+    expect(existsSync(pi)).toBe(false);
+    const language = { preset: 'custom', instruction: 'Report in French.' } as const;
+    writeFileSync(path, renderGlobalRulesBlock(ROOT, language));
+    expect(update()?.detail).toContain(`created:${pi}`);
+    expect(inspectGlobalContext(readFileSync(pi, 'utf8'), ROOT)).toMatchObject({ state: 'managed-current', language });
   }), 60_000);
 
   test.each(['AGENTS.MD', 'CLAUDE.md', 'CLAUDE.MD'])('Pi install preserves the existing %s context', (name) => withRulesRuntime(({ home, run }) => {
@@ -4002,7 +4018,7 @@ describe('Global Working Rules refresh during install and update', () => {
     writeFileSync(path, `${userBefore}${old}`);
 
     expect(run().exitCode).toBe(0);
-    expect(readFileSync(path, 'utf8')).toBe(`${userBefore}${current}`);
+    expect(readFileSync(path, 'utf8')).toBe(`${userBefore}${current}\n${workflow}`);
   }), 30_000);
 
   test('setting the language replaces both recorded presets, keeps user text and keeps no whole-file copy', () => withRulesRuntime(({ home, path }) => {
@@ -4124,7 +4140,7 @@ describe('Global Working Rules refresh during install and update', () => {
 
   test('a CRLF file with a recorded header stays CRLF and a second update is a no-op', () => withRulesRuntime(({ home, path, run }) => {
     const crlf = (text: string) => text.replace(/\n/g, '\r\n');
-    const expected = crlf(`${userBefore}${renderGlobalRulesBlock(ROOT, { preset: 'en', instruction: 'Use English to report to user.' })}\n${userAfter}`);
+    const expected = crlf(`${userBefore}${renderGlobalRulesBlock(ROOT, { preset: 'en', instruction: 'Use English to report to user.' })}\n${userAfter}\n${workflow}`);
     writeFileSync(path, expected);
     expect(inspectGlobalContext(expected, ROOT).state).toBe('managed-current');
     const unchanged = run();
@@ -4251,7 +4267,7 @@ describe('Global Working Rules refresh during install and update', () => {
       detail: `migrated-legacy:${path} (replaced: Global Working Rules, Sufficiency and Stop Boundaries, Progressive Due Diligence; kept user sections: Model Routing, Herdr 跨 harness 协作, Disk hygiene on the Mac mini)`,
     });
     const block = renderGlobalRulesBlock(ROOT, { preset: 'zh-CN', instruction: 'Use Chinese to report to user.' });
-    const expected = `${userBefore}${block}\n${userBetween}${userAfter}`;
+    const expected = `${userBefore}${block}\n${userBetween}${userAfter}\n${workflow}`;
     const content = readFileSync(path, 'utf-8');
     expect(content).toBe(expected);
     for (const removed of ['Rule 0: old wording.', 'Old stop rule.', '### P1: Architecture Map', 'Old map rule.']) {
@@ -4281,7 +4297,7 @@ describe('Global Working Rules refresh during install and update', () => {
     expect(refreshed.exitCode).toBe(0);
     expect(rulesStep(refreshed)).toMatchObject({ status: 'ok', detail: `updated:${path}` });
     expect(readFileSync(path, 'utf-8'))
-      .toBe(`${userBefore}${renderGlobalRulesBlock(ROOT, { preset: 'en', instruction: 'Use English to report to user.' })}`);
+      .toBe(`${userBefore}${renderGlobalRulesBlock(ROOT, { preset: 'en', instruction: 'Use English to report to user.' })}\n${workflow}`);
   }), 60_000);
 
   test('a file without rules is skipped without a flag and never created', () => withRulesRuntime(({ path, run }) => {

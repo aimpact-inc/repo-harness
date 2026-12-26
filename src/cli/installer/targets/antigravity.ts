@@ -40,6 +40,8 @@ import { requireHome } from '../../../effects/repo-harness-home';
 import { ANTIGRAVITY_GUARD_DENIAL, antigravityHookMatcher } from '../../hook/host-adapter';
 import {
   GLOBAL_RULES_SELECTOR,
+  WORKFLOW_SELECTOR,
+  globalContextRecords,
   GLOBAL_RULES_EDITED,
   GLOBAL_RULES_UNBALANCED,
   applyGlobalContextRefresh,
@@ -134,7 +136,7 @@ function antigravityRecords(env: NodeJS.ProcessEnv) {
   return {
     hooks: ledger.fragments.some((record) => record.file === hooksPath && record.owner === 'core'
       && record.selector === ANTIGRAVITY_HOOK_SELECTOR && record.kind === 'add'),
-    rules: ledger.fragments.some((record) => record.file === rulesPath && record.selector === GLOBAL_RULES_SELECTOR),
+    rules: ledger.fragments.some((record) => record.file === rulesPath && (record.selector === GLOBAL_RULES_SELECTOR || record.selector === WORKFLOW_SELECTOR)),
     skills: skillsRoot !== null && antigravityPaths.some(([key]) => antigravityDirMatches(skillsRoot, dirname(key))),
   };
 }
@@ -328,7 +330,7 @@ function antigravityHooksPresent(env: NodeJS.ProcessEnv): boolean {
 
 export function checkAntigravityGlobalRules(env: NodeJS.ProcessEnv = process.env): AntigravityCheck {
   const id = 'antigravity-global-rules';
-  const describe = 'Antigravity global working rules (~/.gemini/config/AGENTS.md)';
+  const describe = 'Antigravity global working rules and harness-workflow (~/.gemini/config/AGENTS.md)';
   if (process.platform === 'win32') return { id, describe, status: 'na', detail: 'Antigravity global rules projection is unavailable on Windows.' };
   let rulesPath: string;
   try { rulesPath = resolveUserConfigFile(env, antigravityGlobalRulesPath(env)); }
@@ -339,11 +341,11 @@ export function checkAntigravityGlobalRules(env: NodeJS.ProcessEnv = process.env
   const { observation, bytes } = observeFile(rulesPath);
   const hooksPresent = antigravityHooksPresent(env);
   let hasRecordedRules = false;
-  let recordedText: string | null = null;
+  let recorded = globalContextRecords([]);
   try {
     const ledger = readLedger(hostConfigPaths(env));
     hasRecordedRules = Boolean(ledger.files[rulesPath]);
-    recordedText = ledger.fragments.find((entry) => entry.file === rulesPath && entry.selector === GLOBAL_RULES_SELECTOR)?.inserted ?? null;
+    recorded = globalContextRecords(ledger.fragments.filter(entry => entry.file === rulesPath));
   } catch {
     // Keep read-only check resilient if the ledger is unreadable.
   }
@@ -357,7 +359,7 @@ export function checkAntigravityGlobalRules(env: NodeJS.ProcessEnv = process.env
   try { content = decode(bytes, rulesPath); }
   catch (error) { return { id, describe, status: 'fail', detail: String((error as Error).message) }; }
   try {
-    const inspection = inspectGlobalContext(content, antigravitySourceRoot(env), recordedText);
+    const inspection = inspectGlobalContext(content, antigravitySourceRoot(env), recorded);
     switch (inspection.state) {
       case 'managed-current':
         return { id, describe, status: 'ok', detail: `managed global working rules current (${inspection.language?.preset ?? 'recorded'}) at ${rulesPath}` };
@@ -366,7 +368,8 @@ export function checkAntigravityGlobalRules(env: NodeJS.ProcessEnv = process.env
           id, describe, status: 'warn',
           detail: inspection.language === null
             ? `${rulesPath}: run rh update --target antigravity --report-language follow|zh-CN|en.`
-            : inspection.synced?.editedBlock ? `${rulesPath}: ${GLOBAL_RULES_EDITED}`
+            : inspection.synced?.editedSelectors.length ? `${rulesPath}: ${inspection.synced.editedSelectors.join(', ')}: ${GLOBAL_RULES_EDITED}`
+            : inspection.missing.length ? `${rulesPath} lacks ${inspection.missing.join(', ')}. Run rh update --target antigravity.`
             : `managed rules block in ${rulesPath} is stale. Run rh update --target antigravity.`,
         };
       case 'unbalanced':

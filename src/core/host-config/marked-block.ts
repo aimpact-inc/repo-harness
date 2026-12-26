@@ -3,11 +3,13 @@ import { HostConfigError, type FragmentEdit, type HostConfigStrategy, type TextR
 
 export { insertMarkedBlock, type MarkedBlockLayout } from '../adoption/managed-block';
 
-/** The marked blocks that rh writes, each with its one owner (#2841): the rules block in Markdown host files, and the runtime-state block in a repository's Git `info/exclude` (#3080). */
-export const MARKED_BLOCK_FRAGMENTS = {
+/** The owner of each host Markdown block and the Git exclude block. */
+const HOST_RULES_FRAGMENTS = {
   'global-working-rules': 'core',
-  'runtime-state': 'core',
+  'harness-workflow': 'core',
 } as const;
+export const HOST_RULES_SELECTORS = Object.keys(HOST_RULES_FRAGMENTS) as readonly (keyof typeof HOST_RULES_FRAGMENTS)[];
+export const MARKED_BLOCK_FRAGMENTS = { ...HOST_RULES_FRAGMENTS, 'runtime-state': 'core' } as const;
 export type MarkedBlockSelector = keyof typeof MARKED_BLOCK_FRAGMENTS;
 
 export function isMarkedBlockSelector(selector: string): selector is MarkedBlockSelector {
@@ -41,10 +43,20 @@ function locate(content: string, selector: string): TextRange | null {
   return layout.kind === 'balanced' ? { start: layout.start, end: layout.end } : null;
 }
 
-/** The block, and up to two line endings directly before it; at the start of the file, the block and one line ending after it. */
+/** Remove the block and the separators added by insertMarkedBlock. */
 export function removeMarkedBlock(content: string, selector: string): FragmentEdit {
   const range = locate(content, selector);
   if (!range) return { at: 0, removed: '', inserted: '' };
+  // When the first of two host blocks goes first, the second moves to
+  // byte zero. It needs the same single final newline as a sole block.
+  if (range.start === 0 && selector !== 'runtime-state') {
+    const separator = eolOf(content).repeat(2);
+    const next = range.end + separator.length;
+    if (content.startsWith(separator, range.end) && HOST_RULES_SELECTORS.some(other =>
+      other !== selector && content.startsWith(markedBlockMarkers(other).begin, next))) {
+      return { at: 0, removed: content.slice(0, next), inserted: '' };
+    }
+  }
   return removeBlockRange(content, range);
 }
 

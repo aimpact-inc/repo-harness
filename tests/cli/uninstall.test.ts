@@ -24,7 +24,7 @@ import { hostConfigPathsAt } from '../../src/effects/host-config/store';
 import { observeEntryIdentity } from '../../src/effects/host-config/whole-path';
 import { openRepositoryGate, repositoryConfigPaths } from '../../src/effects/host-config/repository';
 import { buildManagedHooks } from '../../src/cli/installer/managed-entries';
-import { applyGlobalContextRefresh, preflightGlobalContextRefresh, renderGlobalRulesBlock } from '../../src/cli/installer/global-context';
+import { applyGlobalContextRefresh, preflightGlobalContextRefresh, renderGlobalRulesBlock, renderHarnessWorkflowBlock } from '../../src/cli/installer/global-context';
 const CLI = join(import.meta.dir, '../../src/cli/index.ts');
 beforeAll(() => { seedGlobalPackageFixture(); });
 function fixture(run: (home: string, env: NodeJS.ProcessEnv) => void) {
@@ -330,15 +330,31 @@ test.skipIf(process.platform==='win32'||process.getuid?.()===0)('a failed provid
  expect(Object.keys(JSON.parse(readFileSync(lockPath,'utf8')).skills).sort()).toEqual(['think','user-skill']);
 }));
 const RULES_BLOCK=renderGlobalRulesBlock(join(import.meta.dir,'../..'),{preset:'en',instruction:'Use English to report to user.'}).trimEnd();
+const WORKFLOW_BLOCK=renderHarnessWorkflowBlock(join(import.meta.dir,'../..')).trimEnd();
 test('managed context block cleanup keeps user prose',()=>fixture((home,env)=>{
  put(home,'.codex/AGENTS.md',`user-before\n${RULES_BLOCK}\nuser-after\n`);
  expect(runUserUninstall({target:'codex',env}).status).toBe('complete');expect(readFileSync(join(home,'.codex/AGENTS.md'),'utf8')).toBe('user-before\nuser-after\n');
+}));
+test('a restored workflow beside a recorded rules block needs recovery even with a partial ledger', () => fixture((home, env) => {
+  const path = join(home, '.codex/AGENTS.md');
+  put(home, '.codex/AGENTS.md', 'my text\n');
+  const gate = openHostConfigGate({ env });
+  const plan = preflightGlobalContextRefresh(join(import.meta.dir, '../..'), home, ['codex'], 'en');
+  expect(applyGlobalContextRefresh(plan, home).status).toBe('ok');
+  const edited = readFileSync(path, 'utf8').replace('# repo-harness Workflow', '# My edit');
+  gate.revert([path], { selectors: ['harness-workflow'] });
+  writeFileSync(path, edited);
+  expect(runUserUninstall({ target: 'codex', env, dryRun: true }).lines.join('\n')).toContain('would remove edited harness-workflow');
+  expect(readFileSync(path, 'utf8')).toBe(edited);
+  expect(runUserUninstall({ target: 'codex', env }).status).toBe('complete');
+  expect(readFileSync(path, 'utf8')).toBe('my text\n');
+  expect(readFileSync(join(home, '.repo-harness/config/vault', ledger(home).recovery[0].sha256.slice(7)), 'utf8')).toBe(edited);
 }));
 test('rules blocks revert to the original bytes, keep a later user line and back up an edited block, and a shared link is one file',()=>fixture((home,env)=>{
  const root=join(import.meta.dir,'../..');const claude=join(home,'.claude/CLAUDE.md');const codex=join(home,'.codex/AGENTS.md');
  const install=()=>expect(applyGlobalContextRefresh(preflightGlobalContextRefresh(root,home,['codex','claude'],'en'),home).status).toBe('ok');
  put(home,'.claude/CLAUDE.md','claude notes');put(home,'.codex/AGENTS.md','codex notes\n');
- install();expect(readFileSync(claude,'utf8')).toBe(`claude notes\n\n${RULES_BLOCK}`);
+ install();expect(readFileSync(claude,'utf8')).toBe(`claude notes\n\n${RULES_BLOCK}\n\n${WORKFLOW_BLOCK}`);
  const refresh=preflightGlobalContextRefresh(root,home,['claude','codex'],undefined);
  expect(refresh.files.map(({state,outcome})=>[state,outcome])).toEqual([['managed-current','unchanged'],['managed-current','unchanged']]);
  expect(applyGlobalContextRefresh(refresh,home).status).toBe('ok');
@@ -517,6 +533,7 @@ test('uninstall takes out an edited rules block after a whole-file copy; the dry
  expect([refused.exitCode,readFileSync(path,'utf8'),copies()]).toEqual([1,unbalanced,kept]);
 }));
 test.each([
+ ['.codex/AGENTS.md',`user-before\n${RULES_BLOCK}\n\n${WORKFLOW_BLOCK.replace('# repo-harness Workflow', '# My edit')}\n`],
  ['.claude/CLAUDE.md',`user-before\n${RULES_BLOCK.replace('## Reporting','- My own rule.\n\n## Reporting')}\n`],
 ])('an unrecorded edited block in %s is removed with a recovery copy',(path,content)=>fixture((home,env)=>{
  put(home,path,content);

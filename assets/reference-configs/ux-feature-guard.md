@@ -74,6 +74,17 @@ the payload is ambiguous, stop and ask; do not infer a replacement value.
 - Do not silently catch an error to make the UI look successful. If a trace is
   intentionally suppressed, preserve the original message and next action.
 
+## Visual controls
+
+- Let the interface speak (用 UI 说话). A control shows its icon, name and state.
+- Omit help sentences under row, section and dialog titles. Omit page
+  introductions, disclaimers and explanations of the on and off states.
+- Add a confirmation step only if the user asks for it.
+- Hide IDs, paths, versions, revisions, hashes and raw error codes that the
+  user cannot act on. Omit the “Technical details” disclosure.
+- Use grouping, alternating light and dark areas, icons and avatars to show meaning.
+- Cover the text on each screen. Redesign controls that need a sentence to explain them.
+
 ## UX Writing And Diagnostics
 
 Apply these rules when the feature exposes copy, status, diagnostics, help, or

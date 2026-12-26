@@ -61,6 +61,11 @@ install has core and every hard-dependency plugin that your host can run. Use
 `--plugins <ids>` to set an exact list. `rh update` keeps that list.
 [Install profiles](docs/reference-configs/install-profiles.md)
 
+Run `rh update --report-language follow` to install `global-working-rules` and
+`harness-workflow` in the selected hosts' user files. The workflow applies only
+in repositories with `.ai/harness/policy.json`. Project rules take precedence.
+Keep personal instructions outside the markers. Check each host with `rh setup check`.
+
 ```bash
 # 2. From the root of the repository you want to adopt: preview, then apply
 rh init --dry-run   # reports every file it would write; writes nothing

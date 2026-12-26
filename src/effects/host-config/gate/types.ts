@@ -21,7 +21,7 @@ import { type HostConfigFragmentDeclaration, type HostConfigUnattributedDiff } f
 
 export interface HostConfigFileChange {
   /** A preview can distinguish a released pre-ledger block from an edit. */
-  readonly editedBlock?: boolean;
+  readonly editedSelectors?: readonly string[];
   readonly path: string;
   readonly fragments: readonly FragmentRequest[];
   /** An earlier rh version wrote this path before the ledger existed. */

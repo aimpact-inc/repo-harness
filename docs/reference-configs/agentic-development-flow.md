@@ -7,11 +7,37 @@
 ## Daily Flow
 1. Read the current request and `AGENTS.md`; load architecture or worker techniques only when relevant.
 2. Open a branch; isolate a worktree when concurrent edits overlap. Preserve unrelated work.
-3. Make small, bounded commits. Ordinary tasks live in the PR description: goal, changes, verification, risk and rollback.
+3. Make small, bounded commits. Record the goal, scope, changes, verification, risk and rollback in the PR description. Ordinary tasks need no separate plan, contract, review, notes or approval file. Record a one-time decision in the issue.
 4. Freeze the candidate and run the required checks once. For code, use the project typecheck and affected tests where applicable. For prose only, check the changed documents. Keep checks that the project requires for every change. Reviewers and closeout consume the same evidence. Reopen acceptance only for blocking defects or changed inputs that affect the result. Record non-blocking improvements separately; do not change the frozen candidate for them.
 5. A model may squash-merge into main only when the current task explicitly authorizes main publication, the required checks pass on that exact head, and GitHub has no outstanding change requests or unresolved review threads that a person started. A thread that a review bot (a GitHub App account such as Codex or Copilot) started is advisory and does not block the merge. An explicit no-merge instruction always wins. The next merge does not wait for the main push CI of the previous merge. Pending main push CI is not an extra acceptance gate. Read its status before the next merge; when it fails, the next merge is the revert or the fix. Each PR still meets its own exact-head requirement. Record the GitHub merge SHA and parent SHA. Record `git revert --no-edit <squash-commit>`. Do not create rollback tags.
 6. Run the full suite daily, automatically open a repair task on failure, and produce the daily merge/check/rollback report. This nightly run does not start the [Lessons Retro](#lessons-retro); that retro has its own trigger events.
 7. Use the [Report SOP](#report-sop) for formal progress, phase and final reports to the user, including the daily user summary. Raw automated CI reports are evidence inputs; they do not replace that summary and do not require this format.
+
+## Implementation and verification
+
+- Finish the main task first and report the PR outcome. Fix a small problem
+  in scope directly. Open a GitHub issue before you start a large repair.
+- Prefer the platform and its standard library, then installed dependencies.
+  Use the smallest direct solution. Remove obsolete code before adding layers.
+- Keep comments that explain active invariants, race windows and failure modes.
+- For a bug, prefer a focused regression that fails before the fix. Select tests
+  by observable risk at the runtime boundary. Include error and recovery paths.
+- Use the project test runner. Extend existing coverage first. Leave full suites
+  to CI unless the project or task requires a local run.
+- Report added test lines, added product lines and added test files in the PR.
+  These counts set no merge limit. Report failed, timed-out, incomplete and
+  omitted checks. Never claim evidence you do not have.
+
+## Architecture decisions
+
+Use `interfaces/`, merged code and `docs/spec.md` for current behavior. Keep
+proposals, pending approvals and rollout plans in an issue or an unmerged PR.
+Only in-force `archcontext.adr/v1` decisions belong in `docs/adr/`. Omit
+`status` and rollout prose. In the PR that changes a decision, use `git rm`
+on the superseded file or replace the obsolete clauses in place. Summarize
+dropped choices under `Retired Options`. If an ADR conflicts with the spec
+or live code, raise an issue-flow boundary question or verify Git history
+and remove the stale decision in the same change. Never combine conflicting rules.
 
 ## CI cost
 Size PR CI by the diff, the same as step 4. A full suite on each small PR spends runner time and adds no evidence that the affected tests and the daily run do not already give. The repo-harness source repository uses this shape in `.github/workflows/ci.yml`.

@@ -388,12 +388,13 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
     if (seatAgents.rootBlocked) return result();
   }
   if (includeAntigravityMcp) hostPaths.push(antigravityMcpConfigPath(env));
-  // The Global Working Rules files go by the ledger too. Two host paths that name one file are one revert.
+  // Both host blocks use the same ledger. Two host paths that name one file are one revert.
   const rulesAdoptions = new Map<string, HostConfigAdoption>();
   const resolvedHostPaths = new Set<string>();
   const includeAntigravityRules = opts.target === 'antigravity'
     || (opts.target === 'both' && Boolean(currentLedger.files[antigravityGlobalRulesHostPath(env)]));
-  const includePiRules = opts.target === 'both' && Boolean(currentLedger.files[piGlobalRulesHostPath(env, paths)]);
+  const includePiRules = opts.target === 'both' && (state?.plugins.some(plugin => plugin.id === 'pi')
+    || Boolean(currentLedger.files[piGlobalRulesHostPath(env, paths)]));
   const rulesHosts: readonly GlobalContextHost[] = [
     ...(opts.target === 'antigravity' ? [] : globalRuntimeContextHosts(opts.target, includePiRules)),
     ...(includeAntigravityRules ? ['antigravity' as const] : []),

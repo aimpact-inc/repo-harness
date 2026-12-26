@@ -1440,7 +1440,7 @@ function projectDryRunFreshHomeGlobalRules(root: string, provider: BenchmarkProv
   const freshHome = join(tmpdir(), `repo-harness-dry-run-fresh-home-${randomUUID()}`);
   const plan = preflightGlobalContextRefresh(root, freshHome, [providerBinary(provider)], undefined);
   const filePlan = plan.files[0];
-  return filePlan && filePlan.outcome === 'write' ? filePlan.block : null;
+  return filePlan?.synced?.content ?? null;
 }
 
 function estimateDryRunTreatmentDocBytes(root: string, seed: string, rule: LoadedAblationRule): number {
@@ -1886,7 +1886,7 @@ function collectDryRunControlInstructionDocs(
   const projectedGlobalRules = projectDryRunFreshHomeGlobalRules(root, provider);
   if (projectedGlobalRules !== null) {
     docs.push({
-      label: 'assets/reference-configs/global-working-rules.md (projected)',
+      label: 'user-level global-working-rules and harness-workflow (projected)',
       content: projectedGlobalRules,
     });
   }

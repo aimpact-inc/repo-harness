@@ -15,7 +15,7 @@ import { runUserUninstall } from '../installer/uninstall';
 
 import { existsSync, readFileSync } from 'fs';
 import type { DefaultTargetId, InstallOptions, Location, TargetId } from '../installer/types';
-import { globalRuntimeContextHosts, GLOBAL_RULES_SELECTOR, preflightGlobalContextRefresh, type ReportLanguageFlag } from '../installer/global-context';
+import { globalRuntimeContextHosts, preflightGlobalContextRefresh, type ReportLanguageFlag } from '../installer/global-context';
 import { retireUserExcludesBlock, writeRepositoryExcludes } from '../installer/repository-excludes';
 import { defaultSourceRoot, homeDir } from './global-runtime/shared';
 import { hasRecordedAntigravityState, recordedAntigravityHooks, planAntigravityRules } from '../installer/targets/antigravity';
@@ -150,14 +150,15 @@ export interface HostConfigPreview {
 export function previewRuntimeBlocks(target: InstallTargetSpec, piSelected: boolean, env: NodeJS.ProcessEnv,
   update: boolean, flag?: ReportLanguageFlag): HostConfigPreviewItem[] {
   const items: HostConfigPreviewItem[] = [];
-  const plan = preflightGlobalContextRefresh(defaultSourceRoot(), homeDir(env), globalRuntimeContextHosts(target, piSelected), flag);
+  const plan = preflightGlobalContextRefresh(defaultSourceRoot(), homeDir(env), globalRuntimeContextHosts(target, piSelected), flag, update);
   const antigravity = update && target === 'both' && hasRecordedAntigravityState(env)
     ? planAntigravityRules(env, { updateMode: true, reportLanguage: flag }) : null;
   const seen = new Set<string>();
   for (const file of [...plan.files, ...(antigravity?.files ?? [])]) {
-    if (!file.edited) continue;
+    if (!file.synced?.editedSelectors.length) continue;
     const path = resolveUserConfigFile(env, file.path);
-    if (!seen.has(path)) items.push({ path, selector: GLOBAL_RULES_SELECTOR, action: 'replace-edited' });
+    if (seen.has(path)) continue;
+    for (const selector of file.synced.editedSelectors) items.push({ path, selector, action: 'replace-edited' });
     seen.add(path);
   }
   const replaced: string[] = [];
@@ -186,7 +187,7 @@ function previewFile(gate: HostConfigGate, env: NodeJS.ProcessEnv, change: HostC
   return [
     ...plan.fragments.filter((fragment) => fragment.edit.removed !== fragment.edit.inserted)
       .map(({ selector, action, editedBlock }) => ({ path, selector,
-        action: editedBlock && change.editedBlock ? 'replace-edited' as const : action })),
+        action: editedBlock && change.editedSelectors?.includes(selector) ? 'replace-edited' as const : action })),
     ...plan.skipped.map((skip) => ({ path, selector: skip.selector, action: skip.code })),
   ];
 }

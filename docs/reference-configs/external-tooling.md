@@ -42,7 +42,7 @@ block completion.
 
 Keep personal rules outside repo-harness markers. Install, update, init and
 upgrade replace the text inside each applicable marker pair. Uninstall removes
-the Global Working Rules and runtime-state blocks, including edits. Use
+the global-working-rules, harness-workflow and runtime-state blocks, including edits. Use
 `rh uninstall --with-repositories` or `rh config restore --repo <dir>` to
 remove a recorded `.gitignore` block too. For an edited block, rh first copies
 the whole file to the vault and records the copy in the ledger. If the copy

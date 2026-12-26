@@ -72,6 +72,19 @@ describe("check-context-files helper integration", () => {
     });
   });
 
+  test("caps the workflow at 2048 bytes independently of the general limit", () => {
+    withTempRepo("helper-check-workflow", (cwd) => {
+      copyHelpers(cwd);
+      const dir = join(cwd, "assets", "reference-configs");
+      mkdirSync(dir, { recursive: true });
+      const scan = (size: number) => {
+        writeFileSync(join(dir, "harness-workflow.md"), "```md\n" + "a".repeat(size - 1) + "\n```\n");
+        return run("bash", [script], cwd, defaultBudgetEnv).status;
+      };
+      expect([scan(2048), scan(2049)]).toEqual([0, 1]);
+    });
+  });
+
   test("uses environment budgets unless the corresponding CLI flags are set", () => {
     withTempRepo("helper-check-context-files-env", (cwd) => {
       copyHelpers(cwd);

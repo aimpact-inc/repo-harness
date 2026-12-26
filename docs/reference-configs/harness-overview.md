@@ -1,8 +1,9 @@
 # Harness Overview
 
 The harness adds a workflow contract around an existing repository. Three
-layers hold every workflow fact, and each fact has one source. Root
-`AGENTS.md` and `CLAUDE.md` keep the invariants and point to these layers.
+layers hold every workflow fact, and each fact has one source. The user-level
+[harness workflow](harness-workflow.md) applies when the repository has
+`.ai/harness/policy.json`. The repository's own instructions take precedence.
 
 | Layer | Question | Source |
 | --- | --- | --- |
@@ -116,4 +117,4 @@ scripts and the `.gitignore` block. The policy file opts the repository in.
   `rh retention` archives ignored local evidence after a window.
   `docs/researches/` and `tasks/lessons.md` are advisory memory.
 - Hooks: [Hook operations](hook-operations.md). User-level rules:
-  [Global working rules](global-working-rules.md).
+  [Global working rules](global-working-rules.md) and [harness workflow](harness-workflow.md).

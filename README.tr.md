@@ -31,6 +31,8 @@ irm https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.ps1 
 
 Bun zaten kuruluysa bunun yerine `bunx -p repo-harness@latest rh install` komutunu çalıştırın.
 
+Seçili ana makinelerin kullanıcı dosyalarına `global-working-rules` ve `harness-workflow` bloklarını eklemek için `rh update --report-language follow` çalıştırın. İkinci blok yalnızca `.ai/harness/policy.json` içeren depolarda geçerlidir. Depo kuralları önceliklidir. Kişisel talimatları işaretlerin dışında tutun. Her ana makineyi `rh setup check` ile denetleyin.
+
 ## İlk komut
 
 Hedef deponun kök dizininde önce önizleyin, sonra uygulayın:

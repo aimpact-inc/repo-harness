@@ -31,6 +31,8 @@ irm https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.ps1 
 
 已有 Bun？直接运行 `bunx -p repo-harness@latest rh install`。
 
+运行 `rh update --report-language follow`，将 `global-working-rules` 和 `harness-workflow` 写入所选宿主的用户级文件。后者只在有 `.ai/harness/policy.json` 的仓库中生效，仓库规则优先。个人指令放在标记之外。用 `rh setup check` 检查各宿主。
+
 ## 第一条命令
 
 在目标仓库根目录先预览，再应用：

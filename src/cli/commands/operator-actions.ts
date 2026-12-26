@@ -4,7 +4,7 @@ import { readbackDiagram, readbackExitCode, type RenderPassOptions, type RenderP
 import { fileURLToPath } from 'node:url';
 import { hostConfigurationRoot } from '../installer/configuration-ownership';
 import { SETUP_HOSTS } from '../../core/setup/types';
-import { globalRuntimeContextHosts, inspectGlobalContext, preflightGlobalContextRefresh, setReportingLanguage, type GlobalContextHost } from '../installer/global-context';
+import { globalRuntimeContextHosts, preflightGlobalContextRefresh, setReportingLanguage, type GlobalContextHost } from '../installer/global-context';
 import { readRecordedInstallState } from '../../effects/host-config/install-state';
 import { recordedAntigravityRules } from '../installer/targets/antigravity';
 import { antigravityGlobalRulesPath, resolveUserConfigFile } from '../../effects/host-config/gate';
@@ -112,8 +112,7 @@ export function createOperatorLanguageSettings(
       return { hosts: SETUP_HOSTS.map((host) => {
         const file = plan.files[hosts.indexOf(host)];
         if (file === undefined) return { host, state: 'not-set-up', preset: null };
-        return { host, state: file.state, preset: file.state === 'unreadable' || file.current === null
-          ? null : inspectGlobalContext(file.current, sourceRoot, file.recorded).language?.preset ?? null };
+        return { host, state: file.state, preset: file.language?.preset ?? null };
       }) };
     },
     setReportingLanguage(host, preset) {

@@ -93,10 +93,13 @@ reader and writer, so `REPO_HARNESS_HOME` moves all of it.
 | `<git common dir>/repo-harness/*` | `repos/<key>/state/` | One place for local state. |
 | `~/.repo-harness/config/repos/<key>`, `~/.repo-harness/gates/<key>` | `repos/<key>/` | One directory for each repository. |
 | `docs/reference-configs/*.md` copies, `.claude/templates/*`, `docs/spec.md`, `docs/researches/README.md`, `tasks/lessons.md`, `deploy/**` placeholders | Not written by `init` | The package holds the reference documents and the templates. A project makes a file when it has content for it. |
+| `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` at the repository root | Repository-owned | rh writes no rules here. The user-level `harness-workflow` block applies only when the repository has `.ai/harness/policy.json`. The project's rules win. |
+| `package.json` | Repository-owned | `rh init` leaves the scripts and the publication setting to the project. Existing scripts can have CI callers. |
 
-`rh init` writes `policy.json`, the root context files, the managed block of
-`.gitignore`, the scripts of an existing `package.json`, and `capabilities.json`
-for a registry repository. It makes no other file in the repository.
+`rh init` writes `policy.json`, the managed block of `.gitignore` and, for a
+registry repository, `capabilities.json`. It also writes the former
+`workflow-contract.json` marker until slice 7. It leaves `package.json`
+and all root context files unchanged.
 
 ### Migration
 
@@ -122,6 +125,11 @@ Order:
    temporary directory.
 6. Remove the agent fleet keys from the policy schema.
 7. One release after slice 2 ships, remove `.ai/harness/workflow-contract.json`, its writer in `rh init` and the hook refusal.
+8. Install `harness-workflow` beside `global-working-rules` on each selected
+   host before retiring the repository copies and the package manifest writes.
+   Require balanced blocks on every recorded host before removing released
+   root rules. Keep project text and existing package settings. Ship both
+   changes in the same release.
 
 Slices 3 and 4 touch files that the Supervisor work
 ([ADR-0008](ADR-0008-seat-mailbox-supervisor.md)) changes. Start each one after
