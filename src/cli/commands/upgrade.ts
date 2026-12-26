@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { chmodSync, cpSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync } from 'fs';
+import { chmodSync, closeSync, constants, cpSync, fstatSync, openSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync } from 'fs';
 import { requireHome } from '../../effects/repo-harness-home';
 import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
@@ -49,6 +49,7 @@ import {
 import { assertDirectUpgrade } from '../installer/host-state';
 import { ownedPath, pathRecordIsCurrent, pathRecordKey, readPathRecords } from '../../effects/host-config/path-records';
 import { stageInstalledSkillCopy } from '../installer/skill-sync';
+import { selectCodexContext } from '../../effects/host-config/gate/host-paths';
 import { decode, openHostConfigGate, piGlobalRulesHostPath, piRulesPrecedenceConflict, resolveUserConfigFile, sameApartFromIdentity } from '../../effects/host-config/gate';
 import { hostConfigPaths, observeFile, readLedger, readVault, removeTarget, replaceTarget, resolveHostPath, vaultPath } from '../../effects/host-config/store';
 import type { OwnedPathLookup } from '../../effects/upgrade/legacy-inventory';
@@ -250,6 +251,20 @@ function backupProject(cwd: string, paths: readonly string[], id: string): Insta
   return { protocol: 1, backup_root: backupRoot, snapshots };
 }
 
+/** Check the requested Codex directory before resolving a link could move the precedence check elsewhere. */
+function readCodexContext(home: string, path: string): string | null {
+  if (!isLegacyPathSafe(home, path, false)) throw new Error(`unsafe Codex context path: ${path}`);
+  const entry = lstatSync(path, { throwIfNoEntry: false });
+  if (!entry) return null;
+  if (!entry.isFile() || entry.nlink !== 1) throw new Error(`unsafe Codex context file: ${path}`);
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  try {
+    const opened = fstatSync(fd);
+    if (opened.dev !== entry.dev || opened.ino !== entry.ino) throw new Error(`Codex context changed: ${path}`);
+    return decode(readFileSync(fd), path);
+  } finally { closeSync(fd); }
+}
+
 /** Registered refresh writes init files first. Check its actual checkout before that write too. */
 export function requireRootRuleHosts(root: string, env: NodeJS.ProcessEnv, items = rootContextRemovals(root)): boolean {
   if (!items.some(item => item.proof === 'released-root' && item.action !== 'report')) return false;
@@ -262,9 +277,16 @@ export function requireRootRuleHosts(root: string, env: NodeJS.ProcessEnv, items
     const pi = state.plugins.some(plugin => plugin.id === 'pi') || Boolean(ledger.files[piGlobalRulesHostPath(env, paths)]);
     const hosts = new Set<GlobalContextHost>(globalRuntimeContextHosts(state.profile === 'cloud' ? 'claude' : 'both', pi));
     for (const host of recordedCodegraphRetirementHosts(env, paths, ledger, 'both')) hosts.add(host);
+    const home = requireHome(env);
     for (const host of hosts) {
-      const file = resolveUserConfigFile(env, globalContextPath(requireHome(env), host), paths);
-      const text = decode(observeFile(file).bytes, file);
+      const requested = globalContextPath(home, host);
+      const selected = host === 'codex' ? selectCodexContext(dirname(requested), path => readCodexContext(home, path)) : null;
+      if (selected && selected.path !== requested) {
+        missing.push(`codex (${selected.path} takes precedence over ${requested})`);
+        continue;
+      }
+      const file = resolveUserConfigFile(env, requested, paths);
+      const text = host === 'codex' ? selected?.text ?? '' : decode(observeFile(file).bytes, file);
       if ((host === 'pi' && piRulesPrecedenceConflict(file)) ||
         HOST_RULES_SELECTORS.some(selector => markedBlockLayout(text, selector).kind !== 'balanced')) missing.push(host);
     }

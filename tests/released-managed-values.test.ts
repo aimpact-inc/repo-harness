@@ -163,6 +163,25 @@ describe("released managed values", () => {
       .toThrow("v0.38.0: unknown addPackageOperation source");
   });
 
+  test("an untagged preparation contributes managed values but cannot authorize root deletion", () => {
+    const repo = tmpWorkspace("released-root-proof");
+    try {
+      initGitRepo(repo);
+      const write = fileWriter(repo);
+      write(RULES_TEMPLATE, RULES_BASE);
+      commitAll(repo, "released");
+      expect(run("git", ["tag", "v0.38.0"], repo).status).toBe(0);
+      write("package.json", JSON.stringify({ version: "0.45.0" }));
+      write("assets/templates/root-context.md", "# Repo Agent Context\n\nDraft only\n\n## Workflow\n- Draft.\n");
+      write(RULES_TEMPLATE, "## Candidate\n- Current.\n");
+      commitAll(repo, "prepare candidate");
+      const built = buildReleasedManagedValues(repo);
+      expect(built.releases).toEqual(["v0.38.0", "v0.45.0"]);
+      expect(recordedRules(built)).toContain("## Candidate");
+      expect(built.rootContext).toEqual({ files: [], preambleLines: [], legacySections: {} });
+    } finally { rmSync(repo, { recursive: true, force: true }); }
+  });
+
   test("ignores release tags not merged into HEAD and records an untagged prepared HEAD as v<version> (#3830)", () => {
     const repoRoot = tmpWorkspace("released-managed-values-tags");
     const writeFile = fileWriter(repoRoot);

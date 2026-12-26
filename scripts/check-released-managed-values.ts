@@ -115,6 +115,7 @@ export function releaseTags(repoRoot: string): string[] {
 }
 
 interface ReleaseEntry {
+  readonly prepared?: true;
   readonly ref: string;
   readonly tag: string;
 }
@@ -265,7 +266,7 @@ function defaultReleaseEntries(repoRoot: string): ReleaseEntry[] {
   const entries: ReleaseEntry[] = tags.map((tag) => ({ ref: tag, tag }));
   const prepared = headPreparedVersion(repoRoot);
   if (prepared !== null && compareTags(prepared, tags.at(-1)!) > 0) {
-    entries.push({ ref: findPreparedReleaseCommit(repoRoot, prepared.slice(1)), tag: prepared });
+    entries.push({ ref: findPreparedReleaseCommit(repoRoot, prepared.slice(1)), tag: prepared, prepared: true });
   }
   return entries;
 }
@@ -731,7 +732,8 @@ export function buildReleasedManagedValues(repoRoot: string, refs?: readonly str
     const tree = new TagTree(repoRoot, entry.ref, entry.tag);
     packageScriptValues(tree, packageScripts);
     const rootTemplate = 'assets/templates/root-context.md';
-    if (tree.has(rootTemplate)) {
+    // Only shipped root templates can authorize deletion. An untagged prep can still change.
+    if (!entry.prepared && tree.has(rootTemplate)) {
       const text = tree.read(rootTemplate);
       rootFiles.add(fingerprint(text));
       const [title, blank, intro, separator, first] = text.split(/\r?\n/);

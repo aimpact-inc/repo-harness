@@ -304,6 +304,26 @@ describe('upgrade with real release bytes', () => {
     }
   }));
 
+  test('a Codex override shadows balanced host blocks and stops cleanup before any write', () => sandbox(opts => {
+    const override = join(opts.home, '.codex/AGENTS.override.md');
+    put(override, 'Use project instructions.\n');
+    const before = [tree(opts.cwd), tree(opts.home)];
+    const result = runUpgrade({ ...opts, apply: true });
+    expect(result.exitCode).toBe(1);
+    expect(result.error).toContain('global_rules_missing: codex');
+    expect(result.error).toContain('AGENTS.override.md');
+    expect([tree(opts.cwd), tree(opts.home)]).toEqual(before);
+  }));
+
+  test('a linked Codex override cannot authorize cleanup through its empty target', () => sandbox(opts => {
+    const outside = join(opts.home, 'outside');
+    put(outside, '');
+    symlinkSync(outside, join(opts.home, '.codex/AGENTS.override.md'));
+    const before = [tree(opts.cwd), tree(opts.home)];
+    expect(runUpgrade({ ...opts, scope: 'project', apply: true }).error).toContain('global_rules_missing');
+    expect([tree(opts.cwd), tree(opts.home)]).toEqual(before);
+  }));
+
   test.each(['claude', 'codex', 'pi', 'antigravity'] as const)('missing or unbalanced blocks on %s stop before any writes', host => sandbox(opts => {
     if (host === 'pi') {
       const state = priorState('0.45.0');
@@ -1906,6 +1926,15 @@ describe('upgrade --registered', () => {
     expect(byPath(blocked.repos, repo).error).toContain('global_rules_missing');
     expect(worktreeSnapshot(repo)).toEqual(before);
     seedHosts(f.env.HOME!);
+    const override = join(f.env.HOME!, '.codex/AGENTS.override.md');
+    put(override, 'Personal rules\n');
+    const hostBefore = tree(f.env.HOME!);
+    const shadowed = apply();
+    expect(shadowed.exitCode).toBe(1);
+    expect(byPath(shadowed.repos, repo).error).toContain('global_rules_missing: codex');
+    expect(worktreeSnapshot(repo)).toEqual(before);
+    expect(tree(f.env.HOME!)).toEqual(hostBefore);
+    put(override, '  \n\t');
     const applied = apply();
     expect(applied.exitCode, JSON.stringify(applied.repos)).toBe(0);
     expect(existsSync(join(repo, 'CLAUDE.md'))).toBe(false);
@@ -2128,13 +2157,26 @@ describe('upgrade --registered', () => {
       expect(git(f, remote, 'branch', '--list', 'repo-harness/refresh')).toBe('');
     }
     seedHosts(f.env.HOME!);
+    const override = join(f.env.HOME!, '.codex/AGENTS.override.md');
+    put(override, 'Personal rules\n');
+    const before = repos.map(({ repo }) => worktreeSnapshot(repo));
+    const codexBefore = tree(join(f.env.HOME!, '.codex'));
+    const shadowed = refresh();
+    expect(shadowed.exitCode).toBe(1);
+    for (const { repo, remote } of repos) {
+      expect(byPath(shadowed.repos, repo).error).toContain('global_rules_missing: codex');
+      expect(git(f, remote, 'branch', '--list', 'repo-harness/refresh')).toBe('');
+    }
+    expect(repos.map(({ repo }) => worktreeSnapshot(repo))).toEqual(before);
+    expect(tree(join(f.env.HOME!, '.codex'))).toEqual(codexBefore);
+    put(override, '');
     const result = refresh();
     expect(result.exitCode, JSON.stringify(result.repos)).toBe(0);
     for (const { repo, remote, minimum } of repos) {
       expect(byPath(result.repos, repo).refresh?.outcome).toBe('pushed');
       expect(git(f, remote, 'ls-tree', 'repo-harness/refresh', '--', 'GEMINI.md')).toBe('');
       const policy = JSON.parse(git(f, remote, 'show', 'repo-harness/refresh:.ai/harness/policy.json'));
-      expect(policy.minimum_harness_version).toBe(minimum === '9.0.0' ? minimum : '0.46.0');
+      expect(policy.minimum_harness_version).toBe(minimum === '9.0.0' ? minimum : '0.45.0');
       expect(readFileSync(join(repo, 'GEMINI.md'), 'utf8')).toBe('local edit\n');
     }
   }), 120_000);

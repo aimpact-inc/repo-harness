@@ -17,6 +17,7 @@ import {
   HOOK_EVENT_TELEMETRY_PROTOCOL,
   type HookEventTelemetryRecord,
 } from '../src/cli/hook/event-telemetry';
+import { selectCodexContext } from '../src/effects/host-config/gate/host-paths';
 import { preflightGlobalContextRefresh } from '../src/cli/installer/global-context';
 import { readSegmentedLog } from '../src/effects/segmented-log';
 import { dispatchInputRelativePath, isHarnessOwnedDispatchInput, renderDispatchInputDocument } from '../src/core/board/seats-dispatch/dispatch-input';
@@ -1163,21 +1164,13 @@ export function renderAblationRuleBlock(rule: LoadedAblationRule): string {
   ].join('\n');
 }
 
-function isNonEmptyCodexDocFile(filePath: string): boolean {
-  try {
-    if (!statSync(filePath).isFile()) return false;
-    return readFileSync(filePath, 'utf-8').trim().length > 0;
-  } catch {
-    return false;
-  }
-}
-
 export function selectCodexDocInDirectory(dir: string): string | null {
-  for (const filename of ['AGENTS.override.md', 'AGENTS.md'] as const) {
-    const candidate = join(dir, filename);
-    if (isNonEmptyCodexDocFile(candidate)) return candidate;
-  }
-  return null;
+  return selectCodexContext(dir, path => {
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    if (entry?.isSymbolicLink()) assertSafeAblationWriteTarget(path);
+    if (!entry?.isFile()) return null;
+    try { return readRegularFileNoFollowIfExists(path); } catch { return null; }
+  })?.path ?? null;
 }
 
 function pathEntryExists(filePath: string): boolean {

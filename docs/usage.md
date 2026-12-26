@@ -206,7 +206,10 @@ repositories with pending work and leaves their files alone. Preview with
 - Before removing rules, upgrade requires complete `global-working-rules`
   and `harness-workflow` blocks on each recorded host. A missing block or
   unbalanced markers stop the repository with `global_rules_missing` before
-  init or cleanup writes. Repair the markers, update and preview again.
+  init or cleanup writes. A nonblank `~/.codex/AGENTS.override.md` takes
+  precedence over `AGENTS.md` and also stops migration. Upgrade preserves
+  both files. Resolve the override or repair the markers, then update and
+  preview again.
 - Upgrade removes a released root file only when its bytes match a full
   copy from 0.38.0 or later. In a mixed file, it removes the released title,
   introduction and exact level-two sections. It keeps edited sections and
@@ -217,12 +220,9 @@ repositories with pending work and leaves their files alone. Preview with
   `git restore --source=<commit-before-upgrade> -- <file>`. This step has no
   `rh config restore` operation.
 - For a refresh PR that removes root rules, upgrade raises
-  `policy.json#minimum_harness_version` to the first release with the
-  workflow block. It keeps a higher minimum. The 0.45.0 release preparation
-  predates the block. The migration assumes 0.46.0 is the first release
-  with it. Confirm this number at release preparation.
-  Hooks from 0.44.0 onward read
-  this key. Older hooks read only the former marker. A cloud session has
+  `policy.json#minimum_harness_version` to 0.45.0, the first release with
+  the workflow block. It keeps a higher minimum. Hooks from 0.44.0 onward
+  read this key. Older hooks read only the former marker. A cloud session has
   no hook to give this warning.
 
 `upgrade --apply` also refreshes old owned copies of still-shipped skills.

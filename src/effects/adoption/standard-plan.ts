@@ -14,8 +14,8 @@ import { runGit } from "../git/run-git";
 import { pruneUnknownPolicyKeys } from "../../core/workflow/policy-schema";
 import { withoutRepositorySelectingGitEnv } from "../git/runner";
 
-/** First planned release with both global blocks. The 0.45.0 release tree predates them. */
-const GLOBAL_WORKFLOW_VERSION = "0.46.0";
+/** First release with both global blocks. */
+const GLOBAL_WORKFLOW_VERSION = "0.45.0";
 const ASSET_ROOT = join(import.meta.dir, "..", "..", "..", "assets");
 
 /** The hooks that release 0.43.0 and earlier installed guard only a repository that has this file. Removed with `FORMER_OPT_IN_MARKER_PATH`. */
