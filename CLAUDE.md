@@ -22,7 +22,7 @@
 
 ## Testing
 - Run `bun run check:type`, `bun run check:state-boundaries`, `bun run check:cli-manifest` and `bun run test:files <affected tests> --timeout 60000 --max-concurrency 1`.
-- Extend owner unit tests. Never weaken assertions to pass.
+- Extend boundary tests. Never weaken assertions to pass.
 
 ## Writing
 - Use ASD-STE100. Lead with evidence and mechanism. Use active voice and one idea per sentence.

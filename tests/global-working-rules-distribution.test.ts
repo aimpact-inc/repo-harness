@@ -81,16 +81,13 @@ describe("global working rules distribution", () => {
     for (const title of MOVED_SECTIONS) expect(template).not.toContain(`## ${title}\n`);
   });
 
-  test("the managed block ships the test-volume report with no cap", () => {
+  test("the managed block ships all six Test Budget rules without manual volume commands", () => {
     const rendered = renderedManagedBlock("en", "Use English to report to user.");
+    const budget = sectionBody(rendered, "Test Budget");
     expect(SHIPPED_GLOBAL_RULES_SECTIONS).toContain("Test Budget");
-    expect(rendered).toContain("## Test Budget");
-    expect(rendered).toContain("Report the test volume in the PR as data");
-    expect(rendered).toContain("git diff --numstat <base>...HEAD -- tests");
-    expect(rendered).toContain("git diff --numstat <base>...HEAD -- src scripts");
-    expect(rendered).toContain("The report has no cap and blocks no merge.");
-    expect(rendered).toContain("Remove a redundant test only when the PR names the retained test");
-    expect(rendered).toContain("Never modify or delete assertions just to make a test pass");
+    expect(budget).toBe(sectionBody(readFileSync(ASSETS_TEMPLATE, "utf-8"), "Test Budget"));
+    expect(budget.match(/^- /gm)).toHaveLength(6);
+    expect(rendered).not.toContain("git diff --numstat");
   });
 
   test("the zh-CN rendering substitutes the completion-summary label once per mention", () => {

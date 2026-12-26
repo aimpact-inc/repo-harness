@@ -63,10 +63,12 @@ Before non-trivial design or edits, complete P1/P2/P3:
 
 ## Test Budget
 
-- Add a test only for changed observable behavior or a reproduced bug; use one case per behavior branch. Do not test a guarantee already enforced by a type, schema, constructor or one boundary validator, and do not test log text or formatting.
-- Extend an existing test before you add a test file.
-- Report the test volume in the PR as data: added test lines (`git diff --numstat <base>...HEAD -- tests`), added product lines (`git diff --numstat <base>...HEAD -- src scripts`) and added test files (`git diff --diff-filter=A --name-only <base>...HEAD -- tests`). Downstream repositories use their own test and product roots. The report has no cap and blocks no merge.
-- Remove a redundant test only when the PR names the retained test that covers the same behavior. For retired behavior, follow `agentic-development-flow.md#review-by-risk`. Never modify or delete assertions just to make a test pass.
+- Test at a boundary: a CLI command, HTTP route, hook, file format or exported module contract. Do not test each function. Use one case per behavior branch.
+- Add a test only for changed observable behavior or a reproduced bug. Do not test a guarantee of a type, schema, constructor or boundary validator, or log text, formatting, source text or document wording.
+- Take each expected value from the issue or requirement, not from the code's output. If neither gives it, state the assumption in the PR.
+- Extend the test of the same boundary before you add a test file.
+- A refactor changes no expected value. For each changed or removed assertion, the PR gives the old value, the new value and the requirement. Never modify or delete assertions just to make a test pass.
+- Remove a redundant test only when the PR names the retained test for that behavior. For retired behavior, follow `agentic-development-flow.md#review-by-risk`.
 
 ## Reporting
 

@@ -50,7 +50,7 @@ Do not stop for routine adjacent-file edits or ordinary refactors within the tas
 
 ## 5. Verify
 
-Run targeted local verification (typecheck, build, and the acceptance or affected tests) in your own worktree once on the candidate head before push or handoff, including negative cases. Leave full suites and repository-declared host-sensitive hazards (such as daemons, real credential stores, or live adapters) to CI unless the project or task requires a local run. When an issue declares no command, use the repository's documented typecheck and affected tests for code; for prose only, check the changed documents. Keep all required checks.
+Run targeted local verification (typecheck, build, and the acceptance or affected tests) in your own worktree once on the candidate head before push or handoff, including negative cases. Write one test for each Acceptance line, at the boundary that the issue names, and take the expected value from that line. Leave full suites and repository-declared host-sensitive hazards (such as daemons, real credential stores, or live adapters) to CI unless the project or task requires a local run. When an issue declares no command, use the repository's documented typecheck and affected tests for code; for prose only, check the changed documents. Keep all required checks.
 
 Record the revision, environment, commands, and actual outcomes under `## Verification` (`templates.md`), and note any gaps. On `verification_missing`, update the PR body with valid evidence for that head and run only missing or stale checks; a body correction alone needs no new commit, push, or review round.
 
