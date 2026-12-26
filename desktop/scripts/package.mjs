@@ -37,9 +37,9 @@ function installRuntime(root) {
   const windows = target === "windows";
   copyFileSync(process.execPath, join(bin, windows ? "bun.exe" : "bun"));
   if (windows) {
-    writeFileSync(join(bin, "rh.cmd"), '@echo off\r\n"%~dp0bun.exe" --no-install "%~dp0..\\src\\cli\\index.ts" %*\r\n');
+    writeFileSync(join(bin, "rh.cmd"), '@echo off\r\nsetlocal\r\nset "PATH=%~dp0;%PATH%"\r\n"%~dp0bun.exe" --no-install "%~dp0..\\src\\cli\\index.ts" %*\r\n');
   } else {
-    writeFileSync(join(bin, "rh"), '#!/bin/sh\nbin=${0%/*}\nexec "$bin/bun" --no-install "$bin/../src/cli/index.ts" "$@"\n', { mode: 0o755 });
+    writeFileSync(join(bin, "rh"), '#!/bin/sh\nbin=${0%/*}\nexport PATH="$bin:$PATH"\nexec "$bin/bun" --no-install "$bin/../src/cli/index.ts" "$@"\n', { mode: 0o755 });
   }
 }
 

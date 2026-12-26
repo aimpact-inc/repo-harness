@@ -42,5 +42,15 @@ export async function smoke(root, scratch) {
   }
   const result = Bun.spawnSync([...cli, "worktrees", "path"], { env, cwd: home });
   assert.equal(JSON.parse(result.stderr.toString()).error.code, "invalid_argument");
+  if (!windows) {
+    const cwd = join(scratch, "new repository");
+    mkdirSync(cwd);
+    const isolated = { cwd, env: { HOME: home, SHELL: "/bin/sh", PATH: "/usr/bin:/bin:/usr/sbin:/sbin" } };
+    assert.equal(Bun.spawnSync(["git", "init", "-q"], isolated).exitCode, 0);
+    const init = Bun.spawnSync([join(root, "bin/rh"), "init", "--json"], isolated);
+    assert.equal(init.exitCode, 0, init.stderr.toString());
+    const report = JSON.parse(init.stdout.toString());
+    assert.equal(report.steps.find(step => step.step === "verify repo harness")?.status, "ok");
+  }
   console.log(`Verified bundled rh ${version} in an empty home`);
 }
