@@ -26,16 +26,6 @@ describe("Bootstrap Script Contracts", () => {
     expect(skill.split("\n").length).toBeLessThanOrEqual(80);
   });
 
-  test("router exposes only the five default semantic actions", () => {
-    const skill = read("SKILL.md");
-    for (const [index, action] of ["setup", "plan", "execute", "verify", "handoff"].entries()) {
-      expect(skill).toContain(`${index + 1}. **${action}**`);
-    }
-    expect(skill).not.toContain("Core Plans (A-F)");
-    expect(skill).not.toContain("Custom Presets (G-K)");
-    expect(skill).not.toContain("## Hook");
-  });
-
   test("Codex agent metadata should exist for user-level installation", () => {
     const metadata = read("agents/openai.yaml");
     expect(metadata).toContain("interface:");
@@ -62,8 +52,6 @@ describe("Bootstrap Script Contracts", () => {
       expect(toml).toContain("description = ");
       expect(toml).toContain(`model = "${spec.model}"`);
       expect(toml).toContain(`model_reasoning_effort = "${spec.effort}"`);
-      expect(toml).not.toContain("Opus 4.8 at max effort");
-      expect(toml).not.toContain("Sonnet 5 at max effort");
       expect(toml).toContain("developer_instructions = '''");
       // Persona owns role identity only. The execution boundary is injected once
       // by the runtime task packet (SubagentStart context), contract- and
@@ -80,17 +68,11 @@ describe("Bootstrap Script Contracts", () => {
     expect(existsSync(join(ROOT, "agents/fleet/explore.md"))).toBe(false);
 
     const evaluator = read("agents/fleet/harness-evaluator.md");
-    expect(evaluator).toContain("EVAL: PASS");
     expect(evaluator).toContain("fail closed");
     expect(evaluator).toContain("disposable clone/worktree");
-    expect(evaluator).toContain("--run-adoption-profile");
     expect(evaluator).toContain("Workspace-write is disposable-only");
-    expect(evaluator).toContain("debug-ground-truth profile is also retired");
-    expect(evaluator).not.toContain("bun run benchmark:debug");
-
     const routing = read("docs/reference-configs/agentic-development-flow.md");
     expect(routing).toContain("Use independent gatekeeper/cross-model review for large changes, I1/I2 paths or model uncertainty");
-    expect(routing).toContain("Ordinary work has no plan/contract/review/notes");
   });
 
   test("repo root should include routing docs and one typed hook implementation", () => {
@@ -108,9 +90,6 @@ describe("Bootstrap Script Contracts", () => {
     for (const file of ["CLAUDE.md", "AGENTS.md"]) {
       expect(lstatSync(join(ROOT, file)).isFile()).toBe(true);
       expect(read(file)).not.toMatch(/^@(?:AGENTS|CLAUDE)\.md\s*$/m);
-      for (const section of ["Workflow", "Code Optimization Principles", "Testing", "Writing", "UI"]) {
-        expect(read(file)).toContain(`## ${section}\n`);
-      }
     }
     // Both standalone hosts must share all rules before host-specific guidance.
     const sharedRules = (content: string) => content.split(/\n## (?:Claude Code|Codex)\n/)[0]!;
@@ -142,13 +121,13 @@ describe("Bootstrap Script Contracts", () => {
     // The shipped rules name this repository by its slug outside the markers, so a user who pastes that
     // profile must not get a notice on every update (#2799).
     const shipped = read("assets/reference-configs/global-working-rules.md").split("\n");
-    expect(shipped).toContain("- Details: aimpact-inc/repo-harness issue #2008.");
+    expect(shipped.some((line) => line.includes("aimpact-inc/repo-harness"))).toBe(true);
     expect(shipped.filter((line) => /[A-Za-z0-9-]+\/repo-harness/u.test(line)).filter(namesRetiredCli)).toEqual([]);
   });
 
   test("repo package should expose workflow verification scripts", () => {
     const pkg = JSON.parse(read("package.json"));
-    const cliEntry = read("src/cli/index.ts");
+    const cli = buildProgram();
     expect(pkg.name).toBe("repo-harness");
     expect(pkg.version).toMatch(/^\d+\.\d+\.\d+$/);
     expect(pkg.private).toBeUndefined();
@@ -156,9 +135,10 @@ describe("Bootstrap Script Contracts", () => {
     expect(pkg.bin["repo-harness-hook"]).toBe("dist/hook-entry.js");
     expect(pkg.files).toContain("assets/");
     expect(pkg.files).not.toContain("docs/reference-configs/");
-    expect(cliEntry).toContain("CLI_VERSION");
-    expect(cliEntry).toContain("buildDocsCommand");
-    expect(cliEntry).not.toMatch(/\\.version\\(['\"][0-9]+\\.[0-9]+\\.[0-9]+['\"]\\)/);
+    const version = spawnSync(process.execPath, [pkg.bin.rh, "--version"], { cwd: ROOT, encoding: "utf8" });
+    expect(version.status, version.stderr).toBe(0);
+    expect(version.stdout.trim()).toBe(pkg.version);
+    expect(cli.commands.some((command) => command.name() === "docs")).toBe(true);
     expect(pkg.scripts["check:ci"]).toBe("bash scripts/check-ci.sh");
     expect(pkg.scripts["check:brain"]).toBeUndefined();
     expect(pkg.scripts["check:task-sync"]).toBeUndefined();
@@ -169,17 +149,9 @@ describe("Bootstrap Script Contracts", () => {
     expect(pkg.scripts["sync:brain"]).toBeUndefined();
   });
 
-  test("ci gate verifies the candidate without creating routine handoff artifacts", () => {
-    const ciGate = read("scripts/check-ci.sh");
+  test("Bun caps test concurrency", () => {
     const bunfig = read("bunfig.toml");
-    const prepare = 'REPO_HARNESS_SKIP_RESUME_REFRESH=1 bash scripts/prepare-handoff.sh "ci gate"';
-    const resume = 'bash scripts/codex-handoff-resume.sh --cwd . --reason "ci gate"';
-
     expect(bunfig).toContain("maxConcurrency = 4");
-    expect(ciGate).not.toContain(prepare);
-    expect(ciGate).not.toContain(resume);
-    expect(ciGate).toContain("bun run check:type");
-    expect(ciGate).toContain("run_bun_tests");
   });
 
   test("ci workflow should run MCP path matrix across hosted operating systems", () => {
@@ -992,40 +964,4 @@ print(json.dumps({
       expect(git("ls-remote", "--tags", join(dir, "fork.git"), `refs/tags/v${version}`)).toBe("");
     });
   });
-
-  test("typed hook runtime owns host events", () => {
-    const runtime = read("src/cli/hook/runtime.ts");
-    const hookInput = read("src/cli/hook/hook-input.ts");
-
-    expect(runtime).toContain("getHandlerForRoute");
-    expect(runtime).toContain("runHook");
-    expect(runtime).not.toContain("route.scripts");
-    expect(hookInput).toContain("export function parseHookPayload");
-  });
-
-  // SSD-06 migration: the two live shell-embedded provider skills
-  // (assets/skills/{claude-review,codex-review}) are deleted; their
-  // deterministic scope-capture mechanics (branch/staged/unstaged/untracked
-  // diff, exact-base binding) moved to code
-  // Shared subject capture and current generic review remain the runtime owners;
-  // retired advisory code is not reimplemented as Skill Markdown.
-  test("repo-harness-cross-review routes to live review commands", () => {
-    const skill = read("assets/skills/repo-harness-cross-review/SKILL.md");
-    expect(skill).toContain("rh board review");
-    expect(skill).toContain("rh review publish");
-    expect(skill).toContain("rh review collect");
-  });
-
-  test("hook docs and scripts should use ToolUse event names", () => {
-    const skill = read("SKILL.md");
-    const plugins = read("references/plugins-core.md");
-    const legacyPre = `PreTool${"Call"}`;
-    const legacyPost = `PostTool${"Call"}`;
-
-    expect(skill).not.toContain(legacyPre);
-    expect(skill).not.toContain(legacyPost);
-    expect(plugins).not.toContain(legacyPre);
-    expect(plugins).not.toContain(legacyPost);
-  });
-
 });

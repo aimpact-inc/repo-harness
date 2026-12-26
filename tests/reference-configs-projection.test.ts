@@ -45,12 +45,6 @@ describe("reference-configs projection", () => {
     ).toEqual([]);
   });
 
-  test("the Herdr reference projection carries the side-by-side pane layout rule", () => {
-    const herdr = readFileSync(join(PROJECTION_DIR, "herdr-notify.md"), "utf-8");
-    expect(herdr).toContain("put at most 3 panes side by side in one tab");
-    expect(herdr).toContain("never split down");
-  });
-
   // #1227 retired six duplicated flow documents. The projection accepts
   // docs-only files, so a retired document that returns to docs/ would not
   // fail the mirror test above. This list makes the retirement explicit.
@@ -203,15 +197,6 @@ describe("hook route table projection", () => {
 
     expect(() => renderHookRoutesRegion(doc.replace("<!-- hook-routes:table:end -->", ""), ROUTES)).toThrow("exactly one");
     expect(() => renderHookRoutesRegion(`${doc}\n<!-- hook-routes:table:begin -->`, ROUTES)).toThrow("exactly one");
-  });
-
-  test("Architecture Drift and Parity reflects SessionStart-only notice delivery", () => {
-    const doc = readFileSync(join(PROJECTION_DIR, HOOK_DOC), "utf-8");
-    const driftSection = section(doc, "## Architecture Drift and Parity");
-    expect(driftSection).toContain("Only\n`SessionStart.default` calls `collectArchitectureNotice(..., 'session-start')`");
-    expect(driftSection).toContain("`Stop.default` and\n`UserPromptSubmit.inbox` (`inbox`) make no ownership lookup");
-    expect(driftSection).not.toContain("Claude Stop and Codex UserPromptSubmit make one");
-    expect(driftSection).not.toContain("each Codex prompt and each Claude Stop pays one");
   });
 });
 

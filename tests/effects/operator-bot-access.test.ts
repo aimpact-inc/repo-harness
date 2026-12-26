@@ -132,11 +132,9 @@ describe('Bot access collector', () => {
     } finally { f.cleanup(); }
   });
 
-  test('the doctor command never carries --live', async () => {
+  test('the doctor command never carries --live', () => {
     expect(MCP_DOCTOR_ARGV.slice(1)).toEqual(['mcp', 'doctor', '--json']);
     expect(MCP_DOCTOR_ARGV).not.toContain('--live');
-    const source = await Bun.file(new URL('../../src/effects/operator/bot-access.ts', import.meta.url)).text();
-    expect(source).not.toMatch(/['"]--live['"]/u);
   });
 
   test('the real mcp doctor --json output projects without paths or endpoints, and the store stays unwritten', async () => {

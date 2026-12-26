@@ -22,6 +22,7 @@ import {
 import { acquireExpensiveRunLock } from '../../src/effects/expensive-run-lock';
 import { acquireExclusiveDirectoryLock } from '../../src/effects/locking/exclusive-directory-lock';
 import {
+  DEFAULT_PROCESS_TIMEOUT_MS,
   PROCESS_GROUP_CALL_TIMEOUT_OVERHEAD_MS,
   runProcess,
 } from '../../src/effects/process-runner';
@@ -163,6 +164,7 @@ describe('closeout runner guardrails', () => {
   });
 
   test('helper identity selects immutable ordinary, verifier, and closeout budgets', () => {
+    expect(DEFAULT_PROCESS_TIMEOUT_MS).toBe(120_000);
     expect(helperTimeoutMs('check-context-files')).toBe(120_000);
     expect(helperTimeoutMs('verify-sprint')).toBe(3_660_000);
     expect(helperTimeoutMs('verify-sprint')).toBe(3_660_000);
@@ -853,17 +855,5 @@ describe('closeout runner guardrails', () => {
       'child_args=(--ready "two words"); set -- ${child_args[@]+"${child_args[@]}"}; test "$#" -eq 2 && test "$1" = --ready && test "$2" = "two words"',
     ], { encoding: 'utf-8' });
     expect(nonEmptyProbe.status).toBe(0);
-  }, 30_000);
-
-  test('the fixed source retains the ordinary default without making it closeout authority', () => {
-    const processRunner = readFileSync(join(ROOT, 'src/effects/process-runner.ts'), 'utf-8');
-    const helperRunner = readFileSync(join(ROOT, 'src/effects/runtime/helper-runner.ts'), 'utf-8');
-    const ship = readFileSync(join(ROOT, 'scripts/ship-worktrees.sh'), 'utf-8');
-    const result = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf-8' });
-
-    expect(result.status).toBe(0);
-    expect(processRunner).toContain('DEFAULT_PROCESS_TIMEOUT_MS = 120_000');
-    expect(helperRunner).toContain('helperTimeoutMs');
-    expect(ship).not.toContain('run_cmd bash "$helper_dir/verify-sprint.sh"');
   }, 30_000);
 });

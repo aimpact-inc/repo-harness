@@ -28,7 +28,6 @@ const ROOT = join(import.meta.dir, "..");
 const TEMPLATE_PATH = "assets/reference-configs/global-working-rules.md";
 const ASSETS_TEMPLATE = join(ROOT, TEMPLATE_PATH);
 const MOVED_SECTIONS = ["Sub-agent Delegation", "Peer Harness Collaboration", "Review Trigger Discipline"];
-const STANDARD_PLAN = join(ROOT, "src/effects/adoption/standard-plan.ts");
 const ROOT_CONTEXT_TEMPLATE = join(ROOT, "assets/templates/root-context.md");
 
 function countOccurrences(haystack: string, needle: string): number {
@@ -42,17 +41,6 @@ function countOccurrences(haystack: string, needle: string): number {
 }
 
 describe("global working rules distribution", () => {
-  test("the two previously duplicated completion-summary sentences are deduplicated to one occurrence each", () => {
-    const raw = readFileSync(ASSETS_TEMPLATE, "utf-8");
-    expect(countOccurrences(raw, "include a short `Next cut` section")).toBe(1);
-    expect(
-      countOccurrences(
-        raw,
-        "It must be one concrete, bounded next slice derived from verified state: active plan, todo, handoff, failing checks, review gaps, deployment state, unresolved risk, or observed system behavior.",
-      ),
-    ).toBe(1);
-  });
-
   /**
    * The managed block is English except for the completion-summary label, which
    * a Chinese-reporting user reads as a literal section title. Rendering is
@@ -143,27 +131,12 @@ describe("global working rules distribution", () => {
     );
   });
 
-  test("the global rules template and the generated root context carry the code optimization constraints", () => {
-    const rules = readFileSync(ASSETS_TEMPLATE, "utf-8");
-    expect(rules).toContain("Keep one source of truth for each datum");
-    expect(rules).toContain("serves at least two real consumers");
-    expect(rules).toContain(
-      "do not convert a single-package repository into a monorepo without a second independently released or deployed consumer",
-    );
-    expect(rules).toContain("Forbid steady-state compatibility behavior");
-
-    // The generated root context now has one source: the shipped template that
-    // init copies and the upgrade refresh restores.
+  test("the root context preserves migration, owner and publication limits", () => {
     const rootContext = readFileSync(ROOT_CONTEXT_TEMPLATE, "utf-8");
-    expect(rootContext).toContain("Keep one source of truth for each datum");
     expect(rootContext).toContain("one-shot migrations fail closed and remove the retired path");
-    expect(rootContext).toContain("Write human-facing documents in the language set by `.ai/harness/policy.json#documentation.language`");
-    expect(rootContext).toContain("Write output text in a plain technical style: short sentences, one idea per sentence, active voice. For `en`, follow ASD-STE100 Simplified Technical English. For `zh-CN`, write plain Chinese (简明中文) with the same rules and keep technical terms in English. For `follow-user`, use the user's language with the same rules.");
-    expect(rootContext).toContain("`docs/adr/` holds only in-force `archcontext.adr/v1` decisions with no `status`");
     expect(rootContext).toContain("Ask the user only for credentials, tokens and secrets; release and production operations; and deletion that git cannot restore.");
     expect(rootContext).toContain("After the user agrees the plan, push, open the PR and squash-merge it into main when the required checks pass.");
     expect(rootContext).toContain("`publication.acceptance_merge` `off` in the policy on the PR base stops agent merges; a user's merge request still merges.");
-    expect(readFileSync(STANDARD_PLAN, "utf-8")).toContain("root-context.md");
   });
 
   // Merge semantics moved here from init, which no longer writes host files;
@@ -187,9 +160,6 @@ describe("global working rules distribution", () => {
       '<!-- repo-harness reporting-language: {"preset":"zh-CN","instruction":"Use Chinese to report to user."} -->',
     );
     expect(inspectGlobalContext(codex, ROOT).state).toBe("managed-current");
-    expect(codex).toContain("Rule 0: You may spend as much time as needed thinking.");
-    expect(codex).toContain("Reasoning: Prefer first principles over pattern matching.");
-    expect(codex).toContain("Generality: These are general working rules.");
   });
 
   test("refreshes the block without changing the user suffix or the final newline state", () => {
@@ -396,28 +366,22 @@ describe("root rule invariants", () => {
     expect(agents).not.toContain("~/.claude/settings.json");
   });
 
-  test("the workflow line points at the issue-flow skill for every multi-agent concern", () => {
-    const skill = readFileSync(join(ROOT, ISSUE_FLOW_SKILL), "utf-8");
+  test("both host files point to the packaged issue-flow skill path", () => {
+    expect(existsSync(join(ROOT, ISSUE_FLOW_SKILL))).toBe(true);
     for (const file of RULE_FILES) {
       const content = rootRules(file);
       expect(content).toContain("`repo-harness-issue-flow` (`" + ISSUE_FLOW_SKILL + "`)");
-      expect(content).toContain("roles, claims, handoff, dispatch, acceptance and merge");
       expect(content).not.toContain("docs/issue-flow.md");
       expect(content.split(ISSUE_FLOW_SKILL).length - 1, file).toBe(1);
     }
-    expect(skill).toContain("## Seats, sub-agents and claim roles");
-    expect(skill).toContain("## Where each fact lives");
-    expect(skill).toContain("## Hard rules");
   });
 
-  test("the architecture line points at the archimap and its capability docs", () => {
+  test("both host files name the architecture targets and skill", () => {
     for (const file of RULE_FILES) {
       const content = rootRules(file);
-      expect(content).toContain("`docs/architecture/archimap.html` is the single architecture entry");
+      expect(content).toContain("`docs/architecture/archimap.html`");
       expect(content).toContain("`docs/architecture/modules/`");
-      expect(content).toContain("Change boundaries only through `repo-harness-architecture`");
-      expect(content).not.toContain("`.archcontext/model/` owns architecture boundaries");
-      expect(content).not.toContain("read `docs/architecture/` on demand");
+      expect(content).toContain("`repo-harness-architecture`");
     }
   });
 
@@ -430,25 +394,6 @@ describe("root rule invariants", () => {
       expect(content).toContain("A production deployment needs an explicit owner authorization for that deployment; no standing GO and no joint decision covers it.");
       expect(content).toContain("[Review by risk](docs/reference-configs/agentic-development-flow.md#review-by-risk)");
       expect(content).toContain("Changing implementation and test assertions together does not raise the tier.");
-    }
-  });
-
-  test("the retired multi-agent sections stay out of both root files", () => {
-    const retired = [
-      "## GitHub Issue Claims",
-      "## Handoff",
-      "Herdr Dispatch",
-      "When you delegate",
-      "parent agent",
-      "sub-agent",
-      "frontend implementation",
-      "Own backend implementation",
-      ".ai/harness/handoff",
-      "archcontext/model/` owns",
-    ];
-    for (const file of RULE_FILES) {
-      const content = rootRules(file);
-      for (const text of retired) expect(content, file + ": " + text).not.toContain(text);
     }
   });
 

@@ -783,7 +783,7 @@ describe('single affected verification and daily fallback', () => {
     }
   });
 
-  test('draft PR workflow gates and issue-flow docs stay aligned (#3825)', () => {
+  test('draft PRs run fast checks and skip heavy workflows (#3825)', () => {
     const { jobs } = workflow;
     expect(workflow['run-name']).toContain('CI (draft-fast)');
     expect(workflow['run-name']).toContain('CI (full)');
@@ -799,22 +799,6 @@ describe('single affected verification and daily fallback', () => {
     const testBudget = Bun.YAML.parse(readFileSync(join(ROOT, '.github/workflows/test-budget.yml'), 'utf8')) as any;
     expect(testBudget.on.pull_request.types).toEqual(['opened', 'synchronize', 'ready_for_review']);
     expect(testBudget.jobs['test-budget'].if).toBe('github.event.pull_request.draft != true');
-
-    const norm = (text: string) => text.replace(/\s+/g, ' ');
-    const workerDoc = norm(readFileSync(join(ROOT, 'assets/skills/repo-harness-issue-flow/references/worker.md'), 'utf8'));
-    const acceptorDoc = norm(readFileSync(join(ROOT, 'assets/skills/repo-harness-issue-flow/references/acceptor.md'), 'utf8'));
-    const coordinatorGhDoc = norm(readFileSync(join(ROOT, 'assets/skills/repo-harness-issue-flow/references/coordinator-gh.md'), 'utf8'));
-    const orchestratorDoc = norm(readFileSync(join(ROOT, 'assets/skills/repo-harness-issue-flow/references/orchestrator.md'), 'utf8'));
-    expect(workerDoc).toContain('Open ready by default (`gh pr create`)');
-    expect(workerDoc).toContain('stacked consumer PR');
-    expect(workerDoc).not.toContain('Open **Medium** and **High** PRs as **draft**');
-    expect(acceptorDoc).toContain('PRs open **ready** by default');
-    expect(acceptorDoc).toContain('stacked consumer PRs stay draft until their producer merges');
-    expect(coordinatorGhDoc).toContain('gh pr ready <pr>');
-    expect(coordinatorGhDoc).toContain('Workers push and open PRs **ready** (`gh pr create`)');
-    expect(coordinatorGhDoc).toContain('Stacked consumer PRs stay **draft** until their producer merges');
-    expect(orchestratorDoc).toContain('ready PRs with green `Required / CI` that require review');
-    expect(orchestratorDoc).toContain('Stacked consumer draft PRs stay skipped as `draft` until their producer merges');
   });
 
   test('platform triggers use full test import closures and configured preloads', async () => {

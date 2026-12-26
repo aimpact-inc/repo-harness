@@ -612,14 +612,9 @@ describe("skill audiences", () => {
     }
   });
 
-  test("every shipped entrypoint states its catalog audience and the merged name is retired", () => {
+  test("the catalog retires the merged plan package", () => {
     const result = parseSkillSurfaceCatalog(readFileSync(MANIFEST_PATH, "utf-8"), { declared: true });
     if (result.status !== "valid") throw new Error("invalid real catalog");
-    for (const pkg of result.catalog.packages.filter((pkg) => pkg.source !== null)) {
-      const body = readFileSync(join(ROOT, pkg.source!, "SKILL.md"), "utf-8");
-      expect(body.toLowerCase()).toContain(`${pkg.audience} entrypoint`);
-
-    }
     expect(result.catalog.packages.some((pkg) => pkg.name === "repo-harness-plan")).toBe(false);
     expect(result.catalog.retiredPackages.find((pkg) => pkg.name === "repo-harness-plan")?.replacement).toBe("repo-harness-check");
   });

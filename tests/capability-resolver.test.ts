@@ -145,12 +145,6 @@ describe("capability resolver", () => {
       expect(projected).toContain(
         `// @generated-from src/core/capabilities/registry.ts sha256:${expectedHash}`,
       );
-      expect(projected).not.toContain('from "../src/core/capabilities/registry"');
-
-      expect(projected).not.toMatch(/from ["']\.\.?\//);
-      expect(projected).toContain('export function gitSpawnSync');
-      expect(projected).toContain('export interface Capability');
-      expect(projected).toContain('export interface CapabilityRegistry');
       const projectionCheck = spawnSync("bun", ["scripts/sync-helper-sources.ts", "--check"], {
         cwd: ROOT,
         encoding: "utf-8",

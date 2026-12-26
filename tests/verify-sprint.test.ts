@@ -10,7 +10,7 @@ function fixture(contractChecks: string[] = []) {
   mkdirSync(join(root, 'tmp'));
   const scripts: Record<string, string> = { 'check:type': 'bun typecheck.ts', test: 'bun test' };
   for (const check of contractChecks) {
-    const script = `${check.slice('check:'.length)}.ts`;
+    const script = `${check.split(':').at(-1)}.ts`;
     scripts[check] = `bun ${script}`;
     writeFileSync(join(root, script), `require('fs').appendFileSync('commands.log', ${JSON.stringify(`${check}\n`)});`);
   }
@@ -27,9 +27,11 @@ function run(root: string, args: string[]) {
 }
 describe('explicit verification owner',()=>{
   test('runs typecheck plus only affected tests once without workflow artifacts',()=>{
-    const root=fixture(); try {
+    const root=fixture(['benchmark:harness']); try {
       const result=run(root,['--test','tests/affected.test.ts']); expect(result.status).toBe(0);
       expect(readFileSync(join(root,'commands.log'),'utf8')).toBe('typecheck\naffected\n');
+      expect(existsSync(join(root, '.ai/harness'))).toBe(false);
+      expect(existsSync(join(root, 'docs/architecture'))).toBe(false);
     } finally {rmSync(root,{recursive:true,force:true});}
   });
   test.each([false, true])('failed typecheck suppresses later checks with compact=%s', (compact) => {

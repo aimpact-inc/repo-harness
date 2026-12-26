@@ -34,19 +34,6 @@ describe("workflow contract manifest", () => {
     expect(contract.helpers.scripts).toContain("cutover-closure.ts");
   });
 
-  test("each real delegated runner owns one boundary for its own brief protocol", () => {
-    const envelope="Execution boundary: implement exactly the Goal, In scope items, Allowed Paths, and Exit Criteria in this brief.";
-    const parentBrief="Execution boundary: implement exactly the parent brief Goal/Scope/Verify/Rollback.";
-    for(const [path,sentence] of [["src/cli/hook/subagent-context.ts",parentBrief]]) {
-      const content=readFileSync(join(ROOT,path),"utf8");
-      expect(content.split(sentence).length-1).toBe(1);
-    }
-    for(const path of ["scripts/install-agent-fleet.sh"]) {
-      const content=readFileSync(join(ROOT,path),"utf8");
-      expect(content).not.toContain(envelope);expect(content).not.toContain(parentBrief);
-    }
-  });
-
   test("helper inventory should come from the workflow contract", () => {
     const contract = loadWorkflowContract(join(ROOT, "assets/workflow-contract.v1.json"));
     expect(contract.helpers.runtimeDirectory).toBe("package:scripts");
@@ -156,11 +143,19 @@ describe("workflow contract manifest", () => {
       expect(relative.status).not.toBe(0);
       expect(relative.stderr).toContain("REPO_HARNESS_SOURCE_ROOT must be an absolute path");
 
-      const resolverSource = readFileSync(join(ROOT, "scripts/workflow-contract.ts"), "utf-8");
-      expect(resolverSource).not.toContain("AGENTIC_DEV_SKILL_ROOT");
-      expect(resolverSource).not.toContain("PROJECT_INITIALIZER_ROOT");
-      expect(resolverSource).not.toContain("repo-harness-skill");
-      expect(resolverSource).not.toContain("/Users/");
+    const local = spawnSync("bun", ["-e", code], {
+      cwd: ROOT,
+      encoding: "utf-8",
+      env: {
+        ...process.env,
+        REPO_HARNESS_SOURCE_ROOT: "",
+        AGENTIC_DEV_ROOT: sourceRoot,
+        AGENTIC_DEV_SKILL_ROOT: sourceRoot,
+        PROJECT_INITIALIZER_ROOT: sourceRoot,
+      },
+    });
+    expect(local.status, local.stderr).toBe(0);
+    expect(local.stdout.trim().split("\n")).toEqual([ROOT, join(ROOT, "assets", "workflow-contract.v1.json")]);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

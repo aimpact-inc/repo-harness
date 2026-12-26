@@ -125,18 +125,10 @@ describe("canonical packages: SKILL.md frontmatter and router size", () => {
       expect(description.length).toBeGreaterThan(20);
     });
 
-    test(`${pkg.dir}/SKILL.md is a compact router: <= ${ROUTER_BODY_BYTE_LIMIT} bytes, routing + boundaries only`, () => {
+    test(`${pkg.dir}/SKILL.md fits the ${ROUTER_BODY_BYTE_LIMIT}-byte router budget`, () => {
       const path = join(pkg.dir === "repo-harness-check" ? join(ROOT, "assets", "skill-commands") : SKILLS_ROOT, pkg.dir, "SKILL.md");
       const byteSize = statSync(path).size;
       expect(byteSize).toBeLessThanOrEqual(ROUTER_BODY_BYTE_LIMIT);
-
-      const body = readSkill(pkg.dir);
-      // Routing + boundaries only: a router body names its modes and their
-      // cross-cutting invariants, but does not inline a mode's own numbered
-      // protocol (that content has exactly one home: the mode's reference).
-      expect(body).toContain("## Mode Selection");
-      expect(body).toContain("## Boundaries");
-      expect(body).not.toMatch(/^## Protocol$/m);
     });
   }
 });
@@ -171,8 +163,6 @@ describe("canonical packages: no imported stale/retired guidance", () => {
     "gstack",
     "plan-eng-review",
     "plan-design-review",
-    "compatibility shim",
-    "compatibility-shim",
     "delegate_to",
   ];
 
@@ -281,11 +271,6 @@ describe("canonical packages: activation proof — present in manifest v2 and co
   });
 });
 
-// The issue-flow facade is a board-protocol package, not a compact router.
-// Its references define the closed comment set, the plan, the claim fields
-// and the parent status values that every seat reads. Pin that surface here
-// so a reference rename or a dropped protocol row fails in the skill-surface
-// lane, not only in the action-command content tests.
 describe("issue-flow facade: board protocol surface ships with the package", () => {
   const DIR = join(SKILLS_ROOT, "repo-harness-issue-flow");
   const REFERENCE_NAMES = ["acceptor.md", "board.md", "coordinator-gh.md", "events.md", "orchestrator.md", "replan.md", "templates.md", "worker.md"];

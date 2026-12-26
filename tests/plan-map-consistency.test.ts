@@ -1,6 +1,7 @@
 import { describe, test, expect } from "bun:test";
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
+import { run, withTempRepo } from "./helpers/repo-fixture";
 
 const ROOT = join(import.meta.dir, "..");
 
@@ -69,19 +70,13 @@ describe("Plan map consistency", () => {
     expect(planMap.planTiers?.custom).toEqual(["K"]);
   });
 
-  test("docs should not reference deprecated plan labels", () => {
-    const skill = read("SKILL.md");
-    const techStacks = read("references/tech-stacks.md");
+  test("plan-map excludes retired stack names", () => {
     const planMap = read("assets/plan-map.json");
 
     expect(planMap).not.toContain("Remix + React");
     expect(planMap).not.toContain("UmiJS");
     expect(planMap).not.toContain("Web3 DApp");
     expect(planMap).not.toContain("Financial Trading");
-    expect(skill).not.toContain("Plan C+");
-    expect(skill).not.toContain("Plan L");
-    expect(techStacks).not.toContain("Plan C+");
-    expect(techStacks).not.toContain("Plan L");
   });
 
   test("plan-map routes codes as stack families", () => {
@@ -102,22 +97,15 @@ describe("Plan map consistency", () => {
     expect(planMap.plans.J.defaultLsp).toBe("rust-analyzer-lsp");
   });
 
-  test("stack docs recommend NSH for native apps and keep retired stacks out", () => {
+  test("plan-map tracks supported stacks, version pins and structure files", () => {
     const planMap = loadPlanMap();
     const planMapText = read("assets/plan-map.json");
-    const techStacks = read("references/tech-stacks.md");
 
     expect(planMapText).not.toContain("\"aliases\"");
     expect(planMapText).not.toContain("wrangler deploy");
-    expect(techStacks).toContain("cf deploy");
     for (const retired of ["Expo Router", "NativeWind", "Go/Gin", "Vike", "Cloudflare Pages"]) {
       expect(planMapText).not.toContain(retired);
-      expect(techStacks).not.toContain(retired);
     }
-    expect(techStacks).toContain("Do not use WebView shells (Tauri,");
-    expect(techStacks).toContain("NSGo only for WeChat/Douyin mini-program trials");
-    expect(techStacks).toContain("The default backend is Hono 5 + TypeScript on Cloudflare Workers.");
-
     const versions = JSON.parse(read("assets/versions.json")) as Record<string, Record<string, string>>;
     expect(versions.backend.hono).toBe("5.x");
     expect(versions.core.vite).toBe("8.x");
@@ -131,25 +119,8 @@ describe("Plan map consistency", () => {
     }
   });
 
-  test("canonical plan labels live in on-demand stack docs, not the root router", () => {
-    const skill = read("SKILL.md");
-    const techStacks = read("references/tech-stacks.md");
-
-    for (const plan of ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K"]) {
-      expect(skill).not.toContain(`Plan ${plan}`);
-      expect(techStacks).toContain(`Plan ${plan}`);
-    }
-
-    expect(skill).not.toContain("Core Plans (A-F)");
-    expect(skill).not.toContain("Custom Presets (G-K)");
-    expect(techStacks).toContain("Core Plans (A-F)");
-    expect(techStacks).toContain("Custom Presets (G-K)");
-  });
   test("scaffold mode is the one source for init-project create commands", () => {
     const planMap = loadPlanMap();
-    const script = read("scripts/init-project.sh");
-    const block = script.slice(script.indexOf("create_project() {"), script.indexOf("# Plan B:"));
-    const createBranches = [...block.matchAll(/^\s+([A-Z])\) create_/gmu)].map((match) => match[1]).sort();
     const stackPlans = Object.entries(planMap.plans)
       .filter(([, plan]) => plan.scaffold === "stack")
       .map(([code]) => code)
@@ -159,7 +130,21 @@ describe("Plan map consistency", () => {
       expect(["stack", "structure"]).toContain(plan.scaffold);
     }
     expect(stackPlans).toEqual(["B", "C", "D", "E", "F"]);
-    expect(createBranches).toEqual(stackPlans);
-    expect(block).toContain('"plans.$STACK.scaffold"');
+    withTempRepo("plan-map-create-", (cwd) => {
+      const init = join(ROOT, "scripts/init-project.sh");
+      // Stop at the stack creator before it installs dependencies.
+      const result = run("bash", ["-c", `
+        source "$1" demo B bun >/dev/null
+        shift
+        create_vite_app() { echo B; exit; }
+        create_start_app() { echo C; exit; }
+        create_workspace() { echo D; exit; }
+        create_hono_worker() { echo E; exit; }
+        create_nsh_app() { echo F; exit; }
+        for STACK in "$@"; do (create_project); done
+      `, "bash", init, ...stackPlans], cwd, { REPO_HARNESS_SOURCE_ONLY: "1" });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim().split("\n")).toEqual(stackPlans);
+    });
   });
 });

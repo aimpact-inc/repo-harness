@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -6,19 +6,35 @@ import { spawnSync } from 'child_process';
 import { createHash } from 'node:crypto';
 import { canonicalize } from '../../src/core/evidence/canonical-json';
 import { seedReviewAdmissionFixture } from '../helpers/review-admission-fixture';
-import { initGitRepo, commitAll } from '../helpers/repo-fixture';
+import * as processes from '../../src/effects/process-runner';
+import { executeAdmittedVerification } from '../../src/effects/evidence/verification-execution';
+import { initGitRepo, commitAll, withTempRepo } from '../helpers/repo-fixture';
 
 const ROOT = join(import.meta.dir, '..', '..');
 
 describe('verifier evidence lifecycle cutover', () => {
-  test('explicit execution owns a fixed default deadline and timing evidence', () => {
-    const source = readFileSync(join(ROOT, 'src/effects/evidence/verification-execution.ts'), 'utf-8');
-    expect(source).toContain('input.timeoutMs ?? 3_600_000');
-    expect(source).toContain('const deadlineMs = Date.now() + budgetMs');
-    expect(source).toContain('duration_ms: Date.now() - started');
-    expect(source).toContain('timed_out: run.timedOut');
-    expect(source).toContain('signal: run.signal');
-  });
+  test('admitted checks receive a one-hour default deadline and report timing evidence', () => {
+    withTempRepo('verification-deadline-', cwd => withTempRepo('verification-home-', home => {
+      initGitRepo(cwd);
+      writeFileSync(join(cwd, '.gitignore'), '.ai/harness/evidence/\n.ai/harness/runs/\n');
+      writeFileSync(join(cwd, 'source.txt'), 'fixture\n');
+      commitAll(cwd, 'fixture');
+      const { source } = seedReviewAdmissionFixture(cwd, home);
+      const started = Date.now();
+      const clock = spyOn(Date, 'now').mockReturnValue(started);
+      const runner = spyOn(processes, 'runProcess');
+      try {
+        const report = executeAdmittedVerification({ repoRoot: cwd, authority: source });
+        expect(report.status).toBe('passed');
+        const check = runner.mock.calls.find(([, args]) => args.at(-1) === 'true');
+        expect(check?.[2]?.deadlineMs).toBe(started + 3_600_000);
+        expect(report.results[0]).toMatchObject({ duration_ms: 0, timed_out: false, signal: null });
+      } finally {
+        runner.mockRestore();
+        clock.mockRestore();
+      }
+    }));
+  }, 30_000);
 
   test('verifier rejects evidence producers before execution', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'repo-harness-verifier-producer-'));
@@ -62,14 +78,4 @@ describe('verifier evidence lifecycle cutover', () => {
       rmSync(home, { recursive: true, force: true });
     }
   }, 30_000);
-
-  test('sprint and active contract surfaces contain no live matrix command', () => {
-    for (const path of [
-      'scripts/verify-sprint.sh',
-    ]) {
-      const source = readFileSync(join(ROOT, path), 'utf-8');
-      expect(source).not.toContain('bun run benchmark:harness');
-      expect(source).not.toContain('run-harness-profile-benchmark.ts --provider');
-    }
-  });
 });

@@ -11,6 +11,7 @@ Run only that reproducer during RED. Then run checks for the changed boundary.
 Record an environment or reproduction gap when RED cannot run. Do not invent
 pre-fix output. Ordinary work does not require a separate RED artifact.
 A new test file does not by itself require a full run.
+Read a document or a source file in a test only to check what a program reads: an id, a key, a link target, a pin or a decodable example.
 
 ## One owner per subject
 
