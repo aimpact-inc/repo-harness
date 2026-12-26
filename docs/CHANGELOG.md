@@ -2,6 +2,48 @@
 
 All notable changes to this skill are documented here.
 
+## [0.45.0] - 2026-12-26
+
+### Breaking
+
+- 0.38.0 is the oldest installation that `rh update` upgrades directly. On an older host, `rh install`, `update`, `upgrade`, `uninstall`, `config restore` and `config gc` change nothing and print two commands: first `bun add -g repo-harness@0.40.2 --no-cache && rh update --version 0.40.2`, then the current release. A host with no install state runs `rh install --no-cli` before that `rh update`. An install state of protocol 1 or 2 gets its 0.25.x steps first. `rh upgrade --registered` checks the host before it changes a repository. Repository records from an older release count too, also when the host has no other installation. (#4505)
+
+### Changed
+
+- The daily CI run stays green when the generated architecture documents are behind main or need a human action. The lane warns, and the daily report opens or updates one reminder issue. An incomplete check and a dead archimap link still fail. (#4502)
+- `CodeBoundaries` and `StateBoundaries` read TypeScript with `oxc-parser` 0.164.0 instead of a parser that repo-harness maintained. Both rules now read `a! / b` as a division. A process-sink finding names the line of the access, not the line of a `typeof` type that names the same member. (#4503)
+- `rh board cosign`, `merge`, `can-merge`, `review`, `cluster` and `retro`, the owner inbox and the operator board read GitHub with concurrent calls. They used a second, serial copy of the board read. The operator board also sends conditional requests, so an unchanged board costs less of the GitHub budget. (#4504)
+- A Global Working Rules block that records no reporting language counts as an edited block: rh keeps it and reports `GLOBAL_RULES_EDITED`. Every release from 0.38.0 onward records the language. (#4505)
+- `rh setup check` reports a repository host config that still holds repo-harness hook commands, and you delete those commands by hand. `rh init` and `rh upgrade` do not edit these files. (#4505)
+- A saved seat on a retired model no longer launches. GPT-6.2 Sol and GPT-6.1 Terra are retired, on native Codex and on Pi. Launch, dispatch and review stop with `seats_config_migration_required`. (#4512)
+- `rh update` moves each saved seat, worker, owner route and Pi sub-agent model from a retired model to GPT-6.3 Astra at the same effort, and prints each change. The orchestrator seat cannot run Astra, so it gets its default route. This replaces the rule of #4388 that a saved Sol choice stays unchanged. A custom model id stays. (#4512)
+- The Desktop app builds with NSH 0.11.0, dev-ui 0.9.0 and nsh-design 0.6.0. Fields for names, model ids and searches turn off automatic correction, and the chat inputs turn it off on Windows, where NSH 0.11 turns it on by default. A Select list is as wide as its widest option. New projects get NSH 0.11. (#4521)
+
+### Fixed
+
+- In the Desktop conversation, two workers on one issue each show the state, the age and the pull request of their own seat. Before, both rows showed the seat that was running. The plan at an office desk uses the same link. (#4499)
+- `rh doctor` asks Codex for the trust status of each repo-harness hook. It warns and names the hooks that Codex skips, and it says that the status is unknown when Codex gives no answer. Before, the check counted old trust entries and reported `ok` while Codex skipped every hook. (#4514)
+- `rh update` shows the Codex `/hooks` review step again when it changes the hooks. The candidate handoff dropped it. (#4514)
+- `rh update` shows and names each setting that it changes when it moves a seat off a retired model: the runtime and effort of the orchestrator seat, and each worker whose tools and sub-agents the merged worker does not keep. The orchestrator seat gets a default route on a host that is on and that can hold its owner route. If no route can hold it, the update removes the owner route and says so. It also says when the new Pi route cannot start the stored sub-agents, which it then removes, when that route cannot start at all, and when no host that is on has a default route. (#4517)
+- `rh update` also replaces a retired model at `seats.routing.low_quota_explorer`, and `rh seats pool` no longer offers a retired model that Codex still lists. (#4517)
+- `rh publication readiness` reads the jobs of a workflow run in pages of 30. GitHub answered HTTP 502 to one request for 100 jobs on a large run with more than one attempt, so the readiness check failed on a green pull request. An incomplete page or a job count that changes between pages still stops the check. (#4523)
+
+### Removed
+
+- The readers and one-time moves for install state protocols 1 to 4, ledger protocols 1 to 4, the protocol 3 manifest, the agent fleet receipt, the configuration receipt and `~/.repo-harness/replaced-agents` are gone. A `replaced-agents` directory stays where it is. (#4505)
+- `rh upgrade` and `rh init` know only the files that releases from 0.38.0 onward wrote. A leftover that only an older release wrote stays in the repository, and rh does not list it. Preview and apply `rh upgrade --registered` with 0.44.1 before you update, to clean such repositories. That command names each repository that it skips, for example one with uncommitted changes. (#4505)
+- `rh upgrade --include-state-artifacts` is gone. It selected merge-gate state and v0.10.0 archives, which no release from 0.38.0 onward writes. (#4505)
+
+### Tests
+
+- The daily macOS path tests and the macOS option of `probe.yml` use `macos-15-intel`. GitHub had too few arm64 runners, so the daily job was often cancelled before it started. (#4496)
+
+### Upgrade
+
+- Update the Desktop and `rh` together. The Desktop conversation uses protocol 2, and it refuses the conversation of an older or a newer `rh`. (#4499)
+- Before you update, run `rh upgrade --registered` with 0.44.1 and read the preview. Then run the `Apply` command that it prints. 0.45.0 does not know the repository files that a release before 0.38.0 wrote. (#4505)
+- Close the worker terminals that run on GPT-6.2 Sol or GPT-6.1 Terra before `rh update`. The update gives these worker seats a new id, and it stops while a terminal uses the old id. (#4512)
+
 ## [0.44.1] - 2026-12-23
 
 ### Fixed
