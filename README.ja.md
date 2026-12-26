@@ -33,6 +33,8 @@ irm https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.ps1 
 
 `rh update --report-language follow` で、選択したホストのユーザーファイルに `global-working-rules` と `harness-workflow` を追加します。後者は `.ai/harness/policy.json` があるリポジトリだけに適用されます。リポジトリのルールが優先されます。個人の指示はマーカーの外に書き、`rh setup check` で各ホストを確認します。
 
+`rh init` はリポジトリ直下の `AGENTS.md`、`CLAUDE.md`、`GEMINI.md`、`package.json` を変更しません。ホストの更新後、`rh upgrade` で内容を確認してから `rh upgrade --apply` を実行します。登録済みの全ホストに両方のブロックがそろい、ファイルの内容が Git の HEAD とインデックスに一致する場合に限り、リリース済みのファイルまたは一致するセクションを削除します。
+
 ## 最初のコマンド
 
 対象リポジトリのルートでプレビューし、次に適用します。

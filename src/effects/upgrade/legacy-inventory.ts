@@ -8,9 +8,9 @@ import { hashManagedTree, installedCopyTreeOptions, OWNER_MARKER } from '../mana
 import { isRepoHarnessSourceCheckout } from '../source-checkout';
 import { loadWorkflowContractAsset } from '../../core/adoption/workflow-contract-asset';
 import { CLI_NAME, namesRetiredCli, RETIRED_CLI_NAME } from '../../core/skill-surface/cli-name';
-import { MANAGED_PACKAGE_SCRIPTS } from '../../core/adoption/package-scripts';
+import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import { runGit } from '../git/run-git';
-import { isReleasedPackageScript, isReleasedReferenceConfig } from './released-values';
+import { isReleasedPackageScript, isReleasedPackageScriptKey, isReleasedReferenceConfig, withoutReleasedRootRules } from './released-values';
 import { parseSkillSurfaceCatalog, type SkillSurfacePackage } from '../../core/skill-surface/catalog';
 
 export interface LeftoverItem {
@@ -19,8 +19,8 @@ export interface LeftoverItem {
   readonly path: string;
   readonly retiredBy: string;
   readonly ownership: 'owned-clean' | 'owned-modified' | 'unowned';
-  readonly proof: 'manifest' | 'owner-marker' | 'historical-fingerprint' | 'generated-shape' | null;
-  readonly action: 'remove' | 'refresh' | 'report';
+  readonly proof: 'manifest' | 'owner-marker' | 'historical-fingerprint' | 'generated-shape' | 'released-root' | null;
+  readonly action: 'remove' | 'refresh' | 'strip' | 'report';
   readonly sourcePath?: string;
   readonly expectedSourceHash?: string;
   readonly sourceSurface?: 'canonical-skill' | 'command-facade';
@@ -34,6 +34,7 @@ export interface LeftoverItem {
 }
 
 export interface LegacyInventoryOptions {
+  readonly skipRootContext?: boolean;
   readonly scope: 'project' | 'global' | 'all';
   readonly cwd: string;
   readonly home: string;
@@ -60,7 +61,6 @@ interface RetirementAction {
   readonly otherContent?: 'user';
   readonly fingerprints?: Readonly<Record<string, string>>;
   readonly historicalFingerprints?: Readonly<Record<string, readonly string[]>>;
-  readonly sourcePaths?: Readonly<Record<string, string>>;
 }
 interface Contract { readonly installedCopyIncludes?: readonly string[]; readonly installedCopyExcludes?: readonly string[]; readonly helpers?: { readonly scripts?: readonly string[]; readonly internal?: readonly string[] }; readonly migrations?: { readonly upgrade?: { readonly actions?: readonly RetirementAction[] } } }
 /** The path record of a host path, or null when the install owns no record of it. */
@@ -143,7 +143,7 @@ function actionsOf(): readonly RetirementAction[] {
     }
   }
   for (const action of actions) {
-    if (!['remove', 'refresh'].includes(action.action ?? '') || action.ownership !== 'known_generated') continue;
+    if (action.action !== 'remove' || action.ownership !== 'known_generated') continue;
     const paths = action.paths ?? [];
     if (action.cleanupMode === 'exact_fingerprint') {
       if (new Set(paths).size !== paths.length) throw new Error(`duplicate path in exact-fingerprint migration action ${action.id ?? '<unnamed>'}`);
@@ -306,21 +306,19 @@ export function hashUpgradeSource(
 
 type AddItem = (item: LeftoverItem) => void;
 
-function refreshItem(
-  options: LegacyInventoryOptions, location: LeftoverItem['location'], path: string, sourcePath: string,
-  action: RetirementAction, contractPath: string, owned: OwnedPathLookup, surface: LeftoverItem['surface'],
-  sourceSurface?: LeftoverItem['sourceSurface'],
+function skillRefreshItem(
+  options: LegacyInventoryOptions, path: string, sourcePath: string, owned: OwnedPathLookup,
+  sourceSurface: NonNullable<LeftoverItem['sourceSurface']>,
 ): LeftoverItem | null {
-  const root = location === 'project' ? options.cwd : options.home;
-  const base = { location, surface, path, retiredBy: surface === 'skill' ? 'current-package-skill' : action.id ?? 'stale-project-copy' };
-  if (!isLegacyPathSafe(root, path)) return { ...base, ownership: 'unowned', proof: null, action: 'report', reason: 'Copy path has a protected symlink, a non-directory ancestor or an entry that rh cannot inspect.' };
+  const base = { location: 'global', surface: 'skill', path, retiredBy: 'current-package-skill' } as const;
+  if (!isLegacyPathSafe(options.home, path)) return { ...base, ownership: 'unowned', proof: null, action: 'report', reason: 'Copy path has a protected symlink, a non-directory ancestor or an entry that rh cannot inspect.' };
   const snapshot = legacyPathSnapshot(path);
   if (!snapshot) return null;
   const expectedSourceHash = hashUpgradeSource(sourcePath, options.packageRoot, sourceSurface);
-  if (expectedSourceHash === null || (surface === 'skill' && !stat(sourcePath)?.isDirectory())) return { ...base, ownership: 'unowned', proof: null, action: 'report', reason: 'Package source has a protected symlink or is missing.' };
+  if (expectedSourceHash === null || !stat(sourcePath)?.isDirectory()) return { ...base, ownership: 'unowned', proof: null, action: 'report', reason: 'Package source has a protected symlink or is missing.' };
   // A current source link needs no refresh. No link target is opened here.
   if (snapshot.kind === 'symlink' && resolve(dirname(path), snapshot.symlinkTarget!) === resolve(sourcePath)) return null;
-  const ownership = classify(path, snapshot, action, contractPath, owned);
+  const ownership = classify(path, snapshot, {}, path, owned);
   if (snapshot.contentHash === expectedSourceHash) {
     // This item also prevents a retired-facade action from removing a current package copy.
     return { ...base, ...ownership, action: 'report',
@@ -348,24 +346,51 @@ function scanInstalledSkills(options: LegacyInventoryOptions, owned: OwnedPathLo
     for (const host of ['.claude', '.codex', '.agents']) {
       const contractPath = `${host}/skills/${pkg.name}`;
       const path = join(options.home, contractPath);
-      const item = refreshItem(options, 'global', path, sourcePath,
-        { id: 'stale-installed-skills' }, contractPath, owned, 'skill',
+      const item = skillRefreshItem(options, path, sourcePath, owned,
         pkg.kind === 'router' ? 'canonical-skill' : 'command-facade');
       if (item && item.reason !== 'Installed copy already matches the current package.') add(item);
     }
   }
 }
 
-function scanProjectRefresh(options: LegacyInventoryOptions, actions: readonly RetirementAction[], owned: OwnedPathLookup, add: AddItem): void {
-  for (const action of actions) {
-    if (action.action !== 'refresh' || action.location !== 'project' || action.ownership !== 'known_generated') continue;
-    for (const contractPath of action.paths ?? []) {
-      const source = action.sourcePaths?.[contractPath];
-      if (!source || isAbsolute(contractPath) || contractPath.split('/').includes('..') || isAbsolute(source) || source.split('/').includes('..')) throw new Error(`unsafe or missing refresh source for ${contractPath}`);
-      const item = refreshItem(options, 'project', resolve(options.cwd, contractPath), resolve(options.packageRoot, source), action, contractPath, owned, 'file');
-      if (item && item.reason !== 'Installed copy already matches the current package.') add(item);
-    }
+export const ROOT_CONTEXT_FILES = ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md'] as const;
+
+/** A staged edit can differ from HEAD even when the worktree bytes match it. */
+function restorableRootFile(root: string, name: string, bytes: Buffer, mode: number): boolean {
+  const env = withoutRepositorySelectingGitEnv();
+  const git = (args: string[], input?: Buffer) => {
+    const result = gitSpawnSync(['--no-optional-locks', '--no-replace-objects', '-C', root, ...args], { env, input, encoding: 'utf8' });
+    return result.status === 0 ? result.stdout.trimEnd() : null;
+  };
+  const hash = git(['hash-object', '--stdin', '--no-filters'], bytes);
+  if (!hash) return false;
+  const listed = git(['ls-tree', 'HEAD', '--', name]);
+  const permissions = listed?.split(' ')[0];
+  if (permissions !== '100644' && permissions !== '100755') return false;
+  if (process.platform !== 'win32' && Boolean(mode & 0o100) !== (permissions === '100755')) return false;
+  return listed === `${permissions} blob ${hash}\t${name}`
+    && git(['ls-files', '--stage', '--', name]) === `${permissions} ${hash} 0\t${name}`;
+}
+
+export function rootContextRemovals(root: string): LeftoverItem[] {
+  if (isRepoHarnessSourceCheckout(root)) return [];
+  const items: LeftoverItem[] = [];
+  for (const name of ROOT_CONTEXT_FILES) {
+    const path = join(root, name);
+    if (!isLegacyPathSafe(root, path, false)) continue;
+    const entry = stat(path);
+    if (!entry?.isFile() || entry.nlink !== 1) continue;
+    const bytes = readFileSync(path);
+    const remaining = withoutReleasedRootRules(bytes);
+    if (remaining === undefined) continue;
+    const clean = restorableRootFile(root, name, bytes, Number(entry.mode));
+    items.push({ location: 'project', surface: 'file', path, retiredBy: 'released-root-rules', proof: 'released-root',
+      ownership: clean ? 'owned-clean' : 'owned-modified', expectedContentHash: sha256Prefixed(bytes),
+      action: !clean ? 'report' : remaining === null ? 'remove' : 'strip',
+      reason: clean ? 'Remove only released root rules. Git HEAD holds the original file.'
+        : 'Git HEAD, the index and the worktree must match. Keep this file.' });
   }
+  return items;
 }
 
 function scanGlobalDocuments(options: LegacyInventoryOptions, actions: readonly RetirementAction[], add: AddItem, packages: readonly SkillSurfacePackage[]): void {
@@ -434,14 +459,7 @@ function rootRunTarget(args: string): string | null {
   return null;
 }
 
-/**
- * `rh run` resolves only the public helpers in the shipped registry, init deletes
- * generated script keys that other scripts may still run, and the
- * `repo-harness` command is retired. Each fails at run time. User scripts stay
- * as they are; the report lists each key and command. A managed key whose
- * value is neither current nor released is the user's: init keeps it, and the
- * report names it whatever command it runs.
- */
+/** Report broken script references and edits to previously shipped keys without changing the manifest. */
 function scanPackageScripts(root: string, add: AddItem): void {
   const path = join(root, 'package.json');
   if (!isLegacyPathSafe(root, path, false) || !stat(path)?.isFile()) return;
@@ -459,10 +477,9 @@ function scanPackageScripts(root: string, add: AddItem): void {
   const resolves = (runner: string, target: string): boolean => Object.hasOwn(scripts, target)
     || (runner === 'bun' && (stat(join(root, target)) !== null || stat(join(root, 'node_modules/.bin', target)) !== null));
   const customized = Object.entries(scripts).flatMap(([key, command]) =>
-    Object.hasOwn(MANAGED_PACKAGE_SCRIPTS, key) && MANAGED_PACKAGE_SCRIPTS[key] !== command && !isReleasedPackageScript(key, command) ? [`${key}: ${JSON.stringify(command)}`] : []);
+    isReleasedPackageScriptKey(key) && !isReleasedPackageScript(key, command) ? [`${key}: ${JSON.stringify(command)}`] : []);
   const findings = Object.entries(scripts).flatMap(([key, command]) => {
-    // init replaces a managed key whose value is current or released, so only an edited value is the user's.
-    if (typeof command !== 'string' || MANAGED_PACKAGE_SCRIPTS[key] === command || isReleasedPackageScript(key, command)) return [];
+    if (typeof command !== 'string' || isReleasedPackageScript(key, command)) return [];
     const retired = [...command.matchAll(/(?<![\w./@-])(?:rh|repo-harness) run ([^\s;&|'"`)]+)/g)]
       .map((match) => match[1]!).filter((helper) => !runnable.has(helper));
     const replacement = retired.some((helper) => ['contract-worktree', 'contract-worktree.sh'].includes(helper))
@@ -475,7 +492,7 @@ function scanPackageScripts(root: string, add: AddItem): void {
     return retired.length > 0 || missing.length > 0 || retiredCli.length > 0 ? [`${key}: ${command}${[...retiredCli, ...replacement, ...missing].join('')}`] : [];
   });
   const customizedNotice = customized.length === 0 ? ''
-    : `Package scripts that init manages differ from every released value; init and upgrade keep them: ${customized.join('; ')}`;
+    : `These package scripts differ from every released value. Review them in package.json: ${customized.join('; ')}`;
   if (findings.length === 0) {
     if (customized.length > 0) {
       add({ location: 'project', surface: 'file', path, retiredBy: 'customized-managed-value', ownership: 'unowned', proof: null, action: 'report', advisory: true, reason: customizedNotice });
@@ -486,14 +503,8 @@ function scanPackageScripts(root: string, add: AddItem): void {
     reason: `Package scripts call a helper that rh run does not expose, a script that package.json does not define, or the retired ${RETIRED_CLI_NAME} command; review them without automatic edits: ${findings.join('; ')}${customizedNotice && `. ${customizedNotice}`}` });
 }
 
-/**
- * Files that init writes once and the user owns afterward, and the policy that the user edits.
- * A line that names the retired command gets an advisory report: the package keeps the name, so
- * prose mentions stay. A package script line is a command, so that report stays pending.
- * Init and upgrade rewrite only managed bytes.
- * An unchanged released root context is a refresh item instead, which replaces this report.
- */
-const USER_OWNED_PROJECT_TEXT = ['CLAUDE.md', 'AGENTS.md', 'tasks/lessons.md', '.ai/harness/policy.json'] as const;
+/** A name in prose is advisory. A script that invokes the retired command stays pending. */
+const USER_OWNED_PROJECT_TEXT = [...ROOT_CONTEXT_FILES, 'tasks/lessons.md', '.ai/harness/policy.json'] as const;
 
 function scanRetiredCliCalls(root: string, add: AddItem): void {
   for (const name of USER_OWNED_PROJECT_TEXT) {
@@ -692,6 +703,7 @@ export function planLegacyLeftovers(options: LegacyInventoryOptions): { items: L
   if (projectEnabled) {
     const retiredPaths = actions.filter((action) => (action.location ?? 'project') === 'project' && action.action === 'remove' && action.otherContent !== 'user').flatMap((action) => [...(action.paths ?? [])]).filter((path) => !path.includes('*'));
     const root = resolve(options.cwd);
+    if (!options.skipRootContext) rootContextRemovals(root).forEach(add);
     const scanDocument = (path: string): void => {
       if (!isLegacyPathSafe(root, path, false) || !stat(path)?.isFile()) return;
       const content = readFileSync(path, 'utf8');
@@ -699,7 +711,7 @@ export function planLegacyLeftovers(options: LegacyInventoryOptions): { items: L
       add({ location: 'project', surface: 'file', path, retiredBy: 'retired-script-reference', ownership: 'unowned', proof: null, action: 'report',
         reason: 'Document refers to a retired path; review it without automatic edits.' });
     };
-    for (const name of ['AGENTS.md', 'CLAUDE.md']) scanDocument(join(root, name));
+    for (const name of ROOT_CONTEXT_FILES) scanDocument(join(root, name));
     const walk = (directory: string): void => {
       if (!isLegacyPathSafe(root, directory, false) || !stat(directory)?.isDirectory()) return;
       for (const name of readdirSync(directory).sort()) {
@@ -723,7 +735,6 @@ export function planLegacyLeftovers(options: LegacyInventoryOptions): { items: L
       }
     }
   }
-  if (projectEnabled) scanProjectRefresh(options, actions, owned, add);
   if (options.scope !== 'project') {
     scanInstalledSkills(options, owned, add, packages);
     scanGlobalDocuments(options, actions, add, packages);

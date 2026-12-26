@@ -989,7 +989,7 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       }
 
       // P2 ablation-rule-path-loses-whitespace: preserve trailing whitespace when resolving paths.
-      expect(() => loadAblationRule('assets/templates/root-context.md ', ROOT))
+      expect(() => loadAblationRule('assets/templates/spec.template.md ', ROOT))
         .toThrow('ablation rule file not found or unreadable');
       const trailingSpaceRule = join(dir, 'rule-trailing-space.md ');
       writeFileSync(trailingSpaceRule, 'Keep trailing whitespace filenames addressable.\n');
@@ -1067,7 +1067,6 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       expect(result.exitCode, result.stderr.toString()).toBe(0);
       const report = validateHarnessBenchmarkReport(reportPath);
       const lessonsBytes = statSync(join(ROOT, 'tasks/lessons.md')).size;
-      const rootContextBytes = statSync(join(ROOT, 'assets/templates/root-context.md')).size;
 
       const budgets = new Set<number>();
       for (const record of report.records) {
@@ -1081,7 +1080,7 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       expect(budgets.size).toBe(1);
       const [budget] = [...budgets];
       expect(budget).toBeGreaterThan(CODEX_DEFAULT_PROJECT_DOC_MAX_BYTES);
-      expect(budget).toBeGreaterThanOrEqual(lessonsBytes + rootContextBytes);
+      expect(budget).toBeGreaterThanOrEqual(lessonsBytes);
 
       // Verify exact prepared workspace/home measurement helper and command builder.
       const workspace = join(dir, 'workspace');
@@ -1107,19 +1106,29 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
 
   test('rejects an ablation rule whose text already exists in the control instructions', () => {
     const dir = mkdtempSync(join(tmpdir(), 'harness-ablation-duplicate-control-'));
+    const runsRoot = join(ROOT, '.ai/harness/runs');
+    mkdirSync(runsRoot, { recursive: true });
+    const scratch = mkdtempSync(join(runsRoot, 'test-control-'));
     try {
       const shippedRulePath = join(dir, 'shipped-rule.md');
       writeFileSync(
         shippedRulePath,
         'Never modify or delete a test assertion to make a test pass; justify every necessary test change item by item in the PR.\n',
       );
+      // Duplicate detection needs a rule that the seed repository actually supplies.
+      const seed = join(scratch, 'seed');
+      cpSync(join(ROOT, 'evals/fixtures/harness-regressions'), seed, { recursive: true });
+      cpSync(shippedRulePath, join(seed, 'AGENTS.md'));
+      const manifest = join(scratch, 'manifest.json');
+      const base = JSON.parse(readFileSync(join(ROOT, 'evals/harness/regressions.json'), 'utf8'));
+      writeFileSync(manifest, JSON.stringify({ ...base, seed: relative(ROOT, seed).replaceAll('\\', '/') }));
       const reportPath = join(dir, 'redundant.json');
       const res = Bun.spawnSync(
         [
           process.execPath,
           join(ROOT, 'scripts/run-harness-profile-benchmark.ts'),
           '--dry-run',
-          '--manifest', 'evals/harness/regressions.json',
+          '--manifest', manifest,
           '--ablation-rule', shippedRulePath,
           '--report', reportPath,
         ],
@@ -1181,7 +1190,7 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
             process.execPath,
             join(ROOT, 'scripts/run-harness-profile-benchmark.ts'),
             '--dry-run',
-            '--manifest', 'evals/harness/regressions.json',
+            '--manifest', manifest,
             '--ablation-rule', wrappedCliPath,
             '--report', wrappedCliReport,
           ],
@@ -1209,7 +1218,7 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
           process.execPath,
           join(ROOT, 'scripts/run-harness-profile-benchmark.ts'),
           '--dry-run',
-          '--manifest', 'evals/harness/regressions.json',
+          '--manifest', manifest,
           '--ablation-rule', wrappedNewPath,
           '--report', wrappedNewCliReport,
         ],
@@ -1224,6 +1233,7 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
         loadAblationRule(nonYamlBetweenRulesPath, ROOT),
       )).not.toThrow();
     } finally {
+      rmSync(scratch, { recursive: true, force: true });
       rmSync(dir, { recursive: true, force: true });
     }
   }, 30_000);
@@ -2112,7 +2122,7 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       const baseManifest = JSON.parse(readFileSync(join(ROOT, 'evals/harness/regressions.json'), 'utf-8')) as Record<string, unknown>;
 
       // 1. Fresh-home `rh install` without --report-language skips Global Working Rules, so rules that occur only in
-      // Global Working Rules (and not in root-context.md) are eligible in dry-run for both Codex and Claude.
+      // Global Working Rules are eligible in dry-run for both Codex and Claude.
       const globalOnlyRulePath = join(dir, 'global-only-rule.md');
       writeFileSync(globalOnlyRulePath, 'Prefer first principles over pattern matching.\n');
       for (const provider of ['codex', 'claude'] as const) {
@@ -2129,22 +2139,21 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
         expect(validateHarnessBenchmarkReport(reportPath).ablation_rule_sha256).toBe(report.ablation_rule_sha256);
       }
 
-      // Standard adoption (`rh init --mode standard`) preserves an existing blank root AGENTS.md / CLAUDE.md rather than
-      // replacing it with root-context.md, so a root-context-only rule is eligible when blank AGENTS.md/CLAUDE.md exists
-      // and rejected only when the file is absent from the seed.
+      // Init leaves absent and blank root files alone on both hosts.
       const rootTemplateOnlyRulePath = join(dir, 'root-template-only.md');
       writeFileSync(
         rootTemplateOnlyRulePath,
         'Map entry points, sibling callers, and the authority that owns the invariant.\n',
       );
-      await expect(runHarnessProfileBenchmark({
+      const absent = await runHarnessProfileBenchmark({
         execute: false,
         provider: 'codex',
         scenario: [],
         manifest: join(ROOT, 'evals/harness/regressions.json'),
-        report: join(dir, 'root-template-absent-seed-should-fail.json'),
+        report: join(dir, 'absent-root-seed.json'),
         ablationRule: rootTemplateOnlyRulePath,
-      })).rejects.toThrow('already occurs in control instructions (AGENTS.md (root-context.md))');
+      });
+      expect(absent.records).toHaveLength(8);
 
       const blankRootSeedDir = join(repoScratch, 'blank-root-seed');
       cpSync(resolve(ROOT, 'evals/fixtures/harness-regressions'), blankRootSeedDir, { recursive: true });
@@ -2166,7 +2175,7 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
         expect(validateHarnessBenchmarkReport(blankReportPath).ablation_rule_sha256).toBe(blankReport.ablation_rule_sha256);
       }
 
-      // Dry-run Codex byte budget omits uninstalled Global Working Rules and unprojected root-context.md when AGENTS.md exists.
+      // Dry-run Codex byte budget omits uninstalled Global Working Rules.
       const largeUniqueRulePath = join(dir, 'large-unique-rule.md');
       writeFileSync(largeUniqueRulePath, `${'x'.repeat(35_000)}\n`);
       const extractCodexBudget = (report: { records: Array<{ command: string[] }> }): number => {
@@ -2191,10 +2200,9 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
         report: join(dir, 'budget-blank-agents.json'),
         ablationRule: largeUniqueRulePath,
       });
-      const rootContextBytes = statSync(join(ROOT, 'assets/templates/root-context.md')).size;
       const absentBudget = extractCodexBudget(absentAgentsReport);
       const blankBudget = extractCodexBudget(blankAgentsReport);
-      expect(absentBudget - blankBudget).toBe(rootContextBytes);
+      expect(blankBudget - absentBudget).toBe(2);
 
       // 2. Claude project .claude/rules/**/*.md and @imported files contaminate control in both live and dry-run checks.
       const utcRuleText = 'Use UTC for all documentation timestamps.\n';

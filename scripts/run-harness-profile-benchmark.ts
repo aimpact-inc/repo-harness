@@ -17,6 +17,7 @@ import {
   HOOK_EVENT_TELEMETRY_PROTOCOL,
   type HookEventTelemetryRecord,
 } from '../src/cli/hook/event-telemetry';
+import { selectCodexContext } from '../src/effects/host-config/gate/host-paths';
 import { preflightGlobalContextRefresh } from '../src/cli/installer/global-context';
 import { readSegmentedLog } from '../src/effects/segmented-log';
 import { dispatchInputRelativePath, isHarnessOwnedDispatchInput, renderDispatchInputDocument } from '../src/core/board/seats-dispatch/dispatch-input';
@@ -1163,21 +1164,13 @@ export function renderAblationRuleBlock(rule: LoadedAblationRule): string {
   ].join('\n');
 }
 
-function isNonEmptyCodexDocFile(filePath: string): boolean {
-  try {
-    if (!statSync(filePath).isFile()) return false;
-    return readFileSync(filePath, 'utf-8').trim().length > 0;
-  } catch {
-    return false;
-  }
-}
-
 export function selectCodexDocInDirectory(dir: string): string | null {
-  for (const filename of ['AGENTS.override.md', 'AGENTS.md'] as const) {
-    const candidate = join(dir, filename);
-    if (isNonEmptyCodexDocFile(candidate)) return candidate;
-  }
-  return null;
+  return selectCodexContext(dir, path => {
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    if (entry?.isSymbolicLink()) assertSafeAblationWriteTarget(path);
+    if (!entry?.isFile()) return null;
+    try { return readRegularFileNoFollowIfExists(path); } catch { return null; }
+  })?.path ?? null;
 }
 
 function pathEntryExists(filePath: string): boolean {
@@ -1445,7 +1438,6 @@ function projectDryRunFreshHomeGlobalRules(root: string, provider: BenchmarkProv
 
 function estimateDryRunTreatmentDocBytes(root: string, seed: string, rule: LoadedAblationRule): number {
   const workspaceDocs = collectCodexWorkspaceDocPaths(seed);
-  const rootTemplate = join(root, 'assets/templates/root-context.md');
   const projectedGlobalRules = projectDryRunFreshHomeGlobalRules(root, 'codex');
   let total = 0;
   let docCount = 0;
@@ -1460,13 +1452,8 @@ function estimateDryRunTreatmentDocBytes(root: string, seed: string, rule: Loade
   const rootAgentsPath = join(seed, 'AGENTS.md');
   const rootSelected = selectCodexDocInDirectory(seed);
   const rootAgentsExists = pathEntryExists(rootAgentsPath);
-  const installsRootTemplate = rootSelected === null && !rootAgentsExists && existsSync(rootTemplate);
-  if (installsRootTemplate) {
-    total += readFileSync(rootTemplate).byteLength + (docCount > 0 ? 2 : 0);
-    docCount += 1;
-  }
   const block = renderAblationRuleBlock(rule);
-  if (rootSelected !== null || installsRootTemplate) {
+  if (rootSelected !== null) {
     total += Buffer.byteLength(`\n\n${block}`, 'utf-8');
   } else {
     const existing = rootAgentsExists ? readRegularFileNoFollowIfExists(rootAgentsPath) : '';
@@ -1615,7 +1602,6 @@ function collectClaudeDirectoryInstructionDocs(
     labelPrefix: string;
     primaryRelativePaths: readonly string[];
     rulesRelativeDir: string;
-    fallbackRootTemplate?: string;
     includeNestedMemory?: boolean;
   },
 ): Array<{ label: string; content: string }> {
@@ -1649,20 +1635,7 @@ function collectClaudeDirectoryInstructionDocs(
     }
   };
 
-  const [firstPrimary, ...otherPrimaries] = options.primaryRelativePaths;
-  if (firstPrimary) {
-    const firstPath = join(rootDir, firstPrimary);
-    if (pathEntryExists(firstPath)) {
-      loadFileAndImports(firstPath, 0);
-    } else if (options.fallbackRootTemplate && existsSync(options.fallbackRootTemplate)) {
-      const templateContent = readFileSync(options.fallbackRootTemplate, 'utf-8');
-      docs.push({ label: `${options.labelPrefix}${firstPrimary} (root-context.md)`, content: templateContent });
-      for (const importRef of extractClaudeMarkdownImports(templateContent)) {
-        loadFileAndImports(resolve(rootReal, importRef), 1);
-      }
-    }
-  }
-  for (const relPath of otherPrimaries) {
+  for (const relPath of options.primaryRelativePaths) {
     loadFileAndImports(join(rootDir, relPath), 0);
   }
 
@@ -1890,7 +1863,6 @@ function collectDryRunControlInstructionDocs(
       content: projectedGlobalRules,
     });
   }
-  const rootTemplate = join(root, 'assets/templates/root-context.md');
   if (provider === 'codex') {
     const seedDocs = collectCodexWorkspaceDocPaths(seed);
     for (const docPath of seedDocs) {
@@ -1899,15 +1871,11 @@ function collectDryRunControlInstructionDocs(
         content: readFileSync(docPath, 'utf-8'),
       });
     }
-    if (selectCodexDocInDirectory(seed) === null && !pathEntryExists(join(seed, 'AGENTS.md')) && existsSync(rootTemplate)) {
-      docs.push({ label: 'AGENTS.md (root-context.md)', content: readFileSync(rootTemplate, 'utf-8') });
-    }
   } else {
     docs.push(...collectClaudeDirectoryInstructionDocs(seed, {
       labelPrefix: '',
       primaryRelativePaths: ['CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md'],
       rulesRelativeDir: '.claude/rules',
-      fallbackRootTemplate: rootTemplate,
       includeNestedMemory: true,
     }));
   }

@@ -2,59 +2,49 @@
 
 ## Release scope
 
-- Prepare the npm package `repo-harness@0.45.0`. The previous release is `v0.44.1` at `44566f4426f993e8f6860cfd74b2642880644c13`. The source before this preparation is `5d126182fec094d161587975145b54fe04d9567e`.
-- The release is a minor version, not 0.44.2, because it breaks two contracts: `rh update` refuses a host older than 0.38.0, and `rh upgrade` and `rh init` know only the repository files of releases from 0.38.0 onward (#4505).
-- It also moves saved seats off GPT-6.2 Sol and GPT-6.1 Terra to GPT-6.3 Astra (#4512, #4517), makes `rh doctor` report Codex hooks that are not trusted (#4514), and builds the Desktop app with NSH 0.11.0 (#4521). See [the changelog](../../docs/CHANGELOG.md) for the full list.
-- The archctx and archctx-contracts pins stay at 0.21.3. `oxc-parser` 0.164.0 is a new runtime dependency (#4503).
-- The owner asked for this release on 2026-12-26. This change prepares the release. Publication and the Git tag remain owner actions.
+This is one untagged candidate for `repo-harness@0.45.0`. The previous release is `v0.44.1` at `44566f4426f993e8f6860cfd74b2642880644c13`. The owner retains publication and tag creation.
+
+- Direct upgrade starts at 0.38.0. Repository cleanup covers files from that release onward (#4505).
+- Sync replaces balanced managed blocks. Uninstall removes them. Both operations save edited files to the vault first (#4524).
+- The host now supplies `harness-workflow`. Init leaves root instructions and `package.json` alone. Upgrade removes released rules only after host, Git and backup checks. A migration PR raises the policy minimum to 0.45.0 unless it is already higher (#4525).
+- Saved seats move off retired models (#4512, #4517). Workers can use `lean` or `guided` instructions (#4526). The default is `guided`. Test guidance now ties expected outcomes and assertion changes to the requirement (#4527).
+- The rehearsal exercises a used installation (#4528). A repeat update preserves current skill links and the ledger (#4532).
+- The board collection selector now names `collectBoard`. The architecture freshness issue #4522 is resolved.
+- The archctx and archctx-contracts pins stay at 0.21.3. The parser is `oxc-parser` 0.164.0 (#4503). Desktop uses NSH 0.11.0 (#4521). See the [changelog](../../docs/CHANGELOG.md) for the full scope.
 
 ## Upgrade
 
-Do these steps in this order on each host.
+1. For a host older than 0.38.0, follow the printed bridge instructions through 0.40.2. On 0.44.1, preview `rh upgrade --registered` and review the listed repositories before applying any cleanup of files from releases before 0.38.0.
+2. Let workers on GPT-6.2 Sol or GPT-6.1 Terra finish and close those terminals. Move personal instructions and ignore rules outside managed markers. Resolve unbalanced markers before updating.
+3. Update to 0.45.0. Use `rh update --version 0.45.0 --report-language follow` to opt in when no language is recorded. Review the seat changes, vault copies and removed ignore lines. Update Desktop with the CLI for conversation protocol 2 (#4499).
+4. Check `rh --version`, `rh doctor` and `rh setup check`. Review untrusted Codex hooks with `/hooks` (#4514). Confirm both instruction blocks on each selected host. A nonblank Codex `AGENTS.override.md` takes precedence over `AGENTS.md`. Resolve that conflict before migrating.
+5. Preview `rh upgrade --registered` again. Update reports pending repositories without writing to them. For reviewed cleanup, use the preview revision with `rh upgrade --registered --apply`. Add `--pr` for a separate refresh PR per repository. Review project text and the policy minimum before merge.
 
-1. On 0.44.1, run `rh upgrade --registered` and read the preview. Then run the `Apply` command that it prints. 0.45.0 does not know repository files that only a release before 0.38.0 wrote.
-2. Let each worker terminal on GPT-6.2 Sol or GPT-6.1 Terra finish, or close it. `rh update` stops while a live terminal has an old worker id.
-3. Run `rh update --version 0.45.0`. Read the seat changes that it prints. Check `rh --version`.
-4. Run `rh doctor`. If it names Codex hooks that are not trusted, open `codex`, run `/hooks` and trust them.
-5. Update the Desktop app at the same time. The conversation protocol is now 2, and an older app refuses it.
+## Acceptance for the combined candidate
 
-A host older than 0.38.0 goes to 0.40.2 first. `rh update` changes nothing there and prints the commands.
+Record the exact frozen head and both hosted run URLs in the PR evidence. The following checks still need results for the combined head.
 
-## Acceptance environment
+- Verify green `Required / CI`, both I2 reviews and a full CI run with the expensive release cases and package install smoke.
+- Run the `release-rehearsal` lane of `probe.yml` on `ubuntu-latest` and `macos-15-intel`. Each disposable runner installs the published parent, changes hook member order, drops a skill and a fleet record and recreates a skill link. macOS also changes recorded device numbers. The script adds `~/.local/bin` to the macOS path for the parent.
+- Check one candidate tarball fetch on the first update, the CLI version, the archctx link and the absence of the retired CLI link. Check that the user hook, user instruction and user agent survive. Investigate any doctor failure on a watched path. The second update must preserve content, link targets, identities and modification times for all watched paths.
+- Verify `bun scripts/check-released-managed-values.ts` and `bun scripts/check-changelog-released-sections.ts --base origin/main`. The prepared candidate contributes its current managed values. Only released root copies authorize removal.
+- Check the consumer architecture case in `tests/hook-runtime.test.ts` that expects one architecture line for a registry consumer without code facts or a projection manifest (#850).
 
-The upgrade rehearsal ran at `4fbaf78a9ab8068f780fd319b6c4034251ecf846`. Later commits of the release PR change only this checklist.
+## Earlier evidence
+
+These results cover earlier trees only. The [daily run](https://github.com/aimpact-inc/repo-harness/actions/runs/51864001089) covered the earlier source `5d126182fec094d161587975145b54fe04d9567e`. The first preparation used `4fbaf78a9ab8068f780fd319b6c4034251ecf846` for the rehearsal below. Neither tree includes the complete candidate.
 
 - Ubuntu, lane `release-rehearsal` of `probe.yml`: [pass](https://github.com/aimpact-inc/repo-harness/actions/runs/51917747403), with `TARBALL SERVED repo-harness 0.45.0` and `[rehearsal] OK: 0.44.1 -> 0.45.0`.
 - `macos-15-intel`, the same lane: [no result](https://github.com/aimpact-inc/repo-harness/actions/runs/51917749207). The image does not have `~/.local/bin` on `PATH`, so the parent 0.44.1 stopped at `ensure herdr-core` before the candidate started.
 - The owner's Mac, in a disposable HOME, with the packed candidate from a loopback registry: pass. `rh update --version 0.45.0` exited 0, `rh --version` gave 0.45.0, and `rh doctor` had 0 failures. Two worker seats on GPT-6.2 Sol moved to GPT-6.3 Astra at the same effort: one merged into an existing worker, one got a new id. A second update left the configuration, the install state and the hooks byte for byte the same. This is a hand-made run and it does not replace the lane.
 
-## Verification
+## Risks and limits
 
-- The scheduled full daily run of `CI` passed on the source commit: [run](https://github.com/aimpact-inc/repo-harness/actions/runs/51864001089). It runs all tests, the expensive release cases and the package install smoke. Run it again on the release commit before the publish.
-- `Required / CI` on the release PR.
-- `bun scripts/check-released-managed-values.ts` matches the release entries, including the candidate.
-- `bun scripts/check-changelog-released-sections.ts --base origin/main` keeps the bytes of the earlier sections.
-- The consumer architecture smoke is the test "a registry consumer without code facts or a projection manifest gets one architecture line (#850)" in `tests/hook-runtime.test.ts`.
-- #4523 had no changelog fragment, so this preparation writes its entry. It also adds the upgrade step of #4505.
-- Skill eval evidence is unavailable: no skill eval ran for this release.
-
-## Not verified
-
-- The rehearsal updates a fresh machine. `rh update` failed on used hosts after 0.39.0, 0.39.1, 0.40.0 and 0.44.0, and the rehearsal did not find those failures. #4528 adds used-host states to it and is not in this release. After such a failure `rh update` goes back to the old version.
-- The disposable HOME on the Mac had no `codex`, `claude` or `pi`. The Codex hook trust check, the Pi package, the move of an orchestrator seat or an owner route, and the stop on a live worker terminal have only their unit tests.
-- The generated architecture documents of six modules are behind `main` (#4522). The npm package does not contain them.
-
-## Owner steps
-
-After merge, run the read-only preflight from the release checkout.
-
-```sh
-git fetch origin
-RELEASE_REMOTE=origin bash scripts/release-owner-steps.sh plan 0.45.0
-```
-
-Check the bound commit and the upgrade notes. Only the owner starts publication. Keep the saved plan if a publication step stops. Check npm before retrying any step that might have completed.
+- The earlier Mac run had no Codex, Claude or Pi CLI. Hook trust, Pi setup, owner routing and a live worker blocking migration need separate evidence. No skill evaluation is recorded for this release.
+- The hosted rehearsal samples known host states. It excludes external skills, standalone `hc` upgrades and publication. It does not prove the migration on a live project.
+- Keep project instructions for people and tools without rh. Cloud setup must install the Claude profile with a reporting language. Cloud sessions have no hook warning. Hooks before 0.44.0 read the former marker.
+- Root migration keeps uncommitted files. Review changes to ignored files before staging. If host blocks are missing, unbalanced or shadowed, resolve `global_rules_missing` and repeat the preview.
 
 ## Rollback
 
-Before publication, revert the release preparation squash commit. After publication, keep the tag and issue a corrective patch. `rh update` saves the old seat configuration with a `.bak-` name; a host that goes back to 0.44.1 restores it.
+Before publication, withdraw the candidate and revert the repository migration before the host workflow change. For a migrated repository, review local edits and recover files from the Git commit before migration. The repository vault holds the original bytes. For host edits, use the reported vault copies. A return to 0.44.1 also needs the seat configuration from the `.bak-` copy. After publication, keep the tag and issue a corrective patch.

@@ -7,17 +7,24 @@ All notable changes to this skill are documented here.
 ### Breaking
 
 - 0.38.0 is the oldest installation that `rh update` upgrades directly. On an older host, `rh install`, `update`, `upgrade`, `uninstall`, `config restore` and `config gc` change nothing and print two commands: first `bun add -g repo-harness@0.40.2 --no-cache && rh update --version 0.40.2`, then the current release. A host with no install state runs `rh install --no-cli` before that `rh update`. An install state of protocol 1 or 2 gets its 0.25.x steps first. `rh upgrade --registered` checks the host before it changes a repository. Repository records from an older release count too, also when the host has no other installation. (#4505)
+- rh owns the text inside balanced instruction and ignore markers. A sync replaces edits inside the markers. Uninstall removes the block. Before either operation removes edits, rh saves the whole file in the vault and reports the copy. A failed backup or unbalanced markers stop the write. Keep personal instructions and ignore rules outside the markers. (#4524)
+
+### Added
+
+- Each worker seat can use `lean` or `guided` instructions. The default is `guided`. Set the choice in Desktop or with `rh seats set <worker-id> --harness lean|guided`. The claim records the effective choice. The worker keeps its id, tier and tool limits. (#4526)
 
 ### Changed
 
 - The daily CI run stays green when the generated architecture documents are behind main or need a human action. The lane warns, and the daily report opens or updates one reminder issue. An incomplete check and a dead archimap link still fail. (#4502)
 - `CodeBoundaries` and `StateBoundaries` read TypeScript with `oxc-parser` 0.164.0 instead of a parser that repo-harness maintained. Both rules now read `a! / b` as a division. A process-sink finding names the line of the access, not the line of a `typeof` type that names the same member. (#4503)
 - `rh board cosign`, `merge`, `can-merge`, `review`, `cluster` and `retro`, the owner inbox and the operator board read GitHub with concurrent calls. They used a second, serial copy of the board read. The operator board also sends conditional requests, so an unchanged board costs less of the GitHub budget. (#4504)
-- A Global Working Rules block that records no reporting language counts as an edited block: rh keeps it and reports `GLOBAL_RULES_EDITED`. Every release from 0.38.0 onward records the language. (#4505)
 - `rh setup check` reports a repository host config that still holds repo-harness hook commands, and you delete those commands by hand. `rh init` and `rh upgrade` do not edit these files. (#4505)
 - A saved seat on a retired model no longer launches. GPT-6.2 Sol and GPT-6.1 Terra are retired, on native Codex and on Pi. Launch, dispatch and review stop with `seats_config_migration_required`. (#4512)
 - `rh update` moves each saved seat, worker, owner route and Pi sub-agent model from a retired model to GPT-6.3 Astra at the same effort, and prints each change. The orchestrator seat cannot run Astra, so it gets its default route. This replaces the rule of #4388 that a saved Sol choice stays unchanged. A custom model id stays. (#4512)
 - The Desktop app builds with NSH 0.11.0, dev-ui 0.9.0 and nsh-design 0.6.0. Fields for names, model ids and searches turn off automatic correction, and the chat inputs turn it off on Windows, where NSH 0.11 turns it on by default. A Select list is as wide as its widest option. New projects get NSH 0.11. (#4521)
+- `rh update` installs `harness-workflow` beside `global-working-rules` on selected hosts. The workflow applies in repositories with `.ai/harness/policy.json`. Project rules take precedence. Selected Pi can use the reporting language recorded by Claude or Codex. `rh setup check` names hosts with missing blocks. (#4525)
+- `rh init` leaves root instructions and `package.json` to the repository. After `rh update` installs both host blocks, `rh upgrade --apply` backs up and removes released root rules when the file matches Git HEAD and the index. Refresh PRs raise the minimum harness version for this change. (#4525)
+- Write acceptance cases at a user or caller boundary. Take expected values from the requirement. In the PR, give the old value, new value and reason for each assertion change. Reviewers check those changes first. (#4527)
 
 ### Fixed
 
@@ -26,7 +33,9 @@ All notable changes to this skill are documented here.
 - `rh update` shows the Codex `/hooks` review step again when it changes the hooks. The candidate handoff dropped it. (#4514)
 - `rh update` shows and names each setting that it changes when it moves a seat off a retired model: the runtime and effort of the orchestrator seat, and each worker whose tools and sub-agents the merged worker does not keep. The orchestrator seat gets a default route on a host that is on and that can hold its owner route. If no route can hold it, the update removes the owner route and says so. It also says when the new Pi route cannot start the stored sub-agents, which it then removes, when that route cannot start at all, and when no host that is on has a default route. (#4517)
 - `rh update` also replaces a retired model at `seats.routing.low_quota_explorer`, and `rh seats pool` no longer offers a retired model that Codex still lists. (#4517)
+- The architecture model now points the board collection step at `collectBoard`. This resolves the daily architecture freshness issue. (#4522)
 - `rh publication readiness` reads the jobs of a workflow run in pages of 30. GitHub answered HTTP 502 to one request for 100 jobs on a large run with more than one attempt, so the readiness check failed on a green pull request. An incomplete page or a job count that changes between pages still stops the check. (#4523)
+- A second identical `rh update` keeps current managed skill links and the unchanged ledger. Recreating the links used to change their identities and rewrite the ledger. (#4532)
 
 ### Removed
 
@@ -37,12 +46,16 @@ All notable changes to this skill are documented here.
 ### Tests
 
 - The daily macOS path tests and the macOS option of `probe.yml` use `macos-15-intel`. GitHub had too few arm64 runners, so the daily job was often cancelled before it started. (#4496)
+- Boundary tests now exercise commands, hooks and exported behavior in place of checks that only repeated implementation or document wording. (#4527)
+- The hosted upgrade rehearsal changes a parent installation to reproduce conditions on used hosts. It checks that user content survives and that a second update leaves the watched files, links and ledger unchanged. The macOS case also simulates changed device numbers. (#4528)
 
 ### Upgrade
 
 - Update the Desktop and `rh` together. The Desktop conversation uses protocol 2, and it refuses the conversation of an older or a newer `rh`. (#4499)
 - Before you update, run `rh upgrade --registered` with 0.44.1 and read the preview. Then run the `Apply` command that it prints. 0.45.0 does not know the repository files that a release before 0.38.0 wrote. (#4505)
 - Close the worker terminals that run on GPT-6.2 Sol or GPT-6.1 Terra before `rh update`. The update gives these worker seats a new id, and it stops while a terminal uses the old id. (#4512)
+- Before updating, move personal edits outside managed blocks. If rh cannot recover the reporting language from the file or ledger, use `rh update --report-language follow`. Inspect any removed ignore lines before staging files. (#4524)
+- Run `rh setup check` and preview `rh upgrade --registered` again with 0.45.0. Apply only after review. A missing or unbalanced host block or an active Codex `AGENTS.override.md` stops root cleanup with `global_rules_missing`. Refresh PRs that remove rules require at least 0.45.0. Keep a higher policy minimum. (#4525)
 
 ## [0.44.1] - 2026-12-23
 

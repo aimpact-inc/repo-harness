@@ -88,7 +88,6 @@ From a `rh init --dry-run` on a fresh repository (abridged):
 
 ```text
 your-repo/
-├── AGENTS.md · CLAUDE.md · GEMINI.md   # agent rules, one standalone file per host
 ├── .ai/
 │   ├── context/capabilities.json       # capability registry, only without archctx
 │   └── harness/
@@ -96,6 +95,12 @@ your-repo/
 │       └── workflow-contract.json      # former marker, for hooks of 0.43.0 and earlier
 └── .gitignore                          # one managed block appended
 ```
+
+The repository owns `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` and `package.json`.
+Init leaves these files alone. To retire old rules, run `rh update --report-language follow`,
+preview with `rh upgrade`, then run `rh upgrade --apply`. The upgrade checks
+both blocks on each recorded host. It removes released copies or matching
+sections only when Git HEAD and the index hold the worktree bytes.
 
 No helper script, reference document or empty directory is copied in. Repos call
 `rh run <helper>` and read shared standards with `rh docs show <doc id>`.

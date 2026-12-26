@@ -389,47 +389,6 @@
           "location": "project"
         },
         {
-          "id": "retired-flow-root-context",
-          "signal": "retired-flow-root-context",
-          "action": "refresh",
-          "risk": "medium",
-          "ownership": "known_generated",
-          "cleanupMode": "exact_fingerprint",
-          "paths": [
-            "CLAUDE.md",
-            "AGENTS.md",
-            "GEMINI.md"
-          ],
-          "sourcePaths": {
-            "CLAUDE.md": "assets/templates/root-context.md",
-            "AGENTS.md": "assets/templates/root-context.md",
-            "GEMINI.md": "assets/templates/root-context.md"
-          },
-          "fingerprints": {
-            "CLAUDE.md": "sha256:98f3e62ed7e4c6e2272f0263fd76a97ef149a9b6a573b3869099c0716403a2be",
-            "AGENTS.md": "sha256:98f3e62ed7e4c6e2272f0263fd76a97ef149a9b6a573b3869099c0716403a2be",
-            "GEMINI.md": "sha256:98f3e62ed7e4c6e2272f0263fd76a97ef149a9b6a573b3869099c0716403a2be"
-          },
-          "historicalFingerprints": {
-            "CLAUDE.md": [
-              "sha256:95b15276f64f705978727026fc5e2a08833a58026994d7ed33bdc28e6ff58def",
-              "sha256:2c74f2f318a1387778a12e7e49c83922cc0d279f3e670334268683bf3241add5",
-              "sha256:07d7bebc329e9d7cd07052d62a5cc04cd3d552baefe65ed36035625dfeaac78c"
-            ],
-            "AGENTS.md": [
-              "sha256:95b15276f64f705978727026fc5e2a08833a58026994d7ed33bdc28e6ff58def",
-              "sha256:2c74f2f318a1387778a12e7e49c83922cc0d279f3e670334268683bf3241add5",
-              "sha256:07d7bebc329e9d7cd07052d62a5cc04cd3d552baefe65ed36035625dfeaac78c"
-            ],
-            "GEMINI.md": [
-              "sha256:95b15276f64f705978727026fc5e2a08833a58026994d7ed33bdc28e6ff58def"
-            ]
-          },
-          "summary": "Replace the unchanged root context of an earlier release with the current one; keep any user-edited file as user-owned.",
-          "retiredBy": "1229",
-          "location": "project"
-        },
-        {
           "id": "custom-claude-hooks-preserve",
           "signal": "custom-claude-hooks",
           "action": "preserve",

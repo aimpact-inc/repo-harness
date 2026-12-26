@@ -99,8 +99,12 @@ Each review records `model_relation` in its receipt.
 
 ## Adoption and configuration
 
-`rh init` writes `.ai/harness/policy.json`, the root context files, the package
-scripts and the `.gitignore` block. The policy file opts the repository in.
+`rh init` writes `.ai/harness/policy.json`, the former `workflow-contract.json`
+marker and the `.gitignore` block. A registry repository also gets
+`.ai/context/capabilities.json`. The policy file opts the repository in.
+The project owns its root instructions and `package.json`. Init leaves them alone.
+After `rh update` installs both host blocks, `rh upgrade --apply` can remove
+released root rules when Git HEAD and the index hold the same file bytes.
 `assets/workflow-contract.v1.json` is the contract.
 
 - Reference docs: `assets/reference-configs/` is the canonical set.

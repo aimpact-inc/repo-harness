@@ -75,6 +75,16 @@ export function antigravityAgentsDirHostPath(env: NodeJS.ProcessEnv, paths = hos
   return canonicalAntigravityDir(resolveHostPath(paths, requireHome(env)), 'agents') as HostPath;
 }
 
+/** Codex selects the first nonblank document. The caller owns file admission and read failures. */
+export function selectCodexContext(directory: string, read: (path: string) => string | null): { path: string; text: string } | null {
+  for (const name of ['AGENTS.override.md', 'AGENTS.md']) {
+    const path = join(directory, name);
+    const text = read(path);
+    if (text?.trim()) return { path, text };
+  }
+  return null;
+}
+
 // Pi 1.6.0 resource-loader.js, loadContextFileFromDir, selects the first readable regular file.
 const PI_CONTEXT_OVERRIDE = 'AGENTS.override.md';
 const PI_CONTEXT_FILE = 'AGENTS.md';

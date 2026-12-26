@@ -30,7 +30,6 @@ const workflow = renderHarnessWorkflowBlock(ROOT);
 const TEMPLATE_PATH = "assets/reference-configs/global-working-rules.md";
 const ASSETS_TEMPLATE = join(ROOT, TEMPLATE_PATH);
 const MOVED_SECTIONS = ["Sub-agent Delegation", "Peer Harness Collaboration", "Review Trigger Discipline"];
-const ROOT_CONTEXT_TEMPLATE = join(ROOT, "assets/templates/root-context.md");
 
 function countOccurrences(haystack: string, needle: string): number {
   let count = 0;
@@ -133,12 +132,13 @@ describe("global working rules distribution", () => {
     );
   });
 
-  test("the root context preserves migration, owner and publication limits", () => {
-    const rootContext = readFileSync(ROOT_CONTEXT_TEMPLATE, "utf-8");
-    expect(rootContext).toContain("one-shot migrations fail closed and remove the retired path");
-    expect(rootContext).toContain("Ask the user only for credentials, tokens and secrets; release and production operations; and deletion that git cannot restore.");
-    expect(rootContext).toContain("After the user agrees the plan, push, open the PR and squash-merge it into main when the required checks pass.");
-    expect(rootContext).toContain("`publication.acceptance_merge` `off` in the policy on the PR base stops agent merges; a user's merge request still merges.");
+  test("the host blocks carry migration, owner, publication and documentation rules", () => {
+    const global = renderedManagedBlock("en", "Use English to report to user.");
+    expect(global).toContain("one-shot migration");
+    expect(global).toContain("deletion that git cannot restore");
+    expect(global).toContain("After the user agrees the plan");
+    expect(workflow).toContain("`publication.acceptance_merge` `off`");
+    expect(workflow).toContain(".ai/harness/policy.json#documentation.language");
   });
 
   // Merge semantics moved here from init, which no longer writes host files;

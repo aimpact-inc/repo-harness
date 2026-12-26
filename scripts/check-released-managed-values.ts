@@ -44,6 +44,11 @@ export interface ReleasedManagedValues {
   readonly releases: readonly string[];
   /** Exact values per package.json `scripts` key that the init of any release writes. */
   readonly packageScripts: Readonly<Record<string, readonly string[]>>;
+  readonly rootContext: {
+    readonly files: readonly string[];
+    readonly preambleLines: readonly string[];
+    readonly legacySections: Readonly<Record<string, readonly string[]>>;
+  };
   /** Whole-file fingerprints of the `docs/reference-configs/<doc id>.md` stubs. */
   readonly referenceConfigs: Readonly<Record<string, readonly string[]>>;
   readonly projectGitignoreBlock: {
@@ -110,6 +115,7 @@ export function releaseTags(repoRoot: string): string[] {
 }
 
 interface ReleaseEntry {
+  readonly prepared?: true;
   readonly ref: string;
   readonly tag: string;
 }
@@ -260,7 +266,7 @@ function defaultReleaseEntries(repoRoot: string): ReleaseEntry[] {
   const entries: ReleaseEntry[] = tags.map((tag) => ({ ref: tag, tag }));
   const prepared = headPreparedVersion(repoRoot);
   if (prepared !== null && compareTags(prepared, tags.at(-1)!) > 0) {
-    entries.push({ ref: findPreparedReleaseCommit(repoRoot, prepared.slice(1)), tag: prepared });
+    entries.push({ ref: findPreparedReleaseCommit(repoRoot, prepared.slice(1)), tag: prepared, prepared: true });
   }
   return entries;
 }
@@ -336,7 +342,9 @@ const MANAGED_PACKAGE_SCRIPTS_ENTRY = /^ {2}"([^"]+)": "([^"]*)",?$/;
 /** Every key that the tag's init writes, with its value. */
 function packageScriptValues(tree: TagTree, into: Map<string, Set<string>>): void {
   if (!tree.has(STANDARD_PLAN_PATH)) return;
-  const writer = requireValue(functionSource(tree.read(STANDARD_PLAN_PATH), 'addPackageOperation'), tree.tag, `package script writer in ${STANDARD_PLAN_PATH}`);
+  const source = functionSource(tree.read(STANDARD_PLAN_PATH), 'addPackageOperation');
+  if (!source && !tree.has(MANAGED_PACKAGE_SCRIPTS_PATH)) return;
+  const writer = requireValue(source, tree.tag, `package script writer in ${STANDARD_PLAN_PATH}`);
   requirePinned(tree.tag, 'addPackageOperation', writer, PACKAGE_SCRIPT_WRITER_PINS);
   const managed = requireValue(tree.has(MANAGED_PACKAGE_SCRIPTS_PATH) ? tree.read(MANAGED_PACKAGE_SCRIPTS_PATH).match(MANAGED_PACKAGE_SCRIPTS_OBJECT)?.[1] : null,
     tree.tag, `MANAGED_PACKAGE_SCRIPTS in ${MANAGED_PACKAGE_SCRIPTS_PATH}`);
@@ -705,6 +713,9 @@ export function buildReleasedManagedValues(repoRoot: string, refs?: readonly str
   const entries: ReleaseEntry[] = refs !== undefined ? refs.map((ref) => ({ ref, tag: ref })) : defaultReleaseEntries(repoRoot);
   const releases = entries.map((entry) => entry.tag);
   const packageScripts = new Map<string, Set<string>>();
+  const rootFiles = new Set<string>();
+  const preambleLines = new Set<string>();
+  const rootSections = new Map<string, Set<string>>();
   const referenceConfigs = new Map<string, Set<string>>();
   const gitignoreBlocks = new Set<string>();
   const gitignoreLines = new Set<string>();
@@ -720,6 +731,20 @@ export function buildReleasedManagedValues(repoRoot: string, refs?: readonly str
   for (const entry of entries) {
     const tree = new TagTree(repoRoot, entry.ref, entry.tag);
     packageScriptValues(tree, packageScripts);
+    const rootTemplate = 'assets/templates/root-context.md';
+    // Only shipped root templates can authorize deletion. An untagged prep can still change.
+    if (!entry.prepared && tree.has(rootTemplate)) {
+      const text = tree.read(rootTemplate);
+      rootFiles.add(fingerprint(text));
+      const [title, blank, intro, separator, first] = text.split(/\r?\n/);
+      if (title !== '# Repo Agent Context' || blank !== '' || !intro || separator !== '' || !first?.startsWith('## ')) {
+        throw new Error(`${tree.tag}: unknown root context preamble`);
+      }
+      for (const line of [title, intro]) preambleLines.add(fingerprint(line));
+      for (const [heading, body] of legacySections(text)) {
+        if (heading.startsWith('## ')) addTo(rootSections, heading, fingerprint(body));
+      }
+    }
 
     const stub = referenceStubRenderer(tree);
     if (stub) {
@@ -756,6 +781,7 @@ export function buildReleasedManagedValues(repoRoot: string, refs?: readonly str
     schema: SCHEMA,
     releases,
     packageScripts: record(packageScripts),
+    rootContext: { files: sorted(rootFiles), preambleLines: sorted(preambleLines), legacySections: record(rootSections) },
     referenceConfigs: record(referenceConfigs),
     projectGitignoreBlock: {
       blocks: sorted(gitignoreBlocks),

@@ -33,6 +33,8 @@ irm https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.ps1 
 
 运行 `rh update --report-language follow`，将 `global-working-rules` 和 `harness-workflow` 写入所选宿主的用户级文件。后者只在有 `.ai/harness/policy.json` 的仓库中生效，仓库规则优先。个人指令放在标记之外。用 `rh setup check` 检查各宿主。
 
+`rh init` 不会改动仓库根目录的 `AGENTS.md`、`CLAUDE.md`、`GEMINI.md` 和 `package.json`。更新宿主后，用 `rh upgrade` 预览，再运行 `rh upgrade --apply`。只有各宿主的两个规则块都完整，且文件内容与 Git HEAD 和暂存区一致时，才会移除已发布的规则文件或匹配的章节。
+
 ## 第一条命令
 
 在目标仓库根目录先预览，再应用：

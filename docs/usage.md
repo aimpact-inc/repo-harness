@@ -120,7 +120,13 @@ bun test
 
 ### Success looks like this
 
-Init writes repo-local files and, under `HOME`, the repo registry entry and the
+In a new repository, init writes `.ai/harness/policy.json`, the former
+`.ai/harness/workflow-contract.json` marker and a managed `.gitignore` block.
+It also creates `.ai/context/capabilities.json` for a registry repository.
+The repository owns `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` and `package.json`.
+Init leaves them alone. Existing scripts and `private` keep their values.
+
+Under `HOME`, init writes the repo registry entry and the
 repository ledger `~/.repo-harness/config/repos/<key>/`. The ledger records
 each file and directory that init writes in the worktree, and keeps a copy of
 each file that init replaces. `rh config restore --repo <worktree>` is the
@@ -191,12 +197,36 @@ cleanup. Run `upgrade --json` for ownership and proof per item. Use
 `--scope project|global|all` to select the scan (default: `all`). Project scope
 requires a Git repository. Check exits 1 when any leftover remains.
 
-`upgrade --apply` also refreshes old owned copies of still-shipped skills from
-this package. It refreshes the contract template only when an old ownership
-hash matches. It keeps changed copies. It preserves legacy workflow-state
-libraries.
-Update continues to report counts only. This puts destructive changes and copy
-replacement under the same explicit, backed-up transaction.
+### Retire repository rules
+
+Run `rh update --report-language follow` first. Update lists registered
+repositories with pending work and leaves their files alone. Preview with
+`rh upgrade` or `rh upgrade --registered`. Apply only after review.
+
+- Before removing rules, upgrade requires complete `global-working-rules`
+  and `harness-workflow` blocks on each recorded host. A missing block or
+  unbalanced markers stop the repository with `global_rules_missing` before
+  init or cleanup writes. A nonblank `~/.codex/AGENTS.override.md` takes
+  precedence over `AGENTS.md` and also stops migration. Upgrade preserves
+  both files. Resolve the override or repair the markers, then update and
+  preview again.
+- Upgrade removes a released root file only when its bytes match a full
+  copy from 0.38.0 or later. In a mixed file, it removes the released title,
+  introduction and exact level-two sections. It keeps edited sections and
+  project text. Git HEAD and the index must match the working file.
+  Untracked files, links and uncommitted edits stay.
+- Upgrade saves the original file in the repository vault. To recover a
+  migrated file, review local changes, then use
+  `git restore --source=<commit-before-upgrade> -- <file>`. This step has no
+  `rh config restore` operation.
+- For a refresh PR that removes root rules, upgrade raises
+  `policy.json#minimum_harness_version` to 0.45.0, the first release with
+  the workflow block. It keeps a higher minimum. Hooks from 0.44.0 onward
+  read this key. Older hooks read only the former marker. A cloud session has
+  no hook to give this warning.
+
+`upgrade --apply` also refreshes old owned copies of still-shipped skills.
+It keeps changed copies and legacy workflow-state libraries.
 
 For `rh upgrade`, the third-party Claude plugin and personal rules outside the markers in
 `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` are always report-only.
@@ -213,8 +243,8 @@ A second apply with no eligible items changes no bytes. The command prints the
 backup paths and records nonempty runs in
 `~/.repo-harness/upgrade-cleanup.log.jsonl`.
 
-A failed project cleanup restores its files by itself; a completed one deletes
-its project copies. For global rollback, replace each target with its numbered snapshot at the
+A failed project cleanup rolls back its writes. A completed run deletes
+its temporary project copies. Root rule backups stay in the vault. For global rollback, replace each target with its numbered snapshot at the
 original path in the backup manifest. Do not overlay directory contents.
 Restore symlinks verbatim. There is no `install --restore-transaction` command.
 Keep the backup until you verify the cleanup. `rh upgrade` knows the files of

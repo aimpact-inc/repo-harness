@@ -7,6 +7,7 @@
 import { FileSyntaxError, parseJsonText } from "../../core/evidence/file-syntax";
 import { readFileSync } from "fs";
 import { join } from "path";
+import { fenceAt, scanMarkdownFences } from "../../core/security/secret-markdown";
 import { sha256Prefixed } from "../../core/evidence/sha256";
 
 const SCHEMA = "repo-harness.released-managed-values.v1";
@@ -16,6 +17,11 @@ type Fingerprints = readonly string[];
 
 interface ReleasedManagedValues {
   readonly packageScripts: Readonly<Record<string, readonly string[]>>;
+  readonly rootContext: {
+    readonly files: Fingerprints;
+    readonly preambleLines: Fingerprints;
+    readonly legacySections: Readonly<Record<string, Fingerprints>>;
+  };
   readonly referenceConfigs: Readonly<Record<string, Fingerprints>>;
   readonly projectGitignoreBlock: {
     readonly lines: readonly string[];
@@ -54,12 +60,18 @@ export function readReleasedManagedValues(file: string): ReleasedManagedValues {
   const root = object(parsed, "$");
   if (root.schema !== SCHEMA) fail("$.schema", JSON.stringify(SCHEMA));
   strings(root.releases, "$.releases");
+  const context = object(root.rootContext, "$.rootContext");
   const project = object(root.projectGitignoreBlock, "$.projectGitignoreBlock");
   const sections = Array.isArray(project.retiredSections) ? project.retiredSections : fail("$.projectGitignoreBlock.retiredSections", "an array");
   const excludes = object(root.userExcludesBlock, "$.userExcludesBlock");
   const rules = object(root.globalRulesBlock, "$.globalRulesBlock");
   return {
     packageScripts: lists(root.packageScripts, "$.packageScripts"),
+    rootContext: {
+      files: strings(context.files, "$.rootContext.files", FINGERPRINT),
+      preambleLines: strings(context.preambleLines, "$.rootContext.preambleLines", FINGERPRINT),
+      legacySections: lists(context.legacySections, "$.rootContext.legacySections", FINGERPRINT),
+    },
     referenceConfigs: lists(root.referenceConfigs, "$.referenceConfigs", FINGERPRINT),
     projectGitignoreBlock: {
       lines: strings(project.lines, "$.projectGitignoreBlock.lines"),
@@ -97,6 +109,50 @@ function released(): ReleasedManagedValues {
 const has = (list: readonly string[] | undefined, value: string): boolean => list?.includes(value) ?? false;
 const own = (record: Readonly<Record<string, readonly string[]>>, key: string): readonly string[] | undefined =>
   Object.hasOwn(record, key) ? record[key] : undefined;
+
+/** null removes a whole released copy. undefined leaves the file alone. */
+export function withoutReleasedRootRules(bytes: Buffer): string | null | undefined {
+  const rules = released().rootContext;
+  if (rules.files.includes(sha256Prefixed(bytes))) return null;
+  const text = bytes.toString("utf8");
+  if (!Buffer.from(text).equals(bytes)) return undefined;
+
+  // Match section text with LF, but splice the original bytes, including mixed
+  // line endings and the absence of a final newline. Keep extra blank lines.
+  const fences = scanMarkdownFences(text);
+  const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const bare = lines.map(line => line.replace(/\r?\n$/, ""));
+  const remove = new Set<number>();
+  const mark = (start: number, end: number) => {
+    if (bare[end] === "") end++;
+    for (let i = start; i < end; i++) remove.add(i);
+  };
+  let section = -1;
+  const close = (end: number) => {
+    if (section < 0) return;
+    while (bare[end - 1] === "") end--;
+    const hashes = own(rules.legacySections, bare[section]!);
+    if (has(hashes, sha256Prefixed(bare.slice(section, end).join("\n")))) mark(section, end);
+    section = -1;
+  };
+  let offset = 0;
+  for (const [index, line] of bare.entries()) {
+    const fenced = fenceAt(fences, offset);
+    offset += lines[index]!.length;
+    if (fenced) continue;
+    if (/^ {0,3}#{1,2}(?:[ \t]|$)/.test(line)) {
+      close(index);
+      if (Object.hasOwn(rules.legacySections, line)) section = index;
+    }
+    if (line && rules.preambleLines.includes(sha256Prefixed(line))) mark(index, index + 1);
+  }
+  close(lines.length);
+  return remove.size ? lines.filter((_, index) => !remove.has(index)).join("") : undefined;
+}
+
+export function isReleasedPackageScriptKey(key: string): boolean {
+  return Object.hasOwn(released().packageScripts, key);
+}
 
 /** A package.json `scripts` value that the init of some release wrote for this key. */
 export function isReleasedPackageScript(key: string, value: unknown): boolean {

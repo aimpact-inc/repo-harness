@@ -14,6 +14,7 @@ export interface RunAdoptionPlanOptions {
   readonly json?: boolean;
   readonly explicitRepo?: boolean;
   readonly env?: NodeJS.ProcessEnv;
+  readonly requireGlobalWorkflow?: boolean;
 }
 
 export interface RunAdoptionPlanResult {
@@ -76,7 +77,7 @@ export function planRepoAdoption(opts: RunAdoptionPlanOptions): RepoAdoptionPlan
   const targetError = validateRepoAdoptionTarget(repoRoot, opts.explicitRepo === true, opts.env);
   if (targetError) return { repoRoot, error: { code: "invalid_repo_target", message: targetErrorMessage(targetError) } };
   try {
-    return { repoRoot, plan: planAdoption({ repoRoot, mode: opts.mode, apply: false, env: opts.env }) };
+    return { repoRoot, plan: planAdoption({ repoRoot, mode: opts.mode, apply: false, env: opts.env, requireGlobalWorkflow: opts.requireGlobalWorkflow }) };
   } catch (error) {
     const code = error instanceof ReviewBaseUnresolvedError ? error.code : "invalid_adoption_plan";
     return { repoRoot, error: { code, message: error instanceof Error ? error.message : String(error) } };

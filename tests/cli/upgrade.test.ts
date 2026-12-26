@@ -15,7 +15,9 @@ import { openHostConfigGate } from '../../src/effects/host-config/gate';
 import { observeEntryIdentity } from '../../src/effects/host-config/whole-path';
 import { hardDependencyPluginIds } from '../../src/core/skill-surface/plugin-manifest';
 import { hashManagedTree } from '../../src/effects/managed-tree';
-import { applyGlobalContextRefresh, preflightGlobalContextRefresh } from '../../src/cli/installer/global-context';
+import { readLedger, readVault, vaultPath } from '../../src/effects/host-config/store';
+import { repositoryConfigPaths, resolveHostConfigRepository } from '../../src/effects/host-config/repository';
+import { applyGlobalContextRefresh, globalContextPath, preflightGlobalContextRefresh, renderGlobalRulesBlock, renderHarnessWorkflowBlock } from '../../src/cli/installer/global-context';
 import expectedReleaseInventory from './upgrade.expected.json';
 import workflowContract from '../../assets/workflow-contract.v1.json';
 import { RELEASED_PROJECT, writeOlderSkill, writeTree } from '../helpers/upgrade-fixtures';
@@ -61,7 +63,13 @@ function put(path: string, content: string): void { mkdirSync(dirname(path), { r
 const RETIRED_DOC = 'docs/reference-configs/heartbeat-triage.md';
 const RETIRED_SKILL = '.claude/skills/repo-harness-advisor';
 const OLDER_SKILL = '.codex/skills/repo-harness-cross-review';
-const rootTemplate = readFileSync(join(ROOT, 'assets/templates/root-context.md'), 'utf8');
+const releasedRoot = RELEASED_PROJECT['CLAUDE.md']!;
+const rules = renderGlobalRulesBlock(ROOT, { preset: 'en', instruction: 'Use English to report to user.' });
+const blocks = rules + '\n' + renderHarnessWorkflowBlock(ROOT);
+function seedHosts(home: string): void {
+  put(installStateFixturePath({ HOME: home }), JSON.stringify(priorState('0.38.0')));
+  for (const host of ['claude', 'codex'] as const) put(globalContextPath(home, host), blocks);
+}
 const ownership = (opts: { home: string }) => installOwnershipReader({ ...process.env, HOME: opts.home });
 /** The state of an older package: every plugin record carries that older version. */
 function priorState(version: string) {
@@ -83,7 +91,7 @@ function seedRelease(cwd: string, home: string): void {
   writeTree(cwd, RELEASED_PROJECT);
   const identity = ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false'];
   for (const args of [['add', '-Af'], [...identity, 'commit', '-qm', 'adopt']]) expect(spawnSync('git', args, { cwd }).status).toBe(0);
-  put(installStateFixturePath({ HOME: home }), JSON.stringify(priorState('0.38.0')));
+  seedHosts(home);
   for (const [name, owner] of [[RETIRED_SKILL, 'peer-runtime'], [OLDER_SKILL, 'cross-review']] as const) {
     const path = join(home, name);
     writeOlderSkill(path);
@@ -143,10 +151,10 @@ describe('upgrade with real release bytes', () => {
     const planned = planLegacyLeftovers({ ...opts, scope: 'project', installOwnership: ownership(opts) }).items;
     const result = runUpgrade({ ...opts, apply: true });
     expect(result.exitCode, result.error).toBe(0);
-    for (const item of planned) expect(item.action === 'refresh' ? readFileSync(item.path, 'utf8') === rootTemplate : !existsSync(item.path), item.path).toBe(true);
+    for (const item of planned) expect(existsSync(item.path), item.path).toBe(false);
     // init keeps the first four current, and 0.38.0 wrote another spec text than the seed that the upgrade removes.
     const kept = Object.keys(RELEASED_PROJECT).filter((path) => existsSync(join(opts.cwd, path)));
-    expect(kept).toEqual(['.ai/context/capabilities.json', '.ai/harness/policy.json', '.ai/harness/workflow-contract.json', '.gitignore', 'AGENTS.md', 'CLAUDE.md', 'docs/spec.md']);
+    expect(kept).toEqual(['.ai/context/capabilities.json', '.ai/harness/policy.json', '.ai/harness/workflow-contract.json', '.gitignore', 'docs/spec.md']);
     const beforeHome = tree(opts.home); const beforeRepo = tree(opts.cwd);
     const second = runUpgrade({ ...opts, apply: true });
     expect(second.exitCode).toBe(0); expect([...second.removedPaths, ...second.refreshedPaths]).toEqual([]);
@@ -154,7 +162,7 @@ describe('upgrade with real release bytes', () => {
   }));
 
   test('global backups restore exact pre-apply target bytes, and a completed run deletes its project copies', () => sandbox((opts) => {
-    // Project files hold proved rh bytes; a completed run keeps no copy of them (#2903).
+    // Only the repository vault can retain root context copies after a completed run.
     const originals = new Map(planLegacyLeftovers({ ...opts, scope: 'all', installOwnership: ownership(opts) }).items
       .filter((item) => item.action === 'remove' && item.location === 'global')
       .map((item) => [item.path, lstatSync(item.path).isDirectory() ? tree(item.path) : readFileSync(item.path).toString('base64')]));
@@ -203,20 +211,134 @@ describe('upgrade with real release bytes', () => {
     for (const [path, content] of Object.entries(before)) expect(tree(opts.cwd)[path]).toBe(content);
   }));
 
-  test('a released root context and ignore block refresh, and an edited context stays', () => sandbox((opts) => {
-    const [clean, edited] = [join(opts.cwd, 'CLAUDE.md'), join(opts.cwd, 'AGENTS.md')];
-    const released = readFileSync(clean, 'utf8');
+  test('upgrade removes committed copies, keeps uncommitted text and refreshes the ignore block', () => sandbox((opts) => {
+    const clean = join(opts.cwd, 'CLAUDE.md');
+    const edited = join(opts.cwd, 'AGENTS.md');
     appendFileSync(edited, 'user edit\n');
-    const rootHash = legacyPathSnapshot(join(ROOT, 'assets/templates/root-context.md'))?.contentHash ?? '';
-    const fingerprints = workflowContract.migrations.upgrade.actions.find((action) => action.id === 'retired-flow-root-context')?.fingerprints as Record<string, string> | undefined;
-    expect(fingerprints).toEqual({ 'CLAUDE.md': rootHash, 'AGENTS.md': rootHash, 'GEMINI.md': rootHash });
     const check = runUpgrade({ ...opts, scope: 'project' });
-    expect(check.items.find((item) => item.path === clean)).toMatchObject({ action: 'refresh', ownership: 'owned-clean', proof: 'historical-fingerprint' });
+    expect(check.items.find(item => item.path === clean)).toMatchObject({ action: 'remove', ownership: 'owned-clean', proof: 'released-root' });
+    expect(runUpgradeDecide({ ...opts, decision: 'remove', paths: ['AGENTS.md'] }).exitCode).toBe(1);
     const result = runUpgrade({ ...opts, scope: 'project', apply: true });
     expect(result.exitCode, result.error).toBe(0);
-    expect(result.refreshedPaths).toEqual([clean, join(opts.cwd, '.gitignore')]);
+    expect(result.refreshedPaths).toEqual([join(opts.cwd, '.gitignore')]);
     expect(result.ignoreNotice).toBeUndefined();
-    expect([readFileSync(clean, 'utf8'), readFileSync(edited, 'utf8')]).toEqual([rootTemplate, `${released}user edit\n`]);
+    expect(result.removedPaths).toContain(clean);
+    expect(existsSync(clean)).toBe(false);
+    expect(readFileSync(edited, 'utf8')).toBe(`${releasedRoot}user edit\n`);
+  }));
+
+  test('only released spans leave a committed mixed file and the vault holds the original bytes', () => sandbox(opts => {
+    seedHosts(opts.home);
+    const path = join(opts.cwd, 'CLAUDE.md');
+    const own = '## Project\r\n\r\n- keep trailing spaces   \r\n\n~~~markdown\n' + releasedRoot + '~~~\r\nno final newline';
+    const original = releasedRoot + '\n' + own;
+    const custom = releasedRoot.split('\n\n')[2]! + '\r\n### Team\r\n- user rule\n';
+    const manifest = '{"private":false,"scripts":{"check:context-files":"rh run check-context-files","test":"mine"}}\r\n';
+    writeTree(opts.cwd, { 'CLAUDE.md': original, 'AGENTS.md': custom, 'GEMINI.md': releasedRoot, 'package.json': manifest });
+    for (const args of [['add', '-A'], ['commit', '-qm', 'mixed context']]) expect(spawnSync('git', args, { cwd: opts.cwd }).status).toBe(0);
+    const result = runUpgrade({ ...opts, scope: 'project', apply: true });
+    expect(result.exitCode, result.error).toBe(0);
+    expect(result.refreshedPaths).toEqual([path]);
+    expect(result.removedPaths).toEqual([join(opts.cwd, 'GEMINI.md')]);
+    expect(readFileSync(path, 'utf8')).toBe(own);
+    expect(readFileSync(join(opts.cwd, 'AGENTS.md'), 'utf8')).toBe(custom);
+    expect(readFileSync(join(opts.cwd, 'package.json'), 'utf8')).toBe(manifest);
+    const paths = repositoryConfigPaths({ HOME: opts.home }, resolveHostConfigRepository(opts.cwd));
+    const copies = readLedger(paths).recovery;
+    expect(copies.map(copy => readVault(paths, copy.sha256).toString())).toEqual([original, releasedRoot]);
+    expect(runUpgrade({ ...opts, scope: 'project', apply: true }).refreshedPaths).toEqual([]);
+    expect(readLedger(paths).recovery).toEqual(copies);
+  }, false));
+
+  test('HEAD alone cannot authorize an untracked, staged or linked root file', () => sandbox(opts => {
+    const staged = join(opts.cwd, 'AGENTS.md');
+    put(staged, 'staged edit\n');
+    expect(spawnSync('git', ['add', 'AGENTS.md'], { cwd: opts.cwd }).status).toBe(0);
+    put(staged, releasedRoot);
+    put(join(opts.cwd, 'GEMINI.md'), releasedRoot);
+    const target = join(opts.home, 'outside');
+    put(target, releasedRoot);
+    const linked = join(opts.cwd, 'CLAUDE.md');
+    const result = runUpgrade({ ...opts, scope: 'project', apply: true }, { beforeRemove(item) {
+      if (item.path === linked) { rmSync(linked); symlinkSync(target, linked); }
+    } });
+    expect(result.exitCode, result.error).toBe(0);
+    expect(readlinkSync(linked)).toBe(target);
+    for (const file of [target, staged, join(opts.cwd, 'GEMINI.md')]) expect(readFileSync(file, 'utf8')).toBe(releasedRoot);
+    expect(spawnSync('git', ['show', ':AGENTS.md'], { cwd: opts.cwd, encoding: 'utf8' }).stdout).toBe('staged edit\n');
+  }));
+
+  test('a new file with the same bytes after backup stays, and a corrupted vault copy stops removal', () => sandbox(opts => {
+    const paths = repositoryConfigPaths({ HOME: opts.home }, resolveHostConfigRepository(opts.cwd));
+    const target = join(opts.cwd, 'AGENTS.md');
+    const other = join(opts.cwd, 'CLAUDE.md');
+    const result = runUpgrade({ ...opts, scope: 'project', apply: true }, { beforeRemove(item) {
+      if (item.path === target) {
+        rmSync(target);
+        put(target, releasedRoot);
+      } else if (item.path === other) {
+        const copy = readLedger(paths).recovery.find(entry => entry.file === other)!;
+        put(vaultPath(paths, copy.sha256), 'changed');
+      }
+    } });
+    expect(result.exitCode).toBe(1);
+    expect(result.error).toContain('vault entry');
+    expect(result.keptPaths).toContain(target);
+    for (const file of [target, other]) expect(readFileSync(file, 'utf8')).toBe(releasedRoot);
+  }));
+
+  test('rollback restores a removed copy and refuses to overwrite a concurrent replacement', () => sandbox(opts => {
+    const first = join(opts.cwd, 'AGENTS.md');
+    const last = join(opts.cwd, 'CLAUDE.md');
+    for (const replace of [false, true]) {
+      const result = runUpgrade({ ...opts, scope: 'project', apply: true }, { beforeRemove(item) {
+        if (item.path !== last) return;
+        expect(existsSync(first)).toBe(false);
+        if (replace) put(first, 'user replacement');
+        throw new Error('interrupted');
+      } });
+      expect(result.exitCode).toBe(1);
+      expect(result.error).toContain('interrupted');
+      expect(readFileSync(first, 'utf8')).toBe(replace ? 'user replacement' : releasedRoot);
+      expect(readFileSync(last, 'utf8')).toBe(releasedRoot);
+    }
+  }));
+
+  test('a Codex override shadows balanced host blocks and stops cleanup before any write', () => sandbox(opts => {
+    const override = join(opts.home, '.codex/AGENTS.override.md');
+    put(override, 'Use project instructions.\n');
+    const before = [tree(opts.cwd), tree(opts.home)];
+    const result = runUpgrade({ ...opts, apply: true });
+    expect(result.exitCode).toBe(1);
+    expect(result.error).toContain('global_rules_missing: codex');
+    expect(result.error).toContain('AGENTS.override.md');
+    expect([tree(opts.cwd), tree(opts.home)]).toEqual(before);
+  }));
+
+  test('a linked Codex override cannot authorize cleanup through its empty target', () => sandbox(opts => {
+    const outside = join(opts.home, 'outside');
+    put(outside, '');
+    symlinkSync(outside, join(opts.home, '.codex/AGENTS.override.md'));
+    const before = [tree(opts.cwd), tree(opts.home)];
+    expect(runUpgrade({ ...opts, scope: 'project', apply: true }).error).toContain('global_rules_missing');
+    expect([tree(opts.cwd), tree(opts.home)]).toEqual(before);
+  }));
+
+  test.each(['claude', 'codex', 'pi', 'antigravity'] as const)('missing or unbalanced blocks on %s stop before any writes', host => sandbox(opts => {
+    if (host === 'pi') {
+      const state = priorState('0.45.0');
+      put(installStateFixturePath({ HOME: opts.home }), JSON.stringify({ ...state, plugins: [{ id: 'pi', version: state.core.version }] }));
+    }
+    if (host === 'antigravity') {
+      expect(applyGlobalContextRefresh(preflightGlobalContextRefresh(ROOT, opts.home, [host], 'en'), opts.home).status).toBe('ok');
+    }
+    put(globalContextPath(opts.home, host), host === 'codex' ? rules : blocks.replace('<!-- END: repo-harness harness-workflow -->', ''));
+    const before = [tree(opts.cwd), tree(opts.home)];
+    const result = runUpgrade({ ...opts, apply: true });
+    expect(result.exitCode).toBe(1);
+    expect(result.error).toContain(`global_rules_missing: ${host}`);
+    expect(result.error).toContain('rh update --report-language <follow|zh-CN|en>');
+    expect([tree(opts.cwd), tree(opts.home)]).toEqual(before);
   }));
 
   test('retired heartbeat-triage stub and empty triage placeholder remove cleanly while user edits and populated triage stay', () => sandbox((opts) => {
@@ -526,7 +648,7 @@ describe('package script and project text reports', () => {
     expect(readFileSync(path, 'utf8')).toBe(bytes);
   }, false));
 
-  test('user-owned project text that names the retired command is advisory; init-owned script keys are not reported', () => sandbox((opts) => {
+  test('user-owned project text that names the retired command is advisory; unchanged released script keys are not reported', () => sandbox((opts) => {
     const policy = join(opts.cwd, '.ai/harness/policy.json');
     const root = join(opts.cwd, 'CLAUDE.md');
     put(policy, `${JSON.stringify({ information_lifecycle: { external_knowledge: { sync_script: 'repo-harness brain sync' } } }, null, 2)}\n`);
@@ -556,7 +678,7 @@ describe('package script and project text reports', () => {
     put(path, bytes);
     const check = runUpgrade({ ...opts, scope: 'project' });
     expect(check.items).toEqual([expect.objectContaining({ path, retiredBy: 'customized-managed-value', action: 'report', advisory: true,
-      reason: 'Package scripts that init manages differ from every released value; init and upgrade keep them: '
+      reason: 'These package scripts differ from every released value. Review them in package.json: '
         + 'check:deploy-sql: "echo local-check"; check:context-files: 42' })]);
     expect(check.exitCode).toBe(0);
     expect(runUpgradeDecide({ ...opts, decision: 'remove', paths: ['package.json'] }).rejected.map((rejection) => rejection.path)).toEqual(['package.json']);
@@ -1668,7 +1790,7 @@ describe('upgrade --registered', () => {
   /** Adopted and committed, then one managed file is deleted and the deletion committed. */
   function staleRepo(f: RegisteredReposFixture, name: string): string {
     const repo = adoptedRepo(f, name);
-    rmSync(join(repo, 'CLAUDE.md'));
+    rmSync(join(repo, '.ai/context/capabilities.json'));
     commitAll(f, repo, 'drop managed file');
     return repo;
   }
@@ -1716,7 +1838,7 @@ describe('upgrade --registered', () => {
     const staleResult = byPath(result.repos, stale);
     expect(staleResult).toMatchObject({ status: 'ready', pending: true });
     expect((staleResult.init as { planned: number }).planned).toBeGreaterThan(0);
-    expect((staleResult.init as { operations: readonly unknown[] }).operations).toContainEqual(expect.objectContaining({ path: 'CLAUDE.md' }));
+    expect((staleResult.init as { operations: readonly unknown[] }).operations).toContainEqual(expect.objectContaining({ path: '.ai/context/capabilities.json' }));
     expect(staleResult.upgrade).toMatchObject({ apply: false, operatorKept: [] });
     const reasons = Object.fromEntries(result.repos.filter((repo) => repo.status === 'skipped').map((repo) => [repo.path, repo.reason]));
     expect(reasons).toEqual({
@@ -1790,6 +1912,35 @@ describe('upgrade --registered', () => {
     }
   }));
 
+  test('registered apply checks the hosts before init and migrates only after repair', () => registeredSandbox(f => {
+    const repo = staleRepo(f, 'root-rules');
+    put(join(repo, 'CLAUDE.md'), releasedRoot);
+    commitAll(f, repo, 'old rules');
+    writeRegistry(f, [repo]);
+    const before = worktreeSnapshot(repo);
+    const preview = runRegisteredUpgrade({ env: f.env, callerCwd: f.root });
+    expect(byPath(preview.repos, repo)).toMatchObject({ pending: true, upgrade: { removedPaths: [] } });
+    const apply = () => runRegisteredUpgrade({ apply: true, expectedRevision: preview.revision!, env: f.env, callerCwd: f.root });
+    const blocked = apply();
+    expect(blocked.exitCode).toBe(1);
+    expect(byPath(blocked.repos, repo).error).toContain('global_rules_missing');
+    expect(worktreeSnapshot(repo)).toEqual(before);
+    seedHosts(f.env.HOME!);
+    const override = join(f.env.HOME!, '.codex/AGENTS.override.md');
+    put(override, 'Personal rules\n');
+    const hostBefore = tree(f.env.HOME!);
+    const shadowed = apply();
+    expect(shadowed.exitCode).toBe(1);
+    expect(byPath(shadowed.repos, repo).error).toContain('global_rules_missing: codex');
+    expect(worktreeSnapshot(repo)).toEqual(before);
+    expect(tree(f.env.HOME!)).toEqual(hostBefore);
+    put(override, '  \n\t');
+    const applied = apply();
+    expect(applied.exitCode, JSON.stringify(applied.repos)).toBe(0);
+    expect(existsSync(join(repo, 'CLAUDE.md'))).toBe(false);
+    expect(existsSync(join(repo, '.ai/context/capabilities.json'))).toBe(true);
+  }), 60_000);
+
   test('apply re-checks each repo, isolates a failing repo and never commits', () => registeredSandbox((f) => {
     const stale = staleRepo(f, 'stale');
     const template = adoptedRepo(f, 'template');
@@ -1835,7 +1986,7 @@ describe('upgrade --registered', () => {
     const staleResult = byPath(result.repos, stale);
     expect(staleResult).toMatchObject({ status: 'applied', init: { ok: true, failed: 0 }, upgrade: { apply: true }, sweep: { ran: true } });
     expect((staleResult.init as { applied: number }).applied).toBeGreaterThan(0);
-    expect(existsSync(join(stale, 'CLAUDE.md'))).toBe(true);
+    expect(existsSync(join(stale, '.ai/context/capabilities.json'))).toBe(true);
     const templateResult = byPath(result.repos, template);
     expect(templateResult).toMatchObject({ status: 'applied', init: { ok: true }, sweep: { ran: true } });
     expect(JSON.parse(readFileSync(policyPath(template), 'utf8')).worktree_strategy ?? {}).not.toHaveProperty('worktree_dir_template');
@@ -1861,7 +2012,7 @@ describe('upgrade --registered', () => {
     expect(byPath(preview.repos, repo).status).toBe('ready');
 
     // The init refresh would write this path; the file is the operator's.
-    const target = join(repo, 'CLAUDE.md');
+    const target = join(repo, '.ai/context/capabilities.json');
     writeFileSync(target, 'operator notes\n');
     expect(git(f, repo, 'status', '--porcelain')).toBe('');
     const dirty = runRegisteredUpgrade({ env: f.env, callerCwd: f.root });
@@ -1948,7 +2099,7 @@ describe('upgrade --registered', () => {
     expect(refreshed.refresh).toMatchObject({ outcome: 'pushed', branch: 'repo-harness/refresh', pr: 'https://github.com/fixture/dirty/pull/1', prAction: 'created' });
     expect(git(f, dirtyRemote, 'log', '--format=%s', 'main..repo-harness/refresh')).toMatch(/^chore\(harness\): refresh repo-harness files for \S+$/);
     const committed = git(f, dirtyRemote, 'diff', '--name-only', 'main', 'repo-harness/refresh').split('\n');
-    expect(committed).toContain('CLAUDE.md');
+    expect(committed).toContain('.ai/context/capabilities.json');
     expect(committed.filter((path) => path.startsWith('.ai/harness/backups/'))).toEqual([]);
     expect(existsSync(join(f.env.HOME!, '.repo-harness/config/repos'))).toBe(false);
     expect({ status: status(dirty), files: worktreeSnapshot(dirty), head: git(f, dirty, 'rev-parse', 'HEAD'), branches: git(f, dirty, 'branch', '--list') }).toEqual(before);
@@ -1986,6 +2137,50 @@ describe('upgrade --registered', () => {
     expect(git(f, dirtyRemote, 'branch', '--list', 'repo-harness/refresh')).toBe('');
   }), 240_000);
 
+  test('--pr checks the base worktree and raises only older policy minima when it removes rules', () => registeredSandbox(f => {
+    const { env, withOrigin } = prFixture(f);
+    const repos = ['0.44.0', '9.0.0'].map(minimum => {
+      const repo = adoptedRepo(f, `minimum-${minimum}`);
+      put(join(repo, 'GEMINI.md'), releasedRoot);
+      editPolicy(f, repo, policy => Object.assign(policy, { minimum_harness_version: minimum }));
+      const remote = withOrigin(repo);
+      put(join(repo, 'GEMINI.md'), 'local edit\n');
+      return { repo, remote, minimum };
+    });
+    writeRegistry(f, repos.map(entry => entry.repo));
+    const refresh = () => runRegisteredUpgrade({ env, callerCwd: f.root, pr: true, apply: true,
+      expectedRevision: runRegisteredUpgrade({ env, callerCwd: f.root }).revision! });
+    const blocked = refresh();
+    expect(blocked.exitCode).toBe(1);
+    for (const { repo, remote } of repos) {
+      expect(byPath(blocked.repos, repo).error).toContain('global_rules_missing');
+      expect(git(f, remote, 'branch', '--list', 'repo-harness/refresh')).toBe('');
+    }
+    seedHosts(f.env.HOME!);
+    const override = join(f.env.HOME!, '.codex/AGENTS.override.md');
+    put(override, 'Personal rules\n');
+    const before = repos.map(({ repo }) => worktreeSnapshot(repo));
+    const codexBefore = tree(join(f.env.HOME!, '.codex'));
+    const shadowed = refresh();
+    expect(shadowed.exitCode).toBe(1);
+    for (const { repo, remote } of repos) {
+      expect(byPath(shadowed.repos, repo).error).toContain('global_rules_missing: codex');
+      expect(git(f, remote, 'branch', '--list', 'repo-harness/refresh')).toBe('');
+    }
+    expect(repos.map(({ repo }) => worktreeSnapshot(repo))).toEqual(before);
+    expect(tree(join(f.env.HOME!, '.codex'))).toEqual(codexBefore);
+    put(override, '');
+    const result = refresh();
+    expect(result.exitCode, JSON.stringify(result.repos)).toBe(0);
+    for (const { repo, remote, minimum } of repos) {
+      expect(byPath(result.repos, repo).refresh?.outcome).toBe('pushed');
+      expect(git(f, remote, 'ls-tree', 'repo-harness/refresh', '--', 'GEMINI.md')).toBe('');
+      const policy = JSON.parse(git(f, remote, 'show', 'repo-harness/refresh:.ai/harness/policy.json'));
+      expect(policy.minimum_harness_version).toBe(minimum === '9.0.0' ? minimum : '0.45.0');
+      expect(readFileSync(join(repo, 'GEMINI.md'), 'utf8')).toBe('local edit\n');
+    }
+  }), 120_000);
+
   test('--pr commits the refresh without the transaction backups when the backup root is gitignored', () => registeredSandbox((f) => {
     const { env, withOrigin } = prFixture(f);
     const repo = staleRepo(f, 'ignored-backups');
@@ -2000,7 +2195,7 @@ describe('upgrade --registered', () => {
     expect(refreshed.status, refreshed.error).toBe('applied');
     expect(refreshed.refresh).toMatchObject({ outcome: 'pushed', prAction: 'created' });
     const committed = git(f, remote, 'diff', '--name-only', 'main', 'repo-harness/refresh').split('\n');
-    expect(committed).toContain('CLAUDE.md');
+    expect(committed).toContain('.ai/context/capabilities.json');
     expect(committed.filter((path) => path.startsWith('.ai/harness/backups/'))).toEqual([]);
   }), 120_000);
 
