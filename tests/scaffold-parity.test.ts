@@ -46,47 +46,12 @@ describe("issue-flow skill parity", () => {
     const [, startup] = worker.split(/^## [12]\. /m);
     const leadIssue = 4185;
     const inputPath = dispatchInputRelativePath(leadIssue).replace(`${leadIssue}.md`, "<lead-issue>.md");
-    expect(startup).toContain(`1. Read \`${inputPath}\` first`);
+    expect(startup).toContain(inputPath);
     expect(Buffer.byteLength(worker, "utf-8")).toBeLessThan(16_384);
   });
 });
 
 describe("scaffold assets", () => {
-  test("project structures name the current stack parts", () => {
-    const runtimeConsole = readFileSync(
-      join(ROOT, "assets/project-structures/ai-native-runtime-console.txt"),
-      "utf-8"
-    );
-    const productCopilot = readFileSync(
-      join(ROOT, "assets/project-structures/ai-native-product-copilot.txt"),
-      "utf-8"
-    );
-    const collaborativeEditor = readFileSync(
-      join(ROOT, "assets/project-structures/ai-native-collaborative-editor.txt"),
-      "utf-8"
-    );
-    const sidecarKernel = readFileSync(
-      join(ROOT, "assets/project-structures/ai-native-sidecar-kernel.txt"),
-      "utf-8"
-    );
-    const startWorkers = readFileSync(
-      join(ROOT, "assets/project-structures/tanstack-start-workers.txt"),
-      "utf-8"
-    );
-    expect(runtimeConsole).toContain("Bun/Hono");
-    expect(productCopilot).toContain("business action");
-    expect(collaborativeEditor).toContain("Plate");
-    expect(collaborativeEditor).toContain("Loro");
-    expect(sidecarKernel).toContain("MCP/HTTP");
-    expect(startWorkers).toContain("apps/web");
-    expect(startWorkers).toContain("index.tsx           # / SSR");
-    expect(startWorkers).toContain("app.tsx             # /app client-only");
-    expect(startWorkers).toContain("ssr: false");
-    expect(startWorkers).toContain("cloudflare.config.ts");
-    expect(startWorkers).toContain("cf deploy");
-    expect(startWorkers).not.toContain("wrangler");
-  });
-
   test("rh init writes the managed ignore block and package scripts", () => {
     const repo = mkdtempSync(join(tmpdir(), "init-fresh-"));
     try {

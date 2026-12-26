@@ -30,7 +30,14 @@ import { appendFileSync } from 'node:fs';
 const argv = process.argv.slice(2);
 appendFileSync(process.env.FIXTURE_CALLS, JSON.stringify(argv) + '\\n');
 const relay = process.env.FIXTURE_RELAY;
-if (relay === 'hang') { process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); }
+if (relay === 'wait') {
+  const { existsSync } = require('node:fs');
+  const timer = setInterval(() => {
+    if (!existsSync(process.env.FIXTURE_RELEASE)) return;
+    clearInterval(timer);
+    console.log(JSON.stringify({ terminals: [${JSON.stringify(RELAY)}] }));
+  }, 10);
+} else if (relay === 'hang') { process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); }
 else if (relay === 'fail') { process.stderr.write(JSON.stringify({ error: { kind: 'unavailable', message: 'core is down' } })); process.exit(1); }
 else if (argv[0] === 'ls') {
   const terminals = relay === 'none' ? [] : [{ ...${JSON.stringify(RELAY)}, state: relay === 'finished' ? 'finished' : 'live' }];
@@ -220,10 +227,14 @@ describe('notify relay status', () => {
     } finally { await collector.close(); f.cleanup(); }
   });
 
-  test('the reader performs no synchronous filesystem or process call in the operator server process', async () => {
-    const source = await Bun.file(new URL('../../src/effects/operator/notify-status.ts', import.meta.url)).text();
-    expect(source).not.toMatch(/\b\w+Sync\s*\(/u);
-    // The relay list call is the async transport call; the files are read in notify-read.ts.
-    expect(source).toContain('await hcListAsync(');
+  test('the server can run another task while the relay lookup is pending', async () => {
+    const f = fixture();
+    try {
+      const release = join(f.root, 'release');
+      const pending = readNotifyStatus({ env: { ...f.env, FIXTURE_RELAY: 'wait', FIXTURE_RELEASE: release } });
+      await Bun.sleep(0);
+      writeFileSync(release, '');
+      expect((await pending).relay).toBe('live');
+    } finally { f.cleanup(); }
   });
 });

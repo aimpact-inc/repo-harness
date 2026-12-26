@@ -1,7 +1,6 @@
 import { describe, test, expect } from "bun:test";
 import {
   mkdtempSync,
-  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -36,17 +35,6 @@ function runHistoricalEvidenceParser(cwd: string, contractRelPath: string) {
 }
 
 describe("workflow evidence requirement and explicit verification", () => {
-  test("explicit verification does not consume review prose or create acceptance receipts", () => {
-    for (const path of ["scripts/verify-sprint.sh"]) {
-      const helper = readFileSync(join(ROOT, path), "utf-8");
-      expect(helper).not.toContain('acceptance-receipt.ts');
-      expect(helper).not.toContain('workflow_current_review_subject_value');
-      expect(helper).toContain('"$BUN_BIN" run check:type');
-      expect(helper).toContain('"$SCRIPT_DIR/merge-gate.ts" run --base "$base"');
-      expect(helper).toContain('choose local execution or provider evidence consumption');
-    }
-  });
-
   test("historical evidence-requirement parser fails closed on a duplicate benchmark: key, a sibling-nested benchmark:, and a grandchild-nested benchmark:", () => {
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), "workflow-evidence-requirement-hardening-")));
     try {

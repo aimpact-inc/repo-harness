@@ -8,23 +8,13 @@ import { commitAll, initGitRepo } from "../helpers/repo-fixture";
 import { shellQuote } from "../../src/core/shell-quote";
 import { NODE_MODULES_INSTALL_RECEIPT_FILE } from "../../src/effects/state/coordination-worktree-topology";
 
-// Keep the shell wiring and existing-index checks here. The real start cases
-// in tests/contract-worktree.test.ts exercise CodeGraph and plugin selection.
-
 const ROOT = join(import.meta.dir, "..", "..");
 const SELECTED_HOME = pluginSelectionEnv().HOME;
-const COPIES = [
-  "scripts/contract-worktree.sh",
-] as const;
-
-function sourceOf(relative: string): string {
-  return readFileSync(join(ROOT, relative), "utf-8");
-}
+const SCRIPT = "scripts/contract-worktree.sh";
 
 /** Evaluate the bootstrap function alone, so the surrounding script's start-up
  *  side effects stay out of the way. */
 function runBootstrap(
-  scriptPath: string,
   worktreePath: string,
   repoRoot: string,
   extraEnv: NodeJS.ProcessEnv = {},
@@ -33,7 +23,7 @@ function runBootstrap(
   const env: NodeJS.ProcessEnv = { ...process.env, REPO_ROOT: repoRoot, HOME: SELECTED_HOME, ...extraEnv };
   const result = spawnSync(
     "bash",
-    ["-c", `set -euo pipefail; ${extract}; bootstrap_worktree_runtime "$2"`, "bash", join(ROOT, scriptPath), worktreePath, ROOT],
+    ["-c", `set -euo pipefail; ${extract}; bootstrap_worktree_runtime "$2"`, "bash", join(ROOT, SCRIPT), worktreePath, ROOT],
     { env, encoding: "utf-8" },
   );
   return { status: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
@@ -48,39 +38,11 @@ function tempDirs(): { worktree: string; repoRoot: string; cleanup: () => void }
   return { worktree, repoRoot, cleanup: () => rmSync(base, { recursive: true, force: true }) };
 }
 
-describe("contract-worktree runtime bootstrap: wiring", () => {
-  test("the helper defines the bootstrap and calls it from start", () => {
-    for (const relative of COPIES) {
-      const body = sourceOf(relative);
-      expect(body).toContain("bootstrap_worktree_runtime() {");
-      // The call must land inside start_worktree and before metadata is written,
-      // so a worktree is usable by the time any downstream helper runs in it.
-      const start = body.indexOf("start_worktree() {");
-      const call = body.indexOf('bootstrap_worktree_runtime "$worktree_path"', start);
-      const metadata = body.indexOf('write_start_metadata "$slug"', start);
-      expect(start).toBeGreaterThan(-1);
-      expect(call).toBeGreaterThan(start);
-      expect(metadata).toBeGreaterThan(call);
-    }
-  });
-
-  test("dependency install failure names the verification limit", () => {
-    expect(sourceOf(COPIES[0])).toContain("no verification gate can run in this worktree");
-  });
-
-  test("the extracted bootstrap has no dependency on the surrounding start helper", () => {
-    const body = sourceOf(COPIES[0]);
-    const bootstrap = body.match(/^bootstrap_worktree_runtime\(\) \{[\s\S]*?^}/m)?.[0] ?? "";
-    expect(bootstrap).not.toContain("start_notice");
-    expect(bootstrap).toContain("contract_worktree_start_json");
-  });
-});
-
 describe("contract-worktree runtime bootstrap: behavior", () => {
   test("a worktree with no manifest and no adopted tooling is left alone", () => {
     const { worktree, repoRoot, cleanup } = tempDirs();
     try {
-      const result = runBootstrap(COPIES[0], worktree, repoRoot);
+      const result = runBootstrap(worktree, repoRoot);
       expect(result.status).toBe(0);
       expect(existsSync(join(worktree, "node_modules"))).toBe(false);
       expect(existsSync(join(worktree, ".codegraph"))).toBe(false);
@@ -95,7 +57,7 @@ describe("contract-worktree runtime bootstrap: behavior", () => {
       mkdirSync(join(repoRoot, ".codegraph"), { recursive: true });
       mkdirSync(join(worktree, ".codegraph"), { recursive: true });
       writeFileSync(join(worktree, ".codegraph", "codegraph.db"), "existing");
-      const result = runBootstrap(COPIES[0], worktree, repoRoot);
+      const result = runBootstrap(worktree, repoRoot);
       expect(result.status).toBe(0);
       expect(readFileSync(join(worktree, ".codegraph", "codegraph.db"), "utf-8")).toBe("existing");
     } finally {
@@ -126,7 +88,7 @@ describe("contract-worktree runtime bootstrap: behavior", () => {
         "",
       ].join("\n"), { mode: 0o755 });
 
-      const result = runBootstrap(COPIES[0], worktree, repoRoot, {
+      const result = runBootstrap(worktree, repoRoot, {
         PATH: `${stubBin}:${process.env.PATH ?? ""}`,
       });
       expect(result.status, result.stderr).toBe(0);
@@ -164,7 +126,7 @@ describe("contract-worktree runtime bootstrap: behavior", () => {
         "",
       ].join("\n"), { mode: 0o755 });
 
-      const result = runBootstrap(COPIES[0], worktree, repoRoot, {
+      const result = runBootstrap(worktree, repoRoot, {
         PATH: `${stubBin}:${process.env.PATH ?? ""}`,
       });
       expect(result.status, result.stderr).toBe(0);
@@ -200,7 +162,7 @@ describe("contract-worktree runtime bootstrap: behavior", () => {
       ].join("\n"), { mode: 0o755 });
       const env = { PATH: `${stubBin}:${process.env.PATH ?? ""}` };
 
-      const blocked = runBootstrap(COPIES[0], worktree, repoRoot, env);
+      const blocked = runBootstrap(worktree, repoRoot, env);
       expect(blocked.status, blocked.stderr).toBe(0);
       expect(existsSync(join(nodeModules, "pkg", "index.js"))).toBe(true);
       expect(existsSync(receiptPath)).toBe(false);
@@ -209,7 +171,7 @@ describe("contract-worktree runtime bootstrap: behavior", () => {
       commitAll(worktree, "set gypfile false with binding.gyp still present");
       rmSync(nodeModules, { recursive: true, force: true });
 
-      const stillBlocked = runBootstrap(COPIES[0], worktree, repoRoot, env);
+      const stillBlocked = runBootstrap(worktree, repoRoot, env);
       expect(stillBlocked.status, stillBlocked.stderr).toBe(0);
       expect(existsSync(join(nodeModules, "pkg", "index.js"))).toBe(true);
       expect(existsSync(receiptPath)).toBe(false);

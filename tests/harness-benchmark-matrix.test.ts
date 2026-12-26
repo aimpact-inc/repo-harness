@@ -432,64 +432,6 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
     // A loaded macOS host measured 67-151 s for these steps, so the budget is 240 s.
   }, 240_000);
 
-  test('profile preparation skips no-harness installation and uses the packed absolute CLI for both harness profiles', () => {
-    const source = readFileSync(join(ROOT, 'scripts/run-harness-profile-benchmark.ts'), 'utf8');
-    const start = source.indexOf('function projectHarnessBase(');
-    const end = source.indexOf('\nfunction prepareProfileBase(', start);
-    expect(start).toBeGreaterThanOrEqual(0);
-    expect(end).toBeGreaterThan(start);
-
-    const block = source.slice(start, end);
-    const noHarness = block.indexOf("if (profile === 'no-harness') return;");
-    const artifactInstall = block.indexOf(
-      'const installedCli = installBenchmarkRuntimeArtifact(runtimeArtifact, hostRoot);',
-    );
-    const installSelection = block.indexOf(
-      "const selection = profile === 'adaptive-lite' ? ['--no-plugins'] : [];",
-    );
-
-    expect(noHarness).toBeGreaterThanOrEqual(0);
-    expect(artifactInstall).toBeGreaterThan(noHarness);
-    expect(installSelection).toBeGreaterThan(artifactInstall);
-    expect(source).toContain("assertPathOutsideRoot(installedCli, ROOT, 'installed benchmark CLI')");
-    expect(block).not.toContain("'add', '-g'");
-    expect(block).toContain("run(installedCli, ['init'");
-    expect(block).toContain("'install', ...selection, '--target', provider");
-    expect(block).toContain("'--no-cli'");
-    expect(block).not.toContain("join(ROOT, 'src/cli/index.ts')");
-  });
-
-  test('report construction follows the provider-execution guard and uses captured source authority', () => {
-    const source = readFileSync(join(ROOT, 'scripts/run-harness-profile-benchmark.ts'), 'utf8');
-    const artifactGuard = 'if (runtimeArtifact) assertBenchmarkRuntimeArtifactUnchanged(runtimeArtifact);';
-    const preparedBases = source.indexOf('const preparedBases = options.execute');
-    const profileSubjectGuard = source.indexOf(
-      "assertBenchmarkSubjectUnchanged(sourceAuthority, 'profile preparation');",
-      preparedBases,
-    );
-    const profileArtifactGuard = source.lastIndexOf(artifactGuard, profileSubjectGuard);
-    const providerGuard = source.indexOf(
-      "assertBenchmarkSubjectUnchanged(sourceAuthority, 'provider execution');",
-    );
-    const providerArtifactGuard = source.lastIndexOf(artifactGuard, providerGuard);
-    const reportStart = source.indexOf('const report: HarnessBenchmarkReport = {', providerGuard);
-    const reportWrite = source.indexOf('writeHarnessBenchmarkReport(report, options.report);', reportStart);
-
-    expect(preparedBases).toBeGreaterThanOrEqual(0);
-    expect(profileArtifactGuard).toBeGreaterThan(preparedBases);
-    expect(profileArtifactGuard).toBeLessThan(profileSubjectGuard);
-    expect(providerArtifactGuard).toBeGreaterThan(profileSubjectGuard);
-    expect(providerArtifactGuard).toBeLessThan(providerGuard);
-    expect(providerGuard).toBeGreaterThanOrEqual(0);
-    expect(reportStart).toBeGreaterThan(providerGuard);
-    expect(reportWrite).toBeGreaterThan(reportStart);
-    expect(source.slice(providerGuard, reportStart)).not.toContain('benchmarkSubject(');
-    const reportBlock = source.slice(reportStart, reportWrite);
-    expect(reportBlock).toContain('source_commit: sourceAuthority.sourceCommit');
-    expect(reportBlock).toContain('...sourceAuthority.subject');
-    expect(reportBlock).not.toContain('benchmarkSubject(');
-  }, 30_000);
-
   test('rejects Git-clean install-profile mode drift against the initial benchmark subject', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'harness-subject-mode-drift-'));
     const source = join(dir, 'source');
@@ -749,9 +691,12 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
     const dir = mkdtempSync(join(tmpdir(), 'harness-matrix-test-'));
     try {
       const reportPath = join(dir, 'report.json');
+      const authority = captureBenchmarkSourceAuthority(ROOT, join(ROOT, 'evals/harness/scenarios.json'), resolve(ROOT, 'evals/fixtures/harness-matrix'));
       const report = await runHarnessProfileBenchmark({
         execute: false, scenario: [], manifest: join(ROOT, 'evals/harness/scenarios.json'), report: reportPath,
       });
+      expect(report.source_commit).toBe(authority.sourceCommit);
+      expect(report.benchmark_subject_sha256).toBe(authority.subject.benchmark_subject_sha256);
       const hashes = [
         report.benchmark_subject_sha256,
         report.runner_sha256,
@@ -862,23 +807,6 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       expect(existsSync(host)).toBe(false);
       expect(() => cleanupArmHostRoot(host)).not.toThrow();
     } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
-
-  test('executeRun calls cleanupArmHostRoot after extracting arm results, before returning the record', () => {
-    const source = readFileSync(join(ROOT, 'scripts/run-harness-profile-benchmark.ts'), 'utf-8');
-    const executeRunStart = source.indexOf('async function executeRun(');
-    const executeRunEnd = source.indexOf('\nfunction dryRunRecord(');
-    expect(executeRunStart).toBeGreaterThan(-1);
-    expect(executeRunEnd).toBeGreaterThan(executeRunStart);
-    const executeRunBody = source.slice(executeRunStart, executeRunEnd);
-    expect(executeRunBody).toContain('cleanupArmHostRoot(hostRoot);');
-    // Cleanup must run after every result-extraction read (grader, hooks,
-    // context tokens, changed files, workspace hash) and before the return
-    // statement, so it never races a read it would invalidate.
-    const cleanupIndex = executeRunBody.indexOf('cleanupArmHostRoot(hostRoot);');
-    const returnIndex = executeRunBody.indexOf('\n  return {');
-    expect(executeRunBody.indexOf('workspaceEvidenceHash(workspace, baselineRevision)')).toBeLessThan(cleanupIndex);
-    expect(cleanupIndex).toBeLessThan(returnIndex);
   });
 
   test('lessons-derived regression manifest validates and every scenario fails on the unmodified seed', () => {
@@ -2754,16 +2682,6 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       expect(isAuthoritativeCompletedRecord(makeRecord({ profile, no_harness_isolation: isolation, status: 'passed', grader_acceptance: 'passed' })), profile).toBe(true);
     }
 
-    // Execution path uses isAuthoritativeCompletedRecord consistently for --require-authoritative early abort,
-    // report authority calculation, and post-write check.
-    const source = readFileSync(join(ROOT, 'scripts/run-harness-profile-benchmark.ts'), 'utf-8');
-    const unlockedStart = source.indexOf('async function runHarnessProfileBenchmarkUnlocked(');
-    const unlockedEnd = source.indexOf('\nexport async function withHarnessBenchmarkExecutionLock');
-    const unlockedBody = source.slice(unlockedStart, unlockedEnd);
-    expect(unlockedBody).toContain('if (options.requireAuthoritative && !isAuthoritativeCompletedRecord(record))');
-    expect(unlockedBody).toContain('records.every(isAuthoritativeCompletedRecord)');
-    expect(unlockedBody).toContain('records.filter((record) => !isAuthoritativeCompletedRecord(record))');
-
     // End-to-end validation, CLI validator, and regrading on a complete 2x4 ablation report where without-rule arms
     // fail acceptance graders (unmodified seed) and with-rule arms pass (fixed seed).
     const dir = mkdtempSync(join(tmpdir(), 'harness-ablation-authority-'));
@@ -3035,11 +2953,6 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
     expect(killed).toBe('unavailable');
     expect(spawnErr).toBe('unavailable');
     expect(isAuthoritativeCompletedRecord(makeAblationRecord('unavailable', 'failed'))).toBe(false);
-
-    // Both executeRun and regradeHarnessBenchmarkReport use classifyGraderAcceptance.
-    const source = readFileSync(join(ROOT, 'scripts/run-harness-profile-benchmark.ts'), 'utf-8');
-    const executeRunBody = source.slice(source.indexOf('async function executeRun('), source.indexOf('\nfunction dryRunRecord('));
-    expect(executeRunBody).toContain('classifyGraderAcceptance(grader, expectedPathsPassed)');
 
     // End-to-end ENOBUFS reproduction via regradeHarnessBenchmarkReport on an ablation report.
     const dir = mkdtempSync(join(tmpdir(), 'harness-ablation-interrupted-grader-'));

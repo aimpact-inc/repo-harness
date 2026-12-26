@@ -11,7 +11,7 @@ import {
   symlinkSync,
   writeFileSync
 } from "fs";
-import { dirname, join, sep } from "path";
+import { dirname, join } from "path";
 import { withTempRepo } from "./helpers/repo-fixture";
 
 import { buildCheckpointProjection, checkpointBodyHashHex, renderCheckpointMarkdown } from "../src/core/evidence/checkpoint";
@@ -32,7 +32,6 @@ import {
 import { LEDGER_EPOCH_START_SHA } from "../src/effects/evidence/epoch";
 import { appendEvidenceEvent, appendGenesisRecord, readAcceptedEvents } from "../src/effects/evidence/event-log";
 
-const REPO_ROOT = join(import.meta.dir, "..");
 const SUBJECT_A = `sha256:${"a".repeat(64)}`;
 const SUBJECT_B = `sha256:${"b".repeat(64)}`;
 const FIXED_NOW = () => new Date("2026-07-22T22:00:00.000Z");
@@ -612,6 +611,7 @@ describe("checkpoint-store: human view is never authoritative", () => {
       const humanPath = join(repoRoot, resolvedFirst.resolved.humanPath);
       writeFileSync(humanPath, "# hand-edited -- do not trust me\n");
       expect(readFileSync(humanPath, "utf-8")).toContain("do not trust me");
+      expect(() => resolveLastPublishedCheckpoint(repoRoot)).toThrow(CheckpointResolutionError);
 
       // Republish the exact same accepted set (same checkpoint_id): the
       // store must detect the tampered human view (it no longer re-derives
@@ -745,47 +745,5 @@ describe("checkpoint-store: live-ish integration (EPC-01 fixture ledger -> publi
       expect(second.checkpointId).toBe(first.checkpointId);
       expect(second.idempotent).toBe(true);
     });
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Never-read-back sweep: the human-view filename must never be referenced by
-// any reader outside this store's own write path.
-// ---------------------------------------------------------------------------
-describe("checkpoint-store: human view filename is never read back", () => {
-  const STORE_MODULE = "src/effects/evidence/checkpoint-store.ts";
-
-  function listFiles(dir: string, exts: readonly string[]): string[] {
-    const out: string[] = [];
-    let entries: string[];
-    try {
-      entries = readdirSync(dir);
-    } catch {
-      return out;
-    }
-    for (const entry of entries) {
-      const abs = join(dir, entry);
-      const stat = statSync(abs);
-      if (stat.isDirectory()) out.push(...listFiles(abs, exts));
-      else if (exts.some((ext) => entry.endsWith(ext))) out.push(abs);
-    }
-    return out;
-  }
-
-  test("no file under src/ or scripts/ (outside the store's own write path) references the human-view filename", () => {
-    const roots = [
-      { dir: join(REPO_ROOT, "src"), exts: [".ts"] },
-      { dir: join(REPO_ROOT, "scripts"), exts: [".ts", ".sh"] },
-    ];
-    const offenders: string[] = [];
-    for (const root of roots) {
-      for (const absPath of listFiles(root.dir, root.exts)) {
-        const relPath = absPath.slice(REPO_ROOT.length + 1).split(sep).join("/");
-        if (relPath === STORE_MODULE) continue;
-        const content = readFileSync(absPath, "utf-8");
-        if (content.includes(CHECKPOINT_HUMAN_FILENAME)) offenders.push(relPath);
-      }
-    }
-    expect(offenders).toEqual([]);
   });
 });

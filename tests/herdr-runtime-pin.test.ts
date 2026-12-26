@@ -24,7 +24,6 @@ import { windowsUserPathPort } from "../src/effects/host-config/tools";
 const ROOT = join(import.meta.dir, "..");
 const PIN_FILE = "src/core/terminal/herdr-core-pin.json";
 const CI_PATH = join(ROOT, ".github/workflows/ci.yml");
-const SCRIPT_PATH = join(ROOT, "scripts/check-agent-tooling.sh");
 
 function readPin() {
   return JSON.parse(readFileSync(join(ROOT, PIN_FILE), "utf8"));
@@ -139,29 +138,12 @@ describe("herdr runtime pin has one source of truth", () => {
     if (digestMatches) expect(result.stdout).toContain(`hc ${version}`);
   }));
 
-  test("check-agent-tooling.sh carries no hand-coded herdr version floor", () => {
-    const script = readFileSync(SCRIPT_PATH, "utf8");
-    expect(script).toContain(`const HERDR_CORE_PIN_SOURCE = "package:${PIN_FILE}";`);
-    expect(script).toContain('require(path.join(PACKAGE_ROOT, "src", "core", "terminal", "herdr-core-pin.json"))');
-    expect(script).not.toContain(".ai/harness/policy.json#external_tooling.herdr_core");
-    const herdrLines = script.split("\n").filter((line) => /herdr/i.test(line));
-    expect(herdrLines.length).toBeGreaterThan(0);
-    // The floor checks carry no "herdr" text on every line, so scan their whole bodies.
-    for (const name of ["versionAtLeast", "herdrCoreCapability"]) {
-      const start = script.indexOf(`\nfunction ${name}(`);
-      expect(start, name).toBeGreaterThanOrEqual(0);
-      herdrLines.push(...script.slice(start, script.indexOf("\n}\n", start)).split("\n"));
-    }
-    for (const line of herdrLines) {
-      expect(line).not.toMatch(/\d+\.\d+\.\d+/);
-      expect(line).not.toMatch(/minor\s*[<>]=?\s*\d|\[2\]\)\s*[<>]/);
-    }
-  });
-
-  test("the browser bundle can read the hc pin check", () => {
-    // Browser/desktop contract bundles run without Node built-ins, so the hc version check must stay in core.
-    const pin = readFileSync(join(ROOT, 'src/core/terminal/herdr-pin.ts'), 'utf8');
-    expect(pin).not.toMatch(/from '(node:|\.[^']*(effects|operator-web)\b)/);
+  test("the browser bundle can read the hc pin check", async () => {
+    const bundle = await Bun.build({
+      entrypoints: [join(ROOT, "src/core/terminal/herdr-pin.ts")],
+      target: "browser",
+    });
+    expect(bundle.success).toBe(true);
   });
 });
 

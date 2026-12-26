@@ -297,6 +297,8 @@ describe("SessionStart host envelope", () => {
       expect(context).not.toContain("capture-plan");
       expect(context).not.toContain("references.plan");
       expect(statePayload(context)).not.toHaveProperty("references");
+      expect(context).not.toContain("Delegation Standing Authorization");
+      expect(context).not.toContain("effectiveDelegationMode");
       expect(existsSync(join(f.root, ".ai/harness/state/session-context-budget.json"))).toBe(false);
       expect(existsSync(join(f.root, ".ai/harness/state/session-run-identity.json"))).toBe(false);
       expect(existsSync(join(f.root, ".ai/harness/security"))).toBe(false);

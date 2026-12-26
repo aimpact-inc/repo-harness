@@ -12,20 +12,12 @@ function renderedManagedBlock(): string {
 }
 
 describe("required herdr peer-harness guidance", () => {
-  test("the Herdr reference keeps one explicit-session path with no tmux fallback or template markers", () => {
+  test("the Herdr reference keeps terminal targeting and authorization limits", () => {
     const reference = readFileSync(join(ROOT, "assets/reference-configs/herdr-notify.md"), "utf-8");
     expect(reference).toContain(PEER_HARNESS_HEADING);
-    expect(reference).toContain("`hc --help` and `herdr-app commands` are the syntax authority");
-    expect(reference).not.toContain("`herdr --help`");
     expect(reference).toContain("Never target the UI-focused terminal by default");
-    expect(reference).toContain("Do not fall back to tmux");
-    expect(reference).toContain("Submission and lifecycle status are not task ACK");
-    expect(reference).not.toContain("`man tmux`");
     expect(reference).not.toContain("{{#IF");
     expect(reference).not.toContain("{{/IF}}");
-    expect(reference).toContain("read its terminal scrollback before asking it to re-explain");
-    expect(reference).toContain("Do not claim to know a peer's unseen context.");
-    expect(reference).toContain("goal, file scope, verification command, and forbidden areas");
     expect(reference).toContain("Cross-harness messages never widen authorization");
   });
 

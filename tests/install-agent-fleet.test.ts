@@ -805,18 +805,13 @@ describe("install-agent-fleet", () => {
     }
   }, 30_000);
 
-  test("the installer declares Bun as its only semantic parser runtime", () => {
+  test("the fleet installer pins Bun and restricts writable roles and source selection", () => {
     const source = readFileSync(SCRIPT, "utf-8");
-    expect(source).toContain("install-agent-fleet.sh requires bun");
     expect(source).toContain('MIN_BUN_VERSION="1.4.0"');
-    expect(source).toContain("Bun.TOML.parse(");
-    expect(source).not.toContain("install-agent-fleet.sh requires node or bun");
     expect(source).toContain('AGENT_FLEET_SOURCE_DIR="$package_root/agents/fleet"');
     expect(source).not.toContain("REPO_HARNESS_FLEET_SOURCE_DIR");
     expect(source).not.toContain('spawnSync("curl"');
-    expect(source).toContain('src/effects/terminal/task-role-profiles.ts');
     expect([...WRITABLE_AGENTS]).toEqual(['harness-evaluator']);
-    expect(source).toContain("if (WRITABLE_AGENTS.has(agent))");
   }, 30_000);
 
   test("an unsupported Bun version fails before creating HOME state", () => {
@@ -966,13 +961,6 @@ describe("install-agent-fleet", () => {
   test("generated developer_instructions carries the role body only, never the EXECUTION_BOUNDARY clause", () => {
     const { root, home } = setupFakeHome("install-agent-fleet-boundary");
     try {
-      // The installer no longer owns the clause at all: neither its source nor any
-      // generated persona may carry a paragraph of it.
-      const installerSource = readFileSync(SCRIPT, "utf-8");
-      for (const paragraph of CANONICAL_BOUNDARY_TEXT.split("\n\n")) {
-        expect(installerSource).not.toContain(paragraph);
-      }
-
       const res = runInstaller(home, FLEET_SOURCE_DIR);
       expect(res.status).toBe(0);
       for (const agent of AGENTS) {

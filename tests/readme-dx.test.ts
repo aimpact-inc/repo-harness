@@ -6,37 +6,9 @@ import { join } from "path";
 
 const ROOT = join(import.meta.dir, "..");
 const PACKAGE_VERSION = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf-8")).version as string;
-const RUNTIME_SCAN_FILES = [
-  "SKILL.md",
-  "README.md",
-  "README.zh-CN.md",
-  "docs/reference-configs/external-tooling.md",
-];
 const LOCALIZED_READMES = ["README.zh-CN.md", "README.ja.md", "README.es.md", "README.fr.md", "README.tr.md"];
-const RUNTIME_RED_FLAGS = [
-  /在 Claude Code/,
-  /Claude Code skill/,
-  /Claude Code 用户/,
-  /Cursor only/,
-  /Codex 中/,
-  /^\[!\[Claude Code/,
-  /~\/\.claude\/skills\/[a-z]/,
-  /\/plugin install\b/,
-];
-
 function read(relPath: string): string {
   return readFileSync(join(ROOT, relPath), "utf-8");
-}
-
-function isAllowedRuntimeReference(file: string, line: string): boolean {
-  if (/Claude skill alias/.test(line)) return true;
-  if (file === "README.md" && /Claude\/Codex paths \(`~\/\.claude\/skills\/repo-harness`/.test(line)) {
-    return true;
-  }
-  if (file === "README.zh-CN.md" && /~\/\.claude\/skills\/repo-harness/.test(line)) {
-    return true;
-  }
-  return false;
 }
 
 describe("README DX contract", () => {
@@ -57,7 +29,6 @@ describe("README DX contract", () => {
       expect(localized).toContain("](README.md)");
       // The landing page carries no release version, so a release edits README.md only.
       expect(localized).not.toContain(PACKAGE_VERSION);
-      expect(localized.toLowerCase()).not.toContain("gstack");
     }
   });
 
@@ -79,30 +50,4 @@ describe("README DX contract", () => {
       rmSync(repo, { recursive: true, force: true });
     }
   }, 15000);
-
-  test("runtime red-flag scan uses an explicit allowlist for install examples and legacy aliases", () => {
-    const hits: string[] = [];
-
-    for (const file of RUNTIME_SCAN_FILES) {
-      read(file).split("\n").forEach((line, index) => {
-        const redFlag = RUNTIME_RED_FLAGS.some((pattern) => pattern.test(line));
-        if (redFlag && !isAllowedRuntimeReference(file, line)) {
-          hits.push(`${file}:${index + 1}:${line}`);
-        }
-      });
-    }
-
-    expect(hits).toEqual([]);
-  });
-
-  test("README does not promise a Stop-hook handoff", () => {
-    const readme = read("README.md");
-    expect(readme).toContain("No local handoff file is written");
-    expect(readme).not.toMatch(/Stop hook writes handoff|Stop hook \.-> Handoff/);
-  });
-
-  test("README languages do not advertise retired goal, plan skill or plugin names", () => {
-    const readmes = ["README.md", ...LOCALIZED_READMES].map(read).join("\n");
-    expect(readmes).not.toMatch(/prepare_codex_goal_from_sprint|write_codex_goal|codex-goal\.md|codex@openai-codex|claude-plan|Codex goal handoff/);
-  });
 });

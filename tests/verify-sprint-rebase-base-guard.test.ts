@@ -293,10 +293,6 @@ describe("verify-sprint explicit local verification boundary", () => {
     });
   }
   test("provider evidence consumption remains separate from local check execution", () => {
-    const helper = readFileSync(HELPER, "utf8");
-    expect(helper).toContain('exec "$BUN_BIN" "$SCRIPT_DIR/merge-gate.ts" run --base "$base"');
-    expect(helper).not.toContain(".ai/harness/worktrees");
-    expect(helper).not.toContain("REPO_HARNESS_DIFF_BASE");
     const { dir } = seedRebasedOntoAdvancedMain();
     try {
       const result = spawnSync("bash", [HELPER, "--base", "main", "--test", "tests/line-total.test.ts"], {

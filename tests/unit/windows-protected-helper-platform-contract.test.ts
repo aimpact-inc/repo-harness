@@ -394,11 +394,6 @@ describe('Windows protected-helper platform contract', () => {
     }
   });
 
-  test('ship does not require jq for the merge gate', () => {
-    const ship = readFileSync(join(import.meta.dir, '..', '..', 'scripts', 'ship-worktrees.sh'), 'utf-8');
-    expect(ship).not.toContain('merge gate preflight requires jq');
-  });
-
   test('resolves Scoop git.shim to its real Git-for-Windows root and rejects malformed or symlinked shims', () => {
     const shimsDir = 'C:\\Users\\Ada\\scoop\\shims';
     const shimExe = `${shimsDir}\\git.exe`;

@@ -386,13 +386,6 @@ function runMockedPreEdit(kind: 'transient' | 'non-transient'): {
 }
 
 describe('SessionStart Effective State authority', () => {
-  test('does not resolve state through a self-CLI subprocess', () => {
-    const runtime = readFileSync(join(import.meta.dir, '../src/cli/hook/runtime.ts'), 'utf8');
-    expect(runtime).not.toContain('spawnSync');
-    expect(runtime).not.toContain('PACKAGE_ROOT');
-    expect(runtime).not.toContain("'state', 'resolve', '--json'");
-  }, 30_000);
-
   test('preserves exact healthy context and the telemetry record', () => {
     const expected = JSON.parse(readFileSync(
       join(import.meta.dir, 'fixtures/session-start/state-authority-baseline.json'),

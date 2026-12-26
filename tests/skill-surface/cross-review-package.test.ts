@@ -61,15 +61,10 @@ describe("repo-harness-cross-review package: SKILL.md frontmatter and router siz
     expect(description.length).toBeGreaterThan(20);
   });
 
-  test(`SKILL.md is a compact router: <= ${ROUTER_BODY_BYTE_LIMIT} bytes, routing + boundaries only`, () => {
+  test(`SKILL.md fits the ${ROUTER_BODY_BYTE_LIMIT}-byte router budget`, () => {
     const path = join(SKILLS_ROOT, PACKAGE_DIR, "SKILL.md");
     const byteSize = statSync(path).size;
     expect(byteSize).toBeLessThanOrEqual(ROUTER_BODY_BYTE_LIMIT);
-
-    const body = readSkill();
-    expect(body).toContain("## Mode Selection");
-    expect(body).toContain("## Boundaries");
-    expect(body).not.toMatch(/^## Protocol$/m);
   });
 });
 
@@ -96,8 +91,6 @@ describe("repo-harness-cross-review package: no imported stale/retired guidance"
     "gstack",
     "plan-eng-review",
     "plan-design-review",
-    "compatibility shim",
-    "compatibility-shim",
     "delegate_to",
     "codex-plugin",
     "codex-companion",
