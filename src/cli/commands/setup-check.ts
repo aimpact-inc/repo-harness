@@ -31,9 +31,10 @@ import type { AdoptionPlan } from '../../core/adoption/operations';
 import { isRepoHarnessSourceCheckout } from '../../effects/source-checkout';
 import { resolveToolingBashBin, type ProtectedHelperFileAccess } from '../../effects/runtime/protected-helper-platform';
 import { resolveRepoRoot } from '../hook/runtime';
-import { piRulesPrecedenceConflict, resolveUserConfigFile } from '../../effects/host-config/gate';
+import { openHostConfigGate, piRulesPrecedenceConflict, resolveUserConfigFile } from '../../effects/host-config/gate';
 import {
   GLOBAL_RULES_EDITED,
+  GLOBAL_RULES_SELECTOR,
   GLOBAL_RULES_UNBALANCED,
   globalContextPath,
   globalRuntimeContextHosts,
@@ -556,7 +557,8 @@ function globalRulesChecks(
     }
     let inspection: GlobalContextInspection;
     try {
-      inspection = inspectGlobalContext(content, sourceRoot);
+      const recorded = openHostConfigGate({ env, preview: true }).recorded(filePath).find(record => record.selector === GLOBAL_RULES_SELECTOR);
+      inspection = inspectGlobalContext(content, sourceRoot, recorded?.inserted);
     } catch (error) {
       check('fail', `cannot render the current Global Working Rules template from ${sourceRoot} (${(error as Error).message}): ${filePath}`);
       continue;
@@ -567,11 +569,13 @@ function globalRulesChecks(
         check('ok', `managed block matches the current template at ${filePath}`);
         break;
       case 'managed-stale':
-        check('warn', inspection.synced?.status === 'kept-edited'
-          ? `${GLOBAL_RULES_EDITED}: ${filePath}`
-          : inspection.legacySpan
-            ? `legacy repo-harness sections outside the markers at ${filePath}; run \`rh update\``
-            : `managed block is stale at ${filePath}; run \`rh update\``);
+        check('warn', inspection.language === null
+          ? `no readable reporting language at ${filePath}; run ${flagCommand}`
+          : inspection.synced?.editedBlock
+            ? `${GLOBAL_RULES_EDITED}: ${filePath}`
+            : inspection.legacySpan
+              ? `legacy repo-harness sections outside the markers at ${filePath}; run \`rh update\``
+              : `managed block is stale at ${filePath}; run \`rh update\``);
         break;
       case 'legacy-unmanaged':
         check('warn', `legacy repo-harness rules without markers at ${filePath}; run ${flagCommand}`);

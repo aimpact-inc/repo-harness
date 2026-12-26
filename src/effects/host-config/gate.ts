@@ -9,7 +9,10 @@ import { publishFileByRename, retryWindowsSharingRace, syncDirectoryDurably } fr
 import { ensureSelfIgnoringDirectory } from '../self-ignoring-directory';
 import { planFile, type FilePlan, type PlannedFragment } from '../../core/host-config/plan';
 import { fileFormatOf, fragmentFormat, type FragmentFormat } from '../../core/host-config/registry';
-import { isMarkedBlockSelector } from '../../core/host-config/marked-block';
+import { blockRecovery, recoveryCopy, recoveryNotice, removedIgnoreLines } from './block-recovery';
+import { GITIGNORE_MANAGED_BLOCK_MARKER, projectIgnoreBlock } from '../../core/adoption/managed-block';
+import { isReleasedProjectIgnoreBlock } from '../upgrade/released-values';
+import { isMarkedBlockSelector, markedBlockLayout, removeBlockRange } from '../../core/host-config/marked-block';
 import { isSharedTextFile, withoutWrittenText } from '../../core/host-config/shared-text';
 import { hostConfigRepositoryKey } from '../git/repository-identity';
 import {
@@ -91,9 +94,9 @@ import {
 import { locatedText, observeDeclaredFragments, settleDelegatedFragments, type HostConfigFragmentDeclaration, type HostConfigUnattributedDiff } from './delegated';
 import { validCodegraphRetiredMarker } from './ledger-validation';
 import { activeHostConfigFileTransaction, restoreHostConfigFiles, snapshotHostConfigWrite } from './transaction-files';
-import { type HostConfigDelegateDeclaration, type HostConfigToolDeclaration, type HostConfigFileChange, type HostConfigApplyResult, type HostConfigPathWrite, type HostConfigPathPlan, type HostConfigPlannedPath, type HostConfigPathOptions, type HostConfigDelegateResult, type HostConfigPathDeclaration, type HostConfigToolRevertEntry, type HostConfigRevertEntry, type RevertStep, type WholePathRevertOptions, type FileRevertInput, type FileRevertPlan, type HostConfigAdoption, type HostConfigRevertOptions, type HostConfigRollbackResult, type HostConfigBlockRemoval, type HostConfigGateOptions, type HostConfigGate, type HostConfigRepositoryScope, type HostConfigRepositoryGate, type HostConfigRepositoryFileGate } from './gate/types';
+import { type HostConfigDelegateDeclaration, type HostConfigToolDeclaration, type HostConfigFileChange, type HostConfigApplyResult, type HostConfigPathWrite, type HostConfigPathPlan, type HostConfigPlannedPath, type HostConfigPathOptions, type HostConfigDelegateResult, type HostConfigPathDeclaration, type HostConfigToolRevertEntry, type HostConfigRevertEntry, type RevertStep, type WholePathRevertOptions, type FileRevertInput, type FileRevertPlan, type HostConfigAdoption, type HostConfigRevertOptions, type HostConfigRollbackResult, type HostConfigGateOptions, type HostConfigGate, type HostConfigRepositoryScope, type HostConfigRepositoryGate, type HostConfigRepositoryFileGate } from './gate/types';
 import { antigravityHooksPathAt, antigravityGlobalRulesPathAt, antigravityMcpConfigPathAt, antigravitySkillsDirHostPath, antigravityAgentsDirHostPath, piGlobalRulesHostPath, piGlobalRulesPathAt, ANTIGRAVITY_HOOK_SELECTOR, piRulesPrecedenceConflict, decode, antigravityAgentsDirPath, piContextOverride, piContextFallback } from './gate/host-paths';
-export type { HostConfigFileChange, HostConfigApplyResult, HostConfigDelegateResult, HostConfigDelegateDeclaration, HostConfigToolDeclaration, HostConfigToolRevertEntry, HostConfigPathWrite, HostConfigPathDeclaration, HostConfigPathOptions, HostConfigRevertEntry, AdoptedFragment, HostConfigAdoption, HostConfigRevertOptions, HostConfigGateOptions, HostConfigBlockRemoval, HostConfigPlannedPath, HostConfigPathPlan, HostConfigGate, RevertStep, FileRevertInput, FileRevertPlan, HostConfigRollbackResult, HostConfigRepositoryGate, HostConfigRepositoryScope, HostConfigRepositoryFileGate } from './gate/types';
+export type { HostConfigFileChange, HostConfigApplyResult, HostConfigDelegateResult, HostConfigDelegateDeclaration, HostConfigToolDeclaration, HostConfigToolRevertEntry, HostConfigPathWrite, HostConfigPathDeclaration, HostConfigPathOptions, HostConfigRevertEntry, AdoptedFragment, HostConfigAdoption, HostConfigRevertOptions, HostConfigGateOptions, HostConfigPlannedPath, HostConfigPathPlan, HostConfigGate, RevertStep, FileRevertInput, FileRevertPlan, HostConfigRollbackResult, HostConfigRepositoryGate, HostConfigRepositoryScope, HostConfigRepositoryFileGate } from './gate/types';
 export { decode, ANTIGRAVITY_HOOK_SELECTOR, antigravityHooksPath, antigravityGlobalRulesPath, antigravityMcpConfigPath, antigravitySkillsDirPath, antigravityAgentsDirPath, antigravityHostPath, antigravityGlobalRulesHostPath, antigravityMcpConfigHostPath, antigravitySkillsDirHostPath, antigravityAgentsDirHostPath, piGlobalRulesPathAt, piRulesPrecedenceConflict, piGlobalRulesHostPath } from './gate/host-paths';
 
 function isFragmentDeclaration(declaration: HostConfigDelegateDeclaration): declaration is HostConfigFragmentDeclaration {
@@ -518,9 +521,10 @@ function applyChanges(paths: HostConfigPaths, changes: readonly HostConfigFileCh
   const targets = admit(paths, changes.map((change) => change.path));
   const ledger = readLedger(paths);
   const files = { ...ledger.files };
-  let { fragments, directories, retired } = ledger;
+  let { fragments, directories, retired, recovery } = ledger;
+  const notices: string[] = [];
   refuseRecordedPaths(ledger, targets);
-  const persist = () => saveLedger(paths, { ...ledger, files, fragments, directories, retired });
+  const persist = () => saveLedger(paths, { ...ledger, files, fragments, directories, retired, recovery });
   const skipped: SkippedOverride[] = [];
   const written: HostPath[] = [];
   for (const [index, change] of changes.entries()) {
@@ -562,13 +566,22 @@ function applyChanges(paths: HostConfigPaths, changes: readonly HostConfigFileCh
     const result = Buffer.from(plan.result, 'utf8');
     const createdDirs = unchanged ? [] : missingDirectories(path);
     user?.checkFile(path);
-    const removesUserBytes = plan.fragments.some((fragment) => fragment.action === 'override');
-    const backup = isMcp || (change.backup === 'overrides-only' && !removesUserBytes) ? null : backupUserBytes(paths, baseline, preimage, bytes, removesUserBytes);
+    const edited = plan.fragments.filter(fragment => fragment.editedBlock !== undefined);
+    if (!unchanged && edited.length && bytes !== null) {
+      const copy = recoveryCopy(paths, path, bytes);
+      recovery = [...recovery, copy];
+      const lines = edited.flatMap(fragment => fragment.selector === 'runtime-state' ? removedIgnoreLines(fragment.editedBlock!, false, fragment.text) : []);
+      notices.push(recoveryNotice(change.path, blockRecovery(paths, bytes, edited.map(fragment => fragment.selector), lines)));
+    }
+    // A recovery copy is never the restore target. Reverting a block must not reinstate the edit.
+    const removesUserBytes = plan.fragments.some(fragment => fragment.action === 'override' && fragment.editedBlock === undefined);
+    const overridesOnly = change.backup === 'overrides-only' || edited.length > 0;
+    const backup = isMcp || (overridesOnly && !removesUserBytes) ? null : backupUserBytes(paths, baseline, preimage, bytes, removesUserBytes);
     snapshotHostConfigWrite(path, preimage, bytes, unchanged ? bytes : result);
     fragments = [...fragments.filter((entry) => entry.file !== path), ...fileFragments(plan, recorded)];
     if (!guarded) directories = [...directories, ...createdDirs];
     if (resetBaseline) retired = retire(retired, materialOf(previous));
-    files[path] = nextFileRecord(baseline, { kind: preimage.existed ? 'text_block' : 'created', backup, baselineUnknown: !resetBaseline && change.baselineUnknown === true, format },
+    files[path] = nextFileRecord(baseline, { kind: preimage.existed ? 'text_block' : 'created', backup, baselineUnknown: !resetBaseline && (change.baselineUnknown === true || edited.length > 0), format },
       preimage, unchanged ? preimage : { existed: true, sha256: sha256Prefixed(result) });
     persist();
     if (unchanged) continue;
@@ -584,7 +597,7 @@ function applyChanges(paths: HostConfigPaths, changes: readonly HostConfigFileCh
     }
     written.push(path);
   }
-  return { written, skipped };
+  return { written, skipped, ...(notices.length && { notices }) };
 }
 
 // ---- whole paths --------------------------------------------------------
@@ -1380,8 +1393,44 @@ function sharedTextRemainder(paths: HostConfigPaths, key: string, record: PathRe
   return text === null ? null : { current: entry.sha256, rest: Buffer.from(text, 'latin1') };
 }
 
+function recordedIgnoreBlock(paths: HostConfigPaths, reference: Sha256): string | undefined {
+  const recorded = projectIgnoreBlock(readVault(paths, reference).toString('utf8'));
+  return recorded.kind === 'balanced' ? recorded.block : undefined;
+}
+
+/**
+ * A repository ledger can hold a whole .gitignore from before a refresh.
+ * Its backup may itself contain the edited block. Remove the live range
+ * instead of restoring that backup, even after a later outside edit.
+ */
+function projectIgnoreRemoval(paths: HostConfigPaths, key: string, record: PathRecord) {
+  if (record.host !== 'repository' || basename(key) !== '.gitignore' || record.kind === 'user_managed'
+    || record.committed.type !== 'file' || !lstatSync(key, { throwIfNoEntry: false })?.isFile()) return;
+  const bytes = readFileSync(key);
+  const content = decode(bytes, key);
+  const range = projectIgnoreBlock(content);
+  if (range.kind === 'none') return;
+  if (range.kind === 'unbalanced') return { entry: { path: key, action: 'kept_edited' as const, kept: [range.error] } };
+  const current = sha256Prefixed(bytes);
+  const proved = current === record.committed.sha256 || isReleasedProjectIgnoreBlock(range.block)
+    || (lstatSync(vaultPath(paths, record.committed.sha256), { throwIfNoEntry: false }) !== undefined
+      && recordedIgnoreBlock(paths, record.committed.sha256) === range.block);
+  const recovery = proved ? undefined : blockRecovery(paths, bytes, [GITIGNORE_MANAGED_BLOCK_MARKER], removedIgnoreLines(range.block, true));
+  const edit = removeBlockRange(content, range);
+  const rest = Buffer.from(content.slice(0, edit.at) + content.slice(edit.at + edit.removed.length));
+  // Preserve the original final newline and any trailing blank lines when the entire insertion is intact.
+  if (record.kind === 'replaced' && pathRecordIsCurrent(key, record)
+    && projectIgnoreBlock(readVault(paths, record.backup!).toString('latin1')).kind === 'none') return;
+  if (record.kind === 'created' && !rest.length && pathRecordIsCurrent(key, record)) return;
+  return { entry: { path: key, action: 'text_removed' as const, ...(recovery && { recovery }) }, rest, current, bytes };
+}
+
 /** Describe a whole-path revert, including the proof and recovery copy when the file stays. */
 export function planPathRevertEntry(paths: HostConfigPaths, key: string, record: PathRecord, retire = false): HostConfigRevertEntry {
+  return projectIgnoreRemoval(paths, key, record)?.entry ?? planUnmarkedPathRevert(paths, key, record, retire);
+}
+
+function planUnmarkedPathRevert(paths: HostConfigPaths, key: string, record: PathRecord, retire = false): HostConfigRevertEntry {
   const vault = record.backup ? vaultPath(paths, record.backup) : undefined;
   if (retire && record.link_target !== undefined) {
     return { path: key, action: 'kept_edited', code: 'host_config_retired_link', vault };
@@ -1546,16 +1595,18 @@ function revertWholePaths(paths: HostConfigPaths, only: readonly string[], optio
     const record = ledger.paths[key];
     if (!record) continue;
     if (record.host === 'antigravity' && antigravity) checkAntigravityGuardedRecord(key, antigravity);
-    const planned = planPathRevertEntry(paths, key, record, options.retire);
+    const ignore = projectIgnoreRemoval(paths, key, record);
+    const planned: HostConfigRevertEntry = ignore?.entry ?? planUnmarkedPathRevert(paths, key, record, options.retire);
     report.push(planned);
     const { action } = planned;
     const releaseEdited = options.retire && action === 'kept_edited' && record.kind === 'created';
     if (action === 'kept_edited' && !releaseEdited) continue;
     const entry = pathRecordEntry(key, record);
     if (!releaseEdited && action !== 'text_removed') dropped.push(entry);
+    const copy = ignore?.bytes && planned.recovery ? recoveryCopy(paths, key, ignore.bytes) : undefined;
     const commit = (state: HostConfigLedger): HostConfigLedger => {
       const { [key]: _gone, ...records } = state.paths;
-      return { ...state, paths: records, retired: retire(state.retired, record.backup ? [record.backup] : []) };
+      return { ...state, paths: records, ...(copy && { recovery: [...state.recovery, copy] }), retired: retire(state.retired, record.backup ? [record.backup] : []) };
     };
     if (options.retire) {
       const changesEntry = action === 'removed' || action === 'restored';
@@ -1572,8 +1623,8 @@ function revertWholePaths(paths: HostConfigPaths, only: readonly string[], optio
     }
     if (action === 'released') { steps.push({ kind: 'release', commit }); continue; }
     if (action === 'text_removed') {
-      const remainder = sharedTextRemainder(paths, key, record);
-      if (remainder === null) throw new HostConfigError('host_config_target_changed', `the file changed since rh planned its revert: ${key}`);
+      const remainder = ignore?.rest ? ignore : sharedTextRemainder(paths, key, record);
+      if (!remainder?.rest) throw new HostConfigError('host_config_target_changed', `the file changed since rh planned its revert: ${key}`);
       steps.push({ kind: 'delete', commit, write: () => replaceTarget(entry as HostPath, remainder.rest, { existed: true, sha256: remainder.current }, options.stage?.(entry)) });
       continue;
     }
@@ -1612,13 +1663,8 @@ interface FragmentRevert {
 }
 
 /**
- * The per-fragment rule: a fragment goes only while the text at its selector
- * is still byte-identical to what rh recorded. An `add` is taken out. An
- * override (or a selected refresh of text that rh never recorded) is set back
- * to its text in the backup, which holds the file before rh's first write
- * over the user's bytes and never changes; with no backup it stays. Every
- * other fragment stays. `all` holds every record of the file: a container
- * that a removal empties goes only when one of them proves that rh created it.
+ * A registered block goes by its selector. Unmarked values still require the
+ * exact recorded text and, for an override, the original value in the backup.
  */
 function revertFragments(fileFormat: FileFormat | undefined, content: string, records: readonly FragmentRecord[], all: readonly FragmentRecord[], backup: string | null): FragmentRevert {
   const removed: FragmentRecord[] = [];
@@ -1636,22 +1682,23 @@ function revertFragments(fileFormat: FileFormat | undefined, content: string, re
       uninspected.push(record.selector);
       continue;
     }
-    if (isInverse(format, record, located, backup)) {
+    const marked = isMarkedBlockSelector(record.selector);
+    if (marked ? located === null : isInverse(format, record, located, backup)) {
       // The text is already what the revert would leave: only the record goes.
       removed.push(record);
       atInverse += 1;
       continue;
     }
     const intact = record.inserted !== '' && located === record.inserted;
-    if (!intact || (record.kind !== 'add' && backup === null)) {
+    if (!marked && (!intact || (record.kind !== 'add' && backup === null))) {
       kept.push(record.selector);
       continue;
     }
-    const edit = record.kind === 'add' ? format.remove(content, record.selector, all) : format.restore(content, record.selector, backup!, all);
+    const edit = marked || record.kind === 'add' ? format.remove(content, record.selector, all) : format.restore(content, record.selector, backup!, all);
     if (edit.removed !== edit.inserted) changed.push(record.selector);
     content = content.slice(0, edit.at) + edit.inserted + content.slice(edit.at + edit.removed.length);
     removed.push(record);
-    restored ||= record.kind !== 'add';
+    restored ||= !marked && record.kind !== 'add';
   }
   return { content, removed, kept, uninspected, changed, atInverse, restored };
 }
@@ -1711,6 +1758,9 @@ function planRevertWrite(input: FileRevertInput): FileRevertPlan {
   }
   if (!input.existed || input.bytes === null) return { entry: uninspectedEntry(), write: null, record: 'keep', removed: [] };
   const original = decode(input.bytes, path);
+  if (all.some(record => isMarkedBlockSelector(record.selector) && markedBlockLayout(original, record.selector).kind === 'unbalanced')) {
+    return { entry: uninspectedEntry(), write: null, record: 'keep', removed: [] };
+  }
   const result = revertFragments(format, original, own, all, input.hasBackup ? decode(input.backup(), path) : null);
   const removed = new Set(result.removed);
   const remaining = all.filter((entry) => !removed.has(entry));
@@ -1733,7 +1783,8 @@ function planRevertWrite(input: FileRevertInput): FileRevertPlan {
   // A changed file with no fragment to take out (a created file) stays with its record.
   if (!removed.size && !(kind === 'text_block' && !input.hasBackup)) return { entry: withKept('kept_edited'), write: null, record: 'keep', removed: [] };
   // An outside edit or a fragment the user already removed leaves the file in the user's control.
-  const empty = kind === 'created' && !input.externalChange && result.atInverse === 0 && all.some((record) => fragmentFormat(format, record.selector)?.empty(result.content) === true);
+  const empty = kind === 'created' && !input.externalChange && result.atInverse === 0
+    && !all.some(record => isMarkedBlockSelector(record.selector)) && all.some((record) => fragmentFormat(format, record.selector)?.empty(result.content) === true);
   const write = empty ? { kind: 'remove' as const } : textChanged ? { kind: 'replace' as const, content, restores: result.restored } : null;
   return { entry: withKept(empty ? 'removed' : textChanged ? 'text_removed' : 'released'), write, record: 'drop', removed: result.removed };
 }
@@ -1794,6 +1845,23 @@ function planPiRulesContainerRevert(path: HostPath, record: FileRecord, committe
   return { ...plan, entry: { path, action: 'removed', baseline: 'proved' }, write: { kind: 'remove' } };
 }
 
+function editedBlockRemoval(paths: HostConfigPaths, bytes: Buffer, path: string, removed: readonly FragmentRecord[]) {
+  const marked = removed.filter(record => isMarkedBlockSelector(record.selector));
+  if (!marked.length) return;
+  const content = decode(bytes, path);
+  const selectors: string[] = [];
+  const lines: string[] = [];
+  for (const record of marked) {
+    const range = markedBlockLayout(content, record.selector);
+    if (range.kind !== 'balanced') continue;
+    const block = content.slice(range.start, range.end);
+    if (block === record.inserted) continue;
+    selectors.push(record.selector);
+    if (record.selector === 'runtime-state') lines.push(...removedIgnoreLines(block, false));
+  }
+  return selectors.length ? blockRecovery(paths, bytes, selectors, lines) : undefined;
+}
+
 /**
  * A file that hashes to `committed` with no external change and a backup (or
  * that rh created) reverts as a whole: the backup, or no file, is exactly the
@@ -1842,9 +1910,11 @@ function revertFiles(paths: HostConfigPaths, only: readonly string[] | undefined
       filtered: filtered || preserveContainer, preserveContainer, baseline: record.baseline, backupReference: record.backup,
     });
     const plan = !filtered && path === user?.piRules ? planPiRulesContainerRevert(path, record, committed, revert) : revert;
-    report.push(plan.entry);
     const removed = new Set(plan.removed);
     const write = plan.write;
+    const edited = write && bytes ? editedBlockRemoval(paths, bytes, path, plan.removed) : undefined;
+    report.push(edited ? { ...plan.entry, recovery: edited } : plan.entry);
+    const copy = !dryRun && edited ? recoveryCopy(paths, path, bytes!) : undefined;
     if (!dryRun && write !== null) {
       snapshotHostConfigWrite(path, current, bytes, write.kind === 'remove' ? null : write.content);
     }
@@ -1854,7 +1924,7 @@ function revertFiles(paths: HostConfigPaths, only: readonly string[] | undefined
       else if (plan.record === 'update' && write?.kind === 'replace') {
         files[path] = { ...record, committed: { type: 'file', sha256: sha256Prefixed(write.content) }, external_change: record.external_change || !committed };
       }
-      return { ...state, files, fragments: state.fragments.filter((entry) => !removed.has(entry)),
+      return { ...state, files, ...(copy && { recovery: [...state.recovery, copy] }), fragments: state.fragments.filter((entry) => !removed.has(entry)),
         retired: plan.record === 'drop' ? retire(state.retired, materialOf(record)) : state.retired };
     };
     steps.push(write === null ? { kind: 'release', commit }
@@ -1862,7 +1932,7 @@ function revertFiles(paths: HostConfigPaths, only: readonly string[] | undefined
         user?.checkFile(path);
         removeTarget(path, current);
       } }
-        : { kind: write.restores ? 'restore' : 'delete', commit, write: () => {
+        : { kind: write.restores && !copy ? 'restore' : 'delete', commit, write: () => {
           user?.checkFile(path);
           replaceTarget(path, write.content, current);
         } });
@@ -2160,47 +2230,6 @@ function restoredRecord(record: PathRecord, entry: string): PathRecord {
   return record.kind === 'user_managed' || 'proof' in record.committed || identity === null ? record : { ...record, identity };
 }
 
-/**
- * The one recorded marked block of the file goes, with no check of its text.
- * The recovery copy and its record reach the vault and the ledger before the
- * write; a failed write puts the other records back and keeps the copy.
- */
-function removeEditedBlock(paths: HostConfigPaths, target: string, dryRun: boolean,
-  resolveFile: (target: string) => HostPath = (entry) => resolveHostPath(paths, entry)): HostConfigBlockRemoval {
-  const path = dryRun ? resolveFile(target) : admitPaths(paths, [target], resolveFile)[0]!;
-  const ledger = readLedger(paths);
-  refuseRecordedPaths(ledger, [path]);
-  const record = ledger.files[path];
-  const blocks = ledger.fragments.filter((entry) => entry.file === path && isMarkedBlockSelector(entry.selector));
-  if (!record || blocks.length !== 1) throw new HostConfigError('host_config_invalid_state', `rh records no single marked block in this file: ${path}`);
-  const block = blocks[0]!;
-  const { observation, bytes } = observeFile(path);
-  if (bytes === null) throw new HostConfigError('host_config_invalid_state', `not a regular file: ${path}`);
-  const content = decode(bytes, path);
-  const format = fragmentFormat(record.format ?? fileFormatOf(path), block.selector)!;
-  // An unbalanced block throws here, before any copy or write.
-  if (!format.strategy.locate(content, block.selector)) throw new HostConfigError('host_config_invalid_state', `the recorded block is not in the file: ${path}`);
-  const all = ledger.fragments.filter((entry) => entry.file === path);
-  const edit = format.remove(content, block.selector, all);
-  const result = Buffer.from(content.slice(0, edit.at) + edit.inserted + content.slice(edit.at + edit.removed.length), 'utf8');
-  if (dryRun) return { path, selector: block.selector, recovery: null };
-  const copy = putVault(paths, bytes);
-  const at = new Date().toISOString();
-  const fragments = ledger.fragments.filter((entry) => entry !== block);
-  const files = { ...ledger.files };
-  const remains = fragments.some((entry) => entry.file === path);
-  if (remains) files[path] = { ...record, committed: { type: 'file', sha256: sha256Prefixed(result) } };
-  else delete files[path];
-  const recovery = [...ledger.recovery, { file: path, sha256: copy, at }];
-  writeLedger(paths, { ...ledger, files, fragments, recovery, retired: remains ? [...ledger.retired] : retire(ledger.retired, materialOf(record)) });
-  try { replaceTarget(path, result, expectedOf(observation, path)); }
-  catch (error) {
-    writeLedger(paths, { ...ledger, recovery });
-    throw error;
-  }
-  return { path, selector: block.selector, recovery: join(paths.vault, copy.slice('sha256:'.length)) };
-}
-
 function refusePreview(): never {
   throw new HostConfigError('host_config_invalid_state', 'a preview gate writes nothing');
 }
@@ -2253,7 +2282,6 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
       releaseAbsentTools: (port) => releaseAbsentTools(paths, port, true),
       keepUserPaths: refusePreview, adopt: refusePreview,
       revert: (only, revertOptions) => revertFiles(paths, only, { ...revertOptions, dryRun: true }, user),
-      removeEditedBlock: (path) => removeEditedBlock(paths, path, true, resolveFile),
       recordCodegraphRetired: refusePreview,
       recorded,
     };
@@ -2278,7 +2306,6 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
     revert: (only, revertOptions) => revertFiles(paths, only, revertOptions ?? {}, user),
     adopt: (path, adoption) => adoptFile(paths, path, adoption, scope),
     recorded,
-    removeEditedBlock: (path, removeOptions) => removeEditedBlock(paths, path, removeOptions?.dryRun === true, resolveFile),
     recordCodegraphRetired: (host, release, recordOptions) => recordCodegraphRetired(paths, host, release, recordOptions),
   };
 }

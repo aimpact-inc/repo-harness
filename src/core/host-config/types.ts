@@ -99,7 +99,7 @@ export interface FragmentRecord {
   readonly owner: string;
   readonly selector: string;
   readonly kind: FragmentKind;
-  /** The text rh wrote at the selector: a refresh over other text is a user's change. Empty when rh's text is not known: the fragment stays. */
+  /** The text rh wrote at the selector: a refresh over other text is a user's change. An empty value gives no proof. Only a balanced marker pair then permits removal. */
   readonly inserted: string;
   /** A leading line break in `inserted` that rh cannot prove it wrote; a TOML removal or restore keeps it. Absent on older records. */
   readonly separator?: '\n' | '\r\n';
@@ -172,7 +172,7 @@ export interface RetiredMaterial {
   readonly at: string;
 }
 
-/** The whole file before `rh uninstall --remove-edited-block` took out a block that the user edited: it holds user bytes, so GC keeps it. */
+/** The whole file before rh replaced or removed an edited block: it holds user bytes, so GC keeps it. */
 export interface RecoveryCopy {
   readonly file: string;
   readonly sha256: Sha256;

@@ -113,7 +113,7 @@ export function createOperatorLanguageSettings(
         const file = plan.files[hosts.indexOf(host)];
         if (file === undefined) return { host, state: 'not-set-up', preset: null };
         return { host, state: file.state, preset: file.state === 'unreadable' || file.current === null
-          ? null : inspectGlobalContext(file.current, sourceRoot).language?.preset ?? null };
+          ? null : inspectGlobalContext(file.current, sourceRoot, file.recorded).language?.preset ?? null };
       }) };
     },
     setReportingLanguage(host, preset) {

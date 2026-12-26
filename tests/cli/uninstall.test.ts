@@ -334,7 +334,7 @@ test('managed context block cleanup keeps user prose',()=>fixture((home,env)=>{
  put(home,'.codex/AGENTS.md',`user-before\n${RULES_BLOCK}\nuser-after\n`);
  expect(runUserUninstall({target:'codex',env}).status).toBe('complete');expect(readFileSync(join(home,'.codex/AGENTS.md'),'utf8')).toBe('user-before\nuser-after\n');
 }));
-test('rules blocks revert to the original bytes, keep a later user line and an edited block, and a shared link is one file',()=>fixture((home,env)=>{
+test('rules blocks revert to the original bytes, keep a later user line and back up an edited block, and a shared link is one file',()=>fixture((home,env)=>{
  const root=join(import.meta.dir,'../..');const claude=join(home,'.claude/CLAUDE.md');const codex=join(home,'.codex/AGENTS.md');
  const install=()=>expect(applyGlobalContextRefresh(preflightGlobalContextRefresh(root,home,['codex','claude'],'en'),home).status).toBe('ok');
  put(home,'.claude/CLAUDE.md','claude notes');put(home,'.codex/AGENTS.md','codex notes\n');
@@ -347,8 +347,9 @@ test('rules blocks revert to the original bytes, keep a later user line and an e
  expect(existsSync(join(home,'.repo-harness/global-context-backups'))).toBe(false);
  install();appendFileSync(codex,'later\n');writeFileSync(claude,readFileSync(claude,'utf8').replace('## Reporting','- My own rule.\n\n## Reporting'));
  const edited=readFileSync(claude,'utf8');const result=runUserUninstall({target:'both',env});
- expect(readFileSync(codex,'utf8')).toBe('codex notes\nlater\n');expect(readFileSync(claude,'utf8')).toBe(edited);
- expect(result.lines).toContain(`[unresolved] ${claude}: changed since rh wrote it; preserved: global-working-rules`);
+ expect(readFileSync(codex,'utf8')).toBe('codex notes\nlater\n');expect(readFileSync(claude,'utf8')).toBe('claude notes');
+ expect(result.exitCode).toBe(0);
+ expect(readFileSync(join(home,'.repo-harness/config/vault',ledger(home).recovery[0].sha256.slice(7)),'utf8')).toBe(edited);
  rmSync(claude);symlinkSync(codex,claude);install();
  expect(readFileSync(codex,'utf8').split(RULES_BLOCK)).toHaveLength(2);
  expect(runUserUninstall({target:'both',env}).status).toBe('complete');
@@ -368,8 +369,7 @@ test.each(['outside edit', 'edited block', 'absent', 'same bytes', 'restored'] a
       expected += 'Another personal rule\n';
       break;
     case 'edited block':
-      expected = installed.replace('## Reporting', 'Personal edit\n\n## Reporting');
-      writeFileSync(path, expected);
+      writeFileSync(path, installed.replace('## Reporting', 'Personal edit\n\n## Reporting'));
       break;
     case 'absent':
       rmSync(path);
@@ -386,9 +386,10 @@ test.each(['outside edit', 'edited block', 'absent', 'same bytes', 'restored'] a
   }
   const inode = lstatSync(path, { throwIfNoEntry: false })?.ino;
   const result = runUserUninstall({ target: 'both', env });
-  expect(result.status, result.lines.join('\n')).toBe(state === 'edited block' ? 'partial' : 'complete');
+  expect(result.status, result.lines.join('\n')).toBe('complete');
   expect(existsSync(path) ? readFileSync(path, 'utf8') : null).toBe(expected);
-  if (state === 'restored' || state === 'edited block') expect(lstatSync(path).ino).toBe(inode!);
+  if (state === 'restored') expect(lstatSync(path).ino).toBe(inode!);
+  if (state === 'edited block') expect(readFileSync(join(home, '.repo-harness/config/vault', ledger(home).recovery[0].sha256.slice(7)), 'utf8')).toContain('Personal edit');
 }));
 
 test.each([true, false])('Pi rules uninstall removes only an empty created file that shadows a fallback (%s)', (withFallback) => fixture((home, env) => {
@@ -493,34 +494,36 @@ test('a revert whose result would not equal the known baseline writes nothing, e
  expect([readFileSync(path,'utf8'),ledger(home).files[path],existsSync(join(home,'.repo-harness/install-state.json'))]).toEqual([written,wrong.files[path],true]);
  expect(readdirSync(join(home,'.repo-harness/config/vault'))).toContain(String(wrong.files[path].backup).slice('sha256:'.length));
 }));
-test('--remove-edited-block takes out an edited rules block after a whole-file copy; the dry run copies nothing, and an unbalanced block is kept',()=>fixture((home,env)=>{
+test('uninstall takes out an edited rules block after a whole-file copy; the dry run copies nothing, and an unbalanced block is kept',()=>fixture((home,env)=>{
  const path=join(home,'.claude/CLAUDE.md');put(home,'.claude/CLAUDE.md','claude notes');
  expect(applyGlobalContextRefresh(preflightGlobalContextRefresh(join(import.meta.dir,'../..'),home,['claude'],'en'),home).status).toBe('ok');
  writeFileSync(path,readFileSync(path,'utf8').replace('## Reporting','- My own rule.\n\n## Reporting')+'\nlater\n');
  const edited=readFileSync(path,'utf8');const vault=join(home,'.repo-harness/config/vault');const copies=()=>existsSync(vault)?readdirSync(vault).sort():[];const before=copies();
- const dryRun=runUserUninstall({target:'claude',env,dryRun:true,removeEditedBlocks:[path]});
+ const dryRun=runUserUninstall({target:'claude',env,dryRun:true});
  expect([dryRun.exitCode,readFileSync(path,'utf8'),copies()]).toEqual([0,edited,before]);
- const result=runUserUninstall({target:'claude',env,removeEditedBlocks:[path]});
+ expect(dryRun.lines.join('\n')).toContain('would remove edited global-working-rules');
+ const result=runUserUninstall({target:'claude',env});
  expect(result.exitCode,result.lines.join('\n')).toBe(0);
  expect(readFileSync(path,'utf8')).toBe('claude notes\nlater\n');
  const copy=ledger(home).recovery[0].sha256.slice('sha256:'.length);
- expect(result.lines).toContain(`[reverted] ${path}: the global-working-rules block went on your word; whole-file copy: ${join(vault,copy)}`);
+ expect(result.lines).toContain(`[reverted] ${path}: replaced-edited:${path} (copy: ${join(vault,copy)}; put your own rules outside the markers)`);
  expect(readFileSync(join(vault,copy),'utf8')).toBe(edited);
  expect(ledger(home).files).toEqual({});
  // An unbalanced block: no copy and no write.
  expect(applyGlobalContextRefresh(preflightGlobalContextRefresh(join(import.meta.dir,'../..'),home,['claude'],'en'),home).status).toBe('ok');
  appendFileSync(path,'\n<!-- END: repo-harness global-working-rules -->\n');
  const unbalanced=readFileSync(path,'utf8');const kept=copies();
- const refused=runUserUninstall({target:'claude',env,removeEditedBlocks:[path]});
+ const refused=runUserUninstall({target:'claude',env});
  expect([refused.exitCode,readFileSync(path,'utf8'),copies()]).toEqual([1,unbalanced,kept]);
 }));
 test.each([
- ['.claude/CLAUDE.md',`user-before\n${RULES_BLOCK.replace('## Reporting','- My own rule.\n\n## Reporting')}\n`,'managed rules block'],
-])('an edited managed block in %s keeps the file byte-identical and is unresolved',(path,content,name)=>fixture((home,env)=>{
+ ['.claude/CLAUDE.md',`user-before\n${RULES_BLOCK.replace('## Reporting','- My own rule.\n\n## Reporting')}\n`],
+])('an unrecorded edited block in %s is removed with a recovery copy',(path,content)=>fixture((home,env)=>{
  put(home,path,content);
  const result=runUserUninstall({target:'both',env});
- expect(result.exitCode).toBe(1);expect(readFileSync(join(home,path),'utf8')).toBe(content);
- expect(result.lines).toContain(`[unresolved] ${join(home,path)}: ${name} was edited; preserved. Move your rules outside the markers, then delete the block.`);
+ expect(result.exitCode).toBe(0);expect(readFileSync(join(home,path),'utf8')).toBe('user-before\n');
+ expect(result.lines.join('\n')).toContain(`replaced-edited:${join(home,path)}`);
+ expect(readFileSync(join(home,'.repo-harness/config/vault',ledger(home).recovery[0].sha256.slice(7)),'utf8')).toBe(content);
 }));
 
 test('a reverted record cannot delete a user same-value setting after no-op reinstall',()=>fixture((home,env)=>{
@@ -835,13 +838,14 @@ test.skipIf(process.platform === 'win32')('Antigravity uninstall removes hooks, 
   expect(ledger(home).files[hooks]).toBeUndefined();
   expect(ledger(home).files[rules]).toBeUndefined();
 
-  // Re-install Antigravity, edit inside AGENTS.md markers, and run --target both: edited block is preserved, hooks/skills removed.
+  // Re-install Antigravity, edit inside AGENTS.md markers, and run --target both: the vault keeps the edit and the other surfaces go.
   expect(runInstall({ target: 'antigravity', location: 'global' }).exitCode).toBe(0);
   const edited = readFileSync(rules, 'utf8').replace("Use the user's language for reports", 'Use custom edited wording');
   writeFileSync(rules, edited);
   const both = runUserUninstall({ target: 'both', env });
-  expect(both.status).toBe('partial');
-  expect(readFileSync(rules, 'utf8')).toBe(edited);
+  expect(both.status).toBe('complete');
+  expect(readFileSync(rules, 'utf8')).toBe(userProse);
+  expect(readFileSync(join(home, '.repo-harness/config/vault', ledger(home).recovery[0].sha256.slice(7)), 'utf8')).toBe(edited);
   expect(existsSync(join(skillsDir, 'repo-harness'))).toBe(false);
   expect(JSON.parse(readFileSync(hooks, 'utf8'))).toEqual({ custom: { enabled: true } });
   expect(lstatSync(configDir).isDirectory()).toBe(true);

@@ -7,7 +7,7 @@ import type { AdoptionMode } from "../../core/adoption/modes";
 import type { AdoptionOperation, AdoptionWarning, WriteFileOperation } from "../../core/adoption/operations";
 import { makeOperationId } from "../../core/adoption/operations";
 import { gitignoreManagedBlockOperation, ignoreBlockProof } from "./gitignore-plan";
-import { upsertManagedBlock } from "../../core/adoption/managed-block";
+import { projectIgnoreBlock, upsertManagedBlock } from "../../core/adoption/managed-block";
 import { FORMER_OPT_IN_MARKER_PATH, minimumHarnessVersionOf } from "../../core/adoption/minimum-harness-version";
 import { planLegacyLeftovers } from "../upgrade/legacy-inventory";
 import { runGit } from "../git/run-git";
@@ -276,6 +276,24 @@ function addPackageOperation(repoRoot: string, operations: AdoptionOperation[]):
   }];
 }
 
+export function planProjectIgnore(repoRoot: string, onlyExistingBlock = false) {
+  const existing = fileContent(repoRoot, ".gitignore");
+  const operation = gitignoreManagedBlockOperation(repoRoot, "planned");
+  const update = onlyExistingBlock && projectIgnoreBlock(existing ?? "").kind === "none"
+    ? { ok: true, changed: false } : upsertManagedBlock(existing ?? "", operation, ignoreBlockProof(operation));
+  const warnings: AdoptionWarning[] = update.editedBlock ? [{
+    code: "replace-edited-block",
+    message: `would replace edited ${operation.marker} in .gitignore after a whole-file copy`,
+    risk: "medium",
+  }] : [];
+  return { operation: {
+    ...operation,
+    status: update.ok && !update.changed ? "skipped" as const : "planned" as const,
+    expectedAbsent: existing === undefined,
+    expectedContentHash: existing === undefined ? undefined : sha256Prefixed(existing),
+  }, warnings, update };
+}
+
 export function planStandardAdoption(opts: StandardPlanOptions): { operations: AdoptionOperation[]; warnings: AdoptionWarning[] } {
   const operations: AdoptionOperation[] = [];
   const documentationLanguage = requireDocumentationLanguage(opts.env?.REPO_HARNESS_DOCUMENTATION_LANGUAGE ?? "en");
@@ -292,20 +310,8 @@ export function planStandardAdoption(opts: StandardPlanOptions): { operations: A
   operations.push(writeOperation(opts.repoRoot, ".ai/harness/policy.json", policyText, "Merge harness policy defaults and remove policy keys that no reader uses", { risk: "medium" }));
   operations.push(writeOperation(opts.repoRoot, FORMER_OPT_IN_MARKER_PATH, FORMER_OPT_IN_MARKER, "Keep the installed hooks of an earlier release active", { ifMissing: true }));
 
-  const gitignore = fileContent(opts.repoRoot, ".gitignore") ?? "";
-  const gitignoreOperation = gitignoreManagedBlockOperation(opts.repoRoot, "planned");
-  const gitignoreUpdate = upsertManagedBlock(gitignore, gitignoreOperation, ignoreBlockProof(gitignoreOperation));
-  const gitignoreWarnings: AdoptionWarning[] = gitignoreUpdate.kept === undefined ? [] : [{
-    code: "customized-managed-value",
-    message: `Preserving the edited block "${gitignoreUpdate.kept}" in .gitignore: it differs from every released block; delete the block to get the current one`,
-    risk: "low",
-  }];
-  operations.push({
-    ...gitignoreOperation,
-    status: !gitignoreUpdate.ok || gitignoreUpdate.changed ? "planned" : "skipped",
-    expectedAbsent: fileContent(opts.repoRoot, ".gitignore") === undefined,
-    expectedContentHash: fileContent(opts.repoRoot, ".gitignore") === undefined ? undefined : fileHash(opts.repoRoot, ".gitignore"),
-  });
+  const { operation, warnings: gitignoreWarnings } = planProjectIgnore(opts.repoRoot);
+  operations.push(operation);
 
   const unknownKeyWarnings: AdoptionWarning[] = unknownKeys.length > 0
     ? [{ code: "unknown-policy-keys", message: `Removed policy keys that no reader uses: ${unknownKeys.join(", ")}`, risk: "medium" }]

@@ -207,10 +207,12 @@ export function repositoryRestorePlan(env: NodeJS.ProcessEnv, repository: HostCo
   const entries: HostConfigRevertEntry[] = [];
   const refused: { path: string; reason: string }[] = [];
   for (const key of keys) {
+    const boundary = repositoryTargetRefusal(repository.worktree, key);
+    if (boundary) { refused.push({ path: key, reason: boundary }); continue; }
     const entry = planPathRevertEntry(paths, key, records[key]!);
     // rh writes its shared text at a worktree root only, so deeper down the record is of a worktree that is gone, and the text can be the user's.
     const reason = (entry.action === 'text_removed' && dirname(key) !== repository.worktree ? 'the file changed, and it is not at the root of this worktree' : null)
-      ?? repositoryTargetRefusal(repository.worktree, key) ?? (entry.action === 'restored' || entry.action === 'text_removed' ? stagingRefusal(repository.worktree, key) : null);
+      ?? (entry.action === 'restored' || entry.action === 'text_removed' ? stagingRefusal(repository.worktree, key) : null);
     if (reason !== null) refused.push({ path: key, reason });
     else entries.push(entry);
   }

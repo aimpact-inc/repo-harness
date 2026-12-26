@@ -10,6 +10,10 @@ import { isRepoHarnessSourceCheckout } from "../../src/effects/source-checkout";
 import { applyAdoptionPlan } from "../../src/effects/fs-transaction";
 import type { AdoptionOperation, AdoptionPlan } from "../../src/core/adoption/operations";
 import { planRepoAdoption, renderApplyReport, runAdoptionApply, runAdoptionPlan } from "../../src/cli/commands/adoption-plan";
+import { runUserUninstall } from "../../src/cli/installer/uninstall";
+import { runUpgrade } from "../../src/cli/commands/upgrade";
+import { readLedger, vaultPath } from "../../src/effects/host-config/store";
+import { repositoryConfigPaths, resolveHostConfigRepository } from "../../src/effects/host-config/repository";
 import { runConfigRestore } from "../../src/cli/commands/config";
 import { shellQuote } from "../../src/core/shell-quote";
 import { RELEASED_PROJECT, writeTree } from "../helpers/upgrade-fixtures";
@@ -214,6 +218,58 @@ describe("canonical adoption plan", () => {
     } finally {
       cleanup(repo);
     }
+  });
+
+  test.each(["init", "upgrade"] as const)("%s replaces only a balanced ignore block and restore copies later edits", (command) => {
+    const repo = realpathSync(tempRepo());
+    const env = { ...process.env, HOME: tempDir() };
+    try {
+      const path = join(repo, ".gitignore");
+      const paths = repositoryConfigPaths(env, resolveHostConfigRepository(repo));
+      const prefix = "private\\ \r\n", suffix = "\r\noutside\\ ";
+      const original = prefix + "# BEGIN: repo-harness generated-runtime\r\nnode_modules/\r\nmy-rule/\r\n# END: repo-harness generated-runtime" + suffix;
+      writeFileSync(path, original);
+      const userPackage = '{"scripts":{"check":"mine"}}\n';
+      writeFileSync(join(repo, "package.json"), userPackage);
+      writeFileSync(join(repo, "CLAUDE.md"), "User guide\n");
+      const run = (apply: boolean) => {
+        const options = { repo, mode: "standard" as const, env };
+        if (command === "init") return (apply ? runAdoptionApply(options) : runAdoptionPlan(options)).output;
+        const result = runUpgrade({ cwd: repo, env, scope: "project", apply });
+        expect(result.error).toBeUndefined();
+        return result.ignoreNotice ?? "";
+      };
+      expect(run(false)).toContain("would replace edited repo-harness generated-runtime");
+      expect(readFileSync(path, "utf8")).toBe(original);
+      expect(existsSync(paths.ledger)).toBe(false);
+      const output = run(true);
+      expect(output.split("replaced-edited:")).toHaveLength(2);
+      expect(output).toContain('removed ignore lines: "my-rule/"');
+      const copy = vaultPath(paths, readLedger(paths).recovery[0]!.sha256);
+      expect(output).toContain(copy);
+      expect(readFileSync(copy, "utf8")).toBe(original);
+      const expected = prefix + "# BEGIN: repo-harness generated-runtime\r\n" +
+        readFileSync(join(ROOT, "assets/templates/runtime.gitignore"), "utf8").trimEnd().replace(/\r?\n/g, "\r\n") +
+        "\r\n# END: repo-harness generated-runtime" + suffix;
+      expect(readFileSync(path, "utf8")).toBe(expected);
+      const inode = statSync(path).ino;
+      expect(run(true)).not.toContain("replaced-edited:");
+      expect(statSync(path).ino).toBe(inode);
+      expect(JSON.parse(readFileSync(join(repo, "package.json"), "utf8")).scripts.check).toBe("mine");
+      expect(readFileSync(join(repo, "CLAUDE.md"), "utf8")).toBe("User guide\n");
+      const edited = expected.replace("node_modules/", "mine-again/");
+      writeFileSync(path, edited);
+      const restore = (dryRun: boolean) => command === "init" ? runConfigRestore(env, path, { repo, dryRun })
+        : runUserUninstall({ target: "both", env, withRepositories: true, dryRun });
+      expect(restore(true).lines.join("\n")).toContain("would remove edited repo-harness generated-runtime");
+      expect(readFileSync(path, "utf8")).toBe(edited);
+      expect(readLedger(paths).recovery).toHaveLength(1);
+      const result = restore(false);
+      expect(result.exitCode, result.lines.join("\n")).toBe(0);
+      expect(result.lines.join("\n")).toContain('removed ignore lines: "mine-again/"');
+      expect(readFileSync(vaultPath(paths, readLedger(paths).recovery[1]!.sha256), "utf8")).toBe(edited);
+      expect(readFileSync(path, "utf8")).toBe(prefix + "outside\\ ");
+    } finally { cleanup(repo); cleanup(env.HOME); }
   });
 
   test("init refresh never seeds or removes docs/architecture/index.md and keeps a user copy", () => {

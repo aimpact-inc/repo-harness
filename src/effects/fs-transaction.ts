@@ -29,13 +29,15 @@ import type {
   WriteFileOperation,
 } from "../core/adoption/operations";
 import { resolveInsideRepo } from "./path-safety";
-import { upsertManagedBlock } from "../core/adoption/managed-block";
+import { renderManagedBlock, upsertManagedBlock } from "../core/adoption/managed-block";
 import { ignoreBlockProof } from "./adoption/gitignore-plan";
 import { withExclusiveDirectoryLock } from "./locking/exclusive-directory-lock";
 import { runGit } from './git/run-git';
 import { assertNoSymlinkInPath, ensureCheckoutBackupDirectory, ensureParent, FS_TRANSACTION_BACKUP_ROOT } from './checkout-filesystem';
-import { openRepositoryWriteRun, resolveHostConfigRepository, type HostConfigRepository, type RepositoryWriteRun } from './host-config/repository';
-import { acquireRuntimeTransactionLock, globalRuntimeScope, type RuntimeTransactionLock } from './locking/runtime-transaction-lock';
+import { decode } from "./host-config/gate/host-paths";
+import { blockRecovery, recordBlockRecovery, recoveryNotice, removedIgnoreLines } from "./host-config/block-recovery";
+import { openRepositoryWriteRun, repositoryConfigPaths, resolveHostConfigRepository, type HostConfigRepository, type RepositoryWriteRun } from './host-config/repository';
+import { withRuntimeTransactionLock, acquireRuntimeTransactionLock, globalRuntimeScope, type RuntimeTransactionLock } from './locking/runtime-transaction-lock';
 
 const LOCK_SUFFIX = ".repo-harness.lock";
 let transactionSequence = 0;
@@ -57,6 +59,7 @@ export interface ApplyOperationResult {
   readonly error?: string;
   /** Why rh left the entry as it is, for an operation that it skipped on purpose. */
   readonly kept?: string;
+  readonly notice?: string;
 }
 
 /**
@@ -187,7 +190,7 @@ export function withTargetLock<T>(targetPath: string, fn: () => T): T {
 
 /** What a file write decides from the target state it observes. */
 type FileWriteDecision =
-  | { readonly kind: "write"; readonly content: string | Buffer; readonly mode?: number }
+  | { readonly kind: "write"; readonly content: string | Buffer; readonly mode?: number; readonly edited?: { bytes: Buffer; lines: string[]; marker: string } }
   | { readonly kind: "skip" }
   | { readonly kind: "refuse"; readonly error: string };
 
@@ -217,6 +220,7 @@ function writeFileUnderTargetLock(
     const tempPath = resolve(dirname(targetPath), `.${basename(targetPath)}.${process.pid}.${Date.now()}.tmp`);
     try {
       writeFileDurably(tempPath, decision.content, decision.mode ?? existingMode);
+      if (decision.edited && !readFileSync(targetPath).equals(decision.edited.bytes)) throw new Error(`target changed after planning: ${path}`);
       renameSync(tempPath, targetPath);
       fsyncDirectory(dirname(targetPath));
     } finally {
@@ -237,6 +241,7 @@ interface RunWriter {
 
 /** One applying run; a dry run has none. `transactionDir` (repo-relative) keeps the files that a `remove` takes away. */
 interface OperationRun {
+  readonly env: NodeJS.ProcessEnv;
   readonly writer: RunWriter;
   readonly transactionDir?: string;
 }
@@ -273,6 +278,7 @@ function recordedWriter(repoRoot: string, repository: HostConfigRepository, run:
         if (decision.kind === "refuse") throw new Error(decision.error);
         if (decision.kind === "skip") return null;
         const before = existsSync(targetPath) ? readFileSync(targetPath) : null;
+        if (decision.edited && !before?.equals(decision.edited.bytes)) throw new Error(`target changed after planning: ${path}`);
         const mode = decision.mode ?? (before ? lstatSync(targetPath).mode & 0o777 : undefined);
         run.gate.writePaths([{
           path: targetPath, owner: "core",
@@ -310,11 +316,15 @@ function fileDecision(repoRoot: string, operation: WriteFileOperation | AppendMa
       if (existsSync(targetPath) && readFileSync(targetPath).equals(Buffer.from(operation.content))) return { kind: "skip" };
       return { kind: "write", content: operation.content, mode: operation.mode };
     }
-    const existing = existsSync(targetPath) ? readFileSync(targetPath, "utf-8") : "";
+    const bytes = existsSync(targetPath) ? readFileSync(targetPath) : null;
+    const existing = decode(bytes, targetPath);
     const update = upsertManagedBlock(existing, operation, ignoreBlockProof(operation));
     if (!update.ok) return { kind: "refuse", error: update.error ?? "failed to update managed block" };
     if (!update.changed) return { kind: "skip" };
-    return { kind: "write", content: update.content ?? "" };
+    const edited = update.editedBlock && bytes ? {
+      bytes, marker: operation.marker, lines: removedIgnoreLines(update.editedBlock, operation.path === ".gitignore", renderManagedBlock(operation)),
+    } : undefined;
+    return { kind: "write", content: update.content!, edited };
   };
 }
 
@@ -334,11 +344,25 @@ function applyFileWriteOperation(
   if (decision.kind === "refuse") return failure(operation, decision.error);
   const skipped: ApplyOperationResult = { id: operation.id, kind: operation.kind, path: operation.path, status: "skipped" };
   if (decision.kind === "skip") return skipped;
-  if (!run) return { id: operation.id, kind: operation.kind, path: operation.path, status: "planned" };
+  if (!run) return { id: operation.id, kind: operation.kind, path: operation.path, status: "planned",
+    ...(decision.edited && { notice: `would replace edited ${decision.edited.marker} in ${operation.path}` }) };
   try {
-    const write = run.writer.write(operation.path, decide);
+    let notice: string | undefined;
+    const write = run.writer.write(operation.path, path => {
+      const locked = decide(path);
+      if (locked.kind === "write" && locked.edited) {
+        const { bytes, marker, lines } = locked.edited;
+        const paths = repositoryConfigPaths(run.env, resolveHostConfigRepository(repoRoot));
+        const save = () => recordBlockRecovery(paths, path, bytes);
+        // Direct refresh worktrees share the clone ledger but have no adoption transaction.
+        if (run.transactionDir) save();
+        else withRuntimeTransactionLock(globalRuntimeScope(run.env), save);
+        notice = recoveryNotice(path, blockRecovery(paths, bytes, [marker], lines));
+      }
+      return locked;
+    });
     if (!write) return skipped;
-    return { id: operation.id, kind: operation.kind, path: operation.path, status: "applied", contentHash: contentHash(write.content) };
+    return { id: operation.id, kind: operation.kind, path: operation.path, status: "applied", contentHash: contentHash(write.content), ...(notice && { notice }) };
   } catch (error) {
     return failure(operation, errorMessage(error));
   }
@@ -523,7 +547,7 @@ export function applyAdoptionPlan(plan: AdoptionPlan, options: ApplyAdoptionOpti
     const results = plan.operations.map((operation) => applyOperation(plan.repoRoot, operation, null, kept));
     return { ok: results.every((result) => result.status !== "failed"), dryRun, results };
   }
-  if (target.kind === "direct") return applyDirect(plan, options.record);
+  if (target.kind === "direct") return applyDirect(plan, options);
   // The repository ledger has other writers (the hook strip, `rh config restore --repo`, `rh update`): they share the runtime lock.
   let lock: RuntimeTransactionLock;
   try { lock = acquireRuntimeTransactionLock(globalRuntimeScope(options.env)); }
@@ -552,8 +576,8 @@ function applyInOrder(plan: AdoptionPlan, run: OperationRun): ApplyOperationResu
  * takes back the files and directories that it created; a `commit` run has no
  * rollback, since its worktree goes after the run.
  */
-function applyDirect(plan: AdoptionPlan, record: AdoptionRecord): ApplyAdoptionPlanResult {
-  const results = applyInOrder(plan, { writer: directWriter(plan.repoRoot) });
+function applyDirect(plan: AdoptionPlan, { record, env }: ApplyAdoptionOptions): ApplyAdoptionPlanResult {
+  const results = applyInOrder(plan, { writer: directWriter(plan.repoRoot), env });
   const ok = results.every((result) => result.status !== "failed");
   if (ok || record === "commit") return { ok, dryRun: false, results };
   const rollback = rollbackLocal(resolve(plan.repoRoot), results);
@@ -576,7 +600,7 @@ function applyRecorded(plan: AdoptionPlan, planned: readonly ApplyOperationResul
   catch (error) { return refusedResult(false, planned, "transaction-dir", `rh cannot keep its run directory ${transactionDir}: ${errorMessage(error)}`); }
   const transaction = join(repository.worktree, transactionDir);
   const run = openRepositoryWriteRun(env, repository, transaction);
-  const results = applyInOrder(plan, { writer: recordedWriter(repoRoot, repository, run), transactionDir });
+  const results = applyInOrder(plan, { writer: recordedWriter(repoRoot, repository, run), transactionDir, env });
   const ok = results.every((result) => result.status !== "failed");
   const restore = `rh config restore --repo ${shellQuote(repository.worktree)}`;
   const recorded = results.some((result) => result.status === "applied" && ["mkdir", "writeFile", "appendManagedBlock"].includes(result.kind));

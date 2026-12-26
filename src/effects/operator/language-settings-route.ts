@@ -19,7 +19,6 @@ export interface OperatorLanguageSettingsAdapter {
   /** Writes the rules file of one host; null when repo-harness does not manage this host here. */
   setReportingLanguage(host: SetupHost, preset: ReportingPreset): {
     readonly status: 'ok' | 'skipped' | 'failed'; readonly detail: string; readonly changed_hosts: readonly string[];
-    readonly edited?: true;
   } | null;
 }
 
@@ -41,14 +40,12 @@ export function reportingLanguageWriteRoute(adapter?: OperatorLanguageSettingsAd
           const result = requireLanguageSettings(adapter).setReportingLanguage(host, preset);
           if (result === null) throw new OperatorWriteRefusal(409, 'report_language_host_not_set_up', `repo-harness does not manage the rules file of ${host}. Nothing was written.`,
             'Set up this host with rh install, then save the reporting language again.');
-          if (result.status === 'skipped' && result.edited) throw new OperatorWriteRefusal(409, 'report_language_edited', result.detail,
-            'First move your own rules outside the markers in the named rules file. Then delete the block with both marker lines. Then save the reporting language again, and the console writes a fresh block.');
           if (result.status === 'skipped') throw new OperatorWriteRefusal(409, 'report_language_refused', result.detail,
             'Repair the reported rules file or path, then save the reporting language again.');
           // Apply can fail after one host changed. The write run must mark this
           // outcome uncertain, rather than record a no-write refusal.
           if (result.status === 'failed') throw new Error(result.detail);
-          return { status: 200, body: { changed_hosts: [...result.changed_hosts] } };
+          return { status: 200, body: { changed_hosts: [...result.changed_hosts], ...(result.detail.startsWith('replaced-edited:') && { notice: result.detail }) } };
         },
       };
     },

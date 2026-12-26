@@ -6,7 +6,7 @@
 import { randomBytes } from 'crypto';
 import { existsSync, lstatSync } from 'fs';
 import { createInterface } from 'readline/promises';
-import { assertOverridesCarried, formatHostConfigPreview, previewHostConfig, resolveOverrides } from './commands/install';
+import { assertOverridesCarried, formatHostConfigPreview, previewHostConfig, previewRuntimeBlocks, resolveOverrides } from './commands/install';
 import { planPiPackage } from './installer/pi-package';
 import { retireClaudeHookAdapters } from './installer/install-profile';
 import { assertCodegraphRetirementGate, recordFreshHostCodegraphMarkers, recordedCodegraphRetirementHosts, runtimeCodegraphGateHosts } from './installer/codegraph-retirement';
@@ -369,9 +369,9 @@ export async function runGlobalRuntimeBootstrap(
     const removedDanglingSkillLinks = rawOpts.syncSkill === false ? [] : planSkillSync(plugins, process.env, undefined, undefined, profile).retired
       .filter(path => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() && !existsSync(path));
     const adapters = previewHostConfig(hostAdapters, overrides, process.env);
-    const hostConfig = cloudRetirement
-      ? { ...adapters, items: cloudRetirement.items }
-      : adapters;
+    const blocks = previewRuntimeBlocks(target, plugins.includes('pi'), process.env, false,
+      rawOpts.reportLanguage === undefined ? undefined : parseReportLanguageFlag(rawOpts.reportLanguage));
+    const hostConfig = { ...adapters, items: [...(cloudRetirement?.items ?? adapters.items), ...blocks] };
     if (rawOpts.json === true) console.log(JSON.stringify({ ...plan, profile, removedDanglingSkillLinks, host_config: hostConfig }, null, 2));
     else {
       console.log(`[profile] ${profile}`);

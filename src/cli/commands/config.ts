@@ -79,7 +79,7 @@ export function runConfigRestore(env: NodeJS.ProcessEnv, path: string | undefine
       const others = options.owner === undefined ? [] : readLedger(paths).fragments.filter((entry) => entry.file === target && entry.owner !== options.owner);
       const entries = gate.revert([path], options.owner === undefined ? {} : { owner: options.owner });
       if (!entries.length) return [{ path: target, action: 'note', reason: options.owner === undefined ? 'rh has no record of this file' : `rh records no fragment of ${options.owner} in this file` }];
-      return [...entries.map(revertItem), ...others.map((entry): UninstallItem => ({ path: target, action: 'kept', reason: `${entry.selector}: owned by ${entry.owner}` }))];
+      return [...entries.map(entry => revertItem(entry, options.dryRun)), ...others.map((entry): UninstallItem => ({ path: target, action: 'kept', reason: `${entry.selector}: owned by ${entry.owner}` }))];
     };
     return finishRestore(options.dryRun ? (assertDirectUpgrade(env), revert()) : withHostStateLock(env, () => { prepareHostState(env); return revert(); }), options.dryRun === true);
   } catch (error) { return failure(error); }
@@ -104,7 +104,7 @@ function restoreRepository(env: NodeJS.ProcessEnv, repo: string, path: string | 
     assertDirectUpgrade(env);
     const plan = repositoryRestorePlan(env, repository, { only, owner: options.owner });
     const entries = options.dryRun ? plan.entries : revertRepositoryPaths(env, repository, plan);
-    return [...entries.map(revertItem), ...plan.refused.map((entry): UninstallItem => ({ path: entry.path, action: 'kept', reason: entry.reason })),
+    return [...entries.map(entry => revertItem(entry, options.dryRun)), ...plan.refused.map((entry): UninstallItem => ({ path: entry.path, action: 'kept', reason: entry.reason })),
       ...plan.directories.map((directory): UninstallItem => ({ path: directory, action: 'note', reason: 'rh created this directory; it goes when it is empty' }))];
   };
   return options.dryRun ? run() : withHostStateLock(env, run);

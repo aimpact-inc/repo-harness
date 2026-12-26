@@ -14,7 +14,7 @@ import type { RuntimeTransactionContext } from '../effects/locking/runtime-trans
 import { hostConfigPaths } from '../effects/host-config/store';
 import { Command, CommanderError } from 'commander';
 import { resolve } from 'path';
-import { assertOverridesCarried, formatHostConfigPreview, hasRecordedAntigravityState, previewHostConfig, resolveOverrides, runInstall, runUninstall, type InstallCommandOptions, type InstallCommandResult } from './commands/install';
+import { assertOverridesCarried, formatHostConfigPreview, hasRecordedAntigravityState, previewHostConfig, previewRuntimeBlocks, resolveOverrides, runInstall, runUninstall, type InstallCommandOptions, type InstallCommandResult } from './commands/install';
 import { adapterCodegraphGateHosts, assertCodegraphRetirementGate, recordFreshHostCodegraphMarkers, runtimeCodegraphGateHosts } from './installer/codegraph-retirement';
 import { prepareHostState, withHostStateLock } from './installer/host-state';
 import { PLUGIN_IDS, type PluginId } from '../core/skill-surface/plugin-manifest';
@@ -416,7 +416,8 @@ export function buildProgram(): Command {
         const waza = previewWazaHostConfigRetirement(process.env, target);
         const hostConfig = {
           ...adapters,
-          items: [...adapters.items, ...antigravitySeatAgentUpdateItems(retirement), ...waza.items,
+          items: [...adapters.items, ...previewRuntimeBlocks(target, pluginSelected(recordedSelection, 'pi'), process.env, true, rawOpts.reportLanguage as ReportLanguageFlag | undefined),
+            ...antigravitySeatAgentUpdateItems(retirement), ...waza.items,
             ...(cloud ? retireClaudeHookAdapters(process.env, true).items : [])],
           unplanned: [...adapters.unplanned, ...waza.unplanned],
         };
@@ -461,11 +462,10 @@ export function buildProgram(): Command {
     .option('--target <target>', `Target host: ${ADAPTER_TARGET_HELP}`, 'both')
     .option('--location <location>', `Install location: ${LOCATION_HELP}`, 'global')
     .option('--dry-run', 'Preview cleanup without filesystem writes')
-    .option('--remove-edited-block <path>', 'Also remove the rules block in this file when you edited it; the whole file goes to the vault first (repeatable)', (value: string, previous: string[]) => [...previous, resolve(value)], [] as string[])
     .option('--with-tools', 'Also remove herdr-core, its hc link and the user PATH entry that rh installed, where they still hold what rh wrote')
     .option('--with-repositories', 'Also take back the files that rh wrote in each repository; a file that you edited stays')
     .option('--json', 'Output the cleanup result as JSON')
-    .action((rawOpts: { target: string; location: string; dryRun?: boolean; json?: boolean; removeEditedBlock: string[]; withTools?: boolean; withRepositories?: boolean }) => {
+    .action((rawOpts: { target: string; location: string; dryRun?: boolean; json?: boolean; withTools?: boolean; withRepositories?: boolean }) => {
       const target = assertAdapterTarget(rawOpts.target, 'uninstall');
       const location = assertLocation(rawOpts.location, 'uninstall');
       if (rawOpts.withTools && target !== 'both') {
@@ -476,7 +476,7 @@ export function buildProgram(): Command {
         console.error('rh uninstall: --with-repositories needs --target both; the repository files serve both hosts');
         process.exit(2);
       }
-      const uninstallAdapters = () => runUninstall({ target, location, dryRun: rawOpts.dryRun, removeEditedBlocks: rawOpts.removeEditedBlock, withTools: rawOpts.withTools, withRepositories: rawOpts.withRepositories });
+      const uninstallAdapters = () => runUninstall({ target, location, dryRun: rawOpts.dryRun, withTools: rawOpts.withTools, withRepositories: rawOpts.withRepositories });
       const result = uninstallAdapters();
       if (rawOpts.json) console.log(JSON.stringify(result, null, 2));
       else for (const line of result.lines) console.log(line);

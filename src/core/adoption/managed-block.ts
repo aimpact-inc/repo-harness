@@ -1,5 +1,14 @@
 import type { AppendManagedBlockOperation, ManagedBlockMarker } from "./operations";
 
+export const GITIGNORE_MANAGED_BLOCK_MARKER = "repo-harness generated-runtime";
+
+export const LEGACY_GITIGNORE_MANAGED_MARKERS: readonly ManagedBlockMarker[] = [
+  {
+    begin: "# BEGIN: claude-runtime-temp (managed by repo-harness)",
+    end: "# END: claude-runtime-temp",
+  },
+];
+
 export function managedBlockMarker(marker: string): ManagedBlockMarker {
   return {
     begin: `# BEGIN: ${marker}`,
@@ -12,83 +21,112 @@ export function renderManagedBlock(operation: AppendManagedBlockOperation): stri
   return [marker.begin, operation.content.trimEnd(), marker.end].join("\n");
 }
 
-function allMarkers(operation: AppendManagedBlockOperation): readonly ManagedBlockMarker[] {
+type BlockMarkers = Pick<AppendManagedBlockOperation, "marker" | "legacyMarkers" | "path">;
+
+function allMarkers(operation: BlockMarkers): readonly ManagedBlockMarker[] {
   return [managedBlockMarker(operation.marker), ...(operation.legacyMarkers ?? [])];
 }
 
-function findMarkerRange(lines: readonly string[], marker: ManagedBlockMarker): { start: number; end: number } | null {
-  const start = lines.findIndex((line) => line === marker.begin);
-  if (start === -1) return null;
-  const end = lines.findIndex((line, index) => index > start && line === marker.end);
-  if (end === -1) return { start, end: -1 };
-  return { start, end };
+export type MarkedBlockLayout =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'unbalanced' }
+  /** `end` is the offset after the END marker. */
+  | { readonly kind: 'balanced'; readonly start: number; readonly end: number };
+
+function occurrences(haystack: string, needle: string): number[] {
+  const found: number[] = [];
+  for (let index = haystack.indexOf(needle); index !== -1; index = haystack.indexOf(needle, index + needle.length)) found.push(index);
+  return found;
 }
 
-function normalizeMarkerLine(line: string): string {
-  return line.replace(/\r$/, "");
+/**
+ * Git ignore text is read by line, so each ignore marker must be a
+ * whole line: text before or after a marker on its line is the user's, and a
+ * removal of the block would join it to another rule (#3080).
+ */
+function isWholeLine(content: string, at: number, length: number): boolean {
+  const after = content.slice(at + length, at + length + 2);
+  return (at === 0 || content[at - 1] === '\n') && (after === '' || after.startsWith('\n') || after === '\r\n');
 }
 
-function normalizeLineEndings(value: string): string {
-  return value.replace(/\r\n/g, "\n");
+export function markerPairLayout(content: string, { begin, end }: { begin: string; end: string }, wholeLine: boolean): MarkedBlockLayout {
+  const begins = occurrences(content, begin);
+  const ends = occurrences(content, end);
+  if (begins.length === 0 && ends.length === 0) return { kind: 'none' };
+  const [start, stop] = [begins[0] ?? -1, ends[0] ?? -1];
+  if (begins.length !== 1 || ends.length !== 1 || stop < start) return { kind: 'unbalanced' };
+  if (wholeLine && !(isWholeLine(content, start, begin.length) && isWholeLine(content, stop, end.length))) return { kind: 'unbalanced' };
+  return { kind: 'balanced', start, end: stop + end.length };
 }
 
-function newlineFor(existing: string): string {
-  return existing.includes("\r\n") ? "\r\n" : "\n";
+export function eolOf(content: string): string {
+  return content.includes('\r\n') ? '\r\n' : '\n';
 }
 
-function withNewlineStyle(value: string, newline: string): string {
-  return value.split("\n").join(newline);
+/**
+ * The block goes right after the last byte that is not CR or LF, behind two
+ * line endings; a file with no such byte gets the block and one line ending at
+ * the start. The final-newline state does not change, and `removeMarkedBlock`
+ * takes out exactly these bytes. `block` has no final line ending.
+ */
+export function insertMarkedBlock(content: string, block: string) {
+  const eol = eolOf(content);
+  const text = block.replace(/\r?\n/g, eol);
+  const at = content.replace(/[\r\n]+$/, '').length;
+  return { at, removed: '', inserted: at === 0 ? `${text}${eol}` : `${eol}${eol}${text}` };
 }
 
-function endsWithLineBreak(value: string): boolean {
-  return value.endsWith("\n") || value.endsWith("\r\n");
+export type ManagedBlockRange =
+  | { readonly kind: "none" }
+  | { readonly kind: "unbalanced"; readonly error: string }
+  | { readonly kind: "balanced"; readonly start: number; readonly end: number; readonly block: string };
+
+/** Current and legacy marker pairs share one boundary. Mixed pairs cannot select a range. */
+export function managedBlockRange(existing: string, operation: BlockMarkers): ManagedBlockRange {
+  let range: ManagedBlockRange = { kind: "none" };
+  for (const marker of allMarkers(operation)) {
+    const pair = markerPairLayout(existing, marker, true);
+    if (pair.kind === "none") continue;
+    if (pair.kind === "unbalanced" || range.kind !== "none") {
+      const error = !existing.includes(marker.end) ? `managed block is missing end marker: ${marker.end}`
+        : `unbalanced repo-harness markers in ${operation.path}; preserving the file`;
+      return { kind: "unbalanced", error };
+    }
+    range = { ...pair, block: existing.slice(pair.start, pair.end).replaceAll("\r\n", "\n") };
+  }
+  return range;
+}
+
+export function projectIgnoreBlock(content: string) {
+  return managedBlockRange(content, { marker: GITIGNORE_MANAGED_BLOCK_MARKER, legacyMarkers: LEGACY_GITIGNORE_MANAGED_MARKERS, path: ".gitignore" });
 }
 
 export interface ManagedBlockUpdate {
   readonly ok: boolean;
   readonly changed: boolean;
-  /** The existing block differs from the rendering and has no proof that it is managed; it is kept. */
-  readonly kept?: string;
+  /** Original block text that requires a whole-file recovery copy before replacement. */
+  readonly editedBlock?: string;
   readonly content?: string;
   readonly error?: string;
 }
 
-/**
- * `isManaged` receives an existing block that differs from the rendering, from
- * its BEGIN line to its END line joined by `\n`. Only a block that it proves
- * managed is replaced; any other block is kept and named in `kept`.
- */
 export function upsertManagedBlock(
   existing: string,
   operation: AppendManagedBlockOperation,
   isManaged: (block: string) => boolean,
 ): ManagedBlockUpdate {
-  const block = normalizeLineEndings(renderManagedBlock(operation));
-  const newline = newlineFor(existing);
-  const normalizedExisting = normalizeLineEndings(existing.trimEnd());
-  if (normalizedExisting === block) {
-    return { ok: true, changed: false, content: endsWithLineBreak(existing) ? existing : `${existing}${newline}` };
+  const block = renderManagedBlock(operation).replaceAll("\r\n", "\n");
+  const range = managedBlockRange(existing, operation);
+  if (range.kind === "unbalanced") return { ok: false, changed: false, error: range.error };
+  if (range.kind === "none") {
+    const edit = insertMarkedBlock(existing, block);
+    return { ok: true, changed: true, content: existing.slice(0, edit.at) + edit.inserted + existing.slice(edit.at) };
   }
-
-  const lines = existing.split("\n").map(normalizeMarkerLine);
-  for (const marker of allMarkers(operation)) {
-    const range = findMarkerRange(lines, marker);
-    if (!range) continue;
-    if (range.end === -1) {
-      return { ok: false, changed: false, error: `managed block is missing end marker: ${marker.end}` };
-    }
-    const currentBlock = lines.slice(range.start, range.end + 1).join("\n");
-    if (currentBlock === block) {
-      return { ok: true, changed: false, content: endsWithLineBreak(existing) ? existing : `${existing}${newline}` };
-    }
-    if (!isManaged(currentBlock)) return { ok: true, changed: false, kept: marker.begin, content: existing };
-    const nextLines = [...lines.slice(0, range.start), ...block.split("\n"), ...lines.slice(range.end + 1)];
-    return { ok: true, changed: true, content: `${withNewlineStyle(nextLines.join("\n").trimEnd(), newline)}${newline}` };
-  }
-
-  const prefix = existing.trimEnd();
-  const styledBlock = withNewlineStyle(block, newline);
-  const content = prefix ? `${prefix}${newline}${newline}${styledBlock}${newline}` : `${styledBlock}${newline}`;
-  return { ok: true, changed: true, content };
+  if (range.block === block) return { ok: true, changed: false, content: existing };
+  const replacement = block.replaceAll("\n", eolOf(existing));
+  return {
+    ok: true, changed: true,
+    content: existing.slice(0, range.start) + replacement + existing.slice(range.end),
+    ...(!isManaged(range.block) && { editedBlock: range.block }),
+  };
 }
-

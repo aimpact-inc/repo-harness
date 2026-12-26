@@ -47,6 +47,7 @@ export interface ReleasedManagedValues {
   /** Whole-file fingerprints of the `docs/reference-configs/<doc id>.md` stubs. */
   readonly referenceConfigs: Readonly<Record<string, readonly string[]>>;
   readonly projectGitignoreBlock: {
+    readonly lines: readonly string[];
     readonly blocks: readonly string[];
     /**
      * One entry per released section header, sorted by header. A block whose content ends with
@@ -55,7 +56,7 @@ export interface ReleasedManagedValues {
      */
     readonly retiredSections: ReadonlyArray<{ readonly header: string; readonly rules: readonly string[]; readonly bases: readonly string[] }>;
   };
-  readonly userExcludesBlock: { readonly blocks: readonly string[] };
+  readonly userExcludesBlock: { readonly blocks: readonly string[]; readonly lines: readonly string[] };
   readonly globalRulesBlock: {
     /** Blocks rendered for every preset of the release. */
     readonly blocks: readonly string[];
@@ -404,7 +405,8 @@ function tsGitignore(tree: TagTree): TsGitignore | null {
   if (!tree.has(GITIGNORE_PLAN_PATH)) return null;
   const render = requireValue(renderManagedBlockFor(tree), tree.tag, 'renderManagedBlock');
   const source = tree.read(GITIGNORE_PLAN_PATH);
-  const marker = requireValue(stringConstant(source, 'GITIGNORE_MANAGED_BLOCK_MARKER'), tree.tag, 'GITIGNORE_MANAGED_BLOCK_MARKER');
+  const markerSource = source.includes('import { GITIGNORE_MANAGED_BLOCK_MARKER,') ? tree.read(MANAGED_BLOCK_PATH) : source;
+  const marker = requireValue(stringConstant(markerSource, 'GITIGNORE_MANAGED_BLOCK_MARKER'), tree.tag, 'GITIGNORE_MANAGED_BLOCK_MARKER');
   const contentSource = requireValue(functionSource(source, 'gitignoreManagedBlockContent'), tree.tag, 'gitignoreManagedBlockContent');
   requirePinned(tree.tag, 'gitignoreManagedBlockContent', contentSource, GITIGNORE_CONTENT_PINS);
   const retired = { header: requireValue(stringConstant(source, 'RETIRED_RUNTIME_HEADER'), tree.tag, 'RETIRED_RUNTIME_HEADER'), rules: retiredRules(tree) };
@@ -705,6 +707,8 @@ export function buildReleasedManagedValues(repoRoot: string, refs?: readonly str
   const packageScripts = new Map<string, Set<string>>();
   const referenceConfigs = new Map<string, Set<string>>();
   const gitignoreBlocks = new Set<string>();
+  const gitignoreLines = new Set<string>();
+  const excludesLines = new Set<string>();
   // One section per header and rule list: a release that adds a retired rule keeps the earlier
   // releases' sections, and each base block pairs only with the rules of its own release.
   const retiredSections = new Map<string, { readonly header: string; readonly rules: readonly string[]; readonly bases: Set<string> }>();
@@ -729,11 +733,15 @@ export function buildReleasedManagedValues(repoRoot: string, refs?: readonly str
     if (ignore) {
       const block = blockFingerprint(ignore.block);
       gitignoreBlocks.add(block);
+      for (const line of ignore.block.split('\n').slice(1, -1)) if (line) gitignoreLines.add(line);
       const key = JSON.stringify([ignore.retired.header, ignore.retired.rules]);
       const section = retiredSections.get(key) ?? { ...ignore.retired, bases: new Set<string>() };
       section.bases.add(block);
       retiredSections.set(key, section);
-      if (ignore.userExcludesBlock) userExcludesBlocks.add(blockFingerprint(ignore.userExcludesBlock));
+      if (ignore.userExcludesBlock) {
+        userExcludesBlocks.add(blockFingerprint(ignore.userExcludesBlock));
+        for (const line of ignore.userExcludesBlock.split('\n').slice(1, -1)) if (line) excludesLines.add(line);
+      }
     }
 
     const rules = globalRulesRenders(tree);
@@ -751,12 +759,13 @@ export function buildReleasedManagedValues(repoRoot: string, refs?: readonly str
     referenceConfigs: record(referenceConfigs),
     projectGitignoreBlock: {
       blocks: sorted(gitignoreBlocks),
+      lines: sorted(gitignoreLines),
       retiredSections: [...retiredSections.keys()].sort().map((key) => {
         const section = retiredSections.get(key)!;
         return { header: section.header, rules: section.rules, bases: sorted(section.bases) };
       }),
     },
-    userExcludesBlock: { blocks: sorted(userExcludesBlocks) },
+    userExcludesBlock: { blocks: sorted(userExcludesBlocks), lines: sorted(excludesLines) },
     globalRulesBlock: {
       blocks: sorted(rulesBlocks),
       customInstructionSentinel: CUSTOM_INSTRUCTION_SENTINEL,

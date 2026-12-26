@@ -54,7 +54,7 @@ export interface ConfigStatus {
   readonly ledger: string;
   readonly files: readonly FileStatus[];
   readonly paths: readonly PathStatus[];
-  /** Vault paths of the whole-file copies that `--remove-edited-block` made. */
+  /** Vault paths of the whole-file copies made before rh replaced or removed edited blocks. */
   readonly recovery: readonly { readonly file: string; readonly copy: string; readonly at: string }[];
   readonly retired: number;
   /** Old global-context backups: listed only, never read or used as a baseline. */

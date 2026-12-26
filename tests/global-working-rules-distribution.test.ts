@@ -183,7 +183,7 @@ describe("global working rules distribution", () => {
     expect(codex).toContain("user content");
     expect(codex).toContain("<!-- BEGIN: repo-harness global-working-rules -->");
     expect(codex).toContain(
-      "<!-- repo-harness manages this block; sync keeps an edited block unchanged. Keep personal rules outside the markers. -->",
+      "<!-- repo-harness manages this block; sync overwrites edits inside the markers. Keep personal rules outside the markers. -->",
     );
     expect(codex).toContain("- Use Chinese to report to user.");
     expect(codex).toContain(
@@ -230,13 +230,13 @@ describe("global working rules distribution", () => {
     for (const [heading, text] of released) expect(isReleasedGlobalRulesSection(heading, text), heading).toBe(true);
   });
 
-  test.each([false, true])("syncs a v0.41.0 file only if the released block is intact (edited=%s)", (edited) => {
+  test.each([false, true])("syncs a v0.41.0 file with its original reporting language and copies only edits (edited=%s)", (edited) => {
     withTempRepo("rh-released-global-rules", (fixture) => {
       const templatePath = join(fixture, TEMPLATE_PATH);
       mkdirSync(join(fixture, "assets/reference-configs"), { recursive: true });
       writeFileSync(templatePath, releasedTemplate);
       const language = { preset: "en", instruction: "Use English to report to user." } as const;
-      const oldBlock = renderGlobalRulesBlock(fixture, language);
+      const oldBlock = releasedRulesBlock(language);
       const newBlock = renderGlobalRulesBlock(ROOT, language);
       expect(oldBlock).toContain("## Peer Harness Collaboration");
       expect(newBlock).not.toContain("## Peer Harness Collaboration");
@@ -251,9 +251,21 @@ describe("global working rules distribution", () => {
       writeFileSync(target, original);
 
       const plan = preflightGlobalContextRefresh(ROOT, home, ["codex"], undefined);
-      expect(plan.files[0]?.outcome).toBe(edited ? "skipped" : "write");
-      expect(applyGlobalContextRefresh(plan, home).status).toBe(edited ? "skipped" : "ok");
-      expect(readFileSync(target, "utf-8")).toBe(edited ? original : prefix + newBlock + suffix);
+      expect(plan.files[0]?.outcome).toBe("write");
+      const applied = applyGlobalContextRefresh(plan, home);
+      expect(applied.status).toBe("ok");
+      expect(readFileSync(target, "utf-8")).toBe(prefix + newBlock + suffix);
+      const ledger = JSON.parse(readFileSync(join(home, ".repo-harness/config/ledger.json"), "utf8"));
+      expect(ledger.recovery).toHaveLength(edited ? 1 : 0);
+      expect(countOccurrences(applied.detail, "replaced-edited:")).toBe(edited ? 1 : 0);
+      if (edited) {
+        const copy = join(home, ".repo-harness/config/vault", ledger.recovery[0].sha256.slice(7));
+        expect(readFileSync(copy, "utf8")).toBe(original);
+        expect(applied.detail).toContain(copy);
+      }
+      const inode = lstatSync(target).ino;
+      expect(applyGlobalContextRefresh(preflightGlobalContextRefresh(ROOT, home, ["codex"], undefined), home).detail).toBe(`unchanged:${target}`);
+      expect(lstatSync(target).ino).toBe(inode);
     });
   });
 
@@ -275,10 +287,10 @@ describe("global working rules distribution", () => {
     );
   });
 
-  test("keeps an edited managed block unchanged", () => {
+  test("replaces an edited block in place and flags it for recovery", () => {
     const edited = zhBlock().replace("- Use Chinese to report to user.", "- Use Chinese to report to user. My edit.");
     const content = `user content\n\n${edited}`;
-    expect(mergeManagedBlock(content, zhBlock(), ROOT)).toMatchObject({ status: "kept-edited", content });
+    expect(mergeManagedBlock(content, zhBlock(), ROOT)).toMatchObject({ status: "written", editedBlock: true, content: `user content\n\n${zhBlock()}` });
     expect(inspectGlobalContext(content, ROOT).state).toBe("managed-stale");
     expect(planGlobalRulesAdoption(content, ROOT)).toBeNull();
     // A released block needs no template: a missing package root still proves it.
