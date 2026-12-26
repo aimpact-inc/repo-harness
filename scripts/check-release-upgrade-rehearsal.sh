@@ -5,10 +5,8 @@
 # It runs only on a disposable GitHub-hosted runner, as lane
 # release-rehearsal of .github/workflows/probe.yml. The runner is the
 # isolation: the script installs into the runner's real HOME and Bun global
-# directory, and GitHub discards the machine after the job. The script builds
-# no scratch HOME, sets no PATH and deletes nothing. It refuses a machine that
-# already has a repo-harness install, so a run on a workstation stops before
-# its first write.
+# directory, changes the install records and recreates a managed link.
+# GitHub discards the machine after the job.
 #
 # What it proves that scripts/check-tarball-install-smoke.sh does not: the
 # published parent (the version npm serves as "latest") runs
@@ -18,10 +16,12 @@
 # managed archctx link moves from the parent's archctx pin to the candidate's
 # pin. The parent's own `update --version <parent> --no-cli` makes that managed link
 # first: `install` does not link archctx, only the update path does.
+# The candidate must preserve user content on an aged install. A second
+# update must leave the paths used by the rehearsal untouched.
 #
 # How: it packs repo-harness from a `git archive` copy of HEAD, serves the
 # candidate version from a registry on 127.0.0.1, and passes every other
-# request to registry.npmjs.org. The registry log has one line for the served tarball.
+# request to registry.npmjs.org. The first update must fetch the tarball once.
 #
 # Not covered: the npm publish path and provenance, the external
 # skills, the `hc` binary, and the refusal cases of one release (for example a
@@ -32,8 +32,14 @@ set -euo pipefail
 
 fail() { echo "[rehearsal] FAIL: $*" >&2; exit 1; }
 
-# Fresh-machine precondition, read from the machine before any other step.
-for tool in repo-harness hc; do
+# Refuse other environments before inspecting HOME.
+[[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted && "${PROBE_LANE:-}" == release-rehearsal ]] \
+  || fail "run only in the release-rehearsal lane on a disposable GitHub-hosted runner"
+case "${PROBE_RUNNER:-}/${RUNNER_OS:-}" in
+  ubuntu-latest/Linux|macos-15-intel/macOS) ;;
+  *) fail "unsupported rehearsal runner: ${PROBE_RUNNER:-unset}/${RUNNER_OS:-unset}" ;;
+esac
+for tool in rh repo-harness hc; do
   found="$(command -v "$tool" || true)"
   [[ -z "$found" ]] || fail "this machine is not fresh: $tool is on PATH at $found"
 done
@@ -176,7 +182,7 @@ archctx_link_version() {
   ' "$HOME/.bun/bin/archctx"
 }
 
-echo "[rehearsal] 1/3 install parent repo-harness@$PARENT from npm"
+echo "[rehearsal] 1/5 install parent repo-harness@$PARENT from npm"
 bun add -g "repo-harness@$PARENT" >"$WORK/parent-add.log" 2>&1 || { cat "$WORK/parent-add.log" >&2; fail "bun add of the parent failed"; }
 [[ -f "$HOME/.bun/install/global/node_modules/repo-harness/package.json" ]] || fail "bun add -g did not install into $HOME/.bun/install/global"
 # The parent's command is the CLI bin of its package.json (`repo-harness` before 0.33.0, then `rh`).
@@ -184,7 +190,8 @@ PARENT_CLI="$(bun -e 'console.log(Object.keys((await Bun.file(process.argv[1]).j
 [[ "$PARENT_CLI" =~ ^[a-z-]+$ ]] || fail "the parent package declares no single CLI bin: '$PARENT_CLI'"
 [[ "$(command -v "$PARENT_CLI")" == "$HOME/.bun/bin/$PARENT_CLI" ]] || fail "$PARENT_CLI resolves to '$(command -v "$PARENT_CLI" || true)', not $HOME/.bun/bin/$PARENT_CLI"
 [[ "$("$PARENT_CLI" --version)" == "$PARENT" ]] || fail "installed parent is not $PARENT"
-"$PARENT_CLI" install --no-cli --no-external-skills >"$WORK/install.log" 2>&1 || { cat "$WORK/install.log" >&2; fail "parent install failed"; }
+# Opt in so the parent creates the managed block in the user's CLAUDE.md.
+"$PARENT_CLI" install --no-cli --no-external-skills --report-language follow >"$WORK/install.log" 2>&1 || { cat "$WORK/install.log" >&2; fail "parent install failed"; }
 # The parent's update to its own version, from npm, makes the managed archctx
 # link of the parent pin, as on a user machine that ran update once.
 PARENT_ARCHCTX_PIN="$(bun -e 'console.log((await Bun.file(process.argv[1]).json()).dependencies.archctx ?? "")' "$HOME/.bun/install/global/node_modules/repo-harness/package.json")"
@@ -196,18 +203,165 @@ echo "[rehearsal] archctx link before update: ${BEFORE_LINK_VERSION:-absent} (pa
 [[ "$BEFORE_LINK_VERSION" == "$PARENT_ARCHCTX_PIN" ]] \
   || fail "before the update, $HOME/.bun/bin/archctx resolves to archctx '${BEFORE_LINK_VERSION:-missing}', not the parent pin $PARENT_ARCHCTX_PIN"
 
-echo "[rehearsal] 2/3 parent update --version $CANDIDATE against $LOCAL_REGISTRY"
-set +e
-env NPM_CONFIG_REGISTRY="$LOCAL_REGISTRY" BUN_CONFIG_REGISTRY="$LOCAL_REGISTRY" \
-  "$PARENT_CLI" update --version "$CANDIDATE" --no-external-skills >"$WORK/update.log" 2>&1
-update_exit=$?
-set -e
-if [[ $update_exit -ne 0 ]]; then
-  cat "$WORK/update.log" >&2
-  fail "update exited $update_exit"
-fi
+echo "[rehearsal] 2/5 age the parent install"
+cat >"$WORK/host.ts" <<'TS_EOF'
+import assert from "node:assert/strict";
+import { appendFileSync, lstatSync, readFileSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { isManagedEntry, type HookEntry, type HooksByEvent } from "./src/src/cli/installer/managed-entries";
+import type { DoctorReport } from "./src/src/cli/commands/doctor";
+import { markedBlockLayout } from "./src/src/core/host-config/marked-block";
+import { hostConfigPaths, readLedger, writeLedger } from "./src/src/effects/host-config/store";
+import { observeEntryIdentity, observePathEntry } from "./src/src/effects/host-config/whole-path";
+import { pathRecordIsCurrent } from "./src/src/effects/host-config/path-records";
 
-echo "[rehearsal] 3/3 check the result"
+const home = realpathSync(process.env.HOME!);
+const claude = join(home, ".claude");
+const settings = join(claude, "settings.json");
+const rules = join(claude, "CLAUDE.md");
+const agents = join(claude, "agents");
+const agent = join(agents, "rehearsal-user.md");
+const userHook: HookEntry = { hooks: [{ type: "command", command: "true # rehearsal user hook", timeout: 5 }] };
+const userLine = "Keep my rehearsal notes.";
+const userAgent = Buffer.from("---\nname: rehearsal-user\ndescription: Keep my notes.\n---\nRead my notes.\n");
+const watched = join(import.meta.dir, "watched.json");
+const baseline = join(import.meta.dir, "baseline.json");
+const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
+const state = (message: string) => console.log(`[rehearsal] state: ${message}`);
+
+function outsideRules() {
+  const text = readFileSync(rules, "utf8");
+  const block = markedBlockLayout(text, "global-working-rules");
+  assert(block.kind === "balanced", `missing or unbalanced managed block in ${rules}`);
+  return text.slice(0, block.start) + text.slice(block.end);
+}
+
+function checkUserContent() {
+  const hooks: HookEntry[] = json(settings).hooks.Stop;
+  assert.equal(hooks.filter(entry => isDeepStrictEqual(entry, userHook)).length, 1, `user hook changed in ${settings}`);
+  assert.equal(outsideRules().split("\n").filter(line => line === userLine).length, 1, `user line changed in ${rules}`);
+  assert(lstatSync(agent).isFile() && readFileSync(agent).equals(userAgent), `user file changed at ${agent}`);
+}
+
+function age() {
+  const layout = hostConfigPaths(process.env);
+  const ledger = readLedger(layout);
+  const records = { ...ledger.paths };
+  const entries = (root: string, type: string) => Object.keys(records).sort().filter(path =>
+    dirname(path) === root && records[path].host === "claude" && records[path].kind === "created" && records[path].committed.type === type);
+  const [unrecorded, restored] = entries(join(claude, "skills"), "symlink");
+  const [fleet, recordedFleet] = entries(agents, "file");
+  assert(unrecorded && restored, `need two recorded Claude skill links in ${layout.ledger}`);
+  assert(fleet && recordedFleet, `need two recorded Claude fleet files in ${layout.ledger}`);
+  for (const path of [unrecorded, restored, fleet, recordedFleet]) {
+    assert(pathRecordIsCurrent(path, records[path]), `missing or stale parent entry: ${path}`);
+  }
+  for (const path of [unrecorded, restored]) assert(statSync(path).isDirectory(), `missing skill target: ${path}`);
+  for (const path of [settings, rules]) assert(lstatSync(path).isFile(), `expected regular file: ${path}`);
+  const paths = new Set([settings, rules, agent, layout.ledger, unrecorded, restored, fleet]);
+  const config: { hooks: HooksByEvent } = json(settings);
+  let count = 0;
+  const reverseMembers = <T extends object>(value: T) => Object.fromEntries(Object.entries(value).reverse()) as T;
+  for (const group of Object.values(config.hooks)) {
+    for (const [index, entry] of group.entries()) {
+      if (!isManagedEntry(entry)) continue;
+      // Lifecycle entries have only one member. Reorder the nested command too.
+      const reordered = reverseMembers(entry);
+      reordered.hooks = entry.hooks.map(reverseMembers);
+      assert.notEqual(JSON.stringify(reordered), JSON.stringify(entry), `cannot reorder a hook in ${settings}`);
+      group[index] = reordered;
+      count++;
+    }
+  }
+  assert(count > 0, `no rh hooks in ${settings}`);
+  config.hooks.Stop.push(userHook);
+  writeFileSync(settings, JSON.stringify(config, null, 2) + "\n");
+  state(`hook member order: ${count} entries in ${settings}`);
+
+  delete records[unrecorded];
+  delete records[fleet];
+  // Create the replacement first so the filesystem cannot reuse the old inode.
+  const target = readlinkSync(restored);
+  symlinkSync(target, restored + ".new");
+  renameSync(restored + ".new", restored);
+  assert.equal(readlinkSync(restored), target);
+  assert.notEqual(observeEntryIdentity(restored), records[restored].identity, `link was not restored: ${restored}`);
+  state(`restored skill link: ${restored}`);
+
+  if (process.platform === "darwin") {
+    let changed = 0;
+    for (const [path, record] of Object.entries(records)) {
+      if (path === restored || record.identity === undefined) continue;
+      assert.equal(observeEntryIdentity(path), record.identity, `missing or stale parent identity: ${path}`);
+      const identity = record.identity.replace(/^\d+/, device => String(BigInt(device) + 1n));
+      assert.notEqual(identity, record.identity, `cannot change device number for ${path}`);
+      records[path] = { ...record, identity };
+      paths.add(path);
+      changed++;
+    }
+    assert(paths.has(recordedFleet), `no recorded fleet identity to age in ${layout.ledger}`);
+    state(`new device number: ${changed} records including ${recordedFleet}`);
+  }
+  writeLedger(layout, { ...ledger, paths: records });
+  state(`unrecorded skill link: ${unrecorded}`);
+  state(`unrecorded fleet file: ${fleet}`);
+
+  outsideRules();
+  appendFileSync(rules, "\n" + userLine + "\n");
+  writeFileSync(agent, userAgent, { flag: "wx" });
+  checkUserContent();
+  state(`user hook, line and agent: ${settings}, ${rules}, ${agent}`);
+  writeFileSync(watched, JSON.stringify([...paths]));
+}
+
+function snapshot(path: string) {
+  // A digest alone misses a same-byte rewrite or a link recreated with the same target.
+  const stat = lstatSync(path, { bigint: true });
+  return { entry: observePathEntry(path), identity: observeEntryIdentity(path), mtime: String(stat.mtimeNs) };
+}
+
+function checkUpdate() {
+  checkUserContent();
+  const paths: string[] = json(watched);
+  const { checks, summary }: DoctorReport = json(join(import.meta.dir, "doctor.json"));
+  assert(Array.isArray(checks) && checks.length > 0, "missing doctor checks");
+  const failed = checks.filter(check => check.status === "fail");
+  assert.equal(summary.fail, failed.length, "inconsistent doctor summary");
+  assert.equal(Number(process.argv[3]), failed.length ? 1 : 0, "unexpected doctor exit status");
+  for (const check of failed) {
+    const details = JSON.stringify(check);
+    const path = paths.find(path => new RegExp(RegExp.escape(relative(home, path)) + "(?![\\w.-])").test(details));
+    assert(!path, `doctor failed for ${path}: ${check.id} ${check.detail}`);
+  }
+  writeFileSync(baseline, JSON.stringify(Object.fromEntries(paths.map(path => [path, snapshot(path)]))));
+}
+
+function checkRepeat() {
+  const changes = Object.entries(json(baseline)).filter(([path, before]) => !isDeepStrictEqual(snapshot(path), before));
+  assert(!changes.length, `second update wrote to: ${changes.map(([path]) => path).join(", ")}`);
+}
+
+switch (process.argv[2]) {
+  case "age": age(); break;
+  case "check": checkUpdate(); break;
+  case "repeat": checkRepeat(); break;
+  default: throw new Error("unknown rehearsal phase");
+}
+TS_EOF
+bun "$WORK/host.ts" age || fail "could not age the parent install"
+
+update_candidate() {
+  local cli="$1" log="$2"
+  env NPM_CONFIG_REGISTRY="$LOCAL_REGISTRY" BUN_CONFIG_REGISTRY="$LOCAL_REGISTRY" \
+    "$cli" update --version "$CANDIDATE" --no-external-skills >"$log" 2>&1 \
+    || { local code=$?; cat "$log" >&2; fail "update exited $code"; }
+}
+
+echo "[rehearsal] 3/5 parent update --version $CANDIDATE against $LOCAL_REGISTRY"
+update_candidate "$PARENT_CLI" "$WORK/update.log"
+
+echo "[rehearsal] 4/5 check the result"
 [[ "$(command -v rh)" == "$HOME/.bun/bin/rh" ]] || fail "rh resolves to '$(command -v rh || true)', not $HOME/.bun/bin/rh"
 [[ "$(rh --version)" == "$CANDIDATE" ]] || fail "rh --version is not $CANDIDATE after update"
 [[ ! -e "$HOME/.bun/bin/repo-harness" && ! -L "$HOME/.bun/bin/repo-harness" ]] || fail "the retired repo-harness command link stays after update"
@@ -217,4 +371,11 @@ echo "[rehearsal] archctx link: $BEFORE_LINK_VERSION -> $LINK_VERSION"
 count="$(grep -c "^TARBALL SERVED repo-harness $CANDIDATE\$" "$WORK/registry.log" || true)"
 [[ "$count" == 1 ]] || fail "registry served the repo-harness@$CANDIDATE tarball $count times, expected 1"
 grep '^TARBALL SERVED' "$WORK/registry.log"
+doctor_exit=0
+rh doctor --json >"$WORK/doctor.json" || doctor_exit=$?
+bun "$WORK/host.ts" check "$doctor_exit" || fail "candidate host check failed"
+
+echo "[rehearsal] 5/5 repeat rh update --version $CANDIDATE"
+update_candidate rh "$WORK/repeat.log"
+bun "$WORK/host.ts" repeat || fail "the second update changed the host"
 echo "[rehearsal] OK: $PARENT -> $CANDIDATE"

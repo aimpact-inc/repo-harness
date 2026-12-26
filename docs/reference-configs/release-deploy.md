@@ -131,15 +131,33 @@ metadata for this local audit trail.
 Use [Owner Release GO](#owner-release-go) for the filing's "Owner steps"
 section. The sequence ends with verification of the tag and GitHub Release.
 
-The "Acceptance environment" section of the filing records the upgrade
-rehearsal run of the release prep branch:
-`gh workflow run probe.yml --ref <release prep branch> -f lane=release-rehearsal -f runner=ubuntu-latest`.
-Lane `release-rehearsal` runs `scripts/check-release-upgrade-rehearsal.sh` on a
-GitHub-hosted runner that GitHub discards after the job; no host runs the
-script. Run it before the first publish: the script fails when the candidate
-version is on npm. The section records the run URL, the line
-`[rehearsal] OK: <parent> -> <candidate>`, and the served line
-`TARBALL SERVED repo-harness <candidate>`. It records no hand-made rehearsal.
+Before the first publish, the release agent runs both upgrade rehearsals on
+the same release prep head. The candidate version must be absent from npm.
+
+```sh
+gh workflow run probe.yml --ref "$release_prep_branch" -f lane=release-rehearsal -f runner=ubuntu-latest
+gh workflow run probe.yml --ref "$release_prep_branch" -f lane=release-rehearsal -f runner=macos-15-intel
+```
+
+Run `scripts/check-release-upgrade-rehearsal.sh` only in this lane. GitHub
+discards each runner after the job. The script changes the parent install
+before the update.
+
+| Host state | Runners |
+| --- | --- |
+| Claude hook entries with a different JSON member order | Both |
+| One skill link without a ledger record and another recreated with the same target | Both |
+| A fleet file without a ledger record | Both |
+| A different device number in the remaining recorded identities | macOS |
+| A user hook, a line outside the managed block in `CLAUDE.md` and a user agent file | Both |
+
+The update must preserve the user content. No failed `rh doctor --json`
+check may name a changed path. A second update must leave those paths
+untouched. A PR that fixes an `rh update` failure adds the host state that caused it to the rehearsal.
+
+In "Acceptance environment", record both run URLs. For each run, include
+the state lines, `TARBALL SERVED repo-harness <candidate>` and
+`[rehearsal] OK: <parent> -> <candidate>`.
 
 The filing also records the consumer architecture smoke. A new consumer with a
 capability registry, no code facts, no projection manifest and a branch
