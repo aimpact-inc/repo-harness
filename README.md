@@ -397,6 +397,6 @@ None of these are vendored into your repository. See
 
 ## Release & license
 
-- npm: `repo-harness@0.44.1` · workflow stamp `repo-harness@0.44.1+template@0.44.1`
+- npm: `repo-harness@0.45.0` · workflow stamp `repo-harness@0.45.0+template@0.45.0`
 - History: [`docs/CHANGELOG.md`](docs/CHANGELOG.md)
 - License: MIT — see [`LICENSE`](LICENSE)
