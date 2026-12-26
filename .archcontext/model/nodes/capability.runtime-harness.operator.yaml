@@ -6,6 +6,7 @@ status: "active"
 layer: "web"
 summary: "Provides bounded read-only HTTP views of the registered repositories and provider issues."
 responsibilities:
+  - "Run the native Desktop console and manage the bundled Operator service through the Protocol 4 handshake."
   - "Serve public observations through GET and HEAD routes."
   - "Serve the BBS home board as one authenticated POST read to the native desktop channel; it changes no state and is not a write route."
   - "Serve the conversation of one registered repository to the native desktop channel under its own temporary grant: show its current orchestrator and worker sessions, send ordinary feedback to that orchestrator's mailbox and focus its pane. It carries no approval, answer, dispatch or merge."
@@ -15,11 +16,16 @@ responsibilities:
   - "List the registered repositories from the registry as the one repository source of the console; per-repository health and counts stay with Dev Activity."
 source:
   include:
+    - desktop/**
     - docs/kanban-runtime-status.md
     - docs/design/operator-console/design-system/**
     - src/effects/operator/**
     - src/effects/setup/**
     - src/effects/dev-activity/**
+  exclude:
+    - desktop/cli.ts
+    - desktop/scripts/package.mjs
+    - desktop/scripts/smoke-cli.mjs
   entrypoints:
     - id: "entrypoint.operator.primary"
       path: "src/effects/operator/architecture.ts"
