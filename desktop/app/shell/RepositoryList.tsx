@@ -18,7 +18,7 @@ import {
 const SEARCH_FROM = 9;
 
 /** A repository without a report has no words on its row: Home names it one time. */
-const STATE: Partial<Record<HomeRepositoryState, { readonly key: OperatorMessageKey; readonly class: string }>> = {
+export const REPOSITORY_STATE: Partial<Record<HomeRepositoryState, { readonly key: OperatorMessageKey; readonly class: string }>> = {
   waits: { key: "console.repo.waits", class: "font-medium text-warning-text" },
   stuck: { key: "console.repo.stuck", class: "font-medium text-danger-text" },
   running: { key: "console.repo.running", class: "text-muted-foreground" },
@@ -44,7 +44,7 @@ export function RepositoryList(props: RepositoryListProps) {
     const states = new Map(props.reported.map((repo) => [repo.id, repo]));
     const all = props.repositories.map((repo) => {
       const report = states.get(repo.repository_id);
-      const words = report && STATE[report.state];
+      const words = report && REPOSITORY_STATE[report.state];
       return {
         id: repo.repository_id,
         name: registeredLabel(props.repositories, repo.repository_id),

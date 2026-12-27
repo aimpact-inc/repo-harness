@@ -273,7 +273,7 @@ describe("Sidebar", () => {
     expect(breadcrumb(app)).toEqual(["repo-harness", zh("nav.architecture")]);
   });
 
-  test("the sidebar lists the chats of the repository in the title bar and asks for no conversation", async () => {
+  test("the sidebar groups the chats by project, opens the one in the title bar and asks for no conversation", async () => {
     const seat = (address: string, label: string, more: object = {}) => ({
       address, name: null, agent: "codex", state: "live", status: "idle", status_kind: "idle", status_msg: null,
       status_ms: 1_000, turn: 1, where: null, branch: null, seat_status: "observed", seat: label, issue: null, pr: null,
@@ -295,10 +295,19 @@ describe("Sidebar", () => {
       },
     });
     await app.waitFor(`text:${zh("rail.chats.none")}`);
-    await app.press("id:nav-item-docs");
-    await chooseRepository(app, FIRST);
+    // A closed project shows its state in place of its chats, and opens without a change of the repository.
+    const project = (id: string) => `rail-project-${id}`;
+    await app.waitUntil(() => says(app, project(FIRST), zh("console.repo.waits", { count: 1 })));
+    expect(app.shows("id:rail-chat-t1")).toBe(false);
+    const before = breadcrumb(app);
+    await app.press(`id:${project(FIRST)}-toggle`);
     await app.waitFor("id:rail-chat-t1");
-    expect(app.shows(`text:${zh("rail.chats.none")}`)).toBe(false);
+    expect(breadcrumb(app)).toEqual(before);
+    expect(says(app, project(FIRST), zh("console.repo.waits", { count: 1 }))).toBe(false);
+    // The other project stays open until the owner closes it.
+    expect(app.shows(`text:${zh("rail.chats.none")}`)).toBe(true);
+    await app.press(`id:${project(SECOND)}-toggle`);
+    await app.waitUntil(() => !app.shows(`text:${zh("rail.chats.none")}`));
     const top = (address: string) => app.layout(`id:rail-chat-${address}`)!.y;
     expect(top("t1")).toBeLessThan(top("t4"));
     expect(top("t4")).toBeLessThan(top("t2"));
@@ -309,5 +318,10 @@ describe("Sidebar", () => {
     // A review seat has no thread in the conversation.
     expect(app.shows("id:rail-chat-t3")).toBe(false);
     expect(app.shows("id:conversation-page")).toBe(false);
+    // A chat of another project opens in its own repository.
+    await app.press("id:rail-chat-t4");
+    await app.waitUntil(() => breadcrumb(app)[0] === "repo-harness");
+    expect(breadcrumb(app)).toEqual(["repo-harness", zh("nav.chat")]);
+    expect(app.accessibility("id:rail-chat-t4")?.selected).toBe(true);
   });
 });

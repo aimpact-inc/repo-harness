@@ -38,7 +38,6 @@ export const en = {
 
   'nav.architecture': 'Architecture',
   'rail.toggle': 'Collapse or expand sidebar',
-  'rail.chats': 'Chats',
   'rail.chats.none': 'No agent runs in this repository.',
   'rail.chats.unread': 'The agents of this repository cannot be read.',
   'header.repositories': 'Repositories',
@@ -120,7 +119,6 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
 
   'nav.architecture': '架构',
   'rail.toggle': '收起或展开侧栏',
-  'rail.chats': '对话列表',
   'rail.chats.none': '这个仓库没有 agent 在运行。',
   'rail.chats.unread': '读不到这个仓库的 agent。',
   'header.repositories': '仓库',

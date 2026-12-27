@@ -13,3 +13,4 @@ setControlDefaults({
 
 export * from "nsh-design";
 export * from "./markdown";
+export * from "./sidebar-group-trigger";

@@ -14,7 +14,7 @@ import { FONT_DISPLAY_BOLD } from "../theme/fonts";
 import { LAYOUT } from "../theme/tokens";
 import { BrandMark } from "../components/BrandMark";
 import { StatusMark, type StatusTone } from "../components/StatusMark";
-import type { ThreadFacts } from "../features/conversation/thread-facts";
+import type { ChatFacts } from "../features/conversation/thread-facts";
 import { waitingLabel, type HomeView } from "../features/home/home-view";
 import {
   Button,
@@ -30,7 +30,7 @@ import {
   Tooltip,
   type IconName,
 } from "../ui";
-import { ChatList } from "./ChatList";
+import { ChatList, type OpenProjects } from "./ChatList";
 
 export const OPERATOR_RAIL_STORAGE_KEY = "repo-harness:operator-rail";
 
@@ -114,7 +114,8 @@ export interface NavRailProps {
   readonly store: OperatorStore;
   readonly rail: RailCollapseController;
   readonly home: HomeView;
-  readonly threads: ThreadFacts;
+  readonly projects: OpenProjects;
+  readonly chats: (repositoryId: string) => ChatFacts;
   readonly terminalsLost: boolean;
   readonly version: string | null;
 }
@@ -216,7 +217,7 @@ export function NavRail(props: NavRailProps) {
         </SidebarGroup>
         <SidebarSeparator class="mb-2" />
         <If when={!isCollapsed()} else={<View class="flex-1" />}>
-          <ChatList store={props.store} facts={props.threads} />
+          <ChatList store={props.store} projects={props.projects} reported={props.home.repositories} chats={props.chats} />
         </If>
 
         <SidebarSeparator />
