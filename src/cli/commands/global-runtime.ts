@@ -2,6 +2,7 @@ import { requireHome } from "../../effects/repo-harness-home";
 import { withHostConfigFileTransaction } from '../../effects/host-config/transaction-files';
 import { importBunBootstrapRecord } from "../../effects/host-config/tools";
 import { configureRequiredHerdrSkill, HERDR_SKILL_STEP } from "./herdr-skill";
+import { PACKAGE_ROOT } from "../installer/package-root";
 import { bunGlobalPackageRoot } from "../installer/skill-projection";
 import { installPiPackage, retirePiAntigravityAcpPackage } from '../installer/pi-package';
 import { migrateSeatsConfiguration } from '../../effects/board/seats-dispatch/seats-migration';
@@ -29,7 +30,7 @@ import { HERDR_CORE_STEP, ensureHerdrCore } from './global-runtime/herdr-core';
 import { GLOBAL_RULES_REFRESH_STEP, configureProtectedHelperPlatform, installAgentFleet, syncRuntimeSkill, writeRuntimeIgnoreRules } from './global-runtime/host-setup';
 import { configureArchitectureProjection, reconcileManagedRuntime } from './global-runtime/managed-runtime';
 import { findRetiredCliCalls, retireCliLink, retireFleet, retireWazaHostSurfacesStep } from './global-runtime/retired-surfaces';
-import { commandEnv, defaultSourceRoot, finalizeRuntimeResult, homeDir, hostIds, targetFromHostIds, withPlugin, withProcessEnv } from './global-runtime/shared';
+import { commandEnv, finalizeRuntimeResult, homeDir, hostIds, targetFromHostIds, withPlugin, withProcessEnv } from './global-runtime/shared';
 import { readSkillSurfaceCatalog } from '../../effects/skill-catalog';
 import type { GlobalRuntimeOptions, GlobalRuntimeResult, GlobalRuntimeStep } from './global-runtime/types';
 
@@ -91,7 +92,7 @@ export function runGlobalRuntimeSetup(opts: GlobalRuntimeOptions = {}): GlobalRu
 }
 
 function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalRuntimeResult {
-  const sourceRoot = opts.sourceRoot ?? defaultSourceRoot();
+  const sourceRoot = opts.sourceRoot ?? PACKAGE_ROOT;
   const cwd = opts.cwd ?? process.cwd();
   const target = opts.target ?? "both";
   const bunExecutable = resolveBunExecutable(opts.env);

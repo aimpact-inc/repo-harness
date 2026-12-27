@@ -1,3 +1,4 @@
+import { PACKAGE_ROOT } from "../../installer/package-root";
 import { bunGlobalPackageRoot } from "../../installer/skill-projection";
 import { realPathOrResolved } from '../../../effects/path-identity';
 import { join } from "path";
@@ -5,7 +6,7 @@ import { CLI_NAME } from "../../../core/skill-surface/cli-name";
 import { DEFAULT_PROCESS_MAX_BUFFER_BYTES, redactProcessOutput, runProcess as runBoundedProcess } from "../../../effects/process-runner";
 import { leftoverCheckWarning } from "../upgrade";
 import { bindBunRuntimeEnv, resolveBunExecutable } from './bun-runtime';
-import { commandEnv, defaultSourceRoot } from './shared';
+import { commandEnv } from './shared';
 
 /**
  * Run the installed package's read-only `upgrade` check. Bun replaces the
@@ -18,8 +19,8 @@ import { commandEnv, defaultSourceRoot } from './shared';
 function runInstalledUpgrade(args: readonly string[], cwd: string, installedCli: boolean, timeoutMs?: number):
   { readonly stdout: string; readonly stderr: string } | { readonly failure: string } {
   const bunExecutable = resolveBunExecutable();
-  const env = bindBunRuntimeEnv(commandEnv(defaultSourceRoot()), bunExecutable);
-  const packageRoot = installedCli ? bunGlobalPackageRoot(env) : defaultSourceRoot();
+  const env = bindBunRuntimeEnv(commandEnv(PACKAGE_ROOT), bunExecutable);
+  const packageRoot = installedCli ? bunGlobalPackageRoot(env) : PACKAGE_ROOT;
   if (packageRoot === null) return { failure: 'unable to resolve the installed package root' };
   const check = runBoundedProcess(bunExecutable, [join(realPathOrResolved(packageRoot), 'src', 'cli', 'index.ts'), 'upgrade', ...args], {
     cwd,

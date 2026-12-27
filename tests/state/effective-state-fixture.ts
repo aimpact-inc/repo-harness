@@ -300,7 +300,7 @@ export function makeFreshEvidence(cwd: string, nowMs: number): void {
   // Inject only the fixture's provider response and protected home in process.
   // The child still reads and validates the real protected approval bytes.
   const adapter = `
-    import { runAcceptanceReceiptCli } from ${JSON.stringify(join(ROOT, 'scripts/acceptance-receipt.ts'))};
+    import { runAcceptanceReceiptCli } from ${JSON.stringify(join(ROOT, 'src/effects/review/acceptance-receipt.ts'))};
     const source = ${JSON.stringify(fixture.source)};
     source.runner = args => ({ stdout: JSON.stringify(args.includes('repos/acme/widgets/issues/903')
       ? ${JSON.stringify(fixture.issue)} : { id: 'R_provider', full_name: 'acme/widgets', html_url: 'https://github.com/acme/widgets' }) });

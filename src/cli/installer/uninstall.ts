@@ -3,10 +3,10 @@ import { globalConfigurationPath, mutateGlobalConfiguration } from '../../effect
 import { globalRuntimeScope, withRuntimeTransactionContext, type RuntimeTransactionContext } from '../../effects/locking/runtime-transaction-lock';
 import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, rmdirSync, unlinkSync } from 'fs';
 import { basename, dirname, join } from 'path';
-import { fileURLToPath } from 'url';
 import { shellQuote } from '../../core/shell-quote';
 import { createHash } from 'crypto';
 import { hostSkillRoot, providerSkillLock, type ProviderSkillLock } from '../../effects/host-skill-roots';
+import { PACKAGE_ROOT } from './package-root';
 import { piPackageRemoval, recordedPiPackages, removePiPackage } from './pi-package';
 import { globalContextPath, globalRuntimeContextHosts, inspectUnrecordedGlobalRules, previewGlobalRulesAdoptedRevert, type GlobalContextHost } from './global-context';
 import { legacyRepositoryExcludesPath } from './repository-excludes';
@@ -70,9 +70,6 @@ export interface UninstallOptions {
 export type UninstallAction = 'restored' | 'reverted' | 'kept' | 'note' | 'unresolved' | 'failed';
 export interface UninstallItem { path: string; action: UninstallAction; reason: string }
 export interface UninstallResult { exitCode: number; status: 'complete' | 'partial' | 'failed'; dryRun: boolean; items: UninstallItem[]; lines: string[] }
-
-/** The running CLI's package root: its rules template proves which global rules block install wrote. */
-const SOURCE_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
 function selected(path: string, target: UninstallOptions['target'], home: string): boolean {
   if (target === 'both') return true;
@@ -407,7 +404,7 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
       if (resolvedHostPaths.has(resolved)) continue;
       resolvedHostPaths.add(resolved);
       if (!gate.recorded(contextPath).length) {
-        const unrecorded = inspectUnrecordedGlobalRules(contextPath, SOURCE_ROOT);
+        const unrecorded = inspectUnrecordedGlobalRules(contextPath, PACKAGE_ROOT);
         if (unrecorded.kind === 'none') continue;
         if (unrecorded.kind === 'preserved') { unresolved(contextPath, unrecorded.reason); continue; }
         // A dry run plans the adoption in memory.

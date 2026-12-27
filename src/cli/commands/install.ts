@@ -17,7 +17,7 @@ import { existsSync, readFileSync } from 'fs';
 import type { DefaultTargetId, InstallOptions, Location, TargetId } from '../installer/types';
 import { globalRuntimeContextHosts, preflightGlobalContextRefresh, type ReportLanguageFlag } from '../installer/global-context';
 import { retireUserExcludesBlock, writeRepositoryExcludes } from '../installer/repository-excludes';
-import { defaultSourceRoot, homeDir } from './global-runtime/shared';
+import { PACKAGE_ROOT } from '../installer/package-root';
 import { hasRecordedAntigravityState, recordedAntigravityHooks, planAntigravityRules } from '../installer/targets/antigravity';
 import { ALL_TARGETS, getTarget, listTargetIds } from '../installer/targets/registry';
 import { planReleasedHookAdoption } from '../installer/released-hook-adoption';
@@ -26,6 +26,7 @@ import { NO_OVERRIDES, formatOverride, parseOverride, unmatchedOverrides, type O
 import type { FragmentRecord, SkippedOverride } from '../../core/host-config/types';
 import { openHostConfigGate, resolveUserConfigFile, type HostConfigFileChange, type HostConfigGate } from '../../effects/host-config/gate';
 import { hostConfigPaths, resolveHostPath } from '../../effects/host-config/store';
+import { requireHome } from '../../effects/repo-harness-home';
 
 export { hasRecordedAntigravityState, recordedAntigravityHooks };
 
@@ -150,7 +151,7 @@ export interface HostConfigPreview {
 export function previewRuntimeBlocks(target: InstallTargetSpec, piSelected: boolean, env: NodeJS.ProcessEnv,
   update: boolean, flag?: ReportLanguageFlag): HostConfigPreviewItem[] {
   const items: HostConfigPreviewItem[] = [];
-  const plan = preflightGlobalContextRefresh(defaultSourceRoot(), homeDir(env), globalRuntimeContextHosts(target, piSelected), flag, update);
+  const plan = preflightGlobalContextRefresh(PACKAGE_ROOT, requireHome(env), globalRuntimeContextHosts(target, piSelected), flag, update);
   const antigravity = update && target === 'both' && hasRecordedAntigravityState(env)
     ? planAntigravityRules(env, { updateMode: true, reportLanguage: flag }) : null;
   const seen = new Set<string>();

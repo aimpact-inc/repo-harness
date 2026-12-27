@@ -9,7 +9,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import { withTempRepo } from "./helpers/repo-fixture";
 
-import { runAcceptanceReceiptCli } from "../scripts/acceptance-receipt";
+import { runAcceptanceReceiptCli } from "../src/effects/review/acceptance-receipt";
 import { importAttestedEvidence, type AttestedReceiptInput } from "../src/effects/evidence/attested-import";
 import { LEDGER_EPOCH_START_SHA } from "../src/effects/evidence/epoch";
 import { appendGenesisRecord, readAcceptedEvents, readGenesisRecord } from "../src/effects/evidence/event-log";

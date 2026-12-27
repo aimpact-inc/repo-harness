@@ -131,7 +131,6 @@ describe('main automatic check boundary', () => {
   test('installed key policy change makes the old seal stale for the same candidate', () => {
     const runtime = mkdtempSync(join(tmpdir(), 'merge-gate-runtime-')); roots.push(runtime);
     mkdirSync(join(runtime, 'scripts')); mkdirSync(join(runtime, 'src/core/security'), { recursive: true });
-    symlinkSync(join(ROOT, 'scripts/acceptance-receipt.ts'), join(runtime, 'scripts/acceptance-receipt.ts'));
     symlinkSync(join(ROOT, 'src/effects'), join(runtime, 'src/effects'), 'dir');
     const script = join(runtime, 'scripts/merge-gate.ts'), policy = join(runtime, 'src/core/security/secret-tokens.ts');
     copyFileSync(SCRIPT, script); copyFileSync(join(ROOT, 'src/core/security/secret-tokens.ts'), policy);
@@ -189,7 +188,6 @@ describe('main automatic check boundary', () => {
   test('candidate-owned helper cannot authorize its own merge', () => {
     const root = fixture(); mkdirSync(join(root, 'scripts'));
     copyFileSync(SCRIPT, join(root, 'scripts/merge-gate.ts'));
-    copyFileSync(join(ROOT, 'scripts/acceptance-receipt.ts'), join(root, 'scripts/acceptance-receipt.ts'));
     symlinkSync(join(ROOT, 'src'), join(root, 'src'), 'dir');
     symlinkSync(join(ROOT, 'node_modules'), join(root, 'node_modules'), 'dir');
     git(root, 'add', '-A'); git(root, 'commit', '-m', 'candidate helper');

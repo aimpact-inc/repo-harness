@@ -4,16 +4,13 @@
 // Lazy-loads ./skill-sync only for sync-installed-copies so managed-tree-hash
 // runs against sparse fixture SOURCE_ROOT trees without package.json.
 import { readFileSync } from "fs";
-import { dirname, join, resolve } from "path";
-import { fileURLToPath } from "url";
+import { join } from "path";
 import {
   hashManagedTree,
   installedCopyTreeOptions,
   managedTreeEntries,
 } from "../../effects/managed-tree";
-
-const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
-const PACKAGE_ROOT = resolve(SCRIPT_DIR, "../../..");
+import { PACKAGE_ROOT } from "./package-root";
 
 function fail(message: string): never {
   console.error(`installed-copy-cli: ${message}`);
