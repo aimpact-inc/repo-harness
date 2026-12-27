@@ -55,8 +55,9 @@ export const claudeEnvironmentChatRuntime: EnvironmentChatRuntimePort = {
 
 const SYSTEM_PROMPT = [
   'You repair the local agent environment of this machine for repo-harness.',
-  'Use only the rh tools: setup_check, run_repair_action, read_config_file, write_config_file and update_config_keys.',
+  'Use only the rh tools: setup_check, run_repair_action, read_config_file, write_config_file, update_config_keys, read_seat_tiers, preview_seat_tiers and apply_seat_tiers.',
   'To change hooks in ~/.claude/settings.json, use update_config_keys: it keeps the other keys, which a read may mask.',
+  'For doctor.seat-tiers, call read_seat_tiers and preview_seat_tiers, show the user the table and ask for confirmation. Call apply_seat_tiers only after the user confirms that table in a later message. Never change seats with a config file tool.',
   'You never write code and never change a code repository.',
   'Credentials, login, permissions and deletion stay with the user: give the command, do not act.',
 ].join(' ');
@@ -104,8 +105,8 @@ export interface EnvironmentChatHostOptions {
   readonly home?: string;
   readonly runtime: EnvironmentChatRuntimePort;
   readonly tools: EnvironmentChatToolPorts;
-  /** Called after each recheck, so the setup collector refreshes the Environment page. */
-  readonly after_recheck?: () => void;
+  /** Called after each recheck and after a typed turn that changed the environment, so the Environment page shows the new state. */
+  readonly refresh_setup?: () => void;
   readonly turn_timeout_ms?: number;
 }
 
@@ -188,7 +189,7 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
   const ledgerOf = (entry: SessionEntry) => (): EnvironmentChatTurnLedger | null => {
     const turn = entry.active;
     if (turn === null) return null;
-    return { action_id: turn.action_id, record: (tool) => { if (entry.active === turn) turn.tools.push(tool); } };
+    return { turn_id: turn.turn_id, action_id: turn.action_id, record: (tool) => { if (entry.active === turn) turn.tools.push(tool); } };
   };
 
   /** Closes the oldest idle live session when the live cap is full. It stays resumable from disk. */
@@ -298,7 +299,7 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
     // A recheck that could not run is `unavailable`, never `passed`.
     turn.recheck = { action_id: actionId, state: environmentRecheckState(actionId, read.ok ? read.snapshot : null) };
     persistTurns(entry);
-    options.after_recheck?.();
+    options.refresh_setup?.();
   };
 
   /** The model gets the text the user sent; the view keeps only its public form. */
@@ -318,7 +319,9 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
     entry.active = null;
     entry.last_used = Date.now();
     persistTurns(entry);
-    if (turn.action_id !== null && !closed) await recheck(entry, turn, turn.action_id);
+    if (closed) return;
+    if (turn.action_id !== null) await recheck(entry, turn, turn.action_id);
+    else if (turn.tools.some(tool => tool.state === 'ok' && (tool.category === 'write' || tool.category === 'repair'))) options.refresh_setup?.();
   };
 
   return Object.freeze({
