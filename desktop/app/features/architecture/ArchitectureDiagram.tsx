@@ -3,7 +3,7 @@ import { computed, signal, Text, View, type JSX } from "nsh";
 import { t } from "../../i18n";
 import { Button, cn, popupSurface } from "../../ui";
 import type { MapMarkTone } from "./architecture-map-layers";
-import type { PlacedScene, SceneBox } from "./architecture-scene";
+import type { PlacedScene, SceneBox, SceneRoute } from "./architecture-scene";
 
 export interface SceneLegendEntry {
   readonly key: string;
@@ -13,7 +13,7 @@ export interface SceneLegendEntry {
 }
 
 export interface SceneMark {
-  readonly tone: MapMarkTone | "info";
+  readonly tone: MapMarkTone | "info" | "warning";
   readonly label: string;
 }
 
@@ -24,6 +24,8 @@ export interface SceneBoxVisual {
   readonly title: string;
   readonly detail?: string | null;
   readonly mark?: SceneMark | null;
+  /** The working tree's mark, beside the mark of the active layer. */
+  readonly worktree?: SceneMark | null;
   /** The direction of a neighbour or of an undeclared import. */
   readonly glyph?: string | null;
   readonly tone?: "success" | "error" | "info" | "change" | null;
@@ -44,6 +46,7 @@ const MARK_CLASS: Readonly<Record<SceneMark["tone"], string>> = {
   success: "bg-success-tint text-success-text",
   muted: "bg-recessed text-muted-foreground",
   info: "bg-info-tint text-info-text",
+  warning: "bg-warning-tint text-warning-text",
 };
 
 const ROUTE_TONE: Readonly<Record<string, Connection["tone"]>> = {
@@ -52,6 +55,8 @@ const ROUTE_TONE: Readonly<Record<string, Connection["tone"]>> = {
   error: "destructive",
   "message-danger": "destructive",
   "message-change": "warning",
+  "worktree-error": "destructive",
+  "worktree-warning": "warning",
   added: "success",
   success: "success",
 };
@@ -65,6 +70,14 @@ function boxClass(visual: SceneBoxVisual, selected: boolean): string {
   if (tone === "info") return cn("border border-info", fill ?? "bg-info-tint");
   if (tone === "change") return cn("border border-rh-accent", fill ?? "bg-card");
   return cn("border border-border", fill ?? "bg-card");
+}
+
+function MarkChip(props: { readonly mark: SceneMark }) {
+  return (
+    <Text class={cn("rounded-sm px-1.5 font-mono text-xs font-semibold tabular-nums", MARK_CLASS[props.mark.tone])}>
+      {props.mark.label}
+    </Text>
+  );
 }
 
 function SceneBoxView(props: { readonly visual: SceneBoxVisual; readonly selected: boolean }) {
@@ -95,13 +108,8 @@ function SceneBoxView(props: { readonly visual: SceneBoxVisual; readonly selecte
           <If when={props.visual.glyph}>
             {(glyph) => <Text class="text-xs font-semibold text-brand-text">{glyph()}</Text>}
           </If>
-          <If when={props.visual.mark}>
-            {(mark) => (
-              <Text class={cn("rounded-sm px-1.5 font-mono text-xs font-semibold tabular-nums", MARK_CLASS[mark().tone])}>
-                {mark().label}
-              </Text>
-            )}
-          </If>
+          <If when={props.visual.worktree}>{(mark) => <MarkChip mark={mark()} />}</If>
+          <If when={props.visual.mark}>{(mark) => <MarkChip mark={mark()} />}</If>
         </View>
         <If when={props.visual.detail}>
           {(detail) => <Text class="font-mono text-xs text-muted-foreground line-clamp-1">{detail()}</Text>}
@@ -164,7 +172,8 @@ export function ArchitectureDiagram(props: {
   readonly selected: string | null;
   /** The box whose routes light up, when it is not the selected one. */
   readonly emphasis?: string | null;
-  readonly selectableRoutes?: boolean;
+  /** The routes that take a press. Without it, no route does. */
+  readonly routeSelectable?: (route: SceneRoute) => boolean;
   readonly onSelect: (id: string | null) => void;
   readonly legend: readonly SceneLegendEntry[];
   /** Controls at the top right of the canvas. */
@@ -180,7 +189,7 @@ export function ArchitectureDiagram(props: {
         width: box.width,
         height: box.height,
         title: visual.title,
-        caption: [visual.glyph, visual.mark?.label, visual.detail].filter(Boolean).join(", "),
+        caption: [visual.glyph, visual.worktree?.label, visual.mark?.label, visual.detail].filter(Boolean).join(", "),
         selectable: visual.selectable === true,
         visual,
       };
@@ -193,7 +202,7 @@ export function ArchitectureDiagram(props: {
       const active = lit !== null && (route.id === lit || route.source === lit || route.target === lit);
       const { start, end } = route.arrows;
       return {
-        id: props.selectableRoutes ? route.id : undefined,
+        id: props.routeSelectable?.(route) ? route.id : undefined,
         from: route.source,
         to: route.target,
         points: route.points,
@@ -203,7 +212,8 @@ export function ArchitectureDiagram(props: {
         arrows: start ? (end ? "both" : "start") : end ? "end" : "none",
         label: labels.get(route.id),
         active,
-        dimmed: props.selected !== null && !active,
+        // A selection never fades a violation of the working tree.
+        dimmed: props.selected !== null && !active && !route.kind.startsWith("worktree-"),
       };
     });
   });
@@ -220,7 +230,7 @@ export function ArchitectureDiagram(props: {
         edges={edges()}
         selected={props.selected ?? undefined}
         onSelect={props.onSelect}
-        onSelectEdge={props.selectableRoutes ? props.onSelect : undefined}
+        onSelectEdge={props.routeSelectable ? props.onSelect : undefined}
         onSurfacePress={() => props.onSelect(null)}
         fitKey={props.sceneKey}
         readableZoom={READABLE_ZOOM}

@@ -583,7 +583,8 @@ type Tab =
   | "office-room"
   | "arch"
   | "arch-read"
-  | "arch-pending";
+  | "arch-pending"
+  | "arch-live";
 
 const UNADOPTED_REFACTOR: ArchitectureRefactorDecisionsV1 = {
   schema_version: "repo-harness.architecture-refactor.v1",
@@ -617,6 +618,8 @@ function Batch3CTestRoot() {
   const openedDoc = signal<string | null>(null);
   const pendingModuleId = signal<string | null>(null);
   const conversationOpened = signal(false);
+  const liveRepository = signal(REPO_ID);
+  const liveGeneration = signal(0);
 
   return (
     <View testID="batch3c-root" class="flex-1 bg-background p-4 gap-3">
@@ -675,6 +678,9 @@ function Batch3CTestRoot() {
         <Button testID="switch-arch-read" variant="outline" size="sm" onPress={() => tab.set("arch-read")}>Architecture read</Button>
         <Button testID="switch-arch-pending" variant="outline" size="sm" onPress={() => tab.set("arch-pending")}>
           Architecture pending
+        </Button>
+        <Button testID="switch-arch-live" variant="outline" size="sm" onPress={() => tab.set("arch-live")}>
+          Architecture live
         </Button>
       </View>
 
@@ -844,6 +850,22 @@ function Batch3CTestRoot() {
           refreshGeneration={0}
           readMap={readMapPending}
           readConditional={readModelLater}
+        />
+      </If>
+
+      {/* Reads the map over HTTP, so a test answers through the shared decoder. */}
+      <If when={tab() === "arch-live"}>
+        <View class="flex-row gap-2">
+          <Button testID="arch-live-refresh" size="sm" variant="outline" onPress={() => liveGeneration.update((n) => n + 1)}>Refresh</Button>
+          <Button testID="arch-live-other" size="sm" variant="outline" onPress={() => liveRepository.set("repo_other")}>Other worktree</Button>
+        </View>
+        <ArchitectureWorkspace
+          repositoryId={liveRepository()}
+          github={null}
+          origin="http://127.0.0.1:43123"
+          moduleId={null}
+          onModule={() => {}}
+          refreshGeneration={liveGeneration()}
         />
       </If>
     </View>

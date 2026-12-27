@@ -3,6 +3,7 @@ import { flowSteps, type ArchitectureMapNodeV1, type ArchitectureMapV1 } from "@
 import { t, type OperatorMessageKey } from "../../i18n";
 import { Badge, Button, Card, Separator } from "../../ui";
 import {
+  atCommit,
   FixCommand,
   FactList,
   InspectorSectionHeading,
@@ -34,6 +35,7 @@ import {
   type ModulesLayout,
 } from "./architecture-modules-layout";
 import type { SceneBox } from "./architecture-scene";
+import { graphKey, worktreeModuleMarks } from "./architecture-worktree";
 
 type Direction = "in" | "out";
 type Neighbour = Direction | "both";
@@ -72,6 +74,7 @@ function modulesLegend(
     readonly selection: boolean;
     readonly layer: boolean;
     readonly dependents: boolean;
+    readonly worktree: boolean;
   },
   layer: MapLayerId,
 ): SceneLegendEntry[] {
@@ -86,6 +89,9 @@ function modulesLegend(
     );
 
   return [
+    ...(marks.worktree
+      ? [{ key: "worktree", swatch: "text" as const, sampleText: "+1 1?", text: t("architecture.worktree.legend") }]
+      : []),
     ...(marks.layer
       ? [
           {
@@ -356,7 +362,7 @@ function ModuleDetails(props: {
       <InspectorSectionHeading title={t("architecture.layer.changes")} />
       <TodayCommits map={props.map} ids={ids()} />
 
-      <InspectorSectionHeading title={t("architecture.layer.violations")} />
+      <InspectorSectionHeading title={atCommit(t("architecture.layer.violations"), props.map)} />
       <If
         when={facts().length > 0}
         else={<Text class="text-xs text-muted-foreground">{t("architecture.inspector.none")}</Text>}
@@ -498,6 +504,8 @@ export function ArchitectureModules(props: {
   readonly map: ArchitectureMapV1;
   readonly layer: MapLayerId;
   readonly pullRequest: number | null;
+  /** False while the last map stays on screen after a failed read. */
+  readonly refreshed: boolean;
   readonly selectedId: string | null;
   readonly onSelect: (id: string | null) => void;
   /** The top of the inspector, above the selection. */
@@ -510,6 +518,7 @@ export function ArchitectureModules(props: {
   const layout = computed(() => layoutModules(props.map));
   const view = computed(() => modulesLayerView(props.map, props.layer, props.pullRequest));
   const layerMarks = computed(() => cardMarks(props.map, props.layer, view()));
+  const worktreeMarks = computed(() => worktreeModuleMarks(props.map, props.refreshed));
   const marked = computed(() => markUndeclared(layout(), view().edges));
   const members = computed(() => {
     const count = new Map<string, number>();
@@ -538,11 +547,12 @@ export function ArchitectureModules(props: {
     const node = nodes().get(box.id)!;
     const neighbour = neighbours().get(node.id) ?? null;
     const mark = layerMarks().get(node.id) ?? null;
-    // A selection lights its neighbours. Without one, the active layer lights the cards that it marks.
+    const worktree = worktreeMarks().get(node.id) ?? null;
+    // A selection lights its neighbours. Without one, the active layer and the working tree light the cards that they mark.
     const dimmed =
       props.selectedId !== null
         ? node.id !== props.selectedId && neighbour === null
-        : view().available && mark === null && node.kind === "capability";
+        : view().available && mark === null && worktree === null && node.kind === "capability";
     if (node.kind === "external-system") {
       return {
         role: "card",
@@ -562,6 +572,7 @@ export function ArchitectureModules(props: {
       detail: size === undefined ? null : t("architecture.map.lines", { lines: compactLines(size) }),
       tone: undeclared !== null || mark?.tone === "danger" ? "error" : mark?.tone === "change" ? "change" : null,
       mark,
+      worktree,
       glyph: neighbour ? GLYPH[neighbour] : undeclared ? GLYPH[undeclared] : null,
       dimmed,
     };
@@ -572,6 +583,7 @@ export function ArchitectureModules(props: {
     cards: marked().cards.size > 0,
     selection: neighbours().size > 0,
     layer: view().available,
+    worktree: worktreeMarks().size > 0,
     dependents: [...layerMarks().values()].some((mark) => mark.label === DEPENDENT),
   });
 
@@ -584,7 +596,7 @@ export function ArchitectureModules(props: {
   return (
     <View testID="arch-view-modules" class="flex-1 flex-row gap-3 min-h-0">
       <ArchitectureDiagram
-        sceneKey={`modules:${props.map.commit}`}
+        sceneKey={`modules:${graphKey(props.map)}`}
         label={t("architecture.map.label")}
         scene={marked().scene}
         view={boxView}

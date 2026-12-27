@@ -647,7 +647,8 @@ function RefactorDecisionsPanel(props: {
 
 interface SelectionStore {
   readonly repositoryId: string;
-  readonly commit: string | null;
+  /** `graphKey` of the map that the selections belong to. */
+  readonly graph: string | null;
   readonly selections: ArchitectureSelections;
 }
 
@@ -700,7 +701,7 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
   });
   const selectionStore = signal<SelectionStore>({
     repositoryId: repoId(),
-    commit: null,
+    graph: null,
     selections: {},
   });
   const counts = signal<{
@@ -714,7 +715,7 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
     const id = repoId();
     const cur = selectionStore();
     if (cur.repositoryId !== id) {
-      selectionStore.set({ repositoryId: id, commit: null, selections: {} });
+      selectionStore.set({ repositoryId: id, graph: null, selections: {} });
     }
   });
 
@@ -766,9 +767,9 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
     if (summary !== null) {
       const id = repoId();
       selectionStore.update((cur) =>
-        cur.repositoryId === id && cur.commit === summary.commit
+        cur.repositoryId === id && cur.graph === summary.graph
           ? cur
-          : { repositoryId: id, commit: summary.commit, selections: {} },
+          : { repositoryId: id, graph: summary.graph, selections: {} },
       );
       updateCounts({ map: summary.modules });
     }

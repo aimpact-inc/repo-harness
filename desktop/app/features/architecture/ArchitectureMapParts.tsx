@@ -213,6 +213,10 @@ export function FactList(props: {
   );
 }
 
+/** Names the commit of a violation list, because the working tree has its own section. */
+export const atCommit = (title: string, map: ArchitectureMapV1) =>
+  t("architecture.atCommit", { title, commit: map.commit.slice(0, 7) });
+
 export function InspectorSectionHeading(props: { readonly title: string }) {
   return <Text class="text-sm font-semibold text-strong pt-2">{props.title}</Text>;
 }
@@ -533,7 +537,7 @@ export function NodeDetails(props: {
             />
             <InspectorSectionHeading title={t("architecture.inspector.pullRequests")} />
             <RelatedPullRequests map={props.map} nodeId={item().id} />
-            <InspectorSectionHeading title={t("architecture.layer.violations")} />
+            <InspectorSectionHeading title={atCommit(t("architecture.layer.violations"), props.map)} />
             <Violations facts={facts()} />
             <NodeRelations map={props.map} nodeId={item().id} names={names()} />
           </View>

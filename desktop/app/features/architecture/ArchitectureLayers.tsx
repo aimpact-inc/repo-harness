@@ -3,6 +3,7 @@ import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { Badge, Button, Card, Progress } from "../../ui";
 import {
+  atCommit,
   Gap,
   InspectorSectionHeading,
   Note,
@@ -21,14 +22,19 @@ import {
   type LayerLane,
 } from "./architecture-layers-layout";
 import { archctxCode } from "./architecture-map-layers";
-import type { SceneBox } from "./architecture-scene";
+import type { SceneBox, SceneRoute } from "./architecture-scene";
+import { graphKey, withWorktreeLanes } from "./architecture-worktree";
 
 const SIZE_BARS = 7;
+const isWorktreeLane = (route: SceneRoute) => route.kind.startsWith("worktree-");
 const bandLabel = (band: LayerBand) => `L${band.index} ${band.layer}`;
 const memberNames = (band: LayerBand) => band.members.map((member) => member.node.name).join(" · ");
 
-function layersLegend(): SceneLegendEntry[] {
+function layersLegend(worktree: boolean): SceneLegendEntry[] {
   return [
+    ...(worktree
+      ? [{ key: "worktree", swatch: "text" as const, sampleText: "+1 1?", text: t("architecture.worktree.legend") }]
+      : []),
     { key: "code", swatch: "line", text: t("architecture.map.legend.code") },
     { key: "runtime", swatch: "dashed", text: t("architecture.layers.legend.runtime") },
   ];
@@ -218,7 +224,7 @@ function LayerDetails(props: {
         </View>
       </If>
 
-      <InspectorSectionHeading title={t("architecture.layer.violations.layer_direction.label")} />
+      <InspectorSectionHeading title={atCommit(t("architecture.layer.violations.layer_direction.label"), props.map)} />
       <LayerDirectionViolations map={props.map} layer={props.band.layer} />
 
       <InspectorSectionHeading
@@ -239,8 +245,11 @@ function LayerDetails(props: {
 
 interface ArchitectureLayersProps {
   readonly map: ArchitectureMapV1;
+  /** False while the last map stays on screen after a failed read. */
+  readonly refreshed: boolean;
+  /** A layer, or the edge of a working-tree violation. */
   readonly selectedId: string | null;
-  readonly onSelect: (layer: string | null) => void;
+  readonly onSelect: (id: string | null) => void;
   /** The top of the inspector, above the selection. */
   readonly lead?: () => JSX.Element;
 }
@@ -266,7 +275,13 @@ function LayerBands(props: ArchitectureLayersProps) {
   const layout = computed(() => layoutLayers(props.map, layers()));
   const selectedBand = () => layout().bands.find((item) => item.layer === props.selectedId) ?? null;
   const selectedLayer = () => selectedBand()?.layer ?? null;
-  const scene = () => layout().scene(selectedLayer());
+  // The file export names the commit, so it takes the scene without the working tree.
+  const commitScene = () => layout().scene(selectedLayer());
+  const scene = computed(() =>
+    withWorktreeLanes(layout(), commitScene(), props.map.layers.worktree_constraints, props.refreshed));
+  const violated = () => scene().routes.some(isWorktreeLane);
+  // The edge of a repaired violation is gone, so its selection ends with it.
+  const selected = () => selectedLayer() ?? scene().routes.find((route) => route.id === props.selectedId)?.id ?? null;
   const lanes = () => layout().lanes(selectedLayer());
   const unlayered = () => props.map.nodes.filter((node) => node.layer === null).length;
   const boxBands = computed(
@@ -280,7 +295,8 @@ function LayerBands(props: ArchitectureLayersProps) {
   );
 
   const boxView = (box: SceneBox): SceneBoxVisual => {
-    const item = boxBands().get(box.id)!;
+    const item = boxBands().get(box.id);
+    if (item === undefined) return { role: "label", title: "" };
     if (box.id === item.layer) {
       return {
         role: "card",
@@ -303,20 +319,21 @@ function LayerBands(props: ArchitectureLayersProps) {
   return (
     <View testID="arch-view-layers" class="flex-1 flex-row gap-3 min-h-0">
       <ArchitectureDiagram
-        sceneKey={`layers:${props.map.commit}`}
+        sceneKey={`layers:${graphKey(props.map)}`}
         label={t("architecture.layers.label")}
         scene={scene()}
         view={boxView}
-        selected={selectedLayer()}
+        selected={selected()}
+        routeSelectable={isWorktreeLane}
         onSelect={props.onSelect}
-        legend={layersLegend()}
+        legend={layersLegend(violated())}
         actions={
           <Button
             testID="arch-layers-export"
             size="sm"
             variant="outline"
             onPress={() =>
-              saveSceneSvg(`layers-${props.map.commit.slice(0, 7)}.svg`, scene(), sceneLines(boxBands()))
+              saveSceneSvg(`layers-${props.map.commit.slice(0, 7)}.svg`, commitScene(), sceneLines(boxBands()))
             }
           >
             {t("architecture.layers.export")}

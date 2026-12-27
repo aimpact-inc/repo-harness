@@ -12,6 +12,7 @@ import { saveSceneSvg } from "./architecture-api";
 import { mapLayerView, type MapLayerId } from "./architecture-map-layers";
 import { runtimePlacement } from "./architecture-runtime";
 import type { SceneBox } from "./architecture-scene";
+import { graphKey } from "./architecture-worktree";
 import {
   defaultTopologyBase,
   layoutTopology,
@@ -341,7 +342,7 @@ export function ArchitectureTopology(props: {
         when={emptyText()}
         else={
           <ArchitectureDiagram
-            sceneKey={`topology:${props.map.commit}:${base()}:${legacy()}`}
+            sceneKey={`topology:${graphKey(props.map)}:${base()}:${legacy()}`}
             label={t("architecture.topology.label")}
             scene={layout().scene}
             view={boxView}
