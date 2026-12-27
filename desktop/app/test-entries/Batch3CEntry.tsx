@@ -16,7 +16,6 @@ import {
   type ArchitectureConditionalReader,
   type ArchitectureMapReader,
 } from "../features/architecture/architecture-api";
-import { createArchitectureDocsRuns } from "../features/architecture/architecture-docs-runs";
 import { OfficeOverviewLive, OfficeRoomLive } from "../features/board/OfficeLive";
 import type { OfficeRepositoryView } from "../features/board/office-model";
 import type { OfficeSetupReads } from "../features/board/OfficeSetupChecklist";
@@ -26,30 +25,6 @@ import { toggleOperatorLocale } from "../i18n";
 const REPO_ID = "repo_0123456789abcdef";
 const COMMIT_A = "a".repeat(40);
 const COMMIT_B = "b".repeat(40);
-
-const DOCS_RUN_ID = "0f8fad5b-d9cb-469f-a165-70867728950e";
-let docsRunStarts = 0;
-let docsRunReads = 0;
-/** The first run ends with documents after one read in the model step; the service refuses the next one. */
-const docsRuns = createArchitectureDocsRuns({
-  pollMs: 20,
-  start: async () => {
-    docsRunStarts += 1;
-    return docsRunStarts === 1
-      ? { state: "ok", value: { protocol: 1, kind: "architecture_docs_accepted", run_id: DOCS_RUN_ID, repository_id: REPO_ID } }
-      : { state: "refused", status: 422, error: { code: "runtime_not_enabled", message: "", next_action: "" } };
-  },
-  read: async () => {
-    docsRunReads += 1;
-    const run = { protocol: 1, kind: "architecture_docs_view", run_id: DOCS_RUN_ID, repository_id: REPO_ID } as const;
-    return docsRunReads === 1
-      ? { ...run, step: "model", outcome: null, branch: null, files: [], summary: "" }
-      : {
-          ...run, step: "ended", outcome: "documents", branch: "rh/architecture-docs-0f8fad5b",
-          files: [".archcontext/model/nodes/capability.demo.yaml", "docs/architecture/history.md"], summary: "The model covers two modules.",
-        };
-  },
-});
 
 const SAMPLE_TREE: DocsTreeV1 = {
   protocol: 1,
@@ -633,6 +608,7 @@ function Batch3CTestRoot() {
   const tab = signal<Tab>("docs");
   const docsPath = signal<string | null>("docs/README.md");
   const moduleId = signal<string | null>(null);
+  const openedDoc = signal<string | null>(null);
   const pendingModuleId = signal<string | null>(null);
   const conversationOpened = signal(false);
 
@@ -801,14 +777,41 @@ function Batch3CTestRoot() {
           origin="http://127.0.0.1:43123"
           moduleId={moduleId()}
           onModule={(id) => moduleId.set(id)}
+          onOpenDoc={(path) => openedDoc.set(path)}
           refreshGeneration={0}
-          docsRuns={docsRuns}
           initialMap={SAMPLE_MAP}
           initialIndex={SAMPLE_INDEX}
           initialDetail={SAMPLE_DETAIL}
           initialRefactor={SAMPLE_REFACTOR}
           initialHistory={SAMPLE_TIMELINE}
+          initialDocsStatus={{
+            protocol: 1,
+            kind: "architecture_docs_status",
+            repository_id: REPO_ID,
+            head_sha: null,
+            adopted: true,
+            projection_fresh: false,
+            archimap_present: true,
+            stale_anchors: 0,
+            unapplied_adrs: 0,
+            recommended_action: "sync_projection",
+            active_run_id: null,
+          }}
+          dispatchDocsRun={async (input) => ({
+            state: "ok",
+            value: {
+              protocol: 1,
+              kind: "architecture_docs_run_accepted",
+              run_id: "11111111-1111-4111-8111-111111111111",
+              repository_id: input.repository_id,
+              action: input.action,
+              mode: input.action === "sync_projection" ? "cli" : "agent",
+            },
+          })}
         />
+        <If when={openedDoc()}>
+          {(path) => <Text testID="arch-opened-doc">{path()}</Text>}
+        </If>
       </If>
 
       <If when={tab() === "arch-read"}>
@@ -819,7 +822,6 @@ function Batch3CTestRoot() {
           moduleId={null}
           onModule={() => {}}
           refreshGeneration={0}
-          docsRuns={docsRuns}
           initialMap={SAMPLE_MAP}
           initialLayer="decisions"
           readConditional={readRefactorLater}
@@ -834,7 +836,6 @@ function Batch3CTestRoot() {
           moduleId={pendingModuleId()}
           onModule={(id) => pendingModuleId.set(id)}
           refreshGeneration={0}
-          docsRuns={docsRuns}
           readMap={readMapPending}
           readConditional={readModelLater}
         />

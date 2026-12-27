@@ -26,6 +26,7 @@ export interface ArchitectureStewardFocus {
 
 /** Failed repair reads back off 2.4s, 4.8s, 9.6s, 19.2s; the fifth failure marks the row failed. */
 const REPAIR_POLL_MAX_FAILED_READS = 5;
+export const ARCHITECTURE_DRIFT_POLL_MS = 5_000;
 
 const LIGHT_VARIANT: Readonly<Record<"green" | "yellow" | "red", BadgeVariant>> = {
   green: "success",
@@ -82,10 +83,20 @@ export function createArchitectureSteward(props: ArchitectureStewardProps) {
       return;
     }
     const ac = new AbortController();
-    void (async () => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const poll = async () => {
       const read = await fetchArchitectureContractDrift(origin, repoId, ac.signal);
       if (ac.signal.aborted) return;
-      driftRead.set(read);
+      const cur = driftRead();
+      const unchanged =
+        cur !== null
+        && cur.state === read.state
+        && (read.state === "ok"
+          ? cur.state === "ok" && cur.drift.packet_digest === read.drift.packet_digest
+          : cur.state === "unavailable" && cur.reason === read.reason);
+      if (!unchanged) {
+        driftRead.set(read);
+      }
       if (read.state === "ok") {
         const curId = selectedFindingId();
         if (curId !== null) {
@@ -98,8 +109,13 @@ export function createArchitectureSteward(props: ArchitectureStewardProps) {
           }
         }
       }
-    })();
-    return () => ac.abort();
+      timer = setTimeout(() => void poll(), ARCHITECTURE_DRIFT_POLL_MS);
+    };
+    void poll();
+    return () => {
+      ac.abort();
+      if (timer !== null) clearTimeout(timer);
+    };
   });
 
   const allFindings = (): readonly PublicArchitectureDriftFindingV1[] => {

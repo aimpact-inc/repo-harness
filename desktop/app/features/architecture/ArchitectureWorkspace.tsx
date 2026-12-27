@@ -46,13 +46,17 @@ import {
   type Timeline,
 } from "./ArchitectureHistory";
 import {
+  ArchitectureDocsActionBar,
+  type ArchitectureDocsRunDispatcher,
+} from "./ArchitectureDocsActionBar";
+import type { ArchitectureDocsStatusReader } from "./architecture-docs-api";
+import type { ArchitectureDocsStatusV1 } from "@rh/core/operator/architecture-docs-action";
+import {
   ArchitectureMap,
   type ArchitectureSelect,
   type ArchitectureSelections,
   type ArchitectureMapSummary,
 } from "./ArchitectureMap";
-import { ArchitectureDocsButton, ArchitectureDocsRunStatus } from "./ArchitectureDocsRun";
-import type { ArchitectureDocsRuns } from "./architecture-docs-runs";
 import { InspectorSectionHeading } from "./ArchitectureMapParts";
 import { ModuleGraph } from "./ModuleGraph";
 import {
@@ -326,6 +330,7 @@ function FlowLineRow(props: { readonly value: Json; readonly outcome: boolean })
 function ModulePage(props: {
   readonly detail: ModuleDetailV1;
   readonly onModule: (id: string) => void;
+  readonly onOpenDoc?: (path: string) => void;
   /** The sequence base map of the module's flows. */
   readonly sequence: JSX.Element;
 }) {
@@ -470,7 +475,22 @@ function ModulePage(props: {
             <Each of={props.detail.linked_docs} key={(d) => d.path}>
               {(doc) => (
                 <View class="flex-row flex-wrap items-center gap-2">
-                  <Text class="font-mono text-sm text-foreground">{doc().path}</Text>
+                  <If
+                    when={props.onOpenDoc}
+                    else={<Text class="font-mono text-sm text-foreground">{doc().path}</Text>}
+                  >
+                    {(openDoc) => (
+                      <Button
+                        testID={`arch-linked-doc-${doc().path}`}
+                        size="xs"
+                        variant="ghost"
+                        class="px-1.5 h-auto py-0.5 font-mono"
+                        onPress={() => openDoc()(doc().path)}
+                      >
+                        {doc().path}
+                      </Button>
+                    )}
+                  </If>
                   <Badge variant="secondary">{doc().kind}</Badge>
                   <Badge variant="secondary">{doc().status ?? t("architecture.value.unknown")}</Badge>
                 </View>
@@ -638,8 +658,8 @@ export interface ArchitectureWorkspaceProps {
   /** The module of the module drawer; `null` shows the views. */
   readonly moduleId: string | null;
   readonly onModule: (id: string | null) => void;
+  readonly onOpenDoc?: (path: string) => void;
   readonly refreshGeneration: number;
-  readonly docsRuns: ArchitectureDocsRuns;
   readonly initialLayer?: MapLayerId;
   readonly initialMap?: ArchitectureMapV1 | null;
   readonly initialIndex?: ModuleIndexV1 | null;
@@ -649,6 +669,9 @@ export interface ArchitectureWorkspaceProps {
   readonly readMap?: ArchitectureMapReader;
   readonly readHistory?: HistoryReader;
   readonly readConditional?: ArchitectureConditionalReader;
+  readonly initialDocsStatus?: ArchitectureDocsStatusV1 | null;
+  readonly readDocsStatus?: ArchitectureDocsStatusReader;
+  readonly dispatchDocsRun?: ArchitectureDocsRunDispatcher;
 }
 
 export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
@@ -662,6 +685,8 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
 
   const repoId = () => props.repositoryId!;
   const view = signal<ArchitectureView>("map");
+  const docsRefresh = signal(0);
+  const effectiveGeneration = () => props.refreshGeneration + docsRefresh();
   // List mode of the module drawer: the module list without an open module.
   const browsing = signal(false);
   const drawerOpen = () => props.moduleId !== null || browsing();
@@ -827,6 +852,7 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
                     <ModulePage
                       detail={detail()}
                       onModule={(id) => props.onModule(id)}
+                      onOpenDoc={props.onOpenDoc}
                       sequence={
                         <ArchitectureMap
                           repositoryId={repoId()}
@@ -838,6 +864,7 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
                           selections={selections()}
                           select={handleSelect}
                           onModule={(id) => props.onModule(id)}
+                          onOpenDoc={props.onOpenDoc}
                           onSummary={handleMapSummary}
                         />
                       }
@@ -866,10 +893,18 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
                 </Each>
               </TabsList>
             </Tabs>
-            <View class="flex-1">{provenance()}</View>
-            <ArchitectureDocsButton runs={props.docsRuns} repositoryId={repoId()} />
+            {provenance()}
+            <ArchitectureDocsActionBar
+              repositoryId={repoId()}
+              origin={props.origin}
+              refreshGeneration={effectiveGeneration()}
+              initialStatus={props.initialDocsStatus}
+              readStatus={props.readDocsStatus}
+              dispatchRun={props.dispatchDocsRun}
+              onOpenDoc={props.onOpenDoc}
+              onCompleted={() => docsRefresh.update((n) => n + 1)}
+            />
           </View>
-          <ArchitectureDocsRunStatus runs={props.docsRuns} repositoryId={repoId()} />
 
           <If when={view() === "history"}>
             <ArchitectureHistory
@@ -878,7 +913,7 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
               github={props.github}
               read={props.readHistory}
               initialTimeline={props.initialHistory}
-              refreshGeneration={props.refreshGeneration}
+              refreshGeneration={effectiveGeneration()}
               selection={selections().history ?? null}
               select={handleSelect}
               onSummary={handleHistorySummary}
@@ -892,10 +927,11 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
               read={props.readMap}
               initialMap={props.initialMap}
               initialLayer={props.initialLayer}
-              refreshGeneration={props.refreshGeneration}
+              refreshGeneration={effectiveGeneration()}
               selections={selections()}
               select={handleSelect}
               onModule={(id) => props.onModule(id)}
+              onOpenDoc={props.onOpenDoc}
               onBrowse={() => browsing.set(true)}
               onSummary={handleMapSummary}
               decisions={() => (

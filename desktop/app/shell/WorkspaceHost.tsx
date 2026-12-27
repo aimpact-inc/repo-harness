@@ -3,7 +3,6 @@ import type { OperatorStore } from "../api/client";
 import { createSnapshotLoader, PENDING_READ_MS } from "../api/observation";
 import { registeredLabel } from "../api/reads";
 import { ArchitectureWorkspace } from "../features/architecture/ArchitectureWorkspace";
-import type { ArchitectureDocsRuns } from "../features/architecture/architecture-docs-runs";
 import { BoardPage } from "../features/board/BoardPage";
 import { ConversationPage } from "../features/conversation/ConversationPage";
 import { DocsPage } from "../features/docs/DocsPage";
@@ -19,7 +18,6 @@ export interface WorkspaceHostProps {
   readonly origin: string | null;
   readonly home: HomeView;
   readonly threads: ThreadFacts;
-  readonly docsRuns: ArchitectureDocsRuns;
   readonly onChooseEditor: () => void;
   readonly onRefresh: () => void;
 }
@@ -170,8 +168,10 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
           onModule={(id) =>
             props.store.navigate({ workspace: "architecture", module: id, item: null })
           }
+          onOpenDoc={(path) =>
+            props.store.navigate({ workspace: "docs", module: null, item: path })
+          }
           refreshGeneration={props.store.refreshTick()}
-          docsRuns={props.docsRuns}
         />
       </If>
     </View>

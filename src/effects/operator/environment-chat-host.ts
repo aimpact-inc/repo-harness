@@ -5,7 +5,6 @@ import { join } from 'node:path';
 
 import {
   decodeEnvironmentChatView,
-  ENVIRONMENT_CHAT_MCP_SERVER,
   ENVIRONMENT_CHAT_PROTOCOL,
   ENVIRONMENT_CHAT_VIEW_KIND,
   environmentChatClaudeLaunchArgs,
@@ -23,9 +22,8 @@ import {
   type EnvironmentChatViewV1,
 } from '../../core/operator/environment-chat';
 import { publishFileByRename } from '../atomic-append';
-import { environmentChatTools, type EnvironmentChatToolPorts, type EnvironmentChatTurnLedger } from './environment-chat-tools';
+import { serveEnvironmentChatTools, type EnvironmentChatToolPorts, type EnvironmentChatTurnLedger } from './environment-chat-tools';
 import { openRestrictedClaudeSession, type ClaudeSession, type ClaudeSessionOptions } from './restricted-claude-session';
-import { serveHostTools } from './served-host-tools';
 import { operatorStateDir } from './write-audit';
 
 /**
@@ -216,9 +214,9 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
     await makeRoom();
     const workspace = join(entry.directory, 'workspace');
     mkdirSync(workspace, { recursive: true, mode: 0o700 });
-    const served = await serveHostTools(ENVIRONMENT_CHAT_MCP_SERVER, environmentChatTools({
+    const served = await serveEnvironmentChatTools({
       home, backup_dir: join(entry.directory, 'backups'), seat_tiers_path: join(entry.directory, 'seat-tiers.json'), ports: options.tools, turn: ledgerOf(entry),
-    }), SYSTEM_PROMPT);
+    }, SYSTEM_PROMPT);
     let native: ClaudeSession;
     try {
       native = await options.runtime.open(entry.runtime, {

@@ -4,10 +4,11 @@ import { ARCHITECTURE_FAILURES, type ArchitectureRequest, parseArchitectureReque
 import { ARCHITECTURE_HISTORY_TIMEOUT_MS, ARCHITECTURE_VIEW_TIMEOUT_MS, decodeArchitectureHistoryPage } from '../architecture/architecture-read';
 import { decodeContractDriftPacket } from 'archctx-contracts';
 import { projectPublicContractDrift } from '../../core/operator/architecture-steward';
-import type { ArchitectureDocsHost } from './architecture-docs-host';
-import { ARCHITECTURE_DOCS_REFUSALS, OPERATOR_ARCHITECTURE_DOCS_RUN_VIEW_ROUTE } from './architecture-docs-route';
 import type { ArchitectureStewardHost } from './architecture-steward-host';
 import { ARCHITECTURE_STEWARD_REFUSALS, OPERATOR_ARCHITECTURE_DRIFT_ROUTE, OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE } from './architecture-steward-route';
+import { readArchitectureDocsStatus, type ArchitectureDocsHost, type ArchitectureDocsHostOptions } from './architecture-docs-host';
+import type { ArchitectureDocsStatusV1 } from '../../core/operator/architecture-docs-action';
+import { ARCHITECTURE_DOCS_REFUSALS, OPERATOR_ARCHITECTURE_DOCS_RUN_VIEW_ROUTE, OPERATOR_ARCHITECTURE_DOCS_STATUS_ROUTE } from './architecture-docs-route';
 import type { createBoundedTaskReadHandler } from './supervised-read-process';
 import { type OperatorRead, rejectQuery, architectureStatus, errorBody, sendJson, sendRefusal } from './http-helpers';
 import { ARCHITECTURE_MAP_UNAVAILABLE } from './unavailable-responses';
@@ -15,10 +16,15 @@ import type { OperatorServerOptions } from './server';
 
 export function handleArchitectureRead(read: OperatorRead, sources: {
   readonly handleBoundedTaskRead: ReturnType<typeof createBoundedTaskReadHandler>;
+  readonly activeTaskReadCancellers: Set<() => void>;
+  readonly activeTaskReadCompletions: Set<Promise<void>>;
   readonly injectedDriftRead?: NonNullable<OperatorServerOptions['architecture_steward']>['read_drift'];
   readonly resolveRegisteredRepoPath: (repositoryId: string) => string | null;
   readonly architectureStewardHost: () => ArchitectureStewardHost;
   readonly architectureDocsHost: () => ArchitectureDocsHost;
+  readonly docsEnv?: NodeJS.ProcessEnv;
+  readonly readDocsStatus?: ArchitectureDocsHostOptions['read_status'];
+  readonly runDocsCli?: ArchitectureDocsHostOptions['run_cli'];
   readonly isClosed: () => boolean;
   readonly readMap: (repositoryId: string) => ArchitectureMapRepositoryCache;
 }): boolean {
@@ -76,10 +82,87 @@ export function handleArchitectureRead(read: OperatorRead, sources: {
     return true;
   }
 
-  const architectureDocsMatch = OPERATOR_ARCHITECTURE_DOCS_RUN_VIEW_ROUTE.exec(pathname);
-  if (architectureDocsMatch !== null) {
-    if (rejectQuery(read, 'An architecture documents run accepts no query selectors.', 'Remove query parameters.')) return true;
-    const view = sources.isClosed() ? null : sources.architectureDocsHost().view(architectureDocsMatch[1]!);
+  const architectureDocsStatusMatch = OPERATOR_ARCHITECTURE_DOCS_STATUS_ROUTE.exec(pathname);
+  if (architectureDocsStatusMatch !== null) {
+    if (rejectQuery(read, 'Architecture docs status accepts no query selectors.', 'Remove query parameters.')) return true;
+    if (sources.isClosed()) {
+      const refusal = ARCHITECTURE_DOCS_REFUSALS.runtime_unavailable;
+      sendRefusal(request, response, refusal.status, errorBody('runtime_unavailable', refusal.message, refusal.next_action), headOnly);
+      return true;
+    }
+    const repositoryId = architectureDocsStatusMatch[1]!;
+    let repoPath: string | null;
+    try { repoPath = resolveRegisteredRepoPath(repositoryId); }
+    catch {
+      const refusal = ARCHITECTURE_DOCS_REFUSALS.registry_unavailable;
+      sendRefusal(request, response, refusal.status, errorBody('registry_unavailable', refusal.message, refusal.next_action), headOnly);
+      return true;
+    }
+    if (repoPath === null) {
+      const refusal = ARCHITECTURE_DOCS_REFUSALS.repository_not_found;
+      sendRefusal(request, response, refusal.status, errorBody('repository_not_found', refusal.message, refusal.next_action), headOnly);
+      return true;
+    }
+    const activeRunId = sources.architectureDocsHost().activeRunId(repositoryId);
+    const controller = new AbortController();
+    let settled = false;
+    const finishOk = (status: ArchitectureDocsStatusV1) => {
+      if (settled) return;
+      settled = true;
+      response.removeListener('close', onResponseClose);
+      if (response.writableEnded || response.destroyed) return;
+      sendJson(response, 200, status, headOnly);
+    };
+    const finishRefusal = (code: 'runtime_unavailable' | 'status_unavailable') => {
+      if (settled) return;
+      settled = true;
+      controller.abort();
+      response.removeListener('close', onResponseClose);
+      if (response.writableEnded || response.destroyed) return;
+      const refusal = ARCHITECTURE_DOCS_REFUSALS[code];
+      sendRefusal(request, response, refusal.status, errorBody(code, refusal.message, refusal.next_action), headOnly);
+    };
+    const cancel = () => finishRefusal('runtime_unavailable');
+    const onResponseClose = () => {
+      settled = true;
+      controller.abort();
+    };
+    sources.activeTaskReadCancellers.add(cancel);
+    response.once('close', onResponseClose);
+    const completion = Promise.resolve()
+      .then(() => (sources.readDocsStatus
+        ? sources.readDocsStatus({ repository_id: repositoryId, repository_path: repoPath })
+        : readArchitectureDocsStatus(
+            { repository_id: repositoryId, repository_path: repoPath },
+            { env: sources.docsEnv, activeRunId, run_cli: sources.runDocsCli, signal: controller.signal },
+          )))
+      .then(
+        status => {
+          if (sources.isClosed() || controller.signal.aborted) {
+            finishRefusal('runtime_unavailable');
+            return;
+          }
+          finishOk(status.active_run_id === activeRunId ? status : { ...status, active_run_id: activeRunId });
+        },
+        () => finishRefusal(sources.isClosed() ? 'runtime_unavailable' : 'status_unavailable'),
+      )
+      .finally(() => {
+        sources.activeTaskReadCancellers.delete(cancel);
+        sources.activeTaskReadCompletions.delete(completion);
+      });
+    sources.activeTaskReadCompletions.add(completion);
+    return true;
+  }
+
+  const architectureDocsRunMatch = OPERATOR_ARCHITECTURE_DOCS_RUN_VIEW_ROUTE.exec(pathname);
+  if (architectureDocsRunMatch !== null) {
+    if (rejectQuery(read, 'Architecture docs run view accepts no query selectors.', 'Remove query parameters.')) return true;
+    if (sources.isClosed()) {
+      const refusal = ARCHITECTURE_DOCS_REFUSALS.runtime_unavailable;
+      sendRefusal(request, response, refusal.status, errorBody('runtime_unavailable', refusal.message, refusal.next_action), headOnly);
+      return true;
+    }
+    const view = sources.architectureDocsHost().view(architectureDocsRunMatch[1]!);
     if (view === null) {
       const refusal = ARCHITECTURE_DOCS_REFUSALS.run_not_found;
       sendRefusal(request, response, refusal.status, errorBody('run_not_found', refusal.message, refusal.next_action), headOnly);

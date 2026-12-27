@@ -19,7 +19,7 @@ GitHub native fields hold the plan (no duplicate prose `Depends on #<n>` lines):
 
 | Fact | Authority | Write it with |
 |---|---|---|
-| Child of a parent | Sub-issue | `gh api graphql` mutation `addSubIssue` *(local-host hand-off if cloud returns HTTP 403 until #3880)* |
+| Child of a parent | Sub-issue | `gh api graphql` mutation `addSubIssue` *(local-host hand-off if cloud returns HTTP 403)* |
 | Issue dependency | Blocked-by link | `gh api graphql` mutation `addBlockedBy` *(local-host hand-off if cloud returns HTTP 403)* |
 | Release window / module / pattern | Milestone / `module:<id>` / `pattern:<key>` | `gh issue edit <n> --milestone <title> --add-label ...` |
 | Optional plan tier | `tier:low`, `tier:medium`, or `tier:high` | `gh issue edit <n> --add-label tier:<tier>` *(ordinary diffs resolve to Low without `tier:low`)* |

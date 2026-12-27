@@ -31,7 +31,7 @@ import {
   validatePullRequestSelection,
   type PullRequestReadinessInput,
 } from './merge-readiness';
-import { CLOUD_CLOSING_REFERENCES_LIMIT, readClosingIssueReferences } from './merge-readiness-transport';
+import { CLOUD_CLOSING_REFERENCES_LIMIT, readClosingIssueReferences, readCloudClosingIssueReferences } from './merge-readiness-transport';
 
 export { PUBLICATION_POLICY_PATH };
 
@@ -542,9 +542,6 @@ function prepareMerge(input: PublicationMergeInput): PreparedMerge {
   } catch (error) {
     throw new Refusal('invalid_selection', error instanceof Error ? error.message : String(error));
   }
-  if (readRecordedInstallProfile(input.env) === 'cloud') {
-    throw new Refusal('closing_references_incomplete', CLOUD_CLOSING_REFERENCES_LIMIT);
-  }
   assertSameRepositoryTarget(readMergeTarget(input));
   const defaultBranch = readDefaultBranch(input);
   const gating = readGatingPolicy(input, defaultBranch);
@@ -563,11 +560,12 @@ function prepareMerge(input: PublicationMergeInput): PreparedMerge {
     throw new Refusal('pr_changed_after_readiness', 'the PR state, head or base changed after the readiness verdict');
   }
   const headline = `${target.title} (#${input.pr_number})`;
-  const linked = readClosingIssueReferences(
-    args => read(input, args),
-    { repository: input.repository, number: input.pr_number, head: target.head_sha, base: target.base_sha },
-    message => { throw new Refusal('provider_data_incomplete', message); },
-  );
+  const selection = { repository: input.repository, number: input.pr_number, head: target.head_sha, base: target.base_sha };
+  const linked = readRecordedInstallProfile(input.env) === 'cloud'
+    ? readCloudClosingIssueReferences(args => read(input, args), { ...selection, body: target.body },
+      message => { throw new Refusal('closing_references_incomplete', `${message}. ${CLOUD_CLOSING_REFERENCES_LIMIT}`); })
+    : readClosingIssueReferences(args => read(input, args), selection,
+      message => { throw new Refusal('provider_data_incomplete', message); });
   const closing = checkClosingReferences({ repository: input.repository, commit_headline: headline, commit_body: target.body, linked });
   if (!closing.ok) throw new Refusal(closing.code, closing.message);
   return { target, headline, base_ref: defaultBranch, gating };

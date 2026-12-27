@@ -6,7 +6,6 @@ import { announceWaits } from "../desktop/attention";
 import { attachDeepLinkHandler } from "../desktop/deep-link";
 import { installApplicationMenu } from "../desktop/menu";
 import { StartupErrorView } from "../desktop/StartupErrorView";
-import { architectureDocsRunsPorts, createArchitectureDocsRuns } from "../features/architecture/architecture-docs-runs";
 import { createOpenProjects } from "./ChatList";
 import { createThreadFacts } from "../features/conversation/thread-facts";
 import { createHomeFeed } from "../features/home/home-feed";
@@ -60,8 +59,6 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
     openProjects: projects.ids,
     refreshTick: store.refreshTick,
   });
-
-  const docsRuns = createArchitectureDocsRuns(architectureDocsRunsPorts(origin));
 
   announceWaits(home, () => store.navigate({ workspace: "home", module: null, item: null }));
 
@@ -216,7 +213,6 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
                   origin={origin()}
                   home={home()}
                   threads={threads.selected()}
-                  docsRuns={docsRuns}
                   onChooseEditor={handleChooseEditor}
                   onRefresh={refreshData}
                 />

@@ -135,10 +135,12 @@ function ghObserve(
   });
   if (('error' in result && result.error) || result.status === null || !accepted.includes(result.status)) {
     const cause = 'error' in result ? result.error : undefined;
+    const cloudGraphqlRefused = args[1] === 'graphql' && result.stderr?.includes('GraphQL is not available from Claude Code');
     fail(
       'provider_unavailable',
       `provider observation failed: gh ${args.join(' ')}: ${(result.stderr || cause?.message || `exit ${result.status}`).trim()}`,
       cause,
+      cloudGraphqlRefused ? CLOUD_PROFILE_HINT : undefined,
     );
   }
   try {
@@ -235,6 +237,9 @@ export function createProviderReader(input: ProviderTransportInput, fail: Readin
 }
 
 const REPOSITORY_SLUG = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u;
+/** Fixed text: a refusal shows it, and provider text stays out of the verdict. */
+const CLOUD_PROFILE_HINT = 'GitHub refused GraphQL in a Claude cloud session that does not record the cloud install profile. '
+  + 'Run rh install --target claude --profile cloud, then run this command again.';
 export const CLOUD_CLOSING_REFERENCES_LIMIT = 'GitHub REST cannot establish the full closing issue set on the cloud profile. '
   + 'Run this step on the local host or through Remote Control.';
 const CLOSING_ISSUES_QUERY = 'query($owner:String!,$name:String!,$number:Int!,$manualOnly:Boolean!,$endCursor:String)'
@@ -250,14 +255,13 @@ interface ClosingIssueSelection {
   readonly manualOnly?: boolean;
 }
 
-/** Read the current Development sidebar connections from the PR timeline. */
-export function readSidebarIssueReferences(
-  read: (args: readonly string[]) => unknown,
-  selection: Pick<ClosingIssueSelection, 'repository' | 'number' | 'head' | 'base'>,
+type SelectedPullRequest = Pick<ClosingIssueSelection, 'repository' | 'number' | 'head' | 'base'>;
+
+function requireSelectedPullRequest(
+  pr: unknown,
+  selection: SelectedPullRequest,
   invalid: (message: string) => never,
-): readonly ClosingIssueReference[] {
-  const path = `repos/${selection.repository}`;
-  const pr = read(['api', `${path}/pulls/${selection.number}`]);
+): Record<string, unknown> {
   const base = isRecord(pr) && isRecord(pr.base) ? pr.base : null;
   if (!isRecord(pr) || pr.number !== selection.number || !isRecord(pr.head) || pr.head.sha !== selection.head
     || base === null || base.sha !== selection.base
@@ -265,16 +269,26 @@ export function readSidebarIssueReferences(
     || base.repo.full_name.toLowerCase() !== selection.repository.toLowerCase()) {
     invalid('provider closing issues do not match the selected PR');
   }
+  return pr;
+}
 
+/** Fold the PR timeline into the active Development sidebar connections. */
+function readDevelopmentTimeline(
+  read: (args: readonly string[]) => unknown,
+  selection: SelectedPullRequest,
+  invalid: (message: string) => never,
+): { readonly connected: readonly ClosingIssueReference[]; readonly base_changed: boolean } {
   const timelineEvents = 'if type == "array" then map(if type != "object" then . '
     + 'elif .event == "connected" or .event == "disconnected" then '
     + '{event, subject: {number: .subject.number, repository: {full_name: .subject.repository.full_name}}} '
     + 'else {event} end) else . end';
   const readTimeline = (endpoint: string) => read(['api', endpoint, '--jq', timelineEvents]);
   const active = new Map<string, ClosingIssueReference>();
-  for (const rows of readIssueTimelinePages(readTimeline, `${path}/issues/${selection.number}/timeline`, invalid)) {
+  let baseChanged = false;
+  for (const rows of readIssueTimelinePages(readTimeline, `repos/${selection.repository}/issues/${selection.number}/timeline`, invalid)) {
     for (const row of rows) {
       if (!isRecord(row) || typeof row.event !== 'string' || !row.event) invalid('provider closing issue timeline event is invalid');
+      if (row.event === 'base_ref_changed' || row.event === 'automatic_base_change_succeeded') baseChanged = true;
       if (row.event !== 'connected' && row.event !== 'disconnected') continue;
       const subject = row.subject;
       const repository = isRecord(subject) && isRecord(subject.repository) ? subject.repository.full_name : null;
@@ -288,7 +302,50 @@ export function readSidebarIssueReferences(
       else active.delete(key);
     }
   }
-  return [...active.values()];
+  return { connected: [...active.values()], base_changed: baseChanged };
+}
+
+/** Read the current Development sidebar connections from the PR timeline. */
+export function readSidebarIssueReferences(
+  read: (args: readonly string[]) => unknown,
+  selection: SelectedPullRequest,
+  invalid: (message: string) => never,
+): readonly ClosingIssueReference[] {
+  requireSelectedPullRequest(read(['api', `repos/${selection.repository}/pulls/${selection.number}`]), selection, invalid);
+  return readDevelopmentTimeline(read, selection, invalid).connected;
+}
+
+/**
+ * GitHub puts this label on a body keyword only when the PR closes that issue: it skips code, comments
+ * and a non-default base. The optional link lets a label without an issue URL stop the read.
+ */
+const CLOSING_ISSUE_MARKUP = new RegExp(
+  '<span class="issue-keyword[^"]*" aria-label="This pull request closes issue [^"]*">[^<]*</span>'
+  + '(?::?\\s*<a (?:[^>]*\\s)?href="https://github\\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(\\d+)(?:[?#][^"]*)?"[^>]*>)?',
+  'gu',
+);
+
+/**
+ * Read the closing set over REST on the cloud profile: the keywords that GitHub marks in the rendered
+ * PR body, and the active Development sidebar connections.
+ */
+export function readCloudClosingIssueReferences(
+  read: (args: readonly string[]) => unknown,
+  selection: SelectedPullRequest & { readonly body: string },
+  invalid: (message: string) => never,
+): LinkedClosingReferences {
+  const pr = requireSelectedPullRequest(read(['api', `repos/${selection.repository}/pulls/${selection.number}`,
+    '-H', 'Accept: application/vnd.github.full+json']), selection, invalid);
+  if ((pr.body ?? '') !== selection.body) invalid('the PR body changed during the closing issue read');
+  if (typeof pr.body_html !== 'string' && selection.body !== '') invalid('provider PR has no rendered body');
+  const marked = [...String(pr.body_html ?? '').matchAll(CLOSING_ISSUE_MARKUP)].map(([, repository, number]) => {
+    if (repository === undefined || number === undefined) invalid('a closing keyword in the rendered PR body has no issue link');
+    return { repository, number: Number(number) };
+  });
+  const { connected, base_changed } = readDevelopmentTimeline(read, selection, invalid);
+  // GitHub can drop body links from the closing set when the base changes, and REST does not show that.
+  if (base_changed && marked.length > 0) invalid('the PR base changed, so REST does not prove that its body keywords still close their issues');
+  return { references: [...marked, ...connected], has_next_page: false };
 }
 
 /** Read GitHub's authoritative closing links on the local profile. */

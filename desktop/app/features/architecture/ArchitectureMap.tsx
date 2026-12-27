@@ -361,6 +361,9 @@ function pullRequestImpactGapText(
     : t(`architecture.layer.pull_requests.pr.${impact.reason}` as OperatorMessageKey);
 }
 
+/** Background map revalidation interval once the first snapshot has arrived. */
+const ARCHITECTURE_MAP_REFRESH_INTERVAL_MS = 15_000;
+
 /** A plain function, not a component: a component body runs one time, so its choice would keep the first layer. */
 function layerSummary(props: {
   readonly map: ArchitectureMapV1;
@@ -368,6 +371,7 @@ function layerSummary(props: {
   readonly layer: MapLayerId;
   readonly pullRequest: number | null;
   readonly onPullRequest: (number: number) => void;
+  readonly onOpenDoc?: (path: string) => void;
 }) {
   if (props.layer === "changes") {
     return <ChangesLayerSummary map={props.map} view={props.view} />;
@@ -497,9 +501,26 @@ function layerSummary(props: {
           </Text>
           <Each of={unapplied} key={(item) => item.id}>
             {(item) => (
-              <Text class="font-mono text-xs text-muted-foreground">
-                {item().title} · {item().path}
-              </Text>
+              <If
+                when={props.onOpenDoc}
+                else={
+                  <Text class="font-mono text-xs text-muted-foreground">
+                    {item().title} · {item().path}
+                  </Text>
+                }
+              >
+                {(openDoc) => (
+                  <Button
+                    testID={`arch-decision-open-${item().id}`}
+                    size="xs"
+                    variant="ghost"
+                    class="justify-start px-1.5 h-auto py-0.5 font-mono"
+                    onPress={() => openDoc()(item().path)}
+                  >
+                    {item().title} · {item().path}
+                  </Button>
+                )}
+              </If>
             )}
           </Each>
         </Card>
@@ -581,6 +602,7 @@ export function ArchitectureMap(props: {
   readonly selections: ArchitectureSelections;
   readonly select: (action: ArchitectureSelect) => void;
   readonly onModule: (id: string) => void;
+  readonly onOpenDoc?: (path: string) => void;
   /** Opens the module list without a map. The module index is read without the map. */
   readonly onBrowse?: () => void;
   readonly onSummary: (summary: ArchitectureMapSummary | null) => void;
@@ -636,6 +658,8 @@ export function ArchitectureMap(props: {
       }
       if (next.state === "unavailable" && next.reason === "architecture_map_pending") {
         timer = setTimeout(() => void loadOnce(), ARCHITECTURE_MAP_PENDING_RETRY_MS);
+      } else {
+        timer = setTimeout(() => void loadOnce(), ARCHITECTURE_MAP_REFRESH_INTERVAL_MS);
       }
     };
 
@@ -716,6 +740,7 @@ export function ArchitectureMap(props: {
                 layer: layer(),
                 pullRequest: pullRequest(),
                 onPullRequest: (num) => picked.set(num),
+                onOpenDoc: props.onOpenDoc,
               })}
               <If when={layer() === "decisions" ? props.decisions : undefined}>
                 {(decisions) => decisions()()}
@@ -774,6 +799,7 @@ export function ArchitectureMap(props: {
                   lead={steward}
                   side={side}
                   onModule={props.onModule}
+                  onOpenDoc={props.onOpenDoc}
                 />
               </If>
 

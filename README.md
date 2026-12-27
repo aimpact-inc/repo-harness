@@ -123,7 +123,7 @@ and each command declares where it runs (`local`, `cloud` or `both`).
 | Hooks | Claude, Codex, Antigravity and Pi adapters | None |
 | Plugins | Your selection | `architecture,product` only |
 | Herdr and seats | `hc`, Herdr skill, seats, board dispatch, review seats, auto-pilot | Not installed. Local commands fail with `remote_only` |
-| GitHub | `gh` with batched GraphQL reads | REST only. `rh publication merge` refuses before any write |
+| GitHub | `gh` with batched GraphQL reads | REST only, including `rh publication merge` |
 | Secrets | Stay on this machine | Not added to the container |
 
 A cloud session hands local work to your machine through Remote Control, with

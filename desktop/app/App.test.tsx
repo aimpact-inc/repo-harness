@@ -1265,9 +1265,15 @@ describe("Batch 3C headless native views", () => {
     const app = await open("./test-entries/Batch3CEntry.tsx", { width: 1440, height: 900 });
     await app.press("id:switch-arch");
     expect(app.shows("id:architecture-workspace")).toBe(true);
+    expect(app.shows("id:arch-docs-action-bar")).toBe(true);
+    expect(app.shows("id:arch-docs-action-button")).toBe(true);
+    expect(app.shows("id:arch-open-archimap")).toBe(true);
     expect(app.shows("id:arch-view-modules")).toBe(true);
     expect(app.shows("id:arch-tab-map")).toBe(true);
     expect(app.shows("id:arch-tab-history")).toBe(true);
+    await app.press("id:arch-open-archimap");
+    expect(app.shows("id:arch-opened-doc")).toBe(true);
+    await app.press("id:arch-docs-action-button");
 
     await app.press("id:arch-canvas-node-capability.core.operator");
     expect(app.shows("id:arch-module-details")).toBe(true);
@@ -1299,6 +1305,8 @@ describe("Batch 3C headless native views", () => {
     expect(app.shows("id:arch-module-list")).toBe(true);
     await app.press("id:arch-open-module-capability.core.operator");
     expect(app.shows("id:arch-module-page")).toBe(true);
+    await app.press("id:arch-linked-doc-docs/README.md");
+    expect(app.shows("id:arch-opened-doc")).toBe(true);
 
     await app.press("id:arch-back-modules");
     expect(app.shows("id:arch-view-tabs")).toBe(true);

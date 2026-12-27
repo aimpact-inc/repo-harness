@@ -21,6 +21,7 @@ import {
   ARCHITECTURE_MAP_WORKER_REASONS,
   archctxRefusal,
   decodeArchitectureMap,
+  retainSameCommitCleanMeasurements,
   withTestCoverage,
   type ArchitectureMapUnavailableV1,
   type ArchitectureMapUnavailableReason,
@@ -66,6 +67,7 @@ export interface ArchitectureMapCollectorOptions {
 export interface ArchitectureMapCollectorHandle {
   /** Cache read only; never starts work. */
   readonly read: (repositoryId: string) => ArchitectureMapRepositoryCache;
+  readonly wake: () => void;
   readonly settled: () => Promise<void>;
   readonly close: () => Promise<void>;
 }
@@ -137,9 +139,14 @@ export function startArchitectureMapCollector(options: ArchitectureMapCollectorO
       // One repository at a time: each child runs archctx and git over the whole tree.
       for (const repo of repos) {
         if (signal.aborted) return { state: 'unavailable', reason: 'architecture_map_process_failed' };
-        const cache = await collect(repo.id, signal)
+        const rawCache = await collect(repo.id, signal)
           .catch((): ArchitectureMapRepositoryCache => ({ state: 'unavailable', reason: 'architecture_map_process_failed' }));
         if (signal.aborted) return { state: 'unavailable', reason: 'architecture_map_process_failed' };
+        const prev = next.get(repo.id);
+        const cache: ArchitectureMapRepositoryCache =
+          prev?.state === 'ready' && rawCache.state === 'ready'
+            ? { state: 'ready', map: retainSameCommitCleanMeasurements(prev.map, rawCache.map) }
+            : rawCache;
         next.set(repo.id, cache);
         publish({ registry: 'ok', repositories: new Map(next), complete: false });
       }
@@ -157,6 +164,7 @@ export function startArchitectureMapCollector(options: ArchitectureMapCollectorO
       const read = readRepository(loop.read(), repositoryId, 'architecture_map_pending');
       return 'value' in read ? read.value : { state: 'unavailable', reason: read.reason };
     },
+    wake: loop.wake,
     settled: loop.settled,
     // Aborting kills the running child's process group, so a blocked archctx or git does not hold shutdown.
     close: loop.close,

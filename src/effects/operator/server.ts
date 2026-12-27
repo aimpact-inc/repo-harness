@@ -16,12 +16,13 @@ import type { DocsRemoteMismatchV1 } from '../../core/operator/docs';
 import { unavailableRuntimeOverlay, type RuntimeOverlay } from '../../core/operator/runtime-status';
 import { ARCHITECTURE_FAILURES, type ArchitectureRequest, OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
 import { ARCHITECTURE_VIEW_TIMEOUT_MS } from '../architecture/architecture-read';
+import { readCommittedNativeContext } from '../architecture/model-reader';
 import { decodeContractDriftPacket, type ContractDriftPacketV1 } from 'archctx-contracts';
-import { createArchitectureDocsHost, type ArchitectureDocsHost, type ArchitectureDocsHostOptions } from './architecture-docs-host';
-import { architectureDocsWriteRoute, OPERATOR_ARCHITECTURE_DOCS_RUN_VIEW_ROUTE, OPERATOR_ARCHITECTURE_DOCS_RUNS_ROUTE } from './architecture-docs-route';
-import { openRestrictedClaudeSession } from './restricted-claude-session';
 import { claudeArchitectureStewardRuntime, createArchitectureStewardHost, type ArchitectureDriftReadTarget, type ArchitectureStewardHost, type ArchitectureStewardRuntimePort } from './architecture-steward-host';
+import type { GoverningAdrSummary } from '../../core/operator/architecture-steward';
 import { architectureRepairsWriteRoute, OPERATOR_ARCHITECTURE_DRIFT_ROUTE, OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE, OPERATOR_ARCHITECTURE_REPAIRS_ROUTE } from './architecture-steward-route';
+import { claudeArchitectureDocsRuntime, createArchitectureDocsHost, type ArchitectureDocsHost, type ArchitectureDocsHostOptions, type ArchitectureDocsRuntimePort } from './architecture-docs-host';
+import { architectureDocsRunsWriteRoute, OPERATOR_ARCHITECTURE_DOCS_RUNS_ROUTE, OPERATOR_ARCHITECTURE_DOCS_RUN_VIEW_ROUTE, OPERATOR_ARCHITECTURE_DOCS_STATUS_ROUTE } from './architecture-docs-route';
 import { OPERATOR_QUOTA_PATH } from '../../core/board/seats-dispatch/quota';
 import { startBoardObserver, type BoardObserverOptions, type BoardObserverReads } from './board-observer';
 import { startNotifyCollector, type NotifyCacheV1 } from './notify-collector';
@@ -131,7 +132,7 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'architecture_drift', method: 'GET', pattern: OPERATOR_ARCHITECTURE_DRIFT_ROUTE.source, write: false }),
   Object.freeze({ id: 'architecture_repairs', method: 'POST', pattern: OPERATOR_ARCHITECTURE_REPAIRS_ROUTE.source, write: true }),
   Object.freeze({ id: 'architecture_repair', method: 'GET', pattern: OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE.source, write: false }),
-  // One Claude session writes the architecture model through archctx in its own worktree; the result is a new local branch.
+  Object.freeze({ id: 'architecture_docs_status', method: 'GET', pattern: OPERATOR_ARCHITECTURE_DOCS_STATUS_ROUTE.source, write: false }),
   Object.freeze({ id: 'architecture_docs_runs', method: 'POST', pattern: OPERATOR_ARCHITECTURE_DOCS_RUNS_ROUTE.source, write: true }),
   Object.freeze({ id: 'architecture_docs_run', method: 'GET', pattern: OPERATOR_ARCHITECTURE_DOCS_RUN_VIEW_ROUTE.source, write: false }),
 ] as const);
@@ -200,29 +201,20 @@ export interface OperatorServerOptions {
     readonly tools?: EnvironmentChatToolPorts;
     readonly home?: string;
   };
-  /** The Claude session and the archctx runner of an architecture documents run (tests inject both). */
-  readonly architecture_docs?: Partial<Pick<ArchitectureDocsHostOptions, 'open' | 'run_archctx'>>;
   /** Architecture Steward OAR repair & live contract-drift ports (tests inject fake runtime / drift reader). */
   readonly architecture_steward?: {
     readonly runtime?: ArchitectureStewardRuntimePort;
     readonly read_drift?: (repoPath: string, verifyGreen: boolean) => Promise<ContractDriftPacketV1> | ContractDriftPacketV1;
   };
-}
-
-const CLI_ENTRY = fileURLToPath(new URL('../../cli/index.ts', import.meta.url));
-const ENVIRONMENT_CHAT_REPAIR_TIMEOUT_MS = 5 * 60_000;
-
-const ARCHCTX_TIMEOUT_MS = 5 * 60_000;
-
-/** `rh arch` runs the pinned archctx, so a run never depends on an archctx in PATH. */
-function runArchctx(env: NodeJS.ProcessEnv | undefined): ArchitectureDocsHostOptions['run_archctx'] {
-  return async (args, { cwd, stdin, signal }) => {
-    const result = await runSetupProcess([CLI_ENTRY, 'arch', ...args], {
-      cwd, env: env ?? process.env, timeout_ms: ARCHCTX_TIMEOUT_MS, signal, service: 'architecture-docs', capture_stderr: true, stdin,
-    });
-    return result.ok ? { ok: true, stdout: result.stdout, stderr: '' } : { ok: false, stdout: result.stdout ?? '', stderr: result.stderr ?? result.code };
+  readonly architecture_docs?: {
+    readonly runtime?: ArchitectureDocsRuntimePort;
+    readonly read_status?: ArchitectureDocsHostOptions['read_status'];
+    readonly run_cli?: ArchitectureDocsHostOptions['run_cli'];
   };
 }
+
+const ENVIRONMENT_CHAT_CLI_ENTRY = fileURLToPath(new URL('../../cli/index.ts', import.meta.url));
+const ENVIRONMENT_CHAT_REPAIR_TIMEOUT_MS = 5 * 60_000;
 
 /** The production tool ports: the setup collector's child, the rh CLI with fixed argv, and the registry roots. */
 function environmentChatToolPorts(env: NodeJS.ProcessEnv | undefined): EnvironmentChatToolPorts {
@@ -233,7 +225,7 @@ function environmentChatToolPorts(env: NodeJS.ProcessEnv | undefined): Environme
       return outcome.ok ? { ok: true, snapshot: outcome.snapshot } : { ok: false };
     },
     run_rh: async (argv, signal) => {
-      const result = await runSetupProcess([CLI_ENTRY, ...argv], {
+      const result = await runSetupProcess([ENVIRONMENT_CHAT_CLI_ENTRY, ...argv], {
         cwd: childEnv.HOME ?? process.cwd(), env: childEnv, timeout_ms: ENVIRONMENT_CHAT_REPAIR_TIMEOUT_MS, signal, service: 'environment-chat', capture_stderr: true,
       });
       return result.ok ? result : { ok: false, stderr: result.stderr ?? '' };
@@ -328,11 +320,48 @@ export async function startOperatorServer(
   };
   const readPages = createPageRead(options.env ?? process.env, resolveRegisteredRepoPath);
   const questions = createOperatorQuestions({ env: options.env, child_env: boardEnvironment });
+  const readGoverningAdrs = (target: ArchitectureDriftReadTarget, affectedNodes: readonly string[]): readonly GoverningAdrSummary[] => {
+    if (affectedNodes.length === 0) return [];
+    const { context } = readCommittedNativeContext(target.repository_path);
+    const nodes = context.model.nodes;
+    const parents = new Map<string, string>();
+    const children = new Map<string, string[]>();
+    for (const node of nodes) {
+      if (typeof node.id !== 'string' || typeof node.parent !== 'string') continue;
+      parents.set(node.id, node.parent);
+      const list = children.get(node.parent) ?? [];
+      list.push(node.id);
+      children.set(node.parent, list);
+    }
+    const related = new Set<string>();
+    const up = [...affectedNodes];
+    while (up.length > 0) {
+      const id = up.pop()!;
+      if (related.has(id)) continue;
+      related.add(id);
+      const parent = parents.get(id);
+      if (parent !== undefined) up.push(parent);
+    }
+    const down = [...affectedNodes];
+    while (down.length > 0) {
+      const id = down.pop()!;
+      for (const child of children.get(id) ?? []) {
+        if (related.has(child)) continue;
+        related.add(child);
+        down.push(child);
+      }
+    }
+    return context.decisions
+      .filter(decision => decision.appliesTo.some(nodeId => related.has(nodeId)))
+      .map(decision => ({ id: decision.id, title: decision.title, path: decision.path }));
+  };
   let architectureSteward: ArchitectureStewardHost | null = null;
   const architectureStewardHost = (): ArchitectureStewardHost => {
     architectureSteward ??= createArchitectureStewardHost({
       runtime: options.architecture_steward?.runtime ?? claudeArchitectureStewardRuntime,
       read_drift: readLiveDrift,
+      read_governing_adrs: readGoverningAdrs,
+      on_verified_green: () => architectureMap?.wake(),
     });
     return architectureSteward;
   };
@@ -340,8 +369,10 @@ export async function startOperatorServer(
   const architectureDocsHost = (): ArchitectureDocsHost => {
     architectureDocs ??= createArchitectureDocsHost({
       env: options.env,
-      open: options.architecture_docs?.open ?? (session => openRestrictedClaudeSession({ ...session, env: options.env })),
-      run_archctx: options.architecture_docs?.run_archctx ?? runArchctx(options.env),
+      runtime: options.architecture_docs?.runtime ?? claudeArchitectureDocsRuntime,
+      read_status: options.architecture_docs?.read_status,
+      run_cli: options.architecture_docs?.run_cli,
+      on_delivered: () => architectureMap?.wake(),
     });
     return architectureDocs;
   };
@@ -365,8 +396,7 @@ export async function startOperatorServer(
       enabled_runtimes: () => readAgentsConfiguration(options.env).agents.enabled,
       resolve_repository_path: resolveRegisteredRepoPath,
     }),
-    architectureDocsWriteRoute({
-      env: options.env,
+    architectureDocsRunsWriteRoute({
       host: architectureDocsHost,
       enabled_runtimes: () => readAgentsConfiguration(options.env).agents.enabled,
       resolve_repository_path: resolveRegisteredRepoPath,
@@ -560,7 +590,17 @@ export async function startOperatorServer(
     activity: options.read_dev_activity ?? devActivity?.read ?? unavailableDevActivitySnapshot,
   };
   const architecture = {
-    handleBoundedTaskRead, injectedDriftRead, resolveRegisteredRepoPath, architectureStewardHost, architectureDocsHost, isClosed,
+    handleBoundedTaskRead,
+    activeTaskReadCancellers,
+    activeTaskReadCompletions,
+    injectedDriftRead,
+    resolveRegisteredRepoPath,
+    architectureStewardHost,
+    architectureDocsHost,
+    docsEnv: options.env,
+    readDocsStatus: options.architecture_docs?.read_status,
+    runDocsCli: options.architecture_docs?.run_cli,
+    isClosed,
     readMap: options.read_architecture_map ?? architectureMap?.read ?? (() => ({ state: 'unavailable', reason: 'architecture_map_pending' }) as const),
   };
   const readProgress = createProgressRead(boardReads);
