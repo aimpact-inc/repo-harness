@@ -367,7 +367,17 @@ describe("canonical adoption plan", () => {
       for (const path of placeholders) expect(leftovers.find((item) => item.path === join(repo, path))?.action).toBe("remove");
 
       git("add", "-f", "--", ...placeholders);
-      expect(planned(repo).slice(1)).toEqual(placeholders.flatMap((path) => [["remove", path], ["gitUntrack", path]]));
+      const retirements = placeholders.flatMap((path) => [["remove", path], ["gitUntrack", path]]);
+      expect(planned(repo).slice(1)).toEqual(retirements);
+      // rh run from a Git hook inherits GIT_DIR; the plan still reads the index of its own repository.
+      const other = tempRepo();
+      const inherited = process.env.GIT_DIR;
+      process.env.GIT_DIR = join(other, ".git");
+      try { expect(planned(repo).slice(1)).toEqual(retirements); }
+      finally {
+        if (inherited === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = inherited;
+        cleanup(other);
+      }
     } finally {
       cleanup(repo);
       cleanup(home);

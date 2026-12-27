@@ -33,6 +33,7 @@ import { renderManagedBlock, upsertManagedBlock } from "../core/adoption/managed
 import { ignoreBlockProof } from "./adoption/gitignore-plan";
 import { withExclusiveDirectoryLock } from "./locking/exclusive-directory-lock";
 import { runGit } from './git/run-git';
+import { withoutRepositorySelectingGitEnv } from './git/runner';
 import { assertNoSymlinkInPath, ensureCheckoutBackupDirectory, ensureParent, FS_TRANSACTION_BACKUP_ROOT } from './checkout-filesystem';
 import { decode } from "./host-config/gate/host-paths";
 import { blockRecovery, recordBlockRecovery, recoveryNotice, removedIgnoreLines } from "./host-config/block-recovery";
@@ -413,10 +414,15 @@ type GitIndexRead =
 
 const GIT_INDEX_FILE_MODES = new Set(["100644", "100755"]);
 
+/** Git on the index of the repository that `-C` names: an inherited `GIT_DIR` would win over `-C`. */
+function indexGit(args: readonly string[]) {
+  return runGit(args, { env: withoutRepositorySelectingGitEnv(), inheritEnv: false });
+}
+
 // Reads the single stage-0 regular-file index entry for path. Rollback restores
 // this exact entry, because the staged blob can differ from the working-tree bytes.
 export function readGitIndexEntry(repoRoot: string, path: string): GitIndexRead {
-  const listed = runGit(["-C", repoRoot, "ls-files", "-z", "--stage", "--", path]);
+  const listed = indexGit(["-C", repoRoot, "ls-files", "-z", "--stage", "--", path]);
   if (!listed.ok) return { kind: "git_failed", error: listed.stderr || listed.error || "git ls-files failed" };
   const records = listed.stdout.split("\0").filter(Boolean);
   if (records.length === 0) return { kind: "absent" };
@@ -427,7 +433,7 @@ export function readGitIndexEntry(repoRoot: string, path: string): GitIndexRead 
   }
   // An intent-to-add entry lists the empty blob but stages no content. Porcelain v2
   // reports it with index mode 000000; restoring the blob would stage an empty file.
-  const status = runGit(["--no-optional-locks", "-C", repoRoot, "status", "--porcelain=v2", "-z", "--untracked-files=no", "--", path]);
+  const status = indexGit(["--no-optional-locks", "-C", repoRoot, "status", "--porcelain=v2", "-z", "--untracked-files=no", "--", path]);
   if (!status.ok) return { kind: "git_failed", error: status.stderr || status.error || "git status failed" };
   if (status.stdout.split("\0").some((record) => record.startsWith("1 ") && record.split(" ")[4] === "000000")) {
     return { kind: "unsupported", error: `git index entry is intent-to-add: ${path}` };
@@ -449,7 +455,7 @@ function applyGitUntrackOperation(repoRoot: string, operation: GitUntrackOperati
   }
   if (indexed.kind === "unsupported") return failure(operation, indexed.error);
   if (dryRun) return { id: operation.id, kind: operation.kind, path: operation.path, status: "planned" };
-  const result = runGit(["-C", repoRoot, "rm", "--cached", "--force", "--quiet", "--", operation.path]);
+  const result = indexGit(["-C", repoRoot, "rm", "--cached", "--force", "--quiet", "--", operation.path]);
   return result.ok
     ? { id: operation.id, kind: operation.kind, path: operation.path, status: "applied", gitIndexEntry: indexed.entry }
     : failure(operation, result.stderr || result.error || "git rm --cached failed");
@@ -646,7 +652,7 @@ function stagedUserRetirements(plan: AdoptionPlan): ReadonlyMap<string, string> 
     if (indexed.kind !== "entry") continue;
     const remove = plan.operations.find((operation) => operation.kind === "remove" && operation.path === untrack.path);
     const proved = remove !== undefined && checkExpectedFileState(plan.repoRoot, remove) === null
-      && runGit(["-C", plan.repoRoot, "hash-object", "--no-filters", "--", untrack.path!]).stdout.trim() === indexed.entry.objectId;
+      && indexGit(["-C", plan.repoRoot, "hash-object", "--no-filters", "--", untrack.path!]).stdout.trim() === indexed.entry.objectId;
     if (!proved) kept.set(untrack.path!, "the Git index holds other bytes than the retired rh file (a staged edit), so rh keeps the file and its index entry");
   }
   return kept;
@@ -776,9 +782,9 @@ function rollbackGitUntrackOperation(repoRoot: string, operation: ApplyOperation
       : rollbackFailed(operation, "restore_git_index", "git index entry changed after apply; refusing to replace it");
   }
   // update-index accepts an absent object, so prove the recorded blob still exists.
-  const object = runGit(["-C", repoRoot, "cat-file", "-e", `${recorded.objectId}^{blob}`]);
+  const object = indexGit(["-C", repoRoot, "cat-file", "-e", `${recorded.objectId}^{blob}`]);
   if (!object.ok) return rollbackFailed(operation, "restore_git_index", `recorded git object is missing: ${recorded.objectId}`);
-  const restore = runGit([
+  const restore = indexGit([
     "-C", repoRoot, "update-index", "--add", "--cacheinfo", `${recorded.mode},${recorded.objectId},${operation.path}`,
   ]);
   return restore.ok
