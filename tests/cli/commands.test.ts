@@ -500,6 +500,7 @@ describe("rh commands", () => {
       "quota",
       "review collect",
       "seats",
+      "security review",
       "worktrees notify-merged",
       "worktrees runtime",
     ]);

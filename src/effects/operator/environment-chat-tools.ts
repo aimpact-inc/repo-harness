@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
@@ -12,6 +12,8 @@ import {
   ENVIRONMENT_DOC_CONTENT_MAX_BYTES,
   environmentRepairPlan,
   ENVIRONMENT_CHAT_MCP_SERVER,
+  ENVIRONMENT_CHAT_WITHHELD,
+  hasEnvironmentChatMask,
   mergeEnvironmentDocKeys,
   placeEnvironmentDoc,
   publicEnvironmentChatText,
@@ -21,6 +23,7 @@ import {
 } from '../../core/operator/environment-chat';
 import type { SeatPoolV1 } from '../../core/board/seats-dispatch/seat-pool';
 import type { SetupSnapshotV2 } from '../../core/setup/types';
+import type { SecurityFinding, SecurityScanReport } from '../../core/security/scan-report';
 import { publishFileByRename } from '../atomic-append';
 import type { ClaudeMcpServer } from './restricted-claude-session';
 
@@ -28,7 +31,8 @@ import type { ClaudeMcpServer } from './restricted-claude-session';
  * The served rh tools of one environment chat session (G40). They are the only
  * tools the runtime has: the setup check, the setup repair actions, the
  * read, write and key update of whitelisted config files, and the read,
- * preview and confirmed write of the worker seat tiers. Credentials, login, permissions
+ * preview and confirmed write of the worker seat tiers and of the reviewed
+ * security findings. Credentials, login, permissions
  * and deletion are a hard boundary: a call that needs one gets the command for
  * the user, never an action. Each call lands in the ledger of the turn that
  * runs, so the view shows what the agent did without raw arguments.
@@ -43,8 +47,8 @@ export type EnvironmentSetupRead =
 export interface EnvironmentChatToolPorts {
   /** A fresh setup check: the setup collector's child, never the cache. */
   readonly check: (signal: AbortSignal) => Promise<EnvironmentSetupRead>;
-  /** Runs `rh <argv>` with no shell; `ok` when it exited 0. */
-  readonly run_rh: (argv: readonly string[], signal: AbortSignal) => Promise<EnvironmentRhResult>;
+  /** Runs `rh <argv>` with no shell; `ok` when it exited 0. The directory is HOME, or the one that `check` reads. */
+  readonly run_rh: (argv: readonly string[], signal: AbortSignal, directory?: 'home' | 'setup_check') => Promise<EnvironmentRhResult>;
   /** The roots of the registered repositories; a write under one is refused. */
   readonly code_roots: () => readonly string[];
 }
@@ -61,8 +65,8 @@ export interface EnvironmentChatToolContext {
   readonly home: string;
   /** The private directory that keeps a copy of each file before the agent overwrites it. */
   readonly backup_dir: string;
-  /** The private file of the previewed seat tiers that wait for confirmation. It outlives the tool server, because a closed session resumes. */
-  readonly seat_tiers_path: string;
+  /** The private directory of the previews that wait for confirmation. It outlives the tool server, because a closed session resumes. */
+  readonly proposal_dir: string;
   readonly ports: EnvironmentChatToolPorts;
   readonly turn: () => EnvironmentChatTurnLedger | null;
 }
@@ -138,8 +142,8 @@ type RecordTool = (category: EnvironmentChatToolCategory, name: string, state: E
 
 const SEAT_TIERS_GUIDE = fileURLToPath(new URL('../../../assets/skills/repo-harness-setup/references/seat-tiers.md', import.meta.url));
 
-/** The `{ error, message }` line that `rh seats` prints when it refuses. */
-function seatsRefusal(stderr: string): { readonly error: string; readonly message: string } | null {
+/** The `{ error, message }` line that an rh command prints when it refuses. */
+function rhRefusal(stderr: string): { readonly error: string; readonly message: string } | null {
   for (const line of stderr.trim().split('\n').reverse()) {
     try {
       const { error, message } = JSON.parse(line) as { error?: unknown; message?: unknown };
@@ -149,38 +153,81 @@ function seatsRefusal(stderr: string): { readonly error: string; readonly messag
   return null;
 }
 
-interface SeatTiersProposal { readonly turn_id: string; readonly revision: string; readonly tiers: string }
+/** A previewed write: the input file of the rh command and the configuration revision that the preview read. */
+interface Proposal { readonly turn_id: string; readonly revision: string; readonly input: string }
 
 /**
- * The worker seat tiers through `rh seats`. The owner decides the table, so
- * `apply_seat_tiers` takes no input: it writes only the last preview, and only
- * in a later typed turn, after the owner could read that preview.
+ * One rh command that writes only what the owner confirmed. `preview` keeps the
+ * checked input in a private file. `apply` takes no input: it runs the last
+ * preview, and only in a later typed turn, after the owner could read it.
  */
-function seatTierTools(context: EnvironmentChatToolContext, note: RecordTool): readonly HostTool[] {
-  const pending = (): SeatTiersProposal | null =>
-    existsSync(context.seat_tiers_path) ? JSON.parse(readFileSync(context.seat_tiers_path, 'utf8')) as SeatTiersProposal : null;
-  const clear = () => rmSync(context.seat_tiers_path, { force: true });
-
-  const refuse = (category: EnvironmentChatToolCategory, name: string, code: string, message: string) => {
+function confirmedCommand(context: EnvironmentChatToolContext, note: RecordTool, options: {
+  readonly file: string;
+  readonly preview: string;
+  readonly apply: string;
+  readonly run: (file: string, extra: readonly string[], signal: AbortSignal) => Promise<EnvironmentRhResult>;
+}) {
+  const path = join(context.proposal_dir, options.file);
+  const clear = () => rmSync(path, { force: true });
+  const refuse = (category: EnvironmentChatToolCategory, name: string, code: string, message: string): CallToolResult => {
     note(category, name, 'refused', null, code);
-    return { content: [{ type: 'text' as const, text: reply({ refused: code, message: publicEnvironmentChatText(message, context.home) }) }], isError: true };
+    return { content: [{ type: 'text', text: reply({ refused: code, message: publicEnvironmentChatText(message, context.home) }) }], isError: true };
   };
-  const failed = (category: EnvironmentChatToolCategory, name: string, stderr: string) => {
-    const refusal = seatsRefusal(stderr);
+  const failed = (category: EnvironmentChatToolCategory, name: string, stderr: string): CallToolResult => {
+    const refusal = rhRefusal(stderr);
     if (refusal !== null) return refuse(category, name, refusal.error, refusal.message);
     note(category, name, 'failed');
-    return { content: [{ type: 'text' as const, text: reply({ result: 'command_failed' }) }], isError: true };
+    return { content: [{ type: 'text', text: reply({ result: 'command_failed' }) }], isError: true };
   };
-  const runTiers = async (tiers: string, revision: string, extra: readonly string[], signal: AbortSignal) => {
-    const directory = mkdtempSync(join(tmpdir(), 'rh-seat-tiers-'));
+  const run = async (input: string, extra: readonly string[], signal: AbortSignal) => {
+    const directory = mkdtempSync(join(tmpdir(), 'rh-environment-chat-'));
     try {
-      const file = join(directory, 'tiers.json');
-      writeFileSync(file, tiers, { mode: 0o600 });
-      return await context.ports.run_rh(['seats', 'tiers', '--file', file, '--expected-revision', revision, ...extra, '--json'], signal);
+      const file = join(directory, options.file);
+      writeFileSync(file, input, { mode: 0o600 });
+      return await options.run(file, [...extra, '--json'], signal);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
   };
+  return {
+    refuse,
+    failed,
+    clear,
+    /** Checks the input with `--dry-run` and keeps it. Without a revision, the preview binds the one that the command read. */
+    async preview(input: string, revision: string | null, signal: AbortSignal, answer: (result: Record<string, unknown>) => object): Promise<string | CallToolResult> {
+      const turn = context.turn();
+      clear();
+      if (turn === null) return refuse('read', options.preview, 'no_active_turn', 'No turn is running.');
+      const result = await run(input, [...(revision === null ? [] : ['--expected-revision', revision]), '--dry-run'], signal);
+      if (!result.ok) return failed('read', options.preview, result.stderr);
+      const output = JSON.parse(result.stdout) as Record<string, unknown>;
+      const proposal: Proposal = { turn_id: turn.turn_id, revision: output.config_revision as string, input };
+      publishFileByRename(path, Buffer.from(reply(proposal)), `${path}.tmp-${randomUUID()}`);
+      note('read', options.preview, 'ok');
+      return reply({ ...answer(output), next: `Ask the user to confirm this list. Then call ${options.apply} in the turn of the answer.` });
+    },
+    async apply(signal: AbortSignal, answer: (result: Record<string, unknown>) => object): Promise<string | CallToolResult> {
+      const turn = context.turn();
+      const proposal = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) as Proposal : null;
+      if (proposal === null) return refuse('repair', options.apply, 'preview_required', `Call ${options.preview} first.`);
+      if (turn === null || turn.action_id !== null || turn.turn_id === proposal.turn_id) {
+        return refuse('repair', options.apply, 'confirmation_required', 'The user must confirm the previewed list in a later message.');
+      }
+      clear();
+      const result = await run(proposal.input, ['--expected-revision', proposal.revision], signal);
+      if (!result.ok) return failed('repair', options.apply, result.stderr);
+      note('repair', options.apply, 'ok');
+      return reply({ result: 'written', ...answer(JSON.parse(result.stdout) as Record<string, unknown>) });
+    },
+  };
+}
+
+/** The worker seat tiers through `rh seats`. The owner decides the table. */
+function seatTierTools(context: EnvironmentChatToolContext, note: RecordTool): readonly HostTool[] {
+  const command = confirmedCommand(context, note, {
+    file: 'seat-tiers.json', preview: 'preview_seat_tiers', apply: 'apply_seat_tiers',
+    run: (file, extra, signal) => context.ports.run_rh(['seats', 'tiers', '--file', file, ...extra], signal),
+  });
 
   const read: HostTool = {
     name: 'read_seat_tiers',
@@ -189,9 +236,9 @@ function seatTierTools(context: EnvironmentChatToolContext, note: RecordTool): r
     annotations: { readOnlyHint: true },
     handler: async (_input, { signal }) => {
       const pool = await context.ports.run_rh(['seats', 'pool', '--json'], signal);
-      if (!pool.ok) return failed('read', 'read_seat_tiers', pool.stderr);
+      if (!pool.ok) return command.failed('read', 'read_seat_tiers', pool.stderr);
       const present = await context.ports.run_rh(['seats', 'tiers', '--json'], signal);
-      if (!present.ok) return failed('read', 'read_seat_tiers', present.stderr);
+      if (!present.ok) return command.failed('read', 'read_seat_tiers', present.stderr);
       const { models } = JSON.parse(pool.stdout) as SeatPoolV1;
       const { config_revision, tiers } = JSON.parse(present.stdout) as { config_revision: string; tiers: unknown };
       const text = reply({
@@ -209,40 +256,108 @@ function seatTierTools(context: EnvironmentChatToolContext, note: RecordTool): r
     description: 'Checks a whole seat tiers table and writes nothing. `tiers` states deep, normal, fast, frontend and unrouted; a worker seat that it leaves out is removed. Show the user the resulting table with each removed seat and ask for confirmation.',
     inputSchema: OBJECT({ tiers: { type: 'object' }, config_revision: { type: 'string' } }, ['tiers', 'config_revision']),
     annotations: { readOnlyHint: true },
-    handler: async (input, { signal }) => {
-      const turn = context.turn();
-      clear();
-      if (turn === null) return refuse('read', 'preview_seat_tiers', 'no_active_turn', 'No turn is running.');
-      const revision = String(input.config_revision);
-      const tiers = reply(input.tiers ?? null);
-      const result = await runTiers(tiers, revision, ['--dry-run'], signal);
-      if (!result.ok) return failed('read', 'preview_seat_tiers', result.stderr);
-      const { after, added, removed, changed_keys } = JSON.parse(result.stdout) as Record<string, unknown>;
-      const proposal: SeatTiersProposal = { turn_id: turn.turn_id, revision, tiers };
-      publishFileByRename(context.seat_tiers_path, Buffer.from(reply(proposal)), `${context.seat_tiers_path}.tmp-${randomUUID()}`);
-      note('read', 'preview_seat_tiers', 'ok');
-      return reply({ after, added, removed, changed_keys, next: 'Ask the user to confirm this table. Then call apply_seat_tiers in the turn of the answer.' });
-    },
+    handler: (input, { signal }) => command.preview(reply(input.tiers ?? null), String(input.config_revision), signal,
+      ({ after, added, removed, changed_keys }) => ({ after, added, removed, changed_keys })),
   };
 
   const apply: HostTool = {
     name: 'apply_seat_tiers',
     description: 'Writes the table of the last preview_seat_tiers call. Call it only when the user confirmed that table in a message after the preview.',
     inputSchema: OBJECT({}, []),
+    handler: (_input, { signal }) => command.apply(signal, ({ added, removed, changed_keys }) => ({ added, removed, changed_keys })),
+  };
+
+  return [read, preview, apply];
+}
+
+interface ReviewableFinding {
+  readonly id: string;
+  /** The entry of `rh security review`; null when only the user can handle the finding. */
+  readonly entry: { readonly filePath: string; readonly ruleId: string; readonly group?: string; readonly commandSha256: string } | null;
+  readonly view: Readonly<Record<string, unknown>>;
+}
+
+/** One row for each exception that the owner can record: the same command in several events is one row. */
+function reviewableFindings(findings: readonly SecurityFinding[], home: string): readonly ReviewableFinding[] {
+  const rows = new Map<string, SecurityFinding[]>();
+  for (const finding of findings) {
+    const key = JSON.stringify([finding.filePath, finding.ruleId, finding.severity, finding.group ?? null, finding.commandSha256 ?? finding.summary]);
+    rows.set(key, [...rows.get(key) ?? [], finding]);
+  }
+  return [...rows].map(([key, same]) => {
+    const { filePath, ruleId, severity, group, command, commandSha256 } = same[0]!;
+    const text = command === undefined ? null : publicEnvironmentChatText(command, home);
+    const reviewable = severity === 'warn' && commandSha256 !== undefined && text !== ENVIRONMENT_CHAT_WITHHELD;
+    const id = createHash('sha256').update(key).digest('hex').slice(0, 12);
+    return {
+      id,
+      entry: reviewable ? { filePath, ruleId, ...(group === undefined ? {} : { group }), commandSha256 } : null,
+      view: {
+        id, file: publicEnvironmentChatText(filePath, home), rule: ruleId, severity,
+        found: [...new Set(same.map(finding => publicEnvironmentChatText(finding.summary, home)))],
+        command: text,
+        command_shown: text === null ? 'none' : hasEnvironmentChatMask(text) ? 'masked' : 'full',
+        reviewable,
+      },
+    };
+  });
+}
+
+/**
+ * The findings of doctor.security-config through `rh security`. The owner
+ * decides which entries are reviewed. The scan and the check use one directory,
+ * because the scan also reads the project files of its directory.
+ */
+function securityReviewTools(context: EnvironmentChatToolContext, note: RecordTool): readonly HostTool[] {
+  const runSecurity = (argv: readonly string[], signal: AbortSignal) => context.ports.run_rh(['security', ...argv], signal, 'setup_check');
+  const command = confirmedCommand(context, note, {
+    file: 'security-review.json', preview: 'preview_security_review', apply: 'apply_security_review',
+    run: (file, extra, signal) => runSecurity(['review', '--file', file, ...extra], signal),
+  });
+  const scan = async (name: string, signal: AbortSignal) => {
+    const result = await runSecurity(['scan', '--json'], signal);
+    if (!result.ok) return { ok: false as const, answer: command.failed('read', name, result.stderr) };
+    const { status, findings } = JSON.parse(result.stdout) as SecurityScanReport;
+    return { ok: true as const, status, rows: reviewableFindings(findings, context.home) };
+  };
+
+  const read: HostTool = {
+    name: 'read_security_findings',
+    description: 'Reads the active findings of the check doctor.security-config, one row for each command of a file. Secrets and private paths are masked: `command_shown` is `full`, `masked` or `none`. Only a `reviewable` row can be recorded; the user must correct each other row in the file.',
+    inputSchema: OBJECT({}, []),
+    annotations: { readOnlyHint: true },
     handler: async (_input, { signal }) => {
-      const turn = context.turn();
-      const proposal = pending();
-      if (proposal === null) return refuse('repair', 'apply_seat_tiers', 'preview_required', 'Call preview_seat_tiers first.');
-      if (turn === null || turn.action_id !== null || turn.turn_id === proposal.turn_id) {
-        return refuse('repair', 'apply_seat_tiers', 'confirmation_required', 'The user must confirm the previewed table in a later message.');
-      }
-      clear();
-      const result = await runTiers(proposal.tiers, proposal.revision, [], signal);
-      if (!result.ok) return failed('repair', 'apply_seat_tiers', result.stderr);
-      const { added, removed, changed_keys } = JSON.parse(result.stdout) as Record<string, unknown>;
-      note('repair', 'apply_seat_tiers', 'ok');
-      return reply({ result: 'written', added, removed, changed_keys });
+      const read = await scan('read_security_findings', signal);
+      if (!read.ok) return read.answer;
+      note('read', 'read_security_findings', 'ok');
+      return reply({ status: read.status, findings: read.rows.map(row => row.view) });
     },
+  };
+
+  const preview: HostTool = {
+    name: 'preview_security_review',
+    description: 'Checks which findings to record as reviewed and writes nothing. Each entry has the `id` of a reviewable row of read_security_findings and a `reason`. Show the user every entry and ask for confirmation.',
+    inputSchema: OBJECT({ entries: { type: 'array', items: OBJECT({ id: { type: 'string' }, reason: { type: 'string' } }, ['id', 'reason']) } }, ['entries']),
+    annotations: { readOnlyHint: true },
+    handler: async (input, { signal }) => {
+      command.clear();
+      const proposed = Array.isArray(input.entries) ? input.entries as readonly { readonly id?: unknown; readonly reason?: unknown }[] : [];
+      const read = await scan('preview_security_review', signal);
+      if (!read.ok) return read.answer;
+      const chosen = proposed.map(({ id, reason }) => ({ row: read.rows.find(row => row.id === id && row.entry !== null), reason }));
+      if (chosen.some(({ row }) => row === undefined)) {
+        return command.refuse('read', 'preview_security_review', 'finding_not_reviewable', 'An id does not name a reviewable finding. Call read_security_findings again.');
+      }
+      return command.preview(reply(chosen.map(({ row, reason }) => ({ ...row!.entry, reason }))), null, signal,
+        ({ remaining_findings }) => ({ entries: chosen.map(({ row, reason }) => ({ ...row!.view, reason })), remaining_findings }));
+    },
+  };
+
+  const apply: HostTool = {
+    name: 'apply_security_review',
+    description: 'Records the entries of the last preview_security_review call as reviewed. Call it only when the user confirmed that list in a message after the preview.',
+    inputSchema: OBJECT({}, []),
+    handler: (_input, { signal }) => command.apply(signal, ({ recorded, remaining_findings }) => ({ recorded: (recorded as readonly unknown[]).length, remaining_findings })),
   };
 
   return [read, preview, apply];
@@ -290,6 +405,7 @@ export function environmentChatTools(context: EnvironmentChatToolContext): reado
       if (check === undefined) { note('repair', 'run_repair_action', 'ok'); return reply({ result: 'already_passing' }); }
       const plan = environmentRepairPlan(check.command);
       if (plan.kind === 'seat_tiers') return refuse('use_seat_tiers_tools');
+      if (plan.kind === 'security_review') return refuse('use_security_review_tools');
       if (plan.kind === 'command_only') return refuse(plan.reason, { command_for_user: check.command });
       const { ok } = await context.ports.run_rh(plan.argv, signal);
       note('repair', 'run_repair_action', ok ? 'ok' : 'failed');
@@ -364,7 +480,7 @@ export function environmentChatTools(context: EnvironmentChatToolContext): reado
     handler: (input) => writeDoc('update_config_keys', input.path, (zone, before) => mergeEnvironmentDocKeys(zone, before, input.values)),
   };
 
-  return Object.freeze([setupCheck, runRepair, readConfig, writeConfig, updateConfigKeys, ...seatTierTools(context, note)]);
+  return Object.freeze([setupCheck, runRepair, readConfig, writeConfig, updateConfigKeys, ...seatTierTools(context, note), ...securityReviewTools(context, note)]);
 }
 
 /** This endpoint exists only while the chat session owns the tools. */

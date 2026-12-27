@@ -269,11 +269,18 @@ input=$(cat); printf '%s' "$input" | repo-harness-hook statusline >/dev/null; pr
 
 ## Reviewed security findings
 
-Run `rh security scan --json` to get the fields for a reviewed exception. Add an entry to the
-`security.reviewed_findings` array in `~/.repo-harness/config.json` or the repository's
-`.ai/harness/policy.json`. Each entry needs `filePath`, `ruleId`, and `reason`. Paths can be
-absolute, relative to the repository root, or start with `~/`. The fields `reviewedAt` and
-`reviewedBy` are optional.
+Run `rh security scan --json` to get the fields for a reviewed exception. Then record the
+findings that you reviewed with `rh security review --file <json>`. The file is a JSON array.
+Each entry has `filePath`, `ruleId`, `commandSha256` and `reason`, and also `group` when the
+finding has one. The command writes to `~/.repo-harness/config.json` and sets `reviewedAt`. It
+accepts only an active `warn` finding that has a `commandSha256`. `--dry-run` checks the
+entries and writes nothing. The Environment page chat uses the same command: it records only
+the list that it previewed, after you confirm it in a later message.
+
+You can also edit the settings by hand. Add an entry to the `security.reviewed_findings`
+array in `~/.repo-harness/config.json` or the repository's `.ai/harness/policy.json`. Each
+entry needs `filePath`, `ruleId`, and `reason`. Paths can be absolute, relative to the
+repository root, or start with `~/`. The fields `reviewedAt` and `reviewedBy` are optional.
 
 For a hook command, copy the `commandSha256` value or supply the exact `command` text. If
 you supply both, the scan uses `commandSha256`. Antigravity reports omit command text, so use

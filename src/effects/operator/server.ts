@@ -212,9 +212,10 @@ function environmentChatToolPorts(env: NodeJS.ProcessEnv | undefined): Environme
       const outcome = await collectSetupSnapshot({ env: childEnv, signal });
       return outcome.ok ? { ok: true, snapshot: outcome.snapshot } : { ok: false };
     },
-    run_rh: async (argv, signal) => {
+    run_rh: async (argv, signal, directory = 'home') => {
       const result = await runSetupProcess([ENVIRONMENT_CHAT_CLI_ENTRY, ...argv], {
-        cwd: childEnv.HOME ?? process.cwd(), env: childEnv, timeout_ms: ENVIRONMENT_CHAT_REPAIR_TIMEOUT_MS, signal, service: 'environment-chat', capture_stderr: true,
+        // `check` collects from the operator's own directory.
+        cwd: directory === 'home' ? childEnv.HOME ?? process.cwd() : process.cwd(), env: childEnv, timeout_ms: ENVIRONMENT_CHAT_REPAIR_TIMEOUT_MS, signal, service: 'environment-chat', capture_stderr: true,
       });
       return result.ok ? result : { ok: false, stderr: result.stderr ?? '' };
     },

@@ -23,11 +23,12 @@ import {
   publicEnvironmentChatText,
   type EnvironmentChatToolV1,
 } from '../../src/core/operator/environment-chat';
-import { checkSeatTiers } from '../../src/cli/commands/doctor';
+import { checkSeatTiers, checkSecurityConfig } from '../../src/cli/commands/doctor';
 import { buildSetupCheck } from '../../src/cli/commands/setup-check';
 import { projectSetupBuild } from '../../src/cli/commands/setup-snapshot';
 import { CLI_PORTS } from '../../src/cli/index';
 import { buildManagedHooks } from '../../src/cli/installer/managed-entries';
+import { sha256Prefixed } from '../../src/core/evidence/sha256';
 import { decodeSetupSnapshot, unavailableSetupSnapshot } from '../../src/core/setup/decode';
 import type { SetupCheck, SetupSnapshotV2 } from '../../src/core/setup/types';
 import { createEnvironmentChatHost, type EnvironmentChatRuntimePort } from '../../src/effects/operator/environment-chat-host';
@@ -256,7 +257,7 @@ describe('environment chat served tools', () => {
     const home = temporary('rh-envchat-home-');
     const turn = ledger(actionId);
     const ran: (readonly string[])[] = [];
-    const tools = environmentChatTools({ home, backup_dir: join(home, '.repo-harness', 'operator', 'backups'), seat_tiers_path: join(home, 'seat-tiers.json'), ports: toolPorts(() => checks, ran, roots), turn: () => turn });
+    const tools = environmentChatTools({ home, backup_dir: join(home, '.repo-harness', 'operator', 'backups'), proposal_dir: home, ports: toolPorts(() => checks, ran, roots), turn: () => turn });
     return { home, turn, ran, tools };
   }
 
@@ -308,10 +309,25 @@ describe('environment chat served tools', () => {
     expect(JSON.parse(readFileSync(join(home, '.claude', 'settings.json'), 'utf8'))).toEqual({ env: { MY_TOOL: '/opt/tools/helper' }, hooks });
   });
 
+  test('refuses a file write that changes the reviewed security findings, and keeps other settings writable', async () => {
+    const { home, turn, tools } = setup();
+    const config = join(home, '.repo-harness', 'config.json');
+    const reviewed = { reviewed_findings: [{ filePath: '~/.claude/settings.json', ruleId: 'unmanaged-hook-command', commandSha256: 'sha256:x', reason: 'x' }] };
+    const write = (value: unknown) => call(tools, 'write_config_file', { path: '~/.repo-harness/config.json', content: JSON.stringify(value) });
+    expect(JSON.parse((await write({ security: reviewed })).text)).toEqual({ refused: 'confirmation_required' });
+    expect(existsSync(config)).toBe(false);
+    mkdirSync(join(home, '.repo-harness'), { recursive: true });
+    writeFileSync(config, JSON.stringify({ security: reviewed, note: 'a' }));
+    expect((await write({ note: 'b' })).error).toBe(true);
+    expect((await write({ security: reviewed, note: 'b' })).error).toBe(false);
+    expect(JSON.parse(readFileSync(config, 'utf8'))).toEqual({ security: reviewed, note: 'b' });
+    expect(turn.entries.map(entry => entry.refusal)).toEqual(['confirmation_required', 'confirmation_required', null]);
+  });
+
   test('refuses a write under a registered repository', async () => {
     const home = temporary('rh-envchat-home-');
     const turn = ledger(null);
-    const tools = environmentChatTools({ home, backup_dir: join(home, 'b'), seat_tiers_path: join(home, 'seat-tiers.json'), ports: toolPorts(() => [], [], [join(home, '.repo-harness', 'repos', 'app')]), turn: () => turn });
+    const tools = environmentChatTools({ home, backup_dir: join(home, 'b'), proposal_dir: home, ports: toolPorts(() => [], [], [join(home, '.repo-harness', 'repos', 'app')]), turn: () => turn });
     expect((await call(tools, 'write_config_file', { path: '~/.repo-harness/repos/app/README.md', content: 'x' })).error).toBe(true);
     expect(turn.entries[0]!.refusal).toBe('code_repository');
   });
@@ -339,7 +355,7 @@ describe('environment chat served tools', () => {
 
   test('a write outside a turn is refused', async () => {
     const home = temporary('rh-envchat-home-');
-    const tools = environmentChatTools({ home, backup_dir: join(home, 'b'), seat_tiers_path: join(home, 'seat-tiers.json'), ports: toolPorts(() => []), turn: () => null });
+    const tools = environmentChatTools({ home, backup_dir: join(home, 'b'), proposal_dir: home, ports: toolPorts(() => []), turn: () => null });
     expect((await call(tools, 'write_config_file', { path: '~/.claude/skills/a/SKILL.md', content: 'x' })).error).toBe(true);
     expect(existsSync(join(home, '.claude'))).toBe(false);
   });
@@ -637,7 +653,7 @@ describe('environment chat routes', () => {
     ] });
     const client = await connectServed(h.opened[0]!.mcpServer!);
     expect((await client.listTools()).tools.map(tool => tool.name).sort()).toEqual([
-      'apply_seat_tiers', 'preview_seat_tiers', 'read_config_file', 'read_seat_tiers', 'run_repair_action', 'setup_check', 'update_config_keys', 'write_config_file',
+      'apply_seat_tiers', 'apply_security_review', 'preview_seat_tiers', 'preview_security_review', 'read_config_file', 'read_seat_tiers', 'read_security_findings', 'run_repair_action', 'setup_check', 'update_config_keys', 'write_config_file',
     ]);
     expect(await client.callTool({ name: 'Bash', arguments: {} })).toMatchObject({ isError: true });
     expect(JSON.parse(await callServed(h.opened[0]!.mcpServer, 'setup_check', {}))).toMatchObject({ checks: [] });
@@ -798,9 +814,9 @@ function realSetupCheck(env: NodeJS.ProcessEnv): EnvironmentChatToolPorts['check
 }
 
 /** The real `rh <argv>` child with no shell, as the production repair port runs it. */
-function realRh(env: NodeJS.ProcessEnv): EnvironmentChatToolPorts['run_rh'] {
-  return async (argv) => {
-    const child = Bun.spawn([process.execPath, CLI_ENTRY, ...argv], { cwd: env.HOME!, env, stdout: 'pipe', stderr: 'pipe' });
+function realRh(env: NodeJS.ProcessEnv, checkDirectory = env.HOME!): EnvironmentChatToolPorts['run_rh'] {
+  return async (argv, _signal, directory = 'home') => {
+    const child = Bun.spawn([process.execPath, CLI_ENTRY, ...argv], { cwd: directory === 'home' ? env.HOME! : checkDirectory, env, stdout: 'pipe', stderr: 'pipe' });
     const [stdout, stderr] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
     return (await child.exited) === 0 ? { ok: true, stdout } : { ok: false, stderr };
   };
@@ -1000,5 +1016,115 @@ describe('environment chat seat tiers', () => {
     await h.host.settled();
     expect(refusal.refused).toBe('revision_conflict');
     expect(readFileSync(h.config, 'utf8')).toBe(changed);
+  }, 60_000);
+});
+
+describe('environment chat security review', () => {
+  const ACTION = 'doctor.security-config';
+  const SECRET = `ghp_${'e'.repeat(36)}`;
+  const SHELL = "/bin/sh -c '/opt/tools/notify'";
+  const TOKEN = `notify --token ${SECRET}`;
+
+  /** A HOME with three user hooks that repo-harness does not manage. The check and the scan run outside HOME, as in the Desktop app. */
+  function reviewChat(script: (served: (name: string, args?: Record<string, unknown>) => Promise<string>) => Script) {
+    const real: { check?: () => Promise<ReturnType<typeof checkSecurityConfig>> } = {};
+    const chat = directChat(turn => script((name, args = {}) => callServed(chat.opened.at(-1)?.mcpServer, name, args))(turn), undefined, {
+      ports: (home) => {
+        const env = realSetupEnvironment(home);
+        const run_rh = realRh(env, temporary('rh-envchat-work-'));
+        real.check = async () => {
+          const scan = await run_rh(['security', 'scan', '--json'], new AbortController().signal, 'setup_check');
+          if (!scan.ok) throw new Error(scan.stderr);
+          return checkSecurityConfig(JSON.parse(scan.stdout));
+        };
+        return {
+          run_rh,
+          check: async () => {
+            const build = buildSetupCheck(CLI_PORTS.doctor, {
+              cwd: home, target: 'both', checkUpdates: false, env, toolingReport: { tools: {} },
+              doctorReport: { checks: [await real.check!()], summary: { ok: 0, warn: 0, fail: 0, na: 0 } },
+            });
+            return { ok: true, snapshot: projectSetupBuild(build, { env, collected_at: new Date().toISOString() }) };
+          },
+        };
+      },
+    });
+    const settings = join(chat.home, '.claude', 'settings.json');
+    const config = join(chat.home, '.repo-harness', 'config.json');
+    const host = chat.host();
+    const hook = (command: string) => ({ hooks: [{ type: 'command', command }] });
+    mkdirSync(join(chat.home, '.claude'), { recursive: true });
+    mkdirSync(join(chat.home, '.repo-harness'), { recursive: true });
+    writeFileSync(settings, JSON.stringify({ hooks: { Stop: [hook(SHELL), hook('echo mine')], SessionStart: [hook('echo mine'), hook(TOKEN)] } }));
+    writeFileSync(config, JSON.stringify({ note: 'keep' }));
+    return { host, settings, config, check: () => real.check!() };
+  }
+
+  interface Row { id: string; command: string; command_shown: string; found: string[]; reviewable: boolean }
+  const rowsOf = async (served: (name: string) => Promise<string>) => (JSON.parse(await served('read_security_findings')) as { findings: Row[] }).findings;
+  const repair = { session_id: null, runtime: 'claude', model: null, text: 'Review the hooks', source: 'repair_prefill', action_id: ACTION } as const;
+  const typed = (sessionId: string, text: string) => ({ session_id: sessionId, runtime: null, model: null, text, source: 'typed', action_id: null }) as const;
+  const recorded = (config: string) => (JSON.parse(readFileSync(config, 'utf8')) as { security?: { reviewed_findings: { commandSha256: string; reason: string }[] } }).security?.reviewed_findings ?? [];
+
+  test('the repair turn only previews, the confirmation turn records only the previewed entries, and the check passes after the last one', async () => {
+    const refusals: string[] = [];
+    let rows: Row[] = [];
+    const h = reviewChat(served => async ({ input }) => {
+      const attempt = (name: string, args?: Record<string, unknown>) => served(name, args).catch((error: Error) => { refusals.push(JSON.parse(error.message).refused); });
+      if (input === 'confirmed') { await served('apply_security_review'); return; }
+      if (input === 'the last one too') {
+        const [last] = await rowsOf(served);
+        await served('preview_security_review', { entries: [{ id: last!.id, reason: 'my notifier' }] });
+        return;
+      }
+      await attempt('run_repair_action', { action_id: ACTION });
+      await attempt('apply_security_review');
+      const text = await served('read_security_findings');
+      for (const hidden of [SECRET, '/opt/tools', '/bin/sh']) expect(text).not.toContain(hidden);
+      rows = (JSON.parse(text) as { findings: Row[] }).findings;
+      const entries = rows.filter(row => !row.command.includes('--token')).map(({ id }) => ({ id, reason: 'my own hook' }));
+      expect(JSON.parse(await served('preview_security_review', { entries }))).toMatchObject({ remaining_findings: 1 });
+      await attempt('apply_security_review');
+      await attempt('write_config_file', { path: '~/.repo-harness/config.json', content: JSON.stringify({ note: 'keep', security: { reviewed_findings: [] } }) });
+    });
+    const before = readFileSync(h.config, 'utf8');
+    const hooks = readFileSync(h.settings, 'utf8');
+    expect((await h.check()).status).toBe('warn');
+
+    const { session_id: id } = await h.host.start(repair);
+    await h.host.settled();
+    expect(refusals).toEqual(['use_security_review_tools', 'preview_required', 'confirmation_required', 'confirmation_required']);
+    expect(rows.map(row => [row.command_shown, row.found.length, row.reviewable])).toEqual([['masked', 1, true], ['full', 2, true], ['masked', 1, true]]);
+    expect(readFileSync(h.config, 'utf8')).toBe(before);
+    expect(h.host.view(id)!.turns[0]!.recheck).toEqual({ action_id: ACTION, state: 'still_failing' });
+
+    await h.host.start(typed(id, 'confirmed'));
+    await h.host.settled();
+    expect(recorded(h.config).map(entry => [entry.commandSha256, entry.reason])).toEqual([SHELL, 'echo mine'].map(command => [sha256Prefixed(command), 'my own hook']));
+    expect(JSON.parse(readFileSync(h.config, 'utf8')).note).toBe('keep');
+    expect((await h.check()).status).toBe('warn');
+
+    for (const text of ['the last one too', 'confirmed']) {
+      await h.host.start(typed(id, text));
+      await h.host.settled();
+    }
+    expect(recorded(h.config).map(entry => entry.commandSha256)).toEqual([SHELL, 'echo mine', TOKEN].map(command => sha256Prefixed(command)));
+    expect((await h.check()).status).toBe('ok');
+    expect(readFileSync(h.settings, 'utf8')).toBe(hooks);
+  }, 120_000);
+
+  test('a hook that changed after the preview is not recorded', async () => {
+    let refused = '';
+    const h = reviewChat(served => async ({ input }) => {
+      if (input === 'confirmed') await served('apply_security_review').catch((error: Error) => { refused = JSON.parse(error.message).refused; });
+      else await served('preview_security_review', { entries: (await rowsOf(served)).map(({ id }) => ({ id, reason: 'mine' })) });
+    });
+    const { session_id: id } = await h.host.start(repair);
+    await h.host.settled();
+    writeFileSync(h.settings, readFileSync(h.settings, 'utf8').replaceAll('echo mine', 'echo other'));
+    await h.host.start(typed(id, 'confirmed'));
+    await h.host.settled();
+    expect(refused).toBe('finding_not_active');
+    expect(recorded(h.config)).toEqual([]);
   }, 60_000);
 });

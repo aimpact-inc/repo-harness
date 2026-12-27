@@ -43,7 +43,8 @@ import { CODEX_HOOK_TRUST_STEP } from '../installer/targets/codex';
 import { ALL_TARGETS } from '../installer/targets/registry';
 import { CLI_VERSION, formatManagedHookProjectionMismatch, inspectManagedProjection, readRepoStatus, type StatusReport } from './status';
 import { compareVersions, readLatestPackageVersion } from './package-version';
-import { runSecurityScan, type SecurityScanReport } from './security';
+import { runSecurityScan } from './security';
+import type { SecurityScanReport } from '../../core/security/scan-report';
 import { ROUTES } from '../hook/route-registry';
 import { inspectWorkflowMarker } from '../../effects/adoption/workflow-marker';
 import { architecturePort, isArchitectureUnavailable } from '../../core/architecture/contracts';
@@ -460,7 +461,7 @@ function checkCodexTrustState(env: NodeJS.ProcessEnv = process.env): DoctorCheck
   return { ...check, status: 'warn', detail: `Codex skips ${skipped.length} of ${listed.length} repo-harness hooks: ${names}. ${CODEX_HOOK_TRUST_STEP}` };
 }
 
-function checkSecurityConfig(report: SecurityScanReport): DoctorCheckResult {
+export function checkSecurityConfig(report: SecurityScanReport): DoctorCheckResult {
   const id = 'security-config';
   const describe = 'Local hook and VS Code automatic task security scan';
   const reviewed = report.reviewedFindings.length;
