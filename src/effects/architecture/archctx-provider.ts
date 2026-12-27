@@ -335,6 +335,10 @@ export class ArchctxClient {
   data(args: readonly string[], maximumMs: number): unknown {
     return (this.json(args, maximumMs) as Record<string, unknown>).data;
   }
+
+  projectionSnapshot(maximumMs: number): ProjectionExpectedSnapshotV1 {
+    return decodeProjectionExpectedSnapshot(this.json(['projection', 'snapshot', '--json'], maximumMs));
+  }
 }
 
 function decodeArchctxError(value: unknown): ArchContextError {
@@ -592,8 +596,7 @@ const PROJECTION_SNAPSHOT_FIELDS = ['repositoryId', 'workspaceId', 'headSha', 'w
 export function readArchitectureProjectionSnapshot(repoRoot: string, options: ArchctxProviderOptions = {}): ProjectionExpectedSnapshotV1 {
   const policy = options.policy ?? loadArchitectureProjectionPolicy(options.env);
   if (policy.provider === 'disabled') throw new Error('architecture projection provider is disabled');
-  const { value } = runPackageLocalArchctxJson(repoRoot, policy.requiredVersion, ['projection', 'snapshot', '--json'], options, policy.timeoutMs);
-  return decodeProjectionExpectedSnapshot(value);
+  return new ArchctxClient(repoRoot, policy.requiredVersion, options).projectionSnapshot(policy.timeoutMs);
 }
 
 /** The client already proved the envelope and refused an error envelope with its typed fields. */

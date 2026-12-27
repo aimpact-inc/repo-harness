@@ -20,6 +20,7 @@ import {
   projectionResultInvariantIssues,
   projectionResultReceiptDigest,
   type ArchitectureRefreshSignalV2,
+  type DependencyConstraintEvaluationV1,
   type Json,
   type NativeContextExportV1,
   type ProjectionExpectedSnapshotV1,
@@ -50,6 +51,7 @@ import {
   shouldBypassPublishWindowForFreshness,
   summarizeArchitectureRender,
   type NativeContextSource,
+  type WorktreeConstraintRead,
 } from '../src/core/architecture/projection';
 import type { ArchctxProcessResult, ArchitectureProjectionPolicy, RunArchctxProcess } from '../src/core/architecture/contracts';
 import {
@@ -70,7 +72,7 @@ import {
   windowsArchitectureNodeCandidates,
 } from '../src/effects/architecture/archctx-provider';
 import { DEFAULT_GLOBAL_ARCHITECTURE } from '../src/effects/architecture/projection-config';
-import { architectureModelReady, readArchitectureNativeContext, readArchitectureHandEdits } from '../src/effects/architecture/architecture-read';
+import { architectureModelReady, readArchitectureNativeContext, readArchitectureHandEdits, readArchitectureWorktreeConstraints } from '../src/effects/architecture/architecture-read';
 import { trustedNodeCandidates } from '../src/effects/runtime/node-candidates';
 import { selectCompatibleNode } from '../src/effects/runtime/node-runtime';
 import { PROCESS_SUPERVISOR_TERMINATION_GRACE_MS } from '../src/effects/process-supervisor';
@@ -97,6 +99,7 @@ import {
   runArchitectureWriter,
 } from '../src/effects/architecture/projection-writer';
 import { recordPluginSelection } from './helpers/install-ownership';
+import { fixtureWrite, fixtureYaml } from './helpers/module-repository';
 import { compileNativeTestExecutable } from './helpers/native-executable';
 
 const PACKAGE_ROOT = join(import.meta.dir, '..');
@@ -168,7 +171,7 @@ test('fixture cleanup waits for a process that still holds the root', async () =
   await exited;
 });
 
-function fixture({ git = true } = {}) {
+function fixture({ git = true, layers = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'repo-harness-archctx-provider-'));
   roots.push(root);
   const consumerRoot = join(root, 'consumer');
@@ -210,6 +213,7 @@ extensions:
   writeFileSync(join(repoRoot, 'src', 'core', 'index.ts'), 'export const value = 1;\n');
   writeFileSync(join(repoRoot, 'AGENTS.md'), 'ignored projection output\n');
   writeFileSync(join(repoRoot, 'CLAUDE.md'), 'ignored projection output\n');
+  if (layers) writeLayerModel(repoRoot);
   if (git) {
     execFileSync('git', ['init'], { cwd: repoRoot, stdio: 'ignore' });
     execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoRoot });
@@ -218,6 +222,31 @@ extensions:
     execFileSync('git', ['commit', '-m', 'fixture'], { cwd: repoRoot, stdio: 'ignore' });
   }
   return { root, consumerRoot, repoRoot, binary };
+}
+
+const layerEdge = {
+  constraintId: 'constraint.architecture.layer-direction',
+  fromPath: 'src/core/operator/architecture-map.ts', toPath: 'src/effects/operator/architecture-map-worker.ts',
+  fromNode: 'component.operator.view-projections', toNode: 'component.operator.console-collectors',
+  fromLayer: 'core', toLayer: 'effects', severity: 'warning',
+} as const;
+
+function writeLayerModel(root: string): void {
+  fixtureWrite(root, '.archcontext/manifest.yaml', fixtureYaml({
+    schemaVersion: 'archcontext.manifest/v1', model: { layout: 'split', root: '.archcontext/model', layers: ['effects', 'core'] },
+    runtime: { contextBudgetBytes: 12288 },
+  }));
+  fixtureWrite(root, '.archcontext/model/constraints/layers.yaml', fixtureYaml({
+    schemaVersion: 'archcontext.constraint/v1', id: layerEdge.constraintId, name: 'Layer direction',
+    severity: 'warning', scope: {}, rule: { type: 'layer-direction' }, rationale: 'Core cannot import effects.',
+  }));
+  for (const [id, layer, path] of [[layerEdge.fromNode, 'core', layerEdge.fromPath], [layerEdge.toNode, 'effects', layerEdge.toPath]]) {
+    fixtureWrite(root, `.archcontext/model/nodes/${id}.yaml`, fixtureYaml({
+      schemaVersion: 'archcontext.node/v2', kind: 'component', id, name: id, parent: 'capability.test.core',
+      status: 'active', summary: 'Layer endpoint.', layer, source: { include: [path] },
+    }));
+    fixtureWrite(root, path, 'export {};\n');
+  }
 }
 
 /** A regular file that reports a Node version but carries no execute bit, as `node.exe` appears to `statSync`. */
@@ -485,6 +514,115 @@ buildArchitectureProjectionCommand().parse(['apply', '--json', '--request-id', $
 `);
   return spawnSync(process.execPath, [script], { cwd: f.repoRoot, env: { ...process.env, HOME: f.root }, encoding: 'utf8', timeout: 10000 });
 }
+
+describe('worktree constraint evidence', () => {
+  test('two checkouts at the same commit have distinct identities even without an index or projection writes', () => {
+    const f = fixture({ layers: true });
+    const other = join(f.root, 'other');
+    cpSync(f.repoRoot, other, { recursive: true });
+    const read = (root: string) => readArchitectureWorktreeConstraints(root, {
+      env: { ...process.env, ARCHCONTEXT_STATE_DIR: join(f.root, 'state') }, policy: { ...policy, provider: 'disabled' },
+    });
+    const first = read(f.repoRoot), second = read(other);
+    for (const result of [first, second]) {
+      expect(result).toMatchObject({ kind: 'observation', status: 'undetermined', coverage: 'unknown', reasonCodes: ['code-facts-unavailable'] });
+    }
+    if (first.kind !== 'observation' || second.kind !== 'observation') throw new Error('missing observation');
+    expect(first.snapshot.headSha).toBe(second.snapshot.headSha);
+    expect(first.snapshot.worktreeDigest).toBe(second.snapshot.worktreeDigest);
+    expect(first.snapshot.workspaceId).not.toBe(second.snapshot.workspaceId);
+  });
+
+  test('the pinned provider measures the new file pair as a warning and an empty set after revert', () => {
+    const f = fixture({ layers: true });
+    const env = { ...process.env, ARCHCONTEXT_STATE_DIR: join(f.root, 'state') };
+    const read = () => readArchitectureWorktreeConstraints(f.repoRoot, { env });
+    const path = join(f.repoRoot, layerEdge.fromPath);
+    const source = readFileSync(path, 'utf8');
+    writeFileSync(path, `import "../../effects/operator/architecture-map-worker";\n${source}`);
+    runArchctxIndexSeed(f.repoRoot, { policy, env });
+    const dirty = read();
+    expect(dirty).toMatchObject({
+      kind: 'observation', providerVersion: ARCHCTX_REQUIRED_VERSION, status: 'violated', coverage: 'complete',
+      reasonCodes: [], constraintIds: [layerEdge.constraintId], layerDirectionIds: [layerEdge.constraintId], violations: [layerEdge],
+    });
+    writeFileSync(path, source);
+    runArchctxIndexSeed(f.repoRoot, { policy, env });
+    const reverted = read();
+    expect(reverted).toMatchObject({ kind: 'observation', status: 'pass', coverage: 'complete', violations: [] });
+    if (dirty.kind !== 'observation' || reverted.kind !== 'observation') throw new Error('missing observation');
+    expect(dirty.snapshot.headSha).toBe(reverted.snapshot.headSha);
+    expect(dirty.snapshot.worktreeDigest).not.toBe(reverted.snapshot.worktreeDigest);
+    expect(dirty.rulesDigest).toBe(reverted.rulesDigest);
+    expect(JSON.stringify(dirty)).not.toContain(f.root);
+  });
+
+  function simulatedRead() {
+    const f = fixture({ layers: true });
+    const snapshot = readArchitectureProjectionSnapshot(f.repoRoot, { policy });
+    const provider = new ArchctxClient(f.repoRoot, ARCHCTX_REQUIRED_VERSION);
+    const report: DependencyConstraintEvaluationV1 & { warnings: string[] } = {
+      schemaVersion: 'archcontext.dependency-constraint-evaluation/v1', status: 'violated', coverage: 'complete',
+      reasonCodes: [], constraintIds: [layerEdge.constraintId], importEdgeCount: 1, unresolvedImports: [],
+      violations: [layerEdge], warnings: ['private /tmp/provider'],
+    };
+    const read = (data: unknown, after = snapshot, before = snapshot): WorktreeConstraintRead => {
+      let snapshots = 0;
+      const run = withSnapshot((_binary, args) => {
+        if (args[0] === 'export') return { status: 0, signal: null, stdout: JSON.stringify(provider.json(args)), stderr: '' };
+        if (args.join(' ') !== 'constraints check --json') throw new Error('unexpected command');
+        return { status: 0, signal: null, stdout: JSON.stringify({ schemaVersion: 'archcontext.envelope/v1', ok: true, requestId: 'constraints.check', data }), stderr: '' };
+      }, () => snapshots++ === 0 ? before : after);
+      return readArchitectureWorktreeConstraints(f.repoRoot, { run, nowMs: () => Date.UTC(2026, 11, 27) });
+    };
+    return { ...f, read, snapshot, report };
+  }
+
+  test('a moved input drops the report, even at the same commit, and a dirty model has no comparison', () => {
+    const { read, report, snapshot, repoRoot } = simulatedRead();
+    const other = { ...snapshot, workspaceId: 'workspace.0123456789abcdef' };
+    for (const change of [other, { repositoryId: 'repo.0123456789abcdef' }, { headSha: 'b'.repeat(40) }, { worktreeDigest: digest('9') }]) {
+      expect(read(report, { ...snapshot, ...change })).toEqual({ kind: 'gap', reason: 'inputs_moved' });
+    }
+    expect(read(report, other, other)).toMatchObject({ kind: 'observation', snapshot: other });
+    fixtureWrite(repoRoot, '.archcontext/model/constraints/layers.yaml', 'changed');
+    expect(read(report)).toEqual({ kind: 'gap', reason: 'model_worktree_dirty' });
+  });
+
+  test('partial findings survive, stale facts stay unknown, and unsafe or inconsistent answers cannot pass', () => {
+    const { read, report } = simulatedRead();
+    const partial = {
+      ...report, coverage: 'partial', reasonCodes: ['code-facts-truncated', 'layer-endpoint-unclassified', 'unresolved-import'],
+      unresolvedImports: [{ from: 'src/a.ts', specifier: 'private source' }],
+    } satisfies DependencyConstraintEvaluationV1;
+    const finding = read(partial);
+    expect(finding).toMatchObject({
+      kind: 'observation', measuredAt: '2026-12-27T00:00:00.000Z', status: 'violated', coverage: 'partial',
+      reasonCodes: partial.reasonCodes, violations: [layerEdge],
+    });
+    expect(JSON.stringify(finding)).not.toContain('private');
+    const stale = { status: 'undetermined', coverage: 'unknown', reasonCodes: ['code-facts-stale'], violations: [] };
+    expect(read({ ...report, ...stale })).toMatchObject({ kind: 'observation', ...stale });
+    for (const change of [
+      { ...stale, status: 'pass' }, { ...stale, status: 'pass', coverage: 'complete' },
+      { constraintIds: [] }, { constraintIds: [layerEdge.constraintId, '/private/rule'] }, { status: 'pass' }, { violations: [] },
+      ...[{ fromPath: '/private/file.ts' }, { toPath: 'C:/private/file.ts' }, { fromPath: '../file.ts' },
+        { fromLayer: undefined }, { toNode: 'component.unknown' }, { severity: 'notice' }].map(fields => ({ violations: [{ ...layerEdge, ...fields }] })),
+    ]) expect(read({ ...report, ...change })).toEqual({ kind: 'gap', reason: 'contract_invalid' });
+  });
+
+  test('transport, provider and contract failures stay distinct without diagnostics', () => {
+    const f = fixture({ git: false });
+    const read = (result: Partial<ArchctxProcessResult>) => readArchitectureWorktreeConstraints(f.repoRoot, {
+      consumerRoot: f.consumerRoot, run: () => ({ status: 1, signal: null, stdout: '', stderr: '/private/path', ...result }),
+    });
+    expect(read({ timedOut: true })).toEqual({ kind: 'gap', reason: 'timeout' });
+    expect(read({ launchFailed: true })).toEqual({ kind: 'gap', reason: 'launch_failed' });
+    expect(read({ stdout: '{}' })).toEqual({ kind: 'gap', reason: 'contract_invalid' });
+    expect(read({ stdout: JSON.stringify(failureEnvelope('projection.snapshot', knownFailure('AC_CODE_FACTS_UNAVAILABLE', 'index-missing'))) }))
+      .toEqual({ kind: 'gap', reason: 'archctx_refused', code: 'AC_CODE_FACTS_UNAVAILABLE', reasonCode: 'index-missing' });
+  });
+});
 
 describe('native architecture context', () => {
   let exported: NativeContextExportV1;

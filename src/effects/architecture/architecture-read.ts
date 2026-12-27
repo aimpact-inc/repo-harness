@@ -5,11 +5,12 @@
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { Worker } from 'node:worker_threads';
-import { REF_IMPACT_BATCH_REQUEST_SCHEMA_VERSION, NATIVE_CONTEXT_PROFILE, decodeContractDriftPacket, type ContractDriftPacketV1, type RefImpactBatchRequestV1, type RuntimeVerifyV1, architectureDocsProjectionManifestIssues, decodeArchitectureHistory, type ArchContextError, type ArchitectureDocsProjectionManifestV5, type ArchitectureHistory, type NativeContextExportV1 } from 'archctx-contracts';
+import { REF_IMPACT_BATCH_REQUEST_SCHEMA_VERSION, NATIVE_CONTEXT_PROFILE, decodeContractDriftPacket, digestJson, type ContractDriftPacketV1, type RefImpactBatchRequestV1, type RuntimeVerifyV1, architectureDocsProjectionManifestIssues, decodeArchitectureHistory, type ArchContextError, type ArchitectureDocsProjectionManifestV5, type ArchitectureHistory, type NativeContextExportV1 } from 'archctx-contracts';
 import { isRecord } from '../../core/evidence/is-record';
 import { capabilityRegistryFromNativeContext, type ArchcontextPathOwner } from '../../core/capabilities/registry';
-import { ARCHCTX_REQUIRED_VERSION, ARCHCONTEXT_MANIFEST, ArchctxClientError, decodeArchitectureHandEdits, decodeNativeContextExport, decodeRefImpactBatch, decodeRuntimeVerify, firstRenderChangeCommit, type DifferingRenderTarget, type NativeContextSource } from '../../core/architecture/projection';
+import { ARCHCTX_REQUIRED_VERSION, ARCHCONTEXT_MANIFEST, ArchctxClientError, decodeArchitectureHandEdits, decodeNativeContextExport, decodeRefImpactBatch, decodeRuntimeVerify, firstRenderChangeCommit, worktreeConstraintObservation, type DifferingRenderTarget, type NativeContextSource, type WorktreeConstraintRead } from '../../core/architecture/projection';
 import type { ArchctxProviderOptions } from '../../core/architecture/contracts';
 import { ARCH_VERIFY_CONTRACT_CODE, type ArchVerifyCheckErrorV1 } from '../../core/architecture/arch-verify';
 import {
@@ -22,8 +23,8 @@ import {
   type TierCheckResolution,
   type TierOwner,
 } from '../../core/ci/state-boundaries';
-import { gitExecFileSync } from '../git/runner';
-import { ArchctxClient } from './archctx-provider';
+import { gitExecFileSync, gitSpawnSync } from '../git/runner';
+import { ArchctxClient, remainingTimeout, sanitizeGitDiscoveryEnv } from './archctx-provider';
 import { loadArchitectureProjectionPolicy } from './projection-config';
 
 /** A cold `archctx history` derives every model revision (10.9 s for 50 milestones), so it has its own limit. */
@@ -230,6 +231,85 @@ export function readArchitectureView(
     if (isRecord(value) && value.ok === false && isRecord(value.error)) return { ok: false, error: value.error };
   } catch { return { ok: false, error: null }; }
   return { ok: false, error: null };
+}
+
+function constraintGit(root: string, args: string[], options: ArchctxProviderOptions): string | null {
+  const result = gitSpawnSync(['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
+    cwd: root, encoding: 'utf8', timeout: remainingTimeout(options, 30_000, 'constraint inputs'),
+    maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...(options.env ?? process.env), GIT_LITERAL_PATHSPECS: '1', GIT_NO_LAZY_FETCH: '1' },
+  });
+  if (options.deadlineMs !== undefined && (result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') {
+    throw new ArchctxClientError({ code: 'RH_ARCHCTX_TIMEOUT', action: 'retry', message: 'constraint inputs timed out' });
+  }
+  return result.error || result.signal || result.status !== 0 ? null : result.stdout;
+}
+
+/**
+ * Native export omits constraint declarations. The committed tree binds their paths
+ * and blob ids. Only the declaration can tell which evaluated ids use layer-direction.
+ */
+export function layerDirectionConstraints(root: string, commit: string, options: ArchctxProviderOptions = {}) {
+  const listing = constraintGit(root, ['ls-tree', '-r', '-z', commit, '--', '.archcontext/model/constraints/'], options);
+  if (listing === null) return null;
+  const ids = new Set<string>();
+  for (const entry of listing.split('\0')) {
+    const path = entry.slice(entry.indexOf('\t') + 1);
+    if (!/\.(?:ya?ml|md)$/.test(path)) continue;
+    const blob = constraintGit(root, ['cat-file', 'blob', `${commit}:${path}`], options);
+    if (blob === null) return null;
+    let constraint: unknown;
+    try { constraint = Bun.YAML.parse(blob); } catch { return null; }
+    if (isRecord(constraint) && isRecord(constraint.rule) && constraint.rule.type === 'layer-direction' && typeof constraint.id === 'string') ids.add(constraint.id);
+  }
+  return { ids, digest: digestJson(listing) };
+}
+
+/** One deadline covers both snapshots, the committed rules and the read-only evaluation. */
+export function readArchitectureWorktreeConstraints(repoRoot: string, options: ArchctxProviderOptions = {}): WorktreeConstraintRead {
+  const now = options.nowMs ?? Date.now;
+  const bounded = {
+    ...options, env: sanitizeGitDiscoveryEnv(options.env ?? process.env),
+    deadlineMs: Math.min(options.deadlineMs ?? Infinity, now() + ARCHITECTURE_VIEW_TIMEOUT_MS),
+  };
+  try {
+    const client = new ArchctxClient(repoRoot, ARCHCTX_REQUIRED_VERSION, bounded);
+    const snapshot = client.projectionSnapshot(ARCHITECTURE_VIEW_TIMEOUT_MS);
+    // ArchContext also reads ignored declarations, which the projection digest cannot see.
+    const modelChanges = () => constraintGit(repoRoot, [
+      'status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching', '--', ARCHCONTEXT_MANIFEST, '.archcontext/model',
+    ], bounded);
+    const before = modelChanges();
+    if (before === null) return { kind: 'gap', reason: 'git_read_failed' };
+    if (before !== '') return { kind: 'gap', reason: 'model_worktree_dirty' };
+    const context = readArchitectureNativeContext(repoRoot, { kind: 'ref', commit: snapshot.headSha }, bounded);
+    if (context.model.layers === undefined) return { kind: 'gap', reason: 'model_layers_undeclared' };
+    const constraints = layerDirectionConstraints(repoRoot, snapshot.headSha, bounded);
+    if (constraints === null) return { kind: 'gap', reason: 'git_read_failed' };
+    if (constraints.ids.size === 0) return { kind: 'gap', reason: 'layer_direction_undeclared' };
+
+    const report = client.json(['constraints', 'check', '--json'], ARCHITECTURE_VIEW_TIMEOUT_MS);
+    const measuredAt = new Date(now()).toISOString();
+    if (!isDeepStrictEqual(snapshot, client.projectionSnapshot(ARCHITECTURE_VIEW_TIMEOUT_MS))) return { kind: 'gap', reason: 'inputs_moved' };
+    const after = modelChanges();
+    if (after === null) return { kind: 'gap', reason: 'git_read_failed' };
+    if (after !== '') return { kind: 'gap', reason: 'inputs_moved' };
+    if (!isRecord(report) || report.requestId !== 'constraints.check') return { kind: 'gap', reason: 'contract_invalid' };
+    return worktreeConstraintObservation(report.data, {
+      snapshot, measuredAt, providerVersion: client.resolved.version,
+      rulesDigest: digestJson({ model: context.inputDigest, constraints: constraints.digest }),
+    }, constraints.ids, context.model);
+  } catch (error) {
+    if (error instanceof ArchctxClientError) {
+      if (error.code === 'RH_ARCHCTX_TIMEOUT') return { kind: 'gap', reason: 'timeout' };
+      if (error.code === 'RH_ARCHCTX_LAUNCH_FAILED') return { kind: 'gap', reason: 'launch_failed' };
+      if (error.code.startsWith('AC_')) {
+        const reasonCode = error.reasonCode ?? null;
+        if (reasonCode === null || /^[a-z][a-z0-9-]*$/.test(reasonCode)) return { kind: 'gap', reason: 'archctx_refused', code: error.code, reasonCode };
+      }
+    }
+    return { kind: 'gap', reason: 'contract_invalid' };
+  }
 }
 
 export function readArchitectureImpactBatch(
