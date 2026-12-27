@@ -371,6 +371,19 @@ function removeIsolatedWorktree(repoPath: string, parentDir: string, worktreePat
   rmSync(parentDir, { recursive: true, force: true });
 }
 
+/** The URL of the new pull request; null when gh is missing or fails. */
+async function openPullRequest(cwd: string, env: NodeJS.ProcessEnv, head: string, title: string, body: string): Promise<string | null> {
+  try {
+    const gh = Bun.spawn(['gh', 'pr', 'create', '--head', head, '--title', title, '--body', body], {
+      cwd, env, stdin: 'ignore', stdout: 'pipe', stderr: 'ignore',
+    });
+    const url = (await new Response(gh.stdout).text()).trim();
+    return await gh.exited === 0 && /^https:\/\//u.test(url) ? url : null;
+  } catch {
+    return null;
+  }
+}
+
 interface DocsDeliveryResult {
   readonly ok: boolean;
   readonly delivery: ArchitectureDocsDelivery;
@@ -414,13 +427,8 @@ async function deliverWorktreeChanges(input: {
   } catch {
     return { ...local, ok: false, note: `Could not push. The result is on the local branch ${branch}.` };
   }
-  const create = Bun.spawn(['gh', 'pr', 'create', '--head', branch, '--title', message, '--body', `Automated architecture docs update (${input.action}).`], {
-    cwd: input.repoPath, env, stdin: 'ignore', stdout: 'pipe', stderr: 'ignore',
-  });
-  const prUrl = (await new Response(create.stdout).text()).trim();
-  if (await create.exited !== 0 || !/^https:\/\//u.test(prUrl)) {
-    return { ...local, ok: false, note: `Pushed ${branch}, but could not open a pull request.` };
-  }
+  const prUrl = await openPullRequest(input.repoPath, env, branch, message, `Automated architecture docs update (${input.action}).`);
+  if (prUrl === null) return { ...local, ok: false, note: `Pushed ${branch}, but could not open a pull request.` };
   await git(input.repoPath, 'update-ref', '-d', ref, commitSha);
   return { ok: true, delivery: 'pull_request', prUrl, branch, commitSha, note: `Opened a pull request from ${branch}.` };
 }

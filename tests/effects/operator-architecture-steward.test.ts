@@ -560,6 +560,13 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
       const heads = git('ls-remote', '--heads', 'origin').stdout.toString();
       for (const head of delivered) expect(heads).toContain(head);
 
+      // A gh that cannot start leaves the result on the local branch, as a failed push does.
+      writeFileSync(join(bin, 'gh'), '#!/missing/interpreter\n', { mode: 0o755 });
+      const noGhRes = await postRun('sync_projection');
+      const noGh = await waitRun(((await noGhRes.json()) as { run_id: string }).run_id);
+      expect(noGh).toMatchObject({ state: 'failed', delivery: 'local_branch', pr_url: null });
+      expect(revision(noGh.branch!)).toBe(noGh.commit_sha!);
+
       rmSync(remote, { recursive: true, force: true });
       const headBefore = git('rev-parse', 'HEAD').stdout.toString().trim();
       const remoteFailRes = await postRun('sync_projection');
