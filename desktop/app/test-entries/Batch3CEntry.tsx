@@ -782,6 +782,30 @@ function Batch3CTestRoot() {
           initialDetail={SAMPLE_DETAIL}
           initialRefactor={SAMPLE_REFACTOR}
           initialHistory={SAMPLE_TIMELINE}
+          initialDocsStatus={{
+            protocol: 1,
+            kind: "architecture_docs_status",
+            repository_id: REPO_ID,
+            head_sha: null,
+            adopted: true,
+            projection_fresh: false,
+            archimap_present: true,
+            stale_anchors: 0,
+            unapplied_adrs: 0,
+            recommended_action: "sync_projection",
+            active_run_id: null,
+          }}
+          dispatchDocsRun={async (input) => ({
+            state: "ok",
+            value: {
+              protocol: 1,
+              kind: "architecture_docs_run_accepted",
+              run_id: "11111111-1111-4111-8111-111111111111",
+              repository_id: input.repository_id,
+              action: input.action,
+              mode: input.action === "sync_projection" ? "cli" : "agent",
+            },
+          })}
         />
         <If when={openedDoc()}>
           {(path) => <Text testID="arch-opened-doc">{path()}</Text>}

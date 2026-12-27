@@ -46,6 +46,12 @@ import {
   type Timeline,
 } from "./ArchitectureHistory";
 import {
+  ArchitectureDocsActionBar,
+  type ArchitectureDocsRunDispatcher,
+} from "./ArchitectureDocsActionBar";
+import type { ArchitectureDocsStatusReader } from "./architecture-docs-api";
+import type { ArchitectureDocsStatusV1 } from "@rh/core/operator/architecture-docs-action";
+import {
   ArchitectureMap,
   type ArchitectureSelect,
   type ArchitectureSelections,
@@ -663,6 +669,9 @@ export interface ArchitectureWorkspaceProps {
   readonly readMap?: ArchitectureMapReader;
   readonly readHistory?: HistoryReader;
   readonly readConditional?: ArchitectureConditionalReader;
+  readonly initialDocsStatus?: ArchitectureDocsStatusV1 | null;
+  readonly readDocsStatus?: ArchitectureDocsStatusReader;
+  readonly dispatchDocsRun?: ArchitectureDocsRunDispatcher;
 }
 
 export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
@@ -676,6 +685,8 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
 
   const repoId = () => props.repositoryId!;
   const view = signal<ArchitectureView>("map");
+  const docsRefresh = signal(0);
+  const effectiveGeneration = () => props.refreshGeneration + docsRefresh();
   // List mode of the module drawer: the module list without an open module.
   const browsing = signal(false);
   const drawerOpen = () => props.moduleId !== null || browsing();
@@ -883,6 +894,16 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
               </TabsList>
             </Tabs>
             {provenance()}
+            <ArchitectureDocsActionBar
+              repositoryId={repoId()}
+              origin={props.origin}
+              refreshGeneration={effectiveGeneration()}
+              initialStatus={props.initialDocsStatus}
+              readStatus={props.readDocsStatus}
+              dispatchRun={props.dispatchDocsRun}
+              onOpenDoc={props.onOpenDoc}
+              onCompleted={() => docsRefresh.update((n) => n + 1)}
+            />
           </View>
 
           <If when={view() === "history"}>
@@ -892,7 +913,7 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
               github={props.github}
               read={props.readHistory}
               initialTimeline={props.initialHistory}
-              refreshGeneration={props.refreshGeneration}
+              refreshGeneration={effectiveGeneration()}
               selection={selections().history ?? null}
               select={handleSelect}
               onSummary={handleHistorySummary}
@@ -906,7 +927,7 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
               read={props.readMap}
               initialMap={props.initialMap}
               initialLayer={props.initialLayer}
-              refreshGeneration={props.refreshGeneration}
+              refreshGeneration={effectiveGeneration()}
               selections={selections()}
               select={handleSelect}
               onModule={(id) => props.onModule(id)}

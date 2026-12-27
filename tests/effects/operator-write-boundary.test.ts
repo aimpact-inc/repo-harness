@@ -65,11 +65,12 @@ describe('operator structural write boundary', () => {
       'repository_documentation_language_write', 'repository_project_profile_write', 'settings_agents_write', 'settings_seats_write',
       'settings_seat_overrides_write', 'settings_seat_overrides_revoke',
       'architecture_repairs',
+      'architecture_docs_runs',
     ];
     const postRoutes = ['home_bbs', 'conversation_read', 'conversation_close', ...admittedWrites];
     expect(writeRouteIds(OPERATOR_ROUTES)).toEqual(postRoutes);
     expect(OPERATOR_ROUTES.filter(route => route.write).map(route => route.id)).toEqual(admittedWrites);
-    expect(admittedWrites).toHaveLength(13);
+    expect(admittedWrites).toHaveLength(14);
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
       const mutation: OperatorRouteV1 = { id: 'fake_write', method, pattern: '/api/v1/fleet/tasks/anything', write: false };
       expect(writeRouteIds([...OPERATOR_ROUTES, mutation])).toEqual([...postRoutes, 'fake_write']);
@@ -142,6 +143,9 @@ describe('operator structural write boundary', () => {
       'architecture_drift',
       'architecture_repairs',
       'architecture_repair',
+      'architecture_docs_status',
+      'architecture_docs_runs',
+      'architecture_docs_run',
     ]);
     expect(patterns.get('health')).toBe(OPERATOR_HEALTH_PATH);
     expect(patterns.get('runtime_status')).toBe(OPERATOR_RUNTIME_STATUS_PATH);
