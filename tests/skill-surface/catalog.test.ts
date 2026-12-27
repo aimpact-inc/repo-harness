@@ -15,6 +15,7 @@ import {
   type SkillSurfaceCatalog,
 } from "../../src/core/skill-surface/catalog";
 import { PLUGIN_IDS } from "../../src/core/skill-surface/plugin-manifest";
+import { readSkillSurfaceCatalog } from "../../src/effects/skill-catalog";
 
 const ROOT = join(import.meta.dir, "..", "..");
 const MANIFEST_PATH = join(ROOT, "assets", "skill-commands", "manifest.json");
@@ -101,6 +102,12 @@ describe("skill-surface catalog: absence vs. declared-missing", () => {
 
   test("rejects invalid JSON", () => {
     expect(codes(parseSkillSurfaceCatalog("{not json"))).toEqual(["INVALID_JSON"]);
+  });
+
+  // Windows reports a path through a file as ENOENT.
+  test.skipIf(process.platform === "win32")("a package root that is not readable as a directory keeps its own error", () => {
+    expect(() => readSkillSurfaceCatalog(join(ROOT, "src"))).toThrow("MANIFEST_MISSING");
+    expect(() => readSkillSurfaceCatalog(join(ROOT, "package.json"))).toThrow("ENOTDIR");
   });
 });
 

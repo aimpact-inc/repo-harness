@@ -312,6 +312,15 @@ function fail(error: unknown): void {
   process.exitCode = 1;
 }
 
+/** The flags of every command that works on recorded decisions. `recommendations` scans first and declares its own order. */
+function decisionFlags(command: Command, importNodeLimitHelp = 'Same limit the suggestion was scanned with') {
+  return command
+    .option('--import-node-limit <n>', importNodeLimitHelp, parseImportNodeLimit)
+    .option('--repo <path>', 'Repository root', '.')
+    .option('--timeout-ms <ms>', `Per archctx call timeout in ms (default ${REFACTOR_DEFAULT_TIMEOUT_MS}, max ${REFACTOR_MAX_TIMEOUT_MS})`, parseTimeoutMs)
+    .option('--json', 'Output machine-readable JSON');
+}
+
 export function buildRefactorCommand(): Command {
   const command = declareCommandEnvironment(new Command('refactor'), 'both').description('Show measured refactor suggestions, verify outcomes, and record user decisions');
   command.command('recommendations')
@@ -331,18 +340,14 @@ export function buildRefactorCommand(): Command {
         if (value.status === 'unavailable' || value.status === 'proof_required') process.exitCode = 1;
       } catch (error) { fail(error); }
     });
-  command.command('decide')
+  decisionFlags(command.command('decide')
     .description('Record a Git-tracked user decision on one recommendation in .archcontext/refactor-decisions/')
     .argument('<recommendation-id>')
     .argument('<decision>', REFACTOR_DECISIONS.join('|'))
     .requiredOption('--reason <text>', 'Why the user decided this way')
     .option('--kill-symbol <path#symbol>', 'Require a symbol to be absent on verify (repeatable; accept only)', collectValues)
     .option('--kill-path <repo-relative-path>', 'Require a tracked file path to be absent on verify (repeatable; accept only)', collectValues)
-    .option('--kill-relation <relation-id>', 'Require a model relation id to be absent on verify (repeatable; accept only)', collectValues)
-    .option('--import-node-limit <n>', 'Same limit the suggestion was scanned with', parseImportNodeLimit)
-    .option('--repo <path>', 'Repository root', '.')
-    .option('--timeout-ms <ms>', `Per archctx call timeout in ms (default ${REFACTOR_DEFAULT_TIMEOUT_MS}, max ${REFACTOR_MAX_TIMEOUT_MS})`, parseTimeoutMs)
-    .option('--json', 'Output machine-readable JSON')
+    .option('--kill-relation <relation-id>', 'Require a model relation id to be absent on verify (repeatable; accept only)', collectValues))
     .action(async (
       recommendationId: string,
       decision: string,
@@ -379,13 +384,9 @@ export function buildRefactorCommand(): Command {
         process.stdout.write(options.json ? `${JSON.stringify(result, null, 2)}\n` : formatRefactorDecide(result, resolveDecisionCommitRoot(targetRepo)));
       } catch (error) { fail(error); }
     });
-  command.command('verify')
+  decisionFlags(command.command('verify')
     .description('Re-measure HEAD live against one recorded recommendation decision (read-only)')
-    .argument('<recommendation-id>')
-    .option('--import-node-limit <n>', 'Override the code-facts import read cap', parseImportNodeLimit)
-    .option('--repo <path>', 'Repository root', '.')
-    .option('--timeout-ms <ms>', `Per archctx call timeout in ms (default ${REFACTOR_DEFAULT_TIMEOUT_MS}, max ${REFACTOR_MAX_TIMEOUT_MS})`, parseTimeoutMs)
-    .option('--json', 'Output machine-readable JSON')
+    .argument('<recommendation-id>'), 'Override the code-facts import read cap')
     .action(async (recommendationId: string, options: { importNodeLimit?: number; repo: string; timeoutMs?: number; json?: boolean }, cmd: Command) => {
       try {
         const { verifyRefactorRecommendation } = await import('./refactor-actions');
@@ -404,15 +405,11 @@ export function buildRefactorCommand(): Command {
         if (result.disposition !== 'resolved') process.exitCode = 1;
       } catch (error) { fail(error); }
     });
-  command.command('resolve')
+  decisionFlags(command.command('resolve')
     .description('Mark a verified recommendation resolved in .archcontext/refactor-decisions/')
     .argument('<recommendation-id>')
     .requiredOption('--resolution-digest <digest>', 'Attested resolution digest from rh arch refactor verify')
-    .requiredOption('--reason <text>', 'Why this recommendation is resolved')
-    .option('--import-node-limit <n>', 'Same limit the suggestion was scanned with', parseImportNodeLimit)
-    .option('--repo <path>', 'Repository root', '.')
-    .option('--timeout-ms <ms>', `Per archctx call timeout in ms (default ${REFACTOR_DEFAULT_TIMEOUT_MS}, max ${REFACTOR_MAX_TIMEOUT_MS})`, parseTimeoutMs)
-    .option('--json', 'Output machine-readable JSON')
+    .requiredOption('--reason <text>', 'Why this recommendation is resolved'))
     .action(async (
       recommendationId: string,
       options: { resolutionDigest: string; reason: string; importNodeLimit?: number; repo: string; timeoutMs?: number; json?: boolean },
@@ -430,13 +427,9 @@ export function buildRefactorCommand(): Command {
         process.stdout.write(options.json ? `${JSON.stringify(result, null, 2)}\n` : formatRefactorResolve(result, resolveDecisionCommitRoot(targetRepo)));
       } catch (error) { fail(error); }
     });
-  command.command('list')
+  decisionFlags(command.command('list')
     .description('List Git-tracked refactor decisions and best-effort open findings')
-    .option('--status <status>', `Filter by status (${REFACTOR_LIST_STATUSES.join('|')})`)
-    .option('--import-node-limit <n>', 'Same limit the suggestion was scanned with', parseImportNodeLimit)
-    .option('--repo <path>', 'Repository root', '.')
-    .option('--timeout-ms <ms>', `Per archctx call timeout in ms (default ${REFACTOR_DEFAULT_TIMEOUT_MS}, max ${REFACTOR_MAX_TIMEOUT_MS})`, parseTimeoutMs)
-    .option('--json', 'Output machine-readable JSON')
+    .option('--status <status>', `Filter by status (${REFACTOR_LIST_STATUSES.join('|')})`))
     .action(async (options: { status?: string; importNodeLimit?: number; repo: string; timeoutMs?: number; json?: boolean }) => {
       try {
         if (options.status !== undefined && !REFACTOR_LIST_STATUSES.includes(options.status as RecommendationStatus)) {
@@ -451,13 +444,9 @@ export function buildRefactorCommand(): Command {
         process.stdout.write(options.json ? `${JSON.stringify(result, null, 2)}\n` : formatRefactorList(result));
       } catch (error) { fail(error); }
     });
-  command.command('show')
+  decisionFlags(command.command('show')
     .description('Show one Git-tracked refactor decision and best-effort live finding')
-    .argument('<recommendation-id>')
-    .option('--import-node-limit <n>', 'Same limit the suggestion was scanned with', parseImportNodeLimit)
-    .option('--repo <path>', 'Repository root', '.')
-    .option('--timeout-ms <ms>', `Per archctx call timeout in ms (default ${REFACTOR_DEFAULT_TIMEOUT_MS}, max ${REFACTOR_MAX_TIMEOUT_MS})`, parseTimeoutMs)
-    .option('--json', 'Output machine-readable JSON')
+    .argument('<recommendation-id>'))
     .action(async (recommendationId: string, options: { importNodeLimit?: number; repo: string; timeoutMs?: number; json?: boolean }) => {
       try {
         const { showRecordedRefactorRecommendation } = await import('./refactor-actions');
