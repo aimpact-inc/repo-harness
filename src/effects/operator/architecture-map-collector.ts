@@ -1,7 +1,7 @@
 // Background architecture map collector (PRD G11). It runs only in the
 // `operator serve` process on a timer; GET reads `read()` and starts no work.
 //
-// Each cycle reads the repository registry, then runs one child process per
+// A full cycle reads the repository registry, then runs one child process per
 // registered repository, because the model export, git and archctx run
 // synchronously. The child is the setup collector's supervised process: it
 // leads its own process group, which the deadline and close kill. Line counts
@@ -13,6 +13,9 @@
 // names the commit it describes. The working-tree constraints are the one part
 // with a history: this process keeps each checkout's clean baseline in memory
 // and compares the child's newest read with it.
+//
+// `architecture-map-watch.ts` finds an edit in a checkout whose map a page
+// shows. The cycle that it asks for reads only that repository.
 
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -41,9 +44,10 @@ import { PROCESS_GROUP_CALL_TIMEOUT_OVERHEAD_MS } from '../process-runner';
 import { runSetupProcess, type SetupProcessRunner } from '../setup/collector';
 import { executionChildEnvironment } from '../git/execution-child-environment';
 import { keepObservation, readRepository, startObservationLoop, type RepositoryObservation } from '../observation-loop';
+import { startArchitectureMapWatch } from './architecture-map-watch';
 import { ARCHITECTURE_MAP_CONSTRAINT_BUDGET_MS, ARCHITECTURE_MAP_PR_BUDGET_MS } from './architecture-map-worker';
 
-/** The model changes with commits; a cycle costs about 5 s of archctx and git per repository. */
+/** The gap between two full cycles; each costs about 5 s of archctx and git per repository. */
 export const ARCHITECTURE_MAP_COLLECT_INTERVAL_MS = 5 * 60_000;
 // Keep the other reads' 120 s allowance when the PR layer and the constraint
 // read spend their full budgets, including the provider's process-group
@@ -58,6 +62,8 @@ export type ArchitectureMapRepositoryCache =
 export interface ArchitectureMapCollectorOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly interval_ms?: number;
+  /** The gap between two change checks, which is also the quiet period of a changed tree. */
+  readonly watch_interval_ms?: number;
   readonly timeout_ms?: number;
   readonly run_process?: SetupProcessRunner;
   /** The open PRs from the Dev Activity cache; without it the PR impact layer stays `dev_activity_pending`. */
@@ -79,10 +85,14 @@ export interface ArchitectureConstraintEvidence {
 }
 
 export interface ArchitectureMapCollectorHandle {
-  /** Cache read only; never starts work. */
+  /** Cache read only; never starts work. It records that a page shows this map, which the change check needs. */
   readonly read: (repositoryId: string) => ArchitectureMapRepositoryCache;
-  /** Asks for a cycle. Requests that arrive while one runs share the next one, which then starts at once. */
-  readonly wake: () => void;
+  /**
+   * Asks for a child of one repository, or for a full cycle. Requests that arrive while a
+   * cycle runs share the next one, which then starts at once. A full cycle that is still
+   * busy with other repositories serves a repository before them.
+   */
+  readonly wake: (repositoryId?: string) => void;
   /**
    * The constraint evidence of a child that starts after this call. The running
    * cycle serves it when it has not reached the repository yet. null: that child
@@ -132,13 +142,15 @@ function childResult(stdout: string, repositoryId: string, tests: (repositoryId:
   return { cache: childMap(record, repositoryId, tests), constraints: childConstraints(record.constraints) };
 }
 
+interface Checkout { readonly id: string; readonly path: string }
+
 interface Waiter {
   readonly repositoryId: string;
   readonly settle: (evidence: ArchitectureConstraintEvidence | null) => void;
 }
 
 /**
- * Collect at start, or once `first_cycle_after` settles, then every interval after the previous cycle settles.
+ * Collect at start, or once `first_cycle_after` settles, then every interval after the previous full cycle settles.
  * Cycles never overlap. A repository is published when its child returns, not when the cycle ends.
  * Keep rule: a repository whose child fails keeps no older map, because the map always names the commit it
  * describes. A cycle that throws keeps the last cache.
@@ -154,8 +166,13 @@ export function startArchitectureMapCollector(options: ArchitectureMapCollectorO
   const settleWaiters = (which: (waiter: Waiter) => boolean) => {
     for (const waiter of [...waiters].filter(which)) { waiters.delete(waiter); waiter.settle(null); }
   };
+  /** The repositories to read before the next full cycle. */
+  const changed = new Set<string>();
   let requested = false;
   let closed = false;
+  // A cycle of one repository does not postpone the others, so the full cycle keeps its own due time.
+  const interval = options.interval_ms ?? ARCHITECTURE_MAP_COLLECT_INTERVAL_MS;
+  let fullDue = 0;
 
   const collect = async (repositoryId: string, measured: WorktreeConstraintObservation | null, signal: AbortSignal): Promise<ChildResult> => {
     const pullRequests = options.read_pull_requests?.(repositoryId) ?? { state: 'unavailable', reason: 'dev_activity_pending' };
@@ -192,10 +209,17 @@ export function startArchitectureMapCollector(options: ArchitectureMapCollectorO
     return { map: composed, evidence: { section, snapshot } };
   };
 
+  const wake = (repositoryId?: string) => {
+    if (repositoryId === undefined) requested = true; else changed.add(repositoryId);
+    loop.wake();
+  };
+  const watch = startArchitectureMapWatch({ env, interval_ms: options.watch_interval_ms, changed: wake });
   const loop = startObservationLoop<RepositoryObservation<ArchitectureMapRepositoryCache>, ArchitectureMapUnavailableReason>({
     cycle: async ({ signal, previous, publish }) => {
+      const held = previous.state === 'observed' && previous.value.registry === 'ok' ? previous.value.repositories : null;
+      const full = requested || waiters.size > 0 || held === null || performance.now() >= fullDue;
       requested = false;
-      let repos: readonly { readonly id: string; readonly path: string }[] = [];
+      let repos: readonly Checkout[] = [];
       try {
         try { repos = readRepoHarnessRegistryStrictSnapshot({ env }).repos; }
         catch { return { state: 'observed', value: { registry: 'failed' } }; }
@@ -203,14 +227,21 @@ export function startArchitectureMapCollector(options: ArchitectureMapCollectorO
         // A repository is published when its child returns, not when the cycle ends. Each cycle starts
         // from the previous cycle's repositories, so a repository not reached yet keeps its older map,
         // as `states = new Map(states).set(id, cache)` did on main.
-        const next = new Map<string, ArchitectureMapRepositoryCache>(
-          previous.state === 'observed' && previous.value.registry === 'ok' ? previous.value.repositories : []);
-        // One repository at a time: each child runs archctx and git over the whole tree. A repository that a caller waits for goes first.
-        const left = [...repos];
+        const next = new Map<string, ArchitectureMapRepositoryCache>(held ?? []);
+        // One repository at a time: each child runs archctx and git over the whole tree. A repository that a caller waits for or that changed goes first.
+        let left: readonly Checkout[] = full ? repos : repos.filter(repo => changed.has(repo.id));
+        let again = false;
         while (left.length > 0) {
+          const first = left.find(entry => changed.has(entry.id) || [...waiters].some(waiter => waiter.repositoryId === entry.id));
+          // A change that follows the repository's own read does not wait for all the others, but at least every second child serves them.
+          const reread: Checkout | undefined = first === undefined && !again ? repos.find(entry => changed.has(entry.id)) : undefined;
+          const repo = first ?? reread ?? left[0]!;
+          again = reread !== undefined;
+          // Before the mark, so that a change during the mark asks for one more child.
+          changed.delete(repo.id);
+          await watch.mark(repo.path, signal);
           if (signal.aborted) return { state: 'unavailable', reason: 'architecture_map_process_failed' };
-          const awaited = left.findIndex(repo => [...waiters].some(waiter => waiter.repositoryId === repo.id));
-          const [repo] = left.splice(Math.max(awaited, 0), 1) as [typeof left[number]];
+          left = left.filter(entry => entry !== repo);
           const served = [...waiters].filter(waiter => waiter.repositoryId === repo.id);
           for (const waiter of served) waiters.delete(waiter);
           let evidence: ArchitectureConstraintEvidence | null = null;
@@ -228,7 +259,7 @@ export function startArchitectureMapCollector(options: ArchitectureMapCollectorO
               if (constraints.kind === 'observation') advance(repo.path, constraints, { commit: constraints.snapshot.headSha, archctx_version: constraints.providerVersion });
               next.set(repo.id, cache);
             }
-            publish({ registry: 'ok', repositories: new Map(next), complete: false });
+            publish({ registry: 'ok', repositories: new Map(next), complete: !full });
           } finally {
             for (const waiter of served) waiter.settle(evidence);
           }
@@ -239,19 +270,22 @@ export function startArchitectureMapCollector(options: ArchitectureMapCollectorO
       } finally {
         // A repository that this cycle cannot name has no child to wait for.
         settleWaiters(waiter => !repos.some(repo => repo.id === waiter.repositoryId));
+        for (const id of changed) if (!repos.some(repo => repo.id === id)) changed.delete(id);
+        if (full) fullDue = performance.now() + interval;
       }
     },
     keep: keepObservation,
     failure: 'architecture_map_process_failed',
-    interval_ms: () => (requested || waiters.size > 0 ? 0 : options.interval_ms ?? ARCHITECTURE_MAP_COLLECT_INTERVAL_MS),
+    interval_ms: () => (requested || waiters.size > 0 || changed.size > 0 ? 0 : Math.max(0, fullDue - performance.now())),
     first_cycle_after: options.first_cycle_after,
   });
   return Object.freeze({
     read: (repositoryId: string): ArchitectureMapRepositoryCache => {
+      watch.use(repositoryId);
       const read = readRepository(loop.read(), repositoryId, 'architecture_map_pending');
       return 'value' in read ? read.value : { state: 'unavailable', reason: read.reason };
     },
-    wake: () => { requested = true; loop.wake(); },
+    wake,
     measure: (repositoryId: string, signal: AbortSignal) => new Promise<ArchitectureConstraintEvidence | null>(resolve => {
       if (closed || signal.aborted) { resolve(null); return; }
       const waiter: Waiter = { repositoryId, settle: resolve };
@@ -264,7 +298,7 @@ export function startArchitectureMapCollector(options: ArchitectureMapCollectorO
     close: () => {
       closed = true;
       settleWaiters(() => true);
-      return loop.close();
+      return Promise.all([watch.close(), loop.close()]).then(() => {});
     },
   });
 }

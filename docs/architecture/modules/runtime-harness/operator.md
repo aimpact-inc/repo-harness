@@ -437,7 +437,7 @@ with an instruction to use the shared setting. Existing paths remain readable.
 
 | 决策 | 权衡 |
 | --- | --- |
-| 后台 collector 加内存缓存，GET 只读缓存 | GET 延迟固定，也不会因为请求启动 git 或 gh。代价是数据有延迟：开发活动最多 60 秒（`src/effects/dev-activity/collector.ts:31`），setup 最多 10 分钟（`src/effects/setup/collector.ts:19`），notify 和 docs 最多 60 秒，Bot access 最多 5 分钟，每日测试结果最多 15 分钟，架构底图最多 5 分钟加一个周期的运行时间。快照里的 `collected_at` 显示数据年龄。 |
+| 后台 collector 加内存缓存，GET 只读缓存 | GET 延迟固定，也不会因为请求启动 git 或 gh。代价是数据有延迟：开发活动最多 60 秒（`src/effects/dev-activity/collector.ts:31`），setup 最多 10 分钟（`src/effects/setup/collector.ts:19`），notify 和 docs 最多 60 秒，Bot access 最多 5 分钟，每日测试结果最多 15 分钟，架构底图最多 5 分钟加一个周期的运行时间；页面正在读取底图的检出有改动时，几秒内就开始只读该仓库的周期（`src/effects/operator/architecture-map-watch.ts`）。快照里的 `collected_at` 显示数据年龄。 |
 | tests collector 只为新的每日运行下载 artifact | `gh run download` 把 JUnit 和测试投影写到 repo-harness home 下，GET 只读解析后的内存值。代价是数据只到最新一次完成的每日运行，运行的 channel 固定为 `daily_full`。 |
 | setup check builder 在子进程里运行 | builder 是同步代码。子进程让服务端事件循环保持空闲（PR #611）。代价是每个周期启动一个进程。子进程是新进程组的组长。90 秒期限或服务关闭时，整个进程组被 kill（`setup/collector.ts:8`）。 |
 | 慢读取放进受监督的 worker 进程 | 慢 git 不阻塞事件循环（PR #590 有对应测试）。代价是进程管理代码集中在 `server.ts`。该文件现在有 1766 行。 |
@@ -499,6 +499,17 @@ The host installer, shared skill roots and catalog retain those responsibilities
 
 - `rh operator serve` cuts over to Protocol 4 JSON stdout (`{ protocol: 4, url, write_token }`) and `X-Repo-Harness-Write-Token` header auth, with no static browser bundle, static asset serving, or `repo-harness-operator-web` package.
 - ChangeSet `changeset.operator-retire-web-console` removes `component.operator.web-console`, its three outgoing relations, and the five retired browser UI state machines (`architecture-first-map`, `architecture-tabs-segment`, `boss-command-room`, `office-room`, `read-loop`); moves `docs/design/operator-console/design-system/**` ownership to `capability.runtime-harness.operator`; and keeps `flow.operator.dev-activity` server-side (`http-reader` -> `activity-feeds`) and `state-machine.operator.resident-collector`.
+
+### Change check and intent state (2026-12-27, issue #4557)
+
+- A background check finds an edit in a checkout whose map a page reads. Every 2 s it runs one `git status` and reads the size and time of the changed files. It runs no archctx, no index refresh and no map child.
+- The operator knows that a page is open from its map GET. The GET records the time only. The check drops a repository 45 s after its last map GET.
+- The collector reads the same state before each map child. When a check sees another state, the checkout counts as changed until two checks in a row see the same state and ask for a cycle that reads only that repository. A return to the earlier state still asks, because the child can have read the edit. An unchanged tree asks for nothing.
+- The full cycle keeps its own 5 minute interval, so edits in one repository do not postpone the others. During a full cycle a changed repository goes first, and at least every second child reads a repository that the cycle still owes.
+- A failed `git status` says nothing about the tree. It asks for nothing, and the full cycle reads the checkout. Output over 1 MiB is such a failure.
+- The drift view (`architecture_contract_drift`) is protocol 2. It carries archctx's `measurement`: `evaluated`, `unconfigured` or `unavailable`. The repair views stay at protocol 1.
+- The intent state and the constraint verdict are two facts. The drift view has the first, and `layers.worktree_constraints` of the map has the second. Neither route derives the other.
+- A repair is `verified_green` only when archctx evaluated the intent profiles, reports the packet ready and the constraint verdict passes. A known violation gives `still_drifting` also when the intent state is a gap. A model that archctx could not parse is a gap, not a violation.
 
 ### Map contract v8 (2026-12-27, issue #4557)
 

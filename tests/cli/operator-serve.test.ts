@@ -1565,6 +1565,140 @@ describe('architecture map working-tree constraints', () => {
   });
 });
 
+describe('architecture map change check', () => {
+  const git = (cwd: string, ...args: string[]) => {
+    const result = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' });
+    if (result.status !== 0) throw new Error(result.stderr);
+  };
+  type Collector = ReturnType<typeof startArchitectureMapCollector>;
+  interface Children { readonly ids: string[]; readonly answer: (index: number) => Promise<string> }
+
+  /** A collector whose map children wait for the test's answer. They return no map, because only the order of the reads matters here. */
+  async function withChildren(paths: readonly string[], { interval_ms, env }: { readonly interval_ms: number; readonly env?: NodeJS.ProcessEnv }, run: (collector: Collector, children: Children, registered: readonly string[]) => Promise<void>) {
+    const registry = registryHome(paths.map(path => ({ path, accessMode: 'read_only' as const })));
+    const ids: string[] = [];
+    const gates: (() => void)[] = [];
+    const run_process = ((argv: readonly string[], options: { signal: AbortSignal }) => new Promise(resolve => {
+      ids.push(argv[1]!);
+      gates.push(() => resolve({ ok: true, stdout: JSON.stringify({ id: argv[1], ok: false, reason: 'architecture_map_failed' }) }));
+      options.signal.addEventListener('abort', () => resolve({ ok: false, code: 'failed' }), { once: true });
+    })) as never;
+    const answer = async (index: number) => {
+      await waitFor(() => ids.length > index, `child ${index} starts`, 1_000);
+      gates[index]!();
+      return ids[index]!;
+    };
+    const collector = startArchitectureMapCollector({ env: { ...registry.env, ...env }, watch_interval_ms: 40, run_process, interval_ms });
+    try { await run(collector, { ids, answer }, registry.ids); }
+    finally {
+      await collector.close();
+      rmSync(registry.home, { recursive: true, force: true });
+    }
+  }
+
+  test('an edit in a checkout whose map a page reads starts one child for that checkout, and saves during that child start one more', async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-architecture-watch-')));
+    const [shown, other, trace] = [join(root, 'shown'), join(root, 'other'), join(root, 'git-trace.log')];
+    mkdirSync(shown);
+    git(shown, 'init', '--quiet', '--initial-branch=main');
+    writeFileSync(join(shown, 'a.ts'), 'export const a = 0;\n');
+    git(shown, 'add', '.');
+    git(shown, 'commit', '--quiet', '-m', 'first');
+    // Two worktrees of one commit.
+    git(shown, 'worktree', 'add', '--quiet', '--detach', other);
+    try {
+      const checks = () => readFileSync(trace, 'utf8').split('built-in: git status').length;
+      await withChildren([shown, other], { interval_ms: 60_000, env: { GIT_TRACE: trace } }, async (collector, { ids, answer }, [id]) => {
+        await answer(0);
+        await answer(1);
+        await collector.settled();
+        const save = (path: string, value: number) => writeFileSync(join(path, 'a.ts'), `export const a = ${value};\n`);
+        /** Longer than the quiet period, so a change that counts has started its child. */
+        const quiet = () => Bun.sleep(400);
+        // No page reads a map, so an edit starts nothing.
+        save(shown, 1);
+        save(other, 1);
+        await quiet();
+        expect(ids).toHaveLength(2);
+
+        // The page opens after the edit, and the check finds it.
+        collector.read(id!);
+        expect(await answer(2)).toBe(id!);
+        await quiet();
+        expect(ids).toHaveLength(3);
+
+        // The same status text and the same size: only the time of the file moved.
+        save(shown, 2);
+        await waitFor(() => ids.length === 4, 'the second edit starts a child', 1_000);
+        writeFileSync(join(shown, '0.ts'), '');
+        for (let value = 0; value < 10; value += 1) { save(shown, value); await Bun.sleep(20); }
+        await answer(3);
+        await answer(4);
+        await quiet();
+        expect(ids).toHaveLength(5);
+
+        // Staging changes no file, although git then lists the new file before the edited one. A revert and a commit change the checkout.
+        git(shown, 'add', '.');
+        await quiet();
+        expect(ids).toHaveLength(5);
+        git(shown, 'reset', '--quiet', '--hard');
+        await answer(5);
+        git(shown, 'commit', '--quiet', '--allow-empty', '-m', 'second');
+        await answer(6);
+        await quiet();
+        expect(ids).toHaveLength(7);
+
+        // A child can read an edit that is gone before the tree is quiet. The checkout then equals the
+        // state before that child, and only a new child removes what the edit put on the map.
+        collector.wake(id!);
+        await waitFor(() => ids.length === 8, 'the asked child starts', 1_000);
+        const before = checks();
+        for (let value = 0; checks() < before + 3; value += 1) { save(shown, value); await Bun.sleep(10); }
+        git(shown, 'reset', '--quiet', '--hard');
+        await answer(7);
+        await answer(8);
+        await quiet();
+        // The other worktree also has an edit, and no page reads its map.
+        expect(ids.slice(2)).toEqual([id!, id!, id!, id!, id!, id!, id!]);
+      });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('a changed repository goes before the rest of a full cycle, and it holds up neither that cycle nor the next one', async () => {
+    const roots = [0, 1, 2].map(() => realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-architecture-order-'))));
+    try {
+      await withChildren(roots, { interval_ms: 60_000 }, async (collector, { ids, answer }) => {
+        await waitFor(() => ids.length === 1, 'the first child starts');
+        const busy = ids[0]!;
+        for (let child = 0; child < 4; child += 1) {
+          await waitFor(() => ids.length > child, `child ${child} starts`);
+          if (ids[child] === busy) collector.wake(busy);
+          await answer(child);
+        }
+        await answer(4);
+        await answer(5);
+        await collector.settled();
+        const [second, third] = [ids[2]!, ids[4]!];
+        expect(new Set([busy, second, third]).size).toBe(3);
+        // Each re-read leaves the next child to a repository that the cycle has not read. The last request gets a cycle of its own.
+        expect(ids).toEqual([busy, busy, second, busy, third, busy]);
+      });
+      await withChildren(roots, { interval_ms: 300 }, async (collector, { ids, answer }) => {
+        for (let child = 0; child < 3; child += 1) await answer(child);
+        const busy = ids[0]!;
+        collector.wake(busy);
+        // A request is always open, so only the due time of the full cycle can give another repository a child.
+        for (let child = 3; child < 60 && ids.slice(3).every(id => id === busy); child += 1) {
+          collector.wake(busy);
+          await Bun.sleep(20);
+          await answer(child);
+        }
+        expect(ids.slice(3).some(id => id !== busy)).toBe(true);
+      });
+    } finally { for (const root of roots) rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
 test('operator diagram aborts an in-flight render on SIGTERM, waits for its cleanup and removes the handlers', async () => {
   const home = mkdtempSync(join(tmpdir(), 'diagram-interrupt-'));
   const library = join(home, 'operator/render-capability/node_modules/@eraserlabs/diagrams');
