@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import {
   CONTRACT_DRIFT_PACKET_SCHEMA_VERSION,
   contractDriftFindingId,
@@ -12,7 +12,7 @@ import {
 import { createArchitectureStewardHost } from '../../src/effects/operator/architecture-steward-host';
 import {
   architectureDocsClaudeLaunchArgs,
-  isAllowedRhArchInvocation,
+  architectureDocsCommandRefusal,
   recommendArchitectureDocsAction,
   renderArchitectureDocsAgentPrompt,
   type ArchitectureDocsRunViewV1,
@@ -406,13 +406,21 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
     expect(recommendArchitectureDocsAction({ adopted: true, projection_fresh: false, archimap_present: false, stale_anchors: 0, unapplied_adrs: 0 })).toBe('refresh_docs');
     expect(recommendArchitectureDocsAction({ adopted: true, projection_fresh: false, archimap_present: true, stale_anchors: 0, unapplied_adrs: 0 })).toBe('sync_projection');
     expect(recommendArchitectureDocsAction({ adopted: true, projection_fresh: true, archimap_present: true, stale_anchors: 0, unapplied_adrs: 0 })).toBe('up_to_date');
-    expect(isAllowedRhArchInvocation(['arch', 'projection', 'apply', '--json'])).toBe(true);
-    expect(isAllowedRhArchInvocation(['arch', 'projection', 'publish', 'once'])).toBe(false);
-    expect(isAllowedRhArchInvocation(['fleet', 'prune'])).toBe(false);
-    const prompt = renderArchitectureDocsAgentPrompt({ repositoryId: 'repo.demo', action: 'refresh_docs', staleAnchors: 1, unappliedAdrs: 1, archimapPresent: true, existingAdrPaths: ['docs/adr/ADR-0001-a.md'] });
+    expect(architectureDocsCommandRefusal(['arch', 'projection', 'apply', '--json'])).toBeNull();
+    expect(architectureDocsCommandRefusal(['arch', 'plan', '--id', 'changeset.a', '--operations-file', '-', '--json'])).toBeNull();
+    expect(architectureDocsCommandRefusal(['arch', 'projection', 'publish', 'once'])).toBe('command_not_allowed');
+    expect(architectureDocsCommandRefusal(['fleet', 'prune'])).toBe('command_not_allowed');
+    // I1: each of these commands printed a file outside the worktree or a file that Read refuses.
+    expect(architectureDocsCommandRefusal(['arch', 'resolve', '--paths-from', '/etc/hosts', '--json'])).toBe('command_not_allowed');
+    expect(architectureDocsCommandRefusal(['arch', 'plan', '--id', 'changeset.a', '--body-file', '.env'])).toBe('argument_not_allowed');
+    expect(architectureDocsCommandRefusal(['arch', 'plan', '--id', 'changeset.a', '--operations-file', '.env'])).toBe('argument_not_allowed');
+    expect(architectureDocsCommandRefusal(['arch', 'hash', '--path=/etc/hosts'])).toBe('argument_not_allowed');
+    expect(architectureDocsCommandRefusal(['arch', 'hash', '--path', 'docs/../../secret'])).toBe('path_outside_worktree');
+    expect(architectureDocsCommandRefusal(['arch', 'hash', '--path', '/etc/hosts'])).toBe('path_outside_worktree');
+    const prompt = renderArchitectureDocsAgentPrompt({ repositoryId: 'repo.demo', action: 'refresh_docs', staleAnchors: 1, unappliedAdrs: 1, archimapPresent: true, existingAdrPaths: ['docs/adr/ADR-0001-a.md'], schemas: { node: {}, relation: {}, flow: {} } });
     expect(prompt).toContain('NEVER invent or create new ADR files');
     const args = architectureDocsClaudeLaunchArgs();
-    expect(args[args.indexOf('--allowed-tools') + 1]).toBe('Edit(./**),mcp__rh_arch_docs__run_rh_arch,mcp__rh_arch_docs__run_archimap_measure');
+    expect(args[args.indexOf('--allowed-tools') + 1]).toBe('Edit(./docs/architecture/**),Edit(./docs/adr/**),mcp__rh_arch_docs__run_rh_arch,mcp__rh_arch_docs__run_archimap_measure');
     const denied = args[args.indexOf('--disallowed-tools') + 1]!.split(',');
     for (const rule of ['Read(./**/.env)', 'Read(./**/auth.json)', 'Read(./**/*credentials*.json)', 'Edit(./**/secrets.json)', 'Read(./**/.git/config)']) {
       expect(denied).toContain(rule);
@@ -430,9 +438,13 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
     writeFileSync(join(repo, 'README.md'), '# demo\n');
     git('add', '.');
     git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'init');
+    const revision = (name: string) => git('rev-parse', '--verify', name).stdout.toString().trim();
+    const base = revision('HEAD');
     const rhHome = join(home, '.repo-harness');
     mkdirSync(rhHome, { recursive: true });
-    const env = { ...process.env, HOME: home, USERPROFILE: home, REPO_HARNESS_HOME: rhHome };
+    const bin = join(root, 'bin');
+    mkdirSync(bin);
+    const env = { ...process.env, HOME: home, USERPROFILE: home, REPO_HARNESS_HOME: rhHome, PATH: `${bin}${delimiter}${process.env.PATH}` };
     writeFileSync(join(rhHome, 'config.json'), JSON.stringify({ agents: { enabled: ['claude'], uses: { review: [] } } }));
     const reg = registerRepoHarnessRepo(repo, 'manual', { env, requireAdopted: false });
     expect(reg.registered).toBe(true);
@@ -499,7 +511,11 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
       const cliAccepted = (await cliRes.json()) as { run_id: string; mode: string };
       expect(cliAccepted.mode).toBe('cli');
       const cliView = await waitRun(cliAccepted.run_id);
-      expect(cliView).toMatchObject({ state: 'completed', delivery: 'local_commit', mode: 'cli' });
+      expect(cliView).toMatchObject({ state: 'completed', delivery: 'local_branch', mode: 'cli', branch: `archctx/docs-steward-${cliAccepted.run_id.slice(0, 8)}` });
+      // The checkout keeps its commit and its files; the result waits on the branch.
+      expect(revision('HEAD')).toBe(base);
+      expect(git('status', '--porcelain').stdout.toString()).toBe('');
+      expect(revision(cliView.branch!)).toBe(cliView.commit_sha!);
       expect(opened).toHaveLength(0);
       expect(cliCalls.every(call => call.cwd !== repo)).toBe(true);
 
@@ -512,19 +528,55 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
       expect(((await conflictRes.json()) as { error: { code: string } }).error.code).toBe('docs_run_active');
       releaseAgent();
       const agentView = await waitRun(agentAccepted.run_id);
-      expect(agentView).toMatchObject({ state: 'completed', delivery: 'local_commit', mode: 'agent' });
+      expect(agentView).toMatchObject({ state: 'completed', delivery: 'local_branch', mode: 'agent' });
+      expect(agentView.branch).not.toBe(cliView.branch);
+      expect(revision(cliView.branch!)).toBe(cliView.commit_sha!);
       expect(opened).toHaveLength(1);
       expect(opened[0]!.cwd).not.toBe(repo);
 
-      git('remote', 'add', 'origin', join(root, 'missing-remote.git'));
+      const remote = join(root, 'remote.git');
+      Bun.spawnSync(['git', 'init', '--bare', '-b', 'main', remote]);
+      git('remote', 'add', 'origin', remote);
+      git('push', 'origin', 'main');
+      git('remote', 'set-head', 'origin', 'main');
+      // A commit that is not on GitHub stays local: a pull request would publish it.
+      git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'private');
+      const unpublishedRes = await postRun('sync_projection');
+      const unpublished = await waitRun(((await unpublishedRes.json()) as { run_id: string }).run_id);
+      expect(unpublished).toMatchObject({ state: 'completed', delivery: 'local_branch' });
+      expect(git('ls-remote', '--heads', 'origin').stdout.toString()).not.toContain('docs-steward');
+
+      git('reset', '--hard', 'HEAD~1');
+      writeFileSync(join(bin, 'gh'), '#!/bin/sh\necho https://github.com/example/demo/pull/7\n', { mode: 0o755 });
+      const delivered: string[] = [];
+      for (let i = 0; i < 2; i += 1) {
+        const response = await postRun('sync_projection');
+        const view = await waitRun(((await response.json()) as { run_id: string }).run_id);
+        expect(view).toMatchObject({ state: 'completed', delivery: 'pull_request', pr_url: 'https://github.com/example/demo/pull/7' });
+        expect(git('branch', '--list', view.branch!).stdout.toString()).toBe('');
+        delivered.push(`${view.commit_sha}\trefs/heads/${view.branch}`);
+      }
+      // The second run leaves the branch of the first pull request as it was.
+      const heads = git('ls-remote', '--heads', 'origin').stdout.toString();
+      for (const head of delivered) expect(heads).toContain(head);
+
+      // A gh that cannot start leaves the result on the local branch, as a failed push does.
+      writeFileSync(join(bin, 'gh'), '#!/missing/interpreter\n', { mode: 0o755 });
+      const noGhRes = await postRun('sync_projection');
+      const noGh = await waitRun(((await noGhRes.json()) as { run_id: string }).run_id);
+      expect(noGh).toMatchObject({ state: 'failed', delivery: 'local_branch', pr_url: null });
+      expect(revision(noGh.branch!)).toBe(noGh.commit_sha!);
+
+      rmSync(remote, { recursive: true, force: true });
       const headBefore = git('rev-parse', 'HEAD').stdout.toString().trim();
       const remoteFailRes = await postRun('sync_projection');
       expect(remoteFailRes.status).toBe(202);
       const remoteFailAccepted = (await remoteFailRes.json()) as { run_id: string };
       const failedView = await waitRun(remoteFailAccepted.run_id);
-      expect(failedView).toMatchObject({ state: 'failed', delivery: 'none', mode: 'cli' });
+      expect(failedView).toMatchObject({ state: 'failed', delivery: 'local_branch', mode: 'cli' });
       expect(failedView.commit_sha).toMatch(/^[0-9a-f]{40}$/u);
-      expect(git('cat-file', '-t', failedView.commit_sha!).stdout.toString().trim()).toBe('commit');
+      // A branch keeps the commit of a failed push, so git cannot collect it.
+      expect(revision(failedView.branch!)).toBe(failedView.commit_sha!);
       expect(git('rev-parse', 'HEAD').stdout.toString().trim()).toBe(headBefore);
     } finally {
       releaseAgent();

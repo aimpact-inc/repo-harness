@@ -6,6 +6,7 @@ import type {
   ArchitectureDocsStatusV1,
 } from "@rh/core/operator/architecture-docs-action";
 import { refusalText } from "../../api/refusal-text";
+import { CopyButton } from "../../components/CommandLine";
 import { ExternalLink } from "../../components/ExternalLink";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { Badge, Button, type BadgeVariant } from "../../ui";
@@ -166,6 +167,7 @@ export function ArchitectureDocsActionBar(props: {
       state: "running",
       delivery: "none",
       pr_url: null,
+      branch: null,
       commit_sha: null,
       summary: answer.value.mode === "cli"
         ? t("architecture.docsAction.running.cli")
@@ -222,12 +224,22 @@ export function ArchitectureDocsActionBar(props: {
             </If>
             <If when={run().pr_url === null}>
               <Badge testID="arch-docs-run-result" variant={run().state === "completed" ? "success" : "destructive"}>
-                {run().delivery === "local_commit"
+                {run().state === "completed" && run().delivery === "local_branch"
                   ? t("architecture.docsAction.result.local")
                   : run().delivery === "up_to_date"
                     ? t("architecture.docsAction.result.upToDate")
                     : t("architecture.docsAction.result.failed")}
               </Badge>
+              <If when={run().branch}>
+                {(branch) => (
+                  <CopyButton
+                    testID="arch-docs-run-merge"
+                    size="xs"
+                    value={`git merge ${branch()}`}
+                    label={t("architecture.docsAction.copyMerge")}
+                  />
+                )}
+              </If>
             </If>
           </If>
         )}
