@@ -1492,6 +1492,33 @@ describe('App-pinned commit status checks', () => {
     expect(verdict.blockers.map(blocker => blocker.code)).toEqual(ready ? [] : ['provider_data_incomplete']);
   });
 
+  const reviews = { required_pull_request_reviews: { required_approving_review_count: 1 } };
+  const nullChecks = { ...reviews, required_status_checks: null };
+  test.each([
+    [reviews, 15368, 'ready'],
+    [reviews, 99, 'blocked'],
+    [nullChecks, 15368, 'ready'],
+    [nullChecks, 99, 'blocked'],
+    [reviews, undefined, 'blocked'],
+    [{ ...reviews, required_status_checks: [] }, 15368, 'malformed'],
+    [{ ...reviews, required_status_checks: {} }, 15368, 'malformed'],
+  ] as const)('review protection with %j and ruleset app %j', (protection, integration_id, outcome) => {
+    const source = pinnedStatusGh({
+      rulesetChecks: integration_id === undefined ? undefined : [{ context: REQUIRED_CI, integration_id }],
+      combinedStatuses: [],
+      statusPages: [],
+    });
+    let readRules = false;
+    const verdict = collectPullRequestMergeReadiness({ ...input, gh_runner: args => {
+      if (args[1] === 'repos/example/repo-harness/branches/main/protection') return json(protection);
+      if (args[1]?.includes('/rules/branches/')) readRules = true;
+      return source(args);
+    } });
+    expect(verdict.ready).toBe(outcome === 'ready');
+    expect(verdict.blockers.map(blocker => blocker.code)).toEqual(outcome === 'ready' ? [] : ['provider_data_incomplete']);
+    expect(readRules).toBe(outcome !== 'malformed');
+  });
+
   test('ruleset integration_id pin matches a GitHub App commit status and rejects wrong app or user creators', () => {
     const passing = collectPullRequestMergeReadiness({
       ...input,

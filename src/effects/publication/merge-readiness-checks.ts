@@ -296,7 +296,10 @@ function supersedeRequiredActionsCheckRuns(
 export function readBaseRequiredStatusChecks(identity: ProviderIdentityData, reader: ProviderReader): Record<string, unknown> | null {
   const path = `repos/${identity.repo_name_with_owner}/branches/${encodeURIComponent(identity.base_ref)}`;
   const protection = reader.object(reader.gh(['api', `${path}/protection`], [0, 1]), 'base protection');
-  if (protection.status !== '404') return reader.object(protection.required_status_checks, 'base required status checks');
+  if (protection.status !== '404') {
+    // A protected branch can require checks only through rulesets. Reserve null for a verified unprotected base.
+    return reader.object(protection.required_status_checks ?? { contexts: [] }, 'base required status checks');
+  }
   if (protection.message !== 'Branch not protected') reader.fail('provider_unavailable', 'base protection is unavailable');
   const branch = reader.object(reader.gh(['api', path]), 'base branch');
   if (branch.name !== identity.base_ref || branch.protected !== false
