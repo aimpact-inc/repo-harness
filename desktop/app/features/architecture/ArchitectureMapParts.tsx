@@ -403,13 +403,21 @@ export function Violations(props: {
   );
 }
 
+interface RelationRow {
+  readonly id: string;
+  readonly kind: string;
+  readonly otherName: string;
+  /** Undefined when the dependency data is unavailable or has no edge for the relation. */
+  readonly count: number | undefined;
+}
+
 export function NodeRelations(props: {
   readonly map: ArchitectureMapV1;
   readonly nodeId: string;
   readonly names: ReadonlyMap<string, string>;
 }) {
   const imports = () => (props.map.dependencies.state === "ok" ? props.map.dependencies.edges : []);
-  const rows = (direction: "out" | "in") =>
+  const rows = (direction: "out" | "in"): readonly RelationRow[] =>
     props.map.relations
       .filter((relation) => (direction === "out" ? relation.source : relation.target) === props.nodeId)
       .map((relation) => {
@@ -430,50 +438,37 @@ export function NodeRelations(props: {
 
   return (
     <View class="gap-2">
-      <InspectorSectionHeading title={t("architecture.map.outgoing", { count: outgoing().length })} />
-      <If
-        when={outgoing().length > 0}
-        else={<Text class="text-xs text-muted-foreground">{t("architecture.none")}</Text>}
-      >
-        <View class="gap-1">
-          <Each of={outgoing()} key={(row) => row.id}>
-            {(row) => (
-              <View class="flex-row flex-wrap items-center gap-1.5">
-                <Badge variant="secondary">{row().kind}</Badge>
-                <Text class="text-sm text-foreground">{row().otherName}</Text>
-                <If when={row().count !== undefined}>
-                  <Text class="font-mono text-xs text-muted-foreground tabular-nums">
-                    · {t("architecture.map.imports", { count: row().count! })}
-                  </Text>
-                </If>
-              </View>
-            )}
-          </Each>
-        </View>
-      </If>
-
-      <InspectorSectionHeading title={t("architecture.map.incoming", { count: incoming().length })} />
-      <If
-        when={incoming().length > 0}
-        else={<Text class="text-xs text-muted-foreground">{t("architecture.none")}</Text>}
-      >
-        <View class="gap-1">
-          <Each of={incoming()} key={(row) => row.id}>
-            {(row) => (
-              <View class="flex-row flex-wrap items-center gap-1.5">
-                <Badge variant="secondary">{row().kind}</Badge>
-                <Text class="text-sm text-foreground">{row().otherName}</Text>
-                <If when={row().count !== undefined}>
-                  <Text class="font-mono text-xs text-muted-foreground tabular-nums">
-                    · {t("architecture.map.imports", { count: row().count! })}
-                  </Text>
-                </If>
-              </View>
-            )}
-          </Each>
-        </View>
-      </If>
+      <RelationRows title={t("architecture.map.outgoing", { count: outgoing().length })} rows={outgoing()} />
+      <RelationRows title={t("architecture.map.incoming", { count: incoming().length })} rows={incoming()} />
     </View>
+  );
+}
+
+function RelationRows(props: { readonly title: string; readonly rows: readonly RelationRow[] }) {
+  return (
+    <>
+      <InspectorSectionHeading title={props.title} />
+      <If
+        when={props.rows.length > 0}
+        else={<Text class="text-xs text-muted-foreground">{t("architecture.none")}</Text>}
+      >
+        <View class="gap-1">
+          <Each of={props.rows} key={(row) => row.id}>
+            {(row) => (
+              <View class="flex-row flex-wrap items-center gap-1.5">
+                <Badge variant="secondary">{row().kind}</Badge>
+                <Text class="text-sm text-foreground">{row().otherName}</Text>
+                <If when={row().count !== undefined}>
+                  <Text class="font-mono text-xs text-muted-foreground tabular-nums">
+                    · {t("architecture.map.imports", { count: row().count! })}
+                  </Text>
+                </If>
+              </View>
+            )}
+          </Each>
+        </View>
+      </If>
+    </>
   );
 }
 
