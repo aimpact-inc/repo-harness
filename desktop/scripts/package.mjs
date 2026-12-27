@@ -32,6 +32,7 @@ function installRuntime(root) {
   run(root, process.execPath, "install", "--production", "--frozen-lockfile", "--ignore-scripts", "--backend", "copyfile");
   mkdirSync(join(root, "desktop"));
   copyFileSync(join(desktop, "cli.ts"), join(root, "desktop/cli.ts"));
+  copyFileSync(join(desktop, "scripts/install-host.mjs"), join(root, "desktop/install-host.mjs"));
   const bin = join(root, "bin");
   mkdirSync(bin);
   const windows = target === "windows";
@@ -52,8 +53,8 @@ try {
   const mac = target === "macos";
   const runtime = mac ? "Contents/Resources/rh" : "rh";
   const extension = target === "windows" ? ".zip" : ".tar.gz";
-  const archive = name + extension;
-  for (const file of [name, archive]) {
+  const archive = `repo-harness-desktop-${target}-${process.arch}${extension}`;
+  for (const file of [name, archive, archive + ".sha256"]) {
     if (existsSync(join(output, file))) throw new Error(`Use --out with a new directory. ${file} already exists.`);
   }
   installRuntime(join(app, runtime));
@@ -70,6 +71,9 @@ try {
   } finally {
     rmSync(unpacked, { recursive: true, force: true });
   }
+  const hash = new Bun.CryptoHasher("sha256");
+  for await (const chunk of Bun.file(join(scratch, archive)).stream()) hash.update(chunk);
+  writeFileSync(join(output, archive + ".sha256"), hash.digest("hex") + "\n", { flag: "wx" });
   renameSync(app, join(output, name));
   renameSync(join(scratch, archive), join(output, archive));
   console.log(`Packaged ${join(output, archive)}`);

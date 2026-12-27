@@ -9,6 +9,8 @@ on:
       - '.github/workflows/desktop.yml'
       - 'src/**'
       - 'bun.lock'
+      - 'install.sh'
+      - 'install.ps1'
       - 'assets/herdr/github-events/bot-event.mjs'
       - 'assets/herdr/github-events/bot-event.d.mts'
       - 'assets/review-hazards.v1.json'
@@ -25,6 +27,8 @@ on:
       - '.github/workflows/desktop.yml'
       - 'src/**'
       - 'bun.lock'
+      - 'install.sh'
+      - 'install.ps1'
       - 'assets/herdr/github-events/bot-event.mjs'
       - 'assets/herdr/github-events/bot-event.d.mts'
       - 'assets/review-hazards.v1.json'
@@ -53,8 +57,14 @@ defaults:
 
 jobs:
   macos:
-    name: Desktop / macOS
-    runs-on: macos-15-intel
+    name: Desktop / macOS ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, runner: macos-15-intel }
+          - { arch: arm64, runner: macos-15 }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -95,8 +105,8 @@ jobs:
         run: bun run package:macos --out "$RUNNER_TEMP/package"
       - uses: actions/upload-artifact@v4
         with:
-          name: repo-harness-desktop-macos
-          path: ${{ runner.temp }}/package/*.tar.gz
+          name: repo-harness-desktop-macos-${{ matrix.arch }}
+          path: ${{ runner.temp }}/package/*.tar.gz*
           if-no-files-found: error
           retention-days: 7
 
@@ -146,7 +156,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: repo-harness-desktop-windows
-          path: ${{ runner.temp }}/package/*.zip
+          path: ${{ runner.temp }}/package/*.zip*
           if-no-files-found: error
           retention-days: 7
 
@@ -198,6 +208,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: repo-harness-desktop-linux
-          path: ${{ runner.temp }}/package/*.tar.gz
+          path: ${{ runner.temp }}/package/*.tar.gz*
           if-no-files-found: error
           retention-days: 7
