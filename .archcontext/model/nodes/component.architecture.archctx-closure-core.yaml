@@ -14,3 +14,4 @@ source:
     - src/core/architecture/projection-schemas.ts
     - src/core/architecture/archctx-command-policy.ts
     - src/core/architecture/arch-verify.ts
+    - src/core/architecture/worktree-constraints.ts

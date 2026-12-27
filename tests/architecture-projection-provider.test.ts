@@ -51,8 +51,8 @@ import {
   shouldBypassPublishWindowForFreshness,
   summarizeArchitectureRender,
   type NativeContextSource,
-  type WorktreeConstraintRead,
 } from '../src/core/architecture/projection';
+import type { WorktreeConstraintRead } from '../src/core/architecture/worktree-constraints';
 import type { ArchctxProcessResult, ArchitectureProjectionPolicy, RunArchctxProcess } from '../src/core/architecture/contracts';
 import {
   ArchctxClient,
