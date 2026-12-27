@@ -29,12 +29,13 @@ export interface HomeSources {
   readonly now: number;
 }
 
-type Problem = "offline" | "outdated" | "registry" | "none" | "service" | "key" | "agent" | "denied" | "ended" | "failed";
+type Problem = "offline" | "outdated" | "registry" | "none" | "service" | "key" | "agent" | "unreported" | "ended" | "failed";
 
 const COMMAND: Partial<Record<Problem, string>> = {
   none: "rh init",
   service: "rh board supervisor",
   key: "rh board supervisor",
+  unreported: "rh board attention start --parent <n>",
 };
 
 const REFUSAL: Readonly<Record<string, Problem>> = {
@@ -44,13 +45,17 @@ const REFUSAL: Readonly<Record<string, Problem>> = {
   supervisor_key_unreadable: "key",
   supervisor_key_rejected: "key",
   home_caller_forbidden: "agent",
-  home_access_denied: "denied",
+  // The service grants the read only for repositories with a report that it can verify. Here there is none.
+  home_access_denied: "unreported",
   home_access_ended: "ended",
 };
 
 function gapOf(source: HomeSources): HomeGap | null {
   const problem = (id: Problem): HomeGap => ({
-    kind: "problem", title: t(`home.problem.${id}`), body: t(`home.problem.${id}.body`), command: COMMAND[id] ?? null,
+    kind: "problem",
+    title: id === "unreported"
+      ? t("home.coverage", { reported: 0, total: source.registry?.length ?? 0 }) : t(`home.problem.${id}`),
+    body: t(`home.problem.${id}.body`), command: COMMAND[id] ?? null,
   });
   if (!source.online) return problem("offline");
   if (source.registry === null) return problem("registry");

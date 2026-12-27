@@ -84,7 +84,7 @@ From top to bottom:
 5. **最近合并.** PR number, title, time. Four rows.
 6. **仓库.** One card per repository: name (with the registry id when two roots share a name), state badge, what it does now in one line, one small tile per active worker (letter and family color, a green ring while it runs) and the parent progress (「parent #4348 · 3/8」). Idle repositories say what happened last (「上一批 11:02 合并完」).
 
-Empty and failure states keep the B2 behavior: a stale read says 「过期」 and its time, an unobserved one 「还没观察到」; a refused read names the service that does not answer and the command that starts it, one time for the page. Registered repositories without an observation are one list of names under 「还没报上来」, not one mark on each row. A failed read never shows zero. A wait from a stale or unobserved repository carries the same mark.
+Empty and failure states keep the B2 behavior: a stale read says 「过期」 and its time, an unobserved one 「还没观察到」; a refused read names the service that does not answer and the command that starts it, one time for the page. Registered repositories without an observation are one list of names under 「还没报上来」, not one mark on each row. When no repository has reported, the page says so with the count and shows the command that starts a report; it does not speak of access. A failed read never shows zero. A wait from a stale or unobserved repository carries the same mark.
 
 ## 6. Conversation: two panes (#4358)
 
