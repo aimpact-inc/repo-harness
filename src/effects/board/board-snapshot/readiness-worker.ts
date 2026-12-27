@@ -2,6 +2,7 @@ import { isMainThread, parentPort, workerData } from 'node:worker_threads';
 import type { PullRequestSelectionV2 } from '../../../core/publication/merge-readiness';
 import { readinessProvider } from '../collect';
 import { GhOutputLimitError, runGh, type GhInput } from '../collect-gh';
+import type { BaseProtectionReadV1 } from './collect-github';
 import { createKeyedSources, type ReadinessContents, type ReadinessObservation } from './keyed-sources';
 
 export interface ReadinessWorkerData extends Pick<GhInput, 'repo_root' | 'gh_bin' | 'timeout_ms'> {
@@ -12,7 +13,7 @@ export interface ReadinessWorkerData extends Pick<GhInput, 'repo_root' | 'gh_bin
 
 export interface ReadinessJob {
   readonly selection: PullRequestSelectionV2;
-  readonly required_status_checks_at_base?: Record<string, unknown>;
+  readonly protection: BaseProtectionReadV1;
   readonly now: Date;
 }
 
@@ -26,7 +27,7 @@ if (!isMainThread && parentPort) {
   const read = readinessProvider(input, args => runGh(input, args), sources, input.repository, input.repositoryRestSeed);
   port.on('message', (job: ReadinessJob) => {
     try {
-      port.postMessage({ readiness: read(job), contents: updates } satisfies ReadinessReply);
+      port.postMessage({ ...read(job), contents: updates } satisfies ReadinessReply);
       updates.clear();
     } catch (error) {
       if (!(error instanceof GhOutputLimitError)) throw error;

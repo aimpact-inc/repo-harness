@@ -5,6 +5,7 @@ import {
   type RequiredCheckFailureEvidenceV1,
 } from '../../core/evidence/required-check-evidence';
 import type { RequiredCheckTestExecutionV1 } from '../../core/evidence/test-execution-evidence';
+import { isNonNullGitOid } from '../../core/evidence/git-oid';
 import { parseWorkflowGraph, placeFailedJobs } from '../../core/evidence/workflow-needs';
 import {
   parseIsoTimestampMs,
@@ -65,34 +66,49 @@ function checkBucket(state: unknown, reader: ProviderReader): ProviderCheckBucke
   }
 }
 
-function checkRows(pages: unknown, key: string, reader: ProviderReader): Record<string, unknown>[] {
+function checkRows(pages: unknown, key: string, reader: ProviderReader, statusHead?: string): Record<string, unknown>[] {
   if (!Array.isArray(pages) || pages.length === 0) reader.fail('provider_data_incomplete', `provider returned no ${key} pages`);
+  const count = reader.object(pages[0], key).total_count;
   const rows = pages.flatMap(value => {
     const page = reader.object(value, key);
+    if (page.total_count !== count || (statusHead !== undefined && page.sha !== statusHead)) {
+      reader.fail('provider_data_incomplete', `provider ${key} pages do not bind the same head and count`);
+    }
     if (!Array.isArray(page[key])) reader.fail('provider_data_incomplete', `provider ${key} is not an array`);
     return page[key].map(entry => reader.object(entry, key));
   });
-  if (rows.length !== reader.object(pages[0], key).total_count) {
+  if (rows.length !== count) {
     reader.fail('provider_data_incomplete', `provider ${key} were not exhaustively observed`);
   }
   return rows;
 }
 
 /** One head rollup supplies both required checks and conditional coverage. */
-export function observeCommitChecks(identity: ProviderIdentityData, reader: ProviderReader): CommitCheck[] {
+export function observeCommitChecks(identity: ProviderIdentityData, reader: ProviderReader, unprotected = false): CommitCheck[] {
   const path = `repos/${identity.repo_name_with_owner}/commits/${identity.head_sha}`;
   const runs = checkRows(reader.gh(['api', `${path}/check-runs?filter=latest&per_page=100`, '--paginate', '--slurp']), 'check_runs', reader);
-  const statuses = checkRows(reader.gh(['api', `${path}/status?per_page=100`, '--paginate', '--slurp']), 'statuses', reader);
+  const statuses = checkRows(reader.gh(['api', `${path}/status?per_page=100`, '--paginate', '--slurp']), 'statuses', reader,
+    unprotected ? identity.head_sha : undefined);
+  if (unprotected && (new Set(runs.map(run => run.id)).size !== runs.length
+    || new Set(statuses.map(status => status.context)).size !== statuses.length)) {
+    reader.fail('provider_data_incomplete', 'duplicate check run or combined status on the selected head');
+  }
   return [
     ...runs.map(run => {
       if (run.head_sha !== identity.head_sha) reader.fail('provider_data_incomplete', 'check run does not bind the selected head');
       const app = run.app === null ? null : reader.object(run.app, 'check run app');
       if (app !== null && !Number.isSafeInteger(app.id)) reader.fail('provider_data_incomplete', 'check run app ID is invalid');
       const appSlug = typeof app?.slug === 'string' && app.slug.trim() !== '' ? app.slug : null;
+      const bucket = checkBucket(run.status === 'completed' ? run.conclusion : run.status, reader);
+      if (unprotected && (positiveSafeIntOrNull(run.id) === null
+        || (app !== null && (positiveSafeIntOrNull(app.id) === null || appSlug === null))
+        || (bucket !== 'pending' && run.status !== 'completed'))) {
+        reader.fail('provider_data_incomplete', 'head check run identity or state is incomplete');
+      }
       return {
         kind: 'check_run' as const,
         name: reader.string(run.name, 'check run name'),
-        bucket: checkBucket(run.status === 'completed' ? run.conclusion : run.status, reader),
+        bucket,
         link: typeof run.details_url === 'string' ? run.details_url : '',
         workflow: appSlug === 'github-actions' ? 'GitHub Actions' : '',
         app_id: app === null ? null : Number(app.id),
@@ -113,7 +129,7 @@ export function observeCommitChecks(identity: ProviderIdentityData, reader: Prov
       app_slug: null,
       id: null,
       started_at: null,
-      completed_at: null,
+      completed_at: nonEmptyStringOrNull(status.created_at),
       check_suite_id: null,
     })),
   ];
@@ -197,7 +213,7 @@ function resolvePinnedCommitStatuses(
         app_slug: slug,
         id: null,
         started_at: null,
-        completed_at: null,
+        completed_at: nonEmptyStringOrNull(status.created_at),
         check_suite_id: null,
       });
       remaining.delete(key);
@@ -225,6 +241,7 @@ function supersedeRequiredActionsCheckRuns(
   matches: readonly CommitCheck[],
   reader: ProviderReader,
   cachedRuns: Map<string, CachedRequiredCheckRun>,
+  unprotected = false,
 ): readonly CommitCheck[] {
   if (matches.length <= 1) return matches;
   const linked = matches.map(check => ({ check, link: isRepositoryActionsCheckRun(identity, check) }));
@@ -247,7 +264,7 @@ function supersedeRequiredActionsCheckRuns(
     }
     let cached = cachedRuns.get(link.run_api_path);
     if (cached === undefined) {
-      cached = parseRequiredCheckRunFacts(identity, reader.gh(['api', link.run_api_path]), 'required check run');
+      cached = parseRequiredCheckRunFacts(identity, reader.gh(['api', link.run_api_path]), link);
       cachedRuns.set(link.run_api_path, cached);
     }
     return {
@@ -259,7 +276,8 @@ function supersedeRequiredActionsCheckRuns(
       id: check.id,
       started_at: check.started_at,
       completed_at: check.completed_at,
-      actions_run: cached.ok
+      // Separate dispatches can select different inputs. Neither proves that it replaces the other.
+      actions_run: cached.ok && !(unprotected && cached.facts.event === 'workflow_dispatch')
         ? {
           run_id: link.run_id,
           job_id: link.job_id,
@@ -274,28 +292,35 @@ function supersedeRequiredActionsCheckRuns(
   return selectSupersedingRequiredChecks(candidates);
 }
 
-/** The base protection's `required_status_checks`; null when the branch has no protection or no required checks. */
-export function readBaseRequiredStatusChecks(identity: ProviderIdentityData, reader: ProviderReader): unknown {
-  const protection = reader.ghOptional(['api', `repos/${identity.repo_name_with_owner}/branches/${encodeURIComponent(identity.base_ref)}/protection`]);
-  return protection === null ? null : reader.object(protection, 'base protection').required_status_checks ?? null;
+/** Only GitHub's explicit protection failure and the exact branch read can establish an unprotected base. */
+export function readBaseRequiredStatusChecks(identity: ProviderIdentityData, reader: ProviderReader): Record<string, unknown> | null {
+  const path = `repos/${identity.repo_name_with_owner}/branches/${encodeURIComponent(identity.base_ref)}`;
+  const protection = reader.object(reader.gh(['api', `${path}/protection`], [0, 1]), 'base protection');
+  if (protection.status !== '404') {
+    // A protected branch can require checks only through rulesets. Reserve null for a verified unprotected base.
+    return reader.object(protection.required_status_checks ?? { contexts: [] }, 'base required status checks');
+  }
+  if (protection.message !== 'Branch not protected') reader.fail('provider_unavailable', 'base protection is unavailable');
+  const branch = reader.object(reader.gh(['api', path]), 'base branch');
+  if (branch.name !== identity.base_ref || branch.protected !== false
+    || !isNonNullGitOid(reader.object(branch.commit, 'base branch commit').sha)) {
+    reader.fail('provider_data_incomplete', 'the selected base branch is not confirmed unprotected');
+  }
+  return null;
 }
 
 /**
  * The checks that must pass: base protection contexts and ruleset required checks.
- * A base with neither requires every check on the head that ran (skipped checks
- * excluded), so an unprotected repository still merges only on green CI.
+ * Only an unprotected base with no applicable rules uses every check that ran on the head.
  */
 export function protectedChecks(
   identity: ProviderIdentityData,
   rollup: readonly CommitCheck[],
-  requiredStatusChecksAtBase: unknown,
+  requiredStatusChecksAtBase: Record<string, unknown> | null,
   reader: ProviderReader,
   cachedRuns: Map<string, CachedRequiredCheckRun> = new Map(),
-): ProviderCheck[] {
-  const required = requiredStatusChecksAtBase === undefined
-    ? readBaseRequiredStatusChecks(identity, reader)
-    : requiredStatusChecksAtBase;
-  const protection = required === null ? { contexts: [] } : reader.object(required, 'base required status checks');
+): CommitCheck[] {
+  const protection = requiredStatusChecksAtBase ?? { contexts: [] };
   const contexts = protection.contexts;
   if (!Array.isArray(contexts)) reader.fail('provider_data_incomplete', 'base protection status check contexts are invalid');
   const requiredApps = new Map<string, Set<number | null>>();
@@ -320,19 +345,29 @@ export function protectedChecks(
     reader.fail('provider_data_incomplete', 'base branch rules are invalid');
   }
   const rules = pages.flat();
+  if (requiredStatusChecksAtBase === null) {
+    if (rules.length !== 0) reader.fail('provider_data_incomplete', 'the branch reports no protection but has applicable rules');
+    const applicable = rollup.filter(check => check.bucket !== 'skipping');
+    const checks = supersedeRequiredActionsCheckRuns(identity, applicable, reader, cachedRuns, true);
+    for (const check of checks) {
+      if (check.bucket !== 'pending' && parseIsoTimestampMs(check.completed_at) === null) {
+        reader.fail('provider_data_incomplete', 'head check completion time is unavailable');
+      }
+    }
+    return [...checks];
+  }
   for (const value of rules) {
     const rule = reader.object(value, 'base branch rule');
-    if (rule.type !== 'required_status_checks') continue;
+    const type = reader.string(rule.type, 'base branch rule type');
+    if (type !== 'required_status_checks') continue;
     const checks = reader.object(rule.parameters, 'base required branch rule').required_status_checks;
-    if (!Array.isArray(checks)) reader.fail('provider_data_incomplete', 'base required rule checks are invalid');
+    if (!Array.isArray(checks) || checks.length === 0) reader.fail('provider_data_incomplete', 'base required rule checks are invalid');
     for (const row of checks) {
       const check = reader.object(row, 'base required rule check');
       add(check.context, check.integration_id ?? null);
     }
   }
-  if (requiredApps.size === 0) {
-    for (const check of rollup) if (check.bucket !== 'skipping') add(check.name, null);
-  }
+  if (requiredApps.size === 0) reader.fail('provider_data_incomplete', 'base protection has no required check contexts');
   const statusContexts = new Set(rollup.filter(check => check.kind === 'status').map(check => check.name));
   const pinnedStatusTargets: { readonly name: string; readonly app_id: number }[] = [];
   for (const [name, apps] of requiredApps) {
@@ -411,6 +446,7 @@ export interface RequiredCheckRunFacts {
   readonly created_at: string | null;
   readonly head_sha: string;
   readonly run_attempt: number;
+  readonly confirmed_success: boolean;
   readonly workflow_id: number | null;
 }
 
@@ -421,8 +457,9 @@ export type CachedRequiredCheckRun =
 function parseRequiredCheckRunFacts(
   identity: ProviderIdentityData,
   value: unknown,
-  label: string,
+  link: RequiredCheckLink,
 ): CachedRequiredCheckRun {
+  const label = 'required check run';
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return { ok: false, message: `${label} must be an object` };
   }
@@ -453,6 +490,7 @@ function parseRequiredCheckRunFacts(
       created_at: createdAt,
       head_sha: run.head_sha,
       run_attempt: Number(attempt),
+      confirmed_success: run.id === link.run_id && run.run_attempt !== undefined && run.status === 'completed' && run.conclusion === 'success',
       workflow_id: Number.isSafeInteger(run.workflow_id) && Number(run.workflow_id) > 0 ? Number(run.workflow_id) : null,
     }),
   };
@@ -767,6 +805,7 @@ function* requiredCheckFailures(
   identity: ProviderIdentityData,
   checks: readonly ProviderCheck[],
   reader: ProviderReader,
+  unprotected: boolean,
   cachedRuns?: Map<string, CachedRequiredCheckRun>,
 ): Generator<ProviderRequest, RequiredCheckFailureEvidenceV1[], unknown> {
   const runs = cachedRuns ?? new Map<string, CachedRequiredCheckRun>();
@@ -776,10 +815,13 @@ function* requiredCheckFailures(
     const link = checkLink(identity, check.link, reader);
     let cached = runs.get(link.run_api_path);
     if (cached === undefined) {
-      cached = parseRequiredCheckRunFacts(identity, yield { args: ['api', link.run_api_path] }, 'required check run');
+      cached = parseRequiredCheckRunFacts(identity, yield { args: ['api', link.run_api_path] }, link);
       runs.set(link.run_api_path, cached);
     }
     if (!cached.ok) reader.fail('provider_data_incomplete', cached.message);
+    if (unprotected && check.bucket === 'pass' && !cached.facts.confirmed_success) {
+      reader.fail('provider_data_incomplete', 'passing head check does not bind a successful current Actions attempt');
+    }
     resolved.push({ check, link, run: cached.facts });
   }
   const evidence: RequiredCheckFailureEvidenceV1[] = [];
@@ -794,7 +836,8 @@ export function collectRequiredCheckFailures(
   identity: ProviderIdentityData,
   checks: readonly ProviderCheck[],
   reader: ProviderReader,
+  unprotected: boolean,
   cachedRuns?: Map<string, CachedRequiredCheckRun>,
 ): RequiredCheckFailureEvidenceV1[] {
-  return reader.driveRequests(requiredCheckFailures(identity, checks, reader, cachedRuns));
+  return reader.driveRequests(requiredCheckFailures(identity, checks, reader, unprotected, cachedRuns));
 }

@@ -33,6 +33,7 @@ import {
   type BoardGatekeeperReviewV1,
   type BoardPullRequestTierEvidenceV1,
   type BoardPullRequestV1,
+  type BoardReadinessV1,
   type BoardRequiredCheckV1,
   type BoardRequiredContextsV1,
   type BoardReviewEvidenceV1,
@@ -42,13 +43,30 @@ import {
   type CarryHopDeltaFilesV1,
 } from '../board-contract';
 
-export function requiredCheck(read: BoardPullRequestReadV1, required: BoardRequiredContextsV1): BoardRequiredCheckV1 {
-  if (required.status === 'unavailable') return Object.freeze({ status: 'unavailable', reason: required.reason });
-  const named = required.contexts.map(name => ({ name, reports: contextReports(read, name) }));
-  const contexts = Object.freeze(named.map(({ name, reports }) => Object.freeze({ name, status: joinStatuses(reports.map(reportStatus)) })));
+export function requiredCheck(
+  read: BoardPullRequestReadV1,
+  required: BoardRequiredContextsV1,
+  selected?: BoardReadinessV1['unprotected_checks'],
+): BoardRequiredCheckV1 {
+  type Report = { status: ReturnType<typeof reportStatus>; completed_at: string | null };
+  const named = new Map<string, Report[]>();
+  if (required.status === 'observed') {
+    for (const name of required.contexts) {
+      named.set(name, contextReports(read, name).map(report => ({ status: reportStatus(report), completed_at: report.completed_at })));
+    }
+  } else {
+    if (!selected?.length) return Object.freeze({ status: 'unavailable', reason: required.reason });
+    // Do not deduplicate by workflow display name again. Distinct jobs can have the same name.
+    for (const check of selected) {
+      const reports = named.get(check.name) ?? [];
+      reports.push({ status: check.bucket === 'pass' ? 'success' : check.bucket === 'pending' ? 'pending' : 'failure', completed_at: check.completed_at });
+      named.set(check.name, reports);
+    }
+  }
+  const contexts = Object.freeze([...named].map(([name, reports]) => Object.freeze({ name, status: joinStatuses(reports.map(report => report.status)) })));
   const status = joinStatuses(contexts.map(context => context.status));
   if (status === 'missing' || status === 'pending') return Object.freeze({ status, contexts });
-  const completedAt = named.flatMap(({ reports }) => reports.filter(report => reportStatus(report) === status))
+  const completedAt = [...named.values()].flatMap(reports => reports.filter(report => report.status === status))
     .map(report => report.completed_at!)
     .reduce((newest, at) => (at > newest ? at : newest));
   return Object.freeze({ status, completed_at: completedAt, contexts });

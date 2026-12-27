@@ -773,7 +773,7 @@ function recordedReadinessGh(failRepository: () => boolean): (args: readonly str
     }
     if (path === `repos/${repository}/branches/main/protection`) return json({ required_status_checks: { contexts: ['Required / CI'] } });
     if (path === `repos/${repository}/actions/runs/41`) {
-      return json({ path: '.github/workflows/ci.yml', event: 'pull_request', head_sha: pr(1491).headRefOid, status: 'completed', conclusion: 'success',
+      return json({ id: 41, run_attempt: 1, path: '.github/workflows/ci.yml', event: 'pull_request', head_sha: pr(1491).headRefOid, status: 'completed', conclusion: 'success',
         pull_requests: [{ number: 1491, head: { sha: pr(1491).headRefOid }, base: { sha: base } }] });
     }
     if (path === `repos/${repository}/contents/.ai/harness/policy.json?ref=${base}`) return POLICY_ABSENT;
@@ -906,12 +906,12 @@ test('keyed sources reuse an observed key until it changes or ages out, skip thr
   let blockers: PullRequestReadinessV2['blockers'] = [];
   const observe = () => {
     reads++;
-    return {
+    return { readiness: {
       ...input.readiness!({ provider_repository_id: '1186405141', repository: 'Ancienttwo/repo-harness', pr_number: 1491,
         expected_head_sha: 'a'.repeat(40), expected_base_sha: 'b'.repeat(40) }),
       ready: blockers.length === 0,
       blockers,
-    };
+    } };
   };
   const first = sources.readiness('observed-key', REPLAY_NOW, observe);
   const next = new Date(REPLAY_NOW.getTime() + 60_000);
@@ -7467,6 +7467,164 @@ describe('rule R7', async () => {
       readyPr(2012, ['src/shared.ts', 'src/other.ts']),
     ]));
     expect(overlapOnly.findings.filter(finding => finding.rule === 'R9')).toEqual([]);
+  });
+});
+
+describe('board required check on an unprotected base', () => {
+  const unprotected = { status: 1, stdout: '{"message":"Branch not protected","status":"404"}', stderr: 'gh: Branch not protected (HTTP 404)' };
+  const completed = '2026-11-02T21:30:00Z';
+  const pass = { name: 'Build', id: 42, app: { id: 15368, slug: 'github-actions' }, status: 'completed', conclusion: 'success',
+    completed_at: completed, details_url: 'https://github.com/Ancienttwo/repo-harness/actions/runs/41/job/42' };
+  const lint = { ...pass, name: 'Lint', id: 43, app: { id: 23, slug: 'lint' }, details_url: null };
+  const skipped = { ...lint, conclusion: 'skipped' };
+  const branch = { name: 'main', protected: false, commit: { sha: 'b'.repeat(40) } };
+  const dispatches = (firstPlatform: string | null, secondPlatform: string) => [
+    { id: 52060603856, created_at: '2026-11-02T21:20:00Z', conclusion: firstPlatform, jobs: [
+      { id: 51, name: 'platform', conclusion: firstPlatform, completed_at: firstPlatform === null ? null : '2026-11-02T21:25:00Z' },
+      { id: 52, name: 'check', conclusion: 'skipped', completed_at: '2026-11-02T21:20:00Z' },
+    ] },
+    { id: 52060608704, created_at: '2026-11-02T21:26:00Z', conclusion: 'success', jobs: [
+      { id: 53, name: 'platform', conclusion: secondPlatform, completed_at: '2026-11-02T21:27:00Z' },
+      { id: 54, name: 'check', conclusion: 'success', completed_at: completed },
+    ] },
+  ];
+  const evidence = (options: {
+    runs?: readonly Json[]; protection?: GhAnswer; branch?: Json; rules?: unknown; policy?: GhAnswer; dual?: boolean;
+    attempt?: Json; total?: number; statuses?: Json; dispatches?: ReturnType<typeof dispatches>;
+  } = {}): BoardCollectInput => {
+    const protection = options.protection ?? unprotected;
+    let head: string;
+    const input = replayInput(mergeReplay({
+      dual: options.dual,
+      parent: data => { issueNode(data, 1475).labels.nodes = [{ name: 'tier:low' }]; },
+      pulls: data => {
+        const pr = data.repository.pr1491;
+        head = pr.headRefOid;
+        pr.comments.nodes = [];
+        pr.body = 'Closes #1475';
+        pr.files = { totalCount: 1, nodes: [{ path: options.dual ? DUAL_PATH : 'src/effects/terminal/herdr-core.ts', additions: 2, deletions: 1 }] };
+        pr.changedFiles = 1;
+      },
+    }, { protection: () => protection, policy: options.policy ?? POLICY_ON }));
+    const provider = recordedReadinessGh(() => false);
+    const json = (body: unknown) => ({ status: 0, stdout: JSON.stringify(body) });
+    const dispatched = options.dispatches?.flatMap(run => run.jobs.map(job => ({
+      ...pass, ...job, status: job.conclusion === null ? 'in_progress' : 'completed', check_suite: { id: run.id },
+      details_url: `https://github.com/Ancienttwo/repo-harness/actions/runs/${run.id}/job/${job.id}`,
+    })));
+    const host: BoardHostPortsV1 = { ...input.host, seatTerminals: () => ({ status: 'observed', terminals: [] }),
+      hcVersion: () => ({ status: 'observed', version: HC_MIN_VERSION }) };
+    return { ...input, host, readiness: undefined, gh_runner: args => {
+      if (args.at(-1) !== 'github.com') return input.gh_runner!(args);
+      const path = args[1]!;
+      if (path.endsWith('/branches/main/protection')) return protection;
+      if (path.endsWith('/branches/main')) return json(options.branch ?? branch);
+      if (path.includes('/rules/branches/')) return json(options.rules ?? [[]]);
+      if (path.endsWith('/actions/runs/41') && options.attempt) return json({ ...JSON.parse(provider(args).stdout), ...options.attempt });
+      for (const { jobs, ...run } of options.dispatches ?? []) {
+        if (path.endsWith(`/actions/runs/${run.id}`)) {
+          const original = provider(['api', 'repos/Ancienttwo/repo-harness/actions/runs/41']);
+          return json({ ...JSON.parse(original.stdout), ...run, workflow_id: 17, event: 'workflow_dispatch',
+            status: run.conclusion === null ? 'in_progress' : 'completed' });
+        }
+        if (path.endsWith(`/actions/runs/${run.id}/attempts/1/jobs?per_page=30&page=1`)) {
+          return json({ total_count: jobs.length, jobs: jobs.map(job => ({ ...job, steps: [] })) });
+        }
+      }
+      if (path.includes('/check-runs?')) {
+        const runs = (dispatched ?? options.runs ?? [pass, skipped]).map(run => ({ head_sha: head, ...run }));
+        return json([{ total_count: options.total ?? runs.length, check_runs: runs }]);
+      }
+      if (path.includes('/status?')) return json([{ sha: head, total_count: 0, statuses: [], ...options.statuses }]);
+      return provider(args);
+    } };
+  };
+
+  test('board can-merge uses publication checks and their completion time for the Low skip', async () => {
+    const input = evidence();
+    const pr = (await collectBoard(input)).pull_requests.find(entry => entry.number === 1491)!;
+    expect(pr.merge_readiness?.ready).toBe(true);
+    expect(pr.required_check).toEqual({ status: 'success', completed_at: completed, contexts: [{ name: 'Build', status: 'success' }] });
+    expect(pr.acceptance).toMatchObject({ status: 'accepted', via: 'tier_low', accepted_at: completed });
+    expect(await boardMergeModule.readBoardMergeDecision(input, 1491)).toEqual({ pr: 1491, eligible: true });
+    expect(await boardMergeModule.readBoardMergeDecision(evidence({ dual: true }), 1491)).toMatchObject({ eligible: false, reason: 'not_accepted' });
+    expect(await boardMergeModule.readBoardMergeDecision(evidence({ policy: POLICY_OFF }), 1491)).toMatchObject({ eligible: false, reason: 'acceptance_merge_off' });
+  });
+
+  test.each(['skipped', 'neutral'])('same-workflow dispatches keep real passes beside a %s sibling', async sibling => {
+    const board = await collectBoard(evidence({ dispatches: dispatches('success', sibling) }));
+    const pr = board.pull_requests.find(entry => entry.number === 1491)!;
+    expect({ check: pr.required_check, blockers: pr.merge_readiness?.blockers, failures: pr.merge_readiness?.check_failures }).toEqual({
+      check: { status: 'success', completed_at: completed, contexts: [{ name: 'platform', status: 'success' }, { name: 'check', status: 'success' }] },
+      blockers: [], failures: [],
+    });
+    expect(pr.merge_readiness?.ready).toBe(true);
+    expect(pr.acceptance).toMatchObject({ status: 'accepted', via: 'tier_low', accepted_at: completed });
+    expect(boardMergeDecisions(board).find(entry => entry.pr === 1491)?.eligible).toBe(true);
+  });
+
+  test.each([
+    ['failure', 'success', 'failure', 'checks_failed'],
+    ['cancelled', 'success', 'failure', 'checks_failed'],
+    [null, 'skipped', 'pending', 'checks_pending'],
+  ] as const)('same-workflow dispatches preserve platform %s beside %s', async (first, second, status, blocker) => {
+    const board = await collectBoard(evidence({ dispatches: dispatches(first, second) }));
+    const pr = board.pull_requests.find(entry => entry.number === 1491)!;
+    expect(pr.merge_readiness).toMatchObject({ ready: false, blockers: [{ code: blocker }] });
+    expect(pr.required_check).toMatchObject({ status, contexts: [{ name: 'platform', status }, { name: 'check', status: 'success' }] });
+    expect(pr.acceptance.status).toBe('not_accepted');
+    expect(boardMergeDecisions(board).find(entry => entry.pr === 1491)?.eligible).toBe(false);
+  });
+
+  const requiredBuild = { type: 'required_status_checks', parameters: {
+    required_status_checks: [{ context: pass.name, integration_id: pass.app.id }],
+  } };
+  test.each([
+    ['a required PR review', [[{ type: 'pull_request', parameters: { required_approving_review_count: 1 } }]], [pass]],
+    ['a required Build and failed Lint', [[], [requiredBuild]], [pass, { ...lint, conclusion: 'failure' }]],
+    ['a required Build alone', [[requiredBuild]], [pass]],
+  ] as const)('an unprotected response cannot grant the Low skip with %s', async (_label, rules, runs) => {
+    const board = await collectBoard(evidence({ rules, runs }));
+    const pr = board.pull_requests.find(entry => entry.number === 1491)!;
+    expect({
+      ready: pr.merge_readiness?.ready,
+      check: pr.required_check.status,
+      acceptance: pr.acceptance.status,
+      eligible: boardMergeDecisions(board).find(entry => entry.pr === 1491)?.eligible,
+    }).toEqual({ ready: false, check: 'unavailable', acceptance: 'not_accepted', eligible: false });
+    expect(pr.merge_readiness?.blockers.map(blocker => blocker.code)).toEqual(['provider_data_incomplete']);
+  });
+
+  test.each([
+    ['empty', { runs: [] }],
+    ['skipped only', { runs: [skipped] }],
+    ['failed sibling', { runs: [pass, { ...lint, name: pass.name, conclusion: 'failure' }] }],
+    ['pending', { runs: [pass, { ...lint, status: 'in_progress', conclusion: null, completed_at: null }] }],
+    ['cancelled', { runs: [pass, { ...lint, conclusion: 'cancelled' }] }],
+    ['stale head', { runs: [{ ...pass, head_sha: 'a'.repeat(40) }] }],
+    ['stale commit statuses', { statuses: { sha: 'a'.repeat(40) } }],
+    ['superseded Actions attempt', { attempt: { run_attempt: 2, status: 'in_progress', conclusion: null } }],
+    ['partial check page', { total: 3 }],
+    ['ambiguous check identity', { runs: [pass, { ...lint, id: pass.id }] }],
+    ['missing completion', { runs: [{ ...pass, completed_at: null }] }],
+    ['generic 404', { protection: POLICY_ABSENT }],
+    ['inaccessible branch', { protection: { status: 1, stdout: '{"message":"Forbidden","status":"403"}' } }],
+    ['partial branch', { branch: { name: 'main', commit: branch.commit } }],
+    ['different branch', { branch: { ...branch, name: 'other' } }],
+    ['protected branch', { branch: { ...branch, protected: true } }],
+    ['partial rules', { rules: [[{}]] }],
+    ['missing rules page', { rules: [] }],
+    ['required workflow', { rules: [[{ type: 'workflows' }]] }],
+    ['wrong ruleset app', { rules: [[], [{ type: 'required_status_checks', parameters: {
+      required_status_checks: [{ context: pass.name, integration_id: 99 }],
+    } }]] }],
+  ] as const)('board and publication withhold green for %s', async (_label, options) => {
+    const board = await collectBoard(evidence(options));
+    const pr = board.pull_requests.find(entry => entry.number === 1491)!;
+    expect(pr.merge_readiness?.ready).toBe(false);
+    expect(pr.required_check.status).not.toBe('success');
+    expect(pr.acceptance.status).toBe('not_accepted');
+    expect(boardMergeDecisions(board).find(entry => entry.pr === 1491)?.eligible).toBe(false);
   });
 });
 

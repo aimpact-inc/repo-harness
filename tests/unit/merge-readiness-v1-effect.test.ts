@@ -16,6 +16,7 @@ import {
 import {
   observeCommitChecks,
   protectedChecks,
+  readBaseRequiredStatusChecks,
 } from '../../src/effects/publication/merge-readiness-checks';
 import { createProviderReader } from '../../src/effects/publication/merge-readiness-transport';
 
@@ -74,7 +75,7 @@ function fakeGh(options: FakeGhOptions = {}): NonNullable<PublicationReadinessIn
     if (args[1] === PR_PATH) return json(pr);
     if (command === 'api repos/example/repo-harness/branches/main/protection') return json({ required_status_checks: { contexts: [REQUIRED_CI] } });
     if (isCheckRead(args)) return checkReply([...requiredChecks, ...(options.allChecks ?? []).filter(check => check.name !== REQUIRED_CI)]);
-    if (args[1]?.includes('/status?')) return json([{ total_count: 0, statuses: [] }]);
+    if (args[1]?.includes('/status?')) return json([{ sha: HEAD, total_count: 0, statuses: [] }]);
     if (args[1]?.includes('/rules/branches/')) return json([[]]);
     if (args[1]?.endsWith('/reviews?per_page=100')) return json([[]]);
     if (command === 'api graphql') return json(reviewGraph());
@@ -396,7 +397,7 @@ test.each([
 
 test.each([
   [['Governance Verify'], true],
-  [[], true],
+  [[], false],
   [['Governance Verify', 'missing'], false],
 ] as const)('standalone readiness reads protected contexts %j', (contexts, ready) => {
   const source = passingGh();
@@ -424,6 +425,7 @@ test.each([
     if (args[1] === 'repos/example/repo-harness/branches/main/protection') {
       return { status: 1, stdout: JSON.stringify({ message: 'Branch not protected', status: '404' }) };
     }
+    if (args[1] === 'repos/example/repo-harness/branches/main') return json({ name: 'main', protected: false, commit: { sha: BASE } });
     if (isCheckRead(args)) {
       return checkReply([{ name: 'Governance Verify', bucket: 'pass' }, { name: 'Lint', bucket }, { name: 'Nightly', bucket: 'skipping' }]);
     }
@@ -1473,6 +1475,50 @@ describe('App-pinned commit status checks', () => {
     expect(verdict.blockers).toEqual([]);
   });
 
+  test.each([
+    [15368, true],
+    [99, false],
+  ] as const)('a ruleset pins the check run to app %i even when classic protection lists no contexts', (integration_id, ready) => {
+    const verdict = collectPullRequestMergeReadiness({
+      ...input,
+      gh_runner: pinnedStatusGh({
+        classicChecks: [],
+        rulesetChecks: [{ context: REQUIRED_CI, integration_id }],
+        combinedStatuses: [],
+        statusPages: [],
+      }),
+    });
+    expect(verdict.ready).toBe(ready);
+    expect(verdict.blockers.map(blocker => blocker.code)).toEqual(ready ? [] : ['provider_data_incomplete']);
+  });
+
+  const reviews = { required_pull_request_reviews: { required_approving_review_count: 1 } };
+  const nullChecks = { ...reviews, required_status_checks: null };
+  test.each([
+    [reviews, 15368, 'ready'],
+    [reviews, 99, 'blocked'],
+    [nullChecks, 15368, 'ready'],
+    [nullChecks, 99, 'blocked'],
+    [reviews, undefined, 'blocked'],
+    [{ ...reviews, required_status_checks: [] }, 15368, 'malformed'],
+    [{ ...reviews, required_status_checks: {} }, 15368, 'malformed'],
+  ] as const)('review protection with %j and ruleset app %j', (protection, integration_id, outcome) => {
+    const source = pinnedStatusGh({
+      rulesetChecks: integration_id === undefined ? undefined : [{ context: REQUIRED_CI, integration_id }],
+      combinedStatuses: [],
+      statusPages: [],
+    });
+    let readRules = false;
+    const verdict = collectPullRequestMergeReadiness({ ...input, gh_runner: args => {
+      if (args[1] === 'repos/example/repo-harness/branches/main/protection') return json(protection);
+      if (args[1]?.includes('/rules/branches/')) readRules = true;
+      return source(args);
+    } });
+    expect(verdict.ready).toBe(outcome === 'ready');
+    expect(verdict.blockers.map(blocker => blocker.code)).toEqual(outcome === 'ready' ? [] : ['provider_data_incomplete']);
+    expect(readRules).toBe(outcome !== 'malformed');
+  });
+
   test('ruleset integration_id pin matches a GitHub App commit status and rejects wrong app or user creators', () => {
     const passing = collectPullRequestMergeReadiness({
       ...input,
@@ -1657,7 +1703,7 @@ describe('Superseding same-workflow Actions check runs', () => {
       (code, message, cause, detail) => { throw new MergeReadinessError(code, message, cause, detail); },
     );
     const rollup = observeCommitChecks(providerIdentity, reader);
-    const survived = protectedChecks(providerIdentity, rollup, undefined, reader);
+    const survived = protectedChecks(providerIdentity, rollup, readBaseRequiredStatusChecks(providerIdentity, reader), reader);
     expect(survived).toHaveLength(1);
     expect(singleCalls.some(args => args[1]?.includes('/actions/runs/'))).toBe(false);
   });
@@ -1744,7 +1790,7 @@ describe('Superseding same-workflow Actions check runs', () => {
         { ...input, gh_runner: gh },
         (code, message, cause, detail) => { throw new MergeReadinessError(code, message, cause, detail); },
       );
-      const survived = protectedChecks(providerIdentity, observeCommitChecks(providerIdentity, reader), undefined, reader);
+      const survived = protectedChecks(providerIdentity, observeCommitChecks(providerIdentity, reader), readBaseRequiredStatusChecks(providerIdentity, reader), reader);
       expect(survived.map(check => check.bucket), label).toEqual(['fail', 'pass']);
 
       const verdict = collectPullRequestMergeReadiness({ ...input, gh_runner: gh });

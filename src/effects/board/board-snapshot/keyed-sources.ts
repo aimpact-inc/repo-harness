@@ -2,7 +2,6 @@ import { GIT_OID_SOURCE } from '../../../core/evidence/git-oid';
 import { sha256Hex } from '../../../core/evidence/sha256';
 import { BOARD_PULL_REQUEST_FILE_LIMIT, type BoardPullRequestReadV1 } from '../../../core/board/source';
 import type { BoardReadinessV1 } from '../../../core/board/board-contract';
-import type { PullRequestReadinessV2 } from '../../../core/publication/merge-readiness';
 
 /** The inputs outside a key (branch protection, review-bot accounts, the local generated-artifact run) age out after this. */
 export const KEYED_SOURCE_MAX_AGE_MS = 60 * 60_000;
@@ -29,8 +28,9 @@ interface Entry<T> {
 
 export type ReadinessContents = Map<string, Entry<Pick<GhAnswer, 'status' | 'stdout'>>>;
 
-export interface ReadinessObservation {
-  readonly readiness: PullRequestReadinessV2;
+type ReadinessEvidence = Omit<BoardReadinessV1, 'observed_at'>;
+
+export interface ReadinessObservation extends ReadinessEvidence {
   readonly contents: ReadinessContents;
 }
 
@@ -46,7 +46,7 @@ function expired(entry: Entry<unknown>, nowMs: number): boolean {
  */
 export interface KeyedSources {
   /** The stored answer of `key` when it is younger than the maximum age; otherwise `read` runs. A null key always reads. */
-  readiness(key: string | null, now: Date, read: () => PullRequestReadinessV2): BoardReadinessV1;
+  readiness(key: string | null, now: Date, read: () => ReadinessEvidence): BoardReadinessV1;
   /** Only stable, content-addressed answers seed a worker. It returns newly observed entries with their original ages. */
   readinessAsync(key: string | null, now: Date, read: (contents: ReadinessContents) => Promise<ReadinessObservation>): Promise<BoardReadinessV1>;
   /** `next` with the content-addressed reads of one pull request at `head_sha` on `base_sha` answered from the store. */
@@ -70,9 +70,9 @@ export function createKeyedSources(contents: ReadinessContents = new Map(), upda
     sweep(now.getTime());
     return key === null ? undefined : answers.get(key)?.value;
   };
-  const remember = (key: string | null, now: Date, readiness: PullRequestReadinessV2) => {
-    const answer = Object.freeze({ readiness, observed_at: now.toISOString() });
-    if (key !== null && !readiness.blockers.some(blocker => UNSTABLE_BLOCKERS.has(blocker.code))) answers.set(key, { value: answer, at_ms: now.getTime() });
+  const remember = (key: string | null, now: Date, evidence: ReadinessEvidence) => {
+    const answer = Object.freeze({ ...evidence, observed_at: now.toISOString() });
+    if (key !== null && !answer.readiness.blockers.some(blocker => UNSTABLE_BLOCKERS.has(blocker.code))) answers.set(key, { value: answer, at_ms: now.getTime() });
     return answer;
   };
   return {
@@ -82,9 +82,9 @@ export function createKeyedSources(contents: ReadinessContents = new Map(), upda
     async readinessAsync(key, now, read) {
       const stored = getReadiness(key, now);
       if (stored !== undefined) return stored;
-      const result = await read(contents);
-      for (const [path, entry] of result.contents) contents.set(path, entry);
-      return remember(key, now, result.readiness);
+      const { contents: observed, ...evidence } = await read(contents);
+      for (const [path, entry] of observed) contents.set(path, entry);
+      return remember(key, now, evidence);
     },
     transport(selection, now, next) {
       return (args) => {

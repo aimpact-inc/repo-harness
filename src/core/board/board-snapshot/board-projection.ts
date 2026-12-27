@@ -137,7 +137,9 @@ function projectBoardPullRequest(
   const { closes, refs } = links;
   const required = input.required_contexts.get(read.base_ref);
   if (required === undefined) throw new Error(`board input has no required contexts for base ${read.base_ref} of PR #${read.number}`);
-  const check = requiredCheck(read, required);
+  const readiness = read.state === 'open' ? input.readiness.find(entry => entry.readiness.pr_number === read.number) : undefined;
+  if (read.state === 'open' && readiness === undefined) throw new Error(`board input has no merge readiness for open PR #${read.number}`);
+  const check = requiredCheck(read, required, readiness?.unprotected_checks);
   const parsed = parseReviewComments(read.comments);
   const tier = effectiveTier(read, closes, refs, input.parent, tiers, input.review_evidence, parsed);
   const touchesCredentials = linksTouchCredentials(links, input.parent.sub_issues);
@@ -156,8 +158,6 @@ function projectBoardPullRequest(
     : !parkCheck.complete
       ? autopilotParkRequirement(null, false)
       : parkCheck.parks.find(park => !isAutopilotParkReleased(prComments, park.category, read.head_sha)) ?? null;
-  const readiness = read.state === 'open' ? input.readiness.find(entry => entry.readiness.pr_number === read.number) : undefined;
-  if (read.state === 'open' && readiness === undefined) throw new Error(`board input has no merge readiness for open PR #${read.number}`);
   return Object.freeze({
     number: read.number,
     url: read.url,

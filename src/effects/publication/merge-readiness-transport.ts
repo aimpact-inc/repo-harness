@@ -192,10 +192,10 @@ export function createProviderReader(input: ProviderTransportInput, fail: Readin
     const observed = ghObserve(input, args, accepted, fail);
     if (args[0] === 'api' && accepted.includes(1)) {
       if (observed.status !== 0 && (observed.value as { status?: unknown } | null)?.status !== '404') {
-        fail('provider_unavailable', 'rollback reporter activation unavailable');
+        fail('provider_unavailable', 'provider request failed');
       }
       if (observed.status === 0 && (observed.value as { status?: unknown } | null)?.status === '404') {
-        fail('provider_data_incomplete', 'rollback reporter activation HTTP status is inconsistent');
+        fail('provider_data_incomplete', 'provider HTTP status is inconsistent');
       }
     }
     return observed.value;

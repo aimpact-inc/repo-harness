@@ -141,7 +141,8 @@ function policyFile(text: string | null): FakeGhResponse {
 /** `conclusion` overrides the REST conclusion that `bucket` implies for a completed run. */
 export function restCheckPages(checks: readonly { readonly name: string; readonly bucket: string; readonly link?: string; readonly workflow?: string; readonly conclusion?: string }[], headSha: string) {
   const conclusions: Record<string, string> = { pass: 'success', fail: 'failure', skipping: 'skipped', cancel: 'cancelled' };
-  return [{ total_count: checks.length, check_runs: checks.map(check => ({
+  return [{ total_count: checks.length, check_runs: checks.map((check, index) => ({
+    id: index + 1, completed_at: check.bucket === 'pending' ? null : '2026-11-02T21:30:00Z',
     name: check.name, head_sha: headSha, status: check.bucket === 'pending' ? 'in_progress' : 'completed',
     conclusion: check.conclusion ?? conclusions[check.bucket] ?? null, details_url: check.link ?? null,
     app: check.workflow || check.link?.includes('/actions/runs/') ? { id: 15368, slug: 'github-actions' } : null,
@@ -217,7 +218,7 @@ export function fakeGhResponse(
     const extra = Array.from({ length: 17 }, (_, index) => ({ ...page!.check_runs[0], name: `Extra ${index}`, output }));
     return ok([{ total_count: page!.total_count + extra.length, check_runs: [...page!.check_runs, ...extra] }]);
   }
-  if (sub?.includes('/status?')) return ok([{ total_count: 0, statuses: [] }]);
+  if (sub?.includes('/status?')) return ok([{ sha: headSha, total_count: 0, statuses: [] }]);
   if (sub === `${root}/rules/branches/main?per_page=100`) {
     const contexts = scenario.requiredContexts ?? ['Required / CI'];
     const additional = (scenario.requiredChecks ?? []).filter(check => !contexts.includes(check.name));
@@ -390,7 +391,7 @@ export function fakeGhResponse(
     return ok({ id: Number(REPOSITORY_ID), node_id: REPOSITORY_NODE, full_name: REPOSITORY, default_branch: 'main' });
   }
   if (sub === `${root}/actions/runs/123`) {
-    return ok({ path: '.github/workflows/ci.yml', event: 'pull_request', head_sha: headSha, status: 'completed', conclusion: 'success',
+    return ok({ id: 123, run_attempt: 1, path: '.github/workflows/ci.yml', event: 'pull_request', head_sha: headSha, status: 'completed', conclusion: 'success',
       pull_requests: [{ number: PR, head: { sha: headSha }, base: { sha: baseSha } }], ...scenario.requiredRun });
   }
   if (sub?.startsWith(`${root}/pulls/${PR}/files?`)) {
@@ -405,13 +406,13 @@ export function fakeGhResponse(
   if (sub === `${root}/contents/.ai/harness/policy.json?ref=${headSha}`) return policyFile(scenario.policyHead);
   // The squash parent keeps the base policy unless `policyAt` names it.
   if (sub === `${root}/contents/.ai/harness/policy.json?ref=${squashParent}`) return policyFile(scenario.policyBase);
-  if (sub === `${root}/branches/main`) return ok({ name: 'main', commit: { sha: liveTip } });
+  if (sub === `${root}/branches/main`) return ok({ name: 'main', protected: scenario.protection !== null, commit: { sha: liveTip } });
   if (sub === `${root}/compare/${liveTip}...${headSha}` && args[args.indexOf('--jq') + 1] === '{status, behind_by}') {
     return ok(scenario.headBehindTip ? { status: 'diverged', behind_by: 1 } : { status: 'ahead', behind_by: 0 });
   }
   if (sub === `${root}/branches/main/protection`) {
     const protection = scenario.protection === undefined ? { strict: true, enforce_admins: true } : scenario.protection;
-    if (protection === null) return notFound();
+    if (protection === null) return { status: 1, stdout: JSON.stringify({ message: 'Branch not protected', status: '404' }) };
     return ok({ required_status_checks: { strict: protection.strict, contexts: scenario.requiredContexts ?? ['Required / CI'] }, enforce_admins: { enabled: protection.enforce_admins } });
   }
   if (sub === `${root}/pulls/${PR}` || sub === `repos/{owner}/{repo}/pulls/${PR}`) {
