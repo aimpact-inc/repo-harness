@@ -1,5 +1,6 @@
 import { describe, expect, open, test, type App, type OpenOptions } from "nsh/test";
 import { createAskQuestion, questionCard } from "@rh/core/board/attention-inbox/ask-question";
+import type { BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
 import type { BbsHomeV1 } from "@rh/core/board/bbs";
 import { unavailableDevActivitySnapshot } from "@rh/core/dev-activity/decode";
 import { sha256Hex } from "@rh/core/evidence/sha256";
@@ -65,8 +66,19 @@ async function openShell(
   });
   await app.press("id:locale-toggle");
   await app.press("id:header-refresh");
-  await app.waitFor(`id:rail-repository-${(repositories[0] as { repository_id: string }).repository_id}`);
+  await app.waitUntil(() => !app.texts().includes(zh("repository.select")));
   return app;
+}
+
+/** Opens the repository switch of the title bar. */
+async function openSwitch(app: App) {
+  await app.press("id:header-repository");
+  await app.waitFor("id:repository-list");
+}
+
+async function chooseRepository(app: App, id: string) {
+  await openSwitch(app);
+  await app.press(`id:repository-option-${id}`);
 }
 
 /** The title bar is the first text of the window. */
@@ -77,14 +89,17 @@ describe("Sidebar", () => {
   test("lists each repository with one short state, the waiting one first, and counts the waits on the conversation and the Dock", async () => {
     const dock: string[] = [];
     const app = await openShell(HOME_BOARD, { dock });
-    await app.waitFor(`id:rail-repository-${FIRST} >> text:${zh("console.repo.waits", { count: 1 })}`);
-    expect(says(app, `rail-repository-${SECOND}`, zh("console.repo.stale"))).toBe(true);
-    expect(app.layout(`id:rail-repository-${FIRST}`)!.y).toBeLessThan(app.layout(`id:rail-repository-${SECOND}`)!.y);
+    await openSwitch(app);
+    await app.waitFor(`id:repository-option-${FIRST} >> text:${zh("console.repo.waits", { count: 1 })}`);
+    expect(says(app, `repository-option-${SECOND}`, zh("console.repo.stale"))).toBe(true);
+    expect(app.layout(`id:repository-option-${FIRST}`)!.y).toBeLessThan(app.layout(`id:repository-option-${SECOND}`)!.y);
     // The second repository did not report its count, so the two known waits are not the total.
     expect(says(app, "nav-item-chat", "2+")).toBe(true);
     expect(app.texts().filter((text) => text === "2+").length).toBe(1);
     expect(dock.at(-1)).toBe("2+");
     expect(says(app, "rail-status", zh("rail.status.stale", { count: 1 }))).toBe(true);
+    await app.keyboard.press("escape");
+    await app.waitUntil(() => !app.shows("id:repository-list"));
     await app.press("id:nav-item-home");
     await app.waitFor(`text:${zh("home.known", { count: 2 })}`);
 
@@ -93,7 +108,8 @@ describe("Sidebar", () => {
       ...HOME_BOARD, status: "1 repositories, 1 owner waits", recent_merges: [],
       repositories: HOME_BOARD.repositories.slice(0, 1), owner_waits: HOME_BOARD.owner_waits.slice(0, 1),
     });
-    await partial.waitFor(`id:rail-repository-${FIRST} >> text:${zh("console.repo.waits", { count: 1 })}`);
+    await openSwitch(partial);
+    await partial.waitFor(`id:repository-option-${FIRST} >> text:${zh("console.repo.waits", { count: 1 })}`);
     expect(says(partial, "nav-item-chat", "1+")).toBe(true);
   });
 
@@ -224,34 +240,70 @@ describe("Sidebar", () => {
   test("a press opens the Progress room, and a page of one repository stays open", async () => {
     const app = await openShell(HOME_BOARD);
     await app.press("id:nav-item-environment");
-    expect(app.shows("id:header-repository")).toBe(false);
-    await app.press(`id:rail-repository-${SECOND}`);
+    expect(breadcrumb(app)).toEqual(["repo-harness-page", zh("nav.environment")]);
+    await chooseRepository(app, SECOND);
+    await app.waitUntil(() => !app.shows("id:repository-list"));
     expect(breadcrumb(app)).toEqual(["repo-harness-page", zh("nav.board")]);
     await app.press("id:nav-item-docs");
-    await app.press(`id:rail-repository-${FIRST}`);
+    await chooseRepository(app, FIRST);
     expect(breadcrumb(app)).toEqual(["repo-harness", zh("nav.docs")]);
   });
 
   test("a long list scrolls, and a search opens the first match", async () => {
     const app = await openShell("supervisor_not_running", { repositories: MANY });
-    const last = `id:rail-repository-${MANY[19]!.repository_id}`;
+    await openSwitch(app);
+    const last = `id:repository-option-${MANY[19]!.repository_id}`;
     expect(app.layout(last)!.clipped).toBe(true);
-    await app.scroll("id:rail-repositories", 2_000);
+    await app.scroll("id:repository-list", 2_000);
     await app.waitUntil(() => !app.layout(last)!.clipped);
-    await app.type("id:rail-repository-search", "nothing");
-    await app.waitFor(`text:${zh("rail.repositories.none")}`);
-    await app.clear("id:rail-repository-search");
-    await app.type("id:rail-repository-search", "project-12");
+    await app.type("id:repository-search", "nothing");
+    await app.waitFor(`text:${zh("header.repositories.none")}`);
+    await app.clear("id:repository-search");
+    await app.type("id:repository-search", "project-12");
     await app.waitUntil(() => !app.shows(last));
     await app.keyboard.press("enter");
     await app.waitUntil(() => breadcrumb(app)[0] === "project-12");
   });
 
-  test("a collapsed sidebar opens again from its repository button", async () => {
+  test("the title bar switches the repository while the sidebar is collapsed", async () => {
     const app = await openShell(HOME_BOARD);
     await app.press("id:nav-item-architecture");
-    expect(app.shows("id:rail-repositories")).toBe(false);
-    await app.press("id:rail-open-repositories");
-    await app.waitFor(`id:rail-repository-${FIRST}`);
+    expect(app.shows("id:rail-chats")).toBe(false);
+    await chooseRepository(app, FIRST);
+    expect(breadcrumb(app)).toEqual(["repo-harness", zh("nav.architecture")]);
+  });
+
+  test("the sidebar lists the chats of the repository in the title bar and asks for no conversation", async () => {
+    const seat = (address: string, label: string, more: object = {}) => ({
+      address, name: null, agent: "codex", state: "live", status: "idle", status_kind: "idle", status_msg: null,
+      status_ms: 1_000, turn: 1, where: null, branch: null, seat_status: "observed", seat: label, issue: null, pr: null,
+      parent: null, ...more,
+    });
+    const seats = (rows: readonly object[]) => ({
+      protocol: 1, kind: "repo-harness.board-seats", observed_at: "2026-12-20T03:15:00.000Z", repository_id: "42", seats: rows,
+    }) as BoardSeatsV1;
+    const app = await openShell(HOME_BOARD, {
+      replies: {
+        [`repositories/${SECOND}/board/seats`]: seats([]),
+        [`repositories/${FIRST}/board/seats`]: seats([
+          seat("t3", "gatekeeper"),
+          seat("t2", "worker-opus-high", { issue: 812 }),
+          seat("t4", "worker-neon-high", { issue: 813, status: "blocked", status_kind: "blocked" }),
+          seat("t1", "orchestrator"),
+        ]),
+      },
+    });
+    await app.waitFor(`text:${zh("rail.chats.none")}`);
+    await app.press("id:nav-item-docs");
+    await chooseRepository(app, FIRST);
+    await app.waitFor("id:rail-chat-t1");
+    expect(app.shows(`text:${zh("rail.chats.none")}`)).toBe(false);
+    const top = (address: string) => app.layout(`id:rail-chat-${address}`)!.y;
+    expect(top("t1")).toBeLessThan(top("t4"));
+    expect(top("t4")).toBeLessThan(top("t2"));
+    expect(says(app, "rail-chat-t4", zh("conversation.state.stuck"))).toBe(true);
+    // A review seat has no thread in the conversation.
+    expect(app.shows("id:rail-chat-t3")).toBe(false);
+    expect(app.shows("id:conversation-page")).toBe(false);
   });
 });

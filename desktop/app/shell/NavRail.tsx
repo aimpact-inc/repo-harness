@@ -14,6 +14,7 @@ import { FONT_DISPLAY_BOLD } from "../theme/fonts";
 import { LAYOUT } from "../theme/tokens";
 import { BrandMark } from "../components/BrandMark";
 import { StatusMark, type StatusTone } from "../components/StatusMark";
+import type { ThreadFacts } from "../features/conversation/thread-facts";
 import { waitingLabel, type HomeView } from "../features/home/home-view";
 import {
   Button,
@@ -29,8 +30,7 @@ import {
   Tooltip,
   type IconName,
 } from "../ui";
-import { openRepository, shownRepository } from "./repository";
-import { RepositoryList } from "./RepositoryList";
+import { ChatList } from "./ChatList";
 
 export const OPERATOR_RAIL_STORAGE_KEY = "repo-harness:operator-rail";
 
@@ -114,6 +114,7 @@ export interface NavRailProps {
   readonly store: OperatorStore;
   readonly rail: RailCollapseController;
   readonly home: HomeView;
+  readonly threads: ThreadFacts;
   readonly terminalsLost: boolean;
   readonly version: string | null;
 }
@@ -214,30 +215,8 @@ export function NavRail(props: NavRailProps) {
           <SidebarMenu>{WORKSPACES.map((entry) => renderItem(entry))}</SidebarMenu>
         </SidebarGroup>
         <SidebarSeparator class="mb-2" />
-        <If
-          when={isCollapsed()}
-          else={
-            <RepositoryList
-              repositories={props.store.repositories()}
-              reported={props.home.repositories}
-              shown={shownRepository(props.store)}
-              onOpen={(id) => openRepository(props.store, id)}
-            />
-          }
-        >
-          <View class="flex-1 items-center">
-            <Tooltip content={t("rail.repositories")} placement="right">
-              <Button
-                testID="rail-open-repositories"
-                variant="ghost"
-                size="icon-sm"
-                accessibilityLabel={t("rail.repositories")}
-                onPress={() => props.rail.toggle(props.store.location().workspace)}
-              >
-                <Icon name="folder-git-2" class="text-muted-foreground" />
-              </Button>
-            </Tooltip>
-          </View>
+        <If when={!isCollapsed()} else={<View class="flex-1" />}>
+          <ChatList store={props.store} facts={props.threads} />
         </If>
 
         <SidebarSeparator />

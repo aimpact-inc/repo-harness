@@ -14,6 +14,8 @@ export interface ThreadFacts {
   readonly waits: ReadonlySet<number> | null;
   /** Null: the seats were not read, so no thread has a state. */
   readonly seats: readonly ThreadSeat[] | null;
+  /** Why `seats` is null: the first read still runs, or the last one failed. */
+  readonly seatsRead: "reading" | "ready" | "unavailable";
   readonly titles: ReadonlyMap<number, string>;
   /** Newest first. Null: the pages were not read. */
   readonly pages: readonly OperatorPageEntryV1[] | null;
@@ -31,10 +33,11 @@ export const newestVersion = (page: OperatorPageEntryV1) =>
 const byNewest = (left: OperatorPageEntryV1, right: OperatorPageEntryV1) =>
   Date.parse(newestVersion(right).created_at) - Date.parse(newestVersion(left).created_at);
 
-/** The live reads behind the thread list: the local service answers each from its own cache. */
+/** The live reads behind the sidebar's chats and the thread list. None of them needs a conversation grant: the local service answers each from its own cache. */
 export function createThreadFacts(source: ThreadFactsSources): () => ThreadFacts {
   const waits = signal<ThreadFacts["waits"]>(new Set());
   const seats = signal<ThreadFacts["seats"]>(null);
+  const seatsRead = signal<ThreadFacts["seatsRead"]>("reading");
   const titles = signal<ThreadFacts["titles"]>(new Map());
   const pages = signal<ThreadFacts["pages"]>(null);
   const parents = computed(() =>
@@ -64,6 +67,7 @@ export function createThreadFacts(source: ThreadFactsSources): () => ThreadFacts
     batch(() => {
       waits.set(new Set());
       seats.set(null);
+      seatsRead.set("reading");
       titles.set(new Map());
       pages.set(null);
     });
@@ -79,6 +83,7 @@ export function createThreadFacts(source: ThreadFactsSources): () => ThreadFacts
       seats.set(terminals.state === "ok"
         ? terminals.seats.seats.flatMap((seat) => (seat.seat_status === "observed" ? [seat] : []))
         : null);
+      seatsRead.set(terminals.state === "ok" ? "ready" : terminals.state === "pending" ? "reading" : "unavailable");
     });
   }));
 
@@ -99,5 +104,5 @@ export function createThreadFacts(source: ThreadFactsSources): () => ThreadFacts
     });
   });
 
-  return computed(() => ({ waits: waits(), seats: seats(), titles: titles(), pages: pages() }));
+  return computed(() => ({ waits: waits(), seats: seats(), seatsRead: seatsRead(), titles: titles(), pages: pages() }));
 }

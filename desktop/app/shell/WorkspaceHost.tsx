@@ -8,6 +8,7 @@ import { ConversationPage } from "../features/conversation/ConversationPage";
 import { DocsPage } from "../features/docs/DocsPage";
 import { EnvironmentPage } from "../features/environment/EnvironmentPage";
 import { HomePage } from "../features/home/HomePage";
+import type { ThreadFacts } from "../features/conversation/thread-facts";
 import type { HomeView } from "../features/home/home-view";
 import { PagesPage } from "../features/pages/PagesPage";
 import { fetchSetupSnapshot } from "../features/setup/setup-api";
@@ -16,6 +17,7 @@ export interface WorkspaceHostProps {
   readonly store: OperatorStore;
   readonly origin: string | null;
   readonly home: HomeView;
+  readonly threads: ThreadFacts;
   readonly onChooseEditor: () => void;
   readonly onRefresh: () => void;
 }
@@ -114,6 +116,8 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
           origin={props.origin}
           refreshTick={props.store.refreshTick()}
           activity={props.store.devActivity()}
+          facts={props.threads}
+          thread={{ current: props.store.openThread, pick: props.store.pickThread }}
           onOpenPage={(item) => props.store.navigate({ workspace: "pages", module: null, item })}
         />
       </If>
