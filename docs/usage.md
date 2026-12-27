@@ -960,7 +960,10 @@ key, path or service error. Missing or unusable Supervisor access, an ended
 grant or an invalid summary gives a fixed refusal with a truthful unavailable
 state: `supervisor_not_running`, `supervisor_key_unreadable`,
 `supervisor_key_rejected`, `home_access_ended`, `home_access_denied` or
-`home_unavailable`. A seat gets `home_caller_forbidden`.
+`home_unavailable`. A seat gets `home_caller_forbidden`. `home_access_denied`
+means that no registered repository has an observed journal that the service can
+verify. `rh board attention start --parent <n>` in a registered repository starts
+the observation.
 
 ### Desktop conversation
 

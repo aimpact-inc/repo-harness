@@ -196,11 +196,11 @@ describe("Home on live reads", () => {
     await app.waitFor(`text:${translate("en", "home.loading")}`);
     expect(app.shows(row)).toBe(false);
     await app.press("id:refresh");
-    await app.waitFor(`text:${translate("en", "home.problem.denied")}`);
+    await app.waitFor("text:0 of 2 repositories reported");
     await app.press("id:release");
     await app.press(`id:home-repo-open-${FIRST}`);
     expect(app.shows(row)).toBe(false);
-    expect(said(app)).toContain(translate("en", "home.problem.denied"));
+    expect(said(app)).toContain("0 of 2 repositories reported");
     expect(said(app)).not.toContain("private");
     expect(calls).toEqual(Array(3).fill(["/api/v1/home/bbs", "{}"]));
   });
@@ -216,6 +216,20 @@ describe("Home on live reads", () => {
     expect(app.texts()).not.toContain(translate("en", "home.unreported"));
     await app.press("id:home-repo-open-repo_0000000000000015");
     await app.waitFor("text:#board/office/repo_0000000000000015");
+  });
+
+  test("a board that no repository reported to says so one time with the command that starts a report", async () => {
+    const app = await openHome(() => refused(403, "home_access_denied"));
+    await app.press("id:many");
+    await app.waitFor("text:0 of 16 repositories reported");
+    expect(app.texts().filter(text => text.includes("0 of 16")).length).toBe(1);
+    expect(app.texts()).toContain("rh board attention start --parent <n>");
+    expect(app.texts()).toContain(translate("en", "home.unread"));
+    expect(app.texts()).not.toContain("0");
+    expect(app.texts()).not.toContain(translate("en", "home.unreported"));
+    await app.press("id:zh");
+    await app.waitFor("text:16 个仓库里 0 个报上来了");
+    expect(said(app)).not.toContain("权限");
   });
 
   test("a repository that left the registry takes its waits, merges and the shared schedule with it", async () => {
