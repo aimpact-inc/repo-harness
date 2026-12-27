@@ -90,6 +90,20 @@ export function labelAt(text: string, at: Point, route: string | null): SceneLab
   return { text, x: round1(at.x - width / 2), y: round1(at.y - LABEL_HEIGHT / 2), width, height: LABEL_HEIGHT, route };
 }
 
+/** The point at half the length of a route's polyline. */
+export function routeMiddle(points: readonly Point[]): Point {
+  const lengths = pairs(points).map(([a, b]) => distance(a, b));
+  let rest = lengths.reduce((sum, length) => sum + length, 0) / 2;
+  for (const [index, length] of lengths.entries()) {
+    if (rest <= length && length > 0) {
+      const [a, b] = [points[index]!, points[index + 1]!];
+      return { x: round1(a.x + ((b.x - a.x) * rest) / length), y: round1(a.y + ((b.y - a.y) * rest) / length) };
+    }
+    rest -= length;
+  }
+  return points[points.length - 1]!;
+}
+
 type Rect = Pick<SceneBox, 'x' | 'y' | 'width' | 'height'>;
 
 /** The point where the ray from the centre of `box` toward `toward` leaves the box. */

@@ -374,50 +374,17 @@ const LAYER_NOTES: Partial<
   decisions: "decisions_by_node",
 };
 
-export function SequenceLensTools(props: {
-  readonly map: ArchitectureMapV1;
-  readonly layer: MapLayerId;
-  readonly pullRequest: number | null;
-  readonly flowId: string | null;
-}) {
-  if (props.map.flows.length === 0) return null;
-  const reached = () => reachedSteps(props.map, props.layer, props.pullRequest);
-  const proven = () => proofsMap(props.map);
-  const coverage = () => {
-    const declared = new Set(props.map.flow_evidence.map((entry) => flowSelectorKey(entry)));
-    const steps = props.map.flows.flatMap((entry) => flowSteps(entry));
-    return {
-      flows: props.map.flows.length,
-      steps: steps.length,
-      evidenced: steps.filter(({ step }) => declared.has(flowSelectorKey(step.evidence))).length,
-    };
+function flowCoverage(map: ArchitectureMapV1) {
+  const declared = new Set(map.flow_evidence.map((entry) => flowSelectorKey(entry)));
+  const steps = map.flows.flatMap((entry) => flowSteps(entry));
+  return {
+    flows: map.flows.length,
+    steps: steps.length,
+    evidenced: steps.filter(({ step }) => declared.has(flowSelectorKey(step.evidence))).length,
   };
-  const flow = () => shownFlow(props.map, props.layer, reached(), proven(), props.flowId);
-
-  return (
-    <View class="flex-row items-center gap-2">
-      <Text class="text-xs text-muted-foreground">
-        {t("architecture.sequence.summary", coverage())}
-      </Text>
-      <Button
-        testID="arch-sequence-export"
-        size="sm"
-        variant="outline"
-        disabled={flow().applicability !== "required"}
-        onPress={() => {
-          const current = flow();
-          if (current.applicability !== "required") return;
-          const layout = flowLayout(props.map, current, props.layer, props.pullRequest);
-          saveSceneSvg(`${current.id}.svg`, layout.scene, layout.lines);
-        }}
-      >
-        {t("architecture.sequence.export")}
-      </Button>
-    </View>
-  );
 }
 
-export function ArchitectureSequence(props: {
+interface ArchitectureSequenceProps {
   readonly map: ArchitectureMapV1;
   readonly layer: MapLayerId;
   readonly pullRequest: number | null;
@@ -425,26 +392,39 @@ export function ArchitectureSequence(props: {
   readonly onFlow: (flowId: string) => void;
   readonly selection: { readonly scope: string; readonly id: string | null } | null;
   readonly onSelect: (flowId: string, id: string | null) => void;
+  /** The top of the inspector, above the selection. */
+  readonly lead?: JSX.Element;
   readonly side?: JSX.Element;
   readonly onModule: (id: string) => void;
-}) {
-  if (props.map.flows.length === 0) {
-    return (
-      <View testID="arch-view-sequence" class="flex-1 flex-row gap-3 min-h-0">
-        <View class="flex-1 p-4">
-          <Note part="sequence.flows" reason="flows_undeclared">
-            {t("architecture.sequence.none")}
-          </Note>
-        </View>
-        <Card size="xs" class="w-80 shrink-0">
-          <Scroll class="flex-1" contentClass="gap-2.5">
-            {props.side}
-          </Scroll>
-        </Card>
-      </View>
-    );
-  }
+}
 
+/** The flows of the model, one at a time. */
+export function ArchitectureSequence(props: ArchitectureSequenceProps) {
+  return (
+    <If
+      when={props.map.flows.length > 0}
+      else={
+        <View testID="arch-view-sequence" class="flex-1 flex-row gap-3 min-h-0">
+          <View class="flex-1 p-4">
+            <Note part="sequence.flows" reason="flows_undeclared">
+              {t("architecture.sequence.none")}
+            </Note>
+          </View>
+          <Card size="xs" class="w-80 shrink-0">
+            <Scroll class="flex-1" contentClass="gap-2.5">
+              {props.lead}
+              {props.side}
+            </Scroll>
+          </Card>
+        </View>
+      }
+    >
+      <FlowSequence {...props} />
+    </If>
+  );
+}
+
+function FlowSequence(props: ArchitectureSequenceProps) {
   const reached = () => reachedSteps(props.map, props.layer, props.pullRequest);
   const proven = () => proofsMap(props.map);
   const lit = () => litFlows(props.map, props.layer, reached(), proven());
@@ -546,12 +526,26 @@ export function ArchitectureSequence(props: {
           selectableRoutes
           onSelect={(id) => props.onSelect(flow().id, id)}
           legend={sequenceLegend()}
+          actions={
+            <Button
+              testID="arch-sequence-export"
+              size="sm"
+              variant="outline"
+              onPress={() => saveSceneSvg(`${flow().id}.svg`, layout()!.scene, layout()!.lines)}
+            >
+              {t("architecture.sequence.export")}
+            </Button>
+          }
         />
       </If>
 
       <Card size="xs" class="w-80 shrink-0">
         <Scroll testID="arch-inspector" class="flex-1" contentClass="gap-2.5">
+          {props.lead}
           <InspectorSectionHeading title={t("architecture.sequence.flows")} />
+          <Text class="text-xs text-muted-foreground">
+            {t("architecture.sequence.summary", flowCoverage(props.map))}
+          </Text>
           <View class="gap-1">
             <Each of={props.map.flows} key={(entry) => entry.id}>
               {(entry, idx) => (

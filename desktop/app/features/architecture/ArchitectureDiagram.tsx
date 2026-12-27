@@ -8,7 +8,7 @@ import type { PlacedScene, SceneBox } from "./architecture-scene";
 export interface SceneLegendEntry {
   readonly key: string;
   readonly text: string;
-  readonly swatch: "box" | "line" | "dashed" | "undeclared" | "external" | "success" | "error" | "text" | "added" | "removed" | "renamed" | "inside";
+  readonly swatch: "box" | "line" | "dashed" | "undeclared" | "external" | "success" | "error" | "info" | "text" | "added" | "removed" | "renamed" | "inside";
   readonly sampleText?: string;
 }
 
@@ -19,7 +19,7 @@ export interface SceneMark {
 
 /** How one box of a scene looks. `selectable` boxes take a press and sit above the routes. */
 export interface SceneBoxVisual {
-  readonly role: "card" | "group" | "label" | "process" | "lifeline" | "fragment" | "terminal";
+  readonly role: "card" | "group" | "member" | "label" | "process" | "lifeline" | "fragment" | "terminal";
   readonly selectable?: boolean;
   readonly title: string;
   readonly detail?: string | null;
@@ -82,7 +82,9 @@ function SceneBoxView(props: { readonly visual: SceneBoxVisual; readonly selecte
     >
       <View
         class={cn(
-          "flex-1 gap-0.5 rounded-md px-2.5 py-1.5",
+          "flex-1",
+          // A member is one line of its box.
+          props.visual.role === "member" ? "justify-center rounded-sm px-2" : "gap-0.5 rounded-md px-2.5 py-1.5",
           props.visual.dashed && "border-dashed",
           props.visual.dimmed && "opacity-40",
           boxClass(props.visual, props.selected),
@@ -117,6 +119,7 @@ const SWATCH_CLASS: Readonly<Record<Exclude<SceneLegendEntry["swatch"], "text">,
   external: "h-2.5 w-3.5 rounded-xs border border-dashed border-border bg-card",
   success: "h-2.5 w-3.5 rounded-xs border border-success bg-success-tint",
   error: "h-2.5 w-3.5 rounded-xs border border-destructive bg-danger-tint",
+  info: "h-2.5 w-3.5 rounded-xs border border-info bg-info-tint",
   added: "size-2.5 rounded-xs bg-success",
   removed: "size-2.5 rounded-xs bg-destructive",
   renamed: "size-2.5 rounded-xs bg-warning",

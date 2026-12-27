@@ -237,26 +237,32 @@ function LayerDetails(props: {
   );
 }
 
-export function ArchitectureLayers(props: {
+interface ArchitectureLayersProps {
   readonly map: ArchitectureMapV1;
   readonly selectedId: string | null;
   readonly onSelect: (layer: string | null) => void;
   /** The top of the inspector, above the selection. */
   readonly lead?: JSX.Element;
-}) {
-  const order = () => props.map.layer_order;
-  if (order().state === "unavailable") {
-    const unavailable = order() as Extract<ArchitectureMapV1["layer_order"], { state: "unavailable" }>;
-    return (
-      <View testID="arch-view-layers" class="flex-1 p-4">
-        <Gap part="layer_order" reason={unavailable.reason}>
-          {t(`architecture.layers.${unavailable.reason}` as OperatorMessageKey)}
-        </Gap>
-      </View>
-    );
-  }
+}
 
-  const layers = () => (order() as { readonly state: "ok"; readonly layers: readonly string[] }).layers;
+/** One band for each layer of the model's order. */
+export function ArchitectureLayers(props: ArchitectureLayersProps) {
+  const missing = () => (props.map.layer_order.state === "unavailable" ? props.map.layer_order.reason : null);
+  return (
+    <If when={missing()} else={<LayerBands {...props} />}>
+      {(reason) => (
+        <View testID="arch-view-layers" class="flex-1 p-4">
+          <Gap part="layer_order" reason={reason()}>
+            {t(`architecture.layers.${reason()}` as OperatorMessageKey)}
+          </Gap>
+        </View>
+      )}
+    </If>
+  );
+}
+
+function LayerBands(props: ArchitectureLayersProps) {
+  const layers = () => (props.map.layer_order as { readonly state: "ok"; readonly layers: readonly string[] }).layers;
   const layout = computed(() => layoutLayers(props.map, layers()));
   const selectedBand = () => layout().bands.find((item) => item.layer === props.selectedId) ?? null;
   const selectedLayer = () => selectedBand()?.layer ?? null;

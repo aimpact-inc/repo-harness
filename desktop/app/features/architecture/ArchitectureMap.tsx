@@ -26,7 +26,8 @@ import { ArchitectureLayers } from "./ArchitectureLayers";
 import { counted, Gap, Note } from "./ArchitectureMapParts";
 import { ArchitectureModules } from "./ArchitectureModules";
 import { ArchitectureStewardPanel } from "./ArchitectureStewardPanel";
-import { ArchitectureSequence, SequenceLensTools } from "./ArchitectureSequence";
+import { ArchitectureSequence } from "./ArchitectureSequence";
+import { ArchitectureTopology } from "./ArchitectureTopology";
 import {
   ARCHITECTURE_MAP_PENDING_RETRY_MS,
   fetchArchitectureMap,
@@ -43,11 +44,9 @@ import {
   type MapLayerId,
 } from "./architecture-map-layers";
 
-export type ArchitectureBaseMap = "modules" | "layers" | "sequence";
-
-/** The base maps of the map view. The sequence base map opens only in the module drawer. */
-const MAP_BASES = ["modules", "layers"] as const;
-type MapBase = (typeof MAP_BASES)[number];
+/** The base maps of the map view. The module drawer shows the sequence of its module. */
+const MAP_BASES = ["modules", "layers", "sequence", "topology"] as const;
+export type ArchitectureBaseMap = (typeof MAP_BASES)[number];
 
 export interface ArchitectureMapSummary {
   readonly commit: string;
@@ -588,7 +587,7 @@ export function ArchitectureMap(props: {
   /** More of the decision layer, under its summary while the layer is on. */
   readonly decisions?: () => JSX.Element;
 }) {
-  const base = signal<MapBase>("modules");
+  const base = signal<ArchitectureBaseMap>("modules");
   const activeView = (): ArchitectureBaseMap => (props.capability === undefined ? base() : "sequence");
   const readFn = () => props.read ?? fetchArchitectureMap;
 
@@ -722,7 +721,7 @@ export function ArchitectureMap(props: {
               </If>
             </View>
           );
-          // One element for both base maps: a running repair and the chosen finding survive a switch.
+          // One element for every base map: a running repair and the chosen finding survive a switch.
           const steward = (
             <ArchitectureStewardPanel
               repositoryId={props.repositoryId}
@@ -744,7 +743,7 @@ export function ArchitectureMap(props: {
             <View class="flex-1 flex-col gap-3 min-h-0">
               <View testID="arch-toolbar" class="flex-row flex-wrap items-center gap-3">
                 <If when={props.capability === undefined}>
-                  <Tabs value={base()} onValueChange={(next) => base.set(next as MapBase)}>
+                  <Tabs value={base()} onValueChange={(next) => base.set(next as ArchitectureBaseMap)}>
                     <TabsList testID="arch-base-tabs" accessibilityLabel={t("architecture.base")}>
                       <Each of={MAP_BASES} key={(item) => item}>
                         {(item) => (
@@ -762,14 +761,6 @@ export function ArchitectureMap(props: {
                     layer={layer()}
                     pullRequest={pullRequest()}
                     onLayer={(nextLayer) => layer.set(nextLayer)}
-                  />
-                </If>
-                <If when={activeView() === "sequence"}>
-                  <SequenceLensTools
-                    map={flowsMap()}
-                    layer={layer()}
-                    pullRequest={pullRequest()}
-                    flowId={flow()}
                   />
                 </If>
               </View>
@@ -808,6 +799,20 @@ export function ArchitectureMap(props: {
                   }}
                   selection={props.selections.sequence ?? null}
                   onSelect={(flowId, id) => props.select({ view: "sequence", scope: flowId, id })}
+                  lead={props.capability === undefined ? steward : undefined}
+                  side={side}
+                  onModule={props.onModule}
+                />
+              </If>
+
+              <If when={activeView() === "topology"}>
+                <ArchitectureTopology
+                  map={m()}
+                  layer={layer()}
+                  pullRequest={pullRequest()}
+                  selectedId={props.selections.topology?.id ?? null}
+                  onSelect={(id) => props.select({ view: "topology", scope: "", id })}
+                  lead={steward}
                   side={side}
                   onModule={props.onModule}
                 />
