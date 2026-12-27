@@ -8,6 +8,7 @@ import {
   FactList,
   InspectorSectionHeading,
   NodeDetails,
+  noViolations,
   nodeSize,
   violationFacts,
   counted,
@@ -365,7 +366,7 @@ function ModuleDetails(props: {
       <InspectorSectionHeading title={atCommit(t("architecture.layer.violations"), props.map)} />
       <If
         when={facts().length > 0}
-        else={<Text class="text-xs text-muted-foreground">{t("architecture.inspector.none")}</Text>}
+        else={<Text class="text-xs text-muted-foreground">{noViolations(props.map)}</Text>}
       >
         <FactList facts={facts()} layer="violations" source />
       </If>

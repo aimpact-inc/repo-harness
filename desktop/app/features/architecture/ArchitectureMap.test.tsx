@@ -148,7 +148,7 @@ function liveMap(repository: string, worktree: ArchitectureWorktreeConstraintsV1
   };
 }
 
-interface Answer { readonly worktree: ArchitectureWorktreeConstraintsV1; readonly commit?: string; readonly delay?: number; readonly down?: boolean }
+interface Answer { readonly worktree: ArchitectureWorktreeConstraintsV1; readonly commit?: string; readonly delay?: number; readonly down?: boolean; readonly directionMissing?: boolean }
 
 /** The open page, with the answers of the Operator map route. `answer` waits for the page's own next read. */
 async function openLive(first: Answer) {
@@ -160,8 +160,11 @@ async function openLive(first: Answer) {
     network: {
       "http://127.0.0.1:43123/api/v1/repositories/*/architecture/map": (request) => {
         const repository = /repositories\/([^/]+)\//u.exec(request.url)![1]!;
-        const { worktree, commit, delay, down } = current;
-        return down ? { error: "offline" } : { body: liveMap(repository, worktree, commit), delay };
+        const { worktree, commit, delay, down, directionMissing } = current;
+        if (down) return { error: "offline" };
+        const map = liveMap(repository, worktree, commit);
+        const violations = { ...map.layers.violations, layer_direction: { state: "unavailable", reason: "code_facts_worktree_dirty" } };
+        return { body: directionMissing ? { ...map, layers: { ...map.layers, violations } } : map, delay };
       },
     },
   });
@@ -210,15 +213,23 @@ describe("Architecture page: working tree", () => {
     expect(app.texts("id:arch-worktree-finding-1").join(" ")).toContain(translate("en", "architecture.worktree.change.existing"));
     expect(text()).toContain("+1");
 
-    await answer({ worktree: constraints({ findings: [finding("resolved")] }) });
-    expect(state()).toBe(label("verified"));
+    // The baseline has no new violation, so a covered revert removes it and keeps the older one.
+    await answer({ worktree: constraints({ findings: [finding("existing", other)] }) });
+    expect(state()).toBe(label("violated"));
+    expect(text()).not.toContain(CORE_FILE);
     expect(text()).not.toContain("+1");
+    expect(app.texts("id:arch-worktree-finding-0").join(" ")).toContain(translate("en", "architecture.worktree.change.existing"));
+
+    await answer({ worktree: constraints({ findings: [finding("resolved", other)] }) });
+    expect(state()).toBe(label("verified"));
     expect(app.texts("id:arch-worktree-finding-0").join(" ")).toContain(translate("en", "architecture.worktree.change.resolved"));
     expect(app.layout("id:arch-canvas-node-core")).toEqual(before);
   });
 
   test("a violation inside one capability marks its module, and the module opens the files", async () => {
-    const { app, text } = await openLive({ worktree: constraints({ findings: [finding("introduced", CORE_FILE, "error")] }) });
+    const { app, answer, state, text } = await openLive({ worktree: constraints() });
+    expect(state()).toBe(label("verified"));
+    await answer({ worktree: constraints({ findings: [finding("introduced", CORE_FILE, "error")] }) });
     expect(app.texts(`id:arch-canvas-node-${CAPABILITY}`).join(" ")).toContain("+1");
     expect(app.texts("id:arch-canvas-node-capability.runtime.other").join(" ")).not.toContain("+1");
     await app.press(`id:arch-canvas-node-${CAPABILITY}`);
@@ -227,6 +238,13 @@ describe("Architecture page: working tree", () => {
     await app.press("id:arch-worktree-show-0");
     expect(app.shows("id:arch-view-layers")).toBe(true);
     expect(text()).toContain(CORE_FILE);
+    await app.press("id:arch-worktree-finding-0");
+    expect(text()).not.toContain(CORE_FILE);
+
+    await answer({ worktree: constraints() });
+    expect(state()).toBe(label("verified"));
+    expect(app.shows("id:arch-worktree-finding-0")).toBe(false);
+    expect(text()).not.toContain("+1");
   });
 
   test("a gap never shows a pass", async () => {
@@ -263,6 +281,14 @@ describe("Architecture page: working tree", () => {
     expect(text()).toContain(translate("zh", "architecture.worktree.notRefreshed"));
   });
 
+  test("a commit check that did not run never counts as zero violations", async () => {
+    const { app, text } = await openLive({ worktree: constraints(), directionMissing: true });
+    const name = translate("en", "architecture.layer.violations");
+    expect(app.texts("id:arch-layer-violations").join(" ")).toBe(name);
+    await app.press(`id:arch-canvas-node-${CAPABILITY}`);
+    expect(text()).toContain(translate("en", "architecture.inspector.noneMeasured"));
+  });
+
   test("a new commit of the same model keeps the selection and the zoom", async () => {
     const { app, answer, text } = await openLive({ worktree: constraints() });
     await app.press("id:arch-canvas-out");
@@ -279,7 +305,7 @@ describe("Architecture page: working tree", () => {
     const { app, set, state } = await openLive({ worktree: constraints() });
     set({ worktree: constraints({ findings: [finding("introduced")] }), delay: 3_000 });
     await app.press("id:arch-live-refresh");
-    set({ worktree: constraints({ findings: [finding("resolved")] }) });
+    set({ worktree: constraints() });
     await app.press("id:arch-live-refresh");
     await app.clock!.runFor(5_000);
     expect(state()).toBe(label("verified"));

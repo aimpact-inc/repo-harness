@@ -39,14 +39,19 @@ export type ArchitectureWorktree = ReturnType<typeof createArchitectureWorktree>
 /** The working-tree state of one map view. Each base map draws it in its own inspector, so an open finding survives a switch. */
 export function createArchitectureWorktree(props: ArchitectureWorktreeProps) {
   const section = () => props.map.layers.worktree_constraints;
-  const picked = signal<string | null>(null);
+  const pressed = signal<{ readonly key: string; readonly open: boolean; readonly selectedId: string | null } | null>(null);
   const showAll = signal(false);
   const owners = computed(() => capabilityOwners(props.map));
-  const isOpen = (finding: ArchitectureConstraintFindingV1) =>
-    picked() === findingKey(finding)
-    || (finding.change !== "resolved"
-      && props.selectedId !== null
-      && (props.selectedId === worktreeLaneId(finding) || findingModules(owners(), finding).has(props.selectedId)));
+  const isSelected = (finding: ArchitectureConstraintFindingV1) =>
+    finding.change !== "resolved"
+    && props.selectedId !== null
+    && (props.selectedId === worktreeLaneId(finding) || findingModules(owners(), finding).has(props.selectedId));
+  // A press that closes a selected finding holds until the selection changes.
+  const isOpen = (finding: ArchitectureConstraintFindingV1) => {
+    const press = pressed();
+    if (press?.key !== findingKey(finding)) return isSelected(finding);
+    return press.open || (press.selectedId !== props.selectedId && isSelected(finding));
+  };
   const findings = computed(() =>
     [...section().findings].sort((a, b) => CHANGE_ORDER.indexOf(a.change) - CHANGE_ORDER.indexOf(b.change)));
   return {
@@ -55,8 +60,7 @@ export function createArchitectureWorktree(props: ArchitectureWorktreeProps) {
     rows: () => (showAll() ? findings() : findings().filter((finding, index) => index < SHOWN_ROWS || isOpen(finding))),
     isOpen,
     toggle: (finding: ArchitectureConstraintFindingV1) => {
-      const key = findingKey(finding);
-      picked.update((current) => (current === key ? null : key));
+      pressed.set({ key: findingKey(finding), open: !isOpen(finding), selectedId: props.selectedId });
     },
     showAll: () => showAll.set(true),
     state: () => worktreeState(section(), props.refreshed),

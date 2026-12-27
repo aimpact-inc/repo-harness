@@ -42,6 +42,7 @@ import {
   modulesLayerView,
   truncatedParts,
   violationItems,
+  violationsComplete,
   type MapLayerId,
 } from "./architecture-map-layers";
 import { graphKey } from "./architecture-worktree";
@@ -96,7 +97,11 @@ function layerCount(
         })
       : null;
   }
-  if (layer === "violations") return String(violationItems(map));
+  if (layer === "violations") {
+    const items = violationItems(map);
+    if (violationsComplete(map)) return String(items);
+    return items === 0 ? null : `≥${items}`;
+  }
   if (layer === "pull_requests") {
     const impact =
       pullRequests.state === "ok"
