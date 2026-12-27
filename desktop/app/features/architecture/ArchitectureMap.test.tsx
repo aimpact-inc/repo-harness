@@ -402,7 +402,8 @@ describe("Architecture page: working tree", () => {
     await app.press("id:arch-live-refresh");
     set({ worktree: constraints() });
     await app.press("id:arch-live-refresh");
-    await app.clock!.runFor(5_000);
+    // After the late answer, before the page's next read, which would hide a wrong replacement.
+    await app.clock!.runFor(4_000);
     expect(state()).toBe(label("verified"));
 
     set({ worktree: constraints({ findings: [finding("introduced")] }) });
