@@ -1,6 +1,6 @@
 # Lessons
 
-reviewed-through: ac37cd44fbc1312c24e02be1c5f91f7b8756e855
+reviewed-through: 0ae8edf7d3ffd7a9c9d6bc5b45b3ef5bcc60889e
 
 - Date: 2026-10-03
 - Name: Verify live state
@@ -620,4 +620,185 @@ reviewed-through: ac37cd44fbc1312c24e02be1c5f91f7b8756e855
 - Missed by: self-verify
 - Why: PR #3731 (#3729) split `inline-shell-exec` to downgrade user-level `sh -c` hooks to `warn`, but its `inline-interpreter-exec` regex matched only `python` and `node`, letting `/bin/sh -c 'python3 -c ...'` drop from `high` to waivable `warn` (#3733). PR #3731 reviewer caught the gap as P2 (`inline-interpreter-python3-gap`) before merge, and owner approved follow-up #3733 (#3735); PR #3731 tests had not covered `python3` or `python3.12`. PR #3735 review noted `python3 -E` still triggers a false `high` (P2) and `.exe` or `python3.13t` names remain uncovered (P3).
 - Triggered by correction: ac37cd44f, #3735
+- Seen: 1×
+
+- Date: 2026-12-27
+- Name: Update an aged installation
+- Mistake pattern: rehearse-update-on-aged-host-state
+- Prevention rule: Before a release, run `rh update` from the published version on a host with old state: reordered hook fields, skill links and fleet files with no record, restored links and a new device number.
+- Enforced by: scripts/check-release-upgrade-rehearsal.sh
+- Missed by: ci
+- Why: `rh update` rolled back on the owner's Macs at 0.39.0, 0.39.1, 0.39.2, 0.40.0 and 0.44.0 because each release met host state that a fresh install does not have (#3984, #4015, #4023, #4034, #4108, #4492). The hosted rehearsal passed for 0.39.0 and 0.39.1, because it aged nothing on the parent install. #4036 added the device-number match at the host-config gate only; the fleet installer and four other callers kept the exact match, so the same fault stopped 0.44.0 and needed 0.44.1. #4534 added these states to the rehearsal, which runs by dispatch before a release and not on each PR. It covers only the states in its list, so a fix for a new state must add that state.
+- Triggered by correction: aecb30639, #4005, ad92acc73, #4017, 137233c40, #4025, c891f01f7, #4036, e81de6c2c, #4113, 7e50233a1, #4494
+- Seen: 6×
+
+- Date: 2026-12-27
+- Name: Answer bot threads before merge
+- Mistake pattern: require-review-bot-response-before-merge
+- Prevention rule: Read and answer each review-bot thread before the merge, also when the merge does not go through `rh publication merge`.
+- Enforced by: judgment
+- Promoted: #4002
+- Missed by: unknown
+- Why: #4247 and #4248 merged more than two hours after Codex opened five P2 threads, with no reply; all five were real and #4255 fixed them. #4449 merged 30 minutes after two Codex P2 threads; the replies came after the merge, and the building picture had no facade until #4471. `src/core/publication/merge-readiness.ts` still blocks unanswered bot threads, but it runs only inside `rh board` and `rh publication`. None of the three PRs has the integration status comment that `rh` merges leave, and no file stops a merge outside those commands. The records do not say who merged, so the missed layer is unknown.
+- Triggered by correction: 94ba506cb, #4255, c4efcf374, #4471
+- Seen: 3×
+
+- Date: 2026-12-27
+- Name: Wait for the pending verdict
+- Mistake pattern: wait-for-pending-verdict-before-merge
+- Prevention rule: When a review read is still running, or a P1 waits for a decision, do not merge the head. Merge after the verdict or the decision is recorded.
+- Enforced by: judgment
+- Missed by: unknown
+- Why: #4070 merged at 18:26:45 UTC on a head with a round-3 FAIL and an open P1 on the proof that lets closeout remove `node_modules`; the owner's answer to tighten it came at 18:27, so #4093 had to follow. #4513 merged before its last review read was in; that read found three P1 and four P2, including lost worker settings and an `rh update` that stops, and #4518 fixed them. In both cases the review found the defect. The records do not say who merged or why the merge did not wait, so the missed layer is unknown.
+- Triggered by correction: 8e3232048, #4093, fbd838e3e, #4518
+- Seen: 2×
+
+- Date: 2026-12-27
+- Name: Read red advisory jobs
+- Mistake pattern: read-red-advisory-jobs-before-merge
+- Prevention rule: Before a merge, read each failed job on the head, also when `Required / CI` is green. Fix it, or record why the failure is not from this change.
+- Enforced by: judgment
+- Missed by: unknown
+- Why: `Windows path tests (windows-latest)` failed on the head of #4283 at 01:13 UTC, and the PR merged at 01:21. The job is outside `required.needs`, so `Required / CI` stayed green. The failure was real: uninstalled Pi on Windows gave the wrong pool reason, and #4293 fixed it an hour later. CI found the fault; the record does not say if anyone read it, so the missed layer is unknown.
+- Triggered by correction: 47bcd8214, #4293
+- Seen: 1×
+
+- Date: 2026-12-27
+- Name: Update the daily tarball smoke
+- Mistake pattern: update-daily-smoke-with-behavior
+- Prevention rule: When a change alters seat defaults, an install profile or a host runtime dependency, update the expected result in `scripts/check-tarball-install-smoke.sh` in the same PR.
+- Enforced by: scripts/check-tarball-install-smoke.sh
+- Missed by: ci
+- Why: Three times the daily package job was the first check to see a change. #4041 made `seats argv worker` refuse a host with no agent, and #4092 stopped hook writes on the cloud profile; the smoke still expected the old behavior. An OAR optional dependency put Pi 1.8.0 ahead of the locked 1.9.0. `Required / CI` was green on #4041 and #4092, because only the daily, full and release lanes run the smoke. It fails after the merge, unless the author runs it before.
+- Triggered by correction: 115ba1a35, #4105, 4a0612580, #4158, 76b83e1e4, #4303
+- Seen: 3×
+
+- Date: 2026-12-27
+- Name: Run platform code on its host
+- Mistake pattern: prove-platform-code-on-its-own-host
+- Prevention rule: Run code for one operating system on that system before the merge. An injected platform or port proves the branch selection, not the system call.
+- Enforced by: judgment
+- Missed by: ci
+- Why: The Windows PRs of #3942 proved win32 behavior with injected ports on macOS, and no `windows-latest` job ran those suites. #3951 passed two reviews, but its PowerShell ACL read threw an invalid cast on `windows-latest`, so the Slack collector refused its own private file (#4004). The first real run in #3965 also needed fixes in five product files. `windows-path-tests` now runs a fixed file list outside `Required / CI`, and the list does not include `tests/effects/slack-review-collector.test.ts`.
+- Triggered by correction: 3e194fa89, #4008, 9e2e496dc, #3965
+- Seen: 2×
+
+- Date: 2026-12-27
+- Name: Match the provider's real fields
+- Mistake pattern: test-doubles-match-wire-format
+- Prevention rule: Build a fixture for a provider response from a recorded response, and give fields with different meanings different values.
+- Enforced by: judgment
+- Missed by: self-verify
+- Why: #3883 moved the board to REST and used the run `name` as the workflow name. GitHub puts the run name there, so a failed draft run and a green full run of one workflow both stayed, and the board reported `ci_not_green` on six PRs that were green. The old fixture used the same text for both fields, which hid the fault. The live check in #3883 read only the sub-issue list.
+- Triggered by correction: fc6b5bdb5, #3921
+- Seen: 2×
+
+- Date: 2026-12-27
+- Name: Update flow selectors with code
+- Mistake pattern: change-sources-and-projections-together
+- Prevention rule: When a change renames or replaces a function that `.archcontext/model` names as a flow entrypoint or sink, update the selector in the same PR and run `rh arch flows check`.
+- Enforced by: judgment
+- Missed by: self-verify
+- Why: #3926 moved the board command from `collectBoard` to `collectBoardAsync`, and #4509 changed that export again. Neither PR updated `sink.board.collect` or lists a flow check, so the P2 proof of `flow.board.attention` failed two times and the projection stopped at a human action. `rh arch flows check` runs in no required job.
+- Triggered by correction: 67c206227, #4022, 1da272d84, #4531
+- Seen: 7×
+
+- Date: 2026-12-27
+- Name: Find the space from live terminals
+- Mistake pattern: resolve-space-from-live-terminals
+- Prevention rule: Select the Herdr space of a repository from the working folders and labels of its live terminals. Treat `space.folder` and the space name as hints that can be stale.
+- Enforced by: tests/effects/herdr-core-transport.test.ts
+- Missed by: independent-review
+- Why: The space selection needed four fixes in two weeks, and seats opened in another repository's space. #3979 compared `space.folder`, and #4069 made that folder the one source, but Herdr sets it from one terminal and does not update it. #4210 checked live terminals, but still let a stale foreign folder hide the correct space until #4343. A reviewer passed the heads of #4069 and #4210 with these faults.
+- Triggered by correction: 0e5718f4f, #3979, 0006eda8d, #4069, 89080401a, #4210, 04df48cf5, #4343
+- Seen: 4×
+
+- Date: 2026-12-27
+- Name: Grant the runtime's real writes
+- Mistake pattern: grant-runtime-write-patterns-in-seat-sandbox
+- Prevention rule: Before you limit where a host CLI can write, probe its real write pattern under the generated profile for each seat role: the temporary sibling and rename, and the per-project temporary folder.
+- Enforced by: judgment
+- Missed by: self-verify
+- Why: #4106 let Claude write only the literal `~/.claude.json`. Claude saves through a temporary sibling, so a seat asked for folder trust at each launch (#4238). The reviewer role could not create its temporary folder, so its Bash never ran (#4256). The live check in #4106 started four hosts and finished one task; it did not save a trust answer or run Bash in a reviewer seat. `tests/unit/seat-sandbox.test.ts` covers these two grants, but no check finds a write pattern of another host CLI.
+- Triggered by correction: a77bd7acf, #4259, 666008acd, #4284
+- Seen: 2×
+
+- Date: 2026-12-27
+- Name: Avoid setuid tools in seats
+- Mistake pattern: avoid-setuid-tools-in-seat-code
+- Prevention rule: Code that runs inside a seat must not start a setuid program. Read the value through a system call.
+- Enforced by: judgment
+- Missed by: self-verify
+- Why: The directory lock and the host test queue read the process start time with `/bin/ps`, which is setuid root. The Seatbelt profile from #4106 refuses it, so `bun run test:files` failed inside a macOS seat until #4367. The verification of #4106 does not list a test run inside a seat, and no CI job runs the suites under the seat profile.
+- Triggered by correction: 3bbf4fcd1, #4367
+- Seen: 1×
+
+- Date: 2026-12-27
+- Name: Include the reviewer in the key
+- Mistake pattern: key-dedupe-by-full-producer-identity
+- Prevention rule: A deduplication key must hold each identity that makes two records different. Test two producers with otherwise equal fields, not only a retry of one producer.
+- Enforced by: judgment
+- Missed by: independent-review
+- Why: #3912 matched an existing review record on round, head, seat and verdict. Both seats of a dual review publish as `gatekeeper`, so the second review got the URL of the first record and posted nothing, and its seat closed (#4038). Three seats of #3955 and #3996 lost their rows. A reviewer passed #3912 in two rounds. `tests/cli/review.test.ts` covers the review records only.
+- Triggered by correction: 95db2c9af, #4040
+- Seen: 1×
+
+- Date: 2026-12-27
+- Name: Keep ignore rules for kept data
+- Mistake pattern: keep-ignore-rules-for-retained-local-data
+- Prevention rule: When a retired feature leaves user files on disk, keep the ignore rule for those files. Test with a file from the old version that Git does not list it.
+- Enforced by: judgment
+- Missed by: human
+- Why: #4328 retired Heartbeat triage and removed its ignore patterns, but the update keeps an existing inbox. `git add -A` then selected private local notes. #4328 changed the template assertions to require that the patterns are absent, so its tests passed. The owner approved the merge in place of the High cross-model review; a review after the merge found the fault. `tests/cli/global-runtime.test.ts` covers the triage inbox only.
+- Triggered by correction: d6d7b243f, #4333
+- Seen: 1×
+
+- Date: 2026-12-27
+- Name: Allow only the prompted commands
+- Mistake pattern: allow-only-prompted-agent-commands
+- Prevention rule: Give an agent run only the commands and flags that its prompt names. Refuse each path value outside its worktree, and deliver to a new branch with no force push.
+- Enforced by: judgment
+- Missed by: unknown
+- Why: The architecture documents run of #4563 allowed command groups with any argument, so `arch resolve --paths-from <file>` printed a file outside the worktree. It could also edit source files and force-push one fixed branch. #4566 limited these on the same day; `tests/effects/operator-architecture-steward.test.ts` covers this run only. #4563 has a bot review, but no acceptance record that shows which review was due.
+- Triggered by correction: 0ae8edf7d, #4566
+- Seen: 1×
+
+- Date: 2026-12-27
+- Name: Guard scaling, not time
+- Mistake pattern: guard-scaling-not-wall-clock
+- Prevention rule: To guard an algorithm against super-linear cost, compare the CPU time of two input sizes with `tests/helpers/redaction-scaling.ts`. Do not assert a wall-clock limit.
+- Enforced by: judgment
+- Missed by: unknown
+- Why: Redaction guards with 300 ms and 100 ms limits failed under CI load with no product change: 366 ms in the daily run (#4270) and 107 ms on an unrelated quota PR (#4281). #4280 replaced the guards in one file and named the sibling; #4285 replaced the rest. No check refuses a new wall-clock limit. The records do not name a review of the original limits.
+- Triggered by correction: cb2625584, #4280, 19bf79f23, #4285
+- Seen: 2×
+
+- Date: 2026-12-27
+- Name: Bound cyclic evaluation
+- Mistake pattern: bound-cyclic-evaluation
+- Prevention rule: When you memoize a recursive walk, test a cyclic graph and a large real source file. A cache that skips cyclic results stays exponential.
+- Enforced by: judgment
+- Missed by: self-verify
+- Why: #4220 memoized path evaluation for the CI test selection, but did not cache a result that met a cycle. Mutually recursive helpers in `src/core/security/secret-patterns.ts` still grew by factorial cost, and an affected test timed out at 284 s on the next PR. #4223 solved the cycles 70 minutes later. The cyclic test in #4220 checked the answer on a two-node cycle, not the cost. `tests/path-values.test.ts` covers this evaluator only.
+- Triggered by correction: edb7265ac, #4223
+- Seen: 1×
+
+- Date: 2026-12-27
+- Name: Prove that the retry runs
+- Mistake pattern: prove-runtime-honors-retry-options
+- Prevention rule: When a fix depends on a runtime option, force the failure and prove that the option acts. An accepted option is not a working option.
+- Enforced by: judgment
+- Missed by: self-verify
+- Why: #3021 added `maxRetries` and `retryDelay` to a Windows cleanup. Bun 1.4.4 accepts both and ignores them, so the retry never ran, and `EBUSY` failed 6 of about 609 Windows jobs from 2026-12-05. A probe on `windows-latest` proved this: Bun failed after 1 ms and Node waited 609 ms. #3021 recorded three green Windows runs and stated that `EBUSY` was not reproduced. `tests/architecture-projection-provider.test.ts` covers this cleanup only.
+- Triggered by correction: 2c566e750, #4387
+- Seen: 1×
+
+- Date: 2026-12-27
+- Name: Start the development Desktop
+- Mistake pattern: start-development-host-for-desktop-bundles
+- Prevention rule: When a change adds a package to the Desktop import graph, or edits an alias in `desktop/nsh.json`, start the app with `nsh run` and look at the window. `nsh build` and `nsh test` do not resolve the same files.
+- Enforced by: judgment
+- Missed by: ci
+- Why: On main, `nsh run` opened an empty Desktop window. The development bundle took the `browser` export of `decode-named-character-reference`, which calls `document` at load. CI was green, because `nsh build`, `nsh package` and `nsh test` take another file and no job starts the development host. The packaged app was not affected. The record does not prove which change first caused the fault.
+- Triggered by correction: b06c5cda8, #4448
 - Seen: 1×
