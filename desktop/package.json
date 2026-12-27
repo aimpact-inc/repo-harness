@@ -11,9 +11,9 @@
     "test": "nsh test",
     "check:ui": "bun scripts/check-ui.mjs",
     "start": "nsh dev",
-    "package:macos": "nsh package --target macos --sign -",
-    "package:windows": "nsh package --target windows",
-    "package:linux": "nsh package --target linux"
+    "package:macos": "bun scripts/package.mjs --target macos",
+    "package:windows": "bun scripts/package.mjs --target windows",
+    "package:linux": "bun scripts/package.mjs --target linux"
   },
   "devDependencies": {
     "@types/bun": "1.5.0",

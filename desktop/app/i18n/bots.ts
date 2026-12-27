@@ -1,7 +1,7 @@
 export const en = {
   'bots.pending.title': 'Reading Bot access',
   'bots.failed.title': 'Bot access could not be read',
-  'bots.reason.bot_access_unavailable': 'Bot access is no longer read. Restart the local service: rh operator serve.',
+  'bots.reason.bot_access_unavailable': 'Bot access is no longer read. Reopen Repo Harness Desktop.',
   'bots.reason.bot_access_invalid': 'Bot access came back in a form that this app cannot read. Update repo-harness.',
   'bots.reason.unreachable': 'The local service did not answer.',
   'bots.refreshFailed.title': 'Refresh failed',
@@ -64,7 +64,7 @@ export const en = {
 export const zh: Readonly<Record<keyof typeof en, string>> = {
   'bots.pending.title': '正在读取 Bot 接入状态',
   'bots.failed.title': '读不到 Bot 接入状态',
-  'bots.reason.bot_access_unavailable': '不再读取 Bot 接入状态。请重启本机服务：rh operator serve。',
+  'bots.reason.bot_access_unavailable': '不再读取 Bot 接入状态。请重新打开 Repo Harness Desktop。',
   'bots.reason.bot_access_invalid': 'Bot 接入状态的格式这个应用读不懂。请更新 repo-harness。',
   'bots.reason.unreachable': '本机服务没有响应。',
   'bots.refreshFailed.title': '刷新失败',

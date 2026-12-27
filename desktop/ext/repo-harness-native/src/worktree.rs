@@ -366,7 +366,7 @@ fn lookup_worktree_path(
         };
         return Err(NativeActionResult::err(
             "worktree_path_failed",
-            r#"Reload the Worktrees page. If the worktree is still listed, run "rh worktrees list" in Terminal to check it."#,
+            "Reload the Worktrees page and try again.",
             match cli_code {
                 Some(code) => format!("rh worktrees path: {code}"),
                 None => format!("rh worktrees path: {status}"),
@@ -377,7 +377,7 @@ fn lookup_worktree_path(
     decode_worktree_path_output(&out.stdout, req).ok_or_else(|| {
         NativeActionResult::err(
             "worktree_path_invalid",
-            r#"Run "rh update", then reopen the app."#,
+            CLI_NOT_FOUND_ACTION,
             "rh worktrees path did not return the requested worktree with an absolute path",
         )
     })

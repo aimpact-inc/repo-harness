@@ -7,12 +7,15 @@ parent: capability.runtime-harness.global-runtime-reconciliation
 layer: scripts
 summary: Owns the package manifest, the npm release gates, the tarball install smoke and the runtime evidence receipt.
 responsibilities:
+  - Package the CLI and Bun with Desktop and verify the extracted archive in an empty home.
   - Keep the package manifest, lockfile and TypeScript configuration.
   - Refuse a publish when the version already exists and run the hook and helper drift checks first.
   - Install the packed tarball in a clean app and smoke the CLI, hook and operator entrypoints.
   - Verify the Pi extension declaration, optional SDK peer and same-package hook bundle in the packed tarball.
 source:
   include:
+    - desktop/scripts/package.mjs
+    - desktop/scripts/smoke-cli.mjs
     - bun.lock
     - tsconfig.json
     - scripts/check-npm-release.sh

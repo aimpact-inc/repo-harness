@@ -11,8 +11,8 @@ mount(() => (
       statusOverride={{
         phase: "error",
         errorCode: "cli_not_found",
-        nextAction: 'Install rh so that "rh" runs in Terminal.',
-        detail: "rh is not on PATH",
+        nextAction: 'Reinstall Repo Harness Desktop, then reopen the app.',
+        detail: "The bundled CLI or its runtime is missing.",
       }}
     />
   </Window>

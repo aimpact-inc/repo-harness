@@ -160,8 +160,8 @@ describe("liveHomeView joins Dev Activity", () => {
       return gap?.kind === "problem" ? [gap.title, gap.command] : null;
     };
     expect(command("supervisor_not_running")).toEqual(["The message service is not running", "rh board supervisor"]);
-    expect(command("method_not_allowed")).toEqual(["The installed rh is older than this app", "rh update"]);
-    expect(command("server_unavailable")).toEqual(["The local service is not running", "rh operator serve"]);
+    expect(command("method_not_allowed")).toEqual(["The bundled service is incompatible", null]);
+    expect(command("server_unavailable")).toEqual(["The local service is not running", null]);
     expect(command("something_new")).toEqual(["The message service did not answer correctly", null]);
   });
 

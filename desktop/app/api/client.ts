@@ -128,7 +128,7 @@ export async function getJson<T>(
       status: 0,
       code: "network_error",
       message: error instanceof Error ? error.message : String(error),
-      nextAction: "Check that rh operator serve is running and retry.",
+      nextAction: "Reopen Repo Harness Desktop and retry.",
     };
   }
 }

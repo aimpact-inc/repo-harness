@@ -7,6 +7,7 @@ parent: capability.runtime-harness.global-runtime-reconciliation
 layer: cli
 summary: Builds the repo-harness command tree from the core and plugin command modules and runs the update transactions.
 responsibilities:
+  - Compose operator serve and worktrees path for Desktop. Use the bundled operator on a fresh host and respect recorded host selections.
   - Register every top-level command module in one commander program.
   - Parse the mcp commands, load the mcp serve and doctor actions by dynamic import and set repository access grants for mcp access set.
   - Parse operator and catch-up commands and load their actions by dynamic import after the plugin guard.
@@ -20,6 +21,7 @@ extensions:
   harnessTier: "composition"
 source:
   include:
+    - "desktop/cli.ts"
     - "src/cli/index.ts"
     - "src/cli/runtime-transaction.ts"
     - "src/cli/candidate-runtime-reconciliation.ts"
