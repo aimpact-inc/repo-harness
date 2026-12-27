@@ -59,7 +59,7 @@ import { publicValue } from '../../core/operator/architecture-public-value';
 import { isRecord } from '../../core/evidence/is-record';
 import { isPublicDevActivityText, isPublicRepoPath, publicDevActivityText } from '../../core/public-projections/public-text';
 import { readCommittedNativeContext } from '../architecture/model-reader';
-import { ARCHITECTURE_VIEW_TIMEOUT_MS, readArchitectureImpactBatch, readArchitectureView, resolveArchitecturePaths, type ArchitectureViewArgs } from '../architecture/architecture-read';
+import { ARCHITECTURE_VIEW_TIMEOUT_MS, layerDirectionConstraints, readArchitectureImpactBatch, readArchitectureView, resolveArchitecturePaths, type ArchitectureViewArgs } from '../architecture/architecture-read';
 import { gitSpawnSync } from '../git/runner';
 import { readRepoHarnessRegistryStrictSnapshot } from '../repo-registry';
 
@@ -70,7 +70,6 @@ export type ArchitectureMapWorkerResult =
   | { readonly id: string; readonly ok: false } & Omit<ArchctxRefusalV1, 'state'>;
 
 const MODEL_ROOT = '.archcontext/model';
-const CONSTRAINT_ROOT = `${MODEL_ROOT}/constraints`;
 /** `archctx resolve` echoes each node's footprint per path; this many paths stay well under its 8 MiB output cap. */
 const RESOLVE_BATCH = 2_000;
 /** All PR impact reads share this budget, including runtime selection. */
@@ -549,26 +548,6 @@ export function flowProofSection(report: ArchitectureFlowSelectorCheckV2, capabi
 }
 
 /**
- * Ids of the commit's `layer-direction` constraints. `constraints check` lists
- * the ids it evaluated but not their rule, so the committed constraint files
- * tell a layer-direction pass from a model with no such constraint. null: git
- * could not read them.
- */
-function layerDirectionConstraints(root: string, commit: string): ReadonlySet<string> | null {
-  const listed = git(root, ['ls-tree', '-z', '--name-only', commit, '--', `${CONSTRAINT_ROOT}/`]);
-  if (listed.status !== 0) return null;
-  const ids = new Set<string>();
-  for (const path of listed.stdout.toString('utf8').split('\0').filter(name => name.endsWith('.yaml') || name.endsWith('.yml'))) {
-    const blob = git(root, ['cat-file', 'blob', `${commit}:${path}`]);
-    if (blob.status !== 0) return null;
-    let constraint: unknown;
-    try { constraint = Bun.YAML.parse(blob.stdout.toString('utf8')); } catch { return null; }
-    if (isRecord(constraint) && isRecord(constraint.rule) && constraint.rule.type === 'layer-direction' && typeof constraint.id === 'string') ids.add(constraint.id);
-  }
-  return ids;
-}
-
-/**
  * `archctx constraints check` for the commit's `layer-direction` constraints:
  * file imports against `model.layers`, counted per owner pair. An endpoint that
  * no layered node owns, or incomplete code facts, make the answer undetermined.
@@ -577,7 +556,7 @@ function readLayerDirection(root: string, commit: string, checkout: CheckoutStat
   if (layers === undefined) return { state: 'unavailable', reason: 'model_layers_undeclared' };
   const gate = treeGate(commit, checkout);
   if (gate !== null) return { state: 'unavailable', reason: gate === 'unreadable' ? 'archctx_failed' : gate };
-  const constraints = layerDirectionConstraints(root, commit);
+  const constraints = layerDirectionConstraints(root, commit)?.ids ?? null;
   if (constraints === null) return ARCHCTX_FAILED;
   if (constraints.size === 0) return { state: 'unavailable', reason: 'layer_direction_undeclared' };
   const read = readArchitectureView(root, ARCHITECTURE_VIOLATION_READS.layer_direction);
