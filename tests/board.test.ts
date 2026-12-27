@@ -7527,6 +7527,25 @@ describe('board required check on an unprotected base', () => {
     expect(await boardMergeModule.readBoardMergeDecision(evidence({ policy: POLICY_OFF }), 1491)).toMatchObject({ eligible: false, reason: 'acceptance_merge_off' });
   });
 
+  const requiredBuild = { type: 'required_status_checks', parameters: {
+    required_status_checks: [{ context: pass.name, integration_id: pass.app.id }],
+  } };
+  test.each([
+    ['a required PR review', [[{ type: 'pull_request', parameters: { required_approving_review_count: 1 } }]], [pass]],
+    ['a required Build and failed Lint', [[], [requiredBuild]], [pass, { ...lint, conclusion: 'failure' }]],
+    ['a required Build alone', [[requiredBuild]], [pass]],
+  ] as const)('an unprotected response cannot grant the Low skip with %s', async (_label, rules, runs) => {
+    const board = await collectBoard(evidence({ rules, runs }));
+    const pr = board.pull_requests.find(entry => entry.number === 1491)!;
+    expect({
+      ready: pr.merge_readiness?.ready,
+      check: pr.required_check.status,
+      acceptance: pr.acceptance.status,
+      eligible: boardMergeDecisions(board).find(entry => entry.pr === 1491)?.eligible,
+    }).toEqual({ ready: false, check: 'unavailable', acceptance: 'not_accepted', eligible: false });
+    expect(pr.merge_readiness?.blockers.map(blocker => blocker.code)).toEqual(['provider_data_incomplete']);
+  });
+
   test.each([
     ['empty', { runs: [] }],
     ['skipped only', { runs: [skipped] }],

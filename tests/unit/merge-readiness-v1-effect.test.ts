@@ -1475,6 +1475,23 @@ describe('App-pinned commit status checks', () => {
     expect(verdict.blockers).toEqual([]);
   });
 
+  test.each([
+    [15368, true],
+    [99, false],
+  ] as const)('a ruleset pins the check run to app %i even when classic protection lists no contexts', (integration_id, ready) => {
+    const verdict = collectPullRequestMergeReadiness({
+      ...input,
+      gh_runner: pinnedStatusGh({
+        classicChecks: [],
+        rulesetChecks: [{ context: REQUIRED_CI, integration_id }],
+        combinedStatuses: [],
+        statusPages: [],
+      }),
+    });
+    expect(verdict.ready).toBe(ready);
+    expect(verdict.blockers.map(blocker => blocker.code)).toEqual(ready ? [] : ['provider_data_incomplete']);
+  });
+
   test('ruleset integration_id pin matches a GitHub App commit status and rejects wrong app or user creators', () => {
     const passing = collectPullRequestMergeReadiness({
       ...input,

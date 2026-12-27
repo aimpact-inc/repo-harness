@@ -306,7 +306,7 @@ export function readBaseRequiredStatusChecks(identity: ProviderIdentityData, rea
 
 /**
  * The checks that must pass: base protection contexts and ruleset required checks.
- * An unprotected base without required rules needs every check that ran on the head.
+ * Only an unprotected base with no applicable rules uses every check that ran on the head.
  */
 export function protectedChecks(
   identity: ProviderIdentityData,
@@ -340,12 +340,12 @@ export function protectedChecks(
     reader.fail('provider_data_incomplete', 'base branch rules are invalid');
   }
   const rules = pages.flat();
+  if (requiredStatusChecksAtBase === null && rules.length !== 0) {
+    reader.fail('provider_data_incomplete', 'the branch reports no protection but has applicable rules');
+  }
   for (const value of rules) {
     const rule = reader.object(value, 'base branch rule');
     const type = reader.string(rule.type, 'base branch rule type');
-    if (requiredStatusChecksAtBase === null && (type === 'workflows' || type === 'code_scanning')) {
-      reader.fail('provider_data_incomplete', 'additional required branch checks cannot be verified from commit checks');
-    }
     if (type !== 'required_status_checks') continue;
     const checks = reader.object(rule.parameters, 'base required branch rule').required_status_checks;
     if (!Array.isArray(checks) || checks.length === 0) reader.fail('provider_data_incomplete', 'base required rule checks are invalid');
