@@ -35,3 +35,16 @@
 .ai/harness/mcp/
 .ai/harness/triage/*
 !.ai/harness/triage/.gitkeep
+# Retired runtime state that an earlier release can have left
+.claude/.session-id
+.claude/.trace.jsonl
+.ai/harness/active-plan
+.ai/harness/sprint/
+.ai/harness/handoff/current.md
+.ai/harness/handoff/resume.md
+.claude/.active-plan
+.claude/.plan-state/
+tasks/current.md
+tasks/.current.md.tmp.*
+.codegraph/
+.claude/.codegraph-state/

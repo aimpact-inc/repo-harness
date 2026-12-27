@@ -2,55 +2,30 @@ import { readFileSync } from "fs";
 import { homedir } from "os";
 import { isAbsolute, join } from "path";
 import type { AppendManagedBlockOperation } from "../../core/adoption/operations";
-import { GITIGNORE_MANAGED_BLOCK_MARKER, LEGACY_GITIGNORE_MANAGED_MARKERS, managedBlockMarker, managedBlockRange, renderManagedBlock } from "../../core/adoption/managed-block";
+import { GITIGNORE_MANAGED_BLOCK_MARKER, LEGACY_GITIGNORE_MANAGED_MARKERS, managedBlockRange, renderManagedBlock } from "../../core/adoption/managed-block";
 import { makeOperationId } from "../../core/adoption/operations";
 import { gitSpawnSync } from "../git/runner";
-import { RETIRED_RUNTIME_IGNORE_RULES, retiredRuntimeRuleFiles } from "../upgrade/legacy-inventory";
-import { isReleasedProjectIgnoreBlock, isReleasedUserExcludesBlock, isRetiredRuleSection } from "../upgrade/released-values";
+import { isReleasedProjectIgnoreBlock, isReleasedUserExcludesBlock } from "../upgrade/released-values";
 
 export const GITIGNORE_MANAGED_BLOCK_CONTENT = readFileSync(
   join(import.meta.dir, "../../../assets/templates/runtime.gitignore"), "utf8",
 ).replace(/\r\n/g, "\n").trimEnd();
 
-const RETIRED_RUNTIME_HEADER = "# Retired runtime state that still exists; rh upgrade lists these files";
-
-function gitignoreManagedBlockContent(repoRoot: string, extraContent: string): string {
-  const retained = RETIRED_RUNTIME_IGNORE_RULES.filter((rule) => retiredRuntimeRuleFiles(repoRoot, rule).length > 0);
-  const retiredContent = retained.length > 0 ? [RETIRED_RUNTIME_HEADER, ...retained].join("\n") : "";
-  return [GITIGNORE_MANAGED_BLOCK_CONTENT, retiredContent, extraContent].filter((content) => content.trim().length > 0).join("\n\n");
+function gitignoreManagedBlockContent(extraContent: string): string {
+  return [GITIGNORE_MANAGED_BLOCK_CONTENT, extraContent].filter((content) => content.trim().length > 0).join("\n\n");
 }
 
 /**
- * The current project block with any retired-rule subset at the place where
- * `gitignoreManagedBlockContent` renders the section: directly after the base content.
- */
-function isCurrentProjectBlock(operation: AppendManagedBlockOperation, block: string): boolean {
-  const { begin, end } = managedBlockMarker(operation.marker);
-  const content = operation.content.trimEnd();
-  if (!content.startsWith(GITIGNORE_MANAGED_BLOCK_CONTENT)) return block === renderManagedBlock(operation);
-  const afterBase = content.slice(GITIGNORE_MANAGED_BLOCK_CONTENT.length);
-  const ownSection = afterBase.startsWith(`\n\n${RETIRED_RUNTIME_HEADER}\n`) ? afterBase.indexOf("\n\n", 2) : 0;
-  const prefix = `${begin}\n${GITIGNORE_MANAGED_BLOCK_CONTENT}`;
-  const suffix = `${ownSection === -1 ? "" : afterBase.slice(ownSection)}\n${end}`;
-  return block.length >= prefix.length + suffix.length && block.startsWith(prefix) && block.endsWith(suffix)
-    && isRetiredRuleSection(block.slice(prefix.length, block.length - suffix.length), RETIRED_RUNTIME_HEADER, RETIRED_RUNTIME_IGNORE_RULES);
-}
-
-/**
- * Proof that an existing ignore block is managed. A project block is a released
- * block or the current rendering with any retired-rule subset. The user excludes
- * renderer has no retired section, so its block must equal a released block.
+ * Proof that an existing ignore block is managed: it equals a released block.
+ * A released project block can also hold a retired-rule section.
  */
 export function ignoreBlockProof(operation: AppendManagedBlockOperation): (block: string) => boolean {
-  if (operation.marker === GITIGNORE_MANAGED_BLOCK_MARKER) {
-    return (block) => isReleasedProjectIgnoreBlock(block) || isCurrentProjectBlock(operation, block);
-  }
+  if (operation.marker === GITIGNORE_MANAGED_BLOCK_MARKER) return isReleasedProjectIgnoreBlock;
   if (operation.marker === RUNTIME_STATE_IGNORE_MARKER) return isReleasedUserExcludesBlock;
   return () => false;
 }
 
 export function gitignoreManagedBlockOperation(
-  repoRoot: string,
   status: AppendManagedBlockOperation["status"],
   extraContent = "",
 ): AppendManagedBlockOperation {
@@ -59,7 +34,7 @@ export function gitignoreManagedBlockOperation(
     kind: "appendManagedBlock",
     path: ".gitignore",
     marker: GITIGNORE_MANAGED_BLOCK_MARKER,
-    content: gitignoreManagedBlockContent(repoRoot, extraContent),
+    content: gitignoreManagedBlockContent(extraContent),
     legacyMarkers: LEGACY_GITIGNORE_MANAGED_MARKERS,
     reason: "Ensure repo-harness generated/runtime ignore block is present and current",
     risk: "low",

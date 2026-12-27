@@ -415,7 +415,7 @@ const GIT_INDEX_FILE_MODES = new Set(["100644", "100755"]);
 
 // Reads the single stage-0 regular-file index entry for path. Rollback restores
 // this exact entry, because the staged blob can differ from the working-tree bytes.
-function readGitIndexEntry(repoRoot: string, path: string): GitIndexRead {
+export function readGitIndexEntry(repoRoot: string, path: string): GitIndexRead {
   const listed = runGit(["-C", repoRoot, "ls-files", "-z", "--stage", "--", path]);
   if (!listed.ok) return { kind: "git_failed", error: listed.stderr || listed.error || "git ls-files failed" };
   const records = listed.stdout.split("\0").filter(Boolean);

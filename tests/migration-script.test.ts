@@ -35,6 +35,7 @@ describe("adoption migration cutover", () => {
       expect(spawnSync("git", ["init", "-q"], { cwd: repo }).status).toBe(0);
       const path = "docs/reference-configs/heartbeat-triage.md";
       writeTree(repo, { [path]: RELEASED_PROJECT[path]! });
+      expect(spawnSync("git", ["add", "--", path], { cwd: repo }).status).toBe(0);
       const apply = applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "standard", apply: true }), { record: "ledger", env: process.env });
       expect(apply.ok).toBe(true);
       const removed = apply.results.find((result) => result.path === path && result.kind === "remove");

@@ -520,8 +520,8 @@ function scanRetiredCliCalls(root: string, add: AddItem): void {
 /**
  * Rules that left the managed .gitignore block while older releases still
  * wrote their files. Removing a rule while its files exist turns that runtime
- * state into untracked files, so init keeps each rule until no file that it
- * matches exists, and the inventory lists those files.
+ * state into untracked files, so `runtime-state.gitignore` holds each rule for
+ * `.git/info/exclude`, and the inventory lists the files that a rule matches.
  * Each rule is a path, a directory with a trailing `/`, or a name prefix with a trailing `*`.
  */
 export const RETIRED_RUNTIME_IGNORE_RULES: readonly string[] = [
@@ -725,13 +725,12 @@ export function planLegacyLeftovers(options: LegacyInventoryOptions): { items: L
     scanPackageScripts(root, add);
     scanReferenceConfigCopies(root, add);
     scanRetiredCliCalls(root, add);
-    // init keeps the ignore rule while these files exist; the rule leaves the block only after they are gone.
     for (const rule of RETIRED_RUNTIME_IGNORE_RULES) {
       for (const file of retiredRuntimeRuleFiles(root, rule)) {
         const path = resolve(root, file);
         add({ location: 'project', surface: stat(path)?.isSymbolicLink() ? 'symlink' : 'file', path, retiredBy: 'retired-runtime-ignore-rule',
           ownership: 'unowned', proof: null, action: 'report',
-          reason: `Retired runtime state. The managed .gitignore block keeps ${rule} while this file exists; record upgrade decide --remove or --keep.` });
+          reason: `Retired runtime state. The runtime-state block of .git/info/exclude ignores ${rule}; record upgrade decide --remove or --keep.` });
       }
     }
   }

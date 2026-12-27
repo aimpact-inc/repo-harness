@@ -5,6 +5,7 @@ import { createHash } from "crypto";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { planAdoption } from "../../src/effects/adoption/plan";
+import { GITIGNORE_MANAGED_BLOCK_CONTENT } from "../../src/effects/adoption/gitignore-plan";
 import { planLegacyLeftovers, RETIRED_RUNTIME_IGNORE_RULES } from "../../src/effects/upgrade/legacy-inventory";
 import { isRepoHarnessSourceCheckout } from "../../src/effects/source-checkout";
 import { applyAdoptionPlan } from "../../src/effects/fs-transaction";
@@ -50,6 +51,13 @@ function stagedBackupPaths(repo: string): string[] {
 function planWith(repo: string, operations: readonly AdoptionOperation[]): AdoptionPlan {
   return { ...planAdoption({ repoRoot: repo, mode: "minimal" }), apply: true, operations };
 }
+
+/** Git reads no user or system config, so a host ignore rule cannot hide an untracked file. */
+function cleanGitEnv(home: string): NodeJS.ProcessEnv {
+  return { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, ".config"), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+}
+
+const CURRENT_IGNORE_BLOCK = `# BEGIN: repo-harness generated-runtime\n${GITIGNORE_MANAGED_BLOCK_CONTENT}\n# END: repo-harness generated-runtime`;
 
 /** A file that 0.38.0 wrote and that init retires. */
 const RETIRED_FILE = "docs/reference-configs/heartbeat-triage.md";
@@ -267,8 +275,10 @@ describe("canonical adoption plan", () => {
     } finally { cleanup(repo); }
   });
 
-  test("init refresh keeps a retired runtime ignore rule while its files exist and lists them as leftovers", () => {
+  test("init refresh moves the retired runtime ignore rules to the exclude file and lists their files as leftovers", () => {
     const repo = tempRepo();
+    const home = tempDir();
+    const env = cleanGitEnv(home);
     try {
       expect(spawnSync("git", ["init", "-q", repo]).status).toBe(0);
       // Rules that older managed blocks held and later releases retired (#1307, #4059).
@@ -289,28 +299,22 @@ describe("canonical adoption plan", () => {
       ];
       const end = "\n# END: repo-harness generated-runtime";
       writeFileSync(join(repo, ".gitignore"), RELEASED_PROJECT[".gitignore"]!.replace(end, `\n${releasedRetired.join("\n")}${end}`));
-      const untracked = () => spawnSync("git", ["status", "--porcelain", "--untracked-files=all", "--", ...retired], { cwd: repo, encoding: "utf8" }).stdout;
-      const refresh = () => expect(applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "standard", apply: true }), LEDGER).ok).toBe(true);
+      const untracked = () => spawnSync("git", ["status", "--porcelain", "--untracked-files=all", "--", ...retired], { cwd: repo, env, encoding: "utf8" }).stdout;
+      const refresh = () => expect(runAdoptionApply({ repo, mode: "standard", explicitRepo: true, env }).report.ok).toBe(true);
 
       refresh();
       expect(untracked()).toBe("");
-      const rulesWhilePresent = readFileSync(join(repo, ".gitignore"), "utf-8").split("\n");
-      expect(rulesWhilePresent).toContain(".codegraph/");
-      expect(rulesWhilePresent).toContain(".claude/.codegraph-state/");
+      expect(readFileSync(join(repo, ".gitignore"), "utf-8")).toBe(`${CURRENT_IGNORE_BLOCK}\n`);
+      const excluded = readFileSync(join(repo, ".git/info/exclude"), "utf-8").split("\n");
+      for (const rule of oldRules) expect(excluded).toContain(rule);
       const leftovers = planLegacyLeftovers({ scope: "project", cwd: repo, home: join(repo, "no-home"), packageRoot: ROOT, installOwnership: () => () => null }).items;
       for (const path of retired) {
         expect(leftovers.find((item) => item.path === join(repo, path))).toEqual(expect.objectContaining({ action: "report", ownership: "unowned" }));
       }
       expect(leftovers.filter((item) => item.retiredBy === "retired-runtime-ignore-rule")).toHaveLength(retired.length);
 
-      for (const path of retired) rmSync(join(repo, path));
-      refresh();
-      const rules = readFileSync(join(repo, ".gitignore"), "utf-8").split("\n");
-      for (const rule of oldRules) expect(rules).not.toContain(rule);
-      expect(untracked()).toBe("");
-
-      // Basename-only retired directory rule (.codegraph/) also retains ignore protection for nested directories
-      // while never following symlinks outside the repository, and drops again once removed.
+      // The basename-only retired directory rule (.codegraph/) also covers nested directories,
+      // and the inventory never follows a link outside the repository.
       const externalDir = tempDir();
       try {
         mkdirSync(join(externalDir, ".codegraph"), { recursive: true });
@@ -320,25 +324,84 @@ describe("canonical adoption plan", () => {
         symlinkSync(externalDir, join(repo, "packages/linked-outside"));
 
         refresh();
-        const nestedRules = readFileSync(join(repo, ".gitignore"), "utf-8").split("\n");
-        expect(nestedRules).toContain(".codegraph/");
-        const nestedStatus = spawnSync("git", ["status", "--porcelain", "--untracked-files=all", "--", "packages/sub/.codegraph/codegraph.db"], { cwd: repo, encoding: "utf8" }).stdout;
+        const nestedStatus = spawnSync("git", ["status", "--porcelain", "--untracked-files=all", "--", "packages/sub/.codegraph/codegraph.db"], { cwd: repo, env, encoding: "utf8" }).stdout;
         expect(nestedStatus).toBe("");
         const nestedLeftovers = planLegacyLeftovers({ scope: "project", cwd: repo, home: join(repo, "no-home"), packageRoot: ROOT, installOwnership: () => () => null }).items;
         expect(nestedLeftovers.find((item) => item.path === join(repo, "packages/sub/.codegraph/codegraph.db"))).toEqual(
           expect.objectContaining({ action: "report", ownership: "unowned", retiredBy: "retired-runtime-ignore-rule" }),
         );
         expect(nestedLeftovers.some((item) => item.path.includes("external.db"))).toBe(false);
-
-        rmSync(join(repo, "packages/sub/.codegraph/codegraph.db"));
-        refresh();
-        const cleanedRules = readFileSync(join(repo, ".gitignore"), "utf-8").split("\n");
-        expect(cleanedRules).not.toContain(".codegraph/");
       } finally {
         cleanup(externalDir);
       }
     } finally {
       cleanup(repo);
+      cleanup(home);
+    }
+  });
+
+  test("untracked files do not change the init plan, and only a tracked retired placeholder is retired", () => {
+    const repo = tempRepo();
+    const home = tempDir();
+    const linked = join(home, "clean-worktree");
+    const env = cleanGitEnv(home);
+    const git = (...args: string[]) => {
+      const run = spawnSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: repo, env, encoding: "utf8" });
+      expect(run.status, run.stderr).toBe(0);
+    };
+    const placeholders = [".ai/harness/runs/.gitkeep", ".ai/harness/worktrees/.gitkeep"];
+    const planned = (repoRoot: string) => planAdoption({ repoRoot, mode: "standard", env }).operations
+      .filter((operation) => operation.status === "planned").map((operation) => [operation.kind, operation.path]);
+    try {
+      expect(applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "standard", apply: true, env }), { record: "commit", env }).ok).toBe(true);
+      // A tracked file that init must restore, so both checkouts have a refresh to plan.
+      rmSync(join(repo, ".ai/context/capabilities.json"));
+      git("add", "-A");
+      git("commit", "-q", "-m", "adopt");
+      git("worktree", "add", "-q", "--detach", linked);
+      writeTree(repo, { ".claude/.codegraph-state/x.used": "state\n", ...Object.fromEntries(placeholders.map((path) => [path, RELEASED_PROJECT[path]!])) });
+
+      expect(planned(repo)).toEqual([["writeFile", ".ai/context/capabilities.json"]]);
+      expect(planned(linked)).toEqual(planned(repo));
+      const leftovers = planLegacyLeftovers({ scope: "project", cwd: repo, home, packageRoot: ROOT, installOwnership: () => () => null }).items;
+      for (const path of placeholders) expect(leftovers.find((item) => item.path === join(repo, path))?.action).toBe("remove");
+
+      git("add", "-f", "--", ...placeholders);
+      expect(planned(repo).slice(1)).toEqual(placeholders.flatMap((path) => [["remove", path], ["gitUntrack", path]]));
+    } finally {
+      cleanup(repo);
+      cleanup(home);
+    }
+  });
+
+  test("init and upgrade cover a dropped ignore rule in the exclude file first, and stop when they cannot", () => {
+    const end = "\n# END: repo-harness generated-runtime";
+    const released = RELEASED_PROJECT[".gitignore"]!.replace(end, `\n\n# Retired runtime state that still exists; rh upgrade lists these files\ntasks/current.md${end}`);
+    const init = (repo: string, env: NodeJS.ProcessEnv) => runAdoptionApply({ repo, mode: "standard", explicitRepo: true, env }).report.errors?.[0]?.message;
+    const upgrade = (repo: string, env: NodeJS.ProcessEnv) => runUpgrade({ cwd: repo, home: env.HOME!, env, scope: "project", apply: true }).error;
+    for (const refresh of [init, upgrade]) {
+      for (const refused of [false, true]) {
+        const repo = tempRepo();
+        const home = tempDir();
+        const env = cleanGitEnv(home);
+        const exclude = join(repo, ".git/info/exclude");
+        try {
+          writeTree(repo, { ".gitignore": released, "tasks/current.md": "old state\n" });
+          const user = "# user\nmine\\ \n";
+          if (refused) { rmSync(exclude); writeFileSync(join(home, "shared"), user); symlinkSync(join(home, "shared"), exclude); }
+          else writeFileSync(exclude, user);
+
+          const error = refresh(repo, env);
+          if (refused) expect(error).toContain(`${realpathSync(join(repo, ".git/info"))}/exclude is a link`);
+          else expect(error).toBeUndefined();
+          expect(readFileSync(join(repo, ".gitignore"), "utf8")).toBe(refused ? released : `${CURRENT_IGNORE_BLOCK}\n`);
+          expect(readFileSync(exclude, "utf8").startsWith(user)).toBe(true);
+          expect(spawnSync("git", ["status", "--porcelain", "--untracked-files=all", "--", "tasks"], { cwd: repo, env, encoding: "utf8" }).stdout).toBe("");
+        } finally {
+          cleanup(repo);
+          cleanup(home);
+        }
+      }
     }
   });
 
@@ -383,6 +446,7 @@ describe("canonical adoption plan", () => {
       const hooks = { "UserPromptSubmit": [{ hooks: [{ type: "command", command: 'bash "$repo/.ai/hooks/run-hook.sh" prompt-guard.sh' }] }] };
       const kept = { [modified]: `${RELEASED_PROJECT[modified]}owner modification\n`, ".claude/settings.json": JSON.stringify({ hooks }) };
       writeTree(repo, { [retired]: RELEASED_PROJECT[retired]!, ...kept });
+      expect(spawnSync("git", ["add", "-f", "--", retired], { cwd: repo }).status).toBe(0);
       const env = { HOME: home };
       const init = runAdoptionApply({ repo, mode: "standard", explicitRepo: true, env }).report;
       expect(init.ok, JSON.stringify(init.errors)).toBe(true);

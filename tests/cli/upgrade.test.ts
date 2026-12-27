@@ -2199,6 +2199,26 @@ describe('upgrade --registered', () => {
     expect(committed.filter((path) => path.startsWith('.ai/harness/backups/'))).toEqual([]);
   }), 120_000);
 
+  test('after a merged --pr refresh, the checkout with retired local files stays clean and plans no init operation', () => registeredSandbox((f) => {
+    const { env, withOrigin } = prFixture(f);
+    const repo = adoptedRepo(f, 'retired-files');
+    const end = '\n# END: repo-harness generated-runtime';
+    const rules = ['# Retired runtime state that still exists; rh upgrade lists these files', '.claude/.codegraph-state/'];
+    writeFileSync(join(repo, '.gitignore'), RELEASED_PROJECT['.gitignore']!.replace(end, `\n\n${rules.join('\n')}${end}`));
+    commitAll(f, repo, 'older ignore block');
+    const remote = withOrigin(repo);
+    put(join(repo, '.claude/.codegraph-state/x.used'), 'state\n');
+    writeRegistry(f, [repo]);
+
+    const preview = runRegisteredUpgrade({ env, callerCwd: f.root });
+    const result = runRegisteredUpgrade({ apply: true, pr: true, expectedRevision: preview.revision!, env, callerCwd: f.root });
+    expect(byPath(result.repos, repo).refresh, byPath(result.repos, repo).error).toMatchObject({ outcome: 'pushed' });
+    git(f, remote, 'update-ref', 'refs/heads/main', 'refs/heads/repo-harness/refresh');
+    git(f, repo, 'pull', '-q', '--ff-only', 'origin', 'main');
+    expect(git(f, repo, 'status', '--porcelain', '--untracked-files=all')).toBe('');
+    expect(byPath(runRegisteredUpgrade({ env, callerCwd: f.root }).repos, repo)).toMatchObject({ status: 'ready', init: { planned: 0, operations: [] } });
+  }), 120_000);
+
   test('--pr publishes only to the one repository that git fetches from and pushes to, and deletes only its own branch', () => registeredSandbox((f) => {
     const { env, withOrigin, openPrs } = prFixture(f);
     const hooks = join(f.root, 'concurrent-hooks');
