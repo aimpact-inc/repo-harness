@@ -36,6 +36,22 @@ describe("Architecture page", () => {
     expect(app.shows("id:arch-canvas-node-namespace.store")).toBe(true);
   });
 
+  test("the docs button runs an agent, then gives its branch to merge or the reason of a refusal", async () => {
+    const app = await open("../../test-entries/Batch3CEntry.tsx", { width: 1440, height: 900 });
+    await app.press("id:switch-arch");
+    await app.press("id:arch-docs-run");
+    await app.waitFor("id:arch-docs-run-documents");
+    expect(app.shows("id:arch-docs-run-running")).toBe(false);
+    expect(app.texts()).toContain("The model covers two modules.");
+    expect(app.texts()).toContain("git merge rh/architecture-docs-0f8fad5b");
+    await app.press("id:arch-docs-run-dismiss");
+    expect(app.shows("id:arch-docs-run-documents")).toBe(false);
+
+    await app.press("id:arch-docs-run");
+    await app.waitFor("id:arch-docs-run-refused");
+    expect(app.texts()).toContain(translate("en", "architecture.docsRun.refused.runtime"));
+  });
+
   test("the history inspector follows the chosen node", async () => {
     const app = await open("../../test-entries/Batch3CEntry.tsx", { width: 1440, height: 900 });
     const node = "capability.core.operator";

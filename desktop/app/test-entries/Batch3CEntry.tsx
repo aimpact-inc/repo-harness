@@ -16,6 +16,7 @@ import {
   type ArchitectureConditionalReader,
   type ArchitectureMapReader,
 } from "../features/architecture/architecture-api";
+import { createArchitectureDocsRuns } from "../features/architecture/architecture-docs-runs";
 import { OfficeOverviewLive, OfficeRoomLive } from "../features/board/OfficeLive";
 import type { OfficeRepositoryView } from "../features/board/office-model";
 import type { OfficeSetupReads } from "../features/board/OfficeSetupChecklist";
@@ -24,6 +25,30 @@ import { DocsPage } from "../features/docs/DocsPage";
 const REPO_ID = "repo_0123456789abcdef";
 const COMMIT_A = "a".repeat(40);
 const COMMIT_B = "b".repeat(40);
+
+const DOCS_RUN_ID = "0f8fad5b-d9cb-469f-a165-70867728950e";
+let docsRunStarts = 0;
+let docsRunReads = 0;
+/** The first run ends with documents after one read in the model step; the service refuses the next one. */
+const docsRuns = createArchitectureDocsRuns({
+  pollMs: 20,
+  start: async () => {
+    docsRunStarts += 1;
+    return docsRunStarts === 1
+      ? { state: "ok", value: { protocol: 1, kind: "architecture_docs_accepted", run_id: DOCS_RUN_ID, repository_id: REPO_ID } }
+      : { state: "refused", status: 422, error: { code: "runtime_not_enabled", message: "", next_action: "" } };
+  },
+  read: async () => {
+    docsRunReads += 1;
+    const run = { protocol: 1, kind: "architecture_docs_view", run_id: DOCS_RUN_ID, repository_id: REPO_ID } as const;
+    return docsRunReads === 1
+      ? { ...run, step: "model", outcome: null, branch: null, files: [], summary: "" }
+      : {
+          ...run, step: "ended", outcome: "documents", branch: "rh/architecture-docs-0f8fad5b",
+          files: [".archcontext/model/nodes/capability.demo.yaml", "docs/architecture/history.md"], summary: "The model covers two modules.",
+        };
+  },
+});
 
 const SAMPLE_TREE: DocsTreeV1 = {
   protocol: 1,
@@ -775,6 +800,7 @@ function Batch3CTestRoot() {
           moduleId={moduleId()}
           onModule={(id) => moduleId.set(id)}
           refreshGeneration={0}
+          docsRuns={docsRuns}
           initialMap={SAMPLE_MAP}
           initialIndex={SAMPLE_INDEX}
           initialDetail={SAMPLE_DETAIL}
@@ -791,6 +817,7 @@ function Batch3CTestRoot() {
           moduleId={null}
           onModule={() => {}}
           refreshGeneration={0}
+          docsRuns={docsRuns}
           initialMap={SAMPLE_MAP}
           initialLayer="decisions"
           readConditional={readRefactorLater}
@@ -805,6 +832,7 @@ function Batch3CTestRoot() {
           moduleId={pendingModuleId()}
           onModule={(id) => pendingModuleId.set(id)}
           refreshGeneration={0}
+          docsRuns={docsRuns}
           readMap={readMapPending}
           readConditional={readModelLater}
         />

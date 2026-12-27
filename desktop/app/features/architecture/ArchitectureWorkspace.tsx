@@ -51,6 +51,8 @@ import {
   type ArchitectureSelections,
   type ArchitectureMapSummary,
 } from "./ArchitectureMap";
+import { ArchitectureDocsButton, ArchitectureDocsRunStatus } from "./ArchitectureDocsRun";
+import type { ArchitectureDocsRuns } from "./architecture-docs-runs";
 import { InspectorSectionHeading } from "./ArchitectureMapParts";
 import { ModuleGraph } from "./ModuleGraph";
 import {
@@ -637,6 +639,7 @@ export interface ArchitectureWorkspaceProps {
   readonly moduleId: string | null;
   readonly onModule: (id: string | null) => void;
   readonly refreshGeneration: number;
+  readonly docsRuns: ArchitectureDocsRuns;
   readonly initialLayer?: MapLayerId;
   readonly initialMap?: ArchitectureMapV1 | null;
   readonly initialIndex?: ModuleIndexV1 | null;
@@ -863,8 +866,10 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
                 </Each>
               </TabsList>
             </Tabs>
-            {provenance()}
+            <View class="flex-1">{provenance()}</View>
+            <ArchitectureDocsButton runs={props.docsRuns} repositoryId={repoId()} />
           </View>
+          <ArchitectureDocsRunStatus runs={props.docsRuns} repositoryId={repoId()} />
 
           <If when={view() === "history"}>
             <ArchitectureHistory
