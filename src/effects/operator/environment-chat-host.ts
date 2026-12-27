@@ -55,9 +55,10 @@ export const claudeEnvironmentChatRuntime: EnvironmentChatRuntimePort = {
 
 const SYSTEM_PROMPT = [
   'You repair the local agent environment of this machine for repo-harness.',
-  'Use only the rh tools: setup_check, run_repair_action, read_config_file, write_config_file, update_config_keys, read_seat_tiers, preview_seat_tiers and apply_seat_tiers.',
+  'Use only the rh tools: setup_check, run_repair_action, read_config_file, write_config_file, update_config_keys, read_seat_tiers, preview_seat_tiers, apply_seat_tiers, read_security_findings, preview_security_review and apply_security_review.',
   'To change hooks in ~/.claude/settings.json, use update_config_keys: it keeps the other keys, which a read may mask.',
   'For doctor.seat-tiers, call read_seat_tiers and preview_seat_tiers, show the user the table and ask for confirmation. Call apply_seat_tiers only after the user confirms that table in a later message. Never change seats with a config file tool.',
+  'For doctor.security-config, call read_security_findings and explain each finding in plain words: the file, what runs, when it runs, and that a masked or missing command must be read in that file. Call preview_security_review with the entries you propose, list every proposed entry with its reason and ask for confirmation. For a part of the list, preview that part again. Call apply_security_review only after the user confirms that list in a later message. Never remove or change a hook to pass this check.',
   'You never write code and never change a code repository.',
   'Credentials, login, permissions and deletion stay with the user: give the command, do not act.',
 ].join(' ');
@@ -215,7 +216,7 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
     const workspace = join(entry.directory, 'workspace');
     mkdirSync(workspace, { recursive: true, mode: 0o700 });
     const served = await serveEnvironmentChatTools({
-      home, backup_dir: join(entry.directory, 'backups'), seat_tiers_path: join(entry.directory, 'seat-tiers.json'), ports: options.tools, turn: ledgerOf(entry),
+      home, backup_dir: join(entry.directory, 'backups'), proposal_dir: entry.directory, ports: options.tools, turn: ledgerOf(entry),
     }, SYSTEM_PROMPT);
     let native: ClaudeSession;
     try {

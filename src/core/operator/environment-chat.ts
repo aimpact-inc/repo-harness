@@ -153,6 +153,8 @@ const PUBLIC_TEXT_MAX_CHARS = 20_000;
 // A `/` starts an absolute path unless a word character, `.`, `-`, `/` or `~` precedes it. `~/x` stays a home path.
 const ABSOLUTE_PATH = /(?<![\p{L}\p{N}\p{M}_./~-])\/[^\s"'`)\]>}]+|(?<![\p{L}\p{N}\p{M}_])[A-Za-z]:[\\/][^\s"'`)\]>}]*/gu;
 const PRIVATE_PATH = '[private path]';
+// `--token x`, `--api-key="x"`, also with the escaped quotes of JSON text. A variable, a `<placeholder>` and a mask stay readable.
+const SECRET_FLAG = /(?<![\w-])(--?(?:[a-z0-9]+[-_])*(?:token|secret|password|passwd|passphrase|api[-_]?key|credentials?)(?:=|[ \t]+(?!-)))(?!(?:\\?")?\$[a-z_{(]|[<[])(?:\\"(?:(?!\\")[^\r\n])*\\"|"(?:\\.|[^"\\\r\n])*"|'[^'\r\n]*'|(?:[^\s"'`\\]|\\[^"\s])+)/giu;
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
@@ -169,7 +171,7 @@ export function publicEnvironmentChatText(text: string, home: string | null): st
     const root = home.endsWith('/') ? home.slice(0, -1) : home;
     out = out.replace(new RegExp(`${escapeRegExp(root)}(?=/|$|[\\s"'\`)\\]>}])`, 'gu'), '~');
   }
-  out = replaceSecrets(out.replace(ABSOLUTE_PATH, PRIVATE_PATH));
+  out = replaceSecrets(out.replace(SECRET_FLAG, '$1[REDACTED]').replace(ABSOLUTE_PATH, PRIVATE_PATH));
   if (hasUnredactedSecret(out) || [...out].length > PUBLIC_TEXT_MAX_CHARS) return ENVIRONMENT_CHAT_WITHHELD;
   return out;
 }
@@ -196,6 +198,8 @@ export interface EnvironmentDocZone {
   readonly tree: boolean;
   /** For a JSON file: the only top-level keys that a write may change. Null allows the whole file. */
   readonly json_keys: readonly string[] | null;
+  /** For a JSON file: the top-level keys that only a confirmed rh command may change. */
+  readonly confirmed_keys?: readonly string[];
 }
 
 /**
@@ -206,6 +210,8 @@ export interface EnvironmentDocZone {
  * permissions, so a write there may change only `hooks`.
  */
 export const ENVIRONMENT_DOC_ZONES: readonly EnvironmentDocZone[] = Object.freeze([
+  // The first match wins. `security` holds the findings that the owner reviewed, so a file tool may not change it.
+  { id: 'repo_harness_config', runtime: null, path: '.repo-harness/config.json', tree: false, json_keys: null, confirmed_keys: Object.freeze(['security']) },
   { id: 'repo_harness', runtime: null, path: '.repo-harness', tree: true, json_keys: null },
   { id: 'claude_settings', runtime: 'claude', path: '.claude/settings.json', tree: false, json_keys: Object.freeze(['hooks']) },
   { id: 'claude_hooks', runtime: 'claude', path: '.claude/hooks', tree: true, json_keys: null },
@@ -282,6 +288,9 @@ export function placeEnvironmentDoc(input: {
   // A link that leaves the requested place is outside the whitelist, wherever it points.
   if (resolved === null || resolved !== requested) return { ok: false, code: 'outside_whitelist' };
   if (EXCLUDED_TREES.some(tree => within(requested, tree))) return { ok: false, code: 'operator_state' };
+  // On a case-insensitive disk another spelling of a new file is the same file, so it may not reach a wider zone.
+  if (ENVIRONMENT_DOC_ZONES.some(candidate => candidate.confirmed_keys !== undefined
+    && requested !== candidate.path && requested.toLowerCase() === candidate.path)) return { ok: false, code: 'outside_whitelist' };
   const zone = ENVIRONMENT_DOC_ZONES.find(candidate => candidate.tree ? within(requested, candidate.path) && requested !== candidate.path : requested === candidate.path);
   if (zone === undefined) return { ok: false, code: 'outside_whitelist' };
   if (parts.some(part => CREDENTIAL_NAME.test(part))) return { ok: false, code: 'credential_file' };
@@ -322,31 +331,41 @@ export type EnvironmentDocContentRefusal =
   | 'existing_has_secret'
   | 'content_has_redaction'
   | 'json_invalid'
-  | 'json_key_not_allowed';
+  | 'json_key_not_allowed'
+  | 'confirmation_required';
 
 // The masks that a read puts in place of a path or a secret. A write that adds one would put the mask on disk.
 const REDACTION_MARKS = Object.freeze([PRIVATE_PATH, ENVIRONMENT_CHAT_WITHHELD, 'REDACTED]']);
+
+/** True when the public form of a text hides a part of it. */
+export function hasEnvironmentChatMask(publicText: string): boolean {
+  return REDACTION_MARKS.some(mark => publicText.includes(mark));
+}
 
 /**
  * The content rule of one write. Credentials are a hard boundary: new content
  * that holds a secret is refused, and so is a file that already holds one,
  * because a rewrite could move or drop it. New content may not add a read
  * mask (`[private path]`, `[withheld]`, `[REDACTED]`). A JSON zone with
- * `json_keys` may change only those top-level keys.
+ * `json_keys` may change only those top-level keys, and a zone with
+ * `confirmed_keys` may change every key but those.
  */
 export function checkEnvironmentDocContent(zone: EnvironmentDocZone, before: string | null, after: string): EnvironmentDocContentRefusal | null {
   if (new TextEncoder().encode(after).length > ENVIRONMENT_DOC_CONTENT_MAX_BYTES) return 'content_too_large';
   if (hasUnredactedSecret(after)) return 'content_has_secret';
   if (before !== null && hasUnredactedSecret(before)) return 'existing_has_secret';
   if (REDACTION_MARKS.some(mark => after.includes(mark) && !(before ?? '').includes(mark))) return 'content_has_redaction';
-  if (zone.json_keys === null) return null;
+  const { json_keys: allowed, confirmed_keys: confirmed = [] } = zone;
+  if (allowed === null && confirmed.length === 0) return null;
   const next = jsonObject(after);
   const previous = before === null ? {} : jsonObject(before);
   if (next === null || previous === null) return 'json_invalid';
   const keys = new Set([...Object.keys(previous), ...Object.keys(next)]);
   for (const key of keys) {
-    if (zone.json_keys.includes(key)) continue;
-    if (Object.hasOwn(previous, key) !== Object.hasOwn(next, key) || !sameJson(previous[key], next[key])) return 'json_key_not_allowed';
+    if (allowed === null ? !confirmed.includes(key) : allowed.includes(key)) continue;
+    if (Object.hasOwn(previous, key) !== Object.hasOwn(next, key) || !sameJson(previous[key], next[key])) {
+      return allowed === null ? 'confirmation_required' : 'json_key_not_allowed';
+    }
   }
   return null;
 }
@@ -382,6 +401,8 @@ export type EnvironmentRepairPlan =
   | { readonly kind: 'run'; readonly argv: readonly string[] }
   /** The worker tiers have no repair command: the owner confirms a table that the seat tier tools propose. */
   | { readonly kind: 'seat_tiers' }
+  /** The scan only reads: the owner confirms which findings are reviewed, through the security review tools. */
+  | { readonly kind: 'security_review' }
   | { readonly kind: 'command_only'; readonly reason: 'hard_boundary' | 'not_allowed' | 'no_command' };
 
 const INSTALL_HOST = /^rh install --target (claude|codex|pi|antigravity) --location global$/u;
@@ -390,8 +411,8 @@ const HARD_BOUNDARY = /\b(?:login|logout|auth|credentials?|tokens?|secrets?|keys
 
 /**
  * The setup repair commands the agent may run, with fixed argv and no shell:
- * the user-level adapter install of one host, the install of both default
- * hosts and the read-only security scan. Every other command, for example
+ * the user-level adapter install of one host and the install of both default
+ * hosts. Every other command, for example
  * `rh init --repo <path>` (a repository write), comes back as the command for
  * the user to run.
  */
@@ -401,7 +422,7 @@ export function environmentRepairPlan(command: string | null): EnvironmentRepair
   if (host !== null) return { kind: 'run', argv: Object.freeze(['install', '--target', host[1]!, '--location', 'global']) };
   if (command === 'rh install --target both') return { kind: 'run', argv: Object.freeze(['install', '--target', 'both']) };
   if (command === 'rh seats pool --json') return { kind: 'seat_tiers' };
-  if (command === 'rh security scan --json') return { kind: 'run', argv: Object.freeze(['security', 'scan', '--json']) };
+  if (command === 'rh security scan --json') return { kind: 'security_review' };
   return { kind: 'command_only', reason: HARD_BOUNDARY.test(command) ? 'hard_boundary' : 'not_allowed' };
 }
 
@@ -462,6 +483,9 @@ export const ENVIRONMENT_CHAT_TOOLS: Readonly<Record<string, EnvironmentChatTool
   read_seat_tiers: 'read',
   preview_seat_tiers: 'read',
   apply_seat_tiers: 'repair',
+  read_security_findings: 'read',
+  preview_security_review: 'read',
+  apply_security_review: 'repair',
 });
 
 const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,64}$/u;

@@ -2,6 +2,8 @@
  * `rh security scan` -- read-only checks for high-value local
  * config injection surfaces. It reports findings only; it never mutates host
  * or repo config.
+ * `rh security review` -- records findings that the owner reviewed. It changes
+ * only `security.reviewed_findings` in `~/.repo-harness/config.json`.
  */
 
 import { FileSyntaxError, parseJsonText } from '../../core/evidence/file-syntax';
@@ -9,52 +11,18 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { isRecord } from '../../core/evidence/is-record';
+import { renderJsonObjectUpdate } from '../../core/evidence/json-object-update';
 import { sha256Prefixed } from '../../core/evidence/sha256';
+import type {
+  ScannedFileKind, SecurityFinding, SecurityReviewedExceptionSource, SecurityReviewedFinding, SecurityScannedFile, SecurityScanReport, SecurityStatus,
+} from '../../core/security/scan-report';
 import { POLICY_ABSENT, isPolicyObject, policyValue } from '../../core/workflow/policy-schema';
+import { GlobalConfigurationError, mutateGlobalConfiguration, readGlobalConfiguration } from '../../effects/configuration/global-configuration';
 import { readWorkflowPolicyFile } from '../../effects/state/policy-file';
 import { buildAntigravityHooks, buildManagedHooks, type HookEntry, type HookHost } from '../installer/managed-entries';
 import { antigravityHookCommands } from '../installer/targets/antigravity';
 import { ANTIGRAVITY_HOOK_SELECTOR, checkAntigravityPath } from '../../effects/host-config/gate';
 import { gitToplevel } from '../../effects/git/runner';
-
-export type SecurityStatus = 'ok' | 'warn' | 'fail';
-export type SecuritySeverity = 'warn' | 'high' | 'fail';
-export type ScannedFileKind = 'claude-hooks' | 'codex-hooks' | 'antigravity-hooks' | 'vscode-tasks';
-
-export interface SecurityFinding {
-  filePath: string;
-  ruleId: string;
-  severity: SecuritySeverity;
-  summary: string;
-  recommendation: string;
-  group?: string;
-  command?: string;
-  commandSha256?: string;
-}
-
-export type SecurityReviewedExceptionSource = 'repo-policy' | 'user-config';
-
-export interface SecurityReviewedFinding extends SecurityFinding {
-  reviewed: {
-    reason: string;
-    source: SecurityReviewedExceptionSource;
-    reviewedAt?: string;
-    reviewedBy?: string;
-  };
-}
-
-export interface SecurityScannedFile {
-  filePath: string;
-  kind: ScannedFileKind;
-  exists: boolean;
-}
-
-export interface SecurityScanReport {
-  status: SecurityStatus;
-  findings: SecurityFinding[];
-  reviewedFindings: SecurityReviewedFinding[];
-  scannedFiles: SecurityScannedFile[];
-}
 
 export interface SecurityScanOptions {
   cwd?: string;
@@ -206,6 +174,12 @@ function normalizeConfigPath(value: string, repoRoot: string, home: string): str
   if (value.startsWith('~/')) return path.resolve(home, value.slice(2));
   if (path.isAbsolute(value)) return path.resolve(value);
   return path.resolve(repoRoot, value);
+}
+
+/** The `~/` form of a path under HOME. The environment chat shows and compares the configuration in this form. */
+function homeForm(filePath: string, home: string): string {
+  const relative = path.relative(home, filePath);
+  return relative === '' || relative.startsWith('..') || path.isAbsolute(relative) ? filePath : `~/${relative.split(path.sep).join('/')}`;
 }
 
 function asString(value: unknown): string | undefined {
@@ -500,6 +474,123 @@ export function runSecurityScan(opts: SecurityScanOptions = {}): SecurityScanRep
     reviewedFindings: applied.reviewedFindings.map(omitAntigravityCommand),
     scannedFiles,
   };
+}
+
+export type SecurityReviewErrorCode =
+  | 'review_file_invalid'
+  | 'finding_not_active'
+  | 'finding_not_reviewable'
+  | GlobalConfigurationError['code'];
+
+export class SecurityReviewError extends Error {
+  constructor(readonly code: SecurityReviewErrorCode, message: string) {
+    super(message);
+    this.name = 'SecurityReviewError';
+  }
+}
+
+export interface SecurityReviewEntry {
+  filePath: string;
+  ruleId: string;
+  group?: string;
+  commandSha256: string;
+  reason: string;
+}
+
+export interface SecurityReviewOptions extends SecurityScanOptions {
+  file: string;
+  expectedRevision?: string;
+  dryRun?: boolean;
+}
+
+export interface SecurityReviewResult {
+  dry_run: boolean;
+  recorded: SecurityReviewEntry[];
+  /** The active findings that stay after these entries. */
+  remaining_findings: number;
+  config_revision: string;
+}
+
+const REVIEW_ENTRY_KEYS: ReadonlySet<string> = new Set(['filePath', 'ruleId', 'group', 'commandSha256', 'reason']);
+
+function readReviewEntries(file: string): SecurityReviewEntry[] {
+  const invalid = (message: string) => new SecurityReviewError('review_file_invalid', message);
+  let value: unknown;
+  try {
+    value = readJson(file);
+  } catch (error) {
+    throw invalid(error instanceof FileSyntaxError ? 'The review file is not valid JSON.' : 'Could not read the review file.');
+  }
+  if (!Array.isArray(value) || value.length === 0) throw invalid('The review file must be a JSON array with one or more entries.');
+  return value.map((entry: unknown, index) => {
+    if (!isRecord(entry) || Object.keys(entry).some((key) => !REVIEW_ENTRY_KEYS.has(key))) {
+      throw invalid(`Entry ${index} must be an object with only filePath, ruleId, group, commandSha256 and reason.`);
+    }
+    const [filePath, ruleId, commandSha256, reason, group] = [entry.filePath, entry.ruleId, entry.commandSha256, entry.reason, entry.group].map(asString);
+    if (!filePath || !ruleId || !commandSha256 || !reason || (entry.group !== undefined && !group)) {
+      throw invalid(`Entry ${index} needs a text in filePath, ruleId, commandSha256 and reason.`);
+    }
+    return { filePath, ruleId, ...(group ? { group } : {}), commandSha256, reason };
+  });
+}
+
+/** Adds the entries to the user-level exceptions and keeps every other setting. */
+function withReviewedEntries(config: Record<string, unknown>, entries: readonly SecurityReviewEntry[], reviewedAt: string): Record<string, unknown> {
+  const security = config.security ?? {};
+  const present = isRecord(security) ? security.reviewed_findings ?? [] : null;
+  if (!isRecord(security) || !Array.isArray(present)) {
+    throw new SecurityReviewError('config_invalid', 'security.reviewed_findings in the repo-harness configuration is not a list. Nothing was changed.');
+  }
+  return { ...config, security: { ...security, reviewed_findings: [...present, ...entries.map((entry) => ({ ...entry, reviewedAt }))] } };
+}
+
+/**
+ * Records active findings as reviewed. Each entry must name an active `warn`
+ * finding by its command digest, so an entry cannot cover a later command or a
+ * finding that the scan does not let the owner except.
+ */
+export function recordReviewedFindings(options: SecurityReviewOptions, now: Date = new Date()): SecurityReviewResult {
+  const cwd = options.cwd ?? process.cwd();
+  const home = options.home ?? homeDir();
+  const repoRoot = resolveRepoRoot(cwd);
+  const env = { ...process.env, HOME: home };
+  const entries = readReviewEntries(options.file);
+  const active = runSecurityScan({ cwd, home }).findings;
+  const covered = new Set<SecurityFinding>();
+  const recorded: SecurityReviewEntry[] = [];
+  for (const [index, entry] of entries.entries()) {
+    const filePath = normalizeConfigPath(entry.filePath, repoRoot, home);
+    const matches = active.filter((finding) => path.resolve(finding.filePath) === filePath && finding.ruleId === entry.ruleId
+      && finding.group === entry.group && finding.commandSha256 === entry.commandSha256);
+    if (matches.length === 0) throw new SecurityReviewError('finding_not_active', `Entry ${index} does not match an active finding. Run rh security scan --json again.`);
+    if (matches.some((finding) => finding.severity !== 'warn')) {
+      throw new SecurityReviewError('finding_not_reviewable', `Entry ${index} names a finding above warn. Correct the command instead.`);
+    }
+    for (const finding of matches) covered.add(finding);
+    recorded.push({ ...entry, filePath: homeForm(filePath, path.resolve(home)) });
+  }
+  const result = { recorded, remaining_findings: active.length - covered.size };
+  try {
+    if (options.dryRun === true) {
+      let document: ReturnType<typeof readGlobalConfiguration>;
+      try { document = readGlobalConfiguration(env); } catch (error) {
+        if (error instanceof GlobalConfigurationError) throw error;
+        throw new SecurityReviewError('config_invalid', 'The repo-harness configuration file is not a valid JSON object.');
+      }
+      const { config, revision } = document;
+      if (options.expectedRevision !== undefined && options.expectedRevision !== revision) {
+        throw new SecurityReviewError('revision_conflict', 'The configuration changed after it was read.');
+      }
+      withReviewedEntries(config, recorded, now.toISOString());
+      return { dry_run: true, ...result, config_revision: revision };
+    }
+    const written = mutateGlobalConfiguration(env, (config) => ({ config: withReviewedEntries(config, recorded, now.toISOString()), value: undefined }),
+      { expectedRevision: options.expectedRevision, render: renderJsonObjectUpdate });
+    return { dry_run: false, ...result, config_revision: written.revision };
+  } catch (error) {
+    if (error instanceof GlobalConfigurationError) throw new SecurityReviewError(error.code, error.message);
+    throw error;
+  }
 }
 
 export function formatSecurityScan(report: SecurityScanReport, asJson = false): string {

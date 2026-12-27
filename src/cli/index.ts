@@ -68,7 +68,7 @@ import { buildModuleCommand } from './commands/module';
 import { buildRefactorCommand } from './commands/refactor';
 import { buildRetentionCommand, type RetentionPorts } from './commands/retention';
 import { MCP_AUDIT_LOG_RELATIVE_PATH } from '../core/public-projections/mcp-audit-log';
-import { formatSecurityScan, runSecurityScan } from './commands/security';
+import { formatSecurityScan, recordReviewedFindings, runSecurityScan, SecurityReviewError } from './commands/security';
 import { MIN_BUN_VERSION, bunVersionIsSupported, installAntigravityRuntime, updateLeftoverSummary, updateRegisteredUpgradeSummary } from './commands/global-runtime';
 import { parseReportLanguageFlag, REPORT_LANGUAGE_FLAG_VALUES, type ReportLanguageFlag } from './installer/global-context';
 import { formatRetiredWazaHostSurfaceEntry, installStateStatus, previewWazaHostConfigRetirement, readInstallState, retireClaudeHookAdapters, retireWazaHostSurfaces, rollbackInstallSelection, withHostConfigTransaction } from './installer/install-profile';
@@ -511,7 +511,7 @@ export function buildProgram(): Command {
   program.addCommand(buildUpgradeCommand());
 
   const security = declareCommandEnvironment(program.command('security'), 'both')
-    .description('Read-only security checks for local hook and editor task configs');
+    .description('Security checks for local hook and editor task configs');
   security
     .command('scan')
     .description('Scan Claude/Codex hook configs and VS Code folder-open tasks')
@@ -522,6 +522,23 @@ export function buildProgram(): Command {
       console.log(formatSecurityScan(report, rawOpts.json === true));
       const strictFailure = report.findings.some((finding) => finding.severity === 'high' || finding.severity === 'fail');
       process.exit(rawOpts.strict === true && strictFailure ? 1 : 0);
+    });
+  declareCommandEnvironment(security.command('review'), 'local')
+    .description('Record warn findings that the owner reviewed in ~/.repo-harness/config.json')
+    .requiredOption('--file <json>', 'JSON array of { filePath, ruleId, group, commandSha256, reason } with values from rh security scan --json')
+    .option('--expected-revision <revision>', 'Expected ~/.repo-harness/config.json revision for optimistic concurrency')
+    .option('--dry-run', 'Validate the entries without writing')
+    .option('--json', 'Print the result as JSON')
+    .action((options: { file: string; expectedRevision?: string; dryRun?: boolean; json?: boolean }) => {
+      try {
+        const result = recordReviewedFindings(options);
+        console.log(options.json === true ? JSON.stringify({ ok: true, ...result }, null, 2)
+          : `${result.dry_run ? 'dry-run (no changes written)\n' : ''}recorded: ${result.recorded.length}\nremaining findings: ${result.remaining_findings}\nrevision: ${result.config_revision}`);
+      } catch (error) {
+        if (!(error instanceof SecurityReviewError)) throw error;
+        process.stderr.write(`${JSON.stringify({ ok: false, error: error.code, message: error.message })}\n`);
+        process.exitCode = 1;
+      }
     });
 
   program.addCommand(pluginCommand(buildHerdrCommand(), 'peer-runtime'));
