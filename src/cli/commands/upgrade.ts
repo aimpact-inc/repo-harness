@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import { chmodSync, closeSync, constants, cpSync, fstatSync, openSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync } from 'fs';
 import { requireHome } from '../../effects/repo-harness-home';
 import { dirname, join, resolve } from 'path';
-import { fileURLToPath } from 'url';
+import { PACKAGE_ROOT } from '../installer/package-root';
 import {
   formatLegacyLeftoverSummary,
   isLegacyPathSafe,
@@ -559,7 +559,7 @@ export function runUpgrade(opts: UpgradeOptions = {}, dependencies: UpgradeDepen
       catch { if (scope === 'project') throw new Error('project upgrade needs a git repository'); scope = 'global'; }
     }
     const home = resolve(opts.home ?? requireHome(opts.env ?? process.env));
-    const packageRoot = resolve(opts.packageRoot ?? join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..'));
+    const packageRoot = resolve(opts.packageRoot ?? PACKAGE_ROOT);
     const env: NodeJS.ProcessEnv = { ...process.env, ...opts.env, HOME: home };
     const options: PlannerOptions = { scope, cwd, home, packageRoot, installOwnership: installOwnershipReader(env) };
     // Read once: every later plan in this run uses the same decisions. An invalid file fails the run.
@@ -688,7 +688,7 @@ export function runUpgradeDecide(opts: UpgradeDecideOptions): UpgradeDecideResul
     catch { throw new Error('upgrade decide needs a git repository'); }
     if (opts.paths.length === 0) throw new Error('upgrade decide needs at least one path');
     const home = resolve(opts.home ?? requireHome(process.env));
-    const packageRoot = resolve(opts.packageRoot ?? join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..'));
+    const packageRoot = resolve(opts.packageRoot ?? PACKAGE_ROOT);
     const existing = readUpgradeDecisions(cwd);
     // Decide against the raw report list, so an operator can replace a stale or earlier decision.
     const reportItems = supportedItems(planLegacyLeftovers({ scope: 'project', cwd, home, packageRoot, installOwnership: installOwnershipReader({ ...process.env, HOME: home }) }).items)

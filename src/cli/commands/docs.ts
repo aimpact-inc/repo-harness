@@ -1,8 +1,8 @@
 import { Command } from 'commander';
 import { declareCommandEnvironment } from '../installer/command-environment';
 import { existsSync, readFileSync, readdirSync } from 'fs';
-import { dirname, join, resolve } from 'path';
-import { fileURLToPath } from 'url';
+import { join } from 'path';
+import { PACKAGE_ROOT } from '../installer/package-root';
 
 export interface RuntimeDocEntry {
   id: string;
@@ -11,10 +11,8 @@ export interface RuntimeDocEntry {
   title: string;
 }
 
-const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
-const SOURCE_ROOT = resolve(SCRIPT_DIR, '..', '..', '..');
-const DOCS_ROOT = join(SOURCE_ROOT, 'assets', 'reference-configs');
-const TEMPLATES_ROOT = join(SOURCE_ROOT, 'assets', 'templates');
+const DOCS_ROOT = join(PACKAGE_ROOT, 'assets', 'reference-configs');
+const TEMPLATES_ROOT = join(PACKAGE_ROOT, 'assets', 'templates');
 
 function normalizeDocId(value: string): string {
   return value.endsWith('.md') ? value.slice(0, -3) : value;

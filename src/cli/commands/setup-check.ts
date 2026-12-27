@@ -12,9 +12,9 @@ import { spawnSync, type SpawnSyncOptionsWithStringEncoding, type SpawnSyncRetur
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'fs';
 import * as os from 'os';
 import { basename, dirname, join, resolve } from 'path';
-import { fileURLToPath } from 'url';
 import { Command } from 'commander';
 import { declareCommandEnvironment } from '../installer/command-environment';
+import { PACKAGE_ROOT } from '../installer/package-root';
 import { shellQuote } from '../../core/shell-quote';
 import { runDoctor, type CheckStatus, type DoctorPorts, type DoctorReport, type DoctorTarget } from './doctor';
 import {
@@ -137,8 +137,6 @@ interface ToolingRuntime {
   spawn?: (command: string, args: string[], options: SpawnSyncOptionsWithStringEncoding) => SpawnSyncReturns<string>;
 }
 
-const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = resolve(SCRIPT_DIR, '..', '..', '..');
 const UPDATE_CHECK_ENV = 'REPO_HARNESS_CHECK_UPDATES';
 const VALID_TARGETS: readonly InitHookTarget[] = ['codex', 'claude', 'both'];
 
@@ -917,7 +915,7 @@ export interface SetupCheckBuild {
 /** The one `setup check` builder. `runInitHook` returns its report. */
 export function buildSetupCheck(ports: DoctorPorts, opts: InitHookOptions = {}): SetupCheckBuild {
   const cwd = resolve(opts.cwd ?? process.cwd());
-  const sourceRoot = resolve(opts.sourceRoot ?? REPO_ROOT);
+  const sourceRoot = resolve(opts.sourceRoot ?? PACKAGE_ROOT);
   const target = opts.target ?? 'both';
   const checkUpdates = opts.checkUpdates === true;
   const actions: ActionLedger = { list: [], byCheck: new Map() };
@@ -963,7 +961,7 @@ export function buildSetupCheck(ports: DoctorPorts, opts: InitHookOptions = {}):
   // The install-state action above already reports an unreadable ledger; leftovers need it to classify ownership.
   const legacyItems = statusReport.installState.recorded === 'invalid'
     ? []
-    : planUpgrade({ scope: repoRoot === null ? 'global' : 'all', cwd: repoRoot ?? cwd, home, packageRoot: REPO_ROOT, installOwnership: installOwnershipReader({ ...process.env, ...opts.env, HOME: home }) }, decisions).items;
+    : planUpgrade({ scope: repoRoot === null ? 'global' : 'all', cwd: repoRoot ?? cwd, home, packageRoot: PACKAGE_ROOT, installOwnership: installOwnershipReader({ ...process.env, ...opts.env, HOME: home }) }, decisions).items;
   const summary = summarize(checks);
   const report: InitHookReport = {
     version: 1,
