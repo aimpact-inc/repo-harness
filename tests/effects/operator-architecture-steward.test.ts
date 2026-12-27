@@ -350,12 +350,13 @@ describe('Architecture Steward drift read and Claude repair', () => {
     expect(await verify(evidence([['existing', 'src/core/invoice.ts'], ['resolved']]))).toBe('verified_green');
     for (const [changes, measurement] of [
       [[['introduced', 'src/core/invoice.ts']], undefined], [[['existing']], undefined], [[['unmeasured', 'src/core/invoice.ts']], undefined],
-      // A known violation outranks the gap.
-      [[['stale', 'src/core/invoice.ts']], { state: 'unavailable', reason: 'timeout' }],
+      // An incomplete answer still reports what it saw after the repair.
+      [[['unmeasured', 'src/core/invoice.ts']], incomplete],
       [[], { state: 'complete', ...EVALUATED, other_violations: 1 }],
     ] as const) expect(await verify(evidence(changes, measurement))).toBe('still_drifting');
     // No violation is known, but nothing complete says that there is none: a green packet cannot verify alone.
-    for (const missing of [null, evidence([], { state: 'unavailable', reason: 'timeout' }), evidence([], incomplete)]) {
+    // A stale violation was read before the repair, so it does not decide either way.
+    for (const missing of [null, evidence([], { state: 'unavailable', reason: 'timeout' }), evidence([['stale']], { state: 'unavailable', reason: 'timeout' }), evidence([], incomplete)]) {
       expect(await verify(missing)).toBe('unavailable');
     }
     // The checkout moved between the two reads.
