@@ -24,6 +24,7 @@ source:
     - src/effects/dev-activity/**
   exclude:
     - desktop/cli.ts
+    - desktop/scripts/install-host.mjs
     - desktop/scripts/package.mjs
     - desktop/scripts/smoke-cli.mjs
   entrypoints:

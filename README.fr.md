@@ -17,10 +17,10 @@
 
 ## Installation
 
-Prérequis : un working tree Git, [Bun](https://bun.sh) ≥ 1.4.0 (installé ou mis à jour par l'installeur) et [`hc`](https://herdr.dev/) (herdr-core). `bash` est requis sur macOS/Linux et Git for Windows sur Windows. Node.js n'est pas nécessaire. Détails dans [README.md](README.md#quick-start).
+Repo Harness Desktop fournit Bun, la commande globale `rh` et les intégrations des agents. Installez Git et Bash ou Git for Windows. Relancez le script pour mettre à jour Desktop et la CLI.
 
 ```bash
-# 1. Install the CLI and user-level hook adapters
+# 1. Repo Harness Desktop
 curl -fsSL https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.sh | sh
 ```
 
@@ -28,8 +28,6 @@ curl -fsSL https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/insta
 # Windows (PowerShell)
 irm https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.ps1 | iex
 ```
-
-Vous avez déjà Bun ? Lancez `bunx -p repo-harness@latest rh install`.
 
 Exécutez `rh update --report-language follow` pour installer `global-working-rules` et `harness-workflow` dans les fichiers utilisateur des hôtes sélectionnés. Le second bloc s’applique uniquement aux dépôts qui contiennent `.ai/harness/policy.json`. Les règles du dépôt priment. Gardez vos instructions hors des marqueurs. Vérifiez chaque hôte avec `rh setup check`.
 

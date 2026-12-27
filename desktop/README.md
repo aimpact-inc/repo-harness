@@ -4,17 +4,19 @@ Native desktop app for the repo-harness Operator console, built with NSH v0.11.0
 
 ## Install
 
-Install the macOS app or extract the entire Windows or Linux archive. Desktop includes Bun, the CLI and its production dependencies. Keep the application files together. A separate npm installation and `rh install` are unnecessary for startup. To update the bundled CLI, replace Desktop.
+Use the [terminal installer](../README.md#quick-start) for Desktop, the global CLI and Agent integration. The macOS app normally goes in `/Applications`. If that directory is not writable and no app is there, the installer uses `~/Applications`. Linux uses the user data directory. Windows uses `%LOCALAPPDATA%\Programs`. Keep the app in its installation directory.
 
-Desktop shares repository registrations and settings with the standalone CLI. It respects an existing host profile and its operator selection. It does not install hooks, change the system PATH or update an npm installation. External tools such as Git, GitHub CLI, Herdr and agent clients still apply to the features that use them.
+The installer checks the SHA-256 file, runs the bundled CLI, installs the app and connects the two global launchers to it. A directory link at the package root gives Pi and installed skills the same source. The host installer writes its managed hooks with the resolved Bun and hook paths. Review pending hooks with the host before use. External tools such as Git, GitHub CLI, Herdr and Agent clients still apply to features that use them.
 
-For a terminal command such as `rh init`, use the included launcher from the target repository. On macOS, for example:
+Run the installer again to replace the app. It preserves the previous app and restores it if host setup fails. It refuses a conflicting launcher or an independent package directory. Keep the old installation until you have verified a migration. `rh update` refreshes the selected host integrations. The application supplies its own CLI and archctx.
+
+You can also open an extracted app without activating the terminal integration. For a terminal command in this case, use the included launcher from the target repository. On macOS, for example:
 
 ```bash
 "/Applications/Repo Harness.app/Contents/Resources/rh/bin/rh" init
 ```
 
-On Windows use `rh\bin\rh.cmd` under the extracted directory. On Linux use `rh/bin/rh`. The independent npm package remains available for a global `rh` command.
+On Windows use `rh\bin\rh.cmd` under the extracted directory. On Linux use `rh/bin/rh`.
 
 ## How it starts
 
@@ -51,6 +53,10 @@ For example, on a Mac:
 ```bash
 bun run package:macos --out /tmp/rh-nsh-pkg
 ```
+
+## Release assets
+
+Each build produces `repo-harness-desktop-<os>-<arch>.tar.gz` or a Windows `.zip` and a matching `.sha256` file with the lowercase digest. The terminal installer expects both files on the same GitHub Release. The OS names are `macos`, `linux` and `windows`. The CPU names are `arm64` and `x64`. The installer stops if an asset is missing or the digest differs.
 
 ## Verify the package
 

@@ -17,10 +17,10 @@
 
 ## 安装
 
-前置条件：一个 Git working tree、[Bun](https://bun.sh) ≥ 1.4.0（安装脚本会自动安装或升级），以及用于宿主就绪检查的 [`hc`](https://herdr.dev/)（herdr-core）。macOS/Linux 需要 `bash`；Windows 需要 Git for Windows；不需要 Node.js。完整说明见 [README.md](README.md#quick-start)。
+安装 Repo Harness Desktop 即可获得内置 Bun、全局 `rh` 和 Agent 集成。需要 Git，macOS 和 Linux 还需要 Bash，Windows 需要 Git for Windows。重新运行安装脚本即可更新 Desktop 和 CLI。
 
 ```bash
-# 1. Install the CLI and user-level hook adapters
+# 1. Repo Harness Desktop
 curl -fsSL https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.sh | sh
 ```
 
@@ -28,8 +28,6 @@ curl -fsSL https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/insta
 # Windows (PowerShell)
 irm https://raw.githubusercontent.com/aimpact-inc/repo-harness/main/install.ps1 | iex
 ```
-
-已有 Bun？直接运行 `bunx -p repo-harness@latest rh install`。
 
 运行 `rh update --report-language follow`，将 `global-working-rules` 和 `harness-workflow` 写入所选宿主的用户级文件。后者只在有 `.ai/harness/policy.json` 的仓库中生效，仓库规则优先。个人指令放在标记之外。用 `rh setup check` 检查各宿主。
 

@@ -5,7 +5,7 @@ import { configureRequiredHerdrSkill, HERDR_SKILL_STEP } from "./herdr-skill";
 import { bunGlobalPackageRoot } from "../installer/skill-projection";
 import { installPiPackage, retirePiAntigravityAcpPackage } from '../installer/pi-package';
 import { migrateSeatsConfiguration } from '../../effects/board/seats-dispatch/seats-migration';
-import { delimiter } from "path";
+import { delimiter, dirname, join } from "path";
 import { applyGlobalContextRefresh, globalRuntimeContextHosts, preflightGlobalContextRefresh } from "../installer/global-context";
 import { syncCrossReviewSkills } from "./init";
 import { hasRecordedAntigravityState } from "../installer/targets/antigravity";
@@ -194,7 +194,9 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
   steps.push(protectedHelperPlatform);
   if (protectedHelperPlatform.status === 'failed') return finalizeRuntimeResult(steps);
 
-  if (opts.installCli !== false) {
+  // Desktop ships Bun in its own bin directory. Its CLI and archctx change with the app.
+  const desktop = dirname(process.execPath) === join(sourceRoot, "bin");
+  if (!desktop && opts.installCli !== false) {
     const install = installCli(sourceRoot, cwd, bunExecutable, env, opts.installSpec);
     steps.push(install);
     if (updateMode && install.status === 'failed') return finalizeRuntimeResult(steps);
@@ -211,7 +213,7 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
   }
   else {
     steps.push({ step: "install repo-harness CLI", status: "skipped", detail: "disabled" });
-    if (updateMode && opts.installSpec) steps.push(reconcileManagedRuntime(cwd, bunExecutable, env, opts.installSpec, plugins, true));
+    if (updateMode && opts.installSpec) steps.push(reconcileManagedRuntime(cwd, bunExecutable, env, opts.installSpec, plugins, !desktop));
     if (updateMode && steps.some((step) => step.status === "failed")) return finalizeRuntimeResult(steps);
   }
 
