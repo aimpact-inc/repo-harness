@@ -34,6 +34,7 @@ import {
 import { ensureCheckoutBackupDirectory, FS_TRANSACTION_BACKUP_ROOT } from '../../effects/checkout-filesystem';
 import { isRepoHarnessSourceCheckout } from '../../effects/source-checkout';
 import { planProjectIgnore } from '../../effects/adoption/standard-plan';
+import type { AdoptionPlan } from '../../core/adoption/operations';
 import { summarizeOperations } from '../../core/adoption/summary';
 import { applyAdoptionPlan, withTargetLock } from '../../effects/fs-transaction';
 import {
@@ -47,6 +48,7 @@ import {
   type InstallHostTransaction,
 } from '../installer/install-profile';
 import { assertDirectUpgrade } from '../installer/host-state';
+import { coverMovedIgnoreRules } from '../installer/repository-excludes';
 import { ownedPath, pathRecordIsCurrent, pathRecordKey, readPathRecords } from '../../effects/host-config/path-records';
 import { stageInstalledSkillCopy } from '../installer/skill-sync';
 import { selectCodexContext } from '../../effects/host-config/gate/host-paths';
@@ -576,10 +578,14 @@ export function runUpgrade(opts: UpgradeOptions = {}, dependencies: UpgradeDepen
         const path = join(cwd, '.gitignore');
         if (apply) {
           const operations = [ignore.operation];
-          const refreshed = applyAdoptionPlan({ protocol: 1, command: 'init', repoRoot: cwd, mode: 'minimal', apply,
-            operations, summary: summarizeOperations(operations), warnings: ignore.warnings }, { record: 'ledger', env });
+          const plan: AdoptionPlan = { protocol: 1, command: 'init', repoRoot: cwd, mode: 'minimal', apply,
+            operations, summary: summarizeOperations(operations), warnings: ignore.warnings };
+          let covered: readonly string[];
+          try { covered = coverMovedIgnoreRules(plan, cwd, env); }
+          catch (error) { return { ...result, exitCode: 1, error: error instanceof Error ? error.message : String(error) }; }
+          const refreshed = applyAdoptionPlan(plan, { record: 'ledger', env });
           if (!refreshed.ok) return { ...result, exitCode: 1, error: refreshed.results.find(entry => entry.error)?.error };
-          const notice = refreshed.results[0]?.notice;
+          const notice = [...covered, ...(refreshed.results[0]?.notice ? [refreshed.results[0].notice] : [])].join('\n');
           result = { ...result, refreshedPaths: [...result.refreshedPaths, path], ...(notice && { ignoreNotice: notice }) };
         } else {
           result = { ...result, exitCode: 1, ignoreNotice: ignore.warnings[0]?.message ?? `would refresh ${ignore.operation.marker} in ${path}` };

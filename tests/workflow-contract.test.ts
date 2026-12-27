@@ -279,7 +279,7 @@ describe("workflow contract manifest", () => {
     expect(runtimeState).toContain(".ai/harness/checks/*.latest.json");
     expect(runtimeState).toContain(".ai/harness/checks/*.latest.md");
     expect(runtimeState).toContain(".ai/harness/archive/");
-    expect(runtimeState).not.toContain(".ai/harness/handoff/current.md");
+    expect(runtimeState).toContain(".ai/harness/handoff/current.md");
     expect(runtimeState).toContain(".ai/harness/handoff/");
     expect(runtimeState).toContain(".ai/harness/planning/");
     expect(runtimeState).toContain("!.ai/harness/planning/.gitkeep");

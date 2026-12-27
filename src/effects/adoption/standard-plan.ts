@@ -13,6 +13,7 @@ import { planLegacyLeftovers } from "../upgrade/legacy-inventory";
 import { runGit } from "../git/run-git";
 import { pruneUnknownPolicyKeys } from "../../core/workflow/policy-schema";
 import { withoutRepositorySelectingGitEnv } from "../git/runner";
+import { readGitIndexEntry } from "../fs-transaction";
 
 /** First release with both global blocks. */
 const GLOBAL_WORKFLOW_VERSION = "0.45.0";
@@ -233,6 +234,15 @@ export function defaultPolicy(documentationLanguage: string, branchKeys: JsonObj
   };
 }
 
+/** Init changes tracked files only; `rh upgrade` removes an untracked retired copy as local cleanup. */
+function gitIndexHolds(repoRoot: string, path: string): boolean {
+  const indexed = readGitIndexEntry(repoRoot, path);
+  if (indexed.kind === "absent") return false;
+  if (indexed.kind !== "git_failed") return true;
+  if (!existsSync(join(repoRoot, ".git"))) return false;
+  throw new Error(`cannot read the Git index entry of ${path}: ${indexed.error.trim()}`);
+}
+
 function addLegacyCleanup(repoRoot: string, operations: AdoptionOperation[]): AdoptionWarning[] {
   const plan = planLegacyLeftovers({ scope: "project", skipRootContext: true, cwd: repoRoot, home: repoRoot, packageRoot: join(ASSET_ROOT, ".."), installOwnership: () => () => null });
   const warnings: AdoptionWarning[] = [];
@@ -246,7 +256,7 @@ function addLegacyCleanup(repoRoot: string, operations: AdoptionOperation[]): Ad
     }
     if (item.action !== "remove") continue;
     // Adoption's existing transaction format snapshots regular files only.
-    if (item.surface !== "file") continue;
+    if (item.surface !== "file" || !gitIndexHolds(repoRoot, path)) continue;
     operations.push(...retireOperations(repoRoot, path, "Remove known-generated retired workflow asset"));
   }
   return warnings;
@@ -254,7 +264,7 @@ function addLegacyCleanup(repoRoot: string, operations: AdoptionOperation[]): Ad
 
 export function planProjectIgnore(repoRoot: string, onlyExistingBlock = false) {
   const existing = fileContent(repoRoot, ".gitignore");
-  const operation = gitignoreManagedBlockOperation(repoRoot, "planned");
+  const operation = gitignoreManagedBlockOperation("planned");
   const update = onlyExistingBlock && projectIgnoreBlock(existing ?? "").kind === "none"
     ? { ok: true, changed: false } : upsertManagedBlock(existing ?? "", operation, ignoreBlockProof(operation));
   const warnings: AdoptionWarning[] = update.editedBlock ? [{

@@ -6,6 +6,7 @@ import { ReviewBaseUnresolvedError } from "../../effects/adoption/standard-plan"
 import { renderAdoptionPlanJson, renderAdoptionPlanObject, renderAdoptionPlanText } from "../../core/adoption/render";
 import { adoptionTarget, applyAdoptionPlan, type ApplyAdoptionPlanResult } from "../../effects/fs-transaction";
 import { registerRepoHarnessRepo, type RepoHarnessRegisterResult } from "../../effects/repo-registry";
+import { coverMovedIgnoreRules } from "../installer/repository-excludes";
 import { validateRepoAdoptionTarget } from "../repo-adoption/target";
 
 export interface RunAdoptionPlanOptions {
@@ -115,6 +116,11 @@ export function appliedWarnings(warnings: readonly AdoptionWarning[], apply: App
   ];
 }
 
+/** The plan with the notices of the exclude write as warnings, so each report prints them. */
+export function withIgnoreNotices(plan: AdoptionPlan, notices: readonly string[]): AdoptionPlan {
+  return { ...plan, warnings: [...plan.warnings, ...notices.map((message): AdoptionWarning => ({ code: "replaced-edited", message, risk: "medium" }))] };
+}
+
 export function renderApplyReport(report: AdoptionApplyReport, json = false): string {
   if (json) return `${JSON.stringify(report, null, 2)}\n`;
   const lines = [
@@ -172,7 +178,7 @@ export function runAdoptionApply(opts: RunAdoptionPlanOptions): RunAdoptionApply
     };
     return { ...created.error, report };
   }
-  const plan = created.plan!;
+  let plan = created.plan!;
   if (opts.mode === "self-host") {
     const report: AdoptionApplyReport = {
       protocol: 1,
@@ -186,6 +192,20 @@ export function runAdoptionApply(opts: RunAdoptionPlanOptions): RunAdoptionApply
     return { exitCode: 2, output: renderApplyReport(report, opts.json === true), report };
   }
   const env = opts.env ?? process.env;
+  try {
+    plan = withIgnoreNotices(plan, coverMovedIgnoreRules(plan, created.repoRoot, env));
+  } catch (error) {
+    const report: AdoptionApplyReport = {
+      protocol: 1,
+      command: "init",
+      repoRoot: created.repoRoot,
+      mode: opts.mode,
+      ok: false,
+      plan: renderAdoptionPlanObject(plan),
+      errors: [{ code: "runtime_ignore_rules_failed", message: error instanceof Error ? error.message : String(error) }],
+    };
+    return { exitCode: 1, output: renderApplyReport(report, opts.json === true), report };
+  }
   const apply = applyAdoptionPlan({ ...plan, apply: true }, { record: "ledger", env });
   const registration = apply.ok ? registerRepoHarnessRepo(created.repoRoot, "init", { env: opts.env }) : undefined;
   const ok = apply.ok && (registration === undefined || registration.registered || registration.reason === "already registered");

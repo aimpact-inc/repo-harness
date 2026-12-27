@@ -15,10 +15,8 @@ import {
   userExcludesFilePath,
 } from "../../src/effects/adoption/gitignore-plan";
 import { upsertManagedBlock } from "../../src/core/adoption/managed-block";
+import { RETIRED_RUNTIME_IGNORE_RULES } from "../../src/effects/upgrade/legacy-inventory";
 import { RELEASED_PROJECT } from "../helpers/upgrade-fixtures";
-
-// A repository root without files: no retired runtime rule is kept.
-const ABSENT_REPO = join(tmpdir(), "gitignore-plan-absent-repo");
 
 describe("gitignore managed block .repo-harness rule", () => {
   test("a relocated package reads the asset and a missing asset cannot write a fallback", () => {
@@ -39,7 +37,7 @@ describe("gitignore managed block .repo-harness rule", () => {
     }
   });
   test("init appends the block after user entries and a reapply changes nothing", () => {
-    const operation = gitignoreManagedBlockOperation(ABSENT_REPO, "planned", "custom-local/");
+    const operation = gitignoreManagedBlockOperation("planned", "custom-local/");
     const first = upsertManagedBlock("# user rules\nprivate-notes/\n", operation, ignoreBlockProof(operation));
     expect(first.ok).toBe(true);
     const output = first.content!;
@@ -54,7 +52,7 @@ describe("gitignore managed block .repo-harness rule", () => {
     expect(upsertManagedBlock(fromCrlf.content!, crlfOperation, ignoreBlockProof(operation))).toMatchObject({ ok: true, changed: false });
   });
   test("init replaces a released block and identifies an edited legacy-marker block for recovery", () => {
-    const operation = gitignoreManagedBlockOperation(ABSENT_REPO, "planned");
+    const operation = gitignoreManagedBlockOperation("planned");
     const ensure = (text: string) => upsertManagedBlock(text, operation, ignoreBlockProof(operation));
     const current = `# BEGIN: repo-harness generated-runtime\n${GITIGNORE_MANAGED_BLOCK_CONTENT}\n# END: repo-harness generated-runtime`;
     const edited = "before/\n# BEGIN: claude-runtime-temp (managed by repo-harness)\nstale-entry/\n# END: claude-runtime-temp\nafter/\n";
@@ -69,14 +67,14 @@ describe("gitignore managed block .repo-harness rule", () => {
   });
 
   test("init refuses an unterminated block without dropping user lines", () => {
-    const operation = gitignoreManagedBlockOperation(ABSENT_REPO, "planned");
+    const operation = gitignoreManagedBlockOperation("planned");
     const original = "before/\n# BEGIN: repo-harness generated-runtime\nstale-entry/\nuser-after/\n";
     expect(upsertManagedBlock(original, operation, ignoreBlockProof(operation)))
       .toMatchObject({ ok: false, changed: false, error: "managed block is missing end marker: # END: repo-harness generated-runtime" });
   });
 
   test("missing, repeated, reversed and mixed ignore markers cannot select a range", () => {
-    const operation = gitignoreManagedBlockOperation(ABSENT_REPO, "planned");
+    const operation = gitignoreManagedBlockOperation("planned");
     const begin = `# BEGIN: ${operation.marker}`, end = `# END: ${operation.marker}`;
     const legacy = operation.legacyMarkers![0]!;
     for (const lines of [[end], [end, begin], [begin, begin, end], [begin, end, end], [begin, end, legacy.begin, legacy.end], [begin, end + " notes"]]) {
@@ -176,10 +174,12 @@ describe("gitignore managed block .repo-harness rule", () => {
   });
 
   test("the planned tracked block holds no rule of the runtime-state set", () => {
-    const tracked = new Set(gitignoreManagedBlockOperation(ABSENT_REPO, "planned").content.split("\n"));
+    const tracked = new Set(gitignoreManagedBlockOperation("planned").content.split("\n"));
     const moved = RUNTIME_STATE_IGNORE_CONTENT.split("\n").filter((line) => line && !line.startsWith("#"));
     expect(moved).toContain(".ai/harness/events.jsonl");
     expect(moved.filter((rule) => tracked.has(rule))).toEqual([]);
+    // The inventory reads this list; the template must ignore the same files.
+    expect(RETIRED_RUNTIME_IGNORE_RULES.filter((rule) => !moved.includes(rule))).toEqual([]);
   });
 
   test("removing a block between user lines leaves one blank line, and flags edited content for recovery", () => {
@@ -191,7 +191,7 @@ describe("gitignore managed block .repo-harness rule", () => {
   });
 
   test("the emitted operation carries the directory-level rule", () => {
-    const operation = gitignoreManagedBlockOperation(ABSENT_REPO, "planned");
+    const operation = gitignoreManagedBlockOperation("planned");
     expect(operation.path).toBe(".gitignore");
     expect(operation.content.split("\n")).toContain(".repo-harness/");
     expect(operation.content).not.toContain(".repo-harness/chatgpt-browser.tokens.json");
@@ -200,12 +200,12 @@ describe("gitignore managed block .repo-harness rule", () => {
   test("a retired-rule subset proves a project block only at the rendered section position", () => {
     const header = "# Retired runtime state that still exists; rh upgrade lists these files";
     const project = (...lines: string[]) => ["# BEGIN: repo-harness generated-runtime", GITIGNORE_MANAGED_BLOCK_CONTENT, ...lines, "# END: repo-harness generated-runtime"].join("\n");
-    const proof = ignoreBlockProof(gitignoreManagedBlockOperation(ABSENT_REPO, "planned", "custom-local/"));
-    expect(proof(project("", header, ".claude/.session-id", "tasks/current.md", "", "custom-local/"))).toBe(true);
+    const proof = ignoreBlockProof(gitignoreManagedBlockOperation("planned"));
+    expect(proof(project("", header, ".claude/.session-id", "tasks/current.md"))).toBe(true);
     expect(proof(project("", "custom-local/", "", header, "tasks/current.md"))).toBe(false);
-    expect(proof(project("", header, "", "custom-local/"))).toBe(false);
-    expect(proof(project("", header, "tasks/current.md", "my-rule/", "", "custom-local/"))).toBe(false);
-    expect(proof(project("my-rule/", "", "custom-local/"))).toBe(false);
+    expect(proof(project("", header))).toBe(false);
+    expect(proof(project("", header, "tasks/current.md", "my-rule/"))).toBe(false);
+    expect(proof(project("my-rule/"))).toBe(false);
 
     // The user excludes renderer has no retired section, so an injected one is an edit.
     const excludes = runtimeStateIgnoreOperation("/home/user/.config/git/ignore");
@@ -215,7 +215,7 @@ describe("gitignore managed block .repo-harness rule", () => {
   });
 
   test("extra content is appended without disturbing the directory rule", () => {
-    const operation = gitignoreManagedBlockOperation(ABSENT_REPO, "planned", "custom-local/\n");
+    const operation = gitignoreManagedBlockOperation("planned", "custom-local/\n");
     expect(operation.content.split("\n")).toContain(".repo-harness/");
     expect(operation.content).toContain("custom-local/");
   });

@@ -21,7 +21,8 @@ import {
 } from '../../effects/repo-registry';
 import { boundSweepSteps, planManagedWorktreeSweep, sweepManagedWorktrees, type WorktreeSweepPlan } from '../../effects/state/coordination-worktree-topology';
 import type { AdoptionWarning } from '../../core/adoption/operations';
-import { appliedWarnings, planRepoAdoption, reportWarnings, runAdoptionApply } from './adoption-plan';
+import { coverMovedIgnoreRules } from '../installer/repository-excludes';
+import { appliedWarnings, planRepoAdoption, reportWarnings, runAdoptionApply, withIgnoreNotices } from './adoption-plan';
 import { formatUpgradeResult, requireRootRuleHosts, runUpgrade, type UpgradeResult } from './upgrade';
 
 /** Same budget as the sweep that `contract-worktree start` runs. */
@@ -443,10 +444,12 @@ function refreshInWorktree(path: string, worktree: string, base: RefreshBase, ow
   const requireGlobalWorkflow = requireRootRuleHosts(worktree, env);
   const planned = planRepoAdoption({ repo: worktree, mode: 'standard', explicitRepo: true, env, requireGlobalWorkflow });
   if (planned.error) return { path, status: 'failed', error: `init plan failed: ${planned.error.code} - ${planned.error.message}` };
+  // The clone shares one exclude file, so the registered checkout keeps its files ignored when it pulls the merged refresh.
+  const plan = withIgnoreNotices(planned.plan, coverMovedIgnoreRules(planned.plan, path, env));
   // The repo is already registered; registration from the worktree path would be refused.
   // The refresh commit and its pull request are the record (D7): the worktree is removed after the run.
-  const applied = applyAdoptionPlan({ ...planned.plan, apply: true }, { record: 'commit', env });
-  const init = initApplyResult(applied.ok, planned.plan.summary.plannedTotal, appliedWarnings(planned.plan.warnings, applied), applied, []);
+  const applied = applyAdoptionPlan({ ...plan, apply: true }, { record: 'commit', env });
+  const init = initApplyResult(applied.ok, plan.summary.plannedTotal, appliedWarnings(plan.warnings, applied), applied, []);
   if (!init.ok) return { path, status: 'failed', init, error: `init refresh failed: ${init.errors?.join('; ') || 'not ok'}` };
   const upgrade = runUpgrade({ cwd: worktree, callerCwd, scope: 'project', apply: true, env, legacyWorktreeCleanup: false });
   if (upgrade.error) return { path, status: 'failed', init, upgrade, error: `project upgrade failed: ${upgrade.error}` };
@@ -520,8 +523,9 @@ function cleanupFailedAdd(path: string, worktree: string, preRegistered: boolean
 }
 
 /**
- * The `--pr` write sequence. Every write goes to a new worktree on the refresh
- * branch; the primary checkout keeps its files, branch and index. The worktree
+ * The `--pr` write sequence. Every tracked write goes to a new worktree on the
+ * refresh branch; the primary checkout keeps its files, branch and index, and
+ * only the runtime-state block in the exclude file of the clone can change. The worktree
  * is removed on every path. This run creates the local branch create-only and
  * removes it only while it points at the commit that this run created. Nothing merges.
  */

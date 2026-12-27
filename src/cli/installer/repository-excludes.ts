@@ -1,10 +1,11 @@
 import { parseJsonText } from '../../core/evidence/file-syntax';
 import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync, unlinkSync } from 'fs';
 import { basename, dirname, join, resolve, sep } from 'path';
-import { renderManagedBlock } from '../../core/adoption/managed-block';
+import type { AdoptionPlan } from '../../core/adoption/operations';
+import { projectIgnoreBlock, renderManagedBlock } from '../../core/adoption/managed-block';
 import { markedBlock, markedBlockLayout, MARKED_BLOCK_FRAGMENTS } from '../../core/host-config/marked-block';
 import { HostConfigError } from '../../core/host-config/types';
-import { removeRuntimeStateIgnoreBlock, runtimeStateIgnoreOperation, userExcludesFilePath } from '../../effects/adoption/gitignore-plan';
+import { removeRuntimeStateIgnoreBlock, RUNTIME_STATE_IGNORE_CONTENT, runtimeStateIgnoreOperation, userExcludesFilePath } from '../../effects/adoption/gitignore-plan';
 import { blockRecovery, recordBlockRecovery, recoveryNotice, removedIgnoreLines } from '../../effects/host-config/block-recovery';
 import { decode, openRepositoryFileGate } from '../../effects/host-config/gate';
 import { repositoryConfigPaths, repositoryExcludePath, resolveHostConfigRepository, type HostConfigRepository } from '../../effects/host-config/repository';
@@ -14,6 +15,7 @@ import { isRepoHarnessAdoptedPath, readRepoHarnessRegistryStrictSnapshot } from 
 import { repoHarnessHome } from '../../effects/repo-harness-home';
 import { readPathRecords } from '../../effects/host-config/path-records';
 import { isReleasedUserExcludesBlock } from '../../effects/upgrade/released-values';
+import { globalRuntimeScope, withRuntimeTransactionLock } from '../../effects/locking/runtime-transaction-lock';
 import { installProfileStatePath } from '../../effects/host-config/install-state';
 
 const SELECTOR = 'runtime-state';
@@ -106,6 +108,51 @@ function assertWriteTarget(path: string, env: NodeJS.ProcessEnv): void {
   }
 }
 
+/** Writes the block of one repository, or in a preview adds the path of an edited block. The caller holds the global runtime lock. */
+function writeRepositoryExclude(env: NodeJS.ProcessEnv, repository: HostConfigRepository, preview?: string[]) {
+  const path = repositoryExcludePath(repository);
+  const block = runtimeStateBlock();
+  const gate = openRepositoryFileGate(env, repositoryConfigPaths(env, repository));
+  const recorded = gate.recorded(path).find(entry => entry.selector === SELECTOR);
+  const content = decode(observeFile(path).bytes, path);
+  const range = markedBlock.locate(content, SELECTOR);
+  if (range) {
+    const inserted = content.slice(range.start, range.end);
+    const normalized = inserted.replaceAll('\r\n', '\n');
+    const proved = recorded ? recorded.inserted === inserted : normalized === block || isReleasedUserExcludesBlock(normalized);
+    if (preview && !proved && normalized !== block) preview.push(path);
+    if (!preview && proved && !recorded) {
+      gate.adopt(path, { kind: 'text_block', backup: null, externalChange: false,
+        fragments: [{ owner: OWNER, selector: SELECTOR, kind: 'add', inserted, preimage: inserted }] });
+    }
+  }
+  if (preview) return undefined;
+  return gate.apply([{ path, backup: 'overrides-only', fragments: [{
+    owner: OWNER, selector: SELECTOR, kind: range ? 'refresh' : 'add', strategy: markedBlock, value: block,
+  }] }]);
+}
+
+/**
+ * Runs before a plan replaces the project `.gitignore` block. When the old block holds a rule that now
+ * lives in the runtime-state block, that block is written first, so no ignored file becomes untracked.
+ * `checkout` selects the clone: a refresh in a temporary worktree passes the registered checkout.
+ * Returns the notices of the write; a refused write throws, and the caller must not apply the plan.
+ */
+export function coverMovedIgnoreRules(plan: AdoptionPlan, checkout: string, env: NodeJS.ProcessEnv): readonly string[] {
+  if (!plan.operations.some(operation => operation.kind === 'appendManagedBlock' && operation.path === '.gitignore' && operation.status === 'planned')) return [];
+  const ignore = join(plan.repoRoot, '.gitignore');
+  if (!existsSync(ignore) || !existsSync(join(checkout, '.git'))) return [];
+  const range = projectIgnoreBlock(readFileSync(ignore, 'utf8'));
+  if (range.kind !== 'balanced') return [];
+  const moved = new Set(RUNTIME_STATE_IGNORE_CONTENT.split('\n').filter(line => line && !line.startsWith('#')));
+  if (!range.block.split('\n').some(line => moved.has(line))) return [];
+  try {
+    return withRuntimeTransactionLock(globalRuntimeScope(env), () => writeRepositoryExclude(env, resolveHostConfigRepository(checkout))?.notices ?? []);
+  } catch (error) {
+    throw new Error(`the .gitignore block keeps its rules, because the runtime-state block of .git/info/exclude cannot replace them: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 /**
  * `incomplete` names each registered repository that does not hold a proved block (missing, not a
  * Git repository, or unbalanced markers); `targets` holds the exclude files that rh wrote or proved.
@@ -128,7 +175,6 @@ export function writeRepositoryExcludes(env: NodeJS.ProcessEnv, preview?: string
     importLegacyLedger(env, lines, preview !== undefined);
     repos = [...readRepoHarnessRegistryStrictSnapshot({ env }).repos].sort((a, b) => a.id.localeCompare(b.id));
   } catch (error) { return failed(error); }
-  const block = runtimeStateBlock();
   for (const repo of repos) {
     if (!existsSync(repo.path)) { unavailable.push(`${repo.path}: missing`); continue; }
     if (!isRepoHarnessAdoptedPath(repo.path)) continue;
@@ -139,25 +185,8 @@ export function writeRepositoryExcludes(env: NodeJS.ProcessEnv, preview?: string
     if (owners.has(path)) { lines.push(`${path}: written for ${owners.get(path)}`); continue; }
     owners.set(path, repo.path);
     try {
-      const gate = openRepositoryFileGate(env, repositoryConfigPaths(env, repository));
-      const recorded = gate.recorded(path).find(entry => entry.selector === SELECTOR);
-      const content = decode(observeFile(path).bytes, path);
-      const range = markedBlock.locate(content, SELECTOR);
-      if (range) {
-        const inserted = content.slice(range.start, range.end);
-        const normalized = inserted.replaceAll('\r\n', '\n');
-        const proved = recorded ? recorded.inserted === inserted : normalized === block || isReleasedUserExcludesBlock(normalized);
-        if (preview && !proved && normalized !== block) preview.push(path);
-        if (!preview && proved && !recorded) {
-          gate.adopt(path, { kind: 'text_block', backup: null, externalChange: false,
-            fragments: [{ owner: OWNER, selector: SELECTOR, kind: 'add', inserted, preimage: inserted }] });
-        }
-      }
-      if (preview) continue;
-      const result = gate.apply([{ path, backup: 'overrides-only', fragments: [{
-        owner: OWNER, selector: SELECTOR, kind: range ? 'refresh' : 'add', strategy: markedBlock, value: block,
-      }] }]);
-      lines.push(...(result.notices ?? [`${path}: ${result.written.length ? 'written' : 'current'}`]));
+      const result = writeRepositoryExclude(env, repository, preview);
+      if (result) lines.push(...(result.notices ?? [`${path}: ${result.written.length ? 'written' : 'current'}`]));
     } catch (error) {
       // The file stays as it is: not UTF-8, unbalanced markers, or a target that the admission refuses.
       if (!(error instanceof HostConfigError)) return failed(error);

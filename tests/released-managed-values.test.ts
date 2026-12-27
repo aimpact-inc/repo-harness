@@ -75,9 +75,8 @@ describe("released managed values", () => {
     const retired = buildRelease({ [STANDARD_PLAN]: readFileSync(join(REPO_ROOT, STANDARD_PLAN), "utf8") });
     expect(retired.packageScripts).toEqual({});
     expect(retired.rootContext.files).toEqual([]);
-    expect(head.projectGitignoreBlock.retiredSections.map((section) => section.header)).toEqual([
-      "# Retired runtime state that still exists; rh upgrade lists these files",
-    ]);
+    expect(head.projectGitignoreBlock.blocks).toHaveLength(1);
+    expect(head.projectGitignoreBlock.retiredSections).toEqual([]);
   }, 60_000);
 
   test("a release that adds a retired rule under the same header keeps one section per rule list", () => {

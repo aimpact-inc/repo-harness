@@ -378,7 +378,11 @@ const MANAGED_BLOCK_PATH = 'src/core/adoption/managed-block.ts';
 const GITIGNORE_PLAN_PATH = 'src/effects/adoption/gitignore-plan.ts';
 const RENDER_MANAGED_BLOCK_PINS = new Set<string>(['8c07c726f7f9ae9f54043a2695208c593646330078cca596d2dfe82d22dc1a57']);
 const MANAGED_BLOCK_MARKER_PINS = new Set<string>(['46f2c52a082bacb96b98a41581cff06f052246ec9b8c7b5b942693b482a471c3']);
-const GITIGNORE_CONTENT_PINS = new Set<string>(['0c251fe179d1848983f348d441f3518bb64b99c70746ec78f69180a1ae1f7f23']); // [base, retired, extra]
+const GITIGNORE_RETIRED_CONTENT_PIN = '0c251fe179d1848983f348d441f3518bb64b99c70746ec78f69180a1ae1f7f23'; // [base, retired, extra]
+const GITIGNORE_CONTENT_PINS = new Set<string>([
+  GITIGNORE_RETIRED_CONTENT_PIN,
+  'ce90947791f26fafaa615f6623f95753b2302087ce602170403bee52e99a85ad', // #4567: [base, extra]
+]);
 
 function renderManagedBlockFor(tree: TagTree): ((marker: string, content: string) => string) | null {
   if (!tree.has(MANAGED_BLOCK_PATH)) return null;
@@ -397,7 +401,7 @@ function gitignoreBaseContent(tree: TagTree, source: string): string {
 
 interface TsGitignore {
   readonly block: string;
-  readonly retired: { readonly header: string; readonly rules: readonly string[] };
+  readonly retired: { readonly header: string; readonly rules: readonly string[] } | null;
   readonly userExcludesBlock: string | null;
 }
 
@@ -417,7 +421,7 @@ function tsGitignore(tree: TagTree): TsGitignore | null {
   const marker = requireValue(stringConstant(markerSource, 'GITIGNORE_MANAGED_BLOCK_MARKER'), tree.tag, 'GITIGNORE_MANAGED_BLOCK_MARKER');
   const contentSource = requireValue(functionSource(source, 'gitignoreManagedBlockContent'), tree.tag, 'gitignoreManagedBlockContent');
   requirePinned(tree.tag, 'gitignoreManagedBlockContent', contentSource, GITIGNORE_CONTENT_PINS);
-  const retired = { header: requireValue(stringConstant(source, 'RETIRED_RUNTIME_HEADER'), tree.tag, 'RETIRED_RUNTIME_HEADER'), rules: retiredRules(tree) };
+  const retired = sha(contentSource) !== GITIGNORE_RETIRED_CONTENT_PIN ? null : { header: requireValue(stringConstant(source, 'RETIRED_RUNTIME_HEADER'), tree.tag, 'RETIRED_RUNTIME_HEADER'), rules: retiredRules(tree) };
   let userExcludesBlock: string | null = null;
   const excludesMarker = stringConstant(source, 'RUNTIME_STATE_IGNORE_MARKER');
   if (excludesMarker !== null) {
@@ -759,10 +763,12 @@ export function buildReleasedManagedValues(repoRoot: string, refs?: readonly str
       const block = blockFingerprint(ignore.block);
       gitignoreBlocks.add(block);
       for (const line of ignore.block.split('\n').slice(1, -1)) if (line) gitignoreLines.add(line);
-      const key = JSON.stringify([ignore.retired.header, ignore.retired.rules]);
-      const section = retiredSections.get(key) ?? { ...ignore.retired, bases: new Set<string>() };
-      section.bases.add(block);
-      retiredSections.set(key, section);
+      if (ignore.retired) {
+        const key = JSON.stringify([ignore.retired.header, ignore.retired.rules]);
+        const section = retiredSections.get(key) ?? { ...ignore.retired, bases: new Set<string>() };
+        section.bases.add(block);
+        retiredSections.set(key, section);
+      }
       if (ignore.userExcludesBlock) {
         userExcludesBlocks.add(blockFingerprint(ignore.userExcludesBlock));
         for (const line of ignore.userExcludesBlock.split('\n').slice(1, -1)) if (line) excludesLines.add(line);
