@@ -16,6 +16,7 @@ Use the model when the claim names it. Otherwise use the harness kind, for examp
 
 | Producer | Named review check | Evidence (PR/SHA, date) | Last seen | Better since |
 | --- | --- | --- | --- | --- |
+| gemini-4-neon-xhigh | 1. For each lookup that reuses an existing record or claim, list the fields that make two producers different and read that the lookup compares each one. Trace two seats with the same round, head and verdict.<br>2. For each selection that reads a stored hint of another tool, trace one case where the hint is stale and the live state is correct. | #3912 (2026-12-04): the review record lookup did not compare the reviewer, so the second seat of a dual review posted no row (corrected by #4040).<br>#4210 (2026-12-08): a stale foreign `space.folder` hid the space whose live terminals were all in the target repository (corrected by #4343). | 2026-12-08 | |
 
 ## Row rules
 

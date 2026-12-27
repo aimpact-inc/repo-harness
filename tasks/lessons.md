@@ -802,3 +802,25 @@ reviewed-through: 0ae8edf7d3ffd7a9c9d6bc5b45b3ef5bcc60889e
 - Why: On main, `nsh run` opened an empty Desktop window. The development bundle took the `browser` export of `decode-named-character-reference`, which calls `document` at load. CI was green, because `nsh build`, `nsh package` and `nsh test` take another file and no job starts the development host. The packaged app was not affected. The record does not prove which change first caused the fault.
 - Triggered by correction: b06c5cda8, #4448
 - Seen: 1×
+
+- Date: 2026-12-27
+- Name: Show the real failure
+- Mistake pattern: preserve-producer-errors
+- Prevention rule: Keep the error of the producer up to the user. Show a failed, missing or refused read as unknown with its cause, never as zero, an empty list or another state.
+- Enforced by: judgment
+- Promoted: #4571
+- Missed by: self-verify
+- Why: Four readers replaced a failure with a false state. The failed fleet step hid the refused paths, because the installer wrote them to stdout and the step showed only stderr (#4113). The magpie check caught the seats decode error, so `rh doctor` gave 0 failures while no seat could start (#4116). The Environment chat showed unreadable settings as no enabled runtime (#4486). Home counted a failed GitHub read as complete and showed 0 merges (#4487); its test used a failed read in a form that the collector never gives. Each correction has its own test, but no check covers the class.
+- Triggered by correction: e81de6c2c, #4113, 64b246ff1, #4116, 643abfddf, #4486, 1b9e04f82, #4487
+- Seen: 5×
+
+- Date: 2026-12-27
+- Name: Run the offered repair
+- Mistake pattern: prove-offered-repair-step-completes
+- Prevention rule: Before you ship a repair button or a command in an error text, run that step from the failing state until its check passes.
+- Enforced by: judgment
+- Promoted: #4571
+- Missed by: self-verify
+- Why: Three offered repairs could not work. The seat migration error named `rh seats use <worker>`, which the newly installed CLI refuses for a worker seat (#4480). Ask agent to fix could not finish the worker tiers check, because the chat refused the offered command and had no tool that writes the table (#4548). It also could not finish the security config check until #4550 added a review command. The chat tests before #4548 used the Claude adapter and repository init checks, not these two. `tests/effects/operator-environment-chat.test.ts` covers both checks now, but not each check that offers a repair.
+- Triggered by correction: bbd4c05f3, #4480, a7caf08c1, #4548, 8972ee9eb, #4550
+- Seen: 3×
