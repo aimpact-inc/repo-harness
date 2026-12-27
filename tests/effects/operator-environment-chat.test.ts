@@ -103,6 +103,10 @@ describe('environment chat contract', () => {
     expect(text).not.toContain('/etc/hosts');
     expect(text).not.toContain('a'.repeat(36));
     expect(publicEnvironmentChatText('/Users/someoneelse/x', home)).toBe('[private path]');
+    for (const secret of ['--token hunter2', '--password=hunter2', "--api-key 'hunter2 x'", '--token "hunter2 x"', String.raw`--auth-token \"hunter2 x\"`]) {
+      expect(publicEnvironmentChatText(`notify ${secret} --quiet`, home)).toMatch(/^notify --[a-z-]+[= ]\[REDACTED\] --quiet$/u);
+    }
+    expect(publicEnvironmentChatText('notify --token "$TOKEN" --token <token> --token-file a', home)).toBe('notify --token "$TOKEN" --token <token> --token-file a');
   });
 
   test('the view decoder refuses an absolute path, a secret and two running turns', () => {
@@ -162,6 +166,7 @@ describe('environment chat doc whitelist', () => {
 
   test('refuses paths outside the whitelist, rh operator state, credential files and links that leave the place', () => {
     expect(place('~/.ssh/config')).toEqual({ ok: false, code: 'outside_whitelist' });
+    expect(place('~/.repo-harness/Config.json')).toEqual({ ok: false, code: 'outside_whitelist' });
     expect(place('~/.claude.json')).toEqual({ ok: false, code: 'outside_whitelist' });
     expect(place('~/.codex/config.toml')).toEqual({ ok: false, code: 'outside_whitelist' });
     expect(place('~/.claude/skills')).toEqual({ ok: false, code: 'outside_whitelist' });
@@ -1072,6 +1077,11 @@ describe('environment chat security review', () => {
     const h = reviewChat(served => async ({ input }) => {
       const attempt = (name: string, args?: Record<string, unknown>) => served(name, args).catch((error: Error) => { refusals.push(JSON.parse(error.message).refused); });
       if (input === 'confirmed') { await served('apply_security_review'); return; }
+      if (input === 'change the note') {
+        const { content } = JSON.parse(await served('read_config_file', { path: '~/.repo-harness/config.json' })) as { content: string };
+        await served('write_config_file', { path: '~/.repo-harness/config.json', content: content.replace('"keep"', '"new"') });
+        return;
+      }
       if (input === 'the last one too') {
         const [last] = await rowsOf(served);
         await served('preview_security_review', { entries: [{ id: last!.id, reason: 'my notifier' }] });
@@ -1111,6 +1121,12 @@ describe('environment chat security review', () => {
     expect(recorded(h.config).map(entry => entry.commandSha256)).toEqual([SHELL, 'echo mine', TOKEN].map(command => sha256Prefixed(command)));
     expect((await h.check()).status).toBe('ok');
     expect(readFileSync(h.settings, 'utf8')).toBe(hooks);
+
+    // The recorded entries read back unchanged, so the chat can still edit the other settings of the file.
+    await h.host.start(typed(id, 'change the note'));
+    await h.host.settled();
+    expect(JSON.parse(readFileSync(h.config, 'utf8')).note).toBe('new');
+    expect(recorded(h.config)).toHaveLength(3);
   }, 120_000);
 
   test('a hook that changed after the preview is not recorded', async () => {

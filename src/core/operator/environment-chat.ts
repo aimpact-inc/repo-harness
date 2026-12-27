@@ -153,6 +153,8 @@ const PUBLIC_TEXT_MAX_CHARS = 20_000;
 // A `/` starts an absolute path unless a word character, `.`, `-`, `/` or `~` precedes it. `~/x` stays a home path.
 const ABSOLUTE_PATH = /(?<![\p{L}\p{N}\p{M}_./~-])\/[^\s"'`)\]>}]+|(?<![\p{L}\p{N}\p{M}_])[A-Za-z]:[\\/][^\s"'`)\]>}]*/gu;
 const PRIVATE_PATH = '[private path]';
+// `--token x`, `--api-key="x"`, also with the escaped quotes of JSON text. A variable, a `<placeholder>` and a mask stay readable.
+const SECRET_FLAG = /(?<![\w-])(--?(?:[a-z0-9]+[-_])*(?:token|secret|password|passwd|passphrase|api[-_]?key|credentials?)(?:=|[ \t]+(?!-)))(?!(?:\\?")?\$[a-z_{(]|[<[])(?:\\"(?:(?!\\")[^\r\n])*\\"|"(?:\\.|[^"\\\r\n])*"|'[^'\r\n]*'|(?:[^\s"'`\\]|\\[^"\s])+)/giu;
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
@@ -169,7 +171,7 @@ export function publicEnvironmentChatText(text: string, home: string | null): st
     const root = home.endsWith('/') ? home.slice(0, -1) : home;
     out = out.replace(new RegExp(`${escapeRegExp(root)}(?=/|$|[\\s"'\`)\\]>}])`, 'gu'), '~');
   }
-  out = replaceSecrets(out.replace(ABSOLUTE_PATH, PRIVATE_PATH));
+  out = replaceSecrets(out.replace(SECRET_FLAG, '$1[REDACTED]').replace(ABSOLUTE_PATH, PRIVATE_PATH));
   if (hasUnredactedSecret(out) || [...out].length > PUBLIC_TEXT_MAX_CHARS) return ENVIRONMENT_CHAT_WITHHELD;
   return out;
 }
@@ -286,6 +288,9 @@ export function placeEnvironmentDoc(input: {
   // A link that leaves the requested place is outside the whitelist, wherever it points.
   if (resolved === null || resolved !== requested) return { ok: false, code: 'outside_whitelist' };
   if (EXCLUDED_TREES.some(tree => within(requested, tree))) return { ok: false, code: 'operator_state' };
+  // On a case-insensitive disk another spelling of a new file is the same file, so it may not reach a wider zone.
+  if (ENVIRONMENT_DOC_ZONES.some(candidate => candidate.confirmed_keys !== undefined
+    && requested !== candidate.path && requested.toLowerCase() === candidate.path)) return { ok: false, code: 'outside_whitelist' };
   const zone = ENVIRONMENT_DOC_ZONES.find(candidate => candidate.tree ? within(requested, candidate.path) && requested !== candidate.path : requested === candidate.path);
   if (zone === undefined) return { ok: false, code: 'outside_whitelist' };
   if (parts.some(part => CREDENTIAL_NAME.test(part))) return { ok: false, code: 'credential_file' };

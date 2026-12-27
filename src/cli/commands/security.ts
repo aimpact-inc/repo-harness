@@ -176,6 +176,12 @@ function normalizeConfigPath(value: string, repoRoot: string, home: string): str
   return path.resolve(repoRoot, value);
 }
 
+/** The `~/` form of a path under HOME. The environment chat shows and compares the configuration in this form. */
+function homeForm(filePath: string, home: string): string {
+  const relative = path.relative(home, filePath);
+  return relative === '' || relative.startsWith('..') || path.isAbsolute(relative) ? filePath : `~/${relative.split(path.sep).join('/')}`;
+}
+
 function asString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value : undefined;
 }
@@ -551,6 +557,7 @@ export function recordReviewedFindings(options: SecurityReviewOptions, now: Date
   const entries = readReviewEntries(options.file);
   const active = runSecurityScan({ cwd, home }).findings;
   const covered = new Set<SecurityFinding>();
+  const recorded: SecurityReviewEntry[] = [];
   for (const [index, entry] of entries.entries()) {
     const filePath = normalizeConfigPath(entry.filePath, repoRoot, home);
     const matches = active.filter((finding) => path.resolve(finding.filePath) === filePath && finding.ruleId === entry.ruleId
@@ -560,18 +567,24 @@ export function recordReviewedFindings(options: SecurityReviewOptions, now: Date
       throw new SecurityReviewError('finding_not_reviewable', `Entry ${index} names a finding above warn. Correct the command instead.`);
     }
     for (const finding of matches) covered.add(finding);
+    recorded.push({ ...entry, filePath: homeForm(filePath, path.resolve(home)) });
   }
-  const result = { recorded: entries, remaining_findings: active.length - covered.size };
+  const result = { recorded, remaining_findings: active.length - covered.size };
   try {
     if (options.dryRun === true) {
-      const { config, revision } = readGlobalConfiguration(env);
+      let document: ReturnType<typeof readGlobalConfiguration>;
+      try { document = readGlobalConfiguration(env); } catch (error) {
+        if (error instanceof GlobalConfigurationError) throw error;
+        throw new SecurityReviewError('config_invalid', 'The repo-harness configuration file is not a valid JSON object.');
+      }
+      const { config, revision } = document;
       if (options.expectedRevision !== undefined && options.expectedRevision !== revision) {
         throw new SecurityReviewError('revision_conflict', 'The configuration changed after it was read.');
       }
-      withReviewedEntries(config, entries, now.toISOString());
+      withReviewedEntries(config, recorded, now.toISOString());
       return { dry_run: true, ...result, config_revision: revision };
     }
-    const written = mutateGlobalConfiguration(env, (config) => ({ config: withReviewedEntries(config, entries, now.toISOString()), value: undefined }),
+    const written = mutateGlobalConfiguration(env, (config) => ({ config: withReviewedEntries(config, recorded, now.toISOString()), value: undefined }),
       { expectedRevision: options.expectedRevision, render: renderJsonObjectUpdate });
     return { dry_run: false, ...result, config_revision: written.revision };
   } catch (error) {

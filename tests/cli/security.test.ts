@@ -419,6 +419,11 @@ describe('security scan command', () => {
       const after = JSON.parse(fs.readFileSync(config, 'utf8'));
       expect(after).toEqual({ note: 'keep', security: { reviewed_findings: [old, { ...entry, reviewedAt: expect.any(String) }] } });
       expect(review([entry])).toBe('finding_not_active');
+
+      fs.writeFileSync(config, JSON.stringify({ note: 'keep' }));
+      expect(review([{ ...entry, filePath: path.join(home, '.claude', 'settings.json') }]).recorded).toEqual([entry]);
+      fs.writeFileSync(config, '{bad json');
+      expect(review([entry], '--dry-run')).toBe('config_invalid');
     });
   }, 60_000);
 
