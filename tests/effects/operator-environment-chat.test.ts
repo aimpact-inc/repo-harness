@@ -23,6 +23,7 @@ import {
   publicEnvironmentChatText,
   type EnvironmentChatToolV1,
 } from '../../src/core/operator/environment-chat';
+import { checkSeatTiers } from '../../src/cli/commands/doctor';
 import { buildSetupCheck } from '../../src/cli/commands/setup-check';
 import { projectSetupBuild } from '../../src/cli/commands/setup-snapshot';
 import { CLI_PORTS } from '../../src/cli/index';
@@ -36,6 +37,7 @@ import { startOperatorServer, type OperatorServerHandle } from '../../src/effect
 import { operatorAuditPath } from '../../src/effects/operator/write-audit';
 import { processExists } from '../../src/effects/process-group-termination';
 import { seedGlobalPackageFixture } from '../helpers/install-ownership';
+import { FIXED_SEATS } from '../helpers/seat-config-fixture';
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -233,13 +235,13 @@ describe('environment chat doc whitelist', () => {
 /** A ledger that collects what the served tools record. */
 function ledger(actionId: string | null): EnvironmentChatTurnLedger & { readonly entries: EnvironmentChatToolV1[] } {
   const entries: EnvironmentChatToolV1[] = [];
-  return { action_id: actionId, record: entry => entries.push(entry), entries };
+  return { turn_id: randomUUID(), action_id: actionId, record: entry => entries.push(entry), entries };
 }
 
 function toolPorts(checks: () => readonly SetupCheck[], ran: (readonly string[])[] = [], roots: readonly string[] = []): EnvironmentChatToolPorts {
   return {
     check: async () => ({ ok: true, snapshot: snapshot(checks()) }),
-    run_rh: async (argv) => { ran.push(argv); return true; },
+    run_rh: async (argv) => { ran.push(argv); return { ok: true, stdout: '' }; },
     code_roots: () => roots,
   };
 }
@@ -254,7 +256,7 @@ describe('environment chat served tools', () => {
     const home = temporary('rh-envchat-home-');
     const turn = ledger(actionId);
     const ran: (readonly string[])[] = [];
-    const tools = environmentChatTools({ home, backup_dir: join(home, '.repo-harness', 'operator', 'backups'), ports: toolPorts(() => checks, ran, roots), turn: () => turn });
+    const tools = environmentChatTools({ home, backup_dir: join(home, '.repo-harness', 'operator', 'backups'), seat_tiers_path: join(home, 'seat-tiers.json'), ports: toolPorts(() => checks, ran, roots), turn: () => turn });
     return { home, turn, ran, tools };
   }
 
@@ -309,7 +311,7 @@ describe('environment chat served tools', () => {
   test('refuses a write under a registered repository', async () => {
     const home = temporary('rh-envchat-home-');
     const turn = ledger(null);
-    const tools = environmentChatTools({ home, backup_dir: join(home, 'b'), ports: toolPorts(() => [], [], [join(home, '.repo-harness', 'repos', 'app')]), turn: () => turn });
+    const tools = environmentChatTools({ home, backup_dir: join(home, 'b'), seat_tiers_path: join(home, 'seat-tiers.json'), ports: toolPorts(() => [], [], [join(home, '.repo-harness', 'repos', 'app')]), turn: () => turn });
     expect((await call(tools, 'write_config_file', { path: '~/.repo-harness/repos/app/README.md', content: 'x' })).error).toBe(true);
     expect(turn.entries[0]!.refusal).toBe('code_repository');
   });
@@ -337,7 +339,7 @@ describe('environment chat served tools', () => {
 
   test('a write outside a turn is refused', async () => {
     const home = temporary('rh-envchat-home-');
-    const tools = environmentChatTools({ home, backup_dir: join(home, 'b'), ports: toolPorts(() => []), turn: () => null });
+    const tools = environmentChatTools({ home, backup_dir: join(home, 'b'), seat_tiers_path: join(home, 'seat-tiers.json'), ports: toolPorts(() => []), turn: () => null });
     expect((await call(tools, 'write_config_file', { path: '~/.claude/skills/a/SKILL.md', content: 'x' })).error).toBe(true);
     expect(existsSync(join(home, '.claude'))).toBe(false);
   });
@@ -489,7 +491,7 @@ async function startChat(script: Script, enabled: readonly string[] = ['claude']
       runtime: port,
       tools: {
         check: ports.check ?? (async () => harness.recheck === null ? { ok: false } : { ok: true, snapshot: snapshot(harness.recheck()) }),
-        run_rh: async (argv, signal) => { ran.push(argv); return ports.run_rh === undefined ? true : ports.run_rh(argv, signal); },
+        run_rh: async (argv, signal) => { ran.push(argv); return ports.run_rh === undefined ? { ok: true, stdout: '' } : ports.run_rh(argv, signal); },
         code_roots: () => [],
       },
     },
@@ -498,19 +500,19 @@ async function startChat(script: Script, enabled: readonly string[] = ['claude']
   return harness;
 }
 
-function directChat(script: Script, timeoutMs?: number) {
+function directChat(script: Script, timeoutMs?: number, options: { readonly ports?: PortOverrides; readonly refresh_setup?: () => void } = {}) {
   const home = temporary('rh-envchat-direct-');
   const fake = fakeClaude(home, script);
   const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(home, 'custom-claude'), REPO_HARNESS_HOME: home };
   const opened: ClaudeSessionOptions[] = [];
   const host = () => {
     const chat = createEnvironmentChatHost({
-      env, turn_timeout_ms: timeoutMs,
+      env, turn_timeout_ms: timeoutMs, refresh_setup: options.refresh_setup,
       runtime: { open: (_runtime, options) => {
         opened.push(options);
         return openRestrictedClaudeSession({ ...options, env }, fake);
       } },
-      tools: { check: async () => ({ ok: true, snapshot: snapshot([]) }), run_rh: async () => false, code_roots: () => [] },
+      tools: { check: async () => ({ ok: true, snapshot: snapshot([]) }), run_rh: async () => ({ ok: false, stderr: '' }), code_roots: () => [], ...options.ports?.(home) },
     });
     cleanups.push(chat.close);
     return chat;
@@ -635,7 +637,7 @@ describe('environment chat routes', () => {
     ] });
     const client = await connectServed(h.opened[0]!.mcpServer!);
     expect((await client.listTools()).tools.map(tool => tool.name).sort()).toEqual([
-      'read_config_file', 'run_repair_action', 'setup_check', 'update_config_keys', 'write_config_file',
+      'apply_seat_tiers', 'preview_seat_tiers', 'read_config_file', 'read_seat_tiers', 'run_repair_action', 'setup_check', 'update_config_keys', 'write_config_file',
     ]);
     expect(await client.callTool({ name: 'Bash', arguments: {} })).toMatchObject({ isError: true });
     expect(JSON.parse(await callServed(h.opened[0]!.mcpServer, 'setup_check', {}))).toMatchObject({ checks: [] });
@@ -798,8 +800,9 @@ function realSetupCheck(env: NodeJS.ProcessEnv): EnvironmentChatToolPorts['check
 /** The real `rh <argv>` child with no shell, as the production repair port runs it. */
 function realRh(env: NodeJS.ProcessEnv): EnvironmentChatToolPorts['run_rh'] {
   return async (argv) => {
-    const child = Bun.spawn([process.execPath, CLI_ENTRY, ...argv], { cwd: env.HOME!, env, stdout: 'ignore', stderr: 'ignore' });
-    return (await child.exited) === 0;
+    const child = Bun.spawn([process.execPath, CLI_ENTRY, ...argv], { cwd: env.HOME!, env, stdout: 'pipe', stderr: 'pipe' });
+    const [stdout, stderr] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    return (await child.exited) === 0 ? { ok: true, stdout } : { ok: false, stderr };
   };
 }
 
@@ -913,5 +916,89 @@ describe('environment chat repair acceptance', () => {
     expect(turn.recheck).toEqual({ action_id: CLAUDE_ADAPTER, state: 'still_failing' });
     expect(turn.tools.filter(tool => tool.category === 'write' || tool.category === 'repair')).toEqual([]);
     expect(h.ran).toEqual([]);
+  }, 60_000);
+});
+
+describe('environment chat seat tiers', () => {
+  /** A HOME with worker seats that have no harness choice, and the real rh CLI. The PATH has no agent CLI, so no probe leaves the fixture. */
+  function tiersChat(script: (served: (name: string, args?: Record<string, unknown>) => Promise<string>) => Script) {
+    let refreshed = 0;
+    const real: { env?: NodeJS.ProcessEnv } = {};
+    const chat = directChat(turn => script((name, args = {}) => callServed(chat.opened.at(-1)?.mcpServer, name, args))(turn), undefined, {
+      refresh_setup: () => { refreshed += 1; },
+      ports: (home) => {
+        real.env = { HOME: home, USERPROFILE: home, REPO_HARNESS_HOME: join(home, '.repo-harness'), PATH: '/usr/bin:/bin', TMPDIR: process.env.TMPDIR };
+        return {
+          run_rh: realRh(real.env),
+          check: async () => {
+            const { status, detail } = checkSeatTiers(real.env);
+            return { ok: true, snapshot: snapshot(status === 'ok' ? [] : [{ id: 'doctor.seat-tiers', status: 'needs_agent', title: 'Worker seats', detail, command: 'rh seats pool --json' }]) };
+          },
+        };
+      },
+    });
+    const config = join(chat.home, '.repo-harness', 'config.json');
+    mkdirSync(join(chat.home, '.repo-harness'), { recursive: true });
+    writeFileSync(config, JSON.stringify({ agents: { enabled: ['antigravity', 'claude', 'codex', 'pi'], uses: { review: [] } }, seats: FIXED_SEATS }));
+    return { host: chat.host(), reopen: chat.host, config, check: () => checkSeatTiers(real.env), refreshed: () => refreshed };
+  }
+
+  /** Adds a harness choice to each entry of the tiers that `read_seat_tiers` returned. */
+  const withChoices = (read: string) => {
+    const { config_revision, tiers } = JSON.parse(read) as { config_revision: string; tiers: Record<string, object[]> };
+    return { config_revision, tiers: Object.fromEntries(Object.entries(tiers).map(([list, entries]) => [list, entries.map(entry => ({ ...entry, harness: 'lean' }))])) };
+  };
+  const repair = { session_id: null, runtime: 'claude', model: null, text: 'Fix the worker tiers', source: 'repair_prefill', action_id: 'doctor.seat-tiers' } as const;
+  const typed = (sessionId: string, text: string) => ({ session_id: sessionId, runtime: null, model: null, text, source: 'typed', action_id: null }) as const;
+
+  test('the repair turn only previews the table, and the confirmation turn writes it after a restart and clears the check', async () => {
+    const errors: string[] = [];
+    const h = tiersChat(served => async ({ input }) => {
+      const attempt = (name: string, args?: Record<string, unknown>) => served(name, args).catch((error: Error) => { errors.push(JSON.parse(error.message).refused); });
+      if (input === 'confirmed') { await served('apply_seat_tiers'); return; }
+      await attempt('run_repair_action', { action_id: 'doctor.seat-tiers' });
+      await attempt('apply_seat_tiers');
+      const read = await served('read_seat_tiers');
+      expect(JSON.parse(read).guide).toContain('Worker guidance');
+      expect(JSON.parse(await served('preview_seat_tiers', withChoices(read)))).toMatchObject({ added: [], removed: [] });
+      await attempt('apply_seat_tiers');
+    });
+    const before = readFileSync(h.config, 'utf8');
+    expect(h.check().status).toBe('warn');
+
+    const { session_id: id } = await h.host.start(repair);
+    await h.host.settled();
+    expect(errors).toEqual(['use_seat_tiers_tools', 'preview_required', 'confirmation_required']);
+    expect(readFileSync(h.config, 'utf8')).toBe(before);
+    expect(h.host.view(id)!.turns[0]!.recheck).toEqual({ action_id: 'doctor.seat-tiers', state: 'still_failing' });
+
+    const refreshed = h.refreshed();
+    await h.host.close();
+    const resumed = h.reopen();
+    await resumed.start(typed(id, 'confirmed'));
+    await resumed.settled();
+    expect(resumed.view(id)!.turns[1]!.tools).toEqual([{ name: 'apply_seat_tiers', category: 'repair', state: 'ok', file: null, refusal: null }]);
+    const { seats } = JSON.parse(readFileSync(h.config, 'utf8')) as { seats: typeof FIXED_SEATS };
+    expect(seats.workers).toEqual(Object.fromEntries(Object.entries(FIXED_SEATS.workers).map(([seat, value]) => [seat, { ...value, harness: 'lean' }])));
+    expect(seats.routing).toEqual(FIXED_SEATS.routing);
+    expect(h.check().status).toBe('ok');
+    // The page reads the new state now, although a typed turn has no recheck.
+    expect(h.refreshed()).toBe(refreshed + 1);
+  }, 60_000);
+
+  test('a confirmed table is not written when the configuration changed after the preview', async () => {
+    let refusal: { refused?: string } = {};
+    const h = tiersChat(served => async ({ input }) => {
+      if (input === 'confirmed') await served('apply_seat_tiers').catch((error: Error) => { refusal = JSON.parse(error.message); });
+      else await served('preview_seat_tiers', withChoices(await served('read_seat_tiers')));
+    });
+    const { session_id: id } = await h.host.start(repair);
+    await h.host.settled();
+    const changed = JSON.stringify({ ...JSON.parse(readFileSync(h.config, 'utf8')), note: 'the owner edited this file' });
+    writeFileSync(h.config, changed);
+    await h.host.start(typed(id, 'confirmed'));
+    await h.host.settled();
+    expect(refusal.refused).toBe('revision_conflict');
+    expect(readFileSync(h.config, 'utf8')).toBe(changed);
   }, 60_000);
 });

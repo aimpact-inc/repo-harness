@@ -380,6 +380,8 @@ export function mergeEnvironmentDocKeys(
 
 export type EnvironmentRepairPlan =
   | { readonly kind: 'run'; readonly argv: readonly string[] }
+  /** The worker tiers have no repair command: the owner confirms a table that the seat tier tools propose. */
+  | { readonly kind: 'seat_tiers' }
   | { readonly kind: 'command_only'; readonly reason: 'hard_boundary' | 'not_allowed' | 'no_command' };
 
 const INSTALL_HOST = /^rh install --target (claude|codex|pi|antigravity) --location global$/u;
@@ -398,6 +400,7 @@ export function environmentRepairPlan(command: string | null): EnvironmentRepair
   const host = INSTALL_HOST.exec(command);
   if (host !== null) return { kind: 'run', argv: Object.freeze(['install', '--target', host[1]!, '--location', 'global']) };
   if (command === 'rh install --target both') return { kind: 'run', argv: Object.freeze(['install', '--target', 'both']) };
+  if (command === 'rh seats pool --json') return { kind: 'seat_tiers' };
   if (command === 'rh security scan --json') return { kind: 'run', argv: Object.freeze(['security', 'scan', '--json']) };
   return { kind: 'command_only', reason: HARD_BOUNDARY.test(command) ? 'hard_boundary' : 'not_allowed' };
 }
@@ -456,6 +459,9 @@ export const ENVIRONMENT_CHAT_TOOLS: Readonly<Record<string, EnvironmentChatTool
   read_config_file: 'read',
   write_config_file: 'write',
   update_config_keys: 'write',
+  read_seat_tiers: 'read',
+  preview_seat_tiers: 'read',
+  apply_seat_tiers: 'repair',
 });
 
 const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,64}$/u;
