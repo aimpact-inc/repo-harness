@@ -7,16 +7,20 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
 
+import flowSchema from 'archctx-contracts/schemas/repo/architecture-flow.schema.json';
+import nodeSchema from 'archctx-contracts/schemas/repo/architecture-node.schema.json';
+import relationSchema from 'archctx-contracts/schemas/repo/architecture-relation.schema.json';
 import {
+  ARCHITECTURE_DOCS_BRANCH_PREFIX,
   ARCHITECTURE_DOCS_MCP_SERVER,
   ARCHITECTURE_DOCS_PROTOCOL,
   ARCHITECTURE_DOCS_STATUS_KIND,
   ARCHITECTURE_DOCS_RUN_VIEW_KIND,
   architectureDocsClaudeLaunchArgs,
+  architectureDocsCommandRefusal,
   architectureDocsModeForAction,
   decodeArchitectureDocsRunView,
   decodeArchitectureDocsStatus,
-  isAllowedRhArchInvocation,
   isArchitectureDocsRunId,
   recommendArchitectureDocsAction,
   renderArchitectureDocsAgentPrompt,
@@ -30,14 +34,13 @@ import {
   type ArchitectureDocsStatusV1,
 } from '../../core/operator/architecture-docs-action';
 import { readCommittedNativeContext } from '../architecture/model-reader';
-import { gitExecFileSync, gitSpawnSync } from '../git/runner';
+import { gitExecFile, gitExecFileSync, gitSpawnSync } from '../git/runner';
 import { executionChildEnvironment } from '../git/execution-child-environment';
 import { runSetupProcess, type SetupProcessRunner } from '../setup/collector';
 import { openRestrictedClaudeSession, type ClaudeMcpServer, type ClaudeSession, type ClaudeSessionOptions } from './restricted-claude-session';
 
 const RH_CLI_ENTRY = fileURLToPath(new URL('../../cli/index.ts', import.meta.url));
 const ARCHIMAP_MEASURE_ENTRY = fileURLToPath(new URL('../../../assets/skills/repo-harness-archimap/scripts/measure.ts', import.meta.url));
-const DOCS_STEWARD_BRANCH = 'archctx/docs-steward';
 const STATUS_COMMAND_TIMEOUT_MS = 30_000;
 const RUN_COMMAND_TIMEOUT_MS = 5 * 60_000;
 const DISPOSE_TIMEOUT_MS = 10_000;
@@ -46,7 +49,7 @@ const MAX_RETAINED_RUNS = 32;
 
 const SYSTEM_PROMPT = [
   'repo-harness Architecture Docs Steward opened this session in an isolated git worktree.',
-  'Use only run_rh_arch and run_archimap_measure to run CLI tools; use Read/Edit/Write/Glob/Grep for files inside this worktree.',
+  'Use only run_rh_arch and run_archimap_measure to run CLI tools; use Read/Glob/Grep inside this worktree, and Edit/Write only under docs/architecture/ and docs/adr/.',
   'Never invent or create new ADR files from code. Only normalize and bind existing docs/adr/ADR-*.md files.',
   'Never edit generated regions by hand; update them via run_rh_arch projection commands.',
 ].join(' ');
@@ -91,8 +94,7 @@ export interface ArchitectureDocsHostOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly runtime: ArchitectureDocsRuntimePort;
   readonly read_status?: (target: ArchitectureDocsTarget) => Promise<ArchitectureDocsStatusV1> | ArchitectureDocsStatusV1;
-  readonly run_cli?: (cwd: string, argv: readonly string[], signal: AbortSignal) => Promise<ArchitectureDocsCliResult>;
-  readonly on_delivered?: (repositoryId: string) => void;
+  readonly run_cli?: (cwd: string, argv: readonly string[], signal: AbortSignal, stdin?: string) => Promise<ArchitectureDocsCliResult>;
   readonly turn_timeout_ms?: number;
 }
 
@@ -111,6 +113,7 @@ interface DocsRunRecord {
   state: ArchitectureDocsRunState;
   delivery: ArchitectureDocsDelivery;
   pr_url: string | null;
+  branch: string | null;
   commit_sha: string | null;
   summary: string;
 }
@@ -152,7 +155,7 @@ function parseEnvelopeJson(stdout: string): Record<string, unknown> | null {
 
 export function createDefaultCliRunner(env?: NodeJS.ProcessEnv, runProcess: SetupProcessRunner = runSetupProcess) {
   const childEnv = executionChildEnvironment({ ...process.env, ...env });
-  return async (cwd: string, argv: readonly string[], signal: AbortSignal): Promise<ArchitectureDocsCliResult> => {
+  return async (cwd: string, argv: readonly string[], signal: AbortSignal, stdin?: string): Promise<ArchitectureDocsCliResult> => {
     const result = await runProcess([RH_CLI_ENTRY, ...argv], {
       cwd,
       env: childEnv,
@@ -160,10 +163,12 @@ export function createDefaultCliRunner(env?: NodeJS.ProcessEnv, runProcess: Setu
       timeout_ms: RUN_COMMAND_TIMEOUT_MS,
       signal,
       capture_stderr: true,
+      ...(stdin === undefined ? {} : { stdin }),
     });
     return {
       ok: result.ok,
-      stdout: result.ok ? result.stdout : '',
+      // archctx reports its errors as JSON on stdout.
+      stdout: result.stdout ?? '',
       stderr: result.ok ? '' : (result.stderr ?? ''),
     };
   };
@@ -248,22 +253,13 @@ async function disposeBounded(session: ClaudeSession): Promise<void> {
   clearTimeout(timer);
 }
 
-function hasOriginRemote(repoPath: string): boolean {
-  return gitSpawnSync(['-C', repoPath, 'remote', 'get-url', 'origin'], { encoding: 'utf8' }).status === 0;
-}
-
-function isPrimaryCheckoutCleanAt(repoPath: string, expectedSha: string): boolean {
-  const head = readHeadSha(repoPath);
-  if (head !== expectedSha) return false;
-  const status = gitSpawnSync(['-C', repoPath, 'status', '--porcelain=v1', '-z', '--untracked-files=all'], { encoding: 'utf8' });
-  return status.status === 0 && status.stdout.length === 0;
-}
-
 const OBJECT = (properties: Record<string, object>, required: string[]): Tool['inputSchema'] =>
   Object.freeze({ type: 'object', properties, required, additionalProperties: false });
 
 async function serveArchitectureDocsTools(input: {
   readonly worktreePath: string;
+  /** Outside the worktree, so the grouping of a first draw is not part of the result. */
+  readonly modulesPath: string;
   readonly runCli: NonNullable<ArchitectureDocsHostOptions['run_cli']>;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<{ readonly server: ClaudeMcpServer; readonly close: () => Promise<void> }> {
@@ -271,13 +267,17 @@ async function serveArchitectureDocsTools(input: {
     {
       name: 'run_rh_arch',
       description: 'Runs an allowlisted `rh <argv>` command in this isolated worktree with no shell.',
-      inputSchema: OBJECT({ argv: { type: 'array', items: { type: 'string' } } }, ['argv']),
+      inputSchema: OBJECT({
+        argv: { type: 'array', items: { type: 'string' } },
+        operations: { type: 'array', items: { type: 'object' }, description: 'The ChangeSet operations of `arch plan --operations-file -`.' },
+      }, ['argv']),
       handler: async (args: Readonly<Record<string, unknown>>, signal: AbortSignal) => {
-        const argv = Array.isArray(args.argv) ? args.argv.filter((item): item is string => typeof item === 'string') : [];
-        if (!isAllowedRhArchInvocation(argv)) {
-          return { content: [{ type: 'text' as const, text: JSON.stringify({ refused: 'command_not_allowed' }) }], isError: true };
+        const refused = architectureDocsCommandRefusal(args.argv);
+        if (refused !== null) {
+          return { content: [{ type: 'text' as const, text: JSON.stringify({ refused }) }], isError: true };
         }
-        const result = await input.runCli(input.worktreePath, argv, signal);
+        const stdin = args.operations === undefined ? undefined : JSON.stringify(args.operations);
+        const result = await input.runCli(input.worktreePath, args.argv as string[], signal, stdin);
         return {
           content: [{ type: 'text' as const, text: JSON.stringify({ ok: result.ok, stdout: result.stdout.slice(0, 16_000), stderr: result.stderr.slice(0, 4_000) }) }],
           isError: !result.ok,
@@ -287,12 +287,18 @@ async function serveArchitectureDocsTools(input: {
     {
       name: 'run_archimap_measure',
       description: 'Runs the repo-harness-archimap measure.ts script in this isolated worktree.',
-      inputSchema: OBJECT({ modules_file: { type: 'string' }, use_existing_map: { type: 'boolean' } }, []),
+      inputSchema: OBJECT({
+        modules: {
+          type: 'array', items: { type: 'object' },
+          description: 'The map modules ({ id, include, exclude?, nodes? }) for a first draw. Without it, the grouping comes from docs/architecture/archimap.html.',
+        },
+      }, []),
       handler: async (args: Readonly<Record<string, unknown>>, signal: AbortSignal) => {
-        const useMap = args.use_existing_map === true || typeof args.modules_file !== 'string';
-        const targetFlag = useMap
-          ? ['--map', 'docs/architecture/archimap.html']
-          : ['--modules', String(args.modules_file)];
+        let targetFlag = ['--map', 'docs/architecture/archimap.html'];
+        if (args.modules !== undefined) {
+          writeFileSync(input.modulesPath, JSON.stringify({ modules: args.modules }));
+          targetFlag = ['--modules', input.modulesPath];
+        }
         const result = await runSetupProcess([ARCHIMAP_MEASURE_ENTRY, ...targetFlag, '--model', '.archcontext/model/nodes'], {
           cwd: input.worktreePath,
           env: executionChildEnvironment({ ...process.env, ...input.env }),
@@ -365,75 +371,58 @@ function removeIsolatedWorktree(repoPath: string, parentDir: string, worktreePat
   rmSync(parentDir, { recursive: true, force: true });
 }
 
-function deliverWorktreeChanges(input: {
+interface DocsDeliveryResult {
+  readonly ok: boolean;
+  readonly delivery: ArchitectureDocsDelivery;
+  readonly prUrl: string | null;
+  readonly branch: string | null;
+  readonly commitSha: string | null;
+  readonly note: string;
+}
+
+/**
+ * Commits the result to the branch of this run and never touches the checkout. The branch goes to GitHub as a pull
+ * request when the run started from a commit of the default branch there; from another commit, a push would publish
+ * commits that the user did not push. The local branch stays until a pull request holds the commit.
+ */
+async function deliverWorktreeChanges(input: {
   readonly repoPath: string;
   readonly worktreePath: string;
   readonly baseSha: string;
+  readonly runId: string;
   readonly action: ArchitectureDocsActionKind;
   readonly env?: NodeJS.ProcessEnv;
-}): { readonly ok: boolean; readonly delivery: ArchitectureDocsDelivery; readonly prUrl: string | null; readonly commitSha: string | null; readonly note: string } {
-  const dirty = gitSpawnSync(['-C', input.worktreePath, 'status', '--porcelain=v1', '-z', '--untracked-files=all'], { encoding: 'utf8' });
-  if (dirty.status !== 0) return { ok: false, delivery: 'none', prUrl: null, commitSha: null, note: 'Could not read isolated worktree status.' };
-  if (dirty.stdout.length === 0) return { ok: true, delivery: 'up_to_date', prUrl: null, commitSha: null, note: 'Architecture docs and model are already up to date.' };
-
-  gitExecFileSync(['-C', input.worktreePath, 'add', '-A'], { stdio: 'ignore' });
+}): Promise<DocsDeliveryResult> {
+  const env = { ...process.env, ...input.env, GIT_TERMINAL_PROMPT: '0' };
+  const git = (cwd: string, ...args: string[]) => gitExecFile(['-C', cwd, ...args], { env });
+  if (await git(input.worktreePath, 'status', '--porcelain=v1', '-z', '--untracked-files=all') === '') {
+    return { ok: true, delivery: 'up_to_date', prUrl: null, branch: null, commitSha: null, note: 'Architecture docs and model are already up to date.' };
+  }
+  const branch = `${ARCHITECTURE_DOCS_BRANCH_PREFIX}${input.runId.slice(0, 8)}`;
+  const ref = `refs/heads/${branch}`;
   const message = `chore(architecture): ${input.action.replaceAll('_', ' ')}`;
-  gitExecFileSync(['-C', input.worktreePath, '-c', 'user.name=repo-harness', '-c', 'user.email=repo-harness@local.invalid', 'commit', '-m', message], { stdio: 'ignore' });
-  const commitSha = readHeadSha(input.worktreePath);
-  if (commitSha === null) return { ok: false, delivery: 'none', prUrl: null, commitSha: null, note: 'Commit failed in isolated worktree.' };
+  await git(input.worktreePath, 'add', '-A');
+  await git(input.worktreePath, '-c', 'user.name=repo-harness', '-c', 'user.email=repo-harness@local.invalid', 'commit', '--quiet', '-m', message);
+  const commitSha = (await git(input.worktreePath, 'rev-parse', '--verify', 'HEAD^{commit}')).trim();
+  await git(input.worktreePath, 'update-ref', ref, commitSha, '');
+  const local = { delivery: 'local_branch', prUrl: null, branch, commitSha } as const;
 
-  if (hasOriginRemote(input.repoPath)) {
-    const push = gitSpawnSync(['-C', input.worktreePath, 'push', '--force', 'origin', `HEAD:refs/heads/${DOCS_STEWARD_BRANCH}`], {
-      encoding: 'utf8',
-      env: { ...process.env, ...input.env, GIT_TERMINAL_PROMPT: '0' },
-    });
-    if (push.status !== 0) {
-      return {
-        ok: false,
-        delivery: 'none',
-        prUrl: null,
-        commitSha,
-        note: `Failed to push ${DOCS_STEWARD_BRANCH} to origin; retained commit ${commitSha.slice(0, 8)} without modifying checkout.`,
-      };
-    }
-    const listPr = Bun.spawnSync(['gh', 'pr', 'list', '--head', DOCS_STEWARD_BRANCH, '--state', 'open', '--json', 'url', '--jq', '.[0].url'], {
-      cwd: input.repoPath,
-      env: { ...process.env, ...input.env },
-    });
-    const existingUrl = listPr.exitCode === 0 ? new TextDecoder().decode(listPr.stdout).trim() : '';
-    if (/^https:\/\//u.test(existingUrl)) {
-      return { ok: true, delivery: 'pull_request', prUrl: existingUrl, commitSha, note: `Updated ${DOCS_STEWARD_BRANCH} PR.` };
-    }
-    const bodyFile = join(input.worktreePath, '.git-pr-body.tmp');
-    try {
-      writeFileSync(bodyFile, `Automated architecture docs update (${input.action}).\n`);
-      const createPr = Bun.spawnSync(['gh', 'pr', 'create', '--head', DOCS_STEWARD_BRANCH, '--title', message, '--body-file', bodyFile], {
-        cwd: input.repoPath,
-        env: { ...process.env, ...input.env },
-      });
-      const createdUrl = createPr.exitCode === 0 ? new TextDecoder().decode(createPr.stdout).trim() : '';
-      if (/^https:\/\//u.test(createdUrl)) {
-        return { ok: true, delivery: 'pull_request', prUrl: createdUrl, commitSha, note: `Opened ${DOCS_STEWARD_BRANCH} PR.` };
-      }
-    } finally {
-      rmSync(bodyFile, { force: true });
-    }
-    return {
-      ok: false,
-      delivery: 'none',
-      prUrl: null,
-      commitSha,
-      note: `Pushed ${DOCS_STEWARD_BRANCH} (${commitSha.slice(0, 8)}) but failed to open pull request; primary checkout left untouched.`,
-    };
+  const published = await git(input.repoPath, 'merge-base', '--is-ancestor', input.baseSha, 'refs/remotes/origin/HEAD').then(() => true, () => false);
+  if (!published) return { ...local, ok: true, note: `Saved on the local branch ${branch}.` };
+  try {
+    await git(input.worktreePath, 'push', '--quiet', 'origin', `${commitSha}:${ref}`);
+  } catch {
+    return { ...local, ok: false, note: `Could not push. The result is on the local branch ${branch}.` };
   }
-
-  if (isPrimaryCheckoutCleanAt(input.repoPath, input.baseSha)) {
-    const ff = gitSpawnSync(['-C', input.repoPath, 'merge', '--ff-only', commitSha], { encoding: 'utf8' });
-    if (ff.status === 0) {
-      return { ok: true, delivery: 'local_commit', prUrl: null, commitSha, note: `Fast-forwarded ${commitSha.slice(0, 8)} into checkout.` };
-    }
+  const create = Bun.spawn(['gh', 'pr', 'create', '--head', branch, '--title', message, '--body', `Automated architecture docs update (${input.action}).`], {
+    cwd: input.repoPath, env, stdin: 'ignore', stdout: 'pipe', stderr: 'ignore',
+  });
+  const prUrl = (await new Response(create.stdout).text()).trim();
+  if (await create.exited !== 0 || !/^https:\/\//u.test(prUrl)) {
+    return { ...local, ok: false, note: `Pushed ${branch}, but could not open a pull request.` };
   }
-  return { ok: false, delivery: 'none', prUrl: null, commitSha, note: `Retained commit ${commitSha.slice(0, 8)} without modifying dirty or moved checkout.` };
+  await git(input.repoPath, 'update-ref', '-d', ref, commitSha);
+  return { ok: true, delivery: 'pull_request', prUrl, branch, commitSha, note: `Opened a pull request from ${branch}.` };
 }
 
 export function createArchitectureDocsHost(options: ArchitectureDocsHostOptions): ArchitectureDocsHost {
@@ -485,6 +474,7 @@ export function createArchitectureDocsHost(options: ArchitectureDocsHostOptions)
         state: 'running',
         delivery: 'none',
         pr_url: null,
+        branch: null,
         commit_sha: null,
         summary: mode === 'cli' ? 'Syncing projected architecture documents…' : 'Running architecture docs agent in isolated worktree…',
       };
@@ -502,29 +492,31 @@ export function createArchitectureDocsHost(options: ArchitectureDocsHostOptions)
             const sync = await runCli(worktree.worktreePath, ['arch', 'projection', 'apply', '--json'], claim.controller.signal);
             if (!sync.ok) {
               record.state = 'failed';
-              record.summary = sanitizeArchitectureDocsSummary(sync.stderr || 'CLI projection sync failed.');
+              record.summary = sanitizeArchitectureDocsSummary(sync.stderr || sync.stdout || 'CLI projection sync failed.');
               return;
             }
-            const delivered = deliverWorktreeChanges({
+            const delivered = await deliverWorktreeChanges({
               repoPath: input.repository_path,
               worktreePath: worktree.worktreePath,
               baseSha,
+              runId,
               action: input.action,
               env: options.env,
             });
             record.state = delivered.ok ? 'completed' : 'failed';
             record.delivery = delivered.delivery;
             record.pr_url = delivered.prUrl;
+            record.branch = delivered.branch;
             record.commit_sha = delivered.commitSha;
             record.summary = sanitizeArchitectureDocsSummary(delivered.note);
-            if (delivered.ok && delivered.delivery === 'local_commit') options.on_delivered?.(input.repository_id);
             return;
           }
 
           const status = options.read_status
             ? await options.read_status(input)
             : await readArchitectureDocsStatus(input, { env: options.env, activeRunId: runId, run_cli: runCli });
-          mcp = await serveArchitectureDocsTools({ worktreePath: worktree.worktreePath, runCli, env: options.env });
+          mcp = await serveArchitectureDocsTools({
+            worktreePath: worktree.worktreePath, modulesPath: join(worktree.parentDir, 'modules.json'), runCli, env: options.env });
           session = await options.runtime.open(input.runtime, {
             cwd: worktree.worktreePath,
             launchArgs: architectureDocsClaudeLaunchArgs(),
@@ -546,6 +538,7 @@ export function createArchitectureDocsHost(options: ArchitectureDocsHostOptions)
             unappliedAdrs: status.unapplied_adrs,
             archimapPresent: status.archimap_present,
             existingAdrPaths: listExistingAdrPaths(worktree.worktreePath),
+            schemas: { node: nodeSchema, relation: relationSchema, flow: flowSchema },
           });
           const outcome = await session.prompt(prompt, {
             inputId: runId,
@@ -557,21 +550,22 @@ export function createArchitectureDocsHost(options: ArchitectureDocsHostOptions)
             record.summary = sanitizeArchitectureDocsSummary(outcome.text.join(' ') || 'Architecture docs agent did not complete.');
             return;
           }
-          const delivered = deliverWorktreeChanges({
+          const delivered = await deliverWorktreeChanges({
             repoPath: input.repository_path,
             worktreePath: worktree.worktreePath,
             baseSha,
+            runId,
             action: input.action,
             env: options.env,
           });
           record.state = delivered.ok ? 'completed' : 'failed';
           record.delivery = delivered.delivery;
           record.pr_url = delivered.prUrl;
+          record.branch = delivered.branch;
           record.commit_sha = delivered.commitSha;
           record.summary = sanitizeArchitectureDocsSummary(
             delivered.ok ? (outcome.text.join(' ').trim() || delivered.note) : delivered.note,
           );
-          if (delivered.ok && delivered.delivery === 'local_commit') options.on_delivered?.(input.repository_id);
         } catch (error) {
           record.state = 'failed';
           record.summary = sanitizeArchitectureDocsSummary(error instanceof Error ? error.message : 'Architecture docs run failed.');
@@ -605,6 +599,7 @@ export function createArchitectureDocsHost(options: ArchitectureDocsHostOptions)
         state: record.state,
         delivery: record.delivery,
         pr_url: record.pr_url,
+        branch: record.branch,
         commit_sha: record.commit_sha,
         summary: record.summary,
       });

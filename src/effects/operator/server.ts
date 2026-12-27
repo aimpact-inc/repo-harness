@@ -373,7 +373,6 @@ export async function startOperatorServer(
       runtime: options.architecture_docs?.runtime ?? claudeArchitectureDocsRuntime,
       read_status: options.architecture_docs?.read_status,
       run_cli: options.architecture_docs?.run_cli,
-      on_delivered: () => architectureMap?.wake(),
     });
     return architectureDocs;
   };

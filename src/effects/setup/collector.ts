@@ -39,6 +39,8 @@ export type SetupProcessResult = { readonly ok: true; readonly stdout: string } 
   readonly ok: false; readonly code: SetupProcessFailure;
   /** The error text of a child that exited with a failure; only with `capture_stderr`. */
   readonly stderr?: string;
+  /** What that child printed before it failed; only with `capture_stderr`. */
+  readonly stdout?: string;
 };
 export type SetupProcessRunner = (
   argv: readonly string[],
@@ -47,11 +49,13 @@ export type SetupProcessRunner = (
     /** The owner name in the process-group record; the setup collector by default. */
     readonly service?: string;
     readonly capture_stderr?: boolean;
+    /** The whole input of the child; without it the child has no stdin. */
+    readonly stdin?: string;
   },
 ) => Promise<SetupProcessResult>;
 
 /**
- * Spawn `bun <argv>` with no shell and no stdin; stderr is dropped unless the caller captures it. On POSIX the
+ * Spawn `bun <argv>` with no shell and only the given stdin; stderr is dropped unless the caller captures it. On POSIX the
  * child leads its own registered process group; a deadline, abort or oversized
  * stdout terminates that group (Windows: the `taskkill /T` tree) before settling.
  */
@@ -61,12 +65,14 @@ export const runSetupProcess: SetupProcessRunner = (argv, options) => new Promis
   let child: ReturnType<typeof spawn>;
   try {
     child = spawnRegisteredProcessGroup(options.service ?? 'setup-collector', () => spawn(process.execPath, [...argv], {
-      cwd: options.cwd, env: options.env, stdio: ['ignore', 'pipe', options.capture_stderr === true ? 'pipe' : 'ignore'], detached: group, windowsHide: true,
+      cwd: options.cwd, env: options.env, stdio: [options.stdin === undefined ? 'ignore' : 'pipe', 'pipe', options.capture_stderr === true ? 'pipe' : 'ignore'], detached: group, windowsHide: true,
     }));
   } catch {
     settle({ ok: false, code: 'failed' });
     return;
   }
+  // A child that exits without reading its input closes the pipe; its exit code reports the failure.
+  child.stdin?.on('error', () => {}).end(options.stdin);
   const chunks: Buffer[] = [];
   let size = 0;
   let settled = false;
@@ -104,7 +110,7 @@ export const runSetupProcess: SetupProcessRunner = (argv, options) => new Promis
   child.once('close', (code) => {
     if (failure !== null) return;
     finish(code === 0 ? { ok: true, stdout: Buffer.concat(chunks).toString('utf8') }
-      : { ok: false, code: 'failed', ...(options.capture_stderr === true ? { stderr } : {}) });
+      : { ok: false, code: 'failed', ...(options.capture_stderr === true ? { stderr, stdout: Buffer.concat(chunks).toString('utf8') } : {}) });
   });
 });
 
