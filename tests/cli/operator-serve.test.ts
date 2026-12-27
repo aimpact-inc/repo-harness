@@ -1673,15 +1673,13 @@ describe('architecture map change check', () => {
         for (let child = 0; child < 3; child += 1) await answer(child);
         const busy = ids[0]!;
         collector.wake(busy);
-        let child = 3;
-        for (; child < 200; child += 1) {
-          await waitFor(() => ids.length > child, `child ${child} starts`);
-          if (ids[child] !== busy) break;
+        // A request is always open, so only the due time of the full cycle can give another repository a child.
+        for (let child = 3; child < 60 && ids.slice(3).every(id => id === busy); child += 1) {
           collector.wake(busy);
           await Bun.sleep(20);
           await answer(child);
         }
-        expect(ids[child]).not.toBe(busy);
+        expect(ids.slice(3).some(id => id !== busy)).toBe(true);
       });
     } finally { for (const root of roots) rmSync(root, { recursive: true, force: true }); }
   });
