@@ -229,7 +229,7 @@ describe('publication merge refusals send no merge request', () => {
 
   test.each([
     ['enforce_admins=false', { protection: { strict: true, enforce_admins: false } }],
-    ['an unprotected or unreadable base', { protection: null }],
+    ['a confirmed unprotected base', { protection: null }],
   ] as const)('%s merges on green checks', (_label, overrides) => {
     const { result, mutations } = mergeInProcess(passingScenario(overrides));
     expect(result.exit_code).toBe(0);

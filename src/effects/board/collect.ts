@@ -17,7 +17,7 @@ import { normalizeCapabilityPath } from '../../core/capabilities/registry';
 import { sha256Hex } from '../../core/evidence/sha256';
 import type { PullRequestReadinessV2, PullRequestSelectionV2 } from '../../core/publication/merge-readiness';
 import { readRecordedInstallProfile } from '../host-config/install-state';
-import { collectPullRequestMergeReadiness } from '../publication/merge-readiness';
+import { collectPullRequestReadinessEvidence } from '../publication/merge-readiness';
 import { readAutopilotStateIfGitRepo } from './seats-dispatch/autopilot-store';
 import {
   BOARD_GH_CONCURRENCY,
@@ -193,8 +193,12 @@ function openReadinessJobs(
       provider_repository_id: String(parent.repository.database_id), repository, pr_number: read.number,
       expected_head_sha: read.head_sha, expected_base_sha: read.base_sha,
     };
-    const key = readinessKey({ repository_id: parent.repository.database_id, default_branch: parent.repository.default_branch, read, reads });
-    return { key, selection, required_status_checks_at_base: baseProtections.get(read.base_ref)?.required_status_checks };
+    const protection = baseProtections.get(read.base_ref)!;
+    // The board rollup key cannot prove branch protection, app pins or attempt freshness.
+    const key = protection.contexts.status === 'observed'
+      ? readinessKey({ repository_id: parent.repository.database_id, default_branch: parent.repository.default_branch, read, reads })
+      : null;
+    return { key, selection, protection };
   });
 }
 
@@ -206,11 +210,12 @@ export function readinessProvider(
   repositoryRestSeed?: string,
 ) {
   const transport = boardReadinessTransport(syncGh, repository, repositoryRestSeed);
-  return ({ selection, required_status_checks_at_base, now }: ReadinessJob) => {
+  return ({ selection, protection, now }: ReadinessJob) => {
     const pins = { head_sha: selection.expected_head_sha, base_sha: selection.expected_base_sha };
-    return collectPullRequestMergeReadiness({
-      ...selection, repo_root: input.repo_root, gh_bin: input.gh_bin, env: input.env, gh_runner: sources.transport(pins, now, transport),
-      required_status_checks_at_base,
+    const gh = sources.transport(pins, now, transport);
+    return collectPullRequestReadinessEvidence({
+      ...selection, repo_root: input.repo_root, gh_bin: input.gh_bin, env: input.env,
+      gh_runner: args => args[1] === protection.path ? protection.response : gh(args),
       fatal_read_error: error => error instanceof GhOutputLimitError,
     });
   };
@@ -227,7 +232,7 @@ function collectOpenReadiness(
   const read = readinessProvider(input, syncGh, sources, jobs[0]!.selection.repository, repositoryRestSeed);
   return jobs.map(({ key, ...job }) => {
     const now = input.now?.() ?? new Date();
-    return sources.readiness(key, now, () => input.readiness?.(job.selection) ?? read({ ...job, now }));
+    return sources.readiness(key, now, () => input.readiness ? { readiness: input.readiness(job.selection) } : read({ ...job, now }));
   });
 }
 

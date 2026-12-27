@@ -189,7 +189,11 @@ else if (path === 'graphql' && args[2] === '--hostname') {
       issue: { ...issue(11), subIssues: { ...empty, nodes: [child] } } };
   send({ data: { repository, repairs: { issueCount: 0, nodes: [] } } });
 } else if (path === 'graphql') send({ data: { node: { id: repo.node_id, pullRequest: { ...pr, reviewThreads: empty } } } });
-else if (args.includes('--include') && path.endsWith('/protection')) send({ required_status_checks: { contexts: ['CI'] } });
+else if (args.includes('--include') && path.endsWith('/protection') && process.env.UNPROTECTED) {
+  console.log('HTTP/2.0 404 Not Found\\n\\n' + JSON.stringify({ message: 'Branch not protected', status: '404' }));
+  process.exitCode = 1;
+} else if (args.includes('--include') && path.endsWith('/protection')) send({ required_status_checks: { contexts: ['CI'] } });
+else if (path === 'repos/o/r/branches/main') send({ name: 'main', protected: false, commit: { sha: base } });
 else if (path.includes('/actions/workflows/')) send({ workflow_runs: [] });
 else if (path.endsWith('/issues/12')) send({ body: '' });
 else if (path.includes('/contents/')) {
@@ -206,14 +210,14 @@ else if (path.includes('/contents/')) {
   send({ number: 13, html_url: pr.url, body: pr.body, state: 'open', draft: false, merged: false, mergeable: true,
     changed_files: 0, head: { sha: head, ref: 'fix', repo }, base: { sha: base, ref: 'main', repo } });
 } else if (path.includes('/check-runs?')) send([{ total_count: 0, check_runs: [] }]);
-else if (path.includes('/status?')) send([{ total_count: 1, statuses: [{ context: 'CI', state: 'success' }] }]);
+else if (path.includes('/status?')) send([{ sha: head, total_count: 1, statuses: [{ context: 'CI', state: process.env.UNPROTECTED || 'success', created_at: at }] }]);
 else if (path.includes('/rules/branches/') || path.includes('/reviews?')) send([[]]);
 else throw new Error('unexpected command');
 `, { mode: 0o755 });
     const gh = process.platform === 'win32' ? compileNativeTestExecutable(root, 'gh', script) : script;
     const sources = createKeyedSources();
-    const read = (at: number, updated = 1) => collectBoardThrough({
-      repo_root: root, gh_bin: gh, env: { HOME: root, UPDATED: new Date(updated).toISOString() },
+    const read = (at: number, updated = 1, unprotected = '') => collectBoardThrough({
+      repo_root: root, gh_bin: gh, env: { HOME: root, UPDATED: new Date(updated).toISOString(), UNPROTECTED: unprotected },
       parent: 11, host, timeout_ms: 3_000, now: () => new Date(at),
     }, sources);
     const first = (await read(1)).pull_requests[0]!;
@@ -229,6 +233,12 @@ else throw new Error('unexpected command');
     expect(readFileSync(join(root, 'contents'), 'utf8')).toBe('..');
     expect((await read(3 + KEYED_SOURCE_MAX_AGE_MS, 3)).pull_requests[0]!.merge_readiness?.ready).toBe(true);
     expect(readFileSync(join(root, 'contents'), 'utf8')).toBe('....');
+    // A protection change and a new status can each leave the PR and the board's own rollup unchanged.
+    const green = (await read(4 + KEYED_SOURCE_MAX_AGE_MS, 3, 'success')).pull_requests[0]!;
+    expect(green.required_check).toEqual({ status: 'success', completed_at: '2026-12-20T00:00:00Z', contexts: [{ name: 'CI', status: 'success' }] });
+    const red = (await read(5 + KEYED_SOURCE_MAX_AGE_MS, 3, 'failure')).pull_requests[0]!;
+    expect(red.required_check.status).toBe('failure');
+    expect(red.merge_readiness?.ready).toBe(false);
   } finally {
     watcher.close();
     rmSync(root, { recursive: true, force: true });
