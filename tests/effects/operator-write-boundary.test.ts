@@ -41,6 +41,7 @@ import {
 } from '../../src/effects/operator/seats-settings-route';
 import { OPERATOR_QUOTA_PATH } from '../../src/core/board/seats-dispatch/quota';
 import { OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE, OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE, OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE } from '../../src/effects/operator/environment-chat-route';
+import { OPERATOR_ARCHITECTURE_DOCS_RUN_VIEW_ROUTE, OPERATOR_ARCHITECTURE_DOCS_RUNS_ROUTE } from '../../src/effects/operator/architecture-docs-route';
 import { OPERATOR_ARCHITECTURE_DRIFT_ROUTE, OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE, OPERATOR_ARCHITECTURE_REPAIRS_ROUTE } from '../../src/effects/operator/architecture-steward-route';
 
 /**
@@ -64,12 +65,12 @@ describe('operator structural write boundary', () => {
       'question_answers', 'settings_report_language_write',
       'repository_documentation_language_write', 'repository_project_profile_write', 'settings_agents_write', 'settings_seats_write',
       'settings_seat_overrides_write', 'settings_seat_overrides_revoke',
-      'architecture_repairs',
+      'architecture_repairs', 'architecture_docs_runs',
     ];
     const postRoutes = ['home_bbs', 'conversation_read', 'conversation_close', ...admittedWrites];
     expect(writeRouteIds(OPERATOR_ROUTES)).toEqual(postRoutes);
     expect(OPERATOR_ROUTES.filter(route => route.write).map(route => route.id)).toEqual(admittedWrites);
-    expect(admittedWrites).toHaveLength(13);
+    expect(admittedWrites).toHaveLength(14);
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
       const mutation: OperatorRouteV1 = { id: 'fake_write', method, pattern: '/api/v1/fleet/tasks/anything', write: false };
       expect(writeRouteIds([...OPERATOR_ROUTES, mutation])).toEqual([...postRoutes, 'fake_write']);
@@ -142,6 +143,8 @@ describe('operator structural write boundary', () => {
       'architecture_drift',
       'architecture_repairs',
       'architecture_repair',
+      'architecture_docs_runs',
+      'architecture_docs_run',
     ]);
     expect(patterns.get('health')).toBe(OPERATOR_HEALTH_PATH);
     expect(patterns.get('runtime_status')).toBe(OPERATOR_RUNTIME_STATUS_PATH);
@@ -192,6 +195,8 @@ describe('operator structural write boundary', () => {
     expect(patterns.get('architecture_drift')).toBe(OPERATOR_ARCHITECTURE_DRIFT_ROUTE.source);
     expect(patterns.get('architecture_repairs')).toBe(OPERATOR_ARCHITECTURE_REPAIRS_ROUTE.source);
     expect(patterns.get('architecture_repair')).toBe(OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE.source);
+    expect(patterns.get('architecture_docs_runs')).toBe(OPERATOR_ARCHITECTURE_DOCS_RUNS_ROUTE.source);
+    expect(patterns.get('architecture_docs_run')).toBe(OPERATOR_ARCHITECTURE_DOCS_RUN_VIEW_ROUTE.source);
 
     expect(OPERATOR_REPOSITORIES_PATH.startsWith(OPERATOR_API_PATH_PREFIX)).toBe(true);
   });

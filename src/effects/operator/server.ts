@@ -17,6 +17,9 @@ import { unavailableRuntimeOverlay, type RuntimeOverlay } from '../../core/opera
 import { ARCHITECTURE_FAILURES, type ArchitectureRequest, OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
 import { ARCHITECTURE_VIEW_TIMEOUT_MS } from '../architecture/architecture-read';
 import { decodeContractDriftPacket, type ContractDriftPacketV1 } from 'archctx-contracts';
+import { createArchitectureDocsHost, type ArchitectureDocsHost, type ArchitectureDocsHostOptions } from './architecture-docs-host';
+import { architectureDocsWriteRoute, OPERATOR_ARCHITECTURE_DOCS_RUN_VIEW_ROUTE, OPERATOR_ARCHITECTURE_DOCS_RUNS_ROUTE } from './architecture-docs-route';
+import { openRestrictedClaudeSession } from './restricted-claude-session';
 import { claudeArchitectureStewardRuntime, createArchitectureStewardHost, type ArchitectureDriftReadTarget, type ArchitectureStewardHost, type ArchitectureStewardRuntimePort } from './architecture-steward-host';
 import { architectureRepairsWriteRoute, OPERATOR_ARCHITECTURE_DRIFT_ROUTE, OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE, OPERATOR_ARCHITECTURE_REPAIRS_ROUTE } from './architecture-steward-route';
 import { OPERATOR_QUOTA_PATH } from '../../core/board/seats-dispatch/quota';
@@ -128,6 +131,9 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'architecture_drift', method: 'GET', pattern: OPERATOR_ARCHITECTURE_DRIFT_ROUTE.source, write: false }),
   Object.freeze({ id: 'architecture_repairs', method: 'POST', pattern: OPERATOR_ARCHITECTURE_REPAIRS_ROUTE.source, write: true }),
   Object.freeze({ id: 'architecture_repair', method: 'GET', pattern: OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE.source, write: false }),
+  // One Claude session writes the architecture model through archctx in its own worktree; the result is a new local branch.
+  Object.freeze({ id: 'architecture_docs_runs', method: 'POST', pattern: OPERATOR_ARCHITECTURE_DOCS_RUNS_ROUTE.source, write: true }),
+  Object.freeze({ id: 'architecture_docs_run', method: 'GET', pattern: OPERATOR_ARCHITECTURE_DOCS_RUN_VIEW_ROUTE.source, write: false }),
 ] as const);
 
 export type OperatorServerHost = '127.0.0.1' | '::1';
@@ -194,6 +200,8 @@ export interface OperatorServerOptions {
     readonly tools?: EnvironmentChatToolPorts;
     readonly home?: string;
   };
+  /** The Claude session and the archctx runner of an architecture documents run (tests inject both). */
+  readonly architecture_docs?: Partial<Pick<ArchitectureDocsHostOptions, 'open' | 'run_archctx'>>;
   /** Architecture Steward OAR repair & live contract-drift ports (tests inject fake runtime / drift reader). */
   readonly architecture_steward?: {
     readonly runtime?: ArchitectureStewardRuntimePort;
@@ -201,8 +209,20 @@ export interface OperatorServerOptions {
   };
 }
 
-const ENVIRONMENT_CHAT_CLI_ENTRY = fileURLToPath(new URL('../../cli/index.ts', import.meta.url));
+const CLI_ENTRY = fileURLToPath(new URL('../../cli/index.ts', import.meta.url));
 const ENVIRONMENT_CHAT_REPAIR_TIMEOUT_MS = 5 * 60_000;
+
+const ARCHCTX_TIMEOUT_MS = 5 * 60_000;
+
+/** `rh arch` runs the pinned archctx, so a run never depends on an archctx in PATH. */
+function runArchctx(env: NodeJS.ProcessEnv | undefined): ArchitectureDocsHostOptions['run_archctx'] {
+  return async (args, { cwd, stdin, signal }) => {
+    const result = await runSetupProcess([CLI_ENTRY, 'arch', ...args], {
+      cwd, env: env ?? process.env, timeout_ms: ARCHCTX_TIMEOUT_MS, signal, service: 'architecture-docs', capture_stderr: true, stdin,
+    });
+    return result.ok ? { ok: true, stdout: result.stdout, stderr: '' } : { ok: false, stdout: result.stdout ?? '', stderr: result.stderr ?? result.code };
+  };
+}
 
 /** The production tool ports: the setup collector's child, the rh CLI with fixed argv, and the registry roots. */
 function environmentChatToolPorts(env: NodeJS.ProcessEnv | undefined): EnvironmentChatToolPorts {
@@ -213,7 +233,7 @@ function environmentChatToolPorts(env: NodeJS.ProcessEnv | undefined): Environme
       return outcome.ok ? { ok: true, snapshot: outcome.snapshot } : { ok: false };
     },
     run_rh: async (argv, signal) => {
-      const result = await runSetupProcess([ENVIRONMENT_CHAT_CLI_ENTRY, ...argv], {
+      const result = await runSetupProcess([CLI_ENTRY, ...argv], {
         cwd: childEnv.HOME ?? process.cwd(), env: childEnv, timeout_ms: ENVIRONMENT_CHAT_REPAIR_TIMEOUT_MS, signal, service: 'environment-chat', capture_stderr: true,
       });
       return result.ok ? result : { ok: false, stderr: result.stderr ?? '' };
@@ -316,6 +336,15 @@ export async function startOperatorServer(
     });
     return architectureSteward;
   };
+  let architectureDocs: ArchitectureDocsHost | null = null;
+  const architectureDocsHost = (): ArchitectureDocsHost => {
+    architectureDocs ??= createArchitectureDocsHost({
+      env: options.env,
+      open: options.architecture_docs?.open ?? (session => openRestrictedClaudeSession({ ...session, env: options.env })),
+      run_archctx: options.architecture_docs?.run_archctx ?? runArchctx(options.env),
+    });
+    return architectureDocs;
+  };
   const writeRoutes = [
     ...conversation.writeRoutes,
     agentsSettingsWriteRoute(readAgentRuntimes, options.env),
@@ -333,6 +362,12 @@ export async function startOperatorServer(
     seatOverridesRevokeWriteRoute(options.env),
     architectureRepairsWriteRoute({
       host: architectureStewardHost,
+      enabled_runtimes: () => readAgentsConfiguration(options.env).agents.enabled,
+      resolve_repository_path: resolveRegisteredRepoPath,
+    }),
+    architectureDocsWriteRoute({
+      env: options.env,
+      host: architectureDocsHost,
       enabled_runtimes: () => readAgentsConfiguration(options.env).agents.enabled,
       resolve_repository_path: resolveRegisteredRepoPath,
     }),
@@ -525,7 +560,7 @@ export async function startOperatorServer(
     activity: options.read_dev_activity ?? devActivity?.read ?? unavailableDevActivitySnapshot,
   };
   const architecture = {
-    handleBoundedTaskRead, injectedDriftRead, resolveRegisteredRepoPath, architectureStewardHost, isClosed,
+    handleBoundedTaskRead, injectedDriftRead, resolveRegisteredRepoPath, architectureStewardHost, architectureDocsHost, isClosed,
     readMap: options.read_architecture_map ?? architectureMap?.read ?? (() => ({ state: 'unavailable', reason: 'architecture_map_pending' }) as const),
   };
   const readProgress = createProgressRead(boardReads);
@@ -588,7 +623,7 @@ export async function startOperatorServer(
     const bbsHomeClosed = bbsHome.close();
     const conversationClosed = conversation.close();
     closeCompletion = Promise.resolve().then(async () => {
-      await Promise.all([bbsHomeClosed, conversationClosed, boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), architectureSteward?.close()])]);
+      await Promise.all([bbsHomeClosed, conversationClosed, boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), architectureSteward?.close(), architectureDocs?.close()])]);
       // Close admission and cancel every owner before waiting for any one of
       // them: a retiring read must not leave other queues launching work.
       for (const cancel of activeTaskReadCancellers) cancel();

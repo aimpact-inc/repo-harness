@@ -455,12 +455,12 @@ export const ARCHITECTURE_REPAIR_CLAUDE_TOOLS = Object.freeze(['Read', 'Grep', '
 const ARCHITECTURE_REPAIR_ALLOWED_RULES = Object.freeze(['Edit(./**)']);
 
 /**
- * In-repository credential files a repair session must not read. The names
+ * In-repository credential files a repair or documents session must not read. The names
  * mirror the seat sandbox credential matcher in
  * `src/effects/runtime/seat-sandbox.ts` (`.env` family and credential JSON),
  * which `src/core` cannot import. Deny rules win over every allow rule.
  */
-const ARCHITECTURE_REPAIR_DENIED_RULES = Object.freeze([
+export const ARCHITECTURE_REPAIR_DENIED_RULES = Object.freeze([
   '.env', '.env.*', '.env_*', '.env-*', '.envrc',
   'auth.json', '*credentials*.json', 'secrets.json', 'token.json',
 ].map(name => `Read(./**/${name})`));

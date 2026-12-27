@@ -4,6 +4,8 @@ import { ARCHITECTURE_FAILURES, type ArchitectureRequest, parseArchitectureReque
 import { ARCHITECTURE_HISTORY_TIMEOUT_MS, ARCHITECTURE_VIEW_TIMEOUT_MS, decodeArchitectureHistoryPage } from '../architecture/architecture-read';
 import { decodeContractDriftPacket } from 'archctx-contracts';
 import { projectPublicContractDrift } from '../../core/operator/architecture-steward';
+import type { ArchitectureDocsHost } from './architecture-docs-host';
+import { ARCHITECTURE_DOCS_REFUSALS, OPERATOR_ARCHITECTURE_DOCS_RUN_VIEW_ROUTE } from './architecture-docs-route';
 import type { ArchitectureStewardHost } from './architecture-steward-host';
 import { ARCHITECTURE_STEWARD_REFUSALS, OPERATOR_ARCHITECTURE_DRIFT_ROUTE, OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE } from './architecture-steward-route';
 import type { createBoundedTaskReadHandler } from './supervised-read-process';
@@ -16,6 +18,7 @@ export function handleArchitectureRead(read: OperatorRead, sources: {
   readonly injectedDriftRead?: NonNullable<OperatorServerOptions['architecture_steward']>['read_drift'];
   readonly resolveRegisteredRepoPath: (repositoryId: string) => string | null;
   readonly architectureStewardHost: () => ArchitectureStewardHost;
+  readonly architectureDocsHost: () => ArchitectureDocsHost;
   readonly isClosed: () => boolean;
   readonly readMap: (repositoryId: string) => ArchitectureMapRepositoryCache;
 }): boolean {
@@ -67,6 +70,19 @@ export function handleArchitectureRead(read: OperatorRead, sources: {
     if (view === null) {
       const refusal = ARCHITECTURE_STEWARD_REFUSALS.repair_not_found;
       sendRefusal(request, response, refusal.status, errorBody('repair_not_found', refusal.message, refusal.next_action), headOnly);
+      return true;
+    }
+    sendJson(response, 200, view, headOnly);
+    return true;
+  }
+
+  const architectureDocsMatch = OPERATOR_ARCHITECTURE_DOCS_RUN_VIEW_ROUTE.exec(pathname);
+  if (architectureDocsMatch !== null) {
+    if (rejectQuery(read, 'An architecture documents run accepts no query selectors.', 'Remove query parameters.')) return true;
+    const view = sources.isClosed() ? null : sources.architectureDocsHost().view(architectureDocsMatch[1]!);
+    if (view === null) {
+      const refusal = ARCHITECTURE_DOCS_REFUSALS.run_not_found;
+      sendRefusal(request, response, refusal.status, errorBody('run_not_found', refusal.message, refusal.next_action), headOnly);
       return true;
     }
     sendJson(response, 200, view, headOnly);
