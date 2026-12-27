@@ -57,17 +57,20 @@ rh doctor --json     # install-profile.profile and install-profile.remote_only
 ## GitHub GraphQL Boundary
 
 The cloud egress proxy refuses GitHub GraphQL requests with HTTP 403 (`use the
-REST API`), while `gh api` REST calls succeed. Most board, review, and
-publication operations use GitHub REST (#3880). Hand off these GraphQL-dependent
-operations to the local Mac host:
+REST API`), while `gh api` REST calls succeed. Board, review, and publication
+operations use GitHub REST (#3880), including `rh publication merge` and
+`rh board merge`. Hand off `rh board post disposition` to the local Mac host: it
+checks the PR target with `gh pr view`.
 
-- `rh board merge` for live merges, including `--all`.
-- `rh publication merge` for live merges.
-- `rh board post disposition`, which checks the PR target with `gh pr view`.
+These commands use REST only when the install state records the cloud profile.
+When a `provider_unavailable` blocker names `rh install --target claude
+--profile cloud`, run that command first.
 
-GitHub REST exposes Development sidebar connection history. The full closing
-issue set, including links from PR body keywords, requires GitHub GraphQL.
-On the cloud profile, `rh publication merge` stops before any GitHub write.
+The merge reads the closing issues from the keywords that GitHub marks in the
+rendered PR body and from the active Development sidebar connections. It stops
+before any GitHub write when REST cannot prove the set
+(`closing_references_incomplete`), for example when the PR has a closing keyword
+and its base changed. Then hand off the merge.
 Above round 5, `rh review publish` accepts an owner record on the PR or on an
 issue with a verified active Development sidebar connection. When REST
 cannot prove that connection, run the step on the local host or connect to
@@ -88,8 +91,8 @@ GraphQL-blocked step:
    container.
 3. Build one bounded hand-off packet containing:
    - Goal and the exact local-host command to run (for example
-     `rh seats council`, `rh board dispatch`, `rh review collect`,
-     `rh board merge`, or `rh quota`).
+     `rh seats council`, `rh board dispatch`, `rh review collect`, or
+     `rh quota`).
    - Repository (`owner/repo`) and issue or PR number and URL.
    - Branch name and exact head commit SHA.
    - File scope and forbidden areas.

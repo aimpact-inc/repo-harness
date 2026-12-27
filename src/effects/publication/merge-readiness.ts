@@ -346,7 +346,9 @@ export function collectPullRequestReadinessEvidence(input: PullRequestReadinessI
   } catch (error) {
     if (!(error instanceof MergeReadinessError)) throw error;
     // Each provider field check names its field; the blocker keeps that local name so a refusal shows it.
-    return { readiness: readinessProjection(input, null, error.code, error.code === 'provider_data_incomplete' ? error.detail : undefined) };
+    // A provider_unavailable message can hold provider text, so only an explicit detail passes.
+    return { readiness: readinessProjection(input, null, error.code,
+      error.code === 'provider_data_incomplete' || error.detail !== error.message ? error.detail : undefined) };
   }
 }
 

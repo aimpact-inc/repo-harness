@@ -536,8 +536,20 @@ test('merge-readiness review threads split by recorded install profile with no c
         return source(args);
       },
     });
-    expect(localFailed.blockers.map(blocker => blocker.code)).toEqual(['provider_unavailable']);
+    expect(localFailed.blockers).toEqual([{ code: 'provider_unavailable', attention_owner: 'external' }]);
     expect(localFailedCalls.some(args => args[1]?.includes('/ccr/review_threads'))).toBe(false);
+
+    // A cloud session that does not record the cloud profile gets the fix, and no provider text.
+    const unrecorded = collectPullRequestMergeReadiness({
+      ...input,
+      env: localEnv,
+      gh_runner: args => args[1] === 'graphql'
+        ? { status: 1, stdout: '', stderr: 'gh: GitHub GraphQL is not available from Claude Code sessions; use the REST API (HTTP 403)' }
+        : source(args),
+    });
+    expect(unrecorded.blockers.map(blocker => blocker.code)).toEqual(['provider_unavailable']);
+    expect(unrecorded.blockers[0]?.detail).toContain('rh install --target claude --profile cloud');
+    expect(unrecorded.blockers[0]?.detail).not.toContain('use the REST API');
 
     // Cloud profile: reads REST comments + ccr/review_threads, never calls GraphQL, fails closed on CCR failure.
     for (const [scenario, expected] of [

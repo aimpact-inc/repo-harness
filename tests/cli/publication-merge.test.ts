@@ -17,6 +17,7 @@ import {
   POLICY_ON,
   REPOSITORY,
   REPOSITORY_ID,
+  closingMarkup,
   fakeGhResponse,
   installFakeGh,
   isMergeMutation,
@@ -253,17 +254,6 @@ describe('publication merge refusals send no merge request', () => {
     expect(calls.some(args => args[1]?.includes('/timeline?'))).toBe(false);
   });
 
-  test('cloud merge requires the full closing issue set before any provider call', () => {
-    const home = mkdtempSync(join(scratch, 'cloud-home-'));
-    const env = { ...process.env, HOME: home, REPO_HARNESS_HOME: join(home, '.repo-harness') };
-    recordPluginSelection(env, ['architecture', 'product'], ['architecture', 'product'], 'cloud');
-    const { result, calls } = mergeInProcess(passingScenario(), { env });
-    expect(result.document).toMatchObject({ ok: false, exit_code: 4, error: 'closing_references_incomplete' });
-    expect(failureOf(result).message).toContain('GitHub REST cannot establish the full closing issue set');
-    expect(failureOf(result).message).toContain('local host or through Remote Control');
-    expect(calls).toEqual([]);
-  });
-
   test('manual Development-sidebar closing connections are reconciled before merge', () => {
     const closingIssues = [{ number: 12, manual: true }];
     const mismatch = mergeInProcess(passingScenario({ body: 'Refs #12', closingIssues }));
@@ -298,6 +288,80 @@ describe('publication merge refusals send no merge request', () => {
       gh_runner: (args) => { calls.push([...args]); return { status: 0, stdout: '{}' }; } });
     expect(result.document).toMatchObject({ ok: false, exit_code: 4, error: 'invalid_selection' });
     expect(calls).toEqual([]);
+  });
+});
+
+describe('publication merge on the cloud install profile', () => {
+  const home = mkdtempSync(join(tmpdir(), 'repo-harness-publication-merge-cloud-'));
+  const env = { ...process.env, HOME: home, REPO_HARNESS_HOME: join(home, '.repo-harness') };
+  beforeAll(() => { recordPluginSelection(env, ['architecture', 'product'], ['architecture', 'product'], 'cloud'); });
+  afterAll(() => rmSync(home, { recursive: true, force: true }));
+  // The GraphQL links stay empty, so a test passes only on the REST reads.
+  const cloudMerge = (overrides: Partial<PublicationMergeScenario>) => {
+    const run = mergeInProcess(passingScenario({ closingIssues: [], ...overrides }), { env });
+    expect(run.calls.some(args => args[1] === 'graphql')).toBe(false);
+    return run;
+  };
+  const sidebar = (event: string, number: number) => ({ event, subject: { number, repository: { full_name: REPOSITORY } } });
+  const closes7 = { body: 'Closes #7', rendered: { html: `<p>${closingMarkup(7)}</p>` } };
+  const nothing = { body: 'Refs #7', rendered: { html: '<p>Refs #7</p>' } };
+
+  test.each([
+    ['a keyword that GitHub marks', closes7],
+    ['nothing to close', nothing],
+    ['an empty body', { body: '', rendered: { html: null } }],
+    ['two marked issues, one after a colon', { body: 'Closes: #7\nCloses #8',
+      rendered: { html: `<p>${closingMarkup(7).replace('</span> ', '</span>: ')}<br>${closingMarkup(8)}</p>` } }],
+    ['an issue in another repository', { body: 'Closes other/repo#7', rendered: { html: `<p>${closingMarkup(7, 'other/repo')}</p>` } }],
+    ['a sidebar link that the body also names', { ...closes7, closingTimelinePages: [[sidebar('connected', 7)]] }],
+    ['a sidebar link that was removed', { ...nothing, closingTimelinePages: [[sidebar('connected', 9), sidebar('disconnected', 9)]] }],
+    ['a changed base and nothing to close', { ...nothing, closingTimelinePages: [[{ event: 'automatic_base_change_succeeded' }]] }],
+  ] as const)('%s merges once', (_label, overrides) => {
+    const { result, mutations } = cloudMerge(overrides);
+    expect(result.exit_code, JSON.stringify(result.document)).toBe(0);
+    expect(mutations).toHaveLength(1);
+    expect(mutations[0]).toContain(`commit_message=${overrides.body}`);
+  });
+
+  test.each([
+    ['a keyword that GitHub does not mark, such as one in code', { body: '`Closes #7`', rendered: { html: '<p><code>Closes #7</code></p>' } },
+      `commit message closes [${REPOSITORY}#7]`],
+    ['a keyword that closes a pull request', { body: 'Closes #7',
+      rendered: { html: `<p>${closingMarkup(7).replace('closes issue', 'closes pull request').replaceAll('/issues/', '/pull/')}</p>` } },
+      `commit message closes [${REPOSITORY}#7]`],
+    ['a marked link that the commit message does not name', { body: 'Fixes [the bug](https://github.com/example/repo-harness/issues/7)',
+      rendered: { html: `<p>${closingMarkup(7)}</p>` } }, `GitHub links [${REPOSITORY}#7]`],
+    ['an active sidebar link that the body does not name', { ...nothing, closingTimelinePages: [[sidebar('connected', 9)]] },
+      `GitHub links [${REPOSITORY}#9]`],
+  ] as const)('%s is a closing reference mismatch', (_label, overrides, reason) => {
+    const { result, mutations } = cloudMerge(overrides);
+    expect(result.document).toMatchObject({ ok: false, exit_code: 4, error: 'closing_references_mismatch' });
+    expect(failureOf(result).message).toContain(reason);
+    expect(mutations).toHaveLength(0);
+  });
+
+  test.each([
+    ['a keyword after an automatic base change', { ...closes7, closingTimelinePages: [[{ event: 'automatic_base_change_succeeded' }]] }, 'the PR base changed'],
+    ['a keyword after a manual base change', { ...closes7, closingTimelinePages: [[{ event: 'base_ref_changed' }]] }, 'the PR base changed'],
+    ['a sidebar event with no issue identity', { ...nothing, closingTimelinePages: [[{ event: 'connected' }]] }, 'missing its subject repository or issue number'],
+    ['a marked keyword with no issue link', { ...closes7, rendered: { html: closingMarkup(7).replace(/<a .*$/u, '#7') } }, 'has no issue link'],
+    ['a body that GitHub did not render', { ...closes7, rendered: { html: null } }, 'has no rendered body'],
+    ['a body that changed during the read', { ...closes7, rendered: { ...closes7.rendered, body: 'Closes #8' } }, 'body changed during the closing issue read'],
+  ] as const)('%s stops the merge and names the local host', (_label, overrides, reason) => {
+    const { result, mutations } = cloudMerge(overrides);
+    expect(result.document).toMatchObject({ ok: false, exit_code: 4, error: 'closing_references_incomplete' });
+    expect(failureOf(result).message).toContain(reason);
+    expect(failureOf(result).message).toContain('local host or through Remote Control');
+    expect(mutations).toHaveLength(0);
+  });
+
+  test('a failed timeline read and an unresolved thread each stop the merge', () => {
+    const outage = cloudMerge({ ...closes7, closingTimelinePages: ['unavailable'] });
+    expect(outage.result.document).toMatchObject({ ok: false, exit_code: 4, error: 'provider_unavailable' });
+    expect(outage.mutations).toHaveLength(0);
+    const thread = cloudMerge({ ...closes7, unresolvedThreads: 1 });
+    expect(failureOf(thread.result).blockers?.map(blocker => blocker.code)).toEqual(['unresolved_threads']);
+    expect(thread.mutations).toHaveLength(0);
   });
 });
 
