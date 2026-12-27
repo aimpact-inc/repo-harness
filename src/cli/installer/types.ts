@@ -24,6 +24,8 @@ export interface DetectionResult {
   alreadyConfigured: boolean;
   /** Path inspected; surfaced in diagnostic / dry-run output. */
   configPath?: string;
+  /** The `hooks` value of that file; undefined when the file is absent or invalid. */
+  hooks?: unknown;
 }
 
 /**

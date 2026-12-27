@@ -213,20 +213,19 @@ function verificationCommand(target: InitHookTarget, checkUpdates: boolean): str
   return `rh setup check --target ${target}${checkUpdates ? ' --check-updates' : ''} --json`;
 }
 
-/** Agent actions in creation order, plus the action each check produced. */
+/** Agent actions in creation order, plus the action each check produced. The first entry of an id wins in both maps. */
 interface ActionLedger {
-  readonly list: InitHookAction[];
-  /** Check id -> id of the first action generated for that check. */
-  readonly byCheck: Map<string, string>;
+  readonly byId: Map<string, InitHookAction>;
+  readonly byCheck: Map<string, InitHookAction>;
 }
 
 function addAction(actions: ActionLedger, action: InitHookAction, checkIds: readonly string[]): void {
-  if (!actions.list.some((entry) => entry.id === action.id)) actions.list.push(action);
+  if (!actions.byId.has(action.id)) actions.byId.set(action.id, action);
   for (const checkId of checkIds) linkCheck(actions, checkId, action.id);
 }
 
 function linkCheck(actions: ActionLedger, checkId: string, actionId: string): void {
-  if (!actions.byCheck.has(checkId)) actions.byCheck.set(checkId, actionId);
+  if (!actions.byCheck.has(checkId)) actions.byCheck.set(checkId, actions.byId.get(actionId)!);
 }
 
 function statusChecks(
@@ -918,7 +917,7 @@ export function buildSetupCheck(ports: DoctorPorts, opts: InitHookOptions = {}):
   const sourceRoot = resolve(opts.sourceRoot ?? PACKAGE_ROOT);
   const target = opts.target ?? 'both';
   const checkUpdates = opts.checkUpdates === true;
-  const actions: ActionLedger = { list: [], byCheck: new Map() };
+  const actions: ActionLedger = { byId: new Map(), byCheck: new Map() };
 
   const statusReport = opts.statusReport ?? withProcessEnv(opts.env, () => runStatus(cwd));
   const doctorEnv = { ...(opts.env ?? {}), [UPDATE_CHECK_ENV]: checkUpdates ? '1' : undefined };
@@ -970,13 +969,10 @@ export function buildSetupCheck(ports: DoctorPorts, opts: InitHookOptions = {}):
     checkUpdates,
     summary,
     checks,
-    agent_actions: actions.list,
+    agent_actions: [...actions.byId.values()],
     leftovers: { total: legacyItems.length, removable: legacyItems.filter((item) => item.action !== 'report').length },
   };
-  const byId = new Map(actions.list.map((action) => [action.id, action]));
-  const checkActions = new Map<string, InitHookAction>();
-  for (const [checkId, actionId] of actions.byCheck) checkActions.set(checkId, byId.get(actionId)!);
-  return { report, status: statusReport, doctor: doctorReport, tooling: toolingProbe.report, check_actions: checkActions };
+  return { report, status: statusReport, doctor: doctorReport, tooling: toolingProbe.report, check_actions: actions.byCheck };
 }
 
 export function runInitHook(ports: DoctorPorts, opts: InitHookOptions = {}): InitHookReport {

@@ -59,13 +59,13 @@ import {
 import { fetchBotAccess } from "../bots/bots-api";
 import { QuestionsSection } from "../questions/QuestionsSection";
 import {
-  BOARD_CACHE_POLL_MS,
   BOARD_STAGES,
   boardListRepository,
   evaluateBoardAttention,
   fetchBoard,
   fetchBoardParents,
   fetchBoardSeats,
+  pollBoardCache,
   findingItem,
   itemStage,
   itemTerminals,
@@ -234,21 +234,14 @@ export function BoardPage(props: BoardPageProps) {
     if (!o || !rid || (props.initialParents && props.initialSeats)) {
       return;
     }
-    const ctrl = new AbortController();
-    const run = () => {
-      void fetchBoardParents(o, rid, ctrl.signal).then((res) => {
-        if (!ctrl.signal.aborted) parentsRead.set({ key: rid, read: res });
+    return pollBoardCache((signal) => {
+      void fetchBoardParents(o, rid, signal).then((res) => {
+        if (!signal.aborted) parentsRead.set({ key: rid, read: res });
       });
-      void fetchBoardSeats(o, rid, ctrl.signal).then((res) => {
-        if (!ctrl.signal.aborted) seatsRead.set({ key: rid, read: res });
+      void fetchBoardSeats(o, rid, signal).then((res) => {
+        if (!signal.aborted) seatsRead.set({ key: rid, read: res });
       });
-    };
-    run();
-    const timer = setInterval(run, BOARD_CACHE_POLL_MS);
-    return () => {
-      clearInterval(timer);
-      ctrl.abort();
-    };
+    });
   });
 
   const curParents = computed<BoardParentsRead | null>(() => {
@@ -291,18 +284,11 @@ export function BoardPage(props: BoardPageProps) {
     const _tick = props.refreshTick;
     if (!o || !sub || props.initialBoard) return;
     const key = `${sub.repository_id}#${sub.parent}`;
-    const ctrl = new AbortController();
-    const run = () => {
-      void fetchBoard(o, sub, ctrl.signal).then((res) => {
-        if (!ctrl.signal.aborted) boardRead.set({ key, read: res });
+    return pollBoardCache((signal) => {
+      void fetchBoard(o, sub, signal).then((res) => {
+        if (!signal.aborted) boardRead.set({ key, read: res });
       });
-    };
-    run();
-    const timer = setInterval(run, BOARD_CACHE_POLL_MS);
-    return () => {
-      clearInterval(timer);
-      ctrl.abort();
-    };
+    });
   });
 
   // Effect for Office checklist bot-access
@@ -329,23 +315,16 @@ export function BoardPage(props: BoardPageProps) {
     const _tick = props.refreshTick;
     if (layout() !== "office" || props.initialBbs !== undefined || !props.origin) return;
     const read = props.readBbsHome ?? fetchBbsHome;
-    let live = true;
-    const run = () => {
+    return pollBoardCache((signal) => {
       void read().then(
         (home) => {
-          if (live) bbs.set(home.state === "ok" ? home.home : null);
+          if (!signal.aborted) bbs.set(home.state === "ok" ? home.home : null);
         },
         () => {
-          if (live) bbs.set(null);
+          if (!signal.aborted) bbs.set(null);
         },
       );
-    };
-    run();
-    const timer = setInterval(run, BOARD_CACHE_POLL_MS);
-    return () => {
-      live = false;
-      clearInterval(timer);
-    };
+    });
   });
 
   // TaskDrawer reads the active board and attention.

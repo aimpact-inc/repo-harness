@@ -15,10 +15,12 @@
  */
 
 import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { isRecord } from '../../core/evidence/is-record';
 import { shellQuote } from '../../core/shell-quote';
+import { readJsonOrEmpty } from './shared';
 import { bunGlobalPackageRoot } from './skill-projection';
+import type { DetectionResult } from './types';
 import { routesForHost, type AdapterHost, type Route } from '../hook/route-registry';
 import { antigravityHookMatcher, renderAntigravityHookCommand } from '../hook/host-adapter';
 import { MANAGED_TAG, POWERSHELL_EXIT_SUFFIX, isRepoHarnessManagedHookCommand } from '../../core/adoption/managed-hook-config';
@@ -179,6 +181,27 @@ export function buildHookEntry(
 export function isManagedEntry(entry: HookEntry): boolean {
   if (!entry || !Array.isArray(entry.hooks)) return false;
   return entry.hooks.some((hook) => isRepoHarnessManagedHookCommand(hook?.command));
+}
+
+/** The `hooks` value of a host config; undefined when the file is absent, blank or invalid. */
+export function readHostHooks(filePath: string): unknown {
+  try {
+    return readJsonOrEmpty<{ hooks?: unknown }>(filePath).hooks;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Detect a hook adapter from one read of its config; the result carries the parsed `hooks` for later checks. */
+export function detectHookAdapter(configPath: string): DetectionResult {
+  const hooks = readHostHooks(configPath);
+  let alreadyConfigured = false;
+  try {
+    alreadyConfigured = Object.values((hooks ?? {}) as HooksByEvent).some(entries => (entries ?? []).some(isManagedEntry));
+  } catch {
+    // A malformed event list: surface configPath but report not-configured.
+  }
+  return { installed: existsSync(dirname(configPath)), alreadyConfigured, configPath, hooks };
 }
 
 /** The Claude status line that rh writes: the quota capture, tagged as rh's. */

@@ -46,6 +46,18 @@ export interface BoardRepositoryOption {
 
 export const BOARD_CACHE_POLL_MS = 3000;
 
+/** Read now, then on a fixed interval. The disposer stops the interval and aborts the reads in flight. */
+export function pollBoardCache(read: (signal: AbortSignal) => void): () => void {
+  const ctrl = new AbortController();
+  const run = () => read(ctrl.signal);
+  run();
+  const timer = setInterval(run, BOARD_CACHE_POLL_MS);
+  return () => {
+    clearInterval(timer);
+    ctrl.abort();
+  };
+}
+
 export function boardListRepository(
   repositories: readonly BoardRepositoryOption[],
   chosenRepository: string | null,

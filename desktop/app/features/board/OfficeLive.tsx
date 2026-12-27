@@ -14,7 +14,7 @@ import { ageWords, localTimeWords } from "../../api/reads";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { Button, Icon, Spinner } from "../../ui";
 import { fetchQuestions, answerQuestion } from "../questions/questions-api";
-import { BOARD_CACHE_POLL_MS, type BoardReason, type BoardRepositoryOption } from "./board-api";
+import { pollBoardCache, type BoardReason, type BoardRepositoryOption } from "./board-api";
 import { openOrchestrator, useConversation } from "../conversation/conversation-api";
 import { addToDraft } from "../conversation/conversation-state";
 import {
@@ -191,18 +191,11 @@ function OfficeRoom(props: OfficeRoomLiveProps) {
     const _tick = props.refreshTick;
     const _again = reread();
     if (!origin || props.initialQuestions) return;
-    const ctrl = new AbortController();
-    const run = () => {
-      void fetchQuestions(origin, repositoryId, ctrl.signal).then(read => {
-        if (!ctrl.signal.aborted && read.ok) questions.set(read.data.questions);
+    return pollBoardCache(signal => {
+      void fetchQuestions(origin, repositoryId, signal).then(read => {
+        if (!signal.aborted && read.ok) questions.set(read.data.questions);
       });
-    };
-    run();
-    const timer = setInterval(run, BOARD_CACHE_POLL_MS);
-    return () => {
-      clearInterval(timer);
-      ctrl.abort();
-    };
+    });
   });
 
   effect(() => {

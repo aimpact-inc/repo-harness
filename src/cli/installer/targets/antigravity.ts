@@ -53,7 +53,7 @@ import { antigravitySeatAgentRecords, defaultPluginSelection, readInstallState, 
 import { enabledPlugins } from '../../../effects/host-config/install-state';
 import { buildAntigravityHooks } from '../managed-entries';
 import { PACKAGE_ROOT } from '../package-root';
-import { bunGlobalPackageRoot, skillLinkMatches } from '../skill-projection';
+import { bunGlobalPackageRoot, skillLinkMatches, skillRows } from '../skill-projection';
 import type { AgentTarget, InstallOptions, TargetId, WriteResult } from '../types';
 
 /** Canonical package root whose catalog, global rules template, and bundled skills Antigravity projects. */
@@ -99,21 +99,8 @@ export function expectedAntigravitySkillProjections(
   const facades = new Set(facadesForSelection(catalog, plugins));
   const placements = hostSkillPlacements(catalog, plugins);
   const selected = new Set([...facades, ...placements.antigravity]);
-  const root = antigravitySkillRoot(home);
-  const projections: AntigravitySkillProjection[] = [
-    { host: 'antigravity', name: catalog.router, owner: 'core', source: sourceRoot, destination: join(root, catalog.router) },
-  ];
-  for (const pkg of catalog.packages) {
-    if (pkg.source === null || !pkg.hosts.includes('antigravity') || !selected.has(pkg.name)) continue;
-    projections.push({
-      host: 'antigravity',
-      name: pkg.name,
-      owner: pkg.owner,
-      source: join(sourceRoot, pkg.source),
-      destination: join(root, pkg.name),
-    });
-  }
-  return projections;
+  return skillRows(catalog, 'antigravity', selected, sourceRoot, antigravitySkillRoot(home))
+    .map(row => ({ host: 'antigravity', ...row }));
 }
 
 function antigravityRecords(env: NodeJS.ProcessEnv) {
