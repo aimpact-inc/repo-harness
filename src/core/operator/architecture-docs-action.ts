@@ -1,7 +1,6 @@
 import { isRecord } from '../evidence/is-record';
 import { publicDevActivityText } from '../public-projections/public-text';
 import {
-  WORKTREE_CLAUDE_ALLOWED_EDIT_RULES,
   WORKTREE_CLAUDE_CREDENTIAL_FILE_NAMES,
   WORKTREE_CLAUDE_DENIED_READ_RULES,
   WORKTREE_CLAUDE_FILE_TOOLS,
@@ -26,7 +25,7 @@ export type ArchitectureDocsRunMode = (typeof ARCHITECTURE_DOCS_RUN_MODES)[numbe
 export const ARCHITECTURE_DOCS_RUN_STATES = ['running', 'completed', 'failed'] as const;
 export type ArchitectureDocsRunState = (typeof ARCHITECTURE_DOCS_RUN_STATES)[number];
 
-export const ARCHITECTURE_DOCS_DELIVERIES = ['none', 'pull_request', 'local_commit', 'up_to_date'] as const;
+export const ARCHITECTURE_DOCS_DELIVERIES = ['none', 'pull_request', 'local_branch', 'up_to_date'] as const;
 export type ArchitectureDocsDelivery = (typeof ARCHITECTURE_DOCS_DELIVERIES)[number];
 
 export const ARCHITECTURE_DOCS_RUNTIME_IDS = ['claude'] as const;
@@ -48,6 +47,9 @@ export const OPERATOR_ARCHITECTURE_DOCS_RUN_VIEW_ROUTE = new RegExp(
 const REPOSITORY_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const RUN_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
 const COMMIT_SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+/** Each run has its own branch, so a run never replaces the commits of an earlier one. */
+export const ARCHITECTURE_DOCS_BRANCH_PREFIX = 'archctx/docs-steward-' as const;
+const DOCS_BRANCH_PATTERN = new RegExp(`^${ARCHITECTURE_DOCS_BRANCH_PREFIX}[0-9a-f]{8}$`, 'u');
 const HTTPS_URL_PATTERN = /^https:\/\/[^\s<>"]{1,500}$/u;
 const SUMMARY_MAX_CHARS = 600;
 
@@ -93,6 +95,8 @@ export interface ArchitectureDocsRunViewV1 {
   readonly state: ArchitectureDocsRunState;
   readonly delivery: ArchitectureDocsDelivery;
   readonly pr_url: string | null;
+  /** The branch that holds the result: on GitHub with `pr_url`, else in the local repository. */
+  readonly branch: string | null;
   readonly commit_sha: string | null;
   readonly summary: string;
 }
@@ -233,6 +237,7 @@ export function decodeArchitectureDocsRunView(value: unknown): ArchitectureDocsR
       'state',
       'delivery',
       'pr_url',
+      'branch',
       'commit_sha',
       'summary',
     ])
@@ -246,6 +251,7 @@ export function decodeArchitectureDocsRunView(value: unknown): ArchitectureDocsR
     || !oneOf(ARCHITECTURE_DOCS_RUN_STATES, value.state)
     || !oneOf(ARCHITECTURE_DOCS_DELIVERIES, value.delivery)
     || !(value.pr_url === null || (typeof value.pr_url === 'string' && HTTPS_URL_PATTERN.test(value.pr_url)))
+    || !(value.branch === null || (typeof value.branch === 'string' && DOCS_BRANCH_PATTERN.test(value.branch)))
     || !(value.commit_sha === null || (typeof value.commit_sha === 'string' && COMMIT_SHA_PATTERN.test(value.commit_sha)))
     || typeof value.summary !== 'string'
     || value.summary.length > SUMMARY_MAX_CHARS
@@ -262,6 +268,7 @@ export function decodeArchitectureDocsRunView(value: unknown): ArchitectureDocsR
     state: value.state,
     delivery: value.delivery,
     pr_url: value.pr_url as string | null,
+    branch: value.branch as string | null,
     commit_sha: value.commit_sha as string | null,
     summary: value.summary,
   });
@@ -272,8 +279,13 @@ export const ARCHITECTURE_DOCS_MCP_TOOLS = Object.freeze([
   `mcp__${ARCHITECTURE_DOCS_MCP_SERVER}__run_archimap_measure`,
 ] as const);
 
+/**
+ * I2: the session writes only the documents that archctx cannot write: the archimap, the human sections of the module
+ * documents and the ADR front matter. The model changes through ChangeSets, which archctx validates.
+ */
 const ARCHITECTURE_DOCS_ALLOWED_RULES = Object.freeze([
-  ...WORKTREE_CLAUDE_ALLOWED_EDIT_RULES,
+  'Edit(./docs/architecture/**)',
+  'Edit(./docs/adr/**)',
   ...ARCHITECTURE_DOCS_MCP_TOOLS,
 ] as const);
 
@@ -293,43 +305,51 @@ export function architectureDocsClaudeLaunchArgs(): readonly string[] {
   });
 }
 
-const ALLOWED_RH_ARCH_SUBCOMMANDS = new Set([
-  'index',
-  'init',
-  'manifest',
-  'plan',
-  'apply',
-  'hash',
-  'validate',
-  'docs',
-  'projection',
-  'flows',
-  'state-machines',
-  'deps',
-  'constraints',
-  'debt',
-  'resolve',
-  'status',
-  'export',
-]);
+/** The archctx commands that the prompt names, each with its flags. Every other command and flag is refused. */
+const RH_ARCH_COMMANDS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  'index seed': ['--json'],
+  init: ['--json', '--model-only', '--infer', '--name'],
+  'manifest plan': ['--json', '--id', '--decisions'],
+  plan: ['--json', '--id', '--operations-file'],
+  apply: ['--json', '--id', '--approved', '--expected-worktree-digest'],
+  hash: ['--json', '--path'],
+  validate: ['--json'],
+  'docs anchors': ['--json'],
+  'docs adopt': ['--json', '--profile'],
+  'flows check': ['--json'],
+  'projection check': ['--json'],
+  'projection apply': ['--json'],
+  'projection adopt': ['--json', '--adoption-plan-id'],
+});
+const FLAGS_WITHOUT_VALUE: ReadonlySet<string> = new Set(['--json', '--model-only', '--infer', '--approved']);
 
-const ALLOWED_RH_CAPABILITY_SUBCOMMANDS = new Set(['resolve', 'context']);
+export type ArchitectureDocsCommandRefusal = 'command_not_allowed' | 'argument_not_allowed' | 'path_outside_worktree';
 
-/** Strict argv allowlist for the MCP `run_rh_arch` tool (no shell, no publish/push/delete). */
-export function isAllowedRhArchInvocation(argv: readonly string[]): boolean {
-  if (argv.length < 2 || argv.some(arg => typeof arg !== 'string' || arg.length === 0 || arg.includes('\0'))) {
-    return false;
+/**
+ * Why the MCP `run_rh_arch` tool refuses a call, or null.
+ *
+ * I1: some archctx flags read a file and print it (`resolve --paths-from`, `plan --body-file`), which passes the Read
+ * rules of the session. So the ChangeSet operations arrive on stdin (`--operations-file -`) and no other file is read.
+ */
+export function architectureDocsCommandRefusal(argv: unknown): ArchitectureDocsCommandRefusal | null {
+  if (!Array.isArray(argv) || !argv.every((arg): arg is string => typeof arg === 'string' && arg.length > 0 && !arg.includes('\0'))) {
+    return 'argument_not_allowed';
   }
-  const [group, sub] = argv;
-  if (group === 'arch') {
-    if (!ALLOWED_RH_ARCH_SUBCOMMANDS.has(sub!)) return false;
-    if (sub === 'projection' && argv[2] === 'publish') return false;
-    return true;
+  const [group, first, second] = argv as readonly string[];
+  if (group !== 'arch' || first === undefined) return 'command_not_allowed';
+  const command = [`${first} ${second ?? ''}`, first].find(name => Object.hasOwn(RH_ARCH_COMMANDS, name));
+  if (command === undefined) return 'command_not_allowed';
+  const flags = RH_ARCH_COMMANDS[command]!;
+  for (let index = 1 + command.split(' ').length; index < argv.length; index += 1) {
+    const flag = argv[index]!;
+    if (!flags.includes(flag)) return 'argument_not_allowed';
+    if (FLAGS_WITHOUT_VALUE.has(flag)) continue;
+    index += 1;
+    const value = argv[index];
+    if (value === undefined || (value === '-') !== (flag === '--operations-file')) return 'argument_not_allowed';
+    if (/^(?:[/\\~]|[A-Za-z]:)/u.test(value) || value.split(/[/\\]/u).includes('..')) return 'path_outside_worktree';
   }
-  if (group === 'capability') {
-    return ALLOWED_RH_CAPABILITY_SUBCOMMANDS.has(sub!);
-  }
-  return false;
+  return null;
 }
 
 export function sanitizeArchitectureDocsSummary(raw: string): string {
@@ -344,6 +364,8 @@ export interface ArchitectureDocsPromptInput {
   readonly unappliedAdrs: number;
   readonly archimapPresent: boolean;
   readonly existingAdrPaths: readonly string[];
+  /** The JSON Schemas of a node, a relation and a flow, as archctx publishes them. */
+  readonly schemas: Readonly<Record<'node' | 'relation' | 'flow', unknown>>;
 }
 
 export function renderArchitectureDocsAgentPrompt(input: ArchitectureDocsPromptInput): string {
@@ -357,7 +379,15 @@ export function renderArchitectureDocsAgentPrompt(input: ArchitectureDocsPromptI
     'HARD RULES:',
     '- Use only the served tools `run_rh_arch` and `run_archimap_measure` for CLI commands (never run bare `archctx` and never call Bash).',
     '- NEVER invent or create new ADR files from source code. Only normalize frontmatter (`archcontext.adr/v1`) and populate accurate `appliesTo` node IDs on existing ADR files listed above.',
+    '- Edit and Write work only under `docs/architecture/` and `docs/adr/`. Change every file under `.archcontext/` through a ChangeSet.',
     '- Never hand-edit generated regions marked by ArchContext; update them through `run_rh_arch` (`projection adopt` or `projection apply`).',
+    'HOW TO CHANGE THE MODEL:',
+    '- Plan one ChangeSet at a time: `["arch", "plan", "--id", "changeset.<name>", "--operations-file", "-", "--json"]`, with the operations in the `operations` argument of `run_rh_arch`. An operation is `{"op":"create_entity"|"update_entity_fields"|"delete_entity","path":".archcontext/model/nodes/<id>.yaml","expectedHash":"missing" or the hash,"body":"<the complete YAML document>"}`; a delete has no body. Relations are in `.archcontext/model/relations/`, flows in `.archcontext/model/flows/`.',
+    '- Read the hash of an existing file with `["arch", "hash", "--path", "<file>"]`.',
+    '- Then call `["arch", "apply", "--id", "<the same id>", "--approved", "--expected-worktree-digest", "<draft.base.worktreeDigest of the plan>", "--json"]`.',
+    '- When apply answers `native-context-model-invalid`, call `["arch", "validate", "--json"]`: errors that were there before also block an apply. Put their repair in the same ChangeSet.',
+    '- A capability needs `extensions.contractFiles.agents` and `extensions.contractFiles.claude` (the AGENTS.md and CLAUDE.md path of its main folder; the files need not exist), a `component.*` node with it as `parent`, a relation between two of its nodes, and one flow: `applicability: required` with steps that name real symbols, or `not-applicable` with a `rationale`.',
+    ...(['node', 'relation', 'flow'] as const).map(name => `- Schema of a ${name}: ${JSON.stringify(input.schemas[name])}`),
     'STEPS:',
     '1. Call `run_rh_arch` with `["arch", "index", "seed", "--json"]`.',
     ...(input.action === 'bootstrap_model'
@@ -366,13 +396,13 @@ export function renderArchitectureDocsAgentPrompt(input: ArchitectureDocsPromptI
           ...(input.existingAdrPaths.length > 0
             ? ['   Bind `docs/adr` in `.archcontext/manifest.yaml` with `["arch", "manifest", "plan", "--id", "changeset.manifest.decisions", "--decisions", "docs/adr"]` and `apply`, then normalize existing ADR frontmatter and accurate `appliesTo` node IDs without creating any new ADR files.']
             : []),
-          '   Author semantic capabilities, layers, components, relations, and P1/P2 flows via `["arch", "plan", ...]` and `["arch", "apply", ...]`, then generate module documents via `["arch", "projection", "apply", "--json"]` (or preview `["arch", "docs", "adopt", "--profile", "repo-harness/v1"]` and `["arch", "projection", "adopt", "--json", "--adoption-plan-id", "<id>"]`).',
+          '   Author semantic capabilities, layers, components, relations, and P1/P2 flows with ChangeSets, then generate module documents via `["arch", "projection", "apply", "--json"]` (or preview `["arch", "docs", "adopt", "--profile", "repo-harness/v1"]` and `["arch", "projection", "adopt", "--json", "--adoption-plan-id", "<id>"]`).',
         ]
       : [
           '2. Run `["arch", "docs", "anchors", "--json"]` and `["arch", "flows", "check", "--json"]`. Repair stale citations in human sections of `docs/architecture/modules/**/*.md`, repair unapplied or dangling `appliesTo` references on existing `docs/adr/ADR-*.md` (never create new ADRs), and run `["arch", "projection", "apply", "--json"]`.',
         ]),
-    '3. Call `run_archimap_measure` and create or refresh `docs/architecture/archimap.html` linking each overview module to `modules/<domain>/<capability>.md`.',
-    '4. Verify with `["arch", "validate", "--format", "json"]` and `["arch", "projection", "check", "--json"]`. Report a concise summary of what changed.',
+    '3. Call `run_archimap_measure` (`modules` holds the grouping while no map exists) and create or refresh `docs/architecture/archimap.html` linking each overview module to `modules/<domain>/<capability>.md`.',
+    '4. Verify with `["arch", "validate", "--json"]` and `["arch", "projection", "check", "--json"]`. Report a concise summary of what changed.',
   ];
   return lines.join('\n');
 }
