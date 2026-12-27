@@ -12,7 +12,7 @@ import { CommandLine } from "../../components/CommandLine";
 import { ExternalLink } from "../../components/ExternalLink";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { Alert, AlertDescription, Badge, Button, Card } from "../../ui";
-import { impactLines, impactTargets, type MapLayerId } from "./architecture-map-layers";
+import { impactLines, impactTargets, violationsComplete, type MapLayerId } from "./architecture-map-layers";
 
 export type CountUnit = "file" | "commit" | "node" | "relation" | "decision" | "module";
 
@@ -213,6 +213,10 @@ export function FactList(props: {
   );
 }
 
+/** Names the commit of a violation list, because the working tree has its own section. */
+export const atCommit = (title: string, map: ArchitectureMapV1) =>
+  t("architecture.atCommit", { title, commit: map.commit.slice(0, 7) });
+
 export function InspectorSectionHeading(props: { readonly title: string }) {
   return <Text class="text-sm font-semibold text-strong pt-2">{props.title}</Text>;
 }
@@ -374,7 +378,12 @@ function RelatedPullRequests(props: {
   );
 }
 
+/** What an empty violation list says: a check that did not run is not a pass. */
+export const noViolations = (map: ArchitectureMapV1) =>
+  t(violationsComplete(map) ? "architecture.inspector.none" : "architecture.inspector.noneMeasured");
+
 export function Violations(props: {
+  readonly map: ArchitectureMapV1;
   readonly facts: readonly Fact[];
   readonly source?: boolean;
 }) {
@@ -383,7 +392,7 @@ export function Violations(props: {
     <View class="gap-2">
       <If
         when={props.facts.length > 0}
-        else={<Text class="text-xs text-muted-foreground">{t("architecture.inspector.none")}</Text>}
+        else={<Text class="text-xs text-muted-foreground">{noViolations(props.map)}</Text>}
       >
         <FactList facts={props.facts} layer="violations" source={props.source} />
       </If>
@@ -533,8 +542,8 @@ export function NodeDetails(props: {
             />
             <InspectorSectionHeading title={t("architecture.inspector.pullRequests")} />
             <RelatedPullRequests map={props.map} nodeId={item().id} />
-            <InspectorSectionHeading title={t("architecture.layer.violations")} />
-            <Violations facts={facts()} />
+            <InspectorSectionHeading title={atCommit(t("architecture.layer.violations"), props.map)} />
+            <Violations map={props.map} facts={facts()} />
             <NodeRelations map={props.map} nodeId={item().id} names={names()} />
           </View>
         );

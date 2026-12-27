@@ -23,9 +23,10 @@ import {
   type SelectOption,
 } from "../../ui";
 import { ArchitectureLayers } from "./ArchitectureLayers";
-import { counted, Gap, Note } from "./ArchitectureMapParts";
+import { atCommit, counted, Gap, Note } from "./ArchitectureMapParts";
 import { ArchitectureModules } from "./ArchitectureModules";
 import { ArchitectureStewardPanel, createArchitectureSteward } from "./ArchitectureStewardPanel";
+import { createArchitectureWorktree } from "./ArchitectureWorktreeSection";
 import { ArchitectureSequence } from "./ArchitectureSequence";
 import { ArchitectureTopology } from "./ArchitectureTopology";
 import {
@@ -41,8 +42,10 @@ import {
   modulesLayerView,
   truncatedParts,
   violationItems,
+  violationsComplete,
   type MapLayerId,
 } from "./architecture-map-layers";
+import { graphKey } from "./architecture-worktree";
 
 /** The base maps of the map view. The module drawer shows the sequence of its module. */
 const MAP_BASES = ["modules", "layers", "sequence", "topology"] as const;
@@ -50,6 +53,8 @@ export type ArchitectureBaseMap = (typeof MAP_BASES)[number];
 
 export interface ArchitectureMapSummary {
   readonly commit: string;
+  /** `graphKey` of the map: the selections belong to it. */
+  readonly graph: string;
   readonly collectedAt: string;
   readonly headRef: string | null;
   readonly archctxVersion: string;
@@ -92,7 +97,11 @@ function layerCount(
         })
       : null;
   }
-  if (layer === "violations") return String(violationItems(map));
+  if (layer === "violations") {
+    const items = violationItems(map);
+    if (violationsComplete(map)) return String(items);
+    return items === 0 ? null : `≥${items}`;
+  }
   if (layer === "pull_requests") {
     const impact =
       pullRequests.state === "ok"
@@ -268,6 +277,9 @@ function ViolationsLayerSummary(props: { readonly map: ArchitectureMapV1 }) {
 
   return (
     <View testID="arch-layer-summary-violations" class="gap-1.5">
+      <Text class="text-xs font-semibold text-strong">
+        {atCommit(t("architecture.layer.violations"), props.map)}
+      </Text>
       {debt.state === "ok" ? (
         <Text class="text-sm text-foreground">
           {t("architecture.layer.violations.debt", { count: debt.items.length })}
@@ -624,7 +636,15 @@ export function ArchitectureMap(props: {
   const picked = signal<number | null>(null);
   const flow = signal<string | null>(null);
 
+  let source: string | null = null;
   effect(() => {
+    // A return to a repository or a server waits for its new answer. A refresh keeps the map on screen.
+    const nextSource = JSON.stringify([props.origin, props.repositoryId]);
+    if (source !== null && source !== nextSource) {
+      result.set(null);
+      shown.set(null);
+    }
+    source = nextSource;
     if (props.initialMap) {
       result.set({ repositoryId: props.repositoryId, read: { state: "ok", map: props.initialMap } });
       shown.set({ repositoryId: props.repositoryId, map: props.initialMap });
@@ -682,6 +702,7 @@ export function ArchitectureMap(props: {
         ? null
         : {
             commit: m.commit,
+            graph: graphKey(m),
             collectedAt: m.collected_at,
             headRef: m.head_ref,
             archctxVersion: m.archctx_version,
@@ -706,6 +727,7 @@ export function ArchitectureMap(props: {
     const cur = result();
     return cur?.repositoryId === props.repositoryId ? cur.read : null;
   };
+  const refreshed = () => currentRead()?.state === "ok";
 
   return (
     <View testID="arch-map-view" class="flex-1 flex-col gap-3 min-h-0">
@@ -761,7 +783,19 @@ export function ArchitectureMap(props: {
             onSwitchBase: (nextBase) => base.set(nextBase),
             onOpenModuleSequence: (moduleId) => props.onModule(moduleId),
           });
-          const steward = () => <ArchitectureStewardPanel steward={contract} />;
+          const worktree = createArchitectureWorktree({
+            get map() { return m(); },
+            get refreshed() { return refreshed(); },
+            get selectedId() {
+              const view = activeView();
+              return view === "modules" || view === "layers" ? props.selections[view]?.id ?? null : null;
+            },
+            onShowLane: (id) => {
+              base.set("layers");
+              props.select({ view: "layers", scope: "", id });
+            },
+          });
+          const steward = () => <ArchitectureStewardPanel steward={contract} worktree={worktree} />;
 
           return (
             <View class="flex-1 flex-col gap-3 min-h-0">
@@ -794,6 +828,7 @@ export function ArchitectureMap(props: {
                   map={m()}
                   layer={layer()}
                   pullRequest={pullRequest()}
+                  refreshed={refreshed()}
                   selectedId={props.selections.modules?.id ?? null}
                   onSelect={(id) => props.select({ view: "modules", scope: "", id })}
                   lead={steward}
@@ -806,6 +841,7 @@ export function ArchitectureMap(props: {
               <If when={activeView() === "layers"}>
                 <ArchitectureLayers
                   map={m()}
+                  refreshed={refreshed()}
                   selectedId={props.selections.layers?.id ?? null}
                   onSelect={(id) => props.select({ view: "layers", scope: "", id })}
                   lead={steward}

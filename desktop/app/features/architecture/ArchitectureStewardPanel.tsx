@@ -7,6 +7,7 @@ import type {
 import { refusalText } from "../../api/refusal-text";
 import { t } from "../../i18n";
 import { Badge, Button, Card, Separator, type BadgeVariant } from "../../ui";
+import { ArchitectureWorktreeSection, type ArchitectureWorktree } from "./ArchitectureWorktreeSection";
 import type { MapLayerId } from "./architecture-map-layers";
 import {
   ARCHITECTURE_REPAIR_POLL_MS,
@@ -217,10 +218,12 @@ export function createArchitectureSteward(props: ArchitectureStewardProps) {
   return { drift, driftRead, allFindings, selectedFindingId, repairsByFinding, dispatchError, selectFinding, handleDispatchRepair };
 }
 
-export function ArchitectureStewardPanel(props: { readonly steward: ArchitectureSteward }) {
+export function ArchitectureStewardPanel(props: { readonly steward: ArchitectureSteward; readonly worktree: ArchitectureWorktree }) {
   const { drift, driftRead, allFindings, selectedFindingId, repairsByFinding, dispatchError, selectFinding, handleDispatchRepair } = props.steward;
   return (
     <View testID="arch-steward-panel" class="gap-2.5">
+      <ArchitectureWorktreeSection worktree={props.worktree} />
+      <Separator />
       <View class="flex-row flex-wrap items-center gap-2">
         <If when={drift()}>
           {(cur) => (

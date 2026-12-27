@@ -66,6 +66,11 @@ export function violationItems(map: ArchitectureMapV1): number {
     + (layerDirection.state === 'ok' ? layerDirection.edges.length : 0);
 }
 
+/** Every violation check ran. Without it, a count is a lower bound and an empty list is no proof. */
+export function violationsComplete(map: ArchitectureMapV1): boolean {
+  return Object.values(map.layers.violations).every(part => part.state === 'ok');
+}
+
 /** The changed paths of `impact` that a node of `ids` owns, each once. */
 export function impactPaths(impact: ArchitectureImpactV1, ids: ReadonlySet<string>): number {
   return impact.paths.filter(path => path.owners.some(id => ids.has(id))).length;

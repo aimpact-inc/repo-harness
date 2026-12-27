@@ -28,6 +28,7 @@ import { saveSceneSvg } from "./architecture-api";
 import { archctxCode, mapLayerView, type MapLayerId } from "./architecture-map-layers";
 import { runtimePlacement, type RuntimePlacement } from "./architecture-runtime";
 import type { SceneBox } from "./architecture-scene";
+import { graphKey } from "./architecture-worktree";
 import {
   fragmentTag,
   layoutSequence,
@@ -517,13 +518,13 @@ function FlowSequence(props: ArchitectureSequenceProps) {
         }
       >
         <ArchitectureDiagram
-          sceneKey={`seq:${props.map.commit}:${flow().id}`}
+          sceneKey={`seq:${graphKey(props.map)}:${flow().id}`}
           label={t("architecture.sequence.label")}
           scene={layout()!.scene}
           view={boxView}
           selected={selected()}
           emphasis={emphasis()}
-          selectableRoutes
+          routeSelectable={() => true}
           onSelect={(id) => props.onSelect(flow().id, id)}
           legend={sequenceLegend()}
           actions={
