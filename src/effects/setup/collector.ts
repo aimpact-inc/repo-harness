@@ -26,6 +26,7 @@ import { decodeAgentRuntimeProbe, type AgentRuntimeProbeV1, type AgentRuntimesCa
 export const SETUP_INTERVAL_MS = 10 * 60_000;
 export const SETUP_TIMEOUT_MS = 90_000;
 const SETUP_STDOUT_LIMIT = 4 * 1024 * 1024;
+const SETUP_STDERR_LIMIT = 64 * 1024;
 const SETUP_TERMINATION_GRACE_MS = 500;
 
 export const SETUP_CHILD_ARGV = Object.freeze([fileURLToPath(new URL('../../cli/commands/setup-check-child.ts', import.meta.url))] as const);
@@ -34,18 +35,23 @@ export const AGENT_RUNTIME_PROBE_ARGV = Object.freeze([fileURLToPath(new URL('./
 export const AGENT_RUNTIME_PROBE_TIMEOUT_MS = 60_000;
 
 export type SetupProcessFailure = 'timeout' | 'failed' | 'aborted';
-export type SetupProcessResult = { readonly ok: true; readonly stdout: string } | { readonly ok: false; readonly code: SetupProcessFailure };
+export type SetupProcessResult = { readonly ok: true; readonly stdout: string } | {
+  readonly ok: false; readonly code: SetupProcessFailure;
+  /** The error text of a child that exited with a failure; only with `capture_stderr`. */
+  readonly stderr?: string;
+};
 export type SetupProcessRunner = (
   argv: readonly string[],
   options: {
     readonly cwd: string; readonly env: NodeJS.ProcessEnv; readonly timeout_ms: number; readonly signal: AbortSignal;
     /** The owner name in the process-group record; the setup collector by default. */
     readonly service?: string;
+    readonly capture_stderr?: boolean;
   },
 ) => Promise<SetupProcessResult>;
 
 /**
- * Spawn `bun <argv>` with no shell, no stdin and no stderr capture. On POSIX the
+ * Spawn `bun <argv>` with no shell and no stdin; stderr is dropped unless the caller captures it. On POSIX the
  * child leads its own registered process group; a deadline, abort or oversized
  * stdout terminates that group (Windows: the `taskkill /T` tree) before settling.
  */
@@ -55,7 +61,7 @@ export const runSetupProcess: SetupProcessRunner = (argv, options) => new Promis
   let child: ReturnType<typeof spawn>;
   try {
     child = spawnRegisteredProcessGroup(options.service ?? 'setup-collector', () => spawn(process.execPath, [...argv], {
-      cwd: options.cwd, env: options.env, stdio: ['ignore', 'pipe', 'ignore'], detached: group, windowsHide: true,
+      cwd: options.cwd, env: options.env, stdio: ['ignore', 'pipe', options.capture_stderr === true ? 'pipe' : 'ignore'], detached: group, windowsHide: true,
     }));
   } catch {
     settle({ ok: false, code: 'failed' });
@@ -92,10 +98,13 @@ export const runSetupProcess: SetupProcessRunner = (argv, options) => new Promis
     if (size > SETUP_STDOUT_LIMIT) { terminate('failed'); return; }
     chunks.push(chunk);
   });
+  let stderr = '';
+  child.stderr?.setEncoding('utf8').on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-SETUP_STDERR_LIMIT); });
   child.once('error', () => finish(failure ?? { ok: false, code: 'failed' }));
   child.once('close', (code) => {
     if (failure !== null) return;
-    finish(code === 0 ? { ok: true, stdout: Buffer.concat(chunks).toString('utf8') } : { ok: false, code: 'failed' });
+    finish(code === 0 ? { ok: true, stdout: Buffer.concat(chunks).toString('utf8') }
+      : { ok: false, code: 'failed', ...(options.capture_stderr === true ? { stderr } : {}) });
   });
 });
 

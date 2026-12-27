@@ -1,6 +1,6 @@
 import { parseClosingReferences } from '../publication/closing-references';
 import type { AcceptanceMergeSwitch } from '../publication/acceptance-merge-policy';
-import type { PullRequestReadinessV2 } from '../publication/merge-readiness';
+import type { PullRequestReadinessV2, RequiredCheckBucketV1 } from '../publication/merge-readiness';
 import type { AutopilotMergeGateV1, AutopilotStateV1 } from './autopilot';
 import type { BoardExternalBlockerV1, BoardMergeHoldParkV1, BoardMergeHoldV1 } from './merge-hold';
 import type { PlanBlockV3 } from './plan-block';
@@ -17,7 +17,7 @@ import type { BoardTier } from './tier';
 
 export const ACCEPTANCE_RECORD_HEADER = 'repo-harness acceptance record';
 
-/** One required status context of the base protection and the state of its newest check run on the head. */
+/** One required status context and the state of its reports on the head. */
 export interface BoardRequiredContextV1 {
   readonly name: string;
   readonly status: 'success' | 'failure' | 'pending' | 'missing';
@@ -25,8 +25,8 @@ export interface BoardRequiredContextV1 {
 
 /**
  * The join of every required context: `missing` when one has no run, else `pending` when one is not complete, else `failure` when one
- * failed, else `success`. `completed_at` is the newest completion of the failed runs, or of all runs on success. `unavailable`: the
- * protection read of the base gave no context list.
+ * failed, else `success`. `completed_at` is the newest completion of the failed runs, or of all runs on success.
+ * `unavailable` means neither protection contexts nor verified head checks were available.
  */
 export type BoardRequiredCheckV1 =
   | { readonly status: 'success' | 'failure'; readonly completed_at: string; readonly contexts: readonly BoardRequiredContextV1[] }
@@ -409,6 +409,12 @@ export type BoardDailyRunInputV1 =
 export interface BoardReadinessV1 {
   readonly readiness: PullRequestReadinessV2;
   readonly observed_at: string;
+  /** Publication already selected the applicable reports for this PR, including app and workflow identity. */
+  readonly unprotected_checks?: readonly {
+    readonly name: string;
+    readonly bucket: RequiredCheckBucketV1;
+    readonly completed_at: string | null;
+  }[];
 }
 
 export interface BoardInputV1 {

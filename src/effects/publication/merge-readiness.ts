@@ -15,7 +15,9 @@ import {
   collectRequiredCheckFailures,
   observeCommitChecks,
   protectedChecks,
+  readBaseRequiredStatusChecks,
   type CachedRequiredCheckRun,
+  type CommitCheck,
 } from './merge-readiness-checks';
 import { observeBasePolicyFacts } from './merge-readiness-policy';
 import {
@@ -102,8 +104,6 @@ export interface PublicationReadinessInput {
    * of a second contents read. The ref must be the expected base.
    */
   readonly policy_file_at_base?: PolicyFileAtRef;
-  /** Internal effect seam: status checks from the executor's base protection read. */
-  readonly required_status_checks_at_base?: unknown;
   /**
    * A read error that an optional request must not swallow; the caller that
    * owns the transport decides.
@@ -129,21 +129,26 @@ export interface ProviderIdentity {
   readonly mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN';
 }
 
+interface ObservedReadinessFacts extends ProviderMergeReadinessFactsV1 {
+  readonly unprotected_checks?: readonly CommitCheck[];
+}
+
 export function observeProviderReadinessFacts(
   identity: ProviderIdentity,
   receipt: Pick<PullRequestSelectionV2, 'pr_number'>,
   input: PublicationReadinessInput,
   existingReader?: ProviderReader,
-): ProviderMergeReadinessFactsV1 {
+): ObservedReadinessFacts {
   const reader = existingReader ?? readerFor(input);
   if (receipt.pr_number !== identity.pr_number) reader.fail('provider_data_incomplete', 'review target does not match the selected PR');
-  const rollup = observeCommitChecks(identity, reader);
+  const required = readBaseRequiredStatusChecks(identity, reader);
+  const rollup = observeCommitChecks(identity, reader, required === null);
   const cachedRuns = new Map<string, CachedRequiredCheckRun>();
-  const checks = protectedChecks(identity, rollup, input.required_status_checks_at_base, reader, cachedRuns);
-  const checkFailures = collectRequiredCheckFailures(identity, checks, reader, cachedRuns);
+  const checks = protectedChecks(identity, rollup, required, reader, cachedRuns);
+  const checkFailures = collectRequiredCheckFailures(identity, checks, reader, required === null, cachedRuns);
   const { coverage, generated } = observeBasePolicyFacts(identity, input, rollup, reader);
   const boundary = observeRollbackBoundary(identity, reader);
-  return parseProviderReadinessFacts(
+  const facts = parseProviderReadinessFacts(
     identity,
     checks,
     boundary,
@@ -152,6 +157,7 @@ export function observeProviderReadinessFacts(
     coverage,
     generated,
   );
+  return required === null ? { ...facts, unprotected_checks: checks } : facts;
 }
 
 export interface PullRequestReadinessInput extends PublicationReadinessInput {
@@ -285,7 +291,7 @@ function stablePullRequestRound<T>(
 }
 
 interface ReadinessRound {
-  readonly facts: ProviderMergeReadinessFactsV1 | null;
+  readonly facts: ObservedReadinessFacts | null;
   readonly stack: MergeReadinessStackDetailV1;
 }
 
@@ -317,17 +323,32 @@ function stableReadinessRound(input: PullRequestReadinessInput, reader: Provider
 
 /** Ordinary default-branch PRs consume the shared provider decoder without a receipt or Lease. */
 export function collectPullRequestMergeReadiness(input: PullRequestReadinessInput): PullRequestReadinessV2 {
+  return collectPullRequestReadinessEvidence(input).readiness;
+}
+
+/** Keep selected checks internal to the stable observation. The public readiness protocol stays unchanged. */
+export function collectPullRequestReadinessEvidence(input: PullRequestReadinessInput): {
+  readonly readiness: PullRequestReadinessV2;
+  readonly unprotected_checks?: readonly CommitCheck[];
+} {
   selectionOf(input);
   const reader = readerFor(input);
   try {
     const round = stableReadinessRound(input, reader);
-    return round ? readinessProjection(input, round, 'stable') : readinessProjection(input, null, 'changed_during_read');
+    if (!round) return { readiness: readinessProjection(input, null, 'changed_during_read') };
+    const readiness = readinessProjection(input, round, 'stable');
+    const facts = round.facts;
+    if (facts?.unprotected_checks && facts.head_sha === input.expected_head_sha && facts.base_sha === input.expected_base_sha
+      && !readiness.blockers.some(blocker => blocker.code === 'provider_data_incomplete')) {
+      return { readiness, unprotected_checks: facts.unprotected_checks };
+    }
+    return { readiness };
   } catch (error) {
     if (!(error instanceof MergeReadinessError)) throw error;
     // Each provider field check names its field; the blocker keeps that local name so a refusal shows it.
     // A provider_unavailable message can hold provider text, so only an explicit detail passes.
-    return readinessProjection(input, null, error.code,
-      error.code === 'provider_data_incomplete' || error.detail !== error.message ? error.detail : undefined);
+    return { readiness: readinessProjection(input, null, error.code,
+      error.code === 'provider_data_incomplete' || error.detail !== error.message ? error.detail : undefined) };
   }
 }
 

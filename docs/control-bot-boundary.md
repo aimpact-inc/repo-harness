@@ -67,15 +67,48 @@ gets no acceptance pane and no acceptance record.
   `publication.acceptance_merge` is `off` in `.ai/harness/policy.json` on the
   PR base SHA; a missing switch means `on`. With `off`, it exits 3 and merges
   nothing.
-- The executor requires the base protection's required checks and ruleset
-  required checks. On a base with neither, it requires every check that ran
-  on the head. A red or pending check blocks the merge. The executor merges
+- On a protected base, the executor enforces required checks and app identities
+  from classic protection and applicable rulesets. A ruleset can supply all
+  required checks when classic protection lists no contexts. Missing, failed
+  or pending required checks block the merge. See
+  [CI on an unprotected base](#ci-on-an-unprotected-base). The executor merges
   by direct squash only; a base that requires a merge queue
   is not supported. When main moved after the reviewed base, the merge proof
   also needs a git checkout whose `origin` remote git can fetch.
 - The Bot owner manages the GitHub token permissions.
 - Exit codes and the handling of each: the
   [issue-flow orchestrator guide](../assets/skills/repo-harness-issue-flow/references/orchestrator.md).
+
+### CI on an unprotected base
+
+GitHub must report `Branch not protected` (HTTP 404) and return the exact base
+branch with `protected: false` and a valid commit. A generic 404, a failed read
+or an empty protection context list cannot establish this. Publication must
+read every page of branch rules and find no applicable rules. If any rule
+applies, the board and publication block the merge. This includes a required
+PR review or a required status check that already passed.
+
+When no rules apply to the confirmed unprotected base, the board and
+publication use the same check runs and commit statuses for each open PR's
+exact head. At least one check must pass. Every applicable check that ran
+must pass. Skipped and neutral checks alone cannot qualify.
+A failed sibling, a pending or cancelled job, stale
+attempt data or incomplete evidence blocks the merge. The board uses the
+actual completion time for Low acceptance. Review requirements and
+`publication.acceptance_merge` still apply.
+
+For manual recovery in a Seed installation, verify the base name and that
+GitHub can return the branch, protection and rules. If GitHub reports an
+unprotected base with applicable rules, verify the conflicting responses
+before you retry. Resolve any failed or missing CI on the PR head.
+Read the PR again to get its current head and recorded base SHAs.
+Run these commands to read fresh evidence. No migration or policy change
+is needed.
+
+```bash
+rh publication readiness --repository <owner/name> --repository-id <id> --pr <number> --head <head-sha> --base <base-sha> --json
+rh board can-merge --parent <number> --pr <number> --json
+```
 
 ### Required-check coverage
 

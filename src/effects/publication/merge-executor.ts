@@ -250,23 +250,6 @@ function readDefaultBranch(input: PullRequestReadinessInput): string {
   return repository.default_branch;
 }
 
-/**
- * D7: GitHub pins only the head, so a squash can land on a base that moved after
- * the PR's checks ran. Strict status checks are not required: the merge proof
- * names the parent and binds the merge commit to the reviewed head on it
- * (`proveSquashContent`). Returns the status checks read from the protection.
- */
-/**
- * The base protection's required checks, or null for an unprotected base (or a
- * token without Administration read). Readiness then requires every check that ran.
- */
-function readBaseRequiredChecks(input: PublicationMergeInput, branch: string): Record<string, unknown> | null {
-  const value = read(input, ['api', `repos/${input.repository}/branches/${encodeURIComponent(branch)}/protection`], true);
-  if (value === null) return null;
-  const checks = field(value, 'branch protection').required_status_checks;
-  return isObject(checks) ? checks : null;
-}
-
 interface GatingPolicy {
   /** The live tip of the base branch: the gating policy is read there, not at the PR's recorded base. */
   readonly ref: string;
@@ -563,11 +546,9 @@ function prepareMerge(input: PublicationMergeInput): PreparedMerge {
   const defaultBranch = readDefaultBranch(input);
   const gating = readGatingPolicy(input, defaultBranch);
   assertMergeKeepsPolicy(input, gating, defaultBranch);
-  const requiredStatusChecks = readBaseRequiredChecks(input, defaultBranch);
-  // Reuse the protection read, and the policy read when the live tip is the base that readiness reads.
+  // Readiness owns protection and rulesets. Reuse the policy only at the same revision.
   const verdict = collectPullRequestMergeReadiness({ ...input,
-    ...(gating.ref === input.expected_base_sha ? { policy_file_at_base: gating.file } : {}),
-    required_status_checks_at_base: requiredStatusChecks });
+    ...(gating.ref === input.expected_base_sha ? { policy_file_at_base: gating.file } : {}) });
   if (!verdict.ready) {
     throw new Refusal('merge_readiness_blocked', `readiness blockers: ${verdict.blockers.map((blocker) => blocker.code).join(', ')}`, verdict.blockers);
   }

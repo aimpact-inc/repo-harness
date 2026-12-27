@@ -1,6 +1,8 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
@@ -17,18 +19,22 @@ import {
   type EnvironmentChatToolV1,
   type EnvironmentDocZone,
 } from '../../core/operator/environment-chat';
+import type { SeatPoolV1 } from '../../core/board/seats-dispatch/seat-pool';
 import type { SetupSnapshotV2 } from '../../core/setup/types';
 import { publishFileByRename } from '../atomic-append';
 import type { ClaudeMcpServer } from './restricted-claude-session';
 
 /**
  * The served rh tools of one environment chat session (G40). They are the only
- * tools the runtime has: the setup check, the setup repair actions, and the
- * read, write and key update of whitelisted config files. Credentials, login, permissions
+ * tools the runtime has: the setup check, the setup repair actions, the
+ * read, write and key update of whitelisted config files, and the read,
+ * preview and confirmed write of the worker seat tiers. Credentials, login, permissions
  * and deletion are a hard boundary: a call that needs one gets the command for
  * the user, never an action. Each call lands in the ledger of the turn that
  * runs, so the view shows what the agent did without raw arguments.
  */
+
+export type EnvironmentRhResult = { readonly ok: true; readonly stdout: string } | { readonly ok: false; readonly stderr: string };
 
 export type EnvironmentSetupRead =
   | { readonly ok: true; readonly snapshot: SetupSnapshotV2 }
@@ -37,14 +43,15 @@ export type EnvironmentSetupRead =
 export interface EnvironmentChatToolPorts {
   /** A fresh setup check: the setup collector's child, never the cache. */
   readonly check: (signal: AbortSignal) => Promise<EnvironmentSetupRead>;
-  /** Runs `rh <argv>` with no shell; true when it exited 0. */
-  readonly run_rh: (argv: readonly string[], signal: AbortSignal) => Promise<boolean>;
+  /** Runs `rh <argv>` with no shell; `ok` when it exited 0. */
+  readonly run_rh: (argv: readonly string[], signal: AbortSignal) => Promise<EnvironmentRhResult>;
   /** The roots of the registered repositories; a write under one is refused. */
   readonly code_roots: () => readonly string[];
 }
 
 /** The turn that a call belongs to; null between turns, when every acting tool refuses. */
 export interface EnvironmentChatTurnLedger {
+  readonly turn_id: string;
   /** The one repair action that the user sent with this turn; null for a typed turn. */
   readonly action_id: string | null;
   readonly record: (entry: EnvironmentChatToolV1) => void;
@@ -54,6 +61,8 @@ export interface EnvironmentChatToolContext {
   readonly home: string;
   /** The private directory that keeps a copy of each file before the agent overwrites it. */
   readonly backup_dir: string;
+  /** The private file of the previewed seat tiers that wait for confirmation. It outlives the tool server, because a closed session resumes. */
+  readonly seat_tiers_path: string;
   readonly ports: EnvironmentChatToolPorts;
   readonly turn: () => EnvironmentChatTurnLedger | null;
 }
@@ -125,8 +134,122 @@ function readExisting(path: string): string | null {
   return readFileSync(path, 'utf8');
 }
 
+type RecordTool = (category: EnvironmentChatToolCategory, name: string, state: EnvironmentChatToolV1['state'], file?: string | null, refusal?: string | null) => void;
+
+const SEAT_TIERS_GUIDE = fileURLToPath(new URL('../../../assets/skills/repo-harness-setup/references/seat-tiers.md', import.meta.url));
+
+/** The `{ error, message }` line that `rh seats` prints when it refuses. */
+function seatsRefusal(stderr: string): { readonly error: string; readonly message: string } | null {
+  for (const line of stderr.trim().split('\n').reverse()) {
+    try {
+      const { error, message } = JSON.parse(line) as { error?: unknown; message?: unknown };
+      if (typeof error === 'string' && typeof message === 'string') return { error, message };
+    } catch { /* another line can hold the refusal */ }
+  }
+  return null;
+}
+
+interface SeatTiersProposal { readonly turn_id: string; readonly revision: string; readonly tiers: string }
+
+/**
+ * The worker seat tiers through `rh seats`. The owner decides the table, so
+ * `apply_seat_tiers` takes no input: it writes only the last preview, and only
+ * in a later typed turn, after the owner could read that preview.
+ */
+function seatTierTools(context: EnvironmentChatToolContext, note: RecordTool): readonly HostTool[] {
+  const pending = (): SeatTiersProposal | null =>
+    existsSync(context.seat_tiers_path) ? JSON.parse(readFileSync(context.seat_tiers_path, 'utf8')) as SeatTiersProposal : null;
+  const clear = () => rmSync(context.seat_tiers_path, { force: true });
+
+  const refuse = (category: EnvironmentChatToolCategory, name: string, code: string, message: string) => {
+    note(category, name, 'refused', null, code);
+    return { content: [{ type: 'text' as const, text: reply({ refused: code, message: publicEnvironmentChatText(message, context.home) }) }], isError: true };
+  };
+  const failed = (category: EnvironmentChatToolCategory, name: string, stderr: string) => {
+    const refusal = seatsRefusal(stderr);
+    if (refusal !== null) return refuse(category, name, refusal.error, refusal.message);
+    note(category, name, 'failed');
+    return { content: [{ type: 'text' as const, text: reply({ result: 'command_failed' }) }], isError: true };
+  };
+  const runTiers = async (tiers: string, revision: string, extra: readonly string[], signal: AbortSignal) => {
+    const directory = mkdtempSync(join(tmpdir(), 'rh-seat-tiers-'));
+    try {
+      const file = join(directory, 'tiers.json');
+      writeFileSync(file, tiers, { mode: 0o600 });
+      return await context.ports.run_rh(['seats', 'tiers', '--file', file, '--expected-revision', revision, ...extra, '--json'], signal);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  };
+
+  const read: HostTool = {
+    name: 'read_seat_tiers',
+    description: 'Reads the worker seat tiers for the check doctor.seat-tiers: the present lists, their config_revision, the available models and the guide for the table. Follow the guide, but use preview_seat_tiers and apply_seat_tiers where it names `rh seats tiers --file`.',
+    inputSchema: OBJECT({}, []),
+    annotations: { readOnlyHint: true },
+    handler: async (_input, { signal }) => {
+      const pool = await context.ports.run_rh(['seats', 'pool', '--json'], signal);
+      if (!pool.ok) return failed('read', 'read_seat_tiers', pool.stderr);
+      const present = await context.ports.run_rh(['seats', 'tiers', '--json'], signal);
+      if (!present.ok) return failed('read', 'read_seat_tiers', present.stderr);
+      const { models } = JSON.parse(pool.stdout) as SeatPoolV1;
+      const { config_revision, tiers } = JSON.parse(present.stdout) as { config_revision: string; tiers: unknown };
+      const text = reply({
+        config_revision, tiers,
+        models: models.filter(model => model.status === 'available').map(({ runtime, model, efforts, account, known }) => ({ runtime, model, efforts, account, known })),
+        guide: readFileSync(SEAT_TIERS_GUIDE, 'utf8'),
+      });
+      note('read', 'read_seat_tiers', 'ok');
+      return text;
+    },
+  };
+
+  const preview: HostTool = {
+    name: 'preview_seat_tiers',
+    description: 'Checks a whole seat tiers table and writes nothing. `tiers` states deep, normal, fast, frontend and unrouted; a worker seat that it leaves out is removed. Show the user the resulting table with each removed seat and ask for confirmation.',
+    inputSchema: OBJECT({ tiers: { type: 'object' }, config_revision: { type: 'string' } }, ['tiers', 'config_revision']),
+    annotations: { readOnlyHint: true },
+    handler: async (input, { signal }) => {
+      const turn = context.turn();
+      clear();
+      if (turn === null) return refuse('read', 'preview_seat_tiers', 'no_active_turn', 'No turn is running.');
+      const revision = String(input.config_revision);
+      const tiers = reply(input.tiers ?? null);
+      const result = await runTiers(tiers, revision, ['--dry-run'], signal);
+      if (!result.ok) return failed('read', 'preview_seat_tiers', result.stderr);
+      const { after, added, removed, changed_keys } = JSON.parse(result.stdout) as Record<string, unknown>;
+      const proposal: SeatTiersProposal = { turn_id: turn.turn_id, revision, tiers };
+      publishFileByRename(context.seat_tiers_path, Buffer.from(reply(proposal)), `${context.seat_tiers_path}.tmp-${randomUUID()}`);
+      note('read', 'preview_seat_tiers', 'ok');
+      return reply({ after, added, removed, changed_keys, next: 'Ask the user to confirm this table. Then call apply_seat_tiers in the turn of the answer.' });
+    },
+  };
+
+  const apply: HostTool = {
+    name: 'apply_seat_tiers',
+    description: 'Writes the table of the last preview_seat_tiers call. Call it only when the user confirmed that table in a message after the preview.',
+    inputSchema: OBJECT({}, []),
+    handler: async (_input, { signal }) => {
+      const turn = context.turn();
+      const proposal = pending();
+      if (proposal === null) return refuse('repair', 'apply_seat_tiers', 'preview_required', 'Call preview_seat_tiers first.');
+      if (turn === null || turn.action_id !== null || turn.turn_id === proposal.turn_id) {
+        return refuse('repair', 'apply_seat_tiers', 'confirmation_required', 'The user must confirm the previewed table in a later message.');
+      }
+      clear();
+      const result = await runTiers(proposal.tiers, proposal.revision, [], signal);
+      if (!result.ok) return failed('repair', 'apply_seat_tiers', result.stderr);
+      const { added, removed, changed_keys } = JSON.parse(result.stdout) as Record<string, unknown>;
+      note('repair', 'apply_seat_tiers', 'ok');
+      return reply({ result: 'written', added, removed, changed_keys });
+    },
+  };
+
+  return [read, preview, apply];
+}
+
 export function environmentChatTools(context: EnvironmentChatToolContext): readonly HostTool[] {
-  const note = (category: EnvironmentChatToolCategory, name: string, state: EnvironmentChatToolV1['state'], file: string | null = null, refusal: string | null = null) => {
+  const note: RecordTool = (category, name, state, file = null, refusal = null) => {
     context.turn()?.record(Object.freeze({ name, category, state, file, refusal }));
   };
 
@@ -166,8 +289,9 @@ export function environmentChatTools(context: EnvironmentChatToolContext): reado
       const check = read.snapshot.checks.find(candidate => candidate.id === turn.action_id);
       if (check === undefined) { note('repair', 'run_repair_action', 'ok'); return reply({ result: 'already_passing' }); }
       const plan = environmentRepairPlan(check.command);
+      if (plan.kind === 'seat_tiers') return refuse('use_seat_tiers_tools');
       if (plan.kind === 'command_only') return refuse(plan.reason, { command_for_user: check.command });
-      const ok = await context.ports.run_rh(plan.argv, signal);
+      const { ok } = await context.ports.run_rh(plan.argv, signal);
       note('repair', 'run_repair_action', ok ? 'ok' : 'failed');
       return ok ? reply({ result: 'ran' }) : { content: [{ type: 'text', text: reply({ result: 'command_failed' }) }], isError: true };
     },
@@ -240,10 +364,10 @@ export function environmentChatTools(context: EnvironmentChatToolContext): reado
     handler: (input) => writeDoc('update_config_keys', input.path, (zone, before) => mergeEnvironmentDocKeys(zone, before, input.values)),
   };
 
-  return Object.freeze([setupCheck, runRepair, readConfig, writeConfig, updateConfigKeys]);
+  return Object.freeze([setupCheck, runRepair, readConfig, writeConfig, updateConfigKeys, ...seatTierTools(context, note)]);
 }
 
-/** This endpoint exists only while the chat session owns the five tools. */
+/** This endpoint exists only while the chat session owns the tools. */
 export async function serveEnvironmentChatTools(
   context: EnvironmentChatToolContext,
   instructions: string,

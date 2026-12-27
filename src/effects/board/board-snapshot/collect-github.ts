@@ -6,10 +6,11 @@ import {
   type BoardPullRequestReadV1,
   type BoardSubIssueReadV1,
 } from '../../../core/board/source';
-import { isRecord } from '../../../core/evidence/is-record';
+import type { GhAnswer } from '../github-reads';
 import {
   BoardCollectError,
   GhOutputLimitError,
+  ghJson,
   readGhJson,
   readGhJsonWith,
   type GhCallResult,
@@ -52,30 +53,23 @@ export async function dailyRun(gh: LeafGhAsync, repository: string, branch: stri
 
 export interface BaseProtectionReadV1 {
   readonly contexts: BoardRequiredContextsV1;
-  /** Raw `required_status_checks` from a successful protection read, reused by merge readiness. */
-  readonly required_status_checks?: Record<string, unknown>;
+  readonly path: string;
+  readonly response: GhAnswer;
 }
 
-function decodeBaseProtection(body: unknown, base: string): BaseProtectionReadV1 {
-  const contexts = decodeRequiredContexts(body, base);
-  const rawChecks = isRecord(body) && isRecord(body.required_status_checks) ? body.required_status_checks : undefined;
-  return rawChecks === undefined ? { contexts } : { contexts, required_status_checks: rawChecks };
-}
-
-/**
- * The required status contexts of one base branch: `required_status_checks.contexts` of its protection, the read that the publication
- * readiness also makes. GitHub is the only authority for the names, so a failed read or a missing, empty or non-string list is
- * `unavailable`, never a default name.
- */
+/** Reuse the exact response, including a failed read. Only publication can prove an unprotected base. */
 export async function readBaseProtection(gh: LeafGhAsync, repository: string, base: string): Promise<BaseProtectionReadV1> {
-  let body: unknown;
+  const path = `repos/${repository}/branches/${encodeURIComponent(base)}/protection`;
+  const args = ['api', '--hostname', 'github.com', path];
+  let response: GhAnswer = { status: -1, stdout: '' };
   try {
-    body = await readGhJsonWith(gh, ['api', '--hostname', 'github.com', `repos/${repository}/branches/${encodeURIComponent(base)}/protection`]);
+    const result = await gh(args);
+    response = { status: result.status ?? -1, stdout: result.stdout };
+    return { path, response, contexts: decodeRequiredContexts(ghJson(args, result), base) };
   } catch (error) {
-    if (error instanceof BoardCollectError) return { contexts: { status: 'unavailable', reason: error.message } };
+    if (error instanceof BoardCollectError) return { path, response, contexts: { status: 'unavailable', reason: error.message } };
     throw error;
   }
-  return decodeBaseProtection(body, base);
 }
 
 const RETRO_RUN_PAGE = 100;
