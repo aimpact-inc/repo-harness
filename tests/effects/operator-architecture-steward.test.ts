@@ -6,11 +6,13 @@ import {
   CONTRACT_DRIFT_PACKET_SCHEMA_VERSION,
   contractDriftFindingId,
   contractDriftPacketDigest,
+  contractDriftVerdict,
   type ContractDriftFindingV1,
   type ContractDriftPacketV1,
 } from 'archctx-contracts';
 import { createArchitectureStewardHost } from '../../src/effects/operator/architecture-steward-host';
 import type { ArchitectureConstraintEvidence } from '../../src/effects/operator/architecture-map-collector';
+import { decodeArchitectureContractDriftView, projectPublicContractDrift } from '../../src/core/operator/architecture-steward';
 import { readArchitectureContractDrift } from '../../src/effects/architecture/architecture-read';
 import type { ArchitectureConstraintChange, ArchitectureConstraintMeasurementV1 } from '../../src/core/operator/architecture-map';
 import {
@@ -25,17 +27,18 @@ import { openRestrictedClaudeSession, type ClaudeSession, type ClaudeSessionOpti
 import { startOperatorServer, type OperatorServerHandle } from '../../src/effects/operator/server';
 import { registerRepoHarnessRepo, repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 
-function makePacket(blockers: readonly ContractDriftFindingV1[]): ContractDriftPacketV1 {
-  const base = {
+/** archctx's own rule sets the measurement, the light and the readiness. */
+function makePacket(
+  blockers: readonly ContractDriftFindingV1[],
+  activeIntents: ContractDriftPacketV1['activeIntents'] = [{ id: 'local-first-desktop', title: 'Local-First Desktop Steward' }],
+): ContractDriftPacketV1 {
+  const evidence = {
     schemaVersion: CONTRACT_DRIFT_PACKET_SCHEMA_VERSION,
     repositoryId: 'repo.demo1234',
     worktreePath: '/private/secret/host/path/demo-repo',
     baseSha: 'a'.repeat(40),
     headSha: 'working-tree',
-    measurement: 'evaluated' as const,
-    light: blockers.length > 0 ? ('red' as const) : ('green' as const),
-    autoExtinguishReady: blockers.length === 0,
-    activeIntents: [{ id: 'local-first-desktop', title: 'Local-First Desktop Steward' }],
+    activeIntents,
     blockers: [...blockers],
     advisories: [],
     provenance: {
@@ -45,6 +48,7 @@ function makePacket(blockers: readonly ContractDriftFindingV1[]): ContractDriftP
       hunksEvaluated: 1,
     },
   };
+  const base = { ...evidence, ...contractDriftVerdict(evidence) };
   return { ...base, packetDigest: contractDriftPacketDigest(base) };
 }
 
@@ -73,6 +77,15 @@ const BLOCKER: ContractDriftFindingV1 = {
   profileId: 'local-first-desktop',
   invariantId: 'forbid-core-io',
   severity: 'error',
+};
+
+/** The only blocker of a packet whose model archctx could not parse. */
+const PARSE_FAILURE: ContractDriftFindingV1 = {
+  ...BLOCKER, id: 'drift_00000000000000aa', kind: 'model-parse-failure', affectedNodes: [], profileId: 'model-validation', invariantId: 'MODEL_PARSE_FAILURE',
+  diffAttribution: { file: '.archcontext/model/nodes/order.yaml', addedLines: [1], offendingSpecifier: 'MODEL_PARSE_FAILURE' },
+};
+const OTHER_BLOCKER: ContractDriftFindingV1 = {
+  ...BLOCKER, id: 'drift_00000000000000bb', diffAttribution: { file: 'src/core/invoice.ts', addedLines: [3], offendingSpecifier: 'node:fs' },
 };
 
 const SNAPSHOT = { repositoryId: 'repo.0123456789abcdef', workspaceId: 'workspace.0123456789abcdef', headSha: 'a'.repeat(40), worktreeDigest: `sha256:${'1'.repeat(64)}` } as const;
@@ -364,6 +377,26 @@ describe('Architecture Steward drift read and Claude repair', () => {
     }
     // The checkout moved between the two reads.
     expect(await verify(evidence(), null)).toBe('unavailable');
+    // Complete constraints cannot stand in for an intent check that did not run, and a known violation outranks that gap.
+    const violated = evidence([['introduced']]);
+    expect(await verify(evidence(), makePacket([], []))).toBe('unavailable');
+    expect(await verify(evidence(), makePacket([PARSE_FAILURE]))).toBe('unavailable');
+    for (const [measured, packet] of [
+      [violated, makePacket([], [])], [violated, makePacket([PARSE_FAILURE])],
+      [evidence(), makePacket([OTHER_BLOCKER], [])], [evidence(), makePacket([PARSE_FAILURE, OTHER_BLOCKER])],
+    ] as const) expect(await verify(measured, packet)).toBe('still_drifting');
+  });
+
+  test('the drift view carries the intent state of the packet, and a view of the earlier protocol is refused', () => {
+    const served = (packet: ContractDriftPacketV1) => decodeArchitectureContractDriftView(JSON.parse(JSON.stringify(projectPublicContractDrift('repo.demo1234', packet))));
+    const state = (packet: ContractDriftPacketV1) => { const view = served(packet); return [view.protocol, view.measurement, view.light, view.auto_extinguish_ready]; };
+    expect(state(makePacket([]))).toEqual([2, 'evaluated', 'green', true]);
+    expect(state(makePacket([], []))).toEqual([2, 'unconfigured', 'yellow', false]);
+    expect(state(makePacket([PARSE_FAILURE]))).toEqual([2, 'unavailable', 'red', false]);
+    const { measurement: _measurement, ...earlier } = { ...served(makePacket([])), protocol: 1 };
+    for (const refused of [earlier, { ...served(makePacket([])), measurement: 'pass' }]) {
+      expect(() => decodeArchitectureContractDriftView(refused)).toThrow('architecture_contract_drift_invalid');
+    }
   });
 
   test('a drift packet bound to a snapshot is refused when the checkout is at another one before or after the read', () => {

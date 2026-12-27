@@ -26,6 +26,8 @@ import {
 } from './restricted-claude-launch';
 
 export const ARCHITECTURE_STEWARD_PROTOCOL = 1 as const;
+/** The drift view has its own version: the repair views did not change with it (ADR-0002). */
+export const ARCHITECTURE_CONTRACT_DRIFT_PROTOCOL = 2 as const;
 export const ARCHITECTURE_CONTRACT_DRIFT_KIND = 'architecture_contract_drift' as const;
 export const ARCHITECTURE_REPAIR_ACCEPTED_KIND = 'architecture_repair_accepted' as const;
 export const ARCHITECTURE_REPAIR_VIEW_KIND = 'architecture_repair_view' as const;
@@ -43,6 +45,14 @@ export const ARCHITECTURE_REPAIR_VERIFICATIONS = [
   'unavailable',
 ] as const;
 export type ArchitectureRepairVerification = (typeof ARCHITECTURE_REPAIR_VERIFICATIONS)[number];
+
+/**
+ * What archctx's own intent check covers. `unconfigured`: the repository has no
+ * intent profile, so nothing was checked. `unavailable`: archctx could not
+ * evaluate the profiles. Neither is a pass.
+ */
+export const ARCHITECTURE_INTENT_MEASUREMENTS = ['evaluated', 'unconfigured', 'unavailable'] as const satisfies readonly ContractDriftPacketV1['measurement'][];
+export type ArchitectureIntentMeasurement = (typeof ARCHITECTURE_INTENT_MEASUREMENTS)[number];
 
 const REPOSITORY_ID_SOURCE = '([A-Za-z0-9][A-Za-z0-9._-]{0,127})';
 const REPAIR_ID_SOURCE = '([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})';
@@ -89,11 +99,13 @@ export interface PublicArchitectureDriftFindingV1 {
 }
 
 export interface ArchitectureContractDriftViewV1 {
-  readonly protocol: typeof ARCHITECTURE_STEWARD_PROTOCOL;
+  readonly protocol: typeof ARCHITECTURE_CONTRACT_DRIFT_PROTOCOL;
   readonly kind: typeof ARCHITECTURE_CONTRACT_DRIFT_KIND;
   readonly repository_id: string;
   readonly base_sha: string;
   readonly head_sha: string;
+  /** The intent state only. The constraint verdict of the working tree is in the architecture map. */
+  readonly measurement: ArchitectureIntentMeasurement;
   readonly light: DriftLight;
   readonly auto_extinguish_ready: boolean;
   readonly active_intents: readonly ActiveIntentSummaryV1[];
@@ -186,11 +198,12 @@ export function projectPublicContractDrift(
   packet: ContractDriftPacketV1,
 ): ArchitectureContractDriftViewV1 {
   return decodeArchitectureContractDriftView({
-    protocol: ARCHITECTURE_STEWARD_PROTOCOL,
+    protocol: ARCHITECTURE_CONTRACT_DRIFT_PROTOCOL,
     kind: ARCHITECTURE_CONTRACT_DRIFT_KIND,
     repository_id: repositoryId,
     base_sha: redactText(packet.baseSha),
     head_sha: redactText(packet.headSha),
+    measurement: packet.measurement,
     light: packet.light,
     auto_extinguish_ready: packet.autoExtinguishReady,
     active_intents: packet.activeIntents.map((intent: ActiveIntentSummaryV1) => ({
@@ -307,6 +320,7 @@ export function decodeArchitectureContractDriftView(value: unknown): Architectur
       'repository_id',
       'base_sha',
       'head_sha',
+      'measurement',
       'light',
       'auto_extinguish_ready',
       'active_intents',
@@ -315,12 +329,13 @@ export function decodeArchitectureContractDriftView(value: unknown): Architectur
       'provenance',
       'packet_digest',
     ])
-    || value.protocol !== ARCHITECTURE_STEWARD_PROTOCOL
+    || value.protocol !== ARCHITECTURE_CONTRACT_DRIFT_PROTOCOL
     || value.kind !== ARCHITECTURE_CONTRACT_DRIFT_KIND
     || typeof value.repository_id !== 'string'
     || !REPOSITORY_ID_PATTERN.test(value.repository_id)
     || !boundedString(value.base_sha)
     || !boundedString(value.head_sha)
+    || !(ARCHITECTURE_INTENT_MEASUREMENTS as readonly unknown[]).includes(value.measurement)
     || !(DRIFT_LIGHTS as readonly unknown[]).includes(value.light)
     || typeof value.auto_extinguish_ready !== 'boolean'
     || !Array.isArray(value.active_intents)
@@ -344,11 +359,12 @@ export function decodeArchitectureContractDriftView(value: unknown): Architectur
     return Object.freeze({ id: entry.id, title: entry.title });
   });
   return Object.freeze({
-    protocol: ARCHITECTURE_STEWARD_PROTOCOL,
+    protocol: ARCHITECTURE_CONTRACT_DRIFT_PROTOCOL,
     kind: ARCHITECTURE_CONTRACT_DRIFT_KIND,
     repository_id: value.repository_id,
     base_sha: value.base_sha,
     head_sha: value.head_sha,
+    measurement: value.measurement as ArchitectureIntentMeasurement,
     light: value.light as DriftLight,
     auto_extinguish_ready: value.auto_extinguish_ready,
     active_intents: Object.freeze(activeIntents),
@@ -446,7 +462,8 @@ export function decodeArchitectureRepairView(value: unknown): ArchitectureRepair
  * The result of a repair, from the archctx drift packet and the constraint
  * section of one checkout state. `null` is evidence that could not be read or
  * that describes another state. A known violation outranks a gap, and only full
- * evidence verifies.
+ * evidence verifies: archctx sets `autoExtinguishReady` only on an `evaluated`
+ * packet with no blocker and a fresh projection.
  *
  * An `existing` violation was in the clean commit, so it counts against the
  * repair only when it touches the finding's file or nodes. A `stale` one was
@@ -458,15 +475,17 @@ export function architectureRepairVerification(
   packet: ContractDriftPacketV1 | null,
   constraints: ArchitectureWorktreeConstraintsV1 | null,
 ): Exclude<ArchitectureRepairVerification, 'pending'> {
-  // The finding alone can leave while another blocker keeps the light red.
-  if (packet !== null && (!packet.autoExtinguishReady || [...packet.blockers, ...packet.advisories].some(item => item.id === finding.id))) return 'still_drifting';
+  // The finding alone can leave while another blocker keeps the light red. A model that
+  // archctx could not parse is the gap behind `unavailable`, not a violation.
+  if (packet !== null && ([...packet.blockers, ...packet.advisories].some(item => item.id === finding.id)
+    || packet.blockers.some(item => item.kind !== 'model-parse-failure'))) return 'still_drifting';
   const { file } = finding.diffAttribution;
   const read = constraints && { ...constraints, other_violations: constraints.measurement.state === 'complete' ? constraints.other_violations : 0 };
   const verdict = read === null ? 'unmeasured' : constraintVerdict(read, entry => entry.change !== 'stale' && (entry.change !== 'existing'
     || entry.from_path === file || entry.to_path === file
     || finding.affectedNodes.includes(entry.source) || finding.affectedNodes.includes(entry.target)));
   if (verdict === 'violated') return 'still_drifting';
-  return packet !== null && verdict === 'pass' ? 'verified_green' : 'unavailable';
+  return packet?.autoExtinguishReady && verdict === 'pass' ? 'verified_green' : 'unavailable';
 }
 
 /**
