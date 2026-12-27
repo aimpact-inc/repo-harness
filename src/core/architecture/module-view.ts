@@ -43,7 +43,7 @@ export interface ModuleGraph {
   nodes: GraphNode[];
   edges: { source: string; target: string; intent: string; relation_kind: string; direction: 'directed' }[];
 }
-export interface LinkedModuleDoc { path: string; kind: 'contract' | 'plan'; status: string | null }
+export interface LinkedModuleDoc { path: string; kind: 'contract' | 'plan' | 'adr'; status: string | null }
 /** The declared source footprint. ArchContext owns the glob rules; this is a copy for readers. */
 export interface SourceFootprint { include: string[]; exclude: string[] }
 export interface ModuleComponent { id: string; kind: ModelNodeKind; name: string; summary: string; source: SourceFootprint }

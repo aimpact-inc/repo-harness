@@ -16,8 +16,10 @@ import type { DocsRemoteMismatchV1 } from '../../core/operator/docs';
 import { unavailableRuntimeOverlay, type RuntimeOverlay } from '../../core/operator/runtime-status';
 import { ARCHITECTURE_FAILURES, type ArchitectureRequest, OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
 import { ARCHITECTURE_VIEW_TIMEOUT_MS } from '../architecture/architecture-read';
+import { readCommittedNativeContext } from '../architecture/model-reader';
 import { decodeContractDriftPacket, type ContractDriftPacketV1 } from 'archctx-contracts';
 import { claudeArchitectureStewardRuntime, createArchitectureStewardHost, type ArchitectureDriftReadTarget, type ArchitectureStewardHost, type ArchitectureStewardRuntimePort } from './architecture-steward-host';
+import type { GoverningAdrSummary } from '../../core/operator/architecture-steward';
 import { architectureRepairsWriteRoute, OPERATOR_ARCHITECTURE_DRIFT_ROUTE, OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE, OPERATOR_ARCHITECTURE_REPAIRS_ROUTE } from './architecture-steward-route';
 import { OPERATOR_QUOTA_PATH } from '../../core/board/seats-dispatch/quota';
 import { startBoardObserver, type BoardObserverOptions, type BoardObserverReads } from './board-observer';
@@ -308,11 +310,48 @@ export async function startOperatorServer(
   };
   const readPages = createPageRead(options.env ?? process.env, resolveRegisteredRepoPath);
   const questions = createOperatorQuestions({ env: options.env, child_env: boardEnvironment });
+  const readGoverningAdrs = (target: ArchitectureDriftReadTarget, affectedNodes: readonly string[]): readonly GoverningAdrSummary[] => {
+    if (affectedNodes.length === 0) return [];
+    const { context } = readCommittedNativeContext(target.repository_path);
+    const nodes = context.model.nodes;
+    const parents = new Map<string, string>();
+    const children = new Map<string, string[]>();
+    for (const node of nodes) {
+      if (typeof node.id !== 'string' || typeof node.parent !== 'string') continue;
+      parents.set(node.id, node.parent);
+      const list = children.get(node.parent) ?? [];
+      list.push(node.id);
+      children.set(node.parent, list);
+    }
+    const related = new Set<string>();
+    const up = [...affectedNodes];
+    while (up.length > 0) {
+      const id = up.pop()!;
+      if (related.has(id)) continue;
+      related.add(id);
+      const parent = parents.get(id);
+      if (parent !== undefined) up.push(parent);
+    }
+    const down = [...affectedNodes];
+    while (down.length > 0) {
+      const id = down.pop()!;
+      for (const child of children.get(id) ?? []) {
+        if (related.has(child)) continue;
+        related.add(child);
+        down.push(child);
+      }
+    }
+    return context.decisions
+      .filter(decision => decision.appliesTo.some(nodeId => related.has(nodeId)))
+      .map(decision => ({ id: decision.id, title: decision.title, path: decision.path }));
+  };
   let architectureSteward: ArchitectureStewardHost | null = null;
   const architectureStewardHost = (): ArchitectureStewardHost => {
     architectureSteward ??= createArchitectureStewardHost({
       runtime: options.architecture_steward?.runtime ?? claudeArchitectureStewardRuntime,
       read_drift: readLiveDrift,
+      read_governing_adrs: readGoverningAdrs,
+      on_verified_green: () => architectureMap?.wake(),
     });
     return architectureSteward;
   };

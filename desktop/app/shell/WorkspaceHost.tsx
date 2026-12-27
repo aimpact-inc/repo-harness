@@ -164,6 +164,9 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
           onModule={(id) =>
             props.store.navigate({ workspace: "architecture", module: id, item: null })
           }
+          onOpenDoc={(path) =>
+            props.store.navigate({ workspace: "docs", module: null, item: path })
+          }
           refreshGeneration={props.store.refreshTick()}
         />
       </If>

@@ -11,6 +11,7 @@ import {
   type ArchitectureRepairState,
   type ArchitectureRepairVerification,
   type ArchitectureRepairViewV1,
+  type GoverningAdrSummary,
 } from '../../core/operator/architecture-steward';
 import { publicDevActivityText } from '../../core/public-projections/public-text';
 import { openRestrictedClaudeSession, type ClaudeSession, type ClaudeSessionOptions } from './restricted-claude-session';
@@ -55,6 +56,11 @@ const SYSTEM_PROMPT = [
 export interface ArchitectureStewardHostOptions {
   readonly runtime: ArchitectureStewardRuntimePort;
   readonly read_drift: (input: ArchitectureDriftReadTarget, verifyGreen: boolean) => Promise<ContractDriftPacketV1>;
+  readonly read_governing_adrs?: (
+    input: ArchitectureDriftReadTarget,
+    affectedNodes: readonly string[],
+  ) => Promise<readonly GoverningAdrSummary[]> | readonly GoverningAdrSummary[];
+  readonly on_verified_green?: (repositoryId: string) => void;
   readonly turn_timeout_ms?: number;
 }
 
@@ -144,6 +150,7 @@ export function createArchitectureStewardHost(options: ArchitectureStewardHostOp
       };
 
       let finding: ContractDriftFindingV1 | null;
+      let governingAdrs: readonly GoverningAdrSummary[] = [];
       let session: ClaudeSession;
       try {
         let initialPacket: ContractDriftPacketV1;
@@ -155,6 +162,11 @@ export function createArchitectureStewardHost(options: ArchitectureStewardHostOp
         finding = findActiveFinding(initialPacket, input.finding_id);
         if (finding === null) {
           throw new ArchitectureStewardHostError('finding_not_active');
+        }
+        if (closed) throw new ArchitectureStewardHostError('runtime_unavailable');
+        if (options.read_governing_adrs !== undefined) {
+          try { governingAdrs = await options.read_governing_adrs(input, finding.affectedNodes); }
+          catch { governingAdrs = []; }
         }
         if (closed) throw new ArchitectureStewardHostError('runtime_unavailable');
 
@@ -187,7 +199,7 @@ export function createArchitectureStewardHost(options: ArchitectureStewardHostOp
 
       const repairId = claim.repair_id;
       const { controller } = claim;
-      const prompt = renderArchitectureOarRepairPrompt(input.repository_id, finding);
+      const prompt = renderArchitectureOarRepairPrompt(input.repository_id, finding, governingAdrs);
       const record: RepairRecord = {
         repair_id: repairId,
         repository_id: input.repository_id,
@@ -224,6 +236,7 @@ export function createArchitectureStewardHost(options: ArchitectureStewardHostOp
               record.verification = findActiveFinding(afterPacket, input.finding_id) === null && afterPacket.autoExtinguishReady
                 ? 'verified_green'
                 : 'still_drifting';
+              if (record.verification === 'verified_green') options.on_verified_green?.(input.repository_id);
             } catch {
               record.verification = 'unavailable';
             }
