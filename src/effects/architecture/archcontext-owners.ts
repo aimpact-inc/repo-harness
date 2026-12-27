@@ -102,8 +102,8 @@ export function archcontextResolveQueries(repoRoot: string, inputPaths: readonly
 /**
  * Resolves path owners through the package-local `archctx resolve --paths-from`,
  * the only ownership authority under `capability_source: archcontext`. One
- * process serves the whole batch. The path list goes through a private temp file
- * outside the repository, so a hook never writes into the worktree. An existing
+ * process serves the whole batch. The path list goes through stdin, so a hook
+ * never writes into the worktree. An existing
  * directory is sent as `dir/`, which asks ArchContext who owns its contents.
  * A process, version or runtime failure throws; callers fail closed. An archctx
  * error envelope is an `invalid` result with `ARCHCONTEXT_MODEL_REJECTED`. Inside a read-only

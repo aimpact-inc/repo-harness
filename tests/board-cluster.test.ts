@@ -312,10 +312,10 @@ test('collectBoardCluster batches existing paths in one pathOwners call and --in
       return parent ?? readOpenCluster(args, [looseNodes]);
     },
     archctx: {
-      run: (_bin, args) => {
+      run: (_bin, args, { input }) => {
         archctxCalls += 1;
         expect(args[0]).toBe('resolve');
-        requestedPaths = readFileSync(args[2]!, 'utf8').trim().split('\n');
+        requestedPaths = input!.trim().split('\n');
         return {
           status: 0, signal: null, stderr: '',
           stdout: JSON.stringify({

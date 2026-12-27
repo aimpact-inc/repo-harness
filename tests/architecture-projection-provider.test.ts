@@ -2806,8 +2806,7 @@ if (args[0] === 'capabilities') {
     snapshot: { source: 'worktree', headSha: ${JSON.stringify(head)}, headTreeOid: 'b'.repeat(40), validation: 'stable-read' },
   });
 } else if (args[0] === 'resolve') {
-  const idx = args.indexOf('--paths-from');
-  const paths = require('node:fs').readFileSync(args[idx + 1], 'utf8').split('\\n').filter(Boolean);
+  const paths = require('node:fs').readFileSync(0, 'utf8').split('\\n').filter(Boolean);
   envelope('resolve', {
     results: paths.map((p) => ({ path: p, matched: false, ambiguous: false, owningCapabilityId: null })),
   });
@@ -2963,8 +2962,7 @@ if (args[0] === 'index' && args[1] === 'seed') {
   const nativeFixture = JSON.parse(fs.readFileSync(${JSON.stringify(join(PACKAGE_ROOT, 'node_modules', 'archctx-contracts', 'fixtures', 'valid', 'native-context-export.json'))}, 'utf8'));
   envelope('export.native', { ...nativeFixture, snapshot: { source: 'worktree', headSha: ${JSON.stringify(safeHead)}, headTreeOid: 'b'.repeat(40), validation: 'stable-read' } });
 } else if (args[0] === 'resolve') {
-  const idx = args.indexOf('--paths-from');
-  const paths = fs.readFileSync(args[idx + 1], 'utf8').split('\\n').filter(Boolean);
+  const paths = fs.readFileSync(0, 'utf8').split('\\n').filter(Boolean);
   envelope('resolve', { results: paths.map((p) => ({ path: p, matched: false, ambiguous: false, owningCapabilityId: null })) });
 } else if (args[0] === 'projection' && args[1] === 'run') {
   const idx = args.indexOf('--request-json');
@@ -3364,8 +3362,7 @@ if (args[0] === 'capabilities') {
   const nativeFixture = JSON.parse(fs.readFileSync(${JSON.stringify(join(PACKAGE_ROOT, 'node_modules', 'archctx-contracts', 'fixtures', 'valid', 'native-context-export.json'))}, 'utf8'));
   envelope('export.native', { ...nativeFixture, snapshot: { source: 'worktree', headSha: ${JSON.stringify(baseSha)}, headTreeOid: 'b'.repeat(40), validation: 'stable-read' } });
 } else if (args[0] === 'resolve') {
-  const idx = args.indexOf('--paths-from');
-  const paths = fs.readFileSync(args[idx + 1], 'utf8').split('\\n').filter(Boolean);
+  const paths = fs.readFileSync(0, 'utf8').split('\\n').filter(Boolean);
   envelope('resolve', { results: paths.map((p) => ({ path: p, matched: false, ambiguous: false, owningCapabilityId: null })) });
 } else if (args[0] === 'projection' && args[1] === 'run') {
   const idx = args.indexOf('--request-json');
@@ -4956,8 +4953,7 @@ process.exit(2);
         '  process.exit(0);',
         '}',
         'if (cmd[0] === "resolve") {',
-        '  const idx = cmd.indexOf("--paths-from");',
-        '  const paths = readFileSync(cmd[idx + 1]!, "utf8").split(/\\r?\\n/).filter(Boolean);',
+        '  const paths = readFileSync(0, "utf8").split(/\\r?\\n/).filter(Boolean);',
         '  env("resolve", { results: paths.map((p: string) => ({ path: p, matched: false, ambiguous: false, owningCapabilityId: null })) });',
         '  process.exit(0);',
         '}',

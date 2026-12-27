@@ -307,19 +307,13 @@ function extractRevision(target: string, revision: string): void {
 function linkBuildDependencies(checkout: string): void {
   const sourceModules = join(archContextRoot, 'node_modules');
   const targetModules = join(checkout, 'node_modules');
-  mkdirSync(targetModules, { recursive: true });
-  for (const name of readdirSync(sourceModules)) {
-    if (name === '@archcontext') continue;
-    symlinkSync(join(sourceModules, name), join(targetModules, name), 'dir');
-  }
+  linkInstalledPackages(sourceModules, targetModules);
   // 0.5.2 added koffi to the published runtime manifest. The source checkout used as the
   // archive authority may not have refreshed its untracked node_modules after that release;
   // bind the exact dependency installed by this consumer instead of letting the build borrow
   // an undeclared global package.
   const koffiTarget = join(targetModules, 'koffi');
   if (!existsSync(koffiTarget)) symlinkSync(join(repoRoot, 'node_modules', 'koffi'), koffiTarget, 'dir');
-  const yamlTarget = join(targetModules, 'yaml');
-  if (!existsSync(yamlTarget)) symlinkSync(realpathSync(join(archContextRoot, 'packages', 'core', 'node_modules', 'yaml')), yamlTarget, 'dir');
   const sinclairScope = join(targetModules, '@sinclair');
   if (!existsSync(join(sinclairScope, 'typebox'))) {
     mkdirSync(sinclairScope, { recursive: true });
@@ -337,6 +331,17 @@ function linkBuildDependencies(checkout: string): void {
     const packageName = (JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8')) as { name?: unknown }).name;
     if (typeof packageName !== 'string' || !packageName.startsWith('@archcontext/')) throw new Error(`unexpected workspace package name: ${String(packageName)}`);
     symlinkSync(packageDir, join(targetScope, packageName.slice('@archcontext/'.length)), 'dir');
+    const workspaceModules = join(archContextRoot, workspaceDir, 'node_modules');
+    if (existsSync(workspaceModules)) linkInstalledPackages(workspaceModules, join(packageDir, 'node_modules'));
+  }
+}
+
+/** Skips `@archcontext`: its links lead to the source checkout, not to the archived revision. */
+function linkInstalledPackages(source: string, target: string): void {
+  mkdirSync(target, { recursive: true });
+  for (const name of readdirSync(source)) {
+    if (name === '@archcontext') continue;
+    symlinkSync(join(source, name), join(target, name), 'dir');
   }
 }
 

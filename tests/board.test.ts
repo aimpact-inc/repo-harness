@@ -299,9 +299,9 @@ function replayInput(options: Replay): BoardCollectInput {
     // archctx 0.11.2 at d0f4223f4 on the files of the open PRs. A request gets the recorded result of each of its
     // paths, in its order; exit 2 when one is ambiguous. An unrecorded path fails the test.
     archctx: {
-      run: options.archctx ?? ((_binary, args) => {
-        if (args[0] !== 'resolve' || args[1] !== '--paths-from') throw new Error(`unexpected archctx call: ${args.join(' ')}`);
-        const results = readFileSync(args[2]!, 'utf8').trim().split('\n').map((path) => {
+      run: options.archctx ?? ((_binary, args, { input }) => {
+        if (args[0] !== 'resolve' || args[1] !== '--paths-from' || args[2] !== '-' || input === undefined) throw new Error(`unexpected archctx call: ${args.join(' ')}`);
+        const results = input.trim().split('\n').map((path) => {
           const result = resolved.data.results.find((entry: Json) => entry.path === path);
           if (result === undefined) throw new Error(`no recorded archctx result for ${path}`);
           return result;

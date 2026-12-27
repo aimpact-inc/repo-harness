@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { Worker } from 'node:worker_threads';
-import { REF_IMPACT_BATCH_REQUEST_SCHEMA_VERSION, NATIVE_CONTEXT_PROFILE, decodeContractDriftPacket, digestJson, type ContractDriftPacketV1, type RefImpactBatchRequestV1, type RuntimeVerifyV1, architectureDocsProjectionManifestIssues, decodeArchitectureHistory, type ArchContextError, type ArchitectureDocsProjectionManifestV5, type ArchitectureHistory, type NativeContextExportV1 } from 'archctx-contracts';
+import { REF_IMPACT_BATCH_REQUEST_SCHEMA_VERSION, NATIVE_CONTEXT_PROFILE, decodeContractDriftPacket, digestJson, type ContractDriftPacketV1, type RefImpactBatchRequestV1, type RuntimeVerifyV2, architectureDocsProjectionManifestIssues, decodeArchitectureHistory, type ArchContextError, type ArchitectureDocsProjectionManifestV5, type ArchitectureHistory, type NativeContextExportV1 } from 'archctx-contracts';
 import { isRecord } from '../../core/evidence/is-record';
 import { capabilityRegistryFromNativeContext, type ArchcontextPathOwner } from '../../core/capabilities/registry';
 import { ARCHCTX_REQUIRED_VERSION, ARCHCONTEXT_MANIFEST, ArchctxClientError, decodeArchitectureHandEdits, decodeNativeContextExport, decodeRefImpactBatch, decodeRuntimeVerify, firstRenderChangeCommit, type DifferingRenderTarget, type NativeContextSource } from '../../core/architecture/projection';
@@ -144,8 +144,8 @@ function decodeArchitecturePathOwners(value: unknown, queries: readonly string[]
 
 /**
  * Resolves one batch of query lines through `archctx resolve --paths-from`, one
- * result per query in request order. The list goes through a private temp file
- * outside the repository. An archctx error envelope (the model is rejected) is
+ * result per query in request order. The list goes through stdin, because archctx
+ * accepts only a file inside the repository. An archctx error envelope (the model is rejected) is
  * `ok: false`; a process, version or contract failure throws.
  */
 export function resolveArchitecturePaths(
@@ -154,17 +154,11 @@ export function resolveArchitecturePaths(
   options: ArchctxProviderOptions,
   maximumMs: number,
 ): { readonly ok: true; readonly owners: ArchitecturePathOwner[] } | { readonly ok: false; readonly error: ArchContextError } {
-  const dir = mkdtempSync(join(tmpdir(), 'repo-harness-archctx-resolve-'));
-  try {
-    const listPath = join(dir, 'paths.txt');
-    writeFileSync(listPath, `${queries.join('\n')}\n`, { mode: 0o600 });
-    // Exit 2 means at least one ambiguous path; the envelope still carries every result.
-    const value = new ArchctxClient(repoRoot, ARCHCTX_REQUIRED_VERSION, options).json(['resolve', '--paths-from', listPath, '--json'], maximumMs, true);
-    if (isRecord(value) && value.ok === false) return { ok: false, error: value.error as ArchContextError };
-    return { ok: true, owners: decodeArchitecturePathOwners(value, queries) };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  // Exit 2 means at least one ambiguous path; the envelope still carries every result.
+  const value = new ArchctxClient(repoRoot, ARCHCTX_REQUIRED_VERSION, options)
+    .json(['resolve', '--paths-from', '-', '--json'], maximumMs, true, `${queries.join('\n')}\n`);
+  if (isRecord(value) && value.ok === false) return { ok: false, error: value.error as ArchContextError };
+  return { ok: true, owners: decodeArchitecturePathOwners(value, queries) };
 }
 
 const COMMITTED_PROJECTION_MANIFEST = 'docs/architecture/.projection-manifest.json';
@@ -337,7 +331,7 @@ export function readArchVerification(
   base: string,
   head: string,
   options: ArchctxProviderOptions = {},
-): { readonly ok: true; readonly checks: RuntimeVerifyV1['checks'] } | { readonly ok: false; readonly error: ArchVerifyCheckErrorV1 } {
+): { readonly ok: true; readonly checks: RuntimeVerifyV2['checks'] } | { readonly ok: false; readonly error: ArchVerifyCheckErrorV1 } {
   let value: unknown;
   try {
     const policy = options.policy ?? loadArchitectureProjectionPolicy(options.env);
