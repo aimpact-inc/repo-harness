@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, readdirSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import nodeSchema from 'archctx-contracts/schemas/repo/architecture-node.schema.json';
 import relationSchema from 'archctx-contracts/schemas/repo/architecture-relation.schema.json';
@@ -20,6 +20,7 @@ import {
   type ArchitectureDocsStep,
   type ArchitectureDocsViewV1,
 } from '../../core/operator/architecture-docs';
+import { isRecord } from '../../core/evidence/is-record';
 import { isPublicRepoPath, publicDevActivityText } from '../../core/public-projections/public-text';
 import { managedWorktreeRoot } from '../git/managed-worktree';
 import { GitExecError, gitExecFile, withoutRepositorySelectingGitEnv } from '../git/runner';
@@ -72,6 +73,16 @@ const LANGUAGE_NAME = { en: 'English', 'zh-Hans': 'Simplified Chinese' } as cons
 const OUTPUT_PATHS = [
   '.archcontext/manifest.yaml', '.archcontext/product.yaml', '.archcontext/model', '.archcontext/policies', '.archcontext/projections', 'docs/architecture',
 ] as const;
+const PROJECTION_MANIFEST = 'docs/architecture/.projection-manifest.json';
+
+/** The files that the projection declares, for example an `AGENTS.md` beside the source of a capability. */
+function declaredOutputs(worktree: string): string[] {
+  const path = join(worktree, PROJECTION_MANIFEST);
+  if (!existsSync(path)) return [];
+  const manifest: unknown = JSON.parse(readFileSync(path, 'utf8'));
+  const targets = isRecord(manifest) && isRecord(manifest.targets) ? Object.values(manifest.targets) : [];
+  return targets.flatMap(target => (isRecord(target) && typeof target.path === 'string' && isPublicRepoPath(target.path) ? [target.path] : []));
+}
 
 interface RunRecord {
   readonly run_id: string;
@@ -202,8 +213,10 @@ export function createArchitectureDocsHost(options: ArchitectureDocsHostOptions)
       await writeModel(record, input, worktree);
       outcome = await render(record, worktree);
       const root = worktree;
-      const present = OUTPUT_PATHS.filter(path => existsSync(join(root, path)));
-      await git(worktree, ['add', '--', ...present]);
+      // Only archctx writes in this worktree, so each change of a tracked file is its output. A new file must be a declared one.
+      const present = [...OUTPUT_PATHS, ...declaredOutputs(root)].filter(path => existsSync(join(root, path)));
+      await git(worktree, ['add', '--update']);
+      await git(worktree, ['--literal-pathspecs', 'add', '--', ...present]);
       const files = (await git(worktree, ['diff', '--cached', '--name-only', '-z'])).split('\0').filter(Boolean);
       if (files.length === 0) {
         outcome = 'unchanged';

@@ -16,6 +16,8 @@ interface Scenario {
   readonly turn: (call: CallTool, options: ClaudeSessionOptions, signal: AbortSignal | undefined) => Promise<void>;
   readonly valid?: boolean;
   readonly projection?: 'noop' | 'human-action-required';
+  /** Files that the projection writes outside `docs/architecture`, as its manifest declares them. */
+  readonly contexts?: readonly string[];
 }
 
 interface Harness {
@@ -93,7 +95,14 @@ async function withDocs(scenario: Scenario, run: (harness: Harness) => Promise<v
     if (command.startsWith('validate')) return answer({ data: { valid: scenario.valid ?? true } });
     if (command.startsWith('projection')) {
       const status = scenario.projection ?? 'noop';
-      if (status === 'noop') put(cwd, 'docs/architecture/history.md', '# History\n');
+      if (status === 'noop') {
+        put(cwd, 'docs/architecture/history.md', '# History\n');
+        const contexts = scenario.contexts ?? [];
+        for (const path of contexts) put(cwd, path, '# Context\n');
+        put(cwd, 'docs/architecture/.projection-manifest.json', JSON.stringify({
+          targets: Object.fromEntries(['docs/architecture/history.md', ...contexts].map(path => [`projection_target.${path}`, { path }])),
+        }));
+      }
       return answer({ status }, status === 'noop');
     }
     return answer({ ok: true });
@@ -171,6 +180,7 @@ describe('architecture documents run', () => {
         '.archcontext/manifest.yaml',
         '.archcontext/model/nodes/capability.demo.yaml',
         '.archcontext/model/nodes/process.demo.yaml',
+        'docs/architecture/.projection-manifest.json',
         'docs/architecture/history.md',
       ]);
       expect(git('rev-parse', `${view.branch}^`)).toBe(before[0]!);
@@ -226,6 +236,28 @@ describe('architecture documents run', () => {
         'hash --path /etc/hosts': 'path_outside_worktree',
       });
       expect(commands.filter(command => /^(?:resolve|hooks|plan|hash)/u.test(command))).toEqual([]);
+    });
+  });
+
+  test('commits each output that the projection declares outside docs/architecture, and a deletion', async () => {
+    await withDocs({
+      contexts: ['src/AGENTS.md', 'src/CLAUDE.md'],
+      turn: async (_call, { cwd }) => {
+        rmSync(join(cwd!, 'docs/architecture/old.md'));
+        put(cwd!, 'stray.txt', 'not an output\n');
+      },
+    }, async ({ repo, git, start, ended }) => {
+      put(repo, 'src/AGENTS.md', '# Old\n');
+      put(repo, 'docs/architecture/old.md', '# Old\n');
+      git('add', '-A');
+      git('commit', '--quiet', '-m', 'old documents');
+      const view = await ended(await runId(await start()));
+      expect(view.outcome).toBe('documents');
+      const changed = git('diff', '--name-status', 'main', view.branch!).split('\n');
+      expect(changed).toContain('M\tsrc/AGENTS.md');
+      expect(changed).toContain('A\tsrc/CLAUDE.md');
+      expect(changed).toContain('D\tdocs/architecture/old.md');
+      expect(changed.filter(line => line.includes('stray') || line.includes('generated'))).toEqual([]);
     });
   });
 
