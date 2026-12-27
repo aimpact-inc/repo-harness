@@ -1,6 +1,7 @@
 import { cleanup, effect, signal, Text, View } from "nsh";
 import { OperatorHost } from "repo-harness-native";
 import type {
+  ArchitectureContractDriftViewV1,
   ArchitectureRepairViewV1,
   PublicArchitectureDriftFindingV1,
 } from "@rh/core/operator/architecture-steward";
@@ -29,11 +30,23 @@ export interface ArchitectureStewardFocus {
 const REPAIR_POLL_MAX_FAILED_READS = 5;
 export const ARCHITECTURE_DRIFT_POLL_MS = 5_000;
 
-const LIGHT_VARIANT: Readonly<Record<"green" | "yellow" | "red", BadgeVariant>> = {
+type IntentState = ArchitectureContractDriftViewV1["light"] | "unconfigured" | "unavailable" | "readFailed";
+
+const INTENT_VARIANT: Readonly<Record<IntentState, BadgeVariant>> = {
   green: "success",
   yellow: "warning",
   red: "destructive",
+  unconfigured: "outline",
+  unavailable: "outline",
+  readFailed: "outline",
 };
+
+/** `light` is a result only when archctx evaluated the intent. null while the first read runs. */
+function intentState(read: ArchitectureDriftRead | null): IntentState | null {
+  if (read === null) return null;
+  if (read.state === "unavailable") return "readFailed";
+  return read.drift.measurement === "evaluated" ? read.drift.light : read.drift.measurement;
+}
 
 const repairRefusal = (code: string) =>
   refusalText(code, {
@@ -225,21 +238,21 @@ export function ArchitectureStewardPanel(props: { readonly steward: Architecture
       <ArchitectureWorktreeSection worktree={props.worktree} />
       <Separator />
       <View class="flex-row flex-wrap items-center gap-2">
-        <If when={drift()}>
-          {(cur) => (
-            <Badge variant={LIGHT_VARIANT[cur().light]}>{t(`architecture.steward.light.${cur().light}`)}</Badge>
+        <If when={intentState(driftRead())}>
+          {(state) => (
+            <Badge testID="arch-steward-intent" variant={INTENT_VARIANT[state()]}>
+              {t(`architecture.steward.intent.${state()}`)}
+            </Badge>
           )}
-        </If>
-        <If when={driftRead()?.state === "unavailable"}>
-          <Badge testID="arch-steward-unavailable" variant="outline">
-            {t("architecture.steward.light.unavailable")}
-          </Badge>
         </If>
         <Each of={drift()?.active_intents ?? []} key={(intent) => intent.id}>
           {(intent) => <Badge variant="outline">{intent().title}</Badge>}
         </Each>
       </View>
-      <If when={drift()}>
+      <If when={drift()?.measurement === "unconfigured"}>
+        <Text class="text-xs text-muted-foreground">{t("architecture.steward.intent.configure")}</Text>
+      </If>
+      <If when={drift()?.measurement === "evaluated" ? drift() : null}>
         {(cur) => (
           <Text class="text-xs text-muted-foreground">
             {t("architecture.steward.scope", {
