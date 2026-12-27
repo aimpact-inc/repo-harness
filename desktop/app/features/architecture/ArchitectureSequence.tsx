@@ -393,8 +393,8 @@ interface ArchitectureSequenceProps {
   readonly selection: { readonly scope: string; readonly id: string | null } | null;
   readonly onSelect: (flowId: string, id: string | null) => void;
   /** The top of the inspector, above the selection. */
-  readonly lead?: JSX.Element;
-  readonly side?: JSX.Element;
+  readonly lead?: () => JSX.Element;
+  readonly side?: () => JSX.Element;
   readonly onModule: (id: string) => void;
 }
 
@@ -412,8 +412,8 @@ export function ArchitectureSequence(props: ArchitectureSequenceProps) {
           </View>
           <Card size="xs" class="w-80 shrink-0">
             <Scroll class="flex-1" contentClass="gap-2.5">
-              {props.lead}
-              {props.side}
+              {props.lead?.()}
+              {props.side?.()}
             </Scroll>
           </Card>
         </View>
@@ -541,7 +541,7 @@ function FlowSequence(props: ArchitectureSequenceProps) {
 
       <Card size="xs" class="w-80 shrink-0">
         <Scroll testID="arch-inspector" class="flex-1" contentClass="gap-2.5">
-          {props.lead}
+          {props.lead?.()}
           <InspectorSectionHeading title={t("architecture.sequence.flows")} />
           <Text class="text-xs text-muted-foreground">
             {t("architecture.sequence.summary", flowCoverage(props.map))}
@@ -566,7 +566,7 @@ function FlowSequence(props: ArchitectureSequenceProps) {
               )}
             </Each>
           </View>
-          {props.side}
+          {props.side?.()}
           <If when={noteKey()}>
             {(nk) => (
               <Note part={`sequence.${props.layer}`} reason={nk()}>

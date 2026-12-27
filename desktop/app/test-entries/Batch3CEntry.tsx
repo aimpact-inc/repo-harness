@@ -21,6 +21,7 @@ import { OfficeOverviewLive, OfficeRoomLive } from "../features/board/OfficeLive
 import type { OfficeRepositoryView } from "../features/board/office-model";
 import type { OfficeSetupReads } from "../features/board/OfficeSetupChecklist";
 import { DocsPage } from "../features/docs/DocsPage";
+import { toggleOperatorLocale } from "../i18n";
 
 const REPO_ID = "repo_0123456789abcdef";
 const COMMIT_A = "a".repeat(40);
@@ -687,6 +688,7 @@ function Batch3CTestRoot() {
         >
           Office Room
         </Button>
+        <Button testID="switch-locale" size="sm" variant="outline" onPress={() => { toggleOperatorLocale(); }}>Language</Button>
         <Button testID="switch-arch" variant="outline" size="sm" onPress={() => tab.set("arch")}>Architecture</Button>
         <Button testID="switch-arch-read" variant="outline" size="sm" onPress={() => tab.set("arch-read")}>Architecture read</Button>
         <Button testID="switch-arch-pending" variant="outline" size="sm" onPress={() => tab.set("arch-pending")}>

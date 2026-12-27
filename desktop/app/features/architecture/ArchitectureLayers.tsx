@@ -242,7 +242,7 @@ interface ArchitectureLayersProps {
   readonly selectedId: string | null;
   readonly onSelect: (layer: string | null) => void;
   /** The top of the inspector, above the selection. */
-  readonly lead?: JSX.Element;
+  readonly lead?: () => JSX.Element;
 }
 
 /** One band for each layer of the model's order. */
@@ -325,7 +325,7 @@ function LayerBands(props: ArchitectureLayersProps) {
       />
       <Card size="xs" class="w-80 shrink-0">
         <Scroll testID="arch-inspector" class="flex-1" contentClass="gap-2.5">
-          {props.lead}
+          {props.lead?.()}
           <If when={props.map.sizes.state === "unavailable"}>
             <Gap
               part="sizes"

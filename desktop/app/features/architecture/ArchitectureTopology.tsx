@@ -191,8 +191,8 @@ export function ArchitectureTopology(props: {
   readonly selectedId: string | null;
   readonly onSelect: (id: string | null) => void;
   /** The top of the inspector, above the selection. */
-  readonly lead?: JSX.Element;
-  readonly side?: JSX.Element;
+  readonly lead?: () => JSX.Element;
+  readonly side?: () => JSX.Element;
   readonly onModule: (id: string) => void;
 }) {
   const picked = signal<TopologyBase | null>(null);
@@ -363,8 +363,8 @@ export function ArchitectureTopology(props: {
 
       <Card size="xs" class="w-80 shrink-0">
         <Scroll testID="arch-inspector" class="flex-1" contentClass="gap-2.5">
-          {props.lead}
-          {props.side}
+          {props.lead?.()}
+          {props.side?.()}
           <If when={props.layer === "violations"}>
             <Note part="topology.violations" reason="imports_on_module_map">
               {t("architecture.sequence.note.imports_on_module_map")}

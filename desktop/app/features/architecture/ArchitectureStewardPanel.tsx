@@ -40,7 +40,7 @@ const repairRefusal = (code: string) =>
     runtime_unavailable: "architecture.steward.refused.runtime",
   });
 
-export function ArchitectureStewardPanel(props: {
+export interface ArchitectureStewardProps {
   readonly repositoryId: string;
   readonly origin: string | null;
   readonly refreshGeneration: number;
@@ -48,7 +48,12 @@ export function ArchitectureStewardPanel(props: {
   readonly onSwitchLayer: (layer: MapLayerId) => void;
   readonly onSwitchBase: (base: "modules" | "layers") => void;
   readonly onOpenModuleSequence: (moduleId: string) => void;
-}) {
+}
+
+export type ArchitectureSteward = ReturnType<typeof createArchitectureSteward>;
+
+/** The contract check of one map view. Every base map draws its own panel on it, so a running repair and the chosen finding survive a switch. */
+export function createArchitectureSteward(props: ArchitectureStewardProps) {
   // null while the first read runs. A failed read replaces the last packet, so a stale light never shows.
   const driftRead = signal<ArchitectureDriftRead | null>(null);
   const drift = () => {
@@ -193,6 +198,11 @@ export function ArchitectureStewardPanel(props: {
     void poll();
   };
 
+  return { drift, driftRead, allFindings, selectedFindingId, repairsByFinding, dispatchError, selectFinding, handleDispatchRepair };
+}
+
+export function ArchitectureStewardPanel(props: { readonly steward: ArchitectureSteward }) {
+  const { drift, driftRead, allFindings, selectedFindingId, repairsByFinding, dispatchError, selectFinding, handleDispatchRepair } = props.steward;
   return (
     <View testID="arch-steward-panel" class="gap-2.5">
       <View class="flex-row flex-wrap items-center gap-2">

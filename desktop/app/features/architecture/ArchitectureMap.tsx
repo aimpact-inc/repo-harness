@@ -25,7 +25,7 @@ import {
 import { ArchitectureLayers } from "./ArchitectureLayers";
 import { counted, Gap, Note } from "./ArchitectureMapParts";
 import { ArchitectureModules } from "./ArchitectureModules";
-import { ArchitectureStewardPanel } from "./ArchitectureStewardPanel";
+import { ArchitectureStewardPanel, createArchitectureSteward } from "./ArchitectureStewardPanel";
 import { ArchitectureSequence } from "./ArchitectureSequence";
 import { ArchitectureTopology } from "./ArchitectureTopology";
 import {
@@ -706,7 +706,8 @@ export function ArchitectureMap(props: {
             props.capability === undefined
               ? m()
               : { ...m(), flows: m().flows.filter((entry) => entry.capability === props.capability) };
-          const side = (
+          // Each base map draws its own elements: an element that moves between branches loses its text on the next change.
+          const side = () => (
             <View class="gap-2">
               <MapGaps map={m()} />
               {layerSummary({
@@ -721,23 +722,21 @@ export function ArchitectureMap(props: {
               </If>
             </View>
           );
-          // One element for every base map: a running repair and the chosen finding survive a switch.
-          const steward = (
-            <ArchitectureStewardPanel
-              repositoryId={props.repositoryId}
-              origin={props.origin}
-              refreshGeneration={props.refreshGeneration}
-              onFocusFinding={(focus) => {
-                if (focus?.primaryNodeId) {
-                  const targetView = focus.visualLens === "layers" ? "layers" : "modules";
-                  props.select({ view: targetView, scope: "", id: focus.primaryNodeId });
-                }
-              }}
-              onSwitchLayer={(nextLayer) => layer.set(nextLayer)}
-              onSwitchBase={(nextBase) => base.set(nextBase)}
-              onOpenModuleSequence={(moduleId) => props.onModule(moduleId)}
-            />
-          );
+          const contract = createArchitectureSteward({
+            get repositoryId() { return props.repositoryId; },
+            get origin() { return props.origin; },
+            get refreshGeneration() { return props.refreshGeneration; },
+            onFocusFinding: (focus) => {
+              if (focus?.primaryNodeId) {
+                const targetView = focus.visualLens === "layers" ? "layers" : "modules";
+                props.select({ view: targetView, scope: "", id: focus.primaryNodeId });
+              }
+            },
+            onSwitchLayer: (nextLayer) => layer.set(nextLayer),
+            onSwitchBase: (nextBase) => base.set(nextBase),
+            onOpenModuleSequence: (moduleId) => props.onModule(moduleId),
+          });
+          const steward = () => <ArchitectureStewardPanel steward={contract} />;
 
           return (
             <View class="flex-1 flex-col gap-3 min-h-0">

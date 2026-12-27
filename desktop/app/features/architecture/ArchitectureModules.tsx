@@ -480,9 +480,9 @@ export function ArchitectureModules(props: {
   readonly selectedId: string | null;
   readonly onSelect: (id: string | null) => void;
   /** The top of the inspector, above the selection. */
-  readonly lead?: JSX.Element;
+  readonly lead?: () => JSX.Element;
   /** The summary of the active layer, under the selection. */
-  readonly side?: JSX.Element;
+  readonly side?: () => JSX.Element;
   readonly onModule: (id: string) => void;
 }) {
   const layout = computed(() => layoutModules(props.map));
@@ -573,7 +573,7 @@ export function ArchitectureModules(props: {
       />
       <Card size="xs" class="w-80 shrink-0">
         <Scroll testID="arch-inspector" class="flex-1" contentClass="gap-2.5">
-          {props.lead}
+          {props.lead?.()}
           <If when={selected()}>
             {(sel) => (
               <If
@@ -601,7 +601,7 @@ export function ArchitectureModules(props: {
           <If when={selected()}>
             <Separator />
           </If>
-          {props.side}
+          {props.side?.()}
           <If when={selected() === null}>
             <View class="gap-1">
               <Text class="text-xs text-muted-foreground">{t("architecture.map.pick")}</Text>

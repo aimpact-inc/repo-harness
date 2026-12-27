@@ -183,6 +183,6 @@ export function renderArchitectureDocsPrompt({ node_ids, language, schemas }: Ar
     'The schemas:',
     ...(['node', 'relation', 'flow'] as const).map(name => `${name}: ${JSON.stringify(schemas[name])}`),
     '',
-    'End with at most five sentences: what the model now covers, and what you left out because the source does not prove it.',
+    `End with at most three short sentences in ${language}, 400 characters in all: what the model now covers, and what you left out because the source does not prove it.`,
   ].join('\n');
 }

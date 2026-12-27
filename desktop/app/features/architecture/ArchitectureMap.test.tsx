@@ -36,6 +36,16 @@ describe("Architecture page", () => {
     expect(app.shows("id:arch-canvas-node-namespace.store")).toBe(true);
   });
 
+  test("the inspector keeps its text when the language changes after a base map switch", async () => {
+    const app = await open("../../test-entries/Batch3CEntry.tsx", { width: 1440, height: 900 });
+    await app.press("id:switch-arch");
+    await app.waitFor(`text:${translate("en", "architecture.steward.light.unavailable")}`);
+    await app.press("id:arch-base-topology");
+    await app.press("id:switch-locale");
+    expect(app.texts()).toContain(translate("zh", "architecture.steward.light.unavailable"));
+    expect(app.texts()).toContain(translate("zh", "architecture.layer.changes.history_starts_today"));
+  });
+
   test("the docs button runs an agent, then gives its branch to merge or the reason of a refusal", async () => {
     const app = await open("../../test-entries/Batch3CEntry.tsx", { width: 1440, height: 900 });
     await app.press("id:switch-arch");
