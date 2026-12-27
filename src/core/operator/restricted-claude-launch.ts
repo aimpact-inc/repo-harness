@@ -1,5 +1,26 @@
 export type ClaudeSettingSource = 'user' | 'project' | 'local';
 
+/** Built-in file tools for a worktree-scoped Claude session (no shell, no web). */
+export const WORKTREE_CLAUDE_FILE_TOOLS = Object.freeze(['Read', 'Grep', 'Glob', 'Edit', 'Write'] as const);
+
+/**
+ * I1: no rule pre-approves Read, Grep or Glob. Under `dontAsk`, claude reads
+ * inside the working directory without approval and denies reads outside it,
+ * so `~/.ssh`, `~/.aws` and other home credentials stay out of reach. `Edit(./**)`
+ * pre-approves file edits and writes inside the working directory only.
+ */
+export const WORKTREE_CLAUDE_ALLOWED_EDIT_RULES = Object.freeze(['Edit(./**)'] as const);
+
+/** In-repository credential files a worktree-scoped session must not read or edit. */
+export const WORKTREE_CLAUDE_CREDENTIAL_FILE_NAMES = Object.freeze([
+  '.env', '.env.*', '.env_*', '.env-*', '.envrc',
+  'auth.json', '*credentials*.json', 'secrets.json', 'token.json',
+] as const);
+
+export const WORKTREE_CLAUDE_DENIED_READ_RULES = Object.freeze(
+  WORKTREE_CLAUDE_CREDENTIAL_FILE_NAMES.map(name => `Read(./**/${name})`),
+);
+
 /**
  * The one builder of tool restrictions for operator-opened Claude sessions.
  * `--setting-sources` names the settings files claude loads (an empty list

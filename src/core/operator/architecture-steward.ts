@@ -17,7 +17,12 @@ import {
 } from 'archctx-contracts';
 import { isRecord } from '../evidence/is-record';
 import { isPublicRepoPath, publicDevActivityText } from '../public-projections/public-text';
-import { restrictedClaudeLaunchArgs } from './restricted-claude-launch';
+import {
+  WORKTREE_CLAUDE_ALLOWED_EDIT_RULES,
+  WORKTREE_CLAUDE_DENIED_READ_RULES,
+  WORKTREE_CLAUDE_FILE_TOOLS,
+  restrictedClaudeLaunchArgs,
+} from './restricted-claude-launch';
 
 export const ARCHITECTURE_STEWARD_PROTOCOL = 1 as const;
 export const ARCHITECTURE_CONTRACT_DRIFT_KIND = 'architecture_contract_drift' as const;
@@ -441,7 +446,7 @@ export function decodeArchitectureRepairView(value: unknown): ArchitectureRepair
  * files only: no shell, no network and no MCP server. repo-harness runs the
  * archctx verification itself after the turn.
  */
-export const ARCHITECTURE_REPAIR_CLAUDE_TOOLS = Object.freeze(['Read', 'Grep', 'Glob', 'Edit', 'Write'] as const);
+export const ARCHITECTURE_REPAIR_CLAUDE_TOOLS = WORKTREE_CLAUDE_FILE_TOOLS;
 
 /**
  * I1: no rule pre-approves Read, Grep or Glob. Under `dontAsk`, claude reads
@@ -452,7 +457,7 @@ export const ARCHITECTURE_REPAIR_CLAUDE_TOOLS = Object.freeze(['Read', 'Grep', '
  * rule covers Write too, because claude matches file changes only against
  * Edit rules and warns that a `Write(path)` rule matches nothing.
  */
-const ARCHITECTURE_REPAIR_ALLOWED_RULES = Object.freeze(['Edit(./**)']);
+const ARCHITECTURE_REPAIR_ALLOWED_RULES = WORKTREE_CLAUDE_ALLOWED_EDIT_RULES;
 
 /**
  * In-repository credential files a repair session must not read. The names
@@ -460,10 +465,7 @@ const ARCHITECTURE_REPAIR_ALLOWED_RULES = Object.freeze(['Edit(./**)']);
  * `src/effects/runtime/seat-sandbox.ts` (`.env` family and credential JSON),
  * which `src/core` cannot import. Deny rules win over every allow rule.
  */
-const ARCHITECTURE_REPAIR_DENIED_RULES = Object.freeze([
-  '.env', '.env.*', '.env_*', '.env-*', '.envrc',
-  'auth.json', '*credentials*.json', 'secrets.json', 'token.json',
-].map(name => `Read(./**/${name})`));
+const ARCHITECTURE_REPAIR_DENIED_RULES = WORKTREE_CLAUDE_DENIED_READ_RULES;
 
 /**
  * I1: the checkout's `.claude/settings.json` and `.claude/settings.local.json`

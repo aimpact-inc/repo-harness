@@ -371,55 +371,69 @@ function deliverWorktreeChanges(input: {
   readonly baseSha: string;
   readonly action: ArchitectureDocsActionKind;
   readonly env?: NodeJS.ProcessEnv;
-}): { readonly delivery: ArchitectureDocsDelivery; readonly prUrl: string | null; readonly commitSha: string | null; readonly note: string } {
+}): { readonly ok: boolean; readonly delivery: ArchitectureDocsDelivery; readonly prUrl: string | null; readonly commitSha: string | null; readonly note: string } {
   const dirty = gitSpawnSync(['-C', input.worktreePath, 'status', '--porcelain=v1', '-z', '--untracked-files=all'], { encoding: 'utf8' });
-  if (dirty.status !== 0) return { delivery: 'none', prUrl: null, commitSha: null, note: 'Could not read isolated worktree status.' };
-  if (dirty.stdout.length === 0) return { delivery: 'up_to_date', prUrl: null, commitSha: null, note: 'Architecture docs and model are already up to date.' };
+  if (dirty.status !== 0) return { ok: false, delivery: 'none', prUrl: null, commitSha: null, note: 'Could not read isolated worktree status.' };
+  if (dirty.stdout.length === 0) return { ok: true, delivery: 'up_to_date', prUrl: null, commitSha: null, note: 'Architecture docs and model are already up to date.' };
 
   gitExecFileSync(['-C', input.worktreePath, 'add', '-A'], { stdio: 'ignore' });
   const message = `chore(architecture): ${input.action.replaceAll('_', ' ')}`;
   gitExecFileSync(['-C', input.worktreePath, '-c', 'user.name=repo-harness', '-c', 'user.email=repo-harness@local.invalid', 'commit', '-m', message], { stdio: 'ignore' });
   const commitSha = readHeadSha(input.worktreePath);
-  if (commitSha === null) return { delivery: 'none', prUrl: null, commitSha: null, note: 'Commit failed in isolated worktree.' };
+  if (commitSha === null) return { ok: false, delivery: 'none', prUrl: null, commitSha: null, note: 'Commit failed in isolated worktree.' };
 
   if (hasOriginRemote(input.repoPath)) {
     const push = gitSpawnSync(['-C', input.worktreePath, 'push', '--force', 'origin', `HEAD:refs/heads/${DOCS_STEWARD_BRANCH}`], {
       encoding: 'utf8',
       env: { ...process.env, ...input.env, GIT_TERMINAL_PROMPT: '0' },
     });
-    if (push.status === 0) {
-      const listPr = Bun.spawnSync(['gh', 'pr', 'list', '--head', DOCS_STEWARD_BRANCH, '--state', 'open', '--json', 'url', '--jq', '.[0].url'], {
+    if (push.status !== 0) {
+      return {
+        ok: false,
+        delivery: 'none',
+        prUrl: null,
+        commitSha,
+        note: `Failed to push ${DOCS_STEWARD_BRANCH} to origin; retained commit ${commitSha.slice(0, 8)} without modifying checkout.`,
+      };
+    }
+    const listPr = Bun.spawnSync(['gh', 'pr', 'list', '--head', DOCS_STEWARD_BRANCH, '--state', 'open', '--json', 'url', '--jq', '.[0].url'], {
+      cwd: input.repoPath,
+      env: { ...process.env, ...input.env },
+    });
+    const existingUrl = listPr.exitCode === 0 ? new TextDecoder().decode(listPr.stdout).trim() : '';
+    if (/^https:\/\//u.test(existingUrl)) {
+      return { ok: true, delivery: 'pull_request', prUrl: existingUrl, commitSha, note: `Updated ${DOCS_STEWARD_BRANCH} PR.` };
+    }
+    const bodyFile = join(input.worktreePath, '.git-pr-body.tmp');
+    try {
+      writeFileSync(bodyFile, `Automated architecture docs update (${input.action}).\n`);
+      const createPr = Bun.spawnSync(['gh', 'pr', 'create', '--head', DOCS_STEWARD_BRANCH, '--title', message, '--body-file', bodyFile], {
         cwd: input.repoPath,
         env: { ...process.env, ...input.env },
       });
-      const existingUrl = listPr.exitCode === 0 ? new TextDecoder().decode(listPr.stdout).trim() : '';
-      if (/^https:\/\//u.test(existingUrl)) {
-        return { delivery: 'pull_request', prUrl: existingUrl, commitSha, note: `Updated ${DOCS_STEWARD_BRANCH} PR.` };
+      const createdUrl = createPr.exitCode === 0 ? new TextDecoder().decode(createPr.stdout).trim() : '';
+      if (/^https:\/\//u.test(createdUrl)) {
+        return { ok: true, delivery: 'pull_request', prUrl: createdUrl, commitSha, note: `Opened ${DOCS_STEWARD_BRANCH} PR.` };
       }
-      const bodyFile = join(input.worktreePath, '.git-pr-body.tmp');
-      try {
-        writeFileSync(bodyFile, `Automated architecture docs update (${input.action}).\n`);
-        const createPr = Bun.spawnSync(['gh', 'pr', 'create', '--head', DOCS_STEWARD_BRANCH, '--title', message, '--body-file', bodyFile], {
-          cwd: input.repoPath,
-          env: { ...process.env, ...input.env },
-        });
-        const createdUrl = createPr.exitCode === 0 ? new TextDecoder().decode(createPr.stdout).trim() : '';
-        if (/^https:\/\//u.test(createdUrl)) {
-          return { delivery: 'pull_request', prUrl: createdUrl, commitSha, note: `Opened ${DOCS_STEWARD_BRANCH} PR.` };
-        }
-      } finally {
-        rmSync(bodyFile, { force: true });
-      }
+    } finally {
+      rmSync(bodyFile, { force: true });
     }
+    return {
+      ok: false,
+      delivery: 'none',
+      prUrl: null,
+      commitSha,
+      note: `Pushed ${DOCS_STEWARD_BRANCH} (${commitSha.slice(0, 8)}) but failed to open pull request; primary checkout left untouched.`,
+    };
   }
 
   if (isPrimaryCheckoutCleanAt(input.repoPath, input.baseSha)) {
     const ff = gitSpawnSync(['-C', input.repoPath, 'merge', '--ff-only', commitSha], { encoding: 'utf8' });
     if (ff.status === 0) {
-      return { delivery: 'local_commit', prUrl: null, commitSha, note: `Fast-forwarded ${commitSha.slice(0, 8)} into checkout.` };
+      return { ok: true, delivery: 'local_commit', prUrl: null, commitSha, note: `Fast-forwarded ${commitSha.slice(0, 8)} into checkout.` };
     }
   }
-  return { delivery: 'none', prUrl: null, commitSha, note: `Committed ${commitSha.slice(0, 8)} in isolated run; checkout was modified or push was unavailable.` };
+  return { ok: false, delivery: 'none', prUrl: null, commitSha, note: `Retained commit ${commitSha.slice(0, 8)} without modifying dirty or moved checkout.` };
 }
 
 export function createArchitectureDocsHost(options: ArchitectureDocsHostOptions): ArchitectureDocsHost {
@@ -498,12 +512,12 @@ export function createArchitectureDocsHost(options: ArchitectureDocsHostOptions)
               action: input.action,
               env: options.env,
             });
-            record.state = 'completed';
+            record.state = delivered.ok ? 'completed' : 'failed';
             record.delivery = delivered.delivery;
             record.pr_url = delivered.prUrl;
             record.commit_sha = delivered.commitSha;
             record.summary = sanitizeArchitectureDocsSummary(delivered.note);
-            if (delivered.delivery === 'local_commit') options.on_delivered?.(input.repository_id);
+            if (delivered.ok && delivered.delivery === 'local_commit') options.on_delivered?.(input.repository_id);
             return;
           }
 
@@ -550,12 +564,14 @@ export function createArchitectureDocsHost(options: ArchitectureDocsHostOptions)
             action: input.action,
             env: options.env,
           });
-          record.state = 'completed';
+          record.state = delivered.ok ? 'completed' : 'failed';
           record.delivery = delivered.delivery;
           record.pr_url = delivered.prUrl;
           record.commit_sha = delivered.commitSha;
-          record.summary = sanitizeArchitectureDocsSummary(outcome.text.join(' ').trim() || delivered.note);
-          if (delivered.delivery === 'local_commit') options.on_delivered?.(input.repository_id);
+          record.summary = sanitizeArchitectureDocsSummary(
+            delivered.ok ? (outcome.text.join(' ').trim() || delivered.note) : delivered.note,
+          );
+          if (delivered.ok && delivered.delivery === 'local_commit') options.on_delivered?.(input.repository_id);
         } catch (error) {
           record.state = 'failed';
           record.summary = sanitizeArchitectureDocsSummary(error instanceof Error ? error.message : 'Architecture docs run failed.');

@@ -11,6 +11,7 @@ import {
 } from 'archctx-contracts';
 import { createArchitectureStewardHost } from '../../src/effects/operator/architecture-steward-host';
 import {
+  architectureDocsClaudeLaunchArgs,
   isAllowedRhArchInvocation,
   recommendArchitectureDocsAction,
   renderArchitectureDocsAgentPrompt,
@@ -410,6 +411,12 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
     expect(isAllowedRhArchInvocation(['fleet', 'prune'])).toBe(false);
     const prompt = renderArchitectureDocsAgentPrompt({ repositoryId: 'repo.demo', action: 'refresh_docs', staleAnchors: 1, unappliedAdrs: 1, archimapPresent: true, existingAdrPaths: ['docs/adr/ADR-0001-a.md'] });
     expect(prompt).toContain('NEVER invent or create new ADR files');
+    const args = architectureDocsClaudeLaunchArgs();
+    expect(args[args.indexOf('--allowed-tools') + 1]).toBe('Edit(./**),mcp__rh_arch_docs__run_rh_arch,mcp__rh_arch_docs__run_archimap_measure');
+    const denied = args[args.indexOf('--disallowed-tools') + 1]!.split(',');
+    for (const rule of ['Read(./**/.env)', 'Read(./**/auth.json)', 'Read(./**/*credentials*.json)', 'Edit(./**/secrets.json)', 'Read(./**/.git/config)']) {
+      expect(denied).toContain(rule);
+    }
   });
 
   test('runs sync_projection via CLI with 0 sessions and refresh_docs via agent in isolated worktree', async () => {
@@ -433,6 +440,7 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
 
     const opened: ClaudeSessionOptions[] = [];
     const cliCalls: { cwd: string; argv: readonly string[] }[] = [];
+    let cliRun = 0;
     let releaseAgent!: () => void;
     const agentGate = new Promise<void>(resolve => { releaseAgent = resolve; });
     const statusBody: ArchitectureDocsStatusV1 = {
@@ -447,7 +455,7 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
         read_status: () => statusBody,
         run_cli: async (cwd, argv) => {
           cliCalls.push({ cwd, argv });
-          if (argv[2] === 'apply') writeFileSync(join(cwd, 'projected.md'), 'generated\n');
+          if (argv[2] === 'apply') writeFileSync(join(cwd, 'projected.md'), `generated-${++cliRun}\n`);
           return { ok: true, stdout: '{}', stderr: '' };
         },
         runtime: {
@@ -507,6 +515,17 @@ describe('Architecture Docs Action routes and isolated worktree host', () => {
       expect(agentView).toMatchObject({ state: 'completed', delivery: 'local_commit', mode: 'agent' });
       expect(opened).toHaveLength(1);
       expect(opened[0]!.cwd).not.toBe(repo);
+
+      git('remote', 'add', 'origin', join(root, 'missing-remote.git'));
+      const headBefore = git('rev-parse', 'HEAD').stdout.toString().trim();
+      const remoteFailRes = await postRun('sync_projection');
+      expect(remoteFailRes.status).toBe(202);
+      const remoteFailAccepted = (await remoteFailRes.json()) as { run_id: string };
+      const failedView = await waitRun(remoteFailAccepted.run_id);
+      expect(failedView).toMatchObject({ state: 'failed', delivery: 'none', mode: 'cli' });
+      expect(failedView.commit_sha).toMatch(/^[0-9a-f]{40}$/u);
+      expect(git('cat-file', '-t', failedView.commit_sha!).stdout.toString().trim()).toBe('commit');
+      expect(git('rev-parse', 'HEAD').stdout.toString().trim()).toBe(headBefore);
     } finally {
       releaseAgent();
       await server.close();

@@ -1,6 +1,12 @@
 import { isRecord } from '../evidence/is-record';
 import { publicDevActivityText } from '../public-projections/public-text';
-import { restrictedClaudeLaunchArgs } from './restricted-claude-launch';
+import {
+  WORKTREE_CLAUDE_ALLOWED_EDIT_RULES,
+  WORKTREE_CLAUDE_CREDENTIAL_FILE_NAMES,
+  WORKTREE_CLAUDE_DENIED_READ_RULES,
+  WORKTREE_CLAUDE_FILE_TOOLS,
+  restrictedClaudeLaunchArgs,
+} from './restricted-claude-launch';
 
 export const ARCHITECTURE_DOCS_PROTOCOL = 1 as const;
 export const ARCHITECTURE_DOCS_STATUS_KIND = 'architecture_docs_status' as const;
@@ -261,36 +267,28 @@ export function decodeArchitectureDocsRunView(value: unknown): ArchitectureDocsR
   });
 }
 
-export const ARCHITECTURE_DOCS_CLAUDE_TOOLS = Object.freeze([
-  'Read',
-  'Edit',
-  'Write',
-  'Glob',
-  'Grep',
+export const ARCHITECTURE_DOCS_MCP_TOOLS = Object.freeze([
   `mcp__${ARCHITECTURE_DOCS_MCP_SERVER}__run_rh_arch`,
   `mcp__${ARCHITECTURE_DOCS_MCP_SERVER}__run_archimap_measure`,
 ] as const);
 
+const ARCHITECTURE_DOCS_ALLOWED_RULES = Object.freeze([
+  ...WORKTREE_CLAUDE_ALLOWED_EDIT_RULES,
+  ...ARCHITECTURE_DOCS_MCP_TOOLS,
+] as const);
+
 const ARCHITECTURE_DOCS_DENIED_RULES = Object.freeze([
-  'Bash',
-  'WebFetch',
-  'WebSearch',
-  'Read(**/.env)',
-  'Read(**/.env.*)',
-  'Read(**/.git/config)',
-  'Edit(**/.env)',
-  'Edit(**/.env.*)',
-  'Edit(**/.git/config)',
-  'Write(**/.env)',
-  'Write(**/.env.*)',
-  'Write(**/.git/config)',
+  ...WORKTREE_CLAUDE_DENIED_READ_RULES,
+  ...WORKTREE_CLAUDE_CREDENTIAL_FILE_NAMES.map(name => `Edit(./**/${name})`),
+  'Read(./**/.git/config)',
+  'Edit(./**/.git/config)',
 ] as const);
 
 export function architectureDocsClaudeLaunchArgs(): readonly string[] {
   return restrictedClaudeLaunchArgs({
     settingSources: [],
-    builtInTools: ['Read', 'Edit', 'Write', 'Glob', 'Grep'],
-    allowedTools: ARCHITECTURE_DOCS_CLAUDE_TOOLS,
+    builtInTools: WORKTREE_CLAUDE_FILE_TOOLS,
+    allowedTools: ARCHITECTURE_DOCS_ALLOWED_RULES,
     deniedTools: ARCHITECTURE_DOCS_DENIED_RULES,
   });
 }
