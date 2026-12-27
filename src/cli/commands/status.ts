@@ -6,7 +6,6 @@
  * current repo opt-in marker presence. No mutations.
  */
 
-import * as fs from 'fs';
 import { isDeepStrictEqual } from 'node:util';
 import { isRecord } from '../../core/evidence/is-record';
 import { antigravityHooksPath } from '../../effects/host-config/gate';
@@ -23,7 +22,6 @@ import {
   type ManagedHookProjectionMismatch,
   type ManagedHookProjectionReport,
 } from '../installer/managed-entries';
-import { readJsonOrEmpty } from '../installer/shared';
 import type { Location } from '../installer/types';
 import { readInstallState } from '../installer/install-profile';
 import { ownedPiPackages, unmeasuredPiVersionLine } from '../installer/pi-package';
@@ -92,12 +90,10 @@ export function readRepoStatus(cwd: string): StatusReport['repo'] {
   };
 }
 
-function countManagedEntries(filePath: string): number {
-  if (!fs.existsSync(filePath)) return 0;
+function countManagedEntries(hooks: unknown): number {
   try {
-    const data = readJsonOrEmpty<{ hooks?: HooksByEvent }>(filePath);
     let count = 0;
-    for (const entries of Object.values(data.hooks ?? {})) {
+    for (const entries of Object.values((hooks ?? {}) as HooksByEvent)) {
       count += (entries ?? []).filter(isManagedEntry).length;
     }
     return count;
@@ -111,15 +107,11 @@ function expectedManagedEntryCount(host: HookHost): number {
 }
 
 export function inspectManagedProjection(
-  filePath: string | undefined,
+  hooks: unknown,
   host: HookHost,
 ): ManagedHookProjectionReport {
-  if (!filePath || !fs.existsSync(filePath)) {
-    return compareManagedHookProjection({}, host);
-  }
   try {
-    const data = readJsonOrEmpty<{ hooks?: unknown }>(filePath);
-    return compareManagedHookProjection(data.hooks ?? {}, host);
+    return compareManagedHookProjection(hooks ?? {}, host);
   } catch {
     // Keep malformed host config fail-closed: an empty managed projection is
     // reported as drift, while the existing target diagnostics retain the
@@ -237,8 +229,8 @@ export function runStatus(cwd: string = process.cwd()): StatusReport {
     if (!target.supportsLocation('global')) continue;
     const expectedEntryCount = expectedManagedEntryCount(target.id);
     const det = target.detect('global');
-    const managedEntryCount = det.configPath ? countManagedEntries(det.configPath) : 0;
-    const projection = inspectManagedProjection(det.configPath, target.id);
+    const managedEntryCount = countManagedEntries(det.hooks);
+    const projection = inspectManagedProjection(det.hooks, target.id);
     targets.push({
       id: target.id,
       displayName: target.displayName,

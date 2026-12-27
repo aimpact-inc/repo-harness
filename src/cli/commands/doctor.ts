@@ -24,6 +24,7 @@ import { readSkillSurfaceCatalog } from '../../effects/skill-catalog';
 import type { SkillProjectionRow, SkillProjectionState } from '../../core/skill-surface/projection-state';
 import { MIN_PI_VERSION, PI_UPGRADE_HINT, piVersionSupported, type PiCapability, type PiHostUnavailableCode } from '../../pi/compat';
 import { PACKAGE_ROOT } from '../installer/package-root';
+import { readHostHooks } from '../installer/managed-entries';
 import { piPackagePresent } from '../installer/pi-package';
 import { piExecutable, piExecutableIssue, type PiResolutionOptions } from '../../effects/pi-executable';
 import { PiProbeTimeoutError, piProviderAuthStatus, probeInstalledPi } from '../../effects/pi-host-probe';
@@ -424,7 +425,7 @@ function checkTargetInstall(
       detail: `host detected but repo-harness not installed (run: rh install --target ${target.id} --location global)`,
     };
   }
-  const projection = observed?.projection ?? inspectManagedProjection(det.configPath, target.id);
+  const projection = observed?.projection ?? inspectManagedProjection(det.configPath && readHostHooks(det.configPath), target.id);
   if (projection.error) return { id, describe, status: 'fail', detail: projection.error };
   if (projection.status === 'drift') {
     const reinstall = `rh install --target ${target.id} ${cloud ? '--profile local' : '--location global'}`;

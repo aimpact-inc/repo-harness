@@ -4,7 +4,7 @@ import type { OperatorWriteFailure } from "../../api/write-result";
 import { refusalText } from "../../api/refusal-text";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { Alert, AlertDescription, AlertTitle, Card, CardHeader, CardTitle } from "../../ui";
-import { BOARD_CACHE_POLL_MS } from "../board/board-api";
+import { pollBoardCache } from "../board/board-api";
 import { CardView } from "../cards/CardView";
 import { answerQuestion, fetchQuestions } from "./questions-api";
 
@@ -69,21 +69,14 @@ export function QuestionsSection(props: QuestionsSectionProps) {
       });
     }
     if (origin === null || repositoryId === null) return;
-    const controller = new AbortController();
-    const load = () => {
-      void fetchQuestions(origin, repositoryId, controller.signal).then((answer) => {
-        if (controller.signal.aborted) return;
+    return pollBoardCache((signal) => {
+      void fetchQuestions(origin, repositoryId, signal).then((answer) => {
+        if (signal.aborted) return;
         const { issue } = props;
         if (answer.ok) open.set(answer.data.questions.filter((card) => issue === undefined || card.issue === issue));
         readFailed.set(!answer.ok && issue === undefined);
       });
-    };
-    load();
-    const timer = setInterval(load, BOARD_CACHE_POLL_MS);
-    return () => {
-      clearInterval(timer);
-      controller.abort();
-    };
+    });
   });
 
   // A read that started before an answer still lists its question as open, so the settled card wins.

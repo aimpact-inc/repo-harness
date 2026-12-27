@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, realpathSync } from 'fs';
 import { join, resolve } from 'path';
 import { facadesForSelection, hostSkillPlacements, type SkillSurfaceCatalog } from '../../core/skill-surface/catalog';
-import { type InstallProfile, type PluginId } from '../../core/skill-surface/plugin-manifest';
+import { type InstallProfile, type PluginId, type SurfaceOwner } from '../../core/skill-surface/plugin-manifest';
 import { bunGlobalPackageRoot, hostSkillRoot, SKILL_HOSTS, type SkillHost } from '../../effects/host-skill-roots';
 
 export { bunGlobalPackageRoot };
@@ -26,6 +26,22 @@ export function skillLinkMatches(destination: string, source: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** The router first, then the selected catalog packages of one host in catalog order. */
+export function skillRows(
+  catalog: SkillSurfaceCatalog,
+  host: SkillHost | 'antigravity',
+  names: ReadonlySet<string>,
+  sourceRoot: string,
+  root: string,
+): readonly { readonly name: string; readonly owner: SurfaceOwner; readonly source: string; readonly destination: string }[] {
+  return [
+    { name: catalog.router, owner: 'core', source: sourceRoot, destination: join(root, catalog.router) },
+    ...catalog.packages.flatMap(({ name, owner, source, hosts }) => source !== null && hosts.includes(host) && names.has(name)
+      ? [{ name, owner, source: join(sourceRoot, source), destination: join(root, name) }]
+      : []),
+  ];
 }
 
 export interface SkillProjection {
@@ -53,16 +69,7 @@ export function expectedSkillProjections(
   const placements = hostSkillPlacements(catalog, plugins, profile);
   return SKILL_HOSTS.filter(host => host !== 'pi' || plugins.includes('pi')).flatMap(host => {
     const names = new Set([...facades, ...placements[host]]);
-    const root = hostSkillRoot(home, host, env);
-    const projections: SkillProjection[] = [{ host, name: catalog.router, source: sourceRoot, staged: false,
-      destination: join(root, catalog.router) }];
-    for (const pkg of catalog.packages) {
-      if (!pkg.hosts.includes(host)) continue;
-      if (pkg.source !== null && names.has(pkg.name)) {
-        projections.push({ host, name: pkg.name, source: join(sourceRoot, pkg.source), staged: false,
-          destination: join(root, pkg.name) });
-      }
-    }
-    return projections;
+    return skillRows(catalog, host, names, sourceRoot, hostSkillRoot(home, host, env))
+      .map(({ name, source, destination }) => ({ host, name, source, staged: false, destination }));
   });
 }

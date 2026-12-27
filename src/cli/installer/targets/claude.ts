@@ -26,21 +26,14 @@ import type {
   Location,
   WriteResult,
 } from '../types';
-import { readJsonOrEmpty } from '../shared';
 import {
   applyManagedHooks,
   buildHookExecCommand,
-  isManagedEntry,
+  detectHookAdapter,
   managedHookRequests,
   managedStatusLine,
   overridesOf,
-  type HooksByEvent,
 } from '../managed-entries';
-
-interface SettingsFile {
-  hooks?: HooksByEvent;
-  [key: string]: unknown;
-}
 
 function userConfigPath(loc: Location): string {
   if (loc !== 'global') {
@@ -82,23 +75,7 @@ class ClaudeTarget implements AgentTarget {
   }
 
   detect(loc: Location): DetectionResult {
-    const filePath = userConfigPath(loc);
-    const installed = fs.existsSync(path.dirname(filePath));
-    let alreadyConfigured = false;
-    if (fs.existsSync(filePath)) {
-      try {
-        const data = readJsonOrEmpty<SettingsFile>(filePath);
-        for (const entries of Object.values(data.hooks ?? {})) {
-          if ((entries ?? []).some(isManagedEntry)) {
-            alreadyConfigured = true;
-            break;
-          }
-        }
-      } catch {
-        // Invalid JSON: leave alreadyConfigured false.
-      }
-    }
-    return { installed, alreadyConfigured, configPath: filePath };
+    return detectHookAdapter(userConfigPath(loc));
   }
 
   hostConfigChanges(loc: Location, opts: InstallOptions): HostConfigFileChange[] {

@@ -27,21 +27,14 @@ import type {
   Location,
   WriteResult,
 } from '../types';
-import { readJsonOrEmpty } from '../shared';
 import {
   applyManagedHooks,
   buildHookExecCommand,
-  isManagedEntry,
-  type HooksByEvent,
+  detectHookAdapter,
 } from '../managed-entries';
 
 /** Codex asks for a trust review once per new (command, key) tuple. */
 export const CODEX_HOOK_TRUST_STEP = 'Start interactive codex, enter /hooks, and review the hooks marked for review. Trust only the hooks you recognise.';
-
-interface HooksFile {
-  hooks?: HooksByEvent;
-  [key: string]: unknown;
-}
 
 function globalConfigPath(): string {
   // Prefer $HOME env so tests can isolate via temp dirs; os.homedir() is
@@ -98,23 +91,7 @@ class CodexTarget implements AgentTarget {
     if (loc !== 'global') {
       return { installed: false, alreadyConfigured: false };
     }
-    const filePath = globalConfigPath();
-    const installed = fs.existsSync(path.dirname(filePath));
-    let alreadyConfigured = false;
-    if (fs.existsSync(filePath)) {
-      try {
-        const data = readJsonOrEmpty<HooksFile>(filePath);
-        for (const entries of Object.values(data.hooks ?? {})) {
-          if ((entries ?? []).some(isManagedEntry)) {
-            alreadyConfigured = true;
-            break;
-          }
-        }
-      } catch {
-        // Invalid JSON: surface configPath but report not-configured.
-      }
-    }
-    return { installed, alreadyConfigured, configPath: filePath };
+    return detectHookAdapter(globalConfigPath());
   }
 
   install(loc: Location, opts: InstallOptions): WriteResult {
