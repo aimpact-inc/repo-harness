@@ -95,6 +95,10 @@ function baselineText(worktree: ArchitectureWorktree): string | null {
 
 function FindingRow(props: { readonly worktree: ArchitectureWorktree; readonly finding: ArchitectureConstraintFindingV1; readonly index: number }) {
   const open = () => props.worktree.isOpen(props.finding);
+  const change = (): BadgeVariant => {
+    if (props.finding.change === "introduced") return "default";
+    return props.finding.change === "resolved" && props.worktree.refreshed() ? "success" : "outline";
+  };
   return (
     <View class="gap-1.5">
       <Item
@@ -106,7 +110,7 @@ function FindingRow(props: { readonly worktree: ArchitectureWorktree; readonly f
         class="flex-wrap gap-1.5 px-2 py-1.5"
         onPress={() => props.worktree.toggle(props.finding)}
       >
-        <Badge variant={props.finding.change === "resolved" ? "success" : props.finding.change === "introduced" ? "default" : "outline"}>
+        <Badge testID={`arch-worktree-change-${props.index}`} variant={change()}>
           {t(`architecture.worktree.change.${props.finding.change}`)}
         </Badge>
         <Text class="text-xs font-semibold text-strong">

@@ -126,7 +126,13 @@ function liveMap(repository: string, worktree: ArchitectureWorktreeConstraintsV1
       node("component.operator.collectors", "effects", CAPABILITY),
     ],
     relations: [],
-    flows: [],
+    // The text of the flow changes with each commit; its shape does not.
+    flows: [{
+      id: "flow.collect", capability: CAPABILITY, name: `Collect ${commit}`, applicability: "required",
+      participants: [{ id: "p1", node: "component.operator.collectors" }, { id: "p2", node: "component.operator.projections" }],
+      steps: [{ id: "s1", from: "p1", to: "p2", label: `project ${commit}`, evidence: { entrypoint: "ep1", source_symbol: "collect", sink: "sk1" } }],
+      outcomes: [],
+    }],
     flow_evidence: [],
     sizes: { state: "unavailable", reason: "git_read_failed" },
     dependencies: { state: "ok", edges: [] },
@@ -279,6 +285,30 @@ describe("Architecture page: working tree", () => {
     await answer({ worktree: constraints(), down: true });
     expect(state()).toBe(label("stale", "zh"));
     expect(text()).toContain(translate("zh", "architecture.worktree.notRefreshed"));
+  });
+
+  test("a kept resolved finding loses its success color when the refresh fails", async () => {
+    const { app, answer, state } = await openLive({ worktree: constraints({ findings: [finding("resolved")] }) });
+    const color = (id: string) => app.viewStyle(id)!.backgroundColor;
+    const success = color("id:arch-worktree-state");
+    expect(color("id:arch-worktree-change-0")).toEqual(success);
+    await answer({ worktree: constraints(), down: true });
+    expect(state()).toBe(label("stale"));
+    expect(app.texts("id:arch-worktree-change-0").join(" ")).toBe(translate("en", "architecture.worktree.change.resolved"));
+    expect(color("id:arch-worktree-state")).not.toEqual(success);
+    expect(color("id:arch-worktree-change-0")).not.toEqual(success);
+  });
+
+  test("a return to a worktree waits for its new answer, and a refresh keeps the map", async () => {
+    const { app, set, state } = await openLive({ worktree: constraints({ findings: [finding("introduced")] }) });
+    set({ worktree: constraints(), delay: 3_000 });
+    await app.press("id:arch-live-refresh");
+    expect(state()).toBe(label("violated"));
+    await app.press("id:arch-live-other");
+    await app.press("id:arch-live-other");
+    expect(app.shows("id:arch-worktree")).toBe(false);
+    await app.clock!.runFor(4_000);
+    expect(state()).toBe(label("verified"));
   });
 
   test("a commit check that did not run never counts as zero violations", async () => {

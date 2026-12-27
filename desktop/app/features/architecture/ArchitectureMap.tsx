@@ -636,7 +636,15 @@ export function ArchitectureMap(props: {
   const picked = signal<number | null>(null);
   const flow = signal<string | null>(null);
 
+  let source: string | null = null;
   effect(() => {
+    // A return to a repository or a server waits for its new answer. A refresh keeps the map on screen.
+    const nextSource = JSON.stringify([props.origin, props.repositoryId]);
+    if (source !== null && source !== nextSource) {
+      result.set(null);
+      shown.set(null);
+    }
+    source = nextSource;
     if (props.initialMap) {
       result.set({ repositoryId: props.repositoryId, read: { state: "ok", map: props.initialMap } });
       shown.set({ repositoryId: props.repositoryId, map: props.initialMap });

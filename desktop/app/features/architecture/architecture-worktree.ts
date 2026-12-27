@@ -5,6 +5,7 @@ import {
   constraintVerdict,
   type ArchitectureConstraintFindingV1,
   type ArchitectureConstraintGap,
+  type ArchitectureMapFlowStepV1,
   type ArchitectureMapV1,
   type ArchitectureWorktreeConstraintsV1,
 } from '@rh/core/operator/architecture-map';
@@ -107,9 +108,15 @@ export function withWorktreeLanes(layout: LayersLayout, base: PlacedScene, secti
   };
 }
 
-/** The identity of the drawn model. Zoom and selection stay while it is equal, also over a new commit. */
+const stepShape = (steps: readonly ArchitectureMapFlowStepV1[]) => steps.map(step => [step.id, step.from, step.to]);
+
+/** The identity of the drawn model, without its prose. Zoom and selection stay while it is equal, also over a new commit. */
 export const graphKey = (map: ArchitectureMapV1) => JSON.stringify([
   map.nodes.map(node => [node.id, node.kind, node.parent, node.layer, node.domain]),
   map.relations.map(relation => [relation.id, relation.source, relation.target, relation.kind]),
-  map.flows, map.layer_order,
+  map.flows.map(flow => flow.applicability === 'required'
+    ? [flow.id, flow.participants.map(({ id, node }) => [id, node]), stepShape(flow.steps),
+      flow.outcomes.map(outcome => [outcome.id, outcome.kind, outcome.terminal.participant, stepShape(outcome.steps)])]
+    : [flow.id]),
+  map.layer_order,
 ]);

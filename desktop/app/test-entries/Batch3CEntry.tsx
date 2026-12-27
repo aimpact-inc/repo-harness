@@ -857,7 +857,7 @@ function Batch3CTestRoot() {
       <If when={tab() === "arch-live"}>
         <View class="flex-row gap-2">
           <Button testID="arch-live-refresh" size="sm" variant="outline" onPress={() => liveGeneration.update((n) => n + 1)}>Refresh</Button>
-          <Button testID="arch-live-other" size="sm" variant="outline" onPress={() => liveRepository.set("repo_other")}>Other worktree</Button>
+          <Button testID="arch-live-other" size="sm" variant="outline" onPress={() => liveRepository.update((id) => (id === REPO_ID ? "repo_other" : REPO_ID))}>Other worktree</Button>
         </View>
         <ArchitectureWorkspace
           repositoryId={liveRepository()}
