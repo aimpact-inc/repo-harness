@@ -75,15 +75,16 @@ const BLOCKER: ContractDriftFindingV1 = {
 };
 
 const SNAPSHOT = { repositoryId: 'repo.0123456789abcdef', workspaceId: 'workspace.0123456789abcdef', headSha: 'a'.repeat(40), worktreeDigest: `sha256:${'1'.repeat(64)}` } as const;
-const EVALUATED = { workspace: SNAPSHOT.workspaceId, worktree_digest: SNAPSHOT.worktreeDigest, rules_digest: `sha256:${'2'.repeat(64)}`, measured_at: '2026-12-27T09:00:00.000Z', other_violations: 0 };
+const EVALUATED = { workspace: SNAPSHOT.workspaceId, worktree_digest: SNAPSHOT.worktreeDigest, rules_digest: `sha256:${'2'.repeat(64)}`, measured_at: '2026-12-27T09:00:00.000Z' };
 /** The map's constraint evidence; a finding is one import from the finding's own file unless it names another. */
 function evidence(
   changes: readonly (readonly [ArchitectureConstraintChange, string?])[] = [],
   measurement: ArchitectureConstraintMeasurementV1 = { state: 'complete', ...EVALUATED },
+  other_violations = 0,
 ): ArchitectureConstraintEvidence {
   return {
     snapshot: measurement.state === 'unavailable' ? null : SNAPSHOT,
-    section: { measurement, baseline: null, findings: changes.map(([change, from_path = 'src/core/order.ts']) => ({
+    section: { measurement, baseline: null, other_violations, findings: changes.map(([change, from_path = 'src/core/order.ts']) => ({
       change, constraint: 'constraint.architecture.layer-direction', from_path, to_path: 'src/effects/store.ts', source: `component.${from_path.split('/').at(-1)!.replace('.ts', '')}.core`, target: 'component.store.effects',
       source_layer: 'core', target_layer: 'effects', severity: 'warning', count: 1,
     })) },
@@ -348,15 +349,16 @@ describe('Architecture Steward drift read and Claude repair', () => {
     expect(read).toEqual([{ expected: SNAPSHOT }]);
     // A violation of the clean commit in another file and node is not this repair's; one that the worktree cleared is gone.
     expect(await verify(evidence([['existing', 'src/core/invoice.ts'], ['resolved']]))).toBe('verified_green');
-    for (const [changes, measurement] of [
+    for (const [changes, measurement, others] of [
       [[['introduced', 'src/core/invoice.ts']], undefined], [[['existing']], undefined], [[['unmeasured', 'src/core/invoice.ts']], undefined],
       // An incomplete answer still reports what it saw after the repair.
       [[['unmeasured', 'src/core/invoice.ts']], incomplete],
-      [[], { state: 'complete', ...EVALUATED, other_violations: 1 }],
-    ] as const) expect(await verify(evidence(changes, measurement))).toBe('still_drifting');
+      [[], undefined, 1],
+    ] as const) expect(await verify(evidence(changes, measurement, others))).toBe('still_drifting');
     // No violation is known, but nothing complete says that there is none: a green packet cannot verify alone.
-    // A stale violation was read before the repair, so it does not decide either way.
-    for (const missing of [null, evidence([], { state: 'unavailable', reason: 'timeout' }), evidence([['stale']], { state: 'unavailable', reason: 'timeout' }), evidence([], incomplete)]) {
+    // A stale violation was read before the repair, so it does not decide either way. A count of other violations can be as old.
+    const gap = { state: 'unavailable', reason: 'timeout' } as const;
+    for (const missing of [null, evidence([], gap), evidence([['stale']], gap), evidence([], gap, 1), evidence([], incomplete), evidence([], incomplete, 1)]) {
       expect(await verify(missing)).toBe('unavailable');
     }
     // The checkout moved between the two reads.

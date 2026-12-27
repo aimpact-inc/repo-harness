@@ -309,8 +309,8 @@ const digest = match(/^sha256:[a-f0-9]{64}$/u);
 const constraintEvidence = { workspace: opaqueId, worktree_digest: digest, rules_digest: digest, measured_at: instant };
 const worktreeConstraints = object({
   measurement: either(
-    object({ state: one('complete'), ...constraintEvidence, other_violations: count }),
-    object({ state: one('incomplete'), reason_codes: tokens, ...constraintEvidence, other_violations: count }),
+    object({ state: one('complete'), ...constraintEvidence }),
+    object({ state: one('incomplete'), reason_codes: tokens, ...constraintEvidence }),
     reason(ARCHITECTURE_CONSTRAINT_GAPS), refusal,
   ),
   baseline: nullable(object(constraintEvidence)),
@@ -318,6 +318,7 @@ const worktreeConstraints = object({
     change: one(...ARCHITECTURE_CONSTRAINT_CHANGES), constraint: opaqueId, from_path: repoPath, to_path: repoPath, source: id, target: id,
     source_layer: match(LAYER), target_layer: match(LAYER), severity: one('error', 'warning'), count: positive,
   })),
+  other_violations: count,
 });
 const decisions = object({
   state: one('ok'),
@@ -472,14 +473,14 @@ function layerDirectionValid(map: ArchitectureMapV1, nodes: ReadonlyMap<string, 
 }
 
 /**
- * A comparison needs a complete evaluation and a baseline of the same checkout
- * and rules. Without both, a finding is only known, and a complete evaluation
- * leaves none stale.
+ * An evaluation needs the map's layer order. A comparison needs a complete
+ * evaluation and a baseline of the same checkout and rules. Without both, a
+ * finding is only known, and a complete evaluation leaves none stale.
  */
 function worktreeConstraintsValid(map: ArchitectureMapV1, nodes: ReadonlyMap<string, ArchitectureMapNodeV1>): boolean {
   const { measurement, baseline, findings } = map.layers.worktree_constraints;
-  if (measurement.state !== 'unavailable' && baseline !== null
-    && (baseline.workspace !== measurement.workspace || baseline.rules_digest !== measurement.rules_digest)) return false;
+  if (measurement.state !== 'unavailable' && (map.layer_order.state !== 'ok'
+    || (baseline !== null && (baseline.workspace !== measurement.workspace || baseline.rules_digest !== measurement.rules_digest)))) return false;
   const changes: readonly ArchitectureConstraintChange[] = measurement.state !== 'complete' ? ['unmeasured', 'stale']
     : baseline === null ? ['unmeasured'] : ['introduced', 'existing', 'resolved'];
   return unique(findings.map(entry => JSON.stringify([entry.change, entry.constraint, entry.from_path, entry.to_path, entry.source, entry.target])))
@@ -685,7 +686,7 @@ export function withTestCoverage(map: ArchitectureMapV1, source: ArchitectureTes
 export function withWorktreeConstraints(map: ArchitectureMapV1, section: ArchitectureWorktreeConstraintsV1): ArchitectureMapV1 {
   const withSection = (value: ArchitectureWorktreeConstraintsV1) => decodeArchitectureMap({ ...map, layers: { ...map.layers, worktree_constraints: value } });
   try { return withSection(section); }
-  catch { return withSection({ measurement: { state: 'unavailable', reason: 'contract_invalid' }, baseline: null, findings: [] }); }
+  catch { return withSection({ measurement: { state: 'unavailable', reason: 'contract_invalid' }, baseline: null, findings: [], other_violations: 0 }); }
 }
 
 /**

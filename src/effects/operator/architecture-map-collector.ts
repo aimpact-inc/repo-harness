@@ -103,26 +103,33 @@ function childFailure(record: Record<string, unknown>): ArchitectureMapUnavailab
     : INVALID;
 }
 
-type ChildResult = { readonly state: 'ready'; readonly map: ArchitectureMapV1; readonly constraints: WorktreeConstraintRead } | ArchitectureMapUnavailableV1;
+/** The map of one child, and the constraint read that it made before the map. The read stands when the map failed. */
+interface ChildResult { readonly cache: ArchitectureMapRepositoryCache; readonly constraints: WorktreeConstraintRead }
+
+const UNREAD: WorktreeConstraintRead = { kind: 'gap', reason: 'contract_invalid' };
+const withoutRead = (cache: ArchitectureMapUnavailableV1): ChildResult => ({ cache, constraints: UNREAD });
 
 function childConstraints(value: unknown): WorktreeConstraintRead {
-  try { return decodeWorktreeConstraintRead(value); } catch { return { kind: 'gap', reason: 'contract_invalid' }; }
+  try { return decodeWorktreeConstraintRead(value); } catch { return UNREAD; }
+}
+
+function childMap(record: Record<string, unknown>, repositoryId: string, tests: (repositoryId: string) => ArchitectureTestsSource): ArchitectureMapRepositoryCache {
+  if (record.ok === false) return childFailure(record);
+  try {
+    const map = decodeArchitectureMap(record.snapshot);
+    return map.repository_id === repositoryId ? { state: 'ready', map: withTestCoverage(map, tests(repositoryId)) } : INVALID;
+  } catch {
+    return INVALID;
+  }
 }
 
 /** The child's one result line, checked against the repository it was asked for. */
 function childResult(stdout: string, repositoryId: string, tests: (repositoryId: string) => ArchitectureTestsSource): ChildResult {
   let value: unknown;
-  try { value = JSON.parse(stdout); } catch { return INVALID; }
+  try { value = JSON.parse(stdout); } catch { return withoutRead(INVALID); }
   const record = value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
-  if (record?.id !== repositoryId) return INVALID;
-  if (record.ok === false) return childFailure(record);
-  try {
-    const map = decodeArchitectureMap(record.snapshot);
-    return map.repository_id === repositoryId
-      ? { state: 'ready', map: withTestCoverage(map, tests(repositoryId)), constraints: childConstraints(record.constraints) } : INVALID;
-  } catch {
-    return INVALID;
-  }
+  if (record?.id !== repositoryId) return withoutRead(INVALID);
+  return { cache: childMap(record, repositoryId, tests), constraints: childConstraints(record.constraints) };
 }
 
 interface Waiter {
@@ -166,15 +173,20 @@ export function startArchitectureMapCollector(options: ArchitectureMapCollectorO
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-    if (!result.ok) return { state: 'unavailable', reason: result.code === 'timeout' ? 'architecture_map_timeout' : 'architecture_map_process_failed' };
+    if (!result.ok) return withoutRead({ state: 'unavailable', reason: result.code === 'timeout' ? 'architecture_map_timeout' : 'architecture_map_process_failed' });
     return childResult(result.stdout, repositoryId, tests);
   };
 
-  /** Adds the child's constraint read to the checkout's history and puts the comparison on the map. */
-  const compose = (path: string, { map, constraints }: Extract<ChildResult, { state: 'ready' }>): { readonly map: ArchitectureMapV1; readonly evidence: ArchitectureConstraintEvidence } => {
-    const { history, section: advanced } = advanceConstraints(histories.get(path) ?? null, constraints, map);
+  /** Adds one constraint read to the checkout's history. */
+  const advance = (path: string, read: WorktreeConstraintRead, map: Pick<ArchitectureMapV1, 'commit' | 'archctx_version'>): ArchitectureWorktreeConstraintsV1 => {
+    const { history, section } = advanceConstraints(histories.get(path) ?? null, read, map);
     if (history === null) histories.delete(path); else histories.set(path, history);
-    const composed = withWorktreeConstraints(map, advanced);
+    return section;
+  };
+
+  /** Puts the comparison of the child's constraint read on its map. */
+  const compose = (path: string, map: ArchitectureMapV1, constraints: WorktreeConstraintRead): { readonly map: ArchitectureMapV1; readonly evidence: ArchitectureConstraintEvidence } => {
+    const composed = withWorktreeConstraints(map, advance(path, constraints, map));
     const section = composed.layers.worktree_constraints;
     const snapshot = constraints.kind === 'observation' && section.measurement.state !== 'unavailable' ? constraints.snapshot : null;
     return { map: composed, evidence: { section, snapshot } };
@@ -203,16 +215,18 @@ export function startArchitectureMapCollector(options: ArchitectureMapCollectorO
           for (const waiter of served) waiters.delete(waiter);
           let evidence: ArchitectureConstraintEvidence | null = null;
           try {
-            const result = await collect(repo.id, histories.get(repo.path)?.latest ?? null, signal)
-              .catch((): ChildResult => ({ state: 'unavailable', reason: 'architecture_map_process_failed' }));
+            const { cache, constraints } = await collect(repo.id, histories.get(repo.path)?.latest ?? null, signal)
+              .catch(() => withoutRead({ state: 'unavailable', reason: 'architecture_map_process_failed' }));
             if (signal.aborted) return { state: 'unavailable', reason: 'architecture_map_process_failed' };
-            if (result.state === 'ready') {
-              const composed = compose(repo.path, result);
+            if (cache.state === 'ready') {
+              const composed = compose(repo.path, cache.map, constraints);
               evidence = composed.evidence;
               const prev = next.get(repo.id);
               next.set(repo.id, { state: 'ready', map: prev?.state === 'ready' ? retainSameCommitCleanMeasurements(prev.map, composed.map) : composed.map });
             } else {
-              next.set(repo.id, result);
+              // An evaluation names its own commit and provider. A gap names neither, so the history stays as it is.
+              if (constraints.kind === 'observation') advance(repo.path, constraints, { commit: constraints.snapshot.headSha, archctx_version: constraints.providerVersion });
+              next.set(repo.id, cache);
             }
             publish({ registry: 'ok', repositories: new Map(next), complete: false });
           } finally {

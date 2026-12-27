@@ -79,7 +79,8 @@ export function worktreeConstraintObservation(
   if (ids.some(id => !PUBLIC_ID.test(id)) || evaluated.size !== constraintIds.length
     || ![...layerDirection].every(id => evaluated.has(id)) || violations.some(v => !evaluated.has(v.constraintId))
     || status === 'not-applicable' || (status === 'violated') !== (violations.length > 0)
-    || (status === 'pass' && (coverage !== 'complete' || reasonCodes.length > 0 || unresolvedImports.length > 0))) {
+    || (status === 'pass' && (coverage !== 'complete' || reasonCodes.length > 0 || unresolvedImports.length > 0))
+    || (status === 'undetermined' && coverage === 'complete' && reasonCodes.length === 0)) {
     throw new Error('inconsistent constraint evaluation');
   }
   const layers = new Map(model.nodes.map(node => [node.id, node.layer]));

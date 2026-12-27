@@ -1281,7 +1281,7 @@ describe('working-tree constraints', () => {
     expect(added.findings[0]).toEqual({ change: 'existing', constraint: RULE, from_path: 'src/core/a.ts', to_path: 'src/effects/worker.ts',
       source: CORE, target: EFFECTS, source_layer: 'core', target_layer: 'effects', severity: 'warning', count: 1 });
     expect(changes(added)).toEqual([['existing', 'src/core/a.ts', 1], ['introduced', 'src/core/a.ts', 1], ['introduced', 'src/core/b.ts', 1]]);
-    expect(added.measurement).toEqual({ state: 'complete', workspace: 'workspace.0123456789abcdef', worktree_digest: digest('1'), rules_digest: digest('a'), measured_at: at(2), other_violations: 0 });
+    expect([added.measurement, added.other_violations]).toEqual([{ state: 'complete', workspace: 'workspace.0123456789abcdef', worktree_digest: digest('1'), rules_digest: digest('a'), measured_at: at(2) }, 0]);
     // A second edit of the same paths is a new evaluation; the violation that the edit removed from the commit is resolved here only.
     const moved = read(observed('2', 3, [B]));
     expect([state(moved), changes(moved)]).toEqual([['complete', at(1), 'violated'], [['resolved', 'src/core/a.ts', 1], ['introduced', 'src/core/b.ts', 1]]]);
@@ -1320,8 +1320,13 @@ describe('working-tree constraints', () => {
     expect([state(full), changes(full)]).toEqual([['complete', at(2), 'pass'], [['resolved', 'src/core/a.ts', 1]]]);
     // A gap after that brings back no violation, and does not pass either.
     expect(state(read({ kind: 'gap', reason: 'archctx_refused', code: 'AC_CODE_FACTS_UNAVAILABLE', reasonCode: null }))).toEqual(['unavailable', at(2), 'unmeasured']);
-    // Violations of other constraints have no file here, so they only withhold the pass.
-    expect(state(read(observed('5', 7, [], { status: 'violated', otherViolations: 1 })))).toEqual(['complete', at(2), 'violated']);
+    // Violations of other constraints have no file here, so the section only counts them. The count follows the same rule.
+    const others = (section: ArchitectureWorktreeConstraintsV1) => [...state(section), section.other_violations];
+    expect(others(read(observed('5', 7, [], { status: 'violated', otherViolations: 2 })))).toEqual(['complete', at(2), 'violated', 2]);
+    expect(others(read({ kind: 'gap', reason: 'timeout' }))).toEqual(['unavailable', at(2), 'violated', 2]);
+    expect(others(read(observed('6', 8, [], { ...partial, status: 'violated', otherViolations: 1 })))).toEqual(['incomplete', at(2), 'violated', 2]);
+    expect(others(read(observed('6', 8, [], { ...partial, status: 'violated', otherViolations: 3 })))).toEqual(['incomplete', at(2), 'violated', 3]);
+    expect(others(read(observed('7', 9, [])))).toEqual(['complete', at(2), 'pass', 0]);
   });
 
   test('evidence never crosses a change of commit, checkout, rules or provider', () => {
@@ -1359,7 +1364,7 @@ describe('working-tree constraints', () => {
       const broken = { ...section, ...change } as ArchitectureWorktreeConstraintsV1;
       expect(() => decodeArchitectureMap({ ...map, layers: { ...map.layers, worktree_constraints: broken } })).toThrow('architecture_map_invalid');
       const served = withWorktreeConstraints(map, broken);
-      expect(served.layers).toEqual({ ...map.layers, worktree_constraints: { measurement: { state: 'unavailable', reason: 'contract_invalid' }, baseline: null, findings: [] } });
+      expect(served.layers).toEqual({ ...map.layers, worktree_constraints: { measurement: { state: 'unavailable', reason: 'contract_invalid' }, baseline: null, findings: [], other_violations: 0 } });
     }
   });
 

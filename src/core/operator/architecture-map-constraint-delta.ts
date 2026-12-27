@@ -22,12 +22,14 @@ type Fact = Omit<ArchitectureConstraintFindingV1, 'change'>;
 type Facts = ReadonlyMap<string, Fact>;
 
 export interface ConstraintHistory {
-  /** The newest evaluation; it also names the scope that `baseline` and `outstanding` belong to. */
+  /** The newest evaluation; it also names the scope that the other fields belong to. */
   readonly latest: WorktreeConstraintObservation;
   /** The first full evaluation of the clean checkout in that scope. */
   readonly baseline: WorktreeConstraintObservation | null;
   /** Every violation that no full evaluation has cleared. */
   readonly outstanding: Facts;
+  /** The same for the violations that an observation only counts. */
+  readonly otherViolations: number;
 }
 
 function factsOf(observation: WorktreeConstraintObservation): Facts {
@@ -84,22 +86,22 @@ export function advanceConstraints(
       section: {
         measurement: gapMeasurement(read.kind === 'gap' ? read : { kind: 'gap', reason: 'inputs_moved' }),
         baseline: kept?.baseline ? evidence(kept.baseline) : null,
-        findings: findings({ stale: kept?.outstanding ?? new Map() }),
+        findings: findings({ stale: kept?.outstanding ?? new Map() }), other_violations: kept?.otherViolations ?? 0,
       },
     };
   }
 
   const previous = history !== null && sameConstraintScope(history.latest, read) ? history : null;
   const current = factsOf(read);
-  const evaluated = { ...evidence(read), other_violations: read.otherViolations };
   if (!fullyMeasured(read)) {
     const stale = combine(previous?.outstanding ?? new Map(), current, missing);
     const baseline = previous?.baseline ?? null;
+    const otherViolations = Math.max(previous?.otherViolations ?? 0, read.otherViolations);
     return {
-      history: { latest: read, baseline, outstanding: new Map([...current, ...combine(previous?.outstanding ?? new Map(), current, Math.max)]) },
+      history: { latest: read, baseline, outstanding: new Map([...current, ...combine(previous?.outstanding ?? new Map(), current, Math.max)]), otherViolations },
       section: {
-        measurement: { state: 'incomplete', reason_codes: read.reasonCodes, ...evaluated },
-        baseline: baseline && evidence(baseline), findings: findings({ unmeasured: current, stale }),
+        measurement: { state: 'incomplete', reason_codes: read.reasonCodes, ...evidence(read) },
+        baseline: baseline && evidence(baseline), findings: findings({ unmeasured: current, stale }), other_violations: otherViolations,
       },
     };
   }
@@ -108,13 +110,14 @@ export function advanceConstraints(
   const baseline = read.treeClean && !(known !== null && sameConstraintInputs(known, read)) ? read : known;
   const committed = baseline && factsOf(baseline);
   return {
-    history: { latest: read, baseline, outstanding: current },
+    history: { latest: read, baseline, outstanding: current, otherViolations: read.otherViolations },
     section: {
-      measurement: { state: 'complete', ...evaluated },
+      measurement: { state: 'complete', ...evidence(read) },
       baseline: baseline && evidence(baseline),
       findings: findings(committed === null ? { unmeasured: current } : {
         introduced: combine(current, committed, missing), existing: combine(current, committed, Math.min), resolved: combine(committed, current, missing),
       }),
+      other_violations: read.otherViolations,
     },
   };
 }

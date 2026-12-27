@@ -50,12 +50,10 @@ export interface ArchitectureConstraintEvidenceV1 {
   readonly measured_at: string;
 }
 
-/** `other_violations` counts violations of constraints that are not layer directions; `rh arch constraints check` lists them. */
-type Evaluated = ArchitectureConstraintEvidenceV1 & { readonly other_violations: number };
 export type ArchitectureConstraintMeasurementV1 =
-  | ({ readonly state: 'complete' } & Evaluated)
+  | ({ readonly state: 'complete' } & ArchitectureConstraintEvidenceV1)
   /** archctx answered with reason codes: a missing violation is not proof that there is none. */
-  | ({ readonly state: 'incomplete'; readonly reason_codes: readonly string[] } & Evaluated)
+  | ({ readonly state: 'incomplete'; readonly reason_codes: readonly string[] } & ArchitectureConstraintEvidenceV1)
   | Gap<ArchitectureConstraintGap>
   | ArchctxRefusalV1;
 
@@ -64,10 +62,16 @@ export interface ArchitectureWorktreeConstraintsV1 {
   /** The full evaluation of the clean checkout at the map's commit; null when no cycle has seen one. */
   readonly baseline: ArchitectureConstraintEvidenceV1 | null;
   readonly findings: readonly ArchitectureConstraintFindingV1[];
+  /**
+   * How many violations of constraints that are not layer directions no full
+   * evaluation has cleared; `rh arch constraints check` lists them. Only a
+   * `complete` measurement proves that the newest evaluation saw this number.
+   */
+  readonly other_violations: number;
 }
 
 export const CONSTRAINTS_PENDING: ArchitectureWorktreeConstraintsV1 = {
-  measurement: { state: 'unavailable', reason: 'constraints_pending' }, baseline: null, findings: [],
+  measurement: { state: 'unavailable', reason: 'constraints_pending' }, baseline: null, findings: [], other_violations: 0,
 };
 
 export type ArchitectureConstraintVerdict = 'pass' | 'violated' | 'unmeasured';
@@ -82,10 +86,8 @@ export function constraintVerdict(
   section: ArchitectureWorktreeConstraintsV1,
   relevant: (finding: ArchitectureConstraintFindingV1) => boolean = () => true,
 ): ArchitectureConstraintVerdict {
-  const { measurement, findings } = section;
-  if (findings.some(finding => finding.change !== 'resolved' && relevant(finding))
-    || (measurement.state !== 'unavailable' && measurement.other_violations > 0)) return 'violated';
-  return measurement.state === 'complete' ? 'pass' : 'unmeasured';
+  if (section.other_violations > 0 || section.findings.some(finding => finding.change !== 'resolved' && relevant(finding))) return 'violated';
+  return section.measurement.state === 'complete' ? 'pass' : 'unmeasured';
 }
 
 /** The command that repairs the code facts behind an incomplete answer; the next cycle then reads again. */

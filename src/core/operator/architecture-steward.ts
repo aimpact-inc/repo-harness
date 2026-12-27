@@ -450,7 +450,8 @@ export function decodeArchitectureRepairView(value: unknown): ArchitectureRepair
  *
  * An `existing` violation was in the clean commit, so it counts against the
  * repair only when it touches the finding's file or nodes. A `stale` one was
- * read before the repair, so it says nothing about the result.
+ * read before the repair, so it says nothing about the result. The count of
+ * other violations can be as old unless the evaluation is complete.
  */
 export function architectureRepairVerification(
   finding: ContractDriftFindingV1,
@@ -460,7 +461,8 @@ export function architectureRepairVerification(
   // The finding alone can leave while another blocker keeps the light red.
   if (packet !== null && (!packet.autoExtinguishReady || [...packet.blockers, ...packet.advisories].some(item => item.id === finding.id))) return 'still_drifting';
   const { file } = finding.diffAttribution;
-  const verdict = constraints === null ? 'unmeasured' : constraintVerdict(constraints, entry => entry.change !== 'stale' && (entry.change !== 'existing'
+  const read = constraints && { ...constraints, other_violations: constraints.measurement.state === 'complete' ? constraints.other_violations : 0 };
+  const verdict = read === null ? 'unmeasured' : constraintVerdict(read, entry => entry.change !== 'stale' && (entry.change !== 'existing'
     || entry.from_path === file || entry.to_path === file
     || finding.affectedNodes.includes(entry.source) || finding.affectedNodes.includes(entry.target)));
   if (verdict === 'violated') return 'still_drifting';

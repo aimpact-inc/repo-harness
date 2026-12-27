@@ -506,9 +506,10 @@ The host installer, shared skill roots and catalog retain those responsibilities
 - `layers.worktree_constraints` compares the layer-direction violations of the working tree, by file pair, with the clean evaluation of the same checkout, commit, rules digest and archctx version. `layers.violations` stays the count of the commit.
 - `measurement` is the newest evaluation: `complete`, `incomplete` with archctx's reason codes, or `unavailable` with a reason. An evaluation is complete only when coverage is complete and there is no reason code, because archctx reports complete coverage together with an unresolved import.
 - Only a complete evaluation classifies a violation as `introduced`, `existing` or `resolved`. Without a clean baseline a violation is `unmeasured`. After a gap or an incomplete evaluation, a violation that was not seen again is `stale`; it is never cleared.
-- The server process keeps the baseline and the newest evaluation of each checkout in memory. A restart, a new commit or a rules change drops them. A checkout that is dirty at the first read has no baseline until its next clean evaluation.
+- `other_violations` is a field of the section. It counts the violations of all other constraints, which have no file pair on the map. A complete evaluation sets it. An incomplete evaluation can only increase it, and a gap keeps it.
+- The server process keeps the baseline and the newest evaluation of each checkout in memory. An evaluation also counts when the map of the same child fails; the map then stays unavailable. A restart, a new commit or a rules change drops them. A checkout that is dirty at the first read has no baseline until its next clean evaluation.
 - `constraintVerdict` and `constraintRecovery` in `src/core/operator/architecture-map-constraints.ts` own the verdict and the recovery command. A browser calls them and derives neither.
-- Repair verification waits for the next map cycle and binds the drift read to the snapshot that this cycle evaluated. A violation that touches the repair gives `still_drifting`. Missing, incomplete or stale evidence gives `unavailable`.
+- Repair verification waits for the next map cycle and binds the drift read to the snapshot that this cycle evaluated. A violation that touches the repair gives `still_drifting`. `other_violations` decides only after a complete evaluation, because an older count can predate the repair. Missing, incomplete or stale evidence gives `unavailable`.
 
 ### Map contract v7 (2026-11-04, issue #1692)
 

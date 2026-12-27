@@ -131,6 +131,7 @@ const MIN_MAP: ArchitectureMapV1 = {
       measurement: { state: "unavailable", reason: "constraints_pending" },
       baseline: null,
       findings: [],
+      other_violations: 0,
     },
     pull_requests: { state: "ok", observed_at: "2026-12-04T10:00:00.000Z", pull_requests: [] },
     tests: { state: "unavailable", reason: "no_daily_run" },

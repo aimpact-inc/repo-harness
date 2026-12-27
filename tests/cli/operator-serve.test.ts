@@ -1479,7 +1479,7 @@ describe('architecture map working-tree constraints', () => {
     return [measurement.state, baseline?.measured_at ?? null, findings.map(entry => `${entry.change} ${entry.from_path}`)];
   };
 
-  test('each checkout keeps its own baseline at one commit, and a failed child or a broken answer does not erase it', async () => {
+  test('each checkout keeps its own baseline at one commit, a failed child or a broken answer does not erase it, and a failed map does not lose the evaluation beside it', async () => {
     await withCollector(async (collector, children, [clean, dirty]) => {
       let next = 0;
       const answer = async (results: Readonly<Record<string, unknown>>) => {
@@ -1507,6 +1507,15 @@ describe('architecture map working-tree constraints', () => {
       expect(new Map(children.slice(4).map(child => [child.id, child.measured?.measuredAt]))).toEqual(new Map([[clean, '2026-12-27T09:00:00.000Z'], [dirty, '2026-12-27T09:01:00.000Z']]));
       expect(section(collector, clean)).toEqual(['complete', '2026-12-27T09:00:00.000Z', ['existing src/core/a.ts', 'introduced src/core/b.ts']]);
       expect(section(collector, dirty)).toEqual(['complete', null, []]);
+
+      // The child evaluated the checkout, and its map failed. The map stays unavailable, and the new violation is known.
+      const failed = (id: string, constraints: unknown) => ({ ok: true, stdout: JSON.stringify({ id, ok: false, reason: 'architecture_map_failed', constraints }) });
+      await cycle({ [clean]: failed(clean, observed('a', '4', ['src/core/a.ts', 'src/core/c.ts'])), [dirty]: failed(dirty, { kind: 'gap', reason: 'timeout' }) });
+      for (const id of [clean, dirty]) expect(collector.read(id)).toEqual({ state: 'unavailable', reason: 'architecture_map_failed' });
+      const gap = { kind: 'gap', reason: 'timeout' };
+      await cycle({ [clean]: line(clean, gap), [dirty]: line(dirty, gap) });
+      expect(new Map(children.slice(8).map(child => [child.id, child.measured?.measuredAt]))).toEqual(new Map([[clean, '2026-12-27T09:04:00.000Z'], [dirty, '2026-12-27T09:03:00.000Z']]));
+      expect(section(collector, clean)).toEqual(['unavailable', '2026-12-27T09:00:00.000Z', ['stale src/core/a.ts', 'stale src/core/c.ts']]);
     });
   });
 
