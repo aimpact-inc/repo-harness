@@ -1,11 +1,11 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { readbackDiagram, readbackExitCode, type RenderPassOptions, type RenderPassResult } from '../../effects/operator/diagram-readback';
-import { fileURLToPath } from 'node:url';
 import { hostConfigurationRoot } from '../installer/configuration-ownership';
 import { SETUP_HOSTS } from '../../core/setup/types';
 import { globalRuntimeContextHosts, preflightGlobalContextRefresh, setReportingLanguage, type GlobalContextHost } from '../installer/global-context';
 import { readRecordedInstallState } from '../../effects/host-config/install-state';
+import { PACKAGE_ROOT } from '../installer/package-root';
 import { recordedAntigravityRules } from '../installer/targets/antigravity';
 import { antigravityGlobalRulesPath, resolveUserConfigFile } from '../../effects/host-config/gate';
 import { OperatorWriteRefusal } from '../../effects/operator/write-run';
@@ -94,7 +94,7 @@ function outputOperatorError(error: unknown): void {
 
 export function createOperatorLanguageSettings(
   env: NodeJS.ProcessEnv = process.env,
-  sourceRoot = fileURLToPath(new URL('../../../', import.meta.url)),
+  sourceRoot = PACKAGE_ROOT,
 ): OperatorLanguageSettingsAdapter {
   const home = hostConfigurationRoot(env);
   const reportingHosts = (): GlobalContextHost[] => {
