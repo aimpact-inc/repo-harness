@@ -26,8 +26,8 @@ source:
         - name: syncCrossReviewSkills
           sinks:
             - id: sink.action-commands.primary
-              path: src/cli/commands/init.ts
-              symbol: loadSkillSurfaceCatalog
+              path: src/effects/skill-catalog.ts
+              symbol: readSkillSurfaceCatalog
   exclude:
     - assets/skills/repo-harness-archimap/**
     - assets/skill-commands/repo-harness-architecture/**

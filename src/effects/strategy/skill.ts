@@ -1,11 +1,11 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, unlinkSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, symlinkSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseSkillSurfaceCatalog } from '../../core/skill-surface/catalog';
 import { antigravitySkillRoot, hostSkillRoot, type SkillHost } from '../host-skill-roots';
 import { antigravitySkillsDirHostPath, checkAntigravityPath, openHostConfigGate, ownsPathEntry, type HostConfigPathWrite } from '../host-config/gate';
 import { pathRecordKey } from '../host-config/path-records';
+import { readSkillSurfaceCatalog } from '../skill-catalog';
 import { hostConfigPaths, readLedger } from '../host-config/store';
 import { globalRuntimeScope, withRuntimeTransactionLock } from '../locking/runtime-transaction-lock';
 
@@ -51,9 +51,7 @@ function planAntigravityStrategySkill(opts: StrategySkillOptions, env: NodeJS.Pr
 
 function projectSkill(opts: StrategySkillOptions, target: string, env: NodeJS.ProcessEnv, includeAntigravity: boolean) {
   const home = env.HOME!;
-  const catalog = parseSkillSurfaceCatalog(readFileSync(join(PACKAGE_ROOT, 'assets/skill-commands/manifest.json'), 'utf8'));
-  if (catalog.status !== 'valid') throw new Error('Invalid Skill catalog');
-  const pkg = catalog.catalog.packages.find(p => p.name === NAME);
+  const pkg = readSkillSurfaceCatalog(PACKAGE_ROOT).packages.find(p => p.name === NAME);
   if (!pkg?.source || !pkg.explicitOnly || pkg.discoverability !== 'explicit-setup') throw new Error('Strategy Skill must remain explicit');
   const source = realpathSync(join(PACKAGE_ROOT, pkg.source));
   if (!lstatSync(join(source, 'SKILL.md')).isFile()) throw new Error('Missing strategy Skill');

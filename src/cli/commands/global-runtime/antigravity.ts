@@ -8,7 +8,8 @@ import { withHostConfigTransaction } from "../../installer/install-profile";
 import { assertCodegraphRetirementGate, recordFreshHostCodegraphMarkers } from "../../installer/codegraph-retirement";
 import { stagedSkillRoot } from "../../../effects/host-skill-roots";
 import { projectStagedSkills } from './external-skills';
-import { homeDir, loadSkillSurfaceCatalog, withProcessEnv } from './shared';
+import { homeDir, withProcessEnv } from './shared';
+import { readSkillSurfaceCatalog } from '../../../effects/skill-catalog';
 import type { GlobalRuntimeOptions, GlobalRuntimeStep } from './types';
 
 class AntigravityRuntimeInstallFailure extends Error {
@@ -50,7 +51,7 @@ export function refreshAntigravityRuntime(env: NodeJS.ProcessEnv, opts: GlobalRu
 export function projectAvailableAntigravitySkills(sourceRoot: string, env: NodeJS.ProcessEnv, transaction?: string): GlobalRuntimeStep {
   const step = 'project staged Antigravity skills';
   const staged = stagedSkillRoot(homeDir(env));
-  const skills = loadSkillSurfaceCatalog(sourceRoot).packages
+  const skills = readSkillSurfaceCatalog(sourceRoot).packages
     .filter(pkg => pkg.kind === 'external' && !pkg.explicitOnly && pkg.provider !== 'tw93/Waza' && pkg.hosts.includes('antigravity'))
     .map(pkg => pkg.name)
     .filter(name => existsSync(join(staged, name, 'SKILL.md')));

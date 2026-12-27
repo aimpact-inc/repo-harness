@@ -10,7 +10,8 @@ import { skillTreeSha256 } from "../../../effects/skill-tree-integrity";
 import { ownerForInstallPath, withHostConfigTransaction } from "../../installer/install-profile";
 import { antigravitySkillRoot, hostSkillRoot, providerSkillLock, stagedSkillRoot } from "../../../effects/host-skill-roots";
 import { MEASURED_INSTALLERS } from "../../../effects/host-config/delegated";
-import { externalSkillGroupsFromCatalog, homeDir, hostIds, loadSkillSurfaceCatalog, pathEntryExists, runProcess, withStepName } from './shared';
+import { externalSkillGroupsFromCatalog, homeDir, hostIds, pathEntryExists, runProcess, withStepName } from './shared';
+import { readSkillSurfaceCatalog } from '../../../effects/skill-catalog';
 import type { GlobalRuntimeStep } from './types';
 
 /**
@@ -273,7 +274,7 @@ export function projectStagedSkills(
   } catch (error) { return { step, status: 'failed', detail: (error as Error).message }; }
 }
 export function installMermaidSkill(sourceRoot: string, target: InstallTargetSpec, piSelected: boolean, env?: NodeJS.ProcessEnv, refresh = false, transaction?: string): GlobalRuntimeStep {
-  const mermaidSkills = externalSkillGroupsFromCatalog(loadSkillSurfaceCatalog(sourceRoot)).get("BfdCampos/dotfiles") ?? [];
+  const mermaidSkills = externalSkillGroupsFromCatalog(readSkillSurfaceCatalog(sourceRoot)).get("BfdCampos/dotfiles") ?? [];
   const installed = join(stagedSkillRoot(homeDir(env)), 'mermaid', 'SKILL.md');
   const preflight = preflightStagedSkillProjection(mermaidSkills, target, piSelected, env, 'configure Mermaid skill');
   if (preflight) return preflight;

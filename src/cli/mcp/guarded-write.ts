@@ -38,10 +38,10 @@ import {
   renameSync,
   rmSync,
   statSync,
-  writeSync,
 } from 'fs';
 import { basename, dirname, resolve } from 'path';
 import { withExclusiveDirectoryLock } from '../../effects/locking/exclusive-directory-lock';
+import { writeAllSync } from '../../effects/write-all-sync';
 
 export type GuardedWriteErrorCode =
   | 'WOULD_OVERWRITE'
@@ -55,13 +55,6 @@ export type GuardedWriteOutcome =
   | { ok: false; code: GuardedWriteErrorCode; message: string; details?: Record<string, unknown> };
 
 /** Bare hex, byte-comparable with `read_workflow_file`'s `sha256`. One hash shape per surface. */
-
-function writeAllSync(fd: number, data: Buffer): void {
-  let offset = 0;
-  while (offset < data.length) {
-    offset += writeSync(fd, data, offset, data.length - offset);
-  }
-}
 
 /** Some filesystems refuse a directory fsync; the same-directory rename stays atomic regardless. */
 function fsyncDirectoryBestEffort(path: string): void {

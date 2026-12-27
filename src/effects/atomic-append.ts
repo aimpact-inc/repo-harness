@@ -1,19 +1,7 @@
-/**
- * Low-level durable file primitives for evidence, state and inbox stores. Mirrors the
- * open/write-loop/fsync idiom already used by `src/effects/fs-transaction.ts`
- * (that file's own `writeFileDurably` is a private, unexported helper, so an
- * equivalent is implemented locally here rather than modifying it -- see
- * tasks/notes/20260722-1151-epc-01-evidence-event-store.notes.md).
- */
-import { closeSync, constants, fsyncSync, mkdirSync, openSync, renameSync, unlinkSync, writeSync } from "fs";
+/** Low-level durable file primitives for evidence, state and inbox stores. */
+import { closeSync, constants, fsyncSync, mkdirSync, openSync, renameSync, unlinkSync } from "fs";
 import { dirname } from "path";
-
-export function writeAllSync(fd: number, data: Buffer): void {
-  let offset = 0;
-  while (offset < data.length) {
-    offset += writeSync(fd, data, offset, data.length - offset);
-  }
-}
+import { writeAllSync } from "./write-all-sync";
 
 function ensureParentDir(path: string): void {
   mkdirSync(dirname(path), { recursive: true });
@@ -32,7 +20,7 @@ export function appendLineDurably(path: string, line: string, mode = 0o600): voi
   let fd: number | null = null;
   try {
     fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND, mode);
-    writeAllSync(fd, Buffer.from(`${line}\n`, "utf-8"));
+    writeAllSync(fd, `${line}\n`);
     fsyncSync(fd);
   } finally {
     if (fd !== null) closeSync(fd);
@@ -121,7 +109,7 @@ export function writeFileDurably(path: string, content: string | Buffer, mode = 
   let fd: number | null = null;
   try {
     fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC, mode);
-    writeAllSync(fd, Buffer.isBuffer(content) ? content : Buffer.from(content, "utf-8"));
+    writeAllSync(fd, content);
     fsyncSync(fd);
   } finally {
     if (fd !== null) closeSync(fd);

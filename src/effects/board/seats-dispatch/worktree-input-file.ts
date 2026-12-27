@@ -12,13 +12,13 @@ import {
   realpathSync,
   renameSync,
   unlinkSync,
-  writeSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { isRecord } from '../../../core/evidence/is-record';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../../git/runner';
 import { isPathInside } from '../../path-containment';
 import { readPrivateFile } from '../../terminal/notify-read';
+import { writeAllSync } from '../../write-all-sync';
 import { BoardCollectError } from '../collect-gh';
 
 export type WorktreeInputSubdirectory = 'review-input' | 'dispatch-input';
@@ -86,13 +86,6 @@ function isGitPathIgnored(worktreePath: string, env: NodeJS.ProcessEnv, relative
   return pattern !== '' && !pattern.startsWith('!');
 }
 
-function writeAllSync(fd: number, data: Buffer): void {
-  let offset = 0;
-  while (offset < data.length) {
-    offset += writeSync(fd, data, offset, data.length - offset);
-  }
-}
-
 /**
  * Ensure `<worktree>/<relativeTargetPath>` is untracked and ignored by git without assuming `<worktree>/.git` is a directory,
  * without mutating shared `info/exclude` when already ignored, and failing closed if still unignored afterward.
@@ -142,7 +135,7 @@ export function ensureWorktreeInputExclude(
       if (!fstatSync(appendFd).isFile()) {
         throw new BoardCollectError(`refusing non-regular git exclude file at ${excludePath}`);
       }
-      writeAllSync(appendFd, Buffer.from(`${prefix}${ignoreEntry}\n`, 'utf8'));
+      writeAllSync(appendFd, `${prefix}${ignoreEntry}\n`);
     } finally {
       closeSync(appendFd);
     }
@@ -214,7 +207,7 @@ export function ensureWorktreeInputFile(options: WorktreeInputFileOptions): stri
       if (!fstatSync(tmpFd).isFile()) {
         throw new BoardCollectError(`unsafe ${subdirectory} file: ${tmpPath} must be a regular file`);
       }
-      writeAllSync(tmpFd, Buffer.from(content, 'utf8'));
+      writeAllSync(tmpFd, content);
     } finally {
       closeSync(tmpFd);
     }

@@ -4,7 +4,8 @@ import { migrateDocsHostSettings } from '../../../core/board/seats-dispatch/agen
 import type { RuntimeTransactionContext } from '../../../effects/locking/runtime-transaction-lock';
 import { decodeEffectiveSeats, describeEffectiveSeatsFailure } from '../../../core/board/seats-dispatch/seat-overrides';
 import { migrateAutopilotState } from '../../../effects/board/seats-dispatch/autopilot-store';
-import { syncDirectoryDurably, writeAllSync } from '../../../effects/atomic-append';
+import { syncDirectoryDurably } from '../../../effects/atomic-append';
+import { writeAllSync } from '../../../effects/write-all-sync';
 import { mutateGlobalConfiguration, readGlobalConfiguration } from '../../../effects/configuration/global-configuration';
 import { expectedOf, hostConfigPaths, observeFile, resolveHostPath } from '../../../effects/host-config/store';
 import { snapshotHostConfigWrite } from '../../../effects/host-config/transaction-files';
@@ -81,7 +82,7 @@ export function writeUpdateBackup(path: string, text: string): string {
   }
   try {
     try {
-      writeAllSync(fd, Buffer.from(text, 'utf8'));
+      writeAllSync(fd, text);
       fsyncSync(fd);
     } finally {
       closeSync(fd);

@@ -8,7 +8,7 @@ import { parseJsonText } from '../../../core/evidence/file-syntax';
 import { isRecord } from '../../../core/evidence/is-record';
 import { jsonFragment, jsonFragmentValue } from '../../../core/host-config/json-fragment';
 import { shellQuote } from '../../../core/shell-quote';
-import { facadesForSelection, hostSkillPlacements, parseSkillSurfaceCatalog } from '../../../core/skill-surface/catalog';
+import { facadesForSelection, hostSkillPlacements } from '../../../core/skill-surface/catalog';
 import type { HostConfigLedger } from '../../../core/host-config/types';
 import type { PluginId, SurfaceOwner } from '../../../core/skill-surface/plugin-manifest';
 import type { SkillProjectionRow } from '../../../core/skill-surface/projection-state';
@@ -33,6 +33,7 @@ import {
   type HostConfigRevertEntry,
 } from '../../../effects/host-config/gate';
 import { antigravityDirMatches, partitionPathRecords, pathRecordKey, type PathRecords } from '../../../effects/host-config/path-records';
+import { readSkillSurfaceCatalog } from '../../../effects/skill-catalog';
 import { hostConfigPaths, observeFile, readLedger } from '../../../effects/host-config/store';
 import { matchesRecordedEntryIdentity, observeEntryIdentity } from '../../../effects/host-config/whole-path';
 import { antigravitySkillRoot } from '../../../effects/host-skill-roots';
@@ -89,22 +90,12 @@ export interface AntigravitySkillProjection {
   readonly destination: string;
 }
 
-function readAntigravityCatalog(sourceRoot: string) {
-  const manifestPath = join(sourceRoot, 'assets', 'skill-commands', 'manifest.json');
-  const parsed = parseSkillSurfaceCatalog(readFileSync(manifestPath, 'utf8'), { declared: true });
-  if (parsed.status !== 'valid') {
-    const detail = parsed.diagnostics.map((d) => `${d.code} ${d.path}: ${d.message}`).join('; ');
-    throw new Error(`invalid skill-surface catalog ${manifestPath}: ${detail}`);
-  }
-  return parsed.catalog;
-}
-
 /** Expected symlinks under ~/.gemini/config/skills, from the skill catalog. */
 export function expectedAntigravitySkillProjections(
   sourceRoot: string,
   home: string,
   plugins: readonly PluginId[],
-  catalog = readAntigravityCatalog(sourceRoot),
+  catalog = readSkillSurfaceCatalog(sourceRoot),
 ): readonly AntigravitySkillProjection[] {
   const facades = new Set(facadesForSelection(catalog, plugins));
   const placements = hostSkillPlacements(catalog, plugins);
@@ -537,7 +528,7 @@ export function planAntigravitySkills(
   }
   const home = requireHome(env);
   const sourceRoot = antigravitySourceRoot(env);
-  const catalog = readAntigravityCatalog(sourceRoot);
+  const catalog = readSkillSurfaceCatalog(sourceRoot);
   const projections = expectedAntigravitySkillProjections(sourceRoot, home, antigravityPlugins(env), catalog);
   const writes: HostConfigPathWrite[] = projections.map((projection) => ({
     path: projection.destination,

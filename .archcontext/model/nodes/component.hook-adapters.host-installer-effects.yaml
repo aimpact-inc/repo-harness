@@ -11,6 +11,7 @@ responsibilities:
 source:
   include:
     - src/effects/managed-tree.ts
+    - src/effects/skill-catalog.ts
     - src/effects/pi-executable.ts
     - src/effects/path-identity.ts
     - src/effects/pi-host-probe.ts
