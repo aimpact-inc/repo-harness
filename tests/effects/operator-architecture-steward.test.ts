@@ -353,4 +353,41 @@ describe('Architecture Steward drift read and Claude repair', () => {
     await closing;
     expect(disposed).toBe(1);
   });
+
+  test('includes governing ADRs in repair prompts, ignores ADR reader errors, and notifies on verified_green', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'rh-steward-adr-'));
+    const fixture = scriptedStewardClaude(root, () => {});
+    let woken = 0;
+    const host = createArchitectureStewardHost({
+      runtime: { open: (_runtime, opts) => openRestrictedClaudeSession({ ...opts, env: { ...process.env, CLAUDECODE: '1' } }) },
+      read_drift: async (_target, verifyGreen) => makePacket(verifyGreen ? [] : [BLOCKER]),
+      read_governing_adrs: async () => [{ id: 'adr.0001.pure-core', title: 'Keep core pure', path: 'docs/adr/ADR-0001-pure-core.md' }],
+      on_verified_green: () => { woken += 1; },
+    });
+    const prevPath = process.env.PATH;
+    try {
+      const binDir = join(root, 'bin');
+      mkdirSync(binDir, { recursive: true });
+      const shim = join(binDir, 'claude');
+      writeFileSync(shim, `#!/bin/sh\nexec ${JSON.stringify(fixture.command)} ${JSON.stringify(fixture.args[0])} "$@"\n`, { mode: 0o755 });
+      process.env.PATH = `${binDir}:${prevPath ?? ''}`;
+      const accepted = await host.dispatch({ repository_id: 'repo.demo1234', repository_path: root, finding_id: FINDING_ID, runtime: 'claude' });
+      let view = host.view(accepted.repair_id);
+      for (let attempt = 0; view?.verification === 'pending' && attempt < 100; attempt += 1) {
+        await Bun.sleep(25);
+        view = host.view(accepted.repair_id);
+      }
+      expect(view?.verification).toBe('verified_green');
+      expect(woken).toBe(1);
+      expect(fixture.prompts[0]).toContain('Governing ADRs');
+      expect(fixture.prompts[0]).toContain('docs/adr/ADR-0001-pure-core.md');
+      expect(fixture.prompts[0]).toContain('Keep core pure');
+    } finally {
+      if (prevPath === undefined) delete process.env.PATH;
+      else process.env.PATH = prevPath;
+      await host.close();
+      await fixture.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

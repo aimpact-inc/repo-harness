@@ -607,6 +607,7 @@ function Batch3CTestRoot() {
   const tab = signal<Tab>("docs");
   const docsPath = signal<string | null>("docs/README.md");
   const moduleId = signal<string | null>(null);
+  const openedDoc = signal<string | null>(null);
   const pendingModuleId = signal<string | null>(null);
   const conversationOpened = signal(false);
 
@@ -774,6 +775,7 @@ function Batch3CTestRoot() {
           origin="http://127.0.0.1:43123"
           moduleId={moduleId()}
           onModule={(id) => moduleId.set(id)}
+          onOpenDoc={(path) => openedDoc.set(path)}
           refreshGeneration={0}
           initialMap={SAMPLE_MAP}
           initialIndex={SAMPLE_INDEX}
@@ -781,6 +783,9 @@ function Batch3CTestRoot() {
           initialRefactor={SAMPLE_REFACTOR}
           initialHistory={SAMPLE_TIMELINE}
         />
+        <If when={openedDoc()}>
+          {(path) => <Text testID="arch-opened-doc">{path()}</Text>}
+        </If>
       </If>
 
       <If when={tab() === "arch-read"}>

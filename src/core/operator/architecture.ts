@@ -86,7 +86,7 @@ const detail = object({ schema_version: one('repo-harness.architecture-module.v1
     entrypoints: list(object({ id: text, path, symbols: list(object({ name: text, sinks: list(object({ id: text, path, symbol: text })) })) })),
     components: list(object({ id: text, kind: nodeKind, name: text, summary: text, source: footprint })) }),
   graph: object({ center: capability, nodes: list(graphNode), edges: list(object({ source: text, target: text, intent: text, relation_kind: text, direction: one('directed') })) }),
-  flows: list(flow), section3: nullable(text), linked_docs: list(object({ path, kind: one('contract', 'plan'), status: nullable(text) })), state });
+  flows: list(flow), section3: nullable(text), linked_docs: list(object({ path, kind: one('contract', 'plan', 'adr'), status: nullable(text) })), state });
 const refactorCounts = object({ accepted: integer, acknowledged: integer, deferred: integer, resolved: integer, rejected: integer, waived: integer });
 const refactorDecision = object({
   recommendation_id: recommendationId,

@@ -171,6 +171,7 @@ export class ArchitectureModelReader {
   private readonly relations: ModelFile<ModelRelation>[];
   private readonly flows: ModelFile<ModelFlow>[];
   private readonly docs: { path: string; kind: 'plan'; bytes: Buffer; capability: string | null; status: string | null }[];
+  private readonly adrs: { path: string; kind: 'adr'; bytes: Buffer; appliesTo: readonly string[]; status: string | null }[];
   private readonly refactorDecisions: { path: string; bytes: Buffer; value: RefactorDecisionV1 }[];
   private readonly budget: number;
 
@@ -185,7 +186,17 @@ export class ArchitectureModelReader {
     const decisionPrefix = `${REFACTOR_DECISION_DIRECTORY}/`;
     const decisionPaths = this.snapshot.regularFiles(path => path.startsWith(decisionPrefix) && !path.includes('/', decisionPrefix.length) && path.endsWith('.json'))
       .sort((a, b) => a.localeCompare(b, 'en'));
-    this.snapshot.load([...docIndex.map(doc => doc.path), ...decisionPaths]);
+    const adrEntries = this.context.decisions
+      .filter((decision) => {
+        try {
+          this.safePath(decision.path);
+          return this.snapshot.entry(decision.path)?.type === 'blob';
+        } catch {
+          return false;
+        }
+      })
+      .sort((a, b) => a.path.localeCompare(b.path, 'en'));
+    this.snapshot.load([...docIndex.map(doc => doc.path), ...decisionPaths, ...adrEntries.map(adr => adr.path)]);
     this.safePath(ARCHCONTEXT_MANIFEST);
     this.budget = this.context.contextBudgetBytes;
     const { model } = this.context;
@@ -214,6 +225,13 @@ export class ArchitectureModelReader {
       const bytes = this.snapshot.bytes(path), text = bytes.toString('utf8');
       return { path, bytes, kind, capability: markdownHeader(text, 'Capability ID'), status: markdownHeader(text, 'Status') };
     });
+    this.adrs = adrEntries.map(decision => ({
+      path: decision.path,
+      kind: 'adr' as const,
+      bytes: this.snapshot.bytes(decision.path),
+      appliesTo: decision.appliesTo,
+      status: decision.status,
+    }));
     this.refactorDecisions = decisionPaths.map((path) => {
       this.safePath(path);
       const bytes = this.snapshot.bytes(path);
@@ -288,8 +306,29 @@ export class ArchitectureModelReader {
     if (options.freshness.commit !== this.commit) throw new ModuleReadError('projection_check_commit_mismatch');
     return options.freshness;
   }
+  private subtreeNodeIds(capabilityId: string): ReadonlySet<string> {
+    const parents = new Map(this.nodes.map(({ value }) => [value.id, value.parent]));
+    const subtree = new Set<string>();
+    for (const { value } of this.nodes) {
+      let current: string | undefined = value.id;
+      const seen = new Set<string>();
+      while (current !== undefined && !seen.has(current)) {
+        seen.add(current);
+        if (current === capabilityId) {
+          subtree.add(value.id);
+          break;
+        }
+        current = parents.get(current);
+      }
+    }
+    return subtree;
+  }
   private linkedDocs(id: string) {
-    const linked = this.docs.filter(item => item.capability === id);
+    const subtree = this.subtreeNodeIds(id);
+    const linked = [
+      ...this.docs.filter(item => item.capability === id),
+      ...this.adrs.filter(item => item.appliesTo.some(target => subtree.has(target))),
+    ].sort((a, b) => a.path.localeCompare(b.path, 'en'));
     for (const doc of linked) if (/[\\\x00-\x1f\x7f]/.test(doc.path)) throw new ModuleReadError('path_invalid', doc.path);
     return linked;
   }

@@ -26,6 +26,7 @@ import {
   flowSelectorKey,
   projectArchitectureMap,
   projectTestCoverage,
+  retainSameCommitCleanMeasurements,
   withTestCoverage,
   type ArchitectureFlowEvidenceV1,
   type ArchitectureFlowSelectorV1,
@@ -1322,5 +1323,96 @@ describe('operator architecture refactor decisions', () => {
         expect([escaped.status, await escaped.json()]).toEqual([422, { code: 'path_escape' }]);
       } finally { await server.close(); }
     } finally { rmSync(base, { recursive: true, force: true }); }
+  });
+
+  test('retainSameCommitCleanMeasurements preserves ok sections on dirty worktree at same commit and drops them on commit move', () => {
+    const clean = projectArchitectureMap({
+      repository_id: 'repo.0123456789abcdef',
+      commit: 'a'.repeat(40),
+      head_ref: 'main',
+      archctx_version: ARCHCTX_REQUIRED_VERSION,
+      collected_at: '2026-12-27T00:00:00.000Z',
+      nodes: [{ id: 'capability.core.alpha', kind: 'capability', name: 'Alpha', status: 'active', layer: 'core', parent: null, summary: 'Alpha', domain: 'core', namespace: null, mount: null }],
+      relations: [],
+      flows: [],
+      flow_evidence: [],
+      sizes: { state: 'ok', lines: new Map([['src/a.ts', 12]]), owners: new Map([['src/a.ts', 'capability.core.alpha']]) },
+      dependencies: { state: 'ok', matrix: [] },
+      layer_order: { state: 'ok', layers: ['core'] },
+      layers: {
+        changes: { state: 'unavailable', reason: 'history_starts_today' },
+        violations: {
+          debt: { state: 'ok', items: [] },
+          flows: { state: 'ok', proven: 0, selectors: 0, unproven: 0, used_unproven: 0, unprovable: [], evidence: [] },
+          anchors: { state: 'ok', citations: 0, nodes: [] },
+          dependencies: { state: 'ok', edges: [] },
+          layer_direction: { state: 'ok', imports: 0, edges: [] },
+        },
+        pull_requests: { state: 'ok', observed_at: '2026-12-27T00:00:00.000Z', pull_requests: [] },
+        tests: { state: 'unavailable', reason: 'tests_pending' },
+        decisions: { state: 'ok', items: [] },
+      },
+    });
+    const dirtySameCommit = projectArchitectureMap({
+      repository_id: clean.repository_id,
+      commit: clean.commit,
+      head_ref: 'main',
+      archctx_version: ARCHCTX_REQUIRED_VERSION,
+      collected_at: '2026-12-27T00:05:00.000Z',
+      nodes: clean.nodes,
+      relations: [],
+      flows: [],
+      flow_evidence: [],
+      sizes: { state: 'unavailable', reason: 'model_worktree_dirty' },
+      dependencies: { state: 'unavailable', reason: 'code_facts_worktree_dirty' },
+      layer_order: clean.layer_order,
+      layers: {
+        changes: clean.layers.changes,
+        violations: {
+          debt: { state: 'unavailable', reason: 'code_facts_worktree_dirty' },
+          flows: { state: 'unavailable', reason: 'code_facts_worktree_dirty' },
+          anchors: { state: 'unavailable', reason: 'code_facts_worktree_dirty' },
+          dependencies: { state: 'unavailable', reason: 'code_facts_worktree_dirty' },
+          layer_direction: { state: 'unavailable', reason: 'code_facts_worktree_dirty' },
+        },
+        pull_requests: { state: 'unavailable', reason: 'model_worktree_dirty' },
+        tests: clean.layers.tests,
+        decisions: clean.layers.decisions,
+      },
+    });
+    const retained = retainSameCommitCleanMeasurements(clean, dirtySameCommit);
+    expect(retained.sizes).toEqual(clean.sizes);
+    expect(retained.dependencies).toEqual(clean.dependencies);
+    expect(retained.layers.pull_requests).toEqual(clean.layers.pull_requests);
+    expect(retained.layers.violations).toEqual(clean.layers.violations);
+    const movedCommit = retainSameCommitCleanMeasurements(clean, { ...dirtySameCommit, commit: 'b'.repeat(40) });
+    expect(movedCommit.sizes).toEqual(dirtySameCommit.sizes);
+    expect(movedCommit.dependencies).toEqual(dirtySameCommit.dependencies);
+  });
+
+  test('ArchitectureModelReader links subtree-matching ADRs as kind adr in ModuleDetailV1', () => {
+    const root = moduleRepository();
+    try {
+      const adrPath = 'docs/adr/ADR-0001-module-boundary.md';
+      fixtureWrite(root, adrPath, [
+        '---',
+        'schemaVersion: archcontext.adr/v1',
+        'id: adr.0001.module-boundary',
+        'title: Keep module boundary local',
+        'status: accepted',
+        'decidedAt: 2026-12-27',
+        `appliesTo: [${MODULE_ID}]`,
+        'supersedes: []',
+        '---',
+        '',
+        '# Keep module boundary local',
+        '',
+      ].join('\n'));
+      fixtureCommit(root);
+      const detail = decodeArchitectureModuleDetail(new ArchitectureModelReader(root).detail(MODULE_ID));
+      expect(detail.linked_docs).toContainEqual({ path: adrPath, kind: 'adr', status: 'accepted' });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

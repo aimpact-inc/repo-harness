@@ -322,6 +322,7 @@ function ModuleDetails(props: {
   readonly node: ArchitectureMapNodeV1;
   readonly relations: readonly CardRelation[];
   readonly onModule: (id: string) => void;
+  readonly onOpenDoc?: (path: string) => void;
 }) {
   const names = () => new Map(props.map.nodes.map((entry) => [entry.id, entry.name]));
   const ids = () => {
@@ -413,14 +414,34 @@ function ModuleDetails(props: {
       >
         <View class="gap-1">
           <Each of={decisions()} key={(item) => item.id}>
-            {(item) => (
-              <Text class="text-sm text-foreground">
-                {item().status === null
+            {(item) => {
+              const label = () =>
+                item().status === null
                   ? item().title
-                  : t("architecture.layer.node.decision", { title: item().title, status: item().status! })}{" "}
-                · <Text class="font-mono">{item().path}</Text>
-              </Text>
-            )}
+                  : t("architecture.layer.node.decision", { title: item().title, status: item().status! });
+              return (
+                <If
+                  when={props.onOpenDoc}
+                  else={
+                    <Text class="text-sm text-foreground">
+                      {label()} · <Text class="font-mono">{item().path}</Text>
+                    </Text>
+                  }
+                >
+                  {(openDoc) => (
+                    <Button
+                      testID={`arch-decision-open-${item().id}`}
+                      size="xs"
+                      variant="ghost"
+                      class="justify-start px-1.5 h-auto py-1"
+                      onPress={() => openDoc()(item().path)}
+                    >
+                      {label()} · {item().path}
+                    </Button>
+                  )}
+                </If>
+              );
+            }}
           </Each>
         </View>
       </If>
@@ -484,6 +505,7 @@ export function ArchitectureModules(props: {
   /** The summary of the active layer, under the selection. */
   readonly side?: JSX.Element;
   readonly onModule: (id: string) => void;
+  readonly onOpenDoc?: (path: string) => void;
 }) {
   const layout = computed(() => layoutModules(props.map));
   const view = computed(() => modulesLayerView(props.map, props.layer, props.pullRequest));
@@ -594,6 +616,7 @@ export function ArchitectureModules(props: {
                   node={sel()}
                   relations={relations()}
                   onModule={props.onModule}
+                  onOpenDoc={props.onOpenDoc}
                 />
               </If>
             )}

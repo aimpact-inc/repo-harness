@@ -688,3 +688,45 @@ export function projectArchitectureMap(input: {
   });
 }
 
+function isWorktreeDirtyReason(reason: string): boolean {
+  return reason === 'code_facts_worktree_dirty' || reason === 'model_worktree_dirty';
+}
+
+function retainSection<T extends { readonly state: 'ok' } | { readonly state: 'unavailable'; readonly reason: string }>(
+  previous: T,
+  current: T,
+): T {
+  return current.state === 'unavailable' && isWorktreeDirtyReason(current.reason) && previous.state === 'ok'
+    ? previous
+    : current;
+}
+
+/**
+ * Keeps verified clean-HEAD measurements when a later cycle at the same commit
+ * sees an uncommitted edit. A commit move always replaces every section.
+ */
+export function retainSameCommitCleanMeasurements(
+  previous: ArchitectureMapV1,
+  current: ArchitectureMapV1,
+): ArchitectureMapV1 {
+  if (previous.repository_id !== current.repository_id || previous.commit !== current.commit) return current;
+  const pv = previous.layers.violations;
+  const cv = current.layers.violations;
+  return decodeArchitectureMap({
+    ...current,
+    sizes: retainSection(previous.sizes, current.sizes),
+    dependencies: retainSection(previous.dependencies, current.dependencies),
+    layers: {
+      ...current.layers,
+      pull_requests: retainSection(previous.layers.pull_requests, current.layers.pull_requests),
+      violations: {
+        debt: retainSection(pv.debt, cv.debt),
+        flows: retainSection(pv.flows, cv.flows),
+        anchors: retainSection(pv.anchors, cv.anchors),
+        dependencies: retainSection(pv.dependencies, cv.dependencies),
+        layer_direction: retainSection(pv.layer_direction, cv.layer_direction),
+      },
+    },
+  });
+}
+

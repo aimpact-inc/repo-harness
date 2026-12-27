@@ -1299,6 +1299,8 @@ describe("Batch 3C headless native views", () => {
     expect(app.shows("id:arch-module-list")).toBe(true);
     await app.press("id:arch-open-module-capability.core.operator");
     expect(app.shows("id:arch-module-page")).toBe(true);
+    await app.press("id:arch-linked-doc-docs/README.md");
+    expect(app.shows("id:arch-opened-doc")).toBe(true);
 
     await app.press("id:arch-back-modules");
     expect(app.shows("id:arch-view-tabs")).toBe(true);
