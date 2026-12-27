@@ -504,9 +504,9 @@ The host installer, shared skill roots and catalog retain those responsibilities
 
 - A background check finds an edit in a checkout whose map a page reads. Every 2 s it runs one `git status` and reads the size and time of the changed files. It runs no archctx, no index refresh and no map child.
 - The operator knows that a page is open from its map GET. The GET records the time only. The check drops a repository 45 s after its last map GET.
-- The collector reads the same state before each map child. A later state that differs, and that two checks in a row see, asks for a cycle that reads only that repository. An unchanged tree asks for nothing.
+- The collector reads the same state before each map child. When a check sees another state, the checkout counts as changed until two checks in a row see the same state and ask for a cycle that reads only that repository. A return to the earlier state still asks, because the child can have read the edit. An unchanged tree asks for nothing.
 - The full cycle keeps its own 5 minute interval, so edits in one repository do not postpone the others. During a full cycle a changed repository goes first, and at least every second child reads a repository that the cycle still owes.
-- A failed `git status` says nothing about the tree. It asks for nothing, and the full cycle reads the checkout.
+- A failed `git status` says nothing about the tree. It asks for nothing, and the full cycle reads the checkout. Output over 1 MiB is such a failure.
 - The drift view (`architecture_contract_drift`) is protocol 2. It carries archctx's `measurement`: `evaluated`, `unconfigured` or `unavailable`. The repair views stay at protocol 1.
 - The intent state and the constraint verdict are two facts. The drift view has the first, and `layers.worktree_constraints` of the map has the second. Neither route derives the other.
 - A repair is `verified_green` only when archctx evaluated the intent profiles, reports the packet ready and the constraint verdict passes. A known violation gives `still_drifting` also when the intent state is a gap. A model that archctx could not parse is a gap, not a violation.

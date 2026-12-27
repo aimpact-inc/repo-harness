@@ -1574,7 +1574,7 @@ describe('architecture map change check', () => {
   interface Children { readonly ids: string[]; readonly answer: (index: number) => Promise<string> }
 
   /** A collector whose map children wait for the test's answer. They return no map, because only the order of the reads matters here. */
-  async function withChildren(paths: readonly string[], intervals: { readonly interval_ms: number }, run: (collector: Collector, children: Children, registered: readonly string[]) => Promise<void>) {
+  async function withChildren(paths: readonly string[], { interval_ms, env }: { readonly interval_ms: number; readonly env?: NodeJS.ProcessEnv }, run: (collector: Collector, children: Children, registered: readonly string[]) => Promise<void>) {
     const registry = registryHome(paths.map(path => ({ path, accessMode: 'read_only' as const })));
     const ids: string[] = [];
     const gates: (() => void)[] = [];
@@ -1588,7 +1588,7 @@ describe('architecture map change check', () => {
       gates[index]!();
       return ids[index]!;
     };
-    const collector = startArchitectureMapCollector({ env: registry.env, watch_interval_ms: 40, run_process, ...intervals });
+    const collector = startArchitectureMapCollector({ env: { ...registry.env, ...env }, watch_interval_ms: 40, run_process, interval_ms });
     try { await run(collector, { ids, answer }, registry.ids); }
     finally {
       await collector.close();
@@ -1598,7 +1598,7 @@ describe('architecture map change check', () => {
 
   test('an edit in a checkout whose map a page reads starts one child for that checkout, and saves during that child start one more', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-architecture-watch-')));
-    const [shown, other] = [join(root, 'shown'), join(root, 'other')];
+    const [shown, other, trace] = [join(root, 'shown'), join(root, 'other'), join(root, 'git-trace.log')];
     mkdirSync(shown);
     git(shown, 'init', '--quiet', '--initial-branch=main');
     writeFileSync(join(shown, 'a.ts'), 'export const a = 0;\n');
@@ -1607,7 +1607,8 @@ describe('architecture map change check', () => {
     // Two worktrees of one commit.
     git(shown, 'worktree', 'add', '--quiet', '--detach', other);
     try {
-      await withChildren([shown, other], { interval_ms: 60_000 }, async (collector, { ids, answer }, [id]) => {
+      const checks = () => readFileSync(trace, 'utf8').split('built-in: git status').length;
+      await withChildren([shown, other], { interval_ms: 60_000, env: { GIT_TRACE: trace } }, async (collector, { ids, answer }, [id]) => {
         await answer(0);
         await answer(1);
         await collector.settled();
@@ -1629,13 +1630,14 @@ describe('architecture map change check', () => {
         // The same status text and the same size: only the time of the file moved.
         save(shown, 2);
         await waitFor(() => ids.length === 4, 'the second edit starts a child', 1_000);
+        writeFileSync(join(shown, '0.ts'), '');
         for (let value = 0; value < 10; value += 1) { save(shown, value); await Bun.sleep(20); }
         await answer(3);
         await answer(4);
         await quiet();
         expect(ids).toHaveLength(5);
 
-        // Staging changes no file. A revert and a commit change the checkout.
+        // Staging changes no file, although git then lists the new file before the edited one. A revert and a commit change the checkout.
         git(shown, 'add', '.');
         await quiet();
         expect(ids).toHaveLength(5);
@@ -1644,8 +1646,20 @@ describe('architecture map change check', () => {
         git(shown, 'commit', '--quiet', '--allow-empty', '-m', 'second');
         await answer(6);
         await quiet();
+        expect(ids).toHaveLength(7);
+
+        // A child can read an edit that is gone before the tree is quiet. The checkout then equals the
+        // state before that child, and only a new child removes what the edit put on the map.
+        collector.wake(id!);
+        await waitFor(() => ids.length === 8, 'the asked child starts', 1_000);
+        const before = checks();
+        for (let value = 0; checks() < before + 3; value += 1) { save(shown, value); await Bun.sleep(10); }
+        git(shown, 'reset', '--quiet', '--hard');
+        await answer(7);
+        await answer(8);
+        await quiet();
         // The other worktree also has an edit, and no page reads its map.
-        expect(ids.slice(2)).toEqual([id!, id!, id!, id!, id!]);
+        expect(ids.slice(2)).toEqual([id!, id!, id!, id!, id!, id!, id!]);
       });
     } finally { rmSync(root, { recursive: true, force: true }); }
   });

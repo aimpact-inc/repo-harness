@@ -32,7 +32,8 @@ function changedPath(record: string): string | null {
 /**
  * One digest of the commit, the branch and the size and time of each changed
  * file. The status text alone does not move when a modified file is edited
- * again. The index state is left out, because `git add` changes no file.
+ * again. The index state and git's record order, which `git add` moves, are left
+ * out, because staging changes no file.
  * null: git gave no answer, so nothing is known about the tree.
  */
 async function readTreeState(root: string, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<string | null> {
@@ -41,7 +42,8 @@ async function readTreeState(root: string, env: NodeJS.ProcessEnv, signal: Abort
   catch { return null; }
   const records = status.split('\0');
   const head = records.filter(record => record.startsWith('# branch.oid ') || record.startsWith('# branch.head '));
-  const files = await Promise.all(records.map(changedPath).filter(path => path !== null).map(async path => {
+  const paths = [...new Set(records.map(changedPath).filter(path => path !== null))].sort();
+  const files = await Promise.all(paths.map(async path => {
     const stats = await lstat(join(root, path), { bigint: true }).catch(() => null);
     return [path, stats && `${stats.size} ${stats.mtimeNs}`];
   }));
@@ -51,14 +53,14 @@ async function readTreeState(root: string, env: NodeJS.ProcessEnv, signal: Abort
 export interface ArchitectureMapWatchOptions {
   readonly env: NodeJS.ProcessEnv;
   readonly interval_ms?: number;
-  /** The tree of this repository is not the one that its newest child read, and it is quiet. */
+  /** The tree of this repository moved since its newest child started, and it is quiet now. */
   readonly changed: (repositoryId: string) => void;
 }
 
 export interface ArchitectureMapWatch {
   /** A page read this repository's map. Starts no work. */
   readonly use: (repositoryId: string) => void;
-  /** Reads the state of a checkout before its child starts. A later state that differs is a change. */
+  /** Reads the state of a checkout before its child starts. That child covers each earlier change, and a later state that differs is a new one. */
   readonly mark: (path: string, signal: AbortSignal) => Promise<void>;
   readonly close: () => Promise<void>;
 }
@@ -68,6 +70,12 @@ export function startArchitectureMapWatch(options: ArchitectureMapWatchOptions):
   /** By checkout path: the state that the newest child read, or that a request already names. */
   const read = new Map<string, string | null>();
   const seen = new Map<string, string | null>();
+  /**
+   * The checkouts that a check saw in another state than `read`, and for which no cycle was asked
+   * since. A child can read an edit that is reverted before the tree is quiet, so a return to
+   * `read` does not clear this.
+   */
+  const moved = new Set<string>();
 
   const loop = startObservationLoop<null, 'watch_failed'>({
     cycle: async ({ signal }) => {
@@ -79,7 +87,8 @@ export function startArchitectureMapWatch(options: ArchitectureMapWatchOptions):
           if (signal.aborted) break;
           const quiet = state !== null && seen.get(repo.path) === state;
           seen.set(repo.path, state);
-          if (!quiet || read.get(repo.path) === state) continue;
+          if (state !== null && read.get(repo.path) !== state) moved.add(repo.path);
+          if (!quiet || !moved.delete(repo.path)) continue;
           read.set(repo.path, state);
           options.changed(repo.id);
         }
@@ -93,7 +102,10 @@ export function startArchitectureMapWatch(options: ArchitectureMapWatchOptions):
 
   return Object.freeze({
     use: (repositoryId: string) => { used.set(repositoryId, performance.now()); },
-    mark: async (path: string, signal: AbortSignal) => { read.set(path, await readTreeState(path, options.env, signal)); },
+    mark: async (path: string, signal: AbortSignal) => {
+      moved.delete(path);
+      read.set(path, await readTreeState(path, options.env, signal));
+    },
     close: loop.close,
   });
 }

@@ -237,10 +237,11 @@ export function startArchitectureMapCollector(options: ArchitectureMapCollectorO
           const reread: Checkout | undefined = first === undefined && !again ? repos.find(entry => changed.has(entry.id)) : undefined;
           const repo = first ?? reread ?? left[0]!;
           again = reread !== undefined;
+          // Before the mark, so that a change during the mark asks for one more child.
+          changed.delete(repo.id);
           await watch.mark(repo.path, signal);
           if (signal.aborted) return { state: 'unavailable', reason: 'architecture_map_process_failed' };
           left = left.filter(entry => entry !== repo);
-          changed.delete(repo.id);
           const served = [...waiters].filter(waiter => waiter.repositoryId === repo.id);
           for (const waiter of served) waiters.delete(waiter);
           let evidence: ArchitectureConstraintEvidence | null = null;

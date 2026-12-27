@@ -39,6 +39,7 @@ source:
     - src/effects/operator/worktree-collector-worker.ts
     - src/effects/operator/worktree-orphans-worker.ts
     - src/effects/operator/architecture-map-collector.ts
+    - src/effects/operator/architecture-map-watch.ts
     - src/effects/operator/architecture-map-worker.ts
   entrypoints:
     - id: entrypoint.operator.http-server
