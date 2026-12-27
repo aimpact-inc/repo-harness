@@ -7,6 +7,7 @@ import { REF_IMPACT_BATCH_UNAVAILABLE_REASONS, type RefImpactV1 } from 'archctx-
 import { PULL_REQUEST_FILES_REASONS } from './pull-request-files';
 import { TESTS_UNAVAILABLE_REASONS } from './tests';
 import type { ArchitectureFlowProofsV1 } from './architecture-map-flows';
+import type { ArchitectureWorktreeConstraintsV1 } from './architecture-map-constraints';
 import {
   ARCHITECTURE_MAP_DEPENDENCY_REASONS,
   type ArchctxRefusalV1,
@@ -243,7 +244,10 @@ export type ArchitecturePullRequestsLayerV1 = Section<{
 
 export interface ArchitectureMapLayersV1 {
   readonly changes: ArchitectureChangesLayerV1;
+  /** Checks of the map commit. */
   readonly violations: ArchitectureViolationsLayerV1;
+  /** The layer-direction check of the working tree, edits included, against the clean commit. */
+  readonly worktree_constraints: ArchitectureWorktreeConstraintsV1;
   readonly pull_requests: ArchitecturePullRequestsLayerV1;
   readonly tests: ArchitectureTestsLayerV1;
   readonly decisions: ArchitectureDecisionsLayerV1;

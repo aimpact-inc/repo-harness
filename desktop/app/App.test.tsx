@@ -60,7 +60,7 @@ const COMMIT_A = "a".repeat(40);
 const COMMIT_B = "b".repeat(40);
 
 const MIN_MAP: ArchitectureMapV1 = {
-  schema_version: "repo-harness.architecture-map.v7",
+  schema_version: "repo-harness.architecture-map.v8",
   repository_id: REPO_ID,
   commit: COMMIT_A,
   head_ref: "main",
@@ -126,6 +126,11 @@ const MIN_MAP: ArchitectureMapV1 = {
       anchors: { state: "ok", citations: 0, nodes: [] },
       dependencies: { state: "ok", edges: [] },
       layer_direction: { state: "ok", imports: 3, edges: [] },
+    },
+    worktree_constraints: {
+      measurement: { state: "unavailable", reason: "constraints_pending" },
+      baseline: null,
+      findings: [],
     },
     pull_requests: { state: "ok", observed_at: "2026-12-04T10:00:00.000Z", pull_requests: [] },
     tests: { state: "unavailable", reason: "no_daily_run" },

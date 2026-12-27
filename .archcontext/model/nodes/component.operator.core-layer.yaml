@@ -20,6 +20,9 @@ source:
     - src/core/dev-activity/projection.ts
     - src/core/dev-activity/types.ts
     - src/core/operator/agent-config.ts
+    - src/core/operator/architecture-docs-action.ts
+    - src/core/operator/architecture-map-constraint-delta.ts
+    - src/core/operator/architecture-map-constraints.ts
     - src/core/operator/architecture-map-flows.ts
     - src/core/operator/architecture-map-layers.ts
     - src/core/operator/architecture-map-model.ts

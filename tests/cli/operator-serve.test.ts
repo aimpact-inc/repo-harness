@@ -1254,8 +1254,8 @@ describe('architecture map', () => {
         [{ state: 'unavailable', reason: 'archctx_error', code: 'AC_MODEL_ADOPTION_REQUIRED', reason_code: 'native-context-model-missing' }, 503, 'archctx_error'],
         // A cached map that fails the decoder is refused, not sent.
         [{ state: 'ready', map: { ...map, nodes: [{ ...map.nodes[0]!, summary: 1 }] } }, 503, 'architecture_map_invalid'],
-        // v7 replaced v6 with no alias: a v6 body is refused.
-        [{ state: 'ready', map: { ...map, schema_version: 'repo-harness.architecture-map.v6' } }, 503, 'architecture_map_invalid'],
+        // v8 replaced v7 with no alias: a v7 body is refused.
+        [{ state: 'ready', map: { ...map, schema_version: 'repo-harness.architecture-map.v7' } }, 503, 'architecture_map_invalid'],
       ] as const) {
         cache = next as ArchitectureMapRepositoryCache;
         const answer = await get();
@@ -1430,6 +1430,129 @@ describe('architecture map', () => {
       for (const root of roots) rmSync(root, { recursive: true, force: true });
       rmSync(registry.home, { recursive: true, force: true });
     }
+  });
+});
+
+describe('architecture map working-tree constraints', () => {
+  const RULE = 'constraint.architecture.layer-direction';
+  const digest = (value: string) => `sha256:${value.repeat(64)}`;
+  const gap = { state: 'unavailable', reason: 'code_facts_unavailable' } as const;
+  const map = projectArchitectureMap({
+    repository_id: 'repo-a', commit: 'c'.repeat(40), head_ref: 'main', archctx_version: '0.21.3', collected_at: '2026-12-27T09:00:00.000Z',
+    nodes: (['core', 'effects'] as const).map(layer => ({ id: `component.test.${layer}`, kind: 'component', name: layer, status: 'active', layer, parent: null, summary: layer, domain: null, namespace: null, mount: null })),
+    relations: [], flows: [], flow_evidence: [], sizes: { state: 'unavailable', reason: 'git_read_failed' }, dependencies: gap, layer_order: { state: 'ok', layers: ['effects', 'core'] },
+    layers: {
+      changes: { state: 'unavailable', reason: 'history_starts_today' }, pull_requests: { state: 'unavailable', reason: 'dev_activity_pending' },
+      violations: { debt: gap, flows: gap, anchors: gap, dependencies: gap, layer_direction: gap },
+      tests: { state: 'unavailable', reason: 'tests_pending' }, decisions: { state: 'ok', items: [] },
+    },
+  });
+  const observed = (workspace: string, tree: string, files: readonly string[]) => ({
+    kind: 'observation', snapshot: { repositoryId: 'repo.0123456789abcdef', workspaceId: `workspace.${workspace}`, headSha: map.commit, worktreeDigest: digest(tree) },
+    rulesDigest: digest('a'), providerVersion: '0.21.3', treeClean: tree === '0', measuredAt: `2026-12-27T09:0${tree}:00.000Z`, status: files.length > 0 ? 'violated' : 'pass',
+    coverage: 'complete', reasonCodes: [], constraintIds: [RULE], layerDirectionIds: [RULE], otherViolations: 0,
+    violations: files.map(fromPath => ({ constraintId: RULE, fromPath, toPath: 'src/effects/worker.ts', fromNode: 'component.test.core', toNode: 'component.test.effects', fromLayer: 'core', toLayer: 'effects', severity: 'warning' })),
+  });
+  const line = (id: string, constraints: unknown) => ({ ok: true, stdout: JSON.stringify({ id, ok: true, snapshot: { ...map, repository_id: id }, constraints }) });
+  interface Child { readonly id: string; readonly measured: { readonly measuredAt: string } | null; readonly mode: number; readonly answer: (result: unknown) => void }
+
+  /** Two registered checkouts and a collector whose children wait for the test's answer. */
+  async function withCollector(run: (collector: ReturnType<typeof startArchitectureMapCollector>, children: Child[], ids: readonly [string, string]) => Promise<void>) {
+    const roots = [0, 1].map(() => realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-architecture-constraints-'))));
+    const registry = registryHome(roots.map(path => ({ path, accessMode: 'read_only' as const })));
+    const children: Child[] = [];
+    const run_process = ((argv: readonly string[], options: { signal: AbortSignal }) => new Promise(resolve => {
+      children.push({ id: argv[1]!, measured: JSON.parse(readFileSync(argv[3]!, 'utf8')), mode: lstatSync(argv[3]!).mode & 0o777, answer: resolve });
+      options.signal.addEventListener('abort', () => resolve({ ok: false, code: 'failed' }), { once: true });
+    })) as never;
+    const collector = startArchitectureMapCollector({ env: registry.env, interval_ms: 60_000, run_process });
+    try { await run(collector, children, registry.ids as [string, string]); }
+    finally {
+      await collector.close();
+      for (const path of [...roots, registry.home]) rmSync(path, { recursive: true, force: true });
+    }
+  }
+  const section = (collector: ReturnType<typeof startArchitectureMapCollector>, id: string) => {
+    const read = collector.read(id);
+    if (read.state !== 'ready') throw new Error(read.reason);
+    const { findings, baseline, measurement } = read.map.layers.worktree_constraints;
+    return [measurement.state, baseline?.measured_at ?? null, findings.map(entry => `${entry.change} ${entry.from_path}`)];
+  };
+
+  test('each checkout keeps its own baseline at one commit, and a failed child or a broken answer does not erase it', async () => {
+    await withCollector(async (collector, children, [clean, dirty]) => {
+      let next = 0;
+      const answer = async (results: Readonly<Record<string, unknown>>) => {
+        for (let served = 0; served < 2; served += 1) {
+          await waitFor(() => children.length > next, 'the next child starts');
+          const child = children[next]!;
+          next += 1;
+          child.answer(results[child.id] ?? line(child.id, results));
+        }
+        await collector.settled();
+      };
+      const cycle = async (results: Readonly<Record<string, unknown>>) => { collector.wake(); await answer(results); };
+      await answer({ [clean]: line(clean, observed('a', '0', ['src/core/a.ts'])), [dirty]: line(dirty, observed('b', '1', ['src/core/a.ts'])) });
+      expect(children.map(child => [child.measured, child.mode])).toEqual([[null, 0o600], [null, 0o600]]);
+      expect(section(collector, clean)).toEqual(['complete', '2026-12-27T09:00:00.000Z', ['existing src/core/a.ts']]);
+      // The other checkout's clean evaluation is not a baseline for this one.
+      expect(section(collector, dirty)).toEqual(['complete', null, ['unmeasured src/core/a.ts']]);
+
+      await cycle({ [clean]: { ok: false, code: 'timeout' }, [dirty]: line(dirty, { kind: 'observation' }) });
+      expect(collector.read(clean)).toEqual({ state: 'unavailable', reason: 'architecture_map_timeout' });
+      expect(section(collector, dirty)).toEqual(['unavailable', null, ['stale src/core/a.ts']]);
+
+      await cycle({ [clean]: line(clean, observed('a', '2', ['src/core/a.ts', 'src/core/b.ts'])), [dirty]: line(dirty, observed('b', '3', [])) });
+      // Each child gets the newest evaluation of its own checkout, so that it can reuse it.
+      expect(new Map(children.slice(4).map(child => [child.id, child.measured?.measuredAt]))).toEqual(new Map([[clean, '2026-12-27T09:00:00.000Z'], [dirty, '2026-12-27T09:01:00.000Z']]));
+      expect(section(collector, clean)).toEqual(['complete', '2026-12-27T09:00:00.000Z', ['existing src/core/a.ts', 'introduced src/core/b.ts']]);
+      expect(section(collector, dirty)).toEqual(['complete', null, []]);
+    });
+  });
+
+  test('requests during a cycle share one more cycle, and a caller gets only evidence that was read after it asked', async () => {
+    await withCollector(async (collector, children, ids) => {
+      const never = new AbortController();
+      const answer = async (index: number, tree: string) => {
+        await waitFor(() => children.length > index, `child ${index} starts`);
+        children[index]!.answer(line(children[index]!.id, observed(children[index]!.id, tree, [])));
+        return children[index]!.id;
+      };
+      await waitFor(() => children.length === 1, 'the first child starts');
+      const [first, second] = [children[0]!.id, ids.find(id => id !== children[0]!.id)!];
+      const digests: Record<string, string | undefined> = {};
+      const ask = (name: string, id: string) => collector.measure(id, never.signal).then(evidence => { digests[name] = evidence?.snapshot?.worktreeDigest; });
+      // The first child already read its checkout, so only the next one may answer; the second repository has not been read yet.
+      const asked = [ask('first', first), ask('again', first), ask('second', second)];
+      for (let request = 0; request < 3; request += 1) collector.wake();
+      expect(await collector.measure('repo-unregistered', AbortSignal.abort())).toBeNull();
+      await answer(0, '1');
+      expect(await answer(1, '2')).toBe(second);
+      await waitFor(() => 'second' in digests, 'the running cycle answers the second repository');
+      expect(digests).toEqual({ second: digest('2') });
+      // A repository that a caller waits for goes first.
+      expect(await answer(2, '3')).toBe(first);
+      await answer(3, '4');
+      await Promise.all(asked);
+      expect(digests).toEqual({ first: digest('3'), again: digest('3'), second: digest('2') });
+      await collector.settled();
+      await Bun.sleep(30);
+      // Three wakes and three callers cost one more cycle; reads cost none.
+      collector.read(first);
+      expect(children).toHaveLength(4);
+
+      // A caller never waits for a repository without a child, and close answers whoever still waits.
+      const unregistered = collector.measure('repo-unregistered', never.signal);
+      await waitFor(() => children.length === 5, 'the next cycle starts');
+      const waiting = collector.measure(children[4]!.id, never.signal);
+      await answer(4, '5');
+      await answer(5, '6');
+      expect(await unregistered).toBeNull();
+      await waitFor(() => children.length === 7, 'the asked cycle starts');
+      const late = collector.measure(children[6]!.id, never.signal);
+      await collector.close();
+      expect(await Promise.all([waiting, late, collector.measure(first, never.signal)])).toEqual([null, null, null]);
+    });
   });
 });
 

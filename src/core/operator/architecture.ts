@@ -1,4 +1,4 @@
-import { ALL_REFACTOR_DECISION_KINDS, REFACTOR_DECISION_STATUSES, type RefactorDecisionStatus, type RefactorDecisionV1 } from 'archctx-contracts';
+import { ALL_REFACTOR_DECISION_KINDS, REFACTOR_DECISION_STATUSES, type ProjectionExpectedSnapshotV1, type RefactorDecisionStatus, type RefactorDecisionV1 } from 'archctx-contracts';
 import { isGroupNode, type ModuleIndexV1, type ModuleDetailV1 } from '../architecture/module-view';
 
 export const ARCHITECTURE_CAPABILITY_ID = /^capability\.[a-z0-9-]+(\.[a-z0-9-]+)+$/;
@@ -157,8 +157,11 @@ export type ArchitectureRequest = { repository_id: string } & (
   /** One page of `archctx history`. `ref` pins later pages to the `head` of the first page. */
   | { kind: 'architecture_history'; offset: number; limit: number; ref: string | null }
   | { kind: 'architecture_refactor' }
-  /** One archctx contract drift packet: `debt --delta`, or `checkpoint --verify-green` after a repair. */
-  | { kind: 'architecture_drift'; verify_green: boolean }
+  /**
+   * One archctx contract drift packet: `debt --delta`, or `checkpoint --verify-green` after a repair.
+   * With `expected_snapshot`, the read fails unless the checkout is at that archctx snapshot before and after it.
+   */
+  | { kind: 'architecture_drift'; verify_green: boolean; expected_snapshot: ProjectionExpectedSnapshotV1 | null }
 );
 // A page of at most 200 milestones stays below the 8 MB archctx stdout cap (about 16 KB per milestone here).
 const HISTORY_OFFSET = /^(?:0|[1-9][0-9]{0,5})$/, HISTORY_LIMIT = /^(?:[1-9][0-9]?|1[0-9]{2}|200)$/;
@@ -189,7 +192,10 @@ export function isArchitectureRequest(value: unknown): value is ArchitectureRequ
   const record = value as Record<string, unknown>;
   if (!match(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/)(record.repository_id)) return false;
   if (record.kind === 'architecture_modules' || record.kind === 'architecture_refactor') return object({ kind: one(record.kind), repository_id: text })(value);
-  if (record.kind === 'architecture_drift') return object({ kind: one(record.kind), repository_id: text, verify_green: bool })(value);
+  if (record.kind === 'architecture_drift') return object({
+    kind: one(record.kind), repository_id: text, verify_green: bool,
+    expected_snapshot: nullable(object({ repositoryId: text, workspaceId: text, headSha: commit, worktreeDigest: match(/^sha256:[a-f0-9]{64}$/) })),
+  })(value);
   if (record.kind === 'architecture_module') return object({ kind: one(record.kind), repository_id: text, capability_id: capability })(value);
   if (record.kind === 'architecture_history') {
     return object({ kind: one(record.kind), repository_id: text, offset: value => integer(value) && HISTORY_OFFSET.test(String(value)),

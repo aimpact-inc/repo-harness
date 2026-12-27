@@ -21,6 +21,8 @@ import { tmpdir } from 'node:os';
 import {
   archctxRefusal,
   architectureViolationCommand,
+  constraintRecovery,
+  constraintVerdict,
   decodeArchitectureMap,
   decodeArchitecturePullRequestsSource,
   flowSelectorKey,
@@ -28,6 +30,7 @@ import {
   projectTestCoverage,
   retainSameCommitCleanMeasurements,
   withTestCoverage,
+  withWorktreeConstraints,
   type ArchitectureFlowEvidenceV1,
   type ArchitectureFlowSelectorV1,
   type ArchitectureImpactV1,
@@ -35,11 +38,14 @@ import {
   type ArchitectureMapLayersInput,
   type ArchitectureMapNodeV1,
   type ArchitecturePullRequestsSource,
+  type ArchitectureWorktreeConstraintsV1,
 } from '../../src/core/operator/architecture-map';
+import { advanceConstraints, type ConstraintHistory } from '../../src/core/operator/architecture-map-constraint-delta';
+import type { WorktreeConstraintObservation, WorktreeConstraintRead } from '../../src/core/architecture/worktree-constraints';
 import type { DevActivitySnapshotV2 } from '../../src/core/dev-activity/types';
 import { architecturePullRequestsSource } from '../../src/core/dev-activity/architecture';
 import type { TestsSnapshotV1 } from '../../src/core/operator/tests';
-import { anchorsSection, collectArchitectureMap, debtSection, flowProofSection, layerDirectionSection, localMidnight, pullRequestBatchImpact, readCommitLineCounts, recheckCheckout, recheckLayers } from '../../src/effects/operator/architecture-map-worker';
+import { anchorsSection, collectArchitectureMap, debtSection, flowProofSection, layerDirectionSection, localMidnight, observeWorktreeConstraints, pullRequestBatchImpact, readCommitLineCounts, recheckCheckout, recheckLayers } from '../../src/effects/operator/architecture-map-worker';
 import { ARCHCTX_REQUIRED_VERSION, decodeArchitectureDebtReport, decodeConstraintEvaluation, decodeDocsAnchorsReport, decodeFlowSelectorCheck } from '../../src/core/architecture/projection';
 import { join } from 'node:path';
 import { resolveCompatibleNodeRuntime } from '../../src/effects/architecture/archctx-provider';
@@ -775,6 +781,7 @@ describe('architecture map', () => {
     refused(copy => { copy.schema_version = 'repo-harness.architecture-map.v4'; });
     refused(copy => { copy.schema_version = 'repo-harness.architecture-map.v5'; });
     refused(copy => { copy.schema_version = 'repo-harness.architecture-map.v6'; });
+    refused(copy => { copy.schema_version = 'repo-harness.architecture-map.v7'; });
     refused(copy => { copy.layers.violations.layer_direction = { state: 'unavailable', reason: 'layer_direction_not_read' }; });
   });
 
@@ -1220,6 +1227,182 @@ describe('architecture map', () => {
       })),
     };
     expect(decodeArchitectureMap(baseMap)).toEqual(baseMap);
+  });
+});
+
+describe('working-tree constraints', () => {
+  const RULE = 'constraint.architecture.layer-direction';
+  const CORE = 'component.operator.view-projections';
+  const EFFECTS = 'component.operator.console-collectors';
+  const COMMIT = 'c'.repeat(40);
+  const digest = (value: string) => `sha256:${value.repeat(64)}` as const;
+  const edge = (fromPath: string): WorktreeConstraintObservation['violations'][number] =>
+    ({ constraintId: RULE, fromPath, toPath: 'src/effects/worker.ts', fromNode: CORE, toNode: EFFECTS, fromLayer: 'core', toLayer: 'effects', severity: 'warning' });
+  const A = edge('src/core/a.ts'), B = edge('src/core/b.ts');
+  const at = (minute: number) => `2026-12-27T09:0${minute}:00.000Z`;
+  /** `tree` names the content of the working files; '0' is the clean commit. */
+  const observed = (tree: string, minute: number, violations: WorktreeConstraintObservation['violations'], change: Partial<WorktreeConstraintObservation> = {}): WorktreeConstraintObservation => ({
+    kind: 'observation', snapshot: { repositoryId: 'repo.0123456789abcdef', workspaceId: 'workspace.0123456789abcdef', headSha: COMMIT, worktreeDigest: digest(tree) },
+    rulesDigest: digest('a'), providerVersion: ARCHCTX_REQUIRED_VERSION, treeClean: tree === '0', measuredAt: at(minute),
+    status: violations.length > 0 ? 'violated' : 'pass', coverage: 'complete', reasonCodes: [], constraintIds: [RULE], layerDirectionIds: [RULE], violations, otherViolations: 0, ...change,
+  });
+  const node = (id: string, layer: string): ArchitectureMapNodeV1 =>
+    ({ id, kind: 'component', name: id, status: 'active', layer, parent: null, summary: id, domain: null, namespace: null, mount: null });
+  const dirty = { state: 'unavailable', reason: 'code_facts_worktree_dirty' } as const;
+  const mapOf = (commit: string, layerDirection: ArchitectureMapLayersInput['violations']['layer_direction'] = dirty) => projectArchitectureMap({
+    repository_id: 'repo_0123456789abcdef', commit, head_ref: 'main', archctx_version: ARCHCTX_REQUIRED_VERSION, collected_at: at(9),
+    nodes: [node(CORE, 'core'), node(EFFECTS, 'effects')], relations: [], flows: [], flow_evidence: [],
+    sizes: { state: 'unavailable', reason: 'model_worktree_dirty' }, dependencies: dirty, layer_order: { state: 'ok', layers: ['effects', 'core'] },
+    layers: {
+      changes: { state: 'unavailable', reason: 'history_starts_today' }, pull_requests: { state: 'unavailable', reason: 'dev_activity_pending' },
+      violations: { debt: dirty, flows: dirty, anchors: dirty, dependencies: dirty, layer_direction: layerDirection },
+      tests: { state: 'unavailable', reason: 'tests_pending' }, decisions: { state: 'ok', items: [] },
+    },
+  });
+  /** Feeds reads to one checkout in order. Each section must also survive the map's own decoder. */
+  const checkout = () => {
+    let history: ConstraintHistory | null = null;
+    return (read: WorktreeConstraintRead, commit = COMMIT, archctx_version = ARCHCTX_REQUIRED_VERSION): ArchitectureWorktreeConstraintsV1 => {
+      const map = { ...mapOf(commit), archctx_version };
+      const next = advanceConstraints(history, read, map);
+      history = next.history;
+      expect(withWorktreeConstraints(map, next.section).layers.worktree_constraints).toEqual(next.section);
+      return next.section;
+    };
+  };
+  const changes = (section: ArchitectureWorktreeConstraintsV1) => section.findings.map(entry => [entry.change, entry.from_path, entry.count]);
+  const state = (section: ArchitectureWorktreeConstraintsV1) => [section.measurement.state, section.baseline?.measured_at ?? null, constraintVerdict(section)];
+
+  test('clean, edited and reverted: the comparison is by file pair, counts duplicates, and keeps the baseline and its time', () => {
+    const read = checkout();
+    const clean = read(observed('0', 1, [A]));
+    expect([state(clean), changes(clean)]).toEqual([['complete', at(1), 'violated'], [['existing', 'src/core/a.ts', 1]]]);
+    const added = read(observed('1', 2, [A, B, A]));
+    expect(added.findings[0]).toEqual({ change: 'existing', constraint: RULE, from_path: 'src/core/a.ts', to_path: 'src/effects/worker.ts',
+      source: CORE, target: EFFECTS, source_layer: 'core', target_layer: 'effects', severity: 'warning', count: 1 });
+    expect(changes(added)).toEqual([['existing', 'src/core/a.ts', 1], ['introduced', 'src/core/a.ts', 1], ['introduced', 'src/core/b.ts', 1]]);
+    expect(added.measurement).toEqual({ state: 'complete', workspace: 'workspace.0123456789abcdef', worktree_digest: digest('1'), rules_digest: digest('a'), measured_at: at(2), other_violations: 0 });
+    // A second edit of the same paths is a new evaluation; the violation that the edit removed from the commit is resolved here only.
+    const moved = read(observed('2', 3, [B]));
+    expect([state(moved), changes(moved)]).toEqual([['complete', at(1), 'violated'], [['resolved', 'src/core/a.ts', 1], ['introduced', 'src/core/b.ts', 1]]]);
+    const repaired = read(observed('3', 4, []));
+    expect([state(repaired), changes(repaired)]).toEqual([['complete', at(1), 'pass'], [['resolved', 'src/core/a.ts', 1]]]);
+    const reverted = read(observed('0', 5, [A]));
+    expect([state(reverted), changes(reverted)]).toEqual([['complete', at(1), 'violated'], [['existing', 'src/core/a.ts', 1]]]);
+  });
+
+  test('a dirty first load shows current violations without a comparison', () => {
+    const read = checkout();
+    const first = read(observed('1', 1, [B]));
+    expect([state(first), changes(first)]).toEqual([['complete', null, 'violated'], [['unmeasured', 'src/core/b.ts', 1]]]);
+    expect(state(read(observed('2', 2, [])))).toEqual(['complete', null, 'pass']);
+  });
+
+  test('a gap or an incomplete answer never clears a violation, never compares, and never becomes the baseline', () => {
+    const read = checkout();
+    const partial = { status: 'undetermined', reasonCodes: ['unresolved-import'] } as const;
+    // The index attests to this clean tree, but one import resolved to no file.
+    expect(state(read(observed('0', 1, [], partial)))).toEqual(['incomplete', null, 'unmeasured']);
+    read(observed('0', 2, [A]));
+    read(observed('1', 3, [A, B]));
+    const both = [['stale', 'src/core/a.ts', 1], ['stale', 'src/core/b.ts', 1]];
+    for (const reason of ['inputs_moved', 'model_worktree_dirty', 'timeout'] as const) {
+      const gap = read({ kind: 'gap', reason });
+      expect([gap.measurement, gap.baseline?.measured_at, changes(gap), constraintVerdict(gap)]).toEqual([{ state: 'unavailable', reason }, at(2), both, 'violated']);
+    }
+    const unread = read(observed('2', 4, [], { status: 'undetermined', coverage: 'unknown', reasonCodes: ['code-facts-stale'] }));
+    expect([state(unread), changes(unread), constraintRecovery(unread)]).toEqual([['incomplete', at(2), 'violated'], both, 'rh arch index seed --json']);
+    // An incomplete answer still reports what it saw; the rest stays stale.
+    const seen = read(observed('3', 5, [B], { reasonCodes: ['unresolved-import'] }));
+    expect([changes(seen), constraintRecovery(seen)]).toEqual([[['stale', 'src/core/a.ts', 1], ['unmeasured', 'src/core/b.ts', 1]], null]);
+    // Only the next full evaluation clears them.
+    const full = read(observed('4', 6, []));
+    expect([state(full), changes(full)]).toEqual([['complete', at(2), 'pass'], [['resolved', 'src/core/a.ts', 1]]]);
+    // A gap after that brings back no violation, and does not pass either.
+    expect(state(read({ kind: 'gap', reason: 'archctx_refused', code: 'AC_CODE_FACTS_UNAVAILABLE', reasonCode: null }))).toEqual(['unavailable', at(2), 'unmeasured']);
+    // Violations of other constraints have no file here, so they only withhold the pass.
+    expect(state(read(observed('5', 7, [], { status: 'violated', otherViolations: 1 })))).toEqual(['complete', at(2), 'violated']);
+  });
+
+  test('evidence never crosses a change of commit, checkout, rules or provider', () => {
+    const other = 'd'.repeat(40);
+    const start = () => { const read = checkout(); read(observed('0', 1, [A])); read(observed('1', 2, [A, B])); return read; };
+    const { snapshot } = observed('1', 3, []);
+    const nothing = [['unavailable', null, 'unmeasured'], []];
+    // The map moved to another commit, and the read gave no evaluation of it, or one of the older commit.
+    for (const read of [{ kind: 'gap', reason: 'timeout' }, observed('1', 3, [A, B])] as const) {
+      const section = start()(read, other);
+      expect([state(section), changes(section)]).toEqual(nothing);
+    }
+    const committed = start()(observed('0', 3, [A, B], { snapshot: { ...snapshot, headSha: other, worktreeDigest: digest('0') } }), other);
+    expect([state(committed), changes(committed).map(([change]) => change)]).toEqual([['complete', at(3), 'violated'], ['existing', 'existing']]);
+    for (const change of [{ snapshot: { ...snapshot, workspaceId: 'workspace.ffffffffffffffff' } }, { rulesDigest: digest('b') }, { providerVersion: '9.9.9' }]) {
+      const section = start()(observed('1', 3, [B], change), COMMIT, change.providerVersion);
+      expect([state(section), changes(section)]).toEqual([['complete', null, 'violated'], [['unmeasured', 'src/core/b.ts', 1]]]);
+    }
+  });
+
+  test('the section leaves the retained commit counts as they were, and a broken section is its own gap', () => {
+    const clean = mapOf(COMMIT, { state: 'ok', imports: 40, edges: [] });
+    const { section } = advanceConstraints(null, observed('1', 2, [B]), clean);
+    const map = retainSameCommitCleanMeasurements(clean, withWorktreeConstraints(mapOf(COMMIT), section));
+    expect(map.layers.violations).toEqual({ ...mapOf(COMMIT).layers.violations, layer_direction: { state: 'ok', imports: 40, edges: [] } });
+    expect(map.layers.worktree_constraints).toEqual(section);
+    const [finding] = section.findings as [ArchitectureWorktreeConstraintsV1['findings'][number]];
+    const evidence = { workspace: 'workspace.0123456789abcdef', worktree_digest: digest('0'), rules_digest: digest('a'), measured_at: at(1) };
+    for (const change of [
+      { findings: [{ ...finding, change: 'introduced' }] }, { findings: [{ ...finding, change: 'stale' }] }, { findings: [finding, finding] },
+      { baseline: evidence }, { baseline: { ...evidence, workspace: 'workspace.ffffffffffffffff' }, findings: [] }, { baseline: { ...evidence, rules_digest: digest('b') }, findings: [] },
+      { findings: [{ ...finding, from_path: '/Users/someone/a.ts' }] }, { findings: [{ ...finding, source: 'component.gone' }] },
+      { findings: [{ ...finding, source_layer: 'effects' }] }, { findings: [{ ...finding, count: 0 }] }, { verdict: 'pass' },
+    ]) {
+      const broken = { ...section, ...change } as ArchitectureWorktreeConstraintsV1;
+      expect(() => decodeArchitectureMap({ ...map, layers: { ...map.layers, worktree_constraints: broken } })).toThrow('architecture_map_invalid');
+      const served = withWorktreeConstraints(map, broken);
+      expect(served.layers).toEqual({ ...map.layers, worktree_constraints: { measurement: { state: 'unavailable', reason: 'contract_invalid' }, baseline: null, findings: [] } });
+    }
+  });
+
+  test('the worker refreshes stale code facts once, reuses an evaluation of the same inputs, and only names the command when it may not refresh', () => {
+    const root = realpathSync(moduleRepository());
+    const scratch = mkdtempSync(join(tmpdir(), 'repo-harness-constraints-'));
+    try {
+      fixtureWrite(root, '.archcontext/manifest.yaml', fixtureYaml({ schemaVersion: 'archcontext.manifest/v1',
+        model: { layout: 'split', root: '.archcontext/model', layers: ['effects', 'core'] }, runtime: { contextBudgetBytes: 12288 } }));
+      fixtureWrite(root, `.archcontext/model/constraints/${RULE}.yaml`, fixtureYaml({ schemaVersion: 'archcontext.constraint/v1', id: RULE,
+        name: 'Layer direction', severity: 'warning', scope: {}, rule: { type: 'layer-direction' }, rationale: 'Core cannot import effects.' }));
+      for (const [id, layer] of [[CORE, 'core'], [EFFECTS, 'effects']] as const) {
+        fixtureWrite(root, `.archcontext/model/nodes/${id}.yaml`, fixtureYaml({ schemaVersion: 'archcontext.node/v2', kind: 'component', id, name: id,
+          parent: MODULE_ID, status: 'active', summary: id, layer, source: { include: [`src/${layer}/**`] } }));
+      }
+      fixtureWrite(root, 'src/effects/worker.ts', 'export {};\n');
+      fixtureWrite(root, 'src/core/b.ts', 'export {};\n');
+      const commit = fixtureCommit(root);
+      const policy = { provider: 'archctx', applyMode: 'manual', requiredVersion: ARCHCTX_REQUIRED_VERSION, timeoutMs: 60_000 } as const;
+      const env = { ...process.env, ARCHCONTEXT_STATE_DIR: join(scratch, 'state') };
+      const map = { commit, archctx_version: ARCHCTX_REQUIRED_VERSION };
+      let history: ConstraintHistory | null = null;
+      const cycle = (options: Parameters<typeof observeWorktreeConstraints>[2]) => {
+        const next = advanceConstraints(history, observeWorktreeConstraints(root, history?.latest ?? null, options), map);
+        history = next.history;
+        return next.section;
+      };
+      const refused = cycle({ env, policy: { ...policy, provider: 'disabled', applyMode: 'disabled' } });
+      expect([refused.measurement, refused.baseline]).toMatchObject([{ state: 'incomplete', reason_codes: ['code-facts-unavailable'] }, null]);
+      expect(constraintRecovery(refused)).toBe('rh arch index seed --json');
+      const clean = cycle({ env, policy });
+      expect([state(clean)[0], constraintVerdict(clean), clean.findings]).toEqual(['complete', 'pass', []]);
+      const cleanAt = clean.baseline!.measured_at;
+      const edit = (text: string) => { fixtureWrite(root, 'src/core/b.ts', text); return cycle({ env, policy }); };
+      const introduced = edit("import '../effects/worker';\n");
+      expect([state(introduced), changes(introduced)]).toEqual([['complete', cleanAt, 'violated'], [['introduced', 'src/core/b.ts', 1]]]);
+      expect(cycle({ env, policy })).toEqual(introduced);
+      expect(changes(edit("// Again.\nimport '../effects/worker';\n"))).toEqual(changes(introduced));
+      expect([state(edit('export {};\n')), fixtureGit(root, ['status', '--porcelain'])]).toEqual([['complete', cleanAt, 'pass'], '']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+      rmSync(scratch, { recursive: true, force: true });
+    }
   });
 });
 

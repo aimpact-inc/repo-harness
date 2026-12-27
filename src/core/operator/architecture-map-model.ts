@@ -1,10 +1,11 @@
 // The base contract of the architecture map (PRD G11, G22): schema, route,
 // shared section and refusal primitives, nodes, relations, sizes, dependencies,
 // and layer order. Flows live in `architecture-map-flows.ts`, overlay layers in
-// `architecture-map-layers.ts`, and the strict decoder and map projection in
+// `architecture-map-layers.ts`, the working-tree constraints in
+// `architecture-map-constraints.ts`, and the strict decoder and map projection in
 // `architecture-map.ts`; this leaf never imports them.
 
-export const OPERATOR_ARCHITECTURE_MAP_SCHEMA = 'repo-harness.architecture-map.v7' as const;
+export const OPERATOR_ARCHITECTURE_MAP_SCHEMA = 'repo-harness.architecture-map.v8' as const;
 export const OPERATOR_ARCHITECTURE_MAP_ROUTE = /^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/architecture\/map$/u;
 
 /**
@@ -41,8 +42,9 @@ export const ARCHITECTURE_MAP_SIZE_REASONS = ['model_worktree_dirty', 'checkout_
 export type ArchitectureMapSizeReason = typeof ARCHITECTURE_MAP_SIZE_REASONS[number];
 
 /**
- * Why import counts are missing. The collector never builds a code-facts index.
- * The index covers the working tree, so it describes the commit only while the
+ * Why import counts are missing. The collector refreshes the code-facts index only
+ * for the working-tree constraints, so a model without a layer-direction constraint
+ * can have none. The index covers the working tree, so it describes the commit only while the
  * whole tree is clean: `code_facts_worktree_dirty` otherwise.
  */
 export const ARCHITECTURE_MAP_DEPENDENCY_REASONS = ['model_worktree_dirty', 'checkout_changed', 'code_facts_worktree_dirty', 'code_facts_unavailable', 'code_facts_incomplete', 'code_facts_other_commit', 'dependencies_unavailable'] as const;

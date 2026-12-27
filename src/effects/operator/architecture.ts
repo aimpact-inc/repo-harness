@@ -105,7 +105,7 @@ export function readArchitecture(input: ArchitectureRequest, env?: NodeJS.Proces
   const repo = registry.repos.find(repo => repo.id === input.repository_id);
   if (!repo) throw new ModuleReadError('repository_not_found');
   if (input.kind === 'architecture_refactor') return readRefactorDecisions(repo.path);
-  if (input.kind === 'architecture_drift') return readArchitectureContractDrift(repo.path, { env: env ?? process.env, verifyGreen: input.verify_green });
+  if (input.kind === 'architecture_drift') return readArchitectureContractDrift(repo.path, { env: env ?? process.env, verifyGreen: input.verify_green, expectedSnapshot: input.expected_snapshot });
   if (input.kind === 'architecture_history') return publicValue(readHistory(repo.path, input, { env: env ?? process.env }), repo.path);
   const reader = new ArchitectureModelReader(repo.path);
   if (input.kind === 'architecture_modules') return decodeArchitectureModuleIndex(publicValue(reader.list(), reader.root));

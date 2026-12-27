@@ -1,17 +1,17 @@
 // The typed architecture reads for consumers outside ArchContext Closure. Each
-// read runs the package-local archctx through the closure client; no write
-// command passes through this module.
+// read runs the package-local archctx through the closure client; no command
+// that writes a repository file passes through this module.
 
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { Worker } from 'node:worker_threads';
-import { REF_IMPACT_BATCH_REQUEST_SCHEMA_VERSION, NATIVE_CONTEXT_PROFILE, decodeContractDriftPacket, digestJson, type ContractDriftPacketV1, type RefImpactBatchRequestV1, type RuntimeVerifyV1, architectureDocsProjectionManifestIssues, decodeArchitectureHistory, type ArchContextError, type ArchitectureDocsProjectionManifestV5, type ArchitectureHistory, type NativeContextExportV1 } from 'archctx-contracts';
+import { REF_IMPACT_BATCH_REQUEST_SCHEMA_VERSION, NATIVE_CONTEXT_PROFILE, decodeContractDriftPacket, digestJson, type ContractDriftPacketV1, type RefImpactBatchRequestV1, type RuntimeVerifyV1, architectureDocsProjectionManifestIssues, decodeArchitectureHistory, type ArchContextError, type ArchitectureDocsProjectionManifestV5, type ArchitectureHistory, type NativeContextExportV1, type ProjectionExpectedSnapshotV1 } from 'archctx-contracts';
 import { isRecord } from '../../core/evidence/is-record';
 import { capabilityRegistryFromNativeContext, type ArchcontextPathOwner } from '../../core/capabilities/registry';
 import { ARCHCTX_REQUIRED_VERSION, ARCHCONTEXT_MANIFEST, ArchctxClientError, decodeArchitectureHandEdits, decodeNativeContextExport, decodeRefImpactBatch, decodeRuntimeVerify, firstRenderChangeCommit, type DifferingRenderTarget, type NativeContextSource } from '../../core/architecture/projection';
-import { worktreeConstraintObservation, type WorktreeConstraintRead } from '../../core/architecture/worktree-constraints';
+import { fullyMeasured, sameConstraintInputs, worktreeConstraintObservation, type WorktreeConstraintObservation, type WorktreeConstraintRead } from '../../core/architecture/worktree-constraints';
 import type { ArchctxProviderOptions } from '../../core/architecture/contracts';
 import { ARCH_VERIFY_CONTRACT_CODE, type ArchVerifyCheckErrorV1 } from '../../core/architecture/arch-verify';
 import {
@@ -25,7 +25,7 @@ import {
   type TierOwner,
 } from '../../core/ci/state-boundaries';
 import { gitExecFileSync, gitSpawnSync } from '../git/runner';
-import { ArchctxClient, remainingTimeout, sanitizeGitDiscoveryEnv } from './archctx-provider';
+import { ArchctxClient, remainingTimeout, runArchctxIndexSeed, sanitizeGitDiscoveryEnv } from './archctx-provider';
 import { loadArchitectureProjectionPolicy } from './projection-config';
 
 /** A cold `archctx history` derives every model revision (10.9 s for 50 milestones), so it has its own limit. */
@@ -266,8 +266,16 @@ export function layerDirectionConstraints(root: string, commit: string, options:
   return { ids, digest: digestJson(listing) };
 }
 
-/** One deadline covers both snapshots, the committed rules and the read-only evaluation. */
-export function readArchitectureWorktreeConstraints(repoRoot: string, options: ArchctxProviderOptions = {}): WorktreeConstraintRead {
+/**
+ * One deadline covers both snapshots, the committed rules and the read-only evaluation.
+ * `measured` is an earlier observation: when its inputs are still the inputs, it is the
+ * answer, at its own time, and no evaluation runs.
+ */
+export function readArchitectureWorktreeConstraints(
+  repoRoot: string,
+  options: ArchctxProviderOptions = {},
+  measured: WorktreeConstraintObservation | null = null,
+): WorktreeConstraintRead {
   const now = options.nowMs ?? Date.now;
   const bounded = {
     ...options, env: sanitizeGitDiscoveryEnv(options.env ?? process.env),
@@ -288,18 +296,24 @@ export function readArchitectureWorktreeConstraints(repoRoot: string, options: A
     const constraints = layerDirectionConstraints(repoRoot, snapshot.headSha, bounded);
     if (constraints === null) return { kind: 'gap', reason: 'git_read_failed' };
     if (constraints.ids.size === 0) return { kind: 'gap', reason: 'layer_direction_undeclared' };
+    const changes = constraintGit(repoRoot, ['status', '--porcelain=v1', '-z', '--untracked-files=all'], bounded);
+    if (changes === null) return { kind: 'gap', reason: 'git_read_failed' };
+    const treeClean = changes === '';
+    const identity = {
+      snapshot, providerVersion: client.resolved.version,
+      rulesDigest: digestJson({ model: context.inputDigest, constraints: constraints.digest }),
+    };
 
-    const report = client.json(['constraints', 'check', '--json'], ARCHITECTURE_VIEW_TIMEOUT_MS);
+    const known = measured !== null && fullyMeasured(measured) && sameConstraintInputs(measured, identity) ? measured : null;
+    const report = known === null ? client.json(['constraints', 'check', '--json'], ARCHITECTURE_VIEW_TIMEOUT_MS) : null;
     const measuredAt = new Date(now()).toISOString();
     if (!isDeepStrictEqual(snapshot, client.projectionSnapshot(ARCHITECTURE_VIEW_TIMEOUT_MS))) return { kind: 'gap', reason: 'inputs_moved' };
     const after = modelChanges();
     if (after === null) return { kind: 'gap', reason: 'git_read_failed' };
     if (after !== '') return { kind: 'gap', reason: 'inputs_moved' };
+    if (known !== null) return { ...known, treeClean };
     if (!isRecord(report) || report.requestId !== 'constraints.check') return { kind: 'gap', reason: 'contract_invalid' };
-    return worktreeConstraintObservation(report.data, {
-      snapshot, measuredAt, providerVersion: client.resolved.version,
-      rulesDigest: digestJson({ model: context.inputDigest, constraints: constraints.digest }),
-    }, constraints.ids, context.model);
+    return worktreeConstraintObservation(report.data, { ...identity, treeClean, measuredAt }, constraints.ids, context.model);
   } catch (error) {
     if (error instanceof ArchctxClientError) {
       if (error.code === 'RH_ARCHCTX_TIMEOUT') return { kind: 'gap', reason: 'timeout' };
@@ -311,6 +325,15 @@ export function readArchitectureWorktreeConstraints(repoRoot: string, options: A
     }
     return { kind: 'gap', reason: 'contract_invalid' };
   }
+}
+
+/**
+ * Refreshes the code-facts index of a checkout with `archctx index seed`, for a
+ * background consumer; a request handler must not call it. It writes the archctx
+ * state directory only. false: the projection setting refuses it, or it failed.
+ */
+export function refreshArchitectureCodeFacts(repoRoot: string, options: ArchctxProviderOptions = {}): boolean {
+  try { runArchctxIndexSeed(repoRoot, options); return true; } catch { return false; }
 }
 
 export function readArchitectureImpactBatch(
@@ -429,14 +452,25 @@ export const resolveTierCheckAuthority: TierCheckAuthority = (repoRoot, endpoint
  */
 export function readArchitectureContractDrift(
   repoRoot: string,
-  options: ArchctxProviderOptions & { readonly baseRef?: string; readonly verifyGreen?: boolean } = {},
+  options: ArchctxProviderOptions & {
+    readonly baseRef?: string;
+    readonly verifyGreen?: boolean;
+    /** The packet names no worktree state, so a caller that joins it with other evidence binds it here. */
+    readonly expectedSnapshot?: ProjectionExpectedSnapshotV1 | null;
+  } = {},
 ): ContractDriftPacketV1 {
   const client = new ArchctxClient(repoRoot, ARCHCTX_REQUIRED_VERSION, options);
+  const assertExpectedSnapshot = () => {
+    if (options.expectedSnapshot == null || isDeepStrictEqual(client.projectionSnapshot(ARCHITECTURE_VIEW_TIMEOUT_MS), options.expectedSnapshot)) return;
+    throw new ArchctxClientError({ code: 'RH_ARCHCTX_SNAPSHOT_MOVED', action: 'retry', message: 'the checkout is not at the expected snapshot' });
+  };
+  assertExpectedSnapshot();
   const args = options.verifyGreen
     ? ['checkpoint', '--verify-green', '--json']
     : ['debt', '--delta', ...(options.baseRef !== undefined ? ['--base', options.baseRef] : []), '--json'];
   const envelope = client.json(args, ARCHITECTURE_VIEW_TIMEOUT_MS, true);
   if (isRecord(envelope) && envelope.ok === true && isRecord(envelope.data)) {
+    assertExpectedSnapshot();
     return decodeContractDriftPacket(envelope.data);
   }
   if (isRecord(envelope) && envelope.ok === false && isRecord(envelope.error)) {
