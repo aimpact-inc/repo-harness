@@ -10,14 +10,14 @@ import type { SetupSnapshotV2 } from '../../core/setup/types';
 import { startBotAccessCollector, type BotAccessCacheV1 } from './bot-access';
 import { startDocsCollector, type DocsRepositoryCache } from './docs-collector';
 import { startTestsCollector, type TestsRepositoryCache } from './tests-collector';
-import { startArchitectureMapCollector, type ArchitectureMapRepositoryCache } from './architecture-map-collector';
+import { startArchitectureMapCollector, type ArchitectureConstraintEvidence, type ArchitectureMapRepositoryCache } from './architecture-map-collector';
 import { OPERATOR_ARCHITECTURE_MAP_ROUTE } from '../../core/operator/architecture-map';
 import type { DocsRemoteMismatchV1 } from '../../core/operator/docs';
 import { unavailableRuntimeOverlay, type RuntimeOverlay } from '../../core/operator/runtime-status';
 import { ARCHITECTURE_FAILURES, type ArchitectureRequest, OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
 import { ARCHITECTURE_VIEW_TIMEOUT_MS } from '../architecture/architecture-read';
 import { readCommittedNativeContext } from '../architecture/model-reader';
-import { decodeContractDriftPacket, type ContractDriftPacketV1 } from 'archctx-contracts';
+import { decodeContractDriftPacket, type ContractDriftPacketV1, type ProjectionExpectedSnapshotV1 } from 'archctx-contracts';
 import { claudeArchitectureStewardRuntime, createArchitectureStewardHost, type ArchitectureDriftReadTarget, type ArchitectureStewardHost, type ArchitectureStewardRuntimePort } from './architecture-steward-host';
 import type { GoverningAdrSummary } from '../../core/operator/architecture-steward';
 import { architectureRepairsWriteRoute, OPERATOR_ARCHITECTURE_DRIFT_ROUTE, OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE, OPERATOR_ARCHITECTURE_REPAIRS_ROUTE } from './architecture-steward-route';
@@ -201,10 +201,11 @@ export interface OperatorServerOptions {
     readonly tools?: EnvironmentChatToolPorts;
     readonly home?: string;
   };
-  /** Architecture Steward OAR repair & live contract-drift ports (tests inject fake runtime / drift reader). */
+  /** Architecture Steward OAR repair, live contract-drift and constraint-evidence ports (tests inject fakes). */
   readonly architecture_steward?: {
     readonly runtime?: ArchitectureStewardRuntimePort;
     readonly read_drift?: (repoPath: string, verifyGreen: boolean) => Promise<ContractDriftPacketV1> | ContractDriftPacketV1;
+    readonly measure_constraints?: (repoPath: string) => Promise<ArchitectureConstraintEvidence | null>;
   };
   readonly architecture_docs?: {
     readonly runtime?: ArchitectureDocsRuntimePort;
@@ -305,11 +306,11 @@ export async function startOperatorServer(
   };
   const readSetupCache = (): SetupSnapshotV2 => decodeSetupSnapshot((options.read_setup ?? setup?.read ?? unavailableSetupSnapshot)());
   const injectedDriftRead = options.architecture_steward?.read_drift;
-  // Close aborts the drift reads of running repairs; each read also has the archctx view budget.
+  // Close aborts the evidence reads of running repairs; each drift read also has the archctx view budget.
   const stewardReads = new AbortController();
-  const readLiveDrift = (target: ArchitectureDriftReadTarget, verifyGreen: boolean): Promise<ContractDriftPacketV1> => {
+  const readLiveDrift = (target: ArchitectureDriftReadTarget, verifyGreen: boolean, expected: ProjectionExpectedSnapshotV1 | null): Promise<ContractDriftPacketV1> => {
     if (injectedDriftRead) return Promise.resolve().then(() => injectedDriftRead(target.repository_path, verifyGreen));
-    const request: ArchitectureRequest = { kind: 'architecture_drift', repository_id: target.repository_id, verify_green: verifyGreen };
+    const request: ArchitectureRequest = { kind: 'architecture_drift', repository_id: target.repository_id, verify_green: verifyGreen, expected_snapshot: expected };
     return readOperatorTaskProcess({
       env: options.env, kind: 'architecture', request, decode: value => decodeContractDriftPacket(value), failures: ARCHITECTURE_FAILURES,
       signal: AbortSignal.any([stewardReads.signal, AbortSignal.timeout(ARCHITECTURE_VIEW_TIMEOUT_MS)]),
@@ -362,7 +363,9 @@ export async function startOperatorServer(
       runtime: options.architecture_steward?.runtime ?? claudeArchitectureStewardRuntime,
       read_drift: readLiveDrift,
       read_governing_adrs: readGoverningAdrs,
-      on_verified_green: () => architectureMap?.wake(),
+      // Without a map collector there is no constraint evidence, so no repair is verified.
+      measure_constraints: target => options.architecture_steward?.measure_constraints?.(target.repository_path)
+        ?? architectureMap?.measure(target.repository_id, stewardReads.signal) ?? Promise.resolve(null),
     });
     return architectureSteward;
   };

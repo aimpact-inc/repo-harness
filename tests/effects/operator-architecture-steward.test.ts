@@ -10,6 +10,9 @@ import {
   type ContractDriftPacketV1,
 } from 'archctx-contracts';
 import { createArchitectureStewardHost } from '../../src/effects/operator/architecture-steward-host';
+import type { ArchitectureConstraintEvidence } from '../../src/effects/operator/architecture-map-collector';
+import { readArchitectureContractDrift } from '../../src/effects/architecture/architecture-read';
+import type { ArchitectureConstraintChange, ArchitectureConstraintMeasurementV1 } from '../../src/core/operator/architecture-map';
 import {
   architectureDocsClaudeLaunchArgs,
   architectureDocsCommandRefusal,
@@ -71,6 +74,23 @@ const BLOCKER: ContractDriftFindingV1 = {
   invariantId: 'forbid-core-io',
   severity: 'error',
 };
+
+const SNAPSHOT = { repositoryId: 'repo.0123456789abcdef', workspaceId: 'workspace.0123456789abcdef', headSha: 'a'.repeat(40), worktreeDigest: `sha256:${'1'.repeat(64)}` } as const;
+const EVALUATED = { workspace: SNAPSHOT.workspaceId, worktree_digest: SNAPSHOT.worktreeDigest, rules_digest: `sha256:${'2'.repeat(64)}`, measured_at: '2026-12-27T09:00:00.000Z' };
+/** The map's constraint evidence; a finding is one import from the finding's own file unless it names another. */
+function evidence(
+  changes: readonly (readonly [ArchitectureConstraintChange, string?])[] = [],
+  measurement: ArchitectureConstraintMeasurementV1 = { state: 'complete', ...EVALUATED },
+  other_violations = 0,
+): ArchitectureConstraintEvidence {
+  return {
+    snapshot: measurement.state === 'unavailable' ? null : SNAPSHOT,
+    section: { measurement, baseline: null, other_violations, findings: changes.map(([change, from_path = 'src/core/order.ts']) => ({
+      change, constraint: 'constraint.architecture.layer-direction', from_path, to_path: 'src/effects/store.ts', source: `component.${from_path.split('/').at(-1)!.replace('.ts', '')}.core`, target: 'component.store.effects',
+      source_layer: 'core', target_layer: 'effects', severity: 'warning', count: 1,
+    })) },
+  };
+}
 
 interface StewardHarness {
   readonly server: OperatorServerHandle;
@@ -162,6 +182,7 @@ async function withSteward(
             },
           },
           read_drift: (_path, verifyGreen) => (verifyGreen && state.repaired ? repairedPacket : makePacket([BLOCKER])),
+          measure_constraints: async () => evidence(),
         },
       });
       server = handle;
@@ -285,6 +306,7 @@ describe('Architecture Steward drift read and Claude repair', () => {
         ...opts, env: { HOME: root, USERPROFILE: root, CLAUDE_CONFIG_DIR: join(root, '.claude') },
       }, fixture) },
       read_drift: async (_target, verifyGreen) => makePacket(verifyGreen ? [otherBlocker] : [BLOCKER]),
+      measure_constraints: async () => evidence(),
     });
     try {
       const accepted = await host.dispatch({ repository_id: 'repo.demo1234', repository_path: root, finding_id: FINDING_ID, runtime: 'claude' });
@@ -300,6 +322,65 @@ describe('Architecture Steward drift read and Claude repair', () => {
       await fixture.close();
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  test('verifies a repair only on a full evaluation of the same checkout state with no violation that the repair may own', async () => {
+    const green = makePacket([]);
+    const incomplete = { state: 'incomplete', reason_codes: ['code-facts-stale'], ...EVALUATED } as const;
+    const read: { expected: unknown }[] = [];
+    const verify = async (measured: ArchitectureConstraintEvidence | null, packet: ContractDriftPacketV1 | null = green) => {
+      const host = createArchitectureStewardHost({
+        runtime: { open: async () => ({ prompt: async () => ({ state: 'completed', text: ['Done.'] }), dispose: async () => {} }) as unknown as ClaudeSession },
+        read_drift: async (_target, verifyGreen, expected) => {
+          if (!verifyGreen) return makePacket([BLOCKER]);
+          read.push({ expected });
+          if (packet === null) throw new Error('snapshot moved');
+          return packet;
+        },
+        measure_constraints: async () => measured,
+      });
+      try {
+        const { repair_id } = await host.dispatch({ repository_id: 'repo.demo1234', repository_path: '/tmp/demo', finding_id: FINDING_ID, runtime: 'claude' });
+        for (let attempt = 0; host.view(repair_id)?.verification === 'pending' && attempt < 100; attempt += 1) await Bun.sleep(1);
+        return host.view(repair_id)?.verification;
+      } finally { await host.close(); }
+    };
+    // A configured, fully measured repair; the packet read is bound to the evaluated checkout state.
+    expect(await verify(evidence())).toBe('verified_green');
+    expect(read).toEqual([{ expected: SNAPSHOT }]);
+    // A violation of the clean commit in another file and node is not this repair's; one that the worktree cleared is gone.
+    expect(await verify(evidence([['existing', 'src/core/invoice.ts'], ['resolved']]))).toBe('verified_green');
+    for (const [changes, measurement, others] of [
+      [[['introduced', 'src/core/invoice.ts']], undefined], [[['existing']], undefined], [[['unmeasured', 'src/core/invoice.ts']], undefined],
+      // An incomplete answer still reports what it saw after the repair.
+      [[['unmeasured', 'src/core/invoice.ts']], incomplete],
+      [[], undefined, 1],
+    ] as const) expect(await verify(evidence(changes, measurement, others))).toBe('still_drifting');
+    // No violation is known, but nothing complete says that there is none: a green packet cannot verify alone.
+    // A stale violation was read before the repair, so it does not decide either way. A count of other violations can be as old.
+    const gap = { state: 'unavailable', reason: 'timeout' } as const;
+    for (const missing of [null, evidence([], gap), evidence([['stale']], gap), evidence([], gap, 1), evidence([], incomplete), evidence([], incomplete, 1)]) {
+      expect(await verify(missing)).toBe('unavailable');
+    }
+    // The checkout moved between the two reads.
+    expect(await verify(evidence(), null)).toBe('unavailable');
+  });
+
+  test('a drift packet bound to a snapshot is refused when the checkout is at another one before or after the read', () => {
+    const packet = makePacket([]);
+    const read = (...digests: readonly string[]) => {
+      const snapshots = [...digests];
+      return () => readArchitectureContractDrift('/tmp/demo', {
+        verifyGreen: true, expectedSnapshot: SNAPSHOT,
+        run: (_binary, args) => ({ status: 0, signal: null, stderr: '', stdout: JSON.stringify(args[0] === 'projection'
+          ? { schemaVersion: 'archcontext.envelope/v1', ok: true, requestId: 'projection.snapshot', data: { expected: { ...SNAPSHOT, worktreeDigest: snapshots.shift() } } }
+          : { schemaVersion: 'archcontext.envelope/v1', ok: true, requestId: 'checkpoint', data: packet }) }),
+      });
+    };
+    const other = `sha256:${'9'.repeat(64)}`;
+    expect(read(SNAPSHOT.worktreeDigest, SNAPSHOT.worktreeDigest)()).toEqual(packet);
+    expect(read(SNAPSHOT.worktreeDigest, other)).toThrow('RH_ARCHCTX_SNAPSHOT_MOVED');
+    expect(read(other, SNAPSHOT.worktreeDigest)).toThrow('RH_ARCHCTX_SNAPSHOT_MOVED');
   });
 
   test('refuses a finding that archctx no longer reports, before any session opens', async () => {
@@ -346,6 +427,7 @@ describe('Architecture Steward drift read and Claude repair', () => {
         await driftGate;
         return makePacket([BLOCKER]);
       },
+      measure_constraints: async () => null,
     });
     const input = { repository_id: 'repo.demo1234', repository_path: '/tmp/demo', finding_id: FINDING_ID, runtime: 'claude' as const };
 
@@ -363,15 +445,15 @@ describe('Architecture Steward drift read and Claude repair', () => {
     expect(disposed).toBe(1);
   });
 
-  test('includes governing ADRs in repair prompts, ignores ADR reader errors, and notifies on verified_green', async () => {
+  test('includes governing ADRs in repair prompts, ignores ADR reader errors, and reads the checkout once more to verify', async () => {
     const root = mkdtempSync(join(tmpdir(), 'rh-steward-adr-'));
     const fixture = scriptedStewardClaude(root, () => {});
-    let woken = 0;
+    let measured = 0;
     const host = createArchitectureStewardHost({
       runtime: { open: (_runtime, opts) => openRestrictedClaudeSession({ ...opts, env: { ...process.env, CLAUDECODE: '1' } }) },
       read_drift: async (_target, verifyGreen) => makePacket(verifyGreen ? [] : [BLOCKER]),
       read_governing_adrs: async () => [{ id: 'adr.0001.pure-core', title: 'Keep core pure', path: 'docs/adr/ADR-0001-pure-core.md' }],
-      on_verified_green: () => { woken += 1; },
+      measure_constraints: async () => { measured += 1; return evidence(); },
     });
     const prevPath = process.env.PATH;
     try {
@@ -387,7 +469,7 @@ describe('Architecture Steward drift read and Claude repair', () => {
         view = host.view(accepted.repair_id);
       }
       expect(view?.verification).toBe('verified_green');
-      expect(woken).toBe(1);
+      expect(measured).toBe(1);
       expect(fixture.prompts[0]).toContain('Governing ADRs');
       expect(fixture.prompts[0]).toContain('docs/adr/ADR-0001-pure-core.md');
       expect(fixture.prompts[0]).toContain('Keep core pure');

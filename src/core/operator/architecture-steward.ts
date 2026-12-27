@@ -17,6 +17,7 @@ import {
 } from 'archctx-contracts';
 import { isRecord } from '../evidence/is-record';
 import { isPublicRepoPath, publicDevActivityText } from '../public-projections/public-text';
+import { constraintVerdict, type ArchitectureWorktreeConstraintsV1 } from './architecture-map-constraints';
 import {
   WORKTREE_CLAUDE_ALLOWED_EDIT_RULES,
   WORKTREE_CLAUDE_DENIED_READ_RULES,
@@ -439,6 +440,33 @@ export function decodeArchitectureRepairView(value: unknown): ArchitectureRepair
     verification: value.verification as ArchitectureRepairVerification,
     summary: value.summary,
   });
+}
+
+/**
+ * The result of a repair, from the archctx drift packet and the constraint
+ * section of one checkout state. `null` is evidence that could not be read or
+ * that describes another state. A known violation outranks a gap, and only full
+ * evidence verifies.
+ *
+ * An `existing` violation was in the clean commit, so it counts against the
+ * repair only when it touches the finding's file or nodes. A `stale` one was
+ * read before the repair, so it says nothing about the result. The count of
+ * other violations can be as old unless the evaluation is complete.
+ */
+export function architectureRepairVerification(
+  finding: ContractDriftFindingV1,
+  packet: ContractDriftPacketV1 | null,
+  constraints: ArchitectureWorktreeConstraintsV1 | null,
+): Exclude<ArchitectureRepairVerification, 'pending'> {
+  // The finding alone can leave while another blocker keeps the light red.
+  if (packet !== null && (!packet.autoExtinguishReady || [...packet.blockers, ...packet.advisories].some(item => item.id === finding.id))) return 'still_drifting';
+  const { file } = finding.diffAttribution;
+  const read = constraints && { ...constraints, other_violations: constraints.measurement.state === 'complete' ? constraints.other_violations : 0 };
+  const verdict = read === null ? 'unmeasured' : constraintVerdict(read, entry => entry.change !== 'stale' && (entry.change !== 'existing'
+    || entry.from_path === file || entry.to_path === file
+    || finding.affectedNodes.includes(entry.source) || finding.affectedNodes.includes(entry.target)));
+  if (verdict === 'violated') return 'still_drifting';
+  return packet !== null && verdict === 'pass' ? 'verified_green' : 'unavailable';
 }
 
 /**

@@ -604,7 +604,7 @@ describe('worktree constraint evidence', () => {
     const stale = { status: 'undetermined', coverage: 'unknown', reasonCodes: ['code-facts-stale'], violations: [] };
     expect(read({ ...report, ...stale })).toMatchObject({ kind: 'observation', ...stale });
     for (const change of [
-      { ...stale, status: 'pass' }, { ...stale, status: 'pass', coverage: 'complete' },
+      { ...stale, status: 'pass' }, { ...stale, status: 'pass', coverage: 'complete' }, { ...stale, coverage: 'complete', reasonCodes: [] },
       { constraintIds: [] }, { constraintIds: [layerEdge.constraintId, '/private/rule'] }, { status: 'pass' }, { violations: [] },
       ...[{ fromPath: '/private/file.ts' }, { toPath: 'C:/private/file.ts' }, { fromPath: '../file.ts' },
         { fromLayer: undefined }, { toNode: 'component.unknown' }, { severity: 'notice' }].map(fields => ({ violations: [{ ...layerEdge, ...fields }] })),

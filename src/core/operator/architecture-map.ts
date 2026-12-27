@@ -7,7 +7,8 @@
 // from `git log`, `archctx debt`, `docs
 // anchors`, `flows check --no-sync` and `constraints check`, `archctx impact
 // --paths-from` for each open PR's changed files from the Dev Activity cache, and
-// the tests collector's cache. The same export gives the model's flows and the
+// the tests collector's cache. The working-tree constraints come from a separate
+// read of the same cycle and describe the checkout, not the commit. The same export gives the model's flows and the
 // code each flow step selector names. archctx owns ownership, impact, dependency, flow,
 // decision, anchor, layer-order and layer-direction facts; this module only sums line counts along the model's `parent` chain and
 // checks the shape. The strict decoder serves the server before it sends and the
@@ -49,6 +50,13 @@ import {
   type ArchitectureMapFlowV1,
 } from './architecture-map-flows';
 import {
+  ARCHITECTURE_CONSTRAINT_CHANGES,
+  ARCHITECTURE_CONSTRAINT_GAPS,
+  CONSTRAINTS_PENDING,
+  type ArchitectureConstraintChange,
+  type ArchitectureWorktreeConstraintsV1,
+} from './architecture-map-constraints';
+import {
   ARCHITECTURE_CHANGE_REASONS,
   ARCHITECTURE_DEBT_KINDS,
   ARCHITECTURE_LAYER_DIRECTION_REASONS,
@@ -59,6 +67,7 @@ import {
   type ArchitectureChangesLayerV1,
   type ArchitectureDecisionsLayerV1,
   type ArchitectureImpactV1,
+  type ArchitectureLayerViolationV1,
   type ArchitectureMapLayersV1,
   type ArchitectureModelChangeV1,
   type ArchitecturePullRequestImpactV1,
@@ -83,6 +92,12 @@ export {
   flowSelectorKey,
   flowSteps,
 } from './architecture-map-flows';
+export {
+  ARCHITECTURE_CONSTRAINT_CHANGES,
+  ARCHITECTURE_CONSTRAINT_GAPS,
+  constraintRecovery,
+  constraintVerdict,
+} from './architecture-map-constraints';
 export {
   ARCHITECTURE_CHANGE_REASONS,
   ARCHITECTURE_DEBT_KINDS,
@@ -113,6 +128,15 @@ export type {
   ArchitectureMapWorkerReason,
   ArchitectureNamespaceType,
 } from './architecture-map-model';
+export type {
+  ArchitectureConstraintChange,
+  ArchitectureConstraintEvidenceV1,
+  ArchitectureConstraintFindingV1,
+  ArchitectureConstraintGap,
+  ArchitectureConstraintMeasurementV1,
+  ArchitectureConstraintVerdict,
+  ArchitectureWorktreeConstraintsV1,
+} from './architecture-map-constraints';
 export type {
   ArchitectureFlowEvidenceV1,
   ArchitectureFlowProofV1,
@@ -280,6 +304,22 @@ const violations = object({
     imports: count, edges: list(object({ source: id, target: id, source_layer: match(LAYER), target_layer: match(LAYER), imports: positive })),
   }, ARCHITECTURE_LAYER_DIRECTION_REASONS), refusal),
 });
+const opaqueId = match(/^[A-Za-z0-9][A-Za-z0-9._-]*$/u);
+const digest = match(/^sha256:[a-f0-9]{64}$/u);
+const constraintEvidence = { workspace: opaqueId, worktree_digest: digest, rules_digest: digest, measured_at: instant };
+const worktreeConstraints = object({
+  measurement: either(
+    object({ state: one('complete'), ...constraintEvidence }),
+    object({ state: one('incomplete'), reason_codes: tokens, ...constraintEvidence }),
+    reason(ARCHITECTURE_CONSTRAINT_GAPS), refusal,
+  ),
+  baseline: nullable(object(constraintEvidence)),
+  findings: list(object({
+    change: one(...ARCHITECTURE_CONSTRAINT_CHANGES), constraint: opaqueId, from_path: repoPath, to_path: repoPath, source: id, target: id,
+    source_layer: match(LAYER), target_layer: match(LAYER), severity: one('error', 'warning'), count: positive,
+  })),
+  other_violations: count,
+});
 const decisions = object({
   state: one('ok'),
   items: list(object({
@@ -311,7 +351,7 @@ const map = object({
   sizes: section({ nodes: list(size) }, ARCHITECTURE_MAP_SIZE_REASONS),
   dependencies: section({ edges: list(imports) }, ARCHITECTURE_MAP_DEPENDENCY_REASONS),
   layer_order: section({ layers: layerNames }, ARCHITECTURE_LAYER_ORDER_REASONS),
-  layers: object({ changes, violations, pull_requests: pullRequests, tests, decisions }),
+  layers: object({ changes, violations, worktree_constraints: worktreeConstraints, pull_requests: pullRequests, tests, decisions }),
 });
 
 function unique(ids: readonly string[]): boolean {
@@ -412,19 +452,39 @@ function pullRequestImpactValid(value: unknown, index: MapIndex, path: Check = r
   return impact.state !== 'ok' || impactValid(impact, index, nodeId => index.nodes.has(nodeId));
 }
 
-/**
- * A layer-direction answer needs the map's layer order. Each pair is one node pair
- * of this map, each layer is that node's model layer, and the target's layer is
- * above the source's.
- */
+/** Each pair is one node pair of this map, each layer is that node's model layer, and the target's layer is above the source's. */
+function againstLayerOrder(
+  map: ArchitectureMapV1,
+  nodes: ReadonlyMap<string, ArchitectureMapNodeV1>,
+  pairs: readonly Pick<ArchitectureLayerViolationV1, 'source' | 'target' | 'source_layer' | 'target_layer'>[],
+): boolean {
+  const rank = new Map(map.layer_order.state === 'ok' ? map.layer_order.layers.map((layer, index) => [layer, index]) : []);
+  return pairs.every(entry =>
+    nodes.get(entry.source)?.layer === entry.source_layer && nodes.get(entry.target)?.layer === entry.target_layer
+    && (rank.get(entry.target_layer) ?? Infinity) < (rank.get(entry.source_layer) ?? -Infinity));
+}
+
+/** A layer-direction answer needs the map's layer order. */
 function layerDirectionValid(map: ArchitectureMapV1, nodes: ReadonlyMap<string, ArchitectureMapNodeV1>): boolean {
   const direction = map.layers.violations.layer_direction;
   if (direction.state !== 'ok') return true;
-  if (map.layer_order.state !== 'ok') return false;
-  const rank = new Map(map.layer_order.layers.map((layer, index) => [layer, index]));
-  return unique(direction.edges.map(entry => `${entry.source}\0${entry.target}`)) && direction.edges.every(entry =>
-    nodes.get(entry.source)?.layer === entry.source_layer && nodes.get(entry.target)?.layer === entry.target_layer
-    && (rank.get(entry.target_layer) ?? Infinity) < (rank.get(entry.source_layer) ?? -Infinity));
+  return map.layer_order.state === 'ok' && unique(direction.edges.map(entry => `${entry.source}\0${entry.target}`))
+    && againstLayerOrder(map, nodes, direction.edges);
+}
+
+/**
+ * An evaluation needs the map's layer order. A comparison needs a complete
+ * evaluation and a baseline of the same checkout and rules. Without both, a
+ * finding is only known, and a complete evaluation leaves none stale.
+ */
+function worktreeConstraintsValid(map: ArchitectureMapV1, nodes: ReadonlyMap<string, ArchitectureMapNodeV1>): boolean {
+  const { measurement, baseline, findings } = map.layers.worktree_constraints;
+  if (measurement.state !== 'unavailable' && (map.layer_order.state !== 'ok'
+    || (baseline !== null && (baseline.workspace !== measurement.workspace || baseline.rules_digest !== measurement.rules_digest)))) return false;
+  const changes: readonly ArchitectureConstraintChange[] = measurement.state !== 'complete' ? ['unmeasured', 'stale']
+    : baseline === null ? ['unmeasured'] : ['introduced', 'existing', 'resolved'];
+  return unique(findings.map(entry => JSON.stringify([entry.change, entry.constraint, entry.from_path, entry.to_path, entry.source, entry.target])))
+    && findings.every(entry => changes.includes(entry.change)) && againstLayerOrder(map, nodes, findings);
 }
 
 /** Shape, identity and referential integrity. Every reference names a node of this map, except a removed model entity. */
@@ -454,6 +514,7 @@ export function decodeArchitectureMap(value: unknown): ArchitectureMapV1 {
     || (violations.anchors.state === 'ok' && !known(violations.anchors.nodes.map(entry => entry.id)))
     || (violations.dependencies.state === 'ok' && !importEdges(violations.dependencies.edges))
     || !layerDirectionValid(result, nodes)
+    || !worktreeConstraintsValid(result, nodes)
     || !flowsValid(result, nodes)
     || (pulls.state === 'ok' && (!unique(pulls.pull_requests.map(entry => String(entry.number))) || pulls.pull_requests.some(entry => !pullRequestImpactValid(entry.impact, index)
       || (entry.impact.state === 'ok' ? entry.head_sha === null : (entry.head_sha === null) !== (entry.impact.reason === 'head_missing')))))
@@ -619,7 +680,17 @@ export function withTestCoverage(map: ArchitectureMapV1, source: ArchitectureTes
 }
 
 /**
- * Builds the map. Line counts sum along the `parent` chain; an owner of a line
+ * The map with its working-tree constraints. A section that breaks the map's
+ * contract is a gap of its own; the commit facts stay.
+ */
+export function withWorktreeConstraints(map: ArchitectureMapV1, section: ArchitectureWorktreeConstraintsV1): ArchitectureMapV1 {
+  const withSection = (value: ArchitectureWorktreeConstraintsV1) => decodeArchitectureMap({ ...map, layers: { ...map.layers, worktree_constraints: value } });
+  try { return withSection(section); }
+  catch { return withSection({ measurement: { state: 'unavailable', reason: 'contract_invalid' }, baseline: null, findings: [], other_violations: 0 }); }
+}
+
+/**
+ * Builds the map. The collector adds the working-tree constraints later. Line counts sum along the `parent` chain; an owner of a line
  * count that the model does not name fails the projection. An impact answer
  * that names a node or relation the model does not have drops today's changes,
  * or that PR's impact, to `archctx_failed`; one whose only fault is a path that
@@ -681,6 +752,7 @@ export function projectArchitectureMap(input: {
         dependencies: violations.dependencies.state === 'ok' ? { state: 'ok', edges: byEdge(violations.dependencies.edges) } : violations.dependencies,
         layer_direction: violations.layer_direction.state === 'ok' ? { ...violations.layer_direction, edges: byEdge(violations.layer_direction.edges) } : violations.layer_direction,
       },
+      worktree_constraints: CONSTRAINTS_PENDING,
       pull_requests: projectPullRequests(input.layers.pull_requests, index),
       tests: input.layers.tests,
       decisions: { state: 'ok', items: byId(decisions.items) },

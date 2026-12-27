@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import type { ContractDriftFindingV1, ContractDriftPacketV1 } from 'archctx-contracts';
+import type { ContractDriftFindingV1, ContractDriftPacketV1, ProjectionExpectedSnapshotV1 } from 'archctx-contracts';
 import {
   ARCHITECTURE_REPAIR_VIEW_KIND,
   ARCHITECTURE_STEWARD_PROTOCOL,
   architectureRepairClaudeLaunchArgs,
+  architectureRepairVerification,
   decodeArchitectureRepairView,
   isArchitectureRepairId,
   renderArchitectureOarRepairPrompt,
@@ -14,6 +15,7 @@ import {
   type GoverningAdrSummary,
 } from '../../core/operator/architecture-steward';
 import { publicDevActivityText } from '../../core/public-projections/public-text';
+import type { ArchitectureConstraintEvidence } from './architecture-map-collector';
 import { openRestrictedClaudeSession, type ClaudeSession, type ClaudeSessionOptions } from './restricted-claude-session';
 
 export type ArchitectureStewardHostFailure =
@@ -55,12 +57,14 @@ const SYSTEM_PROMPT = [
 
 export interface ArchitectureStewardHostOptions {
   readonly runtime: ArchitectureStewardRuntimePort;
-  readonly read_drift: (input: ArchitectureDriftReadTarget, verifyGreen: boolean) => Promise<ContractDriftPacketV1>;
+  /** With `expected`, the read fails unless the checkout is at that snapshot before and after it. */
+  readonly read_drift: (input: ArchitectureDriftReadTarget, verifyGreen: boolean, expected: ProjectionExpectedSnapshotV1 | null) => Promise<ContractDriftPacketV1>;
+  /** The constraint evidence of a map cycle that reads the checkout after this call; that cycle also refreshes the map. */
+  readonly measure_constraints: (input: ArchitectureDriftReadTarget) => Promise<ArchitectureConstraintEvidence | null>;
   readonly read_governing_adrs?: (
     input: ArchitectureDriftReadTarget,
     affectedNodes: readonly string[],
   ) => Promise<readonly GoverningAdrSummary[]> | readonly GoverningAdrSummary[];
-  readonly on_verified_green?: (repositoryId: string) => void;
   readonly turn_timeout_ms?: number;
 }
 
@@ -155,7 +159,7 @@ export function createArchitectureStewardHost(options: ArchitectureStewardHostOp
       try {
         let initialPacket: ContractDriftPacketV1;
         try {
-          initialPacket = await options.read_drift(input, false);
+          initialPacket = await options.read_drift(input, false, null);
         } catch {
           throw new ArchitectureStewardHostError('drift_unavailable');
         }
@@ -230,16 +234,9 @@ export function createArchitectureStewardHost(options: ArchitectureStewardHostOp
           try {
             liveSessions.delete(session);
             await disposeBounded(session);
-            try {
-              const afterPacket = await options.read_drift(input, true);
-              // The finding alone can leave while another blocker keeps the light red.
-              record.verification = findActiveFinding(afterPacket, input.finding_id) === null && afterPacket.autoExtinguishReady
-                ? 'verified_green'
-                : 'still_drifting';
-              if (record.verification === 'verified_green') options.on_verified_green?.(input.repository_id);
-            } catch {
-              record.verification = 'unavailable';
-            }
+            const evidence = await options.measure_constraints(input).catch(() => null);
+            const packet = await options.read_drift(input, true, evidence?.snapshot ?? null).catch(() => null);
+            record.verification = architectureRepairVerification(finding, packet, evidence?.section ?? null);
           } finally {
             release();
           }

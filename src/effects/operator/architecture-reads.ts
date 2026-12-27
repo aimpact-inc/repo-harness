@@ -51,7 +51,7 @@ export function handleArchitectureRead(read: OperatorRead, sources: {
   const architectureDriftMatch = OPERATOR_ARCHITECTURE_DRIFT_ROUTE.exec(pathname);
   if (architectureDriftMatch !== null) {
     if (rejectQuery(read, 'Architecture drift accepts no query selectors.', 'Remove query parameters.')) return true;
-    const input: Extract<ArchitectureRequest, { kind: 'architecture_drift' }> = { kind: 'architecture_drift', repository_id: architectureDriftMatch[1]!, verify_green: false };
+    const input: Extract<ArchitectureRequest, { kind: 'architecture_drift' }> = { kind: 'architecture_drift', repository_id: architectureDriftMatch[1]!, verify_green: false, expected_snapshot: null };
     handleBoundedTaskRead(response, headOnly, input,
       (value, read) => projectPublicContractDrift(read.repository_id, decodeContractDriftPacket(value)),
       ARCHITECTURE_FAILURES, 'architecture',

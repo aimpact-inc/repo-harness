@@ -5,13 +5,14 @@ name: Architecture Read
 status: active
 parent: capability.runtime-harness.architecture
 layer: effects
-summary: The typed architecture reads for consumers outside ArchContext Closure. It runs archctx through the closure client and passes no write command.
+summary: The typed architecture reads for consumers outside ArchContext Closure. It runs archctx through the closure client and passes no command that writes a repository file.
 responsibilities:
   - "Read the native architecture context of the worktree or of a commit, and keep the last four commit reads."
   - Report whether the worktree model is complete and has an active capability.
   - "Read one page of the architecture history, the generated-region hand edits and the archctx model entry path."
   - Resolve one batch of paths to their owning nodes with the one resolve decoder.
   - "Read one operator view report (debt, flow check, docs anchors, dependencies, constraint check or impact) as its data or its error envelope."
+  - "Read the layer-direction evaluation of the working tree, bound to one checkout state, and refresh its code-facts index for a background consumer; the refresh writes the archctx state directory only."
 source:
   include:
     - src/effects/architecture/architecture-read.ts

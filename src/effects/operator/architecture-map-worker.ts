@@ -1,9 +1,10 @@
 // Child process of the architecture map collector. The model export, git and
 // archctx run synchronously, so they run here, in a process group that the
-// collector kills at its deadline or on close. It takes one repository id and
-// the file that holds the repository's open PRs from the Dev Activity cache,
-// reads the repository registry with the environment it got and writes one
-// JSON line: the result for that repository.
+// collector kills at its deadline or on close. It takes one repository id, the
+// file that holds the repository's open PRs from the Dev Activity cache and the
+// file that holds its newest constraint observation, reads the repository
+// registry with the environment it got and writes one JSON line: the map result
+// and the constraint read for that repository.
 
 import { readFileSync, realpathSync } from 'node:fs';
 
@@ -56,10 +57,12 @@ import {
   type ArchitectureViolationsLayerV1,
 } from '../../core/operator/architecture-map';
 import { publicValue } from '../../core/operator/architecture-public-value';
+import type { ArchctxProviderOptions } from '../../core/architecture/contracts';
+import { decodeWorktreeConstraintRead, type WorktreeConstraintObservation, type WorktreeConstraintRead } from '../../core/architecture/worktree-constraints';
 import { isRecord } from '../../core/evidence/is-record';
 import { isPublicDevActivityText, isPublicRepoPath, publicDevActivityText } from '../../core/public-projections/public-text';
 import { readCommittedNativeContext } from '../architecture/model-reader';
-import { ARCHITECTURE_VIEW_TIMEOUT_MS, layerDirectionConstraints, readArchitectureImpactBatch, readArchitectureView, resolveArchitecturePaths, type ArchitectureViewArgs } from '../architecture/architecture-read';
+import { ARCHITECTURE_VIEW_TIMEOUT_MS, layerDirectionConstraints, readArchitectureImpactBatch, readArchitectureView, readArchitectureWorktreeConstraints, refreshArchitectureCodeFacts, resolveArchitecturePaths, type ArchitectureViewArgs } from '../architecture/architecture-read';
 import { gitSpawnSync } from '../git/runner';
 import { readRepoHarnessRegistryStrictSnapshot } from '../repo-registry';
 
@@ -74,6 +77,8 @@ const MODEL_ROOT = '.archcontext/model';
 const RESOLVE_BATCH = 2_000;
 /** All PR impact reads share this budget, including runtime selection. */
 export const ARCHITECTURE_MAP_PR_BUDGET_MS = 20_000;
+/** Both constraint reads and the index refresh between them. A cold index of this repository took 23 s on a loaded host, a read up to 37 s. */
+export const ARCHITECTURE_MAP_CONSTRAINT_BUDGET_MS = 120_000;
 const GIT_TIMEOUT_MS = 30_000;
 
 type Record_ = Record<string, unknown>;
@@ -477,8 +482,8 @@ export function anchorsSection(report: DocsAnchorsReportV2, known: ReadonlySet<s
 
 /**
  * One `archctx deps` run: capability import counts, and the rows archctx marks
- * undeclared. Counts come from the code-facts index that the user built; this
- * collector builds no index. `worktree.headSha` names HEAD, not what the index
+ * undeclared. Counts come from the existing code-facts index; only
+ * `observeWorktreeConstraints` refreshes it. `worktree.headSha` names HEAD, not what the index
  * read, so only a clean tree ties the index to the commit.
  */
 function readDependencies(root: string, commit: string, checkout: CheckoutState, capabilities: ReadonlySet<string>): {
@@ -752,6 +757,24 @@ export function collectArchitectureMap(
   return { id: repositoryId, ok: true, snapshot };
 }
 
+/**
+ * The layer-direction check of the working tree, edits included. An edit makes
+ * the code facts stale, and stale facts report no violation, so this refreshes
+ * the index once and reads again. This background child is the only caller that
+ * refreshes. A disabled projection provider refuses the refresh, and the
+ * incomplete read then stands.
+ */
+export function observeWorktreeConstraints(
+  root: string,
+  measured: WorktreeConstraintObservation | null,
+  options: ArchctxProviderOptions = {},
+): WorktreeConstraintRead {
+  const bounded = { ...options, deadlineMs: Date.now() + ARCHITECTURE_MAP_CONSTRAINT_BUDGET_MS };
+  const read = readArchitectureWorktreeConstraints(root, bounded, measured);
+  const missing = read.kind === 'observation' && read.reasonCodes.some(code => code === 'code-facts-unavailable' || code === 'code-facts-stale');
+  return missing && refreshArchitectureCodeFacts(root, bounded) ? readArchitectureWorktreeConstraints(root, bounded) : read;
+}
+
 /** Local midnight of the collector host: today's changes start there. */
 export function localMidnight(now: Date): string {
   const midnight = new Date(now);
@@ -765,14 +788,22 @@ if (import.meta.main) {
   let pullRequests: ArchitecturePullRequestsSource = { state: 'unavailable', reason: 'dev_activity_unavailable' };
   try { pullRequests = decodeArchitecturePullRequestsSource(JSON.parse(readFileSync(process.argv[3] ?? '', 'utf8'))); }
   catch { /* dev_activity_unavailable */ }
+  // Without the newest observation the constraint read only costs one more evaluation.
+  let measured: WorktreeConstraintRead | null = null;
+  try { measured = decodeWorktreeConstraintRead(JSON.parse(readFileSync(process.argv[4] ?? '', 'utf8'))); }
+  catch { /* no earlier observation */ }
   const repo = readRepoHarnessRegistryStrictSnapshot({ env: process.env }).repos.find(entry => entry.id === id);
   let result: ArchitectureMapWorkerResult = { id, ok: false, reason: 'repository_not_found' };
+  let constraints: WorktreeConstraintRead = { kind: 'gap', reason: 'contract_invalid' };
   // A failure is one named result; a path or an error message stays in this process.
   if (repo) {
+    // First, so that the map's own checks read the refreshed index.
+    try { constraints = observeWorktreeConstraints(repo.path, measured?.kind === 'observation' ? measured : null); }
+    catch { /* contract_invalid */ }
     const now = new Date();
     try { result = collectArchitectureMap(repo.id, repo.path, now.toISOString(), localMidnight(now), pullRequests); }
     catch { result = { id, ok: false, reason: 'architecture_map_failed' }; }
   }
   // Exit once the line is flushed so a handle left open cannot hold the child past its output.
-  process.stdout.write(`${JSON.stringify(result)}\n`, () => process.exit(0));
+  process.stdout.write(`${JSON.stringify({ ...result, constraints })}\n`, () => process.exit(0));
 }

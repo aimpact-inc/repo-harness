@@ -330,7 +330,7 @@ const SAMPLE_SETUP: OfficeSetupReads = {
 };
 
 const SAMPLE_MAP: ArchitectureMapV1 = {
-  schema_version: "repo-harness.architecture-map.v7",
+  schema_version: "repo-harness.architecture-map.v8",
   repository_id: REPO_ID,
   commit: COMMIT_A,
   head_ref: "main",
@@ -463,6 +463,12 @@ const SAMPLE_MAP: ArchitectureMapV1 = {
       anchors: { state: "ok", citations: 1, nodes: [] },
       dependencies: { state: "ok", edges: [] },
       layer_direction: { state: "ok", imports: 7, edges: [] },
+    },
+    worktree_constraints: {
+      measurement: { state: "unavailable", reason: "constraints_pending" },
+      baseline: null,
+      findings: [],
+      other_violations: 0,
     },
     pull_requests: { state: "ok", observed_at: "2026-12-04T10:00:00.000Z", pull_requests: [] },
     tests: { state: "unavailable", reason: "no_daily_run" },
