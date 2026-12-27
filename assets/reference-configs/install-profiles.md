@@ -175,16 +175,20 @@ not add a personal access token, a Codex, Gemini or magpie credential, or a
 Keychain credential to the environment (owner decision, #3875).
 
 The proxy refuses GitHub GraphQL from these sessions (HTTP 403, "use the REST
-API"). Most board, review, and publication operations use GitHub REST (#3880).
-Hand off these GraphQL-dependent operations to the local Mac host:
+API"). Board, review, and publication operations use GitHub REST (#3880),
+including `rh publication merge` and `rh board merge`. Hand off `rh board post
+disposition` to the local Mac host: it checks the PR target with `gh pr view`.
 
-- `rh board merge` for live merges, including `--all`.
-- `rh publication merge` for live merges.
-- `rh board post disposition`, which checks the PR target with `gh pr view`.
+These commands use REST only when the install state records the cloud profile.
+Without that record, readiness reports `provider_unavailable` and names the
+install command.
 
-GitHub REST exposes Development sidebar connection history. The full closing
-issue set, including links from PR body keywords, requires GitHub GraphQL.
-On the cloud profile, `rh publication merge` stops before any GitHub write.
+On the cloud profile, the merge reads the closing issues from two REST sources:
+the keywords that GitHub marks in the rendered PR body, and the active
+Development sidebar connections. The commit message must name the same issues,
+as on the local profile. The merge stops before any GitHub write when REST
+cannot prove the set, for example when the PR has a closing keyword and its
+base changed. Then run the merge on the local host.
 Above round 5, `rh review publish` accepts an owner record on the PR or on an
 issue with a verified active Development sidebar connection. When REST
 cannot prove that connection, run the step on the local host or connect to

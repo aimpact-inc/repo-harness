@@ -81,6 +81,8 @@ export interface PublicationMergeScenario {
   readonly changesRequested?: boolean;
   readonly title?: string;
   readonly body?: string;
+  /** The rendered body view, served only for the full media type. `body` replaces the raw body in that answer. */
+  readonly rendered?: { readonly html: string | null; readonly body?: string };
   readonly closingIssues?: readonly { readonly number: number; readonly repository?: string; readonly manual?: boolean }[];
   readonly closingTimelinePages?: readonly (readonly {
     readonly event: string;
@@ -122,6 +124,14 @@ function unknownPostResponse(scenario: PublicationMergeScenario, review: boolean
 export function passingScenario(overrides: Partial<PublicationMergeScenario> = {}): PublicationMergeScenario {
   return { policyBase: POLICY_ON, policyHead: POLICY_ON, title: 'Ship the executor', body: 'Closes #7\n\nDetails.',
     closingIssues: overrides.body === undefined ? [{ number: 7 }] : [], ...overrides };
+}
+
+/** The markup that GitHub REST returned for a body keyword that closes an issue (PR #4543, 2026-12-27). */
+export function closingMarkup(number: number, repository = REPOSITORY): string {
+  const url = `https://github.com/${repository}/issues/${number}`;
+  return `<span class="issue-keyword tooltipped tooltipped-se" aria-label="This pull request closes issue #${number}.">Closes</span> `
+    + `<a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="7294767215" data-permission-text="Title is private" `
+    + `data-url="${url}" data-hovercard-type="issue" data-hovercard-url="/${repository}/issues/${number}/hovercard" href="${url}">#${number}</a>`;
 }
 
 export interface FakeGhResponse {
@@ -415,6 +425,7 @@ export function fakeGhResponse(
     return ok({ required_status_checks: { strict: protection.strict, contexts: scenario.requiredContexts ?? ['Required / CI'] }, enforce_admins: { enabled: protection.enforce_admins } });
   }
   if (sub === `${root}/pulls/${PR}` || sub === `repos/{owner}/{repo}/pulls/${PR}`) {
+    const full = args.includes('Accept: application/vnd.github.full+json') ? scenario.rendered : undefined;
     const sequence = scenario.headSequence;
     const head = sequence?.length ? sequence[Math.min(prViewAttempt, sequence.length - 1)]! : headSha;
     const repository = { id: Number(REPOSITORY_ID), node_id: REPOSITORY_NODE, full_name: REPOSITORY, default_branch: 'main' };
@@ -424,6 +435,7 @@ export function fakeGhResponse(
       changed_files: scenario.changedFiles?.length ?? 0,
       head: { sha: head, ref: 'feat/executor', repo: scenario.isCrossRepository ? { id: 1 } : repository },
       base: { sha: baseSha, ref: scenario.baseRef ?? 'main', repo: repository },
+      ...(full === undefined ? {} : { body: full.body ?? scenario.body ?? '', body_html: full.html }),
     };
     if (prReadbackAttempt < 0) return ok(pr);
     const readback = scenario.readbackSequence;

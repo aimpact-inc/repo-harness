@@ -19,7 +19,7 @@ On `cloud`, local-only commands fail closed with `remote_only` (`rh commands --j
 | Review seats and watchers (§8) | `rh board review`, `rh review collect`, `rh board seats\|attention`, `rh events install`, `hc read` | Read published acceptance records directly; hand off launching/collecting review seats and `hc read` checks (`orchestrator.md` §8). |
 | Auto-pilot / closeout / release (§4.1, §9, §10) | `rh autopilot`, `rh board closeout`, `rh board reap`, `scripts/release-owner-steps.sh` | Hand off auto-pilot, pane/worktree closeout, and owner-authorized releases (`orchestrator.md` §4.1, §9.4, §10). |
 
-**Cloud GraphQL limit (until #3880 lands).** Hosted cloud proxies refuse GitHub GraphQL with HTTP 403 while REST succeeds. Until #3880 moves these calls to REST, GraphQL-backed commands (`rh board parents|read|cluster|triage-apply|migrate-dependencies|can-merge|merge`, `rh board post disposition`, `rh review publish`, `rh publication merge`, `addSubIssue`, `addBlockedBy`, thread resolution) fail closed in cloud containers. Use REST (`gh api repos/{owner}/{repo}/issues/<n>`, `.../pulls/<p>`, `.../commits/<sha>/check-runs`) for reads, and hand off GraphQL writes/merges to the local host (§9.4); never substitute a raw `gh` pull-request merge command.
+**Cloud sessions.** Hosted cloud proxies refuse GitHub GraphQL with HTTP 403. When the install state records the `cloud` profile (`rh install --target claude --profile cloud`), board, review and publication commands use REST, including `rh board merge` and `rh publication merge`. `rh board post disposition`, `addSubIssue` and `addBlockedBy` still need GraphQL: hand them off to the local host. Never substitute a raw `gh` pull-request merge command.
 
 ## 1. Preflight
 
@@ -59,7 +59,7 @@ Use the parent template (`templates.md`). Keep the child table current (`unclaim
 
 **Optional `plan` comment:** Parent `plan` blocks (`rh board post plan`, using `Supersedes:` on updates) are **optional** — useful for large multi-PR batches (more than two children) to declare explicit `merge_order`, `holds`, or `seat_limits`. Absent plans do not block `rh board merge` or `rh board review`; blocked-by order governs when no plan exists.
 
-Store parent membership, dependencies, milestones, and optional `tier:` labels in GitHub native fields (`templates.md`, Plan data; `Depends on` prose is ignored; use `rh board migrate-dependencies --parent <n> [--apply --plan <digest>]` to migrate legacy lines; GraphQL mutations hand off on `cloud` until #3880).
+Store parent membership, dependencies, milestones, and optional `tier:` labels in GitHub native fields (`templates.md`, Plan data; `Depends on` prose is ignored; use `rh board migrate-dependencies --parent <n> [--apply --plan <digest>]` to migrate legacy lines; hand off GraphQL mutations on `cloud`).
 
 ### 4.1 Release set
 
@@ -93,7 +93,7 @@ Without local watchers or pushed events, read GitHub directly (`gh` or REST `gh 
 - **Low PRs (default — 0 review seats):** Ordinary features, refactors, file splits, bug fixes, tests, and docs of any line count outside High/ADR/I1/I2/I3 skip review seats (`rh docs show agentic-development-flow`, Review by risk). Merge on green `Required / CI` + author checks + answered review-bot comments.
 - **CI red:** Report failing job/log to the worker. Allow one rerun for a known flake; classify a second identical failure as diff (worker fixes), infrastructure (rerun once, else file tracking issue), or main-side (fix once on `main`, then re-trigger the next PR on its unchanged head without merging `main` into every PR). Fix `Affected coverage is unknown for: <paths>` in `scripts/ci-path-consumers.ts` or test imports.
 - **Boundary & scope questions:** Workers may edit adjacent files/siblings within the task goal without stopping. Stop / require `scope change` or `Joint decision (orchestrator + gatekeeper)` **only** for unlisted `I1`/`I2`/`I3`/High-list paths, another worker's active files, or genuine contract ambiguity. For unlisted high-risk scope, post the `Joint decision (orchestrator + gatekeeper)` comment and get a verified cosign (`orchestrator.md` §8.3). The comment alone does not let the review start. Reject unrequested compatibility shims and fallbacks.
-- **High/ADR/I1/I2/I3 review records & threads:** Follow [acceptor.md §1](acceptor.md#1-who-accepts), [§2.2](acceptor.md#22-rounds), and [§3](acceptor.md#3-findings). Ship the full verdict bundle before the worker pushes. A review that returns `PASS` with a P2 needs no fix round: the P2 stays in the review record, and you resolve its thread with the `noted` reply (`acceptor.md` §6; hand off GraphQL thread resolution on `cloud` until #3880). Answer every review-bot comment (`acceptor.md` §2.3). Post `acceptance disposition` (`rh board post disposition`) only when a `decision` resolves every finding ID of a `FAIL` record.
+- **High/ADR/I1/I2/I3 review records & threads:** Follow [acceptor.md §1](acceptor.md#1-who-accepts), [§2.2](acceptor.md#22-rounds), and [§3](acceptor.md#3-findings). Ship the full verdict bundle before the worker pushes. A review that returns `PASS` with a P2 needs no fix round: the P2 stays in the review record, and you resolve its thread with the `noted` reply (`acceptor.md` §6). Answer every review-bot comment (`acceptor.md` §2.3). Post `acceptance disposition` (`rh board post disposition`) only when a `decision` resolves every finding ID of a `FAIL` record.
 - **Owner wait:** Never block the turn with a modal. Park only the affected `I1`/`I2`/deployment item (`rh board post hold --target <item> --park <category> --reason "<decision>"`), ask in plain text, and keep independent work moving.
 - **Local-host hand-off:** Launching/collecting review seats (`rh board review`, `rh review collect`, `rh review publish` while GraphQL returns HTTP 403), cosigns (`rh board cosign`), trigger challenges (`rh mail send`), stalled-pane inspection (`hc read`), and watchers run on the local host (`orchestrator.md` §8).
 
@@ -136,9 +136,9 @@ For batch-parent PRs, run `rh board merge --parent <n> [--pr <p>] [--dry-run]`. 
 
 Holds narrow only (`rh board post hold`). Clear parent/issue holds with plain `rh board post release` (`Reason:` only), and clear path-required PR parks with paired `category` + full `subject` (`head_sha`) on the non-truncated PR thread (`orchestrator.md` §9.4).
 
-### 9.4 Cloud GraphQL prerequisite and local-host merge hand-off
+### 9.4 Cloud merge
 
-While hosted cloud proxies return HTTP 403 on GitHub GraphQL (before #3880 lands): drive the PR to **merge-ready** (§9.1–§9.2) using REST checks, then hand off the exact command (`rh board merge --parent <n> --pr <p>` or authorized `rh publication merge ...`) to the local host. Once #3880 lands REST paths, run both commands directly here under the §9 exit-code table. Auto-pilot (`rh autopilot`) remains local-host only (`orchestrator.md` §9.4).
+On the `cloud` install profile, run `rh board merge` and `rh publication merge` directly under the §9 exit-code table. When a `provider_unavailable` blocker names `rh install --target claude --profile cloud`, run that command first. `closing_references_incomplete` means that REST cannot prove which issues the merge closes: hand off the exact command to the local host. Auto-pilot (`rh autopilot`) remains local-host only (`orchestrator.md` §9.4).
 
 ## 10. Close out
 

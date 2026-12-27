@@ -167,7 +167,7 @@ export interface PullRequestMergeReadinessInput {
   readonly expected_base_sha: string;
   readonly integration_mode: MergeReadinessIntegrationMode;
   readonly observation: MergeReadinessObservation;
-  /** The provider field that failed when `observation` is `provider_data_incomplete`. */
+  /** The provider field that failed when `observation` is `provider_data_incomplete`, or the fix for a known `provider_unavailable` cause. */
   readonly observation_detail?: string;
   readonly provider: ProviderMergeReadinessFactsV1 | null;
   /**
@@ -319,7 +319,7 @@ export function projectPullRequestMergeReadiness(input: PullRequestMergeReadines
   }
   if (input.integration_mode === 'ancestor' || input.integration_mode === 'absorbed') push(blockers, 'already_integrated');
   if (input.integration_mode === 'unavailable') push(blockers, 'provider_data_incomplete', 'integration mode is unavailable');
-  if (input.observation === 'provider_unavailable') push(blockers, 'provider_unavailable');
+  if (input.observation === 'provider_unavailable') push(blockers, 'provider_unavailable', input.observation_detail);
   else if (input.observation === 'provider_data_incomplete') push(blockers, 'provider_data_incomplete', input.observation_detail);
   else if (input.observation === 'changed_during_read') push(blockers, 'changed_during_read');
   else if (input.provider === null && !stack.member) push(blockers, 'provider_unavailable');
