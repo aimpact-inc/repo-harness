@@ -18,9 +18,9 @@ import { ROUTES } from '../hook/route-registry';
 import { resolveRepoRoot } from '../hook/runtime';
 import { projectSetupSnapshot, type SetupRawCatalogPackage, type SetupRawFleetRole, type SetupRawSkillRoot } from '../../core/setup/projection';
 import { SETUP_HOSTS, type SetupHookUsage, type SetupSnapshotV2 } from '../../core/setup/types';
-import { parseSkillSurfaceCatalog } from '../../core/skill-surface/catalog';
 import { antigravitySkillRoot, hostSkillRoot } from '../../effects/host-skill-roots';
 import { AntigravityHooksPathError, checkAntigravityPath } from '../../effects/host-config/gate';
+import { readSkillSurfaceCatalog } from '../../effects/skill-catalog';
 import { readHookUsage } from '../../effects/setup/hook-usage';
 import { parseFrontmatter } from '../../effects/terminal/task-role-profiles';
 
@@ -40,9 +40,8 @@ export function readFleetRoles(directory: string = SETUP_FLEET_SOURCE_DIR): Setu
 /** Catalog packages from the package root the skill projection check reads. Null when the catalog is unreadable. */
 function skillCatalog(env: NodeJS.ProcessEnv): Map<string, SetupRawCatalogPackage> | null {
   try {
-    const manifest = readFileSync(join(skillProjectionSourceRoot(env), 'assets', 'skill-commands', 'manifest.json'), 'utf8');
-    const catalog = parseSkillSurfaceCatalog(manifest, { declared: true });
-    return catalog.status === 'valid' ? new Map(catalog.catalog.packages.map(pkg => [pkg.name, { summary: pkg.summary, hosts: pkg.hosts }])) : null;
+    const { packages } = readSkillSurfaceCatalog(skillProjectionSourceRoot(env));
+    return new Map(packages.map(pkg => [pkg.name, { summary: pkg.summary, hosts: pkg.hosts }]));
   } catch {
     return null;
   }

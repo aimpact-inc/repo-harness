@@ -17,6 +17,7 @@ source:
     - src/cli/installer/**
     - src/pi/**
     - src/effects/managed-tree.ts
+    - src/effects/skill-catalog.ts
     - src/cli/hook-entry.ts
     - src/effects/loop/**
     - src/effects/segmented-log.ts

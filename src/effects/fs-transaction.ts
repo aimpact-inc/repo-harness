@@ -11,7 +11,6 @@ import {
   renameSync,
   rmdirSync,
   rmSync,
-  writeSync,
 } from "fs";
 import { randomUUID } from "crypto";
 import { errorMessage } from "../core/evidence/error-message";
@@ -33,6 +32,7 @@ import { renderManagedBlock, upsertManagedBlock } from "../core/adoption/managed
 import { ignoreBlockProof } from "./adoption/gitignore-plan";
 import { withExclusiveDirectoryLock } from "./locking/exclusive-directory-lock";
 import { runGit } from './git/run-git';
+import { writeAllSync } from './write-all-sync';
 import { withoutRepositorySelectingGitEnv } from './git/runner';
 import { assertNoSymlinkInPath, ensureCheckoutBackupDirectory, ensureParent, FS_TRANSACTION_BACKUP_ROOT } from './checkout-filesystem';
 import { decode } from "./host-config/gate/host-paths";
@@ -136,11 +136,7 @@ function writeFileDurably(path: string, content: string | Buffer, mode?: number)
   let fd: number | null = null;
   try {
     fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC, mode);
-    const data = typeof content === "string" ? Buffer.from(content) : content;
-    let offset = 0;
-    while (offset < data.length) {
-      offset += writeSync(fd, data, offset, data.length - offset);
-    }
+    writeAllSync(fd, content);
     fsyncSync(fd);
   } finally {
     if (fd !== null) closeSync(fd);

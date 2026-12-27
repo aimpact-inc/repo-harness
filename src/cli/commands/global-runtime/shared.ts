@@ -5,28 +5,10 @@ import { fileURLToPath } from "url";
 import type { InstallTargetSpec } from "../install";
 import { runProcess as runBoundedProcess } from "../../../effects/process-runner";
 import type { PluginId } from "../../../core/skill-surface/plugin-manifest";
-import { parseSkillSurfaceCatalog, type SkillSurfaceCatalog, type SkillSurfaceHost } from "../../../core/skill-surface/catalog";
+import type { SkillSurfaceCatalog, SkillSurfaceHost } from "../../../core/skill-surface/catalog";
 import type { GlobalRuntimeResult, GlobalRuntimeStep } from './types';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
-/**
- * Reads and parses sourceRoot's skill-surface manifest. Parameterized by
- * sourceRoot (mirrors init.ts's identically-purposed helper; duplicated
- * rather than shared, matching this file's existing pattern of keeping its
- * own small local copies of init.ts-shaped helpers like hostIds/
- * homeDir/withProcessEnv). Does not pass an `exists` callback (pre-catalog
- * behavior here never checked package source paths on disk either).
- */
-export function loadSkillSurfaceCatalog(sourceRoot: string): SkillSurfaceCatalog {
-  const manifestPath = join(sourceRoot, "assets", "skill-commands", "manifest.json");
-  const source = existsSync(manifestPath) ? readFileSync(manifestPath, "utf-8") : null;
-  const resolution = parseSkillSurfaceCatalog(source, { declared: true });
-  if (resolution.status !== "valid") {
-    const detail = resolution.diagnostics.map((d) => `${d.code} ${d.path}: ${d.message}`).join("; ");
-    throw new Error(`invalid skill-surface catalog at ${manifestPath}: ${detail}`);
-  }
-  return resolution.catalog;
-}
 
 /** Groups external catalog packages by provider for the managed Mermaid refresh path. */
 export function externalSkillGroupsFromCatalog(catalog: SkillSurfaceCatalog): ReadonlyMap<string, readonly string[]> {

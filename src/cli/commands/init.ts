@@ -25,13 +25,13 @@ import { fileURLToPath } from "url";
 import type { InstallTargetSpec } from "./install";
 import {
   hostSkillPlacements as catalogHostSkillPlacements,
-  parseSkillSurfaceCatalog,
   type SkillSurfaceCatalog,
 } from "../../core/skill-surface/catalog";
 import type { PluginId } from "../../core/skill-surface/plugin-manifest";
 import { hostSkillRoot, SKILL_HOSTS, type SkillHost } from "../../effects/host-skill-roots";
 import { pathRecordKey } from "../../effects/host-config/path-records";
 import { openHostConfigGate } from "../../effects/host-config/gate";
+import { readSkillSurfaceCatalog } from "../../effects/skill-catalog";
 import { assertArchitecturePolicySelection, hostPathReplacementRefused, withHostConfigTransaction } from "../installer/install-profile";
 import { runProcess as runBoundedProcess } from "../../effects/process-runner";
 import { validateRepoAdoptionTarget } from "../repo-adoption/target";
@@ -46,27 +46,6 @@ const REPO_ROOT = resolve(SCRIPT_DIR, "..", "..", "..");
  * skill is host-aware; task-agent owns persistent plan consultation.
  */
 type BundledHostSkill = { skill: string; host: SkillHost; step: string; owner: string };
-
-/**
- * Reads and parses sourceRoot's skill-surface manifest. Parameterized by
- * sourceRoot (not a fixed path) because this command backs `rh
- * init`, which can target a package tree other than the currently-running
- * code (npx cache extraction, a different installed copy); tests routinely
- * override sourceRoot to a synthetic fixture tree for hermetic runs. Does
- * not pass an `exists` callback (pre-catalog behavior here never checked
- * package source paths on disk either), so behavior stays byte-identical to
- * the literals it replaces.
- */
-function loadSkillSurfaceCatalog(sourceRoot: string): SkillSurfaceCatalog {
-  const manifestPath = join(sourceRoot, "assets", "skill-commands", "manifest.json");
-  const source = existsSync(manifestPath) ? readFileSync(manifestPath, "utf-8") : null;
-  const resolution = parseSkillSurfaceCatalog(source, { declared: true });
-  if (resolution.status !== "valid") {
-    const detail = resolution.diagnostics.map((d) => `${d.code} ${d.path}: ${d.message}`).join("; ");
-    throw new Error(`invalid skill-surface catalog at ${manifestPath}: ${detail}`);
-  }
-  return resolution.catalog;
-}
 
 /**
  * The provider-skill bundle: repo-harness-cross-review and the herdr portal
@@ -257,7 +236,7 @@ export function syncCrossReviewSkills(
   plugins?: readonly PluginId[],
   transaction?: string,
 ): InitStep[] {
-  const catalog = loadSkillSurfaceCatalog(sourceRoot);
+  const catalog = readSkillSurfaceCatalog(sourceRoot);
   return syncBundledItemsAtHome(sourceRoot, target, homeDir(env), crossReviewSkillsFromCatalog(catalog, plugins), env, transaction);
 }
 

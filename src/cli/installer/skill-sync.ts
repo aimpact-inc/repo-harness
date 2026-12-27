@@ -1,10 +1,10 @@
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { hashManagedTree, installedCopyTreeOptions, managedTreeEntries, OWNER_MARKER } from '../../effects/managed-tree';
-import { parseSkillSurfaceCatalog } from '../../core/skill-surface/catalog';
 import { hardDependencyPluginIds, parsePluginList } from '../../core/skill-surface/plugin-manifest';
 import { requireHome } from '../../effects/repo-harness-home';
 import { openHostConfigGate } from '../../effects/host-config/gate';
+import { readSkillSurfaceCatalog } from '../../effects/skill-catalog';
 import { runProcess } from '../../effects/process-runner';
 import { resolvePlatformBashBin } from '../../effects/runtime/protected-helper-platform';
 import { planSkillSync, withHostConfigTransaction } from './install-profile';
@@ -36,11 +36,9 @@ export function syncInstalledSkillCopies(sourceRoot: string, env: NodeJS.Process
   const profile = env.REPO_HARNESS_HOST_PROFILE === undefined || env.REPO_HARNESS_HOST_PROFILE === ''
     ? 'local'
     : parseInstallProfile(env.REPO_HARNESS_HOST_PROFILE);
-  const manifest = join(packageRoot, 'assets/skill-commands/manifest.json');
-  const catalog = parseSkillSurfaceCatalog(readFileSync(manifest, 'utf8'), { declared: true });
-  if (catalog.status !== 'valid') throw new Error('invalid skill-surface catalog: ' + manifest);
+  const catalog = readSkillSurfaceCatalog(packageRoot);
   return withHostConfigTransaction(env, transaction, root => {
-    const { declared, retired, currentLinks } = planSkillSync(plugins, env, catalog.catalog, packageRoot, profile);
+    const { declared, retired, currentLinks } = planSkillSync(plugins, env, catalog, packageRoot, profile);
     const gate = openHostConfigGate({ env });
     if (declared.some(({ path }) => /[\r\n]/.test(path))) throw new Error('skill path contains a newline');
     const run = (checkedLinks?: readonly { path: string }[]) => {

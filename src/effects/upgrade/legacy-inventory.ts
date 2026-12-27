@@ -11,7 +11,8 @@ import { CLI_NAME, namesRetiredCli, RETIRED_CLI_NAME } from '../../core/skill-su
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import { runGit } from '../git/run-git';
 import { isReleasedPackageScript, isReleasedPackageScriptKey, isReleasedReferenceConfig, withoutReleasedRootRules } from './released-values';
-import { parseSkillSurfaceCatalog, type SkillSurfacePackage } from '../../core/skill-surface/catalog';
+import type { SkillSurfacePackage } from '../../core/skill-surface/catalog';
+import { readSkillSurfaceCatalog } from '../skill-catalog';
 
 export interface LeftoverItem {
   readonly location: 'project' | 'global';
@@ -127,10 +128,7 @@ function actionsOf(): readonly RetirementAction[] {
   const contract = loadWorkflowContractAsset<Contract>();
   const actions = [...(contract.migrations?.upgrade?.actions ?? [])];
   const packageRoot = resolve(import.meta.dir, '..', '..', '..');
-  const catalogPath = join(packageRoot, 'assets', 'skill-commands', 'manifest.json');
-  const catalog = parseSkillSurfaceCatalog(readFileSync(catalogPath, 'utf8'), { declared: true });
-  if (catalog.status !== 'valid') throw new Error('retirement inventory requires a valid skill catalog');
-  for (const pkg of catalog.catalog.retiredPackages) {
+  for (const pkg of readSkillSurfaceCatalog(packageRoot).retiredPackages) {
     for (const cleanup of pkg.cleanup ?? []) {
       const action = actions.find((entry) => entry.id === cleanup.actionId);
       if (!action || action.location !== 'global' || action.surface !== 'skill'
@@ -335,9 +333,7 @@ function skillRefreshItem(
 function currentCatalogPackages(packageRoot: string): readonly SkillSurfacePackage[] {
   const path = join(packageRoot, 'assets/skill-commands/manifest.json');
   if (!isLegacyPathSafe(packageRoot, path, false) || !stat(path)?.isFile()) throw new Error('current package skill catalog is missing or has a protected symlink');
-  const parsed = parseSkillSurfaceCatalog(readFileSync(path, 'utf8'), { declared: true });
-  if (parsed.status !== 'valid') throw new Error('current package skill catalog is invalid');
-  return parsed.catalog.packages.filter((pkg) => pkg.source !== null && pkg.provider === null && pkg.kind !== 'external');
+  return readSkillSurfaceCatalog(packageRoot).packages.filter((pkg) => pkg.source !== null && pkg.provider === null && pkg.kind !== 'external');
 }
 
 function scanInstalledSkills(options: LegacyInventoryOptions, owned: OwnedPathLookup, add: AddItem, packages: readonly SkillSurfacePackage[]): void {

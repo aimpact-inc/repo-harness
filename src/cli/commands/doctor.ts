@@ -20,7 +20,7 @@ import { enabledPlugins, readRecordedInstallState, type InstallProfile } from '.
 import { REMOTE_ONLY_GUIDANCE } from '../installer/command-environment';
 import { installSelectionCommand, type PluginId, type PluginSelection } from '../../core/skill-surface/plugin-manifest';
 import { hashManagedTree, installedCopyTreeOptions } from '../../effects/managed-tree';
-import { parseSkillSurfaceCatalog } from '../../core/skill-surface/catalog';
+import { readSkillSurfaceCatalog } from '../../effects/skill-catalog';
 import type { SkillProjectionRow, SkillProjectionState } from '../../core/skill-surface/projection-state';
 import { MIN_PI_VERSION, PI_UPGRADE_HINT, piVersionSupported, type PiCapability, type PiHostUnavailableCode } from '../../pi/compat';
 import { piPackagePresent } from '../installer/pi-package';
@@ -577,13 +577,11 @@ export function checkSkillProjection(target: DoctorTarget = 'both', env: NodeJS.
     if (!Array.isArray(contract.installedCopyExcludes) || !contract.installedCopyExcludes.every((value: unknown) => typeof value === 'string')) {
       throw new Error('invalid installed copy exclusions');
     }
-    const manifestPath = path.join(sourceRoot, 'assets', 'skill-commands', 'manifest.json');
-    const catalog = parseSkillSurfaceCatalog(fs.readFileSync(manifestPath, 'utf8'), { declared: true });
-    if (catalog.status !== 'valid') throw new Error(`invalid skill catalog: ${manifestPath}`);
+    const catalog = readSkillSurfaceCatalog(sourceRoot);
     const judgments: SkillProjectionJudgment[] = [];
     const details: string[] = [];
     const profile: InstallProfile = installed?.profile ?? 'local';
-    for (const projection of expectedSkillProjections(catalog.catalog, sourceRoot, home, plugins, env, profile)) {
+    for (const projection of expectedSkillProjections(catalog, sourceRoot, home, plugins, env, profile)) {
       if (target !== 'both' && target !== projection.host) continue;
       const state = skillProjectionState(projection, contract);
       const record = installed ? ownedPath(env, projection.destination, pathRecords) : null;

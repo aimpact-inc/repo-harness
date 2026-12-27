@@ -29,7 +29,8 @@ import { HERDR_CORE_STEP, ensureHerdrCore } from './global-runtime/herdr-core';
 import { GLOBAL_RULES_REFRESH_STEP, configureProtectedHelperPlatform, installAgentFleet, syncRuntimeSkill, writeRuntimeIgnoreRules } from './global-runtime/host-setup';
 import { configureArchitectureProjection, reconcileManagedRuntime } from './global-runtime/managed-runtime';
 import { findRetiredCliCalls, retireCliLink, retireFleet, retireWazaHostSurfacesStep } from './global-runtime/retired-surfaces';
-import { commandEnv, defaultSourceRoot, finalizeRuntimeResult, homeDir, hostIds, loadSkillSurfaceCatalog, targetFromHostIds, withPlugin, withProcessEnv } from './global-runtime/shared';
+import { commandEnv, defaultSourceRoot, finalizeRuntimeResult, homeDir, hostIds, targetFromHostIds, withPlugin, withProcessEnv } from './global-runtime/shared';
+import { readSkillSurfaceCatalog } from '../../effects/skill-catalog';
 import type { GlobalRuntimeOptions, GlobalRuntimeResult, GlobalRuntimeStep } from './global-runtime/types';
 
 export type { CandidateHandoffContext, GlobalRuntimeOptions, GlobalRuntimeResult, GlobalRuntimeStep, McpLocalConfigCheck } from './global-runtime/types';
@@ -270,7 +271,7 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
   }
 
   if (opts.obsidianSkills === true) {
-    const catalog = loadSkillSurfaceCatalog(sourceRoot);
+    const catalog = readSkillSurfaceCatalog(sourceRoot);
     const selection = requiredExplicitExternalDependencyInstallGroups(
       catalog,
       "obsidian-memory",
@@ -327,7 +328,7 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
     steps.push({ step: HERDR_CORE_STEP, status: "skipped", detail: cloudHerdrDetail });
     steps.push({ step: HERDR_SKILL_STEP, status: "skipped", detail: cloudHerdrDetail });
   } else if (steps.every((step) => step.status !== "failed")) {
-    const herdr = loadSkillSurfaceCatalog(sourceRoot).packages.find((pkg) => pkg.name === "herdr");
+    const herdr = readSkillSurfaceCatalog(sourceRoot).packages.find((pkg) => pkg.name === "herdr");
     if (herdr === undefined) steps.push({ step: HERDR_CORE_STEP, status: "failed", detail: "the skill-surface catalog has no herdr package" });
     else if (!ownerEnabled(herdr.owner, plugins)) steps.push({ step: HERDR_CORE_STEP, status: "skipped", detail: `no selected plugin needs hc (herdr owner ${herdr.owner})` });
     else {
