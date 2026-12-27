@@ -32,6 +32,8 @@ interface SupervisorOptions {
   readonly deadlineMs: number;
   readonly captureBytes: number;
   readonly stdio: 'pipe' | 'inherit' | 'ignore';
+  /** Hands the supervisor's own stdin to the command. */
+  readonly inheritStdin: boolean;
   readonly expensiveLockCwd: string | null;
   readonly gitBin: string | null;
   readonly taskkillBin: string | null;
@@ -67,7 +69,7 @@ interface LauncherResult {
 function usage(): never {
   process.stderr.write(
     'Usage: process-supervisor.ts --metadata <path> --parent-pid <pid> (--timeout-ms <ms> | --deadline-ms <epoch-ms>) '
-    + '--capture-bytes <bytes> --stdio pipe|inherit|ignore '
+    + '--capture-bytes <bytes> --stdio pipe|inherit|ignore [--stdin inherit] '
     + '[--expensive-lock-cwd <path> --git-bin <path>] [--taskkill-bin <path>] -- <command> [args...]\n',
   );
   process.exit(2);
@@ -139,6 +141,8 @@ function parseArgs(argv: readonly string[]): SupervisorOptions {
   if (!Number.isSafeInteger(parentPid) || parentPid < 1) usage();
   if (!Number.isSafeInteger(captureBytes) || captureBytes < 1) usage();
   if (stdio !== 'pipe' && stdio !== 'inherit' && stdio !== 'ignore') usage();
+  const stdin = optionalValue('--stdin');
+  if (stdin !== null && stdin !== 'inherit') usage();
   const expensiveLockCwd = optionalValue('--expensive-lock-cwd');
   const gitBin = optionalValue('--git-bin');
   if ((expensiveLockCwd === null) !== (gitBin === null)) usage();
@@ -148,6 +152,7 @@ function parseArgs(argv: readonly string[]): SupervisorOptions {
     deadlineMs,
     captureBytes,
     stdio,
+    inheritStdin: stdin === 'inherit' || stdio === 'inherit',
     expensiveLockCwd,
     gitBin,
     taskkillBin: optionalValue('--taskkill-bin'),
@@ -228,7 +233,7 @@ async function superviseTarget(options: SupervisorOptions, expensiveLock: Expens
     ...options.args,
   ], {
     detached: process.platform !== 'win32',
-    stdio: [options.stdio === 'inherit' ? 'inherit' : 'ignore', options.stdio, options.stdio, 'pipe'],
+    stdio: [options.inheritStdin ? 'inherit' : 'ignore', options.stdio, options.stdio, 'pipe'],
   });
   const startBarrier = child.stdio[3];
   if (!child.pid || !(startBarrier instanceof Writable)) {

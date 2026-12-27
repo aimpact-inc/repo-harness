@@ -18,6 +18,8 @@ export interface RunProcessOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly inheritEnv?: boolean;
   readonly stdio?: "pipe" | "inherit" | "ignore";
+  /** Text for the command's stdin; needs piped stdio. Without it a supervised command gets no stdin. */
+  readonly input?: string;
   readonly timeoutMs?: number;
   /** Absolute epoch-ms deadline, exclusive with `timeoutMs`. Includes supervision and cleanup. */
   readonly deadlineMs?: number;
@@ -136,6 +138,7 @@ function runSupervisedProcess(
         : ["--deadline-ms", String(opts.deadlineMs - (2 * PROCESS_SUPERVISOR_TERMINATION_GRACE_MS))]),
       "--capture-bytes", String(maxOutputBytes + 1),
       "--stdio", stdio,
+      ...(opts.input === undefined ? [] : ["--stdin", "inherit"]),
     ];
     if (opts.expensiveRunLock) {
       supervisorArgs.push(
@@ -156,6 +159,7 @@ function runSupervisedProcess(
       encoding: stdio === "pipe" ? "utf8" : undefined,
       env: environment,
       stdio,
+      input: opts.input,
       timeout: supervisorHardTimeoutMs,
       killSignal: "SIGKILL",
       maxBuffer: Math.max(maxOutputBytes + 1, DEFAULT_PROCESS_MAX_BUFFER_BYTES),
@@ -254,6 +258,7 @@ export function runProcess(command: string, args: readonly string[], opts: RunPr
       encoding: opts.stdio === "inherit" || opts.stdio === "ignore" ? undefined : "utf8",
       env: opts.inheritEnv === false ? opts.env : { ...process.env, ...(opts.env ?? {}) },
       stdio: opts.stdio ?? "pipe",
+      input: opts.input,
       timeout: timeoutMs,
       maxBuffer: Math.max(maxOutputBytes, DEFAULT_PROCESS_MAX_BUFFER_BYTES),
     })

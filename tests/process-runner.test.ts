@@ -28,6 +28,17 @@ describe("process runner", () => {
     expect(result.command.join(" ")).not.toContain("hidden");
   });
 
+  test("passes input to the command in direct and supervised modes, and gives a supervised command no stdin without it", () => {
+    const echo = ["-e", "process.stdout.write(JSON.stringify(require('fs').readFileSync(0, 'utf8')))"];
+    const input = `${"路徑/檔案.ts\n".repeat(20_000)}`;
+    for (const processGroup of [false, true]) {
+      const result = runProcess(process.execPath, echo, { input, processGroup, maxOutputBytes: 1024 * 1024 });
+      expect(result.status).toBe(0);
+      expect(JSON.parse(result.stdout)).toBe(input);
+    }
+    expect(JSON.parse(runProcess(process.execPath, echo, { processGroup: true }).stdout)).toBe("");
+  });
+
   test("caps output with an explicit truncation marker", () => {
     expect(capProcessOutput("0123456789", 5)).toBe("01234\n[output truncated after 5 bytes]");
   });

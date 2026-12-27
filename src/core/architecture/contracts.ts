@@ -47,7 +47,7 @@ export interface ArchitectureProjectionReadinessV1 {
 }
 
 export interface ArchctxProcessResult { status: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; error?: string; timedOut?: boolean; launchFailed?: boolean }
-export type RunArchctxProcess = (binary: string, args: readonly string[], options: { cwd: string; timeoutMs: number; env: NodeJS.ProcessEnv }) => ArchctxProcessResult;
+export type RunArchctxProcess = (binary: string, args: readonly string[], options: { cwd: string; timeoutMs: number; env: NodeJS.ProcessEnv; input?: string }) => ArchctxProcessResult;
 
 export interface ArchctxProviderOptions {
   consumerRoot?: string;

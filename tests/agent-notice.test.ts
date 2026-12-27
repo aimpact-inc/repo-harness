@@ -261,7 +261,7 @@ describe('AgentNotice', () => {
         calls.push(args[0]!);
         expect(options.env).toBe(env);
         expect(options.timeoutMs).toBe(3_000);
-        const paths = args[0] === 'resolve' ? readFileSync(args[2]!, 'utf8').trim().split('\n') : [];
+        const paths = args[0] === 'resolve' ? options.input!.trim().split('\n') : [];
         const data = args[0] === 'resolve' ? { results: paths.map(path => ({ path, matched: true, ambiguous: false, stableId: NOTICE_CAPABILITY, owningCapabilityId: NOTICE_CAPABILITY })) } : report;
         return { status: 0, signal: null, stdout: JSON.stringify({ schemaVersion: 'archcontext.envelope/v1', ok: true, requestId: args[0], data }), stderr: '' };
       },

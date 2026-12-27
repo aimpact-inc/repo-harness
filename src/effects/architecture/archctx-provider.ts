@@ -19,10 +19,11 @@ import type { ArchctxProcessResult, ArchctxProviderOptions, ResolvedArchctxPacka
 import { gitExecFileSync, gitSpawnSync } from '../git/runner';
 
 const ARCHCTX_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
-const DEFAULT_RUNNER = (binary: string, args: readonly string[], options: { cwd: string; timeoutMs?: number; deadlineMs?: number; env: NodeJS.ProcessEnv }): ArchctxProcessResult => {
+const DEFAULT_RUNNER = (binary: string, args: readonly string[], options: { cwd: string; timeoutMs?: number; deadlineMs?: number; env: NodeJS.ProcessEnv; input?: string }): ArchctxProcessResult => {
   const result = runProcess(binary, args, {
     cwd: options.cwd,
     env: options.env,
+    input: options.input,
     inheritEnv: false,
     timeoutMs: options.timeoutMs,
     deadlineMs: options.deadlineMs,
@@ -280,9 +281,10 @@ function runArchctxProcess(
   options: ArchctxProviderOptions,
   cwd: string,
   timeoutMs: number,
+  input?: string,
 ): ArchctxProcessResult {
   let env = options.env ?? process.env;
-  if (options.run) return options.run(resolved.binaryPath, args, { cwd, timeoutMs, env });
+  if (options.run) return options.run(resolved.binaryPath, args, { cwd, timeoutMs, env, ...(input === undefined ? {} : { input }) });
   if (usesArchctxLocalStore(args)) {
     env = withCanonicalLocalStoreOverride(env, resolveSafeArchctxLocalStoreOverride(cwd, env));
   }
@@ -293,7 +295,7 @@ function runArchctxProcess(
     : Date.now() + timeoutMs;
   const nodeExecutable = resolveCompatibleNodeRuntime(env, options.trustedNodeCandidateSource, { deadlineMs });
   remainingTimeout({ deadlineMs }, timeoutMs, commandLabel(args));
-  return DEFAULT_RUNNER(nodeExecutable, [resolved.binaryPath, ...args], { cwd, deadlineMs, env });
+  return DEFAULT_RUNNER(nodeExecutable, [resolved.binaryPath, ...args], { cwd, deadlineMs, env, input });
 }
 
 /** One transport and envelope reader for projection, refactor and ownership. */
@@ -304,9 +306,9 @@ export class ArchctxClient {
     this.resolved = resolvePackageLocalArchctx(options.consumerRoot, requiredVersion, packageRoot);
   }
 
-  json(args: readonly string[], maximumMs = 120_000, allowErrorEnvelope = false): unknown {
+  json(args: readonly string[], maximumMs = 120_000, allowErrorEnvelope = false, input?: string): unknown {
     const label = commandLabel(args);
-    const result = runArchctxProcess(this.resolved, args, this.options, this.repoRoot, remainingTimeout(this.options, maximumMs, label));
+    const result = runArchctxProcess(this.resolved, args, this.options, this.repoRoot, remainingTimeout(this.options, maximumMs, label), input);
     if (result.timedOut) {
       if (args[0] === 'checkpoint') {
         throw new ArchctxClientError({ code: 'RH_ARCHCTX_TIMEOUT', action: 'inspect-diagnostics', message: 'architecture checkpoint did not finish in the notice time budget' });

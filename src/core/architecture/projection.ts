@@ -19,7 +19,7 @@ import {
   type ProjectionResultV4,
   type RefImpactV1,
   type RefImpactBatchV1,
-  type RuntimeVerifyV1,
+  type RuntimeVerifyV2,
   type ProjectionSliceV1,
 } from 'archctx-contracts';
 import { dependencies } from '../../../package.json';
@@ -814,8 +814,8 @@ function assertArchitectureDebtReport(report: ArchitectureDebtReportV1): void {
   if (issues.length > 0) throw new Error(`architecture debt report invalid: ${issues.join('; ')}`);
 }
 
-export function decodeRuntimeVerify(value: unknown, base: string, head: string): RuntimeVerifyV1 {
-  const report = decodeArchctxSchema<RuntimeVerifyV1>(ARCHCTX_SCHEMAS.runtimeVerify, value, 'runtime verify report');
+export function decodeRuntimeVerify(value: unknown, base: string, head: string): RuntimeVerifyV2 {
+  const report = decodeArchctxSchema<RuntimeVerifyV2>(ARCHCTX_SCHEMAS.runtimeVerify, value, 'runtime verify report');
   if (report.base !== base || report.baseSha !== base || report.headSha !== head) throw new Error('runtime verify report snapshot mismatch');
   return report;
 }

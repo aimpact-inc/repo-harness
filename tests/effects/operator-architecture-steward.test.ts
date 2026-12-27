@@ -29,6 +29,7 @@ function makePacket(blockers: readonly ContractDriftFindingV1[]): ContractDriftP
     worktreePath: '/private/secret/host/path/demo-repo',
     baseSha: 'a'.repeat(40),
     headSha: 'working-tree',
+    measurement: 'evaluated' as const,
     light: blockers.length > 0 ? ('red' as const) : ('green' as const),
     autoExtinguishReady: blockers.length === 0,
     activeIntents: [{ id: 'local-first-desktop', title: 'Local-First Desktop Steward' }],

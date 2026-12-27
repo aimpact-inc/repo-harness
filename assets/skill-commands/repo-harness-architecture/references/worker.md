@@ -113,7 +113,8 @@ write nodes.
 - A component footprint is `source.include` on the `component.*` node, with an
   optional `source.exclude`. ArchContext validation owns the include and exclude
   shapes. repo-harness resolves path ownership only through
-  `rh arch resolve --paths-from <file> --json`. When the candidates lie on one
+  `rh arch resolve --paths-from <file> --json`, where `<file>` is a path inside the
+  repository or `-` for stdin. When the candidates lie on one
   `parent` chain, the deepest node owns the path, and the result reports
   `owningCapabilityId`. A capability can own paths only through globs. It then
   has no literal anchor, and lists show it by its node id.

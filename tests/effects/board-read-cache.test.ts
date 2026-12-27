@@ -376,8 +376,8 @@ test('a Supervisor observation adds tags and owner waits to the same board read 
       repo_root: root, parent: 1474, host, gh_runner, env: profileEnv(root, 'local'), now: () => new Date('2026-11-02T23:30:00Z'),
       readiness: pr => ({ ...pr, protocol: 2, kind: 'repo-harness-pull-request-readiness', ready: false, blockers: [] }) as unknown as PullRequestReadinessV2,
       archctx: {
-        run: (_binary, args) => {
-          const paths = readFileSync(args[2]!, 'utf8').trim().split('\n');
+        run: (_binary, _args, { input }) => {
+          const paths = input!.trim().split('\n');
           const results = paths.map(path => resolved.data.results.find((entry: { path: string }) => entry.path === path));
           return { status: results.some(entry => entry.ambiguous) ? 2 : 0, signal: null, stdout: JSON.stringify({ ...resolved, data: { results } }), stderr: '' };
         },
