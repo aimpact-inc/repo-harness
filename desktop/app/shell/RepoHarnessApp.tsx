@@ -6,6 +6,8 @@ import { announceWaits } from "../desktop/attention";
 import { attachDeepLinkHandler } from "../desktop/deep-link";
 import { installApplicationMenu } from "../desktop/menu";
 import { StartupErrorView } from "../desktop/StartupErrorView";
+import { createOpenProjects } from "./ChatList";
+import { createThreadFacts } from "../features/conversation/thread-facts";
 import { createHomeFeed } from "../features/home/home-feed";
 import { hydrateOperatorLocale, localeFromSystemLanguage, t } from "../i18n";
 import { hydrateThemePreference } from "../theme/theme";
@@ -13,6 +15,7 @@ import { Card, CardContent, CardDescription, CardTitle, setUiStrings, Spinner } 
 import { showNativeActionFailure } from "./native-action-failure";
 import { createRailCollapseController, NavRail } from "./NavRail";
 import { OperatorHeader } from "./OperatorHeader";
+import { currentRepository } from "./repository";
 import { createTerminalWatch } from "./terminal-watch";
 import { WorkspaceHost } from "./WorkspaceHost";
 import { BrandMark } from "../components/BrandMark";
@@ -48,6 +51,14 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
     devActivity: store.devActivity,
   });
   const terminalsLost = createTerminalWatch({ origin, refreshTick: store.refreshTick });
+
+  const projects = createOpenProjects(store);
+  const threads = createThreadFacts({
+    origin,
+    repositoryId: computed(() => currentRepository(store)),
+    openProjects: projects.ids,
+    refreshTick: store.refreshTick,
+  });
 
   announceWaits(home, () => store.navigate({ workspace: "home", module: null, item: null }));
 
@@ -192,14 +203,16 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
                 store={store}
                 rail={rail}
                 origin={origin()}
+                home={home()}
                 onRefresh={refreshData}
               />
               <View class="flex-1 flex-row min-h-0">
-                <NavRail store={store} rail={rail} home={home()} terminalsLost={terminalsLost()} version={version()} />
+                <NavRail store={store} rail={rail} home={home()} projects={projects} chats={threads.of} terminalsLost={terminalsLost()} version={version()} />
                 <WorkspaceHost
                   store={store}
                   origin={origin()}
                   home={home()}
+                  threads={threads.selected()}
                   onChooseEditor={handleChooseEditor}
                   onRefresh={refreshData}
                 />

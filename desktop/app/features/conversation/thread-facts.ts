@@ -1,4 +1,4 @@
-import { batch, cleanup, computed, effect, signal } from "nsh";
+import { cleanup, computed, effect, signal } from "nsh";
 import type { OperatorPageEntryV1 } from "@rh/core/operator/pages-read";
 import { BOARD_CACHE_POLL_MS, fetchBoard, fetchBoardSeats } from "../board/board-api";
 import { fetchPages } from "../pages/pages-api";
@@ -8,13 +8,19 @@ import type { ThreadSeat } from "./thread-list";
 /** Titles and pages change rarely, and each is a larger answer. */
 const SLOW_READ_MS = 30_000;
 
-/** What the console knows about the threads apart from their messages. A failed read keeps nothing that it cannot prove. */
-export interface ThreadFacts {
+/** What the console knows about the live seats of one repository. A failed read keeps nothing that it cannot prove. */
+export interface ChatFacts {
   /** The issues with an open question for the owner. Null: the questions cannot be read. */
   readonly waits: ReadonlySet<number> | null;
   /** Null: the seats were not read, so no thread has a state. */
   readonly seats: readonly ThreadSeat[] | null;
+  /** Why `seats` is null: the first read still runs, or the last one failed. */
+  readonly seatsRead: "reading" | "ready" | "unavailable";
   readonly titles: ReadonlyMap<number, string>;
+}
+
+/** The facts of the selected repository, for the conversation. */
+export interface ThreadFacts extends ChatFacts {
   /** Newest first. Null: the pages were not read. */
   readonly pages: readonly OperatorPageEntryV1[] | null;
 }
@@ -22,8 +28,17 @@ export interface ThreadFacts {
 export interface ThreadFactsSources {
   readonly origin: () => string | null;
   readonly repositoryId: () => string | null;
+  /** The projects that are open in the sidebar. */
+  readonly openProjects: () => readonly string[];
   readonly refreshTick: () => number;
 }
+
+export interface ThreadFactsReads {
+  readonly selected: () => ThreadFacts;
+  readonly of: (repositoryId: string) => ChatFacts;
+}
+
+const UNREAD: ChatFacts = { waits: new Set(), seats: null, seatsRead: "reading", titles: new Map() };
 
 export const newestVersion = (page: OperatorPageEntryV1) =>
   page.versions.reduce((last, version) => (version.version > last.version ? version : last));
@@ -31,73 +46,93 @@ export const newestVersion = (page: OperatorPageEntryV1) =>
 const byNewest = (left: OperatorPageEntryV1, right: OperatorPageEntryV1) =>
   Date.parse(newestVersion(right).created_at) - Date.parse(newestVersion(left).created_at);
 
-/** The live reads behind the thread list: the local service answers each from its own cache. */
-export function createThreadFacts(source: ThreadFactsSources): () => ThreadFacts {
-  const waits = signal<ThreadFacts["waits"]>(new Set());
-  const seats = signal<ThreadFacts["seats"]>(null);
-  const titles = signal<ThreadFacts["titles"]>(new Map());
+/** The live reads behind the sidebar's chats and the thread list. None of them needs a conversation grant: the local service answers each from its own cache. */
+export function createThreadFacts(source: ThreadFactsSources): ThreadFactsReads {
+  const chats = signal<ReadonlyMap<string, ChatFacts>>(new Map());
   const pages = signal<ThreadFacts["pages"]>(null);
-  const parents = computed(() =>
-    [...new Set((seats() ?? []).flatMap((seat) => (seat.parent === null ? [] : [seat.parent])))].sort().join());
-
-  /** Runs `read` at once and again after each answer, until the repository or the connection changes. */
-  const poll = (everyMs: number, read: (origin: string, id: string, abort: AbortSignal) => Promise<void>) => {
-    const origin = source.origin();
+  // Joined to one text, so that an equal list does not start the reads again.
+  const wanted = computed(() => {
     const id = source.repositoryId();
+    return [...new Set([...source.openProjects(), ...(id === null ? [] : [id])])].sort().join();
+  });
+  const parents = computed(() =>
+    [...chats()].flatMap(([id, { seats }]) =>
+      [...new Set((seats ?? []).flatMap((seat) => (seat.parent === null ? [] : [`${id}:${seat.parent}`])))]).sort().join());
+
+  const of = (id: string) => chats().get(id) ?? UNREAD;
+  const keep = (id: string, part: Partial<ChatFacts>) =>
+    chats.update((all) => new Map(all).set(id, { ...(all.get(id) ?? UNREAD), ...part }));
+
+  /** Runs `read` for each repository at once and again after each answer, until the list or the connection changes. */
+  const poll = (everyMs: number, ids: readonly string[], read: (origin: string, id: string, abort: AbortSignal) => Promise<void>) => {
+    const origin = source.origin();
     source.refreshTick();
-    if (origin === null || id === null) return;
+    if (origin === null) return;
     const abort = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const run = async () => {
+    const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    const run = async (id: string) => {
       await read(origin, id, abort.signal);
-      if (!abort.signal.aborted) timer = setTimeout(() => void run(), everyMs);
+      if (!abort.signal.aborted) timers.set(id, setTimeout(() => void run(id), everyMs));
     };
-    void run();
+    for (const id of ids) void run(id);
     cleanup(() => {
       abort.abort();
-      clearTimeout(timer);
+      for (const timer of timers.values()) clearTimeout(timer);
     });
   };
+  const list = (text: string) => (text === "" ? [] : text.split(","));
+
+  effect(() => {
+    const ids = new Set(list(wanted()));
+    chats.update((all) => new Map([...all].filter(([id]) => ids.has(id))));
+  });
 
   effect(() => {
     source.repositoryId();
-    batch(() => {
-      waits.set(new Set());
-      seats.set(null);
-      titles.set(new Map());
-      pages.set(null);
-    });
+    pages.set(null);
   });
 
-  effect(() => poll(BOARD_CACHE_POLL_MS, async (origin, id, abort) => {
+  effect(() => poll(BOARD_CACHE_POLL_MS, list(wanted()), async (origin, id, abort) => {
     const [cards, terminals] = await Promise.all([fetchQuestions(origin, id, abort), fetchBoardSeats(origin, id, abort)]);
     if (abort.aborted) return;
-    batch(() => {
-      waits.set(cards.ok
+    keep(id, {
+      waits: cards.ok
         ? new Set(cards.data.questions.flatMap((card) => (card.status === "open" && card.issue !== null ? [card.issue] : [])))
-        : null);
-      seats.set(terminals.state === "ok"
+        : null,
+      seats: terminals.state === "ok"
         ? terminals.seats.seats.flatMap((seat) => (seat.seat_status === "observed" ? [seat] : []))
-        : null);
+        : null,
+      seatsRead: terminals.state === "ok" ? "ready" : terminals.state === "pending" ? "reading" : "unavailable",
     });
-  }));
-
-  effect(() => poll(SLOW_READ_MS, async (origin, id, abort) => {
-    const answer = await fetchPages(origin, id, abort);
-    if (!abort.aborted) pages.set(answer.state === "ok" ? [...answer.value.pages].sort(byNewest) : null);
   }));
 
   effect(() => {
-    const wanted = parents();
-    if (wanted === "") return;
-    poll(SLOW_READ_MS, async (origin, id, abort) => {
-      const boards = await Promise.all(wanted.split(",").map((parent) =>
-        fetchBoard(origin, { repository_id: id, parent: Number(parent) }, abort)));
-      if (abort.aborted) return;
-      titles.set(new Map(boards.flatMap((read) =>
-        read.state === "ok" ? read.board.items.map((item) => [item.number, item.title] as const) : [])));
+    const id = source.repositoryId();
+    poll(SLOW_READ_MS, id === null ? [] : [id], async (origin, repository, abort) => {
+      const answer = await fetchPages(origin, repository, abort);
+      if (!abort.aborted) pages.set(answer.state === "ok" ? [...answer.value.pages].sort(byNewest) : null);
     });
   });
 
-  return computed(() => ({ waits: waits(), seats: seats(), titles: titles(), pages: pages() }));
+  effect(() => {
+    const numbers = new Map<string, number[]>();
+    for (const entry of list(parents())) {
+      const [id, parent] = entry.split(":") as [string, string];
+      numbers.set(id, [...(numbers.get(id) ?? []), Number(parent)]);
+    }
+    poll(SLOW_READ_MS, [...numbers.keys()], async (origin, id, abort) => {
+      const boards = await Promise.all(numbers.get(id)!.map((parent) => fetchBoard(origin, { repository_id: id, parent }, abort)));
+      if (abort.aborted) return;
+      keep(id, {
+        titles: new Map(boards.flatMap((read) =>
+          read.state === "ok" ? read.board.items.map((item) => [item.number, item.title] as const) : [])),
+      });
+    });
+  });
+
+  const selected = computed((): ThreadFacts => {
+    const id = source.repositoryId();
+    return { ...(id === null ? UNREAD : of(id)), pages: pages() };
+  });
+  return { selected, of };
 }

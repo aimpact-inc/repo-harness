@@ -11,9 +11,9 @@ import {
   Icon,
 } from "../../ui";
 import { QuestionsSection } from "../questions/QuestionsSection";
-import { createConversation } from "./conversation-state";
+import { createConversation, type OpenThread } from "./conversation-state";
 import { ConversationView } from "./ConversationView";
-import { createThreadFacts } from "./thread-facts";
+import type { ThreadFacts } from "./thread-facts";
 
 export interface ConversationPageProps {
   /** The repository that the user opened. Null: the page reads nothing. */
@@ -21,6 +21,9 @@ export interface ConversationPageProps {
   readonly origin: string | null;
   readonly refreshTick: number;
   readonly activity: DevActivitySnapshotV2 | null;
+  /** The seats, questions, titles and pages of the opened repository. The sidebar shows the same read. */
+  readonly facts: ThreadFacts;
+  readonly thread: OpenThread;
   /** The registered repository in the title bar. */
   readonly selection: { readonly id: string; readonly label: string } | null;
   readonly onConnect: (repositoryId: string) => void;
@@ -30,19 +33,14 @@ export interface ConversationPageProps {
 
 /** Its mount opens the lease and its unmount closes it, so it exists only while the user's request holds. */
 function OpenConversation(props: ConversationPageProps) {
-  const chat = createConversation(() => props.openedRepositoryId);
-  const facts = createThreadFacts({
-    origin: () => props.origin,
-    repositoryId: () => props.openedRepositoryId,
-    refreshTick: () => props.refreshTick,
-  });
+  const chat = createConversation(() => props.openedRepositoryId, props.thread);
   return (
     <ConversationView
       conversation={chat.conversation()}
       problem={chat.problem()}
       stale={chat.stale()}
       workerId={chat.workerId()}
-      facts={facts()}
+      facts={props.facts}
       activity={props.activity}
       questions={(issue) => (
         <QuestionsSection

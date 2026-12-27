@@ -337,8 +337,8 @@ describe("NSH desktop shell rendering", () => {
     expect(app.texts()).toContain("Docs");
 
     expect(app.shows("id:nav-item-repositories")).toBe(false);
-    expect(app.shows("id:header-repo-switcher")).toBe(false);
-    expect(app.shows("id:rail-repositories")).toBe(true);
+    expect(app.shows("id:header-repository")).toBe(true);
+    expect(app.shows("id:rail-chats")).toBe(true);
     for (const page of ["home", "chat", "board", "architecture", "docs", "environment"]) {
       expect(app.shows(`id:nav-item-${page}`)).toBe(true);
     }

@@ -1,10 +1,12 @@
 import type { BoardParentsSeatV1 } from "@rh/core/board/board-snapshot/parents";
+import { isWorkerSeat } from "@rh/core/board/seats-settings";
 import { hcStatusClass } from "@rh/core/board/seats-dispatch/desk";
 import type { DevActivityPullRequest, DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
 import { conversationSeatRef, type ConversationHost, type ConversationThreadV1 } from "@rh/core/operator/conversation";
 import { ageWords } from "../../api/reads";
 import { t } from "../../i18n";
 import type { BadgeVariant } from "../../ui";
+import { workerFamily } from "../board/office-live";
 import { activityText, threadName } from "./ConversationThread";
 
 export type ThreadSeat = Extract<BoardParentsSeatV1, { readonly seat_status: "observed" }>;
@@ -94,4 +96,39 @@ export function threadRows(source: ThreadListSources): readonly ThreadRow[] {
     };
   });
   return THREAD_GROUPS.flatMap((id) => rows.filter((row) => row.group === id));
+}
+
+/** One live seat of a repository that the conversation can show. */
+export interface ChatRow {
+  /** Null: the orchestrator, which the conversation always shows. */
+  readonly seat_ref: string | null;
+  readonly address: string;
+  readonly name: string;
+  readonly host: string;
+  readonly state: ThreadGroupId | "stuck";
+}
+
+/** The chats of the sidebar, from the seats alone: the orchestrator, then the workers in group order. */
+export function chatRows(
+  repositoryId: string,
+  { seats, waits, titles }: Pick<ThreadListSources, "seats" | "waits" | "titles">,
+): readonly ChatRow[] {
+  const rows = (seats ?? []).flatMap((seat): (ChatRow & { readonly group: ThreadGroupId })[] => {
+    const lead = seat.seat === "orchestrator";
+    if (!lead && !isWorkerSeat(seat.seat)) return [];
+    const family = workerFamily(seat.agent);
+    const group = groupOf(seat, seat.issue !== null && waits?.has(seat.issue) === true);
+    return [{
+      seat_ref: lead ? null : conversationSeatRef(repositoryId, seat.address),
+      address: seat.address,
+      name: lead ? t("conversation.orchestrator") : threadName(seat.issue, titles),
+      host: family === null ? seat.agent ?? seat.seat : HOST_NAME[family],
+      group,
+      state: group === "running" && isStuck(seat) ? "stuck" : group,
+    }];
+  });
+  return [
+    ...rows.filter((row) => row.seat_ref === null),
+    ...THREAD_GROUPS.flatMap((id) => rows.filter((row) => row.seat_ref !== null && row.group === id)),
+  ];
 }

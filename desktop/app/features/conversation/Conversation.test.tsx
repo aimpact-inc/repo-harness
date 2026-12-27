@@ -116,7 +116,10 @@ async function openConsole(
     await app.press("id:header-refresh");
     await app.waitUntil(() => registry.reads > reads);
   };
-  const chooseRepository = (id: string) => app.press(`id:rail-repository-${id}`);
+  const chooseRepository = async (id: string) => {
+    await app.press("id:header-repository");
+    await app.press(`id:repository-option-${id}`);
+  };
   const openLink = (fragment: string) => app.openWithUrl(`repo-harness://console/#${fragment}`);
   await refreshRegistry();
   await app.waitUntil(() => !app.texts().includes(en("repository.select")));
@@ -303,6 +306,13 @@ describe("Repository conversation", () => {
     }, 900, () => ({ "board/seats": { ...SEATS, seats } }));
     const row = (group: string, digit: string) => `id:conversation-group-${group} >> id:conversation-worker-${threadId(digit)}`;
     await app.waitFor(row("running", "6"));
+    // A chat of the sidebar opens the thread in its own terminal, not the other worker on the same issue.
+    await app.press("id:rail-chat-t2");
+    await app.waitFor("id:conversation-worker-thread");
+    expect(app.accessibility("id:rail-chat-t2")?.selected).toBe(true);
+    expect(app.accessibility("id:rail-chat-t1")?.selected).toBe(false);
+    expect(app.texts()).toContain("PR #602");
+    await app.press("id:conversation-back");
     expect(app.shows(`${row("running", "6")} >> text:PR #602`)).toBe(true);
     expect(app.shows(`${row("idle", "5")} >> text:PR #601`)).toBe(true);
 

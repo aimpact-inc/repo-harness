@@ -1,14 +1,17 @@
-import { computed, Text, View } from "nsh";
+import { computed, signal, Text, View } from "nsh";
 import { TitleBar } from "nsh/base";
 import { titleBar } from "nsh/desktop";
 import type { Workspace } from "../api/location";
 import type { OperatorStore } from "../api/client";
 import { registeredLabel } from "../api/reads";
+import type { HomeView } from "../features/home/home-view";
 import { t, type OperatorMessageKey } from "../i18n";
 import { LAYOUT } from "../theme/tokens";
-import { Button, Icon, Tooltip } from "../ui";
+import { Button, Icon, Popover, Tooltip } from "../ui";
 import { railWidth, type RailCollapseController } from "./NavRail";
-import { shownRepository } from "./repository";
+import { NewProjectDialog } from "./NewProjectDialog";
+import { currentRepository, openRepository } from "./repository";
+import { RepositoryList } from "./RepositoryList";
 
 const WORKSPACE_TITLE_KEY: Readonly<Record<Workspace, OperatorMessageKey>> = {
   home: "nav.home",
@@ -24,18 +27,65 @@ export interface OperatorHeaderProps {
   readonly store: OperatorStore;
   readonly rail: RailCollapseController;
   readonly origin: string | null;
+  readonly home: HomeView;
   readonly onRefresh: () => void;
 }
 
 // The sidebar toggle's cluster: `pl-2`, a 32 pt icon button and a small gap.
 const TOGGLE_CLUSTER_WIDTH = 44;
 
+/** The console's one repository switch. The sidebar's chats and each page of one repository follow it. */
+function RepositorySwitch(props: { readonly store: OperatorStore; readonly home: HomeView }) {
+  const open = signal(false);
+  const newProject = signal(false);
+  const current = computed(() => currentRepository(props.store));
+  const label = () => {
+    const id = current();
+    return id === null ? t("repository.select") : registeredLabel(props.store.repositories(), id);
+  };
+  return (
+    <>
+      <Popover
+        testID="header-repositories"
+        open={open()}
+        onOpenChange={(next) => open.set(next)}
+        align="start"
+        class="w-80 p-2"
+        trigger={
+          <Button
+            testID="header-repository"
+            variant="ghost"
+            size="sm"
+            class="min-w-0 shrink px-2"
+            accessibilityLabel={`${t("repository.select")}: ${label()}`}
+          >
+            <Icon name="folder-git-2" class="text-muted-foreground" />
+            <Text class="min-w-0 shrink line-clamp-1 text-sm font-medium text-foreground">{label()}</Text>
+            <Icon name="chevrons-up-down" class="size-3.5 text-muted-foreground" />
+          </Button>
+        }
+      >
+        <RepositoryList
+          repositories={props.store.repositories()}
+          reported={props.home.repositories}
+          shown={current()}
+          onOpen={(id) => {
+            open.set(false);
+            openRepository(props.store, id);
+          }}
+          onNewProject={() => {
+            open.set(false);
+            newProject.set(true);
+          }}
+        />
+      </Popover>
+      <NewProjectDialog open={newProject()} onOpenChange={(next) => newProject.set(next)} />
+    </>
+  );
+}
+
 export function OperatorHeader(props: OperatorHeaderProps) {
   const currentWorkspace = computed(() => props.store.location().workspace);
-  const repository = computed(() => {
-    const id = shownRepository(props.store);
-    return id === null ? null : registeredLabel(props.store.repositories(), id);
-  });
   const collapsed = computed(() => props.rail.collapsed(currentWorkspace()));
   // `TitleBar` pads its left end by the window controls' width; the toggle cluster then reaches the rail's edge, so the
   // breadcrumb starts where the page does.
@@ -60,16 +110,8 @@ export function OperatorHeader(props: OperatorHeaderProps) {
         </Tooltip>
       </View>
       <View class={`flex-1 flex-row items-center gap-1 min-w-0 ${collapsed() ? "pl-0" : "pl-6"}`}>
-        <If when={repository()}>
-          {(name) => (
-            <>
-              <Text testID="header-repository" class="min-w-0 line-clamp-1 text-sm text-muted-foreground">
-                {name()}
-              </Text>
-              <Icon name="chevron-right" class="size-3.5 text-muted-foreground" />
-            </>
-          )}
-        </If>
+        <RepositorySwitch store={props.store} home={props.home} />
+        <Icon name="chevron-right" class="size-3.5 shrink-0 text-muted-foreground" />
         <Text testID="header-workspace-title" class="shrink-0 text-sm font-medium text-foreground">
           {t(WORKSPACE_TITLE_KEY[currentWorkspace()])}
         </Text>

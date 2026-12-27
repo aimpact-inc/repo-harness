@@ -195,6 +195,9 @@ export interface OperatorStore {
    * the registry changed, or an address, does not set it. Null: nothing may ask for a conversation grant.
    */
   readonly conversationRepoId: Accessor<string | null>;
+  /** The worker thread that the user opened in that conversation. It ends with the conversation. */
+  readonly openThread: Accessor<ThreadPick | null>;
+  readonly pickThread: (pick: ThreadPick | null) => void;
   readonly repositories: Accessor<readonly OperatorRepositoryV1[]>;
   readonly staleRegistrations: Accessor<number>;
   readonly repositoriesError: Accessor<string | null>;
@@ -208,17 +211,23 @@ export interface OperatorStore {
   /** The user's choice in the repository switch. */
   readonly selectRepo: (repoId: string) => void;
   /** For a user action only. Without a registered repository it shows the page and opens nothing. */
-  readonly openConversation: (repoId: string | null) => void;
+  readonly openConversation: (repoId: string | null, thread?: ThreadPick) => void;
   readonly closeConversation: () => void;
   readonly refresh: (origin: string) => Promise<void>;
   /** Reads Dev Activity in the background. A failed or malformed read keeps the last good snapshot. */
   readonly readDevActivity: (origin: string, signalAbort: AbortSignal) => Promise<void>;
 }
 
+/** A thread by its id, or by the seat that runs it while no conversation was read. */
+export type ThreadPick =
+  | { readonly thread_id: string; readonly seat_ref: string | null }
+  | { readonly thread_id: null; readonly seat_ref: string };
+
 export function createOperatorStore(): OperatorStore {
   const location = signal<WorkspaceLocation>(DEFAULT_LOCATION);
   const selectedRepoId = signal<string | null>(null);
   const conversationRepoId = signal<string | null>(null);
+  const openThread = signal<ThreadPick | null>(null);
   const repositories = signal<readonly OperatorRepositoryV1[]>([]);
   const staleRegistrations = signal<number>(0);
   const repositoriesError = signal<string | null>(null);
@@ -228,9 +237,15 @@ export function createOperatorStore(): OperatorStore {
   const refreshTick = signal<number>(0);
   const lastRefreshedAt = signal<string | null>(null);
 
+  const closeConversation = () =>
+    batch(() => {
+      conversationRepoId.set(null);
+      openThread.set(null);
+    });
+
   const navigate = (next: WorkspaceLocation) => {
     batch(() => {
-      if (next.workspace !== "chat") conversationRepoId.set(null);
+      if (next.workspace !== "chat") closeConversation();
       location.set(next);
     });
   };
@@ -246,16 +261,15 @@ export function createOperatorStore(): OperatorStore {
     });
   };
 
-  const openConversation = (repoId: string | null) => {
+  const openConversation = (repoId: string | null, thread?: ThreadPick) => {
     batch(() => {
       navigate(CONVERSATION_LOCATION);
+      openThread.set(thread ?? null);
       if (repoId === null || !repositories().some((row) => row.repository_id === repoId)) return;
       if (repoId !== selectedRepoId()) selectRepo(repoId);
       conversationRepoId.set(repoId);
     });
   };
-
-  const closeConversation = () => conversationRepoId.set(null);
 
   const readDevActivity = async (origin: string, signalAbort: AbortSignal) => {
     const result = await getJson(origin, "/api/v1/dev-activity", decodeDevActivitySnapshot, signalAbort);
@@ -293,7 +307,7 @@ export function createOperatorStore(): OperatorStore {
             !reposResult.data.repositories.some((r) => r.repository_id === currentSelected)
           ) {
             // The next selection is not the user's choice, so it opens no conversation.
-            conversationRepoId.set(null);
+            closeConversation();
             selectedRepoId.set(reposResult.data.repositories[0]?.repository_id ?? null);
           } else if (
             currentSelected === null &&
@@ -324,6 +338,8 @@ export function createOperatorStore(): OperatorStore {
     location,
     selectedRepoId,
     conversationRepoId,
+    openThread,
+    pickThread: (pick) => openThread.set(pick),
     repositories,
     staleRegistrations,
     repositoriesError,

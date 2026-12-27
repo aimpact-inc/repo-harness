@@ -16,6 +16,36 @@ describe("Architecture page", () => {
     expect(app.shows("id:arch-layer-summary-pull-requests")).toBe(true);
   });
 
+  test("the map draws the sequence and the topology of the model", async () => {
+    const app = await open("../../test-entries/Batch3CEntry.tsx", { width: 1440, height: 900 });
+    await app.press("id:switch-arch");
+    await app.press("id:arch-base-sequence");
+    expect(app.shows("id:arch-flow-flow.dispatch")).toBe(true);
+
+    await app.press("id:arch-base-topology");
+    await app.press("id:arch-topology-base-process");
+    // The model deploys both capabilities on the daemon, so each has a row in its box.
+    const member = "id:arch-canvas-node-process.daemon/capability.core.board";
+    expect(app.shows(member)).toBe(true);
+    await app.press(member);
+    expect(app.texts()).toContain(translate("en", "architecture.sequence.runsIn", { place: "rh-operator" }));
+
+    await app.press("id:arch-topology-base-mount");
+    expect(app.texts()).toContain(translate("en", "architecture.topology.none.mount"));
+    await app.press("id:arch-topology-base-namespace");
+    expect(app.shows("id:arch-canvas-node-namespace.store")).toBe(true);
+  });
+
+  test("the inspector keeps its text when the language changes after a base map switch", async () => {
+    const app = await open("../../test-entries/Batch3CEntry.tsx", { width: 1440, height: 900 });
+    await app.press("id:switch-arch");
+    await app.waitFor(`text:${translate("en", "architecture.steward.light.unavailable")}`);
+    await app.press("id:arch-base-topology");
+    await app.press("id:switch-locale");
+    expect(app.texts()).toContain(translate("zh", "architecture.steward.light.unavailable"));
+    expect(app.texts()).toContain(translate("zh", "architecture.layer.changes.history_starts_today"));
+  });
+
   test("the history inspector follows the chosen node", async () => {
     const app = await open("../../test-entries/Batch3CEntry.tsx", { width: 1440, height: 900 });
     const node = "capability.core.operator";

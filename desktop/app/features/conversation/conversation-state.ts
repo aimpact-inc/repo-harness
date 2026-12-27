@@ -8,6 +8,7 @@ import {
   type ConversationViewV1,
   type OperatorConversationV1,
 } from "@rh/core/operator/conversation";
+import type { ThreadPick } from "../../api/client";
 import {
   closeConversation,
   feedbackProblem,
@@ -108,14 +109,23 @@ export interface ConversationController {
   readonly openPane: () => void;
 }
 
-export function createConversation(selected: Accessor<string | null>): ConversationController {
+/** The opened thread, kept by the shell: the sidebar opens a thread too, before its conversation is read. */
+export interface OpenThread {
+  readonly current: Accessor<ThreadPick | null>;
+  readonly pick: (pick: ThreadPick | null) => void;
+}
+
+const threadOf = (conversation: OperatorConversationV1 | null, pick: ThreadPick | null) =>
+  pick === null ? null : conversation?.workers.find((worker) =>
+    pick.thread_id === null ? worker.seat_ref === pick.seat_ref : worker.thread_id === pick.thread_id) ?? null;
+
+export function createConversation(selected: Accessor<string | null>, open: OpenThread): ConversationController {
   // A refresh of the repository list gives new objects. Only a new id may end the lease.
   const repositoryId = computed(selected);
   const view = signal<ConversationViewV1 | null>(null);
   const problem = signal<ConversationProblem | null>(null);
   const stale = signal(false);
   const connection = signal(0);
-  const picked = signal<string | null>(null);
   const focused = signal<{ readonly target: ConversationTarget; readonly action: ActionState } | null>(null);
 
   /** Takes the page away after a failed action. The page that the user acted on is the only one that it can touch. */
@@ -137,6 +147,12 @@ export function createConversation(selected: Accessor<string | null>): Conversat
       view.set(settleConversationRequest(view()!, request, answer.state === "ok" ? answer.conversation : null));
       problem.set(answer.state === "ok" ? null : answer);
       stale.set(false);
+      // The id keeps the thread open when its terminal ends and the seat goes away.
+      const pick = open.current();
+      if (pick?.thread_id === null && answer.state === "ok") {
+        const thread = threadOf(answer.conversation, pick);
+        if (thread !== null) open.pick(thread);
+      }
     };
 
     const read = (repository: string, mode: ConversationReadMode) => {
@@ -230,8 +246,9 @@ export function createConversation(selected: Accessor<string | null>): Conversat
     conversation,
     problem,
     stale,
-    workerId: picked,
-    pickWorker: (threadId) => picked.set(threadId),
+    workerId: computed(() => threadOf(conversation(), open.current())?.thread_id ?? null),
+    pickWorker: (threadId) =>
+      open.pick(conversation()?.workers.find((worker) => worker.thread_id === threadId) ?? null),
     reconnect: () => connection.update((n) => n + 1),
     composer,
     draftMoved,
