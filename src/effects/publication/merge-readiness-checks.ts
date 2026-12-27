@@ -241,6 +241,7 @@ function supersedeRequiredActionsCheckRuns(
   matches: readonly CommitCheck[],
   reader: ProviderReader,
   cachedRuns: Map<string, CachedRequiredCheckRun>,
+  unprotected = false,
 ): readonly CommitCheck[] {
   if (matches.length <= 1) return matches;
   const linked = matches.map(check => ({ check, link: isRepositoryActionsCheckRun(identity, check) }));
@@ -275,7 +276,8 @@ function supersedeRequiredActionsCheckRuns(
       id: check.id,
       started_at: check.started_at,
       completed_at: check.completed_at,
-      actions_run: cached.ok
+      // Separate dispatches can select different inputs. Neither proves that it replaces the other.
+      actions_run: cached.ok && !(unprotected && cached.facts.event === 'workflow_dispatch')
         ? {
           run_id: link.run_id,
           job_id: link.job_id,
@@ -340,8 +342,16 @@ export function protectedChecks(
     reader.fail('provider_data_incomplete', 'base branch rules are invalid');
   }
   const rules = pages.flat();
-  if (requiredStatusChecksAtBase === null && rules.length !== 0) {
-    reader.fail('provider_data_incomplete', 'the branch reports no protection but has applicable rules');
+  if (requiredStatusChecksAtBase === null) {
+    if (rules.length !== 0) reader.fail('provider_data_incomplete', 'the branch reports no protection but has applicable rules');
+    const applicable = rollup.filter(check => check.bucket !== 'skipping');
+    const checks = supersedeRequiredActionsCheckRuns(identity, applicable, reader, cachedRuns, true);
+    for (const check of checks) {
+      if (check.bucket !== 'pending' && parseIsoTimestampMs(check.completed_at) === null) {
+        reader.fail('provider_data_incomplete', 'head check completion time is unavailable');
+      }
+    }
+    return [...checks];
   }
   for (const value of rules) {
     const rule = reader.object(value, 'base branch rule');
@@ -354,10 +364,7 @@ export function protectedChecks(
       add(check.context, check.integration_id ?? null);
     }
   }
-  if (requiredApps.size === 0) {
-    if (requiredStatusChecksAtBase !== null) reader.fail('provider_data_incomplete', 'base protection has no required check contexts');
-    for (const check of rollup) if (check.bucket !== 'skipping') add(check.name, null);
-  }
+  if (requiredApps.size === 0) reader.fail('provider_data_incomplete', 'base protection has no required check contexts');
   const statusContexts = new Set(rollup.filter(check => check.kind === 'status').map(check => check.name));
   const pinnedStatusTargets: { readonly name: string; readonly app_id: number }[] = [];
   for (const [name, apps] of requiredApps) {
@@ -382,13 +389,6 @@ export function protectedChecks(
       if (matches.length === 0) reader.fail('provider_data_incomplete', `protected check context is missing: ${name}`,
         undefined, 'a base protection required_status_checks context is missing from the required checks');
       for (const check of supersedeRequiredActionsCheckRuns(identity, matches, reader, cachedRuns)) checks.add(check);
-    }
-  }
-  if (requiredStatusChecksAtBase === null) {
-    for (const check of checks) {
-      if (check.bucket !== 'pending' && parseIsoTimestampMs(check.completed_at) === null) {
-        reader.fail('provider_data_incomplete', 'head check completion time is unavailable');
-      }
     }
   }
   return [...checks];

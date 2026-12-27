@@ -7478,9 +7478,19 @@ describe('board required check on an unprotected base', () => {
   const lint = { ...pass, name: 'Lint', id: 43, app: { id: 23, slug: 'lint' }, details_url: null };
   const skipped = { ...lint, conclusion: 'skipped' };
   const branch = { name: 'main', protected: false, commit: { sha: 'b'.repeat(40) } };
+  const dispatches = (firstPlatform: string | null, secondPlatform: string) => [
+    { id: 52060603856, created_at: '2026-11-02T21:20:00Z', conclusion: firstPlatform, jobs: [
+      { id: 51, name: 'platform', conclusion: firstPlatform, completed_at: firstPlatform === null ? null : '2026-11-02T21:25:00Z' },
+      { id: 52, name: 'check', conclusion: 'skipped', completed_at: '2026-11-02T21:20:00Z' },
+    ] },
+    { id: 52060608704, created_at: '2026-11-02T21:26:00Z', conclusion: 'success', jobs: [
+      { id: 53, name: 'platform', conclusion: secondPlatform, completed_at: '2026-11-02T21:27:00Z' },
+      { id: 54, name: 'check', conclusion: 'success', completed_at: completed },
+    ] },
+  ];
   const evidence = (options: {
     runs?: readonly Json[]; protection?: GhAnswer; branch?: Json; rules?: unknown; policy?: GhAnswer; dual?: boolean;
-    attempt?: Json; total?: number; statuses?: Json;
+    attempt?: Json; total?: number; statuses?: Json; dispatches?: ReturnType<typeof dispatches>;
   } = {}): BoardCollectInput => {
     const protection = options.protection ?? unprotected;
     let head: string;
@@ -7498,6 +7508,10 @@ describe('board required check on an unprotected base', () => {
     }, { protection: () => protection, policy: options.policy ?? POLICY_ON }));
     const provider = recordedReadinessGh(() => false);
     const json = (body: unknown) => ({ status: 0, stdout: JSON.stringify(body) });
+    const dispatched = options.dispatches?.flatMap(run => run.jobs.map(job => ({
+      ...pass, ...job, status: job.conclusion === null ? 'in_progress' : 'completed', check_suite: { id: run.id },
+      details_url: `https://github.com/Ancienttwo/repo-harness/actions/runs/${run.id}/job/${job.id}`,
+    })));
     const host: BoardHostPortsV1 = { ...input.host, seatTerminals: () => ({ status: 'observed', terminals: [] }),
       hcVersion: () => ({ status: 'observed', version: HC_MIN_VERSION }) };
     return { ...input, host, readiness: undefined, gh_runner: args => {
@@ -7507,8 +7521,18 @@ describe('board required check on an unprotected base', () => {
       if (path.endsWith('/branches/main')) return json(options.branch ?? branch);
       if (path.includes('/rules/branches/')) return json(options.rules ?? [[]]);
       if (path.endsWith('/actions/runs/41') && options.attempt) return json({ ...JSON.parse(provider(args).stdout), ...options.attempt });
+      for (const { jobs, ...run } of options.dispatches ?? []) {
+        if (path.endsWith(`/actions/runs/${run.id}`)) {
+          const original = provider(['api', 'repos/Ancienttwo/repo-harness/actions/runs/41']);
+          return json({ ...JSON.parse(original.stdout), ...run, workflow_id: 17, event: 'workflow_dispatch',
+            status: run.conclusion === null ? 'in_progress' : 'completed' });
+        }
+        if (path.endsWith(`/actions/runs/${run.id}/attempts/1/jobs?per_page=30&page=1`)) {
+          return json({ total_count: jobs.length, jobs: jobs.map(job => ({ ...job, steps: [] })) });
+        }
+      }
       if (path.includes('/check-runs?')) {
-        const runs = (options.runs ?? [pass, skipped]).map(run => ({ head_sha: head, ...run }));
+        const runs = (dispatched ?? options.runs ?? [pass, skipped]).map(run => ({ head_sha: head, ...run }));
         return json([{ total_count: options.total ?? runs.length, check_runs: runs }]);
       }
       if (path.includes('/status?')) return json([{ sha: head, total_count: 0, statuses: [], ...options.statuses }]);
@@ -7525,6 +7549,31 @@ describe('board required check on an unprotected base', () => {
     expect(await boardMergeModule.readBoardMergeDecision(input, 1491)).toEqual({ pr: 1491, eligible: true });
     expect(await boardMergeModule.readBoardMergeDecision(evidence({ dual: true }), 1491)).toMatchObject({ eligible: false, reason: 'not_accepted' });
     expect(await boardMergeModule.readBoardMergeDecision(evidence({ policy: POLICY_OFF }), 1491)).toMatchObject({ eligible: false, reason: 'acceptance_merge_off' });
+  });
+
+  test.each(['skipped', 'neutral'])('same-workflow dispatches keep real passes beside a %s sibling', async sibling => {
+    const board = await collectBoard(evidence({ dispatches: dispatches('success', sibling) }));
+    const pr = board.pull_requests.find(entry => entry.number === 1491)!;
+    expect({ check: pr.required_check, blockers: pr.merge_readiness?.blockers, failures: pr.merge_readiness?.check_failures }).toEqual({
+      check: { status: 'success', completed_at: completed, contexts: [{ name: 'platform', status: 'success' }, { name: 'check', status: 'success' }] },
+      blockers: [], failures: [],
+    });
+    expect(pr.merge_readiness?.ready).toBe(true);
+    expect(pr.acceptance).toMatchObject({ status: 'accepted', via: 'tier_low', accepted_at: completed });
+    expect(boardMergeDecisions(board).find(entry => entry.pr === 1491)?.eligible).toBe(true);
+  });
+
+  test.each([
+    ['failure', 'success', 'failure', 'checks_failed'],
+    ['cancelled', 'success', 'failure', 'checks_failed'],
+    [null, 'skipped', 'pending', 'checks_pending'],
+  ] as const)('same-workflow dispatches preserve platform %s beside %s', async (first, second, status, blocker) => {
+    const board = await collectBoard(evidence({ dispatches: dispatches(first, second) }));
+    const pr = board.pull_requests.find(entry => entry.number === 1491)!;
+    expect(pr.merge_readiness).toMatchObject({ ready: false, blockers: [{ code: blocker }] });
+    expect(pr.required_check).toMatchObject({ status, contexts: [{ name: 'platform', status }, { name: 'check', status: 'success' }] });
+    expect(pr.acceptance.status).toBe('not_accepted');
+    expect(boardMergeDecisions(board).find(entry => entry.pr === 1491)?.eligible).toBe(false);
   });
 
   const requiredBuild = { type: 'required_status_checks', parameters: {
