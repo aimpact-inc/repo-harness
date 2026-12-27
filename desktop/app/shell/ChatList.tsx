@@ -21,6 +21,8 @@ export function ChatList(props: { readonly store: OperatorStore; readonly facts:
     const id = repository();
     return id === null ? [] : chatRows(id, props.facts);
   });
+  // Two seats can work on one issue; then only the terminal tells their chats apart.
+  const terminal = (row: ChatRow) => (rows().some((other) => other !== row && other.name === row.name) ? row.address : null);
   const isOpen = (row: ChatRow) => {
     if (props.store.conversationRepoId() === null) return false;
     const thread = props.store.openThread();
@@ -43,7 +45,7 @@ export function ChatList(props: { readonly store: OperatorStore; readonly facts:
                   testID={`rail-chat-${row().address}`}
                   size="sm"
                   isActive={isOpen(row())}
-                  accessibilityLabel={[row().name, row().host, t(`conversation.state.${row().state}`)].join(", ")}
+                  accessibilityLabel={[row().name, terminal(row()), row().host, t(`conversation.state.${row().state}`)].filter(Boolean).join(", ")}
                   onPress={() => {
                     const { seat_ref } = row();
                     props.store.openConversation(
@@ -53,6 +55,9 @@ export function ChatList(props: { readonly store: OperatorStore; readonly facts:
                   }}
                 >
                   <Text class="flex-1 min-w-0 line-clamp-1 text-sm text-sidebar-foreground">{row().name}</Text>
+                  <If when={terminal(row())}>
+                    {(address) => <Text class="shrink-0 font-mono text-xs text-muted-foreground">{address()}</Text>}
+                  </If>
                   <Text class={`shrink-0 text-xs ${STATE_CLASS[row().state]}`}>
                     {t(`conversation.state.${row().state}`)}
                   </Text>

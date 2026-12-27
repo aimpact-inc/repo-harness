@@ -289,6 +289,7 @@ describe("Sidebar", () => {
           seat("t3", "gatekeeper"),
           seat("t2", "worker-opus-high", { issue: 812 }),
           seat("t4", "worker-neon-high", { issue: 813, status: "blocked", status_kind: "blocked" }),
+          seat("t5", "worker-neon-high", { issue: 813 }),
           seat("t1", "orchestrator"),
         ]),
       },
@@ -302,6 +303,9 @@ describe("Sidebar", () => {
     expect(top("t1")).toBeLessThan(top("t4"));
     expect(top("t4")).toBeLessThan(top("t2"));
     expect(says(app, "rail-chat-t4", zh("conversation.state.stuck"))).toBe(true);
+    // Two seats on one issue show their terminals.
+    expect(app.texts()).toContain("t5");
+    expect(app.texts()).not.toContain("t2");
     // A review seat has no thread in the conversation.
     expect(app.shows("id:rail-chat-t3")).toBe(false);
     expect(app.shows("id:conversation-page")).toBe(false);

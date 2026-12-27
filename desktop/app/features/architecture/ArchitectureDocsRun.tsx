@@ -81,7 +81,7 @@ export function ArchitectureDocsRunStatus(props: { readonly runs: ArchitectureDo
   const step = () => (run() as { readonly view: ArchitectureDocsViewV1 | null } | null)?.view?.step ?? "prepare";
   const dismiss = () => props.runs.dismiss(props.repositoryId);
   return (
-    <View>
+    <>
       <If when={run()?.state === "running"}>
         <View testID="arch-docs-run-running" class="flex-row flex-wrap items-center gap-x-3 gap-y-1">
           <Spinner label={t(`architecture.docsRun.step.${step()}` as OperatorMessageKey)} />
@@ -96,6 +96,6 @@ export function ArchitectureDocsRunStatus(props: { readonly runs: ArchitectureDo
           </Alert>
         )}
       </If>
-    </View>
+    </>
   );
 }
