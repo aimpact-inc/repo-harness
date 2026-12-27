@@ -3,7 +3,7 @@ import { execFileSync } from 'child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
-import { acceptanceReceiptPath } from '../../scripts/acceptance-receipt';
+import { acceptanceReceiptPath } from '../../src/effects/review/acceptance-receipt';
 import {
   gatesDirectoryName,
   resolveRepositoryIdentity,

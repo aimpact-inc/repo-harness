@@ -3,7 +3,7 @@ import { readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { recordFixtureAcceptance } from './helpers/repo-fixture';
 import { seedAcceptanceFixture } from './helpers/verification-plan-fixture';
-import { verifyAcceptance } from '../scripts/acceptance-receipt';
+import { verifyAcceptance } from '../src/effects/review/acceptance-receipt';
 
 const paths: string[] = [];
 afterEach(() => { for (const path of paths.splice(0)) rmSync(path, { recursive: true, force: true }); });

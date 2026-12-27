@@ -1,14 +1,12 @@
 import { requireHome } from "../../../effects/repo-harness-home";
 import { existsSync, lstatSync, readFileSync } from "fs";
-import { delimiter, dirname, join } from "path";
-import { fileURLToPath } from "url";
+import { delimiter, join } from "path";
 import type { InstallTargetSpec } from "../install";
 import { runProcess as runBoundedProcess } from "../../../effects/process-runner";
 import type { PluginId } from "../../../core/skill-surface/plugin-manifest";
 import type { SkillSurfaceCatalog, SkillSurfaceHost } from "../../../core/skill-surface/catalog";
 import type { GlobalRuntimeResult, GlobalRuntimeStep } from './types';
 
-const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 
 /** Groups external catalog packages by provider for the managed Mermaid refresh path. */
 export function externalSkillGroupsFromCatalog(catalog: SkillSurfaceCatalog): ReadonlyMap<string, readonly string[]> {
@@ -22,9 +20,6 @@ export function externalSkillGroupsFromCatalog(catalog: SkillSurfaceCatalog): Re
   return groups;
 }
 
-export function defaultSourceRoot(): string {
-  return join(SCRIPT_DIR, "..", "..", "..", "..");
-}
 export function runProcess(
   command: string,
   args: string[],

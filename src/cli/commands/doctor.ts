@@ -23,6 +23,7 @@ import { hashManagedTree, installedCopyTreeOptions } from '../../effects/managed
 import { readSkillSurfaceCatalog } from '../../effects/skill-catalog';
 import type { SkillProjectionRow, SkillProjectionState } from '../../core/skill-surface/projection-state';
 import { MIN_PI_VERSION, PI_UPGRADE_HINT, piVersionSupported, type PiCapability, type PiHostUnavailableCode } from '../../pi/compat';
+import { PACKAGE_ROOT } from '../installer/package-root';
 import { piPackagePresent } from '../installer/pi-package';
 import { piExecutable, piExecutableIssue, type PiResolutionOptions } from '../../effects/pi-executable';
 import { PiProbeTimeoutError, piProviderAuthStatus, probeInstalledPi } from '../../effects/pi-host-probe';
@@ -38,7 +39,6 @@ import { isRecord } from '../../core/evidence/is-record';
 import * as os from 'os';
 import * as path from 'path';
 import { spawnSync } from 'child_process';
-import { fileURLToPath } from 'url';
 import { CODEX_HOOK_TRUST_STEP } from '../installer/targets/codex';
 import { ALL_TARGETS } from '../installer/targets/registry';
 import { CLI_VERSION, formatManagedHookProjectionMismatch, inspectManagedProjection, readRepoStatus, type StatusReport } from './status';
@@ -63,7 +63,6 @@ import { readTierModels } from '../../effects/board/seats-dispatch/seats-pool-st
 import { MAGPIE_BASE_URL, MAGPIE_PORT, MAGPIE_PROVIDER } from '../../effects/review/magpie-endpoint';
 import { checkAntigravityGlobalRules, checkAntigravityHooks, checkAntigravitySkills } from '../installer/targets/antigravity';
 
-const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const MIN_CODEX_CLI_VERSION = '0.144.0';
 const UPDATE_CHECK_ENV = 'REPO_HARNESS_CHECK_UPDATES';
 

@@ -18,8 +18,7 @@ import { receiptSkeleton, validateReviewPublishReceipt } from '../src/core/revie
 import { prepareChangeAssessment } from '../src/effects/review/change-assessment';
 import { applyReviewerDisagreement, assessChange, buildReviewSelectionPacket } from '../src/core/review/change-assessment';
 import { executeAdmittedVerification, evaluateAdmittedVerification, materializeVerificationExecutionReport } from '../src/effects/evidence/verification-execution';
-import { acceptanceContext, authorityFingerprint, acceptanceReceiptPath, acceptanceVerificationObservationPath, inspectAcceptanceEvidence, inspectAcceptanceCurrentBinding, projectAcceptance, recordAcceptance, recordUserWaiverAcceptance, recordUserWaiverGrant, revokeUserWaiverGrant, verifyAcceptance, verifyUserWaiverGrant } from '../scripts/acceptance-receipt';
-import { readAcceptanceReceiptRecord } from '../src/effects/review/acceptance-receipt';
+import { acceptanceContext, authorityFingerprint, acceptanceReceiptPath, acceptanceVerificationObservationPath, inspectAcceptanceEvidence, inspectAcceptanceCurrentBinding, projectAcceptance, readAcceptanceReceiptRecord, recordAcceptance, recordUserWaiverAcceptance, recordUserWaiverGrant, revokeUserWaiverGrant, verifyAcceptance, verifyUserWaiverGrant } from '../src/effects/review/acceptance-receipt';
 import { reviewResultPath } from '../src/effects/review/acceptance-receipt-store';
 import { assertionThenPassedEvidence, productFailureEvidence } from './helpers/required-check-evidence-fixture';
 import { installFakeGh, passingScenario, POLICY_COVERAGE, PR, REPOSITORY, REPOSITORY_ID } from './helpers/publication-merge-fake-gh';
@@ -441,7 +440,7 @@ async function verifyReceiptAfterWriteFault(fault: 'observation' | 'writer exit'
     import * as fs from 'fs';
     import { basename, dirname } from 'path';
     import { spyOn } from 'bun:test';
-    import { recordAcceptance, verifyAcceptance } from ${JSON.stringify(resolve(import.meta.dir, '../scripts/acceptance-receipt.ts'))};
+    import { recordAcceptance, verifyAcceptance } from ${JSON.stringify(resolve(import.meta.dir, '../src/effects/review/acceptance-receipt.ts'))};
     const input = ${JSON.stringify(input)};
     const replies = ${JSON.stringify(providerReplies)};
     input.authority.runner = args => replies[args[3]];

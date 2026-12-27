@@ -4,7 +4,7 @@ import { createHash } from 'crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'fs';
 import { dirname, isAbsolute, join } from 'path';
 import { fileURLToPath } from 'url';
-import { acceptanceReceiptPath, resolveProtectedGitRuntime } from './acceptance-receipt';
+import { acceptanceReceiptPath, resolveProtectedGitRuntime } from '../src/effects/review/acceptance-receipt';
 import { KEY_BEGIN } from '../src/core/security/secret-tokens';
 import { collectPullRequestMergeReadiness } from '../src/effects/publication/merge-readiness';
 import { resolveTrustedGhExecutable } from '../src/effects/runtime/trusted-executable';

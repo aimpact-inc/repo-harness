@@ -1,9 +1,7 @@
 import { spawnSync } from 'child_process';
-import * as path from 'path';
-import { fileURLToPath } from 'url';
+import { PACKAGE_ROOT } from '../installer/package-root';
 
 const PACKAGE_NAME = 'repo-harness';
-const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const LATEST_VERSION_ENV = 'REPO_HARNESS_LATEST_VERSION';
 const VERSION_SHAPE = /^v?\d+\.\d+\.\d+(?:[-+].*)?$/;
 

@@ -61,9 +61,8 @@ export type AttestedImportResult = AttestedImportSuccess | AttestedImportFailure
 
 /**
  * The minimal, structural shape of an AcceptanceReceipt this module needs.
- * Deliberately not imported from `scripts/acceptance-receipt.ts` -- `src/`
- * must not depend on `scripts/`. Any object with this shape, including a
- * real `AcceptanceReceipt`, satisfies it structurally.
+ * Any object with this shape, including a real `AcceptanceReceipt`, satisfies
+ * it structurally.
  */
 export type AttestedReceiptInput = Pick<AcceptanceReceipt, 'actor' | 'summary' | 'findings'
   | 'subject_sha256' | 'target_revision' | 'issued_at' | 'campaign_sha256' | 'admission_sha256' | 'grant_sha256'> & { readonly disposition: string; readonly reviewer: string; readonly source: string };

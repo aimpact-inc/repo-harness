@@ -1,6 +1,7 @@
 import { bunGlobalPackageRoot, isBunGlobalPackageSource } from "../installer/skill-projection";
 import type { InstallProfile } from '../../effects/host-config/install-state';
 import { REMOTE_ONLY_GUIDANCE } from '../installer/command-environment';
+import { PACKAGE_ROOT } from '../installer/package-root';
 import { architecturePort, isArchitectureUnavailable } from '../../core/architecture/contracts';
 /**
  * Existing-repo harness adoption implementation.
@@ -20,8 +21,7 @@ import {
   existsSync,
   readFileSync,
 } from "fs";
-import { dirname, join, resolve } from "path";
-import { fileURLToPath } from "url";
+import { join, resolve } from "path";
 import type { InstallTargetSpec } from "./install";
 import {
   hostSkillPlacements as catalogHostSkillPlacements,
@@ -37,9 +37,6 @@ import { runProcess as runBoundedProcess } from "../../effects/process-runner";
 import { validateRepoAdoptionTarget } from "../repo-adoption/target";
 import { runAdoptionApply, runAdoptionPlan } from "./adoption-plan";
 import type { AdoptionMode } from "../../core/adoption/modes";
-
-const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = resolve(SCRIPT_DIR, "..", "..", "..");
 
 /**
  * Host-scoped skills bundled under `assets/skills/<skill>`. The cross-review
@@ -267,7 +264,7 @@ function architectureReadinessStep(repoRoot: string, selected: boolean, env: Nod
 export function runInit(
   opts: InitCommandOptions,
 ): InitCommandResult {
-  const sourceRoot = resolve(opts.sourceRoot ?? REPO_ROOT);
+  const sourceRoot = resolve(opts.sourceRoot ?? PACKAGE_ROOT);
   const repoRoot = resolve(opts.repo ?? process.cwd());
   const commandEnv = opts.env;
   const apply = opts.apply !== false;
@@ -322,7 +319,7 @@ export function runInit(
 
   if (apply && verify) {
     const verifyEnv = { ...(commandEnv ?? process.env), REPO_HARNESS_SOURCE_ROOT: sourceRoot };
-    const verifyStep = runProcess("bun", [join(REPO_ROOT, "src/cli/index.ts"), "run", "check-context-files"], repoRoot, verifyEnv);
+    const verifyStep = runProcess("bun", [join(PACKAGE_ROOT, "src/cli/index.ts"), "run", "check-context-files"], repoRoot, verifyEnv);
     steps.push(withStepName(verifyStep, "verify repo harness", "rh run check-context-files"));
   } else {
     steps.push({ step: "verify repo harness", status: "skipped" });

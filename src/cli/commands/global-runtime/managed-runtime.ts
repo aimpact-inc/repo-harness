@@ -1,5 +1,6 @@
 import { parseJsonText } from "../../../core/evidence/file-syntax";
 import type { RuntimeTransactionContext } from '../../../effects/locking/runtime-transaction-lock';
+import { PACKAGE_ROOT } from "../../installer/package-root";
 import { bunGlobalPackageRoot } from "../../installer/skill-projection";
 import { architecturePort, isArchitectureUnavailable } from '../../../core/architecture/contracts';
 import { globalConfigurationWriter } from '../../../effects/configuration/global-configuration';
@@ -7,7 +8,7 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from "fs";
 import { dirname, join, resolve, sep, win32 } from "path";
 import type { PluginId } from "../../../core/skill-surface/plugin-manifest";
 import { bindBunRuntimeEnv, resolveBunExecutable } from './bun-runtime';
-import { commandEnv, defaultSourceRoot, homeDir, packageVersion, runProcess, withStepName } from './shared';
+import { commandEnv, homeDir, packageVersion, runProcess, withStepName } from './shared';
 import type { GlobalRuntimeOptions, GlobalRuntimeStep } from './types';
 
 export interface PackageManifest {
@@ -222,7 +223,7 @@ export function configureArchitectureProjection(env: NodeJS.ProcessEnv, plugins:
 export function verifyInstalledManagedRuntime(
   opts: Pick<GlobalRuntimeOptions, 'sourceRoot' | 'cwd' | 'env'> & { readonly plugins: readonly PluginId[] },
 ): GlobalRuntimeStep {
-  const sourceRoot = opts.sourceRoot ?? defaultSourceRoot();
+  const sourceRoot = opts.sourceRoot ?? PACKAGE_ROOT;
   const version = packageVersion(sourceRoot);
   if (!version) {
     return { step: 'verify managed runtime dependencies', status: 'failed', detail: `package version is unavailable from ${sourceRoot}` };

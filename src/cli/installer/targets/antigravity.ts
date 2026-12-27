@@ -1,8 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { basename, dirname, join, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { parseJsonText } from '../../../core/evidence/file-syntax';
 import { isRecord } from '../../../core/evidence/is-record';
@@ -53,10 +52,9 @@ import {
 import { antigravitySeatAgentRecords, defaultPluginSelection, readInstallState, unrecordedAntigravitySeatAgents } from '../install-profile';
 import { enabledPlugins } from '../../../effects/host-config/install-state';
 import { buildAntigravityHooks } from '../managed-entries';
+import { PACKAGE_ROOT } from '../package-root';
 import { bunGlobalPackageRoot, skillLinkMatches } from '../skill-projection';
 import type { AgentTarget, InstallOptions, TargetId, WriteResult } from '../types';
-
-const PACKAGE_ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
 
 /** Canonical package root whose catalog, global rules template, and bundled skills Antigravity projects. */
 export function antigravitySourceRoot(env: NodeJS.ProcessEnv = process.env): string {
@@ -65,7 +63,8 @@ export function antigravitySourceRoot(env: NodeJS.ProcessEnv = process.env): str
     && existsSync(join(globalRoot, 'package.json'))
     && existsSync(join(globalRoot, 'assets', 'skill-commands', 'manifest.json'))
     ? globalRoot
-    : PACKAGE_ROOT;
+    // Recorded router links end with the separator. Another target string makes the gate replace a restored link and claim it.
+    : PACKAGE_ROOT + sep;
 }
 
 /** Validates no-symlink boundaries for the Antigravity surfaces managed on this host. */
