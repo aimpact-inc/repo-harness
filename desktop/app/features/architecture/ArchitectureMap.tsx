@@ -374,7 +374,7 @@ function pullRequestImpactGapText(
 }
 
 /** Background map revalidation interval once the first snapshot has arrived. */
-const ARCHITECTURE_MAP_REFRESH_INTERVAL_MS = 15_000;
+const ARCHITECTURE_MAP_REFRESH_INTERVAL_MS = 5_000;
 
 /** A plain function, not a component: a component body runs one time, so its choice would keep the first layer. */
 function layerSummary(props: {
@@ -668,7 +668,8 @@ export function ArchitectureMap(props: {
           curShown?.repositoryId === repoId
           && JSON.stringify(curShown.map) === JSON.stringify({ ...next.map, collected_at: curShown.map.collected_at })
         ) {
-          result.set({ repositoryId: repoId, read: next });
+          // An equal map draws nothing again; only the end of a failed read is news.
+          if (result()?.read.state !== "ok") result.set({ repositoryId: repoId, read: next });
         } else {
           shown.set({ repositoryId: repoId, map: next.map });
           result.set({ repositoryId: repoId, read: next });

@@ -6,6 +6,7 @@ import type {
   ArchitectureWorktreeConstraintsV1,
 } from "@rh/core/operator/architecture-map";
 import { translate } from "../../i18n";
+import type { ArchitectureContractDriftViewV1, ArchitectureIntentMeasurement } from "@rh/core/operator/architecture-steward";
 import type { WorktreeState } from "./architecture-worktree";
 
 describe("Architecture page", () => {
@@ -46,10 +47,10 @@ describe("Architecture page", () => {
   test("the inspector keeps its text when the language changes after a base map switch", async () => {
     const app = await open("../../test-entries/Batch3CEntry.tsx", { width: 1440, height: 900 });
     await app.press("id:switch-arch");
-    await app.waitFor(`text:${translate("en", "architecture.steward.light.unavailable")}`);
+    await app.waitFor(`text:${translate("en", "architecture.steward.intent.readFailed")}`);
     await app.press("id:arch-base-topology");
     await app.press("id:switch-locale");
-    expect(app.texts()).toContain(translate("zh", "architecture.steward.light.unavailable"));
+    expect(app.texts()).toContain(translate("zh", "architecture.steward.intent.readFailed"));
     expect(app.texts()).toContain(translate("zh", "architecture.layer.changes.history_starts_today"));
   });
 
@@ -154,7 +155,16 @@ function liveMap(repository: string, worktree: ArchitectureWorktreeConstraintsV1
   };
 }
 
-interface Answer { readonly worktree: ArchitectureWorktreeConstraintsV1; readonly commit?: string; readonly delay?: number; readonly down?: boolean; readonly directionMissing?: boolean }
+interface Answer { readonly worktree: ArchitectureWorktreeConstraintsV1; readonly commit?: string; readonly delay?: number; readonly down?: boolean; readonly directionMissing?: boolean; readonly drift?: ArchitectureContractDriftViewV1 }
+
+const drift = (measurement: ArchitectureIntentMeasurement, light: ArchitectureContractDriftViewV1["light"], digest: string): ArchitectureContractDriftViewV1 => ({
+  protocol: 2, kind: "architecture_contract_drift", repository_id: "repo_0123456789abcdef", base_sha: HEAD, head_sha: HEAD, measurement, light,
+  auto_extinguish_ready: light === "green",
+  active_intents: measurement === "evaluated" ? [{ id: "local-first-desktop", title: "Local-First Desktop Isolation" }] : [],
+  blockers: [], advisories: [],
+  provenance: { comparison_scope: "head-to-worktree", projection_fresh: true, files_evaluated: 1, hunks_evaluated: 1 },
+  packet_digest: `sha256:${digest.repeat(64)}`,
+});
 
 /** The open page, with the answers of the Operator map route. `answer` waits for the page's own next read. */
 async function openLive(first: Answer) {
@@ -164,6 +174,7 @@ async function openLive(first: Answer) {
     height: 1100,
     clock: {},
     network: {
+      "http://127.0.0.1:43123/api/v1/repositories/*/architecture/drift": () => (current.drift ? { body: current.drift } : { error: "offline" }),
       "http://127.0.0.1:43123/api/v1/repositories/*/architecture/map": (request) => {
         const repository = /repositories\/([^/]+)\//u.exec(request.url)![1]!;
         const { worktree, commit, delay, down, directionMissing } = current;
@@ -179,7 +190,7 @@ async function openLive(first: Answer) {
   return {
     app,
     set: (next: Answer) => { current = next; },
-    answer: async (next: Answer) => { current = next; await app.clock!.runFor(15_100); },
+    answer: async (next: Answer) => { current = next; await app.clock!.runFor(5_100); },
     state: () => app.texts("id:arch-worktree-state").join(" "),
     text: () => app.texts().join("\n"),
     /** Presses the middle of the violation edge, which runs 18 px right of the boxes. */
@@ -319,6 +330,60 @@ describe("Architecture page: working tree", () => {
     expect(text()).toContain(translate("en", "architecture.inspector.noneMeasured"));
   });
 
+  test("the intent badge has a color only for an evaluated intent", async () => {
+    const worktree = constraints();
+    const { app, answer, text } = await openLive({ worktree, drift: drift("evaluated", "green", "1") });
+    const intent = "id:arch-steward-intent";
+    const color = () => app.viewStyle(intent)!.backgroundColor ?? null;
+    const shows = (state: "green" | "yellow" | "red" | "unconfigured" | "unavailable" | "readFailed") =>
+      expect(app.texts(intent).join(" ")).toBe(translate("en", `architecture.steward.intent.${state}`));
+    await app.waitFor(intent);
+    shows("green");
+    expect(color()).toEqual(app.viewStyle("id:arch-worktree-state")!.backgroundColor);
+    await answer({ worktree, drift: drift("evaluated", "yellow", "2") });
+    shows("yellow");
+    expect(color()).not.toBeNull();
+    await answer({ worktree, drift: drift("evaluated", "red", "3") });
+    shows("red");
+    expect(color()).not.toBeNull();
+
+    // archctx sends a light with each state; only an evaluated one is a result.
+    await answer({ worktree, drift: drift("unconfigured", "yellow", "4") });
+    shows("unconfigured");
+    expect(color()).toBeNull();
+    expect(text()).toContain(translate("en", "architecture.steward.intent.configure"));
+    await answer({ worktree, drift: drift("unavailable", "red", "5") });
+    shows("unavailable");
+    expect(color()).toBeNull();
+    await answer({ worktree });
+    shows("readFailed");
+    expect(color()).toBeNull();
+  });
+
+  test("a new violation stays visible beside an intent that is not configured", async () => {
+    const { app, state } = await openLive({
+      worktree: constraints({ findings: [finding("introduced")] }), drift: drift("unconfigured", "yellow", "1"),
+    });
+    await app.waitFor("id:arch-steward-intent");
+    expect(app.texts("id:arch-steward-intent").join(" ")).toBe(translate("en", "architecture.steward.intent.unconfigured"));
+    expect(state()).toBe(label("violated"));
+    expect(app.texts(`id:arch-canvas-node-${CAPABILITY}`).join(" ")).toContain("+1");
+    expect(app.texts("id:arch-worktree-finding-0").join(" ")).toContain(translate("en", "architecture.worktree.change.introduced"));
+  });
+
+  test("an unchanged map draws nothing again", async () => {
+    const answered = { worktree: constraints({ findings: [finding("introduced")] }), drift: drift("unconfigured", "yellow", "1") };
+    const { app, answer } = await openLive(answered);
+    await app.press("id:arch-base-layers");
+    await answer(answered);
+    const reads = () => app.requests().filter((request) => request.url.endsWith("/architecture/map")).length;
+    const [before, readBefore] = [app.workCounts(), reads()];
+    await answer(answered);
+    await answer(answered);
+    expect(reads()).toBeGreaterThan(readBefore + 1);
+    expect(app.workCounts()).toEqual(before);
+  });
+
   test("a new commit of the same model keeps the selection and the zoom", async () => {
     const { app, answer, text } = await openLive({ worktree: constraints() });
     await app.press("id:arch-canvas-out");
@@ -337,11 +402,12 @@ describe("Architecture page: working tree", () => {
     await app.press("id:arch-live-refresh");
     set({ worktree: constraints() });
     await app.press("id:arch-live-refresh");
-    await app.clock!.runFor(5_000);
+    // After the late answer, before the page's next read, which would hide a wrong replacement.
+    await app.clock!.runFor(4_000);
     expect(state()).toBe(label("verified"));
 
     set({ worktree: constraints({ findings: [finding("introduced")] }) });
-    await app.clock!.runFor(15_100);
+    await app.clock!.runFor(5_100);
     expect(state()).toBe(label("violated"));
     set({ worktree: constraints(), delay: 3_000 });
     await app.press("id:arch-live-other");

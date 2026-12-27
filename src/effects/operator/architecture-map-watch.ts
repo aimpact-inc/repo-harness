@@ -15,7 +15,7 @@ import { readRepoHarnessRegistryStrictSnapshot } from '../repo-registry';
 
 /** The gap between two checks, and the quiet period: a tree counts as changed when two checks in a row see the same new state. */
 export const ARCHITECTURE_MAP_WATCH_INTERVAL_MS = 2_000;
-/** An open page reads its map every 15 s, so three missed reads mean that no page shows it. */
+/** An open page reads its map every 5 s, so nine missed reads mean that no page shows it. */
 export const ARCHITECTURE_MAP_IN_USE_MS = 45_000;
 const GIT_TIMEOUT_MS = 30_000;
 
