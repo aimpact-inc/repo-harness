@@ -256,7 +256,7 @@ describe('environment chat served tools', () => {
     const home = temporary('rh-envchat-home-');
     const turn = ledger(actionId);
     const ran: (readonly string[])[] = [];
-    const tools = environmentChatTools({ home, backup_dir: join(home, '.repo-harness', 'operator', 'backups'), ports: toolPorts(() => checks, ran, roots), turn: () => turn });
+    const tools = environmentChatTools({ home, backup_dir: join(home, '.repo-harness', 'operator', 'backups'), seat_tiers_path: join(home, 'seat-tiers.json'), ports: toolPorts(() => checks, ran, roots), turn: () => turn });
     return { home, turn, ran, tools };
   }
 
@@ -311,7 +311,7 @@ describe('environment chat served tools', () => {
   test('refuses a write under a registered repository', async () => {
     const home = temporary('rh-envchat-home-');
     const turn = ledger(null);
-    const tools = environmentChatTools({ home, backup_dir: join(home, 'b'), ports: toolPorts(() => [], [], [join(home, '.repo-harness', 'repos', 'app')]), turn: () => turn });
+    const tools = environmentChatTools({ home, backup_dir: join(home, 'b'), seat_tiers_path: join(home, 'seat-tiers.json'), ports: toolPorts(() => [], [], [join(home, '.repo-harness', 'repos', 'app')]), turn: () => turn });
     expect((await call(tools, 'write_config_file', { path: '~/.repo-harness/repos/app/README.md', content: 'x' })).error).toBe(true);
     expect(turn.entries[0]!.refusal).toBe('code_repository');
   });
@@ -339,7 +339,7 @@ describe('environment chat served tools', () => {
 
   test('a write outside a turn is refused', async () => {
     const home = temporary('rh-envchat-home-');
-    const tools = environmentChatTools({ home, backup_dir: join(home, 'b'), ports: toolPorts(() => []), turn: () => null });
+    const tools = environmentChatTools({ home, backup_dir: join(home, 'b'), seat_tiers_path: join(home, 'seat-tiers.json'), ports: toolPorts(() => []), turn: () => null });
     expect((await call(tools, 'write_config_file', { path: '~/.claude/skills/a/SKILL.md', content: 'x' })).error).toBe(true);
     expect(existsSync(join(home, '.claude'))).toBe(false);
   });
@@ -940,7 +940,7 @@ describe('environment chat seat tiers', () => {
     const config = join(chat.home, '.repo-harness', 'config.json');
     mkdirSync(join(chat.home, '.repo-harness'), { recursive: true });
     writeFileSync(config, JSON.stringify({ agents: { enabled: ['antigravity', 'claude', 'codex', 'pi'], uses: { review: [] } }, seats: FIXED_SEATS }));
-    return { host: chat.host(), config, check: () => checkSeatTiers(real.env), refreshed: () => refreshed };
+    return { host: chat.host(), reopen: chat.host, config, check: () => checkSeatTiers(real.env), refreshed: () => refreshed };
   }
 
   /** Adds a harness choice to each entry of the tiers that `read_seat_tiers` returned. */
@@ -951,7 +951,7 @@ describe('environment chat seat tiers', () => {
   const repair = { session_id: null, runtime: 'claude', model: null, text: 'Fix the worker tiers', source: 'repair_prefill', action_id: 'doctor.seat-tiers' } as const;
   const typed = (sessionId: string, text: string) => ({ session_id: sessionId, runtime: null, model: null, text, source: 'typed', action_id: null }) as const;
 
-  test('the repair turn only previews the table, and the confirmation turn writes it and clears the check', async () => {
+  test('the repair turn only previews the table, and the confirmation turn writes it after a restart and clears the check', async () => {
     const errors: string[] = [];
     const h = tiersChat(served => async ({ input }) => {
       const attempt = (name: string, args?: Record<string, unknown>) => served(name, args).catch((error: Error) => { errors.push(JSON.parse(error.message).refused); });
@@ -973,9 +973,11 @@ describe('environment chat seat tiers', () => {
     expect(h.host.view(id)!.turns[0]!.recheck).toEqual({ action_id: 'doctor.seat-tiers', state: 'still_failing' });
 
     const refreshed = h.refreshed();
-    await h.host.start(typed(id, 'confirmed'));
-    await h.host.settled();
-    expect(h.host.view(id)!.turns[1]!.tools).toEqual([{ name: 'apply_seat_tiers', category: 'repair', state: 'ok', file: null, refusal: null }]);
+    await h.host.close();
+    const resumed = h.reopen();
+    await resumed.start(typed(id, 'confirmed'));
+    await resumed.settled();
+    expect(resumed.view(id)!.turns[1]!.tools).toEqual([{ name: 'apply_seat_tiers', category: 'repair', state: 'ok', file: null, refusal: null }]);
     const { seats } = JSON.parse(readFileSync(h.config, 'utf8')) as { seats: typeof FIXED_SEATS };
     expect(seats.workers).toEqual(Object.fromEntries(Object.entries(FIXED_SEATS.workers).map(([seat, value]) => [seat, { ...value, harness: 'lean' }])));
     expect(seats.routing).toEqual(FIXED_SEATS.routing);

@@ -61,6 +61,8 @@ export interface EnvironmentChatToolContext {
   readonly home: string;
   /** The private directory that keeps a copy of each file before the agent overwrites it. */
   readonly backup_dir: string;
+  /** The private file of the previewed seat tiers that wait for confirmation. It outlives the tool server, because a closed session resumes. */
+  readonly seat_tiers_path: string;
   readonly ports: EnvironmentChatToolPorts;
   readonly turn: () => EnvironmentChatTurnLedger | null;
 }
@@ -147,13 +149,17 @@ function seatsRefusal(stderr: string): { readonly error: string; readonly messag
   return null;
 }
 
+interface SeatTiersProposal { readonly turn_id: string; readonly revision: string; readonly tiers: string }
+
 /**
  * The worker seat tiers through `rh seats`. The owner decides the table, so
  * `apply_seat_tiers` takes no input: it writes only the last preview, and only
  * in a later typed turn, after the owner could read that preview.
  */
 function seatTierTools(context: EnvironmentChatToolContext, note: RecordTool): readonly HostTool[] {
-  let proposal: { readonly turn_id: string; readonly revision: string; readonly tiers: string } | null = null;
+  const pending = (): SeatTiersProposal | null =>
+    existsSync(context.seat_tiers_path) ? JSON.parse(readFileSync(context.seat_tiers_path, 'utf8')) as SeatTiersProposal : null;
+  const clear = () => rmSync(context.seat_tiers_path, { force: true });
 
   const refuse = (category: EnvironmentChatToolCategory, name: string, code: string, message: string) => {
     note(category, name, 'refused', null, code);
@@ -205,14 +211,15 @@ function seatTierTools(context: EnvironmentChatToolContext, note: RecordTool): r
     annotations: { readOnlyHint: true },
     handler: async (input, { signal }) => {
       const turn = context.turn();
-      proposal = null;
+      clear();
       if (turn === null) return refuse('read', 'preview_seat_tiers', 'no_active_turn', 'No turn is running.');
       const revision = String(input.config_revision);
       const tiers = reply(input.tiers ?? null);
       const result = await runTiers(tiers, revision, ['--dry-run'], signal);
       if (!result.ok) return failed('read', 'preview_seat_tiers', result.stderr);
       const { after, added, removed, changed_keys } = JSON.parse(result.stdout) as Record<string, unknown>;
-      proposal = { turn_id: turn.turn_id, revision, tiers };
+      const proposal: SeatTiersProposal = { turn_id: turn.turn_id, revision, tiers };
+      publishFileByRename(context.seat_tiers_path, Buffer.from(reply(proposal)), `${context.seat_tiers_path}.tmp-${randomUUID()}`);
       note('read', 'preview_seat_tiers', 'ok');
       return reply({ after, added, removed, changed_keys, next: 'Ask the user to confirm this table. Then call apply_seat_tiers in the turn of the answer.' });
     },
@@ -224,13 +231,13 @@ function seatTierTools(context: EnvironmentChatToolContext, note: RecordTool): r
     inputSchema: OBJECT({}, []),
     handler: async (_input, { signal }) => {
       const turn = context.turn();
+      const proposal = pending();
       if (proposal === null) return refuse('repair', 'apply_seat_tiers', 'preview_required', 'Call preview_seat_tiers first.');
       if (turn === null || turn.action_id !== null || turn.turn_id === proposal.turn_id) {
         return refuse('repair', 'apply_seat_tiers', 'confirmation_required', 'The user must confirm the previewed table in a later message.');
       }
-      const { tiers, revision } = proposal;
-      proposal = null;
-      const result = await runTiers(tiers, revision, [], signal);
+      clear();
+      const result = await runTiers(proposal.tiers, proposal.revision, [], signal);
       if (!result.ok) return failed('repair', 'apply_seat_tiers', result.stderr);
       const { added, removed, changed_keys } = JSON.parse(result.stdout) as Record<string, unknown>;
       note('repair', 'apply_seat_tiers', 'ok');

@@ -215,7 +215,7 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
     const workspace = join(entry.directory, 'workspace');
     mkdirSync(workspace, { recursive: true, mode: 0o700 });
     const served = await serveEnvironmentChatTools({
-      home, backup_dir: join(entry.directory, 'backups'), ports: options.tools, turn: ledgerOf(entry),
+      home, backup_dir: join(entry.directory, 'backups'), seat_tiers_path: join(entry.directory, 'seat-tiers.json'), ports: options.tools, turn: ledgerOf(entry),
     }, SYSTEM_PROMPT);
     let native: ClaudeSession;
     try {
