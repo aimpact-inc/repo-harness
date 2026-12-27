@@ -21,6 +21,8 @@ import { decodeContractDriftPacket, type ContractDriftPacketV1 } from 'archctx-c
 import { claudeArchitectureStewardRuntime, createArchitectureStewardHost, type ArchitectureDriftReadTarget, type ArchitectureStewardHost, type ArchitectureStewardRuntimePort } from './architecture-steward-host';
 import type { GoverningAdrSummary } from '../../core/operator/architecture-steward';
 import { architectureRepairsWriteRoute, OPERATOR_ARCHITECTURE_DRIFT_ROUTE, OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE, OPERATOR_ARCHITECTURE_REPAIRS_ROUTE } from './architecture-steward-route';
+import { claudeArchitectureDocsRuntime, createArchitectureDocsHost, type ArchitectureDocsHost, type ArchitectureDocsHostOptions, type ArchitectureDocsRuntimePort } from './architecture-docs-host';
+import { architectureDocsRunsWriteRoute, OPERATOR_ARCHITECTURE_DOCS_RUNS_ROUTE, OPERATOR_ARCHITECTURE_DOCS_RUN_VIEW_ROUTE, OPERATOR_ARCHITECTURE_DOCS_STATUS_ROUTE } from './architecture-docs-route';
 import { OPERATOR_QUOTA_PATH } from '../../core/board/seats-dispatch/quota';
 import { startBoardObserver, type BoardObserverOptions, type BoardObserverReads } from './board-observer';
 import { startNotifyCollector, type NotifyCacheV1 } from './notify-collector';
@@ -130,6 +132,9 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'architecture_drift', method: 'GET', pattern: OPERATOR_ARCHITECTURE_DRIFT_ROUTE.source, write: false }),
   Object.freeze({ id: 'architecture_repairs', method: 'POST', pattern: OPERATOR_ARCHITECTURE_REPAIRS_ROUTE.source, write: true }),
   Object.freeze({ id: 'architecture_repair', method: 'GET', pattern: OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE.source, write: false }),
+  Object.freeze({ id: 'architecture_docs_status', method: 'GET', pattern: OPERATOR_ARCHITECTURE_DOCS_STATUS_ROUTE.source, write: false }),
+  Object.freeze({ id: 'architecture_docs_runs', method: 'POST', pattern: OPERATOR_ARCHITECTURE_DOCS_RUNS_ROUTE.source, write: true }),
+  Object.freeze({ id: 'architecture_docs_run', method: 'GET', pattern: OPERATOR_ARCHITECTURE_DOCS_RUN_VIEW_ROUTE.source, write: false }),
 ] as const);
 
 export type OperatorServerHost = '127.0.0.1' | '::1';
@@ -200,6 +205,11 @@ export interface OperatorServerOptions {
   readonly architecture_steward?: {
     readonly runtime?: ArchitectureStewardRuntimePort;
     readonly read_drift?: (repoPath: string, verifyGreen: boolean) => Promise<ContractDriftPacketV1> | ContractDriftPacketV1;
+  };
+  readonly architecture_docs?: {
+    readonly runtime?: ArchitectureDocsRuntimePort;
+    readonly read_status?: ArchitectureDocsHostOptions['read_status'];
+    readonly run_cli?: ArchitectureDocsHostOptions['run_cli'];
   };
 }
 
@@ -355,6 +365,17 @@ export async function startOperatorServer(
     });
     return architectureSteward;
   };
+  let architectureDocs: ArchitectureDocsHost | null = null;
+  const architectureDocsHost = (): ArchitectureDocsHost => {
+    architectureDocs ??= createArchitectureDocsHost({
+      env: options.env,
+      runtime: options.architecture_docs?.runtime ?? claudeArchitectureDocsRuntime,
+      read_status: options.architecture_docs?.read_status,
+      run_cli: options.architecture_docs?.run_cli,
+      on_delivered: () => architectureMap?.wake(),
+    });
+    return architectureDocs;
+  };
   const writeRoutes = [
     ...conversation.writeRoutes,
     agentsSettingsWriteRoute(readAgentRuntimes, options.env),
@@ -372,6 +393,11 @@ export async function startOperatorServer(
     seatOverridesRevokeWriteRoute(options.env),
     architectureRepairsWriteRoute({
       host: architectureStewardHost,
+      enabled_runtimes: () => readAgentsConfiguration(options.env).agents.enabled,
+      resolve_repository_path: resolveRegisteredRepoPath,
+    }),
+    architectureDocsRunsWriteRoute({
+      host: architectureDocsHost,
       enabled_runtimes: () => readAgentsConfiguration(options.env).agents.enabled,
       resolve_repository_path: resolveRegisteredRepoPath,
     }),
@@ -564,7 +590,17 @@ export async function startOperatorServer(
     activity: options.read_dev_activity ?? devActivity?.read ?? unavailableDevActivitySnapshot,
   };
   const architecture = {
-    handleBoundedTaskRead, injectedDriftRead, resolveRegisteredRepoPath, architectureStewardHost, isClosed,
+    handleBoundedTaskRead,
+    activeTaskReadCancellers,
+    activeTaskReadCompletions,
+    injectedDriftRead,
+    resolveRegisteredRepoPath,
+    architectureStewardHost,
+    architectureDocsHost,
+    docsEnv: options.env,
+    readDocsStatus: options.architecture_docs?.read_status,
+    runDocsCli: options.architecture_docs?.run_cli,
+    isClosed,
     readMap: options.read_architecture_map ?? architectureMap?.read ?? (() => ({ state: 'unavailable', reason: 'architecture_map_pending' }) as const),
   };
   const readProgress = createProgressRead(boardReads);
@@ -627,7 +663,7 @@ export async function startOperatorServer(
     const bbsHomeClosed = bbsHome.close();
     const conversationClosed = conversation.close();
     closeCompletion = Promise.resolve().then(async () => {
-      await Promise.all([bbsHomeClosed, conversationClosed, boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), architectureSteward?.close()])]);
+      await Promise.all([bbsHomeClosed, conversationClosed, boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), architectureSteward?.close(), architectureDocs?.close()])]);
       // Close admission and cancel every owner before waiting for any one of
       // them: a retiring read must not leave other queues launching work.
       for (const cancel of activeTaskReadCancellers) cancel();

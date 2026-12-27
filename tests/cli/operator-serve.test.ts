@@ -281,10 +281,10 @@ describe('operator serve command and HTTP boundary', () => {
     }
   });
 
-  test('declares 45 routes with 13 writes, including the environment chat send, abort and view', () => {
-    expect(OPERATOR_ROUTES).toHaveLength(45);
+  test('declares 48 routes with 14 writes, including the environment chat send, abort and view', () => {
+    expect(OPERATOR_ROUTES).toHaveLength(48);
     expect(OPERATOR_ROUTES.some(route => route.id === 'tests')).toBe(false);
-    expect(OPERATOR_ROUTES.filter(route => route.write)).toHaveLength(13);
+    expect(OPERATOR_ROUTES.filter(route => route.write)).toHaveLength(14);
     expect(OPERATOR_ROUTES.filter(route => route.id.startsWith('environment_chat')).map(route => [route.id, route.method, route.write])).toEqual([
       ['environment_chat_messages', 'POST', true],
       ['environment_chat_abort', 'POST', true],
