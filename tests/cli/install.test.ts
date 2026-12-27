@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { writeFakeHc } from '../helpers/fake-hc';
+import { writeShellExecutableFixture } from '../helpers/repo-fixture';
 import { FLOOR_COMMANDS, installStateFixturePath, PRE_FLOOR_HOSTS, recordPluginSelection, seedGlobalPackageFixture, withTempHome } from '../helpers/install-ownership';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -497,6 +498,37 @@ test.skipIf(process.platform === 'win32')('Antigravity refuses symlinked AGENTS.
       fs.renameSync(parked, entry);
     }
     expect(fs.readFileSync(rules)).toEqual(originalRules);
+  });
+}, 30_000);
+
+test.skipIf(process.platform === 'win32')('Antigravity keeps a restored source router link through a failed install and an uninstall', () => {
+  withTempHome('rh-antigravity-restored-router', (home) => {
+    // The global package has the hook bundle and no skill catalog, so the source checkout is the router target.
+    const bunInstall = path.join(home, 'partial-bun');
+    const globalDist = path.join(bunInstall, 'install/global/node_modules/repo-harness/dist');
+    fs.mkdirSync(globalDist, { recursive: true });
+    fs.copyFileSync(path.join(ROOT, 'dist/hook-entry.js'), path.join(globalDist, 'hook-entry.js'));
+    const cli = (command: string) => antigravityCli(home, [command, '--target', 'antigravity'], bunInstall);
+    const router = path.join(home, '.gemini', 'config', 'skills', 'repo-harness');
+    const { ledger } = hostConfigPaths({ HOME: home });
+    expect(cli('install').status).toBe(0);
+    // Installed releases record the source root with its trailing separator.
+    expect(fs.readlinkSync(router)).toBe(ROOT + path.sep);
+
+    fs.renameSync(router, path.join(home, 'previous-router'));
+    fs.symlinkSync(ROOT + path.sep, router, 'dir');
+    const restored = observeEntryIdentity(router);
+    const before = fs.readFileSync(ledger);
+    const bin = path.join(home, 'probe-bin');
+    writeShellExecutableFixture(bin, path.join(bin, 'hc'), '#!/bin/sh\nexit 1\n');
+    const failed = cli('install');
+    expect(failed.status).toBe(1);
+    expect(failed.stdout + failed.stderr).toContain('hc --skill failed');
+    expect(observeEntryIdentity(router)).toBe(restored);
+    expect(fs.readFileSync(ledger)).toEqual(before);
+
+    expect(cli('uninstall').stdout).toContain(`[unresolved] ${router}`);
+    expect(observeEntryIdentity(router)).toBe(restored);
   });
 }, 30_000);
 
