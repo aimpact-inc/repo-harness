@@ -202,7 +202,6 @@ const REPOSITORY_ID = /^repo_[0-9a-f]{16}$/u;
 const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,64}$/u;
 const FILE_NAME = /^[^/\\\p{Cc}]{1,128}$/u;
 const ADVISORY_ID = /^[A-Za-z0-9._:-]{1,128}$/u;
-const ADVISORY_MODEL = /^[A-Za-z0-9._:/+-]{1,128}$/u;
 const ADVISORY_DIGEST_SHORT = /^[0-9a-f]{12}$/u;
 const ADVISORY_CONTROL = /[\x00-\x1f\x7f]/gu;
 const ADVISORY_UNSAFE_SINGLE_LINE = /[\r\n\t\x00-\x1f\x7f]/u;
@@ -827,7 +826,7 @@ function checkThread(value: unknown, worker: boolean): string {
     const advisoryId = d.match(row.advisory_id, ADVISORY_ID, 'advisory id');
     if (advisoryIds.has(advisoryId)) invalid();
     advisoryIds.add(advisoryId);
-    publicText(d.match(row.observer_model, ADVISORY_MODEL, 'observer model'), MAX_ADVISORY_MODEL_CHARS);
+    singleLineAdvisoryText(row.observer_model, MAX_ADVISORY_MODEL_CHARS);
     d.oneOf(row.kind, CONVERSATION_ADVISORY_KINDS, 'advisory kind');
     const path = publicText(row.path, MAX_ADVISORY_PATH_CHARS);
     if (!isSafeAdvisoryPath(path) || isCredentialFile(path)) invalid();

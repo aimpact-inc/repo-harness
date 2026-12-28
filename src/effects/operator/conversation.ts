@@ -84,6 +84,8 @@ type Target = MailboxAssignmentTarget & {
 
 const ISO_TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u;
 const ADVISORY_DIGEST = /^sha256:([0-9a-f]{64})$/u;
+const ADVISORY_CONTROL = /[\x00-\x1f\x7f]/u;
+const MAX_ADVISORY_MODEL_CHARS = 128;
 const mailboxThread = (value: unknown) => d.match(value, /^[A-Za-z0-9._:-]{1,128}$/u, 'thread');
 const requireString = (value: unknown): string => {
   if (typeof value !== 'string') throw unavailable();
@@ -109,21 +111,27 @@ function decodeAdvisories(value: unknown, privateValues: readonly string[]): {
   readonly advisory_metrics: ConversationAdvisoryMetricsV1;
 } {
   const payload = d.obj(value, ['advisories', 'metrics'], 'conversation advisories');
-  const rawRows = d.array(payload.advisories, 'advisories');
-  if (rawRows.length > CONVERSATION_MAX_ADVISORIES) throw unavailable();
-  const advisories = rawRows.map<ConversationAdvisoryItemV1>(raw => {
+  const seenIds = new Set<string>();
+  const parsedRows = d.array(payload.advisories, 'advisories').map<ConversationAdvisoryItemV1>(raw => {
     const row = d.obj(raw, [
       'advisory_id', 'observer_model', 'kind', 'path', 'content_digest',
       'invariant', 'trigger', 'observed', 'applicability', 'delivery', 'disposition', 'created_at',
     ], 'advisory');
+    const advisory_id = d.match(row.advisory_id, /^[A-Za-z0-9._:-]{1,128}$/u, 'advisory id');
+    if (seenIds.has(advisory_id)) throw unavailable();
+    seenIds.add(advisory_id);
+    const observerModel = requireString(row.observer_model);
+    if (observerModel.trim() === '' || observerModel.length > MAX_ADVISORY_MODEL_CHARS || ADVISORY_CONTROL.test(observerModel)) {
+      throw unavailable();
+    }
     const path = requireString(row.path);
     if (!isSafeAdvisoryPath(path)) throw unavailable();
     const digest = d.match(row.content_digest, ADVISORY_DIGEST, 'content digest');
     const created_at = d.match(row.created_at, ISO_TIMESTAMP, 'created at');
     if (Number.isNaN(Date.parse(created_at))) throw unavailable();
     return {
-      advisory_id: d.match(row.advisory_id, /^[A-Za-z0-9._:-]{1,128}$/u, 'advisory id'),
-      observer_model: d.match(row.observer_model, /^[A-Za-z0-9._:/+-]{1,128}$/u, 'observer model'),
+      advisory_id,
+      observer_model: projectConversationAdvisoryText(observerModel, MAX_ADVISORY_MODEL_CHARS, privateValues),
       kind: d.oneOf(row.kind, CONVERSATION_ADVISORY_KINDS, 'advisory kind'),
       path: projectConversationAdvisoryPath(path, privateValues),
       content_digest_short: digest.slice(7, 19),
@@ -136,6 +144,15 @@ function decodeAdvisories(value: unknown, privateValues: readonly string[]): {
       created_at,
     };
   });
+  // Keep the newest rows when the Supervisor returns more than the page cap, preserving original order and exact metrics.
+  const advisories = parsedRows.length <= CONVERSATION_MAX_ADVISORIES
+    ? parsedRows
+    : parsedRows
+      .map((item, index) => ({ item, index, at: Date.parse(item.created_at) }))
+      .sort((a, b) => b.at - a.at || b.index - a.index)
+      .slice(0, CONVERSATION_MAX_ADVISORIES)
+      .sort((a, b) => a.index - b.index)
+      .map(entry => entry.item);
   const metricsObj = d.obj(payload.metrics, [
     'total', 'emitted', 'acknowledged', 'accepted', 'superseded_before_delivery', 'expired_before_delivery',
   ], 'advisory metrics');

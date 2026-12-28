@@ -726,3 +726,34 @@ test('worker threads project redacted shadow advisories and metrics, and fail cl
   expect(bad.status).toBe(503);
   expect(bad.data.error.code).toBe('conversation_unavailable');
 });
+
+test('worker advisories keep the newest 50 rows with exact metrics and allow display model names with spaces', async () => {
+  const { post, state } = fixture();
+  state.targets = [worker, target];
+  const fullDigest = `sha256:${'fedcba9876543210'.repeat(4)}`;
+  state.advisories = Array.from({ length: 55 }, (_, i) => ({
+    advisory_id: `adv-${String(i).padStart(2, '0')}`,
+    observer_model: 'GPT-6.3 Astra',
+    kind: 'warning',
+    path: 'src/core/operator/conversation.ts',
+    content_digest: fullDigest,
+    invariant: 'Keep newest advisories',
+    trigger: 'More than 50 rows returned',
+    observed: 'Oldest rows dropped from page view',
+    applicability: 'current',
+    delivery: 'emitted',
+    disposition: 'open',
+    created_at: new Date(Date.UTC(2026, 11, 29, 3, 0, i)).toISOString(),
+  }));
+  state.advisoryMetrics = {
+    total: 55, emitted: 55, acknowledged: 0, accepted: 0, superseded_before_delivery: 0, expired_before_delivery: 0,
+  };
+  const reply = await post('read', openRead);
+  expect(reply.status).toBe(200);
+  const shown = decodeOperatorConversation(reply.data).workers[0]!;
+  expect(shown.advisories).toHaveLength(50);
+  expect(shown.advisories[0]?.advisory_id).toBe('adv-05');
+  expect(shown.advisories[0]?.observer_model).toBe('GPT-6.3 Astra');
+  expect(shown.advisories.at(-1)?.advisory_id).toBe('adv-54');
+  expect(shown.advisory_metrics?.total).toBe(55);
+});
