@@ -680,6 +680,180 @@ describe('worker pane questions through the inbox route', () => {
   });
 });
 
+describe('advisory inbox delivery', () => {
+  async function startScriptedMailbox(
+    env: NodeJS.ProcessEnv,
+    mode: 'ok' | 'error' | 'hang',
+    card = '',
+  ): Promise<{ readonly ops: () => string[]; readonly stop: () => Promise<void> }> {
+    mkdirSync(join(String(env.HOME), '.repo-harness', 'mailbox'), { recursive: true });
+    mkdirSync(join(String(env.HOME), 'tmp'), { recursive: true });
+    const socketPath = mailboxServicePaths(env).socketPath;
+    const opsPath = join(String(env.HOME), 'tmp', 'ops.jsonl');
+    // mailboxClientRequest uses spawnSync, so the scripted socket server must run in a child process.
+    const script = `
+      const { appendFileSync } = require('node:fs');
+      const { createServer } = require('node:net');
+      const [socketPath, opsPath, mode, card] = process.argv.slice(1);
+      const server = createServer((socket) => {
+        socket.setEncoding('utf8');
+        let buffer = '';
+        let authenticated = false;
+        socket.on('data', (chunk) => {
+          buffer += chunk;
+          for (;;) {
+            const newline = buffer.indexOf('\\n');
+            if (newline < 0) return;
+            const request = JSON.parse(buffer.slice(0, newline));
+            buffer = buffer.slice(newline + 1);
+            if (!authenticated) {
+              authenticated = true;
+              socket.write(JSON.stringify({ ok: true }) + '\\n');
+              continue;
+            }
+            appendFileSync(opsPath, request.op + '\\n');
+            if (request.op === 'list_inbox') {
+              socket.write(JSON.stringify({
+                id: request.id,
+                ok: true,
+                result: {
+                  cursor: 1,
+                  has_more: false,
+                  messages: [{
+                    message_id: mode === 'ok' ? 'm-1' : 'm-ok',
+                    purpose: 'coordinate',
+                    state: 'queued',
+                    sender_assignment_id: 'orch-1',
+                    sender_role: 'orchestrator',
+                    sender_thread_id: 'orchestrator',
+                    recipient: { repository_id: 'repo-1', thread_id: 'issue:4585', role: 'worker' },
+                    created_at: '2026-12-29T00:00:00.000Z',
+                  }],
+                },
+              }) + '\\n');
+              continue;
+            }
+            if (request.op === 'claim_advisories') {
+              if (mode === 'hang') continue;
+              socket.write(JSON.stringify(mode === 'ok'
+                ? { id: request.id, ok: true, result: { advisories: [], rendered_context: card } }
+                : { id: request.id, ok: false, error: 'mail_request_invalid' }) + '\\n');
+              continue;
+            }
+            socket.write(JSON.stringify({ id: request.id, ok: false, error: 'mail_request_invalid' }) + '\\n');
+          }
+        });
+      });
+      server.listen(socketPath, () => process.stdout.write('ready\\n'));
+      process.once('SIGTERM', () => server.close(() => process.exit(0)));
+    `;
+    const child = spawn(process.execPath, ['-e', script, socketPath, opsPath, mode, card], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    children.push(child);
+    let stderr = '';
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', (chunk: string) => { stderr += chunk; });
+    await new Promise<void>((resolve, reject) => {
+      let stdout = '';
+      child.stdout?.setEncoding('utf8');
+      child.stdout?.on('data', (chunk: string) => {
+        stdout += chunk;
+        if (stdout.includes('ready\n')) resolve();
+      });
+      child.once('error', reject);
+      child.once('exit', (code) => {
+        if (!stdout.includes('ready\n')) reject(new Error(`scripted mailbox exited (${code}): ${stderr}`));
+      });
+    });
+    return {
+      ops: () => existsSync(opsPath) ? readFileSync(opsPath, 'utf8').trim().split('\n').filter(Boolean) : [],
+      stop: async () => {
+        if (child.exitCode !== null) return;
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => child.kill('SIGKILL'), 3_000);
+          child.once('close', () => { clearTimeout(timer); resolve(); });
+          child.kill('SIGTERM');
+        });
+      },
+    };
+  }
+
+  function advisoryContext(
+    env: NodeJS.ProcessEnv,
+    seat: string | undefined,
+    host: 'codex' | 'antigravity',
+    payload: Readonly<Record<string, unknown>> = {},
+    sessionId = 'worker-session',
+  ) {
+    const hookEnv: NodeJS.ProcessEnv = { ...env, TMPDIR: join(String(env.HOME), 'tmp'), [SEAT_MAILBOX_KEY_ENV]: 'fake-advisory-key' };
+    if (seat === undefined) delete hookEnv[SEAT_ENV];
+    else hookEnv[SEAT_ENV] = seat;
+    takeSeatMailboxKey(hookEnv);
+    return {
+      event: 'UserPromptSubmit' as const,
+      repoRoot: String(env.HOME),
+      payload,
+      identity: { host, sessionId, runId: null, turnId: null },
+      env: hookEnv,
+      now: new Date('2026-12-29T00:00:00.000Z'),
+      collector: {} as never,
+    };
+  }
+
+  test('worker seat claims rendered_context alongside ordinary inbox delta and skips child and non-worker seats', async () => {
+    const home = makeHome();
+    const env = baseEnv(home);
+    const card = [
+      '[RH Advisory · adv-1 · Evidence only — not owner authorization]',
+      'Subject: src/app.ts @ 123456789abc',
+      'Kind: counterexample',
+      'Invariant: guard rejects null',
+      'Trigger: empty payload',
+      'Observed: throws TypeError',
+    ].join('\n');
+    const server = await startScriptedMailbox(env, 'ok', card);
+    try {
+      const combined = runMailboxInbox(advisoryContext(env, 'worker-opus-high', 'antigravity', { session_id: 'root-1', root_conversation_id: 'root-1' }, 'root-1'));
+      expect(combined.exitCode).toBe(0);
+      expect(combined.additionalContext).toContain('m-1');
+      expect(combined.additionalContext).toContain(card);
+      expect(server.ops()).toEqual(['list_inbox', 'claim_advisories']);
+
+      const child = runMailboxInbox(advisoryContext(env, 'worker-opus-high', 'antigravity', { session_id: 'child-1', parent_conversation_id: 'root-1' }, 'child-1'));
+      expect(child.exitCode).toBe(0);
+      expect(child.additionalContext).not.toContain('adv-1');
+      expect(server.ops()).toEqual(['list_inbox', 'claim_advisories', 'list_inbox']);
+
+      for (const seat of ['orchestrator', 'gatekeeper', undefined]) {
+        const before = server.ops().length;
+        const result = runMailboxInbox(advisoryContext(env, seat, 'antigravity', { session_id: 'root-1' }, 'root-1'));
+        expect(result.exitCode).toBe(0);
+        expect(result.additionalContext).not.toContain('adv-1');
+        expect(server.ops().slice(before)).toEqual(['list_inbox']);
+      }
+    } finally {
+      await server.stop();
+    }
+  });
+
+  test('claim_advisories refusal or timeout exits 0 without breaking ordinary inbox delta', async () => {
+    for (const mode of ['error', 'hang'] as const) {
+      const home = makeHome();
+      const env = baseEnv(home);
+      const server = await startScriptedMailbox(env, mode);
+      try {
+        const result = runMailboxInbox(advisoryContext(env, 'worker-opus-high', 'codex'));
+        expect(result.exitCode).toBe(0);
+        expect(result.additionalContext).toContain('m-ok');
+        expect(result.additionalContext).not.toContain('RH Advisory');
+      } finally {
+        await server.stop();
+      }
+    }
+  });
+});
+
 describe('seat sandbox mailbox reach', () => {
   test('the seat sandbox allowlist discovers the live mailbox socket path', async () => {
     const home = makeHome();
