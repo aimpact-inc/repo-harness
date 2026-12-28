@@ -12,6 +12,20 @@ import {
 } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import type { AttentionHostPortsV1 } from '../../core/board/attention-inbox/attention-delivery';
+import {
+  ADVISORY_ACK_DISPOSITIONS,
+  ADVISORY_FIELD_LIMITS,
+  ADVISORY_KINDS,
+  ADVISORY_MAX_CLAIMED,
+  isAdvisoryBaseSha,
+  isAdvisoryDigest,
+  isAdvisoryId,
+  isAdvisoryObserverModel,
+  isAdvisoryPath,
+  sanitizeAdvisoryField,
+  type AdvisoryDependency,
+  type AdvisorySubject,
+} from '../../core/board/advisory';
 import type { BbsCountsV1, BbsError } from '../../core/board/bbs';
 import { MAX_TAGS, operatorId } from '../../core/board/bbs/contract';
 import { isMatchTag } from '../../core/board/bbs/tags';
@@ -95,6 +109,7 @@ export type MailboxServiceErrorCode =
   | 'mail_message_id_invalid'
   | 'mail_thread_id_invalid'
   | 'mail_message_conflict'
+  | 'mail_advisory_conflict'
   | 'mail_message_not_found'
   /** Nothing was stored. Send the same message ID again after the recipient's successor registers. */
   | 'mail_recipient_relaunching'
@@ -914,12 +929,193 @@ async function conversationReports(
   return { reports: store.listWorkerReports(recipient, CONVERSATION_REPORTS_LIMIT) };
 }
 
+function advisoryIdField(record: Record<string, unknown>): string {
+  const value = stringField(record, 'advisory_id');
+  if (!isAdvisoryId(value)) throw new MailboxServiceError('mail_request_invalid');
+  return value;
+}
+
+function advisoryTextField(record: Record<string, unknown>, field: keyof typeof ADVISORY_FIELD_LIMITS): string {
+  const raw = stringField(record, field);
+  const sanitized = sanitizeAdvisoryField(raw, ADVISORY_FIELD_LIMITS[field]);
+  if (sanitized.length === 0) throw new MailboxServiceError('mail_request_invalid');
+  return sanitized;
+}
+
+function advisorySubjectField(record: Record<string, unknown>): AdvisorySubject {
+  const value = record.subject;
+  if (!isRecord(value)) throw new MailboxServiceError('mail_request_invalid');
+  if (Object.keys(value).some(key => !['base_sha', 'path', 'content_digest', 'hunk_digest', 'dependencies'].includes(key))) {
+    throw new MailboxServiceError('mail_request_invalid');
+  }
+  const baseSha = value.base_sha;
+  const path = value.path;
+  const contentDigest = value.content_digest;
+  const hunkDigest = value.hunk_digest;
+  if (!isAdvisoryBaseSha(baseSha) || !isAdvisoryPath(path) || !isAdvisoryDigest(contentDigest) || !isAdvisoryDigest(hunkDigest)) {
+    throw new MailboxServiceError('mail_request_invalid');
+  }
+  if (!Array.isArray(value.dependencies)) throw new MailboxServiceError('mail_request_invalid');
+  const dependencies: AdvisoryDependency[] = [];
+  for (const entry of value.dependencies) {
+    if (!isRecord(entry) || Object.keys(entry).some(key => key !== 'path' && key !== 'content_digest')) {
+      throw new MailboxServiceError('mail_request_invalid');
+    }
+    if (!isAdvisoryPath(entry.path) || !isAdvisoryDigest(entry.content_digest)) {
+      throw new MailboxServiceError('mail_request_invalid');
+    }
+    dependencies.push({ path: entry.path, content_digest: entry.content_digest });
+  }
+  return {
+    base_sha: baseSha,
+    path,
+    content_digest: contentDigest,
+    hunk_digest: hunkDigest,
+    dependencies,
+  };
+}
+
+function advisoryFileDigestsField(record: Record<string, unknown>): Readonly<Record<string, string | null>> {
+  const value = record.file_digests;
+  if (value === undefined) return {};
+  if (!isRecord(value)) throw new MailboxServiceError('mail_request_invalid');
+  const digests: Record<string, string | null> = Object.create(null) as Record<string, string | null>;
+  for (const [path, digest] of Object.entries(value)) {
+    if (!isAdvisoryPath(path) || (digest !== null && !isAdvisoryDigest(digest))) {
+      throw new MailboxServiceError('mail_request_invalid');
+    }
+    digests[path] = digest;
+  }
+  return digests;
+}
+
+function submitAdvisory(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
+  if (binding.kind !== 'supervisor') throw new MailboxServiceError('mail_scope_denied');
+  assertExactFields(
+    request,
+    'advisory_id',
+    'repository_id',
+    'assignment_id',
+    'observer_model',
+    'kind',
+    'subject',
+    'invariant',
+    'trigger',
+    'expected',
+    'observed',
+    'ttl_ms',
+  );
+  const advisoryId = advisoryIdField(request);
+  const repositoryId = stringField(request, 'repository_id');
+  const assignmentId = stringField(request, 'assignment_id');
+  const observerModel = request.observer_model;
+  if (!isAdvisoryObserverModel(observerModel)) throw new MailboxServiceError('mail_request_invalid');
+  const kind = enumField(request, 'kind', ADVISORY_KINDS);
+  const subject = advisorySubjectField(request);
+  const invariant = advisoryTextField(request, 'invariant');
+  const trigger = advisoryTextField(request, 'trigger');
+  const expected = advisoryTextField(request, 'expected');
+  const observed = advisoryTextField(request, 'observed');
+  const ttlMs = request.ttl_ms;
+  if (typeof ttlMs !== 'number' || !Number.isSafeInteger(ttlMs) || ttlMs <= 0) {
+    throw new MailboxServiceError('mail_request_invalid');
+  }
+  const target = store.findActiveSeatByAssignmentId(assignmentId);
+  authorize(
+    store,
+    binding,
+    {
+      kind: 'submit_advisory',
+      repository_id: repositoryId,
+      recipient: target ?? { repository_id: repositoryId, thread_id: '', role: 'worker', assignment_id: assignmentId },
+    },
+    target,
+  );
+  const result = store.submitAdvisory({
+    advisory_id: advisoryId,
+    repository_id: repositoryId,
+    assignment_id: assignmentId,
+    observer_model: observerModel,
+    kind,
+    subject,
+    invariant,
+    trigger,
+    expected,
+    observed,
+    ttl_ms: ttlMs,
+  });
+  if (result.status === 'conflict') throw new MailboxServiceError('mail_advisory_conflict');
+  const { advisory } = result;
+  return {
+    advisory_id: advisory.advisory_id,
+    repository_id: advisory.repository_id,
+    assignment_id: advisory.assignment_id,
+    applicability: advisory.applicability,
+    delivery: advisory.delivery,
+    disposition: advisory.disposition,
+    created_at: advisory.created_at,
+    expires_at: advisory.expires_at,
+    deduplicated: result.status === 'deduplicated',
+  };
+}
+
+function claimAdvisories(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
+  assertExactFields(request, 'file_digests', 'limit');
+  if (binding.kind !== 'seat') throw new MailboxServiceError('mail_scope_denied');
+  authorize(store, binding, {
+    kind: 'claim_advisories',
+    repository_id: binding.seat.repository_id,
+    assignment_id: binding.seat.assignment_id,
+  });
+  const fileDigests = advisoryFileDigestsField(request);
+  const rawLimit = request.limit;
+  if (rawLimit !== undefined && (typeof rawLimit !== 'number' || !Number.isSafeInteger(rawLimit) || rawLimit < 1 || rawLimit > ADVISORY_MAX_CLAIMED)) {
+    throw new MailboxServiceError('mail_request_invalid');
+  }
+  const limit = rawLimit === undefined ? ADVISORY_MAX_CLAIMED : rawLimit;
+  return store.claimCurrentAdvisories({
+    assignment_id: binding.seat.assignment_id,
+    session_id: binding.seat.session_id,
+    file_digests: fileDigests,
+    limit,
+  });
+}
+
+function acknowledgeAdvisory(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
+  assertExactFields(request, 'advisory_id', 'disposition');
+  if (binding.kind !== 'seat') throw new MailboxServiceError('mail_scope_denied');
+  const advisoryId = advisoryIdField(request);
+  const disposition = request.disposition === undefined ? undefined : enumField(request, 'disposition', ADVISORY_ACK_DISPOSITIONS);
+  // Check caller seat validity before querying advisory existence so unbound or non-worker callers cannot probe IDs.
+  authorize(store, binding, {
+    kind: 'claim_advisories',
+    repository_id: binding.seat.repository_id,
+    assignment_id: binding.seat.assignment_id,
+  });
+  const advisory = store.findAdvisory(advisoryId);
+  const owner = advisory === null ? null : store.findSeatByAssignmentId(advisory.assignment_id);
+  authorize(store, binding, { kind: 'ack_advisory', recipient: owner });
+  return store.acknowledgeAdvisory(advisoryId, disposition);
+}
+
+async function conversationAdvisories(
+  store: MailboxStore, access: MailboxBbsAccess, digest: string, repository_id: string, request: Record<string, unknown>, signal: AbortSignal,
+) {
+  assertExactFields(request, 'repository_id', 'assignment_id');
+  const requestedRepoId = stringField(request, 'repository_id');
+  const assignmentId = stringField(request, 'assignment_id');
+  if (!await access.verifiedGrantScope(digest, signal)) throw new MailboxServiceError(UNBOUND_CODE);
+  authorize(store, { kind: 'conversation', repository_id }, { kind: 'conversation_advisories', repository_id: requestedRepoId });
+  return store.listConversationAdvisories(requestedRepoId, assignmentId);
+}
+
 async function conversationRequest(
   store: MailboxStore, access: MailboxBbsAccess, digest: string, repository_id: string, request: Record<string, unknown>,
   signal: AbortSignal, readTargets: ConversationReader,
 ) {
   const { op } = request;
   if (op === 'conversation_reports') return conversationReports(store, access, digest, repository_id, request, signal);
+  if (op === 'conversation_advisories') return conversationAdvisories(store, access, digest, repository_id, request, signal);
   if (op !== 'conversation_feedback' && op !== 'conversation_roster' && op !== 'revoke_conversation') {
     throw new MailboxServiceError('mail_scope_denied');
   }
@@ -1011,8 +1207,15 @@ function executeRequest(
     case 'conversation_roster':
     case 'conversation_feedback':
     case 'conversation_reports':
+    case 'conversation_advisories':
     case 'revoke_conversation':
       throw new MailboxServiceError('mail_scope_denied');
+    case 'submit_advisory':
+      return submitAdvisory(store, binding, request);
+    case 'claim_advisories':
+      return claimAdvisories(store, binding, request);
+    case 'ack_advisory':
+      return acknowledgeAdvisory(store, binding, request);
     case 'bbs_context':
     case 'bbs_match':
       return readBbs(store, access, binding, op, request, signal);

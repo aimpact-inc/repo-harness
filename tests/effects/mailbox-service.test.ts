@@ -11,6 +11,7 @@ import { createInterface } from 'node:readline';
 import { bbsContext, bbsHome, bbsMatch, createBbsJournal } from '../../src/core/board/bbs';
 import { launchMailboxAddress, seatLabels } from '../../src/cli/commands/seats-labels';
 import { ORCHESTRATOR_THREAD_ID } from '../../src/core/board/mailbox';
+import { SEAT_MAILBOX_KEY_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
 import { openBbsCache } from '../../src/effects/board/bbs-cache';
 import { createConversationReader } from '../../src/effects/board/mailbox-conversation';
 import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
@@ -3519,5 +3520,302 @@ describe('mailbox store schema version', () => {
     } finally {
       database.close();
     }
+  });
+});
+
+describe('shadow advisories', () => {
+  const digestA = `sha256:${'a'.repeat(64)}`;
+  const digestB = `sha256:${'b'.repeat(64)}`;
+  const digestC = `sha256:${'c'.repeat(64)}`;
+  const hunkA = `sha256:${'1'.repeat(64)}`;
+  const hunkB = `sha256:${'2'.repeat(64)}`;
+  const hunkC = `sha256:${'3'.repeat(64)}`;
+  const baseSha = '2b2050692f8b2a1d958e69e7aceac0913e792d87';
+  const operatorRepo = 'repo_0123456789abcdef';
+
+  function advisoryPayload(overrides: Partial<Record<string, unknown>> = {}) {
+    return {
+      advisory_id: 'adv-1',
+      repository_id: '100',
+      assignment_id: 'assign-1',
+      observer_model: 'observer-model-1',
+      kind: 'counterexample' as const,
+      subject: {
+        base_sha: baseSha,
+        path: 'src/core/target.ts',
+        content_digest: digestA,
+        hunk_digest: hunkA,
+        dependencies: [{ path: 'src/core/dep.ts', content_digest: digestB }],
+      },
+      invariant: 'Keep lock held',
+      trigger: 'Concurrent claim',
+      expected: 'Single emission',
+      observed: 'Double emission',
+      ttl_ms: 10_000,
+      ...overrides,
+    };
+  }
+
+  function runCli(env: NodeJS.ProcessEnv, args: readonly string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
+    return new Promise((done, reject) => {
+      const child = spawn(process.execPath, [join(ROOT, 'src/cli/index.ts'), ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+      let stdout = '';
+      let stderr = '';
+      child.stdout?.setEncoding('utf8');
+      child.stderr?.setEncoding('utf8');
+      child.stdout?.on('data', (chunk: string) => { stdout += chunk; });
+      child.stderr?.on('data', (chunk: string) => { stderr += chunk; });
+      const timer = setTimeout(() => child.kill('SIGKILL'), 10_000);
+      child.once('error', error => { clearTimeout(timer); reject(error); });
+      child.once('close', code => { clearTimeout(timer); done({ code, stdout, stderr }); });
+    });
+  }
+
+  test('deduplicates, supersedes, expires, enforces single-claim and 600-byte batching without touching mail counts', () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'rh-advisory-store-')));
+    const store = new MailboxStore(join(dir, 'mailbox.sqlite'));
+    try {
+      const t0 = 1_700_000_000_000;
+      const base = advisoryPayload({ assignment_id: 'w1', now_ms: t0 });
+      const first = store.submitAdvisory(base as Parameters<MailboxStore['submitAdvisory']>[0]);
+      expect(first.status).toBe('created');
+      const dup = store.submitAdvisory({ ...base, advisory_id: 'adv-dup' } as Parameters<MailboxStore['submitAdvisory']>[0]);
+      expect(dup).toMatchObject({ status: 'deduplicated', advisory: { advisory_id: 'adv-1' } });
+      const conflict = store.submitAdvisory({
+        ...base,
+        subject: { ...base.subject, hunk_digest: hunkB },
+      } as Parameters<MailboxStore['submitAdvisory']>[0]);
+      expect(conflict).toEqual({ status: 'conflict' });
+
+      expect(store.hasUnprocessedMail('w1')).toBe(false);
+      expect(store.readBbsCounts('100')).toEqual({ unread: 0, active_assignments: 0, held_slots: 0 });
+      expect(store.deliverySnapshot()).toMatchObject({ messages: [], wakes: [], slots: [] });
+
+      // Exact TTL boundary: current at t0 + ttl - 1, expired at t0 + ttl.
+      const expiring = store.submitAdvisory(advisoryPayload({
+        advisory_id: 'adv-exp', assignment_id: 'w1', now_ms: t0, ttl_ms: 100,
+        subject: { base_sha: baseSha, path: 'src/exp.ts', content_digest: digestA, hunk_digest: hunkB, dependencies: [] },
+      }) as Parameters<MailboxStore['submitAdvisory']>[0]);
+      expect(expiring.status).toBe('created');
+
+      const depStale = store.submitAdvisory(advisoryPayload({
+        advisory_id: 'adv-stale-dep', assignment_id: 'w1', now_ms: t0,
+        subject: { base_sha: baseSha, path: 'src/dep-user.ts', content_digest: digestA, hunk_digest: hunkC, dependencies: [{ path: 'src/core/dep.ts', content_digest: digestB }] },
+      }) as Parameters<MailboxStore['submitAdvisory']>[0]);
+      expect(depStale.status).toBe('created');
+
+      const delStale = store.submitAdvisory(advisoryPayload({
+        advisory_id: 'adv-stale-del', assignment_id: 'w1', now_ms: t0,
+        subject: { base_sha: baseSha, path: 'src/deleted.ts', content_digest: digestA, hunk_digest: hunkA, dependencies: [] },
+      }) as Parameters<MailboxStore['submitAdvisory']>[0]);
+      expect(delStale.status).toBe('created');
+
+      // Supersede depStale and delStale before delivery, keeping adv-1 and adv-exp current at t0 + 99.
+      const claimBeforeExpiry = store.claimCurrentAdvisories({
+        assignment_id: 'w1', session_id: 's1',
+        file_digests: { 'src/core/dep.ts': digestC, 'src/deleted.ts': null },
+        limit: 2, now_ms: t0 + 99,
+      });
+      // adv-1 also depends on src/core/dep.ts, so it supersedes alongside adv-stale-dep and adv-stale-del.
+      expect(claimBeforeExpiry.advisories.map(row => row.advisory_id)).toEqual(['adv-exp']);
+      expect(claimBeforeExpiry.rendered_context).toContain('adv-exp');
+
+      // Same session does not re-emit; new session checks expiry at t0 + 100.
+      expect(store.claimCurrentAdvisories({ assignment_id: 'w1', session_id: 's1', file_digests: {}, limit: 2, now_ms: t0 + 99 }))
+        .toEqual({ advisories: [], rendered_context: null });
+
+      const pendingExp = store.submitAdvisory(advisoryPayload({
+        advisory_id: 'adv-exp-pending', assignment_id: 'w1', now_ms: t0, ttl_ms: 100,
+        subject: { base_sha: baseSha, path: 'src/exp2.ts', content_digest: digestA, hunk_digest: hunkB, dependencies: [] },
+      }) as Parameters<MailboxStore['submitAdvisory']>[0]);
+      expect(pendingExp.status).toBe('created');
+
+      const afterExpiry = store.claimCurrentAdvisories({ assignment_id: 'w1', session_id: 's2', file_digests: {}, limit: 2, now_ms: t0 + 100 });
+      expect(afterExpiry).toEqual({ advisories: [], rendered_context: null });
+
+      const metrics = store.listConversationAdvisories('100', 'w1').metrics;
+      expect(metrics).toEqual({
+        total: 5,
+        emitted: 1,
+        acknowledged: 0,
+        accepted: 0,
+        superseded_before_delivery: 3,
+        expired_before_delivery: 1,
+      });
+
+      // Two large advisories exceeding 600 UTF-8 bytes emit only the first and leave the second pending.
+      store.submitAdvisory(advisoryPayload({
+        advisory_id: 'adv-big-1', assignment_id: 'w2', now_ms: t0,
+        invariant: 'i'.repeat(160), trigger: 't'.repeat(200), observed: 'o'.repeat(200),
+        subject: { base_sha: baseSha, path: 'src/big1.ts', content_digest: digestA, hunk_digest: hunkA, dependencies: [] },
+      }) as Parameters<MailboxStore['submitAdvisory']>[0]);
+      store.submitAdvisory(advisoryPayload({
+        advisory_id: 'adv-big-2', assignment_id: 'w2', now_ms: t0,
+        invariant: 'i'.repeat(160), trigger: 't'.repeat(200), observed: 'o'.repeat(200),
+        subject: { base_sha: baseSha, path: 'src/big2.ts', content_digest: digestA, hunk_digest: hunkB, dependencies: [] },
+      }) as Parameters<MailboxStore['submitAdvisory']>[0]);
+
+      const firstBig = store.claimCurrentAdvisories({ assignment_id: 'w2', session_id: 's1', file_digests: {}, limit: 2, now_ms: t0 });
+      expect(firstBig.advisories.map(row => row.advisory_id)).toEqual(['adv-big-1']);
+      expect(Buffer.byteLength(firstBig.rendered_context!, 'utf8')).toBeLessThanOrEqual(600);
+      const secondBig = store.claimCurrentAdvisories({ assignment_id: 'w2', session_id: 's1', file_digests: {}, limit: 2, now_ms: t0 });
+      expect(secondBig.advisories.map(row => row.advisory_id)).toEqual(['adv-big-2']);
+      expect(Buffer.byteLength(secondBig.rendered_context!, 'utf8')).toBeLessThanOrEqual(600);
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('enforces socket authorization, wire shapes, conversation metrics, and rh mail advisories CLI', async () => {
+    const daemon = makeDaemon();
+    const { bbs, fixture, mapping } = bbsFixture();
+    fixture.scope = { ...fixture.scope, observed: [bbsRepo, bbsOther] };
+    mapping.set('100', operatorRepo);
+    mapping.set('101', 'repo_1111111111111111');
+    const socketPath = daemon.paths.socketPath;
+
+    await withService(daemon, { bbs }, async service => {
+      const supervisor = daemon.supervisorKey();
+      const worker = await register(socketPath, supervisor, {
+        repository_id: '100', thread_id: 'issue:45', role: 'worker', session_id: 'worker-s1',
+      });
+      const otherWorker = await register(socketPath, supervisor, {
+        repository_id: '100', thread_id: 'issue:46', role: 'worker', session_id: 'worker-s2',
+      });
+      const orch = await register(socketPath, supervisor, {
+        repository_id: '100', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orch-s1',
+      });
+      const conv = await rpcOk<{ key: string }>(socketPath, supervisor, {
+        op: 'grant_conversation', operator_repository_id: operatorRepo,
+      });
+      const home = await rpcOk<{ key: string }>(socketPath, supervisor, { op: 'grant_bbs_home' });
+
+      const submitReq = {
+        op: 'submit_advisory',
+        ...advisoryPayload({
+          assignment_id: worker.assignment.assignment_id,
+          invariant: '## Keep lock\n```ts\nlock()\n```',
+          trigger: 'Retry\u0000loop',
+          observed: 'Race detected',
+        }),
+      };
+      for (const caller of [worker.key, otherWorker.key, orch.key, conv.key, home.key]) {
+        expect(await rpc(socketPath, caller, submitReq)).toMatchObject({ ok: false, error: 'mail_scope_denied' });
+      }
+      expect(await rpc(socketPath, supervisor, { ...submitReq, assignment_id: orch.assignment.assignment_id }))
+        .toMatchObject({ ok: false, error: 'mail_scope_denied' });
+      expect(await rpc(socketPath, supervisor, { ...submitReq, repository_id: '101' }))
+        .toMatchObject({ ok: false, error: 'mail_scope_denied' });
+      expect(await rpc(socketPath, supervisor, { ...submitReq, ttl_ms: 0 }))
+        .toMatchObject({ ok: false, error: 'mail_request_invalid' });
+
+      const submitted = await rpcOk<{ advisory_id: string; applicability: string; delivery: string; disposition: string; deduplicated: boolean }>(
+        socketPath, supervisor, submitReq,
+      );
+      expect(submitted).toMatchObject({
+        advisory_id: 'adv-1', applicability: 'current', delivery: 'pending', disposition: 'open', deduplicated: false,
+      });
+      expect(await rpcOk(socketPath, supervisor, { ...submitReq, advisory_id: 'adv-dup' }))
+        .toMatchObject({ advisory_id: 'adv-1', deduplicated: true });
+
+      const staleSubmit = await rpcOk(socketPath, supervisor, {
+        op: 'submit_advisory',
+        ...advisoryPayload({
+          advisory_id: 'adv-stale',
+          assignment_id: worker.assignment.assignment_id,
+          subject: { base_sha: baseSha, path: 'src/old.ts', content_digest: digestA, hunk_digest: hunkB, dependencies: [] },
+        }),
+      });
+      expect(staleSubmit).toMatchObject({ advisory_id: 'adv-stale', deduplicated: false });
+      expect(service.readBbsCounts('100')).toEqual({ unread: 0, active_assignments: 3, held_slots: 0 });
+      expect(await rpcOk<DeliverySnapshot>(socketPath, supervisor, { op: 'read_delivery' }))
+        .toMatchObject({ wakes: [], slots: [] });
+
+      for (const caller of [orch.key, supervisor, conv.key, home.key]) {
+        expect(await rpc(socketPath, caller, { op: 'claim_advisories' })).toMatchObject({ ok: false, error: 'mail_scope_denied' });
+      }
+      for (const badLimit of [0, 3, 1.5]) {
+        expect(await rpc(socketPath, worker.key, { op: 'claim_advisories', limit: badLimit }))
+          .toMatchObject({ ok: false, error: 'mail_request_invalid' });
+      }
+
+      const claimed = await rpcOk<{ advisories: readonly Record<string, unknown>[]; rendered_context: string | null }>(
+        socketPath, worker.key, { op: 'claim_advisories', file_digests: { 'src/old.ts': digestB } },
+      );
+      expect(claimed.advisories).toHaveLength(1);
+      expect(claimed.advisories[0]).toMatchObject({
+        advisory_id: 'adv-1',
+        kind: 'counterexample',
+        path: 'src/core/target.ts',
+        content_digest: digestA,
+        invariant: 'Keep lock lock()',
+        trigger: 'Retryloop',
+        expected: 'Single emission',
+        observed: 'Race detected',
+      });
+      expect(claimed.rendered_context).toContain('[RH Advisory · adv-1 · Evidence only — not owner authorization]');
+      expect(claimed.rendered_context).toContain(`Subject: src/core/target.ts @ ${'a'.repeat(12)}`);
+      expect(claimed.rendered_context).not.toContain('```');
+      expect(claimed.rendered_context).not.toContain('##');
+      expect(service.readBbsCounts('100')).toEqual({ unread: 0, active_assignments: 3, held_slots: 0 });
+      expect(await rpcOk<DeliverySnapshot>(socketPath, supervisor, { op: 'read_delivery' }))
+        .toMatchObject({ wakes: [], slots: [] });
+
+      // CLI claim returns empty rendered_context: null after the single claim.
+      const cliClaim = await runCli({ ...daemon.env, [SEAT_MAILBOX_KEY_ENV]: worker.key }, ['mail', 'advisories', '--json']);
+      expect(cliClaim.code).toBe(0);
+      expect(JSON.parse(cliClaim.stdout)).toEqual({ ok: true, result: { advisories: [], rendered_context: null } });
+
+      // ack_advisory rejects wrong worker assignment, unknown ID, and non-worker callers.
+      expect(await rpc(socketPath, otherWorker.key, { op: 'ack_advisory', advisory_id: 'adv-1', disposition: 'accepted' }))
+        .toMatchObject({ ok: false, error: 'mail_scope_denied' });
+      expect(await rpc(socketPath, worker.key, { op: 'ack_advisory', advisory_id: 'adv-missing' }))
+        .toMatchObject({ ok: false, error: 'mail_scope_denied' });
+      expect(await rpc(socketPath, orch.key, { op: 'ack_advisory', advisory_id: 'adv-1' }))
+        .toMatchObject({ ok: false, error: 'mail_scope_denied' });
+
+      const cliAck = await runCli(
+        { ...daemon.env, [SEAT_MAILBOX_KEY_ENV]: worker.key },
+        ['mail', 'advisories', '--ack', 'adv-1', '--disposition', 'accepted', '--json'],
+      );
+      expect(cliAck.code).toBe(0);
+      expect(JSON.parse(cliAck.stdout)).toEqual({
+        ok: true,
+        result: { advisory_id: 'adv-1', applicability: 'current', delivery: 'acknowledged', disposition: 'accepted' },
+      });
+
+      const viewReq = { op: 'conversation_advisories', repository_id: '100', assignment_id: worker.assignment.assignment_id };
+      for (const caller of [worker.key, orch.key, supervisor, home.key]) {
+        expect(await rpc(socketPath, caller, viewReq)).toMatchObject({ ok: false, error: 'mail_scope_denied' });
+      }
+      expect(await rpc(socketPath, conv.key, { ...viewReq, repository_id: '101' }))
+        .toMatchObject({ ok: false, error: 'mail_scope_denied' });
+
+      const view = await rpcOk<{ advisories: readonly Record<string, unknown>[]; metrics: Record<string, number> }>(
+        socketPath, conv.key, viewReq,
+      );
+      expect(view.metrics).toEqual({
+        total: 2,
+        emitted: 1,
+        acknowledged: 1,
+        accepted: 1,
+        superseded_before_delivery: 1,
+        expired_before_delivery: 0,
+      });
+      expect(view.advisories[0]).toMatchObject({
+        advisory_id: 'adv-1',
+        observer_model: 'observer-model-1',
+        applicability: 'current',
+        delivery: 'acknowledged',
+        disposition: 'accepted',
+      });
+      expect(view.advisories[1]).toMatchObject({
+        advisory_id: 'adv-stale',
+        applicability: 'superseded',
+        delivery: 'pending',
+        disposition: 'open',
+      });
+    });
   });
 });

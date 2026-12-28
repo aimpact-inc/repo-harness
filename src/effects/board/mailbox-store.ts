@@ -1,4 +1,17 @@
 import { Database } from 'bun:sqlite';
+import {
+  renderTrustedAdvisoryBatch,
+  type AdvisoryAckDisposition,
+  type AdvisoryApplicability,
+  type AdvisoryDelivery,
+  type AdvisoryDependency,
+  type AdvisoryDisposition,
+  type AdvisoryKind,
+  type AdvisorySubject,
+  type ClaimedAdvisoryViewV1,
+  type ConversationAdvisoryMetricsV1,
+  type ConversationAdvisoryViewV1,
+} from '../../core/board/advisory';
 import type { BbsCountsV1 } from '../../core/board/bbs';
 import {
   isMailboxNonSeatSender,
@@ -193,6 +206,92 @@ interface SlotRow {
   readonly wake_id: string;
 }
 
+interface AdvisoryRow {
+  readonly advisory_id: string;
+  readonly repository_id: string;
+  readonly assignment_id: string;
+  readonly observer_model: string;
+  readonly kind: AdvisoryKind;
+  readonly base_sha: string;
+  readonly subject_path: string;
+  readonly content_digest: string;
+  readonly hunk_digest: string;
+  readonly dependencies_json: string;
+  readonly invariant: string;
+  readonly trigger: string;
+  readonly expected: string;
+  readonly observed: string;
+  readonly applicability: AdvisoryApplicability;
+  readonly delivery: AdvisoryDelivery;
+  readonly disposition: AdvisoryDisposition;
+  readonly ttl_ms: number;
+  readonly created_at: string;
+  readonly expires_at: number;
+}
+
+export interface AdvisoryRecord {
+  readonly advisory_id: string;
+  readonly repository_id: string;
+  readonly assignment_id: string;
+  readonly observer_model: string;
+  readonly kind: AdvisoryKind;
+  readonly subject: AdvisorySubject;
+  readonly invariant: string;
+  readonly trigger: string;
+  readonly expected: string;
+  readonly observed: string;
+  readonly applicability: AdvisoryApplicability;
+  readonly delivery: AdvisoryDelivery;
+  readonly disposition: AdvisoryDisposition;
+  readonly ttl_ms: number;
+  readonly created_at: string;
+  readonly expires_at: number;
+}
+
+export interface SubmitAdvisoryInput {
+  readonly advisory_id: string;
+  readonly repository_id: string;
+  readonly assignment_id: string;
+  readonly observer_model: string;
+  readonly kind: AdvisoryKind;
+  readonly subject: AdvisorySubject;
+  readonly invariant: string;
+  readonly trigger: string;
+  readonly expected: string;
+  readonly observed: string;
+  readonly ttl_ms: number;
+  readonly now_ms?: number;
+}
+
+export type SubmitAdvisoryResult =
+  | { readonly status: 'created' | 'deduplicated'; readonly advisory: AdvisoryRecord }
+  | { readonly status: 'conflict' };
+
+export interface ClaimAdvisoriesInput {
+  readonly assignment_id: string;
+  readonly session_id: string;
+  readonly file_digests: Readonly<Record<string, string | null>>;
+  readonly limit: number;
+  readonly now_ms?: number;
+}
+
+export interface ClaimAdvisoriesResult {
+  readonly advisories: readonly ClaimedAdvisoryViewV1[];
+  readonly rendered_context: string | null;
+}
+
+export interface AckAdvisoryResult {
+  readonly advisory_id: string;
+  readonly applicability: AdvisoryApplicability;
+  readonly delivery: AdvisoryDelivery;
+  readonly disposition: AdvisoryDisposition;
+}
+
+export interface ConversationAdvisoriesResult {
+  readonly advisories: readonly ConversationAdvisoryViewV1[];
+  readonly metrics: ConversationAdvisoryMetricsV1;
+}
+
 export const MAILBOX_SCHEMA_VERSION = 1;
 export const MAILBOX_BUSY_TIMEOUT_MS = 2_000;
 
@@ -266,6 +365,38 @@ CREATE TABLE IF NOT EXISTS execution_slots (
   role TEXT NOT NULL CHECK (role IN ('worker', 'orchestrator', 'gatekeeper')),
   wake_id TEXT NOT NULL,
   PRIMARY KEY (assignment_id, session_id)
+);
+CREATE TABLE IF NOT EXISTS advisories (
+  advisory_id TEXT PRIMARY KEY,
+  repository_id TEXT NOT NULL,
+  assignment_id TEXT NOT NULL,
+  observer_model TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('warning', 'counterexample')),
+  base_sha TEXT NOT NULL,
+  subject_path TEXT NOT NULL,
+  content_digest TEXT NOT NULL,
+  hunk_digest TEXT NOT NULL,
+  dependencies_json TEXT NOT NULL,
+  invariant TEXT NOT NULL,
+  trigger TEXT NOT NULL,
+  expected TEXT NOT NULL,
+  observed TEXT NOT NULL,
+  applicability TEXT NOT NULL CHECK (applicability IN ('current', 'superseded', 'expired')),
+  delivery TEXT NOT NULL CHECK (delivery IN ('pending', 'emitted', 'acknowledged')),
+  disposition TEXT NOT NULL CHECK (disposition IN ('open', 'accepted', 'dismissed', 'verified')),
+  ttl_ms INTEGER NOT NULL CHECK (ttl_ms > 0),
+  created_at TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  UNIQUE (assignment_id, subject_path, content_digest, hunk_digest)
+);
+CREATE INDEX IF NOT EXISTS advisories_assignment_state
+  ON advisories(assignment_id, applicability, delivery);
+CREATE TABLE IF NOT EXISTS advisory_claims (
+  assignment_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  advisory_id TEXT NOT NULL,
+  PRIMARY KEY (assignment_id, session_id, advisory_id),
+  FOREIGN KEY (advisory_id) REFERENCES advisories(advisory_id) ON DELETE CASCADE
 );
 `;
 
@@ -367,6 +498,87 @@ function slotFromRow(row: SlotRow): MailboxExecutionSlot {
     session_id: row.session_id,
     wake_id: row.wake_id,
   };
+}
+
+const ADVISORY_COLUMNS = `advisory_id, repository_id, assignment_id, observer_model, kind, base_sha, subject_path,
+  content_digest, hunk_digest, dependencies_json, invariant, trigger, expected, observed,
+  applicability, delivery, disposition, ttl_ms, created_at, expires_at`;
+
+function parseDependencies(json: string): readonly AdvisoryDependency[] {
+  return JSON.parse(json) as readonly AdvisoryDependency[];
+}
+
+function advisoryFromRow(row: AdvisoryRow): AdvisoryRecord {
+  return {
+    advisory_id: row.advisory_id,
+    repository_id: row.repository_id,
+    assignment_id: row.assignment_id,
+    observer_model: row.observer_model,
+    kind: row.kind,
+    subject: {
+      base_sha: row.base_sha,
+      path: row.subject_path,
+      content_digest: row.content_digest,
+      hunk_digest: row.hunk_digest,
+      dependencies: parseDependencies(row.dependencies_json),
+    },
+    invariant: row.invariant,
+    trigger: row.trigger,
+    expected: row.expected,
+    observed: row.observed,
+    applicability: row.applicability,
+    delivery: row.delivery,
+    disposition: row.disposition,
+    ttl_ms: row.ttl_ms,
+    created_at: row.created_at,
+    expires_at: row.expires_at,
+  };
+}
+
+function claimedAdvisoryFromRow(row: AdvisoryRow): ClaimedAdvisoryViewV1 {
+  return {
+    advisory_id: row.advisory_id,
+    kind: row.kind,
+    path: row.subject_path,
+    content_digest: row.content_digest,
+    invariant: row.invariant,
+    trigger: row.trigger,
+    expected: row.expected,
+    observed: row.observed,
+    created_at: row.created_at,
+  };
+}
+
+function conversationAdvisoryFromRow(row: AdvisoryRow): ConversationAdvisoryViewV1 {
+  return {
+    advisory_id: row.advisory_id,
+    observer_model: row.observer_model,
+    kind: row.kind,
+    path: row.subject_path,
+    content_digest: row.content_digest,
+    invariant: row.invariant,
+    trigger: row.trigger,
+    observed: row.observed,
+    applicability: row.applicability,
+    delivery: row.delivery,
+    disposition: row.disposition,
+    created_at: row.created_at,
+  };
+}
+
+function isAdvisorySupersededByDigests(
+  row: AdvisoryRow,
+  fileDigests: Readonly<Record<string, string | null>>,
+): boolean {
+  if (Object.hasOwn(fileDigests, row.subject_path) && fileDigests[row.subject_path] !== row.content_digest) {
+    return true;
+  }
+  for (const dependency of parseDependencies(row.dependencies_json)) {
+    if (Object.hasOwn(fileDigests, dependency.path) && fileDigests[dependency.path] !== dependency.content_digest) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export interface RegisterAssignmentInput {
@@ -949,6 +1161,173 @@ export class MailboxStore {
       slots: this.listSlots(),
       messages: this.listAllMessages(),
       last_dispatcher_error: this.lastDispatcherError(),
+    };
+  }
+
+  findAdvisory(advisoryId: string): AdvisoryRecord | null {
+    const row = this.db.query<AdvisoryRow, [string]>(
+      `SELECT ${ADVISORY_COLUMNS} FROM advisories WHERE advisory_id = ? LIMIT 1`,
+    ).get(advisoryId);
+    return row ? advisoryFromRow(row) : null;
+  }
+
+  submitAdvisory(input: SubmitAdvisoryInput): SubmitAdvisoryResult {
+    const nowMs = input.now_ms ?? Date.now();
+    const run = this.db.transaction((): SubmitAdvisoryResult => {
+      const duplicate = this.db.query<AdvisoryRow, [string, string, string, string]>(
+        `SELECT ${ADVISORY_COLUMNS} FROM advisories
+         WHERE assignment_id = ? AND subject_path = ? AND content_digest = ? AND hunk_digest = ?
+         LIMIT 1`,
+      ).get(input.assignment_id, input.subject.path, input.subject.content_digest, input.subject.hunk_digest);
+      if (duplicate !== null) return { status: 'deduplicated', advisory: advisoryFromRow(duplicate) };
+
+      const idCollision = this.db.query<{ readonly advisory_id: string }, [string]>(
+        `SELECT advisory_id FROM advisories WHERE advisory_id = ? LIMIT 1`,
+      ).get(input.advisory_id);
+      if (idCollision !== null) return { status: 'conflict' };
+
+      const createdAt = new Date(nowMs).toISOString();
+      const expiresAt = nowMs + input.ttl_ms;
+      this.db.query<null, [string, string, string, string, string, string, string, string, string, string, string, string, string, string, number, string, number]>(
+        `INSERT INTO advisories
+           (advisory_id, repository_id, assignment_id, observer_model, kind, base_sha, subject_path,
+            content_digest, hunk_digest, dependencies_json, invariant, trigger, expected, observed,
+            applicability, delivery, disposition, ttl_ms, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'current', 'pending', 'open', ?, ?, ?)`,
+      ).run(
+        input.advisory_id,
+        input.repository_id,
+        input.assignment_id,
+        input.observer_model,
+        input.kind,
+        input.subject.base_sha,
+        input.subject.path,
+        input.subject.content_digest,
+        input.subject.hunk_digest,
+        JSON.stringify(input.subject.dependencies),
+        input.invariant,
+        input.trigger,
+        input.expected,
+        input.observed,
+        input.ttl_ms,
+        createdAt,
+        expiresAt,
+      );
+      return { status: 'created', advisory: this.findAdvisory(input.advisory_id)! };
+    });
+    return run();
+  }
+
+  claimCurrentAdvisories(input: ClaimAdvisoriesInput): ClaimAdvisoriesResult {
+    const nowMs = input.now_ms ?? Date.now();
+    const run = this.db.transaction((): ClaimAdvisoriesResult => {
+      const currentRows = this.db.query<AdvisoryRow, [string]>(
+        `SELECT ${ADVISORY_COLUMNS} FROM advisories
+         WHERE assignment_id = ? AND applicability = 'current'
+         ORDER BY rowid ASC`,
+      ).all(input.assignment_id);
+      const claimedRows = this.db.query<{ readonly advisory_id: string }, [string, string]>(
+        `SELECT advisory_id FROM advisory_claims WHERE assignment_id = ? AND session_id = ?`,
+      ).all(input.assignment_id, input.session_id);
+      const claimedIds = new Set(claimedRows.map(row => row.advisory_id));
+
+      const eligible: AdvisoryRow[] = [];
+      for (const row of currentRows) {
+        const alreadyClaimed = claimedIds.has(row.advisory_id);
+        // Preserve recorded applicability on rows already emitted to this session while still checking pending or unclaimed rows.
+        if (alreadyClaimed && row.delivery !== 'pending') continue;
+        if (isAdvisorySupersededByDigests(row, input.file_digests)) {
+          this.db.query<null, [string]>(
+            `UPDATE advisories SET applicability = 'superseded' WHERE advisory_id = ?`,
+          ).run(row.advisory_id);
+          continue;
+        }
+        if (nowMs >= row.expires_at) {
+          this.db.query<null, [string]>(
+            `UPDATE advisories SET applicability = 'expired' WHERE advisory_id = ?`,
+          ).run(row.advisory_id);
+          continue;
+        }
+        if (!alreadyClaimed) eligible.push(row);
+      }
+
+      const candidates = eligible.slice(0, input.limit);
+      const rendered = renderTrustedAdvisoryBatch(candidates.map(row => ({
+        advisory_id: row.advisory_id,
+        kind: row.kind,
+        path: row.subject_path,
+        content_digest: row.content_digest,
+        invariant: row.invariant,
+        trigger: row.trigger,
+        observed: row.observed,
+      })));
+      const selected = candidates.slice(0, rendered.count);
+      for (const row of selected) {
+        this.db.query<null, [string, string, string]>(
+          `INSERT INTO advisory_claims (assignment_id, session_id, advisory_id) VALUES (?, ?, ?)`,
+        ).run(input.assignment_id, input.session_id, row.advisory_id);
+        this.db.query<null, [string]>(
+          `UPDATE advisories SET delivery = 'emitted' WHERE advisory_id = ? AND delivery = 'pending'`,
+        ).run(row.advisory_id);
+      }
+      return {
+        advisories: selected.map(claimedAdvisoryFromRow),
+        rendered_context: rendered.rendered_context,
+      };
+    });
+    return run();
+  }
+
+  acknowledgeAdvisory(advisoryId: string, disposition?: AdvisoryAckDisposition): AckAdvisoryResult {
+    const run = this.db.transaction((): AckAdvisoryResult => {
+      if (disposition !== undefined) {
+        this.db.query<null, [string, string]>(
+          `UPDATE advisories SET delivery = 'acknowledged', disposition = ? WHERE advisory_id = ?`,
+        ).run(disposition, advisoryId);
+      } else {
+        this.db.query<null, [string]>(
+          `UPDATE advisories SET delivery = 'acknowledged' WHERE advisory_id = ?`,
+        ).run(advisoryId);
+      }
+      const updated = this.findAdvisory(advisoryId)!;
+      return {
+        advisory_id: updated.advisory_id,
+        applicability: updated.applicability,
+        delivery: updated.delivery,
+        disposition: updated.disposition,
+      };
+    });
+    return run();
+  }
+
+  listConversationAdvisories(repositoryId: string, assignmentId: string): ConversationAdvisoriesResult {
+    const rows = this.db.query<AdvisoryRow, [string, string]>(
+      `SELECT ${ADVISORY_COLUMNS} FROM advisories
+       WHERE repository_id = ? AND assignment_id = ?
+       ORDER BY rowid ASC`,
+    ).all(repositoryId, assignmentId);
+    let emitted = 0;
+    let acknowledged = 0;
+    let accepted = 0;
+    let supersededBeforeDelivery = 0;
+    let expiredBeforeDelivery = 0;
+    for (const row of rows) {
+      if (row.delivery === 'emitted' || row.delivery === 'acknowledged') emitted += 1;
+      if (row.delivery === 'acknowledged') acknowledged += 1;
+      if (row.disposition === 'accepted') accepted += 1;
+      if (row.applicability === 'superseded' && row.delivery === 'pending') supersededBeforeDelivery += 1;
+      if (row.applicability === 'expired' && row.delivery === 'pending') expiredBeforeDelivery += 1;
+    }
+    return {
+      advisories: rows.map(conversationAdvisoryFromRow),
+      metrics: {
+        total: rows.length,
+        emitted,
+        acknowledged,
+        accepted,
+        superseded_before_delivery: supersededBeforeDelivery,
+        expired_before_delivery: expiredBeforeDelivery,
+      },
     };
   }
 }
