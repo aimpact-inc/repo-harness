@@ -96,6 +96,27 @@ export function mailboxInboxAdditionalContext(context: HookHandlerContext): stri
   return null;
 }
 
+function renderedAdvisoryContext(value: unknown): string | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const rendered = (value as Record<string, unknown>).rendered_context;
+  return typeof rendered === 'string' && rendered.length > 0 ? rendered : null;
+}
+
+/** Claim pending advisories for a bound worker seat without affecting ordinary mailbox cursors. */
+export function advisoryInboxAdditionalContext(context: HookHandlerContext): string | null {
+  const key = seatMailboxKey();
+  if (key === null) return null;
+  if (!isWorkerSeat(context.env[SEAT_ENV] ?? '')) return null;
+  if (context.identity.host === 'antigravity' && isAntigravityChildConversation(context.payload)) return null;
+  try {
+    const response = mailboxClientRequest(context.env, key, { op: 'claim_advisories' }, { timeoutMs: INBOX_TIMEOUT_MS });
+    if (!response.ok) return null;
+    return renderedAdvisoryContext(response.result);
+  } catch {
+    return null;
+  }
+}
+
 function questionErrorCode(error: unknown): string {
   if (error instanceof AskQuestionError) return error.code;
   if (error !== null && typeof error === 'object' && 'code' in error) {
@@ -213,6 +234,8 @@ export function runMailboxInbox(context: HookHandlerContext): HookHandlerResult 
   const input = orchestratorInputContext(context);
   const mailbox = mailboxInboxAdditionalContext(context);
   if (mailbox !== null) sections.push(mailbox);
+  const claimedAdvisory = advisoryInboxAdditionalContext(context);
+  if (claimedAdvisory !== null) sections.push(claimedAdvisory);
   const advisory = consumeAntigravitySoftWarnAdvisory(context);
   if (advisory.additionalContext !== undefined && advisory.additionalContext.length > 0) {
     sections.push(advisory.additionalContext);

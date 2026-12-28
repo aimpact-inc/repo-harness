@@ -14,7 +14,7 @@ import { MAILBOX_WAKE_MESSAGE, wakeRetryDelayMs } from '../core/board/mailbox-wa
 import { FORMER_OPT_IN_MARKER_PATH } from '../core/adoption/minimum-harness-version';
 import { POLICY_PATH } from '../core/workflow/policy-schema';
 import { mailboxClientRequestAsync } from '../effects/board/mailbox-client';
-import { isReviewSeat } from '../core/board/seats-settings';
+import { isReviewSeat, isWorkerSeat } from '../core/board/seats-settings';
 import { gitExecFileSync, withoutRepositorySelectingGitEnv } from '../effects/git/runner';
 import { isPathInside } from '../effects/path-containment';
 
@@ -22,6 +22,12 @@ const REPO_PROBE_FAILED = 'PI_HOST_REPO_PROBE_FAILED' as const;
 const PI_MAILBOX_POLL_MS = 250;
 /** The service answered and refused, so a repeat gets the same answer. `mailbox_*` codes mean that no answer arrived. */
 const mailboxRefused = (error: string): boolean => error.startsWith('mail_') && error !== 'mail_service_error';
+
+function renderedAdvisoryContext(result: unknown): string | null {
+  if (result === null || typeof result !== 'object' || Array.isArray(result)) return null;
+  const rendered = (result as Record<string, unknown>).rendered_context;
+  return typeof rendered === 'string' && rendered.length > 0 ? rendered : null;
+}
 
 /** Keep the newest 12 messages verbatim to preserve active reasoning and recent tool pairs. */
 export const PI_PRUNE_PROTECTED_TAIL_MESSAGES = 12;
@@ -762,6 +768,24 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
       }
       if (mailbox.stopped || state.mailbox !== mailbox || !isActive(state, ctx)) return;
       if (state.agentRunning) {
+        if (isWorkerSeat(process.env[SEAT_ENV] ?? '')) {
+          const response = await mailboxClientRequestAsync(process.env, key, { op: 'claim_advisories' });
+          const live = !mailbox.stopped && state.mailbox === mailbox && isActive(state, ctx);
+          if (live && response.ok && state.agentRunning && !mailbox.turnEnded) {
+            const renderedContext = renderedAdvisoryContext(response.result);
+            if (renderedContext !== null && typeof pi.sendMessage === 'function') {
+              try {
+                // Omit triggerTurn: Pi 1.11.0 bypasses the steering queue when triggerTurn is false.
+                pi.sendMessage(
+                  { customType: 'repo-harness-advisory', content: renderedContext, display: true },
+                  { deliverAs: 'steer' },
+                );
+              } catch { /* Advisory delivery must not break the active turn or wake loop. */ }
+            }
+          }
+          if (live || mailbox.turnEnded) schedule(mailbox.turnEnded ? 0 : pollMs);
+          return;
+        }
         schedule(pollMs);
         return;
       }
