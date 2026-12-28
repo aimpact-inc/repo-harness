@@ -175,4 +175,24 @@ describe('consistent worktree snapshot collector', () => {
       cleanup();
     }
   });
+
+  test('captures a deleted tracked file replaced by a directory with new children', () => {
+    const { repo, cleanup } = initTempRepo();
+    try {
+      const itemPath = join(repo, 'deleted.txt');
+      unlinkSync(itemPath);
+      mkdirSync(itemPath);
+      writeFileSync(join(itemPath, 'child.txt'), 'replacement-child\n');
+
+      const result = captureConsistentWorktreeSnapshot(repo);
+      expect(result.status).toBe('captured');
+      if (result.status !== 'captured') return;
+      const byPath = new Map(result.files.map((file) => [file.path, file]));
+      expect(byPath.get('deleted.txt')).toEqual({ path: 'deleted.txt', change: 'deleted', content_digest: null, size: null });
+      expect(byPath.get('deleted.txt/child.txt')?.change).toBe('untracked');
+      expect(byPath.get('deleted.txt/child.txt')?.size).toBe(Buffer.byteLength('replacement-child\n'));
+    } finally {
+      cleanup();
+    }
+  });
 });

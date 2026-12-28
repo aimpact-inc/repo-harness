@@ -46,6 +46,7 @@ interface StatusCandidate {
 
 type ReadMeta =
   | { readonly kind: 'absent' }
+  | { readonly kind: 'directory'; readonly mtimeMs: number; readonly size: number; readonly ino: number }
   | { readonly kind: 'file'; readonly mtimeMs: number; readonly size: number; readonly ino: number }
   | {
       readonly kind: 'symlink';
@@ -194,6 +195,14 @@ function readCandidateEntry(rootReal: string, candidate: StatusCandidate): ReadE
 
   if (change === 'deleted') {
     if (leafStat !== undefined) {
+      // A deleted tracked file can be replaced by a real directory whose new files appear as separate entries.
+      if (!leafStat.isSymbolicLink() && leafStat.isDirectory()) {
+        return {
+          ok: true,
+          file: { path: relPath, change, content_digest: null, size: null },
+          meta: { kind: 'directory', mtimeMs: leafStat.mtimeMs, size: leafStat.size, ino: leafStat.ino },
+        };
+      }
       return { ok: false, reason: `deleted path exists during capture: ${relPath}` };
     }
     return { ok: true, file: { path: relPath, change, content_digest: null, size: null }, meta: { kind: 'absent' } };
