@@ -72,6 +72,10 @@ export type MailboxOperation =
   | { readonly kind: 'supersede_message' | 'inspect_message'; readonly sender: MailboxAssignmentRef | null }
   | { readonly kind: 'conversation_roster'; readonly repository_id: string }
   | { readonly kind: 'conversation_feedback' | 'conversation_reports'; readonly recipient: MailboxSeatBinding }
+  | { readonly kind: 'conversation_advisories'; readonly repository_id: string }
+  | { readonly kind: 'submit_advisory'; readonly repository_id: string; readonly recipient: MailboxAssignmentRef }
+  | { readonly kind: 'claim_advisories'; readonly repository_id: string; readonly assignment_id: string }
+  | { readonly kind: 'ack_advisory'; readonly recipient: MailboxAssignmentRef | null }
   | { readonly kind: 'read_projection' | 'read_execution_slots' | 'bbs_context' | 'bbs_match' | 'board_cosign'; readonly repository_id: string }
   | { readonly kind: 'manage_assignments' | 'manage_delivery' | 'grant_bbs_home' | 'grant_conversation' };
 
@@ -109,7 +113,23 @@ export function authorizeMailboxOperation(authority: MailboxAuthority, operation
     case 'grant_conversation':
       return binding.kind === 'supervisor' ? null : 'mail_scope_denied';
     case 'conversation_roster':
+    case 'conversation_advisories':
       return binding.kind === 'conversation' && binding.repository_id === operation.repository_id
+        ? null : 'mail_scope_denied';
+    case 'submit_advisory':
+      return binding.kind === 'supervisor'
+        && operation.recipient.repository_id === operation.repository_id
+        && operation.recipient.role === 'worker'
+        && sameAssignment(operation.recipient, currentRecipientAssignment)
+        ? null : 'mail_scope_denied';
+    case 'claim_advisories':
+      return binding.kind === 'seat' && binding.seat.role === 'worker'
+        && binding.seat.repository_id === operation.repository_id
+        && binding.seat.assignment_id === operation.assignment_id
+        ? null : 'mail_scope_denied';
+    case 'ack_advisory':
+      return binding.kind === 'seat' && binding.seat.role === 'worker'
+        && sameAssignment(binding.seat, operation.recipient)
         ? null : 'mail_scope_denied';
     case 'conversation_feedback':
     case 'conversation_reports':

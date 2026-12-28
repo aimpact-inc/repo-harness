@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Command, InvalidArgumentError } from 'commander';
+import { ADVISORY_ACK_DISPOSITIONS, isAdvisoryId } from '../../../core/board/advisory';
 import { isMailboxMessageId, MESSAGE_STATES, ORCHESTRATOR_THREAD_ID, PURPOSES, ROLES } from '../../../core/board/mailbox';
 import { isRecord } from '../../../core/evidence/is-record';
 import { mailboxClientRequest, mailboxClientRequestAsync, type MailboxClientResponse } from '../../../effects/board/mailbox-client';
@@ -180,6 +181,34 @@ export function buildMailCommand(): Command {
       }
       printResult({ message_id: result.message_id, state: result.state }, options.json,
         receipt => `${receipt.message_id} ${receipt.state}`);
+    });
+
+  declareCommandEnvironment(mail.command('advisories'), 'local')
+    .description('Claim current code-anchored advisories or acknowledge one advisory for this worker seat')
+    .option('--ack <id>', 'Advisory ID to acknowledge')
+    .option('--disposition <disposition>', `Optional disposition (${ADVISORY_ACK_DISPOSITIONS.join(', ')})`, parseChoice(ADVISORY_ACK_DISPOSITIONS, 'disposition'))
+    .option('--json', 'Print the service result as one JSON line')
+    .action((options: { ack?: string; disposition?: string; json?: boolean }) => {
+      if (options.ack === undefined) {
+        if (options.disposition !== undefined) return fail('mail_request_invalid');
+        respond(request(process.env, { op: 'claim_advisories' }), options.json, value => {
+          if (!isRecord(value)) return JSON.stringify(value);
+          return typeof value.rendered_context === 'string' && value.rendered_context.length > 0
+            ? value.rendered_context
+            : 'No advisories';
+        });
+        return;
+      }
+      if (!isAdvisoryId(options.ack)) return fail('mail_request_invalid');
+      const payload: Record<string, unknown> = { op: 'ack_advisory', advisory_id: options.ack };
+      if (options.disposition !== undefined) payload.disposition = options.disposition;
+      respond(request(process.env, payload), options.json, value => {
+        if (!isRecord(value) || typeof value.advisory_id !== 'string' || typeof value.delivery !== 'string') {
+          return JSON.stringify(value);
+        }
+        const suffix = typeof value.disposition === 'string' && value.disposition !== 'open' ? ` (${value.disposition})` : '';
+        return `${value.advisory_id} ${value.delivery}${suffix}`;
+      });
     });
 
   return mail;
