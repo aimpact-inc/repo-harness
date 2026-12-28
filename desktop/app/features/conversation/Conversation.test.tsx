@@ -54,6 +54,8 @@ const thread = (digit: string, changes: Partial<ConversationThreadV1> = {}): Con
   source_truncated: false,
   activity: [],
   plan: null,
+  advisories: [],
+  advisory_metrics: null,
   ...changes,
 });
 
@@ -802,5 +804,97 @@ describe("Repository conversation", () => {
     await app.waitFor("id:office-thing-orchestrator");
     await app.press("id:office-thing-orchestrator");
     expect(app.shows("id:office-open-conversation")).toBe(false);
+  });
+
+  test("renders a read-only shadow advisory timeline with metrics on worker threads and zero action buttons", async () => {
+    const { app } = await openConversation({
+      read: () =>
+        ok(
+          page(FIRST, {
+            workers: [
+              thread("b", { issue: 501, host: "codex", messages: [text("m1", "Quiet worker")] }),
+              thread("c", {
+                issue: 502,
+                host: "agy",
+                availability: { state: "unavailable", reason: "session_unbound" },
+                advisories: [
+                  {
+                    advisory_id: "adv-1",
+                    observer_model: "gemini-4-neon-high",
+                    kind: "counterexample",
+                    path: "src/core/operator/conversation.ts",
+                    content_digest_short: "0123456789ab",
+                    invariant: "Fail closed on malformed advisory",
+                    trigger: "Missing metrics field",
+                    observed: "Decoder returned default zeros",
+                    applicability: "superseded",
+                    delivery: "pending",
+                    disposition: "open",
+                    created_at: "2026-12-20T23:45:00.000Z",
+                  },
+                  {
+                    advisory_id: "adv-2",
+                    observer_model: "claude-opus-4-6",
+                    kind: "warning",
+                    path: "desktop/app/features/conversation/ConversationThread.tsx",
+                    content_digest_short: "abcdef012345",
+                    invariant: "Keep timeline strictly read-only",
+                    trigger: "Interactive disclosure wrapper",
+                    observed: "Button appeared inside advisory row",
+                    applicability: "current",
+                    delivery: "acknowledged",
+                    disposition: "accepted",
+                    created_at: "2026-12-20T23:50:00.000Z",
+                  },
+                ],
+                advisory_metrics: {
+                  total: 4,
+                  emitted: 2,
+                  acknowledged: 1,
+                  accepted: 1,
+                  superseded_before_delivery: 1,
+                  expired_before_delivery: 1,
+                },
+              }),
+            ],
+          }),
+        ),
+    });
+    await app.waitFor("text:Plan the next wave.");
+    expect(app.shows("id:conversation-orchestrator-thread >> id:conversation-advisories")).toBe(false);
+
+    await app.press(`id:conversation-worker-${threadId("b")}`);
+    await app.waitFor("text:Quiet worker");
+    expect(app.shows("id:conversation-worker-thread >> id:conversation-advisories")).toBe(false);
+
+    await app.press("id:conversation-back");
+    await app.press(`id:conversation-worker-${threadId("c")}`);
+    await app.waitFor("id:conversation-advisories");
+    expect(app.shows("id:conversation-advisories >> id:conversation-advisory-adv-1")).toBe(true);
+    expect(app.shows("id:conversation-advisories >> id:conversation-advisory-adv-2")).toBe(true);
+    expect(app.count("id:conversation-advisories >> role:button")).toBe(0);
+
+    const timeline = app.texts().join("\n");
+    for (const expected of [
+      en("conversation.advisories.total", { count: 4 }),
+      en("conversation.advisories.emitted", { count: 2 }),
+      en("conversation.advisories.acknowledged", { count: 1 }),
+      en("conversation.advisories.accepted", { count: 1 }),
+      en("conversation.advisories.supersededBeforeDelivery", { count: 1 }),
+      en("conversation.advisories.expiredBeforeDelivery", { count: 1 }),
+      en("conversation.advisories.kind.counterexample"),
+      en("conversation.advisories.kind.warning"),
+      en("conversation.advisories.status.superseded_before_delivery"),
+      en("conversation.advisories.status.accepted"),
+      "src/core/operator/conversation.ts @ 0123456789ab",
+      "gemini-4-neon-high",
+      "Fail closed on malformed advisory",
+      "Missing metrics field",
+      "Decoder returned default zeros",
+      "claude-opus-4-6",
+      "Keep timeline strictly read-only",
+    ]) {
+      expect(timeline).toContain(expected);
+    }
   });
 });

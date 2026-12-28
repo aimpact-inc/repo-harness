@@ -1,9 +1,10 @@
 import { describe, expect, test } from 'bun:test';
 import {
   beginConversationRequest, buildOperatorConversation, conversationBinding, conversationReport, conversationThreadId, createConversationView,
-  CONVERSATION_MAX_BYTES, CONVERSATION_MAX_MESSAGES, decodeOperatorConversation, projectConversationMessages,
-  selectConversationRepository, settleConversationRequest,
-  type ConversationLogMessage, type ConversationMessageV1, type ConversationProjectionV1, type ConversationThreadV1, type OperatorConversationV1,
+  CONVERSATION_MAX_BYTES, CONVERSATION_MAX_MESSAGES, decodeOperatorConversation, projectConversationAdvisoryPath,
+  projectConversationAdvisoryText, projectConversationMessages, selectConversationRepository, settleConversationRequest,
+  type ConversationAdvisoryItemV1, type ConversationAdvisoryMetricsV1, type ConversationLogMessage, type ConversationMessageV1,
+  type ConversationProjectionV1, type ConversationThreadV1, type OperatorConversationV1,
 } from '../src/core/operator/conversation';
 import { publicConversationText } from '../src/core/operator/conversation-text';
 import { parseSessionLog, type SessionLogHost } from '../src/core/review/session-log';
@@ -20,11 +21,17 @@ const project = (host: SessionLogHost, values: readonly unknown[], privateValues
 const said = (text: string) => project('claude', [{ type: 'assistant', message: { role: 'assistant', content: text } }]);
 const partsOf = (projection: ConversationProjectionV1) => projection.messages.flatMap(message => 'parts' in message ? message.parts : []);
 
-const thread = (projection: ConversationProjectionV1, id = 'orchestrator', source: 'log' | 'pane' = 'log'): ConversationThreadV1 => ({
+const thread = (
+  projection: ConversationProjectionV1,
+  id = 'orchestrator',
+  source: 'log' | 'pane' = 'log',
+  extra: Pick<Partial<ConversationThreadV1>, 'advisories' | 'advisory_metrics'> = {},
+): ConversationThreadV1 => ({
   thread_id: conversationThreadId(REPOSITORY, id),
   binding: conversationBinding({ repository_id: REPOSITORY, registration: 'r1', assignment_id: `assignment-${id}`, session_id: 'session' }),
   seat_ref: null, issue: id === 'orchestrator' ? null : 4358,
   host: 'claude', availability: { state: 'available', source }, ...projection,
+  advisories: [], advisory_metrics: null, ...extra,
 });
 const page = (orchestrator: ConversationThreadV1 | null, workers: readonly ConversationThreadV1[] = []) =>
   buildOperatorConversation({ repository_id: REPOSITORY, orchestrator, workers });
@@ -442,5 +449,83 @@ describe('conversation page', () => {
     const other = beginConversationRequest(shown);
     expect(settleConversationRequest(other.view, other.request, null).conversation).toBeNull();
     expect(settleConversationRequest(other.view, other.request, { ...answer, repository_id: 'repo_fedcba9876543210' }).conversation).toBeNull();
+  });
+
+  test('sanitizes and strictly validates worker shadow advisories and metrics', () => {
+    const item: ConversationAdvisoryItemV1 = {
+      advisory_id: 'adv-1',
+      observer_model: 'gemini-4-neon-high',
+      kind: 'counterexample',
+      path: 'src/core/operator/conversation.ts',
+      content_digest_short: '0123456789ab',
+      invariant: 'Decode fails closed on invalid input',
+      trigger: 'Null metrics payload',
+      observed: 'Field defaulted to zero',
+      applicability: 'superseded',
+      delivery: 'pending',
+      disposition: 'open',
+      created_at: '2026-12-29T03:00:00.000Z',
+    };
+    const metrics: ConversationAdvisoryMetricsV1 = {
+      total: 3, emitted: 1, acknowledged: 0, accepted: 0, superseded_before_delivery: 1, expired_before_delivery: 1,
+    };
+    const valid = page(thread(said('Hello')), [thread(said('Work'), 'issue:4358', 'log', { advisories: [item], advisory_metrics: metrics })]);
+    expect(decodeOperatorConversation(JSON.parse(JSON.stringify(valid)))).toEqual(valid);
+
+    // Control characters, fences, markdown headings, secrets, and private literals never leak.
+    const dirty = '## Heading\n```ts\nAPI_KEY=SYNTHETIC native-session /Users/synthetic/repo\n```';
+    const clean = projectConversationAdvisoryText(dirty, 160, ['native-session']);
+    expect(clean).not.toMatch(/[\r\n\t\x00-\x1f\x7f]/u);
+    expect(clean).not.toContain('```');
+    expect(clean).not.toContain('## ');
+    expect(clean).not.toContain('SYNTHETIC');
+    expect(clean).not.toContain('native-session');
+    expect(clean).not.toContain('/Users/synthetic');
+    expect(projectConversationAdvisoryText('a'.repeat(250), 200)).toBe('[data]');
+    expect(projectConversationAdvisoryText('word '.repeat(50), 200).length).toBeLessThanOrEqual(200);
+    expect(projectConversationAdvisoryPath('.env')).toBe('[private path]');
+    expect(projectConversationAdvisoryPath('src/core/operator/conversation.ts')).toBe('src/core/operator/conversation.ts');
+
+    const withWorker = (advisories: readonly unknown[], advisory_metrics: unknown = metrics) => ({
+      ...valid,
+      workers: [{ ...valid.workers[0]!, advisories, advisory_metrics }],
+    });
+    const refused: unknown[] = [
+      { ...valid, orchestrator: { ...valid.orchestrator!, advisories: [item] } },
+      { ...valid, orchestrator: { ...valid.orchestrator!, advisory_metrics: metrics } },
+      withWorker([{ ...item, content_digest_short: 'sha256:0123456789ab' }]),
+      withWorker([{ ...item, path: '../secret.ts' }]),
+      withWorker([{ ...item, path: '.env' }]),
+      withWorker([{ ...item, invariant: 'line1\nline2' }]),
+      withWorker([{ ...item, observed: 'API_KEY=SYNTHETIC' }]),
+      withWorker([{ ...item, disposition: 'verified' }]),
+      withWorker([item, item]),
+      withWorker([item], { ...metrics, superseded_before_delivery: 4 }),
+      withWorker([item], { ...metrics, extra: 1 }),
+    ];
+    for (const candidate of refused) {
+      expect(() => decodeOperatorConversation(candidate)).toThrow(/^operator conversation is invalid$/u);
+    }
+    expect(decodeOperatorConversation(withWorker([]))).toBeDefined();
+
+    // Extreme 32-worker pages trim oldest advisories to stay within CONVERSATION_MAX_BYTES while keeping metrics.
+    const bulkAdvisories = Array.from({ length: 20 }, (_, i) => ({
+      ...item,
+      advisory_id: `adv-${i}`,
+      created_at: new Date(Date.UTC(2026, 11, 29, 3, 0, i)).toISOString(),
+      invariant: 'invariant '.repeat(14).trim(),
+      trigger: 'trigger '.repeat(22).trim(),
+      observed: 'observed '.repeat(22).trim(),
+    }));
+    const fullPage = page(
+      thread(said('Orchestrator')),
+      Array.from({ length: 32 }, (_, i) => thread(said('Work'), `issue:${i + 1}`, 'log', {
+        advisories: bulkAdvisories,
+        advisory_metrics: { ...metrics, total: 20 },
+      })),
+    );
+    expect(new TextEncoder().encode(JSON.stringify(fullPage)).length).toBeLessThanOrEqual(CONVERSATION_MAX_BYTES);
+    expect(fullPage.workers[0]!.advisory_metrics?.total).toBe(20);
+    expect(fullPage.workers[0]!.advisories.at(-1)?.advisory_id).toBe('adv-19');
   });
 });

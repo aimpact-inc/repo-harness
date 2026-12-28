@@ -8,7 +8,9 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { launchMailboxAddress, seatLabels } from '../../src/cli/commands/seats-labels';
 import { SEAT_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
-import { conversationSeatRef, decodeOperatorConversation, type ConversationLogMessage } from '../../src/core/operator/conversation';
+import {
+  conversationSeatRef, decodeOperatorConversation, type ConversationAdvisoryMetricsV1, type ConversationLogMessage,
+} from '../../src/core/operator/conversation';
 import type { MailboxClientResponse } from '../../src/effects/board/mailbox-client';
 import { createConversationReader } from '../../src/effects/board/mailbox-conversation';
 import { MailboxStore, type MailboxAssignmentTarget } from '../../src/effects/board/mailbox-store';
@@ -66,6 +68,10 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000) {
     focus: [] as (readonly string[])[],
     /** Newest first, as the service returns them. */
     reports: [] as { message_id: string; thread_id: string; created_at: string }[],
+    advisories: [] as Record<string, unknown>[],
+    advisoryMetrics: {
+      total: 0, emitted: 0, acknowledged: 0, accepted: 0, superseded_before_delivery: 0, expired_before_delivery: 0,
+    } as ConversationAdvisoryMetricsV1,
   };
   const ports: ConversationPorts = {
     registration: (_, id) => id === repo || id === other ? state.registration : null,
@@ -78,6 +84,7 @@ function fixture(maxConcurrency = 2, timeoutMs = 3000) {
         case 'revoke_conversation': return ok(null);
         case 'conversation_feedback': return ok({ message_id: request.message_id, state: 'queued' });
         case 'conversation_reports': return ok({ reports: state.reports });
+        case 'conversation_advisories': return ok({ advisories: state.advisories, metrics: state.advisoryMetrics });
         default: throw new Error('Unexpected mailbox operation');
       }
     },
@@ -646,4 +653,107 @@ test('focus refuses a relabeled terminal and a binding from a closed view', asyn
   // Each of the two reads proves its orchestrator once. The refused focus reads the relabeled terminal once.
   expect(state.terminalReads).toBe(3);
   expect(state.focus).toEqual([]);
+});
+
+test('worker threads project redacted shadow advisories and metrics, and fail closed on malformed responses', async () => {
+  const { post, state, ports, calls } = fixture();
+  state.targets = [worker, target];
+  const fullDigest = `sha256:${'0123456789abcdef'.repeat(4)}`;
+  state.advisories = [{
+    advisory_id: 'adv-101',
+    observer_model: 'gemini-4-neon-high',
+    kind: 'counterexample',
+    path: 'src/core/operator/conversation.ts',
+    content_digest: fullDigest,
+    invariant: '## Keep single-line\nno secrets',
+    trigger: 'worker-native triggers retry',
+    observed: 'API_KEY=SYNTHETIC leaked here',
+    applicability: 'superseded',
+    delivery: 'pending',
+    disposition: 'open',
+    created_at: '2026-12-29T03:15:00.000Z',
+  }];
+  state.advisoryMetrics = {
+    total: 2, emitted: 1, acknowledged: 0, accepted: 0, superseded_before_delivery: 1, expired_before_delivery: 0,
+  };
+  const reply = await post('read', openRead);
+  expect(reply.status).toBe(200);
+  const page = decodeOperatorConversation(reply.data);
+  expect(page.orchestrator?.advisories).toEqual([]);
+  expect(page.orchestrator?.advisory_metrics).toBeNull();
+  expect(page.workers[0]?.advisory_metrics).toEqual(state.advisoryMetrics);
+  expect(page.workers[0]?.advisories).toEqual([{
+    advisory_id: 'adv-101',
+    observer_model: 'gemini-4-neon-high',
+    kind: 'counterexample',
+    path: 'src/core/operator/conversation.ts',
+    content_digest_short: '0123456789ab',
+    invariant: 'Keep single-line no secrets',
+    trigger: '[private] triggers retry',
+    observed: '[withheld]',
+    applicability: 'superseded',
+    delivery: 'pending',
+    disposition: 'open',
+    created_at: '2026-12-29T03:15:00.000Z',
+  }]);
+  expect(reply.content).not.toContain(fullDigest);
+  expect(reply.content).not.toContain('SYNTHETIC');
+  expect(reply.content).not.toContain('worker-native');
+  expect(calls('conversation_advisories')).toEqual([{
+    key,
+    request: {
+      op: 'conversation_advisories',
+      repository_id: '92341',
+      assignment_id: worker.seat.assignment_id,
+    },
+  }]);
+
+  // Unavailable session still projects worker advisories from the Supervisor.
+  Object.assign(ports, { readSession: async () => ({ source: 'unavailable' }) });
+  const unavailableReply = await post('read', refreshRead);
+  expect(unavailableReply.status).toBe(200);
+  expect(decodeOperatorConversation(unavailableReply.data).workers[0]?.advisories).toHaveLength(1);
+
+  // Malformed response fails closed with 503 conversation_unavailable.
+  const original = ports.request;
+  Object.assign(ports, {
+    request: async (...args: Parameters<ConversationPorts['request']>) =>
+      args[2].op === 'conversation_advisories'
+        ? ok({ advisories: [{ broken: true }], metrics: state.advisoryMetrics })
+        : original(...args),
+  });
+  const bad = await post('read', refreshRead);
+  expect(bad.status).toBe(503);
+  expect(bad.data.error.code).toBe('conversation_unavailable');
+});
+
+test('worker advisories keep the newest 50 rows with exact metrics and allow display model names with spaces', async () => {
+  const { post, state } = fixture();
+  state.targets = [worker, target];
+  const fullDigest = `sha256:${'fedcba9876543210'.repeat(4)}`;
+  state.advisories = Array.from({ length: 55 }, (_, i) => ({
+    advisory_id: `adv-${String(i).padStart(2, '0')}`,
+    observer_model: 'GPT-6.3 Astra',
+    kind: 'warning',
+    path: 'src/core/operator/conversation.ts',
+    content_digest: fullDigest,
+    invariant: 'Keep newest advisories',
+    trigger: 'More than 50 rows returned',
+    observed: 'Oldest rows dropped from page view',
+    applicability: 'current',
+    delivery: 'emitted',
+    disposition: 'open',
+    created_at: new Date(Date.UTC(2026, 11, 29, 3, 0, i)).toISOString(),
+  }));
+  state.advisoryMetrics = {
+    total: 55, emitted: 55, acknowledged: 0, accepted: 0, superseded_before_delivery: 0, expired_before_delivery: 0,
+  };
+  const reply = await post('read', openRead);
+  expect(reply.status).toBe(200);
+  const shown = decodeOperatorConversation(reply.data).workers[0]!;
+  expect(shown.advisories).toHaveLength(50);
+  expect(shown.advisories[0]?.advisory_id).toBe('adv-05');
+  expect(shown.advisories[0]?.observer_model).toBe('GPT-6.3 Astra');
+  expect(shown.advisories.at(-1)?.advisory_id).toBe('adv-54');
+  expect(shown.advisory_metrics?.total).toBe(55);
 });
