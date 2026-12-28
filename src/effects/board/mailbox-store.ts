@@ -1174,17 +1174,23 @@ export class MailboxStore {
   submitAdvisory(input: SubmitAdvisoryInput): SubmitAdvisoryResult {
     const nowMs = input.now_ms ?? Date.now();
     const run = this.db.transaction((): SubmitAdvisoryResult => {
+      const idCollision = this.db.query<AdvisoryRow, [string]>(
+        `SELECT ${ADVISORY_COLUMNS} FROM advisories WHERE advisory_id = ? LIMIT 1`,
+      ).get(input.advisory_id);
+      if (idCollision !== null) {
+        const sameKey = idCollision.assignment_id === input.assignment_id
+          && idCollision.subject_path === input.subject.path
+          && idCollision.content_digest === input.subject.content_digest
+          && idCollision.hunk_digest === input.subject.hunk_digest;
+        return sameKey ? { status: 'deduplicated', advisory: advisoryFromRow(idCollision) } : { status: 'conflict' };
+      }
+
       const duplicate = this.db.query<AdvisoryRow, [string, string, string, string]>(
         `SELECT ${ADVISORY_COLUMNS} FROM advisories
          WHERE assignment_id = ? AND subject_path = ? AND content_digest = ? AND hunk_digest = ?
          LIMIT 1`,
       ).get(input.assignment_id, input.subject.path, input.subject.content_digest, input.subject.hunk_digest);
       if (duplicate !== null) return { status: 'deduplicated', advisory: advisoryFromRow(duplicate) };
-
-      const idCollision = this.db.query<{ readonly advisory_id: string }, [string]>(
-        `SELECT advisory_id FROM advisories WHERE advisory_id = ? LIMIT 1`,
-      ).get(input.advisory_id);
-      if (idCollision !== null) return { status: 'conflict' };
 
       const createdAt = new Date(nowMs).toISOString();
       const expiresAt = nowMs + input.ttl_ms;

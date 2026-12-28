@@ -3592,11 +3592,18 @@ describe('shadow advisories', () => {
       expect(store.deliverySnapshot()).toMatchObject({ messages: [], wakes: [], slots: [] });
 
       // Exact TTL boundary: current at t0 + ttl - 1, expired at t0 + ttl.
+      const expKey = { base_sha: baseSha, path: 'src/exp.ts', content_digest: digestA, hunk_digest: hunkB, dependencies: [] };
       const expiring = store.submitAdvisory(advisoryPayload({
         advisory_id: 'adv-exp', assignment_id: 'w1', now_ms: t0, ttl_ms: 100,
-        subject: { base_sha: baseSha, path: 'src/exp.ts', content_digest: digestA, hunk_digest: hunkB, dependencies: [] },
+        subject: expKey,
       }) as Parameters<MailboxStore['submitAdvisory']>[0]);
       expect(expiring.status).toBe('created');
+      // Reusing adv-1 with another existing advisory's dedup key must conflict, not deduplicate to adv-exp.
+      expect(store.submitAdvisory({ ...base, subject: expKey } as Parameters<MailboxStore['submitAdvisory']>[0]))
+        .toEqual({ status: 'conflict' });
+      // Retrying adv-1 with its own dedup key remains idempotent.
+      expect(store.submitAdvisory(base as Parameters<MailboxStore['submitAdvisory']>[0]))
+        .toMatchObject({ status: 'deduplicated', advisory: { advisory_id: 'adv-1' } });
 
       const depStale = store.submitAdvisory(advisoryPayload({
         advisory_id: 'adv-stale-dep', assignment_id: 'w1', now_ms: t0,
