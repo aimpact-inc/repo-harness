@@ -1215,6 +1215,7 @@ describe("Batch 3C headless native views", () => {
       thread_id: `thread_${digit.repeat(32)}`, binding: `binding_${digit.repeat(64)}`,
       seat_ref: conversationSeatRef(REPO_ID, address), issue, host: "codex",
       availability: { state: "available", source: "log" }, messages: [], source_truncated: false, omitted_messages: 0, activity: [], plan,
+      advisories: [], advisory_metrics: null,
     });
     const app = await open("./test-entries/Batch3CEntry.tsx", {
       width: 1440,

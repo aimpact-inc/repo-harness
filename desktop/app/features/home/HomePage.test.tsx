@@ -177,6 +177,7 @@ describe("Home on live reads", () => {
       thread_id: `thread_${"d".repeat(32)}`, binding, seat_ref: null, issue: null, host: "claude",
       availability: { state: "unavailable", reason: "session_unbound" },
       messages: [], source_truncated: false, omitted_messages: 0, activity: [], plan: null,
+      advisories: [], advisory_metrics: null,
     };
     await app.press(button);
     await app.waitUntil(() => calls.length === 5);

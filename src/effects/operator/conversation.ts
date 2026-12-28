@@ -5,9 +5,12 @@ import { canonicalize } from '../../core/evidence/canonical-json';
 import { decodeReaders } from '../../core/evidence/decode-readers';
 import { isRecord } from '../../core/evidence/is-record';
 import {
-  buildOperatorConversation, CONVERSATION_MAX_WORKERS, conversationBinding, conversationReport, conversationSeatRef,
-  conversationThreadBytes, conversationThreadRef, projectConversationMessages, type ConversationReportRecord, type ConversationThreadV1,
-  type OperatorConversationV1,
+  buildOperatorConversation, CONVERSATION_ADVISORY_APPLICABILITIES, CONVERSATION_ADVISORY_DELIVERIES,
+  CONVERSATION_ADVISORY_DISPOSITIONS, CONVERSATION_ADVISORY_KINDS, CONVERSATION_MAX_ADVISORIES, CONVERSATION_MAX_WORKERS,
+  conversationBinding, conversationReport, conversationSeatRef, conversationThreadBytes, conversationThreadRef,
+  isSafeAdvisoryPath, projectConversationAdvisoryPath, projectConversationAdvisoryText, projectConversationMessages,
+  type ConversationAdvisoryItemV1, type ConversationAdvisoryMetricsV1, type ConversationReportRecord,
+  type ConversationThreadV1, type OperatorConversationV1,
 } from '../../core/operator/conversation';
 import { mailboxClientRequestAsync } from '../board/mailbox-client';
 import type { MailboxAssignmentTarget } from '../board/mailbox-store';
@@ -79,7 +82,13 @@ type Target = MailboxAssignmentTarget & {
   readonly seat: { readonly role: 'orchestrator' | 'worker' };
 };
 
+const ISO_TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u;
+const ADVISORY_DIGEST = /^sha256:([0-9a-f]{64})$/u;
 const mailboxThread = (value: unknown) => d.match(value, /^[A-Za-z0-9._:-]{1,128}$/u, 'thread');
+const requireString = (value: unknown): string => {
+  if (typeof value !== 'string') throw unavailable();
+  return value;
+};
 
 /** The public form of the worker reports of one repository. */
 function decodeReports(value: unknown, operatorRepositoryId: string): ConversationReportRecord[] {
@@ -89,9 +98,57 @@ function decodeReports(value: unknown, operatorRepositoryId: string): Conversati
     return conversationReport(operatorRepositoryId, {
       message_id: d.match(row.message_id, /^\S+$/u, 'message'),
       thread_id: mailboxThread(row.thread_id),
-      at: Date.parse(d.match(row.created_at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u, 'created at')),
+      at: Date.parse(d.match(row.created_at, ISO_TIMESTAMP, 'created at')),
     });
   });
+}
+
+/** Strictly decode and sanitize the Supervisor `conversation_advisories` wire response. */
+function decodeAdvisories(value: unknown, privateValues: readonly string[]): {
+  readonly advisories: readonly ConversationAdvisoryItemV1[];
+  readonly advisory_metrics: ConversationAdvisoryMetricsV1;
+} {
+  const payload = d.obj(value, ['advisories', 'metrics'], 'conversation advisories');
+  const rawRows = d.array(payload.advisories, 'advisories');
+  if (rawRows.length > CONVERSATION_MAX_ADVISORIES) throw unavailable();
+  const advisories = rawRows.map<ConversationAdvisoryItemV1>(raw => {
+    const row = d.obj(raw, [
+      'advisory_id', 'observer_model', 'kind', 'path', 'content_digest',
+      'invariant', 'trigger', 'observed', 'applicability', 'delivery', 'disposition', 'created_at',
+    ], 'advisory');
+    const path = requireString(row.path);
+    if (!isSafeAdvisoryPath(path)) throw unavailable();
+    const digest = d.match(row.content_digest, ADVISORY_DIGEST, 'content digest');
+    const created_at = d.match(row.created_at, ISO_TIMESTAMP, 'created at');
+    if (Number.isNaN(Date.parse(created_at))) throw unavailable();
+    return {
+      advisory_id: d.match(row.advisory_id, /^[A-Za-z0-9._:-]{1,128}$/u, 'advisory id'),
+      observer_model: d.match(row.observer_model, /^[A-Za-z0-9._:/+-]{1,128}$/u, 'observer model'),
+      kind: d.oneOf(row.kind, CONVERSATION_ADVISORY_KINDS, 'advisory kind'),
+      path: projectConversationAdvisoryPath(path, privateValues),
+      content_digest_short: digest.slice(7, 19),
+      invariant: projectConversationAdvisoryText(requireString(row.invariant), 160, privateValues),
+      trigger: projectConversationAdvisoryText(requireString(row.trigger), 200, privateValues),
+      observed: projectConversationAdvisoryText(requireString(row.observed), 200, privateValues),
+      applicability: d.oneOf(row.applicability, CONVERSATION_ADVISORY_APPLICABILITIES, 'advisory applicability'),
+      delivery: d.oneOf(row.delivery, CONVERSATION_ADVISORY_DELIVERIES, 'advisory delivery'),
+      disposition: d.oneOf(row.disposition, CONVERSATION_ADVISORY_DISPOSITIONS, 'advisory disposition'),
+      created_at,
+    };
+  });
+  const metricsObj = d.obj(payload.metrics, [
+    'total', 'emitted', 'acknowledged', 'accepted', 'superseded_before_delivery', 'expired_before_delivery',
+  ], 'advisory metrics');
+  const total = d.count(metricsObj.total, 'total');
+  const advisory_metrics: ConversationAdvisoryMetricsV1 = {
+    total,
+    emitted: d.count(metricsObj.emitted, 'emitted'),
+    acknowledged: d.count(metricsObj.acknowledged, 'acknowledged'),
+    accepted: d.count(metricsObj.accepted, 'accepted'),
+    superseded_before_delivery: d.count(metricsObj.superseded_before_delivery, 'superseded_before_delivery'),
+    expired_before_delivery: d.count(metricsObj.expired_before_delivery, 'expired_before_delivery'),
+  };
+  return { advisories, advisory_metrics };
 }
 
 function decodeRoster(value: unknown, repositoryId: string): Target[] {
@@ -271,6 +328,31 @@ export function createOperatorConversation(options: {
     return decodeReports(response.result, view.id);
   }
 
+  /** The shadow advisory timeline and metrics of one worker assignment. */
+  async function workerAdvisories(
+    view: View,
+    grant: Grant,
+    { seat }: Target,
+    privateValues: readonly string[],
+  ): Promise<{
+    readonly advisories: readonly ConversationAdvisoryItemV1[];
+    readonly advisory_metrics: ConversationAdvisoryMetricsV1;
+  }> {
+    const response = await ports.request(env, grant.key, {
+      op: 'conversation_advisories',
+      repository_id: grant.repository_id,
+      assignment_id: seat.assignment_id,
+    });
+    check(view);
+    if (!response.ok) {
+      if (['mail_scope_denied', 'mail_assignment_not_current', 'mail_caller_unbound'].includes(response.error)) {
+        throw noAccess();
+      }
+      throw unavailable();
+    }
+    return decodeAdvisories(response.result, privateValues);
+  }
+
   async function project(view: View, signal: AbortSignal): Promise<OperatorConversationV1> {
     const grant = view.grant ?? await acquire(view);
     const targets = await roster(view, grant);
@@ -304,16 +386,21 @@ export function createOperatorConversation(options: {
       const session = bound(target) ? await ports.readSession({
         repositoryId: grant.repository_id, repoRoot: view.registration.root, target, signal, env, isCurrent,
       }) : null;
+      const advisoryData = seat.role === 'worker'
+        ? await workerAdvisories(view, grant, target, privateValues)
+        : { advisories: [], advisory_metrics: null };
       if (!session || session.source === 'unavailable') return {
         ...identity, availability: { state: 'unavailable', reason: session ? 'source_unavailable' : 'session_unbound' },
         messages: [], source_truncated: false, omitted_messages: 0, activity: [], plan: null,
+        ...advisoryData,
       };
       check(view);
       signal.throwIfAborted();
       if (session.source === 'log' && session.log.host !== identity.host) throw noAccess();
       const reports = seat.role === 'orchestrator' && session.source === 'log' ? await workerReports(view, grant, target) : [];
       return { ...identity, availability: { state: 'available', source: session.source },
-        ...projectConversationMessages(session, privateValues, conversationThreadBytes(seat.role, workers), reports) };
+        ...projectConversationMessages(session, privateValues, conversationThreadBytes(seat.role, workers), reports),
+        ...advisoryData };
     };
     const batch = Math.min(options.max_concurrency, CONVERSATION_SESSION_READS);
     for (let i = 0; i < targets.length; i += batch) {
