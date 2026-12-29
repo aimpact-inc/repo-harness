@@ -1121,6 +1121,15 @@ function acknowledgeAdvisory(store: MailboxStore, binding: MailboxCallerBinding,
   return store.acknowledgeAdvisory(advisoryId, disposition);
 }
 
+function readSupervisorAdvisories(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
+  if (binding.kind !== 'supervisor') throw new MailboxServiceError('mail_scope_denied');
+  assertExactFields(request, 'repository_id', 'assignment_id');
+  const repositoryId = stringField(request, 'repository_id');
+  const assignmentId = stringField(request, 'assignment_id');
+  authorize(store, binding, { kind: 'manage_delivery' });
+  return store.listConversationAdvisories(repositoryId, assignmentId);
+}
+
 async function conversationAdvisories(
   store: MailboxStore, access: MailboxBbsAccess, digest: string, repository_id: string, request: Record<string, unknown>, signal: AbortSignal,
 ) {
@@ -1235,6 +1244,8 @@ function executeRequest(
       throw new MailboxServiceError('mail_scope_denied');
     case 'submit_advisory':
       return submitAdvisory(store, binding, request);
+    case 'read_advisories':
+      return readSupervisorAdvisories(store, binding, request);
     case 'claim_advisories':
       return claimAdvisories(store, binding, request);
     case 'ack_advisory':

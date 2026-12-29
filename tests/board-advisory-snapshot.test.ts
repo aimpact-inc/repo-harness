@@ -10,6 +10,14 @@ import {
   createAdvisorySnapshotScheduler,
   type AdvisorySnapshotFile,
 } from '../src/core/board/advisory-snapshot';
+import {
+  ShadowAdvisoryError,
+  decodeShadowAdvisoryConfig,
+  defaultShadowAdvisoryConfig,
+  extractRelativeModuleCandidatePaths,
+  parseShadowAdvisoryObserverOutput,
+  shouldObserveShadowAdvisoryPath,
+} from '../src/core/board/shadow-advisory-config';
 import { captureConsistentWorktreeSnapshot } from '../src/effects/board/worktree-snapshot';
 import { gitExecFileSync } from '../src/effects/git/runner';
 
@@ -276,5 +284,38 @@ describe('consistent worktree snapshot collector', () => {
     } finally {
       cleanup();
     }
+  });
+});
+
+describe('shadow advisory opt-in config and observer parsing', () => {
+  test('decodes valid config, filters paths, resolves relative deps, and fails closed on invalid output', () => {
+    const def = defaultShadowAdvisoryConfig();
+    expect(def.enabled).toBe(false);
+    expect(decodeShadowAdvisoryConfig(def)).toEqual(def);
+    expect(() => decodeShadowAdvisoryConfig({ ...def, extra: true })).toThrow(ShadowAdvisoryError);
+    expect(() => decodeShadowAdvisoryConfig({ ...def, include_prefixes: ['../src'] })).toThrow(ShadowAdvisoryError);
+
+    expect(shouldObserveShadowAdvisoryPath('src/core/app.ts', def)).toBe(true);
+    expect(shouldObserveShadowAdvisoryPath('src/core/app.test.ts', def)).toBe(false);
+    expect(shouldObserveShadowAdvisoryPath('tests/app.test.ts', def)).toBe(false);
+    expect(shouldObserveShadowAdvisoryPath('docs/readme.md', def)).toBe(false);
+
+    expect(extractRelativeModuleCandidatePaths('src/core/a.ts', `import { x } from './b.js'; import { y } from '../../../outside';`))
+      .toEqual(['src/core/b.ts', 'src/core/b.tsx', 'src/core/b.js']);
+
+    const allowed = new Set(['src/core/a.ts']);
+    const fenced = '```json\n' + JSON.stringify([
+      { kind: 'counterexample', invariant: '## Inv 1', trigger: 't1', expected: 'e1', observed: 'o1' },
+      { path: 'src/core/a.ts', kind: 'warning', invariant: 'Inv 2', trigger: 't2', expected: 'e2', observed: 'o2' },
+      { path: 'src/core/a.ts', kind: 'warning', invariant: 'Inv 3', trigger: 't3', expected: 'e3', observed: 'o3' },
+    ]) + '\n```';
+    const parsed = parseShadowAdvisoryObserverOutput(fenced, allowed);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]).toMatchObject({ path: 'src/core/a.ts', kind: 'counterexample', invariant: 'Inv 1' });
+    expect(() => parseShadowAdvisoryObserverOutput(
+      JSON.stringify([{ path: 'src/other.ts', kind: 'warning', invariant: 'i', trigger: 't', expected: 'e', observed: 'o' }]),
+      allowed,
+    )).toThrow(ShadowAdvisoryError);
+    expect(() => parseShadowAdvisoryObserverOutput('not json', allowed)).toThrow(ShadowAdvisoryError);
   });
 });

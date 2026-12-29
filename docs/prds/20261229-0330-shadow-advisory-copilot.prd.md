@@ -301,6 +301,12 @@ Implementation splits into four slices with disjoint file ownership. Slices 1 an
 | `host-delivery` | Antigravity `PreInvocation` / `UserPromptSubmit.inbox` claim delivery and Pi streaming `deliverAs: 'steer'` (without `triggerTurn`) | `src/cli/hook/mailbox-inbox.ts`, `src/pi/extension.ts`, extended `tests/effects/mailbox-adapters.test.ts`, `tests/pi-extension.test.ts` |
 | `timeline-ui` | Operator conversation advisory projection, Desktop read-only worker timeline, and drop metrics | `src/core/operator/conversation.ts`, `src/effects/operator/conversation.ts`, `desktop/app/features/conversation/ConversationThread.tsx`, `desktop/app/features/conversation/ConversationView.tsx`, `desktop/app/features/conversation/Conversation.fixture.tsx` (if needed), extended `tests/operator-conversation.test.ts`, `tests/effects/operator-conversation.test.ts`, `desktop/app/features/conversation/Conversation.test.tsx` |
 
+## Shipped refinements and local opt-in control
+
+- **Live worktree claim verification (`claim_advisories`).** Callers forward `worktree_root` so pending advisories verify live SHA-256 digests at claim time and supersede stale rows before delivery. Empty queues perform zero filesystem reads.
+- **Per-subject-digest suppression and cap.** `AdvisorySnapshotScheduler` skips re-analysis when no included subject file changed `content_digest` (while clearing reverted/deleted paths, including reverts observed in flight). `MailboxStore.submitAdvisory` deduplicates normalized `(invariant, trigger)` matches and caps active unexpired rows per `(assignment_id, subject_path, content_digest)` at `ADVISORY_MAX_PER_SUBJECT_DIGEST` (`2`).
+- **Local opt-in switch and observer CLI.** `<git-common-dir>/repo-harness/shadow-advisory.json` defaults to `enabled: false` and stays outside git tracking. Operators control and inspect runs via `rh mail advisories enable`, `rh mail advisories disable`, `rh mail advisories status` (with optional Supervisor `read_advisories` metrics via `--repository-id` and `--assignment`), and `rh mail advisories observe`. Bound seats cannot run `observe` or request Supervisor metrics.
+
 ## Risks and open questions
 
 - **Permanent System Message growth in Antigravity.** `injectSteps` appends permanent messages. The 600-char cap and `advisory_claims` idempotency bound per-claim cost, but Phase 0A must monitor total advisories emitted per long session.

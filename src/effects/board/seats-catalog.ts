@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { Worker } from 'node:worker_threads';
@@ -189,6 +189,107 @@ export function probeCodexVersion(
   platform: NodeJS.Platform = process.platform,
 ): HostCliVersionProbeResult {
   return probeHostCliVersion('codex', env, platform, codexProbeEnv(env, platform));
+}
+
+export interface CodexReadonlyExecInput {
+  readonly model: string;
+  readonly cwd: string;
+  readonly prompt: string;
+  readonly timeoutMs: number;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly platform?: NodeJS.Platform;
+  readonly signal?: AbortSignal;
+}
+
+const CODEX_EXEC_STRIPPED_ENV = [
+  'GEMINI_API_KEY',
+  'GOOGLE_API_KEY',
+  'AGY_LLM_GATEWAY_API_KEY',
+  'GH_TOKEN',
+  'GITHUB_TOKEN',
+] as const;
+
+/** Run `codex exec -s read-only` through the owning launcher with secret tokens stripped. */
+export function runCodexReadonlyExec(input: CodexReadonlyExecInput): Promise<string> {
+  const baseEnv = input.env ?? process.env;
+  const platform = input.platform ?? process.platform;
+  const target = resolveWindowsPathCommand('codex', { env: baseEnv, platform });
+  if (target === null) return Promise.reject(new Error('codex binary not found'));
+  if (target.launchError !== null) return Promise.reject(new Error(target.launchError));
+  const childEnv: NodeJS.ProcessEnv = { ...baseEnv };
+  for (const name of CODEX_EXEC_STRIPPED_ENV) delete childEnv[name];
+  if (childEnv.HOME === undefined) childEnv.HOME = homedir();
+  const args = [
+    ...target.args,
+    'exec',
+    '-m',
+    input.model,
+    '-c',
+    'model_reasoning_effort="medium"',
+    '-s',
+    'read-only',
+    '--skip-git-repo-check',
+    '-',
+  ];
+  return new Promise((resolveOutput, reject) => {
+    const child = spawn(target.command, args, {
+      cwd: input.cwd,
+      env: childEnv,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    let exited = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearKillTimer = () => {
+      if (killTimer !== undefined) {
+        clearTimeout(killTimer);
+        killTimer = undefined;
+      }
+    };
+    const settle = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutTimer);
+      input.signal?.removeEventListener('abort', onAbort);
+      if (error) reject(error);
+      else resolveOutput(stdout);
+    };
+    const terminate = (reason: Error) => {
+      if (!exited && killTimer === undefined) {
+        child.kill('SIGTERM');
+        // Keep the SIGKILL timer active until child close/error so hung observers cannot survive timeout.
+        killTimer = setTimeout(() => {
+          if (!exited) child.kill('SIGKILL');
+        }, 2_000);
+      }
+      settle(reason);
+    };
+    const onAbort = () => terminate(new DOMException('observer aborted', 'AbortError'));
+    const timeoutTimer = setTimeout(() => terminate(new Error('codex read-only exec timed out')), input.timeoutMs);
+    input.signal?.addEventListener('abort', onAbort, { once: true });
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => { stdout += chunk; });
+    child.stderr?.on('data', (chunk: string) => { stderr += chunk; });
+    child.once('error', error => {
+      exited = true;
+      clearKillTimer();
+      settle(error);
+    });
+    child.once('close', code => {
+      exited = true;
+      clearKillTimer();
+      if (code !== 0) {
+        settle(new Error(stderr.trim() || `codex exec exited with ${String(code)}`));
+        return;
+      }
+      settle();
+    });
+    child.stdin?.end(input.prompt, 'utf8');
+  });
 }
 
 export function isAgyCatalogModel(row: unknown): row is AgyCatalogModel {
