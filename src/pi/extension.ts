@@ -769,7 +769,10 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
       if (mailbox.stopped || state.mailbox !== mailbox || !isActive(state, ctx)) return;
       if (state.agentRunning) {
         if (isWorkerSeat(process.env[SEAT_ENV] ?? '')) {
-          const response = await mailboxClientRequestAsync(process.env, key, { op: 'claim_advisories' });
+          const payload = state.repoRoot !== null
+            ? { op: 'claim_advisories', worktree_root: state.repoRoot }
+            : { op: 'claim_advisories' };
+          const response = await mailboxClientRequestAsync(process.env, key, payload);
           const live = !mailbox.stopped && state.mailbox === mailbox && isActive(state, ctx);
           if (live && response.ok && state.agentRunning && !mailbox.turnEnded) {
             const renderedContext = renderedAdvisoryContext(response.result);

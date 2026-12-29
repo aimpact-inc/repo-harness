@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createConnection, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -3556,9 +3556,13 @@ describe('shadow advisories', () => {
     };
   }
 
-  function runCli(env: NodeJS.ProcessEnv, args: readonly string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  function runCli(
+    env: NodeJS.ProcessEnv,
+    args: readonly string[],
+    cwd?: string,
+  ): Promise<{ code: number | null; stdout: string; stderr: string }> {
     return new Promise((done, reject) => {
-      const child = spawn(process.execPath, [join(ROOT, 'src/cli/index.ts'), ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn(process.execPath, [join(ROOT, 'src/cli/index.ts'), ...args], { env, cwd, stdio: ['ignore', 'pipe', 'pipe'] });
       let stdout = '';
       let stderr = '';
       child.stdout?.setEncoding('utf8');
@@ -3824,5 +3828,121 @@ describe('shadow advisories', () => {
         disposition: 'open',
       });
     });
+  });
+
+  test('claim_advisories verifies live worktree digests and resolves git root from rh mail advisories', async () => {
+    const worktree = realpathSync(mkdtempSync(join(tmpdir(), 'rh-advisory-live-wt-')));
+    const outsideFile = join(realpathSync(mkdtempSync(join(tmpdir(), 'rh-advisory-outside-'))), 'secret.txt');
+    const digestOf = (content: string) => `sha256:${createHash('sha256').update(content).digest('hex')}`;
+    const daemon = makeDaemon();
+    const { bbs, fixture, mapping } = bbsFixture();
+    fixture.scope = { ...fixture.scope, observed: [bbsRepo] };
+    mapping.set('100', operatorRepo);
+    const socketPath = daemon.paths.socketPath;
+
+    try {
+      gitExecFileSync(['init', '-q'], { cwd: worktree, stdio: 'ignore' });
+      mkdirSync(join(worktree, 'src', 'sub'), { recursive: true });
+      writeFileSync(outsideFile, 'outside-content');
+
+      await withService(daemon, { bbs }, async () => {
+        const supervisor = daemon.supervisorKey();
+        const worker = await register(socketPath, supervisor, {
+          repository_id: '100', thread_id: 'issue:47', role: 'worker', session_id: 'worker-live',
+        });
+
+        // Empty queue performs no filesystem validation of worktree_root, while invalid syntax fails closed.
+        expect(await rpc(socketPath, worker.key, { op: 'claim_advisories', worktree_root: 'relative/path' }))
+          .toMatchObject({ ok: false, error: 'mail_request_invalid' });
+        expect(await rpc(socketPath, worker.key, { op: 'claim_advisories', worktree_root: '' }))
+          .toMatchObject({ ok: false, error: 'mail_request_invalid' });
+        expect(await rpcOk(socketPath, worker.key, {
+          op: 'claim_advisories',
+          worktree_root: join(worktree, 'does-not-exist'),
+        })).toEqual({ advisories: [], rendered_context: null });
+
+        const targetPath = 'src/target.ts';
+        const depPath = 'src/dep.ts';
+        const v1 = 'export const x = 1;\n';
+        const dep1 = 'export const d = 1;\n';
+        writeFileSync(join(worktree, targetPath), v1);
+        writeFileSync(join(worktree, depPath), dep1);
+
+        const submitFor = (id: string, subjectDigest: string, depDigest = digestOf(dep1), path = targetPath) =>
+          rpcOk(socketPath, supervisor, {
+            op: 'submit_advisory',
+            ...advisoryPayload({
+              advisory_id: id,
+              assignment_id: worker.assignment.assignment_id,
+              invariant: `Keep lock held for ${id}`,
+              subject: {
+                base_sha: baseSha,
+                path,
+                content_digest: subjectDigest,
+                hunk_digest: digestOf(id),
+                dependencies: [{ path: depPath, content_digest: depDigest }],
+              },
+            }),
+          });
+
+        // Matching files emit; nonexistent worktree fails closed once an unclaimed advisory exists.
+        await submitFor('adv-match', digestOf(v1));
+        expect(await rpc(socketPath, worker.key, {
+          op: 'claim_advisories',
+          worktree_root: join(worktree, 'does-not-exist'),
+        })).toMatchObject({ ok: false, error: 'mail_request_invalid' });
+
+        const emitted = await rpcOk<{ advisories: readonly { advisory_id: string }[] }>(socketPath, worker.key, {
+          op: 'claim_advisories',
+          worktree_root: worktree,
+        });
+        expect(emitted.advisories.map(row => row.advisory_id)).toEqual(['adv-match']);
+
+        // Modified subject supersedes via CLI invoked from a nested subdirectory.
+        await submitFor('adv-sub-mod', digestOf(v1));
+        writeFileSync(join(worktree, targetPath), 'export const x = 2;\n');
+        const cliRes = await runCli(
+          { ...daemon.env, [SEAT_MAILBOX_KEY_ENV]: worker.key },
+          ['mail', 'advisories', '--json'],
+          join(worktree, 'src', 'sub'),
+        );
+        expect(cliRes.code).toBe(0);
+        expect(JSON.parse(cliRes.stdout)).toEqual({ ok: true, result: { advisories: [], rendered_context: null } });
+
+        // Modified dependency supersedes.
+        const v2 = 'export const x = 2;\n';
+        await submitFor('adv-dep-mod', digestOf(v2), digestOf(dep1));
+        writeFileSync(join(worktree, depPath), 'export const d = 2;\n');
+        expect(await rpcOk(socketPath, worker.key, { op: 'claim_advisories', worktree_root: worktree }))
+          .toEqual({ advisories: [], rendered_context: null });
+
+        // Deleted subject supersedes.
+        await submitFor('adv-deleted', digestOf(v2), digestOf('export const d = 2;\n'));
+        rmSync(join(worktree, targetPath));
+        expect(await rpcOk(socketPath, worker.key, { op: 'claim_advisories', worktree_root: worktree }))
+          .toEqual({ advisories: [], rendered_context: null });
+
+        // Escaping symlink supersedes without exposing external content.
+        symlinkSync(outsideFile, join(worktree, targetPath));
+        await submitFor('adv-symlink', digestOf('outside-content'), digestOf('export const d = 2;\n'));
+        expect(await rpcOk(socketPath, worker.key, { op: 'claim_advisories', worktree_root: worktree }))
+          .toEqual({ advisories: [], rendered_context: null });
+
+        const conv = await rpcOk<{ key: string }>(socketPath, supervisor, {
+          op: 'grant_conversation', operator_repository_id: operatorRepo,
+        });
+        const view = await rpcOk<{ metrics: Record<string, number> }>(socketPath, conv.key, {
+          op: 'conversation_advisories', repository_id: '100', assignment_id: worker.assignment.assignment_id,
+        });
+        expect(view.metrics).toMatchObject({
+          total: 5,
+          emitted: 1,
+          superseded_before_delivery: 4,
+        });
+      });
+    } finally {
+      rmSync(worktree, { recursive: true, force: true });
+      rmSync(join(outsideFile, '..'), { recursive: true, force: true });
+    }
   });
 });

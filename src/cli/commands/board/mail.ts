@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isAbsolute } from 'node:path';
 import { Command, InvalidArgumentError } from 'commander';
 import { ADVISORY_ACK_DISPOSITIONS, isAdvisoryId } from '../../../core/board/advisory';
 import { isMailboxMessageId, MESSAGE_STATES, ORCHESTRATOR_THREAD_ID, PURPOSES, ROLES } from '../../../core/board/mailbox';
@@ -7,6 +8,7 @@ import { mailboxClientRequest, mailboxClientRequestAsync, type MailboxClientResp
 import type { MailboxMessageRecord, MailboxReadMessageRecord } from '../../../effects/board/mailbox-store';
 import { declareCommandEnvironment } from '../../installer/command-environment';
 import { formatMailboxMessage, type MailboxReadView } from '../../hook/mailbox-format';
+import { gitToplevel } from '../../../effects/git/runner';
 import { seatMailboxKey } from '../../../effects/seat-mailbox-key';
 import { registerMailMatch } from './bbs';
 
@@ -191,7 +193,11 @@ export function buildMailCommand(): Command {
     .action((options: { ack?: string; disposition?: string; json?: boolean }) => {
       if (options.ack === undefined) {
         if (options.disposition !== undefined) return fail('mail_request_invalid');
-        respond(request(process.env, { op: 'claim_advisories' }), options.json, value => {
+        const worktreeRoot = gitToplevel(process.cwd(), 3_000);
+        const payload = worktreeRoot !== null && isAbsolute(worktreeRoot) && !worktreeRoot.includes('\0')
+          ? { op: 'claim_advisories', worktree_root: worktreeRoot }
+          : { op: 'claim_advisories' };
+        respond(request(process.env, payload), options.json, value => {
           if (!isRecord(value)) return JSON.stringify(value);
           return typeof value.rendered_context === 'string' && value.rendered_context.length > 0
             ? value.rendered_context

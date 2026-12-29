@@ -1224,6 +1224,33 @@ export class MailboxStore {
     return run();
   }
 
+  listClaimableAdvisoryPaths(assignmentId: string, sessionId: string): string[] {
+    const currentRows = this.db.query<{
+      readonly advisory_id: string;
+      readonly subject_path: string;
+      readonly dependencies_json: string;
+      readonly delivery: AdvisoryDelivery;
+    }, [string]>(
+      `SELECT advisory_id, subject_path, dependencies_json, delivery FROM advisories
+       WHERE assignment_id = ? AND applicability = 'current'
+       ORDER BY rowid ASC`,
+    ).all(assignmentId);
+    if (currentRows.length === 0) return [];
+    const claimedRows = this.db.query<{ readonly advisory_id: string }, [string, string]>(
+      `SELECT advisory_id FROM advisory_claims WHERE assignment_id = ? AND session_id = ?`,
+    ).all(assignmentId, sessionId);
+    const claimedIds = new Set(claimedRows.map(row => row.advisory_id));
+    const paths = new Set<string>();
+    for (const row of currentRows) {
+      if (claimedIds.has(row.advisory_id) && row.delivery !== 'pending') continue;
+      paths.add(row.subject_path);
+      for (const dependency of parseDependencies(row.dependencies_json)) {
+        paths.add(dependency.path);
+      }
+    }
+    return [...paths];
+  }
+
   claimCurrentAdvisories(input: ClaimAdvisoriesInput): ClaimAdvisoriesResult {
     const nowMs = input.now_ms ?? Date.now();
     const run = this.db.transaction((): ClaimAdvisoriesResult => {

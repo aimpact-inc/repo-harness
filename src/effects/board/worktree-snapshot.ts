@@ -367,3 +367,32 @@ export function captureConsistentWorktreeSnapshot(
     files,
   };
 }
+
+/**
+ * Reads live content digests for the requested worktree-relative paths without
+ * leaving the resolved worktree root. Unreadable, missing, directory, or
+ * escaping-symlink entries map to null so callers supersede stale advisories.
+ */
+export function readWorktreeAdvisoryDigests(
+  worktreeRoot: string,
+  paths: readonly string[],
+): Readonly<Record<string, string | null>> | null {
+  let rootReal: string;
+  try {
+    rootReal = realpathSync(worktreeRoot);
+    if (!lstatSync(rootReal).isDirectory()) return null;
+  } catch {
+    return null;
+  }
+
+  const digests: Record<string, string | null> = Object.create(null) as Record<string, string | null>;
+  for (const relPath of paths) {
+    try {
+      const read = readCandidateEntry(rootReal, { path: relPath, change: 'unstaged' });
+      digests[relPath] = read.ok ? read.file.content_digest : null;
+    } catch {
+      digests[relPath] = null;
+    }
+  }
+  return digests;
+}
