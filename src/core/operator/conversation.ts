@@ -10,7 +10,7 @@ import { isRecord } from '../evidence/is-record';
 import { sha256Hex } from '../evidence/sha256';
 import { SESSION_LOG_HOSTS, type SessionLogHost, type SessionLogMessage, type SessionLogPart } from '../review/session-log';
 import {
-  cut, isPublicConversationText, maskPrivateLiterals, privateLiterals, publicConversationField, WITHHELD_LINE, withholdWrappedLines,
+  cut, isPublicConversationText, maskPrivateLiterals, privateLiterals, publicConversationField, withholdWrappedLines,
   type PublicFieldResult,
 } from './conversation-text';
 
@@ -25,45 +25,7 @@ export const CONVERSATION_MAX_TEXT_CHARS = 12_000;
 export const CONVERSATION_MAX_IMAGE_CHARS = 256 * 1024;
 export const CONVERSATION_MAX_ACTIVITY = 8;
 export const CONVERSATION_MAX_PLAN_STEPS = 20;
-export const CONVERSATION_MAX_ADVISORIES = 50;
 const MAX_PLAN_STEP_CHARS = 160;
-const MAX_ADVISORY_MODEL_CHARS = 128;
-const MAX_ADVISORY_PATH_CHARS = 256;
-const MAX_ADVISORY_INVARIANT_CHARS = 160;
-const MAX_ADVISORY_TEXT_CHARS = 200;
-
-export const CONVERSATION_ADVISORY_KINDS = ['warning', 'counterexample'] as const;
-export type ConversationAdvisoryKind = typeof CONVERSATION_ADVISORY_KINDS[number];
-export const CONVERSATION_ADVISORY_APPLICABILITIES = ['current', 'superseded', 'expired'] as const;
-export type ConversationAdvisoryApplicability = typeof CONVERSATION_ADVISORY_APPLICABILITIES[number];
-export const CONVERSATION_ADVISORY_DELIVERIES = ['pending', 'emitted', 'acknowledged'] as const;
-export type ConversationAdvisoryDelivery = typeof CONVERSATION_ADVISORY_DELIVERIES[number];
-export const CONVERSATION_ADVISORY_DISPOSITIONS = ['open', 'accepted', 'dismissed'] as const;
-export type ConversationAdvisoryDisposition = typeof CONVERSATION_ADVISORY_DISPOSITIONS[number];
-
-export interface ConversationAdvisoryItemV1 {
-  readonly advisory_id: string;
-  readonly observer_model: string;
-  readonly kind: ConversationAdvisoryKind;
-  readonly path: string;
-  readonly content_digest_short: string;
-  readonly invariant: string;
-  readonly trigger: string;
-  readonly observed: string;
-  readonly applicability: ConversationAdvisoryApplicability;
-  readonly delivery: ConversationAdvisoryDelivery;
-  readonly disposition: ConversationAdvisoryDisposition;
-  readonly created_at: string;
-}
-
-export interface ConversationAdvisoryMetricsV1 {
-  readonly total: number;
-  readonly emitted: number;
-  readonly acknowledged: number;
-  readonly accepted: number;
-  readonly superseded_before_delivery: number;
-  readonly expired_before_delivery: number;
-}
 
 export type ConversationHost = SessionLogHost;
 
@@ -174,10 +136,6 @@ export interface ConversationThreadV1 extends ConversationProjectionV1, Conversa
   readonly seat_ref: string | null;
   readonly host: ConversationHost;
   readonly availability: ConversationAvailabilityV1;
-  /** Read-only shadow advisories for a worker thread. Orchestrator threads carry `[]`. */
-  readonly advisories: readonly ConversationAdvisoryItemV1[];
-  /** Shadow advisory metrics for a worker thread. Orchestrator threads carry `null`. */
-  readonly advisory_metrics: ConversationAdvisoryMetricsV1 | null;
 }
 
 export interface OperatorConversationV1 {
@@ -201,48 +159,8 @@ function invalid(): never {
 const REPOSITORY_ID = /^repo_[0-9a-f]{16}$/u;
 const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,64}$/u;
 const FILE_NAME = /^[^/\\\p{Cc}]{1,128}$/u;
-const ADVISORY_ID = /^[A-Za-z0-9._:-]{1,128}$/u;
-const ADVISORY_DIGEST_SHORT = /^[0-9a-f]{12}$/u;
-const ADVISORY_CONTROL = /[\x00-\x1f\x7f]/gu;
-const ADVISORY_UNSAFE_SINGLE_LINE = /[\r\n\t\x00-\x1f\x7f]/u;
-const ISO_TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u;
 const PNG_BASE64 = /^iVBORw0KGgo[A-Za-z0-9+/]+={0,2}$/u;
 const bytesOf = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
-
-/** True when `path` is a safe repo-relative path without traversal or control characters. */
-export function isSafeAdvisoryPath(path: string): boolean {
-  return path !== '' && path.length <= MAX_ADVISORY_PATH_CHARS && !path.startsWith('/') && !path.includes('\\')
-    && !ADVISORY_UNSAFE_SINGLE_LINE.test(path) && path.split('/').every(segment => segment !== '' && segment !== '.' && segment !== '..');
-}
-
-/**
- * Sanitize one advisory text field into a single-line public string bounded by `maxChars`.
- * Falls back to `[withheld]` when redaction or truncation leaves no safe public text.
- */
-export function projectConversationAdvisoryText(
-  value: string,
-  maxChars: number,
-  privateValues: readonly string[] = [],
-): string {
-  const single = value
-    .replace(/```+/gu, ' ')
-    .replace(/[\r\n\t]+/gu, ' ')
-    .replace(ADVISORY_CONTROL, ' ')
-    .replace(/(?:^|\s)#{1,6}\s+/gu, ' ')
-    .replace(/\s+/gu, ' ')
-    .trim();
-  if (single === '') return WITHHELD_LINE;
-  const field = publicConversationField(single, maxChars, privateLiterals(privateValues));
-  if (!field.ok || field.text.trim() === '') return WITHHELD_LINE;
-  return field.text;
-}
-
-/** Project one advisory's repo-relative path, hiding credential paths and private literals. */
-export function projectConversationAdvisoryPath(path: string, privateValues: readonly string[] = []): string {
-  const literals = privateLiterals(privateValues);
-  if (isCredentialFile(path) || !isPublicName(path, literals)) return '[private path]';
-  return path;
-}
 
 // ---------------------------------------------------------------------------
 // Identity
@@ -524,24 +442,6 @@ function fit<T extends ConversationProjectionV1>(thread: T, maxBytes: number): T
   return { ...thread, messages: kept.reverse(), omitted_messages: thread.omitted_messages + thread.messages.length - kept.length };
 }
 
-/** Trim oldest advisories only when a worker's advisory list exceeds its byte budget; metrics remain exact. */
-function fitThread(thread: ConversationThreadV1, maxBytes: number): ConversationThreadV1 {
-  let advisories = thread.advisories;
-  while (advisories.length > 0 && bytesOf({ ...thread, advisories, messages: [] }) > maxBytes) {
-    let oldest = 0;
-    let oldestAt = Date.parse(advisories[0]!.created_at);
-    for (let index = 1; index < advisories.length; index++) {
-      const at = Date.parse(advisories[index]!.created_at);
-      if (at < oldestAt) {
-        oldest = index;
-        oldestAt = at;
-      }
-    }
-    advisories = advisories.filter((_, index) => index !== oldest);
-  }
-  return fit(advisories === thread.advisories ? thread : { ...thread, advisories }, maxBytes);
-}
-
 /** User text without its host reminders, or null when the host wrote the input. */
 function shownText(entry: ConversationLogMessage, text: string): string | null {
   if (entry.role !== 'user') return text;
@@ -667,8 +567,8 @@ export function buildOperatorConversation(
     protocol: OPERATOR_CONVERSATION_PROTOCOL,
     kind: OPERATOR_CONVERSATION_KIND,
     repository_id: input.repository_id,
-    orchestrator: input.orchestrator && fitThread(input.orchestrator, conversationThreadBytes('orchestrator', 0)),
-    workers: input.workers.map(thread => fitThread(thread, conversationThreadBytes('worker', input.workers.length))),
+    orchestrator: input.orchestrator && fit(input.orchestrator, conversationThreadBytes('orchestrator', 0)),
+    workers: input.workers.map(thread => fit(thread, conversationThreadBytes('worker', input.workers.length))),
   });
 }
 
@@ -688,11 +588,6 @@ const publicText = (value: unknown, max: number): string =>
   typeof value === 'string' && value !== '' && value.length <= max && isPublicConversationText(value) ? value : invalid();
 const toolName = (value: unknown) => publicText(d.match(value, TOOL_NAME, 'tool'), 64);
 const fileName = (value: unknown) => d.nullable(value, name => publicText(d.match(name, FILE_NAME, 'file'), 128));
-const singleLineAdvisoryText = (value: unknown, max: number): string => {
-  const text = publicText(value, max);
-  if (ADVISORY_UNSAFE_SINGLE_LINE.test(text) || text.includes('```') || /^#{1,6}\s/u.test(text)) invalid();
-  return text;
-};
 
 const threadId = (value: unknown) => d.match(value, /^thread_[0-9a-f]{32}$/u, 'thread id');
 const checkIssue = (value: unknown): void => {
@@ -754,7 +649,6 @@ function checkPart(value: unknown): void {
 function checkThread(value: unknown, worker: boolean): string {
   const thread = d.obj(value, [
     'thread_id', 'binding', 'seat_ref', 'issue', 'host', 'availability', 'messages', 'source_truncated', 'omitted_messages', 'activity', 'plan',
-    'advisories', 'advisory_metrics',
   ], 'thread');
   d.match(thread.binding, /^binding_[0-9a-f]{64}$/u, 'binding');
   d.nullable(thread.seat_ref, ref => d.match(ref, /^seat_[0-9a-f]{32}$/u, 'seat ref'));
@@ -814,40 +708,6 @@ function checkThread(value: unknown, worker: boolean): string {
       const step = d.obj(item, ['text', 'status'], 'step');
       publicText(step.text, MAX_PLAN_STEP_CHARS);
       d.oneOf(step.status, PLAN_STATUSES, 'step status');
-    }
-  }
-  const advisories = list(thread.advisories, worker ? CONVERSATION_MAX_ADVISORIES : 0);
-  const advisoryIds = new Set<string>();
-  for (const item of advisories) {
-    const row = d.obj(item, [
-      'advisory_id', 'observer_model', 'kind', 'path', 'content_digest_short',
-      'invariant', 'trigger', 'observed', 'applicability', 'delivery', 'disposition', 'created_at',
-    ], 'advisory');
-    const advisoryId = d.match(row.advisory_id, ADVISORY_ID, 'advisory id');
-    if (advisoryIds.has(advisoryId)) invalid();
-    advisoryIds.add(advisoryId);
-    singleLineAdvisoryText(row.observer_model, MAX_ADVISORY_MODEL_CHARS);
-    d.oneOf(row.kind, CONVERSATION_ADVISORY_KINDS, 'advisory kind');
-    const path = publicText(row.path, MAX_ADVISORY_PATH_CHARS);
-    if (!isSafeAdvisoryPath(path) || isCredentialFile(path)) invalid();
-    d.match(row.content_digest_short, ADVISORY_DIGEST_SHORT, 'content digest short');
-    singleLineAdvisoryText(row.invariant, MAX_ADVISORY_INVARIANT_CHARS);
-    singleLineAdvisoryText(row.trigger, MAX_ADVISORY_TEXT_CHARS);
-    singleLineAdvisoryText(row.observed, MAX_ADVISORY_TEXT_CHARS);
-    d.oneOf(row.applicability, CONVERSATION_ADVISORY_APPLICABILITIES, 'advisory applicability');
-    d.oneOf(row.delivery, CONVERSATION_ADVISORY_DELIVERIES, 'advisory delivery');
-    d.oneOf(row.disposition, CONVERSATION_ADVISORY_DISPOSITIONS, 'advisory disposition');
-    const createdAt = d.match(row.created_at, ISO_TIMESTAMP, 'created at');
-    if (Number.isNaN(Date.parse(createdAt))) invalid();
-  }
-  if (thread.advisory_metrics !== null) {
-    if (!worker) invalid();
-    const metrics = d.obj(thread.advisory_metrics, [
-      'total', 'emitted', 'acknowledged', 'accepted', 'superseded_before_delivery', 'expired_before_delivery',
-    ], 'advisory metrics');
-    const total = d.count(metrics.total, 'total');
-    for (const key of ['emitted', 'acknowledged', 'accepted', 'superseded_before_delivery', 'expired_before_delivery'] as const) {
-      if (d.count(metrics[key], key) > total) invalid();
     }
   }
   return threadId(thread.thread_id);

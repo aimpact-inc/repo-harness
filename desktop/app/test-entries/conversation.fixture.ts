@@ -85,8 +85,6 @@ const ORCHESTRATOR: ConversationThreadV1 = {
     { message_id: "m53", tool: "Read", summary: "read", file: null },
   ],
   plan: null,
-  advisories: [],
-  advisory_metrics: null,
 };
 
 const CODEX_WORKER: ConversationThreadV1 = {
@@ -157,10 +155,6 @@ const CODEX_WORKER: ConversationThreadV1 = {
     ],
     omitted_steps: 0,
   },
-  advisories: [],
-  advisory_metrics: {
-    total: 0, emitted: 0, acknowledged: 0, accepted: 0, superseded_before_delivery: 0, expired_before_delivery: 0,
-  },
 };
 
 const PI_WORKER: ConversationThreadV1 = {
@@ -187,8 +181,6 @@ const PI_WORKER: ConversationThreadV1 = {
   source_truncated: false,
   activity: [{ message_id: "m4", tool: "read", summary: "read", file: null }],
   plan: null,
-  advisories: [],
-  advisory_metrics: null,
 };
 
 /** The log is unavailable, so the page shows the pane text. */
@@ -210,8 +202,6 @@ const AGY_WORKER: ConversationThreadV1 = {
   source_truncated: false,
   activity: [],
   plan: null,
-  advisories: [],
-  advisory_metrics: null,
 };
 
 const UNBOUND_WORKER: ConversationThreadV1 = {
@@ -226,8 +216,6 @@ const UNBOUND_WORKER: ConversationThreadV1 = {
   source_truncated: false,
   activity: [],
   plan: null,
-  advisories: [],
-  advisory_metrics: null,
 };
 
 export const CONVERSATION: OperatorConversationV1 = {

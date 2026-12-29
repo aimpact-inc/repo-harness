@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { AskQuestionError, pendingCardAnswer, type AskQuestionV1 } from '../../core/board/attention-inbox/ask-question';
 import { SEAT_ENV, SEAT_REPOSITORY_ENV, seatResetIdentity } from '../../core/board/seats-dispatch/seat-reset';
 import { isWorkerSeat } from '../../core/board/seats-settings';
@@ -94,30 +94,6 @@ export function mailboxInboxAdditionalContext(context: HookHandlerContext): stri
     return formatMailboxInboxDelta(parsed.messages, parsed.hasMore);
   }
   return null;
-}
-
-function renderedAdvisoryContext(value: unknown): string | null {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
-  const rendered = (value as Record<string, unknown>).rendered_context;
-  return typeof rendered === 'string' && rendered.length > 0 ? rendered : null;
-}
-
-/** Claim pending advisories for a bound worker seat without affecting ordinary mailbox cursors. */
-export function advisoryInboxAdditionalContext(context: HookHandlerContext): string | null {
-  const key = seatMailboxKey();
-  if (key === null) return null;
-  if (!isWorkerSeat(context.env[SEAT_ENV] ?? '')) return null;
-  if (context.identity.host === 'antigravity' && isAntigravityChildConversation(context.payload)) return null;
-  try {
-    const payload = isAbsolute(context.repoRoot) && !context.repoRoot.includes('\0')
-      ? { op: 'claim_advisories', worktree_root: context.repoRoot }
-      : { op: 'claim_advisories' };
-    const response = mailboxClientRequest(context.env, key, payload, { timeoutMs: INBOX_TIMEOUT_MS });
-    if (!response.ok) return null;
-    return renderedAdvisoryContext(response.result);
-  } catch {
-    return null;
-  }
 }
 
 function questionErrorCode(error: unknown): string {
@@ -237,8 +213,6 @@ export function runMailboxInbox(context: HookHandlerContext): HookHandlerResult 
   const input = orchestratorInputContext(context);
   const mailbox = mailboxInboxAdditionalContext(context);
   if (mailbox !== null) sections.push(mailbox);
-  const claimedAdvisory = advisoryInboxAdditionalContext(context);
-  if (claimedAdvisory !== null) sections.push(claimedAdvisory);
   const advisory = consumeAntigravitySoftWarnAdvisory(context);
   if (advisory.additionalContext !== undefined && advisory.additionalContext.length > 0) {
     sections.push(advisory.additionalContext);

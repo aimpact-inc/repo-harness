@@ -2,8 +2,6 @@ import { Image, type JSX, List, Scroll, signal, Text, View } from "nsh";
 import { LiveAnswer, StatusPill, StepTimeline, type RunState } from "dev-ui";
 import type {
   ConversationActivityV1,
-  ConversationAdvisoryItemV1,
-  ConversationAdvisoryMetricsV1,
   ConversationMessageV1,
   ConversationPartV1,
   ConversationPlanV1,
@@ -12,12 +10,9 @@ import type {
   ConversationThreadV1,
   ConversationToolSummary,
 } from "@rh/core/operator/conversation";
-import { localTimeWords } from "../../api/reads";
 import { CopyButton } from "../../components/CommandLine";
 import { t } from "../../i18n";
-import {
-  Badge, type BadgeVariant, Button, Card, Collapsible, Empty, EmptyDescription, EmptyHeader, Icon, type IconName, Item, motion,
-} from "../../ui";
+import { Button, Card, Collapsible, Empty, EmptyDescription, EmptyHeader, Icon, type IconName, Item, motion } from "../../ui";
 
 export const TOOL_ICON: Readonly<Record<ConversationToolSummary, IconName>> = {
   read: "book-open",
@@ -591,161 +586,35 @@ function ThreadSummary(props: { readonly thread: ConversationThreadV1 }) {
   );
 }
 
-type AdvisoryStatusKey =
-  | "pending"
-  | "emitted"
-  | "acknowledged"
-  | "accepted"
-  | "dismissed"
-  | "superseded"
-  | "expired"
-  | "superseded_before_delivery"
-  | "expired_before_delivery";
-
-function advisoryStatus(item: ConversationAdvisoryItemV1): { readonly key: AdvisoryStatusKey; readonly variant: BadgeVariant } {
-  if (item.applicability === "superseded" && item.delivery === "pending") {
-    return { key: "superseded_before_delivery", variant: "warning" };
-  }
-  if (item.applicability === "expired" && item.delivery === "pending") {
-    return { key: "expired_before_delivery", variant: "secondary" };
-  }
-  if (item.applicability === "superseded") return { key: "superseded", variant: "secondary" };
-  if (item.applicability === "expired") return { key: "expired", variant: "secondary" };
-  if (item.disposition === "accepted") return { key: "accepted", variant: "success" };
-  if (item.disposition === "dismissed") return { key: "dismissed", variant: "secondary" };
-  if (item.delivery === "acknowledged") return { key: "acknowledged", variant: "success" };
-  if (item.delivery === "emitted") return { key: "emitted", variant: "info" };
-  return { key: "pending", variant: "outline" };
-}
-
-function AdvisoryMetrics(props: { readonly metrics: ConversationAdvisoryMetricsV1 }) {
-  return (
-    <View testID="conversation-advisory-metrics" role="group" class="min-w-0 flex-row flex-wrap items-center gap-x-2.5 gap-y-0.5">
-      <Text class="font-mono text-xs text-muted-foreground">
-        {t("conversation.advisories.total", { count: props.metrics.total })}
-      </Text>
-      <Text class="font-mono text-xs text-muted-foreground">
-        {t("conversation.advisories.emitted", { count: props.metrics.emitted })}
-      </Text>
-      <Text class="font-mono text-xs text-muted-foreground">
-        {t("conversation.advisories.acknowledged", { count: props.metrics.acknowledged })}
-      </Text>
-      <Text class="font-mono text-xs text-muted-foreground">
-        {t("conversation.advisories.accepted", { count: props.metrics.accepted })}
-      </Text>
-      <Text
-        class={`font-mono text-xs ${props.metrics.superseded_before_delivery > 0 ? "text-warning-text" : "text-muted-foreground"}`}
-      >
-        {t("conversation.advisories.supersededBeforeDelivery", { count: props.metrics.superseded_before_delivery })}
-      </Text>
-      <Text
-        class={`font-mono text-xs ${props.metrics.expired_before_delivery > 0 ? "text-warning-text" : "text-muted-foreground"}`}
-      >
-        {t("conversation.advisories.expiredBeforeDelivery", { count: props.metrics.expired_before_delivery })}
-      </Text>
-    </View>
-  );
-}
-
-function AdvisoryRow(props: { readonly item: ConversationAdvisoryItemV1 }) {
-  const status = () => advisoryStatus(props.item);
-  const stateLine = () => [
-    props.item.observer_model,
-    t(`conversation.advisories.applicability.${props.item.applicability}`),
-    t(`conversation.advisories.delivery.${props.item.delivery}`),
-    t(`conversation.advisories.disposition.${props.item.disposition}`),
-  ].join(" · ");
-  return (
-    <View testID={`conversation-advisory-${props.item.advisory_id}`} class="gap-1 border-t border-hairline py-2">
-      <View class="flex-row flex-wrap items-center gap-x-2 gap-y-1">
-        <Badge variant={props.item.kind === "counterexample" ? "warning" : "info"}>
-          <Icon name={props.item.kind === "counterexample" ? "triangle-alert" : "info"} class="size-3" />
-          {t(`conversation.advisories.kind.${props.item.kind}`)}
-        </Badge>
-        <Badge variant={status().variant}>{t(`conversation.advisories.status.${status().key}`)}</Badge>
-        <Text class="min-w-0 shrink font-mono text-xs text-foreground line-clamp-1">
-          {`${props.item.path} @ ${props.item.content_digest_short}`}
-        </Text>
-        <Text class="shrink-0 font-mono text-xs text-muted-foreground">
-          {localTimeWords(props.item.created_at, Date.now())}
-        </Text>
-      </View>
-      <Text class="font-mono text-xs text-muted-foreground line-clamp-1">{stateLine()}</Text>
-      <View class="gap-0.5">
-        <Text class="select-text text-xs text-foreground">
-          <Text class="font-medium text-muted-foreground">{`${t("conversation.advisories.invariant")}: `}</Text>
-          {props.item.invariant}
-        </Text>
-        <Text class="select-text text-xs text-foreground">
-          <Text class="font-medium text-muted-foreground">{`${t("conversation.advisories.trigger")}: `}</Text>
-          {props.item.trigger}
-        </Text>
-        <Text class="select-text text-xs text-foreground">
-          <Text class="font-medium text-muted-foreground">{`${t("conversation.advisories.observed")}: `}</Text>
-          {props.item.observed}
-        </Text>
-      </View>
-    </View>
-  );
-}
-
-/** Read-only timeline of Supervisor-recorded shadow advisories for one worker thread. Zero actions or write controls. */
-function AdvisoryTimeline(props: { readonly thread: ConversationThreadV1 }) {
-  const show = () => props.thread.advisories.length > 0 || (props.thread.advisory_metrics?.total ?? 0) > 0;
-  return (
-    <If when={show()}>
-      <View
-        testID="conversation-advisories"
-        role="region"
-        accessibilityLabel={t("conversation.advisories")}
-        class="gap-1.5 border-b border-border pb-2"
-      >
-        <Text role="header" class="text-xs font-medium text-foreground">{t("conversation.advisories")}</Text>
-        <If when={props.thread.advisory_metrics}>{(metrics) => <AdvisoryMetrics metrics={metrics()} />}</If>
-        <If when={props.thread.advisories.length > 0}>
-          <Scroll class="max-h-56" contentClass="gap-0">
-            <Each of={props.thread.advisories} key={(item) => item.advisory_id}>
-              {(item) => <AdvisoryRow item={item()} />}
-            </Each>
-          </Scroll>
-        </If>
-      </View>
-    </If>
-  );
-}
-
 function ThreadBody(props: TranscriptProps) {
   const unavailable = () =>
     props.thread.availability.state === "unavailable" ? props.thread.availability.reason : null;
   const fromPane = () =>
     props.thread.availability.state === "available" && props.thread.availability.source === "pane";
   return (
-    <View class="min-h-0 flex-1 gap-3">
-      <AdvisoryTimeline thread={props.thread} />
-      <If
-        when={unavailable()}
-        else={
-          <View class="min-h-0 flex-1 gap-3">
-            <ThreadSummary thread={props.thread} />
-            <If when={fromPane()}>
-              <Text class="text-xs text-muted-foreground">{t("conversation.source.pane")}</Text>
-            </If>
-            <If when={props.thread.source_truncated}>
-              <Text class="text-xs text-muted-foreground">{t("conversation.source.truncated")}</Text>
-            </If>
-            <Transcript {...props} />
-          </View>
-        }
-      >
-        {(reason) => (
-          <Empty class="flex-1">
-            <EmptyHeader>
-              <EmptyDescription>{t(`conversation.unavailable.${reason()}`)}</EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        )}
-      </If>
-    </View>
+    <If
+      when={unavailable()}
+      else={
+        <View class="min-h-0 flex-1 gap-3">
+          <ThreadSummary thread={props.thread} />
+          <If when={fromPane()}>
+            <Text class="text-xs text-muted-foreground">{t("conversation.source.pane")}</Text>
+          </If>
+          <If when={props.thread.source_truncated}>
+            <Text class="text-xs text-muted-foreground">{t("conversation.source.truncated")}</Text>
+          </If>
+          <Transcript {...props} />
+        </View>
+      }
+    >
+      {(reason) => (
+        <Empty class="flex-1">
+          <EmptyHeader>
+            <EmptyDescription>{t(`conversation.unavailable.${reason()}`)}</EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      )}
+    </If>
   );
 }
 

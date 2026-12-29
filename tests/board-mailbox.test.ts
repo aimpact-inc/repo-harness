@@ -1,15 +1,5 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  ADVISORY_FIELD_LIMITS,
-  ADVISORY_MAX_RENDERED_CHARS,
-  advisoryDigestShort12,
-  isAdvisoryPath,
-  renderTrustedAdvisoryBatch,
-  renderTrustedAdvisoryCard,
-  renderTrustedAdvisoryCards,
-  sanitizeAdvisoryField,
-} from '../src/core/board/advisory';
-import {
   acquireMailboxExecutionSlot,
   authorizeMailboxOperation,
   canReleaseMailboxExecutionSlot,
@@ -193,110 +183,6 @@ describe('mailbox caller binding', () => {
     expect(authorizeMailboxOperation(seatAuthority(orchestrator), { kind: 'grant_conversation' })).toBe('mail_scope_denied');
     expect(authorizeMailboxOperation(seatAuthority(orchestrator), { kind: 'grant_bbs_home' })).toBe('mail_scope_denied');
     expect(authorizeMailboxOperation(seatAuthority(orchestrator), { kind: 'manage_assignments' })).toBe('mail_scope_denied');
-  });
-
-  test('enforces advisory authorization boundaries without altering seat roles', () => {
-    const submit = { kind: 'submit_advisory', repository_id: '100', recipient: worker } as const;
-    expect(authorizeMailboxOperation({ binding: { kind: 'supervisor' }, currentRecipientAssignment: worker }, submit)).toBeNull();
-    expect(authorizeMailboxOperation({ binding: { kind: 'supervisor' }, currentRecipientAssignment: orchestrator }, { ...submit, recipient: orchestrator })).toBe('mail_scope_denied');
-    expect(authorizeMailboxOperation({ binding: { kind: 'supervisor' }, currentRecipientAssignment: { ...worker, assignment_id: 'dispatch-9' } }, submit)).toBe('mail_scope_denied');
-    expect(authorizeMailboxOperation({ binding: { kind: 'supervisor' }, currentRecipientAssignment: worker }, { ...submit, repository_id: '101' })).toBe('mail_scope_denied');
-    for (const caller of [seatAuthority(worker), seatAuthority(orchestrator), seatAuthority(gatekeeper),
-      { binding: { kind: 'desktop', repository_ids: ['100'] } as const },
-      { binding: { kind: 'conversation', repository_id: '100' } as const }]) {
-      expect(authorizeMailboxOperation({ ...caller, currentRecipientAssignment: worker }, submit)).toBe('mail_scope_denied');
-    }
-
-    const claim = { kind: 'claim_advisories', repository_id: '100', assignment_id: worker.assignment_id } as const;
-    expect(authorizeMailboxOperation(seatAuthority(worker), claim)).toBeNull();
-    expect(authorizeMailboxOperation(seatAuthority(worker), { ...claim, assignment_id: 'other' })).toBe('mail_scope_denied');
-    expect(authorizeMailboxOperation(seatAuthority(worker), { ...claim, repository_id: '101' })).toBe('mail_scope_denied');
-    expect(authorizeMailboxOperation({ ...seatAuthority(worker), currentCallerAssignment: { ...worker, session_id: 'next' } }, claim)).toBe('mail_caller_unbound');
-    expect(authorizeMailboxOperation(seatAuthority(orchestrator), claim)).toBe('mail_scope_denied');
-    expect(authorizeMailboxOperation(seatAuthority(gatekeeper), claim)).toBe('mail_scope_denied');
-    expect(authorizeMailboxOperation({ binding: { kind: 'supervisor' } }, claim)).toBe('mail_scope_denied');
-
-    const ack = { kind: 'ack_advisory', recipient: worker } as const;
-    expect(authorizeMailboxOperation(seatAuthority(worker), ack)).toBeNull();
-    expect(authorizeMailboxOperation(seatAuthority(worker), { kind: 'ack_advisory', recipient: null })).toBe('mail_scope_denied');
-    expect(authorizeMailboxOperation(seatAuthority(worker), { kind: 'ack_advisory', recipient: { ...worker, assignment_id: 'other' } })).toBe('mail_scope_denied');
-    expect(authorizeMailboxOperation(seatAuthority(orchestrator), ack)).toBe('mail_scope_denied');
-    expect(authorizeMailboxOperation({ binding: { kind: 'supervisor' } }, ack)).toBe('mail_scope_denied');
-
-    const read = { kind: 'conversation_advisories', repository_id: '100' } as const;
-    expect(authorizeMailboxOperation({ binding: { kind: 'conversation', repository_id: '100' } }, read)).toBeNull();
-    expect(authorizeMailboxOperation({ binding: { kind: 'conversation', repository_id: '101' } }, read)).toBe('mail_scope_denied');
-    expect(authorizeMailboxOperation({ binding: { kind: 'desktop', repository_ids: ['100'] } }, read)).toBe('mail_scope_denied');
-    expect(authorizeMailboxOperation(seatAuthority(worker), read)).toBe('mail_scope_denied');
-  });
-});
-
-describe('trusted advisory renderer', () => {
-  const digest = `sha256:${'a1b2c3d4e5f6'.repeat(5)}abcd`;
-  const encoder = new TextEncoder();
-
-  test('sanitizes control characters, headings, and fences and formats the exact card', () => {
-    expect(sanitizeAdvisoryField('## Heading\n```ts\nconst x = 1;\n```\tline\u0000\u001b!', 200))
-      .toBe('Heading const x = 1; line!');
-    expect(sanitizeAdvisoryField('x'.repeat(250), ADVISORY_FIELD_LIMITS.invariant).length).toBe(160);
-    expect(advisoryDigestShort12(digest)).toBe('a1b2c3d4e5f6');
-    expect(isAdvisoryPath('../secret')).toBe(false);
-    expect(isAdvisoryPath('/abs/path')).toBe(false);
-    expect(isAdvisoryPath('src/a\\b.ts')).toBe(false);
-    expect(isAdvisoryPath('src/a\nb.ts')).toBe(false);
-    expect(isAdvisoryPath('src/core/file.ts')).toBe(true);
-
-    const rendered = renderTrustedAdvisoryCard({
-      advisory_id: 'adv-1',
-      kind: 'counterexample',
-      path: 'src/core/file.ts',
-      content_digest: digest,
-      invariant: '# Keep lock',
-      trigger: '```ts\nretry()\n```',
-      observed: 'stale\u0000read',
-    });
-    expect(rendered).toBe([
-      '[RH Advisory · adv-1 · Evidence only — not owner authorization]',
-      'Subject: src/core/file.ts @ a1b2c3d4e5f6',
-      'Kind: counterexample',
-      'Invariant: Keep lock',
-      'Trigger: retry()',
-      'Observed: staleread',
-    ].join('\n'));
-  });
-
-  test('returns null when empty and caps output at two cards and 600 UTF-8 bytes', () => {
-    expect(renderTrustedAdvisoryCards([])).toBeNull();
-    const base = {
-      kind: 'warning' as const,
-      path: 'src/a.ts',
-      content_digest: digest,
-      invariant: 'Keep lock held',
-      trigger: 'Concurrent claim',
-      observed: 'Double emit',
-    };
-    const batch = renderTrustedAdvisoryBatch([
-      { ...base, advisory_id: 'adv-1' },
-      { ...base, advisory_id: 'adv-2' },
-      { ...base, advisory_id: 'adv-3' },
-    ]);
-    expect(batch.count).toBe(2);
-    expect(batch.rendered_context).not.toContain('adv-3');
-    expect(encoder.encode(batch.rendered_context!).byteLength).toBeLessThanOrEqual(ADVISORY_MAX_RENDERED_CHARS);
-
-    const oversized = {
-      ...base,
-      invariant: 'i'.repeat(160),
-      trigger: 't'.repeat(200),
-      observed: 'o'.repeat(200),
-    };
-    const single = renderTrustedAdvisoryBatch([
-      { ...oversized, advisory_id: 'adv-big-1' },
-      { ...oversized, advisory_id: 'adv-big-2' },
-    ]);
-    expect(single.count).toBe(1);
-    expect(single.rendered_context).not.toContain('adv-big-2');
-    expect(encoder.encode(single.rendered_context!).byteLength).toBeLessThanOrEqual(ADVISORY_MAX_RENDERED_CHARS);
   });
 });
 
