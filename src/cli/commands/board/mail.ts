@@ -2,10 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { Command, InvalidArgumentError } from 'commander';
 import { ADVISORY_ACK_DISPOSITIONS, isAdvisoryId } from '../../../core/board/advisory';
+import { ShadowAdvisoryError } from '../../../core/board/shadow-advisory-config';
 import { isMailboxMessageId, MESSAGE_STATES, ORCHESTRATOR_THREAD_ID, PURPOSES, ROLES } from '../../../core/board/mailbox';
 import { isRecord } from '../../../core/evidence/is-record';
 import { mailboxClientRequest, mailboxClientRequestAsync, type MailboxClientResponse } from '../../../effects/board/mailbox-client';
 import type { MailboxMessageRecord, MailboxReadMessageRecord } from '../../../effects/board/mailbox-store';
+import { runShadowAdvisoryObserver } from '../../../effects/board/shadow-advisory-observer';
+import { readShadowAdvisoryConfig, writeShadowAdvisoryConfig } from '../../../effects/board/shadow-advisory-store';
+import { isSeatContext, readSupervisorKey, SupervisorStartError } from '../../../effects/board/supervisor-start';
 import { declareCommandEnvironment } from '../../installer/command-environment';
 import { formatMailboxMessage, type MailboxReadView } from '../../hook/mailbox-format';
 import { gitToplevel } from '../../../effects/git/runner';
@@ -185,8 +189,8 @@ export function buildMailCommand(): Command {
         receipt => `${receipt.message_id} ${receipt.state}`);
     });
 
-  declareCommandEnvironment(mail.command('advisories'), 'local')
-    .description('Claim current code-anchored advisories or acknowledge one advisory for this worker seat')
+  const advisories = declareCommandEnvironment(mail.command('advisories'), 'local')
+    .description('Claim current code-anchored advisories, acknowledge one advisory, or manage opt-in shadow observation')
     .option('--ack <id>', 'Advisory ID to acknowledge')
     .option('--disposition <disposition>', `Optional disposition (${ADVISORY_ACK_DISPOSITIONS.join(', ')})`, parseChoice(ADVISORY_ACK_DISPOSITIONS, 'disposition'))
     .option('--json', 'Print the service result as one JSON line')
@@ -215,6 +219,168 @@ export function buildMailCommand(): Command {
         const suffix = typeof value.disposition === 'string' && value.disposition !== 'open' ? ` (${value.disposition})` : '';
         return `${value.advisory_id} ${value.delivery}${suffix}`;
       });
+    });
+
+  const collectPrefixes = (value: string, previous: string[] = []) => [...previous, value];
+  const parsePositiveInt = (flag: string) => (value: string): number => {
+    if (!/^[1-9][0-9]*$/u.test(value) || !Number.isSafeInteger(Number(value))) {
+      throw new InvalidArgumentError(`${flag} must be a positive integer`);
+    }
+    return Number(value);
+  };
+  const failShadowError = (error: unknown): void => {
+    if (error instanceof ShadowAdvisoryError || error instanceof SupervisorStartError) {
+      return fail(error.code);
+    }
+    throw error;
+  };
+  const rejectAckOptions = (options: { ack?: string; disposition?: string }): boolean => {
+    if (options.ack !== undefined || options.disposition !== undefined) {
+      fail('mail_request_invalid');
+      return true;
+    }
+    return false;
+  };
+
+  advisories.command('enable')
+    .description('Enable opt-in shadow advisory observation for this repository')
+    .option('--model <observer-model>', 'Observer model identifier')
+    .option('--include <prefix>', 'Include relative source directory prefix (repeatable)', collectPrefixes)
+    .option('--exclude <prefix>', 'Exclude relative directory prefix (repeatable)', collectPrefixes)
+    .option('--json', 'Print the config state as one JSON line')
+    .action((_options: unknown, command: Command) => {
+      const options = command.optsWithGlobals<{
+        ack?: string;
+        disposition?: string;
+        model?: string;
+        include?: string[];
+        exclude?: string[];
+        json?: boolean;
+      }>();
+      if (rejectAckOptions(options)) return;
+      try {
+        const result = writeShadowAdvisoryConfig({
+          repoRoot: process.cwd(),
+          enabled: true,
+          observerModel: options.model,
+          includePrefixes: options.include,
+          excludePrefixes: options.exclude,
+        });
+        printResult(result, options.json, value => `enabled (${value.config.observer_model})`);
+      } catch (error) {
+        failShadowError(error);
+      }
+    });
+
+  advisories.command('disable')
+    .description('Disable opt-in shadow advisory observation for this repository')
+    .option('--json', 'Print the config state as one JSON line')
+    .action((_options: unknown, command: Command) => {
+      const options = command.optsWithGlobals<{ ack?: string; disposition?: string; json?: boolean }>();
+      if (rejectAckOptions(options)) return;
+      try {
+        const result = writeShadowAdvisoryConfig({ repoRoot: process.cwd(), enabled: false });
+        printResult(result, options.json, () => 'disabled');
+      } catch (error) {
+        failShadowError(error);
+      }
+    });
+
+  advisories.command('status')
+    .description('Inspect opt-in shadow advisory configuration and optional Supervisor metrics')
+    .option('--repository-id <id>', 'Repository identifier for Supervisor advisory metrics')
+    .option('--assignment <assignment-id>', 'Worker assignment identifier for Supervisor advisory metrics')
+    .option('--json', 'Print status and optional metrics as one JSON line')
+    .action((_options: unknown, command: Command) => {
+      const options = command.optsWithGlobals<{
+        ack?: string;
+        disposition?: string;
+        repositoryId?: string;
+        assignment?: string;
+        json?: boolean;
+      }>();
+      if (rejectAckOptions(options)) return;
+      const wantsMetrics = options.repositoryId !== undefined || options.assignment !== undefined;
+      if (wantsMetrics && (options.repositoryId === undefined || options.assignment === undefined)) {
+        return fail('mail_request_invalid');
+      }
+      try {
+        const state = readShadowAdvisoryConfig(process.cwd());
+        if (!wantsMetrics) {
+          printResult(state, options.json, value => value.config.enabled ? `enabled (${value.config.observer_model})` : 'disabled');
+          return;
+        }
+        if (isSeatContext(process.env)) return fail('shadow_advisory_caller_forbidden');
+        const supervisorKey = readSupervisorKey(process.env);
+        if (supervisorKey === null) return fail('supervisor_key_unreadable');
+        const response = mailboxClientRequest(process.env, supervisorKey, {
+          op: 'read_advisories',
+          repository_id: options.repositoryId,
+          assignment_id: options.assignment,
+        });
+        if (!response.ok) return fail(response.error);
+        const combined: Record<string, unknown> = { ...state, ...(isRecord(response.result) ? response.result : {}) };
+        printResult(combined, options.json, value => {
+          const metrics = isRecord(value.metrics) ? JSON.stringify(value.metrics) : '{}';
+          return `${state.config.enabled ? 'enabled' : 'disabled'} ${metrics}`;
+        });
+      } catch (error) {
+        failShadowError(error);
+      }
+    });
+
+  advisories.command('observe')
+    .description('Run the opt-in local shadow advisory observer for one worker assignment')
+    .requiredOption('--repository-id <id>', 'Repository identifier')
+    .requiredOption('--assignment <assignment-id>', 'Target worker assignment identifier')
+    .option('--worktree <path>', 'Target worktree directory (defaults to current directory)')
+    .option('--spec <path>', 'Optional absolute path to specification markdown')
+    .option('--model <observer-model>', 'Override observer model identifier')
+    .option('--watch', 'Watch continuously until interrupted or --max-runs completes')
+    .option('--poll-ms <ms>', 'Polling interval in milliseconds for --watch', parsePositiveInt('--poll-ms'))
+    .option('--max-runs <n>', 'Maximum observer runs before exiting', parsePositiveInt('--max-runs'))
+    .option('--force', 'Run even when repository opt-in state is disabled')
+    .option('--json', 'Print the run summary as one JSON line')
+    .action(async (_options: unknown, command: Command) => {
+      const options = command.optsWithGlobals<{
+        ack?: string;
+        disposition?: string;
+        repositoryId: string;
+        assignment: string;
+        worktree?: string;
+        spec?: string;
+        model?: string;
+        watch?: boolean;
+        pollMs?: number;
+        maxRuns?: number;
+        force?: boolean;
+        json?: boolean;
+      }>();
+      if (rejectAckOptions(options)) return;
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      process.once('SIGINT', abort);
+      process.once('SIGTERM', abort);
+      try {
+        const result = await runShadowAdvisoryObserver({
+          worktreeRoot: options.worktree ?? process.cwd(),
+          repositoryId: options.repositoryId,
+          assignmentId: options.assignment,
+          specPath: options.spec,
+          observerModel: options.model,
+          watch: options.watch === true,
+          pollMs: options.pollMs,
+          maxRuns: options.maxRuns,
+          force: options.force === true,
+          signal: controller.signal,
+        });
+        printResult(result, options.json, value => `${value.status} runs=${value.runs} skipped=${value.skipped_unchanged} submitted=${value.submitted} dedup=${value.deduplicated}`);
+      } catch (error) {
+        failShadowError(error);
+      } finally {
+        process.removeListener('SIGINT', abort);
+        process.removeListener('SIGTERM', abort);
+      }
     });
 
   return mail;

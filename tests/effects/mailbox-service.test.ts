@@ -16,11 +16,10 @@ import { openBbsCache } from '../../src/effects/board/bbs-cache';
 import { createConversationReader } from '../../src/effects/board/mailbox-conversation';
 import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
 import { mailboxClientRequest, mailboxClientRequestAsync } from '../../src/effects/board/mailbox-client';
-import {
-  MailboxServiceError, startMailboxService, type MailboxBbsPort, type MailboxBbsScope,
-  type MailboxServiceOptions, type StartedMailboxService,
-} from '../../src/effects/board/mailbox-service';
+import { MailboxServiceError, startMailboxService, type MailboxBbsPort, type MailboxBbsScope, type MailboxServiceOptions, type StartedMailboxService } from '../../src/effects/board/mailbox-service';
 import { MAILBOX_BUSY_TIMEOUT_MS, MAILBOX_SCHEMA_VERSION, MailboxStore } from '../../src/effects/board/mailbox-store';
+import { runShadowAdvisoryObserver } from '../../src/effects/board/shadow-advisory-observer';
+import { readShadowAdvisoryConfig, writeShadowAdvisoryConfig } from '../../src/effects/board/shadow-advisory-store';
 import { gitExecFileSync } from '../../src/effects/git/runner';
 import { registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessPanePrefix } from '../../src/effects/repo-registry';
 
@@ -4024,6 +4023,100 @@ describe('shadow advisories', () => {
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('gates observer on opt-in config, enforces seat refusal, and serves Supervisor read_advisories', async () => {
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), 'rh-advisory-optin-')));
+    const linked = `${repo}-linked`;
+    const daemon = makeDaemon();
+    const { bbs, fixture, mapping } = bbsFixture();
+    fixture.scope = { ...fixture.scope, observed: [bbsRepo] };
+    mapping.set('100', operatorRepo);
+    const socketPath = daemon.paths.socketPath;
+
+    try {
+      gitExecFileSync(['init', '-q'], { cwd: repo, stdio: 'ignore' });
+      gitExecFileSync(['config', 'user.email', 'test@example.invalid'], { cwd: repo, stdio: 'ignore' });
+      gitExecFileSync(['config', 'user.name', 'Test'], { cwd: repo, stdio: 'ignore' });
+      mkdirSync(join(repo, 'src'), { recursive: true });
+      writeFileSync(join(repo, 'src', 'types.ts'), 'export type Id = string;\n');
+      gitExecFileSync(['add', '.'], { cwd: repo, stdio: 'ignore' });
+      gitExecFileSync(['commit', '-q', '-m', 'init'], { cwd: repo, stdio: 'ignore' });
+      gitExecFileSync(['worktree', 'add', '-q', '-b', 'linked', linked], { cwd: repo, stdio: 'ignore' });
+      writeFileSync(join(repo, 'src', 'app.ts'), `import type { Id } from './types';\nexport const id: Id = 'a';\n`);
+
+      expect(readShadowAdvisoryConfig(repo).config.enabled).toBe(false);
+      await withService(daemon, { bbs }, async () => {
+        const supervisor = daemon.supervisorKey();
+        const worker = await register(socketPath, supervisor, {
+          repository_id: '100', thread_id: 'issue:88', role: 'worker', session_id: 'w-optin',
+        });
+        const orch = await register(socketPath, supervisor, {
+          repository_id: '100', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'o-optin',
+        });
+        const conv = await rpcOk<{ key: string }>(socketPath, supervisor, {
+          op: 'grant_conversation', operator_repository_id: operatorRepo,
+        });
+        const home = await rpcOk<{ key: string }>(socketPath, supervisor, { op: 'grant_bbs_home' });
+
+        let invoked = 0;
+        const invokeObserver = async () => {
+          invoked += 1;
+          return JSON.stringify([{
+            path: 'src/app.ts',
+            kind: 'warning',
+            invariant: 'Check empty id',
+            trigger: 'Empty string',
+            expected: 'Reject',
+            observed: 'Accepted',
+          }]);
+        };
+
+        // Disabled opt-in skips Observer completely.
+        const disabled = await runShadowAdvisoryObserver({
+          worktreeRoot: repo, repositoryId: '100', assignmentId: worker.assignment.assignment_id, env: daemon.env,
+        }, { invokeObserver });
+        expect(disabled).toMatchObject({ status: 'disabled', runs: 0, submitted: 0 });
+        expect(invoked).toBe(0);
+
+        // Enabling on primary repo is immediately visible from linked worktree via git common dir.
+        writeShadowAdvisoryConfig({ repoRoot: repo, enabled: true, observerModel: 'gpt-6.3-astra' });
+        expect(readShadowAdvisoryConfig(linked).config.enabled).toBe(true);
+
+        // Bound seat caller is refused.
+        await expect(runShadowAdvisoryObserver({
+          worktreeRoot: repo, repositoryId: '100', assignmentId: worker.assignment.assignment_id,
+          env: { ...daemon.env, [SEAT_MAILBOX_KEY_ENV]: worker.key },
+        }, { invokeObserver })).rejects.toThrow(/bound seats/);
+
+        // First enabled run submits one advisory anchored with resolved dependency digest.
+        const firstRun = await runShadowAdvisoryObserver({
+          worktreeRoot: repo, repositoryId: '100', assignmentId: worker.assignment.assignment_id,
+          env: daemon.env, watch: true, pollMs: 10, maxRuns: 1,
+        }, { invokeObserver });
+        expect(firstRun).toMatchObject({ status: 'completed', runs: 1, submitted: 1, deduplicated: 0 });
+
+        // Supervisor read_advisories succeeds; all non-Supervisor callers are denied.
+        const readReq = { op: 'read_advisories', repository_id: '100', assignment_id: worker.assignment.assignment_id };
+        for (const caller of [worker.key, orch.key, conv.key, home.key]) {
+          expect(await rpc(socketPath, caller, readReq)).toMatchObject({ ok: false, error: 'mail_scope_denied' });
+        }
+        const read = await rpcOk<{ metrics: Record<string, number>; advisories: readonly Record<string, unknown>[] }>(
+          socketPath, supervisor, readReq,
+        );
+        expect(read.metrics).toMatchObject({ total: 1, emitted: 0, superseded_before_delivery: 0 });
+        expect(read.advisories[0]).toMatchObject({ path: 'src/app.ts', observer_model: 'gpt-6.3-astra' });
+
+        // CLI disable flips opt-in back off.
+        const cliDisable = await runCli(daemon.env, ['mail', 'advisories', 'disable', '--json'], repo);
+        expect(cliDisable.code).toBe(0);
+        expect(JSON.parse(cliDisable.stdout)).toMatchObject({ ok: true, result: { config: { enabled: false } } });
+        expect(readShadowAdvisoryConfig(linked).config.enabled).toBe(false);
+      });
+    } finally {
+      rmSync(linked, { recursive: true, force: true });
+      rmSync(repo, { recursive: true, force: true });
     }
   });
 });
