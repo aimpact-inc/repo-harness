@@ -1,5 +1,5 @@
 # workflow-engine/contract-assets 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-contract-assets" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:b1277f5a2d4699291a48161c462c111bc2b1fc19cae097efb22539097c30fb94" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-contract-assets" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:efd50e163e8f4d5b15246f2ef583d86b85a44ab35e5383d04c3e593167e31f2a" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.workflow-engine.contract-assets`(kind `capability`)
 > **Matched Prefixes**:`agents/fleet/**`、`.codex/agents/**`、`scripts/install-agent-fleet.sh`、`assets/workflow-contract.v1.json`、`assets/released-managed-values.v1.json`、`scripts/check-released-managed-values.ts`、`.archcontext/model/nodes/**`、`scripts/capability-resolver.ts`、`scripts/capability-config.ts`、`scripts/contract-worktree.sh`、`scripts/merge-gate.ts`、`scripts/ship-worktrees.sh`、`assets/templates/**`、`assets/reference-configs/**`、`docs/reference-configs/**`、`assets/AGENTS.md`、`assets/CLAUDE.md`、`.archcontext/**`、`docs/adr/**`、`src/core/capabilities/**`、`assets/project-structures/**`、`assets/plan-map.json`、`assets/versions.json`、`scripts/workflow-contract.ts`、`scripts/check-context-files.sh`、`scripts/select-agent-context-blocks.sh`、`scripts/sync-reference-configs.ts`、`scripts/contract-worktree-runtime.ts`、`scripts/cutover-closure.ts`、`scripts/new-spec.sh`、`scripts/summarize-failures.sh`、`scripts/check-deploy-sql-order.sh`
@@ -179,12 +179,17 @@ flowchart LR
 | `component.contract-assets.primary` | Workflow Contract And Policy | `2–5` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.contract-assets.primary-assets` | Workflow Contract And Policy (assets) | `2–5` 個文件 / `500–1000` 行 | 未宣告 |
 | `component.contract-assets.resolver-root` | Capability Resolver Process Roots | `2–5` 個文件 / `200–500` 行 | 未宣告 |
-| `component.contract-assets.template-projection` | Template Projection | `50–100` 個文件 / `5000–10000` 行 | 未宣告 |
+| `component.contract-assets.template-projection` | Template Projection | `50–100` 個文件 / `10k–20k` 行 | 未宣告 |
 | `component.contract-assets.template-projection-cli` | Template Projection (cli) | `1–2` 個文件 / `200–500` 行 | 未宣告 |
 | `component.contract-assets.template-projection-effects` | Template Projection (effects) | `1–2` 個文件 / `200–500` 行 | 未宣告 |
 | `component.contract-assets.template-projection-scripts` | Template Projection (scripts) | `1–2` 個文件 / `200–500` 行 | 未宣告 |
 | `component.contract-assets.tool-catalog` | Tool Catalog | `2–5` 個文件 / `200–500` 行 | 未宣告 |
 | `component.contract-assets.worktree-runtime-root` | Contract Worktree Runtime Process Root | `1–2` 個文件 / `100–200` 行 | 未宣告 |
+
+### 1.6 架構決策 (ADR)
+
+- [Decouple issue-flow seat roles, Magpie-vs-native model catalog, sub-agent topology, and pre-dispatch bundling](../../../adr/ADR-0006-issue-flow-seat-model-decoupling.md) (`ADR-0006-issue-flow-seat-model-decoupling`)
+- [Repository settings and state live under the harness home, not in the repository](../../../adr/ADR-0009-configuration-scopes.md) (`ADR-0009-configuration-scopes`)
 
 ## 2. P2:端到端數據流
 

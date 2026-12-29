@@ -1,6 +1,6 @@
 # workflow-engine/workflow-state 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-workflow-state" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:96de65a5026e1c1a8481b04ed0564667d79c96b302c29535bb3e1783cc00c7c5" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-workflow-state" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:e361ec885a488707f70d4fa0e4f8743579974e1b9041811baa98df176515b071" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.workflow-engine.workflow-state`(kind `capability`)
 > **Matched Prefixes**:`src/core/state/**`、`src/effects/state/**`、`src/core/workflow/**`、`interfaces/**`、`src/core/worktree-location.mjs`、`src/core/worktree-location.d.mts`、`src/cli/commands/state.ts`、`src/cli/commands/project-profile.ts`
@@ -115,6 +115,10 @@ flowchart LR
 | `component.workflow-state.primary-cli` | Effective State Resolver (cli) | `2–5` 個文件 / `100–200` 行 | 未宣告 |
 | `component.workflow-state.primary-effects` | Effective State Resolver (effects) | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.workflow-state.primary-scripts` | Effective State Resolver (scripts) | 未宣告 `source.include` | 未宣告 |
+
+### 1.6 架構決策 (ADR)
+
+- [Repository settings and state live under the harness home, not in the repository](../../../adr/ADR-0009-configuration-scopes.md) (`ADR-0009-configuration-scopes`)
 
 ## 2. P2:端到端數據流
 

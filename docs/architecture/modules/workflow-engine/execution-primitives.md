@@ -1,6 +1,6 @@
 # workflow-engine/execution-primitives 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-execution-primitives" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:8c328ded71347749645e21fc90d13b170686a28a4dffbb870be5ae1f521f1fe1" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-execution-primitives" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:361c379cfb2c4bc93d0c11860cdbcb74437cbac6950132657abdf2c1d0bdc545" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.workflow-engine.execution-primitives`(kind `capability`)
 > **Matched Prefixes**:`src/effects/process-runner.ts`、`src/effects/process-supervisor.ts`、`src/effects/process-group-launcher.ts`、`src/effects/process-group-termination.ts`、`src/effects/process-group-registry.ts`、`src/effects/expensive-run-lock.ts`、`src/effects/readonly-observation.ts`、`src/effects/atomic-append.ts`、`src/effects/locking/**`、`src/effects/git/**`
@@ -178,7 +178,7 @@ flowchart LR
 | `component.execution-primitives.public-projections` | Public Text and Worktree Views | `2–5` 個文件 / `100–200` 行 | 未宣告 |
 | `component.execution-primitives.repository-registry` | Repository Registry and Account Home | `2–5` 個文件 / `500–1000` 行 | 未宣告 |
 | `component.execution-primitives.runtime-closeout` | Runtime Closeout | `1–2` 個文件 / `500–1000` 行 | 未宣告 |
-| `component.execution-primitives.secret-patterns` | Secret Patterns | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
+| `component.execution-primitives.secret-patterns` | Secret Patterns | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.execution-primitives.session-artifact-io` | Immutable Session Artifact I/O | `1–2` 個文件 / `50–100` 行 | 未宣告 |
 | `component.execution-primitives.shell-quote` | POSIX Shell Quoting | `1–2` 個文件 / `2–5` 行 | 未宣告 |
 | `component.execution-primitives.task-session-record` | Task Session Record | `1–2` 個文件 / `100–200` 行 | 未宣告 |

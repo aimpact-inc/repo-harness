@@ -1,6 +1,6 @@
 # runtime-harness/evidence-ledger 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-evidence-ledger" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:ed38e42702e1e77123cb2f5b976d5a6ce4b4192bd4c151d8229a26fab543f38a" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-evidence-ledger" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:d65181a39708bb1d86d124bbce356f60de216c5e7ff738f7ea67397f43fda371" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.evidence-ledger`(kind `capability`)
 > **Matched Prefixes**:`src/core/evidence/**`、`src/effects/evidence/**`
@@ -99,6 +99,10 @@ flowchart LR
 | `component.evidence-ledger.primary-core` | Evidence Event Store (core) | `20–50` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.evidence-ledger.primary-scripts` | Evidence Event Store (scripts) | `1–2` 個文件 / `200–500` 行 | 未宣告 |
 | `component.evidence-ledger.scripts-layer` | Evidence Ledger (scripts) | `1–2` 個文件 / `100–200` 行 | 未宣告 |
+
+### 1.6 架構決策 (ADR)
+
+- [Test budget result contract](../../../adr/ADR-0004-test-budget-result-contract.md) (`ADR-0004-test-budget-result-contract`)
 
 ## 2. P2:端到端數據流
 

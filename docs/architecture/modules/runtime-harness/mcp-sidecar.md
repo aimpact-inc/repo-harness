@@ -1,5 +1,5 @@
 # runtime-harness/mcp-sidecar 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-mcp-sidecar" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:19c98b2337c6f4fddaf7baede00888c6134d4373a54f39c0a41ceb17d8e3d795" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-mcp-sidecar" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:2d048cd0330561e2853f0f162ac92beb5cf06c51e949790a997428212b22d3a2" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.mcp-sidecar`(kind `capability`)
 > **Matched Prefixes**:`src/cli/mcp/**`
@@ -103,6 +103,10 @@ flowchart LR
 | `component.mcp-sidecar.repo-policy-registry` | Config Policy and Repository Registry | `10–20` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.mcp-sidecar.tool-result` | Tool Result and Version | `2–5` 個文件 / `20–50` 行 | 未宣告 |
 | `component.mcp-sidecar.transport-auth` | Stdio Transport | `2–5` 個文件 / `10–20` 行 | `entrypoint.mcp-sidecar.stdio-transport` |
+
+### 1.6 架構決策 (ADR)
+
+- [Surface contract for read-only projections of core state](../../../adr/ADR-0002-surface-contract.md) (`ADR-0002-surface-contract`)
 
 ## 2. P2:端到端數據流
 

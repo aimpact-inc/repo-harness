@@ -1,5 +1,5 @@
 # public-surface/adoption 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-public-surface-adoption" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:a6c7db832a39040e2edf4d9412fe3c751e323d231418e16efed9b2230e22fe67" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-public-surface-adoption" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:9cf87a8623a13cdf02933e3944015138f1daa69e95c90e34c30b2ea8a8ff0d82" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.public-surface.adoption`(kind `capability`)
 > **Matched Prefixes**:`src/core/adoption/**`、`src/effects/adoption/**`、`src/effects/fs-transaction.ts`、`src/cli/commands/adoption-plan.ts`、`src/cli/repo-adoption/**`
@@ -90,6 +90,10 @@ flowchart LR
 | `component.adoption.effects-layer` | Adoption (effects) | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.adoption.primary` | Adoption Transaction | `5–10` 個文件 / `500–1000` 行 | 未宣告 |
 | `component.adoption.tests-layer` | Adoption (tests) | `1–2` 個文件 / `1000–2000` 行 | 未宣告 |
+
+### 1.6 架構決策 (ADR)
+
+- [Repository settings and state live under the harness home, not in the repository](../../../adr/ADR-0009-configuration-scopes.md) (`ADR-0009-configuration-scopes`)
 
 ## 2. P2:端到端數據流
 
