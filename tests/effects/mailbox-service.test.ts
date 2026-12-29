@@ -3945,4 +3945,77 @@ describe('shadow advisories', () => {
       rmSync(join(outsideFile, '..'), { recursive: true, force: true });
     }
   });
+
+  test('deduplicates semantic duplicates and caps active advisories at 2 per subject content_digest', async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'rh-advisory-cap-')));
+    const store = new MailboxStore(join(dir, 'mailbox.sqlite'));
+    try {
+      const t0 = 1_700_000_000_000;
+      const base = (id: string, overrides: Partial<Record<string, unknown>> = {}) =>
+        advisoryPayload({
+          advisory_id: id,
+          assignment_id: 'w-cap',
+          now_ms: t0,
+          invariant: 'Keep lock held',
+          trigger: 'Concurrent claim',
+          subject: {
+            base_sha: baseSha,
+            path: 'src/core/target.ts',
+            content_digest: digestA,
+            hunk_digest: `sha256:${createHash('sha256').update(id).digest('hex')}`,
+            dependencies: [],
+          },
+          ...overrides,
+        }) as Parameters<MailboxStore['submitAdvisory']>[0];
+
+      expect(store.submitAdvisory(base('adv-cap-1')).status).toBe('created');
+      // Reworded formatting and casing with a new hunk_digest deduplicates without taking slot 2.
+      expect(store.submitAdvisory(base('adv-cap-1-reword', {
+        invariant: '## keep   lock held',
+        trigger: '```ts\nconcurrent claim\n```',
+      }))).toMatchObject({ status: 'deduplicated', advisory: { advisory_id: 'adv-cap-1' } });
+
+      // Second distinct advisory on the same content_digest is admitted.
+      expect(store.submitAdvisory(base('adv-cap-2', {
+        invariant: 'Reject empty input',
+        trigger: 'Empty string',
+      })).status).toBe('created');
+
+      // Even after emitting both active rows, a third distinct advisory on the same digest deduplicates.
+      const claimed = store.claimCurrentAdvisories({
+        assignment_id: 'w-cap',
+        session_id: 's1',
+        file_digests: {},
+        limit: 2,
+        now_ms: t0,
+      });
+      expect(claimed.advisories.map(row => row.advisory_id)).toEqual(['adv-cap-1', 'adv-cap-2']);
+      expect(store.submitAdvisory(base('adv-cap-3', {
+        invariant: 'Validate URL scheme',
+        trigger: 'Uppercase HTTPS://',
+      }))).toMatchObject({ status: 'deduplicated', advisory: { advisory_id: 'adv-cap-2' } });
+
+      // A new content_digest immediately admits fresh advisories.
+      expect(store.submitAdvisory(base('adv-cap-v2', {
+        invariant: 'Validate URL scheme',
+        trigger: 'Uppercase HTTPS://',
+        subject: {
+          base_sha: baseSha,
+          path: 'src/core/target.ts',
+          content_digest: digestB,
+          hunk_digest: hunkC,
+          dependencies: [],
+        },
+      })).status).toBe('created');
+
+      expect(store.listConversationAdvisories('100', 'w-cap').metrics).toMatchObject({
+        total: 3,
+        emitted: 2,
+        superseded_before_delivery: 0,
+      });
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

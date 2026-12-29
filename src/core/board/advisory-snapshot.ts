@@ -17,6 +17,7 @@ export interface AdvisorySnapshotFile {
 
 export interface AdvisorySnapshotDigestCarrier {
   readonly aggregate_digest: string;
+  readonly files?: readonly AdvisorySnapshotFile[];
 }
 
 export type AdvisorySnapshotTriggerReason = 'quiet' | 'max_wait' | 'flush';
@@ -34,6 +35,7 @@ export type AdvisorySnapshotEnqueueResult<T extends AdvisorySnapshotDigestCarrie
 export interface AdvisorySnapshotSchedulerOptions {
   readonly quietMs?: number;
   readonly maxWaitMs?: number;
+  readonly includePath?: (path: string) => boolean;
 }
 
 export interface AdvisorySnapshotSchedulerState {
@@ -51,6 +53,7 @@ export interface AdvisorySnapshotScheduler<T extends AdvisorySnapshotDigestCarri
   nextDueAt(): number | null;
   pollDue(nowMs: number): AdvisorySnapshotTrigger | null;
   flush(nowMs: number): AdvisorySnapshotTrigger | null;
+  changedFiles(snapshot: T): readonly AdvisorySnapshotFile[];
   enqueue(snapshot: T): AdvisorySnapshotEnqueueResult<T>;
   completeInFlight(outcome?: 'completed' | 'failed'): T | null;
   getState(): AdvisorySnapshotSchedulerState;
@@ -81,6 +84,19 @@ export function computeAdvisorySnapshotDigest(files: readonly AdvisorySnapshotFi
   return sha256Prefixed(canonicalize(normalized));
 }
 
+export function selectChangedAdvisorySubjectFiles(
+  files: readonly AdvisorySnapshotFile[],
+  analyzedDigests: ReadonlyMap<string, string>,
+  includePath?: (path: string) => boolean,
+): AdvisorySnapshotFile[] {
+  return files.filter(
+    (file) =>
+      file.content_digest !== null &&
+      (includePath === undefined || includePath(file.path)) &&
+      analyzedDigests.get(file.path) !== file.content_digest,
+  );
+}
+
 /**
  * Pure dual-threshold scheduler: debounces edits for `quietMs`, bounds continuous
  * edit bursts by `maxWaitMs`, supports explicit check-boundary flushes, skips
@@ -91,6 +107,7 @@ export function createAdvisorySnapshotScheduler<T extends AdvisorySnapshotDigest
 ): AdvisorySnapshotScheduler<T> {
   const quietMs = options.quietMs ?? ADVISORY_SNAPSHOT_QUIET_MS;
   const maxWaitMs = options.maxWaitMs ?? ADVISORY_SNAPSHOT_MAX_WAIT_MS;
+  const includePath = options.includePath;
   if (!Number.isFinite(quietMs) || quietMs <= 0) {
     throw new RangeError('quietMs must be a positive finite number');
   }
@@ -101,8 +118,46 @@ export function createAdvisorySnapshotScheduler<T extends AdvisorySnapshotDigest
   let firstDirtyAtMs: number | null = null;
   let lastDirtyAtMs: number | null = null;
   let inFlightDigest: string | null = null;
+  let inFlightSnapshot: T | null = null;
   let lastAnalyzedDigest: string | null = null;
+  let analyzedFileDigests = new Map<string, string>();
   let pending: T | null = null;
+
+  const buildSubjectDigestMap = (files: readonly AdvisorySnapshotFile[]): Map<string, string> => {
+    const next = new Map<string, string>();
+    for (const file of files) {
+      if (file.content_digest !== null && (includePath === undefined || includePath(file.path))) {
+        next.set(file.path, file.content_digest);
+      }
+    }
+    return next;
+  };
+
+  const overlayInFlightDigests = (
+    base: ReadonlyMap<string, string>,
+    inFlightFiles: readonly AdvisorySnapshotFile[],
+  ): Map<string, string> => {
+    const covered = new Map(base);
+    for (const file of inFlightFiles) {
+      if (includePath !== undefined && !includePath(file.path)) continue;
+      if (file.content_digest === null) covered.delete(file.path);
+      else covered.set(file.path, file.content_digest);
+    }
+    return covered;
+  };
+
+  const syncRemovedSubjectPaths = (files: readonly AdvisorySnapshotFile[]): void => {
+    const present = new Map<string, string | null>();
+    for (const file of files) {
+      if (includePath === undefined || includePath(file.path)) {
+        present.set(file.path, file.content_digest);
+      }
+    }
+    for (const path of [...analyzedFileDigests.keys()]) {
+      const digest = present.get(path);
+      if (digest === undefined || digest === null) analyzedFileDigests.delete(path);
+    }
+  };
 
   const computeNextDueAt = (): number | null => {
     if (firstDirtyAtMs === null || lastDirtyAtMs === null) return null;
@@ -148,19 +203,37 @@ export function createAdvisorySnapshotScheduler<T extends AdvisorySnapshotDigest
       return { reason: 'flush', triggered_at_ms: nowMs };
     },
 
+    changedFiles(snapshot: T): readonly AdvisorySnapshotFile[] {
+      if (snapshot.files === undefined) return [];
+      return selectChangedAdvisorySubjectFiles(snapshot.files, analyzedFileDigests, includePath);
+    },
+
     enqueue(snapshot: T): AdvisorySnapshotEnqueueResult<T> {
       if (inFlightDigest === null) {
-        if (snapshot.aggregate_digest === lastAnalyzedDigest) {
+        if (snapshot.files !== undefined) {
+          if (selectChangedAdvisorySubjectFiles(snapshot.files, analyzedFileDigests, includePath).length === 0) {
+            syncRemovedSubjectPaths(snapshot.files);
+            lastAnalyzedDigest = snapshot.aggregate_digest;
+            return { status: 'skipped_unchanged', dispatch: null, replacedPending: false };
+          }
+        } else if (snapshot.aggregate_digest === lastAnalyzedDigest) {
           return { status: 'skipped_unchanged', dispatch: null, replacedPending: false };
         }
         inFlightDigest = snapshot.aggregate_digest;
+        inFlightSnapshot = snapshot;
         pending = null;
         return { status: 'dispatch', dispatch: snapshot, replacedPending: false };
       }
 
       const replacedPending = pending !== null;
       // Reverting back to the active snapshot cancels any stale pending replacement.
-      if (snapshot.aggregate_digest === inFlightDigest) {
+      if (snapshot.files !== undefined && inFlightSnapshot?.files !== undefined) {
+        const covered = overlayInFlightDigests(analyzedFileDigests, inFlightSnapshot.files);
+        if (selectChangedAdvisorySubjectFiles(snapshot.files, covered, includePath).length === 0) {
+          pending = null;
+          return { status: 'skipped_unchanged', dispatch: null, replacedPending };
+        }
+      } else if (snapshot.aggregate_digest === inFlightDigest) {
         pending = null;
         return { status: 'skipped_unchanged', dispatch: null, replacedPending };
       }
@@ -173,15 +246,30 @@ export function createAdvisorySnapshotScheduler<T extends AdvisorySnapshotDigest
       if (inFlightDigest === null) {
         throw new Error('No advisory snapshot analysis is in flight');
       }
-      if (outcome === 'completed') {
-        lastAnalyzedDigest = inFlightDigest;
-      }
+      const completedSnapshot = inFlightSnapshot;
+      const completedDigest = inFlightDigest;
       inFlightDigest = null;
+      inFlightSnapshot = null;
+      if (outcome === 'completed') {
+        lastAnalyzedDigest = completedDigest;
+        if (completedSnapshot?.files !== undefined) {
+          analyzedFileDigests = buildSubjectDigestMap(completedSnapshot.files);
+        }
+      }
       if (pending === null) return null;
       const next = pending;
       pending = null;
-      if (next.aggregate_digest === lastAnalyzedDigest) return null;
+      if (next.files !== undefined) {
+        if (selectChangedAdvisorySubjectFiles(next.files, analyzedFileDigests, includePath).length === 0) {
+          syncRemovedSubjectPaths(next.files);
+          lastAnalyzedDigest = next.aggregate_digest;
+          return null;
+        }
+      } else if (next.aggregate_digest === lastAnalyzedDigest) {
+        return null;
+      }
       inFlightDigest = next.aggregate_digest;
+      inFlightSnapshot = next;
       return next;
     },
 

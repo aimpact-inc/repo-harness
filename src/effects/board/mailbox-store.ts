@@ -1,6 +1,9 @@
 import { Database } from 'bun:sqlite';
 import {
+  ADVISORY_FIELD_LIMITS,
+  ADVISORY_MAX_PER_SUBJECT_DIGEST,
   renderTrustedAdvisoryBatch,
+  sanitizeAdvisoryField,
   type AdvisoryAckDisposition,
   type AdvisoryApplicability,
   type AdvisoryDelivery,
@@ -564,6 +567,10 @@ function conversationAdvisoryFromRow(row: AdvisoryRow): ConversationAdvisoryView
     disposition: row.disposition,
     created_at: row.created_at,
   };
+}
+
+function advisorySemanticKey(invariant: string, trigger: string): string {
+  return `${sanitizeAdvisoryField(invariant, ADVISORY_FIELD_LIMITS.invariant).toLowerCase()}\0${sanitizeAdvisoryField(trigger, ADVISORY_FIELD_LIMITS.trigger).toLowerCase()}`;
 }
 
 function isAdvisorySupersededByDigests(
@@ -1191,6 +1198,27 @@ export class MailboxStore {
          LIMIT 1`,
       ).get(input.assignment_id, input.subject.path, input.subject.content_digest, input.subject.hunk_digest);
       if (duplicate !== null) return { status: 'deduplicated', advisory: advisoryFromRow(duplicate) };
+
+      const currentForSubjectDigest = this.db.query<AdvisoryRow, [string, string, string]>(
+        `SELECT ${ADVISORY_COLUMNS} FROM advisories
+         WHERE assignment_id = ? AND subject_path = ? AND content_digest = ? AND applicability = 'current'
+         ORDER BY rowid ASC`,
+      ).all(input.assignment_id, input.subject.path, input.subject.content_digest);
+      if (currentForSubjectDigest.length > 0) {
+        const incomingKey = advisorySemanticKey(input.invariant, input.trigger);
+        const semanticMatch = currentForSubjectDigest.find(
+          row => advisorySemanticKey(row.invariant, row.trigger) === incomingKey,
+        );
+        if (semanticMatch !== undefined) {
+          return { status: 'deduplicated', advisory: advisoryFromRow(semanticMatch) };
+        }
+        if (currentForSubjectDigest.length >= ADVISORY_MAX_PER_SUBJECT_DIGEST) {
+          return {
+            status: 'deduplicated',
+            advisory: advisoryFromRow(currentForSubjectDigest[currentForSubjectDigest.length - 1]!),
+          };
+        }
+      }
 
       const createdAt = new Date(nowMs).toISOString();
       const expiresAt = nowMs + input.ttl_ms;

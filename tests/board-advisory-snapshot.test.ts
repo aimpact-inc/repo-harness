@@ -108,6 +108,79 @@ describe('advisory snapshot scheduler', () => {
     expect(d1).toBe(d2);
     expect(d1).toMatch(/^sha256:[0-9a-f]{64}$/u);
   });
+
+  test('suppresses unchanged subject digests, excluded paths, and status-only changes while clearing reverts', () => {
+    const d1 = `sha256:${'1'.repeat(64)}`;
+    const d2 = `sha256:${'2'.repeat(64)}`;
+    const dt = `sha256:${'9'.repeat(64)}`;
+    const snapOf = (files: readonly AdvisorySnapshotFile[]) => ({
+      aggregate_digest: computeAdvisorySnapshotDigest(files),
+      files,
+    });
+
+    const scheduler = createAdvisorySnapshotScheduler<{
+      readonly aggregate_digest: string;
+      readonly files: readonly AdvisorySnapshotFile[];
+    }>({
+      includePath: (path) => path.startsWith('src/'),
+    });
+
+    const srcA: AdvisorySnapshotFile = { path: 'src/a.ts', change: 'untracked', content_digest: d1, size: 10 };
+    const srcAStaged: AdvisorySnapshotFile = { path: 'src/a.ts', change: 'staged', content_digest: d1, size: 10 };
+    const testFile: AdvisorySnapshotFile = { path: 'tests/a.test.ts', change: 'untracked', content_digest: dt, size: 20 };
+    const srcB: AdvisorySnapshotFile = { path: 'src/b.ts', change: 'untracked', content_digest: d2, size: 15 };
+
+    const first = snapOf([srcA]);
+    expect(scheduler.changedFiles(first)).toEqual([srcA]);
+    expect(scheduler.enqueue(first)).toEqual({ status: 'dispatch', dispatch: first, replacedPending: false });
+
+    // Only excluded test file changes while in flight: skipped without queuing.
+    expect(scheduler.enqueue(snapOf([srcA, testFile]))).toEqual({
+      status: 'skipped_unchanged',
+      dispatch: null,
+      replacedPending: false,
+    });
+
+    // Queue src/b.ts during in-flight, then cancel pending when snapshot reverts to excluded-only changes.
+    expect(scheduler.enqueue(snapOf([srcA, srcB]))).toEqual({
+      status: 'queued',
+      dispatch: null,
+      replacedPending: false,
+    });
+    expect(scheduler.enqueue(snapOf([srcA, testFile]))).toEqual({
+      status: 'skipped_unchanged',
+      dispatch: null,
+      replacedPending: true,
+    });
+    expect(scheduler.completeInFlight('completed')).toBeNull();
+
+    // Excluded path additions and status-only transitions with identical content_digest stay suppressed.
+    expect(scheduler.enqueue(snapOf([srcA, testFile]))).toEqual({
+      status: 'skipped_unchanged',
+      dispatch: null,
+      replacedPending: false,
+    });
+    expect(scheduler.enqueue(snapOf([srcAStaged, testFile]))).toEqual({
+      status: 'skipped_unchanged',
+      dispatch: null,
+      replacedPending: false,
+    });
+
+    // Adding a second source file reports only the newly changed file.
+    const withB = snapOf([srcA, srcB, testFile]);
+    expect(scheduler.changedFiles(withB)).toEqual([srcB]);
+    expect(scheduler.enqueue(withB)).toEqual({ status: 'dispatch', dispatch: withB, replacedPending: false });
+    expect(scheduler.completeInFlight('completed')).toBeNull();
+
+    // Reverting src/a.ts (absent from status) clears suppression so re-introducing d1 dispatches again.
+    expect(scheduler.enqueue(snapOf([srcB]))).toEqual({
+      status: 'skipped_unchanged',
+      dispatch: null,
+      replacedPending: false,
+    });
+    expect(scheduler.changedFiles(snapOf([srcA, srcB]))).toEqual([srcA]);
+    expect(scheduler.enqueue(snapOf([srcA, srcB])).status).toBe('dispatch');
+  });
 });
 
 describe('consistent worktree snapshot collector', () => {
