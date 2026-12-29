@@ -11,6 +11,7 @@ import { createInterface } from 'node:readline';
 import { bbsContext, bbsHome, bbsMatch, createBbsJournal } from '../../src/core/board/bbs';
 import { launchMailboxAddress, seatLabels } from '../../src/cli/commands/seats-labels';
 import { ORCHESTRATOR_THREAD_ID } from '../../src/core/board/mailbox';
+import { ShadowAdvisoryError } from '../../src/core/board/shadow-advisory-config';
 import { SEAT_MAILBOX_KEY_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
 import { openBbsCache } from '../../src/effects/board/bbs-cache';
 import { createConversationReader } from '../../src/effects/board/mailbox-conversation';
@@ -4208,6 +4209,62 @@ describe('shadow advisories', () => {
           watch: false,
         }, { invokeObserver: async () => '[]' });
         expect(retryRun).toMatchObject({ ok: true, status: 'completed', runs: 1 });
+
+        // Transient watch failures retry with backoff and expose redacted last_error.
+        writeFileSync(join(repo, 'src', 'live.ts'), 'export const live = 3;\n');
+        let attempt = 0;
+        const recoveredRun = await runShadowAdvisoryObserver({
+          worktreeRoot: repo,
+          repositoryId: '100',
+          assignmentId: worker.assignment.assignment_id,
+          env: daemon.env,
+          watch: true,
+          pollMs: 15,
+          quietMs: 20,
+          maxWaitMs: 80,
+          maxRuns: 1,
+        }, {
+          invokeObserver: async () => {
+            attempt += 1;
+            if (attempt === 1) throw new Error(`timeout token=ghp_${'A'.repeat(28)}`);
+            if (attempt === 2) return 'not json';
+            return '[]';
+          },
+        });
+        expect(recoveredRun).toMatchObject({ ok: true, status: 'completed', runs: 1, failed_runs: 2 });
+        expect(recoveredRun.last_error).toContain('observer output did not contain a JSON array');
+
+        // Consecutive failure ceiling exits with redacted details, and CLI prints detail to stderr.
+        writeFileSync(join(repo, 'src', 'live.ts'), 'export const live = 4;\n');
+        let failedErr: unknown;
+        try {
+          await runShadowAdvisoryObserver({
+            worktreeRoot: repo,
+            repositoryId: '100',
+            assignmentId: worker.assignment.assignment_id,
+            env: daemon.env,
+            watch: true,
+            pollMs: 15,
+            quietMs: 20,
+            maxWaitMs: 80,
+            maxConsecutiveFailures: 2,
+          }, { invokeObserver: async () => { throw new Error(`boom ghp_${'B'.repeat(28)}`); } });
+        } catch (error) {
+          failedErr = error;
+        }
+        expect(failedErr).toBeInstanceOf(ShadowAdvisoryError);
+        expect((failedErr as Error).message).toMatch(/observer failed 2 consecutive times/);
+        expect((failedErr as Error).message).not.toContain('B'.repeat(28));
+        expect((failedErr as Error).message).toContain('[REDACTED]');
+        const cliFail = await runCli(daemon.env, [
+          'mail', 'advisories', 'observe',
+          '--repository-id', '100',
+          '--assignment', worker.assignment.assignment_id,
+          '--worktree', join(repo, 'src'),
+          '--force', '--json',
+        ], repo);
+        expect(cliFail.code).toBe(1);
+        expect(cliFail.stderr).toContain('shadow_advisory_observer_failed: worktree snapshot inconsistent');
 
         // CLI disable flips opt-in back off.
         const cliDisable = await runCli(daemon.env, ['mail', 'advisories', 'disable', '--json'], repo);

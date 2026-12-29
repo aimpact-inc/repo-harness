@@ -8,6 +8,7 @@ import {
   type AdvisoryKind,
 } from './advisory';
 import { isRecord } from '../evidence/is-record';
+import { seatStatusMessage } from './seats-dispatch/seat-text-redaction';
 
 export const SHADOW_ADVISORY_STATE_RELATIVE_PATH = 'repo-harness/shadow-advisory.json' as const;
 export const SHADOW_ADVISORY_LOCK_RELATIVE_PATH = 'repo-harness/shadow-advisory.lock' as const;
@@ -45,6 +46,11 @@ export class ShadowAdvisoryError extends Error {
     super(message);
     this.name = 'ShadowAdvisoryError';
   }
+}
+
+export function formatShadowAdvisoryErrorDetail(message: string | null | undefined): string | null {
+  if (typeof message !== 'string') return null;
+  return seatStatusMessage(message);
 }
 
 export interface ShadowAdvisoryConfigV1 {
