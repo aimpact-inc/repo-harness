@@ -455,7 +455,7 @@ describe("rh commands", () => {
     expect(environments.get("seats council")).toBe("local");
     expect(environments.get("board dispatch")).toBe("local");
     // No command starts, addresses or waits for an advisor seat.
-    expect([...environments.keys()].filter(path => /\badvisor\b/u.test(path))).toEqual([]);
+    expect([...environments.keys()].filter(path => path.includes("advisor"))).toEqual([]);
     expect(environments.get("board read")).toBe("both");
     expect(environments.get("review collect")).toBe("local");
     expect(environments.get("review publish")).toBe("both");

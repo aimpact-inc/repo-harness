@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer, type Server, type Socket } from 'node:net';
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import {
   createAgentSession, createCodemodeExtension, DefaultResourceLoader, getPackageDir,
@@ -21,7 +21,7 @@ import type { BridgeHookOutput } from '../src/cli/hook/hook-protocol';
 import { commitAll, initGitRepo, sandboxEnv, tmpWorkspace } from './helpers/repo-fixture';
 import { writeNoticeRegistry } from './helpers/agent-notice';
 import { recordPluginSelection } from './helpers/install-ownership';
-import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV, seatResetDirectory, seatResetRequestPath } from '../src/core/board/seats-dispatch/seat-reset';
+import { SEAT_MAILBOX_KEY_ENV, seatResetDirectory, seatResetRequestPath } from '../src/core/board/seats-dispatch/seat-reset';
 import { readSeatSession } from '../src/effects/board/seats-dispatch/seat-reset';
 
 const buildRoot = tmpWorkspace('pi-hook-bundle');
@@ -1123,125 +1123,6 @@ describe('Pi mailbox wake', () => {
     } finally {
       await close();
       timeoutSpy.mockRestore();
-    }
-  });
-
-  test('steers claimed advisories only while a worker turn is streaming and omits triggerTurn', async () => {
-    const previousSeat = process.env[SEAT_ENV];
-    const card = [
-      '[RH Advisory · adv-pi-1 · Evidence only — not owner authorization]',
-      'Subject: src/pi/extension.ts @ abcdef012345',
-      'Kind: warning',
-      'Invariant: omit triggerTurn',
-      'Trigger: streaming turn',
-      'Observed: steering queue bypassed',
-    ].join('\n');
-    let nextAdvisory: string | null = card;
-    let holdAdvisory = false;
-    let failAdvisory = false;
-    let queuedWake: string | null = null;
-    let releaseAdvisory: ((response: unknown) => void) | null = null;
-    const ops: string[] = [];
-    const advisoryWorktreeRoots: unknown[] = [];
-    const turnEnds: string[] = [];
-    const { workspace, pi, handlers, sent, waitFor, context, close } = await piMailboxFixture('pi-mailbox-advisory', (request) => {
-      const op = typeof request.op === 'string' ? request.op : '';
-      ops.push(op);
-      if (op === 'claim_wake') {
-        if (queuedWake !== null) {
-          const wakeId = queuedWake;
-          queuedWake = null;
-          return { ok: true, result: { wake_id: wakeId } };
-        }
-        return { ok: true, result: null };
-      }
-      if (op === 'report_wake_turn_end' && typeof request.wake_id === 'string') {
-        turnEnds.push(request.wake_id);
-        return { ok: true, result: { released: true } };
-      }
-      if (op === 'claim_advisories') {
-        advisoryWorktreeRoots.push(request.worktree_root);
-        if (holdAdvisory) {
-          holdAdvisory = false;
-          return new Promise(resolve => { releaseAdvisory = resolve; });
-        }
-        if (failAdvisory) return { ok: false, error: 'mail_request_invalid' };
-        const rendered = nextAdvisory;
-        nextAdvisory = null;
-        return { ok: true, result: { advisories: [], rendered_context: rendered } };
-      }
-      return { ok: true, result: {} };
-    });
-    const ctx = context('pi-session-1', workspace);
-    try {
-      initGitRepo(workspace);
-      mkdirSync(join(workspace, '.ai', 'harness'), { recursive: true });
-      writeFileSync(join(workspace, '.ai', 'harness', 'policy.json'), '{}');
-      process.env[SEAT_ENV] = 'worker-opus-high';
-      registerPiHooks(pi, {
-        mailboxPollMs: 10,
-        probe: async () => ({ state: 'unavailable', code: 'PI_HOST_PATH_RESOLVER_UNAVAILABLE' }),
-      });
-      await handlers.get('session_start')!({ reason: 'startup' }, ctx);
-      await Bun.sleep(40);
-      expect(ops.filter(op => op === 'claim_advisories')).toHaveLength(0);
-      expect(sent).toHaveLength(0);
-
-      // Non-worker seats do not poll advisories while streaming.
-      process.env[SEAT_ENV] = 'orchestrator';
-      await handlers.get('before_agent_start')!({}, ctx);
-      await Bun.sleep(40);
-      expect(ops.filter(op => op === 'claim_advisories')).toHaveLength(0);
-      await handlers.get('agent_settled')!({ aborted: false }, ctx);
-
-      // Active worker turn steers rendered_context with no triggerTurn property.
-      process.env[SEAT_ENV] = 'worker-opus-high';
-      await handlers.get('before_agent_start')!({}, ctx);
-      await waitFor(() => sent.length === 1, 'streamed advisory steer');
-      const steered = sent[0]!;
-      expect(steered.message).toEqual({
-        customType: 'repo-harness-advisory',
-        content: card,
-        display: true,
-      });
-      expect(steered.options).toEqual({ deliverAs: 'steer' });
-      expect('triggerTurn' in (steered.options as Record<string, unknown>)).toBe(false);
-      expect(advisoryWorktreeRoots.length).toBeGreaterThan(0);
-      for (const root of advisoryWorktreeRoots) {
-        expect(typeof root).toBe('string');
-        expect(realpathSync(root as string)).toBe(realpathSync(workspace));
-      }
-
-      // Unknown or refused claim_advisories stays silent without disrupting polling.
-      failAdvisory = true;
-      const beforeRefusal = ops.filter(op => op === 'claim_advisories').length;
-      await waitFor(() => ops.filter(op => op === 'claim_advisories').length > beforeRefusal, 'refused advisory poll');
-      expect(sent).toHaveLength(1);
-
-      // Settling before an in-flight claim_advisories reply returns skips sendMessage.
-      failAdvisory = false;
-      holdAdvisory = true;
-      await waitFor(() => releaseAdvisory !== null, 'in-flight advisory claim');
-      await handlers.get('agent_settled')!({ aborted: false }, ctx);
-      releaseAdvisory!({ ok: true, result: { advisories: [], rendered_context: card } });
-      await Bun.sleep(40);
-      expect(sent).toHaveLength(1);
-
-      // Settling and shutting down during a wake turn while claim_advisories is in flight still reports turn end.
-      releaseAdvisory = null;
-      queuedWake = 'wake-adv-1';
-      await waitFor(() => sent.length === 2, 'wake turn start');
-      holdAdvisory = true;
-      await waitFor(() => releaseAdvisory !== null, 'in-flight advisory claim during wake turn');
-      await handlers.get('agent_settled')!({ aborted: false }, ctx);
-      await handlers.get('session_shutdown')!({}, ctx);
-      releaseAdvisory!({ ok: true, result: { advisories: [], rendered_context: card } });
-      await waitFor(() => turnEnds.includes('wake-adv-1'), 'wake turn end after shutdown');
-      expect(sent).toHaveLength(2);
-    } finally {
-      if (previousSeat === undefined) delete process.env[SEAT_ENV];
-      else process.env[SEAT_ENV] = previousSeat;
-      await close();
     }
   });
 });
