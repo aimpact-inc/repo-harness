@@ -685,7 +685,7 @@ describe('advisory inbox delivery', () => {
     env: NodeJS.ProcessEnv,
     mode: 'ok' | 'error' | 'hang',
     card = '',
-  ): Promise<{ readonly ops: () => string[]; readonly stop: () => Promise<void> }> {
+  ): Promise<{ readonly ops: () => { op: string; worktree_root?: string }[]; readonly stop: () => Promise<void> }> {
     mkdirSync(join(String(env.HOME), '.repo-harness', 'mailbox'), { recursive: true });
     mkdirSync(join(String(env.HOME), 'tmp'), { recursive: true });
     const socketPath = mailboxServicePaths(env).socketPath;
@@ -711,7 +711,7 @@ describe('advisory inbox delivery', () => {
               socket.write(JSON.stringify({ ok: true }) + '\\n');
               continue;
             }
-            appendFileSync(opsPath, request.op + '\\n');
+            appendFileSync(opsPath, JSON.stringify({ op: request.op, worktree_root: request.worktree_root }) + '\\n');
             if (request.op === 'list_inbox') {
               socket.write(JSON.stringify({
                 id: request.id,
@@ -767,7 +767,9 @@ describe('advisory inbox delivery', () => {
       });
     });
     return {
-      ops: () => existsSync(opsPath) ? readFileSync(opsPath, 'utf8').trim().split('\n').filter(Boolean) : [],
+      ops: () => existsSync(opsPath)
+        ? readFileSync(opsPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as { op: string; worktree_root?: string })
+        : [],
       stop: async () => {
         if (child.exitCode !== null) return;
         await new Promise<void>((resolve) => {
@@ -814,23 +816,27 @@ describe('advisory inbox delivery', () => {
     ].join('\n');
     const server = await startScriptedMailbox(env, 'ok', card);
     try {
-      const combined = runMailboxInbox(advisoryContext(env, 'worker-opus-high', 'antigravity', { session_id: 'root-1', root_conversation_id: 'root-1' }, 'root-1'));
+      const ctx = advisoryContext(env, 'worker-opus-high', 'antigravity', { session_id: 'root-1', root_conversation_id: 'root-1' }, 'root-1');
+      const combined = runMailboxInbox(ctx);
       expect(combined.exitCode).toBe(0);
       expect(combined.additionalContext).toContain('m-1');
       expect(combined.additionalContext).toContain(card);
-      expect(server.ops()).toEqual(['list_inbox', 'claim_advisories']);
+      expect(server.ops()).toEqual([
+        { op: 'list_inbox' },
+        { op: 'claim_advisories', worktree_root: ctx.repoRoot },
+      ]);
 
       const child = runMailboxInbox(advisoryContext(env, 'worker-opus-high', 'antigravity', { session_id: 'child-1', parent_conversation_id: 'root-1' }, 'child-1'));
       expect(child.exitCode).toBe(0);
       expect(child.additionalContext).not.toContain('adv-1');
-      expect(server.ops()).toEqual(['list_inbox', 'claim_advisories', 'list_inbox']);
+      expect(server.ops().map(entry => entry.op)).toEqual(['list_inbox', 'claim_advisories', 'list_inbox']);
 
       for (const seat of ['orchestrator', 'gatekeeper', undefined]) {
         const before = server.ops().length;
         const result = runMailboxInbox(advisoryContext(env, seat, 'antigravity', { session_id: 'root-1' }, 'root-1'));
         expect(result.exitCode).toBe(0);
         expect(result.additionalContext).not.toContain('adv-1');
-        expect(server.ops().slice(before)).toEqual(['list_inbox']);
+        expect(server.ops().slice(before).map(entry => entry.op)).toEqual(['list_inbox']);
       }
     } finally {
       await server.stop();

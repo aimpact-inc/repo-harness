@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer, type Server, type Socket } from 'node:net';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import {
   createAgentSession, createCodemodeExtension, DefaultResourceLoader, getPackageDir,
@@ -1142,6 +1142,7 @@ describe('Pi mailbox wake', () => {
     let queuedWake: string | null = null;
     let releaseAdvisory: ((response: unknown) => void) | null = null;
     const ops: string[] = [];
+    const advisoryWorktreeRoots: unknown[] = [];
     const turnEnds: string[] = [];
     const { workspace, pi, handlers, sent, waitFor, context, close } = await piMailboxFixture('pi-mailbox-advisory', (request) => {
       const op = typeof request.op === 'string' ? request.op : '';
@@ -1159,6 +1160,7 @@ describe('Pi mailbox wake', () => {
         return { ok: true, result: { released: true } };
       }
       if (op === 'claim_advisories') {
+        advisoryWorktreeRoots.push(request.worktree_root);
         if (holdAdvisory) {
           holdAdvisory = false;
           return new Promise(resolve => { releaseAdvisory = resolve; });
@@ -1172,8 +1174,14 @@ describe('Pi mailbox wake', () => {
     });
     const ctx = context('pi-session-1', workspace);
     try {
+      initGitRepo(workspace);
+      mkdirSync(join(workspace, '.ai', 'harness'), { recursive: true });
+      writeFileSync(join(workspace, '.ai', 'harness', 'policy.json'), '{}');
       process.env[SEAT_ENV] = 'worker-opus-high';
-      registerPiHooks(pi, { mailboxPollMs: 10 });
+      registerPiHooks(pi, {
+        mailboxPollMs: 10,
+        probe: async () => ({ state: 'unavailable', code: 'PI_HOST_PATH_RESOLVER_UNAVAILABLE' }),
+      });
       await handlers.get('session_start')!({ reason: 'startup' }, ctx);
       await Bun.sleep(40);
       expect(ops.filter(op => op === 'claim_advisories')).toHaveLength(0);
@@ -1198,6 +1206,11 @@ describe('Pi mailbox wake', () => {
       });
       expect(steered.options).toEqual({ deliverAs: 'steer' });
       expect('triggerTurn' in (steered.options as Record<string, unknown>)).toBe(false);
+      expect(advisoryWorktreeRoots.length).toBeGreaterThan(0);
+      for (const root of advisoryWorktreeRoots) {
+        expect(typeof root).toBe('string');
+        expect(realpathSync(root as string)).toBe(realpathSync(workspace));
+      }
 
       // Unknown or refused claim_advisories stays silent without disrupting polling.
       failAdvisory = true;

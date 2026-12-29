@@ -11,6 +11,7 @@ import {
   writeSync,
 } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
+import { isAbsolute } from 'node:path';
 import type { AttentionHostPortsV1 } from '../../core/board/attention-inbox/attention-delivery';
 import {
   ADVISORY_ACK_DISPOSITIONS,
@@ -97,6 +98,7 @@ import {
   type MailboxWakeDispatcher,
   type MailboxWakeDispatcherOptions,
 } from './mailbox-wake-dispatcher';
+import { readWorktreeAdvisoryDigests } from './worktree-snapshot';
 
 export type { MailboxBbsPort, MailboxBbsRepository, MailboxBbsScope } from './mailbox-bbs-access';
 
@@ -1059,20 +1061,41 @@ function submitAdvisory(store: MailboxStore, binding: MailboxCallerBinding, requ
   };
 }
 
+function advisoryWorktreeRootField(record: Record<string, unknown>): string | null {
+  const value = record.worktree_root;
+  if (value === undefined) return null;
+  if (typeof value !== 'string' || value.length === 0 || value.includes('\0') || !isAbsolute(value)) {
+    throw new MailboxServiceError('mail_request_invalid');
+  }
+  return value;
+}
+
 function claimAdvisories(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
-  assertExactFields(request, 'file_digests', 'limit');
+  assertExactFields(request, 'file_digests', 'worktree_root', 'limit');
   if (binding.kind !== 'seat') throw new MailboxServiceError('mail_scope_denied');
   authorize(store, binding, {
     kind: 'claim_advisories',
     repository_id: binding.seat.repository_id,
     assignment_id: binding.seat.assignment_id,
   });
-  const fileDigests = advisoryFileDigestsField(request);
+  const explicitFileDigests = advisoryFileDigestsField(request);
+  const worktreeRoot = advisoryWorktreeRootField(request);
   const rawLimit = request.limit;
   if (rawLimit !== undefined && (typeof rawLimit !== 'number' || !Number.isSafeInteger(rawLimit) || rawLimit < 1 || rawLimit > ADVISORY_MAX_CLAIMED)) {
     throw new MailboxServiceError('mail_request_invalid');
   }
   const limit = rawLimit === undefined ? ADVISORY_MAX_CLAIMED : rawLimit;
+  let fileDigests = explicitFileDigests;
+  if (worktreeRoot !== null) {
+    const pendingPaths = store
+      .listClaimableAdvisoryPaths(binding.seat.assignment_id, binding.seat.session_id)
+      .filter(path => !Object.hasOwn(explicitFileDigests, path));
+    if (pendingPaths.length > 0) {
+      const liveDigests = readWorktreeAdvisoryDigests(worktreeRoot, pendingPaths);
+      if (liveDigests === null) throw new MailboxServiceError('mail_request_invalid');
+      fileDigests = Object.assign(Object.create(null) as Record<string, string | null>, liveDigests, explicitFileDigests);
+    }
+  }
   return store.claimCurrentAdvisories({
     assignment_id: binding.seat.assignment_id,
     session_id: binding.seat.session_id,
