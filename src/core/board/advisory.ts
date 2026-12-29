@@ -21,6 +21,7 @@ export const ADVISORY_FIELD_LIMITS = {
 } as const;
 
 export const ADVISORY_MAX_CLAIMED = 2;
+export const ADVISORY_MAX_PER_SUBJECT_DIGEST = 2;
 export const ADVISORY_MAX_RENDERED_CHARS = 600;
 export const ADVISORY_MAX_PATH_BYTES = 240;
 export const ADVISORY_MAX_MODEL_CHARS = 128;
