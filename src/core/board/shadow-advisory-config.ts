@@ -219,7 +219,11 @@ export function buildShadowAdvisoryObserverPrompt(input: {
   const maxItems = input.maxItemsPerFile ?? ADVISORY_MAX_PER_SUBJECT_DIGEST;
   const parts: string[] = [
     'You are a silent shadow code observer reviewing changed source files for real behavioral bugs or cross-rule invariant violations.',
-    `Find at most ${maxItems} high-confidence defects per target file. Skip style nits and speculative risks.`,
+    `Audit each entire target file before selecting findings, then emit at most ${maxItems} high-confidence defects per target file ranked strictly by severity:`,
+    '1. P1 security, authorization, scope or parser smuggling bypasses, fail-open handling of invalid input or configuration, secret leaks, or state and fence corruption.',
+    '2. Core specification or dependency-contract violations reproducible via concrete inputs while preserving pure data contracts (do not require hidden module-global state).',
+    '3. Rare delimiter, Unicode/BOM, or edge-case roundtrip bugs ONLY when no P1 or core-contract defect exists in that target file.',
+    'Skip style nits and speculative risks. Prefer "counterexample" with a minimal concrete trigger input.',
     'Return ONLY a JSON array (no prose) where each element has:',
     '{ "path": "<target-path>", "kind": "counterexample" | "warning", "invariant": "<=160 chars", "trigger": "<=200 chars", "expected": "<=200 chars", "observed": "<=200 chars" }',
     'If no real defects exist, return [].',

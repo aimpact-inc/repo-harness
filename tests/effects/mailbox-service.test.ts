@@ -18,8 +18,10 @@ import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
 import { mailboxClientRequest, mailboxClientRequestAsync } from '../../src/effects/board/mailbox-client';
 import { MailboxServiceError, startMailboxService, type MailboxBbsPort, type MailboxBbsScope, type MailboxServiceOptions, type StartedMailboxService } from '../../src/effects/board/mailbox-service';
 import { MAILBOX_BUSY_TIMEOUT_MS, MAILBOX_SCHEMA_VERSION, MailboxStore } from '../../src/effects/board/mailbox-store';
+import { runCodexReadonlyExec } from '../../src/effects/board/seats-catalog';
 import { runShadowAdvisoryObserver } from '../../src/effects/board/shadow-advisory-observer';
 import { readShadowAdvisoryConfig, writeShadowAdvisoryConfig } from '../../src/effects/board/shadow-advisory-store';
+import { captureConsistentWorktreeSnapshot } from '../../src/effects/board/worktree-snapshot';
 import { gitExecFileSync } from '../../src/effects/git/runner';
 import { registerRepoHarnessRepo, repoHarnessRepoIdFor, setRepoHarnessPanePrefix } from '../../src/effects/repo-registry';
 
@@ -4139,25 +4141,73 @@ describe('shadow advisories', () => {
         gitExecFileSync(['commit', '-q', '-m', 'commit batch'], { cwd: repo, stdio: 'ignore' });
         writeFileSync(join(repo, 'src', 'live.ts'), 'export const live = 1;\n');
         const watchAbort = new AbortController();
+        let wroteExcluded = false;
+        let postExcludedCaptures = 0;
         const drainRun = await runShadowAdvisoryObserver({
           worktreeRoot: repo,
           repositoryId: '100',
           assignmentId: worker.assignment.assignment_id,
           env: daemon.env,
           watch: true,
-          pollMs: 10,
-          quietMs: 25,
+          pollMs: 35,
+          quietMs: 20,
           maxWaitMs: 80,
           signal: watchAbort.signal,
         }, {
+          captureSnapshot: root => {
+            if (wroteExcluded) {
+              postExcludedCaptures += 1;
+              if (postExcludedCaptures >= 3) watchAbort.abort();
+            }
+            return captureConsistentWorktreeSnapshot(root);
+          },
           invokeObserver: async () => {
             mkdirSync(join(repo, 'tests'), { recursive: true });
             writeFileSync(join(repo, 'tests', 'live.test.ts'), 'export {};\n');
-            setTimeout(() => watchAbort.abort(), 75);
+            wroteExcluded = true;
             return '[]';
           },
         });
         expect(drainRun).toMatchObject({ ok: true, status: 'aborted', runs: 1, skipped_unchanged: 1 });
+
+        // Pre-aborted signal rejects before spawning codex.
+        const preAborted = new AbortController();
+        preAborted.abort();
+        await expect(runCodexReadonlyExec({
+          model: 'gpt-6.3-astra',
+          cwd: repo,
+          prompt: 'noop',
+          timeoutMs: 1_000,
+          env: { PATH: '' },
+          signal: preAborted.signal,
+        })).rejects.toMatchObject({ name: 'AbortError' });
+
+        // In-flight AbortError returns an aborted summary and leaves targets unanalyzed.
+        writeFileSync(join(repo, 'src', 'live.ts'), 'export const live = 2;\n');
+        const inFlightAbort = new AbortController();
+        const abortedRun = await runShadowAdvisoryObserver({
+          worktreeRoot: repo,
+          repositoryId: '100',
+          assignmentId: worker.assignment.assignment_id,
+          env: daemon.env,
+          watch: true,
+          pollMs: 10,
+          signal: inFlightAbort.signal,
+        }, {
+          invokeObserver: async () => {
+            inFlightAbort.abort();
+            throw new DOMException('observer aborted', 'AbortError');
+          },
+        });
+        expect(abortedRun).toMatchObject({ ok: true, status: 'aborted', runs: 0, submitted: 0 });
+        const retryRun = await runShadowAdvisoryObserver({
+          worktreeRoot: repo,
+          repositoryId: '100',
+          assignmentId: worker.assignment.assignment_id,
+          env: daemon.env,
+          watch: false,
+        }, { invokeObserver: async () => '[]' });
+        expect(retryRun).toMatchObject({ ok: true, status: 'completed', runs: 1 });
 
         // CLI disable flips opt-in back off.
         const cliDisable = await runCli(daemon.env, ['mail', 'advisories', 'disable', '--json'], repo);

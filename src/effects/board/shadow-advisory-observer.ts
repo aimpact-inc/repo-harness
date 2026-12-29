@@ -70,6 +70,7 @@ export interface ShadowAdvisoryObserverInvocation {
 
 export interface ShadowAdvisoryObserverPorts {
   readonly invokeObserver?: (input: ShadowAdvisoryObserverInvocation) => Promise<string>;
+  readonly captureSnapshot?: typeof captureConsistentWorktreeSnapshot;
 }
 
 export interface ShadowAdvisoryObserverRunSummary {
@@ -132,6 +133,11 @@ function readOptionalSpecText(worktreeRoot: string, specPath?: string): string |
   }
 }
 
+function isAbortError(error: unknown): boolean {
+  return (error instanceof DOMException && error.name === 'AbortError')
+    || (error instanceof Error && error.name === 'AbortError');
+}
+
 async function defaultInvokeObserver(input: ShadowAdvisoryObserverInvocation): Promise<string> {
   try {
     return await runCodexReadonlyExec({
@@ -142,7 +148,9 @@ async function defaultInvokeObserver(input: ShadowAdvisoryObserverInvocation): P
       signal: input.signal,
     });
   } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') throw error;
+    if (isAbortError(error) || input.signal?.aborted) {
+      throw new DOMException('observer aborted', 'AbortError');
+    }
     throw new ShadowAdvisoryError('shadow_advisory_observer_failed', error instanceof Error ? error.message : String(error));
   }
 }
@@ -189,17 +197,24 @@ export async function runShadowAdvisoryObserver(
   if (!isAdvisoryObserverModel(observerModel)) {
     throw new ShadowAdvisoryError('shadow_advisory_invalid_option', 'observer model is invalid');
   }
+  let runs = 0;
+  let skippedUnchanged = 0;
+  let submitted = 0;
+  let deduplicated = 0;
+  const buildSummary = (
+    status: ShadowAdvisoryObserverRunSummary['status'],
+  ): ShadowAdvisoryObserverRunSummary => ({
+    ok: true,
+    status,
+    worktree_root: worktreeRoot,
+    observer_model: observerModel,
+    runs,
+    skipped_unchanged: skippedUnchanged,
+    submitted,
+    deduplicated,
+  });
   if (!stateRead.config.enabled && input.force !== true) {
-    return {
-      ok: true,
-      status: 'disabled',
-      worktree_root: worktreeRoot,
-      observer_model: observerModel,
-      runs: 0,
-      skipped_unchanged: 0,
-      submitted: 0,
-      deduplicated: 0,
-    };
+    return buildSummary('disabled');
   }
 
   const supervisorKey = readSupervisorKey(env);
@@ -208,6 +223,7 @@ export async function runShadowAdvisoryObserver(
   }
 
   const invokeObserver = ports.invokeObserver ?? defaultInvokeObserver;
+  const captureSnapshot = ports.captureSnapshot ?? captureConsistentWorktreeSnapshot;
   const specText = readOptionalSpecText(worktreeRoot, input.specPath);
   const pollMs = input.pollMs ?? DEFAULT_POLL_MS;
   const ttlMs = input.ttlMs ?? DEFAULT_TTL_MS;
@@ -222,10 +238,6 @@ export async function runShadowAdvisoryObserver(
     includePath: path => shouldObserveShadowAdvisoryPath(path, stateRead.config),
   });
 
-  let runs = 0;
-  let skippedUnchanged = 0;
-  let submitted = 0;
-  let deduplicated = 0;
   let lastSeenAggregate: string | null = null;
   let firstDispatched = false;
   let hasRemainingBatch = false;
@@ -265,13 +277,27 @@ export async function runShadowAdvisoryObserver(
       maxItemsPerFile: ADVISORY_MAX_PER_SUBJECT_DIGEST,
     });
 
-    const stdout = await invokeObserver({
-      worktreeRoot,
-      observerModel,
-      prompt,
-      timeoutMs: observerTimeoutMs,
-      signal: input.signal,
-    });
+    if (input.signal?.aborted) {
+      throw new DOMException('observer aborted', 'AbortError');
+    }
+    let stdout: string;
+    try {
+      stdout = await invokeObserver({
+        worktreeRoot,
+        observerModel,
+        prompt,
+        timeoutMs: observerTimeoutMs,
+        signal: input.signal,
+      });
+    } catch (error) {
+      if (isAbortError(error) || input.signal?.aborted) {
+        throw new DOMException('observer aborted', 'AbortError');
+      }
+      throw error;
+    }
+    if (input.signal?.aborted) {
+      throw new DOMException('observer aborted', 'AbortError');
+    }
     runs += 1;
 
     const items: ParsedShadowAdvisoryItem[] = parseShadowAdvisoryObserverOutput(
@@ -281,6 +307,9 @@ export async function runShadowAdvisoryObserver(
     );
     const targetDigestByPath = new Map(targets.map(target => [target.path, target.content_digest]));
     for (const item of items) {
+      if (input.signal?.aborted) {
+        throw new DOMException('observer aborted', 'AbortError');
+      }
       const contentDigest = targetDigestByPath.get(item.path);
       if (!contentDigest) continue;
       const response = await mailboxClientRequestAsync(env, supervisorKey, {
@@ -361,76 +390,53 @@ export async function runShadowAdvisoryObserver(
     return scheduler.changedFiles(snap).length > 0;
   };
 
-  if (input.watch !== true) {
-    const snap = captureConsistentWorktreeSnapshot(worktreeRoot);
-    if (snap.status !== 'captured') {
-      throw new ShadowAdvisoryError('shadow_advisory_observer_failed', `worktree snapshot inconsistent: ${snap.reason}`);
+  try {
+    if (input.watch !== true) {
+      if (input.signal?.aborted) return buildSummary('aborted');
+      const snap = captureSnapshot(worktreeRoot);
+      if (snap.status !== 'captured') {
+        throw new ShadowAdvisoryError('shadow_advisory_observer_failed', `worktree snapshot inconsistent: ${snap.reason}`);
+      }
+      if (snap.files.length > 0) {
+        await runCycle(snap);
+      }
+      return buildSummary(input.signal?.aborted ? 'aborted' : assignmentClosed ? 'assignment_closed' : 'completed');
     }
-    if (snap.files.length > 0) {
-      await runCycle(snap);
-    }
-    return {
-      ok: true,
-      status: assignmentClosed ? 'assignment_closed' : 'completed',
-      worktree_root: worktreeRoot,
-      observer_model: observerModel,
-      runs,
-      skipped_unchanged: skippedUnchanged,
-      submitted,
-      deduplicated,
-    };
-  }
 
-  for (;;) {
-    if (input.signal?.aborted) {
-      return {
-        ok: true,
-        status: 'aborted',
-        worktree_root: worktreeRoot,
-        observer_model: observerModel,
-        runs,
-        skipped_unchanged: skippedUnchanged,
-        submitted,
-        deduplicated,
-      };
+    for (;;) {
+      if (input.signal?.aborted) return buildSummary('aborted');
+      if (assignmentClosed || (input.maxRuns !== undefined && runs >= input.maxRuns)) {
+        return buildSummary(assignmentClosed ? 'assignment_closed' : 'completed');
+      }
+      const snap = captureSnapshot(worktreeRoot);
+      if (snap.status === 'captured') {
+        const nowMs = Date.now();
+        if (lastSeenAggregate === null && snap.files.length === 0) {
+          lastSeenAggregate = snap.aggregate_digest;
+        } else if (snap.aggregate_digest !== lastSeenAggregate) {
+          lastSeenAggregate = snap.aggregate_digest;
+          scheduler.recordChange(nowMs);
+        }
+        const hasChangedTargets = scheduler.changedFiles(snap).length > 0;
+        if (!firstDispatched && hasChangedTargets) {
+          firstDispatched = true;
+          scheduler.flush(nowMs);
+          hasRemainingBatch = await runCycle(snap);
+          continue;
+        }
+        if (hasRemainingBatch) {
+          hasRemainingBatch = await runCycle(snap);
+          continue;
+        }
+        if (scheduler.pollDue(nowMs) !== null) {
+          hasRemainingBatch = await runCycle(snap);
+          continue;
+        }
+      }
+      await waitMs(pollMs, input.signal);
     }
-    if (assignmentClosed || (input.maxRuns !== undefined && runs >= input.maxRuns)) {
-      return {
-        ok: true,
-        status: assignmentClosed ? 'assignment_closed' : 'completed',
-        worktree_root: worktreeRoot,
-        observer_model: observerModel,
-        runs,
-        skipped_unchanged: skippedUnchanged,
-        submitted,
-        deduplicated,
-      };
-    }
-    const snap = captureConsistentWorktreeSnapshot(worktreeRoot);
-    if (snap.status === 'captured') {
-      const nowMs = Date.now();
-      if (lastSeenAggregate === null && snap.files.length === 0) {
-        lastSeenAggregate = snap.aggregate_digest;
-      } else if (snap.aggregate_digest !== lastSeenAggregate) {
-        lastSeenAggregate = snap.aggregate_digest;
-        scheduler.recordChange(nowMs);
-      }
-      const hasChangedTargets = scheduler.changedFiles(snap).length > 0;
-      if (!firstDispatched && hasChangedTargets) {
-        firstDispatched = true;
-        scheduler.flush(nowMs);
-        hasRemainingBatch = await runCycle(snap);
-        continue;
-      }
-      if (hasRemainingBatch) {
-        hasRemainingBatch = await runCycle(snap);
-        continue;
-      }
-      if (scheduler.pollDue(nowMs) !== null) {
-        hasRemainingBatch = await runCycle(snap);
-        continue;
-      }
-    }
-    await waitMs(pollMs, input.signal);
+  } catch (error) {
+    if (isAbortError(error)) return buildSummary('aborted');
+    throw error;
   }
 }

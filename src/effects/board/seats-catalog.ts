@@ -211,6 +211,9 @@ const CODEX_EXEC_STRIPPED_ENV = [
 
 /** Run `codex exec -s read-only` through the owning launcher with secret tokens stripped. */
 export function runCodexReadonlyExec(input: CodexReadonlyExecInput): Promise<string> {
+  if (input.signal?.aborted) {
+    return Promise.reject(new DOMException('observer aborted', 'AbortError'));
+  }
   const baseEnv = input.env ?? process.env;
   const platform = input.platform ?? process.platform;
   const target = resolveWindowsPathCommand('codex', { env: baseEnv, platform });
