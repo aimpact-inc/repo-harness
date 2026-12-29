@@ -19,6 +19,7 @@ import {
   ShadowAdvisoryError,
   buildShadowAdvisoryObserverPrompt,
   extractRelativeModuleCandidatePaths,
+  formatShadowAdvisoryErrorDetail,
   parseShadowAdvisoryObserverOutput,
   shouldObserveShadowAdvisoryPath,
   type ParsedShadowAdvisoryItem,
@@ -41,6 +42,7 @@ const MAX_DEPS_PER_RUN = 4;
 const DEFAULT_POLL_MS = 1_500;
 const DEFAULT_TTL_MS = 300_000;
 const DEFAULT_OBSERVER_TIMEOUT_MS = 90_000;
+export const DEFAULT_MAX_CONSECUTIVE_OBSERVER_FAILURES = 3;
 
 export interface RunShadowAdvisoryObserverInput {
   readonly worktreeRoot: string;
@@ -54,6 +56,7 @@ export interface RunShadowAdvisoryObserverInput {
   readonly maxWaitMs?: number;
   readonly ttlMs?: number;
   readonly maxRuns?: number;
+  readonly maxConsecutiveFailures?: number;
   readonly observerTimeoutMs?: number;
   readonly force?: boolean;
   readonly env?: NodeJS.ProcessEnv;
@@ -79,9 +82,11 @@ export interface ShadowAdvisoryObserverRunSummary {
   readonly worktree_root: string;
   readonly observer_model: string;
   readonly runs: number;
+  readonly failed_runs: number;
   readonly skipped_unchanged: number;
   readonly submitted: number;
   readonly deduplicated: number;
+  readonly last_error: string | null;
 }
 
 function readSafeUtf8File(rootReal: string, relPath: string, maxBytes: number): string | null {
@@ -184,6 +189,10 @@ export async function runShadowAdvisoryObserver(
   if (!isAdvisoryId(input.repositoryId) || !isAdvisoryId(input.assignmentId)) {
     throw new ShadowAdvisoryError('shadow_advisory_invalid_option', 'repository_id and assignment_id must be valid identifiers');
   }
+  const maxConsecutiveFailures = input.maxConsecutiveFailures ?? DEFAULT_MAX_CONSECUTIVE_OBSERVER_FAILURES;
+  if (!Number.isSafeInteger(maxConsecutiveFailures) || maxConsecutiveFailures < 1) {
+    throw new ShadowAdvisoryError('shadow_advisory_invalid_option', 'maxConsecutiveFailures must be a positive integer');
+  }
   let worktreeRoot: string;
   try {
     worktreeRoot = realpathSync(input.worktreeRoot);
@@ -198,9 +207,12 @@ export async function runShadowAdvisoryObserver(
     throw new ShadowAdvisoryError('shadow_advisory_invalid_option', 'observer model is invalid');
   }
   let runs = 0;
+  let failedRuns = 0;
+  let consecutiveFailures = 0;
   let skippedUnchanged = 0;
   let submitted = 0;
   let deduplicated = 0;
+  let lastError: string | null = null;
   const buildSummary = (
     status: ShadowAdvisoryObserverRunSummary['status'],
   ): ShadowAdvisoryObserverRunSummary => ({
@@ -209,9 +221,11 @@ export async function runShadowAdvisoryObserver(
     worktree_root: worktreeRoot,
     observer_model: observerModel,
     runs,
+    failed_runs: failedRuns,
     skipped_unchanged: skippedUnchanged,
     submitted,
     deduplicated,
+    last_error: lastError,
   });
   if (!stateRead.config.enabled && input.force !== true) {
     return buildSummary('disabled');
@@ -293,12 +307,12 @@ export async function runShadowAdvisoryObserver(
       if (isAbortError(error) || input.signal?.aborted) {
         throw new DOMException('observer aborted', 'AbortError');
       }
-      throw error;
+      if (error instanceof ShadowAdvisoryError) throw error;
+      throw new ShadowAdvisoryError('shadow_advisory_observer_failed', error instanceof Error ? error.message : String(error));
     }
     if (input.signal?.aborted) {
       throw new DOMException('observer aborted', 'AbortError');
     }
-    runs += 1;
 
     const items: ParsedShadowAdvisoryItem[] = parseShadowAdvisoryObserverOutput(
       stdout,
@@ -335,6 +349,7 @@ export async function runShadowAdvisoryObserver(
       if (!response.ok) {
         if (response.error === 'mail_scope_denied' || response.error === 'mail_assignment_not_current') {
           assignmentClosed = true;
+          runs += 1;
           return;
         }
         throw new ShadowAdvisoryError('shadow_advisory_observer_failed', `submit_advisory failed: ${response.error}`);
@@ -342,6 +357,7 @@ export async function runShadowAdvisoryObserver(
       submitted += 1;
       if (isRecord(response.result) && response.result.deduplicated === true) deduplicated += 1;
     }
+    runs += 1;
   };
 
   const runCycle = async (snap: {
@@ -384,10 +400,41 @@ export async function runShadowAdvisoryObserver(
     try {
       await analyzeTargets(enq.dispatch.base_sha, readableTargets);
       outcome = 'completed';
+      consecutiveFailures = 0;
     } finally {
       scheduler.completeInFlight(outcome);
     }
     return scheduler.changedFiles(snap).length > 0;
+  };
+
+  const dispatchWatchCycle = async (snap: {
+    readonly aggregate_digest: string;
+    readonly base_sha: string;
+    readonly files: readonly AdvisorySnapshotFile[];
+  }): Promise<boolean> => {
+    try {
+      hasRemainingBatch = await runCycle(snap);
+      return true;
+    } catch (error) {
+      if (isAbortError(error) || input.signal?.aborted) {
+        throw new DOMException('observer aborted', 'AbortError');
+      }
+      if (!(error instanceof ShadowAdvisoryError) || error.code !== 'shadow_advisory_observer_failed') {
+        throw error;
+      }
+      failedRuns += 1;
+      consecutiveFailures += 1;
+      lastError = formatShadowAdvisoryErrorDetail(error.message) ?? error.code;
+      hasRemainingBatch = false;
+      if (consecutiveFailures >= maxConsecutiveFailures) {
+        throw new ShadowAdvisoryError(
+          'shadow_advisory_observer_failed',
+          `observer failed ${String(consecutiveFailures)} consecutive times: ${lastError}`,
+        );
+      }
+      scheduler.recordChange(Date.now());
+      return false;
+    }
   };
 
   try {
@@ -421,16 +468,11 @@ export async function runShadowAdvisoryObserver(
         if (!firstDispatched && hasChangedTargets) {
           firstDispatched = true;
           scheduler.flush(nowMs);
-          hasRemainingBatch = await runCycle(snap);
-          continue;
-        }
-        if (hasRemainingBatch) {
-          hasRemainingBatch = await runCycle(snap);
-          continue;
-        }
-        if (scheduler.pollDue(nowMs) !== null) {
-          hasRemainingBatch = await runCycle(snap);
-          continue;
+          if (await dispatchWatchCycle(snap)) continue;
+        } else if (hasRemainingBatch) {
+          if (await dispatchWatchCycle(snap)) continue;
+        } else if (scheduler.pollDue(nowMs) !== null) {
+          if (await dispatchWatchCycle(snap)) continue;
         }
       }
       await waitMs(pollMs, input.signal);

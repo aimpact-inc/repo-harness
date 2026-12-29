@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { Command, InvalidArgumentError } from 'commander';
 import { ADVISORY_ACK_DISPOSITIONS, isAdvisoryId } from '../../../core/board/advisory';
-import { ShadowAdvisoryError } from '../../../core/board/shadow-advisory-config';
+import { formatShadowAdvisoryErrorDetail, ShadowAdvisoryError } from '../../../core/board/shadow-advisory-config';
 import { isMailboxMessageId, MESSAGE_STATES, ORCHESTRATOR_THREAD_ID, PURPOSES, ROLES } from '../../../core/board/mailbox';
 import { isRecord } from '../../../core/evidence/is-record';
 import { mailboxClientRequest, mailboxClientRequestAsync, type MailboxClientResponse } from '../../../effects/board/mailbox-client';
@@ -230,7 +230,8 @@ export function buildMailCommand(): Command {
   };
   const failShadowError = (error: unknown): void => {
     if (error instanceof ShadowAdvisoryError || error instanceof SupervisorStartError) {
-      return fail(error.code);
+      const detail = error instanceof ShadowAdvisoryError ? formatShadowAdvisoryErrorDetail(error.message) : null;
+      return fail(detail && detail !== error.code ? `${error.code}: ${detail}` : error.code);
     }
     throw error;
   };
@@ -374,7 +375,7 @@ export function buildMailCommand(): Command {
           force: options.force === true,
           signal: controller.signal,
         });
-        printResult(result, options.json, value => `${value.status} runs=${value.runs} skipped=${value.skipped_unchanged} submitted=${value.submitted} dedup=${value.deduplicated}`);
+        printResult(result, options.json, value => `${value.status} runs=${value.runs} failed=${value.failed_runs} skipped=${value.skipped_unchanged} submitted=${value.submitted} dedup=${value.deduplicated}`);
       } catch (error) {
         failShadowError(error);
       } finally {
