@@ -4134,6 +4134,31 @@ describe('shadow advisories', () => {
         expect(batchRun).toMatchObject({ status: 'completed', runs: 2 });
         expect(seenBatches.some(prompt => prompt.includes('TARGET: src/batch-5.ts'))).toBe(true);
 
+        // Excluded-only edits after the first watch dispatch still drain pollDue and increment skipped_unchanged.
+        gitExecFileSync(['add', '.'], { cwd: repo, stdio: 'ignore' });
+        gitExecFileSync(['commit', '-q', '-m', 'commit batch'], { cwd: repo, stdio: 'ignore' });
+        writeFileSync(join(repo, 'src', 'live.ts'), 'export const live = 1;\n');
+        const watchAbort = new AbortController();
+        const drainRun = await runShadowAdvisoryObserver({
+          worktreeRoot: repo,
+          repositoryId: '100',
+          assignmentId: worker.assignment.assignment_id,
+          env: daemon.env,
+          watch: true,
+          pollMs: 10,
+          quietMs: 25,
+          maxWaitMs: 80,
+          signal: watchAbort.signal,
+        }, {
+          invokeObserver: async () => {
+            mkdirSync(join(repo, 'tests'), { recursive: true });
+            writeFileSync(join(repo, 'tests', 'live.test.ts'), 'export {};\n');
+            setTimeout(() => watchAbort.abort(), 75);
+            return '[]';
+          },
+        });
+        expect(drainRun).toMatchObject({ ok: true, status: 'aborted', runs: 1, skipped_unchanged: 1 });
+
         // CLI disable flips opt-in back off.
         const cliDisable = await runCli(daemon.env, ['mail', 'advisories', 'disable', '--json'], repo);
         expect(cliDisable.code).toBe(0);

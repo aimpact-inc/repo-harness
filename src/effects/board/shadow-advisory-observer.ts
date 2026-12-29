@@ -228,6 +228,7 @@ export async function runShadowAdvisoryObserver(
   let deduplicated = 0;
   let lastSeenAggregate: string | null = null;
   let firstDispatched = false;
+  let hasRemainingBatch = false;
   let assignmentClosed = false;
 
   const analyzeTargets = async (
@@ -365,7 +366,7 @@ export async function runShadowAdvisoryObserver(
     if (snap.status !== 'captured') {
       throw new ShadowAdvisoryError('shadow_advisory_observer_failed', `worktree snapshot inconsistent: ${snap.reason}`);
     }
-    if (scheduler.changedFiles(snap).length > 0) {
+    if (snap.files.length > 0) {
       await runCycle(snap);
     }
     return {
@@ -408,29 +409,26 @@ export async function runShadowAdvisoryObserver(
     const snap = captureConsistentWorktreeSnapshot(worktreeRoot);
     if (snap.status === 'captured') {
       const nowMs = Date.now();
-      if (snap.aggregate_digest !== lastSeenAggregate) {
+      if (lastSeenAggregate === null && snap.files.length === 0) {
+        lastSeenAggregate = snap.aggregate_digest;
+      } else if (snap.aggregate_digest !== lastSeenAggregate) {
         lastSeenAggregate = snap.aggregate_digest;
         scheduler.recordChange(nowMs);
       }
-      if (!firstDispatched) {
-        if (scheduler.changedFiles(snap).length > 0) {
-          firstDispatched = true;
-          scheduler.flush(nowMs);
-          await runCycle(snap);
-          continue;
-        }
-      } else if (scheduler.changedFiles(snap).length > 0 && runs > 0 && scheduler.pollDue(nowMs) !== null) {
-        await runCycle(snap);
+      const hasChangedTargets = scheduler.changedFiles(snap).length > 0;
+      if (!firstDispatched && hasChangedTargets) {
+        firstDispatched = true;
+        scheduler.flush(nowMs);
+        hasRemainingBatch = await runCycle(snap);
         continue;
-      } else if (scheduler.changedFiles(snap).length > 0 && firstDispatched) {
-        const hasPendingBatch = runs > 0;
-        if (hasPendingBatch && lastSeenAggregate === snap.aggregate_digest) {
-          const prevDue = scheduler.nextDueAt();
-          if (prevDue === null) {
-            await runCycle(snap);
-            continue;
-          }
-        }
+      }
+      if (hasRemainingBatch) {
+        hasRemainingBatch = await runCycle(snap);
+        continue;
+      }
+      if (scheduler.pollDue(nowMs) !== null) {
+        hasRemainingBatch = await runCycle(snap);
+        continue;
       }
     }
     await waitMs(pollMs, input.signal);
