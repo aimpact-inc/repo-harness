@@ -11,6 +11,7 @@ import {
 import {
   ADVISORY_SNAPSHOT_MAX_WAIT_MS,
   ADVISORY_SNAPSHOT_QUIET_MS,
+  computeAdvisorySnapshotDigest,
   createAdvisorySnapshotScheduler,
   type AdvisorySnapshotFile,
 } from '../../core/board/advisory-snapshot';
@@ -229,21 +230,10 @@ export async function runShadowAdvisoryObserver(
   let firstDispatched = false;
   let assignmentClosed = false;
 
-  const analyzeSnapshot = async (snapshot: {
-    readonly aggregate_digest: string;
-    readonly base_sha: string;
-    readonly files: readonly AdvisorySnapshotFile[];
-  }): Promise<void> => {
-    const changed = scheduler.changedFiles(snapshot).slice(0, MAX_TARGETS_PER_RUN);
-    const targets: Array<{ path: string; content: string; content_digest: string }> = [];
-    for (const file of changed) {
-      if (file.content_digest === null) continue;
-      const content = readSafeUtf8File(worktreeRoot, file.path, MAX_TARGET_BYTES);
-      if (content === null || sha256Prefixed(content) !== file.content_digest) continue;
-      targets.push({ path: file.path, content, content_digest: file.content_digest });
-    }
-    if (targets.length === 0) return;
-
+  const analyzeTargets = async (
+    baseSha: string,
+    targets: readonly { path: string; content: string; content_digest: string }[],
+  ): Promise<void> => {
     const targetPaths = new Set(targets.map(target => target.path));
     const depCandidates = new Set<string>();
     for (const target of targets) {
@@ -300,7 +290,7 @@ export async function runShadowAdvisoryObserver(
         observer_model: observerModel,
         kind: item.kind,
         subject: {
-          base_sha: snapshot.base_sha,
+          base_sha: baseSha,
           path: item.path,
           content_digest: contentDigest,
           hunk_digest: sha256Prefixed(`${item.path}:${item.kind}:${item.invariant}:${item.trigger}`),
@@ -328,25 +318,54 @@ export async function runShadowAdvisoryObserver(
     readonly aggregate_digest: string;
     readonly base_sha: string;
     readonly files: readonly AdvisorySnapshotFile[];
-  }): Promise<void> => {
-    const enq = scheduler.enqueue(snap);
+  }): Promise<boolean> => {
+    const changed = scheduler.changedFiles(snap);
+    if (changed.length === 0) {
+      const skipped = scheduler.enqueue(snap);
+      if (skipped.status === 'skipped_unchanged') skippedUnchanged += 1;
+      return false;
+    }
+
+    const changedPaths = new Set(changed.map(file => file.path));
+    const readableTargets: Array<{ path: string; content: string; content_digest: string }> = [];
+    for (const file of changed) {
+      if (readableTargets.length >= MAX_TARGETS_PER_RUN) break;
+      if (file.content_digest === null) continue;
+      const content = readSafeUtf8File(worktreeRoot, file.path, MAX_TARGET_BYTES);
+      if (content === null || sha256Prefixed(content) !== file.content_digest) continue;
+      readableTargets.push({ path: file.path, content, content_digest: file.content_digest });
+    }
+    if (readableTargets.length === 0) return false;
+
+    const analyzedPaths = new Set(readableTargets.map(target => target.path));
+    const batchFiles = snap.files.filter(file => !changedPaths.has(file.path) || analyzedPaths.has(file.path));
+    const batchSnap = {
+      aggregate_digest: computeAdvisorySnapshotDigest(batchFiles),
+      base_sha: snap.base_sha,
+      files: batchFiles,
+    };
+    const enq = scheduler.enqueue(batchSnap);
     if (enq.status === 'skipped_unchanged') {
       skippedUnchanged += 1;
-      return;
+      return false;
     }
-    if (enq.status !== 'dispatch') return;
+    if (enq.status !== 'dispatch') return false;
     let outcome: 'completed' | 'failed' = 'failed';
     try {
-      await analyzeSnapshot(enq.dispatch);
+      await analyzeTargets(enq.dispatch.base_sha, readableTargets);
       outcome = 'completed';
     } finally {
       scheduler.completeInFlight(outcome);
     }
+    return scheduler.changedFiles(snap).length > 0;
   };
 
   if (input.watch !== true) {
     const snap = captureConsistentWorktreeSnapshot(worktreeRoot);
-    if (snap.status === 'captured' && scheduler.changedFiles(snap).length > 0) {
+    if (snap.status !== 'captured') {
+      throw new ShadowAdvisoryError('shadow_advisory_observer_failed', `worktree snapshot inconsistent: ${snap.reason}`);
+    }
+    if (scheduler.changedFiles(snap).length > 0) {
       await runCycle(snap);
     }
     return {
@@ -400,9 +419,18 @@ export async function runShadowAdvisoryObserver(
           await runCycle(snap);
           continue;
         }
-      } else if (scheduler.pollDue(nowMs) !== null) {
+      } else if (scheduler.changedFiles(snap).length > 0 && runs > 0 && scheduler.pollDue(nowMs) !== null) {
         await runCycle(snap);
         continue;
+      } else if (scheduler.changedFiles(snap).length > 0 && firstDispatched) {
+        const hasPendingBatch = runs > 0;
+        if (hasPendingBatch && lastSeenAggregate === snap.aggregate_digest) {
+          const prevDue = scheduler.nextDueAt();
+          if (prevDue === null) {
+            await runCycle(snap);
+            continue;
+          }
+        }
       }
     }
     await waitMs(pollMs, input.signal);

@@ -4108,6 +4108,32 @@ describe('shadow advisories', () => {
         expect(read.metrics).toMatchObject({ total: 1, emitted: 0, superseded_before_delivery: 0 });
         expect(read.advisories[0]).toMatchObject({ path: 'src/app.ts', observer_model: 'gpt-6.3-astra' });
 
+        // One-shot observer fails closed when worktree is not a valid git repository.
+        await expect(runShadowAdvisoryObserver({
+          worktreeRoot: join(repo, 'src'),
+          repositoryId: '100',
+          assignmentId: worker.assignment.assignment_id,
+          env: daemon.env,
+          force: true,
+        }, { invokeObserver })).rejects.toThrow(/snapshot inconsistent/);
+
+        // When >4 files change, unanalyzed files remain eligible for the next watch cycle.
+        for (const index of [1, 2, 3, 4, 5]) {
+          writeFileSync(join(repo, 'src', `batch-${index}.ts`), `export const v = ${index};\n`);
+        }
+        const seenBatches: string[] = [];
+        const batchRun = await runShadowAdvisoryObserver({
+          worktreeRoot: repo, repositoryId: '100', assignmentId: worker.assignment.assignment_id,
+          env: daemon.env, watch: true, pollMs: 10, maxRuns: 2,
+        }, {
+          invokeObserver: async ({ prompt }) => {
+            seenBatches.push(prompt);
+            return '[]';
+          },
+        });
+        expect(batchRun).toMatchObject({ status: 'completed', runs: 2 });
+        expect(seenBatches.some(prompt => prompt.includes('TARGET: src/batch-5.ts'))).toBe(true);
+
         // CLI disable flips opt-in back off.
         const cliDisable = await runCli(daemon.env, ['mail', 'advisories', 'disable', '--json'], repo);
         expect(cliDisable.code).toBe(0);

@@ -241,21 +241,31 @@ export function runCodexReadonlyExec(input: CodexReadonlyExecInput): Promise<str
     let stdout = '';
     let stderr = '';
     let settled = false;
+    let exited = false;
     let killTimer: ReturnType<typeof setTimeout> | undefined;
-    const done = (error?: Error) => {
+    const clearKillTimer = () => {
+      if (killTimer !== undefined) {
+        clearTimeout(killTimer);
+        killTimer = undefined;
+      }
+    };
+    const settle = (error?: Error) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeoutTimer);
-      if (killTimer !== undefined) clearTimeout(killTimer);
       input.signal?.removeEventListener('abort', onAbort);
       if (error) reject(error);
       else resolveOutput(stdout);
     };
     const terminate = (reason: Error) => {
-      if (settled) return;
-      child.kill('SIGTERM');
-      killTimer = setTimeout(() => child.kill('SIGKILL'), 2_000);
-      done(reason);
+      if (!exited && killTimer === undefined) {
+        child.kill('SIGTERM');
+        // Keep the SIGKILL timer active until child close/error so hung observers cannot survive timeout.
+        killTimer = setTimeout(() => {
+          if (!exited) child.kill('SIGKILL');
+        }, 2_000);
+      }
+      settle(reason);
     };
     const onAbort = () => terminate(new DOMException('observer aborted', 'AbortError'));
     const timeoutTimer = setTimeout(() => terminate(new Error('codex read-only exec timed out')), input.timeoutMs);
@@ -264,13 +274,19 @@ export function runCodexReadonlyExec(input: CodexReadonlyExecInput): Promise<str
     child.stderr?.setEncoding('utf8');
     child.stdout?.on('data', (chunk: string) => { stdout += chunk; });
     child.stderr?.on('data', (chunk: string) => { stderr += chunk; });
-    child.once('error', error => done(error));
+    child.once('error', error => {
+      exited = true;
+      clearKillTimer();
+      settle(error);
+    });
     child.once('close', code => {
+      exited = true;
+      clearKillTimer();
       if (code !== 0) {
-        done(new Error(stderr.trim() || `codex exec exited with ${String(code)}`));
+        settle(new Error(stderr.trim() || `codex exec exited with ${String(code)}`));
         return;
       }
-      done();
+      settle();
     });
     child.stdin?.end(input.prompt, 'utf8');
   });
