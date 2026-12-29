@@ -180,6 +180,15 @@ describe('advisory snapshot scheduler', () => {
     });
     expect(scheduler.changedFiles(snapOf([srcA, srcB]))).toEqual([srcA]);
     expect(scheduler.enqueue(snapOf([srcA, srcB])).status).toBe('dispatch');
+    // Reverting src/a.ts during an in-flight analysis clears suppression once completion runs.
+    expect(scheduler.enqueue(snapOf([srcB]))).toEqual({
+      status: 'skipped_unchanged',
+      dispatch: null,
+      replacedPending: false,
+    });
+    expect(scheduler.completeInFlight('completed')).toBeNull();
+    expect(scheduler.changedFiles(snapOf([srcA, srcB]))).toEqual([srcA]);
+    expect(scheduler.enqueue(snapOf([srcA, srcB])).status).toBe('dispatch');
   });
 });
 

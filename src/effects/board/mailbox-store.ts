@@ -1199,11 +1199,12 @@ export class MailboxStore {
       ).get(input.assignment_id, input.subject.path, input.subject.content_digest, input.subject.hunk_digest);
       if (duplicate !== null) return { status: 'deduplicated', advisory: advisoryFromRow(duplicate) };
 
-      const currentForSubjectDigest = this.db.query<AdvisoryRow, [string, string, string]>(
+      const currentForSubjectDigest = this.db.query<AdvisoryRow, [string, string, string, number]>(
         `SELECT ${ADVISORY_COLUMNS} FROM advisories
-         WHERE assignment_id = ? AND subject_path = ? AND content_digest = ? AND applicability = 'current'
+         WHERE assignment_id = ? AND subject_path = ? AND content_digest = ?
+           AND applicability = 'current' AND expires_at > ?
          ORDER BY rowid ASC`,
-      ).all(input.assignment_id, input.subject.path, input.subject.content_digest);
+      ).all(input.assignment_id, input.subject.path, input.subject.content_digest, nowMs);
       if (currentForSubjectDigest.length > 0) {
         const incomingKey = advisorySemanticKey(input.invariant, input.trigger);
         const semanticMatch = currentForSubjectDigest.find(

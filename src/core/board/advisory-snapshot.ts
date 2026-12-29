@@ -119,6 +119,7 @@ export function createAdvisorySnapshotScheduler<T extends AdvisorySnapshotDigest
   let lastDirtyAtMs: number | null = null;
   let inFlightDigest: string | null = null;
   let inFlightSnapshot: T | null = null;
+  let latestInFlightFiles: readonly AdvisorySnapshotFile[] | null = null;
   let lastAnalyzedDigest: string | null = null;
   let analyzedFileDigests = new Map<string, string>();
   let pending: T | null = null;
@@ -221,6 +222,7 @@ export function createAdvisorySnapshotScheduler<T extends AdvisorySnapshotDigest
         }
         inFlightDigest = snapshot.aggregate_digest;
         inFlightSnapshot = snapshot;
+        latestInFlightFiles = null;
         pending = null;
         return { status: 'dispatch', dispatch: snapshot, replacedPending: false };
       }
@@ -231,14 +233,17 @@ export function createAdvisorySnapshotScheduler<T extends AdvisorySnapshotDigest
         const covered = overlayInFlightDigests(analyzedFileDigests, inFlightSnapshot.files);
         if (selectChangedAdvisorySubjectFiles(snapshot.files, covered, includePath).length === 0) {
           pending = null;
+          latestInFlightFiles = snapshot.files;
           return { status: 'skipped_unchanged', dispatch: null, replacedPending };
         }
       } else if (snapshot.aggregate_digest === inFlightDigest) {
         pending = null;
+        latestInFlightFiles = null;
         return { status: 'skipped_unchanged', dispatch: null, replacedPending };
       }
 
       pending = snapshot;
+      latestInFlightFiles = null;
       return { status: 'queued', dispatch: null, replacedPending };
     },
 
@@ -248,12 +253,15 @@ export function createAdvisorySnapshotScheduler<T extends AdvisorySnapshotDigest
       }
       const completedSnapshot = inFlightSnapshot;
       const completedDigest = inFlightDigest;
+      const observedFiles = latestInFlightFiles;
       inFlightDigest = null;
       inFlightSnapshot = null;
+      latestInFlightFiles = null;
       if (outcome === 'completed') {
         lastAnalyzedDigest = completedDigest;
         if (completedSnapshot?.files !== undefined) {
           analyzedFileDigests = buildSubjectDigestMap(completedSnapshot.files);
+          if (observedFiles !== null) syncRemovedSubjectPaths(observedFiles);
         }
       }
       if (pending === null) return null;

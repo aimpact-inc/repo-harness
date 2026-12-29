@@ -3995,6 +3995,14 @@ describe('shadow advisories', () => {
         trigger: 'Uppercase HTTPS://',
       }))).toMatchObject({ status: 'deduplicated', advisory: { advisory_id: 'adv-cap-2' } });
 
+      // Expired pending rows on the same digest do not block a fresh advisory.
+      const expNow = t0 + 10_000;
+      expect(store.submitAdvisory(base('adv-cap-after-expiry', {
+        now_ms: expNow,
+        invariant: 'Reject expired cap',
+        trigger: 'After TTL elapses',
+      }))).toMatchObject({ status: 'created', advisory: { advisory_id: 'adv-cap-after-expiry' } });
+
       // A new content_digest immediately admits fresh advisories.
       expect(store.submitAdvisory(base('adv-cap-v2', {
         invariant: 'Validate URL scheme',
@@ -4009,7 +4017,7 @@ describe('shadow advisories', () => {
       })).status).toBe('created');
 
       expect(store.listConversationAdvisories('100', 'w-cap').metrics).toMatchObject({
-        total: 3,
+        total: 4,
         emitted: 2,
         superseded_before_delivery: 0,
       });
