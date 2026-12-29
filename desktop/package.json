@@ -10,6 +10,7 @@
     "typecheck": "nsh check",
     "test": "nsh test",
     "check:ui": "bun scripts/check-ui.mjs",
+    "verify:app": "bun scripts/verify-app.mjs",
     "start": "nsh dev",
     "package:macos": "bun scripts/package.mjs --target macos",
     "package:windows": "bun scripts/package.mjs --target windows",
