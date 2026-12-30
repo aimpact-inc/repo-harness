@@ -998,9 +998,10 @@ const { readSegmentedLog } = await import(`${installedRoot}/src/effects/segmente
 const config = join(home, '.gemini', 'config');
 const hooks = (await Bun.file(join(config, 'hooks.json')).json())['repo-harness'];
 const conversationId = 'tarball-smoke-antigravity';
-function invoke(event, handler, extra = {}) {
+function invoke(event, handler, extra = {}, env = {}) {
   const result = Bun.spawnSync(['/bin/sh', '-c', handler.command], {
     cwd: config,
+    env: { ...process.env, REPO_HARNESS_SEAT: undefined, REPO_HARNESS_SEAT_MAILBOX_KEY: undefined, ...env },
     stdin: Buffer.from(JSON.stringify({ hookEventName: event, cwd: repo, conversationId, ...extra })),
   });
   if (result.exitCode !== 0 || result.stderr.length) {
@@ -1021,13 +1022,15 @@ for (const [handler, toolCall, decision] of [
     throw new Error(`Expected Antigravity ${toolCall.name} to return ${decision}`);
   }
 }
+const recorded = (event, route) => [...readSegmentedLog(join(repo, HOOK_EVENT_TELEMETRY_PATH), repo) ?? []]
+  .map(line => JSON.parse(line))
+  .some(row => row.host === 'antigravity' && row.session_id === conversationId && row.event === event && row.route_id === route && row.exit_code === 0);
+if (!recorded('SessionStart', 'default')) throw new Error('Missing successful Antigravity hook event SessionStart.default');
+// The inbox command serves only seats: its shell guard exits before Bun in any other session.
 invoke('PreInvocation', hooks.PreInvocation[0], { invocationNum: 0 });
-const events = [...readSegmentedLog(join(repo, HOOK_EVENT_TELEMETRY_PATH), repo) ?? []].map(line => JSON.parse(line));
-for (const [event, route] of [['SessionStart', 'default'], ['UserPromptSubmit', 'inbox']]) {
-  if (!events.some(row => row.host === 'antigravity' && row.session_id === conversationId && row.event === event && row.route_id === route && row.exit_code === 0)) {
-    throw new Error(`Missing successful Antigravity hook event ${event}.${route}`);
-  }
-}
+if (recorded('UserPromptSubmit', 'inbox')) throw new Error('The Antigravity inbox hook ran in a session that is not a seat');
+invoke('PreInvocation', hooks.PreInvocation[0], { invocationNum: 0 }, { REPO_HARNESS_SEAT: 'worker' });
+if (!recorded('UserPromptSubmit', 'inbox')) throw new Error('Missing successful Antigravity hook event UserPromptSubmit.inbox in a seat');
 JS_EOF
     # Other installed hosts and repo checks can set doctor's exit status to 1.
     doctor_status=0
