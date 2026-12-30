@@ -347,7 +347,11 @@ describe('host envelopes on the real hook entry (#678)', () => {
       expect(run({ ...worker, REPO_HARNESS_SEAT_HARNESS: 'guided' })).toContain(guided);
       const lean = run({ ...worker, REPO_HARNESS_SEAT_HARNESS: 'lean' });
       expect(lean).toContain('You are a worker seat.');
+      expect(lean).toContain('Read the owning code and trace one real input before editing;');
+      expect(lean).toContain('Do not call `send_message`; run `rh mail send` via `run_command`.');
+      expect(lean).toContain('--role orchestrator --purpose report');
       expect(lean).not.toContain(guided);
+      expect(Buffer.byteLength(lean, 'utf8')).toBeLessThan(Buffer.byteLength(workerBrief, 'utf8'));
       expect(workerBrief).toContain('Do not call the native `send_message` tool; run `rh mail send` through `run_command`.');
       expect(workerBrief).toContain('Report completion or a blocker to the orchestrator with shell `rh mail send --repository-id "$REPO_HARNESS_SEAT_REPOSITORY" --role orchestrator --purpose report --body \'<message>\'`.');
       expect(workerBrief).toContain('Before push or handoff, run the required local checks once in your own worktree:');
