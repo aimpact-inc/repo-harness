@@ -464,6 +464,16 @@ describe('rh rules risk', () => {
       expect(JSON.parse(risk(repo, '--base', 'HEAD', '--json').stdout)).toMatchObject({ tier: 'medium', review_seats: 1 });
       rmSync(join(repo, '.github/workflows/ci.yml'));
 
+      mkdirSync(join(repo, 'scripts'), { recursive: true });
+      writeFileSync(join(repo, 'scripts/release-owner-steps.sh'), '#!/bin/sh\n');
+      expect(JSON.parse(risk(repo, '--base', 'HEAD', '--json').stdout)).toMatchObject({ tier: 'medium', review_seats: 1 });
+      rmSync(join(repo, 'scripts/release-owner-steps.sh'));
+
+      mkdirSync(join(repo, 'src/effects/host-config'), { recursive: true });
+      writeFileSync(join(repo, 'src/effects/host-config/gate.ts'), 'export const gate = true;\n');
+      expect(JSON.parse(risk(repo, '--base', 'HEAD', '--json').stdout)).toMatchObject({ tier: 'dual', review_seats: 2 });
+      rmSync(join(repo, 'src/effects/host-config/gate.ts'));
+
       mkdirSync(join(repo, '.ai/harness'), { recursive: true });
       writeFileSync(join(repo, '.ai/harness/policy.json'), JSON.stringify({ review: { i3_paths: ['db/rls/**'] } }));
       mkdirSync(join(repo, 'db/rls'), { recursive: true });

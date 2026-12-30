@@ -34,6 +34,10 @@ import {
   type RulesRiskV1,
 } from '../../core/ci/rule-candidates';
 import {
+  AUTOPILOT_OWNER_PARK_PATHS,
+  matchedOwnerParkPaths,
+} from '../../core/board/autopilot';
+import {
   pathHazardHits,
   pathHighHits,
   pathInvariantHits,
@@ -575,10 +579,19 @@ export function runRulesRisk(input: {
     paths.push(...untracked);
   }
   const uniquePaths = [...new Set(paths.filter(Boolean))].sort();
+  // Mirror `dualReviewPaths` and `effectiveTier` owner-park boundaries so risk never under-reports required seats.
   return classifyRulesRisk(uniquePaths, {
-    invariant_hits: pathInvariantHits(uniquePaths, i3Paths),
+    invariant_hits: [
+      ...pathInvariantHits(uniquePaths, i3Paths),
+      ...matchedOwnerParkPaths(uniquePaths, AUTOPILOT_OWNER_PARK_PATHS.high_security_uncertain)
+        .map((path) => ({ signal: 'owner_park_security', path })),
+    ],
     hazard_hits: pathHazardHits(uniquePaths, []),
-    high_hits: pathHighHits(uniquePaths),
+    high_hits: [
+      ...pathHighHits(uniquePaths),
+      ...matchedOwnerParkPaths(uniquePaths, AUTOPILOT_OWNER_PARK_PATHS.deployment_request)
+        .map((path) => ({ signal: 'deployment_request', path })),
+    ],
   });
 }
 
