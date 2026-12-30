@@ -157,17 +157,28 @@ describe("direction graph layout", () => {
       expect(beside.every(edge => edge.turns.length === 2)).toBe(true);
     });
 
-    test(`many charts in a room keep their lines apart (${direction})`, () => {
-      let seed = 5;
-      const pick = (count: number) => Math.floor((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648 * count);
-      for (let chart = 0; chart < 12; chart++) {
-        const ids = Array.from({ length: 4 + pick(7) }, (_, at) => `n${at}`);
-        const links = Array.from({ length: ids.length + pick(ids.length) }, (): Link => [ids[pick(ids.length)]!, ids[pick(ids.length)]!]);
-        const drawn = graph(direction, ids.join(" "), links);
-        const own = { ...drawn, edges: drawn.edges.map(edge => ({ ...edge, both: pick(3) === 0 })) };
+    // One test for each chart: the script engine cuts off a call that runs for 2 s.
+    let seed = 5;
+    const pick = (count: number) => Math.floor((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648 * count);
+    const random = (nodes: number, links: number): DirectionGraph => {
+      const ids = Array.from({ length: nodes }, (_, at) => `n${at}`);
+      const drawn = graph(direction, ids.join(" "), Array.from({ length: links }, (): Link => [ids[pick(nodes)]!, ids[pick(nodes)]!]));
+      return { ...drawn, edges: drawn.edges.map(edge => ({ ...edge, both: pick(3) === 0 })) };
+    };
+    for (let chart = 1; chart <= 12; chart++) {
+      const nodes = 4 + pick(7);
+      const own = random(nodes, nodes + pick(nodes));
+      test(`chart ${chart} of many in a room keeps its lines apart (${direction})`, () => {
         expect(faults(own, place(own, { width: 420, height: 260 }))).toEqual([]);
-      }
-    });
+      });
+    }
+
+    for (const nodes of [45, 60]) {
+      const own = random(nodes, Math.min(80, Math.floor(nodes * 1.5)));
+      test(`a chart of ${nodes} boxes has a layout before the script engine cuts it off (${direction})`, () => {
+        expect(place(own, { width: 1032, height: 644 }).nodes.length).toBe(nodes);
+      });
+    }
 
     test(`a frame holds its own nodes and no other (${direction})`, () => {
       const engine = graph(direction, "agent import fonts model layout list canvas word alone", [

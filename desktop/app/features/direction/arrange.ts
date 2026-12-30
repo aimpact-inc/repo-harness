@@ -26,6 +26,11 @@ const ROUNDS = 12;
 const CROSSING = 300;
 /** How many other orders the search starts from. */
 const STARTS = 4;
+/**
+ * How many pairs of lines the search compares. The script engine cuts off a call that runs for 2 s, so a very large
+ * chart keeps the order that it has when the count ends. A count gives the same places on every machine.
+ */
+const WORK = 400_000;
 
 /** What it costs when something stands between two items that must be neighbours. */
 const PARTED = 1000;
@@ -39,6 +44,8 @@ interface Plan {
   /** The items of each layer in their order, and the place of each item in it. */
   readonly layers: number[][];
   readonly place: number[];
+  /** What is left of the work. */
+  left: number;
 }
 interface Near { readonly other: number; readonly join: number; readonly weight: number }
 
@@ -56,16 +63,18 @@ export function arrange(items: readonly Item[], joins: readonly Join[], beside: 
     layer.sort((a, b) => items[a]!.across - items[b]!.across);
     layer.forEach((item, at) => { place[item] = at; });
   }
-  const plan: Plan = { items, beside, near, layers, place };
+  const plan: Plan = { items, beside, near, layers, place, left: WORK };
   // The search ends in the best order near its start, so it also starts from other orders and keeps the best places.
   let best: readonly number[] = [];
   let least = Infinity;
-  for (let start = 0; start <= STARTS; start++) {
+  for (let start = 0; start <= STARTS && plan.left > 0; start++) {
     if (start > 0) follow(plan, (start % 2) as 0 | 1);
     sift(plan);
     inOrder(plan);
-    const aside = shorten(plan);
-    const cost = (tangle(plan) + PARTED * parted(plan)) * CROSSING + aside;
+    const tangled = (tangle(plan) + PARTED * parted(plan)) * CROSSING;
+    // The sideways runs only add to the cost.
+    if (tangled >= least - 1e-6) continue;
+    const cost = tangled + shorten(plan);
     if (cost >= least - 1e-6) continue;
     least = cost;
     best = items.map(item => item.across);
@@ -87,9 +96,11 @@ function parted({ items, beside, place }: Plan, own?: number, to = 0): number {
 }
 
 /** The crossings between the lines of two items when `first` is before `later`. */
-function crossings({ near, place }: Plan, first: number, later: number, sides: readonly (0 | 1)[] = [0, 1]): number {
+function crossings(plan: Plan, first: number, later: number, sides: readonly (0 | 1)[] = [0, 1]): number {
+  const { near, place } = plan;
   let count = 0;
   for (const side of sides) {
+    plan.left -= 1 + near[first]![side].length * near[later]![side].length;
     for (const a of near[first]![side]) {
       for (const b of near[later]![side]) count += Number(place[a.other]! > place[b.other]!);
     }
@@ -120,6 +131,7 @@ function sift(plan: Plan): void {
     moved = false;
     for (const layer of round % 2 ? [...layers].reverse() : layers) {
       for (const own of [...layer]) {
+        if (plan.left <= 0) return;
         const from = place[own]!;
         const apart = plan.beside.length ? parted(plan) : 0;
         let best = 0;
@@ -205,8 +217,10 @@ function shorten(plan: Plan): number {
   for (const layer of down) settle(layer, [0]);
   for (const layer of up) settle(layer, [1]);
   for (let round = 0; round < ROUNDS; round++) {
+    const before = items.map(item => item.across);
     for (const layer of layers) settle(layer, [0, 1]);
     for (const layer of up) settle(layer, [0, 1]);
+    if (items.every((item, own) => item.across === before[own])) break;
   }
   return near.reduce((all, [, below], own) => all + below.reduce((sum, { other, join, weight }) =>
     sum + weight * Math.abs(items[own]!.across + port[join]![0] - items[other]!.across - port[join]![1]), 0), 0);

@@ -19,6 +19,13 @@ export interface Rows {
 /** How many plans go from one step of the search to the next, and how many it returns. */
 const BEAM = 8;
 const STEPS = 12;
+/**
+ * How many boxes and lines the search looks at, over all plans. The script engine cuts off a call that runs for 2 s, so
+ * the work must have an end that the size of the chart does not move. A count gives the same rows on every machine.
+ */
+const WORK = 200_000;
+/** The same for the layouts of the best plans: a chart with many parts gets fewer, and a very large one none. */
+const DRAWN = 14_000;
 /** The canvas draws no chart larger than this. */
 const MOST_ZOOM = 1.25;
 
@@ -28,12 +35,16 @@ export const zoomIn = (size: Size, room: Size) => Math.min(MOST_ZOOM, room.width
 /** The best rows by an estimate, best first. The layout of each tells which is really the best. */
 export function rowsFor(rows: Rows): (readonly number[])[] {
   const { sizes, start } = rows;
+  const parts = sizes.length + rows.links.length;
+  const plans = Math.min(BEAM, Math.floor(DRAWN / parts ** 2));
+  if (!plans) return [];
+  const most = WORK / parts;
   const seen = new Map<string, { readonly layer: readonly number[]; readonly worth: number }>();
   const visit = (raw: readonly number[]) => {
     const used = [...new Set(raw)].sort((a, b) => a - b);
     const layer = raw.map(own => used.indexOf(own));
     const key = layer.join();
-    if (seen.has(key)) return [];
+    if (seen.has(key) || seen.size >= most) return [];
     const own = { layer, worth: allowed(rows, layer) ? worth(rows, layer) : -Infinity };
     seen.set(key, own);
     return own.worth > -Infinity ? [own] : [];
@@ -55,7 +66,7 @@ export function rowsFor(rows: Rows): (readonly number[])[] {
     if (best.every((own, at) => own === beam[at])) break;
     beam = best;
   }
-  return beam.map(own => own.layer);
+  return beam.slice(0, plans).map(own => own.layer);
 }
 
 /** No line changes from down to up, and the lines inside a row can join neighbours only. */
