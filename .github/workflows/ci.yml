@@ -109,6 +109,10 @@ jobs:
       - name: State boundaries
         if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.selection.outputs.mode != 'documentation' }}
         run: bun run check:state-boundaries
+      # The CLI and Desktop release with one version. A Desktop manifest selects no root test.
+      - name: Release versions
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.selection.outputs.mode != 'documentation' }}
+        run: bun scripts/check-skill-version.ts --project .
       # Only the plugin-internals constraint (ADR-0002 rule 5) and the released CHANGELOG
       # sections can fail this step; architecture debt and hand edits are warnings.
       - name: PR architecture constraint and freshness

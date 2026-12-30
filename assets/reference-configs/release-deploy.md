@@ -24,15 +24,17 @@ to move those entries into `## [x.y.z]` and delete the fragment files.
 A release depends on green CI for the release SHA. The daily functional CI
 lane runs the expensive benchmark tests and tarball install smoke. Pull requests
 run no macOS, Windows or Desktop package job, so the daily runs of `ci.yml` and
-`desktop.yml` on the release SHA are the only evidence for them. When the last
-daily run is older than the release SHA, start one with
+`desktop.yml` are the only evidence for them. `ci.yml` must be green on the
+release SHA. `desktop.yml` must be green on a commit with the same Git tree (see
+below). When the last daily run is older than the release SHA, start one with
 `gh workflow run ci.yml --ref main` and `gh workflow run desktop.yml --ref main`. Use
 `bun run check:release` to repeat those checks locally on an unpublished
 candidate when needed. Both lanes set `REPO_HARNESS_TEST_EXPENSIVE=1` to enable
 the real install cases.
 
 `npm publish --auth-type=web` publishes `repo-harness`. Its `prepublishOnly`
-hook checks helper drift and verifies that the version is unpublished.
+hook checks helper drift and the Desktop versions, and verifies that the version
+is unpublished.
 After publishing, `check:release-published` verifies the registry tarball
 and latest tag, the Git version tag, and the core runtime receipt.
 
@@ -51,7 +53,10 @@ Each GitHub Release holds four archives, each with a `.sha256` file:
 - `repo-harness-desktop-linux-x64.tar.gz`
 - `repo-harness-desktop-windows-x64.zip`
 
-`desktop.yml` must build and upload them; the PR for #4545 adds the macOS arm64
+The release remote must be the repository that `package.json` names. The script
+refuses a fork.
+
+`desktop.yml` must build and upload the archives; the PR for #4545 adds the macOS arm64
 archive and the `.sha256` files. A release commit without them stops in step 1,
 before any local setup or publish. The release takes them from a green run whose commit
 has the same Git tree as the release commit. A squash merge keeps the tree when

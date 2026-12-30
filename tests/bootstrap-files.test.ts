@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { readFileSync, readdirSync, existsSync, lstatSync, mkdtempSync, mkdirSync, copyFileSync, writeFileSync, rmSync, realpathSync, symlinkSync, openSync, closeSync } from "fs";
+import { readFileSync, readdirSync, existsSync, lstatSync, mkdtempSync, mkdirSync, copyFileSync, cpSync, writeFileSync, rmSync, realpathSync, symlinkSync, openSync, closeSync } from "fs";
 import { basename, join } from "path";
 import { tmpdir } from "os";
 import { spawnSync } from "child_process";
@@ -194,7 +194,7 @@ describe("Bootstrap Script Contracts", () => {
       const version = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version;
       mkdirSync(join(dir, "bin"));
       const bun = Bun.which("bun")!;
-      writeFileSync(join(dir, "bin/bun"), `#!/bin/bash\nif [[ "\${1:-}" == run && "\${2:-}" == check:helpers ]] || [[ "\${1:-}" == scripts/runtime-evidence-receipt.ts || "\${1:-}" == scripts/check-skill-version.ts ]]; then exit 0; fi\nexec "${bun}" "$@"\n`, { mode: 0o755 });
+      writeFileSync(join(dir, "bin/bun"), `#!/bin/bash\nif [[ "\${1:-}" == run && "\${2:-}" == check:helpers ]] || [[ "\${1:-}" == scripts/runtime-evidence-receipt.ts || "\${1:-}" == scripts/check-skill-version.ts ]]; then [[ "$1" != "\${FAIL_GATE:-}" ]]; exit; fi\nexec "${bun}" "$@"\n`, { mode: 0o755 });
       writeFileSync(join(dir, "bin/npm"), `#!/bin/bash\necho "$*" >> "$CALLS"\nif [[ "$1" == view && "$2" == *@* ]]; then\n  if [[ "$PUBLISHED" == "$2" || "$PUBLISHED" == both ]]; then printf '%s{"version":"%s","dist.integrity":"sha512-x","dist.shasum":"abc","dist.tarball":"url"}%s\\n' "\${NPM12:+[}" "\${VIEW_VERSION:-${version}}" "\${NPM12:+]}"; exit 0; fi\n  echo 'E404 not in this registry' >&2; exit 1\nfi\nif [[ "$1" == view ]]; then printf '%s{"latest":"%s"}%s\\n' "\${NPM12:+[}" "\${LATEST:-${version}}" "\${NPM12:+]}"; exit 0; fi\nif [[ "$1" == pack ]]; then name="\${2%@*}"; entry="{\\\"filename\\\":\\\"$name-${version}.tgz\\\",\\\"integrity\\\":\\\"\${INTEGRITY:-sha512-x}\\\",\\\"shasum\\\":\\\"abc\\\"}"; if [[ -n "$NPM12" ]]; then echo "{\\\"$name\\\":$entry}"; else echo "[$entry]"; fi; exit 0; fi\nexit 0\n`, { mode: 0o755 });
       writeFileSync(join(dir, "bin/git"), "#!/bin/bash\n[[ \"$1\" == rev-parse && -n \"$NO_TAG\" ]] && exit 1\nexit 0\n", { mode: 0o755 });
       writeFileSync(join(dir, "scripts/check-ci.sh"), "#!/bin/bash\nexit 0\n");
@@ -207,6 +207,7 @@ describe("Bootstrap Script Contracts", () => {
       expect(runGate("check-npm-release.sh", ["--prepublish"], { npm_package_name: "unknown" }).status).not.toBe(0);
       expect(readFileSync(calls, "utf8")).toBe("");
       expect(runGate("check-npm-release.sh", ["--prepublish"], core).status).toBe(0);
+      expect(runGate("check-npm-release.sh", ["--prepublish"], { ...core, FAIL_GATE: "scripts/check-skill-version.ts" }).status).not.toBe(0);
       expect(runGate("check-npm-release.sh", ["--prepublish"], { ...core, PUBLISHED: `repo-harness@${version}` }).status).not.toBe(0);
       expect(runGate("check-npm-release.sh", [], {}).status).toBe(0);
       expect(runGate("check-npm-release.sh", [], { PUBLISHED: `repo-harness@${version}` }).status).not.toBe(0);
@@ -236,6 +237,8 @@ describe("Bootstrap Script Contracts", () => {
     }
   });
 
+  // existsSync follows a link and does not see a dangling one, which the cleanup would remove.
+  const expectAbsent = (path: string) => expect(lstatSync(path, { throwIfNoEntry: false })).toBeUndefined();
   const releaseFetchUrl = "https://github.com/owner/repo.git";
   const releaseSshUrl = "git@github.com:owner/repo";
   const releaseForkUrl = "git@github.com:fork/repo.git";
@@ -319,7 +322,7 @@ fi`;
         return result.stdout.trim();
       };
       const addWorktree = (wtPath: string, sha: string) => {
-        expect(existsSync(wtPath) || existsSync(`${wtPath}.desktop`)).toBe(false);
+        for (const path of [wtPath, `${wtPath}.desktop`]) expectAbsent(path);
         git("worktree", "add", "-q", "--detach", wtPath, sha);
         ownedPaths.push(wtPath, `${wtPath}.desktop`);
       };
@@ -329,7 +332,7 @@ fi`;
       writeFileSync(join(repo, ".archcontext/manifest.yaml"), "schemaVersion: archcontext.manifest/v1\n");
       copyFileSync(join(ROOT, "scripts/release-owner-steps.sh"), join(repo, "scripts/release-owner-steps.sh"));
       const release = (version: string, section = true) => {
-        writeFileSync(join(repo, "package.json"), `{\n  "name": "repo-harness",\n  "version": "${version}"\n}\n`);
+        writeFileSync(join(repo, "package.json"), `{\n  "name": "repo-harness",\n  "version": "${version}",\n  "repository": { "url": "git+https://github.com/owner/repo.git" }\n}\n`);
         writeFileSync(join(repo, "docs/CHANGELOG.md"), `# Changelog\n\n## [${section ? version : "0.0.2"}] - 2026-11-09\n\nRelease ${version}.\n\n### Upgrade\n\nRun step ${version}.\n\n### Changed\n\n- Change.\n\n## [0.0.1]\n\nOld.\n`);
         git("add", "-A");
         git("commit", "-qm", `release ${version}`);
@@ -409,7 +412,7 @@ fi`;
         runIn(repo, ["desktop", version, sha], { DESKTOP_TREE: git("rev-parse", `${sha}^{tree}`), ...env });
       const prepareTagged = (version: string, sha: string) => {
         const path = `/tmp/repo-harness-wt-release-${version}.desktop`;
-        expect(existsSync(path)).toBe(false);
+        expectAbsent(path);
         ownedPaths.push(path);
         expect(prepareDesktop(version, sha).status).toBe(0);
         return path;
@@ -447,6 +450,22 @@ fi`;
       guardFiles("holds other files than the 4 archives");
       rmSync(join(desktopDir, "files/extra"));
       expect(runIn(worktree, ["guard", planVersion, third]).status).toBe(0);
+      // The files and the publish must come from the repository that package.json names, never from a fork.
+      cpSync(join(dir, "remote.git"), join(dir, "fork.git"), { recursive: true });
+      git("remote", "add", "fork", releaseForkUrl);
+      git("fetch", "-q", "fork");
+      for (const [cwd, args] of [
+        [repo, ["plan", planVersion]],
+        [repo, ["desktop", planVersion, third]],
+        [worktree, ["guard", planVersion, third]],
+        [repo, ["release", firstVersion, first]],
+        [repo, ["check", "tagged", firstVersion, first]],
+      ] as [string, string[]][]) {
+        const forked = runIn(cwd, args, { RELEASE_REMOTE: "fork" });
+        expect(forked.status).toBe(1);
+        expect(forked.stderr).toContain("fork is not github.com/owner/repo, the repository in package.json");
+      }
+      git("remote", "remove", "fork");
       const guardRefusals: Array<[string, string[], string]> = [
         [repo, [planVersion, third], "the checkout is"],
         [repo, [`9.${process.pid}.0`, third], `/tmp/repo-harness-wt-release-9.${process.pid}.0 does not exist`],
@@ -507,7 +526,7 @@ fi`;
       git("fetch", "-q", "origin");
       expect(run("plan", "1.5.0").stderr).toContain("has no scripts/release-owner-steps.sh");
       // A release section ends at the next heading: an [Unreleased] section before it and a longer version after it stay out.
-      writeFileSync(join(repo, "package.json"), `{\n  "name": "repo-harness",\n  "version": "1.7.0"\n}\n`);
+      writeFileSync(join(repo, "package.json"), `{\n  "name": "repo-harness",\n  "version": "1.7.0",\n  "repository": { "url": "git+https://github.com/owner/repo.git" }\n}\n`);
       writeFileSync(join(repo, "docs/CHANGELOG.md"), "# Changelog\n\n## [Unreleased]\n\n- Not yet.\n\n## [1.7.0] - 2026-11-12\n\n- Seven.\n\n## [1.7.00]\n\n- Later patch.\n");
       git("commit", "-qam", "release 1.7.0");
       git("push", "-q", "origin", "main");
@@ -568,7 +587,7 @@ fi`;
       writeFileSync(join(repo, "src/after.ts"), "export const after = 1;\n");
       git("add", "src/after.ts");
       git("commit", "-qm", "feature after tag");
-      writeFileSync(join(repo, "package.json"), `{\n  "name": "repo-harness",\n  "version": "${amendedVersion}",\n  "description": "dep bump"\n}\n`);
+      writeFileSync(join(repo, "package.json"), `{\n  "name": "repo-harness",\n  "version": "${amendedVersion}",\n  "description": "dep bump",\n  "repository": { "url": "git+https://github.com/owner/repo.git" }\n}\n`);
       git("commit", "-qam", "non-version package.json edit after tag");
       git("push", "-q", "origin", "main");
       git("fetch", "-q", "origin");
@@ -697,7 +716,7 @@ print(json.dumps({
     const version = `2.${slot}.${process.pid}-${nonce}`;
     const worktree = `/tmp/repo-harness-wt-release-${version}`;
     const repo = join(dir, "repo");
-    expect(existsSync(worktree) || existsSync(`${worktree}.desktop`)).toBe(false);
+    for (const path of [worktree, `${worktree}.desktop`]) expectAbsent(path);
     try {
       const calls = join(dir, "calls");
       writeFileSync(calls, "");
@@ -722,7 +741,7 @@ print(json.dumps({
         { mode: 0o755 },
       );
       const commitVersion = (ver: string) => {
-        writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "repo-harness", version: ver }, null, 2) + "\n");
+        writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "repo-harness", version: ver, repository: { url: "git+https://github.com/owner/repo.git" } }, null, 2) + "\n");
         writeFileSync(join(repo, "docs/CHANGELOG.md"), `# Changelog\n\n## [${ver}] - 2026-12-03\n\nRelease ${ver}.\n\n### Upgrade\n\nRun step ${ver}.\n\n## [0.0.1]\n\nOld.\n`);
         git("add", "-A");
         git("commit", "-qm", `release ${ver}`);
@@ -1047,6 +1066,7 @@ print(json.dumps({
         const refused = runShellCommand(step5, env);
         expect(refused.status).toBe(1);
         expect(refused.stderr).toContain(message);
+        expect(refused.stderr).not.toContain("Other");
         expect(readCalls()).toEqual(before);
         expect(readFileSync(join(dir, "release-draft"), "utf8")).toBe("true\n");
       };
@@ -1055,8 +1075,8 @@ print(json.dumps({
       writeFileSync(notes, "Unfinished notes.\n");
       refuse(`the GitHub Release v${version} has other notes`);
       writeFileSync(notes, notesText.replaceAll("\n", "\r\n"));
-      refuse("has the name 'Other', not", { RELEASE_NAME: "Other" });
-      refuse("has the isPrerelease 'true', not 'false'", { PRERELEASE: "1" });
+      refuse(`has another name than 'repo-harness ${version}'`, { RELEASE_NAME: "Other" });
+      refuse("has another isPrerelease than 'false'", { PRERELEASE: "1" });
       const uploaded = join(dir, "release-assets", desktopArchives[0]!);
       const bytes = readFileSync(uploaded);
       writeFileSync(uploaded, "other");
@@ -1075,6 +1095,7 @@ print(json.dumps({
       expect(resumed.status).toBe(0);
       expect(readFileSync(join(dir, "release-draft"), "utf8")).toBe("false\n");
       const calls = readCalls();
+      expect(calls.filter((call) => call.startsWith("gh deleted"))).toEqual([]);
       expect(calls.filter((call) => call.startsWith("gh release create"))).toHaveLength(1);
       expect(calls.filter((call) => call === `gh release upload ${desktopArchives[0]}`)).toHaveLength(1);
       expect(runShellCommand(step5).status).toBe(0);

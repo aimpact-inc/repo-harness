@@ -248,7 +248,7 @@ desktop_run() {
 desktop_archives() {
   local version="$1" sha dir slug origin run_id stage name files file lines
   sha="$(resolve_expected_release_commit "$version" "$2")"
-  slug="$(repository_slug)"
+  slug="$(repository_slug "$sha")" || exit 1
   dir="$(release_desktop_dir "$version")"
   if [[ ! -e "$dir" && ! -L "$dir" ]]; then
     origin="$(desktop_origin_lines "$slug" "$sha")"
@@ -290,17 +290,16 @@ github_release_target() {
 # The launcher owns the guard because the pinned commit can predate the tag destination check.
 # Before publication, also refuse a saved SHA superseded by a newer same-version amendment.
 guard() {
-  local version="$1" sha="$2" expected core_name latest_sha fetch_url push_urls push_url fetch_target push_target
+  local version="$1" sha="$2" expected core_name latest_sha slug push_urls push_url push_target
   expected="$(cd "$(release_worktree "$version")" 2>/dev/null && pwd -P)" || fail "$(release_worktree "$version") does not exist."
   [[ "$CALLER_DIR" == "$expected" ]] || fail "the checkout is $CALLER_DIR, not $expected."
   cd "$expected"
   checkout_is_release "$version" "$sha"
-  fetch_url="$(git -C "$ROOT" remote get-url -- "$REMOTE" 2>/dev/null)" || fail "cannot resolve the fetch target for $REMOTE."
-  fetch_target="$(github_release_target "$fetch_url")" || fail "unsupported fetch target for $REMOTE."
+  slug="$(repository_slug "$sha")" || exit 1
   push_urls="$(git remote get-url --push --all -- "$REMOTE" 2>/dev/null)" || fail "cannot resolve push destinations for $REMOTE."
   while IFS= read -r push_url; do
     push_target="$(github_release_target "$push_url")" || fail "unsupported push destination for $REMOTE."
-    [[ "$push_target" == "$fetch_target" ]] || fail "$REMOTE push destination does not match its fetch target."
+    [[ "$push_target" == "github.com/$slug" ]] || fail "$REMOTE push destination does not match its fetch target."
   done <<<"$push_urls"
   core_name="$(package_name "$sha")"
   if ! is_published_on_npm "${core_name}@${version}" "$version"; then
@@ -308,7 +307,7 @@ guard() {
     latest_sha="$(release_commit "$version")"
     [[ "$latest_sha" == "$sha" ]] || fail "saved release commit $sha is superseded by $latest_sha on $REMOTE/main; regenerate the plan with: bash scripts/release-owner-steps.sh plan ${version}"
     # npm never gets a version alone: the archives of its Desktop must be ready first.
-    verify_desktop "$version" "$sha" "${fetch_target#github.com/}"
+    verify_desktop "$version" "$sha" "$slug"
   fi
   echo "[release-owner] OK: guard. $expected is the release commit $sha at ${version}."
 }
@@ -351,11 +350,15 @@ peeled_tag_commit() {
   awk '/\^\{\}$/ { peeled = $1 } { direct = $1 } END { print peeled ? peeled : direct }' <<<"$1"
 }
 
-# The GitHub repository of the release remote. A repository that the environment selects for gh never counts.
+# The GitHub repository of the release remote. It must be the one that package.json of the release commit names: the
+# Desktop files of a fork must never reach an npm publish. A repository that the environment selects for gh never counts.
 repository_slug() {
-  local url target
-  url="$(git remote get-url -- "$REMOTE" 2>/dev/null)" || fail "cannot resolve the fetch target for $REMOTE."
+  local sha="$1" url target package_url package_target
+  url="$(git -C "$ROOT" remote get-url -- "$REMOTE" 2>/dev/null)" || fail "cannot resolve the fetch target for $REMOTE."
   target="$(github_release_target "$url")" || fail "unsupported fetch target for $REMOTE."
+  package_url="$(git show "$sha:package.json" | json_field repository.url)" || fail "unable to read package.json at $sha."
+  package_target="$(github_release_target "${package_url#git+}")" || fail "package.json at $sha names no GitHub repository."
+  [[ "$target" == "$package_target" ]] || fail "$REMOTE is not $package_target, the repository in package.json. Set RELEASE_REMOTE to the remote of that repository."
   echo "${target#github.com/}"
 }
 
@@ -384,7 +387,7 @@ plan_prepare() {
   local version="$1" sha slug repository_id core_name upgrade worktree
   sha="$(preflight "$version")"
   core_name="$(package_name "$sha")"
-  slug="$(repository_slug)"
+  slug="$(repository_slug "$sha")" || exit 1
   repository_id="$(gh api "repos/$slug" --jq .id)" || fail "gh api repos/$slug failed."
   upgrade="$(release_notes "$version" "$sha" | awk '/^### Upgrade/ { found = 1; next } /^### / { found = 0 } found { print }')"
   worktree="$(release_worktree "$version")"
@@ -518,7 +521,7 @@ check_own_release() {
   [[ "$actual" == "$expected" ]] || fail "the GitHub Release v${version} has other notes than docs/CHANGELOG.md at $sha. It is not the draft of this step; check it on GitHub."
   for field in "name $(package_name "$sha") ${version}" "tagName v${version}" "isPrerelease false"; do
     actual="$(json_field "${field%% *}" <"$json")"
-    [[ "$actual" == "${field#* }" ]] || fail "the GitHub Release v${version} has the ${field%% *} '$actual', not '${field#* }'. It is not the draft of this step; check it on GitHub."
+    [[ "$actual" == "${field#* }" ]] || fail "the GitHub Release v${version} has another ${field%% *} than '${field#* }'. It is not the draft of this step; check it on GitHub."
   done
   manifest="$(release_desktop_dir "$version")/manifest"
   files="$(release_file_lines "$slug" "$version")" || exit 1
@@ -536,7 +539,7 @@ check_own_release() {
 release_github() {
   local version="$1" sha slug dir refs json line name
   sha="$(resolve_expected_release_commit "$version" "$2")"
-  slug="$(repository_slug)"
+  slug="$(repository_slug "$sha")" || exit 1
   verify_desktop "$version" "$sha" "$slug"
   dir="$(release_desktop_dir "$version")"
   refs="$(remote_tag_refs "$version")"
@@ -578,7 +581,7 @@ check_tagged() {
   [[ -n "$refs" ]] || fail "tag v${version} is not on $REMOTE."
   tag_commit="$(peeled_tag_commit "$refs")"
   [[ "$tag_commit" == "$sha" ]] || fail "tag v${version} is at $tag_commit, not at the release commit $sha."
-  slug="$(repository_slug)"
+  slug="$(repository_slug "$sha")" || exit 1
   release="$(gh release view "v${version}" --repo "$slug" --json tagName,isDraft,isPrerelease)" || fail "GitHub Release v${version} is missing."
   [[ "$(json_field tagName <<<"$release")" == "v${version}" ]] || fail "GitHub Release v${version} names another tag."
   [[ "$(json_field isDraft <<<"$release")" == "false" ]] || fail "GitHub Release v${version} is a draft."
