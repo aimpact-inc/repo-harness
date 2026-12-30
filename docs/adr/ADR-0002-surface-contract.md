@@ -39,7 +39,6 @@ datum has one authority, one reader, and one projection.
 
 | Datum | Authority | Projection |
 |---|---|---|
-| Workflow state of a repository | `resolveEffectiveStateReadOnly` → `EffectiveStateV2`, decoded by `decodeEffectiveState` (`src/core/state/types.ts`) | the same type (`CompactEffectiveState` retired with `rh mcp`) |
 | Board of one parent issue | `collectBoard` (`src/effects/board/collect.ts`) → `BoardV1`, decoded by `decodeBoard` (`src/core/board/board.ts`) | the same type |
 | Merge readiness of one pull request | `collectPullRequestMergeReadiness` → `PullRequestReadinessV2` (`src/core/publication/merge-readiness.ts`) | the same type |
 | Registered repositories and access mode | `readRepoHarnessRegistryStrictSnapshot` (`src/effects/repo-registry.ts`) | registry entries without absolute paths |
@@ -123,6 +122,8 @@ this.
 - **ChatGPT surface and MCP planner write tools (#1354)**: the ChatGPT bridge
   and MCP planner write tools were deleted rather than maintained as an
   additional surface.
+- **`EffectiveStateV2` and its resolver (#4652)**: `rh state` and the state
+  modules were removed, so no surface reads a workflow state.
 - **`rh mcp` sidecar (#4646)**: the local MCP server, its read and write tools
   and the `mcp` plugin were removed, so the operator console is the one surface
   plugin. `rh mail mcp` stays: it sends mailbox requests and projects no state.
