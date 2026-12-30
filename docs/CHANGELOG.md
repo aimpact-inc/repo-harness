@@ -2,6 +2,64 @@
 
 All notable changes to this skill are documented here.
 
+## [0.46.0] - 2026-12-30
+
+### Breaking
+
+- A review publishes one `repo-harness acceptance record` comment that holds the seat and the tier. The separate `acceptance claim` comment is gone, and an older pair of comments no longer accepts a pull request. (#4605)
+
+### Added
+
+- Desktop includes its own CLI and Bun runtime. The standalone npm CLI remains available.
+- The Architecture page has a button that updates the architecture documents in a separate worktree. (#4555)
+- The architecture map compares the layer violations of the working tree with the clean commit and names both files of each violation. The background collector refreshes the archctx code-facts index of a changed checkout once when the projection provider is on. (#4557)
+- An architecture repair is `verified_green` only with a complete layer evaluation of the same checkout state. Without one it is `unavailable`. (#4557)
+- While the architecture page is open, an edit, a revert or a commit in that checkout starts a map cycle for that repository alone. The other repositories keep the 5 minute cycle. (#4557)
+- The architecture drift view reports the intent state of archctx: `evaluated`, `unconfigured` or `unavailable`. Only `evaluated` can make a repair `verified_green`. RH.app and its operator must run the same version, so restart RH.app after the update. (#4557)
+- The Architecture page shows the layer violations of the working tree over the commit map: a directed edge on the layer map, a mark on each affected module, and both file paths, the rule and the severity in the inspector. A missing, incomplete or old check is never green. (#4558)
+- The architecture page offers the sequence and topology maps again, beside modules and layers.
+- The sidebar lists the live chats by project. Press a project to open or close it, and a chat to open it.
+- `rh rules status --active` prints only the lessons that still need judgment, in place of the full `tasks/lessons.md`. `rh rules risk` classifies a diff as `low`, `medium` or `dual` from its paths and names the number of review seats. (#4605)
+- A Pi seat that is busy gets a mail hint at the end of a tool batch, before the next model request. (#4615)
+- A Claude Code seat that is busy gets a mail hint after each batch of tool calls. `rh update` adds one `PostToolBatch` hook to `~/.claude/settings.json`. The hint shows metadata only, never interrupts a running call, and does nothing in a session without a seat mailbox. (#4616)
+- The Desktop conversation shows text that you typed while Claude Code was working, at its position in the session. (#4617)
+- A project can keep a whiteboard: one GitHub issue that shows its goal, decisions, assumptions and open choices. The PM changes it without waiting for the owner and reports what changed and why. Workers read it and propose changes in its comments. Read `rh docs show whiteboard`. (#4620)
+
+### Changed
+
+- `rh publication merge` and `rh board merge` merge on the cloud install profile. The merge reads the closing issues over REST, from the keywords that GitHub marks in the rendered PR body and from the Development sidebar links. It still refuses before any write when REST cannot prove the set, for example a closing keyword after a base change (#3880).
+- `rh publication readiness` and `rh publication merge` name `rh install --target claude --profile cloud` when GitHub refuses GraphQL in a Claude cloud session that does not record the cloud profile (#3880).
+- The architecture map keeps the measurements of a clean commit while agents edit the working tree. Module details link the decisions that apply. (#4553)
+- The Architecture page shows the intent state of archctx on its own badge. Only an evaluated intent has a color; not configured, not evaluated and not read are neutral, and the page says how to add an intent profile. The open page reads the map every 5 s instead of 15 s. (#4558)
+- Update `archctx` and `archctx-contracts` together to `0.22.0`. The intent drift packet now states whether it was measured, and code facts use the `builtin-v5` index. repo-harness sends path lists to `archctx resolve` through stdin, because 0.22.0 refuses a file outside the repository.
+- The repository switch moved from the sidebar to the title bar.
+- Direct Development is the default way to work: one session edits directly and uses read-only helpers. Collaborative and Batch Development are for several writers and unattended queues. The delegation rules apply only to batch work in an adopted repository. (#4605)
+- A `lean` worker brief keeps the core engineering steps and shortens the coordination text. It is 27 to 44 percent smaller than the `guided` brief. (#4605)
+- The orchestrator gets the `rh seats input-checked` prompt only from the restart watermark on, or when the state cannot be read. Before, it came on every turn. (#4605)
+- `rh board review` reports `evidence_unavailable` when it cannot read the review evidence. `scope_growth` now means only a high-risk path that the issue does not list. (#4605)
+
+### Fixed
+
+- `rh board` and `rh publication` read the same CI result when GitHub confirms that the base branch has no protection. (#4544)
+- Desktop Home says how many repositories reported when none has, and shows the command that starts a report. Before, it said that the app had no access. (#4546)
+- The inspector of the architecture map keeps its text when the language or theme changes after a map switch.
+- The architecture documents run saves each result on its own branch. It no longer replaces the commits of an open pull request, moves your checked-out branch, or loses the result of a failed push.
+- The agent of an architecture documents run can no longer read a file outside its worktree through an archctx command, and it edits only `docs/architecture/` and `docs/adr/`.
+- An untracked local file no longer changes the refresh plan of a repository. After a `--pr` refresh merges, the next preview plans nothing. (#4567)
+
+### Removed
+
+- The policy key `review.scope_line_limit` is gone. It had no effect. (#4605)
+
+### Documentation
+
+- The workflow documents now match the shipped review and launch behavior: a review publishes one acceptance record and no separate claim, and a `lean` worker brief keeps a short form of the engineering steps.
+- The document rules now agree. `docs/spec.md` holds durable product intent, a PRD and its parent issue hold the intent of one batch, and `docs/adr/` holds in-force architecture decisions. The ban on hand-written diagrams covers code structure and architecture only.
+
+### Upgrade
+
+- Publish the review of each open pull request again if it was accepted with the older two comments. Use `rh review publish` or `rh review collect` on the current head. (#4605)
+
 ## [0.45.0] - 2026-12-26
 
 ### Breaking
