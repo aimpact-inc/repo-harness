@@ -1531,6 +1531,27 @@ describe('App-pinned commit status checks', () => {
     expect(readRules).toBe(outcome !== 'malformed');
   });
 
+  test.each([
+    [15368, true, []],
+    [99, false, ['a base protection required_status_checks context is missing from the required checks']],
+    [undefined, false, ['base protection has no required check contexts']],
+  ] as const)('a base that only a ruleset protects, with ruleset app %j', (integration_id, ready, details) => {
+    const source = pinnedStatusGh({
+      rulesetChecks: integration_id === undefined ? undefined : [{ context: REQUIRED_CI, integration_id }],
+      combinedStatuses: [],
+      statusPages: [],
+    });
+    const verdict = collectPullRequestMergeReadiness({ ...input, gh_runner: args => {
+      if (args[1] === 'repos/example/repo-harness/branches/main/protection') {
+        return { status: 1, stdout: JSON.stringify({ message: 'Branch not protected', status: '404' }) };
+      }
+      if (args[1] === 'repos/example/repo-harness/branches/main') return json({ name: 'main', protected: true, commit: { sha: BASE } });
+      return source(args);
+    } });
+    expect(verdict.blockers.map(blocker => blocker.detail)).toEqual([...details]);
+    expect(verdict.ready).toBe(ready);
+  });
+
   test('ruleset integration_id pin matches a GitHub App commit status and rejects wrong app or user creators', () => {
     const passing = collectPullRequestMergeReadiness({
       ...input,
