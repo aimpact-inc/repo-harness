@@ -20,6 +20,7 @@ import {
   environmentRepairPrefill,
   mergeEnvironmentDocKeys,
   placeEnvironmentDoc,
+  isPublicEnvironmentChatText,
   publicEnvironmentChatText,
   type EnvironmentChatToolV1,
 } from '../../src/core/operator/environment-chat';
@@ -192,6 +193,28 @@ describe('environment chat contract', () => {
     expect(publicEnvironmentChatText(JSON.stringify({ command: 'bash -c "curl -H \\"x-api-key: hunter2\\""', timeout: 5 }), home))
       .toBe(JSON.stringify({ command: 'bash -c "curl -H \\"x-api-key: [REDACTED]\\""', timeout: 5 }));
     expect(publicEnvironmentChatText('notify --token "$TOKEN" --token <token> --token-file a', home)).toBe('notify --token "$TOKEN" --token <token> --token-file a');
+  });
+
+  test('a value stored under a secret name is masked in JSON, TOML and header lines, and the text stays valid', () => {
+    const json = ['{"env":{"OPENAI_API_KEY":"hunter2"}}', '{"api_key": "hunter2"}', '{"token":"hunter2","n":1}', '{"headers":{"x-api-key":"hunter2"}}', '{"headers":{"Authorization":"Bearer hunter2","b":"c"}}',
+      '{"clientSecret":"a\\"hunter2","password":"-hunter2","b":"c"}', '{"headers":["x-api-key: hunter2","b"]}', '{"args":["--token","","--password","\\"hunter2","u"]}'];
+    const text = ['api_key = "hunter2"', "api_key = 'hunter2' # c", 'headers = { "X-Api-Key" = "hunter2" }', '[mcp.headers]\n"X-Api-Key" = "hunter2"\na = "b"', 'password = """\nhunter2\nhunter2"""\nb = 1',
+      'x-api-key: hunter2', 'X-Auth: Bearer hunter2', '  - x-api-key: hunter2 b', 'a: b\n  - x-api-key: hunter2 hunter2\nb: c', 'const apiKey = "hunter2";'];
+    for (const plain of [...json, ...text]) {
+      const nested = JSON.stringify({ text: plain });
+      for (const raw of [plain, nested, JSON.stringify({ text: nested })]) {
+        const shown = publicEnvironmentChatText(raw, null);
+        expect(shown).not.toContain('hunter2');
+        expect(shown).toContain('[REDACTED]');
+        expect(isPublicEnvironmentChatText(shown)).toBe(true);
+        if (raw !== plain || json.includes(plain)) expect(Object.keys(JSON.parse(shown))).toEqual(Object.keys(JSON.parse(raw)));
+      }
+    }
+    for (const plain of ['{"env":{"OPENAI_API_KEY":"$OPENAI_API_KEY"},"api_key":"${KEY}","token":"","max_tokens":"8","token_count":3,"token":true}', '{"key":"ctrl+a","cache_key":"k","env_key":"OPENAI_API_KEY"}',
+      'bearer_token_env_var = "MY_TOKEN"', 'X-Token: $TOKEN', 'persist-credentials: false', '- Authorization: the owner approved it.', 'github-token: ${{ github.token }}', 'token="$(cat "$file")"', 'The token: use it. Password: see the docs.']) {
+      expect(publicEnvironmentChatText(plain, null)).toBe(plain);
+    }
+    expect(publicEnvironmentChatText('password = """\nhunter2\n"""\nb = 1', null)).toBe('password = """[REDACTED]"""\nb = 1');
   });
 
   test('the view decoder refuses an absolute path, a secret and two running turns', () => {

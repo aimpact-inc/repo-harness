@@ -185,6 +185,12 @@ const FLAG_VALUE = new RegExp(String.raw`${FLAG_START}--?(?:[a-z0-9]+[-_])*(?:to
 // The start of the value in a curl header, for example `-H "x-api-key: ` or `-sH "X-Auth-Token: `.
 const HEADER_VALUE = new RegExp(String.raw`${FLAG_START}(?:-[a-z0-9]{0,64}H|--(?:proxy-)?header)(?:=|${FLAG_ITEM}|(?:[ \t]|\\+[\nnt])*)`
   + String.raw`(?:(?:\\*\$)?(?<open>${QUOTES})[ \t]*${HEADER_NAME}(?<shut>\k<open>)?|${HEADER_NAME}):[ \t]*`, 'giu');
+// The start of the value of a secret name in JSON, TOML or code, for example `"api_key": "` or `api_key = "`, or of a whole header line.
+// A name such as `cache_key` or `env_key` is not a secret: `key` needs a word of a credential before it, or a header name.
+const ENTRY_NAME = String.raw`${HEADER_NAME}(?<!(?<!(?:api|access|secret|private|auth|client|encryption|signing|subscription|license|master|role|anon|service|deploy|ssh)[-_]?|(?<![a-z0-9_-])x-[a-z0-9-]*)key[ \t]*)`;
+const ENTRY_GAP = String.raw`(?:\s|\\+[nrt])*`;
+const ENTRY_VALUE = new RegExp(String.raw`(?:(?<![\w$.\\-])|(?<=\\[nrt]))(?<item>(?<name>\\*["'])?${ENTRY_NAME}\k<name>${ENTRY_GAP}[:=]${ENTRY_GAP})(?<open>(?:\\*"){3}|(?:\\*'){3}|\\*["'])`
+  + String.raw`|(?:(?<!\\)(?<item>)(?<open>\\*["'])[ \t]*(?:[-*>][ \t]+)?|(?<=(?:^|\\[nr])[ \t]*)|(?<=(?:^|\\[nr])[ \t]*[-*>][ \t]+)(?!authorization))(?=[a-z0-9]+-|authorization)${ENTRY_NAME}:[ \t]*`, 'gimu');
 // The first part of a bare value, and the parts without a space that a shell joins to a value. The lookahead takes a whole run of quotes.
 const VALUE_FIRST = new RegExp(String.raw`^(?:\$\([^)]*\)|(?=(${QUOTES}))\1(?:(?!\1)(?:\\[^\n]|[^\\\n]))*\1|\\+[^ \t\n"'\\]|\\+ |[^ \t\n"'\\])`, 'u');
 // `stop` is the end of the string around the command.
@@ -197,6 +203,14 @@ const VALUE_PARTS = new Map([
   ['', valueParts('(?!)')],
   ['"', valueParts(String.raw`(?:\\+["']|')*"${STRING_END}`)],
   ["'", valueParts(String.raw`(?:\\+["']|")*'${STRING_END}`)],
+]);
+// The value of a header line ends at the end of the line, or in a string at `\n` or at the end of the string.
+// A number, a boolean or a workflow expression in it stays readable.
+const ENTRY_PLAIN = /^(?:true|false|null|\d+|\$\{\{[^{}]*\}\})[ \t]*$/iu;
+const ENTRY_LINE = new Map([
+  ['', /^[^\n]*/u],
+  ['"', /^(?:(?!\\+[nr]|")(?:\\[^\n]|[^\n]))*/u],
+  ["'", /^(?:(?!\\+[nr]|')[^\n])*/u],
 ]);
 // A value with a flag or an open command substitution in it: the end of the value is not certain.
 const NEXT_FLAG = /(?:^|[^\w:-]|\\[nrt])-|:--|^(?:\\*["'])*`[^`]*$/u;
@@ -220,8 +234,9 @@ function valueSpans(text: string, starts: RegExp): RedactionSpan[] {
   starts.lastIndex = 0;
   for (let start = starts.exec(text); start !== null; start = starts.exec(text)) {
     const { open = '', shut, item } = start.groups ?? {};
+    const entry = starts === ENTRY_VALUE;
     const at = starts.lastIndex;
-    const line = /^(?:\\\n|[^\n])*/u.exec(text.slice(at))![0];
+    const line = entry && /(?:["'].*){3}/u.test(open) ? text.slice(at) : /^(?:\\\n|[^\n])*/u.exec(text.slice(at))![0];
     for (; seen < start.index; seen++) {
       const char = text[seen]!;
       if (char === '\n') around = '';
@@ -242,25 +257,28 @@ function valueSpans(text: string, starts: RegExp): RedactionSpan[] {
     const close = quote !== '' && end < line.length ? quote : '';
     end = value.length + close.length;
     const listed = item !== undefined && close !== '';
-    if (value === '' && !listed) end += VALUE_FIRST.exec(line.slice(end))?.[0].length ?? 0;
-    if (listed && value.startsWith('-')) {
+    // A header line has no quote around it.
+    const plain = entry && quote === '';
+    if (plain) end = ENTRY_LINE.get(around)!.exec(line)![0].length;
+    else if (value === '' && !listed) end += VALUE_FIRST.exec(line.slice(end))?.[0].length ?? 0;
+    if (listed && value.startsWith(entry ? '$(' : '-')) {
       starts.lastIndex = at;
       continue;
     }
-    if (!listed) end += joined.exec(line.slice(end))?.[0].length ?? 0;
+    if (!listed && !plain) end += joined.exec(line.slice(end))?.[0].length ?? 0;
     const word = line.slice(0, end);
     // An odd number of `'` can leave a quoted part open.
     const paired = (quote + word).split("'").length % 2 === 1;
-    const certain = listed || paired && !NEXT_FLAG.test(word) && !ANSI_ESCAPE.test(text.slice(start.index, at) + word) && valueEnd.test(line.slice(end));
+    const certain = listed || plain || paired && !NEXT_FLAG.test(word) && !ANSI_ESCAPE.test(text.slice(start.index, at) + word) && valueEnd.test(line.slice(end));
     const literal = starts === FLAG_VALUE && FLAG_LITERAL.test(quote + word);
-    if (certain && (/^\s*$/u.test(listed ? value : word) || !literal && (starts === FLAG_VALUE ? FLAG_REFERENCE : HEADER_VALUE_REFERENCE).test(quote + word))) {
+    if (certain && (/^\s*$/u.test(listed ? value : word) || plain && ENTRY_PLAIN.test(word) || !literal && (starts === FLAG_VALUE ? FLAG_REFERENCE : HEADER_VALUE_REFERENCE).test(quote + word))) {
       starts.lastIndex = at + end;
       continue;
     }
     // The quotes of a header and of a list item stay.
-    const keeps = starts === HEADER_VALUE || item !== undefined;
+    const keeps = starts !== FLAG_VALUE || item !== undefined;
     const kept = keeps && certain && close !== '' && word.endsWith(close) ? close.length : 0;
-    const scheme = starts === HEADER_VALUE ? HEADER_SCHEME.exec(value)?.[0].length ?? 0 : 0;
+    const scheme = starts !== FLAG_VALUE ? HEADER_SCHEME.exec(plain ? word : value)?.[0].length ?? 0 : 0;
     const next = at + (certain ? end : line.length);
     spans.push({ start: keeps ? at + scheme : at - open.length, end: next - kept });
     starts.lastIndex = next;
@@ -356,7 +374,7 @@ export function publicEnvironmentChatText(text: string, home: string | null): st
   const shown = steps(flags, [...HEADER_STEPS, ...shared]);
   if (hasUnredactedSecret(shown.text)) return ENVIRONMENT_CHAT_WITHHELD;
   // The scan reads the first text, so it can only hide more than the rules above.
-  out = hideAlso(shown, [...valueSpans(first.text, FLAG_VALUE), ...valueSpans(first.text, HEADER_VALUE)]);
+  out = hideAlso(shown, [...valueSpans(first.text, FLAG_VALUE), ...valueSpans(first.text, HEADER_VALUE), ...valueSpans(first.text, ENTRY_VALUE)]);
   return hasUnredactedSecret(out) || [...out].length > PUBLIC_TEXT_MAX_CHARS ? ENVIRONMENT_CHAT_WITHHELD : out;
 }
 
