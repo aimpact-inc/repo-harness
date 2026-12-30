@@ -20,20 +20,6 @@ import { hashManagedTree } from "../src/effects/managed-tree";
 const ROOT = join(import.meta.dir, "..");
 
 describe("workflow contract manifest", () => {
-  test("registers the closed cutover closure protocol", () => {
-    const contract = JSON.parse(readFileSync(join(ROOT, "assets/workflow-contract.v1.json"), "utf8"));
-    expect(contract.cutoverClosure).toEqual({
-      protocol: 1,
-      categories: ["old_implementation", "callers", "fallback", "tests", "docs_and_projections", "compatibility_expiry"],
-      dispositions: ["removed", "migrated", "retained_with_reason", "not_applicable"],
-      selectorKinds: ["path", "relation", "symbol"],
-      errorCodes: ["refactor_closure_residue", "refactor_closure_incomplete", "refactor_closure_missing"],
-      authority: "scripts/cutover-closure.ts",
-      evidenceKind: "cutover_closure",
-    });
-    expect(contract.helpers.scripts).toContain("cutover-closure.ts");
-  });
-
   test("helper inventory should come from the workflow contract", () => {
     const contract = loadWorkflowContract(join(ROOT, "assets/workflow-contract.v1.json"));
     expect(contract.helpers.runtimeDirectory).toBe("package:scripts");
@@ -51,13 +37,17 @@ describe("workflow contract manifest", () => {
     expect(contract.helpers.scripts).not.toContain("context-budget.ts");
     expect(contract.helpers.scripts).toContain("capability-resolver.ts");
     expect(contract.helpers.scripts).not.toContain("architecture-event.ts");
-    expect(contract.helpers.scripts).toContain("capability-config.ts");
+    expect(contract.helpers.scripts).not.toContain("capability-config.ts");
     expect(contract.helpers.scripts).not.toContain("architecture-queue.sh");
     expect(contract.helpers.scripts).not.toContain("archive-architecture-request.sh");
     expect(contract.helpers.scripts).not.toContain("context-contract-sync.sh");
     expect(contract.helpers.scripts).not.toContain("prepare-codex-handoff.sh");
     expect(contract.helpers.scripts).not.toContain("codex-handoff-resume.sh");
-    expect(contract.helpers.scripts).toContain("select-agent-context-blocks.sh");
+    expect(contract.helpers.scripts).not.toContain("select-agent-context-blocks.sh");
+    expect(contract.helpers.scripts).not.toContain("cutover-closure.ts");
+    expect(contract.helpers.scripts).not.toContain("decision-trail.ts");
+    expect(contract.helpers.scripts).not.toContain("evidence-gc.ts");
+    expect(contract.helpers.scripts).not.toContain("new-spec.sh");
     expect(contract.helpers.scripts).not.toContain("check-brain-manifest.sh");
     expect(contract.helpers.scripts).not.toContain("sync-brain-docs.sh");
     expect(contract.helpers.scripts).toContain("check-deploy-sql-order.sh");

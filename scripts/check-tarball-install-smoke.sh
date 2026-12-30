@@ -462,8 +462,6 @@ STANDALONE_REPO="$TMP_DIR/standalone-capability-repo"
 mkdir -p "$STANDALONE_REPO/scripts" "$STANDALONE_REPO/.ai/context" "$STANDALONE_REPO/apps/web"
 cp "$APP_DIR/node_modules/repo-harness/assets/templates/helpers/capability-resolver.ts" \
   "$STANDALONE_REPO/scripts/capability-resolver.ts"
-cp "$APP_DIR/node_modules/repo-harness/scripts/capability-config.ts" \
-  "$STANDALONE_REPO/scripts/capability-config.ts"
 cat >"$STANDALONE_REPO/.ai/context/capabilities.json" <<'REGISTRY_EOF'
 {
   "version": 1,
@@ -488,7 +486,6 @@ git -C "$STANDALONE_REPO" init -q -b main
 (cd "$ROOT" && node node_modules/typescript/bin/tsc \
   --ignoreConfig --noEmit --module Preserve --moduleResolution Bundler \
   --target ES2022 --strict --skipLibCheck --types bun-types \
-  "$STANDALONE_REPO/scripts/capability-config.ts" \
   "$STANDALONE_REPO/scripts/capability-resolver.ts")
 (cd "$STANDALONE_REPO" && bun scripts/capability-resolver.ts match \
   --path apps/web/index.ts --format json) >"$TMP_DIR/capability-match.json"

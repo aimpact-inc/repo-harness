@@ -48,14 +48,11 @@ import { readParkedItems } from '../src/effects/board/attention-inbox/post';
 import { renderMergeHoldComment, renderMergeHoldReleaseComment } from '../src/core/board/merge-hold';
 import {
   autopilotStatePath,
-  migrateAutopilotState,
   readAutopilotState,
   recordBoardDispatch,
   startAutopilot,
   stopAutopilot,
 } from '../src/effects/board/seats-dispatch/autopilot-store';
-import { migrateAutopilotStates } from '../src/cli/commands/global-runtime/configuration';
-import { runTransactionalRuntimeRefresh } from '../src/cli/runtime-transaction';
 import { registerRepoHarnessRepo } from '../src/effects/repo-registry';
 import { boardGraphqlFixture } from './helpers/board-rest-fixture';
 import { commitAll, initGitRepo, run, tmpWorkspace } from './helpers/repo-fixture';
@@ -242,64 +239,6 @@ test('local autopilot store writes 0600 atomic state in git-common-dir shared ac
   rmSync(started.path);
   symlinkSync(decoy, started.path);
   expect(() => readAutopilotState(repo)).toThrow('not a regular file');
-});
-
-test('rh update strips the retired auto-pilot fields once, and a read before that names rh update', () => {
-  const repo = createTempGitRepo();
-  const { path, state } = startAutopilot({ repo_root: repo, source: AUTOPILOT_LOCAL_AUTHORITY, now: new Date('2026-12-20T10:00:00.000Z') });
-  const { protocol, enabled, ...rest } = state;
-  const stored = `${JSON.stringify({ protocol, enabled, cadence_minutes: 45, ...rest, target_parallel_workers: 3, last_advisor_tick_at: '2026-12-21T09:00:00.000Z' }, null, 4)}\n`;
-  writeFileSync(path, stored, { mode: 0o600 });
-  const read = () => { try { readAutopilotState(repo); } catch (error) { return error as AutopilotError; } throw new Error('the unmigrated state was read'); };
-  expect(read()).toMatchObject({ code: 'autopilot_state_migration_required' });
-  expect(read().message).toContain('rh update');
-
-  const backups: string[] = [];
-  migrateAutopilotState(repo, (target, text) => { expect(target).toBe(path); backups.push(text); });
-  expect(backups).toEqual([stored]);
-  expect(readFileSync(path, 'utf8')).toBe(stored
-    .replace('    "cadence_minutes": 45,\n', '')
-    .replace(',\n    "last_advisor_tick_at": "2026-12-21T09:00:00.000Z"', ''));
-  expect(readAutopilotState(repo).state).toEqual({ ...state, target_parallel_workers: 3 });
-  // A migrated file, and a repository with no file, change nothing.
-  migrateAutopilotState(repo, () => { throw new Error('a second backup'); });
-  const fresh = createTempGitRepo();
-  migrateAutopilotState(fresh, () => { throw new Error('a backup of a missing file'); });
-  expect(readAutopilotState(fresh).exists).toBe(false);
-
-  // A file that it cannot parse, or with another unknown field, stays as it is.
-  for (const broken of ['{ "cadence_minutes": ', stored.replace('"enabled"', '"other": 1,\n    "enabled"')]) {
-    writeFileSync(path, broken);
-    expect(() => migrateAutopilotState(repo, () => { throw new Error('a backup of a refused file'); })).toThrow(AutopilotError);
-    expect(readFileSync(path, 'utf8')).toBe(broken);
-  }
-});
-
-test.each(['a later repository', 'a later update step'])('a failed rh update puts the auto-pilot state back when %s fails', (failure) => {
-  const home = tmpWorkspace('rh-autopilot-update-');
-  cleanupPaths.push(home);
-  const env = { ...process.env, HOME: home, USERPROFILE: home, REPO_HARNESS_HOME: join(home, '.repo-harness') };
-  const [first, last] = [createTempGitRepo(), createTempGitRepo()];
-  registerRepoHarnessRepo(first, 'manual', { env, requireAdopted: false });
-  const { path, state } = startAutopilot({ repo_root: first, source: AUTOPILOT_LOCAL_AUTHORITY });
-  const stored = `${JSON.stringify({ ...state, cadence_minutes: 45, last_advisor_tick_at: null }, null, 2)}\n`;
-  writeFileSync(path, stored, { mode: 0o600 });
-  if (failure === 'a later repository') {
-    startAutopilot({ repo_root: last, source: AUTOPILOT_LOCAL_AUTHORITY });
-    writeFileSync(autopilotStatePath(last), '{ "cadence_minutes": ');
-  }
-
-  let detail = '';
-  const result = runTransactionalRuntimeRefresh({ env, cwd: last, updateMode: true, hostAdapters: false, plugins: [] }, () => {
-    try { detail = migrateAutopilotStates(env, last).join(); } catch (error) { detail = (error as Error).message; }
-    expect(readAutopilotState(first).state).toEqual(state);
-    return { exitCode: 1, steps: [], lines: [], stdout: '', stderr: 'a later step failed' };
-  });
-  expect(result.exitCode).toBe(1);
-  expect(readFileSync(path, 'utf8')).toBe(stored);
-  if (process.platform !== 'win32') expect(statSync(path).mode & 0o777).toBe(0o600);
-  const backup = /[^ ,]+-update/u.exec(detail)?.[0];
-  expect(readFileSync(backup!, 'utf8')).toBe(stored);
 });
 
 test('CLI rh autopilot start|stop|status handles stop reason, last dispatch, JSON/text output, and parked list', async () => {

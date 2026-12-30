@@ -269,7 +269,7 @@ describe("capability source: archcontext file-source parity", () => {
         const refused = runStandaloneResolver(projectedCwd, [...command]);
         expect(refused.status, command.join(" ")).toBe(2);
         expect(refused.stdout).toBe("");
-        expect(refused.stderr).toContain('capability_source "archcontext" needs the packaged resolver; run rh capability resolve');
+        expect(refused.stderr).toContain('capability_source "archcontext" needs the packaged resolver; run rh arch validate');
       }
     } finally {
       rmSync(projectedCwd, { recursive: true, force: true });
@@ -488,7 +488,6 @@ describe("capability source: no fallback in either direction", () => {
       const { checkArchitectureProjectionSelection } = await import(${JSON.stringify(join(ROOT, "src/cli/commands/doctor.ts"))});
       const { pathOwners } = await import(${JSON.stringify(join(ROOT, "src/effects/board/collect.ts"))});
       const { resolveCapabilityOwnership } = await import(${JSON.stringify(join(ROOT, "src/effects/state/state-capability-ownership.ts"))});
-      const { runCapabilityContextStatus } = await import(${JSON.stringify(join(ROOT, "src/cli/commands/capability.ts"))});
       const { collectArchitectureNotice } = await import(${JSON.stringify(join(ROOT, "src/cli/hook/hook-protocol.ts"))});
       const message = (run) => { try { run(); return "returned"; } catch (error) { return error.message; } };
       const ownership = (await import(${JSON.stringify(join(ROOT, "src/effects/architecture/providers.ts"))})).ARCHITECTURE_PROVIDERS.ownership;
@@ -496,7 +495,6 @@ describe("capability source: no fallback in either direction", () => {
       const consumers = () => ({
         stillUnavailable: architecturePort("ownership").status,
         effectiveState: message(() => resolveCapabilityOwnership(process.cwd(), "HEAD")),
-        capabilityContext: message(() => runCapabilityContextStatus(process.cwd())),
         notice: collectArchitectureNotice(process.cwd(), () => null, {}),
         doctor: checkArchitectureProjectionSelection({ HOME: process.cwd() }),
         board: pathOwners({ repo_root: process.cwd() }, [{ state: "open", files: ["apps/web/page.tsx"] }]),
@@ -517,7 +515,7 @@ describe("capability source: no fallback in either direction", () => {
         [notSelected, "ARCHITECTURE_PLUGIN_NOT_SELECTED", "the architecture plugin is not selected; run: rh install"],
       ] as const) {
         expect(rows.stillUnavailable, code).toBe("unavailable");
-        for (const row of ["effectiveState", "capabilityContext"] as const) expect(rows[row], `${code} ${row}`).toContain(message);
+        expect(rows.effectiveState, `${code} effectiveState`).toContain(message);
         expect(rows.board, code).toEqual({ status: "unavailable", reason: code });
       }
       expect(missing.notice).toEqual({ diagnostics: "repo-harness: architecture notice unavailable: no architecture notice provider is registered in this process\n" });

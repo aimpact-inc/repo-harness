@@ -25,12 +25,6 @@ import {
   type UpgradeDecision,
   type UpgradeDecisionKind,
 } from '../../effects/upgrade/operator-decisions';
-import {
-  formatLegacyWorktreeOutcome,
-  runLegacyWorktreeCleanup,
-  type LegacyWorktreeCandidate,
-  type LegacyWorktreeOutcome,
-} from '../../effects/upgrade/legacy-worktree-cleanup';
 import { ensureCheckoutBackupDirectory, FS_TRANSACTION_BACKUP_ROOT } from '../../effects/checkout-filesystem';
 import { isRepoHarnessSourceCheckout } from '../../effects/source-checkout';
 import { planProjectIgnore } from '../../effects/adoption/standard-plan';
@@ -66,7 +60,7 @@ import { sha256Prefixed } from '../../core/evidence/sha256';
 import { recordBlockRecovery } from '../../effects/host-config/block-recovery';
 import { repositoryConfigPaths, repositoryTargetRefusal, resolveHostConfigRepository } from '../../effects/host-config/repository';
 import { withoutReleasedRootRules } from '../../effects/upgrade/released-values';
-import { recordedCodegraphRetirementHosts } from '../installer/codegraph-retirement';
+import { hasRecordedAntigravityState } from '../installer/targets/antigravity';
 import { globalContextPath, globalRuntimeContextHosts, type GlobalContextHost } from '../installer/global-context';
 import { observeEntryIdentity } from '../../effects/host-config/whole-path';
 
@@ -76,14 +70,10 @@ export const UPGRADE_AUDIT_MAX_RECORDS = 100;
 export interface UpgradeOptions {
   /** Selects the repository. */
   readonly cwd?: string;
-  /** The caller's checkout; legacy worktree cleanup never removes it. Defaults to the process cwd. */
-  readonly callerCwd?: string;
   readonly home?: string;
   readonly packageRoot?: string;
   readonly scope?: 'project' | 'global' | 'all';
   readonly apply?: boolean;
-  /** False skips the legacy sibling worktree check and removal. Default true. */
-  readonly legacyWorktreeCleanup?: boolean;
   readonly env?: NodeJS.ProcessEnv;
 }
 
@@ -92,8 +82,6 @@ export interface UpgradeDependencies {
   readonly beforeRemove?: (item: LeftoverItem) => void;
   /** Runs after the real copy, before staging and source fences. */
   readonly afterStage?: (item: LeftoverItem, staging: string) => void;
-  /** Runs before each legacy worktree removal. */
-  readonly beforeLegacyWorktreeRemove?: (candidate: LegacyWorktreeCandidate) => void;
 }
 
 export interface UpgradeResult {
@@ -110,7 +98,6 @@ export interface UpgradeResult {
   readonly operatorKept: readonly LeftoverItem[];
   readonly transactionId?: string;
   readonly backupPath?: string;
-  readonly legacyWorktrees?: LegacyWorktreeOutcome;
   readonly error?: string;
 }
 
@@ -278,7 +265,7 @@ export function requireRootRuleHosts(root: string, env: NodeJS.ProcessEnv, items
     const ledger = readLedger(paths);
     const pi = state.plugins.some(plugin => plugin.id === 'pi') || Boolean(ledger.files[piGlobalRulesHostPath(env, paths)]);
     const hosts = new Set<GlobalContextHost>(globalRuntimeContextHosts(state.profile === 'cloud' ? 'claude' : 'both', pi));
-    for (const host of recordedCodegraphRetirementHosts(env, paths, ledger, 'both')) hosts.add(host);
+    if (hasRecordedAntigravityState(env)) hosts.add('antigravity');
     const home = requireHome(env);
     for (const host of hosts) {
       const requested = globalContextPath(home, host);
@@ -543,13 +530,6 @@ function applyLocked(
     backupPath: hostBackup?.backup_root ?? (error ? projectBackup?.backup_root : undefined), ...(error ? { error } : {}) };
 }
 
-function withLegacyWorktrees(result: UpgradeResult, outcome: LegacyWorktreeOutcome | undefined): UpgradeResult {
-  if (!outcome || (outcome.candidates.length === 0 && !outcome.error)) return result;
-  const pending = !result.apply && outcome.candidates.some((candidate) => candidate.verdict === 'remove' || candidate.verdict === 'deferred');
-  const error = result.error ?? outcome.error;
-  return { ...result, legacyWorktrees: outcome, exitCode: result.exitCode === 1 || pending || outcome.error ? 1 : 0, ...(error ? { error } : {}) };
-}
-
 export function runUpgrade(opts: UpgradeOptions = {}, dependencies: UpgradeDependencies = {}): UpgradeResult {
   const apply = opts.apply === true;
   try {
@@ -573,8 +553,6 @@ export function runUpgrade(opts: UpgradeOptions = {}, dependencies: UpgradeDepen
     if (ignore && !ignore.update.ok) throw new Error(ignore.update.error);
     const emptyResult: UpgradeResult = { items, apply, exitCode: apply ? 0 : items.some((item) => item.advisory !== true || item.action !== 'report') ? 1 : 0,
       removedPaths: [], refreshedPaths: [], keptPaths: [...new Set(items.filter((item) => !removable(item)).map((item) => item.path))], operatorKept };
-    const callerCwd = resolve(opts.callerCwd ?? process.cwd());
-    // A failed leftover apply leaves the legacy worktrees in place and reports them.
     const finish = (result: UpgradeResult): UpgradeResult => {
       if (ignore?.update.changed && !result.error) {
         const path = join(cwd, '.gitignore');
@@ -595,9 +573,7 @@ export function runUpgrade(opts: UpgradeOptions = {}, dependencies: UpgradeDepen
       }
       const owned = installOwnershipReader(env)();
       const unrecorded = result.items.some(item => item.location === 'global' && item.action === 'report' && item.sourcePath !== undefined && !owned(item.path));
-      const outcome = withLegacyWorktrees(result, scope === 'global' || opts.legacyWorktreeCleanup === false ? undefined
-        : runLegacyWorktreeCleanup(cwd, callerCwd, env, apply && !result.error, { beforeRemove: dependencies.beforeLegacyWorktreeRemove }));
-      return unrecorded ? { ...outcome, status: 'partial', next: 'Run rh update. Back up any skill path that stays unrecorded before running rh install.' } : outcome;
+      return unrecorded ? { ...result, status: 'partial', next: 'Run rh update. Back up any skill path that stays unrecorded before running rh install.' } : result;
     };
     if (!apply || !items.some(removable)) return finish(emptyResult);
     return finish(withRuntimeTransactionLock(globalRuntimeScope(env), (lock) => {
@@ -628,7 +604,6 @@ export function formatUpgradeResult(result: UpgradeResult, asJson = false): stri
     lines.push(`Operator kept (${UPGRADE_DECISIONS_PATH}):`);
     for (const item of result.operatorKept) lines.push(`  ${item.path}`);
   }
-  if (result.legacyWorktrees) lines.push(...formatLegacyWorktreeOutcome(result.legacyWorktrees));
   if (result.backupPath) lines.push(`Backup: ${result.backupPath}`);
   if (result.status === 'partial') lines.push('Partial: unrecorded skill paths were kept. ' + result.next);
   if (result.error) lines.push(`Failed: ${result.error}`);
@@ -649,14 +624,7 @@ export function formatUpgradeSummaryLine(result: UpgradeResult): string {
   const ignorePending = !result.apply && result.ignoreNotice !== undefined;
   const parts = ignorePending && !result.items.length ? [] : [formatLegacyLeftoverSummary(result.items)];
   if (ignorePending) parts.push('Managed .gitignore block refresh pending');
-  const candidates = result.legacyWorktrees?.candidates ?? [];
-  const deferred = candidates.filter((candidate) => candidate.verdict === 'deferred').length;
-  const total = candidates.filter((candidate) => candidate.verdict === 'remove').length + deferred;
-  if (total > 0) {
-    const proof = deferred > 0 ? ` (${deferred} need${deferred === 1 ? 's' : ''} provider proof)` : '';
-    parts.push(`${total} legacy sibling worktree${total === 1 ? '' : 's'} can be removed${proof}`);
-  }
-  if (ignorePending || total > 0) parts.push('run rh upgrade --scope project --apply');
+  if (ignorePending) parts.push('run rh upgrade --scope project --apply');
   return parts.join('; ');
 }
 

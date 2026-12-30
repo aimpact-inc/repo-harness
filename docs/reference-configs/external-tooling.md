@@ -906,33 +906,29 @@ Exactly one source is read. There is no dual-read, no merge, and no fallback in
 either direction: under `archcontext` a missing model directory fails instead of
 falling back to the JSON registry, and under `registry` a present model
 directory is never consulted. Under `archcontext` the JSON registry is not
-writable, so `rh capability register add` refuses and points at the
-node files.
+writable, so edit the node files directly through an archctx ChangeSet.
 
 Capability metadata comes from one `export native --worktree` call to the
-package-local archctx for each command. `rh capability resolve`, `rh capability context`
-and `doctor` read the model only through this export. Hooks and Effective State
-never call the export. They take capability identity from the node id:
+package-local archctx for each command. `rh arch` and `doctor` read the model
+only through this export. Hooks take capability identity from the node id:
 `capability.<domain>.<name>` gives `<domain>-<name>` and its module document.
 Path ownership under `archcontext` comes only from the
 package-local archctx `resolve --paths-from` command. One process resolves one batch of
 paths. It runs in-process and reads no code-facts index. `SessionStart`
-architecture notices, `rh capability resolve match`, and `rh capability context`
-all use this route. If archctx cannot run, ownership reports the
+architecture notices and `rh arch resolve` use this route. If archctx cannot
+run, ownership reports the
 `capability_ownership:unavailable` blocker. A model fault or an ownership fault
 reports the `capability_registry:invalid` blocker. Under `registry`, a committed
 `docs/architecture/.projection-manifest.json` owns the module pages: a
 capability's `architecture_module` and `module_document` are the
 `entity-summary` page that the manifest projects for `capability.<domain>.<name>`,
-or `null`, and the registry value is not read. `rh capability resolve validate`
+or `null`, and the registry value is not read. `bun scripts/capability-resolver.ts validate`
 then reports a page under `docs/architecture/modules/` as an orphan only when
-the manifest does not project it. `rh capability context sync` shows the
-same page and writes no page path to the registry or the source-map file;
-stored page fields stay in those files and are not read. A read-only observation does not
+the manifest does not project it. A read-only observation does not
 start archctx. It reports `capability_ownership:unavailable`. The standalone helper copy
 in `assets/templates/helpers/` has no package-local archctx. Under `archcontext`
 it refuses every command with `capability_source "archcontext" needs the
-packaged resolver; run rh capability resolve`. From archctx
+packaged resolver; run rh arch validate`. From archctx
 0.8.1, `resolve` rejects a node that parses but breaks the node schema with
 `AC_SCHEMA_INVALID`, as the export readers do. Ownership resolution then reports
 the `capability_registry:invalid` blocker. A model ChangeSet can repair that node.
@@ -1264,7 +1260,7 @@ existing diagnostic codes. Shared anchors are not duplicates.
 
 ### Node/v2 export round-trip
 
-`rh capability resolve export --format archcontext-nodes-v2`
+`bun scripts/capability-resolver.ts export --format archcontext-nodes-v2`
 emits complete `archcontext.node/v2` capability nodes. Existing directory
 prefixes become explicit `<dir>/**` selectors, while file prefixes remain exact.
 The exported `extensions.contractFiles`, `lspProfile`, and `verification` fields

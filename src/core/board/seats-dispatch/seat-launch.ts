@@ -115,7 +115,7 @@ export const AGY_WORKER_COMMAND_PREFIXES: readonly string[] = [
   'gh issue view', 'gh issue list', 'gh run view', 'gh run list',
   'rh arch projection status', 'rh arch projection slice', 'rh arch prepare', 'rh arch checkpoint',
   'rh arch complete', 'rh arch verify', 'rh arch debt', 'rh arch refactor verify', 'rh arch refactor resolve',
-  'rh capability resolve', 'rh doctor', 'rh quota', 'rh seats pool', 'rh mail', 'rh ask', 'rh run',
+  'rh doctor', 'rh quota', 'rh seats pool', 'rh mail', 'rh ask', 'rh run',
   'bash scripts/check-ci.sh', 'bun', 'node', 'npm',
   'rg', 'ls', 'cat',
 ];

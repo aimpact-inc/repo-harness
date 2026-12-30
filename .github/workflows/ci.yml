@@ -492,7 +492,7 @@ jobs:
           tests/preload-home-isolation.test.ts \
           tests/effects/windows-job-controller.test.ts \
           tests/effects/operator-task-context.test.ts \
-          tests/cli/windows-protected-helper-runtime-smoke.test.ts tests/evidence-checkpoint.test.ts \
+          tests/cli/windows-protected-helper-runtime-smoke.test.ts \
           tests/unit/windows-protected-helper-platform-contract.test.ts \
           tests/unit/exclusive-directory-lock-owner-identity.test.ts
       - name: Run smoke with each installed internal Git first on PATH
