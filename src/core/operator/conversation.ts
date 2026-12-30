@@ -646,12 +646,16 @@ function checkPart(value: unknown): void {
   }
 }
 
-function checkThread(value: unknown, worker: boolean): string {
+function checkThread(value: unknown, worker: boolean): {
+  readonly thread_id: string;
+  readonly binding: string;
+  readonly seat_ref: string | null;
+} {
   const thread = d.obj(value, [
     'thread_id', 'binding', 'seat_ref', 'issue', 'host', 'availability', 'messages', 'source_truncated', 'omitted_messages', 'activity', 'plan',
   ], 'thread');
-  d.match(thread.binding, /^binding_[0-9a-f]{64}$/u, 'binding');
-  d.nullable(thread.seat_ref, ref => d.match(ref, /^seat_[0-9a-f]{32}$/u, 'seat ref'));
+  const binding = d.match(thread.binding, /^binding_[0-9a-f]{64}$/u, 'binding');
+  const seat_ref = d.nullable(thread.seat_ref, ref => d.match(ref, /^seat_[0-9a-f]{32}$/u, 'seat ref'));
   checkIssue(thread.issue);
   if (!worker && thread.issue !== null) invalid();
   d.oneOf(thread.host, SESSION_LOG_HOSTS, 'host');
@@ -710,7 +714,7 @@ function checkThread(value: unknown, worker: boolean): string {
       d.oneOf(step.status, PLAN_STATUSES, 'step status');
     }
   }
-  return threadId(thread.thread_id);
+  return { thread_id: threadId(thread.thread_id), binding, seat_ref };
 }
 
 /** Refuse a page with any other field, identity, unfiltered text or size. */
@@ -719,9 +723,12 @@ export function decodeOperatorConversation(value: unknown): OperatorConversation
   if (page.protocol !== OPERATOR_CONVERSATION_PROTOCOL || page.kind !== OPERATOR_CONVERSATION_KIND) invalid();
   d.match(page.repository_id, REPOSITORY_ID, 'repository');
   if (bytesOf(page) > CONVERSATION_MAX_BYTES) invalid();
-  const ids = list(page.workers, CONVERSATION_MAX_WORKERS).map(thread => checkThread(thread, true));
-  if (page.orchestrator !== null) ids.push(checkThread(page.orchestrator, false));
-  if (new Set(ids).size !== ids.length) invalid();
+  const threads = list(page.workers, CONVERSATION_MAX_WORKERS).map(thread => checkThread(thread, true));
+  if (page.orchestrator !== null) threads.push(checkThread(page.orchestrator, false));
+  const ids = threads.map(thread => thread.thread_id);
+  const bindings = threads.map(thread => thread.binding);
+  const seats = threads.flatMap(thread => thread.seat_ref === null ? [] : [thread.seat_ref]);
+  if (new Set(ids).size !== ids.length || new Set(bindings).size !== bindings.length || new Set(seats).size !== seats.length) invalid();
   return value as OperatorConversationV1;
 }
 

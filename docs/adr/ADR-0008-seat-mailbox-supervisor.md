@@ -361,9 +361,20 @@ decision, an answer to a question, a confirmation, a dispatch or a merge
 instruction.
 
 When a step needs the owner's authority, Desktop focuses the orchestrator pane
-and types nothing. A `busy` or `audit_unavailable` refusal happens before focus
-and allows a deliberate retry. A missing confirmation leaves the focus result
-uncertain. The owner gives the authority in that pane.
+and types nothing. Desktop can also focus the Herdr pane of any bound worker
+thread shown on the current conversation page, and types nothing there. Each
+focus request sends only the displayed binding, never a terminal address.
+Before focusing, the Operator proves the current assignment, session, bound
+host and checkout terminal again. Feedback stays limited to the orchestrator; a
+feedback request with a worker binding is refused before execution. A worker
+window that cannot be confirmed (it may have closed or belong to another task)
+returns a 409 `conversation_pane_unavailable` refusal and keeps the
+conversation view and draft in place. A worker that leaves the list is removed
+from the page, and a new or changed target or a lost orchestrator ends the
+view. A `busy` or `audit_unavailable` refusal happens before focus and allows a
+deliberate retry. A missing confirmation leaves the focus result uncertain and
+is not retried. The owner gives any authority or direct input in the focused
+pane.
 
 ### Orchestrator input evidence and restart authority
 

@@ -803,4 +803,156 @@ describe("Repository conversation", () => {
     await app.press("id:office-thing-orchestrator");
     expect(app.shows("id:office-open-conversation")).toBe(false);
   });
+
+  test("focuses a bound worker pane from its thread view, disables unbound workers, and isolates focus notes", async () => {
+    const { app, bodies } = await openConversation({
+      read: () => ok(CONVERSATION),
+      focus: () => ({ ...ok({ status: "focused" }), delayMs: 3_000 }),
+    }, 900, () => THREAD_REPLIES);
+    await app.waitFor(`id:conversation-worker-${threadId("4")}`);
+
+    // An unbound worker (#815) has no terminal to focus.
+    await app.press(`id:conversation-worker-${threadId("4")}`);
+    await app.waitFor("id:conversation-worker-open-pane");
+    expect(app.enabled("id:conversation-worker-open-pane")).toBe(false);
+    await expect(app.press("id:conversation-worker-open-pane")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+
+    // A bound worker (#812) sends only its binding and shows its own focus states.
+    await app.press("id:conversation-back");
+    await app.press(`id:conversation-worker-${threadId("1")}`);
+    await app.waitFor("id:conversation-worker-open-pane");
+    expect(app.enabled("id:conversation-worker-open-pane")).toBe(true);
+    await app.press("id:conversation-worker-open-pane");
+    expect(app.enabled("id:conversation-worker-open-pane")).toBe(false);
+    await expect(app.press("id:conversation-worker-open-pane")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+    await app.waitFor(`id:conversation-workers >> text:${en("conversation.worker.pane.done")}`);
+    expect(app.texts("id:conversation-worker-focus-note")).toEqual([en("conversation.worker.pane.done")]);
+    expect(bodies("focus")).toEqual([
+      { repository_id: FIRST, binding: binding("1"), request_id: "00000000-0000-4000-8000-000000000001" },
+    ]);
+    expect(bodies("feedback")).toEqual([]);
+    expect(app.shows("id:conversation-focus-note")).toBe(false);
+
+    // Another worker thread does not inherit the first worker's focus note.
+    await app.press("id:conversation-back");
+    await app.press(`id:conversation-worker-${threadId("2")}`);
+    await app.waitFor("id:conversation-worker-open-pane");
+    expect(app.shows("id:conversation-worker-focus-note")).toBe(false);
+  });
+
+  test("keeps the page and draft when a worker pane closed, and never retries an uncertain worker focus", async () => {
+    const answers = [
+      refuse(409, "conversation_pane_unavailable", "This worker window cannot be confirmed. It may have closed or belong to another task."),
+      refuse(503, "busy", "Another write to this target is running."),
+      refuse(409, "reconcile_required"),
+      refuse(403, "conversation_access_ended"),
+    ];
+    const { app, clock, bodies } = await openConversation({
+      read: () => ok(CONVERSATION),
+      focus: () => answers.shift() ?? ok({ status: "focused" }),
+    }, 900, () => THREAD_REPLIES);
+    await app.waitFor(`id:conversation-worker-${threadId("1")}`);
+    await app.type("id:conversation-input", "Keep this draft untouched");
+    await app.press(`id:conversation-worker-${threadId("1")}`);
+    await app.waitFor("id:conversation-worker-open-pane");
+
+    // 409 pane unavailable shows its reason while the conversation, worker thread and draft stay.
+    await app.press("id:conversation-worker-open-pane");
+    await app.waitFor(`id:conversation-workers >> text:${en("conversation.pane.refused")}. ${en("conversation.refused.pane")}`);
+    expect(app.texts("id:conversation-worker-focus-note")).toEqual([`${en("conversation.pane.refused")}. ${en("conversation.refused.pane")}`]);
+    expect(app.texts().join("\n")).not.toContain("Try later.");
+    expect(app.shows("id:conversation-worker-thread")).toBe(true);
+    expect(app.shows("id:conversation-orchestrator-thread")).toBe(true);
+    expect(app.shows("id:conversation-problem-ended")).toBe(false);
+    expect(app.shows("id:conversation-draft-moved")).toBe(false);
+    expect(app.value("id:conversation-input")).toBe("Keep this draft untouched");
+
+    // Pre-execution 503 keeps the page and draft and lets the user press again.
+    await app.press("id:conversation-worker-open-pane");
+    await app.waitFor(`id:conversation-workers >> text:${en("conversation.pane.refused")}. ${en("write.refused.busy")}`);
+    expect(app.shows("id:conversation-worker-thread")).toBe(true);
+    expect(app.value("id:conversation-input")).toBe("Keep this draft untouched");
+    expect(app.enabled("id:conversation-worker-open-pane")).toBe(true);
+
+    // Uncertain focus keeps the page and never retries automatically.
+    await app.press("id:conversation-worker-open-pane");
+    await app.waitFor(`id:conversation-workers >> text:${en("conversation.pane.unknown")}`);
+    expect(app.texts().join("\n")).not.toContain(en("conversation.pane.refused"));
+    expect(app.shows("id:conversation-worker-thread")).toBe(true);
+    expect(app.value("id:conversation-input")).toBe("Keep this draft untouched");
+    await clock.runFor(5_000);
+    expect(bodies("focus")).toHaveLength(3);
+
+    // A 403 ended grant still ends the page and stops reads while keeping the draft.
+    await app.press("id:conversation-worker-open-pane");
+    await app.waitFor("id:conversation-problem-ended");
+    expect(app.value("id:conversation-input")).toBe("Keep this draft untouched");
+    const reads = bodies("read").length;
+    await clock.runFor(5_000);
+    expect(bodies("read")).toHaveLength(reads);
+    expect(bodies("focus")).toHaveLength(4);
+  });
+
+  test("retains a departed worker's focus refusal or uncertain result in the worker list in both arrival orders", async () => {
+    let workers = CONVERSATION.workers;
+    const answers: FixtureReply[] = [
+      refuse(409, "conversation_pane_unavailable"),
+      { ...refuse(409, "reconcile_required"), delayMs: 3_000 },
+      ok({ status: "focused" }),
+      refuse(409, "conversation_pane_unavailable"),
+    ];
+    const { app, clock, chooseRepository } = await openConversation({
+      read: ({ repository_id }) => ok(repository_id === FIRST ? { ...CONVERSATION, workers } : page(SECOND)),
+      focus: () => answers.shift() ?? ok({ status: "focused" }),
+    }, 900, () => THREAD_REPLIES);
+    await app.waitFor(`id:conversation-worker-${threadId("1")}`);
+    await app.type("id:conversation-input", "Draft stays across departure");
+
+    // Order 1: focus refusal arrives before the refresh removes the worker thread.
+    await app.press(`id:conversation-worker-${threadId("1")}`);
+    await app.waitFor("id:conversation-worker-open-pane");
+    await app.press("id:conversation-worker-open-pane");
+    await app.waitFor(`id:conversation-workers >> text:${en("conversation.pane.refused")}. ${en("conversation.refused.pane")}`);
+    workers = CONVERSATION.workers.filter((worker) => worker.issue !== 812);
+    await app.waitFor("id:conversation-worker-focus-departed");
+    expect(app.shows("id:conversation-worker-thread")).toBe(false);
+    expect(app.shows("id:conversation-worker-open-pane")).toBe(false);
+    expect(app.shows("id:conversation-worker-focus-departed >> text:#812 切换仓库后清空旧消息")).toBe(true);
+    expect(
+      app.shows(`id:conversation-worker-focus-departed >> text:${en("conversation.pane.refused")}. ${en("conversation.refused.pane")}`),
+    ).toBe(true);
+    expect(app.value("id:conversation-input")).toBe("Draft stays across departure");
+    await app.press("id:conversation-worker-focus-dismiss");
+    expect(app.shows("id:conversation-worker-focus-departed")).toBe(false);
+
+    // Order 2: refresh removes the worker thread before the focus answer arrives.
+    await app.press(`id:conversation-worker-${threadId("2")}`);
+    await app.waitFor("id:conversation-worker-open-pane");
+    await app.press("id:conversation-worker-open-pane");
+    workers = workers.filter((worker) => worker.issue !== 813);
+    await clock.runFor(1_500);
+    expect(app.shows("id:conversation-worker-thread")).toBe(false);
+    expect(app.shows("id:conversation-worker-focus-departed")).toBe(false);
+    await app.waitFor("id:conversation-worker-focus-departed");
+    expect(app.shows("id:conversation-worker-open-pane")).toBe(false);
+    expect(app.shows("id:conversation-worker-focus-departed >> text:#813 窄窗口布局")).toBe(true);
+    expect(app.shows(`id:conversation-worker-focus-departed >> text:${en("conversation.pane.unknown")}`)).toBe(true);
+
+    // A newer focus request replaces the departed worker notice.
+    await app.press("id:conversation-open-pane");
+    await app.waitFor(`text:${en("conversation.pane.done")}`);
+    expect(app.shows("id:conversation-worker-focus-departed")).toBe(false);
+
+    // Switching repository clears the departed worker notice.
+    await app.press(`id:conversation-worker-${threadId("3")}`);
+    await app.waitFor("id:conversation-worker-open-pane");
+    await app.press("id:conversation-worker-open-pane");
+    await app.waitFor(`id:conversation-workers >> text:${en("conversation.pane.refused")}. ${en("conversation.refused.pane")}`);
+    workers = workers.filter((worker) => worker.issue !== 814);
+    await app.waitFor("id:conversation-worker-focus-departed");
+    expect(app.shows("id:conversation-worker-focus-departed >> text:#814 界面文案")).toBe(true);
+    await chooseRepository(SECOND);
+    await app.waitFor("text:Plan the next wave.");
+    expect(app.shows("id:conversation-worker-focus-departed")).toBe(false);
+  });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
-  beginConversationRequest, buildOperatorConversation, conversationBinding, conversationReport, conversationThreadId, createConversationView,
+  beginConversationRequest, buildOperatorConversation, conversationBinding, conversationReport, conversationSeatRef, conversationThreadId, createConversationView,
   CONVERSATION_MAX_BYTES, CONVERSATION_MAX_MESSAGES, decodeOperatorConversation, projectConversationMessages,
   selectConversationRepository, settleConversationRequest,
   type ConversationLogMessage, type ConversationMessageV1, type ConversationProjectionV1, type ConversationThreadV1, type OperatorConversationV1,
@@ -397,6 +397,9 @@ describe('conversation page', () => {
     const valid = page(thread(said('Hello')), [thread(said('Work'), 'issue:4358')]);
     expect(decodeOperatorConversation(JSON.parse(JSON.stringify(valid)))).toEqual(valid);
     const main = valid.orchestrator!;
+    const second = valid.workers[0]!;
+    const third = thread(said('More'), 'issue:4359');
+    const seatA = conversationSeatRef(REPOSITORY, 't7k');
     const { source_truncated, ...missingFlag } = main;
     expect(source_truncated).toBe(false);
     const withText = (text: string) => ({ ...valid, orchestrator: { ...main, messages: [{ id: 'm0', role: 'assistant', parts: [{ kind: 'text', text, truncated: false }] }] } });
@@ -408,6 +411,10 @@ describe('conversation page', () => {
       { ...valid, orchestrator: { ...main, messages: [], source_truncated: true, availability: { state: 'available', source: 'pane' } } },
       { ...valid, orchestrator: { ...main, messages: [], source_truncated: true, availability: { state: 'unavailable', reason: 'source_unavailable' } } },
       null, { ...valid, repository_id: '123456' }, { ...valid, root: '/Users/synthetic' }, { ...valid, workers: [main] },
+      { ...valid, workers: [{ ...second, binding: main.binding }] },
+      { ...valid, workers: [second, { ...third, binding: second.binding }] },
+      { ...valid, orchestrator: { ...main, seat_ref: seatA }, workers: [{ ...second, seat_ref: seatA }] },
+      { ...valid, workers: [{ ...second, seat_ref: seatA }, { ...third, seat_ref: seatA }] },
       { ...valid, orchestrator: { ...main, session_id: 'native' } }, { ...valid, orchestrator: { ...main, seat_ref: 't7k' } }, { ...valid, orchestrator: { ...main, availability: { state: 'available', source: 'pane' } } },
       { ...valid, orchestrator: { ...main, availability: { state: 'unavailable', reason: 'source_unavailable' } } },
       withText('/Users/synthetic/repo'), withText('API_KEY=SYNTHETIC'), withText('\x1b[31mred'),

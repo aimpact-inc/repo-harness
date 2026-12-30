@@ -1,7 +1,7 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -312,12 +312,23 @@ test('four parallel sessions share a live proof and get a separate post-read pro
     expect(calls('grant_conversation')).toHaveLength(1);
   }
   const missing = live.pop()!;
-  expect((await post('read', refreshRead)).status).toBe(403);
+  const afterWorkerLeft = await post('read', refreshRead);
+  expect(afterWorkerLeft.status).toBe(200);
+  expect(decodeOperatorConversation(afterWorkerLeft.data).workers.map(t => t.host)).toEqual(['codex', 'pi']);
+  expect(decodeOperatorConversation(afterWorkerLeft.data).orchestrator).not.toBeNull();
+  expect(calls('revoke_conversation')).toHaveLength(0);
+  expect(state.sessions).toBe(11);
+  // A worker pane that returns after leaving still ends the view.
   live.push(missing);
   expect((await post('read', refreshRead)).status).toBe(403);
-  expect(state.sessions).toBe(8);
+  expect(state.sessions).toBe(11);
   expect(calls('revoke_conversation')).toHaveLength(1);
   expect(state.keyReads).toBe(1);
+  // A pinned orchestrator that disappears ends the view.
+  expect((await post('read', openRead)).status).toBe(200);
+  live.shift();
+  expect((await post('read', refreshRead)).status).toBe(403);
+  expect(calls('revoke_conversation')).toHaveLength(2);
 });
 
 test('only a pane that runs its bound host is in the roster, can take feedback or can get focus', async () => {
@@ -646,4 +657,301 @@ test('focus refuses a relabeled terminal and a binding from a closed view', asyn
   // Each of the two reads proves its orchestrator once. The refused focus reads the relabeled terminal once.
   expect(state.terminalReads).toBe(3);
   expect(state.focus).toEqual([]);
+});
+
+test('focuses a bound worker in a linked worktree without typing and refuses worker feedback before execution', async () => {
+  const { env, state, ports, post, calls, audit, route } = fixture();
+  const root = state.registration!.root;
+  const worktree = join(env.HOME!, 'wt-4358');
+  const admin = join(root, '.git', 'worktrees', 'wt-4358');
+  mkdirSync(worktree, { recursive: true });
+  mkdirSync(admin, { recursive: true });
+  writeFileSync(join(worktree, '.git'), `gitdir: ${admin}\n`);
+  writeFileSync(join(admin, 'commondir'), '../..\n');
+  writeFileSync(join(admin, 'gitdir'), `${join(worktree, '.git')}\n`);
+  const originalTerminal = ports.terminal;
+  const workerPane = (overrides: Partial<herdr.HcTerminal> = {}): herdr.HcTerminal => ({
+    address: worker.hc_address!, name: null, state: 'live',
+    labels: { [RH_LABEL.seat]: 'worker-neon-high', [RH_LABEL.repository]: worker.seat.repository_id, [RH_LABEL.issue]: '4358' },
+    turn: 1, pid: 33, foreground: { pid: 33, name: 'agy', argv: ['/opt/bin/agy'], cwd: worktree },
+    reason: null, status: { state: 'working', app: 'antigravity' }, ...overrides,
+  });
+  Object.assign(ports, {
+    terminal: async (address: string, options: Parameters<ConversationPorts['terminal']>[1]) =>
+      address === worker.hc_address ? workerPane() : originalTerminal(address, options),
+    app: (args: readonly string[]) => {
+      state.focus.push(args);
+      return { terminal: (JSON.parse(args[2]!) as { terminal: string }).terminal };
+    },
+  });
+  state.targets = [worker, target];
+  const page = decodeOperatorConversation((await post('read', openRead)).data);
+  const workerBinding = page.workers[0]!.binding;
+
+  // Feedback with a worker binding is refused before runOperatorWrite or any mailbox call.
+  const denied = await post('feedback', { ...selected, binding: workerBinding, request_id: randomUUID(), body: 'do not send' });
+  expect(denied).toMatchObject({ status: 403, data: { error: { code: 'conversation_feedback_not_allowed' } } });
+  expect(() => route.writeRoutes[0]!.decode({ ...selected, binding: workerBinding, body: 'do not send' }, [])).toThrow();
+  expect(calls('conversation_feedback')).toEqual([]);
+  expect(audit()).toEqual([]);
+
+  // Focusing the bound worker proves it again, focuses its terminal once and records no terminal address.
+  const request = { ...selected, binding: workerBinding, request_id: randomUUID() };
+  expect((await post('focus', request)).data).toEqual({ status: 'focused' });
+  expect((await post('focus', request)).data).toEqual({ status: 'focused' });
+  expect(state.focus).toEqual([['do', 'pane.focus', JSON.stringify({ terminal: worker.hc_address })]]);
+  expect(calls('conversation_feedback')).toEqual([]);
+  for (const raw of [worker.hc_address!, worker.seat.assignment_id, worker.seat.session_id, worker.native_session_id!, key]) {
+    expect(JSON.stringify(audit())).not.toContain(raw);
+  }
+
+  // A stale worker binding from a closed view focuses nothing.
+  await post('close');
+  await post('read', openRead);
+  expect((await post('focus', { ...selected, binding: workerBinding, request_id: randomUUID() })).status).toBe(403);
+  expect(state.focus).toHaveLength(1);
+});
+
+test('a closed, unbound or reassigned worker pane returns 409 and keeps the conversation view alive', async () => {
+  const { env, state, ports, post, calls } = fixture();
+  const root = state.registration!.root;
+  const elsewhere = join(env.HOME!, 'elsewhere');
+  mkdirSync(join(elsewhere, '.git'), { recursive: true });
+  const originalTerminal = ports.terminal;
+  const healthyWorker: herdr.HcTerminal = {
+    address: worker.hc_address!, name: null, state: 'live',
+    labels: { [RH_LABEL.seat]: 'worker-neon-high', [RH_LABEL.repository]: worker.seat.repository_id, [RH_LABEL.issue]: '4358' },
+    turn: 1, pid: 33, foreground: { pid: 33, name: 'agy', argv: ['/opt/bin/agy'], cwd: root },
+    reason: null, status: { state: 'working', app: 'antigravity' },
+  };
+  let workerTerminal: (() => herdr.HcTerminal) = () => healthyWorker;
+  Object.assign(ports, {
+    terminal: async (address: string, options: Parameters<ConversationPorts['terminal']>[1]) =>
+      address === worker.hc_address ? workerTerminal() : originalTerminal(address, options),
+  });
+  const unbound: MailboxAssignmentTarget = {
+    seat: { repository_id: '92341', role: 'worker', thread_id: 'issue:4359', assignment_id: 'unbound-gen', session_id: 'launch:1' },
+    host: 'claude', native_session_id: null, hc_address: null,
+  };
+  state.targets = [worker, unbound, target];
+  const page = decodeOperatorConversation((await post('read', openRead)).data);
+  const orchBinding = page.orchestrator!.binding;
+  const workerBinding = page.workers.find(item => item.issue === 4358)!.binding;
+  const unboundBinding = page.workers.find(item => item.issue === 4359)!.binding;
+
+  // Unbound worker has no terminal to focus.
+  expect(await post('focus', { ...selected, binding: unboundBinding, request_id: randomUUID() })).toMatchObject({
+    status: 409, data: { error: { code: 'conversation_pane_unavailable' } },
+  });
+
+  // Closed (dropped from roster) and reassigned workers return 409 without retiring the view.
+  for (const targets of [
+    [unbound, target],
+    [{ ...worker, seat: { ...worker.seat, assignment_id: 'reassigned' } }, unbound, target],
+    [{ ...worker, seat: { ...worker.seat, session_id: 'new-session' } }, unbound, target],
+    [{ ...worker, seat: { ...worker.seat, thread_id: 'issue:9999' } }, unbound, target],
+  ]) {
+    state.targets = targets;
+    expect(await post('focus', { ...selected, binding: workerBinding, request_id: randomUUID() })).toMatchObject({
+      status: 409, data: { error: { code: 'conversation_pane_unavailable' } },
+    });
+  }
+
+  // Pane closed at hc get, host exited, relabeled to another assignment or moved to another checkout.
+  state.targets = [worker, unbound, target];
+  for (const fail of [
+    () => { throw new Error('terminal not found'); },
+    () => exited(healthyWorker),
+    () => ({ ...healthyWorker, labels: { ...healthyWorker.labels, [RH_LABEL.issue]: '9999' } }),
+    () => ({ ...healthyWorker, labels: { ...healthyWorker.labels, [RH_LABEL.seat]: 'orchestrator' } }),
+    () => ({ ...healthyWorker, foreground: { ...healthyWorker.foreground!, cwd: elsewhere } }),
+  ]) {
+    workerTerminal = fail;
+    expect(await post('focus', { ...selected, binding: workerBinding, request_id: randomUUID() })).toMatchObject({
+      status: 409, data: { error: { code: 'conversation_pane_unavailable' } },
+    });
+  }
+
+  expect(state.focus).toEqual([]);
+  expect(calls('revoke_conversation')).toEqual([]);
+  // After the closed worker returns 409, a real refresh removes that worker and keeps the view alive.
+  state.targets = [unbound, target];
+  expect(await post('focus', { ...selected, binding: workerBinding, request_id: randomUUID() })).toMatchObject({
+    status: 409, data: { error: { code: 'conversation_pane_unavailable' } },
+  });
+  const refreshed = await post('read', refreshRead);
+  expect(refreshed.status).toBe(200);
+  const refreshedPage = decodeOperatorConversation(refreshed.data);
+  expect(refreshedPage.orchestrator?.binding).toBe(orchBinding);
+  expect(refreshedPage.workers.map(item => item.issue)).toEqual([4359]);
+  expect(calls('revoke_conversation')).toEqual([]);
+  // The removed worker binding is no longer a focus target, and orchestrator feedback still works.
+  expect((await post('focus', { ...selected, binding: workerBinding, request_id: randomUUID() })).status).toBe(403);
+  expect((await post('feedback', { ...selected, binding: orchBinding, request_id: randomUUID(), body: 'still here' })).data).toEqual({ status: 'sent' });
+  expect(calls('revoke_conversation')).toEqual([]);
+  expect(state.focus).toEqual([]);
+});
+
+test('a worker that leaves during a read is omitted from the published page and cannot be focused', async () => {
+  const { state, ports, post, calls } = fixture();
+  state.targets = [worker, target];
+  const opened = decodeOperatorConversation((await post('read', openRead)).data);
+  const orchBinding = opened.orchestrator!.binding;
+  const workerBinding = opened.workers[0]!.binding;
+
+  const originalRead = ports.readSession;
+  let dropAfterWorkerRead = true;
+  Object.assign(ports, {
+    readSession: async (input: Parameters<ConversationPorts['readSession']>[0]) => {
+      const session = await originalRead(input);
+      if (dropAfterWorkerRead && input.target.seat.role === 'worker') {
+        dropAfterWorkerRead = false;
+        state.targets = [target];
+        return { source: 'pane' as const, text: 'stale worker output' };
+      }
+      return session;
+    },
+  });
+  const reply = await post('read', refreshRead);
+  expect(reply.status).toBe(200);
+  expect(reply.content).not.toContain('stale worker output');
+  const page = decodeOperatorConversation(reply.data);
+  expect(page.orchestrator?.binding).toBe(orchBinding);
+  expect(page.workers).toEqual([]);
+  expect(calls('revoke_conversation')).toEqual([]);
+  expect((await post('focus', { ...selected, binding: workerBinding, request_id: randomUUID() })).status).toBe(403);
+  expect(state.focus).toEqual([]);
+});
+
+test('an unconfirmed worker focus stays uncertain and never retries', async () => {
+  const { state, ports, post, audit } = fixture();
+  const root = state.registration!.root;
+  const originalTerminal = ports.terminal;
+  Object.assign(ports, {
+    terminal: async (address: string, options: Parameters<ConversationPorts['terminal']>[1]) =>
+      address === worker.hc_address ? {
+        address, name: null, state: 'live',
+        labels: { [RH_LABEL.seat]: 'worker-neon-high', [RH_LABEL.repository]: worker.seat.repository_id, [RH_LABEL.issue]: '4358' },
+        turn: 1, pid: 33, foreground: { pid: 33, name: 'agy', argv: ['/opt/bin/agy'], cwd: root },
+        reason: null, status: { state: 'working', app: 'antigravity' },
+      } : originalTerminal(address, options),
+    app: (args: readonly string[]) => {
+      state.focus.push(args);
+      return { error: 'pane_not_found t5' };
+    },
+  });
+  state.targets = [worker, target];
+  const workerBinding = decodeOperatorConversation((await post('read', openRead)).data).workers[0]!.binding;
+  const request = { ...selected, binding: workerBinding, request_id: randomUUID() };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const reply = await post('focus', request);
+    expect(reply).toMatchObject({ status: 409, data: { error: { code: 'reconcile_required' } } });
+    expect(reply.content).not.toContain('t5');
+  }
+  expect(state.focus).toHaveLength(1);
+  expect(audit().map(record => record.phase)).toEqual(['intent']);
+});
+
+test('a refresh that removes the target after prepare gives 409 for a worker and 403 for the orchestrator', async () => {
+  // Worker removed by a refresh after prepare() and before the focus roster request finishes.
+  const workerCase = fixture();
+  workerCase.state.targets = [worker, target];
+  const workerBinding = decodeOperatorConversation((await workerCase.post('read', openRead)).data).workers[0]!.binding;
+  const originalWorkerRequest = workerCase.ports.request;
+  const workerFocusStarted = Promise.withResolvers<void>();
+  const releaseWorkerFocus = Promise.withResolvers<void>();
+  let holdNextRoster = true;
+  Object.assign(workerCase.ports, {
+    request: async (...args: Parameters<ConversationPorts['request']>) => {
+      if (args[2].op === 'conversation_roster' && holdNextRoster) {
+        holdNextRoster = false;
+        workerFocusStarted.resolve();
+        await releaseWorkerFocus.promise;
+      }
+      return originalWorkerRequest(...args);
+    },
+  });
+  workerCase.state.targets = [target];
+  const workerFocus = workerCase.post('focus', { ...selected, binding: workerBinding, request_id: randomUUID() });
+  await workerFocusStarted.promise;
+  const workerRefresh = await workerCase.post('read', refreshRead);
+  expect(workerRefresh.status).toBe(200);
+  expect(decodeOperatorConversation(workerRefresh.data).workers).toEqual([]);
+  releaseWorkerFocus.resolve();
+  expect(await workerFocus).toMatchObject({ status: 409, data: { error: { code: 'conversation_pane_unavailable' } } });
+  expect(workerCase.state.focus).toEqual([]);
+  expect(workerCase.calls('revoke_conversation')).toEqual([]);
+  expect((await workerCase.post('read', refreshRead)).status).toBe(200);
+
+  // Orchestrator removed from view.displayed by a refresh after prepare() and before the focus roster request finishes.
+  const orchCase = fixture();
+  const orchBinding = await orchCase.display();
+  const elsewhere = join(orchCase.env.HOME!, 'elsewhere');
+  mkdirSync(join(elsewhere, '.git'), { recursive: true });
+  const originalOrchTerminal = orchCase.ports.terminal;
+  Object.assign(orchCase.ports, {
+    terminal: async (...args: Parameters<ConversationPorts['terminal']>) => {
+      const pane = await originalOrchTerminal(...args);
+      return { ...pane, foreground: { ...pane.foreground!, cwd: elsewhere } };
+    },
+  });
+  const originalOrchRequest = orchCase.ports.request;
+  const orchFocusStarted = Promise.withResolvers<void>();
+  const releaseOrchFocus = Promise.withResolvers<void>();
+  let holdOrchRoster = true;
+  Object.assign(orchCase.ports, {
+    request: async (...args: Parameters<ConversationPorts['request']>) => {
+      if (args[2].op === 'conversation_roster' && holdOrchRoster) {
+        holdOrchRoster = false;
+        orchFocusStarted.resolve();
+        await releaseOrchFocus.promise;
+      }
+      return originalOrchRequest(...args);
+    },
+  });
+  const orchFocus = orchCase.post('focus', { ...selected, binding: orchBinding, request_id: randomUUID() });
+  await orchFocusStarted.promise;
+  const orchRefresh = await orchCase.post('read', refreshRead);
+  expect(orchRefresh.status).toBe(200);
+  expect(decodeOperatorConversation(orchRefresh.data).orchestrator).toBeNull();
+  releaseOrchFocus.resolve();
+  expect(await orchFocus).toMatchObject({ status: 403, data: { error: { code: 'conversation_access_ended' } } });
+  expect(orchCase.state.focus).toEqual([]);
+  expect(orchCase.calls('revoke_conversation')).toHaveLength(1);
+});
+
+test('private literals of a departed worker stay masked in remaining threads for the life of the view', async () => {
+  const { state, ports, post, calls } = fixture();
+  const departedLiterals = [
+    worker.seat.assignment_id, worker.seat.session_id, worker.native_session_id!, worker.hc_address!,
+  ];
+  Object.assign(ports, {
+    readSession: async (input: Parameters<ConversationPorts['readSession']>[0]) => {
+      for (let i = 0; i < 3; i++) if (!await input.isCurrent()) return { source: 'unavailable' as const };
+      if (input.target.seat.role === 'worker') return { source: 'pane' as const, text: 'worker running' };
+      return {
+        source: 'log' as const,
+        log: {
+          host: 'claude' as const,
+          source_truncated: false,
+          entries: new Map<number, ConversationLogMessage>([
+            [1, { kind: 'message', role: 'assistant', at: 1000, parts: [{ kind: 'text', text: `Worker ${departedLiterals.join(' ')} finished.` }] }],
+          ]),
+        },
+      };
+    },
+  });
+  state.targets = [worker, target];
+  const opened = await post('read', openRead);
+  expect(opened.status).toBe(200);
+  expect(opened.content).toContain('[private]');
+  for (const literal of departedLiterals) expect(opened.content).not.toContain(literal);
+
+  state.targets = [target];
+  const refreshed = await post('read', refreshRead);
+  expect(refreshed.status).toBe(200);
+  expect(decodeOperatorConversation(refreshed.data).workers).toEqual([]);
+  expect(refreshed.content).toContain('[private]');
+  for (const literal of departedLiterals) expect(refreshed.content).not.toContain(literal);
+  expect(calls('revoke_conversation')).toEqual([]);
 });
