@@ -51,7 +51,7 @@ L'initialisation affiche `=== Migration Report ===` et `--- External Tooling ---
 
 Cette page est un résumé. La documentation complète — fonctionnement, principes de conception, commandes, console opérateur, skills et hôtes pris en charge — se trouve dans [README.md](README.md).
 
-- Installation détaillée, mise à jour, désinstallation, hooks, MCP et guide mainteneur : [guide d'utilisation](docs/usage.md)
+- Installation détaillée, mise à jour, désinstallation, hooks et guide mainteneur : [guide d'utilisation](docs/usage.md)
 - Historique des versions : [`docs/CHANGELOG.md`](docs/CHANGELOG.md)
 
 ## Licence

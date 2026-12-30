@@ -64,17 +64,17 @@ const CI_TEST_RUNNER = 'scripts/lib/ci-run-tests.sh';
 export function configuredTestPreloads(sources: ReadonlyMap<string, string>): string[] {
   const preload = (Bun.TOML.parse(sources.get('bunfig.toml') ?? '') as any)?.test?.preload;
   if (preload === undefined) return [];
-  if (!Array.isArray(preload) || preload.some((path: unknown) => typeof path !== 'string' || !validPath(path.replace(/^\.\//, '')))) throw new Error('Platform coverage requires test preloads');
+  if (!Array.isArray(preload) || preload.some((path: unknown) => typeof path !== 'string' || !validPath(path.replace(/^\.\//, '')))) throw new Error('Test selection requires test preloads');
   return preload.map((path: string) => path.replace(/^\.\//, ''));
 }
 
 export async function analyzeAffectedTests(paths: readonly string[], sources: ReadonlyMap<string, string>, documentationConsumers: readonly string[], previousSources: ReadonlyMap<string, string> = new Map(), outputs: ReadonlySet<string> = new Set()) {
   const files = [...sources.keys()];
   const allTests = files.filter(file => /^tests\/.*\.test\.tsx?$/.test(file)).sort();
-  const globalInputs = platformImportClosure(configuredTestPreloads(sources), sources).add(CI_TEST_RUNNER);
+  const globalInputs = localImportClosure(configuredTestPreloads(sources), sources).add(CI_TEST_RUNNER);
   if (previousSources.size) {
     const baseSources = new Map([...sources, ...previousSources]);
-    for (const path of platformImportClosure(configuredTestPreloads(baseSources), baseSources)) globalInputs.add(path);
+    for (const path of localImportClosure(configuredTestPreloads(baseSources), baseSources)) globalInputs.add(path);
   }
   const fullReasons = paths.filter(path => ['package.json', 'bun.lock', 'bunfig.toml', 'tsconfig.json'].includes(path) || globalInputs.has(path));
   const reverse = new Map<string, Set<string>>();
@@ -138,8 +138,8 @@ export async function analyzeAffectedTests(paths: readonly string[], sources: Re
       else uncovered.push(path);
       continue;
     }
-    // desktop/ is a separate NSH app that .github/workflows/desktop.yml builds and tests on
-    // three platforms; no root test reaches it. Without that workflow it stays uncovered.
+    // desktop/ is a separate NSH app that .github/workflows/desktop.yml checks on each PR that
+    // changes it; no root test reaches it. Without that workflow it stays uncovered.
     if (path.startsWith('desktop/') || path === DESKTOP_WORKFLOW) {
       if (!sources.has(DESKTOP_WORKFLOW)) uncovered.push(path);
       continue;
@@ -184,27 +184,15 @@ export function discoverDailyInputs(sources: ReadonlyMap<string, string>): Set<s
   }
   return new Set();
 }
-export type PlatformInputs = { home: ReadonlySet<string> };
-/** CI machinery that every platform job runs. */
-function ciMachineryPath(path: string): boolean {
-  return ['package.json', 'bun.lock', 'bunfig.toml', 'tsconfig.json', 'scripts/check-ci.sh',
-    'scripts/ci-path-consumers.ts', 'scripts/ci-documentation-consumers.ts'].includes(path)
-    || path.startsWith('scripts/lib/') || /^scripts\/select-[^/]+\.ts$/.test(path) || path === 'src/core/ci/documentation-path.ts';
-}
-export function selectPlatformCoverage(paths: readonly string[], inputs: PlatformInputs): { home_isolation: boolean } {
-  return {
-    home_isolation: paths.some(path => path.startsWith('.github/') || ciMachineryPath(path) || inputs.home.has(path)),
-  };
-}
 
-/** Resolve only real local imports. A native or HOME root pulls in every repo-local module it imports. */
-export function platformImportClosure(roots: readonly string[], sources: ReadonlyMap<string, string>): Set<string> {
+/** Resolve only real local imports. A root pulls in every repo-local module it imports. */
+export function localImportClosure(roots: readonly string[], sources: ReadonlyMap<string, string>): Set<string> {
   const seen = new Set(roots);
   const queue = [...roots];
   for (let index = 0; index < queue.length; index++) {
     const file = queue[index]!;
     const source = sources.get(file);
-    if (source === undefined) throw new Error(`Platform coverage requires source: ${file}`);
+    if (source === undefined) throw new Error(`Import closure requires source: ${file}`);
     // Data imports such as JSON schemas are trigger inputs with no imports of their own.
     if (!/\.[cm]?[jt]sx?$/.test(file)) continue;
     const imports = new Bun.Transpiler({ loader: file.endsWith('x') ? 'tsx' : 'ts' }).scanImports(source.replace(/^#![^\n]*$/gm, ''));
@@ -212,7 +200,7 @@ export function platformImportClosure(roots: readonly string[], sources: Readonl
       if (!entry.path.startsWith('.')) continue;
       const base = posix.normalize(posix.join(dirname(file), entry.path));
       const dependency = [base, `${base}.ts`, `${base}.tsx`, `${base}/index.ts`, `${base}/index.tsx`].find(path => sources.has(path));
-      if (!dependency) throw new Error(`Unresolved platform import: ${file} -> ${entry.path}`);
+      if (!dependency) throw new Error(`Unresolved local import: ${file} -> ${entry.path}`);
       if (seen.has(dependency)) continue;
       seen.add(dependency); queue.push(dependency);
     }
@@ -220,29 +208,10 @@ export function platformImportClosure(roots: readonly string[], sources: Readonl
   return seen;
 }
 
-/** Workflow test commands own the home-isolation inventory. No second file list. */
-export async function discoverPlatformInputs(sources: ReadonlyMap<string, string>): Promise<PlatformInputs> {
-  const workflow = Bun.YAML.parse(sources.get('.github/workflows/ci.yml') ?? '') as any;
-  const testsFor = (job: string, name: string): string[] => {
-    const steps = workflow?.jobs?.[job]?.steps?.filter((step: any) => step.name === name);
-    if (steps?.length !== 1 || typeof steps[0].run !== 'string') throw new Error(`Platform coverage requires ${job}: ${name}`);
-    // A job with a `test` matrix names its files in its legs, so its legs are the inventory.
-    const legs = workflow.jobs[job].strategy?.matrix?.test;
-    const commands: unknown[] = Array.isArray(legs) ? legs : [steps[0].run];
-    const found = commands.map(command => typeof command === 'string' ? command.match(/tests\/[\w/.-]+\.test\.tsx?/g) ?? [] : []);
-    if (!found.length || found.some(tests => !tests.length)) throw new Error(`Platform tests are missing: ${name}`);
-    return [...new Set(found.flat())];
-  };
-  const preloads = configuredTestPreloads(sources);
-  if (!preloads.length) throw new Error('Platform coverage requires test preloads');
-  const home = platformImportClosure([...testsFor('home-isolation', 'Run the isolation tests'), ...preloads], sources);
-  return { home };
-}
-
 /** Every input of the path parse: the analyzer's local import closure and the lockfile that pins the TypeScript parser. */
 export function pathAnalyzerFingerprint(sources: ReadonlyMap<string, string>): string {
   const hash = createHash('sha256');
-  for (const file of [...platformImportClosure(['scripts/ci-path-consumers.ts'], sources), 'bun.lock'].sort()) {
+  for (const file of [...localImportClosure(['scripts/ci-path-consumers.ts'], sources), 'bun.lock'].sort()) {
     const source = sources.get(file);
     if (source === undefined) throw new Error(`Path reference cache requires source: ${file}`);
     hash.update(`${file}\0${source}\0`);
@@ -271,7 +240,6 @@ if (import.meta.main) {
   const selection = selectCoverage(input);
   if (selection.mode === 'invalid') throw new Error(selection.reason);
   if (selection.mode === 'daily' && process.env.GITHUB_REF !== 'refs/heads/main') throw new Error('Daily validation requires the fixed main snapshot');
-  let platforms = { home_isolation: selection.mode === 'daily' };
   if (selection.mode === 'affected' && local) {
     const untracked = git(['ls-files', '--others', '--exclude-standard', '--exclude=.ci-affected-tests.json', '-z']).split('\0').filter(Boolean);
     if (untracked.some(path => !validPath(path))) throw new Error('invalid-diff');
@@ -310,8 +278,6 @@ if (import.meta.main) {
         const old = spawnSync('git', ['show', `${base}:${file}`], { encoding: 'utf8' });
         if (old.status === 0) previousSources.set(file, old.stdout);
       }
-      const platformInputs = await discoverPlatformInputs(sources);
-      platforms = selectPlatformCoverage(selection.paths, platformInputs);
       const coverage = await analyzeAffectedTests(selection.paths, sources, documentationConsumers, previousSources, outputs);
       if (coverage.uncovered.length) throw new Error(`Affected coverage is unknown for: ${coverage.uncovered.join(', ')}`);
       for (const path of coverage.dailyOnly) console.log(`daily-only=${path}; not verified by this PR`);
@@ -327,6 +293,6 @@ if (import.meta.main) {
     }
     if (referenceCache) savePathReferences(referenceCache, analyzer, [...sources, ...previousSources]);
   }
-  console.log(`mode=${selection.mode}\nreason=${selection.reason}\nhead=${headSha}\nbase=${base ?? headSha}\nhome_isolation=${platforms.home_isolation}`);
-  if (!local) appendFileSync(process.env.GITHUB_OUTPUT!, `mode=${selection.mode}\nsha=${headSha}\nhome_isolation=${platforms.home_isolation}\n`);
+  console.log(`mode=${selection.mode}\nreason=${selection.reason}\nhead=${headSha}\nbase=${base ?? headSha}`);
+  if (!local) appendFileSync(process.env.GITHUB_OUTPUT!, `mode=${selection.mode}\nsha=${headSha}\n`);
 }

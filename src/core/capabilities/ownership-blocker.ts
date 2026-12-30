@@ -48,14 +48,16 @@ function fixFor(diagnostic: CapabilityRegistryDiagnostic, mode: CapabilitySource
     case 'ARCHCONTEXT_RESOLVE_UNAVAILABLE':
       return 'rh doctor --json';
     case 'ARCHCONTEXT_MODEL_REJECTED':
-      return 'edit .archcontext/model/nodes, then run rh capability resolve match --path <path>';
+      return 'edit .archcontext/model/nodes, then run rh arch validate';
     case 'AMBIGUOUS_MATCH':
     case 'ARCHCONTEXT_OWNER_UNKNOWN':
       return mode === 'archcontext'
-        ? `rh capability resolve match --path ${diagnostic.path}`
-        : 'rh capability resolve validate';
+        ? 'rh arch validate'
+        : `bun scripts/capability-resolver.ts match --path ${diagnostic.path}`;
     default:
-      return 'rh capability resolve validate';
+      return mode === 'archcontext'
+        ? 'rh arch validate'
+        : 'bun scripts/capability-resolver.ts validate';
   }
 }
 

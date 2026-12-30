@@ -51,7 +51,7 @@ Al terminar muestra `=== Migration Report ===` y `--- External Tooling ---`. No 
 
 Esta página es un resumen. La guía completa —cómo funciona, principios de diseño, comandos, consola de operador, skills y hosts compatibles— está en [README.md](README.md).
 
-- Instalación detallada, actualización, desinstalación, hooks, MCP y referencia para mantenedores: [guía de uso](docs/usage.md)
+- Instalación detallada, actualización, desinstalación, hooks y referencia para mantenedores: [guía de uso](docs/usage.md)
 - Historial de versiones: [`docs/CHANGELOG.md`](docs/CHANGELOG.md)
 
 ## Licencia

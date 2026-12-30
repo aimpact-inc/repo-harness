@@ -29,7 +29,6 @@ jobs:
     outputs:
       mode: ${{ steps.select.outputs.mode }}
       sha: ${{ steps.select.outputs.sha }}
-      home_isolation: ${{ steps.select.outputs.home_isolation }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -75,18 +74,21 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
 
-  # A push to main runs only selection; a documentation-only diff runs no check
-  # job. Pull requests, daily and manual runs keep this check.
-  state-boundaries:
-    name: State boundaries
+  # One runner holds every static check: each check runs for seconds, and one job per
+  # check waits for its own runner. A failed check does not hide the later checks.
+  # A push to main runs only selection. A documentation-only diff runs the ledger check and, on a
+  # ready PR, the test budget report.
+  static-checks:
+    name: Static checks
     needs: selection
-    if: github.event_name != 'push' && needs.selection.outputs.mode != 'documentation'
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.selection.outputs.sha }}
+          fetch-depth: 0
           persist-credentials: false
       # The core/plugin rule runs package-local archctx, which needs Node.
       - uses: actions/setup-node@v4
@@ -95,33 +97,45 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.5.0
-      - run: bun install --frozen-lockfile
-      - run: bun run check:state-boundaries
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - id: install
+        run: bun install --frozen-lockfile
+      - name: Typecheck
+        if: needs.selection.outputs.mode != 'documentation'
+        run: bun run check:type
+      - name: State boundaries
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.selection.outputs.mode != 'documentation' }}
+        run: bun run check:state-boundaries
+      # Only the plugin-internals constraint (ADR-0002 rule 5) and the released CHANGELOG
+      # sections can fail this step; architecture debt and hand edits are warnings.
+      - name: PR architecture constraint and freshness
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bash scripts/check-ci.sh architecture-advisory --base "$BASE_SHA"
+      # An `Enforced by` target can be any file of the tree, documentation included.
+      - name: LedgerEnforcement
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && github.event_name == 'pull_request' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bash scripts/check-ci.sh ledger --base "$BASE_SHA"
+      # ADR-0004: telemetry that never fails (#3181). The policy comes from the base commit; the
+      # result document is the notice annotation and the job summary is its human view.
+      - name: Test budget
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bun src/cli/index.ts rules check TestBudget --base "$BASE_SHA" --head "$HEAD_SHA" --github-annotation --github-summary "$GITHUB_STEP_SUMMARY"
 
-  typecheck:
-    name: Typecheck
-    needs: selection
-    if: github.event_name != 'push' && needs.selection.outputs.mode != 'documentation'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.selection.outputs.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.5.0
-      - run: bun install --frozen-lockfile
-      - run: bun run check:type
-
+  # Platform jobs run in the daily run only. For one PR head, dispatch probe.yml.
   home-isolation:
     name: Test HOME isolation (${{ matrix.os }})
     needs: selection
-    if: needs.selection.outputs.mode == 'daily' || (needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true && needs.selection.outputs.home_isolation != 'false')
+    if: needs.selection.outputs.mode == 'daily'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
@@ -149,12 +163,11 @@ jobs:
           run_bun_test_file tests/preload-home-isolation.test.ts
           run_bun_test_file tests/unit/trusted-gh-executable.test.ts
 
-  # Windows evidence for the architecture projection provider (#2711). This job is
-  # not in the needs of `required`, so Required / CI does not change.
+  # Windows evidence for the architecture projection provider (#2711).
   projection-provider-windows:
     name: Projection provider (windows-latest)
     needs: selection
-    if: github.event_name != 'push' && needs.selection.outputs.mode != 'documentation' && github.event.pull_request.draft != true
+    if: needs.selection.outputs.mode == 'daily'
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
@@ -181,11 +194,10 @@ jobs:
           run_bun_test_file tests/architecture-projection-provider.test.ts
 
   # Windows evidence for the Windows-path suites added under #3942 (#3950).
-  # Not in the needs of `required`, so Required / CI does not change.
   windows-path-tests:
     name: Windows path tests (windows-latest)
     needs: selection
-    if: github.event_name != 'push' && needs.selection.outputs.mode != 'documentation' && github.event.pull_request.draft != true
+    if: needs.selection.outputs.mode == 'daily'
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -252,7 +264,10 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.5.0
-      - run: sudo apt-get update && sudo apt-get install -y jq rsync
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-install-${{ runner.os }}-${{ hashFiles('bun.lock') }}
       - run: |
           git config --global user.name 'github-actions[bot]'
           git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -308,53 +323,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # Required / CI reads this job. Only the plugin-internals constraint
-  # (ADR-0002 rule 5) can fail it; architecture debt and hand edits are warnings.
-  architecture-advisory:
-    name: PR architecture constraint and freshness
-    needs: selection
-    if: needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.selection.outputs.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.5.0
-      - name: Check the plugin-internals constraint and warn about architecture debt
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: bash scripts/check-ci.sh architecture-advisory --base "$BASE_SHA"
-
-  # Required / CI reads this job. It runs on each PR, because an `Enforced by`
-  # target can be any file of the tree, documentation included.
-  ledger-enforcement:
-    name: LedgerEnforcement
-    needs: selection
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.selection.outputs.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.5.0
-      - name: Check the lessons ledger
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: bash scripts/check-ci.sh ledger --base "$BASE_SHA"
-
   governance:
     name: Daily governance
     needs: selection
@@ -373,7 +341,6 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.5.0
-      - run: sudo apt-get update && sudo apt-get install -y jq rsync
       - run: |
           git config --global user.name 'github-actions[bot]'
           git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -432,7 +399,6 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.5.0
-      - run: sudo apt-get update && sudo apt-get install -y jq rsync
       - run: |
           git config --global user.name 'github-actions[bot]'
           git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -492,7 +458,7 @@ jobs:
           tests/preload-home-isolation.test.ts \
           tests/effects/windows-job-controller.test.ts \
           tests/effects/operator-task-context.test.ts \
-          tests/cli/windows-protected-helper-runtime-smoke.test.ts tests/evidence-checkpoint.test.ts \
+          tests/cli/windows-protected-helper-runtime-smoke.test.ts \
           tests/unit/windows-protected-helper-platform-contract.test.ts \
           tests/unit/exclusive-directory-lock-owner-identity.test.ts
       - name: Run smoke with each installed internal Git first on PATH
@@ -526,30 +492,21 @@ jobs:
   required:
     name: Required / CI
     if: always() && github.event_name == 'pull_request'
-    needs: [selection, state-boundaries, typecheck, verify, home-isolation, architecture-advisory, ledger-enforcement]
+    needs: [selection, static-checks, verify]
     runs-on: ubuntu-latest
     steps:
       - name: Consume the single candidate verification
         env:
           PR_DRAFT: ${{ github.event.pull_request.draft }}
           SELECTION_RESULT: ${{ needs.selection.result }}
-          STATE_BOUNDARIES_RESULT: ${{ needs.state-boundaries.result }}
-          TYPECHECK_RESULT: ${{ needs.typecheck.result }}
+          STATIC_RESULT: ${{ needs.static-checks.result }}
           COVERAGE_MODE: ${{ needs.selection.outputs.mode }}
           VERIFY_RESULT: ${{ needs.verify.result }}
-          HOME_ISOLATION_RESULT: ${{ needs.home-isolation.result }}
-          HOME_ISOLATION: ${{ needs.selection.outputs.home_isolation }}
-          ARCHITECTURE_RESULT: ${{ needs.architecture-advisory.result }}
-          LEDGER_RESULT: ${{ needs.ledger-enforcement.result }}
         run: |
           # Draft PRs run only fast checks and never pass Required / CI.
-          # A documentation-only ready diff selects no build, test or check job.
-          # LedgerEnforcement runs on each PR.
+          # A documentation-only ready diff selects no test job; the static job still
+          # runs LedgerEnforcement.
           [ "$PR_DRAFT" != true ] \
             && [ "$SELECTION_RESULT" = success ] \
-            && { [ "$STATE_BOUNDARIES_RESULT" = success ] || { [ "$COVERAGE_MODE" = documentation ] && [ "$STATE_BOUNDARIES_RESULT" = skipped ]; }; } \
-            && { [ "$TYPECHECK_RESULT" = success ] || { [ "$COVERAGE_MODE" = documentation ] && [ "$TYPECHECK_RESULT" = skipped ]; }; } \
-            && { { [ "$COVERAGE_MODE" = affected ] && [ "$VERIFY_RESULT" = success ]; } || { [ "$COVERAGE_MODE" = documentation ] && [ "$VERIFY_RESULT" = skipped ]; }; } \
-            && { [ "$HOME_ISOLATION_RESULT" = success ] || { [ "$HOME_ISOLATION" = false ] && [ "$HOME_ISOLATION_RESULT" = skipped ]; }; } \
-            && { [ "$ARCHITECTURE_RESULT" = success ] || { [ "$COVERAGE_MODE" = documentation ] && [ "$ARCHITECTURE_RESULT" = skipped ]; }; } \
-            && [ "$LEDGER_RESULT" = success ]
+            && [ "$STATIC_RESULT" = success ] \
+            && { { [ "$COVERAGE_MODE" = affected ] && [ "$VERIFY_RESULT" = success ]; } || { [ "$COVERAGE_MODE" = documentation ] && [ "$VERIFY_RESULT" = skipped ]; }; }

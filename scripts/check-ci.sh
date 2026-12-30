@@ -196,7 +196,7 @@ if [[ "$lane" == affected ]]; then
     fi
   fi
   BUN_TEST_FILES="$(bun scripts/select-test-suite.ts shard ${CI_SHARD:+"$CI_SHARD"})"
-  # PRs require the separate Typecheck job. Local and manual shard runs still check types.
+  # PRs require the Static checks job, which runs the typecheck. Local and manual shard runs still check types.
   if [[ -z "${CI_SHARD:-}" || ( "${CI_SHARD%%/*}" == 0 && "${GITHUB_EVENT_NAME:-}" != pull_request ) ]]; then
     echo "[ci] typecheck"
     bun run check:type

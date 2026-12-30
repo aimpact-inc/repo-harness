@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { PROJECTION_REQUEST_SCHEMA_VERSION, type ProjectionRequestV1 } from 'archctx-contracts';
 import { cleanRoomEnvironment, finishCleanRoom, readSingletonHostStatus, singletonHostStateScoped, stopArchctxDaemon, type ArchctxStateDirInvocation } from './lib/axr5-clean-room-runtime';
+import { npmPackEntry } from './lib/npm-json';
 import { ARCHCTX_REQUIRED_VERSION, summarizeArchitectureRender } from '../src/core/architecture/projection';
 import { archctxCapabilities, architectureProjectionRequest, readArchitectureProjectionSnapshot, resolveCompatibleNodeRuntime, runArchctxIndexSeed, runArchitectureProjection } from '../src/effects/architecture/archctx-provider';
 import { applyArchitectureProjection } from '../src/effects/architecture/projection-apply';
@@ -360,18 +361,6 @@ function packContracts(checkout: string, artifacts: string): { tarball: string; 
   }, null, 2)}\n`);
   const packed = npmPackEntry(JSON.parse(run('npm', ['pack', '--json', '--pack-destination', artifacts], stage).stdout), 'archctx-contracts');
   return { tarball: join(artifacts, packed.filename), integrity: packed.integrity };
-}
-
-/** `npm pack --json` prints an array up to npm 11 and an object keyed by package name from npm 12. */
-function npmPackEntry(output: unknown, name: string): { filename: string; integrity: string } {
-  const entries = Array.isArray(output) ? output
-    : output !== null && typeof output === 'object' && Object.keys(output).length === 1 && name in output ? [(output as Record<string, unknown>)[name]]
-    : [];
-  const entry = entries.length === 1 ? entries[0] as { filename?: unknown; integrity?: unknown } | null : null;
-  if (typeof entry?.filename !== 'string' || typeof entry.integrity !== 'string' || entry.filename === '' || entry.integrity === '') {
-    throw new Error(`npm pack --json for ${name} did not return one entry with filename and integrity`);
-  }
-  return { filename: entry.filename, integrity: entry.integrity };
 }
 
 function setPackageVersion(path: string, version: string): void {

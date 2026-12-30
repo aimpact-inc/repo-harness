@@ -77,6 +77,16 @@ test('multi-commit squash accepts one main boundary and its reported revert rest
   expect(f.git('rev-parse', 'HEAD^{tree}')).toBe(f.git('rev-parse', `${f.before}^{tree}`));
 }, 2));
 
+test('a failed Desktop run on main opens a repair issue; a run of another workflow is refused', () => fixture(async f => {
+  f.setConclusion('failure');
+  const from = (path: string): GitHubAPI => async (request, ...rest) => {
+    const response = await f.api(request, ...rest);
+    return request.endsWith('/actions/runs/12') ? { ...response as object, path } : response;
+  };
+  expect((await reportCI('test/repo', 12, from('.github/workflows/desktop.yml'))).repairs).toHaveLength(1);
+  await expect(reportCI('test/repo', 12, from('.github/workflows/probe.yml'))).rejects.toThrow('not a completed fixed-main CI observation');
+}));
+
 test.each(['failure', 'cancelled', 'timed_out'])('completed %s run keys one readable repair task by job name across attempts and daily runs', conclusion => fixture(async f => {
   f.setConclusion(conclusion);
   const first = await reportCI('test/repo', 12, f.api);

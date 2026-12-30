@@ -69,9 +69,10 @@ in the owning capability page and
 - Read architecture documents on demand. Update real boundaries explicitly.
 - Fact priority: current source > model > documents. When a page conflicts with
   `src/`, `scripts/` or `assets/`, the source wins.
-- `rh capability resolve` routes through the policy-selected
-  resolver. A provider failure is not permission to fall back to registry
-  matching.
+- `rh arch resolve` (under `archcontext`) and
+  `bun scripts/capability-resolver.ts match` (under `registry`) route through
+  the policy-selected resolver. A provider failure is not permission to fall
+  back to registry matching.
 - Semantic diagrams live as Mermaid fenced blocks in the relevant capability
   page. Agents do not generate standalone HTML; the human map belongs to
   `repo-harness-archimap`. The external `mermaid` skill reviews layout and

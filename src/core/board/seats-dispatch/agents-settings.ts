@@ -149,22 +149,6 @@ export function readAgentsSection(config: Readonly<Record<string, unknown>>): Ag
   }
 }
 
-/** Only rh update admits the retired docs host fields. Reject incomplete or malformed sections before removing anything. */
-export function migrateDocsHostSettings(value: unknown): AgentsConfigV1 | null {
-  const code = 'agents_config_invalid';
-  const record = object(value, ['enabled', 'uses'], ['default_docs'], code);
-  if (!Object.hasOwn(record, 'default_docs')) {
-    decodeAgentsConfig(value);
-    return null;
-  }
-  const uses = object(record.uses, ['docs', 'review'], [], code);
-  const next = decodeAgentsConfig({ enabled: record.enabled, uses: { review: uses.review } });
-  const docs = runtimeIds(uses.docs, code);
-  if (docs.some(id => !next.enabled.includes(id))) invalid(code);
-  if (record.default_docs !== null && !docs.includes(runtimeId(record.default_docs, code))) invalid(code);
-  return next;
-}
-
 function decodeInstallation(value: unknown): AgentRuntimeInstallationV1 {
   const code = 'agent_runtime_probe_invalid';
   const kind = object(value, ['kind'], ['via', 'version', 'reason'], code).kind;

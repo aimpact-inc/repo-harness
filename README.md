@@ -239,7 +239,6 @@ sequenceDiagram
 | **Acceptance review** | A read-only review seat checks the PR head; receipts publish as acceptance records. |
 | **Architecture context** | ArchContext projection, module review prompts, slices, fitness rules and measured refactor findings. |
 | **Operator console and desktop app** | A loopback-only board for tasks, repos, agents, skills, hooks and architecture, in a browser or a native desktop app. |
-| **MCP sidecar** | A local MCP client reads real repo state and writes PRDs, with no source-code write access by default. |
 
 ## Command cheat sheet
 

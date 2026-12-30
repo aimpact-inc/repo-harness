@@ -17,7 +17,6 @@ function isRemotePiPackageSource(source: string): boolean {
 }
 
 /** The package of the retired antigravity-acp provider, by npm spec or Git URL (owner, 2026-12-11). */
-const RETIRED_ANTIGRAVITY_ACP_PACKAGE = /(?:^npm:|\/)pi-antigravity-acp-provider(?:\.git)?(?:[@#].*)?\/?$/u;
 
 export function piPackagePresent(
   source: string,
@@ -190,26 +189,4 @@ export function removePiPackage(source: string, recorded: string, env: NodeJS.Pr
     const edit = removeJsonFragment(content, selector);
     replaceTarget(path, Buffer.from(content.slice(0, edit.at) + edit.inserted + content.slice(edit.at + edit.removed.length), 'utf8'), expectedOf(observation, path));
   });
-}
-
-/**
- * `rh update` takes the antigravity-acp provider entry out of the Pi settings, because the owner retired that provider.
- * It removes only an entry that the ledger records as rh's, by the same rule as an uninstall; an absent entry releases
- * its record. An entry that changed since rh wrote it stops the step, and the detail names the Pi command to remove it.
- */
-export function retirePiAntigravityAcpPackage(env: NodeJS.ProcessEnv = process.env): PiPackageStep {
-  const base = { step: 'remove retired Pi provider package' as const, created: false };
-  try {
-    const retired = [...recordedPiPackages(env)].filter(([source]) => RETIRED_ANTIGRAVITY_ACP_PACKAGE.test(source));
-    if (retired.length === 0) return { ...base, source: '', status: 'skipped', detail: 'no recorded entry of the retired provider' };
-    const sources = retired.map(([source]) => source).join(', ');
-    const edited = retired.find(([source, recorded]) => piPackageRemoval(source, recorded, env) === 'edited');
-    if (edited !== undefined) {
-      return { ...base, source: sources, status: 'failed', detail: `the Pi package entry changed since rh wrote it; run pi remove ${edited[0]}, then rh update` };
-    }
-    for (const [source, recorded] of retired) removePiPackage(source, recorded, env);
-    return { ...base, source: sources, status: 'ok', detail: 'removed the retired provider entry from the Pi settings' };
-  } catch (error) {
-    return { ...base, source: '', status: 'failed', detail: (error as Error).message };
-  }
 }

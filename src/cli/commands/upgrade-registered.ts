@@ -231,7 +231,7 @@ function previewRepo(path: string, env: NodeJS.ProcessEnv, callerCwd: string, pl
       .map((operation) => ({ kind: operation.kind, ...(operation.path === undefined ? {} : { path: operation.path }) })),
     warnings: planned.plan.warnings.map((warning) => warning.message),
   };
-  const upgrade = runUpgrade({ cwd: path, callerCwd, scope: 'project', apply: false, env });
+  const upgrade = runUpgrade({ cwd: path, scope: 'project', apply: false, env });
   const errors = [
     ...(planned.error ? [`init plan failed: ${planned.error.code} - ${planned.error.message}`] : []),
     ...(upgrade.error ? [`project upgrade check failed: ${upgrade.error}`] : []),
@@ -280,8 +280,8 @@ function applyRepo(path: string, env: NodeJS.ProcessEnv, callerCwd: string, appr
   ]);
   if (!init.ok) return { path, status: 'failed', init, error: `init refresh failed: ${init.errors?.join('; ') || 'not ok'}` };
 
-  // The upgrade also removes provable legacy sibling worktrees; the sweep then handles the managed root.
-  const upgrade = runUpgrade({ cwd: path, callerCwd, scope: 'project', apply: true, env });
+  // The sweep handles the managed root.
+  const upgrade = runUpgrade({ cwd: path, scope: 'project', apply: true, env });
   if (upgrade.error) return { path, status: 'failed', init, upgrade, error: `project upgrade failed: ${upgrade.error}` };
 
   const sweep: RegisteredSweep = { ran: true, report: sweepManagedWorktrees(path, callerCwd, env, { deadlineMs: SWEEP_DEADLINE_MS, approved }) };
@@ -451,7 +451,7 @@ function refreshInWorktree(path: string, worktree: string, base: RefreshBase, ow
   const applied = applyAdoptionPlan({ ...plan, apply: true }, { record: 'commit', env });
   const init = initApplyResult(applied.ok, plan.summary.plannedTotal, appliedWarnings(plan.warnings, applied), applied, []);
   if (!init.ok) return { path, status: 'failed', init, error: `init refresh failed: ${init.errors?.join('; ') || 'not ok'}` };
-  const upgrade = runUpgrade({ cwd: worktree, callerCwd, scope: 'project', apply: true, env, legacyWorktreeCleanup: false });
+  const upgrade = runUpgrade({ cwd: worktree, scope: 'project', apply: true, env });
   if (upgrade.error) return { path, status: 'failed', init, upgrade, error: `project upgrade failed: ${upgrade.error}` };
 
   const step = (args: readonly string[]): string => {

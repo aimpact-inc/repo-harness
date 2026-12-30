@@ -66,9 +66,7 @@ export function buildUpgradeCommand(): Command {
         process.exitCode = 2;
         return;
       }
-      const result = runUpgrade(opts, {
-        beforeLegacyWorktreeRemove: (candidate) => process.stderr.write(`Removing legacy worktree ${candidate.path}; rebuild: ${candidate.rebuild}\n`),
-      });
+      const result = runUpgrade(opts);
       process.stdout.write(opts.summaryLine === true ? `${formatUpgradeSummaryLine(result)}\n` : formatUpgradeResult(result, opts.json));
       if (result.error && opts.json && !result.apply) process.stderr.write(`${result.error}\n`);
       process.exitCode = result.exitCode;

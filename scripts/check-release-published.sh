@@ -32,11 +32,13 @@ npm view "$name" dist-tags --json --registry "$NPM_RELEASE_REGISTRY" >"$tags_jso
 npm pack "${name}@${PACKAGE_VERSION}" --json --pack-destination "$TMP_DIR" --registry "$NPM_RELEASE_REGISTRY" >"$pack_json" || { echo "[release-published] ERROR: ${name}@${PACKAGE_VERSION}: npm pack failed." >&2; return 1; }
 
 bun - "$name" "$PACKAGE_VERSION" "$view_json" "$tags_json" "$pack_json" <<'JS_EOF' || { echo "[release-published] ERROR: ${name}@${PACKAGE_VERSION}: registry verification failed." >&2; return 1; }
+import { npmPackEntry, npmViewObject } from "./scripts/lib/npm-json";
 const [, , packageName, version, viewPath, tagsPath, packPath] = process.argv;
-const view = await Bun.file(viewPath).json();
-const tags = await Bun.file(tagsPath).json();
-const pack = await Bun.file(packPath).json();
-const packed = Array.isArray(pack) ? pack[0] : pack;
+const view = npmViewObject(await Bun.file(viewPath).json());
+// runtime-evidence-receipt.ts reads this file later.
+await Bun.write(viewPath, JSON.stringify(view));
+const tags = npmViewObject(await Bun.file(tagsPath).json());
+const packed = npmPackEntry(await Bun.file(packPath).json(), packageName);
 
 function fail(message) {
   console.error(`[release-published] ERROR: ${packageName}@${version}: ${message}`);
@@ -48,8 +50,8 @@ if (tags.latest !== version) fail(`latest dist-tag is ${tags.latest}, expected $
 if (!view["dist.integrity"] || !view["dist.shasum"] || !view["dist.tarball"]) {
   fail("npm view response is missing dist integrity, shasum, or tarball");
 }
-if (!packed?.filename?.startsWith(`${packageName}-${version}`)) {
-  fail(`npm pack returned unexpected filename ${packed?.filename}`);
+if (!packed.filename.startsWith(`${packageName}-${version}`)) {
+  fail(`npm pack returned unexpected filename ${packed.filename}`);
 }
 if (packed.integrity !== view["dist.integrity"]) fail("packed tarball integrity does not match registry metadata");
 if (packed.shasum !== view["dist.shasum"]) fail("packed tarball shasum does not match registry metadata");
@@ -64,12 +66,10 @@ PACK_JSON="$TMP_DIR/${PACKAGE_NAME}-pack.json"
 # AcceptanceReceipt. This clean install is the release-side oracle: registry
 # metadata binds the tarball, then the installed CLI and installed hook must
 # both read back their real runtime contracts.
-PACKED_TARBALL="$(bun - "$PACK_JSON" <<'JS_EOF'
-const [, , path] = process.argv;
-const packed = (await Bun.file(path).json());
-const entry = Array.isArray(packed) ? packed[0] : packed;
-if (!entry?.filename) process.exit(1);
-console.log(entry.filename);
+PACKED_TARBALL="$(bun - "$PACK_JSON" "$PACKAGE_NAME" <<'JS_EOF'
+import { npmPackEntry } from "./scripts/lib/npm-json";
+const [, , path, name] = process.argv;
+console.log(npmPackEntry(await Bun.file(path).json(), name).filename);
 JS_EOF
 )"
 RUNTIME_APP="$TMP_DIR/runtime-app"
