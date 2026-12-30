@@ -136,6 +136,61 @@ describe('environment chat contract', () => {
       expect(shown).not.toContain('hunter2');
       expect(JSON.parse(shown)).toMatchObject({ timeout: 5 });
     }
+    // Each JSON level and each nested shell puts more backslashes and quotes before a value.
+    const quoted = (command: string) => `'${command.replaceAll("'", String.raw`'\''`)}'`;
+    const nested = ['-H ', '--header ', '--header='].flatMap(flag => ['"x-api-key: hunter2"', "'X-Auth-Token: Bearer hunter2'", 'x-api-key:hunter2'].flatMap(header => {
+      const command = `curl ${flag}${header} -H "Accept: a" u`;
+      const once = [`bash -c ${JSON.stringify(command)}`, `bash -c ${quoted(command)}`];
+      return [command, ...once, ...once.flatMap(shell => [`sh -c ${JSON.stringify(shell)}`, `sh -c ${quoted(shell)}`])];
+    }));
+    for (const command of [...nested, `bash -c 'curl -H '"'"'x-api-key: hunter2'"'"' u'`, 'curl -H \\\n "x-api-key: hunter2" u',
+      'curl -H x-api-key:\\ "hunter2" u', 'bash -c "notify --token \\"hunter2 hunter2\\" --quiet"']) {
+      for (const shown of [command, JSON.stringify({ command }), JSON.stringify(JSON.stringify({ command }))].map(text => publicEnvironmentChatText(text, home))) {
+        expect(shown).not.toContain('hunter2');
+        expect(shown).toMatch(/\[REDACTED\].*(?: u|--quiet)/u);
+      }
+    }
+    // A nested command that ends with a quoted header does not hide the start of the next header.
+    for (const shell of nested.filter(command => command.startsWith('bash'))) {
+      for (const next of ['-H "X-Auth: hunter2 b"', "--header 'Cookie: s=hunter2'", '-qfsSL4giNH "x-api-key: hunter2"', '-H \\\n  "X-Auth: hunter2"']) {
+        const last = shell.replace(' -H \\"Accept: a\\" u', '').replace(' -H "Accept: a" u', '');
+        expect(last).not.toBe(shell);
+        for (const text of [`${last} ${next}`, JSON.stringify({ command: `${last} ${next}` })]) expect(publicEnvironmentChatText(text, home)).not.toContain('hunter2');
+      }
+    }
+    const mixed = 'bash -c "curl u -H \\"x-api-key: $KEY\\"" && curl --header "x-api-key: hunter2" u';
+    const lines = ['-H', '\t-H', '\t--header\t'].map(flag => `curl u \\\n${flag} "x-api-key: hunter2" \\\n--token hunter2`);
+    for (const command of [mixed, ...lines, 'curl -H " x-api-key: hunter2" u', 'curl -H "x-api-key:\\\n hunter2" u',
+      // A secret flag does not hide the start of the next header.
+      ...["notify --token 'hunter2 hunter2'", "curl -H 'x-api-key: hunter2' --password 'hunter2' u"].map(command => `sh -c ${quoted(command)}`),
+      "wget --password 'hunter2\\' --header 'x-api-key: hunter2' u", `bash -c 'notify --token "'hunter2'" --quiet'`, `notify --token "" --header "x-api-key: hunter2" u`]) {
+      for (const text of [command, JSON.stringify({ command })]) expect(publicEnvironmentChatText(text, home)).not.toContain('hunter2');
+    }
+    // `$'...'` can hold an escaped `'`. A value in single quotes is not a variable. A backslash can make a quote a part of the value.
+    for (const command of ["curl -H $'x-api-key: a\\' hunter2' u", "notify --token $'a\\' hunter2' u", "notify --password '$hunter2' --quiet", "notify --password='$hunter2' u",
+      "notify --password '[hunter2]' u", "notify --password '<hunter2>' u", 'notify --token "a\\"hunter2" u', 'curl -H "x-api-key: a\\"b hunter2" u',
+      String.raw`sh -c 'curl -H x-api-key:'\''a'\'' --password '\''hunter2\'\'''`, `curl -H "x-api-key: a"']hunter2 b' u`, "curl -H 'x-api-key: $hunter2\\' u",
+      'curl -H "x-api-key: [hunter2\\"]" u', String.raw`curl -H 'x-api-key: a'\''hunter2'\'' hunter2' u`, 'notify --token `cat hunter2 b`']) {
+      for (const text of [command, `bash -c ${JSON.stringify(command)}`].flatMap(text => [text, JSON.stringify({ command: text })])) {
+        expect(publicEnvironmentChatText(text, home)).not.toContain('hunter2');
+      }
+    }
+    const readable = ['notify --token "$TOKEN" --quiet', 'curl -H "x-api-key: $KEY" u'].flatMap(command => [command, `bash -c ${JSON.stringify(command)}`, `bash -c ${quoted(command)}`]);
+    for (const text of [...readable, ...readable.filter(command => command.includes('$KEY')).map(command => JSON.stringify({ command }))]) {
+      expect(publicEnvironmentChatText(text, home)).toBe(text);
+    }
+    // The scan adds to the first rules and to the shared rules. It does not take the place of a match of theirs.
+    for (const text of [`curl -H "X-Auth: $(cat a | head -n 1)" -d '{\n"a": 1\n}' -u user:hunter2 u`, 'wget --password "Token [hunter2]" u', 'wget --passphrase "basic <hunter2>" u',
+      'wget --password "\u2028hunter2" u', `\u{1F600}\u{1F600} bash -c "curl -H \\"x-api-key: hunter2\\" u"`, 'curl -H "x-api-key: a\u2029hunter2" u', `curl -${'s'.repeat(65)}H "x-api-key: hunter2" u`,
+      `notify --token 'a -b\n-----BEGIN PRIVATE KEY-----\nhunter2\n-----END PRIVATE KEY-----'`]) expect(publicEnvironmentChatText(text, home)).not.toContain('hunter2');
+    for (const text of ['{"args":["wget","--password","","u"]}', '{"args":["-H","x-api-key:","--token","","u"]}']) expect(publicEnvironmentChatText(text, home)).toBe(text);
+    expect(publicEnvironmentChatText('{"args":["--ask-password","--header","x-api-key: hunter2","--password","hunter2","u"]}', home))
+      .toBe('{"args":["--ask-password","--header","x-api-key: [REDACTED]","--password","[REDACTED]","u"]}');
+    expect(publicEnvironmentChatText('{"args":["--header", "x-api-key: hunter2","-H","X-Auth: $KEY"],"timeout":5}', home))
+      .toBe('{"args":["--header", "x-api-key: [REDACTED]","-H","X-Auth: $KEY"],"timeout":5}');
+    // A value that ends in a nested command keeps the JSON text after it.
+    expect(publicEnvironmentChatText(JSON.stringify({ command: 'bash -c "curl -H \\"x-api-key: hunter2\\""', timeout: 5 }), home))
+      .toBe(JSON.stringify({ command: 'bash -c "curl -H \\"x-api-key: [REDACTED]\\""', timeout: 5 }));
     expect(publicEnvironmentChatText('notify --token "$TOKEN" --token <token> --token-file a', home)).toBe('notify --token "$TOKEN" --token <token> --token-file a');
   });
 
