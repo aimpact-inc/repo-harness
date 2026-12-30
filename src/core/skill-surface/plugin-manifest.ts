@@ -8,7 +8,6 @@
 /** Sorted. Each id owns a real install surface (a skill, a host file or a guarded command) or a real host probe today (#1287 step 2). */
 export const PLUGIN_IDS = [
   "architecture",
-  "colab",
   "cross-review",
   "mcp",
   "operator",
@@ -16,9 +15,15 @@ export const PLUGIN_IDS = [
   "pi",
   "platform",
   "product",
-  "strategy-memory",
 ] as const;
 export type PluginId = (typeof PLUGIN_IDS)[number];
+
+/** Removed plugin ids filtered out of existing on-disk install-state.json snapshots. */
+export const RETIRED_PLUGIN_IDS = ["colab", "strategy-memory"] as const;
+
+export function isRetiredPluginId(value: unknown): boolean {
+  return typeof value === "string" && (RETIRED_PLUGIN_IDS as readonly string[]).includes(value);
+}
 
 export const SKILL_TIERS = ["hard-dependency", "optional"] as const;
 export type SkillTier = (typeof SKILL_TIERS)[number];
@@ -39,7 +44,6 @@ export function isInstallProfile(value: unknown): value is InstallProfile {
 
 export const PLUGIN_TIERS: Readonly<Record<PluginId, SkillTier>> = {
   architecture: "hard-dependency",
-  colab: "optional",
   "cross-review": "hard-dependency",
   mcp: "hard-dependency",
   operator: "hard-dependency",
@@ -47,7 +51,6 @@ export const PLUGIN_TIERS: Readonly<Record<PluginId, SkillTier>> = {
   pi: "hard-dependency",
   platform: "hard-dependency",
   product: "hard-dependency",
-  "strategy-memory": "hard-dependency",
 };
 
 export function hardDependencyPluginIds(): readonly PluginId[] {

@@ -2,6 +2,7 @@
 name: repo-harness-test
 description: Write or select tests and real fixtures in the repo-harness source checkout. Exclude downstream projects, diagnosis, and acceptance decisions.
 when_to_use: "repo-harness-test"
+disable-model-invocation: true
 ---
 
 # repo-harness-test

@@ -142,7 +142,7 @@ sequenceDiagram
 
 - 新建 `capability.public-surface.strategy-reflection`、`component.strategy-reflection.primary`、两条 relation 和 `flow.strategy-reflection.primary`。用户决定它与 chatgpt-browser 各自独立。
 - include 使用目录 glob：`src/core/strategy/**`、`src/effects/strategy/**`、`docs/strategy/**`，以及单文件 `src/cli/commands/strategy.ts`。这些路径之前都没有归属。
-- `assets/skills/repo-harness-strategy/**` 归 action-commands 的 bundled-skills 组件。
+- the retired strategy skill 归 action-commands 的 bundled-skills 组件。
 - flow 证明 `strategy` 命令 → `collectStrategyContext` 的导出路径，以及 `validateStrategyRequest` 的拒绝路径。
 
 ## Optimization Backlog

@@ -62,7 +62,6 @@ describe("Skill eval assets", () => {
       "repo-harness-setup",
       "repo-harness-product",
       "repo-harness-check",
-      "repo-harness-ship",
       "repo-harness-architecture",
     ]) {
       expect(combined).toContain(command);

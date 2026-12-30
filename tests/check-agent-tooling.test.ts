@@ -316,11 +316,7 @@ describe("check-agent-tooling", () => {
       expect(report.tools.herdr_skill.hosts.claude.status).toBe("present");
       expect(report.tools.herdr_skill.hosts.codex.status).toBe("present");
       expect(report.tools).not.toHaveProperty("official_codex_plugin");
-      expect(report.tools.obsidian_runtime_skills.required_skills).toEqual(["obsidian-markdown", "obsidian-cli"]);
-      expect(report.tools.obsidian_runtime_skills.mode).toBe("catalog-dependency-closure");
-      expect(report.tools.obsidian_runtime_skills.readiness).toBe("advisory");
-      expect(report.tools.obsidian_runtime_skills.install_command)
-        .toBe("rh install --target both --with-obsidian-skills");
+      expect(report.tools).not.toHaveProperty("obsidian_runtime_skills");
       expect(readFileSync(SCRIPT, "utf-8")).not.toContain("OBSIDIAN_RUNTIME_SKILLS");
       expect(report.tools).not.toHaveProperty("gbrain");
       expect(report.tools).not.toHaveProperty("codegraph");
@@ -340,7 +336,7 @@ describe("check-agent-tooling", () => {
       expect(textRes.stdout).not.toContain("Waza");
       expect(textRes.stdout).not.toContain("Codex automation profile");
       expect(textRes.stdout).not.toContain("Official Codex plugin");
-      expect(textRes.stdout).toContain("rh install --target both --with-obsidian-skills");
+      expect(textRes.stdout).not.toContain("Obsidian runtime skills");
 
       const removedFlagRes = spawnSync("bash", [SCRIPT, "--allow-windows-repo-local-codegraph"], {
         cwd: envRoot.root,
@@ -357,60 +353,6 @@ describe("check-agent-tooling", () => {
       rmSync(envRoot.root, { recursive: true, force: true });
     }
   }, 15000);
-
-  test("managed Obsidian companion receipt turns missing projected Skills into a strict readiness failure", () => {
-    const envRoot = setupFakeEnvironment("check-agent-tooling-obsidian-managed");
-    try {
-      mkdirSync(join(envRoot.home, ".repo-harness"), { recursive: true });
-      const statePath = installStateFixturePath({ HOME: envRoot.home });
-      writeFileSync(statePath, JSON.stringify({
-        protocol: 5,
-        ...versions(["strategy-memory"]),
-        selection: ["strategy-memory"],
-        transaction_id: "obsidian-receipt",
-        applied_at: "2026-01-01T00:00:00.000Z",
-        previous: null,
-      }));
-      const managed = join(envRoot.home, ".agents", "skills", "obsidian-markdown");
-      seedPathRecords({ HOME: envRoot.home }, { [pathRecordKey({ HOME: envRoot.home }, managed)]: {
-        owner: "strategy-memory", host: "staged", kind: "created", baseline: { state: "unknown" },
-        committed: { type: "symlink", target: join(envRoot.root, "obsidian-markdown-source") },
-      } });
-
-      const res = spawnSync("bash", [SCRIPT, "--json", "--strict-readiness", "--host", "codex"], {
-        cwd: ROOT,
-        encoding: "utf-8",
-        env: {
-          ...process.env,
-          HOME: envRoot.home,
-          PATH: envRoot.fakeBin,
-        },
-      });
-      expect(res.status).toBe(2);
-      expect(res.stderr).toContain("Managed Obsidian companion Skill readiness is missing");
-      const report = JSON.parse(res.stdout);
-      expect(report.tools.obsidian_runtime_skills.readiness).toBe("managed");
-      expect(report.tools.obsidian_runtime_skills.managed_receipt).toBe(true);
-      expect(report.tools.obsidian_runtime_skills.install_state_error).toBeUndefined();
-
-      // A state that the strict reader rejects proves no receipt and names the reader error.
-      writeFileSync(statePath, JSON.stringify({ protocol: 2, ownership_manifest: [] }));
-      const rejected = spawnSync("bash", [SCRIPT, "--json", "--host", "codex"], {
-        cwd: ROOT,
-        encoding: "utf-8",
-        env: {
-          ...process.env,
-          HOME: envRoot.home,
-          PATH: envRoot.fakeBin,
-        },
-      });
-      const rejectedSkills = JSON.parse(rejected.stdout).tools.obsidian_runtime_skills;
-      expect(rejectedSkills.managed_receipt).toBe(false);
-      expect(rejectedSkills.install_state_error).toContain("protocol 2");
-    } finally {
-      rmSync(envRoot.root, { recursive: true, force: true });
-    }
-  }, 15_000);
 
   test.each([
     { exitCode: 0, status: "available" },

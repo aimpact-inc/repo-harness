@@ -42,7 +42,6 @@ import {
 import {
   mutationPathSkillNames as catalogMutationPathSkillNames,
   packageEnabledOnProfile,
-  requiredExplicitExternalDependencyInstallGroups,
   selectionOwnedSkillNames,
   facadesForSelection,
   hostSkillPlacements,
@@ -222,11 +221,6 @@ export function ownerForInstallPath(path: string, env: NodeJS.ProcessEnv = proce
     // The installer writes the Herdr skill itself (configureRequiredHerdrSkill), outside the selection projection.
     if (pkg?.name === 'herdr') return pkg.owner;
     if (selectionOwnedSkillNames(catalog).includes(name)) return pkg!.owner;
-    const obsidianSelection = requiredExplicitExternalDependencyInstallGroups(catalog, 'obsidian-memory', ['claude', 'codex']);
-    if (obsidianSelection.status !== 'selected') {
-      throw new Error(`invalid Obsidian dependency selection: ${obsidianSelection.status}:${obsidianSelection.name}`);
-    }
-    if (obsidianSelection.groups.some(({ skills }) => skills.includes(name))) return pkg!.owner;
   }
   if (AGENT_FLEET_FILE.test(normalized)) return 'core';
   if (normalized.endsWith('/bin/archctx')) return 'architecture';

@@ -295,7 +295,7 @@ export function buildDiscoveredSkillSurface(
   for (const name of facadesForSelection(catalog, plugins)) add(name, "profile-facade");
   const placements = hostSkillPlacements(catalog, plugins);
   for (const name of host === "claude" ? placements.claude : placements.codex) add(name, "cross-model");
-  // discoverability:"explicit-setup" (repo-harness-strategy today) is never
+  // discoverability:"explicit-setup" is never
   // selection-gated -- neither facadesForSelection (kind:"facade" only) nor
   // hostSkillPlacements (kind:"provider-skill" only) covers it. Production
   // discovery is additive only after an explicit setup action, orthogonal
@@ -901,8 +901,9 @@ export function buildAggregateReport(
     }
   }
 
+  const retiredNames = new Set(loadLiveCatalog().retiredPackages.map((entry) => entry.name));
   const unreachableEverywhere = canonicalRoutes.filter(
-    (route) => !sorted.some((entry) => entry.report.metrics.per_route_recall[route]?.reachable === true),
+    (route) => !retiredNames.has(route) && !sorted.some((entry) => entry.report.metrics.per_route_recall[route]?.reachable === true),
   );
   if (unreachableEverywhere.length > 0) {
     throw new CliError(
@@ -922,12 +923,18 @@ export function buildAggregateReport(
       }
     }
     if (!picked) {
-      // Defensive only: the route-level fail-closed check above already
-      // guarantees every case's route is reachable in at least one input
-      // (reachability is all-or-nothing per route per run), so this should
-      // be unreachable in practice -- fail closed rather than silently drop
-      // the case if it ever is.
-      throw new CliError(`aggregate: case "${caseId}" has no input report where its expected route is reachable`);
+      const retiredCandidate = sorted.flatMap((entry) => {
+        const candidate = entry.report.records.find((r) => r.id === caseId);
+        return candidate && retiredNames.has(candidate.expected_route) && candidate.excluded_unreachable === true
+          ? [{ path: entry.path, record: candidate }]
+          : [];
+      })[0];
+      if (!retiredCandidate) {
+        // Defensive only: the route-level fail-closed check above already
+        // guarantees every live case's route is reachable in at least one input.
+        throw new CliError(`aggregate: case "${caseId}" has no input report where its expected route is reachable`);
+      }
+      picked = retiredCandidate;
     }
     records.push(picked.record);
     caseSources.push({ id: caseId, source_report: picked.path });
