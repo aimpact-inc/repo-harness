@@ -2024,7 +2024,7 @@ function repoRoot(input: string): string {
 function missingRegistryError(): Error {
   return new Error(
     `missing capability registry: ${DEFAULT_REGISTRY}; register capabilities there and run ` +
-      "bun scripts/capability-resolver.ts validate"
+      "rh run capability-resolver validate"
   );
 }
 

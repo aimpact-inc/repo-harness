@@ -42,7 +42,7 @@ Read the cheap signal first:
    for example from
    `git diff --name-only --diff-filter=ACR <base>...HEAD -- . ':!.archcontext' ':!docs'`,
    to `rh arch resolve --paths-from - --json` (under `archcontext`) or
-   `bun scripts/capability-resolver.ts match --repo <repo> --paths-from - --format json` (under `registry`).
+   `rh run capability-resolver match --repo <repo> --paths-from - --format json` (under `registry`).
    An entry with `"matched": false` has no capability owner. Act only on source
    or runtime config files. Plans, task files and CI files need no owner. Have a
    `repo-harness-architecture` worker claim an unowned source file in the same branch.

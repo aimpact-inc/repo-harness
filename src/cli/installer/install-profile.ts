@@ -281,6 +281,14 @@ export function recoverRetiredAgentFleet(env: NodeJS.ProcessEnv, transaction?: s
   recoverRetiredPathWrites(hostConfigPaths(env), retiredAgentKeys(env), transaction);
 }
 
+/** Retire recorded agents inside the install/update transaction. */
+export function retireAgentFleet(env: NodeJS.ProcessEnv, transaction: string) {
+  const isRetired = retiredAgentRecordCheck(env);
+  const retired = Object.entries(readPathRecords(env)).filter(([key, record]) => isRetired(key, record)).map(([key]) => key);
+  if (!retired.length) return [];
+  return openHostConfigGate({ env }).revertPaths(retired, { transaction, retire: true });
+}
+
 export const RETIRED_WAZA_RULE_FILES = ['anti-patterns.md', 'chinese.md', 'durable-context.md', 'english.md'] as const;
 export const RETIRED_WAZA_SKILL_NAMES = ['think', 'hunt', 'check', 'health'] as const;
 
@@ -1103,6 +1111,269 @@ export function retireClaudeHookAdapters(env: NodeJS.ProcessEnv, preview = false
   const own = gate.recorded(path).filter(isOwnedClaudeAdapter);
   const entries = gate.revert([path], { owner: 'core', selectors: own.map(entry => entry.selector), requireJsonObject: true });
   return { entries, items: entries.flatMap(entry => retirementPreviewItems(entry, own)) };
+}
+
+const RETIRED_WAZA_LOCK_SELECTORS: ReadonlySet<string> = new Set(RETIRED_WAZA_SKILL_NAMES.map((name) => `skills.${name}`));
+
+export interface RetiredWazaHostSurfaceEntry {
+  readonly path: string;
+  readonly action: HostConfigRevertEntry['action'];
+  readonly code?: HostConfigRevertEntry['code'];
+  readonly vault?: string;
+  readonly selectors?: readonly string[];
+}
+
+export interface WazaRetirementPreviewItem {
+  readonly path: string;
+  readonly selector: string;
+  readonly action: 'remove' | 'record' | 'host_config_user_value_kept';
+}
+
+export interface WazaRetirementPreview {
+  readonly items: readonly WazaRetirementPreviewItem[];
+  readonly unplanned: readonly { readonly target: TargetId; readonly reason: string }[];
+}
+
+export function formatRetiredWazaHostSurfaceEntry(entry: RetiredWazaHostSurfaceEntry): string {
+  if (entry.action === 'kept_edited') {
+    const suffix = entry.vault
+      ? `: rh kept user-edited Waza rule bytes untouched (vault: ${entry.vault})`
+      : ': rh kept user-edited Waza rule bytes untouched; ownership record released';
+    return `kept_edited ${entry.path}${suffix}`;
+  }
+  if (entry.selectors?.length) {
+    return `${entry.action} ${entry.path} (${entry.selectors.join(', ')})`;
+  }
+  return `${entry.action} ${entry.path}`;
+}
+
+function assertSafeRetiredWazaRulePath(paths: HostConfigPaths, key: string, record: PathRecord): void {
+  if (record.link_target !== undefined) {
+    throw new HostConfigError('host_config_invalid_path', `refusing to retire linked Waza rule record: ${key}`);
+  }
+  const rulesDir = dirname(key);
+  if (lstatSync(rulesDir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new HostConfigError('host_config_invalid_path', `refusing to retire Waza rule through symlinked rules directory: ${rulesDir}`);
+  }
+  if (lstatSync(key, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new HostConfigError('host_config_invalid_path', `refusing to retire symlinked Waza rule path: ${key}`);
+  }
+  if (hostPathKey(paths, key) !== key) {
+    throw new HostConfigError('host_config_invalid_path', `Waza rule path resolved outside its recorded key: ${key}`);
+  }
+}
+
+function fileRecordVaultMaterial(record: FileRecord | undefined): readonly Sha256[] {
+  return record ? [record.backup, record.external_backup].filter((sha): sha is Sha256 => typeof sha === 'string') : [];
+}
+
+function appendRetiredMaterial(existing: readonly RetiredMaterial[], added: readonly Sha256[]): readonly RetiredMaterial[] {
+  const seen = new Set(existing.map((entry) => entry.sha256));
+  const next = added.filter((sha) => !seen.has(sha)).map((sha256) => ({ sha256, at: new Date().toISOString() }));
+  return next.length ? [...existing, ...next] : existing;
+}
+
+function wazaUnplannedTargets(target: WazaRetirementTarget): readonly TargetId[] {
+  return target === 'both' ? ['codex', 'claude'] : [target];
+}
+
+/**
+ * Read-only dry-run plan for the one-shot Waza host-surface retirement in
+ * `rh update --dry-run`. Uses the same host scoping, ledger, and
+ * path-revert planner as `retireWazaHostSurfaces` without mutating disk.
+ */
+export function previewWazaHostConfigRetirement(
+  env: NodeJS.ProcessEnv,
+  target: WazaRetirementTarget = 'both',
+): WazaRetirementPreview {
+  const ledgerPaths = hostConfigPaths(env);
+  const items: WazaRetirementPreviewItem[] = [];
+  const unplanned: { target: TargetId; reason: string }[] = [];
+  let ledger: ReturnType<typeof readLedger>;
+  try {
+    ledger = readLedger(ledgerPaths);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    for (const entry of wazaUnplannedTargets(target)) unplanned.push({ target: entry, reason });
+    return { items, unplanned };
+  }
+
+  for (const { host, root } of retiredWazaRuleHostRoots(env, target)) {
+    const hasRecordedForHost = Object.entries(ledger.paths)
+      .some(([key, record]) => record.host === host && isHistoricalRetiredWazaRuleRecord(key, record));
+    if (!hasRecordedForHost) continue;
+    const unplannedTarget: TargetId = host === 'claude' ? 'claude' : 'codex';
+    try {
+      const resolvedRoot = resolveHostPath(ledgerPaths, root);
+      for (const file of RETIRED_WAZA_RULE_FILES) {
+        const key = join(resolvedRoot, 'rules', file);
+        const record = ledger.paths[key];
+        if (!record || record.host !== host || !isHistoricalRetiredWazaRuleRecord(key, record)) continue;
+        assertSafeRetiredWazaRulePath(ledgerPaths, key, record);
+        const planned = planPathRevertEntry(ledgerPaths, key, record, true);
+        if (planned.action === 'removed' || planned.action === 'restored') {
+          items.push({ path: key, selector: 'waza-rule', action: 'remove' });
+        } else if (planned.action === 'released' || planned.action === 'already_absent') {
+          items.push({ path: key, selector: 'waza-rule', action: 'record' });
+        } else if (planned.action === 'kept_edited') {
+          items.push({ path: key, selector: 'waza-rule', action: 'host_config_user_value_kept' });
+        }
+      }
+    } catch (error) {
+      unplanned.push({ target: unplannedTarget, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  const isTargetWazaSkill = retiredWazaSkillRecordCheck(env, target);
+  for (const [key, record] of Object.entries(ledger.paths).sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))) {
+    if (isTargetWazaSkill(key, record)) {
+      items.push({ path: key, selector: 'waza-skill', action: 'record' });
+    }
+  }
+
+  if (target === 'both' && ledger.fragments.some((fragment) => fragment.owner === 'core' && RETIRED_WAZA_LOCK_SELECTORS.has(fragment.selector))) {
+    try {
+      const lockKey = resolveHostPath(ledgerPaths, providerSkillLock(requireHome(env), env).path);
+      const matching = ledger.fragments.filter((fragment) => fragment.file === lockKey && fragment.owner === 'core' && RETIRED_WAZA_LOCK_SELECTORS.has(fragment.selector));
+      if (matching.length > 0) {
+        expectedOf(observeFile(lockKey).observation, lockKey);
+        for (const fragment of matching) {
+          items.push({ path: lockKey, selector: fragment.selector, action: 'record' });
+        }
+      }
+    } catch (error) {
+      unplanned.push({ target: 'codex', reason: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  return { items, unplanned };
+}
+
+/**
+ * One-shot migration strictly for `rh update`: removes unchanged rh-recorded
+ * Waza shared-rule files for the selected target through the host-config gate
+ * (preserving user-edited and unrecorded files) and releases rh ledger
+ * ownership of recorded Waza skill paths and `.skill-lock.json` fragments
+ * without modifying or deleting any user skills or `.skill-lock.json` bytes on
+ * disk. Runs inside the active file transaction so rollback restores deleted
+ * rule files and pre-update ledger claims byte-for-byte.
+ */
+export function retireWazaHostSurfaces(
+  env: NodeJS.ProcessEnv,
+  transaction: string,
+  target: WazaRetirementTarget = 'both',
+): readonly RetiredWazaHostSurfaceEntry[] {
+  const ledgerPaths = hostConfigPaths(env);
+  const initialLedger = readLedger(ledgerPaths);
+
+  const ruleKeys: string[] = [];
+  for (const { host, root } of retiredWazaRuleHostRoots(env, target)) {
+    const hasRecordedForHost = Object.entries(initialLedger.paths)
+      .some(([key, record]) => record.host === host && isHistoricalRetiredWazaRuleRecord(key, record));
+    if (!hasRecordedForHost) continue;
+    const resolvedRoot = resolveHostPath(ledgerPaths, root);
+    for (const file of RETIRED_WAZA_RULE_FILES) {
+      const key = join(resolvedRoot, 'rules', file);
+      const record = initialLedger.paths[key];
+      if (!record || record.host !== host || !isHistoricalRetiredWazaRuleRecord(key, record)) continue;
+      assertSafeRetiredWazaRulePath(ledgerPaths, key, record);
+      ruleKeys.push(key);
+    }
+  }
+
+  let lockKey: HostPath | null = null;
+  let lockObservation: ReturnType<typeof observeFile> | null = null;
+  let lockExpected: ReturnType<typeof expectedOf> | null = null;
+  if (target === 'both' && initialLedger.fragments.some((fragment) => fragment.owner === 'core' && RETIRED_WAZA_LOCK_SELECTORS.has(fragment.selector))) {
+    const candidateLockKey = resolveHostPath(ledgerPaths, providerSkillLock(requireHome(env), env).path);
+    if (initialLedger.fragments.some((fragment) => fragment.file === candidateLockKey && fragment.owner === 'core' && RETIRED_WAZA_LOCK_SELECTORS.has(fragment.selector))) {
+      lockKey = candidateLockKey;
+      lockObservation = observeFile(lockKey);
+      lockExpected = expectedOf(lockObservation.observation, lockKey);
+    }
+  }
+
+  return withHostConfigFileTransaction(transaction, () => {
+    const results: RetiredWazaHostSurfaceEntry[] = [];
+    if (ruleKeys.length > 0) {
+      // Record ledger-only created rule releases before revert so rollback restores snapshot claims even if cleanup throws.
+      const plannedLedgerOnlyRules = ruleKeys.filter((key) => {
+        const record = initialLedger.paths[key];
+        if (!record || record.kind !== 'created') return false;
+        const planned = planPathRevertEntry(ledgerPaths, key, record, true);
+        return planned.action === 'released' || planned.action === 'kept_edited';
+      });
+      if (plannedLedgerOnlyRules.length > 0) recordReleasedPathClaims(transaction, plannedLedgerOnlyRules);
+      const reverted = openHostConfigGate({ env }).revertPaths(ruleKeys, { transaction, retire: true });
+      const postRuleLedger = readLedger(ledgerPaths);
+      const actualLedgerOnlyRules = reverted
+        .filter((entry) => (entry.action === 'released' || entry.action === 'kept_edited')
+          && initialLedger.paths[entry.path]?.kind === 'created'
+          && postRuleLedger.paths[entry.path] === undefined)
+        .map((entry) => entry.path);
+      if (actualLedgerOnlyRules.length > 0) recordReleasedPathClaims(transaction, actualLedgerOnlyRules);
+      for (const entry of reverted) {
+        results.push({
+          path: entry.path,
+          action: entry.action,
+          ...(entry.code ? { code: entry.code } : {}),
+          ...(entry.vault ? { vault: entry.vault } : {}),
+        });
+      }
+    }
+
+    const currentLedger = readLedger(ledgerPaths);
+    const isTargetWazaSkill = retiredWazaSkillRecordCheck(env, target);
+    const releasedSkillKeys = Object.entries(currentLedger.paths)
+      .filter(([key, record]) => isTargetWazaSkill(key, record))
+      .map(([key]) => key)
+      .sort();
+    const releasedLockFragments = lockKey === null
+      ? []
+      : currentLedger.fragments.filter((fragment) => fragment.file === lockKey && fragment.owner === 'core' && RETIRED_WAZA_LOCK_SELECTORS.has(fragment.selector));
+
+    if (releasedSkillKeys.length > 0 || releasedLockFragments.length > 0) {
+      if (releasedSkillKeys.length > 0) {
+        recordReleasedPathClaims(transaction, releasedSkillKeys);
+      }
+      if (releasedLockFragments.length > 0 && lockKey !== null && lockObservation !== null && lockExpected !== null) {
+        // Record a ledger-only snapshot (before === from === to) so rollback restores
+        // dropped `.skill-lock.json` claims without touching file bytes on disk.
+        snapshotHostConfigWrite(lockKey, lockExpected, lockObservation.bytes, lockObservation.bytes);
+      }
+      const releasedSkillSet = new Set(releasedSkillKeys);
+      const nextPaths = Object.fromEntries(Object.entries(currentLedger.paths).filter(([key]) => !releasedSkillSet.has(key)));
+      const nextFragments = releasedLockFragments.length > 0 && lockKey !== null
+        ? currentLedger.fragments.filter((fragment) => !(fragment.file === lockKey && fragment.owner === 'core' && RETIRED_WAZA_LOCK_SELECTORS.has(fragment.selector)))
+        : currentLedger.fragments;
+      let nextFiles = currentLedger.files;
+      let nextRetired = currentLedger.retired;
+      if (releasedLockFragments.length > 0 && lockKey !== null && !nextFragments.some((fragment) => fragment.file === lockKey)) {
+        const { [lockKey]: removedFile, ...remainingFiles } = currentLedger.files;
+        nextFiles = remainingFiles;
+        nextRetired = appendRetiredMaterial(currentLedger.retired, fileRecordVaultMaterial(removedFile));
+      }
+      writeLedger(ledgerPaths, {
+        ...currentLedger,
+        files: nextFiles,
+        fragments: nextFragments,
+        paths: nextPaths,
+        retired: nextRetired,
+      });
+      for (const key of releasedSkillKeys) {
+        results.push({ path: key, action: 'released' });
+      }
+      if (releasedLockFragments.length > 0 && lockKey !== null) {
+        results.push({
+          path: lockKey,
+          action: 'released',
+          selectors: releasedLockFragments.map((fragment) => fragment.selector),
+        });
+      }
+    }
+
+    return results;
+  });
 }
 
 export function prepareInstallSelectionSwitch(

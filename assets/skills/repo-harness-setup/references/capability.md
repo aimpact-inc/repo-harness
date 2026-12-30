@@ -15,7 +15,7 @@ worker reference.
 
 1. For each selected prefix, add an entry in `.ai/context/capabilities.json` with explicit `id`, `domain`, `name`, `prefixes`, `contract_files` (`agents` and `claude`), `lsp_profile`, and `verification_hints`.
 2. Create the local `AGENTS.md` and `CLAUDE.md` contract files for the new capability prefix when needed.
-3. Verify with `bun scripts/capability-resolver.ts validate --repo <repo> --format text` and `bun scripts/capability-resolver.ts match --repo <repo> --path <path> --format json`.
+3. Verify with `rh run capability-resolver validate --repo <repo> --format text` and `rh run capability-resolver match --repo <repo> --path <path> --format json`.
 
 ## Failure Modes
 

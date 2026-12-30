@@ -35,7 +35,7 @@ import { antigravityMcpConfigPath, openHostConfigGate, planPathRevertEntry } fro
 import { withHostConfigFileTransaction } from '../../src/effects/host-config/transaction-files';
 import { jsonFragment } from '../../src/core/host-config/json-fragment';
 import { tomlFragment } from '../../src/core/host-config/toml-fragment';
-import { RETIRED_PLUGIN_SKILLS_STEP, runGlobalRuntimeSetup } from '../../src/cli/commands/global-runtime';
+import { RETIRED_PLUGIN_SKILLS_STEP, RETIRED_WAZA_HOST_SURFACES_STEP, runGlobalRuntimeSetup } from '../../src/cli/commands/global-runtime';
 import { antigravitySkillRoot, hostSkillRoot, providerSkillLock, stagedSkillRoot } from '../../src/effects/host-skill-roots';
 import { pathRecordKey, readPathRecords } from '../../src/effects/host-config/path-records';
 import { hostConfigPaths, readLedger, vaultPath, writeLedger } from '../../src/effects/host-config/store';
@@ -697,6 +697,478 @@ describe('candidate-bound global runtime reconciliation', () => {
     }
   }, 60_000);
 
+  test.each([['claude', 'md'], ['codex', 'toml']] as const)('candidate retires %s ledger claims and preserves recovery across update and uninstall', (host, ext) => {
+    const root = mkdtempSync(join(tmpdir(), 'repo-harness-candidate-fleet-'));
+    const home = join(root, 'home');
+    const cwd = join(root, 'repo');
+    const candidate = fixtureCandidate(root);
+    const env = { ...process.env, HOME: home, BUN_INSTALL: join(home, '.bun') };
+    try {
+      mkdirSync(cwd, { recursive: true });
+      mkdirSync(join(home, '.bun', 'bin'), { recursive: true });
+      writeExecutable(join(home, '.bun', 'bin', 'rh'), '#!/bin/sh\nexit 0\n');
+      writeCoreOnlyInstallState(home);
+
+      const path = (name: string, inHost = host) => join(home, `.${inHost}`, 'agents', `${name}.${inHost === host ? ext : host === 'claude' ? 'toml' : 'md'}`);
+      const removed = path('fast-worker');
+      const edited = path('deep-worker');
+      const restored = path('root-cause-prover');
+      const backed = path('gatekeeper');
+      const other = host === 'claude' ? 'codex' : 'claude';
+      const kept = path('fast-worker', other);
+      const recreated = path('deep-worker', other);
+      const linked = path('root-cause-prover', other);
+      const absent = path('gatekeeper', other);
+      const outside = join(home, 'my-agent');
+      const original = Buffer.from([0x75, 0x00, 0xff, 0x0a]);
+      const custom = Buffer.from('User edits\r\n');
+      const installed = Buffer.from('Previously installed fleet persona\n');
+      const gate = openHostConfigGate({ env });
+      for (const file of [restored, backed, absent]) {
+        mkdirSync(join(file, '..'), { recursive: true });
+        writeFileSync(file, original);
+      }
+      gate.writePaths([removed, edited, restored, backed, kept, recreated, linked, absent].map(file => ({
+        path: file, owner: 'core', entry: { type: 'file', bytes: installed }, replace: [restored, backed, absent].includes(file),
+      })));
+      writeFileSync(edited, custom);
+      writeFileSync(backed, custom);
+      writeFileSync(kept, custom);
+      gate.keepUserPaths('core', [kept], [kept]);
+      const copy = join(root, 'previously saved copy');
+      writeFileSync(copy, installed);
+      rmSync(recreated);
+      writeFileSync(recreated, readFileSync(copy));
+      writeFileSync(outside, installed);
+      rmSync(linked);
+      symlinkSync(outside, linked);
+      rmSync(absent);
+      const paths = hostConfigPaths(env);
+      const ledger = readLedger(paths);
+      const backedRecord = ledger.paths[pathRecordKey(env, backed)]!;
+      const vault = vaultPath(paths, backedRecord.backup!);
+      const linkedRecovery = host === 'codex';
+      if (linkedRecovery) {
+        // An older fleet could record a replacement of the target of a user link.
+        const key = pathRecordKey(env, linked);
+        writeLedger(paths, { ...ledger, paths: { ...ledger.paths, [key]: {
+          ...backedRecord, host: other, link_target: outside, identity: observeEntryIdentity(outside)!,
+        } } });
+      }
+      const markerTx = join(root, 'tx-fleet-markers');
+      mkdirSync(markerTx, { recursive: true });
+      withHostConfigFileTransaction(markerTx, () => {
+        gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+        gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
+      });
+
+      const update = (commit: boolean) => {
+        const transaction = beginInstallHostTransaction([hostConfigPaths(env).ledger, installStateFixturePath(env)], env);
+        const result = runCandidateChild({
+          protocol: 3, parent_token: 'b'.repeat(64), candidate, cwd, target: 'codex', sync_skill: true,
+          host_adapters: true, external_skills: false, codegraph: false,
+          transaction_id: sha256Prefixed(transaction.backup_root), transaction_backup_root: transaction.backup_root,
+        }, env);
+        expect(result.status, String(result.stderr)).toBe(0);
+        expect(parseCandidateReceipt(String(result.stdout)).reconciliation_scope).toBe('complete');
+        if (commit) commitInstallHostTransaction(transaction);
+        else rollbackInstallHostTransaction(transaction);
+        return String(result.stderr);
+      };
+
+      // A failed parent transaction can reinstate its current owned entries, without touching preserved files.
+      const notices = update(false);
+      expect(readFileSync(removed)).toEqual(installed);
+      expect(readFileSync(restored)).toEqual(installed);
+      update(true);
+      expect(notices).toContain(`${edited}: changed since rh wrote it; preserved. Ownership record released.`);
+      expect(notices).toContain(`${backed}: changed since rh wrote it; preserved; the file before rh is in ${vault}`);
+      expect(notices).toContain(`${absent}: this retired agent is absent; its recovery record stays; the file before rh is in ${vault}`);
+      expect(existsSync(removed)).toBe(false);
+      expect(readFileSync(restored)).toEqual(original);
+      const preserved = () => [edited, backed, kept, recreated, outside, vault].map(file => readFileSync(file));
+      expect(preserved()).toEqual([custom, custom, custom, installed, installed, original]);
+      expect(lstatSync(linked).isSymbolicLink()).toBe(true);
+      const retired = [removed, edited, restored, backed, kept, recreated, linked, absent];
+      const remaining = () => {
+        const records = readPathRecords(env);
+        return retired.filter(file => Object.hasOwn(records, pathRecordKey(env, file)))
+          .map(file => [file, records[pathRecordKey(env, file)]!.kind]);
+      };
+      const recovery = linkedRecovery ? [backed, linked, absent] : [backed, absent];
+      const expected = recovery.map(file => [file, 'replaced']);
+      expect(remaining()).toEqual(expected);
+
+      expect(update(true)).toContain(vault);
+      expect(existsSync(removed)).toBe(false);
+      const uninstall = runUserUninstall({ env, target: 'both' });
+      for (const file of recovery) {
+        expect(uninstall.items).toContainEqual({ path: pathRecordKey(env, file), action: 'unresolved', reason: expect.stringContaining(vault) });
+      }
+      expect(preserved()).toEqual([custom, custom, custom, installed, installed, original]);
+      expect(remaining()).toEqual(expected);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test.each(Object.keys(PRE_FLOOR_HOSTS))('%s: the candidate changes nothing and names both upgrade commands (#4505)', (name) => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-candidate-floor-')));
+    const home = join(root, 'home');
+    const env = { ...process.env, HOME: home, BUN_INSTALL: join(home, '.bun') };
+    try {
+      PRE_FLOOR_HOSTS[name]!(env);
+      mkdirSync(join(home, '.codex', 'agents'), { recursive: true });
+      writeFileSync(join(home, '.codex', 'agents', 'explorer.toml'), '# mine\n');
+      const files = () => readdirSync(home, { recursive: true }).map(String).sort().filter((file) => /^\.(repo-harness|codex|claude)\b/.test(file) && !file.includes('transactions') && lstatSync(join(home, file)).isFile())
+        .map((file) => [file, readFileSync(join(home, file), 'utf8')]);
+      const before = files();
+      const backup = join(runtimeTransactionRoot(globalRuntimeScope(env)), 'install-floor');
+      mkdirSync(backup, { recursive: true });
+      const refused = runCandidateChild({
+        protocol: 3, parent_token: 'b'.repeat(64), candidate: floorCandidate(), cwd: root, target: 'both', sync_skill: true,
+        host_adapters: true, external_skills: false, codegraph: false,
+        transaction_id: sha256Prefixed(backup), transaction_backup_root: backup,
+      }, env);
+      expect(refused.status).not.toBe(0);
+      for (const command of FLOOR_COMMANDS) expect(String(refused.stderr)).toContain(command);
+      expect(files()).toEqual(before);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test('candidate preserves identical-byte retired files and the vault of ledger records that have no identity', () => {
+    const root = mkdtempSync(join(tmpdir(), 'repo-harness-retired-legacy-ledger-'));
+    const home = join(root, 'home');
+    const candidate = fixtureCandidate(root);
+    const env = { ...process.env, HOME: home, BUN_INSTALL: join(home, '.bun') };
+    try {
+      writeCoreOnlyInstallState(home);
+      const agents = join(home, '.codex', 'agents');
+      const created = join(agents, 'fast-worker.toml');
+      const replaced = join(agents, 'deep-worker.toml');
+      const userCopy = Buffer.from('User copy of the old fleet bytes\n');
+      const original = Buffer.from('Original user agent\r\n');
+      mkdirSync(agents, { recursive: true });
+      writeFileSync(replaced, original);
+      openHostConfigGate({ env }).writePaths([created, replaced].map(path => ({
+        path, owner: 'core', replace: path === replaced, entry: { type: 'file', bytes: userCopy },
+      })));
+      const paths = hostConfigPaths(env);
+      const ledger = readLedger(paths);
+      const records = Object.fromEntries(Object.entries(ledger.paths).map(([key, { identity: _identity, ...record }]) => [key, record]));
+      const { backup } = records[replaced]!;
+      const vault = vaultPath(paths, backup!);
+      writeFileSync(paths.ledger, JSON.stringify({ ...ledger, paths: records }));
+      for (const path of [created, replaced]) {
+        rmSync(path);
+        writeFileSync(path, userCopy);
+      }
+      const copyIdentities = [created, replaced].map(observeEntryIdentity);
+      const preview = runUserUninstall({ env, target: 'both', dryRun: true });
+      expect(preview.items.filter(item => [created, replaced].includes(item.path))).toEqual([
+        expect.objectContaining({ path: created, action: 'unresolved', reason: expect.stringContaining('rh recorded no identity') }),
+        expect.objectContaining({ path: replaced, action: 'unresolved', reason: expect.stringContaining(vault) }),
+      ]);
+
+      const markerTx = join(root, 'tx-legacy-codex-marker');
+      mkdirSync(markerTx, { recursive: true });
+      withHostConfigFileTransaction(markerTx, () => {
+        openHostConfigGate({ env }).recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+      });
+
+      const transaction = beginInstallHostTransaction([paths.ledger], env);
+      const result = runCandidateChild({
+        protocol: 3, parent_token: 'b'.repeat(64), candidate, cwd: root, target: 'codex', sync_skill: false,
+        host_adapters: true, external_skills: false, codegraph: false,
+        transaction_id: sha256Prefixed(transaction.backup_root), transaction_backup_root: transaction.backup_root,
+      }, env);
+      expect(result.status, String(result.stderr)).toBe(0);
+      commitInstallHostTransaction(transaction);
+      expect(String(result.stderr)).toContain(`${created}: rh recorded no identity for it`);
+      expect(String(result.stderr)).toContain(`${replaced}: rh recorded no identity for it`);
+      expect(String(result.stderr)).toContain(vault);
+      expect([created, replaced].map(path => readFileSync(path))).toEqual([userCopy, userCopy]);
+      expect([created, replaced].map(observeEntryIdentity)).toEqual(copyIdentities);
+      const remaining = readPathRecords(env);
+      expect(Object.hasOwn(remaining, created)).toBe(false);
+      expect(remaining[replaced]).toEqual(records[replaced]);
+      expect(readFileSync(vault)).toEqual(original);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test('gc before a host-root switch back leaves retired user copies unproved and keeps the active fleet identity', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-retired-root-switch-')));
+    const home = join(root, 'home');
+    const candidate = fixtureCandidate(root);
+    const env = { HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: `${fakeHcBin}:/usr/bin:/bin`, REPO_HARNESS_BUN_EXECUTABLE: process.execPath };
+    try {
+      writeCoreOnlyInstallState(home);
+      const host = join(home, '.codex');
+      const firstRoot = join(root, 'first-codex');
+      const secondRoot = join(root, 'second-codex');
+      for (const directory of [firstRoot, secondRoot]) mkdirSync(join(directory, 'agents'), { recursive: true });
+      symlinkSync(firstRoot, host, 'dir');
+      const targets = [join(host, 'agents', 'fast-worker.toml'), join(host, 'agents', 'deep-worker.toml')];
+      const created = pathRecordKey(env, targets[0]!);
+      const replaced = pathRecordKey(env, targets[1]!);
+      const explorer = join(home, '.claude', 'agents', 'explorer.md');
+      const explorerKey = pathRecordKey(env, explorer);
+      const managed = Buffer.from('Old managed fleet bytes\n');
+      const original = Buffer.from('Original user bytes\r\n');
+      writeFileSync(replaced, original);
+      const gate = openHostConfigGate({ env });
+      gate.writePaths(targets.map((path, index) => ({ path, owner: 'core', replace: index === 1, entry: { type: 'file', bytes: managed } })));
+      gate.writePaths([{ path: explorer, owner: 'core', entry: { type: 'file', bytes: readFileSync(join(ROOT, 'agents/fleet/explorer.md')) } }]);
+      const paths = hostConfigPaths(env);
+      const ledger = readLedger(paths);
+      const legacyPaths = Object.fromEntries(Object.entries(ledger.paths).map(([key, { identity, ...record }]) => [key, key === explorerKey ? { ...record, identity } : record]));
+      const vault = vaultPath(paths, legacyPaths[replaced]!.backup!);
+      writeFileSync(paths.ledger, JSON.stringify({ ...ledger, paths: legacyPaths }));
+      for (const path of [created, replaced]) {
+        rmSync(path);
+        writeFileSync(path, managed);
+      }
+      const copies = [created, replaced].map(observeEntryIdentity);
+      rmSync(host);
+      symlinkSync(secondRoot, host, 'dir');
+      const gc = spawnSync(process.execPath, [CLI, 'config', 'gc', '--json'], { cwd: root, env, encoding: 'utf8' });
+      expect(gc.status, gc.stderr + gc.stdout).toBe(0);
+      const kept = readLedger(paths).paths;
+      expect([kept[created], kept[replaced], kept[explorerKey]?.identity]).toEqual([
+        legacyPaths[created], legacyPaths[replaced], observeEntryIdentity(explorer)!,
+      ]);
+
+      rmSync(host);
+      symlinkSync(firstRoot, host, 'dir');
+      const markerTx = join(root, 'tx-root-switch-marker');
+      mkdirSync(markerTx, { recursive: true });
+      withHostConfigFileTransaction(markerTx, () => {
+        const markerGate = openHostConfigGate({ env });
+        markerGate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+        markerGate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
+      });
+      const transaction = beginInstallHostTransaction([paths.ledger], env);
+      const result = runCandidateChild({
+        protocol: 3, parent_token: 'b'.repeat(64), candidate, cwd: root, target: 'codex', sync_skill: false,
+        host_adapters: true, external_skills: false, codegraph: false,
+        transaction_id: sha256Prefixed(transaction.backup_root), transaction_backup_root: transaction.backup_root,
+      }, env);
+      expect(result.status, String(result.stderr)).toBe(0);
+      commitInstallHostTransaction(transaction);
+      expect([created, replaced].map(path => readFileSync(path))).toEqual([managed, managed]);
+      expect([created, replaced].map(observeEntryIdentity)).toEqual(copies);
+      const remaining = readPathRecords(env);
+      expect(Object.hasOwn(remaining, created)).toBe(false);
+      expect(remaining[replaced]).toEqual(legacyPaths[replaced]);
+      expect(readFileSync(vault)).toEqual(original);
+      expect(String(result.stderr)).toContain(vault);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test('parent rollback preserves the identities that candidate rollback recorded for retired paths', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-retired-double-rollback-')));
+    const home = join(root, 'home');
+    const env = { HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: `${fakeHcBin}:/usr/bin:/bin`, REPO_HARNESS_BUN_EXECUTABLE: process.execPath };
+    try {
+      writeCoreOnlyInstallState(home);
+      const created = join(home, '.codex', 'agents', 'fast-worker.toml');
+      const replaced = join(home, '.codex', 'agents', 'deep-worker.toml');
+      const managed = Buffer.from('Installed persona\n');
+      const original = Buffer.from('Earlier user persona\r\n');
+      mkdirSync(join(replaced, '..'), { recursive: true });
+      writeFileSync(replaced, original);
+      const gate = openHostConfigGate({ env });
+      gate.writePaths([created, replaced].map(path => ({ path, owner: 'core', replace: path === replaced, entry: { type: 'file', bytes: managed } })));
+      const markerTx = join(root, 'tx-double-rollback-marker');
+      mkdirSync(markerTx, { recursive: true });
+      withHostConfigFileTransaction(markerTx, () => {
+        gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+      });
+      const paths = hostConfigPaths(env);
+      const before = readLedger(paths).paths;
+      const vault = vaultPath(paths, before[replaced]!.backup!);
+      const candidateRoot = fixtureCandidate(root).root;
+      const source = join(candidateRoot, 'src/cli/candidate-runtime-reconciliation.ts');
+      const unmodified = readFileSync(source, 'utf8');
+      const anchor = '    const adapterDigests = request.host_adapters';
+      expect(unmodified).toContain(anchor);
+      writeFileSync(source, unmodified.replace(anchor, `    throw new Error('fixture failed after fleet retirement');\n${anchor}`));
+      const run = (transaction: ReturnType<typeof beginInstallHostTransaction>) => runCandidateChild({
+        protocol: 3, parent_token: 'b'.repeat(64), candidate: candidatePackageIdentity(candidateRoot), cwd: root,
+        target: 'codex', sync_skill: false, host_adapters: true, external_skills: false, codegraph: false,
+        transaction_id: sha256Prefixed(transaction.backup_root), transaction_backup_root: transaction.backup_root,
+      }, env);
+      const transaction = beginInstallHostTransaction([paths.ledger], env);
+      const failed = run(transaction);
+      expect(failed.status, String(failed.stderr)).toBe(1);
+      expect(String(failed.stderr)).toContain('fixture failed after fleet retirement');
+      expect(String(failed.stderr)).toContain('restored the original from the vault');
+      expect(readFileSync(created)).toEqual(managed);
+      expect(readFileSync(replaced)).toEqual(managed);
+      const compensated = readLedger(paths).paths;
+      for (const path of [created, replaced]) {
+        expect(compensated[path]?.identity).toBe(observeEntryIdentity(path)!);
+        expect(compensated[path]?.identity).not.toBe(before[path]?.identity);
+      }
+      rollbackInstallHostTransaction(transaction);
+      for (const path of [created, replaced]) {
+        expect(readLedger(paths).paths[path]).toEqual(compensated[path]!);
+        expect(observeEntryIdentity(path)).toBe(compensated[path]!.identity!);
+      }
+      expect(readFileSync(vault)).toEqual(original);
+
+      writeFileSync(source, unmodified);
+      const retry = beginInstallHostTransaction([paths.ledger], env);
+      const success = run(retry);
+      expect(success.status, String(success.stderr)).toBe(0);
+      commitInstallHostTransaction(retry);
+      expect(existsSync(created)).toBe(false);
+      expect(readFileSync(replaced)).toEqual(original);
+      expect(Object.hasOwn(readLedger(paths).paths, replaced)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  const retirementCheckpoints = [
+    { step: 'preimage copy', side: 'forward', file: 'managed', ledger: 'original' },
+    { step: 'staged vault copy', side: 'forward', file: 'managed', ledger: 'original', replacedOnly: true },
+    { step: 'forward journal', side: 'forward', file: 'managed', ledger: 'original' },
+    { step: 'unlink or vault publish', side: 'forward', file: 'forward', ledger: 'original' },
+    { step: 'forward ledger', side: 'forward', file: 'forward', ledger: 'released' },
+    { step: 'staged preimage', side: 'rollback', file: 'forward', ledger: 'released' },
+    { step: 'rollback journal', side: 'rollback', file: 'forward', ledger: 'released' },
+    { step: 'preimage publish', side: 'rollback', file: 'managed', ledger: 'released' },
+    { step: 'rollback ledger', side: 'rollback', file: 'managed', ledger: 'restored' },
+    { step: 'recovery ledger', side: 'recover', file: 'managed', ledger: 'restored' },
+    { step: 'journal removal', side: 'recover', file: 'managed', ledger: 'restored' },
+    { step: 'same-byte user copy after restore', side: 'forward', file: 'forward', ledger: 'original', replacedOnly: true },
+  ] as const;
+
+  test.each(retirementCheckpoints.flatMap(row => (['created', 'replaced'] as const)
+    .filter(kind => !('replacedOnly' in row) || kind === 'replaced').map(kind => ({ ...row, kind }))))(
+    'retirement replay keeps $kind file and vault state after $step', ({ step, side, file, ledger: expectedLedger, kind }) => {
+      const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-retirement-replay-')));
+      const home = join(root, 'home');
+      const candidate = fixtureCandidate(root);
+      const env = { HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: '/usr/bin:/bin' };
+      try {
+        writeCoreOnlyInstallState(home);
+        const agent = join(home, '.codex', 'agents', 'fast-worker.toml');
+        mkdirSync(join(agent, '..'), { recursive: true });
+        const managed = Buffer.from('Managed agent bytes\n');
+        const original = Buffer.from('Original user bytes\r\n');
+        if (kind === 'replaced') writeFileSync(agent, original);
+        openHostConfigGate({ env }).writePaths([{ path: agent, owner: 'core', replace: kind === 'replaced', entry: { type: 'file', bytes: managed } }]);
+        const markerTx = join(root, 'tx-replay-marker');
+        mkdirSync(markerTx, { recursive: true });
+        withHostConfigFileTransaction(markerTx, () => {
+          openHostConfigGate({ env }).recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+        });
+        const paths = hostConfigPaths(env);
+        const before = readLedger(paths).paths[agent]!;
+        const vault = before.backup ? vaultPath(paths, before.backup) : null;
+        const marker = join(paths.root, 'retired-path-writes', sha256Hex(agent));
+        const source = join(candidate.root, 'src/effects/host-config/gate.ts');
+        let instrumented = readFileSync(source, 'utf8');
+        const after = (line: string, code: string) => {
+          expect(instrumented).toContain(line);
+          instrumented = instrumented.replace(line, () => line + '\n' + code);
+        };
+        const stop = (name: string) => `checkpoint(${JSON.stringify(name)});`;
+        after('    syncDirectoryDurably(options.transaction);', stop('preimage copy'));
+        after('    if (staged) syncRetirementFile(staged);',
+          '    if (staged) checkpoint(intent(identity).rollbackIdentity ? "staged preimage" : "staged vault copy");');
+        after('    persistRetiredPathWrite(retiredPathWritePath(paths, key), write);',
+          '    checkpoint(write.rollbackIdentity ? "rollback journal" : "forward journal");');
+        after('    syncDirectoryDurably(dirname(key));',
+          '    checkpoint(write.rollbackIdentity ? "preimage publish" : "unlink or vault publish");');
+        after('      ledger = commit(ledger);\n      writeLedger(paths, ledger);', stop('forward ledger'));
+        after('  else writeLedger(paths, restored);', stop('rollback ledger'));
+        after('      writeLedger(paths, next);', stop('recovery ledger'));
+        after('  syncDirectoryDurably(dirname(marker));', stop('journal removal'));
+        writeFileSync(source, instrumented + `
+function checkpoint(step: string) {
+  if (process.env.TEST_RETIREMENT_STOP === step) process.kill(process.pid, 'SIGKILL');
+}
+`);
+        const script = `
+          import { beginInstallHostTransaction, commitInstallHostTransaction, retireAgentFleet, rollbackInstallHostTransaction } from './src/cli/installer/install-profile';
+          import { prepareHostState } from './src/cli/installer/host-state';
+          import { hostConfigPaths } from './src/effects/host-config/store';
+          import { globalRuntimeScope, withRuntimeTransactionLock } from './src/effects/locking/runtime-transaction-lock';
+          const env = process.env;
+          withRuntimeTransactionLock(globalRuntimeScope(env), () => {
+            prepareHostState(env);
+            const side = process.argv.at(-1);
+            if (side === 'recover') return;
+            const transaction = beginInstallHostTransaction([hostConfigPaths(env).ledger], env);
+            retireAgentFleet(env, transaction.backup_root);
+            if (side === 'rollback') rollbackInstallHostTransaction(transaction);
+            else commitInstallHostTransaction(transaction);
+          });
+        `;
+        const run = (direction: string, checkpoint = '') => spawnSync(process.execPath, ['-e', script, direction], {
+          cwd: candidate.root, env: { ...env, TEST_RETIREMENT_STOP: checkpoint }, encoding: 'utf8',
+        });
+        const assertStopped = (result: ReturnType<typeof run>) => expect(result.signal, String(result.stderr)).toBe('SIGKILL');
+        if (side === 'recover') assertStopped(run('rollback', 'preimage publish'));
+        const userCopy = step === 'same-byte user copy after restore';
+        assertStopped(run(side, userCopy ? 'unlink or vault publish' : step));
+        const expectedBytes = file === 'managed' ? managed : kind === 'replaced' ? original : null;
+        const onDisk = () => existsSync(agent) ? readFileSync(agent) : null;
+        expect(onDisk()).toEqual(expectedBytes);
+        const interrupted = readLedger(paths);
+        if (expectedLedger === 'released') expect(Object.hasOwn(interrupted.paths, agent)).toBe(false);
+        else if (expectedLedger === 'original') expect(interrupted.paths[agent]).toEqual(before);
+        else expect(interrupted.paths[agent]?.identity).toBe(observeEntryIdentity(agent)!);
+        if (vault) expect(readFileSync(vault)).toEqual(original);
+        if (userCopy) {
+          rmSync(agent);
+          writeFileSync(agent, original);
+        }
+        if (step === 'unlink or vault publish' && kind === 'created') {
+          const saved = readFileSync(marker);
+          writeFileSync(marker, '{');
+          let failure: unknown;
+          try { planPathRevertEntry(paths, agent, before, true); } catch (error) { failure = error; }
+          expect(failure).toBeInstanceOf(HostConfigError);
+          expect(failure).toMatchObject({ code: 'host_config_invalid_state', message: expect.stringContaining(marker) });
+          writeFileSync(marker, saved);
+        }
+        const identity = observeEntryIdentity(agent);
+        const recovered = run('recover');
+        expect(recovered.status, String(recovered.stderr)).toBe(0);
+        expect(onDisk()).toEqual(expectedBytes);
+        expect(observeEntryIdentity(agent)).toBe(identity);
+        const final = readLedger(paths);
+        if (userCopy) expect(final.paths[agent]).toEqual(before);
+        else if (file === 'forward') expect(Object.hasOwn(final.paths, agent)).toBe(false);
+        else expect(final.paths[agent]).toEqual({ ...before, identity: identity! });
+        if (vault) {
+          expect(readFileSync(vault)).toEqual(original);
+          if (file === 'forward' && !userCopy) expect(final.retired).toContainEqual(expect.objectContaining({ sha256: before.backup }));
+          else expect(final.paths[agent]?.backup).toBe(before.backup);
+        }
+        expect(existsSync(marker)).toBe(false);
+        if (step === 'preimage publish') {
+          const retried = run('forward');
+          expect(retried.status, String(retried.stderr)).toBe(0);
+          expect(onDisk()).toEqual(kind === 'replaced' ? original : null);
+          expect(Object.hasOwn(readLedger(paths).paths, agent)).toBe(false);
+          if (vault) expect(readFileSync(vault)).toEqual(original);
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }, 60_000);
+
   test('B parent builder=30 hands one update to distinct C candidate builder=150', () => {
     const root = mkdtempSync(join(tmpdir(), 'repo-harness-candidate-version-bound-'));
     const home = join(root, 'home');
@@ -1160,6 +1632,130 @@ describe('candidate-bound global runtime reconciliation', () => {
     }
   }, 30_000);
 
+  test('candidate reconciliation fails closed when skipping 0.40.2 and succeeds after 0.40.2 retirement while preserving wire compatibility', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-candidate-codegraph-gate-')));
+    const home = join(root, 'home');
+    const repo = join(root, 'repo');
+    const bin = join(root, 'bin');
+    const bunInstall = join(home, '.bun');
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: home,
+      BUN_INSTALL: bunInstall,
+      PATH: `${bin}:${fakeHcBin}:/usr/bin:/bin`,
+      REPO_HARNESS_BUN_EXECUTABLE: join(bin, 'bun'),
+    };
+    try {
+      mkdirSync(home, { recursive: true });
+      mkdirSync(repo, { recursive: true });
+      mkdirSync(bin, { recursive: true });
+      writeShellExecutableFixture(root, join(bin, 'bun'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo 1.4.4; fi\nexit 0\n');
+      const candidate = fixtureCandidate(root);
+      writeCoreOnlyInstallState(home);
+
+      const codexConfig = join(home, '.codex', 'config.toml');
+      const claudeJson = join(home, '.claude.json');
+      const claudeSettings = join(home, '.claude', 'settings.json');
+      const antigravityMcp = antigravityMcpConfigPath(env);
+      const codexUser = 'default_mode_request_user_input = true\n\n[profiles.user]\nmodel = "user-model"\n';
+      const codexTable = '[mcp_servers.codegraph]\ncommand = "codegraph"\nargs = ["serve", "--mcp"]\n';
+      const claudeJsonUser = '{\n  "numStartups": 1,\n  "mcpServers": {\n    "user": {\n      "command": "user-mcp"\n    }\n  }\n}\n';
+      const claudeSettingsUser = '{\n  "permissions": {\n    "allow": [\n      "Bash(ls)"\n    ]\n  }\n}\n';
+      const antigravityUser = '{\n  "mcpServers": {\n    "personal": {\n      "command": "my-tool"\n    }\n  }\n}\n';
+      const agyEdit = jsonFragment.apply(antigravityUser, 'mcpServers.codegraph', { command: 'codegraph', args: ['serve', '--mcp'] });
+      const agySeeded = antigravityUser.slice(0, agyEdit.at) + agyEdit.inserted + antigravityUser.slice(agyEdit.at + agyEdit.removed.length);
+      const agyRange = jsonFragment.locate(agySeeded, 'mcpServers.codegraph')!;
+      for (const [file, content] of [
+        [codexConfig, `${codexUser}${codexTable}`],
+        [claudeJson, claudeJsonUser],
+        [claudeSettings, claudeSettingsUser],
+        [antigravityMcp, agySeeded],
+      ] as const) {
+        mkdirSync(join(file, '..'), { recursive: true });
+        writeFileSync(file, content);
+      }
+      const gate = openHostConfigGate({ env });
+      gate.adopt(codexConfig, {
+        backup: null,
+        externalChange: false,
+        fragments: [{ owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'add', inserted: codexTable }],
+      });
+      gate.apply([
+        { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { type: 'stdio', command: 'codegraph', args: ['serve', '--mcp'] } }] },
+        { path: claudeSettings, fragments: [{ owner: 'architecture', selector: 'permissions.allow[mcp__codegraph__*]', kind: 'add', strategy: jsonFragment, value: 'mcp__codegraph__*' }] },
+      ]);
+      gate.adopt(antigravityMcp, {
+        backup: null,
+        externalChange: false,
+        fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', inserted: agySeeded.slice(agyRange.start, agyRange.end) }],
+      });
+
+      const runReconcile = (extra: { includeLegacyCodegraphFlag?: boolean }) => {
+        const tx = beginInstallHostTransaction([hostConfigPaths(env).ledger, installStateFixturePath(env)], env);
+        const parentToken = createHash('sha256').update(randomUUID()).digest('hex');
+        const request: CandidateReconciliationRequest = {
+          protocol: 3,
+          transaction_id: sha256Prefixed(tx.backup_root),
+          transaction_backup_root: tx.backup_root,
+          parent_token: parentToken,
+          candidate,
+          cwd: repo,
+          target: 'both',
+          sync_skill: false,
+          host_adapters: true,
+          external_skills: false,
+          ...(extra.includeLegacyCodegraphFlag ? { codegraph: true } : {}),
+        };
+        const run = runCandidateChild(request, env);
+        if (run.status === 0) commitInstallHostTransaction(tx);
+        else rollbackInstallHostTransaction(tx);
+        return run;
+      };
+
+      const snapshot = () => [codexConfig, claudeJson, claudeSettings, antigravityMcp, hostConfigPaths(env).ledger].map((file) => readFileSync(file));
+      const beforeSkip = snapshot();
+
+      // Skipping 0.40.2 (unmarked pre-0.40.0 ledger) fails closed with 0.40.2 recovery and writes nothing.
+      const skippedBridge = runReconcile({ includeLegacyCodegraphFlag: true });
+      expect(skippedBridge.status).not.toBe(0);
+      expect(skippedBridge.stderr).toContain('bun add -g repo-harness@0.40.2 --no-cache && rh update --version 0.40.2');
+      expect(snapshot()).toEqual(beforeSkip);
+
+      // Adding markers while intact recorded entries remain ALSO fails closed before any write.
+      const markTx = join(root, 'tx-mark');
+      mkdirSync(markTx, { recursive: true });
+      withHostConfigFileTransaction(markTx, () => {
+        gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+        gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
+        gate.recordCodegraphRetired('antigravity', '0.40.2', { at: '2026-12-07T10:20:02.000Z' });
+      });
+      const beforeIntact = snapshot();
+      const markedIntact = runReconcile({ includeLegacyCodegraphFlag: false });
+      expect(markedIntact.status).not.toBe(0);
+      expect(markedIntact.stderr).toContain('intact rh-recorded CodeGraph entry');
+      expect(snapshot()).toEqual(beforeIntact);
+
+      // After 0.40.2 retirement (intact entries removed; user-edited Codex table preserved), reconciliation succeeds for both wire shapes.
+      const editedCodex = `${codexUser}${codexTable}env = { LOG_LEVEL = "debug" }\n`;
+      writeFileSync(codexConfig, editedCodex);
+      gate.revert([claudeJson, claudeSettings, antigravityMcp], { owner: 'architecture' });
+      const beforeSuccessMarkers = readLedger(hostConfigPaths(env)).codegraph_retired;
+
+      const withWireFlag = runReconcile({ includeLegacyCodegraphFlag: true });
+      expect(withWireFlag.status, `${withWireFlag.stderr}\n${withWireFlag.stdout}`).toBe(0);
+      expect(readFileSync(codexConfig, 'utf8')).toBe(editedCodex);
+      expect(readFileSync(claudeJson, 'utf8')).toBe(claudeJsonUser);
+      expect(readFileSync(antigravityMcp, 'utf8')).toBe(antigravityUser);
+      expect(readLedger(hostConfigPaths(env)).codegraph_retired).toEqual(beforeSuccessMarkers);
+
+      const withoutWireFlag = runReconcile({ includeLegacyCodegraphFlag: false });
+      expect(withoutWireFlag.status, `${withoutWireFlag.stderr}\n${withoutWireFlag.stdout}`).toBe(0);
+      expect(readLedger(hostConfigPaths(env)).codegraph_retired).toEqual(beforeSuccessMarkers);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   test.each(['local', 'cloud'] as const)('pinned %s update accepts a released protocol 3 candidate', (profile) => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-pinned-rollback-')));
     const home = join(root, 'home');
@@ -1251,8 +1847,8 @@ describe('candidate-bound global runtime reconciliation', () => {
     }
   }, 30_000);
 
-  test('candidate-bound rh update retires removed plugin skills, forwards kept notices, and rolls back cleanly on later failure', () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-candidate-plugin-retire-')));
+  test('candidate-bound rh update retires Waza rules, forwards kept_edited stderr notices, releases skills/.skill-lock.json byte-identically, and rolls back cleanly on later failure', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-candidate-waza-retire-')));
     const home = join(root, 'home');
     const repo = join(root, 'repo');
     const candidate = fixtureCandidate(root);
@@ -1267,10 +1863,43 @@ describe('candidate-bound global runtime reconciliation', () => {
       mkdirSync(repo, { recursive: true });
       writeCoreOnlyInstallState(home);
 
+      // Keep `~/.claude/rules` absent before gate write so rollback exercises recreating an rh-created directory.
+      mkdirSync(join(home, '.claude'), { recursive: true });
+      mkdirSync(join(home, '.codex'), { recursive: true });
+      const claudeRule = join(home, '.claude', 'rules', 'anti-patterns.md');
+      const codexRule = join(home, '.codex', 'rules', 'english.md');
+      const editedCodexRule = join(home, '.codex', 'rules', 'chinese.md');
+      const unrecordedRule = join(home, '.agents', 'rules', 'durable-context.md');
+      const gate = openHostConfigGate({ env });
+      gate.writePaths([
+        { path: claudeRule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# anti\n') } },
+        { path: codexRule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# en\n') } },
+        { path: editedCodexRule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# zh\n') } },
+      ]);
+      writeFileSync(editedCodexRule, '# user edited chinese\n');
+      mkdirSync(join(home, '.agents', 'rules'), { recursive: true });
+      writeFileSync(unrecordedRule, '# unrecorded durable-context\n');
+
+      const stagedThink = join(stagedSkillRoot(home), 'think');
       const thinkSrc = join(root, 'think-src');
       mkdirSync(thinkSrc, { recursive: true });
       writeFileSync(join(thinkSrc, 'SKILL.md'), '# think\n');
-      const gate = openHostConfigGate({ env });
+      const claudeThink = join(hostSkillRoot(home, 'claude', env), 'think');
+      const agyThink = join(antigravitySkillRoot(home), 'think');
+      gate.writePaths([
+        { path: stagedThink, owner: 'core', entry: { type: 'directory', source: thinkSrc } },
+        { path: claudeThink, owner: 'core', entry: { type: 'symlink', target: stagedThink } },
+        { path: agyThink, owner: 'core', entry: { type: 'symlink', target: stagedThink } },
+      ]);
+      const lockPath = providerSkillLock(home, env).path;
+      mkdirSync(join(home, '.agents'), { recursive: true });
+      writeFileSync(lockPath, `${JSON.stringify({ version: 3, skills: { 'user-custom': { source: 'user/repo' } } }, null, 2)}\n`);
+      gate.delegate([{ path: lockPath, owner: 'core', selectors: ['skills.think', 'skills.mermaid'] }], () => {
+        const data = JSON.parse(readFileSync(lockPath, 'utf8'));
+        data.skills.think = { source: 'tw93/Waza' };
+        data.skills.mermaid = { source: 'BfdCampos/dotfiles' };
+        writeFileSync(lockPath, `${JSON.stringify(data, null, 2)}\n`);
+      });
       // Links of a retired plugin (#4643): update removes the unchanged one and keeps the one that the user moved.
       const claudeObsidian = join(hostSkillRoot(home, 'claude', env), 'obsidian-memory');
       const codexObsidian = join(hostSkillRoot(home, 'codex', env), 'obsidian-memory');
@@ -1283,6 +1912,13 @@ describe('candidate-bound global runtime reconciliation', () => {
       ))) });
       rmSync(codexObsidian);
       symlinkSync(repo, codexObsidian, 'dir');
+      const wazaMarkerTx = join(root, 'tx-waza-markers');
+      mkdirSync(wazaMarkerTx, { recursive: true });
+      withHostConfigFileTransaction(wazaMarkerTx, () => {
+        gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+        gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
+        gate.recordCodegraphRetired('antigravity', '0.40.2', { at: '2026-12-07T10:20:02.000Z' });
+      });
 
       const runReconcile = (extra: { pathPrefix?: string } = {}) => {
         const tx = beginInstallHostTransaction([hostConfigPaths(env).ledger, installStateFixturePath(env)], env);
@@ -1308,28 +1944,55 @@ describe('candidate-bound global runtime reconciliation', () => {
         return run;
       };
 
-      // Failure AFTER RETIRED_PLUGIN_SKILLS_STEP rolls back deleted links and ledger claims.
+      // Failure AFTER RETIRED_WAZA_HOST_SURFACES_STEP rolls back deleted rules (including recreated ~/.claude/rules) and ledger claims.
       const failBin = join(root, 'fail-hc');
       mkdirSync(failBin, { recursive: true });
-      writeShellExecutableFixture(root, join(failBin, 'hc'), `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "hc ${HC_MIN_VERSION}"; exit 0; fi\necho "injected post-retirement failure" >&2\nexit 1\n`);
+      writeShellExecutableFixture(root, join(failBin, 'hc'), `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "hc ${HC_MIN_VERSION}"; exit 0; fi\necho "injected post-waza-retirement failure" >&2\nexit 1\n`);
+      const lockBefore = readFileSync(lockPath);
+      const claudeRuleBefore = readFileSync(claudeRule);
+      const codexRuleBefore = readFileSync(codexRule);
       const failed = runReconcile({ pathPrefix: failBin });
       expect(failed.status).not.toBe(0);
+      expect(readFileSync(claudeRule)).toEqual(claudeRuleBefore);
       expect(readlinkSync(claudeObsidian)).toBe(thinkSrc);
       expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, claudeObsidian)]?.owner).toBe('strategy-memory');
+      expect(readFileSync(codexRule)).toEqual(codexRuleBefore);
+      expect(readFileSync(editedCodexRule, 'utf8')).toBe('# user edited chinese\n');
+      expect(readFileSync(lockPath)).toEqual(lockBefore);
+      expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, claudeRule)]).toBeDefined();
+      expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, editedCodexRule)]).toBeDefined();
+      expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, claudeThink)]).toBeDefined();
+      expect(readLedger(hostConfigPaths(env)).fragments.map((fragment) => fragment.selector).sort()).toEqual(['skills.mermaid', 'skills.think']);
 
-      // Successful candidate reconciliation removes the unchanged link and keeps the user-moved link.
+      // Successful candidate reconciliation retires unchanged rules, forwards kept_edited notice on stderr, and releases skills/.skill-lock.json.
       const first = runReconcile();
       expect(first.status, `${first.stderr}\n${first.stdout}`).toBe(0);
+      expect(first.stderr).toContain(`[runtime] ok: ${RETIRED_WAZA_HOST_SURFACES_STEP}`);
+      expect(first.stderr).toContain(`kept_edited ${pathRecordKey(env, editedCodexRule)}`);
       expect(first.stderr).toContain(`[runtime] ok: ${RETIRED_PLUGIN_SKILLS_STEP}`);
       expect(first.stderr).toContain(`${pathRecordKey(env, codexObsidian)}: kept`);
       expect(lstatSync(claudeObsidian, { throwIfNoEntry: false })).toBeUndefined();
       expect(readlinkSync(codexObsidian)).toBe(repo);
       expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, claudeObsidian)]).toBeUndefined();
       expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, codexObsidian)]?.owner).toBe('strategy-memory');
+      expect(existsSync(claudeRule)).toBe(false);
+      expect(existsSync(codexRule)).toBe(false);
+      expect(readFileSync(editedCodexRule, 'utf8')).toBe('# user edited chinese\n');
+      expect(readFileSync(unrecordedRule, 'utf8')).toBe('# unrecorded durable-context\n');
+      expect(readFileSync(lockPath)).toEqual(lockBefore);
+      expect(existsSync(join(stagedThink, 'SKILL.md'))).toBe(true);
+      expect(lstatSync(claudeThink).isSymbolicLink()).toBe(true);
+      expect(lstatSync(agyThink).isSymbolicLink()).toBe(true);
+      const afterLedger = readLedger(hostConfigPaths(env));
+      expect(afterLedger.paths[pathRecordKey(env, stagedThink)]).toBeUndefined();
+      expect(afterLedger.paths[pathRecordKey(env, claudeThink)]).toBeUndefined();
+      expect(afterLedger.paths[pathRecordKey(env, agyThink)]).toBeUndefined();
+      expect(afterLedger.fragments.filter((fragment) => fragment.file === realpathSync(lockPath)).map((fragment) => fragment.selector)).toEqual(['skills.mermaid']);
 
-      // Second reconciliation keeps the user-moved link and reports no removal of the already-removed link.
+      // Second reconciliation is an idempotent no-op.
       const second = runReconcile();
       expect(second.status, `${second.stderr}\n${second.stdout}`).toBe(0);
+      expect(second.stderr).not.toContain(RETIRED_WAZA_HOST_SURFACES_STEP);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

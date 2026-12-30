@@ -126,6 +126,14 @@ source:
             - id: sink.hook-adapters.install-profile
               path: "src/cli/installer/install-profile.ts"
               symbol: "beginInstallHostTransaction"
+    - id: entrypoint.hook-adapters.codegraph-retirement
+      path: "src/cli/installer/codegraph-retirement.ts"
+      symbols:
+        - name: "assertCodegraphRetirementGate"
+          sinks:
+            - id: sink.hook-adapters.codegraph-retirement
+              path: "src/cli/installer/codegraph-retirement.ts"
+              symbol: "inspectHostCodegraphRetirement"
     - id: entrypoint.hook-adapters.install-state
       path: "src/effects/host-config/install-state.ts"
       symbols:

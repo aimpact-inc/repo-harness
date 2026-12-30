@@ -119,7 +119,7 @@ released root rules when Git HEAD and the index hold the same file bytes.
   with evidence or a user request; see [Document generation](document-generation.md).
 - Capability context: the architecture model or the capability registry
   declares each capability. Validate with `rh arch validate` (under
-  `archcontext`) or `bun scripts/capability-resolver.ts validate` (under
+  `archcontext`) or `rh run capability-resolver validate` (under
   `registry`).
 - Evidence and retention: the PR and CI hold current proof.
   `rh retention` archives ignored local evidence after a window.

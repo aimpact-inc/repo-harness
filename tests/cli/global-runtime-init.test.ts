@@ -574,7 +574,7 @@ test('update keeps one exact configuration backup for update migrations, skips u
   const timestamp = '2026-11-17T00:00:00.000Z';
   const clock = spyOn(Date.prototype, 'toISOString').mockReturnValue(timestamp);
   try {
-    for (const kind of ['both', 'threshold-only', 'unchanged', 'backup-failure', 'malformed-agy-threshold'] as const) {
+    for (const kind of ['both', 'threshold-only', 'brain-only', 'unchanged', 'backup-failure', 'malformed-agy-threshold', 'malformed-docs'] as const) {
       const home = mkdtempSync(join(tmpdir(), 'update-config-backup-'));
       try {
         const directory = join(home, '.repo-harness');
@@ -582,16 +582,21 @@ test('update keeps one exact configuration backup for update migrations, skips u
         const path = join(directory, 'config.json');
         const backup = `${path}.bak-${timestamp.replace(/[:.]/g, '-')}-update`;
         const base = kind === 'both' ? PI_ACP_RETIRED_SEATS : PI_ACP_SEATS;
-        const routing = kind === 'unchanged' ? base.routing
+        const routing = kind === 'brain-only' || kind === 'unchanged' || kind === 'malformed-docs' ? base.routing
           : kind === 'malformed-agy-threshold' ? { ...base.routing, agy_saving_below_remaining: '25' }
           : { ...base.routing, codex_hyper_at_or_above_remaining: 70, agy_saving_below_remaining: 25 };
         const seats = kind === 'both' || kind === 'backup-failure'
           ? { ...base, routing, 'gatekeeper-fallback': undefined } : { ...base, routing };
         const stored = kind === 'both' ? { ...seats, 'worker-neon': { ...PI_ACP_RETIRED_SEATS['worker-neon'], model: 'magpie/agy-cli/gemini-4-neon' } } : seats;
         const override = { runtime: 'pi', effort: 'medium', authorized_at: '2026-11-17T00:00:00.000Z' };
+        const currentAgents = { enabled: ['claude', 'codex'], uses: { review: ['codex'] } };
         const original = Buffer.from(`${JSON.stringify({ seats: stored,
+          ...(kind === 'threshold-only' || kind === 'malformed-docs' ? { agents: {
+            enabled: currentAgents.enabled, uses: { docs: ['claude'], ...currentAgents.uses },
+            default_docs: kind === 'threshold-only' ? 'claude' : 'codex',
+          } } : {}),
           ...(kind === 'both' ? { seat_overrides: { 'gatekeeper-light': { ...override, model: 'magpie/agy-cli/gemini-4-carbon' } } } : {}),
-          custom: '雪',
+          ...(kind === 'unchanged' || kind === 'threshold-only' || kind === 'malformed-agy-threshold' ? {} : { brainRoot: '/old-vault' }), custom: '雪',
         }, null, 4)}\r\n`);
         writeFileSync(path, original);
         if (kind === 'malformed-agy-threshold') {
@@ -617,6 +622,13 @@ test('update keeps one exact configuration backup for update migrations, skips u
           expect(lstatSync(backup).isDirectory()).toBe(true);
           continue;
         }
+        if (kind === 'malformed-docs') {
+          expect(result.exitCode).toBe(1);
+          expect(result.steps.at(-1)).toMatchObject({ step: 'remove retired docs host settings', status: 'failed' });
+          expect(readFileSync(path)).toEqual(original);
+          expect(backups).toEqual([]);
+          continue;
+        }
         if (kind === 'malformed-agy-threshold') {
           expect(result.exitCode).toBe(1);
           expect(result.steps.at(-1)).toMatchObject({ step: 'migrate seats configuration', status: 'failed', detail: 'seats_config_invalid: seats.routing.agy_saving_below_remaining' });
@@ -625,19 +637,23 @@ test('update keeps one exact configuration backup for update migrations, skips u
           continue;
         }
         expect(result.steps.find(step => step.step === 'migrate seats configuration')?.status, result.stdout).toBe(kind === 'both' || kind === 'threshold-only' ? 'ok' : 'skipped');
+        expect(result.steps.find(step => step.step === 'remove the retired brainRoot configuration key')?.status).toBe(kind === 'unchanged' || kind === 'threshold-only' ? 'skipped' : 'ok');
         expect(backups).toEqual(kind === 'unchanged' ? [] : [backup.slice(directory.length + 1)]);
         if (kind === 'unchanged') expect(readFileSync(path)).toEqual(original);
         else {
           expect(readFileSync(backup)).toEqual(original);
           expect(result.stdout).toContain(backup);
           expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ seats: PI_ACP_SEATS, custom: '雪',
+            ...(kind === 'threshold-only' ? { agents: currentAgents } : {}),
             ...(kind === 'both' ? { seat_overrides: { 'gatekeeper-light': { ...override, model: 'google-ai-ultra/gemini-4-carbon' } } } : {}),
           });
           if (kind === 'threshold-only') {
+            expect(result.steps.find(step => step.step === 'remove retired docs host settings')?.status).toBe('ok');
             const migratedBytes = readFileSync(path);
             const rerun = runUpdate();
             expect(rerun.exitCode, rerun.stdout).toBe(0);
             expect(rerun.steps.find(step => step.step === 'migrate seats configuration')?.status).toBe('skipped');
+            expect(rerun.steps.find(step => step.step === 'remove retired docs host settings')?.status).toBe('skipped');
             expect(readFileSync(path)).toEqual(migratedBytes);
             expect(readdirSync(directory).filter(name => name.startsWith('config.json.bak-'))).toEqual(backups);
           }
@@ -1723,7 +1739,8 @@ if [[ -n "$output" ]]; then printf '# refreshed rule\\n' > "$output"; else print
       expect(readFileSync(bunxLog, 'utf-8')).toContain('skills@1.9.0 add BfdCampos/dotfiles -g -a codex -s mermaid -y');
       expect(readFileSync(bunLog, 'utf-8')).not.toContain('@colbymchenry/codegraph');
       expect(result.steps.find((step) => step.step === 'ensure CodeGraph CLI')).toBeUndefined();
-      // Staged ~/.agents rules and skills remain untouched.
+      // Target is codex: Codex Waza rules are retired while staged ~/.agents/rules stay outside codex scope.
+      expect(existsSync(join(home, '.codex', 'rules', 'chinese.md'))).toBe(false);
       expect(readFileSync(join(home, '.agents', 'rules', 'chinese.md'), 'utf-8')).toBe('# stale rule\n');
       expect(readFileSync(join(home, '.agents', 'skills', 'think', 'SKILL.md'), 'utf-8')).toBe('# stale think\n');
 
@@ -2611,7 +2628,7 @@ exit 0
       })}\n`);
       const candidateVersion = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf-8')).version;
       const migrationInput = join(tmp, 'candidate-config.json');
-      const originalConfig = JSON.stringify({ seats: { ...DEFAULT_SEATS_CONFIG, routing: { ...DEFAULT_SEATS_CONFIG.routing, codex_hyper_at_or_above_remaining: 70 } } });
+      const originalConfig = JSON.stringify({ seats: DEFAULT_SEATS_CONFIG, brainRoot: '/retired' });
       writeFileSync(migrationInput, originalConfig);
       writeExecutable(tmp, join(fakeBin, 'bun'), `#!/bin/bash\nprintf '%s\\n' "$*" >> "${bunLog}"\nif [[ "\${1:-}" == "--version" ]]; then echo 1.4.0; exit 0; fi\nif [[ "\${1:-}" == "pm" && "\${2:-}" == "view" ]]; then printf '%s\\n' '${JSON.stringify(candidateVersion)}'; exit 0; fi\nif [[ "\${1:-}" == "add" && "\${2:-}" == "-g" && "\${3:-}" == repo-harness@* ]]; then cp "${migrationInput}" "$HOME/.repo-harness/config.json"; fi\nif [[ "\${1:-}" == */src/cli/index.ts ]]; then exec "${process.execPath}" "$@"; fi\nif [[ "\${3:-}" == archctx@* ]]; then mkdir -p "$HOME/.bun/bin"; ln -sf "$HOME/.bun/install/global/node_modules/archctx/bin/archctx.mjs" "$HOME/.bun/bin/archctx"; fi\nexit 0\n`);
 

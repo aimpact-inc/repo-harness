@@ -4,7 +4,7 @@ import { delimiter, dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { copyPackageRuntimeFixture, tmpWorkspace, writeBunWrapper } from '../helpers/repo-fixture';
-import { installPiPackage, ownedPiPackages, piPackagePresent, planPiPackage } from '../../src/cli/installer/pi-package';
+import { installPiPackage, ownedPiPackages, piPackagePresent, planPiPackage, retirePiAntigravityAcpPackage } from '../../src/cli/installer/pi-package';
 import { installStateStatus, prepareInstallSelectionSwitch, readInstallState, versions } from '../../src/cli/installer/install-profile';
 import { ownedPath } from '../../src/effects/host-config/path-records';
 import { openHostConfigGate, rollbackHostConfigTransaction } from '../../src/effects/host-config/gate';
@@ -519,6 +519,22 @@ describe('Pi package and skill installation', () => {
       expect([readFileSync(f.settings).equals(before), ownedPiPackages(f.env)]).toEqual([true, [f.source]]);
     });
   });
+
+  test('the retirement removes the recorded antigravity-acp provider entry and releases an absent one', () => fixture(f => {
+    const retired = 'npm:pi-antigravity-acp-provider@0.1.23';
+    f.setPackages(['npm:other-package', retired]);
+    recordPiEntry(retired, f.env);
+    expect(ownedPiPackages(f.env)).toEqual([retired]);
+    expect(retirePiAntigravityAcpPackage(f.env)).toMatchObject({ status: 'ok', source: retired });
+    expect([f.packages(), ownedPiPackages(f.env)]).toEqual([['npm:other-package'], []]);
+    f.setPackages(['npm:other-package', retired]);
+    recordPiEntry(retired, f.env);
+    f.setPackages(['npm:other-package']);
+    expect(retirePiAntigravityAcpPackage(f.env)).toMatchObject({ status: 'ok', source: retired });
+    expect(ownedPiPackages(f.env)).toEqual([]);
+    expect(retirePiAntigravityAcpPackage(f.env).status).toBe('skipped');
+    expect(f.argv().some(args => args[0] === 'remove')).toBe(false);
+  }));
 
   test('a failed staged write of the Pi settings keeps their bytes and the ownership record', () => fixture(f => {
     recordPiSelection(f.env);

@@ -27,6 +27,7 @@ export const RUN_HELP_GROUPS = [
     helpers: [
       'workflow-contract',
       'inspect-project-state',
+      'capability-resolver',
     ],
   },
   {
@@ -54,7 +55,6 @@ const RETIRED_HELPERS: ReadonlyMap<string, string> = new Map([
 
 // Internal helper ids (`helpers.internal`) fail with the public command that runs them. They never run.
 export const INTERNAL_HELPER_COMMANDS: ReadonlyMap<string, string> = new Map([
-  ['capability-resolver', 'bun scripts/capability-resolver.ts'],
   ['contract-worktree', 'rh worktrees start|cleanup|notify-merged|sweep|status'],
   ['contract-worktree-runtime', 'rh worktrees runtime'],
   ['ship-worktrees', 'rh worktrees ship'],
