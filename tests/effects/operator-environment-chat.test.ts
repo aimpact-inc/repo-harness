@@ -197,7 +197,7 @@ describe('environment chat contract', () => {
 
   test('a value stored under a secret name is masked in JSON, TOML and header lines, and the text stays valid', () => {
     const json = ['{"env":{"OPENAI_API_KEY":"hunter2"}}', '{"api_key": "hunter2"}', '{"token":"hunter2","n":1}', '{"headers":{"x-api-key":"hunter2"}}', '{"headers":{"Authorization":"Bearer hunter2","b":"c"}}',
-      '{"clientSecret":"a\\"hunter2","password":"-hunter2","b":"c"}', '{"headers":["x-api-key: hunter2","b"]}', '{"args":["--token","","--password","\\"hunter2","u"]}'];
+      '{"clientSecret":"a\\"hunter2","password":"-hunter2","b":"c"}', '{"headers":["x-api-key: hunter2","b"]}', '{"args":["--token","","--password","\\"hunter2","u"]}', '{"args":["wget","--password=-hunter2 hunter2","u"]}'];
     const text = ['api_key = "hunter2"', "api_key = 'hunter2' # c", 'headers = { "X-Api-Key" = "hunter2" }', '[mcp.headers]\n"X-Api-Key" = "hunter2"\na = "b"', 'password = """\nhunter2\nhunter2"""\nb = 1',
       'x-api-key: hunter2', 'X-Auth: Bearer hunter2', '  - x-api-key: hunter2 b', 'a: b\n  - x-api-key: hunter2 hunter2\nb: c', 'const apiKey = "hunter2";'];
     for (const plain of [...json, ...text]) {
@@ -214,6 +214,8 @@ describe('environment chat contract', () => {
       'bearer_token_env_var = "MY_TOKEN"', 'X-Token: $TOKEN', 'persist-credentials: false', '- Authorization: the owner approved it.', 'github-token: ${{ github.token }}', 'token="$(cat "$file")"', 'The token: use it. Password: see the docs.']) {
       expect(publicEnvironmentChatText(plain, null)).toBe(plain);
     }
+    // A mask that makes a text shorter does not lift the length limit.
+    expect(publicEnvironmentChatText(JSON.stringify({ a: 'a'.repeat(19_951), args: ['--password', 'hunter2 hunter2 hunter2'] }), null)).toBe('[withheld]');
     expect(publicEnvironmentChatText('password = """\nhunter2\n"""\nb = 1', null)).toBe('password = """[REDACTED]"""\nb = 1');
   });
 

@@ -225,6 +225,22 @@ const reference = (body: string) => new RegExp(String.raw`^(?:\\*["'])*?(?:(\\*[
 const FLAG_REFERENCE = reference(REFERENCE_BODY);
 const HEADER_VALUE_REFERENCE = reference(String.raw`(?:(?:token|bearer|basic)[ \t]+)?${REFERENCE_BODY}`);
 
+const INLINE_ITEM = /(?:^|[\s,[(:])(\\*["'])$/u;
+const INLINE_END = /^\s*(?:[,\])}]|$)/u;
+
+/** The place of the quote run that ends a value, or the length of the line. */
+function quoteEnd(line: string, quote: string): number {
+  if (quote === '') return 0;
+  const depth = quote.search(/[^\\]/u);
+  let end = 0;
+  while (end < line.length && !line.startsWith(quote, end)) {
+    // A backslash is literal in single quotes. In double quotes, the number of backslashes tells if a quote is part of the value.
+    const run = quote.endsWith("'") ? 0 : /^\\*/u.exec(line.slice(end, end + 256))![0].length;
+    end += run === 0 ? 1 : run % (2 * depth + 2) === depth && line.startsWith(quote, end + run - depth) ? run - depth : run + 1;
+  }
+  return Math.min(end, line.length);
+}
+
 /** Finds the value after each start. When the end of a value is not certain, the span covers the rest of the line. */
 function valueSpans(text: string, starts: RegExp): RedactionSpan[] {
   const spans: RedactionSpan[] = [];
@@ -244,24 +260,21 @@ function valueSpans(text: string, starts: RegExp): RedactionSpan[] {
       else if (around === '' ? char === '"' || char === "'" : char === around) around = around === '' ? char : '';
     }
     const { joined, end: valueEnd } = VALUE_PARTS.get(around)!;
-    const quote = shut === undefined ? open.replace(/^\\*\$/u, '') : '';
-    const depth = quote.search(/[^\\]/u);
-    let end = 0;
-    while (quote !== '' && end < line.length && !line.startsWith(quote, end)) {
-      // A backslash is literal in single quotes. In double quotes, the number of backslashes tells if a quote is part of the value.
-      const run = quote.endsWith("'") ? 0 : /^\\*/u.exec(line.slice(end, end + 256))![0].length;
-      end += run === 0 ? 1 : run % (2 * depth + 2) === depth && line.startsWith(quote, end + run - depth) ? run - depth : run + 1;
-    }
-    end = Math.min(end, line.length);
+    // In a list item such as `"--password=x y"`, the value goes to the end of the item.
+    const inline = starts === FLAG_VALUE && open === '' && text[at - 1] === '=' ? INLINE_ITEM.exec(text.slice(Math.max(0, start.index - 64), start.index))?.[1] ?? '' : '';
+    const inlineEnd = inline.length > 1 || inline === around ? quoteEnd(line, inline) : 0;
+    const whole = inlineEnd > 0 && INLINE_END.test(line.slice(inlineEnd + inline.length));
+    const quote = whole ? inline : shut === undefined ? open.replace(/^\\*\$/u, '') : '';
+    let end = quoteEnd(line, quote);
     const value = line.slice(0, end);
     const close = quote !== '' && end < line.length ? quote : '';
     end = value.length + close.length;
-    const listed = item !== undefined && close !== '';
+    const listed = (whole || item !== undefined) && close !== '';
     // A header line has no quote around it.
     const plain = entry && quote === '';
     if (plain) end = ENTRY_LINE.get(around)!.exec(line)![0].length;
     else if (value === '' && !listed) end += VALUE_FIRST.exec(line.slice(end))?.[0].length ?? 0;
-    if (listed && value.startsWith(entry ? '$(' : '-')) {
+    if (listed && !whole && value.startsWith(entry ? '$(' : '-')) {
       starts.lastIndex = at;
       continue;
     }
@@ -276,7 +289,7 @@ function valueSpans(text: string, starts: RegExp): RedactionSpan[] {
       continue;
     }
     // The quotes of a header and of a list item stay.
-    const keeps = starts !== FLAG_VALUE || item !== undefined;
+    const keeps = starts !== FLAG_VALUE || whole || item !== undefined;
     const kept = keeps && certain && close !== '' && word.endsWith(close) ? close.length : 0;
     const scheme = starts !== FLAG_VALUE ? HEADER_SCHEME.exec(plain ? word : value)?.[0].length ?? 0 : 0;
     const next = at + (certain ? end : line.length);
@@ -372,7 +385,7 @@ export function publicEnvironmentChatText(text: string, home: string | null): st
   // A header mask never makes a text readable that the shared rules withhold.
   if (hasUnredactedSecret(steps(flags, shared).text)) return ENVIRONMENT_CHAT_WITHHELD;
   const shown = steps(flags, [...HEADER_STEPS, ...shared]);
-  if (hasUnredactedSecret(shown.text)) return ENVIRONMENT_CHAT_WITHHELD;
+  if (hasUnredactedSecret(shown.text) || [...shown.text].length > PUBLIC_TEXT_MAX_CHARS) return ENVIRONMENT_CHAT_WITHHELD;
   // The scan reads the first text, so it can only hide more than the rules above.
   out = hideAlso(shown, [...valueSpans(first.text, FLAG_VALUE), ...valueSpans(first.text, HEADER_VALUE), ...valueSpans(first.text, ENTRY_VALUE)]);
   return hasUnredactedSecret(out) || [...out].length > PUBLIC_TEXT_MAX_CHARS ? ENVIRONMENT_CHAT_WITHHELD : out;
