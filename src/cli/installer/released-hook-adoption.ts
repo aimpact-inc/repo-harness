@@ -12,6 +12,8 @@ import { jsonFragment, jsonFragmentValue, managedHookSelectors, removeJsonFragme
 import type { FragmentEdit } from '../../core/host-config/types';
 import { openHostConfigGate, resolveUserConfigFile, type AdoptedFragment, type HostConfigAdoption } from '../../effects/host-config/gate';
 import { hostConfigPaths, readLedger } from '../../effects/host-config/store';
+import { seatHookShellGuard } from '../hook/host-adapter';
+import type { HookEvent, RouteId } from '../hook/route-registry';
 import { hostConfigurationRoot } from './configuration-ownership';
 import type { HookHost } from './managed-entries';
 
@@ -104,8 +106,10 @@ function isReleasedHookCommand(command: string, host: HookHost, event: string, r
       tail,
     );
   }
-  return RELEASED_MARKER_TESTS.some((test) => isReleasedExec(command,
-      `${TAGGED}repo=$(git rev-parse --show-toplevel 2>/dev/null) && ${test} || exit 0; export HOOK_REPO_ROOT="$repo"; HOOK_HOST=${host} `, tail));
+  const guard = seatHookShellGuard(event as HookEvent, routeId as RouteId, 'posix');
+  const prefixes = guard ? ['', guard] : [''];
+  return prefixes.some((prefix) => RELEASED_MARKER_TESTS.some((test) => isReleasedExec(command,
+    `${TAGGED}${prefix}repo=$(git rev-parse --show-toplevel 2>/dev/null) && ${test} || exit 0; export HOOK_REPO_ROOT="$repo"; HOOK_HOST=${host} `, tail)));
 }
 
 /**

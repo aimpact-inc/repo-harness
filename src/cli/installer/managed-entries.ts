@@ -15,14 +15,15 @@
  */
 
 import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { isRecord } from '../../core/evidence/is-record';
 import { shellQuote } from '../../core/shell-quote';
+import { PACKAGE_ROOT } from './package-root';
 import { readJsonOrEmpty } from './shared';
 import { bunGlobalPackageRoot } from './skill-projection';
 import type { DetectionResult } from './types';
 import { routesForHost, type AdapterHost, type Route } from '../hook/route-registry';
-import { antigravityHookMatcher, renderAntigravityHookCommand } from '../hook/host-adapter';
+import { antigravityHookMatcher, renderAntigravityHookCommand, seatHookShellGuard } from '../hook/host-adapter';
 import { MANAGED_TAG, POWERSHELL_EXIT_SUFFIX, isRepoHarnessManagedHookCommand } from '../../core/adoption/managed-hook-config';
 import { SEAT_MAILBOX_KEY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { FORMER_OPT_IN_MARKER_PATH } from '../../core/adoption/minimum-harness-version';
@@ -93,11 +94,20 @@ function resolvedHookPath(path: string, label: string, mode: number): string {
   }
 }
 
+/**
+ * The Bun and the bundle of the global package. Desktop runs its own Bun from `bin/` of its package, so for a separate
+ * global package it names the Bun that `rh` of that package finds on PATH.
+ */
 function resolveHookRuntime(env: NodeJS.ProcessEnv): { bun: string; entry: string } {
-  const bun = resolvedHookPath(process.execPath, 'Bun runtime', constants.X_OK);
   const root = bunGlobalPackageRoot(env);
   if (root === null) throw new Error('Cannot resolve the Bun global repo-harness root: set HOME, USERPROFILE or BUN_INSTALL. Run bun add -g repo-harness.');
-  return { bun, entry: resolvedHookPath(join(root, 'dist/hook-entry.js'), 'global bundle', constants.R_OK) };
+  const entry = resolvedHookPath(join(root, 'dist/hook-entry.js'), 'global bundle', constants.R_OK);
+  const desktopBin = join(PACKAGE_ROOT, 'bin');
+  const separate = dirname(process.execPath) === desktopBin && entry !== join(PACKAGE_ROOT, 'dist', 'hook-entry.js');
+  const bun = separate
+    ? Bun.which('bun', { PATH: (env.PATH ?? '').split(delimiter).filter(directory => resolve(directory) !== desktopBin).join(delimiter) }) ?? 'bun'
+    : process.execPath;
+  return { bun: resolvedHookPath(bun, 'Bun runtime', constants.X_OK), entry };
 }
 
 export function buildHookExecCommand(env: NodeJS.ProcessEnv = process.env): string {
@@ -157,7 +167,7 @@ export function buildHookCommand(
   if (platform === 'win32' && host === 'codex') {
     const { bun, entry } = resolveHookRuntime(env);
     // Windows PowerShell 5.1 decodes native output with the console code page; Git and Bun write UTF-8.
-    return `<# ${MANAGED_TAG} #> [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $repo = (git rev-parse --show-toplevel 2>$null); if (-not $repo -or -not ((Test-Path -LiteralPath (Join-Path $repo '${POLICY_PATH}') -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $repo '${FORMER_OPT_IN_MARKER_PATH}') -PathType Leaf))) { exit 0 }; $env:HOOK_REPO_ROOT = $repo; $env:HOOK_HOST = '${host}'; & ${psQuote(bun)} ${psQuote(entry)} ${route.event} --route ${route.routeId}${POWERSHELL_EXIT_SUFFIX}`;
+    return `<# ${MANAGED_TAG} #> ${seatHookShellGuard(route.event, route.routeId, 'powershell')}[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $repo = (git rev-parse --show-toplevel 2>$null); if (-not $repo -or -not ((Test-Path -LiteralPath (Join-Path $repo '${POLICY_PATH}') -PathType Leaf) -or (Test-Path -LiteralPath (Join-Path $repo '${FORMER_OPT_IN_MARKER_PATH}') -PathType Leaf))) { exit 0 }; $env:HOOK_REPO_ROOT = $repo; $env:HOOK_HOST = '${host}'; & ${psQuote(bun)} ${psQuote(entry)} ${route.event} --route ${route.routeId}${POWERSHELL_EXIT_SUFFIX}`;
   }
   if (platform === 'win32' && host === 'antigravity') {
     const { bun, entry } = resolveHookRuntime(env);
@@ -166,7 +176,7 @@ export function buildHookCommand(
   if (route.event === 'PostToolBatch' && route.routeId === 'mail-hint') {
     return `: ${MANAGED_TAG}; [ -n "\${${SEAT_MAILBOX_KEY_ENV}:-}" ] || exit 0; repo=$(git rev-parse --show-toplevel 2>/dev/null) && [ -f "$repo/${POLICY_PATH}" ] || exit 0; export HOOK_REPO_ROOT="$repo"; HOOK_HOST=${host} ${buildHookExecCommand(env)} ${route.event} --route ${route.routeId}`;
   }
-  return `: ${MANAGED_TAG}; repo=$(git rev-parse --show-toplevel 2>/dev/null) && { [ -f "$repo/${POLICY_PATH}" ] || [ -f "$repo/${FORMER_OPT_IN_MARKER_PATH}" ]; } || exit 0; export HOOK_REPO_ROOT="$repo"; HOOK_HOST=${host} ${buildHookExecCommand(env)} ${route.event} --route ${route.routeId}`;
+  return `: ${MANAGED_TAG}; ${seatHookShellGuard(route.event, route.routeId, 'posix')}repo=$(git rev-parse --show-toplevel 2>/dev/null) && { [ -f "$repo/${POLICY_PATH}" ] || [ -f "$repo/${FORMER_OPT_IN_MARKER_PATH}" ]; } || exit 0; export HOOK_REPO_ROOT="$repo"; HOOK_HOST=${host} ${buildHookExecCommand(env)} ${route.event} --route ${route.routeId}`;
 }
 
 export function buildHookEntry(

@@ -1090,6 +1090,28 @@ describe('install command (Phase 1B)', () => {
     });
   });
 
+  test('Desktop names the Bun of a separate global package, and its own Bun for its own package', () => {
+    withTempHome('repo-harness-install', (home) => {
+      const runtime = process.execPath;
+      const name = process.platform === 'win32' ? 'bun.exe' : 'bun';
+      const desktopBun = path.join(ROOT, 'bin', name);
+      const userBun = path.join(home, 'user-bin', name);
+      fs.mkdirSync(path.dirname(userBun));
+      fs.writeFileSync(userBun, '', { mode: 0o755 });
+      const separate = { HOME: home, BUN_INSTALL: path.join(home, 'global') };
+      seedGlobalPackageFixture(separate, { mutable: true });
+      const PATH = [path.dirname(desktopBun), path.dirname(userBun)].join(path.delimiter);
+      try {
+        process.execPath = userBun;
+        const installed = buildManagedHooks('claude', { ...separate, PATH });
+        process.execPath = desktopBun;
+        expect(buildManagedHooks('claude', { ...separate, PATH })).toEqual(installed);
+        expect(() => buildManagedHooks('claude', { ...separate, PATH: path.dirname(desktopBun) })).toThrow('Cannot resolve managed hook Bun runtime');
+        expect(() => buildManagedHooks('claude', { HOME: home, BUN_INSTALL: path.join(home, '.bun'), PATH })).toThrow(`Bun runtime at ${desktopBun}`);
+      } finally { process.execPath = runtime; }
+    });
+  });
+
   test('install refuses a missing global bundle before writing host configuration and names the repair', () => {
     withTempHome('repo-harness-install', (home) => {
       process.env.BUN_INSTALL = path.join(home, 'missing-bun');
@@ -1725,7 +1747,10 @@ describe('Windows native hook rendering (#3939)', () => {
       const codexCmds = Object.values(codexHooks as Record<string, { hooks: { command: string }[] }[]>).flat().map((e) => e.hooks[0]!.command);
       expect(codexCmds).toHaveLength(5);
       for (const cmd of codexCmds) {
-        expect(cmd.startsWith('<# repo-harness-managed-hook-v1 #> [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $repo = (git ')).toBe(true);
+        const prefix = cmd.endsWith(' UserPromptSubmit --route inbox; exit $LASTEXITCODE')
+          ? '<# repo-harness-managed-hook-v1 #> if (-not $env:REPO_HARNESS_SEAT -and -not $env:REPO_HARNESS_SEAT_MAILBOX_KEY) { exit 0 }; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $repo = (git '
+          : '<# repo-harness-managed-hook-v1 #> [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $repo = (git ';
+        expect(cmd.startsWith(prefix)).toBe(true);
         // PowerShell -Command reports Bun's exit 2 as 1 unless the command returns it.
         expect(cmd).toMatch(/ --route [a-z-]+; exit \$LASTEXITCODE$/);
         expect(cmd).toContain("$env:HOOK_HOST = 'codex'");

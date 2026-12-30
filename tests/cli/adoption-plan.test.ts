@@ -415,6 +415,33 @@ describe("canonical adoption plan", () => {
     }
   });
 
+  test("a .gitignore that is not UTF-8 needs no write when its block is current, and the preview refuses what apply refuses", () => {
+    const repo = tempRepo();
+    const home = tempDir();
+    const opts = { repo, mode: "standard" as const, explicitRepo: true, env: cleanGitEnv(home) };
+    const path = join(repo, ".gitignore");
+    const comment = Buffer.from("# caf\xe9\n", "latin1");
+    try {
+      const current = Buffer.concat([comment, Buffer.from(`${CURRENT_IGNORE_BLOCK}\n`)]);
+      writeFileSync(path, current);
+      expect(runAdoptionPlan(opts).exitCode).toBe(0);
+      const applied = runAdoptionApply(opts);
+      expect(applied.exitCode, applied.output).toBe(0);
+      expect(readFileSync(path).equals(current)).toBe(true);
+
+      writeFileSync(path, comment);
+      for (const run of [runAdoptionPlan, runAdoptionApply]) {
+        const refused = run(opts);
+        expect(refused.exitCode, refused.output).not.toBe(0);
+        expect(refused.output).toContain("not UTF-8 text");
+        expect(readFileSync(path).equals(comment)).toBe(true);
+      }
+    } finally {
+      cleanup(repo);
+      cleanup(home);
+    }
+  });
+
   test("minimal and standard init preserve existing contract artifacts without generating them", () => {
     for (const mode of ["minimal", "standard"] as const) {
       const repo = tempRepo();
