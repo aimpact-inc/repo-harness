@@ -1,6 +1,6 @@
 # verification/acceptance-review 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-verification-acceptance-review" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:b223daab5e36c7c4d4f2eb37490ef372b6e59cd0bf28b48c892d74f01bb97321" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-verification-acceptance-review" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:d944bce684f6a82e9ccb9d786629e08f535bf4806c1d53aa30e53ab2089ad682" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.verification.acceptance-review`(kind `capability`)
 > **Matched Prefixes**:`src/core/review/**`、`src/effects/review/**`、`src/cli/commands/review.ts`、`scripts/acceptance-receipt.ts`、`scripts/change-assessment.ts`、`src/effects/admission/admission-store.ts`、`src/effects/admission/admission-source.ts`、`src/effects/admission/issue-goal.ts`、`src/effects/admission/control-admission.ts`、`src/effects/github/issues.ts`、`src/effects/github/policy.ts`
@@ -96,6 +96,10 @@ flowchart LR
 | `component.acceptance-review.primary-cli` | Acceptance Review (cli) | `1–2` 個文件 / `50–100` 行 | 未宣告 |
 | `component.acceptance-review.primary-core` | Acceptance Review (core) | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.acceptance-review.primary-scripts` | Acceptance Review (scripts) | `2–5` 個文件 / `200–500` 行 | 未宣告 |
+
+### 1.6 架構決策 (ADR)
+
+- [Decouple issue-flow seat roles, Magpie-vs-native model catalog, sub-agent topology, and pre-dispatch bundling](../../../adr/ADR-0006-issue-flow-seat-model-decoupling.md) (`ADR-0006-issue-flow-seat-model-decoupling`)
 
 ## 2. P2:端到端數據流
 

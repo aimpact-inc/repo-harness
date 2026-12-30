@@ -1,6 +1,6 @@
 # organization/task-fleet 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-task-fleet" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:b7a17e8593ea82732117f71b451687346bd1cc56ddc24a5e8c681071bdcaa033" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-task-fleet" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:0df4c524f286f9668c9d76ce6af1b4509f9d6b2bb58a7e60cebab796353fb6c9" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.organization.task-fleet`(kind `capability`)
 > **Matched Prefixes**:`src/cli/commands/fleet.ts`
@@ -68,6 +68,11 @@ flowchart LR
 | 組件 | 名稱 | 規模量級 | 宣告入口 |
 | --- | --- | --- | --- |
 | `component.task-fleet.primary` | Fleet Commands | `1–2` 個文件 / `50–100` 行 | 未宣告 |
+
+### 1.6 架構決策 (ADR)
+
+- [Surface contract for read-only projections of core state](../../../adr/ADR-0002-surface-contract.md) (`ADR-0002-surface-contract`)
+- [GitHub is the sole collaboration authority; local task state commits one-way at explicit checkpoints](../../../adr/ADR-0007-cloud-local-authority-boundary.md) (`ADR-0007-cloud-local-authority-boundary`)
 
 ## 2. P2:端到端數據流
 

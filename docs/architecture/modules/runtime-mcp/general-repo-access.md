@@ -1,5 +1,5 @@
 # runtime-mcp/general-repo-access 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-mcp-general-repo-access" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:83ab10882a53ea6da56152078f7f2a9741ddeda755a404e826e2373c4dcadcd9" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-mcp-general-repo-access" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:6da20815a0b63db62473855dc36bf1471b4e9faff660a2ea3751c31656a0f682" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-mcp.general-repo-access`(kind `capability`)
 > **Matched Prefixes**:`src/cli/mcp/reader-tools.ts`、`src/cli/mcp/general-repo-access.ts`、`src/cli/mcp/general-repo-access/**`、`assets/mcp/**`
@@ -70,6 +70,10 @@ flowchart LR
 | --- | --- | --- | --- |
 | `component.general-repo-access.primary` | Stable File Reader | 未宣告 `source.include` | 未宣告 |
 | `component.general-repo-access.tests-layer` | General Repository Access (tests) | `2–5` 個文件 / `2000–5000` 行 | 未宣告 |
+
+### 1.6 架構決策 (ADR)
+
+- [General Repo Access over the Authorized Filesystem](../../../adr/ADR-0001-general-repo-codegraph-access.md) (`ADR-0001-general-repo-codegraph-access`)
 
 ## 2. P2:端到端數據流
 

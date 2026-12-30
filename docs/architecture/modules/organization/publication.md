@@ -1,6 +1,6 @@
 # organization/publication 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-publication" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:021f688c1a86f42e053369b81c64e1f084fe9ff9b909b49afcc08316434f14df" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-publication" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:6523d83a33f539655b58b9ee0266da4b6112bc22bfad4f42ed9a34d6de0093c2" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.organization.publication`(kind `capability`)
 > **Matched Prefixes**:`src/core/publication/**`、`src/effects/publication/**`、`src/cli/commands/publication.ts`、`scripts/release-owner-steps.sh`
@@ -85,6 +85,11 @@ flowchart LR
 | `component.publication.primary` | PR Readiness and Integration Evidence | `10–20` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.publication.primary-cli` | PR Readiness and Integration Evidence (cli) | `1–2` 個文件 / `50–100` 行 | 未宣告 |
 | `component.publication.primary-effects` | PR Readiness and Integration Evidence (effects) | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
+
+### 1.6 架構決策 (ADR)
+
+- [Test budget result contract](../../../adr/ADR-0004-test-budget-result-contract.md) (`ADR-0004-test-budget-result-contract`)
+- [GitHub is the sole collaboration authority; local task state commits one-way at explicit checkpoints](../../../adr/ADR-0007-cloud-local-authority-boundary.md) (`ADR-0007-cloud-local-authority-boundary`)
 
 ## 2. P2:端到端數據流
 

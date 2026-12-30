@@ -1,6 +1,6 @@
 # runtime-harness/architecture 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-architecture" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:83e2075af698bd057056d3dd551186ac3e29493f96ba80e89089d7687d5029d9" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-architecture" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:a016a82643b2279b89c26d211f043d51dba51499b6b23f892213f15a0745ebeb" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.architecture`(kind `capability`)
 > **Matched Prefixes**:`src/effects/architecture/**`、`src/core/architecture/projection.ts`、`src/core/architecture/module-view.ts`、`src/core/review/module-review-prompt.ts`、`src/cli/commands/module.ts`、`src/cli/hook/agent-notice.ts`、`scripts/axr5-archctx-clean-room.ts`、`scripts/project-test-capabilities.ts`、`scripts/sync-helper-sources.ts`、`assets/skills/repo-harness-archimap/**`、`assets/skill-commands/repo-harness-architecture/**`、`docs/verification/**`
@@ -125,7 +125,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | `component.architecture.archctx-closure` | ArchContext Closure | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.architecture.archctx-closure-cli` | ArchContext Closure (cli) | `10–20` 個文件 / `500–1000` 行 | 未宣告 |
-| `component.architecture.archctx-closure-core` | ArchContext Closure (core) | `2–5` 個文件 / `2000–5000` 行 | 未宣告 |
+| `component.architecture.archctx-closure-core` | ArchContext Closure (core) | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.architecture.archctx-closure-scripts` | ArchContext Closure (scripts) | `1–2` 個文件 / `200–500` 行 | 未宣告 |
 | `component.architecture.architecture-read` | Architecture Read | `1–2` 個文件 / `200–500` 行 | 未宣告 |
 | `component.architecture.helper-projection` | Capability Resolver Projection | `1–2` 個文件 / `200–500` 行 | 未宣告 |

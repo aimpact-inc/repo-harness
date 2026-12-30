@@ -1,6 +1,6 @@
 # runtime-harness/global-runtime-reconciliation 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-global-runtime-reconciliation" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:4d3b1392f132151cf87e97cb3810005f315f59aa64465d33c8034aa30b6ef784" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-global-runtime-reconciliation" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:0aed8607dc59ba0842df7c3107948aeaca17adf74293729799dad6321cdede35" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.global-runtime-reconciliation`(kind `capability`)
 > **Matched Prefixes**:`package.json`、`bun.lock`、`scripts/check-managed-runtime.ts`、`scripts/sync-codex-installed-copies.sh`、`assets/reference-configs/external-tooling.md`、`docs/reference-configs/external-tooling.md`、`docs/reference-configs/install-profiles.md`、`src/effects/upgrade/**`、`src/effects/runtime/node-candidates.ts`、`src/effects/runtime/protected-helper-platform.ts`、`src/effects/skill-tree-integrity.ts`、`src/effects/configuration/**`、`src/core/release/**`、`src/effects/release/**`、`scripts/check-npm-release.sh`、`scripts/check-release-published.sh`、`scripts/check-tarball-install-smoke.sh`、`scripts/check-release-upgrade-rehearsal.sh`、`scripts/check-pi-package-smoke.ts`、`scripts/runtime-evidence-receipt.ts`、`install.sh`、`install.ps1`、`tsconfig.json`、`src/effects/runtime/node-runtime.ts`
@@ -186,6 +186,10 @@ flowchart LR
 | `component.global-runtime-reconciliation.release-packaging-core` | Release Packaging (core) | `1–2` 個文件 / `10–20` 行 | 未宣告 |
 | `component.global-runtime-reconciliation.release-packaging-effects` | Release Packaging (effects) | `1–2` 個文件 / `100–200` 行 | 未宣告 |
 | `component.global-runtime-reconciliation.tests-layer` | Global Runtime Reconciliation (tests) | `2–5` 個文件 / `10k–20k` 行 | 未宣告 |
+
+### 1.6 架構決策 (ADR)
+
+- [Repository settings and state live under the harness home, not in the repository](../../../adr/ADR-0009-configuration-scopes.md) (`ADR-0009-configuration-scopes`)
 
 ## 2. P2:端到端數據流
 
