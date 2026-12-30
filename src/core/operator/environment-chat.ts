@@ -155,6 +155,8 @@ const ABSOLUTE_PATH = /(?<![\p{L}\p{N}\p{M}_./~-])\/[^\s"'`)\]>}]+|(?<![\p{L}\p{
 const PRIVATE_PATH = '[private path]';
 // `--token x`, `--api-key="x"`, also with the escaped quotes of JSON text. A variable, a `<placeholder>` and a mask stay readable.
 const SECRET_FLAG = /(?<![\w-])(--?(?:[a-z0-9]+[-_])*(?:token|secret|password|passwd|passphrase|api[-_]?key|credentials?)(?:=|[ \t]+(?!-)))(?!(?:\\?")?\$[a-z_{(]|[<[])(?:\\"(?:(?!\\")[^\r\n])*\\"|"(?:\\.|[^"\\\r\n])*"|'[^'\r\n]*'|(?:[^\s"'`\\]|\\[^"\s])+)/giu;
+// The credential of a curl header, for example `-H "x-api-key: x"` or `-H "Authorization: token x"`. The shared token rules mask Bearer and Basic.
+const SECRET_HEADER = /(?<![\w-])((?:-H|--header)(?:=|[ \t]*)(?:\\?["'])?(?:(?:[a-z0-9]+[-_])*(?:token|secret|password|api[-_]?key)|(?:proxy-)?authorization)[ \t]*:[ \t]*(?:token[ \t]+)?)(?!(?:bearer|basic|token)[ \t]|\$[a-z_{(]|[<[])[^\s"'\\]+/giu;
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
@@ -171,7 +173,7 @@ export function publicEnvironmentChatText(text: string, home: string | null): st
     const root = home.endsWith('/') ? home.slice(0, -1) : home;
     out = out.replace(new RegExp(`${escapeRegExp(root)}(?=/|$|[\\s"'\`)\\]>}])`, 'gu'), '~');
   }
-  out = replaceSecrets(out.replace(SECRET_FLAG, '$1[REDACTED]').replace(ABSOLUTE_PATH, PRIVATE_PATH));
+  out = replaceSecrets(out.replace(SECRET_FLAG, '$1[REDACTED]').replace(SECRET_HEADER, '$1[REDACTED]').replace(ABSOLUTE_PATH, PRIVATE_PATH));
   if (hasUnredactedSecret(out) || [...out].length > PUBLIC_TEXT_MAX_CHARS) return ENVIRONMENT_CHAT_WITHHELD;
   return out;
 }
