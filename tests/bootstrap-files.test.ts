@@ -305,7 +305,8 @@ fi`;
     // check tagged reads the Desktop manifest next to that path.
     const firstVersion = `1.0.${process.pid}`;
     const amendedVersion = `1.8.${process.pid}`;
-    const ownedWorktrees: string[] = [];
+    // The cleanup removes only these paths. Each was absent before this test made it.
+    const ownedPaths: string[] = [];
     try {
       const repo = join(dir, "repo");
       const gitBin = writeReleaseFixtureGit(dir, `
@@ -320,7 +321,7 @@ fi`;
       const addWorktree = (wtPath: string, sha: string) => {
         expect(existsSync(wtPath) || existsSync(`${wtPath}.desktop`)).toBe(false);
         git("worktree", "add", "-q", "--detach", wtPath, sha);
-        ownedWorktrees.push(wtPath);
+        ownedPaths.push(wtPath, `${wtPath}.desktop`);
       };
       mkdirSync(join(repo, "scripts"), { recursive: true });
       mkdirSync(join(repo, "docs"));
@@ -407,11 +408,11 @@ fi`;
       const prepareDesktop = (version: string, sha: string, env: Record<string, string> = {}) =>
         runIn(repo, ["desktop", version, sha], { DESKTOP_TREE: git("rev-parse", `${sha}^{tree}`), ...env });
       const prepareTagged = (version: string, sha: string) => {
-        const path = `/tmp/repo-harness-wt-release-${version}`;
-        expect(existsSync(`${path}.desktop`)).toBe(false);
-        ownedWorktrees.push(path);
+        const path = `/tmp/repo-harness-wt-release-${version}.desktop`;
+        expect(existsSync(path)).toBe(false);
+        ownedPaths.push(path);
         expect(prepareDesktop(version, sha).status).toBe(0);
-        return `${path}.desktop`;
+        return path;
       };
       writeDesktopArchives(join(dir, "desktop-build"), true);
       // Archives without the manifest of a download are not evidence.
@@ -610,7 +611,7 @@ fi`;
       expect(never.status).toBe(1);
       expect(never.stderr).toContain("npm does not show repo-harness@9.9.9 after 0 s. Run this step again later; do not publish again.");
     } finally {
-      for (const wt of ownedWorktrees) for (const path of [wt, `${wt}.desktop`]) rmSync(path, { recursive: true, force: true });
+      for (const path of ownedPaths) rmSync(path, { recursive: true, force: true });
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -756,7 +757,7 @@ print(json.dumps({
       );
       writeFileSync(
         join(dir, "bin/gh"),
-        `#!/bin/bash${releaseGhDesktop}\ncase "$1 $2" in\n  "api repos/owner/repo") echo 42 ;;${releaseGhDesktopCases}\n  "release create")\n    echo "gh $*" >> "$CALLS"\n    prev=""\n    for arg in "$@"; do\n      if [[ "$prev" == --notes-file ]]; then cp "$arg" "$HOME/release-notes.txt"; fi\n      prev="$arg"\n    done\n    if [[ "\${FAIL_STEP:-}" == gh-release ]]; then echo 'SIMULATED_GH_RELEASE_FAIL' >&2; exit 1; fi\n    echo true >"$HOME/release-draft"\n    ;;\n  "release upload")\n    name="$(basename "$4")"; echo "gh release upload $name" >> "$CALLS"\n    [[ "$*" != *--clobber* ]] || exit 1\n    mkdir -p "$HOME/release-assets" "$HOME/release-open"\n    if [[ -f "$HOME/release-open/$name" || -f "$HOME/release-assets/$name" ]]; then echo 'asset under the same name already exists' >&2; exit 1; fi\n    if [[ "\${FAIL_UPLOAD:-}" == "$name" ]]; then echo 'SIMULATED_UPLOAD_FAIL' >&2; exit 1; fi\n    cp "$4" "$HOME/release-assets/"\n    # An earlier upload of the name ends between the list and this upload.\n    if [[ "\${RACE_UPLOAD:-}" == "$name" ]]; then echo 'asset under the same name already exists' >&2; exit 1; fi\n    ;;\n  "release edit") echo "gh $*" >> "$CALLS"; echo false >"$HOME/release-draft" ;;\n  "release view")\n    [[ -f "$HOME/release-draft" ]] || { echo 'release not found' >&2; exit 1; }\n    jq -n --arg tag "$3" --arg name "\${RELEASE_NAME:-repo-harness \${3#v}}" --rawfile body "$HOME/release-notes.txt" --argjson draft "$(<"$HOME/release-draft")" '{tagName: $tag, name: $name, body: $body, isDraft: $draft, isPrerelease: (env.PRERELEASE == "1")}'\n    ;;\n  *) exit 1 ;;\nesac\n`,
+        `#!/bin/bash${releaseGhDesktop}\ncase "$1 $2" in\n  "api repos/owner/repo") echo 42 ;;${releaseGhDesktopCases}\n  "release create")\n    echo "gh $*" >> "$CALLS"\n    prev=""\n    for arg in "$@"; do\n      if [[ "$prev" == --notes-file ]]; then cp "$arg" "$HOME/release-notes.txt"; fi\n      prev="$arg"\n    done\n    if [[ "\${FAIL_STEP:-}" == gh-release ]]; then echo 'SIMULATED_GH_RELEASE_FAIL' >&2; exit 1; fi\n    echo true >"$HOME/release-draft"\n    ;;\n  "release upload")\n    name="$(basename "$4")"; echo "gh release upload $name" >> "$CALLS"\n    mkdir -p "$HOME/release-assets" "$HOME/release-open"\n    # An earlier upload of the name ends between the list and this upload.\n    [[ "\${RACE_UPLOAD:-}" != "$name" ]] || cp "$4" "$HOME/release-assets/"\n    # gh deletes the old file before it uploads with --clobber.\n    if [[ "$*" == *--clobber* ]]; then echo "gh deleted $name" >> "$CALLS"; rm -f "$HOME/release-assets/$name" "$HOME/release-open/$name"; fi\n    if [[ -f "$HOME/release-open/$name" || -f "$HOME/release-assets/$name" ]]; then echo 'asset under the same name already exists' >&2; exit 1; fi\n    if [[ "\${FAIL_UPLOAD:-}" == "$name" ]]; then echo 'SIMULATED_UPLOAD_FAIL' >&2; exit 1; fi\n    cp "$4" "$HOME/release-assets/"\n    ;;\n  "release edit") echo "gh $*" >> "$CALLS"; echo false >"$HOME/release-draft" ;;\n  "release view")\n    [[ -f "$HOME/release-draft" ]] || { echo 'release not found' >&2; exit 1; }\n    jq -n --arg tag "$3" --arg name "\${RELEASE_NAME:-repo-harness \${3#v}}" --rawfile body "$HOME/release-notes.txt" --argjson draft "$(<"$HOME/release-draft")" '{tagName: $tag, name: $name, body: $body, isDraft: $draft, isPrerelease: (env.PRERELEASE == "1")}'\n    ;;\n  *) exit 1 ;;\nesac\n`,
         { mode: 0o755 },
       );
 
