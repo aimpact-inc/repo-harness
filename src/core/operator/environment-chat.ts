@@ -290,8 +290,17 @@ function valueSpans(text: string, starts: RegExp): RedactionSpan[] {
 
 // A secret name in JSON, TOML, code or a header line. It is a header name, but these names with `key` are not secret.
 const SECRET_NAME = new RegExp(String.raw`(?:^|[^a-z0-9])${HEADER_NAME}$`, 'iu');
-const OPEN_KEY = /(?:^|[^a-z0-9_-])[_-]*key$|(?:pub|public|foreign|cache|env|sort|stable|idempotency|journal|partition|theme|version|hot|shortcut|turn|mon|don|tur|whis|joc|hoc)[-_]?key$/iu;
-const secretName = (name: string) => SECRET_NAME.test(name.slice(-128)) && !OPEN_KEY.test(name.slice(-128));
+const KEY_ALONE = /(?:^|[^a-z0-9_-])[_-]*key$/iu;
+const KEY_OF_SECRET = /(?:api|secret|private|access|auth|signing|encryption|master|service)[^a-z0-9]+key$/iu;
+// The word before `key` must be complete, and an ordinary word such as `monkey` has no separator. So `CACHE_KEY` and
+// `hotkey` are open, but `CONVERSION_KEY` and `DAEMON_KEY` are not.
+const WORD_START = String.raw`(?:^|[^A-Za-z0-9]|(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z]))`;
+const anyCase = (words: string) => words.replace(/[a-z]/gu, letter => `[${letter}${letter.toUpperCase()}]`);
+const OPEN_KEY = new RegExp(`${WORD_START}(?:${anyCase('(?:pub|public|foreign|cache|env|sort|stable|idempotency|journal|partition|theme|version)[-_]?key|(?:hot|shortcut)key')}|${anyCase('(?:turn|mon|don|tur|whis|joc|hoc)')}(?:key|KEY))$`, 'u');
+const secretName = (name: string) => {
+  const end = name.slice(-128);
+  return SECRET_NAME.test(end) && !(KEY_ALONE.test(end) && !KEY_OF_SECRET.test(end)) && !OPEN_KEY.test(end);
+};
 const FLAG_NAME = String.raw`--?(?:[a-z0-9]+[-_])*(?:token|secret|password|passwd|passphrase|api[-_]?key|credentials?)`;
 const LISTED_FLAG = new RegExp(`^${FLAG_NAME}$`, 'iu');
 const INLINE_FLAG = new RegExp(`^${FLAG_NAME}=`, 'iu');
@@ -325,6 +334,11 @@ function stringEnd(text: string, from: number, quote: string): number {
   for (let end = start; end < text.length && text[end] !== '\n'; end++) {
     if (text[end] === quote) return end;
     if (text[end] !== '\\') continue;
+    // The first of two backslashes escapes the second, and in TOML and a shell both are literal.
+    if (text[end + 1] === '\\') {
+      end++;
+      continue;
+    }
     // A backslash is literal in single quotes of TOML and of a shell, but not of code. So `\'` ends the string only before the end of the entry.
     if (quote === '"' || text[end + 1] === "'" && !/^'[ \t]*(?:$|[\n#}\]]|,\s*(?:$|["'[{\]}\d+-]|(?:true|false)\b|[\w."'-]+\s*[=:]))/u.test(text.slice(end + 1, end + 160))) end++;
   }
@@ -356,6 +370,11 @@ function textStrings(text: string): { strings: TextString[]; unsure: { start: nu
     // An escape outside a string shows that the text is a part of a string.
     if (char === '\\') lineAt(at++);
     if (char !== '"' && (char !== "'" || /[\p{L}\p{N}]$/u.test(text.slice(Math.max(0, at - 1), at)) && !/(?:^|[^\w'"])[bfru]{1,2}$/iu.test(text.slice(Math.max(0, at - 3), at)))) continue;
+    // The `'s` after `config.toml` in backticks, quotes or brackets opens no string.
+    if (char === "'" && /^[^\s=:,([{]'s(?![\w'])/u.test(text.slice(Math.max(0, at - 1), at + 3))) {
+      lineAt(at);
+      continue;
+    }
     let quote = triples && text.startsWith(char.repeat(3), at) ? char.repeat(3) : char;
     let end = stringEnd(text, at, quote);
     if (end === -1 && quote.length === 3) {
@@ -413,7 +432,7 @@ function entrySpans(text: string): RedactionSpan[] {
     if (budget < 0) return;
     const hide = (name: string, start: number, value: string) => {
       if (/^["'\s]*$/u.test(value) || HEADER_VALUE_REFERENCE.test(value)) return;
-      const scheme = /auth|-/iu.test(name) ? HEADER_SCHEME.exec(value)?.[0].length ?? 0 : 0;
+      const scheme = /auth|^x-/iu.test(name) ? HEADER_SCHEME.exec(value)?.[0].length ?? 0 : 0;
       spans.push({ start: at[start + scheme]!, end: at[start + value.length]! });
     };
     const part = (start: number, end: number) => read(view.slice(start, end), at.slice(start, end + 1), true);
@@ -459,13 +478,14 @@ function entrySpans(text: string): RedactionSpan[] {
       }
       const inline = /^\s*[,\])]/u.test(view.slice(last, last + 64)) ? INLINE_FLAG.exec(value.slice(0, 256))?.[0].length ?? 0 : 0;
       const flag = separator === ',' && quoted && LISTED_FLAG.test(name.slice(0, 256)) && !(FLAG_ALONE.test(name) && value.startsWith('-'));
-      // `"a"'b'` is one value in a shell command.
-      const joined = hidden && previous !== undefined && /^\\?$/u.test(before);
+      // `"a"'b'c"d"` is one value in a shell command.
+      const joined = hidden && previous !== undefined && /^[^\s"',;:)}\]]*$/u.test(before);
       hidden = joined || flag || separator !== '' && separator !== ',' && secretName(name);
       if (hidden) {
         hide(name, string.start, value);
-        // A shell also joins the word next to the string.
-        hide('', last, /^[^\s"',;:)}\]]*/u.exec(view.slice(last, last + 256))![0]);
+        // A shell also joins the word next to the string. A `#` there starts a comment in TOML.
+        const next = view.slice(last, last + 256);
+        if (!(/\s$/u.test(before) ? /^#/u : /^#(?:\s|$)/u).test(next)) hide('', last, /^[^\s"',;:)}\]]*/u.exec(next)![0]);
       }
       if (!hidden && inline > 0) hide('', string.start + inline, value.slice(inline));
       if (view[open] === '"') decoded(string.start, string.end);

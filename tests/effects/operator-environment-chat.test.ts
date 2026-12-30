@@ -259,6 +259,21 @@ describe('environment chat contract', () => {
     }
   });
 
+  test('only a complete word before key makes a name public', () => {
+    for (const name of ['DAEMON_KEY', 'SCREENSHOT_KEY', 'CLOUDFLARE_TURN_KEY', 'COMMON_KEY', 'RETURN_KEY', 'CONVERSION_KEY', 'screenshotKey', 'daemonKey',
+      'turnKey', 'openai.api.key', 'API Key', 'private key']) {
+      const text = JSON.stringify({ env: { [name]: 'hunter2' } });
+      const masked = JSON.stringify({ env: { [name]: '[REDACTED]' } });
+      expect(publicEnvironmentChatText(text, null)).toBe(masked);
+      expect(publicEnvironmentChatText(JSON.stringify({ text }), null)).toBe(JSON.stringify({ text: masked }));
+    }
+    expect(publicEnvironmentChatText('x-daemon-key: hunter2', null)).toBe('x-daemon-key: [REDACTED]');
+    for (const name of ['key', 'hotkey', 'hotKey', 'globalHotkey', 'monkey', 'turnkey', 'TURNKEY', 'CACHE_KEY', 'cacheKey', 'sshPublicKey', 'SSHPublicKey', 'home.problem.key']) {
+      const text = JSON.stringify({ [name]: 'text' });
+      expect(publicEnvironmentChatText(text, null)).toBe(text);
+    }
+  });
+
   test('a value under a secret name is masked in each kind of TOML string, and the TOML stays valid', () => {
     const documents = [
       `env = { SIZE = '6"', password = ",hunter2" }`,
@@ -273,6 +288,8 @@ describe('environment chat contract', () => {
       `a = "b" # password: \n'apiKey' = 'hunter2' # it's "x`,
       `api_key = """"hunter2""""\nb = '''\'hunter'''\'`,
       `db.password = "basic hunter2"\nn = ["password: ", 'token=']`,
+      ...['"', "'", "'''", '"""'].map(quote => `password = ${quote}hunter2${quote}# note\nn = 1`),
+      `aws.secret.key = "hunter2"\nn = 1`,
     ];
     for (const document of documents) {
       const before = Bun.TOML.parse(document);
@@ -296,6 +313,10 @@ describe('environment chat contract', () => {
       ['("wget", "--password=two hunter2")', '("wget", "--password=[REDACTED]")'],
       // The text starts and ends inside a string.
       ['nter2","api_key":"hunter2","b":"c', 'nter2","api_key":"[REDACTED]","b":"c'],
+      ["const dir = 'a\\\\'; const apiKey = '-hunter2';", "const dir = 'a\\\\'; const apiKey = '[REDACTED]';"],
+      ["`config.toml`'s password = '!hunter2'", "`config.toml`'s password = '[REDACTED]'"],
+      ['{"db-password":"basic hunter2"}', '{"db-password":"[REDACTED]"}'],
+      ['password="a"b"hunter2"', 'password="[REDACTED]"[REDACTED]"[REDACTED]"'],
       ["client_secret = '''a hunter2 token=", "client_secret = '''[REDACTED]"],
     ] as const) expect(publicEnvironmentChatText(text, null)).toBe(masked);
     for (const plain of ['{"hotkey":"ctrl+k","monkey":"example"}', `a = 'token=' # c\nn = "password: "`, "'home.problem.key': 'Problem'"]) {
