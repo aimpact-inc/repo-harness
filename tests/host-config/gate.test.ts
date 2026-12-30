@@ -838,7 +838,7 @@ test.skipIf(process.platform === 'win32')('a package link must resolve to the so
   const bundled = join(f.home, '.bun/install/global/node_modules/repo-harness/assets/skill-commands');
   const path = join(f.home, '.codex/skills/repo-harness-check');
   const target = join(bundled, 'repo-harness-check');
-  const other = join(bundled, 'repo-harness-ship');
+  const other = join(bundled, 'repo-harness-architecture');
   for (const directory of [dirname(path), target, other]) mkdirSync(directory, { recursive: true });
   symlinkSync(other, path);
 

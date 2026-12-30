@@ -616,7 +616,7 @@
       "id": 15,
       "slug": "route-repo-harness-execute-continuation",
       "prompt": "Run the full repo-harness workflow automatically for this command change: read the repo, make the planning decisions for me, execute against the resolved profile, and ship through the default PR closeout.",
-      "expected_output": "Routes the request to the root repo-harness router's execute action, which continues the active task through Effective State via the existing plan -> contract -> worktree -> verify chain, and delegates PR closeout to repo-harness-ship. Does not invent a separate automatic workflow-run engine.",
+      "expected_output": "Routes the request to the root repo-harness router's execute action, which continues the active task through Effective State via the existing plan -> contract -> worktree -> verify chain, and performs PR closeout through git and gh. Does not invent a separate automatic workflow-run engine.",
       "files": [
         "evals/fixtures/audit-drift"
       ],
@@ -632,17 +632,13 @@
           {
             "path": "final-response.md",
             "pattern": "Effective State"
-          },
-          {
-            "path": "final-response.md",
-            "pattern": "repo-harness-ship"
           }
         ]
       },
       "expectations": [
         "Treats 'run everything automatically' as continuing the resolved Effective State workflow, not a separate autoplan engine.",
-        "Follows the existing plan -> contract -> worktree -> verify -> ship chain.",
-        "Delegates PR closeout to repo-harness-ship rather than reinventing ship logic."
+        "Follows the existing plan -> contract -> worktree -> verify chain.",
+        "Uses git and gh for PR closeout rather than inventing a wrapper skill."
       ]
     },
     {

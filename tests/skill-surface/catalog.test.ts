@@ -330,18 +330,18 @@ describe("skill-surface catalog: the real manifest.json on disk", () => {
     expect(resolution.diagnostics).toEqual([]);
   });
 
-  // Current closed catalog excludes the retired headless plan skill.
-  test("covers all 23 repo-owned entries plus the 4 external skills (27 packages)", () => {
+  // Current closed catalog excludes retired skills (plan, advisor, colab, strategy-memory, and prompt facades).
+  test("covers all 16 repo-owned entries plus the 2 external skills (18 packages)", () => {
     if (resolution.status !== "valid") throw new Error("expected valid catalog");
-    expect(resolution.catalog.packages.length).toBe(27);
+    expect(resolution.catalog.packages.length).toBe(18);
     expect(resolution.catalog.packages.some((p) => p.provider === "tw93/Waza")).toBe(false);
     expect(existsSync(join(ROOT, "src/core/skill-surface/waza-shared-rules.json"))).toBe(false);
     const repoOwned = resolution.catalog.packages.filter((p) => p.kind !== "external");
-    expect(repoOwned.length).toBe(23);
+    expect(repoOwned.length).toBe(16);
     expect(repoOwned.map(p => p.name)).not.toContain("claude-plan");
     const external = resolution.catalog.packages.filter((p) => p.kind === "external");
     expect(external.map((p) => p.name).sort()).toEqual([
-      "herdr", "mermaid", "obsidian-cli", "obsidian-markdown",
+      "herdr", "mermaid",
     ]);
   });
 
@@ -363,10 +363,10 @@ describe("skill-surface catalog: the real manifest.json on disk", () => {
     }
   });
 
-  test("retiredPackages records all 21 retired names with a live or null replacement", () => {
+  test("retiredPackages records all 30 retired names with a live or null replacement", () => {
     if (resolution.status !== "valid") throw new Error("expected valid catalog");
     const catalog = resolution.catalog;
-    expect(catalog.retiredPackages.length).toBe(21);
+    expect(catalog.retiredPackages.length).toBe(30);
     const liveNames = new Set(catalog.packages.map((p) => p.name));
     for (const entry of catalog.retiredPackages) {
       expect(entry.note.length).toBeGreaterThan(0);
@@ -401,14 +401,13 @@ describe("skill-surface catalog: target post-cutover discovery matrix", () => {
 
   test("facadesForSelection matches the target discovery matrix for core only and every plugin", () => {
     expect(facadesForSelection(catalog, [])).toEqual([
-      "repo-harness-check", "repo-harness-test", "repo-harness-issue-flow", "repo-harness-ship",
-      "repo-harness-sharpen", "repo-harness-reframe", "repo-harness-autopilot",
+      "repo-harness-check", "repo-harness-test", "repo-harness-issue-flow", "repo-harness-autopilot",
     ]);
     expect(facadesForSelection(catalog, PLUGIN_IDS)).toEqual([
-      "repo-harness-check", "repo-harness-test", "repo-harness-product", "repo-harness-issue-flow", "repo-harness-ship",
-      "repo-harness-sharpen", "repo-harness-reframe", "repo-harness-autopilot",
-      "repo-harness-architecture", "repo-harness-archimap", "obsidian-memory", "windows-python-first",
-      "colab-gpu-runner", "colab-video-gen", "repo-harness-orchestrator", "repo-harness-seat-handoff",
+      "repo-harness-check", "repo-harness-test", "repo-harness-product", "repo-harness-issue-flow",
+      "repo-harness-autopilot",
+      "repo-harness-architecture", "repo-harness-archimap", "windows-python-first",
+      "repo-harness-orchestrator", "repo-harness-seat-handoff",
     ]);
   });
 
@@ -416,10 +415,7 @@ describe("skill-surface catalog: target post-cutover discovery matrix", () => {
     const core = facadesForSelection(catalog, []);
     expect(facadesForSelection(catalog, ["product"])).toEqual([...core.slice(0, 2), "repo-harness-product", ...core.slice(2)]);
     expect(facadesForSelection(catalog, ["architecture"])).toEqual([...core, "repo-harness-architecture", "repo-harness-archimap"]);
-    expect(facadesForSelection(catalog, ["strategy-memory"])).toEqual([...core, "obsidian-memory"]);
     expect(facadesForSelection(catalog, ["platform"])).toEqual([...core, "windows-python-first"]);
-    expect(facadesForSelection(catalog, ["colab"])).toEqual([...core, "colab-gpu-runner", "colab-video-gen"]);
-    expect(dependencyClosureNames(catalog, "colab-video-gen")).toEqual(["colab-gpu-runner"]);
     expect(facadesForSelection(catalog, ["peer-runtime"])).toEqual([...core, "repo-harness-orchestrator", "repo-harness-seat-handoff"]);
   });
 
@@ -478,51 +474,55 @@ describe("skill-surface catalog: target post-cutover discovery matrix", () => {
   test("externalSkillsForSelection: Mermaid is the only external skill projected by plugin selection", () => {
     expect(externalSkillsForSelection(catalog, [])).toEqual(["mermaid"]);
     expect(externalSkillsForSelection(catalog, PLUGIN_IDS)).toEqual(["mermaid"]);
-    expect(externalSkillsForSelection(catalog, undefined)).toContain("obsidian-markdown");
   });
 
-  test("requiredExplicitExternalDependencyInstallGroups rejects a selection-projected dependency", () => {
+  test("requiredExplicitExternalDependencyInstallGroups enforces explicitOnly and pinned tree integrity", () => {
+    const digest = "sha256:" + "a".repeat(64);
+    const synthetic = validateSkillSurfaceCatalogValue(catalogValue([
+      ROUTER,
+      { ...FACADE, name: "consumer", requires: ["dep-a", "dep-b"] },
+      {
+        name: "dep-a", kind: "external", source: null, provider: "example/skills#deadbeef",
+        integrity: digest, hosts: ["claude", "codex"], owner: "platform", explicitOnly: true,
+        discoverability: "external-marketplace", requires: [], mutatesRepoByDefault: false,
+        summary: "Pinned external dep A.", retirementCandidate: null, audience: "worker",
+      },
+      {
+        name: "dep-b", kind: "external", source: null, provider: "example/skills#deadbeef",
+        integrity: digest, hosts: ["claude", "codex"], owner: "platform", explicitOnly: true,
+        discoverability: "external-marketplace", requires: [], mutatesRepoByDefault: false,
+        summary: "Pinned external dep B.", retirementCandidate: null, audience: "worker",
+      },
+    ]));
+    if (synthetic.status !== "valid") throw new Error(`unexpected invalid fixture: ${JSON.stringify(synthetic.diagnostics)}`);
     const projected: SkillSurfaceCatalog = {
-      ...catalog,
-      packages: catalog.packages.map((pkg) => (
-        pkg.name === "obsidian-cli" ? { ...pkg, explicitOnly: false } : pkg
+      ...synthetic.catalog,
+      packages: synthetic.catalog.packages.map((pkg) => (
+        pkg.name === "dep-b" ? { ...pkg, explicitOnly: false } : pkg
       )),
     };
-    expect(requiredExplicitExternalDependencyInstallGroups(projected, "obsidian-memory", ["codex"])).toEqual({
+    expect(requiredExplicitExternalDependencyInstallGroups(projected, "consumer", ["codex"])).toEqual({
       status: "not_explicit_only",
-      name: "obsidian-cli",
+      name: "dep-b",
     });
-  });
-
-  test("requiredExplicitExternalDependencyInstallGroups requires pinned tree integrity", () => {
     const withoutIntegrity: SkillSurfaceCatalog = {
-      ...catalog,
-      packages: catalog.packages.map((pkg) => (
-        pkg.name === "obsidian-markdown" ? { ...pkg, integrity: null } : pkg
+      ...synthetic.catalog,
+      packages: synthetic.catalog.packages.map((pkg) => (
+        pkg.name === "dep-a" ? { ...pkg, integrity: null } : pkg
       )),
     };
-    expect(requiredExplicitExternalDependencyInstallGroups(withoutIntegrity, "obsidian-memory", ["codex"])).toEqual({
+    expect(requiredExplicitExternalDependencyInstallGroups(withoutIntegrity, "consumer", ["codex"])).toEqual({
       status: "missing_integrity",
-      name: "obsidian-markdown",
+      name: "dep-a",
     });
-  });
-
-  test("Obsidian companion dependency closure selects exactly the two pinned Skills for both hosts", () => {
-    expect(requiredExplicitExternalDependencyInstallGroups(
-      catalog,
-      "obsidian-memory",
-      ["claude", "codex"],
-    )).toEqual({
+    expect(requiredExplicitExternalDependencyInstallGroups(synthetic.catalog, "consumer", ["claude", "codex"])).toEqual({
       status: "selected",
-      owner: "strategy-memory",
+      owner: "core",
       groups: [{
-        provider: "kepano/obsidian-skills#a1dc48e68138490d522c04cbf5822214c6eb1202",
+        provider: "example/skills#deadbeef",
         hosts: ["claude", "codex"],
-        skills: ["obsidian-markdown", "obsidian-cli"],
-        integrityBySkill: {
-          "obsidian-markdown": "sha256:ac9b702f9697f0bbf5f0fdc0c6896d94efef01438a59a4b508e5d7346da050e6",
-          "obsidian-cli": "sha256:58b3eaf9ccaadfcbe3b8d0eddb0d1fe872ef42c4cf289393a72d4e9a6d896f6f",
-        },
+        skills: ["dep-a", "dep-b"],
+        integrityBySkill: { "dep-a": digest, "dep-b": digest },
       }],
     });
   });
@@ -531,15 +531,14 @@ describe("skill-surface catalog: target post-cutover discovery matrix", () => {
     const { repoHarnessSkills, externalSkills } = mutationPathSkillNames(catalog);
     expect(repoHarnessSkills).toEqual([
       "repo-harness", "repo-harness-check", "repo-harness-test", "repo-harness-product",
-      "repo-harness-issue-flow", "repo-harness-ship", "repo-harness-sharpen", "repo-harness-reframe", "repo-harness-autopilot",
+      "repo-harness-issue-flow", "repo-harness-autopilot",
       "repo-harness-cloud-bridge",
       "repo-harness-architecture", "repo-harness-archimap",
-      "obsidian-memory", "windows-python-first", "colab-gpu-runner", "colab-video-gen",
+      "windows-python-first",
       "repo-harness-orchestrator", "repo-harness-seat-handoff",
     ]);
     expect(externalSkills).toEqual([
       "repo-harness-cross-review", "repo-harness-herdr-portal", "herdr", "mermaid",
-      "obsidian-markdown", "obsidian-cli",
     ]);
   });
 
@@ -570,10 +569,10 @@ describe("skill-surface catalog: explicit-only projection onto host-native switc
     return existsSync(path) && /^\s*allow_implicit_invocation:\s*false\s*$/m.test(readFileSync(path, "utf-8"));
   }
 
-  test("the explicit-only set is exactly repo-harness-architecture, repo-harness-autopilot, repo-harness-ship, repo-harness-sharpen, repo-harness-reframe, obsidian-memory and the two seat skills", () => {
+  test("the explicit-only set is exactly repo-harness-architecture, repo-harness-autopilot, repo-harness-test, and the two seat skills", () => {
     expect(facades.filter((pkg) => pkg.discoverability === "explicit-only").map((pkg) => pkg.name).sort()).toEqual([
-      "obsidian-memory", "repo-harness-architecture", "repo-harness-autopilot", "repo-harness-orchestrator",
-      "repo-harness-reframe", "repo-harness-seat-handoff", "repo-harness-sharpen", "repo-harness-ship",
+      "repo-harness-architecture", "repo-harness-autopilot", "repo-harness-orchestrator",
+      "repo-harness-seat-handoff", "repo-harness-test",
     ]);
   });
 
@@ -587,23 +586,30 @@ describe("skill-surface catalog: explicit-only projection onto host-native switc
   });
 
   test("explicit-only facades stay installed: facade selection filters kind and owner, never discoverability", () => {
-    for (const name of ["repo-harness-ship", "repo-harness-sharpen", "repo-harness-reframe", "repo-harness-autopilot"]) {
+    for (const name of ["repo-harness-test", "repo-harness-autopilot"]) {
       expect(facadesForSelection(catalog, [])).toContain(name);
     }
-    for (const name of ["repo-harness-sharpen", "repo-harness-reframe", "repo-harness-autopilot"]) {
-      const pkg = catalog.packages.find((entry) => entry.name === name);
-      expect(pkg).toMatchObject({
-        kind: "facade",
-        owner: "core",
-        explicitOnly: false,
-        discoverability: "explicit-only",
-        mutatesRepoByDefault: false,
-        audience: "bot",
-        hosts: ["claude", "codex", "pi", "antigravity"],
-      });
-    }
-    expect(facadesForSelection(catalog, ["strategy-memory"])).toContain("obsidian-memory");
-    for (const name of ["repo-harness-ship", "repo-harness-sharpen", "repo-harness-reframe", "repo-harness-autopilot", "repo-harness-architecture", "obsidian-memory"]) {
+    const autopilot = catalog.packages.find((entry) => entry.name === "repo-harness-autopilot");
+    expect(autopilot).toMatchObject({
+      kind: "facade",
+      owner: "core",
+      explicitOnly: false,
+      discoverability: "explicit-only",
+      mutatesRepoByDefault: false,
+      audience: "bot",
+      hosts: ["claude", "codex", "pi", "antigravity"],
+    });
+    const testRouter = catalog.packages.find((entry) => entry.name === "repo-harness-test");
+    expect(testRouter).toMatchObject({
+      kind: "facade",
+      owner: "core",
+      explicitOnly: false,
+      discoverability: "explicit-only",
+      mutatesRepoByDefault: false,
+      audience: "worker",
+      hosts: ["claude", "codex", "pi", "antigravity"],
+    });
+    for (const name of ["repo-harness-test", "repo-harness-autopilot", "repo-harness-architecture"]) {
       expect(facadesForSelection(catalog, PLUGIN_IDS)).toContain(name);
     }
   });
@@ -636,15 +642,13 @@ test("audience source selection returns disjoint complete load groups and reject
   expect(worker.status).toBe(0);
   const lines = (body: string) => body.trim().split("\n");
   expect(lines(bot.stdout).map((line) => line.split("\t")[0])).toEqual([
-    "repo-harness", "repo-harness-check", "repo-harness-product", "repo-harness-issue-flow", "repo-harness-ship",
-    "repo-harness-sharpen", "repo-harness-reframe", "repo-harness-autopilot", "repo-harness-cloud-bridge",
-    "obsidian-memory", "repo-harness-cross-review", "repo-harness-herdr-portal",
+    "repo-harness", "repo-harness-check", "repo-harness-product", "repo-harness-issue-flow",
+    "repo-harness-autopilot", "repo-harness-cloud-bridge",
+    "repo-harness-cross-review", "repo-harness-herdr-portal",
     "repo-harness-orchestrator", "repo-harness-seat-handoff",
-    "repo-harness-strategy",
   ]);
   expect(lines(worker.stdout).map((line) => line.split("\t")[0])).toEqual([
     "repo-harness-setup", "repo-harness-test", "repo-harness-architecture", "repo-harness-archimap", "windows-python-first",
-    "colab-gpu-runner", "colab-video-gen",
   ]);
   for (const line of [...lines(bot.stdout), ...lines(worker.stdout)]) {
     expect(existsSync(join(ROOT, line.split("\t")[1], "SKILL.md"))).toBe(true);

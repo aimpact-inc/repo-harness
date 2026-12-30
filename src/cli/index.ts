@@ -6,7 +6,6 @@
  * hook adapter, status, doctor, migrate, security, and tool command bodies.
  */
 
-import { buildStrategyCommand } from './commands/strategy';
 import { seatMailboxKey, takeSeatMailboxKey } from '../effects/seat-mailbox-key';
 import { mailboxClientRequest } from '../effects/board/mailbox-client';
 import { CLI_NAME } from '../core/skill-surface/cli-name';
@@ -188,7 +187,6 @@ export function buildProgram(): Command {
     .option('--no-sync-skill', 'Skip refreshing repo-harness skill aliases under host skill roots')
     .option('--no-hooks', 'Skip global hook adapter installation during full runtime install')
     .option('--no-external-skills', 'Skip mutable third-party Mermaid skill bootstrap')
-    .option('--with-obsidian-skills', 'Explicitly install the pinned obsidian-markdown and obsidian-cli companion Skills')
     .option('--report-language <language>', `Reporting language for Global Working Rules that record none: ${REPORT_LANGUAGE_FLAG_VALUES.join('|')}`)
     .option('--override <path#selector>', OVERRIDE_HELP, collectOption, [])
     .option('--json', 'Output JSON instead of human-readable text')
@@ -211,7 +209,7 @@ export function buildProgram(): Command {
           }, undefined, { runtimeLock, snapshotPaths: [hostConfigPaths(env).ledger] });
         });
       if (target === 'antigravity') {
-        if (rawOpts.state || rawOpts.rollback || rawOpts.plugins !== undefined || rawOpts.profile !== undefined || rawOpts.override?.length || rawOpts.withObsidianSkills) {
+        if (rawOpts.state || rawOpts.rollback || rawOpts.plugins !== undefined || rawOpts.profile !== undefined || rawOpts.override?.length) {
           throw new Error('rh install --target antigravity only installs Antigravity hooks, global rules, and skills');
         }
         if (rawOpts.hooks === false) throw new Error('rh install --target antigravity requires hooks');
@@ -339,7 +337,6 @@ export function buildProgram(): Command {
     .option('--no-sync-skill', 'Skip refreshing repo-harness skill aliases under host skill roots')
     .option('--no-hooks', 'Skip global hook adapter installation')
     .option('--with-external-skills', 'Also refresh mutable third-party Mermaid provider')
-    .option('--with-obsidian-skills', 'Explicitly install or verify the pinned obsidian-markdown and obsidian-cli companion Skills')
     .option('--no-external-skills', 'Do not refresh third-party Mermaid provider (default)')
     .option('--report-language <language>', `Reporting language for Global Working Rules that record none: ${REPORT_LANGUAGE_FLAG_VALUES.join('|')}`)
     .option('--override <path#selector>', OVERRIDE_HELP, collectOption, [])
@@ -353,7 +350,6 @@ export function buildProgram(): Command {
       syncSkill?: boolean;
       hooks?: string | false;
       withExternalSkills?: boolean;
-      withObsidianSkills?: boolean;
       externalSkills?: boolean;
       reportLanguage?: string;
       override: string[];
@@ -362,7 +358,7 @@ export function buildProgram(): Command {
     }) => {
       const target = assertAdapterTarget(rawOpts.target, 'update');
       if (target === 'antigravity') {
-        if (rawOpts.version || rawOpts.channel || rawOpts.override.length || rawOpts.withObsidianSkills || rawOpts.withExternalSkills) {
+        if (rawOpts.version || rawOpts.channel || rawOpts.override.length || rawOpts.withExternalSkills) {
           throw new Error('rh update --target antigravity refreshes recorded Antigravity hooks, global rules, and skills');
         }
         const reportLanguage = rawOpts.reportLanguage === undefined ? undefined : parseReportLanguageFlag(rawOpts.reportLanguage);
@@ -441,7 +437,6 @@ export function buildProgram(): Command {
         syncSkill: rawOpts.syncSkill !== false,
         hostAdapters: rawOpts.hooks !== false,
         externalSkills: rawOpts.externalSkills === false ? false : rawOpts.withExternalSkills === true ? true : undefined,
-        obsidianSkills: rawOpts.withObsidianSkills === true,
         reportLanguage: rawOpts.reportLanguage as ReportLanguageFlag | undefined,
         overrides,
       });
@@ -634,7 +629,6 @@ export function buildProgram(): Command {
     buildRefactorCommand(),
   ]) arch.addCommand(child);
   program.addCommand(pluginCommand(arch, 'architecture'));
-  program.addCommand(pluginCommand(buildStrategyCommand(), 'strategy-memory'));
   program.addCommand(buildCommandsCommand(() => program));
   program.addCommand(buildRetentionCommand(CLI_PORTS.retention));
   program.addCommand(buildSeatsCommand());

@@ -1219,25 +1219,17 @@ control context loading. They do not add a host permission boundary.
 | `repo-harness-check` | Bot | Plan scoped work, review plans, assess recorded checks |
 | `repo-harness-product` | Bot | Requested PRD drafting or Goal preparation |
 | `repo-harness-issue-flow` | Bot | Issue and PR driven multi-agent development: split by module, dispatch workers, follow PRs and CI |
-| `repo-harness-ship` | Bot | Explicit-only publication and cleanup decisions |
-| `repo-harness-sharpen` | Bot | Explicit-only prompt sharpening: deeper, not bigger |
-| `repo-harness-reframe` | Bot | Explicit-only problem reframing: domain terms and analogies |
 | `repo-harness-autopilot` | Bot | Explicit-only local auto-pilot start, stop, status and watcher check |
-| `obsidian-memory` | Bot | Explicit-only memory recall or persistence |
 | `repo-harness-cross-review` | Bot | Generic review; direct advisory runtime retired |
 | `repo-harness-setup` | Worker | Assigned install, migration, repair or scaffold |
-| `repo-harness-test` | Worker | Source tests and real fixtures |
+| `repo-harness-test` | Worker | Explicit-only source tests and real fixtures |
 | `repo-harness-architecture` | Worker | Explicit-only model, projection or diagram work |
 | `repo-harness-archimap` | Worker | Draw or refresh the human-facing architecture map `docs/architecture/archimap.html` |
 | `windows-python-first` | Worker | Native Windows file, text and shell work through Python |
-| `colab-gpu-runner` | Worker | Optional `colab` plugin. Google Colab GPU jobs and compute-unit controls |
-| `colab-video-gen` | Worker | Optional `colab` plugin. Video generation, rendering and upscaling |
 
 Planning is merged into `repo-harness-check`. No separate planning alias remains.
-`repo-harness-ship`, `repo-harness-sharpen`, `repo-harness-reframe` and
-`repo-harness-autopilot` install
-with `core`; `obsidian-memory` installs with `strategy-memory`, and
-`repo-harness-architecture` installs with `architecture`. Both host switches
+`repo-harness-test` and `repo-harness-autopilot` install
+with `core`; `repo-harness-architecture` installs with `architecture`. Both host switches
 prohibit implicit invocation, so a model runs an explicit-only skill only when
 the operator names it.
 `mermaid` is an external skill for diagram review. rh stages it, records its
@@ -1282,13 +1274,6 @@ Hook handler changes go to `src/cli/hook/`. Operator helpers live in
 `scripts/` and run through `rh run <helper>`. Reference docs are canonical under
 `assets/reference-configs/` and projected into `docs/reference-configs/`;
 `bun run check:reference-configs` verifies that projection.
-
-## Optional strategic reflection
-
-`rh strategy status|context|validate` exports project-local evidence
-and validates inert proposals. It is off by default and never dispatches work.
-The optional Skill needs an explicit `strategy install-skill` command. See
-[Strategy and progressive memory](reference-configs/strategy.md).
 
 ## Acknowledgements and dependency shape
 

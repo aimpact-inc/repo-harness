@@ -56,7 +56,6 @@ export interface GlobalRuntimeCommandOptions {
   syncSkill?: boolean;
   hooks?: string | false;
   externalSkills?: boolean;
-  withObsidianSkills?: boolean;
   reportLanguage?: string;
   json?: boolean;
   /** `--plugins a,b` gives a string; `--no-plugins` gives false; neither gives undefined. */
@@ -406,7 +405,6 @@ export async function runGlobalRuntimeBootstrap(
     syncSkill: rawOpts.syncSkill !== false,
     hostAdapters: rawOpts.hooks !== false,
     externalSkills,
-    obsidianSkills: rawOpts.withObsidianSkills === true,
     reportLanguage: rawOpts.reportLanguage === undefined ? undefined : parseReportLanguageFlag(rawOpts.reportLanguage),
     overrides,
   }, (transaction, result) => (

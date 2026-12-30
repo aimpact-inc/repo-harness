@@ -168,7 +168,6 @@ test.skipIf(process.platform === 'win32')('Antigravity install --report-language
 
     // Unrelated flags and invalid --report-language are rejected.
     expect(antigravityCli(home, ['install', ...target, '--plugins', 'core']).status).not.toBe(0);
-    expect(antigravityCli(home, ['install', ...target, '--with-obsidian-skills']).status).not.toBe(0);
     expect(antigravityCli(home, ['install', ...target, '--report-language', 'klingon']).status).not.toBe(0);
     expect(antigravityCli(home, ['update', ...target, '--version', '1.0.0']).status).not.toBe(0);
 
@@ -251,17 +250,13 @@ test.skipIf(process.platform === 'win32')('Antigravity retires the old owned por
     const skills = path.join(home, '.gemini', 'config', 'skills');
     const portal = path.join(skills, 'repo-harness-herdr-portal');
     const portalSource = path.join(ROOT, 'assets', 'skills', 'repo-harness-herdr-portal');
-    recordPluginSelection(process.env, ['peer-runtime', 'strategy-memory']);
+    recordPluginSelection(process.env, ['peer-runtime']);
     expect(antigravityCli(home, ['install', ...target]).status).toBe(0);
     openHostConfigGate().writePaths([{ path: portal, owner: 'peer-runtime', entry: { type: 'symlink', target: portalSource } }]);
-    const strategy = path.join(skills, 'repo-harness-strategy');
-    expect(antigravityCli(home, ['strategy', 'install-skill']).status).toBe(0);
-    expect(fs.readlinkSync(strategy)).toBe(path.join(ROOT, 'assets', 'skills', 'repo-harness-strategy'));
 
     const update = antigravityCli(home, ['update', ...target]);
     expect(update.status, update.stdout + update.stderr).toBe(0);
     expect(fs.existsSync(portal)).toBe(false);
-    expect(fs.existsSync(strategy)).toBe(true);
     expect(fs.existsSync(path.join(portalSource, 'SKILL.md'))).toBe(true);
 
     // The user recreated the link with the same target. Its identity is new.
@@ -274,9 +269,7 @@ test.skipIf(process.platform === 'win32')('Antigravity retires the old owned por
     const uninstall = antigravityCli(home, ['uninstall', ...target]);
     expect(uninstall.status, uninstall.stdout + uninstall.stderr).toBe(1);
     expect(uninstall.stdout).toContain(`[unresolved] ${portal}`);
-    for (const name of ['herdr', 'repo-harness-strategy']) {
-      expect(fs.lstatSync(path.join(skills, name), { throwIfNoEntry: false })).toBeUndefined();
-    }
+    expect(fs.lstatSync(path.join(skills, 'herdr'), { throwIfNoEntry: false })).toBeUndefined();
     expect(fs.readlinkSync(portal)).toBe(portalSource);
   });
 });
@@ -1395,7 +1388,7 @@ describe('install command (Phase 1B)', () => {
           CLI,
           'install',
           '--plugins',
-          'architecture,cross-review,mcp,peer-runtime,platform,product,strategy-memory',
+          'architecture,cross-review,mcp,peer-runtime,platform,product',
           '--target',
           'codex',
           '--no-cli',
