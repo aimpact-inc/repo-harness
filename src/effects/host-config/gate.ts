@@ -2028,7 +2028,9 @@ const fragmentKey = (record: FragmentRecord): string => `${record.owner}\0${reco
  * fragment change) gets its record before the transaction only when the
  * caller already put the file back to that backup; otherwise the record
  * stays. A dropped file record stays dropped with its fragments and the
- * retirement of its vault copies (P4, #3227).
+ * retirement of its vault copies (P4, #3227). An added fragment whose record
+ * the transaction dropped stays dropped when the file no longer has its text,
+ * also when other fragments of the file keep their records.
  */
 export function rollbackHostConfigTransaction(paths: HostConfigPaths, snapshot: Buffer | null, transaction: string, options: Pick<HostConfigPathOptions, 'stage'> & {
   readonly piRules?: HostPath;
@@ -2040,6 +2042,7 @@ export function rollbackHostConfigTransaction(paths: HostConfigPaths, snapshot: 
   const releasedFiles = new Set(Object.keys(before.files).filter(path => !now.files[path] && !snapshotted.has(path)));
   const files = Object.fromEntries(Object.entries(before.files).filter(([path]) => !releasedFiles.has(path)));
   const releasedMaterial = new Set([...releasedFiles].flatMap((path) => materialOf(before.files[path]!)));
+  const releasedFragments = new Set<FragmentRecord>();
   for (const path of Object.keys(now.files) as HostPath[]) {
     if (snapshotted.has(path)) continue;
     const record = now.files[path]!;
@@ -2052,6 +2055,15 @@ export function rollbackHostConfigTransaction(paths: HostConfigPaths, snapshot: 
     if (path === options.piRules) {
       try { checkPiRulesPath(path); }
       catch (error) { unresolved.push((error as Error).message); continue; }
+    }
+    // An added entry that is gone has no text to own. Its claim stays released, so that a later entry of the user is not rh's.
+    const added = dropped.filter((old) => old.kind === 'add');
+    const text = added.length > 0 ? observeFile(path).bytes : null;
+    if (text !== null) {
+      for (const old of added) {
+        const format = fragmentFormat(previous?.format ?? fileFormatOf(path), old.selector);
+        if (format?.strategy.locate(decode(text, path), old.selector) === null) releasedFragments.add(old);
+      }
     }
     if (!changed.length && !dropped.length && record.external_backup && record.external_backup !== previous?.external_backup) {
       const current = expectedOf(observeFile(path).observation, path);
@@ -2120,7 +2132,7 @@ export function rollbackHostConfigTransaction(paths: HostConfigPaths, snapshot: 
   const restored: HostConfigLedger = withDirectoryIdentities({
     ...before,
     files,
-    fragments: before.fragments.filter((entry) => !releasedFiles.has(entry.file)),
+    fragments: before.fragments.filter((entry) => !releasedFiles.has(entry.file) && !releasedFragments.has(entry)),
     retired: [...before.retired.filter((entry) => !releasedMaterial.has(entry.sha256)), ...now.retired.filter((entry) => releasedMaterial.has(entry.sha256))],
     paths: pathRecords,
     tools: rollbackTools(before.tools, now.tools),

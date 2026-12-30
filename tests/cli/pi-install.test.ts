@@ -536,6 +536,27 @@ describe('Pi package and skill installation', () => {
     expect(f.argv().some(args => args[0] === 'remove')).toBe(false);
   }));
 
+  test('a rollback after the retirement does not claim the provider entry that the user installs later', () => fixture(f => {
+    const retired = 'npm:pi-antigravity-acp-provider@0.1.23';
+    f.setPackages([f.source, retired]);
+    const content = readFileSync(f.settings, 'utf8');
+    openHostConfigGate({ env: f.env }).adopt(f.settings, { backup: null, externalChange: false, fragments: [f.source, retired].map((source) => {
+      const selector = `packages[${source}]`;
+      const range = jsonFragment.locate(content, selector)!;
+      return { owner: 'pi', selector, kind: 'add' as const, inserted: content.slice(range.start, range.end) };
+    }) });
+    f.setPackages([f.source]);
+    const paths = hostConfigPaths(f.env);
+    const snapshot = readFileSync(paths.ledger);
+    expect(retirePiAntigravityAcpPackage(f.env).status).toBe('ok');
+    // A later step of the update fails here. The entry of rh itself keeps its record.
+    rollbackHostConfigTransaction(paths, snapshot, mkdtempSync(join(f.env.HOME!, 'tx-')));
+    expect(ownedPiPackages(f.env)).toEqual([f.source]);
+    f.setPackages([f.source, retired]);
+    expect(retirePiAntigravityAcpPackage(f.env).status).toBe('skipped');
+    expect(f.packages()).toEqual([f.source, retired]);
+  }));
+
   test('a failed staged write of the Pi settings keeps their bytes and the ownership record', () => fixture(f => {
     recordPiSelection(f.env);
     expect(installPiPackage(f.source, true, f.env).created).toBe(true);
