@@ -19,7 +19,8 @@
     "v0.43.0",
     "v0.44.0",
     "v0.44.1",
-    "v0.45.0"
+    "v0.45.0",
+    "v0.46.0"
   ],
   "packageScripts": {
     "check:context-files": [
@@ -224,13 +225,16 @@
   },
   "userExcludesBlock": {
     "blocks": [
+      "sha256:9acdc5114c672a3517bae44c08bc1171a2b7fe4801cb998e4547fdb1233b1a2c",
       "sha256:b5eeb9f613239fa08eeef85f5423ec11ca1ce3aec324da95515b8468026d8894"
     ],
     "lines": [
       "!.ai/harness/planning/.gitkeep",
       "!.ai/harness/security/.gitkeep",
       "!.ai/harness/triage/.gitkeep",
+      "# Retired runtime state that an earlier release can have left",
       "# Runtime evidence and local agent state",
+      ".ai/harness/active-plan",
       ".ai/harness/active-worktree",
       ".ai/harness/architecture-projection/",
       ".ai/harness/architecture/events.jsonl",
@@ -245,12 +249,15 @@
       ".ai/harness/events.jsonl",
       ".ai/harness/evidence/",
       ".ai/harness/failures/latest.jsonl",
+      ".ai/harness/handoff/current.md",
       ".ai/harness/handoff/gptpro/",
+      ".ai/harness/handoff/resume.md",
       ".ai/harness/journal/",
       ".ai/harness/mcp/",
       ".ai/harness/planning/*",
       ".ai/harness/runs/",
       ".ai/harness/security/*",
+      ".ai/harness/sprint/",
       ".ai/harness/standing-orders.md",
       ".ai/harness/state/",
       ".ai/harness/triage/*",
@@ -259,24 +266,38 @@
       ".claude/*.bak",
       ".claude/*.bak.*",
       ".claude/*.tmp",
+      ".claude/.active-plan",
       ".claude/.atomic_pending",
+      ".claude/.codegraph-state/",
+      ".claude/.plan-state/",
       ".claude/.session-handoff.md",
+      ".claude/.session-id",
       ".claude/.task-handoff.md",
       ".claude/.task-state.json",
-      ".claude/settings.local.json"
+      ".claude/.trace.jsonl",
+      ".claude/settings.local.json",
+      ".codegraph/",
+      "tasks/.current.md.tmp.*",
+      "tasks/current.md"
     ]
   },
   "globalRulesBlock": {
     "blocks": [
       "sha256:03d0b03fa61dc4e966a1b3f7f8f58ee6ae70726a0c094e1c4c4fa9f1998ee02b",
       "sha256:060832c32017d7e6e080345d95f2ba77c5de531f8f5bed8740a64513903127d3",
+      "sha256:074f3eae65b7c2e8298664a622e6b5ecf18dc38ebf6bdf502db19db4b684bfb3",
       "sha256:0900d7ec89587335b3d06a4e5fb32e7676a4c9989ec252ae88229dd842af6514",
       "sha256:0d1a5bcbb99e0b1c936c71d262623cef0893f2553a598eeb230631a04328ea58",
       "sha256:14fc0735ec1cba57d47d8879a1f8af4d3091f08fd836eae03407ed4dbdb190f0",
       "sha256:163d42be891cbc008fddf8247594da4174f5856a6cc69a3cc1f6b3c294cbabfc",
+      "sha256:1ee2600345ea4cd3d64a826a66226fb44c247a362fccac8135c53ee80221c2f6",
+      "sha256:1f8ab7a43871194b0e070bdc0c67117dbc2835ac65d4423e570dec8f4484568d",
       "sha256:24ce15c452ad923f89086bc26f26a0a6a6cbc895a845e0fa84845657d67236d3",
       "sha256:266b01fb2e28e79a3ea5f0bb29a04d78c7e8fb9d59be6f349f2a38fc1ab4b7bc",
       "sha256:2a0a3f7dd33a1867fff71a8d2ea8e91a0ba0e56356d66ce3e96a4cc5ff097054",
+      "sha256:329fe73c4900695fe84282a4c2b5825f62b4e060fa9e203268dfe41fd503cf7e",
+      "sha256:3539948292f93237a85bd194db549ea3f62b910fca13faf574941c8da2be3cab",
+      "sha256:436dc6eb25f3af9fe823fd88fd57f7a76d7db9b42bbc44fddd2a708ce13a211a",
       "sha256:46585aa116076b50c0e80920d2b014a92d7d53fdca0a91137b45c2a3e1089d50",
       "sha256:488de5d9fb9c6c9d3789cdea7fcf9c82b811da96af673649821abe635533c751",
       "sha256:4d5b070ee08b8e91acdf51acf8c88076dbe4a2c39de61e9577b7c5cdd779d78d",
@@ -285,23 +306,31 @@
       "sha256:5a7807853ea277880b430e1668213f2c130a51ad9afd2c3187e74d4b5f281aa4",
       "sha256:5c8b7e0c12092c42d3eb7c99ecc4c091183d78db031a6af43f757585d2dd43e4",
       "sha256:6bfc6170ae268f46cd6846b2dda9a4deae331cc0e60e269c3ba6d30c8c568b5e",
+      "sha256:6ef619bd5062972cf16b27ed772d07c84114fe304a0c1e823885c9be151f946d",
       "sha256:80b80fe0b53b1c53010e731f025ddc737665a76cc8286d96ae96a965a88754ef",
       "sha256:81de6155c89c29bd9095ab0f28990276bbb7efbc8d828f037599e93433530a7a",
+      "sha256:86ab233d4e77e289c72d4d64d627d1f12409d19eded49be805ed020cb82492ac",
       "sha256:88ea816f7ee0ddf9d84be709bdaaef95e6c46d75282b3ee2a8f0eed958716850",
       "sha256:89e5c728522cb4193adc51c7d022c590d0fd05cf7d20db33797ca9e9350f823f",
       "sha256:9056543c431551e72e96800d410f96facdee43b7b71aeed32e09a68357d83211",
+      "sha256:954e4bdf126d85e5ab42369bed426243321b8a31031638680e0a26c110e48aa4",
       "sha256:9a8cebea21c80f31bc1c3c513a107efb1120eebaba0f91ee371e807044bd2eff",
+      "sha256:9ad75dffd0564a8280ef825500df3edff1fdab1944f39af963552177c8e75a59",
       "sha256:9b23df994ceda15a55ccc649c063fb39e6c34998fda1f388dc12346628b91c06",
+      "sha256:9b6f7534c1d64a2953fa3ddba67f21782ef212fc1a2839644967fc676c3d2414",
       "sha256:9bc53b8f2736e7e4f3355c9dd21371d65a18f071b79a12b8d73291c38e981bad",
       "sha256:a1f69da4f0bad4c5b4fccbca7487dd2187f28cdfe96a773a8261b3e98cdd187a",
       "sha256:a2afcc41d98c5f13f61e2debb8c6b304b18d1ec0191f5efd14a998702b0d2502",
       "sha256:a3c7fe2cd1ae8538493bb10c64c481809200a719afdde8b9ec8abe1eb517e3c6",
+      "sha256:b211b0b0980d6b3dd76f73f4759681cbcda96897f1f33f240ccd27e71847f0ee",
       "sha256:b5ae576a98565f9346c9d9617231a33ec483f135fb68243afa1e25b9862cdd5d",
       "sha256:bb206f3b5edd6a7775f0989217a9a89208d432ca694ccebc232b8ad8aa274924",
+      "sha256:bc2f1f50c36e18c2011a0f22fe15b0efe8d80472d9bfb732ccc6de22c6c1002a",
       "sha256:cb7d78d347b5749242782bb4cea9f0b6ae14ae072a2ca4642c82405ecd797049",
       "sha256:cd062191192b1ed9b2c6b0a0fb8ad4e2bb513b7c33a8962b1ed7a81dfa5d7315",
       "sha256:d0cd20e7547478f00c35484cd94f9baa907cd47a69953dadbb29808873a3681f",
       "sha256:d4b5b0222d022e66ea4c7e3b0c6674adaebdf900a9a3f8f71066a68bee91e064",
+      "sha256:d5b147646cab80fb28f5d9d4daeffa51b510d6bcfc0ad5c03840b72e6f16ce8f",
       "sha256:d78ab1ee9744add86f7fd984beeafe4c401e63625f80a5241b65756412ebc64d",
       "sha256:db3829d45d7de7a1aeab64cec93ebb1f15a0c598451e6cb2c1baeba7fea8bfa7",
       "sha256:dc1d2a42dbbcbe56fa9f92bb89b90f3c1a225bef9937af0ec6dafa38f4099f01",
@@ -311,9 +340,12 @@
       "sha256:e738d387b88952317e507bea68ef5860731f962d193e3244c29ab36a28333365",
       "sha256:e9cb19984d3721db3e1c1529076952c743d6bad979a4129ee99f9a8fb494d0ba",
       "sha256:eea13a9e452d6780bc617c269bb4d467d7603dfe8a60784034093a093e2b64be",
+      "sha256:f07207dc4af2d361d6043e7bcfb286509d081527e09cec847a47fb3f8f3782d1",
       "sha256:f160045d8e18d59dbdd6f9426d93e5ba77a599ef12a931ce6ee2c906cf0dfbba",
       "sha256:f355f1276b81a2096b05fea9f23c4611dc304f1371c4d4e525cfd49d8f3780b3",
-      "sha256:f5875aaed8e49bd35839cf6d7211be27490ac996082db6f26b545c0939a2c3e6"
+      "sha256:f52cb880c69a18d526a72a5fd150cffa12a4de82a4597082fbd421f4f508532b",
+      "sha256:f5875aaed8e49bd35839cf6d7211be27490ac996082db6f26b545c0939a2c3e6",
+      "sha256:fd5b09c609a6b2262565ee1ba865a7a6cc8354b7c202017aa58397c320bede06"
     ],
     "customInstructionSentinel": "{{custom-reporting-instruction}}",
     "customInstructionBlocks": [
@@ -322,12 +354,14 @@
       "sha256:98bcc7db6dbb09220e9f9cfda4e291abd46d3628daf6ba3aa312b4a99cd33b63",
       "sha256:db4a8dc96f1dfd17d6697a89349942aa7890cc099ca6c84d92b29eff5ffb5351",
       "sha256:eb5be3b4120ef2f2766b976fdb8cc5136cf258b116ff34418189f08dcf2a346f",
+      "sha256:f206b546e39efa203ddc7dbb23b001e4e8118832ffa2010d7572e06bfe510c76",
       "sha256:f39567e6d90263dca37dd618d18ab22d184fad8e775c91847121687c7a40ffc0"
     ],
     "legacySections": {
       "# Global Working Rules": [
         "sha256:3f1611530f214d51d75ac1515a1fd82f4f8740d6558dc77f273a70cb7eeb57ac",
         "sha256:729307441a8865920e1bb1bf1cd487670e63faed0caabd8a93a611297679122d",
+        "sha256:9b86e69a416531acc1d8763a2e8a1917f98c4505a56d070304d723da27fe6726",
         "sha256:ab6159c06286f248fa04186015fd8482ccc9e4a83f8e798bb3f813687672fc08",
         "sha256:dd09677eb9d00906b7a48cf208636559760ce736a9532ae0b92e66acf7bf00fc"
       ],
@@ -337,13 +371,16 @@
       ],
       "## Code Optimization Principles": [
         "sha256:2b56c61151be857a081780b1c14dda52e505ec1f6d180085d4e0388b4ef13a3a",
-        "sha256:54c4c7214e02d9bc55143a172a75be164d22e64211aef563a71c8eb72819ca27"
+        "sha256:54c4c7214e02d9bc55143a172a75be164d22e64211aef563a71c8eb72819ca27",
+        "sha256:c534b4aef42b1d785c5bdae6155e42a4c29f6475d81acda120eca8b4c7a34971"
       ],
       "## Code Ownership": [
+        "sha256:60c7411e79ac9d5b1a58345a39aab514664116cf70dc5eafd00d788cca5aac59",
         "sha256:e3d5dc494a088d51ac9168c2157323d3b67e19eff355dafa015784712ed9b2c2"
       ],
       "## Completion Summary Rule": [
-        "sha256:a1c4d63d5794d50fc923e4d11215068b3d25c3d705bbeb0734a8fd3007355c3a"
+        "sha256:a1c4d63d5794d50fc923e4d11215068b3d25c3d705bbeb0734a8fd3007355c3a",
+        "sha256:cc4288970c37c95a956f7a372ecc18650c967005d421b0d4a2720c722f3e363c"
       ],
       "## No Compatibility Fallbacks in Product Code": [
         "sha256:503577000a821e1e9e425ce3de73485ba61dfaa7427a9c7c0f0b9f12315f2d68"
