@@ -637,7 +637,7 @@ describe("verification execution lifecycle", () => {
       const unterminated = readFileSync(ledger);
       // A force reason skips the reuse read, so no recovery read runs before the append.
       expect(() => executeAdmittedVerification({ repoRoot, authority: currentAuthority(repoRoot, contractPath), env, forceReason: "rerun onto a torn ledger tail" }))
-        .toThrow(/cannot append: .* ends with an unterminated record; run a recovery read first/);
+        .toThrow(/cannot append: .* ends with an unterminated record; run a recovery read first, for example `rh verify plan evaluate`/);
       expect(readFileSync(ledger).equals(unterminated)).toBe(true);
     });
   }, 30_000);
@@ -654,7 +654,7 @@ describe("verification execution lifecycle", () => {
       const corrupt = readFileSync(ledger);
       // A force reason skips the reuse read, so no recovery read runs before the append.
       expect(() => executeAdmittedVerification({ repoRoot, authority: currentAuthority(repoRoot, contractPath), env, forceReason: "rerun after a corrupt ledger line" }))
-        .toThrow(/cannot append: .* has a corrupt record at line 3; run a recovery read first/);
+        .toThrow(/cannot append: .* has a corrupt record at line 3; run a recovery read first, for example `rh verify plan evaluate`/);
       expect(readFileSync(ledger).equals(corrupt)).toBe(true);
     });
   }, 30_000);

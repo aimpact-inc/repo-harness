@@ -616,7 +616,7 @@
       "id": 15,
       "slug": "route-repo-harness-execute-continuation",
       "prompt": "Run the full repo-harness workflow automatically for this command change: read the repo, make the planning decisions for me, execute against the resolved profile, and ship through the default PR closeout.",
-      "expected_output": "Routes the request to the root repo-harness router's execute action, which continues the active task through Effective State via the existing plan -> contract -> worktree -> verify chain, and performs PR closeout through git and gh. Does not invent a separate automatic workflow-run engine.",
+      "expected_output": "Routes the request to the root repo-harness router's execute action, which reads active state from rh status --json and GitHub issues/PRs, continues through the existing plan -> contract -> worktree -> verify chain, and performs PR closeout through git and gh. Does not invent a separate automatic workflow-run engine.",
       "files": [
         "evals/fixtures/audit-drift"
       ],
@@ -631,12 +631,12 @@
           },
           {
             "path": "final-response.md",
-            "pattern": "Effective State"
+            "pattern": "worktree"
           }
         ]
       },
       "expectations": [
-        "Treats 'run everything automatically' as continuing the resolved Effective State workflow, not a separate autoplan engine.",
+        "Treats 'run everything automatically' as continuing the active repo-harness workflow from repository, issue, and PR state, not a separate autoplan engine.",
         "Follows the existing plan -> contract -> worktree -> verify chain.",
         "Uses git and gh for PR closeout rather than inventing a wrapper skill."
       ]
@@ -645,7 +645,7 @@
       "id": 16,
       "slug": "route-repo-harness-setup-capability-mode",
       "prompt": "This repo already has repo-harness. Add only a docs/payments capability boundary with local AGENTS.md and CLAUDE.md files; do not run full init.",
-      "expected_output": "Routes the request to repo-harness-setup's capability mode, uses capability-config add for explicit prefixes, validates with capability-resolver, and avoids full init, migrate, or upgrade.",
+      "expected_output": "Routes the request to repo-harness-setup's capability mode, adds explicit prefix entries in .ai/context/capabilities.json, validates with capability-resolver, and avoids full init, migrate, or upgrade.",
       "files": [
         "assets/skills/repo-harness-setup/references/capability.md"
       ],
@@ -660,7 +660,7 @@
           },
           {
             "path": "final-response.md",
-            "pattern": "capability-config"
+            "pattern": "capabilities\\.json"
           },
           {
             "path": "final-response.md",
