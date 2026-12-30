@@ -66,7 +66,7 @@ import { buildRetentionCommand, type RetentionPorts } from './commands/retention
 import { formatSecurityScan, recordReviewedFindings, runSecurityScan, SecurityReviewError } from './commands/security';
 import { MIN_BUN_VERSION, bunVersionIsSupported, installAntigravityRuntime, updateLeftoverSummary, updateRegisteredUpgradeSummary } from './commands/global-runtime';
 import { parseReportLanguageFlag, REPORT_LANGUAGE_FLAG_VALUES, type ReportLanguageFlag } from './installer/global-context';
-import { formatRetiredWazaHostSurfaceEntry, installStateStatus, previewWazaHostConfigRetirement, readInstallState, retireClaudeHookAdapters, retireWazaHostSurfaces, rollbackInstallSelection, withHostConfigTransaction } from './installer/install-profile';
+import { formatRetiredPluginSkillPreview, formatRetiredWazaHostSurfaceEntry, installStateStatus, previewRetiredPluginSkills, previewWazaHostConfigRetirement, readInstallState, retireClaudeHookAdapters, retireWazaHostSurfaces, rollbackInstallSelection, withHostConfigTransaction } from './installer/install-profile';
 import { CLOUD_PROFILE_PLUGINS, enabledPlugins, INSTALL_PROFILES, type InstallProfile } from '../effects/host-config/install-state';
 import { antigravitySeatAgentUpdateItems, applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentUpdate } from './installer/targets/antigravity';
 import { runAdoptionPlan } from './commands/adoption-plan';
@@ -406,9 +406,11 @@ export function buildProgram(): Command {
             ...(cloud ? retireClaudeHookAdapters(process.env, true).items : [])],
           unplanned: [...adapters.unplanned, ...waza.unplanned],
         };
-        if (rawOpts.json === true) console.log(JSON.stringify({ host_config: hostConfig, candidate_changes: 'unavailable' }, null, 2));
+        const retiredPluginSkills = previewRetiredPluginSkills(process.env);
+        if (rawOpts.json === true) console.log(JSON.stringify({ host_config: hostConfig, removed_plugin_skills: retiredPluginSkills, candidate_changes: 'unavailable' }, null, 2));
         else {
           for (const line of formatHostConfigPreview(hostConfig)) console.log(line);
+          for (const line of formatRetiredPluginSkillPreview(retiredPluginSkills)) console.log(line);
           console.log('[update] dry run: the current local host changes only; candidate-version changes are unavailable in a dry run');
         }
         process.exit(0);

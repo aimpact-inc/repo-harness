@@ -1061,6 +1061,15 @@ export function planRetirePluginSkills(env: NodeJS.ProcessEnv = process.env): {
   return { kept, removable, records };
 }
 
+/** The files on disk that `retirePluginSkills` removes, for a dry run. A record of an absent entry changes no file. */
+export function previewRetiredPluginSkills(env: NodeJS.ProcessEnv): readonly string[] {
+  return planRetirePluginSkills(env).removable.filter(lstatExists);
+}
+
+export function formatRetiredPluginSkillPreview(paths: readonly string[]): string[] {
+  return paths.map((path) => `[plugins] would remove the skill of a removed plugin: ${path}`);
+}
+
 /**
  * Remove the skills of retired plugins inside the install or update transaction.
  * An unchanged entry goes. An edited one stays with its record, so a later update or uninstall still reports it.

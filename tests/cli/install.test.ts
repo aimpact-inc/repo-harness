@@ -933,6 +933,41 @@ describe('install command (Phase 1B)', () => {
     });
   }, 30_000);
 
+  test('install and update dry runs list each retired plugin skill that the run removes', () => {
+    withTempHome('repo-harness-retired-dry-run', (home) => {
+      const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' };
+      delete env.PI_CODING_AGENT_DIR;
+      const piSkills = hostSkillRoot(home, 'pi', env);
+      fs.mkdirSync(piSkills, { recursive: true });
+      const names = ['obsidian-memory', 'colab-gpu-runner', 'repo-harness-ship'] as const;
+      const [live, edited, absent] = names.map((name) => {
+        const target = path.join(home, 'packages', name);
+        fs.mkdirSync(target, { recursive: true });
+        const link = path.join(piSkills, name);
+        openHostConfigGate({ env }).writePaths([{ path: link, owner: 'pi', entry: { type: 'symlink', target } }]);
+        return link;
+      }) as [string, string, string];
+      fs.rmSync(edited);
+      fs.mkdirSync(edited);
+      fs.writeFileSync(path.join(edited, 'SKILL.md'), 'user text\n');
+      fs.rmSync(absent);
+      const liveKey = pathRecordKey(env, live);
+      const ledgerBefore = fs.readFileSync(hostConfigPaths(env).ledger);
+      for (const args of [['install', '--plugins', 'architecture'], ['update', '--no-cli']]) {
+        const run = (...extra: string[]) => spawnSync(process.execPath, [CLI, ...args, '--dry-run', ...extra], { cwd: home, encoding: 'utf-8', env });
+        const json = run('--json');
+        expect(json.status, json.stderr).toBe(0);
+        expect(JSON.parse(json.stdout).removed_plugin_skills).toEqual([liveKey]);
+        const text = run();
+        expect(text.status, text.stderr).toBe(0);
+        expect(text.stdout).toContain(`would remove the skill of a removed plugin: ${liveKey}`);
+        for (const link of [edited, absent]) expect(text.stdout).not.toContain(path.basename(link));
+        expect(fs.readlinkSync(live)).toBe(path.join(home, 'packages', names[0]));
+        expect(fs.readFileSync(hostConfigPaths(env).ledger)).toEqual(ledgerBefore);
+      }
+    });
+  }, 30_000);
+
   test('install refuses an override that no request of the run carries before any write', () => {
     withTempHome('repo-harness-install', (home) => {
       const settings = path.join(home, '.claude/settings.json');
