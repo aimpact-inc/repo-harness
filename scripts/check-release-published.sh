@@ -29,6 +29,7 @@ local pack_json="$TMP_DIR/${name}-pack.json"
 echo "[release-published] checking ${name}@${PACKAGE_VERSION}"
 npm view "${name}@${PACKAGE_VERSION}" version dist.integrity dist.shasum dist.tarball --json --registry "$NPM_RELEASE_REGISTRY" >"$view_json" || { echo "[release-published] ERROR: ${name}@${PACKAGE_VERSION}: npm version lookup failed." >&2; return 1; }
 npm view "$name" dist-tags --json --registry "$NPM_RELEASE_REGISTRY" >"$tags_json" || { echo "[release-published] ERROR: ${name}@${PACKAGE_VERSION}: npm dist-tag lookup failed." >&2; return 1; }
+# npm 12 prints an object keyed by package name; older versions print an array.
 npm pack "${name}@${PACKAGE_VERSION}" --json --pack-destination "$TMP_DIR" --registry "$NPM_RELEASE_REGISTRY" >"$pack_json" || { echo "[release-published] ERROR: ${name}@${PACKAGE_VERSION}: npm pack failed." >&2; return 1; }
 
 bun - "$name" "$PACKAGE_VERSION" "$view_json" "$tags_json" "$pack_json" <<'JS_EOF' || { echo "[release-published] ERROR: ${name}@${PACKAGE_VERSION}: registry verification failed." >&2; return 1; }
@@ -36,7 +37,7 @@ const [, , packageName, version, viewPath, tagsPath, packPath] = process.argv;
 const view = await Bun.file(viewPath).json();
 const tags = await Bun.file(tagsPath).json();
 const pack = await Bun.file(packPath).json();
-const packed = Array.isArray(pack) ? pack[0] : pack;
+const packed = Array.isArray(pack) ? pack[0] : Object.values(pack)[0];
 
 function fail(message) {
   console.error(`[release-published] ERROR: ${packageName}@${version}: ${message}`);
@@ -67,7 +68,7 @@ PACK_JSON="$TMP_DIR/${PACKAGE_NAME}-pack.json"
 PACKED_TARBALL="$(bun - "$PACK_JSON" <<'JS_EOF'
 const [, , path] = process.argv;
 const packed = (await Bun.file(path).json());
-const entry = Array.isArray(packed) ? packed[0] : packed;
+const entry = Array.isArray(packed) ? packed[0] : Object.values(packed)[0];
 if (!entry?.filename) process.exit(1);
 console.log(entry.filename);
 JS_EOF

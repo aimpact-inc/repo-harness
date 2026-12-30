@@ -63,11 +63,12 @@ cleanup() {
 trap cleanup EXIT
 
 PACK_JSON="$TMP_DIR/pack.json"
+# npm 12 prints an object keyed by package name; older versions print an array.
 npm pack --json --pack-destination "$TMP_DIR" >"$PACK_JSON"
 TARBALL="$(bun - "$PACK_JSON" <<'JS_EOF'
 const [, , path] = process.argv;
 const pack = await Bun.file(path).json();
-const entry = Array.isArray(pack) ? pack[0] : pack;
+const entry = Array.isArray(pack) ? pack[0] : Object.values(pack)[0];
 console.log(entry.filename);
 JS_EOF
 )"
@@ -79,7 +80,7 @@ bun - "$PACK_JSON" <<'JS_EOF'
 import { listHelperFiles } from './src/effects/runtime/helper-runner';
 const [, , path] = process.argv;
 const pack = await Bun.file(path).json();
-const entry = Array.isArray(pack) ? pack[0] : pack;
+const entry = Array.isArray(pack) ? pack[0] : Object.values(pack)[0];
 const files = new Set((entry.files ?? []).map((file) => file.path));
 const readme = await Bun.file('README.md').text();
 for (const [image] of readme.matchAll(/docs\/images\/[^\s"'<>)]+/gu)) {
