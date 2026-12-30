@@ -255,26 +255,14 @@ State: branch <name>, head <sha>, done <...>, left <...>
 Next command: <exact command>
 ```
 
-### acceptance claim (on the PR)
-
-```text
-repo-harness acceptance claim
-Role: acceptor
-Seat: <gatekeeper | reviewer>
-Round: <n>
-Subject: <head sha>
-Tier: low | medium | high
-Agent: <kind and model>, read-only
-```
-
 ### acceptance record (on the PR)
 
 Written by `rh review publish` / `rh review collect` (`acceptor.md` §4–§5):
 
 ```text
 repo-harness acceptance record
-Claim: <acceptance claim URL>
 Seat: <gatekeeper | reviewer>
+Tier: <medium | high>
 
 | Round | Role | Subject | Verdict |
 |---|---|---|---|

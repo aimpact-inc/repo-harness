@@ -462,8 +462,8 @@ the seat session record, and `rh review publish` publishes a receipt written
 outside the seat flow. `rh review collect` then closes the seat, but only while
 the reviewer that the launch started is still the program in that terminal. If
 you started another program there, the terminal stays open and `seat_close`
-gives the reason. Both record the acceptance claim, one COMMENT PR review,
-and an acceptance record through the same path. `rh review admit` and
+gives the reason. Both record one COMMENT PR review and one self-contained
+acceptance record through the same path. `rh review admit` and
 `rh review revoke` bind and revoke the active admission; `rh herdr` and
 `events` need the `peer-runtime` plugin. For selection `all`, run `rh update`.
 For an explicit list, add `peer-runtime` with

@@ -28,7 +28,7 @@ When a PR changes `.archcontext/**`, `docs/architecture/**`, `docs/adr/**`, or `
 
 A review has at most three rounds (round 3 runs only as one same-branch focused fix check after a round-2 blocking finding). Each round grades only changed PR lines.
 
-1. **Round 1 (full tier review of one subject SHA).** Single-review heads take one claimed `PASS` row (`Model relation: different-family`, no `FAIL`). Dual heads (§1) launch `gatekeeper` and `reviewer` in parallel and need `PASS` rows citing two distinct `acceptance claim` comments for that `Subject`/`Round` (at least one `different-family`, no `FAIL`). Group findings by bug family and list sibling cases together. Under auto-pilot ([orchestrator.md §9.4](orchestrator.md#94-auto-pilot-mode)), the exact same Low-skip, single-review, and dual-review rules apply.
+1. **Round 1 (full tier review of one subject SHA).** Single-review heads take one claimed `PASS` row (`Model relation: different-family`, no `FAIL`). Dual heads (§1) launch `gatekeeper` and `reviewer` in parallel and need `PASS` rows from two distinct `acceptance record` comments carrying `Seat:`, `Tier:`, and `Findings:` for that `Subject`/`Round` (at least one `different-family`, no `FAIL`). Group findings by bug family and list sibling cases together. Under auto-pilot ([orchestrator.md §9.4](orchestrator.md#94-auto-pilot-mode)), the exact same Low-skip, single-review, and dual-review rules apply.
    - **New head:** Rows bind to their exact subject SHA (except carried round-1 `PASS` rows under rule 2). Do not merge `main` for a stale base. A clean merge of `main` with empty range-diff on the PR's own commits needs no new review; a conflict-resolving merge is a new head needing CI and a delta check (1 row for single-review, 2 parallel rows for dual).
 2. **Round 2 (fix check).** The failing reviewer confirms each round-1 fix and grades only hunks changed since round 1. A new finding blocks only if the fix introduced the trigger (or is a P0 or triggered I1/I2 defect). An earlier `PASS` row carries to the fix head when every hop's `fix_delta_files` is observed and touches no I1/I2/I3 path; an unobserved delta (`fix_delta_files === null`) or an I1/I2/I3 delta carries nothing and requires both seats.
 3. **Round 3 or stop.** Merge on round 2 (or after a passing round-3 fix check) when only P2/P3 remain. After a round-2 blocking finding, order one focused fix check on the same PR (`Round: 3`, `Reading: fix check`) covering round-2 findings and hunks changed since that seat's last reviewed head:
@@ -77,19 +77,19 @@ Each P0 or P1 gives file, line, trigger, evidence, and smallest fix. Pre-existin
 
 ## 4. Publish
 
-Publish every review round through the CLI (never hand-post claims/records or post GitHub `APPROVE`/`REQUEST_CHANGES`):
+Publish every review round through the CLI (never hand-post records or post GitHub `APPROVE`/`REQUEST_CHANGES`):
 
 ```bash
 rh review publish --pr <n> --receipt <path> --seat <gatekeeper|reviewer> [--json]
 ```
 
-It validates the subject SHA and every `confirmed_fixed` thread id (must belong to a prior write-access `repo-harness acceptance review` on this PR; exit 2 on failure before posting), then posts `acceptance claim`, one `COMMENT` review (inline P0/P1/P2 + body P3), `acceptance record`, and `confirmed_fixed` replies + resolves.
+It validates the subject SHA and every `confirmed_fixed` thread id (must belong to a prior write-access `repo-harness acceptance review` on this PR; exit 2 on failure before posting), then posts one `COMMENT` review (inline P0/P1/P2 + body P3), one self-contained `acceptance record` (`Seat:`, `Tier:`, table row, `Model relation:`, `Findings:`), and `confirmed_fixed` replies + resolves.
 
 Read-only review seats end their final reply with `RECEIPT-JSON` followed by one protocol-3 JSON object. `rh board attention --watch --review` auto-publishes `PASS` receipts; `FAIL` receipts wait for manual `rh review collect --seat <terminal> --pr <n> [--owner-record <url>] [--json]`. Starting/collecting seats is `remote_only` on `cloud`, and `rh review publish` requires local GraphQL until #3880 lands (`coordinator-gh.md` §8).
 
 | Exit | Error | Action |
 |---|---|---|
-| 0 | none | Record claim, review, and record URLs |
+| 0 | none | Record review and record URLs |
 | 2 | `review_receipt_invalid`, `review_subject_stale` | Nothing posted; fix receipt or take new head |
 | 5 | `review_publish_partial`, `review_publish_unknown` | Stop and inspect PR; never retry before confirming posted comments |
 | 1 | `review_publish_provider_unavailable`, `review_publish_failed` | Report error and any posted URLs |

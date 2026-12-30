@@ -260,7 +260,6 @@ const AUTOMATED_PROTOCOL_HEADERS: ReadonlySet<string> = new Set([
   MERGE_HOLD_RELEASED_HEADER,
   'repo-harness review start',
   'repo-harness review start status',
-  'repo-harness acceptance claim',
   'repo-harness acceptance record',
   'repo-harness acceptance disposition',
 ]);

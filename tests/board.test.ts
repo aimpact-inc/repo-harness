@@ -81,7 +81,7 @@ import { buildQuotaReport, decodeClaudeQuotaCapture, unknownQuotaReading } from 
 import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
 import { BoardParentsError, collectBoardParents, collectBoardParentsWithRepository } from '../src/effects/board/board-snapshot/parents';
 import { deskState, hasDesk, hcStatusClass, isQueued, ISSUE_FLOW_WORKER_LIMIT, liveSeats, seatItem, seatPullRequest, workerLimit } from '../src/core/board/seats-dispatch/desk';
-import { renderAcceptanceClaim, renderAcceptanceRecord, reviewPayloadFromReceipt, type ReviewPublishReceipt } from '../src/core/review/review-publish';
+import { renderAcceptanceRecord, reviewPayloadFromReceipt, type ReviewPublishReceipt } from '../src/core/review/review-publish';
 import { ReviewPublishError } from '../src/effects/review/review-publish';
 import { planReview, type ReviewDecisionV1 } from '../src/core/board/acceptance-gate/review';
 import { reviewGateSkip } from '../src/core/board/acceptance-gate/review-gate';
@@ -492,10 +492,8 @@ test('Low tier covers ordinary changes of any size even without tier: labels; Hi
     reviewer: { harness: 'codex', actual_model: 'gpt-6.2-sol' }, verdict: 'FAIL', model_relation: 'different-family', summary: 'Failed.',
     findings: [{ id: 'R1-1', severity: 'P1', path: 'src/a.ts', line: 1, trigger: 'Run it.', evidence: 'Broken.', fix: 'Fix it.' }],
   };
-  const claimAt = '2026-11-02T20:00:00Z';
   const failed = [
-    comment(renderAcceptanceClaim(failReceipt), claimAt),
-    comment(renderAcceptanceRecord(failReceipt, `https://github.com/Ancienttwo/repo-harness/pull/1494#issuecomment-${Date.parse(claimAt)}`), '2026-11-02T20:01:00Z'),
+    comment(renderAcceptanceRecord(failReceipt), '2026-11-02T20:01:00Z'),
   ];
   expect([
     await tier(fix, undefined, 'tier:medium', { comments: failed }),
@@ -534,8 +532,7 @@ test('High acceptance: PASS rows of the head from two distinct claims, one recor
       pr1494.body += '\nCloses #1460\n';
       for (const [pr, harness] of [[pr1494, 'pi'], [pr1499, 'claude']] as const) {
         const seat = harness === 'claude' ? 'reviewer' : 'gatekeeper';
-        pr.comments.nodes.push(comment(renderAcceptanceClaim(receipt(harness, pr.headRefOid), undefined, seat), claimAt(1)));
-        pr.comments.nodes.push(comment(renderAcceptanceRecord(receipt(harness, pr.headRefOid), claimUrl(1, `pull/${pr.number}`), undefined, seat), '2026-11-02T22:00:00Z'));
+        pr.comments.nodes.push(comment(renderAcceptanceRecord(receipt(harness, pr.headRefOid), undefined, seat), '2026-11-02T22:00:00Z'));
       }
     },
   });
@@ -554,9 +551,12 @@ test('High acceptance: PASS rows of the head from two distinct claims, one recor
   } as BoardV1).findings.filter(finding => finding.rule === 'A10').map(finding => finding.pull_requests);
   const verdicts: BoardPullRequestV1['gatekeeper_review'][] = ['pass', 'none', 'fail', 'unknown'];
   expect(verdicts.map(relay)).toEqual([[[1491]], [], [], []]);
-  // A row: the reviewer, the claim line it cites, its relation (null drops the line), verdict, subject (default the head), round, model and optional Seat:.
-  type Row = readonly [harness: 'claude' | 'codex' | 'pi', claimLine: string, relation?: ModelRelation | null, verdict?: 'PASS' | 'FAIL', sha?: string, round?: number, model?: string, seat?: 'gatekeeper' | 'reviewer'];
+  // A row: reviewer, optional URL override, relation (null drops the line), verdict, subject (default head), round, model, seat, and optional mutator.
+  type Row = readonly [harness: 'claude' | 'codex' | 'pi', urlOverride?: string, relation?: ModelRelation | null, verdict?: 'PASS' | 'FAIL', sha?: string, round?: number, model?: string, seat?: 'gatekeeper' | 'reviewer', mutate?: (body: string) => string];
   const OLD = 'e'.repeat(40);
+  const noTier = (body: string) => body.replace(/^Tier: .*\n/mu, '');
+  const noFindings = (body: string) => body.replace(/\nFindings:\n[\s\S]*$/u, '\n');
+  const twoRows = (body: string) => body.replace(/(\| 1 \|[^\n]+\|)/u, '$1\n$1');
   const head = (rows: readonly Row[], tier = 'tier:high', compareFiles: readonly Json[] = [{ filename: 'src/a.ts', status: 'modified' }]) => replay({
     owners,
     parent: (data) => { parent(data); const labels = issueNode(data, 1475).labels.nodes; labels[labels.length - 1] = { name: tier }; },
@@ -564,12 +564,10 @@ test('High acceptance: PASS rows of the head from two distinct claims, one recor
     pulls: (data) => {
       const { pr1491 } = data.repository;
       if (tier === 'tier:high') dualPath(pr1491);
-      // Claims 1-3 are round 1 of the head; claims 4 and 6 are round 1 of an earlier head; claim 5 is round 2 and claims 7-8 round 4 of the head.
-      const claims: readonly (readonly [number, string, number])[] = [[1, pr1491.headRefOid, 1], [2, pr1491.headRefOid, 1], [3, pr1491.headRefOid, 1], [4, OLD, 1], [5, pr1491.headRefOid, 2], [6, OLD, 1], [7, pr1491.headRefOid, 4], [8, pr1491.headRefOid, 4]];
-      pr1491.comments.nodes.push(...claims.map(([n, sha, round]) => comment(renderAcceptanceClaim(receipt('codex', sha, 'different-family', 'PASS', round)), claimAt(n))));
-      pr1491.comments.nodes.push(...rows.map(([harness, claimLine, relation = 'different-family', verdict = 'PASS', sha = pr1491.headRefOid, round = 1, model, seat = harness === 'claude' ? 'reviewer' : 'gatekeeper'], at) => {
-        const body = renderAcceptanceRecord(receipt(harness, sha, relation ?? 'unknown', verdict, round, model), claimLine, undefined, seat);
-        return comment(relation === null ? body.replace(/^Model relation: .*\n/mu, '') : body, `2026-11-02T22:0${at}:00Z`);
+      pr1491.comments.nodes.push(...rows.map(([harness, urlOverride, relation = 'different-family', verdict = 'PASS', sha = pr1491.headRefOid, round = 1, model, seat = harness === 'claude' ? 'reviewer' : 'gatekeeper', mutate], at) => {
+        const raw = renderAcceptanceRecord(receipt(harness, sha, relation ?? 'unknown', verdict, round, model), undefined, seat);
+        const body = mutate ? mutate(raw) : relation === null ? raw.replace(/^Model relation: .*\n/mu, '') : raw;
+        return { ...comment(body, `2026-11-02T22:0${at}:00Z`), ...(urlOverride === undefined ? {} : { url: urlOverride }) };
       }));
     },
   });
@@ -581,14 +579,13 @@ test('High acceptance: PASS rows of the head from two distinct claims, one recor
     [[['pi', claimUrl(7), 'different-family', 'PASS', undefined, 4], ['claude', claimUrl(8), 'same-family', 'PASS', undefined, 4]], 'not_accepted', 'recorded'],
     // The Claude writer's gatekeeper alone waits for the Claude reviewer.
     [[gatekeeper], 'not_accepted', 'pending'],
-    // One claim cited by its pull and its issues URL is one review.
+    // One record comment ID reached via its pull and its issues URL is one review.
     [[gatekeeper, ['codex', claimUrl(1, 'issues/1491')]], 'not_accepted', 'pending'],
-    // A blank, malformed or unknown claim proves no review; so does a claim of an earlier head or of another round.
-    [[gatekeeper, ['codex', '']], 'not_accepted', 'pending'],
+    // Missing Tier:, missing Findings:, non-comment URL, or multi-row table yields an unclaimed row.
+    [[gatekeeper, ['codex', undefined, 'different-family', 'PASS', undefined, 1, undefined, undefined, noTier]], 'not_accepted', 'pending'],
+    [[gatekeeper, ['codex', undefined, 'different-family', 'PASS', undefined, 1, undefined, undefined, noFindings]], 'not_accepted', 'pending'],
     [[gatekeeper, ['codex', 'see above']], 'not_accepted', 'pending'],
-    [[gatekeeper, ['codex', claimUrl(9)]], 'not_accepted', 'pending'],
-    [[gatekeeper, ['codex', claimUrl(4)]], 'not_accepted', 'pending'],
-    [[gatekeeper, ['codex', claimUrl(5)]], 'not_accepted', 'pending'],
+    [[gatekeeper, ['codex', undefined, 'different-family', 'PASS', undefined, 1, undefined, undefined, twoRows]], 'not_accepted', 'pending'],
     // No row recorded different-family: `unknown` (an unknown writer family) or no relation line.
     [[['pi', claimUrl(1), 'unknown'], ['claude', claimUrl(2), 'same-family']], 'not_accepted', 'recorded'],
     [[['pi', claimUrl(1), null], ['codex', claimUrl(2), null]], 'not_accepted', 'pending'],
@@ -631,7 +628,7 @@ test('High acceptance: PASS rows of the head from two distinct claims, one recor
   expect(pr1491(waiting).second_review).toBe('pending');
   expect(evaluateBoardAttention(waiting).findings.find(finding => finding.rule === 'A10')?.message).toContain('no review of that head from the reviewer seat; start the reviewer seat');
   // Medium needs one claimed PASS row recorded different-family; a same-family PASS alone, or an unclaimed one, does not accept (#2084).
-  expect(await Promise.all(([[gatekeeper], [['claude', claimUrl(1), 'same-family']], [['pi', '']]] as const).map(async rows => pr1491(await head(rows, 'tier:medium')).acceptance.status))).toEqual(['accepted', 'not_accepted', 'not_accepted']);
+  expect(await Promise.all(([[gatekeeper], [['claude', claimUrl(1), 'same-family']], [['pi', undefined, 'different-family', 'PASS', undefined, 1, undefined, undefined, noTier]]] as const).map(async rows => pr1491(await head(rows, 'tier:medium')).acceptance.status))).toEqual(['accepted', 'not_accepted', 'not_accepted']);
   // The writer claim bound to the head branch gives the family that the Medium review seat differs from; #1494 links an issue outside the board.
   expect(board.pull_requests.map(pr => pr.writer_family)).toEqual(['anthropic', null, 'openai']);
   // A claim without a Model line names no family (Runtime is not read), a Pi writer takes the family of its model, and linked issues whose claims of the branch disagree give none; agreeing issues keep it.
@@ -1621,9 +1618,7 @@ function mergeReplay(edit: { parent?: (data: Json) => void; pulls?: (data: Json)
       // The Medium rule needs a claimed different-family PASS row of the head; the recorded #1491 record has no claim.
       const { pr1491 } = data.repository;
       const receipt: ReviewPublishReceipt = { protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round: 1, subject_sha: pr1491.headRefOid, risk_tier: 'medium', reviewer: { harness: 'codex', actual_model: null }, verdict: 'PASS', model_relation: 'different-family', summary: 'Reviewed.', findings: [] };
-      const claimAt = '2026-11-02T21:01:00Z';
-      pr1491.comments.nodes.push(comment(renderAcceptanceClaim(receipt), claimAt));
-      pr1491.comments.nodes.push(comment(renderAcceptanceRecord(receipt, `https://github.com/Ancienttwo/repo-harness/pull/1491#issuecomment-${Date.parse(claimAt)}`), '2026-11-02T21:02:00Z'));
+      pr1491.comments.nodes.push(comment(renderAcceptanceRecord(receipt), '2026-11-02T21:02:00Z'));
       if (edit.dual === true) {
         pr1491.files.nodes.push({ path: DUAL_PATH, additions: 1, deletions: 0 });
         pr1491.files.totalCount += 1;
@@ -1735,8 +1730,7 @@ function threeDisjointMergeReplay(): Replay {
       subject_sha: pr.headRefOid, risk_tier: 'medium', reviewer: { harness: 'codex', actual_model: null },
       verdict: 'PASS', model_relation: 'different-family', summary: 'Reviewed.', findings: [],
     };
-    pr.comments.nodes.push(comment(renderAcceptanceClaim(receipt), claimAt));
-    pr.comments.nodes.push(comment(renderAcceptanceRecord(receipt, `https://github.com/Ancienttwo/repo-harness/pull/${prNumber}#issuecomment-${Date.parse(claimAt)}`), recordAt));
+    pr.comments.nodes.push(comment(renderAcceptanceRecord(receipt), recordAt));
   };
   return mergeReplay({
     order: [1475, 1479, 1476],
@@ -1913,9 +1907,7 @@ function secondPass(data: Json): void {
     subject_sha: pr1491.headRefOid, risk_tier: 'high', reviewer: { harness: 'claude', actual_model: null },
     verdict: 'PASS', model_relation: 'same-family', summary: 'Reviewed.', findings: [],
   };
-  const claimAt = '2026-11-02T21:03:00Z';
-  const claim = comment(renderAcceptanceClaim(receipt), claimAt);
-  pr1491.comments.nodes.push(claim, comment(renderAcceptanceRecord(receipt, claim.url), '2026-11-02T21:04:00Z'));
+  pr1491.comments.nodes.push(comment(renderAcceptanceRecord(receipt), '2026-11-02T21:04:00Z'));
 }
 
 test.each([
@@ -2017,19 +2009,15 @@ test('auto-pilot accepts Medium and a High head off I1/I2 paths on one claimed c
         reviewer: failReceipt.reviewer,
         verdict: 'PASS', model_relation: 'same-family', summary: 'Fixed.', findings: [],
       };
-      const claimUrl = (at: string) => `https://github.com/Ancienttwo/repo-harness/pull/1491#issuecomment-${Date.parse(at)}`;
       pr1491.comments.nodes = [
         comment(`repo-harness review start\nSubject: ${OLD}\nSeat: gatekeeper`, '2026-11-02T19:58:00Z'),
         comment(`repo-harness review start\nSubject: ${OLD}\nSeat: reviewer`, '2026-11-02T19:59:00Z'),
         ...(options.includeR1Pass === false ? [] : [
-          comment(renderAcceptanceClaim(passReceipt, undefined, passSeat), '2026-11-02T20:00:00Z'),
-          comment(renderAcceptanceRecord(passReceipt, claimUrl('2026-11-02T20:00:00Z'), undefined, passSeat), '2026-11-02T20:01:00Z'),
+          comment(renderAcceptanceRecord(passReceipt, undefined, passSeat), '2026-11-02T20:01:00Z'),
         ]),
-        comment(renderAcceptanceClaim(failReceipt, undefined, failSeat), '2026-11-02T20:02:00Z'),
-        comment(renderAcceptanceRecord(failReceipt, claimUrl('2026-11-02T20:02:00Z'), undefined, failSeat), '2026-11-02T20:03:00Z'),
+        comment(renderAcceptanceRecord(failReceipt, undefined, failSeat), '2026-11-02T20:03:00Z'),
         ...(options.includeR2Pass === false ? [] : [
-          comment(renderAcceptanceClaim(r2PassReceipt, undefined, failSeat), '2026-11-02T20:04:00Z'),
-          comment(renderAcceptanceRecord(r2PassReceipt, claimUrl('2026-11-02T20:04:00Z'), undefined, failSeat), '2026-11-02T20:05:00Z'),
+          comment(renderAcceptanceRecord(r2PassReceipt, undefined, failSeat), '2026-11-02T20:05:00Z'),
         ]),
       ];
     },
@@ -2124,7 +2112,6 @@ test('auto-pilot accepts Medium and a High head off I1/I2 paths on one claimed c
           reviewer, verdict, model_relation: reviewer.actual_model === 'claude-opus-5-5' && orientation === 'gatekeeper_pass' ? 'same-family' : 'different-family',
           summary: `R${round} ${verdict}.`, findings,
         });
-        const claimUrl = (at: string) => `https://github.com/Ancienttwo/repo-harness/pull/1491#issuecomment-${Date.parse(at)}`;
         const r1Pass = mkReceipt(1, SHA1, passReviewer, 'PASS');
         const r1Fail = mkReceipt(1, SHA1, failReviewer, 'FAIL', [{ id: 'R1-1', severity: 'P1', path: 'src/a.ts', line: 1, trigger: 'Run a.', evidence: 'Bug a.', fix: 'Fix a.' }]);
         const r2Pass = mkReceipt(2, SHA2, passReviewer, 'PASS');
@@ -2133,22 +2120,17 @@ test('auto-pilot accepts Medium and a High head off I1/I2 paths on one claimed c
         pr1491.comments.nodes = [
           comment(`repo-harness review start\nSubject: ${SHA1}\nSeat: gatekeeper\nRound: 1`, '2026-11-02T19:58:00Z'),
           comment(`repo-harness review start\nSubject: ${SHA1}\nSeat: reviewer\nRound: 1`, '2026-11-02T19:59:00Z'),
-          comment(renderAcceptanceClaim(r1Pass, undefined, passSeat), '2026-11-02T20:00:00Z'),
-          comment(renderAcceptanceRecord(r1Pass, claimUrl('2026-11-02T20:00:00Z'), undefined, passSeat), '2026-11-02T20:01:00Z'),
-          comment(renderAcceptanceClaim(r1Fail, undefined, failSeat), '2026-11-02T20:02:00Z'),
-          comment(renderAcceptanceRecord(r1Fail, claimUrl('2026-11-02T20:02:00Z'), undefined, failSeat), '2026-11-02T20:03:00Z'),
+          comment(renderAcceptanceRecord(r1Pass, undefined, passSeat), '2026-11-02T20:01:00Z'),
+          comment(renderAcceptanceRecord(r1Fail, undefined, failSeat), '2026-11-02T20:03:00Z'),
           ...(stage === 'r2_pending' ? [] : [
             comment(`repo-harness review start\nSubject: ${SHA2}\nSeat: gatekeeper\nRound: 2`, '2026-11-02T20:04:00Z'),
             comment(`repo-harness review start\nSubject: ${SHA2}\nSeat: reviewer\nRound: 2`, '2026-11-02T20:05:00Z'),
-            comment(renderAcceptanceClaim(r2Pass, undefined, passSeat), '2026-11-02T20:06:00Z'),
-            comment(renderAcceptanceRecord(r2Pass, claimUrl('2026-11-02T20:06:00Z'), undefined, passSeat), '2026-11-02T20:07:00Z'),
-            comment(renderAcceptanceClaim(r2Fail, undefined, failSeat), '2026-11-02T20:08:00Z'),
-            comment(renderAcceptanceRecord(r2Fail, claimUrl('2026-11-02T20:08:00Z'), undefined, failSeat), '2026-11-02T20:09:00Z'),
+            comment(renderAcceptanceRecord(r2Pass, undefined, passSeat), '2026-11-02T20:07:00Z'),
+            comment(renderAcceptanceRecord(r2Fail, undefined, failSeat), '2026-11-02T20:09:00Z'),
           ]),
           ...(stage === 'r3_passed' ? [
             comment(`repo-harness review start\nSubject: ${SHA3}\nSeat: ${failSeat}\nRound: 3`, '2026-11-02T20:10:00Z'),
-            comment(renderAcceptanceClaim(r3Pass, undefined, failSeat), '2026-11-02T20:11:00Z'),
-            comment(renderAcceptanceRecord(r3Pass, claimUrl('2026-11-02T20:11:00Z'), undefined, failSeat), '2026-11-02T20:12:00Z'),
+            comment(renderAcceptanceRecord(r3Pass, undefined, failSeat), '2026-11-02T20:12:00Z'),
           ] : []),
         ];
       },
@@ -2206,7 +2188,6 @@ test('collectBoard collects per-hop fix deltas for multi-hop R1->R2->R3 carry un
         pr1491.commits.nodes[0].commit.oid = options.headOverride;
       }
       const SHA3 = options.headOverride !== undefined ? 'a'.repeat(40) : (pr1491.headRefOid as string);
-      const claimUrl = (at: string) => `https://github.com/Ancienttwo/repo-harness/pull/1491#issuecomment-${Date.parse(at)}`;
       const r1Pass: ReviewPublishReceipt = {
         protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round: 1,
         subject_sha: SHA1, risk_tier: 'high', reviewer: { harness: 'codex', actual_model: 'gpt-6.2-sol' },
@@ -2232,17 +2213,13 @@ test('collectBoard collects per-hop fix deltas for multi-hop R1->R2->R3 carry un
       pr1491.comments.nodes = [
         comment(`repo-harness review start\nSubject: ${SHA1}\nSeat: gatekeeper`, '2026-11-02T19:58:00Z'),
         comment(`repo-harness review start\nSubject: ${SHA1}\nSeat: reviewer`, '2026-11-02T19:59:00Z'),
-        comment(renderAcceptanceClaim(r1Pass, undefined, 'gatekeeper'), '2026-11-02T20:00:00Z'),
-        comment(renderAcceptanceRecord(r1Pass, claimUrl('2026-11-02T20:00:00Z'), undefined, 'gatekeeper'), '2026-11-02T20:01:00Z'),
-        comment(renderAcceptanceClaim(r1Fail, undefined, 'reviewer'), '2026-11-02T20:02:00Z'),
-        comment(renderAcceptanceRecord(r1Fail, claimUrl('2026-11-02T20:02:00Z'), undefined, 'reviewer'), '2026-11-02T20:03:00Z'),
+        comment(renderAcceptanceRecord(r1Pass, undefined, 'gatekeeper'), '2026-11-02T20:01:00Z'),
+        comment(renderAcceptanceRecord(r1Fail, undefined, 'reviewer'), '2026-11-02T20:03:00Z'),
         comment(`repo-harness review start\nSubject: ${SHA2}\nSeat: reviewer`, '2026-11-02T20:04:00Z'),
-        comment(renderAcceptanceClaim(r2Fail, undefined, 'reviewer'), '2026-11-02T20:05:00Z'),
-        comment(renderAcceptanceRecord(r2Fail, claimUrl('2026-11-02T20:05:00Z'), undefined, 'reviewer'), '2026-11-02T20:06:00Z'),
+        comment(renderAcceptanceRecord(r2Fail, undefined, 'reviewer'), '2026-11-02T20:06:00Z'),
         ...(options.includeR3Pass ? [
           comment(`repo-harness review start\nSubject: ${SHA3}\nSeat: reviewer`, '2026-11-02T20:07:00Z'),
-          comment(renderAcceptanceClaim(r3Pass, undefined, 'reviewer'), '2026-11-02T20:08:00Z'),
-          comment(renderAcceptanceRecord(r3Pass, claimUrl('2026-11-02T20:08:00Z'), undefined, 'reviewer'), '2026-11-02T20:09:00Z'),
+          comment(renderAcceptanceRecord(r3Pass, undefined, 'reviewer'), '2026-11-02T20:09:00Z'),
         ] : []),
       ];
     },
@@ -2340,7 +2317,6 @@ test('collectBoard collects per-hop fix deltas for multi-hop R1->R2->R3 carry un
     pulls: (data: Json) => {
       const { pr1491 } = data.repository;
       const SHA3 = pr1491.headRefOid as string;
-      const claimUrl = (at: string) => `https://github.com/Ancienttwo/repo-harness/pull/1491#issuecomment-${Date.parse(at)}`;
       const r1Fail: ReviewPublishReceipt = {
         protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round: 1,
         subject_sha: SHA1, risk_tier: 'medium', reviewer: { harness: 'codex', actual_model: 'gpt-6.2-sol' },
@@ -2360,15 +2336,12 @@ test('collectBoard collects per-hop fix deltas for multi-hop R1->R2->R3 carry un
       };
       pr1491.comments.nodes = [
         comment(`repo-harness review start\nSubject: ${SHA1}\nSeat: gatekeeper\nRound: 1`, '2026-11-02T20:00:00Z'),
-        comment(renderAcceptanceClaim(r1Fail, undefined, 'gatekeeper'), '2026-11-02T20:01:00Z'),
-        comment(renderAcceptanceRecord(r1Fail, claimUrl('2026-11-02T20:01:00Z'), undefined, 'gatekeeper'), '2026-11-02T20:02:00Z'),
+        comment(renderAcceptanceRecord(r1Fail, undefined, 'gatekeeper'), '2026-11-02T20:02:00Z'),
         comment(`repo-harness review start\nSubject: ${SHA2}\nSeat: gatekeeper\nRound: 2`, '2026-11-02T20:03:00Z'),
-        comment(renderAcceptanceClaim(r2Fail, undefined, 'gatekeeper'), '2026-11-02T20:04:00Z'),
-        comment(renderAcceptanceRecord(r2Fail, claimUrl('2026-11-02T20:04:00Z'), undefined, 'gatekeeper'), '2026-11-02T20:05:00Z'),
+        comment(renderAcceptanceRecord(r2Fail, undefined, 'gatekeeper'), '2026-11-02T20:05:00Z'),
         ...(includeR3Pass ? [
           comment(`repo-harness review start\nSubject: ${SHA3}\nSeat: gatekeeper\nRound: 3`, '2026-11-02T20:06:00Z'),
-          comment(renderAcceptanceClaim(r3Pass, undefined, 'gatekeeper'), '2026-11-02T20:07:00Z'),
-          comment(renderAcceptanceRecord(r3Pass, claimUrl('2026-11-02T20:07:00Z'), undefined, 'gatekeeper'), '2026-11-02T20:08:00Z'),
+          comment(renderAcceptanceRecord(r3Pass, undefined, 'gatekeeper'), '2026-11-02T20:08:00Z'),
         ] : []),
       ];
     },
@@ -2395,7 +2368,6 @@ test('collectBoard collects per-hop fix deltas for multi-hop R1->R2->R3 carry un
     pulls: (data: Json) => {
       const { pr1491 } = data.repository;
       const SHA_HEAD = pr1491.headRefOid as string;
-      const claimUrl = (at: string) => `https://github.com/Ancienttwo/repo-harness/pull/1491#issuecomment-${Date.parse(at)}`;
       const r1Pass: ReviewPublishReceipt = {
         protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round: 1,
         subject_sha: SHA1, risk_tier: 'high', reviewer: { harness: 'codex', actual_model: 'gpt-6.2-sol' },
@@ -2415,16 +2387,13 @@ test('collectBoard collects per-hop fix deltas for multi-hop R1->R2->R3 carry un
       pr1491.comments.nodes = [
         comment(`repo-harness review start\nSubject: ${SHA1}\nSeat: gatekeeper`, '2026-11-02T19:58:00Z'),
         comment(`repo-harness review start\nSubject: ${SHA1}\nSeat: reviewer`, '2026-11-02T19:59:00Z'),
-        comment(renderAcceptanceClaim(r1Pass, undefined, 'gatekeeper'), '2026-11-02T20:00:00Z'),
-        comment(renderAcceptanceRecord(r1Pass, claimUrl('2026-11-02T20:00:00Z'), undefined, 'gatekeeper'), '2026-11-02T20:01:00Z'),
-        comment(renderAcceptanceClaim(r1Fail, undefined, 'reviewer'), '2026-11-02T20:02:00Z'),
-        comment(renderAcceptanceRecord(r1Fail, claimUrl('2026-11-02T20:02:00Z'), undefined, 'reviewer'), '2026-11-02T20:03:00Z'),
+        comment(renderAcceptanceRecord(r1Pass, undefined, 'gatekeeper'), '2026-11-02T20:01:00Z'),
+        comment(renderAcceptanceRecord(r1Fail, undefined, 'reviewer'), '2026-11-02T20:03:00Z'),
         comment(renderMergeHoldComment({ issues: null, park: 'high_security_uncertain', reason: 'Owner review' }), '2026-11-02T21:05:00Z'),
         comment(renderMergeHoldReleaseComment({ category: 'high_security_uncertain', subject: SHA_HEAD, reason: 'Owner released auth helper fix' }), '2026-11-02T21:06:00Z'),
         ...(includeR2Pass ? [
           comment(`repo-harness review start\nSubject: ${SHA_HEAD}\nSeat: reviewer`, '2026-11-02T20:05:00Z'),
-          comment(renderAcceptanceClaim(r2Pass, undefined, 'reviewer'), '2026-11-02T20:06:00Z'),
-          comment(renderAcceptanceRecord(r2Pass, claimUrl('2026-11-02T20:06:00Z'), undefined, 'reviewer'), '2026-11-02T20:07:00Z'),
+          comment(renderAcceptanceRecord(r2Pass, undefined, 'reviewer'), '2026-11-02T20:07:00Z'),
         ] : []),
       ];
     },
@@ -2485,11 +2454,9 @@ test('drafts wait for ready and full CI before review or merge', async () => {
           reviewer: { harness: 'codex', actual_model: 'gpt-6.2-sol' },
           verdict: 'PASS', model_relation: 'different-family', summary: 'Passed on draft head.', findings: [],
         };
-        const claimUrl = `https://github.com/Ancienttwo/repo-harness/pull/1491#issuecomment-${Date.parse('2026-11-02T20:10:00Z')}`;
         pr1491.comments.nodes = [
           comment(`repo-harness review start\nSubject: ${headSha}\nSeat: gatekeeper`, '2026-11-02T20:05:00Z'),
-          comment(renderAcceptanceClaim(receipt, undefined, 'gatekeeper'), '2026-11-02T20:10:00Z'),
-          comment(renderAcceptanceRecord(receipt, claimUrl, undefined, 'gatekeeper'), '2026-11-02T20:11:00Z'),
+          comment(renderAcceptanceRecord(receipt, undefined, 'gatekeeper'), '2026-11-02T20:11:00Z'),
         ];
       } else {
         pr1491.comments.nodes = [];
@@ -4042,8 +4009,7 @@ test('R5 and the effective tier read the High list: board record-writing code is
     pulls: (data) => {
       const { pr1499 } = data.repository;
       pr1499.files = { totalCount: files.length + (incomplete ? 1 : 0), nodes: files.map(path => ({ path })) };
-      pr1499.comments.nodes.push(comment(renderAcceptanceClaim(receipt(pr1499.headRefOid)), claimAt));
-      pr1499.comments.nodes.push(comment(renderAcceptanceRecord(receipt(pr1499.headRefOid), `https://github.com/Ancienttwo/repo-harness/pull/1499#issuecomment-${Date.parse(claimAt)}`), '2026-11-02T22:00:00Z'));
+      pr1499.comments.nodes.push(comment(renderAcceptanceRecord(receipt(pr1499.headRefOid)), '2026-11-02T22:00:00Z'));
     },
   });
   const view = async (files: string[], tier = 'tier:medium', incomplete = false, policy?: GhAnswer, renamed?: Replay['renamed'], contents?: Replay['contents']) => {
@@ -4131,16 +4097,11 @@ test('acceptance disposition: a FAIL row is ignored only when every finding of i
         const { pr1499 } = data.repository;
         const head = pr1499.headRefOid;
         pr1499.files = { totalCount: 1, nodes: [{ path: boardWriter }] };
-        const claimAt = '2026-11-02T21:01:00Z';
-        const claimUrl = `${base}/pull/1499#issuecomment-${Date.parse(claimAt)}`;
-        pr1499.comments.nodes.push(comment(renderAcceptanceClaim(receipt(head, 'PASS', 1)), claimAt));
-        const failRecord = renderAcceptanceRecord(receipt(head, 'FAIL', 1), claimUrl);
+        const failRecord = renderAcceptanceRecord(receipt(head, 'FAIL', 1));
         // A bullet marker outside the record shape makes the finding list unreadable.
         pr1499.comments.nodes.push(comment(mangleSecond ? failRecord.replace('- P2 R1-2', '* P2 R1-2') : failRecord, failAt));
-        const passClaimAt = '2026-11-02T22:20:00Z';
         if (laterPass) {
-          pr1499.comments.nodes.push(comment(renderAcceptanceClaim(receipt(head, 'PASS', 2)), passClaimAt));
-          pr1499.comments.nodes.push(comment(renderAcceptanceRecord(receipt(head, 'PASS', 2), `${base}/pull/1499#issuecomment-${Date.parse(passClaimAt)}`), '2026-11-02T22:30:00Z'));
+          pr1499.comments.nodes.push(comment(renderAcceptanceRecord(receipt(head, 'PASS', 2)), '2026-11-02T22:30:00Z'));
         }
         dispositions.forEach((body, index) => pr1499.comments.nodes.push(comment(body, `2026-11-02T22:4${index}:00Z`)));
       },
@@ -4182,7 +4143,7 @@ test('a rendered record with multiline finding values parses to its finding IDs'
       { id: 'R1-2', severity: 'P3', message: 'nit\ntext' },
     ],
   };
-  const body = renderAcceptanceRecord(receipt, 'x');
+  const body = renderAcceptanceRecord(receipt);
   expect(body).toContain('- P1 R1-0 at b.ts:1: trigger: first step second step; Broken. -> Check the input.');
   expect(parseRecordFindings({ url: 'u', created_at: '2026-11-02T22:00:00Z', author_association: 'OWNER', body })).toEqual(['R1-1', 'R1-0', 'R1-2']);
   // The GitHub review body is not the record: it keeps the line breaks of a finding outside the diff.
@@ -4202,7 +4163,7 @@ test('a rendered record with multiline finding values parses to its finding IDs'
       { id: 'nit: bar', severity: 'P3', message: 'Check nit formatting.' },
     ],
   };
-  const complexComment = { url: 'u2', created_at: '2026-11-02T22:00:00Z', author_association: 'OWNER', body: renderAcceptanceRecord(complexIdReceipt, 'x2') };
+  const complexComment = { url: 'u2', created_at: '2026-11-02T22:00:00Z', author_association: 'OWNER', body: renderAcceptanceRecord(complexIdReceipt) };
   expect(parseRecordFindings(complexComment)).toEqual([
     'missing output',
     'authorization:missing',
@@ -9563,8 +9524,7 @@ test('collectBoard reads closed-issue bodies only for open non-Low unaccepted PR
         verdict: 'PASS', model_relation: 'different-family', summary: 'Passed.', findings: [],
       };
       pr1491.comments.nodes = [
-        comment(renderAcceptanceClaim(receipt, undefined, 'gatekeeper'), claimAt),
-        comment(renderAcceptanceRecord(receipt, `https://github.com/Ancienttwo/repo-harness/pull/1491#issuecomment-${Date.parse(claimAt)}`, undefined, 'gatekeeper'), '2026-11-02T21:01:00Z'),
+        comment(renderAcceptanceRecord(receipt, undefined, 'gatekeeper'), '2026-11-02T21:01:00Z'),
       ];
       asSmallFix(pr1494);
       pr1494.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = [green];
@@ -9849,8 +9809,7 @@ test('attention engine tick: auto-pilot on merges one eligible PR with integrati
         subject_sha: pr1494.headRefOid, risk_tier: 'medium', reviewer: { harness: 'codex', actual_model: null },
         verdict: 'PASS', model_relation: 'different-family', summary: 'Reviewed.', findings: [],
       };
-      pr1494.comments.nodes.push(comment(renderAcceptanceClaim(receipt), claimAt));
-      pr1494.comments.nodes.push(comment(renderAcceptanceRecord(receipt, `https://github.com/Ancienttwo/repo-harness/pull/1494#issuecomment-${Date.parse(claimAt)}`), '2026-11-02T21:06:00Z'));
+      pr1494.comments.nodes.push(comment(renderAcceptanceRecord(receipt), '2026-11-02T21:06:00Z'));
     },
   }, { ...AUTOPILOT_ON, ready: [1491, 1494] }));
 
@@ -10632,8 +10591,7 @@ test('attention engine merge refusal cools down exits 3/4/6 so later eligible PR
         subject_sha: pr1494.headRefOid, risk_tier: 'medium', reviewer: { harness: 'codex', actual_model: null },
         verdict: 'PASS', model_relation: 'different-family', summary: 'Reviewed.', findings: [],
       };
-      pr1494.comments.nodes.push(comment(renderAcceptanceClaim(receipt), claimAt));
-      pr1494.comments.nodes.push(comment(renderAcceptanceRecord(receipt, `https://github.com/Ancienttwo/repo-harness/pull/1494#issuecomment-${Date.parse(claimAt)}`), '2026-11-02T21:06:00Z'));
+      pr1494.comments.nodes.push(comment(renderAcceptanceRecord(receipt), '2026-11-02T21:06:00Z'));
     },
   }, { ...AUTOPILOT_ON, ready: [1491, 1494] }));
 

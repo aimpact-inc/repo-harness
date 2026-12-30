@@ -255,7 +255,7 @@ export interface AcceptanceRowV1 {
   readonly harness: 'claude' | 'codex' | 'pi' | 'agy' | null;
   /** The model in the Role cell's parentheses; null when the cell names none or `unobserved`. */
   readonly model: string | null;
-  /** The issue comment id of the record's `Claim:` URL, which identifies one review; null when the line is missing or is not a comment URL. */
+  /** The unique record comment id when the record carries one row, a valid `Tier:`, and valid `Findings:`; otherwise null. */
   readonly claim: string | null;
   /** True only when the record's `Model relation:` line is `different-family`: the reviewer's recorded `modelRelation` verdict against the writer. */
   readonly different_family: boolean;
@@ -271,17 +271,27 @@ export function commentId(url: string): string | null {
   return COMMENT_URL.exec(url)?.[1] ?? null;
 }
 
+function hasValidRecordFindings(comment: BoardCommentV1, verdict: 'PASS' | 'FAIL'): boolean {
+  const lines = comment.body.replace(/\r\n/gu, '\n').split('\n');
+  const start = lines.findIndex(line => line.trim() === 'Findings:');
+  if (start < 0) return false;
+  const nonEmpty = lines.slice(start + 1).filter(line => line.trim() !== '');
+  if (verdict === 'PASS' && nonEmpty.length === 1 && nonEmpty[0] === '- none') return true;
+  return parseRecordFindings(comment) !== null;
+}
+
 /**
  * The rows of an `acceptance record` comment: the table rows that `review
  * publish` writes. Null when the record has no table row, carries an invalid
- * `Seat:` line, or carries conflicting `Seat:` and Role-cell seat labels; the
- * caller reports `acceptance_record_unparsed` and does not guess a verdict.
+ * `Seat:` or `Tier:` line, or carries conflicting `Seat:` and Role-cell seat
+ * labels; the caller reports `acceptance_record_unparsed` and does not guess a verdict.
  */
 export function parseAcceptanceRecord(comment: BoardCommentV1): readonly AcceptanceRowV1[] | null {
   const rawSeat = field(comment.body, 'Seat');
   if (rawSeat !== null && rawSeat !== 'gatekeeper' && rawSeat !== 'reviewer') return null;
-  const rows: AcceptanceRowV1[] = [];
-  const claim = commentId(field(comment.body, 'Claim') ?? '');
+  const rawTier = field(comment.body, 'Tier');
+  if (rawTier !== null && rawTier !== 'medium' && rawTier !== 'high') return null;
+  const parsed: Omit<AcceptanceRowV1, 'claim'>[] = [];
   const different_family = field(comment.body, 'Model relation') === 'different-family';
   for (const line of comment.body.replace(/\r\n/gu, '\n').split('\n')) {
     const table = RECORD_TABLE_ROW.exec(line);
@@ -292,19 +302,24 @@ export function parseAcceptanceRecord(comment: BoardCommentV1): readonly Accepta
       const seat: AcceptanceRowV1['seat'] = (rawSeat as 'gatekeeper' | 'reviewer' | null) ?? roleSeat ?? null;
       const role = /^\s*(?:(claude|codex|pi|agy)|(?:gatekeeper|reviewer))\b(?: \(([^)]*)\))?/u.exec(roleCell);
       const model = role?.[2]?.trim() ?? '';
-      rows.push(Object.freeze({
+      parsed.push({
         round: Number(table[1]),
         subject_sha: table[4]!,
         verdict: table[5] as 'PASS' | 'FAIL',
         seat,
         harness: (role?.[1] as AcceptanceRowV1['harness']) ?? null,
         model: model === '' || model === 'unobserved' ? null : model,
-        claim,
         different_family,
-      }));
+      });
     }
   }
-  return rows.length === 0 ? null : Object.freeze(rows);
+  if (parsed.length === 0) return null;
+  const id = commentId(comment.url);
+  const claim = id !== null && parsed.length === 1 && (rawTier === 'medium' || rawTier === 'high')
+    && hasValidRecordFindings(comment, parsed[0]!.verdict)
+    ? id
+    : null;
+  return Object.freeze(parsed.map(row => Object.freeze({ ...row, claim })));
 }
 
 export interface AcceptanceRecordFindingV1 {
