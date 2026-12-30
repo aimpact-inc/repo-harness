@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { checkLicenses, writeLicenses } from "./licenses.mjs";
+import { checkMacosMinimum } from "./macos-minimum.mjs";
 import { smoke } from "./smoke-cli.mjs";
 
 const desktop = resolve(import.meta.dir, "..");
@@ -69,7 +70,11 @@ try {
   const unpacked = mkdtempSync(join(tmpdir(), "rh-desktop-"));
   try {
     run(unpacked, "tar", "-xf", join(scratch, archive));
-    if (mac) run(unpacked, "codesign", "--verify", "--deep", "--strict", name);
+    if (mac) {
+      run(unpacked, "codesign", "--verify", "--deep", "--strict", name);
+      const { macos } = await Bun.file(join(desktop, "nsh.json")).json();
+      checkMacosMinimum(join(unpacked, name), macos.infoPlist.LSMinimumSystemVersion);
+    }
     checkLicenses(join(unpacked, name, licenses));
     await smoke(join(unpacked, name, runtime), unpacked);
   } finally {

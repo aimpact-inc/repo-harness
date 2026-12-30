@@ -16,6 +16,7 @@ source:
   include:
     - desktop/scripts/install-host.mjs
     - desktop/scripts/licenses.mjs
+    - desktop/scripts/macos-minimum.mjs
     - desktop/scripts/package.mjs
     - desktop/scripts/smoke-cli.mjs
     - bun.lock
