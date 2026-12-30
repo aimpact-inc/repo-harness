@@ -836,12 +836,11 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
         const temp = join(dir, 'tmp');
         for (const path of [sourceHome, bin, temp]) mkdirSync(path);
         writeFileSync(join(sourceHome, 'auth.json'), credential);
-        // The stub provider records the auth.json that the arm gives it.
-        writeFileSync(join(bin, 'codex'), `#!/bin/sh\n[ "$1" = --version ] && exit 0\ncat "$CODEX_HOME/auth.json" > '${join(dir, 'seen')}.tmp'\nmv '${join(dir, 'seen')}.tmp' '${join(dir, 'seen')}'\n${stub ?? ''}\n`);
+        // The stub provider records the auth.json that the arm gives it. Without a stub body its interpreter is
+        // missing, so it cannot start. A file without the execute bit would let PATH find an installed codex.
+        writeFileSync(join(bin, 'codex'), `#!${stub === null ? join(dir, 'no-interpreter') : '/bin/sh'}\n[ "$1" = --version ] && exit 0\ncat "$CODEX_HOME/auth.json" > '${join(dir, 'seen')}.tmp'\nmv '${join(dir, 'seen')}.tmp' '${join(dir, 'seen')}'\n${stub ?? ''}\n`);
         writeFileSync(join(bin, 'claude'), '#!/bin/sh\n');
-        chmodSync(join(bin, 'claude'), 0o755);
-        // A provider that is not executable cannot start.
-        chmodSync(join(bin, 'codex'), stub === null ? 0o644 : 0o755);
+        for (const provider of ['codex', 'claude']) chmodSync(join(bin, provider), 0o755);
         const script = join(checkout, 'scripts/run-harness-profile-benchmark.ts');
         const reportPath = join(dir, 'report.json');
         child = Bun.spawn([
