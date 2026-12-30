@@ -259,6 +259,53 @@ describe('environment chat contract', () => {
     }
   });
 
+  test('a value under a secret name is masked in each kind of TOML string, and the TOML stays valid', () => {
+    const documents = [
+      `env = { SIZE = '6"', password = ",hunter2" }`,
+      `env = { NOTE = "it's ok", password = "example',hunter2" }`,
+      `header = '''x-api-key: hunter2'''\nn = 1`,
+      `header = '''\nX-Auth-Token: hunter2\nAccept: text'''\nn = 1`,
+      `header = """\nx-api-key: hunter2"""\nn = 1`,
+      `password = 'hunter2\\'\nn = 1`,
+      `env = { password = 'hunter2\\', a."b" = 'c' }`,
+      `args = ['a\\', 'token=']\nm = { u = """\n--flag"\\"""", password = """\n'hunter2\\\\""" }`,
+      `c = { p.x = '''""v6"''', p.x-api-key = "'hunter2, hunter2" }`,
+      `a = "b" # password: \n'apiKey' = 'hunter2' # it's "x`,
+      `api_key = """"hunter2""""\nb = '''\'hunter'''\'`,
+      `db.password = "basic hunter2"\nn = ["password: ", 'token=']`,
+    ];
+    for (const document of documents) {
+      const before = Bun.TOML.parse(document);
+      const shown = publicEnvironmentChatText(document, null);
+      expect(shown).not.toContain('hunter2');
+      expect(Object.keys(Bun.TOML.parse(shown))).toEqual(Object.keys(before));
+      let text = document;
+      for (let depth = 0; depth < 2; depth++) {
+        text = JSON.stringify({ text });
+        expect(publicEnvironmentChatText(text, null)).toBe(depth === 0 ? JSON.stringify({ text: shown }) : JSON.stringify({ text: JSON.stringify({ text: shown }) }));
+      }
+    }
+    for (const [text, masked] of [
+      ['{"env":{"DB_PASSWORD":"basic"},"password":"bearer"}', '{"env":{"DB_PASSWORD":"[REDACTED]"},"password":"[REDACTED]"}'],
+      ['{"s":"- authorization: hunter2"}', '{"s":"- authorization: [REDACTED]"}'],
+      ['["> authorization: ApiKey hunter2"]', '["> authorization: [REDACTED]"]'],
+      ["- '- x-api-key: hunter2'", "- '- x-api-key: [REDACTED]'"],
+      [`{"h":"x-api-key: '''hunter2","b":1}`, '{"h":"x-api-key: [REDACTED]","b":1}'],
+      [`{"doc":"use password = '''","api_key":"hunter2","b":"c"}`, `{"doc":"use password = '''","api_key":"[REDACTED]","b":"c"}`],
+      ['{"pass\\u0077ord":"hunter2"}', '{"pass\\u0077ord":"[REDACTED]"}'],
+      ['("wget", "--password=two hunter2")', '("wget", "--password=[REDACTED]")'],
+      // The text starts and ends inside a string.
+      ['nter2","api_key":"hunter2","b":"c', 'nter2","api_key":"[REDACTED]","b":"c'],
+      ["client_secret = '''a hunter2 token=", "client_secret = '''[REDACTED]"],
+    ] as const) expect(publicEnvironmentChatText(text, null)).toBe(masked);
+    for (const plain of ['{"hotkey":"ctrl+k","monkey":"example"}', `a = 'token=' # c\nn = "password: "`, "'home.problem.key': 'Problem'"]) {
+      expect(publicEnvironmentChatText(plain, null)).toBe(plain);
+    }
+    const start = performance.now();
+    publicEnvironmentChatText(`${'a_'.repeat(9_900)}: "a"`, null);
+    expect(performance.now() - start).toBeLessThan(1_000);
+  });
+
   test('the view decoder refuses an absolute path, a secret and two running turns', () => {
     const turn = (fields: Record<string, unknown> = {}) => ({
       turn_id: randomUUID(), source: 'typed', action_id: null, prompt: 'p', state: 'completed', reply: 'r', tools: [], recheck: null, ...fields,
