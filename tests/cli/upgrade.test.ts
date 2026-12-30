@@ -1,3 +1,5 @@
+// The sweep's process inventory is a fixture input: Linux CI cannot prove that /proc lists every process.
+import '../helpers/controlled-worktree-processes';
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'child_process';
 import { appendFileSync, chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'fs';
@@ -22,8 +24,6 @@ import workflowContract from '../../assets/workflow-contract.v1.json';
 import { RELEASED_PROJECT, writeOlderSkill, writeTree } from '../helpers/upgrade-fixtures';
 import { formatRegisteredUpgradeResult, runRegisteredUpgrade, type RegisteredRepoResult } from '../../src/cli/commands/upgrade-registered';
 import { adoptedRepo, commitAll, git, registeredReposFixture, worktreeSnapshot, writeRegistry, type RegisteredReposFixture } from '../helpers/registered-repos';
-// The sweep's process inventory is a fixture input: Linux CI cannot prove that /proc lists every process.
-import { setControlledWorktreeProcesses } from '../helpers/controlled-worktree-processes';
 import type { WorktreeProcess } from '../../src/effects/git/worktree-processes';
 import { FLOOR_COMMANDS, installStateFixturePath, PRE_FLOOR_HOSTS, RETIRED_CLI_LINES, seedPathRecords } from '../helpers/install-ownership';
 import type { PathRecord } from '../../src/core/host-config/types';
