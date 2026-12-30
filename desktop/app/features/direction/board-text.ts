@@ -1,5 +1,6 @@
 // Reads the text of a whiteboard issue in the format of docs/reference-configs/whiteboard.md. The text is the authority, so the
 // drawing comes from the entries. The board's own Mermaid graph is only compared with them.
+import type { EntryPlan } from "../architecture/architecture-plan";
 import type { Decider, Standing } from "./graph";
 
 /** The id of the goal, which every overall entry hangs on. */
@@ -14,6 +15,8 @@ export interface BoardEntry {
   readonly title: string;
   readonly source: string;
   readonly sentence: string;
+  /** Where the entry sits in the architecture model, when the board says so. */
+  readonly places?: Pick<EntryPlan, "lands" | "meets">;
 }
 
 export interface DirectionBoard {
@@ -30,6 +33,10 @@ const SECTION = /^## (.+?)(?: v([1-9]\d*))?\s*$/u;
 const ENTRY =
   /^- (\*\*)?([A-Za-z][A-Za-z0-9-]*)\1 \[(?:Decided · (Owner|PM)|(Assumed)|(Open))\](?: ([A-Za-z][A-Za-z0-9-]*))? · \[([^\]]+)\]\((https:\/\/[^\s)]+)\): (\S.*)$/u;
 const OPEN_ENTRY = /^- (\*\*)?[A-Za-z][A-Za-z0-9-]*\1 \[Open\]/u;
+// A line under an entry: "Lands in `node`; meets `node`, `node`." or "Meets `node`." for a new module.
+const PLACE = "`([A-Za-z0-9][A-Za-z0-9._:-]*)`";
+const PLACES = new RegExp(`^(?:Lands in ${PLACE}(?:; meets (.+))?|Meets (.+))\\.$`, "u");
+const PLACE_LIST = new RegExp(`^${PLACE}(?:, ${PLACE})*$`, "u");
 const FENCE = /^```(\w*)\s*$/u;
 
 const NODE = String.raw`([A-Za-z][A-Za-z0-9-]*?)(?:\["([^"]*)"\]|\(\["([^"]*)"\]\))?`;
@@ -102,6 +109,19 @@ export function readBoardText(text: string): DirectionBoard {
     if (/^\s+\S/u.test(raw)) {
       const last = section.entries.pop();
       if (!last) fault("a text that belongs to no entry");
+      if (/^\s+(?:Lands in|Meets) `/u.test(raw)) {
+        const found = PLACES.exec(raw.trim());
+        const list = found?.[2] ?? found?.[3];
+        const meets = list === undefined ? [] : [...list.matchAll(/`([^`]+)`/gu)].map((match) => match[1]!);
+        const lands = found?.[1] ?? null;
+        if (!found || (list !== undefined && !PLACE_LIST.test(list))) {
+          fault("this does not name its places as: Lands in `node`; meets `node`, `node`.");
+        }
+        if (last!.places) fault(`the entry ${last!.id} already names its places`);
+        if (new Set([lands, ...meets]).size !== meets.length + 1) fault(`the entry ${last!.id} names a place twice`);
+        section.entries.push({ ...last!, places: { lands, meets } });
+        return;
+      }
       section.entries.push({ ...last!, sentence: `${last!.sentence} ${raw.trim()}` });
       return;
     }

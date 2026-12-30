@@ -26,6 +26,23 @@ describe("direction board text", () => {
     expect(board.graphFaults).toEqual([]);
   });
 
+  test("reads the places of an entry apart from its sentence, and refuses a line that is not clear", () => {
+    const entry = (id: string) => readBoardText(BOARD_TEXT).entries.find((each) => each.id === id)!;
+    expect(entry("P13").places).toEqual({ lands: "capability.core.operator", meets: ["capability.core.board"] });
+    expect(entry("P13").sentence).toBe("The mailbox queues notices.");
+    expect(entry("P14").places).toEqual({ lands: null, meets: ["capability.core.board", "capability.gone"] });
+    expect(entry("P2").places).toBe(undefined);
+    const LINE = "  Lands in `capability.core.operator`; meets `capability.core.board`.";
+    const read = (line: string) => () => readBoardText(BOARD_TEXT.replace(LINE, line));
+    expect(readBoardText(BOARD_TEXT.replace(LINE, "  Lands in `a.b`.")).entries.find((each) => each.id === "P13")!.places)
+      .toEqual({ lands: "a.b", meets: [] });
+    for (const line of ["  Lands in `a.b`", "  Lands in `a.b` and `a.c`.", "  Meets `a.b` `a.c`.", "  Lands in `a.b`; meets ."]) {
+      expect(read(line)).toThrow("this does not name its places as");
+    }
+    expect(read("  Lands in `a.b`; meets `a.b`.")).toThrow("names a place twice");
+    expect(read(`${LINE}\n${LINE}`)).toThrow("already names its places");
+  });
+
   test("frames each module, and gives an open entry no edge", () => {
     const graph = checkDirectionGraph(boardSpec(readBoardText(BOARD_TEXT), names));
     expect(graph.groups).toEqual([

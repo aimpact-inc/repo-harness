@@ -17,7 +17,9 @@ PM: Session "Lead" · Checked: 2026-12-30T00:00Z · Last report: https://example
 - **M3** [Decided · Owner] G · [View](https://example.com/m3): Show the board for reading only.
 - **P1** [Decided · PM] G · [Portability](https://example.com/p1): Keep the contract usable across runtimes.
 - **P13** [Decided · Owner] M2 · [Delivery route](https://example.com/p13): The mailbox queues notices.
+  Lands in \`capability.core.operator\`; meets \`capability.core.board\`.
 - **P14** [Assumed] M2 · [Manual trial](https://example.com/p14): The contract can be tested without live push.
+  Meets \`capability.core.board\`, \`capability.gone\`.
 - **P7** [Open] M2 · [Retry limit](https://example.com/p7): How often a notice is sent again.
 
 \`\`\`mermaid

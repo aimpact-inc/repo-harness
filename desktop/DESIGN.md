@@ -243,6 +243,7 @@ The page has three views: the map, the direction board and the history. The dire
 | History load-more failure | Inline `text-danger-text` line under the load-more button, mounted at once | Identical |
 | Copy command | `CopyButton`: instant swap to `check` and "Copied" (or "Copy failed"), back after 1.8 s | Identical |
 | Layer size bars | `Progress` at a fixed value, no animation | Identical |
+| Direction entry shown on the module map, pull request chosen for it | Instant marks and dimming on the cards; the entry takes the place of the layer until a layer or another base map is chosen | Identical |
 | Direction board: entry selected, new board text | Instant border and edge tone, the other edges dim; an equal read draws nothing again | Identical |
 
 ### Agent settings and tool catalog motion inventory (`app/features/settings/`, `app/components/ToolGroup.tsx`, #4110 b6)

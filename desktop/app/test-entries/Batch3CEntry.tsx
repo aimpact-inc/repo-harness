@@ -19,6 +19,8 @@ import {
 import { OfficeOverviewLive, OfficeRoomLive } from "../features/board/OfficeLive";
 import type { OfficeRepositoryView } from "../features/board/office-model";
 import type { OfficeSetupReads } from "../features/board/OfficeSetupChecklist";
+import type { DirectionReader } from "../features/direction/direction-api";
+import { BOARD_TEXT } from "../features/direction/direction-board.fixture";
 import { DocsPage } from "../features/docs/DocsPage";
 import { toggleOperatorLocale } from "../i18n";
 
@@ -470,7 +472,24 @@ const SAMPLE_MAP: ArchitectureMapV1 = {
       findings: [],
       other_violations: 0,
     },
-    pull_requests: { state: "ok", observed_at: "2026-12-04T10:00:00.000Z", pull_requests: [] },
+    pull_requests: { state: "ok", observed_at: "2026-12-04T10:00:00.000Z",
+      pull_requests: [{
+        number: 601,
+        title: "Queue notices",
+        url: "https://github.com/aimpact-inc/repo-harness/pull/601",
+        head_sha: COMMIT_B,
+        impact: {
+          state: "ok",
+          paths: [],
+          unowned_paths: [],
+          nodes: [{ id: "capability.core.board", files: 2 }, { id: "namespace.store", files: 1 }],
+          dependents: [],
+          dependency_coverage: "complete",
+          flow_steps: { status: "known", reason_codes: [], items: [] },
+          truncated: { paths: false, nodes: false, relations: false, flow_steps: false, dependents: false, model: false },
+        },
+      }],
+    },
     tests: { state: "unavailable", reason: "no_daily_run" },
     decisions: { state: "ok", items: [] },
   },
@@ -610,6 +629,23 @@ const readModelLater: ArchitectureConditionalReader = (_origin, path) => {
     path === root ? SAMPLE_INDEX : path === `${root}/${SAMPLE_DETAIL.module.id}` ? SAMPLE_DETAIL : null;
   return new Promise((resolve) => setTimeout(() => resolve(body === null ? null : { body, etag: null }), 20));
 };
+
+const readDirection: DirectionReader = async (_origin, repositoryId) => ({
+  state: "ok",
+  value: {
+    protocol: 1,
+    kind: "operator_direction",
+    repository_id: repositoryId,
+    collected_at: "2026-12-30T01:00:00.000Z",
+    issue: {
+      number: 41,
+      title: "Project direction",
+      url: "https://github.com/owner/repo/issues/41",
+      updated_at: "2026-12-30T00:00:00Z",
+      body: BOARD_TEXT,
+    },
+  },
+});
 
 function Batch3CTestRoot() {
   const tab = signal<Tab>("docs");
@@ -796,6 +832,7 @@ function Batch3CTestRoot() {
           initialDetail={SAMPLE_DETAIL}
           initialRefactor={SAMPLE_REFACTOR}
           initialHistory={SAMPLE_TIMELINE}
+          readDirection={readDirection}
           initialDocsStatus={{
             protocol: 1,
             kind: "architecture_docs_status",

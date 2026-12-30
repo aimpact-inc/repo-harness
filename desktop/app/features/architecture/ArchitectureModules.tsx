@@ -505,6 +505,8 @@ export function ArchitectureModules(props: {
   readonly map: ArchitectureMapV1;
   readonly layer: MapLayerId;
   readonly pullRequest: number | null;
+  /** The marks of an entry of the direction board, in place of the layer's marks. */
+  readonly plan?: ReadonlyMap<string, SceneMark> | null;
   /** False while the last map stays on screen after a failed read. */
   readonly refreshed: boolean;
   readonly selectedId: string | null;
@@ -517,8 +519,12 @@ export function ArchitectureModules(props: {
   readonly onOpenDoc?: (path: string) => void;
 }) {
   const layout = computed(() => layoutModules(props.map));
-  const view = computed(() => modulesLayerView(props.map, props.layer, props.pullRequest));
-  const layerMarks = computed(() => cardMarks(props.map, props.layer, view()));
+  const view = computed((): ModulesLayerView =>
+    props.plan
+      ? { available: props.plan.size > 0, marks: new Map(), edges: [] }
+      : modulesLayerView(props.map, props.layer, props.pullRequest),
+  );
+  const layerMarks = computed(() => props.plan ?? cardMarks(props.map, props.layer, view()));
   const worktreeMarks = computed(() => worktreeModuleMarks(props.map, props.refreshed));
   const marked = computed(() => markUndeclared(layout(), view().edges));
   const members = computed(() => {
@@ -548,12 +554,15 @@ export function ArchitectureModules(props: {
     const node = nodes().get(box.id)!;
     const neighbour = neighbours().get(node.id) ?? null;
     const mark = layerMarks().get(node.id) ?? null;
+    const placed = mark?.tone === "change" || mark?.tone === "info" ? mark.tone : null;
     const worktree = worktreeMarks().get(node.id) ?? null;
     // A selection lights its neighbours. Without one, the active layer and the working tree light the cards that they mark.
     const dimmed =
       props.selectedId !== null
         ? node.id !== props.selectedId && neighbour === null
-        : view().available && mark === null && worktree === null && node.kind === "capability";
+        : props.plan
+          ? view().available && mark === null
+          : view().available && mark === null && worktree === null && node.kind === "capability";
     if (node.kind === "external-system") {
       return {
         role: "card",
@@ -561,6 +570,8 @@ export function ArchitectureModules(props: {
         title: node.name,
         dashed: true,
         dimmed,
+        // The card is as wide as its name, so a mark would hide it.
+        tone: placed,
         glyph: neighbour ? GLYPH[neighbour] : null,
       };
     }
@@ -571,7 +582,7 @@ export function ArchitectureModules(props: {
       selectable: true,
       title: node.name,
       detail: size === undefined ? null : t("architecture.map.lines", { lines: compactLines(size) }),
-      tone: undeclared !== null || mark?.tone === "danger" ? "error" : mark?.tone === "change" ? "change" : null,
+      tone: undeclared !== null || mark?.tone === "danger" ? "error" : placed,
       mark,
       worktree,
       glyph: neighbour ? GLYPH[neighbour] : undeclared ? GLYPH[undeclared] : null,
@@ -583,7 +594,7 @@ export function ArchitectureModules(props: {
     routes: marked().scene !== layout().scene,
     cards: marked().cards.size > 0,
     selection: neighbours().size > 0,
-    layer: view().available,
+    layer: view().available && !props.plan,
     worktree: worktreeMarks().size > 0,
     dependents: [...layerMarks().values()].some((mark) => mark.label === DEPENDENT),
   });
