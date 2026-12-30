@@ -1,6 +1,6 @@
 # `app/ui` — the app's shadcn/ui kit for NSH, in Paper & Ink
 
-[NSH Design](https://github.com/aimpact-inc/nsh-design) supplies shared TSX controls, Lucide icons and
+[NSH Design](https://github.com/aimpact-inc/nsh-design) supplies shared TSX controls, Kubai line icons and
 motion on `nsh/base`. The controls use [shadcn/ui](https://ui.shadcn.com) names and variants.
 Screens import the app's `app/ui/index.ts` so they receive the app configuration with every control.
 Repo Harness keeps its Paper & Ink palette and Markdown view here. The entry configures the Windows
@@ -82,7 +82,7 @@ The app re-exports shared controls from `index.ts` alongside its own components.
 | Avatar, Kbd, Separator | `Avatar`, `Kbd`, `Separator` | `nsh/base` `Avatar` | `Avatar` takes `name` for its initials |
 | Resizable, Scroll Area | `ResizablePanelGroup`, `ResizablePanel`, `ScrollArea`, `scrollbarTheme` | `nsh/base` | |
 | (none) | `Markdown` | `nsh/base` `TextView` | kit extension: selectable CommonMark, links reported to `onLinkPress`, a Copy action on code blocks, custom fenced blocks through `renderCustom` |
-| (lucide-react) | `Icon` | `Image` template | `name` is the Lucide name; color follows the control's text (`Foreground` context) unless a `text-*` class is given |
+| (lucide-react) | `Icon` | `nsh-design/native` | `name` is the Lucide name, and the `kubai` feature in `nsh.json` draws the [Kubai](https://icons.kubai.design/) line icon for it; color follows the control's text (`Foreground` context) unless a `text-*` class is given |
 
 ## Deviations from shadcn/ui, and why
 
@@ -148,8 +148,9 @@ so the kit stays free of the app's i18n.
 
 1. Add reusable control variants and icon names upstream in [NSH Design](https://github.com/aimpact-inc/nsh-design).
    Include a gallery example and a test with the shared change.
-2. After the owner releases it to crates.io, run `nsh update nsh-design dev-ui` and commit `nsh.lock`, which pins
-   each version and checksum. Both packages must resolve to one `nsh-design`. Keep app-specific components,
+2. `nsh.json` pins both packages to a commit until the owner releases an `nsh-design` with the `kubai` feature and a
+   `dev-ui` for NSH 0.12 to crates.io. Then use version requirements again and keep `"features": ["kubai"]`. Run
+   `nsh update nsh-design dev-ui` and commit `nsh.lock`. Both packages must resolve to one `nsh-design`. Keep app-specific components,
    local fonts and palette choices in the app.
 3. Exercise the integration in `theme.fixture.tsx` and cover new tokens in `theme.test.tsx`.
    Run `bun run check:ui` and `bun run test`. Screens importing `nsh-design` directly fail the UI check.
