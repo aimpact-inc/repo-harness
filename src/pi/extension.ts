@@ -3,12 +3,14 @@ import { existsSync, realpathSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import {
   ExtensionRunner, VERSION, getPackageDir,
-  type ContextEvent, type ContextEventResult, type ExtensionAPI, type ExtensionContext,
+  type ContextEvent, type ContextEventResult, type ExtensionAPI, type ExtensionContext, type TurnEndEvent,
 } from '@earendil-works/pi-coding-agent';
 import { probePiCapability, type PiCapability } from './compat';
 import { PiHookBridge, type PiHookRequest } from './hook-bridge';
 import type { BridgeHookOutput } from '../cli/hook/hook-protocol';
+import { formatMailboxInboxDelta, type MailboxMessageView } from '../cli/hook/mailbox-format';
 import { writeThroughPath } from '../cli/hook/shell-words';
+import { isMailboxNonSeatSender } from '../core/board/mailbox';
 import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV } from '../core/board/seats-dispatch/seat-reset';
 import { MAILBOX_WAKE_MESSAGE, wakeRetryDelayMs } from '../core/board/mailbox-wake';
 import { FORMER_OPT_IN_MARKER_PATH } from '../core/adoption/minimum-harness-version';
@@ -20,8 +22,54 @@ import { isPathInside } from '../effects/path-containment';
 
 const REPO_PROBE_FAILED = 'PI_HOST_REPO_PROBE_FAILED' as const;
 const PI_MAILBOX_POLL_MS = 250;
+const PI_MAILBOX_HINT_LIMIT = 50;
+const PI_MAILBOX_HINT_TIMEOUT_MS = 1_000;
 /** The service answered and refused, so a repeat gets the same answer. `mailbox_*` codes mean that no answer arrived. */
 const mailboxRefused = (error: string): boolean => error.startsWith('mail_') && error !== 'mail_service_error';
+
+function isMailboxMessageView(entry: unknown): entry is MailboxMessageView {
+  if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return false;
+  const record = entry as Record<string, unknown>;
+  if (typeof record.message_id !== 'string' || record.message_id.length === 0
+    || typeof record.sender_assignment_id !== 'string' || record.sender_assignment_id.length === 0
+    || typeof record.purpose !== 'string' || record.purpose.length === 0
+    || typeof record.state !== 'string' || record.state.length === 0
+    || typeof record.created_at !== 'string' || record.created_at.length === 0) {
+    return false;
+  }
+  const recipient = record.recipient;
+  if (recipient === null || typeof recipient !== 'object' || Array.isArray(recipient)) return false;
+  const recipientRecord = recipient as Record<string, unknown>;
+  if (typeof recipientRecord.role !== 'string' || recipientRecord.role.length === 0
+    || typeof recipientRecord.thread_id !== 'string' || recipientRecord.thread_id.length === 0) {
+    return false;
+  }
+  if (!isMailboxNonSeatSender(record.sender_assignment_id)) {
+    if (typeof record.sender_role !== 'string' || record.sender_role.length === 0
+      || typeof record.sender_thread_id !== 'string' || record.sender_thread_id.length === 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function parseMailboxInboxResult(value: unknown): {
+  readonly messages: readonly MailboxMessageView[];
+  readonly cursor: number;
+  readonly hasMore: boolean;
+} | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (!Array.isArray(record.messages)) return null;
+  if (typeof record.cursor !== 'number' || !Number.isSafeInteger(record.cursor) || record.cursor < 0) return null;
+  if (record.has_more !== undefined && typeof record.has_more !== 'boolean') return null;
+  if (!record.messages.every(isMailboxMessageView)) return null;
+  return {
+    messages: record.messages,
+    cursor: record.cursor,
+    hasMore: record.has_more === true,
+  };
+}
 
 /** Keep the newest 12 messages verbatim to preserve active reasoning and recent tool pairs. */
 export const PI_PRUNE_PROTECTED_TAIL_MESSAGES = 12;
@@ -63,7 +111,12 @@ type Session = {
     activeWakeId: string | null;
     /** Pi observed the end of the active wake's turn, and the service has not acknowledged the report. */
     turnEnded: boolean;
+    /** Monotonic count of observed turn ends so a late mid-turn hint reply from a finished turn stays silent. */
+    turnGeneration: number;
+    /** Separate in-memory cursor for mid-turn hints; never reads or moves the persisted inbox cursor. */
+    hintCursor: number;
     observeTurnEnd(): void;
+    checkTurnEndHint(event: Pick<TurnEndEvent, 'outcome' | 'toolResults'>, ctx: ExtensionContext): Promise<void>;
   } | null;
 };
 
@@ -703,6 +756,7 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
   readonly bridge?: () => PiHookBridge;
   readonly onPruneStats?: (read: () => PiContextPruneStats) => void;
   readonly mailboxPollMs?: number;
+  readonly mailboxHintTimeoutMs?: number;
 } = {}): void {
   let current: Session | undefined;
   const active = (state: Session, ctx: ExtensionContext) => current === state && state.id === ctx.sessionManager.getSessionId();
@@ -725,9 +779,12 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
   const startMailboxWake = (state: Session, ctx: ExtensionContext, isActive: (state: Session, ctx: ExtensionContext) => boolean) => {
     const key = process.env[SEAT_MAILBOX_KEY_ENV];
     if (typeof key !== 'string' || key.length === 0) return;
+    const pollMs = options.mailboxPollMs ?? PI_MAILBOX_POLL_MS;
+    const hintTimeoutMs = options.mailboxHintTimeoutMs ?? PI_MAILBOX_HINT_TIMEOUT_MS;
     const mailbox: NonNullable<Session['mailbox']> = {
-      timer: null, stopped: false, activeWakeId: null, turnEnded: false,
+      timer: null, stopped: false, activeWakeId: null, turnEnded: false, turnGeneration: 0, hintCursor: 0,
       observeTurnEnd() {
+        mailbox.turnGeneration += 1;
         if (mailbox.activeWakeId === null || mailbox.turnEnded) return;
         mailbox.turnEnded = true;
         // With no timer a poll is in flight, and it schedules the next one. A second poll would race its claim.
@@ -735,9 +792,36 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
         clearTimeout(mailbox.timer);
         void poll();
       },
+      async checkTurnEndHint(event, turnCtx) {
+        if (event.outcome !== 'completed') return;
+        if (!Array.isArray(event.toolResults) || event.toolResults.length === 0) return;
+        if (mailbox.stopped || state.mailbox !== mailbox || !isActive(state, turnCtx)) return;
+        if (!state.agentRunning || mailbox.turnEnded || turnCtx.signal?.aborted) return;
+        const startTurn = mailbox.turnGeneration;
+        const response = await mailboxClientRequestAsync(
+          process.env,
+          key,
+          { op: 'list_inbox', cursor: mailbox.hintCursor, limit: PI_MAILBOX_HINT_LIMIT },
+          { timeoutMs: hintTimeoutMs },
+        );
+        const live = !mailbox.stopped && state.mailbox === mailbox && isActive(state, turnCtx);
+        if (!live || !state.agentRunning || mailbox.turnEnded || mailbox.turnGeneration !== startTurn || turnCtx.signal?.aborted) return;
+        if (!response.ok) return;
+        const parsed = parseMailboxInboxResult(response.result);
+        if (parsed === null || parsed.messages.length === 0 || parsed.cursor <= mailbox.hintCursor) return;
+        const content = formatMailboxInboxDelta(parsed.messages, parsed.hasMore);
+        if (content === null || typeof pi.sendMessage !== 'function') return;
+        try {
+          // Omit triggerTurn: Pi bypasses the steering queue when triggerTurn is false.
+          pi.sendMessage(
+            { customType: 'repo-harness', content, display: false },
+            { deliverAs: 'steer' },
+          );
+          mailbox.hintCursor = parsed.cursor;
+        } catch { /* A failed hint stays silent and leaves the message for the normal wake. */ }
+      },
     };
     state.mailbox = mailbox;
-    const pollMs = options.mailboxPollMs ?? PI_MAILBOX_POLL_MS;
     let turnEndFailures = 0;
     const schedule = (delay: number) => {
       if (mailbox.stopped && !mailbox.turnEnded) return;
@@ -901,6 +985,12 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
     } catch (error) {
       return { block: true, reason: error instanceof Error ? error.message : String(error) };
     } finally { state.calls.delete(event.toolCallId); }
+  });
+
+  pi.on('turn_end', async (event, ctx) => {
+    const state = current;
+    if (!state || !active(state, ctx) || !state.mailbox) return;
+    await state.mailbox.checkTurnEndHint(event, ctx);
   });
 
   pi.on('agent_before_settle', async (event, ctx) => {

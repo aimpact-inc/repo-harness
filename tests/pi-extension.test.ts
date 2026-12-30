@@ -8,7 +8,7 @@ import {
   ModelRuntime, SessionManager, SettingsManager, VERSION,
   type AgentSession, type ExtensionAPI,
 } from '@earendil-works/pi-coding-agent';
-import { createAssistantMessageEventStream, type AssistantMessage, type ToolCall } from '@earendil-works/pi-ai';
+import { createAssistantMessageEventStream, type AssistantMessage, type CredentialStore, type ToolCall } from '@earendil-works/pi-ai';
 import { probePiCapability, type PiCapability } from '../src/pi/compat';
 import {
   PI_PRUNE_BATCH_THRESHOLD_BYTES, PI_PRUNE_PROTECTED_TAIL_MESSAGES, PI_PRUNE_RESULT_MIN_BYTES,
@@ -23,6 +23,10 @@ import { writeNoticeRegistry } from './helpers/agent-notice';
 import { recordPluginSelection } from './helpers/install-ownership';
 import { SEAT_MAILBOX_KEY_ENV, seatResetDirectory, seatResetRequestPath } from '../src/core/board/seats-dispatch/seat-reset';
 import { readSeatSession } from '../src/effects/board/seats-dispatch/seat-reset';
+import { formatMailboxInboxDelta, type MailboxMessageView } from '../src/cli/hook/mailbox-format';
+import { mailboxClientRequestAsync } from '../src/effects/board/mailbox-client';
+import { startMailboxService } from '../src/effects/board/mailbox-service';
+import type { MailboxDeliverySnapshot } from '../src/effects/board/mailbox-store';
 
 const buildRoot = tmpWorkspace('pi-hook-bundle');
 // test:files builds dist/hook-entry.js before this file. Exercise the same-package default.
@@ -72,6 +76,7 @@ async function fixture(options: {
   extraEnv?: NodeJS.ProcessEnv;
   extraExtensions?: readonly ((pi: ExtensionAPI) => void)[];
   extraTools?: readonly string[];
+  mailboxPollMs?: number;
 } = {}) {
   const workspace = tmpWorkspace('pi-sdk-fixture');
   const root = join(workspace, 'repo');
@@ -105,7 +110,13 @@ async function fixture(options: {
   const script: AssistantMessage[] = [];
   const providerContexts: unknown[] = [];
   let waitingForAbort: (() => void) | undefined;
-  const modelRuntime = await ModelRuntime.create({ authPath: join(agentDir, 'auth.json'), modelsPath: null, refreshOnCreate: false });
+  const credentials: CredentialStore = {
+    read: async () => undefined,
+    list: async () => [],
+    modify: async (_providerId, fn) => fn(undefined),
+    delete: async () => {},
+  };
+  const modelRuntime = await ModelRuntime.create({ credentials, modelsPath: null, refreshOnCreate: false });
   // Scripted provider fixture. The real SDK and tools execute every requested call.
   modelRuntime.registerProvider('scripted-fixture', {
     api: 'openai-completions', apiKey: 'fixture-only', baseUrl: 'http://127.0.0.1:1',
@@ -142,6 +153,7 @@ async function fixture(options: {
           return bridge;
         },
         onPruneStats: (read) => { readPruneStats = read; },
+        ...(options.mailboxPollMs === undefined ? {} : { mailboxPollMs: options.mailboxPollMs }),
       })]),
       createCodemodeExtension({ models: false }),
       ...(options.extraExtensions ?? []),
@@ -1123,6 +1135,330 @@ describe('Pi mailbox wake', () => {
     } finally {
       await close();
       timeoutSpy.mockRestore();
+    }
+  });
+
+  test('steers mid-turn mailbox hints at tool-batch turn_end with an independent cursor and stays silent on idle, missing key, failures, and turn-end races', async () => {
+    const sampleMessage = (seq: number, messageId: string): MailboxMessageView => ({
+      seq,
+      message_id: messageId,
+      sender_assignment_id: 'assign-orch-1',
+      sender_role: 'orchestrator',
+      sender_thread_id: 'orchestrator',
+      recipient: {
+        repository_id: '1186405141',
+        thread_id: 'issue:4615',
+        role: 'worker',
+        assignment_id: 'assign-worker-1',
+      },
+      purpose: 'coordinate',
+      state: 'queued',
+      created_at: `2026-12-30T10:00:0${seq}.000Z`,
+    });
+    const m1 = sampleMessage(1, 'm-hint-1');
+    const m2 = sampleMessage(2, 'm-hint-2');
+    const m3 = sampleMessage(3, 'm-hint-3');
+    const m4 = sampleMessage(4, 'm-hint-4');
+    const toolBatchEvent = {
+      type: 'turn_end',
+      outcome: 'completed',
+      toolResults: [{ role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: [], isError: false, timestamp: 1 }],
+    };
+
+    let inboxReply: ((request: Record<string, unknown>) => unknown) = () => ({
+      ok: true, result: { messages: [], cursor: 0, has_more: false },
+    });
+    let queuedWake: string | null = null;
+    const inboxCalls: Array<Record<string, unknown>> = [];
+    const turnEnds: string[] = [];
+    const { workspace, pi, handlers, sent, waitFor, context, close } = await piMailboxFixture('pi-mailbox-hint', (request) => {
+      const op = typeof request.op === 'string' ? request.op : '';
+      if (op === 'claim_wake') {
+        if (queuedWake !== null) {
+          const wakeId = queuedWake;
+          queuedWake = null;
+          return { ok: true, result: { wake_id: wakeId } };
+        }
+        return { ok: true, result: null };
+      }
+      if (op === 'report_wake_turn_end' && typeof request.wake_id === 'string') {
+        turnEnds.push(request.wake_id);
+        return { ok: true, result: { released: true } };
+      }
+      if (op === 'list_inbox') {
+        inboxCalls.push(request);
+        return inboxReply(request);
+      }
+      return { ok: true, result: {} };
+    });
+    const ctx = context('pi-session-1', workspace);
+    try {
+      // Negative: session without a mailbox key sends no hint and makes no list_inbox call.
+      const savedKey = process.env[SEAT_MAILBOX_KEY_ENV];
+      delete process.env[SEAT_MAILBOX_KEY_ENV];
+      registerPiHooks(pi, { mailboxPollMs: 10, mailboxHintTimeoutMs: 40 });
+      await handlers.get('session_start')!({ reason: 'startup' }, ctx);
+      await handlers.get('before_agent_start')!({}, ctx);
+      await handlers.get('turn_end')!(toolBatchEvent, ctx);
+      expect(inboxCalls).toHaveLength(0);
+      expect(sent).toHaveLength(0);
+      await handlers.get('agent_settled')!({ aborted: false }, ctx);
+
+      // Start bound session.
+      process.env[SEAT_MAILBOX_KEY_ENV] = savedKey!;
+      await handlers.get('session_start')!({ reason: 'new' }, ctx);
+
+      // Negative: idle seat polls no list_inbox and ignores turn_end.
+      await Bun.sleep(40);
+      await handlers.get('turn_end')!(toolBatchEvent, ctx);
+      expect(inboxCalls).toHaveLength(0);
+      expect(sent).toHaveLength(0);
+
+      // Active turn: non-tool-batch, aborted outcome, and aborted signal skip list_inbox.
+      await handlers.get('before_agent_start')!({}, ctx);
+      await handlers.get('turn_end')!({ type: 'turn_end', outcome: 'completed', toolResults: [] }, ctx);
+      await handlers.get('turn_end')!({ ...toolBatchEvent, outcome: 'aborted' }, ctx);
+      const aborted = new AbortController();
+      aborted.abort();
+      await handlers.get('turn_end')!(toolBatchEvent, { ...ctx, signal: aborted.signal });
+      expect(inboxCalls).toHaveLength(0);
+      expect(sent).toHaveLength(0);
+
+      // Positive: mail arriving during tool batch steers formatMailboxInboxDelta without triggerTurn and advances hint cursor.
+      inboxReply = (request) => {
+        const cursor = typeof request.cursor === 'number' ? request.cursor : 0;
+        const rows = [m1].filter(row => row.seq > cursor);
+        return { ok: true, result: { messages: rows, cursor: rows.at(-1)?.seq ?? cursor, has_more: false } };
+      };
+      await handlers.get('turn_end')!(toolBatchEvent, ctx);
+      expect(inboxCalls).toHaveLength(1);
+      expect(inboxCalls[0]).toMatchObject({ op: 'list_inbox', cursor: 0, limit: 50 });
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.message).toEqual({
+        customType: 'repo-harness',
+        content: formatMailboxInboxDelta([m1], false),
+        display: false,
+      });
+      expect(sent[0]!.options).toEqual({ deliverAs: 'steer' });
+      expect('triggerTurn' in (sent[0]!.options as Record<string, unknown>)).toBe(false);
+
+      // Next tool batch with no newer mail uses cursor=1 and sends no duplicate hint.
+      await handlers.get('turn_end')!(toolBatchEvent, ctx);
+      expect(inboxCalls[1]).toMatchObject({ op: 'list_inbox', cursor: 1 });
+      expect(sent).toHaveLength(1);
+
+      // Newer mail arrives during the following batch -> one steer with has_more notice and cursor advances to 2.
+      inboxReply = () => ({ ok: true, result: { messages: [m2], cursor: 2, has_more: true } });
+      await handlers.get('turn_end')!(toolBatchEvent, ctx);
+      expect(inboxCalls[2]).toMatchObject({ op: 'list_inbox', cursor: 1 });
+      expect(sent).toHaveLength(2);
+      expect(sent[1]!.message).toEqual({
+        customType: 'repo-harness',
+        content: formatMailboxInboxDelta([m2], true),
+        display: false,
+      });
+
+      // Refused, timeout, and malformed/non-advancing replies stay silent and leave cursor at 2.
+      for (const badReply of [
+        () => ({ ok: false, error: 'mail_request_invalid' }),
+        () => new Promise(() => {}),
+        () => ({ ok: true, result: null }),
+        () => ({ ok: true, result: { messages: [{ message_id: 'broken' }], cursor: 3, has_more: false } }),
+        () => ({ ok: true, result: { messages: [m3], cursor: 2, has_more: false } }),
+      ]) {
+        inboxReply = badReply;
+        await handlers.get('turn_end')!(toolBatchEvent, ctx);
+      }
+      expect(sent).toHaveLength(2);
+      expect(inboxCalls.at(-1)).toMatchObject({ op: 'list_inbox', cursor: 2 });
+
+      // Failed hint leaves message queued and normal wake arrives once the turn ends.
+      queuedWake = 'wake-after-failed-hint';
+      await handlers.get('agent_settled')!({ aborted: false }, ctx);
+      await waitFor(() => sent.length === 3, 'normal wake after failed hint');
+      expect(sent[2]).toEqual({
+        message: { customType: 'repo-harness', content: '[rh-wake]', display: false },
+        options: { triggerTurn: true, deliverAs: 'followUp' },
+      });
+
+      // Turn ends while list_inbox is in flight (late reply) -> sends no hint, cursor stays at 2, and report_wake_turn_end still arrives.
+      let releaseLate: ((value: unknown) => void) | null = null;
+      inboxReply = () => new Promise(resolve => { releaseLate = resolve; });
+      const lateCheck = handlers.get('turn_end')!(toolBatchEvent, ctx);
+      await waitFor(() => releaseLate !== null, 'in-flight list_inbox');
+      await handlers.get('agent_settled')!({ aborted: false }, ctx);
+      await waitFor(() => turnEnds.includes('wake-after-failed-hint'), 'wake turn end during in-flight hint');
+      releaseLate!({ ok: true, result: { messages: [m3], cursor: 3, has_more: false } });
+      await lateCheck;
+      expect(sent).toHaveLength(3);
+
+      // Next turn still reads from cursor=2 because the dropped late reply did not advance it.
+      await handlers.get('before_agent_start')!({}, ctx);
+      inboxReply = () => ({ ok: true, result: { messages: [m3], cursor: 3, has_more: false } });
+      await handlers.get('turn_end')!(toolBatchEvent, ctx);
+      expect(inboxCalls.at(-1)).toMatchObject({ op: 'list_inbox', cursor: 2 });
+      expect(sent).toHaveLength(4);
+      await handlers.get('agent_settled')!({ aborted: false }, ctx);
+
+      // Shutdown during a wake turn while list_inbox is in flight still delivers report_wake_turn_end and sends no hint.
+      queuedWake = 'wake-shutdown-race';
+      await waitFor(() => sent.length === 5, 'wake start before shutdown race');
+      releaseLate = null;
+      inboxReply = () => new Promise(resolve => { releaseLate = resolve; });
+      const shutdownCheck = handlers.get('turn_end')!(toolBatchEvent, ctx);
+      await waitFor(() => releaseLate !== null, 'in-flight list_inbox during wake shutdown race');
+      await handlers.get('agent_settled')!({ aborted: false }, ctx);
+      await handlers.get('session_shutdown')!({}, ctx);
+      await waitFor(() => turnEnds.includes('wake-shutdown-race'), 'wake turn end after shutdown');
+      releaseLate!({ ok: true, result: { messages: [m4], cursor: 4, has_more: false } });
+      await shutdownCheck;
+      expect(sent).toHaveLength(5);
+    } finally {
+      await close();
+    }
+  });
+
+  test('end-to-end Pi SDK + MailboxService: mid-batch mail steers before next model request; ack suppresses wake; ignored hint still wakes via untouched inbox cursor', async () => {
+    const previousHome = process.env.REPO_HARNESS_HOME;
+    const previousKey = process.env[SEAT_MAILBOX_KEY_ENV];
+    const previousUmask = process.umask();
+    const daemonWorkspace = tmpWorkspace('pi-mailbox-e2e');
+    const daemonHome = join(daemonWorkspace, '.repo-harness');
+    const daemonEnv: NodeJS.ProcessEnv = { ...process.env, REPO_HARNESS_HOME: daemonHome };
+    const service = await startMailboxService(daemonEnv, { wake: { mailDebounceMs: 20, heldBackupMs: 50 } });
+    const supervisorKey = readFileSync(service.paths.supervisorKeyPath, 'utf8').trim();
+    const rpcOk = async <T>(key: string, request: Record<string, unknown>): Promise<T> => {
+      const response = await mailboxClientRequestAsync(daemonEnv, key, request);
+      if (!response.ok) throw new Error(`mailbox ${String(request.op)} failed: ${response.error}`);
+      return response.result as T;
+    };
+    const repositoryId = '1186405141';
+    const orch = await rpcOk<{ key: string }>(supervisorKey, {
+      op: 'register_assignment', repository_id: repositoryId, thread_id: 'orchestrator', role: 'orchestrator', host: 'claude',
+    });
+    const worker = await rpcOk<{ key: string }>(supervisorKey, {
+      op: 'register_assignment', repository_id: repositoryId, thread_id: 'issue:4615', role: 'worker', host: 'pi',
+    });
+    process.env.REPO_HARNESS_HOME = daemonHome;
+    process.env[SEAT_MAILBOX_KEY_ENV] = worker.key;
+
+    let action: ((kind: string) => Promise<string>) = async () => 'noop';
+    const f = await fixture({
+      mailboxPollMs: 20,
+      extraEnv: {
+        REPO_HARNESS_HOME: daemonHome,
+        [SEAT_MAILBOX_KEY_ENV]: worker.key,
+        REPO_HARNESS_SEAT: 'worker-neon-xhigh',
+        REPO_HARNESS_SEAT_REPOSITORY: repositoryId,
+      },
+      extraTools: ['mailbox_step'],
+      extraExtensions: [(pi) => {
+        pi.registerTool({
+          name: 'mailbox_step',
+          label: 'Mailbox step',
+          description: 'Drive real mailbox operations during a Pi tool batch',
+          parameters: { type: 'object', properties: { kind: { type: 'string' } }, required: ['kind'] } as never,
+          async execute(_id, params: { kind: string }) {
+            const text = await action(params.kind);
+            return { content: [{ type: 'text', text }], details: {} };
+          },
+        });
+      }],
+    });
+    const sendToWorker = (messageId: string, body: string) => rpcOk(orch.key, {
+      op: 'send',
+      message_id: messageId,
+      recipient: { repository_id: repositoryId, thread_id: 'issue:4615', role: 'worker' },
+      purpose: 'coordinate',
+      body,
+    });
+    const waitFor = async (predicate: () => boolean, label: string): Promise<void> => {
+      const deadline = Date.now() + 4_000;
+      while (!predicate()) {
+        if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`);
+        await Bun.sleep(15);
+      }
+    };
+    try {
+      // 1) Mail arrives during a tool batch -> steer metadata arrives before next model request;
+      // seat reads and acknowledges it during the turn -> no redundant wake after the turn ends.
+      action = async (kind) => {
+        if (kind === 'send-1') {
+          await sendToWorker('msg-ack-1', 'secret-body-must-not-appear-in-hint');
+          return 'sent-1';
+        }
+        if (kind === 'ack-1') {
+          const read = await rpcOk<{ body: string }>(worker.key, { op: 'read', message_id: 'msg-ack-1' });
+          expect(read.body).toBe('secret-body-must-not-appear-in-hint');
+          await rpcOk(worker.key, { op: 'acknowledge', message_id: 'msg-ack-1' });
+          return 'acked-1';
+        }
+        return kind;
+      };
+      f.script.push(
+        assistant([{ type: 'toolCall', id: 'batch-1', name: 'mailbox_step', arguments: { kind: 'send-1' } }], 'toolUse'),
+        assistant([{ type: 'toolCall', id: 'batch-2', name: 'mailbox_step', arguments: { kind: 'ack-1' } }], 'toolUse'),
+        assistant([{ type: 'text', text: 'handled in turn' }], 'stop'),
+      );
+      await f.session.prompt('Run work with mid-turn ack.', { expandPromptTemplates: false });
+      expect(f.providerContexts).toHaveLength(3);
+      const beforeSecondModelCall = JSON.stringify(f.providerContexts[1]);
+      expect(beforeSecondModelCall).toContain('msg-ack-1');
+      expect(beforeSecondModelCall).toContain('purpose=coordinate');
+      expect(beforeSecondModelCall).not.toContain('secret-body-must-not-appear-in-hint');
+      // Wait across multiple wake poll & dispatcher cycles to prove no redundant wake arrives.
+      await Bun.sleep(150);
+      expect(f.providerContexts).toHaveLength(3);
+      expect(customMessages(f.session).some(message => message.role === 'custom' && message.content === '[rh-wake]')).toBe(false);
+      const afterAckDelivery = await rpcOk<MailboxDeliverySnapshot>(supervisorKey, { op: 'read_delivery' });
+      expect(afterAckDelivery.messages.find(message => message.message_id === 'msg-ack-1')?.state).toBe('acknowledged');
+      expect(afterAckDelivery.wakes.filter(wake => wake.message_id === 'msg-ack-1' && wake.state === 'sent')).toHaveLength(0);
+
+      // 2) Mail arrives during a tool batch -> hint arrives, seat ignores it -> normal wake still arrives
+      // after the turn, and UserPromptSubmit.inbox still delivers msg-ignore-2 via the untouched inbox cursor.
+      const contextsBeforeIgnore = f.providerContexts.length;
+      action = async (kind) => {
+        if (kind === 'send-2') {
+          await sendToWorker('msg-ignore-2', 'ignored-hint-body');
+          return 'sent-2';
+        }
+        if (kind === 'ack-2') {
+          await rpcOk(worker.key, { op: 'acknowledge', message_id: 'msg-ignore-2' });
+          return 'acked-2';
+        }
+        return kind;
+      };
+      f.script.push(
+        assistant([{ type: 'toolCall', id: 'batch-3', name: 'mailbox_step', arguments: { kind: 'send-2' } }], 'toolUse'),
+        assistant([{ type: 'text', text: 'ignoring hint for now' }], 'stop'),
+        // Scripted response for the normal wake turn that must arrive after Turn 2 ends:
+        assistant([{ type: 'toolCall', id: 'wake-batch', name: 'mailbox_step', arguments: { kind: 'ack-2' } }], 'toolUse'),
+        assistant([{ type: 'text', text: 'handled on normal wake' }], 'stop'),
+      );
+      await f.session.prompt('Run work and ignore mid-turn hint.', { expandPromptTemplates: false });
+      const secondTurnModel2 = JSON.stringify(f.providerContexts[contextsBeforeIgnore + 1]);
+      expect(secondTurnModel2).toContain('msg-ignore-2');
+      expect(secondTurnModel2).not.toContain('ignored-hint-body');
+
+      // Normal wake must start Turn 3 after Turn 2 settles.
+      await waitFor(() => f.providerContexts.length >= contextsBeforeIgnore + 4, 'normal wake turn after ignored hint');
+      await f.session.agent.waitForIdle();
+      const wakeContext = JSON.stringify(f.providerContexts[contextsBeforeIgnore + 2]);
+      expect(wakeContext).toContain('[rh-wake]');
+      // UserPromptSubmit.inbox delivers msg-ignore-2 because the hint never moved the persisted normal inbox cursor.
+      expect(f.bridges[0]!.outputs.some(output =>
+        output.event === 'UserPromptSubmit' && (output.additional_context ?? '').includes('msg-ignore-2'))).toBe(true);
+      const afterWakeDelivery = await rpcOk<MailboxDeliverySnapshot>(supervisorKey, { op: 'read_delivery' });
+      expect(afterWakeDelivery.messages.find(message => message.message_id === 'msg-ignore-2')?.state).toBe('acknowledged');
+    } finally {
+      await f.close();
+      await service.close();
+      process.umask(previousUmask);
+      if (previousHome === undefined) delete process.env.REPO_HARNESS_HOME;
+      else process.env.REPO_HARNESS_HOME = previousHome;
+      if (previousKey === undefined) delete process.env[SEAT_MAILBOX_KEY_ENV];
+      else process.env[SEAT_MAILBOX_KEY_ENV] = previousKey;
+      rmSync(daemonWorkspace, { recursive: true, force: true });
     }
   });
 });
