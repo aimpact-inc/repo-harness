@@ -49,7 +49,7 @@ rh init
 
 ## 完整文档
 
-本页是简要入口。英文 [README.md](README.md) 涵盖工作原理、设计原则、命令速查、Operator console、Skills 与支持宿主；安装细节、升级清理、验收 review、hooks、MCP 与维护者参考见 [使用指南](docs/usage.md)，变更记录见 [Changelog](docs/CHANGELOG.md)。
+本页是简要入口。英文 [README.md](README.md) 涵盖工作原理、设计原则、命令速查、Operator console、Skills 与支持宿主；安装细节、升级清理、验收 review、hooks 与维护者参考见 [使用指南](docs/usage.md)，变更记录见 [Changelog](docs/CHANGELOG.md)。
 
 ## 许可证
 

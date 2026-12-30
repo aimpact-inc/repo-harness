@@ -49,7 +49,7 @@ rh init
 
 ## Tam dokümantasyon
 
-Bu sayfa kısa bir özet girişidir. Çalışma mantığı, tasarım ilkeleri, komut özeti, Operator console, skill'ler ve desteklenen host'lar İngilizce [README.md](README.md) dosyasındadır. Ayrıntılı kurulum, güncelleme, kabul incelemesi, hook'lar, MCP ve geliştirici başvurusu için [kullanım kılavuzuna](docs/usage.md), sürüm geçmişi için [Changelog](docs/CHANGELOG.md) dosyasına bakın.
+Bu sayfa kısa bir özet girişidir. Çalışma mantığı, tasarım ilkeleri, komut özeti, Operator console, skill'ler ve desteklenen host'lar İngilizce [README.md](README.md) dosyasındadır. Ayrıntılı kurulum, güncelleme, kabul incelemesi, hook'lar ve geliştirici başvurusu için [kullanım kılavuzuna](docs/usage.md), sürüm geçmişi için [Changelog](docs/CHANGELOG.md) dosyasına bakın.
 
 ## Lisans
 

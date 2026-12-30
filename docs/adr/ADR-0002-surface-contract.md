@@ -20,7 +20,7 @@ appliesTo:
 ## Context
 
 #1287 splits repo-harness into a core and plugins. A surface plugin shows core
-state to a person or to another agent: the operator console and MCP. The plugin
+state to a person or to another agent: the operator console. The plugin
 rules of #1287 require that a plugin reads core state, owns no authoritative
 data, and keeps no second copy. This ADR fixes how a surface reads.
 
@@ -91,10 +91,10 @@ Event decoder, `assertBotEvent`, lives in the Event contract file above.
 
 ### Acts
 
-An act changes state, so it is outside this contract. Operator POST routes,
-the MCP `publication_merge` tool, and the MCP write tools are acts. Each act
-calls a core command. `worktrees_cleanup` deletes worktrees, so it must call
-the core worktree command, not raw git. #1287 step 1e checks this.
+An act changes state, so it is outside this contract. Operator POST routes
+are acts. Each act calls a core command. `worktrees_cleanup` deletes worktrees,
+so it must call the core worktree command, not raw git. #1287 step 1e checks
+this.
 
 ## Consequences
 
@@ -110,14 +110,9 @@ the core worktree command, not raw git. #1287 step 1e checks this.
   `task-agent-host` internals (#1640).
 - The `archctx` constraint `constraint.surface.plugin-internals` fails
   `Required / CI` on any new import of `task-agent-host` or `archctx-closure`
-  internals from `operator`, `mcp-sidecar`, or `task-fleet` (#1594, #1640).
+  internals from `operator` or `task-fleet` (#1594, #1640).
 - A contract module (`src/core/surface/`) and a shared error type come with
   step 1e, when the import rule has more than one consumer.
-- The MCP readiness tool does not decode: it gets a typed value in the same
-  process, so no boundary exists.
-- Remaining MCP reads tracked under #1353 S3: `harness_status` has no version,
-  `list_workflow_files` and `read_workflow_file` return raw `.ai/harness/*`
-  files, and `latest_checks` orders evidence by file time.
 
 ## Retired Options
 
@@ -128,6 +123,9 @@ the core worktree command, not raw git. #1287 step 1e checks this.
 - **ChatGPT surface and MCP planner write tools (#1354)**: the ChatGPT bridge
   and MCP planner write tools were deleted rather than maintained as an
   additional surface.
+- **`rh mcp` sidecar (#4646)**: the local MCP server, its read and write tools
+  and the `mcp` plugin were removed, so the operator console is the one surface
+  plugin. `rh mail mcp` stays: it sends mailbox requests and projects no state.
 - **`src/core/sessions/task-sessions.ts` (#1594)**: removed when
   `component.execution-primitives.task-session-record`
   (`src/effects/terminal/task-session-record.ts`) became the sole core-tier
