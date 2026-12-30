@@ -1,46 +1,25 @@
 name: Desktop
 
 # Desktop packages include the CLI from this checkout.
+# A PR that changes desktop/ runs the Linux checks and builds no package. The three
+# packages run on the daily schedule, where ci-report.yml opens a repair issue for a
+# failure, and on a manual dispatch for a release head. ci.yml must not call this
+# workflow: merge readiness cannot place the jobs of a workflow that has a `uses` job.
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'desktop/**'
       - '.github/workflows/desktop.yml'
-      - 'src/**'
-      - 'bun.lock'
-      - 'assets/herdr/github-events/bot-event.mjs'
-      - 'assets/herdr/github-events/bot-event.d.mts'
-      - 'assets/review-hazards.v1.json'
-      - 'assets/review-high-list.v1.json'
-      - 'assets/skill-commands/manifest.json'
-      - 'assets/plan-map.json'
-      - 'assets/tool-catalog.v1.json'
-      - 'docs/design/operator-console/design-system/tokens.json'
-      - 'package.json'
-  push:
-    branches: [main]
-    paths:
-      - 'desktop/**'
-      - '.github/workflows/desktop.yml'
-      - 'src/**'
-      - 'bun.lock'
-      - 'assets/herdr/github-events/bot-event.mjs'
-      - 'assets/herdr/github-events/bot-event.d.mts'
-      - 'assets/review-hazards.v1.json'
-      - 'assets/review-high-list.v1.json'
-      - 'assets/skill-commands/manifest.json'
-      - 'assets/plan-map.json'
-      - 'assets/tool-catalog.v1.json'
-      - 'docs/design/operator-console/design-system/tokens.json'
-      - 'package.json'
+  schedule:
+    - cron: '47 19 * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: desktop-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -54,6 +33,7 @@ defaults:
 jobs:
   macos:
     name: Desktop / macOS
+    if: github.event_name != 'pull_request'
     runs-on: macos-15-intel
     timeout-minutes: 120
     steps:
@@ -102,6 +82,7 @@ jobs:
 
   windows:
     name: Desktop / Windows
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 120
     steps:
@@ -190,12 +171,16 @@ jobs:
       - run: bun install --frozen-lockfile
         working-directory: .
       - run: bun install --frozen-lockfile
+      - run: bun run check:ui
       - run: bun run typecheck
       - run: bun run test
-      - run: bun run build
+      - if: github.event_name != 'pull_request'
+        run: bun run build
       - name: Package Linux app
+        if: github.event_name != 'pull_request'
         run: bun run package:linux --out "$RUNNER_TEMP/package"
       - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
         with:
           name: repo-harness-desktop-linux
           path: ${{ runner.temp }}/package/*.tar.gz

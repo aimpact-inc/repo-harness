@@ -69,12 +69,24 @@ function plan(prs: BoardPullRequestV1[], comments: BoardCommentPageV1 = page(), 
 }
 const label = (decisions: readonly ReviewDecisionV1[]) => decisions.map(decision => decision.action === 'skip' ? `${decision.pr}:${decision.reason}` : `${decision.pr}:start`);
 
-test('a ready, green pull request starts; every other state is skipped with its reason', () => {
+test('a ready pull request starts; every other state is skipped with its reason', () => {
   expect(label(plan([
     pr(1), pr(2, { is_draft: true }), pr(3, { required_check: { status: 'failure', completed_at: '', contexts: [] } }),
     pr(4, { acceptance: { status: 'accepted', via: 'record', accepted_at: '', evidence_url: '' } }), pr(5, { tier: 'low' }), pr(6, { state: 'closed' }),
     pr(7, { acceptance: { status: 'unknown', reason: 'comments_truncated', evidence_url: null } }),
-  ]))).toEqual(['1:start', '2:draft', '3:ci_not_green', '4:accepted', '5:accepted', '6:not_open', '7:acceptance_unknown']);
+    pr(8, { required_check: { status: 'unavailable', reason: 'protection_unreadable' } }),
+  ]))).toEqual(['1:start', '2:draft', '3:ci_failed', '4:accepted', '5:accepted', '6:not_open', '7:acceptance_unknown', '8:ci_unavailable']);
+});
+
+test('a review starts while Required / CI still runs', () => {
+  const running = (status: 'pending' | 'missing') => ({ status, contexts: [{ name: 'Required / CI', status }] }) as const;
+  const failedWhile = (status: 'pending' | 'missing') => ({ status, contexts: [{ name: 'Required / CI', status: 'failure' }, { name: 'Lint', status }] }) as const;
+  expect(label(plan([
+    pr(1, { required_check: running('pending') }), pr(2, { required_check: running('missing') }),
+    pr(3, { tier: 'medium', writer_family: 'anthropic', required_check: running('missing') }),
+    pr(4, { tier: 'low', required_check: running('missing') }), pr(5, { is_draft: true, required_check: running('missing') }),
+    pr(6, { required_check: failedWhile('pending') }), pr(7, { required_check: failedWhile('missing') }),
+  ]))).toEqual(['1:start', '2:start', '3:start', '4:accepted', '5:draft', '6:ci_failed', '7:ci_failed']);
 });
 
 const seatsOf = (decision: ReviewDecisionV1 | undefined) => decision?.action === 'start' ? decision.seats.map(entry => entry.seat) : [];
@@ -1673,10 +1685,10 @@ test('draft PRs wait for ready and preserve merge holds', () => {
     ], priorRecord)[0]).toMatchObject({ pr: 11, action: 'skip', reason: 'draft' });
   }
 
-  // Round 2 on ready PR skips as ci_not_green until Required / CI succeeds, then starts Round 2.
+  // Round 2 on a ready PR waits while Required / CI is failed, then starts.
   expect(plan([
     pr(11, { is_draft: false, base_ref: 'main', tier: 'medium', writer_family: 'anthropic', required_check: redRequired }),
-  ], priorRecord)[0]).toMatchObject({ pr: 11, action: 'skip', reason: 'ci_not_green' });
+  ], priorRecord)[0]).toMatchObject({ pr: 11, action: 'skip', reason: 'ci_failed' });
   expect(plan([
     pr(11, { is_draft: false, base_ref: 'main', tier: 'medium', writer_family: 'anthropic', required_check: greenRequired }),
   ], priorRecord)[0]).toMatchObject({ pr: 11, action: 'start', round: 2 });
