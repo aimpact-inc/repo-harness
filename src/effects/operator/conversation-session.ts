@@ -285,6 +285,19 @@ function hidden(value: Record<string, unknown>): boolean {
     || value.phase === 'analysis' || (value.channel != null && value.channel !== 'final' && value.channel !== 'commentary');
 }
 
+// Claude Code writes text absorbed during a turn as a `queued_command` attachment with no `user` row.
+function claudeTypedMidTurnPrompt(row: Record<string, unknown>): unknown {
+  const { attachment } = row;
+  if (!isRecord(attachment) || attachment.type !== 'queued_command' || hidden(attachment)) return null;
+  if (attachment.commandMode !== 'prompt' || attachment.humanTurn !== true) return null;
+  if (attachment.textNotTyped === true || attachment.rowSource != null) return null;
+  if (attachment.recipient != null && attachment.recipient !== 'all') return null;
+  if (!isRecord(attachment.origin) || attachment.origin.kind !== 'human') return null;
+  const { prompt } = attachment;
+  if (typeof prompt === 'string') return prompt.trim() === '' ? null : prompt;
+  return Array.isArray(prompt) && prompt.length > 0 ? prompt : null;
+}
+
 // The shared evidence adapter does not retain host visibility flags. Check them on the
 // original envelope and blank thinking before decoding. The adapter owns all part formats.
 function admitRecord(job: Job, cwd: string, row: Record<string, unknown>): boolean {
@@ -300,7 +313,7 @@ function admitRecord(job: Job, cwd: string, row: Record<string, unknown>): boole
     if (Array.isArray(row.tool_calls)) row.tool_calls = row.tool_calls.filter(call => isRecord(call) && !hidden(call));
     return row.type === 'USER_INPUT' || row.type === 'PLANNER_RESPONSE';
   }
-  const message = runtime === 'codex' ? row.payload : row.message;
+  let message = runtime === 'codex' ? row.payload : row.message;
   if (runtime === 'codex') {
     check(row.type !== 'session_meta');
     if (!isRecord(message)) return false;
@@ -312,6 +325,12 @@ function admitRecord(job: Job, cwd: string, row: Record<string, unknown>): boole
   } else if (runtime === 'pi') {
     check(row.type !== 'session');
     if (row.type !== 'message') return false;
+  } else if (row.type === 'attachment') {
+    const prompt = claudeTypedMidTurnPrompt(row);
+    if (prompt === null) return false;
+    check(row.sessionId === native && row.cwd === cwd);
+    message = { role: 'user', content: prompt };
+    row.message = message;
   } else {
     if (row.type !== 'user' && row.type !== 'assistant') return false;
     check(row.sessionId === native && row.cwd === cwd);

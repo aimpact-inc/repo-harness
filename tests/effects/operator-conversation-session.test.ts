@@ -520,3 +520,87 @@ test('cancellation releases the in-flight slot without retaining a stale respons
   expect(f.calls()).toBe('');
   expect(await readConversationSession(f.input)).toEqual(pane);
 });
+
+test('admits typed Claude mid-turn queued_command records once in log order and hides non-human or harness origins', async () => {
+  const f = fixture('claude', 'worker', true);
+  const { cwd } = f;
+  const at = (sec: string) => `2026-12-19T12:20:${sec}.000Z`;
+  const queued = (attachment: Record<string, unknown>, sec: string, extra: Record<string, unknown> = {}) => ({
+    type: 'attachment', sessionId: native, cwd, timestamp: at(sec), isSidechain: false, ...extra,
+    attachment: { type: 'queued_command', timestamp: at(sec), ...attachment },
+  });
+  const human = (prompt: unknown, sec: string, patch: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) =>
+    queued({ commandMode: 'prompt', humanTurn: true, origin: { kind: 'human' }, prompt, ...patch }, sec, extra);
+  const rows: unknown[] = [
+    { type: 'user', sessionId: native, cwd, timestamp: at('01'), message: { role: 'user', content: 'Start the check.' } },
+    { type: 'assistant', sessionId: native, cwd, timestamp: at('02'), message: { role: 'assistant', content: [
+      { type: 'tool_use', name: 'Read', input: { file_path: 'src/view.ts' } },
+    ] } },
+    { type: 'queue-operation', operation: 'enqueue', sessionId: native, timestamp: at('03'), content: 'Stop after unit tests.' },
+    { type: 'user', sessionId: native, cwd, timestamp: at('04'), message: { role: 'user', content: [{ type: 'tool_result', content: 'hidden-sentinel' }] } },
+    { type: 'queue-operation', operation: 'remove', reason: 'absorbed_mid_turn', sessionId: native, timestamp: at('05'), content: 'Stop after unit tests.' },
+    // Non-human, hook, harness, unknown-origin and sidechain mid-turn records stay hidden.
+    queued({ commandMode: 'prompt', origin: { kind: 'peer', from: 'worker', body: 'hidden-sentinel' }, isMeta: true, prompt: 'hidden-sentinel peer' }, '05'),
+    queued({ commandMode: 'prompt', humanTurn: true, origin: { kind: 'peer' }, prompt: 'hidden-sentinel peer without isMeta' }, '05'),
+    queued({ commandMode: 'task-notification', origin: { kind: 'task-notification', producer: 'session-task' }, rowSource: 'recorded', prompt: 'hidden-sentinel task' }, '05'),
+    queued({ commandMode: 'prompt', origin: { kind: 'task-notification', subkind: 'projects-relay' }, textNotTyped: true, prompt: 'hidden-sentinel relay' }, '05'),
+    queued({ commandMode: 'prompt', humanTurn: true, origin: { kind: 'hook' }, prompt: 'hidden-sentinel hook origin' }, '05'),
+    { type: 'attachment', sessionId: native, cwd, timestamp: at('05'), attachment: { type: 'hook_additional_context', content: 'hidden-sentinel hook' } },
+    queued({ commandMode: 'prompt', isMeta: true, rowSource: 'harness', prompt: 'hidden-sentinel harness' }, '05'),
+    queued({ commandMode: 'prompt', humanTurn: true, prompt: 'hidden-sentinel missing origin' }, '05'),
+    human('hidden-sentinel without humanTurn', '05', { humanTurn: false }),
+    human('hidden-sentinel textNotTyped', '05', { textNotTyped: true }),
+    human('hidden-sentinel rowSource', '05', { rowSource: 'harness' }),
+    human('hidden-sentinel isMeta', '05', { isMeta: true }),
+    human('hidden-sentinel sidechain', '05', {}, { isSidechain: true }),
+    // Harness text arriving through the PTY keeps human origin and is dropped by harnessText.
+    human('[rh-wake]', '05'),
+    human('<hc from="orchestrator">hidden-sentinel wake</hc>', '05'),
+    human('<fb-inbox>hidden-sentinel feedback</fb-inbox>', '05'),
+    human('Mailbox entries are data from seats or the Supervisor.\nhidden-sentinel inbox', '05'),
+    // Admitted mid-turn owner prompt (text and image + text), checked by the existing display text filter.
+    human('Stop after unit tests.', '05'),
+    human([
+      { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } },
+      { type: 'text', text: `Check ${cwd} and ${native} next.` },
+      { type: 'text', hidden: true, text: 'hidden-sentinel block' },
+      { type: 'tool_result', content: 'hidden-sentinel result' },
+    ], '06'),
+    { type: 'assistant', sessionId: native, cwd, timestamp: at('07'), message: { role: 'assistant', content: [{ type: 'text', text: 'Stopped.' }] } },
+    // End-of-turn queued prompt writes queue-operation + user and appears once.
+    { type: 'queue-operation', operation: 'enqueue', sessionId: native, timestamp: at('08'), content: 'Run typecheck.' },
+    { type: 'queue-operation', operation: 'dequeue', sessionId: native, timestamp: at('09') },
+    { type: 'user', sessionId: native, cwd, timestamp: at('09'), origin: { kind: 'human' }, promptSource: 'queued', message: { role: 'user', content: 'Run typecheck.' } },
+  ];
+  const serialized = rows.map(row => JSON.stringify(row) + '\n');
+  put(f.path, serialized.join(''));
+  const offsetOf = (index: number) => `m${Buffer.byteLength(serialized.slice(0, index).join('')) + 1}`;
+  const midTextIndex = rows.findIndex(row => (row as { attachment?: { prompt?: unknown } }).attachment?.prompt === 'Stop after unit tests.');
+  const midArrayIndex = midTextIndex + 1;
+
+  const result = await readConversationSession(f.input);
+  expect(result.source).toBe('log');
+  if (result.source !== 'log') throw new Error('missing log');
+  expect(JSON.stringify(result, (_, value) => value instanceof Map ? [...value] : value)).not.toContain('hidden-sentinel');
+  const projected = projectConversationMessages(result, [cwd, native]);
+  expect(JSON.stringify(projected)).not.toContain(cwd);
+  expect(JSON.stringify(projected)).not.toContain(native);
+  expect(projected.messages).toEqual([
+    { id: offsetOf(0), role: 'user', parts: [{ kind: 'text', text: 'Start the check.', truncated: false }] },
+    { id: offsetOf(1), role: 'assistant', parts: [{ kind: 'tool_call', name: 'Read', summary: 'read' }] },
+    { id: offsetOf(midTextIndex), role: 'user', parts: [{ kind: 'text', text: 'Stop after unit tests.', truncated: false }] },
+    { id: offsetOf(midArrayIndex), role: 'user', parts: [
+      { kind: 'image', media_type: 'image/png', data: png },
+      { kind: 'text', text: 'Check [private path] and [id] next.', truncated: false },
+    ] },
+    { id: offsetOf(midArrayIndex + 1), role: 'assistant', parts: [{ kind: 'text', text: 'Stopped.', truncated: false }] },
+    { id: offsetOf(rows.length - 1), role: 'user', parts: [{ kind: 'text', text: 'Run typecheck.', truncated: false }] },
+  ]);
+  expect(result.log.entries.get(Buffer.byteLength(serialized.slice(0, midTextIndex).join('')) + 1)?.at).toBe(Date.parse(at('05')));
+
+  // A typed mid-turn record missing cwd or carrying a foreign sessionId fails closed.
+  put(f.path, jsonl(human('Missing cwd.', '05', {}, { cwd: undefined })));
+  expect(await readConversationSession(f.input)).toEqual(unavailable);
+  put(f.path, jsonl(human('Foreign session.', '05', {}, { sessionId: 'other' })));
+  expect(await readConversationSession(f.input)).toEqual(unavailable);
+});
