@@ -220,6 +220,7 @@ import { markedBlockLayout } from "./src/src/core/host-config/marked-block";
 import { hostConfigPaths, readLedger, writeLedger } from "./src/src/effects/host-config/store";
 import { observeEntryIdentity, observePathEntry } from "./src/src/effects/host-config/whole-path";
 import { pathRecordIsCurrent } from "./src/src/effects/host-config/path-records";
+import { isRetiredPluginId } from "./src/src/core/skill-surface/plugin-manifest";
 
 const home = realpathSync(process.env.HOME!);
 const claude = join(home, ".claude");
@@ -233,6 +234,7 @@ const userAgent = Buffer.from("---\nname: rehearsal-user\ndescription: Keep my n
 const watched = join(import.meta.dir, "watched.json");
 const baseline = join(import.meta.dir, "baseline.json");
 const retiring = join(import.meta.dir, "retiring.json");
+const installState = join(home, ".repo-harness/install-state.json");
 const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
 /** The skills that the candidate no longer ships. */
 const retiredNames = new Set<string>(json(join(import.meta.dir, "src/assets/skill-commands/manifest.json")).retiredPackages.map((entry: { name: string }) => entry.name));
@@ -300,6 +302,8 @@ function age() {
   // Each one is unchanged here, so the update must remove the entry and its record.
   const unchanged = Object.keys(records).filter(path => retiredNames.has(basename(path)) && pathRecordIsCurrent(path, records[path]));
   writeFileSync(retiring, JSON.stringify(unchanged));
+  const retiredPlugins = json(installState).plugins.filter(isRetiredPluginId);
+  state(`retired plugins that the update must drop: ${retiredPlugins.join(", ") || "none"}`);
   state(`retired skills that the update must remove: ${unchanged.join(", ") || "none"}`);
 
   if (process.platform === "darwin") {
@@ -341,6 +345,8 @@ function checkRetired(paths: string[]) {
   const records = readLedger(hostConfigPaths(process.env)).paths;
   const stay = expected.filter(path => present(path) || records[path]);
   assert(!stay.length, `unchanged retired skills or their records stay: ${stay.join(", ")}`);
+  const plugins: string[] = json(installState).plugins;
+  assert(plugins.length > 0 && !plugins.some(isRetiredPluginId), `retired plugins stay: ${plugins.join(", ")}`);
   const lost = paths.filter(path => !present(path) && !expected.includes(path));
   assert(!lost.length, `update removed: ${lost.join(", ")}`);
 }
