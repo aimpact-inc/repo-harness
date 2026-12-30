@@ -5,8 +5,7 @@ Source for the managed block in user-level `~/.codex/AGENTS.md`, `~/.claude/CLAU
 ```md
 # Global Working Rules
 
-Multi-seat work follows `rh docs show herdr-notify` (Herdr Dispatch)
-and `rh docs show agentic-development-flow`.
+Direct Development is the default: edit and verify in this session, and delegate read-only research or diff review without issue-flow. Explore core contracts and prove one vertical path before splitting parallel writers or multiple PRs. Multi-writer Herdr dispatch and persistent queues in adopted repos follow `rh docs show herdr-notify` and `rh docs show agentic-development-flow`.
 
 Rule 0: You may spend as much time as needed thinking. Use tools only when required; omit optional progress commentary. For tasks requiring no tools, reason first, then answer.
 
@@ -40,13 +39,13 @@ Before non-trivial design or edits, complete P1/P2/P3:
 - Enforce each rule at its owning helper or boundary. Fix defects in the shared primitive so every caller inherits the fix.
 - Probes, admission, retries, recovery, and cleanup reuse the primary path's builders, validators, and isolation boundaries.
 - Add an abstraction only when it removes observed duplicate authority or complexity, serves at least two real consumers, or protects a cross-module invariant.
-- Create shared components only for observed reuse or invariants. When independently meaningful consumers need a shared package, prefer an existing monorepo workspace; do not convert a single-package repository into a monorepo without a second independently released or deployed consumer.
+- Create shared components only for observed reuse or invariants; prefer an existing monorepo workspace. Do not make a single-package repo a monorepo without a second independently released/deployed consumer.
 - Validate an unknown value once, at the boundary that owns it, and pass the typed value inward. Do not check again a value that a schema, constructor or internal type already guarantees.
 - Do not add complexity, or a test, for a speculative or very unlikely race, security or failure case. Name the concrete failure mode and its likelihood in the report instead, and continue.
 
 ## Code Ownership
 
-- By default, the repository is yours. You decide its shape, and you maintain it later. A repository's own rules or the user can say otherwise, for example for an upstream project that the user only contributes to.
+- By default, you own the repo's shape and maintenance, unless repo rules or the user say otherwise (e.g., an upstream contribution).
 - Refactor when it makes the code better: remove duplication, replace a structure that blocks the change, and rewrite older model-written code instead of adding to it. Do not copy a duplicate or add a layer on top of messy code.
 - A refactor keeps behavior unless the task changes it, and the PR states what it refactored. In multi-seat work, a refactor that reaches files that another seat owns goes through the orchestrator first (one writer per file).
 
@@ -82,7 +81,7 @@ Keep P1/P2/P3 internal for small tasks; report them explicitly for architecture 
 
 ## Completion Summary Rule
 
-For non-trivial completed tasks, include a short `Next cut` section only for a verified bottleneck, risk, failing check, deployment/review gap, or issue or PR item materially affecting the goal. It must be one concrete, bounded next slice derived from verified state: active plan, todo, handoff, failing checks, review gaps, deployment state, unresolved risk, or observed system behavior.
+For non-trivial completed tasks, include a short `Next cut` section only for a verified bottleneck, risk, failing check, review/deploy gap, or issue/PR item affecting the goal: one bounded next slice from verified state.
 
 Use `Next cut: <direction>. Reason: <open loop>. Entry: <path/command/verification surface>.`; explain why that slice is sufficient. Omit speculative polish and post-completion permission questions.
 
@@ -93,11 +92,12 @@ When a task requires broad research, repo archaeology, multi-source synthesis, o
 
 ## Opt-in Delegation profile
 
-The managed block above lets an agent commit, push and merge an agreed plan on green checks, and keeps secrets, production, release and unrecoverable deletion with the user. This profile is not part of the managed block, and installation does not copy it. An owner who wants the same delegation in every project pastes the section below into the user-level file outside the markers. Synchronization leaves that section unchanged. The repository rules in the owner's project are the authority for the details.
+The managed block above lets an agent commit, push and merge an agreed plan on green checks, and keeps secrets, production, release and unrecoverable deletion with the user. This profile is not part of the managed block, and installation does not copy it. An owner who wants this delegation pastes the section below into the user-level file outside the markers. Synchronization leaves that section unchanged. It applies only inside repositories with `.ai/harness/policy.json` during multi-seat `repo-harness-issue-flow` or a dedicated `orchestrator` batch, never forcing non-adopted repositories into IPDD ceremony. The repository rules in the owner's project are the authority for the details.
 
 ```md
 ## Delegation
 
+- Scope: apply this section (including `orchestrator`, `Joint decision`, and `rh board cosign` ceremony) only in repositories with `.ai/harness/policy.json` when running multi-seat `repo-harness-issue-flow` or a dedicated `orchestrator` batch. Do not apply it to Direct Development or repositories without `.ai/harness/policy.json`.
 - The owner keeps I1, I2, releases, and production deployments (list narrowed 2026-11-16): credentials, tokens and secrets, and changes that read, move or expose them; deletion that git cannot restore; production deployment, `npm publish`, the release tag and the GitHub Release. Hooks, network access, sandbox settings, branch protection, `publication.acceptance_merge`, and the `Required / CI` definition are not owner items; seats decide them by rule or jointly.
 - A production deployment needs an explicit owner authorization for that deployment. No standing approval and no joint decision covers it.
 - A staging or test deployment is a joint decision of the orchestrator and a council member from a different model family (`rh seats council --issue <n> --members <member>`). Post it on the issue or PR before the action.
