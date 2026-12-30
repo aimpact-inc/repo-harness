@@ -160,51 +160,85 @@ const FLAG_ITEM = String.raw`(?<item>\\*["']\s*,\s*)`;
 const QUOTES = String.raw`(?:\\*["'])+`;
 // The start of the value in `--token x` or `--api-key="x"`.
 const SECRET_FLAG = new RegExp(String.raw`${FLAG_START}--?(?:[a-z0-9]+[-_])*(?:token|secret|password|passwd|passphrase|api[-_]?key|credentials?)`
-  + String.raw`(?:=|${FLAG_ITEM}|(?=(?<gap>(?:[ \t]|\\+[\nnt])+))\k<gap>(?<![ \t](?=-)))(?<open>\$?${QUOTES})?`, 'giu');
+  + String.raw`(?:=|${FLAG_ITEM}|(?=(?<gap>(?:[ \t]|\\+[\nnt])+))\k<gap>(?<![ \t](?=-)))(?<open>(?:\\*\$)?${QUOTES})?`, 'giu');
 // The start of the value in a curl header, for example `-H "x-api-key: ` or `-sH "X-Auth-Token: `.
 const HEADER_NAME = String.raw`(?:[a-z0-9]+[-_])*(?:[a-z0-9]*(?:token|secret|password|passwd|passphrase|key|credentials?|authorization|auth|jwt)|pat)[ \t]*`;
 const SECRET_HEADER = new RegExp(String.raw`${FLAG_START}(?:-[a-z0-9]{0,64}H|--(?:proxy-)?header)(?:=|${FLAG_ITEM}|(?:[ \t]|\\+[\nnt])*)`
-  + String.raw`(?:\$?(?<open>${QUOTES})[ \t]*${HEADER_NAME}(?<shut>\k<open>)?|${HEADER_NAME}):[ \t]*`, 'giu');
-// Quotes before `,`, `}`, `]` or the end of the line end a JSON string.
-const JSON_END = String.raw`(?:\\*["'])*(?:"|(?<!\\)')(?:[ \t]*$|\s*[,}\]])`;
+  + String.raw`(?:(?:\\*\$)?(?<open>${QUOTES})[ \t]*${HEADER_NAME}(?<shut>\k<open>)?|${HEADER_NAME}):[ \t]*`, 'giu');
 // The first part of a bare value, and the parts without a space that a shell joins to a value. The lookahead takes a whole run of quotes.
 const VALUE_FIRST = new RegExp(String.raw`^(?:\$\([^)]*\)|(?=(${QUOTES}))\1(?:(?!\1)(?:\\.|[^\\\n]))*\1|\\+[^\s"'\\]|\\+ |[^\s"'\\])`, 'u');
-const VALUE_JOINED = new RegExp(String.raw`^(?:\$\([^)]*\)|(?!${JSON_END})(?=(${QUOTES}))\1(?:(?!\1)\S)*\1|\\+[^\s"'\\]|\\+ |[^\s"'\\])*`, 'u');
-const VALUE_END = new RegExp(String.raw`^(?:\s|$|${JSON_END})`, 'u');
-// A value with a flag in it: the end of the value is not certain.
-const NEXT_FLAG = /(?:^|[^\w:-]|\\[nrt])-|:--/u;
+// `stop` is the end of the string around the command.
+const valueParts = (stop: string) => ({
+  joined: new RegExp(String.raw`^(?:\$\([^)]*\)|(?!${stop})(?=(${QUOTES}))\1(?:(?!\1)[^\s\\])*\1|\\+[^\s"'\\]|\\+ |[^\s"'\\])*`, 'u'),
+  end: new RegExp(String.raw`^(?:\s|$|${stop})`, 'u'),
+});
+const STRING_END = String.raw`(?:[ \t]*$|\s*[,}\]])`;
+const VALUE_PARTS = new Map([
+  ['', valueParts('(?!)')],
+  ['"', valueParts(String.raw`(?:\\+["']|')*"${STRING_END}`)],
+  ["'", valueParts(String.raw`(?:\\+["']|")*'${STRING_END}`)],
+]);
+// A value with a flag or an open command substitution in it: the end of the value is not certain.
+const NEXT_FLAG = /(?:^|[^\w:-]|\\[nrt])-|:--|^(?:\\*["'])*`[^`]*$/u;
+// `$'a\'b'`: a backslash can hide the closing quote, so the end of the value is not certain.
+const ANSI_ESCAPE = /\$\\*'.*\\/su;
+// A flag value in single quotes, for example `'$x'`, and `"<x>"` or `"[x]"` are not references.
+const FLAG_LITERAL = /^(?:\\*")*(?:\\*'|(?<=")[<[])/u;
 const HEADER_SCHEME = /^(?:token|bearer|basic)[ \t]+(?=\S)/iu;
-// A value that is only a variable, a `<placeholder>` or a mask stays readable.
-const REFERENCE = /^(?:(?:token|bearer|basic)[ \t]+)?(?:\$[a-z_]\w*|\$\{[a-z_]\w*\}|\$\([^)]*\)|<[^<>]*>|\[[^[\]]*\])[;)]*$/iu;
+// A value that is only a variable, a `<placeholder>` or a mask stays readable. The quotes next to it are a pair.
+const REFERENCE_BODY = String.raw`(?:(?:token|bearer|basic)[ \t]+)?(?:\$[a-z_]\w*|\$\{[a-z_]\w*\}|\$\([^)]*\)|<[^<>"'\\]*>|\[[^[\]"'\\]*\])`;
+const REFERENCE = new RegExp(String.raw`^(?:\\*["'])*?(?:(\\*["'])${REFERENCE_BODY}\1(?:\\*["'])*|${REFERENCE_BODY})$`, 'iu');
 
-/** Masks the value after each start and keeps the quotes of a header. When the end of a value is not certain, the mask covers the rest of the line. */
+/** Masks the value after each start and keeps the quotes of a header and of a list item. When the end of a value is not certain, the mask covers the rest of the line. */
 function maskValues(text: string, starts: RegExp): string {
   let out = '';
   let from = 0;
+  // The quote of the string that is open at `seen`, on its own line.
+  let around = '';
+  let seen = 0;
   starts.lastIndex = 0;
   for (let start = starts.exec(text); start !== null; start = starts.exec(text)) {
     const { open = '', shut, item } = start.groups ?? {};
     const at = starts.lastIndex;
     const line = /^(?:\\\n|.)*/u.exec(text.slice(at))![0];
-    const quote = shut === undefined ? open.replace('$', '') : '';
-    // A backslash is literal in single quotes.
-    const escape = quote.endsWith("'") ? 1 : 2;
+    for (; seen < start.index; seen++) {
+      const char = text[seen]!;
+      if (char === '\n') around = '';
+      else if (char === '\\' && around !== "'" && text[seen + 1] !== '\n') seen++;
+      else if (around === '' ? char === '"' || char === "'" : char === around) around = around === '' ? char : '';
+    }
+    const { joined, end: valueEnd } = VALUE_PARTS.get(around)!;
+    const quote = shut === undefined ? open.replace(/^\\*\$/u, '') : '';
+    const depth = quote.search(/[^\\]/u);
     let end = 0;
-    while (quote !== '' && end < line.length && !line.startsWith(quote, end)) end += line[end] === '\\' ? escape : 1;
+    while (quote !== '' && end < line.length && !line.startsWith(quote, end)) {
+      // A backslash is literal in single quotes. In double quotes, the number of backslashes tells if a quote is part of the value.
+      const run = quote.endsWith("'") ? 0 : /^\\*/u.exec(line.slice(end, end + 256))![0].length;
+      end += run === 0 ? 1 : run % (2 * depth + 2) === depth && line.startsWith(quote, end + run - depth) ? run - depth : run + 1;
+    }
+    end = Math.min(end, line.length);
     const value = line.slice(0, end);
     const close = quote !== '' && end < line.length ? quote : '';
     end = value.length + close.length;
     const listed = item !== undefined && close !== '';
     if (value === '') end += VALUE_FIRST.exec(line.slice(end))?.[0].length ?? 0;
-    if (!listed) end += VALUE_JOINED.exec(line.slice(end))?.[0].length ?? 0;
+    if (listed && value.startsWith('-')) {
+      starts.lastIndex = at;
+      continue;
+    }
+    if (!listed) end += joined.exec(line.slice(end))?.[0].length ?? 0;
     const word = line.slice(0, end);
-    const certain = listed || !NEXT_FLAG.test(word) && VALUE_END.test(line.slice(end));
-    if (certain && (/^\s*$/u.test(word) || REFERENCE.test(word.replace(/^(?:\\*["'])+|(?:\\*["'])+$/gu, '')))) {
+    // An odd number of `'` can leave a quoted part open.
+    const paired = (quote + word).split("'").length % 2 === 1;
+    const certain = listed || paired && !NEXT_FLAG.test(word) && !ANSI_ESCAPE.test(text.slice(start.index, at) + word) && valueEnd.test(line.slice(end));
+    const literal = starts === SECRET_FLAG && FLAG_LITERAL.test(quote + word);
+    if (certain && (/^\s*$/u.test(word) || !literal && REFERENCE.test(quote + word))) {
       starts.lastIndex = at + end;
       continue;
     }
-    const kept = starts === SECRET_HEADER && certain && (close !== '' || end > value.length) ? quote : '';
-    out += `${text.slice(from, starts === SECRET_FLAG ? at - open.length : at)}${HEADER_SCHEME.exec(value)?.[0] ?? ''}[REDACTED]${kept}`;
+    const keeps = starts === SECRET_HEADER || item !== undefined;
+    const kept = keeps && certain && (close !== '' || end > value.length) ? quote : '';
+    out += `${text.slice(from, keeps ? at : at - open.length)}${HEADER_SCHEME.exec(value)?.[0] ?? ''}[REDACTED]${kept}`;
     from = at + (certain ? end : line.length);
     starts.lastIndex = from;
   }

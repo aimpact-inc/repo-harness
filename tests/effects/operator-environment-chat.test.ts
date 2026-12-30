@@ -166,6 +166,22 @@ describe('environment chat contract', () => {
       "wget --password 'hunter2\\' --header 'x-api-key: hunter2' u", `bash -c 'notify --token "'hunter2'" --quiet'`, `notify --token "" --header "x-api-key: hunter2" u`]) {
       for (const text of [command, JSON.stringify({ command })]) expect(publicEnvironmentChatText(text, home)).not.toContain('hunter2');
     }
+    // `$'...'` can hold an escaped `'`. A value in single quotes is not a variable. A backslash can make a quote a part of the value.
+    for (const command of ["curl -H $'x-api-key: a\\' hunter2' u", "notify --token $'a\\' hunter2' u", "notify --password '$hunter2' --quiet", "notify --password='$hunter2' u",
+      "notify --password '[hunter2]' u", "notify --password '<hunter2>' u", 'notify --token "a\\"hunter2" u', 'curl -H "x-api-key: a\\"b hunter2" u',
+      String.raw`sh -c 'curl -H x-api-key:'\''a'\'' --password '\''hunter2\'\'''`, `curl -H "x-api-key: a"']hunter2 b' u`, "curl -H 'x-api-key: $hunter2\\' u",
+      'curl -H "x-api-key: [hunter2\\"]" u', String.raw`curl -H 'x-api-key: a'\''hunter2'\'' hunter2' u`, 'notify --token `cat hunter2 b`']) {
+      for (const text of [command, `bash -c ${JSON.stringify(command)}`].flatMap(text => [text, JSON.stringify({ command: text })])) {
+        expect(publicEnvironmentChatText(text, home)).not.toContain('hunter2');
+      }
+    }
+    for (const command of ['notify --token "$TOKEN" --quiet', 'curl -H "x-api-key: $KEY" u']) {
+      for (const text of [`bash -c ${JSON.stringify(command)}`, `bash -c ${quoted(command)}`].flatMap(text => [text, JSON.stringify({ command: text })])) {
+        expect(publicEnvironmentChatText(text, home)).toBe(text);
+      }
+    }
+    expect(publicEnvironmentChatText('{"args":["--ask-password","--header","x-api-key: hunter2","--password","hunter2","u"]}', home))
+      .toBe('{"args":["--ask-password","--header","x-api-key: [REDACTED]","--password","[REDACTED]","u"]}');
     expect(publicEnvironmentChatText('{"args":["--header", "x-api-key: hunter2","-H","X-Auth: $KEY"],"timeout":5}', home))
       .toBe('{"args":["--header", "x-api-key: [REDACTED]","-H","X-Auth: $KEY"],"timeout":5}');
     // A value that ends in a nested command keeps the JSON text after it.
