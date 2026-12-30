@@ -1,7 +1,7 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -646,4 +646,154 @@ test('focus refuses a relabeled terminal and a binding from a closed view', asyn
   // Each of the two reads proves its orchestrator once. The refused focus reads the relabeled terminal once.
   expect(state.terminalReads).toBe(3);
   expect(state.focus).toEqual([]);
+});
+
+test('focuses a bound worker in a linked worktree without typing and refuses worker feedback before execution', async () => {
+  const { env, state, ports, post, calls, audit, route } = fixture();
+  const root = state.registration!.root;
+  const worktree = join(env.HOME!, 'wt-4358');
+  const admin = join(root, '.git', 'worktrees', 'wt-4358');
+  mkdirSync(worktree, { recursive: true });
+  mkdirSync(admin, { recursive: true });
+  writeFileSync(join(worktree, '.git'), `gitdir: ${admin}\n`);
+  writeFileSync(join(admin, 'commondir'), '../..\n');
+  writeFileSync(join(admin, 'gitdir'), `${join(worktree, '.git')}\n`);
+  const originalTerminal = ports.terminal;
+  const workerPane = (overrides: Partial<herdr.HcTerminal> = {}): herdr.HcTerminal => ({
+    address: worker.hc_address!, name: null, state: 'live',
+    labels: { [RH_LABEL.seat]: 'worker-neon-high', [RH_LABEL.repository]: worker.seat.repository_id, [RH_LABEL.issue]: '4358' },
+    turn: 1, pid: 33, foreground: { pid: 33, name: 'agy', argv: ['/opt/bin/agy'], cwd: worktree },
+    reason: null, status: { state: 'working', app: 'antigravity' }, ...overrides,
+  });
+  Object.assign(ports, {
+    terminal: async (address: string, options: Parameters<ConversationPorts['terminal']>[1]) =>
+      address === worker.hc_address ? workerPane() : originalTerminal(address, options),
+    app: (args: readonly string[]) => {
+      state.focus.push(args);
+      return { terminal: (JSON.parse(args[2]!) as { terminal: string }).terminal };
+    },
+  });
+  state.targets = [worker, target];
+  const page = decodeOperatorConversation((await post('read', openRead)).data);
+  const workerBinding = page.workers[0]!.binding;
+
+  // Feedback with a worker binding is refused before runOperatorWrite or any mailbox call.
+  const denied = await post('feedback', { ...selected, binding: workerBinding, request_id: randomUUID(), body: 'do not send' });
+  expect(denied).toMatchObject({ status: 403, data: { error: { code: 'conversation_feedback_not_allowed' } } });
+  expect(() => route.writeRoutes[0]!.decode({ ...selected, binding: workerBinding, body: 'do not send' }, [])).toThrow();
+  expect(calls('conversation_feedback')).toEqual([]);
+  expect(audit()).toEqual([]);
+
+  // Focusing the bound worker proves it again, focuses its terminal once and records no terminal address.
+  const request = { ...selected, binding: workerBinding, request_id: randomUUID() };
+  expect((await post('focus', request)).data).toEqual({ status: 'focused' });
+  expect((await post('focus', request)).data).toEqual({ status: 'focused' });
+  expect(state.focus).toEqual([['do', 'pane.focus', JSON.stringify({ terminal: worker.hc_address })]]);
+  expect(calls('conversation_feedback')).toEqual([]);
+  for (const raw of [worker.hc_address!, worker.seat.assignment_id, worker.seat.session_id, worker.native_session_id!, key]) {
+    expect(JSON.stringify(audit())).not.toContain(raw);
+  }
+
+  // A stale worker binding from a closed view focuses nothing.
+  await post('close');
+  await post('read', openRead);
+  expect((await post('focus', { ...selected, binding: workerBinding, request_id: randomUUID() })).status).toBe(403);
+  expect(state.focus).toHaveLength(1);
+});
+
+test('a closed, unbound or reassigned worker pane returns 409 and keeps the conversation view alive', async () => {
+  const { env, state, ports, post, calls } = fixture();
+  const root = state.registration!.root;
+  const elsewhere = join(env.HOME!, 'elsewhere');
+  mkdirSync(join(elsewhere, '.git'), { recursive: true });
+  const originalTerminal = ports.terminal;
+  const healthyWorker: herdr.HcTerminal = {
+    address: worker.hc_address!, name: null, state: 'live',
+    labels: { [RH_LABEL.seat]: 'worker-neon-high', [RH_LABEL.repository]: worker.seat.repository_id, [RH_LABEL.issue]: '4358' },
+    turn: 1, pid: 33, foreground: { pid: 33, name: 'agy', argv: ['/opt/bin/agy'], cwd: root },
+    reason: null, status: { state: 'working', app: 'antigravity' },
+  };
+  let workerTerminal: (() => herdr.HcTerminal) = () => healthyWorker;
+  Object.assign(ports, {
+    terminal: async (address: string, options: Parameters<ConversationPorts['terminal']>[1]) =>
+      address === worker.hc_address ? workerTerminal() : originalTerminal(address, options),
+  });
+  const unbound: MailboxAssignmentTarget = {
+    seat: { repository_id: '92341', role: 'worker', thread_id: 'issue:4359', assignment_id: 'unbound-gen', session_id: 'launch:1' },
+    host: 'claude', native_session_id: null, hc_address: null,
+  };
+  state.targets = [worker, unbound, target];
+  const page = decodeOperatorConversation((await post('read', openRead)).data);
+  const orchBinding = page.orchestrator!.binding;
+  const workerBinding = page.workers.find(item => item.issue === 4358)!.binding;
+  const unboundBinding = page.workers.find(item => item.issue === 4359)!.binding;
+
+  // Unbound worker has no terminal to focus.
+  expect(await post('focus', { ...selected, binding: unboundBinding, request_id: randomUUID() })).toMatchObject({
+    status: 409, data: { error: { code: 'conversation_pane_unavailable' } },
+  });
+
+  // Closed (dropped from roster) and reassigned workers return 409 without retiring the view.
+  for (const targets of [
+    [unbound, target],
+    [{ ...worker, seat: { ...worker.seat, assignment_id: 'reassigned' } }, unbound, target],
+    [{ ...worker, seat: { ...worker.seat, session_id: 'new-session' } }, unbound, target],
+    [{ ...worker, seat: { ...worker.seat, thread_id: 'issue:9999' } }, unbound, target],
+  ]) {
+    state.targets = targets;
+    expect(await post('focus', { ...selected, binding: workerBinding, request_id: randomUUID() })).toMatchObject({
+      status: 409, data: { error: { code: 'conversation_pane_unavailable' } },
+    });
+  }
+
+  // Pane closed at hc get, host exited, relabeled to another assignment or moved to another checkout.
+  state.targets = [worker, unbound, target];
+  for (const fail of [
+    () => { throw new Error('terminal not found'); },
+    () => exited(healthyWorker),
+    () => ({ ...healthyWorker, labels: { ...healthyWorker.labels, [RH_LABEL.issue]: '9999' } }),
+    () => ({ ...healthyWorker, labels: { ...healthyWorker.labels, [RH_LABEL.seat]: 'orchestrator' } }),
+    () => ({ ...healthyWorker, foreground: { ...healthyWorker.foreground!, cwd: elsewhere } }),
+  ]) {
+    workerTerminal = fail;
+    expect(await post('focus', { ...selected, binding: workerBinding, request_id: randomUUID() })).toMatchObject({
+      status: 409, data: { error: { code: 'conversation_pane_unavailable' } },
+    });
+  }
+
+  expect(state.focus).toEqual([]);
+  expect(calls('revoke_conversation')).toEqual([]);
+  // The conversation view stayed alive, so orchestrator feedback still works.
+  state.targets = [target];
+  expect((await post('feedback', { ...selected, binding: orchBinding, request_id: randomUUID(), body: 'still here' })).data).toEqual({ status: 'sent' });
+  expect(calls('revoke_conversation')).toEqual([]);
+});
+
+test('an unconfirmed worker focus stays uncertain and never retries', async () => {
+  const { state, ports, post, audit } = fixture();
+  const root = state.registration!.root;
+  const originalTerminal = ports.terminal;
+  Object.assign(ports, {
+    terminal: async (address: string, options: Parameters<ConversationPorts['terminal']>[1]) =>
+      address === worker.hc_address ? {
+        address, name: null, state: 'live',
+        labels: { [RH_LABEL.seat]: 'worker-neon-high', [RH_LABEL.repository]: worker.seat.repository_id, [RH_LABEL.issue]: '4358' },
+        turn: 1, pid: 33, foreground: { pid: 33, name: 'agy', argv: ['/opt/bin/agy'], cwd: root },
+        reason: null, status: { state: 'working', app: 'antigravity' },
+      } : originalTerminal(address, options),
+    app: (args: readonly string[]) => {
+      state.focus.push(args);
+      return { error: 'pane_not_found t5' };
+    },
+  });
+  state.targets = [worker, target];
+  const workerBinding = decodeOperatorConversation((await post('read', openRead)).data).workers[0]!.binding;
+  const request = { ...selected, binding: workerBinding, request_id: randomUUID() };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const reply = await post('focus', request);
+    expect(reply).toMatchObject({ status: 409, data: { error: { code: 'reconcile_required' } } });
+    expect(reply.content).not.toContain('t5');
+  }
+  expect(state.focus).toHaveLength(1);
+  expect(audit().map(record => record.phase)).toEqual(['intent']);
 });

@@ -12,7 +12,7 @@ import type { ThreadPick } from "../../api/client";
 import {
   closeConversation,
   feedbackProblem,
-  focusOrchestrator,
+  focusPane,
   readConversation,
   sendFeedback,
   type ConversationActionResult,
@@ -107,6 +107,9 @@ export interface ConversationController {
   readonly focus: Accessor<ActionState>;
   readonly canFocus: Accessor<boolean>;
   readonly openPane: () => void;
+  readonly workerFocus: Accessor<ActionState>;
+  readonly canFocusWorker: Accessor<boolean>;
+  readonly openWorkerPane: () => void;
 }
 
 /** The opened thread, kept by the shell: the sidebar opens a thread too, before its conversation is read. */
@@ -127,6 +130,7 @@ export function createConversation(selected: Accessor<string | null>, open: Open
   const stale = signal(false);
   const connection = signal(0);
   const focused = signal<{ readonly target: ConversationTarget; readonly action: ActionState } | null>(null);
+  const workerFocused = signal<Readonly<Record<string, { readonly target: ConversationTarget; readonly action: ActionState }>>>({});
 
   /** Takes the page away after a failed action. The page that the user acted on is the only one that it can touch. */
   let actionFailed: (result: ConversationActionResult) => void = () => {};
@@ -187,6 +191,7 @@ export function createConversation(selected: Accessor<string | null>, open: Open
       batch(() => {
         problem.set(restored ? { state: "ended", refusal: null } : null);
         stale.set(false);
+        workerFocused.set({});
         const shown = view();
         view.set(
           id === null ? null : shown === null ? createConversationView(id) : selectConversationRepository(shown, id),
@@ -242,11 +247,28 @@ export function createConversation(selected: Accessor<string | null>, open: Open
   });
   const canFocus = computed(() => target() !== null && !stale() && focus().state !== "running");
 
+  const openWorker = computed(() => threadOf(conversation(), open.current()));
+  const workerTarget = computed<ConversationTarget | null>(() => {
+    const id = repositoryId();
+    const worker = openWorker();
+    if (id === null || worker === null || worker.seat_ref === null) return null;
+    if (worker.availability.state === "unavailable" && worker.availability.reason === "session_unbound") return null;
+    return { repository_id: id, binding: worker.binding };
+  });
+  const workerFocusKey = (item: ConversationTarget) => `${item.repository_id}:${item.binding}`;
+  const workerFocus = computed<ActionState>(() => {
+    const id = repositoryId();
+    const worker = openWorker();
+    if (id === null || worker === null) return IDLE;
+    return workerFocused()[`${id}:${worker.binding}`]?.action ?? IDLE;
+  });
+  const canFocusWorker = computed(() => workerTarget() !== null && !stale() && workerFocus().state !== "running");
+
   return {
     conversation,
     problem,
     stale,
-    workerId: computed(() => threadOf(conversation(), open.current())?.thread_id ?? null),
+    workerId: computed(() => openWorker()?.thread_id ?? null),
     pickWorker: (threadId) =>
       open.pick(conversation()?.workers.find((worker) => worker.thread_id === threadId) ?? null),
     reconnect: () => connection.update((n) => n + 1),
@@ -295,9 +317,25 @@ export function createConversation(selected: Accessor<string | null>, open: Open
       const failed = actionFailed;
       const request = { target: now, action: RUNNING };
       focused.set(request);
-      void focusOrchestrator(now).then((action) => {
+      void focusPane(now).then((action) => {
         if (focused() === request) focused.set({ target: now, action });
         failed(action);
+      });
+    },
+    workerFocus,
+    canFocusWorker,
+    openWorkerPane: () => {
+      const now = workerTarget();
+      if (now === null || !canFocusWorker()) return;
+      const failed = actionFailed;
+      const key = workerFocusKey(now);
+      const request = { target: now, action: RUNNING };
+      workerFocused.update((all) => ({ ...all, [key]: request }));
+      void focusPane(now).then((action) => {
+        if (workerFocused()[key] === request) {
+          workerFocused.update((all) => ({ ...all, [key]: { target: now, action } }));
+        }
+        if (action.state === "refused" && action.access_ended) failed(action);
       });
     },
   };

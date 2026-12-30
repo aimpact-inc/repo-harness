@@ -803,4 +803,93 @@ describe("Repository conversation", () => {
     await app.press("id:office-thing-orchestrator");
     expect(app.shows("id:office-open-conversation")).toBe(false);
   });
+
+  test("focuses a bound worker pane from its thread view, disables unbound workers, and isolates focus notes", async () => {
+    const { app, bodies } = await openConversation({
+      read: () => ok(CONVERSATION),
+      focus: () => ({ ...ok({ status: "focused" }), delayMs: 3_000 }),
+    }, 900, () => THREAD_REPLIES);
+    await app.waitFor(`id:conversation-worker-${threadId("4")}`);
+
+    // An unbound worker (#815) has no terminal to focus.
+    await app.press(`id:conversation-worker-${threadId("4")}`);
+    await app.waitFor("id:conversation-worker-open-pane");
+    expect(app.enabled("id:conversation-worker-open-pane")).toBe(false);
+    await expect(app.press("id:conversation-worker-open-pane")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+
+    // A bound worker (#812) sends only its binding and shows its own focus states.
+    await app.press("id:conversation-back");
+    await app.press(`id:conversation-worker-${threadId("1")}`);
+    await app.waitFor("id:conversation-worker-open-pane");
+    expect(app.enabled("id:conversation-worker-open-pane")).toBe(true);
+    await app.press("id:conversation-worker-open-pane");
+    expect(app.enabled("id:conversation-worker-open-pane")).toBe(false);
+    await expect(app.press("id:conversation-worker-open-pane")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+    await app.waitFor(`id:conversation-workers >> text:${en("conversation.worker.pane.done")}`);
+    expect(app.texts("id:conversation-worker-focus-note")).toEqual([en("conversation.worker.pane.done")]);
+    expect(bodies("focus")).toEqual([
+      { repository_id: FIRST, binding: binding("1"), request_id: "00000000-0000-4000-8000-000000000001" },
+    ]);
+    expect(bodies("feedback")).toEqual([]);
+    expect(app.shows("id:conversation-focus-note")).toBe(false);
+
+    // Another worker thread does not inherit the first worker's focus note.
+    await app.press("id:conversation-back");
+    await app.press(`id:conversation-worker-${threadId("2")}`);
+    await app.waitFor("id:conversation-worker-open-pane");
+    expect(app.shows("id:conversation-worker-focus-note")).toBe(false);
+  });
+
+  test("keeps the page and draft when a worker pane closed, and never retries an uncertain worker focus", async () => {
+    const answers = [
+      refuse(409, "conversation_pane_unavailable", "This worker pane closed or belongs to another assignment."),
+      refuse(503, "busy", "Another write to this target is running."),
+      refuse(409, "reconcile_required"),
+      refuse(403, "conversation_access_ended"),
+    ];
+    const { app, clock, bodies } = await openConversation({
+      read: () => ok(CONVERSATION),
+      focus: () => answers.shift() ?? ok({ status: "focused" }),
+    }, 900, () => THREAD_REPLIES);
+    await app.waitFor(`id:conversation-worker-${threadId("1")}`);
+    await app.type("id:conversation-input", "Keep this draft untouched");
+    await app.press(`id:conversation-worker-${threadId("1")}`);
+    await app.waitFor("id:conversation-worker-open-pane");
+
+    // 409 pane unavailable shows its reason while the conversation, worker thread and draft stay.
+    await app.press("id:conversation-worker-open-pane");
+    await app.waitFor(`id:conversation-workers >> text:${en("conversation.pane.refused")}. ${en("conversation.refused.pane")}`);
+    expect(app.texts("id:conversation-worker-focus-note")).toEqual([`${en("conversation.pane.refused")}. ${en("conversation.refused.pane")}`]);
+    expect(app.texts().join("\n")).not.toContain("Try later.");
+    expect(app.shows("id:conversation-worker-thread")).toBe(true);
+    expect(app.shows("id:conversation-orchestrator-thread")).toBe(true);
+    expect(app.shows("id:conversation-problem-ended")).toBe(false);
+    expect(app.shows("id:conversation-draft-moved")).toBe(false);
+    expect(app.value("id:conversation-input")).toBe("Keep this draft untouched");
+
+    // Pre-execution 503 keeps the page and draft and lets the user press again.
+    await app.press("id:conversation-worker-open-pane");
+    await app.waitFor(`id:conversation-workers >> text:${en("conversation.pane.refused")}. ${en("write.refused.busy")}`);
+    expect(app.shows("id:conversation-worker-thread")).toBe(true);
+    expect(app.value("id:conversation-input")).toBe("Keep this draft untouched");
+    expect(app.enabled("id:conversation-worker-open-pane")).toBe(true);
+
+    // Uncertain focus keeps the page and never retries automatically.
+    await app.press("id:conversation-worker-open-pane");
+    await app.waitFor(`id:conversation-workers >> text:${en("conversation.pane.unknown")}`);
+    expect(app.texts().join("\n")).not.toContain(en("conversation.pane.refused"));
+    expect(app.shows("id:conversation-worker-thread")).toBe(true);
+    expect(app.value("id:conversation-input")).toBe("Keep this draft untouched");
+    await clock.runFor(5_000);
+    expect(bodies("focus")).toHaveLength(3);
+
+    // A 403 ended grant still ends the page and stops reads while keeping the draft.
+    await app.press("id:conversation-worker-open-pane");
+    await app.waitFor("id:conversation-problem-ended");
+    expect(app.value("id:conversation-input")).toBe("Keep this draft untouched");
+    const reads = bodies("read").length;
+    await clock.runFor(5_000);
+    expect(bodies("read")).toHaveLength(reads);
+    expect(bodies("focus")).toHaveLength(4);
+  });
 });

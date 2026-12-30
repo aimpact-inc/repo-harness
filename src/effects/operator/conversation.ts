@@ -23,6 +23,10 @@ const MAX_GRANT_MS = 5 * 60_000;
 const MAX_READ_MS = 20_000;
 const noAccess = () => new OperatorWriteRefusal(403, 'conversation_access_ended',
   'The conversation is no longer current.', 'Open the current conversation.');
+const feedbackNotAllowed = () => new OperatorWriteRefusal(403, 'conversation_feedback_not_allowed',
+  'Only the orchestrator accepts feedback.', 'Send feedback to the orchestrator.');
+const workerPaneUnavailable = () => new OperatorWriteRefusal(409, 'conversation_pane_unavailable',
+  'This worker pane closed or belongs to another assignment.', 'Check the current worker threads.');
 const unavailable = () => new OperatorWriteRefusal(503, 'conversation_unavailable',
   'The conversation is unavailable.', 'Check the local Supervisor and the registered repository.');
 const d = decodeReaders(() => { throw unavailable(); });
@@ -62,6 +66,11 @@ interface Grant {
 export const CONVERSATION_READ_MODES = ['open', 'refresh'] as const;
 type ReadMode = typeof CONVERSATION_READ_MODES[number];
 
+interface DisplayedTarget {
+  readonly binding: string;
+  readonly target: Target;
+}
+
 interface View {
   readonly id: string;
   readonly registration: Registration;
@@ -71,7 +80,7 @@ interface View {
   expiry?: ReturnType<typeof setTimeout>;
   reading: boolean;
   targets?: readonly Target[];
-  displayed?: { readonly binding: string; readonly target: Target };
+  displayed?: ReadonlyMap<string, Target>;
 }
 
 type Target = MailboxAssignmentTarget & {
@@ -246,12 +255,16 @@ export function createOperatorConversation(options: {
     }
   }
 
-  async function roster(view: View, grant: Grant): Promise<Target[]> {
+  async function fetchRoster(view: View, grant: Grant): Promise<Target[]> {
     check(view);
     const response = await ports.request(env, grant.key, { op: 'conversation_roster' });
     check(view);
     if (!response.ok) throw noAccess();
-    const fresh = decodeRoster(response.result, grant.repository_id);
+    return decodeRoster(response.result, grant.repository_id);
+  }
+
+  async function roster(view: View, grant: Grant): Promise<Target[]> {
+    const fresh = await fetchRoster(view, grant);
     // A pane can disappear between polls while its assignment still exists in the Supervisor.
     // A view that opened on an empty roster pins the first non-empty one. Today a seat that registers or binds also
     // revokes the grant, so that view ends and a new open shows the seat.
@@ -325,8 +338,13 @@ export function createOperatorConversation(options: {
       repository_id: view.id, orchestrator: proven ? threads[index]! : null,
       workers: threads.filter((_, i) => i !== index),
     });
+    const displayed = new Map<string, Target>();
+    if (result.orchestrator && recipient) displayed.set(result.orchestrator.binding, recipient);
+    targets.forEach((entry, i) => {
+      if (i !== index) displayed.set(threads[i]!.binding, entry);
+    });
     check(view);
-    view.displayed = result.orchestrator && recipient ? { binding: result.orchestrator.binding, target: recipient } : undefined;
+    view.displayed = displayed;
     return result;
   }
 
@@ -369,27 +387,40 @@ export function createOperatorConversation(options: {
   function prepare(id: string, binding: string, body?: string): () => Promise<void> {
     const view = current;
     const grant = view?.grant;
-    const displayed = view?.displayed;
-    if (!view || view.id !== id || !grant || !displayed || displayed.binding !== binding) throw noAccess();
+    const target = view?.displayed?.get(binding);
+    if (!view || view.id !== id || !grant || !target) throw noAccess();
     try { check(view); }
     catch { void retire(view); throw noAccess(); }
-    return () => track(act(view, grant, displayed, body));
+    if (body !== undefined && target.seat.role !== 'orchestrator') throw feedbackNotAllowed();
+    return () => track(act(view, grant, { binding, target }, body));
   }
 
-  async function act(view: View, grant: Grant, displayed: NonNullable<View['displayed']>, body?: string): Promise<void> {
+  async function act(view: View, grant: Grant, displayed: DisplayedTarget, body?: string): Promise<void> {
     const { target, binding } = displayed;
+    const worker = target.seat.role === 'worker';
+    const targetGone = () => (worker ? workerPaneUnavailable() : noAccess());
     const address = target.hc_address;
-    if (!address) throw noAccess();
+    const isDisplayed = () => {
+      const shown = view.displayed?.get(binding);
+      return shown !== undefined && sameTarget(shown, target);
+    };
     const verify = async () => {
-      await roster(view, grant);
-      if (view.displayed?.binding !== binding) throw noAccess();
+      const fresh = await fetchRoster(view, grant);
+      if (!isDisplayed()) throw noAccess();
+      if (!fresh.some(entry => sameTarget(entry, target))) throw targetGone();
     };
     try {
+      check(view);
+      if (!bound(target) || !address) throw targetGone();
       await verify();
-      if (!await provenTerminal(view, target)) throw noAccess();
+      if (!await provenTerminal(view, target)) {
+        check(view);
+        throw targetGone();
+      }
       await verify();
       check(view);
-    } catch {
+    } catch (error) {
+      if (worker && error instanceof OperatorWriteRefusal && error.status === 409) throw error;
       void retire(view);
       throw noAccess();
     }
@@ -420,7 +451,7 @@ export function createOperatorConversation(options: {
     }
     try {
       check(view);
-      if (view.displayed?.binding !== binding) throw noAccess();
+      if (!isDisplayed()) throw noAccess();
     } catch {
       void retire(view);
       throw new Error('feedback_unconfirmed');
