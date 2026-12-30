@@ -10,6 +10,9 @@ import type { SetupSnapshotV2 } from '../../core/setup/types';
 import { startBotAccessCollector, type BotAccessCacheV1 } from './bot-access';
 import { startDocsCollector, type DocsRepositoryCache } from './docs-collector';
 import { startTestsCollector, type TestsRepositoryCache } from './tests-collector';
+import { startDirectionCollector, type DirectionRepositoryCache } from './direction-collector';
+import { createDirectionRead } from './direction-reads';
+import { OPERATOR_DIRECTION_ROUTE } from '../../core/operator/direction';
 import { startArchitectureMapCollector, type ArchitectureConstraintEvidence, type ArchitectureMapRepositoryCache } from './architecture-map-collector';
 import { OPERATOR_ARCHITECTURE_MAP_ROUTE } from '../../core/operator/architecture-map';
 import type { DocsRemoteMismatchV1 } from '../../core/operator/docs';
@@ -102,6 +105,7 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'board_parents', method: 'GET', pattern: OPERATOR_BOARD_PARENTS_ROUTE.source, write: false }),
   Object.freeze({ id: 'docs_tree', method: 'GET', pattern: OPERATOR_DOCS_TREE_ROUTE.source, write: false }),
   Object.freeze({ id: 'docs_file', method: 'GET', pattern: OPERATOR_DOCS_FILE_ROUTE.source, write: false }),
+  Object.freeze({ id: 'direction', method: 'GET', pattern: OPERATOR_DIRECTION_ROUTE.source, write: false }),
   Object.freeze({ id: 'pages_list', method: 'GET', pattern: OPERATOR_PAGES_ROUTE.source, write: false }),
   Object.freeze({ id: 'page_version', method: 'GET', pattern: OPERATOR_PAGE_VERSION_ROUTE.source, write: false }),
   Object.freeze({ id: 'questions', method: 'GET', pattern: OPERATOR_QUESTIONS_ROUTE.source, write: false }),
@@ -171,6 +175,10 @@ export interface OperatorServerOptions {
   readonly read_tests?: (repositoryId: string) => TestsRepositoryCache;
   /** Start the in-process tests collector (operator serve). Ignored when a cache reader is injected. */
   readonly tests_collector?: boolean;
+  /** Direction board cache reader by repository id; never calls GitHub on GET. */
+  readonly read_direction?: (repositoryId: string) => DirectionRepositoryCache;
+  /** Start the in-process direction board collector (operator serve). Ignored when a cache reader is injected. */
+  readonly direction_collector?: boolean;
   /** Architecture map cache reader by repository id. GET serves only this cache; it runs no archctx or git. */
   readonly read_architecture_map?: (repositoryId: string) => ArchitectureMapRepositoryCache;
   /** Start the in-process architecture map collector (operator serve). Ignored when a cache reader is injected. */
@@ -530,6 +538,7 @@ export async function startOperatorServer(
       || handleArchitectureRead(read, architecture)
       || readProgress(read)
       || readDocs(read)
+      || readDirection(read)
       || readPages(read)
       || await questions.read(read)
       || await readEnvironment(read)) return;
@@ -576,6 +585,9 @@ export async function startOperatorServer(
   const tests = options.tests_collector && !options.read_tests
     ? startTestsCollector({ env: options.env, read_dev_activity: options.read_dev_activity ?? devActivity?.read ?? unavailableDevActivitySnapshot })
     : null;
+  const direction = options.direction_collector && !options.read_direction
+    ? startDirectionCollector({ env: options.env, read_dev_activity: options.read_dev_activity ?? devActivity?.read ?? unavailableDevActivitySnapshot })
+    : null;
   const architectureMap = options.architecture_map_collector && !options.read_architecture_map
     ? startArchitectureMapCollector({
       env: options.env,
@@ -611,6 +623,7 @@ export async function startOperatorServer(
     options.read_docs ?? docs?.read ?? (() => ({ state: 'unavailable', reason: 'docs_pending' }) as const),
     maxConcurrency, timeoutMs, isClosed,
   );
+  const readDirection = createDirectionRead(options.read_direction ?? direction?.read ?? (() => ({ state: 'unavailable', reason: 'direction_pending' }) as const));
   const readEnvironment = createEnvironmentRead(
     options, readSetupCache, readAgentRuntimes, options.read_bot_access ?? botAccess?.read ?? (() => ({ state: 'pending' }) as const),
     environmentChatHost, isClosed,
@@ -635,6 +648,7 @@ export async function startOperatorServer(
       void notify?.close();
       void docs?.close();
       void tests?.close();
+      void direction?.close();
       void architectureMap?.close();
       void boardObserver?.close();
       rejectListen(error);
@@ -666,7 +680,7 @@ export async function startOperatorServer(
     const bbsHomeClosed = bbsHome.close();
     const conversationClosed = conversation.close();
     closeCompletion = Promise.resolve().then(async () => {
-      await Promise.all([bbsHomeClosed, conversationClosed, boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), architectureSteward?.close(), architectureDocs?.close()])]);
+      await Promise.all([bbsHomeClosed, conversationClosed, boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), direction?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), architectureSteward?.close(), architectureDocs?.close()])]);
       // Close admission and cancel every owner before waiting for any one of
       // them: a retiring read must not leave other queues launching work.
       for (const cancel of activeTaskReadCancellers) cancel();

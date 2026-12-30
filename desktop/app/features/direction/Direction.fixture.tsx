@@ -1,0 +1,61 @@
+import "../../theme/fonts";
+import { mount, signal, View } from "nsh";
+import { Window } from "nsh/desktop";
+import { setOperatorLocale } from "../../i18n";
+import { Button } from "../../ui";
+import { DirectionView } from "./DirectionView";
+import type { DirectionRead } from "./direction-api";
+import { BOARD_TEXT } from "./direction-board.fixture";
+
+const board = (body: string): DirectionRead => ({
+  state: "ok",
+  value: {
+    protocol: 1,
+    kind: "operator_direction",
+    repository_id: "repo-a",
+    collected_at: "2026-12-30T01:00:00.000Z",
+    issue: {
+      number: 41,
+      title: "Project direction",
+      url: "https://github.com/owner/repo/issues/41",
+      updated_at: "2026-12-30T00:00:00Z",
+      body,
+    },
+  },
+});
+
+const reads: Readonly<Record<string, DirectionRead>> = {
+  board: board(BOARD_TEXT),
+  swapped: board(BOARD_TEXT.replace("P2 --> P8", "M1 --> P8")),
+  broken: board(BOARD_TEXT.replace("[Assumed] M2", "[Assumed] M9")),
+  missing: { state: "unavailable", reason: "board_missing" },
+  ambiguous: { state: "unavailable", reason: "board_ambiguous" },
+  github: { state: "unavailable", reason: "github_unavailable" },
+};
+
+const shown = signal("board");
+
+mount(() => (
+  <Window id="main" title="Direction">
+    <View class="flex-1 bg-background">
+      <View class="flex-1 p-4">
+        <DirectionView
+          origin="http://127.0.0.1:43210"
+          repositoryId={shown()}
+          refreshGeneration={0}
+          read={async (_origin, repositoryId) => reads[repositoryId]!}
+        />
+      </View>
+      <View class="flex-row gap-2 p-2">
+        <Each of={Object.keys(reads)} key={(name) => name}>
+          {(name) => (
+            <Button testID={`fixture-${name()}`} size="sm" variant="outline" onPress={() => shown.set(name())}>
+              {name()}
+            </Button>
+          )}
+        </Each>
+        <Button testID="fixture-zh" size="sm" variant="outline" onPress={() => setOperatorLocale("zh")}>zh</Button>
+      </View>
+    </View>
+  </Window>
+));

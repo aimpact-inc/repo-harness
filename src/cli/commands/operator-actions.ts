@@ -151,6 +151,7 @@ export async function runOperatorServe(options: OperatorServeOptions): Promise<v
     bot_access_collector: true,
     docs_collector: true,
     tests_collector: true,
+    direction_collector: true,
     architecture_map_collector: true,
   });
   process.stdout.write(`${JSON.stringify({ url: server.url, write_token: server.write_token, protocol: OPERATOR_SERVER_PROTOCOL })}\n`);

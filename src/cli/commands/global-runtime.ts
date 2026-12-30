@@ -14,10 +14,9 @@ import { withHostConfigTransaction, recoverRetiredAgentFleet, recoverRetiredWaza
 import { assertCodegraphRetirementGate, recordFreshHostCodegraphMarkers, runtimeCodegraphGateHosts } from "../installer/codegraph-retirement";
 import { adoptReleasedHooks } from "../installer/released-hook-adoption";
 import { enabledPlugins, readRecordedInstallState, type InstallProfile } from "../../effects/host-config/install-state";
-import { installSelectionCommand, ownerEnabled } from "../../core/skill-surface/plugin-manifest";
+import { ownerEnabled } from "../../core/skill-surface/plugin-manifest";
 import { REMOTE_ONLY_GUIDANCE } from "../installer/command-environment";
 import { HC_MIN_VERSION, HC_RELEASE_ASSETS } from "../../core/terminal/herdr-pin";
-import { requiredExplicitExternalDependencyInstallGroups } from "../../core/skill-surface/catalog";
 import { runInstall, type InstallTargetSpec } from "./install";
 import type { OverrideSelection } from "../../core/host-config/override";
 import { projectAvailableAntigravitySkills, refreshAntigravityRuntime } from './global-runtime/antigravity';
@@ -25,12 +24,12 @@ import { BUN_BOOTSTRAP_STEP, bindBunRuntimeEnv, ensureSupportedBunRuntime, resol
 import { reconcileWithInstalledCandidate } from './global-runtime/candidate-handoff';
 import { installCli } from './global-runtime/cli-install';
 import { MIGRATE_AUTOPILOT_STEP, MIGRATE_SEATS_STEP, migrateAutopilotStates, removeBrainRootConfiguration, removeDocsHostConfiguration, verifySeatsConfiguration, writeUpdateBackup } from './global-runtime/configuration';
-import { installExternalSkillGroup, installMermaidSkill } from './global-runtime/external-skills';
+import { installMermaidSkill } from './global-runtime/external-skills';
 import { HERDR_CORE_STEP, ensureHerdrCore } from './global-runtime/herdr-core';
 import { GLOBAL_RULES_REFRESH_STEP, configureProtectedHelperPlatform, installAgentFleet, syncRuntimeSkill, writeRuntimeIgnoreRules } from './global-runtime/host-setup';
 import { configureArchitectureProjection, reconcileManagedRuntime } from './global-runtime/managed-runtime';
 import { findRetiredCliCalls, retireCliLink, retireFleet, retireWazaHostSurfacesStep } from './global-runtime/retired-surfaces';
-import { commandEnv, finalizeRuntimeResult, homeDir, hostIds, targetFromHostIds, withPlugin, withProcessEnv } from './global-runtime/shared';
+import { commandEnv, finalizeRuntimeResult, homeDir, hostIds, withProcessEnv } from './global-runtime/shared';
 import { readSkillSurfaceCatalog } from '../../effects/skill-catalog';
 import type { GlobalRuntimeOptions, GlobalRuntimeResult, GlobalRuntimeStep } from './global-runtime/types';
 
@@ -269,53 +268,6 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
       steps.push(projection);
       if (projection.status === 'failed') return finalizeRuntimeResult(steps);
     }
-  }
-
-  if (opts.obsidianSkills === true) {
-    const catalog = readSkillSurfaceCatalog(sourceRoot);
-    const selection = requiredExplicitExternalDependencyInstallGroups(
-      catalog,
-      "obsidian-memory",
-      hostIds(target),
-    );
-    if (selection.status !== "selected") {
-      steps.push({
-        step: "configure Obsidian companion Skills",
-        status: "failed",
-        detail: selection.status === "missing"
-          ? `required Obsidian dependency ${selection.name} is missing for the selected host target`
-          : selection.status === "not_explicit_only"
-            ? `catalog package ${selection.name} must remain explicit-only`
-            : `catalog package ${selection.name} requires a pinned tree integrity digest`,
-      });
-    } else if (selection.owner !== 'core' && !plugins.includes(selection.owner)) {
-      steps.push({
-        step: "configure Obsidian companion Skills",
-        status: "failed",
-        detail: `--with-obsidian-skills needs the ${selection.owner} plugin; run: ${installSelectionCommand(withPlugin(plugins, selection.owner))} --with-obsidian-skills`,
-      });
-    } else {
-      for (const { provider, hosts, skills, integrityBySkill } of selection.groups) {
-        steps.push(installExternalSkillGroup(
-          sourceRoot,
-          targetFromHostIds(hosts),
-          piSelected,
-          provider,
-          skills,
-          integrityBySkill,
-          env,
-          updateMode,
-          opts.transaction,
-        ));
-        if (steps.at(-1)?.status === "failed") break;
-      }
-    }
-  } else {
-    steps.push({
-      step: "configure Obsidian companion Skills",
-      status: "skipped",
-      detail: "requires explicit --with-obsidian-skills opt-in",
-    });
   }
 
   if (plugins.includes('cross-review') || plugins.includes('peer-runtime')) {

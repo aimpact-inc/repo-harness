@@ -95,7 +95,6 @@ export function runCandidateRuntimeReconciliation(
       syncSkill: request.sync_skill,
       hostAdapters: hostMaintenance,
       externalSkills,
-      obsidianSkills: request.obsidian_skills,
       reportLanguage: request.report_language,
       overrides: request.overrides,
       updateMode: true,

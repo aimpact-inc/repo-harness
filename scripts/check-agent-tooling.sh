@@ -130,7 +130,6 @@ const SELECTED_HOSTS = hostMode === "both" ? ["claude", "codex"] : [hostMode];
 const SKILLS_CLI_COMMAND = "skills";
 const SKILLS_CLI_PROBE_ARGS = ["ls", "-g", "--json"];
 const SKILLS_CLI_PROBE_TIMEOUT_MS = 45000;
-const OBSIDIAN_RUNTIME_CONSUMER = "obsidian-memory";
 const AGENT_FLEET_SOURCE_DIR = process.env.REPO_HARNESS_AGENT_FLEET_SOURCE_DIR;
 const PACKAGE_ROOT = path.dirname(path.dirname(AGENT_FLEET_SOURCE_DIR));
 const { renderHerdrSkill } = require(path.join(PACKAGE_ROOT, "src/cli/commands/herdr-skill-render.mjs"));
@@ -572,98 +571,6 @@ function detectRequiredHerdrSkill(herdrCoreRuntime) {
   };
 }
 
-function inspectObsidianRuntimeSkill(host, skill) {
-  const skillFile = path.join(HOSTS[host].skillsDir, skill, "SKILL.md");
-  const local = readSkillFile(skillFile);
-
-  return {
-    name: skill,
-    path: skillFile,
-    real_path: resolveRealPath(skillFile),
-    present: local.exists,
-    version: local.version,
-    hash: local.hash,
-  };
-}
-
-function detectObsidianRuntimeSkillsHost(host) {
-  const meta = HOSTS[host];
-  const requiredSkills = obsidianRuntimeContract().requiredSkills;
-  const skills = requiredSkills.map((skill) => inspectObsidianRuntimeSkill(host, skill));
-  const installedSkills = skills.filter((entry) => entry.present).map((entry) => entry.name);
-  const missingSkills = skills.filter((entry) => !entry.present).map((entry) => entry.name);
-  const status = missingSkills.length === 0 ? "present" : installedSkills.length > 0 ? "partial" : "missing";
-
-  return {
-    label: meta.label,
-    status,
-    source: meta.skillsDir,
-    installed_skills: installedSkills,
-    missing_skills: missingSkills,
-    skills,
-  };
-}
-
-function detectObsidianRuntimeSkills() {
-  const contract = obsidianRuntimeContract();
-  if (contract.status !== "valid") {
-    return {
-      name: "obsidian_runtime_skills",
-      status: "invalid",
-      reason: contract.reason,
-      required_skills: [],
-      optional_skills: [],
-      required_by: OBSIDIAN_RUNTIME_CONSUMER,
-      mode: "catalog-dependency-closure",
-      readiness: "managed",
-      vendoring_policy: "do-not-vendor-skill-body",
-      install_command: "rh install --with-obsidian-skills",
-      hosts: {},
-    };
-  }
-  const hosts = {};
-  for (const host of SELECTED_HOSTS) {
-    hosts[host] = detectObsidianRuntimeSkillsHost(host);
-  }
-
-  const values = Object.values(hosts);
-  const presentCount = values.filter((entry) => entry.status === "present").length;
-  const anyInstalled = values.some((entry) => entry.installed_skills.length > 0);
-  const status = values.length > 0 && presentCount === values.length
-    ? "present"
-    : anyInstalled
-      ? "partial"
-      : "missing";
-  const gaps = Object.entries(hosts)
-    .filter(([, entry]) => entry.missing_skills.length > 0)
-    .map(([host, entry]) => `${host}: ${entry.missing_skills.join(", ")}`);
-
-  const ledger = readInstallLedgerPaths();
-  const managed = ledger.ok && ledger.paths.some((surfacePath) => {
-    const normalized = surfacePath.replaceAll("\\", "/");
-    return normalized.includes("/skills/") && contract.requiredSkills.includes(path.basename(surfacePath));
-  });
-  const target = hostMode === "both" ? "both" : hostMode;
-
-  return {
-    name: "obsidian_runtime_skills",
-    status,
-    reason: status === "present"
-      ? `Detected all catalog-declared Obsidian skills required by ${OBSIDIAN_RUNTIME_CONSUMER} on every selected host.`
-      : `Missing catalog-declared Obsidian skills required by ${OBSIDIAN_RUNTIME_CONSUMER} (${gaps.join("; ")}).`,
-    required_skills: contract.requiredSkills,
-    optional_skills: [],
-    required_by: OBSIDIAN_RUNTIME_CONSUMER,
-    mode: "catalog-dependency-closure",
-    readiness: managed ? "managed" : "advisory",
-    managed_receipt: managed,
-    ...(ledger.ok ? {} : { install_state_error: ledger.reason }),
-    install_command: `rh install --target ${target} --with-obsidian-skills`,
-    vendoring_policy: "do-not-vendor-skill-body",
-    hosts,
-};
-}
-
 // The install ledger comes only from the host-config ledger reader and the strict
 // install-state reader, run under Bun from this package. `paths` are the path-record
 // keys of an install; `userManaged` maps each fleet file that the user keeps to its
@@ -694,27 +601,6 @@ function readInstallLedgerOnce() {
     return { ok: false, reason: `the install-state reader did not run: ${(result.error || result.stderr || result.stdout).trim().slice(0, 300) || `exit ${result.status}`}`, paths: [], userManaged: {} };
   }
   return answer;
-}
-
-function obsidianRuntimeContract() {
-  const manifest = readJson(SKILL_SURFACE_MANIFEST_PATH);
-  const packages = Array.isArray(manifest?.packages) ? manifest.packages : [];
-  const consumer = packages.find((pkg) => pkg?.name === OBSIDIAN_RUNTIME_CONSUMER);
-  if (!consumer || !Array.isArray(consumer.requires) || consumer.requires.length === 0) {
-    return { status: "invalid", reason: `${OBSIDIAN_RUNTIME_CONSUMER} has no catalog dependency closure`, requiredSkills: [] };
-  }
-  const requiredSkills = consumer.requires.filter((name) => typeof name === "string");
-  if (requiredSkills.length !== consumer.requires.length || new Set(requiredSkills).size !== requiredSkills.length) {
-    return { status: "invalid", reason: `${OBSIDIAN_RUNTIME_CONSUMER} has an invalid catalog dependency closure`, requiredSkills: [] };
-  }
-  const invalid = requiredSkills.find((name) => {
-    const pkg = packages.find((entry) => entry?.name === name);
-    return !pkg || pkg.kind !== "external" || pkg.provider == null || !/^sha256:[0-9a-f]{64}$/.test(pkg.integrity ?? "");
-  });
-  if (invalid) {
-    return { status: "invalid", reason: `catalog dependency ${invalid} is not a pinned external Skill`, requiredSkills: [] };
-  }
-  return { status: "valid", reason: null, requiredSkills };
 }
 
 function agentFleetFileExtension(host) {
@@ -1310,7 +1196,6 @@ const report = {
   runtime_capabilities: runtimeCapabilities,
   tools: {
     herdr_skill: detectRequiredHerdrSkill(runtimeCapabilities.herdr_core),
-    obsidian_runtime_skills: detectObsidianRuntimeSkills(),
     agent_fleet: detectAgentFleet(),
     archctx: detectArchctx(managedArchctx),
   },
@@ -1328,14 +1213,6 @@ if (strictReadiness && report.tools.herdr_skill.status !== "present") {
 }
 if (strictReadiness && ["missing", "partial"].includes(report.tools.agent_fleet.status)) {
   strictFailures.push(`Agent fleet readiness is ${report.tools.agent_fleet.status}: ${report.tools.agent_fleet.reason}`);
-}
-if (
-  strictReadiness
-  && report.tools.obsidian_runtime_skills.readiness === "managed"
-  && ["missing", "partial", "invalid"].includes(report.tools.obsidian_runtime_skills.status)
-) {
-  const obsidian = report.tools.obsidian_runtime_skills;
-  strictFailures.push(`Managed Obsidian companion Skill readiness is ${obsidian.status}: ${obsidian.reason}`);
 }
 if (
   strictReadiness
@@ -1364,22 +1241,6 @@ function printText(result) {
   console.log(`  - Source: ${herdrSkill.source}`);
   for (const [host, skill] of Object.entries(herdrSkill.hosts)) console.log(`  - ${host}: ${skill.status} (${skill.path})`);
   if (herdrSkill.status !== "present") console.log(`  - Install: ${herdrSkill.install_command}`);
-  console.log("");
-
-  const obsidianRuntime = result.tools.obsidian_runtime_skills;
-  console.log(`Obsidian runtime skills [${obsidianRuntime.status}]`);
-  console.log(`  - Required: ${obsidianRuntime.required_skills.join(", ")}`);
-  console.log(`  - Required by: ${obsidianRuntime.required_by}`);
-  console.log(`  - Mode: ${obsidianRuntime.mode} (${obsidianRuntime.readiness})`);
-  for (const host of SELECTED_HOSTS) {
-    const entry = obsidianRuntime.hosts[host];
-    console.log(`  - ${entry.label}: ${entry.status} (${entry.source})`);
-    if (entry.missing_skills.length) {
-      console.log(`    missing: ${entry.missing_skills.join(", ")}`);
-    }
-  }
-  if (obsidianRuntime.status !== "present") console.log(`  - Install: ${obsidianRuntime.install_command}`);
-  console.log(`  - Vendoring: ${obsidianRuntime.vendoring_policy}`);
   console.log("");
 
   const agentFleet = result.tools.agent_fleet;

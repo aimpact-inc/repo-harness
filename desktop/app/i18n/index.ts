@@ -6,6 +6,7 @@ import * as board from "./board";
 import * as repositories from "./repositories";
 import * as architecture from "./architecture";
 import * as architectureHistory from "./architecture-history";
+import * as direction from "./direction";
 import * as docs from "./docs";
 import * as tools from "./tools";
 import * as setup from "./setup";
@@ -31,6 +32,7 @@ const en = {
   ...repositories.en,
   ...architecture.en,
   ...architectureHistory.en,
+  ...direction.en,
   ...docs.en,
   ...tools.en,
   ...setup.en,
@@ -56,6 +58,7 @@ const zh: Readonly<Record<OperatorMessageKey, string>> = {
   ...repositories.zh,
   ...architecture.zh,
   ...architectureHistory.zh,
+  ...direction.zh,
   ...docs.zh,
   ...tools.zh,
   ...setup.zh,

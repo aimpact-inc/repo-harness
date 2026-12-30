@@ -168,7 +168,6 @@ test.skipIf(process.platform === 'win32')('Antigravity install --report-language
 
     // Unrelated flags and invalid --report-language are rejected.
     expect(antigravityCli(home, ['install', ...target, '--plugins', 'core']).status).not.toBe(0);
-    expect(antigravityCli(home, ['install', ...target, '--with-obsidian-skills']).status).not.toBe(0);
     expect(antigravityCli(home, ['install', ...target, '--report-language', 'klingon']).status).not.toBe(0);
     expect(antigravityCli(home, ['update', ...target, '--version', '1.0.0']).status).not.toBe(0);
 
@@ -251,17 +250,13 @@ test.skipIf(process.platform === 'win32')('Antigravity retires the old owned por
     const skills = path.join(home, '.gemini', 'config', 'skills');
     const portal = path.join(skills, 'repo-harness-herdr-portal');
     const portalSource = path.join(ROOT, 'assets', 'skills', 'repo-harness-herdr-portal');
-    recordPluginSelection(process.env, ['peer-runtime', 'strategy-memory']);
+    recordPluginSelection(process.env, ['peer-runtime']);
     expect(antigravityCli(home, ['install', ...target]).status).toBe(0);
     openHostConfigGate().writePaths([{ path: portal, owner: 'peer-runtime', entry: { type: 'symlink', target: portalSource } }]);
-    const strategy = path.join(skills, 'repo-harness-strategy');
-    expect(antigravityCli(home, ['strategy', 'install-skill']).status).toBe(0);
-    expect(fs.readlinkSync(strategy)).toBe(path.join(ROOT, 'assets', 'skills', 'repo-harness-strategy'));
 
     const update = antigravityCli(home, ['update', ...target]);
     expect(update.status, update.stdout + update.stderr).toBe(0);
     expect(fs.existsSync(portal)).toBe(false);
-    expect(fs.existsSync(strategy)).toBe(true);
     expect(fs.existsSync(path.join(portalSource, 'SKILL.md'))).toBe(true);
 
     // The user recreated the link with the same target. Its identity is new.
@@ -274,9 +269,7 @@ test.skipIf(process.platform === 'win32')('Antigravity retires the old owned por
     const uninstall = antigravityCli(home, ['uninstall', ...target]);
     expect(uninstall.status, uninstall.stdout + uninstall.stderr).toBe(1);
     expect(uninstall.stdout).toContain(`[unresolved] ${portal}`);
-    for (const name of ['herdr', 'repo-harness-strategy']) {
-      expect(fs.lstatSync(path.join(skills, name), { throwIfNoEntry: false })).toBeUndefined();
-    }
+    expect(fs.lstatSync(path.join(skills, 'herdr'), { throwIfNoEntry: false })).toBeUndefined();
     expect(fs.readlinkSync(portal)).toBe(portalSource);
   });
 });
@@ -1090,6 +1083,28 @@ describe('install command (Phase 1B)', () => {
     });
   });
 
+  test('Desktop names the Bun of a separate global package, and its own Bun for its own package', () => {
+    withTempHome('repo-harness-install', (home) => {
+      const runtime = process.execPath;
+      const name = process.platform === 'win32' ? 'bun.exe' : 'bun';
+      const desktopBun = path.join(ROOT, 'bin', name);
+      const userBun = path.join(home, 'user-bin', name);
+      fs.mkdirSync(path.dirname(userBun));
+      fs.writeFileSync(userBun, '', { mode: 0o755 });
+      const separate = { HOME: home, BUN_INSTALL: path.join(home, 'global') };
+      seedGlobalPackageFixture(separate, { mutable: true });
+      const PATH = [path.dirname(desktopBun), path.dirname(userBun)].join(path.delimiter);
+      try {
+        process.execPath = userBun;
+        const installed = buildManagedHooks('claude', { ...separate, PATH });
+        process.execPath = desktopBun;
+        expect(buildManagedHooks('claude', { ...separate, PATH })).toEqual(installed);
+        expect(() => buildManagedHooks('claude', { ...separate, PATH: path.dirname(desktopBun) })).toThrow('Cannot resolve managed hook Bun runtime');
+        expect(() => buildManagedHooks('claude', { HOME: home, BUN_INSTALL: path.join(home, '.bun'), PATH })).toThrow(`Bun runtime at ${desktopBun}`);
+      } finally { process.execPath = runtime; }
+    });
+  });
+
   test('install refuses a missing global bundle before writing host configuration and names the repair', () => {
     withTempHome('repo-harness-install', (home) => {
       process.env.BUN_INSTALL = path.join(home, 'missing-bun');
@@ -1373,7 +1388,7 @@ describe('install command (Phase 1B)', () => {
           CLI,
           'install',
           '--plugins',
-          'architecture,cross-review,mcp,peer-runtime,platform,product,strategy-memory',
+          'architecture,cross-review,mcp,peer-runtime,platform,product',
           '--target',
           'codex',
           '--no-cli',
@@ -1725,7 +1740,10 @@ describe('Windows native hook rendering (#3939)', () => {
       const codexCmds = Object.values(codexHooks as Record<string, { hooks: { command: string }[] }[]>).flat().map((e) => e.hooks[0]!.command);
       expect(codexCmds).toHaveLength(5);
       for (const cmd of codexCmds) {
-        expect(cmd.startsWith('<# repo-harness-managed-hook-v1 #> [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $repo = (git ')).toBe(true);
+        const prefix = cmd.endsWith(' UserPromptSubmit --route inbox; exit $LASTEXITCODE')
+          ? '<# repo-harness-managed-hook-v1 #> if (-not $env:REPO_HARNESS_SEAT -and -not $env:REPO_HARNESS_SEAT_MAILBOX_KEY) { exit 0 }; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $repo = (git '
+          : '<# repo-harness-managed-hook-v1 #> [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $repo = (git ';
+        expect(cmd.startsWith(prefix)).toBe(true);
         // PowerShell -Command reports Bun's exit 2 as 1 unless the command returns it.
         expect(cmd).toMatch(/ --route [a-z-]+; exit \$LASTEXITCODE$/);
         expect(cmd).toContain("$env:HOOK_HOST = 'codex'");

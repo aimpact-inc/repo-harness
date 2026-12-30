@@ -327,14 +327,10 @@ assigned steps.
 | `repo-harness-orchestrator` | Bot | Start the orchestrator seat (Claude, Antigravity) |
 | `repo-harness-seat-handoff` | Bot | Write the handoff of the current orchestrator seat (Claude, Antigravity) |
 | `repo-harness-cloud-bridge` | Bot | Cloud profile: map available and `remote_only` commands, hand off to the local machine (Claude) |
-| `repo-harness-ship` | Bot | Explicit-only publication and cleanup decisions |
-| `repo-harness-sharpen` | Bot | Explicit-only prompt sharpening: deeper, not bigger |
-| `repo-harness-reframe` | Bot | Explicit-only problem reframing: domain terms and analogies |
 | `repo-harness-autopilot` | Bot | Explicit-only local auto-pilot start, stop, status and watcher check |
 | `repo-harness-cross-review` | Bot | Persistent deep-reasoner acceptance review in Herdr |
-| `obsidian-memory` | Bot | Explicit-only memory recall or persistence |
 | `repo-harness-setup` | Worker | Install, migration, repair or scaffold |
-| `repo-harness-test` | Worker | Source tests and real fixtures |
+| `repo-harness-test` | Worker | Explicit-only source tests and real fixtures |
 | `repo-harness-architecture` | Worker | Explicit-only model, projection or diagram work |
 | `repo-harness-archimap` | Worker | Refresh the architecture map `docs/architecture/archimap.html` |
 | `windows-python-first` | Worker | Native Windows file and shell work through Python |

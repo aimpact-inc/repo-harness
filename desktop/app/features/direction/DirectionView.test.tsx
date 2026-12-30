@@ -1,0 +1,144 @@
+import { describe, expect, open, test } from "nsh/test";
+import { boardSpec, layoutBoard } from "./board-layout";
+import { readBoardText } from "./board-text";
+import { BOARD_TEXT } from "./direction-board.fixture";
+import { checkDirectionGraph } from "./graph";
+
+const OPEN = { platform: "macos", width: 1400, height: 860, colorScheme: "light" } as const;
+const names = { goal: "Goal", shared: "Whole project", open: "Open & disputed" };
+
+describe("direction board text", () => {
+  test("gives the goal, the open matters and every entry", () => {
+    const board = readBoardText(BOARD_TEXT);
+    expect(board.goal).toEqual({ source: "https://example.com/goal", sentence: "Let one person steer many agents with little attention." });
+    expect(board.open).toBe("- P7 waits for a measurement. See [the thread](https://example.com/thread).");
+    expect(board.entries.length).toBe(11);
+    expect(board.entries.find((entry) => entry.id === "P9")).toEqual({
+      id: "P9", standing: "open", parent: null, title: "Second board", source: "https://example.com/p9",
+      sentence: "Does a large project need two? One full board would settle it.",
+    });
+    expect(board.entries.find((entry) => entry.id === "P1")!.decidedBy).toBe("pm");
+    expect(board.entries.find((entry) => entry.id === "P14")!.standing).toBe("assumed");
+    expect(board.entries.find((entry) => entry.id === "P2")).toEqual({
+      id: "P2", standing: "decided", decidedBy: "owner", parent: "M1", title: "One writer", source: "https://example.com/p2",
+      sentence: "Only the PM writes. Workers read and ask the PM.",
+    });
+    expect(board.graphFaults).toEqual([]);
+  });
+
+  test("frames each module, and gives an open entry no edge", () => {
+    const graph = checkDirectionGraph(boardSpec(readBoardText(BOARD_TEXT), names));
+    expect(graph.groups).toEqual([
+      { label: "Contract", nodes: ["M1", "P2", "P8", "P4"] },
+      { label: "Communication", nodes: ["M2", "P13", "P14", "P7"] },
+      { label: "Open & disputed", nodes: ["P9"] },
+      { label: "Whole project", nodes: ["M3", "P1"] },
+    ]);
+    expect(graph.edges.length).toBe(9);
+    expect(graph.edges.some((edge) => edge.to === "P7" || edge.to === "P9")).toBe(false);
+  });
+
+  test("draws entries of one parent in text order, whichever way dagre settles a tie", () => {
+    const entry = (id: string, parent: string) => `- **${id}** [Decided · Owner] ${parent} · [${id}](https://example.com/${id}): Text.`;
+    // The shape of the first real board: a module after two single entries, and a single entry after it.
+    const second = [
+      "**Goal** Steer.", "## Open & Disputed v1", "- **O1** [Open] · [O1](https://example.com/o1): Why?", "## Overall v1",
+      entry("A1", "G"), entry("A2", "G"), entry("B", "G"), entry("B1", "B"), entry("B2", "B"), entry("A3", "G"), entry("B3", "B"), entry("B4", "B"),
+    ].join("\n");
+    for (const [text, runs] of [
+      [BOARD_TEXT, [["M1", "M2", "M3", "P1"], ["P2", "P4"], ["P13", "P14"]]],
+      [second, [["A1", "A2", "A3"], ["B1", "B2", "B3", "B4"]]],
+    ] as const) {
+      const size = (width: number, height: number) => () => ({ width, height });
+      const { graph, layout } = layoutBoard(readBoardText(text), names, { node: size(150, 50), group: size(80, 20) });
+      const y = (id: string) => layout.nodes[graph.nodes.findIndex((node) => node.id === id)]!.y;
+      for (const run of runs) expect([...run].sort((a, b) => y(a) - y(b))).toEqual([...run]);
+    }
+  });
+
+  test("names where the board's own graph differs from the text", () => {
+    const faults = (from: string, to: string) => readBoardText(BOARD_TEXT.replace(from, to)).graphFaults;
+    expect(faults("P2 --> P8", "M1 --> P8")).toEqual(["P8"]);
+    expect(faults("M2 -.-> P14", "M2 --> P14")).toEqual(["P14"]);
+    expect(faults('P7["P7 Retry limit"]', 'M2 --> P7["P7 Retry limit"]')).toEqual(["P7"]);
+    expect(faults('P9["P9 Second board"]', 'G --> P9["P9 Second board"]')).toEqual(["P9"]);
+    expect(faults('  P9["P9 Second board"]\n', "")).toEqual([]);
+    expect(faults('"P4 Recovery"', '"P4 Memory"')).toEqual(["P4"]);
+    expect(faults("flowchart LR", "sequenceDiagram")).toEqual([`line ${BOARD_TEXT.split("\n").indexOf("flowchart LR") + 1}`]);
+  });
+
+  test("refuses a text with a fault and says where it is", () => {
+    const read = (from: string, to: string) => () => readBoardText(BOARD_TEXT.replace(from, to));
+    expect(read("[Assumed] M2", "[Assumed] M9")).toThrow("the parent M9 of P14 is not on the board");
+    expect(read("**P8** [Decided · Owner] P2", "**P4** [Decided · Owner] P2")).toThrow("the entry P4 is already on line");
+    expect(read("**P2** [Decided · Owner] M1", "**P2** [Decided · Owner] P8")).toThrow("lead in a circle");
+    expect(read("[Decided · PM] G", "[Decided] G")).toThrow("this is not an entry");
+    expect(read("(https://example.com/m3)", "(http://example.com/m3)")).toThrow("this is not an entry");
+    expect(read("## Overall v3", "## Overall")).toThrow('the section "Overall" has no version');
+    expect(read("## Expansion: M1 Contract v2", "## Extra v2")).toThrow('"Extra" is not a section of a board');
+    expect(read("**P2** [Decided · Owner] M1", "**P2** [Decided · Owner]")).toThrow("the entry P2 has no parent");
+    expect(read("(https://example.com/p9): Does", "(https://example.com/p9) Does")).toThrow("this is not an entry");
+    expect(read("**Goal**", "Goal")).toThrow("no goal line");
+    expect(() => readBoardText("")).toThrow("no goal line");
+  });
+});
+
+describe("Desktop direction board", () => {
+  test("shows modules, titles and standings first, and an entry's sentence and source on selection", async () => {
+    const app = await open("./Direction.fixture.tsx", OPEN);
+    await app.waitFor("id:direction-canvas-node-P2");
+    const first = app.texts().join("\n");
+    for (const text of ["Contract", "Communication", "Whole project", "One writer", "Decided · Owner", "Decided · PM", "Assumed", "Open"]) {
+      expect(first).toContain(text);
+    }
+    expect(first).toContain("Let one person steer many agents with little attention.");
+    expect(first).toContain("waits for a measurement");
+    expect(first).not.toContain("Only the PM writes.");
+    await app.press("label:P2, One writer, Decided · Owner");
+    await app.waitFor("id:direction-entry");
+    expect(app.texts().join("\n")).toContain("Only the PM writes. Workers read and ask the PM.");
+    expect(app.shows("id:direction-source")).toBe(true);
+    // The way up and down the board stays inside the panel.
+    await app.press("id:direction-go-P8");
+    expect(app.texts().join("\n")).toContain("The PM may change the board without asking, then reports.");
+    await app.press("id:direction-go-P2");
+    await app.press("id:direction-go-M1");
+    expect(app.texts().join("\n")).toContain("Define how people write, read and challenge the board.");
+    await app.press("id:direction-shown-text");
+    await app.waitFor("id:direction-text");
+    expect(app.shows("id:direction-canvas")).toBe(false);
+  });
+
+  test("keeps the text readable when the graph cannot be drawn, and reports a graph that differs", async () => {
+    const app = await open("./Direction.fixture.tsx", OPEN);
+    await app.waitFor("id:direction-canvas");
+    await app.press("id:fixture-broken");
+    await app.waitFor("id:direction-broken");
+    expect(app.shows("id:direction-canvas")).toBe(false);
+    expect(app.shows("id:direction-text")).toBe(true);
+    expect(app.texts().join("\n")).toContain("the parent M9 of P14 is not on the board");
+    await app.press("id:fixture-swapped");
+    await app.waitFor("id:direction-differs");
+    expect(app.texts().join("\n")).toContain("Check: P8");
+    expect(app.shows("id:direction-canvas")).toBe(true);
+  });
+
+  test("says why there is no board, and offers no edit", async () => {
+    const app = await open("./Direction.fixture.tsx", OPEN);
+    await app.waitFor("id:direction-canvas");
+    for (const [name, id, text] of [
+      ["missing", "direction-missing", "No direction board yet"],
+      ["ambiguous", "direction-ambiguous", "More than one direction board"],
+      ["github", "direction-unavailable", "GitHub did not answer."],
+    ] as const) {
+      await app.press(`id:fixture-${name}`);
+      await app.waitFor(`id:${id}`);
+      expect(app.texts().join("\n")).toContain(text);
+      expect(app.shows("id:direction-canvas")).toBe(false);
+    }
+    await app.press("id:fixture-zh");
+    await app.press("id:fixture-board");
+    await app.waitFor("id:direction-canvas-node-P14");
+    expect(app.texts().join("\n")).toContain("假设");
+  });
+});

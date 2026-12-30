@@ -6,6 +6,9 @@ import { WorkerTile } from "../../components/WorkerTile";
 import { t } from "../../i18n";
 import { FONT_DISPLAY } from "../../theme/fonts";
 import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
   Badge,
   Button,
   Empty,
@@ -17,7 +20,9 @@ import {
   ItemContent,
   ScrollArea,
 } from "../../ui";
-import { ConversationThread } from "./ConversationThread";
+import type { ActionState, DepartedWorkerFocus } from "./conversation-state";
+import { ConversationThread, threadName } from "./ConversationThread";
+import { FocusNote, focusNoteText, OpenPaneButton } from "./PaneFocus";
 import { newestVersion, type ThreadFacts } from "./thread-facts";
 import { threadRows, type ThreadRow } from "./thread-list";
 
@@ -31,9 +36,14 @@ export interface ThreadsPaneProps {
   readonly activity: DevActivitySnapshotV2 | null;
   /** The open thread. Null, or a thread that left the conversation: the list shows. */
   readonly workerId: string | null;
+  readonly workerFocus: ActionState;
+  readonly canFocusWorker: boolean;
+  readonly departedWorkerFocus: DepartedWorkerFocus | null;
   /** The open questions of one issue, answered in place. */
   readonly questions: (issue: number) => JSX.Element;
   readonly onPickWorker: (threadId: string | null) => void;
+  readonly onOpenWorkerPane: () => void;
+  readonly onDismissDepartedWorkerFocus: () => void;
   readonly onQuote: (who: string, text: string) => void;
   readonly onOpenPage: (name: string | null) => void;
 }
@@ -124,6 +134,29 @@ function ThreadList(props: ThreadsPaneProps & { readonly rows: readonly ThreadRo
       <View class="min-h-8 flex-row items-center">
         <PaneTitle text={t("conversation.workers")} count={props.conversation === null ? undefined : props.rows.length} />
       </View>
+      <If when={props.departedWorkerFocus}>
+        {(notice) => (
+          <Alert testID="conversation-worker-focus-departed" variant="warning" live>
+            <View class="flex-row items-start justify-between gap-2">
+              <View class="min-w-0 flex-1 gap-1">
+                <AlertTitle>{threadName(notice().issue, props.facts.titles)}</AlertTitle>
+                <AlertDescription>
+                  {focusNoteText(notice().result, "conversation.worker.pane.done") ?? ""}
+                </AlertDescription>
+              </View>
+              <Button
+                testID="conversation-worker-focus-dismiss"
+                size="icon-sm"
+                variant="ghost"
+                accessibilityLabel={t("conversation.pane.dismiss")}
+                onPress={props.onDismissDepartedWorkerFocus}
+              >
+                <Icon name="x" />
+              </Button>
+            </View>
+          </Alert>
+        )}
+      </If>
       <If when={searchable()}>
         <Input
           testID="conversation-search"
@@ -182,23 +215,39 @@ function OpenThread(props: ThreadsPaneProps & { readonly row: ThreadRow }) {
   });
   return (
     <View class="min-h-0 flex-1 gap-3">
-      <View class="flex-row items-center gap-2">
-        <Button
-          testID="conversation-back"
-          size="icon-sm"
-          variant="ghost"
-          accessibilityLabel={t("conversation.back")}
-          onPress={() => props.onPickWorker(null)}
-        >
-          <Icon name="arrow-left" />
-        </Button>
-        <WorkerTile family={props.row.thread.host} label={props.row.host} />
-        <View class="min-w-0 flex-1">
-          <Text role="header" class="text-sm font-semibold text-foreground line-clamp-1">{props.row.name}</Text>
-          <Text class={`text-xs line-clamp-1 ${props.row.stuck ? "text-danger-text" : "text-muted-foreground"}`}>{state()}</Text>
+      <View class="min-h-8 flex-row flex-wrap items-center justify-between gap-2">
+        <View class="min-w-44 flex-1 flex-row items-center gap-2">
+          <Button
+            testID="conversation-back"
+            size="icon-sm"
+            variant="ghost"
+            accessibilityLabel={t("conversation.back")}
+            onPress={() => props.onPickWorker(null)}
+          >
+            <Icon name="arrow-left" />
+          </Button>
+          <WorkerTile family={props.row.thread.host} label={props.row.host} />
+          <View class="min-w-0 flex-1">
+            <Text role="header" class="text-sm font-semibold text-foreground line-clamp-1">{props.row.name}</Text>
+            <Text class={`text-xs line-clamp-1 ${props.row.stuck ? "text-danger-text" : "text-muted-foreground"}`}>{state()}</Text>
+          </View>
         </View>
-        <PullBadge row={props.row} />
+        <View class="flex-row flex-wrap items-center gap-2">
+          <PullBadge row={props.row} />
+          <OpenPaneButton
+            testID="conversation-worker-open-pane"
+            label="conversation.worker.pane"
+            focus={props.workerFocus}
+            canFocus={props.canFocusWorker}
+            onPress={props.onOpenWorkerPane}
+          />
+        </View>
       </View>
+      <FocusNote
+        testID="conversation-worker-focus-note"
+        done="conversation.worker.pane.done"
+        focus={props.workerFocus}
+      />
       <If when={issue()}>
         {(asker) => (
           <ScrollArea testID="conversation-questions" class="max-h-72 shrink-0">{props.questions(asker())}</ScrollArea>

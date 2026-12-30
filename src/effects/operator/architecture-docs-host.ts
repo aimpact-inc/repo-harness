@@ -189,8 +189,8 @@ export async function readArchitectureDocsStatus(
   const adopted = existsSync(join(root, '.archcontext', 'manifest.yaml')) && existsSync(join(root, '.archcontext', 'product.yaml'));
   const archimapPresent = existsSync(join(root, 'docs', 'architecture', 'archimap.html'));
   let projectionFresh: boolean | null = null;
-  let staleAnchors = 0;
-  let unappliedAdrs = 0;
+  let staleAnchors: number | null = null;
+  let unappliedAdrs: number | null = null;
 
   if (adopted) {
     const runCli = options.run_cli ?? createDefaultCliRunner(options.env);
@@ -201,9 +201,7 @@ export async function readArchitectureDocsStatus(
       const parsed = parseEnvelopeJson(freshness.stdout);
       const data = parsed?.data as Record<string, unknown> | undefined;
       const evaluation = data?.freshness as Record<string, unknown> | undefined;
-      if (freshness.ok && evaluation && typeof evaluation.status === 'string') {
-        projectionFresh = evaluation.status === 'fresh' ? true : evaluation.status === 'stale' ? false : null;
-      }
+      if (freshness.ok && typeof evaluation?.ok === 'boolean') projectionFresh = evaluation.ok;
     } catch {
       projectionFresh = null;
     }
@@ -216,13 +214,13 @@ export async function readArchitectureDocsStatus(
         staleAnchors = summary.findings;
       }
     } catch {
-      staleAnchors = 0;
+      staleAnchors = null;
     }
     try {
       const { context } = readCommittedNativeContext(root);
       unappliedAdrs = context.decisions.filter(decision => decision.appliesTo.length === 0).length;
     } catch {
-      unappliedAdrs = 0;
+      unappliedAdrs = null;
     }
   }
 
@@ -415,7 +413,16 @@ async function deliverWorktreeChanges(input: {
   const ref = `refs/heads/${branch}`;
   const message = `chore(architecture): ${input.action.replaceAll('_', ' ')}`;
   await git(input.worktreePath, 'add', '-A');
-  await git(input.worktreePath, '-c', 'user.name=repo-harness', '-c', 'user.email=repo-harness@local.invalid', 'commit', '--quiet', '-m', message);
+  const author = ['-c', 'user.name=repo-harness', '-c', 'user.email=repo-harness@local.invalid'];
+  try {
+    await git(input.worktreePath, ...author, 'commit', '--quiet', '-m', message);
+  } catch {
+    // A commit hook of the repository can fail in this bare worktree. Keep the result locally and publish nothing.
+    const tree = (await git(input.worktreePath, 'write-tree')).trim();
+    const saved = (await git(input.worktreePath, ...author, 'commit-tree', tree, '-p', 'HEAD', '-m', message)).trim();
+    await git(input.worktreePath, 'update-ref', ref, saved, '');
+    return { ok: false, delivery: 'local_branch', prUrl: null, branch, commitSha: saved, note: `The commit hook refused the result. It is on the local branch ${branch}, without the hook checks.` };
+  }
   const commitSha = (await git(input.worktreePath, 'rev-parse', '--verify', 'HEAD^{commit}')).trim();
   await git(input.worktreePath, 'update-ref', ref, commitSha, '');
   const local = { delivery: 'local_branch', prUrl: null, branch, commitSha } as const;

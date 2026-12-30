@@ -45,6 +45,7 @@ import {
   installProfileStatePath,
   InstallStateError,
   parseInstallProfile,
+  parseRecordedInstallState,
   type InstallProfile,
 } from '../src/effects/host-config/install-state';
 import { isCommandPlugin, ownerEnabled, PLUGIN_IDS, PLUGIN_TIERS, type PluginId, type PluginSelection, type SurfaceOwner } from '../src/core/skill-surface/plugin-manifest';
@@ -80,13 +81,13 @@ const ROOT = join(import.meta.dir, '..');
 const CLI = join(ROOT, 'src/cli/index.ts');
 
 /** What `all` resolves to on a host without `pi` on PATH. */
-const ALL_PLUGINS = ['architecture', 'cross-review', 'mcp', 'operator', 'peer-runtime', 'platform', 'product', 'strategy-memory'] as const satisfies readonly PluginId[];
-const ALL_WITH_PI = ['architecture', 'cross-review', 'mcp', 'operator', 'peer-runtime', 'pi', 'platform', 'product', 'strategy-memory'] as const satisfies readonly PluginId[];
+const ALL_PLUGINS = ['architecture', 'cross-review', 'mcp', 'operator', 'peer-runtime', 'platform', 'product'] as const satisfies readonly PluginId[];
+const ALL_WITH_PI = ['architecture', 'cross-review', 'mcp', 'operator', 'peer-runtime', 'pi', 'platform', 'product'] as const satisfies readonly PluginId[];
 /** The plugins with owner probe rows; command plugins have none. */
 const PROBE_PLUGINS = ALL_PLUGINS.filter(id => !isCommandPlugin(id));
 /** The plugins that own host files, including peer-runtime's Claude portal skill. */
 const HOST_FILE_PLUGINS = ALL_PLUGINS.filter(id => id !== 'mcp' && id !== 'operator');
-const CORE_FACADES = ['repo-harness-autopilot', 'repo-harness-check', 'repo-harness-issue-flow', 'repo-harness-reframe', 'repo-harness-sharpen', 'repo-harness-ship', 'repo-harness-test'];
+const CORE_FACADES = ['repo-harness-autopilot', 'repo-harness-check', 'repo-harness-issue-flow', 'repo-harness-test'];
 const WAZA_SKILLS = ['think', 'hunt', 'check', 'health', 'mermaid'];
 /** The host roots and skills each plugin owns (the herdr portal ships for Claude only). */
 const PLUGIN_SKILLS: Readonly<Partial<Record<PluginId, readonly (readonly ['codex' | 'claude', string])[]>>> = {
@@ -95,7 +96,6 @@ const PLUGIN_SKILLS: Readonly<Partial<Record<PluginId, readonly (readonly ['code
   'peer-runtime': [['claude', 'repo-harness-herdr-portal'], ['claude', 'repo-harness-orchestrator'], ['claude', 'repo-harness-seat-handoff']],
   platform: [['codex', 'windows-python-first']],
   product: [['codex', 'repo-harness-product']],
-  'strategy-memory': [['codex', 'obsidian-memory']],
 };
 const PROVIDER_SKILLS = ['repo-harness-cross-review', 'repo-harness-herdr-portal'];
 const FACADE_SOURCES = new Map(loadSkillSurfaceCatalog().packages.flatMap(pkg => (pkg.kind === 'facade' && pkg.source ? [[pkg.name, pkg.source] as const] : [])));
@@ -366,10 +366,39 @@ describe('install selection', () => {
   }));
 
   test('install state protocol 5 names the plugins, and every hook route is core', () => withHome((env) => {
-    expect(PLUGIN_IDS).toEqual(['architecture', 'colab', 'cross-review', 'mcp', 'operator', 'peer-runtime', 'pi', 'platform', 'product', 'strategy-memory']);
+    expect(PLUGIN_IDS).toEqual(['architecture', 'cross-review', 'mcp', 'operator', 'peer-runtime', 'pi', 'platform', 'product']);
     expect(Object.values(buildManagedHooks('codex', env)).flat()).toHaveLength(5);
     expect(Object.values(buildManagedHooks('claude', env)).flat()).toHaveLength(8);
     expect(planInstallSelection('all', { run: ALL_PLUGINS, record: ALL_PLUGINS }, null, env).protocol).toBe(5);
+  }));
+
+  test('install state filters retired plugin ids from current and previous snapshots while rejecting unknown ids', () => withHome((env) => {
+    const version = versions([]).core.version;
+    const rawSnapshot = (plugins: readonly string[], selection: readonly string[]) => ({
+      protocol: 5,
+      core: { version },
+      plugins: plugins.map(id => ({ id, version })),
+      selection,
+      profile: 'local',
+      transaction_id: 'retired-plugin-upgrade',
+      applied_at: '2026-12-01T00:00:00.000Z',
+    });
+    const parsed = parseRecordedInstallState({
+      ...rawSnapshot(['architecture', 'colab', 'product', 'strategy-memory'], ['architecture', 'colab', 'product', 'strategy-memory']),
+      previous: rawSnapshot(['colab', 'strategy-memory'], ['colab', 'strategy-memory']),
+    }, '/tmp/install-state.json');
+    expect(enabledPlugins(parsed)).toEqual(['architecture', 'product']);
+    expect(parsed.selection).toEqual(['architecture', 'product']);
+    expect(parsed.previous?.plugins).toEqual([]);
+    expect(parsed.previous?.selection).toEqual([]);
+    expect(() => parseRecordedInstallState({
+      ...rawSnapshot(['architecture', 'unknown-plugin'], ['architecture', 'unknown-plugin']),
+      previous: null,
+    }, '/tmp/install-state.json')).toThrow('unknown plugin');
+    expect(() => parseRecordedInstallState({
+      ...rawSnapshot(['architecture'], ['architecture', 'unknown-plugin']),
+      previous: null,
+    }, '/tmp/install-state.json')).toThrow('no valid selection');
   }));
 
   test.each(Object.keys(PRE_FLOOR_HOSTS))('%s: rh update changes nothing and names both upgrade commands (#4505)', (name) => withHome((env) => {
@@ -427,7 +456,6 @@ describe('install selection', () => {
     const plan = JSON.parse(result.stdout);
     expect(plan.selection).toBe('all');
     expect(plan.requested_plugins).toEqual([...ALL_PLUGINS]);
-    expect(plan.skill_projections.filter(({ name }: { name: string }) => name.startsWith('colab-'))).toEqual([]);
     expect(plan.skipped.map(({ id, command }: { id: string; command: string }) => [id, command])).toEqual([
       ['pi', 'rh update'],
     ]);
@@ -787,17 +815,17 @@ describe('install selection', () => {
   test('copy-mode sync gives a non-prefixed plugin facade an ownership receipt that uninstall honors', () => withHome((env) => {
     const { source } = writeManagedHostSurfaces(env);
     seedSyncRuntime(source);
-    cpSync(join(ROOT, 'assets', 'skills', 'obsidian-memory'), join(source, 'assets', 'skills', 'obsidian-memory'), { recursive: true });
-    const sync = runSkillSync(env, { REPO_HARNESS_SOURCE_ROOT: source, REPO_HARNESS_LINK_INSTALLED_COPIES: '0', REPO_HARNESS_INSTALL_PLUGINS: 'strategy-memory' });
+    cpSync(join(ROOT, 'assets', 'skills', 'windows-python-first'), join(source, 'assets', 'skills', 'windows-python-first'), { recursive: true });
+    const sync = runSkillSync(env, { REPO_HARNESS_SOURCE_ROOT: source, REPO_HARNESS_LINK_INSTALLED_COPIES: '0', REPO_HARNESS_INSTALL_PLUGINS: 'platform' });
     expect(sync.status, sync.stderr).toBe(0);
-    const copies = ['.codex', '.claude'].map((host) => join(env.HOME!, host, 'skills', 'obsidian-memory'));
+    const copies = ['.codex', '.claude'].map((host) => join(env.HOME!, host, 'skills', 'windows-python-first'));
     for (const copy of copies) expect(existsSync(join(copy, '.repo-harness-owner.json'))).toBe(true);
 
-    const applied = applyInstallSelection(['strategy-memory'], ['strategy-memory'], env, new Date('2026-01-01T00:00:00Z'));
+    const applied = applyInstallSelection(['platform'], ['platform'], env, new Date('2026-01-01T00:00:00Z'));
     for (const copy of copies) {
       // The record's proof is the marker's content hash: the tree hash without the marker.
       const marker = JSON.parse(readFileSync(join(copy, '.repo-harness-owner.json'), 'utf-8'));
-      expect(ownedPath(env, copy)).toMatchObject({ owner: 'strategy-memory', kind: 'created', committed: { type: 'directory', sha256: marker.content_hash } });
+      expect(ownedPath(env, copy)).toMatchObject({ owner: 'platform', kind: 'created', committed: { type: 'directory', sha256: marker.content_hash } });
     }
     expect(readInstallState(env)).toEqual(applied.state);
 
@@ -1034,77 +1062,13 @@ describe('install selection', () => {
     }
   }));
 
-  test('mutation-path rollback coverage includes the plugin-owned and explicit facades on both hosts', () => withHome((env) => {
+  test('mutation-path rollback coverage includes the plugin-owned facades on both hosts', () => withHome((env) => {
     const paths = installProfileHostMutationPaths(env);
     for (const host of ['.codex', '.claude']) {
-      for (const facade of ['repo-harness-check', 'repo-harness-product', 'repo-harness-ship']) {
+      for (const facade of ['repo-harness-check', 'repo-harness-product', 'repo-harness-test']) {
         expect(paths).toContain(join(env.HOME!, host, 'skills', facade));
       }
-      expect(paths).toContain(join(env.HOME!, host, 'skills', 'obsidian-markdown'));
-      expect(paths).toContain(join(env.HOME!, host, 'skills', 'obsidian-cli'));
     }
-    expect(paths).toContain(join(env.HOME!, '.agents', 'skills', 'obsidian-markdown'));
-    expect(paths).toContain(join(env.HOME!, '.agents', 'skills', 'obsidian-cli'));
-  }));
-
-  test('explicit Obsidian companion projections become transaction-owned receipts and roll back atomically', () => withHome((env) => {
-    writeManagedHostSurfaces(env, ['strategy-memory']);
-    const transaction = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
-    const receiptPaths: string[] = [];
-    for (const skill of ['obsidian-markdown', 'obsidian-cli']) {
-      const staging = join(env.HOME!, '.agents', 'skills', skill);
-      stageSkill(env, staging, 'strategy-memory', `# ${skill}\n`, transaction.backup_root);
-      receiptPaths.push(staging);
-      for (const host of ['.codex', '.claude']) {
-        const projected = join(env.HOME!, host, 'skills', skill);
-        mkdirSync(join(projected, '..'), { recursive: true });
-        openHostConfigGate({ env }).writePaths([{ path: projected, owner: 'strategy-memory', entry: { type: 'symlink', target: staging } }], { transaction: transaction.backup_root });
-        receiptPaths.push(projected);
-      }
-    }
-
-    const installed = applyInstallSelection(
-      ['strategy-memory'],
-      ['strategy-memory'],
-      env,
-      new Date('2026-08-21T00:00:00.000Z'),
-      transaction,
-    ).state;
-    for (const path of receiptPaths) expect(ownedPath(env, path)?.owner).toBe('strategy-memory');
-    expect(installStateStatus(installed, env).drift.status).toBe('consistent');
-
-    writeFileSync(join(env.HOME!, '.agents', 'skills', 'obsidian-cli', 'SKILL.md'), '# drift\n');
-    expect(installStateStatus(installed, env).drift.surface_drift)
-      .toContain(pathRecordKey(env, join(env.HOME!, '.agents', 'skills', 'obsidian-cli')));
-
-    expect(() => rollbackInstallHostTransaction(transaction)).toThrow('obsidian-cli');
-    for (const path of receiptPaths) expect(existsSync(path)).toBe(path === join(env.HOME!, '.agents/skills/obsidian-cli'));
-    expect(readFileSync(join(env.HOME!, '.agents/skills/obsidian-cli/SKILL.md'), 'utf8')).toBe('# drift\n');
-    expect(readInstallState(env)).toBeNull();
-  }));
-
-  test('managed Obsidian refresh recaptures the changed tree hash in the existing path record', () => withHome((env) => {
-    writeManagedHostSurfaces(env, ['strategy-memory']);
-    const staging = join(env.HOME!, '.agents', 'skills', 'obsidian-cli');
-    const projected = join(env.HOME!, '.codex', 'skills', 'obsidian-cli');
-
-    const first = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
-    stageSkill(env, staging, 'strategy-memory', '# old\n', first.backup_root);
-    mkdirSync(join(projected, '..'), { recursive: true });
-    symlinkSync(staging, projected, 'dir');
-    applyInstallSelection(['strategy-memory'], ['strategy-memory'], env, new Date('2026-08-21T00:00:00.000Z'), first);
-    commitInstallHostTransaction(first);
-    const before = ownedPath(env, staging)?.committed;
-    expect(before).toBeDefined();
-
-    const second = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
-    stageSkill(env, staging, 'strategy-memory', '# refreshed\n', second.backup_root);
-    const refreshed = applyInstallSelection(['strategy-memory'], ['strategy-memory'], env, new Date('2026-08-21T00:01:00.000Z'), second).state;
-    commitInstallHostTransaction(second);
-    const after = ownedPath(env, staging)?.committed;
-    expect(after).toEqual({ type: 'directory', sha256: hashManagedTree(staging) });
-    expect(after).not.toEqual(before);
-    expect(installStateStatus(refreshed, env).drift.status).toBe('consistent');
   }));
 
   test('the next runtime transaction settles its own copies and keeps retired host snapshots', () => withHome(env => {
@@ -1673,38 +1637,6 @@ describe('install selection', () => {
   }
   const CORE_INSTALL = ['install', '--no-plugins', '--target', 'both', '--no-cli', '--no-external-skills'];
 
-  const COLAB_INSTALL = ['install', '--plugins', 'colab', '--no-cli', '--no-external-skills'];
-
-  test('install projects the two Colab skills into the selected host roots', () => withCoreHome((env, rh) => {
-    const install = rh(...COLAB_INSTALL);
-    expect(install.status, install.stdout + install.stderr).toBe(0);
-    const pi = rh('install', '--plugins', 'colab,pi', '--no-cli', '--no-external-skills');
-    expect(pi.status, pi.stdout + pi.stderr).toBe(0);
-    const antigravity = rh('install', '--target', 'antigravity', '--no-external-skills');
-    expect(antigravity.status, antigravity.stdout + antigravity.stderr).toBe(0);
-    const home = env.HOME!;
-    const roots = (['claude', 'codex', 'pi'] as const).map(host => hostSkillRoot(home, host, env));
-    for (const root of [...roots, antigravitySkillRoot(home)]) {
-      for (const skill of ['colab-gpu-runner', 'colab-video-gen']) {
-        const source = join(ROOT, 'assets', 'skills', skill);
-        expect(treeSnapshot(join(root, skill, 'scripts'))).toEqual(treeSnapshot(join(source, 'scripts')));
-        expect(readFileSync(join(root, skill, 'SKILL.md'))).toEqual(readFileSync(join(source, 'SKILL.md')));
-      }
-    }
-  }, true), 60_000);
-
-  test('install reports an unmanaged Colab runner and leaves the user tree untouched', () => withCoreHome((env, rh) => {
-    const runner = join(hostSkillRoot(env.HOME!, 'claude', env), 'colab-gpu-runner');
-    writePath(join(runner, 'SKILL.md'), '# Hand-made Colab runner\n');
-    writePath(join(runner, 'scripts', 'my-job.sh'), '# User job\n');
-    const before = treeSnapshot(runner);
-    const install = rh(...COLAB_INSTALL);
-    expect(install.status, install.stdout + install.stderr).toBe(1);
-    expect(install.stdout + install.stderr).toContain('Refusing to replace or remove ' + runner);
-    expect(treeSnapshot(runner)).toEqual(before);
-    expect(ownedPath(env, runner)).toBeNull();
-  }), 60_000);
-
   test('install owns the marked Herdr skill copies under core, and uninstall removes them with the emptied skill roots', () => {
     // `earlier copy`: an rh run before this install (a release that recorded no Herdr surface) left marked copies,
     // in both host roots and in the staged root that the Herdr step refreshes when it exists.
@@ -2193,7 +2125,7 @@ describe('install selection', () => {
     expect(selection).toEqual({ status: 'recorded', selection: 'all', plugins: ['product'], profile: 'local' });
     // scripts/lib/architecture-plugin.sh prints this report.
     expect(architectureSelectionReport(selection)).toEqual({ status: 'not-selected', message: 'the architecture plugin is not selected; run: rh update' });
-    for (const [id, command] of [['mcp', 'mcp serve'], ['strategy-memory', 'strategy']] as const) {
+    for (const [id, command] of [['mcp', 'mcp serve'], ['operator', 'operator']] as const) {
       expect(() => assertPluginCommandSelected(selection, id, command, env))
         .toThrow(`install_plugin_unavailable: rh ${command} needs the ${id} plugin: the ${id} plugin is not selected; run: rh update`);
     }
@@ -2423,11 +2355,11 @@ describe('install selection', () => {
 
   test('dropping a plugin preserves a user-owned staging skill registry when only host links are transaction-owned', () => withHome((env) => {
     writeManagedHostSurfaces(env, ALL_PLUGINS);
-    const names = ['obsidian-markdown', 'obsidian-cli', 'reverse-skill-router'];
+    const names = ['repo-harness-cross-review', 'reverse-skill-router'];
     for (const name of names) writePath(join(env.HOME!, '.agents', 'skills', name, 'SKILL.md'), `# ${name}\n`);
     const lock = skillLock(env);
     writePath(lock, `${JSON.stringify({ version: 3, skills: {
-      'obsidian-markdown': { source: 'user/obsidian' },
+      'repo-harness-cross-review': { source: 'user/cross-review' },
       'reverse-skill-router': { source: 'user/reverse' },
     } }, null, 2)}\n`);
 
@@ -2435,11 +2367,11 @@ describe('install selection', () => {
     for (const name of names) {
       const destination = join(env.HOME!, '.codex', 'skills', name);
       if (name === 'reverse-skill-router') symlinkSync(join(env.HOME!, '.agents', 'skills', name), destination);
-      else openHostConfigGate({ env }).writePaths([{ path: destination, owner: 'strategy-memory', entry: { type: 'symlink', target: join(env.HOME!, '.agents/skills', name) } }], { transaction: first.backup_root });
+      else openHostConfigGate({ env }).writePaths([{ path: destination, owner: 'cross-review', entry: { type: 'symlink', target: join(env.HOME!, '.agents/skills', name) } }], { transaction: first.backup_root });
     }
     applyInstallSelection('all', ALL_PLUGINS, env, new Date('2026-01-01T00:00:00Z'), first);
     commitInstallHostTransaction(first);
-    expect(ownedPath(env, join(env.HOME!, '.codex', 'skills', 'obsidian-markdown'))?.owner).toBe('strategy-memory');
+    expect(ownedPath(env, join(env.HOME!, '.codex', 'skills', 'repo-harness-cross-review'))?.owner).toBe('cross-review');
     expect(records(env).some(({ path }) => path.includes('/reverse-skill-router'))).toBe(false);
 
     const second = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
@@ -2447,13 +2379,60 @@ describe('install selection', () => {
     applyInstallSelection([], [], env, new Date('2026-01-02T00:00:00Z'), second);
     commitInstallHostTransaction(second);
 
-    expect(existsSync(join(env.HOME!, '.codex', 'skills', 'obsidian-markdown'))).toBe(false);
-    expect(existsSync(join(env.HOME!, '.agents', 'skills', 'obsidian-markdown', 'SKILL.md'))).toBe(true);
+    expect(existsSync(join(env.HOME!, '.codex', 'skills', 'repo-harness-cross-review'))).toBe(false);
+    expect(existsSync(join(env.HOME!, '.agents', 'skills', 'repo-harness-cross-review', 'SKILL.md'))).toBe(true);
     expect(existsSync(join(env.HOME!, '.codex', 'skills', 'reverse-skill-router', 'SKILL.md'))).toBe(true);
     expect(JSON.parse(readFileSync(lock, 'utf-8')).skills).toEqual({
-      'obsidian-markdown': { source: 'user/obsidian' },
+      'repo-harness-cross-review': { source: 'user/cross-review' },
       'reverse-skill-router': { source: 'user/reverse' },
     });
+  }));
+
+  test('selection switch removes intact retired colab and strategy-memory skill records before dropping them', () => withHome((env) => {
+    writeManagedHostSurfaces(env, []);
+    applyInstallSelection([], [], env, new Date('2026-01-01T00:00:00Z'));
+    const obsidianDir = join(env.HOME!, '.codex', 'skills', 'obsidian-memory');
+    const colabTarget = join(env.HOME!, 'old-colab-gpu-runner');
+    const colabLink = join(env.HOME!, '.claude', 'skills', 'colab-gpu-runner');
+    const stagedMd = join(env.HOME!, '.agents', 'skills', 'obsidian-markdown');
+    writePath(join(obsidianDir, 'SKILL.md'), '# obsidian-memory\n');
+    writePath(join(colabTarget, 'SKILL.md'), '# colab-gpu-runner\n');
+    mkdirSync(dirname(colabLink), { recursive: true });
+    symlinkSync(colabTarget, colabLink, 'dir');
+    writePath(join(stagedMd, 'SKILL.md'), '# obsidian-markdown\n');
+    const unrelated = join(env.HOME!, '.codex', 'skills', 'unrelated-skill');
+    seedPathRecords(env, {
+      ...readPathRecords(env),
+      [pathRecordKey(env, obsidianDir)]: {
+        owner: 'strategy-memory', host: 'codex', kind: 'created', baseline: { state: 'unknown' },
+        committed: { type: 'directory', sha256: hashManagedTree(obsidianDir) },
+      },
+      [pathRecordKey(env, colabLink)]: {
+        owner: 'colab', host: 'claude', kind: 'created', baseline: { state: 'unknown' },
+        committed: { type: 'symlink', target: colabTarget },
+      },
+      [pathRecordKey(env, stagedMd)]: {
+        owner: 'strategy-memory', host: 'staged', kind: 'created', baseline: { state: 'unknown' },
+        committed: { type: 'directory', sha256: hashManagedTree(stagedMd) },
+      },
+      [pathRecordKey(env, unrelated)]: {
+        owner: 'strategy-memory', host: 'codex', kind: 'created', baseline: { state: 'unknown' },
+        committed: { type: 'directory', sha256: 'sha256:' + '0'.repeat(64) },
+      },
+    });
+    expect(readPathRecordSet(env).unsupported).toEqual([pathRecordKey(env, unrelated)]);
+
+    const tx = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
+    prepareInstallSelectionSwitch([], env, tx.backup_root, 'local');
+    applyInstallSelection([], [], env, new Date('2026-01-02T00:00:00Z'), tx);
+    commitInstallHostTransaction(tx);
+
+    expect(existsSync(obsidianDir)).toBe(false);
+    expect(lstatSync(colabLink, { throwIfNoEntry: false })).toBeUndefined();
+    expect(existsSync(stagedMd)).toBe(false);
+    expect(ownedPath(env, obsidianDir)).toBeNull();
+    expect(ownedPath(env, colabLink)).toBeNull();
+    expect(ownedPath(env, stagedMd)).toBeNull();
   }));
 
   // Every other multi-call selection test in this file drops plugins or

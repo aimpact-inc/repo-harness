@@ -324,6 +324,19 @@ describe('upgrade with real release bytes', () => {
     expect([tree(opts.cwd), tree(opts.home)]).toEqual(before);
   }));
 
+  test.each(['claude', 'codex'] as const)('a linked %s rules file holds the blocks that rh wrote through the link', host => sandbox(opts => {
+    const path = globalContextPath(opts.home, host);
+    const target = join(opts.home, 'dotfiles', basename(path));
+    put(target, readFileSync(path, 'utf8'));
+    rmSync(path);
+    symlinkSync(target, path);
+    const result = runUpgrade({ ...opts, scope: 'project', apply: true });
+    expect(result.exitCode, result.error).toBe(0);
+    expect(existsSync(join(opts.cwd, 'CLAUDE.md'))).toBe(false);
+    expect(readlinkSync(path)).toBe(target);
+    expect(readFileSync(target, 'utf8')).toBe(blocks);
+  }));
+
   test.each(['claude', 'codex', 'pi', 'antigravity'] as const)('missing or unbalanced blocks on %s stop before any writes', host => sandbox(opts => {
     if (host === 'pi') {
       const state = priorState('0.45.0');

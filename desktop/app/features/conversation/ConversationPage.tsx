@@ -55,6 +55,9 @@ function OpenConversation(props: ConversationPageProps) {
       canSend={chat.canSend()}
       focus={chat.focus()}
       canFocus={chat.canFocus()}
+      workerFocus={chat.workerFocus()}
+      canFocusWorker={chat.canFocusWorker()}
+      departedWorkerFocus={chat.departedWorkerFocus()}
       onPickWorker={chat.pickWorker}
       onReconnect={chat.reconnect}
       onDraft={chat.setDraft}
@@ -64,6 +67,8 @@ function OpenConversation(props: ConversationPageProps) {
       onClearQuote={() => chat.setQuote(null)}
       onSend={chat.send}
       onOpenPane={chat.openPane}
+      onOpenWorkerPane={chat.openWorkerPane}
+      onDismissDepartedWorkerFocus={chat.dismissDepartedWorkerFocus}
       onOpenPage={props.onOpenPage}
     />
   );

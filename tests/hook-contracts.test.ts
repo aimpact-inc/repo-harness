@@ -1,12 +1,12 @@
 import { ROUTES, getRoute, routesForHost } from '../src/cli/hook/route-registry';
 import { antigravityEnvironment, antigravityHookMatcher, renderAntigravityHookCommand } from '../src/cli/hook/host-adapter';
 import { getHandlerForRoute } from '../src/cli/hook/handler-registry';
-import { buildHookEntry, buildManagedHooks } from '../src/cli/installer/managed-entries';
+import { buildHookCommand, buildHookEntry, buildManagedHooks } from '../src/cli/installer/managed-entries';
 import { isRepoHarnessManagedHookCommand } from '../src/core/adoption/managed-hook-config';
 import { SEAT_MAILBOX_KEY_ENV } from '../src/core/board/seats-dispatch/seat-reset';
 import { describe, test, expect } from "bun:test";
 import { spawnSync } from "child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -61,6 +61,115 @@ describe("Hook contracts", () => {
     expect(renderAntigravityHookCommand('/bun home/bun', '/user tools/hook-entry.js', 'PreToolUse', 'bash', 'darwin')).toBe(
       "HOOK_HOST=antigravity exec '/bun home/bun' --no-env-file --config='/dev/null' '/user tools/hook-entry.js' PreToolUse --route bash",
     );
+  });
+
+  test('seat-only hook routes short-circuit in shell before Git and Bun while safety routes always run', () => {
+    const root = mkdtempSync(join(tmpdir(), 'rh-seat-fastpath-'));
+    try {
+      const bunInstall = join(root, 'bun-global');
+      const distDir = join(bunInstall, 'install/global/node_modules/repo-harness/dist');
+      const sentinelBin = join(root, 'sentinel-bin');
+      const marker = join(root, 'invoked.log');
+      const repo = join(root, 'repo');
+      mkdirSync(distDir, { recursive: true });
+      mkdirSync(sentinelBin, { recursive: true });
+      mkdirSync(join(repo, '.ai/harness'), { recursive: true });
+      writeFileSync(join(repo, '.ai/harness/policy.json'), '{}\n');
+      writeFileSync(join(distDir, 'hook-entry.js'), '#!/usr/bin/env bun\n', { mode: 0o755 });
+      const sentinelBun = join(sentinelBin, 'bun');
+      writeFileSync(sentinelBun, `#!/bin/sh\necho bun >> ${JSON.stringify(marker)}\nexit 99\n`, { mode: 0o755 });
+      const sentinelGit = join(sentinelBin, 'git');
+      writeFileSync(sentinelGit, `#!/bin/sh\necho git >> ${JSON.stringify(marker)}\nprintf '%s\\n' ${JSON.stringify(repo)}\n`, { mode: 0o755 });
+      const installEnv: NodeJS.ProcessEnv = { ...process.env, BUN_INSTALL: bunInstall };
+
+      const questionWin = renderAntigravityHookCommand('C:\\Bun\\bun.exe', 'C:\\RH\\hook-entry.js', 'PreToolUse', 'question', 'win32');
+      expect(questionWin).toStartWith('>NUL echo repo-harness-managed-hook-v1 & (if /I not "%REPO_HARNESS_SEAT%"=="orchestrator" exit /b 0) & set "HOOK_HOST=antigravity" && ');
+      const seatToolsWin = renderAntigravityHookCommand('C:\\Bun\\bun.exe', 'C:\\RH\\hook-entry.js', 'PreToolUse', 'seat-tools', 'win32');
+      expect(seatToolsWin).toStartWith('>NUL echo repo-harness-managed-hook-v1 & (if not defined REPO_HARNESS_SEAT exit /b 0) & set "HOOK_HOST=antigravity" && ');
+      const inboxWin = renderAntigravityHookCommand('C:\\Bun\\bun.exe', 'C:\\RH\\hook-entry.js', 'UserPromptSubmit', 'inbox', 'win32');
+      expect(inboxWin).toStartWith('>NUL echo repo-harness-managed-hook-v1 & (if not defined REPO_HARNESS_SEAT if not defined REPO_HARNESS_SEAT_MAILBOX_KEY exit /b 0) & set "HOOK_HOST=antigravity" && ');
+      for (const cmd of [questionWin, seatToolsWin, inboxWin]) expect(isRepoHarnessManagedHookCommand(cmd)).toBe(true);
+
+      const questionClaude = buildHookCommand(getRoute('PreToolUse', 'question')!, 'claude', installEnv, 'darwin');
+      expect(questionClaude).toStartWith(': repo-harness-managed-hook-v1; [ "${REPO_HARNESS_SEAT-}" = orchestrator ] || exit 0; repo=$(git ');
+      const inboxClaude = buildHookCommand(getRoute('UserPromptSubmit', 'inbox')!, 'claude', installEnv, 'darwin');
+      expect(inboxClaude).toStartWith(': repo-harness-managed-hook-v1; [ -n "${REPO_HARNESS_SEAT-}${REPO_HARNESS_SEAT_MAILBOX_KEY-}" ] || exit 0; repo=$(git ');
+      const inboxCodexPosix = buildHookCommand(getRoute('UserPromptSubmit', 'inbox')!, 'codex', installEnv, 'darwin');
+      expect(inboxCodexPosix).toStartWith(': repo-harness-managed-hook-v1; [ -n "${REPO_HARNESS_SEAT-}${REPO_HARNESS_SEAT_MAILBOX_KEY-}" ] || exit 0; repo=$(git ');
+      const inboxCodexWin = buildHookCommand(getRoute('UserPromptSubmit', 'inbox')!, 'codex', installEnv, 'win32');
+      expect(inboxCodexWin).toStartWith('<# repo-harness-managed-hook-v1 #> if (-not $env:REPO_HARNESS_SEAT -and -not $env:REPO_HARNESS_SEAT_MAILBOX_KEY) { exit 0 }; [Console]::OutputEncoding = ');
+      for (const cmd of [questionClaude, inboxClaude, inboxCodexPosix, inboxCodexWin]) expect(isRepoHarnessManagedHookCommand(cmd)).toBe(true);
+
+      for (const route of [
+        getRoute('SessionStart', 'default')!,
+        getRoute('PreToolUse', 'edit')!,
+        getRoute('PreToolUse', 'bash')!,
+        getRoute('PreToolUse', 'subagent')!,
+        getRoute('SubagentStart', 'context')!,
+        getRoute('Stop', 'default')!,
+      ]) {
+        const hosts = route.hosts ?? ['claude', 'codex'];
+        for (const host of hosts.filter(h => h === 'claude' || h === 'codex')) {
+          expect(buildHookCommand(route, host, installEnv, 'darwin')).toStartWith(': repo-harness-managed-hook-v1; repo=$(git ');
+        }
+        if (route.hosts === undefined || route.hosts.includes('antigravity')) {
+          expect(renderAntigravityHookCommand(sentinelBun, join(distDir, 'hook-entry.js'), route.event, route.routeId, 'darwin'))
+            .toStartWith('HOOK_HOST=antigravity exec ');
+        }
+      }
+
+      if (process.platform === 'win32') return;
+      const entry = join(distDir, 'hook-entry.js');
+      const runShell = (command: string, extraEnv: Record<string, string>) => {
+        rmSync(marker, { force: true });
+        const env: NodeJS.ProcessEnv = { PATH: sentinelBin, TMPDIR: root, ...extraEnv };
+        const result = spawnSync('/bin/sh', ['-c', command], { cwd: repo, env, encoding: 'utf8' });
+        const calls = existsSync(marker) ? readFileSync(marker, 'utf8').trim().split('\n') : [];
+        return { result, calls };
+      };
+      const managedWithSentinel = (route: NonNullable<ReturnType<typeof getRoute>>, host: 'claude' | 'codex') =>
+        buildHookCommand(route, host, installEnv, 'darwin')
+          .replace(`exec '${realpathSync(process.execPath)}'`, `exec '${sentinelBun}'`);
+
+      const agyQuestion = renderAntigravityHookCommand(sentinelBun, entry, 'PreToolUse', 'question', 'darwin');
+      const agySeatTools = renderAntigravityHookCommand(sentinelBun, entry, 'PreToolUse', 'seat-tools', 'darwin');
+      const agyInbox = renderAntigravityHookCommand(sentinelBun, entry, 'UserPromptSubmit', 'inbox', 'darwin');
+      const claudeQuestion = managedWithSentinel(getRoute('PreToolUse', 'question')!, 'claude');
+      const claudeInbox = managedWithSentinel(getRoute('UserPromptSubmit', 'inbox')!, 'claude');
+      const codexInbox = managedWithSentinel(getRoute('UserPromptSubmit', 'inbox')!, 'codex');
+
+      for (const cmd of [agyQuestion, agySeatTools, agyInbox, claudeQuestion, claudeInbox, codexInbox]) {
+        const skipped = runShell(cmd, {});
+        expect([skipped.result.status, skipped.result.stdout, skipped.result.stderr, skipped.calls]).toEqual([0, '', '', []]);
+      }
+      for (const cmd of [agyQuestion, claudeQuestion]) {
+        const worker = runShell(cmd, { REPO_HARNESS_SEAT: 'worker-neon-high' });
+        expect([worker.result.status, worker.calls]).toEqual([0, []]);
+      }
+      for (const [cmd, expectedCalls] of [
+        [agyQuestion, ['bun']],
+        [agySeatTools, ['bun']],
+        [agyInbox, ['bun']],
+        [claudeQuestion, ['git', 'bun']],
+        [claudeInbox, ['git', 'bun']],
+        [codexInbox, ['git', 'bun']],
+      ] as const) {
+        const orch = runShell(cmd, { REPO_HARNESS_SEAT: 'orchestrator' });
+        expect([orch.result.status, orch.calls]).toEqual([99, [...expectedCalls]]);
+      }
+      const emptySeat = runShell(agySeatTools, { REPO_HARNESS_SEAT: '' });
+      expect([emptySeat.result.status, emptySeat.calls]).toEqual([99, ['bun']]);
+      for (const [cmd, expectedCalls] of [
+        [agyInbox, ['bun']],
+        [claudeInbox, ['git', 'bun']],
+        [codexInbox, ['git', 'bun']],
+      ] as const) {
+        const mailbox = runShell(cmd, { REPO_HARNESS_SEAT_MAILBOX_KEY: 'test-key' });
+        expect([mailbox.result.status, mailbox.calls]).toEqual([99, [...expectedCalls]]);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test('PostToolBatch.mail-hint installs only on Claude with a mailbox-key shell gate and never blocks on error', () => {

@@ -809,53 +809,107 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  test('an executed Codex arm removes its host root, which holds a copy of auth.json', () => {
-    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'harness-arm-credential-')));
-    try {
-      // An execute run needs a clean source checkout, so it gets its own.
-      const checkout = join(dir, 'checkout');
-      for (const path of [
-        'package.json', 'scripts', 'src', 'assets', 'evals/harness/scenarios.json', 'evals/fixtures/harness-matrix',
-      ]) cpSync(join(ROOT, path), join(checkout, path), { recursive: true });
-      for (const args of [
-        ['init', '-q', '-b', 'main'], ['add', '.'],
-        ['-c', 'user.email=benchmark-test@example.com', '-c', 'user.name=Benchmark Test', 'commit', '-qm', 'checkout'],
-      ]) {
-        const result = Bun.spawnSync(['git', '-c', 'maintenance.auto=false', ...args], { cwd: checkout, stderr: 'pipe' });
-        expect(result.exitCode, result.stderr.toString()).toBe(0);
+  describe('credential copies of an executed Codex run', () => {
+    const credential = '{"fixture":"not-a-real-credential"}';
+
+    /** Execute a Codex arm and a Claude arm with stub providers. An execute run needs a clean source checkout, so it gets its own. */
+    async function withExecutedRun(
+      stub: string | null,
+      check: (run: { child: Bun.Subprocess<'ignore', 'pipe', 'pipe'>; dir: string; script: string; reportPath: string; copies: () => string[] }) => Promise<void>,
+    ): Promise<void> {
+      const dir = realpathSync(mkdtempSync(join(tmpdir(), 'harness-arm-credential-')));
+      let child: Bun.Subprocess<'ignore', 'pipe', 'pipe'> | undefined;
+      try {
+        const checkout = join(dir, 'checkout');
+        for (const path of [
+          'package.json', 'scripts', 'src', 'assets', 'evals/harness/scenarios.json', 'evals/fixtures/harness-matrix',
+        ]) cpSync(join(ROOT, path), join(checkout, path), { recursive: true });
+        for (const args of [
+          ['init', '-q', '-b', 'main'], ['add', '.'],
+          ['-c', 'user.email=benchmark-test@example.com', '-c', 'user.name=Benchmark Test', 'commit', '-qm', 'checkout'],
+        ]) {
+          const result = Bun.spawnSync(['git', '-c', 'maintenance.auto=false', ...args], { cwd: checkout, stderr: 'pipe' });
+          expect(result.exitCode, result.stderr.toString()).toBe(0);
+        }
+        const sourceHome = join(dir, 'codex-home');
+        const bin = join(dir, 'bin');
+        const temp = join(dir, 'tmp');
+        for (const path of [sourceHome, bin, temp]) mkdirSync(path);
+        writeFileSync(join(sourceHome, 'auth.json'), credential);
+        // The stub provider records the auth.json that the arm gives it. Without a stub body its interpreter is
+        // missing, so it cannot start. A file without the execute bit would let PATH find an installed codex.
+        writeFileSync(join(bin, 'codex'), `#!${stub === null ? join(dir, 'no-interpreter') : '/bin/sh'}\n[ "$1" = --version ] && exit 0\ncat "$CODEX_HOME/auth.json" > '${join(dir, 'seen')}.tmp'\nmv '${join(dir, 'seen')}.tmp' '${join(dir, 'seen')}'\n${stub ?? ''}\n`);
+        writeFileSync(join(bin, 'claude'), '#!/bin/sh\n');
+        for (const provider of ['codex', 'claude']) chmodSync(join(bin, provider), 0o755);
+        const script = join(checkout, 'scripts/run-harness-profile-benchmark.ts');
+        const reportPath = join(dir, 'report.json');
+        child = Bun.spawn([
+          process.execPath, script, '--execute', '--compare', 'codex:no-harness,claude:no-harness', '--scenario', 'negation', '--report', reportPath,
+        ], {
+          cwd: checkout, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
+          env: {
+            ...process.env, CODEX_HOME: sourceHome, TMPDIR: temp,
+            NODE_PATH: join(ROOT, 'node_modules'), PATH: `${bin}:${process.env.PATH ?? ''}`,
+          },
+        });
+        await check({
+          child, dir, script, reportPath,
+          copies: () => [...new Bun.Glob('repo-harness-profile-benchmark-*/**/auth.json').scanSync({ cwd: temp, dot: true })],
+        });
+      } finally {
+        child?.kill('SIGKILL');
+        rmSync(dir, { recursive: true, force: true });
       }
-      const sourceHome = join(dir, 'codex-home');
-      const bin = join(dir, 'bin');
-      const temp = join(dir, 'tmp');
-      for (const path of [sourceHome, bin, temp]) mkdirSync(path);
-      const credential = '{"fixture":"not-a-real-credential"}';
-      writeFileSync(join(sourceHome, 'auth.json'), credential);
-      // The stub provider records the auth.json that the arm gives it.
-      const seen = join(dir, 'seen-auth.json');
-      writeFileSync(join(bin, 'codex'), `#!/bin/sh\n[ "$1" = --version ] || cat "$CODEX_HOME/auth.json" > '${seen}'\n`);
-      chmodSync(join(bin, 'codex'), 0o755);
+    }
 
-      const reportPath = join(dir, 'report.json');
-      const run = Bun.spawnSync([
-        process.execPath, join(checkout, 'scripts/run-harness-profile-benchmark.ts'),
-        '--execute', '--profile', 'no-harness', '--scenario', 'negation', '--report', reportPath,
-      ], {
-        cwd: checkout, stdout: 'pipe', stderr: 'pipe',
-        env: {
-          ...process.env, CODEX_HOME: sourceHome, TMPDIR: temp,
-          NODE_PATH: join(ROOT, 'node_modules'), PATH: `${bin}:${process.env.PATH ?? ''}`,
-        },
+    test('a passed run deletes the arm copy and the base copy, and the regrade still works', async () => {
+      await withExecutedRun('', async ({ child, dir, script, reportPath, copies }) => {
+        expect(await child.exited, await new Response(child.stderr).text()).toBe(0);
+        const { records } = JSON.parse(readFileSync(reportPath, 'utf-8')) as HarnessBenchmarkReport;
+        expect(records.map((record) => record.provider_exit_code)).toEqual([0, 0]);
+        expect(readFileSync(join(dir, 'seen'), 'utf-8')).toBe(credential);
+        expect(records.map((record) => existsSync(record.home))).toEqual([false, false]);
+        expect(copies()).toEqual([]);
+        // The regrade needs the workspace, so the cleanup keeps it.
+        const regrade = Bun.spawnSync([process.execPath, script, '--regrade-existing', '--report', reportPath], {
+          cwd: resolve(script, '../..'), stdout: 'pipe', stderr: 'pipe',
+          env: { ...process.env, NODE_PATH: join(ROOT, 'node_modules') },
+        });
+        expect(regrade.exitCode, regrade.stderr.toString()).toBe(0);
       });
-      expect(run.exitCode, run.stderr.toString()).toBe(0);
+    }, 30_000);
 
-      const { records } = JSON.parse(readFileSync(reportPath, 'utf-8')) as HarnessBenchmarkReport;
-      expect(records.map((record) => record.provider_exit_code)).toEqual([0]);
-      expect(readFileSync(seen, 'utf-8')).toBe(credential);
-      expect(existsSync(records[0]!.home)).toBe(false);
-      // The regrade needs the workspace, so the cleanup keeps it.
-      expect(existsSync(records[0]!.workspace)).toBe(true);
+    test('a run whose provider cannot start ends and deletes every copy', async () => {
+      await withExecutedRun(null, async ({ child, copies }) => {
+        expect(await child.exited).toBe(1);
+        expect(await new Response(child.stderr).text()).toContain('codex');
+        expect(copies()).toEqual([]);
+      });
+    }, 30_000);
+
+    test('a run that a signal stops deletes every copy', async () => {
+      await withExecutedRun('exec sleep 60', async ({ child, dir, copies }) => {
+        while (!existsSync(join(dir, 'seen')) && child.exitCode === null) await Bun.sleep(20);
+        // The arm copy and the base copy both exist while the provider runs.
+        expect(copies()).toHaveLength(2);
+        child.kill('SIGTERM');
+        expect(await child.exited).toBe(143);
+        expect(copies()).toEqual([]);
+      });
+    }, 30_000);
+  });
+
+  test('a scenario id cannot place an arm outside the run root', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-scenario-id-'));
+    try {
+      const manifest = loadHarnessScenarioManifest('evals/harness/regressions.json');
+      const path = join(dir, 'manifest.json');
+      for (const id of ['../../victim', '..', '.', 'a/b', 'a\\b', '/victim']) {
+        writeFileSync(path, JSON.stringify({ ...manifest, scenarios: [{ ...manifest.scenarios[0], id }] }));
+        expect(() => loadHarnessScenarioManifest(path), id).toThrow('not a single path component');
+      }
     } finally { rmSync(dir, { recursive: true, force: true }); }
-  }, 30_000);
+  });
 
   test('lessons-derived regression manifest validates and every scenario fails on the unmodified seed', () => {
     const manifest = loadHarnessScenarioManifest('evals/harness/regressions.json');

@@ -79,7 +79,8 @@ export interface CandidateReconciliationRequest {
   readonly sync_skill: boolean;
   readonly host_adapters: boolean;
   readonly external_skills: boolean;
-  readonly obsidian_skills: boolean;
+  /** Protocol 3 wire field (parent sends `false`, candidate ignores it); retired at the next protocol bump. */
+  readonly obsidian_skills?: boolean;
   /** Protocol 3 wire field (parent sends `false`, candidate ignores it); retired at the next protocol bump. */
   readonly codegraph?: boolean;
   readonly report_language?: ReportLanguageFlag;
@@ -335,11 +336,11 @@ export function parseCandidateRequest(encoded: string, candidateVersion: string)
   }
   const requiredStrings = ['transaction_id', 'transaction_backup_root', 'parent_token', 'cwd'];
   const booleans = [
-    'sync_skill', 'host_adapters', 'external_skills', 'obsidian_skills',
+    'sync_skill', 'host_adapters', 'external_skills',
   ];
   // A field that this version does not read (a retired one, or one of a newer parent) is refused, not dropped.
-  // Protocol 3 wire field: accept optional `codegraph` boolean and ignore its value until the next protocol bump.
-  const known = new Set([...requiredStrings, ...booleans, 'protocol', 'candidate', 'target', 'codegraph', 'report_language', 'overrides']);
+  // Protocol 3 wire fields: accept optional `obsidian_skills` and `codegraph` booleans and ignore their values until the next protocol bump.
+  const known = new Set([...requiredStrings, ...booleans, 'protocol', 'candidate', 'target', 'obsidian_skills', 'codegraph', 'report_language', 'overrides']);
   if (
     request.protocol !== CANDIDATE_RECONCILIATION_PROTOCOL
     || requiredStrings.some((key) => typeof request[key] !== 'string' || !(request[key] as string).length)
@@ -349,6 +350,7 @@ export function parseCandidateRequest(encoded: string, candidateVersion: string)
     || !['codex', 'claude', 'both'].includes(String(request.target))
     || Object.keys(request).some((key) => !known.has(key))
     || booleans.some((key) => typeof request[key] !== 'boolean')
+    || (request.obsidian_skills !== undefined && typeof request.obsidian_skills !== 'boolean')
     || (request.codegraph !== undefined && typeof request.codegraph !== 'boolean')
     || (request.report_language !== undefined
       && !REPORT_LANGUAGE_FLAG_VALUES.includes(request.report_language as ReportLanguageFlag))

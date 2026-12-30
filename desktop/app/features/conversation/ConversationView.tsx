@@ -1,7 +1,7 @@
 import { platform, Text, View } from "nsh";
 import { MAILBOX_FEEDBACK_MAX_BYTES } from "@rh/core/board/mailbox";
 import { refusalText } from "../../api/refusal-text";
-import { t, type OperatorMessageKey } from "../../i18n";
+import { t } from "../../i18n";
 import { FONT_DISPLAY } from "../../theme/fonts";
 import {
   Alert,
@@ -32,6 +32,7 @@ import {
   type ConversationProblem,
 } from "./conversation-state";
 import { ConversationThread } from "./ConversationThread";
+import { CONVERSATION_REFUSALS, FocusNote, OpenPaneButton } from "./PaneFocus";
 import { HOST_NAME } from "./thread-list";
 import { ThreadsPane, type ThreadsPaneProps } from "./ThreadsPane";
 
@@ -57,12 +58,6 @@ export interface ConversationViewProps extends ThreadsPaneProps {
   readonly onOpenPane: () => void;
 }
 
-const REFUSALS: Readonly<Record<string, OperatorMessageKey>> = {
-  conversation_access_ended: "conversation.refused.ended",
-  conversation_unavailable: "conversation.refused.service",
-  mail_recipient_relaunching: "conversation.refused.restarting",
-};
-
 function PaneNote(props: { readonly text: string }) {
   return (
     <Empty class="flex-1">
@@ -77,7 +72,7 @@ function ProblemNote(props: { readonly problem: ConversationProblem; readonly on
   const body = () => {
     const problem = props.problem;
     const next = t(conversationStopped(problem) ? "conversation.problem.ended.body" : "conversation.problem.retry");
-    return problem.state === "refused" ? `${refusalText(problem.refusal.code, REFUSALS)} ${next}` : next;
+    return problem.state === "refused" ? `${refusalText(problem.refusal.code, CONVERSATION_REFUSALS)} ${next}` : next;
   };
   return (
     <Empty testID={`conversation-problem-${props.problem.state}`} class="flex-1">
@@ -93,28 +88,6 @@ function ProblemNote(props: { readonly problem: ConversationProblem; readonly on
         </EmptyContent>
       </If>
     </Empty>
-  );
-}
-
-function FocusNote(props: { readonly focus: ActionState }) {
-  const note = () => {
-    const focus = props.focus;
-    if (focus.state === "done") return t("conversation.pane.done");
-    if (focus.state === "unknown") return t("conversation.pane.unknown");
-    return focus.state === "refused" ? `${t("conversation.pane.refused")}. ${refusalText(focus.refusal.code, REFUSALS)}` : null;
-  };
-  return (
-    <If when={note()}>
-      {(text) => (
-        <Text
-          testID="conversation-focus-note"
-          accessibilityLiveRegion="polite"
-          class={`text-xs ${props.focus.state === "done" ? "text-muted-foreground" : "text-warning-text"}`}
-        >
-          {text()}
-        </Text>
-      )}
-    </If>
   );
 }
 
@@ -162,7 +135,7 @@ function ComposerNote(props: ConversationViewProps) {
         {(refusal) => (
           <Alert testID="conversation-send-refused" variant="destructive" live>
             <AlertTitle>{t("conversation.send.refused")}</AlertTitle>
-            <AlertDescription>{refusalText(refusal().code, REFUSALS)}</AlertDescription>
+            <AlertDescription>{refusalText(refusal().code, CONVERSATION_REFUSALS)}</AlertDescription>
           </Alert>
         )}
       </If>
@@ -271,21 +244,15 @@ function OrchestratorPane(props: ConversationViewProps) {
           text={t("conversation.orchestrator")}
           badge={orchestrator() === null ? null : HOST_NAME[orchestrator()!.host]}
         />
-        <Button
+        <OpenPaneButton
           testID="conversation-open-pane"
-          size="sm"
-          variant="outline"
-          loading={props.focus.state === "running"}
-          disabled={!props.canFocus}
+          label="conversation.pane"
+          focus={props.focus}
+          canFocus={props.canFocus}
           onPress={props.onOpenPane}
-        >
-          <If when={props.focus.state !== "running"}>
-            <Icon name="square-terminal" />
-          </If>
-          {t(props.focus.state === "running" ? "conversation.pane.running" : "conversation.pane")}
-        </Button>
+        />
       </View>
-      <FocusNote focus={props.focus} />
+      <FocusNote testID="conversation-focus-note" done="conversation.pane.done" focus={props.focus} />
       <If when={props.stale && props.conversation !== null}>
         <Text testID="conversation-stale" accessibilityLiveRegion="polite" class="text-xs text-warning-text">
           {t("conversation.stale")}

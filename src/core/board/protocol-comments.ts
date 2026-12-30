@@ -301,7 +301,7 @@ export function parseAcceptanceRecord(comment: BoardCommentV1): readonly Accepta
       const roleSeat = /^\s*(gatekeeper|reviewer)\b/u.exec(roleCell)?.[1] as 'gatekeeper' | 'reviewer' | undefined;
       if (rawSeat !== null && roleSeat !== undefined && rawSeat !== roleSeat) return null;
       const seat: AcceptanceRowV1['seat'] = (rawSeat as 'gatekeeper' | 'reviewer' | null) ?? roleSeat ?? null;
-      const role = /^\s*(?:(claude|codex|pi|agy)|(?:gatekeeper|reviewer))\b(?: \(([^)]*)\))?/u.exec(roleCell);
+      const role = /^\s*(?:(claude|codex|pi|agy)|(?:gatekeeper|reviewer))\b(?: \(((?:[^()]|\([^()]*\))*)\))?/u.exec(roleCell);
       const model = role?.[2]?.trim() ?? '';
       parsed.push({
         round: Number(table[1]),

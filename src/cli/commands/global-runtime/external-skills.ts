@@ -24,7 +24,6 @@ import type { GlobalRuntimeStep } from './types';
 const STAGING_PROVIDER_AGENT = "codex";
 function externalSkillStepName(provider: string): string {
   if (provider === "BfdCampos/dotfiles") return "configure Mermaid skill";
-  if (provider.startsWith("kepano/obsidian-skills#")) return "configure Obsidian companion Skills";
   return `configure external skills ${provider}`;
 }
 

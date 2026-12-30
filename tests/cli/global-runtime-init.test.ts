@@ -60,8 +60,7 @@ const ARCHCTX_PIN = dependencies.archctx;
 const ARCHCTX_CONTRACTS_PIN = dependencies['archctx-contracts'];
 const { packageName: CODE_FACTS_GRAMMAR_PKG, version: CODE_FACTS_GRAMMAR_PIN } = productVersionManifest().runtime.codeFacts.grammars;
 const CLI = join(ROOT, 'src/cli/index.ts');
-const OBSIDIAN_PROVIDER = 'kepano/obsidian-skills#a1dc48e68138490d522c04cbf5822214c6eb1202';
-const FULL_PLUGINS = ['architecture', 'cross-review', 'mcp', 'operator', 'peer-runtime', 'platform', 'product', 'strategy-memory'] as const;
+const FULL_PLUGINS = ['architecture', 'cross-review', 'mcp', 'operator', 'peer-runtime', 'platform', 'product'] as const;
 
 test('bun fixture writes reject paths and symlinks outside their own temporary root', () => {
   const temporary = mkdtempSync(join(process.platform === 'darwin' ? '/tmp' : tmpdir(), 'repo-harness-bun-guard-'));
@@ -922,7 +921,7 @@ test.skipIf(process.platform === 'win32')('runtime update adopts legacy package 
       const path = join(roots[host], pkg.name);
       return path === restored ? [] : [{ path, target: join(packageRoot, pkg.source), adopt: selected.has(pkg.name) }];
     }));
-    expect(legacy).toHaveLength(33);
+    expect(legacy).toHaveLength(21);
     const routerLinks = Object.values(roots).map(root => ({ path: join(root, catalog.router), target: packageRoot, adopt: true }));
     const unrecorded = [...legacy, ...routerLinks];
     for (const { path, target } of unrecorded) {
@@ -987,17 +986,6 @@ function setObsidianSkillIntegrity(root: string, name: string, integrity: string
   const pkg = manifest.packages.find((entry: { name: string }) => entry.name === name);
   if (!pkg) throw new Error(`${name} missing from fixture manifest`);
   pkg.integrity = integrity;
-  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
-}
-
-function setObsidianSkillIntegrities(root: string): void {
-  const manifestPath = join(root, 'assets', 'skill-commands', 'manifest.json');
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf-8'));
-  for (const name of ['obsidian-markdown', 'obsidian-cli']) {
-    const pkg = manifest.packages.find((entry: { name: string }) => entry.name === name);
-    if (!pkg) throw new Error(`${name} missing from fixture manifest`);
-    pkg.integrity = singleFileSkillIntegrity(`# ${name}\n`);
-  }
   writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
@@ -1526,7 +1514,6 @@ describe('install command global runtime bootstrap', () => {
       expect(readFileSync(bunxLog, 'utf-8')).toContain(
         'skills@1.9.0 add BfdCampos/dotfiles -g -a codex -s mermaid -y',
       );
-      expect(readFileSync(bunxLog, 'utf-8')).not.toContain(OBSIDIAN_PROVIDER);
       expect(existsSync(join(home, '.codex', 'skills', 'repo-harness-cross-review', 'SKILL.md'))).toBe(true);
       expect(existsSync(join(home, '.claude', 'skills', 'repo-harness-cross-review', 'SKILL.md'))).toBe(false);
       expect(readFileSync(bunxLog, 'utf-8')).not.toContain('feature-dev');
@@ -1618,108 +1605,6 @@ describe('install command global runtime bootstrap', () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   }, 30000);
-
-  test('explicit Obsidian bundle installs, verifies, and reprojects both pinned Skills without an executable dependency', () => {
-    const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-obsidian-skills-'));
-    const source = join(tmp, 'source');
-    const home = join(tmp, 'home');
-    const repo = join(tmp, 'repo');
-    const fakeBin = join(tmp, 'bin');
-    const bunxLog = join(tmp, 'bunx.log');
-    try {
-      mkdirSync(source, { recursive: true });
-      mkdirSync(home, { recursive: true });
-      mkdirSync(repo, { recursive: true });
-      mkdirSync(fakeBin, { recursive: true });
-      writeFakeHc(fakeBin);
-      setupFakeSource(source);
-      writeReadyOfficialCodexPluginCli(tmp, fakeBin, home);
-      setObsidianSkillIntegrities(source);
-      writeExecutable(tmp, join(fakeBin, 'bun'), '#!/bin/bash\nif [[ "${1:-}" == "--version" ]]; then echo 1.4.0; fi\nexit 0\n');
-      writeFakeSkillsCli(tmp, fakeBin);
-      writeExecutable(tmp, join(fakeBin, 'bunx'), `#!/bin/bash
-printf '%s\n' "$*" >> "${bunxLog}"
-if [[ " $* " == *" ${OBSIDIAN_PROVIDER} "* ]]; then
-  for skill in obsidian-markdown obsidian-cli; do
-    mkdir -p "$HOME/.agents/skills/$skill"
-    printf '# %s\n' "$skill" > "$HOME/.agents/skills/$skill/SKILL.md"
-  done
-fi
-exit 0
-`);
-      const env = {
-        ...sanitizedChildEnv(home),
-        HOME: home,
-        BUN_INSTALL: join(home, '.bun'),
-        PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
-        REPO_HARNESS_BUN_EXECUTABLE: join(fakeBin, 'bun'),
-      };
-
-      const installed = runGlobalRuntimeSetup({
-        sourceRoot: source,
-        cwd: repo,
-        target: 'both',
-        plugins: ['strategy-memory'],
-        installCli: false,
-        syncSkill: false,
-        hostAdapters: false,
-        externalSkills: false,
-        obsidianSkills: true,
-        env,
-      });
-      expect(installed.exitCode).toBe(0);
-      expect(readFileSync(bunxLog, 'utf-8')).toContain(
-        `skills@1.9.0 add ${OBSIDIAN_PROVIDER} -g -a codex -s obsidian-markdown obsidian-cli -y`,
-      );
-      for (const skill of ['obsidian-markdown', 'obsidian-cli']) {
-        expect(existsSync(join(home, '.agents', 'skills', skill, 'SKILL.md'))).toBe(true);
-        expect(existsSync(join(home, '.claude', 'skills', skill, 'SKILL.md'))).toBe(true);
-        expect(existsSync(join(home, '.codex', 'skills', skill, 'SKILL.md'))).toBe(true);
-      }
-      expect(existsSync(join(fakeBin, 'obsidian'))).toBe(false);
-
-      for (const skill of ['obsidian-markdown', 'obsidian-cli']) {
-        writeFileSync(join(home, '.agents', 'skills', skill, 'SKILL.md'), `# old ${skill}\n`);
-      }
-      mkdirSync(join(home, '.repo-harness'), { recursive: true });
-      writeFileSync(installStateFixturePath({ HOME: home }), `${JSON.stringify({
-        protocol: 5,
-        selection: ['strategy-memory'],
-        ...versions(['strategy-memory']),
-        transaction_id: 'obsidian-fixture',
-        applied_at: '2026-08-21T00:00:00.000Z',
-        previous: null,
-      }, null, 2)}\n`);
-      seedPathRecords({ HOME: home }, { ...readPathRecords({ HOME: home }), ...Object.fromEntries(['obsidian-markdown', 'obsidian-cli'].map((skill) => [
-        pathRecordKey({ HOME: home }, join(home, '.agents', 'skills', skill)),
-        { owner: 'strategy-memory', host: 'staged', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'directory', sha256: singleFileManagedTreeHash(`# old ${skill}\n`) } },
-      ] as const)) });
-
-      rmSync(join(home, '.codex', 'skills', 'obsidian-cli'));
-      const verifiedUpdate = runGlobalRuntimeSetup({
-        sourceRoot: source,
-        cwd: repo,
-        target: 'both',
-        plugins: ['strategy-memory'],
-        updateMode: true,
-        installCli: false,
-        syncSkill: false,
-        hostAdapters: false,
-        externalSkills: false,
-        obsidianSkills: true,
-        env,
-      });
-      expect(verifiedUpdate.exitCode).toBe(0);
-      expect(verifiedUpdate.steps.find((step) => step.step === 'configure Obsidian companion Skills'))
-        .toMatchObject({ status: 'ok' });
-      expect(existsSync(join(home, '.codex', 'skills', 'obsidian-cli', 'SKILL.md'))).toBe(true);
-      expect(readFileSync(join(home, '.agents', 'skills', 'obsidian-cli', 'SKILL.md'), 'utf-8'))
-        .toBe('# obsidian-cli\n');
-      expect(readFileSync(bunxLog, 'utf-8').trim().split('\n')).toHaveLength(2);
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  }, 15_000);
 
   test('update mode reconciles mandatory dependencies, retires target-scoped Waza rules, and refreshes explicitly selected Mermaid', () => {
     registerArchitecturePlugin();
@@ -2076,332 +1961,6 @@ if [[ -n "$output" ]]; then printf '# refreshed rule\\n' > "$output"; else print
       rmSync(tmp, { recursive: true, force: true });
     }
   }, 15_000);
-
-  test('fails closed before host projection when the pinned Obsidian Skill tree digest drifts', () => {
-    const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-obsidian-skill-integrity-'));
-    const home = join(tmp, 'home');
-    const repo = join(tmp, 'repo');
-    const fakeBin = join(tmp, 'bin');
-    const isolatedHomeLog = join(tmp, 'isolated-home.log');
-    const isolatedRuntimeLog = join(tmp, 'isolated-runtime.log');
-    const hostileBunInstall = join(tmp, 'hostile-bun-install');
-    try {
-      mkdirSync(home, { recursive: true });
-      mkdirSync(repo, { recursive: true });
-      mkdirSync(fakeBin, { recursive: true });
-      mkdirSync(hostileBunInstall, { recursive: true });
-      writeExecutable(
-        tmp, join(fakeBin, 'bun'),
-        '#!/bin/bash\nif [[ "${1:-}" == "--version" ]]; then echo 1.4.0; fi\nexit 0\n',
-      );
-      writeFakeSkillsCli(tmp, fakeBin);
-      writeExecutable(tmp, join(fakeBin, 'bunx'), `#!/bin/bash
-printf '%s\n' "$HOME" > "${isolatedHomeLog}"
-printf '%s\n%s\n%s\n%s\n' "$BUN_INSTALL" "$BUN_INSTALL_CACHE_DIR" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" > "${isolatedRuntimeLog}"
-mkdir -p "$BUN_INSTALL"
-printf 'isolated\n' > "$BUN_INSTALL/probe"
-mkdir -p "$HOME/.agents/skills/obsidian-markdown" "$HOME/.codex/skills/obsidian-markdown"
-printf '# drifted obsidian-markdown\n' > "$HOME/.agents/skills/obsidian-markdown/SKILL.md"
-printf '# premature host projection\n' > "$HOME/.codex/skills/obsidian-markdown/SKILL.md"
-exit 0
-`);
-
-      const result = runGlobalRuntimeSetup({
-        sourceRoot: ROOT,
-        cwd: repo,
-        target: 'codex',
-        plugins: ['strategy-memory'],
-        installCli: false,
-        syncSkill: false,
-        hostAdapters: false,
-        externalSkills: false,
-        obsidianSkills: true,
-        env: {
-          ...sanitizedChildEnv(home),
-          HOME: home,
-          BUN_INSTALL: hostileBunInstall,
-          XDG_STATE_HOME: join(home, '.local', 'state'),
-          PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
-        },
-      });
-
-      expect(result.exitCode).toBe(1);
-      expect(result.steps.find((step) => step.step === 'configure Obsidian companion Skills')).toMatchObject({
-        status: 'failed',
-      });
-      expect(result.steps.find((step) => step.step === 'configure Obsidian companion Skills')?.detail).toContain(
-        'isolated staging integrity mismatch',
-      );
-      expect(readFileSync(isolatedHomeLog, 'utf-8').trim()).not.toBe(home);
-      const [isolatedBunInstall, isolatedBunCache, isolatedXdgCache, isolatedXdgState] = readFileSync(isolatedRuntimeLog, 'utf-8').trim().split('\n');
-      expect(isolatedBunInstall).toBe(join(readFileSync(isolatedHomeLog, 'utf-8').trim(), '.bun'));
-      expect(isolatedBunCache).toBe(join(isolatedBunInstall, 'install', 'cache'));
-      expect(isolatedXdgCache).toBe(join(readFileSync(isolatedHomeLog, 'utf-8').trim(), '.cache'));
-      expect(isolatedXdgState).toBe(join(readFileSync(isolatedHomeLog, 'utf-8').trim(), '.local', 'state'));
-      expect(existsSync(join(hostileBunInstall, 'probe'))).toBe(false);
-      expect(existsSync(join(home, '.agents', 'skills', 'obsidian-markdown'))).toBe(false);
-      expect(existsSync(join(home, '.codex', 'skills', 'obsidian-markdown'))).toBe(false);
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
-  test('rejects a pre-existing Obsidian Skill staging symlink even when its target matches the pinned digest', () => {
-    const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-obsidian-skill-staging-symlink-'));
-    const home = join(tmp, 'home');
-    const repo = join(tmp, 'repo');
-    const outside = join(tmp, 'outside');
-    try {
-      mkdirSync(join(home, '.agents', 'skills'), { recursive: true });
-      mkdirSync(repo, { recursive: true });
-      mkdirSync(outside, { recursive: true });
-      writeFileSync(join(outside, 'SKILL.md'), '# obsidian-markdown\n');
-      symlinkSync(outside, join(home, '.agents', 'skills', 'obsidian-markdown'), 'dir');
-
-      const result = runGlobalRuntimeSetup({
-        sourceRoot: ROOT,
-        cwd: repo,
-        target: 'codex',
-        plugins: ['strategy-memory'],
-        installCli: false,
-        syncSkill: false,
-        hostAdapters: false,
-        externalSkills: false,
-        obsidianSkills: true,
-        env: { ...sanitizedChildEnv(home), HOME: home },
-      });
-
-      expect(result.exitCode).toBe(1);
-      expect(result.steps.find((step) => step.step === 'configure Obsidian companion Skills')).toMatchObject({
-        status: 'failed',
-        detail: expect.stringContaining('refusing non-canonical integrity staging root'),
-      });
-      expect(existsSync(join(home, '.codex', 'skills', 'obsidian-markdown'))).toBe(false);
-      expect(readFileSync(join(outside, 'SKILL.md'), 'utf-8')).toBe('# obsidian-markdown\n');
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
-  test.each(['outside directory', 'dangling link'] as const)('rejects a shared skills root that is a link to an %s instead of blessing its realpath', (shape) => {
-    const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-obsidian-skill-root-symlink-'));
-    const home = join(tmp, 'home');
-    const repo = join(tmp, 'repo');
-    const outside = join(tmp, 'outside');
-    try {
-      mkdirSync(join(home, '.agents'), { recursive: true });
-      mkdirSync(repo, { recursive: true });
-      mkdirSync(join(outside, 'obsidian-markdown'), { recursive: true });
-      writeFileSync(join(outside, 'obsidian-markdown', 'SKILL.md'), '# obsidian-markdown\n');
-      symlinkSync(shape === 'dangling link' ? join(tmp, 'missing') : outside, join(home, '.agents', 'skills'), 'dir');
-
-      const result = runGlobalRuntimeSetup({
-        sourceRoot: ROOT,
-        cwd: repo,
-        target: 'codex',
-        plugins: ['strategy-memory'],
-        installCli: false,
-        syncSkill: false,
-        hostAdapters: false,
-        externalSkills: false,
-        obsidianSkills: true,
-        env: { ...sanitizedChildEnv(home), HOME: home },
-      });
-
-      expect(result.exitCode).toBe(1);
-      expect(result.steps.find((step) => step.step === 'configure Obsidian companion Skills')).toMatchObject({
-        status: 'failed',
-        detail: expect.stringContaining('staging parent escapes canonical authority'),
-      });
-      expect(existsSync(join(home, '.codex', 'skills', 'obsidian-markdown'))).toBe(false);
-      expect(readFileSync(join(outside, 'obsidian-markdown', 'SKILL.md'), 'utf-8'))
-        .toBe('# obsidian-markdown\n');
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
-  test('preflights unowned Obsidian Skill host paths before committing shared staging', () => {
-    const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-obsidian-skill-host-preflight-'));
-    const source = join(tmp, 'source');
-    const home = join(tmp, 'home');
-    const repo = join(tmp, 'repo');
-    const fakeBin = join(tmp, 'bin');
-    const bunxLog = join(tmp, 'bunx.log');
-    try {
-      mkdirSync(home, { recursive: true });
-      mkdirSync(repo, { recursive: true });
-      mkdirSync(fakeBin, { recursive: true });
-      setupFakeSource(source);
-      setObsidianSkillIntegrities(source);
-      mkdirSync(join(home, '.codex', 'skills', 'obsidian-markdown'), { recursive: true });
-      writeFileSync(join(home, '.codex', 'skills', 'obsidian-markdown', 'SKILL.md'), '# user-owned\n');
-      writeFakeSkillsCli(tmp, fakeBin);
-      writeExecutable(tmp, join(fakeBin, 'bunx'), `#!/bin/bash\nprintf '%s\\n' "$*" > "${bunxLog}"\nexit 0\n`);
-
-      const result = runGlobalRuntimeSetup({
-        sourceRoot: source,
-        cwd: repo,
-        target: 'codex',
-        plugins: ['strategy-memory'],
-        installCli: false,
-        syncSkill: false,
-        hostAdapters: false,
-        externalSkills: false,
-        obsidianSkills: true,
-        env: { ...sanitizedChildEnv(home), HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: `${fakeBin}:${process.env.PATH ?? ''}` },
-      });
-
-      expect(result.exitCode).toBe(1);
-      expect(result.steps.find((step) => step.step === 'configure Obsidian companion Skills')).toMatchObject({
-        status: 'failed',
-        detail: expect.stringContaining('refusing to refresh unowned host skill'),
-      });
-      expect(existsSync(bunxLog)).toBe(false);
-      expect(existsSync(join(home, '.agents', 'skills', 'obsidian-markdown'))).toBe(false);
-      expect(readFileSync(join(home, '.codex', 'skills', 'obsidian-markdown', 'SKILL.md'), 'utf-8'))
-        .toBe('# user-owned\n');
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
-  test('linked host skill roots follow the gate and keep unrelated user entries', () => {
-    const temporary = mkdtempSync(join(tmpdir(), 'rh-linked-host-'));
-    const source = join(temporary, 'source'), home = join(temporary, 'home'), outside = join(temporary, 'outside'), bin = join(temporary, 'bin');
-    try {
-      mkdirSync(join(home, '.codex'), { recursive: true }); mkdirSync(outside); mkdirSync(bin);
-      setupFakeSource(source); setObsidianSkillIntegrities(source); writeFakeHc(bin); writeFakeSkillsCli(temporary, bin);
-      writeExecutable(temporary, join(bin, 'bun'), '#!/bin/bash\nif [[ "$1" == --version ]]; then echo 1.4.0; exit 0; fi\nexit 0\n');
-      writeExecutable(temporary, join(bin, 'bunx'), '#!/bin/bash\nfor skill in obsidian-markdown obsidian-cli; do mkdir -p "$HOME/.agents/skills/$skill"; printf "# %s\\n" "$skill" > "$HOME/.agents/skills/$skill/SKILL.md"; done\n');
-      writeFileSync(join(outside, 'keep.txt'), 'user\n'); symlinkSync(outside, join(home, '.codex/skills'), 'dir');
-      const env = { ...sanitizedChildEnv(home), HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: bin + ':' + process.env.PATH, REPO_HARNESS_BUN_EXECUTABLE: join(bin, 'bun') };
-      const result = runGlobalRuntimeSetup({ sourceRoot: source, cwd: temporary, target: 'codex', plugins: ['strategy-memory'], installCli: false,
-        syncSkill: false, hostAdapters: false, externalSkills: false, obsidianSkills: true, env });
-      expect(result.exitCode, result.stderr).toBe(0);
-      for (const name of ['obsidian-markdown', 'obsidian-cli']) {
-        expect(readFileSync(join(outside, name, 'SKILL.md'), 'utf8')).toBe('# ' + name + '\n');
-        expect(ownedPath(env, join(home, '.codex/skills', name))?.owner).toBe('strategy-memory');
-      }
-      expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe('user\n');
-    } finally { rmSync(temporary, { recursive: true, force: true }); }
-  });
-
-  test('dangling host skill roots return a failed step and compensate committed staging', () => {
-    const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-obsidian-skill-host-root-dangling-'));
-    const source = join(tmp, 'source');
-    const home = join(tmp, 'home');
-    const repo = join(tmp, 'repo');
-    const fakeBin = join(tmp, 'bin');
-    try {
-      mkdirSync(join(home, '.codex'), { recursive: true });
-      mkdirSync(repo, { recursive: true });
-      mkdirSync(fakeBin, { recursive: true });
-      setupFakeSource(source);
-      setObsidianSkillIntegrities(source);
-      symlinkSync(join(tmp, 'missing-host-root'), join(home, '.codex', 'skills'), 'dir');
-      writeFakeSkillsCli(tmp, fakeBin);
-      writeExecutable(tmp, join(fakeBin, 'bunx'), `#!/bin/bash
-mkdir -p "$HOME/.agents/skills/obsidian-markdown"
-printf '# obsidian-markdown\\n' > "$HOME/.agents/skills/obsidian-markdown/SKILL.md"
-exit 0
-`);
-
-      const result = runGlobalRuntimeSetup({
-        sourceRoot: source,
-        cwd: repo,
-        target: 'codex',
-        plugins: ['strategy-memory'],
-        installCli: false,
-        syncSkill: false,
-        hostAdapters: false,
-        externalSkills: false,
-        obsidianSkills: true,
-        env: { ...sanitizedChildEnv(home), HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: `${fakeBin}:${process.env.PATH ?? ''}` },
-      });
-
-      expect(result.exitCode).toBe(1);
-      expect(result.steps.find((step) => step.step === 'configure Obsidian companion Skills')).toMatchObject({ status: 'failed' });
-      expect(existsSync(join(home, '.agents', 'skills', 'obsidian-markdown'))).toBe(false);
-      expect(existsSync(join(tmp, 'missing-host-root'))).toBe(false);
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
-  test('fails closed before any write when an explicit Obsidian dependency is absent from the catalog', () => {
-    const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-obsidian-skill-missing-catalog-'));
-    const source = join(tmp, 'source');
-    const home = join(tmp, 'home');
-    const repo = join(tmp, 'repo');
-    try {
-      mkdirSync(source, { recursive: true });
-      mkdirSync(home, { recursive: true });
-      mkdirSync(repo, { recursive: true });
-      setupFakeSource(source);
-      const manifestPath = join(source, 'assets', 'skill-commands', 'manifest.json');
-      const manifest = JSON.parse(readFileSync(manifestPath, 'utf-8'));
-      manifest.packages = manifest.packages.filter(
-        ({ name }: { name: string }) => name !== 'obsidian-markdown',
-      );
-      writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
-
-      expect(() => runGlobalRuntimeSetup({
-        sourceRoot: source,
-        cwd: repo,
-        target: 'codex',
-        plugins: ['strategy-memory'],
-        installCli: false,
-        syncSkill: false,
-        hostAdapters: false,
-        externalSkills: false,
-        obsidianSkills: true,
-        env: { ...sanitizedChildEnv(home), HOME: home },
-      })).toThrow('required package "obsidian-markdown" is not in this catalog');
-      expect(existsSync(join(home, '.agents', 'skills', 'obsidian-cli'))).toBe(false);
-      expect(existsSync(join(home, '.codex', 'skills', 'obsidian-cli'))).toBe(false);
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
-  test('fails closed before provider execution when explicit Obsidian Skill integrity is absent', () => {
-    const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-obsidian-skill-missing-integrity-'));
-    const source = join(tmp, 'source');
-    const home = join(tmp, 'home');
-    const repo = join(tmp, 'repo');
-    try {
-      mkdirSync(source, { recursive: true });
-      mkdirSync(home, { recursive: true });
-      mkdirSync(repo, { recursive: true });
-      setupFakeSource(source);
-      setObsidianSkillIntegrity(source, 'obsidian-markdown', null);
-
-      const result = runGlobalRuntimeSetup({
-        sourceRoot: source,
-        cwd: repo,
-        target: 'codex',
-        plugins: ['strategy-memory'],
-        installCli: false,
-        syncSkill: false,
-        hostAdapters: false,
-        externalSkills: false,
-        obsidianSkills: true,
-        env: { ...sanitizedChildEnv(home), HOME: home },
-      });
-
-      expect(result.exitCode).toBe(1);
-      expect(result.steps.find((step) => step.step === 'configure Obsidian companion Skills')).toEqual({
-        step: 'configure Obsidian companion Skills',
-        status: 'failed',
-        detail: 'catalog package obsidian-markdown requires a pinned tree integrity digest',
-      });
-      expect(existsSync(join(home, '.agents', 'skills', 'obsidian-markdown'))).toBe(false);
-      expect(existsSync(join(home, '.codex', 'skills', 'obsidian-markdown'))).toBe(false);
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  });
 
   test('repairs Bun dependency loop by reinstalling CLI from a packed tarball and drops superseded release tarballs', () => {
     registerArchitecturePlugin();
@@ -3030,7 +2589,7 @@ exit 0
     expect(res.stdout).toContain('--target <target>');
     expect(res.stdout).toContain('--no-cli');
     expect(res.stdout).not.toContain('--with-reverse-skill');
-    expect(res.stdout).toContain('--with-obsidian-skills');
+    expect(res.stdout).not.toContain('--with-obsidian-skills');
     expect(res.stdout).not.toContain('--brain-root');
     expect(res.stdout).not.toContain('--with-optional');
     expect(res.stdout).not.toContain('--project-type');
@@ -3274,50 +2833,6 @@ exit 0
     }
   }, 60_000);
 
-  test('update host transaction compensates Obsidian Skill projections when a later step fails', () => {
-    const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-cli-update-obsidian-rollback-'));
-    const home = join(tmp, 'home');
-    const repo = join(tmp, 'repo');
-    const staging = join(home, '.agents', 'skills', 'obsidian-markdown');
-    const projected = join(home, '.codex', 'skills', 'obsidian-markdown');
-    try {
-      mkdirSync(home, { recursive: true });
-      mkdirSync(repo, { recursive: true });
-
-      const result = runTransactionalRuntimeRefresh({
-        cwd: repo,
-        target: 'codex',
-        plugins: FULL_PLUGINS,
-        obsidianSkills: true,
-        env: { ...sanitizedChildEnv(home), HOME: home, BUN_INSTALL: join(home, '.bun') },
-      }, options => {
-        // The Skills CLI writes the staging copy as a delegated writer, as the runtime step runs it.
-        openHostConfigGate({ env: { ...sanitizedChildEnv(home), HOME: home } }).delegate([{ path: staging, owner: 'strategy-memory' }], () => {
-          mkdirSync(staging, { recursive: true });
-          writeFileSync(join(staging, 'SKILL.md'), '# obsidian-markdown\n');
-        }, { transaction: options.transaction });
-        mkdirSync(join(home, '.codex', 'skills'), { recursive: true });
-        openHostConfigGate({ env: { ...sanitizedChildEnv(home), HOME: home } }).writePaths([{ path: projected, owner: 'strategy-memory', entry: { type: 'symlink', target: staging } }], { transaction: options.transaction });
-        return {
-          exitCode: 1,
-          steps: [
-            { step: 'configure Obsidian companion Skills', status: 'ok', detail: 'projected 1 host skills' },
-            { step: 'cross-review skills', status: 'failed', detail: 'refusing to overwrite unowned host skill' },
-          ],
-          lines: [],
-          stdout: '',
-          stderr: '',
-        };
-      });
-
-      expect(result.exitCode).toBe(1);
-      expect(existsSync(staging)).toBe(false);
-      expect(existsSync(projected)).toBe(false);
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
   test('an injected environment without HOME refuses instead of using process HOME', () => {
     const temporary = mkdtempSync(join(tmpdir(), 'rh-injected-home-'));
     try {
@@ -3356,12 +2871,11 @@ exit 0
 
   test.skipIf(process.platform === 'win32').each([
     { name: 'released parent to current candidate', releasedParent: true },
-    { name: 'current parent to released candidate', releasedCandidate: true },
     { name: 'default update restores the staged Mermaid link', restores: true },
     { name: 'mismatched transaction ID skips staged Mermaid links', mismatch: true },
     { name: 'explicit opt-out skips staged Mermaid links', optOut: true },
     { name: 'no skill sync skips staged Mermaid links', noSyncSkill: true },
-  ])('$name', ({ releasedParent, releasedCandidate, restores, mismatch, optOut, noSyncSkill }) => {
+  ])('$name', ({ releasedParent, restores, mismatch, optOut, noSyncSkill }) => {
     const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-staged-mermaid-update-')));
     try {
       const home = join(tmp, 'home');
@@ -3372,9 +2886,9 @@ exit 0
       mkdirSync(bin);
       writeFakeHc(bin);
       setupManagedRuntimeReadback(tmp, home, bin);
-      const version = releasedCandidate ? '0.36.1' : '9.9.9';
+      const version = '9.9.9';
       const released = join(tmp, 'released');
-      if (releasedParent || releasedCandidate) {
+      if (releasedParent) {
         const archive = join(tmp, 'released.tar');
         const archived = spawnSync('git', ['archive', `--output=${archive}`, 'v0.36.1'], { cwd: ROOT, encoding: 'utf8' });
         expect(archived.status, archived.stderr).toBe(0);
@@ -3382,12 +2896,8 @@ exit 0
         const extracted = spawnSync('tar', ['-xf', archive, '-C', released], { encoding: 'utf8' });
         expect(extracted.status, extracted.stderr).toBe(0);
         symlinkSync(join(ROOT, 'node_modules'), join(released, 'node_modules'), 'dir');
-        if (releasedCandidate) {
-          const build = spawnSync(process.execPath, ['run', 'build:hook-bundle'], { cwd: released, env, encoding: 'utf8' });
-          expect(build.status, build.stdout + build.stderr).toBe(0);
-        }
       }
-      installCandidateRuntimeFixture(home, version, releasedCandidate ? released : ROOT);
+      installCandidateRuntimeFixture(home, version, ROOT);
       recordPluginSelection(env, [], []);
       seedAntigravityStagedMermaid(home);
       mkdirSync(join(home, '.bun', 'bin'), { recursive: true });
@@ -3405,7 +2915,7 @@ exit 0
         `  exec "${process.execPath}" --no-env-file "$@"`,
         'fi',
         // The new candidate clears the marker before calling Bun for runtime setup.
-        ...(releasedCandidate ? [] : [`if ${markerPresent}; then exit 90; fi`]),
+        `if ${markerPresent}; then exit 90; fi`,
         'if [[ "${1:-}" == "--version" ]]; then echo 1.4.4; exit 0; fi',
         `if [[ "\${1:-} \${2:-}" == 'pm view' ]]; then echo '"${version}"'; exit 0; fi`,
         `if [[ "\${1:-}" == *.ts || "\${1:-}" == '-' ]]; then exec "${process.execPath}" --no-env-file "$@"; fi`,
@@ -3422,7 +2932,6 @@ exit 0
       const parent = releasedParent ? join(released, 'src', 'cli', 'index.ts') : CLI;
       const update = run(parent, [
         'update', '--json',
-        ...(releasedCandidate ? ['--version', version] : []),
         ...(optOut ? ['--no-external-skills'] : []),
         ...(noSyncSkill ? ['--no-sync-skill'] : []),
       ]);
@@ -3562,7 +3071,7 @@ exit 0
     expect(res.stdout).not.toContain('--no-runtime-refresh');
     expect(res.stdout).toContain('--with-external-skills');
     expect(res.stdout).not.toContain('--with-reverse-skill');
-    expect(res.stdout).toContain('--with-obsidian-skills');
+    expect(res.stdout).not.toContain('--with-obsidian-skills');
     expect(res.stdout).not.toContain('--configure-codegraph');
     expect(res.stdout).not.toContain('--no-codegraph');
     expect(res.stdout).toContain('--no-cli');
@@ -4317,7 +3826,6 @@ describe('Global Working Rules refresh during install and update', () => {
       protocol: 3, transaction_id: 't', transaction_backup_root: '/tmp/b', parent_token: 'p', cwd: '/tmp',
       candidate: { root: '/tmp/c', version: '9.9.9', package_digest: 'sha256:00' },
       target: 'codex', sync_skill: false, host_adapters: false, external_skills: false,
-      obsidian_skills: false,
     } as const;
     expect(parseCandidateRequest(encodeCandidateRequest(request), '9.9.9').codegraph).toBeUndefined();
     expect(parseCandidateRequest(encodeCandidateRequest({ ...request, codegraph: true }), '9.9.9').codegraph).toBe(true);
