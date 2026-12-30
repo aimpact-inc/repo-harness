@@ -21,7 +21,7 @@ import { sha256Prefixed } from '../core/evidence/sha256';
 import { windowsProtectedHelperConfigPath } from '../effects/runtime/protected-helper-platform';
 import { providerSkillLock } from '../effects/host-skill-roots';
 import { withHostConfigFileTransaction } from '../effects/host-config/transaction-files';
-import { applyInstallSelection, assertArchitecturePolicySelection, beginInstallHostTransaction, commitInstallHostTransaction, planSkillSync, installProfileTransactionPaths, planInstallSelection, prepareInstallSelectionSwitch, readInstallState, requireInstallState, resolveRecordedSelection, rollbackInstallHostTransaction, withHostConfigTransaction, type InstallState, type SelectionResolution } from './installer/install-profile';
+import { applyInstallSelection, assertArchitecturePolicySelection, beginInstallHostTransaction, commitInstallHostTransaction, planRetirePluginSkills, planSkillSync, installProfileTransactionPaths, planInstallSelection, prepareInstallSelectionSwitch, readInstallState, requireInstallState, resolveRecordedSelection, rollbackInstallHostTransaction, withHostConfigTransaction, type InstallState, type SelectionResolution } from './installer/install-profile';
 import { commandPluginRepairLines, keptPluginLine, notAddedPluginLine, skippedPluginLine } from './installer/selection-lines';
 import { CLOUD_PROFILE_PLUGINS, enabledPlugins, parseInstallProfile, type InstallProfile } from '../effects/host-config/install-state';
 import { antigravitySeatAgentUpdateItems, applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentUpdate } from './installer/targets/antigravity';
@@ -342,7 +342,8 @@ export async function runGlobalRuntimeBootstrap(
     skill_projections: rawOpts.syncSkill === false ? [] : basePlan.skill_projections.filter(projection => projection.host !== 'pi' || target === 'both'),
   };
   if (rawOpts.dryRun === true) {
-    const removedDanglingSkillLinks = rawOpts.syncSkill === false ? [] : planSkillSync(plugins, process.env, undefined, undefined, profile).retired
+    const fromSync = rawOpts.syncSkill === false ? [] : planSkillSync(plugins, process.env, undefined, undefined, profile).retired;
+    const removedDanglingSkillLinks = [...new Set([...fromSync, ...planRetirePluginSkills(process.env).removable])]
       .filter(path => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() && !existsSync(path));
     const adapters = previewHostConfig(hostAdapters, overrides, process.env);
     const blocks = previewRuntimeBlocks(target, plugins.includes('pi'), process.env, false,

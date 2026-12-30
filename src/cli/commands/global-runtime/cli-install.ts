@@ -12,11 +12,23 @@ function isBunDependencyLoop(step: GlobalRuntimeStep): boolean {
   return /DependencyLoop|dependency loop/i.test(`${step.stdout ?? ""}\n${step.stderr ?? ""}`);
 }
 
-function parsePackedTarballFilename(stdout: string): string | null {
+/** `npm pack --json` prints a 1-element array up to npm 11 and an object keyed by package name from npm 12. */
+export function parsePackedTarballFilename(stdout: string, name = "repo-harness"): string | null {
   try {
-    const parsed = JSON.parse(stdout);
-    const entry = Array.isArray(parsed) ? parsed[0] : parsed;
-    return typeof entry?.filename === "string" ? entry.filename : null;
+    const parsed: unknown = JSON.parse(stdout);
+    const entries = Array.isArray(parsed)
+      ? parsed
+      : parsed !== null && typeof parsed === "object" && Object.keys(parsed).length === 1 && Object.hasOwn(parsed, name)
+        ? [(parsed as Record<string, unknown>)[name]]
+        : [];
+    const entry = entries.length === 1 && entries[0] !== null && typeof entries[0] === "object"
+      ? (entries[0] as { filename?: unknown })
+      : null;
+    const filename = entry?.filename;
+    if (typeof filename !== "string" || filename === "" || filename === "." || filename === ".." || filename.includes("/") || filename.includes("\\")) {
+      return null;
+    }
+    return filename;
   } catch {
     return null;
   }

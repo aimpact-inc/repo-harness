@@ -652,7 +652,7 @@ describe("Codex installed copy sync", () => {
       });
 
       expect(result.status).toBe(0);
-      expect(result.stderr).toContain("Run: rh upgrade");
+      expect(result.stderr).toContain("Run: rh update");
       expect(result.stderr).toContain("preserving retired facade");
       expect(readFileSync(join(custom, "SKILL.md"), "utf8")).toBe("user-authored\n");
       expect(existsSync(custom)).toBe(true);
