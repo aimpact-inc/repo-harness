@@ -282,13 +282,15 @@ export function requireRootRuleHosts(root: string, env: NodeJS.ProcessEnv, items
     const home = requireHome(env);
     for (const host of hosts) {
       const requested = globalContextPath(home, host);
-      const selected = host === 'codex' ? selectCodexContext(dirname(requested), path => readCodexContext(home, path)) : null;
+      const file = resolveUserConfigFile(env, requested, paths);
+      const text = decode(observeFile(file).bytes, file);
+      // The installer writes AGENTS.md through a user's link. An override link stays refused.
+      const selected = host === 'codex'
+        ? selectCodexContext(dirname(requested), path => path === requested ? text : readCodexContext(home, path)) : null;
       if (selected && selected.path !== requested) {
         missing.push(`codex (${selected.path} takes precedence over ${requested})`);
         continue;
       }
-      const file = resolveUserConfigFile(env, requested, paths);
-      const text = host === 'codex' ? selected?.text ?? '' : decode(observeFile(file).bytes, file);
       if ((host === 'pi' && piRulesPrecedenceConflict(file)) ||
         HOST_RULES_SELECTORS.some(selector => markedBlockLayout(text, selector).kind !== 'balanced')) missing.push(host);
     }
