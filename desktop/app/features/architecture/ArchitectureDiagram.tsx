@@ -178,6 +178,8 @@ export function ArchitectureDiagram(props: {
   readonly legend: readonly SceneLegendEntry[];
   /** Controls at the top right of the canvas. */
   readonly actions?: JSX.Element;
+  /** The controls have a row above the canvas, for a scene with boxes in its top right corner. */
+  readonly actionRow?: boolean;
 }) {
   const nodes = computed(() =>
     props.scene.boxes.map((box): SceneNode => {
@@ -224,6 +226,9 @@ export function ArchitectureDiagram(props: {
       accessibilityLabel={props.label}
       class="relative min-h-96 flex-1 overflow-hidden rounded-md border border-border"
     >
+      <If when={props.actionRow && props.actions}>
+        {(actions) => <View class="flex-row justify-end gap-1.5 border-b border-border p-2">{actions()}</View>}
+      </If>
       <Diagram
         testID="arch-canvas"
         nodes={nodes()}
@@ -242,7 +247,7 @@ export function ArchitectureDiagram(props: {
         }}
         renderNode={(node, { selected }) => <SceneBoxView visual={node().visual} selected={selected()} />}
       />
-      <If when={props.actions}>
+      <If when={!props.actionRow && props.actions}>
         {(actions) => <View class="absolute top-3 right-3 flex-row gap-1.5">{actions()}</View>}
       </If>
       <If when={props.legend.length > 0}>

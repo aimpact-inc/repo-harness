@@ -1,0 +1,205 @@
+// Improves the places that dagre gives across a chart without groups. dagre orders each layer by the middle of what an
+// item joins, which leaves crossings that one move takes away, and its places leave wide empty runs. Here each item
+// goes to the place in its layer with the fewest crossings, and then each layer moves to where its lines are shortest.
+
+/** A box or the place where a line passes a layer. */
+export interface Item {
+  readonly layer: number;
+  /** Its center, across. */
+  across: number;
+  /** How far it reaches to each side of its center, with half of the least gap. */
+  readonly low: number;
+  readonly high: number;
+}
+
+/** A line between items of two layers, one below the other. */
+export interface Join {
+  readonly upper: number;
+  readonly lower: number;
+  /** How much a sideways run of this piece costs. */
+  readonly weight: number;
+}
+
+/** How often the search passes the layers down and up. */
+const ROUNDS = 12;
+/** How far a line may run sideways to save one crossing. */
+const CROSSING = 300;
+/** How many other orders the search starts from. */
+const STARTS = 4;
+
+interface Plan {
+  readonly items: readonly Item[];
+  /** The joins of each item to the layer above (0) and below (1): the other item and the join. */
+  readonly near: readonly (readonly [above: Near[], below: Near[]])[];
+  /** The items of each layer in their order, and the place of each item in it. */
+  readonly layers: number[][];
+  readonly place: number[];
+}
+interface Near { readonly other: number; readonly join: number; readonly weight: number }
+
+/** Moves the items across. The same input always gives the same places. */
+export function arrange(items: readonly Item[], joins: readonly Join[], layerCount: number): void {
+  const near = items.map((): [Near[], Near[]] => [[], []]);
+  joins.forEach(({ upper, lower, weight }, join) => {
+    near[upper]![1].push({ other: lower, join, weight });
+    near[lower]![0].push({ other: upper, join, weight });
+  });
+  const layers: number[][] = Array.from({ length: layerCount }, () => []);
+  items.forEach((item, index) => layers[item.layer]!.push(index));
+  const place = items.map(() => 0);
+  for (const layer of layers) {
+    layer.sort((a, b) => items[a]!.across - items[b]!.across);
+    layer.forEach((item, at) => { place[item] = at; });
+  }
+  const plan: Plan = { items, near, layers, place };
+  // The search ends in the best order near its start, so it also starts from other orders and keeps the best places.
+  let best: readonly number[] = [];
+  let least = Infinity;
+  for (let start = 0; start <= STARTS; start++) {
+    if (start > 0) follow(plan, (start % 2) as 0 | 1);
+    sift(plan);
+    inOrder(plan);
+    const aside = shorten(plan);
+    const cost = tangle(plan) * CROSSING + aside;
+    if (cost >= least - 1e-6) continue;
+    least = cost;
+    best = items.map(item => item.across);
+  }
+  items.forEach((item, index) => { item.across = best[index]!; });
+}
+
+/** The crossings between the lines of two items when `first` is before `later`. */
+function crossings({ near, place }: Plan, first: number, later: number, sides: readonly (0 | 1)[] = [0, 1]): number {
+  let count = 0;
+  for (const side of sides) {
+    for (const a of near[first]![side]) {
+      for (const b of near[later]![side]) count += Number(place[a.other]! > place[b.other]!);
+    }
+  }
+  return count;
+}
+
+/** Puts each item where the middle of what it joins on one side is in the order there. */
+function follow({ near, layers, place }: Plan, side: 0 | 1): void {
+  for (const layer of side ? [...layers].reverse() : layers) {
+    const at = new Map(layer.map(item => {
+      const own = near[item]![side];
+      return [item, own.length ? own.reduce((all, { other }) => all + place[other]!, 0) / own.length : place[item]!];
+    }));
+    layer.sort((a, b) => at.get(a)! - at.get(b)!);
+    layer.forEach((item, index) => { place[item] = index; });
+  }
+}
+
+/** All crossings of the chart. */
+const tangle = (plan: Plan) => plan.layers.reduce((all, layer) => all + layer.reduce((sum, first, at) =>
+  layer.slice(at + 1).reduce((own, later) => own + crossings(plan, first, later, [1]), sum), 0), 0);
+
+/** Takes each item to the place in its layer with the fewest crossings, until no move helps. */
+function sift(plan: Plan): void {
+  const { layers, place } = plan;
+  for (let round = 0, moved = true; moved && round < ROUNDS; round++) {
+    moved = false;
+    for (const layer of round % 2 ? [...layers].reverse() : layers) {
+      for (const own of [...layer]) {
+        const from = place[own]!;
+        let best = 0;
+        let to = from;
+        for (const step of [-1, 1]) {
+          let change = 0;
+          for (let at = from + step; at >= 0 && at < layer.length; at += step) {
+            const [first, later] = step < 0 ? [layer[at]!, own] : [own, layer[at]!];
+            change += crossings(plan, later, first) - crossings(plan, first, later);
+            if (change < best) [best, to] = [change, at];
+          }
+        }
+        if (to === from) continue;
+        layer.splice(from, 1);
+        layer.splice(to, 0, own);
+        layer.forEach((item, at) => { place[item] = at; });
+        moved = true;
+      }
+    }
+  }
+}
+
+/** Puts the items of a layer that join the same ones in the order of the input: they can change places at no cost. */
+function inOrder({ near, layers, place }: Plan): void {
+  for (const layer of layers) {
+    const alike = new Map<string, number[]>();
+    for (const own of layer) {
+      const key = near[own]!.map(side => side.map(({ other }) => other).sort((a, b) => a - b).join()).join(" ");
+      alike.set(key, [...(alike.get(key) ?? []), own]);
+    }
+    for (const same of alike.values()) {
+      const places = same.map(own => place[own]!);
+      same.sort((a, b) => a - b).forEach((own, at) => {
+        place[own] = places[at]!;
+        layer[places[at]!] = own;
+      });
+    }
+  }
+}
+
+/**
+ * Gives each layer in turn the places where its lines run the least sideways, with the order and the gaps kept. It
+ * returns how far they run.
+ */
+function shorten(plan: Plan): number {
+  const { items, near, layers } = plan;
+  const wide = (own: number) => items[own]!.low + items[own]!.high;
+  // Where a line meets its item, from the center: spread as the ports are, a line that passes in the middle.
+  const port: [upper: number, lower: number][] = near.flatMap(([, below]) => below).map(() => [0, 0]);
+  near.forEach((sides, own) => sides.forEach((side, end) => {
+    [...side].sort((a, b) => plan.place[a.other]! - plan.place[b.other]! || a.join - b.join)
+      .forEach(({ join }, at) => { port[join]![1 - end] = wide(own) * ((at + 1) / (side.length + 1) - 0.5); });
+  }));
+  // Items whose wishes would overlap join in a block, and the block goes to the middle of all their wishes.
+  const settle = (layer: readonly number[], sides: readonly (0 | 1)[]) => {
+    interface Block { readonly items: number[]; readonly goals: { at: number; weight: number }[]; low: number; length: number }
+    const blocks: Block[] = [];
+    for (const own of layer) {
+      const item = items[own]!;
+      const goals = sides.flatMap(side => near[own]![side].map(({ other, join, weight }) => ({
+        at: items[other]!.across + port[join]![side]! - port[join]![1 - side]! - item.low, weight,
+      })));
+      if (!goals.length) goals.push({ at: item.across - item.low, weight: 0.01 });
+      let block: Block = { items: [own], goals, low: middle(goals), length: wide(own) };
+      while (blocks.length && blocks.at(-1)!.low + blocks.at(-1)!.length > block.low) {
+        const before = blocks.pop()!;
+        const all = [...before.goals, ...block.goals.map(goal => ({ ...goal, at: goal.at - before.length }))];
+        block = { items: [...before.items, ...block.items], goals: all, low: middle(all), length: before.length + block.length };
+      }
+      blocks.push(block);
+    }
+    for (const block of blocks) {
+      let at = block.low;
+      for (const own of block.items) {
+        items[own]!.across = at + items[own]!.low;
+        at += wide(own);
+      }
+    }
+  };
+  const down = layers.slice(1), up = layers.slice(0, -1).reverse();
+  for (const layer of down) settle(layer, [0]);
+  for (const layer of up) settle(layer, [1]);
+  for (let round = 0; round < ROUNDS; round++) {
+    for (const layer of layers) settle(layer, [0, 1]);
+    for (const layer of up) settle(layer, [0, 1]);
+  }
+  return near.reduce((all, [, below], own) => all + below.reduce((sum, { other, join, weight }) =>
+    sum + weight * Math.abs(items[own]!.across + port[join]![0] - items[other]!.across - port[join]![1]), 0), 0);
+}
+
+/** The place with as much weight before it as after it: the middle of the run of such places. */
+function middle(goals: readonly { readonly at: number; readonly weight: number }[]): number {
+  const sorted = [...goals].sort((a, b) => a.at - b.at);
+  const half = sorted.reduce((all, goal) => all + goal.weight, 0) / 2;
+  let before = 0;
+  for (let at = 0; at < sorted.length; at++) {
+    before += sorted[at]!.weight;
+    if (before > half + 1e-9) return sorted[at]!.at;
+    if (before > half - 1e-9) return (sorted[at]!.at + (sorted[at + 1] ?? sorted[at]!).at) / 2;
+  }
+  return sorted.at(-1)!.at;
+}

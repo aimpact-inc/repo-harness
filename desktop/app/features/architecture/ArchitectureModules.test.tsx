@@ -3,6 +3,7 @@ import type { ArchitectureMapNodeV1, ArchitectureMapV1 } from "@rh/core/operator
 import { EXTERNALS, layoutModules, markUndeclared, moduleOf } from "./architecture-modules-layout";
 import { layoutArchitectureMap } from "./architecture-map-layout";
 import type { PlacedScene, SceneBox } from "./architecture-scene";
+import { layoutModuleGraph } from "./module-graph-layout";
 
 const node = (id: string, domain: string | null, kind = "capability", parent: string | null = null): ArchitectureMapNodeV1 => ({
   id, kind, name: id.toUpperCase(), status: "active", layer: null, parent, summary: id, domain, namespace: null, mount: null,
@@ -115,6 +116,25 @@ test("a history map joins both directions of one kind and puts loose modules in 
   expect(Math.min(...loose.map((each) => each.y))).toBeGreaterThan(Math.max(...scene.boxes.slice(0, 2).map((each) => each.y + each.height)));
   expect(scene.extent.width).toBeLessThan(1200);
   expect(new Set(loose.map((each) => each.y)).size).toBe(2);
+});
+
+test("the graph of one module has one line for each neighbour, callers on the left", () => {
+  const card = (own: string, role: "center" | "child" | "caller" | "callee") => ({ id: own, kind: "capability", name: own, role });
+  const edge = (source: string, target: string, relation_kind: string) => ({ source, target, relation_kind, intent: "", direction: "directed" as const });
+  const { scene, kinds } = layoutModuleGraph({
+    center: "m",
+    nodes: [card("a", "caller"), card("b", "caller"), card("m", "center"), card("m.x", "child"), card("m.y", "child"), card("z", "callee"),
+      { id: "more", kind: "group", role: "callee", count: 2, members: [] }],
+    edges: [edge("a", "m.x", "calls"), edge("m.y", "a", "reads"), edge("b", "m", "calls"), edge("m.x", "m.y", "calls"), edge("m", "z", "calls"), edge("m.x", "z", "writes"), edge("m", "more", "calls")],
+  });
+  expectClear(scene);
+  expect(scene.routes.map((route) => [route.id, route.arrows.start])).toEqual([["a->m", true], ["b->m", false], ["m->z", false], ["m->more", false]]);
+  expect(kinds.get("z")).toEqual(["calls", "writes"]);
+  expect(box(scene, "m.y").parent).toBe("m");
+  expect(box(scene, "a").y).toBeLessThan(box(scene, "b").y);
+  const middle = box(scene, "m");
+  for (const own of ["a", "b"]) expect(box(scene, own).x + 200).toBeLessThan(middle.x);
+  for (const own of ["z", "more"]) expect(box(scene, own).x).toBeGreaterThan(middle.x + middle.width);
 });
 
 describe("Architecture page", () => {

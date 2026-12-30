@@ -351,6 +351,7 @@ export function ArchitectureTopology(props: {
             onSelect={props.onSelect}
             legend={topologyLegend(base())}
             actions={tools()}
+            actionRow
           />
         }
       >

@@ -38,6 +38,17 @@ const upright = (run: Rect) => run.height > run.width;
 const thick = (run: Rect): Rect => (upright(run) ? { ...run, x: run.x - 1, width: 2 } : { ...run, y: run.y - 1, height: 2 });
 const onOneLine = (a: Rect, b: Rect) => upright(a) === upright(b) && overlap(thick(a), thick(b));
 
+/** The last piece of a line, which its arrow needs clear. */
+const arrival = (turns: readonly Point[]): Rect => {
+  const [from, tip] = [turns.at(-2)!, turns.at(-1)!];
+  const reach = (a: number, b: number) => b + Math.sign(a - b) * Math.min(Math.abs(a - b), 12);
+  return runs([{ x: reach(from.x, tip.x), y: reach(from.y, tip.y) }, tip])[0]!;
+};
+
+/** How often two lines cross. */
+const crossings = (layout: DirectionLayout) => layout.edges.reduce((all, edge, a) => all + layout.edges.slice(a + 1).reduce((own, other) =>
+  own + runs(edge.turns).reduce((sum, run) => sum + runs(other.turns).filter(next => overlap(run, next)).length, 0), 0), 0);
+
 /** What is wrong with a layout, in words. */
 function faults(own: DirectionGraph, layout: DirectionLayout): string[] {
   const found: string[] = [];
@@ -53,6 +64,7 @@ function faults(own: DirectionGraph, layout: DirectionLayout): string[] {
       layout.nodes.forEach((rect, node) => check(overlap(run, rect), `edge ${a} runs through node ${node}`));
       layout.edges.forEach((other, b) => {
         if (b > a) check(runs(other.turns).some(next => onOneLine(run, next)), `edges ${a} and ${b} lie on one another`);
+        if (b !== a) check(overlap(run, arrival(other.turns)), `edge ${a} runs across the arrow of ${b}`);
         if (b !== a && other.label) check(overlap(run, other.label), `edge ${a} runs through the label of ${b}`);
       });
       layout.groups.forEach((group, index) => {
@@ -101,6 +113,28 @@ describe("direction graph layout", () => {
       const loops = graph(direction, "a b c alone", [["a", "b"], ["a", "b", "again"], ["b", "c"], ["c", "a"], ["b", "b"]]);
       const swaps = graph(direction, "a b c d", [["a", "c"], ["a", "d"], ["b", "c"], ["b", "d"], ["d", "a"]]);
       for (const own of [loops, swaps]) expect(faults(own, place(own))).toEqual([]);
+    });
+
+    test(`a chart without frames has no crossing that another order takes away (${direction})`, () => {
+      const square = graph(direction, "a b c d", [["d", "c"], ["b", "a"], ["b", "c"], ["d", "a"]]);
+      const loop = graph(direction, "a b c d e f g", [
+        ["a", "c"], ["g", "e"], ["f", "a"], ["d", "a"], ["c", "b"], ["f", "g"], ["e", "f"], ["d", "e"], ["d", "c"], ["a", "b"], ["e", "d"],
+      ]);
+      for (const [own, least] of [[square, 1], [loop, 0]] as const) {
+        const layout = place(own);
+        expect(faults(own, layout)).toEqual([]);
+        expect(crossings(layout)).toBe(least);
+        expect(place(own)).toEqual(layout);
+      }
+    });
+
+    test(`nodes that join the same ones keep the order of the graph (${direction})`, () => {
+      const own = graph(direction, "e a c b d x", [["e", "x"], ["a", "x"], ["c", "x"], ["b", "x"], ["d", "x"]]);
+      const layout = place(own);
+      const across = layout.nodes.slice(0, 5).map(rect => rect[along === "y" ? "x" : "y"]);
+      expect(across).toEqual([...across].sort((a, b) => a - b));
+      expect(faults(own, layout)).toEqual([]);
+      expect(crossings(layout)).toBe(0);
     });
 
     test(`a frame holds its own nodes and no other (${direction})`, () => {

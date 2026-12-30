@@ -173,15 +173,9 @@ function layoutFocus(map: ArchitectureMapV1, { nodes, uses }: Cards, focus: stri
     ...users.map(({ frame }): Line => ({ source: frame.id, target: focus, arrows: { start: false, end: true }, width: 1.5 })),
     ...used.map(({ frame }): Line => ({ source: focus, target: frame.id, arrows: { start: frame.nodes.some(node => neighbours.get(node.id) === 'both'), end: true }, width: 1.5 })),
   ];
-  // dagre settles a tie in the order of its input on one graph and against it on the next, so place both ways.
-  const scenes = [placeFrames(frames, lines, 'right'), placeFrames([...frames].reverse(), [...lines].reverse(), 'right')] as const;
-  const against = (scene: PlacedScene) => {
-    const y = new Map(scene.boxes.map(box => [box.id, box.y]));
-    return [users, used].flatMap(own => own.slice(1).filter((item, index) => y.get(item.frame.id)! < y.get(own[index]!.frame.id)!)).length;
-  };
   return {
     focus, frames: new Map(frames.map(({ frame }) => [frame.id, frame])), neighbours,
-    scene: against(scenes[1]) < against(scenes[0]) ? scenes[1] : scenes[0],
+    scene: placeFrames(frames, lines, 'right'),
   };
 }
 
