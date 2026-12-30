@@ -5,9 +5,7 @@ severity: error
 scope:
   nodes:
     - capability.runtime-harness.operator
-    - capability.runtime-harness.mcp-sidecar
     - capability.organization.task-fleet
-    - capability.runtime-mcp.general-repo-access
 rule:
   type: forbid-dependency
   targets:

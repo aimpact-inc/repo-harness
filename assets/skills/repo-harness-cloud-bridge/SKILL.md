@@ -43,7 +43,7 @@ rh provably wrote, and keeps user-edited and unproved entries. It refuses
   action or plugin check. `rh doctor` reports `magpie`, `herdr-notify-relay` and
   `board-attention-watcher` as `na` (remote-only) without probing them.
 - **Refused as unselected plugins (`install_plugin_unavailable`):** commands
-  with `environment: "both"` owned by `operator`, `mcp`, or `peer-runtime`
+  with `environment: "both"` owned by `operator` or `peer-runtime`
   fail closed because the `cloud` profile locks plugins to
   `architecture,product`.
 

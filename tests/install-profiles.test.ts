@@ -5,7 +5,7 @@ import { configureRequiredHerdrSkill } from '../src/cli/commands/herdr-skill';
 import { ownedSkillIsIntact } from '../src/effects/host-config/herdr-skill-marker';
 import { loadSkillSurfaceCatalog } from '../src/core/skill-surface/bundled-catalog';
 import { describe, expect, spyOn, test } from 'bun:test';
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { spawnSync, type SpawnSyncReturns } from 'child_process';
 import { createHash } from 'crypto';
 import { tmpdir } from 'os';
@@ -25,6 +25,8 @@ import {
   installStateStatus,
   planInstallSelection,
   prepareInParentTransaction,
+  planSkillSync,
+  retirePluginSkills,
   prepareInstallSelectionSwitch,
   previewWazaHostConfigRetirement,
   readInstallState,
@@ -81,12 +83,12 @@ const ROOT = join(import.meta.dir, '..');
 const CLI = join(ROOT, 'src/cli/index.ts');
 
 /** What `all` resolves to on a host without `pi` on PATH. */
-const ALL_PLUGINS = ['architecture', 'cross-review', 'mcp', 'operator', 'peer-runtime', 'platform', 'product'] as const satisfies readonly PluginId[];
-const ALL_WITH_PI = ['architecture', 'cross-review', 'mcp', 'operator', 'peer-runtime', 'pi', 'platform', 'product'] as const satisfies readonly PluginId[];
+const ALL_PLUGINS = ['architecture', 'cross-review', 'operator', 'peer-runtime', 'platform', 'product'] as const satisfies readonly PluginId[];
+const ALL_WITH_PI = ['architecture', 'cross-review', 'operator', 'peer-runtime', 'pi', 'platform', 'product'] as const satisfies readonly PluginId[];
 /** The plugins with owner probe rows; command plugins have none. */
 const PROBE_PLUGINS = ALL_PLUGINS.filter(id => !isCommandPlugin(id));
 /** The plugins that own host files, including peer-runtime's Claude portal skill. */
-const HOST_FILE_PLUGINS = ALL_PLUGINS.filter(id => id !== 'mcp' && id !== 'operator');
+const HOST_FILE_PLUGINS = ALL_PLUGINS.filter(id => id !== 'operator');
 const CORE_FACADES = ['repo-harness-autopilot', 'repo-harness-check', 'repo-harness-issue-flow', 'repo-harness-test'];
 const WAZA_SKILLS = ['think', 'hunt', 'check', 'health', 'mermaid'];
 /** The host roots and skills each plugin owns (the herdr portal ships for Claude only). */
@@ -366,7 +368,7 @@ describe('install selection', () => {
   }));
 
   test('install state protocol 5 names the plugins, and every hook route is core', () => withHome((env) => {
-    expect(PLUGIN_IDS).toEqual(['architecture', 'cross-review', 'mcp', 'operator', 'peer-runtime', 'pi', 'platform', 'product']);
+    expect(PLUGIN_IDS).toEqual(['architecture', 'cross-review', 'operator', 'peer-runtime', 'pi', 'platform', 'product']);
     expect(Object.values(buildManagedHooks('codex', env)).flat()).toHaveLength(5);
     expect(Object.values(buildManagedHooks('claude', env)).flat()).toHaveLength(8);
     expect(planInstallSelection('all', { run: ALL_PLUGINS, record: ALL_PLUGINS }, null, env).protocol).toBe(5);
@@ -384,8 +386,8 @@ describe('install selection', () => {
       applied_at: '2026-12-01T00:00:00.000Z',
     });
     const parsed = parseRecordedInstallState({
-      ...rawSnapshot(['architecture', 'colab', 'product', 'strategy-memory'], ['architecture', 'colab', 'product', 'strategy-memory']),
-      previous: rawSnapshot(['colab', 'strategy-memory'], ['colab', 'strategy-memory']),
+      ...rawSnapshot(['architecture', 'colab', 'mcp', 'product', 'strategy-memory'], ['architecture', 'colab', 'mcp', 'product', 'strategy-memory']),
+      previous: rawSnapshot(['colab', 'mcp', 'strategy-memory'], ['colab', 'mcp', 'strategy-memory']),
     }, '/tmp/install-state.json');
     expect(enabledPlugins(parsed)).toEqual(['architecture', 'product']);
     expect(parsed.selection).toEqual(['architecture', 'product']);
@@ -1000,16 +1002,6 @@ describe('install selection', () => {
     for (const id of PROBE_PLUGINS) expect(status.probes[id]?.status, id).toBe('missing');
     expect(status.probes.core?.status).toBe('present');
     expect(status.drift.status).toBe('drift');
-  }));
-
-  test('mcp commits with no probe row and no owned surface', () => withHome((env) => {
-    writeManagedHostSurfaces(env);
-    const { state } = applyInstallSelection(['mcp'], ['mcp'], env);
-    const status = installStateStatus(state, env);
-    expect(enabledPlugins(state)).toEqual(['mcp']);
-    expect(records(env).every(({ owner }) => owner === 'core')).toBe(true);
-    expect(status.probes.mcp).toBeUndefined();
-    expect(status.drift.status).toBe('consistent');
   }));
 
   test('a plugin probe reads only the host roots of the selection, never staging', () => {
@@ -2125,7 +2117,7 @@ describe('install selection', () => {
     expect(selection).toEqual({ status: 'recorded', selection: 'all', plugins: ['product'], profile: 'local' });
     // scripts/lib/architecture-plugin.sh prints this report.
     expect(architectureSelectionReport(selection)).toEqual({ status: 'not-selected', message: 'the architecture plugin is not selected; run: rh update' });
-    for (const [id, command] of [['mcp', 'mcp serve'], ['operator', 'operator']] as const) {
+    for (const [id, command] of [['operator', 'operator'], ['peer-runtime', 'herdr']] as const) {
       expect(() => assertPluginCommandSelected(selection, id, command, env))
         .toThrow(`install_plugin_unavailable: rh ${command} needs the ${id} plugin: the ${id} plugin is not selected; run: rh update`);
     }
@@ -2169,7 +2161,7 @@ describe('install selection', () => {
     const neither = { ...rest, USERPROFILE: undefined };
     const selection = readRecordedSelection(neither);
     expect(selection).toMatchObject({ status: 'unreadable', error: { code: 'install_state_home_missing', message: 'HOME is required and must be an absolute path' } });
-    expect(() => assertPluginCommandSelected(selection, 'mcp', 'mcp serve', neither)).toThrow('HOME is required and must be an absolute path');
+    expect(() => assertPluginCommandSelected(selection, 'operator', 'operator', neither)).toThrow('HOME is required and must be an absolute path');
     expect(readRecordedSelection({ ...rest, USERPROFILE: home })).toEqual({ status: 'recorded', selection: 'all', plugins: ['product'], profile: 'local' });
   }));
 
@@ -2195,11 +2187,11 @@ describe('install selection', () => {
       { name: 'explicit list, pi appears: the list does not grow', selection: ALL_PLUGINS, recorded: ALL_PLUGINS, pi: [false, true], ran: ALL_PLUGINS, committed: null },
       {
         name: 'explicit list without command plugins: one repair keeps the list and adds them', selection: ['architecture', 'product'], recorded: ['architecture', 'product'], pi: [false, false], ran: ['architecture', 'product'],
-        lines: ['[plugins] not selected mcp, operator, peer-runtime: an explicit list does not grow; to add them, run: rh install --plugins architecture,mcp,operator,peer-runtime,product'], committed: null,
+        lines: ['[plugins] not selected operator, peer-runtime: an explicit list does not grow; to add them, run: rh install --plugins architecture,operator,peer-runtime,product'], committed: null,
       },
       {
-        name: 'explicit list without operator and peer-runtime: the repair adds both', selection: ['mcp'], recorded: ['mcp'], pi: [false, false], ran: ['mcp'],
-        lines: ['[plugins] not selected operator, peer-runtime: an explicit list does not grow; to add them, run: rh install --plugins mcp,operator,peer-runtime'], committed: null,
+        name: 'explicit list without peer-runtime: the repair adds it', selection: ['operator'], recorded: ['operator'], pi: [false, false], ran: ['operator'],
+        lines: ['[plugins] not selected peer-runtime: an explicit list does not grow; to add them, run: rh install --plugins operator,peer-runtime'], committed: null,
       },
       {
         name: 'all, recorded pi disappears: kept with its line', selection: 'all', recorded: ALL_WITH_PI, pi: [true, false], ran: ALL_PLUGINS,
@@ -2388,7 +2380,48 @@ describe('install selection', () => {
     });
   }));
 
-  test('selection switch removes intact retired colab and strategy-memory skill records before dropping them', () => withHome((env) => {
+  test.skipIf(process.platform !== 'darwin').each([false, true])('a device number that changed at a reboot does not keep an unchanged retired skill (linked skill root: %s), and a rollback puts it back', (linked) => withHome((env) => {
+    const link = join(env.HOME!, '.claude', 'skills', 'obsidian-memory');
+    if (linked) {
+      const dotfiles = join(env.HOME!, 'dotfiles');
+      mkdirSync(dotfiles);
+      mkdirSync(dirname(dirname(link)), { recursive: true });
+      symlinkSync(dotfiles, dirname(link), 'dir');
+    }
+    mkdirSync(dirname(link), { recursive: true });
+    symlinkSync(env.HOME!, link, 'dir');
+    const key = pathRecordKey(env, link);
+    const [device, ...rest] = observeEntryIdentity(link)!.split(':');
+    seedPathRecords(env, { [key]: {
+      owner: 'strategy-memory', host: 'claude', kind: 'created', baseline: { state: 'unknown' },
+      committed: { type: 'symlink', target: env.HOME! }, identity: [Number(device) + 1, ...rest].join(':'),
+    } });
+    const tx = beginInstallHostTransaction([hostConfigPaths(env).ledger], env);
+    expect(retirePluginSkills(env, tx.backup_root).map((entry) => entry.action)).toEqual(['removed']);
+    expect(lstatSync(link, { throwIfNoEntry: false })).toBeUndefined();
+    rollbackInstallHostTransaction(tx);
+    expect(readlinkSync(link)).toBe(env.HOME!);
+    expect(ownedPath(env, link)?.owner).toBe('strategy-memory');
+  }));
+
+  test('skill sync does not adopt a retired Pi link that the user recreated with the same target, so the cleanup keeps it', () => withHome((env) => {
+    const link = join(hostSkillRoot(env.HOME!, 'pi', env), 'obsidian-memory');
+    const target = join(env.HOME!, 'gone', 'obsidian-memory');
+    mkdirSync(dirname(link), { recursive: true });
+    symlinkSync(target, link, 'dir');
+    seedPathRecords(env, { [pathRecordKey(env, link)]: {
+      owner: 'pi', host: 'pi', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'symlink', target }, identity: observeEntryIdentity(link)!,
+    } });
+    renameSync(link, join(env.HOME!, 'previous-link'));
+    symlinkSync(target, link, 'dir');
+    expect(planSkillSync(['pi'], env).declared.map((entry) => entry.path)).not.toContain(link);
+    const tx = beginInstallHostTransaction([hostConfigPaths(env).ledger], env);
+    expect(retirePluginSkills(env, tx.backup_root).map((entry) => entry.action)).toEqual(['kept_edited']);
+    expect(readlinkSync(link)).toBe(target);
+    commitInstallHostTransaction(tx);
+  }));
+
+  test('retired plugin skills go when unchanged, stay when edited, and never stop a selection switch', () => withHome((env) => {
     writeManagedHostSurfaces(env, []);
     applyInstallSelection([], [], env, new Date('2026-01-01T00:00:00Z'));
     const obsidianDir = join(env.HOME!, '.codex', 'skills', 'obsidian-memory');
@@ -2400,6 +2433,14 @@ describe('install selection', () => {
     mkdirSync(dirname(colabLink), { recursive: true });
     symlinkSync(colabTarget, colabLink, 'dir');
     writePath(join(stagedMd, 'SKILL.md'), '# obsidian-markdown\n');
+    const piLink = join(hostSkillRoot(env.HOME!, 'pi', env), 'obsidian-memory');
+    mkdirSync(dirname(piLink), { recursive: true });
+    // The package that held the target is already replaced, so the link is broken.
+    symlinkSync(join(env.HOME!, 'gone', 'obsidian-memory'), piLink, 'dir');
+    const edited = join(env.HOME!, '.claude', 'skills', 'obsidian-cli');
+    writePath(join(edited, 'SKILL.md'), '# obsidian-cli\n');
+    const editedHash = hashManagedTree(edited);
+    writePath(join(edited, 'SKILL.md'), '# my edit\n');
     const unrelated = join(env.HOME!, '.codex', 'skills', 'unrelated-skill');
     seedPathRecords(env, {
       ...readPathRecords(env),
@@ -2415,6 +2456,14 @@ describe('install selection', () => {
         owner: 'strategy-memory', host: 'staged', kind: 'created', baseline: { state: 'unknown' },
         committed: { type: 'directory', sha256: hashManagedTree(stagedMd) },
       },
+      [pathRecordKey(env, piLink)]: {
+        owner: 'pi', host: 'pi', kind: 'created', baseline: { state: 'unknown' },
+        committed: { type: 'symlink', target: join(env.HOME!, 'gone', 'obsidian-memory') },
+      },
+      [pathRecordKey(env, edited)]: {
+        owner: 'strategy-memory', host: 'claude', kind: 'created', baseline: { state: 'unknown' },
+        committed: { type: 'directory', sha256: editedHash },
+      },
       [pathRecordKey(env, unrelated)]: {
         owner: 'strategy-memory', host: 'codex', kind: 'created', baseline: { state: 'unknown' },
         committed: { type: 'directory', sha256: 'sha256:' + '0'.repeat(64) },
@@ -2424,12 +2473,23 @@ describe('install selection', () => {
 
     const tx = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
     prepareInstallSelectionSwitch([], env, tx.backup_root, 'local');
+    expect(existsSync(obsidianDir)).toBe(true);
+    const actions = new Map(retirePluginSkills(env, tx.backup_root).map((entry) => [entry.path, entry.action]));
+    expect(actions.get(pathRecordKey(env, edited))).toBe('kept_edited');
+    // A repeat that finds only the kept copy does not write the ledger again.
+    const ledgerFile = observeEntryIdentity(hostConfigPaths(env).ledger);
+    expect(retirePluginSkills(env, tx.backup_root).map((entry) => entry.action)).toEqual(['kept_edited']);
+    expect(observeEntryIdentity(hostConfigPaths(env).ledger)).toBe(ledgerFile);
+    expect([obsidianDir, colabLink, stagedMd, piLink].map((path) => actions.get(pathRecordKey(env, path)))).toEqual(['removed', 'removed', 'removed', 'removed']);
     applyInstallSelection([], [], env, new Date('2026-01-02T00:00:00Z'), tx);
     commitInstallHostTransaction(tx);
 
     expect(existsSync(obsidianDir)).toBe(false);
     expect(lstatSync(colabLink, { throwIfNoEntry: false })).toBeUndefined();
     expect(existsSync(stagedMd)).toBe(false);
+    expect(lstatSync(piLink, { throwIfNoEntry: false })).toBeUndefined();
+    expect(readFileSync(join(edited, 'SKILL.md'), 'utf8')).toBe('# my edit\n');
+    expect(ownedPath(env, edited)?.owner).toBe('strategy-memory');
     expect(ownedPath(env, obsidianDir)).toBeNull();
     expect(ownedPath(env, colabLink)).toBeNull();
     expect(ownedPath(env, stagedMd)).toBeNull();

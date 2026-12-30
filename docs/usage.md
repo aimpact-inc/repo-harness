@@ -572,27 +572,6 @@ at `runtime.contextBudgetBytes`. If the prompt needs more than one shard, send
 each shard to the same reviewer with `--shard <n>`. Start review after all
 shards arrive. Diff mode requires both `--base <rev>` and `--head <rev>`.
 
-## MCP connector
-
-As an optional sidecar, `rh mcp serve` exposes workflow artifacts to a
-local MCP client over stdio through the default `planner` profile or the
-`executor` profile. The client reads real repo state and writes PRDs under
-`docs/prds/`. It has no default source-code write access, no shell and no runner. The
-task owner directs an explicitly addressed Herdr agent to execute the task goal.
-
-```bash
-rh mcp serve --repo . --profile planner
-rh mcp doctor --repo .
-```
-
-Both commands need the `mcp` plugin. An `all` selection includes it. Add it to
-an explicit list with `rh install --plugins <your plugins>,mcp`.
-Without the plugin, each command exits 1 and prints this repair.
-`rh mcp access set` needs no plugin.
-
-General repo reader/writer tools, snapshot and index consistency, and server profiles:
-[`general-repo-mcp.md`](reference-configs/general-repo-mcp.md).
-
 ## Seat mailbox
 
 The seat mailbox service is one local Supervisor process for each

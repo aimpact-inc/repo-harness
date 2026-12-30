@@ -1388,7 +1388,7 @@ describe('install command (Phase 1B)', () => {
           CLI,
           'install',
           '--plugins',
-          'architecture,cross-review,mcp,peer-runtime,platform,product',
+          'architecture,cross-review,peer-runtime,platform,product',
           '--target',
           'codex',
           '--no-cli',

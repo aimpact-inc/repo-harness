@@ -28,18 +28,18 @@ import { installMermaidSkill } from './global-runtime/external-skills';
 import { HERDR_CORE_STEP, ensureHerdrCore } from './global-runtime/herdr-core';
 import { GLOBAL_RULES_REFRESH_STEP, configureProtectedHelperPlatform, installAgentFleet, syncRuntimeSkill, writeRuntimeIgnoreRules } from './global-runtime/host-setup';
 import { configureArchitectureProjection, reconcileManagedRuntime } from './global-runtime/managed-runtime';
-import { findRetiredCliCalls, retireCliLink, retireFleet, retireWazaHostSurfacesStep } from './global-runtime/retired-surfaces';
+import { findRetiredCliCalls, retireCliLink, retireFleet, retirePluginSkillsStep, retireWazaHostSurfacesStep } from './global-runtime/retired-surfaces';
 import { commandEnv, finalizeRuntimeResult, homeDir, hostIds, withProcessEnv } from './global-runtime/shared';
 import { readSkillSurfaceCatalog } from '../../effects/skill-catalog';
 import type { GlobalRuntimeOptions, GlobalRuntimeResult, GlobalRuntimeStep } from './global-runtime/types';
 
-export type { CandidateHandoffContext, GlobalRuntimeOptions, GlobalRuntimeResult, GlobalRuntimeStep, McpLocalConfigCheck } from './global-runtime/types';
+export type { CandidateHandoffContext, GlobalRuntimeOptions, GlobalRuntimeResult, GlobalRuntimeStep } from './global-runtime/types';
 export { BUN_BOOTSTRAP_STEP, MIN_BUN_VERSION, bunVersionIsSupported } from './global-runtime/bun-runtime';
 export { findInstalledPackageRoot, readPackageManifest, reconcileManagedArchctx, recordValue, verifyInstalledManagedRuntime } from './global-runtime/managed-runtime';
 export type { PackageManifest } from './global-runtime/managed-runtime';
 export { CANDIDATE_RECONCILE_STEP, reconciledByCandidate } from './global-runtime/candidate-handoff';
 export { updateLeftoverSummary, updateRegisteredUpgradeSummary } from './global-runtime/upgrade-summary';
-export { RETIRED_AGENT_FLEET_STEP, RETIRED_CLI_LINK_STEP, RETIRED_CLI_REFERENCES_STEP, RETIRED_WAZA_HOST_SURFACES_STEP } from './global-runtime/retired-surfaces';
+export { RETIRED_AGENT_FLEET_STEP, RETIRED_CLI_LINK_STEP, RETIRED_CLI_REFERENCES_STEP, RETIRED_PLUGIN_SKILLS_STEP, RETIRED_WAZA_HOST_SURFACES_STEP } from './global-runtime/retired-surfaces';
 export { GLOBAL_RULES_REFRESH_STEP, RUNTIME_IGNORE_RULES_STEP, configureProtectedHelperPlatform } from './global-runtime/host-setup';
 export { VERIFY_SEATS_CONFIG_STEP, removeBrainRootConfiguration } from './global-runtime/configuration';
 export { HERDR_CORE_STEP, ensureHerdrCore } from './global-runtime/herdr-core';
@@ -102,15 +102,6 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
   const piSelected = plugins.includes('pi');
   const updateMode = opts.updateMode === true;
   const steps: GlobalRuntimeStep[] = [];
-
-  // Before any host write, Bun upgrade included: a refused file stops the update and changes nothing.
-  if (updateMode) {
-    const step = 'check MCP local config';
-    const mcp = !plugins.includes('mcp') ? { status: 'skipped' as const, detail: 'mcp plugin not selected' }
-      : opts.mcpLocalConfigCheck?.(env) ?? { status: 'skipped' as const, detail: 'no MCP local config check was given' };
-    steps.push({ step, ...mcp });
-    if (mcp.status === 'failed') return finalizeRuntimeResult(steps);
-  }
 
   if (profile === 'cloud') {
     const step = 'retire Claude hook adapters';
@@ -236,6 +227,14 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
   // and release Waza skill/lock ledger ownership before Antigravity refresh projects skills.
   if (updateMode && opts.transaction !== undefined && steps.every((step) => step.status !== "failed")) {
     const retirement = retireWazaHostSurfacesStep(env, opts.transaction, target);
+    if (retirement) {
+      steps.push(retirement);
+      if (retirement.status === "failed") return finalizeRuntimeResult(steps);
+    }
+  }
+
+  if (opts.transaction !== undefined && steps.every((step) => step.status !== "failed")) {
+    const retirement = retirePluginSkillsStep(env, opts.transaction);
     if (retirement) {
       steps.push(retirement);
       if (retirement.status === "failed") return finalizeRuntimeResult(steps);

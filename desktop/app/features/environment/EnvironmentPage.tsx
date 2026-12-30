@@ -88,7 +88,6 @@ const DETAIL_TITLE: Readonly<Record<EnvironmentDetail, OperatorMessageKey>> = {
   seats: "console.env.seats",
   skills: "console.env.skills",
   hooks: "console.env.hooks",
-  mcp: "console.env.mcp",
   notify: "console.env.notify",
   repository: "environment.repository",
 };
@@ -339,15 +338,9 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
             </EnvironmentPanel>
           </If>
 
-          <If when={detail() === "mcp"}>
-            <EnvironmentPanel id="mcp">
-              <BotAccessSection access={botAccess()} area="mcp" />
-            </EnvironmentPanel>
-          </If>
-
           <If when={detail() === "notify"}>
             <EnvironmentPanel id="notify">
-              <BotAccessSection access={botAccess()} area="notify" />
+              <BotAccessSection access={botAccess()} />
             </EnvironmentPanel>
           </If>
 

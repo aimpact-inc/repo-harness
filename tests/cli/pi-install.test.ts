@@ -30,7 +30,7 @@ const ROOT = join(import.meta.dir, '../..');
 const CLI = join(ROOT, 'src/cli/index.ts');
 
 // Pi package ownership belongs to the pi plugin, so a seeded state selects it beside the full set.
-const PI_FULL_PLUGINS = ['architecture', 'cross-review', 'mcp', 'operator', 'peer-runtime', 'pi', 'platform', 'product'] as const;
+const PI_FULL_PLUGINS = ['architecture', 'cross-review', 'operator', 'peer-runtime', 'pi', 'platform', 'product'] as const;
 function recordPiSelection(env: NodeJS.ProcessEnv): void {
   recordInstallOwnership([], env);
   const path = installStateFixturePath(env);
@@ -564,7 +564,7 @@ describe('Pi package and skill installation', () => {
       expect(installPiPackage(f.source, true, f.env).created).toBe(true);
       editRecordedText(f, piAliases(f).entry);
       const before = readFileSync(f.settings);
-      expect(() => prepareInstallSelectionSwitch(away, f.env, join(f.root, 'transaction'), 'local')).toThrow(`refusing plugin switch because managed surface drifted: ${f.source}`);
+      expect(() => prepareInstallSelectionSwitch(away, f.env, join(f.root, 'transaction'), 'local')).toThrow(`${f.source}. rh does not delete an edited entry. Remove its entry from packages in ${f.settings} `);
       expect(readFileSync(f.settings).equals(before)).toBe(true);
     });
   });

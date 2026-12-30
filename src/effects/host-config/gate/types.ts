@@ -290,7 +290,10 @@ export interface RevertStep {
   readonly commit: (ledger: HostConfigLedger) => HostConfigLedger;
 }
 
-export type WholePathRevertOptions = HostConfigPathOptions & (
+export type WholePathRevertOptions = HostConfigPathOptions & {
+  /** For a record that no writer refreshes any more: a device number that changed at a reboot does not keep the entry. */
+  readonly allowDeviceChange?: true;
+} & (
   { readonly retire?: false; readonly expected?: readonly HostConfigRevertEntry[] }
   | { readonly retire: true; readonly expected?: never }
 );

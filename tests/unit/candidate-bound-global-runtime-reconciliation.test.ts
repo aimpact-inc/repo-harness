@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { spawnSync } from 'child_process';
@@ -35,7 +35,7 @@ import { antigravityMcpConfigPath, openHostConfigGate, planPathRevertEntry } fro
 import { withHostConfigFileTransaction } from '../../src/effects/host-config/transaction-files';
 import { jsonFragment } from '../../src/core/host-config/json-fragment';
 import { tomlFragment } from '../../src/core/host-config/toml-fragment';
-import { RETIRED_WAZA_HOST_SURFACES_STEP, runGlobalRuntimeSetup } from '../../src/cli/commands/global-runtime';
+import { RETIRED_PLUGIN_SKILLS_STEP, RETIRED_WAZA_HOST_SURFACES_STEP, runGlobalRuntimeSetup } from '../../src/cli/commands/global-runtime';
 import { antigravitySkillRoot, hostSkillRoot, providerSkillLock, stagedSkillRoot } from '../../src/effects/host-skill-roots';
 import { pathRecordKey, readPathRecords } from '../../src/effects/host-config/path-records';
 import { hostConfigPaths, readLedger, vaultPath, writeLedger } from '../../src/effects/host-config/store';
@@ -617,6 +617,85 @@ describe('candidate-bound global runtime reconciliation', () => {
       rmSync(root, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test('a complete update from a state with both retired plugins removes their unchanged skills on every host, also under a linked root after a reboot, keeps edited copies, and settles', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-candidate-retired-plugins-')));
+    const home = join(root, 'home');
+    const cwd = join(root, 'repo');
+    const candidate = fixtureCandidate(root);
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: `${fakeHcBin}:${process.env.PATH ?? ''}` };
+    try {
+      mkdirSync(cwd, { recursive: true });
+      mkdirSync(join(home, '.bun', 'bin'), { recursive: true });
+      writeExecutable(join(home, '.bun', 'bin', 'rh'), '#!/bin/sh\nexit 0\n');
+      writeCoreOnlyInstallState(home);
+      const statePath = installStateFixturePath(env);
+      const version = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version;
+      writeFileSync(statePath, JSON.stringify({
+        ...JSON.parse(readFileSync(statePath, 'utf8')), selection: ['colab', 'strategy-memory'],
+        plugins: [{ id: 'colab', version }, { id: 'strategy-memory', version }],
+      }));
+      const source = join(root, 'skill-source');
+      mkdirSync(source);
+      writeFileSync(join(source, 'SKILL.md'), '# skill\n');
+      const dotfiles = join(home, 'dotfiles');
+      mkdirSync(dotfiles);
+      mkdirSync(join(home, '.codex'), { recursive: true });
+      symlinkSync(dotfiles, join(home, '.codex', 'skills'), 'dir');
+      const at = (host: 'claude' | 'codex' | 'pi', name: string) => join(hostSkillRoot(home, host, env), name);
+      const staged = join(stagedSkillRoot(home), 'obsidian-markdown');
+      const unchanged = [
+        [at('claude', 'obsidian-memory'), 'strategy-memory', 'link'], [at('codex', 'colab-gpu-runner'), 'colab', 'link'],
+        [at('pi', 'obsidian-memory'), 'pi', 'link'], [join(antigravitySkillRoot(home), 'obsidian-memory'), 'strategy-memory', 'link'],
+        [staged, 'strategy-memory', 'copy'],
+      ] as const;
+      const edited = at('claude', 'obsidian-cli');
+      const ship = at('codex', 'repo-harness-ship');
+      const gate = openHostConfigGate({ env });
+      for (const [path, , kind] of [...unchanged, [edited, 'strategy-memory', 'copy'], [ship, 'core', 'copy']] as const) {
+        gate.writePaths([{ path, owner: 'core', entry: kind === 'link' ? { type: 'symlink', target: source } : { type: 'directory', source } }]);
+      }
+      const markers = join(root, 'tx-markers');
+      mkdirSync(markers);
+      withHostConfigFileTransaction(markers, () => {
+        for (const host of ['codex', 'claude', 'antigravity'] as const) gate.recordCodegraphRetired(host, '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+      });
+      const owners = new Map([...unchanged, [edited, 'strategy-memory'] as const].map(([path, owner]) => [pathRecordKey(env, path), owner]));
+      const seeded = readLedger(hostConfigPaths(env));
+      writeLedger(hostConfigPaths(env), { ...seeded, paths: Object.fromEntries(Object.entries(seeded.paths).map(([key, record]) => [key, {
+        ...record, owner: owners.get(key) ?? record.owner,
+        // macOS can give the volume a new device number at a reboot.
+        ...(process.platform === 'darwin' && record.identity ? { identity: record.identity.replace(/^\d+/, (device) => String(BigInt(device) + 1n)) } : {}),
+      }])) });
+      for (const path of [edited, ship]) writeFileSync(join(path, 'SKILL.md'), '# my edit\n');
+
+      const update = () => {
+        const tx = beginInstallHostTransaction([hostConfigPaths(env).ledger, statePath], env);
+        const run = runCandidateChild({
+          protocol: 3, transaction_id: sha256Prefixed(tx.backup_root), transaction_backup_root: tx.backup_root, parent_token: 'b'.repeat(64),
+          candidate, cwd, target: 'both', sync_skill: true, host_adapters: true, external_skills: false,
+        }, env);
+        if (run.status === 0) commitInstallHostTransaction(tx); else rollbackInstallHostTransaction(tx);
+        expect(run.status, String(run.stderr)).toBe(0);
+        return String(run.stderr);
+      };
+      expect(update()).toContain(`${pathRecordKey(env, edited)}: kept`);
+      const paths = readLedger(hostConfigPaths(env)).paths;
+      for (const [path] of unchanged) {
+        expect(lstatSync(path, { throwIfNoEntry: false }), path).toBeUndefined();
+        expect(paths[pathRecordKey(env, path)], path).toBeUndefined();
+      }
+      for (const path of [edited, ship]) expect(readFileSync(join(path, 'SKILL.md'), 'utf8')).toBe('# my edit\n');
+      expect(paths[pathRecordKey(env, edited)]?.owner).toBe('strategy-memory');
+      expect(readInstallState(env)?.plugins).toEqual([]);
+
+      update();
+      expect(readLedger(hostConfigPaths(env)).paths).toEqual(paths);
+      expect(readFileSync(join(edited, 'SKILL.md'), 'utf8')).toBe('# my edit\n');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
 
   test.each([['claude', 'md'], ['codex', 'toml']] as const)('candidate retires %s ledger claims and preserves recovery across update and uninstall', (host, ext) => {
     const root = mkdtempSync(join(tmpdir(), 'repo-harness-candidate-fleet-'));
@@ -1821,6 +1900,18 @@ function checkpoint(step: string) {
         data.skills.mermaid = { source: 'BfdCampos/dotfiles' };
         writeFileSync(lockPath, `${JSON.stringify(data, null, 2)}\n`);
       });
+      // Links of a retired plugin (#4643): update removes the unchanged one and keeps the one that the user moved.
+      const claudeObsidian = join(hostSkillRoot(home, 'claude', env), 'obsidian-memory');
+      const codexObsidian = join(hostSkillRoot(home, 'codex', env), 'obsidian-memory');
+      for (const path of [claudeObsidian, codexObsidian]) {
+        gate.writePaths([{ path, owner: 'core', entry: { type: 'symlink', target: thinkSrc } }]);
+      }
+      const seeded = readLedger(hostConfigPaths(env));
+      writeLedger(hostConfigPaths(env), { ...seeded, paths: Object.fromEntries(Object.entries(seeded.paths).map(([key, record]) => (
+        key.endsWith('/obsidian-memory') ? [key, { ...record, owner: 'strategy-memory' }] : [key, record]
+      ))) });
+      rmSync(codexObsidian);
+      symlinkSync(repo, codexObsidian, 'dir');
       const wazaMarkerTx = join(root, 'tx-waza-markers');
       mkdirSync(wazaMarkerTx, { recursive: true });
       withHostConfigFileTransaction(wazaMarkerTx, () => {
@@ -1863,6 +1954,8 @@ function checkpoint(step: string) {
       const failed = runReconcile({ pathPrefix: failBin });
       expect(failed.status).not.toBe(0);
       expect(readFileSync(claudeRule)).toEqual(claudeRuleBefore);
+      expect(readlinkSync(claudeObsidian)).toBe(thinkSrc);
+      expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, claudeObsidian)]?.owner).toBe('strategy-memory');
       expect(readFileSync(codexRule)).toEqual(codexRuleBefore);
       expect(readFileSync(editedCodexRule, 'utf8')).toBe('# user edited chinese\n');
       expect(readFileSync(lockPath)).toEqual(lockBefore);
@@ -1876,6 +1969,12 @@ function checkpoint(step: string) {
       expect(first.status, `${first.stderr}\n${first.stdout}`).toBe(0);
       expect(first.stderr).toContain(`[runtime] ok: ${RETIRED_WAZA_HOST_SURFACES_STEP}`);
       expect(first.stderr).toContain(`kept_edited ${pathRecordKey(env, editedCodexRule)}`);
+      expect(first.stderr).toContain(`[runtime] ok: ${RETIRED_PLUGIN_SKILLS_STEP}`);
+      expect(first.stderr).toContain(`${pathRecordKey(env, codexObsidian)}: kept`);
+      expect(lstatSync(claudeObsidian, { throwIfNoEntry: false })).toBeUndefined();
+      expect(readlinkSync(codexObsidian)).toBe(repo);
+      expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, claudeObsidian)]).toBeUndefined();
+      expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, codexObsidian)]?.owner).toBe('strategy-memory');
       expect(existsSync(claudeRule)).toBe(false);
       expect(existsSync(codexRule)).toBe(false);
       expect(readFileSync(editedCodexRule, 'utf8')).toBe('# user edited chinese\n');

@@ -161,11 +161,7 @@ describe("Bootstrap Script Contracts", () => {
     expect(workflow).toContain("ubuntu-latest");
     expect(workflow).toContain("macos-15-intel");
     expect(workflow).toContain("windows-latest");
-    expect(workflow).toContain("tests/cli/mcp-workspaces.test.ts");
-    expect(workflow).toContain("tests/cli/mcp-reader-tools.test.ts");
-    expect(workflow).toContain("tests/cli/mcp-policy.test.ts");
-    expect(workflow).toContain("tests/cli/mcp-stdio.test.ts");
-    for (const deleted of ["tests/cli/mcp-http.test.ts", "tests/cli/mcp-oauth.test.ts", "tests/effects/operator-task-activity.test.ts"]) {
+    for (const deleted of ["tests/cli/mcp-http.test.ts", "tests/cli/mcp-oauth.test.ts", "tests/cli/mcp-workspaces.test.ts", "tests/cli/mcp-reader-tools.test.ts", "tests/cli/mcp-policy.test.ts", "tests/cli/mcp-stdio.test.ts", "tests/effects/operator-task-activity.test.ts"]) {
       expect(workflow).not.toContain(deleted);
     }
   });

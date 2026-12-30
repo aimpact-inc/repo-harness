@@ -511,9 +511,6 @@ describe('operator serve command and HTTP boundary', () => {
   test('serves only the Bot access cache on GET, with typed unavailable states', async () => {
     const bots: BotAccessSnapshotV1 = {
       protocol: 2, kind: 'operator_bot_access', observed_at: '2026-10-27T00:00:00.000Z',
-      bots: { state: 'unavailable', reason: 'bot_registry_invalid' },
-      mcp: { state: 'unavailable', reason: 'mcp_doctor_timeout' },
-      registry: { state: 'unavailable', reason: 'registry_unavailable' },
       hc: { state: 'unavailable', reason: 'hc_unreachable' },
       notify: { state: 'unavailable', reason: 'notify_session_missing' },
     };
@@ -537,8 +534,8 @@ describe('operator serve command and HTTP boundary', () => {
       expect(ready.status).toBe(200);
       expect(ready.headers.get('cache-control')).toBe('no-store');
       expect(await ready.json()).toEqual(bots);
-      botCache = { state: 'ok', snapshot: { ...bots, registry: { state: 'ok', authorization_revision: 1, registry_revision: `sha256:${'0'.repeat(64)}`,
-        repos: [{ repo_id: 'repo-a', label: '/Users/someone/repo', access_mode: 'read_only', last_audit: { state: 'missing' } }] } } };
+      botCache = { state: 'ok', snapshot: { ...bots, hc: { state: 'ok', version: { state: 'ok', value: { state: 'aligned', expected: { min_version: '0.1.17' }, actual: { version: '0.1.17' } } },
+        herdr_app: { state: 'not_pinned' }, terminals: { state: 'ok', value: [{ address: 't12', name: '/Users/someone/repo', status: 'idle' }] } } } };
       const invalid = await get('/api/v1/bot-access');
       expect(invalid.status).toBe(503);
       const invalidText = await invalid.text();

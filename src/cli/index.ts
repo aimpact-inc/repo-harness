@@ -31,7 +31,6 @@ import { buildEventsCommand } from './commands/events';
 import { buildCapabilityCommand } from './commands/capability';
 import { buildDocsCommand } from './commands/docs';
 import { buildConfigCommand } from './commands/config';
-import { buildMcpCommand } from './commands/mcp';
 import { buildMailCommand } from './commands/board/mail';
 import { buildRunCommand } from './commands/run';
 import { buildVerifyCommand } from './commands/verify';
@@ -66,7 +65,6 @@ import { buildArchitectureSliceCommand } from './commands/architecture-slice';
 import { buildModuleCommand } from './commands/module';
 import { buildRefactorCommand } from './commands/refactor';
 import { buildRetentionCommand, type RetentionPorts } from './commands/retention';
-import { MCP_AUDIT_LOG_RELATIVE_PATH } from '../core/public-projections/mcp-audit-log';
 import { formatSecurityScan, recordReviewedFindings, runSecurityScan, SecurityReviewError } from './commands/security';
 import { MIN_BUN_VERSION, bunVersionIsSupported, installAntigravityRuntime, updateLeftoverSummary, updateRegisteredUpgradeSummary } from './commands/global-runtime';
 import { parseReportLanguageFlag, REPORT_LANGUAGE_FLAG_VALUES, type ReportLanguageFlag } from './installer/global-context';
@@ -90,13 +88,6 @@ function pluginCommand(command: Command, id: PluginId, name: string = command.na
   return command.hook('preAction', () => assertPluginCommandSelected(recordedSelection, id, name));
 }
 
-/** The MCP sidecar logs, for a selected plugin only: the lazy load keeps every other process free of MCP code. */
-function selectedMcpLogs(): readonly string[] {
-  if (!pluginSelected(recordedSelection, 'mcp')) return [];
-  const { MCP_METRICS_RELATIVE_PATH, MCP_TRACE_RELATIVE_PATH } = require('./mcp/log-paths') as typeof import('./mcp/log-paths');
-  return [MCP_METRICS_RELATIVE_PATH, MCP_TRACE_RELATIVE_PATH, MCP_AUDIT_LOG_RELATIVE_PATH];
-}
-
 /**
  * The plugin checks, setup steps and storage roots that core commands take as
  * parameters. This root is the only importer of their implementations. Tests
@@ -111,7 +102,7 @@ export const CLI_PORTS: {
     localOnlyCommands: () => localOnlyCommandPaths(buildProgram()),
   },
   retention: {
-    rotatingLogs: selectedMcpLogs(),
+    rotatingLogs: [],
   },
 };
 
@@ -541,18 +532,11 @@ export function buildProgram(): Command {
   program.addCommand(buildCapabilityCommand());
   program.addCommand(buildDocsCommand());
   program.addCommand(buildConfigCommand());
-  const mcp = buildMcpCommand();
-  for (const name of ['serve', 'doctor']) {
-    const command = mcp.commands.find(candidate => candidate.name() === name);
-    if (!command) throw new Error(`mcp ${name} is not defined`);
-    pluginCommand(command, 'mcp', `mcp ${name}`);
-  }
-  program.addCommand(mcp);
   const mail = buildMailCommand();
   mail.command('mcp')
     .description('Run the repo-harness mailbox MCP server')
     .action(async () => {
-      const { startMailboxMcpStdio } = await import('./mcp/mailbox-stdio');
+      const { startMailboxMcpStdio } = await import('./commands/board/mailbox-mcp');
       await startMailboxMcpStdio(process.env);
     });
   program.addCommand(mail);

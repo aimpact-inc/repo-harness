@@ -264,7 +264,6 @@ sequenceDiagram
 | Refactor findings | `rh arch refactor recommendations` · `rh arch refactor decide <id> accept\|defer\|reject --reason "…"` |
 | Local console | `rh operator serve` |
 | Worktrees | `rh worktrees list` → `rh worktrees clean --ids … --expected-digest …` |
-| MCP sidecar | `rh mcp serve --repo . --profile planner` · `rh mcp doctor --repo .` |
 | Reference docs | `rh docs list` · `rh docs show harness-overview` |
 | Remove leftovers or uninstall | `rh upgrade [--apply]` · `rh uninstall --dry-run` |
 
@@ -371,7 +370,6 @@ route coverage of each host.
 | Agentic development flow (P1/P2/P3, PRDs) | [`agentic-development-flow.md`](docs/reference-configs/agentic-development-flow.md) |
 | Bot integration and merge policy | [`control-bot-boundary.md`](docs/control-bot-boundary.md) |
 | `rh` command allowlist for Claude Code | [`rh-command-allowlist.md`](docs/reference-configs/rh-command-allowlist.md) |
-| MCP sidecar | [`general-repo-mcp.md`](docs/reference-configs/general-repo-mcp.md) |
 | External tooling (Herdr, Mermaid) | [`external-tooling.md`](docs/reference-configs/external-tooling.md) |
 | Architecture map | [`docs/architecture/archimap.html`](docs/architecture/archimap.html) |
 | Product spec | [`docs/spec.md`](docs/spec.md) |

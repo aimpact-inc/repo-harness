@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { MESSAGE_STATES, ORCHESTRATOR_THREAD_ID, PURPOSES, ROLES } from '../../core/board/mailbox';
-import { mailboxClientRequest, type MailboxClientResponse } from '../../effects/board/mailbox-client';
-import { seatMailboxKey } from '../../effects/seat-mailbox-key';
-import { repoHarnessPackageVersion } from './version';
+import { version } from '../../../../package.json';
+import { MESSAGE_STATES, ORCHESTRATOR_THREAD_ID, PURPOSES, ROLES } from '../../../core/board/mailbox';
+import { mailboxClientRequest, type MailboxClientResponse } from '../../../effects/board/mailbox-client';
+import { seatMailboxKey } from '../../../effects/seat-mailbox-key';
 
 export interface MailboxMcpOptions {
   readonly env?: NodeJS.ProcessEnv;
@@ -124,7 +125,7 @@ function callTool(env: NodeJS.ProcessEnv, name: string, rawArgs: Record<string, 
 export function createMailboxMcpServer(options: MailboxMcpOptions = {}): Server {
   const env = options.env ?? process.env;
   const server = new Server(
-    { name: 'repo-harness-mailbox', version: repoHarnessPackageVersion() },
+    { name: 'repo-harness-mailbox', version },
     {
       capabilities: { tools: {} },
       instructions: 'Manage Supervisor seat mailbox messages. A wake reminder is not a receipt; acknowledge each handled message with mail_ack.',
@@ -136,4 +137,10 @@ export function createMailboxMcpServer(options: MailboxMcpOptions = {}): Server 
     return callTool(env, request.params.name, args) as never;
   });
   return server;
+}
+
+export async function startMailboxMcpStdio(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  const server = createMailboxMcpServer({ env });
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
 }

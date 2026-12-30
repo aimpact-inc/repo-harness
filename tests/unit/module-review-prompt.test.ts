@@ -9,7 +9,6 @@ import { projectionResultReceiptDigest } from 'archctx-contracts';
 import { sha256Hex } from '../../src/core/evidence/sha256';
 import type { JsonValue } from '../../src/core/evidence/types';
 import { canonicalize } from '../../src/core/evidence/canonical-json';
-import { redactMcpText } from '../../src/cli/mcp/redaction';
 import { reviewPacket } from '../../src/core/board/acceptance-gate/review';
 import { extractIssueReviewSections, renderReviewInputDocument, reviewInputRelativePath } from '../../src/core/board/acceptance-gate/review-input';
 import { redactReviewInputText } from '../../src/core/security/review-input-redaction';
@@ -321,7 +320,6 @@ test('each formerly quadratic secret rule stays linear from a 64 KiB to a 256 Ki
   const makeRows = (size: number) => {
   const run = (unit: string) => unit.repeat(Math.ceil(size / unit.length));
   const keyBegin = '-----BEGIN PRIVATE KEY-----', keyEnd = '-----END PRIVATE KEY-----', key = keyBegin + '\nbody\n' + keyEnd;
-  const mcp = (text: string) => redactMcpText(text).text;
   const rows: ReadonlyArray<{ run: string; sample: string; replacement?: string; redact?: (text: string) => string }> = [
     { run: run('a'), sample: '://user:pass@example.invalid', replacement: '[CREDENTIAL URL REDACTED]' },
     { run: run('//'), sample: 'registry.npmjs.org/:_auth=fake', replacement: '[NPMRC AUTH REDACTED]' },
@@ -352,7 +350,6 @@ test('each formerly quadratic secret rule stays linear from a 64 KiB to a 256 Ki
     { run: run('eyJ' + 'a'.repeat(97)), sample: '.' + 'b'.repeat(12) + '.' + 'c'.repeat(12), replacement: '[JWT REDACTED]' },
     { run: run('TOKEN'), sample: '=fake' },
     { run: 'TOKEN=null' + ' '.repeat(size), sample: 'x' },
-    { run: run('TOKEN'), sample: '=fake', replacement: '=[REDACTED]', redact: mcp },
   ];
   return rows;
   };
