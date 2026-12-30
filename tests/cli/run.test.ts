@@ -119,34 +119,24 @@ describe("run command", () => {
     }
   }, 30_000);
 
-  test("capability routes forward arguments and helper exits; internal ids run nothing", () => {
+  test("capability-resolver stays internal and runs nothing via rh run", () => {
     const tmp = mkdtempSync(join(tmpdir(), "repo-harness-capability-routes-"));
     try {
       const marker = join(tmp, "ran");
-      for (const [route, helper, extension] of [
-        ["resolve", "capability-resolver", "ts"],
-        ["register", "capability-config", "ts"],
-        ["blocks", "select-agent-context-blocks", "sh"],
-      ]) {
-        const sourceRoot = writeSourceHelper(tmp, `${helper}.${extension}`, extension === "sh"
-          ? 'printf "%s\\n" "$@"; echo helper-error >&2; touch ran; exit 17\n'
-          : 'console.log(process.argv.slice(2).join("\\n")); console.error("helper-error"); require("fs").writeFileSync("ran", ""); process.exit(17);\n', [helper]);
-        const env = { ...process.env, REPO_HARNESS_SOURCE_ROOT: sourceRoot };
-        for (const id of [helper, `${helper}.${extension}`]) {
-          const refused = spawnSync("bun", [CLI, "run", id, "list"], { cwd: tmp, encoding: "utf-8", env });
-          expect(refused.status).toBe(2);
-          expect(refused.stderr).toContain(`Use \`rh capability ${route}\`.`);
-          expect(existsSync(marker)).toBe(false);
-        }
-        for (const args of [[], ["match", "--path", "a b.ts", "--help", "-h", "--", "literal"]]) {
-          const res = spawnSync("bun", [CLI, "capability", route, ...args], { cwd: tmp, encoding: "utf-8", env });
-          expect(res.status, res.stderr).toBe(17);
-          expect(res.stdout).toBe(`${args.join("\n")}\n`);
-          expect(res.stderr).toBe("helper-error\n");
-          rmSync(marker);
-        }
-        expect(listHelpers(packageRuntimeEnv()).map(item => item.id)).not.toContain(helper);
+      const sourceRoot = writeSourceHelper(
+        tmp,
+        "capability-resolver.ts",
+        'require("fs").writeFileSync("ran", ""); process.exit(17);\n',
+        ["capability-resolver"],
+      );
+      const env = { ...process.env, REPO_HARNESS_SOURCE_ROOT: sourceRoot };
+      for (const id of ["capability-resolver", "capability-resolver.ts"]) {
+        const refused = spawnSync("bun", [CLI, "run", id, "list"], { cwd: tmp, encoding: "utf-8", env });
+        expect(refused.status).toBe(2);
+        expect(refused.stderr).toContain("Use `bun scripts/capability-resolver.ts`.");
+        expect(existsSync(marker)).toBe(false);
       }
+      expect(listHelpers(packageRuntimeEnv()).map(item => item.id)).not.toContain("capability-resolver");
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   }, 30_000);
 
@@ -420,9 +410,9 @@ describe("run command", () => {
 
     expect(res.status).toBe(0);
     expect(res.stdout).toContain("Helpers:");
-    expect(res.stdout).toMatch(/new-spec\s+Create docs\/spec.md from the product spec template/);
+    expect(res.stdout).toMatch(/init-project\s+Create a new project for a stack plan code A-K from assets\/plan-map\.json/);
     expect(res.stdout).toContain("Planning & execution:");
-    expect(res.stdout.match(/cutover-closure/g)).toHaveLength(1);
+    expect(res.stdout).not.toMatch(/new-spec|cutover-closure|decision-trail|evidence-gc/);
     expect(res.stdout).toContain("Verification & maintenance:");
     expect(res.stdout).not.toContain("Factor lab:");
     expect(res.stdout).not.toMatch(/contract-worktree|ship-worktrees|worktree-merge-lib|verify-sprint|verification-plan|heartbeat-triage|factor-lab-/);

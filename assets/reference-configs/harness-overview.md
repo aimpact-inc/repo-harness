@@ -118,8 +118,9 @@ released root rules when Git HEAD and the index hold the same file bytes.
   `docs/spec.md` and the architecture entry. Create optional docs only
   with evidence or a user request; see [Document generation](document-generation.md).
 - Capability context: the architecture model or the capability registry
-  declares each capability. Keep paired contract files aligned with
-  `rh capability context status|sync`.
+  declares each capability. Validate with `rh arch validate` (under
+  `archcontext`) or `bun scripts/capability-resolver.ts validate` (under
+  `registry`).
 - Evidence and retention: the PR and CI hold current proof.
   `rh retention` archives ignored local evidence after a window.
   `docs/researches/` and `tasks/lessons.md` are advisory memory.

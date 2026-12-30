@@ -93,7 +93,7 @@ test('combines only with the selected unstarted row and leaves both High review 
     default_branch: 'main', parent: { number: 1 }, items: [], plan: { status: 'observed', block: { holds: [] } },
     merge_hold: { status: 'none' }, pull_requests: [{
       number: 42, state: 'open', is_draft: false, head_sha: 'a'.repeat(40), head_ref: 'topic', files: [], closes: [2], refs: [],
-      merge_hold: { status: 'none' }, acceptance: { status: 'not_accepted' }, required_check: { status: 'success' },
+      merge_hold: { status: 'none' }, acceptance: { status: 'not_accepted' }, required_check: { status: 'success', contexts: [] },
       tier: 'high', dual_review: true, second_review: 'pending', gatekeeper_review: 'none', review_fail: null,
       writer_models: [combined.writer_model], writer_family: 'google',
     }],

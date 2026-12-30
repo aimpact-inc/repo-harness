@@ -9,7 +9,7 @@ responsibilities:
   - "Own managed hook entries, route dispatch, edit path guarding, and Stop handling."
   - "Own the Pi event adapter, capability probe and bounded same-package Bun hook bridge."
   - Own native Pi package registration and the skill projections that core and the selected plugins own for all three hosts.
-  - "Own the hook event log, its size-bounded archive and the one-release run summary cleanup module."
+  - "Own the hook event log and its size-bounded archive."
   - "Own the install, status and security commands that project and inspect the host adapters."
 source:
   include:
@@ -20,7 +20,6 @@ source:
     - src/effects/skill-catalog.ts
     - src/cli/hook-entry.ts
     - src/effects/segmented-log.ts
-    - src/effects/run-summary-retention.ts
     - src/cli/commands/install.ts
     - src/cli/commands/status.ts
     - src/cli/commands/security.ts

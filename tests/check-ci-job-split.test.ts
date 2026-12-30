@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { analyzeAffectedTests, discoverDailyInputs, discoverPlatformInputs, platformImportClosure, selectAffectedTests, selectCoverage, selectPlatformCoverage } from '../scripts/select-ci-coverage';
+import { analyzeAffectedTests, discoverDailyInputs, localImportClosure, selectAffectedTests, selectCoverage } from '../scripts/select-ci-coverage';
 import { auditDroppedTests } from '../scripts/ci-edge-audit';
 import { replayNeedsSource } from '../scripts/replay-ci-coverage';
 import { changelogPreamble, checkReleasedSections, fragmentMessage, releasedSections, sectionDrift, unreleasedHeading, withoutUnreleasedSection } from '../scripts/check-changelog-released-sections';
@@ -19,13 +19,7 @@ const workflow = Bun.YAML.parse(readFileSync(join(ROOT, '.github/workflows/ci.ym
 const sha = '1'.repeat(40);
 const input = { eventName: 'pull_request', event: { pull_request: { draft: true, base: { sha } } }, headSha: sha, actualHead: sha };
 
-function writePlatformFixture(write: (path: string, content: string) => void) {
-  write('.github/workflows/ci.yml', `jobs:
-  home-isolation:
-    steps:
-      - name: Run the isolation tests
-        run: run_bun_test_file tests/home.test.ts
-`);
+function writeSelectionFixture(write: (path: string, content: string) => void) {
   write('bunfig.toml', '[test]\npreload = ["./tests/preload.ts"]\n');
   write('tests/preload.ts', 'export {};');
   write('tests/home.test.ts', 'export {};');
@@ -575,15 +569,27 @@ describe('single affected verification and daily fallback', () => {
     const { jobs } = workflow;
     expect(workflow.on.schedule).toEqual([{ cron: '17 19 * * *' }]);
     expect(jobs.required.name).toBe('Required / CI');
-    expect(jobs.required.needs).toEqual(['selection', 'state-boundaries', 'typecheck', 'verify', 'home-isolation', 'architecture-advisory', 'ledger-enforcement']);
-    // LedgerEnforcement runs on each PR, a documentation-only PR included.
-    expect(jobs['ledger-enforcement'].if).toBe("github.event_name == 'pull_request'");
-    expect(jobs['ledger-enforcement'].steps.at(-1).run).toBe('bash scripts/check-ci.sh ledger --base "$BASE_SHA"');
-    // State boundaries and typecheck run on draft and ready non-documentation PRs, and Required / CI requires them.
-    expect(jobs['state-boundaries'].needs).toBe('selection');
-    expect(jobs['state-boundaries'].if).toBe("github.event_name != 'push' && needs.selection.outputs.mode != 'documentation'");
-    expect(jobs.typecheck.needs).toBe('selection');
-    expect(jobs.typecheck.if).toBe("github.event_name != 'push' && needs.selection.outputs.mode != 'documentation'");
+    expect(jobs.required.needs).toEqual(['selection', 'static-checks', 'verify']);
+    // One job holds the static checks. A failed check does not hide the later checks.
+    const statics = jobs['static-checks'];
+    expect(statics.needs).toBe('selection');
+    expect(statics.if).toBe("github.event_name != 'push'");
+    expect(statics['continue-on-error']).toBeUndefined();
+    const checks = statics.steps.slice(statics.steps.findIndex((step: any) => step.id === 'install') + 1);
+    const afterInstall = "!cancelled() && steps.install.outcome == 'success'";
+    expect(checks.map((step: any) => [step.name, step.if, step.run])).toEqual([
+      ['Typecheck', "needs.selection.outputs.mode != 'documentation'", 'bun run check:type'],
+      ['State boundaries', `\${{ ${afterInstall} && needs.selection.outputs.mode != 'documentation' }}`, 'bun run check:state-boundaries'],
+      ['PR architecture constraint and freshness', `\${{ ${afterInstall} && needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true }}`, 'bash scripts/check-ci.sh architecture-advisory --base "$BASE_SHA"'],
+      // LedgerEnforcement runs on each PR, a documentation-only PR included.
+      ['LedgerEnforcement', `\${{ ${afterInstall} && github.event_name == 'pull_request' }}`, 'bash scripts/check-ci.sh ledger --base "$BASE_SHA"'],
+      ['Test budget', `\${{ ${afterInstall} && github.event_name == 'pull_request' && github.event.pull_request.draft != true }}`, 'bun src/cli/index.ts rules check TestBudget --base "$BASE_SHA" --head "$HEAD_SHA" --github-annotation --github-summary "$GITHUB_STEP_SUMMARY"'],
+    ]);
+    for (const step of checks) expect(step['continue-on-error']).toBeUndefined();
+    // A ready code PR runs 7 jobs, each on Linux: every other job is daily.
+    const prJobs = Object.entries(jobs).filter(([, job]: [string, any]) => job.if !== "needs.selection.outputs.mode == 'daily'");
+    expect(prJobs.map(([id]) => id)).toEqual(['selection', 'static-checks', 'verify', 'required']);
+    for (const [id, job] of prJobs as [string, any][]) expect([id, job['runs-on']]).toEqual([id, 'ubuntu-latest']);
     expect(workflow.on.merge_group).toBeUndefined();
     // A reopen re-runs the unchanged head; ready_for_review promotes a draft PR to full CI.
     expect(workflow.on.pull_request.types).toEqual(['opened', 'synchronize', 'reopened', 'ready_for_review']);
@@ -592,14 +598,6 @@ describe('single affected verification and daily fallback', () => {
     const pushJobs = Object.entries(jobs).filter(([, job]: [string, any]) => !job.needs && job.if !== "github.event_name != 'push'").map(([id]) => id);
     expect(pushJobs).toEqual(['selection']);
     expect(jobs.selection.steps.some((step: any) => step.run === 'bun run check:state-boundaries')).toBe(false);
-    const boundarySteps = jobs['state-boundaries'].steps.filter((step: any) => step.run === 'bun run check:state-boundaries');
-    expect(boundarySteps).toHaveLength(1);
-    const boundary = boundarySteps[0];
-    expect(boundary.if).toBeUndefined();
-    expect(boundary['continue-on-error']).toBeUndefined();
-    expect(jobs['state-boundaries'].steps.indexOf(boundary)).toBeGreaterThan(
-      jobs['state-boundaries'].steps.findIndex((step: any) => step.run === 'bun install --frozen-lockfile'),
-    );
     const select = jobs.selection.steps.find((step: any) => step.id === 'select');
     const referenceCache = jobs.selection.steps.find((step: any) => step.uses === 'actions/cache@v4' && step.with.path === select.env.CI_PATH_REFERENCE_CACHE);
     expect(referenceCache.with).toEqual({ path: '${{ runner.temp }}/ci-path-references.json', key: 'ci-path-references-${{ github.sha }}', 'restore-keys': 'ci-path-references-' });
@@ -684,7 +682,7 @@ describe('single affected verification and daily fallback', () => {
     expect(job['runs-on']).toBe('windows-latest');
     expect(job['continue-on-error']).toBeUndefined();
     expect(job['timeout-minutes']).toBeGreaterThan(0);
-    expect(job.if).toBe("github.event_name != 'push' && needs.selection.outputs.mode != 'documentation' && github.event.pull_request.draft != true");
+    expect(job.if).toBe("needs.selection.outputs.mode == 'daily'");
     expect(jobs.required.needs).not.toContain('windows-path-tests');
     const cache = job.steps.find((step: any) => step.uses === 'actions/cache@v4');
     expect(cache.with).toEqual({
@@ -726,60 +724,27 @@ describe('single affected verification and daily fallback', () => {
 
   test('real aggregate shell rejects failure, cancellation, omission, draft PRs and invalid coverage', () => {
     const command = workflow.jobs.required.steps[0].run;
-    const run = (
-      selection: string,
-      verification: string,
-      mode: string,
-      home: string,
-      homeFlag: string,
-      boundaries = 'success',
-      architecture = 'success',
-      ledger = 'success',
-      typecheck = mode === 'documentation' ? 'skipped' : 'success',
-      draft = 'false',
-    ) =>
+    const run = (selection: string, verification: string, mode: string, statics = 'success', draft = 'false') =>
       spawnSync('/bin/bash', ['-c', command], { encoding: 'utf8', env: { ...process.env,
-        PR_DRAFT: draft,
-        SELECTION_RESULT: selection, STATE_BOUNDARIES_RESULT: boundaries, TYPECHECK_RESULT: typecheck, COVERAGE_MODE: mode, VERIFY_RESULT: verification,
-        HOME_ISOLATION_RESULT: home, HOME_ISOLATION: homeFlag, ARCHITECTURE_RESULT: architecture, LEDGER_RESULT: ledger,
+        PR_DRAFT: draft, SELECTION_RESULT: selection, STATIC_RESULT: statics, COVERAGE_MODE: mode, VERIFY_RESULT: verification,
       } }).status;
     // Negative assertion: Required / CI never passes while the PR is draft (code or docs-only).
-    expect(run('success', 'success', 'affected', 'success', 'true', 'success', 'success', 'success', 'success', 'true')).not.toBe(0);
-    expect(run('success', 'skipped', 'affected', 'skipped', 'true', 'success', 'skipped', 'success', 'success', 'true')).not.toBe(0);
-    expect(run('success', 'skipped', 'documentation', 'skipped', 'false', 'skipped', 'skipped', 'success', 'skipped', 'true')).not.toBe(0);
+    expect(run('success', 'success', 'affected', 'success', 'true')).not.toBe(0);
+    expect(run('success', 'skipped', 'affected', 'success', 'true')).not.toBe(0);
+    expect(run('success', 'skipped', 'documentation', 'success', 'true')).not.toBe(0);
     for (const selection of ['success', 'failure', 'cancelled', 'skipped']) {
       for (const verification of ['success', 'failure', 'cancelled', 'skipped']) {
         for (const mode of ['affected', 'documentation', 'daily', 'invalid', '']) {
           // A documentation-only diff passes with its verify job skipped.
           const pass = selection === 'success' && ((verification === 'success' && mode === 'affected') || (verification === 'skipped' && mode === 'documentation'));
-          expect(run(selection, verification, mode, 'success', 'true') === 0).toBe(pass);
-          expect(run(selection, verification, mode, 'skipped', 'false') === 0).toBe(pass);
+          expect(run(selection, verification, mode) === 0).toBe(pass);
         }
       }
     }
-    for (const boundaries of ['success', 'failure', 'cancelled', 'skipped', '']) {
-      expect(run('success', 'success', 'affected', 'success', 'true', boundaries) === 0).toBe(boundaries === 'success');
-      expect(run('success', 'skipped', 'documentation', 'skipped', 'false', boundaries) === 0).toBe(boundaries === 'success' || boundaries === 'skipped');
-    }
-    for (const typecheck of ['success', 'failure', 'cancelled', 'skipped', '']) {
-      expect(run('success', 'success', 'affected', 'success', 'true', 'success', 'success', 'success', typecheck) === 0).toBe(typecheck === 'success');
-      expect(run('success', 'skipped', 'documentation', 'skipped', 'false', 'skipped', 'skipped', 'success', typecheck) === 0).toBe(typecheck === 'success' || typecheck === 'skipped');
-    }
-    // Mode affected needs both check jobs to succeed; mode documentation also passes with them skipped.
-    for (const architecture of ['success', 'failure', 'cancelled', 'skipped', '']) {
-      expect(run('success', 'success', 'affected', 'success', 'true', 'success', architecture) === 0).toBe(architecture === 'success');
-      expect(run('success', 'skipped', 'documentation', 'skipped', 'false', 'success', architecture) === 0).toBe(architecture === 'success' || architecture === 'skipped');
-    }
-    // LedgerEnforcement must succeed in each mode, a documentation-only diff included.
-    for (const ledger of ['success', 'failure', 'cancelled', 'skipped', '']) {
-      expect(run('success', 'success', 'affected', 'success', 'true', 'success', 'success', ledger) === 0).toBe(ledger === 'success');
-      expect(run('success', 'skipped', 'documentation', 'skipped', 'false', 'skipped', 'skipped', ledger) === 0).toBe(ledger === 'success');
-    }
-    for (const home of ['success', 'failure', 'cancelled', 'skipped', '']) {
-      for (const homeFlag of ['true', 'false', '']) {
-        expect(run('success', 'success', 'affected', home, homeFlag) === 0).toBe(
-          home === 'success' || (homeFlag === 'false' && home === 'skipped'));
-      }
+    // The static job must succeed in each mode: LedgerEnforcement also runs on a documentation-only diff.
+    for (const statics of ['success', 'failure', 'cancelled', 'skipped', '']) {
+      expect(run('success', 'success', 'affected', statics) === 0).toBe(statics === 'success');
+      expect(run('success', 'skipped', 'documentation', statics) === 0).toBe(statics === 'success');
     }
   });
 
@@ -789,50 +754,45 @@ describe('single affected verification and daily fallback', () => {
     expect(workflow['run-name']).toContain('CI (full)');
     // Draft PRs keep only fast jobs and skip heavy affected jobs.
     expect(jobs.selection.if).toBeUndefined();
-    expect(jobs['state-boundaries'].if).not.toContain('draft');
-    expect(jobs.typecheck.if).not.toContain('draft');
-    expect(jobs['ledger-enforcement'].if).not.toContain('draft');
-    expect(jobs.typecheck.steps.at(-1).run).toBe('bun run check:type');
-    expect(jobs['projection-provider-windows'].if).toBe("github.event_name != 'push' && needs.selection.outputs.mode != 'documentation' && github.event.pull_request.draft != true");
-    expect(jobs['test-projection'].if).toBe("needs.selection.outputs.mode == 'daily'");
-
-    const testBudget = Bun.YAML.parse(readFileSync(join(ROOT, '.github/workflows/test-budget.yml'), 'utf8')) as any;
-    expect(testBudget.on.pull_request.types).toEqual(['opened', 'synchronize', 'ready_for_review']);
-    expect(testBudget.jobs['test-budget'].if).toBe('github.event.pull_request.draft != true');
+    expect(jobs['static-checks'].if).not.toContain('draft');
+    for (const id of ['projection-provider-windows', 'test-projection']) expect(jobs[id].if).toBe("needs.selection.outputs.mode == 'daily'");
   });
 
-  test('platform triggers use full test import closures and configured preloads', async () => {
+  test('the Desktop packages run on a daily schedule and a PR that changes desktop/ runs only the Linux checks', () => {
+    const desktop = Bun.YAML.parse(readFileSync(join(ROOT, '.github/workflows/desktop.yml'), 'utf8')) as any;
+    expect(Object.keys(desktop.on)).toEqual(['pull_request', 'schedule', 'workflow_dispatch']);
+    expect(desktop.on.schedule).toHaveLength(1);
+    const reporter = Bun.YAML.parse(readFileSync(join(ROOT, '.github/workflows/ci-report.yml'), 'utf8')) as any;
+    expect(reporter.on.workflow_run.workflows).toEqual([workflow.name, desktop.name]);
+    expect(desktop.on.pull_request.paths).toEqual(['desktop/**', '.github/workflows/desktop.yml']);
+    expect(desktop.concurrency.group).toBe('desktop-${{ github.event.pull_request.number || github.run_id }}');
+    const notPr = "github.event_name != 'pull_request'";
+    expect(desktop.jobs.macos.if).toBe(notPr);
+    expect(desktop.jobs.windows.if).toBe(notPr);
+    expect(desktop.jobs.linux.if).toBeUndefined();
+    const { steps } = desktop.jobs.linux;
+    for (const script of ['check:ui', 'typecheck', 'test']) expect(steps.find((step: any) => step.run === `bun run ${script}`).if).toBeUndefined();
+    const build = steps.findIndex((step: any) => step.run === 'bun run build');
+    expect(steps.slice(build).map((step: any) => step.if)).toEqual([notPr, notPr, notPr]);
+  });
+
+  test('the local import closure follows real imports and stops on a missing source', () => {
     const sources = new Map([
       ['tests/home.test.ts', "import '../src/home'; import './preload';"], ['src/home.ts', "import './nested';"],
       ['src/nested.ts', 'export {};'], ['src/unrelated.ts', 'export {};'], ['tests/preload.ts', 'export {};'],
     ]);
-    const home = platformImportClosure(['tests/home.test.ts', 'tests/preload.ts'], sources);
-    const inputs = { home };
-    for (const path of ['.github/workflows/ci.yml', 'package.json', 'bun.lock', 'bunfig.toml', 'tsconfig.json', 'scripts/check-ci.sh', 'scripts/lib/test-home-isolation.mjs', 'scripts/select-ci-coverage.ts', 'src/core/ci/documentation-path.ts',
-      'scripts/ci-path-consumers.ts', 'scripts/ci-documentation-consumers.ts']) {
-      expect(selectPlatformCoverage([path], inputs)).toEqual({ home_isolation: true });
-    }
-    expect(selectPlatformCoverage(['src/home.ts', 'src/nested.ts', 'tests/home.test.ts'], inputs)).toEqual({ home_isolation: true });
-    expect(selectPlatformCoverage(['tests/preload.ts'], inputs)).toEqual({ home_isolation: true });
-    expect(selectPlatformCoverage(['docs/guide.md', 'plans/plan.md', 'src/unrelated.ts', 'scripts/unrelated.sh'], inputs)).toEqual({ home_isolation: false });
-    expect(() => platformImportClosure(['tests/missing.ts'], sources)).toThrow('requires source');
-    expect(() => platformImportClosure(['tests/broken.ts'], new Map([['tests/broken.ts', "import './missing';"]]))).toThrow('Unresolved');
-    await expect(discoverPlatformInputs(new Map())).rejects.toThrow('Platform coverage requires');
-    await expect(discoverPlatformInputs(new Map([
-      ['bunfig.toml', '[test]\npreload = ["./tests/preload.ts"]\n'],
-      ['.github/workflows/ci.yml', 'jobs:\n  home-isolation:\n    steps: []\n'],
-    ]))).rejects.toThrow('Platform coverage requires home-isolation: Run the isolation tests');
+    expect([...localImportClosure(['tests/home.test.ts'], sources)].sort()).toEqual(['src/home.ts', 'src/nested.ts', 'tests/home.test.ts', 'tests/preload.ts']);
+    expect(() => localImportClosure(['tests/missing.ts'], sources)).toThrow('requires source');
+    expect(() => localImportClosure(['tests/broken.ts'], new Map([['tests/broken.ts', "import './missing';"]]))).toThrow('Unresolved');
   });
 
-  test('separate platform jobs run on their trigger flags and keep exact candidate checks', () => {
+  test('the HOME isolation matrix runs daily on three systems', () => {
     const home = workflow.jobs['home-isolation'];
-    expect(home.if).toBe("needs.selection.outputs.mode == 'daily' || (needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true && needs.selection.outputs.home_isolation != 'false')");
+    expect(home.if).toBe("needs.selection.outputs.mode == 'daily'");
     expect(home['runs-on']).toBe('${{ matrix.os }}');
     expect(home.strategy.matrix.os).toEqual(['ubuntu-latest', 'macos-15-intel', 'windows-latest']);
     expect(home.steps.some((step: any) => step.name === 'Run the isolation tests')).toBe(true);
-    expect(workflow.jobs.selection.outputs.home_isolation).toBe('${{ steps.select.outputs.home_isolation }}');
-    expect(workflow.jobs.selection.outputs.documentation).toBeUndefined();
-    expect(workflow.jobs.required.steps[0].env.HOME_ISOLATION).toBe('${{ needs.selection.outputs.home_isolation }}');
+    expect(Object.keys(workflow.jobs.selection.outputs)).toEqual(['mode', 'sha']);
   });
 
   test('selector uses actual complete Git PR diff and outputs selected files', () => {
@@ -840,7 +800,7 @@ describe('single affected verification and daily fallback', () => {
     const git = (...args: string[]) => { const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8' }); if (result.status !== 0) throw Error(result.stderr); return result.stdout.trim(); };
     const write = (path: string, content: string) => { mkdirSync(resolve(repo, path, '..'), { recursive: true }); writeFileSync(join(repo, path), content); };
     try {
-      writePlatformFixture(write);
+      writeSelectionFixture(write);
       git('init', '-q'); git('config', 'user.name', 'CI fixture'); git('config', 'user.email', 'ci@example.invalid'); git('config', 'commit.gpgsign', 'false');
       write('src/feature.ts', 'export const feature=1;');
       write('tests/feature.test.ts', "import { feature } from '../src/feature';");
@@ -851,7 +811,7 @@ describe('single affected verification and daily fallback', () => {
       const result = spawnSync(process.execPath, [join(ROOT, 'scripts/select-ci-coverage.ts')], { cwd: repo, encoding: 'utf8', env: { ...process.env, GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, GITHUB_SHA: head } });
       expect(result.status).toBe(0);
       expect(JSON.parse(readFileSync(join(repo, '.ci-affected-tests.json'), 'utf8'))).toEqual([['tests/feature.test.ts']]);
-      expect(readFileSync(output, 'utf8')).toBe(`mode=affected\nsha=${head}\nhome_isolation=false\n`);
+      expect(readFileSync(output, 'utf8')).toBe(`mode=affected\nsha=${head}\n`);
     } finally { rmSync(repo, { recursive: true, force: true }); }
   });
 
@@ -860,7 +820,7 @@ describe('single affected verification and daily fallback', () => {
     const git = (...args: string[]) => { const result = spawnSync('git', args, { cwd: repo, encoding: 'utf8' }); if (result.status !== 0) throw Error(result.stderr); return result.stdout.trim(); };
     const write = (path: string, content: string) => { mkdirSync(resolve(repo, path, '..'), { recursive: true }); writeFileSync(join(repo, path), content); };
     try {
-      writePlatformFixture(write);
+      writeSelectionFixture(write);
       git('init', '-q'); git('config', 'user.name', 'CI fixture'); git('config', 'user.email', 'ci@example.invalid'); git('config', 'commit.gpgsign', 'false');
       write('tsconfig.json', JSON.stringify({ compilerOptions: { noEmit: true }, include: ['src/**/*.ts', 'tests/**/*.ts'] }));
       for (const document of ['docs/guide.md', 'docs/helper.md', 'docs/unread.md', 'docs/named.md', 'docs/area/page.md', 'docs/glob/one.md', 'tasks/lessons.md']) write(document, '# Document');
@@ -920,7 +880,7 @@ describe('single affected verification and daily fallback', () => {
         const result = spawnSync(process.execPath, [join(ROOT, 'scripts/select-ci-coverage.ts')], { cwd: repo, encoding: 'utf8', env: { ...process.env, GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, GITHUB_SHA: head } });
         if (mode === 'error') { expect({ name, failed: result.status !== 0, stderr: result.stderr.includes(message!) }).toEqual({ name, failed: true, stderr: true }); continue; }
         expect({ name, status: result.status }, result.stderr).toEqual({ name, status: 0 });
-        expect({ name, output: readFileSync(output, 'utf8') }).toEqual({ name, output: `mode=${mode}\nsha=${head}\nhome_isolation=false\n` });
+        expect({ name, output: readFileSync(output, 'utf8') }).toEqual({ name, output: `mode=${mode}\nsha=${head}\n` });
         expect({ name, plan: existsSync(selected) ? JSON.parse(readFileSync(selected, 'utf8')) : null }).toEqual({ name, plan: tests && [tests] });
       }
       // The local affected lane stops after a documentation selection; an affected selection goes on to typecheck.
@@ -970,7 +930,7 @@ describe('single affected verification and daily fallback', () => {
     });
     const selected = () => JSON.parse(readFileSync(join(repo, '.ci-affected-tests.json'), 'utf8'));
     try {
-      writePlatformFixture(write);
+      writeSelectionFixture(write);
       git('init', '-q'); git('config', 'user.name', 'CI fixture'); git('config', 'user.email', 'ci@example.invalid'); git('config', 'commit.gpgsign', 'false');
       for (const name of ['committed', 'staged', 'unstaged', 'deleted']) {
         write(`src/${name}.ts`, 'export const value=1;');
@@ -1013,7 +973,7 @@ describe('single affected verification and daily fallback', () => {
     }
   });
 
-  test('architecture runs as one daily job and one PR job that the required aggregate reads', () => {
+  test('architecture runs as one daily job and one step of the static job that the required aggregate reads', () => {
     const { jobs } = workflow;
     const daily = jobs.architecture;
     expect(daily.name).toBe(ARCHITECTURE_JOB);
@@ -1035,15 +995,13 @@ describe('single affected verification and daily fallback', () => {
     });
     expect(reporter.jobs.report.permissions).toEqual({ actions: 'read', contents: 'read', issues: 'write' });
 
-    const advisory = jobs['architecture-advisory'];
-    expect(advisory.if).toBe("needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true");
-    expect(advisory.permissions).toBeUndefined();
-    expect(jobs.required.steps[0].env.ARCHITECTURE_RESULT).toBe('${{ needs.architecture-advisory.result }}');
-    expect(advisory.steps.some((step: any) => step.with?.path === '.git/repo-harness/cache/arch-debt')).toBe(false);
-    const warn = advisory.steps.find((step: any) => step.name === 'Check the plugin-internals constraint and warn about architecture debt');
+    const statics = jobs['static-checks'];
+    expect(statics.permissions).toBeUndefined();
+    expect(jobs.required.steps[0].env.STATIC_RESULT).toBe('${{ needs.static-checks.result }}');
+    expect(statics.steps.some((step: any) => step.with?.path === '.git/repo-harness/cache/arch-debt')).toBe(false);
+    const warn = statics.steps.find((step: any) => step.name === 'PR architecture constraint and freshness');
     expect(warn.env).toEqual({ BASE_SHA: '${{ github.event.pull_request.base.sha }}' });
-    expect(warn.run).toBe('bash scripts/check-ci.sh architecture-advisory --base "$BASE_SHA"');
-    expect(advisory.steps.find((step: any) => step.uses === 'actions/checkout@v4').with['fetch-depth']).toBe(0);
+    expect(statics.steps.find((step: any) => step.uses === 'actions/checkout@v4').with['fetch-depth']).toBe(0);
   });
 });
 

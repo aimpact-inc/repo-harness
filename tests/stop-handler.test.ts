@@ -22,7 +22,6 @@ import { runMailboxInbox } from '../src/cli/hook/mailbox-inbox';
 import { readSeatSession, recordSeatSession, writeSeatResetRequest } from '../src/effects/board/seats-dispatch/seat-reset';
 import { confirmOrchestratorInput, orchestratorInputPath, readOwner, type OwnerFact, type OwnerInputRead } from '../src/effects/board/seats-dispatch/orchestrator-input';
 import type { HcTerminal } from '../src/effects/terminal/herdr-core';
-import { resolveCheckpointMarkerPath, resolveLastPublishedCheckpoint } from '../src/effects/evidence/checkpoint-store';
 import { LEDGER_EPOCH_START_SHA } from '../src/effects/evidence/epoch';
 import { appendGenesisRecord } from '../src/effects/evidence/event-log';
 import { AGY_REVIEW_LAUNCH_ENV, readAgyReviewSession } from '../src/effects/board/agy-review-session';
@@ -1049,7 +1048,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     mkdirSync(join(cwd, '.ai/harness'), { recursive: true });
     writeFileSync(join(cwd, '.ai/harness/policy.json'), '{}\n');
     appendGenesisRecord(cwd, LEDGER_EPOCH_START_SHA, { worktreeId: 'agy-stop-guard' });
-    const checkpointMarker = resolveCheckpointMarkerPath(cwd);
+    const checkpointMarker = join(cwd, '.ai/harness/evidence/checkpoints/last-published.json');
     expect(existsSync(checkpointMarker)).toBe(false);
 
     const entry = join(import.meta.dir, '../src/cli/hook-entry.ts');
@@ -1106,7 +1105,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
       { conversationId: forkedId, transcriptPath: forkedTranscript, parentConversationId: '', rootConversationId: forkedId },
     ]) {
       expect(invoke('Stop', { executionNum: 0, fullyIdle: true, terminationReason: 'END_TURN', ...foregroundCase })).toBe('');
-      expect(resolveLastPublishedCheckpoint(cwd).found).toBe(false);
+      expect(existsSync(checkpointMarker)).toBe(false);
       const parsed = JSON.parse(readFileSync(request, 'utf8'));
       expect(parsed).toMatchObject({
         action: 'reset',
@@ -1235,14 +1234,14 @@ describe('Antigravity Stop decoding and host scoping (#3703)', () => {
         },
       });
       expect(result).toEqual({ exitCode: 0, stdout: '', stderr: '' });
-      expect(resolveLastPublishedCheckpoint(cwd).found).toBe(false);
+      expect(existsSync(join(cwd, '.ai/harness/evidence/checkpoints/last-published.json'))).toBe(false);
     }
   });
 
   test('standalone Antigravity Stop suppresses non-idle, ERROR, and subagent lineage and allows foreground Stop', () => {
     const cwd = fixture();
     appendGenesisRecord(cwd, LEDGER_EPOCH_START_SHA, { worktreeId: 'agy-standalone' });
-    const marker = resolveCheckpointMarkerPath(cwd);
+    const marker = join(cwd, '.ai/harness/evidence/checkpoints/last-published.json');
     const workerEnv = { REPO_HARNESS_SEAT: 'worker-astra-medium', REPO_HARNESS_SEAT_REPOSITORY: String(9_220_000_000 + process.pid) };
 
     for (const payload of [
@@ -1272,7 +1271,7 @@ describe('Antigravity Stop decoding and host scoping (#3703)', () => {
         payload,
         env: workerEnv,
       })).toEqual({ exitCode: 0, stdout: '', stderr: '' });
-      expect(resolveLastPublishedCheckpoint(repo).found).toBe(false);
+      expect(existsSync(join(repo, '.ai/harness/evidence/checkpoints/last-published.json'))).toBe(false);
     }
   });
 });

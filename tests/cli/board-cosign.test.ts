@@ -516,7 +516,7 @@ test('the real runner reserves one seat that the same command then reads and col
   const board = {
     repository: REPOSITORY, parent: { number: parent, state: 'open' }, items: [], plan: { status: 'absent' }, merge_hold: { status: 'none' }, issue_bodies: {},
     pull_requests: [{ number: PR, state: 'open', is_draft: false, head_sha: f.head_sha, head_ref: 'topic', files: [], closes: [], refs: [],
-      merge_hold: { status: 'none' }, required_check: { status: 'pending', contexts: [] }, acceptance: { status: 'not_accepted' },
+      merge_hold: { status: 'none' }, required_check: { status: 'failure', completed_at: '2026-12-30T00:00:00Z', contexts: [] }, acceptance: { status: 'not_accepted' },
       writer_models: ['gemini-4'], writer_family: 'google', review_records: { status: 'observed', head: {} } }],
   } as unknown as BoardV1;
   const launched: string[][] = [];

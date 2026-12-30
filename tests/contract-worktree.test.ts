@@ -15,7 +15,6 @@ import {
 import { dirname, join } from "path";
 import { tmpdir } from "os";
 import { defaultWorktreeTemplate } from "../src/core/worktree-location.mjs";
-import { publishCheckpointFromLedger } from "../src/effects/evidence/checkpoint-store";
 import { LEDGER_EPOCH_START_SHA } from "../src/effects/evidence/epoch";
 import { appendGenesisRecord } from "../src/effects/evidence/event-log";
 
@@ -242,14 +241,10 @@ describe("contract-worktree helper integration", () => {
 
   test("slug cleanup retains a published checkpoint and its evidence", () => {
     withIgnoredCleanupFixture(".ai/harness/active-worktree\n.ai/harness/evidence/", f => {
-      appendGenesisRecord(f.worktree, LEDGER_EPOCH_START_SHA, { worktreeId: "fixture" });
-      const checkpoint = publishCheckpointFromLedger(f.worktree, () => new Date("2026-11-20T00:00:00Z"));
-      expect(checkpoint.status).toBe("published");
-      expect(readdirSync(join(f.worktree, ".ai/harness/evidence/checkpoints/.staging"))).toEqual([]);
-      if (checkpoint.status !== 'published') throw new Error(`checkpoint fixture failed: ${checkpoint.status}`);
-      const checkpointDir = `.ai/harness/evidence/checkpoints/${checkpoint.checkpointId}`;
+      const checkpointDir = `.ai/harness/evidence/checkpoints/chk-${"b".repeat(64)}`;
       const evidence = ['.ai/harness/evidence/events/log.jsonl', '.ai/harness/evidence/checkpoints/last-published.json',
         `${checkpointDir}/checkpoint.json`, `${checkpointDir}/checkpoint.md`];
+      writeIgnoredFiles(f.worktree, evidence);
       const contents = evidence.map(path => readFileSync(join(f.worktree, path), 'utf8'));
       for (const extra of [["--dry-run"], []]) {
         const result = f.cli(...f.cleanup, ...extra);

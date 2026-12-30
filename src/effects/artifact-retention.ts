@@ -15,8 +15,7 @@
  * missing one fails a baseline or a receipt check permanently. Report files are
  * named by acceptance receipts. Task-agent, task-workspace and review session
  * directories keep a `closed.json` tombstone that blocks a restart. Ledgers and
- * hook telemetry are live and rotate on their own. Run summaries belong to
- * `evidence-gc.ts`. Only terminal records that no code reads back are taken:
+ * hook telemetry are live and rotate on their own. Only terminal records that no code reads back are taken:
  * failure logs of verification records, heartbeat triage snapshots, and
  * `contract-run-*` output directories that finished (`manifest.json` is the
  * last write of a run).

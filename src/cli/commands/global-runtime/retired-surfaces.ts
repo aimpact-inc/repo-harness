@@ -1,6 +1,5 @@
 import { resolveUserConfigFile } from "../../../effects/host-config/gate";
 import { bunGlobalPackageRoot } from "../../installer/skill-projection";
-import { revertItem } from '../../installer/uninstall';
 import { existsSync, lstatSync, readFileSync, realpathSync, unlinkSync } from "fs";
 import { join } from "path";
 import { HOST_RULES_SELECTORS, markedBlockLayout } from "../../../core/host-config/marked-block";
@@ -8,7 +7,7 @@ import { globalContextPath, type GlobalContextRefreshPlan } from "../../installe
 import { CLI_NAME, namesRetiredCli, RETIRED_CLI_NAME } from "../../../core/skill-surface/cli-name";
 import { shellQuote } from "../../../core/shell-quote";
 import type { InstallTargetSpec } from "../install";
-import { formatRetiredWazaHostSurfaceEntry, retireAgentFleet, retirePluginSkills, retireWazaHostSurfaces } from "../../installer/install-profile";
+import { retirePluginSkills } from "../../installer/install-profile";
 import { homeDir, hostIds } from './shared';
 import type { GlobalRuntimeStep } from './types';
 
@@ -91,25 +90,6 @@ export function findRetiredCliCalls(env: NodeJS.ProcessEnv, target: InstallTarge
     detail: `${calls.length} line(s) in files that you own name ${RETIRED_CLI_NAME}; update does not change them. Change each line that calls it to ${CLI_NAME}: ${calls.join(', ')}.${notRead}`,
   };
 }
-export const RETIRED_AGENT_FLEET_STEP = 'retire former fleet agents';
-export function retireFleet(env: NodeJS.ProcessEnv, transaction: string): GlobalRuntimeStep | null {
-  const step = RETIRED_AGENT_FLEET_STEP;
-  try {
-    const entries = retireAgentFleet(env, transaction);
-    if (!entries.length) return null;
-    const detail = entries.map(entry => {
-      if (entry.action === 'kept_edited') {
-        return `${entry.path}: ${revertItem(entry).reason}${entry.vault ? '' : '. Ownership record released'}.`;
-      }
-      const action = entry.action === 'restored' ? 'restored the original from the vault'
-        : entry.action === 'removed' ? 'removed the unchanged managed file' : 'released the ownership record';
-      return `${entry.path}: ${action}.`;
-    }).join(' ');
-    return { step, status: 'ok', detail };
-  } catch (error) {
-    return { step, status: 'failed', detail: (error as Error).message };
-  }
-}
 export const RETIRED_PLUGIN_SKILLS_STEP = 'retire skills of removed plugins';
 export function retirePluginSkillsStep(env: NodeJS.ProcessEnv, transaction: string): GlobalRuntimeStep | null {
   const step = RETIRED_PLUGIN_SKILLS_STEP;
@@ -120,19 +100,6 @@ export function retirePluginSkillsStep(env: NodeJS.ProcessEnv, transaction: stri
       if (entry.action === 'kept_edited') return `${entry.path}: kept, because it is not the copy that rh wrote. rh no longer ships this skill. Delete the copy if you do not need it.`;
       return `${entry.path}: ${entry.action === 'removed' ? 'removed' : 'already absent, released the ownership record'}.`;
     }).join(' ');
-    return { step, status: 'ok', detail };
-  } catch (error) {
-    return { step, status: 'failed', detail: error instanceof Error ? error.message : String(error) };
-  }
-}
-export const RETIRED_WAZA_HOST_SURFACES_STEP = 'retire Waza host surfaces';
-
-export function retireWazaHostSurfacesStep(env: NodeJS.ProcessEnv, transaction: string, target: InstallTargetSpec): GlobalRuntimeStep | null {
-  const step = RETIRED_WAZA_HOST_SURFACES_STEP;
-  try {
-    const entries = retireWazaHostSurfaces(env, transaction, target);
-    if (!entries.length) return null;
-    const detail = entries.map(formatRetiredWazaHostSurfaceEntry).join('; ');
     return { step, status: 'ok', detail };
   } catch (error) {
     return { step, status: 'failed', detail: error instanceof Error ? error.message : String(error) };
