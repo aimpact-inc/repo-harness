@@ -619,6 +619,20 @@ test('a second reviewer agent of the same subject and round posts its own record
   expect(posted(second)[0]).toContain('\nSeat: reviewer\nTier: high\n');
 });
 
+test('a retry reuses the record of a reviewer whose model name has parentheses', async () => {
+  const receipt = publishReceipt({ reviewer: { harness: 'agy', actual_model: 'Gemini 4 Carbon (High)' }, verdict: 'PASS', summary: 'No blocking finding.', findings: [] });
+  const first = publishFixture();
+  const published = await runPublish(first, 'gatekeeper', receipt);
+  expect(published.status, published.stderr).toBe(0);
+  const recordUrl = JSON.parse(published.stdout).record_url as string;
+  const record = postedInputs(first, '/issues/' + PUBLISH_PR + '/comments').filter(entry => entry.input !== '').map(entry => (JSON.parse(entry.input) as { body: string }).body);
+  const retry = publishFixture(publishScenario({ existingComments: [{ body: record[0]!, html_url: recordUrl }] }));
+  const again = await runPublish(retry, 'gatekeeper', receipt);
+  expect(again.status, again.stderr).toBe(0);
+  expect(JSON.parse(again.stdout).record_url).toBe(recordUrl);
+  expect(retry.gh.inputs().some(entry => entry.input !== '')).toBe(false);
+});
+
 test('a rejected review POST stops with review_publish_failed and nothing posted', async () => {
   const fixture = publishFixture(publishScenario({ failPost: 'review' }));
   const result = await runPublish(fixture, 'gatekeeper', publishReceipt());
