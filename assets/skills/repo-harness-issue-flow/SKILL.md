@@ -46,13 +46,14 @@ Any host's long-lived top-level session may hold any claim role under `~/.repo-h
 | Module map and boundaries | `docs/architecture/archimap.html` (`repo-harness-archimap`), backed by the architecture model |
 | Durable product intent | `docs/spec.md` |
 | Batch intent | The parent issue and the PRD or source document that it names |
+| Project direction: assumptions, open choices, current decisions | Whiteboard issue, label `whiteboard` (`rh docs show whiteboard`); an index that links to the authorities in this table |
 | Requirement, scope, boundaries, acceptance | Child issue body |
 | Parent membership, dependencies, milestone, optional tier | GitHub sub-issue, blocked-by link, milestone, `tier:` label (`references/templates.md`) |
 | Optional merge order, holds, seat limit | Plan block in the parent's newest `plan` comment (optional; blocked-by order applies when absent) |
 | Claim, status, handoff, scope changes, decisions | Issue comments (`references/board.md`) |
 | Change, verification, risk | PR body (`Rollback:` defaults to `git revert --no-edit <squash-commit>`) |
 | Verification result | `Required / CI` checks on the PR head |
-| Acceptance claim, findings, verdict | PR review threads and acceptance comments (when review applies) |
+| Acceptance record, findings, verdict | PR review threads and acceptance comments (when review applies) |
 | Durable architecture decisions | `docs/adr/` (`archcontext.adr/v1`, no `status` field; rewrite or `git rm` on supersession; `docs/plans/` is banned) |
 | Research evidence / repeated mistakes | `docs/researches/` (`docs/verification/` for release checks only) / `tasks/lessons.md` |
 

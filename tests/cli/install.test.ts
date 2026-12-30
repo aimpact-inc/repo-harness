@@ -1115,7 +1115,7 @@ describe('install command (Phase 1B)', () => {
     });
   });
 
-  test('claude --location global creates ~/.claude/settings.json with 7 hooks including the Bash tripwire and orchestrator question guard', () => {
+  test('claude --location global creates ~/.claude/settings.json with 8 hooks including Bash tripwire, orchestrator question guard, and PostToolBatch mail hint', () => {
     withTempHome('repo-harness-install', (home) => {
       const result = runInstall({ target: 'claude', location: 'global' });
       expect(result.exitCode).toBe(0);
@@ -1123,9 +1123,12 @@ describe('install command (Phase 1B)', () => {
         fs.readFileSync(path.join(home, '.claude/settings.json'), 'utf-8'),
       );
       const total = Object.values(data.hooks as Record<string, unknown[]>).flat().length;
-      expect(total).toBe(7);
+      expect(total).toBe(8);
       expect(data.hooks.PreToolUse.map((entry: { matcher: string }) => entry.matcher)).toEqual(['Edit|Write', 'Agent', 'Bash', 'AskUserQuestion']);
       expect(data.hooks.UserPromptSubmit.length).toBe(1);
+      expect(data.hooks.PostToolBatch.length).toBe(1);
+      expect(data.hooks.PostToolBatch[0].matcher).toBeUndefined();
+      expect(data.hooks.PostToolBatch[0].hooks[0].command).toContain('REPO_HARNESS_SEAT_MAILBOX_KEY');
       expect(data.hooks.SubagentStart).toBeUndefined();
       expect(data.hooks.SubagentStop).toBeUndefined();
       for (const [, entries] of Object.entries(data.hooks) as [string, { hooks: { command: string; timeout?: number }[] }[]][]) {
@@ -1201,7 +1204,7 @@ describe('install command (Phase 1B)', () => {
       expect(result.exitCode).toBe(0);
       const data = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
       const total = Object.values(data.hooks as Record<string, unknown[]>).flat().length;
-      expect(total).toBe(7);
+      expect(total).toBe(8);
       expect(data.hooks.UserPromptSubmit.length).toBe(1);
       // The adoption does not prove that rh created the event array, so it stays, empty.
       expect(data.hooks.SubagentStart).toEqual([]);

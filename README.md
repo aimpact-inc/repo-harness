@@ -236,7 +236,7 @@ sequenceDiagram
 | **Seats** | Orchestrator, worker, review and council seats in Herdr panes, with native routes and the OS seat sandbox. |
 | **Safety hooks** | `CredentialGuard` (I1), `UserFileGuard` (I2), `RecursiveDeleteGuard`, `EditScopeGuard`, `SeatEditScopeGuard`, `ApplyPatchScopeGuard`, `WindowsCommandGuard`. |
 | **Issue board** | `rh board` reads a parent issue, dispatches ready units, starts reviews, merges eligible PRs and closes out seats and worktrees. |
-| **Acceptance review** | A read-only review seat checks the PR head; receipts publish as acceptance claims and records. |
+| **Acceptance review** | A read-only review seat checks the PR head; receipts publish as acceptance records. |
 | **Architecture context** | ArchContext projection, module review prompts, slices, fitness rules and measured refactor findings. |
 | **Operator console and desktop app** | A loopback-only board for tasks, repos, agents, skills, hooks and architecture, in a browser or a native desktop app. |
 | **MCP sidecar** | A local MCP client reads real repo state and writes PRDs, with no source-code write access by default. |

@@ -10,7 +10,7 @@
 import { readFileSync } from 'fs';
 import { declareArchitectureAbsent } from '../core/architecture/contracts';
 import { antigravityEnvironment } from './hook/host-adapter';
-import { HOOK_COMMAND_NAME, runHook } from './hook/runtime';
+import { HOOK_COMMAND_NAME, runHook, runHookAsync } from './hook/runtime';
 import type { HookEvent, RouteId } from './hook/route-registry';
 import { parseHookPayload } from './hook/hook-input';
 import { writeAllSync } from '../effects/write-all-sync';
@@ -39,17 +39,20 @@ registerInstallLedger(createdPaths);
 // The hook process root reads the recorded selection once. Core hook code
 // reaches the architecture code only through the ports, which load only for a
 // selected plugin. A read failure registers nothing and changes no core guard.
-try {
-  await registerSelectedArchitecturePorts(readRecordedSelection(process.env), async () => {
-    const [{ ARCHITECTURE_PROVIDERS }, { AGENT_NOTICE_PROVIDER }] = await Promise.all([
-      import('../effects/architecture/providers'),
-      import('./hook/agent-notice'),
-    ]);
-    return { ...ARCHITECTURE_PROVIDERS, notice: AGENT_NOTICE_PROVIDER };
-  });
-} catch (error) {
-  if (!antigravity) throw error;
-  declareArchitectureAbsent('ARCHITECTURE_PROVIDER_UNAVAILABLE', 'Hook architecture providers unavailable.');
+// PostToolBatch never reads architecture ports and must stay fast and silent.
+if (!(import.meta.main && process.argv[2] === 'PostToolBatch')) {
+  try {
+    await registerSelectedArchitecturePorts(readRecordedSelection(process.env), async () => {
+      const [{ ARCHITECTURE_PROVIDERS }, { AGENT_NOTICE_PROVIDER }] = await Promise.all([
+        import('../effects/architecture/providers'),
+        import('./hook/agent-notice'),
+      ]);
+      return { ...ARCHITECTURE_PROVIDERS, notice: AGENT_NOTICE_PROVIDER };
+    });
+  } catch (error) {
+    if (!antigravity) throw error;
+    declareArchitectureAbsent('ARCHITECTURE_PROVIDER_UNAVAILABLE', 'Hook architecture providers unavailable.');
+  }
 }
 
 export { runHook };
@@ -73,6 +76,21 @@ export function runHookCli(argv: readonly string[]): number {
     input = undefined;
   }
   return runHook({ ...parsed, input }).exitCode;
+}
+
+export async function runHookCliAsync(argv: readonly string[]): Promise<number> {
+  const parsed = parseCliArgs(argv);
+  if (!parsed) {
+    writeAllSync(2, `${HOOK_COMMAND_NAME}: usage: ${HOOK_COMMAND_NAME} <event> --route <route>\n`);
+    return 2;
+  }
+  let input: Buffer | undefined;
+  try {
+    input = readFileSync(0);
+  } catch {
+    input = undefined;
+  }
+  return (await runHookAsync({ ...parsed, input })).exitCode;
 }
 
 if (import.meta.main) {
@@ -106,6 +124,14 @@ if (import.meta.main) {
     if (result.stdout) writeAllSync(1, result.stdout);
     if (result.stderr) writeAllSync(2, result.stderr);
     process.exit(result.exitCode);
+  }
+
+  if (argv[0] === 'PostToolBatch') {
+    try {
+      process.exit(await runHookCliAsync(argv));
+    } catch {
+      process.exit(0);
+    }
   }
 
   process.exit(runHookCli(argv));

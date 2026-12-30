@@ -241,12 +241,15 @@ describe('operator question cards', () => {
     expect(decision).toContain('left');
     expect(decision).not.toContain('right');
     expect(decision).toContain(open);
-    expect(stored(question_id).layers.message.state).toBe('superseded');
     expect(stored(open).state).toBe('open');
-    const next = worker.inbox(key);
-    expect(next).toContain(open);
-    expect(next).not.toContain(question_id);
-    expect(next).not.toContain('left');
+    // A prompt gives each mailbox call 300 ms. A busy host can leave the close unconfirmed, and a later prompt completes it.
+    for (let prompt = 0; prompt === 0 || (prompt < 5 && stored(question_id).layers.message.state === 'queued'); prompt += 1) {
+      const next = worker.inbox(key);
+      expect(next).toContain(open);
+      expect(next).not.toContain(question_id);
+      expect(next).not.toContain('left');
+    }
+    expect(stored(question_id).layers.message.state).toBe('superseded');
 
     expect((await post(server, id, { question_id: open, choice_id: 'right' })).status).toBe(200);
     const relaunched = worker.register('issue:9');

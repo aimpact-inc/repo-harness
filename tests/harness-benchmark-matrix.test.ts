@@ -809,6 +809,54 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  test('an executed Codex arm removes its host root, which holds a copy of auth.json', () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'harness-arm-credential-')));
+    try {
+      // An execute run needs a clean source checkout, so it gets its own.
+      const checkout = join(dir, 'checkout');
+      for (const path of [
+        'package.json', 'scripts', 'src', 'assets', 'evals/harness/scenarios.json', 'evals/fixtures/harness-matrix',
+      ]) cpSync(join(ROOT, path), join(checkout, path), { recursive: true });
+      for (const args of [
+        ['init', '-q', '-b', 'main'], ['add', '.'],
+        ['-c', 'user.email=benchmark-test@example.com', '-c', 'user.name=Benchmark Test', 'commit', '-qm', 'checkout'],
+      ]) {
+        const result = Bun.spawnSync(['git', '-c', 'maintenance.auto=false', ...args], { cwd: checkout, stderr: 'pipe' });
+        expect(result.exitCode, result.stderr.toString()).toBe(0);
+      }
+      const sourceHome = join(dir, 'codex-home');
+      const bin = join(dir, 'bin');
+      const temp = join(dir, 'tmp');
+      for (const path of [sourceHome, bin, temp]) mkdirSync(path);
+      const credential = '{"fixture":"not-a-real-credential"}';
+      writeFileSync(join(sourceHome, 'auth.json'), credential);
+      // The stub provider records the auth.json that the arm gives it.
+      const seen = join(dir, 'seen-auth.json');
+      writeFileSync(join(bin, 'codex'), `#!/bin/sh\n[ "$1" = --version ] || cat "$CODEX_HOME/auth.json" > '${seen}'\n`);
+      chmodSync(join(bin, 'codex'), 0o755);
+
+      const reportPath = join(dir, 'report.json');
+      const run = Bun.spawnSync([
+        process.execPath, join(checkout, 'scripts/run-harness-profile-benchmark.ts'),
+        '--execute', '--profile', 'no-harness', '--scenario', 'negation', '--report', reportPath,
+      ], {
+        cwd: checkout, stdout: 'pipe', stderr: 'pipe',
+        env: {
+          ...process.env, CODEX_HOME: sourceHome, TMPDIR: temp,
+          NODE_PATH: join(ROOT, 'node_modules'), PATH: `${bin}:${process.env.PATH ?? ''}`,
+        },
+      });
+      expect(run.exitCode, run.stderr.toString()).toBe(0);
+
+      const { records } = JSON.parse(readFileSync(reportPath, 'utf-8')) as HarnessBenchmarkReport;
+      expect(records.map((record) => record.provider_exit_code)).toEqual([0]);
+      expect(readFileSync(seen, 'utf-8')).toBe(credential);
+      expect(existsSync(records[0]!.home)).toBe(false);
+      // The regrade needs the workspace, so the cleanup keeps it.
+      expect(existsSync(records[0]!.workspace)).toBe(true);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }, 30_000);
+
   test('lessons-derived regression manifest validates and every scenario fails on the unmodified seed', () => {
     const manifest = loadHarnessScenarioManifest('evals/harness/regressions.json');
     expect(manifest.protocol).toBe('repo-harness-profile-benchmark/scenarios/v1');

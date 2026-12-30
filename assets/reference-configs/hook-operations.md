@@ -30,7 +30,7 @@ Measure `Stop.default` using
 time is the whole turn, not the duration of its currently displayed hook.
 
 <!-- hook-routes:table:begin -->
-This table is the one route inventory. It lists the 9 entries of `ROUTES` in `src/cli/hook/route-registry.ts`, in registry order. The Host column follows the `hosts` field of each route: Claude installs 7 routes, Pi uses 6, Codex installs 5 and Antigravity installs 7. Other documents link here. They do not copy this table.
+This table is the one route inventory. It lists the 10 entries of `ROUTES` in `src/cli/hook/route-registry.ts`, in registry order. The Host column follows the `hosts` field of each route: Claude installs 8 routes, Pi uses 6, Codex installs 5 and Antigravity installs 7. Other documents link here. They do not copy this table.
 
 | Route | Matcher | Host | Typed handler | Responsibility |
 | --- | --- | --- | --- | --- |
@@ -43,6 +43,7 @@ This table is the one route inventory. It lists the 9 entries of `ROUTES` in `sr
 | `UserPromptSubmit.inbox` | all prompts (Antigravity: `PreInvocation`) | Claude, Codex, Pi, Antigravity | `inbox` | Record the orchestrator session id and monotone input sequence without the prompt text, prepend the new mailbox message delta for this seat with a cursor, settle an id-addressed owner answer in the worker or orchestrator pane, recover the asking seat unfinished questions and deliver ordinary card answers to workers, and keep the Antigravity soft-watermark Stop advisory in the same context output. The tuple stays installed: removing it changes the Codex adapter order, which asks for trust again. |
 | `SubagentStart.context` | subagent start | Codex | `subagent-context` | Record the native role and model observation. Add the bounded child context and standing orders. |
 | `Stop.default` | session stop | Claude, Codex, Pi, Antigravity | `stop` | Publish the evidence checkpoint, request a seat handoff reset when a reset seat reaches the transcript size bound, and report protected path changes. |
+| `PostToolBatch.mail-hint` | after tool batch | Claude | `mail-hint` | Prepend the new mailbox message metadata delta after a tool batch with a separate hint cursor, skipping unbound sessions and subagents; never exits 2 or blocks the loop. |
 <!-- hook-routes:table:end -->
 
 After upgrading the package, reinstall the host adapters. Codex skips a hook whose
@@ -126,7 +127,7 @@ The hook identity is the payload `session_id`, `run_id` and `turn_id`. A missing
 value stays null. No hook mints an id. The seat session record copies the session
 id that the host supplies.
 
-`UserPromptSubmit.inbox` runs `inbox` and prepends the new mailbox message delta for the seat with a cursor; it also settles an id-addressed owner answer in the worker or orchestrator pane and recovers the asking seat's unfinished questions (see [Worker question answers](#worker-question-answers)), and keeps the Antigravity soft-watermark Stop advisory in the same output. `PreToolUse.edit`
+`UserPromptSubmit.inbox` runs `inbox` and prepends the new mailbox message delta for the seat with a cursor; it also settles an id-addressed owner answer in the worker or orchestrator pane and recovers the asking seat's unfinished questions (see [Worker question answers](#worker-question-answers)), and keeps the Antigravity soft-watermark Stop advisory in the same output. `PostToolBatch.mail-hint` runs `mail-hint` on Claude Code after each tool batch to emit a mid-turn mail hint with a separate hint cursor (see [Mid-turn mail hints](#mid-turn-mail-hints)). `PreToolUse.edit`
 blocks invalid edit targets and enforces seat edit scope. `PreToolUse.bash`
 blocks credential reads and known protected write targets. `PreToolUse.question`
 denies blocking question modals (`AskUserQuestion`, `ask_user_question`,
@@ -234,6 +235,36 @@ no extra mailbox request or store write. A failure adds one line with its error
 code to the context and never blocks the prompt. An Antigravity pane cannot
 answer because its `PreInvocation` payload has no prompt text; the owner answers
 in the orchestrator pane on Claude, Codex or Pi, or on an ordinary card.
+
+### Mid-turn mail hints
+
+A busy seat learns of new mail at the next eligible point without waiting for
+turn end. Every host that supports mid-turn hints follows one contract:
+
+- **Arrival:** `created_at` of the mailbox message.
+- **Next eligible point:** the end of the tool batch running at arrival, before
+  the next model request. A hint cannot stop a tool call or alter a batch that
+  already runs.
+- **Long call:** the hint waits for the end of the call. Report that wait
+  separately from delivery delay.
+- **Three separate facts:** hint shown, `rh mail ack`, and `rh mail processed`
+  are distinct states. A hint proves neither acknowledgement nor processing.
+- **Hint state:** a hint claims no wake, takes no execution slot, and sends no
+  acknowledgement. An ignored or failed hint leaves the message queued for the
+  normal wake. An acknowledged message causes no redundant wake.
+- **Content:** the metadata lines of `formatMailboxInboxDelta` (never message
+  bodies). The recipient reads message bodies on demand with `rh mail read`.
+- **M2 stays open:** M2 asks for notice before the next tool call. This contract
+  meets it only for calls in a later batch, not inside the running batch.
+
+Per-host behavior:
+
+| Host | Entrypoint | Hint cursor | Behavior and limits |
+| --- | --- | --- | --- |
+| Claude Code | `PostToolBatch.mail-hint` (`mail-hint`) | Separate file (`repo-harness-mailbox-hint`) | Installed for `claude` only, with no matcher. The installed shell command checks `REPO_HARNESS_SEAT_MAILBOX_KEY` first so an unbound session exits 0 in the shell without starting the hook runtime. Emits `hookSpecificOutput.additionalContext` (`hookEventName: "PostToolBatch"`). Leaves the `UserPromptSubmit.inbox` cursor untouched so the next `UserPromptSubmit` still lists an unacknowledged message once. Returns empty output and exit code 0 for a subagent (`agent_id` in input), an unbound session, an unreachable mailbox service, a timeout, or any error or refusal; never exits 2 or blocks the loop. |
+| Pi | Pi extension (`src/pi/extension.ts`) | Separate in-extension cursor | Checks `list_inbox` at the tool-batch boundary and delivers queued metadata with `deliverAs: 'steer'` before the next model request, without moving the `UserPromptSubmit.inbox` cursor, claiming a wake, taking an execution slot, or acknowledging the message. |
+| Antigravity | `PreInvocation` → `UserPromptSubmit.inbox` (`inbox`) | Shared `UserPromptSubmit.inbox` cursor | Fires before each model invocation, including between a finished tool call and the next model call in a real turn, injecting queued metadata via `injectSteps` while leaving the message `queued`. Because `PreInvocation` runs the existing `inbox` route without a separate hint cursor, a mid-turn delivery advances the seat's inbox cursor; an ignored message still stays `queued` for the normal wake, and later `PreInvocation` calls do not repeat it. |
+| Codex | None | None | Out of scope. Codex documentation does not define when the model reads mid-turn hook output. The Codex route tuple and entry order stay unchanged. |
 
 ### Claude status line and quota capture
 
@@ -542,6 +573,7 @@ the repository's `.git/info/exclude`.
 | `PreToolUse.edit` | Claude, Codex | Emits `[CapabilityOwner]` on allowed edits; makes no debt or checkpoint call |
 | `UserPromptSubmit.inbox` | Claude, Codex, Pi, Antigravity | Bound to `inbox`; injects mailbox message lines, settles an id-addressed owner answer in the worker or orchestrator pane, recovers the asking seat's unfinished questions, and carries the Antigravity soft-watermark advisory; makes no ownership lookup, checkpoint, or notice output (the installed tuple stays in place to keep Codex adapter entry order stable) |
 | `Stop.default` | Claude, Codex, Pi, Antigravity | Makes no ownership lookup, checkpoint, or architecture notice call |
+| `PostToolBatch.mail-hint` | Claude | Bound to `mail-hint`; emits a mid-turn mailbox metadata hint after a tool batch using a separate hint cursor; makes no ownership lookup, checkpoint, or architecture notice call |
 
 Claude receives one human `systemMessage` from the same `SessionStart` notice:
 count, first capability and one command. Multi-capability notices append

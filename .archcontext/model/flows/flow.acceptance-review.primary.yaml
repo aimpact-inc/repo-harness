@@ -28,7 +28,7 @@ steps:
   - id: publish
     from: capability
     to: review
-    label: Publish one receipt as an acceptance claim, COMMENT review and acceptance record
+    label: Publish one receipt as a COMMENT review and one acceptance record
     evidence:
       entrypointId: entrypoint.acceptance-review.primary
       sourceSymbol: buildReviewCommand

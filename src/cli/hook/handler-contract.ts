@@ -45,4 +45,5 @@ export interface HookHandlerContext {
 export interface TypedHookHandler {
   readonly id: HookHandlerId;
   readonly run: (context: HookHandlerContext) => HookHandlerResult;
+  readonly runAsync?: (context: HookHandlerContext) => Promise<HookHandlerResult>;
 }
