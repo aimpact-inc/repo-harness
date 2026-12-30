@@ -2388,6 +2388,53 @@ describe('install selection', () => {
     });
   }));
 
+  test('selection switch removes intact retired colab and strategy-memory skill records before dropping them', () => withHome((env) => {
+    writeManagedHostSurfaces(env, []);
+    applyInstallSelection([], [], env, new Date('2026-01-01T00:00:00Z'));
+    const obsidianDir = join(env.HOME!, '.codex', 'skills', 'obsidian-memory');
+    const colabTarget = join(env.HOME!, 'old-colab-gpu-runner');
+    const colabLink = join(env.HOME!, '.claude', 'skills', 'colab-gpu-runner');
+    const stagedMd = join(env.HOME!, '.agents', 'skills', 'obsidian-markdown');
+    writePath(join(obsidianDir, 'SKILL.md'), '# obsidian-memory\n');
+    writePath(join(colabTarget, 'SKILL.md'), '# colab-gpu-runner\n');
+    mkdirSync(dirname(colabLink), { recursive: true });
+    symlinkSync(colabTarget, colabLink, 'dir');
+    writePath(join(stagedMd, 'SKILL.md'), '# obsidian-markdown\n');
+    const unrelated = join(env.HOME!, '.codex', 'skills', 'unrelated-skill');
+    seedPathRecords(env, {
+      ...readPathRecords(env),
+      [pathRecordKey(env, obsidianDir)]: {
+        owner: 'strategy-memory', host: 'codex', kind: 'created', baseline: { state: 'unknown' },
+        committed: { type: 'directory', sha256: hashManagedTree(obsidianDir) },
+      },
+      [pathRecordKey(env, colabLink)]: {
+        owner: 'colab', host: 'claude', kind: 'created', baseline: { state: 'unknown' },
+        committed: { type: 'symlink', target: colabTarget },
+      },
+      [pathRecordKey(env, stagedMd)]: {
+        owner: 'strategy-memory', host: 'staged', kind: 'created', baseline: { state: 'unknown' },
+        committed: { type: 'directory', sha256: hashManagedTree(stagedMd) },
+      },
+      [pathRecordKey(env, unrelated)]: {
+        owner: 'strategy-memory', host: 'codex', kind: 'created', baseline: { state: 'unknown' },
+        committed: { type: 'directory', sha256: 'sha256:' + '0'.repeat(64) },
+      },
+    });
+    expect(readPathRecordSet(env).unsupported).toEqual([pathRecordKey(env, unrelated)]);
+
+    const tx = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
+    prepareInstallSelectionSwitch([], env, tx.backup_root, 'local');
+    applyInstallSelection([], [], env, new Date('2026-01-02T00:00:00Z'), tx);
+    commitInstallHostTransaction(tx);
+
+    expect(existsSync(obsidianDir)).toBe(false);
+    expect(lstatSync(colabLink, { throwIfNoEntry: false })).toBeUndefined();
+    expect(existsSync(stagedMd)).toBe(false);
+    expect(ownedPath(env, obsidianDir)).toBeNull();
+    expect(ownedPath(env, colabLink)).toBeNull();
+    expect(ownedPath(env, stagedMd)).toBeNull();
+  }));
+
   // Every other multi-call selection test in this file drops plugins or
   // reapplies the same selection; this one goes from core only to all.
   test('a selection upgrade adds ownership for newly selected plugins without disturbing prior ones', () => withHome((env) => {
