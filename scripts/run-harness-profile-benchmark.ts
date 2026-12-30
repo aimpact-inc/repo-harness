@@ -28,6 +28,7 @@ import { workerSeatId } from '../src/core/board/worker-seat-id';
 import { MAGPIE_EXTENSION_PATH } from '../src/core/board/seats-dispatch/seat-pool';
 import { ensureWorktreeInputFile } from '../src/effects/board/seats-dispatch/worktree-input-file';
 import { piAgentDir } from '../src/effects/pi-agent-dir';
+import { npmPackEntry } from './lib/npm-json';
 
 const ROOT = resolve(import.meta.dir, '..');
 const DEFAULT_MANIFEST = join(ROOT, 'evals/harness/scenarios.json');
@@ -776,10 +777,6 @@ export interface BenchmarkRuntimeArtifact {
   sha256: string;
 }
 
-interface LocalPackedPackage {
-  filename?: unknown;
-}
-
 function assertPathOutsideRoot(path: string, root: string, label: string): void {
   const candidate = resolve(path);
   const authorityRoot = resolve(root);
@@ -798,16 +795,13 @@ export function prepareBenchmarkRuntimeArtifact(sourceRoot: string, runRoot: str
   const npmEnv = { ...process.env, NPM_CONFIG_CACHE: cacheRoot, npm_config_cache: cacheRoot };
   const sourceArtifactRoot = join(runRoot, 'runtime-source');
   mkdirSync(sourceArtifactRoot, { recursive: true });
-  const packed = JSON.parse(run(
+  const packed = npmPackEntry(JSON.parse(run(
     'npm',
     ['pack', '--ignore-scripts', '--json', '--pack-destination', sourceArtifactRoot],
     sourceRoot,
     npmEnv,
-  )) as LocalPackedPackage[];
-  if (!Array.isArray(packed) || packed.length !== 1 || typeof packed[0]?.filename !== 'string') {
-    throw new Error('npm pack did not produce exactly one runtime tarball');
-  }
-  const sourceArtifactPath = resolve(sourceArtifactRoot, packed[0].filename);
+  )), 'repo-harness');
+  const sourceArtifactPath = resolve(sourceArtifactRoot, packed.filename);
   const sourceArtifactRelativePath = relative(sourceArtifactRoot, sourceArtifactPath);
   if (sourceArtifactRelativePath === '' || isAbsolute(sourceArtifactRelativePath)
     || sourceArtifactRelativePath === '..' || sourceArtifactRelativePath.startsWith(`..${sep}`)) {
