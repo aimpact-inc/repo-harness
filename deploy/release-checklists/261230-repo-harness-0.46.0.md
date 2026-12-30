@@ -12,9 +12,9 @@ The previous release is `v0.45.0` at `d8fd32eb236a9ad6c5336e76b660cf2605264400`.
 - `rh mcp`, its plugin and the Operator and Desktop MCP panel are gone (#4646). `rh mail mcp` stays.
 - Colab, Obsidian, `rh strategy` and three skills are gone (#4643). The owner confirmed on 2026-12-30 that the Obsidian skills can go.
 - Three seat-only hooks exit early in other sessions (#4637). The owner accepted the POSIX and Windows forms at `4725d343` for this release on 2026-12-30.
-- The environment chat masks header credentials (#4627, #4644). The gap came with #4550, which no release contains.
+- The environment chat masks credentials in headers, flags, nested commands, JSON text, argument lists and configuration files (#4627, #4648, #4650). Version 0.45.0 shows many of these forms.
 - The archctx and archctx-contracts pins move to 0.22.0 (#4559).
-- Desktop has new map, chat and conversation views (#4553, #4555, #4557, #4558, #4561, #4617, #4618, #4634) and its own CLI and Bun (#4542). The npm package does not contain the Desktop app.
+- Desktop has new map, chat and conversation views (#4553, #4555, #4557, #4558, #4561, #4617, #4618, #4634, #4639, #4640) and its own CLI and Bun (#4542). The npm package does not contain the Desktop app.
 - Shadow Advisory (#4602) came and went between the two releases. No release contains it.
 
 See the [changelog](../../docs/CHANGELOG.md) for the full scope.
