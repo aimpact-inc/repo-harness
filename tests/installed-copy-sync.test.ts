@@ -152,10 +152,11 @@ test('an undeclared absent facade from a stale selector refuses before any host 
     mkdirSync(join(source, 'assets/phantom'), { recursive: true }); writeFileSync(join(source, 'assets/phantom/SKILL.md'), '# phantom\n');
     const adapter = join(ROOT, 'scripts/skill-surface-select.ts');
     writeFileSync(join(source, 'scripts/skill-surface-select.ts'), [
+      'import { writeSync } from "fs";',
       'const result = Bun.spawnSync([process.execPath, ' + JSON.stringify(adapter) + ', ...process.argv.slice(2)], { env: process.env });',
-      'process.stdout.write(result.stdout); process.stderr.write(result.stderr);',
-      "if (process.argv[2] === 'selection-projection') console.log('facade\\trepo-harness-phantom');",
-      "if (process.argv[2] === 'facade-sources') console.log('repo-harness-phantom\\tassets/phantom');",
+      "const extra = process.argv[2] === 'selection-projection' ? 'facade\\trepo-harness-phantom\\n' : process.argv[2] === 'facade-sources' ? 'repo-harness-phantom\\tassets/phantom\\n' : '';",
+      'writeSync(1, result.stdout); if (extra) writeSync(1, extra);',
+      'if (result.stderr.length) writeSync(2, result.stderr);',
       'process.exit(result.exitCode);',
     ].join('\n'));
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, BUN_INSTALL: join(home, '.bun'), REPO_HARNESS_SOURCE_ROOT: source, REPO_HARNESS_INSTALL_PLUGINS: '' };
@@ -698,24 +699,22 @@ describe("Codex installed copy sync", () => {
     }
   }, 30_000);
 
-  test("wires check/ship into core and product into the product plugin only", () => {
-    const tmp = join(tmpdir(), `repo-harness-installed-product-ship-selection-${Date.now()}`);
+  test("wires check into core and product into the product plugin only", () => {
+    const tmp = join(tmpdir(), `repo-harness-installed-product-selection-${Date.now()}`);
     const source = join(tmp, "source");
     try {
       seedSkillSurfaceRuntime(source);
-      for (const name of ["repo-harness-check", "repo-harness-ship"]) {
-        mkdirSync(join(source, "assets", "skill-commands", name), { recursive: true });
-        writeFileSync(join(source, "assets", "skill-commands", name, "SKILL.md"), `---\nname: ${name}\n---\n`);
-      }
+      mkdirSync(join(source, "assets", "skill-commands", "repo-harness-check"), { recursive: true });
+      writeFileSync(join(source, "assets", "skill-commands", "repo-harness-check", "SKILL.md"), "---\nname: repo-harness-check\n---\n");
       for (const name of ["repo-harness-check", "repo-harness-product"]) {
         mkdirSync(join(source, "assets", "skills", name), { recursive: true });
         writeFileSync(join(source, "assets", "skills", name, "SKILL.md"), `---\nname: ${name}\n---\n`);
       }
       writeFileSync(join(source, "SKILL.md"), "---\nname: repo-harness\n---\n");
 
-      for (const [label, plugins, expectCoreFacades, expectProduct, expectShip] of [
-        ["core", "", true, false, true],
-        ["product", "product", true, true, true],
+      for (const [label, plugins, expectCoreFacades, expectProduct] of [
+        ["core", "", true, false],
+        ["product", "product", true, true],
       ] as const) {
         const codexSkills = join(tmp, `codex-skills-${label}`);
         mkdirSync(codexSkills, { recursive: true });
@@ -733,7 +732,6 @@ describe("Codex installed copy sync", () => {
         expect(result.status).toBe(0);
         expect(existsSync(join(codexSkills, "repo-harness-check", "SKILL.md"))).toBe(expectCoreFacades);
         expect(existsSync(join(codexSkills, "repo-harness-product", "SKILL.md"))).toBe(expectProduct);
-        expect(existsSync(join(codexSkills, "repo-harness-ship", "SKILL.md"))).toBe(expectShip);
       }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
@@ -1150,34 +1148,6 @@ describe('core-only provider ownership boundary', () => {
         }
       } finally { rmSync(tmp, { recursive: true, force: true }); }
     }, 30000);
-  }
-});
-
-describe('separately installed integration ownership boundary', () => {
-  for (const [label, plugins] of [['core', ''], ['all', ALL_PLUGINS]] as const) {
-    for (const link of [true, false]) {
-      test(`${label} ${link ? 'link' : 'copy'} sync keeps an installed Strategy skill link`, async () => {
-        const { projectStrategySkill } = await import('../src/effects/strategy/skill');
-        const tmp = mkdtempSync('/tmp/rh-integration-boundary-');
-        try {
-          const home = join(tmp, 'home');
-          const source = join(tmp, 'source');
-          seedSkillSurfaceRuntime(source);
-          writeFileSync(join(source, 'SKILL.md'), '---\nname: repo-harness\n---\n');
-          mkdirSync(home);
-          const installed = projectStrategySkill({ action: 'install', home });
-          const links = ['.codex', '.claude'].map(host => join(realpathSync(home), host, 'skills', 'repo-harness-strategy'));
-          expect([...installed.changed].sort()).toEqual([...links].sort());
-          const result = spawnSync('bash', [join(ROOT, 'scripts/sync-codex-installed-copies.sh')], {
-            env: { ...process.env, HOME: home, BUN_INSTALL: join(home, '.bun'), REPO_HARNESS_SOURCE_ROOT: source,
-              REPO_HARNESS_LINK_INSTALLED_COPIES: link ? '1' : '0', REPO_HARNESS_INSTALL_PLUGINS: plugins }, encoding: 'utf8',
-          });
-          expect(result.status, result.stderr).toBe(0);
-          for (const dest of links) expect(readlinkSync(dest)).toBe(realpathSync(join(ROOT, 'assets/skills/repo-harness-strategy')));
-          expect(lstatSync(join(home, '.codex', 'skills', 'repo-harness')).isSymbolicLink()).toBe(link);
-        } finally { rmSync(tmp, { recursive: true, force: true }); }
-      }, 30000);
-    }
   }
 });
 

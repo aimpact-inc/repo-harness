@@ -24,7 +24,6 @@ export interface GlobalRuntimeOptions {
   syncSkill?: boolean;
   hostAdapters?: boolean;
   externalSkills?: boolean;
-  obsidianSkills?: boolean;
   /** The plugin selection to project. Omitted, the recorded selection of the install state. */
   plugins?: readonly PluginId[];
   /** The host profile to project. Omitted, the recorded profile of the install state, or `local` with no state. */

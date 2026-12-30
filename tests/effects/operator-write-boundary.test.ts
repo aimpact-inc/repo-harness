@@ -117,6 +117,7 @@ describe('operator structural write boundary', () => {
       'board_parents',
       'docs_tree',
       'docs_file',
+      'direction',
       'pages_list',
       'page_version',
       'questions',

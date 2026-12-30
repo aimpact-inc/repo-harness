@@ -1,5 +1,6 @@
 import type { ArchitectureMapUnavailableV1 } from '../../core/operator/architecture-map';
 import type { BoardParentsReadFailure, BoardReadFailure } from '../../core/operator/board-read';
+import { DIRECTION_BOARD_LABEL, type DirectionUnavailableReason } from '../../core/operator/direction';
 import type { DocsUnavailableReason } from '../../core/operator/docs';
 import { OPERATOR_DIAGNOSTIC_ACTION } from './http-helpers';
 
@@ -51,6 +52,17 @@ export const BOARD_PARENTS_UNAVAILABLE: Readonly<Record<BoardParentsReadFailure,
   parents_timeout: { status: 504, message: 'The parent list read did not finish in time.', next_action: 'Refresh and retry.' },
   parents_invalid: { status: 503, message: 'The parent list failed validation.', next_action: 'Update repo-harness so that the operator and the board command use the same parent list protocol.' },
   parents_pending: { status: 503, message: 'The parent list of this repository has no read yet.', next_action: 'Retry in a few seconds.' },
+};
+
+export const DIRECTION_UNAVAILABLE: Readonly<Record<DirectionUnavailableReason, { readonly status: number; readonly message: string; readonly next_action: string }>> = {
+  direction_pending: { status: 503, message: 'The direction board is not collected yet.', next_action: 'Retry in a minute.' },
+  registry_unavailable: { status: 503, message: 'The repository registry is unreadable.', next_action: OPERATOR_REGISTRY_ACTION },
+  repository_not_found: { status: 404, message: 'No registered repository has this id.', next_action: OPERATOR_ADOPT_ACTION },
+  github_unknown: { status: 503, message: 'GitHub has not named this repository.', next_action: 'Check `gh auth status` and the GitHub remote, then wait for the next collection.' },
+  github_unavailable: { status: 503, message: 'GitHub could not list the issues with the board label.', next_action: 'Check `gh auth status`, then wait for the next collection.' },
+  board_missing: { status: 404, message: `No open issue has the label ${DIRECTION_BOARD_LABEL}.`, next_action: `Add the label ${DIRECTION_BOARD_LABEL} to the issue that holds the board.` },
+  board_ambiguous: { status: 409, message: `More than one open issue has the label ${DIRECTION_BOARD_LABEL}.`, next_action: `Keep the label ${DIRECTION_BOARD_LABEL} on one open issue.` },
+  direction_invalid: { status: 503, message: 'The issue of the direction board failed validation.', next_action: OPERATOR_DIAGNOSTIC_ACTION },
 };
 
 export const DOCS_UNAVAILABLE: Readonly<Record<DocsUnavailableReason, { readonly status: number; readonly message: string; readonly next_action: string }>> = {

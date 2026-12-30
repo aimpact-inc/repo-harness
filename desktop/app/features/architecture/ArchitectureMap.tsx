@@ -23,6 +23,7 @@ import {
   type SelectOption,
 } from "../../ui";
 import { ArchitectureLayers } from "./ArchitectureLayers";
+import { ArchitecturePlan, planMarks } from "./ArchitecturePlan";
 import { atCommit, counted, Gap, Note } from "./ArchitectureMapParts";
 import { ArchitectureModules } from "./ArchitectureModules";
 import { ArchitectureStewardPanel, createArchitectureSteward } from "./ArchitectureStewardPanel";
@@ -45,6 +46,7 @@ import {
   violationsComplete,
   type MapLayerId,
 } from "./architecture-map-layers";
+import type { EntryPlan } from "./architecture-plan";
 import { graphKey } from "./architecture-worktree";
 
 /** The base maps of the map view. The module drawer shows the sequence of its module. */
@@ -125,7 +127,8 @@ function layerCount(
 
 function LayerBar(props: {
   readonly map: ArchitectureMapV1;
-  readonly layer: MapLayerId;
+  /** Null while the map shows an entry of the direction board. */
+  readonly layer: MapLayerId | null;
   readonly pullRequest: number | null;
   readonly onLayer: (layer: MapLayerId) => void;
 }) {
@@ -620,9 +623,14 @@ export function ArchitectureMap(props: {
   readonly onSummary: (summary: ArchitectureMapSummary | null) => void;
   /** More of the decision layer, under its summary while the layer is on. */
   readonly decisions?: () => JSX.Element;
+  /** An entry of the direction board to show on the module map, until a layer or another base map is chosen. */
+  readonly plan?: EntryPlan | null;
+  readonly onPlanEnd?: () => void;
+  readonly onBoard?: () => void;
 }) {
   const base = signal<ArchitectureBaseMap>("modules");
-  const activeView = (): ArchitectureBaseMap => (props.capability === undefined ? base() : "sequence");
+  const activeView = (): ArchitectureBaseMap => 
+    props.capability !== undefined ? "sequence" : props.plan ? "modules" : base();
   const readFn = () => props.read ?? fetchArchitectureMap;
 
   const result = signal<{ readonly repositoryId: string; readonly read: ArchitectureMapRead } | null>(
@@ -635,6 +643,17 @@ export function ArchitectureMap(props: {
   const layer = signal<MapLayerId>(props.initialLayer ?? "changes");
   const picked = signal<number | null>(null);
   const flow = signal<string | null>(null);
+  // The pull request to compare with the entry. No choice is made for the reader: the board names no pull request.
+  const compared = signal<{ readonly entry: string; readonly number: number } | null>(null);
+  const planPullRequest = () => (compared()?.entry === props.plan?.id ? compared()?.number ?? null : null);
+  const showLayer = (next: MapLayerId) => {
+    props.onPlanEnd?.();
+    layer.set(next);
+  };
+  const showBase = (next: ArchitectureBaseMap) => {
+    props.onPlanEnd?.();
+    base.set(next);
+  };
 
   let source: string | null = null;
   effect(() => {
@@ -780,8 +799,8 @@ export function ArchitectureMap(props: {
                 props.select({ view: targetView, scope: "", id: focus.primaryNodeId });
               }
             },
-            onSwitchLayer: (nextLayer) => layer.set(nextLayer),
-            onSwitchBase: (nextBase) => base.set(nextBase),
+            onSwitchLayer: showLayer,
+            onSwitchBase: showBase,
             onOpenModuleSequence: (moduleId) => props.onModule(moduleId),
           });
           const worktree = createArchitectureWorktree({
@@ -792,7 +811,7 @@ export function ArchitectureMap(props: {
               return view === "modules" || view === "layers" ? props.selections[view]?.id ?? null : null;
             },
             onShowLane: (id) => {
-              base.set("layers");
+              showBase("layers");
               props.select({ view: "layers", scope: "", id });
             },
           });
@@ -802,7 +821,7 @@ export function ArchitectureMap(props: {
             <View class="flex-1 flex-col gap-3 min-h-0">
               <View testID="arch-toolbar" class="flex-row flex-wrap items-center gap-3">
                 <If when={props.capability === undefined}>
-                  <Tabs value={base()} onValueChange={(next) => base.set(next as ArchitectureBaseMap)}>
+                  <Tabs value={activeView()} onValueChange={(next) => showBase(next as ArchitectureBaseMap)}>
                     <TabsList testID="arch-base-tabs" accessibilityLabel={t("architecture.base")}>
                       <Each of={MAP_BASES} key={(item) => item}>
                         {(item) => (
@@ -817,9 +836,9 @@ export function ArchitectureMap(props: {
                 <If when={activeView() !== "layers"}>
                   <LayerBar
                     map={m()}
-                    layer={layer()}
+                    layer={props.plan ? null : layer()}
                     pullRequest={pullRequest()}
-                    onLayer={(nextLayer) => layer.set(nextLayer)}
+                    onLayer={showLayer}
                   />
                 </If>
               </View>
@@ -832,8 +851,22 @@ export function ArchitectureMap(props: {
                   refreshed={refreshed()}
                   selectedId={props.selections.modules?.id ?? null}
                   onSelect={(id) => props.select({ view: "modules", scope: "", id })}
-                  lead={steward}
-                  side={side}
+                  plan={props.plan ? planMarks(m(), props.plan, planPullRequest()) : null}
+                  lead={() => (
+                    <If when={props.plan} else={steward()}>
+                      {(plan) => (
+                        <ArchitecturePlan
+                          map={m()}
+                          plan={plan()}
+                          pullRequest={planPullRequest()}
+                          onPullRequest={(number) => compared.set({ entry: plan().id, number })}
+                          onBoard={() => props.onBoard?.()}
+                          onEnd={() => props.onPlanEnd?.()}
+                        />
+                      )}
+                    </If>
+                  )}
+                  side={() => <If when={!props.plan}>{side()}</If>}
                   onModule={props.onModule}
                   onOpenDoc={props.onOpenDoc}
                 />

@@ -28,7 +28,6 @@ describe("tool catalog decode", () => {
     expect(entries).toEqual([
       ["waza", "skill", null],
       ["herdr-skill", "skill", "herdr_skill"],
-      ["colab", "skill", null],
       ["gemini-notebook-mcp-cli", "cli", null],
       ["cua-driver", "cli", null],
       ["lemo-opuscar", "skill", null],
@@ -109,7 +108,6 @@ describe("tool install owners", () => {
   function expectedOwner(tool: ToolCatalogEntry): SurfaceOwner | null {
     // The runtime writes the hc manual directly as a core skill.
     if (tool.id === "herdr-skill") return packages.find(pkg => pkg.name === "herdr")!.owner;
-    if (tool.id === "colab") return packages.find(pkg => pkg.name === "colab-gpu-runner")!.owner;
     const repo = new URL(tool.url).pathname.slice(1);
     const owners = new Set(packages
       .filter((pkg) => pkg.provider !== null && pkg.provider.split("@")[0] === repo && !pkg.explicitOnly)
@@ -126,7 +124,6 @@ describe("tool install owners", () => {
 
   test("skill tiers follow the skill-surface install owners", () => {
     expect(TOOL_CATALOG.tools.find(tool => tool.id === "waza")?.tier).toBe("optional");
-    expect(TOOL_CATALOG.tools.find(tool => tool.id === "colab")?.tier).toBe("optional");
     for (const tool of TOOL_CATALOG.tools) {
       const owner = expectedOwner(tool);
       const tier = owner === null ? "optional" : owner === "core" ? "hard-dependency" : PLUGIN_TIERS[owner];
@@ -139,7 +136,7 @@ describe("tool status", () => {
   test("a tool with a detector key is unknown; resources and tools without a detector are n/a", () => {
     const status = Object.fromEntries(TOOL_CATALOG.tools.map((tool) => [tool.id, toolStatus(tool)]));
     expect(status).toEqual({
-      waza: "na", "herdr-skill": "unknown", colab: "na", "gemini-notebook-mcp-cli": "na", "cua-driver": "na", "lemo-opuscar": "na", shaders: "na", "awesome-design-md": "na", "claude-quickstarts": "na",
+      waza: "na", "herdr-skill": "unknown", "gemini-notebook-mcp-cli": "na", "cua-driver": "na", "lemo-opuscar": "na", shaders: "na", "awesome-design-md": "na", "claude-quickstarts": "na",
     });
   });
 });

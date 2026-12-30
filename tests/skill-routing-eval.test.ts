@@ -287,9 +287,8 @@ describe("scripts/run-skill-routing-eval.ts provider mode (run subcommand, SSD-0
     test("core only discovers the router, the core facades, and explicit-setup packages", () => {
       const names = buildDiscoveredSkillSurface(catalog, [], "claude").map((e) => e.name).sort();
       expect(names).toEqual(
-        ["repo-harness", "repo-harness-autopilot", "repo-harness-check", "repo-harness-issue-flow", "repo-harness-reframe", "repo-harness-sharpen", "repo-harness-ship", "repo-harness-strategy", "repo-harness-test"],
+        ["repo-harness", "repo-harness-autopilot", "repo-harness-check", "repo-harness-issue-flow", "repo-harness-test"],
       );
-      expect(buildDiscoveredSkillSurface(catalog, [], "claude").find(e => e.name === "repo-harness-strategy")?.reason).toBe("explicit-setup");
     });
 
     test("every plugin exposes the same catalog on both hosts except the Claude-only herdr portal, without the retired plan skill", () => {
@@ -301,13 +300,11 @@ describe("scripts/run-skill-routing-eval.ts provider mode (run subcommand, SSD-0
       expect(codexNames).toEqual(claudeNames.filter((name) => name !== "repo-harness-herdr-portal"));
     });
 
-    test("product is discovered only with the product plugin while ship is core", () => {
+    test("product is discovered only with the product plugin", () => {
       const all = buildDiscoveredSkillSurface(catalog, PLUGIN_IDS, "claude").map((e) => e.name);
       const core = buildDiscoveredSkillSurface(catalog, [], "claude").map((e) => e.name);
       expect(all).toContain("repo-harness-product");
-      expect(all).toContain("repo-harness-ship");
       expect(core).not.toContain("repo-harness-product");
-      expect(core).toContain("repo-harness-ship");
       expect(buildDiscoveredSkillSurface(catalog, ["product"], "claude").map((e) => e.name)).toContain("repo-harness-product");
     });
 
@@ -526,7 +523,7 @@ describe("scripts/run-skill-routing-eval.ts provider mode (run subcommand, SSD-0
   });
 
   describe("runProviderEval against the real frozen corpus (perfect-echo stub)", () => {
-    test("all-plugins/claude reaches ceiling recall for all 8 canonical routes", () => {
+    test("all-plugins/claude reaches ceiling recall for all 7 live canonical routes", () => {
       const reportPath = tmpReportPath("full-perfect");
       const report = runProviderEval({
         plugins: PLUGIN_IDS,
@@ -536,20 +533,24 @@ describe("scripts/run-skill-routing-eval.ts provider mode (run subcommand, SSD-0
         dryRun: false,
         stubOptions: { routeFor: perfectEchoRouteFor },
       });
-      expect(report.metrics.top1_accuracy).toEqual({ numerator: 38, denominator: 38, rate: 1 });
+      expect(report.metrics.top1_accuracy).toEqual({ numerator: 34, denominator: 34, rate: 1 });
       for (const route of canonicalRoutes) {
-        expect(report.metrics.per_route_recall[route].rate).toBe(1);
-        expect(report.metrics.per_route_recall[route].reachable).toBe(true);
+        if (route === "repo-harness-ship") {
+          expect(report.metrics.per_route_recall[route]).toEqual({ numerator: 0, denominator: 0, rate: null, reachable: false });
+        } else {
+          expect(report.metrics.per_route_recall[route].rate).toBe(1);
+          expect(report.metrics.per_route_recall[route].reachable).toBe(true);
+        }
       }
-      expect(report.metrics.excluded_unreachable_count).toBe(0);
+      expect(report.metrics.excluded_unreachable_count).toBe(4);
       expect(report.metrics.double_trigger).toEqual({ count: 0, denominator: 64, rate: 0 });
       expect(report.metrics.provider_error_count).toBe(0);
       expect(report.discovered_surface.map((d) => d.name).sort()).toEqual(
-        ["colab-gpu-runner", "colab-video-gen", "obsidian-memory", "repo-harness", "repo-harness-archimap", "repo-harness-architecture", "repo-harness-autopilot", "repo-harness-check", "repo-harness-cross-review", "repo-harness-herdr-portal", "repo-harness-issue-flow", "repo-harness-orchestrator", "repo-harness-product", "repo-harness-reframe", "repo-harness-seat-handoff", "repo-harness-sharpen", "repo-harness-ship", "repo-harness-strategy", "repo-harness-test", "windows-python-first"].sort(),
+        ["repo-harness", "repo-harness-archimap", "repo-harness-architecture", "repo-harness-autopilot", "repo-harness-check", "repo-harness-cross-review", "repo-harness-herdr-portal", "repo-harness-issue-flow", "repo-harness-orchestrator", "repo-harness-product", "repo-harness-seat-handoff", "repo-harness-test", "windows-python-first"].sort(),
       );
     }, 30_000);
 
-    test("core-only/claude excludes product, architecture, and cross-review from scoring", () => {
+    test("core-only/claude excludes product, architecture, cross-review, and retired ship from scoring", () => {
       const reportPath = tmpReportPath("core-perfect");
       const report = runProviderEval({
         plugins: [],
@@ -560,10 +561,10 @@ describe("scripts/run-skill-routing-eval.ts provider mode (run subcommand, SSD-0
         stubOptions: { routeFor: perfectEchoRouteFor },
       });
       expect(report.metrics.per_route_recall["repo-harness-product"]).toEqual({ numerator: 0, denominator: 0, rate: null, reachable: false });
-      expect(report.metrics.per_route_recall["repo-harness-ship"].reachable).toBe(true);
+      expect(report.metrics.per_route_recall["repo-harness-ship"]).toEqual({ numerator: 0, denominator: 0, rate: null, reachable: false });
       expect(report.metrics.per_route_recall["repo-harness-cross-review"]).toEqual({ numerator: 0, denominator: 0, rate: null, reachable: false });
       expect(report.metrics.per_route_recall["repo-harness-architecture"]).toEqual({ numerator: 0, denominator: 0, rate: null, reachable: false });
-      expect(report.metrics.excluded_unreachable_count).toBe(12); // product, cross-review and architecture: 4 cases each; ship is core
+      expect(report.metrics.excluded_unreachable_count).toBe(16); // product, ship, cross-review and architecture: 4 cases each
     }, 30_000);
 
     test("host-awareness changes nothing about route scoring for every plugin", () => {
@@ -676,8 +677,8 @@ describe("scripts/run-skill-routing-eval.ts provider mode (run subcommand, SSD-0
       const productRecords = report.records.filter((r) => r.expected_route === "repo-harness-product");
       expect(productRecords).toHaveLength(4);
       expect(productRecords.every((r) => r.excluded_unreachable === true)).toBe(true);
-      expect(report.records.filter((r) => r.excluded_unreachable === true)).toHaveLength(12);
-      expect(report.metrics.excluded_unreachable_count).toBe(12);
+      expect(report.records.filter((r) => r.excluded_unreachable === true)).toHaveLength(16);
+      expect(report.metrics.excluded_unreachable_count).toBe(16);
 
       expect(report.thresholds.per_route_recall["repo-harness-product"]).toEqual({
         floor: 0.9,
@@ -748,7 +749,7 @@ describe("scripts/run-skill-routing-eval.ts provider mode (run subcommand, SSD-0
       return { claude, codex, claudePath, codexPath };
     }
 
-    test("aggregate over all-plugins Claude + all-plugins Codex covers all 8 canonical routes and passes", () => {
+    test("aggregate over all-plugins Claude + all-plugins Codex covers all 7 live canonical routes and passes", () => {
       const corpus = loadCorpus();
       const { claude, codex, claudePath, codexPath } = runTwoReports();
 
@@ -768,31 +769,38 @@ describe("scripts/run-skill-routing-eval.ts provider mode (run subcommand, SSD-0
       expect(aggregate.evidence_note).toContain("ADVISORY EVIDENCE, NOT A MERGE GATE");
       expect(aggregate.records).toHaveLength(64);
       expect(aggregate.case_sources).toHaveLength(64);
-      expect(aggregate.metrics.excluded_unreachable_count).toBe(0);
+      expect(aggregate.metrics.excluded_unreachable_count).toBe(4);
 
       for (const route of canonicalRoutes) {
-        const expectedDenominator = corpus.cases.filter((c) => c.expected_route === route).length;
-        expect(aggregate.metrics.per_route_recall[route]).toEqual({
-          numerator: expectedDenominator,
-          denominator: expectedDenominator,
-          rate: 1,
-          reachable: true,
-        });
+        if (route === "repo-harness-ship") {
+          expect(aggregate.metrics.per_route_recall[route]).toEqual({
+            numerator: 0,
+            denominator: 0,
+            rate: null,
+            reachable: false,
+          });
+        } else {
+          const expectedDenominator = corpus.cases.filter((c) => c.expected_route === route).length;
+          expect(aggregate.metrics.per_route_recall[route]).toEqual({
+            numerator: expectedDenominator,
+            denominator: expectedDenominator,
+            rate: 1,
+            reachable: true,
+          });
+        }
         expect(aggregate.thresholds.per_route_recall[route].pass).toBe(true);
       }
-      const totalPositives = corpus.cases.filter((c) => c.expected_route !== "none").length;
+      const totalPositives = corpus.cases.filter((c) => c.expected_route !== "none" && c.expected_route !== "repo-harness-ship").length;
       expect(aggregate.metrics.top1_accuracy).toEqual({ numerator: totalPositives, denominator: totalPositives, rate: 1 });
       expect(aggregate.thresholds.overall_pass).toBe(true);
 
-      // Both all-plugins runs reach every route, so operator-first Codex supplies
-      // both product and ship cases.
+      // Both all-plugins runs reach every live route, so operator-first Codex supplies product cases.
       const productRecord = aggregate.records.find((r) => r.expected_route === "repo-harness-product");
       const productSource = aggregate.case_sources.find((cs) => cs.id === productRecord?.id);
       expect(productSource?.source_report).toBe(codexPath);
 
       const shipRecord = aggregate.records.find((r) => r.expected_route === "repo-harness-ship");
-      const shipSource = aggregate.case_sources.find((cs) => cs.id === shipRecord?.id);
-      expect(shipSource?.source_report).toBe(codexPath);
+      expect(shipRecord?.excluded_unreachable).toBe(true);
 
       expect(aggregate.inputs.map((i) => i.path)).toEqual([codexPath, claudePath]);
     });

@@ -28,6 +28,7 @@ import { hostConfigPaths, readLedger } from '../../src/effects/host-config/store
 import { jsonFragment } from '../../src/core/host-config/json-fragment';
 import { tomlFragment } from '../../src/core/host-config/toml-fragment';
 import { HC_MIN_VERSION } from '../../src/core/terminal/herdr-pin';
+import type { PluginId } from '../../src/core/skill-surface/plugin-manifest';
 import { writeFakeHc } from '../helpers/fake-hc';
 import { recordPluginSelection, seedGlobalPackageFixture } from '../helpers/install-ownership';
 import { repositoryConfigPaths, resolveHostConfigRepository } from '../../src/effects/host-config/repository';
@@ -389,7 +390,7 @@ describe('runtime ignore rules step', () => {
   const OLD_BLOCK = renderManagedBlock(runtimeStateIgnoreOperation(''));
   const RETIRE = 'retire user-level runtime ignore block';
   /** A registry fixture with an update runner, a repository maker and a user-level excludes file that holds the old block. */
-  function withIgnoreFixture(run: (f: RegisteredReposFixture, update: (extra?: NodeJS.ProcessEnv, obsidianSkills?: boolean) => ReturnType<typeof runGlobalRuntimeSetup>, repo: (name: string, adopted?: boolean, ...init: string[]) => string, userExcludes: string) => void): void {
+  function withIgnoreFixture(run: (f: RegisteredReposFixture, update: (extra?: NodeJS.ProcessEnv, plugins?: readonly PluginId[]) => ReturnType<typeof runGlobalRuntimeSetup>, repo: (name: string, adopted?: boolean, ...init: string[]) => string, userExcludes: string) => void): void {
     const f = registeredReposFixture(realpathSync(mkdtempSync(join(tmpdir(), 'runtime-ignore-'))));
     const env = { ...f.env, BUN_INSTALL: join(f.root, 'bun') };
     const userExcludes = join(f.env.XDG_CONFIG_HOME!, 'git', 'ignore');
@@ -403,7 +404,7 @@ describe('runtime ignore rules step', () => {
       return path;
     };
     try {
-      run(f, (extra = {}, obsidianSkills) => runGlobalRuntimeSetup({ cwd: f.root, env: { ...env, ...extra }, plugins: [], updateMode: true, installCli: false, syncSkill: false, hostAdapters: false, externalSkills: false, obsidianSkills }), repo, userExcludes);
+      run(f, (extra = {}, plugins: readonly PluginId[] = []) => runGlobalRuntimeSetup({ cwd: f.root, env: { ...env, ...extra }, plugins, updateMode: true, installCli: false, syncSkill: false, hostAdapters: false, externalSkills: false }), repo, userExcludes);
     } finally { rmSync(f.root, { recursive: true, force: true }); }
   }
   const step = (result: ReturnType<typeof runGlobalRuntimeSetup>, name: string) => result.steps.find(entry => entry.step === name);
@@ -420,9 +421,13 @@ describe('runtime ignore rules step', () => {
     const legacyBytes = JSON.stringify({ version: 1, entries: [{ repo_id: 'id', repo_path: listed, exclude_path: exclude(listed) }] });
     writeFileSync(legacyLedger, legacyBytes);
 
-    const result = update({}, true);
+    // A regular file at the skill root forces syncCrossReviewSkills to fail without short-circuiting ignore rules.
+    const codexSkills = join(f.env.HOME!, '.codex', 'skills');
+    mkdirSync(dirname(codexSkills), { recursive: true });
+    writeFileSync(codexSkills, 'not a directory\n');
+    const result = update({}, ['cross-review']);
     expect(result.exitCode).toBe(1);
-    expect(step(result, 'configure Obsidian companion Skills')?.status).toBe('failed');
+    expect(result.steps.find(entry => entry.status === 'failed')).toBeDefined();
     expect(step(result, 'write runtime ignore rules')?.status).toBe('ok');
     expect(step(result, RETIRE)?.status).toBe('ok');
     expect(readFileSync(userExcludes)).toEqual(userBytes);
