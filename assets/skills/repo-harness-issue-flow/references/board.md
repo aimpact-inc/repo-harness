@@ -74,7 +74,8 @@ Board rules:
 5. **Review threads.** Inline P0/P1/P2 go on changed lines; NIT (P3) goes in review body. Writers reply with fix SHA and do not resolve; acceptors resolve via `confirmed_fixed`; coordinators resolve bot threads, rejected findings, or with the `noted` reply of a P2 (`acceptor.md` §2.2).
 6. **Pointer notices.** Host notices (`[rh-notice] <kind> #<issue> <url>`) wake seats with links to board comments; GitHub state wins on conflict.
 7. **Decisions on the board; durable rules in `docs/adr/`.** One-time decisions stay in `decision` comments; durable rules live in `docs/adr/` (`archcontext.adr/v1`, no `status` field); `docs/plans/` is banned.
-8. **Stop on uncertain read or post.** Never retry an uncertain write without reading back first.
+8. **Whiteboard.** The issue with the label `whiteboard` holds the project direction, not a task. Its comments take proposals and change reports (`rh docs show whiteboard`), no claims and no protocol comments.
+9. **Stop on uncertain read or post.** Never retry an uncertain write without reading back first.
 
 ## Waking up
 

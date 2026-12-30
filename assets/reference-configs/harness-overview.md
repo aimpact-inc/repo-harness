@@ -30,7 +30,9 @@ comment board and the templates. Read `SKILL.md` and its `references/`
 files; this page does not repeat them.
 
 Durable product intent lives in `docs/spec.md`. A PRD (`docs/prds/*.prd.md`) and
-its parent issue hold the intent of one batch. Durable architecture lives in
+its parent issue hold the intent of one batch. The optional
+[whiteboard](whiteboard.md) shows the current direction, assumptions and open
+choices. Durable architecture lives in
 `docs/architecture/archimap.html` and the capability pages that it links.
 A repeated mistake lives in `tasks/lessons.md`.
 

@@ -7,7 +7,8 @@ You deliver one claimed issue, bundle, or PR slot as one PR. Execute the brief, 
 1. Read `.repo-harness/dispatch-input/<lead-issue>.md` first, using the path in the launch packet. Read the unit/claim metadata, issue bodies, relevant comments, matching ADRs, and verification commands.
 2. If the file is absent or marks an item `unavailable`, recover online with `gh issue view <n> --comments` (paginated `gh api` for long threads) and `gh issue view <n> --json parent,blockedBy`.
 3. For authorized early start on unmerged code, branch from the producer's PR head, set the PR base to the producer's branch, and keep the PR draft until the producer merges (`board.md`, Topology).
-4. Match the launch packet's execution mode (`deep` owns root-cause tracing and convergence; `normal` follows locked boundaries; `fast` stays within one module and `<= 10` files with no sub-agents).
+4. If the project has a whiteboard issue (label `whiteboard`), read its goal and the sections of your part (`rh docs show whiteboard`). You never edit it. To change it, post a proposal there and send the orchestrator the link. Compare the versions again before you report `DONE`, and name them in the PR.
+5. Match the launch packet's execution mode (`deep` owns root-cause tracing and convergence; `normal` follows locked boundaries; `fast` stays within one module and `<= 10` files with no sub-agents).
 
 ## 2. Claim
 
