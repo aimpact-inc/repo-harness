@@ -580,6 +580,7 @@ describe('single affected verification and daily fallback', () => {
     expect(checks.map((step: any) => [step.name, step.if, step.run])).toEqual([
       ['Typecheck', "needs.selection.outputs.mode != 'documentation'", 'bun run check:type'],
       ['State boundaries', `\${{ ${afterInstall} && needs.selection.outputs.mode != 'documentation' }}`, 'bun run check:state-boundaries'],
+      ['Release versions', `\${{ ${afterInstall} && needs.selection.outputs.mode != 'documentation' }}`, 'bun scripts/check-skill-version.ts --project .'],
       ['PR architecture constraint and freshness', `\${{ ${afterInstall} && needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true }}`, 'bash scripts/check-ci.sh architecture-advisory --base "$BASE_SHA"'],
       // LedgerEnforcement runs on each PR, a documentation-only PR included.
       ['LedgerEnforcement', `\${{ ${afterInstall} && github.event_name == 'pull_request' }}`, 'bash scripts/check-ci.sh ledger --base "$BASE_SHA"'],

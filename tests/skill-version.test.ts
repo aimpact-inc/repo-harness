@@ -102,6 +102,25 @@ describe("Skill Version Consistency", () => {
     }
   });
 
+  test("checkConsistency reports a Desktop version that differs from the CLI version", () => {
+    const version = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf-8")).version;
+    const root = scratchRepo(releaseLine(version));
+    try {
+      // The CLI inside Desktop has desktop/cli.ts, but no manifests and no tsconfig.json.
+      mkdirSync(join(root, "desktop"));
+      writeFileSync(join(root, "desktop/cli.ts"), "");
+      expect(checkConsistency(root).errors).toEqual([]);
+      writeFileSync(join(root, "tsconfig.json"), "{}");
+      writeFileSync(join(root, "desktop/nsh.json"), JSON.stringify({ version }));
+      writeFileSync(join(root, "desktop/package.json"), JSON.stringify({ version: "0.1.2" }));
+      expect(checkConsistency(root).errors).toEqual([
+        `desktop/package.json version (0.1.2) must match package.json.version (${version})`,
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("checkConsistency reports a README with two release lines", () => {
     const version = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf-8")).version;
     // The line that names the current version sits above a line that names another version.
