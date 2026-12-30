@@ -14,7 +14,10 @@ import { takeSeatMailboxKey } from '../../src/effects/seat-mailbox-key';
 import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
 import { discoverMailboxSocketPath } from '../../src/cli/commands/seats-launch';
 import { formatMailboxInboxDelta, formatMailboxMessage } from '../../src/cli/hook/mailbox-format';
-import { runMailboxInbox } from '../../src/cli/hook/mailbox-inbox';
+import { runMailboxHint, runMailboxInbox } from '../../src/cli/hook/mailbox-inbox';
+import { getRoute } from '../../src/cli/hook/route-registry';
+import { buildHookCommand } from '../../src/cli/installer/managed-entries';
+import { MailboxStore } from '../../src/effects/board/mailbox-store';
 import {
   answerAskQuestionInPane,
   askQuestionStorePath,
@@ -26,6 +29,7 @@ import {
 
 const ROOT = realpathSync(join(import.meta.dir, '../..'));
 const CLI = join(ROOT, 'src/cli/index.ts');
+const HOOK_ENTRY = join(ROOT, 'src/cli/hook-entry.ts');
 const DAEMON_SCRIPT = join(ROOT, 'src/effects/board/mailbox-daemon.ts');
 
 function baseEnv(home: string): NodeJS.ProcessEnv {
@@ -694,6 +698,249 @@ describe('seat sandbox mailbox reach', () => {
       });
       expect(discoverMailboxSocketPath(env)).toBe(join(realpathSync(join(home, '.repo-harness', 'mailbox')), 'm.sock'));
     } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+});
+
+describe('PostToolBatch mid-turn mail hint', () => {
+  function initOptInRepo(root: string): void {
+    mkdirSync(join(root, '.ai/harness'), { recursive: true });
+    writeFileSync(join(root, '.ai/harness/policy.json'), '{}\n');
+    spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: root });
+  }
+
+  function invokeHook(
+    repo: string,
+    event: 'PostToolBatch' | 'UserPromptSubmit',
+    routeId: 'mail-hint' | 'inbox',
+    env: NodeJS.ProcessEnv,
+    payload: Record<string, unknown>,
+  ) {
+    return spawnSync(process.execPath, [HOOK_ENTRY, event, '--route', routeId], {
+      cwd: repo,
+      env: { ...env, HOOK_HOST: 'claude', HOOK_REPO_ROOT: repo },
+      input: JSON.stringify(payload),
+      encoding: 'utf8',
+    });
+  }
+
+  test('delivers one hint with a separate hint cursor, keeps the message queued, and lets the next UserPromptSubmit list it once', async () => {
+    const home = makeHome();
+    const env = baseEnv(home);
+    const repo = join(home, 'repo');
+    const cursorTmp = join(home, 'tmp');
+    mkdirSync(cursorTmp, { recursive: true });
+    initOptInRepo(repo);
+    const daemon = await startDaemon(env);
+    try {
+      const orchestrator = register(env, 'orchestrator', 'orch-session', 'repo-1', 'orchestrator');
+      const worker = register(env, 'worker', 'worker-session');
+      const seatEnv: NodeJS.ProcessEnv = {
+        ...env,
+        TMPDIR: cursorTmp,
+        [SEAT_ENV]: 'worker-opus-high',
+        [SEAT_REPOSITORY_ENV]: 'repo-1',
+        [SEAT_MAILBOX_KEY_ENV]: worker.key,
+      };
+      expect(mailboxClientRequest(env, orchestrator.key, {
+        op: 'send', message_id: 'm-hint-1', recipient: { repository_id: 'repo-1', thread_id: 'issue:4352', role: 'worker' },
+        purpose: 'coordinate', body: 'hidden-body-text',
+      }).ok).toBe(true);
+
+      const firstHint = invokeHook(repo, 'PostToolBatch', 'mail-hint', seatEnv, {
+        session_id: 'worker-session', hook_event_name: 'PostToolBatch', tool_calls: [],
+      });
+      expect(firstHint.status, firstHint.stderr).toBe(0);
+      expect(firstHint.stderr).toBe('');
+      const parsed = JSON.parse(firstHint.stdout) as { hookSpecificOutput: { hookEventName: string; additionalContext: string } };
+      expect(parsed.hookSpecificOutput.hookEventName).toBe('PostToolBatch');
+      expect(parsed.hookSpecificOutput.additionalContext).toContain('1 new messages');
+      expect(parsed.hookSpecificOutput.additionalContext).toContain('m-hint-1');
+      expect(parsed.hookSpecificOutput.additionalContext).not.toContain('hidden-body-text');
+
+      // Message stays queued after hint.
+      expect(mailboxClientRequest(env, orchestrator.key, { op: 'inspect_message', message_id: 'm-hint-1' }))
+        .toEqual({ ok: true, result: { exists: true, state: 'queued' } });
+
+      // Repeat PostToolBatch does not repeat the already-hinted message.
+      const secondHint = invokeHook(repo, 'PostToolBatch', 'mail-hint', seatEnv, {
+        session_id: 'worker-session', hook_event_name: 'PostToolBatch', tool_calls: [],
+      });
+      expect([secondHint.status, secondHint.stdout, secondHint.stderr]).toEqual([0, '', '']);
+
+      // Separate inbox cursor: the next UserPromptSubmit still lists m-hint-1 once.
+      const firstSubmit = invokeHook(repo, 'UserPromptSubmit', 'inbox', seatEnv, {
+        session_id: 'worker-session', prompt: 'continue',
+      });
+      expect(firstSubmit.status, firstSubmit.stderr).toBe(0);
+      const submitParsed = JSON.parse(firstSubmit.stdout) as { hookSpecificOutput: { hookEventName: string; additionalContext: string } };
+      expect(submitParsed.hookSpecificOutput.hookEventName).toBe('UserPromptSubmit');
+      expect(submitParsed.hookSpecificOutput.additionalContext).toContain('m-hint-1');
+
+      const secondSubmit = invokeHook(repo, 'UserPromptSubmit', 'inbox', seatEnv, {
+        session_id: 'worker-session', prompt: 'continue',
+      });
+      expect([secondSubmit.status, secondSubmit.stdout, secondSubmit.stderr]).toEqual([0, '', '']);
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  test('an acknowledged message leaves no queued wake, while an ignored or failed hint preserves normal wake recovery', async () => {
+    const home = makeHome();
+    const env = baseEnv(home);
+    const repo = join(home, 'repo');
+    const cursorTmp = join(home, 'tmp');
+    mkdirSync(cursorTmp, { recursive: true });
+    initOptInRepo(repo);
+    const daemon = await startDaemon(env);
+    try {
+      const orchestrator = register(env, 'orchestrator', 'orch-session', 'repo-1', 'orchestrator');
+      const worker = register(env, 'worker', 'worker-session');
+      const seatEnv: NodeJS.ProcessEnv = {
+        ...env,
+        TMPDIR: cursorTmp,
+        [SEAT_ENV]: 'worker-opus-high',
+        [SEAT_REPOSITORY_ENV]: 'repo-1',
+        [SEAT_MAILBOX_KEY_ENV]: worker.key,
+      };
+      const queuedAssignments = () => {
+        const store = new MailboxStore(mailboxServicePaths(env).databasePath);
+        try { return store.listQueuedSeats().map(seat => seat.seat.assignment_id); } finally { store.close(); }
+      };
+
+      // Case A: hinted and acknowledged -> no queued wake, no redundant UserPromptSubmit listing.
+      expect(mailboxClientRequest(env, orchestrator.key, {
+        op: 'send', message_id: 'm-ack-1', recipient: { repository_id: 'repo-1', thread_id: 'issue:4352', role: 'worker' },
+        purpose: 'coordinate', body: 'ack me',
+      }).ok).toBe(true);
+      const hintAck = invokeHook(repo, 'PostToolBatch', 'mail-hint', seatEnv, { session_id: 'worker-session', tool_calls: [] });
+      expect(hintAck.status).toBe(0);
+      expect(hintAck.stdout).toContain('m-ack-1');
+      expect(mailboxClientRequest(env, worker.key, { op: 'acknowledge', message_id: 'm-ack-1' }).ok).toBe(true);
+      expect(queuedAssignments()).not.toContain(worker.assignment.assignment_id);
+      const submitAfterAck = invokeHook(repo, 'UserPromptSubmit', 'inbox', seatEnv, { session_id: 'worker-session', prompt: 'next' });
+      expect([submitAfterAck.status, submitAfterAck.stdout, submitAfterAck.stderr]).toEqual([0, '', '']);
+
+      // Case B: hinted and ignored -> stays queued for normal wake and next UserPromptSubmit.
+      expect(mailboxClientRequest(env, orchestrator.key, {
+        op: 'send', message_id: 'm-ign-1', recipient: { repository_id: 'repo-1', thread_id: 'issue:4352', role: 'worker' },
+        purpose: 'coordinate', body: 'ignore hint',
+      }).ok).toBe(true);
+      const hintIgn = invokeHook(repo, 'PostToolBatch', 'mail-hint', seatEnv, { session_id: 'worker-session', tool_calls: [] });
+      expect(hintIgn.status).toBe(0);
+      expect(hintIgn.stdout).toContain('m-ign-1');
+      expect(queuedAssignments()).toContain(worker.assignment.assignment_id);
+      const submitAfterIgnore = invokeHook(repo, 'UserPromptSubmit', 'inbox', seatEnv, { session_id: 'worker-session', prompt: 'wake' });
+      expect(submitAfterIgnore.status).toBe(0);
+      expect(submitAfterIgnore.stdout).toContain('m-ign-1');
+
+      // Case C: failed hint (unreachable socket) -> silent exit 0, hint cursor not advanced, message still queued & recoverable.
+      expect(mailboxClientRequest(env, orchestrator.key, {
+        op: 'send', message_id: 'm-fail-1', recipient: { repository_id: 'repo-1', thread_id: 'issue:4352', role: 'worker' },
+        purpose: 'coordinate', body: 'after outage',
+      }).ok).toBe(true);
+      const unreachableEnv: NodeJS.ProcessEnv = { ...seatEnv, REPO_HARNESS_HOME: join(home, 'missing-mailbox-home') };
+      const failedHint = invokeHook(repo, 'PostToolBatch', 'mail-hint', unreachableEnv, { session_id: 'worker-session', tool_calls: [] });
+      expect([failedHint.status, failedHint.stdout, failedHint.stderr]).toEqual([0, '', '']);
+      expect(queuedAssignments()).toContain(worker.assignment.assignment_id);
+      const recoveredHint = invokeHook(repo, 'PostToolBatch', 'mail-hint', seatEnv, { session_id: 'worker-session', tool_calls: [] });
+      expect(recoveredHint.status).toBe(0);
+      expect(recoveredHint.stdout).toContain('m-fail-1');
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  test('subagent, unbound session, and hanging mailbox service give empty output and exit code 0', async () => {
+    const home = makeHome();
+    const env = baseEnv(home);
+    const repo = join(home, 'repo');
+    const cursorTmp = join(home, 'tmp');
+    mkdirSync(cursorTmp, { recursive: true });
+    initOptInRepo(repo);
+    const daemon = await startDaemon(env);
+    try {
+      const orchestrator = register(env, 'orchestrator', 'orch-session', 'repo-1', 'orchestrator');
+      const worker = register(env, 'worker', 'worker-session');
+      const seatEnv: NodeJS.ProcessEnv = {
+        ...env,
+        TMPDIR: cursorTmp,
+        [SEAT_ENV]: 'worker-opus-high',
+        [SEAT_REPOSITORY_ENV]: 'repo-1',
+        [SEAT_MAILBOX_KEY_ENV]: worker.key,
+      };
+      expect(mailboxClientRequest(env, orchestrator.key, {
+        op: 'send', message_id: 'm-sub-1', recipient: { repository_id: 'repo-1', thread_id: 'issue:4352', role: 'worker' },
+        purpose: 'coordinate', body: 'main only',
+      }).ok).toBe(true);
+
+      // Subagent (agent_id present) receives empty output, exit 0, and leaves hint cursor untouched.
+      const subagent = invokeHook(repo, 'PostToolBatch', 'mail-hint', seatEnv, {
+        session_id: 'worker-session', agent_id: 'agent-sub-1', agent_type: 'Explore', tool_calls: [],
+      });
+      expect([subagent.status, subagent.stdout, subagent.stderr]).toEqual([0, '', '']);
+
+      // Main agent (no agent_id) still gets the hint after the subagent call.
+      const mainAgent = invokeHook(repo, 'PostToolBatch', 'mail-hint', seatEnv, {
+        session_id: 'worker-session', tool_calls: [],
+      });
+      expect(mainAgent.status).toBe(0);
+      expect(mainAgent.stdout).toContain('m-sub-1');
+
+      // Direct handler call for an unbound session returns silent exit 0.
+      takeSeatMailboxKey({});
+      const unboundDirect = runMailboxHint({
+        event: 'PostToolBatch', repoRoot: repo, payload: {},
+        identity: { host: 'claude', sessionId: 'unbound-session', runId: null, turnId: null },
+        env: { ...env, TMPDIR: cursorTmp }, now: new Date(), collector: {} as never,
+      });
+      expect(unboundDirect).toEqual({ exitCode: 0 });
+
+      // Installed shell command skips git and hook runtime completely when REPO_HARNESS_SEAT_MAILBOX_KEY is absent.
+      const fakeBin = join(home, 'no-spawn-bin');
+      const spawnLog = join(home, 'spawn.log');
+      mkdirSync(fakeBin, { recursive: true });
+      writeFileSync(join(fakeBin, 'git'), `#!/bin/sh\necho git >> ${JSON.stringify(spawnLog)}\nexit 99\n`, { mode: 0o755 });
+      const route = getRoute('PostToolBatch', 'mail-hint')!;
+      const bunInstall = join(home, 'bun-global');
+      const distDir = join(bunInstall, 'install/global/node_modules/repo-harness/dist');
+      mkdirSync(distDir, { recursive: true });
+      writeFileSync(join(distDir, 'hook-entry.js'), '#!/usr/bin/env bun\nprocess.exit(99);\n', { mode: 0o755 });
+      const command = buildHookCommand(route, 'claude', { ...env, BUN_INSTALL: bunInstall });
+      const unboundShellEnv: NodeJS.ProcessEnv = { ...env, PATH: fakeBin };
+      delete unboundShellEnv[SEAT_MAILBOX_KEY_ENV];
+      const shell = process.platform === 'win32' ? 'sh' : '/bin/sh';
+      const unboundShell = spawnSync(shell, ['-c', command], {
+        cwd: repo, env: unboundShellEnv, input: '{"session_id":"unbound","tool_calls":[]}', encoding: 'utf8',
+      });
+      expect([unboundShell.status, unboundShell.stdout, unboundShell.stderr]).toEqual([0, '', '']);
+      expect(existsSync(spawnLog)).toBe(false);
+    } finally {
+      await daemon.stop();
+    }
+
+    // Hanging mailbox service (accepts socket and never answers) times out silently with exit 0.
+    const hangHome = makeHome();
+    const hangEnv = baseEnv(hangHome);
+    mkdirSync(join(hangHome, '.repo-harness', 'mailbox'), { recursive: true });
+    mkdirSync(join(hangHome, 'tmp'), { recursive: true });
+    const sockets: ReturnType<typeof createConnection>[] = [];
+    const server = createServer((socket) => { sockets.push(socket as unknown as ReturnType<typeof createConnection>); });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(mailboxServicePaths(hangEnv).socketPath, () => resolve());
+      });
+      const started = performance.now();
+      const timedOut = invokeHook(repo, 'PostToolBatch', 'mail-hint', {
+        ...hangEnv, TMPDIR: join(hangHome, 'tmp'), [SEAT_MAILBOX_KEY_ENV]: 'fake-hang-key',
+      }, { session_id: 'hang-session', tool_calls: [] });
+      expect([timedOut.status, timedOut.stdout, timedOut.stderr]).toEqual([0, '', '']);
+      expect(performance.now() - started).toBeLessThan(1_500);
+    } finally {
+      for (const socket of sockets) socket.destroy();
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   });

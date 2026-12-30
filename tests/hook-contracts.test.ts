@@ -1,9 +1,13 @@
-import { ROUTES, routesForHost } from '../src/cli/hook/route-registry';
+import { ROUTES, getRoute, routesForHost } from '../src/cli/hook/route-registry';
 import { antigravityEnvironment, antigravityHookMatcher, renderAntigravityHookCommand } from '../src/cli/hook/host-adapter';
 import { getHandlerForRoute } from '../src/cli/hook/handler-registry';
+import { buildHookEntry, buildManagedHooks } from '../src/cli/installer/managed-entries';
 import { isRepoHarnessManagedHookCommand } from '../src/core/adoption/managed-hook-config';
+import { SEAT_MAILBOX_KEY_ENV } from '../src/core/board/seats-dispatch/seat-reset';
 import { describe, test, expect } from "bun:test";
-import { existsSync } from "fs";
+import { spawnSync } from "child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
 import { join } from "path";
 
 describe("Hook contracts", () => {
@@ -57,6 +61,60 @@ describe("Hook contracts", () => {
     expect(renderAntigravityHookCommand('/bun home/bun', '/user tools/hook-entry.js', 'PreToolUse', 'bash', 'darwin')).toBe(
       "HOOK_HOST=antigravity exec '/bun home/bun' --no-env-file --config='/dev/null' '/user tools/hook-entry.js' PreToolUse --route bash",
     );
+  });
+
+  test('PostToolBatch.mail-hint installs only on Claude with a mailbox-key shell gate and never blocks on error', () => {
+    const route = getRoute('PostToolBatch', 'mail-hint');
+    expect(route).toMatchObject({ hosts: ['claude'], handler: 'mail-hint', silentOnError: true });
+    expect(route?.matcher).toBeUndefined();
+    expect(route?.failClosed).toBeUndefined();
+
+    // Malformed payload, former opt-in marker, and missing host all exit 0 silently (never exit 2).
+    const repo = mkdtempSync(join(tmpdir(), 'rh-ptb-contract-'));
+    const hookEntry = join(import.meta.dir, '..', 'src/cli/hook-entry.ts');
+    try {
+      const bunInstall = join(repo, 'bun-global');
+      const distDir = join(bunInstall, 'install/global/node_modules/repo-harness/dist');
+      mkdirSync(distDir, { recursive: true });
+      writeFileSync(join(distDir, 'hook-entry.js'), '#!/usr/bin/env bun\n', { mode: 0o755 });
+      const installEnv: NodeJS.ProcessEnv = { ...process.env, BUN_INSTALL: bunInstall };
+
+      const entry = buildHookEntry(route!, 'claude', installEnv);
+      expect(entry.matcher).toBeUndefined();
+      expect(entry.hooks).toHaveLength(1);
+      const cmd = entry.hooks[0]!.command;
+      expect(isRepoHarnessManagedHookCommand(cmd)).toBe(true);
+      expect(cmd).toContain(`[ -n "\${${SEAT_MAILBOX_KEY_ENV}:-}" ] || exit 0;`);
+      expect(cmd.indexOf(SEAT_MAILBOX_KEY_ENV)).toBeLessThan(cmd.indexOf('git rev-parse'));
+      expect(cmd).toEndWith(' PostToolBatch --route mail-hint');
+
+      const codexHooks = buildManagedHooks('codex', installEnv);
+      expect(Object.keys(codexHooks)).toEqual(['SessionStart', 'PreToolUse', 'UserPromptSubmit', 'SubagentStart', 'Stop']);
+      expect(codexHooks.PostToolBatch).toBeUndefined();
+
+      spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
+      mkdirSync(join(repo, '.ai/harness'), { recursive: true });
+      writeFileSync(join(repo, '.ai/harness/workflow-contract.json'), '{}\n');
+      const former = spawnSync(process.execPath, [hookEntry, 'PostToolBatch', '--route', 'mail-hint'], {
+        cwd: repo, env: { ...process.env, HOOK_HOST: 'claude', HOOK_REPO_ROOT: repo }, input: '{}', encoding: 'utf8',
+      });
+      expect([former.status, former.stdout, former.stderr]).toEqual([0, '', '']);
+
+      writeFileSync(join(repo, '.ai/harness/policy.json'), '{}\n');
+      const badJson = spawnSync(process.execPath, [hookEntry, 'PostToolBatch', '--route', 'mail-hint'], {
+        cwd: repo, env: { ...process.env, HOOK_HOST: 'claude', HOOK_REPO_ROOT: repo }, input: '{not json', encoding: 'utf8',
+      });
+      expect([badJson.status, badJson.stdout, badJson.stderr]).toEqual([0, '', '']);
+
+      const noHostEnv: NodeJS.ProcessEnv = { ...process.env, HOOK_REPO_ROOT: repo };
+      delete noHostEnv.HOOK_HOST;
+      const missingHost = spawnSync(process.execPath, [hookEntry, 'PostToolBatch', '--route', 'mail-hint'], {
+        cwd: repo, env: noHostEnv, input: '{}', encoding: 'utf8',
+      });
+      expect([missingHost.status, missingHost.stdout, missingHost.stderr]).toEqual([0, '', '']);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
   });
 
 });

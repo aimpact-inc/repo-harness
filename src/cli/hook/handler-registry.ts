@@ -2,7 +2,7 @@ import { isAbsolute } from 'node:path';
 import { buildSessionStartSections, EDIT_GUARD_SCOPE_SECTION, orchestratorCardSection } from './session-context';
 import { runMutationGuard } from './mutation-guard';
 import { runBashMutationGuard } from './mutation-bash';
-import { runMailboxInbox } from './mailbox-inbox';
+import { runMailboxHint, runMailboxHintAsync, runMailboxInbox } from './mailbox-inbox';
 import { isAntigravityChildConversation, runStopHandler } from './stop-handler';
 import { HOST_ADAPTERS } from './host-adapter';
 import { runReturnChannel } from './return-channel';
@@ -233,6 +233,7 @@ const handlers: Readonly<Record<HookHandlerId, TypedHookHandler>> = Object.freez
       dependencies: { now: () => context.now },
     })),
   },
+  'mail-hint': { id: 'mail-hint', run: runMailboxHint, runAsync: runMailboxHintAsync },
 });
 
 export function getHandlerForRoute(route: Route): TypedHookHandler {

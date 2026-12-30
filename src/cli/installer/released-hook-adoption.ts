@@ -6,6 +6,7 @@ import {
   MANAGED_TAG,
   isRepoHarnessManagedHookCommand,
 } from '../../core/adoption/managed-hook-config';
+import { SEAT_MAILBOX_KEY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { claudeFragmentOwner } from '../../core/host-config/claude-config';
 import { jsonFragment, jsonFragmentValue, managedHookSelectors, removeJsonFragment } from '../../core/host-config/json-fragment';
 import type { FragmentEdit } from '../../core/host-config/types';
@@ -79,8 +80,8 @@ function isReleasedExec(command: string, head: string, tail: string): boolean {
  * prove nothing until they are one of these.
  */
 const RELEASED_ROUTES: ReadonlySet<string> = new Set([
-  'PreToolUse bash', 'PreToolUse edit', 'PreToolUse question', 'PreToolUse subagent', 'SessionStart default',
-  'Stop default', 'SubagentStart context', 'UserPromptSubmit inbox',
+  'PostToolBatch mail-hint', 'PreToolUse bash', 'PreToolUse edit', 'PreToolUse question', 'PreToolUse subagent',
+  'SessionStart default', 'Stop default', 'SubagentStart context', 'UserPromptSubmit inbox',
 ]);
 
 /**
@@ -96,6 +97,13 @@ const RELEASED_MARKER_TESTS: readonly string[] = [
 function isReleasedHookCommand(command: string, host: HookHost, event: string, routeId: string): boolean {
   if (!RELEASED_ROUTES.has(`${event} ${routeId}`)) return false;
   const tail = ` ${event} --route ${routeId}`;
+  if (event === 'PostToolBatch' && routeId === 'mail-hint') {
+    return host === 'claude' && isReleasedExec(
+      command,
+      `${TAGGED}[ -n "\${${SEAT_MAILBOX_KEY_ENV}:-}" ] || exit 0; repo=$(git rev-parse --show-toplevel 2>/dev/null) && [ -f "$repo/${POLICY_PATH}" ] || exit 0; export HOOK_REPO_ROOT="$repo"; HOOK_HOST=${host} `,
+      tail,
+    );
+  }
   return RELEASED_MARKER_TESTS.some((test) => isReleasedExec(command,
       `${TAGGED}repo=$(git rev-parse --show-toplevel 2>/dev/null) && ${test} || exit 0; export HOOK_REPO_ROOT="$repo"; HOOK_HOST=${host} `, tail));
 }

@@ -24,6 +24,7 @@ import type { DetectionResult } from './types';
 import { routesForHost, type AdapterHost, type Route } from '../hook/route-registry';
 import { antigravityHookMatcher, renderAntigravityHookCommand } from '../hook/host-adapter';
 import { MANAGED_TAG, POWERSHELL_EXIT_SUFFIX, isRepoHarnessManagedHookCommand } from '../../core/adoption/managed-hook-config';
+import { SEAT_MAILBOX_KEY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { FORMER_OPT_IN_MARKER_PATH } from '../../core/adoption/minimum-harness-version';
 import { POLICY_PATH } from '../../core/workflow/policy-schema';
 import { jsonFragment, jsonFragmentValue } from '../../core/host-config/json-fragment';
@@ -161,6 +162,9 @@ export function buildHookCommand(
   if (platform === 'win32' && host === 'antigravity') {
     const { bun, entry } = resolveHookRuntime(env);
     return renderAntigravityHookCommand(bun, entry, route.event, route.routeId, platform);
+  }
+  if (route.event === 'PostToolBatch' && route.routeId === 'mail-hint') {
+    return `: ${MANAGED_TAG}; [ -n "\${${SEAT_MAILBOX_KEY_ENV}:-}" ] || exit 0; repo=$(git rev-parse --show-toplevel 2>/dev/null) && [ -f "$repo/${POLICY_PATH}" ] || exit 0; export HOOK_REPO_ROOT="$repo"; HOOK_HOST=${host} ${buildHookExecCommand(env)} ${route.event} --route ${route.routeId}`;
   }
   return `: ${MANAGED_TAG}; repo=$(git rev-parse --show-toplevel 2>/dev/null) && { [ -f "$repo/${POLICY_PATH}" ] || [ -f "$repo/${FORMER_OPT_IN_MARKER_PATH}" ]; } || exit 0; export HOOK_REPO_ROOT="$repo"; HOOK_HOST=${host} ${buildHookExecCommand(env)} ${route.event} --route ${route.routeId}`;
 }

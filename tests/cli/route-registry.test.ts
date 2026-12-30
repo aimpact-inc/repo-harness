@@ -15,7 +15,7 @@ function matchers(event: HookEvent): (string | undefined)[] {
 describe('typed hook route registry', () => {
   test('routes are frozen, ordered, and carry no legacy script field', () => {
     expect(Object.isFrozen(ROUTES)).toBe(true);
-    expect(ROUTES).toHaveLength(9);
+    expect(ROUTES).toHaveLength(10);
     for (const route of ROUTES) {
       expect(Object.isFrozen(route)).toBe(true);
       expect('scripts' in route).toBe(false);
@@ -39,6 +39,7 @@ describe('typed hook route registry', () => {
       'PreToolUse.question',
       'UserPromptSubmit.inbox',
       'Stop.default',
+      'PostToolBatch.mail-hint',
     ]);
     expect(routesForHost('pi').map((route) => `${route.event}.${route.routeId}`)).toEqual([
       'SessionStart.default',
@@ -55,6 +56,14 @@ describe('typed hook route registry', () => {
     expect(routeSupportsHost(getRoute('PreToolUse', 'question')!, 'codex')).toBe(false);
     expect(routeSupportsHost(getRoute('PreToolUse', 'question')!, 'antigravity')).toBe(true);
     expect(getRoute('PreToolUse', 'seat-tools')).toMatchObject({ hosts: ['antigravity'], handler: 'antigravity-seat-tools' });
+    const postToolBatch = getRoute('PostToolBatch', 'mail-hint');
+    expect(postToolBatch).toMatchObject({ hosts: ['claude'], handler: 'mail-hint', silentOnError: true });
+    expect(postToolBatch?.matcher).toBeUndefined();
+    expect(postToolBatch?.failClosed).toBeUndefined();
+    expect(routeSupportsHost(postToolBatch!, 'claude')).toBe(true);
+    expect(routeSupportsHost(postToolBatch!, 'codex')).toBe(false);
+    expect(routeSupportsHost(postToolBatch!, 'pi')).toBe(false);
+    expect(routeSupportsHost(postToolBatch!, 'antigravity')).toBe(false);
   });
 
   test('matcher partitions remain disjoint', () => {
@@ -62,7 +71,7 @@ describe('typed hook route registry', () => {
   });
 
   test('every route has exactly one exhaustive typed handler binding', () => {
-    expect(new Set(ROUTES.map((route) => `${route.event}.${route.routeId}`)).size).toBe(9);
+    expect(new Set(ROUTES.map((route) => `${route.event}.${route.routeId}`)).size).toBe(10);
     for (const route of ROUTES) expect(getHandlerForRoute(route).id).toBe(route.handler);
   });
 
@@ -88,6 +97,7 @@ describe('typed hook route registry', () => {
       'UserPromptSubmit',
       'SubagentStart',
       'Stop',
+      'PostToolBatch',
     ]);
     expect(getRoute('Stop', 'edit')).toBeUndefined();
     expect(getRoute('SessionStart', 'edit')).toBeUndefined();
