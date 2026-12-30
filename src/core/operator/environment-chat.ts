@@ -1,6 +1,7 @@
 import { MODEL_FAMILY_LABELS } from '../board/seats-settings';
 import { hasUnredactedSecret, SECRET_STEPS } from '../security/secret-patterns';
 import type { RedactionSpan } from '../security/secret-text-utils';
+import { collectCurlAuthSpans } from '../security/secret-shell-curl';
 import { restrictedClaudeLaunchArgs } from './restricted-claude-launch';
 
 /**
@@ -159,6 +160,8 @@ const SECRET_FLAG = /(?<![\w-])(--?(?:[a-z0-9]+[-_])*(?:token|secret|password|pa
 // The value of a curl credential header, for example `-H "x-api-key: x"`, `-sH "X-Auth-Token: Bearer x"` or `-H x-api-key:"x"`.
 const HEADER_FLAG = String.raw`(?<![\w-])(?:-[a-z0-9]*H|--(?:proxy-)?header)(?:=|(?:[ \t]|\\\n)*)`;
 const HEADER_NAME = String.raw`(?:[a-z0-9]+[-_])*(?:[a-z0-9]*(?:token|secret|password|passwd|passphrase|key|credentials?|authorization|auth|jwt)|pat)[ \t]*`;
+// The names of the later scans, which can only add masks: the header names and these stores of a credential.
+const ENTRY_NAME = String.raw`(?:${HEADER_NAME}|(?:[a-z0-9]+[-_])*(?:[a-z0-9]*(?:cookies?|connection[-_]?string)|bearer)[ \t]*)`;
 // The rest of a shell word. A `"` before `,`, `}`, `]` or the end of the text ends a JSON string and opens no segment.
 const HEADER_SEGMENT = String.raw`(?:\$\([^)\n]*\)|\\"(?:(?!\\")[^\n])*(?:\\")?|"(?!\s*(?:[,}\]]|$))(?:\\.|[^"\\\n])*"?|'[^'\n]*'?|\\[^\n]|[^\s"'\\])`;
 const HEADER_QUOTED = new RegExp(String.raw`(${HEADER_FLAG}\$?(\\?["'])${HEADER_NAME}:[ \t]*)((?:(?!\2)(?:\\.|[^\n]))*)(\2?)(${HEADER_SEGMENT}*)`, 'giu');
@@ -184,7 +187,7 @@ const FLAG_VALUE = new RegExp(String.raw`${FLAG_START}--?(?:[a-z0-9]+[-_])*(?:to
   + String.raw`(?:${FLAG_ITEM}(?<open>\\*["'])|(?:=|(?=(?<gap>(?:[ \t]|\\+[\nnt])+))\k<gap>(?<![ \t](?=-)))(?<open>(?:\\*\$)?${QUOTES})?)`, 'giu');
 // The start of the value in a curl header, for example `-H "x-api-key: ` or `-sH "X-Auth-Token: `.
 const HEADER_VALUE = new RegExp(String.raw`${FLAG_START}(?:-[a-z0-9]{0,64}H|--(?:proxy-)?header)(?:=|${FLAG_ITEM}|(?:[ \t]|\\+[\nnt])*)`
-  + String.raw`(?:(?:\\*\$)?(?<open>${QUOTES})[ \t]*${HEADER_NAME}(?<shut>\k<open>)?|${HEADER_NAME}):[ \t]*`, 'giu');
+  + String.raw`(?:(?:\\*\$)?(?<open>${QUOTES})[ \t]*${ENTRY_NAME}(?<shut>\k<open>)?|${ENTRY_NAME}):[ \t]*`, 'giu');
 // The first part of a bare value, and the parts without a space that a shell joins to a value. The lookahead takes a whole run of quotes.
 const VALUE_FIRST = new RegExp(String.raw`^(?:\$\([^)]*\)|(?=(${QUOTES}))\1(?:(?!\1)(?:\\[^\n]|[^\\\n]))*\1|\\+[^ \t\n"'\\]|\\+ |[^ \t\n"'\\])`, 'u');
 // `stop` is the end of the string around the command.
@@ -288,8 +291,8 @@ function valueSpans(text: string, starts: RegExp): RedactionSpan[] {
   return spans;
 }
 
-// A secret name in JSON, TOML, code or a header line. It is a header name, but these names with `key` are not secret.
-const SECRET_NAME = new RegExp(String.raw`(?:^|[^a-z0-9])${HEADER_NAME}$`, 'iu');
+// A secret name in JSON, YAML, TOML, code or a header line. These names with `key` are not secret.
+const SECRET_NAME = new RegExp(String.raw`(?:^|[^a-z0-9])${ENTRY_NAME}$`, 'iu');
 const KEY_ALONE = /(?:^|[^a-z0-9_-])[_-]*key$/iu;
 const KEY_OF_SECRET = /(?:api|secret|private|access|auth|signing|encryption|master|service)[^a-z0-9]+key$/iu;
 // The word before `key` must be complete, and an ordinary word such as `monkey` has no separator. So `CACHE_KEY` and
@@ -301,16 +304,32 @@ const secretName = (name: string) => {
   const end = name.slice(-128);
   return SECRET_NAME.test(end) && !(KEY_ALONE.test(end) && !KEY_OF_SECRET.test(end)) && !OPEN_KEY.test(end);
 };
+// A list can also have a plural name. `keys` and `tokens` alone are usual words.
+const SECRET_NAMES = /(?:passwords|passphrases|secrets|connection[-_]?strings|(?:api|secret|access|private|auth|signing|encryption)[-_]?keys|(?:api|access|auth|refresh|bearer|bot|session)[-_]?tokens)$/iu;
+const secretList = (name: string) => secretName(name) || SECRET_NAMES.test(name.slice(-128));
 const FLAG_NAME = String.raw`--?(?:[a-z0-9]+[-_])*(?:token|secret|password|passwd|passphrase|api[-_]?key|credentials?)`;
 const LISTED_FLAG = new RegExp(`^${FLAG_NAME}$`, 'iu');
 const INLINE_FLAG = new RegExp(`^${FLAG_NAME}=`, 'iu');
 // `token="$(cat "$file")"` in a shell command: the inner quotes are not the end of the value.
 const SHELL_COMMAND = /^"\$\((?:[^()"\n]|(?<=[ =])"[^"\n]*"(?=[ )]))*\)"/u;
-// A header line, also after a list or quote marker or a backtick. A name without `-` needs a capital and a value of one word.
-const HEADER_LINE = /(?:^[ \t]*(?<marks>(?:(?:[-*<>+]|\d+\.)[ \t]+)*)|(?<=^|[\s,[({=:"'])(?<tick>`)[ \t]*)(?<name>[\w-]+)[ \t]*:[ \t]*/gmu;
+// A header or a YAML entry in backticks.
+const HEADER_TICK = /(?<=^|[\s,[({=:"'])`[ \t]*(?<name>[\w-]+)[ \t]*:[ \t]*/gmu;
 const HEADER_WORD = /^(?:(?:token|bearer|basic|digest|apikey)[ \t]+)?\S+$/iu;
 // A scheme that is alone, a number, a boolean or a workflow expression in a header line stays readable.
 const HEADER_PLAIN = /^(?:bearer|basic|true|false|null|\d+|\$\{\{[^{}]*\}\})$/iu;
+// A name and a colon in a line. A YAML value has a space before it.
+const LINE_ENTRY = /(?:"(?<double>(?:[^"\\\n]|\\[^\n]){1,256})"|'(?<single>[^'\n]{1,256})'|(?<bare>(?=[\d_.$/@-]*[a-z])[\w.$/@-]+))[ \t]*:(?<gap>[ \t]*)/iuy;
+// A part of a line before a name: a list, quote or diff marker, a bracket, a place in a file, a time or a log level.
+const LINE_PREFIX = /[ \t]*(?:[-*+<>|→•]|\[(?=[\w-]+:[ \t])|\[[^[\]\n]{0,64}\]|[^\s:"'[\]{}]{1,256}:\d+[:-]|\d[\dTZ:.,+-]*[)→|]?|(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR)\b:?)[ \t]*/uy;
+// The line number or diff marker before the indentation of a quoted file.
+const LINE_GUTTER = /[ \t]*\d+(?:→|\t|:|[ \t]*\|)|[+>]/uy;
+// A value without quotes that is not a credential: an empty value, a workflow or template expression, an environment variable of code, or a type.
+const PLAIN_VALUE = /^(?:~|null|none|redacted|true|false|yes|no|on|off|undefined|\d{1,3}|\$?\{\{[^{}]*\}\}|(?:process\.|import\.meta\.)?env\.\w+|(?:readonly )?(?:string|number|boolean|unknown|object|str|String)(?:\[\])?(?: \| (?:string|number|null|undefined|None))*)[,;]?$/iu;
+// JSON text has no other values without quotes.
+const JSON_PLAIN = /^(?:-?\d[\d.e+-]*|true|false|null)[\s,}\]]*$/iu;
+// An explanation after a usual word, for example `password: the password of the account`.
+const PROSE = /^(?:an?|any|each|for|from|if|in|is|it|must|no|not|only|see|set|that|the|this|to|use|when|which|with|your)(?:[ \t]+[\p{L}'’,()-]+){2,}[.:;]?$/iu;
+const BLOCK_SCALAR = /^(?:[!&]\S*[ \t]+)*[|>][-+\d]{0,2}[ \t]*(?:#[^\\]*)?$/u;
 const ESCAPE = /^\\(?:u([0-9a-f]{4})|([nrtbf"'\\/]))/iu;
 const ESCAPES: Readonly<Record<string, string>> = { n: '\n', r: '\n', t: '\t', b: ' ', f: ' ' };
 
@@ -340,10 +359,13 @@ function stringEnd(text: string, from: number, quote: string): number {
       continue;
     }
     // A backslash is literal in single quotes of TOML and of a shell, but not of code. So `\'` ends the string only before the end of the entry.
-    if (quote === '"' || text[end + 1] === "'" && !/^'[ \t]*(?:$|[\n#}\]]|,\s*(?:$|["'[{\]}\d+-]|(?:true|false)\b|[\w."'-]+\s*[=:]))/u.test(text.slice(end + 1, end + 160))) end++;
+    if (quote === '"' || text[end + 1] === "'" && !/^'[ \t]*(?:$|[\n#}\]]|,\s*(?:$|["'[{\]}\d#+-]|(?:true|false)\b|[\w."'-]+\s*[=:]))/u.test(text.slice(end + 1, end + 160))) end++;
   }
   return -1;
 }
+
+const YAML_PLACE = /(?:(?::|(?:^|\n)[ \t]*-)[ \t]+(?:[!&]\S*[ \t]+)*|([[,]\s*))$/u;
+const YAML_SINGLE = /'(?:[^'\\\n]|\\(?!'')|'')*'(?=[ \t]*(?:$|[\n,#}\]]))/uy;
 
 /** Finds each string of a text, and the lines where the quotes do not make pairs, so the place of a string is not certain. */
 function textStrings(text: string): { strings: TextString[]; unsure: { start: number; end: number }[]; comments: { start: number; end: number }[] } {
@@ -360,7 +382,8 @@ function textStrings(text: string): { strings: TextString[]; unsure: { start: nu
     const char = text[at]!;
     // A quote in a comment is not a part of the text around it.
     const mark = char === '#' ? 1 : text.startsWith('//', at) ? 2 : 0;
-    if (mark > 0 && /^\s?$/u.test(text[at - 1] ?? '')) {
+    const last = strings.at(-1);
+    if (mark > 0 && (/^\s?$/u.test(text[at - 1] ?? '') || char === '#' && last !== undefined && last.end + last.size === at && /^\s?$/u.test(text[at + 1] ?? ''))) {
       const next = text.indexOf('\n', at);
       comments.push({ start: at + mark, end: next === -1 ? text.length : next });
       if (next === -1) break;
@@ -373,6 +396,15 @@ function textStrings(text: string): { strings: TextString[]; unsure: { start: nu
     // The `'s` after `config.toml` in backticks, quotes or brackets opens no string.
     if (char === "'" && /^[^\s=:,([{]'s(?![\w'])/u.test(text.slice(Math.max(0, at - 1), at + 3))) {
       lineAt(at);
+      continue;
+    }
+    // In a YAML value, `''` in single quotes is one quote.
+    YAML_SINGLE.lastIndex = at;
+    const place = char === "'" ? YAML_PLACE.exec(text.slice(Math.max(0, at - 64), at)) : null;
+    const yaml = place === null || place[1] !== undefined && /^'{3}[^\n]*?'{3}/u.test(text.slice(at)) ? 0 : YAML_SINGLE.exec(text)?.[0].length ?? 0;
+    if (yaml > 0) {
+      strings.push({ start: at + 1, end: at + yaml - 1, size: 1 });
+      at += yaml - 1;
       continue;
     }
     let quote = triples && text.startsWith(char.repeat(3), at) ? char.repeat(3) : char;
@@ -418,6 +450,235 @@ function bareName(text: string): string {
   return text.slice(start);
 }
 
+const MEMBER = /^(?:[a-z_$][\w$]*\??\.)+(?<last>[a-z_$][\w$]*)[,;)]*$/iu;
+/** True for a value without quotes that is not a credential. In code, `options.token` is a name. */
+const readable = (value: string) => value === '' || PLAIN_VALUE.test(value) || HEADER_VALUE_REFERENCE.test(value) || secretName(MEMBER.exec(value)?.groups!.last ?? '');
+
+/** The part of a line that a reader sees as the value: without a comment after it. */
+const withoutComment = (value: string) => value.replace(/(?:^|[ \t]+)#(?:[ \t].*)?$/u, '').trimEnd();
+
+/** A value with its name. `start` and `end` are places in the text. */
+interface NamedValue {
+  readonly name: string;
+  readonly start: number;
+  readonly end: number;
+}
+
+/** Finds each value without quotes that a line gives to a secret name, as in YAML and in a header, with the lines that continue it. */
+function lineValues(text: string, inside: (place: number) => boolean, nested: boolean): NamedValue[] {
+  const values: NamedValue[] = [];
+  const lines: { start: number; body: number; first: number; end: number }[] = [];
+  for (let start = 0; start <= text.length;) {
+    const next = text.indexOf('\n', start);
+    const end = next === -1 ? text.length : next;
+    LINE_GUTTER.lastIndex = start;
+    const body = start + (LINE_GUTTER.exec(text)?.[0].length ?? 0);
+    lines.push({ start, body, first: body + /^[ \t]*/u.exec(text.slice(body, end))![0].length, end });
+    start = end + 1;
+  }
+  const entryAt = (place: number, end: number) => {
+    LINE_ENTRY.lastIndex = place;
+    const match = LINE_ENTRY.exec(text);
+    if (match === null) return null;
+    const { double, single, bare, gap } = match.groups!;
+    const value = place + match[0].length;
+    return { name: double === undefined ? single ?? bare! : unescaped(double, 0, double.length)[0].trim(), quoted: bare === undefined, spaced: gap !== '' || value >= end, value };
+  };
+  /** The last line of a value: each later line with more indentation than its name belongs to it. */
+  const lastLine = (index: number, column: number) => {
+    let last = index;
+    for (let next = index + 1; next < lines.length; next++) {
+      const { body, first, end } = lines[next]!;
+      if (first === end) continue;
+      if (first - body <= column) break;
+      last = next;
+    }
+    return last;
+  };
+  const add = (name: string, start: number, end: number, header = false) => {
+    if (header) {
+      values.push({ name, start, end });
+      return;
+    }
+    // The quotes of a value stay.
+    const quote = /^["']/u.exec(text.slice(start, end))?.[0] ?? '';
+    const close = quote !== '' && end - start > 1 && text[end - 1] === quote ? 1 : 0;
+    const from = start + quote.length;
+    const to = end - close;
+    const value = quote === '' ? withoutComment(text.slice(from, to)) : text.slice(from, to).trim();
+    if (readable(value)) return;
+    values.push({ name, start: from, end: to });
+  };
+  /** Finds the items of a list below its name, or the text of a value that starts below its name. */
+  const below = (name: string, index: number, column: number) => {
+    // An empty line or a comment can stand before the value and between the items.
+    const filled = (at: number) => {
+      while (at < lines.length && /^(?:#|$)/u.test(text.slice(lines[at]!.first, Math.min(lines[at]!.end, lines[at]!.first + 1)))) at++;
+      return at;
+    };
+    let at = filled(index + 1);
+    const head = lines[at];
+    if (head === undefined) return index;
+    const dash = head.first - head.body;
+    const listed = (line: typeof head) => line.first - line.body === dash && /^-(?:[ \t]|$)/u.test(text.slice(line.first, Math.min(line.end, line.first + 2)));
+    if (!listed(head)) {
+      if (dash <= column || !secretName(name) || entryAt(head.first, head.end)?.spaced === true) return index;
+      const last = lastLine(index, column);
+      add(name, head.first, lines[last]!.end);
+      return last;
+    }
+    if (dash < column) return index;
+    while (at < lines.length && listed(lines[at]!)) {
+      const { first, end } = lines[at]!;
+      const start = first + /^(?:-[ \t]+)*/u.exec(text.slice(first, end))![0].length;
+      const last = lastLine(at, dash);
+      if (start < end && entryAt(start, end)?.spaced !== true && !/^[[{]/u.test(text.slice(start, end))) add(name, start, lines[last]!.end);
+      at = filled(last + 1);
+    }
+    return index;
+  };
+
+  for (let index = 0; index < lines.length; index++) {
+    const { body, first, end } = lines[index]!;
+    let place = first;
+    let bracket = false;
+    for (let step = 0; step < 8 && place < end; step++) {
+      const entry = entryAt(place, end);
+      if (entry === null || !secretList(entry.name)) {
+        LINE_PREFIX.lastIndex = place;
+        // A name that is not secret can also be a label before the entry, for example `header: x-api-key: x`.
+        const label = entry?.spaced === true ? entry.value - place : LINE_PREFIX.exec(text)?.[0].length ?? 0;
+        if (label === 0) break;
+        bracket = text.slice(place, place + label).trim() === '[';
+        place += label;
+        continue;
+      }
+      const { name, quoted, spaced, value: start } = entry;
+      if (start > end || inside(start - 1)) break;
+      const column = place - body;
+      // `ApiKey` and `db_password` are names. `Password` can also start a sentence.
+      const compound = quoted || /[._$/@-]|[a-z\d][A-Z]/u.test(name);
+      const usual = !compound && /^[A-Z]/u.test(name);
+      const header = !quoted && (name.includes('-') || /^(?:authorization|cookie)$/iu.test(name));
+      let value = text.slice(start, end).trimEnd();
+      if (bracket && value.endsWith(']')) value = value.slice(0, -1);
+      const shown = withoutComment(value);
+      if (shown === '') {
+        if (spaced && !usual) index = below(name, index, column);
+        break;
+      }
+      if (!secretName(name)) break;
+      if (BLOCK_SCALAR.test(value) && spaced) {
+        const last = lastLine(index, column);
+        if (last > index) values.push({ name, start: lines.slice(index + 1).find(line => line.first < line.end)!.first, end: lines[last]!.end });
+        index = last;
+        break;
+      }
+      let to = start + value.length;
+      if (header) {
+        // The whole line is the value of a header.
+        const word = HEADER_WORD.test(value) || name.length === 6 && /^[^\s=]+=/u.test(value);
+        if (HEADER_PLAIN.test(value) && !/^\d{4}/u.test(value) || usual && !word && first !== place && !(nested && index === 0) || !name.includes('-') && first !== place && PROSE.test(value)) break;
+      } else {
+        // The other scans find a list, an object and a string that ends in its line.
+        const quote = /^["']/u.exec(value)?.[0];
+        if (shown.startsWith('[') || /^\{(?:$|[\s"'}]|[\w.$-]+[ \t]*:)/u.test(shown) || quote !== undefined && stringEnd(text, start, quote) !== -1) break;
+        // `check:token` is not an entry.
+        if (quoted && JSON_PLAIN.test(value) || !spaced && !(usual && HEADER_WORD.test(shown)) || usual && !HEADER_WORD.test(shown) || !compound && PROSE.test(shown)) break;
+        if (value.endsWith(',')) to--;
+      }
+      const last = bracket || !spaced || usual ? index : lastLine(index, column);
+      add(name, start, last > index ? lines[last]!.end : to, header);
+      index = last;
+      break;
+    }
+  }
+  return values;
+}
+
+/** Finds the lists with a secret name, for example `"db_password": ["x"]`, and the values without quotes in lists and in `{name: x}`. */
+function flowValues(text: string, { strings, unsure, comments }: ReturnType<typeof textStrings>): { items: Set<number>; values: NamedValue[] } {
+  const items = new Set<number>();
+  const values: NamedValue[] = [];
+  // The open brackets. A list has the secret name that it belongs to, or `''`.
+  let stack: { list: boolean; name: string }[] = [];
+  let [string, comment, from] = [0, 0, 0];
+  // The value without quotes that is open, and its name.
+  let name = '';
+  let value = -1;
+  const close = (at: number) => {
+    const shown = value === -1 ? '' : text.slice(value, at).trimEnd();
+    const start = value + /^\s*/u.exec(shown)![0].length;
+    if (!readable(shown.trim()) && !JSON_PLAIN.test(shown.trim())) values.push({ name, start, end: value + shown.length });
+    value = -1;
+  };
+  const named = (at: number) => {
+    const before = text.slice(Math.max(from, at - 256), at).trimEnd();
+    const separator = /(?::=|=>|[:=])$/u.exec(before)?.[0];
+    if (separator === undefined) return '';
+    const rest = before.slice(0, -separator.length).trimEnd();
+    const previous = strings[string - 1];
+    return rest === '' && previous !== undefined && previous.end + previous.size === from ? unescaped(text, previous.start, previous.end)[0].trim() : bareName(rest);
+  };
+  for (let at = 0; at < text.length;) {
+    while (strings[string] !== undefined && strings[string]!.start - strings[string]!.size < at) string++;
+    while (comments[comment] !== undefined && comments[comment]!.start < at) comment++;
+    const top = stack.at(-1);
+    const next = strings[string];
+    if (next !== undefined && next.start - next.size === at) {
+      close(at);
+      from = at = next.end + next.size;
+      if (top?.list === true && top.name !== '') {
+        // A list has no pairs, so the end of this list was not found.
+        if (/^\s*:/u.test(text.slice(at, at + 64))) stack = [];
+        else {
+          items.add(string);
+          [name, value] = [top.name, at];
+        }
+      }
+      string++;
+      continue;
+    }
+    // In a list where the quotes do not make pairs, a `#` can be a part of a value.
+    if (comments[comment]?.start === at && !(top?.list === true && top.name !== '' && unsure.some(({ start, end }) => start <= at && at <= end))) {
+      close(at - 1);
+      from = at = comments[comment++]!.end;
+      if (top?.list === true && top.name !== '') [name, value] = [top.name, at];
+      continue;
+    }
+    const char = text[at]!;
+    if ((char === '"' || char === "'" && !/[\p{L}\p{N}]/u.test(text[at - 1] ?? '')) && (value !== -1 || top?.list === true && top.name !== '')) {
+      // This quote has no pair, so each later value of the line can be a part of the list.
+      if (value === -1) [name, value] = [top!.name, at];
+      const line = /^[^\n]*?(?=[\]},\s]*(?:\n|$))/u.exec(text.slice(at))![0];
+      at += Math.max(1, line.length);
+      continue;
+    }
+    if (char === '\n' && top?.list === true && top.name !== '' && /^\n[ \t]*[\w.-]+(?::[ \t\n]|[ \t]+=[ \t])/u.test(text.slice(at, at + 256))) {
+      close(at);
+      stack = [];
+    } else if (char === '[' || char === '{') {
+      const list = named(at);
+      close(at);
+      const inner = char === '{' ? '' : secretList(list) ? list : top?.list === true ? top.name : '';
+      stack.push({ list: char === '[', name: inner });
+      if (inner !== '') [name, value] = [inner, at + 1];
+    } else if (char === ']' || char === '}') {
+      close(at);
+      stack.pop();
+    } else if (char === ',') {
+      close(at);
+      if (top?.list === true && top.name !== '') [name, value] = [top.name, at + 1];
+    } else if (char === ':' && top?.list === false && /\s/u.test(text[at + 1] ?? '')) {
+      const entry = named(at + 1);
+      if (secretName(entry)) [name, value] = [entry, at + 1];
+    } else if (char === '\n' && top?.list !== true) close(at);
+    at++;
+  }
+  close(text.length);
+  return { items, values };
+}
+
 /**
  * Finds the value of each secret name and header line. It reads the content of each string as a text of its own, so each
  * JSON level has the same rules. In a line where the quotes do not make pairs, it hides each value that is possible.
@@ -441,17 +702,26 @@ function entrySpans(text: string): RedactionSpan[] {
       if (out.length < end - start) read(out, [...places, end].map(place => at[place]!), true);
       else if (start > 0 || end < view.length) part(start, end);
     };
-    const { strings, unsure, comments } = textStrings(view);
+    const found = textStrings(view);
+    const { strings, unsure, comments } = found;
+    const { items, values } = flowValues(view, found);
+    // The path mask can take the quote before `-u user:x`, so the rule also reads such a command without masks.
+    for (const command of view.matchAll(/(?:\\\n|[^\n])+/gu)) {
+      if (!/curl/iu.test(command[0]) || !/["'](?:\/|[a-z]:[\\/])/iu.test(command[0])) continue;
+      for (const { start, end } of collectCurlAuthSpans(command[0])) spans.push({ start: at[command.index + start]!, end: at[command.index + end]! });
+    }
     for (const { start, end } of comments) part(start + /^[#/\s]*/u.exec(view.slice(start, end))![0].length, end);
-    const inside = (place: number) => {
+    const around = (place: number) => {
       let [low, high] = [0, strings.length];
       while (low < high) {
         const middle = (low + high) >> 1;
         if (strings[middle]!.end + strings[middle]!.size <= place) low = middle + 1;
         else high = middle;
       }
-      return low < strings.length && strings[low]!.start <= place;
+      return low < strings.length && strings[low]!.start <= place ? strings[low]!.size : 0;
     };
+
+    for (const { name, start, end } of [...values, ...lineValues(view, place => around(place) === 3, nested)]) hide(name, start, view.slice(start, end));
 
     let last = 0;
     let hidden = false;
@@ -480,7 +750,7 @@ function entrySpans(text: string): RedactionSpan[] {
       const flag = separator === ',' && quoted && LISTED_FLAG.test(name.slice(0, 256)) && !(FLAG_ALONE.test(name) && value.startsWith('-'));
       // `"a"'b'c"d"` is one value in a shell command.
       const joined = hidden && previous !== undefined && /^[^\s"',;:)}\]]*$/u.test(before);
-      hidden = joined || flag || separator !== '' && separator !== ',' && secretName(name);
+      hidden = joined || flag || items.has(index) || separator !== '' && separator !== ',' && secretName(name);
       if (hidden) {
         hide(name, string.start, value);
         // A shell also joins the word next to the string. A `#` there starts a comment in TOML.
@@ -492,24 +762,29 @@ function entrySpans(text: string): RedactionSpan[] {
       else part(string.start, string.end);
     });
 
-    for (const match of view.matchAll(HEADER_LINE)) {
-      const { marks, tick, name } = match.groups!;
+    for (const match of view.matchAll(HEADER_TICK)) {
+      const name = match.groups!.name!;
       const start = match.index + match[0].length;
-      if (!secretName(name!) || inside(start - 1)) continue;
-      const value = view.slice(start).split(tick ?? '\n', 1)[0]!.split('\n', 1)[0]!.trimEnd();
+      if (!secretName(name) || around(start - 1) > 0) continue;
+      const value = view.slice(start).split('`', 1)[0]!.split('\n', 1)[0]!.trimEnd();
       if (HEADER_PLAIN.test(value)) continue;
-      const whole = name!.includes('-') || /^authorization$/iu.test(name!) && ((marks ?? '') === '' || nested && match.index === 0);
-      if (whole || /^(?:[A-Z]|authorization$)/u.test(name!) && HEADER_WORD.test(value)) hide(name!, start, value);
+      if (name.includes('-') || /^(?:[A-Z]|authorization$)/u.test(name) && HEADER_WORD.test(value) || /^[^A-Z].*:[ \t]+$/u.test(match[0].slice(1).trimStart()) && !readable(value) && !PROSE.test(value)) hide(name, start, value);
     }
 
     for (const { start, end } of unsure) {
-      const entries = /(?:(["'])(?<quoted>[^"'\\\n]+)\1|(?<![\w.$-])(?<bare>[\w.$-]+))[ \t]*(?::=|=>|[:=])[ \t]*(?<open>"""|'''|["'])/gu;
+      const entries = /(?:(["'])(?<quoted>[^"'\\\n]+)\1|(?<![\w.$-])(?<bare>[\w.$-]+))[ \t]*(?::=|=>|[:=])[ \t]*(?<list>\[\s*)?(?<open>"""|'''|["'])/gu;
       const line = view.slice(start, end);
       for (let match = entries.exec(line); match !== null; match = entries.exec(line)) {
         const from = entries.lastIndex;
         const quote = match.groups!.open!;
         entries.lastIndex = from - quote.length;
-        if (!secretName((match.groups!.quoted ?? match.groups!.bare)!) || SHELL_COMMAND.test(line.slice(from - 1))) continue;
+        const name = (match.groups!.quoted ?? match.groups!.bare)!;
+        if (match.groups!.list !== undefined) {
+          // The last quote before the end of the list is certain only when the quotes make pairs.
+          if (secretList(name)) hide('', start + from, /^(?:(?!["']\s*\]\s*(?:[,}\]]|$))[^\n])*/u.exec(line.slice(from))![0]);
+          continue;
+        }
+        if (!secretName(name) || SHELL_COMMAND.test(line.slice(from - 1))) continue;
         if (quote.length === 3) {
           hide('', start + from, view.slice(start + from).split(quote, 1)[0]!);
           continue;

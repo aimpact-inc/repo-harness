@@ -327,6 +327,90 @@ describe('environment chat contract', () => {
     expect(performance.now() - start).toBeLessThan(1_000);
   });
 
+  // Each text also comes as JSON text, one and two levels deep. The mask is the same at each level.
+  const expectMasked = (cases: readonly (readonly [string, string])[]) => {
+    for (const [text, masked] of cases) {
+      let [raw, shown] = [text, masked];
+      for (let depth = 0; depth < 3; depth++) {
+        expect(publicEnvironmentChatText(raw, null)).toBe(shown);
+        [raw, shown] = [JSON.stringify({ text: raw }), JSON.stringify({ text: shown })];
+      }
+    }
+  };
+
+  test('a YAML value without quotes is masked under a secret name, with the lines that continue it', () => {
+    expectMasked([
+      ['api_key: hunter2', 'api_key: [REDACTED]'],
+      ['password: hunter2 # old: hunter2\nb: c', 'password: [REDACTED]\nb: c'],
+      ['"db_password": hunter2', '"db_password": [REDACTED]'],
+      ['app:\n  - name: b\n    client_secret: correct horse hunter2\n    c: d', 'app:\n  - name: b\n    client_secret: [REDACTED]\n    c: d'],
+      ['- token: hunter2', '- token: [REDACTED]'],
+      ['> authorization: token hunter2', '> authorization: token [REDACTED]'],
+      ['spring.datasource.password: hunter2', 'spring.datasource.password: [REDACTED]'],
+      ['password: 20261230', 'password: [REDACTED]'],
+      ['password: {hunter2', 'password: [REDACTED]'],
+      ['password: $x hunter2', 'password: [REDACTED]'],
+      ['password: &a !!str hunter2', 'password: [REDACTED]'],
+      ['password: |\n  hunter2\n\n  a: hunter2\nb: c', 'password: |\n  [REDACTED]\nb: c'],
+      ['password: !vault >- # c\n  hunter2\nb: c', 'password: !vault >- # c\n  [REDACTED]\nb: c'],
+      ['password: a\n  hunter2\nb: c', 'password: [REDACTED]\nb: c'],
+      ['password: "a\n  hunter2"\nb: c', 'password: "[REDACTED]"\nb: c'],
+      ['password:\n  hunter2\nb: c', 'password:\n  [REDACTED]\nb: c'],
+      ["password: 'it''s hunter2'\nb: '''c'", "password: '[REDACTED]'\nb: '''c'"],
+      ['password:\n\n  # c\n  hunter2\nb: c', 'password:\n\n  # c\n  [REDACTED]\nb: c'],
+      ['set `db_password: hunter2` in it', 'set `db_password: [REDACTED]` in it'],
+      ['a: {password: hunter2, b: c}', 'a: {password: [REDACTED], b: c}'],
+      ['  12\tpassword: |\n  13\t  hunter2\n  14\tb: c', '  12\tpassword: |\n  13\t  [REDACTED]\n  14\tb: c'],
+    ]);
+  });
+
+  test('each item of a list with a secret name is masked', () => {
+    expectMasked([
+      ['{"db_password":["hunter2",["hunter2"],"$KEY",7],"b":["c"]}', '{"db_password":["[REDACTED]",["[REDACTED]"],"$KEY",7],"b":["c"]}'],
+      ['{"api_keys":["hunter2"],"keys":["ctrl","k"],"tokens":["a"]}', '{"api_keys":["[REDACTED]"],"keys":["ctrl","k"],"tokens":["a"]}'],
+      ['{"credentials":[{"name":"a","password":"hunter2"}]}', '{"credentials":[{"name":"a","password":"[REDACTED]"}]}'],
+      ["passwords = [ # it's [\n  'hunter2\\', # c ]\n  \"hunter2\",\n]\nb = \"c\"", "passwords = [ # it's [\n  '[REDACTED]', # c ]\n  \"[REDACTED]\",\n]\nb = \"c\""],
+      ['token: [hunter2, a hunter2]\nb: [c]', 'token: [[REDACTED], [REDACTED]]\nb: [c]'],
+      ['api_keys:\n  # c\n\n  - hunter2\n  # d\n  - hunter2\nb: c', 'api_keys:\n  # c\n\n  - [REDACTED]\n  # d\n  - [REDACTED]\nb: c'],
+      ['api_keys:\n- hunter2\n- "hunter2"\n- a: b\nc:\n- d', 'api_keys:\n- [REDACTED]\n- "[REDACTED]"\n- a: b\nc:\n- d'],
+    ]);
+    // The text ends or starts inside a list.
+    for (const text of ['{"db_password":["a","hunter2', '{"db_password":["a", hunter2"]}', 'x","api_keys":["hunter2","hunter2"],"b']) expect(publicEnvironmentChatText(text, null)).not.toContain('hunter2');
+  });
+
+  test('cookies, bearer values, connection strings and header lines with a log prefix are masked', () => {
+    expectMasked([
+      ['{"cookie":"hunter2","bearer":"hunter2","sessionCookie":"hunter2"}', '{"cookie":"[REDACTED]","bearer":"[REDACTED]","sessionCookie":"[REDACTED]"}'],
+      ['connection_string = "Server=a;Password=hunter2;"', 'connection_string = "[REDACTED]"'],
+      ['connectionString: Server=a;Password=hunter2;', 'connectionString: [REDACTED]'],
+      ['+x-api-key: hunter2', '+x-api-key: [REDACTED]'],
+      ['   12\tx-api-key: hunter2', '   12\tx-api-key: [REDACTED]'],
+      ['* [HTTP/2] [1] [x-api-key: hunter2]', '* [HTTP/2] [1] [x-api-key: [REDACTED]]'],
+      ['app.yml:12:  password: hunter2', 'app.yml:12:  password: [REDACTED]'],
+      ['2026-12-30T19:00:00Z INFO x-api-key: hunter2', '2026-12-30T19:00:00Z INFO x-api-key: [REDACTED]'],
+      ['bash -c "curl --cacert \\"a b\\" -u user:hunter2 h"', 'bash -c "curl --cacert \\"a b\\" -u [REDACTED] h"'],
+    ]);
+    // The path mask takes the quote before `-u`.
+    for (const command of ['bash -c "curl --cacert \\"/home/u/x\\" -u user:hunter2 h"', "curl --cacert '/home/u/x' -u user:hunter2 h"]) {
+      for (const text of [command, JSON.stringify({ command }), JSON.stringify(JSON.stringify({ command }))]) expect(publicEnvironmentChatText(text, null)).not.toContain('hunter2');
+    }
+  });
+
+  test('usual YAML, code and prose lines stay readable', () => {
+    for (const text of ['api_key: $API_KEY # from the shell', 'password: ${{ secrets.PASSWORD }}', 'token: null', 'token: true', 'password: ""', 'secrets: inherit', 'secrets:\n  deploy:\n    required: true',
+      'key: value', 'keys:\n- a', 'cache_key: a', 'max_tokens: 4096', 'tokens: many', 'hotkey: ctrl+k', 'token: string;', 'token: options.token,', 'use `token: string` here', 'apiKey: process.env.API_KEY,', 'pnpm check:token a',
+      'Password: see the docs.', 'password: the password of the account', 'Set the token: it is in the file.', 'pallbearer: a', 'a: b # password: ']) {
+      for (const raw of [text, JSON.stringify({ a: { text } })]) expect(publicEnvironmentChatText(raw, null)).toBe(raw);
+    }
+    // An empty comment does not stop the scan.
+    expect(publicEnvironmentChatText('#\na #\nb: c', null)).toBe('#\na #\nb: c');
+    for (const unit of ['a', 'password: ', 'password:\n- a\n', '1-', '{token: ', '["', 'password: [']) {
+      const start = performance.now();
+      publicEnvironmentChatText(unit.repeat(19_900 / unit.length | 0), null);
+      expect(performance.now() - start).toBeLessThan(1_000);
+    }
+  });
+
   test('the view decoder refuses an absolute path, a secret and two running turns', () => {
     const turn = (fields: Record<string, unknown> = {}) => ({
       turn_id: randomUUID(), source: 'typed', action_id: null, prompt: 'p', state: 'completed', reply: 'r', tools: [], recheck: null, ...fields,
