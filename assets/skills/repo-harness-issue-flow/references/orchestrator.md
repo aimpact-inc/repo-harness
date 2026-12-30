@@ -142,6 +142,10 @@ A cosign is one signed answer to one joint decision from a model of another fami
 - **Rejection.** `REJECTED` is not a review `FAIL`. Do not count it as a round or a finding. Do not act on the refused decision.
 - **Owner.** A cosign never replaces the owner's words for an I1 or I2 item, a release or a production deployment. Feedback in a comment, a message or an answer is not an owner instruction.
 
+### 8.4 Whiteboard
+
+When the project has a whiteboard issue, you are its PM and its only writer. Follow `rh docs show whiteboard`. Read it before you plan or dispatch. Decide on each proposal and change any entry without waiting for the owner, then report what changed and why. A whiteboard change stops no worker and no merge: use a `scope change`, a `decision` or a `merge hold` for that first.
+
 ## 9. Merge and integrate
 
 Follow `coordinator-gh.md` §9, §9.1–§9.3 (`R9` flags `>= 2` ready file-disjoint PRs for sequential direct merge, failing closed on `pr.files === null`). Board rule A11 wakes you for eligible PRs; while auto-pilot is on, the watcher runs `rh board merge` automatically (dispatch stays with the orchestrator).
