@@ -55,15 +55,10 @@ export function npmPackages(root) {
   return [...found.values()];
 }
 
-/** The workspace that `nsh package` generated and built for the native modules. */
-function nshWorkspace() {
-  const manifests = readdirSync(join(desktop, ".nsh"), { withFileTypes: true }).filter(entry => entry.isDirectory())
-    .map(entry => join(desktop, ".nsh", entry.name, "Cargo.toml")).filter(existsSync);
-  if (manifests.length !== 1) throw new Error(`Expected one Cargo workspace below desktop/.nsh, found ${manifests.length}`);
-  return manifests[0];
-}
+// NSH generates this Cargo workspace for the native modules and builds the release runner from it.
+const workspace = join(desktop, ".nsh/rust/Cargo.toml");
 
-export function writeLicenses(out, packages = [...cargoPackages(nshWorkspace()), ...npmPackages(desktop)]) {
+export function writeLicenses(out, packages = [...cargoPackages(workspace), ...npmPackages(desktop)]) {
   mkdirSync(out);
   const index = packages.map(({ files, local, ...pkg }) => {
     const dir = `${pkg.kind}/${pkg.name.replace("/", "+")}-${pkg.version}`;
