@@ -4,7 +4,6 @@ title: Surface contract for read-only projections of core state
 decidedAt: 2026-11-02
 appliesTo:
   - capability.runtime-harness.operator
-  - capability.runtime-harness.mcp-sidecar
   - capability.organization.task-fleet
 ---
 
@@ -40,7 +39,7 @@ datum has one authority, one reader, and one projection.
 
 | Datum | Authority | Projection |
 |---|---|---|
-| Workflow state of a repository | `resolveEffectiveStateReadOnly` → `EffectiveStateV2`, decoded by `decodeEffectiveState` (`src/core/state/types.ts`) | `CompactEffectiveState` (`src/cli/mcp/state-tools.ts`) |
+| Workflow state of a repository | `resolveEffectiveStateReadOnly` → `EffectiveStateV2`, decoded by `decodeEffectiveState` (`src/core/state/types.ts`) | the same type (`CompactEffectiveState` retired with `rh mcp`) |
 | Board of one parent issue | `collectBoard` (`src/effects/board/collect.ts`) → `BoardV1`, decoded by `decodeBoard` (`src/core/board/board.ts`) | the same type |
 | Merge readiness of one pull request | `collectPullRequestMergeReadiness` → `PullRequestReadinessV2` (`src/core/publication/merge-readiness.ts`) | the same type |
 | Registered repositories and access mode | `readRepoHarnessRegistryStrictSnapshot` (`src/effects/repo-registry.ts`) | registry entries without absolute paths |

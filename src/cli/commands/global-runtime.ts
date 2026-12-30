@@ -33,7 +33,7 @@ import { commandEnv, finalizeRuntimeResult, homeDir, hostIds, withProcessEnv } f
 import { readSkillSurfaceCatalog } from '../../effects/skill-catalog';
 import type { GlobalRuntimeOptions, GlobalRuntimeResult, GlobalRuntimeStep } from './global-runtime/types';
 
-export type { CandidateHandoffContext, GlobalRuntimeOptions, GlobalRuntimeResult, GlobalRuntimeStep, McpLocalConfigCheck } from './global-runtime/types';
+export type { CandidateHandoffContext, GlobalRuntimeOptions, GlobalRuntimeResult, GlobalRuntimeStep } from './global-runtime/types';
 export { BUN_BOOTSTRAP_STEP, MIN_BUN_VERSION, bunVersionIsSupported } from './global-runtime/bun-runtime';
 export { findInstalledPackageRoot, readPackageManifest, reconcileManagedArchctx, recordValue, verifyInstalledManagedRuntime } from './global-runtime/managed-runtime';
 export type { PackageManifest } from './global-runtime/managed-runtime';
@@ -102,15 +102,6 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
   const piSelected = plugins.includes('pi');
   const updateMode = opts.updateMode === true;
   const steps: GlobalRuntimeStep[] = [];
-
-  // Before any host write, Bun upgrade included: a refused file stops the update and changes nothing.
-  if (updateMode) {
-    const step = 'check MCP local config';
-    const mcp = !plugins.includes('mcp') ? { status: 'skipped' as const, detail: 'mcp plugin not selected' }
-      : opts.mcpLocalConfigCheck?.(env) ?? { status: 'skipped' as const, detail: 'no MCP local config check was given' };
-    steps.push({ step, ...mcp });
-    if (mcp.status === 'failed') return finalizeRuntimeResult(steps);
-  }
 
   if (profile === 'cloud') {
     const step = 'retire Claude hook adapters';

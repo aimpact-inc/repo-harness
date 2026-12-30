@@ -56,19 +56,17 @@ describe("Environment overview values", () => {
     expect(rows({}, { deep: [], normal: [], fast: [], frontend: [] })[1]).toBe(none);
   });
 
-  test("the MCP row counts repositories, and a paused relay is not a missing one", () => {
-    const rows = (count: number, reason: string) => extraRows(null, {
+  test("a paused relay is not a missing one", () => {
+    const rows = (reason: string) => extraRows(null, {
       kind: "ready", refreshFailed: false,
       snapshot: {
-        mcp: { state: "ok", doctor: { registered_repo_count: count } }, notify: { state: "unavailable", reason },
+        notify: { state: "unavailable", reason },
       } as unknown as BotAccessSnapshotV1,
     }).slice(2).map((row) => [row.tone, row.value]);
-    expect(rows(3, "relay_stopped")).toEqual([
-      ["success", translate("en", "console.env.mcp.ok", { count: 3 })],
+    expect(rows("relay_stopped")).toEqual([
       ["warning", translate("en", "console.env.notify.paused")],
     ]);
-    expect(rows(0, "notify_session_missing")).toEqual([
-      ["muted", translate("en", "console.env.mcp.off")],
+    expect(rows("notify_session_missing")).toEqual([
       ["muted", translate("en", "console.env.notify.off")],
     ]);
   });

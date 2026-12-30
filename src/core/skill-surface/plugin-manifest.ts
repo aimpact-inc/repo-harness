@@ -9,7 +9,6 @@
 export const PLUGIN_IDS = [
   "architecture",
   "cross-review",
-  "mcp",
   "operator",
   "peer-runtime",
   "pi",
@@ -19,7 +18,7 @@ export const PLUGIN_IDS = [
 export type PluginId = (typeof PLUGIN_IDS)[number];
 
 /** Removed plugin ids filtered out of existing on-disk install-state.json snapshots. */
-export const RETIRED_PLUGIN_IDS = ["colab", "strategy-memory"] as const;
+export const RETIRED_PLUGIN_IDS = ["colab", "mcp", "strategy-memory"] as const;
 
 export function isRetiredPluginId(value: unknown): boolean {
   return typeof value === "string" && (RETIRED_PLUGIN_IDS as readonly string[]).includes(value);
@@ -45,7 +44,6 @@ export function isInstallProfile(value: unknown): value is InstallProfile {
 export const PLUGIN_TIERS: Readonly<Record<PluginId, SkillTier>> = {
   architecture: "hard-dependency",
   "cross-review": "hard-dependency",
-  mcp: "hard-dependency",
   operator: "hard-dependency",
   "peer-runtime": "hard-dependency",
   pi: "hard-dependency",
@@ -84,7 +82,7 @@ export const HOST_PROGRAM_PLUGINS = ["pi"] as const satisfies readonly PluginId[
  * Command plugins have no owner probe row. Their commands can run on every
  * target; any provider skill still installs only on its declared hosts.
  */
-export const COMMAND_PLUGINS = ["mcp", "operator", "peer-runtime"] as const satisfies readonly PluginId[];
+export const COMMAND_PLUGINS = ["operator", "peer-runtime"] as const satisfies readonly PluginId[];
 
 export function isCommandPlugin(id: PluginId): id is (typeof COMMAND_PLUGINS)[number] {
   return (COMMAND_PLUGINS as readonly PluginId[]).includes(id);

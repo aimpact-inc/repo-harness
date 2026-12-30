@@ -17,7 +17,7 @@ import { MIGRATE_AUTOPILOT_STEP, MIGRATE_SEATS_STEP } from './commands/global-ru
 import { assertCandidateReconciliationReceipt, assertInstalledAdapterProjection, CANDIDATE_RECONCILIATION_PROTOCOL, CLOUD_MAINTENANCE_HANDOFF_ENV, STAGED_SKILLS_HANDOFF_ENV, candidatePackageIdentity, consumeCandidateReconciliationCapability, parseCandidateRequest, routeRegistryDigest, type CandidateReconciliationReceipt } from './commands/candidate-reconciliation';
 import { applyInstallSelection, rollbackRuntimeHostConfig, prepareInParentTransaction, requireInstallState, resolveRecordedSelection } from './installer/install-profile';
 import { commandPluginRepairLines } from './installer/selection-lines';
-import { mcpLocalConfigCheck, refusedPaths, registerArchitecturePlugin, selectionLines } from './runtime-transaction';
+import { refusedPaths, registerArchitecturePlugin, selectionLines } from './runtime-transaction';
 
 function candidateSourceRoot(): string {
   return realpathSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..'));
@@ -98,7 +98,6 @@ export function runCandidateRuntimeReconciliation(
       reportLanguage: request.report_language,
       overrides: request.overrides,
       updateMode: true,
-      mcpLocalConfigCheck,
     });
     if (runtime.exitCode !== 0) {
       throw new Error(`candidate reconciliation failed: ${runtime.lines.join('; ')}`);

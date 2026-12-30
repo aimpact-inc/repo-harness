@@ -3,7 +3,6 @@ import { getJson } from "../../api/client";
 import {
   decodeBotAccessSnapshot,
   type BotAccessSnapshotV1,
-  type BotAttribution,
 } from "@rh/core/operator/bot-access";
 
 export type BotAccessReason =
@@ -75,24 +74,3 @@ export function createBotAccess(
   });
   return state;
 }
-
-export type BotLabel =
-  | { readonly kind: "registered"; readonly name: string }
-  | { readonly kind: "unregistered" }
-  | { readonly kind: "unknown" };
-
-export function botLabel(snapshot: BotAccessSnapshotV1, bot: BotAttribution): BotLabel {
-  if (bot.state === "unregistered") return { kind: "unregistered" };
-  if (bot.state === "unavailable") return { kind: "unknown" };
-  const record =
-    snapshot.bots.state === "ok"
-      ? snapshot.bots.bots.find((entry) => entry.bot_id === bot.bot_id)
-      : undefined;
-  return { kind: "registered", name: record?.name ?? bot.bot_id };
-}
-
-/** What an MCP client runs over stdio; one server answers for every registered repository. */
-export const MCP_SERVE_COMMAND = "rh mcp serve";
-export const MCP_DOCTOR_COMMAND = "rh mcp doctor";
-export const MCP_ACCESS_COMMAND =
-  "rh mcp access set --repo <repo-path> --mode read_only|read_write";

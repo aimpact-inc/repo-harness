@@ -7,7 +7,6 @@ import { delimiter, dirname, join, relative } from 'path';
 import { spawnSync } from 'child_process';
 import { PassThrough, Writable } from 'stream';
 import { createHash } from 'crypto';
-import { checkMcpLocalConfigFile } from '../../src/cli/mcp/local-config-check';
 import { HERDR_CORE_STEP, reconcileManagedArchctx, runGlobalRuntimeSetup, verifyInstalledManagedRuntime } from '../../src/cli/commands/global-runtime';
 import { HERDR_SKILL_STEP } from '../../src/cli/commands/herdr-skill';
 import { migrateSeatsConfiguration } from '../../src/effects/board/seats-dispatch/seats-migration';
@@ -60,7 +59,7 @@ const ARCHCTX_PIN = dependencies.archctx;
 const ARCHCTX_CONTRACTS_PIN = dependencies['archctx-contracts'];
 const { packageName: CODE_FACTS_GRAMMAR_PKG, version: CODE_FACTS_GRAMMAR_PIN } = productVersionManifest().runtime.codeFacts.grammars;
 const CLI = join(ROOT, 'src/cli/index.ts');
-const FULL_PLUGINS = ['architecture', 'cross-review', 'mcp', 'operator', 'peer-runtime', 'platform', 'product'] as const;
+const FULL_PLUGINS = ['architecture', 'cross-review', 'operator', 'peer-runtime', 'platform', 'product'] as const;
 
 test('bun fixture writes reject paths and symlinks outside their own temporary root', () => {
   const temporary = mkdtempSync(join(process.platform === 'darwin' ? '/tmp' : tmpdir(), 'repo-harness-bun-guard-'));
@@ -662,42 +661,6 @@ test('update keeps one exact configuration backup for update migrations, skips u
       } finally { rmSync(home, { recursive: true, force: true }); }
     }
   } finally { clock.mockRestore(); }
-});
-
-test('update preflight stops on a refused mcp.local.json before the seats write and quotes no file content', () => {
-  const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-mcp-preflight-'));
-  const home = join(tmp, 'home');
-  const fakeBin = join(tmp, 'bin');
-  try {
-    mkdirSync(join(home, '.repo-harness'), { recursive: true });
-    mkdirSync(fakeBin, { recursive: true });
-    const bunLog = join(tmp, 'bun.log');
-    writeExecutable(tmp, join(fakeBin, 'bun'), `#!/bin/bash\nprintf '%s\\n' "$*" >> "${bunLog}"\nif [[ "\${1:-}" == "--version" ]]; then echo 1.3.14; fi\nexit 0\n`);
-    const config = join(home, '.repo-harness', 'config.json');
-    writeFileSync(config, JSON.stringify({ seats: { ...DEFAULT_SEATS_CONFIG, 'gatekeeper-fallback': undefined } }));
-    const before = readFileSync(config, 'utf8');
-    const run = () => runGlobalRuntimeSetup({
-      sourceRoot: ROOT, cwd: tmp, plugins: ['mcp'], mcpLocalConfigCheck: checkMcpLocalConfigFile, installCli: false, updateMode: true, syncSkill: false, hostAdapters: false, externalSkills: false,
-      env: { ...sanitizedChildEnv(home), HOME: home, REPO_HARNESS_HOME: join(home, '.repo-harness'), BUN_INSTALL: join(home, '.bun'), PATH: `${fakeBin}:${process.env.PATH ?? ''}`, REPO_HARNESS_BUN_EXECUTABLE: join(fakeBin, 'bun') },
-    });
-    const mcp = join(home, '.repo-harness', 'mcp.local.json');
-    writeFileSync(mcp, '{"version":2,"permissions":{"allowedRoots":["/private/secret-root"]}}');
-    const refused = run();
-    expect(refused.exitCode).toBe(1);
-    expect(refused.steps.at(-1)).toMatchObject({ step: 'check MCP local config', status: 'failed', detail: expect.stringContaining('unsupported version; set "version": 3.') });
-    expect(refused.steps.some(step => step.step === 'migrate seats configuration')).toBe(false);
-    expect(readFileSync(config, 'utf8')).toBe(before);
-    expect(existsSync(bunLog)).toBe(false);
-    writeFileSync(mcp, '{"version":3,"permissions":{"allowedRoots":"/private/secret-root"}}');
-    expect(run().stdout).toContain('permissions.allowedRoots must be an array');
-    writeFileSync(mcp, '{"version":["/private/secret-root"]}');
-    expect(run().stdout).not.toContain('secret-root');
-    writeFileSync(mcp, '{"allowedRoots": ["/private/secret-root"] oops');
-    const malformed = run();
-    expect(malformed.exitCode).toBe(1);
-    expect(malformed.stdout).toContain('the file is not valid JSON.');
-    expect(malformed.stdout).not.toContain('secret-root');
-  } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 
 // An explicit list never grows, so a host `pi` on the developer PATH cannot change the recorded selection.
@@ -2683,14 +2646,6 @@ exit 0
         status: 'ok',
         detail: expect.stringContaining('scope=partial'),
       });
-      expect(result.steps.find((step: { step: string }) => step.step === 'check MCP local config')).toMatchObject({ status: 'skipped' });
-      writeFileSync(join(home, '.repo-harness', 'mcp.local.json'), '{"version":2,"permissions":{"allowedRoots":["/private/secret-root"]}}');
-      const refused = runUpdate();
-      expect(refused.status).toBe(1);
-      const refusedSteps: { step: string; status: string; detail?: string }[] = JSON.parse(refused.stdout).steps;
-      expect(refusedSteps.at(-1)).toMatchObject({ step: 'check MCP local config', status: 'failed', detail: expect.stringContaining('unsupported version; set "version": 3.') });
-      expect(refused.stdout).not.toContain('secret-root');
-      expect(refusedSteps.some(step => step.step === 'migrate seats configuration')).toBe(false);
       expect(existsSync(join(home, '.repo-harness', 'config.json'))).toBe(true);
       expect(existsSync(join(repo, '.ai'))).toBe(false);
       expect(existsSync(join(repo, 'tasks'))).toBe(false);

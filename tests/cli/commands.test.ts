@@ -287,8 +287,6 @@ describe("rh commands", () => {
     expect(plugins.get("arch module list")).toBe("architecture");
     expect(plugins.get("herdr notify start")).toBe("peer-runtime");
     expect(plugins.get("review publish")).toBe("core");
-    expect(plugins.get("mcp serve")).toBe("mcp");
-    expect(plugins.get("mcp access set")).toBe("core");
   });
 
   test("BBS read-only commands register their environment, options and core output limits", async () => {

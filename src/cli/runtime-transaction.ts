@@ -1,7 +1,7 @@
 /**
  * The global runtime host transactions: install bootstrap, selection
  * projection, update refresh and their rollback. They load the architecture
- * and MCP plugin code lazily, so this module stays with the composition root.
+ * plugin code lazily, so this module stays with the composition root.
  */
 import { randomBytes } from 'crypto';
 import { existsSync, lstatSync } from 'fs';
@@ -15,7 +15,7 @@ import { adoptReleasedHooks } from './installer/released-hook-adoption';
 import { requireHome } from '../effects/repo-harness-home';
 import { parsePluginList, selectionLabel, type PluginId, type PluginSelection } from '../core/skill-surface/plugin-manifest';
 import { registerArchitecturePorts } from '../core/architecture/contracts';
-import { reconciledByCandidate, runGlobalRuntimeSetup, type GlobalRuntimeOptions, type GlobalRuntimeResult, type McpLocalConfigCheck } from './commands/global-runtime';
+import { reconciledByCandidate, runGlobalRuntimeSetup, type GlobalRuntimeOptions, type GlobalRuntimeResult } from './commands/global-runtime';
 import { parseReportLanguageFlag } from './installer/global-context';
 import { publishCandidateReconciliationCapability } from './commands/candidate-reconciliation';
 import { sha256Prefixed } from '../core/evidence/sha256';
@@ -46,9 +46,6 @@ export function registerArchitecturePlugin(): void {
   registerArchitecturePorts({ ...ARCHITECTURE_PROVIDERS, setup: ARCHITECTURE_SETUP_PROVIDER });
   architectureRegistered = true;
 }
-
-/** Update's MCP preflight: loaded here and only when core calls it, which it does for a selected mcp plugin. */
-export const mcpLocalConfigCheck: McpLocalConfigCheck = env => (require('./mcp/local-config-check') as typeof import('./mcp/local-config-check')).checkMcpLocalConfigFile(env);
 
 export interface GlobalRuntimeCommandOptions {
   target: string;
@@ -274,7 +271,7 @@ export function runTransactionalRuntimeRefresh(
     try {
       cleanup = retirement && applyAntigravitySeatAgentRetirement(retirement, transactionEnv, transaction.backup_root);
       result = withHostConfigFileTransaction(transaction.backup_root, () =>
-        setup({ ...options, profile, plugins, runtimeLock: lock, transaction: transaction.backup_root, candidateHandoff: candidateHandoffContext(transaction, lock), mcpLocalConfigCheck }));
+        setup({ ...options, profile, plugins, runtimeLock: lock, transaction: transaction.backup_root, candidateHandoff: candidateHandoffContext(transaction, lock) }));
     } catch (error) {
       rollbackRuntimeTransaction(transaction, error);
       throw error;

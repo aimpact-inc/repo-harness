@@ -35,11 +35,7 @@ export interface GlobalRuntimeOptions {
   overrides?: OverrideSelection;
   /** Internal-only capability proving that the caller owns the outer transaction. */
   candidateHandoff?: CandidateHandoffContext;
-  mcpLocalConfigCheck?: McpLocalConfigCheck;
 }
-
-/** The mcp plugin's read-only check of its local config; its code is loaded only by the CLI root. A refusal detail holds no file content. */
-export type McpLocalConfigCheck = (env: NodeJS.ProcessEnv) => { readonly status: 'ok' | 'skipped' | 'failed'; readonly detail: string };
 
 export interface GlobalRuntimeStep {
   /** The host path that the gate refused to replace; the selection commit counts the user's copy as present. */

@@ -344,24 +344,18 @@ describe('retention command', () => {
     expect(statSync(join(root, DEFAULT_ARCHIVE_ROOT, '.ai/harness/checks/old.log')).isFile()).toBe(true);
   });
 
-  test('--json lists every harness storage root with its retention rule, and the MCP logs only for a selected plugin', () => {
+  test('--json lists every harness storage root with its retention rule', () => {
     const root = fixture();
-    const listRoots = (plugins: readonly PluginId[]) => {
-      const env = pluginSelectionEnv(plugins); roots.push(env.HOME!);
-      const result = spawnSync(process.execPath, [join(import.meta.dir, '../../src/cli/index.ts'), 'retention', '--repo', root, '--json'], { cwd: root, encoding: 'utf8', env });
-      expect(result.status).toBe(0);
-      return JSON.parse(result.stdout) as { roots: { path: string; rule: string; detail: string }[] };
-    };
-    const report = listRoots(['mcp']);
+    const env = pluginSelectionEnv([]); roots.push(env.HOME!);
+    const result = spawnSync(process.execPath, [join(import.meta.dir, '../../src/cli/index.ts'), 'retention', '--repo', root, '--json'], { cwd: root, encoding: 'utf8', env });
+    expect(result.status).toBe(0);
+    const report = JSON.parse(result.stdout) as { roots: { path: string; rule: string; detail: string }[] };
     expect(report.roots.map((entry) => [entry.path, entry.rule])).toEqual([
       ['.ai/harness/checks', 'archive'],
       ['.ai/harness/runs', 'archive'],
       ['.ai/harness/backups/fs-transaction', 'archive'],
       [DEFAULT_ARCHIVE_ROOT, 'delete'],
       ['.ai/harness/runs/hook-events.jsonl', 'rotate'],
-      ['.ai/harness/mcp/metrics.jsonl', 'rotate'],
-      ['.ai/harness/mcp/trace.jsonl', 'rotate'],
-      ['.ai/harness/mcp/audit.log', 'rotate'],
       ['~/.repo-harness/packages', 'rotate'],
       ['~/.repo-harness/upgrade-cleanup.log.jsonl', 'rotate'],
       ['.ai/harness/runs/task-agents', 'keep'],
@@ -374,6 +368,5 @@ describe('retention command', () => {
     ]);
     expect(report.roots.find((entry) => entry.rule === 'delete')?.detail).toBe('archived entries are deleted 90 days after their newest write');
     expect(report.roots[0]?.detail).toBe(`check-logs move to ${DEFAULT_ARCHIVE_ROOT} after 30 days`);
-    expect(listRoots([]).roots.map(entry => entry.path)).toEqual(report.roots.map(entry => entry.path).filter(path => !path.startsWith('.ai/harness/mcp/')));
   });
 });
