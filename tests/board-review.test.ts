@@ -2623,7 +2623,6 @@ test('planReview does not stall on missing ## Acceptance check bullets while sti
   ): BoardV1 => ({
     ...board(prs),
     path_owners: { status: 'observed', owners: [] },
-    review_scope_line_limit: 1500,
     review_i3_paths: [],
     issue_bodies,
   }) as unknown as BoardV1;
@@ -2648,7 +2647,7 @@ test('planReview does not stall on missing ## Acceptance check bullets while sti
     .toMatchObject({ action: 'skip', reason: 'accepted' });
 });
 
-test('planReview flags scope_growth only for unlisted high-risk paths and incomplete high-risk evidence while allowing ordinary cross-module and large diffs', () => {
+test('planReview flags scope_growth for unlisted high-risk paths and evidence_unavailable for incomplete high-risk evidence while allowing ordinary cross-module and large diffs', () => {
   const itemWithLabels = (number: number, labels: readonly string[]) => ({ number, labels, merge_hold: { status: 'none' as const } });
   const owner = (path: string, capability: string | null) => capability === null
     ? { path, status: 'unowned' as const }
@@ -2661,7 +2660,6 @@ test('planReview flags scope_growth only for unlisted high-risk paths and incomp
       readonly owners?: readonly ReturnType<typeof owner>[];
       readonly path_owners?: BoardV1['path_owners'];
       readonly issue_bodies?: BoardV1['issue_bodies'];
-      readonly review_scope_line_limit?: number | null;
       readonly review_i3_paths?: readonly string[] | null;
       readonly generated_artifact_paths?: readonly string[];
     } = {},
@@ -2670,7 +2668,6 @@ test('planReview flags scope_growth only for unlisted high-risk paths and incomp
     repository: extra.repository ?? 'o/r',
     items: extra.items ?? [itemWithLabels(10, ['module:capability.organization.board', 'tier:medium'])],
     path_owners: extra.path_owners ?? { status: 'observed', owners: extra.owners ?? [] },
-    review_scope_line_limit: extra.review_scope_line_limit === undefined ? 1500 : extra.review_scope_line_limit,
     review_i3_paths: extra.review_i3_paths === undefined ? [] : extra.review_i3_paths,
     ...(extra.generated_artifact_paths === undefined ? {} : { generated_artifact_paths: extra.generated_artifact_paths }),
     issue_bodies: extra.issue_bodies ?? { '10': { status: 'observed', body: '## Goal\nBoard change.' } },
@@ -2691,7 +2688,7 @@ test('planReview flags scope_growth only for unlisted high-risk paths and incomp
     })[0]!;
   };
 
-  // Ordinary cross-module edits, large diffs, missing file_additions, unavailable path_owners, and invalid scope_line_limit all pass without scope_growth.
+  // Ordinary cross-module edits, large diffs, missing file_additions, and unavailable path_owners pass without scope_growth.
   expect(runPlan({
     files: ['src/core/board/review.ts', 'src/effects/terminal/runtime-closeout.ts'],
     file_additions: { 'src/core/board/review.ts': 2500, 'src/effects/terminal/runtime-closeout.ts': 500 },
@@ -2700,7 +2697,6 @@ test('planReview flags scope_growth only for unlisted high-risk paths and incomp
       owner('src/core/board/review.ts', 'capability.organization.board'),
       owner('src/effects/terminal/runtime-closeout.ts', 'capability.runtime-harness.task-agent-host'),
     ],
-    review_scope_line_limit: null,
   })).toMatchObject({ action: 'start' });
 
   expect(runPlan({
@@ -2824,17 +2820,17 @@ test('planReview flags scope_growth only for unlisted high-risk paths and incomp
   expect(runPlan({ ...scopeFailPr, head_sha: OLD }, scopeFailBoard, page(), signed)).toMatchObject(blocked);
   expect(runPlan({ ...scopeFailPr, number: 43 }, scopeFailBoard, page(), signed)).toMatchObject(blocked);
   expect(runPlan(scopeFailPr, { repository: 'o/other' }, page(), signed)).toMatchObject(blocked);
-  expect(runPlan(scopeFailPr, { issue_bodies: { '10': { status: 'unavailable', reason: 'read failed' } } }, page(), signed)).toMatchObject(blocked);
-  expect(runPlan(scopeFailPr, { review_i3_paths: null }, page(), signed)).toMatchObject(blocked);
+  expect(runPlan(scopeFailPr, { issue_bodies: { '10': { status: 'unavailable', reason: 'read failed' } } }, page(), signed)).toMatchObject({ action: 'skip', reason: 'evidence_unavailable' });
+  expect(runPlan(scopeFailPr, { review_i3_paths: null }, page(), signed)).toMatchObject({ action: 'skip', reason: 'evidence_unavailable' });
 
   const renamed = { ...scopeFailPr, rename_sources: [sourcePath], tier: 'high', second_review: 'pending' } as const;
   expect(runPlan(renamed, scopeFailBoard, page(), signed)).toMatchObject(blocked);
   expect(seatsOf(runPlan(renamed, scopeFailBoard, page(), cosign([path, sourcePath])))).toEqual(['gatekeeper', 'reviewer']);
 
-  // Incomplete files, rename_sources, or review_i3_paths fail closed with scope_growth.
-  expect(runPlan({ files: null })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
-  expect(runPlan({ files: ['src/core/board/review.ts'], rename_sources: null })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
-  expect(runPlan({ files: ['src/core/board/review.ts'] }, { review_i3_paths: null })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+  // Incomplete files, rename_sources, or review_i3_paths fail closed with evidence_unavailable.
+  expect(runPlan({ files: null })).toMatchObject({ action: 'skip', reason: 'evidence_unavailable' });
+  expect(runPlan({ files: ['src/core/board/review.ts'], rename_sources: null })).toMatchObject({ action: 'skip', reason: 'evidence_unavailable' });
+  expect(runPlan({ files: ['src/core/board/review.ts'] }, { review_i3_paths: null })).toMatchObject({ action: 'skip', reason: 'evidence_unavailable' });
 
   // Declared I3 paths outside fixed prefixes pass when named in issue body and skip when unlisted or only in Out of scope.
   for (const i3Path of ['package.json', '.ai/harness/policy.json']) {

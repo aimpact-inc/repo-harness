@@ -391,8 +391,6 @@ export interface BoardV1 {
   readonly autopilot?: AutopilotMergeGateV1;
   readonly autopilot_external_blockers?: readonly BoardExternalBlockerV1[];
   readonly decisions?: readonly DecisionCommentV1[];
-  /** `review.scope_line_limit` on the default branch (default 1500); null when unreadable or invalid. */
-  readonly review_scope_line_limit?: number | null;
   /** `review.i3_paths` on the default branch; null when unreadable or invalid. */
   readonly review_i3_paths?: readonly string[] | null;
   /** Declared `publication.generated_artifacts.paths` globs excluded from product-line counts. */
@@ -437,7 +435,6 @@ export interface BoardInputV1 {
   readonly autopilot_external_blockers?: readonly BoardExternalBlockerV1[];
   /** Complete thread reads when the short window cannot establish a visible merge hold. */
   readonly hold_comments?: ReadonlyMap<number, BoardCommentPageV1>;
-  readonly review_scope_line_limit?: number | null;
   readonly review_i3_paths?: readonly string[] | null;
   readonly generated_artifact_paths?: readonly string[];
   readonly issue_bodies?: Readonly<Record<string, BoardIssueBodyStateV1>>;

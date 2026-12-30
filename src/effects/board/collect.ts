@@ -47,7 +47,6 @@ import {
   fixDeltaFiles,
   generatedArtifactPaths,
   i3Paths,
-  reviewScopeLineLimit,
   tierEvidence,
 } from './acceptance-gate/collect-review-evidence';
 import { execution, seatBranch, tooling } from './board-snapshot/collect-seat-observations';
@@ -288,7 +287,6 @@ function finalizeBoard(args: {
   readonly autopilot: ReturnType<typeof readAutopilotStateIfGitRepo> extends { state: infer S } | null ? S | null : never;
   readonly externalBlockers: Awaited<ReturnType<typeof readExternalBlockers>>;
   readonly reviewEvidence: BoardReviewEvidenceV1;
-  readonly scopeLineLimit: number | null;
   readonly i3: readonly string[] | null;
   readonly generatedPaths: readonly string[];
   readonly issueBodies: Readonly<Record<string, BoardIssueBodyStateV1>>;
@@ -316,7 +314,6 @@ function finalizeBoard(args: {
     autopilot: args.autopilot,
     ...(args.externalBlockers.length === 0 ? {} : { autopilot_external_blockers: args.externalBlockers }),
     review_evidence: args.reviewEvidence,
-    review_scope_line_limit: args.scopeLineLimit,
     review_i3_paths: args.i3,
     generated_artifact_paths: args.generatedPaths,
     issue_bodies: args.issueBodies,
@@ -384,7 +381,6 @@ async function readBoard(input: BoardCollectAsyncInput, resident: KeyedSources |
     dailyRun(gh, repository, parent.repository.default_branch),
   ]);
   const i3 = i3Paths(policy);
-  const scopeLineLimit = reviewScopeLineLimit(policy);
   const generatedPaths = generatedArtifactPaths(policy);
   const evidenceEntries = await mapConcurrent(open, BOARD_GH_CONCURRENCY, async read => {
     const hops = fixDeltaHopsFor(read);
@@ -425,7 +421,7 @@ async function readBoard(input: BoardCollectAsyncInput, resident: KeyedSources |
     ? await limitReadinessWorkers(() => collectResidentReadiness(input, sources, jobs, repositoryRestSeed))
     : collectOpenReadiness(input, syncGh, sources, jobs, repositoryRestSeed);
   const board = finalizeBoard({
-    input, observedAt, parent, policy, autopilot, externalBlockers, reviewEvidence, scopeLineLimit, i3, generatedPaths,
+    input, observedAt, parent, policy, autopilot, externalBlockers, reviewEvidence, i3, generatedPaths,
     issueBodies, pullRequests: reads, linked, readiness, requiredContextsMap, evidence, daily,
   });
   return { board, parent, bodies, pull_requests: reads };

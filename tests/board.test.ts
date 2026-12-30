@@ -9609,9 +9609,9 @@ test('collectBoard reads closed-issue bodies only for open non-Low unaccepted PR
     gh_runner: trackingGh(() => ({ status: 1, stdout: '', stderr: 'gh: HTTP 500' })),
   });
   expect(boardUnavailable.issue_bodies?.['1476']).toMatchObject({ status: 'unavailable' });
-  // Unavailable linked issue body still fails closed with scope_growth when the PR touches a high-risk path.
+  // Unavailable linked issue body fails closed with evidence_unavailable when the PR touches a high-risk path.
   expect(planReview({ board: boardUnavailable, comments: commentsMap, gatekeeper: gkRoute, reviewer: DEFAULT_SEATS_CONFIG.reviewer })
-    .find(entry => entry.pr === 1499)).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+    .find(entry => entry.pr === 1499)).toMatchObject({ action: 'skip', reason: 'evidence_unavailable' });
 });
 
 test('101-file PR paginates files + additions in both manual and auto-pilot modes, allows ordinary cross-module edits, and fails closed on page-2 high-risk paths, page-2 read failure, or invalid review.i3_paths', async () => {
@@ -9712,7 +9712,7 @@ test('101-file PR paginates files + additions in both manual and auto-pilot mode
       comments: new Map([[1491, { truncated: false, comments: [] }]]),
       gatekeeper: gkRoute,
       reviewer: DEFAULT_SEATS_CONFIG.reviewer,
-    }).find(entry => entry.pr === 1491)).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+    }).find(entry => entry.pr === 1491)).toMatchObject({ action: 'skip', reason: 'evidence_unavailable' });
   }
 
   const invalidI3Policy: GhAnswer = {
@@ -9739,7 +9739,7 @@ test('101-file PR paginates files + additions in both manual and auto-pilot mode
     comments: new Map([[1491, { truncated: false, comments: [] }]]),
     gatekeeper: gkRoute,
     reviewer: DEFAULT_SEATS_CONFIG.reviewer,
-  }).find(entry => entry.pr === 1491)).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+  }).find(entry => entry.pr === 1491)).toMatchObject({ action: 'skip', reason: 'evidence_unavailable' });
 });
 
 test('collectBoard uses REST rename sources in manual mode, preserves null on file read failure, and collects Refs-only slot scope (#3863/#3864 P1-03/P1-04)', async () => {
@@ -9787,7 +9787,7 @@ test('collectBoard uses REST rename sources in manual mode, preserves null on fi
   const failedRenameBoard = await renameInput({ status: 1, stdout: '', stderr: 'gh: HTTP 500' });
   expect(failedRenameBoard.pull_requests.find(entry => entry.number === 1491)?.rename_sources).toBeNull();
   expect(planReview({ board: failedRenameBoard, comments: new Map([[1491, { truncated: false, comments: [] }]]), gatekeeper: gkRoute, reviewer: DEFAULT_SEATS_CONFIG.reviewer })
-    .find(entry => entry.pr === 1491)).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+    .find(entry => entry.pr === 1491)).toMatchObject({ action: 'skip', reason: 'evidence_unavailable' });
 
   // P1-04: non-final `Refs #1476`-only PR collects `#1476` body without `#1474` parent, skipping checklist while enforcing scope.
   const refsInput = (issueBody: string, filePath = source, additions = 5) => replayInput({

@@ -7,7 +7,7 @@ import { protectedPathMatches } from '../../publication/required-check-coverage'
 import type { CosignReceiptV1, CosignSubjectV1 } from '../../review/cosign';
 import { commentId } from '../protocol-comments';
 
-export type ReviewSkipReason = 'not_open' | 'draft' | 'ci_not_green' | 'accepted' | 'acceptance_unknown' | 'scope_growth' | 'started' | 'launch_circuit_broken' | 'writer_family_unknown' | 'review_family_unavailable' | 'plan_hold' | 'plan_unavailable' | 'merge_hold' | 'review_round_cap';
+export type ReviewSkipReason = 'not_open' | 'draft' | 'ci_not_green' | 'accepted' | 'acceptance_unknown' | 'scope_growth' | 'evidence_unavailable' | 'started' | 'launch_circuit_broken' | 'writer_family_unknown' | 'review_family_unavailable' | 'plan_hold' | 'plan_unavailable' | 'merge_hold' | 'review_round_cap';
 
 type ScopeViolation = { readonly path: string; readonly signals: readonly string[] };
 
@@ -41,13 +41,13 @@ export function checkScopeGrowth(
   cosign?: VerifiedScopeCosign,
 ): { readonly reason: ReviewSkipReason; readonly detail: string } | null {
   if (pr.files === null) {
-    return { reason: 'scope_growth', detail: 'PR file list is incomplete, so high-risk path boundaries cannot be verified' };
+    return { reason: 'evidence_unavailable', detail: 'PR file list is incomplete, so high-risk path boundaries cannot be verified' };
   }
   if (pr.rename_sources === null) {
-    return { reason: 'scope_growth', detail: 'PR rename sources could not be observed, so high-risk path boundaries cannot be verified' };
+    return { reason: 'evidence_unavailable', detail: 'PR rename sources could not be observed, so high-risk path boundaries cannot be verified' };
   }
   if (board.review_i3_paths === null) {
-    return { reason: 'scope_growth', detail: 'review.i3_paths policy is unreadable or invalid' };
+    return { reason: 'evidence_unavailable', detail: 'review.i3_paths policy is unreadable or invalid' };
   }
 
   const allPaths = [...new Set([...pr.files, ...(pr.rename_sources ?? [])])];
@@ -64,7 +64,7 @@ export function checkScopeGrowth(
     const bodyState = board.issue_bodies?.[String(issueNumber)];
     if (bodyState?.status !== 'observed') {
       return {
-        reason: 'scope_growth',
+        reason: 'evidence_unavailable',
         detail: `cannot verify high-risk path ${highHits[0]!.path} against unavailable linked issue body`,
       };
     }

@@ -1736,7 +1736,7 @@ export const WORKFLOW_POLICY_KEYS = {
   security: { reviewed_findings: {} },
   internal_pr_authors: {},
   minimum_harness_version: true,
-  review: { i3_paths: true, scope_line_limit: true },
+  review: { i3_paths: true },
   rules: {
     TestBudget: { enabled: true, ratio_cap: true, file_cap: true, test_paths: true, product_paths: true },
     CommentHygiene: { enabled: true, max_block_lines: true },

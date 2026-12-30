@@ -974,7 +974,7 @@ async function runReviewLocked(
   if (input.readScopeCosign && openParent) {
     for (const pr of open) {
       const page = comments.get(pr.number)!;
-      if (page.comments.length === 0 || checkScopeGrowth(board, pr) === null) continue;
+      if (page.comments.length === 0 || checkScopeGrowth(board, pr)?.reason !== 'scope_growth') continue;
       const receipt = input.readScopeCosign({
         env, parent: input.parent, parent_repository: board.parent.repository ?? board.repository,
         repository: board.repository, repository_id: repositoryId,

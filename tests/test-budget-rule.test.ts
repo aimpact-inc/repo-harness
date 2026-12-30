@@ -4,11 +4,9 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { runAdrContractCheck, runCommentHygieneCheck, runTestBudgetCheck } from '../src/cli/commands/rules';
 import { COMMENT_HYGIENE_RESULT_SCHEMA, evaluateCommentHygiene, parseCommentHygieneDiff } from '../src/core/ci/comment-hygiene';
-import { readReviewScopeLineLimit } from '../src/core/board/acceptance-gate/hazards';
 import { ADR_CONTRACT_RESULT_SCHEMA, renderAdrContractSummary } from '../src/core/ci/adr-contract';
 import { RULES } from '../src/core/ci/rules';
 import { isScopeProductPath, renderTestBudgetSummary, sumScopeProductAdditions, TEST_BUDGET_IMPLEMENTATION_VERSION } from '../src/core/ci/test-budget';
-import { decodeWorkflowPolicy } from '../src/core/workflow/policy-schema';
 import { tmpWorkspace } from './helpers/repo-fixture';
 
 const ROOT = join(import.meta.dir, '..');
@@ -208,7 +206,7 @@ test('the CLI prints the document as a one-line notice, appends the summary and 
   expect(summary).toContain('| Measured | 30 | 3 | 1 |');
 });
 
-describe('board review scope product-path classification and scope_line_limit policy (#3864)', () => {
+describe('board review scope product-path classification (#3864)', () => {
   test('classifies src/ and scripts/ as product paths while excluding generated outputs, docs, changelog, and tests', () => {
     expect(TEST_BUDGET_IMPLEMENTATION_VERSION).toBe(1);
     expect(isScopeProductPath('src/core/board/review.ts')).toBe(true);
@@ -251,21 +249,6 @@ describe('board review scope product-path classification and scope_line_limit po
     // Missing or invalid per-file additions fail closed (null).
     expect(sumScopeProductAdditions(['src/core/board/review.ts'], {})).toBeNull();
     expect(sumScopeProductAdditions(['src/core/board/review.ts'], { 'src/core/board/review.ts': -1 })).toBeNull();
-  });
-
-  test('readReviewScopeLineLimit defaults to 1500 and rejects non-positive or non-integer values', () => {
-    expect(readReviewScopeLineLimit(decodeWorkflowPolicy(null))).toEqual({ status: 'present', limit: 1500 });
-    expect(readReviewScopeLineLimit(decodeWorkflowPolicy('{}'))).toEqual({ status: 'present', limit: 1500 });
-    expect(readReviewScopeLineLimit(decodeWorkflowPolicy('{"review":{"scope_line_limit":900}}'))).toEqual({ status: 'present', limit: 900 });
-    for (const invalid of [
-      '{"review":{"scope_line_limit":0}}',
-      '{"review":{"scope_line_limit":-50}}',
-      '{"review":{"scope_line_limit":12.5}}',
-      '{"review":{"scope_line_limit":"1500"}}',
-      '[]',
-    ]) {
-      expect(readReviewScopeLineLimit(decodeWorkflowPolicy(invalid)).status).toBe('invalid');
-    }
   });
 });
 

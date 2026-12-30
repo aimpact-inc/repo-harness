@@ -1,6 +1,6 @@
 import { isGitOid } from '../../../core/evidence/git-oid';
 import type { BoardAcceptanceMergeV1 } from '../../../core/board/board-contract';
-import { isAllowedEditPath, readReviewI3Paths, readReviewScopeLineLimit, workflowEditAllowed } from '../../../core/board/acceptance-gate/hazards';
+import { isAllowedEditPath, readReviewI3Paths, workflowEditAllowed } from '../../../core/board/acceptance-gate/hazards';
 import type { BoardPullRequestTierEvidenceV1 } from '../../../core/board/board-contract';
 import type { BoardPullRequestReadV1 } from '../../../core/board/source';
 import { parsePublicationPolicy, policyFileFromContents, PUBLICATION_POLICY_PATH, type PolicyFileAtRef } from '../../../core/publication/acceptance-merge-policy';
@@ -44,17 +44,6 @@ export function i3Paths(file: PolicyFileAtRef | null): readonly string[] | null 
   try {
     const read = readReviewI3Paths(decodeWorkflowPolicy(file.status === 'present' ? file.text : null));
     return read.status === 'present' ? read.paths : null;
-  } catch {
-    return null;
-  }
-}
-
-/** `review.scope_line_limit`; defaults to 1500 when absent, null for an unread file or an invalid value. */
-export function reviewScopeLineLimit(file: PolicyFileAtRef | null): number | null {
-  if (file === null) return null;
-  try {
-    const read = readReviewScopeLineLimit(decodeWorkflowPolicy(file.status === 'present' ? file.text : null));
-    return read.status === 'present' ? read.limit : null;
   } catch {
     return null;
   }
