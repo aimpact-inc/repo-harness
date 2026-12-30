@@ -20,12 +20,12 @@ The shared thread (BBS) is the comment section of the board issue. The existing 
 rh mail send --repository-id <repository_id> --role orchestrator --purpose report --body '<comment URL>' --message-id <id>
 ```
 
-The PM discusses the proposal with the owner and answers in a new comment that links to it, because issue comments have no reply threads. A comment under the owner's account does not show the owner's approval. A worker without a mailbox posts the comment, and the PM finds it in the comment backlog. A worker that cannot write to GitHub sends the text to the PM through its existing report route, and the PM posts it unchanged with the worker's name.
+The PM decides, updates the board if needed and answers in a new comment that links to the proposal, because issue comments have no reply threads. A comment under the owner's account does not show the owner's approval. A worker without a mailbox posts the comment, and the PM finds it in the comment backlog. A worker that cannot write to GitHub sends the text to the PM through its existing report route, and the PM posts it unchanged with the worker's name.
 
 ## Change an active task
 
 1. A worker stops the affected work and alerts the coordinator immediately if a PR could proceed. Check the live issue, PR and head. The coordinator uses the [existing hold protocol](../../assets/skills/repo-harness-issue-flow/references/board.md#comment-protocol) on the affected thread. Verify the hold before relying on it. If the outcome is unknown, report that uncertainty and reconcile it. A board edit cannot recall a merge.
-2. Apply the [owner instruction rules](../reference-configs/herdr-notify.md#issue-flow-topology). An owner's local instruction can settle a choice once. A worker report is evidence to check. A GitHub comment, including one under the owner's account, cannot grant permission. Preserve all owner-only, scope and review requirements.
+2. Apply the [owner instruction rules](../reference-configs/herdr-notify.md#issue-flow-topology). An owner's local instruction can settle a choice once. A worker report is evidence to check. A GitHub comment, including one under the owner's account, cannot grant permission. Preserve the existing owner-only, scope and review requirements. The board adds no approval step of its own.
 3. Record the decision on the owning issue. Update the scope, acceptance, plan, dependencies and relevant PRs as needed. Use the existing [decision and scope formats](../../assets/skills/repo-harness-issue-flow/references/templates.md#decision). Obtain the durable link before editing its pin.
 4. Update the affected sections and notify the relevant assignments after readback. Include the board version and any assumptions relied on in the existing handoff or PR description. No separate public read receipt is required.
 5. Before release of a hold, check the current head, actual deliverable and governing records again. Keep a hold while the change is unresolved. Follow the existing release and merge rules.
@@ -38,6 +38,7 @@ For a shared trial, use the body of one designated GitHub issue. Record its URL 
 - Use stable links to actual decision records, proposals and the archive. Keep the draft warning out of a live board only after approval. Do not resolve records by comment position or a search for a bare pin ID.
 - Read the latest body and retain that exact starting text. Edit the affected entries, increment changed section versions and derive the view. Verify links and compare node IDs, labels, parents and line styles per section.
 - Read the remote body again before writing. If it changed, stop and reconcile. This check is not an atomic lock. Keep one writer. After writing, read the body back and verify the intended revision before notifying anyone. On an interrupted write, inspect the current source and body before retrying.
+- Post the change report as a comment and link the previous version of the entry. The owner can follow the live issue body without asking.
 - If the PM needs a comment backlog, page through new comments by ID and retain the last handled ID. Re-read mutable linked records by their own IDs. A new-comment cursor cannot detect edits. On handoff, recheck unresolved links and any source change awaiting projection.
 
 ## Delivery and recovery

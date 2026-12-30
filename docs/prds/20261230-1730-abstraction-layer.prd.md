@@ -1,12 +1,13 @@
 # Abstraction layer for project direction
 
-> **Revision 3 · Draft for review.** No rule, trial or implementation is approved by this text.
-> [Read the original proposal](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md) · [Revision 2](https://github.com/aimpact-inc/repo-harness/blob/b671d6c28c6e89763d63ca8cc98076cd2af2b103/docs/prds/20261230-1730-abstraction-layer.prd.md) · [Find a deferred idea](DESIGN-abstraction-layer-archive.md) · [Compare the six work items](DESIGN-abstraction-layer-work-items.md)
+> **Revision 4 · Draft for review.** No rule, trial or implementation is approved by this text.
+> [Read the original proposal](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md) · [Revision 2](https://github.com/aimpact-inc/repo-harness/blob/b671d6c28c6e89763d63ca8cc98076cd2af2b103/docs/prds/20261230-1730-abstraction-layer.prd.md) · [Revision 3](https://github.com/aimpact-inc/repo-harness/blob/2e1f00078f393bfdcee39c00356bc1a77127a6ec/docs/prds/20261230-1730-abstraction-layer.prd.md) · [Find a deferred idea](DESIGN-abstraction-layer-archive.md) · [Compare the six work items](DESIGN-abstraction-layer-work-items.md)
 
 ## AI Quick-Read Card
 
 - **Goal.** Help a person and agents agree on project direction and correct course with little owner time.
 - **Product.** One short [board](DESIGN-abstraction-layer-board.md) shows the goal, decisions, assumptions and open questions. It links to evidence, including discarded options.
+- **Principle.** Keep accurate automation moving. The PM decides and reports. The owner watches the board and corrects course. No board change waits for the owner.
 - **First use.** Try the contract on this layer inside repo-harness (rh). A new session must be able to explain what changed, what still needs a decision and what could make an old idea useful.
 - **Scope.** This draft proposes a text trial. It changes no code, permissions, hooks, review gates or reference documents. The owner decides whether to start.
 
@@ -26,28 +27,28 @@ The [original record](https://github.com/aimpact-inc/repo-harness/blob/6da904cf0
 
 ### Owner clarifications, 2026-12-30
 
-The owner gave these after revision 2. They are **Decided**. They add to the original rows and replace nothing in them.
+The owner gave these after revisions 2 and 3. They are **Decided**. They add to the original rows and replace nothing in them.
 
 | ID | Decision | Reason |
 | --- | --- | --- |
-| P2 | Each project has one PM. Only the PM writes the board. Workers have read access. A worker who wants a change asks the PM. The PM discusses it with the owner and then writes the result. | Missing |
+| P2 | Each project has one PM. Only the PM writes the board. Workers have read access. A worker who wants a change asks the PM. The PM decides and writes the result. | Missing |
 | P2b | An idea counts when the owner gives it to a worker directly or through the PM. It reaches the board only through the PM. | Follows from P2 |
 | P5 | Three levels hold the project's memory. The shared thread (BBS) keeps the chain from an idea to a decision. The board is the fact layer: it shows the current result. ADRs keep lasting decisions. A Decided entry on the board is a candidate for an ADR. | Lasting decisions go to ADRs, and short-term ones stay in a middle layer until they settle. |
+| P8 | The PM may change the board without asking the owner. After each change the PM reports what changed and why. The owner can read the board at any time and correct it. | A gate on every change stops the automation. The product exists to need less owner attention. If the owner must decide everything, it has no purpose. |
 | P15 | A worker posts a proposal where every participant can read it. The mailbox carries only its link to the PM. The owner accepted this route on the agents' suggestion. | Others can see the proposal and add evidence. The message wakes the PM. |
 
-The chain in the thread is: proposal, evidence or objection, discussion with the owner, then the answer. Each board entry links back to its source. Entries marked Assumed or Open are not facts yet and are not ADR candidates.
+The chain in the thread is: proposal, evidence or objection, then the PM's answer and reason. Each board entry links back to its source. Entries marked Assumed or Open are not facts yet and are not ADR candidates.
 
 Proposed test for promotion: the decision outlives the current work, affects more than one module and is costly to reverse. The project's normal ADR process still applies. After the merge, the board entry keeps only a link to the ADR.
 
-The owner decides direction. The PM decides how and when to write it.
+**Reading of P8, proposed.** It covers every board entry, including the goal and earlier decisions. An entry that the PM decided says so in its source and never appears as the owner's own choice. When the PM reverses an owner decision, the report states that first and the old decision stays recoverable. P8 adds no permission outside the board. Existing owner-only actions, such as releases, credentials and deletion that Git cannot restore, keep their current rules.
 
 ### Open questions
 
-The three choices below remain **Open**. The trial design and all other changes here are proposals.
+The two choices below remain **Open**. The trial design and all other changes here are proposals.
 
 | ID | Question for the owner | Proposed treatment during the trial |
 | --- | --- | --- |
-| P8 | Worker proposals go to the owner first (P2). What may the PM change without asking? | Repair links, correct facts, tidy wording and add entries marked Assumed. Ask before changing the goal, a main part, an owner-raised commitment or a decision. |
 | P12 | Should the board and ArchCtx share a model? | Keep intent separate from observed code structure. Link the relevant module when useful. |
 | P13 | P15 settles the route for proposals. How should notice of a change reach a busy worker? | Use existing project records and mailbox delivery. Reserve the terminal for direct interaction. |
 
@@ -69,7 +70,7 @@ Proposed limit of ten working days. The first approval covers stages 1 and 2 onl
 
 Use **M1 Contract** as the subject. Give two readers the same M1 question. Exercise one change to an assumption, one disputed proposal and one pause after hand-in. Use a simulated publication for the pause. Do not trigger a real merge. One reader raises the disputed proposal through the P15 route, and the other adds one objection. A new PM must recover the unresolved items from links alone. Have a reader outside rh repeat the exercise without mailbox access.
 
-Pass only if both readers adjust the work correctly, neither writes the board, the proposal gets a visible answer after the owner is asked, the pause prevents the stale result from proceeding and the new PM can identify the evidence and the unresolved disagreement. A receipt alone proves none of these. A simulation tests the instructions only.
+Pass only if both readers adjust the work correctly, neither writes the board, the PM answers the proposal without waiting for the owner, the report lets the owner say what changed and why, the pause prevents the stale result from proceeding and the new PM can identify the evidence and the unresolved disagreement. A receipt alone proves none of these. A simulation tests the instructions only.
 
 ### 2. Compare historical recovery
 
@@ -81,14 +82,15 @@ Advance only if the index preserves accuracy on every case and reduces total loo
 
 ### 3. Test an unrelated decision in progress
 
-Start this stage only on a separate owner decision. Use a feature whose direction is still open. Compare similar decisions with and without the index. Count all owner minutes, including upkeep and corrections, and record worker waiting time, extra messages and rework. Include direct owner input and a change after hand-in. Check what was actually delivered.
+Start this stage only on a separate owner decision. Use a feature whose direction is still open. Compare similar decisions with and without the index. Count all owner minutes, including reading reports, upkeep and corrections. Count the PM changes that the owner reverses, and record worker waiting time, extra messages and rework. Include direct owner input and a change after hand-in. Check what was actually delivered.
 
 To pass, comparable work must require less total owner time and average at most ten owner minutes per working day. Wrong-direction deliveries must not increase. A missing comparison, missing required scenario or insufficient evidence gives **no result**. A small trial supports a local adoption decision only.
 
 ## Acceptance scenarios and stops
 
 - A source changes while a worker is busy. The worker checks it before hand-in. The reviewer rejects stale output even if the worker acknowledged the notice.
-- A comment from the owner's account claims approval. No one promotes the pin or expands the work on that evidence alone.
+- The PM changes a decided entry while the owner is away. Work continues, the report states the change and the reason, and the owner can restore the old entry from its link.
+- A comment from the owner's account claims approval. No one records it as the owner's decision or expands permissions on that evidence alone.
 - The graph disappears or swaps two line styles. A text reader still identifies P6 as decided and P8 as open. Reject the inconsistent graph.
 - An old constraint changes. A new session can find the prior option, the reason to defer it, the remaining evidence and the condition to reconsider it without a live branch from the original implementation.
 

@@ -16,9 +16,9 @@ Each entry has a stable ID, one standing, a parent ID, a short linked title and 
 
 | Standing in the text | Meaning | Derived Mermaid view |
 | --- | --- | --- |
-| Decided | The owner made this choice. Its source records that choice. | Solid edge from the parent |
+| Decided | The owner or the PM made this choice. Its source says who and why. | Solid edge from the parent |
 | Assumed | A working hypothesis. State what could overturn it. | Dashed edge from the parent |
-| Open | The choice awaits a decision. Suggestions remain proposals. | Node with no incoming edge |
+| Open | Nobody has settled this choice yet. Suggestions remain proposals. | Node with no incoming edge |
 
 Use the text for standing. Draw the graph from the IDs, titles, parents and standings in that section. Check each entry against its own node and edge. Reject duplicates, missing sources, unknown parents, cycles or changed meanings under an old version. If rendering fails, read the text. A source conflict pauses the affected decision until it is resolved.
 
@@ -27,10 +27,16 @@ Use the text for standing. Draw the graph from the IDs, titles, parents and stan
 The shared thread (BBS) keeps the chain from an idea to a decision. The board is the fact layer and keeps only the current result. A lasting decision record (ADR) keeps what must outlive the work.
 
 1. The worker posts the proposal in the project's shared thread, where every participant can read it. Name the entry, the evidence and the suggested change. Then send the PM a direct message that holds only the link.
-2. The PM discusses the proposal with the owner. Another participant may add one piece of evidence or one objection. Do not debate in the thread.
+2. The PM decides without waiting for the owner. Another participant may add one piece of evidence or one objection. Do not debate in the thread.
 3. The PM answers in the same thread with a link to the proposal. State accepted, rejected or deferred, and why. If it is accepted, the PM writes the board and links the discussion.
 
-An idea that the owner gives a worker directly also counts. The worker passes it to the PM by the same route and does not write the board. Post only proposals to change the board, evidence for them and answers. Do not post progress or read receipts. Keep material out of the thread if its readers must not see it, and raise it with the owner in the session. In a solo session, ask the owner directly and post nothing.
+An idea that the owner gives a worker directly also counts. The worker passes it to the PM by the same route and does not write the board. Post only proposals to change the board, evidence for them, answers and change reports. Do not post progress or read receipts. Keep material out of the thread if its readers must not see it, and raise it with the PM in a private channel. In a solo session, post nothing. Make the change and report it in the session.
+
+## Report each change
+
+The PM does not wait for the owner before a board change. Afterwards the PM reports in a few lines: what changed, why, which work it affects and the link to the previous version. Put a reversed owner decision first. For a shared board, post the report in the thread. The answer to a proposal can serve as the report. Repeat unread changes in one short summary when the owner next speaks to the PM.
+
+The owner can read the board at any time and correct it. The PM then updates the entry and the affected work. No reply from the owner means no correction so far. It is not approval, so do not record it as the owner's choice.
 
 ## When work changes
 
@@ -43,8 +49,8 @@ An idea that the owner gives a worker directly also counts. The worker passes it
 ## What the PM keeps
 
 - Keep questions, objections and unresolved pauses visible with links. Give a paused worker an explicit outcome and grounds to resume, revise or stop. A deferred answer keeps the pause in place.
-- Take each worker proposal to the owner before writing it. Under the proposed P8 limit, the PM alone may repair links, correct facts, tidy wording and add entries marked Assumed. Ask before changing the goal, structure, rules, a decided entry or an owner-raised commitment. Never relabel a disputed choice as a fact.
-- Link a decision to what was chosen, what was set aside, why and under which assumptions. Mark a missing reason unknown. Ask only when it matters to a pending choice.
+- Change any board entry when the evidence supports it, and report it. Say in the source whether the owner or the PM decided. If a choice is disputed, link the objection. The board grants no permission outside itself, so existing owner-only actions keep their own rules.
+- Link a decision to what was chosen, what was set aside, why and under which assumptions. Mark a missing reason unknown. Do not stop work to fill the gap.
 - Treat a Decided entry as a candidate for an ADR. Promote it when it outlives the work, affects more than one module and is costly to reverse. Use the project's ADR process, then keep only the link on the board. Assumed and Open entries are not candidates.
 - Before removing a factor, preserve its ID, source, last state, useful and failed parts, and what would justify another look. Verify the links. Keep an index entry after removal.
-- On reconsideration, compare the old assumptions with new evidence. Present reuse, revision or replacement to the owner. Keep the original ID for the same factor and link both decisions. Never assign an old ID to a different factor.
+- On reconsideration, compare the old assumptions with new evidence. Choose reuse, revision or replacement, and report the choice. Keep the original ID for the same factor and link both decisions. Never assign an old ID to a different factor.

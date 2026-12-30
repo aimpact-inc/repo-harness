@@ -30,6 +30,12 @@ These are proposals from revision 1. The review changed their priority or method
 | [W1 and W2 as the only live subjects](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L189-L207) | They exercise communication and display, while the example expands M1. Keep self-use for the first test. | The product has independent evidence and the two capabilities need an integration trial. |
 | [Retire overlapping workflows](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L183) | The board cannot prove that evidence history, PRD checks, retrospectives or stop procedures are redundant. | Each consumer has a verified replacement or a separate retirement decision. |
 
+## Set aside in revision 4
+
+| Original proposal | Limitation and useful part | Look again when |
+| --- | --- | --- |
+| [Ask the owner before a board change](https://github.com/aimpact-inc/repo-harness/blob/2e1f00078f393bfdcee39c00356bc1a77127a6ec/docs/prds/DESIGN-abstraction-layer-rules.md?plain=1#L46) | The owner rejected the gate because it stops the automation and costs attention. Naming who decided and keeping the old entry remain useful. | The owner often reverses PM changes, or a wrong change causes work that is costly to undo. |
+
 ## Outside the trial
 
 See the [disposition of W1 through W4](DESIGN-abstraction-layer-work-items.md). Neither removal below is authorized. The original proposals contain the file scope and estimates.
