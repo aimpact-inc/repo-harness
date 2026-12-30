@@ -6,9 +6,9 @@
 
 | Mode | Board writer | Coordination |
 | --- | --- | --- |
-| Direct | The current lead also does the work. | No mandatory coordination comments or separate PM session. |
-| Collaborative | The lead maintains direction. | Writers propose board changes in the board issue and raise other changes through their existing channel. Preserve file ownership. |
-| Batch | The orchestrator maintains direction. | Workers propose board changes in the board issue. Use existing claims, issue records, holds and mailbox delivery. |
+| Direct | The project's PM. The lead of a Direct task is the PM only if the board names it. | A lead that is not the PM proposes board changes in the board issue. Its task needs no other coordination comments. |
+| Collaborative | The project's PM, who can also be the lead. | Writers propose board changes in the board issue and raise other changes through their existing channel. Preserve file ownership. |
+| Batch | The project's PM, who can also be the orchestrator. | Workers propose board changes in the board issue. Use existing claims, issue records, holds and mailbox delivery. |
 
 Use the [current development flow](../reference-configs/agentic-development-flow.md#daily-flow). The board does not change the mode. A solo reader can compare versions at start and hand-in without a Supervisor.
 
@@ -38,7 +38,8 @@ For a shared trial, use the body of one designated GitHub issue. Record its URL 
 - Use stable links to actual decision records, proposals and the archive. Keep the draft warning out of a live board only after approval. Do not resolve records by comment position or a search for a bare pin ID.
 - Read the latest body and retain that exact starting text. Edit the affected entries, increment changed section versions and derive the view. Verify links and compare node IDs, labels, parents and line styles per section.
 - Read the remote body again before writing. If it changed, stop and reconcile. This check is not an atomic lock. Keep one writer. After writing, read the body back and verify the intended revision before notifying anyone. On an interrupted write, inspect the current source and body before retrying.
-- Post the change report as a comment and link the previous version of the entry. The owner can follow the live issue body without asking.
+- Post the change report as a comment, with the old and new text of each changed entry. An overwritten issue body has no stable link to its earlier text, so the report is the link target for the previous version. The owner can follow the live issue body without asking.
+- Name the current PM in the first lines of the issue body. A handover changes that line and gets its own report.
 - If the PM needs a comment backlog, page through new comments by ID and retain the last handled ID. Re-read mutable linked records by their own IDs. A new-comment cursor cannot detect edits. On handoff, recheck unresolved links and any source change awaiting projection.
 
 ## Delivery and recovery

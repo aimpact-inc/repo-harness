@@ -8,7 +8,7 @@
 
 Before scheduling implementation, name the event that marks the batch boundary on each runtime. A long call delays the notice until it ends, and that is accepted. Show an end-to-end trace for each runtime. Report missed deadlines separately from receipt and handling.
 
-- Keep mid-turn notification deduplication separate from the normal inbox cursor. A hint must never acknowledge a message or consume the normal recovery path. The [inbox](../../src/cli/hook/mailbox-format.ts) shows metadata. The recipient reads the body from the mailbox.
+- Keep mid-turn notification deduplication separate from the normal inbox cursor. A hint must never acknowledge a message or consume the normal recovery path. The [inbox](../../src/cli/hook/mailbox-format.ts) shows metadata. The recipient reads the body from the mailbox. Report three facts separately: the agent saw that mail exists, the agent read the body, and the agent changed its work. The first one alone does not meet M2.
 - Exercise an ignored hint followed by a normal wake, a handled message with no redundant wake, and a failed hint with the message still recoverable. Preserve the Supervisor's existing assignment, receipt and execution-slot rules.
 - For Pi, measure steering during an active turn and after it ends. For Claude Code, test [PostToolBatch](https://code.claude.com/docs/en/hooks#posttoolbatch) with ordinary and large tool results. Skip unbound sessions before starting the full hook runtime. Check subagents separately. Compare with the hook disabled. Report p95 for at least 100 samples per case against the proposed 300 ms budget.
 - For Codex, find a documented event at the batch boundary first. The original proposal found none. Without one, the notice waits for the end of the turn.

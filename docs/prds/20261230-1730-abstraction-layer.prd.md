@@ -1,7 +1,7 @@
 # Abstraction layer for project direction
 
-> **Revision 4 · Draft for review.** No rule, trial or implementation is approved by this text.
-> [Read the original proposal](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md) · [Revision 2](https://github.com/aimpact-inc/repo-harness/blob/b671d6c28c6e89763d63ca8cc98076cd2af2b103/docs/prds/20261230-1730-abstraction-layer.prd.md) · [Revision 3](https://github.com/aimpact-inc/repo-harness/blob/2e1f00078f393bfdcee39c00356bc1a77127a6ec/docs/prds/20261230-1730-abstraction-layer.prd.md) · [Find a deferred idea](DESIGN-abstraction-layer-archive.md) · [Compare the six work items](DESIGN-abstraction-layer-work-items.md)
+> **Revision 5 · Draft for review.** No rule, trial or implementation is approved by this text.
+> [Read the original proposal](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md) · [Revision 2](https://github.com/aimpact-inc/repo-harness/blob/b671d6c28c6e89763d63ca8cc98076cd2af2b103/docs/prds/20261230-1730-abstraction-layer.prd.md) · [Revision 3](https://github.com/aimpact-inc/repo-harness/blob/2e1f00078f393bfdcee39c00356bc1a77127a6ec/docs/prds/20261230-1730-abstraction-layer.prd.md) · [Revision 4](https://github.com/aimpact-inc/repo-harness/blob/e9b9b84b7ecf477c6f04bbf302c547db9965658c/docs/prds/20261230-1730-abstraction-layer.prd.md) · [Find a deferred idea](DESIGN-abstraction-layer-archive.md) · [Compare the six work items](DESIGN-abstraction-layer-work-items.md)
 
 ## AI Quick-Read Card
 
@@ -46,6 +46,16 @@ Proposed test for promotion: the decision outlives the current work, affects mor
 
 **Reading of P8, proposed.** It covers every board entry, including the goal and earlier decisions. An entry that the PM decided says so in its source and never appears as the owner's own choice. When the PM reverses an owner decision, the report states that first and the old decision stays recoverable. P8 adds no permission outside the board. Existing owner-only actions, such as releases, credentials and deletion that Git cannot restore, keep their current rules.
 
+### Changes in revision 5
+
+A review of revision 4 and [one simulated run of stage 1](https://github.com/aimpact-inc/repo-harness/issues/4619#issuecomment-8218886896) found these gaps. The owner decisions above do not change. The fixes are proposals.
+
+- The PM role belongs to the project. The lead of a Direct task is not the PM by default.
+- A change report carries the full old and new text, because an overwritten issue body has no stable link to its earlier text.
+- Each Decided entry names the Owner or the PM. An entry that replaces an owner decision says so in its own line.
+- The PM checks the evidence at its source before it reverses an owner decision.
+- "Open & Disputed" has a version, and it links the hold record and the PM's answer.
+
 ### Open questions
 
 None of the original open questions remains. Delivery under M2 is still unverified on every runtime. [W1](DESIGN-abstraction-layer-work-items.md) must prove it.
@@ -69,6 +79,11 @@ Proposed limit of ten working days. The first approval covers stages 1 and 2 onl
 Use **M1 Contract** as the subject. Give two readers the same M1 question. Exercise one change to an assumption, one disputed proposal and one pause after hand-in. Use a simulated publication for the pause. Do not trigger a real merge. One reader raises the disputed proposal through the P15 route, and the other adds one objection. A new PM must recover the unresolved items from links alone. Have a reader outside rh repeat the exercise without mailbox access.
 
 Pass only if both readers adjust the work correctly, neither writes the board, the PM answers the proposal without waiting for the owner, the report lets the owner say what changed and why, the pause prevents the stale result from proceeding and the new PM can identify the evidence and the unresolved disagreement. A receipt alone proves none of these. A simulation tests the instructions only.
+
+Add two checks:
+
+- **One PM.** Run two Direct sessions on the project at the same time. Only the named PM writes the board. The other one proposes.
+- **Recovery and correction.** While the owner is away, the PM changes one entry three times, and one of the changes reverses an owner decision. A new session then restores any one of the earlier texts from the board and the reports. The owner, with the board and the reports only, finds the reversed decision and restores it.
 
 ### 2. Compare historical recovery
 
