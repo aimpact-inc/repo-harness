@@ -153,50 +153,60 @@ const PUBLIC_TEXT_MAX_CHARS = 20_000;
 // A `/` starts an absolute path unless a word character, `.`, `-`, `/` or `~` precedes it. `~/x` stays a home path.
 const ABSOLUTE_PATH = /(?<![\p{L}\p{N}\p{M}_./~-])\/[^\s"'`)\]>}]+|(?<![\p{L}\p{N}\p{M}_])[A-Za-z]:[\\/][^\s"'`)\]>}]*/gu;
 const PRIVATE_PATH = '[private path]';
-// `--token x`, `--api-key="x"`, also with the escaped quotes of JSON text. A variable, a `<placeholder>` and a mask stay readable.
-const SECRET_FLAG = /(?:(?<![\w-])|(?<=\\[nrt]))(--?(?:[a-z0-9]+[-_])*(?:token|secret|password|passwd|passphrase|api[-_]?key|credentials?)(?:=|[ \t]+(?!-)))(?!(?:\\*")?\$[a-z_{(]|[<[])(?:(?=((?:\\*["'])+))\2(?:(?!\2)(?:\\.|[^\r\n]))*\2|"(?:\\.|[^"\\\r\n])*"|'[^'\r\n]*'|(?:[^\s"'`\\]|\\[^"\s])+)/giu;
-// The start of a curl credential header, for example `-H "x-api-key: ` or `-sH "X-Auth-Token: `. JSON text and a nested
-// `bash -c` put more backslashes and quotes before the name. An argument list has the flag and the header in two strings.
+// JSON text and a nested `bash -c` put more backslashes and quotes before a value. An argument list has the flag and the
+// value in two strings.
+const FLAG_START = String.raw`(?:(?<![\w-])|(?<=\\[nrt]))`;
+const FLAG_ITEM = String.raw`(?<item>\\*["']\s*,\s*)`;
+const QUOTES = String.raw`(?:\\*["'])+`;
+// The start of the value in `--token x` or `--api-key="x"`.
+const SECRET_FLAG = new RegExp(String.raw`${FLAG_START}--?(?:[a-z0-9]+[-_])*(?:token|secret|password|passwd|passphrase|api[-_]?key|credentials?)`
+  + String.raw`(?:=|${FLAG_ITEM}|(?=(?<gap>(?:[ \t]|\\+[\nnt])+))\k<gap>(?<![ \t](?=-)))(?<open>\$?${QUOTES})?`, 'giu');
+// The start of the value in a curl header, for example `-H "x-api-key: ` or `-sH "X-Auth-Token: `.
 const HEADER_NAME = String.raw`(?:[a-z0-9]+[-_])*(?:[a-z0-9]*(?:token|secret|password|passwd|passphrase|key|credentials?|authorization|auth|jwt)|pat)[ \t]*`;
-const HEADER_START = new RegExp(String.raw`(?:(?<![\w-])|(?<=\\[nrt]))(?:-[a-z0-9]{0,64}H|--(?:proxy-)?header)(?:=|(?<array>\\*["']\s*,\s*)|(?:[ \t]|\\+[\nnt])*)`
-  + String.raw`(?:\$?(?<open>(?:\\*["'])+)[ \t]*${HEADER_NAME}(?<shut>\k<open>)?|${HEADER_NAME}):[ \t]*`, 'giu');
+const SECRET_HEADER = new RegExp(String.raw`${FLAG_START}(?:-[a-z0-9]{0,64}H|--(?:proxy-)?header)(?:=|${FLAG_ITEM}|(?:[ \t]|\\+[\nnt])*)`
+  + String.raw`(?:\$?(?<open>${QUOTES})[ \t]*${HEADER_NAME}(?<shut>\k<open>)?|${HEADER_NAME}):[ \t]*`, 'giu');
 // Quotes before `,`, `}`, `]` or the end of the line end a JSON string.
-const JSON_END = String.raw`(?:\\*["'])+(?:[ \t]*$|\s*[,}\]])`;
+const JSON_END = String.raw`(?:\\*["'])*(?:"|(?<!\\)')(?:[ \t]*$|\s*[,}\]])`;
 // The first part of a bare value, and the parts without a space that a shell joins to a value. The lookahead takes a whole run of quotes.
-const HEADER_FIRST = /^(?:\$\([^)]*\)|(?=((?:\\*["'])+))\1(?:(?!\1)(?:\\.|.))*\1|\\+[^\s"'\\]|\\+ |[^\s"'\\])/u;
-const HEADER_JOINED = new RegExp(String.raw`^(?:\$\([^)]*\)|(?!${JSON_END})(?=((?:\\*["'])+))\1(?:(?!\1)\S)*\1|\\+[^\s"'\\]|\\+ |[^\s"'\\])*`, 'u');
-const HEADER_END = new RegExp(String.raw`^(?:\s|$|${JSON_END})`, 'u');
+const VALUE_FIRST = new RegExp(String.raw`^(?:\$\([^)]*\)|(?=(${QUOTES}))\1(?:(?!\1)(?:\\.|[^\\\n]))*\1|\\+[^\s"'\\]|\\+ |[^\s"'\\])`, 'u');
+const VALUE_JOINED = new RegExp(String.raw`^(?:\$\([^)]*\)|(?!${JSON_END})(?=(${QUOTES}))\1(?:(?!\1)\S)*\1|\\+[^\s"'\\]|\\+ |[^\s"'\\])*`, 'u');
+const VALUE_END = new RegExp(String.raw`^(?:\s|$|${JSON_END})`, 'u');
+// A value with a flag in it: the end of the value is not certain.
+const NEXT_FLAG = /(?:^|[^\w:-]|\\[nrt])-|:--/u;
 const HEADER_SCHEME = /^(?:token|bearer|basic)[ \t]+(?=\S)/iu;
 // A value that is only a variable, a `<placeholder>` or a mask stays readable.
-const HEADER_REFERENCE = /^(?:(?:token|bearer|basic)[ \t]+)?(?:\$[a-z_]\w*|\$\{[a-z_]\w*\}|\$\([^)]*\)|<[^<>]*>|\[[^[\]]*\])$/iu;
+const REFERENCE = /^(?:(?:token|bearer|basic)[ \t]+)?(?:\$[a-z_]\w*|\$\{[a-z_]\w*\}|\$\([^)]*\)|<[^<>]*>|\[[^[\]]*\])[;)]*$/iu;
 
-/** Masks each header value. When the end of a value is not certain, the mask covers the rest of the line. */
-function maskHeaders(text: string): string {
+/** Masks the value after each start and keeps the quotes of a header. When the end of a value is not certain, the mask covers the rest of the line. */
+function maskValues(text: string, starts: RegExp): string {
   let out = '';
   let from = 0;
-  HEADER_START.lastIndex = 0;
-  for (let start = HEADER_START.exec(text); start !== null; start = HEADER_START.exec(text)) {
-    const at = HEADER_START.lastIndex;
+  starts.lastIndex = 0;
+  for (let start = starts.exec(text); start !== null; start = starts.exec(text)) {
+    const { open = '', shut, item } = start.groups ?? {};
+    const at = starts.lastIndex;
     const line = /^(?:\\\n|.)*/u.exec(text.slice(at))![0];
-    const quote = start.groups?.shut === undefined ? start.groups?.open ?? '' : '';
+    const quote = shut === undefined ? open.replace('$', '') : '';
+    // A backslash is literal in single quotes.
+    const escape = quote.endsWith("'") ? 1 : 2;
     let end = 0;
-    while (quote !== '' && end < line.length && !line.startsWith(quote, end)) end += line[end] === '\\' ? 2 : 1;
+    while (quote !== '' && end < line.length && !line.startsWith(quote, end)) end += line[end] === '\\' ? escape : 1;
     const value = line.slice(0, end);
     const close = quote !== '' && end < line.length ? quote : '';
     end = value.length + close.length;
-    const item = start.groups?.array !== undefined && close !== '';
-    if (value === '') end += HEADER_FIRST.exec(line.slice(end))?.[0].length ?? 0;
-    if (!item) end += HEADER_JOINED.exec(line.slice(end))?.[0].length ?? 0;
+    const listed = item !== undefined && close !== '';
+    if (value === '') end += VALUE_FIRST.exec(line.slice(end))?.[0].length ?? 0;
+    if (!listed) end += VALUE_JOINED.exec(line.slice(end))?.[0].length ?? 0;
     const word = line.slice(0, end);
-    const joined = end > value.length + close.length;
-    const certain = item || !/\s-/u.test(word) && HEADER_END.test(line.slice(end));
-    if (certain && (/^\s*$/u.test(word) || HEADER_REFERENCE.test(word.replace(/^(?:\\*["'])+|(?:\\*["'])+$/gu, '')))) {
-      HEADER_START.lastIndex = at + end;
+    const certain = listed || !NEXT_FLAG.test(word) && VALUE_END.test(line.slice(end));
+    if (certain && (/^\s*$/u.test(word) || REFERENCE.test(word.replace(/^(?:\\*["'])+|(?:\\*["'])+$/gu, '')))) {
+      starts.lastIndex = at + end;
       continue;
     }
-    out += `${text.slice(from, at)}${HEADER_SCHEME.exec(value)?.[0] ?? ''}[REDACTED]${certain ? joined ? quote : close : ''}`;
+    const kept = starts === SECRET_HEADER && certain && (close !== '' || end > value.length) ? quote : '';
+    out += `${text.slice(from, starts === SECRET_FLAG ? at - open.length : at)}${HEADER_SCHEME.exec(value)?.[0] ?? ''}[REDACTED]${kept}`;
     from = at + (certain ? end : line.length);
-    HEADER_START.lastIndex = from;
+    starts.lastIndex = from;
   }
   return out + text.slice(from);
 }
@@ -217,10 +227,10 @@ export function publicEnvironmentChatText(text: string, home: string | null): st
     out = out.replace(new RegExp(`${escapeRegExp(root)}(?=/|$|[\\s"'\`)\\]>}])`, 'gu'), '~');
   }
   const mask = (value: string) => replaceSecrets(value.replace(ABSOLUTE_PATH, PRIVATE_PATH));
-  out = out.replace(SECRET_FLAG, '$1[REDACTED]');
+  out = maskValues(out, SECRET_FLAG);
   // A header mask never makes a text readable that the shared rules withhold.
   if (hasUnredactedSecret(mask(out))) return ENVIRONMENT_CHAT_WITHHELD;
-  out = mask(maskHeaders(out));
+  out = mask(maskValues(out, SECRET_HEADER));
   if (hasUnredactedSecret(out) || [...out].length > PUBLIC_TEXT_MAX_CHARS) return ENVIRONMENT_CHAT_WITHHELD;
   return out;
 }

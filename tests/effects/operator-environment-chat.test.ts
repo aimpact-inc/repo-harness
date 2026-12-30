@@ -160,7 +160,10 @@ describe('environment chat contract', () => {
     }
     const mixed = 'bash -c "curl u -H \\"x-api-key: $KEY\\"" && curl --header "x-api-key: hunter2" u';
     const lines = ['-H', '\t-H', '\t--header\t'].map(flag => `curl u \\\n${flag} "x-api-key: hunter2" \\\n--token hunter2`);
-    for (const command of [mixed, ...lines, 'curl -H " x-api-key: hunter2" u', 'curl -H "x-api-key:\\\n hunter2" u', `sh -c ${quoted("notify --token 'hunter2 hunter2'")}`]) {
+    for (const command of [mixed, ...lines, 'curl -H " x-api-key: hunter2" u', 'curl -H "x-api-key:\\\n hunter2" u',
+      // A secret flag does not hide the start of the next header.
+      ...["notify --token 'hunter2 hunter2'", "curl -H 'x-api-key: hunter2' --password 'hunter2' u"].map(command => `sh -c ${quoted(command)}`),
+      "wget --password 'hunter2\\' --header 'x-api-key: hunter2' u", `bash -c 'notify --token "'hunter2'" --quiet'`, `notify --token "" --header "x-api-key: hunter2" u`]) {
       for (const text of [command, JSON.stringify({ command })]) expect(publicEnvironmentChatText(text, home)).not.toContain('hunter2');
     }
     expect(publicEnvironmentChatText('{"args":["--header", "x-api-key: hunter2","-H","X-Auth: $KEY"],"timeout":5}', home))
