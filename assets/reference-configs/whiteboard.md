@@ -46,6 +46,7 @@ PM: <role and session> · Checked: <UTC time> · Last report: <comment URL>
 
 - `Checked` is the last time that the PM compared the whiteboard with its sources. Each section has its own version, also `Open & Disputed`. A changed section gets a new version.
 - An entry has a stable ID, one standing, a parent, a linked title and one sentence. Link to something that does not move: an ADR, an issue, a comment, a PR or a file at a commit. In an issue body, use full `https` links.
+- An entry that changes code can name its places in the architecture model on one line under it: ``  Lands in `<node id>`; meets `<node id>`, `<node id>`.`` For a new module, write only ``  Meets `<node id>`.`` Give node ids only. The Desktop view shows these modules on the architecture map.
 - Everybody reads `Overall`. Only the people and agents on a part read its expansion. Remove the expansion when the part is done and keep its result in `Overall`.
 - Keep at most nine entries in a section. Do not add an entry if nobody would go wrong without it.
 
