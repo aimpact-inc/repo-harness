@@ -6,6 +6,7 @@
  * - package.json
  * - assets/skill-version.json
  * - README.md, which carries the npm pin and the workflow stamp of a release
+ * - desktop/nsh.json and desktop/package.json, because Desktop and the CLI are one release
  *
  * Also checks if a generated project needs migration.
  */
@@ -151,6 +152,16 @@ export function checkConsistency(repoRoot: string = REPO_ROOT): ConsistencyResul
         errors.push(
           `README.md workflow stamp template version (${readmeVersionPin.template}) must match package.json.version (${packageJsonVersion})`
         );
+      }
+    }
+  }
+
+  // The npm package has no desktop/ directory, so its copy of this script skips the check.
+  if (usingLocalSkillManifest && pkg.name === "repo-harness" && existsSync(join(repoRoot, "desktop"))) {
+    for (const file of ["desktop/nsh.json", "desktop/package.json"]) {
+      const { version } = JSON.parse(readFileSync(join(repoRoot, file), "utf-8"));
+      if (version !== packageJsonVersion) {
+        errors.push(`${file} version (${version}) must match package.json.version (${packageJsonVersion})`);
       }
     }
   }

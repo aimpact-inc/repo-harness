@@ -36,6 +36,31 @@ hook checks helper drift and verifies that the version is unpublished.
 After publishing, `check:release-published` verifies the registry tarball
 and latest tag, the Git version tag, and the core runtime receipt.
 
+## Desktop Is the Main Release
+
+A release ships Desktop. Desktop holds the same version of the CLI and its own
+Bun. `scripts/check-skill-version.ts` keeps `desktop/nsh.json` and
+`desktop/package.json` at the version of `package.json`. The npm package gets
+the same version in the same release, because `rh update` and the cloud setup
+script read npm. It is never published alone (owner, 2026-12-30).
+
+Each GitHub Release holds four archives, each with a `.sha256` file:
+
+- `repo-harness-desktop-macos-arm64.tar.gz`
+- `repo-harness-desktop-macos-x64.tar.gz`
+- `repo-harness-desktop-linux-x64.tar.gz`
+- `repo-harness-desktop-windows-x64.zip`
+
+`desktop.yml` builds them. The release takes them from a green run whose commit
+has the same Git tree as the release commit. A squash merge keeps the tree when
+the release branch contains the newest `main`. So build on the release branch
+before its merge with `gh workflow run desktop.yml --ref <release branch>`, and
+merge when the run is green. If `main` moves first, run it again. A pull request
+run does not count. GitHub keeps the archives of a run for 7 days.
+
+The macOS app has an ad hoc signature and no notarization. The terminal
+installer works with it. macOS blocks an archive that a browser downloaded.
+
 ## Owner Release GO
 
 The life cycle stops at the merged release PR. One path releases it: the host
@@ -59,7 +84,9 @@ whose publish step has no mark, and only then reads the states of steps 1 and
 2. In this settle, a wait that ends without the version means the package is not
 published: its publish step runs, and this is not the stop at the first failure.
 
-1. Worktree: `git fetch origin && git worktree add --detach /tmp/repo-harness-wt-release-<version> <sha> && cd /tmp/repo-harness-wt-release-<version> && bun install --frozen-lockfile`.
+1. Worktree: `git fetch origin && git worktree add --detach /tmp/repo-harness-wt-release-<version> <sha> && cd /tmp/repo-harness-wt-release-<version> && bun install --frozen-lockfile && RELEASE_REMOTE=origin bash <launcher-checkout>/scripts/release-owner-steps.sh desktop <version> <sha>`.
+   `desktop` downloads the four archives to `/tmp/repo-harness-wt-release-<version>.desktop`
+   and checks their digests. A second run checks the same directory again.
    Done state: a package of this version is on npm. Step 1 passed on `<sha>` before the
    first publish, so a continued run skips it and runs only
    `cd /tmp/repo-harness-wt-release-<version>`. When step 1 is not done and
@@ -71,7 +98,7 @@ published: its publish step runs, and this is not the stop at the first failure.
    older release commit does not have the tag destination check.
    Before the publish, `guard` also stops if `release_commit` moved to a
    newer same-version amendment; regenerate the plan and replace the release
-   worktree.
+   worktree. It also stops when a Desktop archive is missing or damaged.
 3. `bash scripts/release-owner-steps.sh wait repo-harness <version> && bash scripts/release-owner-steps.sh check published <version>`
 4. Tag: run `git ls-remote --tags origin "refs/tags/v<version>" "refs/tags/v<version>^{}"`.
    No output: run `RELEASE_REMOTE=origin bash <launcher-checkout>/scripts/release-owner-steps.sh tag <version> <sha>` from the worktree root.
@@ -80,9 +107,10 @@ published: its publish step runs, and this is not the stop at the first failure.
    A `^{}` line that names `<sha>`: the tag is done; skip.
    Any other output: stop and report.
 5. GitHub Release: run `gh release view v<version> --json tagName,isDraft,isPrerelease`.
-   Not found: run `bash scripts/release-owner-steps.sh notes <version> <sha> > /tmp/repo-harness-wt-release-<version>.notes.md && gh release create v<version> --verify-tag --title "repo-harness <version>" --notes-file /tmp/repo-harness-wt-release-<version>.notes.md`.
+   Not found: run `bash scripts/release-owner-steps.sh notes <version> <sha> > /tmp/repo-harness-wt-release-<version>.notes.md && gh release create v<version> --verify-tag --title "repo-harness <version>" --notes-file /tmp/repo-harness-wt-release-<version>.notes.md /tmp/repo-harness-wt-release-<version>.desktop/*`.
    Found: skip; step 6 checks it.
 6. `bash scripts/release-owner-steps.sh check tagged <version> <sha>`
+   It reads the tag, the GitHub Release and the digests of its Desktop archives.
 
 `wait` polls `npm view <name>@<version> version` every 10 s for 15 minutes. A
 wait that ends without the version fails with the package name. Inside step 3,

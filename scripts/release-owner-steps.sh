@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # `plan` runs read-only preflight and prints the command list. `notes`, `guard`, `wait` and `check` read
-# Git, npm and GitHub. `run` asks for owner confirmation before executing steps 1-6 from the release worktree.
+# Git, npm and GitHub. `desktop` downloads the Desktop archives of the release commit. `run` asks for owner confirmation before executing steps 1-6 from the release worktree.
 
 CALLER_DIR="$(pwd -P)"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -33,7 +33,7 @@ export npm_config_userconfig="$NPM_SCRATCH/user-npmrc" npm_config_globalconfig="
 export npm_config_cache="$NPM_SCRATCH/cache" npm_config_logs_dir="$NPM_SCRATCH/logs"
 
 usage() {
-  echo "usage: $0 plan <version> | run <version> | notes <version> [<sha>] | guard <version> <sha> | wait <package> <version> | tag <version> <sha> | check published <version> | check tagged <version> <sha>" >&2
+  echo "usage: $0 plan <version> | run <version> | notes <version> [<sha>] | guard <version> <sha> | wait <package> <version> | desktop <version> <sha> | tag <version> <sha> | check published <version> | check tagged <version> <sha>" >&2
   exit 2
 }
 
@@ -177,6 +177,66 @@ release_worktree() {
   echo "/tmp/repo-harness-wt-release-$1"
 }
 
+# A release ships Desktop. The terminal installers download these names from the GitHub Release.
+DESKTOP_ARCHIVES=(
+  repo-harness-desktop-macos-arm64.tar.gz
+  repo-harness-desktop-macos-x64.tar.gz
+  repo-harness-desktop-linux-x64.tar.gz
+  repo-harness-desktop-windows-x64.zip
+)
+
+release_desktop_dir() {
+  echo "$(release_worktree "$1").desktop"
+}
+
+# The directory holds each archive with the digest that its .sha256 file names, and nothing else.
+verify_desktop_archives() {
+  local dir="$1" name digest actual count
+  [[ -d "$dir" && ! -L "$dir" ]] || fail "the Desktop archives are missing: $dir does not exist. A release needs Desktop: run the desktop command of step 1."
+  for name in "${DESKTOP_ARCHIVES[@]}"; do
+    [[ -f "$dir/$name" && -f "$dir/$name.sha256" ]] || fail "$dir has no $name with its .sha256 file."
+    digest="$(<"$dir/$name.sha256")"
+    [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || fail "$name.sha256 holds no lowercase SHA-256 digest."
+    actual="$(shasum -a 256 "$dir/$name")" || fail "unable to hash $dir/$name."
+    [[ "${actual%% *}" == "$digest" ]] || fail "$name has the digest ${actual%% *}, its .sha256 file names $digest."
+  done
+  count="$(find "$dir" -mindepth 1 | wc -l)"
+  ((count == 2 * ${#DESKTOP_ARCHIVES[@]})) || fail "$dir holds other files than the ${#DESKTOP_ARCHIVES[@]} archives and their .sha256 files."
+}
+
+# Prints a successful Desktop run that built the tree of the release commit. The squash merge of the release branch
+# keeps the tree, so a run on that branch counts. A pull_request run builds a merge commit and does not count.
+desktop_run() {
+  local slug="$1" tree="$2"
+  gh api "repos/$slug/actions/workflows/desktop.yml/runs?status=success&per_page=100" \
+    --jq "[.workflow_runs[] | select(.event != \"pull_request\" and .head_commit.tree_id == \"$tree\") | .id][0] // empty"
+}
+
+# Download the Desktop archives that were built from the tree of the release commit. A replay verifies the directory.
+desktop_archives() {
+  local version="$1" sha dir tree slug run_id name files file
+  sha="$(resolve_expected_release_commit "$version" "$2")"
+  dir="$(release_desktop_dir "$version")"
+  if [[ ! -e "$dir" && ! -L "$dir" ]]; then
+    tree="$(git rev-parse "$sha^{tree}")" || fail "git rev-parse of the tree of $sha failed."
+    slug="$(repository_slug)"
+    run_id="$(desktop_run "$slug" "$tree")" || fail "unable to read the Desktop runs of $slug."
+    [[ -n "$run_id" ]] || fail "no successful Desktop run built the tree of ${sha}. While $REMOTE/main is at that commit, run: gh workflow run desktop.yml --repo $slug --ref main. Continue when the run is green."
+    mkdir "$NPM_SCRATCH/desktop" "$NPM_SCRATCH/desktop-files"
+    gh run download "$run_id" --repo "$slug" --dir "$NPM_SCRATCH/desktop" || fail "unable to download the archives of the Desktop run $run_id. GitHub keeps them for 7 days; an older run must run again."
+    for name in "${DESKTOP_ARCHIVES[@]}"; do
+      files="$(find "$NPM_SCRATCH/desktop" -type f \( -name "$name" -o -name "$name.sha256" \))"
+      [[ "$(grep -c . <<<"$files")" == 2 ]] || fail "the Desktop run $run_id has no single $name with its .sha256 file."
+      while IFS= read -r file; do mv "$file" "$NPM_SCRATCH/desktop-files/"; done <<<"$files"
+    done
+    verify_desktop_archives "$NPM_SCRATCH/desktop-files"
+    mv "$NPM_SCRATCH/desktop-files" "$dir"
+    echo "[release-owner] Desktop run ${run_id} built the tree of ${sha}."
+  fi
+  verify_desktop_archives "$dir"
+  echo "[release-owner] OK: ${#DESKTOP_ARCHIVES[@]} Desktop archives are in ${dir}."
+}
+
 is_published_on_npm() {
   local spec="$1" version="$2"
   [[ "$(npm view "$spec" version --registry "$NPM_RELEASE_REGISTRY" 2>/dev/null || true)" == "$version" ]]
@@ -213,6 +273,8 @@ guard() {
     verify_remote_main_fresh
     latest_sha="$(release_commit "$version")"
     [[ "$latest_sha" == "$sha" ]] || fail "saved release commit $sha is superseded by $latest_sha on $REMOTE/main; regenerate the plan with: bash scripts/release-owner-steps.sh plan ${version}"
+    # npm never gets a version alone: the archives of its Desktop must be ready first.
+    verify_desktop_archives "$(release_desktop_dir "$version")"
   fi
   echo "[release-owner] OK: guard. $expected is the release commit $sha at ${version}."
 }
@@ -322,18 +384,18 @@ Owner steps. Run them in order. At the first failure, stop and report it; do not
 Keep this list and mark a step when its command exits 0. A marked step is done and never runs again. An unmarked step is unknown in a continued run. plan refuses once a package is on npm or the tag exists, so a continued run uses this list, not a new plan.
 Settle npm first: a continued run first runs bash scripts/release-owner-steps.sh wait <package> <version> for each package whose publish step has no mark, and only then reads the states of steps 1 and 2. In this settle, a wait that ends without the version means the package is not published: its publish step runs, and this is not the stop at the first failure.
 A step whose result shows it is done (npm shows the version, the tag is at ${sha}, the GitHub Release exists) is skipped. A wait inside step 3 follows publishes that exited 0: when it fails, run the same step again later; do not publish again.
-1. git fetch ${release_remote} && git worktree add --detach ${worktree} ${sha} && cd ${worktree} && bun install --frozen-lockfile
+1. git fetch ${release_remote} && git worktree add --detach ${worktree} ${sha} && cd ${worktree} && bun install --frozen-lockfile && RELEASE_REMOTE=${release_remote} bash ${launcher_script} desktop ${version} ${sha}
    Done state: a package of ${version} is on npm. Step 1 passed on ${sha} before the first publish, so a continued run skips it and runs only: cd ${worktree}
    When ${worktree} exists at ${sha}, skip the worktree add.
 2. RELEASE_REMOTE=${release_remote} bash ${launcher_script} guard ${version} ${sha} && npm publish --auth-type=web
    Skip if ${core_name}@${version} is already on npm.
 3. bash scripts/release-owner-steps.sh wait ${core_name} ${version} && bash scripts/release-owner-steps.sh check published ${version}
 4. RELEASE_REMOTE=${release_remote} bash ${launcher_script} tag ${version} ${sha}
-5. bash scripts/release-owner-steps.sh notes ${version} ${sha} > ${worktree}.notes.md && gh release create v${version} --repo ${slug} --verify-tag --title "${core_name} ${version}" --notes-file ${worktree}.notes.md
+5. bash scripts/release-owner-steps.sh notes ${version} ${sha} > ${worktree}.notes.md && gh release create v${version} --repo ${slug} --verify-tag --title "${core_name} ${version}" --notes-file ${worktree}.notes.md ${worktree}.desktop/*
 6. bash scripts/release-owner-steps.sh check tagged ${version} ${sha}
 
 Post-release steps, a joint decision of the orchestrator and a council member from a different model family after step 6 passes:
-7. bun add -g ${core_name}@${version} --no-cache && rh update --version ${version}
+7. cd ${worktree} && REPO_HARNESS_VERSION=${version} sh install.sh && rh update --version ${version}
 8. The upgrade steps of the release notes:
 ${upgrade:-   (the [${version}] section has no Upgrade part)}
 9. The orchestrator seat writes its handoff. Close its old pane, then start it again:
@@ -399,6 +461,20 @@ tag_release() {
   echo "[release-owner] OK: step 4. Tag v${version} is pushed to ${REMOTE} at ${sha}."
 }
 
+# Read the Desktop archives back as the terminal installers see them: GitHub's own digest of each uploaded archive must
+# equal the digest in the .sha256 file of the release.
+check_release_archives() {
+  local version="$1" slug="$2" assets name digest
+  assets="$(gh api "repos/$slug/releases/tags/v${version}" --jq '.assets[] | "\(.name) \(.state) \(.digest)"')" || fail "unable to read the files of the GitHub Release v${version}."
+  mkdir "$NPM_SCRATCH/release-digests"
+  gh release download "v${version}" --repo "$slug" --pattern '*.sha256' --dir "$NPM_SCRATCH/release-digests" || fail "the GitHub Release v${version} has no .sha256 files."
+  for name in "${DESKTOP_ARCHIVES[@]}"; do
+    [[ -f "$NPM_SCRATCH/release-digests/$name.sha256" ]] || fail "the GitHub Release v${version} has no $name.sha256."
+    digest="$(<"$NPM_SCRATCH/release-digests/$name.sha256")"
+    grep -Fxq "$name uploaded sha256:$digest" <<<"$assets" || fail "the GitHub Release v${version} has no $name with the digest of its .sha256 file."
+  done
+}
+
 check_tagged() {
   local version="$1" expected_sha="$2" sha refs tag_commit slug release
   sha="$(resolve_expected_release_commit "$version" "$expected_sha")"
@@ -411,6 +487,7 @@ check_tagged() {
   [[ "$(json_field tagName <<<"$release")" == "v${version}" ]] || fail "GitHub Release v${version} names another tag."
   [[ "$(json_field isDraft <<<"$release")" == "false" ]] || fail "GitHub Release v${version} is a draft."
   [[ "$(json_field isPrerelease <<<"$release")" == "false" ]] || fail "GitHub Release v${version} is a prerelease."
+  check_release_archives "$version" "$slug"
   echo "[release-owner] OK: step 6. Tag v${version} and its GitHub Release are at ${sha}."
 }
 
@@ -497,6 +574,7 @@ run_release() {
   cd "$worktree"
 
   run_step "bun install --frozen-lockfile" bun install --frozen-lockfile
+  run_step "Desktop archives ${version}" env "RELEASE_REMOTE=${REMOTE}" bash "$ROOT/scripts/release-owner-steps.sh" desktop "$version" "$sha"
   echo "Release GO: ${core_name} ${version} at ${sha}"
 
   run_step "guard before ${core_name} publish" bash "$ROOT/scripts/release-owner-steps.sh" guard "$version" "$sha"
@@ -509,11 +587,11 @@ run_release() {
 
   notes_file="$NPM_SCRATCH/release-${version}.notes.md"
   run_step "release notes ${version}" write_release_notes "$version" "$sha" "$notes_file"
-  run_step "gh release create v${version}" gh release create "v${version}" --repo "$slug" --verify-tag --title "${core_name} ${version}" --notes-file "$notes_file"
+  run_step "gh release create v${version}" gh release create "v${version}" --repo "$slug" --verify-tag --title "${core_name} ${version}" --notes-file "$notes_file" "$(release_desktop_dir "$version")"/*
 
   run_step "check tagged ${version}" bash scripts/release-owner-steps.sh check tagged "$version" "$sha"
 
-  echo "[release-owner] OK: release ${core_name} ${version} at ${sha} is published, tagged, and verified. Next: post-release steps 7-9."
+  echo "[release-owner] OK: release ${core_name} ${version} at ${sha} is published with Desktop, tagged, and verified. Next: post-release steps 7-9."
 }
 
 case "${1:-}" in
@@ -534,6 +612,7 @@ case "${1:-}" in
     ;;
   guard) [[ $# -eq 3 ]] || usage; guard "$2" "$3" ;;
   wait) [[ $# -eq 3 ]] || usage; wait_for_npm "$2" "$3" ;;
+  desktop) [[ $# -eq 3 && -n "$3" ]] || usage; desktop_archives "$2" "$3" ;;
   tag)
     [[ $# -eq 3 && -n "$2" && -n "$3" ]] || usage
     tag_release "$2" "$3"

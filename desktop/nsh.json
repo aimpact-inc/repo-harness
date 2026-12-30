@@ -1,7 +1,7 @@
 {
   "name": "Repo Harness",
   "id": "com.ancienttwo.repo-harness-desktop",
-  "version": "0.2.0",
+  "version": "0.45.0",
   "build": 1,
   "entry": "app/App.tsx",
   "icon": "assets/icon.png",
