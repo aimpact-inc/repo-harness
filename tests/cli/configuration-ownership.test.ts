@@ -215,6 +215,34 @@ test('the hook adoption proves a tagged hook only under a route that a release w
   expect(planReleasedHookAdoption(process.env)[0]!.adoption.fragments.map((fragment) => [fragment.selector, fragment.inserted])).toEqual([['hooks.Stop[quality]', '']]);
 }));
 
+test('the hook adoption accepts only exact released guard and marker combinations', () => {
+  const currentMarker = '{ [ -f "$repo/.ai/harness/policy.json" ] || [ -f "$repo/.ai/harness/workflow-contract.json" ]; }';
+  const formerMarker = '[ -f "$repo/.ai/harness/workflow-contract.json" ]';
+  const cases = [
+    { label: 'current guarded', transform: (command: string) => command, proved: true },
+    { label: 'current unguarded', transform: (command: string) => command.replace(/(^: repo-harness-managed-hook-v1; ).*?(repo=\$\()/, '$1$2'), proved: true },
+    { label: 'former unguarded', transform: (command: string) => command.replace(/(^: repo-harness-managed-hook-v1; ).*?(repo=\$\()/, '$1$2').replace(currentMarker, formerMarker), proved: true },
+    { label: 'hybrid guarded with former marker', transform: (command: string) => command.replace(currentMarker, formerMarker), proved: false },
+  ] as const;
+  for (const { label, transform, proved } of cases) {
+    withClaudeHome((_home, settings) => {
+      const managed = buildManagedHooks('claude', process.env);
+      const question = structuredClone(managed.PreToolUse!.find((entry) => entry.hooks[0]!.command.includes(' PreToolUse --route question'))!);
+      const inbox = structuredClone(managed.UserPromptSubmit![0]!);
+      question.hooks[0]!.command = transform(question.hooks[0]!.command);
+      inbox.hooks[0]!.command = transform(inbox.hooks[0]!.command);
+      writeFileSync(settings, JSON.stringify({ hooks: { PreToolUse: [question], UserPromptSubmit: [inbox] } }, null, 2));
+      const [planned] = planReleasedHookAdoption(process.env, [settings]);
+      expect(planned?.adoption.externalChange, label).toBe(!proved);
+      for (const selector of ['hooks.PreToolUse[question]', 'hooks.UserPromptSubmit[inbox]']) {
+        const fragment = planned!.adoption.fragments.find((entry) => entry.selector === selector)!;
+        expect(fragment.inserted.length > 0, `${label}: ${selector}`).toBe(proved);
+        expect(fragment.preimage !== undefined, `${label}: ${selector}`).toBe(proved);
+      }
+    });
+  }
+});
+
 test('the hook adoption fails closed on an rh command inside a user hook entry', () => withClaudeHome((home, settings) => {
   const env = process.env;
   const managed = buildManagedHooks('claude', env).Stop![0]!.hooks[0]!;

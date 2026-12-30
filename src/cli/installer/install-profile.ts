@@ -1039,18 +1039,28 @@ function removeRetiredOwnedSurfaces(
   return [...piPackages.keys(), ...retired];
 }
 
+/** Partition recorded retired-plugin skills into edited copies kept on disk and removable entries. */
+export function planRetirePluginSkills(env: NodeJS.ProcessEnv = process.env): {
+  readonly kept: readonly string[];
+  readonly removable: readonly string[];
+  readonly records: PathRecords;
+} {
+  const isRetired = retiredPluginSkillRecordCheck(env);
+  const records = readPathRecords(env);
+  const retired = Object.keys(records).filter((key) => isRetired(key, records[key]!));
+  const kept = retired.filter((key) => lstatExists(key) && !pathRecordIsCurrent(key, records[key]!, 'refresh'));
+  const removable = retired.filter((key) => !kept.includes(key));
+  return { kept, removable, records };
+}
+
 /**
  * Remove the skills of retired plugins inside the install or update transaction.
  * An unchanged entry goes. An edited one stays with its record, so a later update or uninstall still reports it.
  */
 export function retirePluginSkills(env: NodeJS.ProcessEnv, transaction: string) {
-  const isRetired = retiredPluginSkillRecordCheck(env);
-  const records = readPathRecords(env);
-  const retired = Object.keys(records).filter((key) => isRetired(key, records[key]!));
-  if (!retired.length) return [];
+  const { kept, removable, records } = planRetirePluginSkills(env);
+  if (!kept.length && !removable.length) return [];
   // An update that only finds kept copies writes nothing.
-  const kept = retired.filter((key) => lstatExists(key) && !pathRecordIsCurrent(key, records[key]!, 'refresh'));
-  const removable = retired.filter((key) => !kept.includes(key));
   const entries: HostConfigRevertEntry[] = kept.map((path) => ({ path, action: 'kept_edited' }));
   // Current plugins refresh a device number that changed at a reboot. A retired one has no writer.
   if (removable.length) entries.push(...openHostConfigGate({ env }).revertPaths(removable, { transaction, allowDeviceChange: true }));
