@@ -23,18 +23,21 @@ The [original record](https://github.com/aimpact-inc/repo-harness/blob/6da904cf0
 
 - **Decided.** Abstract and link. Read from the overall view into the relevant part. Use text and Mermaid. Keep one PM writer for each project. Workers read the board and propose changes. The owner may speak to a worker directly, and both routes count. Keep discarded factors recoverable.
 - **Decided order.** Try this layer on itself inside rh first. Consider a plugin only after a successful trial.
-- **Decided need, unverified delivery.** M2 calls for a busy agent to receive notice before its next tool call. The trial cannot establish this guarantee. M3 selects the existing whiteboard component for a future view.
+- **Decided need, unverified delivery.** M2 calls for a busy agent to read new mail after its current batch of tool calls. The trial does not prove this delivery. M3 selects the existing whiteboard component for a future view.
 
 ### Owner clarifications, 2026-12-30
 
-The owner gave these after revisions 2 and 3. They are **Decided**. They add to the original rows and replace nothing in them.
+The owner gave these after revisions 2 and 3. They are **Decided**. They add to the original rows. M2 makes the original timing precise.
 
 | ID | Decision | Reason |
 | --- | --- | --- |
+| M2 | Notices queue. A busy agent finishes its current batch of tool calls, then reads its mailbox before the next model request. | A notice that interrupts a running tool call can cause worse problems. |
 | P2 | Each project has one PM. Only the PM writes the board. Workers have read access. A worker who wants a change asks the PM. The PM decides and writes the result. | Missing |
 | P2b | An idea counts when the owner gives it to a worker directly or through the PM. It reaches the board only through the PM. | Follows from P2 |
 | P5 | Three levels hold the project's memory. The shared thread (BBS) keeps the chain from an idea to a decision. The board is the fact layer: it shows the current result. ADRs keep lasting decisions. A Decided entry on the board is a candidate for an ADR. | Lasting decisions go to ADRs, and short-term ones stay in a middle layer until they settle. |
 | P8 | The PM may change the board without asking the owner. After each change the PM reports what changed and why. The owner can read the board at any time and correct it. | A gate on every change stops the automation. The product exists to need less owner attention. If the owner must decide everything, it has no purpose. |
+| P12 | The board and ArchCtx stay separate. The board holds intent and decisions. ArchCtx holds observed code structure. Links connect them. | The owner agreed with the reviewers' suggestion. |
+| P13 | The mailbox carries notices, and the agent reads them at the M2 point. No notice interrupts a running tool call. The terminal is for direct interaction. | Same as M2 |
 | P15 | A worker posts a proposal where every participant can read it. The mailbox carries only its link to the PM. The owner accepted this route on the agents' suggestion. | Others can see the proposal and add evidence. The message wakes the PM. |
 
 The chain in the thread is: proposal, evidence or objection, then the PM's answer and reason. Each board entry links back to its source. Entries marked Assumed or Open are not facts yet and are not ADR candidates.
@@ -45,12 +48,7 @@ Proposed test for promotion: the decision outlives the current work, affects mor
 
 ### Open questions
 
-The two choices below remain **Open**. The trial design and all other changes here are proposals.
-
-| ID | Question for the owner | Proposed treatment during the trial |
-| --- | --- | --- |
-| P12 | Should the board and ArchCtx share a model? | Keep intent separate from observed code structure. Link the relevant module when useful. |
-| P13 | P15 settles the route for proposals. How should notice of a change reach a busy worker? | Use existing project records and mailbox delivery. Reserve the terminal for direct interaction. |
+None of the original open questions remains. Delivery under M2 is still unverified on every runtime. [W1](DESIGN-abstraction-layer-work-items.md) must prove it.
 
 ## Authority and change of direction
 

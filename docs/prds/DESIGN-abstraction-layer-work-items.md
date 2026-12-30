@@ -4,13 +4,14 @@
 
 ## W1 · Busy-session notification
 
-**Independent investigation.** [The original idea](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/DESIGN-abstraction-layer-work-items.md?plain=1#L9-L19) could reduce wasted work even without a board. [M2](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L73) requires a notice before the next tool call. A two-second poll can miss that call. A hook after a batch cannot intervene inside that batch. Retain M2 as an unmet requirement unless the owner revises it.
+**Independent investigation.** [The original idea](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/DESIGN-abstraction-layer-work-items.md?plain=1#L9-L19) could reduce wasted work even without a board. The owner made [M2](20261230-1730-abstraction-layer.prd.md#owner-clarifications-2026-12-30) precise: the agent finishes its current batch of tool calls and then reads its mailbox. Never interrupt a running call. Check at the batch boundary, because a two-second timer can miss it.
 
-Before scheduling implementation, define the arrival time, the next eligible delivery point and the effect of a long-running call. Show an end-to-end trace for each runtime. Report missed deadlines separately from receipt and handling.
+Before scheduling implementation, name the event that marks the batch boundary on each runtime. A long call delays the notice until it ends, and that is accepted. Show an end-to-end trace for each runtime. Report missed deadlines separately from receipt and handling.
 
 - Keep mid-turn notification deduplication separate from the normal inbox cursor. A hint must never acknowledge a message or consume the normal recovery path. The [inbox](../../src/cli/hook/mailbox-format.ts) shows metadata. The recipient reads the body from the mailbox.
 - Exercise an ignored hint followed by a normal wake, a handled message with no redundant wake, and a failed hint with the message still recoverable. Preserve the Supervisor's existing assignment, receipt and execution-slot rules.
 - For Pi, measure steering during an active turn and after it ends. For Claude Code, test [PostToolBatch](https://code.claude.com/docs/en/hooks#posttoolbatch) with ordinary and large tool results. Skip unbound sessions before starting the full hook runtime. Check subagents separately. Compare with the hook disabled. Report p95 for at least 100 samples per case against the proposed 300 ms budget.
+- For Codex, find a documented event at the batch boundary first. The original proposal found none. Without one, the notice waits for the end of the turn.
 - [Antigravity](https://antigravity.google/docs/hooks/) defines `PreInvocation` before each model invocation. Verify delivery during a real turn before claiming support.
 
 ## W2 · Desktop view

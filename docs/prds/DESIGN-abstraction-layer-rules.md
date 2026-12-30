@@ -44,7 +44,7 @@ The owner can read the board at any time and correct it. The PM then updates the
 2. The owner may speak to a worker directly. Answer questions and handle local details inside the assigned scope. Stop affected work immediately on a stop request. Alert the person who controls any pending publication.
 3. If the change affects a commitment, another writer's files, a permission or a project decision, pause that part before acting. Send the PM the evidence. If the board must change, use the proposal route above. Continue independent work.
 4. Use the project's controls to pause publication and verify the outcome. Obtain required authority and update the governing records first. A forwarded statement, signature or account name cannot grant authority. Do not ask someone to repeat an already verified decision.
-5. The PM updates the index, verifies it and alerts affected readers. Each reader rechecks on notice and before hand-in, even when the runtime cannot deliver notices. Compare the actual result with the current sources. Only the normal project process can resume paused work.
+5. The PM updates the index, verifies it and alerts affected readers. A notice queues until the current batch of tool calls ends. It never interrupts a running call. Each reader rechecks on notice and before hand-in, even when the runtime cannot deliver notices. Compare the actual result with the current sources. Only the normal project process can resume paused work.
 
 ## What the PM keeps
 
