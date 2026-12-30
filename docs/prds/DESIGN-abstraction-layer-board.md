@@ -8,19 +8,19 @@
 
 ## Open & Disputed
 
-- Owner choices · [P12 ArchCtx](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L85) · [P13 Delivery route](https://github.com/aimpact-inc/repo-harness/blob/6d6280393d14c9e5e3d1f525fd852773799f88f4/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L52)
-- Delivery gap · [M2 timing requirement](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L73) and [the proposed W1 timing](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/DESIGN-abstraction-layer-work-items.md?plain=1#L11-L18) differ. No live timing proof.
+- No open choice. New ones appear here first.
+- Delivery gap · [M2 timing](https://github.com/aimpact-inc/repo-harness/blob/4f6b96ab7d6c6c0dd5506c347828675f64402341/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L34) has no live proof on any runtime. See [W1](https://github.com/aimpact-inc/repo-harness/blob/4f6b96ab7d6c6c0dd5506c347828675f64402341/docs/prds/DESIGN-abstraction-layer-work-items.md).
 - No active trial. In use, link unresolved proposals and direction-related holds here.
 
-## Overall v3
+## Overall v4
 
 - **M1** [Decided] G · [Contract](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L72) — Define how participants write, read and challenge the board.
-- **M2** [Decided] G · [Communication](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L73) — A busy agent should receive notice before its next tool call. Delivery remains unverified.
+- **M2** [Decided] G · [Communication](https://github.com/aimpact-inc/repo-harness/blob/4f6b96ab7d6c6c0dd5506c347828675f64402341/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L34) — A busy agent reads its mail after the current batch of tool calls. Delivery remains unverified.
 - **M3** [Decided] G · [View](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L74) — Use the existing rh whiteboard component when a view is built.
 - **P1** [Decided] G · [Portability](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L75) — Keep the contract usable across runtimes.
 - **P6** [Decided] G · [Read on change](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L82) — Read before your part starts and again when direction changes.
-- **P12** [Open] G · [ArchCtx](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L85) — Should project intent and code structure share a model?
-- **P13** [Open] M2 · [Delivery route](https://github.com/aimpact-inc/repo-harness/blob/6d6280393d14c9e5e3d1f525fd852773799f88f4/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L52) — P15 settles proposals. How should notice of a change reach a busy worker?
+- **P12** [Decided] G · [ArchCtx](https://github.com/aimpact-inc/repo-harness/blob/4f6b96ab7d6c6c0dd5506c347828675f64402341/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L39) — Keep the board and ArchCtx separate and link them.
+- **P13** [Decided] M2 · [Delivery route](https://github.com/aimpact-inc/repo-harness/blob/4f6b96ab7d6c6c0dd5506c347828675f64402341/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L40) — The mailbox queues notices. Nothing interrupts a running tool call.
 - **P14** [Assumed] M2 · [Manual trial](https://github.com/aimpact-inc/repo-harness/blob/6da904cf055c6818d6b4366f9cbb455b28afe8e9/docs/prds/20261230-1730-abstraction-layer.prd.md?plain=1#L168) — The contract can be tested without live push. Revisit if a missed change invalidates a result.
 
 ```mermaid
@@ -31,8 +31,8 @@ flowchart TD
   G --> M3["M3 View"]
   G --> P1["P1 Portability"]
   G --> P6["P6 Read on change"]
-  P12["P12 ArchCtx"]
-  P13["P13 Delivery route"]
+  G --> P12["P12 ArchCtx"]
+  M2 --> P13["P13 Delivery route"]
   M2 -.-> P14["P14 Manual trial"]
 ```
 

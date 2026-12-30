@@ -89,7 +89,7 @@ To pass, comparable work must require less total owner time and average at most 
 - A source changes while a worker is busy. The worker checks it before hand-in. The reviewer rejects stale output even if the worker acknowledged the notice.
 - The PM changes a decided entry while the owner is away. Work continues, the report states the change and the reason, and the owner can restore the old entry from its link.
 - A comment from the owner's account claims approval. No one records it as the owner's decision or expands permissions on that evidence alone.
-- The graph disappears or swaps two line styles. A text reader still identifies P6 as decided and P8 as open. Reject the inconsistent graph.
+- The graph disappears or swaps two line styles. A text reader still identifies P13 as decided and P14 as assumed. Reject the inconsistent graph.
 - An old constraint changes. A new session can find the prior option, the reason to defer it, the remaining evidence and the condition to reconsider it without a live branch from the original implementation.
 
 Stop the affected trial immediately for unauthorized action, publication of private material or a stale delivery that passed the controls. Investigate before resuming. Low graph use is evidence about the view only. Insufficient benefit ends expansion of the trial. Preserve the record even if the trial stops.
