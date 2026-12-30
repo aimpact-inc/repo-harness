@@ -26,7 +26,7 @@ It adds commands, a document and a hook. Two contracts break: an older pair of r
 1. Update from 0.38.0 or later with `rh update --version 0.46.0`. An older host follows the bridge instructions through 0.40.2 first.
 2. On 0.44.1, preview `rh upgrade --registered` before the update if a repository still has files from releases before 0.38.0. Version 0.45.0 removed that cleanup.
 3. Publish again the review of each open pull request that was accepted with the older two comments.
-4. If the update stops with `managed surface drifted`, move the named skill directory out of the skill folder and update again. rh does not delete an edited copy.
+4. The update removes the unchanged copies of the retired skills. It keeps an edited copy and names its path. Delete that copy if you do not need it.
 5. In Codex, run `/hooks` and trust the changed `UserPromptSubmit.inbox` command.
 6. Check `rh --version`, `rh doctor` and `rh setup check`. Restart open Claude Code sessions, so that they load the new hook.
 
