@@ -104,7 +104,7 @@ published: its publish step runs, and this is not the stop at the first failure.
    newer same-version amendment; regenerate the plan and replace the release
    worktree. It also stops when the Desktop files do not match
    their manifest or the release tree.
-3. `bash scripts/release-owner-steps.sh wait repo-harness <version> && bash scripts/release-owner-steps.sh check published <version>`
+3. `bash scripts/release-owner-steps.sh wait repo-harness <version> && RELEASE_REMOTE=origin bash scripts/release-owner-steps.sh check published <version>`
 4. Tag: run `git ls-remote --tags origin "refs/tags/v<version>" "refs/tags/v<version>^{}"`.
    No output: run `RELEASE_REMOTE=origin bash <launcher-checkout>/scripts/release-owner-steps.sh tag <version> <sha>` from the worktree root.
    If local tag `v<version>` already peels to `<sha>`, this command skips tag creation and retries only the push.
@@ -114,13 +114,14 @@ published: its publish step runs, and this is not the stop at the first failure.
 5. GitHub Release: `RELEASE_REMOTE=origin bash <launcher-checkout>/scripts/release-owner-steps.sh release <version> <sha>`
    It creates a draft, uploads the Desktop files, compares the digests that
    GitHub reports with the manifest and only then publishes the draft.
-   After an interruption, run the same command again. It keeps each complete
-   file, uploads the others and publishes the draft. It stops when the draft has
-   a complete file with another digest or an unknown file: check that file on
-   GitHub and delete it there first. When the Desktop directory is gone, run
-   `desktop` first.
-6. `bash scripts/release-owner-steps.sh check tagged <version> <sha>`
-   It reads the tag, the GitHub Release and the digests of its Desktop archives.
+   After an interruption, run the same command again. It adds the missing files
+   and publishes the draft. It never deletes or replaces a file. It stops before
+   any write when the release has another title, other notes or a file of another
+   build. For an unfinished upload it prints the command that removes it. When
+   the Desktop directory is gone, run `desktop` first.
+6. `RELEASE_REMOTE=origin bash scripts/release-owner-steps.sh check tagged <version> <sha>`
+   It reads the tag and the GitHub Release, and compares the release files with
+   the manifest of step 1.
 
 `wait` polls `npm view <name>@<version> version` every 10 s for 15 minutes. A
 wait that ends without the version fails with the package name. Inside step 3,

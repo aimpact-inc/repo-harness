@@ -193,11 +193,11 @@ release_desktop_dir() {
   echo "$(release_worktree "$1").desktop"
 }
 
-# The digest in a .sha256 file. Anything but one lowercase SHA-256 digest fails.
+# The digest in a .sha256 file. Anything but one lowercase SHA-256 digest and a newline fails.
 sidecar_digest() {
   local digest
   digest="$(<"$1")"
-  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || fail "${1##*/} holds no lowercase SHA-256 digest."
+  [[ "$digest" =~ ^[0-9a-f]{64}$ && "$(wc -c <"$1")" -eq 65 ]] || fail "${1##*/} holds no lowercase SHA-256 digest."
   echo "$digest"
 }
 
@@ -230,6 +230,7 @@ verify_desktop() {
   [[ -d "$dir" && ! -L "$dir" ]] || fail "the Desktop archives are missing: $dir does not exist. A release needs Desktop: run the desktop command of step 1."
   [[ -f "$dir/manifest" && ! -L "$dir/manifest" ]] || fail "$dir has no manifest. Remove that directory and run the desktop command of step 1."
   origin="$(desktop_origin_lines "$slug" "$sha")" || exit 1
+  [[ "$(sed -n 3p "$dir/manifest")" =~ ^run\ [1-9][0-9]*$ ]] || fail "$dir/manifest names no Desktop run. Remove that directory and run the desktop command of step 1."
   [[ "$(head -n 2 "$dir/manifest")" == "$origin" ]] || fail "$dir holds the archives of another commit or repository. Remove that directory and run the desktop command of step 1."
   lines="$(desktop_file_lines "$dir/files")" || exit 1
   [[ "$(tail -n +4 "$dir/manifest")" == "$lines" ]] || fail "the files in $dir differ from the downloaded build. Remove that directory and run the desktop command of step 1."
@@ -424,10 +425,10 @@ A step whose result shows it is done (npm shows the version, the tag is at ${sha
    When ${worktree} exists at ${sha}, skip the worktree add.
 2. RELEASE_REMOTE=${release_remote} bash ${launcher_script} guard ${version} ${sha} && npm publish --auth-type=web
    Skip if ${core_name}@${version} is already on npm.
-3. bash scripts/release-owner-steps.sh wait ${core_name} ${version} && bash scripts/release-owner-steps.sh check published ${version}
+3. bash scripts/release-owner-steps.sh wait ${core_name} ${version} && RELEASE_REMOTE=${release_remote} bash scripts/release-owner-steps.sh check published ${version}
 4. RELEASE_REMOTE=${release_remote} bash ${launcher_script} tag ${version} ${sha}
 5. RELEASE_REMOTE=${release_remote} bash ${launcher_script} release ${version} ${sha}
-6. bash scripts/release-owner-steps.sh check tagged ${version} ${sha}
+6. RELEASE_REMOTE=${release_remote} bash scripts/release-owner-steps.sh check tagged ${version} ${sha}
 
 Post-release steps, a joint decision of the orchestrator and a council member from a different model family after step 6 passes:
 7. cd ${worktree} && REPO_HARNESS_VERSION=${version} sh install.sh && rh update --version ${version}
@@ -502,55 +503,72 @@ release_file_lines() {
 
 # The GitHub Release must hold exactly the files of the manifest, with the digests that GitHub computed.
 match_release_files() {
-  local version="$1" slug="$2" expected="$3" actual
+  local version="$1" slug="$2" dir actual
+  dir="$(release_desktop_dir "$version")"
   actual="$(release_file_lines "$slug" "$version")" || exit 1
-  [[ "$(sort <<<"$actual")" == "$(sort <<<"$expected")" ]] || fail "the files of the GitHub Release v${version} differ from the Desktop build. Compare them with $(release_desktop_dir "$version")/manifest, then run this step again."
+  [[ "$(sort <<<"$actual")" == "$(tail -n +4 "$dir/manifest" | sort)" ]] || fail "the files of the GitHub Release v${version} differ from the Desktop build in $dir/manifest."
+}
+
+# An interrupted step 5 leaves its own draft. A release with another title, other notes or a file of another build is not
+# that draft, and nothing is written to it.
+check_own_release() {
+  local version="$1" sha="$2" slug="$3" json="$4" manifest files line name field expected actual
+  expected="$(release_notes "$version" "$sha")" || exit 1
+  actual="$(json_field body <"$json" | tr -d '\r')"
+  [[ "$actual" == "$expected" ]] || fail "the GitHub Release v${version} has other notes than docs/CHANGELOG.md at $sha. It is not the draft of this step; check it on GitHub."
+  for field in "name $(package_name "$sha") ${version}" "tagName v${version}" "isPrerelease false"; do
+    actual="$(json_field "${field%% *}" <"$json")"
+    [[ "$actual" == "${field#* }" ]] || fail "the GitHub Release v${version} has the ${field%% *} '$actual', not '${field#* }'. It is not the draft of this step; check it on GitHub."
+  done
+  manifest="$(release_desktop_dir "$version")/manifest"
+  files="$(release_file_lines "$slug" "$version")" || exit 1
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    name="${line##* }"
+    grep -Fxq "$line" "$manifest" && continue
+    [[ "$line" == *" uploaded "* ]] || fail "the upload of $name to v${version} is not complete. If no upload runs, remove it with: gh release delete-asset v${version} $name --repo $slug --yes. Then run this step again."
+    fail "the GitHub Release v${version} has a file $name that is not of the Desktop build in $manifest. Check it on GitHub."
+  done <<<"$files"
 }
 
 # Create the GitHub Release as a draft, upload the Desktop files, compare the digests and only then publish it. After an
-# interruption, a second run keeps the files that match, uploads the others and never replaces a complete file.
+# interruption, a second run adds the missing files. It never deletes or replaces a file.
 release_github() {
-  local version="$1" sha slug dir refs draft expected uploaded line name remote
+  local version="$1" sha slug dir refs json line name
   sha="$(resolve_expected_release_commit "$version" "$2")"
   slug="$(repository_slug)"
   verify_desktop "$version" "$sha" "$slug"
   dir="$(release_desktop_dir "$version")"
   refs="$(remote_tag_refs "$version")"
   [[ "$(peeled_tag_commit "$refs")" == "$sha" ]] || fail "tag v${version} on $REMOTE is not at the release commit $sha."
-  if ! draft="$(gh release view "v${version}" --repo "$slug" --json isDraft --jq .isDraft 2>"$NPM_SCRATCH/release-view")"; then
+  json="$NPM_SCRATCH/release.json"
+  if ! gh release view "v${version}" --repo "$slug" --json tagName,name,body,isDraft,isPrerelease >"$json" 2>"$NPM_SCRATCH/release-view"; then
     grep -Fq "release not found" "$NPM_SCRATCH/release-view" || { cat "$NPM_SCRATCH/release-view" >&2; fail "unable to read the GitHub Release v${version}."; }
     release_notes "$version" "$sha" >"$NPM_SCRATCH/notes.md"
     gh release create "v${version}" --repo "$slug" --draft --verify-tag --title "$(package_name "$sha") ${version}" --notes-file "$NPM_SCRATCH/notes.md" || fail "gh release create failed."
-    draft=true
+    gh release view "v${version}" --repo "$slug" --json tagName,name,body,isDraft,isPrerelease >"$json" || fail "unable to read the draft v${version}. Run this step again."
   fi
-  expected="$(tail -n +4 "$dir/manifest")"
-  if [[ "$draft" == true ]]; then
-    uploaded="$(release_file_lines "$slug" "$version")"
+  check_own_release "$version" "$sha" "$slug" "$json"
+  if [[ "$(json_field isDraft <"$json")" == true ]]; then
     while IFS= read -r line; do
       name="${line##* }"
-      remote="$(awk -v name="$name" '$3 == name' <<<"$uploaded")"
-      [[ "$remote" != "$line" ]] || continue
-      [[ "$remote" != *" uploaded "* ]] || fail "the draft v${version} has another $name. Check it on GitHub and delete it there before you run this step again."
-      # Only an unfinished upload can have the name here; --clobber replaces it.
-      gh release upload "v${version}" "$dir/files/$name" --repo "$slug" --clobber </dev/null || fail "the upload of $name failed. Run this step again; it keeps the uploaded files."
-    done <<<"$expected"
-    match_release_files "$version" "$slug" "$expected"
+      # Read the state again before each upload: an earlier upload can still end while this run works.
+      release_has_file "$slug" "$version" "$line" && continue
+      # Without --clobber gh refuses a name that exists. That is no error when the file is the right one.
+      gh release upload "v${version}" "$dir/files/$name" --repo "$slug" </dev/null || release_has_file "$slug" "$version" "$line" ||
+        fail "the upload of $name failed. Run this step again; it keeps the uploaded files."
+    done < <(tail -n +4 "$dir/manifest")
+    match_release_files "$version" "$slug"
     gh release edit "v${version}" --repo "$slug" --verify-tag --draft=false --latest || fail "unable to publish the draft v${version}. Run this step again."
   fi
-  match_release_files "$version" "$slug" "$expected"
+  match_release_files "$version" "$slug"
   echo "[release-owner] OK: step 5. The GitHub Release v${version} holds the Desktop files."
 }
 
-# Read the archives back without the local build, as the terminal installers see them.
-check_release_archives() {
-  local version="$1" slug="$2" files name digest
-  files="$(release_file_lines "$slug" "$version")"
-  gh release download "v${version}" --repo "$slug" --pattern '*.sha256' --dir "$NPM_SCRATCH/release-digests" || fail "the GitHub Release v${version} has no .sha256 files."
-  for name in "${DESKTOP_ARCHIVES[@]}"; do
-    [[ -f "$NPM_SCRATCH/release-digests/$name.sha256" ]] || fail "the GitHub Release v${version} has no $name.sha256."
-    digest="$(sidecar_digest "$NPM_SCRATCH/release-digests/$name.sha256")"
-    grep -Fxq "sha256:$digest uploaded $name" <<<"$files" || fail "the GitHub Release v${version} has no $name with the digest of its .sha256 file."
-  done
+release_has_file() {
+  local files
+  files="$(release_file_lines "$1" "$2")" || exit 1
+  grep -Fxq "$3" <<<"$files"
 }
 
 check_tagged() {
@@ -565,7 +583,8 @@ check_tagged() {
   [[ "$(json_field tagName <<<"$release")" == "v${version}" ]] || fail "GitHub Release v${version} names another tag."
   [[ "$(json_field isDraft <<<"$release")" == "false" ]] || fail "GitHub Release v${version} is a draft."
   [[ "$(json_field isPrerelease <<<"$release")" == "false" ]] || fail "GitHub Release v${version} is a prerelease."
-  check_release_archives "$version" "$slug"
+  verify_desktop "$version" "$sha" "$slug"
+  match_release_files "$version" "$slug"
   echo "[release-owner] OK: step 6. Tag v${version} and its GitHub Release are at ${sha}."
 }
 
