@@ -14,6 +14,7 @@ import { runGit } from "../git/run-git";
 import { pruneUnknownPolicyKeys } from "../../core/workflow/policy-schema";
 import { withoutRepositorySelectingGitEnv } from "../git/runner";
 import { readGitIndexEntry } from "../fs-transaction";
+import { decode } from "../host-config/gate/host-paths";
 
 /** First release with both global blocks. */
 const GLOBAL_WORKFLOW_VERSION = "0.45.0";
@@ -267,6 +268,8 @@ export function planProjectIgnore(repoRoot: string, onlyExistingBlock = false) {
   const operation = gitignoreManagedBlockOperation("planned");
   const update = onlyExistingBlock && projectIgnoreBlock(existing ?? "").kind === "none"
     ? { ok: true, changed: false } : upsertManagedBlock(existing ?? "", operation, ignoreBlockProof(operation));
+  // Apply writes UTF-8 text only. Refuse here too, so the preview gives the same answer.
+  if (update.ok && update.changed && existing !== undefined) decode(readFileSync(safePath(repoRoot, ".gitignore")), ".gitignore");
   const warnings: AdoptionWarning[] = update.editedBlock ? [{
     code: "replace-edited-block",
     message: `would replace edited ${operation.marker} in .gitignore after a whole-file copy`,
@@ -276,7 +279,7 @@ export function planProjectIgnore(repoRoot: string, onlyExistingBlock = false) {
     ...operation,
     status: update.ok && !update.changed ? "skipped" as const : "planned" as const,
     expectedAbsent: existing === undefined,
-    expectedContentHash: existing === undefined ? undefined : sha256Prefixed(existing),
+    expectedContentHash: existing === undefined ? undefined : fileHash(repoRoot, ".gitignore"),
   }, warnings, update };
 }
 

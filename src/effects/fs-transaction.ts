@@ -313,6 +313,8 @@ function fileDecision(repoRoot: string, operation: WriteFileOperation | AppendMa
       if (existsSync(targetPath) && readFileSync(targetPath).equals(Buffer.from(operation.content))) return { kind: "skip" };
       return { kind: "write", content: operation.content, mode: operation.mode };
     }
+    // The precondition proves the planned bytes, and the plan found the current block in them.
+    if (operation.status === "skipped") return { kind: "skip" };
     const bytes = existsSync(targetPath) ? readFileSync(targetPath) : null;
     const existing = decode(bytes, targetPath);
     const update = upsertManagedBlock(existing, operation, ignoreBlockProof(operation));
