@@ -8,7 +8,9 @@ Use the [terminal installer](../README.md#quick-start) for Desktop, the global C
 
 The installer checks the SHA-256 file, runs the bundled CLI, installs the app and connects the two global launchers to it. A directory link at the package root gives Pi and installed skills the same source. The host installer writes its managed hooks with the resolved Bun and hook paths. Review pending hooks with the host before use. External tools such as Git, GitHub CLI, Herdr and Agent clients still apply to features that use them.
 
-Run the installer again to replace the app. It preserves the previous app and restores it if host setup fails. It refuses a conflicting launcher or an independent package directory. Keep the old installation until you have verified a migration. `rh update` refreshes the selected host integrations. The application supplies its own CLI and archctx.
+Run the installer again to replace the app. It preserves the previous app and restores it if host setup fails. `rh update` refreshes the selected host integrations. The application supplies its own CLI and archctx, so `rh update --version` accepts only the version of the app.
+
+If the host has the CLI from `bun add -g repo-harness`, the installer moves it to a `.rh-previous-*` directory below `~/.bun/install` and prints the path. Other global Bun packages stay installed. If a step fails, the installer puts the previous CLI back. Delete that directory after you have verified the new installation. A global `archctx` stays; repo-harness does not use it. The installer refuses a launcher or a package directory that neither Bun nor Desktop created.
 
 You can also open an extracted app without activating the terminal integration. For a terminal command in this case, use the included launcher from the target repository. On macOS, for example:
 
@@ -76,10 +78,12 @@ bun run package:macos --out /tmp/rh-nsh-pkg
 
 ## Release assets
 
-Each build produces `repo-harness-desktop-<os>-<arch>.tar.gz` or a Windows `.zip` and a matching `.sha256` file with the lowercase digest. The terminal installer expects both files on the same GitHub Release. The OS names are `macos`, `linux` and `windows`. The CPU names are `arm64` and `x64`. The installer stops if an asset is missing or the digest differs.
+Each build produces `repo-harness-desktop-<os>-<arch>.tar.gz` or a Windows `.zip` and a matching `.sha256` file with the lowercase digest. The terminal installer expects both files on the same GitHub Release. The OS names are `macos`, `linux` and `windows`. The CPU names are `arm64` and `x64`. The installer stops if an asset is missing or the digest differs. Linux on arm64 has no archive. Use `bun add -g repo-harness` there.
+
+Each archive has a `licenses` directory with the license files of the linked Rust crates, the npm packages, the fonts and Bun. `index.json` in it lists each package. The files of Bun and the fonts are in `desktop/licenses`. Update them with the version that they belong to.
 
 ## Verify the package
 
-Each package build runs the bundled CLI with an empty home and a private PATH. It checks the Operator handshake, health, CLI version, shutdown on stdin close and the worktree command.
+Each package build runs the bundled CLI with an empty home and a private PATH. It checks the Operator handshake, health, CLI version, shutdown on stdin close and the worktree command. It also fails if a license file is missing from the extracted archive.
 
 For a native smoke test, open the extracted app with a disposable home and no global CLI. Check the repository list. Verify that the child exits on quit. A missing runtime must direct the user to reinstall Desktop, even if a global `rh` is available.

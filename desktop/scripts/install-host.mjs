@@ -1,6 +1,6 @@
 // Invoked by the verified Desktop archive with its own Bun, before any host CLI is on PATH.
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
 
@@ -15,7 +15,8 @@ const root = join(target, relative);
 const install = process.env.BUN_INSTALL || join(home, ".bun");
 if (!isAbsolute(install)) throw new Error("BUN_INSTALL must be an absolute path");
 const bin = join(install, "bin");
-const link = join(install, "install/global/node_modules/repo-harness");
+const bunGlobal = join(install, "install/global");
+const link = join(bunGlobal, "node_modules/repo-harness");
 const stat = path => lstatSync(path, { throwIfNoEntry: false });
 const manifest = dir => JSON.parse(readFileSync(join(dir, relative, "package.json"), "utf8"));
 const refuse = path => { throw new Error(`Preserved existing path: ${path}. Check the installation before retrying.`); };
@@ -24,7 +25,16 @@ if (pkg.name !== "repo-harness" || !pkg.version) throw new Error("Invalid Deskto
 const previous = stat(target);
 if (previous && (!previous.isDirectory() || manifest(target).name !== pkg.name ||
   !existsSync(join(root, "desktop/cli.ts")))) refuse(target);
-if (stat(link) && (!stat(link).isSymbolicLink() || !previous || realpathSync(link) !== realpathSync(root))) refuse(link);
+const json = path => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } };
+const real = path => { try { return realpathSync(path); } catch { return null; } };
+
+// `bun add -g repo-harness` leaves a real directory that the global Bun manifest lists. Only that package can move.
+const migrate = Boolean(stat(link)?.isDirectory() && stat(bunGlobal).isDirectory() && json(join(link, "package.json"))?.name === pkg.name &&
+  typeof json(join(bunGlobal, "package.json"))?.dependencies?.[pkg.name] === "string");
+// A link to this destination stays valid after the user deletes the app.
+const linked = stat(link)?.isSymbolicLink() &&
+  (resolve(dirname(link), readlinkSync(link)) === resolve(root) || (previous && real(link) === real(root)));
+if (stat(link) && !migrate && !linked) refuse(link);
 
 // The one package link is the location that existing skill projections and Pi resolve.
 const launchers = windows ? {
@@ -37,13 +47,22 @@ const launchers = windows ? {
 function quote(value) {
   return "'" + value.replaceAll("'", "'\\''") + "'";
 }
-if (windows) {
-  for (const name of ["rh.exe", "repo-harness-hook.exe"]) if (stat(join(bin, name))) refuse(join(bin, name));
-}
-for (const [name, text] of Object.entries(launchers)) {
+// Bun creates links on POSIX and a pair of .exe and .bunx files on Windows. The .bunx file names its target in UTF-16LE.
+const oldBins = [];
+const bunBin = path => {
+  if (!migrate) return false;
+  if (!windows) return stat(path).isSymbolicLink() && Boolean(real(path)?.startsWith(realpathSync(link) + sep));
+  const record = path.replace(/\.(exe|bunx)$/, ".bunx");
+  return Boolean(stat(path).isFile() && stat(record)?.isFile() &&
+    readFileSync(record).toString("utf16le").replaceAll("/", "\\").includes("install\\global\\node_modules\\repo-harness\\"));
+};
+const shims = windows ? ["rh", "repo-harness-hook"].flatMap(name => [`${name}.exe`, `${name}.bunx`]) : [];
+for (const name of [...Object.keys(launchers), ...shims]) {
   const path = join(bin, name);
   const entry = stat(path);
-  if (entry && (!entry.isFile() || readFileSync(path, "utf8") !== text)) refuse(path);
+  if (!entry || (entry.isFile() && launchers[name] !== undefined && readFileSync(path, "utf8") === launchers[name])) continue;
+  if (!bunBin(path)) refuse(path);
+  oldBins.push(name);
 }
 
 function run(dir, ...args) {
@@ -59,44 +78,86 @@ function run(dir, ...args) {
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`Desktop CLI failed: ${args[0]}`);
 }
+
+// Each entry reverses one completed change. A failed entry does not stop the remaining entries.
+const undo = [];
+function move(from, to) {
+  renameSync(from, to);
+  undo.push(() => renameSync(to, from));
+}
+
+// Bun removes a package that its lock no longer lists, so the manifest and the lock must change together before the link
+// exists. Bun does this in a copy. The installation in use stays complete until the copy is ready.
+function prepareBunGlobal() {
+  const saved = mkdtempSync(join(dirname(bunGlobal), ".rh-previous-"));
+  const next = join(saved, "next");
+  try {
+    mkdirSync(join(saved, "bin"));
+    cpSync(bunGlobal, next, { recursive: true, verbatimSymlinks: true });
+    const result = spawnSync(join(stage, relative, "bin", windows ? "bun.exe" : "bun"), ["remove", "-g", pkg.name], {
+      cwd: next, encoding: "utf8",
+      env: { ...process.env, BUN_INSTALL_GLOBAL_DIR: next, BUN_INSTALL_BIN: join(saved, "bin") },
+    });
+    const manifest = json(join(next, "package.json"));
+    if (result.status !== 0 || !manifest || manifest.dependencies?.[pkg.name] !== undefined || stat(join(next, "node_modules/repo-harness"))) {
+      throw new Error(`Bun could not release the global repo-harness package: ${result.error?.message ?? result.stderr}`);
+    }
+    return { saved, next };
+  } catch (error) {
+    // This run made the whole directory, and nothing has moved into it yet.
+    rmSync(saved, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 run(stage, "--version");
+const global = migrate ? prepareBunGlobal() : null;
 mkdirSync(dirname(target), { recursive: true });
 const recovery = mkdtempSync(join(dirname(target), ".rh-install-"));
 const candidate = join(recovery, basename(stage));
 const backup = join(recovery, "previous");
-const created = [];
-let installed = false;
 try {
   cpSync(stage, candidate, { recursive: true, verbatimSymlinks: true, force: false, errorOnExist: true });
   if (mac && spawnSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", candidate]).status !== 0) {
     throw new Error("Desktop signature verification failed after copy");
   }
   mkdirSync(bin, { recursive: true });
+  if (previous) move(target, backup);
+  move(candidate, target);
+  if (global) {
+    for (const name of oldBins) move(join(bin, name), join(global.saved, "bin", name));
+    move(bunGlobal, join(global.saved, "global"));
+    move(global.next, bunGlobal);
+  }
   mkdirSync(dirname(link), { recursive: true });
-  if (previous) renameSync(target, backup);
-  renameSync(candidate, target);
-  installed = true;
   if (!stat(link)) {
     symlinkSync(root, link, windows ? "junction" : "dir");
-    created.push(link);
+    undo.push(() => unlinkSync(link));
   }
   for (const [name, text] of Object.entries(launchers)) {
     const path = join(bin, name);
     if (!stat(path)) {
       writeFileSync(path, text, { mode: 0o755, flag: "wx" });
-      created.push(path);
+      undo.push(() => unlinkSync(path));
     }
   }
   const state = join(process.env.REPO_HARNESS_HOME || join(home, ".repo-harness"), "install-state.json");
   run(target, existsSync(state) ? "update" : "install", "--no-external-skills");
 } catch (error) {
-  for (const path of created.reverse()) unlinkSync(path);
-  if (installed) renameSync(target, candidate);
-  if (existsSync(backup)) renameSync(backup, target);
+  const failures = [];
+  for (const step of undo.reverse()) {
+    try { step(); } catch (failure) { failures.push(failure); }
+  }
   console.error(`Installation stopped. Recovery directory: ${recovery}`);
+  if (failures.length) {
+    if (global) console.error(`The previous CLI is in ${global.saved}`);
+    throw new AggregateError([error, ...failures], "Installation failed and the previous installation was not fully restored");
+  }
+  if (global) rmSync(global.saved, { recursive: true, force: true });
   throw error;
 }
 console.log(`Installed ${target} with rh ${pkg.version}.`);
+if (global) console.log(`Previous CLI from bun add -g preserved at ${global.saved}`);
 if (previous) console.log(`Previous Desktop preserved at ${backup}`);
 else rmdirSync(recovery);
 console.log(`Run rh setup check and review the host hooks. CLI directory: ${bin}`);

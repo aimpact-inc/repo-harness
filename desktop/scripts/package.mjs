@@ -2,6 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSy
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { checkLicenses, writeLicenses } from "./licenses.mjs";
 import { smoke } from "./smoke-cli.mjs";
 
 const desktop = resolve(import.meta.dir, "..");
@@ -57,7 +58,9 @@ try {
   for (const file of [name, archive, archive + ".sha256"]) {
     if (existsSync(join(output, file))) throw new Error(`Use --out with a new directory. ${file} already exists.`);
   }
+  const licenses = mac ? "Contents/Resources/licenses" : "licenses";
   installRuntime(join(app, runtime));
+  writeLicenses(join(app, licenses));
   if (mac) {
     run(stage, "codesign", "--force", "--sign", "-", app);
   }
@@ -67,6 +70,7 @@ try {
   try {
     run(unpacked, "tar", "-xf", join(scratch, archive));
     if (mac) run(unpacked, "codesign", "--verify", "--deep", "--strict", name);
+    checkLicenses(join(unpacked, name, licenses));
     await smoke(join(unpacked, name, runtime), unpacked);
   } finally {
     rmSync(unpacked, { recursive: true, force: true });

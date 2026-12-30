@@ -1,0 +1,243 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import { spawnSync } from "child_process";
+import { tmpdir } from "os";
+import { join } from "path";
+
+const ROOT = join(import.meta.dir, "..");
+const WINDOWS = process.platform === "win32";
+const BUN = WINDOWS ? "bun.exe" : "bun";
+
+let home: string;
+let runtime: string;
+let target: string;
+let global: string;
+let bin: string;
+let link: string;
+
+function env(): NodeJS.ProcessEnv {
+  return {
+    PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: home, TMP: home,
+    HOME: home, USERPROFILE: home, BUN_INSTALL: join(home, ".bun"), REPO_HARNESS_HOME: join(home, ".repo-harness"),
+  };
+}
+
+function writeCli(root: string, version: string): void {
+  mkdirSync(join(root, "src/cli"), { recursive: true });
+  mkdirSync(join(root, "dist"), { recursive: true });
+  writeFileSync(join(root, "package.json"), JSON.stringify({
+    name: "repo-harness", version, bin: { rh: "src/cli/index.ts", "repo-harness-hook": "dist/hook-entry.js" },
+  }));
+  // The file "fail" in HOME makes one command fail.
+  writeFileSync(join(root, "src/cli/index.ts"), `#!/usr/bin/env bun
+import { appendFileSync, existsSync, readFileSync } from "fs";
+import { homedir } from "os";
+import { join } from "path";
+const command = process.argv[2];
+appendFileSync(join(homedir(), "calls"), "${version} " + process.argv.slice(2).join(" ") + "\\n");
+const fail = join(homedir(), "fail");
+if (existsSync(fail) && readFileSync(fail, "utf8") === command) process.exit(7);
+if (command === "--version") console.log("${version}");
+`);
+  writeFileSync(join(root, "dist/hook-entry.js"), "#!/usr/bin/env bun\n");
+}
+
+/** Builds the unpacked Desktop archive. Its CLI only records its calls. */
+function stageApp(version: string): void {
+  rmSync(join(home, "stage"), { recursive: true, force: true });
+  runtime = join(home, "stage", "Repo Harness", "rh");
+  writeCli(runtime, version);
+  mkdirSync(join(runtime, "desktop"));
+  mkdirSync(join(runtime, "bin"));
+  writeFileSync(join(runtime, "desktop/cli.ts"), "");
+  copyFileSync(join(ROOT, "desktop/scripts/install-host.mjs"), join(runtime, "desktop/install-host.mjs"));
+  const bun = join(runtime, "bin", BUN);
+  if (!WINDOWS) {
+    symlinkSync(realpathSync(process.execPath), bun);
+    writeFileSync(join(runtime, "bin/rh"), '#!/bin/sh\nbin=${0%/*}\nexec "$bin/bun" "$bin/../src/cli/index.ts" "$@"\n', { mode: 0o755 });
+  } else {
+    try { linkSync(process.execPath, bun); } catch { copyFileSync(process.execPath, bun); }
+    writeFileSync(join(runtime, "bin/rh.cmd"), '@echo off\r\n"%~dp0bun.exe" "%~dp0..\\src\\cli\\index.ts" %*\r\n');
+  }
+}
+
+function install(): { status: number | null; output: string } {
+  const result = spawnSync(process.execPath, ["--no-install", "--no-env-file", join(runtime, "desktop/install-host.mjs"), target], { encoding: "utf8", env: env(), cwd: home });
+  return { status: result.status, output: result.stdout + result.stderr };
+}
+
+/** Runs the real Bun, so the package, the shims, the manifest and the lock are those of a real global install. */
+function bunGlobal(...args: string[]): void {
+  const result = spawnSync(process.execPath, [...args], { encoding: "utf8", env: env(), cwd: home });
+  expect(result.status, result.stderr).toBe(0);
+}
+
+function pack(name: string, write: (root: string) => void): string {
+  const root = join(home, `pack-${name}`, "package");
+  mkdirSync(root, { recursive: true });
+  write(root);
+  const archive = join(home, `${name}.tgz`);
+  expect(spawnSync("tar", ["-czf", archive, "-C", join(root, ".."), "package"]).status).toBe(0);
+  return archive;
+}
+
+function installGlobalCli(): void {
+  bunGlobal("add", "-g", pack("other", root => writeFileSync(join(root, "package.json"), '{"name":"other","version":"1.0.0"}')));
+  bunGlobal("add", "-g", pack("cli", root => writeCli(root, "0.45.0")));
+}
+
+/** Every path, link target and file below the Bun directory, except its download cache. */
+function snapshot(root = join(home, ".bun")): string[] {
+  if (!existsSync(root)) return [];
+  return readdirSync(root).sort().flatMap(name => {
+    const path = join(root, name);
+    if (name === "cache") return [];
+    const entry = lstatSync(path);
+    if (entry.isSymbolicLink()) return [`${path} -> ${readlinkSync(path)}`];
+    return entry.isDirectory() ? [path, ...snapshot(path)] : [`${path} ${Bun.hash(readFileSync(path))}`];
+  });
+}
+
+function rh(): string {
+  const result = WINDOWS
+    ? spawnSync("cmd.exe", ["/d", "/c", "rh", "--version"], { encoding: "utf8", env: { ...env(), PATH: `${bin};${process.env.PATH}` } })
+    : spawnSync(join(bin, "rh"), ["--version"], { encoding: "utf8", env: env() });
+  return result.stdout.trim();
+}
+
+const calls = () => readFileSync(join(home, "calls"), "utf8").trim().split("\n");
+
+// The macOS layout needs a signed bundle. The migration code is the same there as on Linux.
+describe.skipIf(process.platform === "darwin")("Desktop host installer", () => {
+  beforeEach(() => {
+    home = realpathSync(mkdtempSync(join(tmpdir(), "rh-install-host-")));
+    target = join(home, "apps", "Repo Harness");
+    bin = join(home, ".bun", "bin");
+    global = join(home, ".bun", "install", "global");
+    link = join(global, "node_modules", "repo-harness");
+    stageApp("0.46.0");
+  });
+  afterEach(() => rmSync(home, { recursive: true, force: true }));
+
+  test("installs on a host without a CLI, then replaces the app and keeps the previous one", () => {
+    expect(install()).toMatchObject({ status: 0 });
+    expect(rh()).toBe("0.46.0");
+    expect(realpathSync(link)).toBe(realpathSync(join(target, "rh")));
+    expect(calls()).toContain("0.46.0 install --no-external-skills");
+    const first = snapshot();
+
+    mkdirSync(join(home, ".repo-harness"));
+    writeFileSync(join(home, ".repo-harness/install-state.json"), "{}");
+    stageApp("0.47.0");
+    const second = install();
+    expect(second.status, second.output).toBe(0);
+    expect(rh()).toBe("0.47.0");
+    expect(calls()).toContain("0.47.0 update --no-external-skills");
+    expect(snapshot()).toEqual(first);
+    const saved = /Previous Desktop preserved at (.*)/.exec(second.output)![1]!;
+    expect(JSON.parse(readFileSync(join(saved, "rh/package.json"), "utf8")).version).toBe("0.46.0");
+  }, 60_000);
+
+  test("moves a CLI from bun add -g aside and keeps the other global packages", () => {
+    installGlobalCli();
+    expect(rh()).toBe("0.45.0");
+    const before = snapshot(global).map(line => line.slice(global.length));
+
+    const result = install();
+    expect(result.status, result.output).toBe(0);
+    expect(rh()).toBe("0.46.0");
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(readdirSync(bin).sort()).toEqual(WINDOWS ? ["repo-harness-hook.cmd", "rh.cmd"] : ["repo-harness-hook", "rh"]);
+    const manifest = JSON.parse(readFileSync(join(global, "package.json"), "utf8"));
+    expect(Object.keys(manifest.dependencies)).toEqual(["other"]);
+    expect(existsSync(join(global, "node_modules/other/package.json"))).toBe(true);
+    const saved = /Previous CLI from bun add -g preserved at (.*)/.exec(result.output)![1]!;
+    expect(snapshot(join(saved, "global")).map(line => line.slice(join(saved, "global").length))).toEqual(before);
+    expect(readdirSync(join(saved, "bin")).length).toBe(WINDOWS ? 4 : 2);
+
+    // A later global install must not remove the link or the app.
+    bunGlobal("add", "-g", pack("later", root => writeFileSync(join(root, "package.json"), '{"name":"later","version":"1.0.0"}')));
+    expect(rh()).toBe("0.46.0");
+    const migrated = snapshot();
+    expect(install()).toMatchObject({ status: 0 });
+    expect(snapshot()).toEqual(migrated);
+  }, 60_000);
+
+  test.each(["--version", "install"])("restores the global CLI when %s fails", command => {
+    installGlobalCli();
+    const before = snapshot();
+    writeFileSync(join(home, "fail"), command);
+    expect(install().status).not.toBe(0);
+    rmSync(join(home, "fail"));
+    expect(snapshot()).toEqual(before);
+    expect(existsSync(target)).toBe(false);
+    expect(rh()).toBe("0.45.0");
+  }, 60_000);
+
+  test.skipIf(WINDOWS)("restores the global CLI when Bun or the exchange of files fails", () => {
+    installGlobalCli();
+    const before = snapshot();
+    const bun = join(runtime, "bin/bun");
+    const real = realpathSync(bun);
+    const hook = join(bin, "repo-harness-hook");
+    const fail = (command: string) => {
+      rmSync(bun);
+      writeFileSync(bun, `#!/bin/sh\nif [ "$1" = remove ]; then ${command}; fi\nexec '${real}' "$@"\n`, { mode: 0o755 });
+      expect(install().status).not.toBe(0);
+      expect(existsSync(target)).toBe(false);
+      expect(rh()).toBe("0.45.0");
+    };
+    fail("exit 9");
+    expect(snapshot()).toEqual(before);
+    // The hook link goes away after the check, so the exchange stops after it moved the rh link.
+    const text = readlinkSync(hook);
+    fail(`rm '${hook}'`);
+    symlinkSync(text, hook);
+    expect(snapshot()).toEqual(before);
+  }, 60_000);
+
+  test("restores the previous app when the update fails", () => {
+    expect(install()).toMatchObject({ status: 0 });
+    const before = snapshot();
+    stageApp("0.47.0");
+    writeFileSync(join(home, "fail"), "install");
+    expect(install().status).not.toBe(0);
+    expect(rh()).toBe("0.46.0");
+    expect(snapshot()).toEqual(before);
+  }, 60_000);
+
+  test("installs again after the user deletes the app", () => {
+    expect(install()).toMatchObject({ status: 0 });
+    rmSync(target, { recursive: true });
+    const result = install();
+    expect(result.status, result.output).toBe(0);
+    expect(rh()).toBe("0.46.0");
+  }, 60_000);
+
+  test("refuses paths that neither Desktop nor Bun created", () => {
+    const refused = (path: string) => {
+      const before = snapshot();
+      const result = install();
+      expect(result.status).not.toBe(0);
+      expect(result.output).toContain(`Preserved existing path: ${path}`);
+      expect(snapshot()).toEqual(before);
+      expect(existsSync(target)).toBe(false);
+    };
+    // A package directory that the global Bun manifest does not list.
+    writeCli(link, "0.45.0");
+    refused(link);
+    rmSync(link, { recursive: true });
+    // A link to another checkout.
+    const checkout = join(home, "checkout");
+    writeCli(checkout, "0.45.0");
+    symlinkSync(checkout, link, WINDOWS ? "junction" : "dir");
+    refused(link);
+    rmSync(link, { recursive: true });
+    // A launcher of the user beside a real global CLI.
+    installGlobalCli();
+    const launcher = join(bin, WINDOWS ? "rh.cmd" : "rh");
+    rmSync(launcher, { force: true });
+    writeFileSync(launcher, "echo mine\n");
+    refused(launcher);
+  }, 60_000);
+});

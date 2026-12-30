@@ -27,7 +27,11 @@ parent=${REPO_HARNESS_DESKTOP_DIR:-$parent}
 case "$(uname -m)" in
   arm64|aarch64) arch=arm64 ;;
   x86_64|amd64) arch=x64 ;;
-  *) die "No Desktop build for $(uname -m)" ;;
+  *) arch=none ;;
+esac
+# These hosts have the CLI only.
+case "$os-$arch" in
+  linux-arm64|*-none) die "No Desktop archive for $(uname -sm). Install the CLI with Bun: bun add -g repo-harness && rh install" ;;
 esac
 asset="repo-harness-desktop-$os-$arch.tar.gz"
 if [ "${REPO_HARNESS_DRY_RUN:-0}" = 1 ]; then

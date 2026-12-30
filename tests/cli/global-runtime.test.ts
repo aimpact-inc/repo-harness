@@ -58,6 +58,34 @@ describe('operator console setup', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test('Desktop keeps its own CLI, accepts its own version and names the installer for another one', () => {
+    const root = mkdtempSync(join(tmpdir(), 'desktop-console-'));
+    const source = join(root, 'app', 'rh');
+    const home = join(root, 'home');
+    const bun = join(root, 'bun');
+    const log = join(root, 'bun.log');
+    const runtime = process.execPath;
+    try {
+      mkdirSync(join(source, 'bin'), { recursive: true });
+      mkdirSync(join(home, '.bun/install/global/node_modules'), { recursive: true });
+      writeFileSync(join(source, 'package.json'), JSON.stringify({ name: 'repo-harness', version: '9.9.9' }));
+      symlinkSync(source, join(home, '.bun/install/global/node_modules/repo-harness'));
+      writeFileSync(bun, `#!/bin/bash\nif [[ "$1" == --version ]]; then echo 1.5.0; exit; fi\nprintf '%s\\n' "$*" >> "${log}"\n`, { mode: 0o755 });
+      process.execPath = join(source, 'bin', 'bun');
+      const update = (version: string) => runGlobalRuntimeSetup({ sourceRoot: source, cwd: root, plugins: [], updateMode: true, syncSkill: false,
+        hostAdapters: false, externalSkills: false, installSpec: `repo-harness@${version}`,
+        env: { ...process.env, HOME: home, BUN_INSTALL: join(home, '.bun'), REPO_HARNESS_BUN_EXECUTABLE: bun } }).steps;
+      expect(update('9.9.9')).toContainEqual({ step: 'install repo-harness CLI', status: 'skipped', detail: 'Desktop supplies rh 9.9.9' });
+      expect(update('9.9.9')).toContainEqual({ step: 'verify managed runtime dependencies', status: 'ok', detail: 'repo-harness@9.9.9' });
+      expect(update('9.9.10').at(-1)).toEqual({ step: 'install repo-harness CLI', status: 'failed',
+        detail: 'Desktop supplies rh 9.9.9. To get 9.9.10, run the Desktop installer with REPO_HARNESS_VERSION=9.9.10.' });
+      expect(existsSync(log)).toBe(false);
+    } finally {
+      process.execPath = runtime;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 /**
