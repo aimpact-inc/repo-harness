@@ -4,8 +4,10 @@ import { join } from 'path';
 import {
   CANDIDATE_ID_DOMAIN,
   RULES_LEDGER_PATH,
+  activeJudgmentThemes,
   candidateId,
   decodeTriageReport,
+  describeActiveRules,
   describeRuleStatus,
   ruleActions,
   ruleGovernance,
@@ -385,6 +387,123 @@ describe('rh rules status on a checkout', () => {
       expect(status(repo, '--json').status).toBe(0);
       expect(run('git', ['status', '--porcelain', '--untracked-files=all'], repo).stdout).toBe(before);
       expect(before).toBe('');
+    } finally { rmSync(repo, { recursive: true, force: true }); }
+  });
+
+  test('--active projects only unpromoted judgment themes in JSON and text modes', () => {
+    const repo = ledgerRepo([
+      entry('alpha', '2×'),
+      entry('beta', '3×', { promoted: '#2104' }),
+      entry('gamma', '7×', { enforcedBy: 'src/core/ci/rules.ts' }),
+    ].join('\n'));
+    try {
+      const jsonResult = status(repo, '--active', '--json');
+      expect(jsonResult.status).toBe(0);
+      const doc = JSON.parse(jsonResult.stdout);
+      expect(doc.active_only).toBe(true);
+      expect(doc.themes.map((row: { key: string }) => row.key)).toEqual(['alpha']);
+
+      const textResult = status(repo, '--active');
+      expect(textResult.status).toBe(0);
+      expect(textResult.stdout.trimEnd().split('\n')).toEqual([
+        `${RULES_LEDGER_PATH} · 1 active of 3 themes (judgment_unpromoted)`,
+        '- alpha (alpha): Keep the failure evidence.',
+      ]);
+    } finally { rmSync(repo, { recursive: true, force: true }); }
+  });
+
+  test('--active reports ledger errors and refuses --proposals', () => {
+    const invalid = ruleStatus(
+      report(null, [{ line: 12, theme: 'alpha', field: 'Enforced by', value: '', fix: 'name the file' }]),
+      REPOSITORY, LEDGER_READ,
+    );
+    expect(activeJudgmentThemes(invalid)).toEqual([]);
+    expect(describeActiveRules(invalid)).toEqual([
+      `${RULES_LEDGER_PATH} · invalid · 1 field error · 0 evidence errors`,
+      `${RULES_LEDGER_PATH}:12 alpha: Enforced by ""; name the file`,
+    ]);
+
+    const repo = ledgerRepo(entry('alpha', '2×'));
+    try {
+      const refused = status(repo, '--active', '--proposals');
+      expect(refused.status).toBe(1);
+      expect(JSON.parse(refused.stdout).error.code).toBe('options_invalid');
+      expect(refused.stderr).toContain('--active cannot be combined with --proposals');
+    } finally { rmSync(repo, { recursive: true, force: true }); }
+  });
+});
+
+function risk(repo: string, ...extra: string[]) {
+  return run('bun', [CLI, 'rules', 'risk', '--repo', repo, ...extra], repo);
+}
+
+describe('rh rules risk', () => {
+  test('classifies empty, ordinary, decision doc, ci-config, I1/I2, I3, and rename sources', () => {
+    const repo = tmpWorkspace('rules-risk');
+    try {
+      initGitRepo(repo);
+      mkdirSync(join(repo, 'src/core/security'), { recursive: true });
+      writeFileSync(join(repo, 'README.md'), '# App\n');
+      writeFileSync(join(repo, 'src/core/security/guard.ts'), 'export const guard = true;\n');
+      commitAll(repo, 'init');
+
+      const empty = JSON.parse(risk(repo, '--base', 'HEAD', '--json').stdout);
+      expect(empty).toMatchObject({ kind: 'repo-harness.rules.risk', protocol: 1, tier: 'low', review_seats: 0, paths: [], hits: [] });
+
+      writeFileSync(join(repo, 'README.md'), '# App v2\n');
+      expect(JSON.parse(risk(repo, '--base', 'HEAD', '--json').stdout)).toMatchObject({ tier: 'low', review_seats: 0, paths: ['README.md'] });
+      writeFileSync(join(repo, 'README.md'), '# App\n');
+
+      mkdirSync(join(repo, 'docs/adr'), { recursive: true });
+      writeFileSync(join(repo, 'docs/adr/0001-choice.md'), '# ADR\n');
+      expect(JSON.parse(risk(repo, '--base', 'HEAD', '--json').stdout)).toMatchObject({ tier: 'medium', review_seats: 1 });
+      rmSync(join(repo, 'docs/adr/0001-choice.md'));
+
+      mkdirSync(join(repo, '.github/workflows'), { recursive: true });
+      writeFileSync(join(repo, '.github/workflows/ci.yml'), 'name: ci\n');
+      expect(JSON.parse(risk(repo, '--base', 'HEAD', '--json').stdout)).toMatchObject({ tier: 'medium', review_seats: 1 });
+      rmSync(join(repo, '.github/workflows/ci.yml'));
+
+      mkdirSync(join(repo, '.ai/harness'), { recursive: true });
+      writeFileSync(join(repo, '.ai/harness/policy.json'), JSON.stringify({ review: { i3_paths: ['db/rls/**'] } }));
+      mkdirSync(join(repo, 'db/rls'), { recursive: true });
+      writeFileSync(join(repo, 'db/rls/001.sql'), 'select 1;\n');
+      expect(JSON.parse(risk(repo, '--base', 'HEAD', '--worktree', '--json').stdout)).toMatchObject({ tier: 'dual', review_seats: 2 });
+      rmSync(join(repo, 'db/rls/001.sql'));
+
+      rmSync(join(repo, '.ai/harness/policy.json'));
+      const base = run('git', ['rev-parse', 'HEAD'], repo).stdout.trim();
+      writeFileSync(join(repo, 'src/core/ordinary.ts'), 'export const guard = true;\n');
+      rmSync(join(repo, 'src/core/security/guard.ts'));
+      commitAll(repo, 'rename out of security');
+      const renamed = JSON.parse(risk(repo, '--base', base, '--head', 'HEAD', '--json').stdout);
+      expect(renamed.tier).toBe('dual');
+      expect(renamed.review_seats).toBe(2);
+      expect(renamed.paths).toEqual(['src/core/ordinary.ts', 'src/core/security/guard.ts']);
+      const text = risk(repo, '--base', base, '--head', 'HEAD');
+      expect(text.status).toBe(0);
+      expect(text.stdout).toContain('risk dual · 2 review seats');
+      expect(text.stdout).toContain('path-visible signals only');
+    } finally { rmSync(repo, { recursive: true, force: true }); }
+  });
+
+  test('fails closed with exit 2 on malformed policy.json or invalid review.i3_paths', () => {
+    const repo = tmpWorkspace('rules-risk-bad-policy');
+    try {
+      initGitRepo(repo);
+      mkdirSync(join(repo, '.ai/harness'), { recursive: true });
+      writeFileSync(join(repo, 'README.md'), '# App\n');
+      commitAll(repo, 'init');
+
+      writeFileSync(join(repo, '.ai/harness/policy.json'), '{bad json');
+      const badJson = risk(repo, '--base', 'HEAD', '--json');
+      expect(badJson.status).toBe(2);
+      expect(JSON.parse(badJson.stdout).error.code).toBe('policy_invalid');
+
+      writeFileSync(join(repo, '.ai/harness/policy.json'), JSON.stringify({ review: { i3_paths: ['../escape'] } }));
+      const badGlob = risk(repo, '--base', 'HEAD', '--json');
+      expect(badGlob.status).toBe(2);
+      expect(JSON.parse(badGlob.stdout).error.code).toBe('policy_invalid');
     } finally { rmSync(repo, { recursive: true, force: true }); }
   });
 });
