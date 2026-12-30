@@ -144,7 +144,7 @@ describe('typed hook runtime', () => {
           import { runHook } from ${JSON.stringify(join(source, 'cli/hook/runtime.ts'))};
           let now = 0;
           registerArchitecturePorts({ ...ARCHITECTURE_PROVIDERS, notice: { contractVersion: ARCHITECTURE_CONTRACT_VERSION,
-            collect: (root, ownership, options, point) => collectAgentNotice(root, ownership, {
+            collect: (root, ownership, options, point) => collectAgentNotice(root, (scope) => ownership({ env: scope.env }), {
               ...options, consumerRoot: ${JSON.stringify(consumer)}, nowMs: () => now,
               run: (binary, args, options) => {
                 const { status, signal, stdout, stderr, error } = spawnSync(${JSON.stringify(node)}, [binary, ...args], {
