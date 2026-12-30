@@ -137,28 +137,22 @@ function installedPackageReadback(path: string, packageName: string, expectedVer
   return Object.freeze({ installed_cli: cli.executable, installed_hook: hook.executable });
 }
 
-function installedHookReadback(command: string, repo: string): RuntimeEvidenceObservation {
+function installedHookReadback(command: string, repo: string, packageVersion: string): RuntimeEvidenceObservation {
   const executable = requireRegularFile(command, 'installed hook');
   const repoRoot = resolve(repo);
   if (!existsSync(repoRoot) || !statSync(repoRoot).isDirectory()) throw new Error(`hook readback repository is not a directory: ${repo}`);
-  const result = runProcess(executable, ['state-snapshot', '--json'], {
+  const result = runProcess(executable, ['--version'], {
     cwd: repoRoot,
     inheritEnv: false,
     env: { PATH: trustedRuntimePath() },
     timeoutMs: 15_000,
   });
-  let value: unknown;
-  try {
-    value = JSON.parse(result.stdout);
-  } catch (error) {
-    throw new Error(`installed hook did not return JSON: ${(error as Error).message}`);
+  if (!result.ok) throw new Error('installed hook version readback failed');
+  const version = result.stdout.trim();
+  if (version !== packageVersion) {
+    throw new Error(`installed hook version ${version} does not match package ${packageVersion}`);
   }
-  if (!result.ok || !value || typeof value !== 'object' || Array.isArray(value)) throw new Error('installed hook state readback failed');
-  const record = value as Record<string, unknown>;
-  if (record.protocol !== 1 || record.kind !== 'repo-harness-state-snapshot') {
-    throw new Error('installed hook returned an invalid StateSnapshot v1');
-  }
-  return observation('installed_hook_readback', 'installed hook returned StateSnapshot v1');
+  return observation('installed_hook_readback', `installed hook returned version ${version}`);
 }
 
 export function collectRuntimeEvidence(args: {
@@ -181,6 +175,6 @@ export function collectRuntimeEvidence(args: {
   const installedPackage = installedPackageReadback(args.installedPackagePath, args.packageName, args.packageVersion, tarball);
   requireInstalledVersion(requireInstalledBin(args.installedCliPath, installedPackage.installed_cli, 'installed CLI'), args.packageVersion, 'installed CLI');
   const installObservation = observation('clean_install', `installed package and CLI report ${args.packageName}@${args.packageVersion}`);
-  const hookObservation = installedHookReadback(requireInstalledBin(args.installedHookPath, installedPackage.installed_hook, 'installed hook'), args.hookRepo);
+  const hookObservation = installedHookReadback(requireInstalledBin(args.installedHookPath, installedPackage.installed_hook, 'installed hook'), args.hookRepo, args.packageVersion);
   return Object.freeze([tarballObservation, installObservation, hookObservation]);
 }

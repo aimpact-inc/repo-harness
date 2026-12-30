@@ -3,25 +3,19 @@
  *
  * Target paths come from `tool_input.file_path`, or from the apply_patch text in `tool_input.command`; input without a parseable
  * target fails closed. The safety hook's I2 rule then judges each target. A denial writes one stderr reason with its fix and one
- * failure record. An allowed edit can carry the `[CapabilityOwner]` line.
+ * failure record.
  */
 
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, realpathSync, writeFileSync } from 'fs';
-import { dirname, isAbsolute, join, posix, sep, win32 } from 'path';
+import { dirname, isAbsolute, join, sep } from 'path';
 import { assertSafeRepoWritePath } from '../../effects/hook-state-file';
-import { canonicalRepoRelativePath, repoPath } from '../../effects/state/collect-state-inputs';
-import { parseStatusZ, splitNul } from '../../effects/review/diff-fingerprint';
-import {
-  capabilityOwnersForPaths,
-  FAILURE_LOG_FILE,
-  type CapabilityPathOwner,
-} from '../../effects/state/resolve-effective-state';
+import { repoPath } from '../../effects/state/collect-state-inputs';
+import { FAILURE_LOG_FILE } from '../../effects/state/state-policy';
 import type { Denial } from './guard-denial';
 import type { HookPermission } from './handler-contract';
 import { ANTIGRAVITY_GUARD_DENIAL, HOST_ADAPTERS } from './host-adapter';
 import { payloadString, type HookIdentity, type HookPayload } from './hook-input';
 import { writeTargetDenial, type TargetKind } from './safety-hook';
-import { gitExecFileSync } from '../../effects/git/runner';
 import { replaceSecrets } from '../../core/security/secret-patterns';
 
 export interface MutationGuardInput {
@@ -82,7 +76,7 @@ export function runMutationGuard(opts: MutationGuardInput): MutationGuardResult 
   };
   const denial = writeTargetDenial(writes, { repoRoot, env: opts.env, host: opts.identity.host }, userStep);
   if (denial) return runMutationDenial(opts, denial);
-  return { exitCode: 0, stdout: capabilityOwnerLines(repoRoot, targets.map(({ raw }) => normalizeFilePath(repoRoot, raw))), stderr: '' };
+  return { exitCode: 0, stdout: '', stderr: '' };
 }
 
 /** A caller that owns its own decision reports it through the same denial record and exit code. */
@@ -113,64 +107,6 @@ function deny(repoRoot: string, denial: Denial, runId: string | null): MutationG
     stderr += `[${denial.guard}] Failure log not written.\n`;
   }
   return { exitCode: 2, stdout: '', stderr };
-}
-
-/**
- * The owner line appears on the first edit of an owned path after its last
- * commit: Git, not a session cursor, says whether the path already changed.
- * The Git check runs only when an ownership authority exists, and ownership
- * resolves only for clean paths, so an edit of a changed path skips
- * `archctx resolve`. Architecture diagnostics never block, so an ownership
- * or Git failure only drops the line.
- */
-function capabilityOwnerLines(repoRoot: string, paths: readonly string[]): string {
-  const repoPaths = [...new Set(paths.filter(isRepoScopedPath))];
-  if (repoPaths.length === 0) return '';
-  let owners: ReadonlyMap<string, CapabilityPathOwner>;
-  try {
-    owners = capabilityOwnersForPaths(repoRoot, repoPaths, (surfaces) => pathsWithNoUncommittedChange(repoRoot, surfaces));
-  } catch {
-    return '';
-  }
-  let lines = '';
-  for (const filePath of repoPaths) {
-    const owner = owners.get(filePath);
-    if (owner) lines += `[CapabilityOwner] ${filePath} belongs to ${owner.id}${owner.module_document === null ? '' : ` (${owner.module_document})`}.\n`;
-  }
-  return lines;
-}
-
-/** One `git status` for the batch; a Git failure treats every path as changed. */
-function pathsWithNoUncommittedChange(repoRoot: string, paths: readonly string[]): readonly string[] {
-  if (paths.length === 0) return paths;
-  let changed: readonly string[];
-  try {
-    changed = parseStatusZ(splitNul(gitExecFileSync(['-C', repoRoot, '--literal-pathspecs', 'status', '--porcelain', '-z', '--untracked-files=all', '--', ...paths], {
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 5_000,
-    }))).all;
-  } catch {
-    return [];
-  }
-  return paths.filter((path) => !changed.some((entry) => entry === path || entry.startsWith(`${path}/`)));
-}
-
-// ---------------------------------------------------------------------------
-// Path classification
-// ---------------------------------------------------------------------------
-
-function isRepoScopedPath(filePath: string): boolean {
-  return filePath.length > 0 && !isAbsolutePathInAnyGrammar(filePath);
-}
-
-function isAbsolutePathInAnyGrammar(filePath: string): boolean {
-  return posix.isAbsolute(filePath)
-    || win32.isAbsolute(filePath)
-    || /^[A-Za-z]:/.test(filePath);
-}
-
-function normalizeFilePath(repoRoot: string, raw: string): string {
-  return canonicalRepoRelativePath(repoRoot, raw) ?? raw;
 }
 
 // ---------------------------------------------------------------------------

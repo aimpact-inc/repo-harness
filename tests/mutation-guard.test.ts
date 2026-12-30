@@ -13,7 +13,6 @@ import { createdPaths } from '../src/effects/host-config/path-records';
 import { hostConfigPaths } from '../src/effects/host-config/store';
 import { getRoute } from '../src/cli/hook/route-registry';
 import { buildHookCommand } from '../src/cli/installer/managed-entries';
-import { stateVersionOwnerPath } from '../src/effects/state/git-state-version-store';
 import { hookIdentity } from './helpers/hook-identity';
 
 // The safety hook (#2916): I1 refuses a credential read, I2 refuses a removal or overwrite of an existing file outside the
@@ -981,12 +980,11 @@ describe('safety hook: edit route', () => {
       });
       expect(result.status, result.stderr).toBe(0);
       expect(readFileSync(gitLog, 'utf8').trim().split('\n')).toEqual(['rev-parse --show-toplevel']);
-      expect(existsSync(stateVersionOwnerPath(cwd))).toBe(false);
     } finally { rmSync(cwd, { recursive: true, force: true }); rmSync(bin, { recursive: true, force: true }); }
   }, 30_000);
 
-  test('archcontext mode resolves ownership only for the clean paths of a batch', () => {
-    const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'mutation-owner-archctx-')));
+  test('allowed edits emit no CapabilityOwner stdout and skip ownership lookup', () => {
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'mutation-owner-skipped-')));
     try {
       initRepo(cwd);
       writeFileSync(join(cwd, '.ai/harness/policy.json'), `${JSON.stringify({ version: 1, context: { capability_source: 'archcontext' } })}\n`);
@@ -1001,52 +999,14 @@ describe('safety hook: edit route', () => {
       writeFileSync(join(cwd, 'src/owned/b.ts'), 'export const b = 1;\n');
       git(cwd, ['add', '.']);
       git(cwd, ['commit', '-m', 'owned code']);
-      writeFileSync(join(cwd, 'src/owned/a.ts'), 'export const a = 2;\n');
 
-      // Each hook call is one process, so each payload runs in its own child.
-      // The child registers an ownership provider whose stand-in for `archctx resolve`
-      // records each batch and owns every path it gets.
-      const worker = `
-        const calls = [];
-        const { registerArchitecturePorts } = await import(process.env.CONTRACTS_MODULE);
-        const { ARCHITECTURE_PROVIDERS } = await import(process.env.PROVIDERS_MODULE);
-        registerArchitecturePorts({ ownership: {
-          ...ARCHITECTURE_PROVIDERS.ownership,
-          resolvePaths(_root, owners, paths) {
-            calls.push([...paths]);
-            const capability = owners.get('capability.core.owned');
-            return { status: 'valid', capabilityIds: [capability.id], matches: paths.map((filePath) => ({ capability, prefix: capability.id, filePath })), unmappedPaths: [], diagnostics: [] };
-          },
-        } });
-        const { runMutationGuard } = await import(process.env.GUARD_MODULE);
-        const identity = { host: 'codex', sessionId: null, runId: null, turnId: null };
-        const { stdout } = runMutationGuard({ repoRoot: process.env.FIXTURE_ROOT, payload: JSON.parse(process.env.FIXTURE_PAYLOAD), identity, env: process.env });
-        process.stdout.write(JSON.stringify({ calls, stdout }));
-      `;
-      const guard = (payload: Record<string, unknown>) => {
-        const child = spawnSync(process.execPath, ['-e', worker], {
-          cwd,
-          encoding: 'utf8',
-          env: {
-            ...process.env,
-            FIXTURE_ROOT: cwd,
-            FIXTURE_PAYLOAD: JSON.stringify(payload),
-            GUARD_MODULE: join(import.meta.dir, '../src/cli/hook/mutation-guard.ts'),
-            CONTRACTS_MODULE: join(import.meta.dir, '../src/core/architecture/contracts.ts'),
-            PROVIDERS_MODULE: join(import.meta.dir, '../src/effects/architecture/providers.ts'),
-          },
-        });
-        expect(child.status, child.stderr).toBe(0);
-        return JSON.parse(child.stdout) as { calls: string[][]; stdout: string };
-      };
-      const ownerLine = /^\[CapabilityOwner\] src\/owned\/b\.ts belongs to \S+ \(.+\)\.\n$/;
-
-      expect(guard({ tool_input: { file_path: 'src/owned/a.ts' } })).toEqual({ calls: [], stdout: '' });
-      const clean = guard({ tool_input: { file_path: 'src/owned/b.ts' } });
-      expect(clean.calls).toEqual([['src/owned/b.ts']]);
-      expect(clean.stdout).toMatch(ownerLine);
-      const command = '*** Begin Patch\n*** Update File: src/owned/a.ts\n@@\n-x\n+y\n*** Update File: src/owned/b.ts\n@@\n-x\n+y\n*** End Patch';
-      expect(guard({ tool_input: { command } })).toEqual(clean);
+      const result = runMutationGuard({
+        repoRoot: cwd,
+        payload: { tool_input: { file_path: 'src/owned/b.ts' } },
+        identity: hookIdentity({ host: 'codex' }),
+        env: process.env,
+      });
+      expect(result).toEqual({ exitCode: 0, stdout: '', stderr: '' });
     } finally { rmSync(cwd, { recursive: true, force: true }); }
   }, 30_000);
 });

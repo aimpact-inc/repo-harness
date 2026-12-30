@@ -10,7 +10,7 @@ import { summarizeHookUsage } from '../../core/setup/hook-usage';
 import type { SetupRawRoute } from '../../core/setup/projection';
 import type { SetupHookUsage } from '../../core/setup/types';
 import { readSegmentedLog } from '../segmented-log';
-import { FAILURE_LOG_FILE } from '../state/resolve-effective-state';
+import { FAILURE_LOG_FILE } from '../state/state-policy';
 
 /** The failure log is never rotated; the newest denials sit in its last bytes. */
 export const FAILURE_LOG_TAIL_BYTES = 256 * 1024;

@@ -1,14 +1,13 @@
 schemaVersion: archcontext.node/v2
 id: component.workflow-state.primary-cli
 kind: component
-name: Effective State Resolver (cli)
+name: Workflow State Commands (cli)
 status: active
 parent: capability.workflow-engine.workflow-state
 layer: cli
-summary: The cli-layer files of Effective State Resolver. Responsibilities stay with the parent node.
+summary: The cli-layer files of Workflow State.
 responsibilities:
-  - Hold the cli-layer source files of Effective State Resolver so layer direction is checked per directory.
+  - Hold the cli-layer command for project profile management.
 source:
   include:
-    - src/cli/commands/state.ts
     - src/cli/commands/project-profile.ts

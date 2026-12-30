@@ -20,8 +20,6 @@ import { installStateFixturePath, recordPluginSelection, seedPathRecords } from 
 import { pathRecordHost, pathRecordKey } from "../src/effects/host-config/path-records";
 import { createHash } from "crypto";
 import { runSubagentContext } from "../src/cli/hook/subagent-context";
-import { createStateInputCollector } from "../src/effects/loop/state-input-collector";
-import { resolveHookEffectiveState } from "../src/cli/hook/runtime";
 import { writeShellExecutableFixture } from "./helpers/repo-fixture";
 import { versions } from "../src/cli/installer/install-profile";
 import { HC_MIN_VERSION } from "../src/core/terminal/herdr-pin";
@@ -682,12 +680,8 @@ describe("check-agent-tooling", () => {
           join(envRoot.home, ".codex", "agents", `${agent}.toml`),
         );
       }
-      const collector = () => createStateInputCollector({
-        repoRoot: envRoot.root,
-        resolveEffectiveState: () => resolveHookEffectiveState(envRoot.root, Date.now()),
-      });
       const hook = runSubagentContext({
-        collector: collector(),
+        repoRoot: envRoot.root,
         env: {
           ...process.env,
           HOME: envRoot.home,
@@ -728,7 +722,7 @@ describe("check-agent-tooling", () => {
       ]);
 
       const incompleteHook = runSubagentContext({
-        collector: collector(),
+        repoRoot: envRoot.root,
         env: {
           ...process.env,
           HOME: envRoot.home,

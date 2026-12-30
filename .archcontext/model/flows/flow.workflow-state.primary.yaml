@@ -1,68 +1,50 @@
 schemaVersion: archcontext.flow/v1
 id: flow.workflow-state.primary
 capabilityId: capability.workflow-engine.workflow-state
-name: Resolve and publish Effective State
+name: Read and update workflow policy
 applicability: required
 participants:
   - id: capability
     nodeId: capability.workflow-engine.workflow-state
-  - id: resolver
+  - id: core
     nodeId: component.workflow-state.primary
-  - id: primitives
-    nodeId: capability.workflow-engine.execution-primitives
 steps:
-  - id: serialize
+  - id: read-policy
     from: capability
-    to: resolver
-    label: Serialize resolution under the repository state lock
+    to: core
+    label: Read .ai/harness/policy.json and decode its schema
     evidence:
-      entrypointId: entrypoint.workflow-state.primary
-      sourceSymbol: resolveEffectiveState
-      sinkId: sink.workflow-state.primary
-  - id: take-lock
-    from: resolver
-    to: primitives
-    label: Take the canonical-ancestor directory-token lock
-    evidence:
-      entrypointId: entrypoint.workflow-state.state-lock
-      sourceSymbol: withStateLock
-      sinkId: sink.workflow-state.directory-lock
-  - id: project
-    from: capability
-    to: resolver
-    label: Collect artifacts with a stability re-read and project the pure state
-    evidence:
-      entrypointId: entrypoint.workflow-state.primary
-      sourceSymbol: resolveEffectiveStateUnlocked
-      sinkId: sink.workflow-state.project
+      entrypointId: entrypoint.workflow-state.policy-file
+      sourceSymbol: readWorkflowPolicyFile
+      sinkId: sink.workflow-state.policy-decode
 outcomes:
   - id: success
     kind: success
-    label: Sources stay stable and the version commit succeeds
+    label: Valid or absent policy decodes cleanly
     steps:
-      - id: commit-version
-        from: resolver
-        to: primitives
-        label: Confirm the sources and commit the shared version owner under the Git common dir
-        evidence:
-          entrypointId: entrypoint.workflow-state.version-owner
-          sourceSymbol: commitStateVersionAfter
-          sinkId: sink.workflow-state.git-common-dir
-    terminal:
-      participant: resolver
-      label: Return the Effective State with its state_version
-  - id: error
-    kind: error
-    label: Owner commit fails or sources move after the stability loop
-    steps:
-      - id: rollback
+      - id: update-policy
         from: capability
-        to: resolver
-        label: Retry the whole round once on a source mismatch
+        to: core
+        label: Apply validated policy updates through the transaction ledger
         evidence:
-          entrypointId: entrypoint.workflow-state.primary
-          sourceSymbol: resolveAndCommitEffectiveState
-          sinkId: sink.workflow-state.version-commit
+          entrypointId: entrypoint.workflow-state.policy-update
+          sourceSymbol: updatePolicy
+          sinkId: sink.workflow-state.policy-ledger-write
     terminal:
       participant: capability
-      label: Throw a typed failure and expose no consumed version
+      label: Return the decoded policy or committed update
+  - id: error
+    kind: error
+    label: Malformed policy JSON or invalid root fails closed
+    steps:
+      - id: reject-policy
+        from: capability
+        to: core
+        label: Reject invalid policy input without modifying state
+        evidence:
+          entrypointId: entrypoint.workflow-state.policy-file
+          sourceSymbol: readWorkflowPolicyFile
+          sinkId: sink.workflow-state.policy-decode
+    terminal:
+      participant: capability
+      label: Throw a typed policy validation error

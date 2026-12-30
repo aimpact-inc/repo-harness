@@ -1,16 +1,14 @@
 schemaVersion: archcontext.node/v2
 id: component.workflow-state.primary-effects
 kind: component
-name: Effective State Resolver (effects)
+name: Workflow State Helpers (effects)
 status: active
 parent: capability.workflow-engine.workflow-state
 layer: effects
-summary: The effects-layer files of Effective State Resolver. Responsibilities stay with the parent node.
+summary: The effects-layer files of Workflow State policy, contained paths, and capability ownership.
 responsibilities:
-  - Hold the effects-layer source files of Effective State Resolver so layer direction is checked per directory.
+  - Hold the effects-layer source files for policy loading, contained path checks, and capability ownership resolution.
 source:
   include:
-    - src/effects/state/resolve-effective-state.ts
     - src/effects/state/collect-state-inputs.ts
     - src/effects/state/state-*.ts
-    - src/effects/state/git-state-version-store.ts

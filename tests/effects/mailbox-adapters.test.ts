@@ -894,7 +894,7 @@ describe('PostToolBatch mid-turn mail hint', () => {
       const unboundDirect = runMailboxHint({
         event: 'PostToolBatch', repoRoot: repo, payload: {},
         identity: { host: 'claude', sessionId: 'unbound-session', runId: null, turnId: null },
-        env: { ...env, TMPDIR: cursorTmp }, now: new Date(), collector: {} as never,
+        env: { ...env, TMPDIR: cursorTmp }, now: new Date(),
       });
       expect(unboundDirect).toEqual({ exitCode: 0 });
 

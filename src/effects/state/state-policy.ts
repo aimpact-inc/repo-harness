@@ -94,3 +94,11 @@ export function policyReviewBase(policy: WorkflowPolicy): string {
     ),
   );
 }
+
+/** Parse the canonical issue branch once for SessionStart task context. */
+export function parseIssueBranch(branch: string): { issue: number; slug: string } | null {
+  const match = /^[^/]+\/([1-9]\d*)-([^/]+)$/.exec(branch);
+  if (!match) return null;
+  const issue = Number(match[1]);
+  return Number.isSafeInteger(issue) && issue > 0 ? { issue, slug: match[2]! } : null;
+}

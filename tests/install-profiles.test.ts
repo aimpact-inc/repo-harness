@@ -226,7 +226,6 @@ function writeManagedHostSurfaces(
   mkdirSync(join(home, '.codex', 'skills'), { recursive: true });
   writePath(join(source, 'SKILL.md'), '# managed\n');
   for (const relative of [
-    'src/cli/commands/state.ts',
     'src/cli/hook/mutation-guard.ts',
     'scripts/contract-worktree.sh',
     'references/handoff.md',
@@ -960,7 +959,7 @@ describe('install selection', () => {
     const status = installStateStatus(applied.state, env);
     expect(status.drift.status).toBe('drift');
     expect(status.drift.missing_owners).toContain('core');
-    expect(status.probes.core?.missing).toContain('effective-state');
+    expect(status.probes.core?.missing).toContain('workflow');
   }));
 
   test('adapter probe requires the complete core route projection, and ignores user content beside it', () => withHome((env) => {
@@ -2140,7 +2139,7 @@ describe('install selection', () => {
       expect(() => assertCommandRunsInEnvironment('local', command), path).not.toThrow();
       expect(() => assertCommandRunsInEnvironment(null, command), path).not.toThrow();
     }
-    for (const path of ['board merge', 'board post', 'board read', 'review publish', 'state resolve', 'worktrees start', 'install', 'doctor', 'security scan']) {
+    for (const path of ['board merge', 'board post', 'board read', 'review publish', 'worktrees start', 'install', 'doctor', 'security scan']) {
       expect(() => assertCommandRunsInEnvironment('cloud', resolveCommand(path)), path).not.toThrow();
     }
     writePath(installStateFixturePath(env), `${JSON.stringify({ ...seededState(['architecture', 'product'], ['architecture', 'product']), profile: 'cloud' })}\n`);
@@ -2502,7 +2501,7 @@ describe('install selection', () => {
     const core = applyInstallSelection([], [], env, new Date('2026-01-01T00:00:00Z'));
     expect(enabledPlugins(core.state)).toEqual([]);
     expect(installStateStatus(core.state, env).drift.status).toBe('consistent');
-    const canonicalSkillBefore = readFileSync(join(env.HOME!, '.codex', 'skills', 'repo-harness', 'src/cli/commands/state.ts'), 'utf-8');
+    const canonicalSkillBefore = readFileSync(join(env.HOME!, '.codex', 'skills', 'repo-harness', 'src/core/workflow/profile.ts'), 'utf-8');
 
     // Materialize the plugin skills on top of the still-present core ones,
     // then upgrade in place without a prior removal step.
@@ -2518,7 +2517,7 @@ describe('install selection', () => {
     expect(installStateStatus(all.state, env).drift.status).toBe('consistent');
     expect(existsSync(join(env.HOME!, '.codex', 'agents', 'explorer.toml'))).toBe(true);
     // The prior core projection is untouched by the upgrade.
-    expect(readFileSync(join(env.HOME!, '.codex', 'skills', 'repo-harness', 'src/cli/commands/state.ts'), 'utf-8')).toBe(canonicalSkillBefore);
+    expect(readFileSync(join(env.HOME!, '.codex', 'skills', 'repo-harness', 'src/core/workflow/profile.ts'), 'utf-8')).toBe(canonicalSkillBefore);
     expect(rollbackInstallSelection(env).selection).toEqual([]);
   }));
 

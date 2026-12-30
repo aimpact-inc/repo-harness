@@ -2,7 +2,7 @@ import { sha256Prefixed } from '../../core/evidence/sha256';
 import { spawnSync } from 'child_process';
 import { lstatSync } from 'fs';
 import { basename, join } from 'path';
-import { readWorkflowPolicyDocument } from '../../effects/state/resolve-effective-state';
+import { readWorkflowPolicyDocument } from '../../effects/state/state-policy';
 import { POLICY_ABSENT, isPolicyObject, policyValue } from '../../core/workflow/policy-schema';
 import { shellQuote } from '../../core/shell-quote';
 import { assertDirectUpgrade } from '../installer/host-state';
