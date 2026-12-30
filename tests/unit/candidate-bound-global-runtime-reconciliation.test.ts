@@ -353,7 +353,6 @@ describe('candidate-bound global runtime reconciliation', () => {
         sync_skill: false,
         host_adapters: true,
         external_skills: false,
-        obsidian_skills: false,
         codegraph: false,
       };
       const result = runCandidateChild(request, env);
@@ -401,7 +400,6 @@ describe('candidate-bound global runtime reconciliation', () => {
         sync_skill: false,
         host_adapters: true,
         external_skills: false,
-        obsidian_skills: false,
         codegraph: false,
       };
       const forgedBackup = join(home, '.repo-harness', 'transactions', 'install-forged');
@@ -468,7 +466,7 @@ describe('candidate-bound global runtime reconciliation', () => {
         const transaction = beginInstallHostTransaction([], env);
         const result = runCandidateChild({
           protocol: 3, parent_token: 'd'.repeat(64), candidate, cwd, target: 'claude', sync_skill: false, host_adapters: true,
-          external_skills: false, obsidian_skills: false, codegraph: false,
+          external_skills: false, codegraph: false,
           transaction_id: sha256Prefixed(transaction.backup_root), transaction_backup_root: transaction.backup_root,
           overrides: [{ path: realpathSync(settings), selector }],
         }, env);
@@ -517,7 +515,6 @@ describe('candidate-bound global runtime reconciliation', () => {
         sync_skill: false,
         host_adapters: true,
         external_skills: false,
-        obsidian_skills: false,
         codegraph: false,
       });
       const publish = (request: CandidateReconciliationRequest, lock: ParentLock, lockOwnerToken: string): void => {
@@ -593,7 +590,6 @@ describe('candidate-bound global runtime reconciliation', () => {
         sync_skill: true,
         host_adapters: profile === 'local',
         external_skills: false,
-        obsidian_skills: false,
         codegraph: false,
       };
       const result = runCandidateChild(request, {
@@ -691,7 +687,7 @@ describe('candidate-bound global runtime reconciliation', () => {
         const transaction = beginInstallHostTransaction([hostConfigPaths(env).ledger, installStateFixturePath(env)], env);
         const result = runCandidateChild({
           protocol: 3, parent_token: 'b'.repeat(64), candidate, cwd, target: 'codex', sync_skill: true,
-          host_adapters: true, external_skills: false, obsidian_skills: false, codegraph: false,
+          host_adapters: true, external_skills: false, codegraph: false,
           transaction_id: sha256Prefixed(transaction.backup_root), transaction_backup_root: transaction.backup_root,
         }, env);
         expect(result.status, String(result.stderr)).toBe(0);
@@ -752,7 +748,7 @@ describe('candidate-bound global runtime reconciliation', () => {
       mkdirSync(backup, { recursive: true });
       const refused = runCandidateChild({
         protocol: 3, parent_token: 'b'.repeat(64), candidate: floorCandidate(), cwd: root, target: 'both', sync_skill: true,
-        host_adapters: true, external_skills: false, obsidian_skills: false, codegraph: false,
+        host_adapters: true, external_skills: false, codegraph: false,
         transaction_id: sha256Prefixed(backup), transaction_backup_root: backup,
       }, env);
       expect(refused.status).not.toBe(0);
@@ -806,7 +802,7 @@ describe('candidate-bound global runtime reconciliation', () => {
       const transaction = beginInstallHostTransaction([paths.ledger], env);
       const result = runCandidateChild({
         protocol: 3, parent_token: 'b'.repeat(64), candidate, cwd: root, target: 'codex', sync_skill: false,
-        host_adapters: true, external_skills: false, obsidian_skills: false, codegraph: false,
+        host_adapters: true, external_skills: false, codegraph: false,
         transaction_id: sha256Prefixed(transaction.backup_root), transaction_backup_root: transaction.backup_root,
       }, env);
       expect(result.status, String(result.stderr)).toBe(0);
@@ -879,7 +875,7 @@ describe('candidate-bound global runtime reconciliation', () => {
       const transaction = beginInstallHostTransaction([paths.ledger], env);
       const result = runCandidateChild({
         protocol: 3, parent_token: 'b'.repeat(64), candidate, cwd: root, target: 'codex', sync_skill: false,
-        host_adapters: true, external_skills: false, obsidian_skills: false, codegraph: false,
+        host_adapters: true, external_skills: false, codegraph: false,
         transaction_id: sha256Prefixed(transaction.backup_root), transaction_backup_root: transaction.backup_root,
       }, env);
       expect(result.status, String(result.stderr)).toBe(0);
@@ -926,7 +922,7 @@ describe('candidate-bound global runtime reconciliation', () => {
       writeFileSync(source, unmodified.replace(anchor, `    throw new Error('fixture failed after fleet retirement');\n${anchor}`));
       const run = (transaction: ReturnType<typeof beginInstallHostTransaction>) => runCandidateChild({
         protocol: 3, parent_token: 'b'.repeat(64), candidate: candidatePackageIdentity(candidateRoot), cwd: root,
-        target: 'codex', sync_skill: false, host_adapters: true, external_skills: false, obsidian_skills: false, codegraph: false,
+        target: 'codex', sync_skill: false, host_adapters: true, external_skills: false, codegraph: false,
         transaction_id: sha256Prefixed(transaction.backup_root), transaction_backup_root: transaction.backup_root,
       }, env);
       const transaction = beginInstallHostTransaction([paths.ledger], env);
@@ -1629,7 +1625,6 @@ function checkpoint(step: string) {
           sync_skill: false,
           host_adapters: true,
           external_skills: false,
-          obsidian_skills: false,
           ...(extra.includeLegacyCodegraphFlag ? { codegraph: true } : {}),
         };
         const run = runCandidateChild(request, env);
@@ -1848,7 +1843,6 @@ function checkpoint(step: string) {
           sync_skill: false,
           host_adapters: true,
           external_skills: false,
-          obsidian_skills: false,
         };
         const run = runCandidateChild(request, {
           ...env,
@@ -1954,7 +1948,6 @@ function checkpoint(step: string) {
         sync_skill: false,
         host_adapters: true,
         external_skills: false,
-        obsidian_skills: false,
         codegraph: false,
       };
       const result = runCandidateChild(request, env);
@@ -2015,7 +2008,6 @@ function checkpoint(step: string) {
         sync_skill: true,
         host_adapters: false,
         external_skills: false,
-        obsidian_skills: false,
         codegraph: false,
       };
       const result = runCandidateChild(request, {

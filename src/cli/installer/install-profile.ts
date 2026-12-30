@@ -42,7 +42,6 @@ import {
 import {
   mutationPathSkillNames as catalogMutationPathSkillNames,
   packageEnabledOnProfile,
-  requiredExplicitExternalDependencyInstallGroups,
   selectionOwnedSkillNames,
   facadesForSelection,
   hostSkillPlacements,
@@ -55,6 +54,7 @@ import {
   UPDATE_COMMAND,
   isCommandPlugin,
   isHostProgramPlugin,
+  isRetiredPluginId,
   isSurfaceOwner,
   ownerEnabled,
   PLUGIN_IDS,
@@ -222,11 +222,6 @@ export function ownerForInstallPath(path: string, env: NodeJS.ProcessEnv = proce
     // The installer writes the Herdr skill itself (configureRequiredHerdrSkill), outside the selection projection.
     if (pkg?.name === 'herdr') return pkg.owner;
     if (selectionOwnedSkillNames(catalog).includes(name)) return pkg!.owner;
-    const obsidianSelection = requiredExplicitExternalDependencyInstallGroups(catalog, 'obsidian-memory', ['claude', 'codex']);
-    if (obsidianSelection.status !== 'selected') {
-      throw new Error(`invalid Obsidian dependency selection: ${obsidianSelection.status}:${obsidianSelection.name}`);
-    }
-    if (obsidianSelection.groups.some(({ skills }) => skills.includes(name))) return pkg!.owner;
   }
   if (AGENT_FLEET_FILE.test(normalized)) return 'core';
   if (normalized.endsWith('/bin/archctx')) return 'architecture';
@@ -522,8 +517,20 @@ export function supportedPathRecord(env: NodeJS.ProcessEnv): (key: string, recor
   const allowed = keys([...installProfileHostMutationPaths(env), ...effectiveSkillRoots(PLUGIN_IDS, env).flatMap(root => repoHarnessSkills.map(name => join(root, name)))]);
   const fleet = keys(agentFleetTargetPaths(env));
   const facadeRoots = new Set([...keys(hostSkillRoots(requireHome(env), env).map((root) => join(root, FACADE_NAME_PREFIX)))].map((key) => dirname(key)));
+  const retiredSkillNames = new Set(catalog.retiredPackages.map((entry) => entry.name));
+  const retiredSkillRoots = new Set([...keys([...hostSkillRoots(requireHome(env), env), stagedSkillRoot(requireHome(env))].map((root) => join(root, FACADE_NAME_PREFIX)))].map((key) => dirname(key)));
+  const isRetiredPluginSkill = (key: string, record: PathRecord): boolean => {
+    if (!isRetiredPluginId(record.owner) || record.kind === 'user_managed') return false;
+    if (record.committed.type !== 'symlink' && record.committed.type !== 'directory') return false;
+    if (record.host !== 'claude' && record.host !== 'codex' && record.host !== 'pi'
+      && record.host !== 'antigravity' && record.host !== 'staged') return false;
+    if (!retiredSkillNames.has(basename(key))) return false;
+    return record.host === 'antigravity'
+      ? antigravityDirMatches(getAntigravityRoots().skills, dirname(key))
+      : retiredSkillRoots.has(dirname(key));
+  };
   return (key, record) => {
-    if (isRetired(key, record) || isRetiredWazaRule(key, record) || isRetiredWazaSkill(key, record)) return true;
+    if (isRetired(key, record) || isRetiredWazaRule(key, record) || isRetiredWazaSkill(key, record) || isRetiredPluginSkill(key, record)) return true;
     if (!isSurfaceOwner(record.owner)) return false;
     if (record.host === 'antigravity') {
       const { skills, agents } = getAntigravityRoots();
@@ -1001,8 +1008,14 @@ function removeRetiredOwnedSurfaces(
   const retired = Object.keys(records).filter((key) => !ownerSelected(records[key]!, plugins));
   const planned = retired.find((key) => planPathRevert(key, records[key]!) === 'kept_edited');
   if (planned) throw new Error(`refusing plugin switch because managed surface drifted: ${planned}`);
-  const ownedSkills = new Set(selectionOwnedSkillNames(loadSkillSurfaceCatalog()));
-  const removedSkills = new Set(retired.filter((key) => records[key]!.host === 'staged' && ownedSkills.has(basename(key))).map((key) => basename(key)));
+  const catalog = loadSkillSurfaceCatalog();
+  const ownedSkills = new Set(selectionOwnedSkillNames(catalog));
+  const retiredSkills = new Set(catalog.retiredPackages.map((entry) => entry.name));
+  const removedSkills = new Set(retired.filter((key) => {
+    const record = records[key]!;
+    const name = basename(key);
+    return record.host === 'staged' && (ownedSkills.has(name) || (isRetiredPluginId(record.owner) && retiredSkills.has(name)));
+  }).map((key) => basename(key)));
   // Only an entry that the ledger records under owner `pi`, as rh wrote it, is rh's to remove.
   const piPackages: ReadonlyMap<string, string> = plugins.includes('pi') ? new Map() : recordedPiPackages(env);
   const editedPi = [...piPackages].find(([source, recorded]) => piPackageRemoval(source, recorded, env) === 'edited');

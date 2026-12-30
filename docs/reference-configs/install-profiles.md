@@ -15,9 +15,8 @@ through `ownerForInstallPath`.
 
 | Owner | Surfaces |
 |---|---|
-| `core` | The CLI, the Claude and Codex hook adapters with every hook route, the agent fleet files, the root router `repo-harness`, `repo-harness-check`, `repo-harness-test`, `repo-harness-issue-flow`, `repo-harness-ship`, `repo-harness-sharpen`, `repo-harness-reframe`, `repo-harness-autopilot`, the Herdr skill, and Mermaid. `repo-harness-setup`, `merge-gate` and `herdr` are explicit-only. |
+| `core` | The CLI, the Claude and Codex hook adapters with every hook route, the agent fleet files, the root router `repo-harness`, `repo-harness-check`, `repo-harness-test`, `repo-harness-issue-flow`, `repo-harness-autopilot`, the Herdr skill, and Mermaid. `repo-harness-setup`, `merge-gate` and `herdr` are explicit-only. |
 | `architecture` | `repo-harness-architecture` and `repo-harness-archimap`. |
-| `colab` | Optional. `colab-gpu-runner` and `colab-video-gen`. |
 | `cross-review` | `repo-harness-cross-review`. |
 | `mcp` | The guarded commands `mcp serve` and `mcp doctor`. No host file. |
 | `operator` | The guarded commands `operator`, `worktrees` and `catch-up`. No host file. |
@@ -25,7 +24,6 @@ through `ownerForInstallPath`.
 | `pi` | The Pi package registration and the Pi skill root (`~/.pi/agent/skills/`), for `--target both` only. |
 | `platform` | `windows-python-first`. |
 | `product` | `repo-harness-product`. |
-| `strategy-memory` | `obsidian-memory`, `repo-harness-strategy`, and the explicit-only companions `obsidian-markdown` and `obsidian-cli`. |
 
 Every hook route is core. `src/cli/hook/route-registry.ts` is the authority:
 Claude and Antigravity get seven routes, Pi gets six and Codex gets five. Cross-review skills sync when the
@@ -243,8 +241,7 @@ not change the selection.
 A repository whose `.ai/harness/policy.json` sets
 `context.capability_source: archcontext` while the selection has no `architecture`
 fails with `install_plugin_unavailable`, and the error names the install
-command that adds `architecture`. `--with-obsidian-skills` needs
-`strategy-memory`.
+command that adds `architecture`.
 
 Update also reconciles the installed runtime dependency closure. It requires
 exact package-local `archctx` and `archctx-contracts` versions, ArchContext's
@@ -278,31 +275,10 @@ rh update
 
 Two manifest fields control discovery and installation.
 `discoverability: "explicit-only"` keeps a skill installed and blocks implicit
-model invocation: `core` installs `repo-harness-ship`, `repo-harness-sharpen`,
-`repo-harness-reframe` and `repo-harness-autopilot`, and a model runs one only
-when the operator names it. `explicitOnly: true` keeps a skill out of every selection:
-`repo-harness-setup`, `merge-gate`, `herdr`, `repo-harness-strategy` and both
-companion Skills below hold it.
-
-`obsidian-memory` declares `obsidian-markdown` and `obsidian-cli` as hard
-companion Skill dependencies. Both upstream Skills are explicit-only, and an
-ordinary install does not download them. With `strategy-memory` selected,
-install or verify the bundle with:
-
-```bash
-rh install --with-obsidian-skills
-rh update --with-obsidian-skills
-```
-
-The catalog pins both subtrees from
-`kepano/obsidian-skills#a1dc48e68138490d522c04cbf5822214c6eb1202`
-and verifies a separate full-tree SHA-256 before it projects either Skill. A
-successful install records the staging directories and host links in the
-install transaction. Later drift is managed drift, and a later transaction
-failure restores all affected surfaces. This option installs Skills only. It
-does not install or require the `obsidian` executable, the Obsidian desktop
-App, or an npm Obsidian runtime. Hooks, CI, workflow checks and releases do
-not read or write a vault.
+model invocation: `core` installs `repo-harness-test` and
+`repo-harness-autopilot`, and a model runs one only when the operator names it.
+`explicitOnly: true` keeps a skill out of every selection:
+`repo-harness-setup`, `merge-gate` and `herdr` hold it.
 
 ## Global Working Rules
 

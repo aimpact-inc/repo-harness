@@ -149,6 +149,3 @@ export function pathEntryExists(path: string): boolean {
     throw error;
   }
 }
-export function withPlugin(plugins: readonly PluginId[], id: PluginId): readonly PluginId[] {
-  return [...new Set([...plugins, id])].sort() as PluginId[];
-}

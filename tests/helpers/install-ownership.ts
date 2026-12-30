@@ -84,7 +84,7 @@ export function recordInstallOwnership(paths: string[], env: NodeJS.ProcessEnv):
       committed: directory ? { type: 'directory', sha256: hashManagedTree(path) } : { type: 'file', sha256: sha256Prefixed(readFileSync(path)) },
     }];
   }));
-  writeInstallState(env, ['architecture', 'cross-review', 'mcp', 'operator', 'peer-runtime', 'platform', 'product', 'strategy-memory'], 'all', 'owned-upgrade-fixture');
+  writeInstallState(env, ['architecture', 'cross-review', 'mcp', 'operator', 'peer-runtime', 'platform', 'product'], 'all', 'owned-upgrade-fixture');
   seedPathRecords(env, records);
 }
 

@@ -13,7 +13,6 @@ const TARGET_CANONICAL_PACKAGES = [
   "repo-harness-setup",
   "repo-harness-product",
   "repo-harness-check",
-  "repo-harness-ship",
   "repo-harness-architecture",
   "repo-harness-cross-review",
   "merge-gate",
@@ -24,21 +23,13 @@ const TARGET_FACADE_KIND_PACKAGES = [
   "repo-harness-check",
   "repo-harness-product",
   "repo-harness-issue-flow",
-  "repo-harness-ship",
-  "repo-harness-sharpen",
-  "repo-harness-reframe",
   "repo-harness-autopilot",
   "repo-harness-cloud-bridge",
   "repo-harness-architecture",
   "repo-harness-archimap",
-  // Post-cutover addition: a repo-owned facade sourced from
-  // assets/skills/obsidian-memory, projected to both hosts by the strategy-memory plugin.
-  "obsidian-memory",
   "windows-python-first",
-  "colab-gpu-runner",
-  "colab-video-gen",
   // Post-cutover addition: the testing router, sourced from
-  // assets/skills/repo-harness-test, projected to both hosts by full only.
+  // assets/skills/repo-harness-test, projected to both hosts by core.
   "repo-harness-test",
   // The explicit-invoke seat skills, projected to Claude only by the peer-runtime plugin.
   "repo-harness-orchestrator",
@@ -86,7 +77,7 @@ describe("repo-harness action command skills", () => {
   });
 
   test("each surviving skill-commands facade declares its name and routing keys", () => {
-    for (const command of ["repo-harness-check", "repo-harness-ship", "repo-harness-architecture"]) {
+    for (const command of ["repo-harness-check", "repo-harness-architecture"]) {
       const path = join(COMMAND_ROOT, command, "SKILL.md");
       expect(existsSync(path)).toBe(true);
       const body = readCommand(command);
@@ -98,7 +89,7 @@ describe("repo-harness action command skills", () => {
   });
 
   test("facade descriptions and triggers meet the host metadata requirements", () => {
-    for (const command of ["repo-harness-check", "repo-harness-ship", "repo-harness-architecture"]) {
+    for (const command of ["repo-harness-check", "repo-harness-architecture"]) {
       const body = readCommand(command);
       const frontmatter = body.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? "";
       const description = frontmatter.match(/^description:\s*(.+)$/m)?.[1] ?? "";
@@ -125,20 +116,6 @@ describe("repo-harness action command skills", () => {
     const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf-8"));
     expect(pkg.files).toContain(path);
     expect(existsSync(join(ROOT, path))).toBe(true);
-  });
-
-  test("ship keeps publication boundaries and worker Git steps", () => {
-    const ship = readCommand("repo-harness-ship");
-    const worker = readFileSync(join(COMMAND_ROOT, "repo-harness-ship/references/worker.md"), "utf-8");
-    expect(ship).toContain("Main publication, deletion, credentials/permissions and release/production");
-    expect(ship).toContain("An explicit no-merge instruction wins");
-    expect(ship).toContain("GitHub has no change request or unresolved review thread");
-    expect(worker).toContain("gh pr create");
-    expect(worker).toContain("rh worktrees sweep");
-    expect(worker).toContain("Never use reset, clean or stash");
-    expect(worker).toContain("Do not commit to or fast-forward main");
-    expect(worker).toContain("reuse it");
-    expect(worker).toContain("Do not publish when required checks or required review evidence are missing");
   });
 
   test("setup's migrate and upgrade modes preserve user-owned surfaces", () => {
@@ -414,13 +391,6 @@ describe("repo-harness action command skills", () => {
     const triage = flat(readFileSync(join(COMMAND_ROOT, "repo-harness-check/references/review-comment-triage.md"), "utf-8"));
     expect(triage).toContain("(`I1` credentials or secrets, `I2` irreversible deletion, or migrations)");
     expect(triage).not.toContain("This reference adds privacy, billing");
-
-    const ship = flat(readCommand("repo-harness-ship"));
-    const shipWorker = flat(readFileSync(join(COMMAND_ROOT, "repo-harness-ship/references/worker.md"), "utf-8"));
-    expect(ship).toContain("skipped-range `tasks/lessons.md` watermark reset");
-    expect(ship).not.toContain("An internal `tasks/lessons.md` change also needs that GO");
-    expect(shipWorker).toContain("skipped-range `tasks/lessons.md` watermark reset");
-    expect(shipWorker).not.toContain("An external PR or a `tasks/lessons.md` change needs the owner's GO");
 
     const archEv = flat(readFileSync(join(COMMAND_ROOT, "repo-harness-check/references/architecture-evidence.md"), "utf-8"));
     const extTooling = flat(readFileSync(join(ROOT, "assets/reference-configs/external-tooling.md"), "utf-8"));

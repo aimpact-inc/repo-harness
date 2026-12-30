@@ -79,7 +79,7 @@
       ],
       "owner": "core",
       "explicitOnly": false,
-      "discoverability": "profile-facade",
+      "discoverability": "explicit-only",
       "requires": [],
       "mutatesRepoByDefault": false,
       "summary": "Testing router for the repo-harness source checkout: authoring and fixture selection, test execution and CI lane selection, the evidence a test refactor owes, and the test side of a contract Verification Plan. Routes to docs/reference-configs/global-working-rules.md#test-budget for policy and owns no policy of its own.",
@@ -123,66 +123,6 @@
       "requires": [],
       "mutatesRepoByDefault": true,
       "summary": "Runs GitHub issue and PR driven development with agents. The orchestrator splits work by architecture module into issues with dependencies and boundaries, dispatches workers, and follows PRs and CI. A worker delivers one issue as one PR.",
-      "retirementCandidate": null,
-      "audience": "bot"
-    },
-    {
-      "name": "repo-harness-ship",
-      "kind": "facade",
-      "source": "assets/skill-commands/repo-harness-ship",
-      "provider": null,
-      "hosts": [
-        "claude",
-        "codex",
-        "pi",
-        "antigravity"
-      ],
-      "owner": "core",
-      "explicitOnly": false,
-      "discoverability": "explicit-only",
-      "requires": [],
-      "mutatesRepoByDefault": true,
-      "summary": "Validates finished worktrees, commits through finish --no-merge, pushes branches, and creates GitHub PRs by default.",
-      "retirementCandidate": null,
-      "audience": "bot"
-    },
-    {
-      "name": "repo-harness-sharpen",
-      "kind": "facade",
-      "source": "assets/skills/repo-harness-sharpen",
-      "provider": null,
-      "hosts": [
-        "claude",
-        "codex",
-        "pi",
-        "antigravity"
-      ],
-      "owner": "core",
-      "explicitOnly": false,
-      "discoverability": "explicit-only",
-      "requires": [],
-      "mutatesRepoByDefault": false,
-      "summary": "Read-only prompt-sharpening skill: identifies practitioner checks, raw primary inputs, concrete methods, and an external verification oracle, then rewrites the prompt deeper without expanding scope. Explicit invoke only.",
-      "retirementCandidate": null,
-      "audience": "bot"
-    },
-    {
-      "name": "repo-harness-reframe",
-      "kind": "facade",
-      "source": "assets/skills/repo-harness-reframe",
-      "provider": null,
-      "hosts": [
-        "claude",
-        "codex",
-        "pi",
-        "antigravity"
-      ],
-      "owner": "core",
-      "explicitOnly": false,
-      "discoverability": "explicit-only",
-      "requires": [],
-      "mutatesRepoByDefault": false,
-      "summary": "Read-only problem-reframing skill: disambiguates candidate problems, teaches ranked domain terms with verified citations and neighboring-field analogies, then rewrites the operator's description. Explicit invoke only.",
       "retirementCandidate": null,
       "audience": "bot"
     },
@@ -267,29 +207,6 @@
       "audience": "worker"
     },
     {
-      "name": "obsidian-memory",
-      "kind": "facade",
-      "source": "assets/skills/obsidian-memory",
-      "provider": null,
-      "hosts": [
-        "claude",
-        "codex",
-        "pi",
-        "antigravity"
-      ],
-      "owner": "strategy-memory",
-      "explicitOnly": false,
-      "discoverability": "explicit-only",
-      "requires": [
-        "obsidian-markdown",
-        "obsidian-cli"
-      ],
-      "mutatesRepoByDefault": false,
-      "summary": "Cross-project long-term memory over the user's Obsidian brain vault: recall relevant notes before a task and persist distilled conclusions after it. Repo artifacts stay the source of truth; sync direction is repo -> brain. Explicitly invoked by the model or operator, never from hooks. Requires the runtime-referenced official obsidian-markdown and obsidian-cli skills.",
-      "retirementCandidate": null,
-      "audience": "bot"
-    },
-    {
       "name": "windows-python-first",
       "kind": "facade",
       "source": "assets/skills/windows-python-first",
@@ -306,48 +223,6 @@
       "requires": [],
       "mutatesRepoByDefault": false,
       "summary": "Native Windows file and text operations. Prefer Python with explicit encoding. Keep simple shell commands. Does not apply Windows rules to macOS, Linux, or WSL.",
-      "retirementCandidate": null,
-      "audience": "worker"
-    },
-    {
-      "name": "colab-gpu-runner",
-      "kind": "facade",
-      "source": "assets/skills/colab-gpu-runner",
-      "provider": null,
-      "hosts": [
-        "claude",
-        "codex",
-        "pi",
-        "antigravity"
-      ],
-      "owner": "colab",
-      "explicitOnly": false,
-      "discoverability": "profile-facade",
-      "requires": [],
-      "mutatesRepoByDefault": false,
-      "summary": "Run GPU jobs on Google Colab. Provision runtimes, control compute-unit spending, run background jobs, open tunnels, and stop runtimes.",
-      "retirementCandidate": null,
-      "audience": "worker"
-    },
-    {
-      "name": "colab-video-gen",
-      "kind": "facade",
-      "source": "assets/skills/colab-video-gen",
-      "provider": null,
-      "hosts": [
-        "claude",
-        "codex",
-        "pi",
-        "antigravity"
-      ],
-      "owner": "colab",
-      "explicitOnly": false,
-      "discoverability": "profile-facade",
-      "requires": [
-        "colab-gpu-runner"
-      ],
-      "mutatesRepoByDefault": false,
-      "summary": "Generate and render video with ComfyUI, Blender and Google Flow. Upscale clips with Real-ESRGAN and assemble them with ffmpeg.",
       "retirementCandidate": null,
       "audience": "worker"
     },
@@ -482,68 +357,6 @@
       "summary": "Diagram-design skill. Fetched from BfdCampos/dotfiles via bunx skills add.",
       "retirementCandidate": null,
       "audience": "worker"
-    },
-    {
-      "name": "obsidian-markdown",
-      "kind": "external",
-      "source": null,
-      "provider": "kepano/obsidian-skills#a1dc48e68138490d522c04cbf5822214c6eb1202",
-      "integrity": "sha256:ac9b702f9697f0bbf5f0fdc0c6896d94efef01438a59a4b508e5d7346da050e6",
-      "hosts": [
-        "claude",
-        "codex",
-        "pi",
-        "antigravity"
-      ],
-      "owner": "strategy-memory",
-      "explicitOnly": true,
-      "discoverability": "external-marketplace",
-      "requires": [],
-      "mutatesRepoByDefault": false,
-      "summary": "Explicit-opt-in official Obsidian Markdown authoring companion Skill. Pinned to kepano/obsidian-skills and verified before projection.",
-      "retirementCandidate": null,
-      "audience": "worker"
-    },
-    {
-      "name": "obsidian-cli",
-      "kind": "external",
-      "source": null,
-      "provider": "kepano/obsidian-skills#a1dc48e68138490d522c04cbf5822214c6eb1202",
-      "integrity": "sha256:58b3eaf9ccaadfcbe3b8d0eddb0d1fe872ef42c4cf289393a72d4e9a6d896f6f",
-      "hosts": [
-        "claude",
-        "codex",
-        "pi",
-        "antigravity"
-      ],
-      "owner": "strategy-memory",
-      "explicitOnly": true,
-      "discoverability": "external-marketplace",
-      "requires": [],
-      "mutatesRepoByDefault": false,
-      "summary": "Explicit-opt-in official Obsidian CLI companion Skill. Does not install or require the Obsidian executable or desktop App.",
-      "retirementCandidate": null,
-      "audience": "worker"
-    },
-    {
-      "name": "repo-harness-strategy",
-      "kind": "integration",
-      "source": "assets/skills/repo-harness-strategy",
-      "provider": null,
-      "hosts": [
-        "claude",
-        "codex",
-        "pi",
-        "antigravity"
-      ],
-      "owner": "strategy-memory",
-      "explicitOnly": true,
-      "discoverability": "explicit-setup",
-      "requires": [],
-      "mutatesRepoByDefault": false,
-      "summary": "Explicit project-local strategic reflection and progressive lesson recall. Context packet only; no dispatch or automatic goal edits.",
-      "retirementCandidate": null,
-      "audience": "bot"
     }
   ],
   "nonPublicInternalSteps": [
@@ -668,6 +481,51 @@
           ]
         }
       ]
+    },
+    {
+      "name": "colab-gpu-runner",
+      "replacement": null,
+      "note": "The colab plugin is retired with no replacement."
+    },
+    {
+      "name": "colab-video-gen",
+      "replacement": null,
+      "note": "The colab plugin is retired with no replacement."
+    },
+    {
+      "name": "obsidian-memory",
+      "replacement": null,
+      "note": "The strategy-memory plugin is retired with no replacement."
+    },
+    {
+      "name": "obsidian-markdown",
+      "replacement": null,
+      "note": "The strategy-memory plugin and --with-obsidian-skills option are retired with no replacement."
+    },
+    {
+      "name": "obsidian-cli",
+      "replacement": null,
+      "note": "The strategy-memory plugin and --with-obsidian-skills option are retired with no replacement."
+    },
+    {
+      "name": "repo-harness-strategy",
+      "replacement": null,
+      "note": "The strategy-memory plugin and rh strategy CLI are retired with no replacement."
+    },
+    {
+      "name": "repo-harness-sharpen",
+      "replacement": null,
+      "note": "Retired prompt-facade skill with no replacement."
+    },
+    {
+      "name": "repo-harness-reframe",
+      "replacement": null,
+      "note": "Retired prompt-facade skill with no replacement."
+    },
+    {
+      "name": "repo-harness-ship",
+      "replacement": null,
+      "note": "Retired prompt-facade skill with no replacement. Use git and gh directly."
     }
   ]
 }

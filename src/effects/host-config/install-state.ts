@@ -9,6 +9,7 @@ import {
   INSTALL_PROFILES,
   isInstallProfile,
   isPluginId,
+  isRetiredPluginId,
   PLUGIN_IDS,
   type InstallProfile,
   type PluginId,
@@ -102,25 +103,30 @@ const RELEASE_VERSION = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/u;
 
 function parsePlugins(raw: unknown, coreVersion: string, path: string): readonly InstalledPlugin[] {
   if (!Array.isArray(raw)) throw invalidInstallState(path, 'has no plugins array');
-  const plugins = raw.map((entry): InstalledPlugin => {
+  const plugins: InstalledPlugin[] = [];
+  for (const entry of raw) {
     if (!isRecord(entry) || Object.keys(entry).sort().join(',') !== 'id,version') throw invalidInstallState(path, 'has a malformed plugin entry');
-    if (!isPluginId(entry.id)) {
+    const retired = isRetiredPluginId(entry.id);
+    if (!isPluginId(entry.id) && !retired) {
       throw new InstallStateError('install_state_invalid', path, `install state names unknown plugin ${JSON.stringify(entry.id)}; expected one of ${PLUGIN_IDS.join(', ')}: ${path}`);
     }
     // Plugin versions equal the core version until plugins ship separately (#1287 step 4).
     if (entry.version !== coreVersion) throw invalidInstallState(path, `records plugin ${entry.id} at version ${String(entry.version)}, not ${coreVersion}`);
-    return { id: entry.id, version: entry.version };
-  });
+    if (!retired) plugins.push({ id: entry.id as PluginId, version: entry.version });
+  }
   const ids = plugins.map(plugin => plugin.id);
   if (ids.join(',') !== PLUGIN_IDS.filter(id => ids.includes(id)).join(',')) throw invalidInstallState(path, 'plugins are not sorted and unique');
   return plugins;
 }
 
-/** `all`, or the explicit list, which must equal the recorded plugin ids. Nothing is inferred from the plugin entries. */
+/** `all`, or the explicit list, which must equal the recorded plugin ids after dropping retired ids. Nothing is inferred from the plugin entries. */
 function parseSelection(raw: unknown, ids: readonly PluginId[], path: string, label: string): PluginSelection {
   if (raw === 'all') return 'all';
-  if (!Array.isArray(raw) || !raw.every(isPluginId)) throw invalidInstallState(path, `${label} has no valid selection ("all" or a list of plugin ids)`);
-  if (raw.join(',') !== ids.join(',')) {
+  if (!Array.isArray(raw) || !raw.every(entry => isPluginId(entry) || isRetiredPluginId(entry))) {
+    throw invalidInstallState(path, `${label} has no valid selection ("all" or a list of plugin ids)`);
+  }
+  const active = raw.filter(isPluginId);
+  if (active.join(',') !== ids.join(',')) {
     throw invalidInstallState(path, `${label} selection ${JSON.stringify(raw)} does not equal its plugins ${JSON.stringify(ids)}`);
   }
   return ids;
