@@ -6,7 +6,6 @@ import { modelFamily } from '../../review/model-family';
 import { receiptSkeleton, type SeatReviewHarness } from '../../review/review-publish';
 import type { InstallProfile } from '../../skill-surface/plugin-manifest';
 import {
-  ACCEPTANCE_CLAIM_HEADER,
   claimedRows,
   resolvedFail,
 } from './review-acceptance-predicates';
@@ -170,13 +169,12 @@ function deltaBase(page: BoardCommentPageV1, { records }: ReviewComments, head: 
 }
 
 /**
- * The round of a head: the round of an acceptance row, claim, or live Round-3+ start marker that already names it,
+ * The round of a head: the round of an acceptance row or live Round-3+ start marker that already names it,
  * else one past the newest round of any of them. Live Round-3+ start markers bind Round 3 to its first started SHA while released markers allow same-head retries.
  */
-function roundOf(page: BoardCommentPageV1, { records }: ReviewComments, liveStarts: readonly BoardCommentV1[], head: string): number {
+function roundOf({ records }: ReviewComments, liveStarts: readonly BoardCommentV1[], head: string): number {
   const rows = [
     ...records.flatMap(({ rows }) => rows ?? []).map(row => ({ round: row.round, subject: row.subject_sha })),
-    ...protocolComments(page, ACCEPTANCE_CLAIM_HEADER).map(claim => ({ round: Number(field(claim.body, 'Round')), subject: field(claim.body, 'Subject') })).filter(row => Number.isSafeInteger(row.round) && row.round > 0),
     ...liveStarts
       .map(comment => ({ round: Number(field(comment.body, 'Round')), subject: field(comment.body, 'Subject') }))
       .filter(row => Number.isSafeInteger(row.round) && row.round >= 3 && row.subject !== null && row.subject !== ''),
@@ -340,7 +338,7 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
     const starts = protocolComments(page, REVIEW_START_HEADER);
     const released = releasedStartMarkerUrls(page);
     const liveStarts = starts.filter(marker => !released.has(marker.url));
-    const round = roundOf(page, parsed, liveStarts, pr.head_sha);
+    const round = roundOf(parsed, liveStarts, pr.head_sha);
     if (round > 3) {
       return skip('review_round_cap', `pull request reached round ${round}; at most 3 review rounds are allowed on one PR`);
     }

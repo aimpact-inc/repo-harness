@@ -62,8 +62,7 @@ Every protocol comment starts with `repo-harness <kind>` followed by `Field: val
 | `decision` | Issue | Coordinator | Binding decision and reason |
 | `plan` | Parent issue | Coordinator | Optional batch plan block: `merge_order`, `holds`, `seat_limits` (`Supersedes:` on updates) |
 | `handoff` | Issue and PR | Current holder or coordinator | Transfer claim role with `Prior claim` and exact branch/head state |
-| `acceptance claim` | PR | Acceptor / coordinator | Claim one review round (`Seat: gatekeeper \| reviewer`, round, SHA, tier) |
-| `acceptance record` | PR | Acceptor / coordinator | Structured verdict row, `model_relation`, and findings (`acceptor.md`) |
+| `acceptance record` | PR | Acceptor / coordinator | Self-contained verdict row (`Seat:`, `Tier:`, `model_relation`, `Findings:`) (`acceptor.md`) |
 | `unblocked` | PR or issue | Coordinator | Dependency merged; retarget to `main` (merge `main` only on conflict) |
 | `integration status` | PR | Head owner or integrator | Main-merge conflict delta or `rh publication merge` exit result |
 

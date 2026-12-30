@@ -369,20 +369,6 @@ export function parseAcceptanceRecordFindingLine(line: string): ParsedAcceptance
   return null;
 }
 
-export function renderAcceptanceClaim(receipt: ReviewPublishReceipt, ownerRecord?: string, seat: ReviewRecordSeat = 'gatekeeper'): string {
-  return [
-    'repo-harness acceptance claim',
-    'Role: acceptor',
-    'Seat: ' + seat,
-    'Round: ' + receipt.round,
-    'Subject: ' + receipt.subject_sha,
-    'Tier: ' + receipt.risk_tier,
-    'Agent: ' + reviewerIdentity(receipt) + ', read-only',
-    ...(ownerRecord === undefined ? [] : ['Owner record: ' + ownerRecord]),
-    '',
-  ].join('\n');
-}
-
 export function renderAcceptanceReview(receipt: ReviewPublishReceipt): string {
   const nits = nitFindings(receipt);
   return [
@@ -420,12 +406,12 @@ export function renderConfirmedReply(receipt: ReviewPublishReceipt, recordUrl: s
   ].join('\n');
 }
 
-export function renderAcceptanceRecord(receipt: ReviewPublishReceipt, claimUrl: string, ownerRecord?: string, seat: ReviewRecordSeat = 'gatekeeper'): string {
+export function renderAcceptanceRecord(receipt: ReviewPublishReceipt, ownerRecord?: string, seat: ReviewRecordSeat = 'gatekeeper'): string {
   const verdict = receipt.verdict + ': ' + severityCounts(receipt);
   return [
     'repo-harness acceptance record',
-    'Claim: ' + claimUrl,
     'Seat: ' + seat,
+    'Tier: ' + receipt.risk_tier,
     '',
     '| Round | Role | Subject | Verdict |',
     '|---|---|---|---|',

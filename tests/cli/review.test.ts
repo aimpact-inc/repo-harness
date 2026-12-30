@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { buildReviewCommand } from '../../src/cli/commands/review';
-import { renderAcceptanceClaim, renderAcceptanceRecord, validateReviewPublishReceipt } from '../../src/core/review/review-publish';
+import { renderAcceptanceRecord, validateReviewPublishReceipt } from '../../src/core/review/review-publish';
 import { claimedRows, mediumRuleMet } from '../../src/core/board/acceptance-gate/review-acceptance-predicates';
 import { acceptance, reviewForRule, reviewRecords, secondReview } from '../../src/core/board/acceptance-gate/review-rules';
 import { parseAcceptanceRecord, type BoardCommentV1, type BoardPullRequestReadV1 } from '../../src/core/board/source';
@@ -221,44 +221,41 @@ function postedInputs(fixture: ReturnType<typeof publishFixture>, suffix: string
   return fixture.gh.inputs().filter((entry) => entry.args.some((arg) => arg === suffix || arg.endsWith(suffix)));
 }
 
-test('publish posts the claim, one review thread per P1/P2, then the record', async () => {
+test('publish posts one review thread per P1/P2, then one self-contained record', async () => {
   const fixture = publishFixture();
   const result = await runPublish(fixture, 'gatekeeper', publishReceipt());
   expect(result.status, result.stderr).toBe(0);
   const output = JSON.parse(result.stdout);
   expect(output).toMatchObject({ ok: true, pr: PUBLISH_PR, head_sha: PUBLISH_HEAD, round: 1, threads: 1, resolved_threads: [] });
-  expect(output.claim_url).toContain('/pull/' + PUBLISH_PR + '#issuecomment-');
+  expect(output.claim_url).toBeUndefined();
   expect(output.review_url).toContain('#pullrequestreview-');
   expect(output.record_url).toContain('/pull/' + PUBLISH_PR + '#issuecomment-');
 
   const posts = fixture.gh.inputs().filter((entry) => entry.input !== '').map((entry) => JSON.parse(entry.input));
-  expect(posts).toHaveLength(3);
-  expect(posts[0].body).toContain('repo-harness acceptance claim\nRole: acceptor\nSeat: gatekeeper\n');
-  expect(posts[0].body).toContain('Tier: high');
-  expect(posts[0].body).toContain('Agent: codex (gpt-5.1-codex), read-only');
-  expect(posts[1]).toMatchObject({ commit_id: PUBLISH_HEAD, event: 'COMMENT' });
-  expect(posts[1].comments).toHaveLength(1);
-  expect(posts[1].comments[0]).toMatchObject({ path: 'src/example.ts', line: 12, side: 'RIGHT' });
-  expect(posts[1].comments[0].body).toContain('**Trigger**: Pass a list with one item to the guard.\n\nThe guard drops the last item.');
-  expect(posts[1].comments[0].body).toContain('Use the inclusive bound.');
-  expect(posts[1].body).toContain('Rename the helper for clarity.');
-  expect(posts[1].body).not.toContain('The guard drops the last item.');
-  expect(posts[1].comments[0].body).not.toContain('Rename the helper for clarity.');
-  expect(posts[2].body).toContain('repo-harness acceptance record');
-  expect(posts[2].body).toContain('\nSeat: gatekeeper\n');
-  expect(posts[2].body).toContain('Model relation: different-family');
-  expect(posts[2].body).toContain('FAIL: 1 P1, 1 P3');
-  expect(posts[2].body).toContain('- P1 F1 at src/example.ts:12: trigger: Pass a list with one item to the guard.; The guard drops the last item. -> Use the inclusive bound.');
-  expect(posts[2].body).toContain(output.claim_url);
-  expect(posts[2].body).toContain('read-only');
-  expect(posts[2].body).not.toContain('fresh context');
+  expect(posts).toHaveLength(2);
+  expect(posts[0]).toMatchObject({ commit_id: PUBLISH_HEAD, event: 'COMMENT' });
+  expect(posts[0].comments).toHaveLength(1);
+  expect(posts[0].comments[0]).toMatchObject({ path: 'src/example.ts', line: 12, side: 'RIGHT' });
+  expect(posts[0].comments[0].body).toContain('**Trigger**: Pass a list with one item to the guard.\n\nThe guard drops the last item.');
+  expect(posts[0].comments[0].body).toContain('Use the inclusive bound.');
+  expect(posts[0].body).toContain('Rename the helper for clarity.');
+  expect(posts[0].body).not.toContain('The guard drops the last item.');
+  expect(posts[0].comments[0].body).not.toContain('Rename the helper for clarity.');
+  expect(posts[1].body).toContain('repo-harness acceptance record');
+  expect(posts[1].body).toContain('\nSeat: gatekeeper\nTier: high\n');
+  expect(posts[1].body).toContain('Model relation: different-family');
+  expect(posts[1].body).toContain('FAIL: 1 P1, 1 P3');
+  expect(posts[1].body).toContain('- P1 F1 at src/example.ts:12: trigger: Pass a list with one item to the guard.; The guard drops the last item. -> Use the inclusive bound.');
+  expect(posts[1].body).not.toContain('Claim:');
+  expect(posts[1].body).toContain('read-only');
+  expect(posts[1].body).not.toContain('fresh context');
 
   const reviewerFixture = publishFixture();
   const reviewerResult = await runPublish(reviewerFixture, 'reviewer', publishReceipt());
   expect(reviewerResult.status, reviewerResult.stderr).toBe(0);
   const reviewerPosts = reviewerFixture.gh.inputs().filter((entry) => entry.input !== '').map((entry) => JSON.parse(entry.input));
-  expect(reviewerPosts[0].body).toContain('\nSeat: reviewer\n');
-  expect(reviewerPosts[2].body).toContain('\nSeat: reviewer\n');
+  expect(reviewerPosts).toHaveLength(2);
+  expect(reviewerPosts[1].body).toContain('\nSeat: reviewer\nTier: high\n');
 });
 
 test.each([['omitted', undefined], ['invalid', 'worker']] as const)('publish refuses an %s seat before calling GitHub', async (_case, seat) => {
@@ -298,10 +295,11 @@ test('a PASS receipt that carries a P2 is accepted, and the P2 gets its own foll
   expect(result.status, result.stderr).toBe(0);
   expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, threads: 1 });
   const posts = fixture.gh.inputs().filter((entry) => entry.input !== '').map((entry) => JSON.parse(entry.input));
-  expect(posts[1].comments).toHaveLength(1);
-  expect(posts[1].comments[0].body).toContain('**P2 F2**\n\nA small real defect.');
-  expect(posts[2].body).toContain('PASS: 1 P2');
-  expect(posts[2].body).toContain('- P2 F2 at src/example.ts:12: A small real defect. -> Close the boundary case.');
+  expect(posts).toHaveLength(2);
+  expect(posts[0].comments).toHaveLength(1);
+  expect(posts[0].comments[0].body).toContain('**P2 F2**\n\nA small real defect.');
+  expect(posts[1].body).toContain('PASS: 1 P2');
+  expect(posts[1].body).toContain('- P2 F2 at src/example.ts:12: A small real defect. -> Close the boundary case.');
 });
 
 const OWNER_BASE = 'https://github.com/example/repo-harness';
@@ -315,15 +313,15 @@ test('a round above 5 without an owner record is refused and posts nothing', asy
   expect(fixture.gh.inputs().some((entry) => entry.input !== '')).toBe(false);
 });
 
-test('a round above 5 with an owner record on the PR names it in the claim and the record', async () => {
+test('a round above 5 with an owner record on the PR names it in the record', async () => {
   const url = ownerRecord('/pull/' + PUBLISH_PR);
   const fixture = publishFixture();
   const result = await runPublish(fixture, 'gatekeeper', publishReceipt({ round: 6 }), ['--owner-record', url]);
   expect(result.status, result.stderr).toBe(0);
   const posts = fixture.gh.inputs().filter((entry) => entry.input !== '').map((entry) => JSON.parse(entry.input));
+  expect(posts).toHaveLength(2);
   expect(posts[0].body).toContain('Round: 6\n');
-  expect(posts[0].body).toContain('Owner record: ' + url);
-  expect(posts[2].body).toContain('Owner record: ' + url);
+  expect(posts[1].body).toContain('Owner record: ' + url);
 });
 
 test('a round above 5 accepts an owner record on an issue the PR closes and refuses other issues', async () => {
@@ -592,81 +590,64 @@ test('a finding outside the diff goes into the review body, not an inline commen
   expect(review.body).not.toContain('F1 at');
 });
 
-test('a retry reuses the claim already on the PR instead of posting a second one', async () => {
-  const claimUrl = 'https://github.com/example/repo-harness/pull/' + PUBLISH_PR + '#issuecomment-777';
-  const claimBody = renderAcceptanceClaim(validateReviewPublishReceipt(publishReceipt()));
-  const fixture = publishFixture(publishScenario({ existingComments: [{ body: claimBody, html_url: claimUrl }] }));
-  const result = await runPublish(fixture, 'gatekeeper', publishReceipt());
-  expect(result.status, result.stderr).toBe(0);
-  expect(JSON.parse(result.stdout).claim_url).toBe(claimUrl);
-  expect(fixture.gh.inputs().filter((entry) => entry.input.includes('repo-harness acceptance claim'))).toHaveLength(0);
-  expect(JSON.parse(postedInputs(fixture, '/issues/' + PUBLISH_PR + '/comments').find((entry) => entry.input !== '')!.input).body).toContain('Claim: ' + claimUrl);
-});
-
-test('a later conflicting claim for the same subject and round stops the retry even after an identical one', async () => {
-  const claimBody = renderAcceptanceClaim(validateReviewPublishReceipt(publishReceipt({ risk_tier: 'low' })));
+test('a conflicting record tier for the same reviewer, subject and round stops the retry without posting', async () => {
+  const existingRecord = renderAcceptanceRecord(validateReviewPublishReceipt(publishReceipt({ risk_tier: 'medium' })));
   const fixture = publishFixture(publishScenario({ existingComments: [
-    { body: renderAcceptanceClaim(validateReviewPublishReceipt(publishReceipt())), html_url: 'https://github.com/example/repo-harness/pull/' + PUBLISH_PR + '#issuecomment-777' },
-    { body: claimBody, html_url: 'https://github.com/example/repo-harness/pull/' + PUBLISH_PR + '#issuecomment-778' }] }));
+    { body: existingRecord, html_url: 'https://github.com/example/repo-harness/pull/' + PUBLISH_PR + '#issuecomment-778' }] }));
   const result = await runPublish(fixture, 'gatekeeper', publishReceipt());
   expect(result.status).toBe(2);
   expect(JSON.parse(result.stdout)).toMatchObject({ ok: false, error: 'review_publish_conflict', exit_code: 2, posted: [] });
   expect(fixture.gh.inputs().some((entry) => entry.input !== '')).toBe(false);
 });
 
-// A High round has two reviews of one subject (acceptor.md section 2.2): they publish in turn, each with its own claim (#2061).
-test('a second reviewer agent of the same subject and round posts its own claim and record', async () => {
+// A dual round has two reviews of one subject (acceptor.md section 2.2): they publish in turn, each with its own record.
+test('a second reviewer agent of the same subject and round posts its own record', async () => {
   const pass = (harness: string, actual_model: string) => publishReceipt({ reviewer: { harness, actual_model }, verdict: 'PASS', summary: 'No blocking finding.', findings: [] });
   const posted = (fixture: ReturnType<typeof publishFixture>) => postedInputs(fixture, '/issues/' + PUBLISH_PR + '/comments')
     .filter((entry) => entry.input !== '').map((entry) => (JSON.parse(entry.input) as { body: string }).body);
   const first = publishFixture();
   const gatekeeper = await runPublish(first, 'gatekeeper', pass('codex', 'gpt-5.1-codex'));
   expect(gatekeeper.status, gatekeeper.stderr).toBe(0);
-  const firstClaim = JSON.parse(gatekeeper.stdout).claim_url as string;
-  const [claimBody, recordBody] = posted(first);
-  const second = publishFixture(publishScenario({ existingComments: [{ body: claimBody!, html_url: firstClaim }, { body: recordBody!, html_url: JSON.parse(gatekeeper.stdout).record_url }] }));
+  const firstRecord = JSON.parse(gatekeeper.stdout).record_url as string;
+  const [recordBody] = posted(first);
+  const second = publishFixture(publishScenario({ existingComments: [{ body: recordBody!, html_url: firstRecord }] }));
   const reviewer = await runPublish(second, 'reviewer', pass('claude', 'claude-opus-5-5'));
   expect(reviewer.status, reviewer.stderr).toBe(0);
-  const secondClaim = JSON.parse(reviewer.stdout).claim_url as string;
-  expect(secondClaim).not.toBe(firstClaim);
-  expect(posted(second).map((body) => body.split('\n')[0])).toEqual(['repo-harness acceptance claim', 'repo-harness acceptance record']);
-  expect([recordBody, posted(second)[1]].map((body) => body!.split('\n')[1])).toEqual(['Claim: ' + firstClaim, 'Claim: ' + secondClaim]);
+  const secondRecord = JSON.parse(reviewer.stdout).record_url as string;
+  expect(secondRecord).not.toBe(firstRecord);
+  expect(posted(second).map((body) => body.split('\n')[0])).toEqual(['repo-harness acceptance record']);
+  expect(posted(second)[0]).toContain('\nSeat: reviewer\nTier: high\n');
 });
 
-test('a failure after the claim stops with review_publish_partial and the posted URLs', async () => {
+test('a rejected review POST stops with review_publish_failed and nothing posted', async () => {
   const fixture = publishFixture(publishScenario({ failPost: 'review' }));
   const result = await runPublish(fixture, 'gatekeeper', publishReceipt());
-  expect(result.status).toBe(5);
+  expect(result.status).toBe(1);
   const output = JSON.parse(result.stdout);
-  expect(output).toMatchObject({ ok: false, error: 'review_publish_partial', exit_code: 5 });
-  expect(output.posted).toHaveLength(1);
-  expect(output.posted[0]).toContain('/pull/' + PUBLISH_PR + '#issuecomment-');
+  expect(output).toMatchObject({ ok: false, error: 'review_publish_failed', exit_code: 1, posted: [] });
   expect(fixture.gh.inputs().filter((entry) => entry.args.some((arg) => arg.endsWith('/reviews')))).toHaveLength(1);
   expect(fixture.gh.inputs().filter((entry) => entry.input.includes('repo-harness acceptance record'))).toHaveLength(0);
 });
 
-test('a POST with an unknown outcome exits 5 with the confirmed URLs and is not retried', async () => {
+test('a POST with an unknown outcome exits 5 with confirmed_urls and is not retried', async () => {
   const fixture = publishFixture(publishScenario({ unknownPost: 'review' }));
   const result = await runPublish(fixture, 'gatekeeper', publishReceipt());
   expect(result.status).toBe(5);
   const output = JSON.parse(result.stdout);
-  expect(output).toMatchObject({ ok: false, error: 'review_publish_unknown', exit_code: 5, inspect_required: true });
-  expect(output.posted).toHaveLength(1);
-  expect(output.posted[0]).toContain('/pull/' + PUBLISH_PR + '#issuecomment-');
-  expect(output.confirmed_urls).toEqual(output.posted);
+  expect(output).toMatchObject({ ok: false, error: 'review_publish_unknown', exit_code: 5, inspect_required: true, posted: [], confirmed_urls: [] });
   expect(output.message).toContain('inspection is required');
   expect(fixture.gh.inputs().filter((entry) => entry.args.some((arg) => arg.endsWith('/reviews')))).toHaveLength(1);
   expect(fixture.gh.inputs().filter((entry) => entry.input.includes('repo-harness acceptance record'))).toHaveLength(0);
 });
 
-test('a claim POST with no provider answer exits 5 with no confirmed URL and requires inspection', async () => {
-  const fixture = publishFixture(publishScenario({ unknownPost: 'claim', unknownPostMode: 'timeout' }));
+test('a review POST with no provider answer exits 5 with no confirmed URL and requires inspection', async () => {
+  const fixture = publishFixture(publishScenario({ unknownPost: 'review', unknownPostMode: 'timeout' }));
   const result = await runPublish(fixture, 'gatekeeper', publishReceipt());
   expect(result.status).toBe(5);
   const output = JSON.parse(result.stdout);
   expect(output).toMatchObject({ ok: false, error: 'review_publish_unknown', exit_code: 5, inspect_required: true, posted: [] });
   expect(output.confirmed_urls).toEqual([]);
-  expect(fixture.gh.inputs().filter((entry) => entry.args.some((arg) => arg.endsWith('/reviews')))).toHaveLength(0);
+  expect(fixture.gh.inputs().filter((entry) => entry.args.some((arg) => arg.endsWith('/reviews')))).toHaveLength(1);
   expect(fixture.gh.inputs().filter((entry) => entry.input.includes('repo-harness acceptance record'))).toHaveLength(0);
 });
 
@@ -675,9 +656,7 @@ test('a POST transport failure with exit 1 and EOF reports the unknown outcome',
   const result = await runPublish(fixture, 'gatekeeper', publishReceipt());
   expect(result.status).toBe(5);
   const output = JSON.parse(result.stdout);
-  expect(output).toMatchObject({ ok: false, error: 'review_publish_unknown', exit_code: 5, inspect_required: true });
-  expect(output.posted).toHaveLength(1);
-  expect(output.posted[0]).toContain('/pull/' + PUBLISH_PR + '#issuecomment-');
+  expect(output).toMatchObject({ ok: false, error: 'review_publish_unknown', exit_code: 5, inspect_required: true, posted: [] });
   expect(output.message).toContain('gh: EOF');
   expect(fixture.gh.inputs().filter((entry) => entry.args.some((arg) => arg.endsWith('/reviews')))).toHaveLength(1);
   expect(fixture.gh.inputs().filter((entry) => entry.input.includes('repo-harness acceptance record'))).toHaveLength(0);
@@ -689,9 +668,8 @@ test('a record POST whose response fails URL validation exits 5 and keeps the co
   expect(result.status).toBe(5);
   const output = JSON.parse(result.stdout);
   expect(output).toMatchObject({ ok: false, error: 'review_publish_unknown', exit_code: 5, inspect_required: true });
-  expect(output.posted).toHaveLength(2);
-  expect(output.posted[0]).toContain('/pull/' + PUBLISH_PR + '#issuecomment-');
-  expect(output.posted[1]).toContain('#pullrequestreview-');
+  expect(output.posted).toHaveLength(1);
+  expect(output.posted[0]).toContain('#pullrequestreview-');
   expect(output.confirmed_urls).toEqual(output.posted);
   expect(fixture.gh.inputs().filter((entry) => entry.input.includes('repo-harness acceptance record'))).toHaveLength(1);
 });
@@ -703,24 +681,21 @@ test('a valid review URL with a wrong binding or state is retained in the unknow
     expect(result.status).toBe(5);
     const output = JSON.parse(result.stdout);
     expect(output).toMatchObject({ ok: false, error: 'review_publish_unknown', exit_code: 5, inspect_required: true });
-    expect(output.posted).toHaveLength(2);
-    expect(output.posted[0]).toContain('/pull/' + PUBLISH_PR + '#issuecomment-');
-    expect(output.posted[1]).toContain('#pullrequestreview-');
+    expect(output.posted).toHaveLength(1);
+    expect(output.posted[0]).toContain('#pullrequestreview-');
     expect(output.confirmed_urls).toEqual(output.posted);
     expect(fixture.gh.inputs().filter((entry) => entry.args.some((arg) => arg.endsWith('/reviews')))).toHaveLength(1);
     expect(fixture.gh.inputs().filter((entry) => entry.input.includes('repo-harness acceptance record'))).toHaveLength(0);
   }
 });
 
-test('head movement between the claim and the review stops before the review', async () => {
+test('head movement before the review stops before posting anything', async () => {
   const moved = 'f'.repeat(40);
   const fixture = publishFixture(publishScenario({ headSequence: [PUBLISH_HEAD, moved] }));
   const result = await runPublish(fixture, 'gatekeeper', publishReceipt());
   expect(result.status).toBe(5);
   const output = JSON.parse(result.stdout);
-  expect(output).toMatchObject({ ok: false, error: 'review_publish_partial', exit_code: 5 });
-  expect(output.posted).toHaveLength(1);
-  expect(output.posted[0]).toContain('/pull/' + PUBLISH_PR + '#issuecomment-');
+  expect(output).toMatchObject({ ok: false, error: 'review_publish_partial', exit_code: 5, posted: [] });
   expect(output.message).toContain('head moved');
   expect(output.message).toContain('inspection is required');
   expect(fixture.gh.inputs().filter((entry) => entry.args.some((arg) => arg.endsWith('/reviews')))).toHaveLength(0);
@@ -734,8 +709,8 @@ test('head movement between the review and the record stops before the record', 
   expect(result.status).toBe(5);
   const output = JSON.parse(result.stdout);
   expect(output).toMatchObject({ ok: false, error: 'review_publish_partial', exit_code: 5 });
-  expect(output.posted).toHaveLength(2);
-  expect(output.posted[1]).toContain('#pullrequestreview-');
+  expect(output.posted).toHaveLength(1);
+  expect(output.posted[0]).toContain('#pullrequestreview-');
   expect(output.message).toContain('before the record');
   expect(fixture.gh.inputs().filter((entry) => entry.input.includes('repo-harness acceptance record'))).toHaveLength(0);
 });
@@ -1054,7 +1029,7 @@ test.each(['slot acquired', 'stop during review', 'stop during record', 'unknown
     try {
       await waitForSignal(() => existsSync(arrivedFile), 'locked provider POST');
       expect(fs.readdirSync(join(env.REPO_HARNESS_HOME, 'review-publish'))).toHaveLength(1);
-      expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: finalPost ? 1 : 0 });
+      expect(postCounts(fixture)).toEqual({ claims: 0, reviews: 1, records: finalPost ? 1 : 0 });
       if (scenario === 'stop during review' || finalPost) stop.abort();
       held = scenario === 'slot acquired';
     } finally {
@@ -1068,11 +1043,11 @@ test.each(['slot acquired', 'stop during review', 'stop during record', 'unknown
       const failure = await publication.catch(error => error);
       expect(failure).toBeInstanceOf(ReviewPublishError);
       expect(failure).toMatchObject(scenario === 'stop during review'
-        ? { code: 'review_publish_partial', exitCode: 5, posted: [expect.any(String), expect.any(String)] }
-        : { code: 'review_publish_unknown', exitCode: 5, posted: [expect.any(String)], details: { inspect_required: true } });
+        ? { code: 'review_publish_partial', exitCode: 5, posted: [expect.any(String)] }
+        : { code: 'review_publish_unknown', exitCode: 5, posted: [], details: { inspect_required: true } });
     }
     expect(fs.readdirSync(join(env.REPO_HARNESS_HOME, 'review-publish'))).toEqual([]);
-    expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: published ? 1 : 0 });
+    expect(postCounts(fixture)).toEqual({ claims: 0, reviews: 1, records: published ? 1 : 0 });
   } finally {
     hc.mockRestore();
     home.mockRestore();
@@ -1476,7 +1451,7 @@ test('collect skips a RECEIPT-JSON marker inside a string and takes the last rec
   expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, head_sha: PUBLISH_HEAD });
 });
 
-test('collect writes Seat: gatekeeper or Seat: reviewer into acceptance claim and record, mapping gatekeeper-fallback to gatekeeper and refusing non-review seats', async () => {
+test('collect writes Seat: gatekeeper or Seat: reviewer and Tier into acceptance record, mapping gatekeeper-fallback to gatekeeper and refusing non-review seats', async () => {
   const posted = (fixture: ReturnType<typeof seatFixture>) =>
     fixture.gh.inputs().filter((entry) => entry.input !== '').map((entry) => JSON.parse(entry.input).body as string);
   for (const [seatLabel, expectedSeat] of [['gatekeeper', 'gatekeeper'], ['gatekeeper-fallback', 'gatekeeper'], ['gatekeeper-light', 'gatekeeper'], ['reviewer', 'reviewer']] as const) {
@@ -1484,8 +1459,8 @@ test('collect writes Seat: gatekeeper or Seat: reviewer into acceptance claim an
     const result = await runCollect(fixture, undefined, seatLabel);
     expect(result.status, result.stderr).toBe(0);
     const bodies = posted(fixture);
-    expect(bodies[0]).toContain(`Role: acceptor\nSeat: ${expectedSeat}\n`);
-    expect(bodies[2]).toContain(`\nSeat: ${expectedSeat}\n`);
+    expect(bodies).toHaveLength(2);
+    expect(bodies[1]).toContain(`\nSeat: ${expectedSeat}\nTier: high\n`);
   }
   const worker = seatFixture([receiptBlock(publishReceipt())], { seat: 'worker-opus-high' });
   const refused = await runCollect(worker, undefined, 'worker');
@@ -1512,8 +1487,7 @@ function postCounts(fixture: ReturnType<typeof publishFixture>) {
 }
 
 test('publish is idempotent for the same receipt, rejects conflicting verdicts, ignores non-write records, and still posts for a new round or head', async () => {
-  const spoofedClaimUrl = `https://github.com/example/repo-harness/pull/${PUBLISH_PR}#issuecomment-1`;
-  const spoofedRecord = renderAcceptanceRecord(validateReviewPublishReceipt(publishReceipt()), spoofedClaimUrl, undefined, 'gatekeeper');
+  const spoofedRecord = renderAcceptanceRecord(validateReviewPublishReceipt(publishReceipt()), undefined, 'gatekeeper');
   const fixture = publishFixture(publishScenario({
     stateful: true,
     existingComments: [{ body: spoofedRecord, html_url: `https://github.com/example/repo-harness/pull/${PUBLISH_PR}#issuecomment-2`, author_association: 'NONE' }],
@@ -1522,27 +1496,27 @@ test('publish is idempotent for the same receipt, rejects conflicting verdicts, 
   const first = await runPublish(fixture, 'gatekeeper', publishReceipt());
   expect(first.status, first.stderr).toBe(0);
   const firstOut = JSON.parse(first.stdout);
-  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
+  expect(postCounts(fixture)).toEqual({ claims: 0, reviews: 1, records: 1 });
 
   const second = await runPublish(fixture, 'gatekeeper', publishReceipt());
   expect(second.status, second.stderr).toBe(0);
   const secondOut = JSON.parse(second.stdout);
   expect(secondOut).toMatchObject({
-    ok: true, claim_url: firstOut.claim_url, review_url: firstOut.review_url, record_url: firstOut.record_url, threads: 1,
+    ok: true, review_url: firstOut.review_url, record_url: firstOut.record_url, threads: 1,
   });
-  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
+  expect(postCounts(fixture)).toEqual({ claims: 0, reviews: 1, records: 1 });
 
   const conflicting = await runPublish(fixture, 'gatekeeper', publishReceipt({ verdict: 'PASS', findings: [] }));
   expect(conflicting.status).toBe(2);
   expect(JSON.parse(conflicting.stdout)).toMatchObject({ ok: false, error: 'review_publish_conflict', posted: [] });
-  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
+  expect(postCounts(fixture)).toEqual({ claims: 0, reviews: 1, records: 1 });
 
   const round2 = await runPublish(fixture, 'gatekeeper', publishReceipt({ round: 2 }));
   expect(round2.status, round2.stderr).toBe(0);
   const round2Out = JSON.parse(round2.stdout);
   expect(round2Out.review_url).not.toBe(firstOut.review_url);
   expect(round2Out.record_url).not.toBe(firstOut.record_url);
-  expect(postCounts(fixture)).toEqual({ claims: 2, reviews: 2, records: 2 });
+  expect(postCounts(fixture)).toEqual({ claims: 0, reviews: 2, records: 2 });
 
   const nextHead = 'd'.repeat(40);
   fixture.gh.setScenario(publishScenario({ stateful: true, head: nextHead }));
@@ -1551,7 +1525,7 @@ test('publish is idempotent for the same receipt, rejects conflicting verdicts, 
   const newHeadOut = JSON.parse(newHead.stdout);
   expect(newHeadOut.review_url).not.toBe(firstOut.review_url);
   expect(newHeadOut.record_url).not.toBe(firstOut.record_url);
-  expect(postCounts(fixture)).toEqual({ claims: 3, reviews: 3, records: 3 });
+  expect(postCounts(fixture)).toEqual({ claims: 0, reviews: 3, records: 3 });
 });
 
 test.each([
@@ -1621,28 +1595,27 @@ test('collect posts distinct rows for gatekeeper and gatekeeper-light on the sam
   const first = await collectSeat('gatekeeper', gkLaunch);
   expect(first.status, first.stdout + first.stderr).toBe(0);
   const firstOut = JSON.parse(first.stdout);
-  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
+  expect(postCounts(fixture)).toEqual({ claims: 0, reviews: 1, records: 1 });
 
   const second = await collectSeat('gatekeeper-light', lightLaunch);
   expect(second.status, second.stdout + second.stderr).toBe(0);
   const secondOut = JSON.parse(second.stdout);
-  expect(secondOut.claim_url).not.toBe(firstOut.claim_url);
   expect(secondOut.review_url).not.toBe(firstOut.review_url);
   expect(secondOut.record_url).not.toBe(firstOut.record_url);
-  expect(postCounts(fixture)).toEqual({ claims: 2, reviews: 2, records: 2 });
+  expect(postCounts(fixture)).toEqual({ claims: 0, reviews: 2, records: 2 });
 
   // Re-collecting the same receipt from either seat stays idempotent and returns that seat's own URLs.
   const lightRepeat = await collectSeat('gatekeeper-light', lightLaunch);
   expect(lightRepeat.status, lightRepeat.stdout + lightRepeat.stderr).toBe(0);
   expect(JSON.parse(lightRepeat.stdout)).toMatchObject({
-    ok: true, claim_url: secondOut.claim_url, review_url: secondOut.review_url, record_url: secondOut.record_url,
+    ok: true, review_url: secondOut.review_url, record_url: secondOut.record_url,
   });
   const gkRepeat = await collectSeat('gatekeeper', gkLaunch);
   expect(gkRepeat.status, gkRepeat.stdout + gkRepeat.stderr).toBe(0);
   expect(JSON.parse(gkRepeat.stdout)).toMatchObject({
-    ok: true, claim_url: firstOut.claim_url, review_url: firstOut.review_url, record_url: firstOut.record_url,
+    ok: true, review_url: firstOut.review_url, record_url: firstOut.record_url,
   });
-  expect(postCounts(fixture)).toEqual({ claims: 2, reviews: 2, records: 2 });
+  expect(postCounts(fixture)).toEqual({ claims: 0, reviews: 2, records: 2 });
 
   // Both posted comments parse cleanly and satisfy the board dual-review merge bar as two distinct claimed rows.
   const persistedComments: BoardCommentV1[] = readFileSync(join(fixture.root, 'fake-gh-state.jsonl'), 'utf8')
@@ -1713,10 +1686,9 @@ test('collect posts distinct rows without conflict when gatekeeper and gatekeepe
   const second = await collectSeat('gatekeeper-light', lightLaunch);
   expect(second.status, second.stdout + second.stderr).toBe(0);
   const secondOut = JSON.parse(second.stdout);
-  expect(secondOut.claim_url).not.toBe(firstOut.claim_url);
   expect(secondOut.review_url).not.toBe(firstOut.review_url);
   expect(secondOut.record_url).not.toBe(firstOut.record_url);
-  expect(postCounts(fixture)).toEqual({ claims: 2, reviews: 2, records: 2 });
+  expect(postCounts(fixture)).toEqual({ claims: 0, reviews: 2, records: 2 });
 
   // A conflicting verdict for the same reviewer identity still fails closed without posting.
   const conflict = await runPublish(fixture, 'gatekeeper', publishReceipt({
@@ -1727,7 +1699,7 @@ test('collect posts distinct rows without conflict when gatekeeper and gatekeepe
   }));
   expect(conflict.status).toBe(2);
   expect(JSON.parse(conflict.stdout)).toMatchObject({ ok: false, error: 'review_publish_conflict', posted: [] });
-  expect(postCounts(fixture)).toEqual({ claims: 2, reviews: 2, records: 2 });
+  expect(postCounts(fixture)).toEqual({ claims: 0, reviews: 2, records: 2 });
 });
 
 test.each([
@@ -1745,25 +1717,25 @@ test.each([
   const fixture = publishFixture(publishScenario({ stateful: true }));
   const first = await runPublish(fixture, firstSeat, pass);
   expect(first.status, first.stdout + first.stderr).toBe(0);
-  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
+  expect(postCounts(fixture)).toEqual({ claims: 0, reviews: 1, records: 1 });
 
   const duplicate = await runPublish(fixture, secondSeat, pass);
   expect(duplicate.status, duplicate.stdout + duplicate.stderr).toBe(2);
   expect(JSON.parse(duplicate.stdout)).toMatchObject({ ok: false, error: 'review_publish_conflict', exit_code: 2, posted: [] });
-  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
+  expect(postCounts(fixture)).toEqual({ claims: 0, reviews: 1, records: 1 });
 
-  // A claim-only retry (before any record exists) under the other seat also fails closed in findExistingClaim.
-  const claimOnly = publishFixture(publishScenario({
+  // A conflicting body on the same seat/reviewer/round/subject also fails closed without posting.
+  const bodyConflictFixture = publishFixture(publishScenario({
     stateful: true,
     existingComments: [{
-      body: renderAcceptanceClaim(validateReviewPublishReceipt(pass), undefined, firstSeat),
+      body: renderAcceptanceRecord(validateReviewPublishReceipt({ ...pass, model_relation: 'same-family' }), undefined, firstSeat),
       html_url: `https://github.com/example/repo-harness/pull/${PUBLISH_PR}#issuecomment-777`,
     }],
   }));
-  const claimConflict = await runPublish(claimOnly, secondSeat, pass);
-  expect(claimConflict.status, claimConflict.stdout + claimConflict.stderr).toBe(2);
-  expect(JSON.parse(claimConflict.stdout)).toMatchObject({ ok: false, error: 'review_publish_conflict', exit_code: 2, posted: [] });
-  expect(postCounts(claimOnly)).toEqual({ claims: 0, reviews: 0, records: 0 });
+  const bodyConflict = await runPublish(bodyConflictFixture, firstSeat, pass);
+  expect(bodyConflict.status, bodyConflict.stdout + bodyConflict.stderr).toBe(2);
+  expect(JSON.parse(bodyConflict.stdout)).toMatchObject({ ok: false, error: 'review_publish_conflict', exit_code: 2, posted: [] });
+  expect(postCounts(bodyConflictFixture)).toEqual({ claims: 0, reviews: 0, records: 0 });
 });
 
 test('retry after review succeeds and record fails posts only the missing record', async () => {
@@ -1772,18 +1744,16 @@ test('retry after review succeeds and record fails posts only the missing record
   expect(first.status).toBe(5);
   const firstOut = JSON.parse(first.stdout);
   expect(firstOut).toMatchObject({ ok: false, error: 'review_publish_partial', exit_code: 5 });
-  expect(firstOut.posted).toHaveLength(2);
-  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
+  expect(firstOut.posted).toHaveLength(1);
+  expect(postCounts(fixture)).toEqual({ claims: 0, reviews: 1, records: 1 });
 
   fixture.gh.setScenario(publishScenario({ stateful: true }));
   const retry = await runPublish(fixture, 'gatekeeper', publishReceipt());
   expect(retry.status, retry.stderr).toBe(0);
   const retryOut = JSON.parse(retry.stdout);
-  expect(retryOut).toMatchObject({
-    ok: true, claim_url: firstOut.posted[0], review_url: firstOut.posted[1], threads: 1,
-  });
+  expect(retryOut).toMatchObject({ ok: true, review_url: firstOut.posted[0], threads: 1 });
   expect(retryOut.record_url).toContain('/pull/' + PUBLISH_PR + '#issuecomment-');
-  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 2 });
+  expect(postCounts(fixture)).toEqual({ claims: 0, reviews: 1, records: 2 });
 });
 
 test('retry after thread reply fails reuses the existing record and resolves pending confirmed_fixed threads', async () => {
@@ -1795,8 +1765,8 @@ test('retry after thread reply fails reuses the existing record and resolves pen
   expect(first.status).toBe(5);
   const firstOut = JSON.parse(first.stdout);
   expect(firstOut).toMatchObject({ ok: false, error: 'review_publish_partial', exit_code: 5 });
-  expect(firstOut.posted).toHaveLength(3);
-  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
+  expect(firstOut.posted).toHaveLength(2);
+  expect(postCounts(fixture)).toEqual({ claims: 0, reviews: 1, records: 1 });
   const mutationsBeforeRetry = threadMutations(fixture).length;
 
   fixture.gh.setScenario(publishScenario({ stateful: true, threadNodes }));
@@ -1805,15 +1775,14 @@ test('retry after thread reply fails reuses the existing record and resolves pen
   const retryOut = JSON.parse(retry.stdout);
   expect(retryOut).toMatchObject({
     ok: true,
-    claim_url: firstOut.posted[0],
-    review_url: firstOut.posted[1],
-    record_url: firstOut.posted[2],
+    review_url: firstOut.posted[0],
+    record_url: firstOut.posted[1],
     resolved_threads: ['PRRT_two'],
     already_resolved_threads: ['PRRT_one'],
   });
-  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
+  expect(postCounts(fixture)).toEqual({ claims: 0, reviews: 1, records: 1 });
   expect(threadMutations(fixture).slice(mutationsBeforeRetry)).toEqual([
-    ['addPullRequestReviewThreadReply', expect.stringContaining('Why: ' + firstOut.posted[2])],
+    ['addPullRequestReviewThreadReply', expect.stringContaining('Why: ' + firstOut.posted[1])],
     ['resolveReviewThread', undefined],
   ]);
 
@@ -1821,10 +1790,10 @@ test('retry after thread reply fails reuses the existing record and resolves pen
   const third = await runPublish(fixture, 'gatekeeper', confirmReceipt(['PRRT_one', 'PRRT_two']));
   expect(third.status, third.stderr).toBe(0);
   expect(JSON.parse(third.stdout)).toMatchObject({
-    ok: true, claim_url: firstOut.posted[0], review_url: firstOut.posted[1], record_url: firstOut.posted[2],
+    ok: true, review_url: firstOut.posted[0], record_url: firstOut.posted[1],
     resolved_threads: [], already_resolved_threads: ['PRRT_one', 'PRRT_two'],
   });
-  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
+  expect(postCounts(fixture)).toEqual({ claims: 0, reviews: 1, records: 1 });
   expect(threadMutations(fixture).length).toBe(mutationsAfterRetry);
 });
 
@@ -1838,7 +1807,7 @@ test('retry after an unknown review POST reconciles GitHub before posting', asyn
   const landedRetry = await runPublish(landed, 'gatekeeper', publishReceipt());
   expect(landedRetry.status, landedRetry.stderr).toBe(0);
   expect(JSON.parse(landedRetry.stdout).review_url).toContain('#pullrequestreview-');
-  expect(postCounts(landed)).toEqual({ claims: 1, reviews: 1, records: 1 });
+  expect(postCounts(landed)).toEqual({ claims: 0, reviews: 1, records: 1 });
 
   // Dropped before reaching GitHub: retry reconciles absence and completes with one review and one record.
   const absent = publishFixture(publishScenario({ stateful: true, unknownPost: 'review', unknownPostMode: 'transport', unknownPostPersisted: false }));
@@ -1846,7 +1815,7 @@ test('retry after an unknown review POST reconciles GitHub before posting', asyn
   absent.gh.setScenario(publishScenario({ stateful: true }));
   const absentRetry = await runPublish(absent, 'gatekeeper', publishReceipt());
   expect(absentRetry.status, absentRetry.stderr).toBe(0);
-  expect(postCounts(absent)).toEqual({ claims: 1, reviews: 2, records: 1 });
+  expect(postCounts(absent)).toEqual({ claims: 0, reviews: 2, records: 1 });
 
   // Landed with wrong commit binding: reconciliation refuses instead of posting a second review.
   const misbound = publishFixture(publishScenario({ stateful: true, reviewBinding: 'wrong_commit' }));
@@ -1855,7 +1824,7 @@ test('retry after an unknown review POST reconciles GitHub before posting', asyn
   const misboundRetry = await runPublish(misbound, 'gatekeeper', publishReceipt());
   expect(misboundRetry.status).toBe(2);
   expect(JSON.parse(misboundRetry.stdout)).toMatchObject({ ok: false, error: 'review_publish_conflict' });
-  expect(postCounts(misbound)).toEqual({ claims: 1, reviews: 1, records: 0 });
+  expect(postCounts(misbound)).toEqual({ claims: 0, reviews: 1, records: 0 });
 });
 
 test('two publishers meeting the same receipt concurrently serialize and leave one review and one record', async () => {
@@ -1922,8 +1891,8 @@ test('two publishers meeting the same receipt concurrently serialize and leave o
   expect(codeB, errB).toBe(0);
   const resA = JSON.parse(outA);
   const resB = JSON.parse(outB);
-  expect(resB).toMatchObject({ ok: true, claim_url: resA.claim_url, review_url: resA.review_url, record_url: resA.record_url });
-  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
+  expect(resB).toMatchObject({ ok: true, review_url: resA.review_url, record_url: resA.record_url });
+  expect(postCounts(fixture)).toEqual({ claims: 0, reviews: 1, records: 1 });
 });
 
 test('publish refuses when the PR and seat have a live auto-collect binding and allows unbound or non-review watchers', async () => {
@@ -1983,7 +1952,7 @@ test('publish refuses when the PR and seat have a live auto-collect binding and 
     // Different seat (`reviewer`) is not bound by `gatekeeper` seat and still publishes.
     const otherSeat = publishFixture();
     expect((await runPublish(otherSeat, 'reviewer', publishReceipt())).status).toBe(0);
-    expect(postCounts(otherSeat)).toEqual({ claims: 1, reviews: 1, records: 1 });
+    expect(postCounts(otherSeat)).toEqual({ claims: 0, reviews: 1, records: 1 });
 
     // Watcher without `--review` does not auto-collect, so publish is allowed.
     activeSeat = seatTerminal();

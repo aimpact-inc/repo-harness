@@ -310,10 +310,8 @@ test('an explicit combination cannot clear its own scope gate, start a later rev
   f.thread.push(proposal, proof);
   expect((await f.run({ combinedCosign: blocked })).decisions[0]).toMatchObject({ action: 'skip', reason: 'scope_growth' });
   f.pull.files.length = 0;
-  const claim = (sha: string) => 'repo-harness acceptance claim\nRound: 1\nSubject: ' + sha;
   for (const body of [
     'repo-harness review start\nSubject: ' + head_sha + '\nSeat: gatekeeper',
-    claim(head_sha), claim('b'.repeat(40)),
     'repo-harness acceptance record\n\n| Round | Role | Subject | Verdict |\n|---|---|---|---|\n| 1 | pi (gpt-6) | `' + head_sha + '` | PASS |',
   ]) {
     f.thread.push(comment(3, body));

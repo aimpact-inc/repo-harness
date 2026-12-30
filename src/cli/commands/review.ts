@@ -65,10 +65,10 @@ export function buildReviewCommand(host: BoardHostPortsV1): Command {
       process.exitCode = 1;
     }
   };
-  declareCommandEnvironment(command.command('publish'), 'both').description('Publish a gatekeeper or reviewer receipt as an acceptance claim, one COMMENT PR review, and an acceptance record')
+  declareCommandEnvironment(command.command('publish'), 'both').description('Publish a gatekeeper or reviewer receipt as one COMMENT PR review and an acceptance record')
     .requiredOption('--pr <number>', 'Pull request number')
     .requiredOption('--receipt <path>', 'Review publish receipt JSON')
-    .option('--seat <gatekeeper|reviewer>', 'Required review seat recorded on the claim and record')
+    .option('--seat <gatekeeper|reviewer>', 'Required review seat recorded on the acceptance record')
     .option('--owner-record <url>', 'Owner decision comment URL on the PR or an issue it closes; required for a round above 5')
     .option('--repo <path>', 'Owner repository worktree', process.cwd()).option('--json', 'Print compact JSON')
     .action(publishAction('publish', opts => {

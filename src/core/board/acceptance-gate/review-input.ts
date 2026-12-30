@@ -333,7 +333,7 @@ function renderProtocolFindingsLines(input: ReviewInputDocumentV1): readonly str
       const earlier = rows.filter(row => row.round < input.round || row.subject_sha !== input.head_sha);
       if (earlier.length === 0) continue;
       for (const row of earlier) {
-        lines.push(`- Round ${row.round} | ${row.seat ?? 'unknown'} | ${row.verdict} | Subject ${row.subject_sha} | Claim ${row.claim ?? 'none'} | ${record.url}`);
+        lines.push(`- Round ${row.round} | ${row.seat ?? 'unknown'} | ${row.verdict} | Subject ${row.subject_sha} | Record ${row.claim ?? 'none'} | ${record.url}`);
       }
       const entries = parseRecordFindingEntries(record);
       if (entries !== null) {

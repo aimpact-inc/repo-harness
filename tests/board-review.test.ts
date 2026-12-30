@@ -31,7 +31,7 @@ import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV } from '../src/core/board/seats-dispatch
 import * as mailbox from '../src/effects/board/mailbox-client';
 import { readScopeCosign } from '../src/effects/review/cosign-scope';
 import { takeSeatMailboxKey } from '../src/effects/seat-mailbox-key';
-import { renderAcceptanceClaim, renderAcceptanceRecord, type ReviewPublishReceipt } from '../src/core/review/review-publish';
+import { renderAcceptanceRecord, type ReviewPublishReceipt } from '../src/core/review/review-publish';
 import { redactSeatTextLines, SEAT_TEXT_LINE_WITHHELD } from '../src/core/board/seats-dispatch/seat-text-redaction';
 import {
   CODEX_SEAT_STARTUP_TIMEOUT_MS,
@@ -584,9 +584,10 @@ test('the packet names the round, tier, head, harness and the RECEIPT-JSON hand-
   expect(parseReviewPacket(text.replace('as the gatekeeper of', 'as the reviewer of'))?.seat).toBe('reviewer');
   expect(parseReviewPacket(text.replace('as the gatekeeper of', 'as the gatekeeper-deep of'))).toBeNull();
   expect(parseReviewPacket(text.replace('as the gatekeeper of', 'as the worker of'))).toBeNull();
-  // A claim that a publish left without its record still counts for the round; a bare round-2 claim without confined carry caps at round 3.
-  expect(start(page(comment(`repo-harness acceptance claim\nRound: 1\nSubject: ${OLD}`))).round).toBe(2);
-  expect(plan([pr(1)], page(comment(`repo-harness acceptance claim\nRound: 2\nSubject: ${OLD}`)))[0]).toMatchObject({ action: 'skip', reason: 'review_round_cap' });
+  // An earlier acceptance record counts for the round; a round-2 record without confined carry caps at round 3.
+  const r = (round: number) => comment(`repo-harness acceptance record\nSeat: gatekeeper\nTier: medium\n\n| Round | Role | Subject | Verdict |\n|---|---|---|---|\n| ${round} | pi (gpt-6.1-sol), read-only | \`${OLD}\` | FAIL: 1 P1 |\n\nModel relation: different-family\n\nFindings:\n\n- P1 F1 at src/a.ts:1: trigger: run; bug -> fix`);
+  expect(start(page(r(1))).round).toBe(2);
+  expect(plan([pr(1)], page(r(2)))[0]).toMatchObject({ action: 'skip', reason: 'review_round_cap' });
 });
 
 test('review packet gives each seat the writer claim models and the planned families', () => {
@@ -630,12 +631,9 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
       const seat = harness === 'claude' ? 'reviewer' : 'gatekeeper';
       const receipt: ReviewPublishReceipt = { protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round, subject_sha: subject, risk_tier: 'high',
         reviewer: { harness: harness === 'custom' ? 'pi' : harness, actual_model: models[harness] }, verdict, model_relation, summary: 'Reviewed.', findings: verdict === 'FAIL' ? defaultFailFinding : [] };
-      const claimUrl = `https://github.com/example/repo/pull/1#issuecomment-${100 + at}`;
       const made = (body: string, url: string, minute: number): BoardCommentV1 => ({ url, created_at: `2026-11-18T10:${String(minute).padStart(2, '0')}:00Z`, author_association: 'OWNER', body });
-      return [
-        ...(claimed ? [made(renderAcceptanceClaim(receipt, undefined, seat), claimUrl, at * 2)] : []),
-        made(renderAcceptanceRecord(receipt, claimUrl, undefined, seat), `https://github.com/example/repo/pull/1#issuecomment-${200 + at}`, at * 2 + 1),
-      ];
+      const raw = renderAcceptanceRecord(receipt, undefined, seat);
+      return [made(claimed ? raw : raw.replace(/^Tier: .*\n/mu, ''), `https://github.com/example/repo/pull/1#issuecomment-${200 + at}`, at * 2 + 1)];
     });
     return { state: 'open', head_sha: head, comments: page(...comments) } as unknown as BoardPullRequestReadV1;
   };
@@ -663,7 +661,7 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
   const agyRead = read(FIX, agyPass);
   const agyReview = reviewForRule(agyRead, 'dual', ['src/a.ts']);
   const agyPr = pr(1, { head_sha: FIX, gatekeeper_review: gatekeeperReview(agyRead, agyReview.carried), second_review: secondReview(agyReview), carried_fix_confined: true });
-  const agyRecord = agyRead.comments.comments[1]!;
+  const agyRecord = agyRead.comments.comments[0]!;
   expect(parseAcceptanceRecord(agyRecord)?.[0]).toMatchObject({ harness: 'agy', model: models.agy, seat: 'gatekeeper' });
   // A SHA-256 repository records a 64-hex subject.
   expect(parseAcceptanceRecord(record('f'.repeat(64), 'pi (gpt-6.1-sol)', 'PASS'))?.[0]).toMatchObject({ subject_sha: 'f'.repeat(64), verdict: 'PASS' });
@@ -686,12 +684,9 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
       const seat = harness === 'claude' ? 'reviewer' : 'gatekeeper';
       const receipt: ReviewPublishReceipt = { protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round, subject_sha: subject, risk_tier: 'medium',
         reviewer: { harness: harness === 'custom' ? 'pi' : harness, actual_model: models[harness] }, verdict, model_relation, summary: 'Reviewed.', findings: verdict === 'FAIL' ? failFindings : [] };
-      const claimUrl = `https://github.com/example/repo/pull/1#issuecomment-${300 + at}`;
       const made = (body: string, url: string, minute: number): BoardCommentV1 => ({ url, created_at: `2026-11-18T11:${String(minute).padStart(2, '0')}:00Z`, author_association: 'OWNER', body });
-      return [
-        ...(claimed ? [made(renderAcceptanceClaim(receipt, undefined, seat), claimUrl, at * 2)] : []),
-        made(renderAcceptanceRecord(receipt, claimUrl, undefined, seat), `https://github.com/example/repo/pull/1#issuecomment-${400 + at}`, at * 2 + 1),
-      ];
+      const raw = renderAcceptanceRecord(receipt, undefined, seat);
+      return [made(claimed ? raw : raw.replace(/^Tier: .*\n/mu, ''), `https://github.com/example/repo/pull/1#issuecomment-${400 + at}`, at * 2 + 1)];
     });
     return { state: 'open', head_sha: FIX, comments: page(...comments) } as unknown as BoardPullRequestReadV1;
   };
@@ -750,11 +745,7 @@ test('Medium carry needs an observed delta off I1/I2 paths and routes carried fi
   const claudeReviewer: SeatConfigV1 = { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: 'claude', model: models.claude, effort: null };
   const makePair = (seat: ReviewSeat, harness: 'codex' | 'pi' | 'claude', model: string, subject: string, round: number, verdict: 'PASS' | 'FAIL', relation: ReviewPublishReceipt['model_relation'], findings: ReviewPublishReceipt['findings'], idx: number) => {
     const receipt: ReviewPublishReceipt = { protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round, subject_sha: subject, risk_tier: 'medium', reviewer: { harness, actual_model: model }, verdict, model_relation: relation, summary: 'Reviewed.', findings };
-    const claimUrl = ghUrl(500 + idx);
-    return [
-      comment(renderAcceptanceClaim(receipt, undefined, seat), claimUrl),
-      comment(renderAcceptanceRecord(receipt, claimUrl, undefined, seat), ghUrl(600 + idx)),
-    ];
+    return [comment(renderAcceptanceRecord(receipt, undefined, seat), ghUrl(600 + idx))];
   };
 
   // Orientation A: Claude writer; gatekeeper (OpenAI) PASSED R1, reviewer (Claude) FAILED R1 on P1 src/a.ts (+ P2 nit on src/z.ts).
@@ -839,41 +830,40 @@ test('Seat: attributes records across mixed Seat: and legacy rows on one head an
   const prWith = (comments: BoardCommentV1[]) => ({ state: 'open', head_sha: SHA, comments: page(...comments) }) as unknown as BoardPullRequestReadV1;
   const stripSeat = (text: string) => text.replace(/^Seat: .*\n/gmu, '');
   const ghUrl = (n: number) => `https://github.com/example/repo/pull/1#issuecomment-${n}`;
-  // Mixed head: Seat: reviewer FAIL (from claim) + Seat: gatekeeper PASS on a custom model, then Seat: gatekeeper PASS with known model.
-  const c1 = comment(renderAcceptanceClaim(mkRecord(SHA, 'claude-opus-5-5', 'FAIL').receipt, undefined, 'reviewer'), ghUrl(101));
-  const c2 = comment(renderAcceptanceClaim(mkRecord(SHA, 'acme/custom-model', 'PASS').receipt, undefined, 'gatekeeper'), ghUrl(102));
-  const c3 = comment(renderAcceptanceClaim(mkRecord(SHA, 'gpt-6.2-sol', 'PASS').receipt, undefined, 'gatekeeper'), ghUrl(103));
-  const reviewerFail = comment(stripSeat(renderAcceptanceRecord(mkRecord(SHA, 'claude-opus-5-5', 'FAIL').receipt, c1.url)), '2026-11-09T10:01:00Z');
-  const customGatekeeperPass = comment(renderAcceptanceRecord(mkRecord(SHA, 'acme/custom-model', 'PASS').receipt, c2.url, undefined, 'gatekeeper'), '2026-11-09T10:02:00Z');
-  const knownGatekeeperPass = comment(renderAcceptanceRecord(mkRecord(SHA, 'gpt-6.2-sol', 'PASS').receipt, c3.url, undefined, 'gatekeeper'), '2026-11-09T10:03:00Z');
-  const mixed = prWith([c1, c2, c3, reviewerFail, customGatekeeperPass, knownGatekeeperPass]);
+  // Mixed head: explicit Seat: reviewer FAIL + Seat: gatekeeper PASS on a custom model, then Seat: gatekeeper PASS with known model.
+  const reviewerFail = comment(renderAcceptanceRecord(mkRecord(SHA, 'claude-opus-5-5', 'FAIL').receipt, undefined, 'reviewer'), ghUrl(101));
+  const customGatekeeperPass = comment(renderAcceptanceRecord(mkRecord(SHA, 'acme/custom-model', 'PASS').receipt, undefined, 'gatekeeper'), ghUrl(102));
+  const knownGatekeeperPass = comment(renderAcceptanceRecord(mkRecord(SHA, 'gpt-6.2-sol', 'PASS').receipt, undefined, 'gatekeeper'), ghUrl(103));
+  const mixed = prWith([reviewerFail, customGatekeeperPass, knownGatekeeperPass]);
   expect(gatekeeperReview(mixed)).toBe('pass');
   expect(secondReview(reviewForRule(mixed, 'dual'))).toBe('recorded');
   expect(acceptance(reviewForRule(mixed, 'dual'), { status: 'pending', contexts: [] }, ['high']).status).toBe('not_accepted');
-  // Without an established Seat: on claim/record/single-start, an unattributed FAIL still blocks the relay, while an unattributed PASS never opens it.
-  const unattributedClaim = comment(stripSeat(renderAcceptanceClaim(mkRecord(SHA, 'claude-opus-5-5', 'FAIL').receipt)), ghUrl(104));
-  const unattributedFail = comment(stripSeat(renderAcceptanceRecord(mkRecord(SHA, 'claude-opus-5-5', 'FAIL').receipt, unattributedClaim.url)), '2026-11-09T10:01:00Z');
-  const unattributedPass = comment(stripSeat(renderAcceptanceRecord(mkRecord(SHA, 'gpt-6.2-sol', 'PASS').receipt, unattributedClaim.url)), '2026-11-09T10:02:00Z');
-  expect(gatekeeperReview(prWith([unattributedClaim, unattributedFail]))).toBe('fail');
-  expect(gatekeeperReview(prWith([unattributedClaim, unattributedPass]))).toBe('none');
+  // Without an established Seat: on record/single-start, an unattributed FAIL still blocks the relay, while an unattributed PASS never opens it.
+  const unattributedFail = comment(stripSeat(renderAcceptanceRecord(mkRecord(SHA, 'claude-opus-5-5', 'FAIL').receipt)), ghUrl(104));
+  const unattributedPass = comment(stripSeat(renderAcceptanceRecord(mkRecord(SHA, 'gpt-6.2-sol', 'PASS').receipt)), ghUrl(105));
+  expect(gatekeeperReview(prWith([unattributedFail]))).toBe('fail');
+  expect(gatekeeperReview(prWith([unattributedPass]))).toBe('none');
   // Explicit Seat: reviewer on a DeepSeek PASS satisfies secondReview without reading config, while Model relation stays checked by acceptance.
   const seatReviewerPass = comment(renderAcceptanceRecord({
     protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round: 1, subject_sha: SHA, risk_tier: 'high',
     reviewer: { harness: 'pi', actual_model: 'magpie/group/deepseek-v4.1-flash' }, verdict: 'PASS', model_relation: 'different-family', summary: 'Ok.', findings: [],
-  }, c1.url, undefined, 'reviewer'), '2026-11-09T10:03:00Z');
-  const onlyReviewer = prWith([c1, seatReviewerPass]);
+  }, undefined, 'reviewer'), ghUrl(106));
+  const onlyReviewer = prWith([seatReviewerPass]);
   expect([gatekeeperReview(onlyReviewer), secondReview(reviewForRule(onlyReviewer, 'dual'))]).toEqual(['none', 'recorded']);
-  // Malformed or conflicting Seat: line fails closed as acceptance_record_unparsed rather than misattributing.
-  const badSeat = comment(renderAcceptanceRecord(mkRecord(SHA, 'gpt-6.2-sol', 'PASS').receipt, c1.url).replace('Seat: gatekeeper', 'Seat: worker'), '2026-11-09T10:04:00Z');
-  expect(acceptance(reviewForRule(prWith([c1, badSeat]), 'dual'), { status: 'pending', contexts: [] }, ['high'])).toMatchObject({ status: 'unknown', reason: 'acceptance_record_unparsed' });
-  const conflictSeat = comment(renderAcceptanceRecord(mkRecord(SHA, 'gpt-6.2-sol', 'PASS').receipt, c1.url, undefined, 'reviewer').replace('| pi (gpt-6.2-sol), read-only |', '| gatekeeper (gpt-6.2-sol), read-only |'), '2026-11-09T10:05:00Z');
-  expect(acceptance(reviewForRule(prWith([c1, conflictSeat]), 'dual'), { status: 'pending', contexts: [] }, ['high'])).toMatchObject({ status: 'unknown', reason: 'acceptance_record_unparsed' });
+  // Malformed Seat:, malformed Tier:, or conflicting Seat: line fails closed as acceptance_record_unparsed.
+  const badSeat = comment(renderAcceptanceRecord(mkRecord(SHA, 'gpt-6.2-sol', 'PASS').receipt).replace('Seat: gatekeeper', 'Seat: worker'), ghUrl(107));
+  expect(acceptance(reviewForRule(prWith([badSeat]), 'dual'), { status: 'pending', contexts: [] }, ['high'])).toMatchObject({ status: 'unknown', reason: 'acceptance_record_unparsed' });
+  const badTier = comment(renderAcceptanceRecord(mkRecord(SHA, 'gpt-6.2-sol', 'PASS').receipt).replace('Tier: high', 'Tier: invalid'), ghUrl(108));
+  expect(acceptance(reviewForRule(prWith([badTier]), 'dual'), { status: 'pending', contexts: [] }, ['high'])).toMatchObject({ status: 'unknown', reason: 'acceptance_record_unparsed' });
+  expect(parseAcceptanceRecord(comment(renderAcceptanceRecord({ ...mkRecord(SHA, 'gpt-6.2-sol', 'PASS').receipt, risk_tier: 'low' }), ghUrl(110)))?.[0]?.claim).toBe('110');
+  const conflictSeat = comment(renderAcceptanceRecord(mkRecord(SHA, 'gpt-6.2-sol', 'PASS').receipt, undefined, 'reviewer').replace('| pi (gpt-6.2-sol), read-only |', '| gatekeeper (gpt-6.2-sol), read-only |'), ghUrl(109));
+  expect(acceptance(reviewForRule(prWith([conflictSeat]), 'dual'), { status: 'pending', contexts: [] }, ['high'])).toMatchObject({ status: 'unknown', reason: 'acceptance_record_unparsed' });
 });
 
 test.each([
   ['seatless', 'pending'],
   ['explicit', 'recorded'],
-] as const)('dual round-1 reviewer PASS and gatekeeper FAIL with %s records start only gatekeeper on a fix head that touches a non-finding file (#3884)', (seatMode, reviewerState) => {
+] as const)('dual round-1 reviewer PASS and gatekeeper FAIL with %s records carry only when Seat: is explicit (#3884)', (seatMode, reviewerState) => {
   const round1Body = (body: string) => seatMode === 'seatless' ? body.replace(/^Seat: .*\n/gmu, '') : body;
   const ghUrl = (n: number) => `https://github.com/example/repo/pull/1#issuecomment-${n}`;
   const gkConfig: SeatRouteV1 = {
@@ -894,10 +884,8 @@ test.each([
   const r1Comments: BoardCommentV1[] = [
     marker(OLD, 'https://example.test/m-gk', 'gatekeeper'),
     marker(OLD, 'https://example.test/m-rv', 'reviewer'),
-    comment(round1Body(renderAcceptanceClaim(deepseekPass, undefined, 'reviewer')), ghUrl(201)),
-    comment(round1Body(renderAcceptanceRecord(deepseekPass, ghUrl(201), undefined, 'reviewer')), ghUrl(202)),
-    comment(round1Body(renderAcceptanceClaim(solFail, undefined, 'gatekeeper')), ghUrl(203)),
-    comment(round1Body(renderAcceptanceRecord(solFail, ghUrl(203), undefined, 'gatekeeper')), ghUrl(204)),
+    comment(round1Body(renderAcceptanceRecord(deepseekPass, undefined, 'reviewer')), ghUrl(202)),
+    comment(round1Body(renderAcceptanceRecord(solFail, undefined, 'gatekeeper')), ghUrl(204)),
   ];
   const fixRead = { state: 'open', head_sha: SHA, comments: page(...r1Comments) } as unknown as BoardPullRequestReadV1;
   // The fix changes the finding file and one more file (a shared helper) off every I1/I2 path.
@@ -909,25 +897,22 @@ test.each([
   expect(secondReview(reviewForRule(fixRead, 'dual', securityDelta))).toBe('pending');
   expect(secondReview(reviewForRule(fixRead, 'dual', null))).toBe('pending');
   expect(acceptance(fixReview, { status: 'pending', contexts: [] }, ['high']).status).toBe('not_accepted');
-  const fixPr = pr(1, { head_sha: SHA, tier: 'high', writer_family: 'anthropic', gatekeeper_review: gatekeeperReview(fixRead, fixReview.carried), second_review: secondReview(fixReview), carried_fix_confined: true });
-  expect(plan([fixPr], fixRead.comments, [], gkConfig, deepseekReviewer)).toEqual([
-    { pr: 1, action: 'start', head_ref: 'feat/1', head_sha: SHA, base_ref: 'main', base_sha: SHA, tier: 'high', round: 2, writer_models: [], writer_family: 'anthropic', seats: [{ seat: 'gatekeeper', reviewer_family: 'openai', delta_from: OLD }] },
-  ]);
+  const fixPr = pr(1, { head_sha: SHA, tier: 'high', writer_family: 'anthropic', gatekeeper_review: gatekeeperReview(fixRead, fixReview.carried), second_review: secondReview(fixReview), carried_fix_confined: seatMode === 'explicit' });
+  expect(seatsOf(plan([fixPr], fixRead.comments, [], gkConfig, deepseekReviewer)[0])).toEqual(seatMode === 'explicit' ? ['gatekeeper'] : ['gatekeeper', 'reviewer']);
   const unconfinedFixPr = pr(1, { head_sha: SHA, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'none', second_review: 'pending', carried_fix_confined: false });
   expect(seatsOf(plan([unconfinedFixPr], fixRead.comments, [], gkConfig, deepseekReviewer)[0])).toEqual(['gatekeeper', 'reviewer']);
-  // The Round-2 gatekeeper PASS completes acceptance with the carried reviewer PASS only on an observed delta off I1/I2 paths.
+  // The Round-2 gatekeeper PASS completes acceptance with the carried explicit reviewer PASS only on an observed delta off I1/I2 paths.
   const solPass: ReviewPublishReceipt = {
     protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round: 2, subject_sha: SHA, risk_tier: 'high',
     reviewer: { harness: 'codex', actual_model: 'gpt-6.2-sol' }, verdict: 'PASS', model_relation: 'different-family', summary: 'Gatekeeper passed.', findings: [],
   };
   const r2Comments = [
     ...r1Comments,
-    comment(renderAcceptanceClaim(solPass, undefined, 'gatekeeper'), ghUrl(205)),
-    comment(renderAcceptanceRecord(solPass, ghUrl(205), undefined, 'gatekeeper'), ghUrl(206)),
+    comment(renderAcceptanceRecord(solPass, undefined, 'gatekeeper'), ghUrl(206)),
   ];
   const acceptedRead = { state: 'open', head_sha: SHA, comments: page(...r2Comments) } as unknown as BoardPullRequestReadV1;
   expect(gatekeeperReview(acceptedRead, reviewForRule(acceptedRead, 'dual', fixDelta).carried)).toBe('pass');
-  expect(acceptance(reviewForRule(acceptedRead, 'dual', fixDelta), { status: 'pending', contexts: [] }, ['high']).status).toBe('accepted');
+  expect(acceptance(reviewForRule(acceptedRead, 'dual', fixDelta), { status: 'pending', contexts: [] }, ['high']).status).toBe(seatMode === 'explicit' ? 'accepted' : 'not_accepted');
   expect(acceptance(reviewForRule(acceptedRead, 'dual', securityDelta), { status: 'pending', contexts: [] }, ['high']).status).toBe('not_accepted');
   expect(acceptance(reviewForRule(acceptedRead, 'dual', null), { status: 'pending', contexts: [] }, ['high']).status).toBe('not_accepted');
   expect(acceptance(reviewForRule(acceptedRead, 'dual', undefined), { status: 'pending', contexts: [] }, ['high']).status).toBe('not_accepted');
@@ -1682,13 +1667,10 @@ test('draft PRs wait for ready and preserve merge holds', () => {
   ])[0]).toMatchObject({ pr: 11, action: 'start', round: 1 });
 
   const priorRecord = page(record(OLD, 'codex (gpt-6.2-sol)', 'FAIL', 'gatekeeper'));
-  const priorClaim = page(comment(`repo-harness acceptance claim\nSeat: gatekeeper\nRound: 1\nSubject: ${OLD}\nTier: medium`, 'https://example.test/claim-r1'));
-  for (const commentsPage of [priorRecord, priorClaim]) {
-    for (const required of [redRequired, greenRequired]) {
-      expect(plan([
-        pr(11, { is_draft: true, base_ref: 'main', tier: 'medium', writer_family: 'anthropic', required_check: required }),
-      ], commentsPage)[0]).toMatchObject({ pr: 11, action: 'skip', reason: 'draft' });
-    }
+  for (const required of [redRequired, greenRequired]) {
+    expect(plan([
+      pr(11, { is_draft: true, base_ref: 'main', tier: 'medium', writer_family: 'anthropic', required_check: required }),
+    ], priorRecord)[0]).toMatchObject({ pr: 11, action: 'skip', reason: 'draft' });
   }
 
   // Round 2 on ready PR skips as ci_not_green until Required / CI succeeds, then starts Round 2.
@@ -2176,11 +2158,7 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
       round, subject_sha: subject, risk_tier: 'high', reviewer: { harness, actual_model: model },
       verdict, model_relation: relation, summary: 'Reviewed.', findings,
     };
-    const claimUrl = ghUrl(1000 + idx);
-    return [
-      comment(renderAcceptanceClaim(receipt, undefined, seat), claimUrl),
-      comment(renderAcceptanceRecord(receipt, claimUrl, undefined, seat), ghUrl(2000 + idx)),
-    ];
+    return [comment(renderAcceptanceRecord(receipt, undefined, seat), ghUrl(2000 + idx))];
   };
   const check = { status: 'pending', contexts: [] } as const;
   const fA: ReviewPublishReceipt['findings'] = [{ id: 'F1', severity: 'P1', path: 'src/a.ts', line: 10, trigger: 'Run a.', evidence: 'Bug a.', fix: 'Fix a.' }];

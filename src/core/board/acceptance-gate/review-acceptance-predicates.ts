@@ -1,15 +1,11 @@
 import {
   commentId,
-  field,
   parseRecordFindings,
-  protocolComments,
   type AcceptanceDispositionV1,
   type AcceptanceRowV1,
   type BoardCommentV1,
   type BoardPullRequestReadV1,
 } from '../source';
-
-export const ACCEPTANCE_CLAIM_HEADER = 'repo-harness acceptance claim';
 
 /**
  * A FAIL row that a disposition resolves: the disposition names the row's record and subject and every finding of the record. A PASS
@@ -23,18 +19,17 @@ export function resolvedFail(record: BoardCommentV1, row: AcceptanceRowV1, dispo
 }
 
 /**
- * The rows of the head whose `Claim:` cites an `acceptance claim` comment of the pull request with the row's `Subject:` and `Round:`
- * (`review publish` writes both); the comment id is the claim identity.
+ * The rows of the head backed by a self-contained `acceptance record` comment (`row.claim !== null`)
+ * with an explicit seat (`row.seat !== null`); the record comment id is the claim identity.
  */
-export function claimedRows(read: Pick<BoardPullRequestReadV1, 'comments'>, head: readonly AcceptanceRowV1[]): AcceptanceRowV1[] {
-  const claims = new Map(protocolComments(read.comments, ACCEPTANCE_CLAIM_HEADER).map(claim => [commentId(claim.url), `${field(claim.body, 'Round')} ${field(claim.body, 'Subject')}`] as const));
-  return head.filter(row => row.claim !== null && claims.get(row.claim) === `${row.round} ${row.subject_sha}`);
+export function claimedRows(_read: Pick<BoardPullRequestReadV1, 'comments'>, head: readonly AcceptanceRowV1[]): AcceptanceRowV1[] {
+  return head.filter(row => row.claim !== null && row.seat !== null);
 }
 
 /**
- * The High rule (`acceptor.md` section 2.2), for High and unknown tiers: claimed PASS rows of the head from two distinct review claims,
- * and at least one of them recorded `Model relation: different-family` to the writer. An unknown writer family records `unknown`,
- * so it fails closed. A head with a `FAIL` row does not meet the rule.
+ * The High rule (`acceptor.md` section 2.2), for High and unknown tiers: claimed PASS rows of the head from two distinct
+ * `acceptance record` comments, and at least one of them recorded `Model relation: different-family` to the writer. An unknown
+ * writer family records `unknown`, so it fails closed. A head with a `FAIL` row does not meet the rule.
  */
 export function highRuleMet(read: BoardPullRequestReadV1, head: readonly AcceptanceRowV1[]): boolean {
   if (head.some(row => row.verdict === 'FAIL')) return false;

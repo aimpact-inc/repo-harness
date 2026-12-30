@@ -2,12 +2,11 @@ import { isArchitectureDecisionPath } from '../../ci/documentation-path';
 import { modelFamily } from '../../review/model-family';
 import { AUTOPILOT_OWNER_PARK_PATHS, matchedOwnerParkPaths, type AutopilotMergeGateV1 } from '../autopilot';
 import { pathHighHits, pathHighTierHits, pathInvariantHits } from './hazards';
-import { ACCEPTANCE_CLAIM_HEADER, claimedRows, highRuleMet, mediumRuleMet, resolvedFail } from './review-acceptance-predicates';
+import { claimedRows, highRuleMet, mediumRuleMet, resolvedFail } from './review-acceptance-predicates';
 import { contextReports, joinStatuses, reportStatus } from './review-required-checks';
 import {
   ACCEPTANCE_DISPOSITION_HEADER,
   claimStatusTarget,
-  commentId,
   field,
   newestProtocolComment,
   parseAcceptanceDisposition,
@@ -122,20 +121,14 @@ export function liveRound3StartSubjects(page: BoardCommentPageV1): ReadonlySet<s
 /**
  * Which review seat an acceptance row belongs to from GitHub comments alone:
  * 1) explicit `Seat: gatekeeper | reviewer` (or Role cell prefix) on the acceptance record,
- * 2) explicit `Seat: gatekeeper | reviewer` on the cited `acceptance claim`,
- * 3) an unambiguous single live `repo-harness review start` marker for `row.subject_sha`.
+ * 2) an unambiguous single live `repo-harness review start` marker for `row.subject_sha`.
  * Otherwise null — never guesses a model family or misattributes an unestablished row to the other seat.
  */
 export function acceptanceRowSeat(
-  row: Pick<AcceptanceRowV1, 'seat' | 'claim' | 'subject_sha'>,
+  row: Pick<AcceptanceRowV1, 'seat' | 'subject_sha'>,
   page: BoardCommentPageV1,
 ): 'gatekeeper' | 'reviewer' | null {
   if (row.seat !== null) return row.seat;
-  if (row.claim !== null) {
-    const claim = protocolComments(page, ACCEPTANCE_CLAIM_HEADER).find(entry => commentId(entry.url) === row.claim);
-    const claimSeat = claim === undefined ? null : field(claim.body, 'Seat');
-    if (claimSeat === 'gatekeeper' || claimSeat === 'reviewer') return claimSeat;
-  }
   const started = liveReviewStartSeats(page, row.subject_sha);
   if (started.size === 1) return [...started][0]!;
   return null;
@@ -259,12 +252,6 @@ function hasExternalRound3OrBeyondBinding(
 ): boolean {
   if (rows.some(item => item.row.round > 3 || (item.row.round === 3 && item.row.subject_sha !== read.head_sha))) {
     return true;
-  }
-  for (const claim of protocolComments(read.comments, ACCEPTANCE_CLAIM_HEADER)) {
-    const round = Number(field(claim.body, 'Round'));
-    if (!Number.isSafeInteger(round)) continue;
-    if (round > 3) return true;
-    if (round === 3 && field(claim.body, 'Subject') !== read.head_sha) return true;
   }
   for (const subject of liveRound3StartSubjects(read.comments)) {
     if (subject !== read.head_sha) return true;

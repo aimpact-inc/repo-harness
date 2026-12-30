@@ -6,7 +6,6 @@ import { isReviewSeat, type SeatId } from '../../core/board/seats-settings';
 import { sha256Hex } from '../../core/evidence/sha256';
 import {
   renderConfirmedReply,
-  renderAcceptanceClaim,
   renderAcceptanceRecord,
   reviewPayloadFromReceipt,
   validateReviewPublishReceipt,
@@ -32,7 +31,6 @@ import {
   prIssueComments,
   prReviews,
   repositoryId,
-  findExistingClaim,
   findExistingRecord,
   findExistingReview,
   reviewRecordModel,
@@ -58,7 +56,6 @@ export interface ReviewPublishResult {
   readonly pr: number;
   readonly head_sha: string;
   readonly round: number;
-  readonly claim_url: string;
   readonly review_url: string;
   readonly record_url: string;
   readonly threads: number;
@@ -310,9 +307,9 @@ function publishReceiptInternal(
       );
     }
   }
-  const claimBody = renderAcceptanceClaim(receipt, input.ownerRecord, input.seat);
+  const recordBody = renderAcceptanceRecord(receipt, input.ownerRecord, input.seat);
   return withPublishLock(pr.slug, input.prNumber, input.seat, receipt, input.lockWaitTimeoutMs ?? DEFAULT_LOCK_WAIT_MS, input.env,
-    () => publishReceiptLocked(input, receipt, run, pr, claimBody, profile));
+    () => publishReceiptLocked(input, receipt, run, pr, recordBody, profile));
 }
 
 function publishReceiptLocked(
@@ -320,7 +317,7 @@ function publishReceiptLocked(
   receipt: ReviewPublishReceipt,
   run: ReviewPublishGhRunner,
   pr: PullRequestHead,
-  claimBody: string,
+  recordBody: string,
   profile: InstallProfile,
 ): ReviewPublishResult {
   let diffLines: ReviewDiffLines;
@@ -335,12 +332,7 @@ function publishReceiptLocked(
     throw new ReviewPublishError('review_publish_provider_unavailable', 'nothing was posted: ' + errorMessage(error), 1);
   }
   const renderedReview = reviewPayloadFromReceipt(receipt, diffLines);
-  const existingRecord = findExistingRecord(comments, pr.slug, input.prNumber, receipt, input.seat, null);
-  const existingClaim = existingRecord !== null
-    ? null
-    : findExistingClaim(comments, pr.slug, input.prNumber, receipt, claimBody);
-  const resolvedRecord = existingRecord
-    ?? (existingClaim === null ? null : findExistingRecord(comments, pr.slug, input.prNumber, receipt, input.seat, existingClaim));
+  const existingRecord = findExistingRecord(comments, pr.slug, input.prNumber, receipt, input.seat, recordBody);
   const posted: string[] = [];
   const confirmHead = (stage: string, progress = ''): void => {
     let current: PullRequestHead;
@@ -354,54 +346,38 @@ function publishReceiptLocked(
         + '; receipt subject ' + receipt.subject_sha + ' was not published to the ' + stage + progress + '; inspection is required', posted);
     }
   };
-  let claimUrl: string;
   let reviewUrl: string;
   let recordUrl: string;
   let threads: number;
-  if (resolvedRecord !== null) {
+  if (existingRecord !== null) {
     let existingReviewUrl: string | null;
     try {
       const reviews = prReviews(run, pr.slug, input.prNumber);
       existingReviewUrl = findExistingReview(reviews, pr.slug, input.prNumber, receipt, renderedReview.body, {
         forExistingRecord: true,
-        recordReviewerIdentity: resolvedRecord.reviewerIdentity,
+        recordReviewerIdentity: existingRecord.reviewerIdentity,
       });
     } catch (error) {
       if (error instanceof ReviewPublishError) throw error;
       throw new ReviewPublishError('review_publish_provider_unavailable', 'nothing was posted: ' + errorMessage(error), 1);
     }
-    claimUrl = resolvedRecord.claimUrl;
     reviewUrl = existingReviewUrl ?? '';
-    recordUrl = resolvedRecord.recordUrl;
+    recordUrl = existingRecord.recordUrl;
     threads = renderedReview.comments.length;
-    posted.push(claimUrl);
     if (reviewUrl !== '') posted.push(reviewUrl);
     posted.push(recordUrl);
   } else {
-    // Reconcile existing PR reviews whenever a claim already exists (e.g. retry after review succeeded or had an unknown POST outcome).
-    let existingReviewUrl: string | null = null;
-    if (existingClaim !== null) {
-      try {
-        const reviews = prReviews(run, pr.slug, input.prNumber);
-        existingReviewUrl = findExistingReview(reviews, pr.slug, input.prNumber, receipt, renderedReview.body, {
-          forExistingRecord: false,
-          posted: [existingClaim],
-        });
-      } catch (error) {
-        if (error instanceof ReviewPublishError) throw error;
-        throw new ReviewPublishError('review_publish_provider_unavailable', 'nothing was posted: ' + errorMessage(error), 1, [existingClaim]);
-      }
-    }
+    // Reconcile existing PR reviews before posting so retries after a review POST skip creating a duplicate review.
+    let existingReviewUrl: string | null;
     try {
-      claimUrl = existingClaim ?? postComment(run, pr.slug, input.prNumber, claimBody);
+      const reviews = prReviews(run, pr.slug, input.prNumber);
+      existingReviewUrl = findExistingReview(reviews, pr.slug, input.prNumber, receipt, renderedReview.body, {
+        forExistingRecord: false,
+      });
     } catch (error) {
-      if (error instanceof GhMutationUnknownError) {
-        if (error.confirmedUrl !== undefined) posted.push(error.confirmedUrl);
-        throw unknownOutcome('the acceptance claim POST outcome is unknown; inspection is required before any retry: ' + errorMessage(error), posted, error);
-      }
-      throw new ReviewPublishError('review_publish_failed', 'acceptance claim was not posted: ' + errorMessage(error), 1, posted);
+      if (error instanceof ReviewPublishError) throw error;
+      throw new ReviewPublishError('review_publish_provider_unavailable', 'nothing was posted: ' + errorMessage(error), 1);
     }
-    posted.push(claimUrl);
     if (existingReviewUrl !== null) {
       reviewUrl = existingReviewUrl;
       threads = renderedReview.comments.length;
@@ -414,13 +390,13 @@ function publishReceiptLocked(
           if (error.confirmedUrl !== undefined && !posted.includes(error.confirmedUrl)) posted.push(error.confirmedUrl);
           throw unknownOutcome('the acceptance review POST outcome is unknown; inspection is required before any retry: ' + errorMessage(error), posted, error);
         }
-        throw partial('acceptance review was not posted after the claim: ' + errorMessage(error), posted, error);
+        throw new ReviewPublishError('review_publish_failed', 'acceptance review was not posted: ' + errorMessage(error), 1, posted);
       }
     }
     posted.push(reviewUrl);
     confirmHead('record');
     try {
-      recordUrl = postComment(run, pr.slug, input.prNumber, renderAcceptanceRecord(receipt, claimUrl, input.ownerRecord, input.seat));
+      recordUrl = postComment(run, pr.slug, input.prNumber, recordBody);
     } catch (error) {
       if (error instanceof GhMutationUnknownError) {
         if (error.confirmedUrl !== undefined) posted.push(error.confirmedUrl);
@@ -492,7 +468,6 @@ function publishReceiptLocked(
     pr: input.prNumber,
     head_sha: pr.headSha,
     round: receipt.round,
-    claim_url: claimUrl,
     review_url: reviewUrl,
     record_url: recordUrl,
     threads,

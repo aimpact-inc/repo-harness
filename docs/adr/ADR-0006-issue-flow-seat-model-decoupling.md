@@ -61,7 +61,7 @@ Per-runtime sub-agent profiles (`explorer`, `deep-reasoner`, `harness-evaluator`
 
 ### 4. Seat-decoupled cross-family acceptance projection
 
-- `rh review collect` records `Seat: <gatekeeper | reviewer>` from the terminal's `repo-harness.seat` label directly in `acceptance claim` and `acceptance record`.
+- `rh review collect` records `Seat: <gatekeeper | reviewer>` from the terminal's `repo-harness.seat` label directly in `acceptance record`.
 - `BoardV1` attributes acceptance rows by explicit `Seat:` metadata rather than local `config.json` reviewer model inference, while `acceptance` independently enforces `Model relation: different-family` via `modelFamily`.
 - `planReview` selects `gatekeeper` for Medium PRs whenever `gatekeeperFamily !== writer_family`, selects `reviewer` when the writer shares `gatekeeper`'s family, and dispatches both in parallel for Dual High PRs.
 

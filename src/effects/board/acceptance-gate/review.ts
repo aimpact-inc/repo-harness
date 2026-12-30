@@ -3,7 +3,6 @@ import { mkdirSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { BoardPullRequestV1, BoardSeatTerminalReadV1, BoardV1 } from '../../../core/board/board-contract';
 import type { CosignProposalSourceV1 } from '../../../core/board/acceptance-gate/cosign-proposal';
-import { ACCEPTANCE_CLAIM_HEADER } from '../../../core/board/acceptance-gate/review-acceptance-predicates';
 import { parseReviewComments } from '../../../core/board/acceptance-gate/review-rules';
 import { collectBoard, type BoardCollectInput } from '../collect';
 import { BoardCollectError, runGh, runGhText } from '../collect-gh';
@@ -935,8 +934,7 @@ export function planReviewSeatPool(
 function unstartedReview(pr: BoardPullRequestV1, page: BoardCommentPageV1): boolean {
   if (pr.gatekeeper_review !== 'none' || pr.second_review === 'recorded' || pr.review_fail !== null
     || pr.review_records.status !== 'observed' || pr.review_records.head.gatekeeper || pr.review_records.head.reviewer) return false;
-  if ([REVIEW_START_HEADER, ACCEPTANCE_CLAIM_HEADER].some(header =>
-    protocolComments(page, header).some(entry => field(entry.body, 'Subject') === pr.head_sha))) return false;
+  if (protocolComments(page, REVIEW_START_HEADER).some(entry => field(entry.body, 'Subject') === pr.head_sha)) return false;
   return parseReviewComments(page).records.every(({ rows }) => rows !== null && rows.every(row => row.subject_sha !== pr.head_sha));
 }
 
