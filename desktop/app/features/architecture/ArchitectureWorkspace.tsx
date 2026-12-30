@@ -69,10 +69,11 @@ import {
   type ArchitectureMapReader,
 } from "./architecture-api";
 import type { MapLayerId } from "./architecture-map-layers";
+import { DirectionView } from "../direction/DirectionView";
 
-export type ArchitectureView = "map" | "history";
+export type ArchitectureView = "map" | "direction" | "history";
 
-const ARCHITECTURE_VIEWS: readonly ArchitectureView[] = ["map", "history"];
+const ARCHITECTURE_VIEWS: readonly ArchitectureView[] = ["map", "direction", "history"];
 
 interface ReadState<T> {
   readonly path: string | null;
@@ -789,6 +790,7 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
       const hs = historySummary();
       return hs ? t("architectureHistory.header", { head: hs.head.slice(0, 7), read: hs.read, total: hs.total }) : null;
     }
+    if (view() === "direction") return null;
     const ms = mapSummary();
     if (!ms) return null;
     return [
@@ -923,6 +925,14 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
               selection={selections().history ?? null}
               select={handleSelect}
               onSummary={handleHistorySummary}
+            />
+          </If>
+
+          <If when={view() === "direction"}>
+            <DirectionView
+              origin={props.origin}
+              repositoryId={repoId()}
+              refreshGeneration={props.refreshGeneration}
             />
           </If>
 

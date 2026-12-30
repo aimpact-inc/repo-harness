@@ -1,0 +1,498 @@
+import { Diagram, type Connection, type DiagramNode } from "dev-ui";
+import { computed, effect, openUrl, Scroll, signal, Text, View } from "nsh";
+import type { DirectionSnapshotV1 } from "@rh/core/operator/direction";
+import { CodeText } from "../../components/CodeText";
+import { ExternalLink } from "../../components/ExternalLink";
+import { t, type OperatorMessageKey } from "../../i18n";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Card,
+  cn,
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+  Icon,
+  Markdown,
+  Spinner,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  type BadgeVariant,
+} from "../../ui";
+import { layoutBoard, type PlacedBoard } from "./board-layout";
+import { GOAL, readBoardText, type BoardEntry, type DirectionBoard } from "./board-text";
+import { fetchDirection, type DirectionRead, type DirectionReader } from "./direction-api";
+
+const REFRESH_MS = 60_000;
+const PENDING_RETRY_MS = 4_000;
+/** The zoom of the first view of a board that does not fit: a 14 px title shows at 10 px. */
+const READABLE_ZOOM = 0.72;
+
+type StandingKey = "owner" | "pm" | "assumed" | "open";
+
+const standingKey = (entry: BoardEntry): StandingKey => entry.decidedBy ?? (entry.standing === "open" ? "open" : "assumed");
+const standingText = (entry: BoardEntry) => t(`direction.standing.${standingKey(entry)}` as OperatorMessageKey);
+
+const STANDING_BADGE: Readonly<Record<StandingKey, BadgeVariant>> = {
+  owner: "secondary",
+  pm: "secondary",
+  assumed: "warning",
+  open: "info",
+};
+
+/** The width of `text` at 14 px in the UI font, estimated from above: a CJK glyph is 1 em. */
+const textWidth = (text: string) => [...text].reduce((sum, glyph) => sum + (glyph.charCodeAt(0) >= 0x2e80 ? 14 : 8), 0);
+
+const NODE_HEIGHT = 50;
+const nodeWidth = (id: string, title: string) => Math.min(360, Math.max(148, textWidth(title) + textWidth(id) + 36));
+
+interface Drawing extends PlacedBoard {
+  readonly board: DirectionBoard;
+}
+
+/** The drawing of the board text, or the fault that prevents it. */
+function draw(text: string): Drawing | string {
+  try {
+    const board = readBoardText(text);
+    const placed = layoutBoard(
+      board,
+      { goal: t("direction.goal"), shared: t("direction.shared"), open: t("direction.open") },
+      {
+        node: (id, title) => ({ width: nodeWidth(id, title), height: NODE_HEIGHT }),
+        group: (label) => ({ width: textWidth(label) + 8, height: 20 }),
+      },
+    );
+    return { board, ...placed };
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+/** A frame and its title lie under the boxes of the goal and the entries, and only the boxes take a press. */
+interface BoardNode extends DiagramNode {
+  readonly part: "frame" | "title" | "box";
+  readonly entry: BoardEntry | null;
+}
+
+function NodeBox(props: { readonly node: BoardNode; readonly selected: boolean }) {
+  const entry = () => props.node.entry;
+  const standing = () => entry()?.standing;
+  return (
+    <View
+      class={cn(
+        "flex-1 justify-center gap-0.5 rounded-md bg-card px-2.5",
+        props.selected ? "border-2 border-primary" : "border border-border",
+        !props.selected && standing() === "assumed" && "border-dashed border-warning",
+        !props.selected && standing() === "open" && "border-info",
+      )}
+    >
+      <View class="flex-row items-center gap-1.5">
+        <Text class="flex-1 text-sm font-semibold text-strong line-clamp-1">{props.node.title}</Text>
+        <If when={entry()}>
+          {(own) => <Text class="font-mono text-xs text-muted-foreground">{own().id}</Text>}
+        </If>
+      </View>
+      <If when={entry()}>
+        {(own) => (
+          <Text
+            class={cn(
+              "text-xs line-clamp-1",
+              standing() === "decided" ? "text-muted-foreground" : standing() === "open" ? "text-info-text" : "text-warning-text",
+            )}
+          >
+            {standingText(own())}
+          </Text>
+        )}
+      </If>
+    </View>
+  );
+}
+
+function BoardCanvas(props: {
+  readonly fitKey: string;
+  readonly drawing: Drawing;
+  readonly selected: string | null;
+  readonly onSelect: (id: string | null) => void;
+}) {
+  const nodes = computed((): BoardNode[] => {
+    const { board, graph, layout } = props.drawing;
+    const entries = new Map(board.entries.map((entry) => [entry.id, entry]));
+    const under = (part: "frame" | "title") =>
+      layout.groups.map((group, index): BoardNode => ({
+        id: `${part}-${index}`, part, entry: null, title: graph.groups[index]!.label, selectable: false,
+        ...(part === "frame" ? group.rect : group.label),
+      }));
+    return [
+      ...under("frame"),
+      ...under("title"),
+      // The keyboard goes through the boxes in text order.
+      ...[GOAL, ...board.entries.map((entry) => entry.id)].map((id): BoardNode => {
+        const index = graph.nodes.findIndex((node) => node.id === id);
+        const { label } = graph.nodes[index]!;
+        const entry = entries.get(id) ?? null;
+        return {
+          id, part: "box", entry, title: label, ...layout.nodes[index]!,
+          accessibilityLabel: entry ? `${id}, ${label}, ${standingText(entry)}` : label,
+        };
+      }),
+    ];
+  });
+  const edges = computed(() => {
+    const { graph, layout, board } = props.drawing;
+    const assumed = new Set(board.entries.filter((entry) => entry.standing === "assumed").map((entry) => entry.id));
+    const lit = props.selected;
+    return layout.edges.map((edge, index): Connection => {
+      const { from, to } = graph.edges[index]!;
+      const active = lit !== null && (from === lit || to === lit);
+      return { from, to, points: edge.turns, dashed: assumed.has(to), active, dimmed: lit !== null && !active };
+    });
+  });
+  return (
+    <View
+      testID="direction-canvas-region"
+      accessibilityLabel={t("direction.canvas")}
+      class="relative min-h-96 flex-1 overflow-hidden rounded-md border border-border"
+    >
+      <Diagram
+        testID="direction-canvas"
+        nodes={nodes()}
+        edges={edges()}
+        selected={props.selected ?? undefined}
+        onSelect={props.onSelect}
+        onSurfacePress={() => props.onSelect(null)}
+        fitKey={props.fitKey}
+        readableZoom={READABLE_ZOOM}
+        wheel="pan"
+        labels={{
+          zoomIn: t("architecture.map.zoomIn"),
+          zoomOut: t("architecture.map.zoomOut"),
+          fit: t("architecture.map.fitLabel"),
+        }}
+        renderNode={(node, { selected }) => (
+          <If
+            when={node().part === "box"}
+            else={
+              <If
+                when={node().part === "title"}
+                else={<View class="flex-1 rounded-lg border border-hairline bg-recessed" />}
+              >
+                <Text class="text-sm font-semibold text-muted-foreground line-clamp-1">{node().title}</Text>
+              </If>
+            }
+          >
+            <NodeBox node={node()} selected={selected()} />
+          </If>
+        )}
+      />
+    </View>
+  );
+}
+
+function openLink(url: string): void {
+  if (url.startsWith("https://")) void openUrl(url).catch(() => {});
+}
+
+function EntryLinks(props: {
+  readonly title: string;
+  readonly entries: readonly { readonly id: string; readonly title: string }[];
+  readonly onSelect: (id: string) => void;
+}) {
+  return (
+    <If when={props.entries.length > 0}>
+      <View class="gap-1 pt-1">
+        <Text class="text-xs text-muted-foreground">{props.title}</Text>
+        <Each of={props.entries} key={(entry) => entry.id}>
+          {(entry) => (
+            <Button
+              testID={`direction-go-${entry().id}`}
+              size="sm"
+              variant="ghost"
+              class="justify-start"
+              onPress={() => props.onSelect(entry().id)}
+            >
+              {entry().id === GOAL ? entry().title : `${entry().id} ${entry().title}`}
+            </Button>
+          )}
+        </Each>
+      </View>
+    </If>
+  );
+}
+
+function Inspector(props: {
+  readonly board: DirectionBoard;
+  readonly selected: string | null;
+  readonly onSelect: (id: string) => void;
+}) {
+  const entry = () => props.board.entries.find((each) => each.id === props.selected) ?? null;
+  const goal = () => ({ id: GOAL, title: t("direction.goal") });
+  const parent = () => {
+    const id = entry()?.parent;
+    return id === GOAL ? [goal()] : props.board.entries.filter((each) => each.id === id);
+  };
+  const unsettled = () => props.board.entries.filter((each) => each.standing === "open");
+  const children = () => props.board.entries.filter((each) => each.parent === props.selected);
+  return (
+    <Card size="xs" class="w-80 shrink-0">
+      <Scroll testID="direction-inspector" class="flex-1" contentClass="gap-2.5">
+        <If
+          when={entry()}
+          else={
+            <View class="gap-2.5">
+              <If when={props.selected === GOAL}>
+                <View testID="direction-goal-entry" class="gap-2.5">
+                  <Text class="text-base font-semibold text-strong">{t("direction.goal")}</Text>
+                  <Text class="text-sm text-foreground">{props.board.goal.sentence}</Text>
+                  <If when={props.board.goal.source}>
+                    {(source) => <ExternalLink testID="direction-source" href={source()} label={t("direction.source")} />}
+                  </If>
+                </View>
+              </If>
+              <If when={props.selected === null && (props.board.open !== "" || unsettled().length > 0)}>
+                <View testID="direction-open" class="gap-1.5">
+                  <Text class="text-base font-semibold text-strong">{t("direction.open")}</Text>
+                  <EntryLinks title={t("direction.standing.open")} entries={unsettled()} onSelect={props.onSelect} />
+                  <If when={props.board.open !== ""}>
+                    <Markdown markdown={props.board.open} onLinkPress={openLink} />
+                  </If>
+                </View>
+              </If>
+              <If when={props.selected === null}>
+                <Text class="text-xs text-muted-foreground">{t("direction.pick")}</Text>
+              </If>
+            </View>
+          }
+        >
+          {(own) => (
+            <View testID="direction-entry" class="gap-2.5">
+              <View class="flex-row flex-wrap items-center gap-2">
+                <Text class="font-mono text-xs text-muted-foreground">{own().id}</Text>
+                <Badge variant={STANDING_BADGE[standingKey(own())]}>{standingText(own())}</Badge>
+              </View>
+              <Text class="text-base font-semibold text-strong">{own().title}</Text>
+              <Markdown markdown={own().sentence} onLinkPress={openLink} />
+              <ExternalLink testID="direction-source" href={own().source} label={t("direction.source")} />
+              <EntryLinks title={t("direction.parent")} entries={parent()} onSelect={props.onSelect} />
+              <EntryLinks title={t("direction.children")} entries={children()} onSelect={props.onSelect} />
+            </View>
+          )}
+        </If>
+      </Scroll>
+    </Card>
+  );
+}
+
+const EMPTY: Readonly<Record<string, "missing" | "ambiguous" | "pending">> = {
+  board_missing: "missing",
+  board_ambiguous: "ambiguous",
+  direction_pending: "pending",
+};
+
+function Unavailable(props: { readonly reason: string }) {
+  const kind = () => EMPTY[props.reason];
+  return (
+    <If
+      when={kind()}
+      else={
+        <Alert testID="direction-unavailable" variant="destructive">
+          <AlertTitle>{t("direction.unavailable.title")}</AlertTitle>
+          <AlertDescription>
+            <CodeText class="text-sm">
+              {t(props.reason === "github_unavailable" || props.reason === "github_unknown"
+                ? "direction.unavailable.github"
+                : "direction.unavailable.body")}
+            </CodeText>
+          </AlertDescription>
+        </Alert>
+      }
+    >
+      {(name) => (
+        <View testID={`direction-${name()}`} class="flex-1">
+          <Empty>
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <Icon name="square-kanban" class="size-5 text-muted-foreground" />
+              </EmptyMedia>
+              <EmptyTitle>{t(`direction.${name()}.title` as OperatorMessageKey)}</EmptyTitle>
+              <EmptyDescription>
+                <CodeText class="text-center text-sm text-muted-foreground">
+                  {t(`direction.${name()}.body` as OperatorMessageKey)}
+                </CodeText>
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        </View>
+      )}
+    </If>
+  );
+}
+
+function BoardText(props: { readonly text: string }) {
+  return (
+    <Card size="sm" class="min-h-0 flex-1">
+      <Scroll testID="direction-text" class="flex-1">
+        <Markdown markdown={props.text} onLinkPress={openLink} />
+      </Scroll>
+    </Card>
+  );
+}
+
+function Board(props: { readonly snapshot: DirectionSnapshotV1 }) {
+  const shown = signal<"graph" | "text">("graph");
+  const picked = signal<string | null>(null);
+  const drawing = computed(() => draw(props.snapshot.issue.body));
+  const drawn = () => {
+    const now = drawing();
+    return typeof now === "string" ? null : now;
+  };
+  // An entry that left the board is no selection.
+  const selected = () => (drawn()?.graph.nodes.some((node) => node.id === picked()) ? picked() : null);
+  const select = (id: string | null) => picked.set(id);
+  return (
+    <View class="flex-1 gap-3 min-h-0">
+      <View class="flex-row items-center gap-3">
+        <If when={drawn()} else={<View class="flex-1" />}>
+          {(now) => (
+            <Text testID="direction-goal" class="flex-1 text-sm font-medium text-strong line-clamp-2">
+              {`${t("direction.goal")}: ${now().board.goal.sentence}`}
+            </Text>
+          )}
+        </If>
+        <Text class="text-xs text-muted-foreground">
+          {t("direction.updated", { time: new Date(props.snapshot.issue.updated_at).toLocaleString() })}
+        </Text>
+        <View>
+          <ExternalLink
+            testID="direction-issue"
+            href={props.snapshot.issue.url}
+            label={t("direction.issue", { number: props.snapshot.issue.number })}
+          />
+        </View>
+        <If when={drawn()}>
+          <Tabs value={shown()} onValueChange={(next) => shown.set(next as "graph" | "text")}>
+            <TabsList testID="direction-shown" accessibilityLabel={t("direction.shown")}>
+              <TabsTrigger testID="direction-shown-graph" value="graph">{t("direction.shown.graph")}</TabsTrigger>
+              <TabsTrigger testID="direction-shown-text" value="text">{t("direction.shown.text")}</TabsTrigger>
+            </TabsList>
+          </Tabs>
+        </If>
+      </View>
+      <If
+        when={drawn()}
+        else={
+          <View class="flex-1 gap-3 min-h-0">
+            <Alert testID="direction-broken" variant="warning">
+              <AlertTitle>{t("direction.broken.title")}</AlertTitle>
+              <AlertDescription>
+                <Text class="font-mono text-xs">{String(drawing())}</Text>
+              </AlertDescription>
+            </Alert>
+            <BoardText text={props.snapshot.issue.body} />
+          </View>
+        }
+      >
+        {(now) => (
+          <View class="flex-1 gap-3 min-h-0">
+            <If when={now().board.graphFaults.length > 0}>
+              <Alert testID="direction-differs" variant="warning">
+                <AlertTitle>{t("direction.differs.title")}</AlertTitle>
+                <AlertDescription>
+                  {t("direction.differs.body", { places: now().board.graphFaults.join(", ") })}
+                </AlertDescription>
+              </Alert>
+            </If>
+            <If when={shown() === "graph"} else={<BoardText text={props.snapshot.issue.body} />}>
+              <View class="flex-1 flex-row gap-3 min-h-0">
+                <BoardCanvas
+                  fitKey={`${props.snapshot.issue.url} ${props.snapshot.issue.updated_at}`}
+                  drawing={now()}
+                  selected={selected()}
+                  onSelect={select}
+                />
+                <Inspector board={now().board} selected={selected()} onSelect={select} />
+              </View>
+            </If>
+          </View>
+        )}
+      </If>
+    </View>
+  );
+}
+
+/**
+ * The direction board of one repository, for reading only: the PM changes the issue, and this view follows it. The
+ * first glance gives modules, titles and standings; an entry opens with its sentence and its source.
+ */
+export function DirectionView(props: {
+  readonly origin: string | null;
+  readonly repositoryId: string;
+  readonly refreshGeneration: number;
+  readonly read?: DirectionReader;
+}) {
+  const result = signal<{ readonly key: string; readonly read: DirectionRead } | null>(null);
+  const key = () => JSON.stringify([props.origin, props.repositoryId]);
+  effect(() => {
+    void props.refreshGeneration;
+    const origin = props.origin;
+    if (origin === null) return;
+    const [own, repositoryId, read] = [key(), props.repositoryId, props.read ?? fetchDirection];
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = async () => {
+      const next = await read(origin, repositoryId, abort.signal);
+      if (abort.signal.aborted) return;
+      const last = result();
+      const same = last?.key === own && last.read.state === "ok" && next.state === "ok" &&
+        JSON.stringify(last.read.value.issue) === JSON.stringify(next.value.issue);
+      // An equal board draws nothing again, so the view and its selection stay put.
+      if (!same) result.set({ key: own, read: next });
+      const pending = next.state === "unavailable" && next.reason === "direction_pending";
+      timer = setTimeout(() => void load(), pending ? PENDING_RETRY_MS : REFRESH_MS);
+    };
+    void load();
+    return () => {
+      abort.abort();
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  });
+  const current = () => {
+    const last = result();
+    return last?.key === key() ? last.read : null;
+  };
+  const snapshot = () => {
+    const now = current();
+    return now?.state === "ok" ? now.value : null;
+  };
+  const reason = () => {
+    const now = current();
+    return now?.state === "unavailable" ? now.reason : null;
+  };
+  return (
+    <View testID="direction-view" class="flex-1 min-h-0">
+      <If
+        when={snapshot()}
+        else={
+          <If
+            when={reason()}
+            else={
+              <View class="flex-row items-center gap-2">
+                <Spinner />
+                <Text class="text-sm text-muted-foreground">{t("direction.loading")}</Text>
+              </View>
+            }
+          >
+            {(why) => <Unavailable reason={why()} />}
+          </If>
+        }
+      >
+        {(now) => <Board snapshot={now()} />}
+      </If>
+    </View>
+  );
+}
