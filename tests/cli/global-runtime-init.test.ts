@@ -8,6 +8,7 @@ import { spawnSync } from 'child_process';
 import { PassThrough, Writable } from 'stream';
 import { createHash } from 'crypto';
 import { HERDR_CORE_STEP, reconcileManagedArchctx, runGlobalRuntimeSetup, verifyInstalledManagedRuntime } from '../../src/cli/commands/global-runtime';
+import { parsePackedTarballFilename } from '../../src/cli/commands/global-runtime/cli-install';
 import { HERDR_SKILL_STEP } from '../../src/cli/commands/herdr-skill';
 import { migrateSeatsConfiguration } from '../../src/effects/board/seats-dispatch/seats-migration';
 import { DEFAULT_SEAT_CANDIDATES, DEFAULT_SEATS_CONFIG, decodeSeatsConfig, newWorkerSeat, type SeatsConfigV1 } from '../../src/core/board/seats-settings';
@@ -2034,6 +2035,89 @@ if [[ -n "$output" ]]; then printf '# refreshed rule\\n' > "$output"; else print
       expect(existsSync(join(home, '.repo-harness', 'packages', 'repo-harness-9.9.9.tgz'))).toBe(true);
       expect(readdirSync(packDir).sort()).toEqual(['other-1.0.0.tgz', 'repo-harness-0.10.0-local.tgz', 'repo-harness-9.9.9.tgz']);
       expect(readFileSync(npmLog, 'utf-8')).toContain('pack --json --pack-destination');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test('parsePackedTarballFilename reads npm 11 array and npm 12 package-keyed JSON forms and rejects invalid output', () => {
+    expect(parsePackedTarballFilename('[{"filename":"repo-harness-9.9.9.tgz"}]')).toBe('repo-harness-9.9.9.tgz');
+    expect(parsePackedTarballFilename('{"repo-harness":{"filename":"repo-harness-9.9.9.tgz"}}')).toBe('repo-harness-9.9.9.tgz');
+    for (const bad of [
+      '',
+      'not-json',
+      '[]',
+      '[{"filename":"a.tgz"},{"filename":"b.tgz"}]',
+      '{"other-pkg":{"filename":"repo-harness-9.9.9.tgz"}}',
+      '{"repo-harness":{"filename":"repo-harness-9.9.9.tgz"},"other":{}}',
+      '{"repo-harness":{"filename":""}}',
+      '{"repo-harness":{"filename":"../escape.tgz"}}',
+      '[{"filename":"sub/dir.tgz"}]',
+    ]) {
+      expect(parsePackedTarballFilename(bad), bad).toBeNull();
+    }
+  });
+
+  test('dependency-loop repair installs from npm 12 package-keyed npm pack --json output', () => {
+    registerArchitecturePlugin();
+    const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-cli-loop-npm12-'));
+    const source = join(tmp, 'source');
+    const home = join(tmp, 'home');
+    const repo = join(tmp, 'repo');
+    const fakeBin = join(tmp, 'bin');
+    const bunLog = join(tmp, 'bun.log');
+    try {
+      mkdirSync(source, { recursive: true });
+      mkdirSync(home, { recursive: true });
+      mkdirSync(repo, { recursive: true });
+      mkdirSync(fakeBin, { recursive: true });
+      writeFakeHc(fakeBin);
+      setupFakeSource(source);
+      setupCheckoutFixture(home, source);
+      writeReadyOfficialCodexPluginCli(tmp, fakeBin, home);
+      writeExecutable(
+        tmp, join(fakeBin, 'bun'),
+        [
+          '#!/bin/bash',
+          'set -euo pipefail',
+          `printf '%s\\n' "$*" >> "${bunLog}"`,
+          'if [[ "${1:-}" == "--version" ]]; then echo "1.4.0"; exit 0; fi',
+          `if [[ "$*" == "add -g --omit=dev ${source}" ]]; then echo "error: DependencyLoop" >&2; exit 1; fi`,
+          'exit 0',
+          '',
+        ].join('\n'),
+      );
+      writeExecutable(tmp, join(fakeBin, 'npm'), [
+        '#!/bin/bash',
+        'set -euo pipefail',
+        'if [[ "${1:-}" == "pack" ]]; then',
+        '  destination=""',
+        '  for ((i=1; i<=$#; i++)); do',
+        '    if [[ "${!i}" == "--pack-destination" ]]; then next=$((i + 1)); destination="${!next}"; fi',
+        '  done',
+        '  mkdir -p "$destination"',
+        '  touch "$destination/repo-harness-9.9.9.tgz"',
+        '  printf \'{"repo-harness":{"filename":"repo-harness-9.9.9.tgz"}}\\n\'',
+        '  exit 0',
+        'fi',
+        'exit 1',
+        '',
+      ].join('\n'));
+      const result = runGlobalRuntimeSetup({
+        plugins: FULL_PLUGINS,
+        sourceRoot: source,
+        cwd: repo,
+        syncSkill: false,
+        hostAdapters: false,
+        externalSkills: false,
+        env: { ...sanitizedChildEnv(home), HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: `${fakeBin}:${process.env.PATH ?? ''}` },
+      });
+      expect(result.exitCode, result.stdout).toBe(0);
+      expect(result.steps.find((step) => step.step === 'install repo-harness CLI')).toMatchObject({
+        status: 'ok',
+        detail: 'version=9.9.9; repaired=packed-tarball',
+      });
+      expect(readFileSync(bunLog, 'utf-8').trim().split('\n')).toContain(`add -g ${join(home, '.repo-harness', 'packages', 'repo-harness-9.9.9.tgz')}`);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

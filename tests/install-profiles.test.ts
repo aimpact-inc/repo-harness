@@ -2494,6 +2494,54 @@ describe('install selection', () => {
     expect(ownedPath(env, stagedMd)).toBeNull();
   }));
 
+  test('rolling back a transaction after retirePluginSkills restores staged skill lock entries and preserves edited ones', () => withHome((env) => {
+    const stagedMd = join(stagedSkillRoot(env.HOME!), 'obsidian-markdown');
+    writePath(join(stagedMd, 'SKILL.md'), '# obsidian-markdown\n');
+    const lockPath = skillLock(env);
+    writePath(lockPath, `${JSON.stringify({ version: 3, skills: { 'user-skill': { source: 'user/repo' } } }, null, 2)}\n`);
+    const gate = openHostConfigGate({ env });
+    gate.apply([{
+      path: lockPath,
+      fragments: [{ owner: 'strategy-memory', selector: 'skills.obsidian-markdown', kind: 'add', strategy: jsonFragment, value: { source: 'kepano/obsidian-skills' } }],
+    }]);
+    seedPathRecords(env, {
+      ...readPathRecords(env),
+      [pathRecordKey(env, stagedMd)]: {
+        owner: 'strategy-memory', host: 'staged', kind: 'created', baseline: { state: 'unknown' },
+        committed: { type: 'directory', sha256: hashManagedTree(stagedMd) },
+      },
+    });
+    const lockBefore = readFileSync(lockPath, 'utf8');
+    const fragmentsBefore = gate.recorded(lockPath);
+
+    const tx = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
+    withHostConfigFileTransaction(tx.backup_root, () => {
+      expect(retirePluginSkills(env, tx.backup_root).map((entry) => entry.action)).toEqual(['removed']);
+    });
+    expect(existsSync(stagedMd)).toBe(false);
+    expect(JSON.parse(readFileSync(lockPath, 'utf8')).skills).toEqual({ 'user-skill': { source: 'user/repo' } });
+    expect(gate.recorded(lockPath)).toEqual([]);
+
+    rollbackInstallHostTransaction(tx);
+    expect(readFileSync(join(stagedMd, 'SKILL.md'), 'utf8')).toBe('# obsidian-markdown\n');
+    expect(ownedPath(env, stagedMd)?.owner).toBe('strategy-memory');
+    expect(readFileSync(lockPath, 'utf8')).toBe(lockBefore);
+    expect(gate.recorded(lockPath)).toEqual(fragmentsBefore);
+
+    // An edited staged lock entry stays untouched across retirement and rollback.
+    const editedLock = `${JSON.stringify({ version: 3, skills: { 'user-skill': { source: 'user/repo' }, 'obsidian-markdown': { source: 'user/fork' } } }, null, 2)}\n`;
+    writeFileSync(lockPath, editedLock);
+    const txEdited = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
+    withHostConfigFileTransaction(txEdited.backup_root, () => {
+      expect(retirePluginSkills(env, txEdited.backup_root).map((entry) => entry.action)).toEqual(['removed']);
+    });
+    expect(readFileSync(lockPath, 'utf8')).toBe(editedLock);
+    rollbackInstallHostTransaction(txEdited);
+    expect(readFileSync(join(stagedMd, 'SKILL.md'), 'utf8')).toBe('# obsidian-markdown\n');
+    expect(readFileSync(lockPath, 'utf8')).toBe(editedLock);
+    expect(gate.recorded(lockPath)).toEqual(fragmentsBefore);
+  }));
+
   // Every other multi-call selection test in this file drops plugins or
   // reapplies the same selection; this one goes from core only to all.
   test('a selection upgrade adds ownership for newly selected plugins without disturbing prior ones', () => withHome((env) => {

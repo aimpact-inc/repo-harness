@@ -2223,7 +2223,8 @@ function rollbackWholePaths(paths: HostConfigPaths, before: HostConfigLedger, no
       // A ledger-only path release recorded by this transaction restores its snapshot claim without writing disk.
       if (!preimage && releasedPathClaims.has(key)) continue;
       // Retirement can release a created claim after an edit, without a preimage or a write to the file.
-      if (!preimage && old!.kind === 'created' && !pathRecordIsCurrent(key, old!)) {
+      // Use `refresh` so an unreached entry on macOS whose device number changed at reboot keeps its record.
+      if (!preimage && old!.kind === 'created' && !pathRecordIsCurrent(key, old!, 'refresh')) {
         delete records[key];
         continue;
       }
@@ -2239,7 +2240,7 @@ function rollbackWholePaths(paths: HostConfigPaths, before: HostConfigLedger, no
       }
       // A claim released on observation is a fact, not an effect of this transaction: it stays released (P4).
       else if (entry === null) delete records[key];
-      else if (!pathRecordIsCurrent(key, old!)) unresolved.push(key);
+      else if (!pathRecordIsCurrent(key, old!, 'refresh')) unresolved.push(key);
       continue;
     }
     if (!pathRecordIsCurrent(key, current)) { records[key] = current; unresolved.push(key); continue; }

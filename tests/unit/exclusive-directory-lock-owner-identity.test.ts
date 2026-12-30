@@ -10,6 +10,7 @@ import {
   ExclusiveLockContentionError,
   type ExclusiveDirectoryLockOwner,
   readExclusiveDirectoryLockOwner,
+  withExclusiveDirectoryLock,
 } from '../../src/effects/locking/exclusive-directory-lock';
 import { currentProcessStartTime, parseLinuxProcStat, readProcessStartTime } from '../../src/effects/locking/process-start-time';
 
@@ -360,4 +361,222 @@ describe('windows EPERM on the owner read during a release', () => {
   test('the same lock directory keeps an EPERM past the bound as a real access refusal', () => {
     expect(() => readOwnerWithWindowsEperm(() => {}, true)).toThrow('EPERM');
   });
+});
+
+const LOCK_MODULE = join(import.meta.dir, '../../src/effects/locking/exclusive-directory-lock.ts');
+const CRASH_WORKER = join(import.meta.dir, '../fixtures/exclusive-lock-owner-crash-worker.ts');
+
+describe('exclusive directory lock crash and contention', () => {
+  test('a live lock waits for its owner to release instead of being reclaimed', async () => {
+    const root = temporaryRoot();
+    const lockPath = join(root, LOCK);
+    const ownerPath = forgeOwner(root, { pid: process.pid, start_time: currentProcessStartTime() });
+    const releaser = Bun.spawn([process.execPath, '-e', `
+      import { rmdirSync, unlinkSync } from 'fs';
+      await Bun.sleep(150);
+      unlinkSync(process.argv[1]);
+      rmdirSync(process.argv[2]);
+    `, ownerPath, lockPath], { stdout: 'ignore', stderr: 'pipe' });
+    try {
+      const started = performance.now();
+      const reclaimed: string[] = [];
+      const ran = withExclusiveDirectoryLock(root, LOCK, () => 'acquired', {
+        waitTimeoutMs: 5_000,
+        onStaleReclaim: (path) => reclaimed.push(path),
+      });
+      const elapsedMs = performance.now() - started;
+      expect(ran).toBe('acquired');
+      expect(reclaimed).toEqual([]);
+      expect(elapsedMs).toBeGreaterThanOrEqual(80);
+      expect(elapsedMs).toBeLessThan(5_000);
+      expect(existsSync(lockPath)).toBe(false);
+      expect(await releaser.exited).toBe(0);
+    } finally {
+      releaser.kill();
+      await releaser.exited;
+    }
+  }, 10_000);
+
+  test.skipIf(process.platform === 'win32')('an owner killed while it writes its record leaves no unreadable owner and no wedged lock', () => {
+    const root = temporaryRoot();
+    const relativeLockPath = 'locks/owner-crash.lock';
+    const lockPath = join(root, relativeLockPath);
+    const child = spawnSync(process.execPath, [CRASH_WORKER, root, relativeLockPath], {
+      encoding: 'utf-8',
+      timeout: 10_000,
+    });
+    expect(child.signal, child.stderr).toBe('SIGKILL');
+    const owners = existsSync(lockPath) ? readdirSync(lockPath) : [];
+    expect(owners.length).toBeLessThanOrEqual(1);
+    for (const owner of owners) {
+      const bytes = readFileSync(join(lockPath, owner), 'utf-8');
+      expect(() => JSON.parse(bytes), `${owner} holds ${JSON.stringify(bytes)}`).not.toThrow();
+    }
+    const handle = acquireExclusiveDirectoryLock(root, relativeLockPath);
+    handle.release();
+    expect(existsSync(lockPath)).toBe(false);
+  }, 20_000);
+
+  test('a lock whose name is about 200 bytes long can be acquired and released', () => {
+    const root = temporaryRoot();
+    const relativeLockPath = `locks/${'l'.repeat(195)}.lock`;
+    const handle = acquireExclusiveDirectoryLock(root, relativeLockPath);
+    handle.release();
+    expect(existsSync(join(root, relativeLockPath))).toBe(false);
+  });
+
+  test('a contender waiting on a held lock holds no staged owner record during the wait', async () => {
+    const root = temporaryRoot();
+    const relativeLockPath = 'locks/held.lock';
+    const parent = join(root, 'locks');
+    const holder = acquireExclusiveDirectoryLock(root, relativeLockPath);
+    try {
+      const contender = Bun.spawn([process.execPath, '-e', `
+        const lock = await import(process.env.LOCK_MODULE);
+        try {
+          lock.acquireExclusiveDirectoryLock(process.env.LOCK_ROOT, process.env.LOCK_RELATIVE, { waitTimeoutMs: 1500 });
+        } catch (error) {
+          if (error instanceof lock.ExclusiveLockContentionError) {
+            process.stdout.write(error.kind);
+            process.exit(error.kind === 'timeout' ? 0 : 5);
+          }
+          process.stderr.write(String(error && error.stack || error));
+          process.exit(6);
+        }
+        process.exit(4);
+      `], {
+        env: { ...process.env, LOCK_MODULE, LOCK_ROOT: root, LOCK_RELATIVE: relativeLockPath },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
+      let exited = false;
+      const outcome = Promise.all([
+        contender.exited,
+        new Response(contender.stdout).text(),
+        new Response(contender.stderr).text(),
+      ]).finally(() => { exited = true; });
+      const seen = new Set<string>();
+      const recordStaged = () => {
+        for (const entry of readdirSync(parent)) if (entry !== 'held.lock') seen.add(entry);
+      };
+      while (!exited) {
+        recordStaged();
+        await Bun.sleep(10);
+      }
+      recordStaged();
+      const [exitCode, stdout, stderr] = await outcome;
+      expect(exitCode, stderr).toBe(0);
+      expect(stdout).toBe('timeout');
+      expect([...seen]).toEqual([]);
+    } finally {
+      holder.release();
+    }
+  }, 10_000);
+
+  test('concurrent stale reclaimers preserve exclusive critical-section ownership', async () => {
+    const root = temporaryRoot();
+    const startPath = join(root, 'reclaim-start');
+    const criticalDir = join(root, 'reclaim-critical');
+    const workerCount = 12;
+    const workerScript = `
+      import { existsSync, unlinkSync, writeFileSync } from 'fs';
+      import { join } from 'path';
+      const lock = await import(process.env.LOCK_MODULE);
+      while (!existsSync(process.env.START_PATH)) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+      }
+      lock.withExclusiveDirectoryLock(process.env.LOCK_ROOT, process.env.LOCK_RELATIVE, () => {
+        const marker = join(process.env.CRITICAL_DIR, process.env.WORKER_ID);
+        writeFileSync(marker, 'owned\\n');
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+        unlinkSync(marker);
+      });
+    `;
+    forgeOwner(root, { pid: 99999999, start_time: 'fixture-exited-owner' });
+    mkdirSync(criticalDir, { recursive: true });
+    let completed = 0;
+    const workers = Array.from({ length: workerCount }, (_, index) => Bun.spawn([process.execPath, '-e', workerScript], {
+      env: {
+        ...process.env,
+        LOCK_MODULE,
+        LOCK_ROOT: root,
+        LOCK_RELATIVE: LOCK,
+        START_PATH: startPath,
+        CRITICAL_DIR: criticalDir,
+        WORKER_ID: `worker-${index}`,
+      },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    }));
+    const results = workers.map(async (worker) => {
+      const [exitCode, stderr] = await Promise.all([worker.exited, new Response(worker.stderr).text()]);
+      completed += 1;
+      return { exitCode, stderr };
+    });
+    writeFileSync(startPath, 'go\n');
+    let maxConcurrent = 0;
+    while (completed < workerCount) {
+      maxConcurrent = Math.max(maxConcurrent, readdirSync(criticalDir).length);
+      await Bun.sleep(1);
+    }
+    const settled = await Promise.all(results);
+    expect(settled.map((result) => result.exitCode), settled.map((result) => result.stderr).filter(Boolean).join('\n'))
+      .toEqual(Array(workerCount).fill(0));
+    expect(maxConcurrent).toBe(1);
+    expect(existsSync(join(root, LOCK))).toBe(false);
+  }, 20_000);
+
+  test('a delayed live creator in the aged empty pre-token window cannot overlap a contender', async () => {
+    const root = temporaryRoot();
+    const lockDir = join(root, 'locks');
+    const lockPath = join(root, LOCK);
+    const readyPath = join(root, 'empty-owner-ready');
+    const goPath = join(root, 'empty-owner-go');
+    const finishedPath = join(root, 'empty-owner-finished');
+    const criticalDir = join(root, 'empty-owner-critical');
+    mkdirSync(lockDir, { recursive: true });
+    mkdirSync(criticalDir, { recursive: true });
+    const ownerScript = `
+      import { closeSync, existsSync, mkdirSync, openSync, rmdirSync, unlinkSync, utimesSync, writeFileSync } from 'fs';
+      import { join } from 'path';
+      const token = \`\${process.pid}-0-00000000-0000-4000-8000-000000000004\`;
+      const ownerPath = join(process.env.LOCK_PATH, \`\${token}.json\`);
+      mkdirSync(process.env.LOCK_PATH, { mode: 0o700 });
+      const old = new Date(Date.now() - 60_000);
+      utimesSync(process.env.LOCK_PATH, old, old);
+      writeFileSync(process.env.READY_PATH, 'ready\\n');
+      while (!existsSync(process.env.GO_PATH)) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+      const fd = openSync(ownerPath, 'wx', 0o600);
+      writeFileSync(fd, \`\${JSON.stringify({ pid: process.pid, created_at: Date.now(), token })}\\n\`);
+      const marker = join(process.env.CRITICAL_DIR, 'empty-owner');
+      writeFileSync(marker, 'owned\\n');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
+      unlinkSync(marker);
+      writeFileSync(process.env.FINISHED_PATH, 'finished\\n');
+      closeSync(fd);
+      try { unlinkSync(ownerPath); } catch {}
+      try { rmdirSync(process.env.LOCK_PATH); } catch {}
+    `;
+    const owner = Bun.spawn([process.execPath, '-e', ownerScript], {
+      env: { ...process.env, LOCK_PATH: lockPath, READY_PATH: readyPath, GO_PATH: goPath, FINISHED_PATH: finishedPath, CRITICAL_DIR: criticalDir },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    const readyDeadline = Date.now() + 5_000;
+    while (!existsSync(readyPath) && Date.now() < readyDeadline) await Bun.sleep(5);
+    expect(existsSync(readyPath)).toBe(true);
+    expect(existsSync(lockPath)).toBe(true);
+    expect(readdirSync(criticalDir)).toEqual([]);
+    writeFileSync(goPath, 'go\n');
+    withExclusiveDirectoryLock(root, LOCK, () => {
+      expect(existsSync(finishedPath)).toBe(true);
+      expect(readdirSync(criticalDir)).toEqual([]);
+    });
+    const [ownerExit, ownerStderr] = await Promise.all([owner.exited, new Response(owner.stderr).text()]);
+    expect(ownerExit, ownerStderr).toBe(0);
+    expect(existsSync(lockPath)).toBe(false);
+  }, 15_000);
 });
