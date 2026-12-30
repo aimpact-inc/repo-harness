@@ -23,7 +23,7 @@ export type ConversationActionResult =
   /** The action may have run. Nothing sends it again. */
   | { readonly state: "unknown" };
 
-/** The orchestrator that the user saw when they pressed the button. */
+/** The thread that the user saw when they pressed the button. */
 export interface ConversationTarget {
   readonly repository_id: string;
   readonly binding: string;
@@ -143,7 +143,7 @@ export function sendFeedback(target: ConversationTarget, body: string): Promise<
   return act("feedback", { ...target, request_id: OperatorHost.randomUuid(), body }, "sent");
 }
 
-export function focusOrchestrator(target: ConversationTarget): Promise<ConversationActionResult> {
+export function focusPane(target: ConversationTarget): Promise<ConversationActionResult> {
   return act("focus", { ...target, request_id: OperatorHost.randomUuid() }, "focused");
 }
 
@@ -156,7 +156,7 @@ export function openOrchestrator(repositoryId: string, repository: string): Prom
     if (read.state !== "ok") return t("home.open.failed", { repository });
     const { orchestrator } = read.conversation;
     if (orchestrator === null) return t("home.open.none", { repository });
-    const result = await focusOrchestrator({ repository_id: repositoryId, binding: orchestrator.binding });
+    const result = await focusPane({ repository_id: repositoryId, binding: orchestrator.binding });
     if (result.state === "done") return null;
     return result.state === "refused" ? t("home.open.failed", { repository }) : t("home.open.unknown");
   });

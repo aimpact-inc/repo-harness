@@ -2,6 +2,7 @@ import { lstatSync, realpathSync, statSync } from 'fs';
 import { dirname, isAbsolute, join } from 'path';
 import { CMD_MANAGED_HOOK_PREFIX } from '../../core/adoption/managed-hook-config';
 import { FORMER_OPT_IN_MARKER_PATH } from '../../core/adoption/minimum-harness-version';
+import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { POLICY_PATH } from '../../core/workflow/policy-schema';
 import { shellQuote } from '../../core/shell-quote';
 import { ANTIGRAVITY_BRAIN_ROOTS } from '../../effects/board/antigravity-transcript';
@@ -272,6 +273,40 @@ export const HOST_ADAPTERS: Readonly<Record<RouteHost, HostAdapter>> = Object.fr
   },
 });
 
+/** Shell short-circuit emitted before Git/Bun startup for seat-only hook routes. */
+export function seatHookShellGuard(event: HookEvent, routeId: RouteId, shell: 'posix' | 'cmd' | 'powershell'): string {
+  if (shell === 'posix') {
+    if (event === 'PreToolUse' && routeId === 'question') {
+      return `[ "\${${SEAT_ENV}-}" = orchestrator ] || exit 0; `;
+    }
+    // Use `+x` (definedness) so an explicit empty REPO_HARNESS_SEAT still runs the fail-closed handler.
+    if (event === 'PreToolUse' && routeId === 'seat-tools') {
+      return `[ -n "\${${SEAT_ENV}+x}" ] || exit 0; `;
+    }
+    if (event === 'UserPromptSubmit' && routeId === 'inbox') {
+      return `[ -n "\${${SEAT_ENV}-}\${${SEAT_MAILBOX_KEY_ENV}-}" ] || exit 0; `;
+    }
+    return '';
+  }
+  if (shell === 'powershell') {
+    if (event === 'UserPromptSubmit' && routeId === 'inbox') {
+      return `if (-not $env:${SEAT_ENV} -and -not $env:${SEAT_MAILBOX_KEY_ENV}) { exit 0 }; `;
+    }
+    return '';
+  }
+  // Wrap `if ... exit /b 0` in parentheses so CMD does not swallow `& set ...` into the `if` body.
+  if (event === 'PreToolUse' && routeId === 'question') {
+    return `(if /I not "%${SEAT_ENV}%"=="orchestrator" exit /b 0) & `;
+  }
+  if (event === 'PreToolUse' && routeId === 'seat-tools') {
+    return `(if not defined ${SEAT_ENV} exit /b 0) & `;
+  }
+  if (event === 'UserPromptSubmit' && routeId === 'inbox') {
+    return `(if not defined ${SEAT_ENV} if not defined ${SEAT_MAILBOX_KEY_ENV} exit /b 0) & `;
+  }
+  return '';
+}
+
 /** Command used for one Antigravity handler in hooks.json. */
 export function renderAntigravityHookCommand(
   bun: string,
@@ -285,7 +320,7 @@ export function renderAntigravityHookCommand(
     if (/["%!\x00-\x1f]/.test(bun) || /["%!\x00-\x1f]/.test(entry)) {
       throw new Error('Cannot render the Antigravity hook for a runtime path with CMD expansion or control characters.');
     }
-    return String.raw`${CMD_MANAGED_HOOK_PREFIX}set "HOOK_HOST=antigravity" && "${bun}" --no-env-file --config=\\.\nul "${entry}" ${event} --route ${routeId}`;
+    return String.raw`${CMD_MANAGED_HOOK_PREFIX}${seatHookShellGuard(event, routeId, 'cmd')}set "HOOK_HOST=antigravity" && "${bun}" --no-env-file --config=\\.\nul "${entry}" ${event} --route ${routeId}`;
   }
-  return `HOOK_HOST=antigravity exec ${shellQuote(bun)} --no-env-file --config='/dev/null' ${shellQuote(entry)} ${event} --route ${routeId}`;
+  return `${seatHookShellGuard(event, routeId, 'posix')}HOOK_HOST=antigravity exec ${shellQuote(bun)} --no-env-file --config='/dev/null' ${shellQuote(entry)} ${event} --route ${routeId}`;
 }
